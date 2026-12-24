@@ -1,29 +1,36 @@
-import { describe, it, expect } from 'vitest';
-import { activate, deactivate, SidebarPanel, MainPanel } from './main';
-import type { PluginModule } from '../../../../shared/plugin-types';
+import { describe, it, expect, vi } from 'vitest';
+import * as gitModule from './main';
+import { manifest } from './manifest';
+import { validateBuiltinPlugin } from '../builtin-plugin-testing';
+import { createMockAPI, createMockContext } from '../../testing';
+import type { CanvasWidgetDescriptor } from '../../../../shared/plugin-types';
+
+function activate() {
+  const registerWidgetType = vi.fn((_descriptor: CanvasWidgetDescriptor) => ({ dispose: vi.fn() }));
+  const ctx = createMockContext({ pluginId: 'git' });
+  gitModule.activate(ctx, createMockAPI({ canvas: { registerWidgetType, queryWidgets: () => [] } }));
+  return { ctx, registerWidgetType };
+}
 
 describe('git plugin module', () => {
-  it('exports activate function', () => {
-    expect(typeof activate).toBe('function');
+  it('passes validateBuiltinPlugin', () => {
+    expect(validateBuiltinPlugin({ manifest, module: gitModule })).toEqual({ valid: true, errors: [] });
   });
 
-  it('exports deactivate function', () => {
-    expect(typeof deactivate).toBe('function');
+  it('registers the git-status canvas widget and no panels', () => {
+    const { ctx, registerWidgetType } = activate();
+    expect(registerWidgetType).toHaveBeenCalledTimes(1);
+    expect(registerWidgetType.mock.calls[0][0].id).toBe('git-status');
+    expect(ctx.subscriptions).toHaveLength(1);
+    expect(gitModule).not.toHaveProperty('MainPanel');
+    expect(gitModule).not.toHaveProperty('SidebarPanel');
   });
 
-  it('exports SidebarPanel component', () => {
-    expect(typeof SidebarPanel).toBe('function');
-  });
-
-  it('exports MainPanel component', () => {
-    expect(typeof MainPanel).toBe('function');
-  });
-
-  it('satisfies PluginModule interface', () => {
-    const mod: PluginModule = { activate, deactivate, SidebarPanel, MainPanel };
-    expect(mod.activate).toBe(activate);
-    expect(mod.deactivate).toBe(deactivate);
-    expect(mod.SidebarPanel).toBe(SidebarPanel);
-    expect(mod.MainPanel).toBe(MainPanel);
+  it.each([
+    [{ worktreePath: '/repo/worktree/' }, 'worktree'],
+    [{}, 'Git Status'],
+  ])('names the card for %j', (metadata, name) => {
+    const { registerWidgetType } = activate();
+    expect(registerWidgetType.mock.calls[0][0].generateDisplayName!(metadata)).toBe(name);
   });
 });

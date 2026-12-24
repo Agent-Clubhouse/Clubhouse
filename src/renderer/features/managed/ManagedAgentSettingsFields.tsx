@@ -6,59 +6,38 @@
  * new effort at its next start, and the setup-changed bar offers Restart.
  * Auto-sleep and the helper template reach a running agent at once (D82, D83).
  */
-import { useEffect, useId, useState } from 'react';
+import { useId } from 'react';
 import type { DurableAgentConfig } from '../../../shared/types';
 import { normalizeIdleSleep } from '../../../shared/idle-sleep';
 import type { ManagedTemplateSettings } from '../../../shared/managed-agents-types';
 import { Field, selectClass } from '../agents/agentSettingsUi';
-import { errorText, managed, unwrap } from './managedApi';
+import { managed, unwrap, useLive, useManagedAction } from './managedApi';
 import {
   EffortSelect, HELPER_TEMPLATE_HELP, HelperTemplateSelect, IDLE_SLEEP_HELP, IdleSleepSelect, effortHelp, useModelEfforts,
 } from './settings-fields';
 
 /**
  * The agent's saved config, read again after each save here and whenever a
- * managed setting or setup changes (a new model clears the effort).
+ * managed setting or setup changes (a new model clears the effort). A failed
+ * first read keeps the rows disabled; a failed refresh keeps the last config.
  */
 function useLiveSetting(projectPath: string, agentId: string) {
-  const [config, setConfig] = useState<DurableAgentConfig | null>(null);
-  const [saving, setSaving] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [nonce, setNonce] = useState(0);
-  useEffect(() => {
-    let cancelled = false;
-    const load = () => {
-      window.clubhouse.agent.getDurableConfig(projectPath, agentId)
-        .then((c) => { if (!cancelled) setConfig(c ?? null); })
-        .catch(() => { /* telemetry-exempt: a failed first read keeps the rows disabled; a failed refresh keeps the last config read */ });
-    };
-    load();
-    const off = managed().onChanged(load);
-    return () => { cancelled = true; off(); };
-  }, [projectPath, agentId, nonce]);
+  const { value: config, reload } = useLive<DurableAgentConfig | null>(() => window.clubhouse.agent.getDurableConfig(projectPath, agentId), [projectPath, agentId]);
+  const { busy: saving, error, run } = useManagedAction();
   const save = async (settings: ManagedTemplateSettings) => {
-    setSaving(true);
-    setError(null);
-    try {
-      await unwrap(managed().applySettings(projectPath, agentId, settings));
-    } catch (err) {
-      // telemetry-exempt: shown under the row, which goes back to the saved value.
-      setError(errorText(err));
-    } finally {
-      setSaving(false);
-      setNonce((n) => n + 1);
-    }
+    await run(() => unwrap(managed().applySettings(projectPath, agentId, settings)));
+    // An error shows under the row, which goes back to the saved value.
+    reload();
   };
   return { config, saving, error, save };
 }
 
 /** Effort, for the model and CLI it runs. Changing either clears it, as main does. */
-export function ManagedEffortField({ projectPath, agentId, orchestrator, model, disabled }: {
+export function ManagedEffortField({ projectPath, agentId, orchestrator, model }: {
   projectPath: string;
   agentId: string;
   orchestrator: string;
   model: string;
-  disabled?: boolean;
 }) {
   const { config, saving, error, save } = useLiveSetting(projectPath, agentId);
   const { levelsFor, loading } = useModelEfforts(orchestrator, projectPath);
@@ -76,7 +55,7 @@ export function ManagedEffortField({ projectPath, agentId, orchestrator, model, 
         id={id}
         value={value}
         levels={levels}
-        disabled={disabled || !config || saving || loading || (levels.length === 0 && !value)}
+        disabled={!config || saving || loading || (levels.length === 0 && !value)}
         className={selectClass}
         onChange={(next) => void save({ effort: next || null })}
       />
@@ -102,7 +81,7 @@ export function ManagedIdleSleepField({ projectPath, agentId }: { projectPath: s
 }
 
 /** The template its helpers start from when start_helper names none. */
-export function ManagedHelperTemplateField({ projectPath, agentId, disabled }: { projectPath: string; agentId: string; disabled?: boolean }) {
+export function ManagedHelperTemplateField({ projectPath, agentId }: { projectPath: string; agentId: string }) {
   const { config, saving, error, save } = useLiveSetting(projectPath, agentId);
   const id = useId();
   return (
@@ -110,7 +89,7 @@ export function ManagedHelperTemplateField({ projectPath, agentId, disabled }: {
       <HelperTemplateSelect
         id={id}
         value={config?.helperTemplateId ?? ''}
-        disabled={disabled || !config || saving}
+        disabled={!config || saving}
         className={selectClass}
         onChange={(next) => void save({ helperTemplateId: next || null })}
       />

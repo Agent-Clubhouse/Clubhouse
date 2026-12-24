@@ -22,18 +22,19 @@
  */
 import { randomUUID } from 'crypto';
 import {
-  REMOTE_VOICE_CATALOG_PATH, REMOTE_VOICE_RESUME_MAX, REMOTE_VOICE_SESSION_PATH, availabilityFromCatalog, groupAvailabilityFromCatalog, isRemoteVoiceRefusalCode, isRemoteVoiceRestartResponse,
-  isRemoteVoiceStartResponse, isSafeRemoteVoiceId, parseRemoteVoiceEvent, remoteVoiceGroupCuePath, remoteVoiceGroupDelegationPath, remoteVoiceGroupRelayPath, remoteVoiceOfferPath, remoteVoiceSessionPath,
-  type RemoteVoiceAvailabilityResult, type RemoteVoiceErrorCode, type RemoteVoiceEvent, type RemoteVoiceRestartResult, type RemoteVoiceStartRequest,
+  REMOTE_VOICE_CATALOG_PATH, REMOTE_VOICE_RESUME_MAX, REMOTE_VOICE_SESSION_PATH, availabilityFromCatalog, isRemoteVoiceRefusalCode,
+  isRemoteVoiceStartResponse, isSafeRemoteVoiceId, parseRemoteVoiceEvent, remoteVoiceSessionPath,
+  type RemoteVoiceAvailabilityResult, type RemoteVoiceErrorCode, type RemoteVoiceEvent, type RemoteVoiceStartRequest,
   type RemoteVoiceStartResult,
 } from '../../shared/voice-remote';
 import { VOICE_DISCLOSURE_VERSION, VOICE_OFFER_MAX_CHARS } from '../../shared/voice';
 import {
-  VOICE_BROKER_HEARTBEAT_MS, VOICE_BROKER_HEARTBEAT_SEQ_MAX, isVoiceBrokerHeartbeat, type VoiceBrokerGroupCue, type VoiceBrokerGroupRelay, type VoiceBrokerGroupStart, type VoiceBrokerHeartbeat,
+  VOICE_BROKER_HEARTBEAT_MS, VOICE_BROKER_HEARTBEAT_SEQ_MAX, isVoiceBrokerHeartbeat, type VoiceBrokerHeartbeat,
 } from '../../shared/voice-broker';
+import { listenerSet } from '../util/listener-set';
 
 export interface RemoteVoiceRequest {
-  method: 'GET' | 'POST' | 'DELETE' | 'PUT';
+  method: 'GET' | 'POST' | 'DELETE';
   path: string;
   body?: string;
   headers?: Record<string, string>;
@@ -50,8 +51,6 @@ export interface RemoteVoiceDeps {
   peerState(machine: string): 'connected' | 'offline' | 'unpaired';
   isVoiceEnabled(): boolean;
   isDisclosureAccepted(): boolean;
-  /** The paired connection carries PUT. Without it, an ICE restart is renegotiate_unsupported and the caller resumes. */
-  supportsPut: boolean;
   log(level: 'info' | 'warn', msg: string, meta: Record<string, string | number | boolean>): void;
   /** Sends a frame to the host on the paired event connection. Fire-and-forget; the host never answers a heartbeat. */
   sendFrame?(machine: string, frame: VoiceBrokerHeartbeat): void;
@@ -64,8 +63,6 @@ export type RemoteVoiceOwner = number;
 
 const START_TIMEOUT_MS = 20_000;
 const STOP_TIMEOUT_MS = 10_000;
-/** A group delegation verdict is only useful inside the host's wait (VOICE_BROKER_GROUP_DELEGATION_WAIT_MS). */
-const VERDICT_TIMEOUT_MS = 3_000;
 /** The answer is at most an SDP plus a little JSON. */
 const MAX_RESPONSE = VOICE_OFFER_MAX_CHARS + 4_096;
 /** The catalog: providers with their voices, and the availability block. */
@@ -88,11 +85,9 @@ interface Session {
   heartbeat: ReturnType<typeof setInterval> | null;
 }
 
-type Listener = (owner: RemoteVoiceOwner, machine: string, event: RemoteVoiceEvent) => void;
-
 export class RemoteVoiceCaller {
   private readonly sessions = new Map<string, Session>();
-  private readonly listeners = new Set<Listener>();
+  private readonly listeners = listenerSet<[owner: RemoteVoiceOwner, machine: string, event: RemoteVoiceEvent]>();
   private readonly newId: () => string;
   private readonly now: () => number;
 
@@ -101,20 +96,10 @@ export class RemoteVoiceCaller {
     this.now = deps.now ?? Date.now;
   }
 
-  onEvent(listener: Listener): () => void {
-    this.listeners.add(listener);
-    return () => { this.listeners.delete(listener); };
-  }
+  readonly onEvent = this.listeners.on;
 
-  /**
-   * Starts a call, or resumes the owner's dropped one when resumeOf names it.
-   * With `group`, the call is one leg of a group call this computer hosts
-   * (docs/contracts/voice-group-v1.md §4): the host checks its own group calls
-   * switch and keeps no call log of its own for it.
-   */
-  async start(
-    owner: RemoteVoiceOwner, machine: string, offerSdp: string, resumeOf?: string, group?: VoiceBrokerGroupStart,
-  ): Promise<RemoteVoiceStartResult> {
+  /** Starts a call, or resumes the owner's dropped one when resumeOf names it. */
+  async start(owner: RemoteVoiceOwner, machine: string, offerSdp: string, resumeOf?: string): Promise<RemoteVoiceStartResult> {
     const machineKey = machine.toLowerCase();
     if (!this.deps.isVoiceEnabled()) return this.refuse(machineKey, 'off');
     if (!this.deps.isDisclosureAccepted()) return this.refuse(machineKey, 'disclosure');
@@ -138,8 +123,6 @@ export class RemoteVoiceCaller {
       clientSessionId: this.newId(),
       disclosureVersion: VOICE_DISCLOSURE_VERSION,
       ...(resumeOf !== undefined && { resumeOf }),
-      // A group leg says it can read the provider reason, so an Azure host answers it by name.
-      ...(group !== undefined && { capabilities: ['provider_reason'], group }),
     };
     let response: { status: number; body: Buffer };
     try {
@@ -168,7 +151,7 @@ export class RemoteVoiceCaller {
    * read fresh from the host's catalog every time, never kept. Advisory; a
    * start is checked again there.
    */
-  async availability(machine: string, capabilities: readonly ('provider_reason' | 'group_call')[] = []): Promise<RemoteVoiceAvailabilityResult> {
+  async availability(machine: string): Promise<RemoteVoiceAvailabilityResult> {
     const machineKey = machine.toLowerCase();
     if (!this.deps.isVoiceEnabled()) return { ok: false, code: 'off' };
     const peer = this.deps.peerState(machineKey);
@@ -176,19 +159,15 @@ export class RemoteVoiceCaller {
     if (peer === 'offline') return { ok: false, code: 'unreachable' };
     let response: { status: number; body: Buffer };
     try {
-      const path = capabilities.length > 0 ? `${REMOTE_VOICE_CATALOG_PATH}?capabilities=${capabilities.join(',')}` : REMOTE_VOICE_CATALOG_PATH;
-      response = await this.deps.request(machineKey, { method: 'GET', path, timeoutMs: STOP_TIMEOUT_MS, maxResponseBytes: CATALOG_MAX });
+      response = await this.deps.request(machineKey, { method: 'GET', path: REMOTE_VOICE_CATALOG_PATH, timeoutMs: STOP_TIMEOUT_MS, maxResponseBytes: CATALOG_MAX });
     } catch (err) {
       // telemetry-exempt: answered as 'unreachable'; only the error's kind is logged.
       this.deps.log('info', 'Remote voice availability unreadable', { machine: machineKey, kind: errorKind(err) });
       return { ok: false, code: 'unreachable' };
     }
     if (response.status < 200 || response.status >= 300) return { ok: false, code: refusalCode(response) };
-    const body = parseJson(response.body);
-    const availability = availabilityFromCatalog(body);
-    if (!availability) return { ok: false, code: 'bad_answer' };
-    const group = capabilities.includes('group_call') ? groupAvailabilityFromCatalog(body) : null;
-    return group ? { ok: true, availability, group } : { ok: true, availability };
+    const availability = availabilityFromCatalog(parseJson(response.body));
+    return availability ? { ok: true, availability } : { ok: false, code: 'bad_answer' };
   }
 
   /** Hangs up: DELETE on the host. Only the owner's own session. Never throws. */
@@ -198,84 +177,6 @@ export class RemoteVoiceCaller {
     this.forget(sessionId);
     if (session.ended) return;
     await this.hangUp(session.machine, sessionId);
-  }
-
-  /**
-   * This computer hosts the group call: its verdict on one of a group leg's
-   * delegations (voice.group.delegation), POSTed to the leg's host. Only the
-   * owner's own live session. Never throws: a verdict that doesn't arrive
-   * is a no there (the host declines after its wait).
-   */
-  async answerGroupDelegation(owner: RemoteVoiceOwner, sessionId: string, delegationId: string, proceed: boolean): Promise<void> {
-    const session = this.sessions.get(sessionId);
-    if (!session || session.owner !== owner || session.ended || !isSafeRemoteVoiceId(delegationId)) return;
-    try {
-      const response = await this.deps.request(session.machine, {
-        method: 'POST', path: remoteVoiceGroupDelegationPath(sessionId), body: JSON.stringify({ delegationId, proceed }),
-        headers: { 'content-type': 'application/json' }, timeoutMs: VERDICT_TIMEOUT_MS, maxResponseBytes: 4_096,
-      });
-      if (response.status < 200 || response.status >= 300) {
-        this.deps.log('info', 'Group delegation verdict refused by the host', { machine: session.machine, status: response.status });
-      }
-    } catch (err) {
-      // telemetry-exempt: the host declines a delegation with no verdict; only the error's kind is logged.
-      this.deps.log('info', 'Group delegation verdict not delivered', { machine: session.machine, kind: errorKind(err) });
-    }
-  }
-
-  /**
-   * Phase 3 (#5640): this computer hosts the group call; the other
-   * Dispatcher's finished words for one of its legs, POSTed to that leg's
-   * host. Only the owner's own live session. Never throws, and never logs the
-   * words: false when they didn't arrive.
-   */
-  async relayToGroupLeg(owner: RemoteVoiceOwner, sessionId: string, relay: VoiceBrokerGroupRelay): Promise<boolean> {
-    const session = this.sessions.get(sessionId);
-    if (!session || session.owner !== owner || session.ended) return false;
-    try {
-      const response = await this.deps.request(session.machine, {
-        method: 'POST', path: remoteVoiceGroupRelayPath(sessionId), body: JSON.stringify({ callId: relay.callId, from: relay.from, text: relay.text }),
-        headers: { 'content-type': 'application/json' }, timeoutMs: VERDICT_TIMEOUT_MS, maxResponseBytes: 4_096,
-      });
-      if (response.status < 200 || response.status >= 300) {
-        this.deps.log('info', 'Group relay refused by the host', { machine: session.machine, status: response.status });
-        return false;
-      }
-      const body = parseJson(response.body);
-      return !!body && typeof body === 'object' && (body as { applied?: unknown }).applied === true;
-    } catch (err) {
-      // telemetry-exempt: a relay that doesn't arrive is skipped; only the error's kind is logged.
-      this.deps.log('info', 'Group relay not delivered', { machine: session.machine, kind: errorKind(err) });
-      return false;
-    }
-  }
-
-  /**
-   * #5640 D2 hand-off (voice-group-v1 §21): this computer hosts the group
-   * call; the offer-the-floor cue for one of its legs, POSTed to that leg's
-   * host as exactly { callId, cueSeq, from }. Only the owner's own live
-   * session. Never throws, never retried, and never logs the label: false
-   * when it didn't apply there.
-   */
-  async cueGroupLeg(owner: RemoteVoiceOwner, sessionId: string, cue: VoiceBrokerGroupCue): Promise<boolean> {
-    const session = this.sessions.get(sessionId);
-    if (!session || session.owner !== owner || session.ended) return false;
-    try {
-      const response = await this.deps.request(session.machine, {
-        method: 'POST', path: remoteVoiceGroupCuePath(sessionId), body: JSON.stringify({ callId: cue.callId, cueSeq: cue.cueSeq, from: cue.from }),
-        headers: { 'content-type': 'application/json' }, timeoutMs: VERDICT_TIMEOUT_MS, maxResponseBytes: 4_096,
-      });
-      if (response.status < 200 || response.status >= 300) {
-        this.deps.log('info', 'Group cue refused by the host', { machine: session.machine, status: response.status });
-        return false;
-      }
-      const body = parseJson(response.body);
-      return !!body && typeof body === 'object' && (body as { applied?: unknown }).applied === true;
-    } catch (err) {
-      // telemetry-exempt: a cue that doesn't arrive is not retried; only the error's kind is logged.
-      this.deps.log('info', 'Group cue not delivered', { machine: session.machine, kind: errorKind(err) });
-      return false;
-    }
   }
 
   /**
@@ -304,32 +205,6 @@ export class RemoteVoiceCaller {
     } catch {
       // telemetry-exempt: host's safety cap ends the call if the frame can't be sent.
     }
-  }
-
-  /** ICE restart: a new offer for the same session. */
-  async restart(owner: RemoteVoiceOwner, sessionId: string, offerSdp: string): Promise<RemoteVoiceRestartResult> {
-    const session = this.sessions.get(sessionId);
-    if (!session || session.owner !== owner || session.ended) return { ok: false, code: 'session_gone' };
-    if (typeof offerSdp !== 'string' || !offerSdp.startsWith('v=0') || offerSdp.length > VOICE_OFFER_MAX_CHARS) return { ok: false, code: 'failed' };
-    if (!this.deps.supportsPut) return { ok: false, code: 'renegotiate_unsupported' };
-    let response: { status: number; body: Buffer };
-    try {
-      response = await this.deps.request(session.machine, {
-        method: 'PUT', path: remoteVoiceOfferPath(sessionId), body: JSON.stringify({ sessionId, offerSdp }),
-        headers: { 'content-type': 'application/json' }, timeoutMs: START_TIMEOUT_MS, maxResponseBytes: MAX_RESPONSE,
-      });
-    } catch (err) {
-      // telemetry-exempt: answered as 'unreachable'; only the error's kind is logged.
-      this.deps.log('warn', 'Remote voice restart failed', { machine: session.machine, kind: errorKind(err) });
-      return { ok: false, code: 'unreachable' };
-    }
-    if (response.status < 200 || response.status >= 300) {
-      const code = refusalCode(response);
-      this.deps.log('info', 'Remote voice restart refused', { machine: session.machine, code, status: response.status });
-      return { ok: false, code };
-    }
-    const parsed = parseJson(response.body);
-    return isRemoteVoiceRestartResponse(parsed) ? { ok: true, answerSdp: parsed.answerSdp } : { ok: false, code: 'bad_answer' };
   }
 
   /** The window's page went away: hang up everything it owns. */
@@ -362,9 +237,7 @@ export class RemoteVoiceCaller {
       session.ended = true;
       this.deps.log('info', 'Remote voice call ended by its host', { machine: machineKey, reason: event.reason });
     }
-    for (const listener of [...this.listeners]) {
-      try { listener(session.owner, machineKey, event); } catch { /* telemetry-exempt: one listener failing must not stop the others */ }
-    }
+    this.listeners.emitToCurrent(session.owner, machineKey, event);
     if (event.type === 'voice.ended') this.forget(event.sessionId);
     return true;
   }

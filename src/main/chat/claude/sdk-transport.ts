@@ -1,7 +1,7 @@
 import { withTimeout, settleWithin } from '../../services/timing';
 import { installationOf } from '../../services/mcp-installations/launch-plan';
 import { StringDecoder } from 'string_decoder';
-import { ChatNonAdmissionError } from '../../../shared/chat/runtime';
+import { refusedBeforeWrite } from '../../../shared/chat/runtime';
 import { LogRedactor } from '../../../shared/log-redaction';
 import type { ChildProcess } from 'child_process';
 import type {
@@ -16,6 +16,7 @@ import type { ClaudePermissionMode } from './events';
 import { initializedFromWire, type ClaudeWireMessage } from './normalizer';
 import { loadClaudeAgentSdk } from './sdk-loader';
 import { stopStructuredChild } from '../../orchestrators/adapters/stop-structured-child';
+import { hasExited, killStructuredChild } from '../../orchestrators/adapters/structured-spawn';
 import { throwIfStartAborted, untilStartAborted } from '../../orchestrators/adapters/start-abort';
 import { buildClaudeEnv, spawnClaude } from './spawn';
 import {
@@ -25,6 +26,7 @@ import {
   toWireUserMessage,
   type ClaudeAppliedSettings,
   type ClaudeEffort,
+  type ClaudeTransport,
   type ClaudeTransportLog,
   type ClaudeTransportOptions,
   type ClaudeUserInput,
@@ -38,16 +40,15 @@ const CLOSE_GRACE_MS = 5_000;
 /**
  * Clubhouse's own budget for the SDK's `initialize` handshake
  * (`query.initializationResult()`), independent of anything the SDK enforces.
- * The same as stream-json's control timeout for the same request: it covers
- * real starts too (resume, MCP servers, a command prefix), not just the probe.
- * Past it, start() closes the query (which kills the CLI) and throws
- * ClaudeStartupTimeoutError, so preflight fails and the fallback chain moves
- * on to stream-json, then the terminal. Model turns have no such deadline.
+ * It covers real starts too (resume, MCP servers, a command prefix), not just
+ * the probe. Past it, start() closes the query (which kills the CLI) and throws
+ * ClaudeStartupTimeoutError, so preflight fails and the agent opens in the
+ * terminal. Model turns have no such deadline.
  */
 export const SDK_INIT_TIMEOUT_MS = 30_000;
 
 /**
- * Default Claude chat transport: the Claude Agent SDK's `query()` with
+ * The Claude chat transport: the Claude Agent SDK's `query()` with
  * streaming input, pointed at the user's own `claude`
  * (docs/structured-chat-research.md §7 "SdkTransport").
  *
@@ -55,8 +56,7 @@ export const SDK_INIT_TIMEOUT_MS = 30_000;
  * is never used: `pathToClaudeCodeExecutable` is always the user's install,
  * and the process is spawned through Clubhouse's own spawn rules.
  */
-export class ClaudeSdkTransport extends ClaudeTransportBase {
-  readonly kind = 'sdk' as const;
+export class ClaudeSdkTransport extends ClaudeTransportBase implements ClaudeTransport {
   private readonly input = new AsyncQueue<SDKUserMessage>();
   private query: Query | null = null;
   private child: ChildProcess | null = null;
@@ -95,18 +95,12 @@ export class ClaudeSdkTransport extends ClaudeTransportBase {
       mcpServers: opts.mcpServers as Options['mcpServers'],
       mcpServersDelivery: 'argv',
       resume: opts.resume,
-      ...(opts.continueLatest === true && !opts.resume && { continue: true }),
-      forkSession: opts.forkSession,
-      resumeSessionAt: opts.resumeSessionAt,
       includePartialMessages: opts.includePartialMessages ?? true,
       // Keep Claude Code's own prompt, as the TUI does; omitting it gives an empty prompt.
       systemPrompt: { type: 'preset', preset: 'claude_code', append: opts.appendSystemPrompt },
       allowedTools: opts.allowedTools,
-      disallowedTools: opts.disallowedTools,
-      additionalDirectories: opts.additionalDirectories,
-      ...(opts.persistSession === false && { persistSession: false }),
       canUseTool: async (toolName, input, o) => {
-        const requestId = this.chatRequestId((o as { requestId?: string }).requestId ?? o.toolUseID);
+        const requestId = this.chatRequestId();
         // The SDK passes these at run time but leaves them out of its public types.
         const extra = o as { decisionReasonType?: unknown; decisionReasonCode?: unknown };
         const result = await this.awaitPermission({
@@ -119,11 +113,9 @@ export class ClaudeSdkTransport extends ClaudeTransportBase {
           title: o.title,
           description: o.description,
           displayName: o.displayName,
-          blockedPath: o.blockedPath,
           decisionReason: o.decisionReason,
           decisionReasonType: typeof extra.decisionReasonType === 'string' ? extra.decisionReasonType : undefined,
           decisionReasonCode: typeof extra.decisionReasonCode === 'string' ? extra.decisionReasonCode : undefined,
-          agentId: o.agentID,
         }, o.signal);
         // Cancelled by the CLI: the SDK drops this answer, but canUseTool must return one.
         return (result ?? { behavior: 'deny', message: 'Request cancelled', toolUseID: o.toolUseID }) as PermissionResult;
@@ -225,12 +217,8 @@ export class ClaudeSdkTransport extends ClaudeTransportBase {
   private async childExit(): Promise<{ code: number | null; signal: NodeJS.Signals | null }> {
     const child = this.child;
     if (!child) return { code: null, signal: null };
-    if (child.exitCode === null && child.signalCode === null) {
-      await new Promise<void>((resolve) => {
-        const timer = setTimeout(resolve, CLOSE_GRACE_MS);
-        timer.unref?.();
-        child.once('exit', () => { clearTimeout(timer); resolve(); });
-      });
+    if (!hasExited(child)) {
+      await settleWithin(new Promise<void>((resolve) => { child.once('exit', () => resolve()); }), CLOSE_GRACE_MS, undefined, { unref: true });
     }
     return { code: child.exitCode, signal: child.signalCode };
   }
@@ -238,10 +226,7 @@ export class ClaudeSdkTransport extends ClaudeTransportBase {
   send(input: ClaudeUserInput, onBeforeWrite?: () => void): void {
     this.logRedactor.remember(input);
     if (!this.query || this.isEnded) {
-      throw new ChatNonAdmissionError('Claude SDK session is not running', {
-        stage: 'before_write',
-        code: 'session_not_open',
-      });
+      throw refusedBeforeWrite('Claude SDK session is not running', 'session_not_open');
     }
     const wire = toWireUserMessage(input, this.sessionId) as unknown as SDKUserMessage;
     onBeforeWrite?.();
@@ -284,14 +269,11 @@ export class ClaudeSdkTransport extends ClaudeTransportBase {
   }
 
   async mcpServerStatus(): Promise<unknown> {
-    // Typed in the SDK this repo pins; checked anyway, so an older SDK just has no reasons to give.
-    const query = this.requireQuery() as Partial<Pick<Query, 'mcpServerStatus'>>;
-    if (typeof query.mcpServerStatus !== 'function') return undefined;
-    return query.mcpServerStatus();
+    return this.requireQuery().mcpServerStatus();
   }
 
   hasExited(): boolean {
-    return this.processExitObserved || !!this.child && (this.child.exitCode != null || this.child.signalCode != null);
+    return this.processExitObserved || (!!this.child && hasExited(this.child));
   }
 
   async stopForRestart(): Promise<{ exitConfirmed: boolean }> {
@@ -307,7 +289,7 @@ export class ClaudeSdkTransport extends ClaudeTransportBase {
       const exited = await settleWithin(this.pump?.then(() => true), CLOSE_GRACE_MS, false, { unref: true });
       // The stream can end while the process lives on, so ask the process too (#4412).
       const child = this.child;
-      if (!exited || (child && child.exitCode === null && child.signalCode === null)) {
+      if (!exited || (child && !hasExited(child))) {
         this.log('warn', 'Claude did not exit after stdin closed; closing query');
         // query.close() kills only its direct child, which on Windows is a .cmd shim's cmd.exe.
         const stopped = child && stopStructuredChild(child, { endStdin: false });
@@ -323,28 +305,21 @@ export class ClaudeSdkTransport extends ClaudeTransportBase {
     }
   }
 
+  /**
+   * End a CLI that was only asked a question: no prompt was sent, so there is
+   * nothing to let it finish. close() would first wait for it to exit by itself.
+   */
+  async kill(): Promise<void> {
+    const killed = this.child && killStructuredChild(this.child, { endStdin: false });
+    this.query?.close();
+    await killed;
+    this.logRedactor.endRun();
+  }
+
   private requireQuery(): Query {
     if (!this.query || this.isEnded) throw new Error('Claude SDK session is not running');
     return this.query;
   }
-}
-
-/**
- * Session helpers over the CLI's on-disk JSONL (SDK `listSessions` / `getSessionMessages`).
- *
- * `includeWorktrees` defaults to false here (the SDK defaults to true): each
- * Clubhouse agent runs in its own worktree, so its sessions are the ones for
- * that cwd. Including worktrees also makes the SDK resolve and run
- * `git worktree list`, which can take seconds on Windows.
- */
-export async function listClaudeSessions(cwd: string, opts?: { limit?: number; offset?: number; includeWorktrees?: boolean }) {
-  const sdk = await loadClaudeAgentSdk();
-  return sdk.listSessions({ dir: cwd, limit: opts?.limit, offset: opts?.offset, includeWorktrees: opts?.includeWorktrees ?? false });
-}
-
-export async function readClaudeSession(sessionId: string, cwd: string, opts?: { limit?: number; offset?: number }) {
-  const sdk = await loadClaudeAgentSdk();
-  return sdk.getSessionMessages(sessionId, { dir: cwd, limit: opts?.limit, offset: opts?.offset });
 }
 
 /**

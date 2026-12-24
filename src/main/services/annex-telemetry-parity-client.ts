@@ -1,11 +1,11 @@
-/** Another computer's telemetry settings and history upload (#4665). Its answers hold no credentials, and nothing it adds is passed on. */
+/** Another computer's telemetry settings (#4665). Its answers hold no credentials, and nothing it adds is passed on. */
 import { TELEMETRY_LEVELS } from '../../shared/telemetry/attributes';
 import {
-  TELEMETRY_FILTER_PRESETS, type BackfillOffer, type BackfillRange, type BackfillStatus, type TelemetryDestinationKind,
+  TELEMETRY_FILTER_PRESETS,
 } from '../../shared/telemetry/settings-types';
 import * as wire from '../../shared/remote-telemetry-parity';
 import {
-  answer, bool, count, hostCalls, listOf, matching, need, nullable, num, oneOf, onlyTrue, optional, record, text, type HostSend, type Read,
+  answer, bool, count, hostCalls, listOf, matching, need, num, oneOf, optional, record, text, type HostSend, type Read,
 } from './annex-host-call';
 import { isRecord } from '../../shared/records';
 
@@ -31,11 +31,6 @@ const enableResult: Read<wire.RemoteTelemetryEnableResult> = value => (
   isRecord(value) && value.ok === false && value.reason === 'needs_confirmation' && Array.isArray(value.needs) ? unconfirmed(value) : actionResult(value)
 );
 
-const offer: Read<BackfillOffer> = record({ destinationId: destinationKind, until: num, oldest: num, days: num, bytes: num, resuming: onlyTrue });
-const backfill: Read<BackfillStatus> = record({
-  destinationId: destinationKind, state: oneOf('running', 'done', 'failed', 'cancelled'), spans: num, logs: num, metricPoints: num, filtered: num, runsDone: num, runsTotal: num, reason: optional(text),
-});
-
 const fits = (value: unknown, maxBytes: number): value is string => typeof value === 'string' && Buffer.byteLength(value, 'utf8') <= maxBytes;
 const filled = (value: unknown, maxBytes: number): value is string => fits(value, maxBytes) && value.trim().length > 0;
 
@@ -50,11 +45,6 @@ function withAck(body: object, ack: wire.RemoteTelemetrySaveAcknowledgements | u
 
 export function telemetryParityCalls(send: HostSend) {
   const host = hostCalls(send);
-  const needDestination = (destination: TelemetryDestinationKind) => need(wire.isValidTelemetryDestinationKind(destination), 'telemetry destination');
-  const settle = async (machine: string, destination: TelemetryDestinationKind, path: (destination: TelemetryDestinationKind) => string, what: string): Promise<void> => {
-    needDestination(destination);
-    await host.post(machine, path(destination), {}, answer(what, record({ ok: oneOf(true) })));
-  };
   return {
     async requestAppTelemetryStatus(machine: string): Promise<wire.RemoteTelemetryStatus> {
       return (await host.get(machine, wire.TELEMETRY_STATUS_PATH, answer('telemetry status', record({ status })))).status;
@@ -78,21 +68,5 @@ export function telemetryParityCalls(send: HostSend) {
     async requestAppTelemetryClearOtlp(machine: string): Promise<wire.RemoteTelemetryActionResult> {
       return host.post(machine, wire.TELEMETRY_CLEAR_OTLP_PATH, {}, answer('telemetry clear-otlp', actionResult));
     },
-    async requestAppTelemetryBackfillOffer(machine: string, destination: TelemetryDestinationKind): Promise<BackfillOffer | null> {
-      needDestination(destination);
-      return (await host.get(machine, wire.telemetryBackfillOfferPath(destination), answer('telemetry backfill-offer', record({ offer: nullable(offer) })))).offer;
-    },
-    async requestAppTelemetryBackfillStatus(machine: string, destination: TelemetryDestinationKind): Promise<BackfillStatus | null> {
-      needDestination(destination);
-      return (await host.get(machine, wire.telemetryBackfillStatusPath(destination), answer('telemetry backfill-status', record({ status: nullable(backfill) })))).status;
-    },
-    async requestAppTelemetryBackfillStart(machine: string, destination: TelemetryDestinationKind, range: BackfillRange): Promise<wire.RemoteBackfillStartResponse> {
-      needDestination(destination);
-      need(wire.isValidBackfillRange(range), 'backfill range');
-      const started = await host.post(machine, wire.telemetryBackfillStartPath(destination), { range }, answer('telemetry backfill-start', record({ ok: bool, reason: optional(text) })));
-      return started.ok ? { ok: true } : started;
-    },
-    requestAppTelemetryBackfillCancel: (machine: string, destination: TelemetryDestinationKind) => settle(machine, destination, wire.telemetryBackfillCancelPath, 'telemetry backfill-cancel'),
-    requestAppTelemetryBackfillDismiss: (machine: string, destination: TelemetryDestinationKind) => settle(machine, destination, wire.telemetryBackfillDismissPath, 'telemetry backfill-dismiss'),
   };
 }

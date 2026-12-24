@@ -4,8 +4,10 @@
  */
 
 import { isMachineFingerprint } from './agent-address';
+import { hasAsciiControl } from './ascii-control';
 import { QUOTA_CALIBRATION_PLANS } from './helper-burn-pressure';
 import { isRecord } from './records';
+import { closedRecord, copyFields, isBoolean, listOf, nullable, oneOf, optional, whole, type Check, type Checked } from './shapes';
 
 export const PACING_COHORT_RETENTION_MS = 30 * 24 * 60 * 60_000;
 export const PACING_MAX_PAIRS = 128;
@@ -71,15 +73,11 @@ export interface PersistedPacingCohort {
 }
 
 const finite = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
-const bp = (v: unknown): v is number => finite(v) && Number.isInteger(v) && v >= 0 && v <= 10_000;
-function publicKey(v: unknown): v is string {
-  if (typeof v !== 'string' || v.length === 0 || v.length > 200
-    || ['__proto__', 'constructor', 'prototype'].includes(v)) return false;
-  for (let i = 0; i < v.length; i++) {
-    const code = v.charCodeAt(i);
-    if (code < 0x20 || code === 0x7f || v[i] === '@' || v[i] === '/' || v[i] === '\\') return false;
-  }
-  return true;
+const bp = whole(0, 10_000);
+/** A provider, pool or window name that is safe as an object key and holds no path or address. */
+export function isQuotaKey(v: unknown): v is string {
+  return typeof v === 'string' && v.length > 0 && v.length <= 200
+    && !['__proto__', 'constructor', 'prototype'].includes(v) && !hasAsciiControl(v) && !/[@/\\]/.test(v);
 }
 
 /** The same bounded allowlist protects disk loads and tracker imports. */
@@ -87,7 +85,7 @@ export function normalizePacingCohorts(raw: unknown, now: number): PersistedPaci
   if (!Array.isArray(raw)) return [];
   const cohorts = new Map<string, PersistedPacingCohort>();
   for (const row of raw) {
-    if (!isRecord(row) || !publicKey(row.provider) || !publicKey(row.modelGroup)
+    if (!isRecord(row) || !isQuotaKey(row.provider) || !isQuotaKey(row.modelGroup)
       || typeof row.plan !== 'string' || (row.plan !== 'unknown' && !QUOTA_CALIBRATION_PLANS.some((p) => p === row.plan))
       || !finite(row.touchedAtMs) || row.touchedAtMs < now - PACING_COHORT_RETENTION_MS || row.touchedAtMs > now || !Array.isArray(row.pairs)) continue;
     const pairs = row.pairs.filter((p): p is PersistedPacingCohort['pairs'][number] => isRecord(p)
@@ -144,8 +142,10 @@ export const PEER_FORECAST_USED_SKEW_MAX_BP = 4_000;
 const SHARED_QUOTA_MAX_PEERS = 200;
 const SHARED_QUOTA_MAX_PROVIDERS_PER_PEER = 32;
 
-export type BurnConfidence = 'qualified' | 'insufficient';
-export type PeerCoverage = 'local_only' | 'complete' | 'partial';
+const isConfidence = oneOf('qualified', 'insufficient');
+export type BurnConfidence = Checked<typeof isConfidence>;
+const isPeerCoverage = oneOf('local_only', 'complete', 'partial');
+export type PeerCoverage = Checked<typeof isPeerCoverage>;
 export type PeerPoolRejectionReason =
   | 'not_shared'
   | 'stale'
@@ -178,155 +178,96 @@ export interface ProviderBurnDecomposition {
   residualIntervalCount: number;
 }
 
-export interface PeerFiveHourSnapshot {
-  usedBp: number;
-  resetsAtMs: number | null;
-  limitReached?: boolean;
-}
+const count = whole(0, 10_000);
+const peers = whole(0, SHARED_QUOTA_MAX_PEERS);
+const timestamp = nullable(whole(0));
+const rate = nullable((v: unknown): v is number => finite(v) && v >= 0 && v <= BURN_RATE_MAX_BP_PER_HR);
+const bpOrMore = nullable(whole(0, 10_000_000));
 
-/** Allowlisted, account-identifier-free wire entry for one peer provider/pool. */
-export interface PeerPoolForecast {
-  provider: string;
-  pool: string;
+const FIVE_HOUR_FIELDS = {
+  usedBp: bp,
+  resetsAtMs: timestamp,
+  limitReached: optional(isBoolean),
+};
+const isPeerFiveHour = closedRecord(FIVE_HOUR_FIELDS);
+export type PeerFiveHourSnapshot = Checked<typeof isPeerFiveHour>;
+
+const POOL_FIELDS = {
+  provider: isQuotaKey,
+  pool: isQuotaKey,
   /** Closed calibration plan class (`QuotaCalibrationPlan`) or null. Never an email, org ID, or token. */
-  calibrationPlan: string | null;
-  windowKey: string;
-  asOfMs: number;
-  usedBp: number;
-  resetsAtMs: number | null;
-  limitReached?: boolean;
-  activeFixedCount: number;
-  activeHelperCount: number;
-  fixedRateBpPerHr: number | null;
-  helperRateBpPerHr: number | null;
-  residualRateBpPerHr?: number | null;
-  totalRateBpPerHr?: number | null;
-  confidence?: BurnConfidence;
-  fiveHour?: PeerFiveHourSnapshot;
-}
+  calibrationPlan: nullable<string>(oneOf('unknown', ...QUOTA_CALIBRATION_PLANS)),
+  windowKey: isQuotaKey,
+  asOfMs: whole(0),
+  usedBp: bp,
+  resetsAtMs: timestamp,
+  limitReached: optional(isBoolean),
+  activeFixedCount: count,
+  activeHelperCount: count,
+  fixedRateBpPerHr: rate,
+  helperRateBpPerHr: rate,
+  residualRateBpPerHr: optional(rate),
+  totalRateBpPerHr: optional(rate),
+  confidence: optional(isConfidence),
+  fiveHour: optional(isPeerFiveHour),
+};
+const isPeerPool = closedRecord(POOL_FIELDS);
+/** Allowlisted, account-identifier-free wire entry for one peer provider/pool. */
+export type PeerPoolForecast = Checked<typeof isPeerPool>;
 
-/** Wire payload returned by `POST /api/v1/network/quota-forecast`. */
-export interface AnnexQuotaForecastSnapshot {
-  version: 1;
+const isForecastSnapshot = closedRecord({
+  version: oneOf(1),
   /** Lowercase Annex machine fingerprint. */
-  machine: string;
-  generatedAtMs: number;
-  pools: PeerPoolForecast[];
-}
+  machine: (v: unknown): v is string => typeof v === 'string' && v === v.toLowerCase() && isMachineFingerprint(v),
+  generatedAtMs: whole(0),
+  pools: listOf(isPeerPool, PEER_FORECAST_MAX_POOLS),
+});
+/** Wire payload returned by `POST /api/v1/network/quota-forecast`. */
+export type AnnexQuotaForecastSnapshot = Checked<typeof isForecastSnapshot>;
 
 /** Opt-in per-peer/per-provider shared subscription map: lowercase machine fingerprint -> provider IDs. */
 export type SharedQuotaPoolsSetting = Record<string, string[]>;
 
+const BURN_RECEIPT_FIELDS = {
+  confidence: isConfidence,
+  usedForRanking: isBoolean,
+  pool: isQuotaKey,
+  effectiveUsedBp: bp,
+  effectiveFiveHourUsedBp: optional(bp),
+  usableWeeklyBp: bp,
+  localFixedRateBpPerHr: rate,
+  localHelperRateBpPerHr: rate,
+  localResidualRateBpPerHr: rate,
+  localTotalRateBpPerHr: rate,
+  combinedFixedRateBpPerHr: rate,
+  combinedTotalRateBpPerHr: rate,
+  combinedActiveHelperLoad: count,
+  projectedFixedToResetBp: bpOrMore,
+  steerableHeadroomBp: bpOrMore,
+  projectedUsedAtResetBp: bpOrMore,
+  projectedSurplusBp: bpOrMore,
+  projectedOvershootBp: bpOrMore,
+  demotedNoSteerableHeadroom: optional(isBoolean),
+  coastScoreBp: optional(Number.isInteger as Check<number>),
+  peerCoverage: isPeerCoverage,
+  matchedPeerCount: peers,
+  mismatchedPeerCount: optional(peers),
+};
+const isBurnReceipt = closedRecord(BURN_RECEIPT_FIELDS);
 /** Replayable burn-rate pacing receipt recorded on `AutoEvaluation`, `HelperRouting`, and `HelperDecisionRecord`. */
-export interface AutoBurnPacingReceipt {
-  confidence: BurnConfidence;
-  usedForRanking: boolean;
-  pool: string;
-  effectiveUsedBp: number;
-  effectiveFiveHourUsedBp?: number;
-  usableWeeklyBp: number;
-  localFixedRateBpPerHr: number | null;
-  localHelperRateBpPerHr: number | null;
-  localResidualRateBpPerHr: number | null;
-  localTotalRateBpPerHr: number | null;
-  combinedFixedRateBpPerHr: number | null;
-  combinedTotalRateBpPerHr: number | null;
-  combinedActiveHelperLoad: number;
-  projectedFixedToResetBp: number | null;
-  steerableHeadroomBp: number | null;
-  projectedUsedAtResetBp: number | null;
-  projectedSurplusBp: number | null;
-  projectedOvershootBp: number | null;
-  demotedNoSteerableHeadroom?: boolean;
-  coastScoreBp?: number;
-  peerCoverage: PeerCoverage;
-  matchedPeerCount: number;
-  mismatchedPeerCount?: number;
-}
-
-const hasOnlyKeys = (v: Record<string, unknown>, allowed: readonly string[]): boolean =>
-  Object.keys(v).every((k) => allowed.includes(k));
-const isInt = (v: unknown): v is number => finite(v) && Number.isInteger(v);
-const nonNegInt = (v: unknown): v is number => typeof v === 'number' && Number.isSafeInteger(v) && v >= 0;
-const nullableTimestamp = (v: unknown): v is number | null => v === null || nonNegInt(v);
-const nullableRate = (v: unknown): v is number | null =>
-  v === null || (finite(v) && v >= 0 && v <= BURN_RATE_MAX_BP_PER_HR);
-const nullableBpOrMore = (v: unknown): v is number | null =>
-  v === null || (finite(v) && Number.isInteger(v) && v >= 0 && v <= 10_000_000);
-const isConfidence = (v: unknown): v is BurnConfidence => v === 'qualified' || v === 'insufficient';
-const isPeerCoverage = (v: unknown): v is PeerCoverage => v === 'local_only' || v === 'complete' || v === 'partial';
-const isCalibrationPlanOrNull = (v: unknown): v is string | null =>
-  v === null || (typeof v === 'string' && (v === 'unknown' || QUOTA_CALIBRATION_PLANS.some((p) => p === v)));
-
-const SNAPSHOT_KEYS = ['version', 'machine', 'generatedAtMs', 'pools'] as const;
-const POOL_KEYS = [
-  'provider', 'pool', 'calibrationPlan', 'windowKey', 'asOfMs', 'usedBp', 'resetsAtMs', 'limitReached',
-  'activeFixedCount', 'activeHelperCount', 'fixedRateBpPerHr', 'helperRateBpPerHr',
-  'residualRateBpPerHr', 'totalRateBpPerHr', 'confidence', 'fiveHour',
-] as const;
-const FIVE_HOUR_KEYS = ['usedBp', 'resetsAtMs', 'limitReached'] as const;
-
-function parsePeerFiveHour(raw: unknown): PeerFiveHourSnapshot {
-  if (!isRecord(raw) || !hasOnlyKeys(raw, FIVE_HOUR_KEYS) || !bp(raw.usedBp) || !nullableTimestamp(raw.resetsAtMs)
-    || (raw.limitReached !== undefined && typeof raw.limitReached !== 'boolean')) {
-    throw new Error('Invalid quota forecast response.');
-  }
-  return {
-    usedBp: raw.usedBp,
-    resetsAtMs: raw.resetsAtMs,
-    ...(typeof raw.limitReached === 'boolean' && { limitReached: raw.limitReached }),
-  };
-}
-
-function parsePeerPoolForecast(raw: unknown): PeerPoolForecast {
-  if (!isRecord(raw) || !hasOnlyKeys(raw, POOL_KEYS)
-    || !publicKey(raw.provider) || !publicKey(raw.pool) || !publicKey(raw.windowKey)
-    || !isCalibrationPlanOrNull(raw.calibrationPlan)
-    || !nonNegInt(raw.asOfMs) || !bp(raw.usedBp) || !nullableTimestamp(raw.resetsAtMs)
-    || (raw.limitReached !== undefined && typeof raw.limitReached !== 'boolean')
-    || !nonNegInt(raw.activeFixedCount) || raw.activeFixedCount > 10_000
-    || !nonNegInt(raw.activeHelperCount) || raw.activeHelperCount > 10_000
-    || !nullableRate(raw.fixedRateBpPerHr) || !nullableRate(raw.helperRateBpPerHr)
-    || (raw.residualRateBpPerHr !== undefined && !nullableRate(raw.residualRateBpPerHr))
-    || (raw.totalRateBpPerHr !== undefined && !nullableRate(raw.totalRateBpPerHr))
-    || (raw.confidence !== undefined && !isConfidence(raw.confidence))) {
-    throw new Error('Invalid quota forecast response.');
-  }
-  const fiveHour = raw.fiveHour !== undefined ? parsePeerFiveHour(raw.fiveHour) : undefined;
-  return {
-    provider: raw.provider,
-    pool: raw.pool,
-    calibrationPlan: raw.calibrationPlan,
-    windowKey: raw.windowKey,
-    asOfMs: raw.asOfMs,
-    usedBp: raw.usedBp,
-    resetsAtMs: raw.resetsAtMs,
-    ...(typeof raw.limitReached === 'boolean' && { limitReached: raw.limitReached }),
-    activeFixedCount: raw.activeFixedCount,
-    activeHelperCount: raw.activeHelperCount,
-    fixedRateBpPerHr: raw.fixedRateBpPerHr,
-    helperRateBpPerHr: raw.helperRateBpPerHr,
-    ...(nullableRate(raw.residualRateBpPerHr) && { residualRateBpPerHr: raw.residualRateBpPerHr }),
-    ...(nullableRate(raw.totalRateBpPerHr) && { totalRateBpPerHr: raw.totalRateBpPerHr }),
-    ...(isConfidence(raw.confidence) && { confidence: raw.confidence }),
-    ...(fiveHour && { fiveHour }),
-  };
-}
+export type AutoBurnPacingReceipt = Checked<typeof isBurnReceipt>;
 
 /** Reconstruct an allowlisted peer quota forecast snapshot; never spread peer-provided fields. */
 export function parseAnnexQuotaForecastSnapshot(raw: unknown): AnnexQuotaForecastSnapshot {
-  if (!isRecord(raw) || !hasOnlyKeys(raw, SNAPSHOT_KEYS)
-    || raw.version !== 1
-    || typeof raw.machine !== 'string' || raw.machine !== raw.machine.toLowerCase() || !isMachineFingerprint(raw.machine)
-    || !nonNegInt(raw.generatedAtMs)
-    || !Array.isArray(raw.pools) || raw.pools.length > PEER_FORECAST_MAX_POOLS) {
-    throw new Error('Invalid quota forecast response.');
-  }
+  if (!isForecastSnapshot(raw)) throw new Error('Invalid quota forecast response.');
   return {
     version: 1,
     machine: raw.machine,
     generatedAtMs: raw.generatedAtMs,
-    pools: raw.pools.map(parsePeerPoolForecast),
+    pools: raw.pools.map((pool) => ({
+      ...copyFields(POOL_FIELDS, pool),
+      ...(pool.fiveHour && { fiveHour: copyFields(FIVE_HOUR_FIELDS, pool.fiveHour) }),
+    })),
   };
 }
 
@@ -342,7 +283,7 @@ export function normalizeSharedQuotaPools(raw: unknown): SharedQuotaPoolsSetting
     if (!isMachineFingerprint(normalizedMachine)) continue;
     const value = raw[key];
     if (!Array.isArray(value)) continue;
-    const providers = [...new Set(value.filter((p): p is string => publicKey(p)))].sort().slice(0, SHARED_QUOTA_MAX_PROVIDERS_PER_PEER);
+    const providers = [...new Set(value.filter((p): p is string => isQuotaKey(p)))].sort().slice(0, SHARED_QUOTA_MAX_PROVIDERS_PER_PEER);
     if (!providers.length) continue;
     if (!Object.prototype.hasOwnProperty.call(out, normalizedMachine)) {
       if (peerCount >= SHARED_QUOTA_MAX_PEERS) break;
@@ -355,57 +296,7 @@ export function normalizeSharedQuotaPools(raw: unknown): SharedQuotaPoolsSetting
   return out;
 }
 
-const BURN_RECEIPT_KEYS = [
-  'confidence', 'usedForRanking', 'pool', 'effectiveUsedBp', 'effectiveFiveHourUsedBp', 'usableWeeklyBp',
-  'localFixedRateBpPerHr', 'localHelperRateBpPerHr', 'localResidualRateBpPerHr', 'localTotalRateBpPerHr',
-  'combinedFixedRateBpPerHr', 'combinedTotalRateBpPerHr', 'combinedActiveHelperLoad',
-  'projectedFixedToResetBp', 'steerableHeadroomBp', 'projectedUsedAtResetBp', 'projectedSurplusBp', 'projectedOvershootBp',
-  'demotedNoSteerableHeadroom', 'coastScoreBp', 'peerCoverage', 'matchedPeerCount', 'mismatchedPeerCount',
-] as const;
-
 /** Strict allowlisted reader for persisted `AutoBurnPacingReceipt` entries in the decision ledger. */
 export function readAutoBurnPacingReceipt(raw: unknown): AutoBurnPacingReceipt | undefined {
-  if (!isRecord(raw) || !hasOnlyKeys(raw, BURN_RECEIPT_KEYS)) return undefined;
-  if (!isConfidence(raw.confidence) || typeof raw.usedForRanking !== 'boolean' || !publicKey(raw.pool)
-    || !bp(raw.effectiveUsedBp) || (raw.effectiveFiveHourUsedBp !== undefined && !bp(raw.effectiveFiveHourUsedBp))
-    || !bp(raw.usableWeeklyBp)
-    || !nullableRate(raw.localFixedRateBpPerHr) || !nullableRate(raw.localHelperRateBpPerHr)
-    || !nullableRate(raw.localResidualRateBpPerHr) || !nullableRate(raw.localTotalRateBpPerHr)
-    || !nullableRate(raw.combinedFixedRateBpPerHr) || !nullableRate(raw.combinedTotalRateBpPerHr)
-    || !nonNegInt(raw.combinedActiveHelperLoad) || raw.combinedActiveHelperLoad > 10_000
-    || !nullableBpOrMore(raw.projectedFixedToResetBp) || !nullableBpOrMore(raw.steerableHeadroomBp)
-    || !nullableBpOrMore(raw.projectedUsedAtResetBp) || !nullableBpOrMore(raw.projectedSurplusBp)
-    || !nullableBpOrMore(raw.projectedOvershootBp)
-    || (raw.demotedNoSteerableHeadroom !== undefined && typeof raw.demotedNoSteerableHeadroom !== 'boolean')
-    || (raw.coastScoreBp !== undefined && (!finite(raw.coastScoreBp) || !Number.isInteger(raw.coastScoreBp)))
-    || !isPeerCoverage(raw.peerCoverage)
-    || !nonNegInt(raw.matchedPeerCount) || raw.matchedPeerCount > SHARED_QUOTA_MAX_PEERS
-    || (raw.mismatchedPeerCount !== undefined && (!nonNegInt(raw.mismatchedPeerCount) || raw.mismatchedPeerCount > SHARED_QUOTA_MAX_PEERS))) {
-    return undefined;
-  }
-  return {
-    confidence: raw.confidence,
-    usedForRanking: raw.usedForRanking,
-    pool: raw.pool,
-    effectiveUsedBp: raw.effectiveUsedBp,
-    ...(bp(raw.effectiveFiveHourUsedBp) && { effectiveFiveHourUsedBp: raw.effectiveFiveHourUsedBp }),
-    usableWeeklyBp: raw.usableWeeklyBp,
-    localFixedRateBpPerHr: raw.localFixedRateBpPerHr,
-    localHelperRateBpPerHr: raw.localHelperRateBpPerHr,
-    localResidualRateBpPerHr: raw.localResidualRateBpPerHr,
-    localTotalRateBpPerHr: raw.localTotalRateBpPerHr,
-    combinedFixedRateBpPerHr: raw.combinedFixedRateBpPerHr,
-    combinedTotalRateBpPerHr: raw.combinedTotalRateBpPerHr,
-    combinedActiveHelperLoad: raw.combinedActiveHelperLoad,
-    projectedFixedToResetBp: raw.projectedFixedToResetBp,
-    steerableHeadroomBp: raw.steerableHeadroomBp,
-    projectedUsedAtResetBp: raw.projectedUsedAtResetBp,
-    projectedSurplusBp: raw.projectedSurplusBp,
-    projectedOvershootBp: raw.projectedOvershootBp,
-    ...(typeof raw.demotedNoSteerableHeadroom === 'boolean' && { demotedNoSteerableHeadroom: raw.demotedNoSteerableHeadroom }),
-    ...(isInt(raw.coastScoreBp) && { coastScoreBp: raw.coastScoreBp }),
-    peerCoverage: raw.peerCoverage,
-    matchedPeerCount: raw.matchedPeerCount,
-    ...(nonNegInt(raw.mismatchedPeerCount) && { mismatchedPeerCount: raw.mismatchedPeerCount }),
-  };
+  return isBurnReceipt(raw) ? copyFields(BURN_RECEIPT_FIELDS, raw) : undefined;
 }

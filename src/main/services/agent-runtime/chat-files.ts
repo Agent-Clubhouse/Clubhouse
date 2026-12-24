@@ -18,8 +18,9 @@ import * as path from 'path';
 import { fileURLToPath } from 'url';
 import type { ChatFileInfo, ChatFileKind, ChatFilePreview, ChatFileUnavailable, ChatLocalImageResult } from '../../../shared/chat';
 import { CHAT_FILE_PREVIEW_MEDIA_MAX_BYTES, CHAT_FILE_PREVIEW_PDF_MAX_BYTES, CHAT_FILE_PREVIEW_TEXT_MAX_BYTES, CHAT_MEDIA_MAX_BYTES, CHAT_MEDIA_MAX_PIXELS, mediaDimensions, sniffMediaType } from '../../../shared/chat';
+import { readAt, type CommitFence } from '../../util/open-file';
 import { agentRegistry } from '../agent-registry';
-import { lookUpLocalPath, resolveLocalPath, storeMedia, type StoreMediaCommitFence } from './chat-media';
+import { lookUpLocalPath, resolveLocalPath, storeMedia } from './chat-media';
 import { agentMediaDir } from './chat-transcript';
 import { agentSessionOutputRoots } from './session-output';
 import { isZipHeader, readZipListing } from '../zip-preview';
@@ -131,9 +132,7 @@ function cleanCandidate(raw: string): string {
 }
 
 async function readHead(handle: fsp.FileHandle, size: number): Promise<Uint8Array> {
-  const buf = Buffer.alloc(Math.min(size, HEAD_BYTES));
-  const { bytesRead } = await handle.read(buf, 0, buf.length, 0);
-  return new Uint8Array(buf.subarray(0, bytesRead));
+  return new Uint8Array(await readAt(handle, 0, Math.min(size, HEAD_BYTES)));
 }
 
 const PDF_MAGIC = [0x25, 0x50, 0x44, 0x46, 0x2d]; // %PDF-
@@ -249,11 +248,7 @@ export async function readChatFilePreview(agentId: string, candidate: string): P
         return bytes;
       } });
     }
-    const readUpTo = async (cap: number) => {
-      const buf = Buffer.alloc(Math.min(size, cap));
-      const { bytesRead } = await handle.read(buf, 0, buf.length, 0);
-      return buf.subarray(0, bytesRead);
-    };
+    const readUpTo = (cap: number) => readAt(handle, 0, Math.min(size, cap));
     if (kind === 'text') {
       const bytes = await readUpTo(CHAT_FILE_PREVIEW_TEXT_MAX_BYTES);
       return { kind, name, size, text: bytes.toString('utf-8'), truncated: size > bytes.length };
@@ -380,12 +375,12 @@ function percentDecoded(p: string): string | undefined {
  * anywhere the user can read (#2478). Answers why not when the file is
  * missing, not an image the chat shows, or over the size caps.
  */
-export async function importChatImage(agentId: string, src: string, commit?: StoreMediaCommitFence): Promise<ChatLocalImageResult> {
+export async function importChatImage(agentId: string, src: string, commit?: CommitFence): Promise<ChatLocalImageResult> {
   // Each read can hold up to the image cap in memory: a message with many images takes turns.
   while (importsRunning >= MAX_CONCURRENT_IMPORTS) await new Promise<void>((resolve) => importWaiters.push(resolve));
   importsRunning++;
   try {
-    return await (commit ? importOne(agentId, src, commit) : importOne(agentId, src));
+    return await importOne(agentId, src, commit);
   } finally {
     importsRunning--;
     importWaiters.shift()?.();
@@ -397,7 +392,7 @@ const MAX_CONCURRENT_IMPORTS = 2;
 let importsRunning = 0;
 const importWaiters: Array<() => void> = [];
 
-async function importOne(agentId: string, src: string, commit?: StoreMediaCommitFence): Promise<ChatLocalImageResult> {
+async function importOne(agentId: string, src: string, commit?: CommitFence): Promise<ChatLocalImageResult> {
   commit?.beforeCommit();
   if (!src || src.length > MAX_PATH_LENGTH) return { ok: false, reason: 'missing' };
   const cleaned = cleanCandidate(src);
@@ -416,9 +411,7 @@ async function importOne(agentId: string, src: string, commit?: StoreMediaCommit
   try {
     if (opened.size === 0) return { ok: false, reason: 'unsupported' };
     if (opened.size > CHAT_MEDIA_MAX_BYTES) return { ok: false, reason: 'too-large' };
-    const buf = Buffer.alloc(opened.size);
-    const { bytesRead } = await opened.handle.read(buf, 0, buf.length, 0);
-    data = new Uint8Array(buf.subarray(0, bytesRead));
+    data = new Uint8Array(await readAt(opened.handle, 0, opened.size));
   } finally {
     await opened.handle.close();
   }
@@ -430,17 +423,12 @@ async function importOne(agentId: string, src: string, commit?: StoreMediaCommit
   let aborted = false;
   let image: Awaited<ReturnType<typeof storeMedia>>;
   try {
-    if (commit) {
-      const tracked: StoreMediaCommitFence = {
-        beforeCommit: () => {
-          try { commit.beforeCommit(); } catch (err) { aborted = true; throw err; }
-        },
-        ...(commit.onCommitted ? { onCommitted: commit.onCommitted } : {}),
-      };
-      image = await storeMedia(agentId, data, tracked);
-    } else {
-      image = await storeMedia(agentId, data);
-    }
+    image = await storeMedia(agentId, data, commit && {
+      ...commit,
+      beforeCommit: () => {
+        try { commit.beforeCommit(); } catch (err) { aborted = true; throw err; }
+      },
+    });
   } catch (err) {
     // telemetry-exempt: commit fence aborts propagate to the caller; filesystem errors return unavailable.
     if (aborted) throw err;

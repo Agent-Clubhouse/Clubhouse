@@ -1,5 +1,6 @@
 import { setAsideStateFile } from '../util/state-file-backup';
 import { replaceFile } from '../util/atomic-file';
+import { orIfMissing } from '../util/missing-file';
 /**
  * Direct agent-to-agent links the Dispatcher made (#2661), and their
  * provenance. Each entry is one direction of one pair. An end is any local,
@@ -41,8 +42,7 @@ import { replaceFile } from '../util/atomic-file';
 
 import * as fsp from 'fs/promises';
 import * as path from 'path';
-import { createHash, randomUUID } from 'crypto';
-import type { DisplayReceipt, DisplayValue } from './display-settings';
+import { randomUUID } from 'crypto';
 import { getBaseDirPath } from './base-dir';
 import { listDurable, onAgentConfigChanged, peekDurableConfigsChecked } from './agent-config';
 import { pathExists } from './fs-utils';
@@ -59,13 +59,15 @@ import {
   type PersistedBindingSource,
 } from './persisted-bindings';
 import { bindingManager } from './clubhouse-mcp/binding-manager';
+import { logFailure } from './log-failure';
+import { pendingCall } from './timing';
 import { appLog } from './log-service';
 import { isDisposedAgent } from '../../shared/agent-helpers';
 import { resolveOrchestrationPolicy, type ResolvedOrchestrationPolicy } from '../../shared/orchestration-policy';
 import type { DispatcherLink, DurableAgentConfig } from '../../shared/types';
-import { hasAsciiControl } from '../../shared/ascii-control';
 import { isConnectionsAuthRevokedError } from './connection-auth-fence';
 import type { SettingsCommitPrecondition } from './settings-store';
+import { serialQueue } from '../util/serial-queue';
 
 export const DISPATCHER_CONNECTION_SOURCE_ID = 'dispatcher-connections';
 export const DISPATCHER_CONNECTION_STORE_VERSION = 1;
@@ -149,13 +151,8 @@ async function quarantine(file: string, reason: string): Promise<void> {
 async function readStoreFile(options: { strict?: boolean } = {}): Promise<StoreState> {
   const empty: StoreState = { connections: [], removedByUser: [], writable: true };
   const file = dispatcherConnectionsPath();
-  let raw: string;
-  try {
-    raw = await fsp.readFile(file, 'utf-8');
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return empty;
-    throw err;
-  }
+  const raw = await orIfMissing(fsp.readFile(file, 'utf-8'), null);
+  if (raw === null) return empty;
   let data: unknown;
   try {
     data = JSON.parse(raw);
@@ -201,54 +198,6 @@ let writesProven = false;
 /** The probe failed, so nothing can rule out a removal the last session couldn't record. */
 let writesBlocked = false;
 
-/** Recorded owner state only, never a write probe, source restore or grant. */
-export interface DispatcherLinkMemoryDisplay {
-  scope: 'process-known-dispatcher-links';
-  storeWrites: 'unobserved' | 'recorded-writable' | 'recorded-blocked';
-  rows: Array<Pair & { pendingRemoval: DisplayValue<boolean>; removalSaved: DisplayValue<boolean | null> }>;
-}
-const linkDisplayId = (v: unknown): v is string => typeof v === 'string' && v.length <= 200 && !!v.trim() && !hasAsciiControl(v);
-const linkDisplayProject = (v: unknown): v is string => typeof v === 'string' && !!v && v.length <= 4096 && path.isAbsolute(v) && !v.includes('\0');
-function knownLinkMemory(projectPath: string, selected: string, pairs: readonly Pair[]): DispatcherLinkMemoryDisplay {
-  const known = <T>(value: T): DisplayValue<T> => ({ state: 'ok', value, inputs: [] });
-  const unavailable = <T>(): DisplayValue<T> => ({ state: 'unavailable', reason: 'invalid', inputs: [] });
-  return {
-    scope: 'process-known-dispatcher-links',
-    storeWrites: writesBlocked ? 'recorded-blocked' : writesProven ? 'recorded-writable' : 'unobserved',
-    rows: pairs.map(({ agentId, targetId }) => {
-      const removal = pendingRemovals.get(pairKey({ agentId, targetId }));
-      // A reused native ID cannot borrow a prior project's pending record.
-      const associated = !removal || (agentId === selected ? removal.agentProjectPath : removal.targetProjectPath) === projectPath;
-      return { agentId, targetId, pendingRemoval: associated ? known(!!removal) : unavailable<boolean>(),
-        removalSaved: associated ? known(removal ? pendingSaved : null) : unavailable<boolean | null>() };
-    }),
-  };
-}
-const linkMemorySignature = (value: DispatcherLinkMemoryDisplay) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
-function linkMemoryReceipt(selected: string, projectPath: string, pairs: Pair[], baseDir: string, admitted: string): DisplayReceipt {
-  return { current: () => { try { return getBaseDirPath() === baseDir && linkMemorySignature(knownLinkMemory(projectPath, selected, pairs)) === admitted; } catch { return false; } } };
-}
-/**
- * Only caller-admitted selected pairs, bounded before copying. No global map
- * traversal, disk access, lock, initialization, retry, notification or probe.
- * A false pending value means no process-known record, NOT verified disk absence.
- */
-export function readDispatcherLinkMemoryForDisplay(selected: string, projectPath: string, pairs: readonly Pair[], options: { receipts?: DisplayReceipt[] } = {}): DisplayValue<DispatcherLinkMemoryDisplay> {
-  const inputs = [{ field: 'Process-known selected Dispatcher connection state', source: 'host-cache' as const, observedAt: Date.now() }];
-  if (!linkDisplayId(selected) || !linkDisplayProject(projectPath) || !Array.isArray(pairs)) return { state: 'unavailable', reason: 'invalid', inputs };
-  if (pairs.length > 100) return { state: 'unavailable', reason: 'limit', inputs };
-  const admitted: Pair[] = [], seen = new Set<string>();
-  for (const pair of pairs) {
-    if (!pair || !linkDisplayId(pair.agentId) || !linkDisplayId(pair.targetId) || pair.agentId === pair.targetId || pair.agentId !== selected && pair.targetId !== selected) return { state: 'unavailable', reason: 'invalid', inputs };
-    const k = pairKey(pair); if (seen.has(k)) return { state: 'unavailable', reason: 'invalid', inputs };
-    seen.add(k); admitted.push({ agentId: pair.agentId, targetId: pair.targetId });
-  }
-  const value = knownLinkMemory(projectPath, selected, admitted), baseDir = getBaseDirPath();
-  if (!linkDisplayProject(baseDir)) return { state: 'unavailable', reason: 'invalid', inputs };
-  options.receipts?.push(linkMemoryReceipt(selected, projectPath, admitted, baseDir, linkMemorySignature(value)));
-  return { state: 'ok', value, inputs };
-}
-
 function isPendingRemoval(value: unknown): value is PendingRemoval {
   const record = value as Record<string, unknown> | null;
   return !!record && typeof record === 'object' && typeof record.agentId === 'string' && typeof record.targetId === 'string';
@@ -256,13 +205,8 @@ function isPendingRemoval(value: unknown): value is PendingRemoval {
 
 /** Throws on a file it can't read: what it may hold is unknown, so nothing should restore past it. */
 async function readPendingFile(options: { strict?: boolean } = {}): Promise<PendingRemoval[]> {
-  let raw: string;
-  try {
-    raw = await fsp.readFile(dispatcherPendingRemovalsPath(), 'utf-8');
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return [];
-    throw err;
-  }
+  const raw = await orIfMissing(fsp.readFile(dispatcherPendingRemovalsPath(), 'utf-8'), null);
+  if (raw === null) return [];
   const data = JSON.parse(raw) as { version?: unknown; removals?: unknown } | null;
   const removals = data?.removals;
   if (!Array.isArray(removals) || !removals.every(isPendingRemoval)) {
@@ -291,30 +235,22 @@ async function savePendingRemovals(): Promise<void> {
   } catch (err) {
     // telemetry-exempt: logged; the caller reports pendingSaved to the user
     pendingSaved = false;
-    appLog('core:mcp', 'warn', 'Could not save a pending Dispatcher connection removal', {
-      meta: { error: err instanceof Error ? err.message : String(err) },
-    });
+    logFailure('core:mcp', 'Could not save a pending Dispatcher connection removal', err);
   }
 }
 
 /** Required cleanup is used only after a redraw has durably folded every pending tombstone. */
 async function clearPendingRemovals(requireCleanup = false): Promise<void> {
   if (pendingRemovals.size === 0) return;
-  if (requireCleanup) {
-    // Keep both memory and bytes authoritative on failure. The store lock also
-    // queues removal callbacks until this fold/delete/target-clear has finished.
-    await fsp.rm(dispatcherPendingRemovalsPath(), { force: true });
-    pendingRemovals.clear();
-    pendingSaved = true;
-    return;
-  }
+  // Keep both memory and bytes authoritative on failure. The store lock also
+  // queues removal callbacks until this fold/delete/target-clear has finished.
+  if (requireCleanup) await fsp.rm(dispatcherPendingRemovalsPath(), { force: true });
   pendingRemovals.clear();
   pendingSaved = true;
+  if (requireCleanup) return;
   await fsp.rm(dispatcherPendingRemovalsPath(), { force: true }).catch((err) => {
     // telemetry-exempt: logged; the next save tries again
-    appLog('core:mcp', 'warn', 'Could not delete the Dispatcher pending removals file', {
-      meta: { error: err instanceof Error ? err.message : String(err) },
-    });
+    logFailure('core:mcp', 'Could not delete the Dispatcher pending removals file', err);
   });
 }
 
@@ -358,13 +294,7 @@ async function saveStore(state: StoreState, requirePendingCleanup = false, preco
   await clearPendingRemovals(requirePendingCleanup);
 }
 
-let lock: Promise<unknown> = Promise.resolve();
-
-function withStoreLock<T>(fn: () => Promise<T>): Promise<T> {
-  const run = lock.catch((): void => undefined).then(fn);
-  lock = run.catch((): void => undefined);
-  return run;
-}
+let withStoreLock = serialQueue();
 
 const samePair = (a: Pair, b: Pair) => a.agentId === b.agentId && a.targetId === b.targetId;
 
@@ -445,17 +375,14 @@ export function recordUserRemoval(pair: Pair, precondition?: SettingsCommitPreco
           removedAt,
         }],
       };
-      if (precondition) await saveStore(nextState, false, precondition);
-      else await saveStore(nextState);
+      await saveStore(nextState, false, precondition);
       return true;
     } catch (err) {
       if (isConnectionsAuthRevokedError(err)) throw err;
       failure = err;
     }
     // telemetry-exempt: logged; the removal stays pending, and isRemovalUnsaved tells the user if that isn't on disk
-    appLog('core:mcp', 'warn', 'Could not save a user-removed Dispatcher connection to the store; keeping it pending', {
-      meta: { agentId, targetId, error: failure instanceof Error ? failure.message : String(failure) },
-    });
+    logFailure('core:mcp', 'Could not save a user-removed Dispatcher connection to the store; keeping it pending', failure, { agentId, targetId });
     pendingRemovals.set(pairKey(pair), {
       agentId,
       targetId,
@@ -508,9 +435,7 @@ export function settlePendingRemovals(): Promise<boolean> {
       newerStore = true;
     } catch (err) {
       // telemetry-exempt: logged; pending removals keep applying, and the caller retries
-      appLog('core:mcp', 'warn', 'Could not save pending Dispatcher connection removals', {
-        meta: { error: err instanceof Error ? err.message : String(err) },
-      });
+      logFailure('core:mcp', 'Could not save pending Dispatcher connection removals', err);
     }
     if (pendingRemovals.size === 0) return false;
     if (!pendingSaved) await savePendingRemovals();
@@ -536,9 +461,7 @@ function probeStoreWrites(): Promise<boolean> {
     } catch (err) {
       // telemetry-exempt: logged; readback and the Connections card show the links as suspended
       writesBlocked = true;
-      appLog('core:mcp', 'warn', 'Dispatcher connections folder takes no writes; leaving saved connections down', {
-        meta: { error: err instanceof Error ? err.message : String(err) },
-      });
+      logFailure('core:mcp', 'Dispatcher connections folder takes no writes; leaving saved connections down', err);
     }
     return writesProven;
   });
@@ -579,12 +502,12 @@ export interface AgentCensus {
 }
 
 export async function readAgentCensus(options: { strict?: boolean } = {}): Promise<AgentCensus> {
+  const registered = new Set<string>();
+  const unreadable = new Set<string>();
+  const agents = new Map<string, OrchestratorEntry>();
   if (options.strict) {
     const savedProjects = await projectStore.peekProjectsChecked({ strict: true });
     if (!savedProjects.readable) throw new Error('Saved projects could not be checked without recovery.');
-    const registered = new Set<string>();
-    const unreadable = new Set<string>();
-    const agents = new Map<string, OrchestratorEntry>();
     for (const project of savedProjects.projects) {
       if (isDispatcherPath(project.path) || registered.has(project.path)) continue;
       registered.add(project.path);
@@ -611,9 +534,6 @@ export async function readAgentCensus(options: { strict?: boolean } = {}): Promi
     }
     return { registered, unreadable, agents };
   }
-  const registered = new Set<string>();
-  const unreadable = new Set<string>();
-  const agents = new Map<string, OrchestratorEntry>();
   for (const project of await projectStore.list()) {
     if (isDispatcherPath(project.path) || registered.has(project.path)) continue;
     registered.add(project.path);
@@ -632,9 +552,7 @@ export async function readAgentCensus(options: { strict?: boolean } = {}): Promi
     } catch (err) {
       // telemetry-exempt: logged; that project's entries are kept as they are
       unreadable.add(project.path);
-      appLog('core:mcp', 'warn', 'Could not read a project for Dispatcher connections', {
-        meta: { projectPath: project.path, error: err instanceof Error ? err.message : String(err) },
-      });
+      logFailure('core:mcp', 'Could not read a project for Dispatcher connections', err, { projectPath: project.path });
     }
   }
   return { registered, unreadable, agents };
@@ -720,6 +638,12 @@ let lastListed = '';
 
 const pairsSignature = (pairs: readonly Pair[]) => pairs.map((p) => `${p.agentId}\u0000${p.targetId}`).sort().join(',');
 
+function listNothing(): CollectedBindings {
+  lastPairs = [];
+  lastListed = '';
+  return { bindings: [], unverified: [] };
+}
+
 export const dispatcherConnectionSource: PersistedBindingSource = {
   id: DISPATCHER_CONNECTION_SOURCE_ID,
   prune: true,
@@ -744,18 +668,10 @@ export const dispatcherConnectionSource: PersistedBindingSource = {
   },
   async collect(): Promise<CollectedBindings> {
     // Off: nothing is listed, so the wires are pruned. The entries stay and come back when it is on.
-    if (!isDispatcherEnabled()) {
-      lastPairs = [];
-      lastListed = '';
-      return { bindings: [], unverified: [] };
-    }
+    if (!isDispatcherEnabled()) return listNothing();
     try {
       const connections = await readDispatcherConnections();
-      if (connections.length === 0) {
-        lastPairs = [];
-        lastListed = '';
-        return { bindings: [], unverified: [] };
-      }
+      if (connections.length === 0) return listNothing();
       if (!await probeStoreWrites()) scheduleRetry?.();
       const census = await readAgentCensus();
       const bindings: PersistedBinding[] = [];
@@ -770,9 +686,7 @@ export const dispatcherConnectionSource: PersistedBindingSource = {
       return { bindings, unverified };
     } catch (err) {
       // telemetry-exempt: logged; the pairs are kept unverified until a read succeeds
-      appLog('core:mcp', 'warn', 'Could not read Dispatcher connections; keeping them as they are', {
-        meta: { error: err instanceof Error ? err.message : String(err) },
-      });
+      logFailure('core:mcp', 'Could not read Dispatcher connections; keeping them as they are', err);
       return { bindings: [], unverified: lastPairs };
     }
   },
@@ -828,8 +742,6 @@ export type DispatcherWatchWorkObserver = (kind: DispatcherWatchWorkKind, termin
  * the Dispatcher, the project list). Returns an unsubscribe function.
  */
 export function watchDispatcherConnections(onChanged: () => unknown, observeWork?: DispatcherWatchWorkObserver): () => void {
-  let timer: ReturnType<typeof setTimeout> | null = null;
-  let retryTimer: ReturnType<typeof setTimeout> | null = null;
   let stopped = false;
 
   const accepted = (kind: DispatcherWatchWorkKind, terminal: Promise<unknown>): void => {
@@ -855,28 +767,20 @@ export function watchDispatcherConnections(onChanged: () => unknown, observeWork
     if (pairsSignature(wanted) !== lastListed && !stopped) await onChanged();
   };
 
+  const checkSoon = pendingCall(() => accepted('change-check', check().catch((err) => {
+    // telemetry-exempt: logged; the next change retries, and rebuilds read the store anyway
+    logFailure('core:mcp', 'Could not update Dispatcher connections after a change', err);
+  })));
   const changed = (): void => {
     if (stopped) return;
-    if (timer) clearTimeout(timer);
     // Coalesce a burst of writes, and stay out of the writer's call stack.
-    timer = setTimeout(() => {
-      timer = null;
-      accepted('change-check', check().catch((err) => {
-        // telemetry-exempt: logged; the next change retries, and rebuilds read the store anyway
-        appLog('core:mcp', 'warn', 'Could not update Dispatcher connections after a change', {
-          meta: { error: err instanceof Error ? err.message : String(err) },
-        });
-      }));
-    }, 50);
+    checkSoon.clear();
+    checkSoon.start(50);
   };
 
+  const retryTimer = pendingCall(changed);
   const retry = (): void => {
-    if (stopped || retryTimer) return;
-    retryTimer = setTimeout(() => {
-      retryTimer = null;
-      changed();
-    }, STORE_RETRY_MS);
-    retryTimer.unref?.();
+    if (!stopped) retryTimer.start(STORE_RETRY_MS);
   };
   scheduleRetry = retry;
   // Removals an earlier session left pending go into the store as soon as it takes them.
@@ -897,17 +801,13 @@ export function watchDispatcherConnections(onChanged: () => unknown, observeWork
         if (pendingRemovals.has(pairKey({ agentId, targetId }))) retry();
       }, (err) => {
         // telemetry-exempt: logged; the pair stays skipped this session
-        appLog('core:mcp', 'warn', 'Could not record a user-removed Dispatcher connection', {
-          meta: { agentId, targetId, error: err instanceof Error ? err.message : String(err) },
-        });
+        logFailure('core:mcp', 'Could not record a user-removed Dispatcher connection', err, { agentId, targetId });
       }));
     }),
     onBindingDrawnByUser((agentId, targetId) => {
       accepted('user-draw', clearUserRemoval({ agentId, targetId }).catch((err) => {
         // telemetry-exempt: logged; the Dispatcher stays refused for this pair, which is the safe side
-        appLog('core:mcp', 'warn', 'Could not clear a Dispatcher connection removal', {
-          meta: { agentId, targetId, error: err instanceof Error ? err.message : String(err) },
-        });
+        logFailure('core:mcp', 'Could not clear a Dispatcher connection removal', err, { agentId, targetId });
       }));
     }),
   ];
@@ -915,18 +815,15 @@ export function watchDispatcherConnections(onChanged: () => unknown, observeWork
     stopped = true;
     if (scheduleRetry === retry) scheduleRetry = null;
     for (const unsubscribe of unsubscribers) unsubscribe();
-    if (timer) clearTimeout(timer);
-    timer = null;
-    if (retryTimer) clearTimeout(retryTimer);
-    retryTimer = null;
+    checkSoon.clear();
+    retryTimer.clear();
   };
 }
 
 /** For testing: forget what was seen so far. */
 export function _resetDispatcherConnectionsForTesting(): void {
-  lastPairs = [];
-  lastListed = '';
-  lock = Promise.resolve();
+  listNothing();
+  withStoreLock = serialQueue();
   pendingRemovals.clear();
   pendingSaved = true;
   writesProven = false;

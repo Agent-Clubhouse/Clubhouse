@@ -18,7 +18,6 @@ vi.mock('fs', async (original) => ({
 vi.mock('fs/promises', async (importOriginal) => ({ ...await importOriginal<typeof import('fs/promises')>() }));
 vi.mock('./log-service', () => ({ appLog: vi.fn() }));
 vi.mock('./finished-quick-agents-store', () => ({ moveFinishedQuickAgents: vi.fn() }));
-vi.mock('./badge-settings', () => ({ getSettings: vi.fn(), saveSettings: vi.fn() }));
 vi.mock('./sound-service', () => ({ getSettings: vi.fn(), saveSettings: vi.fn() }));
 
 import { appLog } from './log-service';

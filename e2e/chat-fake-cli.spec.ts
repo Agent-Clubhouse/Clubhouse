@@ -46,10 +46,9 @@ const USER_DATA_FILES = {
   // Every provider enabled, so the create dialog offers all three without the
   // first-run CLI probe (which would find no real CLI).
   'orchestrator-settings.json': { enabled: PROVIDERS.map((p) => p.orchestrator), autoDetected: true },
-  // Chat for every provider. Claude is pinned to the stream-json transport,
-  // which is what its fixtures record (the Agent SDK is the default).
+  // Chat for every provider.
   'chat-runtime-settings.json': {
-    'claude-code': { mode: 'chat', driver: 'claude_stream_json' },
+    'claude-code': { mode: 'chat' },
     'codex-cli': { mode: 'chat' },
     'copilot-cli': { mode: 'chat' },
   },

@@ -19,6 +19,8 @@ import * as path from 'path';
 import { replaceFile } from '../util/atomic-file';
 import { getBaseDirPath } from './base-dir';
 import { readOnlyWorktreeFile } from './read-only-worktree-file';
+import { orIfMissing } from '../util/missing-file';
+import { keyedSerialQueue } from '../util/serial-queue';
 
 /** The only files a receipt may name, and how each is compared. */
 export const DELIVERED_FILES: ReadonlyMap<string, 'exact' | 'config'> = new Map([
@@ -51,28 +53,10 @@ export function sha256(data: string | Buffer): string {
   return createHash('sha256').update(data).digest('hex');
 }
 
-const isAbsent = (err: unknown): boolean => (err as NodeJS.ErrnoException | null)?.code === 'ENOENT';
-
 /** lstat, or null when there is genuinely nothing there. */
-async function lstatIfPresent(file: string) {
-  try {
-    return await fsp.lstat(file, { bigint: true });
-  } catch (err) {
-    // telemetry-exempt: absent is an answer; every other failure rethrows
-    if (isAbsent(err)) return null;
-    throw err;
-  }
-}
+const lstatIfPresent = (file: string) => orIfMissing(fsp.lstat(file, { bigint: true }), null);
 
-async function realpathIfPresent(file: string): Promise<string | null> {
-  try {
-    return await fsp.realpath(file);
-  } catch (err) {
-    // telemetry-exempt: absent is an answer; every other failure rethrows
-    if (isAbsent(err)) return null;
-    throw err;
-  }
-}
+const realpathIfPresent = (file: string) => orIfMissing(fsp.realpath(file), null);
 
 /** The worktree's real path and receipt, also for one already removed; null when its parent is gone too. */
 async function locate(worktree: string): Promise<{ real: string; file: string } | null> {
@@ -102,17 +86,9 @@ async function gitOf(real: string): Promise<string> {
   if (!git.isFile() || git.size > BigInt(MAX_RECEIPT_BYTES)) throw new DeliveredReceiptError('the folder\'s .git entry is not a git link', entry);
   const text = (await fsp.readFile(entry, 'utf-8')).trim();
   const link = /^gitdir: (.+)/.exec(text)?.[1];
-  let target = '0:0';
-  if (link) {
-    try {
-      const stat = await fsp.stat(path.resolve(real, link), { bigint: true });
-      target = `${stat.dev}:${stat.ino}`;
-    } catch (err) {
-      // telemetry-exempt: a pruned git folder is part of the answer; every other failure rethrows
-      if (!isAbsent(err)) throw err;
-    }
-  }
-  return `file:${sha256(text)}:${target}`;
+  // A pruned git folder is part of the answer.
+  const target = link ? await orIfMissing(fsp.stat(path.resolve(real, link), { bigint: true }), null) : null;
+  return `file:${sha256(text)}:${target ? `${target.dev}:${target.ino}` : '0:0'}`;
 }
 
 /**
@@ -192,16 +168,7 @@ async function loadReceipt(file: string): Promise<Receipt | null> {
 }
 
 /** One queue per receipt: every read and change of it takes its turn. */
-const queues = new Map<string, Promise<unknown>>();
-
-function queued<T>(file: string, work: () => Promise<T>): Promise<T> {
-  const next = (queues.get(file) ?? Promise.resolve()).then(work);
-  const tail: Promise<void> = next.then((): void => undefined, (): void => undefined).then(() => {
-    if (queues.get(file) === tail) queues.delete(file);
-  });
-  queues.set(file, tail);
-  return next;
-}
+const queued = keyedSerialQueue();
 
 /** One worktree as it was at one moment: what a delivery or a removal is bound to. */
 export interface WorktreeWitness {

@@ -159,6 +159,10 @@ function enqueue(
   // An opaque reference remains distinguishable for diagnostic omission even after expiry.
   const requestId = origin.kind === 'ordinary' ? randomUUID() : randomUUID().replace(/-/g, '');
   const createdAt = Date.now();
+  const info: PendingPermission = {
+    requestId, ...(origin.kind === 'ordinary' && chatRequestId && { chatRequestId }), agentId, toolName, toolInput, message,
+    ...(reason && { reason }), createdAt, timeoutMs,
+  };
 
   const decision = new Promise<PermissionDecision | 'timeout'>((resolve) => {
     const timer = setTimeout(() => {
@@ -170,20 +174,7 @@ function enqueue(
       if (origin.kind === 'ordinary') changed();
     }, timeoutMs);
 
-    const entry: PendingEntry = {
-      origin, requestId,
-      ...(origin.kind === 'ordinary' && chatRequestId && { chatRequestId }),
-      agentId,
-      toolName,
-      toolInput,
-      message,
-      ...(reason && { reason }),
-      createdAt,
-      timeoutMs,
-      resolve,
-      timer,
-    };
-    pending.set(requestId, entry);
+    pending.set(requestId, { ...info, origin, resolve, timer });
   });
 
   if (origin.kind === 'installation') {
@@ -209,7 +200,6 @@ function enqueue(
       ...(reason && {
         reasonType: reason.type,
         reasonCode: reason.code,
-        classifierApprovable: reason.classifierApprovable,
         keptInFullAccess: reason.keptInFullAccess,
         reason: reason.detail ?? reason.summary,
       }),
@@ -217,7 +207,6 @@ function enqueue(
   });
 
   // Notify listeners
-  const info: PendingPermission = { requestId, ...(chatRequestId && { chatRequestId }), agentId, toolName, toolInput, message, ...(reason && { reason }), createdAt, timeoutMs };
   for (const fn of listeners) fn(info);
   changed();
 
@@ -375,14 +364,6 @@ export function resolvePermission(
   options: ResolvePermissionOptions = {},
 ): boolean {
   return resolvePermissionDetailed(requestId, decision, options).status === 'resolved';
-}
-
-/** Look up a pending permission without resolving it. */
-export function getPermission(requestId: string): PendingPermission | undefined {
-  const entry = pending.get(requestId);
-  if (!entry || entry.origin.kind !== 'ordinary') return undefined;
-  const { origin: _origin, resolve: _resolve, timer: _timer, ...info } = entry;
-  return info;
 }
 
 /** Get all pending permissions. */

@@ -42,12 +42,10 @@ vi.mock('./useGroupProjectContext', () => ({
     fetchDigest: vi.fn(async () => [{ topic: 'general', messageCount: 3, newMessageCount: 1, latestTimestamp: '2026-10-18T10:00:00.000Z' }]),
     fetchTopicMessages: vi.fn(async () => []),
     fetchAllMessages: vi.fn(async () => []),
-    injectMessage: vi.fn(async () => {}),
     deleteMessage: vi.fn(async () => true),
     deleteTopic,
     setTopicProtection: vi.fn(async () => true),
     clearAllMessages: vi.fn(async () => ({ removed: 0 })),
-    estimateTrim: vi.fn(async () => ({ wouldRemove: 0 })),
   }),
 }));
 

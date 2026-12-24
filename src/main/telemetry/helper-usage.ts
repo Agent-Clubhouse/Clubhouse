@@ -1,6 +1,6 @@
 import { peekQuotaCalibrationPlan } from '../services/provider-quota';
 import { observeQuotaPacingSample } from '../services/helper-quota-pacing';
-import { observePressure } from '../services/helper-burn-pressure';
+import { observePressure, readBurnCalibrationIdentity } from '../services/helper-burn-pressure';
 import { quotaWindowDelta, type QuotaReading, type QuotaWindowDelta } from '../services/quota-reading-series';
 /**
  * Helper decision, outcome and usage telemetry (#2747, epic #2886).
@@ -23,7 +23,6 @@ import { quotaWindowDelta, type QuotaReading, type QuotaWindowDelta } from '../s
  * - Event volume is capped per hour (HELPER_TELEMETRY_LIMITS), so a burst of
  *   starts cannot crowd out other signals.
  */
-import { randomUUID } from 'crypto';
 import { readAutoBurnPacingReceipt } from '../../shared/helper-quota-pacing';
 import { ATTR, levelAllows, type EventName, type TelAttr } from '../../shared/telemetry/attributes';
 import type { ChatEventDataMap } from '../../shared/chat/events';
@@ -44,7 +43,6 @@ import { isTelemetryActive, tel, telemetryLevel } from './facade';
 import { modelFamily, orchestratorAttr } from './spawn-telemetry';
 import * as ledger from './helper-decision-ledger';
 import type { RunUsageCounts, UsageSample } from './helper-usage-accounting';
-import { observeHelperBurn, predictHelperBurn, readBurnCalibrationIdentity, summarizeHelperBurn, type BurnCalibration, type BurnForecast } from '../services/helper-auto-forecast';
 
 // --- Gate and budget -------------------------------------------------------------
 
@@ -114,11 +112,6 @@ const count = (n: number | undefined): number | undefined => (typeof n === 'numb
 
 // --- Decisions --------------------------------------------------------------------
 
-/** A fresh decision id, for routing to stamp on a decision, its reservation and its record. */
-export function newDecisionId(): string {
-  return randomUUID();
-}
-
 function quotaAttrs(q: NonNullable<DecisionCandidate['quota']>): Array<TelAttr | undefined> {
   const weekly = q.windows?.find((w) => w.name === 'weekly');
   const five = q.windows?.find((w) => w.name === 'fiveHour');
@@ -187,18 +180,9 @@ function bind(decisionId: string, helperId: string): void {
   ledger.putDecision({ ...pending, helperId });
 }
 
-/**
- * The helper id of a chosen decision now exists. Call it as soon as the helper
- * is created and before it launches, so its first session is joined.
- */
-export function bindHelperDecision(decisionId: string, helperId: string): void {
-  guarded(() => bind(decisionId, helperId));
-}
-
 /** One routing decision, accepted or refused: the receipt, then one event per provider it considered. */
 export function recordHelperDecision(rec: HelperDecisionRecord): void {
   guarded(() => {
-    let forecast: BurnForecast | undefined;
     const calibration = readBurnCalibrationIdentity(rec.calibration);
     const burnPacing = readAutoBurnPacingReceipt(rec.burnPacing);
     if (rec.outcome === 'chosen') {
@@ -219,11 +203,6 @@ export function recordHelperDecision(rec: HelperDecisionRecord): void {
         mappingFingerprint: rec.mappingFingerprint,
         ...(rec.taskProfile && { taskProfile: rec.taskProfile }),
       };
-      if (rec.mode === 'auto') {
-        const baseline = rec.candidates.find((c) => c.provider === rec.resolved.provider && c.chosen)?.quota;
-        forecast = predictHelperBurn(decision, ledger.forecastHistory(), rec.decidedAtMs, baseline);
-        decision.forecast = forecast;
-      }
       pendingDecisions.set(rec.decisionId, decision);
       while (pendingDecisions.size > MAX_PENDING_DECISIONS) pendingDecisions.delete(pendingDecisions.keys().next().value as string);
       if (rec.helperId) bind(rec.decisionId, rec.helperId);
@@ -279,34 +258,12 @@ export function recordHelperDecision(rec: HelperDecisionRecord): void {
       tie?.cursorKey ? ATTR.helperTieCursorKeyHash(tie.cursorKey) : undefined,
       tie?.cursorBefore !== undefined && ATTR.helperTieCursorBefore(tie.cursorBefore),
       tie?.cursorAfter !== undefined && ATTR.helperTieCursorAfter(tie.cursorAfter),
-      ...(forecast ? forecastAttrs(forecast) : []),
     ]);
     for (const c of candidates) {
       if (!admit()) break;
       emit('clubhouse.helper.decision.candidate', candidateAttrs(rec.decisionId, c));
     }
   });
-}
-
-function forecastAttrs(forecast: BurnForecast): Array<TelAttr | undefined> {
-  const weekly = forecast.weekly, five = forecast.fiveHour;
-  return [
-    ATTR.helperForecastWeeklySamples(forecast.weekly.samples),
-    ATTR.helperForecastFiveHourSamples(forecast.fiveHour.samples),
-    forecast.weekly.expectedBp !== undefined ? ATTR.helperForecastWeeklyBp(forecast.weekly.expectedBp) : undefined,
-    forecast.fiveHour.expectedBp !== undefined ? ATTR.helperForecastFiveHourBp(forecast.fiveHour.expectedBp) : undefined,
-    weekly.unavailableReason ? ATTR.helperForecastWeeklyUnavailable(weekly.unavailableReason) : undefined,
-    five.unavailableReason ? ATTR.helperForecastFiveHourUnavailable(five.unavailableReason) : undefined,
-    forecast.baselineUnavailableReason ? ATTR.helperForecastBaselineUnavailable(forecast.baselineUnavailableReason) : undefined,
-    weekly.effectiveSamples !== undefined ? ATTR.helperForecastWeeklyEffectiveMilli(Math.round(1000 * weekly.effectiveSamples)) : undefined,
-    five.effectiveSamples !== undefined ? ATTR.helperForecastFiveHourEffectiveMilli(Math.round(1000 * five.effectiveSamples)) : undefined,
-    weekly.interval || five.interval ? ATTR.helperForecastIntervalMethod('weighted_empirical') : undefined,
-    weekly.interval || five.interval ? ATTR.helperForecastNominalCoverageBp(8000) : undefined,
-    weekly.interval ? ATTR.helperForecastWeeklyLowerBp(weekly.interval.lowerBp) : undefined,
-    weekly.interval ? ATTR.helperForecastWeeklyUpperBp(weekly.interval.upperBp) : undefined,
-    five.interval ? ATTR.helperForecastFiveHourLowerBp(five.interval.lowerBp) : undefined,
-    five.interval ? ATTR.helperForecastFiveHourUpperBp(five.interval.upperBp) : undefined,
-  ];
 }
 
 function calibrationAttrs(calibration: HelperDecisionRecord['calibration'], reason: HelperDecisionRecord['calibrationIdentityReason']): Array<TelAttr | undefined> {
@@ -317,38 +274,7 @@ function calibrationAttrs(calibration: HelperDecisionRecord['calibration'], reas
   ];
 }
 
-function calibrationReportAttrs(weekly: BurnCalibration, five: BurnCalibration): Array<TelAttr | undefined> {
-  const rounded = (value: number | undefined, attr: (n: number) => TelAttr): TelAttr | undefined => value === undefined ? undefined : attr(Math.round(value));
-  return [
-    ATTR.helperForecastQualification('shadow_proxy_only'),
-    ATTR.helperForecastWeeklyDecisions(weekly.decisions),
-    ATTR.helperForecastWeeklyUnknown(weekly.unknown),
-    ATTR.helperForecastWeeklyEvaluated(weekly.evaluated),
-    ATTR.helperForecastWeeklyPending(weekly.pending),
-    ATTR.helperForecastWeeklyExcluded(weekly.excluded),
-    ATTR.helperForecastWeeklyMissingWindow(weekly.missingWindow),
-    rounded(weekly.maeBp, ATTR.helperForecastWeeklyMaeBp),
-    rounded(weekly.biasBp, ATTR.helperForecastWeeklyBiasBp),
-    ATTR.helperForecastWeeklyIntervals(weekly.intervalsEvaluated),
-    rounded(weekly.intervalCoverageBp, ATTR.helperForecastWeeklyCoverageBp),
-    rounded(weekly.meanIntervalWidthBp, ATTR.helperForecastWeeklyWidthBp),
-    rounded(weekly.meanIntervalScoreBp, ATTR.helperForecastWeeklyIntervalScoreBp),
-    ATTR.helperForecastFiveHourEvaluated(five.evaluated),
-    ATTR.helperForecastFiveHourDecisions(five.decisions),
-    ATTR.helperForecastFiveHourUnknown(five.unknown),
-    ATTR.helperForecastFiveHourPending(five.pending),
-    ATTR.helperForecastFiveHourExcluded(five.excluded),
-    ATTR.helperForecastFiveHourMissingWindow(five.missingWindow),
-    rounded(five.maeBp, ATTR.helperForecastFiveHourMaeBp),
-    rounded(five.biasBp, ATTR.helperForecastFiveHourBiasBp),
-    ATTR.helperForecastFiveHourIntervals(five.intervalsEvaluated),
-    rounded(five.intervalCoverageBp, ATTR.helperForecastFiveHourCoverageBp),
-    rounded(five.meanIntervalWidthBp, ATTR.helperForecastFiveHourWidthBp),
-    rounded(five.meanIntervalScoreBp, ATTR.helperForecastFiveHourIntervalScoreBp),
-  ];
-}
-
-function evaluateForecasts(provider: string, quota: QuotaView): void {
+function evaluatePressure(provider: string, quota: QuotaView): void {
   const history = ledger.forecastHistory();
   for (const entry of history) {
     if (entry.provider !== provider) continue;
@@ -356,42 +282,6 @@ function evaluateForecasts(provider: string, quota: QuotaView): void {
       const outcome = observePressure(entry.pressure, history, quota, clock(), peekQuotaCalibrationPlan(provider, clock()));
       if (outcome) ledger.setPressureOutcome(entry.helperId, outcome);
     }
-    const observation = observeHelperBurn(entry, history, quota, clock());
-    if (!observation) continue;
-    ledger.setBurnObservation(entry.helperId, observation);
-    if (!admit()) continue;
-    const key = entry.forecast?.key ?? null;
-    const covered = (window: 'weekly' | 'fiveHour'): boolean | undefined => {
-      const interval = entry.forecast?.[window].interval;
-      const measured = observation[window]?.observedBp;
-      return interval && measured !== undefined ? measured >= interval.lowerBp && measured <= interval.upperBp : undefined;
-    };
-    const weeklyCovered = covered('weekly'), fiveCovered = covered('fiveHour');
-    emit('clubhouse.helper.forecast', [
-      ATTR.helperDecisionIdHash(entry.decisionId),
-      observation.runId ? ATTR.helperRunIdHash(observation.runId) : undefined,
-      ATTR.orchestrator(cli(provider)),
-      entry.model ? ATTR.helperModelHash(entry.model) : undefined,
-      effortAttr(entry.effort),
-      ATTR.helperRoutingDifficulty(entry.difficulty ?? 'none'),
-      ATTR.helperTaskProfile(entry.taskProfile ?? 'unspecified'),
-      entry.mappingRevision ? ATTR.helperMappingRevisionHash(entry.mappingRevision) : undefined,
-      ...calibrationAttrs(entry.calibration, entry.calibrationIdentityReason),
-      ...(entry.forecast ? forecastAttrs(entry.forecast) : []),
-      ...calibrationReportAttrs(
-        summarizeHelperBurn(history, key, 'weekly', clock()),
-        summarizeHelperBurn(history, key, 'fiveHour', clock()),
-      ),
-      weeklyCovered !== undefined ? ATTR.helperForecastWeeklyIntervalCovered(weeklyCovered) : undefined,
-      fiveCovered !== undefined ? ATTR.helperForecastFiveHourIntervalCovered(fiveCovered) : undefined,
-      ATTR.helperForecastReason(observation.reason),
-      ATTR.helperForecastAttribution(observation.attribution),
-      ATTR.helperForecastUsageSamples(entry.forecastRun?.usageSamples ?? 0),
-      observation.weekly ? ATTR.helperForecastWeeklyObservedBp(observation.weekly.observedBp) : undefined,
-      observation.fiveHour ? ATTR.helperForecastFiveHourObservedBp(observation.fiveHour.observedBp) : undefined,
-      observation.weekly?.errorBp !== undefined ? ATTR.helperForecastWeeklyErrorBp(observation.weekly.errorBp) : undefined,
-      observation.fiveHour?.errorBp !== undefined ? ATTR.helperForecastFiveHourErrorBp(observation.fiveHour.errorBp) : undefined,
-    ]);
   }
 }
 
@@ -552,7 +442,7 @@ export function recordQuotaSample(provider: string, quota: QuotaView): void {
   guarded(() => {
     const t = clock();
     observeQuotaPacingSample(provider, quota, peekQuotaCalibrationPlan(provider, t)?.plan, t);
-    evaluateForecasts(provider, quota);
+    evaluatePressure(provider, quota);
     if (providerDescriptor(provider)?.helperRouting.quotaPools && quota.buckets?.length) {
       const groups = [...new Set(quota.buckets.map((b) => b.group))];
       for (const group of groups) {

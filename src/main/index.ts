@@ -1,7 +1,7 @@
 import { setChatFileExpiryCheck } from './services/agent-runtime/chat-files';
 import { isExpiredMessageFile } from './services/clubhouse-mcp/tools/message-file-store';
 import { nativeFileSaveRuntime } from './services/native-file-save-binding';
-import { initializeDurableProjects } from './services/agent-config';
+import { initializeDurableProjects, setDeletionCleanup } from './services/agent-config';
 import * as path from 'path';
 import * as fs from 'fs';
 import { app, BrowserWindow, ipcMain, powerMonitor, session, net, protocol } from 'electron';
@@ -16,8 +16,7 @@ import { startStaleSweep as startPtyStaleSweep, stopStaleSweep as stopPtyStaleSw
 import { cleanupWatchesForWebContents, getActiveWatchCount, stopAllWatches } from './services/file-watch-service';
 import { startStaleSweep as startHeadlessStaleSweep, stopStaleSweep as stopHeadlessStaleSweep } from './services/headless-manager';
 import { buildMenu } from './menu';
-import { getSettings as getThemeSettings } from './services/theme-service';
-import { getThemeColorsForTitleBar } from './title-bar-colors';
+import { getThemeColors } from './ipc/window-handlers';
 import * as safeMode from './services/safe-mode';
 import { appLog } from './services/log-service';
 import { getSettings as getLoggingSettings } from './services/log-settings';
@@ -44,27 +43,10 @@ import { runAppShutdown, setShutdownBegin } from './services/app-shutdown';
 import { suspendAnnexVoice } from './services/annex-voice-lifecycle';
 import { initProtocolHandler } from './services/protocol-service';
 import { resolvePluginModulePath, pluginModuleResponseHeaders } from './plugin-protocol';
-import {
-  PLUGIN_ISOLATED_RUNTIME_ARG,
-  PLUGIN_ISOLATION_PROBE_ARG,
-  PLUGIN_PROTOCOL_SCHEME,
-  PLUGIN_SANDBOX_PROTOCOL_SCHEME,
-} from '../shared/plugin-protocol-url';
-import {
-  beginPluginIsolationProbeIpcTap,
-  installPluginIsolationProbe,
-  isPluginIsolationProbeEnabled,
-} from './plugin-isolation-probe';
-import {
-  installPluginIsolatedRuntime,
-  isPluginIsolatedRuntimeEnabled,
-  shutdownPluginIsolatedRuntime,
-} from './services/plugin-isolation-runtime';
-import { pluginBroker } from './services/plugin-broker';
+import { PLUGIN_PROTOCOL_SCHEME } from '../shared/plugin-protocol-url';
 import { getCommunityPluginsDir } from './services/plugin-discovery';
 import { getGlobalPluginDataDir } from './services/plugin-storage';
 import { cleanupRetiredPluginData } from './services/retired-plugin-cleanup';
-import { cleanupRemovedBlueprintData } from './services/removed-blueprints-cleanup';
 import { removeSavedChatCliDenylist } from './services/retired-chat-cli-denylist';
 import { archiveSavedDispatcherLead } from './services/retired-dispatcher-lead';
 import * as projectStore from './services/project-store';
@@ -102,6 +84,9 @@ import { isChatEnabled } from './services/chat-runtime-settings';
 import { shutdownFeedback, startFeedback } from './services/framebriar';
 import { installHelperDeliverySeam } from './services/clubhouse-mcp/tools/helper-delivery-seam';
 import { codeOf } from './services/managed-agents/log-code';
+import { logFailure } from './services/log-failure';
+import { errorText } from '../shared/error-text';
+import type { LogLevel } from '../shared/types';
 import { noteEarlierRun } from './services/welcome-tour-state';
 import { coordinateStartupDecision } from './services/startup-decision';
 import { openStartupStatus } from './services/annex-startup-status';
@@ -178,31 +163,14 @@ if (process.platform === 'win32') {
 // secure context; `supportFetchAPI` + `corsEnabled` let the dev renderer
 // (http://localhost) import cross-origin when the handler returns ACAO. The
 // handler itself is wired after 'ready' (see below).
-const privilegedSchemes: Electron.CustomScheme[] = [
-  {
-    scheme: PLUGIN_PROTOCOL_SCHEME,
-    privileges: {
-      standard: true,
-      secure: true,
-      supportFetchAPI: true,
-      corsEnabled: true,
-      stream: true,
-    },
-  },
-];
-if (isPluginIsolationProbeEnabled() || isPluginIsolatedRuntimeEnabled()) {
-  privilegedSchemes.push({
-    scheme: PLUGIN_SANDBOX_PROTOCOL_SCHEME,
-    privileges: {
-      standard: true,
-      secure: true,
-      supportFetchAPI: true,
-      corsEnabled: true,
-      stream: true,
-    },
-  });
-}
-protocol.registerSchemesAsPrivileged(privilegedSchemes);
+const privileges: Electron.Privileges = {
+  standard: true,
+  secure: true,
+  supportFetchAPI: true,
+  corsEnabled: true,
+  stream: true,
+};
+protocol.registerSchemesAsPrivileged([{ scheme: PLUGIN_PROTOCOL_SCHEME, privileges }]);
 
 // Catch-all handlers for truly unexpected errors. Lines logged before the
 // recorder is ready are held and written once it is (#2301).
@@ -229,15 +197,6 @@ const gotInstanceLock = initProtocolHandler({
 });
 if (!gotInstanceLock) {
   app.quit();
-}
-
-function getThemeColors(): { bg: string; mantle: string; text: string } {
-  try {
-    const { themeId } = getThemeSettings();
-    return getThemeColorsForTitleBar(themeId);
-  } catch {
-    return getThemeColorsForTitleBar('catppuccin-mocha');
-  }
 }
 
 const createWindow = (): void => {
@@ -267,8 +226,6 @@ const createWindow = (): void => {
       additionalArguments: [
         ...(newChromeEnabled() ? [NEW_CHROME_ARG] : []),
         ...windowsPtyLaunchArgs(),
-        ...(isPluginIsolationProbeEnabled() ? [PLUGIN_ISOLATION_PROBE_ARG] : []),
-        ...(isPluginIsolatedRuntimeEnabled() ? [PLUGIN_ISOLATED_RUNTIME_ARG] : []),
       ],
     },
   });
@@ -307,6 +264,13 @@ const createWindow = (): void => {
 installClientCertificatePolicy(app);
 
 const startupLifetime = new AbortController();
+/** Stops the services startup got as far as starting, in the order they started. */
+const stopFirst: Array<() => void> = [];
+
+/** A failure handler that logs the error's code only, never its message. */
+function logCode(namespace: string, message: string, level: LogLevel = 'warn'): (err: unknown) => void {
+  return (err) => appLog(namespace, level, message, { meta: { code: codeOf(err) } });
+}
 
 app.on('ready', async () => {
   void cleanupTranscriptStaging();
@@ -351,24 +315,16 @@ app.on('ready', async () => {
 
   setChatFileExpiryCheck(isExpiredMessageFile);
   setHostEntryUrl(MAIN_WINDOW_WEBPACK_ENTRY);
-  const untapProbeIpc = beginPluginIsolationProbeIpcTap();
   markStartup('register_ipc_start');
   registerAllHandlers();
   markStartup('register_ipc_end');
-  untapProbeIpc();
   // E2E only: a no-op unless unpackaged and asked for (#2490).
   installHelperDeliverySeam();
-  // E2E only: dormant isolation container spike probe (#4939).
-  installPluginIsolationProbe();
-  // Dormant in production: isolated plugin runtime host (#4939 step 4).
-  installPluginIsolatedRuntime();
   buildMenu();
 
   // A paired device's voice call can't outlive this host going to sleep (voice broker contract).
   powerMonitor.on('suspend', () => {
-    void suspendAnnexVoice().catch((err) => {
-      appLog('core:annex', 'warn', 'Could not end paired-device voice calls on sleep', { meta: { code: codeOf(err) } });
-    });
+    void suspendAnnexVoice().catch(logCode('core:annex', 'Could not end paired-device voice calls on sleep'));
   });
 
   // Resume satellite connections when the machine wakes from sleep
@@ -384,11 +340,6 @@ app.on('ready', async () => {
     } catch { /* annex client may not be loaded */ }
     // The network may have changed while asleep: advertise again on it (#1921).
     try { annexServer.republishAdvertisement(); } catch { /* telemetry-exempt: Annex may not be running */ }
-    // Reconcile persisted Scribe inactivity waits against live awake targets (#4753).
-    try {
-      const { notifyScribeInactivityResume } = require('./services/scribe/inactivity-alerts');
-      notifyScribeInactivityResume();
-    } catch { /* telemetry-exempt: Scribe inactivity engine may not be loaded */ }
   });
 
   appLog('core:startup', 'info', `Clubhouse v${app.getVersion()} starting`, {
@@ -468,9 +419,7 @@ app.on('ready', async () => {
     } catch (err) {
       const denied = err instanceof Error && /^(Invalid plugin module URL|Access denied)/.test(err.message);
       tel.count('clubhouse.plugin.protocol.requests', 1, [ATTR.pluginProtocolResult(denied ? 'denied' : 'not_found')]);
-      appLog('core:plugins', 'warn', 'clubhouse-plugin: request denied', {
-        meta: { url: request.url, error: err instanceof Error ? err.message : String(err) },
-      });
+      logFailure('core:plugins', 'clubhouse-plugin: request denied', err, { url: request.url });
       return new Response('Not found', { status: 404 });
     }
   });
@@ -479,14 +428,10 @@ app.on('ready', async () => {
   // This replaces the <meta> CSP tag that was removed from index.html.
   session.defaultSession.webRequest.onHeadersReceived((details, callback) => {
     if (details.resourceType === 'mainFrame' && details.url.startsWith('file://')) {
-      const baseCsp = buildProductionCsp(getCspNonce());
-      const csp = (isPluginIsolationProbeEnabled() || isPluginIsolatedRuntimeEnabled())
-        ? `${baseCsp}; frame-src 'self' ${PLUGIN_SANDBOX_PROTOCOL_SCHEME}:`
-        : baseCsp;
       callback({
         responseHeaders: {
           ...details.responseHeaders,
-          'Content-Security-Policy': [csp],
+          'Content-Security-Policy': [buildProductionCsp(getCspNonce())],
         },
       });
     } else {
@@ -501,101 +446,67 @@ app.on('ready', async () => {
     const projects = await projectStore.list();
     void initializeDurableProjects(projects);
   } catch (err) {
-    appLog('core:agent-config', 'warn', 'Could not initialize project agent settings', { meta: { error: err instanceof Error ? err.message : String(err) } });
+    logFailure('core:agent-config', 'Could not initialize project agent settings', err);
   }
+  // Before the window, so no delete there is too early to end the agent's connections (#4598).
+  setDeletionCleanup(async (agentId) => (await import('./services/disposed-helper-cleanup')).endConnectionsOf(agentId));
   if (startupLifetime.signal.aborted) return;
   startupCanCreateWindow = true;
   createWindow();
 
   // Everything below starts after the window does, so the window isn't created late (#4460).
 
-  // In the background, never blocking startup: the settings migration (D61), and the built-in
-  // agent parts (#2902) install or update, then sleeping legacy-configured agents switch to managed once (D59).
-  void import('./services/managed-agents/auto-migrate').then(({ startManagedAtAppStart }) => startManagedAtAppStart(
-    () => import('./services/managed-agents').then(({ ensureBuiltinsOnce }) => ensureBuiltinsOnce()),
-  )).catch((err) => {
-    appLog('core:managed', 'warn', 'The managed agents startup work stopped', { meta: { code: codeOf(err) } });
+  // In the background, never blocking startup: the built-in agent parts (#2902) install or update,
+  // and a CLI's root files leave the git excludes once no managed agent in the project runs it (D97).
+  void import('./services/managed-agents').then(({ ensureBuiltinsOnce }) => ensureBuiltinsOnce()).catch((err) => {
+    appLog('core:managed', 'warn', 'Could not install built-in agent parts', { meta: { error: errorText(err) } });
   });
+  void import('./services/managed-agents/git-excludes').then(({ watchManagedExcludes }) => { watchManagedExcludes(); })
+    .catch(logCode('core:managed', 'Could not watch agents for git excludes'));
   // The app event bus (#2950): fed from here on, then "Clubhouse started" once subscribers listen.
   void import('./services/app-event-sources').then(async ({ startAppEventSources, publishAppStarted }) => {
     await startAppEventSources();
     // A deleted orchestrator's disposed helpers go with it, and once, those left from before (#3186).
-    try {
-      const { startDisposedHelperCleanup, removeOrphanedDisposedHelpersOnce } = await import('./services/disposed-helper-cleanup');
+    await import('./services/disposed-helper-cleanup').then(({ startDisposedHelperCleanup, removeOrphanedDisposedHelpersOnce }) => {
       startDisposedHelperCleanup();
-      void removeOrphanedDisposedHelpersOnce().catch((err) => {
-        appLog('core:agent-config', 'warn', 'The disposed helper cleanup stopped', { meta: { code: codeOf(err) } });
-      });
-    } catch (err) {
-      appLog('core:agent-config', 'warn', 'The disposed helper cleanup did not start', { meta: { code: codeOf(err) } });
-    }
+      void removeOrphanedDisposedHelpersOnce().catch(logCode('core:agent-config', 'The disposed helper cleanup stopped'));
+    }).catch(logCode('core:agent-config', 'The disposed helper cleanup did not start'));
     // Actions (#2918) subscribe before "Clubhouse started" goes out.
-    try {
-      const { startActions, observeActions } = await import('./services/actions');
+    await import('./services/actions').then(async ({ startActions, observeActions }) => {
       // Telemetry listens first, so the "Clubhouse started" triggers are counted. It never changes a run.
       installActionsTelemetry(observeActions);
       await startActions();
-    } catch (err) {
-      appLog('core:actions', 'error', 'Actions did not start', { meta: { code: codeOf(err) } });
-    }
+    }).catch(logCode('core:actions', 'Actions did not start', 'error'));
     // The Dispatcher's hidden upkeep and check-ins (#3040) are Actions, so they start after them.
-    try {
-      const { startDispatcherBackground } = await import('./services/dispatcher/dispatcher-background');
+    await import('./services/dispatcher/dispatcher-background').then(({ startDispatcherBackground }) => {
       startDispatcherBackground();
-    } catch (err) {
-      appLog('core:dispatcher', 'warn', 'The Dispatcher background work did not start', { meta: { code: codeOf(err) } });
-    }
+    }).catch(logCode('core:dispatcher', 'The Dispatcher background work did not start'));
     // Helper ownership: questions and reports wait for a sleeping owner, and shoulder taps remind owners of their helpers.
-    try {
-      const { startHelperOwnership } = await import('./services/helper-ownership');
+    await import('./services/helper-ownership').then(({ startHelperOwnership }) => {
       if (!startupLifetime.signal.aborted) startHelperOwnership();
-    } catch (err) {
-      appLog('core:orchestration', 'warn', 'Helper ownership did not start', { meta: { code: codeOf(err) } });
-    }
+    }).catch(logCode('core:orchestration', 'Helper ownership did not start'));
     // Durable-agent quota stall & near-limit alerting (#4764, Stage 1 of #4763).
-    try {
-      const { startQuotaStallMonitor } = await import('./services/quota-stall-monitor');
-      if (!startupLifetime.signal.aborted) stopQuotaStallMonitor = startQuotaStallMonitor();
-    } catch (err) {
-      appLog('core:dispatcher', 'warn', 'The quota stall monitor did not start', { meta: { code: codeOf(err) } });
-    }
-    // Deterministic host-owned Scribe inactivity alerts (#4753, part of #4748).
-    try {
-      const { startScribeInactivityEngine } = await import('./services/scribe/inactivity-alerts');
-      if (!startupLifetime.signal.aborted) stopScribeInactivityEngine = startScribeInactivityEngine();
-    } catch (err) {
-      appLog('core:scribe', 'warn', 'The Scribe inactivity engine did not start', { meta: { code: codeOf(err) } });
-    }
+    await import('./services/quota-stall-monitor').then(({ startQuotaStallMonitor }) => {
+      if (!startupLifetime.signal.aborted) stopFirst.push(startQuotaStallMonitor());
+    }).catch(logCode('core:dispatcher', 'The quota stall monitor did not start'));
     // Opt-in durable-agent safe-point Auto failover (#4766, Stage 3 of #4763).
-    try {
-      const { startDurableAgentAutoFailover } = await import('./services/durable-agent-auto-failover');
-      if (!startupLifetime.signal.aborted) stopDurableAutoFailover = startDurableAgentAutoFailover();
-    } catch (err) {
-      appLog('core:agent', 'warn', 'The durable-agent Auto failover monitor did not start', { meta: { code: codeOf(err) } });
-    }
-    // Time-bounded Scribe runtime loop (#4755, part of #4748).
-    try {
-      const { startScribeRuntime } = await import('./services/scribe/scribe-runtime');
-      if (!startupLifetime.signal.aborted) stopScribeRuntime = startScribeRuntime();
-    } catch (err) {
-      appLog('core:scribe', 'warn', 'The Scribe runtime did not start', { meta: { code: codeOf(err) } });
-    }
+    await import('./services/durable-agent-auto-failover').then(({ startDurableAgentAutoFailover }) => {
+      if (!startupLifetime.signal.aborted) stopFirst.push(startDurableAgentAutoFailover());
+    }).catch(logCode('core:agent', 'The durable-agent Auto failover monitor did not start'));
+    // Scribes (#4748) are woken by Actions, so they start after them.
+    await import('./services/scribe/scribe-service').then(({ startScribes }) => {
+      if (!startupLifetime.signal.aborted) stopFirst.push(startScribes());
+    }).catch(logCode('core:scribe', 'The Scribes did not start'));
     startDevicePresence();
     publishAppStarted();
-  }).catch((err) => {
-    appLog('core:app-events', 'warn', 'The app event bus did not start', { meta: { code: codeOf(err) } });
-  });
+  }).catch(logCode('core:app-events', 'The app event bus did not start'));
   // Commits, branch switches and remote-tracking updates for the bus (#2955).
-  void import('./services/git-watcher').then(({ startGitWatcher }) => startGitWatcher()).catch((err) => {
-    appLog('core:app-events', 'warn', 'The git watcher did not start', { meta: { code: codeOf(err) } });
-  });
+  void import('./services/git-watcher').then(({ startGitWatcher }) => startGitWatcher()).catch(logCode('core:app-events', 'The git watcher did not start'));
   // Provider profiles were removed (#2749): one log line, once, for anyone who had saved some.
   void import('./services/provider-profiles-removed').then(async ({ noteRemovedProviderProfiles, postRemovedProfilesNotice }) => {
     await noteRemovedProviderProfiles();
     await postRemovedProfilesNotice();
-  }).catch((err) => {
-    appLog('core:agent', 'warn', 'Could not check for removed provider profiles', { meta: { code: codeOf(err) } });
-  });
+  }).catch(logCode('core:agent', 'Could not check for removed provider profiles'));
 
   // Framebriar screenshot feedback: restores enrollment and resumes queued reports.
   startFeedback();
@@ -623,18 +534,7 @@ app.on('ready', async () => {
       projects,
     }))
     .catch((err) => {
-      appLog('core:plugins', 'warn', `Retired plugin cleanup failed: ${err instanceof Error ? err.message : String(err)}`);
-    });
-
-  // Blueprints were removed: delete each project's saved `.clubhouse/blueprints/`
-  // once. Never throws; logs what it removed.
-  projectStore.list()
-    .then((projects) => cleanupRemovedBlueprintData({
-      projects,
-      markerFile: path.join(app.getPath('home'), '.clubhouse', 'removed-feature-cleanup', 'blueprints.json'),
-    }))
-    .catch((err) => {
-      appLog('core:startup', 'warn', `Blueprint data cleanup failed: ${err instanceof Error ? err.message : String(err)}`);
+      appLog('core:plugins', 'warn', `Retired plugin cleanup failed: ${errorText(err)}`);
     });
 
   // The remote chat CLI kill switch is gone (#3515): drop the list older builds saved.
@@ -657,7 +557,7 @@ app.on('ready', async () => {
       appLog('core:startup', 'info', `Found ${pendingState.sessions.length} sessions to resume after update`);
     }
   }).catch((err) => {
-    appLog('core:startup', 'error', `Failed to load pending resumes: ${err instanceof Error ? err.message : String(err)}`);
+    appLog('core:startup', 'error', `Failed to load pending resumes: ${errorText(err)}`);
   });
 
   // macOS notification permission is triggered on-demand when the user
@@ -680,22 +580,11 @@ app.on('activate', () => {
 
 // Quit, the update restart and the app restart share one shutdown (#2053);
 // this is what it stops first, before the agents.
-let stopQuotaStallMonitor: (() => void) | null = null;
-let stopScribeInactivityEngine: (() => void) | null = null;
-let stopDurableAutoFailover: (() => void) | null = null;
-let stopScribeRuntime: (() => void) | null = null;
 setShutdownBegin(() => {
   startupCanCreateWindow = false;
   startupLifetime.abort();
   blockStartup();
-  stopQuotaStallMonitor?.();
-  stopQuotaStallMonitor = null;
-  stopScribeInactivityEngine?.();
-  stopScribeInactivityEngine = null;
-  stopDurableAutoFailover?.();
-  stopDurableAutoFailover = null;
-  stopScribeRuntime?.();
-  stopScribeRuntime = null;
+  for (const stop of stopFirst.splice(0)) stop();
   stopDevicePresence();
   stopUpdateChecks();
   stopPeriodicPluginUpdateChecks();
@@ -705,8 +594,6 @@ setShutdownBegin(() => {
 
   stopPtyStaleSweep();
   stopHeadlessStaleSweep();
-  shutdownPluginIsolatedRuntime('shutdown');
-  pluginBroker.revokeAll('shutdown');
   stopPeerNetworks();
   annexServer.stop();
   mcpBridgeServer.stop();
@@ -728,6 +615,6 @@ app.on('before-quit', createBeforeQuitHandler({
   appQuit: () => app.quit(),
   confirmQuit: () => confirmQuitWithUnsavedChanges(mainWindow),
   onCleanupError: (operation, error) => {
-    appLog('core:shutdown', 'error', `Failed to ${operation}: ${error instanceof Error ? error.message : String(error)}`);
+    appLog('core:shutdown', 'error', `Failed to ${operation}: ${errorText(error)}`);
   },
 }));

@@ -16,18 +16,19 @@ import * as fsp from 'fs/promises';
 import * as path from 'path';
 import { getGlobalPluginDataDir } from './plugin-storage';
 import * as projectStore from './project-store';
-import { appLog } from './log-service';
+import { logFailure } from './log-failure';
 import {
   REMOVED_CANVAS_VIEW_TYPES,
   findAgentCanvasHits,
   findTargetCanvasHits,
   type NavigableCanvasTargetKind,
-  type AgentCanvasHit,
   type CanvasInstanceLike,
   type CanvasViewLike,
 } from '../../shared/canvas-persistence';
 import type { CanvasMembership, CanvasNavigationSnapshot, CanvasTargetIndex, PersistedCanvasWire } from '../../shared/canvas-index-types';
 import { errorText } from '../../shared/error-text';
+import { isRecord } from '../../shared/records';
+import { isMissingFileError } from '../util/missing-file';
 
 const CANVAS_PLUGIN_ID = 'canvas';
 const KEY_INSTANCES = 'canvas-instances';
@@ -67,11 +68,6 @@ export function globalCanvasKvDir(): string {
 
 export function projectCanvasKvDir(projectPath: string): string {
   return path.join(projectPath, '.clubhouse', 'plugin-data-local', CANVAS_PLUGIN_ID, 'kv');
-}
-
-function isMissingFileError(err: unknown): boolean {
-  const code = (err as NodeJS.ErrnoException | null)?.code;
-  return code === 'ENOENT' || code === 'ENOTDIR';
 }
 
 async function missingFileParentProblem(file: string): Promise<string | undefined> {
@@ -124,22 +120,15 @@ export async function readKvKey(kvDir: string, key: string, options: CanvasStore
   const backup = await readJsonFile(`${file}.bak`, options.strict);
   if (options.strict && backup.status === 'ok') return { status: 'unreadable', error: 'only a recovery copy is present' };
   if (backup.status === 'ok') return backup;
-  if (primary.status === 'unreadable') return primary;
-  if (backup.status === 'unreadable') return backup;
-  return { status: 'missing' };
+  return primary.status === 'unreadable' ? primary : backup;
 }
 
 function normalizeViews(raw: unknown, strict = false): CanvasViewLike[] | null {
   if (!Array.isArray(raw)) return strict ? null : [];
   const views: CanvasViewLike[] = [];
   const ids = new Set<string>();
-  for (const v of raw) {
-    if (!v || typeof v !== 'object' || Array.isArray(v)) {
-      if (strict) return null;
-      continue;
-    }
-    const view = v as Record<string, unknown>;
-    if (typeof view.id !== 'string') {
+  for (const view of raw as unknown[]) {
+    if (!isRecord(view) || typeof view.id !== 'string') {
       if (strict) return null;
       continue;
     }
@@ -175,13 +164,8 @@ function normalizeInstances(raw: unknown, strict = false): CanvasInstanceLike[] 
   if (!Array.isArray(raw) || raw.length === 0) return null;
   const out: CanvasInstanceLike[] = [];
   const ids = new Set<string>();
-  for (const c of raw) {
-    if (!c || typeof c !== 'object' || Array.isArray(c)) {
-      if (strict) return null;
-      continue;
-    }
-    const inst = c as Record<string, unknown>;
-    if (typeof inst.id !== 'string') {
+  for (const inst of raw as unknown[]) {
+    if (!isRecord(inst) || typeof inst.id !== 'string') {
       if (strict) return null;
       continue;
     }
@@ -232,9 +216,8 @@ async function readWires(kvDir: string, options: CanvasStoreReadOptions): Promis
   if (!Array.isArray(read.value)) return { wires: null, problem: 'canvas connections are not an array' };
   if (options.strict) {
     const pairs = new Set<string>();
-    for (const entry of read.value) {
-      const wire = entry && typeof entry === 'object' && !Array.isArray(entry) ? entry as Record<string, unknown> : null;
-      if (!wire || !['agentId', 'targetId', 'label'].every((field) => typeof wire[field] === 'string' && wire[field])
+    for (const wire of read.value as unknown[]) {
+      if (!isRecord(wire) || !['agentId', 'targetId', 'label'].every((field) => typeof wire[field] === 'string' && wire[field])
         || typeof wire.targetKind !== 'string' || !['agent', 'browser', 'group-project', 'terminal'].includes(wire.targetKind)
         || ['agentName', 'targetName', 'projectName'].some((field) => wire[field] !== undefined && typeof wire[field] !== 'string')
         || (wire.disabledTools !== undefined && (!Array.isArray(wire.disabledTools) || !wire.disabledTools.every((tool) => typeof tool === 'string')))
@@ -278,9 +261,7 @@ export async function listCanvasStoreLocations(options: CanvasStoreReadOptions =
   } catch (err) {
     if (options.strict) throw err;
     // telemetry-exempt: logged; only the app-wide store is read
-    appLog('core:canvas-index', 'warn', 'Could not list projects for canvas stores', {
-      meta: { error: errorText(err) },
-    });
+    logFailure('core:canvas-index', 'Could not list projects for canvas stores', err);
   }
   for (const p of projects) {
     if (!p.path) continue;
@@ -304,12 +285,10 @@ export async function readAllCanvasStores(options: CanvasStoreReadOptions = {}):
 function toMemberships(snapshot: CanvasStoreSnapshot, agentId: string): CanvasMembership[] {
   if (!snapshot.canvases) return [];
   const { location } = snapshot;
-  return findAgentCanvasHits(snapshot.canvases, agentId).map((hit: AgentCanvasHit) => ({
+  return findAgentCanvasHits(snapshot.canvases, agentId).map((hit) => ({
     scope: location.scope,
     ...(location.scope === 'project' ? { projectId: location.projectId } : {}),
-    canvasId: hit.canvasId,
-    name: hit.name,
-    viewId: hit.viewId,
+    ...hit,
   }));
 }
 

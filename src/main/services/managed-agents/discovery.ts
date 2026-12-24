@@ -14,9 +14,10 @@ import { MAX_LISTED_SKILLS, skillsFolderOf } from '../../../shared/skills-folder
 import { redactSecretValues } from '../../telemetry/diag-redaction';
 import { canonicalHash } from '../asset-catalog/canonical-hash';
 import { adoptNativeMcpServer, MAX_SKILL_BUNDLE_BYTES, MAX_SKILL_FILE_BYTES, MAX_SKILL_FILES, validatePayload } from '../asset-catalog/validation';
-import { envAsNames } from './agents';
+import { adoptedMcpContent, envAsNames } from './agents';
 import { ManagedError } from './service';
 import { isRecord } from '../../../shared/records';
+import { fillBuffer } from '../../util/fill-buffer';
 
 const MAX_MCP_BYTES = 1024 * 1024;
 const MAX_ENTRIES = 1000;
@@ -87,12 +88,7 @@ export async function readFile(root: string, relative: string, limit: number): P
     if (before.nlink !== 1) throw new SourceError('A source member has multiple hard links; the complete import was refused.');
     if (before.size > limit) throw new SourceError('The source exceeds the import size limit.');
     const bytes = Buffer.alloc(Math.min(before.size + 1, limit + 1));
-    let length = 0;
-    while (length < bytes.length) {
-      const read = await file.read(bytes, length, bytes.length - length, length);
-      if (!read.bytesRead) break;
-      length += read.bytesRead;
-    }
+    const length = await fillBuffer(file, bytes);
     const after = await file.stat();
     const live = await fs.lstat(await sourcePath(root, relative));
     if (live.dev !== before.dev || live.ino !== before.ino || !live.isFile() || live.nlink !== 1) throw new SourceError('The source identity changed while it was read. Preview it again.');
@@ -246,8 +242,7 @@ export function mcpServerContent(name: string, raw: unknown): { content: Managed
   const { def, dropped } = envAsNames(raw);
   const adopted = adoptNativeMcpServer(name, def);
   if (!adopted.ok) throw new SourceError('The server contains unsupported fields, credentials or invalid configuration. Move credentials to the external environment and review its definition.');
-  const { env: _values, ...payload } = adopted.payload;
-  return { content: { kind: 'mcp', ...payload }, droppedEnvValues: dropped };
+  return { content: adoptedMcpContent(adopted.payload), droppedEnvValues: dropped };
 }
 
 /** The complete skill bundle at `base` below `root`, or a refusal of the whole bundle. Nothing is run. */

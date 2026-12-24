@@ -3,7 +3,7 @@ import { AnnexNetworkSettingsView } from './AnnexNetworkSettingsView';
 import { useAnnexStore } from '../../stores/annexStore';
 import { useAnnexClientStore } from '../../stores/annexClientStore';
 import type { AnnexDevice } from '../../../shared/types';
-import { statusFixture } from './annexStatusFixtures.test-helper';
+import { serveStatus, statusFixture } from './annexStatusFixtures.test-helper';
 
 const saveSettings = vi.fn();
 const regeneratePin = vi.fn();
@@ -44,13 +44,13 @@ describe('AnnexNetworkSettingsView (#3067)', () => {
     expect(screen.queryByText('This computer')).not.toBeInTheDocument();
   });
 
-  it('reads local and peer status through the separate read port; debug changes no settings or device action', async () => {
+  it('reads local and peer status through the separate status channels; debug changes no settings or device action', async () => {
     const desktop: AnnexDevice = { fingerprint: 'peer-a', alias: 'Laptop', kind: 'desktop', icon: 'computer', color: 'indigo',
       role: 'member', state: 'connected', pairedAt: '', lastSeen: '', problem: null, address: '192.0.2.15:7443' };
     setup(OFF, { devices: [desktop, { ...desktop, fingerprint: 'phone', alias: 'My phone', kind: 'phone', address: undefined }] });
-    const port = { local: vi.fn().mockImplementation(async (debug: boolean) => statusFixture('Local mini', debug)),
-      peer: vi.fn().mockImplementation(async (_id: string, debug: boolean) => statusFixture('Remote laptop', debug)) };
-    const view = render(<AnnexNetworkSettingsView statusPort={port} />);
+    const port = serveStatus({ local: vi.fn().mockImplementation(async (debug: boolean) => statusFixture('Local mini', debug)),
+      peer: vi.fn().mockImplementation(async (_id: string, debug: boolean) => statusFixture('Remote laptop', debug)) });
+    const view = render(<AnnexNetworkSettingsView />);
     await screen.findByText('This computer: Local mini (aa:bb:cc:dd)');
     expect(port.local).toHaveBeenCalledExactlyOnceWith(false);
     expect(screen.getAllByRole('button', { name: 'Read peer status' })).toHaveLength(1);
@@ -105,8 +105,8 @@ describe('AnnexNetworkSettingsView (#3067)', () => {
       wire.peers.push({ ...wire.peers[0], id: 'ordinary-peer', name: 'Ordinary peer' });
       return wire;
     };
-    const port = { local: vi.fn(async (requested: boolean) => report(requested)), peer: vi.fn(async (_id: string, requested: boolean) => report(requested)) };
-    const view = render(<AnnexNetworkSettingsView statusPort={port} />);
+    const port = serveStatus({ local: vi.fn(async (requested: boolean) => report(requested)), peer: vi.fn(async (_id: string, requested: boolean) => report(requested)) });
+    const view = render(<AnnexNetworkSettingsView />);
     await screen.findByText('This computer: [redacted] (aa:bb:cc:dd)');
     if (debug) {
       fireEvent.click(screen.getByRole('switch', { name: 'Show Annex link debug details' }));

@@ -12,21 +12,8 @@
 import { create } from 'zustand';
 import type { Agent } from '../../../../shared/types';
 import type { RemoteVoicePeer } from '../../../../shared/voice-remote';
-import type { VoiceDisclosureStore } from '../voice/VoiceDisclosure';
 import { localCallOn, setOtherVoiceCallActiveCheck, useVoiceCallStore, type CallScreen } from '../voice/voiceCallStore';
-import { RemoteVoiceCall, type RemoteVoiceCallDeps, type RemoteVoiceCallState, type RemoteVoicePhase } from './remote-voice-call';
-
-export const IDLE_REMOTE_CALL: RemoteVoiceCallState = {
-  phase: 'idle',
-  micLive: false,
-  muted: false,
-  error: null,
-  code: null,
-  mode: 'active',
-  remote: null,
-  transcript: [],
-  attention: null,
-};
+import { IDLE_REMOTE_CALL, RemoteVoiceCall, type RemoteVoiceCallDeps, type RemoteVoiceCallState, type RemoteVoicePhase } from './remote-voice-call';
 
 export interface RemoteCallTarget {
   /** Host fingerprint (normalized lowercase). */
@@ -47,10 +34,8 @@ export interface RemoteVoiceCallShellState {
   asking: RemoteCallTarget | null;
   disclosureError: string | null;
   flag: boolean | null;
-  /** A host owns remote calls in this window (app shell or standalone fallback). */
+  /** A host owns remote calls in this window (the main window's app shell). */
   hosted: boolean;
-  /** An app-level (non-fallback) host owns remote calls in this window. */
-  appHosted: boolean;
   /** Mounted view slots per normalized lowercase machine id. */
   views: Record<string, number>;
   /** Move focus to the pill when it next shows (after Show chat). */
@@ -69,7 +54,6 @@ const INITIAL: RemoteVoiceCallShellState = {
   disclosureError: null,
   flag: null,
   hosted: false,
-  appHosted: false,
   views: {},
   focusPill: false,
 };
@@ -78,23 +62,16 @@ export const useRemoteVoiceCallStore = create<RemoteVoiceCallShellState>(() => (
 
 setOtherVoiceCallActiveCheck(() => useRemoteVoiceCallStore.getState().call.phase !== 'idle');
 
-interface HostOwner {
-  depsFactory: () => RemoteVoiceCallDeps;
-  disclosure: VoiceDisclosureStore;
-  now: () => number;
-  fallback: boolean;
-}
-
 interface ActiveCall {
   call: RemoteVoiceCall;
   machine: string;
-  peer: RemoteVoicePeer;
   off: () => void;
 }
 
-let hostOwner: HostOwner | null = null;
+/** The host's call pieces, one set per call. Null without a host. */
+let hostDeps: (() => RemoteVoiceCallDeps) | null = null;
 let active: ActiveCall | null = null;
-let pendingBegin: { target: RemoteCallTarget; deps?: () => RemoteVoiceCallDeps; disclosure?: VoiceDisclosureStore } | null = null;
+let pendingBegin: RemoteCallTarget | null = null;
 let hungUp = false;
 
 function disposeActive(): void {
@@ -107,17 +84,14 @@ function disposeActive(): void {
   hungUp = false;
 }
 
-function startActive(target: RemoteCallTarget, depsOverride?: () => RemoteVoiceCallDeps): void {
-  const h = hostOwner;
-  if (!h) return;
+function startActive(target: RemoteCallTarget): void {
+  if (!hostDeps) return;
   if (localCallOn(useVoiceCallStore.getState())) return;
   if (useRemoteVoiceCallStore.getState().call.phase !== 'idle') return;
 
   disposeActive();
-  const machine = target.machine.toLowerCase();
-  const currentPeer = target.peer;
-  const deps = depsOverride ? depsOverride() : h.depsFactory();
-  const call = new RemoteVoiceCall(machine, () => currentPeer, deps);
+  const { machine, peer } = target;
+  const call = new RemoteVoiceCall(machine, () => peer, hostDeps());
   let previous: RemoteVoicePhase = call.getState().phase;
 
   const off = call.subscribe(() => {
@@ -130,9 +104,7 @@ function startActive(target: RemoteCallTarget, depsOverride?: () => RemoteVoiceC
     if (was === 'idle' && state.phase !== 'idle') {
       hungUp = false;
       Object.assign(patch, {
-        machine,
-        peer: currentPeer,
-        agent: target.agent,
+        ...target,
         connectedAt: null,
         endedAt: null,
         screen: 'shown',
@@ -140,16 +112,16 @@ function startActive(target: RemoteCallTarget, depsOverride?: () => RemoteVoiceC
       });
     }
     if (state.phase === 'live' && was !== 'live') {
-      patch.connectedAt = h.now();
+      patch.connectedAt = Date.now();
     }
     if (state.attention && state.attention !== prevStore.call.attention && prevStore.screen === 'hidden') {
       patch.screen = 'shown';
     }
     if (state.code === 'disclosure' || state.code === 'disclosure_required') {
-      patch.asking = { machine, peer: currentPeer, agent: target.agent };
+      patch.asking = target;
     }
     if (was !== 'idle' && state.phase === 'idle') {
-      patch.endedAt = h.now();
+      patch.endedAt = Date.now();
       patch.screen = !hungUp && prevStore.screen !== 'closed' ? 'ended' : 'closed';
       if (active?.call === call) {
         active.off();
@@ -159,7 +131,7 @@ function startActive(target: RemoteCallTarget, depsOverride?: () => RemoteVoiceC
     useRemoteVoiceCallStore.setState(patch);
   });
 
-  active = { call, machine, peer: currentPeer, off };
+  active = { call, machine, off };
   void call.start();
 }
 
@@ -167,69 +139,44 @@ function startActive(target: RemoteCallTarget, depsOverride?: () => RemoteVoiceC
  * Attach the app-level remote voice host (one per window).
  * Returns detach, which ends any live remote call (telling the host and stopping the mic).
  */
-export function attachRemoteVoiceHost(
-  depsFactory: () => RemoteVoiceCallDeps,
-  disclosure: VoiceDisclosureStore,
-  now: () => number = Date.now,
-  opts: { fallback?: boolean } = {},
-): () => void {
-  const fallback = !!opts.fallback;
-  // A standalone fallback host never steals ownership from an already-attached app host.
-  if (fallback && hostOwner && !hostOwner.fallback) {
-    return () => undefined;
-  }
-  if (hostOwner) {
-    // If an app host replaces a fallback host, keep any active call untouched; otherwise reset.
-    if (fallback || !hostOwner.fallback) disposeActive();
-    hostOwner = null;
-  }
-  const mine: HostOwner = { depsFactory, disclosure, now, fallback };
-  hostOwner = mine;
-  useRemoteVoiceCallStore.setState({ hosted: true, appHosted: !fallback });
+export function attachRemoteVoiceHost(depsFactory: () => RemoteVoiceCallDeps): () => void {
+  disposeActive();
+  hostDeps = depsFactory;
+  useRemoteVoiceCallStore.setState({ hosted: true });
   return () => {
-    if (hostOwner !== mine) return;
+    if (hostDeps !== depsFactory) return;
     disposeActive();
     pendingBegin = null;
-    hostOwner = null;
+    hostDeps = null;
     const { flag, views } = useRemoteVoiceCallStore.getState();
     useRemoteVoiceCallStore.setState({ ...INITIAL, flag, views });
   };
 }
 
-export interface RemoteBeginOptions {
-  machine: string;
-  peer: RemoteVoicePeer;
-  agent: Agent | null;
-  deps?: () => RemoteVoiceCallDeps;
-  disclosure?: VoiceDisclosureStore;
-}
-
 export const remoteVoiceCall = {
-  /** Start a remote call: disclosure first if unaccepted, then mic + WebRTC offer. */
-  begin(opts: RemoteBeginOptions): void {
-    const h = hostOwner;
-    if (!h) return;
+  /**
+   * Start a remote call: disclosure first if unaccepted, then mic + WebRTC offer.
+   * A paired call always checks and records the GPT-Live consent, whatever provider is selected here.
+   */
+  begin(to: RemoteCallTarget): void {
+    const host = hostDeps;
+    if (!host) return;
     // Enforce one live call at a time across local and remote calls.
     if (localCallOn(useVoiceCallStore.getState())) return;
     if (useRemoteVoiceCallStore.getState().call.phase !== 'idle') return;
 
-    const target: RemoteCallTarget = {
-      machine: opts.machine.toLowerCase(),
-      peer: opts.peer,
-      agent: opts.agent,
-    };
-    const store = opts.disclosure ?? h.disclosure;
-    pendingBegin = { target, deps: opts.deps, disclosure: store };
+    const target: RemoteCallTarget = { ...to, machine: to.machine.toLowerCase() };
+    pendingBegin = target;
     useRemoteVoiceCallStore.setState({ disclosureError: null });
 
     Promise.resolve()
-      .then(() => store.isAccepted())
+      .then(() => window.clubhouse.voice.isDisclosureAccepted('gpt-live'))
       .catch(() => false)
       .then((accepted) => {
-        if (hostOwner !== h || pendingBegin?.target !== target) return;
+        if (hostDeps !== host || pendingBegin !== target) return;
         if (accepted) {
           pendingBegin = null;
-          startActive(target, opts.deps);
+          startActive(target);
         } else {
           useRemoteVoiceCallStore.setState({ asking: target });
         }
@@ -237,28 +184,22 @@ export const remoteVoiceCall = {
   },
 
   accept(): void {
-    const h = hostOwner;
-    const pending = pendingBegin;
-    const asking = useRemoteVoiceCallStore.getState().asking;
+    const host = hostDeps;
+    const target = pendingBegin ?? useRemoteVoiceCallStore.getState().asking;
     useRemoteVoiceCallStore.setState({ asking: null });
-    if (!h) return;
-    const target = pending?.target ?? asking;
-    const store = pending?.disclosure ?? h.disclosure;
-    if (!target) return;
+    if (!host || !target) return;
     Promise.resolve()
-      .then(() => store.accept())
+      .then(() => window.clubhouse.voice.acceptDisclosure('gpt-live'))
       .then(
         () => {
-          if (hostOwner !== h) return;
+          if (hostDeps !== host) return;
           pendingBegin = null;
-          startActive(target, pending?.deps);
+          startActive(target);
         },
         () => {
-          if (hostOwner !== h) return;
+          if (hostDeps !== host) return;
           useRemoteVoiceCallStore.setState({
-            machine: target.machine,
-            peer: target.peer,
-            agent: target.agent,
+            ...target,
             disclosureError: "Voice couldn't save your answer. Try again.",
           });
         },
@@ -286,17 +227,13 @@ export const remoteVoiceCall = {
   turnedOff(): void {
     pendingBegin = null;
     useRemoteVoiceCallStore.setState({ asking: null });
-    if (!active) return;
-    hungUp = true;
-    active.call.hangUp();
+    remoteVoiceCall.hangUp();
   },
 
   /** Host was unpaired while a remote call is active: hang up and stop the mic. */
   unpaired(machine?: string): void {
-    if (!active) return;
-    if (machine && active.machine !== machine.toLowerCase()) return;
-    hungUp = true;
-    active.call.hangUp();
+    if (machine && active?.machine !== machine.toLowerCase()) return;
+    remoteVoiceCall.hangUp();
   },
 
   hide(): void {
@@ -354,6 +291,6 @@ export function remotePillShowing(s: RemoteVoiceCallShellState): boolean {
 export function resetRemoteVoiceCallStoreForTests(): void {
   disposeActive();
   pendingBegin = null;
-  hostOwner = null;
+  hostDeps = null;
   useRemoteVoiceCallStore.setState({ ...INITIAL });
 }

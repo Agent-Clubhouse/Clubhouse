@@ -21,6 +21,7 @@
 import { createHash } from 'crypto';
 import * as fsp from 'fs/promises';
 import * as path from 'path';
+import { logFailure } from '../log-failure';
 import { appLog } from '../log-service';
 import { getDispatcherMemoryPath, getDispatcherNotesPath } from './dispatcher-paths';
 import { ensureMemoryLayout, memoryAccessPath } from './dispatcher-memory';
@@ -29,16 +30,6 @@ import { clearHeldNews, heldNews } from './dispatcher-news';
 import { refreshDispatcherInstructions } from './dispatcher-service';
 import { callJournalPath, forgetCallJournal } from './dispatcher-voice-call-log';
 import type { ForgetEverythingResult } from '../../../shared/dispatcher-settings-page';
-
-export interface ForgetDeps {
-  memoryPath?: () => string;
-  notesPath?: () => string;
-  listArchives?: () => Promise<string[]>;
-  ensureLayout?: (root: string) => Promise<unknown>;
-  clearHeld?: () => number;
-  heldNews?: () => readonly unknown[];
-  refreshInstructions?: () => Promise<void>;
-}
 
 async function exists(p: string): Promise<boolean> {
   try {
@@ -64,9 +55,9 @@ export function getForgetGeneration(): number {
  * notes archive. The erase and a phone's confirmation both read this one list, so what a
  * confirmation is bound to can't drift from what it erases (#4663).
  */
-async function forgetTargets(deps: ForgetDeps): Promise<{ memory: string; targets: string[] }> {
-  const memory = (deps.memoryPath ?? getDispatcherMemoryPath)();
-  return { memory, targets: [memory, memoryAccessPath(memory), callJournalPath(memory), (deps.notesPath ?? getDispatcherNotesPath)(), ...(await (deps.listArchives ?? listNotesArchives)())] };
+async function forgetTargets(): Promise<{ memory: string; targets: string[] }> {
+  const memory = getDispatcherMemoryPath();
+  return { memory, targets: [memory, memoryAccessPath(memory), callJournalPath(memory), getDispatcherNotesPath(), ...await listNotesArchives()] };
 }
 
 /**
@@ -77,8 +68,8 @@ async function forgetTargets(deps: ForgetDeps): Promise<{ memory: string; target
  * read before any of that changed (memory, notes, an archive, held news) no
  * longer confirms erasing it. Never throws: a missing target reads as absent.
  */
-export async function forgetScopeFingerprint(deps: ForgetDeps = {}): Promise<string> {
-  const { targets } = await forgetTargets(deps);
+export async function forgetScopeFingerprint(): Promise<string> {
+  const { targets } = await forgetTargets();
   const hash = createHash('sha256');
   const add = (...parts: unknown[]) => hash.update(JSON.stringify(parts)).update('\n');
   const walk = async (target: string, full: string): Promise<void> => {
@@ -102,15 +93,15 @@ export async function forgetScopeFingerprint(deps: ForgetDeps = {}): Promise<str
     for (const name of names) await walk(target, path.join(full, name));
   };
   for (const target of targets) await walk(target, target);
-  add('held', (deps.heldNews ?? heldNews)());
+  add('held', heldNews());
   return hash.digest('hex');
 }
 
 /** Remove the Dispatcher's memory and held news. Agents, connections and Actions are not touched. */
-export async function forgetEverything(deps: ForgetDeps = {}): Promise<ForgetEverythingResult> {
+export async function forgetEverything(refreshInstructions: () => Promise<void> = refreshDispatcherInstructions): Promise<ForgetEverythingResult> {
   // Before anything goes, so a second request confirmed for the same memory can't run it again.
   forgetGeneration++;
-  const { memory, targets } = await forgetTargets(deps);
+  const { memory, targets } = await forgetTargets();
   await forgetCallJournal(callJournalPath(memory));
 
   let removed = 0;
@@ -119,16 +110,14 @@ export async function forgetEverything(deps: ForgetDeps = {}): Promise<ForgetEve
     await fsp.rm(target, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
     removed++;
   }
-  await (deps.ensureLayout ?? ensureMemoryLayout)(memory);
-  const heldNews = (deps.clearHeld ?? clearHeldNews)();
+  await ensureMemoryLayout(memory);
+  const heldNews = clearHeldNews();
 
   try {
-    await (deps.refreshInstructions ?? refreshDispatcherInstructions)();
+    await refreshInstructions();
   } catch (err) {
     // telemetry-exempt: memory is already cleared; each start writes the instructions again anyway.
-    appLog('core:dispatcher', 'warn', 'Instructions not rewritten after Forget everything', {
-      meta: { error: err instanceof Error ? err.message : String(err) },
-    });
+    logFailure('core:dispatcher', 'Instructions not rewritten after Forget everything', err);
   }
   // Layout/instruction refresh may read the new index; none of that is retained access.
   await fsp.rm(memoryAccessPath(memory), { force: true });

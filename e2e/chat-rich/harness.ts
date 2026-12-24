@@ -25,11 +25,11 @@ import { SDK_FIXTURE_ENV, writeAuthenticatedSdkFixture } from './copilot-sdk-fix
  * the fake's report: no sleeps.
  */
 
-/** Every provider enabled and in chat mode; Claude on stream-json, which the fixtures speak. */
+/** Every provider enabled and in chat mode. */
 const USER_DATA_FILES = {
   'orchestrator-settings.json': { enabled: Object.values(ORCHESTRATOR_FOR_CLI), autoDetected: true },
   'chat-runtime-settings.json': {
-    'claude-code': { mode: 'chat', driver: 'claude_stream_json' },
+    'claude-code': { mode: 'chat' },
     'codex-cli': { mode: 'chat' },
     'copilot-cli': { mode: 'chat' },
   },

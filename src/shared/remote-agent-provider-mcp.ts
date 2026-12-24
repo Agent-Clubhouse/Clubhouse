@@ -1,5 +1,6 @@
 import type { HostOperationAdmission, HostOperationReceipt } from './remote-host-operation';
-import { agentFileContract, isAgentFileTarget, isMessageText, messageFits, onlyKeys, sameAgentFileTarget,
+import { onlyKeys } from './records';
+import { agentFileContract, isAgentFileTarget, isMessageText, messageFits, sameAgentFileTarget,
   type AgentFileChange, type AgentFileSource, type AgentFileSummary, type AgentFileTarget, type AgentFileView } from './remote-agent-file';
 
 /** The bound is on complete serialized messages, not a separate raw-text limit. */

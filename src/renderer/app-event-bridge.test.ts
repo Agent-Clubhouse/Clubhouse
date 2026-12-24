@@ -1,6 +1,5 @@
 import { useControllerAskStore } from './features/dispatcher/controllerAsks';
 import { useFilePreviewStore } from './stores/filePreviewStore';
-import { useChromeFlagStore } from './chrome/chromeFlag';
 import { panelScopeKey, useAgentPanelStore } from './chrome/agentPanelStore';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 vi.mock('./plugins/plugin-loader', () => ({ pluginSystemReady: Promise.resolve() }));
@@ -238,13 +237,6 @@ vi.mock('./stores/toastStore', () => ({
   ),
 }));
 
-vi.mock('./plugins/builtin/files/state', () => ({
-  fileState: {
-    openTab: vi.fn(),
-    navigateToMatch: vi.fn(),
-  },
-}));
-
 const mockCheckAndNotify = vi.hoisted(() => vi.fn());
 vi.mock('./stores/notificationStore', () => ({
   useNotificationStore: Object.assign(
@@ -326,7 +318,6 @@ import { useQuickAgentStore } from './stores/quickAgentStore';
 import { useProjectStore } from './stores/projectStore';
 import { useUIStore } from './stores/uiStore';
 import { useToastStore } from './stores/toastStore';
-import { fileState } from './plugins/builtin/files/state';
 import { pluginEventBus } from './plugins/plugin-events';
 import { usePendingPermissionStore } from './stores/pendingPermissionStore';
 import { useAgentDetailsStore } from './features/agents/details/detailsStore';
@@ -1272,7 +1263,6 @@ describe('initAppEventBridge', () => {
     expect(window.clubhouse.app.getPendingProtocolAction).toHaveBeenCalled();
   });
 
-
   // ── Durable permission queue (issue #1553) ───────────────────────────
   describe('permission queue listeners', () => {
     it('subscribes to pending and settled permission broadcasts', () => {
@@ -1362,74 +1352,19 @@ describe('initAppEventBridge', () => {
 });
 
 describe('handleProtocolAction', () => {
-  let previousChrome: boolean;
   beforeEach(() => {
     vi.clearAllMocks();
-    previousChrome = useChromeFlagStore.getState().enabled;
-    useChromeFlagStore.setState({ enabled: false });
     useAgentPanelStore.setState({ panels: {}, activeScope: null });
     useFilePreviewStore.getState().close();
   });
   afterEach(() => {
-    useChromeFlagStore.setState({ enabled: previousChrome });
     useAgentPanelStore.setState({ panels: {}, activeScope: null });
     useFilePreviewStore.getState().close();
   });
 
-  it('open-file activates the project, switches to the files tab, and opens the file', () => {
-    vi.useFakeTimers();
-    try {
-      const setActiveProject = vi.fn();
-      const setExplorerTab = vi.fn();
-      vi.mocked(useProjectStore.getState).mockReturnValue({ setActiveProject } as never);
-      vi.mocked(useUIStore.getState).mockReturnValue({ setExplorerTab } as never);
 
-      handleProtocolAction({ kind: 'open-file', projectId: 'p1', relativePath: 'src/a.ts' });
-
-      expect(setActiveProject).toHaveBeenCalledWith('p1');
-      expect(setExplorerTab).toHaveBeenCalledWith('plugin:files', 'p1');
-      // openTab is deferred to let the files panel mount
-      expect(fileState.openTab).not.toHaveBeenCalled();
-      vi.runAllTimers();
-      expect(fileState.openTab).toHaveBeenCalledWith('src/a.ts', { preview: false });
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
-  it('open-file with a line and column goes there', () => {
-    vi.useFakeTimers();
-    try {
-      vi.mocked(useProjectStore.getState).mockReturnValue({ setActiveProject: vi.fn() } as never);
-      vi.mocked(useUIStore.getState).mockReturnValue({ setExplorerTab: vi.fn() } as never);
-
-      handleProtocolAction({ kind: 'open-file', projectId: 'p1', relativePath: 'src/a.ts', line: 12, column: 5 });
-      vi.runAllTimers();
-      expect(fileState.navigateToMatch).toHaveBeenCalledWith('src/a.ts', 12, 5);
-      expect(fileState.openTab).not.toHaveBeenCalled();
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
-  it('open-folder adds the project then switches to its files tab', async () => {
-    const project = { id: 'p2', name: 'beta', path: '/tmp/beta' };
-    const addProject = vi.fn().mockResolvedValue(project);
-    const setExplorerTab = vi.fn();
-    vi.mocked(useProjectStore.getState).mockReturnValue({ addProject } as never);
-    vi.mocked(useUIStore.getState).mockReturnValue({ setExplorerTab } as never);
-
-    handleProtocolAction({ kind: 'open-folder', folderPath: '/tmp/beta' });
-
-    expect(addProject).toHaveBeenCalledWith('/tmp/beta');
-    // Flush the addProject promise chain
-    await Promise.resolve();
-    await Promise.resolve();
-    expect(setExplorerTab).toHaveBeenCalledWith('plugin:files', 'p2');
-  });
 
   it('in Chrome, opens the active agent Files panel at the requested path and location', () => {
-    useChromeFlagStore.setState({ enabled: true });
     const scope = { hostId: 'local', projectId: 'p1', agentId: 'a1' };
     const setExplorerTab = vi.fn();
     const setActiveProject = vi.fn();
@@ -1452,12 +1387,9 @@ describe('handleProtocolAction', () => {
     expect(useFilePreviewStore.getState().target).toBeNull();
     expect(setActiveProject).not.toHaveBeenCalled();
     expect(setExplorerTab).not.toHaveBeenCalled();
-    expect(fileState.openTab).not.toHaveBeenCalled();
-    expect(fileState.navigateToMatch).not.toHaveBeenCalled();
   });
 
   it('in Chrome, previews the resolved file when no agent panel is active', () => {
-    useChromeFlagStore.setState({ enabled: true });
     const setExplorerTab = vi.fn();
     vi.mocked(useProjectStore.getState).mockReturnValue({ projects: [{ id: 'p1', path: '/tmp/alpha' }] } as never);
     vi.mocked(useUIStore.getState).mockReturnValue({ setExplorerTab } as never);
@@ -1467,12 +1399,9 @@ describe('handleProtocolAction', () => {
     expect(useFilePreviewStore.getState().target).toEqual({ path: '/tmp/alpha/src/a.ts', line: 12, col: 5 });
     expect(useAgentPanelStore.getState().panels).toEqual({});
     expect(setExplorerTab).not.toHaveBeenCalled();
-    expect(fileState.openTab).not.toHaveBeenCalled();
-    expect(fileState.navigateToMatch).not.toHaveBeenCalled();
   });
 
   it('in Chrome, adds a folder and opens its agent view', async () => {
-    useChromeFlagStore.setState({ enabled: true });
     const project = { id: 'p2', name: 'beta', path: '/tmp/beta' };
     const addProject = vi.fn().mockResolvedValue(project);
     const setExplorerTab = vi.fn();

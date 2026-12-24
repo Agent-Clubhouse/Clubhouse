@@ -61,7 +61,7 @@ export function resolveStructuredSpawn(
   return { binary, args };
 }
 
-function hasExited(child: ChildProcess): boolean {
+export function hasExited(child: ChildProcess): boolean {
   return child.exitCode != null || child.signalCode != null;
 }
 
@@ -249,6 +249,16 @@ export function ownStructuredChildTree(child: ChildProcess, startedAt: number): 
   });
 }
 
+/** `done` runs at once when taskkill can't start, so a caller's fallback isn't delayed. */
+function runTaskkill(pid: number, timeout: number, done: (error?: unknown) => void): void {
+  try {
+    childProcess.execFile('taskkill', ['/PID', String(pid), '/T', '/F'], { windowsHide: true, timeout }, (error) => done(error ?? undefined));
+  } catch (error) {
+    // telemetry-exempt: the caller handles a taskkill that can't start like one that fails.
+    done(error);
+  }
+}
+
 function taskkillTree(pid: number, timeout = TASKKILL_TIMEOUT_MS, context?: { attempt?: number; nodeIndex?: number }): Promise<void> {
   const startedAt = performance.now();
   const details = (): WindowsTreeCleanupDetails => ({
@@ -257,13 +267,7 @@ function taskkillTree(pid: number, timeout = TASKKILL_TIMEOUT_MS, context?: { at
     nodeIndex: context?.nodeIndex ?? 0,
   });
   return new Promise((resolve, reject) => {
-    try {
-      childProcess.execFile('taskkill', ['/PID', String(pid), '/T', '/F'], { windowsHide: true, timeout },
-        (error) => error ? reject(windowsCleanupError('taskkill', error, details())) : resolve());
-    } catch (error) {
-      // telemetry-exempt: taskkill failures reject the returned cleanup promise.
-      reject(windowsCleanupError('taskkill', error, details()));
-    }
+    runTaskkill(pid, timeout, (error) => error ? reject(windowsCleanupError('taskkill', error, details())) : resolve());
   });
 }
 
@@ -346,6 +350,8 @@ async function killExitedWindowsTree(tree: OwnedTree): Promise<void> {
     }
     return Math.min(timeout, step === 'discovery' ? WINDOWS_TREE_DISCOVERY_TIMEOUT_MS : TASKKILL_TIMEOUT_MS);
   };
+  const metadataOf = async ({ pid, nodeIndex }: { pid: number; nodeIndex: number }, attempt = 1) =>
+    windowsTreeMetadata(pid, remaining('discovery', { attempt, nodeIndex }), { attempt, nodeIndex });
   const queue: Array<{ pid: number; created: number; nodeIndex: number }> = [{ pid: tree.pid, created: tree.startedAt, nodeIndex: 0 }];
   const seen = new Set([tree.pid]);
   const live: Array<{ pid: number; created: number; nodeIndex: number }> = [];
@@ -363,7 +369,7 @@ async function killExitedWindowsTree(tree: OwnedTree): Promise<void> {
     const node = queue[cursor];
     let rows: Array<{ pid: number; parent: number; created: number }>;
     try {
-      rows = await windowsTreeMetadata(node.pid, remaining('discovery', { attempt: 1, nodeIndex: node.nodeIndex }), { attempt: 1, nodeIndex: node.nodeIndex });
+      rows = await metadataOf(node);
     } catch (error) {
       if (
         !discoveryTimeoutRetried
@@ -373,7 +379,7 @@ async function killExitedWindowsTree(tree: OwnedTree): Promise<void> {
         && deadline - performance.now() > 0
       ) {
         discoveryTimeoutRetried = true;
-        rows = await windowsTreeMetadata(node.pid, remaining('discovery', { attempt: 2, nodeIndex: node.nodeIndex }), { attempt: 2, nodeIndex: node.nodeIndex });
+        rows = await metadataOf(node, 2);
       } else {
         throw error;
       }
@@ -405,7 +411,7 @@ async function killExitedWindowsTree(tree: OwnedTree): Promise<void> {
   let failure: unknown;
   for (const { node, error } of failed) {
     try {
-      const rows = await windowsTreeMetadata(node.pid, remaining('discovery', { attempt: 1, nodeIndex: node.nodeIndex }), { attempt: 1, nodeIndex: node.nodeIndex });
+      const rows = await metadataOf(node);
       if (rows.some((row) => row.pid === node.pid && row.created === node.created)) failure ??= error;
     } catch (verificationError) {
       // telemetry-exempt: verification failure is retained and thrown after the remaining nodes are checked.
@@ -535,20 +541,9 @@ export function killStructuredChild(child: ChildProcess, opts: { endStdin?: bool
 
   const pid = child.pid;
   return new Promise((resolve) => {
-    const fallback = (): void => {
-      if (!hasExited(child)) child.kill('SIGTERM');
+    runTaskkill(pid, TASKKILL_TIMEOUT_MS, (error) => {
+      if (error && !hasExited(child)) child.kill('SIGTERM');
       resolve();
-    };
-    try {
-      childProcess.execFile(
-        'taskkill',
-        ['/PID', String(pid), '/T', '/F'],
-        { windowsHide: true, timeout: TASKKILL_TIMEOUT_MS },
-        (err) => (err ? fallback() : resolve()),
-      );
-    } catch {
-      // telemetry-exempt: unavailable taskkill falls back to the direct child kill below.
-      fallback();
-    }
+    });
   });
 }

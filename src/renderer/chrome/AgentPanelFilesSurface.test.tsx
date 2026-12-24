@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { Agent, Project } from '../../shared/types';
+import type { Agent, AgentHookEvent, Project } from '../../shared/types';
 import type { ChatEvent } from '../../shared/chat';
 import { CHAT_CONTRACT_VERSION, MINIMAL_CHAT_CAPABILITIES } from '../../shared/chat';
 import { useAgentStore } from '../stores/agentStore';
@@ -9,7 +9,6 @@ import { useProjectStore } from '../stores/projectStore';
 import { useRemoteProjectStore } from '../stores/remoteProjectStore';
 import { useAnnexClientStore } from '../stores/annexClientStore';
 import { createChatViewState, useChatStore } from '../stores/chatStore';
-import { useChromeFlagStore } from './chromeFlag';
 import { tel } from '../telemetry';
 import { Composer } from '../features/agents/chat/Composer';
 import { promptSource } from '../features/agents/chat/prompt-editor.testing';
@@ -21,13 +20,14 @@ vi.mock('../plugins/builtin/files/MonacoEditor', async importOriginal => ({
   ...await importOriginal<typeof import('../plugins/builtin/files/MonacoEditor')>(),
   MonacoEditor: (props: { filePath: string; value: string; changedLines?: unknown; scrollTo?: { line: number; column?: number }; onUserEdit(): void;
     onDirtyChange(dirty: boolean): void; onCursorChange(line: number, column: number): void;
-    onSave(text: string): Promise<boolean>; onLineSelection(lines: { startLine: number; endLine: number } | null): void }) => <div data-testid="shared-editor"
+    onSave(text: string, normalizeTo?: 'LF' | 'CRLF'): Promise<boolean>; onLineSelection(lines: { startLine: number; endLine: number } | null): void }) => <div data-testid="shared-editor"
       data-file={props.filePath} data-lines={JSON.stringify(props.changedLines)} data-reveal={props.scrollTo?.line} data-column={props.scrollTo?.column}>
       {props.value}
       <button type="button" onClick={() => { props.onUserEdit(); props.onDirtyChange(true); }}>Type in file</button>
       <button type="button" onClick={() => props.onDirtyChange(false)}>Undo file edit</button>
       <button type="button" onClick={() => props.onCursorChange(props.scrollTo?.line ?? 1, props.scrollTo?.column ?? 1)}>Reveal cursor</button>
       <button type="button" onClick={() => { void props.onSave('unsaved draft'); }}>Save file</button>
+      <button type="button" onClick={() => { void props.onSave('one\ntwo', 'LF'); }}>Save mixed file</button>
       <button type="button" onClick={() => props.onLineSelection({ startLine: 2, endLine: 4 })}>Select lines</button>
     </div>,
 }));
@@ -36,7 +36,7 @@ vi.mock('./AgentPanelChangesSurface', () => ({ AgentPanelChangesSurface: () => <
 const scope: AgentPanelScope = { hostId: 'local', projectId: 'project', agentId: 'agent' };
 const agent = { id: 'agent', name: 'Agent', projectId: 'project', kind: 'durable', worktreePath: '/work/agent' } as Agent;
 let receive: (event: ChatEvent) => void;
-let hook: (id: string, event: { kind: string; toolName: string; toolInput: Record<string, unknown>; timestamp: number }) => void;
+let hook: (id: string, event: AgentHookEvent) => void;
 let satelliteEvent: (event: { satelliteId: string; type: string; payload: unknown }) => void;
 let offChat: () => void;
 let offHook: () => void;
@@ -52,7 +52,6 @@ function edited(path: string, agentId = 'agent') {
 }
 
 beforeEach(() => {
-  useChromeFlagStore.setState({ enabled: false });
   localStorage.clear(); seq = 0;
   useAgentPanelStore.setState({ panels: {}, activeScope: null });
   usePanelChatBridge.setState({ references: {} });
@@ -74,11 +73,10 @@ beforeEach(() => {
   vi.spyOn(window.clubhouse.file, 'onWatchEvent');
   vi.spyOn(window.clubhouse.file, 'offWatchEvent');
 });
-afterEach(() => { useChromeFlagStore.setState({ enabled: false }); cleanup(); vi.restoreAllMocks(); });
+afterEach(() => { cleanup(); vi.restoreAllMocks(); });
 
 describe('agent panel Files host', () => {
   it('opens project-root agents at the requested location and exposes real dirty and cursor state', async () => {
-    useChromeFlagStore.setState({ enabled: true });
     useProjectStore.setState({ activeProjectId: 'project' });
     useAgentStore.setState({ agents: { agent: { ...agent, worktreePath: undefined } } });
     render(<AgentPanelShell scope={scope}><div>Chat</div></AgentPanelShell>);
@@ -104,7 +102,6 @@ describe('agent panel Files host', () => {
   });
 
   it('rejects chip navigation outside the active agent scope and preserves hidden panel state', () => {
-    useChromeFlagStore.setState({ enabled: true });
     useProjectStore.setState({ activeProjectId: 'project' });
     useAgentPanelStore.setState({ activeScope: scope });
     expect(openActiveAgentPanelFile('/work/other/file.ts', 1, 1, 'agent')).toBe(false);
@@ -175,6 +172,42 @@ describe('agent panel Files host', () => {
     expect(screen.getByTestId('shared-editor')).toBeInTheDocument();
   });
 
+  it('asks before a save that converts mixed line endings', async () => {
+    const write = vi.spyOn(window.clubhouse.file, 'write').mockResolvedValue(undefined as never);
+    useAgentPanelStore.getState().toggle(scope, 'files');
+    render(<AgentPanelShell scope={scope}><div>Chat</div></AgentPanelShell>);
+    edited('/work/agent/src/first.ts');
+    await screen.findByTestId('shared-editor');
+    const saveMixed = () => fireEvent.click(screen.getByRole('button', { name: /^Save mixed file$/ }));
+    saveMixed();
+    expect(await screen.findByTestId('plugin-dialog-message'))
+      .toHaveTextContent('"first.ts" has mixed line endings. Saving will convert them to LF. Continue?');
+    await act(async () => { fireEvent.click(screen.getByTestId('plugin-dialog-cancel')); });
+    expect(write).not.toHaveBeenCalled();
+    saveMixed();
+    await act(async () => { fireEvent.click(await screen.findByTestId('plugin-dialog-confirm')); });
+    await waitFor(() => expect(write).toHaveBeenCalledWith('/work/agent/src/first.ts', 'one\ntwo', { withinRoot: '/work/agent' }));
+  });
+
+  it.each([['is written', false], ['fails', true]])('keeps showing a file opened during the line endings question when the save %s', async (_name, fails) => {
+    vi.spyOn(tel, 'exception').mockImplementation(() => {});
+    const write = vi.spyOn(window.clubhouse.file, 'write');
+    if (fails) write.mockRejectedValue(new Error('write denied'));
+    else write.mockResolvedValue(undefined as never);
+    useAgentPanelStore.getState().toggle(scope, 'files');
+    render(<AgentPanelShell scope={scope}><div>Chat</div></AgentPanelShell>);
+    edited('/work/agent/first.ts');
+    await screen.findByTestId('shared-editor');
+    fireEvent.click(screen.getByRole('button', { name: /^Save mixed file$/ }));
+    await screen.findByTestId('plugin-dialog-message');
+    act(() => useAgentPanelStore.getState().openFile(scope, 'second.ts'));
+    await waitFor(() => expect(screen.getByTestId('shared-editor').dataset.file).toMatch(/second\.ts$/));
+    await act(async () => { fireEvent.click(screen.getByTestId('plugin-dialog-confirm')); });
+    expect(write).toHaveBeenCalledWith('/work/agent/first.ts', 'one\ntwo', { withinRoot: '/work/agent' });
+    expect(screen.getByTestId('shared-editor').dataset.file).toMatch(/second\.ts$/);
+    expect(screen.queryByText(/Could not save this file/)).toBeNull();
+  });
+
   it.each(['Type in file', 'Select lines'])('%s disables Follow for this file; the header switch enables it again', async action => {
     useAgentPanelStore.getState().toggle(scope, 'files');
     render(<AgentPanelShell scope={scope}><div>Chat</div></AgentPanelShell>);
@@ -216,8 +249,8 @@ describe('agent panel Files host', () => {
     function Draft() {
       const [text, setText] = useState('Keep this draft');
       return <Composer agentName="Agent" attachmentAgentId="agent" capabilities={MINIMAL_CHAT_CAPABILITIES} running={false}
-        level="ask" model={null} effort={null} commands={[]} text={text} onTextChange={setText}
-        onSend={onSend} onStop={vi.fn()} onLevelChange={vi.fn()} />;
+        model={null} effort={null} commands={[]} text={text} onTextChange={setText}
+        onSend={onSend} onStop={vi.fn()} />;
     }
     useAgentPanelStore.getState().toggle(scope, 'files');
     render(<AgentPanelShell scope={scope}><Draft /></AgentPanelShell>);
@@ -354,6 +387,6 @@ describe('agent panel Files host', () => {
     expect(onUserEdit).toHaveBeenCalledOnce();
     view.unmount();
     expect(collection.clear).toHaveBeenCalled(); expect(selectionDisposed).toHaveBeenCalled();
-    actual.disposeModel('panel-decoration-proof.ts');
+    actual.disposeAllModels();
   });
 });

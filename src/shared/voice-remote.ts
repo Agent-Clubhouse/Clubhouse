@@ -15,8 +15,6 @@
  *   POST   /api/v1/mobile/voice/session              RemoteVoiceStartRequest → RemoteVoiceStartResponse
  *   DELETE /api/v1/mobile/voice/session/{id}         hang up
  *   GET    /api/v1/mobile/voice/catalog              { providers, availability }: whether a call would get past the host now
- *   PUT    /api/v1/mobile/voice/session/{id}/offer   { sessionId, offerSdp } → RemoteVoiceRestartResponse (ICE restart),
- *                                                    or refused with renegotiate_unsupported
  * A refusal is a non-2xx answer with a JSON body { code, message, retryAfter?, reason? }
  * (the wire types are the broker's, from shared/voice-broker.ts; this file is the
  * caller's reading of them and its own words). The host's message isn't shown: the caller words its own.
@@ -28,36 +26,16 @@
 import { VOICE_BACKEND, VOICE_OFFER_MAX_CHARS, type VoiceMode } from './voice';
 import {
   VOICE_BROKER_END_REASONS, VOICE_BROKER_REFUSAL_CODES, VOICE_BROKER_UNAVAILABLE_REASONS,
-  type VoiceBrokerAvailability, type VoiceBrokerEndReason, type VoiceBrokerRefusalCode, type VoiceBrokerRenegotiateAnswer,
+  type VoiceBrokerAvailability, type VoiceBrokerEndReason, type VoiceBrokerRefusalCode,
   type VoiceBrokerStartAnswer, type VoiceBrokerStartRequest, type VoiceBrokerUnavailableReason,
-  VOICE_BROKER_GROUP_REASONS, type VoiceBrokerGroupAvailability, type VoiceBrokerGroupReason,
 } from './voice-broker';
 
 export type { VoiceBrokerAvailability, VoiceBrokerUnavailableReason };
 
 export const REMOTE_VOICE_SESSION_PATH = '/api/v1/mobile/voice/session';
 
-/** POST: the hosting computer's verdict on a group leg's delegation (VoiceBrokerGroupDelegationVerdict). */
-export function remoteVoiceGroupDelegationPath(sessionId: string): string {
-  return `${remoteVoiceSessionPath(sessionId)}/group/delegation`;
-}
-
-/** POST: the other Dispatcher's finished words for a group leg (VoiceBrokerGroupRelay, #5640 phase 3). */
-export function remoteVoiceGroupRelayPath(sessionId: string): string {
-  return `${remoteVoiceSessionPath(sessionId)}/group/relay`;
-}
-
-/** POST: the offer-the-floor cue for a group leg (VoiceBrokerGroupCue, #5640 D2 hand-off). */
-export function remoteVoiceGroupCuePath(sessionId: string): string {
-  return `${remoteVoiceSessionPath(sessionId)}/group/cue`;
-}
-
 export function remoteVoiceSessionPath(sessionId: string): string {
   return `${REMOTE_VOICE_SESSION_PATH}/${encodeURIComponent(sessionId)}`;
-}
-
-export function remoteVoiceOfferPath(sessionId: string): string {
-  return `${remoteVoiceSessionPath(sessionId)}/offer`;
 }
 
 /** Session and client-session ids: opaque, short, printable, no path or line breaks. */
@@ -78,13 +56,6 @@ export function isRemoteVoiceStartResponse(value: unknown): value is RemoteVoice
   const v = value as Record<string, unknown>;
   return isSafeRemoteVoiceId(v.sessionId) && isAnswerSdp(v.answerSdp)
     && typeof v.expiresAt === 'string' && Number.isFinite(Date.parse(v.expiresAt));
-}
-
-export type RemoteVoiceRestartResponse = VoiceBrokerRenegotiateAnswer;
-
-export function isRemoteVoiceRestartResponse(value: unknown): value is RemoteVoiceRestartResponse {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
-  return isAnswerSdp((value as Record<string, unknown>).answerSdp);
 }
 
 /** What the host can refuse with: the broker's codes. */
@@ -113,18 +84,9 @@ export type RemoteVoiceEvent =
   | { type: 'voice.ending'; sessionId: string }
   | { type: 'voice.ended'; sessionId: string; reason: RemoteVoiceEndReason }
   /** Something waits on the person on the host, or cleared when resolved/cancelled/stopped (#5270). */
-  | { type: 'voice.attention'; sessionId: string; kind: 'approval' | 'cleared'; agentId: string }
-  /** A group leg's Dispatcher was asked to act: this computer (hosting the group call) answers whether it may. */
-  /** `heardChars`: the length of the words that leg's bridge judged; absent from an older computer (then a no). */
-  | { type: 'voice.group.delegation'; sessionId: string; delegationId: string; heardChars?: number }
-  /**
-   * #5640 D2 hand-off (voice-group-v1 §21): that leg's Dispatcher offered the
-   * floor after `delegationId`'s final answer; `voiceAt` is where the voice
-   * delta it follows began, in the session's voice characters.
-   */
-  | { type: 'voice.group.offer'; sessionId: string; delegationId: string; voiceAt: number };
+  | { type: 'voice.attention'; sessionId: string; kind: 'approval' | 'cleared'; agentId: string };
 
-export const REMOTE_VOICE_EVENT_TYPES = ['voice.transcript', 'voice.mode', 'voice.ending', 'voice.ended', 'voice.attention', 'voice.group.delegation', 'voice.group.offer'] as const;
+export const REMOTE_VOICE_EVENT_TYPES = ['voice.transcript', 'voice.mode', 'voice.ending', 'voice.ended', 'voice.attention'] as const;
 export type RemoteVoiceEventType = (typeof REMOTE_VOICE_EVENT_TYPES)[number];
 
 export function isRemoteVoiceEventType(value: unknown): value is RemoteVoiceEventType {
@@ -158,17 +120,6 @@ export function parseRemoteVoiceEvent(type: unknown, payload: unknown): RemoteVo
       return (p.kind === 'approval' || p.kind === 'cleared') && isSafeRemoteVoiceId(p.agentId)
         ? { type, sessionId, kind: p.kind, agentId: p.agentId }
         : null;
-    case 'voice.group.delegation':
-      if (!isSafeRemoteVoiceId(p.delegationId)) return null;
-      // Kept only as a whole count in range; anything else is left out, and a delegation without one is a no here.
-      return {
-        type, sessionId, delegationId: p.delegationId,
-        ...(typeof p.heardChars === 'number' && Number.isInteger(p.heardChars) && p.heardChars >= 0 && p.heardChars <= 10_000_000 && { heardChars: p.heardChars }),
-      };
-    case 'voice.group.offer':
-      // Ids and a whole count only; anything else is no offer.
-      if (!isSafeRemoteVoiceId(p.delegationId) || typeof p.voiceAt !== 'number' || !Number.isSafeInteger(p.voiceAt) || p.voiceAt < 0) return null;
-      return { type, sessionId, delegationId: p.delegationId, voiceAt: p.voiceAt };
   }
   return null;
 }
@@ -176,10 +127,6 @@ export function parseRemoteVoiceEvent(type: unknown, payload: unknown): RemoteVo
 /** What starting (or resuming) a remote call answers to the window. Never a key. */
 export type RemoteVoiceStartResult =
   | { ok: true; sessionId: string; answerSdp: string; expiresAt: string }
-  | { ok: false; code: RemoteVoiceErrorCode };
-
-export type RemoteVoiceRestartResult =
-  | { ok: true; answerSdp: string }
   | { ok: false; code: RemoteVoiceErrorCode };
 
 /** An event for the window that owns the call, with the computer it came from. */
@@ -222,12 +169,13 @@ export function remoteVoiceErrorMessage(code: RemoteVoiceErrorCode, peer: Remote
     case 'resume_refused': return `${name} couldn't pick the call back up. Call again.`;
     case 'renegotiate_unsupported': return `The call with ${name} lost its connection.`;
     case 'provider_unsupported_for_paired_calls': return `${computer}'s voice provider can't take calls from paired devices.`;
-    case 'group_calls_off': return `Group calls are turned off on ${computer}. Turn them on in that computer's Experimental settings.`;
     case 'off': return 'Voice is turned off in Dispatcher settings.';
     case 'disclosure': return 'Read and accept how voice works before calling.';
     case 'unreachable': return `${computer} isn't connected right now. Check that it's on and paired, then call again.`;
     case 'bad_answer': return `${computer} answered in a way this computer doesn't understand. Update Clubhouse on both computers.`;
     case 'cancelled': return 'The call was stopped while it started.';
+    // group_calls_off answers only a computer that asks for a group call, which this version never does.
+    case 'group_calls_off':
     case 'failed': return `The call to ${name} couldn't start.`;
   }
 }
@@ -281,43 +229,8 @@ export function availabilityFromCatalog(body: unknown): VoiceBrokerAvailability 
   };
 }
 
-/** What a Dispatcher's agent id in a group block may be (#5639). */
-const GROUP_AGENT_ID = /^[A-Za-z0-9._:-]{1,128}$/;
-
-/**
- * The catalog's `availability.group` block (voice-group-v1 §4), rebuilt with
- * only its known fields; unknown reasons are dropped. Null when the host sent
- * none (it doesn't know group calls) or it isn't well formed.
- */
-export function groupAvailabilityFromCatalog(body: unknown): VoiceBrokerGroupAvailability | null {
-  const availability = body && typeof body === 'object' && !Array.isArray(body) ? (body as { availability?: unknown }).availability : undefined;
-  const raw = availability && typeof availability === 'object' && !Array.isArray(availability) ? (availability as { group?: unknown }).group : undefined;
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
-  const g = raw as Record<string, unknown>;
-  const text = (v: unknown, max: number): v is string => typeof v === 'string' && v.length > 0 && v.length <= max;
-  if (typeof g.version !== 'number' || !Number.isSafeInteger(g.version) || g.version < 1) return null;
-  if (typeof g.enabled !== 'boolean' || typeof g.requiresDataChannel !== 'boolean') return null;
-  if (!Array.isArray(g.reasons) || g.reasons.length > 16 || !g.reasons.every((r) => typeof r === 'string' && r.length <= 64)) return null;
-  if (!text(g.label, 128) || !text(g.providerId, 100) || !text(g.providerLabel, 100) || !text(g.audioRecipient, 200)
-    || !text(g.voice, 100) || !text(g.voiceLabel, 100)) return null;
-  if (g.activePerMin !== null && (typeof g.activePerMin !== 'number' || !Number.isFinite(g.activePerMin) || g.activePerMin < 0)) return null;
-  return {
-    version: g.version,
-    enabled: g.enabled,
-    reasons: g.reasons.filter((r): r is VoiceBrokerGroupReason => (VOICE_BROKER_GROUP_REASONS as readonly string[]).includes(r)),
-    label: g.label, providerId: g.providerId, providerLabel: g.providerLabel, audioRecipient: g.audioRecipient,
-    voice: g.voice, voiceLabel: g.voiceLabel, activePerMin: g.activePerMin as number | null, requiresDataChannel: g.requiresDataChannel,
-    // #5639: optional; one that isn't a plain id is dropped, never a refusal.
-    ...(typeof g.agentId === 'string' && GROUP_AGENT_ID.test(g.agentId) && { agentId: g.agentId }),
-    // #5734 (§18): optional; kept only as exactly `true`, so a paired computer's relay support isn't lost here.
-    ...(g.relay === true && { relay: true }),
-    // §21: optional; kept only as exactly `true`.
-    ...(g.offerFloor === true && { offerFloor: true as const }),
-  };
-}
-
 export type RemoteVoiceAvailabilityResult =
-  | { ok: true; availability: VoiceBrokerAvailability; group?: VoiceBrokerGroupAvailability }
+  | { ok: true; availability: VoiceBrokerAvailability }
   | { ok: false; code: RemoteVoiceErrorCode };
 
 /**

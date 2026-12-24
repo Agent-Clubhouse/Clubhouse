@@ -1,15 +1,15 @@
 import { ManagedMcpEditor, parseArgs, parseEnvVars } from './ManagedMcpEditor';
-export { parseArgs, parseEnvVars } from './ManagedMcpEditor';
 import { InstructionEditor } from './InstructionEditor';
 import { useEffect, useRef, useState } from 'react';
 import { Modal } from '../../components/Modal';
 import { Button } from '../../components/Button';
+import { readThen } from '../../hooks/useRead';
 import { inputClass, textareaClass } from '../agents/agentSettingsUi';
 import type { ManagedPart, ManagedPartConsumer, ManagedPartContent, ManagedPartKind, ManagedPartSummary, ManagedSkillContent } from '../../../shared/managed-agents-types';
 import { ImpactDialog, needsImpactDialog } from './ImpactDialog';
 import { errorText, isStale, ManagedUiError, managed, partKindLabel, unwrap } from './managedApi';
 import { WildcardBar } from './parts-ui';
-import { noteRunningLeftAlone, restartAfterSave } from './restart';
+import { restartAfterSave } from './restart';
 import { StaleEditDialog } from './StaleEditDialog';
 import { copyFailureText, createFailureText, partialCopyText, saveFailureText, type PartVersion } from './partWriteOutcome';
 import { planSkillImport, SKILL_ENTRYPOINT, skillPathError } from '../../../shared/skill-paths';
@@ -93,13 +93,12 @@ function draftSnapshot(name: string, description: string, content: ManagedPartCo
  * it's saved to the library and `onCreated` adds it to the agent. Editing a
  * part others use asks first (#2897).
  */
-export function PartDialog({ open, kind, editId, agentName, wildcardValues, onClose, onCreated }: {
+export function PartDialog({ open, kind, editId, agentName, onClose, onCreated }: {
   open: boolean;
   kind: ManagedPartKind;
   /** Edit this part instead of creating one. */
   editId?: string;
   agentName?: string;
-  wildcardValues?: Partial<Record<string, string>>;
   onClose: () => void;
   onCreated?: (part: ManagedPartSummary) => void;
 }) {
@@ -136,10 +135,11 @@ export function PartDialog({ open, kind, editId, agentName, wildcardValues, onCl
   // What the dialog shows now, so an answer for an earlier part or a closed dialog is dropped.
   const live = useRef({ open, editId });
   live.current = { open, editId };
+  const stillHere = () => live.current.open && live.current.editId === editId;
 
   useEffect(() => {
     madeCopy.current = null;
-    if (!open) return;
+    if (!open) return undefined;
     setError(null);
     setImpact(false);
     setStale(null);
@@ -148,13 +148,11 @@ export function PartDialog({ open, kind, editId, agentName, wildcardValues, onCl
     if (!editId) {
       setName(''); setDescription(''); setContent(blankContent(kind)); setOpened({ revision: 0, name: '', description: '' }); setUsedBy([]); setTemplates([]); setArgsText(''); setEnvText('');
       setInitialDraft(draftSnapshot('', '', blankContent(kind), '', ''));
-      return;
+      return undefined;
     }
     setLoadedId(null);
     setReadError(null);
-    let cancelled = false;
-    void unwrap(managed().getPart(editId)).then((p) => {
-      if (cancelled) return;
+    return readThen(() => unwrap(managed().getPart(editId)), (p) => {
       setLoadedId(editId);
       setName(p.name); setDescription(p.description); setContent(p.content); setOpened({ revision: p.revision, name: p.name, description: p.description }); setUsedBy(p.usedBy); setTemplates(p.templates);
       const args = p.content.kind === 'mcp' ? (p.content.args ?? []).join('\n') : '';
@@ -162,8 +160,7 @@ export function PartDialog({ open, kind, editId, agentName, wildcardValues, onCl
       setArgsText(args);
       setEnvText(env);
       setInitialDraft(draftSnapshot(p.name, p.description, p.content, args, env));
-    }).catch((err) => { /* telemetry-exempt: shown to the person */ if (!cancelled) setReadError(errorText(err)); });
-    return () => { cancelled = true; };
+    }, (err) => setReadError(errorText(err)));
   }, [open, editId, kind, readTry]);
 
   const addFiles = async (items: Array<{ file: File; path: string }>) => {
@@ -235,8 +232,6 @@ export function PartDialog({ open, kind, editId, agentName, wildcardValues, onCl
       }
     } catch (err) {
       // telemetry-exempt: a newer version is shown beside this one; anything else in the dialog.
-      const target = editId;
-      const stillHere = () => live.current.open && live.current.editId === target;
       if (editId && isStale(err)) {
         try {
           const theirs = await unwrap(managed().getPart(editId));
@@ -262,21 +257,15 @@ export function PartDialog({ open, kind, editId, agentName, wildcardValues, onCl
     setStale(null);
     onClose();
     // Saved: restarts run on their own and report their own failures.
-    restartAfterSave(restart.map(({ projectPath, agentId, agentName }) => ({ projectPath, agentId, agentName })));
-    noteRunningLeftAlone(reached, restart);
+    restartAfterSave(reached, restart);
   };
   const save = () => {
     if (editId && needsImpactDialog({ usedBy, templates })) setImpact(true);
     else void commit();
   };
-  /** Stale, and the person wants their version kept apart: a library copy with their edit, the shared part untouched. */
-  const saveAsCopy = async () => {
-    if (!editId) return;
-    setBusy(true);
-    setError(null);
-    const target = editId;
-    const stillHere = () => live.current.open && live.current.editId === target;
-    let copy = madeCopy.current?.source === editId ? madeCopy.current.copy : null;
+  /** Puts the edit in a library copy of `source`. Answers why it couldn't, or null. */
+  const copyEdit = async (source: string): Promise<string | null> => {
+    let copy = madeCopy.current?.source === source ? madeCopy.current.copy : null;
     if (copy) {
       // Already made by an earlier try: take its current version and finish it. No second fork.
       try {
@@ -284,35 +273,34 @@ export function PartDialog({ open, kind, editId, agentName, wildcardValues, onCl
         copy = { ...copy, revision: fresh.revision, description: fresh.description };
       } catch (err) {
         // telemetry-exempt: shown in the dialog.
+        if (!(err instanceof ManagedUiError && err.code === 'not_found')) return partialCopyText(copy.name, err);
         // The copy is gone from the library, so the next click makes a fresh one.
-        if (err instanceof ManagedUiError && err.code === 'not_found') {
-          madeCopy.current = null;
-          if (stillHere()) setError(`The copy "${copy.name}" is no longer in the library. Save as a copy again to make a new one.`);
-        } else if (stillHere()) setError(partialCopyText(copy.name, err));
-        setBusy(false);
-        return;
+        madeCopy.current = null;
+        return `The copy "${copy.name}" is no longer in the library. Save as a copy again to make a new one.`;
       }
     } else {
       try {
-        copy = await unwrap(managed().forkPart(editId));
-        madeCopy.current = { source: editId, copy };
-      } catch (err) {
-        // telemetry-exempt: shown in the dialog.
-        if (stillHere()) setError(copyFailureText(err));
-        setBusy(false);
-        return;
-      }
+        copy = await unwrap(managed().forkPart(source));
+        madeCopy.current = { source, copy };
+      } catch (err) { /* telemetry-exempt: shown in the dialog. */ return copyFailureText(err); }
     }
     try {
       await unwrap(managed().updatePart({ id: copy.id, expectedRevision: copy.revision, expectedDescription: copy.description, description, content: toSave() }));
-    } catch (err) {
-      // telemetry-exempt: shown in the dialog.
-      if (stillHere()) setError(partialCopyText(copy.name, err));
-      setBusy(false);
+    } catch (err) { /* telemetry-exempt: shown in the dialog. */ return partialCopyText(copy.name, err); }
+    madeCopy.current = null;
+    return null;
+  };
+  /** Stale, and the person wants their version kept apart: a library copy with their edit, the shared part untouched. */
+  const saveAsCopy = async () => {
+    if (!editId) return;
+    setBusy(true);
+    setError(null);
+    const failed = await copyEdit(editId);
+    setBusy(false);
+    if (failed) {
+      if (stillHere()) setError(failed);
       return;
     }
-    madeCopy.current = null;
-    setBusy(false);
     setStale(null);
     onClose();
   };
@@ -379,7 +367,7 @@ export function PartDialog({ open, kind, editId, agentName, wildcardValues, onCl
           {content.kind === 'block' && (
             <div className="min-w-0 flex flex-col gap-2">
               <InstructionEditor label="Block text" value={content.content} onChange={(text) => setContent({ kind: 'block', content: text })} disabled={busy} />
-              <WildcardBar values={wildcardValues} />
+              <WildcardBar />
             </div>
           )}
 

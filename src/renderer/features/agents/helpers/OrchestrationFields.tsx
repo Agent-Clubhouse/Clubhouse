@@ -5,7 +5,8 @@
  * Enter and never goes above the app-wide cap.
  */
 
-import { useEffect, useState } from 'react';
+import { useEffect, useId, useState } from 'react';
+import type { Agent } from '../../../../shared/types';
 import {
   ACCESS_LEVELS,
   ORCHESTRATION_CONTROLS,
@@ -14,10 +15,11 @@ import {
   type OrchestrationAccess,
   type OrchestrationControl,
 } from '../../../../shared/orchestration-policy';
-import { AUTO_LOCKED_NOTES } from '../../../../shared/helper-policy-display';
+import { AUTO_LOCKED_NOTES, accessNote } from '../../../../shared/helper-policy-display';
 import { Toggle } from '../../../components/Toggle';
 import { ACCESS_LEVEL_LABELS, CONTROL_LABELS, aboveCeiling, accessLabel } from './helper-model';
-import { parseHelperCount } from './orchestration-hooks';
+import { maxHelpersCeiling, parseHelperCount, type OrchestrationState } from './orchestration-hooks';
+import { TurnOffOrchestrationDialog } from './TurnOffOrchestrationDialog';
 import { autoPickSentence, useAutoPick } from '../../settings/helper-auto-pick';
 
 /**
@@ -35,8 +37,6 @@ export function AutoHelpersHelp() {
   const pick = useAutoPick();
   return <>{autoPickSentence(pick, 'Let Clubhouse')} This balances plan use, not cost.</>;
 }
-
-export { accessNote } from '../../../../shared/helper-policy-display';
 
 export function AccessSelect({ id, value, access, running, name, disabled, className, onChange, testId }: {
   id: string;
@@ -126,10 +126,6 @@ export function HelperCountInput({ id, value, ceiling, disabled, className, onCo
   );
 }
 
-/** "Cross-project helpers" (#2512): may this agent start helpers in other registered projects. */
-/** Why Auto is off where this agent's own switch can't change that. */
-
-
 /**
  * Whether Auto works for this agent, not only its own switch: the app and the
  * project have a say. A project that turned it off can't be overruled
@@ -175,22 +171,95 @@ export function AutoHelpersToggle({ id, policy, name, disabled, onChange, testId
   );
 }
 
-export function CrossProjectToggle({ id, checked, name, disabled, onChange, testId }: {
-  id?: string;
-  checked: boolean;
-  name: string;
-  disabled?: boolean;
-  onChange: (on: boolean) => void;
-  testId?: string;
+/**
+ * An agent's policy controls for the Orchestration card and its Helpers
+ * settings page, which lay them out their own way. `fields` is null while the
+ * policy isn't known. Off, the controls that still show can't be changed.
+ */
+export function usePolicyControls({ agent, projectPath, orch, testId, selectClass, countClass }: {
+  agent: Agent;
+  projectPath: string | undefined;
+  orch: OrchestrationState;
+  /** What every control's test id starts with. */
+  testId: string;
+  selectClass: string;
+  countClass: string;
 }) {
-  return (
-    <Toggle
-      id={id}
-      checked={checked}
-      disabled={disabled}
-      onChange={onChange}
-      aria-label={`Let ${name} start helpers in other projects`}
-      data-testid={testId}
-    />
-  );
+  const ids = { auto: useId(), access: useId(), control: useId(), count: useId(), crossProject: useId() };
+  const [countError, setCountError] = useState<string | null>(null);
+  const { policy, access, turnOff } = orch;
+  const { name } = agent;
+  const running = agent.status === 'running';
+  const ceiling = maxHelpersCeiling(orch.globalCap);
+  const disabled = orch.saving || !policy?.orchestrate;
+  return {
+    ids, countError, ceiling, running,
+    accessHelp: accessNote(access, running, name),
+    fields: policy && {
+      access: (
+        <AccessSelect
+          id={ids.access}
+          value={policy.access}
+          access={access}
+          running={running}
+          name={name}
+          disabled={disabled}
+          className={selectClass}
+          onChange={(value) => void orch.setPolicy({ access: value })}
+          testId={`${testId}-access`}
+        />
+      ),
+      control: (
+        <ControlSelect
+          id={ids.control}
+          value={policy.control}
+          disabled={disabled}
+          className={selectClass}
+          onChange={(value) => void orch.setPolicy({ control: value })}
+          testId={`${testId}-control`}
+        />
+      ),
+      count: (
+        <HelperCountInput
+          id={ids.count}
+          value={policy.maxHelpers}
+          ceiling={ceiling}
+          disabled={disabled}
+          className={countClass}
+          onCommit={(value) => orch.setPolicy({ maxHelpers: value })}
+          onError={setCountError}
+          testId={`${testId}-max-helpers`}
+        />
+      ),
+      crossProject: (
+        <Toggle
+          id={ids.crossProject}
+          checked={policy.crossProjectHelpers}
+          disabled={disabled}
+          onChange={(on) => void orch.setHelperSwitch({ crossProjectHelpers: on })}
+          aria-label={`Let ${name} start helpers in other projects`}
+          data-testid={`${testId}-cross-project`}
+        />
+      ),
+      auto: (
+        <AutoHelpersToggle
+          id={ids.auto}
+          policy={policy}
+          name={name}
+          disabled={disabled}
+          onChange={(autoHelpers) => void orch.setHelperSwitch({ autoHelpers })}
+          testId={`${testId}-auto-helpers`}
+        />
+      ),
+    },
+    turnOffDialog: turnOff && projectPath && (
+      <TurnOffOrchestrationDialog
+        agent={agent}
+        projectPath={projectPath}
+        helperIds={turnOff.helperIds}
+        helperProjects={turnOff.projects}
+        onDone={orch.finishTurnOff}
+      />
+    ),
+  };
 }

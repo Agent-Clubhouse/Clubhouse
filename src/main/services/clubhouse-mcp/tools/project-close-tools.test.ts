@@ -15,7 +15,6 @@ vi.mock('../../base-dir', () => ({ getBaseDirPath: () => tmp.base }));
 vi.mock('../../agent-config', () => ({ initializeDurableProjects: vi.fn(), isSameProject: async (a: string, b: string) => require('node:fs').realpathSync(a) === require('node:fs').realpathSync(b), listDurable: async (projectPath: string) => JSON.parse(require('node:fs').readFileSync(require('node:path').join(projectPath, '.clubhouse', 'agents.json'), 'utf8')) }));
 vi.mock('../../agent-registry', () => ({ agentRegistry: { getAllRegistrations: () => state.running } }));
 vi.mock('../../log-service', () => ({ appLog: vi.fn() }));
-vi.mock('../../badge-settings', () => ({ getSettings: () => ({}), saveSettings: vi.fn() }));
 vi.mock('../../sound-service', () => ({ getSettings: () => ({}), saveSettings: vi.fn() }));
 import * as store from '../../project-store';
 import { closePolicy, closeRefusesAwake, closeRefusesRisk, previewCloseProject, registerProjectCloseTools } from './project-close-tools';
@@ -44,8 +43,7 @@ it('registers read and remove grants for the project', () => {
 });
 it('preview and close preserve folder bytes, agents and settings through re-add', async () => {
   const project = await fixture();
-  const iconSource = path.join(tmp.root, 'icon.png'); fs.writeFileSync(iconSource, Buffer.from('fixture-icon'));
-  await store.setIcon(project.id, iconSource);
+  await store.saveCroppedIcon(project.id, `data:image/png;base64,${Buffer.from('fixture-icon').toString('base64')}`);
   await store.update(project.id, { displayName: 'Keep me', color: '#123456' });
   const before = snapshot(project.path);
   expect((await previewCloseProject(project.id)).agents[0].state).toBe('sleeping');

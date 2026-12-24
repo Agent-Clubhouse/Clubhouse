@@ -1,5 +1,6 @@
 import { Agent } from '../../../shared/types';
 import { AgentIconSlice, GetAgentState, SetAgentState } from './types';
+import { omitRecordKey, patchAgent } from './agentUtils';
 
 export function createIconSlice(set: SetAgentState, _get: GetAgentState): AgentIconSlice {
   return {
@@ -13,25 +14,16 @@ export function createIconSlice(set: SetAgentState, _get: GetAgentState): AgentI
       const filename = await window.clubhouse.agent.saveIcon(projectPath, agentId, dataUrl);
       if (!filename) return;
       set((s) => {
-        const agent = s.agents[agentId];
-        if (!agent) return s;
-        return {
-          agents: { ...s.agents, [agentId]: { ...agent, icon: filename } },
-          agentIcons: { ...s.agentIcons, [agentId]: dataUrl },
-        };
+        if (!s.agents[agentId]) return s;
+        return { ...patchAgent(agentId, { icon: filename })(s), agentIcons: { ...s.agentIcons, [agentId]: dataUrl } };
       });
     },
 
     removeAgentIcon: async (agentId, projectPath) => {
       await window.clubhouse.agent.removeIcon(projectPath, agentId);
       set((s) => {
-        const agent = s.agents[agentId];
-        if (!agent) return s;
-        const { [agentId]: _, ...agentIcons } = s.agentIcons;
-        return {
-          agents: { ...s.agents, [agentId]: { ...agent, icon: undefined } },
-          agentIcons,
-        };
+        if (!s.agents[agentId]) return s;
+        return { ...patchAgent(agentId, { icon: undefined })(s), agentIcons: omitRecordKey(s.agentIcons, agentId) };
       });
     },
 

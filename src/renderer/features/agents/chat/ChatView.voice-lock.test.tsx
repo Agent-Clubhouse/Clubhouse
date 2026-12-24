@@ -7,8 +7,10 @@ import { createChatViewState, foldChatEvents } from '../../../stores/chatStore';
 import { useAnnexClientStore, type SatelliteConnection } from '../../../stores/annexClientStore';
 import { useGrantRequestStore } from '../../../stores/grantRequestStore';
 import { useDispatcherStore } from '../../dispatcher/dispatcherStore';
-import { IDLE_CALL, useVoiceCallStore } from '../../dispatcher/voice/voiceCallStore';
-import { IDLE_REMOTE_CALL, useRemoteVoiceCallStore } from '../../dispatcher/voice-remote/remoteVoiceCallStore';
+import { IDLE_CALL } from '../../dispatcher/voice/voice-call';
+import { useVoiceCallStore } from '../../dispatcher/voice/voiceCallStore';
+import { IDLE_REMOTE_CALL } from '../../dispatcher/voice-remote/remote-voice-call';
+import { useRemoteVoiceCallStore } from '../../dispatcher/voice-remote/remoteVoiceCallStore';
 import { GrantRequestDialog } from '../GrantRequestDialog';
 import { ChatViewBody } from './ChatView';
 import { chatFixture, FIXTURE_AGENT_ID } from './fixtures';
@@ -97,7 +99,6 @@ beforeEach(() => {
     screen: 'closed',
     hosted: false,
     flag: null,
-    grouped: false,
   });
   useRemoteVoiceCallStore.setState({
     call: IDLE_REMOTE_CALL,

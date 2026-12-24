@@ -210,10 +210,3 @@ export function updateSecrets(
     return next;
   }), precondition?.telemetryMutation);
 }
-
-export async function deleteSecrets(token?: TelemetryMutationToken): Promise<void> {
-  return withTelemetryMutation('secrets', async own => {
-    noteTelemetryMutation('secrets', own);
-    await fs.promises.rm(getSecretPath(), { force: true });
-  }, token);
-}

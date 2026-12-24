@@ -6,7 +6,6 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import { useEffect } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Agent } from '../../../shared/types';
-import { useChromeFlagStore } from '../../chrome/chromeFlag';
 import { useAgentStore } from '../../stores/agentStore';
 import { useOrchestratorStore } from '../../stores/orchestratorStore';
 import { useProjectStore } from '../../stores/projectStore';
@@ -30,8 +29,6 @@ vi.mock('./CliConfigScopesSection', () => ({ CliConfigScopesSection: () => null 
 vi.mock('./AgentConfigRecoveryNotice', () => ({ AgentConfigRecoveryNotice: () => null }));
 vi.mock('../actions/AgentActionsPage', () => ({ AgentActionsPage: () => null }));
 vi.mock('../managed/ManagedGeneralSection', () => ({ ManagedGeneralSection: () => null }));
-vi.mock('./McpJsonSection', () => ({ McpJsonSection: () => null }));
-vi.mock('./SkillsSection', () => ({ SkillsSection: () => null }));
 vi.mock('../../components/SettingsMonacoEditor', () => ({ SettingsMonacoEditor: () => null }));
 
 const first: Agent = {
@@ -43,22 +40,15 @@ const second: Agent = { ...first, id: 'agent-2', name: 'quiet-otter', worktreePa
 async function settingsReady(agent: Agent) {
   await waitFor(() => {
     expect(window.clubhouse.agent.getDurableConfig).toHaveBeenCalledWith('/project', agent.id);
-    expect(window.clubhouse.agentSettings.readInstructions).toHaveBeenCalledWith(agent.worktreePath, '/project', agent.id);
-    expect(window.clubhouse.agentSettings.readPermissions).toHaveBeenCalledWith(agent.worktreePath, '/project');
   });
   // Join the reads the mounted view actually started and commit their effects.
   await act(async () => {
-    await Promise.all([
-      ...vi.mocked(window.clubhouse.agent.getDurableConfig).mock.results,
-      ...vi.mocked(window.clubhouse.agentSettings.readInstructions).mock.results,
-      ...vi.mocked(window.clubhouse.agentSettings.readPermissions).mock.results,
-    ].map((result) => {
+    await Promise.all(vi.mocked(window.clubhouse.agent.getDurableConfig).mock.results.map((result) => {
       if (result.type !== 'return') throw new Error('Settings read did not return');
       return result.value;
     }));
   });
-  // General renders this control in both layouts. It stays disabled until the
-  // current agent's config read succeeds; unmanaged new chrome omits Instructions.
+  // It stays disabled until the current agent's config read succeeds.
   await waitFor(() => expect(screen.getByRole('switch', { name: /Auto provider routing/ })).toBeEnabled());
 }
 
@@ -76,21 +66,11 @@ beforeEach(() => {
   useProjectStore.setState({ projects: [{ id: 'proj-1', name: 'my-app', path: '/project' }], activeProjectId: 'proj-1' });
   useOrchestratorStore.setState({ availability: {}, enabled: [], allOrchestrators: [] });
   window.clubhouse.agent.getDurableConfig = vi.fn().mockResolvedValue({});
-  window.clubhouse.agentSettings.readInstructions = vi.fn().mockResolvedValue({ text: '', token: 'a'.repeat(64) });
-  window.clubhouse.agentSettings.readPermissions = vi.fn().mockResolvedValue({ allow: [] });
 });
 
-afterEach(() => {
-  cleanup();
-  useChromeFlagStore.setState({ enabled: true });
-});
+afterEach(cleanup);
 
-describe.each([
-  { layout: 'classic', pageMode: false },
-  { layout: 'new', pageMode: true },
-])('Shell in worktree, $layout layout', ({ pageMode }) => {
-  beforeEach(() => { useChromeFlagStore.setState({ enabled: pageMode }); });
-
+describe('Shell in worktree', () => {
   it('starts no shell for the next agent when switching with one open', async () => {
     const { rerender } = render(view(first));
     await settingsReady(first);
@@ -130,7 +110,7 @@ describe.each([
 });
 
 describe('ShellDrawer given another agent in place', () => {
-  const drawer = (agent: Agent) => <ShellDrawer agentId={agent.id} worktreePath={agent.worktreePath!} label="agents" pageMode={false} />;
+  const drawer = (agent: Agent) => <ShellDrawer agentId={agent.id} worktreePath={agent.worktreePath!} label="agents" />;
 
   it('closes, and starts no shell until opened again', async () => {
     const { rerender } = render(drawer(first));

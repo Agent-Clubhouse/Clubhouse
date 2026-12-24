@@ -1,29 +1,30 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { act, fireEvent, screen } from '@testing-library/react';
 import { UNSAVED_CHANGES_QUERY_EVENT } from '../../../shared/unsaved-changes';
-import { fileState } from '../../plugins/builtin/files/state';
 import { useProjectStore } from '../../stores/projectStore';
 import { useUIStore } from '../../stores/uiStore';
 import { installUnsavedFilesGuard, registerUnsavedDraftSource } from './unsavedFilesGuard';
 
 describe('unsavedFilesGuard', () => {
   let remove: () => void;
+  let removeDrafts: () => void;
+  let drafts: string[];
 
   beforeEach(() => {
-    fileState.reset();
+    drafts = [];
     useProjectStore.setState({ activeProjectId: 'proj-a', projects: [], gitStatus: {} });
-    useUIStore.setState({ explorerTab: 'plugin:files' });
+    useUIStore.setState({ explorerTab: 'plugin:canvas' });
     remove = installUnsavedFilesGuard();
+    removeDrafts = registerUnsavedDraftSource({ names: () => drafts, discard: () => { drafts = []; } });
   });
 
   afterEach(() => {
     remove();
-    fileState.reset();
+    removeDrafts();
   });
 
   function openFile(dirty: boolean): void {
-    const tab = fileState.openTab('src/draft.ts');
-    fileState.setTabDirty(tab.id, dirty);
+    drafts = dirty ? ['src/draft.ts'] : [];
   }
 
   const active = () => useProjectStore.getState().activeProjectId;
@@ -44,7 +45,7 @@ describe('unsavedFilesGuard', () => {
     expect(active()).toBe('proj-a');
     await answer('cancel');
     expect(active()).toBe('proj-a');
-    expect(fileState.getTabByPath('src/draft.ts')?.isDirty).toBe(true);
+    expect(drafts).toEqual(['src/draft.ts']);
     expect(screen.queryByTestId('plugin-dialog')).toBeNull();
   });
 
@@ -53,14 +54,6 @@ describe('unsavedFilesGuard', () => {
     switchTo('proj-b');
     await answer('confirm');
     expect(active()).toBe('proj-b');
-  });
-
-  it('counts drafts in a scope that was set aside', async () => {
-    openFile(true);
-    fileState.setScope('worktree', 'proj-a');
-    switchTo('proj-b');
-    expect(active()).toBe('proj-a');
-    await answer('cancel');
   });
 
   it('does not ask when changing tabs inside the project', () => {
@@ -110,7 +103,7 @@ describe('unsavedFilesGuard', () => {
     expect(names).toEqual(['card.ts']);
 
     remove();
-    fileState.reset();
+    removeDrafts();
     expect(unload()).toBe(true);
     switchTo('proj-b');
     await answer('confirm');

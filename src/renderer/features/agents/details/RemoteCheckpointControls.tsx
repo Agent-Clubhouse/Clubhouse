@@ -6,21 +6,9 @@ import { Button } from '../../../components/Button';
 import { useAnnexClientStore } from '../../../stores/annexClientStore';
 import { parseNamespacedId } from '../../../stores/remoteProjectStore';
 import { useRemoteHumanLifetime } from '../../actions/remoteHumanLifetime';
-import { ReviewedOperationError, describeReceipt, describeRefusal, runReviewedOperation, type ReviewedAdmission } from '../../remote/reviewed-operation';
+import { ReviewedOperationError, describeReceipt, describeRefusal, runReviewedOperation } from '../../remote/reviewed-operation';
 import { CardNote } from './DetailsCard';
 
-export interface CheckpointPort {
-  read(host: string, target: CheckpointTarget): Promise<CheckpointView>;
-  review(host: string, change: CheckpointChange): Promise<CheckpointAdmission>;
-  submit(host: string, target: CheckpointTarget, admission: ReviewedAdmission): Promise<CheckpointReceipt>;
-  status(host: string, target: CheckpointTarget, operation: string): Promise<CheckpointReceipt>;
-}
-const port: CheckpointPort = {
-  read: (host, target) => window.clubhouse.annexClient.checkpointRead(host, target),
-  review: (host, change) => window.clubhouse.annexClient.checkpointReview(host, change),
-  submit: (host, target, admission) => window.clubhouse.annexClient.checkpointSubmit(host, target, admission),
-  status: (host, target, operation) => window.clubhouse.annexClient.checkpointOutcome(host, target, operation),
-};
 interface Intent { operation: string; sessionId: string; summary: CheckpointAdmission['summary']; receipt?: CheckpointReceipt }
 /** Remounting may recover the original operation with a GET, but must never submit it again. */
 const intents = new Map<string, Intent>();
@@ -29,9 +17,10 @@ const unresolved = (intent?: Intent) => !!intent && (!intent.receipt || intent.r
 type Confirmation = { token: symbol; admission: CheckpointAdmission; conflicts: string[]; accept(): void; cancel(): void };
 const count = (files: number) => `${files} ${files === 1 ? 'file' : 'files'}`;
 
-export function CheckpointControls({ host, target, generation, connected, onChanged, api = port }: {
-  host: string; target: CheckpointTarget; generation: string; connected: boolean; onChanged?: () => void; api?: CheckpointPort;
+export function CheckpointControls({ host, target, generation, connected, onChanged }: {
+  host: string; target: CheckpointTarget; generation: string; connected: boolean; onChanged?: () => void;
 }) {
+  const api = window.clubhouse.annexClient;
   const key = JSON.stringify([host, target.projectId, target.agentId]);
   const lifetime = JSON.stringify([key, generation, connected]);
   const owner = useRef({ lifetime, token: Symbol(), active: true });
@@ -57,7 +46,7 @@ export function CheckpointControls({ host, target, generation, connected, onChan
     if (!live(candidate)) return;
     const epoch = ++readEpoch.current;
     try {
-      const value = await api.read(host, target);
+      const value = await api.checkpointRead(host, target);
       if (!isCheckpointView(value, target)) throw new Error('Invalid checkpoint view');
       if (live(candidate) && epoch === readEpoch.current) setRead({ token: candidate, value });
     } catch {
@@ -92,7 +81,7 @@ export function CheckpointControls({ host, target, generation, connected, onChan
       const { admission, receipt } = await runReviewedOperation({
         review: async () => {
           const change: CheckpointChange = { target, revision: view.revision, action, ...(force && { force: true }) };
-          const admission = await api.review(host, change);
+          const admission = await api.checkpointReview(host, change);
           if (!isCheckpointAdmission(admission, change) || admission.summary.turnId !== view.turn?.turnId) throw new Error('Invalid checkpoint review');
           if (!live(candidate)) throw new ReviewedOperationError(false);
           // Undo is one click locally. Revert and force retain the local confirmation, using the host's exact review.
@@ -106,12 +95,12 @@ export function CheckpointControls({ host, target, generation, connected, onChan
           return admission;
         },
         submit: async (admission) => {
-          const receipt = await api.submit(host, target, admission);
+          const receipt = await api.checkpointSubmit(host, target, admission);
           if (!isCheckpointReceipt(receipt, target, admission.operation)) throw new Error('Unconfirmed checkpoint result');
           return receipt;
         },
         status: async (operation) => {
-          const receipt = await api.status(host, target, operation);
+          const receipt = await api.checkpointOutcome(host, target, operation);
           if (!isCheckpointReceipt(receipt, target, operation)) throw new Error('Unconfirmed checkpoint result');
           return receipt;
         },
@@ -143,7 +132,7 @@ export function CheckpointControls({ host, target, generation, connected, onChan
     const candidate = token;
     lock.current = true; setBusy(true); setError(undefined);
     try {
-      const receipt = await api.status(host, target, original.operation);
+      const receipt = await api.checkpointOutcome(host, target, original.operation);
       if (!isCheckpointReceipt(receipt, target, original.operation)) throw new Error('Unconfirmed checkpoint result');
       if (!live(candidate)) return;
       rememberReceipt(original.operation, receipt);

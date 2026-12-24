@@ -6,7 +6,6 @@ import type {
   AgentCanvasView,
   AnchorCanvasView,
   PluginCanvasView,
-  StickyNoteCanvasView,
   ZoneCanvasView,
   Position,
   Size,
@@ -21,8 +20,6 @@ import {
   DEFAULT_ANCHOR_WIDTH,
   DEFAULT_ANCHOR_HEIGHT,
   ANCHOR_HEIGHT,
-  DEFAULT_STICKY_WIDTH,
-  DEFAULT_STICKY_HEIGHT,
   DEFAULT_ZONE_WIDTH,
   DEFAULT_ZONE_HEIGHT,
   MIN_ZONE_WIDTH,
@@ -34,8 +31,9 @@ import {
   CANVAS_SIZE,
   deduplicateDisplayName,
 } from './canvas-types';
+import type { ResizeDirection } from './ResizeHandles';
 import { generateZoneName } from '../../../../shared/name-generator';
-import type { CanvasWidgetMetadata, CanvasWidgetFilter, CanvasWidgetHandle } from '../../../../shared/plugin-types';
+import type { AgentInfo, CanvasWidgetMetadata, CanvasWidgetFilter, CanvasWidgetHandle } from '../../../../shared/plugin-types';
 
 // ── ID generation ────────────────────────────────────────────────────
 
@@ -149,21 +147,9 @@ export function createView(
         size: { width: DEFAULT_ZONE_WIDTH, height: DEFAULT_ZONE_HEIGHT },
       } satisfies ZoneCanvasView;
     }
-    case 'sticky-note': {
-      const displayName = deduplicateDisplayName('Sticky Note', existingDisplayNames);
-      return {
-        ...base,
-        type: 'sticky-note',
-        title: 'Sticky Note',
-        displayName,
-        metadata: {},
-        content: '',
-        color: 'yellow',
-        size: { width: DEFAULT_STICKY_WIDTH, height: DEFAULT_STICKY_HEIGHT },
-      } satisfies StickyNoteCanvasView;
-    }
+    case 'sticky-note':
     case 'plugin':
-      // Plugin views are created via createPluginView instead
+      // Sticky notes and plugin views are created via createPluginView instead
       throw new Error('Use createPluginView() for plugin widget types');
   }
 }
@@ -243,6 +229,29 @@ export function findAgentCard(views: readonly CanvasView[], agentId: string, exc
     v.type === 'agent' && v.id !== exceptViewId && (v as AgentCanvasView).agentId === agentId);
 }
 
+/** What an agent card says about its agent. `agent` is missing while the agent's list is still loading. */
+export function agentCardFields(
+  agentId: string,
+  agent: AgentInfo | undefined,
+  projects: ReadonlyArray<{ id: string; name: string }>,
+) {
+  const name = agent?.name || agentId;
+  return {
+    agentId,
+    projectId: agent?.projectId,
+    title: name,
+    displayName: name,
+    metadata: {
+      agentId,
+      projectId: agent?.projectId ?? null,
+      agentName: agent?.name ?? null,
+      projectName: projects.find((p) => p.id === agent?.projectId)?.name ?? null,
+      orchestrator: agent?.orchestrator ?? null,
+      model: agent?.model ?? null,
+    },
+  };
+}
+
 export function removeView(views: CanvasView[], viewId: string): CanvasView[] {
   return views.filter((v) => v.id !== viewId);
 }
@@ -278,10 +287,22 @@ export function updateViewSize(views: CanvasView[], viewId: string, size: Size):
   });
 }
 
-export function updateViewTitle(views: CanvasView[], viewId: string, title: string): CanvasView[] {
-  return views.map((v) =>
-    v.id === viewId ? { ...v, title } : v
-  );
+/**
+ * A card or zone while one of its edges or corners is dragged by `dx`, `dy`:
+ * the opposite edge stays where it is, also at the minimum size.
+ */
+export function resizeByDrag(size: Size, position: Position, direction: ResizeDirection, dx: number, dy: number): { size: Size; position: Position } {
+  const west = direction.includes('w');
+  const north = direction.includes('n');
+  const width = Math.max(MIN_VIEW_WIDTH, west ? size.width - dx : direction.includes('e') ? size.width + dx : size.width);
+  const height = Math.max(MIN_VIEW_HEIGHT, north ? size.height - dy : direction.includes('s') ? size.height + dy : size.height);
+  return {
+    size: { width, height },
+    position: {
+      x: west ? position.x + size.width - width : position.x,
+      y: north ? position.y + size.height - height : position.y,
+    },
+  };
 }
 
 // ── Z-index / focus ──────────────────────────────────────────────────
@@ -340,7 +361,7 @@ export function zoomTowardPoint(
 // ── Viewport helpers ──────────────────────────────────────────────────
 
 /** Compute the bounding box of all views. Returns null if no views. */
-export function computeBoundingBox(views: CanvasView[]): { x: number; y: number; width: number; height: number } | null {
+export function computeBoundingBox(views: CanvasView[]): Rect | null {
   if (views.length === 0) return null;
   let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
   for (const v of views) {
@@ -368,12 +389,15 @@ export function viewportToFitViews(
   const scaleY = availH / bbox.height;
   const zoom = clampZoom(Math.min(scaleX, scaleY, 1)); // don't zoom above 1
 
-  const centerX = bbox.x + bbox.width / 2;
-  const centerY = bbox.y + bbox.height / 2;
-  const panX = (containerWidth / 2) / zoom - centerX;
-  const panY = (containerHeight / 2) / zoom - centerY;
+  return centeredOn(bbox, containerWidth, containerHeight, zoom);
+}
 
-  return { panX, panY, zoom };
+function centeredOn(rect: Rect, containerWidth: number, containerHeight: number, zoom: number): Viewport {
+  return {
+    panX: (containerWidth / 2) / zoom - (rect.x + rect.width / 2),
+    panY: (containerHeight / 2) / zoom - (rect.y + rect.height / 2),
+    zoom,
+  };
 }
 
 /** Return a viewport centered on a specific view. */
@@ -383,11 +407,7 @@ export function viewportToCenterView(
   containerHeight: number,
   zoom: number,
 ): Viewport {
-  const centerX = view.position.x + view.size.width / 2;
-  const centerY = view.position.y + view.size.height / 2;
-  const panX = (containerWidth / 2) / zoom - centerX;
-  const panY = (containerHeight / 2) / zoom - centerY;
-  return { panX, panY, zoom };
+  return centeredOn(viewToRect(view), containerWidth, containerHeight, zoom);
 }
 
 // ── Overlap detection & reflow ───────────────────────────────────────
@@ -399,11 +419,11 @@ interface Rect {
   height: number;
 }
 
-function viewToRect(v: CanvasView): Rect {
+export function viewToRect(v: CanvasView): Rect {
   return { x: v.position.x, y: v.position.y, width: v.size.width, height: v.size.height };
 }
 
-function rectsOverlap(a: Rect, b: Rect): boolean {
+export function rectsOverlap(a: Rect, b: Rect): boolean {
   return a.x < b.x + b.width && a.x + a.width > b.x &&
          a.y < b.y + b.height && a.y + a.height > b.y;
 }
@@ -485,26 +505,17 @@ export function computeZoneBounds(
   containedViews: CanvasView[],
   padding: number = ZONE_PADDING,
 ): { position: Position; size: Size } {
-  if (containedViews.length === 0) {
-    return { position: zone.position, size: zone.size };
-  }
-
-  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
-  for (const v of containedViews) {
-    minX = Math.min(minX, v.position.x);
-    minY = Math.min(minY, v.position.y);
-    maxX = Math.max(maxX, v.position.x + v.size.width);
-    maxY = Math.max(maxY, v.position.y + v.size.height);
-  }
+  const contents = computeBoundingBox(containedViews);
+  if (!contents) return { position: zone.position, size: zone.size };
 
   // Account for zone card at top-left
   const topPadding = Math.max(padding, ZONE_CARD_HEIGHT + 10);
 
   return {
-    position: snapPosition({ x: minX - padding, y: minY - topPadding }),
+    position: snapPosition({ x: contents.x - padding, y: contents.y - topPadding }),
     size: {
-      width: Math.max(MIN_ZONE_WIDTH, snapToGrid(maxX - minX + padding * 2)),
-      height: Math.max(MIN_ZONE_HEIGHT, snapToGrid(maxY - minY + topPadding + padding)),
+      width: Math.max(MIN_ZONE_WIDTH, snapToGrid(contents.width + padding * 2)),
+      height: Math.max(MIN_ZONE_HEIGHT, snapToGrid(contents.height + topPadding + padding)),
     },
   };
 }

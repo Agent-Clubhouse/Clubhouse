@@ -1,5 +1,6 @@
 import * as fsp from 'fs/promises';
 import { replaceFile } from '../../util/atomic-file';
+import { serialQueue } from '../../util/serial-queue';
 /**
  * The Dispatcher's background work (#3040): Clubhouse's own hidden Actions
  * for memory upkeep and check-ins, kept in step with the Behavior level.
@@ -24,9 +25,11 @@ import { replaceFile } from '../../util/atomic-file';
  */
 import * as path from 'path';
 import type { DispatcherBehaviorPlan } from '../../../shared/dispatcher-behavior';
+import { errorKind } from '../../../shared/error-text';
 import { actionsReady, ensureAppAction, ensureAppSubscription, removeAppAction, setAppActionGate, type AppActionGate } from '../actions';
 import { getBaseDirPath } from '../base-dir';
 import { bindingManager } from '../clubhouse-mcp/binding-manager';
+import { logFailure } from '../log-failure';
 import { appLog } from '../log-service';
 import {
   BACKGROUND_ACTION_NAMES,
@@ -101,7 +104,7 @@ const defaultDeps: BackgroundDeps = {
     void import('./dispatcher-voice-call-log')
       .then(({ retryPendingCallSummaries }) => retryPendingCallSummaries(pages, root))
       .catch((err: unknown) => {
-        appLog(NS, 'warn', 'Voice call summary retry failed', { meta: { kind: err instanceof Error ? err.name : typeof err } });
+        appLog(NS, 'warn', 'Voice call summary retry failed', { meta: { kind: errorKind(err) } });
       });
   },
 };
@@ -125,7 +128,7 @@ export function syncDispatcherBackground(): BackgroundActionSpec[] {
       else deps.ensureSubscription(spec.name, { ...spec.input, enabled: true });
     } catch (err) {
       // telemetry-exempt: logged; the next Behavior or Dispatcher change syncs again
-      appLog(NS, 'warn', 'Could not set up a background action for the Dispatcher', { meta: { action: spec.name, error: err instanceof Error ? err.message : String(err) } });
+      logFailure(NS, 'Could not set up a background action for the Dispatcher', err, { action: spec.name });
     }
   }
   for (const name of BACKGROUND_ACTION_NAMES) {
@@ -134,7 +137,7 @@ export function syncDispatcherBackground(): BackgroundActionSpec[] {
       deps.remove(name);
     } catch (err) {
       // telemetry-exempt: logged; it is removed at the next sync
-      appLog(NS, 'warn', 'Could not remove a background action for the Dispatcher', { meta: { action: name, error: err instanceof Error ? err.message : String(err) } });
+      logFailure(NS, 'Could not remove a background action for the Dispatcher', err, { action: name });
     }
   }
   return specs;
@@ -215,18 +218,18 @@ async function recordUpkeepTelemetry(root: string, now: number, report: UpkeepRe
     recordMemoryHealth(await measureMemoryHealth(new Date(now), report, { root }));
   } catch (err) {
     // telemetry-exempt: memory health is telemetry; an unreadable page only costs this one reading
-    appLog(NS, 'warn', 'Could not measure Dispatcher memory health', { meta: { error: err instanceof Error ? err.message : String(err) } });
+    logFailure(NS, 'Could not measure Dispatcher memory health', err);
   }
 }
 
-let upkeepChain: Promise<unknown> = Promise.resolve();
+let upkeepRuns = serialQueue();
 
 /**
  * Run upkeep now and work out what the Dispatcher should check. One run at a
  * time, so the nightly and the idle upkeep never overlap.
  */
 export function runDispatcherUpkeep(): Promise<{ send: string } | { skip: string }> {
-  const run = upkeepChain.then(async (): Promise<{ send: string } | { skip: string }> => {
+  return upkeepRuns(async (): Promise<{ send: string } | { skip: string }> => {
     const root = deps.memoryRoot();
     const now = deps.now();
     const state = await readState();
@@ -268,8 +271,6 @@ export function runDispatcherUpkeep(): Promise<{ send: string } | { skip: string
     await recordUpkeepTelemetry(root, now, report, changed.length, text !== null);
     return text ? { send: text } : { skip: 'Memory is up to date; nothing needed checking.' };
   });
-  upkeepChain = run.catch((): void => undefined);
-  return run;
 }
 
 const upkeepGate: AppActionGate = () => runDispatcherUpkeep();
@@ -322,5 +323,5 @@ export function _resetDispatcherBackgroundForTesting(): void {
   stop?.();
   stop = null;
   deps = defaultDeps;
-  upkeepChain = Promise.resolve();
+  upkeepRuns = serialQueue();
 }

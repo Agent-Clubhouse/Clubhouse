@@ -7,6 +7,7 @@
 import { useCallback, useEffect, useMemo, useRef } from 'react';
 import { create } from 'zustand';
 import type { ChatQuestionAnswers, MessageDelivery, PermissionLevel, PermissionResponseExtras, RuntimeSendResult } from '../../../../shared/chat';
+import { omitRecordKey } from '../../../stores/agent/agentUtils';
 import { holdChatItems, useChatStore, type ChatSessionView, type ChatViewState } from '../../../stores/chatStore';
 import { useToastStore } from '../../../stores/toastStore';
 import type { ComposerAttachment } from './attachments';
@@ -68,9 +69,7 @@ export const useChatDraftStore = create<DraftState>((set, get) => ({
   retireSend: (agentId, sessionId) => set((s) => {
     const previous = s.pendingSends[agentId];
     if (!previous || previous.sessionId === sessionId) return s;
-    const pendingSends = { ...s.pendingSends };
-    delete pendingSends[agentId];
-    return { pendingSends, failedSends: { ...s.failedSends, [agentId]: [...(s.failedSends[agentId] ?? []), previous] } };
+    return { pendingSends: omitRecordKey(s.pendingSends, agentId), failedSends: { ...s.failedSends, [agentId]: [...(s.failedSends[agentId] ?? []), previous] } };
   }),
   beginSend: (agentId, send) => {
     get().retireSend(agentId, send.sessionId);
@@ -87,8 +86,7 @@ export const useChatDraftStore = create<DraftState>((set, get) => ({
         : saved.map((item) => item === send ? { ...send, uncertain } : item) } };
     }
     const failed = { ...send, uncertain };
-    const pendingSends = { ...s.pendingSends };
-    delete pendingSends[agentId];
+    const pendingSends = omitRecordKey(s.pendingSends, agentId);
     if (ok) return { pendingSends };
     // Restore atomically, without overwriting text or files added while awaiting acknowledgement.
     if (!s.drafts[agentId] && !s.attachments[agentId]?.length) {
@@ -108,16 +106,12 @@ export const useChatDraftStore = create<DraftState>((set, get) => ({
   }),
   drafts: {},
   setDraft: (agentId, text) => set((s) => {
-    const drafts = { ...s.drafts };
-    if (text) drafts[agentId] = text;
-    else delete drafts[agentId];
+    const drafts = text ? { ...s.drafts, [agentId]: text } : omitRecordKey(s.drafts, agentId);
     return { drafts, ...(!text && !s.attachments[agentId]?.length ? { uncertainDrafts: { ...s.uncertainDrafts, [agentId]: false } } : {}) };
   }),
   attachments: {},
   setAttachments: (agentId, list) => set((s) => {
-    const attachments = { ...s.attachments };
-    if (list.length) attachments[agentId] = list;
-    else delete attachments[agentId];
+    const attachments = list.length ? { ...s.attachments, [agentId]: list } : omitRecordKey(s.attachments, agentId);
     return { attachments, ...(!list.length && !s.drafts[agentId] ? { uncertainDrafts: { ...s.uncertainDrafts, [agentId]: false } } : {}) };
   }),
 }));

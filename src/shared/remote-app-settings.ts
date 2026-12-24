@@ -1,5 +1,7 @@
 import { AGENT_COLORS } from './name-generator';
 import type { TelemetryAcknowledgements, TelemetryConfirmation } from './telemetry/settings-types';
+import { hasAsciiControl } from './ascii-control';
+import { allDifferent, either, isBoolean, isString, listOf, matching, nullable, oneOf, openRecord, optional, text, type Checked } from './shapes';
 
 /** Explicit local controls only; never turn a submitted key into an arbitrary file write. */
 export const REMOTE_APP_SETTING_DEFINITIONS = [
@@ -7,11 +9,13 @@ export const REMOTE_APP_SETTING_DEFINITIONS = [
   { key: 'experimental.richChatContent', label: 'Rich chat content', group: 'Phone features', kind: 'boolean' },
   { key: 'experimental.themeGradients', label: 'Theme gradients', group: 'App', kind: 'boolean' },
   { key: 'experimental.newChrome', label: 'New layout', group: 'App', kind: 'boolean' },
+  // The Goobers view was removed (#4720). The row stays because phone clients expect the key; nothing reads it.
   { key: 'experimental.goobers', label: 'Goobers', group: 'Experimental', kind: 'boolean' },
   { key: 'experimental.dispatcherDebug', label: 'Dispatcher debug view', group: 'Experimental', kind: 'boolean' },
   { key: 'experimental.antigravityProvider', label: 'Antigravity CLI', group: 'Experimental', kind: 'boolean' },
   { key: 'experimental.voiceDispatcher', label: 'Voice', group: 'Voice', kind: 'boolean' },
   { key: 'experimental.voiceRemoteCalls', label: 'Allow calls from paired devices', group: 'Voice', kind: 'boolean' },
+  // Group voice calls were removed. The row stays because phone clients expect the key; nothing reads it.
   { key: 'experimental.voiceGroupCalls', label: 'Group voice calls', group: 'Experimental', kind: 'boolean' },
   { key: 'annex.on', label: 'Annex Network on this computer', group: 'Annex', kind: 'boolean' },
   { key: 'annex.loopbackOnly', label: 'Only accept connections from this computer', group: 'Annex', kind: 'boolean' },
@@ -34,35 +38,33 @@ export const REMOTE_APP_SETTING_DEFINITIONS = [
 ] as const;
 export type RemoteAppSettingKey = typeof REMOTE_APP_SETTING_DEFINITIONS[number]['key'];
 export type RemoteSettingValue = boolean | string;
-export interface RemoteAppSetting {
-  key: RemoteAppSettingKey;
-  revision: string;
-  stored: RemoteSettingValue | null;
-  effective: RemoteSettingValue;
-  source: 'saved' | 'default' | 'unreadable';
-  writable: boolean;
-  reason?: string;
-}
-export interface RemoteAppSettings {
-  version: 1;
-  revision: string;
+const isRevisionText = matching(/^[a-f0-9]{64}$/);
+const isSource = oneOf('saved', 'default', 'unreadable');
+const isValue = either(isBoolean, isString);
+const isRow = openRecord({
+  key: oneOf(...REMOTE_APP_SETTING_DEFINITIONS.map((row) => row.key)), revision: isRevisionText,
+  stored: nullable(isValue), effective: isValue, source: isSource, writable: isBoolean, reason: optional(text(1000)),
+});
+export type RemoteAppSetting = Checked<typeof isRow>;
+const isSettings = openRecord({
+  version: oneOf(1), revision: isRevisionText,
   /** Retained for clients of the original #4032 endpoint. */
-  richChatContent: { stored: boolean | null; effective: boolean; source: 'saved' | 'default' | 'unreadable' };
-  startup: { safeMode: boolean; instanceId?: string };
+  richChatContent: openRecord({ stored: nullable(isBoolean), effective: isBoolean, source: isSource }),
+  startup: openRecord({ safeMode: isBoolean, instanceId: optional(text(100)) }),
   /** Each row fences the persisted sources that can affect that setting. */
-  catalog?: RemoteAppSetting[];
-  annexRuntime?: { effectiveScope: 'loopback' | 'selected_interface' | 'network'; processRestricted: boolean; serverListening?: boolean };
-  result?: { status: 'completed' | 'needs_confirmation' | 'refused'; message?: string; needs?: TelemetryConfirmation[]; host?: string; hosts?: string[]; followHost?: string };
-}
+  catalog: optional(listOf(isRow, REMOTE_APP_SETTING_DEFINITIONS.length)),
+  annexRuntime: optional(openRecord({ effectiveScope: oneOf('loopback', 'selected_interface', 'network'), processRestricted: isBoolean, serverListening: optional(isBoolean) })),
+  result: optional(openRecord({
+    status: oneOf('completed', 'needs_confirmation', 'refused'), message: optional(text(1000)),
+    needs: optional(listOf(oneOf<TelemetryConfirmation>('consent', 'destination', 'weak_storage'), 3)),
+    host: optional(text(300)), hosts: optional(listOf(text(300), 10)), followHost: optional(text(300)),
+  })),
+});
+export type RemoteAppSettings = Checked<typeof isSettings>;
 
 export type RemoteAppSettingsPatch =
   | { version: 1; expectedRevision: string; richChatContent: boolean }
   | { version: 1; expectedRevision: string; key: RemoteAppSettingKey; value: RemoteSettingValue; acknowledgements?: TelemetryAcknowledgements };
-
-const hasControlCharacter = (value: string): boolean => [...value].some((character) => {
-  const code = character.charCodeAt(0);
-  return code < 32 || code === 127;
-});
 
 export function validRemoteSettingValue(key: RemoteAppSettingKey, value: unknown): value is RemoteSettingValue {
   const definition = REMOTE_APP_SETTING_DEFINITIONS.find((row) => row.key === key);
@@ -72,7 +74,7 @@ export function validRemoteSettingValue(key: RemoteAppSettingKey, value: unknown
   if (definition.kind === 'choice') return typeof value === 'string' && (definition.choices as readonly string[]).includes(value);
   if (key === 'annex.color') return AGENT_COLORS.some((color) => color.id === value);
   const limit = key === 'annex.reachableAs' ? 1024 : 200;
-  return typeof value === 'string' && value.length <= limit && !hasControlCharacter(value) && !/[\ud800-\udfff]/u.test(value);
+  return typeof value === 'string' && value.length <= limit && !hasAsciiControl(value) && !/[\ud800-\udfff]/u.test(value);
 }
 
 export function parseRemoteAppSettingsPatch(raw: unknown): RemoteAppSettingsPatch | null {
@@ -90,45 +92,23 @@ export function parseRemoteAppSettingsPatch(raw: unknown): RemoteAppSettingsPatc
     if (!key.startsWith('telemetry.') || !value.acknowledgements || typeof value.acknowledgements !== 'object' || Array.isArray(value.acknowledgements)) return null;
     const ack = value.acknowledgements as Record<string, unknown>;
     if (Object.entries(ack).some(([name, v]) => name === 'host' || name === 'followHost'
-      ? typeof v !== 'string' || v.length > 300 || hasControlCharacter(v)
+      ? typeof v !== 'string' || v.length > 300 || hasAsciiControl(v)
       : name === 'consent' || name === 'weakStorage' ? typeof v !== 'boolean' : true)) return null;
     acknowledgements = { ...ack };
   }
   return { version: 1, expectedRevision: value.expectedRevision, key, value: value.value, ...(acknowledgements && { acknowledgements }) };
 }
 
-/** Reject malformed or newer controls before a renderer can offer a write. */
-export function isRemoteAppSettings(value: unknown): value is RemoteAppSettings {
-  if (!value || typeof value !== 'object') return false;
-  const v = value as RemoteAppSettings;
-  if (v.version !== 1 || !/^[a-f0-9]{64}$/.test(v.revision) || typeof v.richChatContent?.effective !== 'boolean'
-    || ![true, false, null].includes(v.richChatContent.stored) || !['saved', 'default', 'unreadable'].includes(v.richChatContent.source)
-    || typeof v.startup?.safeMode !== 'boolean' || v.startup.instanceId !== undefined && (typeof v.startup.instanceId !== 'string' || v.startup.instanceId.length > 100)) return false;
-  if (v.catalog !== undefined) {
-    if (!Array.isArray(v.catalog) || v.catalog.length > REMOTE_APP_SETTING_DEFINITIONS.length || new Set(v.catalog.map((row) => row?.key)).size !== v.catalog.length) return false;
-    for (const row of v.catalog) {
-      const definition = REMOTE_APP_SETTING_DEFINITIONS.find((d) => d.key === row?.key);
-      if (!definition || !/^[a-f0-9]{64}$/.test(row.revision) || !['saved', 'default', 'unreadable'].includes(row.source) || typeof row.writable !== 'boolean'
-        || (row.source === 'unreadable' ? row.writable || !['boolean', 'string'].includes(typeof row.effective) : definition.kind === 'action' ? typeof row.effective !== 'boolean' : !validRemoteSettingValue(row.key, row.effective))
-        || row.stored !== null && !validRemoteSettingValue(row.key, row.stored) || row.reason !== undefined && (typeof row.reason !== 'string' || row.reason.length > 1000)) return false;
-    }
-  }
-  const text = (value: unknown, max: number) => typeof value === 'string' && value.length <= max;
-  if (v.result !== undefined) {
-    const result = v.result;
-    if (!result || typeof result !== 'object' || Array.isArray(result) || !['completed', 'needs_confirmation', 'refused'].includes(result.status)
-      || result.message !== undefined && !text(result.message, 1000) || result.host !== undefined && !text(result.host, 300)
-      || result.followHost !== undefined && !text(result.followHost, 300)
-      || result.needs !== undefined && (!Array.isArray(result.needs) || result.needs.length > 3 || new Set(result.needs).size !== result.needs.length || result.needs.some((n) => !['consent', 'destination', 'weak_storage'].includes(n)))
-      || result.hosts !== undefined && (!Array.isArray(result.hosts) || result.hosts.length > 10 || result.hosts.some((host) => !text(host, 300)))) return false;
-  }
-  if (v.annexRuntime !== undefined) {
-    const runtime = v.annexRuntime;
-    if (!runtime || typeof runtime !== 'object' || Array.isArray(runtime) || !['loopback', 'selected_interface', 'network'].includes(runtime.effectiveScope)
-      || typeof runtime.processRestricted !== 'boolean' || runtime.serverListening !== undefined && typeof runtime.serverListening !== 'boolean') return false;
-  }
-  return true;
+function rowFits({ key, source, stored, effective, writable }: RemoteAppSetting): boolean {
+  const isAction = REMOTE_APP_SETTING_DEFINITIONS.some((row) => row.key === key && row.kind === 'action');
+  return (stored === null || validRemoteSettingValue(key, stored))
+    && (source === 'unreadable' ? !writable : isAction ? isBoolean(effective) : validRemoteSettingValue(key, effective));
 }
+/** Reject malformed or newer controls before a renderer can offer a write. */
+export const isRemoteAppSettings = (value: unknown): value is RemoteAppSettings => isSettings(value)
+  // A gap in the list is not a row, though `every` passes over it.
+  && (!value.catalog || allDifferent(value.catalog, (row) => row.key) && !value.catalog.includes(undefined) && value.catalog.every(rowFits))
+  && (!value.result?.needs || allDifferent(value.result.needs, (need) => need));
 
 /** A newer host may add controls; retain validated known rows and never offer unknown writes. */
 export function parseRemoteAppSettings(value: unknown): RemoteAppSettings | null {

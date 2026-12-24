@@ -4,24 +4,14 @@ import { useHelpSections, resolveHelpSelection } from '../../features/help/useHe
 import { searchHelpTopics, type HelpSearchResult } from '../../features/help/help-search';
 import type { HelpSection } from '../../features/help/help-content';
 import { openWelcomeTour } from '../../features/welcome-tour/welcomeTourStore';
+import { FoldChevron } from './FoldChevron';
+import { navRowClass } from './nav-row';
 
 /**
  * Help in the sidebar (#2017, decided 2026-10-17): a search field, then the
  * topic groups as collapsible rows, built-in first and plugins below. Typing
  * replaces the groups with matching topics; the open article stays in the pane.
  */
-
-const Chevron = ({ open }: { open: boolean }) => (
-  <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"
-    style={{ transform: open ? 'rotate(90deg)' : undefined, transition: 'transform 120ms' }}>
-    <path d="M9 6l6 6-6 6" />
-  </svg>
-);
-
-const rowClass = (active: boolean, indent: string) =>
-  `w-full h-7 ${indent} pr-2 rounded-md flex items-center gap-1.5 text-[13px] text-left cursor-pointer ${
-    active ? 'bg-surface-0 text-ctp-text' : 'text-ctp-subtext1 hover:bg-surface-0/60 hover:text-ctp-text'
-  }`;
 
 /** Words from the classic layout that have no topic in the new shell, and where those things went. */
 const RETIRED_TERMS: Array<[RegExp, string]> = [
@@ -54,7 +44,7 @@ export function HelpNav() {
   const setHelpTopic = useUIStore((s) => s.setHelpTopic);
   const setQuery = useUIStore((s) => s.setHelpSearchQuery);
   const { builtIn, plugins, all } = useHelpSections();
-  const { section: activeSection, topic: activeTopic } = resolveHelpSelection(all, helpSectionId, helpTopicId, true);
+  const { section: activeSection, topic: activeTopic } = resolveHelpSelection(all, helpSectionId, helpTopicId);
 
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set(activeSection ? [activeSection.id] : []));
   // Opening a topic from search expands its group, so it's there when the search is cleared.
@@ -90,9 +80,9 @@ export function HelpNav() {
           aria-expanded={isOpen}
           data-testid={`help-nav-section-${s.id}`}
           onClick={() => toggle(s.id)}
-          className={rowClass(false, 'pl-2')}
+          className={navRowClass(false, 'pl-2 gap-1.5')}
         >
-          <span className="text-ctp-overlay1 flex-shrink-0"><Chevron open={isOpen} /></span>
+          <span className="text-ctp-overlay1 flex-shrink-0"><FoldChevron open={isOpen} /></span>
           <span className="truncate font-medium">{s.title}</span>
           {!isOpen && <span className="ml-auto flex-shrink-0 text-xs text-ctp-overlay1">{s.topics.length}</span>}
         </button>
@@ -105,7 +95,7 @@ export function HelpNav() {
               aria-current={active ? 'page' : undefined}
               data-testid={`help-nav-topic-${t.id}`}
               onClick={() => open(s.id, t.id)}
-              className={rowClass(active, 'pl-[30px]')}
+              className={navRowClass(active, 'pl-[30px] gap-1.5')}
             >
               <span className="truncate">{t.title}</span>
             </button>
@@ -199,7 +189,7 @@ export function HelpNav() {
       </nav>
       {/* The 1.0 welcome tour (#2814) comes back from here. */}
       <div className="flex-shrink-0 px-1.5 pt-1.5 pb-2 border-t border-surface-0">
-        <button type="button" data-testid="help-nav-welcome-tour" onClick={() => void openWelcomeTour()} className={rowClass(false, 'pl-2')}>
+        <button type="button" data-testid="help-nav-welcome-tour" onClick={() => void openWelcomeTour()} className={navRowClass(false, 'pl-2 gap-1.5')}>
           <span className="truncate">Welcome tour</span>
         </button>
       </div>

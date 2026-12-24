@@ -20,7 +20,7 @@ import { groupProjectHost } from './group-project-host';
 import { groupProjectRemoteCreate } from './group-project-remote-create';
 import { groupProjectRoster } from './group-project-roster';
 import type { RosterAnswer } from '../../shared/group-project-roster';
-import { appLog } from './log-service';
+import { logFailure } from './log-failure';
 import { createPeerReconnectScheduler, type PeerReconnectScheduler } from './peer-reconnect-scheduler';
 import type { GroupWriteAuthority } from './group-project-write-authority';
 
@@ -66,11 +66,9 @@ async function postJson(machine: string, path: string, body: Record<string, unkn
   return response.body;
 }
 
-function logFailure(what: string, machine: string, err: unknown): void {
+function linkFailed(what: string, machine: string, err: unknown): void {
   // telemetry-exempt: network failures are retried at the next connect, notice or periodic pass; logged
-  appLog('core:group-project', 'warn', `Network group projects: ${what} failed`, {
-    meta: { machine, error: err instanceof Error ? err.message : String(err) },
-  });
+  logFailure('core:group-project', `Network group projects: ${what} failed`, err, { machine });
 }
 
 /** Catch up from a host, one request at a time per host. */
@@ -82,7 +80,7 @@ function pullFrom(machine: string, { periodic = false } = {}): Promise<void> {
     await groupProjectHost.flushOutbox(machine, { onlyIfChanged: periodic });
     failing.delete(machine);
   }).catch((err) => {
-    if (!periodic || !failing.has(machine)) logFailure('catching up', machine, err);
+    if (!periodic || !failing.has(machine)) linkFailed('catching up', machine, err);
     failing.add(machine);
   });
   pullChains.set(machine, next);
@@ -105,7 +103,7 @@ export function startGroupProjectNetwork(start: StartGroupProjectNetworkOptions)
         await groupProjectHost.markViewsPurged(id);
         return;
       } catch (err) {
-        logFailure('removing a copy\'s canvas cards', id, err);
+        linkFailed('removing a copy\'s canvas cards', id, err);
         if (attempt >= VIEW_PURGE_RETRY_MS.length || generation !== lifecycle) return;
         await new Promise<void>((resolve) => {
           const done = () => {
@@ -130,14 +128,17 @@ export function startGroupProjectNetwork(start: StartGroupProjectNetworkOptions)
       return response.status === 200 ? takes(response.body) : null;
     } catch (err) {
       // telemetry-exempt: logged; not known yet, so the change waits and is asked about again
-      logFailure('asking a host what it takes', machine, err);
+      linkFailed('asking a host what it takes', machine, err);
       return null;
     }
   };
+  const peers = {
+    connected: (machine: string) => start.transport.connected(machine),
+    isMember: (machine: string) => start.isMember(machine),
+    machineName: (machine: string) => start.transport.machineName(machine),
+  };
   groupProjectHost.setNetworkLink({
-    connected: (machine) => start.transport.connected(machine),
-    isMember: (machine) => start.isMember(machine),
-    machineName: (machine) => start.transport.machineName(machine),
+    ...peers,
     sync: async (machine, request: SyncRequest): Promise<SyncResponse> =>
       readSyncResponse(await postJson(machine, GROUP_PROJECT_SYNC_PATH, request as unknown as Record<string, unknown>), machine),
     sendWrites: async (machine, writes: QueuedWrite[]): Promise<WriteResponse> =>
@@ -152,19 +153,15 @@ export function startGroupProjectNetwork(start: StartGroupProjectNetworkOptions)
 
   // Creating on another computer (#3547): sent at once or not at all, never queued.
   groupProjectRemoteCreate.setLink({
-    connected: (machine) => start.transport.connected(machine),
-    isMember: (machine) => start.isMember(machine),
+    ...peers,
     members: () => start.members(),
-    machineName: (machine) => start.transport.machineName(machine),
     post: (machine, path, body) => start.transport.post(machine, path, body),
     agreedCreate,
   });
 
   // The host's roster (#3548): read-only, asked for when a person looks.
   groupProjectRoster.setLink({
-    connected: (machine) => start.transport.connected(machine),
-    isMember: (machine) => start.isMember(machine),
-    machineName: (machine) => start.transport.machineName(machine),
+    ...peers,
     post: (machine, path, body, postOptions) => start.transport.post(machine, path, body, postOptions),
   });
 
@@ -191,6 +188,11 @@ export function startGroupProjectNetwork(start: StartGroupProjectNetworkOptions)
     // All at once, so a slow computer doesn't hold up the ones after it.
     await Promise.allSettled(start.members().map((machine) => tell(machine, notice)));
   };
+  const scheduleNotify = () => {
+    if (timer) return;
+    timer = setTimeout(() => { void notify(); }, NOTICE_DELAY_MS);
+    timer.unref?.();
+  };
   const retries = new Set<ReturnType<typeof setTimeout>>();
   const tell = async (machine: string, notice: ChangedNotice, retry = true): Promise<void> => {
     if (generation !== lifecycle || !start.transport.connected(machine)) return;
@@ -198,7 +200,7 @@ export function startGroupProjectNetwork(start: StartGroupProjectNetworkOptions)
       await postJson(machine, GROUP_PROJECT_CHANGED_PATH, notice as unknown as Record<string, unknown>);
     } catch (err) {
       // telemetry-exempt: sent once more, then logged; the other computer's periodic pass catches up
-      if (!retry || generation !== lifecycle) { logFailure('telling of a change', machine, err); return; }
+      if (!retry || generation !== lifecycle) { linkFailed('telling of a change', machine, err); return; }
       const again = setTimeout(() => { retries.delete(again); void tell(machine, notice, false); }, NOTICE_RETRY_MS);
       again.unref?.();
       retries.add(again);
@@ -211,10 +213,7 @@ export function startGroupProjectNetwork(start: StartGroupProjectNetworkOptions)
       return;
     }
     const relevant = change.requestIds.reduce((found, id) => approvalIds.delete(id) || found, false);
-    if (relevant && !timer) {
-      timer = setTimeout(() => { void notify(); }, NOTICE_DELAY_MS);
-      timer.unref?.();
-    }
+    if (relevant) scheduleNotify();
   });
   const offChanged = groupProjectHost.onChange((change) => {
     // This computer's copy went (deleted on its host, or no longer shared): so do its cards and wires.
@@ -226,10 +225,7 @@ export function startGroupProjectNetwork(start: StartGroupProjectNetworkOptions)
       const project = change.project ?? await groupProjectHost.get(change.groupProjectId).catch((): null => null);
       if (!project || project.network?.role === 'replica' || (project.scope?.reach !== 'network' && change.part !== 'deleted')) return;
       pending.add(change.groupProjectId);
-      if (!timer) {
-        timer = setTimeout(() => { void notify(); }, NOTICE_DELAY_MS);
-        timer.unref?.();
-      }
+      scheduleNotify();
     })();
   });
 
@@ -241,14 +237,14 @@ export function startGroupProjectNetwork(start: StartGroupProjectNetworkOptions)
       if (now.has(machine)) continue;
       groupProjectHost.forgetHostSupport(machine);
       groupProjectRemoteCreate.forgetHostSupport(machine);
-      void groupProjectHost.machineRemoved(machine).catch((err) => logFailure('removing a computer', machine, err));
+      void groupProjectHost.machineRemoved(machine).catch((err) => linkFailed('removing a computer', machine, err));
     }
     known = now;
   });
 
   // Cards of copies dropped before a crash or a failed removal go now.
   void groupProjectHost.pendingViewPurges().then(async (ids) => { for (const id of ids) await purgeViews(id); })
-    .catch((err) => logFailure('removing dropped copies\' canvas cards', '', err));
+    .catch((err) => linkFailed('removing dropped copies\' canvas cards', '', err));
 
   // Catch up with every computer already connected.
   for (const machine of start.members()) {
@@ -260,7 +256,7 @@ export function startGroupProjectNetwork(start: StartGroupProjectNetworkOptions)
     for (const member of start.members()) {
       const machine = member.toLowerCase();
       if (!start.transport.connected(machine)) {
-        void groupProjectHost.expireOutbox(machine).catch((err) => logFailure('expiring waiting changes', machine, err));
+        void groupProjectHost.expireOutbox(machine).catch((err) => linkFailed('expiring waiting changes', machine, err));
       } else if (!pullChains.has(machine)) {
         void pullFrom(machine, { periodic: true });
       }

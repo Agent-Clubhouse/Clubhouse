@@ -17,7 +17,7 @@ import { activeHelperAutoRule, type HelperAutoRule } from '../../shared/helper-a
 
 import { QUOTA_LOW_PERCENT, QUOTA_NEAR_LIMIT_PERCENT, QUOTA_STALE_MS, isLastResortProvider, type HelperRoutingReason, type QuotaState, type QuotaUnknownReason, type QuotaWindowName } from '../../shared/helper-routing';
 import { autoReserve, isRetainedPercent, AUTO_RESERVE_PROVIDERS, type AutoBudgetQuota, type AutoBudgetReceipt, type AutoBudgetRules } from '../../shared/helper-auto-budget';
-import type { AutoBurnPacingReceipt, AutoPacingReceipt, BurnConfidence, PeerCoverage, QuotaPacingRatioEstimate } from '../../shared/helper-quota-pacing';
+import type { AutoBurnPacingReceipt, AutoPacingReceipt, QuotaPacingRatioEstimate } from '../../shared/helper-quota-pacing';
 import { computePacingAssessment } from './helper-quota-pacing';
 
 export const AUTO_COOLDOWN_AUTH_MS = 10 * 60_000;
@@ -69,9 +69,10 @@ export interface AutoPolicyOptions {
 export const AUTO_TIERS = ['headroom', 'unmeasured', 'low', 'last_resort'] as const;
 export type AutoTier = (typeof AUTO_TIERS)[number];
 
-export interface AutoBurnInput {
-  pool: string;
-  confidence: BurnConfidence;
+export interface AutoBurnInput extends Pick<AutoBurnPacingReceipt,
+  | 'pool' | 'confidence' | 'peerCoverage' | 'matchedPeerCount' | 'mismatchedPeerCount'
+  | 'localFixedRateBpPerHr' | 'localHelperRateBpPerHr' | 'localResidualRateBpPerHr' | 'localTotalRateBpPerHr'
+  | 'combinedFixedRateBpPerHr' | 'combinedTotalRateBpPerHr' | 'combinedActiveHelperLoad'> {
   /** Effective weekly used bp after merging congruent Annex shared-pool peers. */
   effectiveUsedBp?: number;
   /** Effective 5-hour used bp after merging congruent Annex shared-pool peers. */
@@ -82,16 +83,6 @@ export interface AutoBurnInput {
   activeFixedCount?: number;
   /** True when fixed activity occurred without a fixed-only baseline; prevents substituting 0 for unknown fixed burn. */
   unknownFixedBaseline?: boolean;
-  localFixedRateBpPerHr: number | null;
-  localHelperRateBpPerHr: number | null;
-  localResidualRateBpPerHr: number | null;
-  localTotalRateBpPerHr: number | null;
-  combinedFixedRateBpPerHr: number | null;
-  combinedTotalRateBpPerHr: number | null;
-  combinedActiveHelperLoad: number;
-  peerCoverage: PeerCoverage;
-  matchedPeerCount: number;
-  mismatchedPeerCount?: number;
 }
 
 export interface AutoCandidate {
@@ -398,6 +389,30 @@ function buildBurnPacingReceipt(
   };
 }
 
+/** The lightest of the tied candidates, taking turns between those that are equally light. */
+function breakTie(
+  tied: readonly AutoEvaluation[],
+  bandBp: number,
+  cursors: AutoPolicyInput['cursors'],
+  loadOf: (e: AutoEvaluation) => number,
+): { chosen: AutoEvaluation; tie: AutoTie } {
+  const lightest = Math.min(...tied.map(loadOf));
+  const light = tied.filter((e) => loadOf(e) === lightest);
+  const set = tied.map((e) => e.key).sort();
+  const tie: AutoTie = { set, bandBp, byLoad: light.length < tied.length };
+  let chosen = light[0];
+  if (light.length > 1) {
+    const cursorKey = tieSetKey(set);
+    const before = cursors[cursorKey];
+    const from = before === undefined ? -1 : set.indexOf(before);
+    const lightKeys = new Set(light.map((e) => e.key));
+    const next = [...set.slice(from + 1), ...set.slice(0, from + 1)].find((key) => lightKeys.has(key))!;
+    chosen = light.find((e) => e.key === next)!;
+    Object.assign(tie, { cursorKey, ...(before !== undefined && { cursorBefore: before }), cursorAfter: next });
+  }
+  return { chosen, tie };
+}
+
 function decideLegacyAutoProvider(input: AutoPolicyInput): AutoDecision {
   const { now, candidates, cursors } = input;
   const useForecasts = input.options?.useBurnForecasts ?? AUTO_USE_BURN_FORECASTS;
@@ -470,20 +485,7 @@ function decideLegacyAutoProvider(input: AutoPolicyInput): AutoDecision {
     ? group
     : group.filter((e) => (e.score.pressureBp ?? 0) - (best.score.pressureBp ?? 0) <= bandBp);
 
-  const lightest = Math.min(...tied.map((e) => e.load));
-  const light = tied.filter((e) => e.load === lightest);
-  const set = tied.map((e) => e.key).sort();
-  const tie: AutoTie = { set, bandBp, byLoad: light.length < tied.length };
-  let chosen = light[0];
-  if (light.length > 1) {
-    const cursorKey = tieSetKey(set);
-    const before = cursors[cursorKey];
-    const from = before === undefined ? -1 : set.indexOf(before);
-    const lightKeys = new Set(light.map((e) => e.key));
-    const next = [...set.slice(from + 1), ...set.slice(0, from + 1)].find((key) => lightKeys.has(key))!;
-    chosen = light.find((e) => e.key === next)!;
-    Object.assign(tie, { cursorKey, ...(before !== undefined && { cursorBefore: before }), cursorAfter: next });
-  }
+  const { chosen, tie } = breakTie(tied, bandBp, cursors, (e) => e.load);
 
   const chosenPacing = chosen.pacing ? { ...chosen.pacing, ...(pacingPromoted && { promoted: true }) } : undefined;
   if (chosenPacing) chosen.pacing = chosenPacing;
@@ -663,21 +665,7 @@ function decideBudgetAutoProvider(input: AutoPolicyInput, rules: AutoBudgetRules
     const group = ranked.filter((e) => subTier(e) === bestSubTier);
     const tied = group.filter((e) => (e.burnPacing!.coastScoreBp! - best.burnPacing!.coastScoreBp!) <= bandBp);
 
-    const loadOf = (e: AutoEvaluation) => e.burnPacing!.combinedActiveHelperLoad;
-    const lightest = Math.min(...tied.map(loadOf));
-    const light = tied.filter((e) => loadOf(e) === lightest);
-    const set = tied.map((e) => e.key).sort();
-    const tie: AutoTie = { set, bandBp, byLoad: light.length < tied.length };
-    let chosen = light[0];
-    if (light.length > 1) {
-      const cursorKey = tieSetKey(set);
-      const before = input.cursors[cursorKey];
-      const from = before === undefined ? -1 : set.indexOf(before);
-      const lightKeys = new Set(light.map((e) => e.key));
-      const next = [...set.slice(from + 1), ...set.slice(0, from + 1)].find((key) => lightKeys.has(key))!;
-      chosen = light.find((e) => e.key === next)!;
-      Object.assign(tie, { cursorKey, ...(before !== undefined && { cursorBefore: before }), cursorAfter: next });
-    }
+    const { chosen, tie } = breakTie(tied, bandBp, input.cursors, (e) => e.burnPacing!.combinedActiveHelperLoad);
     const chosenPacing = chosen.pacing
       ? { ...chosen.pacing, ...(group.length < measuredEligible.length || group.length > tied.length ? { promoted: true } : {}) }
       : undefined;

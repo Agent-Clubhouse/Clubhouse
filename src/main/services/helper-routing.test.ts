@@ -158,8 +158,6 @@ import {
   readHelperAuto,
   readHelperRouting,
   resolveAutoLevel,
-  resolveProviderMaximum,
-  resolveProviderMinimum,
   startDecisionRecord,
   updateHelperPresets,
 } from './helper-routing';
@@ -679,41 +677,41 @@ describe('updateHelperPresets', () => {
 
 describe('Auto minimum and maximum (#3044)', () => {
   it('an unset minimum uses Easy and an unset maximum uses Hard, as built in', async () => {
-    expect(await resolveProviderMinimum('claude-code')).toEqual({
+    expect(await resolveAutoLevel('claude-code', 'minimum')).toEqual({
       ok: true, provider: 'claude-code', level: 'minimum', model: 'haiku', effort: 'low', source: 'builtin_mapping', fallback: 'none', follows: 'easy',
     });
-    expect(await resolveProviderMaximum('codex-cli')).toEqual({
+    expect(await resolveAutoLevel('codex-cli', 'maximum')).toEqual({
       ok: true, provider: 'codex-cli', level: 'maximum', model: 'gpt-6.1-sol', effort: 'high', source: 'builtin_mapping', fallback: 'none', follows: 'hard',
     });
   });
 
   it('an unset minimum follows the person\'s own Easy choice', async () => {
     W.saved = { 'claude-code': { easy: { model: 'sonnet', effort: 'medium' } } };
-    expect(await resolveProviderMinimum('claude-code')).toMatchObject({ ok: true, model: 'sonnet', effort: 'medium', source: 'custom_mapping', follows: 'easy' });
+    expect(await resolveAutoLevel('claude-code', 'minimum')).toMatchObject({ ok: true, model: 'sonnet', effort: 'medium', source: 'custom_mapping', follows: 'easy' });
   });
 
   it('a saved minimum or maximum is used as chosen', async () => {
     W.saved = { 'codex-cli': { minimum: { model: 'gpt-6-luna', effort: 'medium' }, maximum: { model: 'gpt-6.1-sol', effort: null } } };
-    const min = await resolveProviderMinimum('codex-cli');
+    const min = await resolveAutoLevel('codex-cli', 'minimum');
     expect(min).toEqual({ ok: true, provider: 'codex-cli', level: 'minimum', model: 'gpt-6-luna', effort: 'medium', source: 'custom_mapping', fallback: 'none' });
-    expect(await resolveProviderMaximum('codex-cli')).toMatchObject({ ok: true, model: 'gpt-6.1-sol', effort: null, source: 'custom_mapping' });
+    expect(await resolveAutoLevel('codex-cli', 'maximum')).toMatchObject({ ok: true, model: 'gpt-6.1-sol', effort: null, source: 'custom_mapping' });
   });
 
   it('a saved minimum no longer offered falls back to Easy, and says so', async () => {
     W.saved = { 'codex-cli': { minimum: { model: 'gone', effort: null } } };
-    expect(await resolveProviderMinimum('codex-cli')).toMatchObject({ ok: true, model: 'gpt-6-luna', effort: 'low', fallback: 'builtin_preset', follows: 'easy' });
+    expect(await resolveAutoLevel('codex-cli', 'minimum')).toMatchObject({ ok: true, model: 'gpt-6-luna', effort: 'low', fallback: 'builtin_preset', follows: 'easy' });
   });
 
   it('a minimum a fallback list can\'t check is used, with a warning', async () => {
     W.lists.set('codex-cli', fallback([m('old')]));
     W.saved = { 'codex-cli': { minimum: { model: 'new-model', effort: null } } };
-    expect(await resolveProviderMinimum('codex-cli')).toMatchObject({ ok: true, model: 'new-model', fallback: 'model_unverified', warning: expect.any(String) });
+    expect(await resolveAutoLevel('codex-cli', 'minimum')).toMatchObject({ ok: true, model: 'new-model', fallback: 'model_unverified', warning: expect.any(String) });
   });
 
   it('refuses when nothing valid is left, naming why, and never picks the CLI default', async () => {
     W.lists.set('codex-cli', live([m('gpt-6.1-terra')]));
     W.saved = { 'codex-cli': { minimum: { model: 'gone', effort: null } } };
-    const result = await resolveProviderMinimum('codex-cli');
+    const result = await resolveAutoLevel('codex-cli', 'minimum');
     expect(result).toMatchObject({ ok: false, code: 'no_valid_mapping' });
     if (result.ok) throw new Error('refused');
     expect(result.message).toMatch(/saved minimum/);
@@ -721,7 +719,7 @@ describe('Auto minimum and maximum (#3044)', () => {
   });
 
   it('a provider without presets, or an unknown one, is auto_not_supported, so the caller picks its own fallback', async () => {
-    expect(await resolveProviderMinimum('other-cli')).toMatchObject({ ok: false, code: 'auto_not_supported' });
+    expect(await resolveAutoLevel('other-cli', 'minimum')).toMatchObject({ ok: false, code: 'auto_not_supported' });
     expect(await resolveAutoLevel('nope', 'maximum')).toMatchObject({ ok: false, code: 'auto_not_supported' });
     expect(await resolveAutoLevel('claude-code', 'extreme' as never)).toMatchObject({ ok: false, code: 'no_valid_mapping' });
   });
@@ -811,24 +809,24 @@ describe('Copilot (#3085)', () => {
         ok: true, provider: 'copilot-cli', level, source: 'builtin_mapping', fallback: 'none', ...cell,
       });
     }
-    expect(await resolveProviderMinimum('copilot-cli')).toMatchObject({ ok: true, model: 'claude-haiku-5.5', follows: 'easy' });
-    expect(await resolveProviderMaximum('copilot-cli')).toMatchObject({ ok: true, model: 'claude-opus-5.5', follows: 'hard' });
+    expect(await resolveAutoLevel('copilot-cli', 'minimum')).toMatchObject({ ok: true, model: 'claude-haiku-5.5', follows: 'easy' });
+    expect(await resolveAutoLevel('copilot-cli', 'maximum')).toMatchObject({ ok: true, model: 'claude-opus-5.5', follows: 'hard' });
   });
 
   it('an unset minimum and maximum follow the person\'s own Easy and Hard', async () => {
     W.saved = { 'copilot-cli': { easy: { model: 'claude-haiku-4.5', effort: null }, hard: { model: 'gpt-6.1-sol', effort: 'xhigh' } } };
-    expect(await resolveProviderMinimum('copilot-cli')).toEqual({
+    expect(await resolveAutoLevel('copilot-cli', 'minimum')).toEqual({
       ok: true, provider: 'copilot-cli', level: 'minimum', model: 'claude-haiku-4.5', effort: null, source: 'custom_mapping', fallback: 'none', follows: 'easy',
     });
-    expect(await resolveProviderMaximum('copilot-cli')).toMatchObject({ ok: true, model: 'gpt-6.1-sol', effort: 'xhigh', source: 'custom_mapping', follows: 'hard' });
+    expect(await resolveAutoLevel('copilot-cli', 'maximum')).toMatchObject({ ok: true, model: 'gpt-6.1-sol', effort: 'xhigh', source: 'custom_mapping', follows: 'hard' });
   });
 
   it('a saved minimum and maximum are used as chosen, and a stale one falls back to its difficulty', async () => {
     W.saved = { 'copilot-cli': { minimum: { model: 'claude-haiku-4.5', effort: null }, maximum: { model: 'gone', effort: 'high' } } };
-    expect(await resolveProviderMinimum('copilot-cli')).toEqual({
+    expect(await resolveAutoLevel('copilot-cli', 'minimum')).toEqual({
       ok: true, provider: 'copilot-cli', level: 'minimum', model: 'claude-haiku-4.5', effort: null, source: 'custom_mapping', fallback: 'none',
     });
-    expect(await resolveProviderMaximum('copilot-cli')).toMatchObject({ ok: true, model: 'claude-opus-5.5', effort: 'high', fallback: 'builtin_preset', follows: 'hard' });
+    expect(await resolveAutoLevel('copilot-cli', 'maximum')).toMatchObject({ ok: true, model: 'claude-opus-5.5', effort: 'high', fallback: 'builtin_preset', follows: 'hard' });
   });
 
   it('a cell with no effort is valid for a model the list gives no levels, and a level on it is refused', async () => {
@@ -843,7 +841,7 @@ describe('Copilot (#3085)', () => {
 
   it('a list with no levels at all (the fallback) doesn\'t refuse: the built-ins are used, unverified', async () => {
     W.lists.set('copilot-cli', fallback([m('claude-sonnet-4.5', []), m('claude-haiku-4.5', [])]));
-    const min = await resolveProviderMinimum('copilot-cli');
+    const min = await resolveAutoLevel('copilot-cli', 'minimum');
     expect(min).toMatchObject({ ok: true, model: 'claude-haiku-5.5', effort: 'low', fallback: 'model_unverified', follows: 'easy', warning: expect.any(String) });
     const view = (await readHelperRouting()).providers['copilot-cli'];
     if (!view.autoEligible) throw new Error('eligible');
@@ -853,7 +851,7 @@ describe('Copilot (#3085)', () => {
 
   it('refuses when nothing valid is left, and never picks the CLI default', async () => {
     W.lists.set('copilot-cli', live([m('claude-sonnet-5.5', FIVE)]));
-    expect(await resolveProviderMaximum('copilot-cli')).toMatchObject({ ok: false, code: 'no_valid_mapping' });
+    expect(await resolveAutoLevel('copilot-cli', 'maximum')).toMatchObject({ ok: false, code: 'no_valid_mapping' });
     expect(await resolveAutoLevel('copilot-cli', 'medium')).toMatchObject({ ok: true, model: 'claude-sonnet-5.5' });
   });
 
@@ -985,7 +983,7 @@ describe('Auto (#2671)', () => {
   const on = { effective: true, source: 'app' as const, scopes: { app: { value: true, editable: true } } };
   const off = { effective: false, source: 'project' as const, reason: 'project_off' as const, scopes: { app: { value: true, editable: true } } };
   const auto = (extra: Record<string, unknown> = {}) => planHelperStart({
-    ...base, cli: 'auto', difficulty: 'hard', auto: on, orchestratorId: 'orch', orchestratorCli: 'claude-code', ...extra,
+    ...base, cli: 'auto', difficulty: 'hard', auto: on, orchestratorCli: 'claude-code', ...extra,
   });
   const known = {
     state: 'known', source: 'cli_query', asOf: '2027-01-15T08:00:00.000Z', limitingWindow: 'weekly',
@@ -1819,17 +1817,17 @@ describe('Auto (#2671)', () => {
   });
 
   describe('no anchor', () => {
-    it('who asks, and from which CLI, changes nothing', async () => {
-      const a = await decided({}, { orchestratorId: 'one', orchestratorCli: 'codex-cli' });
+    it('which CLI asks changes nothing', async () => {
+      const a = await decided({}, { orchestratorCli: 'codex-cli' });
       _resetHelperRoutingForTesting();
-      const b = await decided({}, { orchestratorId: 'two', orchestratorCli: 'claude-code' });
+      const b = await decided({}, { orchestratorCli: 'claude-code' });
       expect(a.provider).toBe(b.provider);
     });
 
-    it('equal readings take turns across starts, whoever asks, once each decision commits', async () => {
+    it('equal readings take turns across starts, once each decision commits', async () => {
       const picks: string[] = [];
-      for (const orchestratorId of ['one', 'two', 'one', 'two']) {
-        const plan = await decided({}, { orchestratorId });
+      while (picks.length < 4) {
+        const plan = await decided();
         commitAutoDecision(plan.routing.decisionId!, `h-${picks.length}`);
         settleAutoDecision(plan.routing.decisionId!, 'spawn_failed');
         picks.push(plan.provider!);
@@ -2372,7 +2370,6 @@ describe('evaluateAutoHelperWake', () => {
       readAuto: async () => autoOn,
       getLoad: async () => ({}),
       withLock: (fn) => fn(),
-      orchestratorId: 'orch',
       orchestratorCli: 'claude-code',
       beforeCommit: async (next) => {
         committed.push(next);
@@ -2420,7 +2417,6 @@ describe('evaluateAutoHelperWake', () => {
       readAuto: async () => autoOn,
       getLoad: async () => ({}),
       withLock: (fn) => fn(),
-      orchestratorId: 'orch',
     });
     expect(result).toMatchObject({
       action: 'rerouted',

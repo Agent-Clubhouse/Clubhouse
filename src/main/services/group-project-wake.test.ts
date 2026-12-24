@@ -16,7 +16,9 @@ vi.mock('./clubhouse-mcp/binding-manager', () => ({ bindingManager: { getBinding
 vi.mock('./log-service', () => ({ appLog: vi.fn() }));
 vi.mock('./clubhouse-mcp/tools/agent-lifecycle', () => ({ findDurableAgentConfig: async () => fx.config, wakeWiredAgent: fx.wake }));
 import { noteLocalGroupPost, resetLocalGroupPostsForTesting } from './group-project-local-origin';
-import { wakeForGroupPost } from './group-project-wake';
+import * as groupWake from './group-project-wake';
+
+const wakeForGroupPost = async (...args: Parameters<typeof groupWake.wakeForGroupPost>) => (await groupWake.wakeForGroupPost(...args)).delivered;
 beforeEach(() => {
   resetLocalGroupPostsForTesting(); fx.live = false; fx.gp.metadata = {}; fx.config = { agentConfig: { lastSessionId: 'last' }, projectPath: '/p' };
   fx.decision = 'allow'; fx.reserve.mockResolvedValue(true);

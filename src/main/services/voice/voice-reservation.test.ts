@@ -2,7 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('../log-service', () => ({ appLog: vi.fn() }));
-vi.mock('./voice-backends', () => ({ selectedVoice: () => 'bright', selectedVoiceBackend: () => { throw new Error('test backend required'); }, disclosureContextForBackend: undefined }));
+vi.mock('./voice-backends', () => ({ selectedVoice: () => 'bright', selectedVoiceBackend: () => { throw new Error('test backend required'); }, disclosureContextForBackend: (info: { id: string }) => ({ provider: info.id }) }));
 vi.mock('./voice-credentials', () => ({ isVoiceEnabled: () => true, isVoiceAzureEnabled: () => false }));
 vi.mock('./disclosure', () => ({ isVoiceDisclosureAccepted: () => true, sameVoiceDisclosureContext: () => true }));
 vi.mock('./dispatcher-port', () => ({ createDispatcherPort: () => ({ available: () => true, displayName: () => 'Test', sendCallContextRequest: () => ({ sent: Promise.resolve({ kind: 'unavailable' }), cancel() {} }) }) }));
@@ -10,7 +10,7 @@ vi.mock('./dispatcher-bridge', () => ({ VoiceDispatcherBridge: class { async sto
 
 import { _setVoiceSampleDepsForTesting, playVoiceSample, stopVoiceSample } from './voice-preview';
 import { _setVoiceBackendForTesting, _setVoiceUsageDepsForTesting, isVoiceSessionActive, startVoiceSession, stopVoiceSession } from './voice-session-service';
-import { FakeVoiceSession, fakeVoiceBackend } from './__tests__/fake-voice-backend';
+import { FAKE_OPENING_PROMPT_VOICE_INFO, FakeVoiceSession, fakeVoiceBackend } from './__tests__/fake-voice-backend';
 import type { VoiceDayUsage, VoiceUsageDeps } from './usage';
 
 const OFFER = { transport: 'webrtc' as const, offerSdp: 'v=0\r\ntest' };
@@ -39,7 +39,7 @@ beforeEach(() => {
     store: { get: () => saved, save: (value) => { saved = { ...value }; } },
   };
   _setVoiceSampleDepsForTesting({
-    backend: () => ({ ...fakeVoiceBackend(sampleCreate), info: { ...fakeVoiceBackend(sampleCreate).info, supportsAnnounce: true } }),
+    backend: () => fakeVoiceBackend(sampleCreate, FAKE_OPENING_PROMPT_VOICE_INFO),
     speaker: () => ({ name: 'Test', personality: { preset: 'friendly', text: '' } }),
     now: () => at, usage, setTimer: () => null, clearTimer() {},
   });

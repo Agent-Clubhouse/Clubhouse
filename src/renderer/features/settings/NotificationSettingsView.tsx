@@ -1,13 +1,11 @@
 import { useEffect } from 'react';
 import { useNotificationStore } from '../../stores/notificationStore';
 import { useBadgeStore } from '../../stores/badgeStore';
-import { useBadgeSettingsStore, ResolvedBadgeSettings } from '../../stores/badgeSettingsStore';
+import { useBadgeSettingsStore } from '../../stores/badgeSettingsStore';
 import { useSoundStore, NOTIFICATION_SOUND_EVENTS } from '../../stores/soundStore';
 import { SOUND_EVENT_LABELS } from '../../../shared/types';
-import { Toggle } from '../../components/Toggle';
 import { Spinner } from '../../components/Spinner';
-import { useChromeFlagStore } from '../../chrome/chromeFlag';
-import { SettingsPage, SettingsSection, SettingsField } from './SettingsLayout';
+import { SettingsPage, SettingsSection, SettingsField, SettingsToggleField } from './SettingsLayout';
 import { Button } from '../../components/Button';
 
 type NotificationToggleKey = keyof Omit<import('../../../shared/types').NotificationSettings, 'enabled' | 'playSound'>;
@@ -20,122 +18,21 @@ const TOGGLES: { key: NotificationToggleKey; also?: NotificationToggleKey; label
   { key: 'agentRequestedAttention', label: 'An agent asks for me', description: 'When it calls the notify_user tool.' },
 ];
 
-// Three-state toggle for project overrides: global default / on / off
-function TriStateToggle({ value, onChange, disabled, 'aria-label': ariaLabel }: {
-  value: boolean | undefined; // undefined = use global
-  onChange: (v: boolean | undefined) => void;
-  disabled?: boolean;
-  'aria-label'?: string;
-}) {
-  const states: Array<{ label: string; val: boolean | undefined }> = [
-    { label: 'Global', val: undefined },
-    { label: 'On', val: true },
-    { label: 'Off', val: false },
-  ];
-
-  return (
-    <div role="radiogroup" aria-label={ariaLabel} className={`flex h-7 p-0.5 gap-0.5 rounded-md border border-surface-1 ${disabled ? 'opacity-40 pointer-events-none' : ''}`}>
-      {states.map(({ label, val }) => (
-        <button
-          key={label}
-          type="button"
-          role="radio"
-          aria-checked={value === val}
-          onClick={() => !disabled && onChange(val)}
-          className={`px-2 rounded text-xs cursor-pointer transition-colors ${
-            value === val ? 'bg-surface-1 text-ctp-text' : 'text-ctp-overlay1 hover:text-ctp-text'
-          }`}
-        >
-          {label}
-        </button>
-      ))}
-    </div>
-  );
-}
-
-function useBadgeToggles(): { key: keyof ResolvedBadgeSettings; label: string; description: string }[] {
-  // Nothing in the new layout reads projectRailBadges (it has no project rail), so hide it there.
-  const newChrome = useChromeFlagStore((s) => s.enabled);
-  return [
-    { key: 'pluginBadges', label: 'Plugin badges', description: 'Counts that plugins add to their tabs.' },
-    ...(newChrome ? [] : [{ key: 'projectRailBadges' as const, label: 'Project rail badges', description: 'Totals on project icons in the project rail.' }]),
-  ];
-}
-
-function useBadgesHelp(): string {
-  const newChrome = useChromeFlagStore((s) => s.enabled);
-  return newChrome ? 'Counts on title-bar tabs and the Dock icon.' : 'Counts on tabs, project icons and the Dock icon.';
-}
-
-function BadgeSettingsSection({ projectId }: { projectId?: string }) {
-  const { enabled, pluginBadges, projectRailBadges, projectOverrides,
-    saveAppSettings, setProjectOverride, clearProjectOverride, getProjectSettings } = useBadgeSettingsStore();
-  const badgeToggles = useBadgeToggles();
-  const badgesHelp = useBadgesHelp();
-  const resolved = projectId
-    ? getProjectSettings(projectId)
-    : { enabled, pluginBadges, projectRailBadges };
-  const overrides = projectId ? projectOverrides[projectId] : undefined;
-
-  const handleAppToggle = (key: keyof ResolvedBadgeSettings, value: boolean) => {
-    saveAppSettings({ [key]: value });
-  };
-
-  const handleProjectToggle = async (key: keyof ResolvedBadgeSettings, value: boolean | undefined) => {
-    if (!projectId) return;
-    if (value === undefined) {
-      // Remove this key from overrides
-      const current = projectOverrides[projectId] ?? {};
-      const { [key]: _, ...rest } = current;
-      await clearProjectOverride(projectId);
-      if (Object.keys(rest).length > 0) {
-        setProjectOverride(projectId, rest);
-      }
-    } else {
-      setProjectOverride(projectId, { [key]: value });
-    }
-  };
-
-  if (projectId) {
-    return (
-      <SettingsSection title="Badges">
-        <SettingsField label="Show badges" help={badgesHelp}>
-          <TriStateToggle
-            aria-label="Show badges"
-            value={overrides?.enabled}
-            onChange={(v) => handleProjectToggle('enabled', v)}
-          />
-        </SettingsField>
-        {badgeToggles.map(({ key, label, description }) => (
-          <SettingsField key={key} label={label} help={description}>
-            <TriStateToggle
-              aria-label={label}
-              value={overrides?.[key]}
-              onChange={(v) => handleProjectToggle(key, v)}
-              disabled={!resolved.enabled}
-            />
-          </SettingsField>
-        ))}
-      </SettingsSection>
-    );
-  }
+function BadgeSettingsSection() {
+  const { enabled, pluginBadges, saveAppSettings } = useBadgeSettingsStore();
 
   return (
     <SettingsSection title="Badges">
-      <SettingsField label="Show badges" help={badgesHelp}>
-        <Toggle aria-label="Show badges" checked={resolved.enabled} onChange={(v) => handleAppToggle('enabled', v)} />
-      </SettingsField>
-      {badgeToggles.map(({ key, label, description }) => (
-        <SettingsField key={key} label={label} help={description}>
-          <Toggle
-            aria-label={label}
-            checked={resolved[key]}
-            onChange={(v) => handleAppToggle(key, v)}
-            disabled={!resolved.enabled}
-          />
-        </SettingsField>
-      ))}
-      <SettingsField label="Clear all badges" help="Remove every count from tabs, projects and the Dock.">
+      <SettingsToggleField label="Show badges" help="Counts on the Dock icon."
+        checked={enabled}
+        onChange={(v) => saveAppSettings({ enabled: v })}
+      />
+      <SettingsToggleField label="Plugin badges" help="Counts that plugins add to the Dock icon."
+        checked={pluginBadges}
+        onChange={(v) => saveAppSettings({ pluginBadges: v })}
+        disabled={!enabled}
+      />
+      <SettingsField label="Clear all badges" help="Remove every count from the Dock.">
         <Button onClick={() => useBadgeStore.getState().clearAll()} kind="ghost">
           Clear
         </Button>
@@ -156,15 +53,13 @@ function SoundSection() {
       {NOTIFICATION_SOUND_EVENTS.map((event) => {
         const eventSettings = settings.eventSettings[event];
         return (
-          <SettingsField key={event} label={SOUND_EVENT_LABELS[event]}>
-            <Toggle
-              aria-label={`${SOUND_EVENT_LABELS[event]} sound`}
-              checked={eventSettings?.enabled !== false}
-              onChange={(enabled) => saveSettings({
-                eventSettings: { ...settings.eventSettings, [event]: { ...eventSettings, enabled } },
-              })}
-            />
-          </SettingsField>
+          <SettingsToggleField key={event} label={SOUND_EVENT_LABELS[event]}
+            aria-label={`${SOUND_EVENT_LABELS[event]} sound`}
+            checked={eventSettings?.enabled !== false}
+            onChange={(enabled) => saveSettings({
+              eventSettings: { ...settings.eventSettings, [event]: { ...eventSettings, enabled } },
+            })}
+          />
         );
       })}
     </SettingsSection>
@@ -173,7 +68,7 @@ function SoundSection() {
 
 // ── Main View ──────────────────────────────────────────────────────────
 
-export function NotificationSettingsView({ projectId }: { projectId?: string }) {
+export function NotificationSettingsView() {
   const { settings, loadSettings, saveSettings } = useNotificationStore();
   const loadBadgeSettings = useBadgeSettingsStore((s) => s.loadSettings);
   const loadSoundSettings = useSoundStore((s) => s.loadSettings);
@@ -188,33 +83,22 @@ export function NotificationSettingsView({ projectId }: { projectId?: string }) 
     return <div className="p-6 flex items-center gap-2 text-ctp-subtext0 text-sm"><Spinner size="sm" /> Loading…</div>;
   }
 
-  // Project context: badge overrides
-  if (projectId) {
-    return (
-      <SettingsPage title="Notifications & alerts" description="Badges for this project. Global uses the app setting.">
-        <BadgeSettingsSection projectId={projectId} />
-      </SettingsPage>
-    );
-  }
-
   return (
     <SettingsPage title="Notifications & alerts" description="Desktop notifications, badges and sounds for every project.">
       <div className="mt-[22px]">
-        <SettingsField label="Desktop notifications" help="Show a system notification for the events below.">
-          <Toggle aria-label="Desktop notifications" checked={settings.enabled} onChange={(v) => saveSettings({ enabled: v })} />
-        </SettingsField>
+        <SettingsToggleField label="Desktop notifications" help="Show a system notification for the events below."
+          checked={settings.enabled}
+          onChange={(v) => saveSettings({ enabled: v })}
+        />
       </div>
 
       <SettingsSection title="Notify me when">
         {TOGGLES.map(({ key, also, label, description }) => (
-          <SettingsField key={key} label={label} help={description || undefined}>
-            <Toggle
-              aria-label={label}
-              checked={settings[key] || (also ? settings[also] : false)}
-              onChange={(v) => saveSettings(also ? { [key]: v, [also]: v } : { [key]: v })}
-              disabled={!settings.enabled}
-            />
-          </SettingsField>
+          <SettingsToggleField key={key} label={label} help={description || undefined}
+            checked={settings[key] || (also ? settings[also] : false)}
+            onChange={(v) => saveSettings(also ? { [key]: v, [also]: v } : { [key]: v })}
+            disabled={!settings.enabled}
+          />
         ))}
         <SettingsField label="Test notification" help="Check that your system lets Clubhouse notify you.">
           <Button

@@ -87,9 +87,9 @@ describe('unmanaged agents', () => {
     await expect(resolveAgentMcpServers('/project', agent(), { cwd: worktree, conventions })).resolves.toEqual({ linear: { command: 'npx', args: ['linear', 'ada'] } });
   });
 
-  it('use their own MCP file whole, an empty map included, whatever the old Clubhouse Mode setting says', async () => {
+  it('use their own MCP file whole, an empty map included', async () => {
     fs.writeFileSync(path.join(worktree, '.mcp.json'), JSON.stringify({ mcpServers: { own: { command: 'own' } } }));
-    await expect(resolveAgentMcpServers('/project', agent({ clubhouseModeOverride: undefined }), { cwd: worktree, conventions })).resolves.toEqual({ own: { command: 'own' } });
+    await expect(resolveAgentMcpServers('/project', agent(), { cwd: worktree, conventions })).resolves.toEqual({ own: { command: 'own' } });
     fs.writeFileSync(path.join(worktree, '.mcp.json'), JSON.stringify({ mcpServers: {} }));
     await expect(resolveAgentMcpServers('/project', agent(), { cwd: worktree, conventions })).resolves.toEqual({});
   });

@@ -35,6 +35,15 @@ export function dispatcherTelemetryActive(): boolean {
   return isTelemetryActive();
 }
 
+/** Never throws: telemetry doesn't affect the turn, memory, news or remote work it describes. */
+function whenRecording(record: () => void): void {
+  try {
+    if (isTelemetryActive()) record();
+  } catch {
+    // telemetry-exempt: a signal that couldn't be recorded is dropped
+  }
+}
+
 const count = (n: unknown): number => (typeof n === 'number' && Number.isFinite(n) && n > 0 ? Math.trunc(n) : 0);
 
 // ── Usage split ─────────────────────────────────────────────────────────────
@@ -57,8 +66,7 @@ const reported = (n: unknown): n is number => typeof n === 'number' && Number.is
 
 /** One finished Dispatcher turn. Never throws. */
 export function recordDispatcherTurn(kind: DispatcherUsageKind, usage: DispatcherTurnUsage, modelAttrs: TelAttr[] = []): void {
-  try {
-    if (!isTelemetryActive()) return;
+  whenRecording(() => {
     const attrs: TelAttr[] = [ATTR.dispatcherWork(kind)];
     for (const [key, attr] of TOKEN_ATTRS) {
       const value = usage.tokens?.[key];
@@ -69,9 +77,7 @@ export function recordDispatcherTurn(kind: DispatcherUsageKind, usage: Dispatche
     }
     attrs.splice(1, 0, ATTR.dispatcherTurnUsageReported(attrs.length > 1));
     tel.event('clubhouse.dispatcher.turn', [...attrs, ...modelAttrs]);
-  } catch {
-    // telemetry-exempt: telemetry never affects the usage count
-  }
+  });
 }
 
 // ── Memory health and upkeep ────────────────────────────────────────────────
@@ -107,8 +113,7 @@ export interface DispatcherUpkeepOutcome {
 
 /** Memory health after an upkeep run. Never throws. */
 export function recordMemoryHealth(h: DispatcherMemoryHealth): void {
-  try {
-    if (!isTelemetryActive()) return;
+  whenRecording(() => {
     tel.event('clubhouse.dispatcher.memory_health', [
       ATTR.dispatcherMemoryPages(count(h.pages)),
       ATTR.dispatcherMemoryBytes(count(h.bytes)),
@@ -126,15 +131,12 @@ export function recordMemoryHealth(h: DispatcherMemoryHealth): void {
       ATTR.dispatcherMemoryBrokenLinks(count(h.brokenLinks)),
       ATTR.dispatcherMemoryMissingSources(count(h.missingSources)),
     ]);
-  } catch {
-    // telemetry-exempt: telemetry never affects upkeep
-  }
+  });
 }
 
 /** One memory upkeep run. Never throws. */
 export function recordMemoryUpkeep(u: DispatcherUpkeepOutcome): void {
-  try {
-    if (!isTelemetryActive()) return;
+  whenRecording(() => {
     tel.event('clubhouse.dispatcher.memory_upkeep', [
       ATTR.outcome(u.outcome),
       ATTR.dispatcherUpkeepRolledDays(count(u.rolledDays)),
@@ -144,9 +146,7 @@ export function recordMemoryUpkeep(u: DispatcherUpkeepOutcome): void {
       ATTR.dispatcherUpkeepToCheck(count(u.toCheck)),
       ATTR.dispatcherUpkeepReview(u.review === true),
     ], u.outcome === 'error' ? { severity: 'warn' } : undefined);
-  } catch {
-    // telemetry-exempt: telemetry never affects upkeep
-  }
+  });
 }
 
 // ── News triage ─────────────────────────────────────────────────────────────
@@ -164,8 +164,7 @@ export interface DispatcherNewsOutcome {
 
 /** One report's way to the chat. Never throws. */
 export function recordNewsTriage(n: DispatcherNewsOutcome): void {
-  try {
-    if (!isTelemetryActive()) return;
+  whenRecording(() => {
     tel.event('clubhouse.dispatcher.news_triage', [
       ATTR.dispatcherNewsKind(n.kind),
       ATTR.dispatcherNewsShow(n.show),
@@ -176,9 +175,7 @@ export function recordNewsTriage(n: DispatcherNewsOutcome): void {
       ATTR.dispatcherNewsRewrite('none'),
       ATTR.dispatcherNewsRewriteReason('none'),
     ]);
-  } catch {
-    // telemetry-exempt: telemetry never affects the chat
-  }
+  });
 }
 
 // ── Control audit (was dispatcher-audit.ts) ─────────────────────────────────
@@ -294,22 +291,19 @@ export async function readDispatcherControls(limit: number, knownIds: Iterable<s
 
 // Federation records bounded state codes only, with no correlation identities.
 export function recordFederatedRequest(request: Pick<FederatedRequest, 'delivery' | 'outcome' | 'triage'>, event: 'crossing' | 'duplicate' | 'triage'): void {
-  try {
-    if (!isTelemetryActive()) return;
+  whenRecording(() => {
     tel.event('clubhouse.dispatcher.federation', [ATTR.federationDelivery(request.delivery), ATTR.federationOutcome(request.outcome), ATTR.federationEvent(event), ATTR.federationTriage(request.triage ?? 'pending')]);
-  } catch { /* telemetry-exempt: telemetry cannot change remote work or approval */ }
+  });
 }
 
 export function recordFederationLimit(): void {
-  try {
-    if (!isTelemetryActive()) return;
+  whenRecording(() => {
     tel.event('clubhouse.dispatcher.federation', [ATTR.federationEvent('limit')]);
-  } catch { /* telemetry-exempt: telemetry cannot change limit enforcement */ }
+  });
 }
 
 export function recordFederationLink(state: 'active' | 'paused' | 'tripped' | 'unavailable' | 'removed'): void {
-  try {
-    if (!isTelemetryActive()) return;
+  whenRecording(() => {
     tel.event('clubhouse.dispatcher.federation_link', [ATTR.federationLinkState(state)]);
-  } catch { /* telemetry-exempt: telemetry cannot change membership or links */ }
+  });
 }

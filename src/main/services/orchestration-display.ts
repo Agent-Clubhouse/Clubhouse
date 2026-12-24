@@ -6,6 +6,7 @@ import * as path from 'path';
 import type { AgentConfigTarget } from './agent-config-reader';
 import { decideHelperAuto, type ResolvedOrchestrationPolicy } from '../../shared/orchestration-policy';
 import { DISPLAY_SETTINGS_MAX_BYTES, type DisplayReceipt, type DisplayValue } from './display-settings';
+import { displayAnswer, readWithReceipt } from './display-receipt';
 import { peekMetadataFileForDisplaySync } from './settings-store';
 import { readAutoHelpersForDisplay, readGlobalHelperCapForDisplay } from './orchestration-settings';
 import { isRecord } from '../../shared/records';
@@ -36,12 +37,7 @@ export function readProjectHelperAutoOffForDisplay(projectPath: string, options:
     if (value !== undefined && value !== 'off') return { state: 'unavailable', inputs };
     return { state: 'ok', value: value === 'off', inputs };
   };
-  const result = read();
-  if (options.receipts) {
-    const signature = JSON.stringify({ state: result.state, value: result.state === 'ok' ? result.value : undefined });
-    options.receipts.push({ current: () => { try { const now = read(); return JSON.stringify({ state: now.state, value: now.state === 'ok' ? now.value : undefined }) === signature; } catch { return false; } } });
-  }
-  return result;
+  return readWithReceipt(read, displayAnswer, options.receipts);
 }
 
 /** Use the already admitted config. Malformed fields never turn into false/default values. */

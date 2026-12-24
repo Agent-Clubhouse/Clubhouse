@@ -18,6 +18,7 @@ import { formatAgo } from '../../states/format';
 import { fetchGithubRef, peekGithubRef, resolveGithubRepo, resolveRemoteGithubRepo } from './github-ref-client';
 import { findLinkTokens, githubLabel, parseGithubUrl, type GithubRef, type LinkToken } from './link-tokens';
 import { useRichChatContent } from './rich-flag';
+import { useReadFor } from '../../../../hooks/useRead';
 import { enrichTextNodes, type TextMatcher } from './text-enrich';
 import { fileMatcher, hydrateFileChips, useFileChips } from './FileChips';
 import { findFilePaths, wholeFilePath } from './file-paths';
@@ -135,12 +136,15 @@ function makeTokenNode(doc: Document, token: LinkToken, text: string, repo: stri
   return a;
 }
 
-/** `relabel`: show a GitHub URL as its compact label; off for tool output, which stays as printed. */
-export function linkMatcher(repo: string | null, shorthand: boolean, relabel = shorthand): TextMatcher {
+/**
+ * `shorthand`: match `#123` and the like, and show a GitHub URL as its compact
+ * label. Off for tool output, which stays as printed.
+ */
+export function linkMatcher(repo: string | null, shorthand: boolean): TextMatcher {
   return (text) => findLinkTokens(text, { repo, shorthand }).map((t) => ({
     start: t.start,
     end: t.end,
-    make: (doc: Document) => makeTokenNode(doc, t, text.slice(t.start, t.end), repo, relabel),
+    make: (doc: Document) => makeTokenNode(doc, t, text.slice(t.start, t.end), repo, shorthand),
   }));
 }
 
@@ -215,29 +219,19 @@ export function useTokenHandlers(rich: RichLinkContextValue | null) {
 /**
  * A link to a file or folder (#3189), relative ones against the agent's
  * worktree: a file opens in the viewer, a folder main reveals. One main can't
- * find falls back to the viewer for an absolute path, which says so.
+ * find falls back to the viewer for an absolute path, which says so. A remote
+ * chat's file is read from its host; a folder, or a file the host won't show,
+ * stays a link to nothing.
  */
-async function openChatLink(agentId: string, href: string): Promise<void> {
+async function openChatLink(agentId: string, href: string, remote: boolean): Promise<void> {
   try {
     const result = await window.clubhouse.chat.openLink(agentId, href);
     if (result.kind !== 'file') return;
     const location = wholeFilePath(href);
-    useFilePreviewStore.getState().open(result.path, location?.line, location?.col);
+    useFilePreviewStore.getState().open(result.path, location?.line, location?.col, remote ? agentId : undefined);
   } catch {
-    // telemetry-exempt: a link to nothing stays a link to nothing.
-    openLocalFileLink(href);
-  }
-}
-
-/** A remote chat's file link: shown in the preview, read from the host. A folder, or one the host won't show, stays a link to nothing. */
-async function openRemoteChatLink(agentId: string, href: string): Promise<void> {
-  try {
-    const result = await window.clubhouse.chat.openLink(agentId, href);
-    if (result.kind !== 'file') return;
-    const location = wholeFilePath(href);
-    useFilePreviewStore.getState().open(result.path, location?.line, location?.col, agentId);
-  } catch {
-    // telemetry-exempt: never falls back to a local file with the same path.
+    // telemetry-exempt: a link to nothing stays a link to nothing; a remote one never falls back to a local file with the same path.
+    if (!remote) openLocalFileLink(href);
   }
 }
 
@@ -245,10 +239,10 @@ async function openRemoteChatLink(agentId: string, href: string): Promise<void> 
 export function openLink(href: string, rich: (Pick<RichLinkContextValue, 'projectId' | 'repo'> & { agentId?: string; remote?: boolean }) | null, ambiguous = false): void {
   const local = !rich?.remote && !isRemoteAgentId(rich?.agentId || '') && !isRemoteProjectId(rich?.projectId || '');
   const linkPath = local && rich?.agentId ? chatLinkPath(href) : null;
-  if (linkPath) { void openChatLink(rich!.agentId!, linkPath); return; }
+  if (linkPath) { void openChatLink(rich!.agentId!, linkPath, false); return; }
   // A remote agent's link to a file resolves on its host, and its preview is read there (#4668).
   const remotePath = rich?.agentId && isRemoteAgentId(rich.agentId) ? chatLinkPath(href) : null;
-  if (remotePath) { void openRemoteChatLink(rich!.agentId!, remotePath); return; }
+  if (remotePath) { void openChatLink(rich!.agentId!, remotePath, true); return; }
   if (local && openLocalFileLink(href)) return;
   if (!/^https?:\/\//i.test(href) && !href.startsWith('mailto:')) return;
   const ref = parseGithubUrl(href);
@@ -363,19 +357,13 @@ export function RichLinkProvider({ agentId, children }: { agentId: string; child
   // A remote chat asks its host, never this computer's git. The Dispatcher's folder is no repository.
   const hostProject = useRemoteProjectStore((s) => s.remoteAgents[agentId]?.projectId);
   const remoteProject = remote && hostProject && !isDispatcherProjectId(parseNamespacedId(hostProject)?.agentId) ? hostProject : undefined;
-  const [repo, setRepo] = useState<string | null>(null);
+  const repo = useReadFor(
+    enabled && !!(dir || remoteProject), [dir, remoteProject],
+    async () => (dir ? resolveGithubRepo(dir) : resolveRemoteGithubRepo(remoteProject!)), null,
+  );
   const [card, setCard] = useState<CardState | null>(null);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const hovered = useRef<HTMLAnchorElement | null>(null);
-
-  useEffect(() => {
-    setRepo(null);
-    const lookup = !enabled ? undefined : dir ? resolveGithubRepo(dir) : remoteProject ? resolveRemoteGithubRepo(remoteProject) : undefined;
-    if (!lookup) return;
-    let cancelled = false;
-    void lookup.then((r) => { if (!cancelled) setRepo(r); });
-    return () => { cancelled = true; };
-  }, [enabled, dir, remoteProject]);
 
   const clear = () => { if (timer.current) { clearTimeout(timer.current); timer.current = null; } };
 

@@ -16,6 +16,7 @@ vi.mock('../stores/remoteProjectStore', () => ({
 
 vi.mock('./plugin-api-shared', () => ({
   hasPermission: () => true,
+  requirePermission: () => {},
 }));
 
 vi.mock('./renderer-logger', () => ({

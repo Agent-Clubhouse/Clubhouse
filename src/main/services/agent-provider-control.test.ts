@@ -932,13 +932,13 @@ describe('runtime preference through resolveLaunchPlan (#5462)', () => {
   });
 
   it.each([
-    { name: 'commits while the driver is unchanged', next: 'claude_stream_json' as const, stale: false },
-    { name: 'refuses when only the driver changed', next: 'claude_agent_sdk' as const, stale: true },
+    { name: 'commits while the driver is unchanged', next: 'claude_agent_sdk' as const, stale: false },
+    { name: 'refuses when only the driver changed', next: undefined, stale: true },
   ])('$name at the final fence', async ({ next, stale }) => {
-    chat.providerRuntime = { 'claude-code': { mode: 'chat', driver: 'claude_stream_json' } };
+    chat.providerRuntime = { 'claude-code': { mode: 'chat', driver: 'claude_agent_sdk' } };
     const selection = { contractVersion: 2 as const, model: { kind: 'selected' as const, id: 'fixture-model' } };
     const p = await previewAgentProvider('/fixture', 'a', 'claude-code', actor, undefined, selection);
-    expect(p).toMatchObject({ blocked: null, runtime: { mode: 'chat', driver: 'claude_stream_json' } });
+    expect(p).toMatchObject({ blocked: null, runtime: { mode: 'chat', driver: 'claude_agent_sdk' } });
     w.beforeEffect = () => { chat.providerRuntime = { 'claude-code': { mode: 'chat', driver: next } }; };
     const result = changeAgentProvider('/fixture', 'a', 'claude-code', p.expectedState, actor, selection);
     if (stale) {

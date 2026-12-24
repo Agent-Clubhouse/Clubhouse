@@ -1,10 +1,9 @@
 import { UNSAVED_CHANGES_QUERY_EVENT } from '../../../shared/unsaved-changes';
 import { showConfirmDialog } from '../../plugins/PluginDialog';
-import { getDirtyFileNames } from '../../plugins/builtin/files/state';
 import { registerNavigationGuard } from '../../stores/navigationGuard';
-import { joinNames } from '../agents/settings/joinNames';
+import { joinNames } from '../../../shared/join-names';
 
-/** Unsaved text held outside the Files tab, such as a canvas file card's. */
+/** Unsaved text held by one surface, such as a canvas file card. */
 export interface UnsavedDraftSource {
   /** The files with unsaved text now. */
   names: () => string[];
@@ -17,14 +16,14 @@ let installs = 0;
 let detach: (() => void) | null = null;
 
 function unsavedNames(): string[] {
-  return [...new Set([...getDirtyFileNames(), ...[...sources].flatMap((source) => source.names())])];
+  return [...new Set([...sources].flatMap((source) => source.names()))];
 }
 
 const hasUnsaved = () => unsavedNames().length > 0;
 
 /**
  * Keeps unsaved file edits from being dropped silently (#6130): opening
- * another project unloads the Files plugin, and closing or reloading the window
+ * another project unmounts the surfaces holding them, and closing or reloading the window
  * loses the drafts. One guard per window however often it is installed, so one
  * question covers every draft. Returns a function that releases this install.
  */

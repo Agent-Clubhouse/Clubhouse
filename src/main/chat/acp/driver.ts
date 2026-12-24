@@ -18,26 +18,29 @@
  *   `$/cancel_request`; that is reported as cancelled by the agent.
  */
 
+import { withTimeout } from '../../services/timing';
 import { tel } from '../../telemetry/facade';
 import { randomUUID } from 'node:crypto';
 import { PERMISSION_LEVEL_LABELS, type ChatCapabilities, type ChatDriverId, type PermissionLevel } from '../../../shared/chat/capabilities';
 import type { ChatErrorCode, ChatEventDraft, ChatQuestionAnswers, ContentBlock as ChatContentBlock, MessageDelivery, UsageLimit } from '../../../shared/chat/events';
 import {
-  ChatNonAdmissionError,
+  refusedBeforeWrite,
+  toPreWriteError,
   type ChatDriver,
   type ChatDriverProbe,
   type ChatDriverSendOptions,
   type ChatDriverSession,
   type ChatDriverStartOptions,
-  type ChatNonAdmissionCode,
   type ChatResumeTiming,
 } from '../../../shared/chat/runtime';
 import { AsyncQueue } from '../../orchestrators/adapters/async-queue';
 import { RpcError } from '../../orchestrators/adapters/rpc-error';
+import { sendAttempt } from '../../orchestrators/adapters/send-attempt';
 import { throwIfStartAborted, untilStartAborted } from '../../orchestrators/adapters/start-abort';
 import { resolveStructuredSpawn, type StructuredSpawnCommand } from '../../orchestrators/adapters/structured-spawn';
 import {
   acpChatCapabilities,
+  flatOptions,
   levelForMode,
   modeChoice,
   negotiate,
@@ -87,7 +90,6 @@ import { ACP_LEGACY_SET_MODEL, legacyModelChoices, readLegacyModels } from './le
 export interface AcpLaunchSpec {
   id: ChatDriverId;
   provider: string;
-  optIn?: boolean;
   /**
    * Arguments for the agent binary (`ChatDriverStartOptions.binaryPath`).
    * `extraArgs` are the caller's, already validated. `level` is the start's
@@ -157,13 +159,11 @@ export function createAcpChatDriver(spec: AcpLaunchSpec, deps: AcpDriverDeps = {
 class AcpChatDriver implements ChatDriver {
   readonly id: ChatDriverId;
   readonly provider: string;
-  readonly optIn?: boolean;
   private readonly timeouts: AcpTimeouts;
 
   constructor(private readonly spec: AcpLaunchSpec, private readonly deps: AcpDriverDeps) {
     this.id = spec.id;
     this.provider = spec.provider;
-    if (spec.optIn) this.optIn = true;
     this.timeouts = { ...DEFAULT_TIMEOUTS, ...deps.timeouts };
   }
 
@@ -179,7 +179,7 @@ class AcpChatDriver implements ChatDriver {
       });
       const init = await conn.request<InitializeResponse>(ACP_AGENT_METHODS.initialize, this.initializeParams(), { timeoutMs: this.timeouts.initializeMs });
       checkProtocolVersion(init);
-      const n = negotiate(init, true);
+      const n = negotiate(init);
       return {
         handshakeOk: true,
         ...(n.agentInfo?.version && { cliVersion: n.agentInfo.version }),
@@ -189,7 +189,7 @@ class AcpChatDriver implements ChatDriver {
       // telemetry-exempt: the probe returns handshakeOk false and the error to its caller.
       return {
         handshakeOk: false,
-        capabilities: acpChatCapabilities(negotiate({ protocolVersion: 0 }, false), { configOptions: [], commands: false, usage: false }),
+        capabilities: acpChatCapabilities(negotiate({ protocolVersion: 0 }), { configOptions: [], commands: false, usage: false }),
         error: err instanceof Error ? err.message : String(err),
         errorCode: probeErrorCode(err),
       };
@@ -301,7 +301,7 @@ export class AcpAuthRequiredError extends Error {
 class AcpDriverSession implements ChatDriverSession {
   private readonly queue = new AsyncQueue<ChatEventDraft>();
   readonly events: AsyncIterable<ChatEventDraft> = this.queue;
-  capabilities: ChatCapabilities = acpChatCapabilities(negotiate({ protocolVersion: 0 }, false), { configOptions: [], commands: false, usage: false });
+  capabilities: ChatCapabilities = acpChatCapabilities(negotiate({ protocolVersion: 0 }), { configOptions: [], commands: false, usage: false });
   resumeTiming: ChatResumeTiming | undefined;
   resumeFallback: 'not_found' | undefined;
 
@@ -378,18 +378,12 @@ class AcpDriverSession implements ChatDriverSession {
     this.cwd = opts.cwd;
     const response = await this.conn.request<InitializeResponse>(ACP_AGENT_METHODS.initialize, init, { timeoutMs: this.timeouts.initializeMs });
     checkProtocolVersion(response);
-    const n = negotiate(response, true);
+    const n = negotiate(response);
     this.negotiated = n;
 
-    const env = { ...process.env, ...opts.env };
-    const { servers, skipped } = toAcpMcpServers(opts.mcpServers, env, opts.mcpHttpEndpoints, n.mcp);
-    if (skipped.length) {
-      this.log('warn', 'MCP servers the agent cannot take over ACP', { skipped });
-      this.push({ type: 'notice', data: { level: 'warn', code: 'mcp_servers_unsupported', message: `This agent can't load these MCP servers in chat: ${skipped.join(', ')}.` } });
-    }
     const setup: SessionSetup = {
       cwd: opts.cwd,
-      mcpServers: servers,
+      mcpServers: toAcpMcpServers(opts.mcpServers),
       ...(opts.systemPrompt && n.systemPrompt && { systemPrompt: { mode: 'append', content: [{ type: 'text', text: opts.systemPrompt }] } }),
     };
 
@@ -496,17 +490,13 @@ class AcpDriverSession implements ChatDriverSession {
       this.updateFacts({ modes: { ...this.facts.modes!, currentModeId: mode } });
       return;
     }
-    const response = await this.conn.request<{ configOptions?: SessionConfigOption[] }>(
-      ACP_AGENT_METHODS.sessionSetConfigOption,
-      { sessionId: this.sessionId, configId: choice.via.configId, value: mode },
-      { timeoutMs: this.timeouts.requestMs },
-    );
+    const options = await this.sendConfigOption(choice.via.configId, mode);
     if (requireAcknowledgment) {
-      const reported = modeChoice(Array.isArray(response?.configOptions) ? response.configOptions : [], undefined);
+      const reported = modeChoice(options ?? [], undefined);
       if (reported && reported.current !== mode) throw new Error(`This agent did not acknowledge requested mode "${mode}"`);
       if (!reported) await this.awaitModeAcknowledgment(mode, before);
     }
-    if (Array.isArray(response?.configOptions)) this.applyConfig(response.configOptions);
+    if (options) this.applyConfig(options);
   }
 
   /** A successful empty RPC response alone does not establish the effective mode. */
@@ -558,19 +548,13 @@ class AcpDriverSession implements ChatDriverSession {
   private async applyRequestedModel(opts: ChatDriverStartOptions): Promise<void> {
     // "default" (and blank) means no choice was made: leave the CLI on its own model, as the Claude and Copilot drivers do.
     const model = requestedModelId(opts.model);
-    if (this.facts.legacyModels) {
+    if (model && this.facts.legacyModels) {
       // setModel already throws AcpModelUnavailableError for an unoffered model: rethrow it as is, wrap only other failures.
-      if (model) await this.setModel(model).catch((err: Error) => { throw err instanceof AcpModelUnavailableError ? err : new AcpModelUnavailableError(model, err.message); });
-      if (opts.effort) await this.setConfig('thought_level', opts.effort).catch((err: Error) => this.notApplied('effort', opts.effort!, err));
-      return;
-    }
-    if (model && this.spec.unofferedModel === 'refuse' && selectOption(this.facts.configOptions, 'model')
-      && !configChoices(this.facts.configOptions).models.some((m) => m.id === model)) {
-      throw new AcpModelUnavailableError(model);
-    }
-    // Refusing needs a model option to judge by: a session with none (effort
-    // only) keeps the not-applied notice below and runs on its own model.
-    if (model && this.spec.unofferedModel === 'refuse' && selectOption(this.facts.configOptions, 'model')) {
+      await this.setModel(model).catch((err: Error) => { throw err instanceof AcpModelUnavailableError ? err : new AcpModelUnavailableError(model, err.message); });
+    } else if (model && this.spec.unofferedModel === 'refuse' && selectOption(this.facts.configOptions, 'model')) {
+      // Refusing needs a model option to judge by: a session with none (effort
+      // only) keeps the not-applied notice below and runs on its own model.
+      if (!configChoices(this.facts.configOptions).models.some((m) => m.id === model)) throw new AcpModelUnavailableError(model);
       // Under 'refuse' the requested model is applied or the start fails: never
       // a session quietly running on a model the person didn't choose.
       await this.setConfig('model', model).catch((err: Error) => {
@@ -595,24 +579,16 @@ class AcpDriverSession implements ChatDriverSession {
   async send(content: ChatContentBlock[], delivery: MessageDelivery, beforeInput?: () => void, options?: ChatDriverSendOptions): Promise<MessageDelivery> {
     const attemptId = options?.attemptId;
     if (this.conn.ended || this.closing || !this.sessionId || !this.negotiated) {
-      throw new ChatNonAdmissionError('The ACP session is not open', { stage: 'before_write', code: 'session_not_open', attemptId });
+      throw refusedBeforeWrite('The ACP session is not open', 'session_not_open', attemptId);
     }
     this.assertModelReady(attemptId);
     if (this.legacyModelUnconfirmed) {
-      throw new ChatNonAdmissionError('The current model is unconfirmed. Select an advertised model before sending.', {
-        stage: 'before_write',
-        code: 'model_not_ready',
-        attemptId,
-      });
+      throw refusedBeforeWrite('The current model is unconfirmed. Select an advertised model before sending.', 'model_not_ready', attemptId);
     }
     const running = this.turn;
     if (running && !(this.claims.steer && delivery === 'steer')) {
       // Without the steer claim the stable schema has no way in; queue: 'client' means the runtime holds it.
-      throw new ChatNonAdmissionError(`Cannot ${delivery} into a running ACP turn; queue it until the turn ends`, {
-        stage: 'before_write',
-        code: 'turn_not_steerable',
-        attemptId,
-      });
+      throw refusedBeforeWrite(`Cannot ${delivery} into a running ACP turn; queue it until the turn ends`, 'turn_not_steerable', attemptId);
     }
     // A steer that finds the turn already over starts a new one, and says so.
     // Anything that can fail before the prompt is written fails the send itself.
@@ -620,24 +596,13 @@ class AcpDriverSession implements ChatDriverSession {
     try {
       prompt = toAcpPrompt(content, this.negotiated.prompt);
     } catch (err) {
-      throw toAcpPreWriteError(err, 'invalid_prompt', attemptId);
+      throw toPreWriteError(err, 'invalid_prompt', attemptId);
     }
-    let beforeWriteThrew = false;
-    let handoffEntered = false;
-    const markHandoff = () => {
-      if (handoffEntered) return;
-      handoffEntered = true;
-      options?.onHandoffEntered?.();
-    };
+    const attempt = sendAttempt(options, beforeInput);
     const beforeWrite = () => {
-      try {
-        beforeInput?.();
-      } catch (err) {
-        beforeWriteThrew = true;
-        throw err;
-      }
+      attempt.beforeInput();
       if (this.conn.ended || this.closing) {
-        throw new ChatNonAdmissionError('The ACP session is not open', { stage: 'before_write', code: 'session_not_open', attemptId });
+        throw refusedBeforeWrite('The ACP session is not open', 'session_not_open', attemptId);
       }
     };
     let answer: Promise<PromptResponse>;
@@ -645,35 +610,27 @@ class AcpDriverSession implements ChatDriverSession {
       answer = this.conn.request<PromptResponse>(
         ACP_AGENT_METHODS.sessionPrompt,
         { sessionId: this.sessionId, prompt },
-        { timeoutMs: null, beforeWrite, onHandoffEntered: markHandoff },
+        { timeoutMs: null, beforeWrite, onHandoffEntered: attempt.handOff },
       );
     } catch (err) {
-      if (!handoffEntered) {
-        throw toAcpPreWriteError(err, beforeWriteThrew ? 'before_input_refused' : 'transport_not_writable', attemptId);
-      }
-      throw err;
+      throw attempt.failure(err, 'transport_not_writable');
     }
-    markHandoff();
-    if (running) {
-      // Documented to join the running turn: no new turn starts, and the turn
-      // ends only once this prompt has been answered too.
-      running.outstanding++;
-      const steered = steerText(content);
-      answer.then(
-        (response) => this.endTurn(running, response),
-        (err: unknown) => this.failTurn(running, err, steered),
-      );
-      return 'steer';
+    attempt.handOff();
+    // A steer is documented to join the running turn: no new turn starts, and
+    // the turn ends only once this prompt has been answered too.
+    const turn: OpenTurn = running ?? { id: `acp-turn-${randomUUID()}`, startedAt: Date.now(), outstanding: 0 };
+    const steered = running && steerText(content);
+    turn.outstanding++;
+    if (!running) {
+      this.turn = turn;
+      this.mapper.breakRun();
+      this.push({ type: 'turn_started', turnId: turn.id, data: { trigger: 'prompt' } });
     }
-    const turn: OpenTurn = { id: `acp-turn-${randomUUID()}`, startedAt: Date.now(), outstanding: 1 };
-    this.turn = turn;
-    this.mapper.breakRun();
-    this.push({ type: 'turn_started', turnId: turn.id, data: { trigger: 'prompt' } });
     answer.then(
       (response) => this.endTurn(turn, response),
-      (err: unknown) => this.failTurn(turn, err),
+      (err: unknown) => this.failTurn(turn, err, steered),
     );
-    return 'prompt';
+    return running ? 'steer' : 'prompt';
   }
 
   private endTurn(turn: OpenTurn, response: PromptResponse | null | undefined): void {
@@ -758,14 +715,6 @@ class AcpDriverSession implements ChatDriverSession {
     pending.resolve({ action: 'accept', content });
   }
 
-  /** ACP's decline carries no reason. As for an answer, the runtime writes the resolution. */
-  async declineQuestion(requestId: string): Promise<void> {
-    const pending = this.questions.get(requestId);
-    if (!pending) throw new Error(`No open question ${requestId}`);
-    this.questions.delete(requestId);
-    pending.resolve({ action: 'decline' });
-  }
-
   async setLevel(level: PermissionLevel): Promise<void> {
     this.assertModelReady();
     if (!this.spec.levels) throw new Error(`This ACP agent has no live permission levels (asked for ${level})`);
@@ -778,24 +727,20 @@ class AcpDriverSession implements ChatDriverSession {
   }
 
   async setModel(modelId: string, effort?: string | null): Promise<void> {
-    if (this.facts.legacyModels) {
-      this.assertModelReady();
-      if (effort === null) throw new Error("This agent can't return effort to its default");
-      if (!this.facts.legacyModels.availableModels.some((model) => model.modelId === modelId)) throw new AcpModelUnavailableError(modelId);
-      if (this.facts.legacyModels.currentModelId !== modelId || this.legacyModelUnconfirmed) {
-        await this.setLegacyModel(modelId);
-      }
-      // A same-model effort change keeps the existing config path, including during a turn.
-      if (effort) await this.setConfig('thought_level', effort);
-      return;
-    }
+    this.assertModelReady();
     // ACP config options have no "unset", so there is no provider default to return to.
     if (effort === null) throw new Error("This agent can't return effort to its default");
     // Callers pass the current model with an effort-only change (the UI and Annex do).
-    const model = selectOption(this.facts.configOptions, 'model');
-    if (!model) throw new Error('This agent offers no model choice');
-    if (!flatValues(model).includes(modelId)) throw new Error(`This agent doesn't offer model "${modelId}"`);
-    if (model.currentValue !== modelId) await this.setConfig('model', modelId);
+    const legacy = this.facts.legacyModels;
+    if (legacy) {
+      if (!legacy.availableModels.some((model) => model.modelId === modelId)) throw new AcpModelUnavailableError(modelId);
+      if (legacy.currentModelId !== modelId || this.legacyModelUnconfirmed) await this.setLegacyModel(modelId);
+    } else {
+      const model = selectOption(this.facts.configOptions, 'model');
+      if (!model) throw new Error('This agent offers no model choice');
+      if (!flatOptions(model).some((o) => o.value === modelId)) throw new Error(`This agent doesn't offer model "${modelId}"`);
+      if (model.currentValue !== modelId) await this.setConfig('model', modelId);
+    }
     if (effort) await this.setConfig('thought_level', effort);
   }
 
@@ -805,7 +750,7 @@ class AcpDriverSession implements ChatDriverSession {
     if (effort === null) throw new Error("This agent can't return effort to its default");
     const option = selectOption(this.facts.configOptions, 'thought_level');
     if (!option) throw new Error('This agent offers no effort choice');
-    if (!flatValues(option).includes(effort)) throw new Error(`This agent doesn't offer effort "${effort}"`);
+    if (!flatOptions(option).some((o) => o.value === effort)) throw new Error(`This agent doesn't offer effort "${effort}"`);
     if (option.currentValue !== effort) await this.setConfig('thought_level', effort);
   }
 
@@ -823,18 +768,10 @@ class AcpDriverSession implements ChatDriverSession {
 
   private assertModelReady(attemptId?: string): void {
     if (this.legacyReadbackAbandoned) {
-      throw new ChatNonAdmissionError('Model confirmation did not finish. Stop and reopen the chat before continuing.', {
-        stage: 'before_write',
-        code: 'model_not_ready',
-        attemptId,
-      });
+      throw refusedBeforeWrite('Model confirmation did not finish. Stop and reopen the chat before continuing.', 'model_not_ready', attemptId);
     }
     if (this.legacyModelChanging) {
-      throw new ChatNonAdmissionError('Wait for legacy model confirmation before continuing.', {
-        stage: 'before_write',
-        code: 'model_not_ready',
-        attemptId,
-      });
+      throw refusedBeforeWrite('Wait for legacy model confirmation before continuing.', 'model_not_ready', attemptId);
     }
   }
 
@@ -937,12 +874,18 @@ class AcpDriverSession implements ChatDriverSession {
     if (!this.sessionId) throw new Error('The ACP session is not open');
     const option = selectOption(this.facts.configOptions, category);
     if (!option) throw new Error(category === 'model' ? 'This agent offers no model choice' : 'This agent offers no effort choice');
+    const options = await this.sendConfigOption(option.id, value);
+    if (options) this.applyConfig(options);
+  }
+
+  /** The session's options as the agent reports them after the change, if it does. */
+  private async sendConfigOption(configId: string, value: string): Promise<SessionConfigOption[] | undefined> {
     const response = await this.conn.request<{ configOptions?: SessionConfigOption[] }>(
       ACP_AGENT_METHODS.sessionSetConfigOption,
-      { sessionId: this.sessionId, configId: option.id, value },
+      { sessionId: this.sessionId, configId, value },
       { timeoutMs: this.timeouts.requestMs },
     );
-    if (Array.isArray(response?.configOptions)) this.applyConfig(response.configOptions);
+    return Array.isArray(response?.configOptions) ? response.configOptions : undefined;
   }
 
   // ── Agent → client ───────────────────────────────────────────────────────
@@ -1145,17 +1088,15 @@ class AcpDriverSession implements ChatDriverSession {
     this.planLimitsAt = Date.now();
     const controller = new AbortController();
     this.planLimitsAbort = controller;
-    let timer: ReturnType<typeof setTimeout> | undefined;
     try {
-      const limits = await Promise.race([
+      const limits = await withTimeout(
         read({ binaryPath: this.binaryPath, cwd: this.cwd, signal: controller.signal, log: this.log }),
-        new Promise<never>((_, reject) => {
-          timer = setTimeout(() => {
-            controller.abort();
-            reject(new Error('Plan limits read timed out'));
-          }, PLAN_LIMITS_TIMEOUT_MS);
-        }),
-      ]);
+        PLAN_LIMITS_TIMEOUT_MS,
+        () => {
+          controller.abort();
+          return new Error('Plan limits read timed out');
+        },
+      );
       this.planLimitsFailures = 0;
       if (limits?.length && !this.isClosed()) {
         this.push({ type: 'usage', data: { scope: 'session', limits } });
@@ -1166,7 +1107,6 @@ class AcpDriverSession implements ChatDriverSession {
       if (++this.planLimitsFailures >= PLAN_LIMITS_MAX_FAILURES) this.planLimitsAvailable = false;
       this.log('debug', 'Could not read plan limits', { error: err instanceof Error ? err.name : 'unknown' });
     } finally {
-      clearTimeout(timer);
       if (this.planLimitsAbort === controller) this.planLimitsAbort = undefined;
       this.planLimitsInFlight = false;
     }
@@ -1209,10 +1149,6 @@ function steerText(content: ChatContentBlock[]): string {
   return text.length > 2000 ? `${text.slice(0, 2000)}…` : text;
 }
 
-function flatValues(option: Extract<SessionConfigOption, { type: 'select' }>): string[] {
-  return option.options.flatMap((o) => ('group' in o ? o.options : [o])).map((o) => o.value);
-}
-
 const ACP_RATE_LIMIT_MESSAGE = /rate.?limit|usage\s+limit|(?:quota\b.*?(?:exceed|exhaust|limit|reach)|(?:exceed|exhaust|reach)\w*\s+(?:your\s+|the\s+)?quota\b)|resource_exhausted|too\s+many\s+requests|(?:http(?:\/\d(?:\.\d)?)?\s+429\b|status(?:[_\s]?code)?\s*[:=]?\s*429\b|\b429\s+too\s+many\s+requests)|(?:usage|rate|quota|plan|window|5-?hour|five-?hour|weekly)\s+limit\s+reached|(?:hit|reached)\s+(?:your|the)\s+(?:usage|rate|quota|plan|window|5-?hour|five-?hour|weekly)\s+limit/i;
 const ACP_RATE_LIMIT_CODES = new Set<unknown>(['rate_limited', 'quota_exceeded', 'resource_exhausted', 'RESOURCE_EXHAUSTED', 429]);
 
@@ -1221,20 +1157,6 @@ function isAcpRateLimitData(data: unknown): boolean {
   const obj = data as { code?: unknown; status?: unknown; statusCode?: unknown; reason?: unknown };
   return ACP_RATE_LIMIT_CODES.has(obj.code) || ACP_RATE_LIMIT_CODES.has(obj.status)
     || ACP_RATE_LIMIT_CODES.has(obj.statusCode) || ACP_RATE_LIMIT_CODES.has(obj.reason);
-}
-
-function toAcpPreWriteError(err: unknown, code: ChatNonAdmissionCode, attemptId?: string): ChatNonAdmissionError {
-  if (err instanceof ChatNonAdmissionError) {
-    return attemptId !== undefined && err.attemptId !== attemptId
-      ? new ChatNonAdmissionError(err.message, { stage: err.stage, code: err.code, attemptId, rpcCode: err.rpcCode, cause: err.cause ?? err })
-      : err;
-  }
-  return new ChatNonAdmissionError(err instanceof Error ? err.message : String(err), {
-    stage: 'before_write',
-    code,
-    attemptId,
-    cause: err,
-  });
 }
 
 function rpcErrorCode(err: RpcError): ChatErrorCode {

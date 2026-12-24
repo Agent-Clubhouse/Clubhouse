@@ -25,9 +25,9 @@ import {
   type TelAttr,
   type TelemetryLevel,
 } from '../../shared/telemetry/attributes';
+import { isPromiseLike, observeFlow, outcomeOf } from '../../shared/telemetry/flow';
 import { AsyncLocalStorage } from 'async_hooks';
-import { scoped } from './trace-context';
-import { wireTraceparent } from './trace-context';
+import { scoped, wireTraceparent } from './trace-context';
 import { getDiagSink } from './diag-sink';
 import { eventExportPolicy, isExportableEventPolicy } from './event-policy';
 import {
@@ -46,6 +46,7 @@ import {
   type EventOptions,
   type LocalTelemetrySink,
 } from './types';
+import { listenerSet } from '../util/listener-set';
 
 export const PENDING_BUFFER_CAP = 500;
 export const DEFAULT_FLUSH_TIMEOUT_MS = 3000;
@@ -92,12 +93,15 @@ function exportPending(itemLevel: TelemetryLevel, span = false): boolean {
   return pending !== null && exported(itemLevel, span);
 }
 
-function isPromiseLike<T>(value: unknown): value is PromiseLike<T> {
-  return !!value && typeof (value as { then?: unknown }).then === 'function';
-}
-
 function buffer(item: Pending): void {
   if (pending && pending.length < PENDING_BUFFER_CAP) pending.push(item);
+}
+
+/** Send an item at `itemLevel` to the exporter: now, or once it has started. */
+function toExport(itemLevel: TelemetryLevel, send: Pending, span = false): void {
+  const target = exportRuntime(itemLevel, span);
+  if (target) send(target);
+  else if (exportPending(itemLevel, span)) buffer(send);
 }
 
 function bufferedSpan<T>(name: SpanName, opts: FlowOptions, fn: (s: SpanHandle) => T, extras?: FlowExtras<T>): T {
@@ -106,42 +110,13 @@ function bufferedSpan<T>(name: SpanName, opts: FlowOptions, fn: (s: SpanHandle) 
   const attrs: TelAttr[] = [...(opts.attrs ?? [])];
   const handle: SpanHandle = { set: (...a) => attrs.push(...a) };
   const record = (c: Classification): void => {
-    const span: ReplaySpan = { name, startMs, endMs: Date.now(), attrs, outcome: 'ok' };
-    if (opts.signal?.aborted) span.outcome = 'cancelled';
-    else if (c === 'ok') span.outcome = 'ok';
-    else if ('error' in c) {
-      span.outcome = 'error';
-      span.errorType = c.error;
-    } else span.outcome = c.outcome;
+    const span: ReplaySpan = { name, startMs, endMs: Date.now(), attrs, ...outcomeOf(c, opts.signal) };
     buffer((rt) => rt.replaySpan(span));
   };
-  const classify = (r: Awaited<T>): Classification => {
-    try {
-      return extras?.classify ? extras.classify(r) : 'ok';
-    } catch { /* telemetry-exempt: telemetry internals are best effort; preserve the existing fallback without recursive reporting */
-      return 'ok';
-    }
-  };
-  let result: T;
-  try {
-    result = fn(handle);
-  } catch (err) {
+  return observeFlow(() => fn(handle), extras, record, (err) => {
     record({ error: errorTypeOf(err) });
     buffer((rt) => rt.exception(err, { origin: 'main', handled: false }));
-    throw err;
-  }
-  if (isPromiseLike<Awaited<T>>(result)) {
-    Promise.resolve(result).then(
-      (r) => record(classify(r)),
-      (err) => {
-        record({ error: errorTypeOf(err) });
-        buffer((rt) => rt.exception(err, { origin: 'main', handled: false }));
-      },
-    );
-    return result;
-  }
-  record(classify(result as Awaited<T>));
-  return result;
+  });
 }
 
 // --- Active flow tracking (§4.15 blocked-flow attribution) -----------------
@@ -152,20 +127,10 @@ const activeFlows: SpanName[] = [];
 function trackFlow<T>(name: SpanName, fn: (span: SpanHandle) => T): (span: SpanHandle) => T {
   return (span) => {
     activeFlows.push(name);
-    const done = (): void => {
+    return scoped(() => fn(span), () => {
       const i = activeFlows.lastIndexOf(name);
       if (i >= 0) activeFlows.splice(i, 1);
-    };
-    let result: T;
-    try {
-      result = fn(span);
-    } catch (err) {
-      done();
-      throw err;
-    }
-    if (isPromiseLike(result)) Promise.resolve(result).then(done, done);
-    else done();
-    return result;
+    });
   };
 }
 
@@ -220,9 +185,7 @@ export const tel = {
 
   count(name: MetricName, value = 1, attrs?: TelAttr[]): void {
     toLocal((l) => l.count(name, value, attrs));
-    const target = exportRuntime(METRICS[name].level);
-    if (target) target.count(name, value, attrs);
-    else if (exportPending(METRICS[name].level)) buffer((rt) => rt.count(name, value, attrs));
+    toExport(METRICS[name].level, (rt) => rt.count(name, value, attrs));
   },
 
   event(name: EventName, attrs?: TelAttr[], opts?: EventOptions): void {
@@ -233,18 +196,12 @@ export const tel = {
     const { detail: _detail, detailIds: _detailIds, ...sdkOpts } = opts ?? {};
     const exportOpts = opts && Object.keys(sdkOpts).length > 0 ? sdkOpts : undefined;
     // Options only when given, so plain events keep their two-argument call shape.
-    const emit = (rt: TelemetryRuntime): void => (exportOpts ? rt.event(name, attrs, exportOpts) : rt.event(name, attrs));
-    const target = exportRuntime(EVENTS[name].level);
-    if (target) emit(target);
-    else if (exportPending(EVENTS[name].level)) buffer(emit);
+    toExport(EVENTS[name].level, (rt) => (exportOpts ? rt.event(name, attrs, exportOpts) : rt.event(name, attrs)));
   },
 
   exception(error: unknown, opts: ExceptionOptions): void {
     toLocal((l) => l.exception(error, opts));
-    const exLevel = EVENTS['clubhouse.exception'].level;
-    const target = exportRuntime(exLevel);
-    if (target) target.exception(error, opts);
-    else if (exportPending(exLevel)) buffer((rt) => rt.exception(error, opts));
+    toExport(EVENTS['clubhouse.exception'].level, (rt) => rt.exception(error, opts));
   },
 };
 
@@ -254,9 +211,7 @@ export const tel = {
  */
 export function replaySpan(span: ReplaySpan): void {
   toLocal((l) => l.replaySpan(span));
-  const target = exportRuntime(SPANS[span.name].level, true);
-  if (target) target.replaySpan(span);
-  else if (exportPending(SPANS[span.name].level, true)) buffer((rt) => rt.replaySpan(span));
+  toExport(SPANS[span.name].level, (rt) => rt.replaySpan(span), true);
 }
 
 /** Record a root span and its children with explicit times (startup, shutdown). */
@@ -339,26 +294,16 @@ function toLocal(call: (sink: LocalTelemetrySink) => void): void {
 
 // --- Runtime change notifications ------------------------------------------
 
-type RuntimeListener = () => void;
-const runtimeListeners = new Set<RuntimeListener>();
+const runtimeListeners = listenerSet();
 
 /**
  * Called whenever telemetry starts, stops or its startup is abandoned, so
  * renderers can be told to start or stop recording. Returns an unsubscribe.
  */
-export function onRuntimeChange(listener: RuntimeListener): () => void {
-  runtimeListeners.add(listener);
-  return () => runtimeListeners.delete(listener);
-}
+export const onRuntimeChange = runtimeListeners.on;
 
 function notifyRuntimeChange(): void {
-  for (const l of runtimeListeners) {
-    try {
-      l();
-    } catch { /* telemetry-exempt: telemetry internals are best effort; preserve the existing fallback without recursive reporting */
-      // A listener must never break telemetry start/stop.
-    }
-  }
+  runtimeListeners.emit();
 }
 
 // --- Lifecycle (used by bootstrap.ts and tests) ----------------------------
@@ -431,13 +376,7 @@ export async function flushBeforeExit(timeoutMs = DEFAULT_FLUSH_TIMEOUT_MS): Pro
   // Every caller of flushBeforeExit is an intentional exit (quit, restart,
   // update relaunch). Crash paths use forceFlushTelemetry instead, so these
   // listeners can mark the session as cleanly ended.
-  for (const l of exitListeners) {
-    try {
-      l();
-    } catch { /* telemetry-exempt: telemetry internals are best effort; preserve the existing fallback without recursive reporting */
-      // Never block an exit.
-    }
-  }
+  exitListeners.emit();
   await forceFlushTelemetry(timeoutMs);
 }
 
@@ -460,13 +399,10 @@ export function flushForOsSessionEnd(timeoutMs = DEFAULT_FLUSH_TIMEOUT_MS): void
   }
 }
 
-const exitListeners = new Set<() => void>();
+const exitListeners = listenerSet();
 
 /** Run synchronously at the start of every intentional exit. */
-export function onIntentionalExit(listener: () => void): () => void {
-  exitListeners.add(listener);
-  return () => exitListeners.delete(listener);
-}
+export const onIntentionalExit = exitListeners.on;
 
 /**
  * Flush without marking the session as cleanly ended. Used by crash

@@ -71,15 +71,19 @@ export const dispatcher: SceneDef = {
   Stage: DispatcherStage,
   play: (c) => {
     c.on(0, '.n-panel, .n-dr, .n-da, .n-dw');
-    c.on(300, '.n-compo', 'typing');
-    c.type(300, '.n-compo', 'Catch me up on storefront', 40);
-    c.at(1450, () => {
-      const e = c.q('.n-compo');
-      if (e) { e.textContent = IDLE_PROMPT; e.classList.remove('typing'); }
-      c.q('.n-m1')?.classList.add('in');
-      const s = c.q('.n-dst');
-      if (s) s.textContent = 'Working';
-    });
+    /** Types `text` at `ms`, then at `sent` clears the prompt and shows the message. */
+    const send = (ms: number, text: string, step: number, sent: number, message: string) => {
+      c.on(ms, '.n-compo', 'typing');
+      c.type(ms, '.n-compo', text, step);
+      c.at(sent, () => {
+        const e = c.q('.n-compo');
+        if (e) { e.textContent = IDLE_PROMPT; e.classList.remove('typing'); }
+        c.q(message)?.classList.add('in');
+      });
+    };
+    const working = (status: string) => { const s = c.q('.n-dst'); if (s) s.textContent = status; };
+    send(300, 'Catch me up on storefront', 40, 1450, '.n-m1');
+    c.at(1450, () => working('Working'));
     ROWS.slice(0, 2).forEach(([n, , , , y], i) => {
       c.on(1800, `.n-x${n}`, 'hot');
       c.on(1800, `.n-${n}`, 'lit');
@@ -92,18 +96,10 @@ export const dispatcher: SceneDef = {
     c.at(3700, () => {
       c.q('.n-dots')?.classList.remove('in');
       c.q('.n-m2')?.classList.add('in');
-      const s = c.q('.n-dst');
-      if (s) s.textContent = 'Idle';
-      c.qa('.an.lit').forEach((e) => e.classList.remove('lit'));
-      c.qa('.w.hot').forEach((e) => e.classList.remove('hot'));
+      working('Idle');
+      c.settle();
     });
-    c.on(4700, '.n-compo', 'typing');
-    c.type(4700, '.n-compo', 'Every weekday at 9, tell me what changed overnight', 28);
-    c.at(6250, () => {
-      const e = c.q('.n-compo');
-      if (e) { e.textContent = IDLE_PROMPT; e.classList.remove('typing'); }
-      c.q('.n-m3')?.classList.add('in');
-    });
+    send(4700, 'Every weekday at 9, tell me what changed overnight', 28, 6250, '.n-m3');
     c.on(7000, '.n-m4');
   },
 };

@@ -1,29 +1,3 @@
-/**
- * Where a connection between two agents comes from (#2744). A pair (one
- * direction) can be held by several sources at once; removing one leaves the
- * others, and the connection stays while any source still lists it.
- */
-export type ConnectionSourceKind =
-  /** A wire drawn on a canvas (or a zone wire there). Removed on the canvas. */
-  | 'canvas'
-  /** A helper and its orchestrator: always connected while the helper exists. */
-  | 'helper'
-  /** "Connect to Dispatcher" on the agent: the Dispatcher's automatic wire. */
-  | 'dispatcher_auto'
-  /** A link an agent made with connect_agents (or a legacy group-project membership). */
-  | 'tool_link'
-  /** A link the Dispatcher made between two orchestrators. */
-  | 'dispatcher_link'
-  /** A link the user made on the Connections card (Make two-way, #2972). */
-  | 'user_link'
-  /** A group project's membership record (#3357). Managed in Group Projects. */
-  | 'group_member'
-  /** A link or group membership made in the Connections card. */
-  | 'card_link'
-  /** A source this build doesn't know. */
-  | 'dispatcher_federation'
-  | 'other';
-
 export interface ConnectionSource {
   kind: ConnectionSourceKind;
   /** The persisted source's id, for logs. */
@@ -88,18 +62,33 @@ const CONNECTION_KIND_BY_SOURCE: Readonly<Record<string, ConnectionSourceKind>> 
 };
 export const connectionSourceKind = (id: string): ConnectionSourceKind => Object.prototype.hasOwnProperty.call(CONNECTION_KIND_BY_SOURCE, id) ? CONNECTION_KIND_BY_SOURCE[id] : 'other';
 
-export const CONNECTION_SOURCE_LABELS: Readonly<Record<ConnectionSourceKind, string>> = {
+/**
+ * Where a connection between two agents comes from (#2744), in words. A pair (one
+ * direction) can be held by several sources at once; removing one leaves the
+ * others, and the connection stays while any source still lists it.
+ */
+export const CONNECTION_SOURCE_LABELS = {
+  /** A wire drawn on a canvas (or a zone wire there). Removed on the canvas. */
   canvas: 'Canvas connection',
+  /** A helper and its orchestrator: always connected while the helper exists. */
   helper: 'Helper',
+  /** "Connect to Dispatcher" on the agent: the Dispatcher's automatic wire. */
   dispatcher_auto: 'Connect to Dispatcher',
+  /** A link an agent made with connect_agents (or a legacy group-project membership). */
   tool_link: 'Made by an agent',
+  /** A link the Dispatcher made between two orchestrators. */
   dispatcher_link: 'Made by the Dispatcher',
+  /** A link the user made on the Connections card (Make two-way, #2972). */
   user_link: 'Made by you',
   dispatcher_federation: 'Annex Network controllers',
+  /** A group project's membership record (#3357). Managed in Group Projects. */
   group_member: 'Group project member',
+  /** A link or group membership made in the Connections card. */
   card_link: 'Made in Connections',
+  /** A source this build doesn't know. */
   other: 'Other',
 };
+export type ConnectionSourceKind = keyof typeof CONNECTION_SOURCE_LABELS;
 
 export type RemoveConnectionSourceResult =
   | {

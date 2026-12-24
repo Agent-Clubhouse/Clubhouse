@@ -33,12 +33,14 @@ import {
   type NetworkMessage,
   type NetworkRemoval,
 } from '../../shared/annex-network-protocol';
+import { listenerSet } from '../util/listener-set';
 import * as annexIdentity from './annex-identity';
 import * as annexPeers from './annex-peers';
 import * as annexSettings from './annex-settings';
 import * as annexTls from './annex-tls';
-import { WS_DEFLATE_OPTIONS } from './annex-wire';
+import { refuseUpgrade, WS_DEFLATE_OPTIONS } from './annex-wire';
 import { appLog } from './log-service';
+import { logFailure } from './log-failure';
 import { backoff, socketLiveness } from './timing';
 
 // ---------------------------------------------------------------------------
@@ -71,7 +73,9 @@ export interface MemberView {
 
 const channels = new Set<Channel>();
 const views = new Map<string, MemberView>();
-const listeners = new Set<(from: string, message: NetworkMessage) => void>();
+const listeners = listenerSet<[from: string, message: NetworkMessage]>((err) => {
+  logFailure('core:annex', 'Annex Network listener failed', err);
+});
 
 let reachProvider: (() => { hosts: string[]; port: number }) | null = null;
 let wss: WebSocketServer | null = null;
@@ -155,15 +159,7 @@ export function localMember(): NetworkMember | null {
 }
 
 /** Hears every accepted membership message, with the fingerprint that sent it. */
-export function onNetworkMessage(listener: (from: string, message: NetworkMessage) => void): () => void {
-  listeners.add(listener);
-  return () => { listeners.delete(listener); };
-}
-
-/** What each member has told this machine, keyed by fingerprint. */
-export function memberViews(): ReadonlyMap<string, MemberView> {
-  return views;
-}
+export const onNetworkMessage = listeners.on;
 
 /** Whether a channel to or from this device is open (whether or not it has said hello yet). */
 export function hasChannel(fingerprint: string): boolean {
@@ -265,7 +261,7 @@ function sendHello(ch: Channel): void {
   try {
     self = localMember();
   } catch (err) { // telemetry-exempt: logged; a socket callback must never throw
-    appLog('core:annex', 'warn', 'Could not describe this machine for the Annex Network hello', { meta: { error: err instanceof Error ? err.message : String(err) } });
+    logFailure('core:annex', 'Could not describe this machine for the Annex Network hello', err);
     return;
   }
   if (!self) return;
@@ -341,7 +337,9 @@ function handle(ch: Channel, data: RawData, isBinary: boolean): void {
       return;
     }
     ch.member = message.member;
-    if (ch.direction === 'out') answered(ch);
+    // The server says hello before reading anything of ours, so this alone proves little: the
+    // backoff starts again only if the channel then stays up a whole heartbeat.
+    if (ch.direction === 'out') ch.helloAt = Date.now();
     views.set(ch.fingerprint, { member: message.member, members: [], removals: [], at: new Date().toISOString() });
   } else if (message.type === 'hello') {
     refuse(ch, NETWORK_CLOSE_NOT_MEMBERSHIP, 'membership_only', 'second hello');
@@ -351,11 +349,7 @@ function handle(ch: Channel, data: RawData, isBinary: boolean): void {
     view.at = new Date().toISOString();
     if (message.type === 'members') { view.members = message.members; view.removals = message.removals; }
   }
-  for (const listener of [...listeners]) {
-    try { listener(ch.fingerprint, message); } catch (err) { // telemetry-exempt: logged; one listener must not stop the rest
-      appLog('core:annex', 'warn', 'Annex Network listener failed', { meta: { error: err instanceof Error ? err.message : String(err) } });
-    }
-  }
+  listeners.emitToCurrent(ch.fingerprint, message);
 }
 
 function attach(ws: WebSocket, fingerprint: string, certFingerprint: string, direction: 'in' | 'out'): Channel {
@@ -390,12 +384,6 @@ function attach(ws: WebSocket, fingerprint: string, certFingerprint: string, dir
 // Incoming (server)
 // ---------------------------------------------------------------------------
 
-function refuseUpgrade(socket: Duplex, status: number, error: string): void {
-  const body = JSON.stringify({ error });
-  socket.once('finish', () => socket.destroy());
-  socket.end(`HTTP/1.1 ${status} ${status === 401 ? 'Unauthorized' : 'Bad Request'}\r\nContent-Type: application/json\r\nContent-Length: ${Buffer.byteLength(body)}\r\nConnection: close\r\n\r\n${body}`);
-}
-
 /** Whether an upgrade request is for this channel. */
 export function isNetworkUpgrade(pathname: string): boolean {
   return pathname === NETWORK_CHANNEL_PATH;
@@ -406,7 +394,7 @@ export function handleNetworkUpgrade(req: IncomingMessage, socket: Duplex, head:
   const auth = authenticateMember(socket);
   if ('error' in auth) {
     appLog('core:annex', 'warn', 'Refused an Annex Network channel', { meta: { error: auth.error, remoteAddress: req.socket.remoteAddress } });
-    refuseUpgrade(socket, auth.status, auth.error);
+    refuseUpgrade(socket, auth.status, { error: auth.error });
     return;
   }
   wss ??= new WebSocketServer({ noServer: true, maxPayload: NETWORK_MESSAGE_MAX_BYTES, perMessageDeflate: WS_DEFLATE_OPTIONS });
@@ -450,15 +438,6 @@ function dial(fingerprint: string, host: string, port: number, tlsOptions: tls.C
     try { ws.terminate(); } catch { /* telemetry-exempt: refused upgrade */ }
   });
   return ch;
-}
-
-/**
- * A kept channel's peer said hello. The server says it before reading anything
- * of ours, so this alone proves little: the backoff starts again only if the
- * channel then stays up a whole heartbeat.
- */
-function answered(ch: Channel): void {
-  ch.helloAt = Date.now();
 }
 
 /** A kept channel closed by itself: dial again after a backoff, unless dialing can't help. */

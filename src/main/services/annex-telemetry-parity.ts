@@ -13,11 +13,6 @@
  * - POST /api/v1/app/telemetry/clear-offline
  * - POST /api/v1/app/telemetry/delete-local-data
  * - POST /api/v1/app/telemetry/resume
- * - GET  /api/v1/app/telemetry/destinations/:id/backfill/offer
- * - POST /api/v1/app/telemetry/destinations/:id/backfill/start
- * - GET  /api/v1/app/telemetry/destinations/:id/backfill/status
- * - POST /api/v1/app/telemetry/destinations/:id/backfill/cancel
- * - POST /api/v1/app/telemetry/destinations/:id/backfill/dismiss
  *
  * Security invariants:
  * - Remote controllers may submit Azure connection strings and OTLP endpoints/headers
@@ -29,15 +24,11 @@
  *   test, and action failure messages are mapped to a closed set of safe
  *   plain-words strings.
  * - Local JSONL diagnostics are never exported or read here; preview returns
- *   only the post-redaction ring buffer of already-exported items, and backfill
- *   start enforces the exact local consent/active/offer preconditions.
+ *   only the post-redaction ring buffer of already-exported items.
  */
 import { TELEMETRY_LEVELS, type TelemetryLevel } from '../../shared/telemetry/attributes';
 import {
   TELEMETRY_FILTER_PRESETS,
-  type BackfillOffer,
-  type BackfillRange,
-  type BackfillStatus,
   type OtlpTemporality,
   type TelemetryAcknowledgements,
   type TelemetryActionResult,
@@ -50,7 +41,6 @@ import {
   type TelemetryTestReport,
 } from '../../shared/telemetry/settings-types';
 import {
-  isValidBackfillRange,
   isValidTelemetryDestinationKind,
   MAX_AZURE_CONNECTION_STRING_BYTES,
   MAX_OTLP_ENDPOINT_BYTES,
@@ -64,28 +54,20 @@ import {
   type RemoteTelemetryDestinationStatus,
   type RemoteTelemetryEnableResult,
   type RemoteTelemetryOtlpConfigInput,
-  type RemoteTelemetryOtlpHeaderInput,
   type RemoteTelemetryStatus,
 } from '../../shared/remote-telemetry-parity';
-import type { BackfillStartPrecondition } from '../telemetry/backfill';
 import type {
   AdvancedInput,
-  OtlpConfigInput,
-  TelemetryResumePreconditions,
   TelemetrySecretAndSettingsPreconditions,
 } from '../telemetry/control';
 import { redactSecretValues } from '../telemetry/diag-redaction';
+import { lazyFunctions } from '../util/lazy-functions';
 import type { SettingsCommitPrecondition } from './settings-store';
-import { isPlainRecord } from '../../shared/records';
+import { isRouteAnswer, ok, saving, whileAuthorized, type ParityAccess, type Saving } from './annex-parity-access';
+import { bodyFields, emptyBody, invalidBody, isSafeName, okUnlessCut, roomIn } from './annex-parity-input';
+import type { ParityReply } from './annex-parity-routes';
 
 export { TELEMETRY_PARITY_SAVE_AZURE_MAX_BYTES, TELEMETRY_PARITY_SAVE_OTLP_MAX_BYTES };
-
-export interface TelemetryParityReply {
-  status: number;
-  body: unknown;
-  /** Set when a mutation or off-machine send has already committed on the host so post-run auth rechecks return 409 committed instead of 403. */
-  committed?: boolean;
-}
 
 export const TELEMETRY_PARITY_WRITE_MAX_BYTES = 16 * 1024;
 /** Mirrors PREVIEW_CAPACITY in telemetry/preview-tee.ts without statically importing telemetry runtime modules. */
@@ -93,7 +75,6 @@ export const MAX_TELEMETRY_PREVIEW_ITEMS = 200;
 export const MAX_TELEMETRY_PREVIEW_BYTES = 256 * 1024;
 const MAX_MESSAGE_CHARS = 240;
 
-const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 const SAFE_REASON_CODE_RE = /^[A-Za-z0-9_-]{1,64}$/;
 const CONNECTION_STRING_FIELD_RE = /(?:InstrumentationKey|IngestionEndpoint|LiveEndpoint|ApplicationId)=[^;\s,)'"]+/gi;
 const URL_RE = /https?:\/\/[^\s,);'"]+/gi;
@@ -156,81 +137,28 @@ const SAFE_REASON_MESSAGES: Readonly<Record<string, string>> = {
 };
 
 const VALID_CONFIRMATIONS = new Set<TelemetryConfirmation>(['consent', 'destination', 'weak_storage']);
-const SAFE_BACKFILL_START_REASONS = new Set<string>(['no_offer', 'already_running', 'not_reachable']);
 
-export interface AnnexTelemetryParityDeps {
+type TelemetryControl = typeof import('../telemetry/control');
+
+/** The telemetry service's own functions. */
+export interface AnnexTelemetryParityDeps extends Pick<TelemetryControl,
+  'setFilter' | 'setAdvanced' | 'sendTest' | 'resetInstallId' | 'clearOfflineQueue' | 'deleteLocalData' | 'resumeExport'> {
   getStatus: () => Promise<TelemetryStatus>;
-  saveAzure: (
-    connectionString: string,
-    ack?: TelemetryAcknowledgements,
-    preconditions?: TelemetrySecretAndSettingsPreconditions,
-  ) => Promise<TelemetryEnableResult>;
-  clearAzure: (preconditions?: TelemetrySecretAndSettingsPreconditions) => Promise<TelemetryActionResult>;
-  saveOtlp: (
-    input: OtlpConfigInput,
-    ack?: TelemetryAcknowledgements,
-    preconditions?: TelemetrySecretAndSettingsPreconditions,
-  ) => Promise<TelemetryEnableResult>;
-  clearOtlp: (preconditions?: TelemetrySecretAndSettingsPreconditions) => Promise<TelemetryActionResult>;
-  setFilter: (
-    destinationId: string,
-    level: TelemetryLevel,
-    preset: TelemetryFilterPreset,
-    precondition?: SettingsCommitPrecondition,
-  ) => Promise<TelemetryActionResult>;
-  setAdvanced: (
-    input: AdvancedInput,
-    precondition?: SettingsCommitPrecondition,
-  ) => Promise<TelemetryActionResult>;
-  sendTest: (destinationId: string, precondition?: () => void) => Promise<TelemetryTestReport>;
+  saveAzure: TelemetryControl['saveAzureConnectionString'];
+  clearAzure: TelemetryControl['clearAzureConnectionString'];
+  saveOtlp: TelemetryControl['saveOtlpConfig'];
+  clearOtlp: TelemetryControl['clearOtlpConfig'];
   getPreview: () => TelemetryPreviewItem[] | Promise<TelemetryPreviewItem[]>;
-  resetInstallId: (precondition?: SettingsCommitPrecondition) => Promise<TelemetryActionResult>;
-  clearOfflineQueue: (precondition?: () => void) => Promise<TelemetryActionResult>;
-  deleteLocalData: (precondition?: SettingsCommitPrecondition) => Promise<TelemetryActionResult>;
-  resumeExport: (preconditions?: TelemetryResumePreconditions) => Promise<TelemetryActionResult>;
-  getBackfillOffer: (destinationId: string) => Promise<BackfillOffer | null>;
-  startBackfill: (
-    destinationId: string,
-    range: BackfillRange,
-    precondition?: BackfillStartPrecondition,
-  ) => Promise<{ ok: boolean; reason?: string }>;
-  getBackfillStatus: (destinationId: string) => BackfillStatus | null | Promise<BackfillStatus | null>;
-  cancelBackfill: (destinationId: string, precondition?: () => void) => void | Promise<void>;
-  dismissBackfill: (destinationId: string, precondition?: () => void) => void | Promise<void>;
   broadcastSnapshotRefresh: () => void;
 }
 
-class RevokedBeforeCommitError extends Error {
-  constructor() {
-    super('authorization_revoked');
-  }
-}
+/** One of these, or `invalid_body`. */
+const oneOf = <T>(all: readonly T[], value: unknown): T => (all.includes(value as T) ? value as T : invalidBody());
 
-const refuse = (status: number, error: string): TelemetryParityReply => ({ status, body: { error } });
-const revoked = (): TelemetryParityReply => refuse(403, 'authorization_revoked');
-const committedAfterRevoke = (): TelemetryParityReply => ({
-  status: 409,
-  body: { error: 'authorization_revoked_after_commit', committed: true },
-  committed: true,
-});
-
-function hasOnlyBodyKeys(body: Record<string, unknown>, allowed: ReadonlySet<string>): boolean {
-  return Object.keys(body).every((k) => allowed.has(k) && !FORBIDDEN_KEYS.has(k));
-}
-
-function isEmptyBody(rawBody: unknown): boolean {
-  return rawBody === undefined || (isPlainRecord(rawBody) && Object.keys(rawBody).length === 0);
-}
-
-function decodeDestinationKind(raw: string): TelemetryDestinationKind | null {
-  try {
-    const decoded = decodeURIComponent(raw);
-    return isValidTelemetryDestinationKind(decoded) ? decoded : null;
-  } catch {
-    // telemetry-exempt: malformed percent-encoding maps to 400 invalid_id
-    return null;
-  }
-}
+const textWithin = (value: unknown, maxBytes: number): string => (
+  typeof value === 'string' && Buffer.byteLength(value, 'utf8') <= maxBytes ? value : invalidBody()
+);
+const filledText = (value: unknown, maxBytes: number): string => (textWithin(value, maxBytes).trim() ? value as string : invalidBody());
 
 /**
  * Maps any export/health/test message to a closed allowlist of safe static
@@ -339,21 +267,53 @@ function projectEnableResult(raw: TelemetryEnableResult): RemoteTelemetryEnableR
   return projectActionResult(raw);
 }
 
-function parseSaveAcknowledgements(raw: unknown): { ok: true; value?: TelemetryAcknowledgements } | { ok: false } {
-  if (raw === undefined) return { ok: true, value: undefined };
-  if (!isPlainRecord(raw) || !hasOnlyBodyKeys(raw, new Set(['host', 'weakStorage']))) return { ok: false };
-  const ack: TelemetryAcknowledgements = {};
-  if ('host' in raw) {
-    if (typeof raw.host !== 'string' || raw.host.length === 0 || Buffer.byteLength(raw.host, 'utf8') > MAX_TELEMETRY_ACK_HOST_BYTES) {
-      return { ok: false };
-    }
-    ack.host = raw.host;
-  }
-  if ('weakStorage' in raw) {
-    if (typeof raw.weakStorage !== 'boolean') return { ok: false };
-    ack.weakStorage = raw.weakStorage;
-  }
-  return { ok: true, value: ack };
+function acknowledgementsFrom(raw: unknown): TelemetryAcknowledgements | undefined {
+  if (raw === undefined) return undefined;
+  const { host, weakStorage } = bodyFields(raw, ['host', 'weakStorage']);
+  return {
+    ...(host !== undefined && { host: textWithin(host, MAX_TELEMETRY_ACK_HOST_BYTES) || invalidBody() }),
+    ...(weakStorage !== undefined && { weakStorage: typeof weakStorage === 'boolean' ? weakStorage : invalidBody() }),
+  };
+}
+
+function azureFrom(body: unknown): { connectionString: string; ack: TelemetryAcknowledgements | undefined } {
+  const { connectionString, ack } = bodyFields(body, ['connectionString', 'ack']);
+  return { connectionString: filledText(connectionString, MAX_AZURE_CONNECTION_STRING_BYTES), ack: acknowledgementsFrom(ack) };
+}
+
+function otlpFrom(body: unknown): { input: RemoteTelemetryOtlpConfigInput; ack: TelemetryAcknowledgements | undefined } {
+  const { endpoint, headers, ack } = bodyFields(body, ['endpoint', 'headers', 'ack']);
+  if (!Array.isArray(headers) || headers.length > MAX_OTLP_HEADERS) return invalidBody();
+  return {
+    input: {
+      endpoint: filledText(endpoint, MAX_OTLP_ENDPOINT_BYTES),
+      headers: headers.map((header) => {
+        const { name, value } = bodyFields(header, ['name', 'value']);
+        return { name: textWithin(name, MAX_OTLP_HEADER_NAME_BYTES), value: textWithin(value, MAX_OTLP_HEADER_VALUE_BYTES) };
+      }),
+    },
+    ack: acknowledgementsFrom(ack),
+  };
+}
+
+function filterFrom(body: unknown): { destination: TelemetryDestinationKind; level: TelemetryLevel; preset: TelemetryFilterPreset } {
+  const { destination, level, preset } = bodyFields(body, ['destination', 'level', 'preset']);
+  if (!isValidTelemetryDestinationKind(destination)) return invalidBody();
+  return { destination, level: oneOf(TELEMETRY_LEVELS, level), preset: oneOf(TELEMETRY_FILTER_PRESETS, preset) };
+}
+
+function advancedFrom(body: unknown): AdvancedInput {
+  const { sampleRate, otlpTemporality } = bodyFields(body, ['sampleRate', 'otlpTemporality']);
+  if (sampleRate === undefined && otlpTemporality === undefined) return invalidBody();
+  return {
+    ...(sampleRate !== undefined && { sampleRate: typeof sampleRate === 'number' && sampleRate > 0 && sampleRate <= 1 ? sampleRate : invalidBody() }),
+    ...(otlpTemporality !== undefined && { otlpTemporality: oneOf<OtlpTemporality>(['cumulative', 'delta'], otlpTemporality) }),
+  };
+}
+
+function testFrom(body: unknown): TelemetryDestinationKind {
+  const { destination } = bodyFields(body, ['destination']);
+  return isValidTelemetryDestinationKind(destination) ? destination : invalidBody();
 }
 
 function projectPreviewItem(raw: TelemetryPreviewItem): TelemetryPreviewItem | null {
@@ -363,7 +323,7 @@ function projectPreviewItem(raw: TelemetryPreviewItem): TelemetryPreviewItem | n
   const attributes: Record<string, string | number | boolean> = {};
   if (raw.attributes && typeof raw.attributes === 'object' && !Array.isArray(raw.attributes)) {
     for (const [key, val] of Object.entries(raw.attributes)) {
-      if (FORBIDDEN_KEYS.has(key) || key.length > 128) continue;
+      if (!isSafeName(key) || key.length > 128) continue;
       if (typeof val === 'string') {
         attributes[key] = redactTelemetryText(val);
       } else if (typeof val === 'number' && Number.isFinite(val)) {
@@ -383,22 +343,10 @@ function projectPreviewItem(raw: TelemetryPreviewItem): TelemetryPreviewItem | n
   };
 }
 
-function projectPreviewItems(raw: TelemetryPreviewItem[]): { items: TelemetryPreviewItem[]; truncated: boolean } {
-  const items: TelemetryPreviewItem[] = [];
-  let bytes = 2; // []
-  let truncated = false;
-  for (const entry of Array.isArray(raw) ? raw : []) {
-    const projected = projectPreviewItem(entry);
-    if (!projected) continue;
-    const entryBytes = Buffer.byteLength(JSON.stringify(projected), 'utf8') + 1;
-    if (items.length >= MAX_TELEMETRY_PREVIEW_ITEMS || bytes + entryBytes > MAX_TELEMETRY_PREVIEW_BYTES) {
-      truncated = true;
-      break;
-    }
-    items.push(projected);
-    bytes += entryBytes;
-  }
-  return { items, truncated };
+function previewReply(raw: TelemetryPreviewItem[]): ParityReply {
+  const { take, wasCut } = roomIn([], MAX_TELEMETRY_PREVIEW_BYTES);
+  const items = (Array.isArray(raw) ? raw : []).map(projectPreviewItem).filter((item) => item !== null);
+  return okUnlessCut({ items: take(items, MAX_TELEMETRY_PREVIEW_ITEMS) }, wasCut());
 }
 
 function projectTestReport(raw: TelemetryTestReport): TelemetryTestReport {
@@ -410,428 +358,60 @@ function projectTestReport(raw: TelemetryTestReport): TelemetryTestReport {
   };
 }
 
-function projectBackfillOffer(raw: BackfillOffer | null): BackfillOffer | null {
-  if (!raw || !isValidTelemetryDestinationKind(raw.destinationId)) return null;
-  return {
-    destinationId: raw.destinationId,
-    until: raw.until,
-    oldest: raw.oldest,
-    days: raw.days,
-    bytes: raw.bytes,
-    ...(raw.resuming === true ? { resuming: true } : {}),
-  };
-}
+/** Checks access right before the settings are saved. */
+const settingsGuard = ({ check, made }: Saving): SettingsCommitPrecondition => ({ prepare: async () => check(), check, atomicCommitted: made });
 
-function projectBackfillStatus(raw: BackfillStatus | null): BackfillStatus | null {
-  if (!raw || !isValidTelemetryDestinationKind(raw.destinationId)) return null;
-  const state = raw.state === 'running' || raw.state === 'done' || raw.state === 'failed' || raw.state === 'cancelled'
-    ? raw.state
-    : 'failed';
-  const reason = typeof raw.reason === 'string'
-    ? (SAFE_REASON_CODE_RE.test(raw.reason) ? raw.reason : 'unknown')
-    : undefined;
-  return {
-    destinationId: raw.destinationId,
-    state,
-    spans: raw.spans,
-    logs: raw.logs,
-    metricPoints: raw.metricPoints,
-    filtered: raw.filtered,
-    runsDone: raw.runsDone,
-    runsTotal: raw.runsTotal,
-    ...(reason !== undefined ? { reason } : {}),
-  };
-}
-
-function makeSettingsPrecondition(authorized: () => boolean, onCommitted: () => void): SettingsCommitPrecondition {
-  return {
-    prepare: async () => {
-      if (!authorized()) throw new RevokedBeforeCommitError();
-    },
-    check: () => {
-      if (!authorized()) throw new RevokedBeforeCommitError();
-    },
-    atomicCommitted: () => {
-      onCommitted();
-    },
-  };
-}
-
-function makeSecretAndSettingsPreconditions(
-  authorized: () => boolean,
-  isCommitted: () => boolean,
-  onCommitted: () => void,
-): TelemetrySecretAndSettingsPreconditions {
-  const guardBeforeCommit = () => {
-    if (!isCommitted() && !authorized()) throw new RevokedBeforeCommitError();
-  };
-  return {
-    secret: {
-      check: guardBeforeCommit,
-      committed: onCommitted,
-    },
-    settings: {
-      prepare: async () => {
-        guardBeforeCommit();
-      },
-      check: guardBeforeCommit,
-      atomicCommitted: onCommitted,
-    },
-  };
+/** The same for a secret and the settings that go with it: once one is saved, the other always follows. */
+function secretAndSettingsGuards({ check, made }: Saving): TelemetrySecretAndSettingsPreconditions {
+  let begun = false;
+  const at: Saving = { check: () => { if (!begun) check(); }, made: () => { begun = true; made(); } };
+  return { secret: { check: at.check, committed: at.made }, settings: settingsGuard(at) };
 }
 
 export function createAnnexTelemetryParityHost(deps: AnnexTelemetryParityDeps) {
-  async function readStatus(authorized: () => boolean): Promise<TelemetryParityReply> {
-    if (!authorized()) return revoked();
-    const raw = await deps.getStatus();
-    if (!authorized()) return revoked();
-    return { status: 200, body: { status: projectTelemetryStatus(raw) } };
-  }
+  const read = (run: (step: ParityAccess['step']) => Promise<ParityReply>) => (authorized: () => boolean): Promise<ParityReply> =>
+    whileAuthorized(authorized, ({ step }) => run(step));
 
-  async function readPreview(authorized: () => boolean): Promise<TelemetryParityReply> {
-    if (!authorized()) return revoked();
-    const raw = await deps.getPreview();
-    if (!authorized()) return revoked();
-    const { items, truncated } = projectPreviewItems(raw);
-    return { status: 200, body: truncated ? { items, truncated: true } : { items } };
-  }
+  /** A route that changes something. `parse` reads the body before anything is asked. */
+  const change = <Input>(parse: (body: unknown) => Input, run: (access: ParityAccess, input: Input) => Promise<ParityReply>) =>
+    (body: unknown, authorized: () => boolean): Promise<ParityReply> => whileAuthorized(authorized, async (access) => run(access, parse(body)));
 
-  async function runSettingsAction(
-    authorized: () => boolean,
-    run: (precondition: SettingsCommitPrecondition) => Promise<TelemetryActionResult>,
-  ): Promise<TelemetryParityReply> {
-    if (!authorized()) return revoked();
-    let committed = false;
-    const precondition = makeSettingsPrecondition(authorized, () => { committed = true; });
-    let result: TelemetryActionResult;
-    try {
-      result = await run(precondition);
-    } catch (err) {
-      if (err instanceof RevokedBeforeCommitError && !committed) return revoked();
-      if (committed) {
-        deps.broadcastSnapshotRefresh();
-        if (!authorized()) return committedAfterRevoke();
-      }
-      throw err;
-    }
-    if (result.ok === true) committed = true;
-    if (committed) deps.broadcastSnapshotRefresh();
-    if (!authorized()) return committed ? committedAfterRevoke() : revoked();
-    return { status: 200, body: projectActionResult(result), ...(committed ? { committed: true } : {}) };
-  }
+  /** A change to the telemetry settings, which is saved when the service says so or that it succeeded. */
+  const changeSettings = <Input, Result extends TelemetryEnableResult = TelemetryActionResult>(
+    parse: (body: unknown) => Input, run: (input: Input, at: Saving) => Promise<Result>, answer: (result: Result) => unknown = projectActionResult as (result: Result) => unknown,
+  ) => change(parse, (access, input) => saving(access, async (at) => {
+    const result = await run(input, at);
+    if (result.ok) at.made();
+    return ok(answer(result));
+  }, { shown: deps.broadcastSnapshotRefresh }));
 
-  async function runSecretAndSettingsAction<T extends TelemetryEnableResult>(
-    authorized: () => boolean,
-    project: (raw: T) => RemoteTelemetryEnableResult | RemoteTelemetryActionResult,
-    run: (preconditions: TelemetrySecretAndSettingsPreconditions) => Promise<T>,
-  ): Promise<TelemetryParityReply> {
-    if (!authorized()) return revoked();
-    let committed = false;
-    const preconditions = makeSecretAndSettingsPreconditions(authorized, () => committed, () => { committed = true; });
-    let result: T;
-    try {
-      result = await run(preconditions);
-    } catch (err) {
-      if (err instanceof RevokedBeforeCommitError && !committed) return revoked();
-      if (committed) {
-        deps.broadcastSnapshotRefresh();
-        if (!authorized()) return committedAfterRevoke();
-      }
-      throw err;
-    }
-    if (result.ok === true) committed = true;
-    if (committed) deps.broadcastSnapshotRefresh();
-    if (!authorized()) return committed ? committedAfterRevoke() : revoked();
-    return { status: 200, body: project(result), ...(committed ? { committed: true } : {}) };
-  }
+  const readStatus = read(async (step) => ok({ status: projectTelemetryStatus(await step(() => deps.getStatus())) }));
 
-  async function saveAzure(rawBody: unknown, authorized: () => boolean): Promise<TelemetryParityReply> {
-    if (!authorized()) return revoked();
-    if (!isPlainRecord(rawBody) || !hasOnlyBodyKeys(rawBody, new Set(['connectionString', 'ack']))) {
-      return refuse(400, 'invalid_body');
-    }
-    const { connectionString } = rawBody;
-    if (
-      typeof connectionString !== 'string'
-      || connectionString.trim().length === 0
-      || Buffer.byteLength(connectionString, 'utf8') > MAX_AZURE_CONNECTION_STRING_BYTES
-    ) {
-      return refuse(400, 'invalid_body');
-    }
-    const parsedAck = parseSaveAcknowledgements(rawBody.ack);
-    if (!parsedAck.ok) return refuse(400, 'invalid_body');
-    return runSecretAndSettingsAction(authorized, projectEnableResult, (preconditions) =>
-      deps.saveAzure(connectionString, parsedAck.value, preconditions),
-    );
-  }
+  const readPreview = read(async (step) => previewReply(await step(() => deps.getPreview())));
 
-  async function clearAzure(rawBody: unknown, authorized: () => boolean): Promise<TelemetryParityReply> {
-    if (!authorized()) return revoked();
-    if (!isEmptyBody(rawBody)) return refuse(400, 'invalid_body');
-    return runSecretAndSettingsAction(authorized, projectActionResult, (preconditions) =>
-      deps.clearAzure(preconditions),
-    );
-  }
+  const saveAzure = changeSettings(azureFrom, ({ connectionString, ack }, at) => deps.saveAzure(connectionString, ack, secretAndSettingsGuards(at)), projectEnableResult);
+  const clearAzure = changeSettings(emptyBody, (_input, at) => deps.clearAzure(secretAndSettingsGuards(at)));
+  const saveOtlp = changeSettings(otlpFrom, ({ input, ack }, at) => deps.saveOtlp(input, ack, secretAndSettingsGuards(at)), projectEnableResult);
+  const clearOtlp = changeSettings(emptyBody, (_input, at) => deps.clearOtlp(secretAndSettingsGuards(at)));
+  const setFilter = changeSettings(filterFrom, ({ destination, level, preset }, at) => deps.setFilter(destination, level, preset, settingsGuard(at)));
+  const setAdvanced = changeSettings(advancedFrom, (input, at) => deps.setAdvanced(input, settingsGuard(at)));
+  const resetInstallId = changeSettings(emptyBody, (_input, at) => deps.resetInstallId(settingsGuard(at)));
+  const clearOfflineQueue = changeSettings(emptyBody, (_input, { check }) => deps.clearOfflineQueue(check));
+  const deleteLocalData = changeSettings(emptyBody, (_input, at) => deps.deleteLocalData(settingsGuard(at)));
 
-  async function saveOtlp(rawBody: unknown, authorized: () => boolean): Promise<TelemetryParityReply> {
-    if (!authorized()) return revoked();
-    if (!isPlainRecord(rawBody) || !hasOnlyBodyKeys(rawBody, new Set(['endpoint', 'headers', 'ack']))) {
-      return refuse(400, 'invalid_body');
-    }
-    const { endpoint, headers: rawHeaders } = rawBody;
-    if (
-      typeof endpoint !== 'string'
-      || endpoint.trim().length === 0
-      || Buffer.byteLength(endpoint, 'utf8') > MAX_OTLP_ENDPOINT_BYTES
-    ) {
-      return refuse(400, 'invalid_body');
-    }
-    if (!Array.isArray(rawHeaders) || rawHeaders.length > MAX_OTLP_HEADERS) {
-      return refuse(400, 'invalid_body');
-    }
-    const headers: RemoteTelemetryOtlpHeaderInput[] = [];
-    for (const entry of rawHeaders) {
-      if (!isPlainRecord(entry) || !hasOnlyBodyKeys(entry, new Set(['name', 'value']))) {
-        return refuse(400, 'invalid_body');
-      }
-      if (
-        typeof entry.name !== 'string'
-        || Buffer.byteLength(entry.name, 'utf8') > MAX_OTLP_HEADER_NAME_BYTES
-        || typeof entry.value !== 'string'
-        || Buffer.byteLength(entry.value, 'utf8') > MAX_OTLP_HEADER_VALUE_BYTES
-      ) {
-        return refuse(400, 'invalid_body');
-      }
-      headers.push({ name: entry.name, value: entry.value });
-    }
-    const parsedAck = parseSaveAcknowledgements(rawBody.ack);
-    if (!parsedAck.ok) return refuse(400, 'invalid_body');
-    const input: RemoteTelemetryOtlpConfigInput = { endpoint, headers };
-    return runSecretAndSettingsAction(authorized, projectEnableResult, (preconditions) =>
-      deps.saveOtlp(input, parsedAck.value, preconditions),
-    );
-  }
+  // From when the check right before sending passes, data may have left the machine, whatever the report says.
+  const sendTest = change(testFrom, (access, destination) => saving(access, async ({ check, made }) => {
+    const report = await deps.sendTest(destination, () => { check(); made(); });
+    if (report.ok) made();
+    return ok(projectTestReport(report));
+  }));
 
-  async function clearOtlp(rawBody: unknown, authorized: () => boolean): Promise<TelemetryParityReply> {
-    if (!authorized()) return revoked();
-    if (!isEmptyBody(rawBody)) return refuse(400, 'invalid_body');
-    return runSecretAndSettingsAction(authorized, projectActionResult, (preconditions) =>
-      deps.clearOtlp(preconditions),
-    );
-  }
-
-  async function setFilter(rawBody: unknown, authorized: () => boolean): Promise<TelemetryParityReply> {
-    if (!authorized()) return revoked();
-    if (!isPlainRecord(rawBody) || !hasOnlyBodyKeys(rawBody, new Set(['destination', 'level', 'preset']))) {
-      return refuse(400, 'invalid_body');
-    }
-    const { destination, level, preset } = rawBody;
-    if (!isValidTelemetryDestinationKind(destination)) return refuse(400, 'invalid_body');
-    if (typeof level !== 'string' || !TELEMETRY_LEVELS.includes(level as TelemetryLevel)) return refuse(400, 'invalid_body');
-    if (typeof preset !== 'string' || !TELEMETRY_FILTER_PRESETS.includes(preset as TelemetryFilterPreset)) {
-      return refuse(400, 'invalid_body');
-    }
-    return runSettingsAction(authorized, (precondition) =>
-      deps.setFilter(destination, level as TelemetryLevel, preset as TelemetryFilterPreset, precondition),
-    );
-  }
-
-  async function setAdvanced(rawBody: unknown, authorized: () => boolean): Promise<TelemetryParityReply> {
-    if (!authorized()) return revoked();
-    if (!isPlainRecord(rawBody) || !hasOnlyBodyKeys(rawBody, new Set(['sampleRate', 'otlpTemporality']))) {
-      return refuse(400, 'invalid_body');
-    }
-    const keys = Object.keys(rawBody);
-    if (keys.length === 0) return refuse(400, 'invalid_body');
-    const input: AdvancedInput = {};
-    if ('sampleRate' in rawBody) {
-      if (typeof rawBody.sampleRate !== 'number' || !Number.isFinite(rawBody.sampleRate)
-        || rawBody.sampleRate <= 0 || rawBody.sampleRate > 1) {
-        return refuse(400, 'invalid_body');
-      }
-      input.sampleRate = rawBody.sampleRate;
-    }
-    if ('otlpTemporality' in rawBody) {
-      if (rawBody.otlpTemporality !== 'cumulative' && rawBody.otlpTemporality !== 'delta') {
-        return refuse(400, 'invalid_body');
-      }
-      input.otlpTemporality = rawBody.otlpTemporality as OtlpTemporality;
-    }
-    return runSettingsAction(authorized, (precondition) => deps.setAdvanced(input, precondition));
-  }
-
-  async function sendTest(rawBody: unknown, authorized: () => boolean): Promise<TelemetryParityReply> {
-    if (!authorized()) return revoked();
-    if (!isPlainRecord(rawBody) || !hasOnlyBodyKeys(rawBody, new Set(['destination']))) {
-      return refuse(400, 'invalid_body');
-    }
-    if (!isValidTelemetryDestinationKind(rawBody.destination)) return refuse(400, 'invalid_body');
-    // Once the precondition immediately before sendTestEvent passes, data may have
-    // left the machine regardless of whether the destination reports ok or an error.
-    let sendAttempted = false;
-    let report: TelemetryTestReport;
-    try {
-      report = await deps.sendTest(rawBody.destination, () => {
-        if (!authorized()) throw new RevokedBeforeCommitError();
-        sendAttempted = true;
-      });
-    } catch (err) {
-      if (err instanceof RevokedBeforeCommitError && !sendAttempted) return revoked();
-      if (sendAttempted && !authorized()) return committedAfterRevoke();
-      throw err;
-    }
-    const committed = sendAttempted || report.ok === true;
-    if (!authorized()) return committed ? committedAfterRevoke() : revoked();
-    return { status: 200, body: projectTestReport(report), ...(committed ? { committed: true } : {}) };
-  }
-
-  async function resetInstallId(rawBody: unknown, authorized: () => boolean): Promise<TelemetryParityReply> {
-    if (!authorized()) return revoked();
-    if (!isEmptyBody(rawBody)) return refuse(400, 'invalid_body');
-    return runSettingsAction(authorized, (precondition) => deps.resetInstallId(precondition));
-  }
-
-  async function clearOfflineQueue(rawBody: unknown, authorized: () => boolean): Promise<TelemetryParityReply> {
-    if (!authorized()) return revoked();
-    if (!isEmptyBody(rawBody)) return refuse(400, 'invalid_body');
-    let result: TelemetryActionResult;
-    try {
-      result = await deps.clearOfflineQueue(() => {
-        if (!authorized()) throw new RevokedBeforeCommitError();
-      });
-    } catch (err) {
-      if (err instanceof RevokedBeforeCommitError) return revoked();
-      throw err;
-    }
-    const committed = result.ok === true;
-    if (committed) deps.broadcastSnapshotRefresh();
-    if (!authorized()) return committed ? committedAfterRevoke() : revoked();
-    return { status: 200, body: projectActionResult(result), ...(committed ? { committed: true } : {}) };
-  }
-
-  async function deleteLocalData(rawBody: unknown, authorized: () => boolean): Promise<TelemetryParityReply> {
-    if (!authorized()) return revoked();
-    if (!isEmptyBody(rawBody)) return refuse(400, 'invalid_body');
-    return runSettingsAction(authorized, (precondition) => deps.deleteLocalData(precondition));
-  }
-
-  async function resumeExport(rawBody: unknown, authorized: () => boolean): Promise<TelemetryParityReply> {
-    if (!authorized()) return revoked();
-    if (!isEmptyBody(rawBody)) return refuse(400, 'invalid_body');
-    let committed = false;
-    const optIn = makeSettingsPrecondition(authorized, () => { committed = true; });
-    let result: TelemetryActionResult;
-    try {
-      result = await deps.resumeExport({
-        optIn,
-        isPreconditionError: (err) => err instanceof RevokedBeforeCommitError,
-        onCommitted: () => { committed = true; },
-      });
-    } catch (err) {
-      if (err instanceof RevokedBeforeCommitError && !committed) return revoked();
-      if (committed) {
-        deps.broadcastSnapshotRefresh();
-        if (!authorized()) return committedAfterRevoke();
-      }
-      throw err;
-    }
-    if (committed) deps.broadcastSnapshotRefresh();
-    if (!authorized()) return committed ? committedAfterRevoke() : revoked();
-    return { status: 200, body: projectActionResult(result), ...(committed ? { committed: true } : {}) };
-  }
-
-  async function readBackfillOffer(destinationRaw: string, authorized: () => boolean): Promise<TelemetryParityReply> {
-    if (!authorized()) return revoked();
-    const destination = decodeDestinationKind(destinationRaw);
-    if (!destination) return refuse(400, 'invalid_id');
-    const offer = await deps.getBackfillOffer(destination);
-    if (!authorized()) return revoked();
-    return { status: 200, body: { offer: projectBackfillOffer(offer) } };
-  }
-
-  async function startBackfill(destinationRaw: string, rawBody: unknown, authorized: () => boolean): Promise<TelemetryParityReply> {
-    if (!authorized()) return revoked();
-    const destination = decodeDestinationKind(destinationRaw);
-    if (!destination) return refuse(400, 'invalid_id');
-    if (!isPlainRecord(rawBody) || !hasOnlyBodyKeys(rawBody, new Set(['range'])) || !isValidBackfillRange(rawBody.range)) {
-      return refuse(400, 'invalid_body');
-    }
-    if (destination === 'framebriar') {
-      return { status: 200, body: { ok: false, reason: 'no_offer' } };
-    }
-    const currentStatus = await deps.getStatus();
-    if (!authorized()) return revoked();
-    const dest = currentStatus.destinations.find((d) => d.id === destination);
-    if (!currentStatus.consentAccepted || currentStatus.exportPaused || !dest?.enabled || !dest.active) {
-      return { status: 200, body: { ok: false, reason: 'no_offer' } };
-    }
-    let committed = false;
-    let result: { ok: boolean; reason?: string };
-    try {
-      result = await deps.startBackfill(destination, rawBody.range, {
-        check: () => {
-          if (!authorized()) throw new RevokedBeforeCommitError();
-        },
-        committed: () => {
-          committed = true;
-        },
-      });
-    } catch (err) {
-      if (err instanceof RevokedBeforeCommitError) return committed ? committedAfterRevoke() : revoked();
-      if (committed && !authorized()) return committedAfterRevoke();
-      throw err;
-    }
-    if (result.ok === true) committed = true;
-    if (!authorized()) return committed ? committedAfterRevoke() : revoked();
-    if (result.ok === true) return { status: 200, body: { ok: true }, committed: true };
-    const reason = typeof result.reason === 'string' && SAFE_BACKFILL_START_REASONS.has(result.reason)
-      ? result.reason
-      : 'unknown';
-    return { status: 200, body: { ok: false, reason }, ...(committed ? { committed: true } : {}) };
-  }
-
-  async function readBackfillStatus(destinationRaw: string, authorized: () => boolean): Promise<TelemetryParityReply> {
-    if (!authorized()) return revoked();
-    const destination = decodeDestinationKind(destinationRaw);
-    if (!destination) return refuse(400, 'invalid_id');
-    const status = await deps.getBackfillStatus(destination);
-    if (!authorized()) return revoked();
-    return { status: 200, body: { status: projectBackfillStatus(status) } };
-  }
-
-  async function cancelBackfill(destinationRaw: string, rawBody: unknown, authorized: () => boolean): Promise<TelemetryParityReply> {
-    if (!authorized()) return revoked();
-    const destination = decodeDestinationKind(destinationRaw);
-    if (!destination) return refuse(400, 'invalid_id');
-    if (!isEmptyBody(rawBody)) return refuse(400, 'invalid_body');
-    try {
-      await deps.cancelBackfill(destination, () => {
-        if (!authorized()) throw new RevokedBeforeCommitError();
-      });
-    } catch (err) {
-      if (err instanceof RevokedBeforeCommitError) return revoked();
-      throw err;
-    }
-    if (!authorized()) return committedAfterRevoke();
-    return { status: 200, body: { ok: true }, committed: true };
-  }
-
-  async function dismissBackfill(destinationRaw: string, rawBody: unknown, authorized: () => boolean): Promise<TelemetryParityReply> {
-    if (!authorized()) return revoked();
-    const destination = decodeDestinationKind(destinationRaw);
-    if (!destination) return refuse(400, 'invalid_id');
-    if (!isEmptyBody(rawBody)) return refuse(400, 'invalid_body');
-    try {
-      await deps.dismissBackfill(destination, () => {
-        if (!authorized()) throw new RevokedBeforeCommitError();
-      });
-    } catch (err) {
-      if (err instanceof RevokedBeforeCommitError) return revoked();
-      throw err;
-    }
-    if (!authorized()) return committedAfterRevoke();
-    return { status: 200, body: { ok: true }, committed: true };
-  }
+  // Export that wasn't paused resumes successfully without saving anything.
+  const resumeExport = change(emptyBody, (access) => saving(access, async (at) => ok(projectActionResult(await deps.resumeExport({
+    optIn: settingsGuard(at),
+    isPreconditionError: isRouteAnswer,
+    onCommitted: at.made,
+  }))), { shown: deps.broadcastSnapshotRefresh }));
 
   return {
     readStatus,
@@ -847,87 +427,19 @@ export function createAnnexTelemetryParityHost(deps: AnnexTelemetryParityDeps) {
     clearOfflineQueue,
     deleteLocalData,
     resumeExport,
-    readBackfillOffer,
-    startBackfill,
-    readBackfillStatus,
-    cancelBackfill,
-    dismissBackfill,
   };
 }
 
 /** Builds the default host wired with lazy dynamic imports (never eager telemetry service loads). */
 export function createDefaultAnnexTelemetryParityHost(broadcastSnapshotRefresh: () => void) {
+  const control = () => import('../telemetry/control');
   return createAnnexTelemetryParityHost({
-    getStatus: async () => (await import('../telemetry/control')).getStatus(),
-    saveAzure: async (connectionString, ack, preconditions) => {
-      const control = await import('../telemetry/control');
-      if (preconditions) return control.saveAzureConnectionString(connectionString, ack, preconditions);
-      return ack !== undefined
-        ? control.saveAzureConnectionString(connectionString, ack)
-        : control.saveAzureConnectionString(connectionString);
-    },
-    clearAzure: async (preconditions) => {
-      const control = await import('../telemetry/control');
-      return preconditions ? control.clearAzureConnectionString(preconditions) : control.clearAzureConnectionString();
-    },
-    saveOtlp: async (input, ack, preconditions) => {
-      const control = await import('../telemetry/control');
-      if (preconditions) return control.saveOtlpConfig(input, ack, preconditions);
-      return ack !== undefined
-        ? control.saveOtlpConfig(input, ack)
-        : control.saveOtlpConfig(input);
-    },
-    clearOtlp: async (preconditions) => {
-      const control = await import('../telemetry/control');
-      return preconditions ? control.clearOtlpConfig(preconditions) : control.clearOtlpConfig();
-    },
-    setFilter: async (destinationId, level, preset, precondition) => {
-      const control = await import('../telemetry/control');
-      return precondition ? control.setFilter(destinationId, level, preset, precondition) : control.setFilter(destinationId, level, preset);
-    },
-    setAdvanced: async (input, precondition) => {
-      const control = await import('../telemetry/control');
-      return precondition ? control.setAdvanced(input, precondition) : control.setAdvanced(input);
-    },
-    sendTest: async (destinationId, precondition) => {
-      const control = await import('../telemetry/control');
-      return precondition ? control.sendTest(destinationId, precondition) : control.sendTest(destinationId);
-    },
-    getPreview: async () => (await import('../telemetry/control')).getPreview(),
-    resetInstallId: async (precondition) => {
-      const control = await import('../telemetry/control');
-      return precondition ? control.resetInstallId(precondition) : control.resetInstallId();
-    },
-    clearOfflineQueue: async (precondition) => {
-      const control = await import('../telemetry/control');
-      return precondition ? control.clearOfflineQueue(precondition) : control.clearOfflineQueue();
-    },
-    deleteLocalData: async (precondition) => {
-      const control = await import('../telemetry/control');
-      return precondition ? control.deleteLocalData(precondition) : control.deleteLocalData();
-    },
-    resumeExport: async (preconditions) => {
-      const control = await import('../telemetry/control');
-      return preconditions ? control.resumeExport(preconditions) : control.resumeExport();
-    },
-    getBackfillOffer: async (destinationId) => (await import('../telemetry/backfill')).getBackfillOffer(destinationId),
-    startBackfill: async (destinationId, range, precondition) => {
-      const backfill = await import('../telemetry/backfill');
-      return precondition
-        ? backfill.startBackfill(destinationId, range, undefined, precondition)
-        : backfill.startBackfill(destinationId, range);
-    },
-    getBackfillStatus: async (destinationId) => (await import('../telemetry/backfill')).getBackfillStatus(destinationId),
-    cancelBackfill: async (destinationId, precondition) => {
-      const backfill = await import('../telemetry/backfill');
-      precondition?.();
-      backfill.cancelBackfill(destinationId);
-    },
-    dismissBackfill: async (destinationId, precondition) => {
-      const backfill = await import('../telemetry/backfill');
-      precondition?.();
-      backfill.dismissBackfill(destinationId);
-    },
+    ...lazyFunctions(control, 'getStatus', 'setFilter', 'setAdvanced', 'sendTest', 'getPreview', 'resetInstallId',
+      'clearOfflineQueue', 'deleteLocalData', 'resumeExport'),
+    saveAzure: async (...args) => (await control()).saveAzureConnectionString(...args),
+    clearAzure: async (...args) => (await control()).clearAzureConnectionString(...args),
+    saveOtlp: async (...args) => (await control()).saveOtlpConfig(...args),
+    clearOtlp: async (...args) => (await control()).clearOtlpConfig(...args),
     broadcastSnapshotRefresh,
   });
 }

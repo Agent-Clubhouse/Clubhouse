@@ -68,7 +68,7 @@ import {
   type VoiceChannelDelivery,
 } from './dispatcher-channel';
 import { createGroupChatDelivery, _resetDispatcherNewsForTesting, getNewsStatePath } from './dispatcher-news';
-import { _resetDispatcherRequestsForTesting, beginWorkRequestRecovery, _whenRequestsSavedForTesting, getRequest, getRequests, getRequestsPath, noteRequestDone } from './dispatcher-requests';
+import { _resetDispatcherRequestsForTesting, beginWorkRequestRecovery, whenRequestsSaved, getRequest, getRequests, getRequestsPath, noteRequestDone } from './dispatcher-requests';
 
 h.base = fs.mkdtempSync(path.join(os.tmpdir(), 'dispatcher-channel-test-'));
 afterAll(() => removeTestTempDirSync(h.base));
@@ -153,7 +153,7 @@ describe('handing work from the chat to the Dispatcher (#3036)', () => {
     expect(recovery.finish([], [request.id])).toEqual([request.id]);
     expect(getRequest(request.id)).toMatchObject({ status: 'failed', outcomeUnknown: true });
     expect(vi.mocked(deliverToDispatcher).mock.calls.filter(([input]) => input.taskId === request.id)).toHaveLength(1);
-    await _whenRequestsSavedForTesting();
+    await whenRequestsSaved();
   });
 
   it('forgets a request whose delivery threw', async () => {

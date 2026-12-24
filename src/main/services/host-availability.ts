@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'crypto';
 import { parseHostAvailabilityChange, type HostAvailability, type HostAvailabilityResult } from '../../shared/host-availability';
+import { serialQueue } from '../util/serial-queue';
 
 export interface HostAvailabilityAdapter {
   platform: string;
@@ -19,7 +20,7 @@ export class HostAvailabilityService {
   private requested = false;
   private blocker: number | undefined;
   private untrackedBlocker = false;
-  private serial: Promise<unknown> = Promise.resolve();
+  private readonly serial = serialQueue();
   constructor(private readonly adapter: HostAvailabilityAdapter) {}
 
   read(): HostAvailability {
@@ -55,7 +56,7 @@ export class HostAvailabilityService {
   change(raw: unknown, assertCurrent: () => void): Promise<HostAvailabilityResult> {
     const change = parseHostAvailabilityChange(raw);
     if (!change) return Promise.reject(new HostAvailabilityError('invalid_availability_change'));
-    const run = this.serial.catch(() => {}).then(() => {
+    return this.serial(() => {
       const current = () => {
         try { assertCurrent(); } catch { throw new HostAvailabilityError('availability_authorization_changed'); }
       };
@@ -100,7 +101,5 @@ export class HostAvailabilityService {
         ...(uncertain || !matched ? { reason: uncertain ? 'os-change-unconfirmed' as const
           : availability.startAtLogin.status === 'requires-approval' && change.key === 'startAtLogin' ? 'os-approval-required' as const : 'os-state-unconfirmed' as const } : {}) };
     });
-    this.serial = run;
-    return run;
   }
 }

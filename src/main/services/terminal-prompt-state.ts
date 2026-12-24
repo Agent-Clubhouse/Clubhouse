@@ -3,6 +3,7 @@ import { createHash } from 'crypto';
 import { ANTIGRAVITY_PROVIDER_ID, antigravityHooksSupported } from '../../shared/providers/antigravity';
 import { providerDescriptor } from '../../shared/providers/descriptors';
 import type { AgentDetailedStatus, TerminalPrompt, TerminalPromptKind } from '../../shared/types';
+import { listenerSet } from '../util/listener-set';
 
 // Recognition is bounded to the current screen, never scrollback. Patterns are
 // deliberately provider-specific; labels never interpolate any terminal text.
@@ -90,17 +91,9 @@ const readsScreen = (provider: string) => !providerDescriptor(provider)?.termina
 
 /** No input delivery or approval resolution: this module only tracks visibility. */
 export class TerminalPromptState {
-  private readonly listeners = new Set<(agentId: string) => void>();
-  onChange(listener: (agentId: string) => void): () => void {
-    this.listeners.add(listener);
-    return () => { this.listeners.delete(listener); };
-  }
-  private changed(agentId: string): void {
-    for (const listener of this.listeners) {
-      try { listener(agentId); }
-      catch { appLog('core:annex', 'warn', 'Terminal prompt subscriber failed'); }
-    }
-  }
+  private readonly listeners = listenerSet<[agentId: string]>(() => { appLog('core:annex', 'warn', 'Terminal prompt subscriber failed'); });
+  readonly onChange = this.listeners.on;
+  private readonly changed = this.listeners.emit;
   private readonly prompts = new Map<string, AgentDetailedStatus>();
   /** When Working was last reported from a screen. */
   private readonly working = new Map<string, number>();

@@ -116,6 +116,74 @@ describe('device-local helper eval lifecycle', () => {
   });
 });
 
+describe('review facts the parent gives at hand_off', () => {
+  const handoff = () => ({ how: 'pushed' as const, at: new Date(now).toISOString(), note: 'Done' });
+
+  it('stay unknown unless given, and a later hand-off without them keeps them', async () => {
+    await start();
+    await store.handoff('helper', handoff());
+    expect((await store.read('helper'))?.outcome).not.toHaveProperty('reviewRounds');
+    expect((await store.read('helper'))?.outcome).not.toHaveProperty('verdict');
+    await store.handoff('helper', handoff(), undefined, { reviewRounds: 0, verdict: 'accepted' });
+    await store.handoff('helper', handoff());
+    expect((await store.read('helper'))?.outcome).toMatchObject({ reviewRounds: 0, verdict: 'accepted' });
+  });
+
+  it('drops a verdict once the helper is woken and handed off again without one', async () => {
+    await start();
+    await store.handoff('helper', handoff(), undefined, { verdict: 'accepted' });
+    await store.wake('helper');
+    expect((await store.read('helper'))?.outcome.verdict).toBe('accepted');
+    await store.handoff('helper', handoff());
+    expect((await store.read('helper'))?.outcome).not.toHaveProperty('verdict');
+    await store.handoff('helper', handoff(), undefined, { verdict: 'rejected' });
+    await store.handoff('helper', handoff());
+    expect((await store.read('helper'))?.outcome.verdict).toBe('rejected');
+  });
+
+  it('drops review rounds once the helper is woken and handed off again without them', async () => {
+    await start();
+    await store.handoff('helper', handoff(), undefined, { reviewRounds: 3 });
+    await store.wake('helper');
+    expect((await store.read('helper'))?.outcome.reviewRounds).toBe(3);
+    await store.handoff('helper', handoff());
+    expect((await store.read('helper'))?.outcome).not.toHaveProperty('reviewRounds');
+    await store.writeCloseout('helper', { summary: 'Done', reviewFeedback: { rounds: 5 } });
+    await store.handoff('helper', handoff());
+    expect((await store.read('helper'))?.outcome.reviewRounds).toBe(5);
+  });
+
+  it('takes the count in a closeout written after a wake over the parent\'s earlier one', async () => {
+    await start();
+    await store.handoff('helper', handoff(), undefined, { reviewRounds: 3 });
+    await store.wake('helper');
+    expect((await store.writeCloseout('helper', { summary: 'Done' })).reviewRounds).toBeNull();
+    expect((await store.writeCloseout('helper', { summary: 'Done', reviewFeedback: { rounds: 4 } })).reviewRounds).toBe(4);
+    await store.handoff('helper', handoff());
+    expect((await store.read('helper'))?.outcome.reviewRounds).toBe(4);
+  });
+
+  it('win over the rounds in a closeout, before or after it', async () => {
+    await start();
+    await store.writeCloseout('helper', { summary: 'Done', reviewFeedback: { rounds: 1 } });
+    expect((await store.read('helper'))?.outcome.reviewRounds).toBe(1);
+    await store.handoff('helper', handoff(), undefined, { reviewRounds: 3 });
+    await store.writeCloseout('helper', { summary: 'Done', reviewFeedback: { rounds: 2 } });
+    expect((await store.read('helper'))?.outcome.reviewRounds).toBe(3);
+  });
+
+  it('loads and updates a record from before these fields existed', async () => {
+    await start();
+    const record = (await store.read('helper'))!;
+    Object.assign(record.execution, { turns: 0, turnsWithoutUsage: 0 });
+    await fsp.writeFile(path.join(store.root, segment(NOW)), `${JSON.stringify(record)}\n`);
+    const reopened = new HelperEvalsStore({ baseDir, now: () => now });
+    expect(await reopened.read('helper')).toEqual(record);
+    await reopened.handoff('helper', handoff(), undefined, { verdict: 'rejected' });
+    expect(await reopened.read('helper')).toMatchObject({ schemaVersion: 1, execution: { turns: 0 }, outcome: { verdict: 'rejected' } });
+  });
+});
+
 describe('pre-write scrubbing and confinement', () => {
   it('writes no secrets, home paths, or full task transcript in any monthly record or index', async () => {
     const secret = 'ghp_abcdefghijklmnopqrstuvwxyz1234567890';

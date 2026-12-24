@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import type { GroupProjectRosterMember, GroupProjectRosterView } from '../../../shared/group-project-roster';
 import { namesGroup } from '../../../shared/group-change-events';
+import { readThen } from '../../hooks/useRead';
 import { useAnnexClientStore } from '../../stores/annexClientStore';
 import { useGroupProjectStore } from '../../stores/groupProjectStore';
 
@@ -56,15 +57,12 @@ export function useGroupRoster(groupProjectId: string, reload: unknown): GroupPr
   }, [told]);
 
   useEffect(() => { setRoster(null); }, [groupProjectId]);
-  useEffect(() => {
-    let active = true;
-    Promise.resolve().then(() => window.clubhouse.groupProject.getRoster(groupProjectId)).then(
-      (result) => { if (active) setRoster(result ?? null); },
-      // telemetry-exempt: with no roster the section shows only what it already knows, labelled as such.
-      () => { if (active) setRoster(null); },
-    );
-    return () => { active = false; };
-  }, [groupProjectId, reload, seq, state, hostTells, tick]);
+  useEffect(() => readThen(
+    () => window.clubhouse.groupProject.getRoster(groupProjectId),
+    (result) => setRoster(result ?? null),
+    // With no roster the section shows only what it already knows, labelled as such.
+    () => setRoster(null),
+  ), [groupProjectId, reload, seq, state, hostTells, tick]);
   return useMemo(() => (told && roster?.status === 'available' && roster.source !== 'host' ? { ...roster, followed: true } : roster), [told, roster]);
 }
 

@@ -20,7 +20,9 @@ import {
   MAX_MOVE_HANDOFF_SUMMARY_CHARS,
   writeMoveHandoff,
 } from '../../provider-move-handoff';
+import { guardedAnswer } from '../guarded-answer';
 import { compactResult, errorResult } from '../tool-result';
+import { objectSchema, stringField } from '../input-schema';
 
 export function registerMoveHandoffTools(): void {
   // Spelled out: the telemetry tool list test reads registrations from source.
@@ -31,18 +33,9 @@ export function registerMoveHandoffTools(): void {
         'Write your in-flight work, decisions, open items, and next steps to Clubhouse app data before sleeping for a provider move. ' +
         'Automatically snapshots your live owned helpers and read-only worktree status without modifying any repository files. ' +
         'Required before a handoff-gated provider switch can proceed, and delivered into your fresh session on wake.',
-      inputSchema: {
-        type: 'object',
-        properties: {
-          summary: {
-            type: 'string',
-            minLength: 1,
-            maxLength: MAX_MOVE_HANDOFF_SUMMARY_CHARS,
-            description: 'Your in-flight work, key decisions, open items, and next steps for the next session.',
-          },
-        },
-        required: ['summary'],
-      },
+      inputSchema: objectSchema({
+        summary: stringField('Your in-flight work, key decisions, open items, and next steps for the next session.', { minLength: 1, maxLength: MAX_MOVE_HANDOFF_SUMMARY_CHARS }),
+      }, ['summary']),
     },
     async (agentId, args): Promise<McpToolResult> => {
       const refusal = checkLocalOnlyTool('write_move_handoff', !!(currentRemoteCaller() || remoteAskOrigin()));
@@ -66,7 +59,7 @@ export function registerMoveHandoffTools(): void {
         return errorResult('Only durable agents can write a provider-move handoff.');
       }
 
-      try {
+      return guardedAnswer('write_move_handoff', agentId, async () => {
         const result = await writeMoveHandoff(agentId, registration.projectPath, rawSummary);
         appLog('core:mcp', 'info', 'write_move_handoff: saved', {
           meta: {
@@ -84,12 +77,7 @@ export function registerMoveHandoffTools(): void {
           helperCount: result.helperCount,
           dirtyFiles: result.dirtyFiles,
         });
-      } catch (err) {
-        const message = err instanceof Error ? err.message : String(err);
-        // telemetry-exempt: logged without summary content; error reaches caller as tool result.
-        appLog('core:mcp', 'warn', 'write_move_handoff failed', { meta: { agentId, error: message } });
-        return errorResult(`Could not write move handoff: ${message}`);
-      }
+      }, { prefix: 'Could not write move handoff: ' });
     },
     { group: 'agentMoveHandoff', grant: { actions: ['agent.read'], target: 'self' } },
   );

@@ -31,10 +31,11 @@ import { getAgentCwd } from './agent-registry';
 import { onChatEvent } from './agent-runtime/chat-event-bus';
 import { publishAppEvent, type AppEventInput } from './app-event-bus';
 import { noteAgentToolCall, recentGitCommands, type GitCommandRecord, type GitVerb } from './git-command-log';
+import { logFailure } from './log-failure';
 import { appLog } from './log-service';
 import { beginOperation, trackOperation } from './main-stall-monitor';
 import * as projectStore from './project-store';
-import { every } from './timing';
+import { every, pendingCall } from './timing';
 import { fsWatch, watchWithBackstop, type BackstopWatch, type WatchFn } from './watch-with-backstop';
 
 export const GIT_WATCH_DEBOUNCE_MS = 500;
@@ -72,6 +73,9 @@ export interface GitDirs {
   commonDir: string;
 }
 
+/** A file's text, or null for one that isn't there or can't be read. */
+const readText = (file: string): Promise<string | null> => fsp.readFile(file, 'utf-8').catch((): null => null);
+
 /**
  * The git dirs of a worktree. A main worktree's `.git` is a directory; a
  * linked worktree's is a file `gitdir: <common>/worktrees/<name>`, and that
@@ -90,26 +94,14 @@ export async function resolveGitDirs(worktreePath: string): Promise<GitDirs | nu
   if (stat.isDirectory()) {
     gitDir = dotGit;
   } else if (stat.isFile()) {
-    let text: string;
-    try {
-      text = await fsp.readFile(dotGit, 'utf-8');
-    } catch {
-      // telemetry-exempt: an unreadable .git file is not a repo we can watch
-      return null;
-    }
-    const m = /^gitdir:\s*(.+?)\s*$/m.exec(text);
+    const m = /^gitdir:\s*(.+?)\s*$/m.exec(await readText(dotGit) ?? '');
     if (!m) return null;
     gitDir = path.resolve(worktreePath, m[1]);
   } else {
     return null;
   }
-  let commonDir = gitDir;
-  try {
-    const common = (await fsp.readFile(path.join(gitDir, 'commondir'), 'utf-8')).trim();
-    if (common) commonDir = path.resolve(gitDir, common);
-  } catch {
-    // telemetry-exempt: no commondir file means a main worktree
-  }
+  // No commondir file means a main worktree.
+  const commonDir = path.resolve(gitDir, (await readText(path.join(gitDir, 'commondir')) ?? '').trim());
   // Real paths, so a project root and its worktrees agree on the common dir
   // (git writes real paths into a worktree's .git file; a project path may
   // go through a symlink, such as /var on macOS).
@@ -119,12 +111,7 @@ export async function resolveGitDirs(worktreePath: string): Promise<GitDirs | nu
 
 /** True when the repo keeps its refs in reftable, which this watcher can't read. */
 export async function isReftableRepo(commonDir: string): Promise<boolean> {
-  try {
-    const config = await fsp.readFile(path.join(commonDir, 'config'), 'utf-8');
-    if (/^\s*refstorage\s*=\s*reftable\s*$/im.test(config)) return true;
-  } catch {
-    // telemetry-exempt: no config; fall through to the folder check
-  }
+  if (/^\s*refstorage\s*=\s*reftable\s*$/im.test(await readText(path.join(commonDir, 'config')) ?? '')) return true;
   try {
     return (await fsp.stat(path.join(commonDir, 'reftable'))).isDirectory();
   } catch {
@@ -186,12 +173,9 @@ async function walkRefs(dir: string, prefix: string, refs: Map<string, string>, 
     if (e.isDirectory()) {
       await walkRefs(full, ref, refs, dirs);
     } else if (e.isFile() && !e.name.endsWith('.lock')) {
-      try {
-        const value = (await fsp.readFile(full, 'utf-8')).trim();
-        if (SHA_RE.test(value)) refs.set(ref, value);
-      } catch {
-        // telemetry-exempt: gone between readdir and read; the packed value (if any) stands
-      }
+      // Gone between readdir and read: the packed value (if any) stands.
+      const value = (await readText(full) ?? '').trim();
+      if (SHA_RE.test(value)) refs.set(ref, value);
     }
   }
 }
@@ -213,12 +197,8 @@ export async function readRefs(commonDir: string): Promise<RefRead> {
   }
   await walkRefs(path.join(commonDir, 'refs', 'heads'), 'refs/heads', refs, dirs);
   await walkRefs(path.join(commonDir, 'refs', 'remotes'), 'refs/remotes', refs, dirs);
-  try {
-    for (const [ref, sha] of parsePackedRefs(await fsp.readFile(path.join(commonDir, 'packed-refs'), 'utf-8'))) {
-      if (!refs.has(ref)) refs.set(ref, sha);
-    }
-  } catch {
-    // telemetry-exempt: no packed-refs yet
+  for (const [ref, sha] of parsePackedRefs(await readText(path.join(commonDir, 'packed-refs')) ?? '')) {
+    if (!refs.has(ref)) refs.set(ref, sha);
   }
   return { ok: true, refs, dirs };
 }
@@ -350,7 +330,7 @@ interface Group {
   refDirs: string[];
   pollsSinceRead: number;
   watchers: Map<string, BackstopWatch>;
-  timer: ReturnType<typeof setTimeout> | null;
+  rescan: ReturnType<typeof pendingCall>;
   scanning: Promise<void> | null;
   updating: Promise<void> | null;
   dirty: boolean;
@@ -366,7 +346,6 @@ export interface GitWatcherOptions {
   publish?: (event: AppEventInput) => void;
   debounceMs?: number;
   maxRepos?: number;
-  maxDirsPerRepo?: number;
   /** Where an agent's commands run when the tool call didn't say. */
   agentCwd?: (agentId: string) => string | undefined;
   recentCommands?: (now: number) => readonly GitCommandRecord[];
@@ -429,7 +408,6 @@ export class GitWatcher {
   private readonly publish: (event: AppEventInput) => void;
   private readonly debounceMs: number;
   private readonly maxRepos: number;
-  private readonly maxDirs: number;
   private readonly agentCwd: (agentId: string) => string | undefined;
   private readonly recentCommands: (now: number) => readonly GitCommandRecord[];
   private readonly now: () => number;
@@ -453,7 +431,6 @@ export class GitWatcher {
     this.publish = opts.publish ?? publishAppEvent;
     this.debounceMs = opts.debounceMs ?? GIT_WATCH_DEBOUNCE_MS;
     this.maxRepos = opts.maxRepos ?? MAX_WATCHED_REPOS;
-    this.maxDirs = opts.maxDirsPerRepo ?? MAX_DIRS_PER_REPO;
     this.agentCwd = opts.agentCwd ?? (() => undefined);
     this.recentCommands = opts.recentCommands ?? recentGitCommands;
     this.now = opts.now ?? Date.now;
@@ -512,15 +489,11 @@ export class GitWatcher {
     if (this.closed) return;
     const startedAt = performance.now();
     const before = { created: this.watchersCreated, closed: this.watchersClosed, syncMs: this.watchSyncMs };
-    const counts = { added: 0, removed: 0, kept: 0, repos: 0, watched: 0 };
+    const counts = { repos: 0, watched: 0, groupsAdded: 0, groupsRemoved: 0, groupsKept: 0 };
     await trackOperation('git watcher rebuild', () => this.rebuild(paths, counts));
     if (this.closed) return;
     const stats: RebuildStats = {
-      repos: counts.repos,
-      watched: counts.watched,
-      groupsAdded: counts.added,
-      groupsRemoved: counts.removed,
-      groupsKept: counts.kept,
+      ...counts,
       watchersCreated: this.watchersCreated - before.created,
       watchersClosed: this.watchersClosed - before.closed,
       watchSyncMs: Math.round(this.watchSyncMs - before.syncMs),
@@ -532,7 +505,7 @@ export class GitWatcher {
 
   private async rebuild(
     paths: readonly string[],
-    counts: { added: number; removed: number; kept: number; repos: number; watched: number },
+    counts: Pick<RebuildStats, 'repos' | 'watched' | 'groupsAdded' | 'groupsRemoved' | 'groupsKept'>,
   ): Promise<void> {
     const unique = new Map<string, string>();
     for (const p of paths) if (p && !unique.has(keyOf(p))) unique.set(keyOf(p), p);
@@ -585,14 +558,14 @@ export class GitWatcher {
       if (!wanted.has(key)) {
         this.dispose(g);
         this.groups.delete(key);
-        counts.removed++;
+        counts.groupsRemoved++;
       }
     }
     const scans: Promise<void>[] = [];
     for (const [key, w] of wanted) {
       const existing = this.groups.get(key);
       if (existing) {
-        counts.kept++;
+        counts.groupsKept++;
         const same = existing.paths.size === w.paths.size
           && [...w.paths.values()].every((p) => existing.paths.get(p.key)?.gitDir === p.gitDir);
         if (!same) scans.push(this.updateWorktrees(existing, w.paths));
@@ -601,10 +574,10 @@ export class GitWatcher {
         const g: Group = {
           key, commonDir: w.commonDir, paths: w.paths, snapshot: null,
           signature: null, signaturePaths: [], refDirs: [], pollsSinceRead: 0, watchers: new Map(),
-          timer: null, scanning: null, updating: null, dirty: false, wantFull: false, disposed: false, dirCapLogged: false,
+          rescan: pendingCall(() => void this.scan(g, true)), scanning: null, updating: null, dirty: false, wantFull: false, disposed: false, dirCapLogged: false,
         };
         this.groups.set(key, g);
-        counts.added++;
+        counts.groupsAdded++;
         scans.push(this.scan(g, true));
       }
     }
@@ -649,15 +622,10 @@ export class GitWatcher {
       const ref = `refs/heads/${head.branch}`;
       // Each joining worktree needs its own baseline: refreshing the shared
       // refs here would hide a concurrent commit in an existing worktree.
-      let sha: string | undefined;
-      try {
-        sha = (await fsp.readFile(path.join(g.commonDir, ref), 'utf-8')).trim();
-      } catch {
-        // telemetry-exempt: a new worktree can check out a packed branch
-        if (!packed) {
-          packed = await fsp.readFile(path.join(g.commonDir, 'packed-refs'), 'utf-8')
-            .then(parsePackedRefs, () => new Map<string, string>());
-        }
+      let sha = (await readText(path.join(g.commonDir, ref)))?.trim();
+      if (sha === undefined) {
+        // A new worktree can check out a packed branch.
+        packed ??= parsePackedRefs(await readText(path.join(g.commonDir, 'packed-refs')) ?? '');
         sha = packed.get(ref);
       }
       worktrees.set(wp.key, { branch: head.branch, lastBranch: head.branch, baselineSha: sha && SHA_RE.test(sha) ? sha : null });
@@ -673,8 +641,7 @@ export class GitWatcher {
 
   private dispose(g: Group): void {
     g.disposed = true;
-    if (g.timer) clearTimeout(g.timer);
-    g.timer = null;
+    g.rescan.clear();
     for (const w of g.watchers.values()) w.stop();
     g.watchers.clear();
   }
@@ -696,12 +663,8 @@ export class GitWatcher {
 
   private schedule(g: Group): void {
     if (g.disposed) return;
-    if (g.timer) clearTimeout(g.timer);
-    g.timer = setTimeout(() => {
-      g.timer = null;
-      void this.scan(g, true);
-    }, this.debounceMs);
-    g.timer.unref?.();
+    g.rescan.clear();
+    g.rescan.start(this.debounceMs);
   }
 
   private scan(g: Group, full: boolean): Promise<void> {
@@ -721,9 +684,7 @@ export class GitWatcher {
           await this.scanOnce(g, fullRead);
         } catch (err) {
           // telemetry-exempt: logged; the next change scans again
-          appLog('core:app-events', 'warn', 'The git watcher could not read a repo', {
-            meta: { commonDir: g.commonDir, error: err instanceof Error ? err.message : String(err) },
-          });
+          logFailure('core:app-events', 'The git watcher could not read a repo', err, { commonDir: g.commonDir });
         }
       } while (g.dirty && !g.disposed);
     };
@@ -732,20 +693,15 @@ export class GitWatcher {
   }
 
   private async readHead(g: Group, wp: WatchedPath): Promise<{ branch: string | null } | null> {
-    try {
-      return { branch: parseHead(await fsp.readFile(path.join(wp.gitDir, 'HEAD'), 'utf-8')) };
-    } catch {
-      // telemetry-exempt: the worktree may have moved its admin folder; resolve again once
-    }
+    const text = await readText(path.join(wp.gitDir, 'HEAD'));
+    if (text !== null) return { branch: parseHead(text) };
+    // The worktree may have moved its admin folder; resolve again once.
     const dirs = await resolveGitDirs(wp.path);
     if (!dirs || keyOf(dirs.commonDir) !== g.key || dirs.gitDir === wp.gitDir) return null;
     wp.gitDir = dirs.gitDir;
-    try {
-      return { branch: parseHead(await fsp.readFile(path.join(wp.gitDir, 'HEAD'), 'utf-8')) };
-    } catch {
-      // telemetry-exempt: unreadable HEAD (mid-removal); the caller keeps what it had
-      return null;
-    }
+    // Still unreadable (mid-removal): the caller keeps what it had.
+    const moved = await readText(path.join(wp.gitDir, 'HEAD'));
+    return moved === null ? null : { branch: parseHead(moved) };
   }
 
   private async scanOnce(g: Group, full: boolean): Promise<void> {
@@ -822,14 +778,14 @@ export class GitWatcher {
       }
     }
     let want = [...new Set(ordered)];
-    if (want.length > this.maxDirs) {
+    if (want.length > MAX_DIRS_PER_REPO) {
       if (!g.dirCapLogged) {
         appLog('core:app-events', 'warn', 'Too many ref directories for the git watcher; some branches may be late', {
-          meta: { commonDir: g.commonDir, dirs: want.length, watched: this.maxDirs },
+          meta: { commonDir: g.commonDir, dirs: want.length, watched: MAX_DIRS_PER_REPO },
         });
         g.dirCapLogged = true;
       }
-      want = want.slice(0, this.maxDirs);
+      want = want.slice(0, MAX_DIRS_PER_REPO);
     }
     const wantSet = new Set(want);
     for (const [dir, w] of g.watchers) {
@@ -953,7 +909,7 @@ export class GitWatcher {
 /** How long to gather project and agent config changes before re-reading the paths. */
 const REFRESH_DEBOUNCE_MS = 1_000;
 
-let active: { watcher: GitWatcher; unsubs: Array<() => void>; timer: ReturnType<typeof setTimeout> | null } | null = null;
+let active: { watcher: GitWatcher; unsubs: Array<() => void> } | null = null;
 /** Where each durable agent works: its worktree, or the project root. */
 const agentHomes = new Map<string, string>();
 
@@ -996,28 +952,22 @@ async function refresh(): Promise<void> {
     await current.watcher.setPaths(paths);
   } catch (err) {
     // telemetry-exempt: logged; the next project or agent change refreshes again
-    appLog('core:app-events', 'warn', 'The git watcher could not refresh its repos', {
-      meta: { error: err instanceof Error ? err.message : String(err) },
-    });
+    logFailure('core:app-events', 'The git watcher could not refresh its repos', err);
   }
 }
 
+const nextRefresh = pendingCall(() => void refresh());
 function scheduleRefresh(): void {
-  const current = active;
-  if (!current) return;
-  if (current.timer) clearTimeout(current.timer);
-  current.timer = setTimeout(() => {
-    current.timer = null;
-    void refresh();
-  }, REFRESH_DEBOUNCE_MS);
-  current.timer.unref?.();
+  if (!active) return;
+  nextRefresh.clear();
+  nextRefresh.start(REFRESH_DEBOUNCE_MS);
 }
 
 /** Start watching every project and agent worktree. Resolves once the baselines are read. */
 export async function startGitWatcher(options: Omit<GitWatcherOptions, 'agentCwd'> = {}): Promise<void> {
   if (active) return;
   const watcher = new GitWatcher({ ...options, agentCwd: (id) => getAgentCwd(id) ?? agentHomes.get(id) });
-  active = { watcher, unsubs: [], timer: null };
+  active = { watcher, unsubs: [] };
   active.unsubs.push(
     projectStore.onProjectsChanged(scheduleRefresh),
     onAgentConfigChanged(scheduleRefresh),
@@ -1031,7 +981,7 @@ export async function startGitWatcher(options: Omit<GitWatcherOptions, 'agentCwd
 
 export function stopGitWatcher(): void {
   if (!active) return;
-  if (active.timer) clearTimeout(active.timer);
+  nextRefresh.clear();
   for (const u of active.unsubs) u();
   active.watcher.close();
   active = null;

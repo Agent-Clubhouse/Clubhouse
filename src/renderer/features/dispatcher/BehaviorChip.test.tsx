@@ -8,7 +8,7 @@ import { useOrchestratorStore } from '../../stores/orchestratorStore';
 import { useUIStore } from '../../stores/uiStore';
 import { Composer, type ComposerProps } from '../agents/chat/Composer';
 import { BehaviorChip, DispatcherBehaviorChip } from './BehaviorChip';
-import { dispatcherBehaviorLevel, useDispatcherStore } from './dispatcherStore';
+import { useDispatcherStore } from './dispatcherStore';
 
 const STANDARD: DispatcherBehaviorState = { level: 'standard', provider: 'claude-code', auto: { ready: true } };
 const ON: DispatcherState = {
@@ -111,7 +111,6 @@ describe('DispatcherBehaviorChip: in step with main', () => {
     // Settings saved Light: main's broadcast reaches the store.
     act(() => useDispatcherStore.getState().setState({ ...ON, behavior: { ...STANDARD, level: 'light' } }));
     expect(chip().getAttribute('data-level')).toBe('light');
-    expect(dispatcherBehaviorLevel()).toBe('light');
     // A pick here goes through main.
     fireEvent.click(chip());
     await act(async () => { fireEvent.click(screen.getByTestId('dispatcher-behavior-thorough')); });
@@ -153,11 +152,10 @@ describe('DispatcherBehaviorChip: in step with main', () => {
     expect(useUIStore.getState()).toMatchObject({ explorerTab: 'settings', settingsContext: 'app', settingsSubPage: 'smart-selection', dispatcherOpen: false });
   });
 
-  it('renders nothing until main\'s state lands, and the level reads Standard meanwhile', () => {
+  it('renders nothing until main\'s state lands', () => {
     useDispatcherStore.getState().setState(null);
     const { container } = render(<DispatcherBehaviorChip />);
     expect(container.innerHTML).toBe('');
-    expect(dispatcherBehaviorLevel()).toBe('standard');
   });
 });
 
@@ -166,7 +164,6 @@ describe('Composer with a Behavior chip', () => {
     agentName: 'Dispatcher',
     capabilities: { ...MINIMAL_CHAT_CAPABILITIES, modelSwitch: 'live', effortSwitch: 'live', liveLevels: ['ask', 'auto'] },
     running: false,
-    level: 'ask',
     model: 'opus',
     effort: 'high',
     models: [{ id: 'opus', label: 'Opus' }],
@@ -176,21 +173,20 @@ describe('Composer with a Behavior chip', () => {
     onTextChange: vi.fn(),
     onSend: vi.fn(),
     onStop: vi.fn(),
-    onLevelChange: vi.fn(),
     onModelChange: vi.fn(),
   };
 
   it('takes the place of the permission, model and effort pickers', () => {
-    render(<Composer {...props} behaviorChip={<BehaviorChip behavior={STANDARD} providerName="Claude Code" onChange={vi.fn()} onSetUpAuto={vi.fn()} />} />);
+    render(<Composer {...props} accessControl={<span data-testid="access-control" />} behaviorChip={<BehaviorChip behavior={STANDARD} providerName="Claude Code" onChange={vi.fn()} onSetUpAuto={vi.fn()} />} />);
     expect(screen.getByTestId('dispatcher-behavior-chip')).toBeInTheDocument();
-    expect(screen.queryByTestId('chat-level-pill')).toBeNull();
+    expect(screen.queryByTestId('access-control')).toBeNull();
     expect(screen.queryByTestId('chat-model-pill')).toBeNull();
     expect(screen.queryByTestId('chat-effort-pill')).toBeNull();
   });
 
   it('keeps the pickers for every other agent', () => {
-    render(<Composer {...props} />);
-    expect(screen.getByTestId('chat-level-pill')).toBeInTheDocument();
+    render(<Composer {...props} accessControl={<span data-testid="access-control" />} />);
+    expect(screen.getByTestId('access-control')).toBeInTheDocument();
     expect(screen.getByTestId('chat-model-pill')).toBeInTheDocument();
     expect(screen.queryByTestId('dispatcher-behavior-chip')).toBeNull();
   });

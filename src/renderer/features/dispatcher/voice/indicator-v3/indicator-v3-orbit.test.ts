@@ -9,24 +9,21 @@ import {
   type IndicatorState,
   type StateWeights,
 } from '../indicator/indicator-state';
+import { MIDDLE_THIRD_FRAC, faceMetrics } from '../../../../../../test/cosmic-indicator-face-metrics';
+import { COSMIC_ORBITAL_SPEC } from '../../../../../shared/voice/cosmic-orbital-spec';
+import { DEFAULT_SEED } from '../indicator/indicator-field';
+import { MAX_FACE_ALPHA, MAX_FACE_RADIUS_PX, TIER_PARTICLES_V2, familyCounts } from '../indicator-v2/indicator-v2-orbit';
 import {
-  DEFAULT_SEED,
-  FACE_COUNT_CAP,
-  MAX_FACE_ALPHA,
-  MAX_FACE_COVERAGE,
-  MAX_FACE_RADIUS_PX,
-  MIDDLE_THIRD_FRAC,
-  TIER_PARTICLES_V3,
   allocatePoses,
   blendedTarget,
   dustForV3,
   evaluatePosesV3,
-  faceMetrics,
-  familyCounts,
   motePoseV3,
   saturnRingBounds,
 } from './indicator-v3-orbit';
 import { createMorphState, layoutForV3, stepMorphState } from './indicator-v3-state';
+
+const { countCap: FACE_COUNT_CAP, maxCoverage: MAX_FACE_COVERAGE } = COSMIC_ORBITAL_SPEC.faceSafety;
 
 function makeProps(state: IndicatorState, extra: Partial<IndicatorProps> = {}): IndicatorProps {
   return {
@@ -59,7 +56,7 @@ describe('Cosmic V3 3D orbital geometry, state morphs, and quality bars', () => 
       const a = dustForV3(L, DEFAULT_SEED);
       const b = dustForV3(L, DEFAULT_SEED);
       expect(a).toEqual(b);
-      expect(a).toHaveLength(TIER_PARTICLES_V3[tier]);
+      expect(a).toHaveLength(TIER_PARTICLES_V2[tier]);
 
       const counts = familyCounts(tier);
       const crossing = a.filter((m) => m.crossing);

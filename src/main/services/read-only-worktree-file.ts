@@ -1,6 +1,7 @@
 import { constants, type BigIntStats } from 'fs';
 import * as fs from 'fs/promises';
 import * as path from 'path';
+import { fillBuffer } from '../util/fill-buffer';
 
 export type WorktreeFile = { state: 'ok'; bytes: Buffer; mode: '100644' | '100755'; truncated?: boolean } | { state: 'missing' | 'unsafe' | 'too-large' | 'directory' | 'unreadable' };
 
@@ -41,12 +42,7 @@ export async function readOnlyWorktreeFile(root: string, relative: string, maxBy
     if (!opened.isFile() || !same(leaf, opened)) return { state: 'unsafe' };
     await verify();
     const bytes = Buffer.alloc(Math.min(maxBytes + 1, Number(opened.size) + 1));
-    let size = 0;
-    while (size < bytes.length) {
-      const next = await handle.read(bytes, size, bytes.length - size, size);
-      if (!next.bytesRead) break;
-      size += next.bytesRead;
-    }
+    const size = await fillBuffer(handle, bytes);
     await verify();
     const after = await handle.stat({ bigint: true });
     if (after.mtimeNs !== opened.mtimeNs || after.size !== opened.size || after.ctimeNs !== opened.ctimeNs) return { state: 'unreadable' };

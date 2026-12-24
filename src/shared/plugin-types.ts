@@ -30,71 +30,43 @@ export interface PluginStorageDeclaration {
 }
 
 // ── Permission system ───────────────────────────────────────────────────
-export type PluginPermission =
-  | 'files'
-  | 'files.external'
-  | 'files.watch'
-  | 'git'
-  | 'terminal'
-  | 'agents'
-  | 'notifications'
-  | 'storage'
-  | 'navigation'
-  | 'projects'
-  | 'commands'
-  | 'events'
-  | 'widgets'
-  | 'logging'
-  | 'process'
-  | 'badges'
-  | 'agent-config'
-  | 'agent-config.cross-project'
-  | 'agent-config.permissions'
-  /** Lets a plugin start agents above Ask first (Access). Name kept for the plugin API (0.7 to 0.9 allows only new aliases). */
-  | 'agents.free-agent-mode'
-  | 'agent-config.mcp'
-  | 'sounds'
-  | 'theme'
-  | 'workspace'
-  | 'workspace.watch'
-  | 'workspace.cross-plugin'
-  | 'workspace.shared'
-  | 'workspace.cross-project'
-  | 'canvas'
-  | 'annex';
+export const PERMISSION_DESCRIPTIONS = {
+  files: 'Read and write files within the project directory',
+  'files.external': 'Access files outside the project directory',
+  'files.watch': 'Watch files and directories for changes',
+  git: 'Read git status, log, branch, and diffs',
+  terminal: 'Spawn and control terminal sessions',
+  agents: 'Spawn, monitor, and manage AI agents',
+  notifications: 'Display notices, errors, and input prompts',
+  storage: 'Store and retrieve persistent plugin data',
+  navigation: 'Navigate the UI (focus agents, switch tabs)',
+  projects: 'List and access other open projects',
+  commands: 'Register and execute commands',
+  events: 'Subscribe to the event bus',
+  widgets: 'Use shared UI widget components',
+  logging: 'Write to the application log',
+  process: 'Execute allowed CLI commands',
+  badges: 'Add counts to the Dock icon',
+  'agent-config': 'Inject skills, agent templates, and instruction content into project agents',
+  'agent-config.cross-project': 'Inject agent configuration into other projects where the plugin is also enabled (elevated)',
+  'agent-config.permissions': 'Modify agent permission allow/deny rules (elevated)',
+  // Lets a plugin start agents above Ask first (Access). Name kept for the plugin API (0.7 to 0.9 allows only new aliases).
+  'agents.free-agent-mode': 'Start agents above Ask first, at Auto-accept edits, Auto or Full access (elevated)',
+  'agent-config.mcp': 'Inject MCP server configurations into project agents (elevated)',
+  sounds: 'Nothing: Clubhouse no longer supports sound packs',
+  theme: 'Read the current theme and subscribe to theme changes',
+  workspace: 'Read and write files in the plugin workspace directory',
+  'workspace.watch': 'Watch workspace files and directories for changes',
+  'workspace.cross-plugin': 'Read another plugin\'s workspace (requires target to declare workspace.shared)',
+  'workspace.shared': 'Allow other plugins with workspace.cross-plugin to read this plugin\'s workspace',
+  'workspace.cross-project': 'Access workspace data scoped to other projects where the plugin is enabled',
+  canvas: 'Register custom canvas widget types and query canvas widgets',
+  annex: 'Declares this plugin as compatible with Annex remote control',
+};
 
-export const ALL_PLUGIN_PERMISSIONS: readonly PluginPermission[] = [
-  'files',
-  'files.external',
-  'files.watch',
-  'git',
-  'terminal',
-  'agents',
-  'notifications',
-  'storage',
-  'navigation',
-  'projects',
-  'commands',
-  'events',
-  'widgets',
-  'logging',
-  'process',
-  'badges',
-  'agent-config',
-  'agent-config.cross-project',
-  'agent-config.permissions',
-  'agents.free-agent-mode',
-  'agent-config.mcp',
-  'sounds',
-  'theme',
-  'workspace',
-  'workspace.watch',
-  'workspace.cross-plugin',
-  'workspace.shared',
-  'workspace.cross-project',
-  'canvas',
-  'annex',
-] as const;
+export type PluginPermission = keyof typeof PERMISSION_DESCRIPTIONS;
+
+export const ALL_PLUGIN_PERMISSIONS = Object.keys(PERMISSION_DESCRIPTIONS) as readonly PluginPermission[];
 
 // ── Permission risk levels ────────────────────────────────────────────
 export type PermissionRiskLevel = 'safe' | 'elevated' | 'dangerous';
@@ -138,7 +110,6 @@ export const PERMISSION_RISK_LEVELS: Readonly<Record<PluginPermission, Permissio
   git: 'safe',
 
   // elevated — write access, persistent storage, or system integration
-  // storage writes persistent plugin data on disk and is not yet isolated by caller identity (#1682, #4939).
   storage: 'elevated',
   files: 'elevated',
   'files.external': 'elevated',
@@ -169,70 +140,10 @@ export const PERMISSION_RISK_LEVELS: Readonly<Record<PluginPermission, Permissio
   'workspace.cross-project': 'dangerous',
 };
 
-/** Display labels for risk levels. */
-export const RISK_LEVEL_LABELS: Readonly<Record<PermissionRiskLevel, string>> = {
-  safe: 'Safe',
-  elevated: 'Elevated',
-  dangerous: 'Dangerous',
-};
-
-/**
- * Return the parent permission required for a given permission, or null if it is a root permission.
- */
-export function getParentPermission(permission: PluginPermission): PluginPermission | null {
-  return PERMISSION_HIERARCHY[permission] ?? null;
-}
-
-/**
- * Return all ancestor permissions required for a given permission (parent, grandparent, etc.).
- */
-export function getRequiredParentPermissions(permission: PluginPermission): PluginPermission[] {
-  const parents: PluginPermission[] = [];
-  let current: PluginPermission | null = getParentPermission(permission);
-  while (current !== null) {
-    parents.push(current);
-    current = getParentPermission(current);
-  }
-  return parents;
-}
-
 export interface PluginExternalRoot {
   settingKey: string;
   root: string;
 }
-
-export const PERMISSION_DESCRIPTIONS: Record<PluginPermission, string> = {
-  files: 'Read and write files within the project directory',
-  'files.external': 'Access files outside the project directory',
-  'files.watch': 'Watch files and directories for changes',
-  git: 'Read git status, log, branch, and diffs',
-  terminal: 'Spawn and control terminal sessions',
-  agents: 'Spawn, monitor, and manage AI agents',
-  notifications: 'Display notices, errors, and input prompts',
-  storage: 'Store and retrieve persistent plugin data',
-  navigation: 'Navigate the UI (focus agents, switch tabs)',
-  projects: 'List and access other open projects',
-  commands: 'Register and execute commands',
-  events: 'Subscribe to the event bus',
-  widgets: 'Use shared UI widget components',
-  logging: 'Write to the application log',
-  process: 'Execute allowed CLI commands',
-  badges: 'Display badge indicators on tabs and rail items',
-  'agent-config': 'Inject skills, agent templates, and instruction content into project agents',
-  'agent-config.cross-project': 'Inject agent configuration into other projects where the plugin is also enabled (elevated)',
-  'agent-config.permissions': 'Modify agent permission allow/deny rules (elevated)',
-  'agents.free-agent-mode': 'Start agents above Ask first, at Auto-accept edits, Auto or Full access (elevated)',
-  'agent-config.mcp': 'Inject MCP server configurations into project agents (elevated)',
-  sounds: 'Nothing: Clubhouse no longer supports sound packs',
-  theme: 'Read the current theme and subscribe to theme changes',
-  workspace: 'Read and write files in the plugin workspace directory',
-  'workspace.watch': 'Watch workspace files and directories for changes',
-  'workspace.cross-plugin': 'Read another plugin\'s workspace (requires target to declare workspace.shared)',
-  'workspace.shared': 'Allow other plugins with workspace.cross-plugin to read this plugin\'s workspace',
-  'workspace.cross-project': 'Access workspace data scoped to other projects where the plugin is enabled',
-  canvas: 'Register custom canvas widget types and query canvas widgets',
-  annex: 'Declares this plugin as compatible with Annex remote control',
-};
 
 export interface PluginHelpTopic {
   id: string;
@@ -376,7 +287,7 @@ export interface PluginManifest {
   permissions?: PluginPermission[];         // required for plugins (optional for packs)
   externalRoots?: PluginExternalRoot[];     // requires 'files.external' permission
   allowedCommands?: string[];              // requires 'process' permission
-  /** When true, this plugin requires MCP to be enabled and will be hidden from settings and canvas when MCP is off. */
+  /** Older manifests may set this. Nothing reads it: the Clubhouse MCP is always on. */
   requiresMcp?: boolean;
 }
 
@@ -934,15 +845,7 @@ export interface FilesAPI {
   /**
    * Search for text across all files in the project directory.
    */
-  search(query: string, options?: {
-    caseSensitive?: boolean;
-    wholeWord?: boolean;
-    regex?: boolean;
-    includeGlobs?: string[];
-    excludeGlobs?: string[];
-    maxResults?: number;
-    contextLines?: number;
-  }): Promise<import('./types').FileSearchResult>;
+  search(query: string, options?: import('./types').FileSearchOptions): Promise<import('./types').FileSearchResult>;
 }
 
 // ── Workspace API (v0.7+) ─────────────────────────────────────────────
@@ -1372,27 +1275,15 @@ export interface StartupMarker {
 }
 
 // ── IPC request types ──────────────────────────────────────────────────
-export interface PluginStorageReadRequest {
-  pluginId: string;
-  scope: 'project' | 'project-local' | 'global';
+export interface PluginStorageReadRequest extends PluginStorageListRequest {
   key: string;
-  projectPath?: string;
 }
 
-export interface PluginStorageWriteRequest {
-  pluginId: string;
-  scope: 'project' | 'project-local' | 'global';
-  key: string;
+export interface PluginStorageWriteRequest extends PluginStorageReadRequest {
   value: unknown;
-  projectPath?: string;
 }
 
-export interface PluginStorageDeleteRequest {
-  pluginId: string;
-  scope: 'project' | 'project-local' | 'global';
-  key: string;
-  projectPath?: string;
-}
+export type PluginStorageDeleteRequest = PluginStorageReadRequest;
 
 export interface PluginStorageListRequest {
   pluginId: string;

@@ -1,15 +1,16 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { Agent, AgentDetailedStatus, CompletedQuickAgent, Project } from '../../../shared/types';
-import { useChromeStore, foldKey, type ProjectFold } from '../chromeStore';
-import { ProjectGroup } from './ProjectGroup';
+import { useChromeStore, foldKey } from '../chromeStore';
+import { hostOf } from '../hosts';
+import { IDLE_KEY, ProjectGroup, showReorderHint, type ProjectGroupActions } from './ProjectGroup';
+import { FoldChevron } from './FoldChevron';
 import type { MachineInfo } from './AgentRow';
 import { buildProjectTree, holdOrder, isInSleepingFold, localParentId, moveProject } from './treeModel';
 import { sidebarProjectGroups } from './sidebarProjectOrder';
 import { useAgentStore } from '../../stores/agentStore';
 import { PopupMenu, type MenuEntry, type MenuItem } from '../../components/PopupMenu';
-import { useToastStore } from '../../stores/toastStore';
 import { reportChromeFeature } from '../telemetry';
-import { Tooltip } from '../../components/Tooltip';
+import { IconButton, Tooltip } from '../../components/Tooltip';
 
 /**
  * The project tree (docs/chrome-redesign-spec.md §2, §4.2): pinned projects
@@ -29,9 +30,13 @@ import { Tooltip } from '../../components/Tooltip';
  */
 
 const EMPTY_COMPLETED: CompletedQuickAgent[] = [];
-const IDLE_KEY = 'idle';
 
-export interface ProjectTreeProps {
+/**
+ * A project on another machine (#3065) is shown with this machine's, and the
+ * actions that change a project's place here (reordering, and marking it
+ * inactive unless it's linked) are left out for it.
+ */
+export interface ProjectTreeProps extends ProjectGroupActions {
   projects: Project[];
   projectIcons: Record<string, string>;
   agentsByProject: Record<string, Agent[]>;
@@ -44,32 +49,13 @@ export interface ProjectTreeProps {
   /** The project whose header is selected (project-root scope), if any. */
   projectScopeId: string | null;
   selectedCompletedId: string | null;
-  /** Absent on a satellite host: its project order is not changed from here. */
-  onReorder?: (orderedIds: string[]) => void;
-  onSelectProject: (projectId: string) => void;
-  onNewAgent?: (projectId: string) => void;
-  onSelectAgent: (agent: Agent) => void;
+  onReorder: (orderedIds: string[]) => void;
+  onReorderAgents: (projectId: string, orderedIds: string[]) => void;
   onOpenTerminal?: (agent: Agent) => void;
-  /** Projects with the Terminal tab enabled; the hover card offers Open terminal only there. */
+  /** Projects with the Terminal plugin enabled; the hover card offers Open terminal only there. */
   terminalProjectIds?: ReadonlySet<string>;
-  onSelectCompleted: (projectId: string, completedId: string) => void;
-  onDismissCompleted: (projectId: string, completedId: string) => void;
-  onClearCompleted: (projectId: string) => void;
-  /** Absent on a satellite host. */
-  onOpenSettings?: (projectId: string) => void;
-  onCloseProject?: (projectId: string) => void;
-  onReorderAgents?: (projectId: string, orderedIds: string[]) => void;
-  /**
-   * A project on another machine (#3065): it's shown with this machine's, and
-   * the actions that change a project here (new agent, settings, close,
-   * reordering, the terminal, and marking inactive unless it's linked) are
-   * left out for it.
-   */
-  isRemoteProject?: (projectId: string) => boolean;
   /** A project in a linked group: its Pin and Mark inactive are shared by every copy, so a remote row may mark it too. */
   isLinkedProject?: (projectId: string) => boolean;
-  /** For an agent on another machine: a short label for it, and whether that machine is offline. */
-  agentMachine?: (agent: Agent) => MachineInfo | undefined;
   /** For a project on another machine, every computer in its group, for its header (#3607). */
   projectMachines?: (projectId: string) => MachineInfo[];
   /** More items for a project's menu: Merge with… and Split per computer. */
@@ -82,22 +68,15 @@ const SortIcon = (
   </svg>
 );
 
-const REORDER_HINT = {
-  project: 'Projects are sorted by recent activity. Switch to manual order in the Order menu to reorder them.',
-  agent: 'Agents are sorted by recent activity. Switch to manual order in the Order menu to reorder them.',
-} as const;
-const showReorderHint = (kind: keyof typeof REORDER_HINT) => useToastStore.getState().addToast(REORDER_HINT[kind], 'info');
+/** Opens a project's sleeping fold, unless it is open. */
+function openSleepingFold(projectId: string) {
+  const chrome = useChromeStore.getState();
+  if (!chrome.expandedFolds.includes(foldKey(projectId, 'sleeping'))) chrome.toggleFold(projectId, 'sleeping');
+}
 
 const CollapseAllIcon = (
   <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
     <path d="M7 15l5-5 5 5M7 9l5-5 5 5" />
-  </svg>
-);
-
-const Chevron = ({ open }: { open: boolean }) => (
-  <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"
-    style={{ transform: open ? 'rotate(90deg)' : undefined, transition: 'transform 120ms' }}>
-    <path d="M9 6l6 6-6 6" />
   </svg>
 );
 
@@ -140,6 +119,7 @@ export function useTreeKeyboard(treeRef: React.RefObject<HTMLDivElement | null>,
     const all = items();
     const at = all.indexOf(target);
     const expanded = target.getAttribute('aria-expanded');
+    const toggle = () => (target.hasAttribute('data-tree-toggle') ? target : target.querySelector<HTMLElement>('[data-tree-toggle]'))?.click();
     const move = (el: HTMLElement | undefined) => { e.preventDefault(); focus(el); };
     switch (e.key) {
       case 'ArrowDown': return move(all[at + 1]);
@@ -148,16 +128,13 @@ export function useTreeKeyboard(treeRef: React.RefObject<HTMLDivElement | null>,
       case 'End': return move(all[all.length - 1]);
       case 'ArrowRight':
         e.preventDefault();
-        if (expanded === 'false') (target.hasAttribute('data-tree-toggle') ? target : target.querySelector<HTMLElement>('[data-tree-toggle]'))?.click();
+        if (expanded === 'false') toggle();
         // Step in only if there is a child: an expanded project with no agents stays put.
         else if (expanded === 'true' && all[at + 1]?.dataset.treeParent === target.dataset.treeKey) focus(all[at + 1]);
         return;
       case 'ArrowLeft': {
         e.preventDefault();
-        if (expanded === 'true') {
-          (target.hasAttribute('data-tree-toggle') ? target : target.querySelector<HTMLElement>('[data-tree-toggle]'))?.click();
-          return;
-        }
+        if (expanded === 'true') return toggle();
         const parent = target.dataset.treeParent;
         if (parent) focus(all.find((el) => el.dataset.treeKey === parent));
         return;
@@ -168,18 +145,20 @@ export function useTreeKeyboard(treeRef: React.RefObject<HTMLDivElement | null>,
   return { onKeyDown, onFocus };
 }
 
-export function ProjectTree(props: ProjectTreeProps) {
-  const { projectIcons, detailed, completedByProject, activeProjectId, activeAgentId, selectedCompletedId } = props;
+export function ProjectTree({
+  projects: givenProjects, agentsByProject: givenAgents, projectIcons, members, completedByProject, projectScopeId,
+  onReorder: saveOrder, onReorderAgents: saveAgentOrder, onOpenTerminal, terminalProjectIds,
+  isLinkedProject, projectMachines, projectMenuItems, ...groupProps
+}: ProjectTreeProps) {
+  const { activeProjectId, activeAgentId, selectedCompletedId } = groupProps;
   const projectSort = useChromeStore((s) => s.projectSort);
   const agentSort = useChromeStore((s) => s.agentSort);
   const setProjectSort = useChromeStore((s) => s.setProjectSort);
   const setAgentSort = useChromeStore((s) => s.setAgentSort);
   const inactiveProjectIds = useChromeStore((s) => s.inactiveProjectIds);
-  const markProjectInactive = useChromeStore((s) => s.markProjectInactive);
-  const markProjectActive = useChromeStore((s) => s.markProjectActive);
   // Reordering is a manual-order action.
-  const onReorder = projectSort === 'manual' ? props.onReorder : undefined;
-  const onReorderAgents = agentSort === 'manual' ? props.onReorderAgents : undefined;
+  const onReorder = projectSort === 'manual' ? saveOrder : undefined;
+  const onReorderAgents = agentSort === 'manual' ? saveAgentOrder : undefined;
 
   // Hold a Recent order still while the pointer is over the tree.
   const [pointerInside, setPointerInside] = useState(false);
@@ -187,52 +166,29 @@ export function ProjectTree(props: ProjectTreeProps) {
   const holdProjects = pointerInside && projectSort === 'recent';
   const holdAgents = pointerInside && agentSort === 'recent';
   const projects = useMemo(
-    () => (holdProjects ? holdOrder(props.projects, held.current.projects) : props.projects),
-    [holdProjects, props.projects],
+    () => (holdProjects ? holdOrder(givenProjects, held.current.projects) : givenProjects),
+    [holdProjects, givenProjects],
   );
   const agentsByProject = useMemo(
     () => (holdAgents
-      ? Object.fromEntries(Object.entries(props.agentsByProject).map(([id, list]) => [id, holdOrder(list, held.current.agents[id] ?? [])]))
-      : props.agentsByProject),
-    [holdAgents, props.agentsByProject],
+      ? Object.fromEntries(Object.entries(givenAgents).map(([id, list]) => [id, holdOrder(list, held.current.agents[id] ?? [])]))
+      : givenAgents),
+    [holdAgents, givenAgents],
   );
   useEffect(() => {
-    if (!holdProjects) held.current.projects = props.projects.map((p) => p.id);
+    if (!holdProjects) held.current.projects = givenProjects.map((p) => p.id);
     if (!holdAgents) {
-      held.current.agents = Object.fromEntries(Object.entries(props.agentsByProject).map(([id, list]) => [id, list.map((a) => a.id)]));
+      held.current.agents = Object.fromEntries(Object.entries(givenAgents).map(([id, list]) => [id, list.map((a) => a.id)]));
     }
-  }, [holdProjects, holdAgents, props.projects, props.agentsByProject]);
+  }, [holdProjects, holdAgents, givenProjects, givenAgents]);
 
   const pinnedProjectIds = useChromeStore((s) => s.pinnedProjectIds);
   const collapsedProjectIds = useChromeStore((s) => s.collapsedProjectIds);
-  const expandedFolds = useChromeStore((s) => s.expandedFolds);
   const projectActivity = useChromeStore((s) => s.projectActivity);
   const idleDays = useChromeStore((s) => s.idleDays);
   const idleOpen = useChromeStore((s) => s.idleOpen);
   const toggleIdleOpen = useChromeStore((s) => s.toggleIdleOpen);
-  const togglePinned = useChromeStore((s) => s.togglePinned);
-  const toggleProjectCollapsed = useChromeStore((s) => s.toggleProjectCollapsed);
   const toggleCollapseAll = useChromeStore((s) => s.toggleCollapseAll);
-  const toggleFold = useChromeStore((s) => s.toggleFold);
-  const closeFold = useChromeStore((s) => s.closeFold);
-  // Read through a ref: a callback that changed on each switch would restart the folds' timers.
-  const activeProjectRef = useRef(activeProjectId);
-  activeProjectRef.current = activeProjectId;
-  const onCloseFold = useCallback((projectId: string, fold: ProjectFold) => {
-    closeFold(projectId, fold, projectId !== activeProjectRef.current);
-  }, [closeFold]);
-  const pinnedSleepingFolds = useChromeStore((s) => s.pinnedSleepingFolds);
-  const toggleSleepingFoldPinned = useChromeStore((s) => s.toggleSleepingFoldPinned);
-  const collapsedAgentIds = useChromeStore((s) => s.collapsedAgentIds);
-  const toggleAgentCollapsed = useChromeStore((s) => s.toggleAgentCollapsed);
-  const collapsedAgentSet = useMemo(() => new Set(collapsedAgentIds), [collapsedAgentIds]);
-  const onToggleAgentCollapsed = useCallback((agentId: string) => {
-    toggleAgentCollapsed(agentId);
-    reportChromeFeature('fold_toggle');
-  }, [toggleAgentCollapsed]);
-  const openSleepingFold = useCallback((projectId: string) => {
-    if (!useChromeStore.getState().expandedFolds.includes(foldKey(projectId, 'sleeping'))) toggleFold(projectId, 'sleeping');
-  }, [toggleFold]);
   // Choosing a helper from elsewhere (Needs you, the palette, a notification)
   // unfolds the parents it is folded under, and the sleeping fold it is in,
   // so the selection is never hidden. Only a fresh choice counts
@@ -262,11 +218,11 @@ export function ProjectTree(props: ProjectTreeProps) {
     let parent: string | undefined = localParentId(target);
     while (parent && byId.has(parent) && !seen.has(parent)) {
       seen.add(parent);
-      if (collapsed.has(parent)) toggleAgentCollapsed(parent);
+      if (collapsed.has(parent)) chrome.toggleAgentCollapsed(parent);
       parent = localParentId(byId.get(parent)!);
     }
     if (isInSleepingFold(buildProjectTree(list), agentId)) openSleepingFold(activeProjectId);
-  }, [selectionSeq, activeAgentId, activeProjectId, agentsByProject, toggleAgentCollapsed, openSleepingFold]);
+  }, [selectionSeq, activeAgentId, activeProjectId, agentsByProject]);
 
   // The one exception for a project switch (#2580): a sleeping fold that closed
   // itself while you were away reopens if the selection you come back to is
@@ -279,7 +235,7 @@ export function ProjectTree(props: ProjectTreeProps) {
     if (!list.some((a) => a.id === activeAgentId)) return;
     if (!useChromeStore.getState().takeSleepingFoldClosedAway(activeProjectId)) return;
     if (isInSleepingFold(buildProjectTree(list), activeAgentId)) openSleepingFold(activeProjectId);
-  }, [activeProjectId, activeAgentId, agentsByProject, openSleepingFold]);
+  }, [activeProjectId, activeAgentId, agentsByProject]);
 
   // The selected agent moving into the sleeping fold (#2594): it went to sleep,
   // or was the last awake one in its team. Only that move opens the fold, seen
@@ -293,7 +249,7 @@ export function ProjectTree(props: ProjectTreeProps) {
     const inFold = selection !== null && isInSleepingFold(buildProjectTree(list!), activeAgentId!);
     selectionOutsideFold.current = inFold ? null : selection;
     if (inFold && wasOutside) openSleepingFold(activeProjectId!);
-  }, [activeProjectId, activeAgentId, agentsByProject, openSleepingFold]);
+  }, [activeProjectId, activeAgentId, agentsByProject]);
 
   const runningIds = useMemo(() => new Set(
     Object.entries(agentsByProject).filter(([, list]) => list.some((a) => a.status === 'running')).map(([id]) => id),
@@ -301,10 +257,8 @@ export function ProjectTree(props: ProjectTreeProps) {
   // Already sorted (useSidebarOrder); the same grouping canvas pickers use (#2447).
   const { pinned, active, idle } = useMemo(() => sidebarProjectGroups(projects, {
     projectSort: 'manual', projectActivity, pinnedProjectIds, inactiveProjectIds, idleDays,
-  }, { runningIds, activeProjectId, now: Date.now(), members: props.members }), [projects, props.members, projectActivity, pinnedProjectIds, runningIds, activeProjectId, idleDays, inactiveProjectIds]);
+  }, { runningIds, activeProjectId, now: Date.now(), members }), [projects, members, projectActivity, pinnedProjectIds, runningIds, activeProjectId, idleDays, inactiveProjectIds]);
 
-  const collapsedSet = useMemo(() => new Set(collapsedProjectIds), [collapsedProjectIds]);
-  const foldSet = useMemo(() => new Set(expandedFolds), [expandedFolds]);
   const projectIds = useMemo(() => projects.map((p) => p.id), [projects]);
   /** Which section each project is shown in; drags and moves stay inside it. */
   const sectionOf = useMemo(() => {
@@ -316,7 +270,7 @@ export function ProjectTree(props: ProjectTreeProps) {
   }, [pinned, active, idle]);
   /** Order as shown. Reordering works on this, so a drop lands where it looks like it will. */
   const displayIds = useMemo(() => [...pinned, ...active, ...idle].map((p) => p.id), [pinned, active, idle]);
-  const allCollapsed = projectIds.length > 0 && projectIds.every((id) => collapsedSet.has(id));
+  const allCollapsed = projectIds.length > 0 && projectIds.every((id) => collapsedProjectIds.includes(id));
 
   // Drag-to-reorder projects
   const [dragId, setDragId] = useState<string | null>(null);
@@ -326,7 +280,7 @@ export function ProjectTree(props: ProjectTreeProps) {
       if (!onReorder) {
         // Recent order: nothing to drag, but say how to get manual order back.
         e.preventDefault();
-        if (props.onReorder) showReorderHint('project');
+        showReorderHint('project');
         return;
       }
       setDragId(id);
@@ -349,7 +303,7 @@ export function ProjectTree(props: ProjectTreeProps) {
       if (next) onReorder?.(next);
     },
     onDragEnd: () => { setDragId(null); setOverId(null); },
-  }), [dragId, displayIds, sectionOf, onReorder, props.onReorder]);
+  }), [dragId, displayIds, sectionOf, onReorder]);
 
   /** Move up / Move down: the neighbour in the same section, as shown. */
   const neighbour = useCallback((id: string, direction: -1 | 1) => {
@@ -367,24 +321,6 @@ export function ProjectTree(props: ProjectTreeProps) {
     }
   }, [neighbour, displayIds, onReorder]);
 
-  const onToggleFold = useCallback((projectId: string, fold: ProjectFold) => {
-    toggleFold(projectId, fold);
-    reportChromeFeature('fold_toggle');
-  }, [toggleFold]);
-  const onToggleSleepingPinned = useCallback((projectId: string) => {
-    toggleSleepingFoldPinned(projectId);
-    reportChromeFeature('sleeping_fold_pin');
-  }, [toggleSleepingFoldPinned]);
-  const onToggleCollapsed = useCallback((projectId: string) => {
-    toggleProjectCollapsed(projectId);
-    reportChromeFeature('project_collapse');
-  }, [toggleProjectCollapsed]);
-  const onSetInactive = useCallback((projectId: string, inactive: boolean) => {
-    if (inactive) markProjectInactive(projectId);
-    else markProjectActive(projectId);
-  }, [markProjectInactive, markProjectActive]);
-  const onAgentReorderHint = useCallback(() => showReorderHint('agent'), []);
-
   const [sortMenu, setSortMenu] = useState<{ x: number; y: number } | null>(null);
   const sortItems: MenuEntry[] = [
     { id: 'projects-manual', label: 'Projects in manual order', selected: projectSort === 'manual', onSelect: () => setProjectSort('manual') },
@@ -394,101 +330,70 @@ export function ProjectTree(props: ProjectTreeProps) {
     { id: 'agents-recent', label: 'Agents most recent first', selected: agentSort === 'recent', onSelect: () => setAgentSort('recent') },
   ];
 
-  const onTogglePinned = useCallback((projectId: string) => {
-    togglePinned(projectId);
-    reportChromeFeature('project_pin');
-  }, [togglePinned]);
-
   const treeRef = useRef<HTMLDivElement>(null);
-  const selectedKey = props.projectScopeId && props.projectScopeId === activeProjectId
-    ? `project:${props.projectScopeId}`
+  const selectedKey = projectScopeId && projectScopeId === activeProjectId
+    ? `project:${projectScopeId}`
     : selectedCompletedId ? `finished:${selectedCompletedId}`
       : activeAgentId ? `agent:${activeAgentId}`
         : activeProjectId ? `project:${activeProjectId}` : null;
+  // Opening or closing a fold adds or removes rows, and useTreeKeyboard sets the tab stop after each render here.
+  useChromeStore((s) => s.expandedFolds);
+  useChromeStore((s) => s.collapsedAgentIds);
   const keyboard = useTreeKeyboard(treeRef, selectedKey);
 
-  const remoteOf = (projectId: string) => props.isRemoteProject?.(projectId) ?? false;
-  const renderGroup = (project: Project, underIdle = false) => (
-    <ProjectGroup
-      level={underIdle ? 2 : 1}
-      parentKey={underIdle ? IDLE_KEY : undefined}
-      key={project.id}
-      project={project}
-      iconUrl={projectIcons[project.id]}
-      agents={agentsByProject[project.id] ?? []}
-      detailed={detailed}
-      completed={completedByProject[project.id] ?? EMPTY_COMPLETED}
-      collapsed={collapsedSet.has(project.id)}
-      pinned={pinnedProjectIds.includes(project.id)}
-      sleepingOpen={foldSet.has(foldKey(project.id, 'sleeping'))}
-      sleepingPinned={pinnedSleepingFolds.includes(project.id)}
-      finishedOpen={foldSet.has(foldKey(project.id, 'finished'))}
-      activeProjectId={activeProjectId}
-      activeAgentId={props.projectScopeId === project.id ? null : activeAgentId}
-      headerSelected={props.projectScopeId === project.id && activeProjectId === project.id}
-      selectedCompletedId={selectedCompletedId}
-      onSelectProject={props.onSelectProject}
-      onToggleCollapsed={onToggleCollapsed}
-      onTogglePinned={onTogglePinned}
-      onToggleFold={onToggleFold}
-      onCloseFold={onCloseFold}
-      onToggleSleepingPinned={onToggleSleepingPinned}
-      onNewAgent={props.onNewAgent}
-      draggable={!!props.onReorder && !remoteOf(project.id)}
-      onSelectAgent={props.onSelectAgent}
-      onOpenTerminal={props.terminalProjectIds?.has(project.id) ? props.onOpenTerminal : undefined}
-      onSelectCompleted={props.onSelectCompleted}
-      onDismissCompleted={props.onDismissCompleted}
-      onClearCompleted={props.onClearCompleted}
-      dragHandlers={dragHandlers}
-      dropIndicator={overId === project.id && dragId !== null && dragId !== project.id}
-      onMoveProject={onReorder && !remoteOf(project.id) ? onMoveProject : undefined}
-      sortedByRecent={!!props.onReorder && !onReorder}
-      inSection={underIdle ? 'idle' : sectionOf.get(project.id) ?? 'active'}
-      onSetInactive={props.onReorder && (!remoteOf(project.id) || props.isLinkedProject?.(project.id)) ? onSetInactive : undefined}
-      onAgentReorderHint={props.onReorderAgents && !onReorderAgents ? onAgentReorderHint : undefined}
-      canMoveUp={neighbour(project.id, -1) !== null}
-      canMoveDown={neighbour(project.id, 1) !== null}
-      onOpenSettings={props.onOpenSettings}
-      onCloseProject={props.onCloseProject}
-      onReorderAgents={onReorderAgents}
-      agentMachine={props.agentMachine}
-      machines={props.projectMachines?.(project.id)}
-      extraMenuItems={props.projectMenuItems?.(project.id)}
-      collapsedAgentIds={collapsedAgentSet}
-      onToggleAgentCollapsed={onToggleAgentCollapsed}
-    />
-  );
+  const renderGroup = (project: Project, idle = false) => {
+    const remote = hostOf(project.id) !== null;
+    return (
+      <ProjectGroup
+        {...groupProps}
+        key={project.id}
+        idle={idle}
+        project={project}
+        iconUrl={projectIcons[project.id]}
+        agents={agentsByProject[project.id] ?? []}
+        completed={completedByProject[project.id] ?? EMPTY_COMPLETED}
+        activeAgentId={projectScopeId === project.id ? null : activeAgentId}
+        headerSelected={projectScopeId === project.id && activeProjectId === project.id}
+        draggable={!remote}
+        onOpenTerminal={terminalProjectIds?.has(project.id) ? onOpenTerminal : undefined}
+        dragHandlers={dragHandlers}
+        dropIndicator={overId === project.id && dragId !== null && dragId !== project.id}
+        onMoveProject={onReorder && !remote ? onMoveProject : undefined}
+        sortedByRecent={!onReorder}
+        canSetInactive={!remote || !!isLinkedProject?.(project.id)}
+        canMoveUp={neighbour(project.id, -1) !== null}
+        canMoveDown={neighbour(project.id, 1) !== null}
+        onReorderAgents={onReorderAgents}
+        machines={projectMachines?.(project.id)}
+        extraMenuItems={projectMenuItems?.(project.id)}
+      />
+    );
+  };
 
   return (
     <section aria-label="Projects" data-testid="agent-list" className="flex flex-col min-h-0">
       <div className="flex-shrink-0 flex items-center px-3 pt-2 pb-1 border-t border-surface-0">
         <span className="text-xs font-semibold text-ctp-subtext0">Projects</span>
         <span className="ml-auto text-xs text-ctp-overlay1">{projects.length}</span>
-        <Tooltip content="Order">
-        <button
-          type="button"
+        <IconButton
+          tip="Order"
+          label="Projects order"
           data-testid="sidebar-sort-menu"
-          aria-label="Projects order"
           aria-haspopup="menu"
           onClick={(e) => { const r = e.currentTarget.getBoundingClientRect(); setSortMenu({ x: r.right, y: r.bottom }); }}
           className="ml-1.5 w-6 h-6 rounded flex items-center justify-center text-ctp-subtext0 hover:bg-surface-0 hover:text-ctp-text cursor-pointer"
         >
           {SortIcon}
-        </button>
-        </Tooltip>
-        <Tooltip content={allCollapsed ? 'Expand all projects' : 'Collapse all projects'}>
-        <button
-          type="button"
+        </IconButton>
+        <IconButton
+          tip={allCollapsed ? 'Expand all projects' : 'Collapse all projects'}
           data-testid="project-collapse-all"
-          aria-label={allCollapsed ? 'Expand all projects' : 'Collapse all projects'}
           onClick={() => { toggleCollapseAll(projectIds); reportChromeFeature('project_collapse_all'); }}
           className="ml-1.5 w-6 h-6 rounded flex items-center justify-center text-ctp-subtext0 hover:bg-surface-0 hover:text-ctp-text cursor-pointer"
           style={allCollapsed ? { transform: 'rotate(180deg)' } : undefined}
         >
           {CollapseAllIcon}
-        </button>
-        </Tooltip>
+        </IconButton>
       </div>
       <div
         ref={treeRef}
@@ -518,7 +423,7 @@ export function ProjectTree(props: ProjectTreeProps) {
               onClick={() => { toggleIdleOpen(); reportChromeFeature('idle_toggle'); }}
               className="h-7 mx-1.5 mt-1 px-1.5 rounded-md flex items-center gap-1.5 text-xs text-ctp-overlay1 hover:text-ctp-text hover:bg-surface-0/60 cursor-pointer focus-ring"
             >
-              <Chevron open={idleOpen} />
+              <FoldChevron open={idleOpen} />
               <span>{idle.length} idle project{idle.length === 1 ? '' : 's'}</span>
             </button>
             </Tooltip>

@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { readThen } from '../../../hooks/useRead';
 import type { ChatSessionSummary } from '../../../../shared/chat';
 import { foldChatEvents, type ChatViewState } from '../../../stores/chatStore';
 import { ChatStream } from './ChatStream';
@@ -11,14 +12,11 @@ function SavedSession({ agentId, sessionId, agentName }: { agentId: string; sess
   const [partial, setPartial] = useState(false);
   const [error, setError] = useState(false);
   useEffect(() => {
-    let alive = true;
     setError(false);
-    window.clubhouse.chat.readTranscript(agentId, tail, sessionId).then((events) => {
-      if (!alive) return;
+    return readThen(() => window.clubhouse.chat.readTranscript(agentId, tail, sessionId), (events) => {
       setState(foldChatEvents(undefined, agentId, events));
       setPartial(tail !== undefined && events.length >= tail);
-    }, () => { if (alive) setError(true); }); // The archive displays the read error.
-    return () => { alive = false; };
+    }, () => setError(true)); // The archive displays the read error.
   }, [agentId, sessionId, tail]);
   if (error) return <p role="alert" className="p-4 text-ctp-error">Could not load this session.</p>;
   if (!state) return <p role="status" className="p-4 text-ctp-overlay1">Loading session…</p>;
@@ -43,18 +41,13 @@ export function ChatHistory({ agentId, currentSessionId, onClose }: {
   const fixedTitle = controller ? DISPATCHER_CONTROLLER_NAME : undefined;
   const section = useRef<HTMLElement>(null);
   useEffect(() => { section.current?.focus(); }, []);
-  useEffect(() => {
-    let alive = true;
-    window.clubhouse.chat.listSessions(agentId).then((list) => {
-      if (!alive) return;
-      const recent = [...list].sort((a, b) => b.lastActiveAt - a.lastActiveAt);
-      const conversations = recent.filter(hasUserMessage);
-      setSessions(recent);
-      setSelected((id) => recent.some((s) => s.sessionId === id) ? id
-        : (conversations.find((s) => s.sessionId !== currentSessionId) ?? conversations[0] ?? recent[0])?.sessionId ?? '');
-    }, () => { if (alive) setError(true); }); // The history view shows the error.
-    return () => { alive = false; };
-  }, [agentId, currentSessionId]);
+  useEffect(() => readThen(() => window.clubhouse.chat.listSessions(agentId), (list) => {
+    const recent = [...list].sort((a, b) => b.lastActiveAt - a.lastActiveAt);
+    const conversations = recent.filter(hasUserMessage);
+    setSessions(recent);
+    setSelected((id) => recent.some((s) => s.sessionId === id) ? id
+      : (conversations.find((s) => s.sessionId !== currentSessionId) ?? conversations[0] ?? recent[0])?.sessionId ?? '');
+  }, () => setError(true)), [agentId, currentSessionId]); // The history view shows the error.
   const sessionOption = (s: ChatSessionSummary) => <option key={s.sessionId} value={s.sessionId}>
     {new Date(s.startedAt).toLocaleString()} · {fixedTitle ?? (s.title || s.sessionId.slice(0, 8))}{s.sessionId === currentSessionId ? ' (current)' : ''}
   </option>;

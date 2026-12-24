@@ -1,15 +1,8 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { usePendingPermissionStore } from '../../stores/pendingPermissionStore';
-import { isRemoteAgentId } from '../../stores/remoteProjectStore';
-import { explainRejection, primaryInput } from './DurablePermissionPrompt';
+import { isValidPermissionRoute } from '../../stores/permissionIdentity';
+import { primaryInput } from './DurablePermissionPrompt';
 import { useRemoteComputerName } from './useRemoteComputerName';
-import {
-  isValidPermissionRoute,
-  permissionContentVersion,
-  permissionLogicalId,
-  revalidatePermissionAtClick,
-  useRemotePermissionReview,
-} from './queuePermissionReview';
+import { usePermissionDecision } from './queuePermissionReview';
 
 interface QueuePermissionCardProps {
   agentId: string;
@@ -17,7 +10,6 @@ interface QueuePermissionCardProps {
   requestId: string;
   /** True when live chat also has pending permissions and this queue record has no linked chatRequestId (#5261). */
   unlinkedChatContext?: boolean;
-  onDismiss?: () => void;
 }
 
 /**
@@ -33,74 +25,12 @@ export function QueuePermissionCard({
   agentName,
   requestId,
   unlinkedChatContext = false,
-  onDismiss,
 }: QueuePermissionCardProps) {
   const computerName = useRemoteComputerName(agentId);
   const entry = usePendingPermissionStore((s) => s.byRequestId[requestId]);
-  const resolve = usePendingPermissionStore((s) => s.resolve);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const inFlightRef = useRef<Set<string>>(new Set());
-
   const owned = !!entry && entry.agentId === agentId && !entry.chatRequestId && isValidPermissionRoute(agentId, entry.requestId);
   const activeEntry = owned ? entry : undefined;
-  const renderedLogicalId = useMemo(
-    () => (activeEntry ? permissionLogicalId(activeEntry) : null),
-    [activeEntry?.agentId, activeEntry?.requestId, activeEntry?.chatRequestId],
-  );
-  const renderedContentVersion = useMemo(
-    () => (activeEntry ? permissionContentVersion(activeEntry) : null),
-    [activeEntry],
-  );
-
-  const { needsFullReview, reviewed, reviewError, expanded, setExpanded } = useRemotePermissionReview(agentId, activeEntry);
-
-  // A new or genuinely changed request gets a clean slate; clearing to empty keeps any refusal error visible.
-  useEffect(() => {
-    if (!renderedContentVersion) return;
-    setError(null);
-    setBusy(false);
-  }, [renderedLogicalId, renderedContentVersion]);
-
-  const handleDecision = useCallback(async (decision: 'allow' | 'deny') => {
-    if (!activeEntry || !renderedLogicalId || !renderedContentVersion || busy) return;
-    // Synchronous per-request in-flight guard surviving same-content snapshot refreshes (#5261).
-    if (inFlightRef.current.has(renderedContentVersion)) return;
-    // Revalidate live logical identity, reviewed content version, route, truncation and host digest at click time (#5261).
-    const check = revalidatePermissionAtClick({
-      agentId,
-      rendered: activeEntry,
-      renderedLogicalId,
-      renderedContentVersion,
-      decision,
-      reviewed,
-      requireUnlinked: true,
-    });
-    if (check.status === 'rejected') {
-      setError(check.error);
-      return;
-    }
-    inFlightRef.current.add(renderedContentVersion);
-    setBusy(true);
-    setError(null);
-    try {
-      const outcome = check.reviewedDigest
-        ? await resolve(agentId, check.live.requestId, decision, check.reviewedDigest)
-        : await resolve(agentId, check.live.requestId, decision);
-      if (outcome.status === 'rejected') {
-        setError(explainRejection(outcome.reason));
-      } else {
-        onDismiss?.();
-      }
-    } catch (err) {
-      setError(isRemoteAgentId(agentId) && err instanceof Error ? err.message : 'Could not reach the agent to send that decision.');
-    } finally {
-      inFlightRef.current.delete(renderedContentVersion);
-      setBusy(false);
-    }
-  }, [activeEntry, renderedLogicalId, renderedContentVersion, agentId, busy, onDismiss, resolve, reviewed]);
-
-  const displayedError = error ?? reviewError;
+  const { busy, displayedError, needsFullReview, reviewed, expanded, setExpanded, decide } = usePermissionDecision(agentId, activeEntry, { requireUnlinked: true });
 
   if (!activeEntry) {
     return displayedError ? (
@@ -130,15 +60,6 @@ export function QueuePermissionCard({
       <div className="flex items-center gap-2 text-xs min-w-0">
         <span className="font-semibold text-ctp-warning shrink-0">Queue approval{computerName ? ` on ${computerName}` : ''}</span>
         <span className="font-mono text-ctp-text truncate">{activeEntry.toolName}</span>
-        {onDismiss && (
-          <button
-            type="button"
-            onClick={onDismiss}
-            className="ml-auto text-ctp-overlay1 hover:text-ctp-text cursor-pointer"
-          >
-            Close
-          </button>
-        )}
       </div>
       {activeEntry.message && (
         <p className="text-xs text-ctp-subtext0 break-words">{activeEntry.message}</p>
@@ -178,7 +99,7 @@ export function QueuePermissionCard({
         <button
           type="button"
           className="px-2.5 py-1 text-xs rounded border border-surface-1 text-ctp-subtext0 hover:bg-surface-1 hover:text-ctp-text transition-colors disabled:opacity-50"
-          onClick={() => void handleDecision('deny')}
+          onClick={() => void decide('deny')}
           disabled={busy}
           data-testid="queue-permission-deny"
         >
@@ -187,7 +108,7 @@ export function QueuePermissionCard({
         <button
           type="button"
           className="px-2.5 py-1 text-xs rounded bg-ctp-accent text-ctp-on-accent hover:bg-ctp-accent/80 transition-colors disabled:opacity-50"
-          onClick={() => void handleDecision('allow')}
+          onClick={() => void decide('allow')}
           disabled={busy || (needsFullReview && !reviewed)}
           data-testid="queue-permission-approve"
         >

@@ -12,17 +12,16 @@
  *   outbox): Lead is retired (#5646). They stay for older readers and answer
  *   as a computer with no lead (annex-dispatcher-parity.ts).
  */
-import type { AgentCardFields, AgentCardView } from './dispatcher-agent-card';
-import { isDispatcherBehavior, type DispatcherBehavior, type DispatcherBehaviorAuto, type DispatcherBehaviorState } from './dispatcher-behavior';
-import type { DispatcherLeadState, LeadChoice, LeadOutboxHeld, LeadOutboxState } from './dispatcher-lead';
+import type { AgentCardView } from './dispatcher-agent-card';
+import type { DispatcherBehavior, DispatcherBehaviorAuto, DispatcherBehaviorState } from './dispatcher-behavior';
+import type { DispatcherLeadState } from './dispatcher-lead';
 import type { DispatcherModelsState } from './dispatcher-models';
 import type { DispatcherPersonality } from './dispatcher-personality';
 import type { ConnectableAgent } from './dispatcher-settings-page';
-import { isSetupStatus, type DispatcherSetupState, type TryItOutResult } from './dispatcher-setup';
-import type { DispatcherTeaching, TeachingAgent } from './dispatcher-teaching';
+import type { DispatcherSetupState, TryItOutResult } from './dispatcher-setup';
+import type { DispatcherTeaching } from './dispatcher-teaching';
 import type { DispatcherOffReason, DispatcherProviderPending } from './dispatcher-types';
 import { ICON_DATA_URL_MAX_LENGTH } from './icon-limits';
-import { isRecord } from './records';
 
 export const DISPATCHER_PARITY_LIMITS = {
   maxSmallBodyBytes: 4 * 1024,
@@ -32,14 +31,7 @@ export const DISPATCHER_PARITY_LIMITS = {
   maxSetupBodyBytes: ICON_DATA_URL_MAX_LENGTH + 32 * 1024,
   maxListItems: 500,
   maxListPayloadBytes: 448 * 1024,
-  maxResponseBytes: 512 * 1024,
 } as const;
-
-export const REMOTE_DISPATCHER_CONNECTABLE_AGENTS_PATH = '/api/v1/dispatcher/connectable-agents';
-export const REMOTE_DISPATCHER_TEACHING_PATH = '/api/v1/dispatcher/teaching';
-export const REMOTE_DISPATCHER_SETUP_STATUS_PATH = '/api/v1/dispatcher/setup/status';
-export const REMOTE_DISPATCHER_SETUP_COMPLETE_PATH = '/api/v1/dispatcher/setup/complete';
-export const REMOTE_DISPATCHER_TRY_PERSONALITY_PATH = '/api/v1/dispatcher/setup/try-personality';
 
 const SAFE_DISPATCHER_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$/;
 const FORBIDDEN_IDS = new Set(['__proto__', 'constructor', 'prototype', 'toString', 'valueOf', 'hasOwnProperty']);
@@ -53,15 +45,6 @@ export function isSafeRemoteDispatcherId(value: unknown): value is string {
     && !FORBIDDEN_IDS.has(value)
     && SAFE_DISPATCHER_ID_RE.test(value)
   );
-}
-
-export function remoteDispatcherAgentCardPath(agentId: string): string {
-  return `/api/v1/dispatcher/agent-cards/${encodeURIComponent(agentId)}`;
-}
-
-export function remoteDispatcherCheckBehaviorPath(provider: string, level: DispatcherBehavior): string {
-  const params = new URLSearchParams({ provider, level });
-  return `/api/v1/dispatcher/setup/check-behavior?${params.toString()}`;
 }
 
 export interface RemoteDispatcherIdentity {
@@ -119,119 +102,6 @@ export interface RemoteDispatcherTeachingResponse {
   truncated?: boolean;
 }
 
-function isOptionalString(value: unknown): boolean {
-  return value === undefined || typeof value === 'string';
-}
-
-function isRemoteConnectableAgent(value: unknown): value is RemoteConnectableAgent {
-  if (!isRecord(value)) return false;
-  return (
-    typeof value.projectId === 'string'
-    && typeof value.projectName === 'string'
-    && typeof value.agentId === 'string'
-    && typeof value.name === 'string'
-    && typeof value.connected === 'boolean'
-    && isOptionalString(value.color)
-    && (value.emoji === undefined || value.emoji === null || typeof value.emoji === 'string')
-    && isOptionalString(value.purpose)
-    && !('projectPath' in value)
-  );
-}
-
-export function isRemoteConnectableAgentsResponse(value: unknown): value is RemoteConnectableAgentsResponse {
-  return (
-    isRecord(value)
-    && Array.isArray(value.agents)
-    && value.agents.every(isRemoteConnectableAgent)
-    && (value.truncated === undefined || typeof value.truncated === 'boolean')
-  );
-}
-
-function isAgentCardFieldsPartial(value: unknown): value is Partial<AgentCardFields> {
-  if (!isRecord(value)) return false;
-  for (const [key, val] of Object.entries(value)) {
-    if (key !== 'purpose' && key !== 'contactWhen' && key !== 'owns') return false;
-    if (typeof val !== 'string') return false;
-  }
-  return true;
-}
-
-export function isAgentCardView(value: unknown): value is AgentCardView {
-  if (!isRecord(value)) return false;
-  if (value.state !== 'ready' && value.state !== 'asking' && value.state !== 'none') return false;
-  if (value.card !== null && !isAgentCardFieldsPartial(value.card)) return false;
-  if (value.waitingToAsk !== undefined && typeof value.waitingToAsk !== 'boolean') return false;
-  return true;
-}
-
-export function isRemoteAgentCardResponse(value: unknown, expectedAgentId?: string): value is RemoteAgentCardResponse {
-  if (!isRecord(value) || typeof value.agentId !== 'string') return false;
-  if (expectedAgentId !== undefined && value.agentId !== expectedAgentId) return false;
-  return value.view === null || isAgentCardView(value.view);
-}
-
-function isTeachingAgent(value: unknown): value is TeachingAgent {
-  if (!isRecord(value)) return false;
-  return (
-    typeof value.id === 'string'
-    && typeof value.name === 'string'
-    && typeof value.running === 'boolean'
-    && isOptionalString(value.purpose)
-  );
-}
-
-export function isRemoteDispatcherTeachingResponse(value: unknown): value is RemoteDispatcherTeachingResponse {
-  if (!isRecord(value) || !isRecord(value.teaching)) return false;
-  if (value.truncated !== undefined && typeof value.truncated !== 'boolean') return false;
-  return Array.isArray(value.teaching.agents) && value.teaching.agents.every(isTeachingAgent);
-}
-
-function isDispatcherBehaviorAuto(value: unknown): value is DispatcherBehaviorAuto {
-  if (!isRecord(value) || typeof value.ready !== 'boolean') return false;
-  if (value.ready) return !('code' in value) || value.code === undefined;
-  return (
-    value.code === 'presets_off'
-    || value.code === 'provider_unsupported'
-    || value.code === 'no_valid_mapping'
-  );
-}
-
-export function isRemoteDispatcherCheckBehaviorResponse(
-  value: unknown,
-  expectedProvider?: string,
-  expectedLevel?: DispatcherBehavior,
-): value is RemoteDispatcherCheckBehaviorResponse {
-  if (!isRecord(value)) return false;
-  if (typeof value.provider !== 'string' || !isDispatcherBehavior(value.level)) return false;
-  if (expectedProvider !== undefined && value.provider !== expectedProvider) return false;
-  if (expectedLevel !== undefined && value.level !== expectedLevel) return false;
-  return isDispatcherBehaviorAuto(value.auto);
-}
-
-function isRemoteDispatcherIdentity(value: unknown): value is RemoteDispatcherIdentity {
-  if (!isRecord(value)) return false;
-  return (
-    typeof value.name === 'string'
-    && typeof value.color === 'string'
-    && (value.emoji === null || typeof value.emoji === 'string')
-    && typeof value.hasImageIcon === 'boolean'
-  );
-}
-
-export function isRemoteDispatcherSetupStateResponse(value: unknown): value is RemoteDispatcherSetupStateResponse {
-  if (!isRecord(value) || !isRecord(value.state)) return false;
-  const s = value.state;
-  if ('path' in s || 'chatPath' in s || 'config' in s) return false;
-  if (typeof s.enabled !== 'boolean' || typeof s.savedOn !== 'boolean' || typeof s.classic !== 'boolean') return false;
-  if (s.offReason !== null && s.offReason !== 'switch_off' && s.offReason !== 'experimental_off' && s.offReason !== 'classic_layout') return false;
-  if (s.agentId !== null && typeof s.agentId !== 'string') return false;
-  if (s.chatAgentId !== null && typeof s.chatAgentId !== 'string') return false;
-  if (!isRecord(s.behavior) || !isRecord(s.models) || !isRecord(s.personality) || !isRecord(s.setup)) return false;
-  if (!isSetupStatus(s.setup.status) || typeof s.setup.upgrade !== 'boolean') return false;
-  if (s.identity !== null && !isRemoteDispatcherIdentity(s.identity)) return false;
-  return true;
-}
-
 export function isSafeRemoteDispatcherMachineId(value: unknown): value is string {
   return (
     typeof value === 'string'
@@ -245,63 +115,4 @@ export function isSafeRemoteDispatcherMachineId(value: unknown): value is string
 export interface RemoteDispatcherLeadResponse {
   lead: DispatcherLeadState;
   truncated?: boolean;
-}
-
-export function isRemoteDispatcherTryPersonalityResponse(value: unknown): value is RemoteDispatcherTryPersonalityResponse {
-  if (!isRecord(value) || !isRecord(value.result)) return false;
-  if (value.result.ok === true) return typeof value.result.text === 'string';
-  if (value.result.ok === false) return typeof value.result.error === 'string';
-  return false;
-}
-
-function isLeadChoice(value: unknown): value is LeadChoice {
-  if (!isRecord(value)) return false;
-  return (
-    typeof value.machine === 'string'
-    && typeof value.name === 'string'
-    && typeof value.self === 'boolean'
-    && typeof value.online === 'boolean'
-    && (value.dispatcherOn === null || typeof value.dispatcherOn === 'boolean')
-  );
-}
-
-function isLeadOutboxHeld(value: unknown): value is LeadOutboxHeld {
-  if (!isRecord(value)) return false;
-  return (
-    typeof value.id === 'string'
-    && typeof value.machine === 'string'
-    && typeof value.text === 'string'
-    && typeof value.queuedAt === 'string'
-  );
-}
-
-function isLeadOutboxState(value: unknown): value is LeadOutboxState {
-  if (!isRecord(value)) return false;
-  return (
-    typeof value.waiting === 'number'
-    && (value.oldestAt === null || typeof value.oldestAt === 'string')
-    && typeof value.expired === 'number'
-    && (value.failed === null || typeof value.failed === 'string')
-    && (value.held === undefined || (Array.isArray(value.held) && value.held.every(isLeadOutboxHeld)))
-  );
-}
-
-export function isRemoteDispatcherLeadResponse(value: unknown): value is RemoteDispatcherLeadResponse {
-  if (!isRecord(value) || !isRecord(value.lead)) return false;
-  if (value.truncated !== undefined && typeof value.truncated !== 'boolean') return false;
-  const l = value.lead;
-  if (typeof l.available !== 'boolean' || typeof l.canChoose !== 'boolean') return false;
-  if (l.role !== 'peer' && l.role !== 'lead' && l.role !== 'follower') return false;
-  if (l.lead !== null && !isLeadChoice(l.lead)) return false;
-  if (!Array.isArray(l.choices) || !l.choices.every(isLeadChoice)) return false;
-  if (!Array.isArray(l.confirmedBy) || !l.confirmedBy.every((v) => typeof v === 'string')) return false;
-  if (!Array.isArray(l.waitingOn) || !l.waitingOn.every((v) => typeof v === 'string')) return false;
-  if (l.clearedFor !== null && typeof l.clearedFor !== 'string') return false;
-  if (l.changedByName !== null && typeof l.changedByName !== 'string') return false;
-  if (l.changedAt !== null && typeof l.changedAt !== 'string') return false;
-  if (typeof l.following !== 'boolean' || typeof l.tookBack !== 'boolean') return false;
-  if (l.leadLastSeen !== null && typeof l.leadLastSeen !== 'string') return false;
-  if (!isLeadOutboxState(l.outbox)) return false;
-  if (!isRecord(l.localNews) || typeof l.localNews.count !== 'number' || typeof l.localNews.needsUser !== 'boolean') return false;
-  return true;
 }

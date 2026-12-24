@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { createChatViewState, type ChatItem } from '../../stores/chatStore';
 import type { RoutedMessagePart } from '../../../shared/chat';
-import { groupChatDebugMarks, groupChatItem, groupChatItems, groupChatState, type GroupChatContext } from './group-chat';
+import { groupChatDebugMarks, groupChatItem, groupChatItems, groupChatState } from './group-chat';
+import type { GroupChatContext } from '../../../shared/dispatcher-group-chat';
 
 const ctx: GroupChatContext = { ownAgentIds: new Set(['chat', 'coordinator']) };
 let n = 0;

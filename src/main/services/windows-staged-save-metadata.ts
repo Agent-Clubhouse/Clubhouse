@@ -3,6 +3,7 @@ import { createHash } from 'crypto';
 import { win32 as path } from 'path';
 import { ANNEX_FILE_LIMITS, WINDOWS_METADATA_RESTORE_FIELDS, WINDOWS_METADATA_RESTORE_MISMATCH, windowsSecurityControlDiff, type WindowsMetadataRestoreField } from '../../shared/annex-files';
 import { RemoteFileError } from './annex-file-identity';
+import { closeOpened } from './staged-file-io';
 import type { StagedSaveMetadataBackend } from './staged-save-metadata';
 
 export interface WindowsSaveTimes { creation: string; access: string; write: string; change: string; }
@@ -123,16 +124,7 @@ export class PinnedWindowsPath {
       }
     }
   }
-  close() {
-    let failure: unknown;
-    for (const entry of this.opened.splice(0).reverse()) {
-      try { this.sys.close(entry.handle); } catch (error) {
-        // telemetry-exempt: retain the first close failure and rethrow after attempting every owned handle.
-        failure ??= error;
-      }
-    }
-    if (failure) throw failure;
-  }
+  close() { closeOpened(this.opened, entry => this.sys.close(entry.handle)); }
 }
 
 export class WindowsStagedSaveMetadata implements StagedSaveMetadataBackend {

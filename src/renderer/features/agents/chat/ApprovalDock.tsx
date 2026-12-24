@@ -60,12 +60,11 @@ interface PermissionCardProps {
   /** The command the request would run (commandForRequest), shown beside request text. */
   command?: string;
   compact?: boolean;
-  autoFocus?: boolean;
 }
 
 type DiffContent = Extract<ToolCallContent, { type: 'diff' }>;
 
-export function PermissionCard({ request, plan, queueSize, agentName, extras, onRespond, busy, allowDisabled = false, diffs, command, compact, autoFocus = true }: PermissionCardProps) {
+export function PermissionCard({ request, plan, queueSize, agentName, extras, onRespond, busy, allowDisabled = false, diffs, command, compact }: PermissionCardProps) {
   const ref = useRef<HTMLDivElement>(null);
   const [answeredHere, setAnswered] = useState(false);
   const answered = answeredHere || !!busy;
@@ -99,10 +98,7 @@ export function PermissionCard({ request, plan, queueSize, agentName, extras, on
     if (editing) editor.current?.focus();
   }, [editing]);
 
-  useEffect(() => {
-    setAnswered(false);
-    if (autoFocus) ref.current?.focus({ preventScroll: true });
-  }, [request.requestId, autoFocus]);
+  useEffect(() => setAnswered(false), [request.requestId]);
 
   /** Extras for this option: the feedback with a rejection, the edited plan with an approval. */
   const extrasFor = (opt: PermissionOption): PermissionResponseExtras | undefined => {
@@ -155,6 +151,14 @@ export function PermissionCard({ request, plan, queueSize, agentName, extras, on
       ))}
     </div>
   );
+  const proposal = (
+    <>
+      {heading}
+      {details}
+      {request.contentUnavailable && <p className="text-xs text-ctp-subtext0" role="status">Part of this request can’t be shown. You can deny it here.</p>}
+      {preview}
+    </>
+  );
   // `full` is for the pinned card's extra options: what an always-allow grants must be readable, so its label and scope wrap.
   const optionButton = (opt: PermissionOption, i: number, full = false) => {
     const isPrimary = opt === primary;
@@ -176,11 +180,6 @@ export function PermissionCard({ request, plan, queueSize, agentName, extras, on
       </button>
     );
   };
-  const optionButtons = (
-    <div className={compact ? "flex flex-wrap gap-1" : "flex flex-col gap-0.5 pl-5"}>
-      {request.options.map((opt, i) => optionButton(opt, i))}
-    </div>
-  );
   // The pinned card's two defaults share a row of their own at the bottom; anything else the provider offers is above it.
   const indexOf = (opt: PermissionOption) => request.options.indexOf(opt);
   const bottomOptions = [primary, reject].filter((o): o is PermissionOption => !!o);
@@ -259,11 +258,10 @@ export function PermissionCard({ request, plan, queueSize, agentName, extras, on
   if (!compact) {
     return (
       <div {...rootProps} className={rootClass}>
-        {heading}
-        {details}
-        {request.contentUnavailable && <p className="text-xs text-ctp-subtext0" role="status">Part of this request can’t be shown. You can deny it here.</p>}
-        {preview}
-        {optionButtons}
+        {proposal}
+        <div className="flex flex-col gap-0.5 pl-5">
+          {request.options.map((opt, i) => optionButton(opt, i))}
+        </div>
         {planEditor}
         {feedbackInput}
         {pausedNote}
@@ -279,10 +277,7 @@ export function PermissionCard({ request, plan, queueSize, agentName, extras, on
   return (
     <div {...rootProps} className={`${rootClass.replace('gap-2', 'gap-1.5')} min-h-0`}>
       <div className="min-h-[48px] max-h-[calc(min(40vh,320px)-6rem)] flex flex-col gap-2 overflow-y-auto" data-testid="chat-permission-body">
-        {heading}
-        {details}
-        {request.contentUnavailable && <p className="text-xs text-ctp-subtext0" role="status">Part of this request can’t be shown. You can deny it here.</p>}
-        {preview}
+        {proposal}
         {planEditor}
         {extraOptions.length > 0 && (
           <div className="flex flex-wrap gap-1" data-testid="chat-permission-extra-options">
@@ -318,7 +313,6 @@ interface QuestionCardProps {
   onAnswer: (requestId: string, answers: ChatQuestionAnswers) => Promise<boolean>;
   /** An answer is already in flight, possibly from another view of this agent. */
   busy?: boolean;
-  autoFocus?: boolean;
 }
 
 function isSimpleChoice(q: ChatQuestion): boolean {
@@ -336,7 +330,7 @@ function answerSummary(q: ChatQuestion, answer: string | string[] | undefined, f
   return freeText?.trim() || null;
 }
 
-export function QuestionCard({ request, onAnswer, busy, autoFocus = true, draft, onDraftChange }: QuestionCardProps) {
+export function QuestionCard({ request, onAnswer, busy, draft, onDraftChange }: QuestionCardProps) {
   const [localDraft, setLocalDraft] = useState(createQuestionDraft);
   const { answers, free, current, expanded } = draft ?? localDraft;
   const setDraft = onDraftChange ?? setLocalDraft;
@@ -353,11 +347,6 @@ export function QuestionCard({ request, onAnswer, busy, autoFocus = true, draft,
   const stepped = count > 1;
   const single = count === 1 && isSimpleChoice(request.questions[0]);
   const active = request.questions[Math.min(current, count - 1)];
-
-  useEffect(() => {
-    // Focus the card so number keys work at once; free text is a Tab away. No scroll: the dock owns that.
-    if (autoFocus) ref.current?.focus({ preventScroll: true });
-  }, [request.requestId, autoFocus]);
 
   const stepsTaken = useRef(false);
   useEffect(() => {

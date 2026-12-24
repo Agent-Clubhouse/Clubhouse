@@ -63,62 +63,38 @@ export const WireFlowDots = React.memo(function WireFlowDots({
   const showForward = activity === 'ambient' || activity === 'active-forward' || activity === 'active-both';
   const showReverse = activity === 'active-reverse' || activity === 'active-both';
 
+  const dots = (direction: 'fwd' | 'rev') => Array.from({ length: dotCount }, (_, i) => (
+    <circle
+      key={`${direction}-${i}`}
+      r={dotRadius}
+      fill={dotColor}
+      data-testid={`wire-dot-${direction}-${wireKey}-${i}`}
+    >
+      <animateMotion
+        dur={`${duration}s`}
+        repeatCount="indefinite"
+        begin={`${-i * stagger}s`}
+        {...(direction === 'rev' && { keyPoints: '1;0', keyTimes: '0;1', calcMode: 'linear' })}
+      >
+        <mpath href={`#${pathId}`} />
+      </animateMotion>
+      <animate
+        attributeName="opacity"
+        values={opacityValues}
+        keyTimes="0;0.1;0.9;1"
+        dur={`${duration}s`}
+        repeatCount="indefinite"
+        begin={`${-i * stagger}s`}
+      />
+    </circle>
+  ));
+
   return (
     <>
       {/* Forward dots (source → target) */}
-      {showForward && Array.from({ length: dotCount }, (_, i) => (
-        <circle
-          key={`fwd-${i}`}
-          r={dotRadius}
-          fill={dotColor}
-          data-testid={`wire-dot-fwd-${wireKey}-${i}`}
-        >
-          <animateMotion
-            dur={`${duration}s`}
-            repeatCount="indefinite"
-            begin={`${-i * stagger}s`}
-          >
-            <mpath href={`#${pathId}`} />
-          </animateMotion>
-          <animate
-            attributeName="opacity"
-            values={opacityValues}
-            keyTimes="0;0.1;0.9;1"
-            dur={`${duration}s`}
-            repeatCount="indefinite"
-            begin={`${-i * stagger}s`}
-          />
-        </circle>
-      ))}
-
+      {showForward && dots('fwd')}
       {/* Reverse dots (target → source) */}
-      {showReverse && Array.from({ length: dotCount }, (_, i) => (
-        <circle
-          key={`rev-${i}`}
-          r={dotRadius}
-          fill={dotColor}
-          data-testid={`wire-dot-rev-${wireKey}-${i}`}
-        >
-          <animateMotion
-            dur={`${duration}s`}
-            repeatCount="indefinite"
-            begin={`${-i * stagger}s`}
-            keyPoints="1;0"
-            keyTimes="0;1"
-            calcMode="linear"
-          >
-            <mpath href={`#${pathId}`} />
-          </animateMotion>
-          <animate
-            attributeName="opacity"
-            values={opacityValues}
-            keyTimes="0;0.1;0.9;1"
-            dur={`${duration}s`}
-            repeatCount="indefinite"
-            begin={`${-i * stagger}s`}
-          />
-        </circle>
-      ))}
+      {showReverse && dots('rev')}
     </>
   );
 });

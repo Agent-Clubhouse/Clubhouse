@@ -46,10 +46,8 @@ describe('GPT-Live events in neutral terms', () => {
     ['usage with no seconds', { type: 'session.usage.updated' }, null],
     ['an error with a code', { type: 'error', code: 'rate_limited', errorType: 'x' }, { type: 'error', code: 'rate_limited' }],
     ['an error without one', { type: 'error' }, { type: 'error' }],
-    ['the session starting', { type: 'session.started', sessionId: 'live_1' }, null],
+    ['the session starting', { type: 'session.started' }, null],
     ['the session updating', { type: 'session.updated' }, null],
-    ['commentary accepted', { type: 'session.commentary.appended', clientEventId: 'c1' }, null],
-    ['thinking accepted', { type: 'session.thinking.appended' }, null],
     ['the close event itself (onClosed carries it)', { type: 'session.closed', reason: 'expired' }, null],
     ['anything ignored', { type: 'ignored', name: 'session.output_audio.delta' }, null],
   ])('%s', (_name, event, expected) => {
@@ -125,11 +123,6 @@ describe('GptLiveVoiceSession', () => {
     fake.emit({ type: 'session.input_transcript.delta', delta: ' there' });
     expect(first.filter((e) => e.type === 'speech_started')).toHaveLength(1);
     expect(second[0]).toEqual({ type: 'speech_started' });
-  });
-
-  it('has no cancelSpeech: GPT-Live stops speech only at the client', () => {
-    expect((new GptLiveVoiceSession(new FakeLive()) as { cancelSpeech?: unknown }).cancelSpeech).toBeUndefined();
-    expect(GPT_LIVE_DESCRIPTOR.supportsCancelSpeech).toBe(false);
   });
 
   it('speaks interim and final answers alike, as commentary on the delegation', () => {

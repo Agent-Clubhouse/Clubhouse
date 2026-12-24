@@ -1,4 +1,5 @@
 import { replaceFile } from '../../util/atomic-file';
+import { keyedSerialQueue } from '../../util/serial-queue';
 /**
  * The Dispatcher's memory (#3038): plain markdown under
  * `~/.clubhouse/dispatcher/memory/`, so any provider can read and write it and
@@ -19,8 +20,10 @@ import * as fs from 'fs';
 import * as fsp from 'fs/promises';
 import * as path from 'path';
 import { createHash, randomBytes } from 'crypto';
+import { orIfMissing } from '../../util/missing-file';
 import { getDispatcherMemoryPath } from './dispatcher-paths';
 import { isRecord } from '../../../shared/records';
+import { copyFields, matching, openRecord, optional, text as textUpTo, type Checked } from '../../../shared/shapes';
 
 /**
  * The most index.md may hold, in UTF-8 bytes (about 2,000 tokens). It is
@@ -79,13 +82,8 @@ export function memorySlug(name: string): string {
 
 
 /** A file's text, or null when it doesn't exist. */
-export async function readIfExists(file: string): Promise<string | null> {
-  try {
-    return await fsp.readFile(file, 'utf-8');
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return null;
-    throw err;
-  }
+export function readIfExists(file: string): Promise<string | null> {
+  return orIfMissing(fsp.readFile(file, 'utf-8'), null);
 }
 
 /** Create the folders and a starting index. Leaves anything already there alone. */
@@ -257,15 +255,7 @@ export async function readAgentPage(agent: string, root?: string): Promise<Agent
 }
 
 /** Pending writes per page file, so two writers in this process never interleave a read and a write. */
-const pageLocks = new Map<string, Promise<unknown>>();
-
-function withPageLock<T>(file: string, fn: () => Promise<T>): Promise<T> {
-  const run = (pageLocks.get(file) ?? Promise.resolve()).then(fn, fn);
-  const tail = run.catch((): void => undefined);
-  pageLocks.set(file, tail);
-  void tail.then(() => { if (pageLocks.get(file) === tail) pageLocks.delete(file); });
-  return run;
-}
+const withPageLock = keyedSerialQueue();
 
 /** Hold the same lock as tool writes while retiring a source page. */
 export async function withMemoryPageLock<T>(page: string, root: string, fn: (file: string) => Promise<T>): Promise<T> {
@@ -388,10 +378,6 @@ export interface TopicPage {
   body: string;
 }
 
-export function topicPagePath(topic: string, root?: string): string {
-  return path.join(memoryPaths(root).topics, `${memorySlug(topic)}.md`);
-}
-
 const TOPIC_KEYS = ['Status', 'Source', 'Created', 'Updated'] as const;
 
 /** Header lines, a blank line, then the body exactly as given. */
@@ -475,18 +461,6 @@ export function boundConflictNotes(text: string): string {
   }).join('\n');
 }
 
-export async function readTopic(topic: string, root?: string): Promise<TopicPage | null> {
-  const text = await readIfExists(topicPagePath(topic, root));
-  return text === null ? null : parseTopicPage(text);
-}
-
-export async function writeTopic(topic: string, page: TopicPage, root?: string): Promise<string> {
-  await ensureMemoryLayout(root);
-  const file = topicPagePath(topic, root);
-  await memoryWrite(relativeMemoryPage(file, root), renderTopicPage(page), 'topic', root);
-  return file;
-}
-
 // ── Access and versions ────────────────────────────────────────────────────
 
 export const MAX_MEMORY_ACCESS_PAGES = 1_000;
@@ -495,21 +469,22 @@ export const MEMORY_HISTORY_DAYS = 30;
 export const MEMORY_HISTORY_DIR = 'history';
 const DAY_MS = 86_400_000;
 
-interface MemoryFileStamp {
-  mtimeMs: number;
-  hash: string;
-}
+const isTimestamp = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value) && value >= 0;
+const isFileStamp = openRecord({ mtimeMs: isTimestamp, hash: matching(/^[a-f0-9]{64}$/) });
+type MemoryFileStamp = Checked<typeof isFileStamp>;
 
-export interface MemoryAccess {
-  lastRead?: number;
-  lastWrite?: number;
-  lastWriter?: string;
-  lastAgentWrite?: number;
-  lastClubhouseWrite?: MemoryFileStamp;
-  observed?: MemoryFileStamp;
-  reads: number;
-  writes: number;
-}
+const MEMORY_ACCESS_FIELDS = {
+  reads: isTimestamp,
+  writes: isTimestamp,
+  lastRead: optional(isTimestamp),
+  lastWrite: optional(isTimestamp),
+  lastAgentWrite: optional(isTimestamp),
+  lastWriter: optional(textUpTo(100)),
+  lastClubhouseWrite: optional(isFileStamp),
+  observed: optional(isFileStamp),
+};
+const isMemoryAccess = openRecord(MEMORY_ACCESS_FIELDS);
+export type MemoryAccess = Checked<typeof isMemoryAccess>;
 
 export function memoryAccessPath(root: string = getDispatcherMemoryPath()): string {
   return path.join(path.dirname(root), 'memory-access.json');
@@ -521,14 +496,6 @@ export function relativeMemoryPage(file: string, root: string = getDispatcherMem
 
 function hashMemory(text: string): string {
   return createHash('sha256').update(text).digest('hex');
-}
-
-function timestamp(value: unknown): value is number {
-  return typeof value === 'number' && Number.isFinite(value) && value >= 0;
-}
-
-function fileStamp(value: unknown): value is MemoryFileStamp {
-  return isRecord(value) && timestamp(value.mtimeMs) && typeof value.hash === 'string' && /^[a-f0-9]{64}$/.test(value.hash);
 }
 
 export async function readMemoryAccess(root?: string): Promise<Record<string, MemoryAccess>> {
@@ -543,22 +510,8 @@ export function parseMemoryAccess(text: string): Record<string, MemoryAccess> {
   if (!isRecord(raw) || raw.version !== 1 || !isRecord(raw.pages)) throw new Error('Invalid memory access record.');
   const pages: Record<string, MemoryAccess> = {};
   for (const [page, value] of Object.entries(raw.pages)) {
-    if (!isRecord(value) || !timestamp(value.reads) || !timestamp(value.writes)
-      || (value.lastRead !== undefined && !timestamp(value.lastRead))
-      || (value.lastWrite !== undefined && !timestamp(value.lastWrite))
-      || (value.lastAgentWrite !== undefined && !timestamp(value.lastAgentWrite))
-      || (value.lastWriter !== undefined && (typeof value.lastWriter !== 'string' || value.lastWriter.length > 100))
-      || (value.lastClubhouseWrite !== undefined && !fileStamp(value.lastClubhouseWrite))
-      || (value.observed !== undefined && !fileStamp(value.observed))) throw new Error('Invalid memory access record.');
-    pages[page] = {
-      reads: value.reads, writes: value.writes,
-      ...(timestamp(value.lastRead) && { lastRead: value.lastRead }),
-      ...(timestamp(value.lastWrite) && { lastWrite: value.lastWrite }),
-      ...(timestamp(value.lastAgentWrite) && { lastAgentWrite: value.lastAgentWrite }),
-      ...(typeof value.lastWriter === 'string' && { lastWriter: value.lastWriter }),
-      ...(fileStamp(value.lastClubhouseWrite) && { lastClubhouseWrite: value.lastClubhouseWrite }),
-      ...(fileStamp(value.observed) && { observed: value.observed }),
-    };
+    if (!isMemoryAccess(value)) throw new Error('Invalid memory access record.');
+    pages[page] = copyFields(MEMORY_ACCESS_FIELDS, value);
   }
   return pages;
 }
@@ -583,12 +536,8 @@ export async function recordMemoryRead(page: string, root?: string, now: number 
 }
 
 async function historyFiles(dir: string): Promise<string[]> {
-  try {
-    return (await fsp.readdir(dir, { withFileTypes: true })).filter((e) => e.isFile() && /^\d{13}-[a-f0-9]+\.md$/.test(e.name)).map((e) => e.name).sort();
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return [];
-    throw err;
-  }
+  const entries = await orIfMissing(fsp.readdir(dir, { withFileTypes: true }), []);
+  return entries.filter((e) => e.isFile() && /^\d{13}-[a-f0-9]+\.md$/.test(e.name)).map((e) => e.name).sort();
 }
 
 async function historyPath(page: string, root: string = getDispatcherMemoryPath()): Promise<string> {
@@ -620,11 +569,7 @@ export async function pruneMemoryHistory(root: string = getDispatcherMemoryPath(
   const { resolveMemoryPage } = await import('./dispatcher-memory-reader');
   await resolveMemoryPage(`${MEMORY_HISTORY_DIR}/snapshot.md`, root, true);
   const walk = async (dir: string): Promise<void> => {
-    let entries: import('fs').Dirent[];
-    try { entries = await fsp.readdir(dir, { withFileTypes: true }); } catch (err) {
-      if ((err as NodeJS.ErrnoException).code === 'ENOENT') return;
-      throw err;
-    }
+    const entries = await orIfMissing(fsp.readdir(dir, { withFileTypes: true }), []);
     await prunePageHistory(dir, now);
     for (const entry of entries) if (entry.isDirectory()) await walk(path.join(dir, entry.name));
   };

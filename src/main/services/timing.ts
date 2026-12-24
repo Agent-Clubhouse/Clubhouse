@@ -3,6 +3,15 @@ import { tel } from '../telemetry/facade';
 /** Largest delay Node can represent without overflowing to a one millisecond timer. */
 export const MAX_TIMEOUT_MS = 2_147_483_647;
 
+export interface Deferred<T = void> { promise: Promise<T>; resolve: (value: T) => void }
+
+/** A promise resolved from outside it. */
+export function deferred<T = void>(): Deferred<T> {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((settle) => { resolve = settle; });
+  return { promise, resolve };
+}
+
 /** An interval whose callback retains native setInterval error propagation. */
 export function every(callback: () => void | Promise<unknown>, intervalMs: number,
   options: { unref?: boolean; onError?: (err: unknown) => void } = {}) {
@@ -26,6 +35,26 @@ export function every(callback: () => void | Promise<unknown>, intervalMs: numbe
       timer = undefined;
     },
     isRunning(): boolean { return timer !== undefined; },
+  };
+}
+
+/** One call waiting for its delay. A start while it waits keeps the wait it has. It never keeps the process alive. */
+export function pendingCall(callback: () => void) {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  return {
+    start(delayMs: number): void {
+      if (timer !== undefined) return;
+      timer = setTimeout(() => {
+        timer = undefined;
+        callback();
+      }, delayMs);
+      timer.unref?.();
+    },
+    clear(): void {
+      if (timer !== undefined) clearTimeout(timer);
+      timer = undefined;
+    },
+    isPending(): boolean { return timer !== undefined; },
   };
 }
 

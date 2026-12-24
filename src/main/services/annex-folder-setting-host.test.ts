@@ -36,27 +36,27 @@ describe('validateHostFolder on Windows', () => {
 });
 
 describe('parseFolderSettingChange', () => {
-  const target: FolderSettingTarget = { kind: 'goobers.instanceRoot' };
+  const target: FolderSettingTarget = { kind: 'plugin.directory', pluginId: 'dirs', scope: 'app', key: 'dir' };
   it('accepts only the four typed fields', () => {
     expect(parseFolderSettingChange({ target, revision: 'a'.repeat(64), expected: '', value: '/x' })).toMatchObject({ value: '/x' });
     expect(() => parseFolderSettingChange({ target, revision: 'a'.repeat(64), expected: '', value: '/x', cwd: '/y' })).toThrow('folder_setting_invalid');
     expect(() => parseFolderSettingChange({ target: { kind: 'plugin.directory', pluginId: '../x', scope: 'app', key: 'k' }, revision: 'a'.repeat(64), expected: '', value: '' })).toThrow('folder_setting_invalid');
+    // The removed Goobers row (#4720), which an older controller may still send.
+    expect(() => parseFolderSettingChange({ target: { kind: 'goobers.instanceRoot' }, revision: 'a'.repeat(64), expected: '', value: '/x' })).toThrow('folder_setting_invalid');
   });
 });
 
 function host(off = new Set<string>()) {
-  const goobers = { root: '', saved: vi.fn(async (v: string) => { goobers.root = v; }) };
   const store: { value: Record<string, unknown> | undefined } = { value: { other: 'keep' } };
   const writeSettings = vi.fn(async (_s: string, _p: string, value: Record<string, unknown>) => { store.value = value; });
   const deps = {
-    goobers: { supported: () => true, read: () => goobers.root, write: goobers.saved, validate: async (r: string) => r.endsWith('instance') ? { ok: true, instanceId: 'a'.repeat(32) } : { ok: false, error: { code: 'x', message: 'No instance.yaml' } } },
     projects: async () => ({ projects: [{ id: 'proj', name: 'Proj', path: '/p' }], readable: true }),
     manifests: () => [{ id: 'dirs', name: 'Dirs', scope: 'dual', contributes: { settings: [{ key: 'dir', type: 'directory', label: 'Output', description: 'Where.' }, { key: 'flag', type: 'boolean', label: 'F' }] } }],
     readSettings: async () => store.value, writeSettings,
     enabled: async (manifest: { id: string }, scope: string) => !off.has(`${manifest.id}:${scope}`),
   } as unknown as Partial<FolderSettingHostDeps>;
   const onApplied = vi.fn();
-  return { ...createAnnexFolderSettings(onApplied, deps), goobers, store, writeSettings, onApplied };
+  return { ...createAnnexFolderSettings(onApplied, deps), store, writeSettings, onApplied };
 }
 const settle = async (h: ReturnType<typeof host>, operation: string) => {
   await vi.waitFor(() => expect(h.operations.status('o', operation, current).state).toBe('settled'));
@@ -69,47 +69,33 @@ const run = async (h: ReturnType<typeof host>, row: { target: FolderSettingTarge
 };
 
 describe('folder setting host', () => {
-  it('lists the Goobers root and only directory plugin settings, per scope, with the host check', async () => {
+  it('lists only directory plugin settings, per scope', async () => {
     const h = host(); const view = await h.read(current);
-    expect(view.settings.map(r => [r.target.kind, 'scope' in r.target ? r.target.scope : '', r.scope])).toEqual([
-      ['goobers.instanceRoot', '', 'App'], ['plugin.directory', 'app', 'App'], ['plugin.directory', 'proj', 'Proj']]);
+    expect(view.settings.map(r => [r.target.key, r.target.scope, r.scope])).toEqual([['dir', 'app', 'App'], ['dir', 'proj', 'Proj']]);
     expect(view.settings.some(r => r.label.includes('Flag'))).toBe(false);
   });
   it('leaves out a plugin that is off at app or project level, and refuses to change its setting', async () => {
-    const rowsOf = async (h: ReturnType<typeof host>) => (await h.read(current)).settings.map(r => [r.target.kind, 'scope' in r.target ? r.target.scope : ''].join(':'));
-    const base = ['goobers.instanceRoot:', 'plugin.directory:app', 'plugin.directory:proj'];
-    expect(await rowsOf(host())).toEqual(base);
-    expect(await rowsOf(host(new Set(['dirs:app'])))).toEqual(['goobers.instanceRoot:', 'plugin.directory:proj']);
-    expect(await rowsOf(host(new Set(['dirs:proj'])))).toEqual(['goobers.instanceRoot:', 'plugin.directory:app']);
-    const on = host(); const row = (await on.read(current)).settings.find(r => r.target.kind === 'plugin.directory' && r.target.scope === 'proj')!;
+    const rowsOf = async (h: ReturnType<typeof host>) => (await h.read(current)).settings.map(r => r.target.scope);
+    expect(await rowsOf(host())).toEqual(['app', 'proj']);
+    expect(await rowsOf(host(new Set(['dirs:app'])))).toEqual(['proj']);
+    expect(await rowsOf(host(new Set(['dirs:proj'])))).toEqual(['app']);
+    const on = host(); const row = (await on.read(current)).settings.find(r => r.target.scope === 'proj')!;
     const off = host(new Set(['dirs:proj']));
     await expect(off.operations.admit('o', { target: row.target, revision: row.revision, expected: row.value, value: '' }, current)).rejects.toThrow('folder_setting_target_unavailable');
   });
-  it('saves a host-validated Goobers root through the service and reports the instance check', async () => {
-    const h = host(); await mkdir(path.join(dir, 'instance'));
-    const row = (await h.read(current)).settings[0];
-    const { receipt, admission } = await run(h, row, path.join(dir, 'instance'));
-    expect(receipt).toMatchObject({ applied: true }); expect(admission.summary.value).toBe(path.join(dir, 'instance'));
-    expect(h.goobers.saved).toHaveBeenCalledExactlyOnceWith(path.join(dir, 'instance'));
-    expect((await h.read(current)).settings[0]).toMatchObject({ value: path.join(dir, 'instance'), check: { ok: true } });
-  });
-  it('saves an existing folder that is not an instance root, as local does, and shows the failed check', async () => {
-    const h = host(); await mkdir(path.join(dir, 'plain'));
-    await run(h, (await h.read(current)).settings[0], path.join(dir, 'plain'));
-    expect((await h.read(current)).settings[0]).toMatchObject({ check: { ok: false, message: 'No instance.yaml' } });
-  });
   it('writes one plugin key, keeps its other saved values and tells windows', async () => {
     const h = host(); await mkdir(path.join(dir, 'out'));
-    const row = (await h.read(current)).settings.find(r => r.target.kind === 'plugin.directory' && r.target.scope === 'proj')!;
-    const { receipt } = await run(h, row, path.join(dir, 'out'));
-    expect(receipt).toMatchObject({ applied: true });
+    const row = (await h.read(current)).settings.find(r => r.target.scope === 'proj')!;
+    const { receipt, admission } = await run(h, row, path.join(dir, 'out'));
+    expect(receipt).toMatchObject({ applied: true }); expect(admission.summary.value).toBe(path.join(dir, 'out'));
     expect(h.writeSettings).toHaveBeenCalledExactlyOnceWith('proj', 'dirs', { other: 'keep', dir: path.join(dir, 'out') });
     expect(h.onApplied).toHaveBeenCalledExactlyOnceWith(row.target, path.join(dir, 'out'));
+    expect((await h.read(current)).settings.map(r => r.value)).toContain(path.join(dir, 'out'));
   });
   it('clears a setting with an empty value without a path check', async () => {
-    const h = host(); h.goobers.root = '/old';
+    const h = host(); h.store.value = { other: 'keep', dir: '/old' };
     const { receipt } = await run(h, (await h.read(current)).settings[0], '');
-    expect(receipt).toMatchObject({ applied: true }); expect(h.goobers.root).toBe('');
+    expect(receipt).toMatchObject({ applied: true }); expect(h.store.value).toEqual({ other: 'keep', dir: '' });
   });
   it('refuses a bad path at review, a stale revision, an unchanged value and a target the host does not declare', async () => {
     const h = host(); const row = (await h.read(current)).settings[0];
@@ -122,47 +108,46 @@ describe('folder setting host', () => {
     const h = host(); await mkdir(path.join(dir, 'a'));
     const row = (await h.read(current)).settings[0];
     const admission = await h.operations.admit('o', { target: row.target, revision: row.revision, expected: '', value: path.join(dir, 'a') }, current);
-    h.goobers.root = '/changed-locally';
+    h.store.value = { dir: '/changed-locally' };
     await h.operations.submit('o', commit(admission), current);
     expect(await settle(h, admission.operation)).toMatchObject({ applied: false, error: 'folder_setting_stale' });
-    expect(h.goobers.saved).not.toHaveBeenCalled();
+    expect(h.writeSettings).not.toHaveBeenCalled();
   });
 });
 
 describe('plugin enablement the host reads', () => {
-  const storage = { values: new Map<string, unknown>(), goobers: false };
+  const storage = { values: new Map<string, unknown>() };
   it('is exercised through the saved lists and defaults the window uses', async () => {
     vi.resetModules();
     vi.doMock('./plugin-storage', () => ({ readKey: async (k: { key: string }) => storage.values.get(k.key), writeKey: vi.fn() }));
-    vi.doMock('./experimental-settings', () => ({ getSettingsForRenderer: () => ({ goobers: storage.goobers }) }));
     vi.doMock('./plugin-manifest-registry', () => ({ listAllManifests: () => [], isBuiltinPluginId: (id: string) => id === 'files' }));
     const { createAnnexFolderSettings: create } = await import('./annex-folder-setting-host');
     const manifests = [
       { id: 'files', name: 'Files', scope: 'dual', contributes: { settings: [{ key: 'dir', type: 'directory', label: 'D' }] } },
       { id: 'community', name: 'Community', scope: 'dual', contributes: { settings: [{ key: 'dir', type: 'directory', label: 'D' }] } },
-      { id: 'goobers', name: 'Goobers', scope: 'app', contributes: { settings: [{ key: 'dir', type: 'directory', label: 'D' }] } },
     ];
     const rows = async () => {
       const host = create(() => undefined, {
-        goobers: { supported: () => false, read: () => '', write: async () => undefined, validate: async () => ({ ok: true }) },
         projects: async () => ({ projects: [{ id: 'proj', name: 'Proj', path: '/p' }], readable: true }),
         manifests: () => manifests, readSettings: async () => undefined,
       } as never);
-      return (await host.read(current)).settings.map(r => [(r.target as { pluginId: string }).pluginId, (r.target as { scope: string }).scope].join(':'));
+      return (await host.read(current)).settings.map(r => `${r.target.pluginId}:${r.target.scope}`);
     };
-    // Nothing saved: bundled defaults are on, a community plugin is not, Goobers only with its flag.
+    // Nothing saved: bundled defaults are on, a community plugin is not.
     expect(await rows()).toEqual(['files:app', 'files:proj']);
-    storage.goobers = true;
-    expect(await rows()).toEqual(['files:app', 'files:proj', 'goobers:app']);
     // Saved at app level: it joins the defaults. With no saved project list only bundled plugins are on in a project.
     storage.values.set('app-enabled', ['community']);
-    expect(await rows()).toEqual(['files:app', 'files:proj', 'community:app', 'goobers:app']);
+    expect(await rows()).toEqual(['files:app', 'files:proj', 'community:app']);
     // A saved project list is used as it is.
     storage.values.set('project-enabled-proj', ['community']);
-    expect(await rows()).toEqual(['files:app', 'community:app', 'community:proj', 'goobers:app']);
+    expect(await rows()).toEqual(['files:app', 'community:app', 'community:proj']);
+    // A bundled plugin turned off in Settings is off here too.
+    storage.values.set('app-disabled-builtins', ['files']);
+    expect(await rows()).toEqual(['community:app', 'community:proj']);
+    storage.values.delete('app-disabled-builtins');
     // Not a list: unreadable, so those rows are left out rather than guessed.
     storage.values.set('project-enabled-proj', 'oops');
-    expect(await rows()).toEqual(['files:app', 'community:app', 'goobers:app']);
-    vi.doUnmock('./plugin-storage'); vi.doUnmock('./experimental-settings'); vi.doUnmock('./plugin-manifest-registry'); vi.resetModules();
+    expect(await rows()).toEqual(['files:app', 'community:app']);
+    vi.doUnmock('./plugin-storage'); vi.doUnmock('./plugin-manifest-registry'); vi.resetModules();
   });
 });

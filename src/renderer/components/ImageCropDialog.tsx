@@ -1,27 +1,27 @@
 import { useRef, useState, useEffect, useCallback } from 'react';
 import { Modal } from './Modal';
 import { Button } from './Button';
+import { trackWindowDrag } from '../utils/window-drag';
 
 interface ImageCropDialogProps {
   imageDataUrl: string;
   maskShape: 'circle' | 'square';
   onConfirm: (croppedDataUrl: string) => void;
   onCancel: () => void;
-  /** Output size in pixels (default 256) */
-  outputSize?: number;
 }
 
 const MIN_ZOOM = 1;
 const MAX_ZOOM = 3;
 const ZOOM_STEP = 0.01;
 const CROP_AREA_SIZE = 220;
+/** The saved image's width and height in pixels. */
+const OUTPUT_SIZE = 256;
 
 export function ImageCropDialog({
   imageDataUrl,
   maskShape,
   onConfirm,
   onCancel,
-  outputSize = 256,
 }: ImageCropDialogProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const [image, setImage] = useState<HTMLImageElement | null>(null);
@@ -181,14 +181,7 @@ export function ImageCropDialog({
   }, [onCancel]);
 
   useEffect(() => {
-    if (dragging) {
-      window.addEventListener('mousemove', handleMouseMove);
-      window.addEventListener('mouseup', handleMouseUp);
-      return () => {
-        window.removeEventListener('mousemove', handleMouseMove);
-        window.removeEventListener('mouseup', handleMouseUp);
-      };
-    }
+    if (dragging) return trackWindowDrag(handleMouseMove, handleMouseUp);
   }, [dragging, handleMouseMove, handleMouseUp]);
 
   // Handle scroll wheel zoom
@@ -225,27 +218,27 @@ export function ImageCropDialog({
     if (!image) return;
 
     const outCanvas = document.createElement('canvas');
-    outCanvas.width = outputSize;
-    outCanvas.height = outputSize;
+    outCanvas.width = OUTPUT_SIZE;
+    outCanvas.height = OUTPUT_SIZE;
     const ctx = outCanvas.getContext('2d');
     if (!ctx) return;
 
     // Apply clip for circle mask
     if (maskShape === 'circle') {
       ctx.beginPath();
-      ctx.arc(outputSize / 2, outputSize / 2, outputSize / 2, 0, Math.PI * 2);
+      ctx.arc(OUTPUT_SIZE / 2, OUTPUT_SIZE / 2, OUTPUT_SIZE / 2, 0, Math.PI * 2);
       ctx.clip();
     }
 
     // Map the visible crop area to the output canvas
     const baseScale = Math.max(CROP_AREA_SIZE / image.width, CROP_AREA_SIZE / image.height);
     const scale = baseScale * zoom;
-    const outScale = outputSize / CROP_AREA_SIZE;
+    const outScale = OUTPUT_SIZE / CROP_AREA_SIZE;
 
     const scaledW = image.width * scale * outScale;
     const scaledH = image.height * scale * outScale;
-    const imgX = (outputSize - scaledW) / 2 + offset.x * outScale;
-    const imgY = (outputSize - scaledH) / 2 + offset.y * outScale;
+    const imgX = (OUTPUT_SIZE - scaledW) / 2 + offset.x * outScale;
+    const imgY = (OUTPUT_SIZE - scaledH) / 2 + offset.y * outScale;
 
     ctx.drawImage(image, imgX, imgY, scaledW, scaledH);
 

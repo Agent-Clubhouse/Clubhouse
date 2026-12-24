@@ -1,5 +1,5 @@
 /** The production controller receiver, shared with the transport integration test. */
-import { FederationRefusal } from '../../shared/dispatcher-federation-requests';
+import { FederationRefusal, federationRefusalText } from '../../shared/dispatcher-federation-requests';
 import { getAgentRuntime } from './agent-runtime';
 import { federationTurnOpen, withFederationInput } from './dispatcher-federation-context';
 import { countFederatedDuplicate, federatedRequests, receiveFederatedNewsCause, receiveFederatedRequest } from './dispatcher-federation-runtime';
@@ -7,7 +7,7 @@ import { captureControllerPublication, isNetworkComputer, remoteMachineOf, valid
 import { onFederationControllersChanged, remoteFederationController } from './dispatcher-federation';
 import { onDevicePresenceChanged } from './annex-device-signal';
 import * as annexPeers from './annex-peers';
-import { FEDERATION_DISPATCHER_RUN_TOOLS, FEDERATION_READ_TOOLS, federationDirection, federationMessageDirection, onFederationStatusChanged } from './dispatcher-federation-policy';
+import { FEDERATION_DISPATCHER_RUN_TOOLS, FEDERATION_READ_TOOLS, federationDirection, federationMessageDirection } from './dispatcher-federation-policy';
 import { callerGrants, connectionToolOff, dispatcherControlOff } from './clubhouse-mcp/grant-check';
 import { getAgentGrantRevision } from './agent-grants-store';
 import { getDispatcherAgentId, isDispatcherEnabled, onDispatcherChanged, wakeDispatcherController } from './dispatcher/dispatcher-service';
@@ -41,7 +41,18 @@ function dispatcherNotReady(dispatcherId: string): 'dispatcher_off' | 'dispatche
   if (!isDispatcherEnabled()) return 'dispatcher_off';
   return agentRegistry.get(dispatcherId) ? undefined : 'dispatcher_asleep';
 }
-const notReadyText = (reason: 'dispatcher_off' | 'dispatcher_asleep') => reason === 'dispatcher_off' ? DISPATCHER_OFF_TEXT : DISPATCHER_ASLEEP_TEXT;
+
+const refused = (reason: string, text: string): AgentToolRunResult => ({ content: [{ type: 'text', text }], isError: true, annexDelivery: { state: 'refused', reason } });
+const asleep = (): AgentToolRunResult => refused('dispatcher_asleep', DISPATCHER_ASLEEP_TEXT);
+/** The sender keeps the call and tries again. */
+const notYet = (text: string): AgentToolRunResult => ({ content: [{ type: 'text', text }], isError: true, annexDelivery: { state: 'retry_later', reason: 'target_not_ready' } });
+
+/** What to answer when the registry refused before any handler ran: nothing changed, so say refused, not unknown. */
+function registryRefusal(result: AgentToolRunResult): AgentToolRunResult | undefined {
+  const reason = refusalReasonOf(result);
+  if (reason === 'caller_unknown') return asleep();
+  return reason ? { ...result, annexDelivery: { state: 'refused', reason } } : undefined;
+}
 
 /**
  * Lead is retired (#5646). An older build that still follows this computer
@@ -49,10 +60,7 @@ const notReadyText = (reason: 'dispatcher_off' | 'dispatcher_asleep') => reason 
  * computer that isn't the lead always refused it, so that computer shows the
  * news in its own chat.
  */
-const notLead = (): AgentToolRunResult => ({
-  content: [{ type: 'text', text: 'This computer’s Dispatcher isn’t the lead, so news goes to its own computer’s chat.' }],
-  isError: true, annexDelivery: { state: 'refused', reason: 'not_lead' },
-});
+const notLead = (): AgentToolRunResult => refused('not_lead', 'This computer’s Dispatcher isn’t the lead, so news goes to its own computer’s chat.');
 
 const pendingWakes = new Map<string, Promise<void>>();
 async function wakeForDemand(id: string): Promise<boolean> {
@@ -80,27 +88,14 @@ export const federationReceiver: DispatcherAgentCallReceiver = {
     // A member whose controller this computer hasn't learned yet, from a restart on either side (#3829):
     // nothing ran, so the sender retries until its own expiry instead of refusing for good.
     if (!controller && !directNews && request.targetId === getDispatcherAgentId() && isNetworkComputer(caller.machineId!)
-      && !remoteFederationController(caller.machineId!)?.agentId) return {
-      content: [{ type: 'text', text: 'This computer has not learned the sending controller yet.' }],
-      isError: true, annexDelivery: { state: 'retry_later', reason: 'target_not_ready' },
-    };
-    if (!controller && (!directNews || request.args.news !== undefined)) return {
-      content: [{ type: 'text', text: 'That controller is not connected through this computer’s Annex Network membership.' }],
-      isError: true, annexDelivery: { state: 'refused', reason: 'not_connected' },
-    };
-    if ((['send_message', 'send_file', 'hand_off_request'].includes(request.tool) || FEDERATION_DISPATCHER_RUN_TOOLS.has(request.tool)) && federatedRequests()?.allowed(caller.machineId!, request.args, request.tool) === false) return {
-      content: [{ type: 'text', text: 'This controller connection is paused after a fixed limit was reached.' }],
-      isError: true, annexDelivery: { state: 'refused', reason: 'controller_link_paused' },
-    };
+      && !remoteFederationController(caller.machineId!)?.agentId) return notYet('This computer has not learned the sending controller yet.');
+    if (!controller && (!directNews || request.args.news !== undefined)) return refused('not_connected', 'That controller is not connected through this computer’s Annex Network membership.');
     if (request.tool === 'hand_off_request') return receiveFederatedRequest(request);
-    if (['send_message', 'send_file'].includes(request.tool) && (request.tool === 'send_file' || getAgentRuntime(request.targetId)?.kind !== 'chat') && federationTurnOpen(request.targetId)) return {
-      content: [{ type: 'text', text: 'Waiting for the receiving controller to finish its current turn.' }],
-      isError: true, annexDelivery: { state: 'retry_later', reason: 'target_not_ready' },
-    };
+    if (['send_message', 'send_file'].includes(request.tool) && (request.tool === 'send_file' || getAgentRuntime(request.targetId)?.kind !== 'chat') && federationTurnOpen(request.targetId)) return notYet('Waiting for the receiving controller to finish its current turn.');
     let input: Awaited<ReturnType<typeof receiveFederatedNewsCause>>;
     if (request.tool === 'send_message' || request.tool === 'send_file') {
       try { input = await receiveFederatedNewsCause(request); }
-      catch (err) { return { content: [{ type: 'text', text: err instanceof FederationRefusal ? JSON.stringify({ error: err.details() }) : err instanceof Error ? err.message : String(err) }], isError: true, annexDelivery: { state: 'refused', reason: err instanceof FederationRefusal ? err.code : 'controller_limit' } }; }
+      catch (err) { return refused(err instanceof FederationRefusal ? err.code : 'controller_limit', federationRefusalText(err)); }
     }
     if (FEDERATION_DISPATCHER_RUN_TOOLS.has(request.tool)) return runManagement(request.targetId, request.tool, request.args, caller as { agentId: string; machineId: string });
     const run = (args: Record<string, unknown>) => {
@@ -163,25 +158,20 @@ export async function readForController(request: DispatcherReadRequest, assertAu
  * the registry, so an approval here covers exactly what the same local call would ask.
  */
 async function runManagement(targetId: string, tool: string, args: Record<string, unknown>, caller: { agentId: string; machineId: string }): Promise<AgentToolRunResult> {
-  if (!FEDERATION_DISPATCHER_RUN_TOOLS.has(tool) || targetId !== getDispatcherAgentId()) return {
-    content: [{ type: 'text', text: 'That is not available on this computer\'s Dispatcher.' }], isError: true, annexDelivery: { state: 'refused', reason: 'not_dispatcher' },
-  };
+  if (!FEDERATION_DISPATCHER_RUN_TOOLS.has(tool) || targetId !== getDispatcherAgentId()) return refused('not_dispatcher', 'That is not available on this computer\'s Dispatcher.');
   if (dispatcherNotReady(targetId) === 'dispatcher_asleep') {
     const publication = captureControllerPublication(caller.machineId), revision = getAgentGrantRevision(targetId);
     const current = () => publication.current() && targetId === getDispatcherAgentId() && isDispatcherEnabled()
       && getAgentGrantRevision(targetId) === revision
       && remoteFederationController(caller.machineId)?.agentId === caller.agentId
-      && !!federationDirection(caller, { agentId: targetId })
-      && federatedRequests()?.allowed(caller.machineId, args, tool) !== false;
+      && !!federationDirection(caller, { agentId: targetId });
     const { machine: _machine, idempotency_key: _key, ...local } = args;
     const own = OWN_CONTROLS[tool];
     let allowed = false;
     if (current()) {
       if (own) {
         const ref = typeof local.agent === 'string' ? local.agent.trim() : '';
-        const wires = bindingManager.getBindingsForAgent(targetId).filter(b => b.targetKind === 'agent' && !remoteMachineOf(b.targetId));
-        const exact = wires.filter(b => b.targetId === ref);
-        const matches = exact.length ? exact : wires.filter(b => b.label === ref || b.targetName === ref);
+        const matches = ownWiresTo(targetId, ref);
         const { agent: _agent, ...toolArgs } = local;
         // As in runOwnControl, provider controls also require sleep_agent to be on. The preflight checks the tool's own switch.
         if (ref && matches.length === 1 && !connectionToolOff(matches[0], 'sleep_agent')
@@ -190,17 +180,13 @@ async function runManagement(targetId: string, tool: string, args: Record<string
         }
       } else allowed = await preflightDispatcherTool(targetId, tool, local);
     }
-    if (!current() || !allowed || !await wakeForDemand(targetId) || !current()) return {
-      content: [{ type: 'text', text: DISPATCHER_ASLEEP_TEXT }], isError: true, annexDelivery: { state: 'refused', reason: 'dispatcher_asleep' },
-    };
+    if (!current() || !allowed || !await wakeForDemand(targetId) || !current()) return asleep();
   }
   const notReady = dispatcherNotReady(targetId);
-  if (notReady) return { content: [{ type: 'text', text: notReadyText(notReady) }], isError: true, annexDelivery: { state: 'refused', reason: notReady } };
+  if (notReady) return notReady === 'dispatcher_off' ? refused(notReady, DISPATCHER_OFF_TEXT) : asleep();
   // The calling controller is checked again just before anything runs (#4149): admission came before awaits.
   if (remoteFederationController(caller.machineId)?.agentId !== caller.agentId
-    || !federationDirection({ agentId: caller.agentId, machineId: caller.machineId }, { agentId: targetId })) return {
-    content: [{ type: 'text', text: 'The calling Dispatcher changed before this call ran. Nothing ran.' }], isError: true, annexDelivery: { state: 'refused', reason: 'authorization_revoked' },
-  };
+    || !federationDirection({ agentId: caller.agentId, machineId: caller.machineId }, { agentId: targetId })) return refused('authorization_revoked', 'The calling Dispatcher changed before this call ran. Nothing ran.');
   const { machine: _machine, idempotency_key: _key, ...local } = args;
   const origin = originOf(caller.agentId, caller.machineId);
   const publication = captureControllerPublication(caller.machineId);
@@ -213,28 +199,24 @@ async function runManagement(targetId: string, tool: string, args: Record<string
       || !dispatcher || agentRegistry.get(targetId) !== dispatcher || dispatcher.nonce !== nonce
       || !publication.current() || remoteFederationController(caller.machineId)?.agentId !== caller.agentId
       || !federationDirection(caller, { agentId: targetId })
-      || federatedRequests() !== router || router?.allowed(caller.machineId, args, tool) === false) {
+      || federatedRequests() !== router) {
       revoked = true;
       throw new RemoteManagementAuthorityError();
     }
   };
   try { current(); }
-  catch { return { content: [{ type: 'text', text: 'The calling Dispatcher or its connection changed before this call ran. Nothing ran.' }], isError: true, annexDelivery: { state: 'refused', reason: 'authorization_revoked' } }; }
-  // Observe every transition while any owned continuation lives. A revoke or
-  // pause followed by reconnect/resume never re-authorizes the original call.
+  catch { return refused('authorization_revoked', 'The calling Dispatcher or its connection changed before this call ran. Nothing ran.'); }
+  // Observe every transition while any owned continuation lives. A revoke
+  // followed by reconnect never re-authorizes the original call.
   const changed = () => { try { current(); } catch { /* refusal is latched for the next effect */ } };
   const stop = [onDevicePresenceChanged(changed), onFederationControllersChanged(changed),
-    onFederationStatusChanged(changed), onDispatcherChanged(changed),
+    onDispatcherChanged(changed),
     agentRegistry.onAuthChange(id => { if (id === targetId) changed(); })];
   const dispose = () => { for (const unsubscribe of stop) unsubscribe(); };
   const own = OWN_CONTROLS[tool];
   if (own) return withRemoteManagementAuthority(current, () => runForRemoteOrigin(origin, () => runOwnControl(targetId, own, local, caller)), dispose);
   const { value: result, outcomes } = await observeAskOutcomes(() => withRemoteManagementAuthority(current, () => runForRemoteOrigin(origin, () => callTool(targetId, tool, local)), dispose));
-  // Refused by the registry before any handler ran: nothing changed, so say refused, not unknown.
-  const refused = refusalReasonOf(result);
-  if (refused === 'caller_unknown') return { content: [{ type: 'text', text: DISPATCHER_ASLEEP_TEXT }], isError: true, annexDelivery: { state: 'refused', reason: 'dispatcher_asleep' } };
-  if (refused) return { ...result, annexDelivery: { state: 'refused', reason: refused } };
-  return stoppedAtAsk(tool, result, outcomes) ? { ...result, annexDelivery: { state: 'refused', reason: 'ask_first' } } : result;
+  return registryRefusal(result) ?? (stoppedAtAsk(tool, result, outcomes) ? { ...result, annexDelivery: { state: 'refused', reason: 'ask_first' } } : result);
 }
 
 /**
@@ -273,21 +255,24 @@ const OWN_CONTROLS: Readonly<Record<string, { tool: OwnControlTool; argNames: re
   },
 };
 
+/** This Dispatcher's wires to local agents that `ref` names: by id, else by label or name. */
+function ownWiresTo(dispatcherId: string, ref: string) {
+  const wires = bindingManager.getBindingsForAgent(dispatcherId).filter((b) => b.targetKind === 'agent' && !remoteMachineOf(b.targetId));
+  const exact = wires.filter((b) => b.targetId === ref);
+  return exact.length ? exact : wires.filter((b) => b.label === ref || b.targetName === ref);
+}
+
 /**
  * This Dispatcher runs its OWN bound wire tool (sleep_agent, preview_provider or change_provider) for one of its
  * local agents, under its own grant, Ask and disabled-tool switch, inside a one-use token for that exact tool.
  * No other wire tool, no binding to an agent on a third computer, no argument beyond the local tool's own.
  */
 async function runOwnControl(dispatcherId: string, own: (typeof OWN_CONTROLS)[string], args: Record<string, unknown>, caller: { agentId: string; machineId: string }): Promise<AgentToolRunResult> {
-  const refused = (reason: string, text: string): AgentToolRunResult => ({ content: [{ type: 'text', text }], isError: true, annexDelivery: { state: 'refused', reason } });
   const { agent, ...toolArgs } = args;
   if (typeof agent !== 'string' || !agent.trim() || !own.validArgs(toolArgs)) {
     return refused('invalid_args', `Give agent${own.argNames.length ? ` and ${own.argNames.join(', ')}` : ''} only.`);
   }
-  const ref = agent.trim();
-  const wires = bindingManager.getBindingsForAgent(dispatcherId).filter((b) => b.targetKind === 'agent' && !remoteMachineOf(b.targetId));
-  const exact = wires.filter((b) => b.targetId === ref);
-  const named = exact.length ? exact : wires.filter((b) => b.label === ref || b.targetName === ref);
+  const named = ownWiresTo(dispatcherId, agent.trim());
   if (named.length > 1) return refused('ambiguous_agent', 'More than one agent connected to this computer\'s Dispatcher has that name. Use its id.');
   const binding = named[0];
   if (!binding) return refused('not_connected', 'That agent is not connected to this computer\'s Dispatcher.');
@@ -311,7 +296,5 @@ async function runOwnControl(dispatcherId: string, own: (typeof OWN_CONTROLS)[st
   if (!current()) return refused('authorization_revoked', 'The connection changed before this call ran.');
   const result = await runOwnDispatcherControl({ tool: own.tool, dispatcherId, targetId, machine: caller.machineId, callerAgentId: caller.agentId, current },
     () => callTool(dispatcherId, buildToolName(binding, own.tool), toolArgs));
-  const registryRefusal = refusalReasonOf(result);
-  if (registryRefusal === 'caller_unknown') return { content: [{ type: 'text', text: DISPATCHER_ASLEEP_TEXT }], isError: true, annexDelivery: { state: 'refused', reason: 'dispatcher_asleep' } };
-  return registryRefusal ? { ...result, annexDelivery: { state: 'refused', reason: registryRefusal } } : result;
+  return registryRefusal(result) ?? result;
 }

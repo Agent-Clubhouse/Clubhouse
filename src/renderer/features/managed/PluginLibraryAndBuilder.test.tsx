@@ -259,7 +259,9 @@ describe('Managed Plugins library, inspection, import guard, builder & Antigravi
       value: samplePluginSummary({ id: 'plugin-alpha-2', name: 'alpha-bundle (2)' }),
     });
 
-    render(<PartLibraryView kind="block" initialTab="plugins" />);
+    vi.spyOn(m(), 'listParts').mockResolvedValue({ ok: true, value: [] });
+    render(<PartLibraryView kind="block" />);
+    fireEvent.click(screen.getByRole('tab', { name: 'Plugins' }));
     await screen.findByTestId('managed-library-plugins');
     fireEvent.click(screen.getByTestId('managed-plugin-import-btn'));
 
@@ -277,6 +279,12 @@ describe('Managed Plugins library, inspection, import guard, builder & Antigravi
     await waitFor(() => {
       expect(importSpy).toHaveBeenCalledWith('/repo/demo', 'cand-alpha', 'alpha-bundle (2)');
     });
+
+    // The next import starts with working buttons.
+    await waitFor(() => expect(screen.queryByTestId('managed-plugin-import-dialog')).toBeNull());
+    fireEvent.click(screen.getByTestId('managed-plugin-import-btn'));
+    const again = await screen.findByTestId('plugin-discovery-candidate');
+    expect((within(again).getByRole('button', { name: 'Review' }) as HTMLButtonElement).disabled).toBe(false);
   });
 
   it('holds an editable plugin draft on existing agents so inert constituents can be excluded before atomic save', async () => {

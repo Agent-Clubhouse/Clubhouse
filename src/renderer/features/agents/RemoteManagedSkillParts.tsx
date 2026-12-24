@@ -1,6 +1,7 @@
 import { inputClass } from './agentSettingsUi';
 import { SkillBundleEditor } from '../skills/SkillBundleEditor';
 import { cleanedManagedSkillDraft, isLocalManagedSkillAdmission, isManagedSkillDraft, isManagedSkillView, type LocalManagedSkillView, type ManagedSkillAdmission, type ManagedSkillDraft, type ManagedSkillView } from '../../../shared/remote-managed-payloads';
+import { annexPort } from './RemoteFileEditor';
 import { RemotePartActions, RemotePartField, RemotePartIntro, usePartDraft, type RemotePartDraftProps, type RemotePartFieldProps, type RemotePartKind, type RemotePartPort } from './RemoteManagedPartEditor';
 
 const empty: ManagedSkillDraft = { name: '', description: '', content: { skillName: 'skill', files: [{ path: 'SKILL.md', content: '' }] } };
@@ -23,12 +24,7 @@ export function RemoteSkillDraft(props: RemotePartDraftProps<ManagedSkillDraft, 
 
 type ManagedSkillsPort = RemotePartPort<ManagedSkillDraft, LocalManagedSkillView, ManagedSkillAdmission>;
 const skill: RemotePartKind<ManagedSkillDraft, LocalManagedSkillView, ManagedSkillAdmission> = {
-  port: {
-    read: (host, target) => window.clubhouse.annexClient.managedSkillsRead(host, target),
-    review: (host, change) => window.clubhouse.annexClient.managedSkillsReview(host, change),
-    submit: (host, target, admission) => window.clubhouse.annexClient.managedSkillsSubmit(host, target, admission),
-    status: (host, target, operation) => window.clubhouse.annexClient.managedSkillsOutcome(host, target, operation),
-  },
+  port: annexPort('managedSkills'),
   noun: 'skill', short: 'skill', label: 'Host managed skill', title: 'Managed skill on the host', newTitle: 'New managed skill on the host', unavailable: 'Skill unavailable.',
   prefix: 'managed_skills', refused: 'The host refused the skill. Check its name and bundle files. Your draft is still here.',
   transferBusy: 'The host is busy with another skill transfer. Wait a few minutes, then try again. Your draft is still here.',

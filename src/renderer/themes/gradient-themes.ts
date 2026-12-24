@@ -2,7 +2,7 @@
  * Built-in themes designed around their background gradient (#2916): the
  * gradient comes first and the palette is chosen to read on every part of it,
  * rather than a gradient added to an existing palette. Each meets the same
- * token and contrast floors as the Workshop packs (`theme-contrast.ts`), with
+ * token and contrast floors as the Workshop packs (`themes.test.ts`), with
  * gradients on and off.
  *
  * - Aurora: deep night blue-green moving into green and violet.
@@ -45,26 +45,21 @@ export const aurora = completeTheme({
     overlay1: '#5f818a',
   },
   hljs: {
+    keyword: '#b48cf2',
     string: '#7ce38b',
     comment: '#668991',
     function: '#6fd3e8',
     type: '#e9a6f0',
     regexp: '#ff9eb0',
-    tag: '#6fd3e8',
     attribute: '#9ee0c8',
     symbol: '#f2c86b',
     meta: '#8fb0b3',
-    addition: '#7ce38b',
-    property: '#9ee0c8',
     punctuation: '#8fb0b3',
   },
   terminal: {
     selectionBackground: '#22405399',
-    black: '#13293a',
-    green: '#7ce38b',
     magenta: '#b48cf2',
     cyan: '#6fd3e8',
-    white: '#b5cfcf',
     brightBlack: '#4b6a73',
     brightRed: '#ffab9b',
     brightGreen: '#9cf0a6',
@@ -72,7 +67,6 @@ export const aurora = completeTheme({
     brightBlue: '#96ccff',
     brightMagenta: '#cbaaf7',
     brightCyan: '#93e3f1',
-    brightWhite: '#e3f1ef',
   },
 });
 
@@ -107,7 +101,6 @@ export const canyon = completeTheme({
     overlay1: '#85706a',
   },
   hljs: {
-    keyword: '#e8875a',
     comment: '#8a756f',
     type: '#c79bd9',
     regexp: '#f2789c',
@@ -115,15 +108,12 @@ export const canyon = completeTheme({
     attribute: '#e6b48a',
     symbol: '#f0c060',
     meta: '#b39c90',
-    property: '#e6b48a',
     punctuation: '#b39c90',
   },
   terminal: {
     selectionBackground: '#43323699',
-    black: '#2b1f22',
     magenta: '#c79bd9',
     cyan: '#7cc4d9',
-    white: '#d4c0b4',
     brightBlack: '#6e5a55',
     brightRed: '#f79ab6',
     brightGreen: '#c0dd99',
@@ -131,7 +121,6 @@ export const canyon = completeTheme({
     brightBlue: '#aecbf5',
     brightMagenta: '#d8b6e6',
     brightCyan: '#9dd4e3',
-    brightWhite: '#f3e6dc',
   },
 });
 
@@ -176,16 +165,11 @@ export const daybreak = completeTheme({
     attribute: '#86560a',
     symbol: '#8f5a00',
     meta: '#725d58',
-    addition: '#2f7a43',
     property: '#1f6fa8',
-    punctuation: '#5a4644',
   },
   terminal: {
-    selectionBackground: '#e8d5c6',
     black: '#4a3a38',
-    green: '#2f7a43',
     yellow: '#8a5800',
-    blue: '#1f6fa8',
     magenta: '#7a4fa6',
     cyan: '#1d7373',
     white: '#e8d5c6',
@@ -241,16 +225,11 @@ export const mist = completeTheme({
     attribute: '#7a5a20',
     symbol: '#855800',
     meta: '#57635b',
-    addition: '#2f7a4f',
     property: '#2f6a9a',
-    punctuation: '#3f4b43',
   },
   terminal: {
-    selectionBackground: '#d6dfd9',
     black: '#3a453e',
-    green: '#2f7a4f',
     yellow: '#7a5800',
-    blue: '#2f6a9a',
     magenta: '#6d5fa6',
     cyan: '#2a7175',
     white: '#d6dfd9',
@@ -264,6 +243,3 @@ export const mist = completeTheme({
     brightWhite: '#eaeeeb',
   },
 });
-
-/** In the order the picker shows them. */
-export const GRADIENT_THEMES = [aurora, canyon, daybreak, mist];

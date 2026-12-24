@@ -1,15 +1,12 @@
 /**
- * The Staged / Changes / Untracked file sections shared by the Git tab and the
- * Git canvas card (#5457): how a status splits into them, how they render in
- * each host, and when a status poll may drop the selected file.
- *
- * The two hosts keep their own markup: the tab has row and bulk actions, the
- * card has accessible file buttons and test ids.
+ * The Staged / Changes / Untracked file sections of the Git canvas card
+ * (#5457): how a status splits into them, how they render, and when a status
+ * poll may drop the selected file.
  */
 import React, { useEffect, useRef } from 'react';
 import type { GitInfo, GitStatusFile } from '../../../../shared/types';
 import { evaluateSelectionPersistence } from './selection';
-import { statusInfo, TAB_STATUS_COLORS } from './status-info';
+import { statusInfo } from './status-info';
 
 export interface PartitionedGitStatus {
   staged: GitStatusFile[];
@@ -44,63 +41,25 @@ export function useGitSelectionPersistence(gitInfo: GitInfo | null, selectedFile
   }, [gitInfo, selectedFile]);
 }
 
-interface CommonProps {
+interface GitStatusPaneProps {
   staged: GitStatusFile[];
   unstaged: GitStatusFile[];
   untracked: GitStatusFile[];
+  /** Keyed `staged`, `changes`, `untracked`; a section is closed only when true. */
+  collapsedSections: Record<string, boolean>;
   selectedFile: string | null;
   onSelect: (path: string) => void;
-  /** Called with the host's own section key. */
   onToggle: (sectionKey: string) => void;
 }
 
-interface TabProps extends CommonProps {
-  host: 'tab';
-  /** Keyed `staged`, `unstaged`, `untracked`; a section is open unless false. */
-  expandedSections: Record<string, boolean>;
-  onStage: (path: string) => void;
-  onUnstage: (path: string) => void;
-  onStageAll: () => void;
-  onUnstageAll: () => void;
-}
-
-interface CardProps extends CommonProps {
-  host: 'card';
-  /** Keyed `staged`, `changes`, `untracked`; a section is closed only when true. */
-  collapsedSections: Record<string, boolean>;
-}
-
-export type GitStatusPaneProps = TabProps | CardProps;
-
-/** Renders no wrapper element, so each host's container holds the sections directly. */
-export function GitStatusPane(props: GitStatusPaneProps) {
-  const { staged, unstaged, untracked, selectedFile, onSelect, onToggle } = props;
-
-  if (props.host === 'card') {
-    const card = { collapsed: props.collapsedSections, selectedFile, onSelect, onToggle };
-    return (
-      <>
-        <CardSection title="Staged" sectionKey="staged" files={staged} {...card} />
-        <CardSection title="Changes" sectionKey="changes" files={unstaged} {...card} />
-        <CardSection title="Untracked" sectionKey="untracked" files={untracked} {...card} />
-      </>
-    );
-  }
-
-  const tab = { expandedSections: props.expandedSections, selectedFile, onSelect, onToggle };
-  const stageable = unstaged.length > 0 || untracked.length > 0;
-  const bulkButton = 'text-xs px-2 py-0.5 rounded bg-surface-0 text-ctp-subtext0 hover:text-ctp-text transition-colors';
+/** Renders no wrapper element, so the host's container holds the sections directly. */
+export function GitStatusPane({ staged, unstaged, untracked, collapsedSections, ...rest }: GitStatusPaneProps) {
+  const shared = { collapsed: collapsedSections, ...rest };
   return (
     <>
-      <TabSection title="Staged" sectionKey="staged" files={staged} actionLabel="Unstage" actionGlyph="−" onAction={props.onUnstage} {...tab} />
-      <TabSection title="Changes" sectionKey="unstaged" files={unstaged} actionLabel="Stage" actionGlyph="+" onAction={props.onStage} {...tab} />
-      <TabSection title="Untracked" sectionKey="untracked" files={untracked} actionLabel="Stage" actionGlyph="+" onAction={props.onStage} {...tab} />
-      {(staged.length > 0 || stageable) && (
-        <div className="px-3 py-1 flex gap-1 border-b border-surface-0">
-          {stageable && <button className={bulkButton} onClick={props.onStageAll}>Stage All</button>}
-          {staged.length > 0 && <button className={bulkButton} onClick={props.onUnstageAll}>Unstage All</button>}
-        </div>
-      )}
+      <Section title="Staged" sectionKey="staged" files={staged} {...shared} />
+      <Section title="Changes" sectionKey="changes" files={unstaged} {...shared} />
+      <Section title="Untracked" sectionKey="untracked" files={untracked} {...shared} />
     </>
   );
 }
@@ -116,69 +75,13 @@ interface SectionProps {
   title: string;
   sectionKey: string;
   files: GitStatusFile[];
+  collapsed: Record<string, boolean>;
   selectedFile: string | null;
   onSelect: (path: string) => void;
   onToggle: (sectionKey: string) => void;
 }
 
-interface TabSectionProps extends SectionProps {
-  expandedSections: Record<string, boolean>;
-  actionLabel: 'Stage' | 'Unstage';
-  actionGlyph: string;
-  onAction: (path: string) => void;
-}
-
-function TabSection({ title, sectionKey, files, expandedSections, selectedFile, onSelect, onToggle, actionLabel, actionGlyph, onAction }: TabSectionProps) {
-  if (files.length === 0) return null;
-  const expanded = expandedSections[sectionKey] !== false;
-  return (
-    <>
-      <button
-        className="w-full flex items-center gap-1 px-3 py-1.5 text-xs font-semibold text-ctp-subtext0 uppercase tracking-wider border-b border-surface-0 hover:bg-surface-0"
-        onClick={() => onToggle(sectionKey)}
-      >
-        <span className={`transition-transform ${expanded ? 'rotate-90' : ''}`}>▸</span>
-        {`${title} (${files.length})`}
-      </button>
-      {expanded && (
-        <div className="border-b border-surface-0">
-          {files.map((file) => {
-            const info = statusInfo(file.status, TAB_STATUS_COLORS);
-            const { name, dir } = splitPath(file.path);
-            return (
-              <div
-                key={file.path}
-                className={`flex items-center gap-1 px-3 py-1 cursor-pointer transition-colors ${
-                  selectedFile === file.path ? 'bg-surface-1' : 'hover:bg-surface-0'
-                }`}
-                onClick={() => onSelect(file.path)}
-              >
-                <span className={`w-3 text-center text-[9px] font-bold flex-shrink-0 ${info.color}`}>{info.short}</span>
-                <div className="flex-1 min-w-0">
-                  <div className="text-[11px] text-ctp-text truncate">{name}</div>
-                  {dir && <div className="text-[8px] text-ctp-overlay0 truncate">{dir}</div>}
-                </div>
-                <button
-                  className="text-[9px] text-ctp-subtext0 hover:text-ctp-text px-1 flex-shrink-0"
-                  onClick={(e) => { e.stopPropagation(); onAction(file.path); }}
-                  title={actionLabel}
-                >
-                  {actionGlyph}
-                </button>
-              </div>
-            );
-          })}
-        </div>
-      )}
-    </>
-  );
-}
-
-interface CardSectionProps extends SectionProps {
-  collapsed: Record<string, boolean>;
-}
-
-function CardSection({ title, sectionKey, files, collapsed, selectedFile, onSelect, onToggle }: CardSectionProps) {
+function Section({ title, sectionKey, files, collapsed, selectedFile, onSelect, onToggle }: SectionProps) {
   if (files.length === 0) return null;
   const isCollapsed = collapsed[sectionKey] === true;
 

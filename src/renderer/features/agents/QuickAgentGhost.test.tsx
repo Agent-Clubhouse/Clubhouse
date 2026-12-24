@@ -1,5 +1,5 @@
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
-import { QuickAgentGhost, QuickAgentGhostCompact } from './QuickAgentGhost';
+import { QuickAgentGhost } from './QuickAgentGhost';
 import { useOrchestratorStore } from '../../stores/orchestratorStore';
 import type { CompletedQuickAgent } from '../../../shared/types';
 
@@ -127,51 +127,5 @@ describe('QuickAgentGhost', () => {
   it('shows a headless record in the run monitor layout', () => {
     render(<QuickAgentGhost completed={makeCompleted({ headless: true })} onDismiss={vi.fn()} />);
     expect(screen.getByTestId('headless-run-finished')).toBeInTheDocument();
-  });
-});
-
-describe('QuickAgentGhostCompact', () => {
-  const defaultProps = {
-    completed: makeCompleted(),
-    onDismiss: vi.fn(),
-    onSelect: vi.fn(),
-  };
-
-  beforeEach(() => {
-    vi.clearAllMocks();
-    resetStores();
-  });
-
-  it('renders without crash', () => {
-    render(<QuickAgentGhostCompact {...defaultProps} />);
-    expect(screen.getByText('Fix the bug in auth module')).toBeInTheDocument();
-  });
-
-  it('shows a markdown summary as plain text in the row (#2092)', () => {
-    render(<QuickAgentGhostCompact {...defaultProps} completed={makeCompleted({ summary: '**Updated** the token check.\n\n- **Root** (`src/auth.ts`)\n- Tests' })} />);
-    expect(screen.getByText(/Updated the token check\. Root \(src\/auth\.ts\) Tests/)).toBeInTheDocument();
-  });
-
-  it('shows the provider as plain text', () => {
-    render(<QuickAgentGhostCompact {...defaultProps} />);
-    expect(screen.getByText('Claude Code')).toBeInTheDocument();
-  });
-
-  it('can be dismissed by keyboard (the button is focusable)', () => {
-    render(<QuickAgentGhostCompact {...defaultProps} />);
-    const btn = screen.getByRole('button', { name: /Dismiss/ });
-    expect(btn.className).toContain('focus-visible:opacity-100');
-  });
-
-  it('calls onDismiss on trash button click', () => {
-    render(<QuickAgentGhostCompact {...defaultProps} />);
-    fireEvent.click(screen.getByTitle('Dismiss'));
-    expect(defaultProps.onDismiss).toHaveBeenCalled();
-  });
-
-  it('calls onSelect when row clicked', () => {
-    render(<QuickAgentGhostCompact {...defaultProps} />);
-    fireEvent.click(screen.getByText('Fix the bug in auth module'));
-    expect(defaultProps.onSelect).toHaveBeenCalled();
   });
 });

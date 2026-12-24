@@ -1,3 +1,5 @@
+import { listenerSet } from '../util/listener-set';
+
 /** In-memory queue mechanics. Stores retain their own wire events and approval policy. */
 export interface PendingRequestQueueOptions<Entry> {
   key(entry: Entry): string;
@@ -18,7 +20,7 @@ export type PendingRequestRecordResult<Entry> =
 export class PendingRequestQueue<Entry, Change> {
   private readonly pending = new Map<string, Entry>();
   private readonly answering = new Map<string, Entry>();
-  private readonly listeners = new Set<(change: Change) => void>();
+  private readonly listeners = listenerSet<[change: Change]>();
   private readonly owners = new Map<string, Set<string>>();
   private readonly ownerByKey = new Map<string, string>();
   private readonly timers = new Map<string, ReturnType<typeof setTimeout>>();
@@ -33,18 +35,11 @@ export class PendingRequestQueue<Entry, Change> {
   ownerOf(key: string): string | undefined { return this.ownerByKey.get(key); }
 
   emit(change: Change): void {
-    for (const listener of this.listeners) {
-      try {
-        listener(change);
-      } catch {
-        // telemetry-exempt: one listener failing must not stop the others
-      }
-    }
+    this.listeners.emit(change);
   }
 
   subscribe(listener: (change: Change) => void): () => void {
-    this.listeners.add(listener);
-    return () => { this.listeners.delete(listener); };
+    return this.listeners.on(listener);
   }
 
   /** Admission is lazy: reuse/refusal never creates an id or clones a request. */

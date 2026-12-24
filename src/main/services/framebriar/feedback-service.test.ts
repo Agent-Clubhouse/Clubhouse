@@ -1,3 +1,4 @@
+import { skipFsyncInThisFile } from '../../../../test/skip-fsync';
 import { removeTestTempDir } from '../../../../test/temp-dir';
 import * as fs from 'fs';
 import * as os from 'os';
@@ -13,7 +14,7 @@ import { asyncOnlySafeStorage, bothApisSafeStorage, fakeKeychain, syncOnlySafeSt
 import type { TelemetryRuntime } from '../../telemetry/types';
 import type { FeedbackStatus } from '../../../shared/feedback-types';
 import { createDiagRedactor } from '../../telemetry/diag-redaction';
-import { connectFailureClass, connectFailureReason, FeedbackService, type FeedbackLog, pngSize, sdkVersion, toFeedbackStatus } from './feedback-service';
+import { connectFailureClass, connectFailureText, FeedbackService, type FeedbackLog, pngSize, sdkVersion, toFeedbackStatus } from './feedback-service';
 
 const ACCESS: FramebriarAccessView = { state: 'connected', connected: true, enrolled: true, canCapture: true, notice: null, expiresAt: '2026-11-15T00:00:00.000Z' };
 const OUTBOX: FramebriarOutboxView = { state: 'available', items: 2, bytes: 1234, maxItems: 10, maxBytes: 33554432, blocked: 1, heldForEnrollment: 0, heldBytes: 0, heldUnreadable: 0, heldUnreadableBytes: 0, releaseToken: null, clearToken: null, retention: 'until-delivered-or-cleared' };
@@ -952,6 +953,10 @@ describe('FeedbackService (fake SDK)', () => {
 });
 
 describe('FeedbackService with the vendored Framebriar SDK (mocked transport)', { timeout: 20_000 }, () => {
+  // The SDK fsyncs every write and lock take. On a slow Windows disk one took 3 s of a 4 s wait. These cases
+  // check what is saved and sent, not crash durability, so they skip the fsync; every other write is real.
+  skipFsyncInThisFile(); // scoped to this suite: its hooks register on the enclosing describe
+
   let dataDir: string;
   beforeEach(() => { dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'clubhouse-framebriar-')); });
   // Asynchronous, so a write the SDK still has in flight can finish between tries.
@@ -1374,7 +1379,8 @@ describe('connectFailureClass', () => {
   });
 });
 
-describe('connectFailureReason', () => {
+describe('connectFailureText', () => {
+  const connectFailureReason = (...connect: Parameters<typeof connectFailureClass>) => connectFailureText(connectFailureClass(...connect), connect[0]);
   const INVITE = 'A'.repeat(43);
   it('says nothing was sent for a malformed invitation or a busy connect', () => {
     expect(connectFailureReason('short', 'disconnected', 'disconnected', null, 0)).toBe('invitation-malformed (length 5); nothing was sent');

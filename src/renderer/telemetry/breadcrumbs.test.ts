@@ -35,13 +35,13 @@ describe('feedback breadcrumbs without the legacy log path (#2303)', () => {
   it('a long frame, a view change and a runtime switch each reach recentBreadcrumbs()', async () => {
     handleLongFrame({ duration: 640 });
     _flushUiPerfForTests();
-    reportChromeView('plugin:files');
+    reportChromeView('plugin:canvas');
     useProjectStore.setState({ projects: [] } as never);
     await expect(switchAgentRuntime(agent, 'chat')).rejects.toThrow('Project not found');
 
     expect(recentBreadcrumbs().map((b) => [b.kind, b.code, b.value])).toEqual(expect.arrayContaining([
       ['performance', 'ui.long_frame', 640],
-      ['event', 'view.files', undefined],
+      ['event', 'view.canvas', undefined],
       ['event', 'runtime.switch.chat', undefined],
       ['error', 'runtime.switch_failed.chat', undefined],
     ]));

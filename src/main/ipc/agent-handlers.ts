@@ -1,7 +1,5 @@
-import { addressFromNamespacedId } from '../../shared/agent-address';
-import { isSafeRemoteConfigId, type RemoteDurableConfigPatch } from '../../shared/remote-durable-config';
+import type { RemoteDurableConfigPatch } from '../../shared/remote-durable-config';
 import { switchDurableAgentRuntime } from '../services/agent-runtime-switch';
-import * as runtimeProjects from '../services/project-store';
 import type { RuntimeMode } from '../../shared/agent-runtime-switch';
 import { DISPATCHER_PROJECT_ID } from '../../shared/dispatcher-types';
 import { LogRedactor } from '../../shared/log-redaction';
@@ -10,9 +8,8 @@ import { readAgentGrants, resetAgentGrants, setAgentGrant, undoAgentGrantChange 
 import { grantToolMap } from '../services/clubhouse-mcp/tool-registry';
 import { listGrantRequests } from '../services/grant-requests';
 import { answerGrantRequest } from '../services/grant-request-answers';
-import * as fsp from 'fs/promises';
 import * as path from 'path';
-import { ipcMain, dialog, BrowserWindow } from 'electron';
+import { ipcMain } from 'electron';
 import { IPC } from '../../shared/ipc-channels';
 import { ICON_DATA_URL_MAX_LENGTH } from '../../shared/icon-limits';
 import { MAX_QUICK_RUN_CHANGES, SpawnAgentParams } from '../../shared/types';
@@ -25,6 +22,7 @@ import * as headlessManager from '../services/headless-manager';
 import { buildSummaryInstruction, readQuickSummary } from '../orchestrators/shared';
 import { normalizeSessionEvents, buildSessionSummary, paginateEvents, SUMMARY_TRANSCRIPT_MAX_BYTES } from '../services/session-reader';
 import { appLog } from '../services/log-service';
+import { logFailure } from '../services/log-failure';
 import { broadcastSnapshotRefresh } from '../services/annex-server';
 import { bindingManager } from '../services/clubhouse-mcp/binding-manager';
 import * as orchestrationPolicy from '../services/orchestration-policy';
@@ -32,8 +30,10 @@ import * as dispatcher from '../services/dispatcher/dispatcher-service';
 import * as projectStore from '../services/project-store';
 import { listHelpersEverywhere } from '../services/helper-index';
 import * as permissionQueue from '../services/annex-permission-queue';
-import { withHostSender, withHostValidatedArgs, stringArg, objectArg, arrayArg, numberArg, booleanArg, type ArgValidator } from './validation';
-import { handle } from './handle';
+import { withHostValidatedArgs, stringArg, objectArg, arrayArg, numberArg, booleanArg, nullableArg, type ArgValidator } from './validation';
+import { handle, handleNoArgs } from './handle';
+import { remoteDurableTarget, remoteRunTarget } from './remote-refs';
+import { pickImageDataUrl } from './pick-image';
 import { isAccessLevel, type AccessLevel } from '../../shared/agent-access';
 import { withSavedAccess } from '../services/free-agent-settings';
 import { ATTR } from '../../shared/telemetry/attributes';
@@ -57,7 +57,6 @@ export { parseStartCreationParams };
 import { broadcastToAllWindows } from '../util/ipc-broadcast';
 import { applyFinishedQuickAgentChange, hydrateFinishedQuickAgents, onFinishedQuickAgentsChange } from '../services/finished-quick-agents-store';
 import { parseFinishedQuickAgentOp } from '../../shared/finished-quick-agents';
-import { forgetConnectionAgent } from '../services/connection-grants';
 
 type DeleteMode = Parameters<typeof ATTR.deleteMode>[0];
 
@@ -227,32 +226,24 @@ function assertCreatable(projectPath: string): void {
   }
 }
 
-/** A remote agent's run (`remote||machine||agentId`), or null for a local one. Malformed remote ids are refused, never read locally. */
-function remoteRunTarget(agentId: string): { machine: string; agentId: string } | null {
-  if (!agentId.startsWith('remote||')) return null;
-  const target = addressFromNamespacedId(agentId);
-  if (!target?.machine || !target.agentId || target.machine.length > 256 || target.agentId.length > 256) throw new Error('Invalid remote run');
-  return { machine: target.machine, agentId: target.agentId };
+/** Drops a deleted agent's record. Null when it was gone already. */
+async function removeDisposed(projectPath: string, agentId: string): Promise<DeleteResult | null> {
+  const config = await agentConfig.getDurableConfig(projectPath, agentId);
+  if (!config) return null;
+  if (!isDisposedAgent(config)) return { ok: false, message: `${config.name} isn't deleted` };
+  const result = await agentConfig.deleteUnregister(projectPath, agentId);
+  // Its own disposed helpers (a helper that orchestrated) have no card left either (#3186).
+  if (result.ok) await removeDisposedHelpersOf(projectPath, agentId);
+  return result;
 }
 
-/** A remote durable agent (`remote||machine||projectId`, `remote||machine||agentId`), or null when both are local. */
-function remoteDurableTarget(projectRef: string, agentId: string): { machine: string; projectId: string; agentId: string } | null {
-  const projectRemote = projectRef.startsWith('remote||');
-  const agentRemote = agentId.startsWith('remote||');
-  if (!projectRemote && !agentRemote) return null;
-  if (!projectRemote || !agentRemote) throw new Error('Invalid remote agent');
-  const project = addressFromNamespacedId(projectRef);
-  const agent = addressFromNamespacedId(agentId);
-  if (
-    !project?.machine || !agent?.machine
-    || project.machine !== agent.machine
-    || project.machine.length > 256
-    || !isSafeRemoteConfigId(project.agentId)
-    || !isSafeRemoteConfigId(agent.agentId)
-  ) {
-    throw new Error('Invalid remote agent');
-  }
-  return { machine: project.machine, projectId: project.agentId, agentId: agent.agentId };
+type RemoteRuns = typeof import('../services/annex-client')['remoteRunTranscript'];
+
+/** Reads a run's transcript here, or for a remote run (#4668) from the host's run records over the pinned connection. */
+async function readRun(agentId: string, remotely: (runs: RemoteRuns, machine: string, id: string) => unknown, locally: () => unknown): Promise<unknown> {
+  const remote = remoteRunTarget(agentId);
+  if (!remote) return locally();
+  return remotely((await import('../services/annex-client')).remoteRunTranscript, remote.machine, remote.agentId);
 }
 
 export function registerAgentHandlers(): void {
@@ -284,9 +275,7 @@ export function registerAgentHandlers(): void {
             projectPath, name, color, model, useWorktree, orchestrator, access, mcpIds,
             mcpConfigs as Record<string, Record<string, string>> | undefined,
             worktreeOptions ? parseWorktreeOptions(worktreeOptions) : undefined,
-            // Only the New agent page asks, and only with an explicit true (#3245).
             {
-              ...(creationOptions?.copyLegacyDefaults === true && { copyLegacyDefaults: true }),
               ...(creationOptions?.creationRequestId !== undefined && { creationRequestId: stringArg({ maxLength: 128 })(creationOptions.creationRequestId, 'creationRequestId') }),
             },
           );
@@ -301,8 +290,6 @@ export function registerAgentHandlers(): void {
     const result = await deleteFlow('standard', () => agentConfig.deleteDurable(projectPath, agentId));
     bindingManager.unbindAgent(agentId);
     bindingManager.unbindTarget(agentId);
-    // Its connection permissions and the user's links go too (D129).
-    void forgetConnectionAgent(agentId);
     broadcastSnapshotRefresh();
     return result;
   });
@@ -310,26 +297,7 @@ export function registerAgentHandlers(): void {
   handle(IPC.AGENT.RENAME_DURABLE, [stringArg(), stringArg(), stringArg()], agentConfig.renameDurable);
   handle(IPC.AGENT.UPDATE_DURABLE, [stringArg(), stringArg(), objectArg()], agentConfig.updateDurable);
 
-  ipcMain.handle(IPC.AGENT.PICK_ICON, withHostSender(async () => {
-    const win = BrowserWindow.getFocusedWindow();
-    if (!win) return null;
-    const result = await dialog.showOpenDialog(win, {
-      properties: ['openFile'],
-      title: 'Choose Agent Icon',
-      filters: [{ name: 'Images', extensions: ['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg'] }],
-    });
-    if (result.canceled || result.filePaths.length === 0) return null;
-    // Read the file and return as data URL for crop preview
-    const filePath = result.filePaths[0];
-    const ext = path.extname(filePath).toLowerCase();
-    const mimeMap: Record<string, string> = {
-      '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg',
-      '.gif': 'image/gif', '.webp': 'image/webp', '.svg': 'image/svg+xml',
-    };
-    const mime = mimeMap[ext] || 'image/png';
-    const data = await fsp.readFile(filePath);
-    return `data:${mime};base64,${data.toString('base64')}`;
-  }, IPC.AGENT.PICK_ICON));
+  handleNoArgs(IPC.AGENT.PICK_ICON, () => pickImageDataUrl('Choose Agent Icon'));
 
   handle(IPC.AGENT.SAVE_ICON, [stringArg(), stringArg(), stringArg({ maxLength: ICON_DATA_URL_MAX_LENGTH })], async (projectPath, agentId, dataUrl) => {
     const filename = await agentConfig.saveAgentIcon(projectPath, agentId, dataUrl);
@@ -342,13 +310,13 @@ export function registerAgentHandlers(): void {
   handle(IPC.AGENT.REMOVE_ICON, [stringArg(), stringArg()], agentConfig.removeAgentIcon);
 
   // Clubhouse permissions (#2971): the user's own surface, so no grant check applies.
-  ipcMain.handle(IPC.AGENT.GET_GRANT_TOOLS, withHostSender(() => grantToolMap(), IPC.AGENT.GET_GRANT_TOOLS));
+  handleNoArgs(IPC.AGENT.GET_GRANT_TOOLS, () => grantToolMap());
   handle(IPC.AGENT.GET_GRANTS, [stringArg(), stringArg()], readAgentGrants);
   handle(IPC.AGENT.SET_GRANT, [stringArg(), stringArg(), objectArg()], setAgentGrant);
   handle(IPC.AGENT.RESET_GRANTS, [stringArg(), stringArg()], resetAgentGrants);
   handle(IPC.AGENT.UNDO_GRANT_CHANGE, [stringArg(), stringArg(), stringArg({ maxLength: 128 })], undoAgentGrantChange);
   // Permission requests in Needs you (#2970).
-  ipcMain.handle(IPC.AGENT.LIST_GRANT_REQUESTS, withHostSender(() => listGrantRequests(), IPC.AGENT.LIST_GRANT_REQUESTS));
+  handleNoArgs(IPC.AGENT.LIST_GRANT_REQUESTS, () => listGrantRequests());
   handle(IPC.AGENT.ANSWER_GRANT_REQUEST,
     [stringArg({ maxLength: 200 }), booleanArg(), stringArg({ optional: true }), stringArg({ optional: true, maxLength: 64 })],
     async (requestId, allow, updateMode, reviewedDigest) => {
@@ -370,21 +338,15 @@ export function registerAgentHandlers(): void {
   handle(IPC.AGENT.UPDATE_DURABLE_CONFIG,
     [stringArg(), stringArg(), objectArg<DurableConfigUpdates>(), booleanArg({ optional: true })],
     async (projectPath, agentId, updates, typed) => {
-      if (typed !== true) {
+      const savedRemotely = async (): Promise<boolean> => {
         const remote = remoteDurableTarget(projectPath, agentId);
-        if (remote) {
-          await (await import('../services/annex-client')).remoteDurableConfig.update(remote.machine, remote.projectId, remote.agentId, updates as RemoteDurableConfigPatch);
-          return;
-        }
-        return agentConfig.updateDurableConfig(projectPath, agentId, updates);
-      }
-      const save = async (): Promise<DurableConfigUpdateResult> => {
-        const remote = remoteDurableTarget(projectPath, agentId);
-        if (!remote) return agentConfig.updateDurableConfigResult(projectPath, agentId, updates);
-        await (await import('../services/annex-client')).remoteDurableConfig.update(remote.machine, remote.projectId, remote.agentId, updates as RemoteDurableConfigPatch);
-        // The paired host's reply says nothing about its disk.
-        return { ok: true, persistence: 'unknown' };
+        if (remote) await (await import('../services/annex-client')).remoteDurableConfig.update(remote.machine, remote.projectId, remote.agentId, updates as RemoteDurableConfigPatch);
+        return !!remote;
       };
+      if (typed !== true) return await savedRemotely() ? undefined : agentConfig.updateDurableConfig(projectPath, agentId, updates);
+      // The paired host's reply says nothing about its disk.
+      const save = async (): Promise<DurableConfigUpdateResult> => await savedRemotely()
+        ? { ok: true, persistence: 'unknown' } : agentConfig.updateDurableConfigResult(projectPath, agentId, updates);
       // Returned to the caller, not swallowed. Remote and target failures carry no classification of their own.
       return save().catch((error: unknown): DurableConfigUpdateResult =>
         ({ ok: false, kind: 'unclassified', message: error instanceof Error ? error.message : String(error) }));
@@ -475,7 +437,7 @@ export function registerAgentHandlers(): void {
 
   // --- Helper starts waiting on the user (#2234) ---
 
-  ipcMain.handle(IPC.AGENT.LIST_HELPER_START_REQUESTS, withHostSender(() => listStartRequests(), IPC.AGENT.LIST_HELPER_START_REQUESTS));
+  handleNoArgs(IPC.AGENT.LIST_HELPER_START_REQUESTS, () => listStartRequests());
 
   // Main looks the request up by id within the project and uses it up once;
   // nothing but the two ids comes from the renderer.
@@ -489,12 +451,8 @@ export function registerAgentHandlers(): void {
 
 
   handle(IPC.AGENT.REMOVE_DISPOSED, [stringArg(), stringArg()], async (projectPath, agentId) => {
-    const config = await agentConfig.getDurableConfig(projectPath, agentId);
-    if (!config) return { ok: true, message: 'Already removed' };
-    if (!isDisposedAgent(config)) return { ok: false, message: `${config.name} isn't deleted` };
-    const result = await agentConfig.deleteUnregister(projectPath, agentId);
-    // Its own disposed helpers (a helper that orchestrated) have no card left either (#3186).
-    if (result.ok) await removeDisposedHelpersOf(projectPath, agentId);
+    const result = await removeDisposed(projectPath, agentId);
+    if (!result) return { ok: true, message: 'Already removed' };
     if (result.ok) broadcastSnapshotRefresh();
     return result;
   });
@@ -509,13 +467,9 @@ export function registerAgentHandlers(): void {
     let removed = 0;
     const failed: RemoveDisposedManyResult['failed'] = [];
     for (const { projectPath, agentId } of entries) {
-      const config = await agentConfig.getDurableConfig(projectPath, agentId);
-      if (!config) continue;
-      if (!isDisposedAgent(config)) { failed.push({ agentId, message: `${config.name} isn't deleted` }); continue; }
-      const result = await agentConfig.deleteUnregister(projectPath, agentId);
-      if (!result.ok) { failed.push({ agentId, message: result.message }); continue; }
-      removed++;
-      await removeDisposedHelpersOf(projectPath, agentId);
+      const result = await removeDisposed(projectPath, agentId);
+      if (result?.ok) removed++;
+      else if (result) failed.push({ agentId, message: result.message });
     }
     if (removed > 0) broadcastSnapshotRefresh();
     return { removed, failed };
@@ -596,14 +550,14 @@ export function registerAgentHandlers(): void {
   });
 
   handle(IPC.AGENT.SWITCH_RUNTIME, [stringArg(), stringArg(), stringArg()], async (projectId, agentId, mode) => {
-    const version = runtimeProjects.projectRegistryMutationState();
+    const version = projectStore.projectRegistryMutationState();
     const dispatcherProject = projectId === DISPATCHER_PROJECT_ID;
     const project = dispatcherProject
       ? dispatcher.isDispatcherEnabled() ? { id: DISPATCHER_PROJECT_ID, name: 'Dispatcher', path: dispatcher.getDispatcherChatPath() } : undefined
-      : (await runtimeProjects.list()).find((entry) => entry.id === projectId);
+      : (await projectStore.list()).find((entry) => entry.id === projectId);
     if (!project) throw new Error('Project not found');
     const assertCurrent = () => {
-      const now = runtimeProjects.projectRegistryMutationState();
+      const now = projectStore.projectRegistryMutationState();
       if (now.pending || now.generation !== version.generation) throw new Error('Project changed. Refresh before switching runtime.');
       if (dispatcherProject && (!dispatcher.isDispatcherEnabled() || dispatcher.getDispatcherChatPath() !== project.path)) throw new Error('The Dispatcher changed. Refresh before switching runtime.');
     };
@@ -640,44 +594,29 @@ export function registerAgentHandlers(): void {
   handle(IPC.AGENT.GET_CONTEXT_WINDOW_OPTIONS, [stringArg({ minLength: 0 }), stringArg({ optional: true }), stringArg({ optional: true })], contextWindowOptionsFor);
   handle(IPC.AGENT.CHECK_ORCHESTRATOR, [stringArg({ optional: true }), stringArg({ optional: true })], agentSystem.checkAvailability);
 
-  ipcMain.handle(IPC.AGENT.GET_ORCHESTRATORS, withHostSender(async () => {
-    return agentSystem.getAvailableOrchestrators();
-  }, IPC.AGENT.GET_ORCHESTRATORS));
+  handleNoArgs(IPC.AGENT.GET_ORCHESTRATORS, async () => agentSystem.getAvailableOrchestrators());
 
   handle(IPC.AGENT.GET_SUMMARY_INSTRUCTION, [stringArg()], async (agentId) => buildSummaryInstruction(agentId));
 
-  // A remote run (#4668) is read from the host's run records over the pinned connection.
-  handle(IPC.AGENT.READ_TRANSCRIPT, [stringArg()], async (agentId) => {
-    const remote = remoteRunTarget(agentId);
-    if (remote) return (await import('../services/annex-client')).remoteRunTranscript.full(remote.machine, remote.agentId);
-    return headlessManager.readTranscript(agentId);
-  });
+  handle(IPC.AGENT.READ_TRANSCRIPT, [stringArg()], (agentId) => readRun(agentId,
+    (runs, machine, id) => runs.full(machine, id), () => headlessManager.readTranscript(agentId)));
 
-  handle(IPC.AGENT.GET_TRANSCRIPT_INFO, [stringArg()], async (agentId) => {
-    const remote = remoteRunTarget(agentId);
-    if (remote) return (await import('../services/annex-client')).remoteRunTranscript.info(remote.machine, remote.agentId);
-    return headlessManager.getTranscriptInfo(agentId);
-  });
+  handle(IPC.AGENT.GET_TRANSCRIPT_INFO, [stringArg()], (agentId) => readRun(agentId,
+    (runs, machine, id) => runs.info(machine, id), () => headlessManager.getTranscriptInfo(agentId)));
 
-  handle(IPC.AGENT.READ_TRANSCRIPT_PAGE, [stringArg(), numberArg({ integer: true, min: 0 }), numberArg({ integer: true, min: 1 })], async (agentId, offset, limit) => {
-    const remote = remoteRunTarget(agentId);
-    if (remote) return (await import('../services/annex-client')).remoteRunTranscript.page(remote.machine, remote.agentId, offset, limit);
-    return headlessManager.readTranscriptPage(agentId, offset, limit);
-  });
+  handle(IPC.AGENT.READ_TRANSCRIPT_PAGE, [stringArg(), numberArg({ integer: true, min: 0 }), numberArg({ integer: true, min: 1 })], (agentId, offset, limit) => readRun(agentId,
+    (runs, machine, id) => runs.page(machine, id, offset, limit), () => headlessManager.readTranscriptPage(agentId, offset, limit)));
 
-  handle(IPC.AGENT.READ_TRANSCRIPT_FROM, [stringArg(), numberArg({ integer: true, min: 0 })], async (agentId, cursor) => {
-    const remote = remoteRunTarget(agentId);
-    if (remote) return (await import('../services/annex-client')).remoteRunTranscript.from(remote.machine, remote.agentId, cursor);
-    return headlessManager.readTranscriptFrom(agentId, cursor);
-  });
+  handle(IPC.AGENT.READ_TRANSCRIPT_FROM, [stringArg(), numberArg({ integer: true, min: 0 })], (agentId, cursor) => readRun(agentId,
+    (runs, machine, id) => runs.from(machine, id, cursor), () => headlessManager.readTranscriptFrom(agentId, cursor)));
 
   // --- Session management handlers ---
 
   handle(IPC.AGENT.LIST_SESSIONS, [stringArg(), stringArg(), stringArg({ optional: true })], agentSystem.listSessions);
 
   handle(IPC.AGENT.UPDATE_SESSION_NAME,
-    [stringArg(), stringArg(), stringArg(), stringArg({ optional: true })],
-    async (projectPath, agentId, sessionId, friendlyName) => agentConfig.updateSessionName(projectPath, agentId, sessionId, friendlyName ?? null));
+    [stringArg(), stringArg(), stringArg(), nullableArg(stringArg())],
+    async (projectPath, agentId, sessionId, friendlyName) => agentConfig.updateSessionName(projectPath, agentId, sessionId, friendlyName));
 
   // --- Session transcript handlers ---
 
@@ -694,9 +633,7 @@ export function registerAgentHandlers(): void {
           const events = normalizeSessionEvents(rawEvents);
           return paginateEvents(events, offset, limit);
         } catch (err) {
-          appLog('core:ipc', 'warn', 'Failed to read session transcript', {
-            meta: { agentId, sessionId, error: err instanceof Error ? err.message : String(err) },
-          });
+          logFailure('core:ipc', 'Failed to read session transcript', err, { agentId, sessionId });
           return null;
         }
       });
@@ -726,9 +663,7 @@ export function registerAgentHandlers(): void {
       return summary;
     } catch (err) {
       timing.failed = true;
-      appLog('core:ipc', 'warn', 'Failed to get session summary', {
-        meta: { agentId, sessionId, error: err instanceof Error ? err.message : String(err) },
-      });
+      logFailure('core:ipc', 'Failed to get session summary', err, { agentId, sessionId });
       return null;
     } finally {
       timing.totalMs = Math.round(performance.now() - start);

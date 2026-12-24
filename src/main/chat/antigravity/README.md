@@ -15,8 +15,6 @@ https://antigravity.google/docs/cli/acp/ and https://antigravity.google/docs/cli
 |---|---|
 | `launch.ts` | `agy acp` arguments, the level policy, the claims and the sign-in hint |
 | `driver.ts` | `createAntigravityAcpDriver`: the neutral driver plus the Clubhouse MCP bridge with an explicit environment |
-| `mcp.ts` | The seam to the provider's MCP module (bridge builder, server planner) |
-| `index.ts` | `antigravityAcpDriver()`, wired to the real MCP module |
 | `GATE-effort.md` | Registration gate 3, the approved effort-only design |
 
 ## Launch

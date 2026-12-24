@@ -16,6 +16,7 @@ import {
   resolveVoice,
   resolveVoicePricingMode,
   spokenApprovalsFor,
+  voiceNoticeInput,
   type VoiceAzureAuthStatus,
   type VoiceAzureConfigUpdate,
   type VoiceBackendInfo,
@@ -25,14 +26,14 @@ import {
 import type { VoiceBackend } from './backend';
 import { gptLiveBackend } from './gpt-live-backend';
 import {
-  _resetAzureObservedAuthStatusForTesting,
   azureVoiceLiveBackend,
   checkAzureEntraSignIn,
   forgetObservedAzureAuthStatus,
   getObservedAzureAuthStatus,
 } from './azure-voice-wiring';
 import { getSettings as getExperimentalSettings } from '../experimental-settings';
-import { readVoiceChoices, savedVoiceFor, saveVoiceChoices, type VoiceChoicesUpdate } from './voice-settings';
+import { forProvider } from './per-provider';
+import { readVoiceChoices, saveVoiceChoices, type VoiceChoicesUpdate } from './voice-settings';
 import { getVoiceKeyStatus, isVoiceAzureEnabled, isVoiceEnabled, wasAzureTurnedOffInPreview } from './voice-credentials';
 import {
   buildVoiceDisclosureContext,
@@ -57,7 +58,7 @@ export function _setDisclosureNoticeOverrideForTesting(fn?: (providerId: string)
 
 export function _resetAzureSignInStatusForTesting(): void {
   lastAzureSignInCheck = undefined;
-  _resetAzureObservedAuthStatusForTesting();
+  forgetObservedAzureAuthStatus();
 }
 
 /** The backends this build can use right now, in the order settings lists them. */
@@ -82,7 +83,7 @@ export function selectedVoiceBackend(): VoiceBackend {
 
 /** The voice a new session with this backend uses: the saved choice if still offered, otherwise its default. */
 export function selectedVoice(info: Pick<VoiceBackendInfo, 'id' | 'voices' | 'defaultVoice'>): string {
-  return resolveVoice(info, savedVoiceFor(readVoiceChoices(), info.id));
+  return resolveVoice(info, forProvider(readVoiceChoices().voices, info.id));
 }
 
 /** Intended host for a backend, derived strictly from main's own config/constants (never secrets). */
@@ -95,24 +96,11 @@ export function intendedHostForBackend(info: Pick<VoiceBackendInfo, 'id'>): stri
 
 /** Current provider-aware v3 disclosure context for a specific backend. */
 export function disclosureContextForBackend(info: VoiceBackendInfo): VoiceDisclosureContext {
-  const isAzure = info.id === AZURE_VOICE_LIVE_PROVIDER_ID;
-  const intendedHost = intendedHostForBackend(info);
-  const override = noticeOverrideForTesting?.(info.id);
   return buildVoiceDisclosureContext({
-    provider: info.id,
-    label: info.label,
-    providerOwner: info.provider,
-    audioRecipient: info.audioRecipient,
-    intendedHost,
-    keySource: info.keySource,
-    pricingMode: resolveVoicePricingMode(info),
-    activePerMin: info.activePerMin,
-    standbyPerMin: info.standbyPerMin,
-    standbyAfterS: info.standbyAfterS,
-    supportsVoiceApprovals: info.supportsVoiceApprovals,
+    ...voiceNoticeInput(info, intendedHostForBackend(info)),
     spokenApprovals: spokenApprovalsFor(info, getExperimentalSettings()),
-    pairedDevicesUnavailable: isAzure,
-  }, override);
+    pairedDevicesUnavailable: info.id === AZURE_VOICE_LIVE_PROVIDER_ID,
+  }, noticeOverrideForTesting?.(info.id));
 }
 
 /** Current disclosure context for the currently selected available backend. */
@@ -141,22 +129,24 @@ export function voiceSettingsState(): VoiceSettingsState {
     disclosureAccepted: isVoiceDisclosureAccepted(disclosureContextForBackend(selected.info)),
     provider: selected.info.id,
     providers: available.map(({ info }) => {
-      const pricingMode = resolveVoicePricingMode(info);
+      const common = {
+        id: info.id,
+        label: info.label,
+        provider: info.provider,
+        pricingMode: resolveVoicePricingMode(info),
+        activePerMin: info.activePerMin,
+        keySource: { ...info.keySource },
+        voices: info.voices,
+        defaultVoice: info.defaultVoice,
+        voice: selectedVoice(info),
+      };
       if (info.id === AZURE_VOICE_LIVE_PROVIDER_ID) {
         const authStatus: VoiceAzureAuthStatus = lastAzureSignInCheck ?? getObservedAzureAuthStatus() ?? 'ready';
         return {
-          id: info.id,
-          label: info.label,
-          provider: info.provider,
-          pricingMode,
-          activePerMin: info.activePerMin,
-          keySource: { ...info.keySource },
+          ...common,
           // Entra auth is verified at call start (or on explicit check); endpoint must be valid first.
           key: azureHostValid && authStatus === 'ready' ? 'found' : 'missing',
-          voices: info.voices,
-          defaultVoice: info.defaultVoice,
-          supportsPreview: info.supportsAnnounce,
-          voice: selectedVoice(info),
+          supportsPreview: false,
           azureEndpoint,
           ...(choices.azureTenantId ? { azureTenantId: choices.azureTenantId } : {}),
           azureAuthStatus: authStatus,
@@ -166,21 +156,13 @@ export function voiceSettingsState(): VoiceSettingsState {
         };
       }
       return {
-        id: info.id,
-        label: info.label,
-        provider: info.provider,
-        pricingMode,
-        activePerMin: info.activePerMin,
-        keySource: { ...info.keySource },
+        ...common,
         // Only the variable the credentials module reads is known; any other reads as missing.
         key: info.keySource.source === 'env' && keyStatus.keySource.source === 'env' && keyStatus.keySource.name === info.keySource.name
           ? keyStatus.key
           : 'missing',
-        voices: info.voices,
-        defaultVoice: info.defaultVoice,
-        supportsPreview: info.supportsAnnounce || info.supportsOpeningPrompt === true,
-        voice: selectedVoice(info),
-        supportsSample: info.supportsAnnounce || info.supportsOpeningPrompt === true,
+        supportsPreview: info.supportsOpeningPrompt === true,
+        supportsSample: info.supportsOpeningPrompt === true,
         pairedDevicesUnavailable: false,
       };
     }),

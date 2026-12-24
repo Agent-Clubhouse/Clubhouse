@@ -28,8 +28,9 @@
  */
 import * as fsp from 'fs/promises';
 import * as path from 'path';
+import { orIfMissing } from '../../util/missing-file';
 import { memoryPaths, memorySlug, memoryWrite, readIfExists, relativeMemoryPage, ensureMemoryLayout } from './dispatcher-memory';
-import { appendTimeline } from './dispatcher-memory-timeline';
+import { appendTimeline, dayKey } from './dispatcher-memory-timeline';
 import { MAX_MEMORY_PAGE_CHARS } from './dispatcher-memory-reader';
 
 export const CALLS_DIR = 'calls';
@@ -91,16 +92,18 @@ export interface CallLogPage {
   transcript: string;
 }
 
-function pad(n: number): string {
-  return String(n).padStart(2, '0');
+/** The local day and time of `iso`, or null when it isn't a time. */
+function localTime(iso: string): { day: string; hours: string; minutes: string } | null {
+  const at = new Date(iso);
+  if (!Number.isFinite(at.getTime())) return null;
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return { day: dayKey(at), hours: pad(at.getHours()), minutes: pad(at.getMinutes()) };
 }
 
 /** `calls/<YYYY-MM-DD-HHMM>-<call>.md`, by the call's local start time. */
 export function callLogPage(log: Pick<CallLog, 'callId' | 'startedAt'>): string {
-  const at = new Date(log.startedAt);
-  const stamp = Number.isFinite(at.getTime())
-    ? `${at.getFullYear()}-${pad(at.getMonth() + 1)}-${pad(at.getDate())}-${pad(at.getHours())}${pad(at.getMinutes())}`
-    : 'undated';
+  const at = localTime(log.startedAt);
+  const stamp = at ? `${at.day}-${at.hours}${at.minutes}` : 'undated';
   return `${CALLS_DIR}/${memorySlug(`${stamp}-${log.callId}`)}.md`;
 }
 
@@ -108,16 +111,12 @@ function partPage(page: string, part: number): string {
   return `${page.slice(0, -3)}-part${part}.md`;
 }
 
-function speakerLabel(speaker: CallSpeaker): string {
-  return speaker === 'person' ? 'Person' : 'Voice';
-}
-
 /** One line per turn, its breaks folded so a turn can't open a heading. */
 export function renderTranscriptLines(turns: CallTurn[]): string[] {
   return turns
     .map((t) => ({ ...t, text: t.text.replace(/\s*\n\s*/g, ' ').trim() }))
     .filter((t) => t.text)
-    .map((t) => `- [${t.at}] ${speakerLabel(t.speaker)}: ${t.text}`);
+    .map((t) => `- [${t.at}] ${t.speaker === 'person' ? 'Person' : 'Voice'}: ${t.text}`);
 }
 
 /** Lines split into page-sized chunks; a single overlong line is cut into pieces. */
@@ -147,10 +146,8 @@ function durationText(log: Pick<CallLog, 'startedAt' | 'endedAt'>): string {
 }
 
 export function callTitle(log: Pick<CallLog, 'startedAt' | 'endedAt'>): string {
-  const at = new Date(log.startedAt);
-  const when = Number.isFinite(at.getTime())
-    ? `${at.getFullYear()}-${pad(at.getMonth() + 1)}-${pad(at.getDate())} ${pad(at.getHours())}:${pad(at.getMinutes())}`
-    : 'undated';
+  const at = localTime(log.startedAt);
+  const when = at ? `${at.day} ${at.hours}:${at.minutes}` : 'undated';
   const length = durationText(log);
   return `Voice call ${when}${length ? ` (${length})` : ''}`;
 }
@@ -179,6 +176,12 @@ export function renderCallLogPage(title: string, page: CallLogPage): string {
 
 const KNOWN_HEADERS = ['Kind', 'Call', 'Started', 'Ended', 'End reason', 'Summary', 'Summary attempts', 'Retain', 'Parts'];
 
+/** What follows a page's `## Transcript` heading, or null without one. */
+function transcriptSection(body: string): string | null {
+  const at = body.search(/^## Transcript[ \t]*$/m);
+  return at >= 0 ? body.slice(at).replace(/^## Transcript[ \t]*\n?/, '').trim() : null;
+}
+
 /** A call page, or null when the text isn't one. Hand edits to the body are kept. */
 export function parseCallLogPage(text: string): (CallLogPage & { title: string }) | null {
   const at = text.indexOf('\n\n');
@@ -198,7 +201,6 @@ export function parseCallLogPage(text: string): (CallLogPage & { title: string }
   const summaryText = summaryAt >= 0
     ? body.slice(summaryAt, transcriptAt > summaryAt ? transcriptAt : undefined).replace(/^## Summary[ \t]*\n?/, '').trim()
     : '';
-  const transcript = transcriptAt >= 0 ? body.slice(transcriptAt).replace(/^## Transcript[ \t]*\n?/, '').trim() : '';
   const state = headers.get('Summary');
   const attempts = Number(headers.get('Summary attempts') ?? '0');
   const parts = Number(headers.get('Parts') ?? '1');
@@ -216,7 +218,7 @@ export function parseCallLogPage(text: string): (CallLogPage & { title: string }
     },
     extraHeaders,
     summaryText,
-    transcript,
+    transcript: transcriptSection(body) ?? '',
   };
 }
 
@@ -295,6 +297,18 @@ export async function writeCallLog(log: CallLog, summary: string | null, root?: 
   return { page, parts };
 }
 
+/** A call's part files that exist. Numbered from 2 with no gaps: stops at the first missing one, whatever the header says. */
+async function storedParts(base: string, page: string, log: CallLogPage): Promise<Array<{ page: string; text: string }>> {
+  const parts: Array<{ page: string; text: string }> = [];
+  for (let part = 2; part <= log.header.parts; part++) {
+    const name = partPage(page, part);
+    const text = await readIfExists(path.join(base, name));
+    if (text === null) break;
+    parts.push({ page: name, text });
+  }
+  return parts;
+}
+
 /** A call page's whole transcript, its parts included, for a summary retry. */
 export async function readCallTranscript(page: string, root?: string): Promise<{ log: CallLogPage & { title: string }; transcript: string } | null> {
   const base = memoryPaths(root).root;
@@ -302,12 +316,9 @@ export async function readCallTranscript(page: string, root?: string): Promise<{
   const log = text === null ? null : parseCallLogPage(text);
   if (!log) return null;
   const pieces = [log.transcript.replace(/\n\nThe transcript continues on [^\n]*$/, '')];
-  // Parts are numbered from 2 with no gaps: stop at the first missing one, whatever the header says.
-  for (let part = 2; part <= log.header.parts; part++) {
-    const partText = await readIfExists(path.join(base, partPage(page, part)));
-    if (partText === null) break;
-    const at = partText.search(/^## Transcript[ \t]*$/m);
-    if (at >= 0) pieces.push(partText.slice(at).replace(/^## Transcript[ \t]*\n?/, '').trim());
+  for (const part of await storedParts(base, page, log)) {
+    const transcript = transcriptSection(part.text);
+    if (transcript !== null) pieces.push(transcript);
   }
   return { log, transcript: pieces.join('\n') };
 }
@@ -315,42 +326,32 @@ export async function readCallTranscript(page: string, root?: string): Promise<{
 /** Call pages in memory (not archived), parts excluded. */
 export async function listCallLogPages(root?: string): Promise<string[]> {
   const dir = path.join(memoryPaths(root).root, CALLS_DIR);
-  let names: string[];
-  try {
-    names = await fsp.readdir(dir);
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return [];
-    throw err;
-  }
+  const names = await orIfMissing(fsp.readdir(dir), []);
   return names.filter((n) => n.endsWith('.md') && !/-part\d+\.md$/.test(n)).sort().map((n) => `${CALLS_DIR}/${n}`);
+}
+
+async function storedCallLogs(root?: string): Promise<Array<{ page: string; log: CallLogPage }>> {
+  const out: Array<{ page: string; log: CallLogPage }> = [];
+  for (const page of await listCallLogPages(root)) {
+    const log = parseCallLogPage((await readIfExists(path.join(memoryPaths(root).root, page))) ?? '');
+    if (log) out.push({ page, log });
+  }
+  return out;
 }
 
 /** Call pages whose summary is still pending, oldest first. */
 export async function pendingCallSummaries(root?: string): Promise<string[]> {
-  const base = memoryPaths(root).root;
-  const out: string[] = [];
-  for (const page of await listCallLogPages(root)) {
-    const log = parseCallLogPage((await readIfExists(path.join(base, page))) ?? '');
-    if (log?.header.summary === 'pending' && log.header.retain === 'keep') out.push(page);
-  }
-  return out;
+  return (await storedCallLogs(root))
+    .filter(({ log }) => log.header.summary === 'pending' && log.header.retain === 'keep')
+    .map(({ page }) => page);
 }
 
 /** Call pages the controller set to `Retain: retire`, with their parts. */
 export async function retiredCallLogs(root?: string): Promise<Array<{ page: string; parts: string[] }>> {
   const base = memoryPaths(root).root;
   const out: Array<{ page: string; parts: string[] }> = [];
-  for (const page of await listCallLogPages(root)) {
-    const log = parseCallLogPage((await readIfExists(path.join(base, page))) ?? '');
-    if (log?.header.retain !== 'retire') continue;
-    const parts: string[] = [];
-    // Only the part files that exist, stopping at the first gap, whatever the header says.
-    for (let part = 2; part <= log.header.parts; part++) {
-      const candidate = partPage(page, part);
-      if ((await readIfExists(path.join(base, candidate))) === null) break;
-      parts.push(candidate);
-    }
-    out.push({ page, parts });
+  for (const { page, log } of await storedCallLogs(root)) {
+    if (log.header.retain === 'retire') out.push({ page, parts: (await storedParts(base, page, log)).map((part) => part.page) });
   }
   return out;
 }
@@ -390,13 +391,7 @@ export async function recordCallSummary(
 /** Replace a pending timeline line for the call with its summary, wherever the line has rolled to. */
 async function updateTimelineSummary(page: string, title: string, summary: string, root: string): Promise<void> {
   const dir = memoryPaths(root).timeline;
-  let names: string[];
-  try {
-    names = await fsp.readdir(dir);
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return;
-    throw err;
-  }
+  const names = await orIfMissing(fsp.readdir(dir), []);
   const link = `](../${page})`;
   const pending = timelineText(title, null);
   for (const name of names.filter((n) => n.endsWith('.md'))) {

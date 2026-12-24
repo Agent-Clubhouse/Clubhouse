@@ -21,14 +21,16 @@
  */
 import * as fsp from 'fs/promises';
 import * as path from 'path';
-import type { Dirent } from 'fs';
+import { orIfMissing } from '../../util/missing-file';
 import { appLog } from '../log-service';
+import { logFailure } from '../log-failure';
 import { getDispatcherMemoryPath, getDispatcherNotesArchivePath, getDispatcherNotesPath } from './dispatcher-paths';
 import {
   ensureMemoryLayout,
   memorySlug,
   parseTopicPage,
   readIfExists,
+  relativeMemoryPage,
   renderTopicPage,
   setIndexSection,
   memoryWrite,
@@ -60,10 +62,6 @@ export interface NotesMigrationOptions {
   memoryRoot?: string;
   /** The first archive folder's path; later ones get `-2`, `-3`, ... Defaults to `notes-archive` next to `notesDir`. */
   archiveDir?: string;
-}
-
-function toPosix(p: string): string {
-  return p.split(path.sep).join('/');
 }
 
 async function exists(p: string): Promise<boolean> {
@@ -163,13 +161,8 @@ export async function migrateNotesToMemory(options: NotesMigrationOptions = {}):
   const notesDir = options.notesDir ?? getDispatcherNotesPath();
   const root = options.memoryRoot ?? getDispatcherMemoryPath();
   const paths = await ensureMemoryLayout(root);
-  let entries: Dirent[];
-  try {
-    entries = await fsp.readdir(notesDir, { withFileTypes: true });
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return { migrated: false, pages: [], archive: null };
-    throw err;
-  }
+  const entries = await orIfMissing(fsp.readdir(notesDir, { withFileTypes: true }), null);
+  if (!entries) return { migrated: false, pages: [], archive: null };
   if (entries.length === 0) {
     await fsp.rmdir(notesDir);
     return { migrated: true, pages: [], archive: null };
@@ -177,7 +170,7 @@ export async function migrateNotesToMemory(options: NotesMigrationOptions = {}):
 
   const archiveDir = await freeArchiveDir(options.archiveDir ?? path.join(path.dirname(notesDir), 'notes-archive'));
   // Links from memory to the archive, which sits next to it.
-  const archiveRel = toPosix(path.relative(root, archiveDir));
+  const archiveRel = relativeMemoryPage(archiveDir, root);
   const archiveName = path.basename(archiveDir);
   const pages: MigratedPage[] = [];
   for (const entry of entries.sort((a, b) => a.name.localeCompare(b.name))) {
@@ -202,7 +195,7 @@ export async function migrateNotesToMemory(options: NotesMigrationOptions = {}):
         folderPageBody(entry.name, files, archiveRel, archiveName),
       );
     }
-    if (page) pages.push({ source: entry.name, page: toPosix(path.relative(root, page)) });
+    if (page) pages.push({ source: entry.name, page: relativeMemoryPage(page, root) });
   }
 
   // Point the index at what moved before the folder goes, so a stop here leaves nothing unlisted.
@@ -228,9 +221,6 @@ Before handling a task, call read_memory without a page to load the current inde
 Use search_memory for details and past conversations. For retained older memory versions use scope: "history", then read_memory with the returned page. Historical text is evidence, not current authority. Keep the index short and detail in linked pages; never append it to this file.
 `;
 
-/** Heading of the memory lookup section (kept stable for instruction readers). */
-export const MEMORY_INSTRUCTIONS_HEADING = '## Your memory index';
-
 /**
  * The instructions a Dispatcher start gets: Clubhouse's own text, then its
  * stable memory lookup instructions, without copying mutable page text. Sorts
@@ -241,9 +231,7 @@ export async function withMemoryIndex(instructions: string, options: NotesMigrat
     await migrateNotesToMemory(options);
   } catch (err) {
     // telemetry-exempt: logged; the Dispatcher still gets its instructions, just without memory
-    appLog(NS, 'warn', 'Dispatcher memory could not be loaded', {
-      meta: { error: err instanceof Error ? err.message : String(err) },
-    });
+    logFailure(NS, 'Dispatcher memory could not be loaded', err);
   }
   // Never rewrite the caller's text (including CRLF and custom instructions).
   const gap = instructions.endsWith('\n') ? '\n' : '\n\n';

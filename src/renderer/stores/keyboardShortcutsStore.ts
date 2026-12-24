@@ -1,10 +1,10 @@
 import { create } from 'zustand';
-import { REMOVED_SHORTCUT_IDS, SHORTCUT_OVERRIDES_KEY } from '../services/removed-home-data';
-import { isNewChromeEnabled } from '../chrome/chromeFlag';
+import { SHORTCUT_OVERRIDES_KEY } from '../services/removed-home-data';
 import { CHROME_STORAGE_KEY } from '../chrome/storageKey';
 import { reportChromeActionFailed } from '../chrome/telemetry';
+import { omitRecordKey } from './agent/agentUtils';
 
-/** The legacy shell's overrides. The new shell never writes it (docs/chrome-redesign-spec.md §5.3). */
+/** Legacy overrides used only to seed current bindings (docs/chrome-redesign-spec.md §5.3). */
 const OVERRIDES_KEY = SHORTCUT_OVERRIDES_KEY;
 const CHROME_SHORTCUTS_VERSION = 1;
 
@@ -55,32 +55,20 @@ const ALT_DIGIT_MAP: Record<string, string> = {
   'ª': '9',
 };
 
-/** Legacy overrides. `writeBack` saves the "Comma" → "," migration; the new shell reads without writing. */
-function loadOverrides(writeBack = true): ShortcutOverrides {
+/** Normalize old bindings in memory, leaving the saved payload intact. */
+function loadLegacyOverrides(): ShortcutOverrides {
   try {
     const raw = localStorage.getItem(OVERRIDES_KEY);
-    if (raw) {
-      const parsed: ShortcutOverrides = JSON.parse(raw);
-      // Removed with Home (#2943); removeHomeViewData deletes it from storage.
-      for (const id of REMOVED_SHORTCUT_IDS) delete parsed[id];
-      // Migrate legacy "Comma" → "," in stored overrides
-      let migrated = false;
-      for (const [id, binding] of Object.entries(parsed)) {
-        if (binding.includes('Comma')) {
-          parsed[id] = binding.replace('Comma', ',');
-          migrated = true;
-        }
-      }
-      if (migrated && writeBack) {
-        try { localStorage.setItem(OVERRIDES_KEY, JSON.stringify(parsed)); } catch { /* ignore */ }
-      }
-      return parsed;
+    const parsed: unknown = raw ? JSON.parse(raw) : null;
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      return Object.fromEntries(Object.entries(parsed).flatMap(([id, binding]) =>
+        typeof binding === 'string' ? [[id, binding.replace('Comma', ',')]] : []));
     }
   } catch { /* ignore */ }
   return {};
 }
 
-/** The new shell's overrides, under `shortcuts` in clubhouse_chrome_v2. Null until first seeded. */
+/** Current overrides, under `shortcuts` in clubhouse_chrome_v2. Null until first seeded. */
 function loadChromeOverrides(): ShortcutOverrides | null {
   try {
     const raw = localStorage.getItem(CHROME_STORAGE_KEY);
@@ -106,12 +94,6 @@ function saveChromeOverrides(overrides: ShortcutOverrides): void {
   }
 }
 
-function saveOverrides(overrides: ShortcutOverrides): void {
-  try {
-    localStorage.setItem(OVERRIDES_KEY, JSON.stringify(overrides));
-  } catch { /* ignore */ }
-}
-
 type ShortcutSpec = Omit<ShortcutDefinition, 'currentBinding' | 'conflictWith'>;
 
 const switchAgents = (binding: (n: number) => string): ShortcutSpec[] => Array.from({ length: 9 }, (_, i) => ({
@@ -121,19 +103,16 @@ const switchAgents = (binding: (n: number) => string): ShortcutSpec[] => Array.f
   defaultBinding: binding(i + 1),
 }));
 
-/** The legacy shell's set. Go to Home was removed with Home (v1); a saved binding for it is kept but unused. */
-export const LEGACY_SHORTCUTS: ShortcutSpec[] = [
+const SHARED_SHORTCUTS: ShortcutSpec[] = [
   // General
   { id: 'command-palette', label: 'Command Palette', category: 'General', defaultBinding: 'Meta+K' },
   { id: 'toggle-settings', label: 'Toggle Settings', category: 'General', defaultBinding: 'Meta+,' },
   { id: 'toggle-help', label: 'Toggle Help', category: 'General', defaultBinding: 'Meta+Shift+/' },
 
-  // Panels
-  { id: 'toggle-sidebar', label: 'Toggle Sidebar', category: 'Panels', defaultBinding: 'Meta+B' },
-  { id: 'toggle-accessory', label: 'Toggle Accessory Panel', category: 'Panels', defaultBinding: 'Meta+Shift+B' },
+  { id: 'toggle-sidebar', label: 'Toggle Sidebar', category: 'General', defaultBinding: 'Meta+B' },
 
-  // Agents
-  { id: 'new-quick-agent', label: 'New Quick Agent', category: 'Agents', defaultBinding: 'Meta+Shift+N' },
+  // ⌘⇧N keeps its id and binding and opens the New agent page (#2031).
+  { id: 'new-quick-agent', label: 'New Agent', category: 'Agents', defaultBinding: 'Meta+Shift+N' },
   // Escape hatch for the "can scroll but can't type" xterm focus wedge: force
   // focus back to the active agent terminal without needing a mouse click
   // (clicks don't reliably refocus under Copilot CLI's mouse tracking).
@@ -141,31 +120,13 @@ export const LEGACY_SHORTCUTS: ShortcutSpec[] = [
   { id: 'toggle-agent-details', label: 'Toggle Agent Details', category: 'Agents', defaultBinding: 'Meta+Alt+D' },
   { id: 'chat-previous-message', label: 'Previous Agent Message', category: 'Agents', defaultBinding: 'Meta+Alt+ArrowUp' },
   { id: 'chat-next-message', label: 'Next Agent Message', category: 'Agents', defaultBinding: 'Meta+Alt+ArrowDown' },
-  ...switchAgents((n) => `Meta+${n}`),
-
   // Projects
   { id: 'add-project', label: 'Add Project', category: 'Projects', defaultBinding: 'Meta+Shift+O' },
   { id: 'close-project', label: 'Close Project', category: 'Projects', defaultBinding: 'Meta+Shift+W' },
-  ...Array.from({ length: 9 }, (_, i) => ({
-    id: `switch-project-${i + 1}`,
-    label: `Switch to Project ${i + 1}`,
-    category: 'Projects',
-    defaultBinding: `Meta+Alt+${i + 1}`,
-  })),
 ];
 
-/** Actions with the same id and meaning in both shells. */
-const SHARED_IDS = [
-  'command-palette', 'toggle-settings', 'toggle-help', 'toggle-sidebar',
-  'new-quick-agent', 'focus-active-terminal', 'toggle-agent-details', 'chat-previous-message', 'chat-next-message', 'add-project', 'close-project',
-];
-
-/** Chrome's panel slots and agent switching; Classic retains its own definitions. */
 export const CHROME_SHORTCUTS: ShortcutSpec[] = [
-  // ⌘⇧N keeps its id (and any user binding) but opens the New agent page (#2031).
-  ...LEGACY_SHORTCUTS.filter((s) => SHARED_IDS.includes(s.id)).map((s) =>
-    s.id === 'toggle-sidebar' ? { ...s, category: 'General' }
-      : s.id === 'new-quick-agent' ? { ...s, label: 'New Agent' } : s),
+  ...SHARED_SHORTCUTS,
   { id: 'open-quick-agent', label: 'New Quick Agent', category: 'Agents', defaultBinding: 'Meta+N' },
   ...['Files', 'Changes', 'Terminal', 'Browser', 'Artifacts'].map((label, i) => ({
     id: `panel-surface-${i + 1}`,
@@ -177,36 +138,29 @@ export const CHROME_SHORTCUTS: ShortcutSpec[] = [
   ...switchAgents((n) => `Meta+Alt+${n}`),
 ];
 
-/** Ids whose legacy overrides carry into the new shell: the shared actions and switch-agent-N. */
-const SEEDABLE_IDS = new Set([...SHARED_IDS, ...Array.from({ length: 9 }, (_, i) => `switch-agent-${i + 1}`)]);
-
-const LEGACY_DEFAULTS = new Map(LEGACY_SHORTCUTS.map((s) => [s.id, s.defaultBinding]));
+const SEED_DEFAULTS = new Map(
+  [...SHARED_SHORTCUTS, ...switchAgents((n) => `Meta+${n}`)].map((s) => [s.id, s.defaultBinding]),
+);
 
 /**
- * The new shell's first overrides: the legacy ones that mean the same thing
- * there. Retired ids are left out, and so is an "override" that only restates
- * the legacy default (⌘1 re-recorded for switch-agent-1), which would otherwise
- * take the new shell's ⌘1 from Files.
+ * Seed bindings for actions that still exist. Skip old defaults such as ⌘1
+ * re-recorded for switch-agent-1, so they don't take the Files binding.
  */
 export function seedChromeOverrides(legacy: ShortcutOverrides): ShortcutOverrides {
   return Object.fromEntries(Object.entries(legacy).filter(([id, binding]) =>
-    SEEDABLE_IDS.has(id) && binding !== LEGACY_DEFAULTS.get(id)));
+    SEED_DEFAULTS.has(id) && binding !== SEED_DEFAULTS.get(id)));
 }
 
 /**
- * Resolve each action's binding. With `resolveCollisions` (the new shell), a
- * user binding that equals another action's default wins: that action is left
- * unbound and records the conflict for Settings (spec §5.3).
+ * Resolve each action's binding. A user binding that claims another action's
+ * default leaves that action unbound and records the conflict for Settings.
  */
 export function buildShortcuts(
   definitions: ShortcutSpec[],
   overrides: ShortcutOverrides,
-  { resolveCollisions = false }: { resolveCollisions?: boolean } = {},
 ): Record<string, ShortcutDefinition> {
   const takenBy = new Map<string, string>();
-  if (resolveCollisions) {
-    for (const def of definitions) if (overrides[def.id]) takenBy.set(overrides[def.id], def.id);
-  }
+  for (const def of definitions) if (overrides[def.id]) takenBy.set(overrides[def.id], def.id);
   const result: Record<string, ShortcutDefinition> = {};
   for (const def of definitions) {
     const override = overrides[def.id];
@@ -218,17 +172,6 @@ export function buildShortcuts(
   return result;
 }
 
-/** The active shell's definitions and overrides; the new shell seeds its own on first run. */
-function loadForActiveShell(): { definitions: ShortcutSpec[]; overrides: ShortcutOverrides; chrome: boolean } {
-  if (!isNewChromeEnabled()) return { definitions: LEGACY_SHORTCUTS, overrides: loadOverrides(), chrome: false };
-  let overrides = loadChromeOverrides();
-  if (overrides === null) {
-    overrides = seedChromeOverrides(loadOverrides(false));
-    saveChromeOverrides(overrides);
-  }
-  return { definitions: CHROME_SHORTCUTS, overrides, chrome: true };
-}
-
 interface KeyboardShortcutsState {
   shortcuts: Record<string, ShortcutDefinition>;
   editingId: string | null;
@@ -238,45 +181,33 @@ interface KeyboardShortcutsState {
   resetAll: () => void;
   startEditing: (id: string) => void;
   stopEditing: () => void;
-  getBindingForAction: (actionId: string) => string;
 }
 
 export const useKeyboardShortcutsStore = create<KeyboardShortcutsState>((set, get) => {
-  // Each shell edits its own set and storage (spec §5.3); the layout is fixed per session.
-  const shell = loadForActiveShell();
-  const build = (overrides: ShortcutOverrides) => buildShortcuts(shell.definitions, overrides, { resolveCollisions: shell.chrome });
-  const save = (overrides: ShortcutOverrides) => (shell.chrome ? saveChromeOverrides(overrides) : saveOverrides(overrides));
+  let overrides = loadChromeOverrides();
+  if (overrides === null) {
+    overrides = seedChromeOverrides(loadLegacyOverrides());
+    saveChromeOverrides(overrides);
+  }
+  const build = (bindings: ShortcutOverrides) => buildShortcuts(CHROME_SHORTCUTS, bindings);
+  const save = (bindings: ShortcutOverrides) => {
+    set({ overrides: bindings, shortcuts: build(bindings), editingId: null });
+    saveChromeOverrides(bindings);
+  };
   return {
-    shortcuts: build(shell.overrides),
+    shortcuts: build(overrides),
     editingId: null,
-    overrides: shell.overrides,
+    overrides,
 
-    setBinding: (id, binding) => {
-      const newOverrides = { ...get().overrides, [id]: binding };
-      set({ overrides: newOverrides, shortcuts: build(newOverrides), editingId: null });
-      save(newOverrides);
-    },
+    setBinding: (id, binding) => save({ ...get().overrides, [id]: binding }),
 
-    resetBinding: (id) => {
-      const { [id]: _, ...rest } = get().overrides;
-      set({ overrides: rest, shortcuts: build(rest), editingId: null });
-      save(rest);
-    },
+    resetBinding: (id) => save(omitRecordKey(get().overrides, id)),
 
-    resetAll: () => {
-      const inert = shell.chrome ? Object.fromEntries(Object.entries(get().overrides).filter(([id]) => !shell.definitions.some(def => def.id === id))) : {};
-      set({ overrides: inert, shortcuts: build(inert), editingId: null });
-      save(inert);
-    },
-
+    // Overrides for actions this layout doesn't have are kept.
+    resetAll: () => save(Object.fromEntries(Object.entries(get().overrides).filter(([id]) => !CHROME_SHORTCUTS.some(def => def.id === id)))),
 
     startEditing: (id) => set({ editingId: id }),
     stopEditing: () => set({ editingId: null }),
-
-    getBindingForAction: (actionId) => {
-      const shortcut = get().shortcuts[actionId];
-      return shortcut?.currentBinding || '';
-    },
   };
 });
 

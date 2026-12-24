@@ -125,26 +125,22 @@ describe('git reads scoped to a project folder (#4709)', () => {
     const rootScope = await gitRead.resolveGitScope(repo);
     expect(rootScope).toEqual({ cwdReal: repo, topReal: repo, prefix: '' });
 
-    if (!('topReal' in scope)) throw new Error('expected scope');
-
-    // Canonical repo-relative normalization
-    expect(gitRead.normalizeRepoPath('sub/nested.txt', scope, 'repo')).toEqual({ repoRel: 'sub/nested.txt' });
-    expect(gitRead.normalizeRepoPath('nested.txt', scope, 'cwd')).toEqual({ repoRel: 'sub/nested.txt' });
-    expect(gitRead.normalizeRepoPath('same.txt', scope, 'cwd')).toEqual({ repoRel: 'sub/same.txt' });
-    expect(gitRead.normalizeRepoPath('same.txt', scope, 'repo')).toEqual({ repoRel: 'same.txt' });
+    expect(await gitRead.resolveGitScope(tmpRoot)).toBeNull();
+    const read = (file: string, pathScope: gitRead.PathScope) => gitRead.readDiff(sub, file, false, pathScope);
 
     // Rejected invalid and traversal shapes
-    for (const bad of ['', '/etc/hosts', 'a\\b.txt', 'a\0b.txt', '-flag', ':0:sub/nested.txt', 'sub//nested.txt', 'sub/']) {
-      expect(gitRead.normalizeRepoPath(bad, scope, 'repo'), bad).toMatchObject({ status: 400, body: { error: 'invalid_path' } });
+    for (const bad of ['', '/etc/hosts', 'C:/x', 'a\\b.txt', 'a\0b.txt', '-flag', ':0:sub/nested.txt', 'sub//nested.txt', 'sub/']) {
+      for (const pathScope of ['repo', 'cwd'] as const) expect(await read(bad, pathScope), bad).toEqual({ status: 400, body: { error: 'invalid_path' } });
     }
-    for (const bad of ['.', '..', 'sub/./nested.txt', 'sub/../root-only.txt', '.git/config', 'sub/.git/HEAD']) {
-      expect(gitRead.normalizeRepoPath(bad, scope, 'repo'), bad).toMatchObject({ status: 403, body: { error: 'path_traversal' } });
+    for (const bad of ['.', '..', 'sub/./nested.txt', 'sub/../root-only.txt', '.git/config', 'sub/.GIT/HEAD']) {
+      for (const pathScope of ['repo', 'cwd'] as const) expect(await read(bad, pathScope), bad).toEqual({ status: 403, body: { error: 'path_traversal' } });
     }
 
     // Strict prefix boundary: sub/ passes, sub2/ and root-only.txt and bare sub fail
-    expect(gitRead.assertWithinScope('sub/nested.txt', scope)).toEqual({ cwdRel: 'nested.txt' });
+    expect(await read('sub/nested.txt', 'repo')).toEqual(await read('nested.txt', 'cwd'));
+    expect((await read('sub/nested.txt', 'repo')).status).toBe(200);
     for (const outsidePath of ['root-only.txt', 'same.txt', 'sub', 'sub2/sibling.txt']) {
-      expect(gitRead.assertWithinScope(outsidePath, scope), outsidePath).toEqual({ status: 403, body: { error: 'path_traversal' } });
+      expect(await read(outsidePath, 'repo'), outsidePath).toEqual({ status: 403, body: { error: 'path_traversal' } });
     }
   });
 

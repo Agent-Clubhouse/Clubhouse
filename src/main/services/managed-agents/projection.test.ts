@@ -375,23 +375,23 @@ describe('canonical projection & 4-provider skills + always-on rules delivery (#
     expect(resolved.plugins).toHaveLength(2);
   });
 
-  it('supports 4-provider projection matrix for templates without a fixed CLI', async () => {
+  it('projects a template without a fixed CLI for each of the four providers', async () => {
     const p1 = await createPlugin({
       name: 'Matrix',
       skills: [{ key: 'skill:check', skillName: 'matrix-check', body: '# check' }],
       rules: [{ key: 'rule:always', content: 'Always verify', activation: 'always' }],
     });
-    const matrix = await service.projectSetupMatrix({
+    const setup = {
       blocks: [],
       skills: [],
       mcps: [CLUBHOUSE_MCP_PART_ID],
       plugins: [{ id: p1.id, enabled: true, excludedConstituents: [] }],
-    });
-    expect(matrix['claude-code'].summary.constituents[0].projection.destination).toBe('.claude/skills/matrix-check');
-    expect(matrix['codex-cli'].summary.constituents[0].projection.destination).toBe('.agents/skills/matrix-check');
-    expect(matrix['copilot-cli'].summary.constituents[0].projection.destination).toBe('.github/skills/matrix-check');
-    expect(matrix['antigravity-cli'].summary.constituents[0].projection.destination).toBe('.agents/skills/matrix-check');
-    expect(matrix['antigravity-cli'].antigravityBudget.estimated).toBe(true);
+    };
+    for (const [provider, folder] of [['claude-code', '.claude'], ['codex-cli', '.agents'], ['copilot-cli', '.github'], ['antigravity-cli', '.agents']]) {
+      const plan = await service.projectSetup(setup, { provider, estimatedBudget: true });
+      expect(plan.summary.constituents[0].projection.destination).toBe(`${folder}/skills/matrix-check`);
+      expect(plan.antigravityBudget.estimated).toBe(true);
+    }
   });
 });
 

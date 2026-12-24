@@ -3,15 +3,11 @@ import type { PluginContext, PluginModule, PluginManifest, PluginRegistryEntry, 
 import { PERMISSION_RISK_LEVELS } from '../../shared/plugin-types';
 import type { ThemeDefinition, ThemeColors, HljsColors, TerminalColors, ThemeFonts, ThemeGradients } from '../../shared/types';
 import { pluginIdConflict, usePluginStore } from './plugin-store';
+import { readDisabledBuiltins, readSystemValue, saveAppEnabled } from './system-storage';
 import { validateManifest } from './manifest-validator';
 import { createPluginAPI, computeWorkspaceRoot } from './plugin-api-factory';
-import { handlePermissionViolation } from './plugin-api-shared';
-import { isPluginIsolationEnabled } from './isolation/gate';
-import { IsolatedPluginModuleError, pluginFrameHost } from './isolation/frame-host';
-import { installIsolatedHostBridge } from './isolation/host-forwarder';
 import { pluginHotkeyRegistry } from './plugin-hotkeys';
-import { removeStyles } from './plugin-styles';
-import { getBuiltinPlugins, getDefaultEnabledIds, type ExperimentalFlags } from './builtin';
+import { getBuiltinPlugins, getDefaultEnabledIds } from './builtin';
 import { preRegisterFromManifest } from './canvas-widget-registry';
 import { rendererLog } from './renderer-logger';
 import { dynamicImportModule } from './dynamic-import';
@@ -50,39 +46,31 @@ function skipForIdConflict(pluginId: string, source: PluginSource, pluginPath: s
   return true;
 }
 
-const activeContexts = new Map<string, PluginContext>();
-
-// Host-state forwarding for isolated plugins (#4939 step 6). Installs on the
-// first isolated activation only, so nothing runs while isolation is off.
-pluginFrameHost.setOnFirstUse(() => installIsolatedHostBridge(pluginFrameHost));
-
-/** Clean up host-side context tracking when the main watchdog retires an isolated frame. */
-function cleanupRetiredIsolatedContext(contextKey: string, pluginId: string): void {
-  cleanupRetiredIsolatedSubscriptions(contextKey, pluginId);
-  // As in deactivatePlugin: once no context remains, drop the plugin's hotkeys,
-  // including manifest default bindings that point at the retired frame.
-  const hasRemainingContexts = [...activeContexts.keys()].some(
-    (key) => key === pluginId || key.startsWith(`${pluginId}:`),
-  );
-  if (!hasRemainingContexts) pluginHotkeyRegistry.clearPlugin(pluginId);
+/** The registry entry an incompatible plugin gets, so it appears in Settings. */
+function incompatibleManifest(id: string, rawManifest: unknown): PluginManifest {
+  const raw = rawManifest as Record<string, unknown> | null;
+  return {
+    id,
+    name: raw?.name as string || 'Unknown Plugin',
+    version: raw?.version as string || '0.0.0',
+    engine: { api: declaredApiVersion(rawManifest) },
+    scope: 'project',
+  };
 }
 
-function cleanupRetiredIsolatedSubscriptions(contextKey: string, pluginId: string): void {
-  const ctx = activeContexts.get(contextKey);
-  if (!ctx) return;
-  const subs = [...ctx.subscriptions].reverse();
-  ctx.subscriptions = [];
-  for (const sub of subs) {
-    try {
-      sub.dispose();
-    } catch (err) {
-      rendererLog('core:plugins', 'error', `Error disposing subscription for ${pluginId}`, {
-        meta: { pluginId, error: err instanceof Error ? err.message : String(err) },
-      });
-    }
-  }
-  activeContexts.delete(contextKey);
-  usePluginStore.getState().bumpContextRevision();
+/** Registers a manifest's canvas widgets, so they appear in the context menu before activation. */
+function preRegisterCanvasWidgets(manifest: PluginManifest): void {
+  for (const widget of manifest.contributes?.canvasWidgets ?? []) preRegisterFromManifest(manifest.id, widget);
+}
+
+const activeContexts = new Map<string, PluginContext>();
+
+const runsInApp = ({ scope }: PluginManifest) => scope === 'app' || scope === 'dual';
+const runsInProjects = ({ scope }: PluginManifest) => scope === 'project' || scope === 'dual';
+
+/** The context keys running for a plugin: app-level, and one per project. */
+function activeContextKeys(pluginId: string): string[] {
+  return [...activeContexts.keys()].filter((key) => key === pluginId || key.startsWith(`${pluginId}:`));
 }
 
 // ── Activation timeouts ───────────────────────────────────────────────
@@ -293,12 +281,20 @@ function unregisterPackThemes(pluginId: string, themes: PluginThemeDeclaration[]
  * Includes ALL project/dual-scoped builtins — the app-first gate in
  * handleProjectSwitch() controls actual activation via appEnabled.
  */
-export function getBuiltinProjectPluginIds(experimentalFlags: ExperimentalFlags = {}): string[] {
-  return getBuiltinPlugins(experimentalFlags)
-    .filter(({ manifest }) =>
-      manifest.scope === 'project' || manifest.scope === 'dual',
-    )
+export function getBuiltinProjectPluginIds(): string[] {
+  return getBuiltinPlugins()
+    .filter(({ manifest }) => runsInProjects(manifest))
     .map(({ manifest }) => manifest.id);
+}
+
+/** What `read` gives, or `fallback` when it fails. */
+async function readOr<T>(fallback: T, read: () => Promise<T>): Promise<T> {
+  try {
+    return await read();
+  } catch {
+    // telemetry-exempt: a setting that can't be read keeps its default.
+    return fallback;
+  }
 }
 
 export async function initializePluginSystem(): Promise<void> {
@@ -316,51 +312,28 @@ export async function initializePluginSystem(): Promise<void> {
   rendererLog('core:plugins', 'info', 'Initializing plugin system');
 
   try {
-    // Fetch experimental flags to gate conditional built-in plugins
-    let experimentalFlags: ExperimentalFlags = {};
-    try {
-      experimentalFlags = await window.clubhouse.app.getExperimentalSettings();
-    } catch {
-      // Default to empty — no experimental plugins
-    }
+    // Saved experimental flags, for the cleanup of old ones below
+    const experimentalFlags = await readOr<Record<string, boolean>>({}, () => window.clubhouse.app.getExperimentalSettings());
 
     // Register built-in plugins
-    const builtins = getBuiltinPlugins(experimentalFlags);
-    const defaults = getDefaultEnabledIds(experimentalFlags);
+    const builtins = getBuiltinPlugins();
+    const defaults = getDefaultEnabledIds();
+    const turnedOff = await readOr<ReadonlySet<unknown>>(new Set(), readDisabledBuiltins);
     for (const { manifest, module: mod } of builtins) {
       store.registerPlugin(manifest, 'builtin', '', 'registered');
       // Built-in manifests are loaded by initializeTrustedManifests in the main
       // process at startup — no IPC registration needed.
       store.setPluginModule(manifest.id, mod);
-      // Only auto-enable default plugins at app level (app-level acts as availability gate for all scopes)
-      if (defaults.has(manifest.id)) {
+      // Only auto-enable default plugins at app level (app-level acts as availability gate for all scopes),
+      // and leave the ones the person turned off as they are
+      if (defaults.has(manifest.id) && !turnedOff.has(manifest.id)) {
         store.enableApp(manifest.id);
       }
     }
 
-    // Read persisted external-plugins-enabled flag
-    let externalEnabled = false;
-    try {
-      const persisted = await window.clubhouse.plugin.storageRead({
-        pluginId: '_system',
-        scope: 'global',
-        key: 'external-plugins-enabled',
-      });
-      externalEnabled = persisted === true;
-    } catch {
-      // Default to disabled
-    }
+    const externalEnabled = await readOr(false, async () => await readSystemValue('external-plugins-enabled') === true);
     store.setExternalPluginsEnabled(externalEnabled);
-
-    // Read persisted showBetaPlugins flag from marketplace settings
-    let betaPluginsEnabled = false;
-    try {
-      const marketplaceSettings = await window.clubhouse.marketplace.getMarketplaceSettings();
-      betaPluginsEnabled = marketplaceSettings?.showBetaPlugins === true;
-    } catch {
-      // Default to disabled
-    }
-    store.setShowBetaPlugins(betaPluginsEnabled);
+    store.setShowBetaPlugins(await readOr(false, async () => (await window.clubhouse.marketplace.getMarketplaceSettings())?.showBetaPlugins === true));
 
     // Discover community plugins (only when external plugins are enabled)
     if (externalEnabled) {
@@ -372,12 +345,7 @@ export async function initializePluginSystem(): Promise<void> {
           if (result.valid && result.manifest) {
             if (skipForIdConflict(result.manifest.id, source, pluginPath)) continue;
             store.registerPlugin(result.manifest, source, pluginPath, 'registered');
-            // Pre-register canvas widgets so they appear in the context menu before activation
-            if (result.manifest.contributes?.canvasWidgets) {
-              for (const widgetDecl of result.manifest.contributes.canvasWidgets) {
-                preRegisterFromManifest(result.manifest.id, widgetDecl);
-              }
-            }
+            preRegisterCanvasWidgets(result.manifest);
             // Notify main process to load trusted manifest from disk
             window.clubhouse.plugin.refreshManifestFromDisk(result.manifest.id);
             // Log deprecation warnings for plugins on old API versions
@@ -397,14 +365,7 @@ export async function initializePluginSystem(): Promise<void> {
               continue;
             }
             if (skipForIdConflict(derivedId, source, pluginPath)) continue;
-            const partialManifest: PluginManifest = {
-              id: derivedId,
-              name: (rawManifest as Record<string, unknown>)?.name as string || 'Unknown Plugin',
-              version: (rawManifest as Record<string, unknown>)?.version as string || '0.0.0',
-              engine: { api: declaredApiVersion(rawManifest) },
-              scope: 'project',
-            };
-            store.registerPlugin(partialManifest, source, pluginPath, 'incompatible', result.errors.join('; '));
+            store.registerPlugin(incompatibleManifest(derivedId, rawManifest), source, pluginPath, 'incompatible', result.errors.join('; '));
           }
         }
       } catch (err) {
@@ -417,11 +378,7 @@ export async function initializePluginSystem(): Promise<void> {
     // Load persisted enabled lists
     // App-level config — merge with auto-enabled builtins so new builtins are always included
     try {
-      const appConfig = await window.clubhouse.plugin.storageRead({
-        pluginId: '_system',
-        scope: 'global',
-        key: 'app-enabled',
-      }) as string[] | undefined;
+      const appConfig = await readSystemValue('app-enabled') as string[] | undefined;
       if (Array.isArray(appConfig)) {
         // Drop removed built-ins (e.g. the Hub) so they don't linger as dead IDs.
         const { ids: persisted, changed } = stripRetiredPluginIds(
@@ -433,12 +390,7 @@ export async function initializePluginSystem(): Promise<void> {
         const merged = [...new Set([...persisted, ...currentAppEnabled])];
         store.loadAppPluginConfig(merged);
         if (changed) {
-          await window.clubhouse.plugin.storageWrite({
-            pluginId: '_system',
-            scope: 'global',
-            key: 'app-enabled',
-            value: usePluginStore.getState().appEnabled,
-          });
+          await saveAppEnabled();
           rendererLog('core:plugins', 'info', 'Removed retired built-in plugins from app-enabled list');
         }
       }
@@ -446,30 +398,8 @@ export async function initializePluginSystem(): Promise<void> {
       // No saved config — auto-enabled builtins remain
     }
 
-    // Migration: canvas was previously auto-enabled in-memory via the
-    // experimental 'canvas' flag but never persisted to the app-enabled
-    // storage.  v0.38 removed the flag path, so existing users who had
-    // canvas enabled lost their enablement.  Sub-plugins (group-project)
-    // require MCP which is configured via MCP settings.
-    if (experimentalFlags && experimentalFlags.canvas) {
-      const migrationState = usePluginStore.getState();
-      if (!migrationState.appEnabled.includes('canvas')) {
-        migrationState.enableApp('canvas');
-        rendererLog('core:plugins', 'info', 'Migrated canvas from experimental flag to app-enabled');
-      }
-      // Persist the migrated state
-      try {
-        await window.clubhouse.plugin.storageWrite({
-          pluginId: '_system',
-          scope: 'global',
-          key: 'app-enabled',
-          value: usePluginStore.getState().appEnabled,
-        });
-      } catch { /* best effort */ }
-    }
-
     // Clean up stale experimental flags in a single pass.
-    // - 'canvas': migrated to app-enabled above
+    // - 'canvas': on by default now, like every built-in plugin
     // - 'mcp': the Clubhouse MCP always runs now, with no setting (D69)
     // - retired features (Assistant, Agent Queue, Sessions): removed outright
     // - 'annex', 'clubhouseMcp', 'review': graduated long ago, and nothing reads them
@@ -501,11 +431,7 @@ export async function initializePluginSystem(): Promise<void> {
     // Only pre-register for plugins that are actually in appEnabled.
     const appEnabledSet = new Set(appEnabled);
     for (const { manifest } of builtins) {
-      if (appEnabledSet.has(manifest.id) && manifest.contributes?.canvasWidgets) {
-        for (const widgetDecl of manifest.contributes.canvasWidgets) {
-          preRegisterFromManifest(manifest.id, widgetDecl);
-        }
-      }
+      if (appEnabledSet.has(manifest.id)) preRegisterCanvasWidgets(manifest);
     }
 
     // Activate plugins — write startup marker after manifest pre-registration
@@ -515,9 +441,7 @@ export async function initializePluginSystem(): Promise<void> {
 
     for (const pluginId of appEnabled) {
       const entry = currentState.plugins[pluginId];
-      if (entry && (entry.manifest.scope === 'app' || entry.manifest.scope === 'dual')) {
-        await activatePlugin(pluginId);
-      }
+      if (entry && runsInApp(entry.manifest)) await activatePlugin(pluginId);
     }
 
     // Clear startup marker after successful init
@@ -550,7 +474,7 @@ export async function activatePlugin(
   fence?: PluginEffectFence,
 ): Promise<void> {
   const entry = usePluginStore.getState().plugins[pluginId];
-  const contextKey = projectId ? `${pluginId}:${projectId}` : pluginId;
+  const contextKey = activationContextKey(pluginId, projectId);
   if (!entry || !isTelemetryEnabled() || !willAttemptActivation(entry, contextKey, projectId)) {
     return activatePluginNow(pluginId, projectId, projectPath, fence);
   }
@@ -650,7 +574,7 @@ async function activatePluginNow(
     return;
   }
 
-  const contextKey = projectId ? `${pluginId}:${projectId}` : pluginId;
+  const contextKey = activationContextKey(pluginId, projectId);
   if (activeContexts.has(contextKey)) {
     return; // Already activated
   }
@@ -679,11 +603,7 @@ async function activatePluginNow(
       const persisted = await withTimeout(
         `settings read for "${pluginId}"`,
         PLUGIN_IPC_TIMEOUT_MS,
-        () => window.clubhouse.plugin.storageRead({
-          pluginId: '_system',
-          scope: 'global',
-          key: `settings-${scope}-${pluginId}`,
-        }),
+        () => readSystemValue(`settings-${scope}-${pluginId}`),
       ) as Record<string, unknown> | undefined;
       if (persisted && typeof persisted === 'object') {
         await checkPluginEffect(fence);
@@ -705,79 +625,16 @@ async function activatePluginNow(
     ctx.settings = { ...savedSettings };
   }
 
+  /** Mark the plugin errored, and retry later unless a reviewed request started it. */
+  const fail = (error: string) => {
+    store.setPluginStatus(pluginId, 'errored', error);
+    if (!fence) recordActivationFailure(pluginId, projectId, projectPath);
+  };
+
   try {
     await checkPluginEffect(fence);
     let mod: PluginModule;
     const isPack = entry.manifest.kind === 'pack';
-    const useIsolatedRuntime = !isPack && entry.source !== 'builtin' && isPluginIsolationEnabled();
-
-    if (useIsolatedRuntime) {
-      const activationMode = (!projectId && entry.manifest.scope === 'dual') ? 'app' as const : undefined;
-
-      try {
-        await withTimeout(
-          `activate() for "${pluginId}"`,
-          PLUGIN_ACTIVATE_TIMEOUT_MS,
-          async (signal) => {
-            await checkPluginEffect(fence);
-            return pluginFrameHost.activateIsolated({
-              contextKey,
-              pluginId,
-              manifest: entry.manifest,
-              ctx,
-              mode: activationMode ?? (ctx.scope === 'app' ? 'app' : 'project'),
-              projectId,
-              projectPath,
-              signal,
-              onPermissionViolation: handlePermissionViolation,
-              onFrameRetired: cleanupRetiredIsolatedContext,
-            });
-          },
-        );
-      } catch (err) {
-        if (err instanceof PluginEffectFenceError) throw err;
-        if (err instanceof IsolatedPluginModuleError && err.phase === 'module') {
-          rendererLog('core:plugins', 'error', `Failed to load isolated module for plugin "${pluginId}"`, {
-            meta: { pluginId, error: err.message, stack: err.stack },
-          });
-          store.setPluginStatus(
-            pluginId,
-            'errored',
-            `Failed to load module due to module-graph resolution: ${err.message}`,
-          );
-          if (!fence) recordActivationFailure(pluginId, projectId, projectPath);
-          return;
-        }
-        throw err;
-      }
-
-      // Manifest-declared command hotkeys, as in-process: only for commands the
-      // plugin registered (in its frame) without registerWithHotkey().
-      const isolatedCommands = entry.manifest.contributes?.commands;
-      if (isolatedCommands?.some((cmd) => cmd.defaultBinding)) {
-        const commandRegistry = (await import('./plugin-commands')).pluginCommandRegistry;
-        for (const cmd of isolatedCommands) {
-          if (!cmd.defaultBinding) continue;
-          const fullCmdId = `${pluginId}:${cmd.id}`;
-          if (pluginHotkeyRegistry.getBinding(pluginId, cmd.id)) continue;
-          if (!commandRegistry.has(fullCmdId)) continue;
-          await checkPluginEffect(fence);
-          pluginHotkeyRegistry.register(
-            pluginId, cmd.id, cmd.title,
-            (...args: unknown[]) => commandRegistry.execute(fullCmdId, ...args),
-            cmd.defaultBinding,
-            { global: cmd.global },
-          );
-        }
-      }
-
-      await checkPluginEffect(fence);
-      store.setPluginStatus(pluginId, 'activated');
-      activeContexts.set(contextKey, ctx);
-      clearActivationFailure(pluginId, projectId);
-      store.bumpContextRevision();
-      return;
-    }
 
     if (isPack) {
       // Pack plugins have no main.js — use an empty synthetic module.
@@ -824,12 +681,7 @@ async function activatePluginNow(
         rendererLog('core:plugins', 'error', `Failed to load module for plugin "${pluginId}"`, {
           meta: { pluginId, modulePath: fullModulePath, moduleUrl, error: errMsg, stack: errStack },
         });
-        store.setPluginStatus(
-          pluginId,
-          'errored',
-          `Failed to load module due to module-graph resolution: ${errMsg}`,
-        );
-        if (!fence) recordActivationFailure(pluginId, projectId, projectPath);
+        fail(`Failed to load module due to module-graph resolution: ${errMsg}`);
         return;
       }
 
@@ -837,8 +689,7 @@ async function activatePluginNow(
       if (!mod || (typeof mod !== 'object' && typeof mod !== 'function')) {
         const errMsg = `Plugin module at "${fullModulePath}" did not export a valid module object`;
         rendererLog('core:plugins', 'error', errMsg, { meta: { pluginId, modulePath: fullModulePath } });
-        store.setPluginStatus(pluginId, 'errored', errMsg);
-        if (!fence) recordActivationFailure(pluginId, projectId, projectPath);
+        fail(errMsg);
         return;
       }
 
@@ -926,23 +777,21 @@ async function activatePluginNow(
     clearActivationFailure(pluginId, projectId);
     store.bumpContextRevision();
   } catch (err) {
-      if (err instanceof PluginEffectFenceError) throw err;
+    if (err instanceof PluginEffectFenceError) throw err;
     const errMsg = err instanceof Error ? err.message : String(err);
     const errStack = err instanceof Error ? err.stack : undefined;
     rendererLog('core:plugins', 'error', `Error activating plugin "${pluginId}"`, {
       meta: { pluginId, source: entry.source, error: errMsg, stack: errStack },
     });
     // Store a detailed error: message on first line, stack on subsequent lines
-    const errorDetail = errStack ? `Activation failed: ${errMsg}\n${errStack}` : `Activation failed: ${errMsg}`;
-    store.setPluginStatus(pluginId, 'errored', errorDetail);
-    if (!fence) recordActivationFailure(pluginId, projectId, projectPath);
+    fail(errStack ? `Activation failed: ${errMsg}\n${errStack}` : `Activation failed: ${errMsg}`);
   }
 }
 
 export async function deactivatePlugin(pluginId: string, projectId?: string, fence?: PluginEffectFence): Promise<void> {
   await checkPluginEffect(fence);
   const store = usePluginStore.getState();
-  const contextKey = projectId ? `${pluginId}:${projectId}` : pluginId;
+  const contextKey = activationContextKey(pluginId, projectId);
   const ctx = activeContexts.get(contextKey);
 
   // Cancel any pending activation retry for this context regardless of whether
@@ -965,21 +814,12 @@ export async function deactivatePlugin(pluginId: string, projectId?: string, fen
     }
   }
 
-  // Tear down any isolated runtime frame for this context before clearing state.
-  if (pluginFrameHost.hasActiveFrame(contextKey)) {
-    await pluginFrameHost.deactivateIsolated(contextKey);
-  }
-
   // Remove this context
   activeContexts.delete(contextKey);
   usePluginStore.getState().bumpContextRevision();
 
   // Check if any other contexts remain for this plugin
-  const hasRemainingContexts = [...activeContexts.keys()].some(
-    (key) => key === pluginId || key.startsWith(`${pluginId}:`)
-  );
-
-  if (!hasRemainingContexts) {
+  if (activeContextKeys(pluginId).length === 0) {
     const entry = store.plugins[pluginId];
     const isPack = entry?.manifest.kind === 'pack';
 
@@ -1006,9 +846,7 @@ export async function deactivatePlugin(pluginId: string, projectId?: string, fen
     }
 
     await checkPluginEffect(fence);
-    // Clean up hotkeys and styles
     pluginHotkeyRegistry.clearPlugin(pluginId);
-    removeStyles(pluginId);
     if (entry?.source !== 'builtin') {
       store.removePluginModule(pluginId);
     }
@@ -1028,9 +866,7 @@ export async function handleProjectSwitch(
     const oldEnabled = store.projectEnabled[oldProjectId] || [];
     for (const pluginId of oldEnabled) {
       const entry = store.plugins[pluginId];
-      if (entry && (entry.manifest.scope === 'project' || entry.manifest.scope === 'dual')) {
-        await deactivatePlugin(pluginId, oldProjectId);
-      }
+      if (entry && runsInProjects(entry.manifest)) await deactivatePlugin(pluginId, oldProjectId);
     }
   }
 
@@ -1039,16 +875,14 @@ export async function handleProjectSwitch(
   const newEnabled = store.projectEnabled[newProjectId] || [];
   for (const pluginId of newEnabled) {
     const entry = store.plugins[pluginId];
-    if (entry && (entry.manifest.scope === 'project' || entry.manifest.scope === 'dual')) {
-      if (!store.appEnabled.includes(pluginId)) continue;
+    if (entry && runsInProjects(entry.manifest) && store.appEnabled.includes(pluginId)) {
       await activatePlugin(pluginId, newProjectId, newProjectPath);
     }
   }
 }
 
 export function getActiveContext(pluginId: string, projectId?: string): PluginContext | undefined {
-  const contextKey = projectId ? `${pluginId}:${projectId}` : pluginId;
-  return activeContexts.get(contextKey);
+  return activeContexts.get(activationContextKey(pluginId, projectId));
 }
 
 /**
@@ -1087,30 +921,22 @@ export async function hotReloadPlugin(
   // 1. Snapshot the full enabled state BEFORE deactivation so we can restore
   //    all scopes — not just the ones that happened to be active in memory.
   const wasAppEnabled = store.appEnabled.includes(pluginId);
-  const enabledProjectIds: Array<{ projectId: string; projectPath?: string }> = [];
-  for (const [projectId, enabledIds] of Object.entries(store.projectEnabled)) {
-    if (enabledIds.includes(pluginId)) {
-      // Try to get the project path from the active context if available
-      const ctxKey = `${pluginId}:${projectId}`;
-      const ctx = activeContexts.get(ctxKey);
-      enabledProjectIds.push({ projectId, projectPath: ctx?.projectPath });
-    }
-  }
+  const enabledProjectIds = Object.keys(store.projectEnabled)
+    .filter((projectId) => store.projectEnabled[projectId].includes(pluginId))
+    // The project path comes from the active context, if there is one.
+    .map((projectId) => ({ projectId, projectPath: activeContexts.get(`${pluginId}:${projectId}`)?.projectPath }));
 
   // 2. Deactivate all active contexts for this plugin
-  const activeKeys = [...activeContexts.keys()].filter(
-    (key) => key === pluginId || key.startsWith(`${pluginId}:`)
-  );
-  const wasActive = activeKeys.map((key) => {
-    const ctx = activeContexts.get(key)!;
-    return { projectId: ctx.projectId, projectPath: ctx.projectPath };
+  const wasActive = activeContextKeys(pluginId).map((key) => {
+    const { projectId, projectPath } = activeContexts.get(key)!;
+    return { projectId, projectPath };
   });
   for (const { projectId } of wasActive) {
     await deactivatePlugin(pluginId, projectId, fence);
   }
 
   // If the plugin had no active contexts, ensure module cleanup
-  if (activeKeys.length === 0) {
+  if (wasActive.length === 0) {
     await checkPluginEffect(fence);
     store.removePluginModule(pluginId);
   }
@@ -1165,20 +991,13 @@ export async function hotReloadPlugin(
   // 4. Check for permission escalation — new elevated/dangerous permissions
   //    (including 'storage', #4939 / #1682) require user approval before
   //    re-activation.
-  const oldPerms = new Set(entry.manifest.permissions || []);
-  const newPerms = validation.manifest.permissions || [];
-  const addedPerms = newPerms.filter((p) => !oldPerms.has(p));
-  const escalatedPerms = addedPerms.filter(
-    (p) => PERMISSION_RISK_LEVELS[p] === 'elevated' || PERMISSION_RISK_LEVELS[p] === 'dangerous'
-  );
+  const escalatedPerms = (validation.manifest.permissions || []).filter((p) => !entry.manifest.permissions?.includes(p)
+    && (PERMISSION_RISK_LEVELS[p] === 'elevated' || PERMISSION_RISK_LEVELS[p] === 'dangerous'));
 
   if (escalatedPerms.length > 0) {
     await checkPluginEffect(fence);
     store.registerPlugin(validation.manifest, entry.source, entry.pluginPath, 'pending-approval');
     store.setPendingPermissions(pluginId, escalatedPerms);
-    if (isPluginIsolationEnabled()) {
-      await window.clubhouse.plugin.setPendingApproval?.(pluginId, true);
-    }
     // A remote refresh never admits or approves escalated permissions. Local approval controls own the next step.
     if (!fence) await window.clubhouse.plugin.refreshManifestFromDisk(pluginId);
     return;
@@ -1230,18 +1049,12 @@ export async function hotReloadPlugin(
     }
   };
 
-  // Re-activate app-level context if it was enabled
-  const updatedManifest = validation.manifest;
-  if (wasAppEnabled && (updatedManifest.scope === 'app' || updatedManifest.scope === 'dual')) {
-    await tryActivate();
-  }
-
-  // Re-activate project-level contexts for all projects where the plugin was enabled
-  if (updatedManifest.scope === 'project' || updatedManifest.scope === 'dual') {
-    for (const { projectId, projectPath } of enabledProjectIds) {
-      // Only activate if still app-enabled (app-first gate)
-      if (!wasAppEnabled) continue;
-      await tryActivate(projectId, projectPath);
+  // Only activate if still app-enabled (app-first gate)
+  if (wasAppEnabled) {
+    if (runsInApp(validation.manifest)) await tryActivate();
+    // Re-activate project-level contexts for all projects where the plugin was enabled
+    if (runsInProjects(validation.manifest)) {
+      for (const { projectId, projectPath } of enabledProjectIds) await tryActivate(projectId, projectPath);
     }
   }
 
@@ -1275,23 +1088,15 @@ export async function approvePluginPermissions(pluginId: string): Promise<void> 
 
   store.setPendingPermissions(pluginId, undefined);
   store.setPluginStatus(pluginId, 'registered');
-  if (isPluginIsolationEnabled()) {
-    await window.clubhouse.plugin.setPendingApproval?.(pluginId, false);
-  }
 
   rendererLog('core:plugins', 'info', `Permissions approved for ${pluginId}, activating`);
 
   // Activate in all enabled scopes
-  const wasAppEnabled = store.appEnabled.includes(pluginId);
-  if (wasAppEnabled && (entry.manifest.scope === 'app' || entry.manifest.scope === 'dual')) {
-    await activatePlugin(pluginId);
-  }
-
-  if (entry.manifest.scope === 'project' || entry.manifest.scope === 'dual') {
+  if (!store.appEnabled.includes(pluginId)) return;
+  if (runsInApp(entry.manifest)) await activatePlugin(pluginId);
+  if (runsInProjects(entry.manifest)) {
     for (const [projectId, enabledIds] of Object.entries(store.projectEnabled)) {
-      if (enabledIds.includes(pluginId) && wasAppEnabled) {
-        await activatePlugin(pluginId, projectId);
-      }
+      if (enabledIds.includes(pluginId)) await activatePlugin(pluginId, projectId);
     }
   }
 }
@@ -1377,7 +1182,7 @@ export async function refreshCommunityPlugins(opts?: {
     // new one from disk itself and checks it against the one registered now.
     // Packs have no code to import.
     if (opts?.reloadActive && source === 'community' && existing?.source === 'community'
-      && existing.manifest.kind !== 'pack' && hasActiveContext(id)) {
+      && existing.manifest.kind !== 'pack' && activeContextKeys(id).length > 0) {
       try {
         await hotReloadPlugin(id, undefined, { restoreActiveOnly: true });
       } catch (err) {
@@ -1429,15 +1234,9 @@ export async function refreshCommunityPlugins(opts?: {
       }
 
       // Activate if the plugin is in app-enabled but not yet active
-      const appEnabled = usePluginStore.getState().appEnabled;
-      const scope = validation.manifest.scope;
-      if (appEnabled.includes(id) && !isActive) {
-        if (scope === 'app' || scope === 'dual') {
-          await activatePlugin(id);
-          if (usePluginStore.getState().plugins[id]?.status === 'activated') {
-            result.activated.push(id);
-          }
-        }
+      if (!isActive && runsInApp(validation.manifest) && usePluginStore.getState().appEnabled.includes(id)) {
+        await activatePlugin(id);
+        if (usePluginStore.getState().plugins[id]?.status === 'activated') result.activated.push(id);
       }
 
       // Mission 69: When called with an active project context, also
@@ -1446,13 +1245,10 @@ export async function refreshCommunityPlugins(opts?: {
       // this, after toggling the external master flag from off→on and
       // running "Reload Local Plugins", project-scope plugins remain
       // dormant until the user navigates away and back to the project.
-      if (opts?.activeProjectId && (scope === 'project' || scope === 'dual')) {
+      if (opts?.activeProjectId && runsInProjects(validation.manifest)) {
         const fresh = usePluginStore.getState();
-        const inAppEnabled = fresh.appEnabled.includes(id);
-        const inProjectEnabled = (fresh.projectEnabled[opts.activeProjectId] ?? []).includes(id);
         const projectKey = `${id}:${opts.activeProjectId}`;
-        const alreadyActiveAtProject = activeContexts.has(projectKey);
-        if (inAppEnabled && inProjectEnabled && !alreadyActiveAtProject) {
+        if (fresh.appEnabled.includes(id) && fresh.projectEnabled[opts.activeProjectId]?.includes(id) && !activeContexts.has(projectKey)) {
           await activatePlugin(id, opts.activeProjectId, opts.activeProjectPath);
           if (activeContexts.has(projectKey) && !result.activated.includes(id)) {
             result.activated.push(id);
@@ -1461,14 +1257,7 @@ export async function refreshCommunityPlugins(opts?: {
       }
     } else {
       // Plugin is incompatible — register with error details
-      const partialManifest: PluginManifest = {
-        id,
-        name: (rawManifest as Record<string, unknown>)?.name as string || 'Unknown Plugin',
-        version: (rawManifest as Record<string, unknown>)?.version as string || '0.0.0',
-        engine: { api: declaredApiVersion(rawManifest) },
-        scope: 'project',
-      };
-      store.registerPlugin(partialManifest, source, pluginPath, 'incompatible', validation.errors.join('; '));
+      store.registerPlugin(incompatibleManifest(id, rawManifest), source, pluginPath, 'incompatible', validation.errors.join('; '));
       result.incompatible.push(id);
 
       if (existing && existing.status !== 'incompatible') {
@@ -1492,20 +1281,15 @@ export async function refreshCommunityPlugins(opts?: {
 /** Stop a plugin whose folder is gone and free its id. Where it is enabled is kept. */
 async function releaseMissingPlugin(pluginId: string, pluginPath: string): Promise<void> {
   rendererLog('core:plugins', 'info', `Releasing plugin "${pluginId}": its folder is gone`, { meta: { pluginId, pluginPath } });
-  const contexts = [...activeContexts.entries()].filter(([key]) => key === pluginId || key.startsWith(`${pluginId}:`));
-  for (const [, { projectId }] of contexts) await deactivatePlugin(pluginId, projectId);
+  const projectIds = activeContextKeys(pluginId).map((key) => activeContexts.get(key)!.projectId);
+  for (const projectId of projectIds) await deactivatePlugin(pluginId, projectId);
   usePluginStore.getState().releasePlugin(pluginId);
-}
-
-function hasActiveContext(pluginId: string): boolean {
-  return [...activeContexts.keys()].some((key) => key === pluginId || key.startsWith(`${pluginId}:`));
 }
 
 /** @internal — only for tests */
 export function _resetActiveContexts(): void {
   activeContexts.clear();
   _resetActivationRetries();
-  pluginFrameHost.reset();
 }
 
 /** @internal — only for tests */

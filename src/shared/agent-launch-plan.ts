@@ -14,6 +14,7 @@ import {
 } from './agent-access';
 import { isEffortValue } from './agent-helpers';
 import type { AgentRuntimeMode, ChatDriverId, ChatRuntimeSettings } from './chat';
+import { savedChatDriver } from './chat/capabilities';
 import { chatFailsExplicitly } from './chat/start-failure';
 import {
   executionPolicyReason, helperExecutionPolicy, supportsIndependentCodexPolicy, validateStoredExecutionPolicy,
@@ -22,6 +23,7 @@ import {
 import {
   effectiveHelperRequestedAccess, isLowerAccess, launchAccessFor, providerAccessLevel, rankHelperLaunch,
   type HelperAccessResolution, type HelperLaunch,
+  lowerFiveLevel,
 } from './orchestration-policy';
 import { providerDescriptor } from './providers/descriptors';
 import type {
@@ -267,7 +269,7 @@ export function resolveRuntimeModePure(
   if (!settings.chatEnabled) return { mode: 'terminal' };
   const setting = settings.providerRuntime[provider];
   // Copilot has one chat driver; a saved one from an older build is never read.
-  const driver: ChatDriverId | undefined = providerDescriptor(provider)?.fixedChatDriver ?? setting?.driver;
+  const driver: ChatDriverId | undefined = providerDescriptor(provider)?.fixedChatDriver ?? savedChatDriver(setting?.driver);
   return {
     mode: agentOverride ?? setting?.mode ?? 'chat',
     ...(driver ? { driver } : {}),
@@ -283,10 +285,6 @@ export function resolveLaunchOrchestrator(
   if (settings.mode !== 'spawn' && record?.orchestrator) return { value: record.orchestrator, source: 'record' };
   if (settings.projectOrchestrator) return { value: settings.projectOrchestrator, source: 'project' };
   return { value: APP_DEFAULT_ORCHESTRATOR, source: 'default' };
-}
-
-function lowerAccess(a: AccessLevel, b: AccessLevel): AccessLevel {
-  return ACCESS_LEVELS.indexOf(a) <= ACCESS_LEVELS.indexOf(b) ? a : b;
 }
 
 /** The rule `spawnAccess` applies. */
@@ -411,12 +409,12 @@ export function resolveLaunchPlan(
     const before = access;
     if (isLowerAccess(cap.level, providerAccessLevel(provider, launch))) {
       if (cap.freeAgentMode !== launch.freeAgentMode || cap.permissionMode !== launch.permissionMode) {
-        access = lowerAccess(access, accessFromLegacy(cap.freeAgentMode, cap.permissionMode));
+        access = lowerFiveLevel(access, accessFromLegacy(cap.freeAgentMode, cap.permissionMode));
         cappedByHelper = true;
       }
       launch = { freeAgentMode: cap.freeAgentMode, permissionMode: cap.permissionMode };
     }
-    access = lowerAccess(access, cap.access);
+    access = lowerFiveLevel(access, cap.access);
     if (access !== before) cappedByHelper = true;
     if (cappedByHelper) accessSource = 'helper_ceiling';
     try {

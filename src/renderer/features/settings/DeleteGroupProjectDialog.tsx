@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { readThen } from '../../hooks/useRead';
 import { Button } from '../../components/Button';
 import { Modal } from '../../components/Modal';
 import { ipcErrorMessage } from '../../utils/ipc-error';
@@ -16,14 +17,10 @@ export function DeleteGroupProjectDialog({ name, loadImpact, confirmDelete, onCl
   const [attempt, setAttempt] = useState(0);
 
   useEffect(() => {
-    let active = true;
     setImpact(null);
     setError(null);
-    void loadImpact().then((value) => { if (active) setImpact(value); }).catch((err) => {
-      // telemetry-exempt: the failure is displayed and deletion stays disabled.
-      if (active) setError(ipcErrorMessage(err));
-    });
-    return () => { active = false; };
+    // A failure is displayed and deletion stays disabled.
+    return readThen(loadImpact, setImpact, (err) => setError(ipcErrorMessage(err)));
   }, [loadImpact, attempt]);
 
   const remove = async () => {

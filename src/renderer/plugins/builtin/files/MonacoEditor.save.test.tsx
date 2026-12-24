@@ -1,5 +1,6 @@
 import React from 'react';
-import { render, act, waitFor } from '@testing-library/react';
+import { render, act, waitFor, fireEvent, screen } from '@testing-library/react';
+import { useProjectStore } from '../../../stores/projectStore';
 
 // A small stateful Monaco fake: models hold real values, editors fire content
 // listeners, and loadMonaco can be held open to exercise the async init window.
@@ -33,12 +34,14 @@ function createFakeMonaco() {
   const createModel = (value: string, language: string) => {
     let held = asHeld(value);
     fake.createdModels.push({ value, language });
-    return {
+    const model = {
+      isAttachedToEditor: () => fake.editors.some((editor) => !editor.disposed && editor.getModel() === model),
       getValue: () => held.text,
       getEOL: () => held.eol,
       setValue: (next: string) => { held = asHeld(next); },
       dispose: vi.fn(),
     };
+    return model;
   };
   return {
     KeyMod,
@@ -55,6 +58,7 @@ function createFakeMonaco() {
         const ed = {
           commands,
           options,
+          disposed: false,
           getValue: () => model.getValue(),
           getModel: () => model,
           setModel: (m: any) => { model = m; },
@@ -70,15 +74,10 @@ function createFakeMonaco() {
           getSelections: vi.fn(() => null),
           setSelections: vi.fn(),
           getPosition: () => ({ lineNumber: 1, column: 1 }),
-          setPosition: vi.fn(),
-          getScrollTop: () => 0,
-          getScrollLeft: () => 0,
-          setScrollTop: vi.fn(),
-          setScrollLeft: vi.fn(),
           revealLineInCenter: () => {},
           setSelection: () => {},
           focus: () => {},
-          dispose: () => {},
+          dispose: () => { ed.disposed = true; },
         };
         fake.editors.push(ed);
         return ed;
@@ -102,7 +101,7 @@ vi.mock('../../../stores/themeStore', () => ({
   useThemeStore: (sel: (s: { themeId: string; theme: { id: string } }) => string) => sel({ themeId: fake.themeId, theme: { id: fake.themeId } }),
 }));
 
-import { MonacoEditor, disposeAllModels, isModelDirty, getModelContent, updateSavedContent } from './MonacoEditor';
+import { MonacoEditor, disposeAllModels, disposeIdleModels, isModelDirty, getModelContent } from './MonacoEditor';
 
 const SAVE = KeyMod.CtrlCmd | KeyCode.KeyS;
 
@@ -260,16 +259,6 @@ describe('MonacoEditor remount', () => {
     expect(isModelDirty('a.ts')).toBe(false);
   });
 
-  it('takes the disk content for an untouched tab whose baseline a disk change moved', async () => {
-    const first = await renderEditor();
-    // The file watcher moves the baseline of a background tab as the file changes.
-    updateSavedContent('a.ts', 'from disk');
-
-    await remount(first.unmount, 'from disk');
-    expect(getModelContent('a.ts')).toBe('from disk');
-    expect(isModelDirty('a.ts')).toBe(false);
-  });
-
   it('still applies an external value change', async () => {
     const { rerender, onSave, onDirtyChange } = await renderEditor();
     rerender(
@@ -306,25 +295,6 @@ describe('MonacoEditor new content on a showing editor', () => {
     expect(model.getValue()).toBe('changed\ntwo\nthree\nfour');
     expect(current).toEqual(selections);
   });
-
-  it('applies it without saving or restoring scroll state', async () => {
-    const onDirtyChange = vi.fn();
-    const onScrollStateChange = vi.fn();
-    const scroll = { scrollTop: 40, scrollLeft: 2, cursorLine: 5, cursorColumn: 3 };
-    const props = { language: 'typescript', filePath: 'a.ts', onSave: vi.fn(), onDirtyChange, onScrollStateChange };
-    const { rerender } = render(<MonacoEditor value="original" initialScrollState={scroll} {...props} />);
-    await waitFor(() => expect(fake.editors.length).toBe(1));
-    fake.editors[0].setScrollTop.mockClear();
-
-    // A new scroll state object arrives with it, as it does after any tab update.
-    rerender(<MonacoEditor value="from disk" initialScrollState={{ ...scroll }} {...props} />);
-    await act(() => new Promise<void>((resolve) => { requestAnimationFrame(() => resolve()); }));
-
-    expect(getModelContent('a.ts')).toBe('from disk');
-    expect(onDirtyChange).toHaveBeenLastCalledWith(false);
-    expect(onScrollStateChange).not.toHaveBeenCalled();
-    expect(fake.editors[0].setScrollTop).not.toHaveBeenCalled();
-  });
 });
 
 describe('MonacoEditor async initialization', () => {
@@ -338,7 +308,6 @@ describe('MonacoEditor async initialization', () => {
     await waitFor(() => expect(fake.release).not.toBeNull());
 
     fake.themeId = 'theme-b';
-    const scroll = { scrollTop: 40, scrollLeft: 2, cursorLine: 5, cursorColumn: 3 };
     rerender(
       <MonacoEditor
         value="new"
@@ -346,7 +315,6 @@ describe('MonacoEditor async initialization', () => {
         filePath="a.ts"
         onSave={onSave}
         onDirtyChange={onDirtyChange}
-        initialScrollState={scroll}
       />,
     );
 
@@ -356,7 +324,53 @@ describe('MonacoEditor async initialization', () => {
     expect(fake.createdModels).toEqual([{ value: 'new', language: 'typescript' }]);
     const ed = fake.editors[0];
     expect(ed.options.theme).toBe('clubhouse-theme-b');
-    expect(ed.setScrollTop).toHaveBeenCalledWith(40);
-    expect(ed.setPosition).toHaveBeenCalledWith({ lineNumber: 5, column: 3 });
+  });
+});
+
+describe('MonacoEditor unsaved edits', () => {
+  const unload = () => {
+    const event = new Event('beforeunload', { cancelable: true });
+    window.dispatchEvent(event);
+    return event.defaultPrevented;
+  };
+  const type = (text: string) => act(async () => lastEditor().type(text));
+
+  it('holds the window for an edit, also after another file is shown, until it is undone', async () => {
+    const { rerender, onSave, onDirtyChange } = await renderEditor({ filePath: 'agent/root/src/a.ts' });
+    expect(unload()).toBe(false);
+    await type('draft');
+    expect(unload()).toBe(true);
+    rerender(<MonacoEditor value="other" language="typescript" filePath="agent/root/src/b.ts" onSave={onSave} onDirtyChange={onDirtyChange} />);
+    expect(unload()).toBe(true);
+    rerender(<MonacoEditor value="original" language="typescript" filePath="agent/root/src/a.ts" onSave={onSave} onDirtyChange={onDirtyChange} />);
+    await type('original');
+    expect(unload()).toBe(false);
+  });
+
+  it('names the file before another project opens, and puts its saved text back on Discard', async () => {
+    useProjectStore.setState({ activeProjectId: 'proj-a', projects: [], gitStatus: {} });
+    await renderEditor({ filePath: 'agent/root/src/a.ts' });
+    await type('draft');
+    act(() => { useProjectStore.getState().setActiveProject('proj-b'); });
+    expect(screen.getByTestId('plugin-dialog-message')).toHaveTextContent('Your unsaved changes to a.ts will be lost.');
+    expect(useProjectStore.getState().activeProjectId).toBe('proj-a');
+    await act(async () => { fireEvent.click(screen.getByTestId('plugin-dialog-confirm')); });
+    expect(useProjectStore.getState().activeProjectId).toBe('proj-b');
+    expect(getModelContent('agent/root/src/a.ts')).toBe('original');
+    expect(unload()).toBe(false);
+  });
+
+  it('keeps edited and shown files when the Files plugin stops, and frees the rest', async () => {
+    const { rerender, onSave, onDirtyChange } = await renderEditor({ filePath: 'edited.ts' });
+    await type('draft');
+    const show = (filePath: string) => rerender(
+      <MonacoEditor value="original" language="typescript" filePath={filePath} onSave={onSave} onDirtyChange={onDirtyChange} />,
+    );
+    show('closed.ts');
+    show('shown.ts');
+    disposeIdleModels();
+    expect(getModelContent('edited.ts')).toBe('draft');
+    expect(getModelContent('shown.ts')).toBe('original');
+    expect(getModelContent('closed.ts')).toBeNull();
   });
 });

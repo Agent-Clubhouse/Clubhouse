@@ -45,7 +45,6 @@ beforeEach(() => {
     enabled: true,
     pluginBadges: true,
     projectRailBadges: true,
-    projectOverrides: {},
   });
 
   // Reset badgeStore
@@ -118,120 +117,6 @@ describe('Zustand selector safety — state property stability', () => {
   });
 });
 
-// ── 2. Referential stability: getter methods ────────────────────────────
-
-describe('Zustand selector safety — getter method stability', () => {
-  describe('badgeSettingsStore.getProjectSettings', () => {
-    it('returns same ref on repeated calls without mutations', () => {
-      useBadgeSettingsStore.setState({
-        enabled: true,
-        pluginBadges: true,
-        projectRailBadges: true,
-        projectOverrides: { proj1: { enabled: false } },
-      });
-
-      expectStableRef(
-        () => useBadgeSettingsStore.getState().getProjectSettings('proj1'),
-        'getProjectSettings(proj1)',
-      );
-    });
-
-    it('returns same ref for project without overrides', () => {
-      expectStableRef(
-        () => useBadgeSettingsStore.getState().getProjectSettings('no-overrides'),
-        'getProjectSettings(no-overrides)',
-      );
-    });
-
-    it('returns new ref after mutation', () => {
-      const ref1 = useBadgeSettingsStore.getState().getProjectSettings('proj1');
-      useBadgeSettingsStore.setState({ enabled: false });
-      const ref2 = useBadgeSettingsStore.getState().getProjectSettings('proj1');
-      expect(ref1).not.toBe(ref2);
-      expect(ref2.enabled).toBe(false);
-    });
-  });
-
-  describe('orchestratorStore.getCapabilities', () => {
-    it('returns same ref on repeated calls without mutations', () => {
-      const caps = { headless: true, structuredOutput: true, hooks: true, sessionResume: true, permissions: true, structuredMode: false };
-      useOrchestratorStore.setState({
-        allOrchestrators: [{ id: 'claude-code', displayName: 'Claude Code', capabilities: caps }],
-      });
-
-      expectStableRef(
-        () => useOrchestratorStore.getState().getCapabilities('claude-code'),
-        'getCapabilities(claude-code)',
-      );
-    });
-  });
-
-  describe('badgeStore.getTabBadge', () => {
-    it('returns same ref on repeated calls without mutations (with badges)', () => {
-      useBadgeStore.getState().setBadge('core:test', 'count', 3, {
-        kind: 'explorer-tab',
-        projectId: 'proj1',
-        tabId: 'tab1',
-      });
-
-      expectStableRef(
-        () => useBadgeStore.getState().getTabBadge('proj1', 'tab1'),
-        'getTabBadge(proj1, tab1)',
-      );
-    });
-
-    it('returns same ref on repeated calls without mutations (no badges)', () => {
-      expectStableRef(
-        () => useBadgeStore.getState().getTabBadge('proj1', 'tab1'),
-        'getTabBadge(proj1, tab1) — empty',
-      );
-    });
-  });
-
-  describe('badgeStore.getProjectBadge', () => {
-    it('returns same ref on repeated calls without mutations', () => {
-      useBadgeSettingsStore.setState({
-        enabled: true,
-        pluginBadges: true,
-        projectRailBadges: true,
-        projectOverrides: {},
-      });
-
-      useBadgeStore.getState().setBadge('core:test', 'dot', 1, {
-        kind: 'explorer-tab',
-        projectId: 'proj1',
-        tabId: 'tab1',
-      });
-
-      expectStableRef(
-        () => useBadgeStore.getState().getProjectBadge('proj1'),
-        'getProjectBadge(proj1)',
-      );
-    });
-  });
-
-  describe('badgeStore.getAppPluginBadge', () => {
-    it('returns same ref on repeated calls without mutations', () => {
-      useBadgeSettingsStore.setState({
-        enabled: true,
-        pluginBadges: true,
-        projectRailBadges: true,
-        projectOverrides: {},
-      });
-
-      useBadgeStore.getState().setBadge('plugin:test', 'count', 5, {
-        kind: 'app-plugin',
-        pluginId: 'my-plugin',
-      });
-
-      expectStableRef(
-        () => useBadgeStore.getState().getAppPluginBadge('my-plugin'),
-        'getAppPluginBadge(my-plugin)',
-      );
-    });
-  });
-});
-
 // ── 3. quickAgentStore: || [] fallback safety ───────────────────────────
 
 describe('Zustand selector safety — quickAgentStore fallback patterns', () => {
@@ -264,9 +149,9 @@ describe('Zustand selector safety — static analysis guard', () => {
    * directly inside a Zustand selector callback. This creates new
    * object/array references on every render, causing infinite loops.
    *
-   * Dangerous: useXxxStore(s => s.getTabBadge(...))
+   * Dangerous: useXxxStore(s => s.getThings(...))
    * Safe:      useXxxStore(s => s.badges)
-   * Safe:      useXxxStore.getState().getTabBadge(...)
+   * Safe:      useXxxStore.getState().getThings(...)
    */
   it('no component selectors call getter methods that return new objects', () => {
     // Match useXxxStore(s => s.method(...)) but NOT useSyncExternalStore or
@@ -388,9 +273,6 @@ describe('Zustand selector safety — static analysis guard', () => {
    * Dangerous: usePluginStore(s => s.modules)      — changes on every module load/unload
    * Safe:      usePluginStore(s => s.modules[id])   — only re-renders when this entry changes
    *
-   * Dangerous: useBadgeSettingsStore(s => s.projectOverrides) — entire record
-   * Safe:      useBadgeSettingsStore(s => s.projectOverrides[projectId]) — single entry
-   *
    * Note: `usePluginStore(s => s.plugins)` is intentionally NOT included because it's
    * used broadly in settings pages, command palette, etc. where the re-render cost is
    * acceptable. Components in the hot render path (PluginContentView, App.tsx) use
@@ -403,7 +285,6 @@ describe('Zustand selector safety — static analysis guard', () => {
     const broadRecordPatterns = [
       /usePluginStore\(\s*(?:\([^)]*\)|[a-z_$]\w*)\s*=>\s*(?:\([^)]*\)|[a-z_$]\w*)\.modules\s*\)/g,
       /usePluginStore\(\s*(?:\([^)]*\)|[a-z_$]\w*)\s*=>\s*(?:\([^)]*\)|[a-z_$]\w*)\.projectEnabled\s*\)/g,
-      /useBadgeSettingsStore\(\s*(?:\([^)]*\)|[a-z_$]\w*)\s*=>\s*(?:\([^)]*\)|[a-z_$]\w*)\.projectOverrides\s*\)/g,
     ];
 
     const violations: string[] = [];

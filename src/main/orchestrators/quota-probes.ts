@@ -6,8 +6,7 @@ import { QUOTA_CALIBRATION_PLANS } from '../../shared/helper-burn-pressure';
  * user's CLI, completes the handshake, asks one read-only question and kills the
  * process. None sends a prompt, so none costs tokens.
  *
- * - Claude Code: the stream-json control request `get_usage`, with
- *   `skip_behaviors`. The SDK labels it experimental, so anything unexpected in a
+ * - Claude Code: the control request `get_usage`, with `skip_behaviors`. The SDK labels it experimental, so anything unexpected in a
  *   reply reads as "couldn't read" and never as a number.
  * - Codex: app-server's `account/rateLimits/read`.
  *
@@ -15,15 +14,11 @@ import { QUOTA_CALIBRATION_PLANS } from '../../shared/helper-burn-pressure';
  * ids and spend) is dropped here. Only a closed plan-class enum is retained locally for calibration partitioning.
  */
 
-import type { ChildProcess } from 'child_process';
-import { ClaudeStreamTransport } from '../chat/claude/stream-transport';
-import { spawnClaude } from '../chat/claude/spawn';
-import { killStructuredChild, resolveStructuredSpawn } from './adapters/structured-spawn';
-import { CodexAppServerClient } from './adapters/codex-app-server-client';
+import { withTimeout } from '../services/timing';
 import type { RateLimitSnapshot } from './adapters/codex-protocol';
 import type { PlanQuotaReading, QuotaWindow } from '../../shared/helper-routing';
 import { buildCliSpawnEnv } from '../util/shell';
-import type { ModelProbeContext } from './model-probes';
+import { claudeProbeTransport, withCodexProbeClient, type ModelProbeContext } from './model-probes';
 import { isRecord } from '../../shared/records';
 
 /** A reply that isn't the shape we know. The service treats it as a failed read. */
@@ -79,18 +74,18 @@ export function parseClaudeUsage(reply: unknown, asOf: number): PlanQuotaReading
   return { kind: 'windows', windows, ...(calibrationPlan && { calibrationPlan }) };
 }
 
+/** The SDK sets no deadline for this request. */
+const CLAUDE_USAGE_TIMEOUT_MS = 5_000;
+
 export async function probeClaudeQuota(ctx: ModelProbeContext): Promise<PlanQuotaReading> {
-  let child: ChildProcess | undefined;
-  const transport = new ClaudeStreamTransport(
-    { binary: ctx.binary, cwd: ctx.cwd, permissionMode: 'default', includePartialMessages: false, env: ctx.env, signal: ctx.signal, log: ctx.log },
-    (opts) => (child = spawnClaude(opts)),
-  );
+  const transport = claudeProbeTransport(ctx);
   try {
     // Completes `initialize`, as the model probe does. No user message is written.
     await transport.start();
-    return parseClaudeUsage(await transport.planUsage(), Date.now());
+    const reply = await withTimeout(transport.planUsage(), CLAUDE_USAGE_TIMEOUT_MS, () => new Error(`get_usage timed out after ${CLAUDE_USAGE_TIMEOUT_MS}ms`));
+    return parseClaudeUsage(reply, Date.now());
   } finally {
-    if (child) await killStructuredChild(child);
+    await transport.kill();
   }
 }
 
@@ -139,25 +134,11 @@ export function isCodexNoPlanError(err: unknown): boolean {
 }
 
 export async function probeCodexQuota(ctx: ModelProbeContext): Promise<PlanQuotaReading> {
-  ctx.signal.throwIfAborted();
-  const client = new CodexAppServerClient({
-    ...resolveStructuredSpawn(ctx.binary, ['app-server']),
-    cwd: ctx.cwd,
-    env: buildCliSpawnEnv(ctx.env),
-    rpcTimeoutMs: ctx.timeoutMs,
-    onLog: ctx.log,
-  });
-  const onAbort = () => client.kill();
-  ctx.signal.addEventListener('abort', onAbort, { once: true });
   try {
-    await client.start();
-    return parseCodexRateLimits(await client.readRateLimits(), Date.now());
+    return await withCodexProbeClient(ctx, async (client) => parseCodexRateLimits(await client.readRateLimits(), Date.now()));
   } catch (err) {
     if (isCodexNoPlanError(err)) return { kind: 'not_applicable' };
     throw err;
-  } finally {
-    ctx.signal.removeEventListener('abort', onAbort);
-    client.kill();
   }
 }
 

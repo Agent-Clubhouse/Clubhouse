@@ -1,30 +1,7 @@
 import { describe, it, expect } from 'vitest';
-import { formatViewType, buildProjectContext } from './CanvasView';
+import { buildProjectContext } from './CanvasView';
 import type { CanvasView } from './canvas-types';
 import type { ProjectInfo } from '../../../../shared/plugin-types';
-
-// ── formatViewType ──────────────────────────────────────────────────
-
-describe('Canvas title bar — formatViewType', () => {
-  it('capitalises first letter of simple types', () => {
-    expect(formatViewType('agent')).toBe('Agent');
-    expect(formatViewType('anchor')).toBe('Anchor');
-    expect(formatViewType('plugin')).toBe('Plugin');
-  });
-
-  it('handles plugin widget type names', () => {
-    expect(formatViewType('timeline')).toBe('Timeline');
-    expect(formatViewType('my-widget')).toBe('My widget');
-  });
-
-  it('handles single character types', () => {
-    expect(formatViewType('x')).toBe('X');
-  });
-
-  it('handles already capitalised input', () => {
-    expect(formatViewType('Agent')).toBe('Agent');
-  });
-});
 
 // ── buildProjectContext ─────────────────────────────────────────────
 

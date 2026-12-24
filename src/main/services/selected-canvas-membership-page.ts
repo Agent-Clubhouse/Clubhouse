@@ -8,6 +8,7 @@ import { DISPATCHER_PROJECT_ID } from '../../shared/dispatcher-types';
 import { isDisposedAgent } from '../../shared/agent-helpers';
 import { isRemoteCanvasMembershipQuery, REMOTE_CANVAS_MEMBERSHIP_MAX_ITEMS, REMOTE_CANVAS_MEMBERSHIP_PAGE_SIZE, REMOTE_CANVAS_MEMBERSHIP_SOURCE, type RemoteCanvasMembershipPage, type RemoteCanvasMembershipQuery, type RemoteCanvasMembershipRow } from '../../shared/remote-canvas-membership-page';
 import type { AgentConfigTarget } from './agent-config-reader';
+import { isCurrent } from './display-receipt';
 import type { DisplayReceipt } from './display-settings';
 import { createReadOnlyMetadataBudget, readReadOnlyConnectionSourceMetadata, ReadOnlyMetadataLimitError, type ReadOnlyConnectionSourceMetadata } from './read-only-agent-target-witness';
 import { isDispatcherIdentityAgentId } from './dispatcher/dispatcher-service';
@@ -18,20 +19,19 @@ const hash = (v: unknown) => createHash('sha256').update(JSON.stringify(v)).dige
 const id = (v: unknown): v is string => typeof v === 'string' && !!v && v.length <= 200 && display(v, 240) === v;
 class InvalidMembership extends Error {}
 class MembershipLimit extends Error {}
-const current = (receipt: DisplayReceipt) => { try { return receipt.current(); } catch { return false; /* telemetry-exempt: failed source/target receipt withholds the metadata page */ } };
 
 /** Missing primary is not empty when any recovery key exists. Stat only: never
  * open backup contents, including empty, malformed or linked recovery files. */
 function missingRecoveryReceipt(root: string, prefix: string, primary: DisplayReceipt): DisplayReceipt {
   const check = () => {
-    if (!current(primary)) return false;
+    if (!isCurrent(primary)) return false;
     for (const name of ['canvas-instances-backup.json', 'canvas-instances-backup.json.bak']) {
       try { fs.lstatSync(path.join(root, prefix, name)); return false; }
       catch (error) { // telemetry-exempt: absence is expected; any other metadata failure withholds the page
         if ((error as NodeJS.ErrnoException).code !== 'ENOENT') return false;
       }
     }
-    return current(primary);
+    return isCurrent(primary);
   };
   if (!check()) throw new Error('Canvas recovery state unavailable.');
   return { current: check };
@@ -45,7 +45,7 @@ export async function collectSelectedCanvasMemberships(target: AgentConfigTarget
   authorized(): boolean; target: DisplayReceipt; receipts: DisplayReceipt[];
 }): Promise<SelectedCanvasMemberships> {
   const unavailable = (reason: Extract<SelectedCanvasMemberships, { state: 'unavailable' }>['reason']): SelectedCanvasMemberships => ({ state: 'unavailable', reason });
-  const admitted = () => options.authorized() && current(options.target);
+  const admitted = () => options.authorized() && isCurrent(options.target);
   if (!admitted()) return unavailable('changed');
   if (target.project.id === DISPATCHER_PROJECT_ID || isDispatcherIdentityAgentId(target.agent.id) || isDisposedAgent(target.agent)) return unavailable('unsupported');
   const home = app.getPath('home'), firstReceipt = options.receipts.length;
@@ -86,7 +86,7 @@ export async function collectSelectedCanvasMemberships(target: AgentConfigTarget
       }
     }
     const receipts = [...options.receipts.slice(firstReceipt)];
-    const combined = { current: () => admitted() && receipts.every(current) };
+    const combined = { current: () => admitted() && receipts.every(isCurrent) };
     options.receipts.push(combined);
     if (!combined.current()) return unavailable('changed');
     rows.sort((a, b) => { const left = JSON.stringify([a.scope, a.canvasId, a.viewId]), right = JSON.stringify([b.scope, b.canvasId, b.viewId]); return left < right ? -1 : left > right ? 1 : 0; });

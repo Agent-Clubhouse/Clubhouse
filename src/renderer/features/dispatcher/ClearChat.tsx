@@ -10,13 +10,22 @@ import { remoteCommand } from '../../services/remote-commands';
  * StartFreshHost. The legacy wire scopes stay 'work' and
  * 'both' (#3616).
  */
-import { useId, useState } from 'react';
+import { useId } from 'react';
 import { create } from 'zustand';
 import { Button } from '../../components/Button';
 import { Modal } from '../../components/Modal';
 import { useToastStore } from '../../stores/toastStore';
-import { reportChromeActionFailed } from '../../chrome/telemetry';
-import type { StartFreshScope } from '../../../shared/dispatcher-types';
+import { reportChromeActionFailed, type ChromeAction } from '../../chrome/telemetry';
+import { useBusy } from '../../hooks/useSaving';
+import { errorText } from '../../../shared/error-text';
+
+/** Reports a failure and says it in a toast: the dialog has no line for it. */
+const toastFailure = (action: ChromeAction, failed: string) => (err: unknown) => {
+  reportChromeActionFailed(action, err);
+  const text = `${failed} ${errorText(err)}`;
+  useToastStore.getState().addToast(text, 'error');
+  return text;
+};
 
 const useClearChatRequest = create<{ name: string | null }>(() => ({ name: null }));
 
@@ -25,23 +34,26 @@ export function requestClearChat(name: string): void {
   useClearChatRequest.setState({ name });
 }
 
-export function ClearChatDialog({ name, busy, onConfirm, onCancel }: {
-  name: string;
-  busy?: boolean;
-  onConfirm: () => void;
-  onCancel: () => void;
-}) {
+export function ClearChatHost() {
+  const name = useClearChatRequest((s) => s.name);
+  const { busy, run } = useBusy();
   const bodyId = useId();
+  if (!name) return null;
+  const close = () => useClearChatRequest.setState({ name: null });
+  const confirm = () => run(async () => {
+    await window.clubhouse.dispatcher.clearChat();
+    close();
+  }, toastFailure('dispatcher_clear_chat', "Couldn't start a new chat."));
   return (
     <Modal
       open
-      onClose={onCancel}
+      onClose={close}
       title="Start a new chat?"
       aria-describedby={bodyId}
       testId="dispatcher-clear-chat-confirm"
       footer={<>
-        <Button onClick={onCancel} disabled={busy}>Cancel</Button>
-        <Button kind="primary" onClick={onConfirm} disabled={busy} data-testid="dispatcher-clear-chat-confirm-button">Start new chat</Button>
+        <Button onClick={close} disabled={busy}>Cancel</Button>
+        <Button kind="primary" onClick={() => void confirm()} disabled={busy} data-testid="dispatcher-clear-chat-confirm-button">Start new chat</Button>
       </>}
     >
       <p id={bodyId} className="text-[13px] text-ctp-subtext1">
@@ -51,26 +63,6 @@ export function ClearChatDialog({ name, busy, onConfirm, onCancel }: {
   );
 }
 
-export function ClearChatHost() {
-  const name = useClearChatRequest((s) => s.name);
-  const [busy, setBusy] = useState(false);
-  if (!name) return null;
-  const close = () => useClearChatRequest.setState({ name: null });
-  const confirm = async () => {
-    setBusy(true);
-    try {
-      await window.clubhouse.dispatcher.clearChat();
-      close();
-    } catch (err) {
-      reportChromeActionFailed('dispatcher_clear_chat', err);
-      useToastStore.getState().addToast(`Couldn't start a new chat. ${err instanceof Error ? err.message : String(err)}`, 'error');
-    } finally {
-      setBusy(false);
-    }
-  };
-  return <ClearChatDialog name={name} busy={busy} onConfirm={() => void confirm()} onCancel={close} />;
-}
-
 const useStartFreshRequest = create<{ name: string | null; satelliteId?: string }>(() => ({ name: null }));
 
 /** Ask to start the Dispatcher fresh: the host shows the choice. */
@@ -78,24 +70,28 @@ export function requestStartFresh(name: string, satelliteId?: string): void {
   useStartFreshRequest.setState({ name, satelliteId });
 }
 
-export function StartFreshDialog({ name, busy, onConfirm, onCancel }: {
-  name: string;
-  busy?: boolean;
-  onConfirm: (scope: StartFreshScope) => void;
-  onCancel: () => void;
-}) {
+export function StartFreshHost() {
+  const { name, satelliteId } = useStartFreshRequest();
+  const { busy, run } = useBusy();
   const bodyId = useId();
+  if (!name) return null;
+  const close = () => useStartFreshRequest.setState({ name: null });
+  const restart = () => run(async () => {
+    if (satelliteId) await remoteCommand(satelliteId, { type: 'dispatcher.restart', scope: 'work' });
+    else await window.clubhouse.dispatcher.startFresh('work');
+    close();
+  }, toastFailure('dispatcher_restart', "Couldn't restart the Dispatcher."));
   return (
     <Modal
       open
-      onClose={onCancel}
+      onClose={close}
       title="Restart Dispatcher?"
       aria-describedby={bodyId}
       width="w-[420px]"
       testId="dispatcher-start-fresh-confirm"
       footer={<>
-        <Button onClick={onCancel} disabled={busy}>Cancel</Button>
-        <Button kind="primary" onClick={() => onConfirm('work')} disabled={busy} data-testid="dispatcher-start-fresh-work">Restart</Button>
+        <Button onClick={close} disabled={busy}>Cancel</Button>
+        <Button kind="primary" onClick={() => void restart()} disabled={busy} data-testid="dispatcher-start-fresh-work">Restart</Button>
       </>}
     >
       <div id={bodyId} className="flex flex-col gap-2 text-[13px] text-ctp-subtext1">
@@ -108,26 +104,4 @@ export function StartFreshDialog({ name, busy, onConfirm, onCancel }: {
       </div>
     </Modal>
   );
-}
-
-export function StartFreshHost() {
-  const name = useStartFreshRequest((s) => s.name);
-  const satelliteId = useStartFreshRequest((s) => s.satelliteId);
-  const [busy, setBusy] = useState(false);
-  if (!name) return null;
-  const close = () => useStartFreshRequest.setState({ name: null });
-  const confirm = async (scope: StartFreshScope) => {
-    setBusy(true);
-    try {
-      if (satelliteId) await remoteCommand(satelliteId, { type: 'dispatcher.restart', scope });
-      else await window.clubhouse.dispatcher.startFresh(scope);
-      close();
-    } catch (err) {
-      reportChromeActionFailed('dispatcher_restart', err);
-      useToastStore.getState().addToast(`Couldn't restart the Dispatcher. ${err instanceof Error ? err.message : String(err)}`, 'error');
-    } finally {
-      setBusy(false);
-    }
-  };
-  return <StartFreshDialog name={name} busy={busy} onConfirm={(scope) => void confirm(scope)} onCancel={close} />;
 }

@@ -1,4 +1,5 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { useState, type ComponentProps } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   BUNDLED_BENCHMARK_CATALOG, type BenchmarkCatalog, type BenchmarkEntry,
@@ -40,6 +41,14 @@ function catalog(...entries: BenchmarkEntry[]): BenchmarkCatalog {
   return { ...CATALOG, benchmarks: [{ ...CATALOG.benchmarks[0], name: 'Test benchmark', version: '1.0', harnessSummary: 'Shared test harness', entries }] };
 }
 
+/** The chart on a page that keeps its benchmark and its tuned CLI, as both settings pages do. */
+function Chart(props: Omit<ComponentProps<typeof HelperParetoChart>, 'benchmarkId' | 'onBenchmarkChange' | 'onFocusProviderChange'>) {
+  const [benchmarkId, setBenchmarkId] = useState((props.catalog ?? CATALOG).benchmarks[0].id);
+  const [focusProvider, setFocusProvider] = useState<string>();
+  return <HelperParetoChart {...props} benchmarkId={benchmarkId} onBenchmarkChange={setBenchmarkId}
+    focusProvider={focusProvider} onFocusProviderChange={setFocusProvider} />;
+}
+
 const claude = 'claude-code';
 const codex = 'codex-cli';
 const opus = 'claude-opus-5.5';
@@ -74,7 +83,7 @@ afterEach(() => {
 
 describe('HelperParetoChart (#6101)', () => {
   it('shows bundled metadata and only bundled choices, and switches datasets and scales', () => {
-    render(<HelperParetoChart providers={[[codex, provider({ medium: preset(gpt, 'medium') })]]} />);
+    render(<Chart providers={[[codex, provider({ medium: preset(gpt, 'medium') })]]} />);
     const select = screen.getByRole('combobox', { name: 'Benchmark' });
     const first = CATALOG.benchmarks[0];
     expect(select).toHaveValue(first.id);
@@ -105,7 +114,7 @@ describe('HelperParetoChart (#6101)', () => {
       })],
       [codex, provider({ easy: preset('gpt-5.2'), medium: preset(gpt, 'medium'), hard: preset(gpt, 'max') })],
     ];
-    render(<HelperParetoChart providers={inputs} />);
+    render(<Chart providers={inputs} />);
     const chart = screen.getByTestId('helper-pareto-chart');
     const table = showData();
     compare();
@@ -140,7 +149,7 @@ describe('HelperParetoChart (#6101)', () => {
 
   it('forces linear for a true zero and restores Log when the zero-cost series is hidden', () => {
     const inputs: Providers = [[claude, provider({ easy: preset(opus) })], [codex, provider({ easy: preset(gpt) })]];
-    render(<HelperParetoChart providers={inputs} catalog={catalog(run(claude, opus, 0, 40), run(codex, gpt, 2, 55))} />);
+    render(<Chart providers={inputs} catalog={catalog(run(claude, opus, 0, 40), run(codex, gpt, 2, 55))} />);
     const log = screen.getByRole('button', { name: 'Log' });
     expect(log).toBeDisabled();
     expect(log).toHaveAccessibleDescription(/Zero cannot be shown/);
@@ -161,7 +170,7 @@ describe('HelperParetoChart (#6101)', () => {
       ['copilot-cli', provider({})],
       ['antigravity-cli', provider({}, { autoCandidate: false })],
     ];
-    render(<HelperParetoChart providers={inputs} catalog={catalog(run(claude, opus, 2, 40))} />);
+    render(<Chart providers={inputs} catalog={catalog(run(claude, opus, 2, 40))} />);
     const legend = within(screen.getByRole('group', { name: 'Provider visibility' }));
     const buttons = legend.getAllByRole('button');
     expect(buttons.map((button) => button.dataset.shape)).toEqual(['circle', 'square', 'triangle', 'diamond']);
@@ -183,7 +192,7 @@ describe('HelperParetoChart (#6101)', () => {
       [codex, provider({ medium: preset(gpt) })],
       ['antigravity-cli', provider({})],
     ];
-    render(<HelperParetoChart providers={inputs} catalog={catalog(run(claude, opus, 2, 50), run(codex, gpt, 12, 82))} />);
+    render(<Chart providers={inputs} catalog={catalog(run(claude, opus, 2, 50), run(codex, gpt, 12, 82))} />);
     expect(screen.queryByTestId('helper-pareto-comparison')).toBeNull();
     compare();
     const readout = screen.getByTestId('helper-pareto-comparison');
@@ -205,7 +214,7 @@ describe('HelperParetoChart (#6101)', () => {
     [60, 'flat'],
     [51, 'downward'],
   ] as const)('marks an expensive %s%% effort step as a %s regression', (secondScore, kind) => {
-    render(<HelperParetoChart providers={[[claude, provider({ easy: preset(sonnet), medium: preset(opus) })]]}
+    render(<Chart providers={[[claude, provider({ easy: preset(sonnet), medium: preset(opus) })]]}
       catalog={catalog(run(claude, sonnet, 2, 60), run(claude, opus, 4, secondScore))} />);
     const segment = screen.getByTestId('helper-pareto-segment');
     expect(segment).toHaveAttribute('data-regression', kind);
@@ -222,7 +231,7 @@ describe('HelperParetoChart (#6101)', () => {
       [claude, provider({ easy: preset(sonnet), medium: preset(opus) })],
       [codex, provider({ medium: preset(gpt) })],
     ];
-    render(<HelperParetoChart providers={inputs} catalog={catalog(run(claude, sonnet, 1, 40), run(claude, opus, 4, 72), run(codex, gpt, 5, 71))} />);
+    render(<Chart providers={inputs} catalog={catalog(run(claude, sonnet, 1, 40), run(claude, opus, 4, 72), run(codex, gpt, 5, 71))} />);
     expect(screen.getByText(/Dotted rings mark strictly dominated tiers/)).toBeVisible();
     expect(screen.queryByText(/Dashed segments/)).toBeNull();
     fireEvent.click(plottedPoint(/^Codex Medium/));
@@ -237,7 +246,7 @@ describe('HelperParetoChart (#6101)', () => {
     const inputs: Providers = [[codex, provider({
       minimum: preset('gpt-6.1-terra'), easy: preset(gpt), hard: preset('gpt-6.3-astra'),
     })]];
-    render(<HelperParetoChart providers={inputs}
+    render(<Chart providers={inputs}
       catalog={catalog(run(codex, 'gpt-6.1-terra', 2, 45), run(codex, gpt, 1, 35), run(codex, 'gpt-6.3-astra', 4, 82))} />);
     const segment = screen.getByTestId('helper-pareto-segment');
     expect(segment).toHaveAttribute('data-from', 'minimum');
@@ -253,7 +262,7 @@ describe('HelperParetoChart (#6101)', () => {
       [codex, provider({ easy: preset(gpt) })],
     ];
     const onJump = vi.fn();
-    render(<HelperParetoChart providers={inputs} onJumpToPreset={onJump}
+    render(<Chart providers={inputs} onJumpToPreset={onJump}
       catalog={catalog(run(claude, sonnet, 1, 45), run(claude, opus, 4, 72, { uncertaintyPct: 2 }), run(codex, gpt, 2, 60))} />);
     expect(screen.queryByRole('img')).toBeNull();
     const minimum = plottedPoint(/^Claude Code Minimum/);
@@ -287,7 +296,7 @@ describe('HelperParetoChart (#6101)', () => {
 
   it('exposes all tiers in a sortable semantic table and keeps null observations last in both directions', () => {
     const inputs: Providers = [[claude, provider({ easy: preset(sonnet), medium: preset(opus), hard: preset('claude-haiku-5.5') })]];
-    render(<HelperParetoChart providers={inputs}
+    render(<Chart providers={inputs}
       catalog={catalog(run(claude, sonnet, 0, 30), run(claude, opus, 4, 60), run(claude, 'claude-haiku-5.5', null, 50))} />);
     const table = showData();
     expect(table).toHaveAccessibleName(/Test benchmark 1.0.*Shared test harness/);
@@ -317,7 +326,7 @@ describe('HelperParetoChart (#6101)', () => {
   });
 
   it.each(['Escape', 'Dismiss'])('returns focus to Show data on %s after the table closes', (action) => {
-    render(<HelperParetoChart providers={[[claude, provider({ medium: preset(opus) })]]} catalog={catalog(run(claude, opus, 2, 60))} />);
+    render(<Chart providers={[[claude, provider({ medium: preset(opus) })]]} catalog={catalog(run(claude, opus, 2, 60))} />);
     showData();
     const trigger = within(row(claude, 'medium')).getByRole('button', { name: 'Inspect Claude Code Medium' });
     fireEvent.click(trigger);
@@ -338,10 +347,10 @@ describe('HelperParetoChart (#6101)', () => {
       source: 'custom', custom, builtin: { model: sonnet, effort: 'high' },
     }) }, { choices: { source: scenario === 'fallback list' ? 'fallback' : 'live', asOf: null, models } })]];
     const testCatalog = catalog(run(claude, opus, 2, 60), run(claude, sonnet, 1, 40));
-    const { rerender } = render(<HelperParetoChart providers={inputs} catalog={testCatalog} />);
+    const { rerender } = render(<Chart providers={inputs} catalog={testCatalog} />);
     showData();
     expect(row(claude, 'medium')).toHaveTextContent(`Effective: ${opus} · high`);
-    rerender(<HelperParetoChart providers={inputs} catalog={testCatalog} preview={{ [claude]: { medium: null } }} />);
+    rerender(<Chart providers={inputs} catalog={testCatalog} preview={{ [claude]: { medium: null } }} />);
     const previewed = row(claude, 'medium');
     expect(previewed).toHaveTextContent(`Saved: ${opus} · high`);
     expect(previewed).toHaveTextContent('Pending preview');
@@ -366,7 +375,7 @@ describe('HelperParetoChart (#6101)', () => {
     const inputs: Providers = [[claude, provider({ medium: preset(opus, 'high', {
       source: 'custom', custom: { model: opus, effort: 'high' }, builtin: { model: builtinModel, effort: 'medium' },
     }) }, { choices: { source: 'live', asOf: null, models } })]];
-    render(<HelperParetoChart providers={inputs} catalog={catalog(run(claude, opus, 2, 60), run(claude, sonnet, 1, 40, { effort: 'medium' }))}
+    render(<Chart providers={inputs} catalog={catalog(run(claude, opus, 2, 60), run(claude, sonnet, 1, 40, { effort: 'medium' }))}
       preview={{ [claude]: { medium: null } }} />);
     showData();
     const previewed = row(claude, 'medium');
@@ -384,7 +393,7 @@ describe('HelperParetoChart (#6101)', () => {
       hard: preset(opus, 'max'),
     })]];
     const testCatalog = catalog(run(claude, sonnet, 1, 40), run(claude, opus, 2, null, { isDefaultEffort: true }));
-    const { rerender } = render(<HelperParetoChart providers={inputs} catalog={testCatalog} />);
+    render(<Chart providers={inputs} catalog={testCatalog} />);
     showData();
     expect(row(claude, 'minimum')).toHaveTextContent('Unbenchmarked');
     expect(row(claude, 'easy')).toHaveTextContent('Saved: removed-model · high');
@@ -393,11 +402,6 @@ describe('HelperParetoChart (#6101)', () => {
     expect(row(claude, 'easy')).toHaveTextContent('Alias');
     expect(row(claude, 'medium')).toHaveTextContent('Documented effort default · Measured rubric score is unavailable');
     expect(row(claude, 'hard')).toHaveTextContent('The effective effort has no match in this benchmark');
-    rerender(<HelperParetoChart providers={inputs} catalog={{ ...testCatalog, benchmarks: [] }} />);
-    expect(screen.getByRole('combobox', { name: 'Benchmark' })).toBeDisabled();
-    expect(screen.getByRole('region', { name: 'Helper preset Pareto plot' })).toHaveTextContent('No visible tiers');
-    expect(row(claude, 'easy')).toHaveTextContent('No benchmark dataset is available');
-    expect(row(claude, 'easy')).toHaveTextContent('Stale fallback');
   });
 });
 
@@ -418,7 +422,7 @@ describe('Benchmark landscape', () => {
   it('shows only selected choices in the overview, and every result of one CLI in its tab, without reading anything', () => {
     const read = vi.spyOn(window.clubhouse.app, 'getHelperRouting');
     const fetched = vi.spyOn(globalThis, 'fetch');
-    render(<HelperParetoChart providers={inputs} catalog={LANDSCAPE} />);
+    render(<Chart providers={inputs} catalog={LANDSCAPE} />);
     expect(tab('All providers')).toHaveAttribute('aria-selected', 'true');
     expect(plottedPoint(/^Claude Code Medium,/)).toBeInTheDocument();
     expect(screen.queryAllByTestId('helper-pareto-landscape-point')).toHaveLength(0);
@@ -443,7 +447,7 @@ describe('Benchmark landscape', () => {
   });
 
   it('keeps an enabled CLI with no results in view and says so, even while Auto excludes it', () => {
-    render(<HelperParetoChart catalog={LANDSCAPE} copilotAuto={false}
+    render(<Chart catalog={LANDSCAPE} copilotAuto={false}
       providers={[inputs[0], ['copilot-cli', provider({ medium: preset(sonnet) }, { enabled: true, available: true })]]} />);
     const card = screen.getByRole('button', { name: /^Copilot.*Coverage/ });
     expect(card).toHaveAttribute('aria-pressed', 'true');
@@ -455,7 +459,7 @@ describe('Benchmark landscape', () => {
   });
 
   it('shows details of any result by hover, focus and keyboard', () => {
-    render(<HelperParetoChart providers={inputs} catalog={LANDSCAPE} />);
+    render(<Chart providers={inputs} catalog={LANDSCAPE} />);
     fireEvent.mouseEnter(plottedPoint(/^Claude Code Medium,/));
     expect(detail()).toHaveTextContent('Selected for Medium · In the CLI’s model list');
     fireEvent.mouseLeave(plottedPoint(/^Claude Code Medium,/));
@@ -487,7 +491,7 @@ describe('Benchmark landscape', () => {
   });
 
   it('lists every point in a filterable table', () => {
-    render(<HelperParetoChart providers={inputs} catalog={LANDSCAPE} />);
+    render(<Chart providers={inputs} catalog={LANDSCAPE} />);
     const toggle = screen.getByRole('button', { name: 'Show all benchmarked models' });
     expect(toggle).toHaveAttribute('aria-expanded', 'false');
     fireEvent.click(toggle);
@@ -506,7 +510,7 @@ describe('Benchmark landscape', () => {
   });
 
   it('names the score after the selected dataset', () => {
-    render(<HelperParetoChart providers={inputs} />);
+    render(<Chart providers={inputs} />);
     tune('Claude Code');
     fireEvent.click(screen.getByRole('button', { name: 'Show all benchmarked models' }));
     for (const { id, metricLabel } of CATALOG.benchmarks) {
@@ -517,7 +521,7 @@ describe('Benchmark landscape', () => {
   });
 
   it('draws the current path beside a preview and marks what each would use', () => {
-    render(<HelperParetoChart providers={inputs} catalog={LANDSCAPE} preview={{ [claude]: { medium: { model: sonnet, effort: 'high' } } }} />);
+    render(<Chart providers={inputs} catalog={LANDSCAPE} preview={{ [claude]: { medium: { model: sonnet, effort: 'high' } } }} />);
     expect(screen.getByTestId('helper-pareto-current-path')).toHaveAttribute('data-provider', claude);
     expect(screen.getByText(/The solid path is the preview/)).toBeVisible();
     tune('Claude Code');
@@ -532,7 +536,7 @@ describe('Suboptimal choices (#6238)', () => {
 
   it('flags a choice beaten by one the CLI offers, and opens that CLI at the difficulty', () => {
     const onPreviewOptimize = vi.fn();
-    render(<HelperParetoChart onPreviewOptimize={onPreviewOptimize} onAssignPreset={vi.fn(async () => true)}
+    render(<Chart onPreviewOptimize={onPreviewOptimize} onAssignPreset={vi.fn(async () => true)}
       providers={[
         [claude, provider({ hard: preset(opus), maximum: preset(opus, 'high', { follows: 'hard' }) }, listed(opus, sonnet))],
         [codex, provider({ hard: preset(gpt) }, listed(gpt))],
@@ -555,14 +559,14 @@ describe('Suboptimal choices (#6238)', () => {
     ['costs more for the same score', run(claude, opus, 4, 60), 'Medium: claude-opus-5.5 · high scores 60% for $4.00.'],
     ['is cheaper but scores below an easier one', run(claude, opus, 1, 40), 'Medium: claude-opus-5.5 · high scores 40% for $1.00. Easy already scores higher'],
   ])('flags a difficulty that %s', (_name, medium, text) => {
-    render(<HelperParetoChart providers={[[claude, provider({ easy: preset(sonnet), medium: preset(opus) })]]} catalog={catalog(run(claude, sonnet, 2, 60), medium)} />);
+    render(<Chart providers={[[claude, provider({ easy: preset(sonnet), medium: preset(opus) })]]} catalog={catalog(run(claude, sonnet, 2, 60), medium)} />);
     expect(alert()).toHaveTextContent('1 difficulty has a better option');
     tune('Claude Code');
     expect(alert()).toHaveTextContent(text);
   });
 
   it('stays quiet when each step up costs more and scores higher', () => {
-    render(<HelperParetoChart providers={[[claude, provider({ easy: preset(sonnet), medium: preset(opus) }, listed(opus, sonnet))]]}
+    render(<Chart providers={[[claude, provider({ easy: preset(sonnet), medium: preset(opus) }, listed(opus, sonnet))]]}
       catalog={catalog(run(claude, sonnet, 1, 40), run(claude, opus, 4, 70))} />);
     expect(alert()).toBeNull();
   });
@@ -572,9 +576,9 @@ describe('Suboptimal choices (#6238)', () => {
     const beaten = catalog(run(claude, opus, 4, 50), run(claude, sonnet, 1, 60));
     const shown = (source: 'live' | 'fallback'): Providers => [[claude, provider({ medium: preset(opus) }, { choices: { source, asOf: null, models } })]];
     const onAssignPreset = vi.fn(async () => true);
-    const { rerender } = render(<HelperParetoChart providers={shown('live')} catalog={beaten} onAssignPreset={onAssignPreset} />);
+    const { rerender } = render(<Chart providers={shown('live')} catalog={beaten} onAssignPreset={onAssignPreset} />);
     expect(alert()).toBeInTheDocument();
-    rerender(<HelperParetoChart providers={shown('fallback')} catalog={beaten} onAssignPreset={onAssignPreset} />);
+    rerender(<Chart providers={shown('fallback')} catalog={beaten} onAssignPreset={onAssignPreset} />);
     expect(alert()).toBeNull();
     tune('Claude Code');
     expect(alert()).toBeNull();
@@ -583,7 +587,7 @@ describe('Suboptimal choices (#6238)', () => {
 
   it('compares each difficulty with the best earlier one measured the same way', () => {
     const other = { harness: 'Another harness' };
-    render(<HelperParetoChart providers={[[claude, provider({ easy: preset(sonnet), medium: preset('claude-haiku-5.5'), hard: preset(opus) })]]}
+    render(<Chart providers={[[claude, provider({ easy: preset(sonnet), medium: preset('claude-haiku-5.5'), hard: preset(opus) })]]}
       catalog={catalog(run(claude, sonnet, 5, 60, other), run(claude, 'claude-haiku-5.5', 9, 90), run(claude, opus, 1, 40, other))} />);
     tune('Claude Code');
     expect(alert()).toHaveTextContent('1 difficulty has a better option');
@@ -594,7 +598,7 @@ describe('Suboptimal choices (#6238)', () => {
     ['the CLI does not offer', {}],
     ['was measured another way', { harness: 'Another harness' }],
   ])('stays quiet about a better result that %s', (_name, extra) => {
-    render(<HelperParetoChart providers={[[claude, provider({ medium: preset(opus) }, listed(opus, ...('harness' in extra ? [sonnet] : [])))]]}
+    render(<Chart providers={[[claude, provider({ medium: preset(opus) }, listed(opus, ...('harness' in extra ? [sonnet] : [])))]]}
       catalog={catalog(run(claude, opus, 4, 50), run(claude, sonnet, 1, 60, extra))} />);
     expect(alert()).toBeNull();
   });
@@ -608,7 +612,7 @@ describe('Assigning from the chart (#6238)', () => {
   const target = (name: RegExp) => within(screen.getByRole('group', { name: 'Difficulty to assign' })).getByRole('button', { name });
   const open = (props: Partial<Parameters<typeof HelperParetoChart>[0]> = {}) => {
     const onAssignPreset = vi.fn(async () => true);
-    render(<HelperParetoChart providers={inputs} catalog={CANDIDATES} onAssignPreset={onAssignPreset} {...props} />);
+    render(<Chart providers={inputs} catalog={CANDIDATES} onAssignPreset={onAssignPreset} {...props} />);
     tune('Claude Code');
     return onAssignPreset;
   };
@@ -675,7 +679,7 @@ describe('Assigning from the chart (#6238)', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Show all benchmarked models' }));
     expect(screen.queryByRole('columnheader', { name: 'Assign' })).toBeNull();
     cleanup();
-    render(<HelperParetoChart providers={inputs} catalog={CANDIDATES} onAssignPreset={vi.fn(async () => true)} />);
+    render(<Chart providers={inputs} catalog={CANDIDATES} onAssignPreset={vi.fn(async () => true)} />);
     fireEvent.click(screen.getByRole('button', { name: 'Show all benchmarked models' }));
     expect(screen.queryByRole('columnheader', { name: 'Assign' })).toBeNull();
   });

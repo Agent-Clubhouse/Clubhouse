@@ -12,6 +12,7 @@ import { VOICE_DISCLOSURE_VERSION, VOICE_DISPATCHER_FLAG, type VoiceMediaOffer }
 import type { RemoteVoiceEvent, RemoteVoiceEventNotice, RemoteVoiceStartResult } from '../../../shared/voice-remote';
 import { useAnnexClientStore } from '../../stores/annexClientStore';
 import { RemoteDispatcherCall } from './RemoteDispatcherCall';
+import { RemoteVoiceCallHost } from './voice-remote/RemoteVoiceCallHost';
 import { FAKE_ANSWER, FAKE_OFFER, FakePeer, FakeStream } from './voice/__tests__/voice-fakes';
 
 vi.mock('../../plugins/renderer-logger', () => ({ rendererLog: vi.fn() }));
@@ -73,7 +74,7 @@ beforeEach(() => {
     onFlagChanged: (l: (on: boolean) => void) => { flagListeners.add(l); return () => { flagListeners.delete(l); }; },
   };
   w.clubhouse.voiceRemote = {
-    start, stop, playbackDrained: vi.fn(async () => undefined), availability, restart: vi.fn(async () => ({ ok: false, code: 'renegotiate_unsupported' })),
+    start, stop, playbackDrained: vi.fn(async () => undefined), availability,
     onEvent: (l: (n: RemoteVoiceEventNotice) => void) => { eventListeners.add(l); return () => { eventListeners.delete(l); }; },
   };
   w.clubhouse.dispatcher = { ...w.clubhouse.dispatcher, answerRemoteApproval };
@@ -81,6 +82,9 @@ beforeEach(() => {
 });
 
 const liveTracks = () => streams.flatMap((s) => s.tracks).filter((t) => t.readyState === 'live');
+
+/** The other computer's view, under the app shell's host as in the main window. */
+const renderCall = () => render(<><RemoteVoiceCallHost /><RemoteDispatcherCall machine={MACHINE} /></>);
 
 async function call() {
   fireEvent.click(await screen.findByTestId('remote-voice-call'));
@@ -91,20 +95,20 @@ async function call() {
 describe('calling another computer\'s Dispatcher', () => {
   it('is hidden with the voice flag off', async () => {
     flag = false;
-    render(<RemoteDispatcherCall machine={MACHINE} />);
+    renderCall();
     await act(async () => {});
     expect(screen.queryByTestId('remote-voice-controls')).toBeNull();
   });
 
   it('is hidden for a computer that isn\'t paired', async () => {
     useAnnexClientStore.setState({ satellites: [satellite({ needsPairing: true })] } as never);
-    render(<RemoteDispatcherCall machine={MACHINE} />);
+    renderCall();
     await act(async () => {});
     expect(screen.queryByTestId('remote-voice-call')).toBeNull();
   });
 
   it('turning the flag off hangs up and hides it', async () => {
-    render(<RemoteDispatcherCall machine={MACHINE} />);
+    renderCall();
     await call();
     act(() => { for (const l of [...flagListeners]) l(false); });
     expect(screen.queryByTestId('remote-voice-controls')).toBeNull();
@@ -114,7 +118,7 @@ describe('calling another computer\'s Dispatcher', () => {
 
   it('asks for the disclosure on this computer before the first call, naming the host', async () => {
     accepted = false;
-    render(<RemoteDispatcherCall machine={MACHINE} />);
+    renderCall();
     fireEvent.click(await screen.findByTestId('remote-voice-call'));
     const dialog = await screen.findByTestId('voice-disclosure');
     expect(dialog).toHaveTextContent('Before you call Tael');
@@ -128,7 +132,7 @@ describe('calling another computer\'s Dispatcher', () => {
   });
 
   it('shows the call screen as "Tael · Mac Mini" with the host\'s transcript, and hang-up tells the host', async () => {
-    render(<RemoteDispatcherCall machine={MACHINE} />);
+    renderCall();
     await call();
     const overlay = screen.getByTestId('voice-call-overlay');
     expect(overlay).toHaveAttribute('aria-label', 'Voice call with Tael · Mac Mini');
@@ -146,7 +150,7 @@ describe('calling another computer\'s Dispatcher', () => {
     // The host answers only after the screen is up, as it does over a real connection.
     let answer: (r: RemoteVoiceStartResult) => void = () => undefined;
     start.mockImplementationOnce(() => new Promise<RemoteVoiceStartResult>((r) => { answer = r; }));
-    render(<RemoteDispatcherCall machine={MACHINE} />);
+    renderCall();
     fireEvent.click(await screen.findByTestId('remote-voice-call'));
     const overlay = await screen.findByTestId('voice-call-overlay');
     await waitFor(() => expect(start).toHaveBeenCalledTimes(1));
@@ -161,7 +165,7 @@ describe('calling another computer\'s Dispatcher', () => {
     // Same inline branch as a refusal that settles before the screen's first render (not forceable in jsdom).
     let answer: (r: RemoteVoiceStartResult) => void = () => undefined;
     start.mockImplementationOnce(() => new Promise<RemoteVoiceStartResult>((r) => { answer = r; }));
-    render(<RemoteDispatcherCall machine={MACHINE} />);
+    renderCall();
     fireEvent.click(await screen.findByTestId('remote-voice-call'));
     await screen.findByTestId('voice-call-overlay');
     await waitFor(() => expect(start).toHaveBeenCalledTimes(1));
@@ -172,7 +176,7 @@ describe('calling another computer\'s Dispatcher', () => {
   });
 
   it('the host\'s ended event says why on the screen', async () => {
-    render(<RemoteDispatcherCall machine={MACHINE} />);
+    renderCall();
     await call();
     emit({ type: 'voice.ended', sessionId: 'vs_1', reason: 'revoked' });
     expect(screen.getByTestId('voice-call-overlay')).toHaveAttribute('data-status', 'ended');
@@ -189,7 +193,7 @@ describe('why the host can\'t take a call', () => {
 
   it('shows the host\'s own reasons and holds the call, from a fresh read', async () => {
     availability.mockResolvedValue(unavailable(['calls_from_devices_off', 'key_missing']));
-    render(<RemoteDispatcherCall machine={MACHINE} />);
+    renderCall();
     const why = await screen.findByTestId('remote-voice-why-not');
     expect(why).toHaveTextContent("Tael's computer doesn't allow calls from paired devices. Turn it on in that computer's settings.");
     expect(why).toHaveTextContent('Mac Mini has no OpenAI key for voice.');
@@ -205,13 +209,13 @@ describe('why the host can\'t take a call', () => {
 
   it('a host showing different voice terms says so', async () => {
     availability.mockResolvedValue(unavailable([], VOICE_DISCLOSURE_VERSION + 1));
-    render(<RemoteDispatcherCall machine={MACHINE} />);
+    renderCall();
     expect(await screen.findByTestId('remote-voice-why-not')).toHaveTextContent('show different voice terms');
   });
 
   it('an unreadable catalog infers nothing: the call is offered and the host decides', async () => {
     availability.mockResolvedValue({ ok: false, code: 'unreachable' });
-    render(<RemoteDispatcherCall machine={MACHINE} />);
+    renderCall();
     await waitFor(() => expect(availability).toHaveBeenCalled());
     await act(async () => {});
     expect(screen.queryByTestId('remote-voice-why-not')).toBeNull();
@@ -222,7 +226,7 @@ describe('why the host can\'t take a call', () => {
 describe('the host\'s approvals on the call screen', () => {
   it('attention raises the host\'s pending approval; only a tap answers it', async () => {
     useAnnexClientStore.setState({ satellites: [satellite({ grantRequests: [REQUEST] })] } as never);
-    render(<RemoteDispatcherCall machine={MACHINE} />);
+    renderCall();
     await call();
     fireEvent.click(screen.getByTestId('voice-call-hide'));
     expect(screen.queryByTestId('voice-call-overlay')).toBeNull();
@@ -247,7 +251,7 @@ describe('the host\'s approvals on the call screen', () => {
   it('shows only that computer\'s approvals', async () => {
     const other = { ...satellite({ grantRequests: [{ ...REQUEST, requestId: 'gr_laptop' }] }), id: 'sat-laptop', alias: 'Laptop', fingerprint: 'LAPTOP' };
     useAnnexClientStore.setState({ satellites: [satellite(), other] } as never);
-    render(<RemoteDispatcherCall machine={MACHINE} />);
+    renderCall();
     await call();
     expect(screen.queryByTestId('dispatcher-remote-approval')).toBeNull();
   });

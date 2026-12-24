@@ -903,7 +903,6 @@ describe('capability hello and mixed versions', () => {
 
   it('nothing is opened while this machine is not serving', () => {
     control.setControlTarget(null);
-    expect(control.canServe()).toBe(false);
     control.connectTo(REQUESTER, '127.0.0.1', 9443, {}, REQUESTER_PIN);
     // No server, no target: connectTo returns before creating a socket (the ws mock has no constructor).
     expect(control.hasReverseLink(REQUESTER)).toBe(false);

@@ -39,8 +39,6 @@ import {
   ANNEX_CHAT_PARITY_LIMITS,
   createAnnexChatParityHost,
   createDefaultAnnexChatParityHost,
-  parseImportLocalImageBody,
-  parseRetryHandshakeBody,
   redactChatParityText,
   validateChatParityAgentId,
 } from './annex-chat-parity';
@@ -55,6 +53,15 @@ const PNG = Buffer.from(
   'hex',
 );
 
+type ChatDeps = Parameters<typeof createAnnexChatParityHost>[0];
+function fakeHost(overrides: Partial<ChatDeps> = {}) {
+  const importChatImage = vi.fn<ChatDeps['importChatImage']>(async () => ({ ok: true, mediaRef: 'm.png', mimeType: 'image/png' }));
+  const retryAgentHandshake = vi.fn<ChatDeps['retryAgentHandshake']>(async () => ({ status: 'passed', message: 'Passed.' }));
+  const findAgent = vi.fn<ChatDeps['findAgent']>(async () => ({ projectPath: '/host/proj' }));
+  const host = createAnnexChatParityHost({ findAgent, isTrackedQuickAgent: () => false, isRichContentEnabled: () => true, importChatImage, retryAgentHandshake, ...overrides });
+  return { host, findAgent, importChatImage, retryAgentHandshake };
+}
+
 describe('annex-chat-parity validators and redaction (#4668)', () => {
   it('validates agent IDs strictly and rejects traversal, slashes and control characters', () => {
     expect(validateChatParityAgentId('durable_123')).toBe('durable_123');
@@ -68,24 +75,30 @@ describe('annex-chat-parity validators and redaction (#4668)', () => {
     expect(validateChatParityAgentId('x'.repeat(ANNEX_CHAT_PARITY_LIMITS.maxAgentIdLength + 1))).toBeNull();
   });
 
-  it('enforces strict body keys and UTF-8 / 6x-escape sizing for import-local-image', () => {
-    expect(parseImportLocalImageBody(Buffer.from(JSON.stringify({ src: './plot.png' })))).toEqual({ ok: true, src: './plot.png' });
+  it('enforces strict body keys and UTF-8 / 6x-escape sizing for import-local-image', async () => {
+    const { host, importChatImage } = fakeHost();
+    const send = (body: string) => host.importLocalImage('a1', Buffer.from(body), () => true);
+    expect((await send(JSON.stringify({ src: './plot.png' }))).status).toBe(200);
     // 1024-char src encoded with worst-case 6x JSON \uXXXX escapes fits within the 8 KiB body cap.
     const escaped1024 = `{"src":"${'\\u0061'.repeat(1024)}"}`;
     expect(Buffer.byteLength(escaped1024, 'utf8')).toBeLessThanOrEqual(ANNEX_CHAT_PARITY_LIMITS.importLocalImageMaxBodyBytes);
-    expect(parseImportLocalImageBody(Buffer.from(escaped1024))).toEqual({ ok: true, src: 'a'.repeat(1024) });
+    expect((await send(escaped1024)).status).toBe(200);
+    expect(importChatImage.mock.calls.map(([agentId, src]) => [agentId, src])).toEqual([['a1', './plot.png'], ['a1', 'a'.repeat(1024)]]);
 
-    for (const bad of ['', '[]', '{}', '{"src":""}', `{"src":"${'a'.repeat(1025)}"}`, '{"src":"a.png","extra":1}', '{"src":"a.png","principal":"spoof"}', 'not-json']) {
-      expect(parseImportLocalImageBody(Buffer.from(bad)), bad).toEqual({ ok: false, error: 'invalid_body' });
+    for (const bad of ['', '[]', '{}', 'null', '{"src":""}', '{"src":5}', `{"src":"${'a'.repeat(1025)}"}`, '{"src":"a.png","extra":1}', '{"src":"a.png","principal":"spoof"}', 'not-json']) {
+      expect(await send(bad), bad).toEqual({ status: 400, body: { error: 'invalid_body' } });
     }
+    expect(importChatImage).toHaveBeenCalledTimes(2);
   });
 
-  it('enforces empty-object-only body for retry-handshake (rejects remote projectPath/identity)', () => {
-    expect(parseRetryHandshakeBody(Buffer.from(''))).toEqual({ ok: true });
-    expect(parseRetryHandshakeBody(Buffer.from('  {}  '))).toEqual({ ok: true });
-    for (const bad of ['[]', '{"projectPath":"/etc"}', '{"agentId":"a"}', '{"principal":"x"}', 'invalid']) {
-      expect(parseRetryHandshakeBody(Buffer.from(bad)), bad).toEqual({ ok: false, error: 'invalid_body' });
+  it('enforces empty-object-only body for retry-handshake (rejects remote projectPath/identity)', async () => {
+    const { host, retryAgentHandshake } = fakeHost();
+    const send = (body: string) => host.retryHandshake('a1', Buffer.from(body), () => true);
+    for (const good of ['', '  {}  ']) expect((await send(good)).status, good).toBe(200);
+    for (const bad of ['[]', 'null', '{"projectPath":"/etc"}', '{"agentId":"a"}', '{"principal":"x"}', 'invalid']) {
+      expect(await send(bad), bad).toEqual({ status: 400, body: { error: 'invalid_body' } });
     }
+    expect(retryAgentHandshake).toHaveBeenCalledTimes(2);
   });
 
   it('redacts home paths, non-home absolute Unix/Windows paths and keeps normal prose intact', () => {
@@ -135,8 +148,9 @@ describe('annex-chat-parity importLocalImage real-fs commit fence (#4668)', () =
     expect(reply.status).toBe(200);
     expect(reply.committed).toBe(true);
     expect(reply.body).toMatchObject({ version: 1, ok: true, mimeType: 'image/png', width: 1, height: 1 });
-    expect(typeof reply.body.mediaRef).toBe('string');
-    expect(fs.existsSync(path.join(agentMediaDir(agentId), String(reply.body.mediaRef)))).toBe(true);
+    const { mediaRef } = reply.body as { mediaRef?: unknown };
+    expect(typeof mediaRef).toBe('string');
+    expect(fs.existsSync(path.join(agentMediaDir(agentId), String(mediaRef)))).toBe(true);
     expect(pruneScheduled).toHaveBeenCalledOnce();
   });
 
@@ -317,5 +331,105 @@ describe('annex-chat-parity retryHandshake revocation and redaction (#4668)', ()
     });
     expect(await host.retryHandshake('a1', Buffer.from('{}'), () => true))
       .toEqual({ status: 500, body: { error: 'response_too_large' } });
+  });
+});
+
+describe('annex-chat-parity answers', () => {
+  const REVOKED = { status: 403, body: { error: 'authorization_revoked' } };
+  const REVOKED_MADE = { status: 409, body: { error: 'authorization_revoked', committed: true }, committed: true };
+  const CONTENT_OFF = { status: 404, body: { error: 'content_unavailable' } };
+  const CONTENT_OFF_MADE = { status: 409, body: { error: 'content_unavailable', committed: true }, committed: true };
+  const image = Buffer.from('{"src":"a.png"}');
+  const none = Buffer.from('');
+  type Fence = { check: () => void; made: () => void };
+  /** Both changes, with one service each that does `work`. */
+  const ROUTES = [
+    ['importLocalImage', 'import_local_image_failed', (work: (fence: Fence) => void, authorized: () => boolean, more: Partial<ChatDeps> = {}) => fakeHost({
+      importChatImage: async (_agent, _src, commit) => { work({ check: commit.beforeCommit, made: () => commit.onCommitted?.() }); return { ok: false, reason: 'missing' }; }, ...more,
+    }).host.importLocalImage('a1', image, authorized), { version: 1, ok: false, reason: 'missing' }],
+    ['retryHandshake', 'retry_handshake_failed', (work: (fence: Fence) => void, authorized: () => boolean, more: Partial<ChatDeps> = {}) => fakeHost({
+      retryAgentHandshake: async (_path, _agent, fence) => {
+        work({ check: () => { fence.beforeDispatch?.(); fence.beforeCommit?.(); }, made: () => fence.onCommitted?.() });
+        return { status: 'stale', message: 'Check again.' };
+      }, ...more,
+    }).host.retryHandshake('a1', none, authorized), { version: 1, status: 'stale', message: 'Check again.' }],
+  ] as const;
+
+  it.each(ROUTES)('%s names a failure alone, and says whether anything was saved by then', async (_name, error, run, body) => {
+    const fails = (made: boolean) => ({ check, made: save }: Fence) => { check(); if (made) save(); throw new Error('EIO /Users/someone/secret'); };
+    expect(await run(fails(false), () => true)).toEqual({ status: 500, body: { error } });
+    expect(await run(fails(true), () => true)).toEqual({ status: 500, body: { error }, committed: true });
+    expect(await run(() => {}, () => true)).toEqual({ status: 200, body });
+    expect(await run(({ made }) => made(), () => true)).toEqual({ status: 200, body, committed: true });
+  });
+
+  it.each(ROUTES)('%s stops at each check once access ended, and says so with a 409 once it saved', async (_name, _error, run) => {
+    for (const saves of [false, true]) {
+      for (const last of ['check', 'fail', 'finish']) {
+        let still = true;
+        const went = vi.fn();
+        const reply = await run(({ check, made }) => {
+          if (saves) made();
+          still = false;
+          if (last === 'fail') throw new Error('EIO');
+          if (last === 'check') check();
+          went();
+        }, () => still);
+        expect(reply).toEqual(saves ? REVOKED_MADE : REVOKED);
+        expect(went).toHaveBeenCalledTimes(last === 'finish' ? 1 : 0);
+      }
+    }
+    const work = vi.fn();
+    expect(await run(work, () => false)).toEqual(REVOKED);
+    let still = true;
+    expect(await run(work, () => still, { findAgent: async () => { still = false; return null; } })).toEqual(REVOKED);
+    expect(work).not.toHaveBeenCalled();
+  });
+
+  it('stops an import the same way once rich content is off', async () => {
+    const [, , run] = ROUTES[0];
+    for (const saves of [false, true]) {
+      for (const last of ['check', 'fail', 'finish']) {
+        let on = true;
+        const went = vi.fn();
+        const reply = await run(({ check, made }) => {
+          if (saves) made();
+          on = false;
+          if (last === 'fail') throw new Error('EIO');
+          if (last === 'check') check();
+          went();
+        }, () => true, { isRichContentEnabled: () => on });
+        expect(reply).toEqual(saves ? CONTENT_OFF_MADE : CONTENT_OFF);
+        expect(went).toHaveBeenCalledTimes(last === 'finish' ? 1 : 0);
+      }
+    }
+    for (const saves of [false, true]) {
+      for (const fails of [false, true]) {
+        let on = true;
+        const both = await run(({ made }) => {
+          if (saves) made();
+          on = false;
+          if (fails) throw new Error('EIO');
+        }, () => on, { isRichContentEnabled: () => on });
+        expect(both).toEqual(saves ? REVOKED_MADE : REVOKED);
+      }
+    }
+    const { host, findAgent } = fakeHost({ isRichContentEnabled: () => false });
+    expect(await host.importLocalImage('a1', image, () => true)).toEqual(CONTENT_OFF);
+    expect(findAgent).not.toHaveBeenCalled();
+    let on = true;
+    expect(await run(() => {}, () => true, { findAgent: async () => { on = false; return null; }, isRichContentEnabled: () => on })).toEqual(CONTENT_OFF);
+  });
+
+  it('knows a quick agent by its images, but has no handshake to retry for one', async () => {
+    const quick = { findAgent: async (): Promise<null> => null, isTrackedQuickAgent: (id: string) => id === 'a1' };
+    const unknown = { status: 404, body: { error: 'agent_not_found' } };
+    const { host } = fakeHost(quick);
+    expect((await host.importLocalImage('a1', image, () => true)).status).toBe(200);
+    expect(await host.importLocalImage('a2', image, () => true)).toEqual(unknown);
+    expect(await host.retryHandshake('a1', none, () => true)).toEqual(unknown);
+    for (const reply of [host.importLocalImage('..', image, () => true), host.retryHandshake('a%2Fb', none, () => true)]) {
+      expect(await reply).toEqual({ status: 400, body: { error: 'invalid_id' } });
+    }
   });
 });

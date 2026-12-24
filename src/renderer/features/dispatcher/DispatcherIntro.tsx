@@ -10,11 +10,12 @@
  * nothing and starts nothing.
  */
 
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   buildDispatcherSuggestions, dispatcherIntro,
   type DispatcherSuggestion, type DispatcherTeaching,
 } from '../../../shared/dispatcher-teaching';
+import { readThen } from '../../hooks/useRead';
 import { onAgentCardChanged } from './agent-card-client';
 import { useDispatcherStore } from './dispatcherStore';
 
@@ -32,18 +33,15 @@ export function useDispatcherTeaching(): DispatcherTeaching | null {
   const [teaching, setTeaching] = useState<DispatcherTeaching | null>(null);
   const [nonce, setNonce] = useState(0);
   const dispatcherState = useDispatcherStore((s) => s.state);
-  const seq = useRef(0);
 
   useEffect(() => onAgentCardChanged(() => setNonce((n) => n + 1)), []);
 
-  useEffect(() => {
-    const mine = ++seq.current;
-    Promise.resolve().then(readDispatcherTeaching).then(
-      (read) => { if (mine === seq.current) setTeaching(read ?? { agents: [] }); },
-      // telemetry-exempt: the intro says no agents are connected, and the suggestions name none.
-      () => { if (mine === seq.current) setTeaching({ agents: [] }); },
-    );
-  }, [nonce, dispatcherState]);
+  useEffect(() => readThen(
+    readDispatcherTeaching,
+    (read) => setTeaching(read ?? { agents: [] }),
+    // The intro says no agents are connected, and the suggestions name none.
+    () => setTeaching({ agents: [] }),
+  ), [nonce, dispatcherState]);
 
   return teaching;
 }

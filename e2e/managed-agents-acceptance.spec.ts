@@ -167,7 +167,7 @@ test('base template, a new skill, a skill from another agent, an MCP server, and
     userDataFiles: {
       // The provider is installed (the fake), so no first-run CLI probe.
       'orchestrator-settings.json': { enabled: ['claude-code'], autoDetected: true },
-      'chat-runtime-settings.json': { 'claude-code': { mode: 'chat', driver: 'claude_stream_json' } },
+      'chat-runtime-settings.json': { 'claude-code': { mode: 'chat' } },
     },
     env: fakes.env,
   });
@@ -276,11 +276,13 @@ test('base template, a new skill, a skill from another agent, an MCP server, and
   const claudeB = await readText(path.join(worktreeB, 'CLAUDE.md'));
   expect(claudeB).toContain(identityLine(AGENT_B));
   await expect.poll(() => readText(skillFile(worktreeB))).toContain(SKILL_LINE);
-  const mcpJson = JSON.parse(await readText(path.join(worktreeB, '.mcp.json')) || '{}') as {
-    mcpServers?: Record<string, { command?: string; args?: string[]; env?: Record<string, unknown> }>;
-  };
-  const server = mcpJson.mcpServers?.[MCP_KEY];
-  expect(server, `.mcp.json has ${MCP_KEY}`).toBeDefined();
+  // Written after the skills, and not in one step: a half-written file counts as not there yet.
+  let server: { command?: string; args?: string[]; env?: Record<string, unknown> } | undefined;
+  await expect.poll(async () => {
+    const text = await readText(path.join(worktreeB, '.mcp.json'));
+    try { server = JSON.parse(text).mcpServers?.[MCP_KEY]; } catch { server = undefined; }
+    return server;
+  }, { message: `.mcp.json has ${MCP_KEY}` }).toBeDefined();
   expect(server!.command).toBe('npx');
   expect(server!.args).toEqual(MCP_ARGS);
   // Names only: Clubhouse never writes a value for the variable.

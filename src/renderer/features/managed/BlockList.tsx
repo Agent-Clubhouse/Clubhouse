@@ -3,8 +3,8 @@ import { Button } from '../../components/Button';
 import { InstructionEditor } from './InstructionEditor';
 import type { ManagedPart, ManagedPartConsumer, ManagedPartSummary } from '../../../shared/managed-agents-types';
 import { ImpactDialog, needsImpactDialog } from './ImpactDialog';
-import { errorText, isStale, managed, sourceLabel, unwrap } from './managedApi';
-import { noteRunningLeftAlone, restartAfterSave } from './restart';
+import { errorText, isStale, managed, sourceLabel, unwrap, useManagedAction } from './managedApi';
+import { restartAfterSave } from './restart';
 import { StaleEditDialog } from './StaleEditDialog';
 import { GripIcon, PartCatalogStatus, WildcardBar } from './parts-ui';
 
@@ -21,7 +21,7 @@ export interface BuilderAgent {
  * handle and use the arrow keys, to reorder. Editing a block edits it for
  * every agent that uses it; Save, Discard and Fork-instead sit in the block.
  */
-export function BlockList({ blocks, parts, error, onRetry, agent, onChange, onFork, onBackToShared, onWrite, wildcardValues, disabled, notice }: {
+export function BlockList({ blocks, parts, error, onRetry, agent, onChange, onFork, onBackToShared, onWrite, notice }: {
   blocks: string[];
   parts: ManagedPartSummary[] | null;
   error?: string | null;
@@ -33,8 +33,6 @@ export function BlockList({ blocks, parts, error, onRetry, agent, onChange, onFo
   onBackToShared?: (id: string) => Promise<void> | void;
   /** Open the New block dialog for text only this agent uses. */
   onWrite: () => void;
-  wildcardValues?: Partial<Record<string, string>>;
-  disabled?: boolean;
   /** Said in the list's live region, such as "Identity added." from the library. `seq` makes a repeat count. */
   notice?: { text: string; seq: number };
 }) {
@@ -103,7 +101,6 @@ export function BlockList({ blocks, parts, error, onRetry, agent, onChange, onFo
                 id={id}
                 part={part}
                 agent={agent}
-                disabled={disabled}
                 handleRef={(el) => { handles.current[index] = el; }}
                 onDragStart={() => setDragging(index)}
                 onDragEnd={() => { setDragging(null); setOver(null); }}
@@ -111,7 +108,6 @@ export function BlockList({ blocks, parts, error, onRetry, agent, onChange, onFo
                 onRemove={() => remove(index)}
                 onFork={() => onFork(id)}
                 onBackToShared={onBackToShared && part?.forkedFrom ? () => onBackToShared(id) : undefined}
-                wildcardValues={wildcardValues}
               />
             </li>
           );
@@ -121,9 +117,8 @@ export function BlockList({ blocks, parts, error, onRetry, agent, onChange, onFo
         type="button"
         ref={writeButton}
         onClick={onWrite}
-        disabled={disabled}
         data-testid="managed-write-block"
-        className="h-8 flex items-center gap-2 px-3 rounded-lg border border-dashed border-surface-1 text-xs text-ctp-subtext0 hover:text-ctp-text hover:border-surface-2 disabled:opacity-50"
+        className="h-8 flex items-center gap-2 px-3 rounded-lg border border-dashed border-surface-1 text-xs text-ctp-subtext0 hover:text-ctp-text hover:border-surface-2"
       >
         <span aria-hidden>+</span>Write a block for {agent?.agentName ?? 'this agent'}
       </button>
@@ -132,12 +127,11 @@ export function BlockList({ blocks, parts, error, onRetry, agent, onChange, onFo
   );
 }
 
-function BlockCard({ index, id, part, agent, disabled, handleRef, onDragStart, onDragEnd, onMove, onRemove, onFork, onBackToShared, wildcardValues }: {
+function BlockCard({ index, id, part, agent, handleRef, onDragStart, onDragEnd, onMove, onRemove, onFork, onBackToShared }: {
   index: number;
   id: string;
   part: ManagedPartSummary | undefined;
   agent?: BuilderAgent;
-  disabled?: boolean;
   handleRef: (el: HTMLButtonElement | null) => void;
   onDragStart: () => void;
   onDragEnd: () => void;
@@ -145,11 +139,9 @@ function BlockCard({ index, id, part, agent, disabled, handleRef, onDragStart, o
   onRemove: () => void;
   onFork: () => Promise<string | undefined>;
   onBackToShared?: () => void;
-  wildcardValues?: Partial<Record<string, string>>;
 }) {
   const [editing, setEditing] = useState<{ text: string; revision: number } | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const { busy, error, setError, run } = useManagedAction();
   const [impact, setImpact] = useState<ManagedPartConsumer[] | null>(null);
   // Saving found a newer version (#2897): theirs, and the restarts the person had ticked.
   const [stale, setStale] = useState<{ theirs: ManagedPart; restart: ManagedPartConsumer[] } | null>(null);
@@ -158,7 +150,7 @@ function BlockCard({ index, id, part, agent, disabled, handleRef, onDragStart, o
     return (
       <div className="rounded-lg border border-surface-1 bg-ctp-mantle px-3 py-2 text-xs text-ctp-warning flex items-center gap-2">
         This block no longer exists and is skipped.
-        <Button kind="quiet" className="ml-auto" onClick={onRemove} disabled={disabled}>Remove</Button>
+        <Button kind="quiet" className="ml-auto" onClick={onRemove}>Remove</Button>
       </div>
     );
   }
@@ -174,33 +166,22 @@ function BlockCard({ index, id, part, agent, disabled, handleRef, onDragStart, o
   /** Save the edit. `revision` is theirs when the person chose Keep mine, so a third change is still caught. */
   const save = async (restart: ManagedPartConsumer[] = [], revision = editing?.revision) => {
     if (!editing || revision === undefined) return;
-    setBusy(true);
-    setError(null);
-    let saved: ManagedPartSummary;
-    try {
-      saved = await unwrap(managed().updatePart({ id, expectedRevision: revision, content: { kind: 'block', content: editing.text } }));
-    } catch (err) {
-      // telemetry-exempt: a newer version is shown beside this one; anything else beside the control
-      if (isStale(err)) {
-        try {
-          const theirs = await unwrap(managed().getPart(id));
-          setImpact(null);
-          setStale({ theirs, restart });
-          setBusy(false);
-          return;
-        } catch (readErr) { /* telemetry-exempt: shown beside the control */ setError(errorText(readErr)); setBusy(false); return; }
-      }
-      setError(errorText(err));
-      setBusy(false);
-      return;
-    }
-    // Saved: the editor closes, and restarts run on their own (a working agent waits for its turn to end).
-    setEditing(null);
-    setImpact(null);
-    setStale(null);
-    setBusy(false);
-    restartAfterSave(restart.map(({ projectPath, agentId, agentName }) => ({ projectPath, agentId, agentName })));
-    noteRunningLeftAlone(saved.usedBy, restart);
+    await run(async () => {
+      const saved = await unwrap(managed().updatePart({ id, expectedRevision: revision, content: { kind: 'block', content: editing.text } }));
+      // Saved: the editor closes, and restarts run on their own (a working agent waits for its turn to end).
+      setEditing(null);
+      setImpact(null);
+      setStale(null);
+      restartAfterSave(saved.usedBy, restart);
+    }, async (err) => {
+      // A newer version is shown beside this one; anything else beside the control.
+      if (!isStale(err)) { setError(errorText(err)); return; }
+      try {
+        const theirs = await unwrap(managed().getPart(id));
+        setImpact(null);
+        setStale({ theirs, restart });
+      } catch (readErr) { /* telemetry-exempt: shown beside the control */ setError(errorText(readErr)); }
+    });
   };
   const requestSave = () => {
     if (needsImpactDialog(part, others.length)) setImpact(part.usedBy);
@@ -209,9 +190,7 @@ function BlockCard({ index, id, part, agent, disabled, handleRef, onDragStart, o
   const forkInstead = async () => {
     setImpact(null);
     setStale(null);
-    setBusy(true);
-    setError(null);
-    try {
+    await run(async () => {
       const text = editing?.text;
       const copyId = await onFork();
       // The fork failed (the builder says why): keep the editor open with the text.
@@ -222,8 +201,7 @@ function BlockCard({ index, id, part, agent, disabled, handleRef, onDragStart, o
         await unwrap(managed().updatePart({ id: copyId, expectedRevision: copy.revision, content: { kind: 'block', content: text } }));
       }
       setEditing(null);
-    } catch (err) { /* telemetry-exempt: shown to the person beside the control */ setError(errorText(err)); }
-    finally { setBusy(false); }
+    });
   };
 
   return (
@@ -236,14 +214,14 @@ function BlockCard({ index, id, part, agent, disabled, handleRef, onDragStart, o
         <button
           type="button"
           ref={handleRef}
-          draggable={!disabled && !editing}
+          draggable={!editing}
           onDragStart={(e) => { e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', id); onDragStart(); }}
           onDragEnd={onDragEnd}
           onKeyDown={(e) => {
             if (e.key === 'ArrowUp') { e.preventDefault(); onMove(-1); }
             if (e.key === 'ArrowDown') { e.preventDefault(); onMove(1); }
           }}
-          disabled={disabled || !!editing}
+          disabled={!!editing}
           aria-label={`Move ${part.name}. Use the arrow keys.`}
           className="w-5 h-6 grid place-items-center text-ctp-overlay0 cursor-grab rounded focus-visible:outline focus-visible:outline-1 disabled:cursor-default"
         >
@@ -253,14 +231,14 @@ function BlockCard({ index, id, part, agent, disabled, handleRef, onDragStart, o
         <span className="text-[13px] font-semibold text-ctp-text truncate">{part.name}</span>
         <span className="text-xs text-ctp-overlay1 truncate" data-testid="managed-block-source">{sourceLabel(part, agent?.agentId, agent?.agentName)}</span>
         <span className="ml-auto flex items-center gap-0.5">
-          {!editing && !part.builtin && <Button kind="quiet" aria-label={`Edit ${part.name}`} onClick={() => void startEdit()} disabled={disabled || busy} data-testid="managed-block-edit">Edit</Button>}
+          {!editing && !part.builtin && <Button kind="quiet" aria-label={`Edit ${part.name}`} onClick={() => void startEdit()} disabled={busy} data-testid="managed-block-edit">Edit</Button>}
           {!editing && (
-            <Button kind="quiet" aria-label={part.builtin ? `Make your copy of ${part.name}` : `Fork ${part.name}`} onClick={() => void onFork()} disabled={disabled || busy} data-testid="managed-block-fork">
+            <Button kind="quiet" aria-label={part.builtin ? `Make your copy of ${part.name}` : `Fork ${part.name}`} onClick={() => void onFork()} disabled={busy} data-testid="managed-block-fork">
               {part.builtin ? 'Make your copy' : 'Fork'}
             </Button>
           )}
-          {!editing && onBackToShared && <Button kind="quiet" aria-label={`Put ${part.name} back to shared`} onClick={() => void onBackToShared()} disabled={disabled || busy}>Back to shared</Button>}
-          {!editing && <Button kind="quiet" aria-label={`Remove ${part.name}`} onClick={onRemove} disabled={disabled || busy}>Remove</Button>}
+          {!editing && onBackToShared && <Button kind="quiet" aria-label={`Put ${part.name} back to shared`} onClick={() => void onBackToShared()} disabled={busy}>Back to shared</Button>}
+          {!editing && <Button kind="quiet" aria-label={`Remove ${part.name}`} onClick={onRemove} disabled={busy}>Remove</Button>}
         </span>
       </div>
       {editing ? (
@@ -278,7 +256,7 @@ function BlockCard({ index, id, part, agent, disabled, handleRef, onDragStart, o
             onChange={(text) => setEditing({ ...editing, text })}
             disabled={busy}
           />
-          <WildcardBar values={wildcardValues} />
+          <WildcardBar />
           <div className="flex flex-wrap items-center gap-2">
             <Button kind="primary" onClick={requestSave} disabled={busy} data-testid="managed-block-save">
               {part.usedBy.length > 1 ? `Save for ${part.usedBy.length} agents` : 'Save'}

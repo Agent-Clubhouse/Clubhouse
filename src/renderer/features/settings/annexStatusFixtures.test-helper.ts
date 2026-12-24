@@ -20,3 +20,9 @@ export function deferred<T>() {
   const promise = new Promise<T>((yes, no) => { resolve = yes; reject = no; });
   return { promise, resolve, reject };
 }
+
+/** Answers the app's two status channels with these. */
+export function serveStatus<P extends { local: unknown; peer: unknown }>(port: P): P {
+  Object.assign(window.clubhouse.annex, { readDiagnosticStatus: port.local, readPeerDiagnosticStatus: port.peer });
+  return port;
+}

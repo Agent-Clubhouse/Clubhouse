@@ -65,6 +65,12 @@ export function computeCoverage(i: CoverageInputs): GroupProjectCoverage {
     const { name, verified } = verifyCopy(copy, i.satellites, i.isMember);
     return { machine: copy.machine, projectId: copy.projectId, name, thisComputer: false, state: verified ? 'verified' : 'unknown' };
   };
+  const addLinkedCopies = (machine: Parameters<typeof linkedProjectCopies>[0]) => {
+    for (const copy of linkedProjectCopies(machine, scope.projectId)) {
+      const entry = copy.machine === i.self ? thisComputer(copy) : other(copy);
+      if (entry) copies.push(entry);
+    }
+  };
 
   if (!i.replica) {
     // The group's own project is always covered. Links only extend a network group, as agent membership does.
@@ -72,10 +78,7 @@ export function computeCoverage(i: CoverageInputs): GroupProjectCoverage {
     if (own) copies.push(own);
     if (scope.reach !== 'network') return finish(false);
     try {
-      for (const copy of linkedProjectCopies(i.self, scope.projectId)) {
-        const entry = copy.machine === i.self ? thisComputer(copy) : other(copy);
-        if (entry) copies.push(entry);
-      }
+      addLinkedCopies(i.self);
     } catch (error) { // telemetry-exempt: logged by linksUnreadable; coverage is shown as not verified
       return linksUnreadable(i, error, finish);
     }
@@ -89,10 +92,7 @@ export function computeCoverage(i: CoverageInputs): GroupProjectCoverage {
   const hostView = verifyCopy(hostRef, i.satellites, i.isMember);
   copies.push({ machine: i.host, projectId: scope.projectId, name: hostView.name, thisComputer: false, state: hostView.verified ? 'verified' : 'unknown' });
   try {
-    for (const copy of linkedProjectCopies(i.host, scope.projectId)) {
-      const entry = copy.machine === i.self ? thisComputer(copy) : other(copy);
-      if (entry) copies.push(entry);
-    }
+    addLinkedCopies(i.host);
   } catch (error) { // telemetry-exempt: logged by linksUnreadable; coverage is shown as not verified
     return linksUnreadable(i, error, finish);
   }

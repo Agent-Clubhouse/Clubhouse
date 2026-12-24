@@ -18,7 +18,6 @@ import {
   mockBonjour,
   rolesView,
   mockBroadcastToAllWindows,
-  soundImportFixture,
   agentHelperTemplateFixture,
   hostPickFixture,
   availabilityRoute,
@@ -64,13 +63,7 @@ import * as selectedDispatcherDetails from './selected-dispatcher-details';
 import * as gitService from './git-service';
 import { app } from 'electron';
 import { setImmediate as nextTurn } from 'node:timers/promises';
-import { createSettingsStore } from './settings-store';
-import { createServer as createHttpServer } from 'http';
 import { createServer as createHttpsServer } from 'https';
-vi.mock('http', async (original) => {
-  const actual = await original<typeof import('http')>();
-  return { ...actual, createServer: vi.fn(actual.createServer) };
-});
 vi.mock('https', async (original) => {
   const actual = await original<typeof import('https')>();
   return { ...actual, createServer: vi.fn(actual.createServer) };
@@ -108,6 +101,7 @@ import * as agentCalls from './annex-agent-calls';
 import { receiveCapacityProbe } from './handoff-capacity-host';
 import { receiveQuotaForecastProbe } from './quota-forecast-host';
 import { receiveNetworkHandoff, receiveHandoffTransfer } from './handoff-host';
+import type { GitReadName } from './annex-git-routes';
 import type { AnnexSettings } from '../../shared/types';
 import * as projectStateStore from './project-state-store';
 import * as mobileAgents from './mobile-agents';
@@ -203,15 +197,6 @@ async function temporaryRelationshipHost() {
   };
 }
 
-function setupSoundImports() {
-  soundImportFixture.capabilities.mockResolvedValue({ version: 1, supported: true });
-  soundImportFixture.catalog.mockResolvedValue({ packs: [] });
-  soundImportFixture.receive.mockReturnValue(() => {});
-  soundImportFixture.requireSupported.mockResolvedValue(undefined);
-  soundImportFixture.review.mockImplementation(async (_owner, _raw, current) => { current(); return { operation: 'fixture-operation', admission: 'inert' }; });
-  soundImportFixture.commit.mockImplementation(async (_owner, _raw, current) => { current(); return { operation: 'fixture-operation', packId: 'Fixture pack', state: 'pending' }; });
-  soundImportFixture.status.mockImplementation((_owner, _raw, current) => { current(); return { operation: 'fixture-operation', packId: 'Fixture pack', state: 'completed' }; });
-}
 import * as pairingMembership from './annex-network-membership';
 import { freshSavedPairing, savedPairingIncarnation } from './annex-pairing-incarnation';
 import { performance as pairingPerformance } from 'node:perf_hooks';
@@ -1271,195 +1256,6 @@ describe('annex-server', () => {
     });
   });
 
-  describe('owned secure listener readiness (#3720)', () => {
-    interface ModeledListener {
-      server: net.Server;
-      listening: boolean;
-      port: number;
-      closeCalls: number;
-      open: () => void;
-      onRead?: () => void;
-    }
-    let listeners: ModeledListener[];
-    let autoOpen: boolean;
-    let nextPort: number;
-    const outcome = <T>(promise: Promise<T>) => promise.then(value => ({ value, error: null }), (error: unknown) => ({ value: null, error }));
-    const main = () => listeners.find(item => item.server instanceof https.Server)!;
-    const pairing = () => listeners.find(item => !(item.server instanceof https.Server))!;
-    function fail(error: unknown, superseded: boolean): void {
-      expect(error).toBeInstanceOf(annexServer.AnnexStartFailure);
-      if (!(error instanceof annexServer.AnnexStartFailure)) throw new Error('Expected typed start failure');
-      expect(error.wasSuperseded()).toBe(superseded);
-    }
-
-    beforeEach(() => {
-      listeners = []; autoOpen = true; nextPort = 41000;
-      // Real server objects and production listen promises; modeled events, no OS socket bind.
-      vi.spyOn(net.Server.prototype, 'listen').mockImplementation(function (this: net.Server, ...args: unknown[]) {
-        let item = listeners.find(state => state.server === this);
-        if (!item) {
-          item = { server: this, listening: false, port: 0, closeCalls: 0, open: () => {} };
-          listeners.push(item);
-          const state = item;
-          Object.defineProperty(this, 'listening', { configurable: true, get: () => {
-            const hook = state.onRead; state.onRead = undefined; hook?.(); return state.listening;
-          } });
-          vi.spyOn(this, 'address').mockImplementation(() => state.listening ? { port: state.port, address: '127.0.0.1', family: 'IPv4' } : null);
-          vi.spyOn(this, 'close').mockImplementation(function (this: net.Server, callback?: (error?: Error) => void) {
-            state.closeCalls++; state.listening = false; this.emit('close'); callback?.(); return this;
-          });
-        }
-        item.port = typeof args[0] === 'number' && args[0] > 0 ? args[0] : nextPort++;
-        const callback = args[args.length - 1];
-        if (typeof callback === 'function') this.once('listening', callback as () => void);
-        const state = item;
-        item.open = () => { state.listening = true; this.emit('listening'); };
-        if (autoOpen) queueMicrotask(item.open);
-        return this;
-      });
-    });
-
-    it('retains the default start path under the modeled listener driver', async () => {
-      annexServer.start(); await nextTurn();
-      expect(listeners).toHaveLength(2);
-      expect(listeners.every(item => item.listening)).toBe(true);
-      expect(annexServer.getStatus()).toMatchObject({ port: main().port, pairingPort: pairing().port, tlsEnabled: true });
-    });
-    it('waits for both listeners and never revives an unready capture', async () => {
-      autoOpen = false;
-      const unready = annexServer.captureSecureListenerReadiness('127.0.0.1');
-      const pending = outcome(annexServer.startVerifiedWithReceipt('127.0.0.1'));
-      const whileBinding = annexServer.captureSecureListenerReadiness('127.0.0.1');
-      let completed = false; void pending.then(() => { completed = true; });
-      main().open(); await nextTurn(); expect(completed).toBe(false);
-      pairing().open(); const result = await pending;
-      expect(result.error).toBeNull(); expect(result.value?.()).toBe(true);
-      expect(unready()).toBe(false); expect(whileBinding()).toBe(false);
-      expect(annexServer.captureSecureListenerReadiness('different-host')()).toBe(false);
-    });
-    it('invalidates ready captures on stop and replacement even with equal ports/profile', async () => {
-      const ready = await annexServer.startVerifiedWithReceipt('127.0.0.1');
-      const ports = annexServer.liveListenerPorts();
-      annexServer.stop(); expect(ready()).toBe(false);
-      vi.mocked(annexSettings.getLastPorts).mockReturnValue({ mainPort: ports.mainPort!, pairingPort: ports.pairingPort! });
-      const replacement = await annexServer.startVerifiedWithReceipt('127.0.0.1');
-      expect(annexServer.liveListenerPorts()).toEqual(ports);
-      expect(ready()).toBe(false); expect(replacement()).toBe(true);
-    });
-    it('isolates the generation fence when modeled listener objects are reused across restart', async () => {
-      const ready = await annexServer.startVerifiedWithReceipt('127.0.0.1');
-      const tlsObject = main().server, pairingObject = pairing().server, ports = annexServer.liveListenerPorts();
-      annexServer.stop();
-      // Deliberate identity-reuse model, not a claim that default constructors reuse objects.
-      vi.mocked(createHttpsServer).mockReturnValueOnce(tlsObject as https.Server);
-      vi.mocked(createHttpServer).mockReturnValueOnce(pairingObject as http.Server);
-      vi.mocked(annexSettings.getLastPorts).mockReturnValue({ mainPort: ports.mainPort!, pairingPort: ports.pairingPort! });
-      const replacement = await annexServer.startVerifiedWithReceipt('127.0.0.1');
-      expect(listeners).toHaveLength(2);
-      expect(main().server).toBe(tlsObject); expect(pairing().server).toBe(pairingObject);
-      expect(annexServer.liveListenerPorts()).toEqual(ports);
-      expect(ready()).toBe(false); expect(replacement()).toBe(true);
-    });
-    it('does not revive a not-ready capture with modeled cached positive ports', async () => {
-      await annexServer.startVerifiedWithReceipt('127.0.0.1');
-      main().server.close();
-      const notReady = annexServer.captureSecureListenerReadiness('127.0.0.1');
-      main().open(); // Deliberate same-object event model; no default lifecycle/OS reuse claim.
-      expect(annexServer.getStatus().port).toBeGreaterThan(0);
-      expect(notReady()).toBe(false);
-    });
-    it('observes memory only and rejects an invalid expected host without starting', async () => {
-      const ready = await annexServer.startVerifiedWithReceipt('127.0.0.1');
-      const settingsReads = vi.mocked(annexSettings.getSettings).mock.calls.length;
-      const profileReads = vi.mocked(annexNetworkProfile).mock.calls.length;
-      const broadcasts = mockBroadcastToAllWindows.mock.calls.length;
-      expect(ready()).toBe(true);
-      expect(annexServer.captureSecureListenerReadiness('127.0.0.1')()).toBe(true);
-      expect(vi.mocked(annexSettings.getSettings).mock.calls.length).toBe(settingsReads);
-      expect(vi.mocked(annexNetworkProfile).mock.calls.length).toBe(profileReads);
-      expect(mockBroadcastToAllWindows.mock.calls.length).toBe(broadcasts);
-      const result = await outcome(annexServer.startVerifiedWithReceipt(''));
-      expect(result.error).toBeInstanceOf(TypeError); expect(ready()).toBe(true);
-      expect(listeners.every(item => item.closeCalls === 0)).toBe(true);
-    });
-    it('refuses already-running strict startup without stopping its listeners', async () => {
-      const ready = await annexServer.startVerifiedWithReceipt('127.0.0.1');
-      const result = await outcome(annexServer.startVerifiedWithReceipt('127.0.0.1'));
-      fail(result.error, true); expect(ready()).toBe(true);
-      expect(listeners.every(item => item.closeCalls === 0)).toBe(true);
-    });
-    it('does not grant a receipt to the TLS-unavailable HTTP fallback', async () => {
-      vi.mocked(annexTls.createTlsServerOptions).mockImplementation(() => { throw new Error('modeled TLS unavailable'); });
-      annexServer.start(); await nextTurn();
-      expect(annexServer.getStatus().tlsEnabled).toBe(false);
-      expect(annexServer.captureSecureListenerReadiness('127.0.0.1')()).toBe(false);
-      annexServer.stop();
-      const result = await outcome(annexServer.startVerifiedWithReceipt('127.0.0.1'));
-      fail(result.error, false); expect(result.value).toBeNull();
-    });
-    it.each(['main', 'pairing'])('rejects modeled %s bind failure with owned cleanup', async (which) => {
-      autoOpen = false; const pending = outcome(annexServer.startVerifiedWithReceipt('127.0.0.1'));
-      const failing = which === 'main' ? main() : pairing();
-      failing.server.emit('error', Object.assign(new Error('modeled bind refusal'), { code: 'EACCES' }));
-      const result = await pending; fail(result.error, false);
-      expect(listeners.every(item => !item.listening)).toBe(true);
-      expect(annexServer.liveListenerPorts()).toEqual({});
-    });
-    it('does not stop a replacement between strict completion and wrapper continuation', async () => {
-      const pending = outcome(annexServer.startVerifiedWithReceipt('127.0.0.1'));
-      const original = [...listeners];
-      pairing().onRead = () => queueMicrotask(() => { annexServer.stop(); annexServer.start(); });
-      const result = await pending; fail(result.error, true); await nextTurn();
-      const replacement = listeners.filter(item => !original.includes(item));
-      expect(replacement).toHaveLength(2);
-      expect(replacement.every(item => item.listening && item.closeCalls === 0)).toBe(true);
-      expect(annexServer.captureSecureListenerReadiness('127.0.0.1')()).toBe(true);
-    });
-    it('rejects old wrapper completion even when a restart reuses modeled objects and ports', async () => {
-      const pending = outcome(annexServer.startVerifiedWithReceipt('127.0.0.1'));
-      const tlsObject = main().server, pairingObject = pairing().server;
-      pairing().onRead = () => queueMicrotask(() => {
-        const ports = annexServer.liveListenerPorts(); annexServer.stop();
-        vi.mocked(createHttpsServer).mockReturnValueOnce(tlsObject as https.Server);
-        vi.mocked(createHttpServer).mockReturnValueOnce(pairingObject as http.Server);
-        vi.mocked(annexSettings.getLastPorts).mockReturnValue({ mainPort: ports.mainPort!, pairingPort: ports.pairingPort! });
-        annexServer.start();
-      });
-      const result = await pending; fail(result.error, true); await nextTurn();
-      expect(listeners).toHaveLength(2);
-      expect(listeners.every(item => item.listening && item.closeCalls === 1)).toBe(true);
-      expect(annexServer.captureSecureListenerReadiness('127.0.0.1')()).toBe(true);
-    });
-    it('cleans up genuine owned listener loss after strict success', async () => {
-      const pending = outcome(annexServer.startVerifiedWithReceipt('127.0.0.1'));
-      pairing().onRead = () => queueMicrotask(() => { pairing().server.close(); });
-      const result = await pending; fail(result.error, false);
-      expect(main().closeCalls).toBe(1);
-      expect(listeners.every(item => !item.listening)).toBe(true);
-      expect(annexServer.liveListenerPorts()).toEqual({});
-    });
-    it('leaves the newer committed profile running after actual store-queue interleaving (RL-1)', async () => {
-      const root = await fsp.mkdtemp(path.join(os.tmpdir(), 'annex-owned-listener-queue-'));
-      const location = vi.spyOn(app, 'getPath').mockReturnValue(root);
-      try {
-        const a: AnnexSettings = { enableServer: true, enableClient: false, loopbackOnly: false,
-          deviceName: 'test', alias: 'test', icon: 'computer', color: 'indigo', autoReconnect: false };
-        const store = createSettingsStore('owned-profile.json', a, undefined, { rollBackFailedSaves: true });
-        vi.mocked(annexSettings.getSettings).mockImplementation(() => store.get());
-        vi.mocked(annexNetworkProfile).mockImplementation((_env, loopbackOnly) => ({ host: loopbackOnly ? '127.0.0.1' : '0.0.0.0', advertise: false }));
-        await store.save(a); const expectedA = annexNetworkProfile(process.env, store.get().loopbackOnly).host;
-        // Independent writer commits on the actual pendingWrite/updateLock before old A starts.
-        await store.update(current => ({ ...current, loopbackOnly: true }));
-        expect(JSON.parse(await fsp.readFile(path.join(root, 'owned-profile.json'), 'utf8')).loopbackOnly).toBe(true);
-        const result = await outcome(annexServer.startVerifiedWithReceipt(expectedA));
-        fail(result.error, true);
-        expect(listeners.every(item => item.listening && item.closeCalls === 0)).toBe(true);
-        expect(annexServer.captureSecureListenerReadiness('127.0.0.1')()).toBe(true);
-        expect(store.get().loopbackOnly).toBe(true);
-      } finally { location.mockRestore(); await fsp.rm(root, { recursive: true, force: true }); }
-    });
-  });
-
   describe('verified MCP network host', () => {
     let saved: AnnexSettings;
     beforeEach(async () => {
@@ -1800,7 +1596,6 @@ describe('annex-server', () => {
           if (loopbackOnly) expect(mockBonjour.publish).toHaveBeenCalledTimes(publishes);
           expect((await request(status.port, 'GET', '/api/v1/identity')).status).toBe(200);
           expect(annexPeers.getPeer(TEST_CONTROLLER.fingerprint)).toEqual(TEST_CONTROLLER);
-          expect(annexPeers.removeAllPeers).not.toHaveBeenCalled();
           const saved = { mainPort: status.port, pairingPort: status.pairingPort };
           vi.mocked(annexSettings.getLastPorts).mockReturnValue(saved);
         }
@@ -2474,39 +2269,18 @@ describe('annex-server', () => {
     });
   });
 
-  describe('selected-host sound-pack imports HOST15', () => {
-    beforeEach(setupSoundImports);
-    it('uses authenticated catalog/capabilities, bounded review and one original-owner operation/status', async () => {
+  describe('removed sound pack routes (#5496)', () => {
+    it('answers them like any route this version does not have', async () => {
       const { port } = await startAndPair();
-      expect((await request(port, 'GET', '/api/v1/sound-pack-imports')).status).toBe(200);
-      expect((await request(port, 'GET', '/api/v1/sound-pack-imports/capabilities')).status).toBe(200);
-      expect(soundImportFixture.commit).not.toHaveBeenCalled();
-      expect((await request(port, 'POST', '/api/v1/sound-pack-imports/reviews', { packId: 'Fixture pack' })).status).toBe(200);
-      expect((await request(port, 'POST', '/api/v1/sound-pack-imports/operations', { operation: 'fixture-operation', admission: 'inert' })).status).toBe(202);
-      const owner = soundImportFixture.commit.mock.calls[0][0];
-      expect(owner.requester).toBe(TEST_CONTROLLER.fingerprint); expect(owner.pairing).toContain(TEST_CONTROLLER.tlsCertificateFingerprint);
-      expect((await request(port, 'GET', '/api/v1/sound-pack-imports/operations/fixture-operation')).status).toBe(200);
-      expect(soundImportFixture.status).toHaveBeenCalledWith(owner, 'fixture-operation', expect.any(Function));
-      const fence = soundImportFixture.commit.mock.calls[0][2];
-      expect(() => fence()).not.toThrow(); // A healthy direct POST reply does not cancel its accepted work.
-      vi.mocked(annexPeers.getPeer).mockReturnValue(undefined);
-      expect(() => fence()).toThrow('sound_pack_authorization_revoked');
-      expect((await request(port, 'POST', '/api/v1/sound-pack-imports/operations', {})).status).toBe(401);
-      expect(soundImportFixture.commit).toHaveBeenCalledTimes(1);
-    });
-    it('retirement during a review refuses before the mocked publication', async () => {
-      const { port } = await startAndPair();
-      let release!: () => void;
-      soundImportFixture.review.mockImplementation(async (_owner, _raw, current) => { await new Promise<void>(resolve => { release = resolve; }); current(); return {}; });
-      const response = request(port, 'POST', '/api/v1/sound-pack-imports/reviews', {});
-      await vi.waitFor(() => expect(release).toBeTypeOf('function'));
-      vi.mocked(annexPeers.getPeer).mockReturnValue({ ...TEST_CONTROLLER, pairingId: 'new-pairing' }); release();
-      expect((await response).status).toBe(403); expect(soundImportFixture.commit).not.toHaveBeenCalled();
-    });
-    it('does not call a host publisher on an oversized commit body', async () => {
-      const { port } = await startAndPair();
-      expect((await request(port, 'POST', '/api/v1/sound-pack-imports/operations', { oversized: 'a'.repeat(5000) })).status).toBe(413);
-      expect(soundImportFixture.commit).not.toHaveBeenCalled();
+      const unknown = await request(port, 'GET', '/api/v1/no-such-route');
+      expect(unknown.status).toBe(404);
+      for (const [method, route] of [
+        ['GET', 'sound-pack-imports'], ['GET', 'sound-pack-imports/capabilities'], ['POST', 'sound-pack-imports/reviews'],
+        ['POST', 'sound-pack-imports/operations'], ['GET', 'sound-pack-imports/operations/fixture'], ['GET', 'app/sound-packs'], ['DELETE', 'app/sound-packs/retro'],
+      ] as const) {
+        const answer = await request(port, method, `/api/v1/${route}`, method === 'POST' ? {} : undefined);
+        expect([answer.status, answer.body], `${method} ${route}`).toEqual([unknown.status, unknown.body]);
+      }
     });
   });
 
@@ -4149,7 +3923,8 @@ describe('annex-server', () => {
         const { port, token } = await startAndPair();
         // This server fixture stubs experimental getters; real migration gates have separate coverage.
         const telemetry = await import('../telemetry/settings');
-        vi.spyOn(telemetry, 'getTelemetrySettings').mockReturnValue(structuredClone(telemetry.DEFAULT_TELEMETRY_SETTINGS));
+        const { TELEMETRY_SETTINGS } = await import('../../shared/settings-definitions');
+        vi.spyOn(telemetry, 'getTelemetrySettings').mockReturnValue(structuredClone(TELEMETRY_SETTINGS.defaults));
         const file = path.join(root, 'update-settings.json');
         if (kind === 'corrupt') fs.writeFileSync(file, '{broken');
         if (kind === 'backup-only') fs.writeFileSync(file + '.bak', '{"previewChannel":true}');
@@ -4243,7 +4018,7 @@ describe('annex-server', () => {
       expect(res.status).toBe(404);
     });
 
-    it('DELETE bulletin message route dispatches to handleGroupProjectDeleteMessageRoute (destructive)', async () => {
+    it('DELETE bulletin message route dispatches to handleGroupProjectDeleteRoute (destructive)', async () => {
       const { getBulletinBoard } = await import('./group-project-bulletin');
       const deleteMessage = vi.fn().mockResolvedValue(true);
       vi.mocked(getBulletinBoard).mockReturnValue({ deleteMessage } as any);
@@ -8002,19 +7777,6 @@ describe('annex-server', () => {
       ws.emit('close'); expect(() => fence()).toThrow('agent_helper_template_authorization_revoked');
     });
 
-    it('HOST15 sound import uses the same original pairing over its owned reverse link and GET-only recovery', async () => {
-      setupSoundImports(); await startAndPair();
-      const { ask, ws } = targetLink();
-      expect(await ask('GET', '/api/v1/sound-pack-imports/capabilities')).toMatchObject({ status: 200, headers: { 'cache-control': 'no-store' } });
-      expect(await ask('POST', '/api/v1/sound-pack-imports/reviews', { packId: 'Fixture pack' })).toMatchObject({ status: 200 });
-      expect(await ask('POST', '/api/v1/sound-pack-imports/operations', { operation: 'fixture-operation', admission: 'inert' })).toMatchObject({ status: 202, body: { state: 'pending' } });
-      const owner = soundImportFixture.commit.mock.calls[0][0], fence = soundImportFixture.commit.mock.calls[0][2];
-      expect(await ask('GET', '/api/v1/sound-pack-imports/operations/fixture-operation')).toMatchObject({ status: 200, body: { state: 'completed' } });
-      expect(soundImportFixture.status).toHaveBeenCalledWith(owner, 'fixture-operation', expect.any(Function));
-      expect(soundImportFixture.commit).toHaveBeenCalledTimes(1);
-      ws.emit('close'); expect(() => fence()).toThrow('sound_pack_authorization_revoked');
-    });
-
     it('#4004 settles reverse route and body failures with the same safe structured 500', async () => {
       const { groupProjectRegistry } = await import('./group-project-registry');
       await startAndPair();
@@ -8092,6 +7854,19 @@ describe('annex-server', () => {
       } finally { await fsp.rm(folder, { recursive: true, force: true }); }
     });
 
+    it('has a route for each git read, which hands on its name', () => {
+      const reads: Record<GitReadName, true> = {
+        info: true, log: true, diff: true, 'show-commit': true, 'commit-diff': true, 'branch-changes': true, 'branch-log': true, 'branch-file-patch': true,
+        'pull-request-info': true, 'diff-numstat': true, 'head-sha': true, 'github-repo': true,
+      };
+      const nameAt = (rest: string) => {
+        const url = `/api/v1/projects/p1/git/${rest}`;
+        return url.match(annexServer.resolveAnnexHttpRoute('GET', url)?.pattern ?? /$^/)?.[2];
+      };
+      for (const name of Object.keys(reads)) expect([nameAt(name), nameAt(`${name}?agentId=a`)]).toEqual([name, name]);
+      for (const other of ['', 'inf', 'information', 'log/extra', 'stage']) expect(nameAt(other), other).toBeUndefined();
+    });
+
     it('#4001 selected Git routes use the registered target and refuse stale selection', async () => {
       const folder = await fsp.realpath(await fsp.mkdtemp(path.join(os.tmpdir(), 'annex-selected-git-')));
       execFileSync('git', ['init', '.'], { cwd: folder, stdio: 'ignore' });
@@ -8107,11 +7882,11 @@ describe('annex-server', () => {
         const target = { agentId: 'selected', expectedWorktreePath: folder };
         const qs = new URLSearchParams(target);
         expect(await ask('GET', `/api/v1/projects/${PROJECT.id}/git/info?${qs}`)).toMatchObject({ status: 200, body: { branch: 'selected' } });
-        expect(info).toHaveBeenCalledWith(folder);
+        expect(info).toHaveBeenCalledWith(folder, undefined);
         info.mockResolvedValueOnce({ branch: '', status: [], hasGit: true, statusError: 'timeout' } as any);
         expect(await ask('GET', `/api/v1/projects/${PROJECT.id}/git/info?${qs}`)).toMatchObject({ status: 200, body: { branch: '', status: [], hasGit: true, statusError: 'timeout' } });
         expect(await ask('GET', `/api/v1/projects/${PROJECT.id}/git/branch-changes?${qs}&counts=true`)).toMatchObject({ status: 200 });
-        expect(branch).toHaveBeenCalledWith(folder, undefined, true);
+        expect(branch).toHaveBeenCalledWith(folder, undefined, true, undefined);
         expect(await ask('POST', `/api/v1/projects/${PROJECT.id}/git/stage`, { ...target, path: 'agent.txt' })).toMatchObject({ status: 200, body: { ok: true } });
         expect(stage).toHaveBeenCalledExactlyOnceWith(folder, 'agent.txt');
         expect(await ask('POST', `/api/v1/projects/${PROJECT.id}/git/stage`, { ...target, expectedWorktreePath: '/stale', path: 'root.txt' })).toMatchObject({ status: 409, body: { error: 'git_target_changed' } });
@@ -10306,10 +10081,11 @@ describe('annex-server', () => {
         await startAndPair();
         await upgradeControl();
         expect(annexControl._inboundSocketForTesting(MEMBER.fingerprint)).toBeDefined();
-        expect(annexControl.canServe()).toBe(true);
+        const setTarget = vi.spyOn(annexControl, 'setControlTarget');
         annexServer.stop();
         expect(annexControl._inboundSocketForTesting(MEMBER.fingerprint)).toBeUndefined();
-        expect(annexControl.canServe()).toBe(false);
+        expect(setTarget.mock.calls).toEqual([[null]]);
+        setTarget.mockRestore();
       }, 15_000);
     });
   });

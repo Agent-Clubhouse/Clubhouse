@@ -1,7 +1,6 @@
 import { DELIVERY_RETRY_BASE_MS as RETRY_MS, DELIVERY_RETRY_MAX_MS as RETRY_MAX_MS, DELIVERY_RETRY_MAX_ATTEMPT } from './backoff-constants';
-import { backoff } from './timing';
-import { activeAgentLinks } from '../../shared/connection-grants';
-import { FederationRefusal } from '../../shared/dispatcher-federation-requests';
+import { backoff, pendingCall } from './timing';
+import { federationRefusalText } from '../../shared/dispatcher-federation-requests';
 import { federationRequestRouter } from './dispatcher-federation-policy';
 /**
  * Agents across machines (#3064, Annex Network stage 7).
@@ -30,31 +29,32 @@ import { AsyncLocalStorage } from 'async_hooks';
 import { randomUUID } from 'crypto';
 import { tel } from '../telemetry/facade';
 import { formatAgentAddress, parseAgentAddress, routeOf } from '../../shared/agent-address';
-import { WAKE_TOOL, localWakeOn, type AgentAddress as ConnectionEnd, type ConnectionDirection } from '../../shared/connection-grants';
+import { WAKE_TOOL, type AgentAddress as ConnectionEnd, type ConnectionDirection } from '../../shared/connection-grants';
 import type { McpToolResult } from './clubhouse-mcp/types';
 import * as annexPeers from './annex-peers';
 import {
-  AGENT_CALL_MAX_BYTES, directEpoch, directMember, isNetworkComputer, offlineAnswer, outgoingEpoch, pairedPeerLifetimes, remoteMachineOf, selfFingerprint,
+  AGENT_CALL_MAX_BYTES, AGENT_CALL_VERSION, CLOCK_SKEW_MS, directEpoch, directMember, isNetworkComputer, offlineAnswer, outgoingEpoch, pairedPeerLifetimes, peerOf, remoteMachineOf, selfFingerprint,
 } from './annex-agent-call-peers';
 import {
   createRemoteReads, type AuthorizedProjectCatalog, type DispatcherReadQuery, type DispatcherReadRequest, type ProjectCatalogQuery, type ProjectCatalogReadContext,
 } from './annex-remote-reads';
 import { onDevicePresenceChanged } from './annex-device-signal';
+import { createDirectionExchange } from './annex-direction-exchange';
+import { peersFor } from './annex-direction-rows';
 import { onPairingRenewed } from './annex-pairing-renewal';
 import { appLog } from './log-service';
+import { logFailure } from './log-failure';
 import { createPeerReconnectScheduler, type PeerReconnectScheduler, type PeerReconnectSubscription } from './peer-reconnect-scheduler';
-import { trackOperation } from './main-stall-monitor';
-import { createSettingsStore, type SettingsCommitPrecondition } from './settings-store';
-import { networkEnabled } from './annex-settings';
 import {
   boundedDeliveryResult, createAnnexDeliveryStore, DeliveryStoreError, deliveryFailure, deliveryHash, DELIVERY_MAX_AGE_MS, DELIVERY_RETENTION_MS,
   agentCallPayloadHash, validGroupAgentCallIntent, type GroupAgentCallIntent,
   type AnnexDeliveryStore, type DeliveryOutboxItem, type DurableAgentCall, type ReceiverDelivery, type SenderDelivery,
 } from './annex-delivery-store';
+import { isRecord, onlyKeys } from '../../shared/records';
+import { closedRecord, copyFields, listOf, matching, oneOf, openRecord, optional, text, whole, type Checked } from '../../shared/shapes';
 import type { AnnexCallContext, AnnexDeliveryEpoch, AnnexDeliveryFailure, AnnexDeliveryReceipt, AnnexDeliveryStatus, AuthenticatedAnnexOrigin } from '../../shared/annex-delivery';
 import {
-  connectionAuthority, connectionDirectionActive, getConnectionDirection, listAllConnectionDirections, onConnectionGrantsChanged, putConnectionDirection,
-  type ConnectionCommitPrecondition,
+  connectionAuthority, connectionDirectionActive, getConnectionDirection, listAllConnectionDirections, onConnectionGrantsChanged,
 } from './connection-grants-store';
 import type { GroupCallAdmission, GroupCallReceiver } from './annex-group-agent-calls';
 import type { WakeGrantAdmission, WakeGrantReceiver } from './annex-agent-wake-grants';
@@ -77,7 +77,6 @@ import { readHeldAgentIdentity, heldAgentIdentityKey, type HeldAgentIdentity } f
 import { peekCachedDurableConfig } from './agent-config';
 import * as heldPtyManager from './pty-manager';
 import { bindCreatedRecords, capturePairing, recordActive } from './pairing-bindings';
-import { exchangeConnectionDirections, receiveConnectionDirections, type ConnectionDirectionsReplicaPeer, type WireDirection } from './connection-directions-network';
 import { textResult } from './clubhouse-mcp/tool-result';
 
 export type { WireDirection } from './connection-directions-network';
@@ -85,7 +84,9 @@ export { AGENT_CALL_MAX_BYTES, isNetworkComputer, remoteMachineOf } from './anne
 export { DISPATCHER_READ_ARGS_MAX_BYTES, validDispatcherReadArgs } from './annex-remote-reads';
 export type { AuthorizedProjectCatalog, DispatcherReadQuery, DispatcherReadRequest, ProjectCatalogQuery, ProjectCatalogReadContext } from './annex-remote-reads';
 
-export const AGENT_CALL_VERSION = 1;
+export { AGENT_CALL_VERSION };
+export { directionSyncPaused, DIRECTIONS_PER_REQUEST, type DirectionSyncOutcome } from './annex-direction-exchange';
+export { rememberRemoteAgentName, remoteAgentName } from './annex-agent-names';
 
 /** Wake, across machines: a switch of its own on the connection, as each connection tool has (D232). */
 export { WAKE_TOOL };
@@ -109,12 +110,6 @@ export const READINESS_RETRY_MS = 15_000;
 export const CONNECTION_CHANGED_RETRY_MS = 5_000;
 const deliveryBackoff = backoff(RETRY_MS, RETRY_MAX_MS);
 const OUTBOX_MAX_TOTAL = 2000;
-/** Directions sent per request, and kept with any one other machine. */
-export const DIRECTIONS_PER_REQUEST = 200;
-const DIRECTIONS_PER_MACHINE = 1000;
-const NAMES_MAX = 2000;
-/** A copy dated further ahead than this is taken as made now: another machine's clock can't pin it forever. */
-const CLOCK_SKEW_MS = 5 * 60_000;
 /** How long a queued message refused as "not connected" is tried again, in case the link hasn't arrived there yet. */
 const NOT_CONNECTED_GRACE_MS = 10 * 60_000;
 
@@ -172,15 +167,24 @@ export function captureRemoteCallAdmission(targetId: string, tool: string, args:
   return check;
 }
 
+/** Whether `machine` is still paired under the keys, role, pairing and kind it has now. */
+function captureTrust(machine: string): () => boolean {
+  const trust = () => {
+    const peer = peerOf(machine);
+    return peer && deliveryHash([annexPeers.trustOf(peer), peer.kind]);
+  };
+  const original = trust();
+  return () => !!original && trust() === original;
+}
+
 function receiveWakeAdmission(machine: string, agentId: string, targetId: string, args: Record<string, unknown>): RemoteCallAdmission {
   const publication = captureControllerPublication(machine);
-  const trust = () => { const peer = annexPeers.listPeers().find(p => p.fingerprint.toLowerCase() === machine); return peer && JSON.stringify([annexPeers.trustOf(peer), peer.kind]); };
-  const originalTrust = trust();
+  const sameTrust = captureTrust(machine);
   const needsMessage = args.message !== undefined && args.message !== null;
   const from: ConnectionEnd = { agentId, machineId: machine };
   const to: ConnectionEnd = { agentId: targetId };
   const direction = deliveryHash(connectionAuthority(from, to));
-  return { targetId, tool: WAKE_TOOL, argsHash: deliveryHash(args), current: () => !!originalTrust && trust() === originalTrust && publication.current()
+  return { targetId, tool: WAKE_TOOL, argsHash: deliveryHash(args), current: () => sameTrust() && publication.current()
     && direction === deliveryHash(connectionAuthority(from, to))
     && directPermission(machine, agentId, targetId, WAKE_TOOL, true)
     && (!needsMessage || directPermission(machine, agentId, targetId, 'send_message', true)) };
@@ -228,10 +232,10 @@ export type AgentToolRunner = (tool: string, targetId: string, callerId: string,
 type DescribeAgent = (agentId: string) => Promise<{ name: string; projectName?: string } | undefined>;
 const describeNothing: DescribeAgent = async () => undefined;
 
+/** What the running service was started with; empty while it is stopped. */
+let service: Partial<StartAgentCallsOptions> = {};
 let transport: AgentCallTransport | null = null;
 let runTool: AgentToolRunner | null = null;
-let groupReceiver: GroupCallReceiver | undefined;
-let wakeReceiver: WakeGrantReceiver | undefined;
 let heldRecipient: HeldMessageRecipient | undefined;
 let heldQueue: HeldAgentDeliveryQueue | undefined;
 let heldTimer: ReturnType<typeof setTimeout> | undefined;
@@ -285,38 +289,26 @@ const pendingGroupCalls = new Map<string, { hash: string; admission: GroupCallAd
 const sourceGroupCalls = new Map<string, { hash: string; callerId: string; current(): boolean; authorize(): boolean | Promise<boolean>; dispose?(): void; busy: boolean; requestIds?: string[]; expiresAt?: string }>();
 const savedMemberPairings = pairedPeerLifetimes();
 const wakePairings = pairedPeerLifetimes();
-let configReader: StartAgentCallsOptions['configReader'];
-let projectReader: StartAgentCallsOptions['projectReader'];
-let actionsReader: StartAgentCallsOptions['actionsReader'];
-let dispatcherReader: StartAgentCallsOptions['dispatcherReader'];
-let describeLocalAgent: DescribeAgent = describeNothing;
-let nameOfLocalSender: ((agentId: string) => string | undefined) | undefined;
+
 export interface DispatcherAgentCallReceiver {
   isTarget(id: string): boolean;
   isAvailable(id: string): boolean;
   duplicate?(origin: { machineId: string; agentId: string }, args: Record<string, unknown>, tool: string): Promise<void>;
   receive(request: { origin: AuthenticatedAnnexOrigin; targetId: string; deliveryId: string; cause: AnnexCallContext; tool: string; args: Record<string, unknown> }): Promise<AgentToolRunResult>;
 }
-let remoteDispatcher: DispatcherAgentCallReceiver | undefined;
 let lifecycle = 0;
-let federation: StartAgentCallsOptions['federation'];
-export function federationControllerForShare(): unknown { return federation?.local(); }
+export function federationControllerForShare(): unknown { return service.federation?.local(); }
 
 /** Pairing and service incarnation that authenticated this publication. */
 export function captureControllerPublication(machine: string): FederationPublicationGuard {
   const generation = lifecycle;
-  const owner = federation;
+  const owner = service.federation;
   const epoch = Object.freeze(outgoingEpoch(machine));
-  return { epoch, current: () => generation === lifecycle && owner === federation && isNetworkComputer(machine)
+  return { epoch, current: () => generation === lifecycle && owner === service.federation && isNetworkComputer(machine)
     && deliveryHash(epoch) === deliveryHash(outgoingEpoch(machine)) };
 }
-function publicationEpochMatches(raw: unknown, expected: AnnexDeliveryEpoch): boolean {
-  const epoch = raw as AnnexDeliveryEpoch | null;
-  return !!epoch && epoch.sender === expected.receiver && epoch.receiver === expected.sender;
-}
 
-
-const describe = (agentId: string) => describeLocalAgent(agentId).catch((): undefined => undefined);
+const describe = (agentId: string) => (service.describeLocalAgent ?? describeNothing)(agentId).catch((): undefined => undefined);
 
 // ── Limits ─────────────────────────────────────────────────────────────────
 
@@ -346,8 +338,6 @@ export type AgentCallBody = DurableAgentCall;
 type OutboxItem = DeliveryOutboxItem;
 /** `notReady`: the receiver hasn't published what this needs yet (#3829); nothing was sent and it waits, until expiry. */
 type DeliveryAuthorization = { allowed: true } | { allowed: false; reason: string; notReady?: true };
-let authorizeQueuedCall: ((item: OutboxItem) => Promise<DeliveryAuthorization>) | undefined;
-let onDeliveryFailure: ((notice: AnnexDeliveryFailure) => Promise<boolean | void>) | undefined;
 
 const payloadHash = agentCallPayloadHash;
 const queuedResult = (callId: string, message: string): McpToolResult => {
@@ -368,7 +358,7 @@ const deliveryLane = (body: AgentCallBody) => JSON.stringify([body.from.agentId,
 /** Version 1 is the atomic claim/receipt protocol, not an assertion by the calling agent. */
 export function agentDeliveryCapabilities(): { deliveryVersion: 1; receiptBoundary: 'runtime-accepted'; groupCallVersion?: 1; wakeGrantVersion?: 1; heldMessageVersion?: 1 } {
   deliveries.get();
-  return { deliveryVersion: 1, receiptBoundary: 'runtime-accepted', ...(groupReceiver && { groupCallVersion: 1 as const }), ...(wakeReceiver && { wakeGrantVersion: 1 as const }), ...(heldRecipient && { heldMessageVersion: 1 as const }) };
+  return { deliveryVersion: 1, receiptBoundary: 'runtime-accepted', ...(service.groupReceiver && { groupCallVersion: 1 as const }), ...(service.wakeReceiver && { wakeGrantVersion: 1 as const }), ...(heldRecipient && { heldMessageVersion: 1 as const }) };
 }
 
 /** Status-only reconciliation. Delivered describes the tool boundary, never model execution. */
@@ -379,28 +369,22 @@ export interface DirectCallDisposition {
 }
 
 /** Main-owned GET parameters, selected from retained provenance, never new tool input. */
-export interface DirectCallReceiptQuery {
-  callId: string;
-  callerId: string;
-  targetId: string;
-  epoch: AnnexDeliveryEpoch;
-  payloadHash: string;
-}
+const isId = text(200, 1);
+const isLocalId = (value: unknown): value is string => isId(value) && !value.includes('@');
+const isReceiptQuery = closedRecord({
+  callId: isId, callerId: isLocalId, targetId: isLocalId, payloadHash: matching(/^[a-f0-9]{64}$/),
+  epoch: (value: unknown): value is AnnexDeliveryEpoch => directEpoch(value) && onlyKeys(value, ['sender', 'receiver']),
+});
+export type DirectCallReceiptQuery = Checked<typeof isReceiptQuery>;
 
 export function parseHeldMessageQuery(raw: unknown): DirectCallReceiptQuery | null {
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
-  const query = raw as DirectCallReceiptQuery;
-  if (Object.keys(query).some(key => !['callId', 'callerId', 'targetId', 'epoch', 'payloadHash'].includes(key))
-    || [query.callId, query.callerId, query.targetId].some(value => typeof value !== 'string' || !value || value.length > 200 || value.includes('@'))
-    || typeof query.payloadHash !== 'string' || !/^[a-f0-9]{64}$/.test(query.payloadHash) || !directEpoch(query.epoch)
-    || Object.keys(query.epoch).some(key => !['sender', 'receiver'].includes(key))) return null;
-  return structuredClone(query);
+  return isReceiptQuery(raw) && isLocalId(raw.callId) ? structuredClone(raw) : null;
 }
 
 /** Source reauthorization for the original peer; an Ask receipt is atomically consumed once. */
 export async function checkHeldMessageForPeer(machine: string, raw: unknown, current: () => void, bindPublication?: (check: () => void) => void): Promise<boolean> {
   current();
-  const query = parseHeldMessageQuery(raw), store = deliveries, owner = authorizeQueuedCall, generation = lifecycle;
+  const query = parseHeldMessageQuery(raw), store = deliveries, owner = service.authorizeQueuedCall, generation = lifecycle;
   if (!query || !directMember(machine) || !owner) return false;
   const item = store.get().outbox.find(item => item.id === query.callId && item.machine === machine && item.body.heldMessage
     && item.body.from.agentId === query.callerId && item.body.to === query.targetId && payloadHash(item.body) === query.payloadHash
@@ -418,12 +402,12 @@ export async function checkHeldMessageForPeer(machine: string, raw: unknown, cur
     try { return !!saved?.heldSender && deliveryHash(readHeldAgentIdentity(saved.heldSender.projectPath, query.callerId)) === deliveryHash(saved.heldSender); }
     catch { /* telemetry-exempt: unreadable saved identity cannot authorize delivery. */ return false; }
   };
-  const permitted = generation === lifecycle && store === deliveries && owner === authorizeQueuedCall && revision === getAgentGrantRevision(query.callerId)
+  const permitted = generation === lifecycle && store === deliveries && owner === service.authorizeQueuedCall && revision === getAgentGrantRevision(query.callerId)
     && directMember(machine) && deliveryHash(query.epoch) === deliveryHash(outgoingEpoch(machine)) && allowed.allowed
     && !!original && !original.heldCancellation && payloadHash(original.body) === query.payloadHash && senderCurrent(original);
   const assertCurrent = () => {
     current(); const saved = store.get().outbox.find(value => value.id === item.id);
-    if (generation !== lifecycle || store !== deliveries || owner !== authorizeQueuedCall || revision !== getAgentGrantRevision(query.callerId)
+    if (generation !== lifecycle || store !== deliveries || owner !== service.authorizeQueuedCall || revision !== getAgentGrantRevision(query.callerId)
       || !directMember(machine) || deliveryHash(query.epoch) !== deliveryHash(outgoingEpoch(machine)) || !saved || saved.heldCancellation || payloadHash(saved.body) !== query.payloadHash
       || !senderCurrent(saved) || directionHash !== deliveryHash(connectionAuthority({ agentId: query.callerId }, { agentId: query.targetId, machineId: machine }))
       || item.heldApprovalReceipt && (Date.parse(item.heldApprovalReceipt.expiresAt) <= Date.now() || !saved.heldSender || item.heldApprovalReceipt.senderPolicyHash !== heldMessageSavedPolicyHash(saved.heldSender.projectPath, query.callerId))) throw new Error('held_message_authority_retired');
@@ -543,7 +527,7 @@ function createHeldQueue(recipient: HeldMessageRecipient): HeldAgentDeliveryQueu
       const target = scopes.get(record)?.target; check();
       let active = true;
       try {
-        return await remoteCallers.run({ name: body.from.name, machineName: annexPeers.listPeers().find(peer => peer.fingerprint.toLowerCase() === held.machine)?.alias ?? 'another computer',
+        return await remoteCallers.run({ name: body.from.name, machineName: peerOf(held.machine)?.alias ?? 'another computer',
           machineId: held.machine, agentId: body.from.agentId, deliveryId: body.callId, context: body.context ?? { rootId: body.callId, depth: 0 },
           ...(body.from.projectName && { projectName: body.from.projectName }), ...(target?.name && { targetName: target.name }),
           admission: { heldMessage: true, targetId: body.to, tool: body.tool, argsHash: deliveryHash(body.args), current: () => { try { if (!active) return false; check(); return true; } catch { /* telemetry-exempt: retired authority refuses native input. */ return false; } } },
@@ -587,7 +571,7 @@ function directPermission(machine: string, caller: string, target: string, tool:
   // A retained claim does not confer a link or permission. Unrepresented
   // Dispatcher policy cannot be inferred from its earlier successful call.
   if (!remoteDirectionPermits(direction, tool, () => !!federationDirection(from, to))) return false;
-  if (incoming && remoteDispatcher?.isTarget(target) && !remoteDispatcher.isAvailable(target)) return false;
+  if (incoming && service.remoteDispatcher?.isTarget(target) && !service.remoteDispatcher.isAvailable(target)) return false;
   return true;
 }
 
@@ -631,13 +615,8 @@ export async function reconcileDirectCall(callerId: string, callId: string,
 }
 
 /** Missing provenance (all legacy claims) is deliberately not a receipt authorization. */
-export function receiveDirectCallReceipt(senderMachine: string, raw: unknown, now = Date.now()): DirectCallDisposition | undefined {
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
-  const query = raw as DirectCallReceiptQuery;
-  if (Object.keys(query).some((key) => !['callId', 'callerId', 'targetId', 'epoch', 'payloadHash'].includes(key))
-    || [query.callId, query.callerId, query.targetId].some((id) => typeof id !== 'string' || !id || id.length > 200)
-    || query.callerId.includes('@') || query.targetId.includes('@') || !directEpoch(query.epoch)
-    || Object.keys(query.epoch).some((key) => !['sender', 'receiver'].includes(key)) || !/^[a-f0-9]{64}$/.test(query.payloadHash)) return undefined;
+export function receiveDirectCallReceipt(senderMachine: string, query: unknown, now = Date.now()): DirectCallDisposition | undefined {
+  if (!isReceiptQuery(query)) return undefined;
   const machine = senderMachine.toLowerCase();
   if (!directMember(machine)) return undefined;
   const epoch = outgoingEpoch(machine);
@@ -691,7 +670,7 @@ export function getDelivery(callerId: string, callId: string): AnnexDeliveryStat
 /** Read-only requests to and from other computers. They use this service's transport and limits, never its ledger. */
 const remoteReads = createRemoteReads({
   transport: () => transport,
-  readers: () => ({ projectReader, actionsReader, dispatcherReader }),
+  readers: () => service,
   capturePublication: captureControllerPublication,
   admit: key => hit(key, RATE_LIMIT.windowMs, RATE_LIMIT.calls, Date.now()),
   runAs: (caller, run) => remoteCallers.run(caller, run),
@@ -772,15 +751,14 @@ export async function forwardPreparedAgentCall(callerId: string, targetId: strin
   const machineName = transport.machineName(machine) ?? 'the other computer';
   if (authorize) {
     const check = authorize;
-    const trust = () => { const peer = annexPeers.listPeers().find(p => p.fingerprint.toLowerCase() === machine); return peer && JSON.stringify([annexPeers.trustOf(peer), peer.kind]); };
-    const originalTrust = trust();
-    authorize = () => !!originalTrust && trust() === originalTrust && check();
+    const sameTrust = captureTrust(machine);
+    authorize = () => sameTrust() && check();
   }
   if (!isNetworkComputer(machine)) return textResult(`${machineName} is not in this computer's Annex Network, so its agents can't be reached from here.`, true);
   // A connection made under an earlier pairing with that computer sends nothing until the person turns it back on here.
   const saved = federationDirection({ agentId: callerId }, { agentId: to, machineId: machine }) ? undefined : getConnectionDirection({ agentId: callerId }, { agentId: to, machineId: machine });
   if (saved && !connectionDirectionActive(saved)) return textResult(`This connection was made before ${machineName} was removed or paired again, so it is off. Turn it back on in the Connections card.`, true);
-  if (context !== undefined && !validContext(context)) return textResult('The trusted Annex causal context is invalid.', true);
+  if (context !== undefined && !isContext(context)) return textResult('The trusted Annex causal context is invalid.', true);
   args = structuredClone(args);
   if (context) context = structuredClone(context);
   const controllerLink = federationDirection({ agentId: callerId }, { agentId: to, machineId: machine })
@@ -797,14 +775,13 @@ export async function forwardPreparedAgentCall(callerId: string, targetId: strin
   // The caller's key identifies admission before a new causal root is created.
   // Keep the legacy empty root slot so existing ordinary-agent keys retain their IDs.
   // Keep the first context in the ledger even after its outbox entry is removed.
-  let callId = wake?.callId ?? (QUEUED_TOOLS.has(tool) && (args.idempotency_key !== undefined || args.task_id !== undefined)
-    ? deliveryHash([self, callerId, machine, to, tool, args.idempotency_key ?? args.task_id, undefined, epoch])
-    // A keyed management call (#4011): scoped to sender, target, tool and epoch; never queued or replayed from an outbox.
-    : FEDERATION_MANAGEMENT_TOOLS.has(tool) && args.idempotency_key !== undefined
-      ? deliveryHash(['federation-management', self, callerId, machine, to, tool, args.idempotency_key, epoch])
-      : randomUUID());
   const sourceKey = QUEUED_TOOLS.has(tool) && (args.idempotency_key !== undefined || args.task_id !== undefined)
     ? deliveryHash([self, callerId, machine, to, tool, args.idempotency_key ?? args.task_id, undefined, epoch]) : undefined;
+  // A keyed management call (#4011): scoped to sender, target, tool and epoch; never queued or replayed from an outbox.
+  // It keeps one fixed root, so the same key in a later turn is the same call.
+  const fixedRoot = FEDERATION_MANAGEMENT_TOOLS.has(tool) && args.idempotency_key !== undefined;
+  let callId = wake?.callId ?? sourceKey ?? (fixedRoot
+    ? deliveryHash(['federation-management', self, callerId, machine, to, tool, args.idempotency_key, epoch]) : randomUUID());
   const keyed = sourceKey && deliveries.get().deliveries.find(record => record.idempotencyKeyHash === sourceKey || record.callId === sourceKey);
   const heldIssuedAt = new Date().toISOString();
   if (keyed) callId = keyed.callId;
@@ -812,11 +789,9 @@ export async function forwardPreparedAgentCall(callerId: string, targetId: strin
   const previous = QUEUED_TOOLS.has(tool) ? deliveries.get().deliveries.find((r) => r.callId === callId) : undefined;
   const retainedContext = wake?.body?.context ?? previous?.context ?? deliveries.get().outbox.find((item) => item.id === callId)?.body.context
     ?? (previous ? { rootId: callId, depth: 0 } : undefined);
-  // A keyed management call keeps one fixed root (#4011), so the same key in a later turn is the same call.
-  const fixedRoot = FEDERATION_MANAGEMENT_TOOLS.has(tool) && args.idempotency_key !== undefined;
   if (!retainedContext && !context && !fixedRoot) {
     try { context = resolveCause?.(args); }
-    catch (err) { return textResult(err instanceof FederationRefusal ? JSON.stringify({ error: err.details() }) : err instanceof Error ? err.message : String(err), true); } // telemetry-exempt: invalid ancestry selection is returned to the caller
+    catch (err) { return textResult(federationRefusalText(err), true); } // telemetry-exempt: invalid ancestry selection is returned to the caller
   }
   context = fixedRoot ? { rootId: callId, depth: 0 } : retainedContext ?? context ?? { rootId: callId, depth: 0 };
   delete args.caused_by; // Local selector is not remote task data or part of idempotent payload identity.
@@ -824,13 +799,13 @@ export async function forwardPreparedAgentCall(callerId: string, targetId: strin
   const body: AgentCallBody = {
     v: AGENT_CALL_VERSION,
     callId,
-    from: { agentId: callerId, name: nameOfLocalSender?.(callerId) ?? sender?.name ?? callerId, ...(sender?.projectName && { projectName: sender.projectName }) },
+    from: { agentId: callerId, name: service.nameOfLocalSender?.(callerId) ?? sender?.name ?? callerId, ...(sender?.projectName && { projectName: sender.projectName }) },
     to,
     tool,
     args,
     epoch,
+    context,
   };
-  body.context = context ?? { rootId: body.callId, depth: 0 };
   if (args.hold_if_sleeping === true) {
     if (tool !== 'send_message' || controllerLink || !directEpoch(epoch)) return textResult('Held delivery is available only for an ordinary remote agent message.', true);
     body.heldMessage = previous?.heldMessage ?? { version: 1, issuedAt: heldIssuedAt };
@@ -852,7 +827,7 @@ export async function forwardPreparedAgentCall(callerId: string, targetId: strin
     admit: async () => {
       if (controllerLink && LOOP_TOOLS.has(tool)) {
         try { await federationRequestRouter()?.before(callerId, machine, to, context, args, tool); }
-        catch (err) { return { result: textResult(err instanceof FederationRefusal ? JSON.stringify({ error: err.details() }) : err instanceof Error ? err.message : String(err), true) }; }
+        catch (err) { return { result: textResult(federationRefusalText(err), true) }; }
       }
       // Counted here too, so the limit holds for messages both ways (D233).
       if (LOOP_TOOLS.has(tool) && !hit(pairKey({ machine: self, agentId: callerId }, { machine, agentId: to }), LOOP_LIMIT.windowMs, LOOP_LIMIT.messages, now)) return { result: textResult(LOOP_MESSAGE, true) };
@@ -922,8 +897,7 @@ export async function forwardWakeAgentCall(callerId: string, targetId: string, t
     admit: () => {
       const machine = remoteMachineOf(targetId), owner = transport, store = deliveries, self = selfFingerprint(), generation = lifecycle;
       if (!machine || !self || !owner || !/^[A-Za-z0-9_.:-]{1,200}$/.test(callId)) return { result: failure('invalid_wake_call') };
-      if (options.requestIds && (!Array.isArray(options.requestIds) || !options.requestIds.length || options.requestIds.length > 2
-        || options.requestIds.some(id => typeof id !== 'string' || !id || id.length > 200))) return { result: failure('invalid_wake_approval') };
+      if (options.requestIds && (!isApproval(options.requestIds) || !options.requestIds.length)) return { result: failure('invalid_wake_approval') };
       if (held) {
         if (wakeCallFollowUpRefusal(callerId, targetId, args, callId) || !options.requestIds
           || deliveryHash([...options.requestIds].sort()) !== deliveryHash([...(held.requestIds ?? [])].sort())) return { result: failure('wake_follow_up_unavailable') };
@@ -933,11 +907,10 @@ export async function forwardWakeAgentCall(callerId: string, targetId: string, t
         if (options.callId || options.requestIds || !options.authorize || !options.current) return { result: failure('wake_follow_up_unavailable') };
         if (sourceWakeCalls.size >= WAKE_CALL_LIMIT) return { result: failure('wake_call_capacity') };
         const publication = captureControllerPublication(machine), pairing = wakePairings.capture(machine);
-        const trust = () => { const peer = annexPeers.listPeers().find(peer => peer.fingerprint.toLowerCase() === machine); return peer && deliveryHash([annexPeers.trustOf(peer), peer.kind]); };
-        const originalTrust = trust(), connectionGeneration = owner.connectionGeneration?.(machine), direction = deliveryHash(connectionAuthority({ agentId: callerId }, { agentId: parseAgentAddress(targetId).agentId, machineId: machine }));
+        const sameTrust = captureTrust(machine), connectionGeneration = owner.connectionGeneration?.(machine), direction = deliveryHash(connectionAuthority({ agentId: callerId }, { agentId: parseAgentAddress(targetId).agentId, machineId: machine }));
         const originalCurrent = options.current;
         const current = () => self === selfFingerprint() && owner === transport && store === deliveries && generation === lifecycle
-          && publication.current() && pairing.current() && !!originalTrust && trust() === originalTrust && directMember(machine)
+          && publication.current() && pairing.current() && sameTrust() && directMember(machine)
           && owner.connectionGeneration?.(machine) === connectionGeneration
           && direction === deliveryHash(connectionAuthority({ agentId: callerId }, { agentId: parseAgentAddress(targetId).agentId, machineId: machine }))
           && originalCurrent();
@@ -1082,7 +1055,7 @@ async function send(machine: string, body: AgentCallBody, machineName: string, a
       return textResult(refusal.message, true);
     }
   } catch (err) {
-    appLog('core:annex', 'warn', 'An agent call to another machine failed', { meta: { tool: body.tool, error: err instanceof Error ? err.message : String(err) } });
+    logFailure('core:annex', 'An agent call to another machine failed', err, { tool: body.tool });
   }
   if (isReadTool(body.tool)) return textResult(`No usable reply to the read from ${machineName}. Try again when the connection is available.`, true);
   return textResult(JSON.stringify({
@@ -1155,27 +1128,21 @@ function logFlushError(err: unknown): void {
 }
 
 let notifyingFailures: Promise<void> | undefined;
-let noticeRetryTimer: ReturnType<typeof setTimeout> | undefined;
+const noticeRetry = pendingCall(() => void notifyFailures().catch(logFlushError));
 
 function notifyFailures(): Promise<void> {
   if (notifyingFailures) return notifyingFailures;
   const pending = deliverFailureNotices().finally(() => {
     if (notifyingFailures !== pending) return;
     notifyingFailures = undefined;
-    if (onDeliveryFailure && !noticeRetryTimer && deliveries.get().deliveries.some((r) => r.failureNotified === false)) {
-      noticeRetryTimer = setTimeout(() => {
-        noticeRetryTimer = undefined;
-        void notifyFailures().catch(logFlushError);
-      }, RETRY_MS);
-      noticeRetryTimer.unref?.();
-    }
+    if (service.onDeliveryFailure && deliveries.get().deliveries.some((r) => r.failureNotified === false)) noticeRetry.start(RETRY_MS);
   });
   notifyingFailures = pending;
   return pending;
 }
 
 async function deliverFailureNotices(): Promise<void> {
-  const callback = onDeliveryFailure;
+  const callback = service.onDeliveryFailure;
   const store = deliveries;
   if (!callback) return;
   for (const status of store.get().deliveries.filter((r) => r.failureNotified === false)) {
@@ -1279,7 +1246,7 @@ async function syncThenFlush(machine: string): Promise<void> {
     else if (waitingFor(machine).length > 0) retryLater(machine);
   } catch (err) {
     // telemetry-exempt: logged; the next connect or retry tries again.
-    appLog('core:annex', 'warn', 'Could not catch up with another machine', { meta: { error: err instanceof Error ? err.message : String(err) } });
+    logFailure('core:annex', 'Could not catch up with another machine', err);
     if (generation === lifecycle && waitingFor(machine).length > 0) retryLater(machine);
   }
 }
@@ -1327,7 +1294,7 @@ export async function flushOutbox(machine: string): Promise<void> {
 async function flushOutboxPass(machine: string, generation: number): Promise<void> {
   if (!transport || generation !== lifecycle) return;
   const session = transport;
-  const authorize = authorizeQueuedCall;
+  const authorize = service.authorizeQueuedCall;
   await expireHeldSourceMessages(machine);
   if (generation !== lifecycle) return;
   // One deferred head per lane per pass. An all-busy machine waits for its
@@ -1425,10 +1392,6 @@ async function flushOutboxPass(machine: string, generation: number): Promise<voi
         continue;
       }
       const pairingNow = capturePairing(machine);
-      if (federationDirection({ agentId: item.body.from.agentId }, { agentId: item.body.to, machineId: machine }) && federationRequestRouter()?.allowed(machine, item.body.args, item.body.tool) === false) {
-        await finishDelivery(item, 'refused', textResult('The controller connection is paused after a fixed limit was reached.', true), 'controller_link_paused');
-        continue;
-      }
       const authorization = authorize ? await authorize(item) : { allowed: false as const, reason: 'Sender authorization is unavailable; this delivery cannot be sent.' };
       if (generation !== lifecycle) return;
       if (authorization.allowed === false) {
@@ -1456,7 +1419,7 @@ async function flushOutboxPass(machine: string, generation: number): Promise<voi
       catch (err) {
         tel.exception(Object.assign(new Error('annex_delivery_capability_failed'), { stack: undefined }), { origin: 'main', handled: true });
         if (generation !== lifecycle) return;
-        appLog('core:annex', 'warn', 'Could not negotiate durable agent delivery', { meta: { error: err instanceof Error ? err.message : String(err) } });
+        logFailure('core:annex', 'Could not negotiate durable agent delivery', err);
         // A check the old connection dropped says nothing about the new one.
         const retry = session.connectionGeneration?.(machine) !== negotiatedOn ? CONNECTION_CHANGED_RETRY_MS : RETRY_MS;
         await deliveries.update((file) => {
@@ -1512,7 +1475,7 @@ async function flushOutboxPass(machine: string, generation: number): Promise<voi
         response = await session.post(machine, '/api/v1/network/agent-call', item.body as unknown as Record<string, unknown>);
       } catch (err) {
         tel.exception(Object.assign(new Error('annex_delivery_transport_failed'), { stack: undefined }), { origin: 'main', handled: true });
-        appLog('core:annex', 'warn', 'A durable agent delivery attempt failed', { meta: { callId: item.id, error: err instanceof Error ? err.message : String(err) } });
+        logFailure('core:annex', 'A durable agent delivery attempt failed', err, { callId: item.id });
       }
       if (generation !== lifecycle) return;
       const stillWaiting = deliveries.get().outbox.find(value => value.id === item.id);
@@ -1613,17 +1576,16 @@ export function forwardGroupAgentCall(callerId: string, targetId: string, group:
       const machine = remoteMachineOf(targetId), owner = transport, store = deliveries, self = selfFingerprint();
       if (!self || !machine || !owner || !validGroupAgentCallIntent(group) || !/^[A-Za-z0-9_.:-]{1,200}$/.test(callId)
         || !/^[A-Za-z0-9_.:-]{1,200}$/.test(callerId)) return { result: failure('not_sent', 'invalid_group_call') };
-      if (options.requestIds && (!Array.isArray(options.requestIds) || !options.requestIds.length || options.requestIds.length > 2
-        || options.requestIds.some(id => typeof id !== 'string' || !id || id.length > 200))) return { result: failure('not_sent', 'invalid_group_approval') };
+      if (options.requestIds && (!isApproval(options.requestIds) || !options.requestIds.length)) return { result: failure('not_sent', 'invalid_group_approval') };
       const publication = captureControllerPublication(machine), generation = lifecycle;
       if (!directEpoch(publication.epoch)) return { result: failure('not_sent', 'pairing_unverified') };
       const pairing = savedMemberPairings.capture(machine);
-      const trust = () => { const peer = annexPeers.listPeers().find(peer => peer.fingerprint.toLowerCase() === machine); return peer && deliveryHash(annexPeers.trustOf(peer)); };
+      const trust = () => { const peer = peerOf(machine); return peer && deliveryHash(annexPeers.trustOf(peer)); };
       const originalTrust = trust();
       const previous = store.get().deliveries.find(record => record.callId === callId);
       const freshCurrent = () => self === selfFingerprint() && owner === transport && store === deliveries && generation === lifecycle && publication.current()
         && pairing.current() && !!originalTrust && trust() === originalTrust && directMember(machine) && owner.connected(machine) && (options.current?.() ?? true);
-      const body: AgentCallBody = { v: AGENT_CALL_VERSION, callId, from: { agentId: callerId, name: nameOfLocalSender?.(callerId) ?? callerId },
+      const body: AgentCallBody = { v: AGENT_CALL_VERSION, callId, from: { agentId: callerId, name: service.nameOfLocalSender?.(callerId) ?? callerId },
         to: parseAgentAddress(targetId).agentId, tool, args: structuredClone(args), group: structuredClone(group), epoch: { ...publication.epoch }, groupIssuedAt: previous?.queuedAt ?? new Date().toISOString() };
       if (options.requestIds) body.groupApproval = [...options.requestIds];
       const hash = payloadHash(body);
@@ -1777,13 +1739,13 @@ async function executeIdempotentReceive<Admission>(template: IdempotentReceiveTe
 
 function receiveGroupAgentCall(machine: string, body: AgentCallBody, authority?: GroupCallRequestAuthority): Promise<AgentCallOutcome> {
   try {
-    const owner = groupReceiver, store = deliveries, generation = lifecycle;
+    const owner = service.groupReceiver, store = deliveries, generation = lifecycle;
     const refuse = (error: string): AgentCallRefusal => ({ status: 403, error, message: 'This group call is unavailable or no longer authorized.' });
     if (!owner || !authority?.key || !directEpoch(body.epoch)) return Promise.resolve(refuse('group_calls_unavailable'));
     const age = Date.now() - Date.parse(body.groupIssuedAt ?? '');
     if (!Number.isFinite(age) || age < -CLOCK_SKEW_MS || age >= DELIVERY_MAX_AGE_MS) return Promise.resolve(refuse('group_call_expired'));
     const key = `${machine}/${deliveryHash(outgoingEpoch(machine))}/${body.callId}`, hash = payloadHash(body);
-    const check = () => { authority.assertRequest(); if (owner !== groupReceiver || store !== deliveries || generation !== lifecycle) throw new Error('group_call_service_retired'); };
+    const check = () => { authority.assertRequest(); if (owner !== service.groupReceiver || store !== deliveries || generation !== lifecycle) throw new Error('group_call_service_retired'); };
     return executeIdempotentReceive<NonNullable<ReturnType<typeof pendingGroupCalls.get>>>({
       key, hash, store,
       validate: () => {
@@ -1828,7 +1790,7 @@ function receiveGroupAgentCall(machine: string, body: AgentCallBody, authority?:
           }, Date.now(), { prepare: async () => { current(); }, check: current });
           claimed = true;
           current();
-          const caller: RemoteCaller = { name: body.from.name, machineName: annexPeers.listPeers().find(peer => peer.fingerprint.toLowerCase() === machine)?.alias ?? 'another computer',
+          const caller: RemoteCaller = { name: body.from.name, machineName: peerOf(machine)?.alias ?? 'another computer',
             machineId: machine, agentId: body.from.agentId, deliveryId: body.callId, context: body.context ?? { rootId: body.callId, depth: 0 } };
           const result = await remoteCallers.run(caller, () => withSettingsSurface('mcp', formatAgentAddress({ agentId: body.from.agentId, machine }),
             () => original.admission.run(current, body.groupApproval)));
@@ -1872,7 +1834,7 @@ const seenCalls = new Map<string, { hash: string; outcome: Promise<AgentCallOutc
 /** A known pending Ask alone can continue; a missing in-memory lease never rebinds it. */
 function receiveWakeAgentCall(machine: string, body: AgentCallBody, authority?: GroupCallRequestAuthority): Promise<AgentCallOutcome> {
   try {
-    const owner = wakeReceiver, store = deliveries, generation = lifecycle, run = runTool, self = selfFingerprint();
+    const owner = service.wakeReceiver, store = deliveries, generation = lifecycle, run = runTool, self = selfFingerprint();
     const refusal = (error: string): AgentCallRefusal => ({ status: 403, error, message: 'This wake is unavailable or no longer authorized. Nothing was started.' });
     if (!owner || !run || !self || !authority?.key) return Promise.resolve(refusal('wake_grants_unavailable'));
     const issuedAt = body.wake?.issuedAt ?? new Date().toISOString();
@@ -1899,7 +1861,7 @@ function receiveWakeAgentCall(machine: string, body: AgentCallBody, authority?: 
           const network = receiveWakeAdmission(machine, body.from.agentId, body.to, body.args), pairing = wakePairings.capture(machine);
           const original = () => {
             authority.assertOperation();
-            if (owner !== wakeReceiver || store !== deliveries || generation !== lifecycle || !pairing.current() || !isNetworkComputer(machine) || !network.current()) throw new Error('wake_authorization_retired');
+            if (owner !== service.wakeReceiver || store !== deliveries || generation !== lifecycle || !pairing.current() || !isNetworkComputer(machine) || !network.current()) throw new Error('wake_authorization_retired');
           };
           try {
             const admission = owner.capture(machine, body, original);
@@ -1949,7 +1911,7 @@ function receiveWakeAgentCall(machine: string, body: AgentCallBody, authority?: 
             const target = await describe(body.to);
             current();
             execution = true; started = true;
-            const caller: RemoteCaller & { admission: RemoteCallAdmission } = { name: body.from.name, machineName: annexPeers.listPeers().find(peer => peer.fingerprint.toLowerCase() === machine)?.alias ?? 'another computer',
+            const caller: RemoteCaller & { admission: RemoteCallAdmission } = { name: body.from.name, machineName: peerOf(machine)?.alias ?? 'another computer',
               ...(body.from.projectName && { projectName: body.from.projectName }), ...(target?.name && { targetName: target.name }),
               machineId: machine, agentId: body.from.agentId, deliveryId: body.callId, context: body.context ?? { rootId: body.callId, depth: 0 },
               admission: { ...original.network,
@@ -2046,56 +2008,36 @@ function receiveHeldMessage(machine: string, body: AgentCallBody, authority?: Gr
   }
 }
 
+const isApproval = listOf(isId, 2);
+const isIssued = (value: unknown): value is string => text(100, 1)(value) && Number.isFinite(Date.parse(value));
+const isIntent = closedRecord({ version: oneOf(1), issuedAt: isIssued });
+const isContext = closedRecord({ rootId: isId, depth: whole(0), parentId: optional(isId) });
+const senderFields = { agentId: isLocalId, name: isId, projectName: optional(isId) };
+const callFields = {
+  v: oneOf(AGENT_CALL_VERSION), callId: isId, to: isId, tool: text(100, 1), args: isRecord, from: openRecord(senderFields),
+  context: optional(isContext), epoch: optional(closedRecord({ sender: isId, receiver: isId })),
+  group: optional(validGroupAgentCallIntent), groupApproval: optional(isApproval), groupIssuedAt: optional(isIssued),
+  wake: optional(isIntent), wakeApproval: optional(isApproval), heldMessage: optional(isIntent),
+};
+const isCall = openRecord(callFields);
+
+/** A copy of the call's own fields, or null when it isn't one. A group, wake or held call has no other fields. */
 function parseBody(raw: unknown): AgentCallBody | null {
-  if (!raw || typeof raw !== 'object') return null;
-  const b = raw as Record<string, unknown>;
-  const from = b.from as Record<string, unknown> | undefined;
-  const str = (v: unknown, max = 200) => typeof v === 'string' && v.length > 0 && v.length <= max;
-  if (b.v !== AGENT_CALL_VERSION || !str(b.callId) || !str(b.to) || !str(b.tool, 100)) return null;
-  if (!from || !str(from.agentId) || String(from.agentId).includes('@') || !str(from.name)) return null;
-  if (from.projectName !== undefined && !str(from.projectName)) return null;
-  if (!b.args || typeof b.args !== 'object' || Array.isArray(b.args)) return null;
-  if (b.group !== undefined && !validGroupAgentCallIntent(b.group)) return null;
-  if (b.group !== undefined && (Object.keys(b).some(key => !['v', 'callId', 'from', 'to', 'tool', 'args', 'context', 'epoch', 'group', 'groupApproval', 'groupIssuedAt'].includes(key))
-    || Object.keys(from).some(key => !['agentId', 'name', 'projectName'].includes(key)))) return null;
-  if (b.group !== undefined && (!str(b.groupIssuedAt, 100) || !Number.isFinite(Date.parse(b.groupIssuedAt as string)))) return null;
-  if (b.groupIssuedAt !== undefined && !b.group) return null;
-  if (b.groupApproval !== undefined && (!b.group || !Array.isArray(b.groupApproval) || b.groupApproval.length > 2
-    || b.groupApproval.some(id => !str(id)))) return null;
-  if (b.wake !== undefined) {
-    const wake = b.wake as Record<string, unknown>;
-    if (!wake || typeof wake !== 'object' || Array.isArray(wake) || wake.version !== 1 || !str(wake.issuedAt, 100) || !Number.isFinite(Date.parse(wake.issuedAt as string))
-      || Object.keys(wake).some(key => !['version', 'issuedAt'].includes(key)) || b.group || b.tool !== WAKE_TOOL || !directEpoch(b.epoch as AnnexDeliveryEpoch | undefined)) return null;
-    if (Object.keys(b).some(key => !['v', 'callId', 'from', 'to', 'tool', 'args', 'context', 'epoch', 'wake', 'wakeApproval'].includes(key))) return null;
+  if (!isCall(raw)) return null;
+  const { group, wake, heldMessage } = raw;
+  const only = (...own: string[]) => onlyKeys(raw, ['v', 'callId', 'from', 'to', 'tool', 'args', 'context', 'epoch', ...own]);
+  if (group ? !raw.groupIssuedAt || !only('group', 'groupApproval', 'groupIssuedAt') : raw.groupIssuedAt || raw.groupApproval) return null;
+  if (wake ? raw.tool !== WAKE_TOOL || !directEpoch(raw.epoch) || !only('wake', 'wakeApproval') : raw.wakeApproval) return null;
+  if (raw.wakeApproval && !raw.wakeApproval.length) return null;
+  if (heldMessage) {
+    if (raw.tool !== 'send_message' || !directEpoch(raw.epoch) || !only('heldMessage')) return null;
+    const identifier = /^held_([0-9a-z]+)_[0-9a-f-]{36}$/.exec(raw.callId);
+    if (!identifier || parseInt(identifier[1], 36) !== Date.parse(heldMessage.issuedAt)) return null;
   }
-  if (b.wakeApproval !== undefined && (!b.wake || !Array.isArray(b.wakeApproval) || !b.wakeApproval.length || b.wakeApproval.length > 2 || b.wakeApproval.some(id => !str(id)))) return null;
-  if (b.heldMessage !== undefined) {
-    const held = b.heldMessage as Record<string, unknown>;
-    if (!held || typeof held !== 'object' || Array.isArray(held) || held.version !== 1 || !str(held.issuedAt, 100) || !Number.isFinite(Date.parse(held.issuedAt as string))
-      || Object.keys(held).some(key => !['version', 'issuedAt'].includes(key)) || b.group || b.wake || b.tool !== 'send_message' || !directEpoch(b.epoch as AnnexDeliveryEpoch | undefined)
-      || (b.args as Record<string, unknown>).hold_if_sleeping !== true) return null;
-    const identifier = (b.callId as string).match(/^held_([0-9a-z]+)_[0-9a-f-]{36}$/);
-    if (!identifier || parseInt(identifier[1], 36) !== Date.parse(held.issuedAt as string)) return null;
-    if (Object.keys(b).some(key => !['v', 'callId', 'from', 'to', 'tool', 'args', 'context', 'epoch', 'heldMessage'].includes(key))) return null;
-    if (Object.keys(from).some(key => !['agentId', 'name', 'projectName'].includes(key))) return null;
-  }
-  if ((b.args as Record<string, unknown>).hold_if_sleeping === true && !b.heldMessage) return null;
-  if (b.context !== undefined && !validContext(b.context)) return null;
-  if (b.epoch !== undefined && (!b.epoch || typeof b.epoch !== 'object'
-    || !str((b.epoch as AnnexDeliveryEpoch).sender) || !str((b.epoch as AnnexDeliveryEpoch).receiver)
-    || Object.keys(b.epoch).some((k) => !['sender', 'receiver'].includes(k)))) return null;
-  return {
-    v: AGENT_CALL_VERSION, callId: b.callId as string, to: b.to as string, tool: b.tool as string, args: (b.group ? structuredClone(b.args) : b.args) as Record<string, unknown>,
-    from: { agentId: from.agentId as string, name: from.name as string, ...(from.projectName !== undefined && { projectName: from.projectName as string }) },
-    ...(b.context !== undefined && { context: b.context as AnnexCallContext }),
-    ...(b.epoch !== undefined && { epoch: b.epoch as AnnexDeliveryEpoch }),
-    ...(b.group !== undefined && { group: structuredClone(b.group) as GroupAgentCallIntent }),
-    ...(b.groupApproval !== undefined && { groupApproval: [...b.groupApproval as string[]] }),
-    ...(b.groupIssuedAt !== undefined && { groupIssuedAt: b.groupIssuedAt as string }),
-    ...(b.wake !== undefined && { wake: structuredClone(b.wake) as NonNullable<AgentCallBody['wake']> }),
-    ...(b.wakeApproval !== undefined && { wakeApproval: [...b.wakeApproval as string[]] }),
-    ...(b.heldMessage !== undefined && { heldMessage: structuredClone(b.heldMessage) as NonNullable<AgentCallBody['heldMessage']> }),
-  };
+  if (!!heldMessage !== (raw.args.hold_if_sleeping === true)) return null;
+  if ((group || heldMessage) && !onlyKeys(raw.from, Object.keys(senderFields))) return null;
+  const call = group || wake || heldMessage ? structuredClone(raw) : raw;
+  return copyFields<AgentCallBody>(callFields, { ...call, from: copyFields(senderFields, call.from) });
 }
 
 /** Cache protection only. Malformed/oversized/ambiguous envelopes never become replayable answers. */
@@ -2106,14 +2048,6 @@ export function guardedGroupAgentCallEnvelope(body: string | undefined): boolean
     if (!value || typeof value !== 'object' || Array.isArray(value) || Object.prototype.hasOwnProperty.call(value, 'group') || Object.prototype.hasOwnProperty.call(value, 'heldMessage') || value.tool === WAKE_TOOL) return true;
     return parseBody(value) === null;
   } catch { return true; }
-}
-
-function validContext(raw: unknown): raw is AnnexCallContext {
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return false;
-  const c = raw as Record<string, unknown>;
-  const id = (v: unknown) => typeof v === 'string' && v.length > 0 && v.length <= 200;
-  return id(c.rootId) && Number.isSafeInteger(c.depth) && Number(c.depth) >= 0
-    && (c.parentId === undefined || id(c.parentId)) && Object.keys(c).every((k) => ['rootId', 'depth', 'parentId'].includes(k));
 }
 
 /**
@@ -2143,11 +2077,11 @@ export function receiveAgentCall(senderMachine: string, raw: unknown, now = Date
     // Config reads use the same pinned member transport, but never the input/delivery ledger.
     // Only an authenticated federated controller may read without a stored connection.
     if (isConfigurationReadTool(body.tool)) return (async (): Promise<AgentCallOutcome> => {
-      const memberReady = () => isNetworkComputer(machine) && !annexPeers.listPeers().find((p) => p.fingerprint.toLowerCase() === machine)?.networkPending;
+      const memberReady = () => isNetworkComputer(machine) && !peerOf(machine)?.networkPending;
       if (!memberReady()) {
         return { status: 403, error: 'peer_revoked', message: 'That computer has not completed its Annex Network membership.' };
       }
-      const reader = configReader;
+      const reader = service.configReader;
       if (!reader) return { status: 404, error: 'unavailable', message: 'Configuration reads are not available on this computer.' };
       const from: ConnectionEnd = { agentId: body.from.agentId, machineId: machine };
       const refusal = checkIncomingConfigurationRead(body.tool, connectionAuthority(from, { agentId: to.agentId }), () => reader.isDispatcher(machine, body.from.agentId));
@@ -2157,7 +2091,7 @@ export function receiveAgentCall(senderMachine: string, raw: unknown, now = Date
       if (generation !== lifecycle || !memberReady() || deliveryHash(currentEpoch) !== deliveryHash(outgoingEpoch(machine))) return { status: 403, error: 'authorization_revoked', message: 'The member connection changed while reading configuration.' };
       return { result };
     })();
-    const dispatcher = remoteDispatcher?.isTarget(to.agentId) ? remoteDispatcher : undefined;
+    const dispatcher = service.remoteDispatcher?.isTarget(to.agentId) ? service.remoteDispatcher : undefined;
     const from: ConnectionEnd = { agentId: body.from.agentId, machineId: machine };
     const refusal = checkIncomingRemoteTool({
       tool: body.tool, args: body.args,
@@ -2208,7 +2142,7 @@ export function receiveAgentCall(senderMachine: string, raw: unknown, now = Date
         const caller: RemoteCaller & { admission?: RemoteCallAdmission } = {
           ...(admission && { admission }),
           name: body.from.name,
-          machineName: annexPeers.listPeers().find((p) => p.fingerprint.toLowerCase() === machine)?.alias || 'another computer',
+          machineName: peerOf(machine)?.alias || 'another computer',
           ...(body.from.projectName && { projectName: body.from.projectName }),
           ...(target?.name && { targetName: target.name }),
           machineId: machine, agentId: body.from.agentId, deliveryId: body.callId, context: body.context ?? { rootId: body.callId, depth: 0 },
@@ -2244,6 +2178,10 @@ export function receiveAgentCall(senderMachine: string, raw: unknown, now = Date
             result = await remoteCallers.run(caller, () => dispatcher
               ? dispatcher.receive({ origin: { machineId: machine, machineName: caller.machineName, agentId: body.from.agentId, agentName: body.from.name }, targetId: to.agentId, deliveryId: body.callId, cause: caller.context, tool: body.tool, args: body.args })
               : run!(body.tool, to.agentId, callerId, body.args));
+            // A read changes nothing, so what it found can still be kept back when the connection ended meanwhile (#4598).
+            if (!dispatcher && isReadTool(body.tool) && !remoteDirectionPermits(connectionAuthority(from, { agentId: to.agentId }), body.tool)) {
+              result = { ...textResult('The connection was revoked while this call ran.', true), annexDelivery: { state: 'refused', reason: 'authorization_revoked' } };
+            }
           }
           catch (err) {
             tel.exception(Object.assign(new Error('annex_delivery_receiver_tool_failed'), { stack: undefined }), { origin: 'main', handled: true });
@@ -2294,445 +2232,15 @@ function replayReceipt(body: AgentCallBody, record: ReceiverDelivery): AgentCall
 
 // ── Keeping both machines' copies of a direction ───────────────────────────
 
-/** Names of agents on other machines, as their machine told this one. */
-const names = createSettingsStore<{ version: number; names: Record<string, string> }>(
-  'annex-agent-names.json',
-  { version: 1, names: {} },
-  undefined,
-  { atomic: true, rollBackFailedSaves: true, audit: { key: 'annex_agent_names' } },
-);
-
-export function remoteAgentName(address: string): string | undefined {
-  return names.get()?.names?.[address];
-}
-
-async function learnNames(learned: Record<string, string>, precondition?: SettingsCommitPrecondition): Promise<void> {
-  if (Object.keys(learned).length === 0) return;
-  await names.update((file) => {
-    const all = { ...(file.names ?? {}), ...learned };
-    const keys = Object.keys(all);
-    // The oldest go first once there are too many.
-    for (const k of keys.slice(0, Math.max(0, keys.length - NAMES_MAX))) delete all[k];
-    return { version: 1, names: all };
-  }, precondition);
-}
-
-/** Remember what an agent on another machine is called, as the person picked it. */
-export async function rememberRemoteAgentName(address: string, name: string): Promise<void> {
-  if (!name || name.length > 200) return;
-  await learnNames({ [address]: name });
-}
-
-function absolute(end: ConnectionEnd, self: string): { agentId: string; machine: string } {
-  return { agentId: end.agentId, machine: (end.machineId ?? self).toLowerCase() };
-}
-
-function relative(end: { agentId: string; machine: string }, self: string): ConnectionEnd {
-  return end.machine.toLowerCase() === self ? { agentId: end.agentId } : { agentId: end.agentId, machineId: end.machine.toLowerCase() };
-}
-
-/** Only the other endpoint receives this direction; sources are never relayed. */
-function peersFor(d: Pick<ConnectionDirection, 'from' | 'to' | 'agentLinks'>, self: string): string[] {
-  return [...new Set([d.from.machineId, d.to.machineId]
-    .filter((machine): machine is string => !!machine && machine.toLowerCase() !== self).map((machine) => machine.toLowerCase()))];
-}
-
-async function toWire(d: ConnectionDirection, self: string): Promise<WireDirection> {
-  const nameOf = async (end: ConnectionEnd) => (end.machineId
-    ? remoteAgentName(formatAgentAddress({ agentId: end.agentId, machine: end.machineId }))
-    : (await describe(end.agentId))?.name);
-  const from = absolute(d.from, self);
-  const to = absolute(d.to, self);
-  const fromName = await nameOf(d.from);
-  const toName = await nameOf(d.to);
-  let toolsProtected: boolean | undefined;
-  if (!d.from.machineId && d.agentLinks?.length) {
-    const { collectSourcesByPair } = await import('./persisted-bindings');
-    const { bySource, failed } = await collectSourcesByPair();
-    const targetId = d.to.machineId ? formatAgentAddress({ agentId: d.to.agentId, machine: d.to.machineId }) : d.to.agentId;
-    const key = `${d.from.agentId}\u0000${targetId}`;
-    toolsProtected = !!d.link || !!d.cardLink || !d.setByAgent || failed.length > 0 || [...bySource].some(([id, keys]) => id !== 'network-agent-connections' && keys.has(key));
-  }
-  return {
-    from: { ...from, ...(fromName && { name: fromName }) },
-    to: { ...to, ...(toName && { name: toName }) },
-    disabledTools: !d.from.machineId && !d.to.machineId && !localWakeOn(d) ? [...new Set([...d.disabledTools, WAKE_TOOL])] : d.disabledTools, link: !!d.link || !!d.cardLink || !!activeAgentLinks(d).length, userLink: !!d.link, cardLink: !!d.cardLink,
-    agentLinks: d.agentLinks ?? [], removedByUser: !!d.removedByUser, ...(d.setByAgent && { setByAgent: d.setByAgent }), ...(toolsProtected !== undefined && { toolsProtected }), updatedAt: d.updatedAt,
-  };
-}
-
 let listDirections: () => ConnectionDirection[] = () => listAllConnectionDirections();
-
-/**
- * Connection directions are exchanged only while Annex Network membership
- * (`networkEnabled`) is on here. Off, the exchange still runs for the
- * controller, with no directions either way; saved ones stay.
- */
-export function directionSyncPaused(): boolean {
-  return !networkEnabled();
-}
-
-class DirectionSyncPausedError extends Error {}
-class DirectionPairingChangedError extends Error {}
-let directionPauseGeneration = 0;
-
-interface DirectionPublicationGuard extends FederationPublicationGuard {
-  membershipCurrent?(): boolean;
-}
-
-/** Capture before awaiting a legacy request body or issuing a direction exchange. */
-export function captureConnectionDirectionsPublication(machine: string): Required<DirectionPublicationGuard> {
-  machine = machine.toLowerCase();
-  const publication = captureControllerPublication(machine), paired = capturePairing(machine);
-  const member = savedMemberPairings.capture(machine);
-  const self = selfFingerprint(), pauseGeneration = directionPauseGeneration;
-  return {
-    epoch: publication.epoch,
-    current: () => publication.current() && paired() && member.current() && selfFingerprint() === self,
-    // A local pause can still exchange controller metadata under this pairing.
-    membershipCurrent: () => pauseGeneration === directionPauseGeneration,
-  };
-}
-
-function captureDirectionReplicaPeer(machine: string): ConnectionDirectionsReplicaPeer {
-  const self = selfFingerprint();
-  if (!self) throw new Error('Connection direction identity unavailable.');
-  machine = machine.toLowerCase();
-  const publication = captureConnectionDirectionsPublication(machine);
-  return {
-    self, machine,
-    publication,
-    paused: () => directionSyncPaused() || !publication.membershipCurrent(),
-    records: () => listDirections().filter(direction => peersFor(direction, self).includes(machine) && connectionDirectionActive(direction)),
-    toWire: direction => toWire(direction, self),
-    merge: async (rows, guard) => {
-      const result = await receiveDirections(machine, { v: AGENT_CALL_VERSION, directions: rows }, Date.now(), guard);
-      if ('error' in result) throw new Error(result.message);
-      return result;
-    },
-  };
-}
-
-/** Captured before awaiting the authenticated HTTP body. */
-export function captureConnectionDirectionsReplicaCurrent(machine: string): () => boolean {
-  const peer = captureDirectionReplicaPeer(machine);
-  return () => peer.publication.current() && !peer.paused();
-}
-
-export function receiveConnectionDirectionsReplica(machine: string, raw: unknown, current: () => boolean): Promise<Record<string, unknown>> {
-  return receiveConnectionDirections(captureDirectionReplicaPeer(machine), raw, current);
-}
-
-function watchDirectionPause(): () => void {
-  let paused = directionSyncPaused();
-  return onDevicePresenceChanged(() => {
-    const next = directionSyncPaused();
-    if (next === paused) return;
-    paused = next;
-    directionPauseGeneration++;
-    if (!paused) {
-      for (const peer of annexPeers.listPeers()) {
-        const machine = peer.fingerprint.toLowerCase();
-        if (isNetworkComputer(machine) && transport?.connected(machine)) void syncThenFlush(machine);
-      }
-    }
-  });
-}
-
-/** How a pass went: directions exchanged, the exchange went through with directions paused at either end, or it didn't get through. */
-export type DirectionSyncOutcome = 'synced' | 'paused' | 'failed';
-
-/** One sync at a time per machine; a change during one sends again after it, and callers wait for the last pass. */
-const syncing = new Map<string, Promise<DirectionSyncOutcome>>();
-const syncAgain = new Set<string>();
-const connectionExchanges = new Map<string, Promise<DirectionSyncOutcome>>();
-
-/** Direction passes and presence-only legacy passes share one transport queue per peer. */
-function queueConnectionExchange(machine: string, share: () => Promise<DirectionSyncOutcome>): Promise<DirectionSyncOutcome> {
-  const previous = connectionExchanges.get(machine) ?? Promise.resolve();
-  const exchange = () => trackOperation('Annex connection exchange', share);
-  const queued = previous.then(exchange, exchange).finally(() => {
-    if (connectionExchanges.get(machine) === queued) connectionExchanges.delete(machine);
-  });
-  connectionExchanges.set(machine, queued);
-  return queued;
-}
-
-/**
- * Sends `machine` every direction this one has with it, and takes the newer of
- * what it answers with: its own share, so both copies meet even when only one
- * of the two can reach the other. Resolves whether the last pass got through
- * with directions exchanged; a pass with directions paused resolves false.
- */
-export async function syncDirectionsWith(machine: string): Promise<boolean> {
-  return await syncDirectionsOutcome(machine) === 'synced';
-}
-
-/** `syncDirectionsWith`, telling a pass with directions paused from one that didn't get through. */
-export function syncDirectionsOutcome(machine: string): Promise<DirectionSyncOutcome> {
-  machine = machine.toLowerCase();
-  const running = syncing.get(machine);
-  if (running) { syncAgain.add(machine); return running; }
-  const generation = lifecycle;
-  const run = (async () => {
-    let outcome: DirectionSyncOutcome = 'failed';
-    // Bounded, so a route that keeps changing ends 'failed' and the caller's timed retry takes over.
-    const MAX_GENERATION_RETRIES = 2;
-    let generationRetries = 0;
-    let retryGeneration = false;
-    try {
-      do {
-        retryGeneration = false;
-        syncAgain.delete(machine);
-        outcome = await queueConnectionExchange(machine, async () => {
-          if (generation !== lifecycle) return 'failed';
-          // Sampled here, not before queueing: a change while waiting in the queue doesn't retire this pass.
-          const activeTransport = transport;
-          const beforeGeneration = activeTransport?.connectionGeneration?.(machine);
-          const result = await exchangeShare(machine);
-          // A reconnect can answer over the reverse link first, then move to the direct connection mid-pass.
-          // That retires the pass, and nothing else reconnects: send it again so waiting messages can go.
-          if (result === 'failed' && generation === lifecycle && generationRetries < MAX_GENERATION_RETRIES
-            && activeTransport && transport === activeTransport && activeTransport.connected(machine)
-            && activeTransport.connectionGeneration?.(machine) !== beforeGeneration) {
-            generationRetries++;
-            retryGeneration = true;
-          }
-          return result;
-        });
-      } while (generation === lifecycle && (retryGeneration || syncAgain.has(machine)));
-      return outcome;
-    } finally {
-      if (generation === lifecycle) syncing.delete(machine);
-    }
-  })();
-  syncing.set(machine, run);
-  return run;
-}
-
-/** This machine's directions with `machine`, as sent: the most recent first, at most one request's worth. */
-async function shareFor(machine: string, self: string): Promise<WireDirection[]> {
-  if (directionSyncPaused()) return [];
-  // A direction made under an earlier pairing with that computer stays here, unsent, until the person turns it back on.
-  const share = listDirections().filter((d) => peersFor(d, self).includes(machine) && connectionDirectionActive(d))
-    .sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt));
-  return Promise.all(share.slice(0, DIRECTIONS_PER_REQUEST).map((d) => toWire(d, self)));
-}
-
-/** A peer without the controller replica still learns presence in the legacy exchange. */
-export async function syncLegacyFederationController(machine: string, current: () => boolean): Promise<void> {
-  machine = machine.toLowerCase();
-  const pairing = captureConnectionDirectionsPublication(machine);
-  const active = () => current() && pairing.current();
-  const outcome = await queueConnectionExchange(machine, async () => active() ? exchangeShare(machine, active) : 'failed');
-  if (outcome === 'failed' && active()) throw new Error('Legacy federation controller exchange failed.');
-}
-
-async function exchangeShare(machine: string, controllerOnlyCurrent?: () => boolean): Promise<DirectionSyncOutcome> {
-  const self = selfFingerprint();
-  if (!self || !transport?.connected(machine) || !isNetworkComputer(machine)) return 'failed';
-  const owner = federation;
-  const connection = transport;
-  const connectionGeneration = connection.connectionGeneration?.(machine);
-  const original = captureConnectionDirectionsPublication(machine);
-  const current = () => original.current() && transport === connection && connection.connected(machine)
-    && connection.connectionGeneration?.(machine) === connectionGeneration && (controllerOnlyCurrent?.() ?? true);
-  const publication = { ...original, current };
-  try {
-    let replicaPaused = false;
-    if (!controllerOnlyCurrent && connection.postDirectionReplica && !directionSyncPaused()) {
-      const peer = captureDirectionReplicaPeer(machine);
-      const outcome = await exchangeConnectionDirections(peer, connection.postDirectionReplica, current);
-      if (outcome === 'synced') return outcome;
-      if (!publication.current()) return 'failed';
-      replicaPaused = outcome === 'paused';
-    }
-
-    // Older peers still exchange directions and controller metadata together.
-    // Both paused cases keep the legacy controller exchange without sending directions.
-    const shared = controllerOnlyCurrent || replicaPaused ? [] : await shareFor(machine, self);
-    if (!publication.current()) return 'failed';
-    const pausedHere = directionSyncPaused();
-    if (!controllerOnlyCurrent && !pausedHere && !publication.membershipCurrent()) return 'failed';
-    const directions = replicaPaused || pausedHere ? [] : shared;
-    const response = await connection.post(machine, '/api/v1/network/connections', { v: AGENT_CALL_VERSION, directions: directions as unknown as Record<string, unknown>[], ...(owner && { controller: owner.local(), epoch: publication.epoch }) });
-    if (response.status !== 200 || !publication.current()) return 'failed';
-    const answer = response.body as { controller?: unknown; epoch?: unknown; directionsPaused?: unknown } | null;
-    if ((answer?.epoch !== undefined || (owner && answer?.controller !== undefined)) && !publicationEpochMatches(answer?.epoch, publication.epoch)) return 'failed';
-    if (owner && answer?.controller !== undefined) {
-      await owner.learn(machine, answer.controller, publication);
-    }
-    if (!publication.current()) return 'failed';
-    if (controllerOnlyCurrent || answer?.directionsPaused === true) return 'paused';
-    // An earlier replica refusal is no proof the peer is still paused. It received
-    // an empty share, so an unmarked reply must leave the outbox waiting for a new pass.
-    if (replicaPaused) return 'failed';
-    const pausedHereCounts = (): DirectionSyncOutcome => (directionSyncPaused() && publicationEpochMatches(answer?.epoch, publication.epoch) ? 'paused' : 'failed');
-    if (pausedHere || directionSyncPaused()) return pausedHereCounts();
-    if (!publication.membershipCurrent()) return 'failed';
-    const theirs = (response.body as { directions?: unknown } | null)?.directions;
-    if (Array.isArray(theirs) && theirs.length > 0) {
-      const taken = await receiveDirections(machine, { v: AGENT_CALL_VERSION, directions: theirs }, Date.now(), publication);
-      if ('directionsPaused' in taken) return pausedHereCounts();
-      if ('error' in taken && taken.error === 'pairing_changed') return 'failed';
-    }
-    return publication.current() && publication.membershipCurrent() ? 'synced' : 'failed';
-  } catch (err) {
-    // telemetry-exempt: logged; the next connect or change sends them again.
-    appLog('core:annex', 'warn', 'Could not exchange connections with another machine', { meta: { error: err instanceof Error ? err.message : String(err) } });
-    return 'failed';
-  }
-}
-
-/** What this machine answers a sync from `machine` with: its own share, for the sender to take the newer of. */
-export async function shareForAnswer(machine: string): Promise<WireDirection[]> {
-  const self = selfFingerprint();
-  return self && isNetworkComputer(machine) ? shareFor(machine.toLowerCase(), self) : [];
-}
-
-/**
- * Directions `senderMachine` (a computer in the network) says it has with this
- * one. Only directions between an agent here and one on the sender's machine
- * are taken, and only for agents here that exist; the newer copy wins.
- */
-export async function receiveDirections(senderMachine: string, raw: unknown, now = Date.now(), authenticated?: DirectionPublicationGuard): Promise<{ applied: number; directionsPaused?: true } | AgentCallRefusal> {
-  const self = selfFingerprint();
-  const machine = senderMachine.toLowerCase();
-  const list = (raw as { v?: unknown; directions?: unknown } | null);
-  if (!self || !list || list.v !== AGENT_CALL_VERSION || !Array.isArray(list.directions) || list.directions.length > DIRECTIONS_PER_REQUEST) {
-    return { status: 400, error: 'invalid_connections', message: 'The connections were not in a form this computer reads.' };
-  }
-  const publication = authenticated ?? captureConnectionDirectionsPublication(machine);
-  const metadata = raw as { controller?: unknown; epoch?: unknown };
-  if (!publication.current() || (publication.membershipCurrent?.() === false && !directionSyncPaused())
-    || (metadata.epoch !== undefined && !publicationEpochMatches(metadata.epoch, publication.epoch))) {
-    return { status: 403, error: 'pairing_changed', message: 'The network pairing changed during this connection exchange.' };
-  }
-  if (federation && metadata.controller !== undefined) {
-    if (!publicationEpochMatches(metadata.epoch, publication.epoch)) return { status: 400, error: 'invalid_controller_epoch', message: 'Controller publication requires its authenticated network pairing.' };
-    await federation.learn(machine, metadata.controller, publication);
-    if (!publication.current()) return { status: 403, error: 'pairing_changed', message: 'The network pairing changed before controller publication committed.' };
-  }
-  // Lead is retired (#5646): an older build's `extra.lead` is ignored and never stored.
-  // Membership off here: the controller above is taken, no direction is.
-  if (directionSyncPaused()) return { applied: 0, directionsPaused: true };
-  const precondition: ConnectionCommitPrecondition = {
-    prepare: async () => {},
-    check: () => {
-      if (!publication.current()) throw new DirectionPairingChangedError('The network pairing changed during this connection exchange.');
-      if (directionSyncPaused()) throw new DirectionSyncPausedError('Connection direction sync is paused.');
-      if (publication.membershipCurrent?.() === false) throw new DirectionPairingChangedError('The network pairing changed during this connection exchange.');
-    },
-  };
-  let applied = 0;
-  try {
-    precondition.check();
-    // Links count toward the cap; a link turned off (a deleted agent's, say) doesn't.
-    let kept = listDirections().filter((d) => peersFor(d, self).includes(machine) && (!!d.link || !!d.cardLink || !!activeAgentLinks(d).length)).length;
-    const learned: Record<string, string> = {};
-    for (const entry of list.directions as WireDirection[]) {
-      precondition.check();
-      const ok = entry && entry.from && entry.to && typeof entry.from.agentId === 'string' && typeof entry.to.agentId === 'string'
-        && typeof entry.from.machine === 'string' && typeof entry.to.machine === 'string' && Array.isArray(entry.disabledTools)
-        && entry.from.agentId.length <= 200 && entry.to.agentId.length <= 200
-        && typeof entry.updatedAt === 'string' && !Number.isNaN(Date.parse(entry.updatedAt))
-        && !entry.from.agentId.includes('@') && !entry.to.agentId.includes('@');
-      if (!ok) continue;
-      const machines = [entry.from.machine.toLowerCase(), entry.to.machine.toLowerCase()];
-      if (machines.some((m) => m !== self && !isNetworkComputer(m))) continue;
-      const legacyPair = machines.includes(self) && machines.includes(machine);
-      // Both this computer and the authenticated sender must be endpoints.
-      if (!legacyPair) continue;
-      const from = relative(entry.from, self);
-      const to = relative(entry.to, self);
-      const localEnds = [from, to].filter((end) => !end.machineId);
-      if (federationDirection(from, to)) continue;
-      const current = getConnectionDirection(from, to);
-      if (typeof entry.link !== 'boolean') continue;
-      const legacyCard = typeof entry.userLink !== 'boolean' && entry.link && !!current?.cardLink;
-      const userLink = typeof entry.userLink === 'boolean' ? entry.userLink : legacyCard ? !!current?.link : entry.link;
-      const cardLink = entry.cardLink === true || legacyCard;
-      const agentLinks = Array.isArray(entry.agentLinks) ? entry.agentLinks.filter((link) => {
-        if (!link || typeof link.agentId !== 'string' || !link.agentId || link.agentId.length > 200
-          || typeof link.machineId !== 'string' || (link.machineId.toLowerCase() !== self && !isNetworkComputer(link.machineId.toLowerCase()))
-          || typeof link.createdAt !== 'string' || Number.isNaN(Date.parse(link.createdAt))) return false;
-        if (link.machineId.toLowerCase() === machine) return true;
-        if (typeof link.removedAt !== 'string' || Number.isNaN(Date.parse(link.removedAt))) return false;
-        // A non-creator can remove a source as the user, or clear an existing
-        // user-removal tombstone when this endpoint explicitly reconnects.
-        return link.removedByUser === true || !!current?.agentLinks?.some((saved) => saved.agentId === link.agentId
-          && saved.machineId === link.machineId.toLowerCase() && saved.removedByUser);
-      }).slice(0, 50).map((link) => ({
-        agentId: link.agentId, machineId: link.machineId.toLowerCase(),
-        createdAt: Date.parse(link.createdAt) > now + CLOCK_SKEW_MS ? new Date(now).toISOString() : link.createdAt,
-        ...(typeof link.name === 'string' && link.name.length <= 200 && { name: link.name }),
-        ...(typeof link.removedAt === 'string' && !Number.isNaN(Date.parse(link.removedAt)) && { removedAt: Date.parse(link.removedAt) > now + CLOCK_SKEW_MS ? new Date(now).toISOString() : link.removedAt }),
-        ...(link.removedByUser === true && { removedByUser: true }),
-      })) : [];
-      const active = !!userLink || cardLink || agentLinks.some((link) => !link.removedAt);
-      if (active && !entry.link) continue; // Both the legacy flag and the source list must agree.
-      // A link only for an agent here that exists; a link turned off only matters where there's one to turn off.
-      if (localEnds.length === 0 && !current) continue;
-      if (active || agentLinks.length > 0) {
-        if ((await Promise.all(localEnds.map((end) => describe(end.agentId)))).some((found) => !found)) continue;
-      } else if (!current) continue;
-      if (active && !current?.link && !current?.cardLink && !activeAgentLinks(current).length && kept >= DIRECTIONS_PER_MACHINE) continue;
-      precondition.check();
-      const updatedAt = Date.parse(entry.updatedAt) > now + CLOCK_SKEW_MS ? new Date(now).toISOString() : entry.updatedAt;
-      const tools = [...new Set(entry.disabledTools.filter((t): t is string => typeof t === 'string' && t.length > 0 && t.length <= 100))].slice(0, 50);
-      // An agent-authored update can add its source, but cannot overwrite a person's source or saved switches.
-      const agentAuthored = typeof entry.setByAgent === 'string' && agentLinks.some((l) => l.agentId === entry.setByAgent && l.machineId === machine && !l.removedAt);
-      const untrustedAgentClaim = typeof entry.setByAgent === 'string' && !agentAuthored;
-      const explicitReconnect = entry.removedByUser === false && !entry.setByAgent && (!!userLink || cardLink);
-      if (current?.removedByUser && !explicitReconnect && agentAuthored) continue;
-      let protectUserTools = untrustedAgentClaim || (!!current && (agentAuthored && (current.setByAgent !== entry.setByAgent || !!current.link || !!current.cardLink)));
-      let protectedLive: { disabledTools?: string[]; enabledTools?: string[] } | undefined;
-      if (untrustedAgentClaim && !current) continue;
-      if (agentAuthored && !from.machineId) {
-        const { collectSourcesByPair } = await import('./persisted-bindings');
-        const { bySource, failed } = await collectSourcesByPair();
-        const targetId = to.machineId ? formatAgentAddress({ agentId: to.agentId, machine: to.machineId }) : to.agentId;
-        const key = `${from.agentId}\u0000${targetId}`;
-        if (failed.length || [...bySource].some(([id, keys]) => id !== 'network-agent-connections' && keys.has(key))) {
-          protectUserTools = true;
-          const { bindingManager } = await import('./clubhouse-mcp/binding-manager');
-          protectedLive = bindingManager.getBindingsForAgent(from.agentId).find((binding) => binding.targetId === targetId);
-          if (!current && !protectedLive) continue; // An unreadable source must not have its switches guessed.
-        }
-      }
-      const effectiveUserLink = protectUserTools || !legacyPair ? !!current?.link : userLink;
-      const effectiveCardLink = protectUserTools ? !!current?.cardLink : cardLink;
-      // Checked again before each write, and by the store once the write holds its lock and before it saves:
-      // turned off meanwhile, what was written stays and nothing more is.
-      precondition.check();
-      const wrote = await putConnectionDirection({
-        from, to, disabledTools: protectUserTools ? current?.disabledTools ?? protectedLive?.disabledTools ?? [] : tools,
-        ...(!from.machineId && !to.machineId && (protectUserTools ? localWakeOn(current, protectedLive?.enabledTools) : !tools.includes(WAKE_TOOL)) && { enabledTools: [WAKE_TOOL] }),
-        ...(effectiveUserLink && { link: { createdAt: current?.link?.createdAt ?? updatedAt } }),
-        ...(effectiveCardLink && { cardLink: { createdAt: current?.cardLink?.createdAt ?? updatedAt } }),
-        ...((entry.removedByUser === true && !entry.setByAgent) || (current?.removedByUser && !explicitReconnect) ? { removedByUser: true } : {}),
-        ...(agentLinks.length && { agentLinks }),
-        ...(entry.from.machine.toLowerCase() === machine && typeof entry.toolsProtected === 'boolean' && { agentToolsProtected: entry.toolsProtected }),
-        ...(!protectUserTools && agentAuthored && typeof entry.setByAgent === 'string' && entry.setByAgent.length <= 200 && { setByAgent: entry.setByAgent }),
-        ...(protectUserTools && current?.setByAgent && { setByAgent: current.setByAgent }),
-        updatedAt: protectUserTools && current ? current.updatedAt : updatedAt,
-      }, { allowUserReconnect: true, precondition });
-      if (!wrote) continue;
-      applied++;
-      if (active && !current?.link && !current?.cardLink && !activeAgentLinks(current).length) kept++;
-      for (const remoteEnd of [entry.from, entry.to].filter((end) => end.machine.toLowerCase() !== self)) {
-        if (typeof remoteEnd.name === 'string' && remoteEnd.name.length > 0 && remoteEnd.name.length <= 200) learned[formatAgentAddress({ agentId: remoteEnd.agentId, machine: remoteEnd.machine })] = remoteEnd.name;
-      }
-    }
-    await learnNames(learned, precondition);
-    precondition.check();
-    return { applied };
-  } catch (err) { // telemetry-exempt: return the expected authority refusal; the caller reports storage errors
-    if (err instanceof DirectionPairingChangedError) return { status: 403, error: 'pairing_changed', message: err.message };
-    if (err instanceof DirectionSyncPausedError) return { applied, directionsPaused: true };
-    throw err;
-  }
-}
+const directions = createDirectionExchange({
+  transport: () => transport, federation: () => service.federation, lifecycle: () => lifecycle, listDirections: () => listDirections(), describe,
+  pairings: savedMemberPairings, capturePublication: captureControllerPublication, catchUp: machine => { void syncThenFlush(machine); },
+});
+export const {
+  captureConnectionDirectionsPublication, captureConnectionDirectionsReplicaCurrent, receiveConnectionDirectionsReplica, receiveDirections, shareForAnswer,
+  syncDirectionsWith, syncDirectionsOutcome, syncLegacyFederationController,
+} = directions;
 
 // ── Startup ────────────────────────────────────────────────────────────────
 
@@ -2777,34 +2285,23 @@ export function startAgentCalls(options: StartAgentCallsOptions): () => void {
   const offWakeGrants = onOrchestrationGateChange(() => sweepWakeCalls());
   remoteReads.clear();
   const generation = ++lifecycle;
+  service = { ...options };
   transport = options.transport;
   runTool = options.runTool;
-  groupReceiver = options.groupReceiver;
-  wakeReceiver = options.wakeReceiver;
   const offWakeAuth = options.wakeReceiver ? agentRegistry.onAuthChange(() => sweepWakeCalls()) : () => {};
   const offWakeChanges = options.wakeReceiver?.onChange?.(() => sweepWakeCalls()) ?? (() => {});
   sweepWakeCalls(true);
   pendingGroupCalls.clear();
   for (const held of sourceGroupCalls.values()) held.dispose?.(); sourceGroupCalls.clear();
-  configReader = options.configReader;
-  projectReader = options.projectReader;
-  actionsReader = options.actionsReader;
-  dispatcherReader = options.dispatcherReader;
-  describeLocalAgent = options.describeLocalAgent;
-  nameOfLocalSender = options.nameOfLocalSender;
   if (options.deliveryStore) deliveries = options.deliveryStore;
   heldQueue?.dispose();
   heldRecipient = options.heldRecipient;
   heldQueue = heldRecipient ? createHeldQueue(heldRecipient) : undefined;
   const offHeldReady = heldRecipient?.onReady(() => kickHeldMessages()) ?? (() => {});
-  authorizeQueuedCall = options.authorizeQueuedCall;
-  onDeliveryFailure = options.onDeliveryFailure;
-  remoteDispatcher = options.remoteDispatcher;
-  federation = options.federation;
   if (options.listDirections) listDirections = options.listDirections;
   const offReadPairings = onDevicePresenceChanged(() => remoteReads.observePairings());
   const offPairingRenewed = onPairingRenewed(renewAgentReadPairings);
-  const offDirectionPause = watchDirectionPause();
+  const offDirectionPause = directions.watchDirectionPause();
   stopReconnect?.();
   const reconnectScheduler = options.reconnect ?? createPeerReconnectScheduler((listener) => options.transport.onConnected(listener));
   const subscription = reconnectScheduler.subscribe({
@@ -2833,7 +2330,7 @@ export function startAgentCalls(options: StartAgentCallsOptions): () => void {
     if (generation !== lifecycle) return;
     kickHeldMessages();
     await notifyFailures();
-    const members = federation ? annexPeers.listPeers().filter((p) => p.role === 'member' && p.kind !== 'phone').map((p) => p.fingerprint.toLowerCase()) : [];
+    const members = service.federation ? annexPeers.listPeers().filter((p) => p.role === 'member' && p.kind !== 'phone').map((p) => p.fingerprint.toLowerCase()) : [];
     for (const machine of new Set([...members, ...deliveries.get().outbox.map((i) => i.machine)])) {
       if (generation !== lifecycle) return;
       await syncThenFlush(machine);
@@ -2853,25 +2350,14 @@ export function startAgentCalls(options: StartAgentCallsOptions): () => void {
     offReadPairings();
     offPairingRenewed();
     offChanged();
+    service = {};
     transport = null;
     runTool = null;
-    groupReceiver = undefined;
-    wakeReceiver = undefined;
     heldRecipient = undefined; heldQueue?.dispose(); heldQueue = undefined;
     if (heldTimer) clearTimeout(heldTimer); heldTimer = undefined;
     sweepWakeCalls(true);
     pendingGroupCalls.clear();
     for (const held of sourceGroupCalls.values()) held.dispose?.(); sourceGroupCalls.clear();
-    configReader = undefined;
-    projectReader = undefined;
-    actionsReader = undefined;
-    dispatcherReader = undefined;
-    describeLocalAgent = describeNothing;
-    nameOfLocalSender = undefined;
-    authorizeQueuedCall = undefined;
-    onDeliveryFailure = undefined;
-    remoteDispatcher = undefined;
-    federation = undefined;
     listDirections = () => listAllConnectionDirections();
     _resetAgentCallsForTesting();
   };
@@ -2889,10 +2375,8 @@ export function _resetAgentCallsForTesting(): void {
   limits.clear();
   seenCalls.clear();
   flushing.clear();
-  syncing.clear();
-  syncAgain.clear();
+  directions.clear();
   reconnectSubscription?.cancelAllRetries();
-  if (noticeRetryTimer) clearTimeout(noticeRetryTimer);
-  noticeRetryTimer = undefined;
+  noticeRetry.clear();
   notifyingFailures = undefined;
 }

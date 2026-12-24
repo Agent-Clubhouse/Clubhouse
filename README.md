@@ -16,7 +16,7 @@ Three ideas shape how Clubhouse is built and how contributions are evaluated.
 
 ### Prerequisites
 
-- **Node.js 22.12+ (22.x) or 24.x** and **npm** (use a current security-patched release)
+- **Node.js 22.22.2+ (22.x) or 24.15+ (24.x)** and **npm** (use a current security-patched release)
 - **Git**
 - **macOS:** macOS 13 or later and Xcode Command Line Tools (`xcode-select --install`)
 - **Windows:** Visual Studio Build Tools with the "Desktop development with C++" workload for native module compilation (`postinstall` handles `node-pty` setup)
@@ -119,7 +119,7 @@ Paired computers appear in one sidebar so you can view projects, chat with agent
 
 ### Plugin system
 
-Plugins extend Clubhouse with custom tabs, commands, themes, sounds, and canvas widgets. The plugin API is permission-gated so plugins declare the capabilities they need (files, git, agents, terminal, and so on) and users approve them at install time.
+Plugins extend Clubhouse with custom tabs, commands, themes, sounds, and canvas widgets. Plugins declare the parts of the plugin API they use (files, git, agents, terminal, and so on), and Clubhouse lists them before you install. Plugins run inside Clubhouse with the same access to your files and accounts as the app, so install only plugins you trust.
 
 Current supported API versions: `0.7`, `0.8`, `0.9`. Plugins on `0.5` or `0.6` are refused. See [docs/sdk-versioning.md](docs/sdk-versioning.md) for each version's status and [PRINCIPLES.md](PRINCIPLES.md) for the versioning contract.
 

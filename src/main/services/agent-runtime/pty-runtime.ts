@@ -11,7 +11,8 @@ import { captureFederationInputs, prepareFederationInputs } from '../dispatcher-
 
 import * as ptyManager from '../pty-manager';
 import { getProvider, isSessionCapable } from '../../orchestrators';
-import type { PasteSubmitTiming } from '../../orchestrators';
+import type { OrchestratorProvider, PasteSubmitTiming } from '../../orchestrators';
+import { DEFAULT_PASTE_TIMING } from '../../orchestrators/paste-timing';
 import { agentRegistry } from '../agent-registry';
 import * as permissionQueue from '../annex-permission-queue';
 import { onAgentExit } from '../agent-exit-broadcast';
@@ -30,15 +31,7 @@ import { AgentStoppingError } from './agent-stopping';
 import { isSubmitUnconfirmedError, withoutSubmitConfirmation } from './submit-unconfirmed';
 import { runAgentWork } from '../launch-gate';
 
-/** Fallback when the provider is unknown (matches the MCP send_message defaults). */
-export const DEFAULT_PASTE_TIMING: PasteSubmitTiming = {
-  initialDelayMs: 500,
-  retryDelayMs: 300,
-  finalCheckDelayMs: 250,
-  chunkSize: 512,
-  chunkDelayMs: 50,
-  postEndMarkerDelayMs: 150,
-};
+export { DEFAULT_PASTE_TIMING };
 
 /** Flatten content blocks to the text a terminal can receive. Files become their paths. */
 export function contentToText(content: string | ContentBlock[]): string {
@@ -61,10 +54,13 @@ export class PtyAgentRuntime implements AgentRuntime {
 
   constructor(readonly agentId: string) {}
 
-  private timing(): PasteSubmitTiming {
+  private provider(): OrchestratorProvider | undefined {
     const reg = agentRegistry.get(this.agentId);
-    const provider = reg ? getProvider(reg.orchestrator) : undefined;
-    return provider?.getPasteSubmitTiming() ?? DEFAULT_PASTE_TIMING;
+    return reg ? getProvider(reg.orchestrator) : undefined;
+  }
+
+  private timing(): PasteSubmitTiming {
+    return this.provider()?.getPasteSubmitTiming() ?? DEFAULT_PASTE_TIMING;
   }
 
   isRunning(): boolean {
@@ -155,28 +151,28 @@ export class PtyAgentRuntime implements AgentRuntime {
       ptyManager.kill(this.agentId);
       return;
     }
-    const reg = agentRegistry.get(this.agentId);
-    const provider = reg ? getProvider(reg.orchestrator) : undefined;
-    ptyManager.gracefulKill(this.agentId, provider?.getExitCommand());
+    ptyManager.gracefulKill(this.agentId, this.provider()?.getExitCommand());
   }
 
   async clearContext(assertAuthorized?: () => void): Promise<void> {
-    const original = assertAuthorized ? ptyManager.processIdentity(this.agentId) : undefined;
-    const check = assertAuthorized && (() => {
-      assertAuthorized();
-      if (!original || ptyManager.processIdentity(this.agentId) !== original || !ptyManager.isRunning(this.agentId)) throw new Error('The original terminal process changed.');
-    });
+    const check = this.whileSameProcess(assertAuthorized);
     await this.slashCommand('/clear', check);
     check?.();
     agentRegistry.markConversationStart(this.agentId);
   }
 
   async compact(assertAuthorized?: () => void): Promise<void> {
-    const original = assertAuthorized ? ptyManager.processIdentity(this.agentId) : undefined;
-    await this.slashCommand('/compact', assertAuthorized && (() => {
+    await this.slashCommand('/compact', this.whileSameProcess(assertAuthorized));
+  }
+
+  /** `assertAuthorized`, which then also refuses once the terminal that runs now has gone or been replaced. */
+  private whileSameProcess(assertAuthorized: (() => void) | undefined): (() => void) | undefined {
+    if (!assertAuthorized) return undefined;
+    const original = ptyManager.processIdentity(this.agentId);
+    return () => {
       assertAuthorized();
       if (!original || ptyManager.processIdentity(this.agentId) !== original || !ptyManager.isRunning(this.agentId)) throw new Error('The original terminal process changed.');
-    }));
+    };
   }
 
   private async slashCommand(command: string, assertAuthorized?: () => void): Promise<void> {
@@ -204,8 +200,7 @@ export class PtyAgentRuntime implements AgentRuntime {
 
   /** The id the CLI printed into the terminal, when the provider can recognise it. */
   getNativeSessionId(): string | undefined {
-    const reg = agentRegistry.get(this.agentId);
-    const provider = reg ? getProvider(reg.orchestrator) : undefined;
+    const provider = this.provider();
     if (!provider || !isSessionCapable(provider)) return undefined;
     return provider.extractSessionId(ptyManager.getBuffer(this.agentId) ?? '') ?? undefined;
   }

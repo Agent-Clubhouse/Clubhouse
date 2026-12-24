@@ -26,12 +26,13 @@ import {
   PERMISSION_HOOK_TIMEOUT_SEC,
   TranscriptReadOptions,
 } from './types';
-import { BaseProvider } from './base-provider';
+import { BaseProvider, knownHookEvent, nodeManagerPaths, packageManagerPaths } from './base-provider';
 import { probeClaudeModels, type ModelProbeContext } from './model-probes';
-import { cliStateDir, homePath, validateHookUrl, buildHookCurlCommand, writeTerminalHooksConfig, resolveEncodedPathDir, parseJsonlFile } from './shared';
+import { cliStateDir, homePath, validateHookUrl, buildHookCurlCommand, writeTerminalHooksConfig, resolveEncodedPathDir, firstSessionId } from './shared';
 import { isClubhouseHookEntry, preserveUnchangedSnapshot } from '../services/config-pipeline';
-import { appLog } from '../services/log-service';
+import { logFailure } from '../services/log-failure';
 import { isClaudeModelAlias } from './claude-model-aliases';
+import { modelArgs, resumeArgs, toolArgs } from './cli-args';
 
 const TOOL_VERBS: Record<string, string> = {
   Bash: 'Running command',
@@ -108,37 +109,13 @@ export class ClaudeCodeProvider extends BaseProvider implements HookCapable, Hea
   protected readonly binaryNames = ['claude'];
 
   protected getExtraBinaryPaths(): string[] {
-    const paths = [
+    return [
       homePath('.local', 'bin', 'claude'),
       homePath('.claude', 'local', 'claude'),
       homePath('.npm-global', 'bin', 'claude'),
+      ...packageManagerPaths('claude'),
+      ...(process.platform === 'win32' ? [homePath('.claude', 'local', 'claude.exe')] : nodeManagerPaths('claude')),
     ];
-    if (process.platform === 'win32') {
-      // Windows apps inherit the full persistent user/system environment, so
-      // unlike packaged macOS apps they do not need version-manager paths here.
-      paths.push(
-        homePath('AppData', 'Roaming', 'npm', 'claude.cmd'),
-        homePath('AppData', 'Roaming', 'npm', 'claude'),
-        homePath('.claude', 'local', 'claude.exe'),
-      );
-    } else {
-      paths.push(
-        '/usr/local/bin/claude',
-        '/opt/homebrew/bin/claude',
-        homePath('.volta', 'bin', 'claude'),
-        homePath('.local', 'share', 'pnpm', 'claude'),
-        homePath('.local', 'share', 'fnm', 'aliases', 'default', 'bin', 'claude'),
-      );
-    }
-    return paths;
-  }
-
-  /**
-   * The user's installed `claude`, for the chat transports. They always run
-   * this binary, never the Agent SDK's bundled one.
-   */
-  resolveBinary(): string {
-    return this.findBinary();
   }
 
   protected getInstructionsPath(worktreePath: string): string {
@@ -194,14 +171,7 @@ export class ClaudeCodeProvider extends BaseProvider implements HookCapable, Hea
     const binary = this.findBinary();
     const args: string[] = [];
 
-    // Session resume: --resume <id> for specific session, --continue for most recent
-    if (opts.resume) {
-      if (opts.sessionId) {
-        args.push('--resume', opts.sessionId);
-      } else {
-        args.push('--continue');
-      }
-    }
+    args.push(...resumeArgs(opts));
 
     if (opts.freeAgentMode) {
       if (opts.permissionMode === 'skip-all') {
@@ -214,18 +184,12 @@ export class ClaudeCodeProvider extends BaseProvider implements HookCapable, Hea
       args.push('--permission-mode', opts.access === 'plan' ? 'plan' : 'acceptEdits');
     }
 
-    if (opts.model && opts.model !== 'default') {
-      args.push('--model', opts.model);
-    }
+    args.push(...modelArgs(opts.model));
     // A flag rather than /autocompact, which saves to the user's own settings (#2660).
     if (opts.contextWindow) args.push('--autocompact', opts.contextWindow);
     if (opts.effort) args.push('--effort', opts.effort);
 
-    if (opts.allowedTools && opts.allowedTools.length > 0) {
-      for (const tool of opts.allowedTools) {
-        args.push('--allowedTools', tool);
-      }
-    }
+    args.push(...toolArgs('--allowedTools', opts.allowedTools));
 
     if (opts.systemPrompt) {
       args.push('--append-system-prompt', opts.systemPrompt);
@@ -243,16 +207,12 @@ export class ClaudeCodeProvider extends BaseProvider implements HookCapable, Hea
   async writeHooksConfig(cwd: string, hookUrl: string): Promise<void> {
     const safeUrl = validateHookUrl(hookUrl);
     const curl = buildHookCurlCommand(safeUrl);
+    const handler = { type: 'command', command: curl, async: true, timeout: 5 };
+    const asyncEvents = ['PreToolUse', 'PostToolUse', 'PostToolUseFailure', 'UserPromptSubmit', 'Stop', 'StopFailure', 'PostCompact'];
 
     const hooks: Record<string, unknown[]> = {
-      PreToolUse: [{ hooks: [{ type: 'command', command: curl, async: true, timeout: 5 }] }],
-      PostToolUse: [{ hooks: [{ type: 'command', command: curl, async: true, timeout: 5 }] }],
-      PostToolUseFailure: [{ hooks: [{ type: 'command', command: curl, async: true, timeout: 5 }] }],
-      UserPromptSubmit: [{ hooks: [{ type: 'command', command: curl, async: true, timeout: 5 }] }],
-      Stop: [{ hooks: [{ type: 'command', command: curl, async: true, timeout: 5 }] }],
-      StopFailure: [{ hooks: [{ type: 'command', command: curl, async: true, timeout: 5 }] }],
-      PostCompact: [{ hooks: [{ type: 'command', command: curl, async: true, timeout: 5 }] }],
-      Notification: [{ matcher: '', hooks: [{ type: 'command', command: curl, async: true, timeout: 5 }] }],
+      ...Object.fromEntries(asyncEvents.map((event) => [event, [{ hooks: [handler] }]])),
+      Notification: [{ matcher: '', hooks: [handler] }],
       // PermissionRequest uses a longer timeout so that the hook server can
       // hold the response while waiting for a remote approval decision from
       // the Annex iOS client.
@@ -273,11 +233,9 @@ export class ClaudeCodeProvider extends BaseProvider implements HookCapable, Hea
   }
 
   parseHookEvent(raw: unknown): NormalizedHookEvent | null {
-    if (!raw || typeof raw !== 'object') return null;
-    const obj = raw as Record<string, unknown>;
-    const eventName = (obj.hook_event_name as string) || '';
-    const kind = EVENT_NAME_MAP[eventName];
-    if (!kind) return null;
+    const event = knownHookEvent(raw, EVENT_NAME_MAP);
+    if (!event) return null;
+    const { fields: obj, eventName, kind } = event;
 
     return {
       kind,
@@ -308,13 +266,7 @@ export class ClaudeCodeProvider extends BaseProvider implements HookCapable, Hea
     // --continue for the most recent one in this directory.  Previously the
     // caller appended a bare --continue for every provider; owning it here lets
     // each CLI express resume in its own vocabulary.
-    if (opts.resume) {
-      if (opts.sessionId) {
-        args.push('--resume', opts.sessionId);
-      } else {
-        args.push('--continue');
-      }
-    }
+    args.push(...resumeArgs(opts));
 
     args.push('--output-format', opts.outputFormat || 'stream-json');
     args.push('--verbose');
@@ -326,21 +278,10 @@ export class ClaudeCodeProvider extends BaseProvider implements HookCapable, Hea
       args.push('--permission-mode', 'auto');
     }
 
-    if (opts.model && opts.model !== 'default') {
-      args.push('--model', opts.model);
-    }
+    args.push(...modelArgs(opts.model));
 
-    if (opts.allowedTools && opts.allowedTools.length > 0) {
-      for (const tool of opts.allowedTools) {
-        args.push('--allowedTools', tool);
-      }
-    }
-
-    if (opts.disallowedTools && opts.disallowedTools.length > 0) {
-      for (const tool of opts.disallowedTools) {
-        args.push('--disallowedTools', tool);
-      }
-    }
+    args.push(...toolArgs('--allowedTools', opts.allowedTools));
+    args.push(...toolArgs('--disallowedTools', opts.disallowedTools));
 
     if (opts.systemPrompt) {
       args.push('--append-system-prompt', opts.systemPrompt);
@@ -410,16 +351,12 @@ export class ClaudeCodeProvider extends BaseProvider implements HookCapable, Hea
             });
           } catch (err) {
             tel.exception(Object.assign(new Error('claude_session_stat_failed'), { stack: undefined }), { origin: 'main', handled: true });
-            appLog('core:orchestrator', 'warn', 'Failed to stat session file', {
-              meta: { file: entry.name, error: err instanceof Error ? err.message : String(err) },
-            });
+            logFailure('core:orchestrator', 'Failed to stat session file', err, { file: entry.name });
           }
         }
       } catch (err) {
         tel.exception(Object.assign(new Error('claude_session_directory_read_failed'), { stack: undefined }), { origin: 'main', handled: true });
-        appLog('core:orchestrator', 'warn', 'Failed to read session directory', {
-          meta: { dir, error: err instanceof Error ? err.message : String(err) },
-        });
+        logFailure('core:orchestrator', 'Failed to read session directory', err, { dir });
       }
     }
 
@@ -479,35 +416,21 @@ export class ClaudeCodeProvider extends BaseProvider implements HookCapable, Hea
       path.join(projectDir, `${sessionId}.json`),
     ];
 
-    let jsonlPath: string | null = null;
-    for (const p of searchPaths) {
-      if (fs.existsSync(p)) {
-        jsonlPath = p;
-        break;
-      }
-    }
+    const found = searchPaths.find((p) => fs.existsSync(p));
+    if (found) return found;
 
     // Also check for directory-style sessions
-    if (!jsonlPath) {
-      const dirPath = path.join(projectDir, sessionId);
-      if (lookup) return lookup.find(dirPath, (name) => name.endsWith('.jsonl'));
-      if (fs.existsSync(dirPath) && fs.statSync(dirPath).isDirectory()) {
-        try {
-          const entries = await fsp.readdir(dirPath);
-          const jsonlFile = entries.find((e) => e.endsWith('.jsonl'));
-          if (jsonlFile) {
-            jsonlPath = path.join(dirPath, jsonlFile);
-          }
-        } catch (err) {
-          tel.exception(Object.assign(new Error('claude_session_entries_read_failed'), { stack: undefined }), { origin: 'main', handled: true });
-          appLog('core:orchestrator', 'warn', 'Failed to read session directory entries', {
-            meta: { dirPath, error: err instanceof Error ? err.message : String(err) },
-          });
-        }
-      }
+    const dirPath = path.join(projectDir, sessionId);
+    if (lookup) return lookup.find(dirPath, (name) => name.endsWith('.jsonl'));
+    if (!fs.existsSync(dirPath) || !fs.statSync(dirPath).isDirectory()) return null;
+    try {
+      const jsonlFile = (await fsp.readdir(dirPath)).find((e) => e.endsWith('.jsonl'));
+      return jsonlFile ? path.join(dirPath, jsonlFile) : null;
+    } catch (err) {
+      tel.exception(Object.assign(new Error('claude_session_entries_read_failed'), { stack: undefined }), { origin: 'main', handled: true });
+      logFailure('core:orchestrator', 'Failed to read session directory entries', err, { dirPath });
+      return null;
     }
-
-    return jsonlPath;
   }
 
   /**
@@ -519,16 +442,7 @@ export class ClaudeCodeProvider extends BaseProvider implements HookCapable, Hea
     cwd: string,
     opts?: TranscriptReadOptions,
   ): Promise<import('../services/jsonl-parser').StreamJsonEvent[] | null> {
-    const jsonlPath = await (opts?.passiveLookup ? this.transcriptPath(sessionId, cwd, opts) : this.transcriptPath(sessionId, cwd));
-    if (!jsonlPath) return null;
-
-    const events = await parseJsonlFile(jsonlPath, opts);
-    if (!events) {
-      appLog('core:orchestrator', 'warn', 'Failed to read session transcript', {
-        meta: { jsonlPath },
-      });
-    }
-    return events;
+    return this.readTranscriptFile(await this.transcriptPath(sessionId, cwd, opts), opts);
   }
 
   /**
@@ -538,16 +452,9 @@ export class ClaudeCodeProvider extends BaseProvider implements HookCapable, Hea
   extractSessionId(ptyBuffer: string): string | null {
     // Claude Code session IDs are UUIDs. Match the first UUID in the output.
     // Look specifically for session-related context first.
-    const sessionPatterns = [
+    return firstSessionId(ptyBuffer, [
       /session[:\s]+([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/i,
       /resume[:\s]+([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/i,
-    ];
-
-    for (const pattern of sessionPatterns) {
-      const match = ptyBuffer.match(pattern);
-      if (match) return match[1];
-    }
-
-    return null;
+    ]);
   }
 }

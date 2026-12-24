@@ -21,17 +21,68 @@ import type {
   ListModelsOptions,
   ModelInfo,
   ModelList,
+  NormalizedHookEvent,
+  TranscriptReadOptions,
 } from './types';
-import { findBinaryInPath, findBinaryInPathAsync, testBinaryOverride, testModelProbesDisabled } from './shared';
+import type { StreamJsonEvent } from '../services/jsonl-parser';
+import { findBinaryInPath, findBinaryInPathAsync, homePath, parseJsonlFile, testBinaryOverride, testModelProbesDisabled } from './shared';
 import { getShellEnvironment, loadShellEnvironment } from '../util/shell';
 import { resolveProcessLaunch } from '../util/process-launch';
+import { DEFAULT_PASTE_TIMING } from './paste-timing';
 import type { ModelProbeContext } from './model-probes';
 import type { PlanQuotaReading } from '../../shared/helper-routing';
 import { unsupportedContextWindowOptions, type ContextWindowOptions } from '../../shared/context-window';
 import { appLog } from '../services/log-service';
+import { errorText } from '../../shared/error-text';
 import { captureInstructionDisplayWitness } from '../services/instruction-display-witness';
+import { fillBuffer } from '../util/fill-buffer';
 
 const execFileAsync = promisify(execFile);
+
+/** Run the CLI once and return what it printed to stdout. Rejects when it fails or takes too long. */
+export async function runForStdout(
+  binary: string,
+  args: string[],
+  env: Record<string, string>,
+  limits: { timeout: number; maxBuffer?: number },
+): Promise<string> {
+  const launch = resolveProcessLaunch(binary, args, env);
+  const { stdout } = await execFileAsync(launch.binary, launch.args, {
+    ...limits,
+    shell: false,
+    windowsVerbatimArguments: launch.windowsVerbatimArguments,
+    env,
+  });
+  return String(stdout ?? '');
+}
+
+/** Where npm and Homebrew install a CLI called `name`. */
+export function packageManagerPaths(name: string): string[] {
+  // Windows apps inherit the full persistent user/system environment, so
+  // unlike packaged macOS apps they do not need version-manager paths here.
+  return process.platform === 'win32'
+    ? [homePath('AppData', 'Roaming', 'npm', `${name}.cmd`), homePath('AppData', 'Roaming', 'npm', name)]
+    : [`/usr/local/bin/${name}`, `/opt/homebrew/bin/${name}`];
+}
+
+/** Where Node version managers put a CLI installed via npm. None on Windows, which needs none. */
+export function nodeManagerPaths(name: string): string[] {
+  if (process.platform === 'win32') return [];
+  return [
+    homePath('.volta', 'bin', name),
+    homePath('.local', 'share', 'pnpm', name),
+    homePath('.local', 'share', 'fnm', 'aliases', 'default', 'bin', name),
+  ];
+}
+
+/** A hook's fields and event name, when `kinds` knows the event. */
+export function knownHookEvent(raw: unknown, kinds: Record<string, NormalizedHookEvent['kind']>) {
+  if (!raw || typeof raw !== 'object') return null;
+  const fields = raw as Record<string, unknown>;
+  const eventName = (fields.hook_event_name as string) || '';
+  const kind = kinds[eventName];
+  return kind ? { fields, eventName, kind } : null;
+}
 
 /**
  * Optional configuration for dynamic model option fetching.
@@ -44,8 +95,6 @@ export interface ModelFetchConfig {
   args: string[];
   /** Parse stdout into model options. Return null to fall back to static list. */
   parser: (stdout: string) => Array<{ id: string; label: string }> | null;
-  /** Timeout in ms (default: 5000) */
-  timeout?: number;
 }
 
 /** How long a live model list is reused before the CLI is asked again. */
@@ -156,15 +205,17 @@ export abstract class BaseProvider implements OrchestratorProvider {
     // The binary lookup reads the shell environment; load it without blocking main first, then
     // look up without a synchronous login shell (#5511).
     await loadShellEnvironment();
+    const found = await this.lookUpBinary();
+    return typeof found === 'string' ? { available: true } : found;
+  }
+
+  /** The CLI's path, or the availability answer that says why there is none. */
+  protected async lookUpBinary(): Promise<string | { available: false; error: string }> {
     try {
-      await this.findBinaryAsync();
-      return { available: true };
+      return await this.findBinaryAsync();
     } catch (err: unknown) {
       // telemetry-exempt: Binary availability is returned to the caller with the lookup error.
-      return {
-        available: false,
-        error: err instanceof Error ? err.message : `Could not find ${this.displayName}`,
-      };
+      return { available: false, error: err instanceof Error ? err.message : `Could not find ${this.displayName}` };
     }
   }
 
@@ -203,12 +254,7 @@ export abstract class BaseProvider implements OrchestratorProvider {
       const opened = await file.stat({ bigint: true });
       if (!opened.isFile() || !sameExactFileIdentity(opened, before) || opened.size > BigInt(2 * 1024 * 1024)) throw new Error('instructions_changed');
       const buffer = Buffer.alloc(2 * 1024 * 1024 + 1);
-      let bytesRead = 0;
-      while (bytesRead < buffer.length) {
-        const read = await file.read(buffer, bytesRead, buffer.length - bytesRead, bytesRead);
-        if (!read.bytesRead) break;
-        bytesRead += read.bytesRead;
-      }
+      const bytesRead = await fillBuffer(file, buffer);
       if (bytesRead > 2 * 1024 * 1024) throw new Error('instructions_too_large');
       const after = await file.stat({ bigint: true });
       if (!sameExactFileIdentity(after, opened) || after.size !== BigInt(bytesRead) || after.size !== opened.size || after.mtimeNs !== opened.mtimeNs || after.ctimeNs !== opened.ctimeNs) throw new Error('instructions_changed');
@@ -310,7 +356,7 @@ export abstract class BaseProvider implements OrchestratorProvider {
     let load = this.contextCatalogLoads.get(key);
     if (!load) {
       load = read().catch((err: unknown): null => {
-        appLog('core:orchestrator', 'info', 'Context catalog unavailable', { meta: { provider: this.id, error: err instanceof Error ? err.message : String(err) } });
+        appLog('core:orchestrator', 'info', 'Context catalog unavailable', { meta: { provider: this.id, error: errorText(err) } });
         return null;
       }).then((value) => {
         this.contextCatalogCache.set(key, { value, expires: Date.now() + (value ? MODEL_LIST_TTL_MS : FALLBACK_MODEL_LIST_TTL_MS) });
@@ -330,12 +376,12 @@ export abstract class BaseProvider implements OrchestratorProvider {
     let liveError: string | undefined;
     if (this.probeLiveModels && !testModelProbesDisabled()) {
       try {
-        const models = await this.runLiveProbe(opts);
+        const models = await this.runProbe('models', opts, (ctx) => this.probeLiveModels!(ctx));
         if (models?.length) return { models, source: 'live', via: 'handshake', fetchedAt: Date.now() };
         liveError = 'the CLI listed no models';
       } catch (err) {
         tel.exception(Object.assign(new Error('orchestrator_live_models_failed'), { stack: undefined }), { origin: 'main', handled: true });
-        liveError = err instanceof Error ? err.message : String(err);
+        liveError = errorText(err);
       }
       appLog('core:orchestrator', 'warn', 'Live model list unavailable; using the fallback', {
         meta: { provider: this.id, error: liveError },
@@ -346,15 +392,8 @@ export abstract class BaseProvider implements OrchestratorProvider {
     });
     if (this.modelFetchConfig && !testModelProbesDisabled()) {
       try {
-        const binary = this.findBinary();
         const env = { ...getShellEnvironment(), ...opts.env };
-        const launch = resolveProcessLaunch(binary, this.modelFetchConfig.args, env);
-        const { stdout } = await execFileAsync(launch.binary, launch.args, {
-          timeout: this.modelFetchConfig.timeout ?? 5000,
-          shell: false,
-          windowsVerbatimArguments: launch.windowsVerbatimArguments,
-          env,
-        });
+        const stdout = await runForStdout(this.findBinary(), this.modelFetchConfig.args, env, { timeout: 5000 });
         const parsed = this.modelFetchConfig.parser(stdout);
         if (parsed) return fallback('command', parsed);
       } catch {
@@ -371,10 +410,6 @@ export abstract class BaseProvider implements OrchestratorProvider {
    * .codex or hooks that load as if it were a project. User-level settings
    * still apply.
    */
-  private runLiveProbe(opts: ListModelsOptions): Promise<ModelInfo[] | null> {
-    return this.runProbe('models', opts, (ctx) => this.probeLiveModels!(ctx));
-  }
-
   private async runProbe<T>(what: string, opts: ListModelsOptions, run: (ctx: ModelProbeContext) => Promise<T>): Promise<T> {
     const binary = this.findBinary();
     const cwd = await fsp.mkdtemp(path.join(os.tmpdir(), 'clubhouse-models-'));
@@ -397,7 +432,7 @@ export abstract class BaseProvider implements OrchestratorProvider {
     // After a timeout the killed probe may still be exiting; remove the dir once it has.
     void probe.then((): void => undefined, (): void => undefined).finally(() => fsp.rm(cwd, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 }).catch((err: unknown) => {
       // telemetry-exempt: an empty temp dir left behind; logged
-      appLog('core:orchestrator', 'debug', 'Could not remove the probe dir', { meta: { provider: this.id, error: err instanceof Error ? err.message : String(err) } });
+      appLog('core:orchestrator', 'debug', 'Could not remove the probe dir', { meta: { provider: this.id, error: errorText(err) } });
     }));
     try {
       return await Promise.race([probe, deadline]);
@@ -412,6 +447,14 @@ export abstract class BaseProvider implements OrchestratorProvider {
     return this.runProbe('quota', opts, run);
   }
 
+  /** The events in a session's transcript file. null when there is no file, or when it can't be read, which is logged. */
+  protected async readTranscriptFile(filePath: string | null, opts?: TranscriptReadOptions): Promise<StreamJsonEvent[] | null> {
+    if (!filePath) return null;
+    const events = await parseJsonlFile(filePath, opts);
+    if (!events) appLog('core:orchestrator', 'warn', 'Failed to read session transcript', { meta: { filePath } });
+    return events;
+  }
+
   /** Get default permission sets */
   getDefaultPermissions(kind: 'durable' | 'quick'): string[] {
     return kind === 'durable' ? [...this.durablePermissions] : [...this.quickPermissions];
@@ -422,16 +465,8 @@ export abstract class BaseProvider implements OrchestratorProvider {
     return this.toolVerbs[toolName];
   }
 
-  /** Default paste submit timing — works for Claude Code's paste preview flow */
   getPasteSubmitTiming(): PasteSubmitTiming {
-    return {
-      initialDelayMs: 500,
-      retryDelayMs: 300,
-      finalCheckDelayMs: 250,
-      chunkSize: 512,
-      chunkDelayMs: 50,
-      postEndMarkerDelayMs: 150,
-    };
+    return DEFAULT_PASTE_TIMING;
   }
 }
 

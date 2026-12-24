@@ -13,8 +13,11 @@ import {
   antigravityBucketWindowName,
   antigravityGroupForModel,
   isLastResortProvider,
+  parseFiniteMs,
   type QuotaView,
+  type QuotaWindowView,
 } from '../../shared/helper-routing';
+import { bucketKey } from '../../shared/quota-pace';
 import { providerDescriptor } from '../../shared/providers/descriptors';
 import {
   PEER_FORECAST_FAILURE_BACKOFF_MS,
@@ -25,7 +28,6 @@ import {
   PEER_FORECAST_REFRESH_MS,
   parseAnnexQuotaForecastSnapshot,
   type AnnexQuotaForecastSnapshot,
-  type PeerFiveHourSnapshot,
   type PeerPoolForecast,
 } from '../../shared/helper-quota-pacing';
 import { peerAgreedFeature } from './annex-control';
@@ -40,7 +42,10 @@ import { peekCachedDurableConfig } from './agent-config';
 import { knownAgent } from './app-event-sources';
 import { peekProviderQuota, peekQuotaCalibrationPlan } from './provider-quota';
 import { quotaHistoryV2 } from './quota-history';
+import { sessionModel } from './quota-sampler';
+import { toBp } from './helper-quota-pacing';
 import { appLog } from './log-service';
+import { CallWindow } from '../util/call-window';
 import {
   computeBurnDecomposition,
   setQuotaForecastHostBridge,
@@ -53,32 +58,6 @@ const MAX_CACHED_PEERS = 200;
 interface LocalActivityCounts {
   fixedActive: number;
   helperActive: number;
-}
-
-function toBp(percent: number | null | undefined): number | undefined {
-  return typeof percent === 'number' && Number.isFinite(percent) && percent >= 0 && percent <= 100
-    ? Math.round(percent * 100)
-    : undefined;
-}
-
-function toMs(iso: string | null | undefined): number | undefined {
-  if (!iso) return undefined;
-  const ms = Date.parse(iso);
-  return Number.isFinite(ms) ? ms : undefined;
-}
-
-function liveSessionModel(agentId: string, savedModel?: string): string | undefined {
-  const runtime = getAgentRuntime(agentId);
-  let liveModel: string | null | undefined;
-  for (const event of runtime?.getSessionControlEvents?.() ?? []) {
-    if ((event.type === 'session_started' || event.type === 'session_info') && event.data.model !== undefined) {
-      liveModel = event.data.model;
-    } else if (event.type === 'model_changed') {
-      liveModel = event.data.modelId;
-    }
-  }
-  const chosen = liveModel !== undefined ? liveModel : savedModel;
-  return chosen && chosen !== 'default' ? chosen : undefined;
 }
 
 /**
@@ -98,7 +77,7 @@ export function localActivePoolCounts(provider: string, pool = 'default', quota?
     const known = knownAgent(id);
     const config = peekCachedDurableConfig(reg.projectPath, id);
     if (providerDescriptor(provider)?.helperRouting.quotaPools && pool !== 'default' && buckets.length > 0) {
-      const model = liveSessionModel(id, config?.model);
+      const model = sessionModel(runtime?.getSessionControlEvents?.(), config?.model);
       const group = model ? antigravityGroupForModel(model, buckets) : undefined;
       if (!group || group !== pool) continue;
     }
@@ -109,120 +88,74 @@ export function localActivePoolCounts(provider: string, pool = 'default', quota?
   return counts;
 }
 
-function buildPoolsForProvider(provider: string, now: number): PeerPoolForecast[] {
-  if (isLastResortProvider(provider)) return [];
-  const quota = peekProviderQuota(provider, { now });
-  if (quota.state === 'unknown') return [];
-  const asOfMs = toMs(quota.asOf);
-  if (asOfMs === undefined) return [];
-
-  const calibrationPlan = peekQuotaCalibrationPlan(provider, now)?.plan ?? null;
-  const history = quotaHistoryV2(provider);
-  const out: PeerPoolForecast[] = [];
-
-  if (providerDescriptor(provider)?.helperRouting.quotaPools && quota.buckets?.length) {
-    const groups = [...new Set(quota.buckets.map((b) => b.group))];
-    for (const group of groups) {
-      const inGroup = quota.buckets.filter((b) => b.group === group);
-      const weeklyBucket = inGroup.find((b) => antigravityBucketWindowName(b.window) === 'week');
-      if (!weeklyBucket) continue;
-      const usedBp = toBp(weeklyBucket.usedPercent);
-      if (usedBp === undefined) continue;
-      const resetsAtMs = toMs(weeklyBucket.resetsAt) ?? null;
-      const windowKey = `bucket:${group}|${weeklyBucket.window}|${weeklyBucket.bucket}`;
-      const counts = localActivePoolCounts(provider, group, quota);
-      const decomposition = computeBurnDecomposition({
-        provider,
-        pool: group,
-        windowKey,
-        now,
-        usedBp,
-        ceilingBp: 10_000,
-        resetsAtMs,
-        samples: history[windowKey] ?? [],
-        activeFixedCount: counts.fixedActive,
-        activeHelperCount: counts.helperActive,
-      });
-
-      const fiveBucket = inGroup.find((b) => antigravityBucketWindowName(b.window) === '5h');
-      const fiveUsedBp = toBp(fiveBucket?.usedPercent);
-      const fiveHour: PeerFiveHourSnapshot | undefined = fiveUsedBp !== undefined
-        ? {
-          usedBp: fiveUsedBp,
-          resetsAtMs: toMs(fiveBucket?.resetsAt) ?? null,
-          ...(fiveBucket?.limitReached && { limitReached: true }),
-        }
-        : undefined;
-
-      out.push({
-        provider,
-        pool: group,
-        calibrationPlan,
-        windowKey,
-        asOfMs,
-        usedBp,
-        resetsAtMs,
-        ...(weeklyBucket.limitReached && { limitReached: true }),
-        activeFixedCount: counts.fixedActive,
-        activeHelperCount: counts.helperActive,
-        fixedRateBpPerHr: decomposition.fixedRateBpPerHr,
-        helperRateBpPerHr: decomposition.helperRateBpPerHr,
-        residualRateBpPerHr: decomposition.residualRateBpPerHr,
-        totalRateBpPerHr: decomposition.totalRateBpPerHr,
-        confidence: decomposition.confidence,
-        ...(fiveHour && { fiveHour }),
-      });
-    }
-    return out;
-  }
-
-  const weekly = quota.weekly;
+/** One pool's forecast from its weekly and 5-hour readings. None when the weekly one can't be read. */
+function poolForecast(
+  at: { provider: string; pool: string; windowKey: string; quota: QuotaView; asOfMs: number; calibrationPlan: string | null; now: number },
+  weekly: QuotaWindowView | null | undefined,
+  five: QuotaWindowView | null | undefined,
+): PeerPoolForecast[] {
+  const { provider, pool, windowKey, asOfMs, calibrationPlan, now } = at;
   const usedBp = toBp(weekly?.usedPercent);
   if (usedBp === undefined) return [];
-  const resetsAtMs = toMs(weekly?.resetsAt) ?? null;
-  const windowKey = 'weekly';
-  const counts = localActivePoolCounts(provider, 'default', quota);
+  const resetsAtMs = parseFiniteMs(weekly?.resetsAt) ?? null;
+  const counts = localActivePoolCounts(provider, pool, at.quota);
+  const active = { activeFixedCount: counts.fixedActive, activeHelperCount: counts.helperActive };
   const decomposition = computeBurnDecomposition({
     provider,
-    pool: 'default',
+    pool,
     windowKey,
     now,
     usedBp,
     ceilingBp: 10_000,
     resetsAtMs,
-    samples: history[windowKey] ?? [],
-    activeFixedCount: counts.fixedActive,
-    activeHelperCount: counts.helperActive,
+    samples: quotaHistoryV2(provider)[windowKey] ?? [],
+    ...active,
   });
 
-  const fiveUsedBp = toBp(quota.fiveHour?.usedPercent);
-  const fiveHour: PeerFiveHourSnapshot | undefined = fiveUsedBp !== undefined
-    ? {
-      usedBp: fiveUsedBp,
-      resetsAtMs: toMs(quota.fiveHour?.resetsAt) ?? null,
-      ...(quota.fiveHour?.limitReached && { limitReached: true }),
-    }
-    : undefined;
-
-  out.push({
+  const fiveUsedBp = toBp(five?.usedPercent);
+  return [{
     provider,
-    pool: 'default',
+    pool,
     calibrationPlan,
     windowKey,
     asOfMs,
     usedBp,
     resetsAtMs,
     ...(weekly?.limitReached && { limitReached: true }),
-    activeFixedCount: counts.fixedActive,
-    activeHelperCount: counts.helperActive,
+    ...active,
     fixedRateBpPerHr: decomposition.fixedRateBpPerHr,
     helperRateBpPerHr: decomposition.helperRateBpPerHr,
     residualRateBpPerHr: decomposition.residualRateBpPerHr,
     totalRateBpPerHr: decomposition.totalRateBpPerHr,
     confidence: decomposition.confidence,
-    ...(fiveHour && { fiveHour }),
-  });
-  return out;
+    ...(fiveUsedBp !== undefined && {
+      fiveHour: {
+        usedBp: fiveUsedBp,
+        resetsAtMs: parseFiniteMs(five?.resetsAt) ?? null,
+        ...(five?.limitReached && { limitReached: true }),
+      },
+    }),
+  }];
+}
+
+function buildPoolsForProvider(provider: string, now: number): PeerPoolForecast[] {
+  if (isLastResortProvider(provider)) return [];
+  const quota = peekProviderQuota(provider, { now });
+  if (quota.state === 'unknown') return [];
+  const asOfMs = parseFiniteMs(quota.asOf);
+  if (asOfMs === undefined) return [];
+  const at = { provider, quota, asOfMs, calibrationPlan: peekQuotaCalibrationPlan(provider, now)?.plan ?? null, now };
+
+  if (providerDescriptor(provider)?.helperRouting.quotaPools && quota.buckets?.length) {
+    return [...new Set(quota.buckets.map((b) => b.group))].flatMap((group) => {
+      const inGroup = quota.buckets!.filter((b) => b.group === group);
+      const weekly = inGroup.find((b) => antigravityBucketWindowName(b.window) === 'week');
+      if (!weekly) return [];
+      const five = inGroup.find((b) => antigravityBucketWindowName(b.window) === '5h');
+      return poolForecast({ ...at, pool: group, windowKey: bucketKey(group, weekly.window, weekly.bucket) }, weekly, five);
+    });
+  }
+  return poolForecast({ ...at, pool: 'default', windowKey: 'weekly' }, quota.weekly, quota.fiveHour);
 }
 
 /**
@@ -253,7 +186,7 @@ export function sampleLocalQuotaForecast(now = Date.now()): AnnexQuotaForecastSn
 }
 
 /** Per authenticated member, before sampling. Bounded even with a hostile peer. */
-const inboundRates = new Map<string, number[]>();
+const inboundRates = new CallWindow(PEER_FORECAST_RATE_LIMIT.calls, PEER_FORECAST_RATE_LIMIT.windowMs, MAX_RATE_PEERS);
 
 /**
  * Inbound `POST /api/v1/network/quota-forecast` handler, mirroring `receiveCapacityProbe`.
@@ -269,17 +202,9 @@ export async function receiveQuotaForecastProbe(
   if (!raw || typeof raw !== 'object' || Array.isArray(raw) || Object.keys(raw).length > 0) {
     throw new Error('Invalid quota forecast request.');
   }
-  const times = (inboundRates.get(machine) ?? []).filter((at) => now >= at && now - at < PEER_FORECAST_RATE_LIMIT.windowMs);
-  if (times.length >= PEER_FORECAST_RATE_LIMIT.calls) {
+  if (!inboundRates.admit(machine, now)) {
     throw new Error('Quota forecast rate limit reached.');
   }
-  for (const [key, values] of inboundRates) {
-    if (values.every((at) => now - at >= PEER_FORECAST_RATE_LIMIT.windowMs)) inboundRates.delete(key);
-  }
-  if (!inboundRates.has(machine) && inboundRates.size >= MAX_RATE_PEERS) {
-    throw new Error('Quota forecast rate limit reached.');
-  }
-  inboundRates.set(machine, [...times, now]);
   if (!agreed(machine)) {
     throw new Error('Quota forecasts feature not negotiated.');
   }

@@ -17,7 +17,7 @@ New pages in Settings include **Managed agents**, **Smart routing**, **Usage**, 
 
 ## Agents that used personas or Clubhouse Mode
 
-They switched to managed at their next start and kept what they had. Each one's **General > Setup** says where Clubhouse kept its earlier files. Plain agents stayed plain. Switch one later with **Switch to managed** in its **General > Setup**, or several at once in **Settings > Managed agents > Move to managed**.
+Versions up to 0.43 switched them to managed at their next start, keeping what they had. The instructions file each had before is in `managed-agents/before-managed` in the `.clubhouse` folder of your home folder. If you come straight from an older version, they open as plain agents that use the files in their own folders, and what they had saved stays on disk. Helper settings that came from a persona (whether an agent may start helpers, how many, and whether it asks first) no longer apply, so check each agent's **Helpers** settings. Switch a plain agent with **Switch to managed** in its **General > Setup**, or several at once in **Settings > Managed agents > Move to managed**.
 
 The Clubhouse MCP server now always runs, for every agent.
 
@@ -29,11 +29,11 @@ The Clubhouse MCP server now always runs, for every agent.
 | Hub, Lounge, KanBoss and Bug Report plugins | Removed, with their data. Files git tracks in a project, such as a committed board, stay. |
 | Provider profiles | Each CLI uses the account it's signed in to on this computer. Your old profiles file is kept as it was, and past sessions stay in history. |
 | Plugin API 0.5 and 0.6 | Plugins need API 0.7, 0.8 or 0.9. |
-| Blueprints | Removed. A project's saved blueprints folder is deleted unless git tracks it. |
+| Blueprints | Removed. Any blueprints still saved in a project's `.clubhouse` folder stay there, unused. |
 
 ## Legacy project defaults
 
-Agent defaults a project saved before managed agents are kept as they were, read-only, under **Legacy defaults** in the project's settings. Nothing is lost. A new agent gets them only when you tick **Copy this project's legacy defaults**, and managed agents never do. **Import as parts** turns them into library parts.
+Instructions, permission rules, MCP servers and commands a project saved for new agents before managed agents stay in its `.clubhouse/settings.json`, as they were. Clubhouse doesn't copy them into new agents. To reuse the text, make a part from it under **Settings > Managed agents**.
 
 ## The classic layout
 

@@ -6,12 +6,7 @@
  * without forking them. Only the V2 non-square stage layout, isotropic NDC
  * reference scale, and wide-stage backing store cap live here.
  */
-import {
-  MIN_INDICATOR_SIZE,
-  type IndicatorClock,
-  type IndicatorProps,
-  type IndicatorState,
-} from '../indicator/indicator-state';
+import { MIN_INDICATOR_SIZE } from '../indicator/indicator-state';
 import { MAX_DPR } from '../indicator/indicator-resources';
 
 export const COSMIC_V2_CONTRACT_VERSION = 'cosmic-v2-0605';
@@ -73,11 +68,7 @@ export interface IndicatorV2Layout {
   focalNdc: number;
   /** Particle LOD tier. */
   tier: IndicatorV2Tier;
-  /** Kept at 0 so v1's unmodified createIndicatorLoop satisfies LoopScene with zero bar work. */
-  bars: 0;
 }
-
-export type { IndicatorClock, IndicatorProps, IndicatorState };
 
 /** Compute the V2 stage layout for `width` × `height` CSS px, or null if below MIN_INDICATOR_SIZE. */
 export function layoutForV2(width: number, height: number): IndicatorV2Layout | null {
@@ -127,7 +118,6 @@ export function layoutForV2(width: number, height: number): IndicatorV2Layout | 
     minOrbitNdc,
     focalNdc,
     tier,
-    bars: 0,
   };
 }
 

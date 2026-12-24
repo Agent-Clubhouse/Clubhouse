@@ -4,7 +4,7 @@ import { ThemeDefinition } from '../../shared/types';
 // Mock DOM environment
 const mockSetProperty = vi.fn();
 const mockRemoveProperty = vi.fn();
-const mockClassList = { add: vi.fn(), remove: vi.fn() };
+const mockClassList = { add: vi.fn(), remove: vi.fn(), toggle: (name: string, on: boolean) => (on ? mockClassList.add : mockClassList.remove)(name) };
 const mockLocalStorage = new Map<string, string>();
 
 // Set up globals before importing
@@ -27,6 +27,7 @@ Object.defineProperty(globalThis, 'localStorage', {
   writable: true,
 });
 
+import { catppuccinMocha } from './catppuccin-mocha';
 import { applyTheme, hexToRgbChannels, selectChevron, themeToStyleVars } from './apply-theme';
 
 function makeTheme(overrides?: Partial<ThemeDefinition>): ThemeDefinition {
@@ -73,30 +74,7 @@ function makeTheme(overrides?: Partial<ThemeDefinition>): ThemeDefinition {
       property: '#89dceb',
       punctuation: '#bac2de',
     },
-    terminal: {
-      background: '#1e1e2e',
-      foreground: '#cdd6f4',
-      cursor: '#f5e0dc',
-      cursorAccent: '#1e1e2e',
-      selectionBackground: '#585b70',
-      selectionForeground: '#cdd6f4',
-      black: '#45475a',
-      red: '#f38ba8',
-      green: '#a6e3a1',
-      yellow: '#f9e2af',
-      blue: '#89b4fa',
-      magenta: '#f5c2e7',
-      cyan: '#94e2d5',
-      white: '#bac2de',
-      brightBlack: '#585b70',
-      brightRed: '#f38ba8',
-      brightGreen: '#a6e3a1',
-      brightYellow: '#f9e2af',
-      brightBlue: '#89b4fa',
-      brightMagenta: '#f5c2e7',
-      brightCyan: '#94e2d5',
-      brightWhite: '#a6adc8',
-    },
+    terminal: catppuccinMocha.terminal,
     ...overrides,
   };
 }
@@ -390,7 +368,8 @@ describe('applyTheme', () => {
     it('removes experimental classes when flag is off', () => {
       applyTheme(makeTheme());
 
-      expect(mockClassList.remove).toHaveBeenCalledWith('theme-font-ui', 'theme-font-mono');
+      expect(mockClassList.remove).toHaveBeenCalledWith('theme-font-ui');
+      expect(mockClassList.remove).toHaveBeenCalledWith('theme-font-mono');
       expect(mockClassList.remove).toHaveBeenCalledWith('theme-gradient-bg');
     });
   });

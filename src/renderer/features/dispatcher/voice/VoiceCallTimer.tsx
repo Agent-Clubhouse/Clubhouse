@@ -41,7 +41,6 @@ export const CALL_STATUS_TEXT: Record<VoiceCallStatusWord, string> = {
 
 /** The window's call status, for the call screen and the pill. */
 export function callStatus(s: VoiceCallShellState): VoiceCallStatusWord {
-  if (s.grouped) return 'active';
   if (s.screen === 'ended' && s.call.phase === 'idle') return 'ended';
   if (s.call.phase === 'starting') return 'connecting';
   if (s.call.phase === 'live') return s.call.mode === 'standby' ? 'standby' : 'active';
@@ -52,7 +51,7 @@ export function useVoiceCallStatus(): VoiceCallStatusWord {
   return useVoiceCallStore(callStatus);
 }
 
-export function VoiceCallTimer({ className = '' }: { className?: string }) {
+export function VoiceCallTimer() {
   const connectedAt = useVoiceCallStore((s) => s.connectedAt);
   const endedAt = useVoiceCallStore((s) => s.endedAt);
   const [now, setNow] = useState(() => Date.now());
@@ -69,7 +68,7 @@ export function VoiceCallTimer({ className = '' }: { className?: string }) {
     <span
       role="timer"
       aria-label={`Call time ${spokenDuration(ms)}`}
-      className={`tabular-nums text-xs text-ctp-subtext0 ${className}`}
+      className="tabular-nums text-xs text-ctp-subtext0"
       data-testid="voice-call-timer"
     >
       {formatCallDuration(ms)}

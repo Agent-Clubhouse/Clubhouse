@@ -1,4 +1,3 @@
-import { toCardDelivery } from '../agent-delivery-receipt';
 import { deliverToAgent } from '../deliver-to-agent';
 /**
  * Agent cards (#3041) wired to the app: the live services behind
@@ -21,6 +20,7 @@ import { listDurable, onAgentConfigChanged } from '../agent-config';
 import { resolveOrchestrationPolicies } from '../orchestration-policy';
 import { bindingManager } from '../clubhouse-mcp/binding-manager';
 import { onAppEvent } from '../app-event-bus';
+import { logFailure } from '../log-failure';
 import { appLog } from '../log-service';
 import {
   dispatcherDisplayName,
@@ -63,17 +63,16 @@ export function testCardRequestsDisabled(): boolean {
 
 /** Put the text in front of a running agent. A busy chat agent gets it queued for its next turn. */
 async function send(agentId: string, text: string, routed: RoutedMessagePart[]): Promise<CardDelivery> {
-  if (testCardRequestsDisabled()) return toCardDelivery({ boundary: 'local', status: 'not_running' });
+  if (testCardRequestsDisabled()) return 'not_running';
   const outcome = await deliverToAgent(agentId, text, {
     asleep: 'refuse',
     busy: 'queue',
     options: { source: 'mcp', routed, taskId: `card_${Date.now().toString(36)}` },
   });
   // Cards report acceptance as delivered even when the runtime queued the request.
-  if (outcome.outcome === 'sent') return toCardDelivery({ boundary: 'local', status: 'delivered' });
-  if (outcome.outcome === 'refused' || outcome.outcome === 'stopping') {
-    return toCardDelivery({ boundary: 'local', status: outcome.outcome === 'stopping' ? 'stopping' : 'not_running' });
-  }
+  if (outcome.outcome === 'sent') return 'delivered';
+  if (outcome.outcome === 'stopping') return 'stopping';
+  if (outcome.outcome === 'refused') return 'not_running';
   throw new Error('Expected local card delivery receipt');
 }
 
@@ -122,10 +121,10 @@ export function _setAgentCardsForTesting(cards: AgentCards | null): void {
   instance = cards;
 }
 
-function logFailure(what: string) {
+function failed(what: string) {
   return (err: unknown): void => {
     // telemetry-exempt: logged; the next change tries again
-    appLog(NS, 'warn', `Agent cards: ${what} failed`, { meta: { error: err instanceof Error ? err.message : String(err) } });
+    logFailure(NS, `Agent cards: ${what} failed`, err);
   };
 }
 
@@ -144,7 +143,7 @@ export function watchAgentCards(cards: AgentCards = getAgentCards()): () => void
     const paths = all ? undefined : new Set(dirty);
     all = false;
     dirty.clear();
-    cards.sync(paths).catch(logFailure('sync'));
+    cards.sync(paths).catch(failed('sync'));
   };
   // Coalesce a burst of config writes, and stay out of the writer's call stack.
   const schedule = (): void => {
@@ -159,9 +158,9 @@ export function watchAgentCards(cards: AgentCards = getAgentCards()): () => void
     }),
     onDispatcherChanged(() => { all = true; schedule(); }),
     projectStore.onProjectsChanged(() => { all = true; schedule(); }),
-    bindingManager.onChange((agentId) => { cards.deliver(agentId).catch(logFailure('delivery')); }),
+    bindingManager.onChange((agentId) => { cards.deliver(agentId).catch(failed('delivery')); }),
     onAppEvent((event) => {
-      if (event.type === 'turn.ended') cards.deliver(event.agentId).catch(logFailure('delivery'));
+      if (event.type === 'turn.ended') cards.deliver(event.agentId).catch(failed('delivery'));
     }),
   ];
   schedule();

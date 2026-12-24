@@ -1,12 +1,12 @@
 import { serialQueue } from '../util/serial-queue';
-import { app } from 'electron';
 import * as fs from 'fs';
 import * as path from 'path';
 import { randomUUID } from 'crypto';
 import { summarizeHandoffManifest } from '../../shared/handoff-manifest';
 import { isTerminalHandoff, type Handoff, type HandoffManifestSummary } from '../../shared/handoffs';
-import { createSettingsStore, type SettingsStore } from './settings-store';
+import { createGuardedDisk } from './replica-store';
 import { callerHandoffSource } from './handoff-preflight-host';
+import { handoffDataFolder } from './handoff-private-folder';
 import { prepareHandoffTransfer } from './handoff-transfer-preparation';
 import { readHandoffSnapshotManifest, type PrepareHandoffSnapshot } from './handoff-snapshot';
 import { isRecord } from '../../shared/records';
@@ -46,21 +46,11 @@ function parse(raw: unknown): Catalog {
   return structuredClone(raw) as unknown as Catalog;
 }
 class PreparationStore {
-  private readonly disk: SettingsStore<Catalog>;
+  private readonly disk = createGuardedDisk<Catalog>('handoff-preparations.json', { v: 1, entries: [] }, parse, 'Handoff preparations are unreadable.');
   private committed?: Catalog;
-  private unreadable = false;
   private readonly pending = serialQueue();
-  constructor() {
-    this.disk = createSettingsStore<Catalog>('handoff-preparations.json', { v: 1, entries: [] }, parse, {
-      atomic: true, mode: 0o600, rollBackFailedSaves: true,
-      onLoad: (result) => {
-        if ('error' in result) this.unreadable = (result.error as NodeJS.ErrnoException)?.code !== 'ENOENT';
-        else { try { parse(JSON.parse(result.raw)); } catch { this.unreadable = true; /* telemetry-exempt: corrupt preparation state fails closed */ } }
-      },
-    });
-  }
   list(): Preparation[] {
-    if (!this.committed) { const raw = this.disk.get(); if (this.unreadable) throw new Error('Handoff preparations are unreadable.'); this.committed = parse(raw); }
+    this.committed ??= parse(this.disk.read());
     return structuredClone(this.committed.entries);
   }
   change(update: (entries: Preparation[]) => void): Promise<void> {
@@ -74,18 +64,7 @@ const inFlightBindings = new Set<string>();
 const allocated = new Set<string>();
 const preparing = new Map<string, Promise<unknown>>();
 function sameSummary(a: HandoffManifestSummary, b: HandoffManifestSummary): boolean { return !!b && a.fileCount === b.fileCount && a.totalBytes === b.totalBytes && a.sha256 === b.sha256; }
-async function preparationRoot(): Promise<string> {
-  let root = await fs.promises.realpath(app.getPath('userData'));
-  for (const part of ['handoff-data', 'prepared']) {
-    const next = path.join(root, part);
-    try { await fs.promises.mkdir(next, { mode: 0o700 }); }
-    catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error; }
-    const stat = await fs.promises.lstat(next);
-    if (!stat.isDirectory() || stat.isSymbolicLink() || !path.isAbsolute(next) || path.relative(next, await fs.promises.realpath(next)) !== '') throw new Error('Invalid handoff preparation directory.');
-    root = next;
-  }
-  return root;
-}
+const preparationRoot = () => handoffDataFolder('prepared', 'Invalid handoff preparation directory.');
 
 async function prepareForSource(owner: string, mode: 'branch' | 'worktree', selection: Pick<PrepareHandoffSnapshot, 'include' | 'exclude'>,
   captured?: { source: HandoffPreparationSource; beforePrepare(): void }) {
@@ -119,7 +98,8 @@ export async function prepareCallerHandoff(owner: string, mode: 'branch' | 'work
   return (await prepareForSource(owner, mode, selection)).prepared;
 }
 
-/** Main-only exact selection; later binding cannot substitute an equal-summary preparation. */
+/** An offer may reference only this agent's own frozen, registered-project preparation.
+ * Main-only exact selection; later binding cannot substitute an equal-summary preparation. */
 export async function selectPreparedHandoff(owner: string, mode: 'branch' | 'worktree', summary: HandoffManifestSummary | undefined,
   source: HandoffPreparationSource, beforePrepare: () => void): Promise<HandoffPreparationSelection> {
   if (!summary) return (await prepareForSource(owner, mode, {}, { source, beforePrepare })).selected;
@@ -135,16 +115,6 @@ export function assertPreparedHandoffSelection(selected: HandoffPreparationSelec
     && entry.mode === selected.mode && sameSummary(entry.summary, selected.summary) && (entry.boundTo.length || Date.now() - entry.at < TTL))) {
     throw new Error('The selected handoff preparation changed or expired.');
   }
-}
-
-/** An offer may reference only this agent's own frozen, registered-project preparation. */
-export async function ensurePreparedHandoff(owner: string, mode: 'branch' | 'worktree', summary?: HandoffManifestSummary): Promise<HandoffManifestSummary> {
-  if (!summary) return (await prepareCallerHandoff(owner, mode)).summary;
-  const source = await callerHandoffSource(owner);
-  const entry = store().list().find((item) => item.owner === owner && item.project === source.project.id && item.mode === mode && sameSummary(item.summary, summary) && (item.boundTo.length || Date.now() - item.at < TTL));
-  if (!entry) throw new Error('Prepare this selection again before offering it.');
-  await readHandoffSnapshotManifest(path.join(await preparationRoot(), entry.id), entry.summary, source.bounds);
-  return entry.summary;
 }
 
 /** Runs inside the offer's before-commit boundary, so no visible offer lacks its durable source. */

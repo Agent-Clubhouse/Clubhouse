@@ -70,12 +70,8 @@ export const useCommandPaletteStore = create<CommandPaletteState>((set, get) => 
   open: (query = '') => set({ isOpen: true, query, mode: deriveMode(query), selectedIndex: 0, lastInteraction: 'keyboard' }),
   close: () => set({ isOpen: false, query: '', mode: 'all', selectedIndex: 0, lastInteraction: 'keyboard' }),
   toggle: () => {
-    const { isOpen } = get();
-    if (isOpen) {
-      get().close();
-    } else {
-      get().open();
-    }
+    if (get().isOpen) get().close();
+    else get().open();
   },
 
   setQuery: (query) => {

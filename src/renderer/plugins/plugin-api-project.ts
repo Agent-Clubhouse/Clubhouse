@@ -8,11 +8,10 @@ import type {
   GitCommit,
   ProjectInfo,
 } from '../../shared/plugin-types';
-import type { Agent } from '../../shared/types';
+import type { Agent, GitInfo } from '../../shared/types';
 import { useProjectStore } from '../stores/projectStore';
 import { useAgentStore } from '../stores/agentStore';
 import { useChromeStore } from '../chrome/chromeStore';
-import { isNewChromeEnabled } from '../chrome/chromeFlag';
 import { sidebarProjectOrder } from '../chrome/sidebar/sidebarProjectOrder';
 import { useRemoteProjectStore, isRemoteProjectId, parseNamespacedId } from '../stores/remoteProjectStore';
 
@@ -22,52 +21,48 @@ export function createProjectAPI(ctx: PluginContext): ProjectAPI {
     throw new Error('ProjectAPI requires projectPath and projectId');
   }
 
+  const inProject = (relativePath: string) => `${projectPath}/${relativePath}`;
+
   return {
     projectPath,
     projectId,
     async readFile(relativePath: string): Promise<string> {
-      const fullPath = `${projectPath}/${relativePath}`;
-      return window.clubhouse.file.read(fullPath);
+      return window.clubhouse.file.read(inProject(relativePath));
     },
     async writeFile(relativePath: string, content: string): Promise<void> {
-      const fullPath = `${projectPath}/${relativePath}`;
-      await window.clubhouse.file.write(fullPath, content);
+      await window.clubhouse.file.write(inProject(relativePath), content);
     },
     async deleteFile(relativePath: string): Promise<void> {
-      const fullPath = `${projectPath}/${relativePath}`;
-      await window.clubhouse.file.delete(fullPath);
+      await window.clubhouse.file.delete(inProject(relativePath));
     },
     async fileExists(relativePath: string): Promise<boolean> {
       try {
-        const fullPath = `${projectPath}/${relativePath}`;
-        await window.clubhouse.file.read(fullPath);
+        await window.clubhouse.file.read(inProject(relativePath));
         return true;
       } catch {
         return false;
       }
     },
     async listDirectory(relativePath = '.'): Promise<DirectoryEntry[]> {
-      const fullPath = `${projectPath}/${relativePath}`;
-      const tree = await window.clubhouse.file.readTree(fullPath);
-      return tree.map((node: { name: string; path: string; isDirectory: boolean }) => ({
-        name: node.name,
-        path: node.path,
-        isDirectory: node.isDirectory,
-      }));
+      const tree = await window.clubhouse.file.readTree(inProject(relativePath));
+      return tree.map(({ name, path, isDirectory }: DirectoryEntry) => ({ name, path, isDirectory }));
     },
   };
 }
 
+const projectInfo = (p: { id: string; name: string; displayName?: string; path: string }): ProjectInfo =>
+  ({ id: p.id, name: p.displayName || p.name, path: p.path });
+
 export function createProjectsAPI(): ProjectsAPI {
   return {
     list(): ProjectInfo[] {
-      // In the new sidebar's order (#2447), so a canvas card's picker matches it: pinned first,
-      // idle last. The classic layout shows store order, so it keeps that.
+      // In the sidebar's order (#2447), so a canvas card's picker matches it: pinned first,
+      // idle last.
       const projectState = useProjectStore.getState();
       const agents = Object.values(useAgentStore.getState().agents);
       const agentsByProject: Record<string, Agent[]> = {};
       for (const agent of agents) (agentsByProject[agent.projectId] ??= []).push(agent);
-      const ordered = isNewChromeEnabled() ? sidebarProjectOrder(projectState.projects, useChromeStore.getState(), {
+      const ordered = sidebarProjectOrder(projectState.projects, useChromeStore.getState(), {
         runningIds: new Set(agents.filter((a) => a.status === 'running').map((a) => a.projectId)),
         // Pickers open in app views (the canvas), where the sidebar exempts no selected project.
         activeProjectId: null,
@@ -76,24 +71,13 @@ export function createProjectsAPI(): ProjectsAPI {
         // local projects only, so each row is just itself.
         agentsByProject,
         agentActivity: useChromeStore.getState().agentActivity,
-      }) : projectState.projects;
-      const local = ordered.map((p) => ({
-        id: p.id,
-        name: p.displayName || p.name,
-        path: p.path,
-      }));
-      const remote = useRemoteProjectStore.getState().getAllRemoteProjects().map((p) => ({
-        id: p.id,
-        name: p.displayName || p.name,
-        path: p.path,
-      }));
-      return [...local, ...remote];
+      });
+      return [...ordered, ...useRemoteProjectStore.getState().getAllRemoteProjects()].map(projectInfo);
     },
     getActive(): ProjectInfo | null {
       const store = useProjectStore.getState();
       const project = store.projects.find((p) => p.id === store.activeProjectId);
-      if (!project) return null;
-      return { id: project.id, name: project.displayName || project.name, path: project.path };
+      return project ? projectInfo(project) : null;
     },
   };
 }
@@ -104,69 +88,34 @@ export function createGitAPI(ctx: PluginContext): GitAPI {
     throw new Error('GitAPI requires projectPath');
   }
 
-  // Remote project: proxy git operations through annex client
+  let readInfo: (subPath?: string) => Promise<Pick<GitInfo, 'status' | 'log' | 'branch'>>;
+  let readDiff: (filePath: string, staged: boolean) => Promise<string>;
   if (projectId && isRemoteProjectId(projectId)) {
     const parsed = parseNamespacedId(projectId);
     if (!parsed) throw new Error('Invalid remote project ID');
-    const { satelliteId, agentId: origProjectId } = parsed;
-    const gitOp = (operation: string, extra?: Record<string, unknown>) =>
-      window.clubhouse.annexClient.gitOperation(satelliteId, origProjectId, { operation, ...extra });
-
-    return {
-      async status(): Promise<GitStatus[]> {
-        const info = await gitOp('info') as any;
-        return (info.status || []).map((s: { path: string; status: string; staged: boolean }) => ({
-          path: s.path,
-          status: s.status,
-          staged: s.staged,
-        }));
-      },
-      async log(limit = 20): Promise<GitCommit[]> {
-        const info = await gitOp('info') as any;
-        return (info.log || []).slice(0, limit).map((e: { hash: string; shortHash: string; subject: string; author: string; date: string }) => ({
-          hash: e.hash,
-          shortHash: e.shortHash,
-          subject: e.subject,
-          author: e.author,
-          date: e.date,
-        }));
-      },
-      async currentBranch(): Promise<string> {
-        const info = await gitOp('info') as any;
-        return info.branch;
-      },
-      async diff(filePath: string, staged = false): Promise<string> {
-        return gitOp('diff', { file: filePath, staged, pathScope: 'cwd' }) as Promise<string>;
-      },
-    };
+    const gitOp = (params: { operation: string; [key: string]: unknown }) =>
+      window.clubhouse.annexClient.gitOperation(parsed.satelliteId, parsed.agentId, params) as Promise<any>;
+    readInfo = () => gitOp({ operation: 'info' });
+    readDiff = (file, staged) => gitOp({ operation: 'diff', file, staged, pathScope: 'cwd' });
+  } else {
+    readInfo = (subPath) => window.clubhouse.git.info(subPath && subPath !== '.' ? `${projectPath}/${subPath}` : projectPath);
+    readDiff = (filePath, staged) => window.clubhouse.git.diff(projectPath, filePath, staged, undefined, 'cwd');
   }
 
   return {
     async status(): Promise<GitStatus[]> {
-      const info = await window.clubhouse.git.info(projectPath);
-      return info.status.map((s: { path: string; status: string; staged: boolean }) => ({
-        path: s.path,
-        status: s.status,
-        staged: s.staged,
-      }));
+      const { status } = await readInfo();
+      return (status || []).map((s) => ({ path: s.path, status: s.status, staged: s.staged }));
     },
     async log(limit = 20): Promise<GitCommit[]> {
-      const info = await window.clubhouse.git.info(projectPath);
-      return info.log.slice(0, limit).map((e: { hash: string; shortHash: string; subject: string; author: string; date: string }) => ({
-        hash: e.hash,
-        shortHash: e.shortHash,
-        subject: e.subject,
-        author: e.author,
-        date: e.date,
-      }));
+      const { log } = await readInfo();
+      return (log || []).slice(0, limit).map(({ hash, shortHash, subject, author, date }) => ({ hash, shortHash, subject, author, date }));
     },
     async currentBranch(subPath?: string): Promise<string> {
-      const dirPath = subPath && subPath !== '.' ? `${projectPath}/${subPath}` : projectPath;
-      const info = await window.clubhouse.git.info(dirPath);
-      return info.branch;
+      return (await readInfo(subPath)).branch;
     },
     async diff(filePath: string, staged = false): Promise<string> {
-      return window.clubhouse.git.diff(projectPath, filePath, staged, undefined, 'cwd');
+      return readDiff(filePath, staged);
     },
   };
 }

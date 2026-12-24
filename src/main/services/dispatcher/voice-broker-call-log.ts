@@ -19,10 +19,10 @@
  *
  * The summary card: the Dispatcher's call log posts its own card for each
  * stored call (one per call, replaced in place by call id), so this adapter
- * posts none by default. `card` is the seam for a different chat surface.
- * Without one, finish() reports cardMessageId null, which the broker's
+ * posts none and finish() reports cardMessageId null, which the broker's
  * contract allows.
  */
+import { errorKind } from '../../../shared/error-text';
 import { appLog } from '../log-service';
 import type { VoiceCallLog as StoredCallLog } from '../voice/voice-call-log';
 import { MAX_CALL_TRANSCRIPT_CHARS } from '../voice/voice-call-log';
@@ -33,7 +33,7 @@ import {
   type VoiceBrokerCaller, type VoiceBrokerEndReason,
 } from '../../../shared/voice-broker';
 import type {
-  VoiceCallFinished, VoiceCallLog, VoiceCallRecord, VoiceCallSummaryCard, VoiceCallSummaryStatus, VoiceCallTurn,
+  VoiceCallFinished, VoiceCallLog, VoiceCallRecord, VoiceCallSummaryStatus, VoiceCallTurn,
 } from '../../../shared/voice-call-log';
 
 const NS = 'core:dispatcher';
@@ -44,14 +44,6 @@ export const BROKER_CALL_LOG_MAX_SESSIONS = 500;
 const MAX_READ_TURNS = 1_000;
 /** Said in place of the rest of a call too long to keep. */
 const CUT_TEXT = '[the rest of the call was too long to keep]';
-
-/** A chat surface for the call's card: posted once, then replaced in place. */
-export interface VoiceCallCardPort {
-  /** Show the card; resolves its chat message id. Called at most once per session. */
-  post(card: VoiceCallSummaryCard): Promise<string>;
-  /** Replace that message's card. */
-  update(messageId: string, card: VoiceCallSummaryCard): Promise<void>;
-}
 
 /** What a stored page says, as read back. */
 interface StoredPage {
@@ -67,8 +59,6 @@ export interface BrokerCallLogDeps {
   read(page: string, root: string | undefined): Promise<StoredPage | null>;
   /** The memory root the store writes under; undefined for the Dispatcher's own (as the store's default). */
   memoryRoot(): string | undefined;
-  /** Null: no card from here (the Dispatcher's call log posts its own). */
-  card: VoiceCallCardPort | null;
   maxSessions: number;
 }
 
@@ -79,7 +69,6 @@ const defaultDeps: BrokerCallLogDeps = {
     return stored && { status: stored.log.header.summary, summaryText: stored.log.summaryText, transcript: stored.transcript };
   },
   memoryRoot: () => undefined,
-  card: null,
   maxSessions: BROKER_CALL_LOG_MAX_SESSIONS,
 };
 
@@ -97,7 +86,6 @@ interface Entry {
   summary: string | null;
   finishing: Promise<VoiceCallFinished> | null;
   settled: boolean;
-  card: { posted: boolean; id: string | null; status: VoiceCallSummaryStatus | null };
 }
 
 const isText = (v: unknown, max = 100_000): v is string => typeof v === 'string' && v.length <= max;
@@ -114,10 +102,6 @@ function isTurn(v: unknown): v is VoiceCallTurn {
   return (t.speaker === 'person' || t.speaker === 'voice') && isText(t.at, 64) && typeof t.text === 'string';
 }
 
-function kindOf(err: unknown): string {
-  return err instanceof Error ? err.name : typeof err;
-}
-
 export function createBrokerCallLog(over: Partial<BrokerCallLogDeps> = {}): VoiceCallLog {
   const deps: BrokerCallLogDeps = { ...defaultDeps, ...over };
   const entries = new Map<string, Entry>();
@@ -127,44 +111,6 @@ export function createBrokerCallLog(over: Partial<BrokerCallLogDeps> = {}): Voic
     for (const [id, e] of entries) {
       if (entries.size <= deps.maxSessions) return;
       if (e.settled) entries.delete(id);
-    }
-  }
-
-  function cardOf(sessionId: string, e: Entry): VoiceCallSummaryCard | null {
-    if (!e.ending) return null;
-    const durationMs = Math.max(0, Date.parse(e.ending.endedAt) - Date.parse(e.startedAt)) || 0;
-    return {
-      kind: 'voice_call_summary',
-      sessionId,
-      startedAt: e.startedAt,
-      endedAt: e.ending.endedAt,
-      durationMs,
-      ...(e.status === 'written' && e.summary ? { summary: e.summary } : {}),
-      status: e.status,
-      transcriptRef: { sessionId },
-      ...(e.page ? { memoryPage: e.page } : {}),
-    };
-  }
-
-  /** Post the card once; afterwards only update that same message. */
-  async function showCard(sessionId: string, e: Entry): Promise<void> {
-    const port = deps.card;
-    const card = cardOf(sessionId, e);
-    if (!port || !card) return;
-    try {
-      // Marked before each await: a slow or failed post is never followed by a second message,
-      // and two reads at once never update the card twice for one change.
-      if (!e.card.posted) {
-        e.card.posted = true;
-        e.card.status = card.status;
-        e.card.id = await port.post(card);
-      } else if (e.card.id && e.card.status !== card.status) {
-        e.card.status = card.status;
-        await port.update(e.card.id, card);
-      }
-    } catch (err) {
-      // telemetry-exempt: the card is display only; the call log is kept either way
-      appLog(NS, 'warn', 'Could not show the voice call card', { meta: { kind: kindOf(err) } });
     }
   }
 
@@ -188,7 +134,7 @@ export function createBrokerCallLog(over: Partial<BrokerCallLogDeps> = {}): Voic
       });
     } catch (err) {
       // telemetry-exempt: kind only; the turns stay in memory, so the transcript stays readable
-      appLog(NS, 'warn', 'Could not store the voice call log', { meta: { kind: kindOf(err) } });
+      appLog(NS, 'warn', 'Could not store the voice call log', { meta: { kind: errorKind(err) } });
     }
     if (!stored) {
       // Nothing said, voice off, or the write failed: no page, no summary; the turns stay readable.
@@ -197,23 +143,21 @@ export function createBrokerCallLog(over: Partial<BrokerCallLogDeps> = {}): Voic
       // The page write committed: from here the page is the transcript.
       e.page = stored.page;
       e.turns = null;
-      await showCard(sessionId, e);
       try {
         await stored.summary;
       } catch (err) {
         // telemetry-exempt: the Dispatcher's call log logs its own summary failures; kind only
-        appLog(NS, 'warn', 'Voice call summary failed', { meta: { kind: kindOf(err) } });
+        appLog(NS, 'warn', 'Voice call summary failed', { meta: { kind: errorKind(err) } });
       }
       try {
         const page = await deps.read(stored.page, deps.memoryRoot());
         if (page) adopt(e, page);
       } catch (err) {
         // telemetry-exempt: kind only; the record reads the page again later
-        appLog(NS, 'warn', 'Could not read the voice call log', { meta: { kind: kindOf(err) } });
+        appLog(NS, 'warn', 'Could not read the voice call log', { meta: { kind: errorKind(err) } });
       }
     }
-    await showCard(sessionId, e);
-    return { status: e.status, cardMessageId: e.card.id };
+    return { status: e.status, cardMessageId: null };
   }
 
   return {
@@ -234,7 +178,6 @@ export function createBrokerCallLog(over: Partial<BrokerCallLogDeps> = {}): Voic
         summary: null,
         finishing: null,
         settled: false,
-        card: { posted: false, id: null, status: null },
       });
       evict();
     },
@@ -254,7 +197,7 @@ export function createBrokerCallLog(over: Partial<BrokerCallLogDeps> = {}): Voic
     finish(sessionId, ending) {
       const e = entries.get(sessionId);
       if (!e) return Promise.resolve({ status: 'unavailable', cardMessageId: null });
-      // Every retry gets the one cleanup already under way: one store, one card.
+      // Every retry gets the one cleanup already under way: one store.
       if (e.finishing) return e.finishing;
       const reason = (VOICE_BROKER_END_REASONS as readonly unknown[]).includes(ending?.endReason) ? ending.endReason : 'hangup';
       e.ending = { endedAt: isText(ending?.endedAt, 64) ? ending.endedAt : new Date().toISOString(), endReason: reason };
@@ -273,8 +216,6 @@ export function createBrokerCallLog(over: Partial<BrokerCallLogDeps> = {}): Voic
         // Retired into the archive, or deleted: unknown from here on.
         if (!page) return null;
         adopt(e, page);
-        // A summary written later (memory upkeep's retry) brings the card up to date.
-        if (e.settled) void showCard(sessionId, e);
       }
       const owner = { deviceId: e.owner.deviceId, pairingIncarnation: e.owner.pairingIncarnation };
       const record: VoiceCallRecord = { owner, status: e.status };

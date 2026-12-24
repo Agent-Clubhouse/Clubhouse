@@ -8,6 +8,7 @@ import { Modal } from '../../components/Modal';
 import type { AccessLevel } from '../../../shared/agent-access';
 import { AccessSelect, accessHelp } from './AccessSelect';
 import { useQuickAgentAccess } from './useQuickAgentAccess';
+import { DialogSelect } from './newAgentFields';
 
 export function QuickAgentDialog() {
   const isOpen = useUIStore((s) => s.quickAgentDialogOpen);
@@ -116,70 +117,40 @@ export function QuickAgentDialog() {
   return (
     <Modal open={isOpen} onClose={closeDialog} title="New Quick Agent" width="w-[420px]">
       <div onKeyDown={handleKeyDown}>
-        {/* Project */}
-        <label className="block mb-3">
-          <span className="text-xs text-ctp-subtext0 uppercase tracking-wider">Project</span>
-          <select
-            value={selectedProjectId}
-            onChange={(e) => { setSelectedProjectId(e.target.value); setParentAgentId(''); }}
-            className="mt-1 w-full bg-surface-0 border border-surface-2 rounded px-3 py-1.5 text-sm
-              text-ctp-text focus-ring"
-          >
-            {projects.length === 0 && <option value="">No projects</option>}
-            {projects.map((p) => (
-              <option key={p.id} value={p.id}>{p.displayName || p.name}</option>
-            ))}
-          </select>
-        </label>
+        <DialogSelect label="Project" value={selectedProjectId} onChange={(id) => { setSelectedProjectId(id); setParentAgentId(''); }}>
+          {projects.length === 0 && <option value="">No projects</option>}
+          {projects.map((p) => (
+            <option key={p.id} value={p.id}>{p.displayName || p.name}</option>
+          ))}
+        </DialogSelect>
 
         {/* Parent Durable Agent */}
-        <label className="block mb-3">
-          <span className="text-xs text-ctp-subtext0 uppercase tracking-wider">Parent Agent</span>
-          <select
-            value={parentAgentId}
-            onChange={(e) => setParentAgentId(e.target.value)}
-            className="mt-1 w-full bg-surface-0 border border-surface-2 rounded px-3 py-1.5 text-sm
-              text-ctp-text focus-ring"
-          >
-            <option value="">None (project root)</option>
-            {durableAgents.map((a) => (
-              <option key={a.id} value={a.id}>{a.name}</option>
-            ))}
-          </select>
-        </label>
+        <DialogSelect label="Parent Agent" value={parentAgentId} onChange={setParentAgentId}>
+          <option value="">None (project root)</option>
+          {durableAgents.map((a) => (
+            <option key={a.id} value={a.id}>{a.name}</option>
+          ))}
+        </DialogSelect>
 
-        {/* Runs on (hidden when a parent is selected, inherits parent's orchestrator) */}
+        {/* Hidden when a parent is selected, inherits parent's orchestrator */}
         {!parentAgentId && enabledOrchestrators.length > 0 && (
-          <label className="block mb-3">
-            <span className="text-xs text-ctp-subtext0 uppercase tracking-wider">Runs on</span>
-            <select
-              value={orchestrator || enabledOrchestrators[0]?.id}
-              onChange={(e) => { setOrchestrator(e.target.value); setModel('default'); }}
-              className="mt-1 w-full bg-surface-0 border border-surface-2 rounded px-3 py-1.5 text-sm
-                text-ctp-text focus-ring"
-            >
-              {enabledOrchestrators.map((o) => (
-                <option key={o.id} value={o.id}>{o.displayName}</option>
-              ))}
-            </select>
-          </label>
+          <DialogSelect
+            label="Runs on"
+            value={orchestrator || enabledOrchestrators[0]?.id}
+            onChange={(id) => { setOrchestrator(id); setModel('default'); }}
+          >
+            {enabledOrchestrators.map((o) => (
+              <option key={o.id} value={o.id}>{o.displayName}</option>
+            ))}
+          </DialogSelect>
         )}
 
-        {/* Model */}
-        <div className="block mb-3">
-          <span className="text-xs text-ctp-subtext0 uppercase tracking-wider">Model</span>
-          <select
-            value={model}
-            onChange={(e) => setModel(e.target.value)}
-            className="mt-1 w-full bg-surface-0 border border-surface-2 rounded px-3 py-1.5 text-sm
-              text-ctp-text focus-ring"
-          >
-            {MODEL_OPTIONS.map((opt) => (
-              <option key={opt.id} value={opt.id}>{opt.label}</option>
-            ))}
-            <option value="custom">Custom...</option>
-          </select>
-          {model === 'custom' && (
+        <DialogSelect
+          as="div"
+          label="Model"
+          value={model}
+          onChange={setModel}
+          after={model === 'custom' && (
             <input
               type="text"
               value={customModel}
@@ -189,7 +160,12 @@ export function QuickAgentDialog() {
                 text-ctp-text placeholder:text-ctp-overlay0 focus-ring"
             />
           )}
-        </div>
+        >
+          {MODEL_OPTIONS.map((opt) => (
+            <option key={opt.id} value={opt.id}>{opt.label}</option>
+          ))}
+          <option value="custom">Custom...</option>
+        </DialogSelect>
 
         {/* Access */}
         <div className="block mb-4">

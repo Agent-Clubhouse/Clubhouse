@@ -1,28 +1,14 @@
 import { useEffect, useState } from 'react';
 import { VOICE_DISPATCHER_FLAG } from '../../../../shared/voice';
 import { isGraduatedFlagOn } from '../../../../shared/graduated-flags';
+import { readAndFollow } from '../../../hooks/useRead';
+import { browserCallMedia } from './call-media';
 import type { VoiceCallDeps } from './voice-call';
 
 /** The browser and preload pieces a call uses. */
 export function browserVoiceDeps(audio: () => HTMLAudioElement | null): VoiceCallDeps {
   return {
-    prepare: () => window.clubhouse.voice.prepare(),
-    micStatus: () => window.clubhouse.voice.micStatus(),
-    getUserMedia: (constraints) => navigator.mediaDevices.getUserMedia(constraints),
-    createPeer: () => new RTCPeerConnection(),
-    playRemote: (stream) => {
-      const el = audio();
-      if (!el) return;
-      // Ending: stop playing before letting the stream go.
-      if (!stream) el.pause();
-      el.srcObject = stream;
-      // telemetry-exempt: autoplay is allowed in the app; a refused play leaves the call silent, which the person hears.
-      if (stream) void Promise.resolve(el.play()).catch((): void => undefined);
-    },
-    setRemoteMuted: (muted) => {
-      const el = audio();
-      if (el) el.muted = muted;
-    },
+    ...browserCallMedia(audio),
     startSession: (media) => window.clubhouse.voice.startSession(media),
     stopSession: (sessionId) => window.clubhouse.voice.stopSession(sessionId),
     playbackDrained: (sessionId) => window.clubhouse.voice.playbackDrained?.(sessionId) ?? Promise.resolve(),
@@ -53,21 +39,11 @@ export function browserVoiceDeps(audio: () => HTMLAudioElement | null): VoiceCal
  */
 export function useVoiceFlag(): boolean | null {
   const [on, setOn] = useState<boolean | null>(null);
-  useEffect(() => {
-    let live = true;
-    // A save that lands after the first read wins over it.
-    let heard = false;
-    let off: (() => void) | undefined;
-    try {
-      off = window.clubhouse.voice.onFlagChanged((enabled) => { heard = true; if (live) setOn(enabled); });
-    } catch {
-      // telemetry-exempt: an older preload without the notice; the flag is read once below.
-    }
-    Promise.resolve()
-      .then(() => window.clubhouse.app.getExperimentalSettings())
-      .then((s) => { if (live && !heard) setOn(isGraduatedFlagOn(s, VOICE_DISPATCHER_FLAG)); })
-      .catch(() => { if (live && !heard) setOn(false); });
-    return () => { live = false; off?.(); };
-  }, []);
+  useEffect(() => readAndFollow(
+    window.clubhouse.voice.onFlagChanged,
+    async () => isGraduatedFlagOn(await window.clubhouse.app.getExperimentalSettings(), VOICE_DISPATCHER_FLAG),
+    setOn,
+    () => setOn(false),
+  ), []);
   return on;
 }

@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
+import { useBusy } from '../../hooks/useSaving';
 import type { MobileDispatcherSettings } from '../../../main/services/mobile-dispatcher-settings';
 import { useAnnexClientStore } from '../../stores/annexClientStore';
 import { remoteCommand, remoteRead } from '../../services/remote-commands';
+import { useHostObservation } from '../../hooks/useHostObservation';
 import { Button } from '../../components/Button';
-import { Toggle } from '../../components/Toggle';
 import { ConfirmDestructiveAction } from '../../components/ConfirmDestructiveAction';
 import { RemoteDispatcherUsage } from '../annex/RemoteDispatcherUsage';
 import {
@@ -11,6 +12,8 @@ import {
   SettingsField,
   SettingsPage,
   SettingsSection,
+  SettingsSelectField,
+  SettingsToggleField,
   settingsError,
   settingsHelp,
   settingsInput,
@@ -56,23 +59,19 @@ export function RemoteDispatcherSettingsView({ satelliteId, hostName }: { satell
   const satellite = useAnnexClientStore((state) => state.satellites.find((item) => item.id === satelliteId));
   const connected = satellite?.state === 'connected' && !satellite?.needsPairing;
   const usageContext = JSON.stringify([satelliteId, satellite?.id, satellite?.fingerprint, satellite?.state, satellite?.connectionGeneration, satellite?.needsPairing === true]);
-  const usageOwner = useRef({ context: usageContext, token: Symbol() });
-  if (usageOwner.current.context !== usageContext) usageOwner.current = { context: usageContext, token: Symbol() };
   const attemptRef = useRef(0);
 
-  const [usageRead, setUsageRead] = useState<{ owner: symbol; value?: unknown; loading: boolean }>();
+  const usage = useHostObservation(usageContext);
   const [enabled, setEnabled] = useState(satellite?.snapshot?.dispatcher?.enabled === true);
   const [settings, setSettings] = useState<MobileDispatcherSettings | null>(null);
   const [offForget, setOffForget] = useState<{ expectedState: string | null } | null>(null);
   const [draft, setDraft] = useState<DispatcherDraft | null>(null);
-  const [dispatcherDirty, setDispatcherDirty] = useState(false);
   const [changedFields, setChangedFields] = useState<Set<keyof DispatcherDraft>>(new Set());
   const [byHand, setByHand] = useState(false);
   const [role, setRole] = useState('chat');
   const [roleDraft, setRoleDraft] = useState({ provider: '', model: 'default', effort: '', contextWindow: '' });
   const [modelDirty, setModelDirty] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const { busy, error, setError, run } = useBusy();
   const [notice, setNotice] = useState<string | null>(null);
   const [readError, setReadError] = useState<string | null>(null);
   const [confirm, setConfirm] = useState<'clearChat' | 'forgetEverything' | null>(null);
@@ -91,14 +90,13 @@ export function RemoteDispatcherSettingsView({ satelliteId, hostName }: { satell
 
   const load = async () => {
     const attempt = ++attemptRef.current;
-    const owner = usageOwner.current.token;
-    setUsageRead({ owner, loading: true });
+    const observation = usage.begin();
     setReadError(null);
     try {
       const value = await remoteRead(satelliteId, 'dispatcher-settings');
       if (attempt !== attemptRef.current) return;
       if (dispatcherOff(value)) {
-        setUsageRead({ owner, loading: false });
+        observation.reject();
         setEnabled(false);
         setSettings(null);
         setOffForget(value.forgetEverything ?? null);
@@ -107,7 +105,7 @@ export function RemoteDispatcherSettingsView({ satelliteId, hostName }: { satell
       if (!validDispatcher(value)) {
         throw new Error('The host did not share editable Dispatcher settings.');
       }
-      setUsageRead({ owner, value: value.usage, loading: false });
+      observation.accept(value.usage);
       setEnabled(true);
       setSettings(value);
       setOffForget(null);
@@ -123,10 +121,8 @@ export function RemoteDispatcherSettingsView({ satelliteId, hostName }: { satell
         pickRole(value, role);
       }
     } catch (e) {
-      if (attempt === attemptRef.current) {
-        setReadError(errorText(e));
-        setUsageRead({ owner, loading: false });
-      }
+      observation.reject();
+      if (attempt === attemptRef.current) setReadError(errorText(e));
     }
   };
 
@@ -134,19 +130,11 @@ export function RemoteDispatcherSettingsView({ satelliteId, hostName }: { satell
     if (connected) void load();
   }, [satelliteId, connected]);
 
-  const act = async (label: string, action: () => Promise<void>) => {
-    setBusy(true);
-    setError(null);
+  const act = (label: string, action: () => Promise<void>) => run(async () => {
     setNotice(null);
-    try {
-      await action();
-      setNotice(label);
-    } catch (e) {
-      setError(errorText(e));
-    } finally {
-      setBusy(false);
-    }
-  };
+    await action();
+    setNotice(label);
+  });
 
   const switchEnabled = (next: boolean): void => void act('Host confirmed the Dispatcher setting.', async () => {
     const result = await remoteCommand<{ enabled?: boolean }>(satelliteId, { type: 'dispatcher.setEnabled', enabled: next });
@@ -170,7 +158,6 @@ export function RemoteDispatcherSettingsView({ satelliteId, hostName }: { satell
     }
     setSettings(value);
     setDraft(draftOf(value));
-    setDispatcherDirty(false);
     setChangedFields(new Set());
   });
 
@@ -215,6 +202,12 @@ export function RemoteDispatcherSettingsView({ satelliteId, hostName }: { satell
     );
   };
 
+  const edit = (field: keyof DispatcherDraft, value: string) => {
+    if (!draft) return;
+    setDraft({ ...draft, [field]: value });
+    setChangedFields((prev) => new Set([...prev, field]));
+  };
+
   const locked = busy || !connected;
 
   return (
@@ -230,17 +223,13 @@ export function RemoteDispatcherSettingsView({ satelliteId, hostName }: { satell
       {readError && <p role="status" className={`${settingsHelp} mt-3`}>{readError}</p>}
 
       <div className="mt-[22px]">
-        <SettingsField
+        <SettingsToggleField
           label="Dispatcher"
           help={`Controls whether the Dispatcher is turned on for ${hostName}.`}
-        >
-          <Toggle
-            aria-label="Dispatcher"
-            checked={enabled}
-            disabled={locked}
-            onChange={(next) => switchEnabled(next)}
-          />
-        </SettingsField>
+          checked={enabled}
+          disabled={locked}
+          onChange={(next) => switchEnabled(next)}
+        />
       </div>
 
       {enabled && settings && draft && (
@@ -248,54 +237,28 @@ export function RemoteDispatcherSettingsView({ satelliteId, hostName }: { satell
           <SettingsSection
             title="Identity"
             actions={
-              <Button disabled={locked || !dispatcherDirty} onClick={saveDispatcher}>
+              <Button disabled={locked || changedFields.size === 0} onClick={saveDispatcher}>
                 Save Dispatcher settings
               </Button>
             }
           >
-            <SettingsField label="Name" htmlFor="remote-dispatcher-name">
-              <input
-                id="remote-dispatcher-name"
-                aria-label="Dispatcher name"
-                className={`${settingsInput} w-[220px]`}
-                value={draft.name}
-                disabled={locked}
-                maxLength={settings.identity.name.maxLength}
-                onChange={(e) => {
-                  setDraft({ ...draft, name: e.target.value });
-                  setDispatcherDirty(true);
-                  setChangedFields((prev) => new Set([...prev, 'name']));
-                }}
-              />
-            </SettingsField>
-            <SettingsField label="Color" htmlFor="remote-dispatcher-color">
-              <input
-                id="remote-dispatcher-color"
-                aria-label="Dispatcher color"
-                className={`${settingsInput} w-[180px]`}
-                value={draft.color}
-                disabled={locked}
-                onChange={(e) => {
-                  setDraft({ ...draft, color: e.target.value });
-                  setDispatcherDirty(true);
-                  setChangedFields((prev) => new Set([...prev, 'color']));
-                }}
-              />
-            </SettingsField>
-            <SettingsField label="Emoji" htmlFor="remote-dispatcher-emoji">
-              <input
-                id="remote-dispatcher-emoji"
-                aria-label="Dispatcher emoji"
-                className={`${settingsInput} w-[140px]`}
-                value={draft.emoji}
-                disabled={locked}
-                onChange={(e) => {
-                  setDraft({ ...draft, emoji: e.target.value });
-                  setDispatcherDirty(true);
-                  setChangedFields((prev) => new Set([...prev, 'emoji']));
-                }}
-              />
-            </SettingsField>
+            {([
+              { field: 'name', label: 'Name', width: 'w-[220px]', maxLength: settings.identity.name.maxLength },
+              { field: 'color', label: 'Color', width: 'w-[180px]' },
+              { field: 'emoji', label: 'Emoji', width: 'w-[140px]' },
+            ] as const).map(({ field, label, width, ...limit }) => (
+              <SettingsField key={field} label={label} htmlFor={`remote-dispatcher-${field}`}>
+                <input
+                  id={`remote-dispatcher-${field}`}
+                  aria-label={`Dispatcher ${field}`}
+                  className={`${settingsInput} ${width}`}
+                  value={draft[field]}
+                  disabled={locked}
+                  {...limit}
+                  onChange={(e) => edit(field, e.target.value)}
+                />
+              </SettingsField>
+            ))}
             <SettingsBlock>
               <label htmlFor="remote-dispatcher-personality" className="block text-[13px] text-ctp-text mb-1">
                 Personality
@@ -308,59 +271,38 @@ export function RemoteDispatcherSettingsView({ satelliteId, hostName }: { satell
                 value={draft.personality}
                 disabled={locked}
                 maxLength={settings.personality.maxLength}
-                onChange={(e) => {
-                  setDraft({ ...draft, personality: e.target.value });
-                  setDispatcherDirty(true);
-                  setChangedFields((prev) => new Set([...prev, 'personality']));
-                }}
+                onChange={(e) => edit('personality', e.target.value)}
               />
               <p className={`${settingsHelp} mt-1`}>Personality changes apply at its next start.</p>
             </SettingsBlock>
           </SettingsSection>
 
           <SettingsSection title="Behavior">
-            <SettingsField label="Behavior" htmlFor="remote-dispatcher-behavior">
-              <select
-                id="remote-dispatcher-behavior"
-                aria-label="Dispatcher behavior"
-                className={`${settingsInput} w-[200px]`}
-                value={draft.behavior}
-                disabled={locked}
-                onChange={(e) => {
-                  setDraft({ ...draft, behavior: e.target.value });
-                  setDispatcherDirty(true);
-                  setChangedFields((prev) => new Set([...prev, 'behavior']));
-                }}
-              >
-                {settings.behavior.choices.map((choice) => (
-                  <option key={choice.id} value={choice.id}>{choice.label}</option>
-                ))}
-              </select>
-            </SettingsField>
-            <SettingsField label="Choose models yourself" help={settings.models.note}>
-              <Toggle
-                aria-label="Choose models yourself"
-                checked={byHand}
-                disabled={locked}
-                onChange={(checked) => { setByHand(checked); setModelDirty(true); }}
-              />
-            </SettingsField>
+            <SettingsSelectField label="Behavior"
+              id="remote-dispatcher-behavior"
+              aria-label="Dispatcher behavior"
+              className="w-[200px]"
+              value={draft.behavior}
+              disabled={locked}
+              onChange={(value) => edit('behavior', value)}
+              options={settings.behavior.choices.map((choice) => ({ value: choice.id, label: choice.label }))}
+            />
+            <SettingsToggleField label="Choose models yourself" help={settings.models.note}
+              checked={byHand}
+              disabled={locked}
+              onChange={(checked) => { setByHand(checked); setModelDirty(true); }}
+            />
             {byHand && settings.models.byHand && (
               <>
-                <SettingsField label="Job" htmlFor="remote-dispatcher-job">
-                  <select
-                    id="remote-dispatcher-job"
-                    aria-label="Dispatcher job"
-                    disabled={locked || modelDirty}
-                    className={`${settingsInput} w-[220px]`}
-                    value={role}
-                    onChange={(e) => pickRole(settings, e.target.value)}
-                  >
-                    {settings.models.roles.map((item) => (
-                      <option key={item.id} value={item.id}>{item.label}</option>
-                    ))}
-                  </select>
-                </SettingsField>
+                <SettingsSelectField label="Job"
+                  id="remote-dispatcher-job"
+                  aria-label="Dispatcher job"
+                  disabled={locked || modelDirty}
+                  className="w-[220px]"
+                  value={role}
+                  onChange={(value) => pickRole(settings, value)}
+                  options={settings.models.roles.map((item) => ({ value: item.id, label: item.label }))}
+                />
                 {(['provider', 'model', 'effort', 'contextWindow'] as const).map((field) => (
                   <SettingsField
                     key={field}
@@ -407,8 +349,8 @@ export function RemoteDispatcherSettingsView({ satelliteId, hostName }: { satell
           <RemoteDispatcherUsage
             host={hostName}
             connected={connected}
-            loading={usageRead?.owner === usageOwner.current.token && usageRead.loading}
-            value={usageRead?.owner === usageOwner.current.token ? usageRead.value : undefined}
+            loading={usage.loading}
+            value={usage.value}
           />
         </SettingsBlock>
       </SettingsSection>

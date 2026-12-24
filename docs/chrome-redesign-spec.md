@@ -34,7 +34,7 @@ All decided 2026-10-16. The artifact's decision log has the reasoning.
 | Project tree | Projects are collapsible, there is a collapse-all control, drag reorders projects, and projects can be pinned. Order: pinned, then recent activity, then one “N idle projects” row. Inside a project, sleeping agents fold into “N sleeping”, which closes itself 5 seconds after the pointer and focus leave it unless it is pinned or holds the selection (reopening if it closed while you were in another project and you come back to a selection inside it), and finished quick agents fold into “N finished quick agents” with per-item Dismiss and Clear all. |
 | Idle rule | Unpinned, and no activity for 7 days (configurable). Activity means an agent ran or woke, a quick agent started, or the user opened one of the project's tabs. Sleeping durable agents do not count. |
 | Title bar | Project tabs live in the title bar. Overflow goes into a More menu ordered by most recent use, and the active tab is always visible. The breadcrumb shortens to the agent name below about 1100px. No split-view button. |
-| Lists | A tab with its own list (`sidebar-content` layout) swaps the sidebar body to that list, with an “Agents / <Tab>” breadcrumb. “Needs you” shrinks to a 30px strip there. Full-layout tabs (Canvas) and Terminal keep the agent tree. |
+| Lists | Settings, Help and an agent's settings swap the sidebar body to their pages, with an “Agents / <Page>” breadcrumb. “Needs you” shrinks to a 30px strip there. Everything else keeps the agent tree. |
 | Scope | The sidebar selection sets the scope. Selecting an agent row points Terminal, Files and Git at the agent's worktree. Selecting a project header points them at the project root. Terminal loses its targets list. |
 | Project start page | Selecting a project header with the Agents tab active opens a composer for starting a quick agent or waking a durable one, plus a “Finished, waiting on you” list. This replaces Home and is treated as an experiment. |
 | Home | Removed, together with `showHome`. |
@@ -80,9 +80,8 @@ Status as of 2026-10-16:
 |---|---|
 | `ChromeBody.tsx` | The grid: sidebar, resize divider, pane. Applies `sidebarWidth` and `sidebarCollapsed`. |
 | `ChromeTitleBar.tsx` | Drag region, sidebar toggle, title-bar tabs, More menu, breadcrumb, and padding for the platform window controls. Replaces the classic `TitleBar` in the new layout. |
-| `titlebar/overflow.ts` | Pure function `(tabs, widths, budget, activeId, mru) => { shown, overflow }`. Fills from the left. The active tab is always shown. The overflow list is ordered by most recent use. |
 | `titlebar/platform.ts`, `titlebar/PopoutTitleBar.tsx` | Platform window-control padding and bare title bar for popout windows. |
-| `ChromeSidebar.tsx` | Composes the sidebar sections. Switches the body between the agent tree, a plugin list, Help, and Settings. |
+| `ChromeSidebar.tsx` | Composes the sidebar sections. Switches the body between the agent tree, Help, Settings, and an agent's settings. |
 | `sidebar/ShowMenu.tsx` | The Annex Network host filter pill and its menu (All computers, This computer, or one computer). |
 | `coreAppItems.tsx`, `coreAppViews.tsx` | Core app-row items (Canvas, Review, and top-position `railItem` overflow) and their views (§6). |
 | `sidebar/NeedsYou.tsx` | The full section, or the 30px strip variant used in list mode, listing blocked agents across local and connected hosts. |
@@ -91,7 +90,6 @@ Status as of 2026-10-16:
 | `sidebar/AgentRow.tsx` | The 30px row. Shares context-menu actions with `AgentListItem.tsx`. |
 | `sidebar/AgentHoverCard.tsx` | Status and duration, current detail, CLI and model, branch, worktree, MCP servers, access level, last session. Actions: Open terminal, Stop or Wake, Settings. |
 | `sidebar/AutoClosingFold.tsx` | Collapsible fold row used for sleeping agents and finished quick agents, auto-closing after pointer and focus leave unless pinned. |
-| `sidebar/ListBody.tsx` | Hosts a plugin's `SidebarPanel` (the `sidebar-content` layout) or navigation lists, with `sidebar/SidebarBreadcrumb.tsx`. Owns ⌘1 to return to Agents. |
 | `sidebar/SettingsNav.tsx` | App categories, then a Projects section with each project's categories. Replaces `SettingsCategoryNav` and `SettingsContextPicker` in the new layout. |
 | `pages/ProjectStartPage.tsx` | The composer (quick or durable, CLI and model, base branch, Start) and the “Finished, waiting on you” list. The list is owned by main (`finished-quick-agents.json`, #2467) so Annex can share it with a phone (docs/mobile-control-v1.md, Finished quick agents); `quick_completed_<projectId>` in localStorage is the startup copy and the one-time migration source. |
 | `pages/FirstRun.tsx` | The no-projects state. |
@@ -108,9 +106,7 @@ Status as of 2026-10-16:
 | `src/renderer/stores/uiStore.ts` | `projectExplorerTab` stays the source of the last tab per project. `explorerTab` values map to title-bar tabs. `showHome` was removed with Home (#2943). |
 | `src/renderer/stores/keyboardShortcutsStore.ts` | Definitions and defaults become per shell, so `buildShortcuts(definitions, overrides)` takes the active shell's set. The new shell's overrides live under `clubhouse_chrome_v2` (§5.3). |
 | `src/renderer/features/command-palette/` | Adds commands for projects, agents, hosts and tabs. The palette replaces “switch to project N”. |
-| `src/renderer/plugins/builtin/terminal` | In the new shell, follows the scope from `chromeStore`. The targets list is hidden. |
-| `src/renderer/plugins/builtin/files` (`FileTree.ts`) | Root follows the scope. The worktree selector is hidden in the new shell. |
-| `src/renderer/plugins/builtin/git` | Follows the scope. |
+| `src/renderer/plugins/builtin/{files,git,terminal,browser}` | Register their Canvas widgets only. The Agent Panel's Files, Changes, Terminal and Browser surfaces replaced their project tabs (#6050). |
 | `src/renderer/plugins/builtin/review` | New entry point from “Needs you”, with Needs Attention Only preset. |
 | `src/renderer/panels/SatelliteSection.tsx` | Classic host rows; in the new layout, host filtering moves to `sidebar/ShowMenu.tsx`. |
 | `src/renderer/features/popout/` | Bare title bar with platform padding. |
@@ -133,12 +129,10 @@ Status as of 2026-10-16:
   - Agent scope uses the agent's `worktreePath`, falling back to the project root for agents without a worktree. The tab then says so.
   - Project scope uses the project path and its current branch.
 - Terminal, Files and Git subscribe to the resolved scope. A Terminal session is keyed by scope, so switching selection switches terminals without killing them, matching today's per-target sessions.
-- Files and Git show a scope line above their list (name plus “worktree” or “root”).
 
 ### 4.6 Lists and Settings in the sidebar
 
-- When the active tab's manifest layout is `sidebar-content`, `ListBody` renders the plugin's `SidebarPanel` in place of the tree. The host pill and the “Needs you” strip stay on top.
-- Settings uses the same mechanism (⌘, opens it), so the agent tree is hidden while Settings is open, as it is today.
+- Settings (⌘, opens it), Help and an agent's settings render their pages in place of the tree. The host pill and the “Needs you” strip stay on top.
 - ⌘1, the breadcrumb, or Esc returns to Agents.
 
 ### 4.7 Platform chrome
@@ -205,12 +199,12 @@ v1 needs no plugin changes. The mapping:
 
 | Manifest | Legacy shell | New shell |
 |---|---|---|
-| `tab` with `layout: 'sidebar-content'` (default) | Explorer entry plus accessory column | Title-bar tab. Its `SidebarPanel` swaps into the sidebar body. |
+| `tab` with `layout: 'sidebar-content'` (default) | Explorer entry plus accessory column | A surface below the agent panel rail divider, with its `SidebarPanel` and `MainPanel` inside the panel. |
 | `tab` with `layout: 'full'` | Explorer entry, full-width content | Title-bar tab. The agent tree stays in the sidebar. |
 | `tab.title` / `railItem.title` | Window title | Breadcrumb text |
-| `railItem` (`position: 'top'`) | Rail button | Canvas and Review get the two inline app-row buttons. Every other top item goes in the app-row overflow menu. Today that is Goobers (`builtin/goobers/manifest.ts:18`) and any external plugin with a top rail item. |
+| `railItem` (`position: 'top'`) | Rail button | Canvas and Review get the two inline app-row buttons. Every other top item goes in the app-row overflow menu. Today that is any external plugin with a top rail item. |
 | `railItem` (`position: 'bottom'`) | Rail bottom | Footer icon with a tooltip |
-| Badges (`badgeStore`) | Rail and tab badges | Tab label count, project header roll-up, app row count |
+| Badges (`badgeStore`) | Rail and tab badges | The Dock count only |
 | Annex gating (`annexEnabled`) | Dimmed rail and tab items | Same rule, applied to the title-bar tab and the app row |
 
 Canvas and Review declare both a `railItem` and a `tab`, so they appear twice, at two scopes. That is intended. The `railItem` is the app-level view, which the app row opens: the cross-project canvas, and Review across all projects. The `tab` is the project-level view, a title-bar tab for the current project. The Review tab follows today's per-project plugin enablement, so it only shows in projects where Review is enabled.
@@ -243,7 +237,6 @@ Depends on telemetry Phase 3 being on main (§3).
 ### Phase 2: lists, scope, Settings, start page (L, two PRs)
 
 - 2a:
-  - `ListBody` swapping for `sidebar-content` tabs.
   - The “Needs you” strip.
   - The scope model wired into Terminal (targets list hidden), Files (root follows scope) and Git.
   - `SettingsNav`, with projects listed in Settings.
@@ -280,7 +273,7 @@ Per [telemetry spec §9.1](telemetry-otel-spec.md), the redesign owns the UI-cou
 
 Owned call sites:
 - `c.view` stays the coarse, bounded enum from the telemetry spec (§4.15: `agent`/`terminal`/`canvas`/`files`/`git`/`settings`/`plugin`/`other`). The new shell sets it from the active title-bar tab and pane. Every non-built-in tab maps to `plugin`, and the start page and first run map to `other`. No new `c.view` values are added.
-- Where in the new chrome the user is goes in a separate bounded attribute, `c.ui.surface`: `sidebar_agents`, `sidebar_list`, `sidebar_settings`, `sidebar_help`, `sidebar_agent_settings`, `start_page`, `first_run`, `host_menu`, `more_menu`, `hover_card`, `row_menu`. Plugin-owned lists all report `sidebar_list`, and plugin ids are never used as values, which keeps the long-frame and render-error metrics well under the cap of 200 attribute sets per instrument (telemetry spec, metric export settings). It goes on slow-frame and render-error signals beside `c.view`.
+- Where in the new chrome the user is goes in a separate bounded attribute, `c.ui.surface`: `sidebar_agents`, `sidebar_list`, `sidebar_settings`, `sidebar_help`, `sidebar_agent_settings`, `start_page`, `first_run`, `host_menu`, `more_menu`, `hover_card`, `row_menu`. Only versions that still had plugin lists in the sidebar send `sidebar_list`. Plugin ids are never used as values, which keeps the long-frame and render-error metrics well under the cap of 200 attribute sets per instrument (telemetry spec, metric export settings). It goes on slow-frame and render-error signals beside `c.view`.
 - The project-switch span, moved out of the `App.tsx` effect into the selection path. It also fires when a remote “Needs you” click switches host.
 - File open and save spans in the Files viewer under the new scope.
 - Command-palette and feature-usage events:
@@ -313,7 +306,6 @@ Unit tests (vitest), plus `npm run typecheck` and lint, since vitest does not ty
 - Per-shell shortcut definitions and seeding, including the flag-off round trip (§5.3).
 - `projectExplorerTab` fallback.
 - `FinishedQuickAgents` Dismiss and Clear all.
-- `ListBody` swapping for `sidebar-content` versus `full` tabs.
 
 E2E (Playwright/Electron). Run in CI only, not locally.
 

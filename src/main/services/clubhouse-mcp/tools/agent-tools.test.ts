@@ -92,9 +92,9 @@ vi.mock('../../remote-turn-provenance', async (importOriginal) => {
 
 import { appLog } from '../../log-service';
 import { stopMessageFileCleanup } from './message-file-store';
-import { registerAgentTools, writeChunkedBracketedPaste, waitForBufferQuiescence } from './agent-tools';
+import { registerAgentTools } from './agent-tools';
+import { writeChunkedBracketedPaste, waitForBufferQuiescence } from '../../agent-runtime/pty-input';
 import { getScopedToolList, callTool, refusalReasonOf, buildToolName, invalidateToolListCache, runAgentToolForRemoteCaller, _resetForTesting as resetTools } from '../tool-registry';
-import { mcpAdapter } from '../mcp-adapter';
 import { bindingManager } from '../binding-manager';
 import { setDispatcherAgent, setDispatcherChatAgent, setDispatcherIdLookup, _resetDispatcherGateForTesting } from '../dispatcher-gate';
 import * as dispatcher from '../../dispatcher/dispatcher-service';
@@ -144,7 +144,6 @@ describe('AgentTools', () => {
   beforeEach(() => {
     vi.useFakeTimers();
     resetTools();
-    mcpAdapter._resetForTesting();
     bindingManager._resetForTesting();
     mockAgentRegistryGet.mockReset();
     lifecycle.agentInputReadiness.mockReset().mockReturnValue('running');
@@ -751,7 +750,6 @@ describe('AgentTools', () => {
     it('includes sender name without project when project not set', async () => {
       bindingManager._resetForTesting();
       resetTools();
-      mcpAdapter._resetForTesting();
       registerAgentTools();
       bindingManager.bind('agent-1', {
         targetId: 'agent-2', targetKind: 'agent', label: 'Agent 2',
@@ -1240,7 +1238,9 @@ describe('AgentTools', () => {
 
   describe('multi-agent bindings', () => {
     it('agent can send messages to multiple bound agents', async () => {
-      mockAgentRegistryGet.mockReturnValue({ runtime: 'pty', orchestrator: 'claude-code' });
+      // As in the registry, each agent has a registration of its own.
+      const registrations = new Map(['agent-2', 'agent-3'].map((id) => [id, { runtime: 'pty', orchestrator: 'claude-code' }]));
+      mockAgentRegistryGet.mockImplementation((id: string) => registrations.get(id));
       bindingManager.bind('agent-1', {
         targetId: 'agent-3', targetKind: 'agent', label: 'Agent 3',
         targetName: 'faithful-urchin', projectName: 'myapp',

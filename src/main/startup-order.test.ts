@@ -41,5 +41,9 @@ describe('main startup ordering', () => {
     const pass = ready.indexOf('void initializeDurableProjects(projects);');
     expect(pass).toBeGreaterThan(-1);
     expect(ready.indexOf('startupCanCreateWindow = true;')).toBeGreaterThan(pass);
+    // An agent deleted as soon as the window is there still loses its connections (#4598).
+    const cleanup = ready.search(/^\s*setDeletionCleanup\(.*endConnectionsOf\(agentId\)\);/m);
+    expect(cleanup).toBeGreaterThan(-1);
+    expect(ready.indexOf('startupCanCreateWindow = true;')).toBeGreaterThan(cleanup);
   });
 });

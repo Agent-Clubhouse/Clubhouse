@@ -5,10 +5,11 @@ import { useProjectStore } from '../../../stores/projectStore';
 import { ConfirmDestructiveAction } from '../../../components/ConfirmDestructiveAction';
 import { RunMonitor, type RunInfo } from './RunMonitor';
 import { changedPaths, type RunTotals } from './timeline';
-import { useNow, useRunTranscript } from './useRunTranscript';
+import { useNow } from '../../../hooks/useNow';
+import { useRunTranscript } from './useRunTranscript';
 import { useRunFiles } from './useDiffStats';
 import { runTargetAgentId } from './run-git';
-import { DiffIcon, FileDiffInset, TerminalIcon, TranscriptInset } from './RunInsets';
+import { DiffIcon, useRunInset } from './RunInsets';
 import { ModelLabel, ToolbarSeparator } from './parts';
 import { Button } from '../../../components/Button';
 import { relativeTo } from './format';
@@ -37,8 +38,7 @@ export function HeadlessRunFinished({ completed, onDismiss, onDelete, onRetried,
   const projects = useProjectStore((s) => s.projects);
   const { steps, totals: parsed } = useRunTranscript(completed.id, false);
   // Only "finished 2m ago" moves, so a slow tick is enough
-  const now = useNow(true, 30_000);
-  const [inset, setInset] = useState<{ kind: 'transcript' } | { kind: 'file'; path: string } | null>(null);
+  const now = useNow(true);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [retrying, setRetrying] = useState(false);
 
@@ -50,6 +50,7 @@ export function HeadlessRunFinished({ completed, onDismiss, onDelete, onRetried,
   }, [completed.filesModified, steps, cwd]);
   const target = { projectId: completed.projectId, agentId: runTargetAgentId(completed) };
   const files = useRunFiles(paths, cwd, completed.baseSha, completed.id, target);
+  const { transcriptButton, openFile, monitor } = useRunInset({ agentId: completed.id, cwd, base: completed.baseSha, target });
 
   // The record's numbers win when the transcript is gone or was trimmed
   const totals: RunTotals = {
@@ -101,13 +102,6 @@ export function HeadlessRunFinished({ completed, onDismiss, onDelete, onRetried,
     }
   };
 
-  const toggleTranscript = () => setInset(inset?.kind === 'transcript' ? null : { kind: 'transcript' });
-  const transcriptButton = (
-    <Button kind="quiet" icon={<TerminalIcon />} aria-pressed={inset?.kind === 'transcript'} onClick={toggleTranscript} data-testid="run-transcript-button">
-      Transcript
-    </Button>
-  );
-
   const actions = (
     <>
       <ModelLabel orchestrator={completed.orchestrator} model={completed.model} />
@@ -126,7 +120,7 @@ export function HeadlessRunFinished({ completed, onDismiss, onDelete, onRetried,
       ) : (
         <>
           {files.length > 0 && cwd && (
-            <Button kind="ghost" icon={<DiffIcon />} onClick={() => setInset({ kind: 'file', path: files[0].path })} data-testid="run-review-button">
+            <Button kind="ghost" icon={<DiffIcon />} onClick={() => openFile(files[0].path)} data-testid="run-review-button">
               Review changes
             </Button>
           )}
@@ -152,13 +146,7 @@ export function HeadlessRunFinished({ completed, onDismiss, onDelete, onRetried,
         now={now}
         stacked={stacked}
         actions={actions}
-        selectedFile={inset?.kind === 'file' ? inset.path : null}
-        onSelectFile={cwd ? (path) => setInset(inset?.kind === 'file' && inset.path === path ? null : { kind: 'file', path }) : undefined}
-        inset={inset?.kind === 'transcript'
-          ? <TranscriptInset agentId={completed.id} onClose={() => setInset(null)} />
-          : inset?.kind === 'file' && cwd
-            ? <FileDiffInset cwd={cwd} path={inset.path} base={completed.baseSha} target={target} onClose={() => setInset(null)} />
-            : undefined}
+        {...monitor}
       />
       {onDelete && (
         <ConfirmDestructiveAction

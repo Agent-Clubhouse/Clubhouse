@@ -49,11 +49,7 @@ const INPUT_REFUSED = 'The group project wake was refused before its first input
  * without limit. Either way the notice stays unread (held by the caller) and
  * nothing here retries: only a later direct post tries again.
  */
-export async function wakeForGroupPost(group: string, agent: string, name: string, text: string, routed: RoutedMessagePart[], senders: Array<string | undefined>, messageIds: string[] = []): Promise<boolean> {
-  return (await wakeForGroupPostWithOutcome(group, agent, name, text, routed, senders, messageIds)).delivered;
-}
-
-export async function wakeForGroupPostWithOutcome(
+export async function wakeForGroupPost(
   group: string,
   agent: string,
   name: string,

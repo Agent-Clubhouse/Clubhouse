@@ -7,10 +7,10 @@
 
 import { useEffect, useId, useRef, useState } from 'react';
 import type { Agent } from '../../../shared/types';
-import type { GrantTarget } from '../../../shared/agent-grants';
+import { GRANT_ACTION_LABELS, type GrantTarget } from '../../../shared/agent-grants';
 import {
-  GRANT_ACTION_LABELS, isExplicitDefaultGrantChoice, grantKey, grantTargetLabel, targetKey,
-  type AgentGrantsView, type GrantChangeHistoryEntry, type GrantChangeMode, type GrantRow, type GrantToolMap,
+  isExplicitDefaultGrantChoice, grantKey, grantTargetLabel, targetKey,
+  type AgentGrantsView, type GrantChange, type GrantChangeHistoryEntry, type GrantChangeMode, type GrantRow, type GrantToolMap,
 } from '../../../shared/agent-grant-changes';
 import { GRANT_MODE_LABELS } from '../../../shared/grant-requests';
 import { Button } from '../../components/Button';
@@ -80,6 +80,29 @@ export interface RemoteGrantsTarget {
   agentId: string;
 }
 
+/** The page's requests: to this computer's main process, or to the agent's own computer. */
+function grantRequests(agentId: string, projectPath: string, remote: RemoteGrantsTarget | undefined) {
+  if (remote) {
+    const client = window.clubhouse.annexClient;
+    const at = [remote.satelliteId, remote.projectId, remote.agentId] as const;
+    return {
+      read: () => client.agentGetGrants(...at),
+      readTools: () => client.agentGetGrantTools(remote.satelliteId),
+      set: (change: Omit<GrantChange, 'by' | 'at'>) => client.agentSetGrant(...at, change),
+      undo: (historyEntryId: string) => client.agentUndoGrantChange(...at, historyEntryId),
+      reset: () => client.agentResetGrants(...at),
+    };
+  }
+  const local = window.clubhouse.agent;
+  return {
+    read: () => local.getGrants(projectPath, agentId),
+    readTools: () => local.getGrantTools(),
+    set: (change: Omit<GrantChange, 'by' | 'at'>) => local.setGrant(projectPath, agentId, change),
+    undo: (historyEntryId: string) => local.undoGrantChange(projectPath, agentId, historyEntryId),
+    reset: () => local.resetGrants(projectPath, agentId),
+  };
+}
+
 export function AgentGrantsSettings({ agent, projectPath, remoteTarget, refreshKey = 0, onNavigate }: {
   agent: Pick<Agent, 'id' | 'name'>;
   projectPath: string | undefined;
@@ -103,6 +126,7 @@ export function AgentGrantsSettings({ agent, projectPath, remoteTarget, refreshK
   const requestSeq = useRef(0);
   const appliedSeq = useRef(0);
   const hasTarget = !!remoteTarget || !!projectPath;
+  const requests = grantRequests(agent.id, projectPath ?? '', remoteTarget);
 
   useEffect(() => {
     setView(null);
@@ -113,13 +137,7 @@ export function AgentGrantsSettings({ agent, projectPath, remoteTarget, refreshK
     if (!hasTarget) return;
     let cancelled = false;
     const seq = ++requestSeq.current;
-    const grantsReq = remoteTarget
-      ? window.clubhouse.annexClient.agentGetGrants(remoteTarget.satelliteId, remoteTarget.projectId, remoteTarget.agentId)
-      : window.clubhouse.agent.getGrants(projectPath!, agent.id);
-    const toolsReq = remoteTarget
-      ? window.clubhouse.annexClient.agentGetGrantTools(remoteTarget.satelliteId)
-      : window.clubhouse.agent.getGrantTools();
-    Promise.all([grantsReq, toolsReq])
+    Promise.all([requests.read(), requests.readTools()])
       .then(([next, names]) => {
         if (cancelled || seq < appliedSeq.current) return;
         appliedSeq.current = seq;
@@ -133,10 +151,20 @@ export function AgentGrantsSettings({ agent, projectPath, remoteTarget, refreshK
     return () => { cancelled = true; };
   }, [hasTarget, projectPath, agent.id, remoteTarget?.satelliteId, remoteTarget?.projectId, remoteTarget?.agentId, refreshKey, loadAttempt]);
 
-  const applyView = (seq: number, next: AgentGrantsView) => {
-    if (seq < appliedSeq.current) return;
-    appliedSeq.current = seq;
-    setView(next);
+  /** Sends one change and shows the view it answers with. 'overtaken' is a failure after a later change already answered. */
+  const send = async (work: () => Promise<AgentGrantsView>): Promise<'ok' | 'failed' | 'overtaken'> => {
+    const seq = ++requestSeq.current;
+    try {
+      const next = await work();
+      if (seq >= appliedSeq.current) {
+        appliedSeq.current = seq;
+        setView(next);
+      }
+      return 'ok';
+    } catch (err) {
+      reportChromeActionFailed('agent_settings_save', err);
+      return seq >= appliedSeq.current ? 'failed' : 'overtaken';
+    }
   };
 
   const applyChange = async (row: GrantRow, mode: GrantChangeMode) => {
@@ -145,17 +173,8 @@ export function AgentGrantsSettings({ agent, projectPath, remoteTarget, refreshK
     setError(null);
     setConfirmSelfWriteRow(null);
     setPending((p) => ({ ...p, [key]: mode }));
-    const seq = ++requestSeq.current;
-    try {
-      const next = remoteTarget
-        ? await window.clubhouse.annexClient.agentSetGrant(remoteTarget.satelliteId, remoteTarget.projectId, remoteTarget.agentId, { action: row.action, target: row.target, mode })
-        : await window.clubhouse.agent.setGrant(projectPath!, agent.id, { action: row.action, target: row.target, mode });
-      applyView(seq, next);
-    } catch (err) {
-      reportChromeActionFailed('agent_settings_save', err);
-      // A later change already answered: this one's failure is old news.
-      if (seq >= appliedSeq.current) setError({ key, message: SET_FAILED });
-    }
+    // A later change already answered: this one's failure is old news.
+    if (await send(() => requests.set({ action: row.action, target: row.target, mode })) === 'failed') setError({ key, message: SET_FAILED });
     setPending((p) => {
       if (p[key] !== mode) return p;
       const rest = { ...p };
@@ -177,16 +196,7 @@ export function AgentGrantsSettings({ agent, projectPath, remoteTarget, refreshK
     if (!hasTarget) return;
     setError(null);
     setUndoing(historyEntryId);
-    const seq = ++requestSeq.current;
-    try {
-      const next = remoteTarget
-        ? await window.clubhouse.annexClient.agentUndoGrantChange(remoteTarget.satelliteId, remoteTarget.projectId, remoteTarget.agentId, historyEntryId)
-        : await window.clubhouse.agent.undoGrantChange(projectPath!, agent.id, historyEntryId);
-      applyView(seq, next);
-    } catch (err) {
-      reportChromeActionFailed('agent_settings_save', err);
-      if (seq >= appliedSeq.current) setError({ key: null, message: UNDO_FAILED });
-    }
+    if (await send(() => requests.undo(historyEntryId)) === 'failed') setError({ key: null, message: UNDO_FAILED });
     setUndoing(null);
   };
 
@@ -194,18 +204,10 @@ export function AgentGrantsSettings({ agent, projectPath, remoteTarget, refreshK
     if (!hasTarget || entries.length === 0) return;
     setError(null);
     setUndoing('__all__');
-    try {
-      let latest: AgentGrantsView | null = null;
-      for (const entry of entries) {
-        const seq = ++requestSeq.current;
-        latest = remoteTarget
-          ? await window.clubhouse.annexClient.agentUndoGrantChange(remoteTarget.satelliteId, remoteTarget.projectId, remoteTarget.agentId, entry.id)
-          : await window.clubhouse.agent.undoGrantChange(projectPath!, agent.id, entry.id);
-        applyView(seq, latest);
-      }
-    } catch (err) {
-      reportChromeActionFailed('agent_settings_save', err);
+    for (const entry of entries) {
+      if (await send(() => requests.undo(entry.id)) === 'ok') continue;
       setError({ key: null, message: UNDO_FAILED });
+      break;
     }
     setUndoing(null);
   };
@@ -214,17 +216,8 @@ export function AgentGrantsSettings({ agent, projectPath, remoteTarget, refreshK
     if (!hasTarget) return;
     setError(null);
     setResetting(true);
-    const seq = ++requestSeq.current;
-    try {
-      const next = remoteTarget
-        ? await window.clubhouse.annexClient.agentResetGrants(remoteTarget.satelliteId, remoteTarget.projectId, remoteTarget.agentId)
-        : await window.clubhouse.agent.resetGrants(projectPath!, agent.id);
-      applyView(seq, next);
-      setPending({});
-    } catch (err) {
-      reportChromeActionFailed('agent_settings_save', err);
-      setError({ key: null, message: RESET_FAILED });
-    }
+    if (await send(requests.reset) === 'ok') setPending({});
+    else setError({ key: null, message: RESET_FAILED });
     setResetting(false);
   };
 

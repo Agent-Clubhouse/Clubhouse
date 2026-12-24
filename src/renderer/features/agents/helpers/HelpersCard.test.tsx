@@ -1,6 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import * as path from 'path';
-import { useState } from 'react';
 import { act, fireEvent, render, screen, waitFor, within, cleanup } from '@testing-library/react';
 import type { Agent, DurableAgentConfig, HelperDisposeChecks, HelperInProject } from '../../../../shared/types';
 import { useAgentStore } from '../../../stores/agentStore';
@@ -91,7 +90,6 @@ afterEach(() => {
 function Harness({ orchestrating = true, agentOverride }: { orchestrating?: boolean; agentOverride?: Agent }) {
   const { helpers: list, reload } = useHelpersEverywhere(PROJECT, 'lead');
   const approvals = useHelperStartApprovals('lead', PROJECT, reload);
-  const [open, setOpen] = useState(true);
   if (!list) return null;
   return (
     <HelpersCard
@@ -100,8 +98,7 @@ function Harness({ orchestrating = true, agentOverride }: { orchestrating?: bool
       helpers={list}
       maxHelpers={5}
       orchestrating={orchestrating}
-      open={open}
-      onToggle={() => setOpen((o) => !o)}
+      open
       approvals={approvals}
       onRemoved={reload}
     />
@@ -110,7 +107,7 @@ function Harness({ orchestrating = true, agentOverride }: { orchestrating?: bool
 
 async function renderCard(orchestrating = true) {
   await renderSettled(<Harness orchestrating={orchestrating} />);
-  return await screen.findByTestId('details-card-helpers');
+  return await screen.findByTestId('orchestration-helpers');
 }
 
 describe('helpersSummary', () => {
@@ -127,7 +124,7 @@ describe('helpersSummary', () => {
 describe('Helpers card (#2232)', () => {
   it('lists the direct helpers with state, branch and unsaved work', async () => {
     await renderCard();
-    expect(screen.getByTestId('details-card-helpers-summary')).toHaveTextContent('4 of 5 · 1 starting');
+    expect(screen.getByTestId('orchestration-helpers')).toHaveTextContent('4 of 5 · 1 starting');
     const list = screen.getByTestId('helpers-list');
     expect(within(list).queryByText('not-mine')).not.toBeInTheDocument();
     expect(within(list).queryByText('merge-1')).not.toBeInTheDocument();
@@ -218,7 +215,7 @@ describe('Helpers card (#2232)', () => {
   it('says why there are none', async () => {
     configs = configs.filter((c) => c.parentAgentId !== 'lead');
     await renderCard(false);
-    expect(screen.getByTestId('details-card-helpers')).toHaveTextContent('Orchestration is off, so epic-lead can’t start helpers.');
+    expect(screen.getByTestId('orchestration-helpers')).toHaveTextContent('Orchestration is off, so epic-lead can’t start helpers.');
   });
 
   it('offers a review of a handed-off helper (#2251 hand_off)', async () => {
@@ -260,7 +257,7 @@ describe('Helpers card start approvals (#2234)', () => {
 
   it('shows the orchestrator\'s waiting starts as pending rows with Approve and Decline', async () => {
     await renderCard();
-    expect(screen.getByTestId('details-card-helpers-summary')).toHaveTextContent('4 of 5 · 1 starting · 1 waiting');
+    expect(screen.getByTestId('orchestration-helpers')).toHaveTextContent('4 of 5 · 1 starting · 1 waiting');
     const row = screen.getByTestId('helper-request-hstart_a');
     expect(within(row).getByTestId('helper-state')).toHaveTextContent('Waiting for approval');
     expect(row).toHaveTextContent('impl-api');
@@ -309,7 +306,7 @@ describe('Helpers card start approvals (#2234)', () => {
     configs = configs.filter((c) => c.parentAgentId !== 'lead');
     await renderCard();
     expect(screen.getByTestId('helper-request-hstart_a')).toBeInTheDocument();
-    expect(screen.getByTestId('details-card-helpers')).not.toHaveTextContent('No helpers yet');
+    expect(screen.getByTestId('orchestration-helpers')).not.toHaveTextContent('No helpers yet');
   });
 });
 
@@ -393,7 +390,7 @@ describe('HelpersCard with a helper in another project (#2514)', () => {
     const x1 = screen.getByTestId('helper-row-x1');
     expect(within(x1).getByTestId('helper-project')).toHaveTextContent('in Annex');
     expect(within(screen.getByTestId('helper-row-h1')).queryByTestId('helper-project')).not.toBeInTheDocument();
-    expect(screen.getByTestId('details-card-helpers-summary')).toHaveTextContent('5 of 5 · 1 starting');
+    expect(screen.getByTestId('orchestration-helpers')).toHaveTextContent('5 of 5 · 1 starting');
     await waitFor(() => expect(window.clubhouse.agent.getDisposeChecks).toHaveBeenCalledWith(OTHER, 'x1'));
     expect(window.clubhouse.agent.getDisposeChecks).not.toHaveBeenCalledWith(PROJECT, 'x1');
   });

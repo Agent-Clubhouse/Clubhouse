@@ -1,4 +1,3 @@
-import { deliverWithRuntime } from './deliver-with-runtime';
 /**
  * Host handlers for group-project remote parity (#4677).
  *
@@ -7,25 +6,20 @@ import { deliverWithRuntime } from './deliver-with-runtime';
  * lazily via dynamic import, bounding list/response sizes, redacting secrets,
  * and sanitizing embedded host paths. Reads never rewrite saved group data.
  */
+import { deliverWithRuntime } from './deliver-with-runtime';
 import { sanitizeEmbeddedPaths as sanitizeText } from './annex-config-format';
-import type { GroupProjectRosterView } from '../../shared/group-project-roster';
 import {
   GROUP_CREATE_REQUEST_MISSING_MESSAGE,
   type AutoJoinPreview,
   type GroupProject,
-  type GroupProjectCoverage,
   type GroupProjectCreateHost,
   type GroupProjectCreateOptions,
   type GroupProjectMembershipOptions,
   type GroupProjectMembershipView,
   type GroupProjectOperations,
-  type GroupProjectRolesView,
-  type GroupProjectScope,
-  type GroupProjectScopeOptions,
   type RemoteCreateOutcome,
 } from '../../shared/group-project-types';
 import type { PasteSubmitTiming } from '../orchestrators';
-import { ChatNonAdmissionError } from '../../shared/chat/runtime';
 import type { WriteAuthor } from '../../shared/group-project-network';
 import type { GroupWriteScope } from './group-project-write-authority';
 import type { RemoteCreateCommitGuard } from './group-project-remote-create';
@@ -50,24 +44,12 @@ import {
   type GroupParityOwnGrantMode,
 } from '../../shared/remote-group-parity';
 import { isForbiddenAnnexDeviceNameCode, sanitizeAnnexDeviceName } from '../../shared/annex-device-name';
-import { isRecord } from '../../shared/records';
-
-export interface GroupParityReply { status: number; body: unknown; committed?: boolean }
+import { answerWith, changing, refuse, whileAuthorized, type ParityAccess } from './annex-parity-access';
+import { bodyFields, cappedOk, countFrom, emptyBody, idFrom, invalidBody, invalidQuery, pageFrom, pageOf, queryValues } from './annex-parity-input';
+import type { ParityReply } from './annex-parity-routes';
+import { lazyFunctions } from '../util/lazy-functions';
 
 export type GroupParityRuntimeHandle = import('./deliver-to-agent').DeliveryRuntime;
-
-class GroupParityAuthorizationRevokedError extends Error {
-  constructor() {
-    super('authorization_revoked');
-    this.name = 'GroupParityAuthorizationRevokedError';
-  }
-}
-
-function makeAssertAuthorized(authorized: () => boolean): () => void {
-  return () => {
-    if (!authorized()) throw new GroupParityAuthorizationRevokedError();
-  };
-}
 
 const DEFAULT_PASTE_SUBMIT_TIMING: PasteSubmitTiming = {
   initialDelayMs: 350,
@@ -77,135 +59,45 @@ const DEFAULT_PASTE_SUBMIT_TIMING: PasteSubmitTiming = {
   chunkDelayMs: 30,
 };
 
-export interface AnnexGroupParityDeps {
-  listGroups: () => Promise<GroupProject[]>;
-  getGroup: (id: string) => Promise<GroupProject | null>;
-  getRegistryGroup: (id: string) => Promise<GroupProject | null>;
-  touchRegistry: () => Promise<void>;
-  scopeOptions: () => Promise<GroupProjectScopeOptions>;
-  operations: (id: string) => Promise<GroupProjectOperations>;
-  estimateTrim: (id: string, maxPerTopic: number, maxTotal: number) => Promise<number>;
-  describeMembership: (id: string) => Promise<GroupProjectMembershipView>;
-  previewAutoJoin: (scope: GroupProjectScope, options?: GroupProjectMembershipOptions) => Promise<AutoJoinPreview>;
-  listCoverage: (groupProjectId?: string) => Promise<GroupProjectCoverage[]>;
-  describeRoster: (id: string) => Promise<GroupProjectRosterView>;
-  dismissRefusals: (id: string) => Promise<void>;
-  setRetention: (id: string, maxPerTopic: number, maxTotal: number, options?: { withinExclusive?: boolean }) => Promise<number>;
-  answerAutoJoinOffer: (id: string, accept: boolean, options?: { withinExclusive?: boolean; skipReconcile?: boolean }) => Promise<GroupProjectMembershipView>;
-  addMember: (id: string, agentId: string, options?: { withinExclusive?: boolean; skipReconcile?: boolean }) => Promise<GroupProjectMembershipView>;
-  excludeMember: (id: string, agentId: string, options?: { withinExclusive?: boolean; skipReconcile?: boolean }) => Promise<GroupProjectMembershipView>;
-  confirmUnlinkedMembers: (id: string, confirmLeaving: string[], options?: { withinExclusive?: boolean; skipReconcile?: boolean }) => Promise<GroupProjectMembershipView>;
-  setAutomaticMembership: (id: string, options: GroupProjectMembershipOptions, runOptions?: { withinExclusive?: boolean; skipReconcile?: boolean }) => Promise<GroupProjectMembershipView>;
-  listCreateHosts: () => Promise<GroupProjectCreateHost[]>;
-  createOnHost: (
-    host: string,
-    name: string,
-    options: GroupProjectCreateOptions | undefined,
-    retryOf: string | undefined,
-    commitGuard: RemoteCreateCommitGuard,
-  ) => Promise<RemoteCreateOutcome>;
-  reconcileMembership: () => Promise<void>;
-  setOwnGrant: (id: string, grant: GroupParityOwnGrant, mode: GroupParityOwnGrantMode, options: { author: WriteAuthor; withinExclusive?: boolean }) => Promise<void>;
-  describeRoles: (id: string) => Promise<GroupProjectRolesView>;
-  getAgentRegistration: (agentId: string) => Promise<{ orchestrator: string; runtime: string } | null>;
-  getAgentRuntime: (agentId: string) => Promise<GroupParityRuntimeHandle | null>;
-  getPasteSubmitTiming: (orchestrator: string) => Promise<PasteSubmitTiming | undefined>;
-  injectPtyText: (agentId: string, message: string, timing: PasteSubmitTiming, beforeInput?: () => void) => Promise<void>;
-  exclusive: <T>(id: string, fn: () => Promise<T>) => Promise<T>;
-  withGroupWriteScope: <T>(scope: GroupWriteScope, run: () => Promise<T>) => Promise<T>;
-  maxResponseBytes?: number;
-}
-
-function getDefaultDeps(): AnnexGroupParityDeps {
+function getDefaultDeps() {
   return {
+    ...lazyFunctions(async () => (await import('./group-project-host')).groupProjectHost,
+      'scopeOptions', 'operations', 'estimateTrim', 'dismissRefusals', 'setRetention'),
+    ...lazyFunctions(() => import('./group-project-membership'), 'describeMembership', 'previewAutoJoin', 'answerAutoJoinOffer',
+      'addMember', 'excludeMember', 'confirmUnlinkedMembers', 'setAutomaticMembership'),
     listGroups: async () => (await import('./group-project-host')).groupProjectHost.list(),
-    getGroup: async (id) => (await import('./group-project-host')).groupProjectHost.get(id),
-    getRegistryGroup: async (id) => (await import('./group-project-registry')).groupProjectRegistry.get(id),
+    getGroup: async (id: string) => (await import('./group-project-host')).groupProjectHost.get(id),
+    getRegistryGroup: async (id: string) => (await import('./group-project-registry')).groupProjectRegistry.get(id),
     touchRegistry: async () => { (await import('./group-project-registry')).groupProjectRegistry.touch(); },
-    scopeOptions: async () => (await import('./group-project-host')).groupProjectHost.scopeOptions(),
-    operations: async (id) => (await import('./group-project-host')).groupProjectHost.operations(id),
-    estimateTrim: async (id, maxPerTopic, maxTotal) => (await import('./group-project-host')).groupProjectHost.estimateTrim(id, maxPerTopic, maxTotal),
-    describeMembership: async (id) => (await import('./group-project-membership')).describeMembership(id),
-    previewAutoJoin: async (scope, options) => {
-      const mod = await import('./group-project-membership');
-      return options !== undefined ? mod.previewAutoJoin(scope, options) : mod.previewAutoJoin(scope);
-    },
-    listCoverage: async (groupProjectId) => {
-      const mod = await import('./group-project-coverage');
-      return groupProjectId !== undefined ? mod.listCoverage(groupProjectId) : mod.listCoverage();
-    },
-    describeRoster: async (id) => (await import('./group-project-roster')).groupProjectRoster.describe(id),
-    dismissRefusals: async (id) => (await import('./group-project-host')).groupProjectHost.dismissRefusals(id),
-    setRetention: async (id, maxPerTopic, maxTotal, options) => {
-      const host = (await import('./group-project-host')).groupProjectHost;
-      return options !== undefined ? host.setRetention(id, maxPerTopic, maxTotal, options) : host.setRetention(id, maxPerTopic, maxTotal);
-    },
-    answerAutoJoinOffer: async (id, accept, options) => {
-      const mod = await import('./group-project-membership');
-      return options !== undefined ? mod.answerAutoJoinOffer(id, accept, options) : mod.answerAutoJoinOffer(id, accept);
-    },
-    addMember: async (id, agentId, options) => {
-      const mod = await import('./group-project-membership');
-      return options !== undefined ? mod.addMember(id, agentId, options) : mod.addMember(id, agentId);
-    },
-    excludeMember: async (id, agentId, options) => {
-      const mod = await import('./group-project-membership');
-      return options !== undefined ? mod.excludeMember(id, agentId, options) : mod.excludeMember(id, agentId);
-    },
-    confirmUnlinkedMembers: async (id, confirmLeaving, options) => {
-      const mod = await import('./group-project-membership');
-      return options !== undefined ? mod.confirmUnlinkedMembers(id, confirmLeaving, options) : mod.confirmUnlinkedMembers(id, confirmLeaving);
-    },
-    setAutomaticMembership: async (id, options, runOptions) => {
-      const mod = await import('./group-project-membership');
-      return runOptions !== undefined ? mod.setAutomaticMembership(id, options, runOptions) : mod.setAutomaticMembership(id, options);
-    },
+    listCoverage: async (groupProjectId?: string) => (await import('./group-project-coverage')).listCoverage(groupProjectId),
+    describeRoster: async (id: string) => (await import('./group-project-roster')).groupProjectRoster.describe(id),
     listCreateHosts: async () => (await import('./group-project-remote-create')).groupProjectRemoteCreate.listHosts(),
-    createOnHost: async (host, name, options, retryOf, commitGuard) => (
+    createOnHost: async (
+      host: string, name: string, options: GroupProjectCreateOptions | undefined, retryOf: string | undefined, commitGuard: RemoteCreateCommitGuard,
+    ) => (
       await import('./group-project-remote-create')
     ).groupProjectRemoteCreate.createOn(host, name, options, retryOf, { kind: 'person' }, commitGuard),
     reconcileMembership: async () => (await import('./group-project-membership')).reconcileAutoJoinMembership(),
-    setOwnGrant: async (id, grant, mode, options) => {
+    setOwnGrant: async (id: string, grant: GroupParityOwnGrant, mode: GroupParityOwnGrantMode, options: { author: WriteAuthor; withinExclusive?: boolean }) => {
       await (await import('./group-project-roles')).setOwnGrant(id, grant, mode, options);
     },
-    describeRoles: async (id) => (await import('./group-project-roles')).describeGroupProjectRoles(id),
-    getAgentRegistration: async (agentId) => {
+    describeRoles: async (id: string) => (await import('./group-project-roles')).describeGroupProjectRoles(id),
+    getAgentRegistration: async (agentId: string): Promise<{ orchestrator: string; runtime: string } | null> => {
       const reg = (await import('./agent-registry')).agentRegistry.get(agentId);
       return reg ? { orchestrator: reg.orchestrator, runtime: reg.runtime } : null;
     },
-    getAgentRuntime: async (agentId) => (await import('./agent-runtime')).getAgentRuntime(agentId) ?? null,
-    getPasteSubmitTiming: async (orchestrator) => (await import('../orchestrators')).getProvider(orchestrator)?.getPasteSubmitTiming(),
-    injectPtyText: async (agentId, message, timing, beforeInput) => {
-      const mod = await import('./agent-runtime/pty-input');
-      return beforeInput ? mod.injectPtyText(agentId, message, timing, beforeInput) : mod.injectPtyText(agentId, message, timing);
-    },
-    exclusive: async (id, fn) => (await import('./group-project-host')).groupProjectHost.exclusive(id, () => fn()),
-    withGroupWriteScope: async (scope, run) => (await import('./group-project-write-authority')).withGroupWriteScope(scope, run),
+    getAgentRuntime: async (agentId: string): Promise<GroupParityRuntimeHandle | null> => (await import('./agent-runtime')).getAgentRuntime(agentId) ?? null,
+    getPasteSubmitTiming: async (orchestrator: string) => (await import('../orchestrators')).getProvider(orchestrator)?.getPasteSubmitTiming(),
+    injectPtyText: async (agentId: string, message: string, timing: PasteSubmitTiming, beforeInput?: () => void) => (
+      (await import('./agent-runtime/pty-input')).injectPtyText(agentId, message, timing, beforeInput)
+    ),
+    exclusive: async <T>(id: string, fn: () => Promise<T>): Promise<T> => (await import('./group-project-host')).groupProjectHost.exclusive(id, () => fn()),
+    withGroupWriteScope: async <T>(scope: GroupWriteScope, run: () => Promise<T>): Promise<T> => (await import('./group-project-write-authority')).withGroupWriteScope(scope, run),
   };
 }
+export type AnnexGroupParityDeps = ReturnType<typeof getDefaultDeps> & { maxResponseBytes?: number };
 
-const refuse = (status: number, error: string): GroupParityReply => ({ status, body: { error } });
-const revoked = (): GroupParityReply => refuse(403, 'authorization_revoked');
-const outcomeUnknown = (): GroupParityReply => ({ status: 409, body: { error: 'group_write_outcome_unknown', committed: true }, committed: true });
-
-function decodeSegment(raw: string): string | null {
-  try { return decodeURIComponent(raw); } catch {
-    // telemetry-exempt: malformed URL segment maps to a 400 invalid_id refusal.
-    return null;
-  }
-}
-
-function parseNonNegInt(raw: string | null): number | null {
-  if (raw === null || !/^(0|[1-9][0-9]{0,15})$/.test(raw)) return null;
-  const n = Number(raw);
-  return Number.isSafeInteger(n) && n >= 0 ? n : null;
-}
-
-function parsePositiveInt(raw: string | null): number | null {
-  if (raw === null || !/^[1-9][0-9]{0,15}$/.test(raw)) return null;
-  const n = Number(raw);
-  return Number.isSafeInteger(n) && n >= 1 ? n : null;
-}
+const OUTCOME_UNKNOWN: ParityReply = { status: 409, body: { error: 'group_write_outcome_unknown', committed: true }, committed: true };
 
 function stripForbiddenNameChars(text: string): string {
   let out = '';
@@ -336,8 +228,8 @@ function sanitizeCreateOutcome(outcome: RemoteCreateOutcome): RemoteCreateOutcom
   return { ...outcome, hostName, reason: sanitizeReasonText(outcome.reason) };
 }
 
-function mapGroupError(err: unknown): GroupParityReply | null {
-  if (!(err instanceof Error)) return null;
+function groupRefusal(err: unknown): ParityReply | undefined {
+  if (!(err instanceof Error)) return undefined;
   const name = err.name;
   const code = (err as { code?: unknown }).code;
   if (name === 'GroupProjectHostError' && typeof code === 'string') {
@@ -363,433 +255,197 @@ function mapGroupError(err: unknown): GroupParityReply | null {
   if (/could not be (verified|checked)/i.test(err.message)) return refuse(409, 'inventory_unavailable');
   if (err.message === GROUP_CREATE_REQUEST_MISSING_MESSAGE) return refuse(404, 'request_not_found');
   if (/does not exist\.$/i.test(err.message)) return refuse(404, 'group_project_not_found');
-  return null;
+  return undefined;
 }
+
+const groupIdFrom = (raw: string): string => idFrom(raw, isValidGroupParityId);
+
+/** A field that may be left out, or `invalid_body`. */
+const optional = <T>(value: unknown, isValid: (value: unknown) => value is T): T | undefined => (
+  value === undefined || isValid(value) ? value as T | undefined : invalidBody()
+);
+
+function limitsFrom(body: unknown): { maxPerTopic: number; maxTotal: number } {
+  const { maxPerTopic, maxTotal } = bodyFields(body, ['maxPerTopic', 'maxTotal']);
+  const isLimit = (value: unknown): value is number => Number.isSafeInteger(value) && (value as number) >= 1;
+  return isLimit(maxPerTopic) && isLimit(maxTotal) ? { maxPerTopic, maxTotal } : invalidBody();
+}
+
+function memberFrom(body: unknown): string {
+  const { agentId } = bodyFields(body, ['agentId']);
+  return isValidGroupMemberAddress(agentId) ? agentId : invalidBody();
+}
+
+type Step = ParityAccess['step'];
+
+/** The change runs inside the group's lock already, and membership is reconciled after it. */
+const HELD = { withinExclusive: true, skipReconcile: true };
 
 export function createAnnexGroupParityHost(deps: AnnexGroupParityDeps = getDefaultDeps()) {
   const maxBytes = deps.maxResponseBytes ?? GROUP_PARITY_MAX_RESPONSE_BYTES;
-  function cappedOk(body: unknown): GroupParityReply {
-    if (Buffer.byteLength(JSON.stringify(body), 'utf8') > maxBytes) return refuse(413, 'response_too_large');
-    return { status: 200, body };
-  }
 
-  async function listGroups(params: URLSearchParams, authorized: () => boolean): Promise<GroupParityReply> {
-    if (!authorized()) return revoked();
-    for (const key of params.keys()) {
-      if (!['offset', 'limit'].includes(key) || params.getAll(key).length !== 1) return refuse(400, 'invalid_query');
-    }
-    const offset = params.has('offset') ? parseNonNegInt(params.get('offset')) : 0;
-    const limit = params.has('limit') ? parseNonNegInt(params.get('limit')) : GROUP_PARITY_MAX_LIST_LIMIT;
-    if (offset === null || limit === null || limit < 1 || limit > GROUP_PARITY_MAX_LIST_LIMIT) return refuse(400, 'invalid_query');
-    try {
-      const all = await deps.listGroups();
-      if (!authorized()) return revoked();
-      const total = all.length;
-      const projects = all.slice(offset, offset + limit).map(sanitizeGroupProject);
-      const next = offset + projects.length < total ? offset + projects.length : null;
-      return cappedOk({ projects, total, offset, next });
-    } catch (err) {
-      // telemetry-exempt: domain errors map to bounded HTTP status; unexpected errors rethrow to annex-server.
-      return mapGroupError(err) ?? (() => { throw err; })();
-    }
-  }
+  /** Answers with what `run` reads, or with the refusal a group project's own error stands for. */
+  const read = (authorized: () => boolean, run: (step: Step) => Promise<unknown>): Promise<ParityReply> =>
+    whileAuthorized(authorized, ({ step }) => step(async () => cappedOk(await run(step), maxBytes), groupRefusal));
 
-  async function getGroup(idRaw: string, authorized: () => boolean): Promise<GroupParityReply> {
-    if (!authorized()) return revoked();
-    const id = decodeSegment(idRaw);
-    if (!id || !isValidGroupParityId(id)) return refuse(400, 'invalid_id');
-    try {
-      const project = await deps.getGroup(id);
-      if (!authorized()) return revoked();
-      if (!project) return refuse(404, 'group_project_not_found');
-      return cappedOk({ project: sanitizeGroupProject(project) });
-    } catch (err) {
-      // telemetry-exempt: domain errors map to bounded HTTP status; unexpected errors rethrow to annex-server.
-      return mapGroupError(err) ?? (() => { throw err; })();
-    }
-  }
+  /** The same, about one group. */
+  const readGroup = (run: (id: string, step: Step) => Promise<unknown>) => (idRaw: string, authorized: () => boolean) =>
+    read(authorized, (step) => run(groupIdFrom(idRaw), step));
 
-  async function scopeOptions(authorized: () => boolean): Promise<GroupParityReply> {
-    if (!authorized()) return revoked();
-    const options = await deps.scopeOptions();
-    if (!authorized()) return revoked();
-    return cappedOk({ options });
-  }
+  const groupMissing = (): never => answerWith(refuse(404, 'group_project_not_found'));
 
-  async function operations(idRaw: string, authorized: () => boolean): Promise<GroupParityReply> {
-    if (!authorized()) return revoked();
-    const id = decodeSegment(idRaw);
-    if (!id || !isValidGroupParityId(id)) return refuse(400, 'invalid_id');
-    try {
-      const ops = await deps.operations(id);
-      if (!authorized()) return revoked();
-      return cappedOk({ operations: sanitizeOperations(ops) });
-    } catch (err) {
-      // telemetry-exempt: domain errors map to bounded HTTP status; unexpected errors rethrow to annex-server.
-      return mapGroupError(err) ?? (() => { throw err; })();
-    }
-  }
+  const listGroups = (params: URLSearchParams, authorized: () => boolean) => read(authorized, async (step) => {
+    const page = pageFrom(queryValues(params, ['offset', 'limit']), GROUP_PARITY_MAX_LIST_LIMIT);
+    const { items, ...rest } = pageOf(await step(() => deps.listGroups()), page);
+    return { projects: items.map(sanitizeGroupProject), ...rest };
+  });
 
-  async function getRetention(idRaw: string, authorized: () => boolean): Promise<GroupParityReply> {
-    if (!authorized()) return revoked();
-    const id = decodeSegment(idRaw);
-    if (!id || !isValidGroupParityId(id)) return refuse(400, 'invalid_id');
-    const project = await deps.getRegistryGroup(id);
-    if (!authorized()) return revoked();
+  const getGroup = readGroup(async (id, step) => {
+    const project = await step(() => deps.getGroup(id));
+    return project ? { project: sanitizeGroupProject(project) } : groupMissing();
+  });
+
+  const scopeOptions = (authorized: () => boolean) => read(authorized, async (step) => ({ options: await step(() => deps.scopeOptions()) }));
+
+  const operations = readGroup(async (id, step) => ({ operations: sanitizeOperations(await step(() => deps.operations(id))) }));
+
+  const getRetention = readGroup(async (id, step) => {
+    const metadata = (await step(() => deps.getRegistryGroup(id)))?.metadata;
     // Match local IPC exactly: return saved limits or {500, 2500} defaults without clamping or rewriting metadata.
-    return cappedOk({
-      maxPerTopic: (project?.metadata?.maxPerTopic as number) ?? 500,
-      maxTotal: (project?.metadata?.maxTotal as number) ?? 2500,
+    return { maxPerTopic: (metadata?.maxPerTopic as number) ?? 500, maxTotal: (metadata?.maxTotal as number) ?? 2500 };
+  });
+
+  const estimateTrim = (idRaw: string, params: URLSearchParams, authorized: () => boolean) => read(authorized, async (step) => {
+    const id = groupIdFrom(idRaw);
+    const limits = queryValues(params, ['maxPerTopic', 'maxTotal']);
+    const [maxPerTopic, maxTotal] = [countFrom(limits.maxPerTopic), countFrom(limits.maxTotal)];
+    if (maxPerTopic < 1 || maxTotal < 1) return invalidQuery();
+    if (!(await step(() => deps.getRegistryGroup(id)))) return groupMissing();
+    return { wouldRemove: await step(() => deps.estimateTrim(id, maxPerTopic, maxTotal)) };
+  });
+
+  const listMembers = readGroup(async (id, step) => ({ membership: sanitizeMembership(await step(() => deps.describeMembership(id))) }));
+
+  const previewAutoJoin = (body: unknown, authorized: () => boolean) => read(authorized, async (step) => {
+    const { scope, options: given } = bodyFields(body, ['scope', 'options']);
+    if (!isValidGroupScopeInput(scope)) return invalidBody();
+    const options = optional(given, isValidGroupMembershipOptionsInput);
+    const preview = await step(() => (options ? deps.previewAutoJoin(scope, options) : deps.previewAutoJoin(scope)));
+    return { preview: sanitizeAutoJoinPreview(preview) };
+  });
+
+  const getCoverage = (params: URLSearchParams, authorized: () => boolean) => read(authorized, async (step) => {
+    const { groupProjectId, ...where } = queryValues(params, ['groupProjectId', 'offset', 'limit']);
+    if (groupProjectId !== undefined && !isValidGroupParityId(groupProjectId)) return invalidQuery();
+    const page = pageFrom(where, GROUP_PARITY_MAX_LIST_LIMIT);
+    const { items, ...rest } = pageOf(await step(() => (groupProjectId === undefined ? deps.listCoverage() : deps.listCoverage(groupProjectId))), page);
+    return { coverage: items, ...rest };
+  });
+
+  const getRoster = readGroup(async (id, step) => ({ roster: await step(() => deps.describeRoster(id)) }));
+
+  /** Runs what changes the group, with access checked again before each effect it has. */
+  type Within = <T>(mutate: () => Promise<T>) => Promise<T>;
+
+  /** A route that changes one group. `parse` reads the body before anything is asked. */
+  function changeGroup<Input>(parse: (body: unknown) => Input, run: (id: string, input: Input, within: Within) => Promise<unknown>) {
+    return (idRaw: string, body: unknown, authorized: () => boolean): Promise<ParityReply> => whileAuthorized(authorized, async (access) => {
+      const groupProjectId = groupIdFrom(idRaw);
+      const input = parse(body);
+      const effects: GroupWriteScope['effects'] = new Set();
+      return changing(access, { made: () => effects.size > 0, ended: OUTCOME_UNKNOWN, failed: OUTCOME_UNKNOWN, refusal: groupRefusal }, async (check) => {
+        const scope: GroupWriteScope = { groupProjectId, active: true, effects, check };
+        return cappedOk(await run(groupProjectId, input, (mutate) => deps.withGroupWriteScope(scope, mutate)), maxBytes);
+      });
     });
   }
 
-  async function estimateTrim(idRaw: string, params: URLSearchParams, authorized: () => boolean): Promise<GroupParityReply> {
-    if (!authorized()) return revoked();
-    const id = decodeSegment(idRaw);
-    if (!id || !isValidGroupParityId(id)) return refuse(400, 'invalid_id');
-    for (const key of params.keys()) {
-      if (!['maxPerTopic', 'maxTotal'].includes(key) || params.getAll(key).length !== 1) return refuse(400, 'invalid_query');
-    }
-    const maxPerTopic = parsePositiveInt(params.get('maxPerTopic'));
-    const maxTotal = parsePositiveInt(params.get('maxTotal'));
-    if (maxPerTopic === null || maxTotal === null) return refuse(400, 'invalid_query');
-    try {
-      const project = await deps.getRegistryGroup(id);
-      if (!authorized()) return revoked();
-      if (!project) return refuse(404, 'group_project_not_found');
-      const wouldRemove = await deps.estimateTrim(id, maxPerTopic, maxTotal);
-      if (!authorized()) return revoked();
-      return cappedOk({ wouldRemove });
-    } catch (err) {
-      // telemetry-exempt: domain errors map to bounded HTTP status; unexpected errors rethrow to annex-server.
-      return mapGroupError(err) ?? (() => { throw err; })();
-    }
-  }
+  const dismissRefusals = changeGroup(emptyBody, async (id, _input, within) => {
+    await within(() => deps.dismissRefusals(id));
+    return { dismissed: true };
+  });
 
-  async function listMembers(idRaw: string, authorized: () => boolean): Promise<GroupParityReply> {
-    if (!authorized()) return revoked();
-    const id = decodeSegment(idRaw);
-    if (!id || !isValidGroupParityId(id)) return refuse(400, 'invalid_id');
-    try {
-      const membership = await deps.describeMembership(id);
-      if (!authorized()) return revoked();
-      return cappedOk({ membership: sanitizeMembership(membership) });
-    } catch (err) {
-      // telemetry-exempt: domain errors map to bounded HTTP status; unexpected errors rethrow to annex-server.
-      return mapGroupError(err) ?? (() => { throw err; })();
-    }
-  }
+  const saveRetention = changeGroup(limitsFrom, async (id, { maxPerTopic, maxTotal }, within) => {
+    const trimmed = await deps.exclusive(id, () => within(() => deps.setRetention(id, maxPerTopic, maxTotal, { withinExclusive: true })));
+    await deps.touchRegistry();
+    return { saved: true, trimmed };
+  });
 
-  async function previewAutoJoin(body: unknown, authorized: () => boolean): Promise<GroupParityReply> {
-    if (!authorized()) return revoked();
-    if (!isRecord(body) || Object.keys(body).some((k) => k !== 'scope' && k !== 'options')) return refuse(400, 'invalid_body');
-    if (!isValidGroupScopeInput(body.scope)) return refuse(400, 'invalid_body');
-    let options: GroupProjectMembershipOptions | undefined;
-    if (body.options !== undefined) {
-      if (!isValidGroupMembershipOptionsInput(body.options)) return refuse(400, 'invalid_body');
-      options = body.options;
-    }
-    try {
-      const preview = options !== undefined ? await deps.previewAutoJoin(body.scope, options) : await deps.previewAutoJoin(body.scope);
-      if (!authorized()) return revoked();
-      return cappedOk({ preview: sanitizeAutoJoinPreview(preview) });
-    } catch (err) {
-      // telemetry-exempt: domain errors map to bounded HTTP status; unexpected errors rethrow to annex-server.
-      return mapGroupError(err) ?? (() => { throw err; })();
-    }
-  }
-
-  async function getCoverage(params: URLSearchParams, authorized: () => boolean): Promise<GroupParityReply> {
-    if (!authorized()) return revoked();
-    for (const key of params.keys()) {
-      if (!['groupProjectId', 'offset', 'limit'].includes(key) || params.getAll(key).length !== 1) return refuse(400, 'invalid_query');
-    }
-    const groupProjectId = params.has('groupProjectId') ? params.get('groupProjectId') : undefined;
-    if (groupProjectId !== undefined && !isValidGroupParityId(groupProjectId)) return refuse(400, 'invalid_query');
-    const offset = params.has('offset') ? parseNonNegInt(params.get('offset')) : 0;
-    const limit = params.has('limit') ? parseNonNegInt(params.get('limit')) : GROUP_PARITY_MAX_LIST_LIMIT;
-    if (offset === null || limit === null || limit < 1 || limit > GROUP_PARITY_MAX_LIST_LIMIT) return refuse(400, 'invalid_query');
-    try {
-      const all = groupProjectId !== undefined ? await deps.listCoverage(groupProjectId) : await deps.listCoverage();
-      if (!authorized()) return revoked();
-      const total = all.length;
-      const coverage = all.slice(offset, offset + limit);
-      const next = offset + coverage.length < total ? offset + coverage.length : null;
-      return cappedOk({ coverage, total, offset, next });
-    } catch (err) {
-      // telemetry-exempt: domain errors map to bounded HTTP status; unexpected errors rethrow to annex-server.
-      return mapGroupError(err) ?? (() => { throw err; })();
-    }
-  }
-
-  async function getRoster(idRaw: string, authorized: () => boolean): Promise<GroupParityReply> {
-    if (!authorized()) return revoked();
-    const id = decodeSegment(idRaw);
-    if (!id || !isValidGroupParityId(id)) return refuse(400, 'invalid_id');
-    try {
-      const roster = await deps.describeRoster(id);
-      if (!authorized()) return revoked();
-      return cappedOk({ roster });
-    } catch (err) {
-      // telemetry-exempt: domain errors map to bounded HTTP status; unexpected errors rethrow to annex-server.
-      return mapGroupError(err) ?? (() => { throw err; })();
-    }
-  }
-
-  async function dismissRefusals(idRaw: string, body: unknown, authorized: () => boolean): Promise<GroupParityReply> {
-    if (!authorized()) return revoked();
-    const id = decodeSegment(idRaw);
-    if (!id || !isValidGroupParityId(id)) return refuse(400, 'invalid_id');
-    if (body !== undefined && (!isRecord(body) || Object.keys(body).length > 0)) return refuse(400, 'invalid_body');
-    const assertAuthorized = makeAssertAuthorized(authorized);
-    const scope: GroupWriteScope = { groupProjectId: id, active: true, effects: new Set(), check: assertAuthorized };
-    try {
-      await deps.withGroupWriteScope(scope, () => deps.dismissRefusals(id));
-      if (!authorized()) return scope.effects.size > 0 ? outcomeUnknown() : revoked();
-      const reply = cappedOk({ dismissed: true });
-      return scope.effects.size > 0 ? { ...reply, committed: true } : reply;
-    } catch (err) {
-      // telemetry-exempt: admitted effects report outcome_unknown; pre-effect revocations and domain errors map to bounded HTTP status.
-      if (scope.effects.size > 0) return outcomeUnknown();
-      if (err instanceof GroupParityAuthorizationRevokedError) return revoked();
-      return mapGroupError(err) ?? (() => { throw err; })();
-    }
-  }
-
-  async function saveRetention(idRaw: string, body: unknown, authorized: () => boolean): Promise<GroupParityReply> {
-    if (!authorized()) return revoked();
-    const id = decodeSegment(idRaw);
-    if (!id || !isValidGroupParityId(id)) return refuse(400, 'invalid_id');
-    if (!isRecord(body) || Object.keys(body).some((k) => k !== 'maxPerTopic' && k !== 'maxTotal')) return refuse(400, 'invalid_body');
-    const { maxPerTopic, maxTotal } = body;
-    if (typeof maxPerTopic !== 'number' || !Number.isSafeInteger(maxPerTopic) || maxPerTopic < 1
-      || typeof maxTotal !== 'number' || !Number.isSafeInteger(maxTotal) || maxTotal < 1) {
-      return refuse(400, 'invalid_body');
-    }
-    const assertAuthorized = makeAssertAuthorized(authorized);
-    const scope: GroupWriteScope = { groupProjectId: id, active: true, effects: new Set(), check: assertAuthorized };
-    try {
-      const trimmed = await deps.exclusive(id, () =>
-        deps.withGroupWriteScope(scope, () => deps.setRetention(id, maxPerTopic, maxTotal, { withinExclusive: true })),
-      );
-      await deps.touchRegistry();
-      if (!authorized()) return scope.effects.size > 0 ? outcomeUnknown() : revoked();
-      const reply = cappedOk({ saved: true, trimmed });
-      return scope.effects.size > 0 ? { ...reply, committed: true } : reply;
-    } catch (err) {
-      // telemetry-exempt: admitted effects report outcome_unknown; pre-effect revocations and domain errors map to bounded HTTP status.
-      if (scope.effects.size > 0) return outcomeUnknown();
-      if (err instanceof GroupParityAuthorizationRevokedError) return revoked();
-      return mapGroupError(err) ?? (() => { throw err; })();
-    }
-  }
-
-  // Note: PTY injection does not verify PTY process identity, matching local group-project:inject-message.
-  async function injectMessage(body: unknown, authorized: () => boolean): Promise<GroupParityReply> {
-    if (!authorized()) return revoked();
-    if (!isRecord(body) || Object.keys(body).some((k) => k !== 'agentId' && k !== 'message')) return refuse(400, 'invalid_body');
-    const { agentId, message } = body;
-    if (!isValidGroupParityId(agentId) || typeof message !== 'string' || message.length === 0) return refuse(400, 'invalid_body');
+  // Note: PTY injection does not verify PTY process identity.
+  const injectMessage = (body: unknown, authorized: () => boolean): Promise<ParityReply> => whileAuthorized(authorized, async ({ step, check }) => {
+    const { agentId, message } = bodyFields(body, ['agentId', 'message']);
+    if (!isValidGroupParityId(agentId) || typeof message !== 'string' || message.length === 0) return invalidBody();
     if (Buffer.byteLength(message, 'utf8') > GROUP_PARITY_MAX_MESSAGE_BYTES) return refuse(413, 'payload_too_large');
-    const reg = await deps.getAgentRegistration(agentId);
-    if (!authorized()) return revoked();
+    const reg = await step(() => deps.getAgentRegistration(agentId));
     if (!reg) return refuse(404, 'agent_not_found');
-    const runtime = await deps.getAgentRuntime(agentId);
-    if (!authorized()) return revoked();
+    const runtime = await step(() => deps.getAgentRuntime(agentId));
     if (!runtime) return refuse(409, 'runtime_unsupported');
-    const assertAuthorized = makeAssertAuthorized(authorized);
-    try {
+    const beforeInput = (): void => check();
+    await step(async () => {
       if (runtime.kind === 'pty') {
         const timing = (await deps.getPasteSubmitTiming(reg.orchestrator)) ?? DEFAULT_PASTE_SUBMIT_TIMING;
-        assertAuthorized();
-        await deps.injectPtyText(agentId, message, timing, assertAuthorized);
+        beforeInput();
+        await deps.injectPtyText(agentId, message, timing, beforeInput);
       } else {
-        assertAuthorized();
-        await deliverWithRuntime(runtime, message, { asleep: 'refuse', busy: 'send', options: { source: 'group_project' }, beforeInput: assertAuthorized }, () => new Error('runtime_unsupported'));
+        beforeInput();
+        await deliverWithRuntime(runtime, message, { asleep: 'refuse', busy: 'send', options: { source: 'group_project' }, beforeInput }, () => new Error('runtime_unsupported'));
       }
-    } catch (err) {
-      // telemetry-exempt: revoked authorization maps to 403; unexpected errors rethrow to annex-server.
-      if (err instanceof GroupParityAuthorizationRevokedError
-        || (err instanceof ChatNonAdmissionError && err.cause instanceof GroupParityAuthorizationRevokedError)) {
-        return revoked();
-      }
-      throw err;
-    }
-    if (!authorized()) return outcomeUnknown();
-    return { ...cappedOk({ injected: true }), committed: true };
-  }
+    }, undefined, (sent) => (sent ? OUTCOME_UNKNOWN : undefined));
+    return { ...cappedOk({ injected: true }, maxBytes), committed: true };
+  });
 
-  async function answerAutoJoinOffer(idRaw: string, body: unknown, authorized: () => boolean): Promise<GroupParityReply> {
-    if (!authorized()) return revoked();
-    const id = decodeSegment(idRaw);
-    if (!id || !isValidGroupParityId(id)) return refuse(400, 'invalid_id');
-    if (!isRecord(body) || Object.keys(body).some((k) => k !== 'accept') || typeof body.accept !== 'boolean') return refuse(400, 'invalid_body');
-    const accept = body.accept;
-    const assertAuthorized = makeAssertAuthorized(authorized);
-    const scope: GroupWriteScope = { groupProjectId: id, active: true, effects: new Set(), check: assertAuthorized };
-    try {
-      await deps.exclusive(id, () =>
-        deps.withGroupWriteScope(scope, () => deps.answerAutoJoinOffer(id, accept, { withinExclusive: true, skipReconcile: true })),
-      );
+  const setOwnGrant = (idRaw: string, body: unknown, author: WriteAuthor, authorized: () => boolean) => changeGroup((raw) => {
+    const { grant, mode } = bodyFields(raw, ['grant', 'mode']);
+    return isGroupParityOwnGrant(grant) && isGroupParityOwnGrantMode(mode) ? { grant, mode } : invalidBody();
+  }, async (id, { grant, mode }, within) => {
+    await deps.exclusive(id, () => within(() => deps.setOwnGrant(id, grant, mode, { author, withinExclusive: true })));
+    return { roles: await deps.describeRoles(id) };
+  })(idRaw, body, authorized);
+
+  /** Changes who is in a group, and answers with who is in it then. */
+  const changeMembers = <Input>(parse: (body: unknown) => Input, mutate: (id: string, input: Input, options: typeof HELD) => Promise<unknown>) =>
+    changeGroup(parse, async (id, input, within) => {
+      await deps.exclusive(id, () => within(() => mutate(id, input, HELD)));
       // Run global membership reconcile outside BOTH exclusive() and withGroupWriteScope()
       // so it cannot trip run()'s re-entrancy guard or another group's GroupWriteScope check.
       await deps.reconcileMembership();
-      const membership = await deps.describeMembership(id);
-      if (!authorized()) return scope.effects.size > 0 ? outcomeUnknown() : revoked();
-      const reply = cappedOk({ membership: sanitizeMembership(membership) });
-      return scope.effects.size > 0 ? { ...reply, committed: true } : reply;
-    } catch (err) {
-      // telemetry-exempt: admitted effects report outcome_unknown; pre-effect revocations and domain errors map to bounded HTTP status.
-      if (scope.effects.size > 0) return outcomeUnknown();
-      if (err instanceof GroupParityAuthorizationRevokedError) return revoked();
-      return mapGroupError(err) ?? (() => { throw err; })();
-    }
-  }
+      return { membership: sanitizeMembership(await deps.describeMembership(id)) };
+    });
 
-  async function setOwnGrant(
-    idRaw: string,
-    body: unknown,
-    author: WriteAuthor,
-    authorized: () => boolean,
-  ): Promise<GroupParityReply> {
-    if (!authorized()) return revoked();
-    const id = decodeSegment(idRaw);
-    if (!id || !isValidGroupParityId(id)) return refuse(400, 'invalid_id');
-    if (!isRecord(body) || Object.keys(body).some((k) => k !== 'grant' && k !== 'mode')) return refuse(400, 'invalid_body');
-    if (!isGroupParityOwnGrant(body.grant) || !isGroupParityOwnGrantMode(body.mode)) return refuse(400, 'invalid_body');
-    const grant = body.grant;
-    const mode = body.mode;
-    const assertAuthorized = makeAssertAuthorized(authorized);
-    const scope: GroupWriteScope = { groupProjectId: id, active: true, effects: new Set(), check: assertAuthorized };
-    try {
-      await deps.exclusive(id, () =>
-        deps.withGroupWriteScope(scope, () => deps.setOwnGrant(id, grant, mode, { author, withinExclusive: true })),
-      );
-      const roles = await deps.describeRoles(id);
-      if (!authorized()) return scope.effects.size > 0 ? outcomeUnknown() : revoked();
-      const reply = cappedOk({ roles });
-      return scope.effects.size > 0 ? { ...reply, committed: true } : reply;
-    } catch (err) {
-      // telemetry-exempt: admitted effects report outcome_unknown; pre-effect revocations and domain errors map to bounded HTTP status.
-      if (scope.effects.size > 0) return outcomeUnknown();
-      if (err instanceof GroupParityAuthorizationRevokedError) return revoked();
-      return mapGroupError(err) ?? (() => { throw err; })();
-    }
-  }
+  const answerAutoJoinOffer = changeMembers((body) => {
+    const { accept } = bodyFields(body, ['accept']);
+    return typeof accept === 'boolean' ? accept : invalidBody();
+  }, (id, accept, options) => deps.answerAutoJoinOffer(id, accept, options));
 
-  async function runMembershipWrite(
-    id: string,
-    authorized: () => boolean,
-    mutate: () => Promise<unknown>,
-  ): Promise<GroupParityReply> {
-    const assertAuthorized = makeAssertAuthorized(authorized);
-    const scope: GroupWriteScope = { groupProjectId: id, active: true, effects: new Set(), check: assertAuthorized };
-    try {
-      await deps.exclusive(id, () => deps.withGroupWriteScope(scope, mutate));
-      await deps.reconcileMembership();
-      const membership = await deps.describeMembership(id);
-      if (!authorized()) return scope.effects.size > 0 ? outcomeUnknown() : revoked();
-      const reply = cappedOk({ membership: sanitizeMembership(membership) });
-      return scope.effects.size > 0 ? { ...reply, committed: true } : reply;
-    } catch (err) {
-      // telemetry-exempt: admitted effects report outcome_unknown; pre-effect revocations and domain errors map to bounded HTTP status.
-      if (scope.effects.size > 0) return outcomeUnknown();
-      if (err instanceof GroupParityAuthorizationRevokedError) return revoked();
-      return mapGroupError(err) ?? (() => { throw err; })();
-    }
-  }
+  const addMember = changeMembers(memberFrom, (id, agentId, options) => deps.addMember(id, agentId, options));
 
-  async function addMember(idRaw: string, body: unknown, authorized: () => boolean): Promise<GroupParityReply> {
-    if (!authorized()) return revoked();
-    const id = decodeSegment(idRaw);
-    if (!id || !isValidGroupParityId(id)) return refuse(400, 'invalid_id');
-    if (!isRecord(body) || Object.keys(body).some((k) => k !== 'agentId') || !isValidGroupMemberAddress(body.agentId)) {
-      return refuse(400, 'invalid_body');
-    }
-    const agentId = body.agentId;
-    return runMembershipWrite(id, authorized, () => deps.addMember(id, agentId, { withinExclusive: true, skipReconcile: true }));
-  }
+  const excludeMember = changeMembers(memberFrom, (id, agentId, options) => deps.excludeMember(id, agentId, options));
 
-  async function excludeMember(idRaw: string, body: unknown, authorized: () => boolean): Promise<GroupParityReply> {
-    if (!authorized()) return revoked();
-    const id = decodeSegment(idRaw);
-    if (!id || !isValidGroupParityId(id)) return refuse(400, 'invalid_id');
-    if (!isRecord(body) || Object.keys(body).some((k) => k !== 'agentId') || !isValidGroupMemberAddress(body.agentId)) {
-      return refuse(400, 'invalid_body');
-    }
-    const agentId = body.agentId;
-    return runMembershipWrite(id, authorized, () => deps.excludeMember(id, agentId, { withinExclusive: true, skipReconcile: true }));
-  }
+  const confirmUnlinkedMembers = changeMembers((body) => {
+    const { confirmLeaving } = bodyFields(body, ['confirmLeaving']);
+    return isValidGroupConfirmLeavingInput(confirmLeaving) ? confirmLeaving : invalidBody();
+  }, (id, confirmLeaving, options) => deps.confirmUnlinkedMembers(id, confirmLeaving, options));
 
-  async function confirmUnlinkedMembers(idRaw: string, body: unknown, authorized: () => boolean): Promise<GroupParityReply> {
-    if (!authorized()) return revoked();
-    const id = decodeSegment(idRaw);
-    if (!id || !isValidGroupParityId(id)) return refuse(400, 'invalid_id');
-    if (!isRecord(body) || Object.keys(body).some((k) => k !== 'confirmLeaving') || !isValidGroupConfirmLeavingInput(body.confirmLeaving)) {
-      return refuse(400, 'invalid_body');
-    }
-    const confirmLeaving = body.confirmLeaving;
-    return runMembershipWrite(id, authorized, () => deps.confirmUnlinkedMembers(id, confirmLeaving, { withinExclusive: true, skipReconcile: true }));
-  }
+  const setAutomaticMembership = changeMembers((body): GroupProjectMembershipOptions => (
+    isValidGroupAutomaticMembershipInput(body) ? { autoJoin: body.autoJoin, includeLinkedComputers: body.includeLinkedComputers } : invalidBody()
+  ), (id, membership, options) => deps.setAutomaticMembership(id, membership, options));
 
-  async function setAutomaticMembership(idRaw: string, body: unknown, authorized: () => boolean): Promise<GroupParityReply> {
-    if (!authorized()) return revoked();
-    const id = decodeSegment(idRaw);
-    if (!id || !isValidGroupParityId(id)) return refuse(400, 'invalid_id');
-    if (!isValidGroupAutomaticMembershipInput(body)) return refuse(400, 'invalid_body');
-    const options: GroupProjectMembershipOptions = { autoJoin: body.autoJoin, includeLinkedComputers: body.includeLinkedComputers };
-    return runMembershipWrite(id, authorized, () => deps.setAutomaticMembership(id, options, { withinExclusive: true, skipReconcile: true }));
-  }
+  const listCreateHosts = (authorized: () => boolean) => read(authorized, async (step) => (
+    { hosts: (await step(() => deps.listCreateHosts())).map(sanitizeCreateHost) }
+  ));
 
-  async function listCreateHosts(authorized: () => boolean): Promise<GroupParityReply> {
-    if (!authorized()) return revoked();
-    try {
-      const hosts = (await deps.listCreateHosts()).map(sanitizeCreateHost);
-      if (!authorized()) return revoked();
-      return cappedOk({ hosts });
-    } catch (err) {
-      // telemetry-exempt: domain errors map to bounded HTTP status; unexpected errors rethrow to annex-server.
-      return mapGroupError(err) ?? (() => { throw err; })();
-    }
-  }
-
-  async function createOnHost(body: unknown, authorized: () => boolean): Promise<GroupParityReply> {
-    if (!authorized()) return revoked();
-    if (!isRecord(body) || Object.keys(body).some((k) => k !== 'host' && k !== 'name' && k !== 'options' && k !== 'retryOf')) {
-      return refuse(400, 'invalid_body');
-    }
-    if (!isValidGroupCreateHostTarget(body.host) || !isValidGroupCreateName(body.name)) return refuse(400, 'invalid_body');
-    let options: GroupProjectCreateOptions | undefined;
-    if (body.options !== undefined) {
-      if (!isValidGroupCreateOptionsInput(body.options)) return refuse(400, 'invalid_body');
-      options = body.options;
-    }
-    let retryOf: string | undefined;
-    if (body.retryOf !== undefined) {
-      if (!isValidGroupCreateRequestId(body.retryOf)) return refuse(400, 'invalid_body');
-      retryOf = body.retryOf;
-    }
-    if (retryOf === undefined && (!options?.scope || options.scope.reach !== 'network')) {
-      return refuse(400, 'invalid_body');
-    }
-    const assertAuthorized = makeAssertAuthorized(authorized);
+  const createOnHost = (body: unknown, authorized: () => boolean): Promise<ParityReply> => whileAuthorized(authorized, async (access) => {
+    const { host, name, ...given } = bodyFields(body, ['host', 'name', 'options', 'retryOf']);
+    if (!isValidGroupCreateHostTarget(host) || !isValidGroupCreateName(name)) return invalidBody();
+    const options = optional(given.options, isValidGroupCreateOptionsInput);
+    const retryOf = optional(given.retryOf, isValidGroupCreateRequestId);
+    if (retryOf === undefined && options?.scope?.reach !== 'network') return invalidBody();
     let committed = false;
-    const commitGuard: RemoteCreateCommitGuard = {
-      assertAuthorized,
-      onCommitted: () => { committed = true; },
-    };
-    try {
-      const outcome = await deps.createOnHost(body.host, body.name, options, retryOf, commitGuard);
-      if (!authorized()) return committed ? outcomeUnknown() : revoked();
-      const reply = cappedOk({ outcome: sanitizeCreateOutcome(outcome) });
-      return committed ? { ...reply, committed: true } : reply;
-    } catch (err) {
-      // telemetry-exempt: admitted effects report outcome_unknown; pre-effect revocations and domain errors map to bounded HTTP status.
-      if (committed) return outcomeUnknown();
-      if (err instanceof GroupParityAuthorizationRevokedError) return revoked();
-      return mapGroupError(err) ?? (() => { throw err; })();
-    }
-  }
+    return changing(access, { made: () => committed, ended: OUTCOME_UNKNOWN, failed: OUTCOME_UNKNOWN, refusal: groupRefusal }, async (check) => {
+      const guard: RemoteCreateCommitGuard = { assertAuthorized: check, onCommitted: () => { committed = true; } };
+      return cappedOk({ outcome: sanitizeCreateOutcome(await deps.createOnHost(host, name, options, retryOf, guard)) }, maxBytes);
+    });
+  });
 
   return {
     listGroups,

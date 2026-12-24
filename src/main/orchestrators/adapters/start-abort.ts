@@ -16,12 +16,14 @@ export function throwIfStartAborted(signal: AbortSignal | undefined): void {
 /**
  * Settle with `work`, unless `signal` aborts first: then call `onAbort` (to
  * close what the start opened) and reject right away. The abort listener is
- * removed once this settles, so it never outlives the start.
+ * removed once this settles, so it never outlives the start. What `work` waits
+ * on carries on; its late result is ignored.
  */
 export async function untilStartAborted<T>(
   work: Promise<T>,
   signal: AbortSignal | undefined,
   onAbort: () => void,
+  cancelledError: () => Error = startCancelledError,
 ): Promise<T> {
   if (!signal) return work;
   let settled = false;
@@ -32,7 +34,7 @@ export async function untilStartAborted<T>(
     listener = () => {
       // Work that already finished owns its result; don't close it under the caller.
       if (settled) return;
-      reject(startCancelledError());
+      reject(cancelledError());
       onAbort();
     };
   });

@@ -2,10 +2,9 @@ import { describe, expect, it } from 'vitest';
 
 import * as chatVersionPolicy from './chat-version-policy';
 import {
+  BUILTIN_CLI_DENYLIST,
   TESTED_CLI_VERSIONS,
   compareCliVersions,
-  getCliDenylist,
-  parseExactVersion,
   evaluateCliVersion,
   parseCliVersion,
   type CliVersionPolicy,
@@ -41,11 +40,7 @@ describe('chat CLI version policy', () => {
 
   it('normalizes versions and drops build metadata', () => {
     expect(parseCliVersion('v02.1.300+build.7 (Claude Code)')).toBe('2.1.300');
-    expect(parseExactVersion(' 2.1.300 ')).toBe('2.1.300');
-    expect(parseExactVersion('2.1.300-rc.1+x')).toBe('2.1.300-rc.1');
-    for (const bad of ['latest', '', '2.1', '2.1.x', '>=2.1.0', 'v2.1.0 beta', 3, null, 'x'.repeat(70)]) {
-      expect(parseExactVersion(bad)).toBeUndefined();
-    }
+    expect(parseCliVersion('2.1.300-rc.1+x')).toBe('2.1.300-rc.1');
   });
 
   it('keeps chat on inside the tested range and for unknown versions', () => {
@@ -115,7 +110,7 @@ describe('chat CLI version policy', () => {
     expect(evaluateCliVersion('claude_agent_sdk', 'claude-code', '2.1.250', policy({ denylist }))).toMatchObject({
       status: 'known_bad', message: 'Claude Code 2.1.250 is known to break chat: SDK init hangs',
     });
-    // The driver-scoped entry doesn't apply to the other Claude driver.
+    // A driver-scoped entry doesn't apply to another driver of the same CLI.
     expect(evaluateCliVersion('claude_stream_json', 'claude-code', '2.1.250', policy({ denylist })).status).toBe('ok');
     expect(evaluateCliVersion('claude_stream_json', 'claude-code', '2.1.261', policy({ denylist })).status).toBe('known_bad');
     expect(evaluateCliVersion('claude_stream_json', 'claude-code', '2.1.263', policy({ denylist })).status).toBe('ok');
@@ -129,7 +124,7 @@ describe('chat CLI version policy', () => {
 
 describe('shipped denylist', () => {
   it('is the only source: no remote list is read or saved (#3515)', () => {
-    expect(getCliDenylist()).toEqual([]);
+    expect(BUILTIN_CLI_DENYLIST).toEqual([]);
     expect(chatVersionPolicy).not.toHaveProperty('applyRemoteCliDenylist');
     expect(chatVersionPolicy).not.toHaveProperty('sanitizeDenylist');
   });
@@ -164,7 +159,6 @@ describe('Antigravity ACP version policy (#3800)', () => {
 
   it('leaves the other drivers\' ranges as they were', () => {
     expect(TESTED_CLI_VERSIONS.claude_agent_sdk).toEqual({ testedMax: '2.1.316' });
-    expect(TESTED_CLI_VERSIONS.claude_stream_json).toEqual({ testedMax: '2.1.316' });
     expect(TESTED_CLI_VERSIONS.codex_app_server).toEqual({ testedMax: '0.166.0' });
     expect(TESTED_CLI_VERSIONS.copilot_sdk).toEqual({ minVersion: '1.0.113', testedMax: '1.0.120' });
   });

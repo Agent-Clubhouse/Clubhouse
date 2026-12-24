@@ -122,25 +122,3 @@ export function isTextInputTarget(target: EventTarget | null): boolean {
   return el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.isContentEditable === true ||
     el.closest?.('[contenteditable]') != null || el.closest?.('.monaco-editor') != null;
 }
-
-/**
- * The chord a user presses for a binding on a platform: `Meta` in a binding is
- * Cmd on macOS and Ctrl elsewhere.
- */
-export function bindingChord(binding: string, platform: KeyPlatform): string {
-  const parts = binding.split('+');
-  const key = parts.pop()!;
-  const mods = new Set(parts);
-  const out: string[] = [];
-  if (mods.has('Meta') && platform === 'darwin') out.push('Meta');
-  if (mods.has('Meta') && platform !== 'darwin') out.push('Ctrl');
-  if (mods.has('Alt')) out.push('Alt');
-  if (mods.has('Shift')) out.push('Shift');
-  out.push(key);
-  return out.join('+');
-}
-
-/** True when pressing this binding on the platform would be an editing key. */
-export function bindingClaimsEditingKey(binding: string, platform: KeyPlatform): boolean {
-  return !!binding && EDITING_KEYS[platform].has(bindingChord(binding, platform));
-}

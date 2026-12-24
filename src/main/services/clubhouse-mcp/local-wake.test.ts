@@ -31,7 +31,6 @@ vi.mock('./ask-first', () => ask);
 import { registerAgentTools } from './tools/agent-tools';
 import { buildToolName, callTool, getScopedToolList, grantApprovalContext, listToolGrants, refusalReasonOf, _resetForTesting as resetTools } from './tool-registry';
 import { resolveArgTargets } from './arg-targets';
-import { mcpAdapter } from './mcp-adapter';
 import { bindingManager } from './binding-manager';
 import { setDispatcherAgent, setDispatcherChatAgent, _resetDispatcherGateForTesting } from './dispatcher-gate';
 import { setMcpCaller, _resetMcpCallGateForTesting } from './mcp-call-gate';
@@ -39,7 +38,7 @@ import { updateAgentGrantChanges } from '../agent-grants-store';
 import { removeConnectionDirections, setConnectionDirections, setConnectionTools, getConnectionDirection } from '../connection-grants-store';
 import { markBindingRemovedByUser } from '../persisted-bindings';
 import { applyConnectionTools, readLocalDirectionTools, setLocalWake, startConnectionGrants } from '../connection-grants';
-import { AUTOMATIC_CONNECTION_SWITCHES, EVERY_SWITCH_ON, type StartingSwitches } from '../../../shared/connection-grants';
+import { AUTOMATIC_CONNECTION_SWITCHES, type StartingSwitches } from '../../../shared/connection-grants';
 import type { McpBinding } from './types';
 
 const wire = (agentId: string, targetId: string): McpBinding => ({ agentId, targetId, targetKind: 'agent', label: targetId, targetName: targetId, projectName: 'app' });
@@ -56,7 +55,6 @@ let stop: () => void = () => {};
 
 beforeEach(async () => {
   resetTools();
-  mcpAdapter._resetForTesting();
   bindingManager._resetForTesting?.();
   _resetDispatcherGateForTesting();
   _resetMcpCallGateForTesting();
@@ -263,7 +261,7 @@ describe('wake on by default (the maintainer\'s defaults, 2026-11-09)', () => {
   });
 
   it('never offers sleep to an agent that is not the Dispatcher, every tool on or not', async () => {
-    start('a', 'b', EVERY_SWITCH_ON);
+    start('a', 'b', { disabledTools: [], enabledTools: ['wake_agent'] });
     running.add('b');
     expect(suffixes('a', 'b')).toEqual(expect.arrayContaining(['clear_agent', 'compact_agent']));
     expect(suffixes('a', 'b')).not.toContain('sleep_agent');

@@ -6,6 +6,7 @@
 import React, { useRef } from 'react';
 import { Modal } from '../../../components/Modal';
 import { Button } from '../../../components/Button';
+import { joinNames } from '../../../../shared/join-names';
 
 interface CanvasDeleteDialogProps {
   canvasName: string;
@@ -33,7 +34,7 @@ export function CanvasDeleteDialog({ canvasName, cardCount, terminalCount, conne
   const parts = [cardCount === 0 && !contentsKnown ? 'removes everything on it' : `removes ${plural(cardCount, 'card', 'cards')}`];
   if (terminalCount > 0) parts.push(`closes ${plural(terminalCount, 'terminal', 'terminals')}`);
   if (connectionCount > 0) parts.push(`removes ${plural(connectionCount, 'connection', 'connections')}`);
-  const summary = parts.length > 1 ? `${parts.slice(0, -1).join(', ')} and ${parts[parts.length - 1]}` : parts[0];
+  const summary = joinNames(parts);
   return (
     // Stop mousedown here: React bubbles portal events through this tree, and
     // the canvas workspace would read a click in the dialog as a board click.

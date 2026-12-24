@@ -72,8 +72,7 @@ describe('agent panel Changes host', () => {
 
   it('clears the Changes dot on view and keeps background polling from flashing existing rows', async () => {
     vi.useFakeTimers();
-    useAgentPanelStore.getState().markChanged(scope, 'changes');
-    useAgentPanelStore.getState().update(scope, { open: true, surface: 'changes' });
+    useAgentPanelStore.getState().update(scope, { open: true, surface: 'changes', changed: { changes: true } });
     render(<AgentPanelShell scope={scope}><div>Chat</div></AgentPanelShell>);
     await act(async () => { await Promise.resolve(); });
     expect(useAgentPanelStore.getState().panels[panelScopeKey(scope)].changed.changes).toBe(false);

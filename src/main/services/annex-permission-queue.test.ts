@@ -6,6 +6,9 @@ vi.mock('./log-service', () => ({
 
 import * as queue from './annex-permission-queue';
 
+/** The pending entry a surface would show for this request, if there is one. */
+const pendingById = (requestId: string) => queue.listPending().find((entry) => entry.requestId === requestId);
+
 describe('annex-permission-queue', () => {
   beforeEach(() => {
     queue.reset();
@@ -189,7 +192,7 @@ describe('annex-permission-queue', () => {
 
       expect(result).toEqual({ status: 'rejected', reason: 'agent_mismatch' });
       // The request is untouched — still pending for its real owner.
-      expect(queue.getPermission(requestId)?.agentId).toBe('agent1');
+      expect(pendingById(requestId)?.agentId).toBe('agent1');
       queue.resolvePermission(requestId, 'deny', { expectedAgentId: 'agent1' });
       await expect(decision).resolves.toBe('deny');
     });
@@ -212,14 +215,14 @@ describe('annex-permission-queue', () => {
 
     it('logs why the provider asked and keeps it on the pending entry (#4791)', async () => {
       const { appLog } = await import('./log-service');
-      const reason = { summary: 'Safety check', detail: 'cannot rule out a removal', type: 'safetyCheck', classifierApprovable: false, keptInFullAccess: true };
+      const reason = { summary: 'Safety check', detail: 'cannot rule out a removal', type: 'safetyCheck', keptInFullAccess: true };
       const { requestId } = queue.createPermission('agent1', 'Bash', { command: 'x' }, 'Bash', 1_000, reason);
       expect(appLog).toHaveBeenCalledWith('core:permission-queue', 'info', 'Permission requested', expect.objectContaining({
         meta: expect.objectContaining({
-          reasonType: 'safetyCheck', classifierApprovable: false, keptInFullAccess: true, reason: 'cannot rule out a removal',
+          reasonType: 'safetyCheck', keptInFullAccess: true, reason: 'cannot rule out a removal',
         }),
       }));
-      expect(queue.getPermission(requestId)?.reason).toEqual(reason);
+      expect(pendingById(requestId)?.reason).toEqual(reason);
       queue.resolvePermission(requestId, 'deny');
     });
 
@@ -260,14 +263,13 @@ describe('annex-permission-queue', () => {
       await expect(decision).resolves.toBe('deny');
     });
 
-    it('getPermission exposes the entry without the internal resolve/timer', () => {
+    it('listPending exposes the entry without the internal resolve/timer', () => {
       const { requestId } = queue.createPermission('agent1', 'Skill', { skill: 'run' }, 'why');
-      const info = queue.getPermission(requestId);
+      const info = pendingById(requestId);
 
       expect(info).toMatchObject({ requestId, agentId: 'agent1', toolName: 'Skill' });
       expect(info).not.toHaveProperty('resolve');
       expect(info).not.toHaveProperty('timer');
-      expect(queue.getPermission('missing')).toBeUndefined();
     });
   });
 });
@@ -278,7 +280,7 @@ describe('cancelPermission', () => {
     const { requestId, decision } = queue.createPermission('agent-c', 'Bash', undefined, 'npm test', 60_000);
     expect(queue.cancelPermission(requestId, 'answered in chat', 'agent-c')).toBe(true);
     await expect(decision).resolves.toBe('timeout');
-    expect(queue.getPermission(requestId)).toBeUndefined();
+    expect(pendingById(requestId)).toBeUndefined();
     expect(queue.cancelPermission(requestId, 'again')).toBe(false);
   });
 
@@ -286,7 +288,7 @@ describe('cancelPermission', () => {
     const queue = await import('./annex-permission-queue');
     const { requestId } = queue.createPermission('agent-d', 'Edit', undefined, undefined, 60_000);
     expect(queue.cancelPermission(requestId, 'wrong owner', 'agent-x')).toBe(false);
-    expect(queue.getPermission(requestId)).toBeDefined();
+    expect(pendingById(requestId)).toBeDefined();
     queue.clearForAgent('agent-d');
   });
 });

@@ -4,16 +4,14 @@ import { Modal } from '../../components/Modal';
 import { Toggle } from '../../components/Toggle';
 import { Field, SectionHeading, inputClass, selectClass } from '../agents/agentSettingsUi';
 import { isListed, type ManagedAgentSetup, type ManagedConvertPreview, type ManagedPlainPreview } from '../../../shared/managed-agents-types';
-import { errorText, isStale, managed, unwrap, useManagedStatus, useManagedTemplates } from './managedApi';
-import { legacyLine, migratedLine, migrationFailedLine, type LegacyUse } from './legacy';
+import { errorText, isStale, managed, unwrap, useConvertPreview, useManagedAction, useManagedTemplates } from './managedApi';
+import { legacyLine, type LegacyUse } from './legacy';
 
 /**
  * General › Setup for an agent (#2893). Managed: which template it came from,
  * Save as template, Switch to plain (#2927). Unmanaged: the switch to managed, and the
  * Clubhouse features opt-out, which turns off hooks only. An unmanaged agent that still
- * names a persona says so, as the offer to switch (#2901), and one whose
- * automatic switch failed gives the reason. An agent Clubhouse switched on
- * its own says so until the notice is dismissed (D59).
+ * names a persona says so, as the offer to switch (#2901).
  */
 export function ManagedGeneralSection({ projectPath, agentId, agentName, setup, clubhouseFeatures, onClubhouseFeaturesChange, isRunning, legacy }: {
   projectPath: string;
@@ -28,17 +26,10 @@ export function ManagedGeneralSection({ projectPath, agentId, agentName, setup, 
   legacy?: LegacyUse | null;
 }) {
   const templates = useManagedTemplates();
-  const { value: status } = useManagedStatus(projectPath, agentId);
   const [convertOpen, setConvertOpen] = useState(false);
   const [saveAsOpen, setSaveAsOpen] = useState(false);
   const [plainOpen, setPlainOpen] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
-  const run = async (fn: () => Promise<unknown>) => {
-    setBusy(true);
-    setError(null);
-    try { await fn(); } catch (err) { /* telemetry-exempt: shown to the person beside the control */ setError(errorText(err)); } finally { setBusy(false); }
-  };
+  const { busy, error, run } = useManagedAction();
   const templateName = setup?.templateId ? templates.value?.find((t) => t.id === setup.templateId)?.name : undefined;
 
   return (
@@ -50,23 +41,14 @@ export function ManagedGeneralSection({ projectPath, agentId, agentName, setup, 
             <Button onClick={() => setSaveAsOpen(true)} disabled={busy}>Save as template…</Button>
             <Button kind="quiet" onClick={() => setPlainOpen(true)} disabled={busy}>Switch to plain…</Button>
           </Field>
-          {status?.migrated && (
-            <div className="flex items-center gap-6 py-2 border-t border-surface-0" data-testid="managed-general-migrated">
-              <p className="flex-1 min-w-0 text-xs text-ctp-subtext1">{migratedLine(status.migrated.backup)}</p>
-              <Button kind="quiet" onClick={() => void run(() => unwrap(managed().dismissMigrationNotice(projectPath, agentId)))} disabled={busy}>Dismiss</Button>
-            </div>
-          )}
         </>
       ) : (
         <>
           <Field
             label="Clubhouse managed"
-            help={<>
-              {legacy
-                ? <span data-testid="managed-general-legacy">{legacyLine(agentName, legacy)} Switch to managed keeps what it has now.</span>
-                : `Off. ${agentName} uses the instructions, skills and MCP config in its folder, and Clubhouse doesn't change them.`}
-              {status?.migrationFailed && <span className="block mt-px" data-testid="managed-general-migration-failed">{migrationFailedLine(status.migrationFailed)}</span>}
-            </>}
+            help={legacy
+              ? <span data-testid="managed-general-legacy">{legacyLine(agentName, legacy)} Switch to managed keeps what it has now.</span>
+              : `Off. ${agentName} uses the instructions, skills and MCP config in its folder, and Clubhouse doesn't change them.`}
             testId="managed-general-off"
           >
             <Button onClick={() => setConvertOpen(true)} disabled={busy}>Switch to managed…</Button>
@@ -138,22 +120,6 @@ export function convertSummary(p: Pick<ManagedConvertPreview, 'blocks' | 'skills
   return parts.length > 0 ? `Becomes: ${parts.join(', ')}.` : 'It has no instructions, skills or MCP servers to bring over yet.';
 }
 
-/** What Keep would bring over, read when the dialog opens. Nothing is written until Switch to managed. */
-function useConvertPreview(projectPath: string, agentId: string): { preview: ManagedConvertPreview | null; error: string | null } {
-  const [preview, setPreview] = useState<ManagedConvertPreview | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  useEffect(() => {
-    let cancelled = false;
-    setPreview(null);
-    setError(null);
-    unwrap(managed().previewConvert(projectPath, agentId))
-      .then((p) => { if (!cancelled) setPreview(p); })
-      .catch((err) => { /* telemetry-exempt: shown to the person in the dialog */ if (!cancelled) setError(errorText(err)); });
-    return () => { cancelled = true; };
-  }, [projectPath, agentId]);
-  return { preview, error };
-}
-
 function ConvertDialog({ projectPath, agentId, agentName, templates, busy, error, onCancel, onConvert }: {
   projectPath: string;
   agentId: string;
@@ -166,7 +132,7 @@ function ConvertDialog({ projectPath, agentId, agentName, templates, busy, error
 }) {
   const [keep, setKeep] = useState(true);
   const [templateId, setTemplateId] = useState(templates[0]?.id ?? '');
-  const { preview, error: previewError } = useConvertPreview(projectPath, agentId);
+  const { value: preview, error: previewError } = useConvertPreview(projectPath, agentId);
   return (
     <Modal
       open
@@ -253,8 +219,7 @@ function SwitchToPlainDialog({ projectPath, agentId, agentName, onClose }: {
   const [preview, setPreview] = useState<ManagedPlainPreview | null>(null);
   const [instructions, setInstructions] = useState<'keep' | 'before'>('keep');
   const [mcp, setMcp] = useState<'keep' | 'before'>('keep');
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const { busy, error, setError, run } = useManagedAction();
   const load = useCallback(() => unwrap(managed().previewUnmanage(projectPath, agentId)).then(setPreview), [projectPath, agentId]);
   useEffect(() => {
     load().catch((err) => { /* telemetry-exempt: shown to the person in the dialog */ setError(errorText(err)); });
@@ -262,21 +227,16 @@ function SwitchToPlainDialog({ projectPath, agentId, agentName, onClose }: {
 
   const submit = async () => {
     if (!preview) return;
-    setBusy(true);
-    setError(null);
-    try {
+    await run(async () => {
       await unwrap(managed().unmanage(projectPath, agentId, {
         restoreInstructions: instructions === 'before', restoreMcp: mcp === 'before', token: preview.token,
       }));
       onClose();
-    } catch (err) {
-      // telemetry-exempt: shown to the person in the dialog
+    }, async (err) => {
       setError(errorText(err));
       // The files changed since: show them as they are now before the person decides again.
       if (isStale(err)) await load().catch(() => { /* the stale message already shows */ });
-    } finally {
-      setBusy(false);
-    }
+    });
   };
 
   const i = preview?.instructions;

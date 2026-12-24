@@ -3,6 +3,7 @@ import { isHelperAutoRule, type HelperAutoRule } from '../../shared/helper-auto-
 import { randomUUID } from 'crypto';
 import { createSettingsStore, type SettingsCommitPrecondition } from './settings-store';
 import { readDisplaySettings, displayInput, type DisplayReceipt, type DisplayValue } from './display-settings';
+import { displayAnswer, readWithReceipt } from './display-receipt';
 import { DEFAULT_CONTROLLER_HELPER_CAP, DEFAULT_GLOBAL_HELPER_CAP, MAX_HELPER_LIMIT } from '../../shared/orchestration-policy';
 import { autoReserve, AUTO_RESERVE_PROVIDERS, isAutoBudgetPolicy, readAutoBudgetSetting, type AutoBudgetPolicy, type AutoBudgetRules, type AutoBudgetSetting } from '../../shared/helper-auto-budget';
 import { AUTO_LEVEL_FOLLOWS, AUTO_LEVELS, BUILTIN_PRESETS, PRESET_PROVIDERS, isAutoBoundLevel, normalizeSavedPresets, type AutoLevel, type PresetCell, type PresetProvider, type SavedPresets } from '../../shared/helper-routing';
@@ -198,16 +199,23 @@ async function writeChanges(update: (current: OrchestrationSettings) => Orchestr
 }
 
 /** Routing sees committed mappings and generations, never the store's attempted write cache. */
-async function updateSettings(update: (current: OrchestrationSettings) => OrchestrationSettings, restriction?: PendingRestriction, precondition?: SettingsCommitPrecondition): Promise<void> {
+async function publishWrite(write: () => Promise<OrchestrationSettings>, restriction?: PendingRestriction): Promise<void> {
   if (pendingWrites === 0) publishedSettings = store.get();
   pendingWrites++;
   if (restriction) pendingRestrictions.add(restriction);
   try {
-    publishedSettings = Object.freeze(await writeChanges(update, precondition));
+    publishedSettings = Object.freeze(await write());
   } finally {
     if (restriction) pendingRestrictions.delete(restriction);
     pendingWrites--;
   }
+}
+
+/** Saves a change that a page showing presets and Auto should refetch, so it moves the revision. */
+async function saveRevised(change: (current: OrchestrationSettings) => Partial<OrchestrationSettings>, restriction?: PendingRestriction): Promise<void> {
+  await publishWrite(() => writeChanges((current) => ({
+    ...current, ...change(current), helperPresetsRevision: (current.helperPresetsRevision ?? 0) + 1,
+  })), restriction);
 }
 
 /** Save settings; throws on an invalid cap so a bad value never lands on disk. */
@@ -223,7 +231,7 @@ export async function saveSettings(settings: OrchestrationSettings, options: { e
     globalHelperCap: settings.globalHelperCap,
     ...(settings.controllerHelperCap !== undefined && { controllerHelperCap: settings.controllerHelperCap }),
   };
-  await updateSettings((current) => {
+  await publishWrite(() => writeChanges((current) => {
     options.precondition?.check();
     if (options.expectedCap !== undefined && current.globalHelperCap !== options.expectedCap) throw new GlobalHelperCapChangedError();
     return {
@@ -231,28 +239,12 @@ export async function saveSettings(settings: OrchestrationSettings, options: { e
       globalHelperCap: settings.globalHelperCap,
       ...(settings.controllerHelperCap !== undefined && { controllerHelperCap: settings.controllerHelperCap }),
     };
-  }, restriction, options.precondition);
+  }, options.precondition), restriction);
 }
 
 /** Live Dispatcher controller helpers allowed at once (#4749). Defaults sensibly; never overwrites a saved value. */
 export function getControllerHelperCap(): number {
   return getSettings().controllerHelperCap ?? DEFAULT_CONTROLLER_HELPER_CAP;
-}
-
-/** Save the Dispatcher controller helper concurrency cap (#4749); throws on an invalid cap without touching disk. */
-export async function saveControllerHelperCap(
-  cap: number,
-  options: { expectedCap?: number; precondition?: SettingsCommitPrecondition } = {},
-): Promise<void> {
-  if (!validCap(cap)) {
-    throw new Error(`controllerHelperCap must be a whole number from 1 to ${MAX_HELPER_LIMIT}`);
-  }
-  await updateSettings((current) => {
-    options.precondition?.check();
-    const currentCap = current.controllerHelperCap ?? DEFAULT_CONTROLLER_HELPER_CAP;
-    if (options.expectedCap !== undefined && currentCap !== options.expectedCap) throw new Error('controller_helper_cap_changed');
-    return { ...current, controllerHelperCap: cap };
-  }, { controllerHelperCap: cap }, options.precondition);
 }
 
 export function getAutoHelpers(): boolean {
@@ -261,8 +253,7 @@ export function getAutoHelpers(): boolean {
 
 /** Turn Auto on or off for the app, moving the revision. */
 export async function saveAutoHelpers(on: boolean): Promise<void> {
-  await updateSettings((current) => ({ ...current, autoHelpers: on, helperPresetsRevision: (current.helperPresetsRevision ?? 0) + 1 }),
-    on ? undefined : { autoHelpers: false });
+  await saveRevised(() => ({ autoHelpers: on }), on ? undefined : { autoHelpers: false });
 }
 
 export function getCopilotAuto(): boolean {
@@ -270,8 +261,7 @@ export function getCopilotAuto(): boolean {
 }
 
 export async function saveCopilotAuto(on: boolean): Promise<void> {
-  await updateSettings((current) => ({ ...current, copilotAuto: on, helperPresetsRevision: (current.helperPresetsRevision ?? 0) + 1 }),
-    on ? undefined : { copilotAuto: false });
+  await saveRevised(() => ({ copilotAuto: on }), on ? undefined : { copilotAuto: false });
 }
 
 /** Settings show committed policy only; pending admission restrictions do not activate urgency. */
@@ -307,13 +297,12 @@ export function stageAutoBudgetRestriction(policy: AutoBudgetPolicy): () => void
 export async function saveAutoBudgetPolicy(policy: AutoBudgetPolicy): Promise<void> {
   if (!isAutoBudgetPolicy(policy)) throw new Error('Invalid Auto budget policy');
   const saved: AutoBudgetPolicy = { version: 1, enabled: policy.enabled, reserves: { ...policy.reserves } };
-  await updateSettings((current) => ({ ...current, helperAutoBudget: saved,
-    helperPresetsRevision: (current.helperPresetsRevision ?? 0) + 1 }), { autoBudget: saved });
+  await saveRevised(() => ({ helperAutoBudget: saved }), { autoBudget: saved });
 }
 
 /** A project's setting changed: an open page should refetch. */
 export async function bumpPresetsRevision(): Promise<void> {
-  await updateSettings((current) => ({ ...current, helperPresetsRevision: (current.helperPresetsRevision ?? 0) + 1 }));
+  await saveRevised(() => ({}));
 }
 
 export function getPresets(): SavedPresets {
@@ -340,20 +329,18 @@ export async function ensurePresetCellGenerations(options: { antigravityEnabled?
   const initializing = (async () => {
     if (!complete(legacy)) {
       // Existing legacy initialization retains its existing behavior; not a migration of saved choices here.
-      await updateSettings((current) => ({ ...current,
+      await publishWrite(() => writeChanges((current) => ({ ...current,
         helperPresetCellGenerations: { ...current.helperPresetCellGenerations, ...nextCellGenerations(current, current.helperPresets ?? {}, legacy) },
-      }));
+      })));
     }
     if (!options.antigravityEnabled || complete(['antigravity-cli'])) return;
-    if (pendingWrites === 0) publishedSettings = store.get();
-    pendingWrites++;
-    try {
+    await publishWrite(async () => {
       if (!store.updateStoredText) throw new Error('Metadata text updates unavailable');
-      publishedSettings = Object.freeze(await store.updateStoredText((original) => {
+      return store.updateStoredText((original) => {
         const generations = JSON.parse(original).helperPresetCellGenerations;
-        if (!generations || typeof generations !== 'object' || Array.isArray(generations)) throw new Error('Invalid generation record');
+        if (!isRecord(generations)) throw new Error('Invalid generation record');
         const agy = generations['antigravity-cli'];
-        if (agy !== undefined && (!agy || typeof agy !== 'object' || Array.isArray(agy))) throw new Error('Invalid Antigravity generation record');
+        if (agy !== undefined && !isRecord(agy)) throw new Error('Invalid Antigravity generation record');
         const current = readCellGenerations(generations);
         let text = original;
         for (const level of AUTO_LEVELS) {
@@ -362,8 +349,8 @@ export async function ensurePresetCellGenerations(options: { antigravityEnabled?
           text = applyEdits(text, modify(text, ['helperPresetCellGenerations', 'antigravity-cli', level], randomUUID(), {}));
         }
         return text;
-      }));
-    } finally { pendingWrites--; }
+      });
+    });
   })();
   cellGenerationInitialization = initializing;
   try { await initializing; }
@@ -372,10 +359,7 @@ export async function ensurePresetCellGenerations(options: { antigravityEnabled?
 
 /** Save presets checked by services/helper-routing.ts, moving the revision. */
 export async function savePresets(presets: SavedPresets): Promise<void> {
-  await updateSettings((current) => ({
-    ...current, helperPresets: presets, helperPresetsRevision: (current.helperPresetsRevision ?? 0) + 1,
-    helperPresetCellGenerations: nextCellGenerations(current, presets),
-  }));
+  await saveRevised((current) => ({ helperPresets: presets, helperPresetCellGenerations: nextCellGenerations(current, presets) }));
 }
 
 export function getGlobalHelperCap(): number {
@@ -383,20 +367,13 @@ export function getGlobalHelperCap(): number {
 }
 
 /** Selected scalar policy only. No generic initialization, presets, or writes. */
-function displayField<T>(key: 'globalHelperCap' | 'controllerHelperCap' | 'autoHelpers' | 'copilotAuto', fallback: T, valid: (value: unknown) => value is T, options: { receipts?: DisplayReceipt[] }): DisplayValue<T> {
+function displayField<T>(key: 'globalHelperCap' | 'autoHelpers', fallback: T, valid: (value: unknown) => value is T, options: { receipts?: DisplayReceipt[] }): DisplayValue<T> {
   const read = (): DisplayValue<T> => {
     // A pending save may have updated the store's accepted-memory cache. The
     // policy getter deliberately uses the published policy plus restrictions.
     // Display observes that same existing policy without calling store.get().
     if (pendingWrites > 0 && publishedSettings) {
-      let cap = publishedSettings.globalHelperCap, controllerCap = publishedSettings.controllerHelperCap ?? DEFAULT_CONTROLLER_HELPER_CAP, auto = publishedSettings.autoHelpers === true, copilot = publishedSettings.copilotAuto !== false;
-      for (const restriction of pendingRestrictions) {
-        if (restriction.globalHelperCap !== undefined) cap = Math.min(cap, restriction.globalHelperCap);
-        if (restriction.controllerHelperCap !== undefined) controllerCap = Math.min(controllerCap, restriction.controllerHelperCap);
-        if (restriction.autoHelpers === false) auto = false;
-        if (restriction.copilotAuto === false) copilot = false;
-      }
-      const value = key === 'globalHelperCap' ? cap : key === 'controllerHelperCap' ? controllerCap : key === 'autoHelpers' ? auto : copilot;
+      const value: unknown = getSettings()[key] ?? fallback;
       const inputs = [{ field: `Published helper policy during pending save: ${key}`, source: 'host-cache' as const, observedAt: Date.now() }];
       return valid(value) ? { state: 'ok', value, inputs } : { state: 'unavailable', inputs };
     }
@@ -405,13 +382,7 @@ function displayField<T>(key: 'globalHelperCap' | 'controllerHelperCap' | 'autoH
     const value = Object.prototype.hasOwnProperty.call(evidence.raw, key) ? evidence.raw[key] : fallback;
     return valid(value) ? { state: 'ok', value, inputs } : { state: 'unavailable', inputs };
   };
-  const result = read();
-  const signature = (value: DisplayValue<T>) => JSON.stringify({ state: value.state, value: value.state === 'ok' ? value.value : undefined, source: value.inputs.map(({ field, source }) => ({ field, source })) });
-  if (options.receipts) {
-    const admitted = signature(result);
-    options.receipts.push({ current: () => { try { return signature(read()) === admitted; } catch { return false; } } });
-  }
-  return result;
+  return readWithReceipt(read, displayAnswer, options.receipts);
 }
 
 export function readGlobalHelperCapForDisplay(options: { receipts?: DisplayReceipt[] } = {}): DisplayValue<number> {
@@ -419,9 +390,6 @@ export function readGlobalHelperCapForDisplay(options: { receipts?: DisplayRecei
 }
 export function readAutoHelpersForDisplay(options: { receipts?: DisplayReceipt[] } = {}): DisplayValue<boolean> {
   return displayField('autoHelpers', false, (value): value is boolean => typeof value === 'boolean', options);
-}
-export function readCopilotAutoForDisplay(options: { receipts?: DisplayReceipt[] } = {}): DisplayValue<boolean> {
-  return displayField('copilotAuto', true, (value): value is boolean => typeof value === 'boolean', options);
 }
 
 export function getHelperAutoRules(): HelperAutoRule[] {
@@ -435,8 +403,7 @@ export async function saveHelperAutoRules(rules: readonly HelperAutoRule[]): Pro
   }
   const saved = rules.map((r) => ({ id: r.id, provider: r.provider, startMs: r.startMs,
     endMs: r.endMs, createdAtMs: r.createdAtMs, zone: r.zone }));
-  await updateSettings((current) => ({ ...current, helperAutoRules: saved,
-    helperPresetsRevision: (current.helperPresetsRevision ?? 0) + 1 }));
+  await saveRevised(() => ({ helperAutoRules: saved }));
 }
 
 /** Selected read projection only; pending saves are not presented as durable configured evidence. */
@@ -457,16 +424,5 @@ export function readGlobalHelperCapForSettings(options: { receipts?: DisplayRece
     if (!validCap(value)) return { stored: typeof value === 'number' && Number.isFinite(value) ? value : null, effective: null, source: 'app', state: 'unavailable' };
     return { stored: value, effective: value, source: 'app', state: 'ok' };
   };
-  const result = read();
-  if (options.receipts) {
-    const admitted = JSON.stringify(result);
-    options.receipts.push({ current: () => {
-      try { return JSON.stringify(read()) === admitted; }
-      catch {
-        // telemetry-exempt: unavailable evidence invalidates a private receipt without exporting failure details.
-        return false;
-      }
-    } });
-  }
-  return result;
+  return readWithReceipt(read, (value) => value, options.receipts);
 }

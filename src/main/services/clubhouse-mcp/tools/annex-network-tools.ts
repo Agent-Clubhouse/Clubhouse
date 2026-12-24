@@ -7,6 +7,7 @@ import { checkToolGrant } from '../grant-check';
 import { registerGlobalTool } from '../tool-registry';
 import type { McpToolResult } from '../types';
 import { textResult } from '../tool-result';
+import { serialQueue } from '../../../util/serial-queue';
 
 export interface AnnexNetworkToolHost {
   /** Applies a saved loopback change to the live server and discovery. */
@@ -14,7 +15,7 @@ export interface AnnexNetworkToolHost {
 }
 
 let host: AnnexNetworkToolHost | undefined;
-let writes: Promise<unknown> = Promise.resolve();
+const queueWrite = serialQueue();
 export function setAnnexNetworkToolHost(next: AnnexNetworkToolHost | undefined): void { host = next; }
 
 export { readAnnexNetworkSettings } from '../../annex-settings-status';
@@ -80,8 +81,6 @@ export function registerAnnexNetworkTools(): void {
         return textResult(message, true);
       }
     };
-    const pending = writes.then(run, run);
-    writes = pending;
-    return pending;
+    return queueWrite(run);
   }, { grant: WRITE_GRANT });
 }

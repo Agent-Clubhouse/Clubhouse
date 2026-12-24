@@ -6,7 +6,7 @@
  *
  * Security-sensitive pairing, trust, revocation, live PIN/status, private-route
  * peer/device listings, whole-record Annex settings overwrites, and local
- * SatelliteLockOverlay controls remain host-only in remote-parity-inventory.ts.
+ * SatelliteLockOverlay controls remain host-only in test/inventories/remote-parity-inventory.ts.
  */
 import type { AnnexNetworkMemberListing, AnnexSettings } from '../../shared/types';
 import {
@@ -18,8 +18,9 @@ import * as annexPeers from './annex-peers';
 import * as annexSettings from './annex-settings';
 import * as networkChannel from './annex-network-channel';
 import * as membership from './annex-network-membership';
-import type { AppParityReply } from './annex-app-parity';
-import { isPlainRecord } from '../../shared/records';
+import { refuse, saving, whileAuthorized } from './annex-parity-access';
+import { bodyFields, invalidBody, okUnlessCut } from './annex-parity-input';
+import type { ParityReply } from './annex-parity-routes';
 
 export const MAX_NETWORK_MEMBERS_PARITY = 256;
 export const MAX_RENAME_FINGERPRINT_LENGTH = 256;
@@ -30,15 +31,6 @@ export interface AnnexSettingsParityDeps {
   listNetworkMembers: () => AnnexNetworkMemberListing[];
   assertPairingStoreWritable: () => void;
   renameMember: (fingerprint: string, name: string) => boolean;
-}
-
-const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
-
-const refuse = (status: number, error: string): AppParityReply => ({ status, body: { error } });
-const revoked = (): AppParityReply => refuse(403, 'authorization_revoked');
-
-function hasOnlyBodyKeys(body: Record<string, unknown>, allowed: ReadonlySet<string>): boolean {
-  return Object.keys(body).every((k) => allowed.has(k) && !FORBIDDEN_KEYS.has(k));
 }
 
 function projectAnnexSettings(raw: AnnexSettings): AnnexSettings {
@@ -70,65 +62,31 @@ function projectNetworkMember(raw: AnnexNetworkMemberListing): AnnexNetworkMembe
   };
 }
 
+function nameFrom(value: unknown, maxLength: number): string {
+  return typeof value === 'string' && value.length > 0 && value.length <= maxLength && !hasForbiddenAnnexDeviceNameChars(value) ? value : invalidBody();
+}
+
 export function createAnnexSettingsParityHost(deps: AnnexSettingsParityDeps) {
-  async function readAnnexSettings(authorized: () => boolean): Promise<AppParityReply> {
-    if (!authorized()) return revoked();
-    const raw = deps.getSettings();
-    if (!authorized()) return revoked();
-    return { status: 200, body: { settings: projectAnnexSettings(raw) } };
-  }
+  const readAnnexSettings = (authorized: () => boolean): Promise<ParityReply> => whileAuthorized(authorized, async ({ step }) => (
+    { status: 200, body: { settings: projectAnnexSettings(await step(() => deps.getSettings())) } }
+  ));
 
-  async function listNetworkMembers(authorized: () => boolean): Promise<AppParityReply> {
-    if (!authorized()) return revoked();
-    const all = deps.listNetworkMembers();
-    if (!authorized()) return revoked();
-    const truncated = all.length > MAX_NETWORK_MEMBERS_PARITY;
-    const members = all.slice(0, MAX_NETWORK_MEMBERS_PARITY).map(projectNetworkMember);
-    return {
-      status: 200,
-      body: truncated ? { members, truncated: true } : { members },
-    };
-  }
+  const listNetworkMembers = (authorized: () => boolean): Promise<ParityReply> => whileAuthorized(authorized, async ({ step }) => {
+    const all = await step(() => deps.listNetworkMembers());
+    return okUnlessCut({ members: all.slice(0, MAX_NETWORK_MEMBERS_PARITY).map(projectNetworkMember) }, all.length > MAX_NETWORK_MEMBERS_PARITY);
+  });
 
-  async function renameDevice(rawBody: unknown, authorized: () => boolean): Promise<AppParityReply> {
-    if (!authorized()) return revoked();
-    if (!isPlainRecord(rawBody) || !hasOnlyBodyKeys(rawBody, new Set(['fingerprint', 'name']))) {
-      return refuse(400, 'invalid_body');
-    }
-    const { fingerprint, name } = rawBody;
-    if (
-      typeof fingerprint !== 'string'
-      || fingerprint.length === 0
-      || fingerprint.length > MAX_RENAME_FINGERPRINT_LENGTH
-      || hasForbiddenAnnexDeviceNameChars(fingerprint)
-    ) {
-      return refuse(400, 'invalid_body');
-    }
-    if (
-      typeof name !== 'string'
-      || name.length === 0
-      || name.length > MAX_RENAME_DEVICE_NAME_LENGTH
-      || hasForbiddenAnnexDeviceNameChars(name)
-    ) {
-      return refuse(400, 'invalid_body');
-    }
-    if (!authorized()) return revoked();
-    try {
-      deps.assertPairingStoreWritable();
-    } catch {
-      // telemetry-exempt: unreadable or blocked peer store maps to a closed 409 refusal without leaking host paths
-      if (!authorized()) return revoked();
-      return refuse(409, 'peer_store_unavailable');
-    }
-    if (!authorized()) return revoked();
-    const renamed = deps.renameMember(fingerprint, name);
-    if (!authorized()) {
-      return renamed
-        ? { status: 409, body: { error: 'authorization_revoked_after_commit', committed: true } }
-        : revoked();
-    }
-    return { status: 200, body: { renamed } };
-  }
+  const renameDevice = (body: unknown, authorized: () => boolean): Promise<ParityReply> => whileAuthorized(authorized, async (access) => {
+    const fields = bodyFields(body, ['fingerprint', 'name']);
+    const fingerprint = nameFrom(fields.fingerprint, MAX_RENAME_FINGERPRINT_LENGTH);
+    const name = nameFrom(fields.name, MAX_RENAME_DEVICE_NAME_LENGTH);
+    await access.step(() => deps.assertPairingStoreWritable(), () => refuse(409, 'peer_store_unavailable'));
+    return saving(access, async ({ made }) => {
+      const renamed = deps.renameMember(fingerprint, name);
+      if (renamed) made();
+      return { status: 200, body: { renamed } };
+    });
+  });
 
   return {
     readAnnexSettings,

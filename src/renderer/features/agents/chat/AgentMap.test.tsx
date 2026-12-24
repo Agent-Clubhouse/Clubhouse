@@ -25,7 +25,7 @@ const stateFor = (p: FixtureProvider, mode?: 'full' | 'ids_only' | 'none') => {
   const s = fold(chatFixture(p, 'agent_map'));
   return mode ? { ...s, capabilities: { ...s.capabilities!, subagents: mode } } : s;
 };
-const renderState = async (state: ChatViewState) => await renderSettled(<ChatViewBody agent={agent} state={state} actions={actions} providerName="P" />);
+const renderState = async (state: ChatViewState) => await renderSettled(<ChatViewBody agent={agent} state={state} actions={actions} />);
 
 beforeEach(() => {
   useChatDraftStore.setState({ drafts: {} });

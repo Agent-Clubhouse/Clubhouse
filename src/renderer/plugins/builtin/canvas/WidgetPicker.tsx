@@ -34,9 +34,8 @@ export interface PickerSection {
   rows: PickerRow[];
 }
 
-export interface PickerFooter {
+interface PickerFooter {
   label: string;
-  meta?: string;
   testId?: string;
   onSelect: () => void;
 }
@@ -53,7 +52,6 @@ interface WidgetPickerProps {
   footer?: PickerFooter;
   /** Test id for the scroll region (kept from the old pickers). */
   scrollTestId?: string;
-  testId?: string;
 }
 
 const SearchIcon = (
@@ -84,7 +82,6 @@ export function WidgetPicker({
   backLabel = 'Back',
   footer,
   scrollTestId,
-  testId = 'canvas-widget-picker',
 }: WidgetPickerProps) {
   const [query, setQuery] = useState('');
   const [highlight, setHighlight] = useState(0);
@@ -120,7 +117,7 @@ export function WidgetPicker({
 
   let index = -1;
   return (
-    <div className="flex flex-col h-full p-2 gap-0.5" data-testid={testId}>
+    <div className="flex flex-col h-full p-2 gap-0.5" data-testid="canvas-widget-picker">
       {onBack && <PickerBack onBack={onBack} label={backLabel} />}
       {total > 0 && (
         <label className="mb-1.5 h-7 px-2 rounded-md border border-surface-1 bg-ctp-base flex items-center gap-1.5 text-ctp-overlay1 focus-within:border-ctp-accent focus-within:ring-1 focus-within:ring-ctp-accent/30">
@@ -195,7 +192,6 @@ export function WidgetPicker({
           >
             {PlusIcon}
             {footer.label}
-            {footer.meta && <span className="ml-auto text-xs text-ctp-overlay1">{footer.meta}</span>}
           </button>
         </div>
       )}
@@ -207,7 +203,7 @@ export function WidgetPicker({
  * A project's 16px square, as in the sidebar: its color and first letter.
  * Projects the local store doesn't know (remote ones) get a neutral square.
  */
-export function ProjectGlyph({ projectId, name }: { projectId: string; name: string }) {
+function ProjectGlyph({ projectId, name }: { projectId: string; name: string }) {
   const project = useProjectStore((s) => s.projects.find((p) => p.id === projectId));
   const label = project?.displayName || project?.name || name;
   if (project?.emoji) {
@@ -225,20 +221,23 @@ export function ProjectGlyph({ projectId, name }: { projectId: string; name: str
   );
 }
 
-/** Rows for a project list, the first step of most pickers. */
-export function projectRows(
-  projects: Array<{ id: string; name: string }>,
-  onSelect: (projectId: string) => void,
-  opts: { testIdPrefix?: string; meta?: (projectId: string) => string | undefined } = {},
-): PickerRow[] {
-  return projects.map((p) => ({
+/** The project list, the first step of most pickers. */
+export function ProjectPicker({ projects, onSelect, testIdPrefix, meta, scrollTestId }: {
+  projects: Array<{ id: string; name: string }>;
+  onSelect: (projectId: string) => void;
+  testIdPrefix?: string;
+  meta?: (projectId: string) => string | undefined;
+  scrollTestId?: string;
+}) {
+  const rows = projects.map((p) => ({
     id: p.id,
     label: p.name,
     leading: <ProjectGlyph projectId={p.id} name={p.name} />,
-    meta: opts.meta?.(p.id),
-    testId: opts.testIdPrefix ? `${opts.testIdPrefix}${p.id}` : undefined,
+    meta: meta?.(p.id),
+    testId: testIdPrefix ? `${testIdPrefix}${p.id}` : undefined,
     onSelect: () => onSelect(p.id),
   }));
+  return <WidgetPicker searchPlaceholder="Find a project" emptyText="No projects open" scrollTestId={scrollTestId} sections={[{ id: 'projects', rows }]} />;
 }
 
 /** The Back row at the top of a two-step picker. */

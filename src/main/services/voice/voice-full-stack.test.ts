@@ -122,7 +122,7 @@ vi.mock('../person-waiting', () => ({ personWaitingCount: () => ({ ...waitingEls
 
 import { ipcMain } from 'electron';
 import { IPC } from '../../../shared/ipc-channels';
-import { isVoiceStartResult, type VoiceStartResult } from '../../../shared/voice';
+import type { VoiceStartResult } from '../../../shared/voice';
 import { appLog } from '../log-service';
 import { _resetVoiceOwnerForTesting, registerVoiceHandlers } from '../../ipc/voice-handlers';
 import { createMockHostEvent, installTestHostEntryUrl } from '../../ipc/__test-utils__/mock-host-event';
@@ -136,9 +136,10 @@ import { removeAllChatEventListeners } from '../agent-runtime/chat-event-bus';
 import { ScriptedClaudeTransport } from '../../chat/claude/__tests__/scripted-claude-transport';
 import { _resetDispatcherChannelForTesting, deliverToChat } from '../dispatcher/dispatcher-channel';
 import { _resetDispatcherRequestsForTesting } from '../dispatcher/dispatcher-requests';
+import { _setRenameSleepForTesting } from '../../util/atomic-file';
 import { _resetDispatcherDeliveryForTesting } from '../clubhouse-mcp/tools/dispatcher-delivery';
 import { ANSWER_TAKEN_LINE, CHECKING_LINE, NEWS_INTRO, PROGRESS_FIRST_MS, PROGRESS_GAP_MS, PROGRESS_LINES } from './dispatcher-bridge';
-import { handOverVoiceSession, isVoiceSessionActive, stopVoiceSession } from './voice-session-service';
+import { isVoiceSessionActive, stopVoiceSession } from './voice-session-service';
 import {
   ALLOWED_LINE, CONFIRM_GRACE_MS, INPUT_SETTLE_MS, LEAVE_LINE, LISTEN_WINDOW_MS, OUTPUT_QUIET_MS, SPOKEN_CHARS_PER_SECOND, TAP_LINE,
 } from './consent-arbiter';
@@ -197,7 +198,7 @@ async function startCall(window = appWindow()): Promise<VoiceStartResult> {
   await invoke(IPC.VOICE.ACCEPT_DISCLOSURE, window.event);
   expect(await invoke(IPC.VOICE.PREPARE, window.event)).toEqual({ ok: true });
   const result = await invoke(IPC.VOICE.START_SESSION, window.event, { transport: 'webrtc', offerSdp: OFFER }) as VoiceStartResult;
-  expect(isVoiceStartResult(result)).toBe(true);
+  expect(result).toEqual({ ok: true, sessionId: expect.any(String), answerSdp: expect.any(String) });
   return result;
 }
 
@@ -206,6 +207,8 @@ function expectNoSecretsOut(...rendererSaw: unknown[]): void {
   const out = JSON.stringify([vi.mocked(appLog).mock.calls, rendererSaw]);
   for (const secret of [FAKE_KEY, 'Bearer', 'offerpwdsentinel']) expect(out).not.toContain(secret);
 }
+
+let restoreRenameSleep: () => void;
 
 beforeEach(async () => {
   shell.env = { OPENAI_API_KEY: FAKE_KEY };
@@ -225,12 +228,12 @@ beforeEach(async () => {
   _resetVoiceDisclosureForTesting();
   _resetVoiceKeyForTesting();
   _resetDispatcherChannelForTesting();
-  _resetDispatcherRequestsForTesting();
+  await _resetDispatcherRequestsForTesting();
   _resetDispatcherDeliveryForTesting();
   registry.runtimes.clear();
   registry.chatRuntimes.length = 0;
   chatSendMessage = vi.fn(async () => ({ messageId: 'chat-msg', delivery: 'prompt' as const }));
-  const driver = new ClaudeChatDriver('claude_agent_sdk', { createTransport: () => (transport = new ScriptedClaudeTransport()) });
+  const driver = new ClaudeChatDriver({ createTransport: () => (transport = new ScriptedClaudeTransport()) });
   runtime = new ChatAgentRuntime({
     agentId: 'dispatcher', provider: driver.provider, driverId: driver.id, cwd: 'workspace', level: 'ask', idleTimeoutMs: 0,
     permissionLaunch: { kind: 'ordinary', agentId: 'dispatcher' },
@@ -254,6 +257,8 @@ beforeEach(async () => {
   await settle();
   // The bridge's progress clock and timers; setImmediate stays real so the chat stack runs.
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
+  // A save retried on Windows would otherwise wait on a fake timer nothing advances.
+  restoreRenameSleep = _setRenameSleepForTesting(async () => {});
 });
 
 afterEach(async () => {
@@ -263,7 +268,8 @@ afterEach(async () => {
   await runtime?.stop?.();
   agentRegistry.untrack('dispatcher');
   _resetDispatcherChannelForTesting();
-  _resetDispatcherRequestsForTesting();
+  await _resetDispatcherRequestsForTesting();
+  restoreRenameSleep();
   _resetDispatcherDeliveryForTesting();
   removeAllChatEventListeners();
 });
@@ -702,36 +708,6 @@ describe('voice approvals on a live call: the person\'s own yes, after the quest
     expect(respond).not.toHaveBeenCalled();
     expect(voiceCanApprove('dispatcher', 'perm-1')).toBe(false);
     expect(listVoiceApprovals()).toEqual([]);
-  });
-
-  it('a handover to a group call ends listening: a yes after it answers nothing, and the prompt waits for a tap', async () => {
-    const respond = await askedToRunTests();
-    voiceSpeaksAndFinishes(QUESTION);
-    const handed = await handOverVoiceSession(SESSION_ID);
-    expect(handed).not.toBeNull();
-    try {
-      // The backend session goes on (now the group call's), so the mic transcript still arrives.
-      expect(handed!.session.isClosed).toBe(false);
-      vi.mocked(appLog).mockClear();
-      personSays('yes');
-      await answerAndSettle();
-      expect(respond).not.toHaveBeenCalled();
-      expect(runtime.listPendingPermissions().map((r) => r.requestId)).toEqual(['perm-1']);
-      // The call's approval handle closed with the 1:1 call: nothing is listed or answerable by voice.
-      expect(listVoiceApprovals()).toEqual([]);
-      expect(voiceCanApprove('dispatcher', 'perm-1')).toBe(false);
-      // No answer was attempted, so no receipt claims one: no attempt, no answered settlement, no execution.
-      const receipts = vi.mocked(appLog).mock.calls.filter((c) => String(c[2]).startsWith('Voice approval'));
-      expect(receipts.filter((c) => c[2] === 'Voice approval attempted')).toEqual([]);
-      expect(receipts.filter((c) => c[2] === 'Voice approval executed')).toEqual([]);
-      expect(receipts.filter((c) => c[2] === 'Voice approval settled' && (c[3] as { meta: { outcome: string } }).meta.outcome === 'answered')).toEqual([]);
-      // The tap still works.
-      await runtime.respondPermission('perm-1', 'allow');
-      expect(respond).toHaveBeenCalledTimes(1);
-    } finally {
-      await handed?.session.close();
-      handed?.release();
-    }
   });
 
   it('with no live call, nothing is listed and nothing can be approved', async () => {

@@ -98,26 +98,18 @@ export function HandoffArtifactsPanel({ devices, enabled }: { devices: AnnexDevi
     catch { if (current(generation)) setMessage('The offer outcome is unknown. Check status; do not send again.'); }
     finally { if (current(generation)) setBusy(false); }
   };
-  const save = async (id: string) => {
+  const settle = async (id: string, action: 'save' | 'decline') => {
     setPreview(undefined);
     const generation = lifetime.current; setSaving(id); setMessage('');
     try {
-      const result = await window.clubhouse.project.saveHandoffArtifact({ action: 'save', id });
-      if (current(generation)) { if (result.ok === false) setMessage(failure(result, 'receive')); else if (result.value.kind === 'saved') setMessage(result.value.cleanupFailed ? 'The file was saved; private temporary-file cleanup could not be confirmed.' : 'The verified file was saved.'); await refresh(); }
-    } catch { if (current(generation)) setMessage('The save outcome is unknown. Check status; do not save again.'); }
-    finally { if (current(generation)) setSaving(undefined); }
-  };
-  const decline = async (id: string) => {
-    setPreview(undefined);
-    const generation = lifetime.current; setSaving(id); setMessage('');
-    try {
-      const result = await window.clubhouse.project.saveHandoffArtifact({ action: 'decline', id });
+      const result = await window.clubhouse.project.saveHandoffArtifact({ action, id });
       if (current(generation)) {
         if (result.ok === false) setMessage(failure(result, 'receive'));
+        else if (result.value.kind === 'saved') setMessage(result.value.cleanupFailed ? 'The file was saved; private temporary-file cleanup could not be confirmed.' : 'The verified file was saved.');
         else if (result.value.kind === 'declined') setMessage(result.value.cleanupFailed ? 'The file offer was declined; private temporary-file cleanup could not be confirmed.' : 'The file offer was declined.');
         await refresh();
       }
-    } catch { if (current(generation)) setMessage('Decline could not be confirmed. Refresh to check its status.'); }
+    } catch { if (current(generation)) setMessage(action === 'save' ? 'The save outcome is unknown. Check status; do not save again.' : 'Decline could not be confirmed. Refresh to check its status.'); }
     finally { if (current(generation)) setSaving(undefined); }
   };
   const previewFile = async (id: string) => {
@@ -164,7 +156,7 @@ export function HandoffArtifactsPanel({ devices, enabled }: { devices: AnnexDevi
           {offer.manifest.file.size <= RECEIVED_ARTIFACT_PREVIEW_LIMITS.stagingBytes
             ? <Button kind="quiet" disabled={!enabled || !!saving || !!previewing} onClick={() => { void previewFile(offer.id); }}>Preview received file</Button>
             : <p className="text-xs text-ctp-subtext0">This file exceeds the 64 MiB preview staging limit. Only its reported type and size are available before Save.</p>}
-          <Button disabled={!enabled || !!saving || !!previewing} onClick={() => { void save(offer.id); }}>Choose folder and save</Button><Button kind="quiet" disabled={!!saving || !!previewing} onClick={() => { void decline(offer.id); }}>Decline</Button>
+          <Button disabled={!enabled || !!saving || !!previewing} onClick={() => { void settle(offer.id, 'save'); }}>Choose folder and save</Button><Button kind="quiet" disabled={!!saving || !!previewing} onClick={() => { void settle(offer.id, 'decline'); }}>Decline</Button>
         </>}
         {previewing === offer.id && <Button kind="quiet" onClick={() => { void cancel(offer.id, true, true); }}>Cancel preview</Button>}
         {saving === offer.id && <Button kind="quiet" onClick={() => { void cancel(offer.id, true); }}>Cancel transfer</Button>}

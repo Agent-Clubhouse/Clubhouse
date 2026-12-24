@@ -12,39 +12,14 @@ import {
   deleteSkill,
   deleteSourceAgentTemplate,
   deleteSourceSkill,
-  listSkills,
   listSourceAgentTemplates,
   listSourceSkills,
-  readSkillContent,
-  readSourceAgentTemplateContent,
-  readSourceMissionContent,
-  readSourceSkillContent,
-  writeSkillContent,
   writeSourceAgentTemplateContent,
   writeSourceSkillContent,
-  type SettingsConventions,
 } from './agent-settings-service';
 
 const SENTINEL_CONTENT = 'SENTINEL_SECRET_CONTENT_DO_NOT_DISCLOSE_OR_MODIFY';
 const ALT_SENTINEL_CONTENT = 'ALT_SENTINEL_CONTENT_INSIDE_ROOT';
-
-const COPILOT_CONVENTIONS: SettingsConventions = {
-  configDir: '.github',
-  skillsDir: 'skills',
-  agentTemplatesDir: 'agents',
-  mcpConfigFile: '.github/mcp.json',
-  localSettingsFile: 'hooks/hooks.json',
-};
-
-const CODEX_CONVENTIONS: SettingsConventions = {
-  configDir: '.codex',
-  skillsDir: 'skills',
-  skillsRoot: '.agents/skills',
-  agentTemplatesDir: 'agents',
-  mcpConfigFile: '.codex/config.toml',
-  localSettingsFile: 'config.toml',
-  settingsFormat: 'toml',
-};
 
 function snapshotTree(dir: string): Record<string, string> {
   const out: Record<string, string> = {};
@@ -148,41 +123,30 @@ describe('agent-settings-service name validation and containment', () => {
       'plugin-buddy-system-reviewer',
       'plugin-p1-check.v1',
     ])('supports full local and source lifecycle for valid name "%s"', async (name) => {
-      // Missing-but-legitimate writes create missing parent folders cleanly.
-      await writeSkillContent(worktree, name, `# Local ${name}`);
-      expect(await readSkillContent(worktree, name)).toBe(`# Local ${name}`);
-      expect((await listSkills(worktree)).map((s) => s.name)).toContain(name);
-
-      await writeSkillContent(worktree, name, `# Updated ${name}`);
-      expect(await readSkillContent(worktree, name)).toBe(`# Updated ${name}`);
-
+      const local = path.join(worktree, '.claude', 'skills', name);
+      fs.mkdirSync(local, { recursive: true });
       await deleteSkill(worktree, name);
-      expect(await readSkillContent(worktree, name)).toBe('');
-      expect((await listSkills(worktree)).map((s) => s.name)).not.toContain(name);
+      expect(fs.existsSync(local)).toBe(false);
 
+      // Missing-but-legitimate writes create missing parent folders cleanly.
+      const sourceSkill = path.join(project, '.clubhouse', 'skills', name);
       await writeSourceSkillContent(project, name, `# Source skill ${name}`);
-      expect(await readSourceSkillContent(project, name)).toBe(`# Source skill ${name}`);
+      expect(fs.readFileSync(path.join(sourceSkill, 'SKILL.md'), 'utf-8')).toBe(`# Source skill ${name}`);
       expect((await listSourceSkills(project)).map((s) => s.name)).toContain(name);
 
-      await deleteSourceSkill(project, name);
-      expect(await readSourceSkillContent(project, name)).toBe('');
+      await writeSourceSkillContent(project, name, `# Updated ${name}`);
+      expect(fs.readFileSync(path.join(sourceSkill, 'SKILL.md'), 'utf-8')).toBe(`# Updated ${name}`);
 
+      await deleteSourceSkill(project, name);
+      expect(fs.existsSync(sourceSkill)).toBe(false);
+
+      const template = path.join(project, '.clubhouse', 'agent-templates', name);
       await writeSourceAgentTemplateContent(project, name, `# Template ${name}`);
-      expect(await readSourceAgentTemplateContent(project, name)).toBe(`# Template ${name}`);
+      expect(fs.readFileSync(path.join(template, 'README.md'), 'utf-8')).toBe(`# Template ${name}`);
       expect((await listSourceAgentTemplates(project)).map((t) => t.name)).toContain(name);
 
       await deleteSourceAgentTemplate(project, name);
-      expect(await readSourceAgentTemplateContent(project, name)).toBe('');
-    });
-
-    it('creates missing worktree and non-default provider skill folders on legitimate write', async () => {
-      const freshWorktree = path.join(tmpRoot, 'fresh-worktree');
-      await writeSkillContent(freshWorktree, 'copilot-skill', '# Copilot', COPILOT_CONVENTIONS);
-      expect(await readSkillContent(freshWorktree, 'copilot-skill', COPILOT_CONVENTIONS)).toBe('# Copilot');
-
-      await writeSkillContent(freshWorktree, 'codex-skill', '# Codex', CODEX_CONVENTIONS);
-      expect(await readSkillContent(freshWorktree, 'codex-skill', CODEX_CONVENTIONS)).toBe('# Codex');
-      expect((await listSkills(freshWorktree, CODEX_CONVENTIONS)).map((s) => s.name)).toEqual(['codex-skill']);
+      expect(fs.existsSync(template)).toBe(false);
     });
 
     it('treats deleting an absent valid skill or template as a no-op', async () => {
@@ -228,19 +192,14 @@ describe('agent-settings-service name validation and containment', () => {
       fs.mkdirSync(path.join(worktree, '.claude', 'skills'), { recursive: true });
       fs.mkdirSync(path.join(project, '.clubhouse', 'skills'), { recursive: true });
       fs.mkdirSync(path.join(project, '.clubhouse', 'agent-templates'), { recursive: true });
-      fs.mkdirSync(path.join(project, '.clubhouse', 'missions'), { recursive: true });
 
       const beforeOutside = snapshotTree(outsideDir);
       const beforeTmpRoot = snapshotTree(tmpRoot);
 
       const ops: Array<[() => Promise<unknown>, 'skill' | 'agent template']> = [
-        [() => readSkillContent(worktree, badName), 'skill'],
-        [() => writeSkillContent(worktree, badName, 'OVERWRITTEN'), 'skill'],
         [() => deleteSkill(worktree, badName), 'skill'],
-        [() => readSourceSkillContent(project, badName), 'skill'],
         [() => writeSourceSkillContent(project, badName, 'OVERWRITTEN'), 'skill'],
         [() => deleteSourceSkill(project, badName), 'skill'],
-        [() => readSourceAgentTemplateContent(project, badName), 'agent template'],
         [() => writeSourceAgentTemplateContent(project, badName, 'OVERWRITTEN'), 'agent template'],
         [() => deleteSourceAgentTemplate(project, badName), 'agent template'],
       ];
@@ -262,19 +221,6 @@ describe('agent-settings-service name validation and containment', () => {
         });
         assertNoPathOrContentLeak(caught, forbiddenFragments);
         expect(snapshotTree(outsideDir)).toEqual(beforeOutside);
-      }
-
-      if (badName !== '') {
-        vi.clearAllMocks();
-        const missionResult = await readSourceMissionContent(project, badName);
-        expect(missionResult).toBe('');
-        expect(appLog).toHaveBeenCalledWith(
-          'core:agent-settings',
-          'warn',
-          'Skipped invalid mission identifier',
-          { meta: { reason: 'invalid_name' } },
-        );
-        assertNoPathOrContentLeak('', [...forbiddenFragments, badName]);
       }
 
       expect(snapshotTree(tmpRoot)).toEqual(beforeTmpRoot);
@@ -313,10 +259,8 @@ describe('agent-settings-service name validation and containment', () => {
         });
       };
 
-      await expectInvalidPath(readSourceSkillContent(project, 'any-skill'), 'skill');
       await expectInvalidPath(writeSourceSkillContent(project, 'any-skill', 'OVERWRITTEN'), 'skill');
       await expectInvalidPath(deleteSourceSkill(project, 'any-skill'), 'skill');
-      await expectInvalidPath(readSourceAgentTemplateContent(project, 'any-tmpl'), 'agent template');
       await expectInvalidPath(writeSourceAgentTemplateContent(project, 'any-tmpl', 'OVERWRITTEN'), 'agent template');
       await expectInvalidPath(deleteSourceAgentTemplate(project, 'any-tmpl'), 'agent template');
 
@@ -327,17 +271,14 @@ describe('agent-settings-service name validation and containment', () => {
   });
 
   describe('symlink containment (outward, inward, and ancestor symlinks)', () => {
-    it('refuses outward leaf symlinks on read and write without touching outside sentinel', async () => {
-      const localSkillDir = path.join(worktree, '.claude', 'skills', 'outward-leaf');
+    it('refuses outward leaf symlinks on write without touching outside sentinel', async () => {
       const sourceSkillDir = path.join(project, '.clubhouse', 'skills', 'outward-leaf');
       const sourceTmplDir = path.join(project, '.clubhouse', 'agent-templates', 'outward-leaf');
-      fs.mkdirSync(localSkillDir, { recursive: true });
       fs.mkdirSync(sourceSkillDir, { recursive: true });
       fs.mkdirSync(sourceTmplDir, { recursive: true });
 
       if (
-        !trySymlink(outsideSkillFile, path.join(localSkillDir, 'SKILL.md'), 'file')
-        || !trySymlink(outsideSkillFile, path.join(sourceSkillDir, 'SKILL.md'), 'file')
+        !trySymlink(outsideSkillFile, path.join(sourceSkillDir, 'SKILL.md'), 'file')
         || !trySymlink(outsideReadmeFile, path.join(sourceTmplDir, 'README.md'), 'file')
       ) {
         return; // Skipped on Windows without symlink privileges.
@@ -345,11 +286,7 @@ describe('agent-settings-service name validation and containment', () => {
 
       const beforeOutside = snapshotTree(outsideDir);
       const ops: Array<() => Promise<unknown>> = [
-        () => readSkillContent(worktree, 'outward-leaf'),
-        () => writeSkillContent(worktree, 'outward-leaf', 'OVERWRITTEN'),
-        () => readSourceSkillContent(project, 'outward-leaf'),
         () => writeSourceSkillContent(project, 'outward-leaf', 'OVERWRITTEN'),
-        () => readSourceAgentTemplateContent(project, 'outward-leaf'),
         () => writeSourceAgentTemplateContent(project, 'outward-leaf', 'OVERWRITTEN'),
       ];
 
@@ -370,7 +307,7 @@ describe('agent-settings-service name validation and containment', () => {
       expect(fs.readFileSync(outsideReadmeFile, 'utf-8')).toBe(SENTINEL_CONTENT);
     });
 
-    it('refuses outward directory symlinks on read, write, and delete and omits them from list', async () => {
+    it('refuses outward directory symlinks on write and delete and omits them from list', async () => {
       const localRoot = path.join(worktree, '.claude', 'skills');
       const sourceSkillRoot = path.join(project, '.clubhouse', 'skills');
       const sourceTmplRoot = path.join(project, '.clubhouse', 'agent-templates');
@@ -388,13 +325,9 @@ describe('agent-settings-service name validation and containment', () => {
 
       const beforeOutside = snapshotTree(outsideDir);
       const ops: Array<() => Promise<unknown>> = [
-        () => readSkillContent(worktree, 'linked-out'),
-        () => writeSkillContent(worktree, 'linked-out', 'OVERWRITTEN'),
         () => deleteSkill(worktree, 'linked-out'),
-        () => readSourceSkillContent(project, 'linked-out'),
         () => writeSourceSkillContent(project, 'linked-out', 'OVERWRITTEN'),
         () => deleteSourceSkill(project, 'linked-out'),
-        () => readSourceAgentTemplateContent(project, 'linked-out'),
         () => writeSourceAgentTemplateContent(project, 'linked-out', 'OVERWRITTEN'),
         () => deleteSourceAgentTemplate(project, 'linked-out'),
       ];
@@ -411,7 +344,6 @@ describe('agent-settings-service name validation and containment', () => {
         assertNoPathOrContentLeak(caught, forbiddenFragments);
       }
 
-      expect((await listSkills(worktree)).map((s) => s.name)).toEqual([]);
       expect((await listSourceSkills(project)).map((s) => s.name)).toEqual([]);
       expect((await listSourceAgentTemplates(project)).map((t) => t.name)).toEqual([]);
       expect(snapshotTree(outsideDir)).toEqual(beforeOutside);
@@ -423,14 +355,14 @@ describe('agent-settings-service name validation and containment', () => {
       const sourceTmplRoot = path.join(project, '.clubhouse', 'agent-templates');
 
       const localTargetDir = path.join(localRoot, 'real-skill');
-      const localLeafAliasDir = path.join(localRoot, 'leaf-alias');
       const sourceTargetDir = path.join(sourceSkillRoot, 'real-skill');
       const sourceTmplTargetDir = path.join(sourceTmplRoot, 'real-tmpl');
 
       fs.mkdirSync(localTargetDir, { recursive: true });
-      fs.mkdirSync(localLeafAliasDir, { recursive: true });
       fs.mkdirSync(sourceTargetDir, { recursive: true });
       fs.mkdirSync(sourceTmplTargetDir, { recursive: true });
+      const leafAliasDir = path.join(sourceSkillRoot, 'leaf-alias');
+      fs.mkdirSync(leafAliasDir);
 
       fs.writeFileSync(path.join(localTargetDir, 'SKILL.md'), ALT_SENTINEL_CONTENT, 'utf-8');
       fs.writeFileSync(path.join(sourceTargetDir, 'SKILL.md'), ALT_SENTINEL_CONTENT, 'utf-8');
@@ -438,23 +370,18 @@ describe('agent-settings-service name validation and containment', () => {
 
       if (
         !trySymlink(localTargetDir, path.join(localRoot, 'dir-alias'), 'dir')
-        || !trySymlink(path.join(localTargetDir, 'SKILL.md'), path.join(localLeafAliasDir, 'SKILL.md'), 'file')
         || !trySymlink(sourceTargetDir, path.join(sourceSkillRoot, 'dir-alias'), 'dir')
         || !trySymlink(sourceTmplTargetDir, path.join(sourceTmplRoot, 'dir-alias'), 'dir')
+        || !trySymlink(path.join(sourceTargetDir, 'SKILL.md'), path.join(leafAliasDir, 'SKILL.md'), 'file')
       ) {
         return; // Skipped on Windows without symlink privileges.
       }
 
       const ops: Array<() => Promise<unknown>> = [
-        () => readSkillContent(worktree, 'dir-alias'),
-        () => writeSkillContent(worktree, 'dir-alias', 'OVERWRITTEN'),
         () => deleteSkill(worktree, 'dir-alias'),
-        () => readSkillContent(worktree, 'leaf-alias'),
-        () => writeSkillContent(worktree, 'leaf-alias', 'OVERWRITTEN'),
-        () => readSourceSkillContent(project, 'dir-alias'),
         () => writeSourceSkillContent(project, 'dir-alias', 'OVERWRITTEN'),
+        () => writeSourceSkillContent(project, 'leaf-alias', 'OVERWRITTEN'),
         () => deleteSourceSkill(project, 'dir-alias'),
-        () => readSourceAgentTemplateContent(project, 'dir-alias'),
         () => writeSourceAgentTemplateContent(project, 'dir-alias', 'OVERWRITTEN'),
         () => deleteSourceAgentTemplate(project, 'dir-alias'),
       ];
@@ -474,8 +401,7 @@ describe('agent-settings-service name validation and containment', () => {
       expect(fs.readFileSync(path.join(localTargetDir, 'SKILL.md'), 'utf-8')).toBe(ALT_SENTINEL_CONTENT);
       expect(fs.readFileSync(path.join(sourceTargetDir, 'SKILL.md'), 'utf-8')).toBe(ALT_SENTINEL_CONTENT);
       expect(fs.readFileSync(path.join(sourceTmplTargetDir, 'README.md'), 'utf-8')).toBe(ALT_SENTINEL_CONTENT);
-      expect((await listSkills(worktree)).map((s) => s.name)).not.toContain('dir-alias');
-      expect((await listSourceSkills(project)).map((s) => s.name)).toEqual(['real-skill']);
+      expect((await listSourceSkills(project)).map((s) => s.name).sort()).toEqual(['leaf-alias', 'real-skill']);
       expect((await listSourceAgentTemplates(project)).map((t) => t.name)).toEqual(['real-tmpl']);
     });
 
@@ -498,13 +424,9 @@ describe('agent-settings-service name validation and containment', () => {
 
       const beforeOutside = snapshotTree(outsideDir);
       const ops: Array<() => Promise<unknown>> = [
-        () => readSkillContent(worktree, 'target-entry'),
-        () => writeSkillContent(worktree, 'target-entry', 'OVERWRITTEN'),
         () => deleteSkill(worktree, 'target-entry'),
-        () => readSourceSkillContent(project, 'target-entry'),
         () => writeSourceSkillContent(project, 'target-entry', 'OVERWRITTEN'),
         () => deleteSourceSkill(project, 'target-entry'),
-        () => readSourceAgentTemplateContent(project, 'target-entry'),
         () => writeSourceAgentTemplateContent(project, 'target-entry', 'OVERWRITTEN'),
         () => deleteSourceAgentTemplate(project, 'target-entry'),
       ];
@@ -521,7 +443,6 @@ describe('agent-settings-service name validation and containment', () => {
         assertNoPathOrContentLeak(caught, forbiddenFragments);
       }
 
-      expect(await listSkills(worktree)).toEqual([]);
       expect(await listSourceSkills(project)).toEqual([]);
       expect(await listSourceAgentTemplates(project)).toEqual([]);
       expect(snapshotTree(outsideDir)).toEqual(beforeOutside);
@@ -550,16 +471,11 @@ describe('agent-settings-service name validation and containment', () => {
 
       const beforeOutside = snapshotTree(outsideDir);
       const ops: Array<() => Promise<unknown>> = [
-        () => readSkillContent(worktree, 'target-entry'),
-        () => writeSkillContent(worktree, 'target-entry', 'OVERWRITTEN'),
         () => deleteSkill(worktree, 'target-entry'),
-        () => readSourceSkillContent(project, 'target-entry'),
         () => writeSourceSkillContent(project, 'target-entry', 'OVERWRITTEN'),
         () => deleteSourceSkill(project, 'target-entry'),
-        () => readSourceAgentTemplateContent(project, 'target-entry'),
         () => writeSourceAgentTemplateContent(project, 'target-entry', 'OVERWRITTEN'),
         () => deleteSourceAgentTemplate(project, 'target-entry'),
-        () => writeSkillContent(symlinkWorktree, 'new-skill', 'OVERWRITTEN'),
         () => writeSourceSkillContent(symlinkProject, 'new-skill', 'OVERWRITTEN'),
       ];
 
@@ -575,50 +491,8 @@ describe('agent-settings-service name validation and containment', () => {
         assertNoPathOrContentLeak(caught, forbiddenFragments);
       }
 
-      expect(await listSkills(worktree)).toEqual([]);
       expect(await listSourceSkills(project)).toEqual([]);
       expect(await listSourceAgentTemplates(project)).toEqual([]);
-      expect(snapshotTree(outsideDir)).toEqual(beforeOutside);
-    });
-
-    it('returns empty string with sanitized warning for symlinked mission leaf or mission root without disclosing content', async () => {
-      const outsideMissionFile = path.join(outsideDir, 'secret-mission.md');
-      fs.writeFileSync(outsideMissionFile, SENTINEL_CONTENT, 'utf-8');
-
-      // Case 1: symlinked mission leaf file inside real .clubhouse/missions
-      const missionsDir = path.join(project, '.clubhouse', 'missions');
-      fs.mkdirSync(missionsDir, { recursive: true });
-      if (!trySymlink(outsideMissionFile, path.join(missionsDir, 'linked-mission.md'), 'file')) {
-        return; // Skipped on Windows without symlink privileges.
-      }
-
-      const beforeOutside = snapshotTree(outsideDir);
-      vi.clearAllMocks();
-      expect(await readSourceMissionContent(project, 'linked-mission')).toBe('');
-      expect(appLog).toHaveBeenCalledWith(
-        'core:agent-settings',
-        'warn',
-        'Skipped invalid mission path',
-        { meta: { reason: 'invalid_path' } },
-      );
-      assertNoPathOrContentLeak('', [...forbiddenFragments, 'linked-mission']);
-
-      // Case 2: symlinked .clubhouse/missions root pointing to outsideDir
-      const project2 = path.join(tmpRoot, 'project-symlink-missions-root');
-      fs.mkdirSync(path.join(project2, '.clubhouse'), { recursive: true });
-      if (!trySymlink(outsideDir, path.join(project2, '.clubhouse', 'missions'), 'dir')) {
-        return; // Skipped on Windows without symlink privileges.
-      }
-
-      vi.clearAllMocks();
-      expect(await readSourceMissionContent(project2, 'secret-mission')).toBe('');
-      expect(appLog).toHaveBeenCalledWith(
-        'core:agent-settings',
-        'warn',
-        'Skipped invalid mission path',
-        { meta: { reason: 'invalid_path' } },
-      );
-      assertNoPathOrContentLeak('', [...forbiddenFragments, 'secret-mission']);
       expect(snapshotTree(outsideDir)).toEqual(beforeOutside);
     });
   });

@@ -88,7 +88,8 @@ function currentKey(): VoiceApiKey | null {
   return rechecked ? rechecked.key : keyIn(getShellEnvironment());
 }
 
-function status(): VoiceKeyStatus {
+/** What the renderer may know: whether voice is on and whether a key was found. */
+export function getVoiceKeyStatus(): VoiceKeyStatus {
   const keySource = { source: 'env' as const, name: VOICE_KEY_ENV_NAME };
   if (!isVoiceEnabled()) return { enabled: false, key: 'missing', keySource };
   return { enabled: true, key: currentKey() ? 'found' : 'missing', keySource };
@@ -99,24 +100,19 @@ export function resolveVoiceKey(): VoiceApiKey | null {
   return isVoiceEnabled() ? currentKey() : null;
 }
 
-/** What the renderer may know: whether voice is on and whether a key was found. */
-export function getVoiceKeyStatus(): VoiceKeyStatus {
-  return status();
-}
-
 /**
  * Read the login shell again for voice only. If the shell can't be read (or on
  * Windows), what was known stays as it was.
  */
 export async function checkVoiceKeyAgain(): Promise<VoiceKeyStatus> {
-  if (!isVoiceEnabled()) return status();
+  if (!isVoiceEnabled()) return getVoiceKeyStatus();
   const env = await readLoginShellEnvironmentUncached();
   if (env) {
     rechecked = { key: keyIn(env) };
   } else if (process.platform !== 'win32') {
     appLog(NS, 'warn', 'Voice could not re-read the login shell environment');
   }
-  const result = status();
+  const result = getVoiceKeyStatus();
   appLog(NS, 'info', 'Voice key checked again', { meta: { key: result.key } });
   return result;
 }

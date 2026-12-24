@@ -47,7 +47,6 @@ vi.mock('../agent-grants-store', async (original) => {
 import { paneState, resetAgentPanelBridgeForTesting, onPaneCommand } from '../agent-panel-mcp-bridge';
 import { callTool, getScopedToolList, listToolGrants, _resetForTesting } from './tool-registry';
 import { toolGrantDeclarations } from './tool-grants';
-import { mcpAdapter } from './mcp-adapter';
 import { registerClubhouseMcpTools } from './tools/register-all';
 import { setMcpCaller, _resetMcpCallGateForTesting } from './mcp-call-gate';
 import { _resetOrchestrationGateForTesting, setOrchestrationEnabled } from './orchestration-gate';
@@ -76,7 +75,6 @@ function names(agentId: string): string[] {
 
 beforeEach(() => {
   _resetForTesting();
-  mcpAdapter._resetForTesting();
   _resetMcpCallGateForTesting();
   _resetOrchestrationGateForTesting();
   _resetDispatcherGateForTesting();
@@ -109,7 +107,7 @@ describe('the Dispatcher\'s chat', () => {
   it('is offered reading, own-panel tools and start_work, and nothing that acts on other agents', () => {
     // update_agent and update_project name their target in the arguments, so a listing can't
     // check it; the call is refused (below: the chat holds no agent.display or project.display).
-    expect(names('chat')).toEqual(['artifact_data_get', 'artifact_data_list', 'artifact_data_set', 'artifact_list', 'artifact_show', 'get_annex_link_health', 'get_annex_network_settings', 'get_annex_peer', 'get_annex_peer_report_cached', 'get_annex_status', 'get_annex_versions', 'get_delivery', 'get_telemetry_export', 'get_voice_settings', 'inspect_helper', 'list_abilities', 'list_agents', 'list_annex_discovered', 'list_annex_links', 'list_annex_peers', 'list_group_projects', 'list_other_dispatchers', 'list_projects', 'list_settings', 'pane_close', 'pane_open', 'pane_state', 'read_agent_config', 'read_helper_auto_rules', 'read_helper_presets', 'read_memory', 'read_provider_usage', 'read_settings', 'search_memory', 'start_work', 'update_agent', 'update_project', 'voice_offer_floor']);
+    expect(names('chat')).toEqual(['artifact_data_get', 'artifact_data_list', 'artifact_data_set', 'artifact_list', 'artifact_show', 'get_annex_link_health', 'get_annex_network_settings', 'get_annex_peer', 'get_annex_peer_report_cached', 'get_annex_status', 'get_annex_versions', 'get_delivery', 'get_telemetry_export', 'get_voice_settings', 'inspect_helper', 'list_abilities', 'list_agents', 'list_annex_discovered', 'list_annex_links', 'list_annex_peers', 'list_group_projects', 'list_other_dispatchers', 'list_projects', 'list_settings', 'pane_close', 'pane_open', 'pane_state', 'read_agent_config', 'read_helper_auto_rules', 'read_helper_presets', 'read_memory', 'read_provider_usage', 'read_settings', 'search_memory', 'start_work', 'update_agent', 'update_project']);
     expect(names('dispatcher')).toContain('voice_call_context');
     expect(names('chat')).not.toContain('fetch_annex_peer_report');
     expect(names('chat')).not.toContain('update_telemetry_export');

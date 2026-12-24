@@ -10,7 +10,7 @@ import { getAgentGrantRevision, grantChangesAllByPerson } from './agent-grants-s
 import { agentRegistry } from './agent-registry';
 import { projectRegistryMutationState } from './project-store';
 import { authorizeRemoteGrant, remoteGrantCallerContext } from './remote-grant-approval';
-import { sleepAgent, wakeWiredAgent, findDurableAgentConfig } from './clubhouse-mcp/tools/agent-lifecycle';
+import { agentInputReadiness, sleepAgent, wakeWiredAgent, findDurableAgentConfig } from './clubhouse-mcp/tools/agent-lifecycle';
 import { createGroupWakeRegistrationFence } from './group-wake-registration';
 import { AsyncLocalStorage } from 'async_hooks';
 import { captureGroupCallRegistration } from './group-call-registration';
@@ -89,6 +89,10 @@ export const nativeGroupCallReceiver: GroupCallReceiver = {
       // group queue to native notifications and the promises/timers they start.
       const outsideGroupQueue = AsyncLocalStorage.snapshot();
       const check = () => { if (!active) throw new Error('group_call_scope_retired'); current(); assertRequest(); };
+      // A terminal takes typed text: one that is starting, stopping or showing a prompt would read it as an answer.
+      const takesCommand = () => compactRuntime?.kind !== 'pty' || agentInputReadiness(body.to) === 'running'
+        && !['waiting_permission', 'waiting_input'].includes(compactRuntime.getTurnState?.() ?? 'unknown');
+      const checkCommand = () => { check(); if (!takesCommand()) throw new Error('group_call_terminal_not_ready'); };
       try {
         if (requestIds && pending.size && canonical([...requestIds].sort()) === canonical([...pending.values()].map(p => p.id).sort())) acceptPersonGrantChange();
         check();
@@ -169,18 +173,18 @@ export const nativeGroupCallReceiver: GroupCallReceiver = {
         }) : undefined;
         if (body.tool === 'clear_agent') {
           if (ownsClear) throw new Error('group_clear_already_attempted');
-          if (!compactRuntime || compactRuntime.kind === 'chat' && !compactSession || !compactRuntime.isRunning()) return { kind: 'refused', code: 'group_clear_unavailable' };
+          if (!compactRuntime || compactRuntime.kind === 'chat' && !compactSession || !compactRuntime.isRunning() || !takesCommand()) return { kind: 'refused', code: 'group_clear_unavailable' };
           check();
           // The runtime owns this one session transition and fences its own mutations.
           // Runtime/process, caller, target, grant and request identity remain pinned.
           ownsClear = true;
-          await outsideGroupQueue(() => compactRuntime.clearContext(check));
+          await outsideGroupQueue(() => compactRuntime.clearContext(checkCommand));
           check();
           return { kind: 'completed', result: compactResult({ agentId: body.to, action: 'clear', status: 'submitted', providerCompletion: 'unconfirmed' }) };
         }
         if (body.tool === 'compact_agent') {
-          if (!compactRuntime || compactRuntime.kind === 'chat' && !compactSession || !compactRuntime.isRunning()) return { kind: 'refused', code: 'group_compact_unavailable' };
-          await outsideGroupQueue(() => compactRuntime.compact(check));
+          if (!compactRuntime || compactRuntime.kind === 'chat' && !compactSession || !compactRuntime.isRunning() || !takesCommand()) return { kind: 'refused', code: 'group_compact_unavailable' };
+          await outsideGroupQueue(() => compactRuntime.compact(checkCommand));
           check();
           return { kind: 'completed', result: compactResult({ agentId: body.to, action: 'compact', status: 'submitted', providerCompletion: 'unconfirmed' }) };
         }

@@ -6,7 +6,7 @@
  */
 import type { VoiceBackendEnd, VoiceBackendInfo, VoiceMediaOffer } from '../../../../shared/voice';
 import type {
-  VoiceAnswerKind, VoiceAnswerOptions, VoiceBackend, VoiceBackendClosed, VoiceBackendSession, VoiceEvent, VoiceSessionSettings,
+  VoiceAnswerKind, VoiceBackend, VoiceBackendClosed, VoiceBackendSession, VoiceEvent, VoiceSessionSettings,
 } from '../backend';
 
 export const FAKE_VOICE_INFO: VoiceBackendInfo = Object.freeze({
@@ -22,31 +22,19 @@ export const FAKE_VOICE_INFO: VoiceBackendInfo = Object.freeze({
   pricingSource: 'test fixture',
   standbyAfterS: 30,
   delegationInstruction: 'When they ask about their work, hand the request to Clubhouse and read back what it answers.',
-  supportsAnnounce: false,
-  supportsCancelSpeech: false,
   supportsVoiceApprovals: true,
 });
-
-/** The same test backend, able to speak with no delegation open. */
-export const FAKE_ANNOUNCING_VOICE_INFO: VoiceBackendInfo = Object.freeze({ ...FAKE_VOICE_INFO, supportsAnnounce: true });
 
 /** The same test backend, able to trigger a one-shot opening prompt after attach. */
 export const FAKE_OPENING_PROMPT_VOICE_INFO: VoiceBackendInfo = Object.freeze({ ...FAKE_VOICE_INFO, supportsOpeningPrompt: true });
 
-/** The same test backend, able to stop mid-sentence. */
-export const FAKE_CANCELLING_VOICE_INFO: VoiceBackendInfo = Object.freeze({ ...FAKE_VOICE_INFO, supportsCancelSpeech: true });
-
 export class FakeVoiceSession implements VoiceBackendSession {
-  readonly answers: Array<{ delegationId: string; text: string; kind: VoiceAnswerKind; offer?: true }> = [];
-  /** What was said with no delegation open (announce), in order. */
-  readonly announced: string[] = [];
+  readonly answers: Array<{ delegationId: string; text: string; kind: VoiceAnswerKind }> = [];
   /** One-shot opening prompts sent right after attach (promptStart), in order. */
   readonly startPrompts: string[] = [];
   private startPrompted = false;
   isClosed = false;
   closeCalls = 0;
-  /** Times cancelSpeech was called. */
-  cancelled = 0;
   private readonly events = new Set<(event: VoiceEvent) => void>();
   private readonly closes = new Set<(closed: VoiceBackendClosed) => void>();
 
@@ -68,16 +56,9 @@ export class FakeVoiceSession implements VoiceBackendSession {
     return () => { this.closes.delete(listener); };
   }
 
-  answer(delegationId: string, text: string, kind: VoiceAnswerKind, options?: VoiceAnswerOptions): void {
+  answer(delegationId: string, text: string, kind: VoiceAnswerKind): void {
     if (this.isClosed) throw new Error('This test voice session has ended.');
-    // #5640 D2 hand-off: an answer that carries an offer of the floor says so; others are as before.
-    this.answers.push({ delegationId, text, kind, ...(options?.offer && { offer: true as const }) });
-  }
-
-  /** Present on every test session; the bridge uses it only when told the backend supports it. */
-  announce(text: string): void {
-    if (this.isClosed) throw new Error('This test voice session has ended.');
-    this.announced.push(text);
+    this.answers.push({ delegationId, text, kind });
   }
 
   /** Present on every test session; used only when the backend info enables supportsOpeningPrompt. */
@@ -85,32 +66,6 @@ export class FakeVoiceSession implements VoiceBackendSession {
     if (this.startPrompted || this.isClosed) return;
     this.startPrompted = true;
     this.startPrompts.push(instruction);
-  }
-
-  /** Present on every test session; the bridge uses it only when told the backend supports it. */
-  cancelSpeech(): void {
-    if (this.isClosed) throw new Error('This test voice session has ended.');
-    this.cancelled++;
-  }
-
-  /** Phase 3 (#5640): what was relayed to this session as background, as sent. */
-  readonly relayed: string[] = [];
-
-  /** Present on every test session: the other Dispatcher's fenced words (group relay). */
-  relayContext(text: string): boolean {
-    if (this.isClosed) return false;
-    this.relayed.push(text);
-    return true;
-  }
-
-  /** #5640 D2 hand-off: the offer-the-floor cues this session took, as sent. */
-  readonly cued: string[] = [];
-
-  /** Present on every test session: the fixed, fenced offer-the-floor cue. */
-  cueContext(text: string): boolean {
-    if (this.isClosed) return false;
-    this.cued.push(text);
-    return true;
   }
 
   async close(): Promise<VoiceBackendClosed> {

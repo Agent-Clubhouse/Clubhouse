@@ -119,6 +119,12 @@ export function scrubInteractionText(input: string): string {
 
 const PRE_SCRUB_SLACK = 256;
 
+/** The first `end` characters, or one fewer rather than half of a surrogate pair. */
+function sliceWhole(input: string, end: number): string {
+  const last = input.charCodeAt(end - 1);
+  return input.slice(0, last >= 0xd800 && last <= 0xdbff ? end - 1 : end);
+}
+
 /**
  * Defense in depth: pre-slice huge strings to a small multiple of `maxChars`
  * before running regex scrubbers so a secret crossing `maxChars` is still
@@ -132,16 +138,28 @@ function scrubAndBound(
   if (!input) return { text: input, truncated: false };
   const preCutLimit = Math.max(maxChars * 2, maxChars + PRE_SCRUB_SLACK);
   const preTruncated = input.length > preCutLimit;
-  let slice = preTruncated ? input.slice(0, preCutLimit) : input;
-  if (preTruncated && slice.length > 0 && slice.charCodeAt(slice.length - 1) >= 0xd800 && slice.charCodeAt(slice.length - 1) <= 0xdbff) {
-    slice = slice.slice(0, -1);
-  }
-  const scrubbed = scrubber(slice);
+  const scrubbed = scrubber(preTruncated ? sliceWhole(input, preCutLimit) : input);
   const bounded = boundText(scrubbed, maxChars);
   if (preTruncated && !bounded.truncated) {
     return { text: `${bounded.text}${TRUNCATED_SUFFIX}`, truncated: true };
   }
   return bounded;
+}
+
+/** Scrubs and bounds the texts of one summary, and notes in `truncated` whether any was cut. */
+function textCutter(scrubber?: (value: string) => string) {
+  const cutter = {
+    truncated: false,
+    text(value: string, maxChars: number): string {
+      const bounded = scrubAndBound(value, maxChars, scrubber);
+      if (bounded.truncated) cutter.truncated = true;
+      return bounded.text;
+    },
+    /** Undefined when there is no text. */
+    optional: (value: unknown, maxChars: number): string | undefined =>
+      (typeof value === 'string' && value ? cutter.text(value, maxChars) : undefined),
+  };
+  return cutter;
 }
 
 /** Scrub and bound a routedTo agent display name for rendered transcripts and summaries. */
@@ -164,32 +182,22 @@ function quote(text: string): string {
   return JSON.stringify(text);
 }
 
-export interface FormatQuestionLinesOptions {
-  scrub?: boolean;
-  bounded?: boolean;
-  showFreeTextWithoutOptions?: boolean;
-}
-
 /**
- * Format a list of ChatQuestion entries into plain-text lines.
- * Shared by helper-question-tools.ts (parent routing) and chatEventsToText().
+ * Format a list of ChatQuestion entries into plain-text lines. Whole and as
+ * written for a helper's parent (helper-question-tools.ts); `forTranscript`
+ * (chatEventsToText()) scrubs secrets, cuts long texts and lists, and says
+ * when a question without options takes free text.
  */
-export function formatQuestionLines(questions: readonly ChatQuestion[], opts: FormatQuestionLinesOptions = {}): string[] {
-  const { scrub = false, bounded = false, showFreeTextWithoutOptions = false } = opts;
-  const clean = (value: string, maxChars: number): string => {
-    if (bounded) return scrub ? scrubAndBound(value, maxChars).text : boundText(value, maxChars).text;
-    return scrub ? scrubInteractionText(value) : value;
-  };
-  const limit = bounded ? MAX_QUESTIONS_PER_EVENT : questions.length;
-  const kept = questions.slice(0, limit);
+export function formatQuestionLines(questions: readonly ChatQuestion[], forTranscript = false): string[] {
+  const clean = (value: string, maxChars: number): string => (forTranscript ? scrubAndBound(value, maxChars).text : value);
+  const kept = forTranscript ? questions.slice(0, MAX_QUESTIONS_PER_EVENT) : questions;
   const lines: string[] = [];
   kept.forEach((q, i) => {
     const header = q.header ? `${clean(q.header, MAX_HEADER_CHARS)}. ` : '';
     const prompt = clean(q.prompt, MAX_PROMPT_CHARS);
     lines.push(`${i + 1}. ${header}${prompt}`);
     if (q.options?.length) {
-      const optLimit = bounded ? MAX_OPTIONS_PER_QUESTION : q.options.length;
-      const keptOptions = q.options.slice(0, optLimit);
+      const keptOptions = forTranscript ? q.options.slice(0, MAX_OPTIONS_PER_QUESTION) : q.options;
       const options = keptOptions.map((o) => {
         const label = clean(o.label, MAX_OPTION_LABEL_CHARS);
         const desc = o.description ? ` (${clean(o.description, MAX_OPTION_DESC_CHARS)})` : '';
@@ -199,7 +207,7 @@ export function formatQuestionLines(questions: readonly ChatQuestion[], opts: Fo
       lines.push(`   Options: ${options.join('; ')}${more}`);
       const rule = q.multiSelect ? 'Pick one or more.' : 'Pick one.';
       lines.push(`   ${rule}${q.allowFreeText ? ' Your own text is fine too.' : ''}`);
-    } else if (showFreeTextWithoutOptions && q.allowFreeText) {
+    } else if (forTranscript && q.allowFreeText) {
       lines.push('   Free-text answer allowed.');
     }
   });
@@ -284,23 +292,12 @@ function summarizeContentBlocks(blocks: readonly ToolCallContent[] | undefined):
   return joined || undefined;
 }
 
-function buildPermissionDetail(data: ChatEventDataMap['permission_request']): { detail?: string; truncated: boolean } {
+function permissionDetail(data: ChatEventDataMap['permission_request'], cut = textCutter(scrubStructuredDetail)): string | undefined {
   const fromContent = summarizeContentBlocks(data.content);
-  if (fromContent) {
-    const bounded = scrubAndBound(fromContent, MAX_DETAIL_CHARS, scrubStructuredDetail);
-    return { detail: bounded.text, truncated: bounded.truncated };
-  }
-  if (data.rawInput !== undefined) {
-    const redacted = redactRawInput(data.rawInput);
-    if (redacted !== undefined) {
-      const serialized = typeof redacted === 'string' ? redacted : JSON.stringify(redacted);
-      if (serialized && serialized !== '{}') {
-        const bounded = scrubAndBound(serialized, MAX_DETAIL_CHARS, scrubStructuredDetail);
-        return { detail: bounded.text, truncated: bounded.truncated };
-      }
-    }
-  }
-  return { truncated: false };
+  if (fromContent) return cut.text(fromContent, MAX_DETAIL_CHARS);
+  const redacted = redactRawInput(data.rawInput);
+  const serialized = typeof redacted === 'string' ? redacted : JSON.stringify(redacted);
+  return serialized && serialized !== '{}' ? cut.text(serialized, MAX_DETAIL_CHARS) : undefined;
 }
 
 /** Format a permission_request event as bounded, secret-scrubbed plain-text lines (strictly read-only). */
@@ -318,10 +315,8 @@ export function formatPermissionRequestLines(data: ChatEventDataMap['permission_
       : '';
     lines.push(`  Reason: ${summary}${reasonDetail}`);
   }
-  const { detail } = buildPermissionDetail(data);
-  if (detail) {
-    lines.push(`  Details: ${detail}`);
-  }
+  const detail = permissionDetail(data);
+  if (detail) lines.push(`  Details: ${detail}`);
   return lines;
 }
 
@@ -340,28 +335,10 @@ function boundStringToJsonBytes(input: string, maxJsonBytes: number): { text: st
   let hi = input.length;
   while (lo < hi) {
     const mid = Math.ceil((lo + hi) / 2);
-    let end = mid;
-    if (end > 0 && input.charCodeAt(end - 1) >= 0xd800 && input.charCodeAt(end - 1) <= 0xdbff) end--;
-    if (jsonBytes(`${input.slice(0, end)}${TRUNCATED_SUFFIX}`) <= maxJsonBytes) lo = mid;
+    if (jsonBytes(`${sliceWhole(input, mid)}${TRUNCATED_SUFFIX}`) <= maxJsonBytes) lo = mid;
     else hi = mid - 1;
   }
-  let end = lo;
-  if (end > 0 && input.charCodeAt(end - 1) >= 0xd800 && input.charCodeAt(end - 1) <= 0xdbff) end--;
-  return { text: `${input.slice(0, end)}${TRUNCATED_SUFFIX}`, truncated: true };
-}
-
-function buildSummaryEnvelope(
-  questions: PendingQuestionItemSummary[],
-  routedName: string | undefined,
-  questionsTruncated: number | undefined,
-  truncated: boolean,
-): PendingQuestionSummary {
-  return {
-    questions,
-    ...(routedName && { routedTo: routedName }),
-    ...(questionsTruncated !== undefined && questionsTruncated > 0 && { questionsTruncated }),
-    ...((truncated || (questionsTruncated !== undefined && questionsTruncated > 0)) && { truncated: true }),
-  };
+  return { text: `${sliceWhole(input, lo)}${TRUNCATED_SUFFIX}`, truncated: true };
 }
 
 /** Summarize one question event into a bounded (<= maxBytes UTF-8), secret-scrubbed, strictly read-only structure. */
@@ -371,131 +348,80 @@ export function summarizeQuestionEvent(
 ): PendingQuestionSummary | undefined {
   const rawQuestions = event.data?.questions;
   if (!Array.isArray(rawQuestions) || rawQuestions.length === 0) return undefined;
-  let truncated = false;
-  const keptQuestions = rawQuestions.slice(0, MAX_QUESTIONS_PER_EVENT);
-  if (rawQuestions.length > keptQuestions.length) truncated = true;
-
-  let routedName: string | undefined;
-  if (typeof event.data.routedTo?.name === 'string' && event.data.routedTo.name) {
-    const charBounded = scrubAndBound(event.data.routedTo.name, MAX_HEADER_CHARS);
-    const byteBounded = boundStringToJsonBytes(charBounded.text, Math.min(512, Math.max(64, Math.floor(maxBytes / 8))));
-    if (charBounded.truncated || byteBounded.truncated) truncated = true;
-    routedName = byteBounded.text || undefined;
+  const cut = textCutter();
+  let routedTo = cut.optional(event.data.routedTo?.name, MAX_HEADER_CHARS);
+  if (routedTo) {
+    const byteBounded = boundStringToJsonBytes(routedTo, Math.min(512, Math.max(64, Math.floor(maxBytes / 8))));
+    if (byteBounded.truncated) cut.truncated = true;
+    routedTo = byteBounded.text;
   }
+  /** The summary with these questions, and how many are left out. */
+  const summaryOf = (questions: PendingQuestionItemSummary[], truncated: boolean): PendingQuestionSummary => {
+    const left = rawQuestions.length - questions.length;
+    return {
+      questions,
+      ...(routedTo && { routedTo }),
+      ...(left > 0 && { questionsTruncated: left }),
+      ...((truncated || left > 0) && { truncated: true }),
+    };
+  };
 
   const questions: PendingQuestionItemSummary[] = [];
-  for (let qi = 0; qi < keptQuestions.length; qi++) {
-    const q = keptQuestions[qi];
-    const remainingAfterThis = rawQuestions.length - (qi + 1);
-    const promptRes = scrubAndBound(String(q.prompt ?? ''), MAX_PROMPT_CHARS);
-    let itemTruncated = promptRes.truncated;
-
-    let header: string | undefined;
-    if (typeof q.header === 'string' && q.header) {
-      const headerRes = scrubAndBound(q.header, MAX_HEADER_CHARS);
-      if (headerRes.truncated) itemTruncated = true;
-      header = headerRes.text;
-    }
-
+  for (const q of rawQuestions.slice(0, MAX_QUESTIONS_PER_EVENT)) {
+    const prompt = cut.text(String(q.prompt ?? ''), MAX_PROMPT_CHARS);
+    const header = cut.optional(q.header, MAX_HEADER_CHARS);
     const totalOptions = Array.isArray(q.options) ? q.options.length : 0;
     const baseItem: PendingQuestionItemSummary = {
       ...(header !== undefined && { header }),
-      prompt: promptRes.text,
+      prompt,
       multiSelect: q.multiSelect === true,
       allowFreeText: q.allowFreeText !== false,
     };
 
     // Reserve worst-case marker overhead when checking whether this question fits.
-    const reserveTruncated = truncated || itemTruncated || remainingAfterThis > 0 || totalOptions > 0;
-    const baseCandidate = buildSummaryEnvelope(
+    const baseCandidate = summaryOf(
       [...questions, totalOptions > 0 ? { ...baseItem, optionsTruncated: totalOptions } : baseItem],
-      routedName,
-      remainingAfterThis > 0 ? remainingAfterThis : undefined,
-      reserveTruncated,
+      cut.truncated || totalOptions > 0,
     );
-
     if (jsonBytes(baseCandidate) > maxBytes) {
-      if (questions.length > 0) {
-        truncated = true;
-        break;
-      }
+      cut.truncated = true;
+      if (questions.length > 0) break;
       // First question alone exceeded maxBytes (e.g. multi-byte UTF-8): shrink header/prompt to fit.
-      truncated = true;
       const shell: PendingQuestionItemSummary = {
         prompt: '',
         multiSelect: baseItem.multiSelect,
         allowFreeText: baseItem.allowFreeText,
         ...(totalOptions > 0 && { optionsTruncated: totalOptions }),
       };
-      const shellBytes = jsonBytes(buildSummaryEnvelope(
-        [shell],
-        routedName,
-        remainingAfterThis > 0 ? remainingAfterThis : undefined,
-        true,
-      ));
-      const roomForPrompt = Math.max(2, maxBytes - shellBytes + 2);
-      const fittedPrompt = boundStringToJsonBytes(baseItem.prompt, roomForPrompt);
-      questions.push({ ...shell, prompt: fittedPrompt.text });
+      const roomForPrompt = Math.max(2, maxBytes - jsonBytes(summaryOf([shell], true)) + 2);
+      questions.push({ ...shell, prompt: boundStringToJsonBytes(prompt, roomForPrompt).text });
       break;
     }
 
     // Fit as many options as the remaining UTF-8 byte budget allows.
-    let options: PendingQuestionOptionSummary[] | undefined;
-    let optionsTruncated: number | undefined;
-    if (totalOptions > 0) {
-      const keptOpts = q.options!.slice(0, MAX_OPTIONS_PER_QUESTION);
-      if (totalOptions > keptOpts.length) itemTruncated = true;
-      const fittedOptions: PendingQuestionOptionSummary[] = [];
-      for (let oi = 0; oi < keptOpts.length; oi++) {
-        const o = keptOpts[oi];
-        const labelRes = scrubAndBound(String(o.label ?? ''), MAX_OPTION_LABEL_CHARS);
-        let optTruncated = labelRes.truncated;
-        let description: string | undefined;
-        if (typeof o.description === 'string' && o.description) {
-          const descRes = scrubAndBound(o.description, MAX_OPTION_DESC_CHARS);
-          if (descRes.truncated) optTruncated = true;
-          description = descRes.text;
-        }
-        const nextOpt: PendingQuestionOptionSummary = {
-          label: labelRes.text,
-          ...(description !== undefined && { description }),
-        };
-        const remainingOpts = totalOptions - (fittedOptions.length + 1);
-        const testItem: PendingQuestionItemSummary = {
-          ...baseItem,
-          options: [...fittedOptions, nextOpt],
-          ...(remainingOpts > 0 && { optionsTruncated: remainingOpts }),
-        };
-        const testEnvelope = buildSummaryEnvelope(
-          [...questions, testItem],
-          routedName,
-          remainingAfterThis > 0 ? remainingAfterThis : undefined,
-          truncated || itemTruncated || optTruncated || remainingOpts > 0,
-        );
-        if (jsonBytes(testEnvelope) > maxBytes) {
-          itemTruncated = true;
-          break;
-        }
-        if (optTruncated) itemTruncated = true;
-        fittedOptions.push(nextOpt);
-      }
-      if (fittedOptions.length > 0) options = fittedOptions;
-      if (fittedOptions.length < totalOptions) {
-        optionsTruncated = totalOptions - fittedOptions.length;
-        itemTruncated = true;
-      }
+    const options: PendingQuestionOptionSummary[] = [];
+    for (const o of totalOptions > 0 ? q.options!.slice(0, MAX_OPTIONS_PER_QUESTION) : []) {
+      const label = cut.text(String(o.label ?? ''), MAX_OPTION_LABEL_CHARS);
+      const description = cut.optional(o.description, MAX_OPTION_DESC_CHARS);
+      const nextOpt: PendingQuestionOptionSummary = { label, ...(description !== undefined && { description }) };
+      const remainingOpts = totalOptions - (options.length + 1);
+      const testItem: PendingQuestionItemSummary = {
+        ...baseItem,
+        options: [...options, nextOpt],
+        ...(remainingOpts > 0 && { optionsTruncated: remainingOpts }),
+      };
+      if (jsonBytes(summaryOf([...questions, testItem], cut.truncated || remainingOpts > 0)) > maxBytes) break;
+      options.push(nextOpt);
     }
-
-    if (itemTruncated) truncated = true;
+    const optionsTruncated = totalOptions - options.length;
+    if (optionsTruncated > 0) cut.truncated = true;
     questions.push({
       ...baseItem,
-      ...(options !== undefined && { options }),
-      ...(optionsTruncated !== undefined && { optionsTruncated }),
+      ...(options.length > 0 && { options }),
+      ...(optionsTruncated > 0 && { optionsTruncated }),
     });
   }
-
-  const questionsTruncated = rawQuestions.length > questions.length ? rawQuestions.length - questions.length : undefined;
-  return buildSummaryEnvelope(questions, routedName, questionsTruncated, truncated);
+  return summaryOf(questions, cut.truncated);
 }
 
 /** Summarize one permission_request event into a bounded (<= maxBytes UTF-8), secret-scrubbed, strictly read-only structure. */
@@ -505,38 +431,21 @@ export function summarizePermissionRequest(
 ): PendingPermissionSummary | undefined {
   const data = event.data;
   if (!data || typeof data.title !== 'string' || !data.title) return undefined;
-  let truncated = false;
-  const titleRes = scrubAndBound(data.title, MAX_TITLE_CHARS, scrubStructuredDetail);
-  if (titleRes.truncated) truncated = true;
-
-  let description: string | undefined;
-  if (typeof data.description === 'string' && data.description) {
-    const descRes = scrubAndBound(data.description, MAX_DESCRIPTION_CHARS, scrubStructuredDetail);
-    if (descRes.truncated) truncated = true;
-    if (descRes.text !== titleRes.text) description = descRes.text;
-  }
-
-  let reason: string | undefined;
-  if (typeof data.reason?.summary === 'string' && data.reason.summary) {
-    const reasonRes = scrubAndBound(data.reason.summary, MAX_REASON_CHARS, scrubStructuredDetail);
-    if (reasonRes.truncated) truncated = true;
-    reason = reasonRes.text;
-  }
-
-  const detailRes = buildPermissionDetail(data);
-  if (detailRes.truncated) truncated = true;
-
-  const toolName = typeof data.toolName === 'string' && data.toolName
-    ? scrubAndBound(data.toolName, MAX_HEADER_CHARS, scrubStructuredDetail).text
-    : undefined;
+  const cut = textCutter(scrubStructuredDetail);
+  const title = cut.text(data.title, MAX_TITLE_CHARS);
+  const description = cut.optional(data.description, MAX_DESCRIPTION_CHARS);
+  const reason = cut.optional(data.reason?.summary, MAX_REASON_CHARS);
+  const detail = permissionDetail(data, cut);
+  // A shortened tool name does not mark the summary as truncated.
+  const toolName = textCutter(scrubStructuredDetail).optional(data.toolName, MAX_HEADER_CHARS);
 
   const summary: PendingPermissionSummary = {
-    title: titleRes.text,
+    title,
     ...(toolName && { toolName }),
-    ...(description && { description }),
+    ...(description && description !== title && { description }),
     ...(reason && { reason }),
-    ...(detailRes.detail && { detail: detailRes.detail }),
-    ...(truncated && { truncated: true }),
+    ...(detail && { detail }),
+    ...(cut.truncated && { truncated: true }),
   };
 
   if (jsonBytes(summary) <= maxBytes) return summary;
@@ -565,16 +474,13 @@ export function summarizePermissionRequest(
   return summary;
 }
 
-/** Build a bounded (<= 16 KiB UTF-8), secret-scrubbed pendingQuestions summary list for read-only MCP/Annex consumers. */
-export function summarizePendingQuestions(
-  events: readonly Extract<ChatEvent, { type: 'question' }>[],
-): PendingQuestionSummary[] {
-  const out: PendingQuestionSummary[] = [];
+function summarizePending<E, S>(events: readonly E[], summarize: (event: E, maxBytes: number) => S | undefined): S[] {
+  const out: S[] = [];
   for (const event of events.slice(0, MAX_PENDING_ITEMS)) {
     const currentBytes = jsonBytes(out);
     const remaining = MAX_SUMMARY_BYTES - currentBytes - (out.length > 0 ? 1 : 0);
     if (remaining < 128) break;
-    const summary = summarizeQuestionEvent(event, remaining);
+    const summary = summarize(event, remaining);
     if (!summary) continue;
     if (jsonBytes([...out, summary]) > MAX_SUMMARY_BYTES) break;
     out.push(summary);
@@ -582,19 +488,16 @@ export function summarizePendingQuestions(
   return out;
 }
 
+/** Build a bounded (<= 16 KiB UTF-8), secret-scrubbed pendingQuestions summary list for read-only MCP/Annex consumers. */
+export function summarizePendingQuestions(
+  events: readonly Extract<ChatEvent, { type: 'question' }>[],
+): PendingQuestionSummary[] {
+  return summarizePending(events, summarizeQuestionEvent);
+}
+
 /** Build a bounded (<= 16 KiB UTF-8), secret-scrubbed pendingPermissions summary list for read-only MCP/Annex consumers. */
 export function summarizePendingPermissions(
   events: readonly Extract<ChatEvent, { type: 'permission_request' }>[],
 ): PendingPermissionSummary[] {
-  const out: PendingPermissionSummary[] = [];
-  for (const event of events.slice(0, MAX_PENDING_ITEMS)) {
-    const currentBytes = jsonBytes(out);
-    const remaining = MAX_SUMMARY_BYTES - currentBytes - (out.length > 0 ? 1 : 0);
-    if (remaining < 128) break;
-    const summary = summarizePermissionRequest(event, remaining);
-    if (!summary) continue;
-    if (jsonBytes([...out, summary]) > MAX_SUMMARY_BYTES) break;
-    out.push(summary);
-  }
-  return out;
+  return summarizePending(events, summarizePermissionRequest);
 }

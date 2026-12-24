@@ -33,13 +33,7 @@ vi.mock('./fs-utils', () => ({
   pathExists: vi.fn(),
 }));
 
-const mockBadgeSettings = { enabled: true, pluginBadges: true, projectRailBadges: true };
 const mockSoundSettings = { activePack: null, eventSettings: {} };
-
-vi.mock('./badge-settings', () => ({
-  getSettings: vi.fn(() => ({ ...mockBadgeSettings })),
-  saveSettings: vi.fn(),
-}));
 
 vi.mock('./sound-service', () => ({
   getSettings: vi.fn(() => ({ ...mockSoundSettings })),
@@ -54,8 +48,7 @@ vi.mock('./log-service', () => ({
 import * as fsp from 'fs/promises';
 import { appLog } from './log-service';
 import { pathExists } from './fs-utils';
-import { list, add, peekProjectsChecked, remove, update, reorder, readIconData, setIcon, saveCroppedIcon, removeIconFile, writeIconFile, onProjectsChanged, projectRegistryMutationState } from './project-store';
-import { getSettings as getBadgeSettings, saveSettings as saveBadgeSettings } from './badge-settings';
+import { list, add, peekProjectsChecked, remove, update, reorder, readIconData, saveCroppedIcon, writeIconFile, onProjectsChanged, projectRegistryMutationState } from './project-store';
 import { getSettings as getSoundSettings, saveSettings as saveSoundSettings } from './sound-service';
 import { moveFinishedQuickAgents } from './finished-quick-agents-store';
 
@@ -307,8 +300,18 @@ describe('add', () => {
     vi.mocked(fsp.rename).mockImplementation(async (from: any, to: any) => {
       if (String(to) === STORE_PATH && pending.has(String(from))) content = pending.get(String(from))!;
     });
-    return { projects: () => (content ? JSON.parse(content).projects : []) };
+    return { projects: () => (content ? JSON.parse(content).projects : []), raw: () => JSON.parse(content!) };
   }
+
+  it('keeps the registry keys an older build saved, without reading or adding to them', async () => {
+    const saved = { ordinaryProjectIds: ['proj_old', 'proj_gone'], repositoryImports: [{ destination: path.resolve('/imports/done'), importId: '0'.repeat(36), agentId: 'dispatcher' }] };
+    const store = memoryStore({ version: 1, projects: [{ id: 'proj_old', name: 'old', path: '/Users/me/old' }], ...saved });
+    await add('/Users/me/new');
+    expect(store.projects()).toHaveLength(2);
+    expect(store.raw()).toMatchObject(saved);
+    await remove('proj_old');
+    expect(store.raw()).toMatchObject(saved);
+  });
 
   it('returns the existing project for a folder already registered, and writes nothing (#3236)', async () => {
     const store = memoryStore();
@@ -406,13 +409,13 @@ describe('add', () => {
         { id: 'proj_b', name: 'legacy', path: dir, color: 'rose', displayName: 'Legacy', emoji: '🛒', orchestrator: 'codex-cli' },
       ],
     });
-    vi.mocked(getBadgeSettings).mockReturnValueOnce({ ...mockBadgeSettings, projectOverrides: { proj_b: { enabled: false } } } as any);
+    vi.mocked(getSoundSettings).mockReturnValueOnce({ ...mockSoundSettings, projectOverrides: { proj_b: { activePack: 'retro' } } } as any);
 
     const projects = await list();
 
     expect(projects).toEqual([{ id: 'proj_a', name: 'legacy', path: dir, color: 'indigo', displayName: 'Legacy', emoji: '🛒', orchestrator: 'codex-cli' }]);
     expect(store.projects().map((p: { id: string }) => p.id)).toEqual(['proj_a']);
-    expect(saveBadgeSettings).toHaveBeenCalledWith(expect.objectContaining({ projectOverrides: { proj_a: { enabled: false } } }));
+    expect(saveSoundSettings).toHaveBeenCalledWith(expect.objectContaining({ projectOverrides: { proj_a: { activePack: 'retro' } } }));
     expect(moveFinishedQuickAgents).toHaveBeenCalledWith('proj_b', 'proj_a');
     expect(appLog).toHaveBeenCalledWith('core:project-store', 'warn', expect.stringContaining('Merged 1 duplicate'), expect.anything());
   });
@@ -735,47 +738,6 @@ describe('settings preservation across close/reopen', () => {
     expect(hashA).not.toBe(hashB);
   });
 
-  it('migrates badge overrides from old project ID to new ID on re-add', async () => {
-    const crypto = require('crypto');
-    const hash = crypto.createHash('sha256').update('/my-project').digest('hex').slice(0, 16);
-    const sidecarPath = path.join(BASE_DIR, `_preserved_${hash}.json`);
-
-    vi.mocked(pathExists).mockImplementation(async (p: any) => {
-      const s = String(p);
-      if (s === sidecarPath) return true;
-      if (s.includes('project-icons')) return true;
-      return false;
-    });
-    vi.mocked(fsp.readFile).mockImplementation(async (p: any) => {
-      if (String(p) === sidecarPath) return JSON.stringify({ _previousId: 'proj_old_123' });
-      return '';
-    });
-    vi.mocked(fsp.readdir).mockResolvedValue([]);
-    vi.mocked(fsp.writeFile).mockResolvedValue(undefined);
-
-    // Badge settings have an override for the old project ID
-    const badgeOverrides = { enabled: false, pluginBadges: false };
-    vi.mocked(getBadgeSettings).mockReturnValue({
-      enabled: true, pluginBadges: true, projectRailBadges: true,
-      projectOverrides: { proj_old_123: badgeOverrides },
-    });
-    vi.mocked(getSoundSettings).mockReturnValue({ activePack: null, eventSettings: {} as any });
-
-    const project = await add('/my-project');
-
-    // Badge settings should be saved with the override migrated to the new ID
-    expect(saveBadgeSettings).toHaveBeenCalledWith(
-      expect.objectContaining({
-        projectOverrides: expect.objectContaining({
-          [project.id]: badgeOverrides,
-        }),
-      }),
-    );
-    // Old key should be removed
-    const savedBadge = vi.mocked(saveBadgeSettings).mock.calls[0][0];
-    expect(savedBadge.projectOverrides).not.toHaveProperty('proj_old_123');
-  });
-
   it('migrates sound overrides from old project ID to new ID on re-add', async () => {
     const crypto = require('crypto');
     const hash = crypto.createHash('sha256').update('/my-project').digest('hex').slice(0, 16);
@@ -794,7 +756,6 @@ describe('settings preservation across close/reopen', () => {
     vi.mocked(fsp.readdir).mockResolvedValue([]);
     vi.mocked(fsp.writeFile).mockResolvedValue(undefined);
 
-    vi.mocked(getBadgeSettings).mockReturnValue({ enabled: true, pluginBadges: true, projectRailBadges: true });
     const soundOverride = { activePack: 'retro-sounds' };
     vi.mocked(getSoundSettings).mockReturnValue({
       activePack: null, eventSettings: {} as any,
@@ -820,7 +781,6 @@ describe('settings preservation across close/reopen', () => {
 
     await add('/brand-new-project');
 
-    expect(saveBadgeSettings).not.toHaveBeenCalled();
     expect(saveSoundSettings).not.toHaveBeenCalled();
   });
 });
@@ -1209,36 +1169,6 @@ describe('filesystem error handling', () => {
     await expect(update('proj_1', { name: 'New' })).rejects.toThrow('EACCES');
   });
 
-  it('readdir failure in removeIconFile is silently caught', async () => {
-    vi.mocked(fsp.readdir).mockRejectedValue(new Error('ENOENT: no such file or directory'));
-    vi.mocked(fsp.writeFile).mockResolvedValue(undefined);
-
-    // Should not throw
-    await expect(removeIconFile('proj_1')).resolves.not.toThrow();
-  });
-
-  it('unlink failure in removeIconFile is silently caught', async () => {
-    vi.mocked(fsp.readdir).mockResolvedValue(['proj_1.png'] as any);
-    vi.mocked(fsp.unlink).mockRejectedValue(new Error('EPERM: operation not permitted'));
-    vi.mocked(fsp.writeFile).mockResolvedValue(undefined);
-    vi.mocked(pathExists).mockResolvedValue(true);
-
-    // The function catches errors from the icons dir operations
-    await expect(removeIconFile('proj_1')).resolves.not.toThrow();
-  });
-
-  it('copyFile failure in setIcon propagates error', async () => {
-    const store = {
-      version: 1,
-      projects: [{ id: 'proj_icon', name: 'Test', path: '/test' }],
-    };
-    mockStoreFile(store);
-    vi.mocked(fsp.writeFile).mockResolvedValue(undefined);
-    vi.mocked(fsp.copyFile).mockRejectedValue(new Error('ENOENT: source file not found'));
-
-    await expect(setIcon('proj_icon', '/missing/image.png')).rejects.toThrow('ENOENT');
-  });
-
   it('copy failure during icon preservation is silently caught', async () => {
     const store = {
       version: 1,
@@ -1290,76 +1220,6 @@ describe('filesystem error handling', () => {
   });
 });
 
-// ── setIcon edge cases ─────────────────────────────────────────────────
-
-describe('setIcon', () => {
-  beforeEach(() => {
-    vi.clearAllMocks();
-    vi.mocked(fsp.mkdir).mockResolvedValue(undefined);
-    vi.mocked(fsp.readdir).mockResolvedValue([]);
-    vi.mocked(fsp.writeFile).mockResolvedValue(undefined);
-    vi.mocked(fsp.copyFile).mockResolvedValue(undefined);
-  });
-
-  it('copies file and updates project icon field', async () => {
-    const store = {
-      version: 1,
-      projects: [{ id: 'proj_si', name: 'Test', path: '/test' }],
-    };
-    mockStoreFile(store);
-
-    let writtenData = '';
-    vi.mocked(fsp.writeFile).mockImplementation(async (p: any, data: any) => {
-      // Capture JSON string writes (projects.json writes)
-      if (typeof data === 'string' && data.includes('version')) writtenData = String(data);
-    });
-    vi.mocked(fsp.rename).mockResolvedValue(undefined);
-    vi.mocked(fsp.copyFile).mockResolvedValue(undefined);
-
-    const filename = await setIcon('proj_si', '/tmp/icon.png');
-    expect(filename).toMatch(/^proj_si\.[0-9a-f.-]+\.png$/);
-    expect(vi.mocked(fsp.copyFile)).toHaveBeenCalled();
-
-    const result = JSON.parse(writtenData);
-    expect(result.projects[0].icon).toBe(filename);
-  });
-
-  it('keeps the old image while staging the new one', async () => {
-    const store = {
-      version: 1,
-      projects: [{ id: 'proj_replace', name: 'Test', path: '/test', icon: 'proj_replace.jpg' }],
-    };
-    mockStoreFile(store);
-    vi.mocked(fsp.readdir).mockResolvedValue(['proj_replace.jpg'] as any);
-
-    await setIcon('proj_replace', '/tmp/new-icon.png');
-    expect(vi.mocked(fsp.unlink)).not.toHaveBeenCalled();
-    expect(vi.mocked(fsp.copyFile)).toHaveBeenCalled();
-  });
-
-  it('uses source file extension', async () => {
-    const store = {
-      version: 1,
-      projects: [{ id: 'proj_ext', name: 'Test', path: '/test' }],
-    };
-    mockStoreFile(store);
-
-    const filename = await setIcon('proj_ext', '/tmp/icon.webp');
-    expect(filename).toMatch(/^proj_ext\.[0-9a-f.-]+\.webp$/);
-  });
-
-  it('defaults to .png when source has no extension', async () => {
-    const store = {
-      version: 1,
-      projects: [{ id: 'proj_noext', name: 'Test', path: '/test' }],
-    };
-    mockStoreFile(store);
-
-    const filename = await setIcon('proj_noext', '/tmp/icon');
-    expect(filename).toMatch(/^proj_noext\.[0-9a-f.-]+\.png$/);
-  });
-});
-
 describe('atomic image and emoji selection', () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -1369,10 +1229,9 @@ describe('atomic image and emoji selection', () => {
     vi.mocked(fsp.rename).mockResolvedValue(undefined);
     vi.mocked(fsp.copyFile).mockResolvedValue(undefined);
   });
-  it.each(['file', 'crop'] as const)('atomically replaces a project emoji with a %s image', async kind => {
+  it('atomically replaces a project emoji with a cropped image', async () => {
     mockStoreFile({ version: 1, projects: [{ id: 'proj_pair', name: 'Pair', path: '/pair', emoji: '🛰️' }] });
-    const filename = kind === 'file' ? await setIcon('proj_pair', '/tmp/image.png')
-      : await saveCroppedIcon('proj_pair', 'data:image/png;base64,aW1hZ2U=');
+    const filename = await saveCroppedIcon('proj_pair', 'data:image/png;base64,aW1hZ2U=');
     const writes = vi.mocked(fsp.writeFile).mock.calls.filter(call => path.basename(String(call[0])).startsWith('.projects.json.tmp-')
       && typeof call[1] === 'string' && call[1].includes('"version"'));
     expect(writes.length).toBeGreaterThan(0);
@@ -1438,6 +1297,18 @@ describe('saveCroppedIcon', () => {
 
     // Always saves as .png regardless of source format
     expect(filename).toMatch(/^proj_webp\.[0-9a-f.-]+\.png$/);
+  });
+
+  it('keeps the old image while staging the new one', async () => {
+    const store = {
+      version: 1,
+      projects: [{ id: 'proj_replace', name: 'Test', path: '/test', icon: 'proj_replace.jpg' }],
+    };
+    mockStoreFile(store);
+    vi.mocked(fsp.readdir).mockResolvedValue(['proj_replace.jpg'] as any);
+
+    await saveCroppedIcon('proj_replace', 'data:image/png;base64,aW1hZ2U=');
+    expect(vi.mocked(fsp.unlink)).not.toHaveBeenCalled();
   });
 
   it('updates project icon field in store', async () => {
@@ -1771,51 +1642,17 @@ describe('readIconData — path traversal protection', () => {
 
 // ── LB-SP-005: migrateProjectOverrides is awaited before add() returns ────
 
-describe('LB-SP-005: add() awaits badge/sound saves before returning', () => {
+describe('LB-SP-005: add() awaits the sound save before returning', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     vi.mocked(fsp.writeFile).mockResolvedValue(undefined);
     vi.mocked(fsp.mkdir).mockResolvedValue(undefined);
   });
 
-  it('add() resolves only after saveBadgeSettings completes', async () => {
-    // Verify ordering: add() must not resolve before saveBadgeSettings finishes.
+  it('add() resolves only after saveSoundSettings completes', async () => {
+    // Verify ordering: add() must not resolve before saveSoundSettings finishes.
     // We use setImmediate (macrotask boundary) inside the mock so that any code NOT
     // awaiting the save promise would resolve add() before 'save-completed' is recorded.
-    const crypto = require('crypto');
-    const hash = crypto.createHash('sha256').update('/lb-sp-005').digest('hex').slice(0, 16);
-    const sidecarPath = path.join(BASE_DIR, `_preserved_${hash}.json`);
-
-    vi.mocked(pathExists).mockImplementation(async (p: any) => {
-      const s = String(p);
-      if (s === sidecarPath) return true;
-      if (s.includes('project-icons')) return true;
-      return false;
-    });
-    vi.mocked(fsp.readFile).mockImplementation(async (p: any) => {
-      if (String(p) === sidecarPath) return JSON.stringify({ _previousId: 'proj_old_sp005' });
-      return '';
-    });
-    vi.mocked(fsp.readdir).mockResolvedValue([]);
-
-    vi.mocked(getBadgeSettings).mockReturnValue({
-      enabled: true, pluginBadges: true, projectRailBadges: true,
-      projectOverrides: { proj_old_sp005: { enabled: false, pluginBadges: false } },
-    });
-
-    const events: string[] = [];
-    vi.mocked(saveBadgeSettings).mockImplementation(async () => {
-      events.push('save-started');
-      await new Promise<void>((resolve) => setImmediate(resolve));
-      events.push('save-completed');
-    });
-
-    await add('/lb-sp-005');
-
-    expect(events).toEqual(['save-started', 'save-completed']);
-  });
-
-  it('add() resolves only after saveSoundSettings completes', async () => {
     const crypto = require('crypto');
     const hash = crypto.createHash('sha256').update('/lb-sp-005-sound').digest('hex').slice(0, 16);
     const sidecarPath = path.join(BASE_DIR, `_preserved_${hash}.json`);
@@ -1832,7 +1669,6 @@ describe('LB-SP-005: add() awaits badge/sound saves before returning', () => {
     });
     vi.mocked(fsp.readdir).mockResolvedValue([]);
 
-    vi.mocked(getBadgeSettings).mockReturnValue({ enabled: true, pluginBadges: true, projectRailBadges: true });
     vi.mocked(getSoundSettings).mockReturnValue({
       activePack: null, eventSettings: {} as any,
       projectOverrides: { proj_old_sp005s: { activePack: 'retro' } },
@@ -2513,7 +2349,6 @@ describe('a read that fails is not a damaged file (#4474)', () => {
     vi.resetAllMocks();
     files = new Map();
     failing = new Map();
-    vi.mocked(getBadgeSettings).mockReturnValue({ ...mockBadgeSettings } as any);
     vi.mocked(getSoundSettings).mockReturnValue({ ...mockSoundSettings } as any);
     vi.mocked(pathExists).mockImplementation(async (p: any) => files.has(String(p)));
     vi.mocked(fsp.mkdir).mockResolvedValue(undefined);

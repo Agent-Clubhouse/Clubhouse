@@ -22,7 +22,7 @@ const fx = vi.hoisted(() => ({
   alive: new Set<string>(),
   sent: [] as Array<{ agentId: string; text: string }>,
   agentConfigListeners: new Set<() => void>(),
-  wake: vi.fn(async () => false),
+  wake: vi.fn(async () => ({ delivered: false, outcome: 'pre_write_refused' })),
 }));
 
 vi.mock('electron', () => ({ app: { isPackaged: false, getPath: () => fx.home } }));
@@ -158,7 +158,7 @@ describe('delivery identity primitives (slice A)', () => {
     fx.sent.length = 0;
     fx.agentConfigListeners.clear();
     fx.wake.mockReset();
-    fx.wake.mockResolvedValue(false);
+    fx.wake.mockResolvedValue({ delivered: false, outcome: 'pre_write_refused' });
     bindingManager._resetForTesting();
     await restart();
   });
@@ -178,15 +178,15 @@ describe('delivery identity primitives (slice A)', () => {
       const inc1 = raw.boardIncarnation!;
 
       await restart();
-      expect(await groupProjectHost.boardIncarnationOf(gp1.id)).toBe(inc1);
+      expect((await groupProjectHost.deliveryIdentity(gp1.id)).boardIncarnation).toBe(inc1);
 
       const gp2 = await groupProjectHost.create('Board Two');
-      expect(await groupProjectHost.boardIncarnationOf(gp2.id)).not.toBe(inc1);
+      expect((await groupProjectHost.deliveryIdentity(gp2.id)).boardIncarnation).not.toBe(inc1);
 
       await groupProjectHost.post(gp1.id, 'user', 'general', 'hello');
-      expect(await groupProjectHost.boardIncarnationOf(gp1.id)).toBe(inc1);
+      expect((await groupProjectHost.deliveryIdentity(gp1.id)).boardIncarnation).toBe(inc1);
       await groupProjectHost.clearAll(gp1.id);
-      const afterClear = await groupProjectHost.boardIncarnationOf(gp1.id);
+      const afterClear = (await groupProjectHost.deliveryIdentity(gp1.id)).boardIncarnation;
       expect(isValidBoardIncarnation(afterClear)).toBe(true);
       expect(afterClear).not.toBe(inc1);
     });
@@ -257,13 +257,13 @@ describe('delivery identity primitives (slice A)', () => {
       }
 
       expect((await groupProjectHost.get('gp_remote_1'))?.deliveryHold).toBeUndefined();
-      expect(await groupProjectHost.boardIncarnationOf('gp_remote_1')).toBe(validInc);
+      expect((await groupProjectHost.deliveryIdentity('gp_remote_1')).boardIncarnation).toBe(validInc);
       expect(fx.sent[0].agentId).toBe('dev');
 
       // Re-pair P1 -> P2 preserves the persisted boardIncarnation on disk.
       await seedPairedPeers(() => FP_REPLICA);
       await restart();
-      expect(await groupProjectHost.boardIncarnationOf('gp_remote_1')).toBe(validInc);
+      expect((await groupProjectHost.deliveryIdentity('gp_remote_1')).boardIncarnation).toBe(validInc);
       stopWatch();
     });
 
@@ -278,7 +278,7 @@ describe('delivery identity primitives (slice A)', () => {
       // Authoritative host rotated incarnation (e.g. clearAll): replica adopts it and shows hostNotice.
       response = { v: 1, projects: [makeSnapshot({ seq: 6, boardIncarnation: incB, messages: [] })], unchanged: [], tombstones: [] };
       await groupProjectHost.syncFrom(FP_HOST);
-      expect(await groupProjectHost.boardIncarnationOf('gp_remote_1')).toBe(incB);
+      expect((await groupProjectHost.deliveryIdentity('gp_remote_1')).boardIncarnation).toBe(incB);
       expect((await groupProjectHost.get('gp_remote_1'))?.hostNotice).toBe('Board was cleared on the host.');
       expect((await groupProjectHost.deliveryIdentity('gp_remote_1')).hold).toBeNull();
 
@@ -494,7 +494,7 @@ describe('delivery identity primitives (slice A)', () => {
     it('uses wakeForGroupPost when resuming asleep direct mentions after a hold clears', async () => {
       const gp = await groupProjectHost.create('Wake On Resume');
       vi.spyOn(groupProjectHost, 'resolveMembers').mockResolvedValue([{ address: 'dev', name: 'dev', projectId: 'proj_1' }]);
-      fx.wake.mockResolvedValue(true);
+      fx.wake.mockResolvedValue({ delivered: true, outcome: 'delivered' });
 
       const stopDelivery = watchGroupProjectDelivery();
       vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });

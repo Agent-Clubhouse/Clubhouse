@@ -88,7 +88,6 @@ import {
   _setSkillsDeliveryRaceHooksForTesting,
   quickRunSetup,
   removeManagedClaudeExcludes,
-  resolveManagedMcpServers,
   SKILLS_MANIFEST,
 } from './delivery';
 import { uncommittedPorcelain } from '../clubhouse-owned-files';
@@ -625,7 +624,6 @@ describe('deliverManagedSetup', () => {
     await user(() => deliverManagedSetup({ service, projectPath: project, agent, provider: provider() }));
     const json = JSON.parse(fs.readFileSync(path.join(agent.worktreePath!, '.mcp.json'), 'utf-8'));
     expect(json).toEqual({ mcpServers: { workiq: { command: 'npx', args: ['-y', 'workiq-mcp'], env_vars: ['WORKIQ_TENANT'] } } });
-    expect(await user(() => resolveManagedMcpServers(service, agent))).toEqual(json.mcpServers);
     fs.rmSync(path.join(agent.worktreePath!, '.mcp.json'));
     await user(() => deliverManagedSetup({ service, projectPath: project, agent, provider: provider({ settingsFormat: 'toml', mcpConfigFile: '.codex/config.toml' }) }));
     expect(fs.existsSync(path.join(agent.worktreePath!, '.codex', 'config.toml'))).toBe(false);

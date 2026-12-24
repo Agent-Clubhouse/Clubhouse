@@ -4,7 +4,6 @@
  * bundle and must not pull the SDK chunk in.
  */
 import type {
-  ERROR_TYPES,
   EventName,
   MetricName,
   Outcome,
@@ -12,27 +11,12 @@ import type {
   TelAttr,
   TelemetryLevel,
 } from '../../shared/telemetry/attributes';
+import type { ErrorType, FlowExtras, FlowOptions, SpanHandle } from '../../shared/telemetry/flow';
 import { stableErrorTypeName } from '../../shared/telemetry/error-type-name';
 import type { PreviewItem } from './preview-tee';
 
-export type ErrorType = (typeof ERROR_TYPES)[number];
-
-export interface SpanHandle {
-  set(...attrs: TelAttr[]): void;
-}
-
-export interface FlowOptions {
-  attrs?: TelAttr[];
-  /** Marks the flow `cancelled` if it aborts before `fn` settles. */
-  signal?: AbortSignal;
-}
-
-/** Return-value classification for flows that fail without throwing. */
-export type Classification = 'ok' | { error: ErrorType } | { outcome: Exclude<Outcome, 'error'> };
-
-export interface FlowExtras<T> {
-  classify?: (result: Awaited<T>) => Classification;
-}
+export { NOOP_SPAN } from '../../shared/telemetry/flow';
+export type { Classification, ErrorType, FlowExtras, FlowOptions, SpanHandle } from '../../shared/telemetry/flow';
 
 /** Bridged appLog records keep their level (spec §6.6); events default to info. */
 export type EventSeverity = 'info' | 'warn' | 'error' | 'fatal';
@@ -46,7 +30,7 @@ export interface EventOptions {
   /**
    * Detail for the local record only (#2920): short words, ids, booleans and
    * whole numbers, held to `sanitizeLocalDetail`. Never handed to the SDK, so
-   * no export destination or backfill gets it.
+   * no export destination gets it.
    */
   detail?: LocalDetail;
   /** Opaque ids for the local record's detail, written hashed with the same salt as `hash` attributes. */
@@ -134,39 +118,6 @@ export interface TelemetryRuntime {
   destinationHealth(): Record<string, DestinationHealthRecord>;
   forceFlush(timeoutMs: number): Promise<void>;
   shutdown(timeoutMs: number): Promise<void>;
-  /**
-   * Send recorded lines (one run's, in file order) to one destination (#2920 backfill):
-   * through the record converter (replay.ts), the destination's own level, filters,
-   * error-tail rule and exporters, as live data would go. Never to another destination.
-   */
-  replay?(destinationId: string, lines: readonly string[], opts?: ReplayRunOptions): Promise<ReplayReport>;
-}
-
-export interface ReplayRunOptions {
-  /** Stops between batches; what was already sent stays sent. */
-  signal?: AbortSignal;
-  /** The most of each signal one call sends (defaults to the session caps). */
-  maxSpans?: number;
-  maxLogs?: number;
-  /**
-   * When a run is sent in slices: the traces in the whole run that failed, so the
-   * error-tail rule decides as it would for the whole run, and an opaque state the
-   * runtime keeps cumulative totals in. Pass a new state for each run.
-   */
-  errorTraceIds?: ReadonlySet<string>;
-  state?: { totals?: unknown };
-}
-
-export interface ReplayReport {
-  ok: boolean;
-  reason?: 'not_enabled' | 'cancelled' | 'export_failed';
-  spans: number;
-  logs: number;
-  metricPoints: number;
-  /** Converted items the destination's level or filters didn't take, or past the limits. */
-  filtered: number;
-  /** Lines that didn't convert: policy withheld, diag, bookkeeping, unknown or unreadable. */
-  skipped: number;
 }
 
 /**
@@ -188,8 +139,6 @@ export interface LocalTelemetrySink {
   /** Write what is queued synchronously, for an OS shutdown that won't wait (#2335). */
   flushSync?(): void;
 }
-
-export const NOOP_SPAN: SpanHandle = { set: () => {} };
 
 const ERROR_TYPE_TAG = Symbol.for('clubhouse.telemetry.error_type');
 

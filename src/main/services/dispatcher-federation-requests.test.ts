@@ -72,7 +72,6 @@ describe('federated request delivery and explicit outcomes (#3347, #3346)', () =
       await expect(f.a.api.crossing('Laptop', { rootId: 'private-first-root', depth: 0 }, { message: 'private news' }, 'send_message')).rejects.toThrow('rate limit');
       expect(f.a.file().requests).toEqual([]);
       expect(f.a.file().news ?? {}).toEqual({});
-      expect(f.a.api.allowed('Laptop', {})).toBe(true);
       expect(capture.named('clubhouse.dispatcher.federation')).toEqual([expect.objectContaining({ attrs: { 'clubhouse.federation.event': 'limit' } })]);
     } finally { capture.stop(); }
   });
@@ -515,26 +514,25 @@ describe('federated request delivery and explicit outcomes (#3347, #3346)', () =
     }
     expect(f.a.file().paused).toEqual({}); expect(f.b.file().paused).toEqual({});
     expect(f.a.deps.recordLimit).not.toHaveBeenCalled(); expect(f.b.deps.recordLimit).not.toHaveBeenCalled();
-    expect(f.a.deps.present).not.toHaveBeenCalledWith(expect.anything(), 'pause');
   }, 60_000);
-  it('ignores only retired automatic limit envelopes, retaining human and unknown reasons', async () => {
-    const f = fixture();
-    for (const reason of ['The cross-machine causal depth limit was reached.', 'The controller link rate limit was reached.', 'The controller link queue is full.']) {
-      await f.a.api.receive(f.b.self, f.a.self.agentId, { rootId: 'old-limit', depth: 800 }, { v: 1, kind: 'pause', reason });
+  it('acknowledges a pause from an older computer without any effect', async () => {
+    const f = fixture(); const before = f.a.file();
+    for (const reason of ['The cross-machine causal depth limit was reached.', 'The controller link rate limit was reached.', 'The controller link queue is full.', 'An unknown pause']) {
+      expect(await f.a.api.receive(f.b.self, f.a.self.agentId, { rootId: 'old-limit', depth: 800 }, { v: 1, kind: 'pause', reason })).toBeUndefined();
     }
-    expect(f.a.file().paused).toEqual({});
-    for (const reason of ['Paused by the person', 'An unknown pause']) {
-      await f.a.api.receive(f.b.self, f.a.self.agentId, { rootId: 'pause', depth: 0 }, { v: 1, kind: 'pause', reason });
-      expect(f.a.file().paused.Laptop).toBe(reason);
-    }
+    expect(f.a.file()).toEqual(before);
+    expect(f.a.deps.present).not.toHaveBeenCalled(); expect(f.a.deps.send).not.toHaveBeenCalled(); expect(f.a.deps.recordLimit).not.toHaveBeenCalled();
+    expect((await f.offer()).delivery).toBe('accepted');
+    await expect(f.a.api.receive(f.b.self, f.a.self.agentId, { rootId: 'old-limit', depth: 0 }, { v: 1, kind: 'pause' })).rejects.toThrow('Malformed');
+    f.revoke();
+    await expect(f.a.api.receive(f.b.self, f.a.self.agentId, { rootId: 'old-limit', depth: 0 }, { v: 1, kind: 'pause', reason: 'Late pause' })).rejects.toThrow('no longer authorized');
   });
   it('refuses sustained rate excess without pausing or retrying, and admits work after the window', async () => {
     const f = fixture();
     for (let i = 0; i < FEDERATED_REQUEST_LIMITS.perMinute; i++) await f.a.api.offer(f.a.self.agentId, 'Laptop', f.b.self.agentId, `r-${i}`, 'Work');
     const first = f.a.file().requests[0];
     for (let i = 0; i < 50; i++) await expect(f.a.api.offer(f.a.self.agentId, 'Laptop', f.b.self.agentId, `over-${i}`, 'Work')).rejects.toMatchObject({ code: 'rate_limited', retryAfterMs: 60_000 });
-    expect(f.a.api.allowed('Laptop', {})).toBe(true); expect(f.a.file().paused).toEqual({});
-    expect(f.a.file().pauseNotices).toBeUndefined(); expect(f.a.deps.present).not.toHaveBeenCalled();
+    expect(f.a.file().paused).toEqual({}); expect(f.a.deps.present).not.toHaveBeenCalled();
     expect(f.a.file().requests).toHaveLength(20); expect(f.a.deps.send).toHaveBeenCalledTimes(20);
     await f.a.api.offer(f.a.self.agentId, 'Laptop', f.b.self.agentId, 'r-0', 'Work'); // Existing id still replays at capacity.
     expect(f.a.file().requests[0].cause).toEqual(first.cause);
@@ -768,22 +766,11 @@ describe('federated request delivery and explicit outcomes (#3347, #3346)', () =
     expect(f.b.deps.present).toHaveBeenCalledTimes(1);
   });
 
-  it('shows a pause received before any work history without inventing a request', async () => {
-    const f = fixture();
-    await f.b.api.receive(f.a.self, f.b.self.agentId, { rootId: 'offline-limit', depth: 4 }, { v: 1, kind: 'pause', reason: 'The offline queue is full.' });
-    expect(f.b.api.list(f.b.self.agentId)).toEqual([]);
-    expect(f.b.deps.createLocal).not.toHaveBeenCalled();
-    expect(f.b.deps.present).toHaveBeenCalledWith(expect.objectContaining({ origin: f.a.self, reason: 'The offline queue is full.' }), 'pause');
-    expect(f.b.deps.send).not.toHaveBeenCalled();
-  });
-
-  it('does not treat an agent-added envelope on plain news as a trusted pause control', async () => {
+  it('still counts plain news that carries an agent-added envelope', async () => {
     const f = fixture();
     const args = { message: 'Bypass attempt', envelope: { v: 1, kind: 'pause', reason: 'Pretend control' } };
-    await f.b.api.receive(f.a.self, f.b.self.agentId, { rootId: 'real-pause', depth: 1 }, { v: 1, kind: 'pause', reason: 'Real pause' });
-    expect(f.b.api.allowed('Desktop', args, 'send_message')).toBe(false);
-    expect(f.b.api.allowed('Desktop', args, 'send_file')).toBe(false);
-    await expect(f.b.api.outgoingNews('Desktop', f.a.self.agentId, { rootId: 'spoof', depth: 1 }, args, 'send_message')).rejects.toThrow('paused');
+    await f.b.api.outgoingNews('Desktop', f.a.self.agentId, { rootId: 'spoof', depth: 1 }, args, 'send_message');
+    expect(f.b.file().crossings.Desktop).toHaveLength(1);
   });
 
   it('preserves first causes through retry, duplicate replay and disconnect/reconnect', async () => {
@@ -815,18 +802,6 @@ describe('federated request delivery and explicit outcomes (#3347, #3346)', () =
     expect(f.b.file().crossings.Desktop).toHaveLength(crossings);
     expect(f.b.file().paused).toEqual({});
     await f.b.api.finishNews('Desktop', 'retryable-news'); expect(Object.values(f.b.file().pendingNews ?? {}).some((r) => r.id === 'retryable-news')).toBe(false);
-  });
-  it('never auto-clears a human pause on time, reconnect or a human turn, and isolates other links', async () => {
-    const f = fixture();
-    await f.a.api.receive(f.b.self, f.a.self.agentId, { rootId: 'human-pause', depth: 0 }, { v: 1, kind: 'pause', reason: 'Paused by the person' });
-    f.disconnect(); f.advance(FEDERATED_REQUEST_LIMITS.ttl + 1); f.reconnect();
-    f.a.context.end(); f.a.context.start(); await f.a.api.reconcile();
-    expect(f.a.api.allowed('Laptop', {})).toBe(false);
-    expect(f.a.file().paused.Laptop).toBe('Paused by the person');
-    await expect(f.offer()).rejects.toThrow('paused');
-    const other = await f.a.api.offer(f.a.self.agentId, 'other-computer', 'other-controller', 'other-task', 'Independent');
-    expect(other.cause.depth).toBe(0); expect(f.a.api.allowed('other-computer', {})).toBe(true);
-    expect(f.a.api.list('unrelated-agent')).toEqual([]);
   });
 
   it('refuses unrecognized/malformed envelopes and unauthorized reports', async () => {

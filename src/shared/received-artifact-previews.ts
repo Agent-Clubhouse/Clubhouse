@@ -54,20 +54,6 @@ export interface ReceivedArtifactPreviewMetadata {
   typeMismatch?: boolean;
   previewUnavailableReason?: PreviewUnavailableReason;
 }
-export interface ReceivedArtifactFilePreview {
-  kind: 'text' | 'image' | 'pdf' | 'other'; name: string; size: number;
-  mimeType?: string; text?: string; base64?: string; truncated?: boolean; tooLarge?: boolean;
-}
-export type ReceivedArtifactPreview = (ReceivedArtifactFilePreview | ZipListingPreview) & ReceivedArtifactPreviewMetadata;
 export type NativeReceivedArtifactPreview = ChatFilePreview & ReceivedArtifactPreviewMetadata;
 export type ArtifactPreviewValue = { kind: 'preview'; offer: HandoffArtifactOffer; preview: NativeReceivedArtifactPreview }
   | { kind: 'unavailable'; offer: HandoffArtifactOffer; error: 'zip_preview_unavailable'; reason: ZipPreviewRefusalReason };
-export interface ReceivedArtifactPreviewCapability {
-  version: 1; enabled: boolean;
-  listPath: typeof RECEIVED_ARTIFACT_PREVIEW_ROUTES.list;
-  contentPath: typeof RECEIVED_ARTIFACT_PREVIEW_ROUTES.content;
-  previewStagingMaxBytes: typeof RECEIVED_ARTIFACT_PREVIEW_LIMITS.stagingBytes;
-}
-export type ReceivedArtifactPreviewError =
-  | { error: 'zip_preview_unavailable'; reason: ZipPreviewRefusalReason }
-  | { error: 'invalid_query' | 'client_certificate_required' | 'authorization_revoked' | 'artifact_unavailable' | 'artifact_not_ready' | 'preview_busy' | 'content_unavailable' };

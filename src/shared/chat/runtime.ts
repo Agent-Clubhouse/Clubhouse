@@ -11,12 +11,11 @@ import type { ExecutionPolicy } from '../execution-policy';
  * `if (runtime === ...)` branches.
  *
  * `ChatDriver` / `ChatDriverSession` are what a protocol transport implements
- * (Claude Agent SDK or stream-json, Codex app-server, Copilot SDK). The
+ * (Claude Agent SDK, Codex app-server, Copilot SDK). The
  * chat runtime owns the session lifecycle, stamps envelopes, writes the
  * transcript and publishes events; drivers only translate protocol traffic.
  *
- * Definitions are shared by main and renderer; implementations and issued
- * handoff authority live in main. Brand symbols do not carry wire authority.
+ * Definitions are shared by main and renderer; implementations live in main.
  */
 
 import type { ChatCapabilities, ChatDriverId, PermissionLevel } from './capabilities';
@@ -41,85 +40,6 @@ import type {
 // ── AgentRuntime ────────────────────────────────────────────────────────────
 
 export type AgentRuntimeKind = 'pty' | 'chat';
-
-export const runtimeHandoffBrand: unique symbol = Symbol('runtime-handoff');
-export const runtimeAdmissionBrand: unique symbol = Symbol('runtime-admission');
-export const runtimeDispatchIdBrand: unique symbol = Symbol('runtime-dispatch-id');
-export const runtimeResourceIdBrand: unique symbol = Symbol('runtime-resource-id');
-export const runtimeProviderRequestIdBrand: unique symbol = Symbol('runtime-provider-request-id');
-
-export interface RuntimeDispatchId { readonly [runtimeDispatchIdBrand]: true }
-export interface RuntimeResourceId { readonly [runtimeResourceIdBrand]: true }
-export interface RuntimeProviderRequestId { readonly [runtimeProviderRequestIdBrand]: true }
-
-export type RuntimeLoss = 'unsubmitted' | 'unknown';
-export type RuntimeJournalEntryDecision = 'entered' | 'journal_owned';
-export type RuntimeEntryDecision =
-  | { kind: 'entered' }
-  | { kind: 'rejected' }
-  | { kind: 'journal_owned' };
-
-export interface RuntimeLossCommit {
-  committedOutcome: 'unsubmitted' | 'uncertain';
-}
-
-export type RuntimeLossClaim =
-  | { kind: 'journal_owned' }
-  | { kind: 'claimed'; committed: Promise<RuntimeLossCommit> };
-
-export interface RuntimeRetirementInfo {
-  candidateDisposition: RuntimeLoss | 'journal_owned';
-  firstRetirement: boolean;
-}
-
-export type RuntimeHandoffReceipt =
-  | {
-      kind: 'local_handoff';
-      dispatchId: RuntimeDispatchId;
-      resource: RuntimeResourceId;
-      boundary: 'pty_input' | 'stream_stdin' | 'sdk_input_consumed';
-    }
-  | {
-      kind: 'native_response';
-      dispatchId: RuntimeDispatchId;
-      resource: RuntimeResourceId;
-      request: RuntimeProviderRequestId;
-      provenance: 'codex_rpc' | 'verified_provider_adapter';
-    }
-  | {
-      kind: 'approved_handoff_ack';
-      dispatchId: RuntimeDispatchId;
-      resource: RuntimeResourceId;
-      request: RuntimeProviderRequestId;
-      provenance: 'codex_rpc' | 'verified_provider_adapter';
-    };
-
-export interface RuntimeAttemptHooks {
-  markEntered(): RuntimeJournalEntryDecision;
-  onLoss(outcome: RuntimeLoss): RuntimeLossClaim;
-  onReceipt(receipt: RuntimeHandoffReceipt): Promise<void>;
-}
-
-/** These brands are authoritative only for objects registered by main's coordinator. */
-export interface RuntimeHandoff {
-  readonly [runtimeHandoffBrand]: true;
-  readonly dispatchId: RuntimeDispatchId;
-  tryEnter(): RuntimeEntryDecision;
-  observe(receipt: RuntimeHandoffReceipt): Promise<void>;
-}
-
-export interface RuntimeTransportAdmission {
-  readonly [runtimeAdmissionBrand]: true;
-  readonly dispatchId: RuntimeDispatchId;
-  readonly resource: RuntimeResourceId;
-  allowed(): boolean;
-}
-
-export interface RuntimeDriverSendResult {
-  delivery: MessageDelivery;
-  receipt?: RuntimeHandoffReceipt;
-  pendingReceipt?: Promise<RuntimeHandoffReceipt>;
-}
 
 export type ActionQueueSettlement = 'delivered' | 'expired' | 'replaced' | 'dropped' | 'uncertain';
 
@@ -445,12 +365,6 @@ export interface AgentRuntime {
   respondPermission(requestId: string, optionId: string, extras?: PermissionResponseExtras): Promise<void>;
   /** Answer a pending question, keyed by question id. */
   answerQuestion(requestId: string, answers: ChatQuestionAnswers): Promise<void>;
-  /**
-   * Close a pending question without answering it, for a run with nobody to ask.
-   * Written as `question_resolved` with `cancelled: true`; with a driver that
-   * can't decline, it is answered with no answers instead. Chat runtimes only.
-   */
-  declineQuestion?(requestId: string, reason?: string): Promise<void>;
   /** True while a question is waiting for an answer. Chat runtimes only. */
   hasPendingQuestion?(requestId: string): boolean;
   /** Current unsettled approval options; excludes responses already in flight. */
@@ -545,12 +459,6 @@ export interface ChatDriverStartOptions extends ExecutionPolicy {
    * must swallow the replayed updates rather than re-emit them as new events.
    */
   resumeNativeSessionId?: string;
-  /**
-   * Continue the most recent native session in `cwd`, when no id is known (a
-   * headless run's `--continue`). Never with `resumeNativeSessionId`. Only a
-   * driver with `supportsContinueLatest` honours it; the others ignore it.
-   */
-  continueLatest?: boolean;
   /** MCP servers to attach, keyed by name (the Clubhouse bridge plus project servers). */
   mcpServers?: Record<string, unknown>;
   /**
@@ -568,21 +476,6 @@ export interface ChatDriverStartOptions extends ExecutionPolicy {
    * grant check still runs on every call. Drivers whose CLI has no such rule ignore it.
    */
   preapprovedClubhouseTools?: readonly string[];
-  /**
-   * Tool rules in the CLI's own syntax, as a headless run's `allowedTools` and
-   * `disallowedTools` (#5455). Only Claude's chat drivers forward them so
-   * far; the others ignore them. That is not always what headless does:
-   * Antigravity's headless command turns its full no-tools list into deny rules
-   * and refuses any other `disallowedTools` (providers/headless-to-chat-gaps.ts).
-   */
-  allowedTools?: readonly string[];
-  disallowedTools?: readonly string[];
-  /**
-   * False: the CLI saves no session for this run, so it can't be resumed later.
-   * Unset or true: saved as usual. Only a driver with
-   * `supportsNoSessionPersistence` honours it; the others ignore it.
-   */
-  persistSession?: boolean;
   /**
    * Offer the model every tool on every request instead of behind the CLI's
    * tool search, up to the driver's ceiling (Copilot: 120 tools in all; above
@@ -612,9 +505,6 @@ export interface ChatResumeTiming {
   /** Load request to the first replayed update; absent when the answer came first, or nothing came. */
   firstReplyMs?: number;
 }
-
-/** Bytes for an image asset a driver referenced, or why there are none. */
-export type ChatMediaAssetResult = { ok: true; bytes: Uint8Array; reason?: undefined } | { ok: false; bytes?: undefined; reason: string };
 
 /**
  * Stage at which a provider or driver proved a send attempt was NOT admitted:
@@ -700,6 +590,26 @@ export class ChatNonAdmissionError extends Error {
   }
 }
 
+/** A refusal before anything was written, bound to `attemptId`. */
+export function refusedBeforeWrite(message: string, code: ChatNonAdmissionCode, attemptId?: string): ChatNonAdmissionError {
+  return new ChatNonAdmissionError(message, { stage: 'before_write', code, attemptId });
+}
+
+/** `err` as a refusal before anything was written, bound to `attemptId`. A typed refusal keeps its own stage and code. */
+export function toPreWriteError(err: unknown, code: ChatNonAdmissionCode, attemptId?: string): ChatNonAdmissionError {
+  if (err instanceof ChatNonAdmissionError) {
+    return attemptId !== undefined && err.attemptId !== attemptId
+      ? new ChatNonAdmissionError(err.message, { stage: err.stage, code: err.code, attemptId, rpcCode: err.rpcCode, cause: err.cause ?? err })
+      : err;
+  }
+  return new ChatNonAdmissionError(err instanceof Error ? err.message : String(err), {
+    stage: 'before_write',
+    code,
+    attemptId,
+    cause: err,
+  });
+}
+
 /**
  * True when `err` is a typed ChatNonAdmissionError. When `attemptId` is given,
  * requires an exact attemptId match so foreign or untagged errors never satisfy
@@ -782,11 +692,6 @@ export interface ChatDriverSession {
   interrupt(): Promise<void>;
   respondPermission(requestId: string, optionId: string, extras?: PermissionResponseExtras): Promise<void>;
   answerQuestion(requestId: string, answers: ChatQuestionAnswers): Promise<void>;
-  /**
-   * Tell the provider nobody will answer this question. `reason` reaches the
-   * model where the provider has a place for it. Absent: the driver can't.
-   */
-  declineQuestion?(requestId: string, reason?: string): Promise<void>;
   /** A driver resolves with a level when its provider reports another one is in effect than was asked for. */
   setLevel(level: PermissionLevel): Promise<PermissionLevel | void>;
   /**
@@ -802,11 +707,6 @@ export interface ChatDriverSession {
    */
   setEffort?(effort: string | null): Promise<void>;
   compact(): Promise<void>;
-  /**
-   * Bytes for a ChatImage `assetId` from this session's own native store
-   * (Copilot binary tool results, #2421). Absent when the driver has none.
-   */
-  resolveMediaAsset?(assetId: string): Promise<ChatMediaAssetResult>;
   /** Stop the CLI process. Resolves when it has exited. */
   close(): Promise<void>;
   /** Positive child-exit observation; stream closure alone is insufficient. */
@@ -843,26 +743,6 @@ export interface ChatDriverProbe {
 export interface ChatDriver {
   readonly id: ChatDriverId;
   readonly provider: string;
-  /**
-   * Only used when chosen for its provider (ProviderRuntimeSetting.driver):
-   * never the provider's default, and never a fallback from another driver.
-   */
-  readonly optIn?: boolean;
-  /**
-   * Its sessions apply `allowedTools` and `disallowedTools`. Unset: they are
-   * ignored, so a caller that depends on them must not use this driver.
-   */
-  readonly supportsToolRules?: boolean;
-  /**
-   * Its sessions honour `persistSession: false`. Unset: they are saved anyway,
-   * so a caller that depends on it must not use this driver.
-   */
-  readonly supportsNoSessionPersistence?: boolean;
-  /**
-   * Its sessions honour `continueLatest`. Unset: they start a new session, so a
-   * caller that depends on it must not use this driver.
-   */
-  readonly supportsContinueLatest?: boolean;
   /**
    * Zero-token handshake used for availability checks, fallback decisions and
    * the nightly smoke test. `commandPrefix` launches the CLI the same way
@@ -912,7 +792,7 @@ export type AgentRuntimeMode = 'chat' | 'terminal';
 
 export interface ProviderRuntimeSetting {
   mode: AgentRuntimeMode;
-  /** Chat transport when a provider has more than one (Claude: agent SDK or stream-json). */
+  /** The chat driver chosen for a CLI that offers several. None does now, but older settings name one. */
   driver?: ChatDriverId;
 }
 

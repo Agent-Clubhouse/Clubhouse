@@ -3,6 +3,7 @@ import * as fs from 'fs';
 import { parseAnnexClientInfo, type AnnexClientInfo } from '../../shared/annex-client-info';
 import { replaceFile } from './settings-store';
 import { appLog } from './log-service';
+import { pendingCall } from './timing';
 
 export const PEER_CLIENT_LIMIT = 256;
 export const PEER_CLIENT_WRITE_DELAY_MS = 1000;
@@ -11,7 +12,7 @@ interface ClientRecord { peer: string; association: string; client: AnnexClientI
 
 export class AnnexPeerClientsStore {
   private records = new Map<string, ClientRecord>();
-  private timer: ReturnType<typeof setTimeout> | undefined;
+  private readonly nextFlush = pendingCall(() => void this.flush());
   private revision = 0;
   private savedRevision = 0;
   private writing: Promise<void> | undefined;
@@ -59,14 +60,12 @@ export class AnnexPeerClientsStore {
   }
 
   private schedule(): void {
-    if (this.file === null || this.timer || this.writing) return;
-    this.timer = setTimeout(() => { this.timer = undefined; void this.flush(); }, PEER_CLIENT_WRITE_DELAY_MS);
-    this.timer.unref?.();
+    if (this.file !== null && !this.writing) this.nextFlush.start(PEER_CLIENT_WRITE_DELAY_MS);
   }
 
   /** Serialized atomic replacement. Connection processing never awaits this work. */
   async flush(): Promise<void> {
-    if (this.timer) { clearTimeout(this.timer); this.timer = undefined; }
+    this.nextFlush.clear();
     if (this.writing) { await this.writing; return; }
     if (this.file === null || this.savedRevision === this.revision) return;
     const revision = this.revision;
@@ -83,5 +82,5 @@ export class AnnexPeerClientsStore {
     if (this.revision !== revision) this.schedule();
   }
 
-  dispose(): void { if (this.timer) clearTimeout(this.timer); this.timer = undefined; }
+  dispose(): void { this.nextFlush.clear(); }
 }

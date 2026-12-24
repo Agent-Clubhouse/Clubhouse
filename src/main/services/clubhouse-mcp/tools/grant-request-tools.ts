@@ -13,11 +13,10 @@
  *   recording audit + lossless undo history, and notifying the user.
  */
 
-import * as path from 'path';
-import { evaluateGrant, GRANT_ACTIONS, GRANT_REFUSAL_MESSAGES, widerOrSame, type GrantAction, type GrantTarget } from '../../../../shared/agent-grants';
+import { GRANT_ACTION_LABELS, evaluateGrant, GRANT_ACTIONS, GRANT_REFUSAL_MESSAGES, widerOrSame, type GrantAction, type GrantTarget } from '../../../../shared/agent-grants';
 import { isQuestionStatus } from '../../../../shared/chat-agent-status';
 import {
-  GRANT_ACTION_LABELS, connectionReadScope, grantKey, grantTargetLabel,
+  GRANT_MODE_RANK, connectionReadScope, grantKey, grantTargetLabel,
   isExplicitDefaultGrantChoice, isFixedGrant, normalizeGrantChanges,
   type GrantChangeMode,
 } from '../../../../shared/agent-grant-changes';
@@ -50,8 +49,9 @@ import { callerGrants, checkGrantRequestCaller, connectionReadEvidence } from '.
 import { registerGlobalTool } from '../tool-registry';
 import { cachedComputers } from './remote-snapshots';
 import { textResult } from '../tool-result';
+import { enumField, objectSchema, stringField } from '../input-schema';
+import { samePath } from '../../../util/same-path';
 
-const MODE_RANK: Readonly<Record<GrantChangeMode, number>> = { off: 0, ask: 1, allow: 2 };
 const GROUP_PROJECT_ID_PATTERN = /^[A-Za-z0-9_-]{1,128}$/;
 
 function optionalExport<T extends object, K extends keyof T>(mod: T, key: K): T[K] | undefined {
@@ -130,6 +130,12 @@ export type PendingCliApprovalRow = {
   createdAt: string;
 };
 
+/** A list_pending_approvals row with the time it is ordered by. */
+interface PendingRow {
+  createdAtMs: number;
+  row: PendingCliApprovalRow | Record<string, unknown>;
+}
+
 interface ChatRuntimeWithPermissions {
   agentId: string;
   isRunning(): boolean;
@@ -141,12 +147,6 @@ interface KnownAgentVisibility {
   targetProjectPath?: string;
   controllerHelper?: true;
   name?: string;
-}
-
-function samePath(a: string, b: string): boolean {
-  const ra = path.resolve(a);
-  const rb = path.resolve(b);
-  return process.platform === 'win32' ? ra.toLowerCase() === rb.toLowerCase() : ra === rb;
 }
 
 /** Matches Needs you visibility for an agent's CLI permission prompt. */
@@ -191,7 +191,7 @@ function safeToolName(raw: unknown): string | undefined {
 async function collectCliPermissionApprovals(
   places: GrantRequestPlaces,
   now: number,
-): Promise<Array<{ createdAtMs: number; row: PendingCliApprovalRow }>> {
+): Promise<PendingRow[]> {
   let chatRuntimes: ChatRuntimeWithPermissions[] = [];
   let getRuntime: ((agentId: string) => { isRunning(): boolean } | undefined) | undefined;
   let hasChat: ((agentId: string) => boolean) | undefined;
@@ -214,70 +214,53 @@ async function collectCliPermissionApprovals(
     // telemetry-exempt: isolated tests with partial agent-config mocks fall back to agentRegistry and agentNameOf
   }
 
-  const out: Array<{ createdAtMs: number; row: PendingCliApprovalRow }> = [];
-  const seenChatRequests = new Set<string>();
+  const out: PendingRow[] = [];
+  const seen = new Set<string>();
   const chatAgentIds = new Set<string>();
 
-  // 1. Live chat runtimes are authoritative for chat agents' CLI prompts.
-  for (const runtime of chatRuntimes) {
-    chatAgentIds.add(runtime.agentId);
-    if (!runtime.isRunning() || typeof runtime.listPendingPermissions !== 'function') continue;
-    const known = getKnownAgent?.(runtime.agentId);
-    if (!isCliAgentShown(places, runtime.agentId, known)) continue;
-    const pending = runtime.listPendingPermissions();
-    if (pending.length === 0) continue;
-    const agentName = await resolveCliAgentName(places, runtime.agentId, known, peekName);
-    for (const req of pending) {
-      if (!req.requestId) continue;
-      if (isQuestionStatus({ state: 'needs_permission', toolName: req.toolName, message: '' })) continue;
-      const dedupeKey = `${runtime.agentId}\0${req.requestId}`;
-      if (seenChatRequests.has(dedupeKey)) continue;
-      seenChatRequests.add(dedupeKey);
-      const toolName = safeToolName(req.toolName);
-      const createdAtMs = Number.isFinite(req.createdAt) ? req.createdAt : now;
+  /** List one agent's prompts, each once, if Needs you shows the agent. */
+  const addPrompts = async (agentId: string, prompts: ReadonlyArray<{ requestId: string; toolName?: string; message?: string; createdAt: number }>): Promise<void> => {
+    const known = getKnownAgent?.(agentId);
+    if (prompts.length === 0 || !isCliAgentShown(places, agentId, known)) return;
+    const agentName = await resolveCliAgentName(places, agentId, known, peekName);
+    for (const prompt of prompts) {
+      const key = `${agentId}\0${prompt.requestId}`;
+      if (!prompt.requestId || seen.has(key)) continue;
+      if (isQuestionStatus({ state: 'needs_permission', toolName: prompt.toolName, message: prompt.message ?? '' })) continue;
+      seen.add(key);
+      const toolName = safeToolName(prompt.toolName);
+      const createdAtMs = Number.isFinite(prompt.createdAt) ? prompt.createdAt : now;
       out.push({
         createdAtMs,
         row: {
           kind: 'cli_permission',
-          agentId: runtime.agentId,
+          agentId,
           agentName,
           ...(toolName !== undefined && { toolName }),
           createdAt: new Date(createdAtMs).toISOString(),
         },
       });
     }
+  };
+
+  // 1. Live chat runtimes are authoritative for chat agents' CLI prompts.
+  for (const runtime of chatRuntimes) {
+    chatAgentIds.add(runtime.agentId);
+    if (!runtime.isRunning() || typeof runtime.listPendingPermissions !== 'function') continue;
+    await addPrompts(runtime.agentId, runtime.listPendingPermissions());
   }
 
   // 2. Terminal permission queue (skip mirrored chat prompts and stopped/invisible agents).
-  const seenQueueRequests = new Set<string>();
   for (const perm of listPendingCliPermissions()) {
     if (!perm.requestId || !perm.agentId) continue;
     if (Number.isFinite(perm.createdAt) && Number.isFinite(perm.timeoutMs) && perm.createdAt + perm.timeoutMs <= now) continue;
     if (perm.chatRequestId) continue;
     if (chatAgentIds.has(perm.agentId) || hasChat?.(perm.agentId)) continue;
-    const queueKey = `${perm.agentId}\0${perm.requestId}`;
-    if (seenQueueRequests.has(queueKey)) continue;
-    seenQueueRequests.add(queueKey);
-    if (isQuestionStatus({ state: 'needs_permission', toolName: perm.toolName, message: perm.message ?? '' })) continue;
     if (getRuntime) {
       const runtime = getRuntime(perm.agentId);
       if (!runtime || !runtime.isRunning()) continue;
     }
-    const known = getKnownAgent?.(perm.agentId);
-    if (!isCliAgentShown(places, perm.agentId, known)) continue;
-    const agentName = await resolveCliAgentName(places, perm.agentId, known, peekName);
-    const toolName = safeToolName(perm.toolName);
-    const createdAtMs = Number.isFinite(perm.createdAt) ? perm.createdAt : now;
-    out.push({
-      createdAtMs,
-      row: {
-        kind: 'cli_permission',
-        agentId: perm.agentId,
-        agentName,
-        ...(toolName !== undefined && { toolName }),
-        createdAt: new Date(createdAtMs).toISOString(),
-      },
-    });
+    await addPrompts(perm.agentId, [perm]);
   }
 
   return out;
@@ -317,26 +300,14 @@ export function registerGrantRequestTools(): void {
         + 'By default (Change own permissions = Ask first), it goes to the user\'s Needs you list with your reason and exact before → after change; nothing changes until they allow it, and Clubhouse messages you when they answer. '
         + 'If the user explicitly enabled Change own permissions = Allow, local requests apply immediately with audit history and one-click undo (meta-permissions, raising agent.dispose, and remote/federated turns still require or block approval). '
         + 'Ask only for what the task needs. You can\'t change permissions for other agents.',
-      inputSchema: {
-        type: 'object',
-        properties: {
-          action: { type: 'string', enum: [...GRANT_ACTIONS], description: 'The permission, as a refusal names it (for example settings.app.write).' },
-          target: {
-            type: 'string',
-            enum: [...REQUEST_GRANT_TARGETS],
-            description: 'Where: self, parent (your orchestrator), my_helpers, created_by_me (only for connection.bootstrap), connected (agents you are connected to), remote_dispatcher (another computer’s Dispatcher), group_members, group_project (with group_project_id), own_project, any_project, app, any, or action (with action_id).',
-          },
-          mode: {
-            type: 'string',
-            enum: ['off', 'ask', 'allow'],
-            description: 'Desired mode: "off" (never), "ask" (ask first), or "allow" (always). Defaults to "allow".',
-          },
-          action_id: { type: 'string', description: 'With target "action": the Action\'s id.' },
-          group_project_id: { type: 'string', description: 'With target "group_project": the group project\'s id.' },
-          reason: { type: 'string', description: 'Why you need this change, in a sentence or two. The user sees this.' },
-        },
-        required: ['action', 'target', 'reason'],
-      },
+      inputSchema: objectSchema({
+        action: enumField([...GRANT_ACTIONS], 'The permission, as a refusal names it (for example settings.app.write).'),
+        target: enumField([...REQUEST_GRANT_TARGETS], 'Where: self, parent (your orchestrator), my_helpers, created_by_me (only for connection.bootstrap), connected (agents you are connected to), remote_dispatcher (another computer’s Dispatcher), group_members, group_project (with group_project_id), own_project, any_project, app, any, or action (with action_id).'),
+        mode: enumField(['off', 'ask', 'allow'], 'Desired mode: "off" (never), "ask" (ask first), or "allow" (always). Defaults to "allow".'),
+        action_id: stringField('With target "action": the Action\'s id.'),
+        group_project_id: stringField('With target "group_project": the group project\'s id.'),
+        reason: stringField('Why you need this change, in a sentence or two. The user sees this.'),
+      }, ['action', 'target', 'reason']),
     },
     async (agentId, args) => {
       // Hard remote-caller / remote-management block: never accept request_grant from a remote origin.
@@ -430,7 +401,7 @@ export function registerGrantRequestTools(): void {
           : (grants.find((g) => grantKey(g) === key)?.mode ?? 'off');
 
       // No meta-escalation: never raise grant.self.write or grant.request via request_grant.
-      if ((action === 'grant.self.write' || action === 'grant.request') && MODE_RANK[afterMode] > MODE_RANK[beforeMode]) {
+      if ((action === 'grant.self.write' || action === 'grant.request') && GRANT_MODE_RANK[afterMode] > GRANT_MODE_RANK[beforeMode]) {
         return textResult('You can\'t raise grant.self.write or grant.request through request_grant. Only the user can raise self-permission controls on the Clubhouse permissions page.', true);
       }
 
@@ -444,18 +415,15 @@ export function registerGrantRequestTools(): void {
         const widerRows = action === 'connection.read'
           ? explicitConnReads.map((c) => ({ action: c.action, target: c.target, mode: c.mode }))
           : grants.filter((g) => g.action === action).map((g) => ({ action: g.action, target: g.target, mode: g.mode as GrantChangeMode }));
-        const widerAllow = widerRows.find((other) => other.mode === 'allow'
-          && grantKey(other) !== key
-          && widerOrSame(other.target, checked.target)
-          && !widerOrSame(checked.target, other.target));
-        if (widerAllow) coveredByLabel = grantTargetLabel(widerAllow.target);
-        const widerAsk = afterMode === 'off'
-          ? widerRows.find((other) => other.mode === 'ask'
+        const widerLabel = (mode: GrantChangeMode): string | undefined => {
+          const wider = widerRows.find((other) => other.mode === mode
             && grantKey(other) !== key
             && widerOrSame(other.target, checked.target)
-            && !widerOrSame(checked.target, other.target))
-          : undefined;
-        widerAskLabel = widerAsk ? grantTargetLabel(widerAsk.target) : undefined;
+            && !widerOrSame(checked.target, other.target));
+          return wider && grantTargetLabel(wider.target);
+        };
+        coveredByLabel = widerLabel('allow');
+        if (afterMode === 'off') widerAskLabel = widerLabel('ask');
       }
       if (coveredByLabel) {
         return textResult(`A wider permission for ${action} (${coveredByLabel}) already allows this. Request a change on that wider scope instead.`, true);
@@ -474,9 +442,9 @@ export function registerGrantRequestTools(): void {
         return textResult(`${action} on ${grantTargetLabel(checked.target)} is already set to ${GRANT_MODE_LABELS[afterMode]} (${afterMode}).`);
       }
 
-      const direction: GrantChangeDirection = MODE_RANK[afterMode] > MODE_RANK[beforeMode]
+      const direction: GrantChangeDirection = GRANT_MODE_RANK[afterMode] > GRANT_MODE_RANK[beforeMode]
         ? 'raise'
-        : MODE_RANK[afterMode] < MODE_RANK[beforeMode]
+        : GRANT_MODE_RANK[afterMode] < GRANT_MODE_RANK[beforeMode]
           ? 'lower'
           : 'pin';
       const targetLabel = grantTargetLabel(checked.target);
@@ -572,26 +540,18 @@ export function registerGrantRequestTools(): void {
         + 'Read-only: only a person answers them, in Needs you on any paired desktop or phone. '
         + 'Without machine, other_computers adds each other computer\'s Clubhouse permission requests from its last snapshot, with its age (other_computers does not include CLI prompts). '
         + 'With machine, that computer\'s Dispatcher lists its own, under its own permissions and approval (older computers may omit CLI prompts).',
-      inputSchema: { type: 'object', properties: { machine: { type: 'string', description: 'Optional paired computer name or fingerprint from list_other_dispatchers. That computer\'s Dispatcher runs this read under its own permissions and approval; its own list is returned.' } } },
+      inputSchema: objectSchema({ machine: stringField('Optional paired computer name or fingerprint from list_other_dispatchers. That computer\'s Dispatcher runs this read under its own permissions and approval; its own list is returned.') }),
     },
     async () => {
       const now = Date.now();
       // Only the requests Needs you shows, by the same rule as devices.
       const places = grantRequestPlaces(await projectStore.list());
-      const grantRows = listGrantRequests(now)
+      const grantRows: PendingRow[] = listGrantRequests(now)
         .filter((request) => grantRequestShown(places, request))
-        .map((request, index) => ({
-          createdAtMs: Date.parse(request.createdAt) || 0,
-          order: index,
-          row: pendingApprovalRow(request),
-        }));
-      const cliRows = (await collectCliPermissionApprovals(places, now)).map((entry, index) => ({
-        createdAtMs: entry.createdAtMs,
-        order: grantRows.length + index,
-        row: entry.row,
-      }));
-      const approvals = [...grantRows, ...cliRows]
-        .sort((a, b) => (a.createdAtMs - b.createdAtMs) || (a.order - b.order))
+        .map((request) => ({ createdAtMs: Date.parse(request.createdAt) || 0, row: pendingApprovalRow(request) }));
+      // The sort is stable: rows of the same moment keep this order.
+      const approvals = [...grantRows, ...await collectCliPermissionApprovals(places, now)]
+        .sort((a, b) => a.createdAtMs - b.createdAtMs)
         .map((entry) => entry.row);
       // Read for another computer's Dispatcher: only this computer's own requests (#4138).
       const others = currentRemoteCaller() ? [] : otherComputersApprovals(now);

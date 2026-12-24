@@ -26,12 +26,12 @@ describe('AgentSettingsNav', () => {
     expect(useAgentSettingsPages.getState().page).toBe('general');
   });
 
-  it('hides Helpers for a helper and for a remote agent', () => {
-    expect(hiddenAgentSettingsPages({ projectId: 'p1', parentAgentId: 'lead' }, false, true)).toEqual(['helpers', 'permissions']);
-    expect(hiddenAgentSettingsPages({ projectId: 'remote||sat||p1' }, true, false)).toEqual(['helpers', 'settings', 'grants', 'preview', 'actions']);
+  it('hides Helpers for a helper and for a managed agent', () => {
+    expect(hiddenAgentSettingsPages({ parentAgentId: 'lead' }, true)).toEqual(['helpers', 'permissions']);
+    expect(hiddenAgentSettingsPages({ parentAgentId: 'lead' }, false)).toEqual(['helpers', 'instructions', 'skills', 'mcp', 'settings', 'permissions', 'preview']);
     // Clubhouse-managed agents (#2893): the builder replaces the file pages; unmanaged agents get the basic page.
-    expect(hiddenAgentSettingsPages({ projectId: 'p1' }, false, true)).toEqual(['helpers', 'permissions']);
-    expect(hiddenAgentSettingsPages({ projectId: 'p1' }, false, false)).toEqual(['instructions', 'skills', 'mcp', 'settings', 'permissions', 'preview']);
+    expect(hiddenAgentSettingsPages({}, true)).toEqual(['helpers', 'permissions']);
+    expect(hiddenAgentSettingsPages({}, false)).toEqual(['instructions', 'skills', 'mcp', 'settings', 'permissions', 'preview']);
   });
 
   it('selects a page', () => {

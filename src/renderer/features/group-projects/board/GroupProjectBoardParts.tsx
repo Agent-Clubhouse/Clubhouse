@@ -56,13 +56,12 @@ export function ProjectScopeLine({ ctx }: { ctx: GroupProjectContextValue }) {
  * A 28px icon button with a tooltip and an accessible name. A toggle passes
  * `pressed` and keeps one fixed `label`; the pressed state says whether it's on.
  */
-export function IconButton({ label, tooltip, onClick, pressed, testId, children }: {
+export function IconButton({ label, tooltip, onClick, pressed, children }: {
   label: string;
   /** Tooltip text when it should say more than the label. */
   tooltip?: string;
   onClick: (e: React.MouseEvent) => void;
   pressed?: boolean;
-  testId?: string;
   children: React.ReactNode;
 }) {
   return (
@@ -73,7 +72,6 @@ export function IconButton({ label, tooltip, onClick, pressed, testId, children 
         aria-label={label}
         aria-pressed={pressed}
         onClick={onClick}
-        data-testid={testId}
         className={pressed ? 'bg-surface-0 text-ctp-text' : ''}
       />
     </Tooltip>
@@ -237,31 +235,24 @@ export function RetentionSettings({ groupProjectId, disabledReason = null, remot
 
   if (!loaded) return null;
 
+  const limit = (value: number, setValue: (value: number) => void, unit: string) => (
+    <label className="flex items-center gap-1.5 text-xs text-ctp-subtext1">
+      <input
+        type="number"
+        min={1}
+        value={value}
+        disabled={!!disabledReason}
+        onChange={(e) => { setValue(Math.max(1, parseInt(e.target.value) || 1)); setConfirmTrim(false); }}
+        className={`${FIELD} h-7 w-20`}
+      />
+      {unit}
+    </label>
+  );
   return (
     <div className="flex items-center gap-3 px-3 py-1.5 border-b border-surface-0 flex-wrap" data-testid="group-project-retention">
       <span className="text-xs text-ctp-overlay1">Keep</span>
-      <label className="flex items-center gap-1.5 text-xs text-ctp-subtext1">
-        <input
-          type="number"
-          min={1}
-          value={maxPerTopic}
-          disabled={!!disabledReason}
-          onChange={(e) => { setMaxPerTopic(Math.max(1, parseInt(e.target.value) || 1)); setConfirmTrim(false); }}
-          className={`${FIELD} h-7 w-20`}
-        />
-        per topic
-      </label>
-      <label className="flex items-center gap-1.5 text-xs text-ctp-subtext1">
-        <input
-          type="number"
-          min={1}
-          value={maxTotal}
-          disabled={!!disabledReason}
-          onChange={(e) => { setMaxTotal(Math.max(1, parseInt(e.target.value) || 1)); setConfirmTrim(false); }}
-          className={`${FIELD} h-7 w-20`}
-        />
-        in total
-      </label>
+      {limit(maxPerTopic, setMaxPerTopic, 'per topic')}
+      {limit(maxTotal, setMaxTotal, 'in total')}
       <span className="text-xs text-ctp-overlay1">Protected topics do not count toward these limits.</span>
       {trimEstimate != null && trimEstimate > 0 && (
         <span className="text-xs text-ctp-error">
@@ -280,9 +271,9 @@ export function RetentionSettings({ groupProjectId, disabledReason = null, remot
 
 /* ---------- Icons ---------- */
 
-export function OpenIcon({ size = 14 }: { size?: number }) {
+export function OpenIcon() {
   return (
-    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
       <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6" />
       <polyline points="15 3 21 3 21 9" />
       <line x1="10" y1="14" x2="21" y2="3" />
@@ -298,26 +289,26 @@ export function ShieldIcon({ size = 14 }: { size?: number }) {
   );
 }
 
-export function StarIcon({ size = 14, filled = false }: { size?: number; filled?: boolean }) {
+export function StarIcon({ filled = false }: { filled?: boolean }) {
   return (
-    <svg width={size} height={size} viewBox="0 0 24 24" fill={filled ? 'currentColor' : 'none'} stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+    <svg width="14" height="14" viewBox="0 0 24 24" fill={filled ? 'currentColor' : 'none'} stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
       <polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2" />
     </svg>
   );
 }
 
-export function TrashIcon({ size = 14 }: { size?: number }) {
+export function TrashIcon() {
   return (
-    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
       <polyline points="3 6 5 6 21 6" />
       <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" />
     </svg>
   );
 }
 
-export function GearIcon({ size = 14 }: { size?: number }) {
+export function GearIcon() {
   return (
-    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
       <circle cx="12" cy="12" r="3" />
       <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z" />
     </svg>

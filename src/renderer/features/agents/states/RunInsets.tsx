@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { readThen } from '../../../hooks/useRead';
 import { DiffCard } from '../chat/ToolBlocks';
 import { TranscriptViewer } from '../TranscriptViewer';
 import { Button } from '../../../components/Button';
@@ -17,14 +18,10 @@ export function FileDiffInset({ cwd, path, base, target, onClose }: { cwd: strin
   const [failed, setFailed] = useState(false);
 
   useEffect(() => {
-    let cancelled = false;
     setDiff(null);
     setFailed(false);
     // A thrown target (a malformed remote ID) fails like an unreadable file.
-    new Promise<{ original: string; modified: string }>((resolve) => resolve(createRunGit(cwd, projectId, agentId).diff(path, false, base)))
-      .then((d: { original: string; modified: string }) => { if (!cancelled) setDiff(d); })
-      .catch(() => { if (!cancelled) setFailed(true); });
-    return () => { cancelled = true; };
+    return readThen<{ original: string; modified: string }>(() => createRunGit(cwd, projectId, agentId).diff(path, false, base), setDiff, () => setFailed(true));
   }, [cwd, path, base, projectId, agentId]);
 
   return (
@@ -79,4 +76,32 @@ export function StopIcon() {
   return (
     <svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2" /></svg>
   );
+}
+
+/** What is open beside a run, its transcript or one changed file: the button for it, and what RunMonitor needs to show it. */
+export function useRunInset({ agentId, cwd, base, target }: {
+  agentId: string; cwd: string | undefined; base: string | undefined; target: RunTarget;
+}) {
+  const [inset, setInset] = useState<{ kind: 'transcript' } | { kind: 'file'; path: string } | null>(null);
+  const transcript = inset?.kind === 'transcript';
+  const file = inset?.kind === 'file' ? inset.path : null;
+  const openFile = (path: string) => setInset({ kind: 'file', path });
+  const close = () => setInset(null);
+  return {
+    openFile,
+    transcriptButton: (
+      <Button kind="quiet" icon={<TerminalIcon />} aria-pressed={transcript} onClick={() => setInset(transcript ? null : { kind: 'transcript' })} data-testid="run-transcript-button">
+        Transcript
+      </Button>
+    ),
+    monitor: {
+      selectedFile: file,
+      onSelectFile: cwd ? (path: string) => (file === path ? close() : openFile(path)) : undefined,
+      inset: transcript
+        ? <TranscriptInset agentId={agentId} onClose={close} />
+        : file !== null && cwd
+          ? <FileDiffInset cwd={cwd} path={file} base={base} target={target} onClose={close} />
+          : undefined,
+    },
+  };
 }

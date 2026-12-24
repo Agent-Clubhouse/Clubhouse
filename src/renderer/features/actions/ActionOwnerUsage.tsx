@@ -1,28 +1,15 @@
-import { useCallback, useEffect, useState } from 'react';
-import type { ActionOwnerUsage as OwnerUsage } from '../../../shared/actions';
+import { useEffect } from 'react';
 import { Button } from '../../components/Button';
-import { ipcErrorMessage } from '../../utils/ipc-error';
 import { settingsError, settingsHelp } from '../settings/SettingsLayout';
-import { ownerLabel, useActionNames } from './useActions';
-import { useActionsApi } from './ActionsSurface';
+import { ownerLabel, useActionNames, useActionsRead } from './useActions';
 
 export function ActionOwnerUsage({ onOpen }: { onOpen: (id: string) => void }) {
-  const api = useActionsApi();
   const { names } = useActionNames();
-  const [groups, setGroups] = useState<OwnerUsage[] | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const reload = useCallback(() => {
-    api.usage().then((usage) => { setGroups(usage); setError(null); }).catch((err: unknown) => {
-      // telemetry-exempt: shown with a retry control.
-      setError(ipcErrorMessage(err));
-    });
-  }, [api]);
+  const { value: groups, error, reload } = useActionsRead((api) => api.usage());
   useEffect(() => {
-    reload();
-    const off = api.onChanged(reload);
     const timer = setInterval(reload, 60_000);
-    return () => { off(); clearInterval(timer); };
-  }, [reload, api]);
+    return () => clearInterval(timer);
+  }, [reload]);
   return (
     <div data-testid="actions-owner-usage">
       <h3 className="text-[13px] text-ctp-text font-medium mt-3">Recent runs by owner</h3>

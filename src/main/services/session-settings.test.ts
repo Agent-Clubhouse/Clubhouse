@@ -20,7 +20,7 @@ vi.mock('fs', async () => {
 
 import * as fs from 'fs';
 import { resetAllSettingsStoresForTests } from './settings-store';
-import { getSettings, saveSettings } from './session-settings';
+import { getSettings, updateSettings } from './session-settings';
 
 describe('session-settings', () => {
   beforeEach(() => {
@@ -75,9 +75,9 @@ describe('session-settings', () => {
     });
   });
 
-  describe('saveSettings', () => {
+  describe('updateSettings', () => {
     it('writes settings as JSON', async () => {
-      await saveSettings({ promptForName: true });
+      await updateSettings(() => ({ promptForName: true }));
       expect(vi.mocked(fs.promises.writeFile)).toHaveBeenCalledWith(
         expect.stringContaining('session-settings.json'),
         expect.any(String),
@@ -89,7 +89,7 @@ describe('session-settings', () => {
 
     it('round-trips: saved settings can be read back', async () => {
       const settings = { promptForName: true };
-      await saveSettings(settings);
+      await updateSettings(() => (settings));
       const written = vi.mocked(fs.promises.writeFile).mock.calls[0][1] as string;
       vi.mocked(fs.readFileSync).mockReturnValue(written);
       expect(getSettings()).toEqual(settings);
@@ -100,7 +100,7 @@ describe('session-settings', () => {
         promptForName: false,
         projectOverrides: { '/project': true },
       };
-      await saveSettings(settings);
+      await updateSettings(() => (settings));
       const written = JSON.parse(vi.mocked(fs.promises.writeFile).mock.calls[0][1] as string);
       expect(written.projectOverrides).toEqual({ '/project': true });
     });

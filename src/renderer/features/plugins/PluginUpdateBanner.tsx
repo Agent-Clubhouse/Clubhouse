@@ -1,4 +1,5 @@
 import { usePluginUpdateStore } from '../../stores/pluginUpdateStore';
+import { NoticeBar, NoticeBarButton } from '../../components/NoticeBar';
 import { NoticeCard } from '../../components/NoticeCard';
 import { Button } from '../../components/Button';
 
@@ -70,122 +71,54 @@ export function PluginUpdateBanner({ variant = 'bar' }: { variant?: 'bar' | 'car
     );
   }
 
+  const bar = { testId: 'plugin-update-banner', messageTestId: 'plugin-update-message', dismissTestId: 'plugin-update-dismiss-btn' };
+
   // If there are only errors (no pending updates), show error-only banner
   if (updates.length === 0 && hasErrors) {
-    const errorEntries = Object.entries(updateErrors);
+    const errorIds = Object.keys(updateErrors);
     return (
-      <div
-        className="flex-shrink-0 flex items-center gap-3 px-4 py-2 bg-ctp-peach/10 border-b border-ctp-peach/20 text-ctp-peach text-sm"
-        data-testid="plugin-update-banner"
-      >
-        {/* Warning icon */}
-        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="flex-shrink-0">
-          <path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z" />
-          <line x1="12" y1="9" x2="12" y2="13" />
-          <line x1="12" y1="17" x2="12.01" y2="17" />
-        </svg>
-
-        <span className="flex-1" data-testid="plugin-update-message">
-          {errorEntries.length === 1
-            ? `Plugin reload failed — restart may be needed`
-            : `${errorEntries.length} plugins failed to reload — restart may be needed`}
-        </span>
-
-        <button
-          onClick={() => errorEntries.forEach(([id]) => clearUpdateError(id))}
-          className="text-ctp-peach/50 hover:text-ctp-peach transition-colors cursor-pointer px-1"
-          data-testid="plugin-update-dismiss-btn"
-        >
-          x
-        </button>
-      </div>
+      <NoticeBar {...bar} tone="peach" icon="warning" onDismiss={() => errorIds.forEach((id) => clearUpdateError(id))}>
+        {errorIds.length === 1
+          ? `Plugin reload failed — restart may be needed`
+          : `${errorIds.length} plugins failed to reload — restart may be needed`}
+      </NoticeBar>
     );
   }
 
   // Incompatible-only banner (no compatible updates, no errors)
   if (updates.length === 0 && !hasErrors && hasIncompatible) {
-    const incompatibleNames = incompatibleUpdates.map((u) => u.pluginName);
-    const incompatibleMsg =
-      incompatibleUpdates.length === 1
-        ? `${incompatibleNames[0]} v${incompatibleUpdates[0].latestVersion} requires a newer version of Clubhouse (API ${incompatibleUpdates[0].requiredApi})`
-        : `${incompatibleUpdates.length} plugin updates require a newer version of Clubhouse`;
-
+    const [first] = incompatibleUpdates;
     return (
-      <div
-        className="flex-shrink-0 flex items-center gap-3 px-4 py-2 bg-ctp-overlay0/10 border-b border-ctp-overlay0/20 text-ctp-subtext0 text-sm"
-        data-testid="plugin-update-banner"
-      >
-        {/* Info icon */}
-        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="flex-shrink-0">
-          <circle cx="12" cy="12" r="10" />
-          <line x1="12" y1="16" x2="12" y2="12" />
-          <line x1="12" y1="8" x2="12.01" y2="8" />
-        </svg>
-
-        <span className="flex-1" data-testid="plugin-update-message">
-          {incompatibleMsg}
-        </span>
-
-        <button
-          onClick={dismiss}
-          className="text-ctp-overlay0/50 hover:text-ctp-subtext0 transition-colors cursor-pointer px-1"
-          data-testid="plugin-update-dismiss-btn"
-        >
-          x
-        </button>
-      </div>
+      <NoticeBar {...bar} tone="neutral" icon="info" onDismiss={dismiss}>
+        {incompatibleUpdates.length === 1
+          ? `${first.pluginName} v${first.latestVersion} requires a newer version of Clubhouse (API ${first.requiredApi})`
+          : `${incompatibleUpdates.length} plugin updates require a newer version of Clubhouse`}
+      </NoticeBar>
     );
   }
 
-  const message =
-    updates.length === 1
-      ? `Plugin update available: ${pluginNames[0]} v${updates[0].latestVersion}`
-      : `${updates.length} plugin updates available: ${pluginNames.join(', ')}`;
-
   return (
-    <div
-      className="flex-shrink-0 flex items-center gap-3 px-4 py-2 bg-ctp-success/10 border-b border-ctp-success/20 text-ctp-success text-sm"
-      data-testid="plugin-update-banner"
+    <NoticeBar {...bar} tone="success" icon="package" onDismiss={dismiss}
+      actions={(
+        <NoticeBarButton tone="success" onClick={handleUpdate} disabled={isUpdating}
+          className="disabled:opacity-50 disabled:cursor-not-allowed" data-testid="plugin-update-btn">
+          {isUpdating ? 'Updating...' : hasErrors ? 'Retry' : 'Update now'}
+        </NoticeBarButton>
+      )}
     >
-      {/* Package icon */}
-      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="flex-shrink-0">
-        <path d="M16.5 9.4 7.55 4.24" />
-        <path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z" />
-        <polyline points="3.29 7 12 12 20.71 7" />
-        <line x1="12" y1="22" x2="12" y2="12" />
-      </svg>
-
-      <span className="flex-1" data-testid="plugin-update-message">
-        {message}
-        {hasErrors && (
-          <span className="text-ctp-peach ml-2">
-            ({Object.keys(updateErrors).length} failed to reload)
-          </span>
-        )}
-        {hasIncompatible && (
-          <span className="text-ctp-subtext0 ml-2" data-testid="plugin-incompatible-note">
-            ({incompatibleUpdates.length} more need a newer Clubhouse)
-          </span>
-        )}
-      </span>
-
-      <button
-        onClick={handleUpdate}
-        disabled={isUpdating}
-        className="px-3 py-1 text-xs rounded bg-ctp-success/20 hover:bg-ctp-success/30
-          transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
-        data-testid="plugin-update-btn"
-      >
-        {isUpdating ? 'Updating...' : hasErrors ? 'Retry' : 'Update now'}
-      </button>
-
-      <button
-        onClick={dismiss}
-        className="text-ctp-success/50 hover:text-ctp-success transition-colors cursor-pointer px-1"
-        data-testid="plugin-update-dismiss-btn"
-      >
-        x
-      </button>
-    </div>
+      {updates.length === 1
+        ? `Plugin update available: ${pluginNames[0]} v${updates[0].latestVersion}`
+        : `${updates.length} plugin updates available: ${pluginNames.join(', ')}`}
+      {hasErrors && (
+        <span className="text-ctp-peach ml-2">
+          ({Object.keys(updateErrors).length} failed to reload)
+        </span>
+      )}
+      {hasIncompatible && (
+        <span className="text-ctp-subtext0 ml-2" data-testid="plugin-incompatible-note">
+          ({incompatibleUpdates.length} more need a newer Clubhouse)
+        </span>
+      )}
+    </NoticeBar>
   );
 }

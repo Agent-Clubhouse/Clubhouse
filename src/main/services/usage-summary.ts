@@ -26,8 +26,7 @@ import * as logSettings from './log-settings';
 import { forceProviderQuota, peekQuotaWindowTimes, readProviderQuota } from './provider-quota';
 import { mixedPoolSummary } from './provider-quota-summary';
 import * as quotaHistoryService from './quota-history';
-import { readUsageStoreCoverage, usageRecordingAllowed, usageStoreDir, usageStoreFiles, type UsageStoreCoverage } from './usage-attribution-store';
-import { openPlainFile, USAGE_DAY_FILE_MAX_BYTES, usageFileDay } from './usage-store-files.mjs';
+import { readStoredUsage, readUsageStoreCoverage, usageRecordingAllowed, usageStoreDir, usageStoreFiles, usageTurnTime, type UsageStoreCoverage } from './usage-attribution-store';
 
 const DAY_MS = 24 * 60 * 60_000;
 const HISTORY_LOOKBACK_MS = 15 * DAY_MS;
@@ -109,25 +108,6 @@ function logsStart(marks: readonly LogMark[], before = Infinity): number | undef
   return start;
 }
 
-/** When a `Usage turn` record's turn ended, as the rollup dates it. `undefined` for any other record. */
-function turnTime(record: unknown): number | undefined {
-  const r = record as { ns?: unknown; msg?: unknown; ts?: unknown; meta?: { at?: unknown } | null } | null;
-  if (typeof r !== 'object' || r?.ns !== 'core:usage' || r.msg !== 'Usage turn' || !r.meta || typeof r.meta !== 'object') return undefined;
-  const at = Date.parse(typeof r.meta.at === 'string' && /^\d{4}-\d{2}-\d{2}T/.test(r.meta.at) ? r.meta.at : String(r.ts));
-  return Number.isNaN(at) ? undefined : at;
-}
-
-/** A line of the usage store, or `null` for one that isn't a whole turn: a write was cut short, or it was changed. */
-function storedTurn(line: string): unknown {
-  try {
-    const record: unknown = JSON.parse(line);
-    return turnTime(record) === undefined ? null : record;
-  } catch {
-    // telemetry-exempt: the caller marks the day damaged
-    return null;
-  }
-}
-
 async function readUsageFiles(stored: readonly string[], logs: readonly LogFile[], since?: string): Promise<{ records: unknown[]; marks: LogMark[]; damagedDay?: string }> {
   const records: unknown[] = [];
   const marks: LogMark[] = [];
@@ -151,7 +131,7 @@ async function readUsageFiles(stored: readonly string[], logs: readonly LogFile[
           const record = JSON.parse(line) as { ns?: unknown; msg?: unknown } | null;
           records.push(record);
           if (record?.ns === 'core:usage' && typeof record.msg === 'string' && record.msg.startsWith('Usage lines dropped')) marks.push({ at, hole: true });
-          const turnAt = turnTime(record);
+          const turnAt = usageTurnTime(record);
           if (turnAt !== undefined && !(since && turnAt < Date.parse(`${since}T00:00:00.000Z`))) marks.push({ at: turnAt, hole: false });
         } catch {
           // telemetry-exempt: counted by the rollup as malformed
@@ -165,25 +145,7 @@ async function readUsageFiles(stored: readonly string[], logs: readonly LogFile[
       marks.push({ at: 0, hole: true });
     }
   };
-  let damagedDay: string | undefined;
-  for (const file of stored) {
-    let whole = true;
-    try {
-      const fd = openPlainFile(file, { maxBytes: USAGE_DAY_FILE_MAX_BYTES });
-      for await (const line of createInterface({ input: fs.createReadStream(file, { fd, encoding: 'utf-8' }), crlfDelay: Infinity })) {
-        if (!line) continue;
-        const record = storedTurn(line);
-        records.push(record);
-        if (!record) whole = false;
-      }
-    } catch (err) {
-      // telemetry-exempt: logged; the other days still count, and the period isn't called whole
-      appLog('core:usage', 'warn', 'Could not read a usage file', { meta: { code: (err as NodeJS.ErrnoException).code ?? 'error' } });
-      whole = false;
-    }
-    // Files come oldest first, so this ends as the latest.
-    if (!whole) damagedDay = usageFileDay(path.basename(file));
-  }
+  const { damagedDay } = await readStoredUsage(stored, (record) => records.push(record));
   let previous: LogFile | undefined;
   for (const log of logs) {
     // A run's files are numbered from 0; a missing number was rotated away.

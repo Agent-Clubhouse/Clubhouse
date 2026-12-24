@@ -1,5 +1,5 @@
 import { create } from 'zustand';
-import type { UpdateStatus, UpdateSettings, PendingReleaseNotes, VersionHistoryEntry } from '../../shared/types';
+import type { UpdateStatus, UpdateSettings, PendingReleaseNotes } from '../../shared/types';
 
 export const DISMISS_DURATION_MS = 4 * 60 * 60 * 1000; // 4 hours
 
@@ -12,14 +12,12 @@ interface UpdateStoreState {
   whatsNew: PendingReleaseNotes | null;
   showWhatsNew: boolean;
   versionHistoryMarkdown: string | null;
-  versionHistoryEntries: VersionHistoryEntry[];
   versionHistoryLoading: boolean;
   versionHistoryError: string | null;
   loadSettings: () => Promise<void>;
   saveSettings: (settings: UpdateSettings) => Promise<void>;
   checkForUpdates: () => Promise<void>;
   refreshCheckSettings: () => Promise<void>;
-  applyUpdate: () => Promise<void>;
   openUpdateDownload: () => void;
   dismiss: () => void;
   checkWhatsNew: () => Promise<void>;
@@ -68,7 +66,6 @@ export const useUpdateStore = create<UpdateStoreState>((set, get) => ({
   whatsNew: null,
   showWhatsNew: false,
   versionHistoryMarkdown: null,
-  versionHistoryEntries: [],
   versionHistoryLoading: false,
   versionHistoryError: null,
 
@@ -154,15 +151,6 @@ export const useUpdateStore = create<UpdateStoreState>((set, get) => ({
     }
   },
 
-  applyUpdate: async () => {
-    try {
-      await window.clubhouse.app.applyUpdate();
-    } catch {
-      // On failure, main process sets error state with artifactUrl preserved
-      // via the UPDATE_STATUS_CHANGED broadcast — no extra action needed here.
-    }
-  },
-
   openUpdateDownload: () => {
     const { status: s } = get();
     if (s.artifactUrl) {
@@ -218,7 +206,6 @@ export const useUpdateStore = create<UpdateStoreState>((set, get) => ({
       const result = await window.clubhouse.app.getVersionHistory();
       set({
         versionHistoryMarkdown: result.markdown,
-        versionHistoryEntries: result.entries,
         versionHistoryLoading: false,
       });
     } catch (err) {
@@ -229,14 +216,6 @@ export const useUpdateStore = create<UpdateStoreState>((set, get) => ({
     }
   },
 }));
-
-/** Clear the dismiss timer. Call in test teardown to avoid leaked timers. */
-export function resetDismissTimer(): void {
-  if (dismissTimer) {
-    clearTimeout(dismissTimer);
-    dismissTimer = null;
-  }
-}
 
 // Listen for status updates from main process
 export function initUpdateListener(): () => void {

@@ -39,7 +39,6 @@ export interface OffScreenIndicator {
 export function viewToScreenRect(
   view: CanvasView,
   viewport: Viewport,
-  _containerSize: Size,
 ): { left: number; top: number; right: number; bottom: number } {
   const left = (view.position.x + viewport.panX) * viewport.zoom;
   const top = (view.position.y + viewport.panY) * viewport.zoom;
@@ -73,24 +72,16 @@ export function getOffScreenDirection(
   const cx = (screenRect.left + screenRect.right) / 2;
   const cy = (screenRect.top + screenRect.bottom) / 2;
 
-  const isAbove = cy < 0;
-  const isBelow = cy > containerSize.height;
-  const isLeft = cx < 0;
-  const isRight = cx > containerSize.width;
+  const vertical = cy < 0 ? 'top' : cy > containerSize.height ? 'bottom' : null;
+  const horizontal = cx < 0 ? 'left' : cx > containerSize.width ? 'right' : null;
 
-  if (isAbove && isLeft) return 'top-left';
-  if (isAbove && isRight) return 'top-right';
-  if (isBelow && isLeft) return 'bottom-left';
-  if (isBelow && isRight) return 'bottom-right';
-  if (isAbove) return 'top';
-  if (isBelow) return 'bottom';
-  if (isLeft) return 'left';
-  return 'right';
+  if (vertical && horizontal) return `${vertical}-${horizontal}`;
+  return vertical ?? horizontal ?? 'right';
 }
 
 /** Clamp a value to the visible container area with padding. */
-function clampToContainer(value: number, min: number, max: number, pad: number): number {
-  return Math.max(min + pad, Math.min(max - pad, value));
+function clampToContainer(value: number, max: number, pad: number): number {
+  return Math.max(pad, Math.min(max - pad, value));
 }
 
 /**
@@ -106,45 +97,14 @@ export function computeIndicatorPosition(
   const cy = (screenRect.top + screenRect.bottom) / 2;
   const pad = 24; // Keep bubbles away from corners
 
-  let screenX: number;
-  let screenY: number;
-
-  switch (direction) {
-    case 'top':
-      screenX = clampToContainer(cx, 0, containerSize.width, pad);
-      screenY = 8;
-      break;
-    case 'bottom':
-      screenX = clampToContainer(cx, 0, containerSize.width, pad);
-      screenY = containerSize.height - 8;
-      break;
-    case 'left':
-      screenX = 8;
-      screenY = clampToContainer(cy, 0, containerSize.height, pad);
-      break;
-    case 'right':
-      screenX = containerSize.width - 8;
-      screenY = clampToContainer(cy, 0, containerSize.height, pad);
-      break;
-    case 'top-left':
-      screenX = 8;
-      screenY = 8;
-      break;
-    case 'top-right':
-      screenX = containerSize.width - 8;
-      screenY = 8;
-      break;
-    case 'bottom-left':
-      screenX = 8;
-      screenY = containerSize.height - 8;
-      break;
-    case 'bottom-right':
-      screenX = containerSize.width - 8;
-      screenY = containerSize.height - 8;
-      break;
-  }
-
-  return { screenX, screenY };
+  return {
+    screenX: direction.endsWith('left') ? 8
+      : direction.endsWith('right') ? containerSize.width - 8
+        : clampToContainer(cx, containerSize.width, pad),
+    screenY: direction.startsWith('top') ? 8
+      : direction.startsWith('bottom') ? containerSize.height - 8
+        : clampToContainer(cy, containerSize.height, pad),
+  };
 }
 
 /**
@@ -162,7 +122,7 @@ export function computeOffScreenIndicators(
     const view = views.find((v) => v.id === viewId);
     if (!view) continue;
 
-    const screenRect = viewToScreenRect(view, viewport, containerSize);
+    const screenRect = viewToScreenRect(view, viewport);
     if (!isViewOffScreen(screenRect, containerSize)) continue;
 
     const direction = getOffScreenDirection(screenRect, containerSize);
@@ -208,42 +168,32 @@ export function useCanvasAttention(
 }
 
 /**
- * Hook for cycling through attention-needing views.
- * Returns the current index, total count, and navigation callbacks.
+ * Hook for cycling through some of the canvas's views. When the list gets
+ * shorter than the current position, it goes on from the first or last view.
  */
-export function useAttentionCycler(
-  attentionMap: Map<string, CanvasViewAttention>,
+export function useViewCycler(
+  viewIds: string[],
   onNavigate: (viewId: string) => void,
-): {
-  count: number;
-  currentIndex: number;
-  goNext: () => void;
-  goPrev: () => void;
-} {
+  outOfRange: 'first' | 'last',
+): { count: number; goNext: () => void; goPrev: () => void } {
   const [currentIndex, setCurrentIndex] = useState(0);
-  const attentionIds = useMemo(() => Array.from(attentionMap.keys()), [attentionMap]);
-  const count = attentionIds.length;
+  const count = viewIds.length;
 
-  // Reset index if it's out of bounds
   useEffect(() => {
     if (currentIndex >= count && count > 0) {
-      setCurrentIndex(0);
+      setCurrentIndex(outOfRange === 'first' ? 0 : count - 1);
     }
-  }, [count, currentIndex]);
+  }, [count, currentIndex, outOfRange]);
 
-  const goNext = useCallback(() => {
+  const go = useCallback((index: number) => {
     if (count === 0) return;
-    const next = (currentIndex + 1) % count;
+    const next = (index + count) % count;
     setCurrentIndex(next);
-    onNavigate(attentionIds[next]);
-  }, [count, currentIndex, attentionIds, onNavigate]);
+    onNavigate(viewIds[next]);
+  }, [count, viewIds, onNavigate]);
 
-  const goPrev = useCallback(() => {
-    if (count === 0) return;
-    const prev = (currentIndex - 1 + count) % count;
-    setCurrentIndex(prev);
-    onNavigate(attentionIds[prev]);
-  }, [count, currentIndex, attentionIds, onNavigate]);
+  const goNext = useCallback(() => go(currentIndex + 1), [go, currentIndex]);
+  const goPrev = useCallback(() => go(currentIndex - 1), [go, currentIndex]);
 
-  return { count, currentIndex, goNext, goPrev };
+  return { count, goNext, goPrev };
 }

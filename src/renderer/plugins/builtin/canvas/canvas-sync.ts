@@ -13,6 +13,8 @@ import type { CanvasState } from './canvas-store';
 import type { CanvasMutation, CanvasStateSnapshot } from '../../../../shared/types';
 import type { CanvasView, CanvasViewType } from './canvas-types';
 import { parseNamespacedId } from '../../../stores/remoteProjectStore';
+import { wireRecord } from './canvas-bindings';
+import { zoneWireRecord } from './zone-wire-store';
 
 /**
  * Apply a mutation forwarded from a pop-out window or annex controller
@@ -60,6 +62,19 @@ export function applyCanvasMutation(
     store.getState().setActiveCanvas(canvasId);
   }
 
+  applyToActiveCanvas(store, mutation);
+
+  // Restore active canvas if we switched
+  if (prevActive !== canvasId) {
+    store.getState().setActiveCanvas(prevActive);
+  }
+
+  // Broadcast updated state to pop-out windows and annex clients
+  broadcastCanvasState(store, canvasId, projectId, scope);
+}
+
+/** Apply a change to the views, zones or viewport of the canvas that is active in the store. */
+export function applyToActiveCanvas(store: UseBoundStore<StoreApi<CanvasState>>, mutation: CanvasMutation): void {
   switch (mutation.type) {
     case 'addView':
       store.getState().addView(mutation.viewType as CanvasViewType, mutation.position);
@@ -76,11 +91,9 @@ export function applyCanvasMutation(
     case 'moveView':
       store.getState().moveView(mutation.viewId, mutation.position);
       break;
-    case 'moveViews': {
-      const posMap = new Map(Object.entries(mutation.positions));
-      store.getState().moveViews(posMap);
+    case 'moveViews':
+      store.getState().moveViews(new Map(Object.entries(mutation.positions)));
       break;
-    }
     case 'resizeView':
       store.getState().resizeView(mutation.viewId, mutation.size);
       break;
@@ -106,14 +119,6 @@ export function applyCanvasMutation(
       store.getState().updateZoneTheme(mutation.zoneId, mutation.themeId);
       break;
   }
-
-  // Restore active canvas if we switched
-  if (prevActive !== canvasId) {
-    store.getState().setActiveCanvas(prevActive);
-  }
-
-  // Broadcast updated state to pop-out windows and annex clients
-  broadcastCanvasState(store, canvasId, projectId, scope);
 }
 
 /**
@@ -145,29 +150,15 @@ export function broadcastCanvasState(
     // Tab metadata for annex controllers
     allCanvasTabs: state.canvases.map((c) => ({ id: c.id, name: c.name })),
     activeCanvasId: state.activeCanvasId,
-    // Wire definitions for annex controllers — ensures wires are visible on the controller
-    wireDefinitions: state.wireDefinitions.length > 0
-      ? state.wireDefinitions.map((w) => ({
-        agentId: w.agentId,
-        targetId: w.targetId,
-        targetKind: w.targetKind,
-        label: w.label,
-        agentName: w.agentName,
-        targetName: w.targetName,
-        projectName: w.projectName,
-        ...(w.instructions ? { instructions: w.instructions } : {}),
-        ...(w.disabledTools && w.disabledTools.length > 0 ? { disabledTools: w.disabledTools } : {}),
-      }))
+    // Every wire, for annex controllers. An empty list says there are none, so it's left out
+    // while the wires are still being read.
+    wireDefinitions: state.wiresLoaded || state.wireDefinitions.length > 0
+      ? state.wireDefinitions.map(wireRecord)
       : undefined,
     // Zone wire definitions for annex controllers — zone wires render as a
-    // single visual wire to the zone and must survive the round-trip.
-    zoneWireDefinitions: state.zoneWireDefinitions.length > 0
-      ? state.zoneWireDefinitions.map((w) => ({
-        id: w.id,
-        sourceZoneId: w.sourceZoneId,
-        targetId: w.targetId,
-        targetType: w.targetType,
-      }))
+    // single visual wire to the zone and must survive the round-trip. They load with the canvases.
+    zoneWireDefinitions: state.loaded || state.zoneWireDefinitions.length > 0
+      ? state.zoneWireDefinitions.map(zoneWireRecord)
       : undefined,
   };
 

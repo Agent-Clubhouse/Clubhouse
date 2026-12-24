@@ -7,21 +7,23 @@
  */
 
 import { useCallback, useEffect, useState } from 'react';
+import { readThen } from '../../hooks/useRead';
+import { useBusy } from '../../hooks/useSaving';
 import type { DurableAgentConfig } from '../../../shared/types';
+import { errorText } from '../../../shared/error-text';
 import { MAX_HELPER_LIMIT } from '../../../shared/orchestration-policy';
-import { isListed } from '../../../shared/managed-agents-types';
+import { isListed, type ManagedResult } from '../../../shared/managed-agents-types';
 import { useProjectStore } from '../../stores/projectStore';
 import { isRemoteProjectId } from '../../stores/remoteProjectStore';
 import { Button } from '../../components/Button';
-import { Toggle } from '../../components/Toggle';
 import { ConfirmDestructiveAction } from '../../components/ConfirmDestructiveAction';
 import { orphanedDisposed } from '../agents/helpers/helper-model';
 import { sameProjectPath } from '../../utils/project-path';
 import { parseHelperCount, useGlobalHelperCap } from '../agents/helpers/orchestration-hooks';
-import { SettingsBlock, SettingsField, SettingsPage, SettingsSection, settingsHelp, settingsInput } from './SettingsLayout';
-import { errorText, managed, unwrap, useManagedTemplates } from '../managed/managedApi';
+import { SettingsBlock, SettingsField, SettingsPage, SettingsSection, SettingsToggleField, settingsHelp, settingsInput } from './SettingsLayout';
+import { errorText as managedErrorText, managed, unwrap, useManagedTemplates } from '../managed/managedApi';
 import { useAnnexClientStore } from '../../stores/annexClientStore';
-import { reportChromeActionFailed } from '../../chrome/telemetry';
+import { reportChromeActionFailed, type ChromeAction } from '../../chrome/telemetry';
 import { OrchestrationIntro } from './OrchestrationIntro';
 import { RemoteHelpersSettingsView } from './RemoteHelpersSettingsView';
 
@@ -37,6 +39,25 @@ function formatWhen(iso: string | undefined): string {
   return Number.isFinite(t) ? new Date(t).toLocaleDateString([], { month: 'short', day: 'numeric', year: 'numeric' }) : '';
 }
 
+/** One saved choice: read once, shown as soon as it is picked, and put back when the save fails. */
+function useManagedChoice<T>(read: () => Promise<ManagedResult<T>>, write: (value: T) => Promise<ManagedResult<unknown>>, action: ChromeAction) {
+  const [value, setValue] = useState<T | null>(null);
+  const { busy: saving, error, setError, run } = useBusy();
+  // A failure is shown under the field.
+  useEffect(() => readThen(() => unwrap(read()), setValue, (err) => setError(managedErrorText(err))), []);
+
+  const choose = async (next: T) => {
+    const previous = value;
+    setValue(next);
+    await run(() => unwrap(write(next)), (err) => {
+      reportChromeActionFailed(action, err);
+      setValue(previous);
+      return managedErrorText(err);
+    });
+  };
+  return { value, error, saving, choose };
+}
+
 /**
  * Clubhouse-managed agents (#2899): the template a helper gets when its
  * orchestrator names none, and whether an orchestrator may name another one or
@@ -44,56 +65,10 @@ function formatWhen(iso: string | undefined): string {
  */
 function DefaultHelperTemplateSection() {
   const { value: templates, error: listError } = useManagedTemplates();
-  const [current, setCurrent] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [saving, setSaving] = useState(false);
-  const [choice, setChoice] = useState<boolean | null>(null);
-  const [choiceError, setChoiceError] = useState<string | null>(null);
-  const [choiceSaving, setChoiceSaving] = useState(false);
-  useEffect(() => {
-    let cancelled = false;
-    void unwrap(managed().getDefaultHelperTemplate())
-      .then((id) => { if (!cancelled) setCurrent(id); })
-      .catch((err) => { /* shown under the field */ if (!cancelled) setError(errorText(err)); });
-    void unwrap(managed().getHelperTemplateChoice())
-      .then((on) => { if (!cancelled) setChoice(on); })
-      .catch((err) => { /* shown under the field */ if (!cancelled) setChoiceError(errorText(err)); });
-    return () => { cancelled = true; };
-  }, []);
-
-  const turnChoice = async (on: boolean) => {
-    const previous = choice;
-    setChoice(on);
-    setChoiceError(null);
-    setChoiceSaving(true);
-    try {
-      await unwrap(managed().setHelperTemplateChoice(on));
-    } catch (err) {
-      reportChromeActionFailed('helpers_template_choice_save', err);
-      setChoiceError(errorText(err));
-      setChoice(previous);
-    } finally {
-      setChoiceSaving(false);
-    }
-  };
-
-  const choose = async (id: string) => {
-    const previous = current;
-    setCurrent(id);
-    setError(null);
-    setSaving(true);
-    try {
-      await unwrap(managed().setDefaultHelperTemplate(id));
-    } catch (err) {
-      reportChromeActionFailed('helpers_default_template_save', err);
-      setError(errorText(err));
-      setCurrent(previous);
-    } finally {
-      setSaving(false);
-    }
-  };
-
-  const shownError = error ?? listError;
+  const template = useManagedChoice(() => managed().getDefaultHelperTemplate(), (id) => managed().setDefaultHelperTemplate(id), 'helpers_default_template_save');
+  const choice = useManagedChoice(() => managed().getHelperTemplateChoice(), (on) => managed().setHelperTemplateChoice(on), 'helpers_template_choice_save');
+  const current = template.value;
+  const shownError = template.error ?? listError;
   return (
     <SettingsSection title="Template">
       <SettingsField
@@ -107,8 +82,8 @@ function DefaultHelperTemplateSection() {
           id="helpers-default-template"
           className={`${settingsInput} w-[200px]`}
           value={current ?? ''}
-          disabled={!templates || current === null || saving}
-          onChange={(e) => void choose(e.target.value)}
+          disabled={!templates || current === null || template.saving}
+          onChange={(e) => void template.choose(e.target.value)}
           data-testid="helpers-default-template"
         >
           {current !== null && templates && !templates.some((t) => t.id === current) && <option value={current}>{current}</option>}
@@ -116,23 +91,19 @@ function DefaultHelperTemplateSection() {
           {(templates ?? []).filter((t) => isListed(t) || t.id === current).map((t) => <option key={t.id} value={t.id}>{t.name}{t.builtin ? '' : ' (yours)'}</option>)}
         </select>
       </SettingsField>
-      <SettingsField
+      <SettingsToggleField
         label="Let orchestrators choose helper templates"
-        help={choiceError
-          ? <span className="text-ctp-error" role="alert" data-testid="helpers-template-choice-error">{choiceError}</span>
-          : <span id="helpers-template-choice-help">{choice
+        help={choice.error
+          ? <span className="text-ctp-error" role="alert" data-testid="helpers-template-choice-error">{choice.error}</span>
+          : <span id="helpers-template-choice-help">{choice.value
             ? 'An orchestrator can name any template, and add or leave out parts, for one helper. Nothing it picks is saved.'
             : 'Every helper gets the default helper template. An orchestrator that names another template or changes parts is told to ask you.'}</span>}
-      >
-        <Toggle
-          aria-label="Let orchestrators choose helper templates"
-          aria-describedby={choiceError ? undefined : 'helpers-template-choice-help'}
-          checked={choice === true}
-          disabled={choice === null || choiceSaving}
-          onChange={(on) => void turnChoice(on)}
-          data-testid="helpers-template-choice"
-        />
-      </SettingsField>
+        aria-describedby={choice.error ? undefined : 'helpers-template-choice-help'}
+        checked={choice.value === true}
+        disabled={choice.value === null || choice.saving}
+        onChange={(on) => void choice.choose(on)}
+        data-testid="helpers-template-choice"
+      />
     </SettingsSection>
   );
 }
@@ -149,8 +120,7 @@ export function HelpersSettingsView({ hideComputerSelect = false }: { hideComput
 function LocalHelpersSettingsView({ onDirty }: { onDirty(dirty: boolean): void }) {
   const { cap, loaded } = useGlobalHelperCap();
   const [draft, setDraft] = useState('');
-  const [capError, setCapError] = useState<string | null>(null);
-  const [saving, setSaving] = useState(false);
+  const { busy: saving, error: capError, setError: setCapError, run } = useBusy();
   useEffect(() => { if (loaded) setDraft(String(cap)); }, [cap, loaded]);
   useEffect(() => { onDirty(loaded && draft !== String(cap)); return () => onDirty(false); }, [draft, cap, loaded, onDirty]);
 
@@ -159,16 +129,11 @@ function LocalHelpersSettingsView({ onDirty }: { onDirty(dirty: boolean): void }
     if ('error' in parsed) { setCapError(parsed.error); return; }
     setCapError(null);
     if (parsed.value === cap) return;
-    setSaving(true);
-    try {
-      await window.clubhouse.app.saveOrchestrationSettings({ globalHelperCap: parsed.value });
-    } catch (err) {
+    await run(() => window.clubhouse.app.saveOrchestrationSettings({ globalHelperCap: parsed.value }), (err) => {
       reportChromeActionFailed('helpers_global_cap_save', err);
-      setCapError(`Couldn’t save. ${err instanceof Error ? err.message : String(err)}`);
       setDraft(String(cap));
-    } finally {
-      setSaving(false);
-    }
+      return `Couldn’t save. ${errorText(err)}`;
+    });
   };
 
   const projects = useProjectStore((s) => s.projects);
@@ -214,7 +179,7 @@ function LocalHelpersSettingsView({ onDirty }: { onDirty(dirty: boolean): void }
       if (!result.ok) setRemoveError(result.message);
     } catch (err) {
       reportChromeActionFailed('helpers_orphan_remove', err);
-      setRemoveError(err instanceof Error ? err.message : String(err));
+      setRemoveError(errorText(err));
     }
     setNonce((n) => n + 1);
   }, []);
@@ -229,7 +194,7 @@ function LocalHelpersSettingsView({ onDirty }: { onDirty(dirty: boolean): void }
       }
     } catch (err) {
       reportChromeActionFailed('helpers_orphans_clear_all', err);
-      setRemoveError(err instanceof Error ? err.message : String(err));
+      setRemoveError(errorText(err));
     }
     setClearing(null);
     setNonce((n) => n + 1);
@@ -276,7 +241,7 @@ function LocalHelpersSettingsView({ onDirty }: { onDirty(dirty: boolean): void }
           {orphans === null ? (
             <p className={settingsHelp}>Loading…</p>
           ) : orphans.length === 0 ? (
-            <p className={settingsHelp} data-testid="helpers-orphans-empty">None. Deleted helpers show in their orchestrator’s Helpers card until you remove them, and go when it’s deleted.</p>
+            <p className={settingsHelp} data-testid="helpers-orphans-empty">None. Deleted helpers show in their orchestrator’s Helpers card for a week. After that, or when the orchestrator is deleted, Clubhouse archives them.</p>
           ) : (
             <>
               <div className="flex items-center gap-2.5">

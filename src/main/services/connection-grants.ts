@@ -28,7 +28,7 @@ import { GROUP_PROJECT_TOOL_SUFFIXES } from '../../shared/group-project-permissi
 import type { WriteAuthor } from '../../shared/group-project-network';
 import {
   connectionGrantsWritable, connectionMigrationDone, deniedConnectionTools, fillConnectionTools, getConnectionDirection, listLinkedDirections, onConnectionGrantsChanged,
-  linkConnectionDirections, listConnectionDirections, listAllConnectionDirections, runConnectionMigration, setConnectionLink, setConnectionTools,
+  linkConnectionDirections, listAllConnectionDirections, runConnectionMigration, setConnectionLink, setConnectionTools,
 } from './connection-grants-store';
 import { appLog } from './log-service';
 import { recordConnectionChange } from './grant-telemetry';
@@ -590,8 +590,7 @@ export async function applyConnectionTools(
   const enabled = options.start
     ? [...NEW_CONNECTION_ENABLED_TOOLS]
     : before === undefined && !connectionEnd(targetId).machineId ? [...(liveAgentBinding(agentId, targetId)?.enabledTools ?? [])] : undefined;
-  if (options.precondition) await setConnectionTools(local(agentId), connectionEnd(targetId), disabledTools, enabled, options.precondition);
-  else await setConnectionTools(local(agentId), connectionEnd(targetId), disabledTools, enabled);
+  await setConnectionTools(local(agentId), connectionEnd(targetId), disabledTools, enabled, options.precondition);
   // Recorded only when it changed something: the popover saving the same list again isn't a change.
   const same = before !== undefined && before.length === new Set(disabledTools).size && disabledTools.every((t) => before.includes(t));
   if (!same) recordConnectionChange({ fromAgentId: agentId, toAgentId: targetId, disabledTools });
@@ -618,8 +617,7 @@ export async function setLocalWake(
   const disabledTools = (current?.disabledTools ?? live?.disabledTools ?? []).filter((t) => t !== WAKE_TOOL);
   const enabled = ((current ? current.enabledTools : live?.enabledTools) ?? []).filter((t) => t !== WAKE_TOOL);
   const nextEnabled = on ? [...enabled, WAKE_TOOL] : enabled;
-  if (precondition) await setConnectionTools(from, to, disabledTools, nextEnabled, precondition);
-  else await setConnectionTools(from, to, disabledTools, nextEnabled);
+  await setConnectionTools(from, to, disabledTools, nextEnabled, precondition);
   recordConnectionChange({ fromAgentId, toAgentId, disabledTools: on ? disabledTools : [...disabledTools, WAKE_TOOL] });
 }
 
@@ -658,7 +656,32 @@ export async function forgetDispatcherDirection(fromAgentId: string, toAgentId: 
  */
 export const AUTOMATIC_CONNECTION_DEFAULTS_MIGRATION = 'connection-defaults-3214-2026-11-09';
 
-let automaticDeferralLogged = false;
+const deferralsLogged = new Set<string>();
+
+/**
+ * A one-time pass, at a rebuild, that saves the directions `find` answers and marks itself done under `marker`.
+ * Waits for a later rebuild while a source can't be read, since it might list a pair, or while the file is a newer build's.
+ */
+export async function runConnectionPass(
+  marker: string, say: { waits: string; done: string; counted: string },
+  find: (bySource: Awaited<ReturnType<typeof collectSourcesByPair>>['bySource']) => ConnectionDirection[] | Promise<ConnectionDirection[]>,
+): Promise<'done' | 'already' | 'deferred'> {
+  if (connectionMigrationDone(marker)) return 'already';
+  // A newer build's file: said once (connectionFileIsNewer), not on every rebuild.
+  if (connectionFileIsNewer()) return 'deferred';
+  const { bySource, failed } = await collectSourcesByPair();
+  if (failed.length > 0) {
+    if (!deferralsLogged.has(marker)) appLog('core:mcp', 'info', `${say.waits}: a connection source could not be read`, { meta: { failed } });
+    deferralsLogged.add(marker);
+    return 'deferred';
+  }
+  const written = await runConnectionMigration(marker, await find(bySource));
+  if (written === null) return 'already';
+  appLog('core:mcp', 'info', say.done, {
+    meta: { [say.counted]: written.length, pairs: written.map((d) => `${d.from.agentId}>${d.to.agentId}`) },
+  });
+  return 'done';
+}
 
 /**
  * Once, after a rebuild, the maintainer's defaults (2026-11-09) for
@@ -677,17 +700,10 @@ let automaticDeferralLogged = false;
  * this has run, a new connection's lists are live only; from then on they're
  * kept (restoreTools).
  */
-export async function migrateAutomaticConnectionTools(sourceIds: readonly string[], drawnSourceIds: readonly string[] = []): Promise<'done' | 'already' | 'deferred'> {
-  if (connectionMigrationDone(AUTOMATIC_CONNECTION_DEFAULTS_MIGRATION)) return 'already';
-  if (connectionFileIsNewer()) return 'deferred';
-  const { failed } = await collectSourcesByPair();
-  if (failed.length > 0) {
-    if (!automaticDeferralLogged) {
-      automaticDeferralLogged = true;
-      appLog('core:mcp', 'info', 'Connection defaults for helper and Dispatcher links wait: a connection source could not be read', { meta: { failed } });
-    }
-    return 'deferred';
-  }
+export const migrateAutomaticConnectionTools = (sourceIds: readonly string[], drawnSourceIds: readonly string[] = []): Promise<'done' | 'already' | 'deferred'> => runConnectionPass(AUTOMATIC_CONNECTION_DEFAULTS_MIGRATION, {
+  waits: 'Connection defaults for helper and Dispatcher links wait', counted: 'directions',
+  done: 'Connections made before the 2026-11-09 defaults now keep the tools they start with',
+}, () => {
   const now = new Date().toISOString();
   const directions: ConnectionDirection[] = [];
   const seen = new Set<string>();
@@ -707,16 +723,19 @@ export async function migrateAutomaticConnectionTools(sourceIds: readonly string
   for (const id of drawnSourceIds) {
     for (const p of listPairsWithoutTools(id)) fill(p.agentId, p.targetId, NEW_CONNECTION_SWITCHES.disabledTools, NEW_CONNECTION_SWITCHES.enabledTools);
   }
-  const written = await runConnectionMigration(
-    AUTOMATIC_CONNECTION_DEFAULTS_MIGRATION,
-    directions,
-  );
-  if (written === null) return 'already';
-  appLog('core:mcp', 'info', 'Connections made before the 2026-11-09 defaults now keep the tools they start with', {
-    meta: { directions: written.length, pairs: written.map((d) => `${d.from.agentId}>${d.to.agentId}`) },
-  });
-  return 'done';
-}
+  return directions;
+});
+
+/** The wire of one direction, named by what each end is called now. */
+const directionBinding = (d: ConnectionDirection, targetId: string, targetName: string | undefined, agentName: string | undefined): PersistedBinding => ({
+  agentId: d.from.agentId,
+  targetId,
+  targetKind: 'agent',
+  label: targetName ?? d.to.agentId,
+  ...(agentName && { agentName }),
+  ...(targetName && { targetName }),
+  ...(d.disabledTools.length > 0 && { disabledTools: d.disabledTools }),
+});
 
 /** The user's links: one binding per direction with a link. */
 const userConnectionSource: PersistedBindingSource = {
@@ -727,15 +746,8 @@ const userConnectionSource: PersistedBindingSource = {
     if (linked.length === 0) return [];
     const names = await agentNames();
     // Only between agents that still exist: a deleted agent's link isn't bound again.
-    return linked.filter((d) => names.has(d.from.agentId) && names.has(d.to.agentId)).map((d): PersistedBinding => ({
-      agentId: d.from.agentId,
-      targetId: d.to.agentId,
-      targetKind: 'agent',
-      label: names.get(d.to.agentId) ?? d.to.agentId,
-      ...(names.get(d.from.agentId) && { agentName: names.get(d.from.agentId) }),
-      ...(names.get(d.to.agentId) && { targetName: names.get(d.to.agentId) }),
-      ...(d.disabledTools.length > 0 && { disabledTools: d.disabledTools }),
-    }));
+    return linked.filter((d) => names.has(d.from.agentId) && names.has(d.to.agentId))
+      .map((d) => directionBinding(d, d.to.agentId, names.get(d.to.agentId), names.get(d.from.agentId)));
   },
 };
 
@@ -759,18 +771,9 @@ function networkConnectionSource(id: string, agentSource: boolean): PersistedBin
         names.set(end.agentId, end.agentId);
       }
     }
-    return linked.filter((d) => names.has(d.from.agentId) && (!!d.to.machineId || names.has(d.to.agentId))).map((d): PersistedBinding => {
+    return linked.filter((d) => names.has(d.from.agentId) && (!!d.to.machineId || names.has(d.to.agentId))).map((d) => {
       const targetId = bindingTargetOf(d.to);
-      const targetName = d.to.machineId ? remoteAgentName(targetId) ?? d.to.agentId : names.get(d.to.agentId) ?? d.to.agentId;
-      return {
-        agentId: d.from.agentId,
-        targetId,
-        targetKind: 'agent',
-        label: targetName,
-        targetName,
-        ...(names.get(d.from.agentId) && { agentName: names.get(d.from.agentId) }),
-        ...(d.disabledTools.length > 0 && { disabledTools: d.disabledTools }),
-      };
+      return directionBinding(d, targetId, (d.to.machineId ? remoteAgentName(targetId) : names.get(d.to.agentId)) ?? d.to.agentId, names.get(d.from.agentId));
     });
     },
   };
@@ -815,8 +818,7 @@ export async function setToolsAcrossMachines(
   const [from, to] = outgoing ? [local(agentId), other] : [other, local(agentId)];
   const direction = getConnectionDirection(from, to);
   if (!direction?.link && !direction?.cardLink && !activeAgentLinks(direction).length) throw new Error('Those agents are not connected that way.');
-  if (precondition) await setConnectionTools(from, to, disabledTools, undefined, precondition);
-  else await setConnectionTools(from, to, disabledTools);
+  await setConnectionTools(from, to, disabledTools, undefined, precondition);
 }
 
 /** Remove only one source across both directions of a network connection. */
@@ -833,23 +835,13 @@ export async function removeSourceAcrossMachines(
   try {
     for (const [from, to] of [[local(agentId), other], [other, local(agentId)]] as const) {
       const direction = getConnectionDirection(from, to);
-      if ((kind === 'user_link' && direction?.link) || (kind === 'card_link' && direction?.cardLink) || (kind === 'tool_link' && activeAgentLinks(direction).length)) changed.push([from, to]);
-      if (kind === 'user_link' && direction?.link) {
-        if (precondition) await setConnectionLink(from, to, false, [], precondition);
-        else await setConnectionLink(from, to, false);
-        wroteAny = true;
-      }
-      if (kind === 'card_link' && direction?.cardLink) {
-        if (precondition) await removeCardDirection(from, to, precondition);
-        else await removeCardDirection(from, to);
-        wroteAny = true;
-      }
-      if (kind === 'tool_link' && activeAgentLinks(direction).length) {
-        if (precondition) await removeAgentNetworkSources(from, to, { precondition });
-        else await removeAgentNetworkSources(from, to);
-        wroteAny = true;
-        markSourceRemovedByUser(NETWORK_AGENT_CONNECTION_SOURCE_ID, bindingTargetOf(from), bindingTargetOf(to));
-      }
+      if (kind === 'user_link' ? !direction?.link : kind === 'card_link' ? !direction?.cardLink : !activeAgentLinks(direction).length) continue;
+      changed.push([from, to]);
+      if (kind === 'user_link') await setConnectionLink(from, to, false, [], precondition);
+      else if (kind === 'card_link') await removeCardDirection(from, to, precondition);
+      else await removeAgentNetworkSources(from, to, { precondition });
+      wroteAny = true;
+      if (kind === 'tool_link') markSourceRemovedByUser(NETWORK_AGENT_CONNECTION_SOURCE_ID, bindingTargetOf(from), bindingTargetOf(to));
     }
   } catch (err) {
     if (wroteAny) await rebuildPersistedBindings();
@@ -863,8 +855,7 @@ export async function removeSourceAcrossMachines(
     const fromId = bindingTargetOf(from);
     const toId = bindingTargetOf(to);
     if (direction?.link || direction?.cardLink || activeAgentLinks(direction).length || [...bySource.values()].some((pairs) => pairs.has(persistedPairKey(fromId, toId)))) continue;
-    if (precondition) await markNetworkDirectionRemovedByUser(from, to, precondition);
-    else await markNetworkDirectionRemovedByUser(from, to);
+    await markNetworkDirectionRemovedByUser(from, to, precondition);
     markBindingRemovedByUser(fromId, toId);
   }
 }
@@ -903,8 +894,7 @@ export async function makeTwoWay(
     if (agentId === fromAgentId && targetId === toAgentId) removedDuringSave = true;
   });
   try {
-    if (precondition) await linkConnectionDirections([{ from: local(fromAgentId), to: local(toAgentId) }], precondition);
-    else await linkConnectionDirections([{ from: local(fromAgentId), to: local(toAgentId) }]);
+    await linkConnectionDirections([{ from: local(fromAgentId), to: local(toAgentId) }], precondition);
     if (removedDuringSave) throw new Error('Connection permissions were saved, but a newer removal canceled this connection. The removal remains in effect.');
     clearBindingRemovedByUser(fromAgentId, toAgentId);
   } finally {
@@ -917,21 +907,24 @@ export async function makeTwoWay(
 /** Remove the user's own link for one direction. */
 export async function removeUserLink(fromAgentId: string, toAgentId: string, precondition?: ConnectionCommitPrecondition): Promise<void> {
   const hadLink = !!getConnectionDirection(connectionEnd(fromAgentId), connectionEnd(toAgentId))?.link;
-  if (precondition) await setConnectionLink(connectionEnd(fromAgentId), connectionEnd(toAgentId), false, [], precondition);
-  else await setConnectionLink(connectionEnd(fromAgentId), connectionEnd(toAgentId), false);
+  await setConnectionLink(connectionEnd(fromAgentId), connectionEnd(toAgentId), false, [], precondition);
   if (hadLink) recordConnectionChange({ fromAgentId, toAgentId, disabledTools: getConnectionDirection(connectionEnd(fromAgentId), connectionEnd(toAgentId))?.disabledTools ?? [], link: false });
   await rebuildPersistedBindings();
 }
 
-/** Wire the store into the live bindings. Returns the undo, for tests. */
 /** Listeners in the renderer: a canvas updates its own copy of a wire's list (older builds read it). */
 let notifyRenderer: ((from: string, to: string, disabledTools: string[]) => void) | null = null;
 
 /** An agent was deleted: its directions go, and nothing binds them again. */
-export async function forgetConnectionAgent(agentId: string): Promise<void> {
+export const forgetConnectionAgent = (agentId: string): Promise<void> => forgetConnectionAgents([agentId]);
+
+/** The same for many, whose directions between agents here all go in one write. */
+export async function forgetConnectionAgents(agentIds: readonly string[]): Promise<void> {
+  const gone = new Set(agentIds);
   // A link with an agent on another machine is turned off, not dropped, so that machine hears of it (#3064).
-  for (const d of listConnectionDirections(agentId)) {
-    if (!((!d.from.machineId && d.from.agentId === agentId) || (!d.to.machineId && d.to.agentId === agentId))) continue;
+  for (const d of listAllConnectionDirections()) {
+    const agentId = [d.from, d.to].find((end) => !end.machineId && gone.has(end.agentId))?.agentId;
+    if (agentId === undefined) continue;
     if (d.cardLink && (d.from.machineId || d.to.machineId)) await removeCardDirection(d.from, d.to);
     if (activeAgentLinks(d).length) await removeAgentNetworkSources(d.from, d.to, { byUser: false });
     if ((d.from.machineId || d.to.machineId) && d.link) {
@@ -941,18 +934,18 @@ export async function forgetConnectionAgent(agentId: string): Promise<void> {
       });
     }
   }
-  await removeConnectionDirections(agentId, { keepOtherMachines: true }).catch((err) => {
-    appLog('core:mcp', 'warn', 'Could not drop a deleted agent\u2019s connection permissions', { meta: { agentId, error: errorText(err) } });
+  await removeConnectionDirections(agentIds, { keepOtherMachines: true }).catch((err) => {
+    appLog('core:mcp', 'warn', 'Could not drop a deleted agent\u2019s connection permissions', { meta: { agentId: agentIds[0], agents: agentIds.length, error: errorText(err) } });
   });
 }
 
+/** Wire the store into the live bindings. Returns the undo, for tests. */
 export function startConnectionGrants(options: { notify?: (from: string, to: string, disabledTools: string[]) => void } = {}): () => void {
   notifyRenderer = options.notify ?? null;
   bindingManager.setConnectionToolsSource(
     (agentId, targetId, targetKind) => (targetKind === 'agent' ? deniedConnectionTools(connectionEnd(agentId), connectionEnd(targetId)) : undefined),
     restoreTools,
   );
-  const unregister = registerPersistedBindingSource(userConnectionSource);
   // The user removed a pair, whatever held it (#3215): what the Dispatcher set on it goes once nothing binds it.
   const unwatchRemovals = onBindingRemovedByUser((agentId, targetId) => {
     void forgetDispatcherDirection(agentId, targetId).catch((err) => {
@@ -960,8 +953,11 @@ export function startConnectionGrants(options: { notify?: (from: string, to: str
       appLog('core:mcp', 'warn', 'Could not drop the tools the Dispatcher set on a removed connection', { meta: { agentId, targetId, error: errorText(err) } });
     });
   });
-  const unregisterNetwork = registerPersistedBindingSource(networkConnectionSource(NETWORK_CONNECTION_SOURCE_ID, false));
-  const unregisterNetworkAgent = registerPersistedBindingSource(networkConnectionSource(NETWORK_AGENT_CONNECTION_SOURCE_ID, true));
+  const unregister = [
+    userConnectionSource,
+    networkConnectionSource(NETWORK_CONNECTION_SOURCE_ID, false),
+    networkConnectionSource(NETWORK_AGENT_CONNECTION_SOURCE_ID, true),
+  ].map(registerPersistedBindingSource);
   const unwatchQuick = agentRegistry.onAuthChange((id) => {
     if (!agentRegistry.get(id) && activeQuickEndpoints.delete(id)) void forgetConnectionAgent(id).catch((error) => {
       appLog('core:mcp', 'warn', 'Could not remove a finished quick agent from network connections', { meta: { agentId: id, error: errorText(error) } });
@@ -995,15 +991,8 @@ export function startConnectionGrants(options: { notify?: (from: string, to: str
   const unwatch = [agentConfig.onAgentConfigChanged(changed), projectStore.onProjectsChanged(changed)];
   return () => {
     bindingManager.setConnectionToolsSource(null, null);
-    unregister();
-    unregisterNetwork();
-    unregisterNetworkAgent();
-    unwatchQuick();
-    unwatchRetired();
     activeQuickEndpoints.clear();
-    unwatchRemovals();
-    unsubscribe();
-    for (const u of unwatch) u();
+    for (const undo of [...unregister, unwatchQuick, unwatchRetired, unwatchRemovals, unsubscribe, ...unwatch]) undo();
     if (pending) clearTimeout(pending);
     notifyRenderer = null;
   };

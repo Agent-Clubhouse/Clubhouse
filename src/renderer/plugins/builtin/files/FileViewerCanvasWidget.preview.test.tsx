@@ -3,7 +3,7 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { createMockAPI } from '../../testing';
 import { guarded } from '../../../stores/navigationGuard';
 import { UNSAVED_CHANGES_QUERY_EVENT } from '../../../../shared/unsaved-changes';
-import { fileState } from './state';
+import { registerUnsavedDraftSource } from '../../../features/files/unsavedFilesGuard';
 import type { CanvasWidgetMetadata, PluginAPI } from '../../../../shared/plugin-types';
 
 const editor = vi.hoisted(() => ({
@@ -41,12 +41,10 @@ let watchListeners: Set<(event: unknown, data: unknown) => void>;
 
 afterEach(() => {
   clearCanvasFileDrafts();
-  fileState.reset();
 });
 
 beforeEach(() => {
   clearCanvasFileDrafts();
-  fileState.reset();
   editor.current = null;
   disk = { 'a.ts': 'one', 'logo.svg': SVG };
   watches = [];
@@ -157,20 +155,6 @@ describe('FileViewerCanvasWidget unsaved edits', () => {
     expect(onUpdateMetadata).toHaveBeenCalledTimes(confirm ? 1 : 0);
   });
 
-  it('asks before switching worktrees', async () => {
-    window.clubhouse.git.listWorktrees = vi.fn(async () => [
-      { path: '/p', label: 'p', branch: 'main', isBare: true },
-      { path: '/wt', label: 'wt', branch: 'b', isBare: false },
-    ]);
-    const { widget, showConfirm, onUpdateMetadata } = setup();
-    render(widget('a.ts'));
-    await type('two');
-    const select = await screen.findByRole('combobox', { name: 'Switch worktree root' });
-    await act(async () => { fireEvent.change(select, { target: { value: '/wt' } }); });
-    expect(showConfirm).toHaveBeenCalledTimes(1);
-    expect(onUpdateMetadata).not.toHaveBeenCalled();
-  });
-
   it('asks before going back to projects', async () => {
     const { widget, showConfirm, onUpdateMetadata } = setup({ mode: 'app' });
     render(widget('a.ts'));
@@ -221,7 +205,7 @@ describe('FileViewerCanvasWidget unsaved edits', () => {
     expect(editor.current!.readOnly).toBe(false);
   });
 
-  it('asks once for two cards and a Files tab, dropping drafts only on Discard', async () => {
+  it('asks once for two cards and another surface, dropping drafts only on Discard', async () => {
     const { widget } = setup();
     const first = render(widget('a.ts'));
     await type('card one');
@@ -230,7 +214,7 @@ describe('FileViewerCanvasWidget unsaved edits', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Source' }));
     await type('<svg id="two"/>');
     second.unmount();
-    fileState.setTabDirty(fileState.openTab('tab.ts').id, true);
+    const unregister = registerUnsavedDraftSource({ names: () => ['tab.ts'], discard: vi.fn() });
 
     const switchProject = vi.fn();
     await act(async () => { guarded(switchProject, undefined, 'project'); });
@@ -244,6 +228,7 @@ describe('FileViewerCanvasWidget unsaved edits', () => {
 
     await act(async () => { guarded(switchProject, undefined, 'project'); });
     await answer('confirm');
+    unregister();
     expect(switchProject).toHaveBeenCalledTimes(1);
     render(widget('a.ts'));
     expect(await screen.findByTestId('editor')).toHaveTextContent('one');

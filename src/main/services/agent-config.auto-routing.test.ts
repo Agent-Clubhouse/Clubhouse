@@ -90,7 +90,6 @@ describe('agent-config durable autoRouting persistence (#4766)', () => {
       freeAgentMode: true,
       persona: 'legacy-persona',
       mission: 'legacy-mission',
-      clubhouseModeOverride: true,
     });
 
     await updateDurableConfig(PROJECT, 'agent-1', {
@@ -112,7 +111,6 @@ describe('agent-config durable autoRouting persistence (#4766)', () => {
       freeAgentMode: true,
       persona: 'legacy-persona',
       mission: 'legacy-mission',
-      clubhouseModeOverride: true,
       autoRouting: {
         enabled: true,
         providerOrder: ['claude-code', 'codex-cli'],
@@ -135,7 +133,6 @@ describe('agent-config durable autoRouting persistence (#4766)', () => {
       freeAgentMode: true,
       persona: 'legacy-persona',
       mission: 'legacy-mission',
-      clubhouseModeOverride: true,
     });
   });
 

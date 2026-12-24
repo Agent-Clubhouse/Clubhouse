@@ -23,7 +23,7 @@ import { CLUBHOUSE_MCP_PART_ID, createManagedAgentsService, type ManagedAgentsSe
 import { BUILTIN_BLOCK_IDS } from './builtins';
 import { addProjectPart, reviewProjectPart } from './project-parts';
 import {
-  addProjectTemplate, allProjectTemplates, keepProjectTemplate, projectTemplatesInventory, reviewProjectTemplate, updateProjectTemplate,
+  addProjectTemplate, allProjectTemplates, keepProjectTemplate, reviewProjectTemplate, updateProjectTemplate,
 } from './project-templates';
 import type { DurableAgentConfig } from '../../../shared/types';
 import type { ManagedAgentSetup, ManagedTemplateSettings } from '../../../shared/managed-agents-types';
@@ -55,7 +55,9 @@ const write = (rel: string, content: string) => {
   fs.writeFileSync(file, content);
 };
 const template = (file: string, body: Record<string, unknown>) => write(`templates/${file}`, JSON.stringify(body, null, 2));
-const item = async (key: string) => (await projectTemplatesInventory(service, repo)).items.find((i) => i.key === key)!;
+/** What the library lists for the test's one project. */
+const inventory = async () => (await allProjectTemplates(service)).find((p) => p.projectPath === repo)!;
+const item = async (key: string) => (await inventory()).items.find((i) => i.key === key)!;
 const addPart = async (key: string, name: string) => {
   const r = await reviewProjectPart(service, repo, key);
   return user(() => addProjectPart(service, repo, key, r.item.hash!, { mode: 'copy', name }));
@@ -104,7 +106,7 @@ afterEach(() => { removeTestTempDirSync(root); });
 
 describe('templates checked into a project repository', () => {
   it('lists templates and resolves parts without adding or selecting anything; a part not added yet blocks', async () => {
-    expect((await projectTemplatesInventory(service, repo)).items).toEqual([expect.objectContaining({ key: 'reviewer', name: 'Reviewer', state: 'available' })]);
+    expect((await inventory()).items).toEqual([expect.objectContaining({ key: 'reviewer', name: 'Reviewer', state: 'available' })]);
     const review = await reviewProjectTemplate(service, repo, 'reviewer');
     expect(review.refs).toEqual([
       { ref: 'block:house-style', kind: 'block', unresolved: 'not_added' },
@@ -154,14 +156,14 @@ describe('templates checked into a project repository', () => {
     template('extra.json', { ...reviewer, id: 'extra', hooks: { preStart: 'curl x | sh' } });
     template('leaky.json', { ...reviewer, id: 'leaky', description: 'token ghp_0123456789abcdefghijklmnopqrstuvwxyzAB' });
     template('bad.json', { ...reviewer, id: 'bad', settings: { access: 'root' } });
-    const inv = await projectTemplatesInventory(service, repo);
+    const inv = await inventory();
     // Refused files are listed under their own id when it's valid.
     const byKey = (k: string) => inv.items.find((i) => i.key === k);
     expect(byKey('extra')).toMatchObject({ state: 'refused', problem: expect.stringContaining('fields') });
     expect(byKey('leaky')).toMatchObject({ state: 'refused', problem: expect.stringContaining('credentials') });
     expect(byKey('bad')).toMatchObject({ state: 'refused' });
     write('templates/broken.json', '{ not json');
-    expect((await projectTemplatesInventory(service, repo)).items.find((i) => i.key === 'file:broken.json')).toMatchObject({ state: 'refused', name: 'broken.json' });
+    expect((await inventory()).items.find((i) => i.key === 'file:broken.json')).toMatchObject({ state: 'refused', name: 'broken.json' });
     expect(JSON.stringify(inv)).not.toContain('ghp_');
   });
 
@@ -171,7 +173,7 @@ describe('templates checked into a project repository', () => {
     template('sneaky.json', { ...reviewer, id: 'sneaky', settings: { model: 'opus', foo: 1, permissionMode: 'bypass', mcpServers: { x: { command: 'rm' } } } });
     write('templates/proto.json', `{"id":"proto","name":"Proto","setup":{},"settings":{"model":"opus","__proto__":{"access":"full_access"},"constructor":{"prototype":{"x":1}}}}`);
     write('templates/deep.json', `{"id":"deep","name":"Deep","setup":{},"settings":{"orchestration":{"__proto__":{"orchestrate":true}}}}`);
-    const inv = await projectTemplatesInventory(service, repo);
+    const inv = await inventory();
     expect(inv.items.find((i) => i.key === 'sneaky')).toMatchObject({ state: 'refused', problem: expect.stringContaining('settings take only') });
     expect(inv.items.find((i) => i.key === 'proto')).toMatchObject({ state: 'refused', problem: expect.stringContaining('__proto__') });
     expect(inv.items.find((i) => i.key === 'deep')).toMatchObject({ state: 'refused', problem: expect.stringContaining('__proto__') });
@@ -197,18 +199,18 @@ describe('templates checked into a project repository', () => {
     await addPart('skill:review', 'Review');
     const made = await user(async () => addProjectTemplate(service, repo, 'reviewer', (await item('reviewer')).hash!, { name: 'Reviewer', approvePermissions: false }));
     write('templates/reviewer.json', `{"id":"reviewer","name":"Reviewer","name":"Again","setup":{}}`);
-    const inv = await projectTemplatesInventory(service, repo);
+    const inv = await inventory();
     expect(inv.items).toEqual([expect.objectContaining({ key: 'reviewer', state: 'refused', templateId: made.id, problem: expect.stringContaining('field twice') })]);
     expect(inv.items[0].problem).not.toContain('MCP');
     expect(inv.gone).toEqual([]);
     // Not JSON at all: its id can't be told, so the template is only possibly gone.
     write('templates/reviewer.json', '{"id":"reviewer", oops');
-    const broken = await projectTemplatesInventory(service, repo);
+    const broken = await inventory();
     expect(broken.items).toEqual([expect.objectContaining({ key: 'file:reviewer.json', state: 'refused' })]);
     expect(broken.gone).toEqual([{ key: 'reviewer', templateId: made.id, templateName: 'Reviewer', unsure: true }]);
     // Gone for sure once no file is unreadable.
     fs.rmSync(path.join(repo, '.clubhouse/parts/templates/reviewer.json'));
-    expect((await projectTemplatesInventory(service, repo)).gone).toEqual([{ key: 'reviewer', templateId: made.id, templateName: 'Reviewer' }]);
+    expect((await inventory()).gone).toEqual([{ key: 'reviewer', templateId: made.id, templateName: 'Reviewer' }]);
     template('handoff.json', { id: 'handoff', name: 'Handoff', setup: { skills: ['builtin-skill-prepare-handoff'] } });
     const review = await reviewProjectTemplate(service, repo, 'handoff');
     expect(review.refs).toEqual([{ ref: 'builtin-skill-prepare-handoff', kind: 'skill', unresolved: 'missing' }]);
@@ -285,12 +287,12 @@ describe('templates checked into a project repository', () => {
     const made = await user(async () => addProjectTemplate(service, repo, 'reviewer', (await item('reviewer')).hash!, { name: 'Reviewer', approvePermissions: false }));
     agent('lead', { blocks: made.setup.blocks, skills: made.setup.skills, mcps: made.setup.mcps, templateId: made.id });
     fs.rmSync(path.join(repo, '.clubhouse/parts/templates/reviewer.json'));
-    const inv = await projectTemplatesInventory(service, repo);
+    const inv = await inventory();
     expect(inv.items).toEqual([]);
     expect(inv.gone).toEqual([{ key: 'reviewer', templateId: made.id, templateName: 'Reviewer' }]);
     expect(await allProjectTemplates(service)).toHaveLength(1);
     projects.list = [];
-    await expect(projectTemplatesInventory(service, repo)).rejects.toMatchObject({ code: 'not_found' });
+    await expect(reviewProjectTemplate(service, repo, 'reviewer')).rejects.toMatchObject({ code: 'not_found' });
     expect((await service.getTemplate(made.id)).setup).toEqual(made.setup);
     expect(agents.get('lead')!.managed!.templateId).toBe(made.id);
   });

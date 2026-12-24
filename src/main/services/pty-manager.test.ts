@@ -70,7 +70,6 @@ vi.mock('./pty-headless-terminal', () => ({
   feedData: vi.fn(),
   feedSnapshot: vi.fn(),
   resize: vi.fn(),
-  serialize: vi.fn().mockReturnValue(''),
   snapshot: vi.fn().mockResolvedValue(null),
   dispose: vi.fn(),
   disposeAll: vi.fn(),
@@ -99,7 +98,7 @@ import type { TelemetryRuntime } from '../telemetry/types';
 // But the module has state (Maps), so we need to handle that.
 // We'll use dynamic imports or reset between tests.
 
-import { getBuffer, getBufferSnapshot, getSerializedBuffer, getSerializedBufferSnapshot, getLastActivity, hasPendingCommand, hasReceivedInput, isRunning, spawn, spawnShell, resize, write, writeBinary, gracefulKill, isShellBusy, kill, killAll, killShell, startStaleSweep, stopStaleSweep, validateSpawnCwd } from './pty-manager';
+import { getBuffer, getBufferSnapshot, getSerializedBufferSnapshot, getLastActivity, hasPendingCommand, hasReceivedInput, isRunning, spawn, spawnShell, resize, write, writeBinary, gracefulKill, isShellBusy, kill, killAll, killShell, startStaleSweep, stopStaleSweep, validateSpawnCwd } from './pty-manager';
 import { onAgentInputReady } from './agent-input-ready';
 import { broadcastToAllWindows, flushPendingFor } from '../util/ipc-broadcast';
 import * as annexEventBus from './annex-event-bus';
@@ -274,7 +273,7 @@ describe('pty-manager', () => {
     });
   });
 
-  describe('getSerializedBuffer', () => {
+  describe('the headless screen', () => {
     it('reports idle read from the screen of agy where it has no hooks (#4634)', async () => {
       const id = 'agy-screen-agent';
       const platform = process.platform;
@@ -327,25 +326,6 @@ describe('pty-manager', () => {
       } finally { agentRegistry.untrack(id); }
     });
 
-    it('returns serialized headless terminal content when available', async () => {
-      vi.mocked(headlessTerminal).serialize.mockReturnValue('serialized output');
-      await spawnAndActivate('agent_ser');
-      expect(getSerializedBuffer('agent_ser')).toBe('serialized output');
-      vi.mocked(headlessTerminal).serialize.mockReturnValue('');
-    });
-
-    it('falls back to raw buffer when headless terminal returns empty', async () => {
-      vi.mocked(headlessTerminal).serialize.mockReturnValue('');
-      await spawnAndActivate('agent_fallback');
-      const onDataCb = mockProcess.onData.mock.calls[0][0];
-      onDataCb('raw data');
-      expect(getSerializedBuffer('agent_fallback')).toBe('raw data');
-    });
-
-    it('returns empty string for unknown agent', () => {
-      vi.mocked(headlessTerminal).serialize.mockReturnValue('');
-      expect(getSerializedBuffer('nonexistent')).toBe('');
-    });
   });
 
   describe('getSerializedBufferSnapshot', () => {

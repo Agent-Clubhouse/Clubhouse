@@ -36,12 +36,13 @@ const NOT_SETTINGS = new Set([
   'action-history.json',
   // Handoff lifecycle records and append-only history are operational state, not a person's settings.
   'handoffs.json',
+  'handoff-commands.json',
   'handoff-preparations.json',
   // Local receipt times for finished handoffs determine how long their history is retained.
   'handoff-receipts.json',
   // The parameterized Annex store holds operational outbox/inbox, receipt and status records.
   path.join('services', 'annex-delivery-store.ts'),
-  // Federated requests, outcomes and link pauses are operational delivery history.
+  // Federated requests and outcomes are operational delivery history.
   path.join('services', 'dispatcher-federation-requests.ts'),
   // Local delegation provenance is expiring delivery history, never a person's choices.
   path.join('services', 'dispatcher-federation-local-work.ts'),
@@ -59,10 +60,10 @@ const NOT_SETTINGS = new Set([
   'project-imports.json',
   // How far the welcome tour got (#2814): the tour's own place, never a setting.
   'welcome-tour.json',
+  // Project groups an older build saved, still honored: nothing writes them now.
+  'handoff-project-links.json',
   // Recent plan-limit readings for the Usage page's projection (#4788): measurements, not choices.
   'usage-quota-history.json',
-  // Scribe inactivity alert rules and pending waits (#4753): registered by Scribes at runtime, not a person's choices.
-  path.join('services', 'scribe', 'inactivity-alerts.ts'),
   // Experimental voice: today's voice minutes, for the displayed estimate. Measurements, not choices.
   'voice-usage.json',
   // Experimental voice: that the person read the disclosure, and for which version. A record of consent, like
@@ -75,7 +76,6 @@ const NOT_SETTINGS = new Set([
 const MANUALLY_AUDITED = new Map([
   [path.join('services', 'html-preview-permissions.ts'), "auditChanged('app', 'html_preview')"],
   ['network-project-links.json', "auditChanged('app', 'annex.project_links')"],
-  ['handoff-project-links.json', "auditChanged('app', 'handoff.project_links')"],
   ['handoff-transfer-settings.json', "auditChanged('project', 'handoff.transfer_bounds', projectId)"],
   ['handoff-secret-settings.json', "auditChanged('project', 'handoff.not_secret_paths', projectId)"],
 ]);
@@ -87,7 +87,7 @@ describe('settings audit inventory', () => {
       // Parameterized wrappers: their concrete callers declare the filenames to audit.
       if (file.endsWith('settings-store.ts') || file.endsWith('replica-store.ts')) continue;
       const text = fs.readFileSync(file, 'utf8');
-      for (const match of text.matchAll(/(?:createSettingsStore|createReplicaDisk)</g)) {
+      for (const match of text.matchAll(/(?:createSettingsStore|createReplicaDisk|createGuardedDisk)</g)) {
         const call = wholeCall(text, match.index);
         if (call.includes('audit:')) continue;
         const name = /'([^']+\.json)'/.exec(call)?.[1] ?? path.relative(MAIN, file);
@@ -107,7 +107,11 @@ describe('settings audit inventory', () => {
     expect(read('services/agent-settings-service.ts')).toContain("auditChanges('project', 'project.defaults'");
     expect(read('services/orchestration-policy.ts')).toContain('auditPolicyChange(audit, storedBefore, stored)');
     expect(read('services/helper-routing.ts')).toContain('auditPresetChanges(before, result, surface)');
-    expect(read('services/asset-catalog/store.ts')).toContain("auditCommitted('app', `assetCatalog.${entry.kind}.revision`, entry.id)");
+    // A saved revision is committed with its audit key, and every commit is audited as an app setting.
+    const catalog = read('services/asset-catalog/store.ts').replace(/\r\n/g, '\n');
+    expect(catalog).toContain('commitEntry(index, updated, `assetCatalog.${entry.kind}.revision`, beforeCommit, precondition)');
+    expect(catalog).toMatch(/async function commitEntry\((?:(?!\n {2}}\n)[\s\S])*\n {4}await auditCommitted\(auditKey, entry\.id\);\n/);
+    expect(catalog).toMatch(/async function auditCommitted\(key: string, targetId: string\)(?:(?!\n {2}}\n)[\s\S])*await auditChanged\('app', key, targetId\);/);
     expect(read('ipc/index.ts')).toContain('enableSettingsAudit()');
   });
 
@@ -134,7 +138,5 @@ describe('settings audit inventory', () => {
     expect(read('services/mobile-control.ts')).toContain('withSettingsSurface(surface, principal');
     expect(read('services/annex-server.ts')).toContain('controllerSurface(peer)');
     expect(read('services/cli-endpoint.ts')).toContain("withSettingsSurface('cli'");
-    // Personas were retired (#2901): the 'persona' surface stays for the orchestration fields carried from the old persona layer.
-    expect(read('services/orchestration-policy.ts')).toContain("surface: 'persona'");
   });
 });

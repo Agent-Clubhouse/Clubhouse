@@ -6,7 +6,7 @@ import * as path from 'path';
 
 vi.mock('../base-dir', () => ({ getBaseDirPath: () => '/nonexistent-base-dir' }));
 
-import { appendTimeline, isoWeekOf, linkTargets, rollUpTimeline } from './dispatcher-memory-timeline';
+import { appendTimeline, isoWeekOf, rollUpTimeline } from './dispatcher-memory-timeline';
 
 let root: string;
 let timeline: string;
@@ -58,12 +58,12 @@ describe('rollUpTimeline', () => {
     day('2026-11-02', ['- 09:00 a ([transcript](t/1.jsonl))']);
     day('2026-11-03', ['- 10:00 b']);
     day('2026-11-19', ['- 11:00 recent']);
-    const first = await rollUpTimeline(now, {}, root);
+    const first = await rollUpTimeline(now, root);
     expect(first).toEqual({ days: ['2026-11-02', '2026-11-03'], weeks: [] });
     expect(names()).toEqual(['2026-11-19.md', '2026-W45.md']);
     const week = read('2026-W45.md');
     expect(week).toBe('# Week 2026-W45\n\n## 2026-11-02\n\n- 09:00 a ([transcript](t/1.jsonl))\n\n## 2026-11-03\n\n- 10:00 b\n');
-    const second = await rollUpTimeline(now, {}, root);
+    const second = await rollUpTimeline(now, root);
     expect(second).toEqual({ days: [], weeks: [] });
     expect(read('2026-W45.md')).toBe(week);
   });
@@ -71,7 +71,7 @@ describe('rollUpTimeline', () => {
   it('rolls old weeks into the month of their Thursday', async () => {
     day('2026-09-28', ['- a ([t](t/sep.jsonl))']);
     day('2026-10-01', ['- b']);
-    const result = await rollUpTimeline(now, {}, root);
+    const result = await rollUpTimeline(now, root);
     expect(result).toEqual({ days: ['2026-09-28', '2026-10-01'], weeks: ['2026-W40'] });
     expect(names()).toEqual(['2026-10.md']);
     const month = read('2026-10.md');
@@ -80,26 +80,17 @@ describe('rollUpTimeline', () => {
     expect(month).toContain('- b');
   });
 
-  it('keeps every link when a condense step drops them', async () => {
-    day('2026-11-02', ['- a ([transcript](t/1.jsonl))', '- b ([transcript](t/2.jsonl))']);
-    const condense = vi.fn(async () => 'Short summary, see [one](t/1.jsonl).');
-    await rollUpTimeline(now, { condense }, root);
-    expect(condense).toHaveBeenCalledWith(expect.objectContaining({ into: 'week', from: '2026-11-02' }));
-    const week = read('2026-W45.md');
-    expect(linkTargets(week)).toEqual(['t/1.jsonl', 't/2.jsonl']);
-  });
-
   it('a run that stopped after writing the week but before removing the day writes nothing twice', async () => {
     day('2026-11-02', ['- a']);
-    await rollUpTimeline(now, {}, root);
+    await rollUpTimeline(now, root);
     const week = read('2026-W45.md');
     day('2026-11-02', ['- a']);
-    await rollUpTimeline(now, {}, root);
+    await rollUpTimeline(now, root);
     expect(read('2026-W45.md')).toBe(week);
     expect(names()).toEqual(['2026-W45.md']);
   });
 
   it('does nothing without a timeline folder', async () => {
-    expect(await rollUpTimeline(now, {}, root)).toEqual({ days: [], weeks: [] });
+    expect(await rollUpTimeline(now, root)).toEqual({ days: [], weeks: [] });
   });
 });

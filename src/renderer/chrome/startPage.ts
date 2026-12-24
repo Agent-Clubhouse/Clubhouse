@@ -3,7 +3,6 @@ import { useUIStore } from '../stores/uiStore';
 import { useQuickAgentStore } from '../stores/quickAgentStore';
 import { useAgentStore } from '../stores/agentStore';
 import { useChromeStore, type NewAgentOptions } from './chromeStore';
-import { isNewChromeEnabled } from './chromeFlag';
 import { useQuickPromptStore } from './quickPromptStore';
 import { parseNamespacedId } from '../stores/remoteProjectStore';
 import { returnToThisMachine, switchHost } from './hosts';
@@ -31,15 +30,14 @@ export function openCreatedAgent(projectId: string, agentId: string): void {
   useAgentStore.getState().setActiveAgent(agentId, projectId);
 }
 
-/** Whether the New agent page can open: the new shell with a local project or a selected remote host. */
+/** Whether the New agent page can open: a local project or a selected remote host. */
 export function canOpenNewAgentPage(): boolean {
-  return isNewChromeEnabled() && (!!useUIStore.getState().activeHostId || useProjectStore.getState().projects.length > 0);
+  return !!useUIStore.getState().activeHostId || useProjectStore.getState().projects.length > 0;
 }
 
 /**
  * Open the New agent page (#2031) with `kind` chosen and, optionally, a
- * project. Returns false, doing nothing, where it can't open (the legacy shell,
- * no projects, or a `projectId` that is no longer available);
+ * project. Returns false, doing nothing, when there are no projects or the requested project is unavailable;
  * the caller decides what to do instead.
  *
  * `onCreated` gets the new agent's id; `onClosed` fires once when the page goes
@@ -47,7 +45,6 @@ export function canOpenNewAgentPage(): boolean {
  * after creating, instead of opening the agent.
  */
 export function openNewAgentPage(kind: 'durable' | 'quick', projectId?: string, options: NewAgentOptions = {}): boolean {
-  if (!isNewChromeEnabled()) return false;
   const requestedRemote = projectId ? parseNamespacedId(projectId) : null;
   if (!canOpenNewAgentPage() && !requestedRemote) return false;
   // A project the page can't offer (one since removed) would
@@ -76,10 +73,10 @@ export function openNewAgentFromShortcut(): void {
 /**
  * ⌘N (#2812): the one-line quick agent prompt over the current view, where the
  * New agent page could open. A remote host uses the remote New agent page.
- * The legacy shell and local hosts without projects keep the Quick Agent dialog.
+ * Local hosts without projects use the Quick Agent dialog.
  */
 export function openQuickPrompt(): void {
-  if (isNewChromeEnabled() && useUIStore.getState().activeHostId) {
+  if (useUIStore.getState().activeHostId) {
     openNewAgentPage('quick');
     return;
   }

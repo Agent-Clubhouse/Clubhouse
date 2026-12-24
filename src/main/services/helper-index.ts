@@ -16,7 +16,7 @@ import { isDisposedAgent } from '../../shared/agent-helpers';
 import * as agentConfig from './agent-config';
 import * as projectStore from './project-store';
 import { pathExists } from './fs-utils';
-import { appLog } from './log-service';
+import { logFailure } from './log-failure';
 import { captureReadOnlyAgentInventoryWitness } from './read-only-agent-target-witness';
 import { getDispatcherHelpersPath, isDispatcherHelpersPath } from './dispatcher/dispatcher-paths';
 
@@ -56,6 +56,12 @@ interface Snapshot {
 
 let snapshot: Snapshot | null = null;
 
+const entryOf = ({ projectPath, config, controllerHelper }: IndexedAgent): HelperEntry => ({
+  projectPath,
+  config,
+  ...(controllerHelper && { controllerHelper }),
+});
+
 /** Forget the cached index. Any agents.json change does this too. */
 export function clearHelperIndexCache(): void {
   snapshot = null;
@@ -73,9 +79,7 @@ async function projectPaths(homePath: string, readOnly = false): Promise<string[
     registered = (await projectStore.list()).map((p) => p.path);
   } catch (err) {
     // telemetry-exempt: logged; the home project is still read.
-    appLog('core:agent-config', 'warn', 'Helper index could not list projects', {
-      meta: { error: err instanceof Error ? err.message : String(err) },
-    });
+    logFailure('core:agent-config', 'Helper index could not list projects', err);
   }
   return [homePath, ...registered, controllerStore];
 }
@@ -116,9 +120,7 @@ async function buildIndex(projectPathsInOrder: string[], readOnly = false, recei
     } catch (err) {
       if (readOnly) throw err;
       // telemetry-exempt: logged; one unreadable project doesn't hide the others' helpers.
-      appLog('core:agent-config', 'warn', 'Helper index could not read a project', {
-        meta: { projectPath, error: err instanceof Error ? err.message : String(err) },
-      });
+      logFailure('core:agent-config', 'Helper index could not read a project', err, { projectPath });
       continue;
     }
     for (const config of agents) {
@@ -162,16 +164,11 @@ export async function listHelpersEverywhere(
   const index = await indexFor(homePath, options.readOnly, options.readOnly ? options.receipts : undefined);
   const isChildOf = (row: IndexedAgent, parentKey: string, parentId: string) =>
     row.config.parentAgentId === parentId && row.parentKey === parentKey;
-  const entry = ({ projectPath, config, controllerHelper }: IndexedAgent): HelperEntry => ({
-    projectPath,
-    config,
-    ...(controllerHelper && { controllerHelper }),
-  });
 
   if (!options.recursive) {
     return index
       .filter((row) => isChildOf(row, homeKey, orchestratorId) && (options.includeDisposed || !isDisposedAgent(row.config)))
-      .map(entry);
+      .map(entryOf);
   }
   const result: HelperEntry[] = [];
   const seen = new Set<string>([`${homeKey}\0${orchestratorId}`]);
@@ -183,7 +180,7 @@ export async function listHelpersEverywhere(
       if (!isChildOf(row, parent.key, parent.id) || seen.has(self)) continue;
       seen.add(self);
       queue.push({ key: row.key, id: row.config.id });
-      if (!isDisposedAgent(row.config)) result.push(entry(row));
+      if (!isDisposedAgent(row.config)) result.push(entryOf(row));
     }
   }
   return result;
@@ -194,11 +191,7 @@ export async function listAllHelpers(homePath: string): Promise<HelperEntry[]> {
   const index = await indexFor(homePath);
   return index
     .filter((row) => row.config.parentAgentId && !isDisposedAgent(row.config))
-    .map(({ projectPath, config, controllerHelper }) => ({
-      projectPath,
-      config,
-      ...(controllerHelper && { controllerHelper }),
-    }));
+    .map(entryOf);
 }
 
 /**

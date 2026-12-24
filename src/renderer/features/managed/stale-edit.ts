@@ -34,4 +34,4 @@ export function partAsText(v: PartVersion): string {
   ].join('\n');
 }
 
-export { lineDiff, type DiffLine } from '../../../shared/line-diff';
+export { lineDiff } from '../../../shared/line-diff';

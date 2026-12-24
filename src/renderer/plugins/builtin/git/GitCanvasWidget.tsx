@@ -1,24 +1,22 @@
 import React, { useState, useEffect, useMemo, useCallback } from 'react';
 import { GitDiffPane, useWorkingTreeDiff } from './GitDiffPane';
 import type { CanvasWidgetComponentProps } from '../../../../shared/plugin-types';
-import type { GitInfo, GitWorktreeEntry } from '../../../../shared/types';
-import type { RemoteWorktreeEntry } from '../../../../shared/remote-worktree';
+import type { GitInfo } from '../../../../shared/types';
 import { createGitTarget, refreshGitStatus, subscribeGitStatus } from './git-status-poll';
-import { statusInfo } from './status-info';
 import { GitStatusPane, partitionGitStatus, useGitSelectionPersistence } from './GitStatusPane';
 import { isRemoteProjectId, parseNamespacedId } from '../../../stores/remoteProjectStore';
-import { listRemoteWorktrees, selectableWorktrees } from '../canvas/remote-worktrees';
+import { selectableWorktrees } from '../canvas/remote-worktrees';
 import { Spinner } from '../../../components/Spinner';
 import { GitStatusReadError } from './GitStatusReadError';
-import { WidgetPicker, projectRows } from '../canvas/WidgetPicker';
+import { useCardProject } from '../canvas/useCardProject';
+import { useLocalWorktrees, useRemoteWorktrees } from '../canvas/useWorktrees';
+import { ProjectPicker } from '../canvas/WidgetPicker';
 
-export { statusInfo };
-
-const diffLoadingView = (
+const loadingView = (text: string) => (
   <div className="flex items-center justify-center h-full text-ctp-subtext0 text-xs">
     <div className="flex items-center gap-2">
       <Spinner size="sm" />
-      Loading diff…
+      {text}
     </div>
   </div>
 );
@@ -26,55 +24,29 @@ const diffLoadingView = (
 // ── Component ───────────────────────────────────────────────────────
 
 export function GitCanvasWidget({ widgetId: _widgetId, api, metadata, onUpdateMetadata, size }: CanvasWidgetComponentProps) {
-  const isAppMode = api.context.mode === 'app';
-  const projects = useMemo(() => api.projects.list(), [api]);
-
-  const projectId = (metadata.projectId as string) || (isAppMode ? undefined : api.context.projectId);
+  const { projects, projectId, activeProject } = useCardProject({ api, metadata });
   const worktreePath = metadata.worktreePath as string | undefined;
   const worktreeId = metadata.worktreeId as string | undefined;
   const isRemote = !!(projectId && isRemoteProjectId(projectId));
   const remoteParts = useMemo(() => (isRemote && projectId ? parseNamespacedId(projectId) : null), [isRemote, projectId]);
 
-  const activeProject = useMemo(
-    () => projectId ? projects.find((p) => p.id === projectId) : null,
-    [projects, projectId],
-  );
-
   const effectivePath = worktreePath || activeProject?.path;
   const [gitInfo, setGitInfo] = useState<GitInfo | null>(null);
-  const [localWorktrees, setLocalWorktrees] = useState<GitWorktreeEntry[]>([]);
-  const [remoteWorktrees, setRemoteWorktrees] = useState<RemoteWorktreeEntry[]>([]);
+  const localWorktrees = useLocalWorktrees(isRemote ? null : activeProject?.path);
+  const remoteWorktrees = useRemoteWorktrees(remoteParts?.satelliteId, remoteParts?.agentId);
   const [selectedFile, setSelectedFile] = useState<string | null>(null);
   const [collapsedSections, setCollapsedSections] = useState<Record<string, boolean>>({});
 
-  useEffect(() => {
-    let active = true;
-    if (isRemote) {
-      setLocalWorktrees([]);
-      if (!remoteParts?.satelliteId || !remoteParts.agentId) { setRemoteWorktrees([]); return; }
-      listRemoteWorktrees(remoteParts.satelliteId, remoteParts.agentId)
-        .then((entries) => { if (active) setRemoteWorktrees(entries); })
-        .catch(() => { if (active) setRemoteWorktrees([]); });
-      return () => { active = false; };
-    }
-    setRemoteWorktrees([]);
-    if (!activeProject?.path || !window.clubhouse?.git?.listWorktrees) { setLocalWorktrees([]); return; }
-    window.clubhouse.git.listWorktrees(activeProject.path)
-      .then((entries: GitWorktreeEntry[]) => { if (active) setLocalWorktrees(entries); })
-      .catch(() => { if (active) setLocalWorktrees([]); });
-    return () => { active = false; };
-  }, [isRemote, remoteParts, activeProject?.path]);
-
   const worktreeChoices = useMemo(() => {
     if (isRemote) {
-      return selectableWorktrees(remoteWorktrees).map((wt) => ({
+      return selectableWorktrees(remoteWorktrees ?? []).map((wt) => ({
         value: wt.worktreeId,
         label: wt.isMain ? '/ (main)' : wt.label,
         branch: wt.branch,
         title: wt.displayPath || wt.path,
       }));
     }
-    return localWorktrees.map((wt) => ({
+    return (localWorktrees ?? []).map((wt) => ({
       value: wt.path,
       label: wt.isBare ? '/ (main)' : wt.label,
       branch: wt.branch,
@@ -84,7 +56,7 @@ export function GitCanvasWidget({ widgetId: _widgetId, api, metadata, onUpdateMe
 
   const target = useMemo(() => {
     if (isRemote && projectId) {
-      if (worktreeId) return createGitTarget('__remote__', projectId, undefined, false, worktreeId);
+      if (worktreeId) return createGitTarget('__remote__', projectId, undefined, worktreeId);
       if (worktreePath && !metadata.agentId) return null;
       return effectivePath ? createGitTarget(effectivePath, projectId, metadata.agentId as string | undefined) : null;
     }
@@ -132,25 +104,10 @@ export function GitCanvasWidget({ widgetId: _widgetId, api, metadata, onUpdateMe
 
   // Step 1: Project picker
   if (!projectId) {
-    return (
-      <WidgetPicker
-        searchPlaceholder="Find a project"
-        emptyText="No projects open"
-        sections={[{ id: 'projects', rows: projectRows(projects, handleSelectProject, { testIdPrefix: 'project-picker-' }) }]}
-      />
-    );
+    return <ProjectPicker projects={projects} onSelect={handleSelectProject} testIdPrefix="project-picker-" />;
   }
 
-  if (!gitInfo) {
-    return (
-      <div className="flex items-center justify-center h-full text-ctp-subtext0 text-xs">
-        <div className="flex items-center gap-2">
-          <Spinner size="sm" />
-          Loading git status…
-        </div>
-      </div>
-    );
-  }
+  if (!gitInfo) return loadingView('Loading git status…');
 
   if (gitInfo.statusError) return <GitStatusReadError reason={gitInfo.statusError} onRetry={() => { if (target) refreshGitStatus(target); }} />;
 
@@ -168,7 +125,7 @@ export function GitCanvasWidget({ widgetId: _widgetId, api, metadata, onUpdateMe
   const isCompact = size.width < 500;
 
   const fileSections = (
-    <GitStatusPane host="card" staged={staged} unstaged={unstaged} untracked={untracked} collapsedSections={collapsedSections} selectedFile={selectedFile} onSelect={setSelectedFile} onToggle={toggleSection} />
+    <GitStatusPane staged={staged} unstaged={unstaged} untracked={untracked} collapsedSections={collapsedSections} selectedFile={selectedFile} onSelect={setSelectedFile} onToggle={toggleSection} />
   );
 
   return (
@@ -233,8 +190,7 @@ export function GitCanvasWidget({ widgetId: _widgetId, api, metadata, onUpdateMe
               loading={diffLoading}
               diff={diffData}
               filePath={selectedFile}
-              loadingView={diffLoadingView}
-              editorFallback={diffLoadingView}
+              loadingView={loadingView('Loading diff…')}
               emptyView={(
                 <div className="flex items-center justify-center h-full text-ctp-overlay1 text-xs">
                   {selectedFile ? 'Loading…' : 'Select a file to see its diff'}

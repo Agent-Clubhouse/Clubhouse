@@ -1,7 +1,7 @@
 /**
  * Annex server remote parity routes for managing the host: agents, projects,
- * Annex settings and network members, telemetry settings, and the managed
- * library, app settings and logging, and feedback. Split from annex-server.test.ts
+ * Annex settings and network members, telemetry settings, managed status, app
+ * settings and logging, and feedback. Split from annex-server.test.ts
  * (#4519), whose mocks it shares.
  */
 import { describe, it, expect, beforeAll, beforeEach, afterEach, vi } from 'vitest';
@@ -629,7 +629,6 @@ describe('annex-server', () => {
       const agentSettings = await import('./agent-settings-service');
       const projectLinks = await import('./project-links-store');
       const projectReset = await import('./project-reset');
-      const importOps = await import('./project-import/user-operations');
       const pathSandbox = await import('./path-sandbox');
 
       vi.mocked(projectStore.list).mockResolvedValue([
@@ -651,36 +650,6 @@ describe('annex-server', () => {
       });
       const resetSpy = vi.spyOn(projectReset, 'resetProjectDirectory').mockImplementation(async (_p, precondition) => {
         precondition?.();
-      });
-      const reviewSpy = vi.spyOn(importOps, 'reviewProjectImportRetirementForUser').mockResolvedValue({
-        ok: true,
-        value: {
-          id: 'rev-1', importId: 'imp-1', agentId: 'dispatcher', destination: '/projects/repo',
-          outcome: { phase: 'failed', failedAt: 'initializing', reason: 'history_unavailable' },
-        },
-      });
-      const retireSpy = vi.spyOn(importOps, 'retireProjectImportForUser').mockImplementation(async (reviewId, hooks) => {
-        hooks?.precondition?.();
-        hooks?.onCommitted?.();
-        return {
-          ok: true,
-          value: {
-            id: 'imp-1',
-            plan: {
-              id: 'plan-1', agentId: 'dispatcher', url: 'https://github.com/org/repo.git',
-              destination: '/projects/repo', parent: '/projects', parentIdentity: '1:2',
-              branch: 'main', defaultBranch: 'main', commit: 'a'.repeat(40), headCommit: 'a'.repeat(40),
-              createdAt: 0, expiresAt: 1000, effects: [],
-            },
-            phase: 'failed', updatedAt: 10, cloneCompleted: false,
-            agentCreated: false, agentStarted: false, recovery: 'Import claim retired.',
-            retirement: {
-              id: reviewId, importId: 'imp-1', agentId: 'dispatcher', destination: '/projects/repo',
-              outcome: { phase: 'failed', failedAt: 'initializing', reason: 'history_unavailable' },
-              reviewedAt: 10, phase: 'completed',
-            },
-          },
-        };
       });
 
       try {
@@ -752,11 +721,11 @@ describe('annex-server', () => {
           destination: '/projects/repo',
         });
         expect(reviewRes.status).toBe(200);
-        expect(JSON.parse(reviewRes.body)).toMatchObject({ ok: true, value: { id: 'rev-1' } });
+        expect(JSON.parse(reviewRes.body)).toMatchObject({ ok: false, reason: 'not_supported' });
 
         const retireRes = await request(port, 'POST', '/api/v1/projects/imports/retire', { reviewId: 'rev-1' });
         expect(retireRes.status).toBe(200);
-        expect(JSON.parse(retireRes.body)).toMatchObject({ ok: true, value: { id: 'imp-1' } });
+        expect(JSON.parse(retireRes.body)).toMatchObject({ ok: false, reason: 'not_supported' });
 
         // 3. Pre-commit revocation -> 403; post-commit revocation -> 409 { committed: true }.
         writeWrapperSpy.mockImplementationOnce(async (_p, _w, precondition) => {
@@ -784,8 +753,6 @@ describe('annex-server', () => {
         writeMcpsSpy.mockRestore();
         linksSpy.mockRestore();
         resetSpy.mockRestore();
-        reviewSpy.mockRestore();
-        retireSpy.mockRestore();
       }
     });
   });
@@ -926,7 +893,6 @@ describe('annex-server', () => {
   describe('Telemetry settings parity routes (#4665)', () => {
     it('serves redacted telemetry reads/writes, enforces peer/role/size gates, withSettingsSurface, and 403/409 revocation', async () => {
       const telemetryControl = await import('../telemetry/control');
-      const telemetryBackfill = await import('../telemetry/backfill');
       const settingsAudit = await import('./settings-audit');
 
       const rawStatus = {
@@ -1015,25 +981,6 @@ describe('annex-server', () => {
         preconditions?.onCommitted?.();
         return { ok: true, status: { ...rawStatus, exportPaused: false } };
       });
-      vi.spyOn(telemetryBackfill, 'getBackfillOffer').mockResolvedValue({
-        destinationId: 'azure',
-        until: 1700005000000,
-        oldest: 1700000000000,
-        days: 1,
-        bytes: 1024,
-      });
-      vi.spyOn(telemetryBackfill, 'getBackfillStatus').mockReturnValue({
-        destinationId: 'azure',
-        state: 'done',
-        spans: 5,
-        logs: 1,
-        metricPoints: 0,
-        filtered: 0,
-        runsDone: 1,
-        runsTotal: 1,
-      });
-      vi.spyOn(telemetryBackfill, 'cancelBackfill').mockImplementation(() => {});
-      vi.spyOn(telemetryBackfill, 'dismissBackfill').mockImplementation(() => {});
       vi.spyOn(telemetryControl, 'saveAzureConnectionString').mockImplementation(async (_cs, _ack, preconditions) => {
         preconditions?.secret.check();
         preconditions?.secret.committed?.();
@@ -1054,12 +1001,6 @@ describe('annex-server', () => {
         preconditions?.secret.committed?.();
         return { ok: true, status: { ...rawStatus, otlp: { ...rawStatus.otlp, configured: false, endpoint: '', headers: [] } } };
       });
-      vi.spyOn(telemetryBackfill, 'startBackfill').mockImplementation(async (_dest, _range, _onChange, precondition) => {
-        precondition?.check();
-        precondition?.committed?.();
-        return { ok: true };
-      });
-
       const { port } = await startAndPair();
 
       // Status & preview are served and presence-only/redacted, inside withSettingsSurface.
@@ -1124,16 +1065,11 @@ describe('annex-server', () => {
       expect(testRes.status).toBe(200);
       expect(JSON.parse(testRes.body)).toEqual({ ok: false, message: 'Turn this destination on to send a test event.' });
 
-      const offerRes = await request(port, 'GET', '/api/v1/app/telemetry/destinations/azure/backfill/offer');
-      expect(offerRes.status).toBe(200);
-      const startBackfillRes = await request(port, 'POST', '/api/v1/app/telemetry/destinations/azure/backfill/start', { range: 7 });
-      expect(startBackfillRes.status).toBe(200);
-      const bStatusRes = await request(port, 'GET', '/api/v1/app/telemetry/destinations/azure/backfill/status');
-      expect(bStatusRes.status).toBe(200);
-      const cancelRes = await request(port, 'POST', '/api/v1/app/telemetry/destinations/azure/backfill/cancel', {});
-      expect(cancelRes.status).toBe(200);
-      const dismissRes = await request(port, 'POST', '/api/v1/app/telemetry/destinations/azure/backfill/dismiss', {});
-      expect(dismissRes.status).toBe(200);
+      // A paired computer on an older version still asks for these.
+      for (const [method, action] of [['GET', 'offer'], ['GET', 'status'], ['POST', 'start'], ['POST', 'cancel'], ['POST', 'dismiss']] as const) {
+        const gone = await request(port, method, `/api/v1/app/telemetry/destinations/azure/backfill/${action}`, method === 'POST' ? {} : undefined);
+        expect(gone.status, action).toBe(404);
+      }
 
       // Oversized bodies -> 413 payload_too_large.
       const res413 = await request(port, 'POST', '/api/v1/app/telemetry/filter', {
@@ -1151,7 +1087,7 @@ describe('annex-server', () => {
       expect(azure413.status).toBe(413);
       expect(JSON.parse(azure413.body)).toEqual({ error: 'payload_too_large' });
 
-      // All 18 routes refuse unpaired (401) and satellite (403 peer_role_not_allowed).
+      // All 13 routes refuse unpaired (401) and satellite (403 peer_role_not_allowed).
       const allRoutes: Array<['GET' | 'POST', string, unknown?]> = [
         ['GET', '/api/v1/app/telemetry/status'],
         ['GET', '/api/v1/app/telemetry/preview'],
@@ -1166,11 +1102,6 @@ describe('annex-server', () => {
         ['POST', '/api/v1/app/telemetry/clear-offline', {}],
         ['POST', '/api/v1/app/telemetry/delete-local-data', {}],
         ['POST', '/api/v1/app/telemetry/resume', {}],
-        ['GET', '/api/v1/app/telemetry/destinations/azure/backfill/offer'],
-        ['POST', '/api/v1/app/telemetry/destinations/azure/backfill/start', { range: 7 }],
-        ['GET', '/api/v1/app/telemetry/destinations/azure/backfill/status'],
-        ['POST', '/api/v1/app/telemetry/destinations/azure/backfill/cancel', {}],
-        ['POST', '/api/v1/app/telemetry/destinations/azure/backfill/dismiss', {}],
       ];
       for (const [method, route, body] of allRoutes) {
         asUnpaired();
@@ -1233,483 +1164,6 @@ describe('annex-server', () => {
     });
   });
 
-  describe('remote managed-library read parity routes (#4662)', () => {
-    it('serves library and project inventory read routes for paired controllers and refuses unpaired callers', async () => {
-      const proj = { id: 'proj-managed-1', name: 'Repo', path: '/tmp/managed-repo' };
-      vi.mocked(projectStore.list).mockResolvedValue([proj] as never);
-      const fakePart = {
-        id: 'part-1', kind: 'block' as const, name: 'Guide', description: 'Desc', builtin: false,
-        revision: 1, updatedAt: '2026-12-06T00:00:00.000Z',
-        usedBy: [{ projectPath: proj.path, projectName: proj.name, agentId: 'a1', agentName: 'A1', color: 'indigo', running: false }],
-        templates: [], preview: 'Hello', content: { kind: 'block' as const, content: 'Hello' },
-      };
-      const svcSpy = vi.spyOn(managedAgentService, 'managedAgents').mockReturnValue({
-        listParts: vi.fn(async () => [fakePart]),
-        getPart: vi.fn(async () => fakePart),
-        consumers: vi.fn(async () => fakePart.usedBy),
-      } as never);
-      const excludesSpy = vi.spyOn(await import('./managed-agents/git-excludes'), 'managedRootExcludesInEffect').mockResolvedValue(['/CLAUDE.md']);
-      const partsSpy = vi.spyOn(await import('./managed-agents/project-parts'), 'projectPartsInventory').mockResolvedValue({
-        projectId: proj.id, projectName: proj.name, items: [], gone: [], notes: [],
-      });
-      const templatesSpy = vi.spyOn(await import('./managed-agents/project-templates'), 'allProjectTemplates').mockResolvedValue([
-        { projectPath: proj.path, projectId: proj.id, projectName: proj.name, items: [], gone: [], notes: [] },
-      ]);
-      try {
-        const { port } = await startAndPair();
-        const routes = [
-          '/api/v1/app/managed-library/parts?kind=block',
-          '/api/v1/app/managed-library/parts/part-1',
-          '/api/v1/app/managed-library/parts/part-1/consumers',
-          '/api/v1/app/managed-library/model-efforts?cli=unknown-cli',
-          '/api/v1/app/managed-library/project-templates',
-          `/api/v1/projects/${proj.id}/managed/git-excludes`,
-          `/api/v1/projects/${proj.id}/managed/parts`,
-        ];
-        for (const route of routes) {
-          const res = await request(port, 'GET', route);
-          expect(res.status, `paired GET ${route}`).toBe(200);
-          expect(res.body).not.toContain(proj.path);
-        }
-        expect((await request(port, 'GET', '/api/v1/app/managed-library/parts?kind=bad')).status).toBe(400);
-        expect((await request(port, 'GET', '/api/v1/app/managed-library/parts/..%2Fbad')).status).toBe(400);
-        for (const route of routes) {
-          asUnpaired();
-          expect((await request(port, 'GET', route)).status, `unpaired GET ${route}`).toBe(401);
-        }
-      } finally {
-        svcSpy.mockRestore();
-        excludesSpy.mockRestore();
-        partsSpy.mockRestore();
-        templatesSpy.mockRestore();
-      }
-    });
-
-    it('serves agent preview and persona-copies read routes for paired controllers and refuses unpaired callers', async () => {
-      const proj = { id: 'proj-managed-2', name: 'Repo', path: '/tmp/managed-repo-2' };
-      const agent = { id: 'agent-m2', name: 'Builder', color: 'indigo', createdAt: '2026-12-06T00:00:00.000Z', orchestrator: 'claude-code' };
-      vi.mocked(projectStore.list).mockResolvedValue([proj] as never);
-      vi.mocked(agentConfigModule.getDurableConfig).mockResolvedValue(agent as never);
-      const svcSpy = vi.spyOn(managedAgentService, 'managedAgents').mockReturnValue({
-        personaCopies: vi.fn(async () => []),
-      } as never);
-      const previewSpy = vi.spyOn(await import('./managed-agents/delivery'), 'previewManagedSetup').mockResolvedValue({
-        instructions: 'ok', blocks: [], skills: [], mcps: [], missing: [],
-      });
-      const runningSpy = vi.spyOn(managedAgentService, 'runningSnapshotFor').mockResolvedValue(null);
-      const plainSpy = vi.spyOn(managedAgentService, 'previewPlain').mockResolvedValue({
-        instructions: { file: 'CLAUDE.md', exists: true, changedSince: false, addedLines: 0, before: null },
-        mcp: null, skills: [], excludesAdded: 0, token: 'a'.repeat(32),
-      });
-      const convertSpy = vi.spyOn(await import('./managed-agents/agents'), 'previewConvert').mockResolvedValue({
-        blocks: [], skills: [], mcps: [], notes: [],
-      });
-      try {
-        const { port } = await startAndPair();
-        const cases: Array<['GET' | 'POST', string, Record<string, unknown> | undefined]> = [
-          ['POST', `/api/v1/projects/${proj.id}/managed/preview-draft`, { name: 'Draft', setup: { blocks: [], skills: [], mcps: [] } }],
-          ['POST', `/api/v1/projects/${proj.id}/agents/${agent.id}/managed/preview`, {}],
-          ['GET', `/api/v1/projects/${proj.id}/agents/${agent.id}/managed/preview-unmanage`, undefined],
-          ['GET', `/api/v1/projects/${proj.id}/agents/${agent.id}/managed/preview-convert`, undefined],
-          ['GET', `/api/v1/projects/${proj.id}/agents/${agent.id}/managed/persona-copies`, undefined],
-        ];
-        for (const [method, route, body] of cases) {
-          const res = await request(port, method, route, body);
-          expect(res.status, `paired ${method} ${route}`).toBe(200);
-        }
-        expect((await request(port, 'POST', `/api/v1/projects/${proj.id}/managed/preview-draft`, { name: '' })).status).toBe(400);
-        for (const [method, route, body] of cases) {
-          asUnpaired();
-          expect((await request(port, method, route, body)).status, `unpaired ${method} ${route}`).toBe(401);
-        }
-      } finally {
-        svcSpy.mockRestore();
-        previewSpy.mockRestore();
-        runningSpy.mockRestore();
-        plainSpy.mockRestore();
-        convertSpy.mockRestore();
-      }
-    });
-  });
-
-  describe('remote managed-library and template write parity routes (#4662)', () => {
-    it('serves all 7 library/template write routes for paired controllers with settings surface, role checks, validation, 6x escaping and mid-request revocation', async () => {
-      const proj = { id: 'proj-mw-1', name: 'Repo', path: '/tmp/managed-writes-repo' };
-      const agent = {
-        id: 'agent-mw-1',
-        name: 'Builder',
-        color: 'indigo',
-        createdAt: '2026-12-06T00:00:00.000Z',
-        orchestrator: 'claude-code' as const,
-        worktreePath: '/tmp/managed-writes-repo/.clubhouse/agents/agent-mw-1',
-        managed: { version: 1 as const, blocks: [], skills: [], mcps: ['builtin-mcp-clubhouse'] },
-      };
-      vi.mocked(projectStore.list).mockResolvedValue([proj] as never);
-      vi.mocked(agentConfigModule.getDurableConfig).mockResolvedValue(agent as never);
-
-      const summary = {
-        id: 'part-mw-1',
-        kind: 'block' as const,
-        name: 'Guide',
-        description: 'Desc',
-        builtin: false,
-        revision: 1,
-        updatedAt: '2026-12-06T00:00:00.000Z',
-        usedBy: [{ projectPath: proj.path, projectName: proj.name, agentId: agent.id, agentName: agent.name, color: 'indigo', running: false }],
-        templates: [],
-        preview: 'Hello',
-      };
-      const template = {
-        id: 'tpl-mw-1',
-        name: 'From Builder',
-        description: '',
-        builtin: false,
-        setup: { blocks: [], skills: [], mcps: ['builtin-mcp-clubhouse'] },
-        settings: {},
-      };
-      const settingsAudit = await import('./settings-audit');
-      const observedSurfaces: string[] = [];
-      const mockSvc = {
-        createPart: vi.fn(async (_input: unknown, _before?: unknown, pre?: { catalog?: { check: () => void; committed?: (e: unknown) => void } }) => {
-          observedSurfaces.push(settingsAudit.currentSettingsOrigin().surface);
-          pre?.catalog?.check();
-          pre?.catalog?.committed?.({ id: summary.id });
-          return summary;
-        }),
-        updatePart: vi.fn(async (_input: unknown, pre?: { catalog?: { check: () => void; committed?: (e: unknown) => void } }) => {
-          observedSurfaces.push(settingsAudit.currentSettingsOrigin().surface);
-          pre?.catalog?.check();
-          pre?.catalog?.committed?.({ id: summary.id });
-          return { ...summary, revision: 2 };
-        }),
-        forkPart: vi.fn(async (_input: unknown, pre?: { catalog?: { check: () => void; committed?: (e: unknown) => void } }) => {
-          observedSurfaces.push(settingsAudit.currentSettingsOrigin().surface);
-          pre?.catalog?.check();
-          pre?.catalog?.committed?.({ id: 'part-mw-fork' });
-          return { ...summary, id: 'part-mw-fork', name: 'Guide copy' };
-        }),
-        deletePart: vi.fn(async (_input: unknown, pre?: { catalog?: { check: () => void; committed?: (e: unknown) => void } }) => {
-          observedSurfaces.push(settingsAudit.currentSettingsOrigin().surface);
-          pre?.catalog?.check();
-          pre?.catalog?.committed?.({ id: summary.id });
-        }),
-        restorePartRevision: vi.fn(async (_input: unknown, pre?: { catalog?: { check: () => void; committed?: (e: unknown) => void } }) => {
-          observedSurfaces.push(settingsAudit.currentSettingsOrigin().surface);
-          pre?.catalog?.check();
-          pre?.catalog?.committed?.({ id: summary.id });
-          return { ...summary, revision: 3 };
-        }),
-        deleteTemplate: vi.fn(async (_id: string, pre?: { check: () => void; atomicCommitted?: (b: string) => void }) => {
-          observedSurfaces.push(settingsAudit.currentSettingsOrigin().surface);
-          pre?.check();
-          pre?.atomicCommitted?.('{}');
-        }),
-        templateFromAgent: vi.fn(async (_pp: string, _aid: string, _name: string, _desc?: string, pre?: { check: () => void; atomicCommitted?: (b: string) => void }) => {
-          observedSurfaces.push(settingsAudit.currentSettingsOrigin().surface);
-          pre?.check();
-          pre?.atomicCommitted?.('{}');
-          return template;
-        }),
-      };
-      const svcSpy = vi.spyOn(managedAgentService, 'managedAgents').mockReturnValue(mockSvc as never);
-      try {
-        const { port } = await startAndPair();
-        const cases: Array<['POST' | 'PATCH' | 'DELETE', string, Record<string, unknown> | undefined]> = [
-          ['POST', '/api/v1/app/managed-library/parts', { name: 'Guide', content: { kind: 'block', content: 'Hello' } }],
-          ['PATCH', '/api/v1/app/managed-library/parts/part-mw-1', { expectedRevision: 1, content: { kind: 'block', content: 'Updated' } }],
-          ['POST', '/api/v1/app/managed-library/parts/part-mw-1/fork', { name: 'Guide copy' }],
-          ['POST', '/api/v1/app/managed-library/parts/part-mw-1/delete', { expectedRevision: 2, mode: 'remove' }],
-          ['POST', '/api/v1/app/managed-library/parts/part-mw-1/restore-revision', { revision: 1, expectedRevision: 2 }],
-          ['DELETE', '/api/v1/app/managed-library/templates/tpl-mw-1', undefined],
-          ['POST', `/api/v1/projects/${proj.id}/agents/${agent.id}/managed/template-from-agent`, { name: 'From Builder' }],
-        ];
-        for (const [method, route, body] of cases) {
-          const res = await request(port, method, route, body);
-          expect(res.status, `paired ${method} ${route}`).toBe(200);
-          expect(res.body).not.toContain(proj.path);
-        }
-        expect(observedSurfaces.every((s) => s === 'annex_desktop' || s === 'annex_phone')).toBe(true);
-
-        // 6x JSON escaping body accepted (200k control chars -> ~1.2 MiB wire body < 7 MiB cap)
-        const escapedRes = await request(port, 'POST', '/api/v1/app/managed-library/parts', {
-          name: 'Escaped Block',
-          content: { kind: 'block', content: '\u0001'.repeat(200_000) },
-        });
-        expect(escapedRes.status).toBe(200);
-
-        // Strict body keys: reject remote-supplied actor
-        expect((await request(port, 'POST', '/api/v1/app/managed-library/parts', {
-          name: 'Spoof', actor: 'Dispatcher', content: { kind: 'block', content: 'x' },
-        })).status).toBe(400);
-
-        // Mid-request revocation BEFORE commit -> 403 authorization_revoked
-        mockSvc.deleteTemplate.mockImplementationOnce(async (_id, pre) => {
-          vi.mocked(annexPeers.getPeer).mockReturnValue(undefined);
-          pre?.check();
-        });
-        expect((await request(port, 'DELETE', '/api/v1/app/managed-library/templates/tpl-mw-1')).status).toBe(403);
-        vi.mocked(annexPeers.getPeer).mockReturnValue(TEST_CONTROLLER as never);
-
-        // Mid-request revocation AFTER commit -> 409 committed (preserved, not turned into 403)
-        mockSvc.deleteTemplate.mockImplementationOnce(async (_id, pre) => {
-          pre?.check();
-          pre?.atomicCommitted?.('{}');
-          vi.mocked(annexPeers.getPeer).mockReturnValue(undefined);
-        });
-        const committedRes = await request(port, 'DELETE', '/api/v1/app/managed-library/templates/tpl-mw-1');
-        expect(committedRes.status).toBe(409);
-        expect(JSON.parse(committedRes.body)).toEqual({
-          error: 'managed_parity_committed_connection_changed',
-          committed: true,
-        });
-
-        // Satellite peer refused on all 7 write routes with zero service calls
-        const beforeCalls = mockSvc.createPart.mock.calls.length + mockSvc.deleteTemplate.mock.calls.length;
-        vi.mocked(annexPeers.getPeer).mockReturnValue({ ...TEST_CONTROLLER, role: 'satellite' } as never);
-        for (const [method, route, body] of cases) {
-          const res = await request(port, method, route, body);
-          expect(res.status, `satellite ${method} ${route}`).toBe(403);
-        }
-        expect(mockSvc.createPart.mock.calls.length + mockSvc.deleteTemplate.mock.calls.length).toBe(beforeCalls);
-
-        // Unpaired caller refused with 401 on all 7 write routes
-        vi.mocked(annexPeers.getPeer).mockReturnValue(TEST_CONTROLLER as never);
-        for (const [method, route, body] of cases) {
-          asUnpaired();
-          expect((await request(port, method, route, body)).status, `unpaired ${method} ${route}`).toBe(401);
-        }
-      } finally {
-        vi.mocked(annexPeers.getPeer).mockReturnValue(TEST_CONTROLLER as never);
-        svcSpy.mockRestore();
-      }
-    });
-
-    it('serves all 6 PR 2 managed agent creation, switching, settings and cleanup routes with role checks and mid-request revocation (#4662)', async () => {
-      const proj = { id: 'proj-ma-1', name: 'Repo', path: '/tmp/managed-agents-repo' };
-      const agent = {
-        id: 'agent-ma-1',
-        name: 'Builder',
-        color: 'indigo',
-        createdAt: '2026-12-06T00:00:00.000Z',
-        orchestrator: 'claude-code' as const,
-        worktreePath: '/tmp/managed-agents-repo/.clubhouse/agents/agent-ma-1',
-        managed: { version: 1 as const, blocks: ['b1'], skills: [], mcps: ['builtin-mcp-clubhouse'] },
-      };
-      vi.mocked(projectStore.list).mockResolvedValue([proj] as never);
-      vi.mocked(agentConfigModule.getDurableConfig).mockResolvedValue(agent as never);
-
-      const agentsMod = await import('./managed-agents/agents');
-      const prepSpy = vi.spyOn(agentsMod, 'prepareManagedAgentCreation').mockResolvedValue({
-        settings: {},
-        setup: { blocks: [], skills: [], mcps: ['builtin-mcp-clubhouse'] },
-      });
-      const createSpy = vi.spyOn(agentsMod, 'createManagedAgent').mockImplementation(async (_pp, _in, _ca, _p, hooks) => {
-        hooks?.assertBeforeWrite?.();
-        hooks?.onCommitted?.();
-        return agent as never;
-      });
-      const convertSpy = vi.spyOn(agentsMod, 'convertToManaged').mockImplementation(async (_pp, _id, _opts, hooks) => {
-        hooks?.assertBeforeWrite?.();
-        hooks?.onCommitted?.();
-        return agent.managed;
-      });
-      const applySpy = vi.spyOn(agentsMod, 'applyManagedSettings').mockImplementation(async (_pp, _id, _s, _pre, agentPre) => {
-        await agentPre?.prepare();
-        agentPre?.check(agent as never);
-        agentPre?.accepted?.(agent as never);
-      });
-      const switchPlainSpy = vi.spyOn(managedAgentService, 'switchPlain').mockImplementation(async (_pp, _id, _c, pre) => {
-        await pre?.prepare();
-        pre?.check(agent as never);
-        pre?.accepted?.(agent as never);
-      });
-      const cfSpy = vi.spyOn(agentConfigModule, 'setClubhouseFeatures').mockImplementation(async (_pp, _id, _on, pre) => {
-        await pre?.prepare();
-        pre?.check(agent as never);
-        pre?.accepted?.(agent as never);
-      });
-      const svcSpy = vi.spyOn(managedAgentService, 'managedAgents').mockReturnValue({
-        removePersonaCopies: vi.fn(async (input: { id: string; expectedRevision: number; expectedRemoved: number }, pre?: { catalog?: { check: () => void; committed?: (e: unknown) => void } }) => {
-          pre?.catalog?.check();
-          pre?.catalog?.committed?.({ id: input.id });
-          return { blockId: input.id, fromRevision: input.expectedRevision, revision: input.expectedRevision + 1, removed: input.expectedRemoved, bytesSaved: 42 };
-        }),
-      } as never);
-
-      try {
-        const { port } = await startAndPair();
-        const cases: Array<['POST' | 'PATCH', string, Record<string, unknown>]> = [
-          ['POST', `/api/v1/projects/${proj.id}/managed/agents`, { name: 'Nova', color: 'cyan' }],
-          ['POST', `/api/v1/projects/${proj.id}/agents/${agent.id}/managed/convert`, { keep: true }],
-          ['POST', `/api/v1/projects/${proj.id}/agents/${agent.id}/managed/unmanage`, { token: 'tok-123' }],
-          ['POST', `/api/v1/projects/${proj.id}/agents/${agent.id}/managed/settings`, { settings: { effort: null } }],
-          ['PATCH', `/api/v1/projects/${proj.id}/agents/${agent.id}/managed/clubhouse-features`, { on: false }],
-          ['POST', `/api/v1/projects/${proj.id}/agents/${agent.id}/managed/persona-copies/remove`, { id: 'b1', expectedRevision: 1, expectedRemoved: 2 }],
-        ];
-        for (const [method, route, body] of cases) {
-          const res = await request(port, method, route, body);
-          expect(res.status, `paired ${method} ${route}`).toBe(200);
-          expect(res.body).not.toContain(proj.path);
-          expect(res.body).not.toContain('worktreePath');
-        }
-
-        // Mid-request revocation AFTER commit on convert -> 409 committed
-        convertSpy.mockImplementationOnce(async (_pp, _id, _opts, hooks) => {
-          hooks?.assertBeforeWrite?.();
-          hooks?.onCommitted?.();
-          vi.mocked(annexPeers.getPeer).mockReturnValue(undefined);
-          return agent.managed;
-        });
-        const committedRes = await request(port, 'POST', `/api/v1/projects/${proj.id}/agents/${agent.id}/managed/convert`, { keep: true });
-        expect(committedRes.status).toBe(409);
-        expect(JSON.parse(committedRes.body)).toEqual({
-          error: 'managed_parity_committed_connection_changed',
-          committed: true,
-        });
-
-        // Satellite peer refused with 403 on all 6 routes
-        vi.mocked(annexPeers.getPeer).mockReturnValue({ ...TEST_CONTROLLER, role: 'satellite' } as never);
-        for (const [method, route, body] of cases) {
-          expect((await request(port, method, route, body)).status, `satellite ${method} ${route}`).toBe(403);
-        }
-
-        // Unpaired caller refused with 401 on all 6 routes
-        vi.mocked(annexPeers.getPeer).mockReturnValue(TEST_CONTROLLER as never);
-        for (const [method, route, body] of cases) {
-          asUnpaired();
-          expect((await request(port, method, route, body)).status, `unpaired ${method} ${route}`).toBe(401);
-        }
-      } finally {
-        vi.mocked(annexPeers.getPeer).mockReturnValue(TEST_CONTROLLER as never);
-        prepSpy.mockRestore();
-        createSpy.mockRestore();
-        convertSpy.mockRestore();
-        applySpy.mockRestore();
-        switchPlainSpy.mockRestore();
-        cfSpy.mockRestore();
-        svcSpy.mockRestore();
-      }
-    });
-
-    it('serves all 8 PR 3 repository parts & templates review/import routes with role checks, path stripping and mid-request revocation (#4662)', async () => {
-      const proj = { id: 'proj-rp-1', name: 'Repo', path: '/tmp/managed-repo-imports' };
-      vi.mocked(projectStore.list).mockResolvedValue([proj] as never);
-
-      const summary = {
-        id: 'part-rp-1', kind: 'block' as const, name: 'Repo Guide', description: '', builtin: false,
-        revision: 1, updatedAt: '2026-12-06T00:00:00.000Z',
-        usedBy: [{ projectPath: proj.path, projectName: proj.name, agentId: 'a1', agentName: 'A1', color: 'indigo', running: false }],
-        templates: [], preview: 'Hello',
-      };
-      const template = {
-        id: 'tpl-rp-1', name: 'Repo Starter', description: '', builtin: false,
-        setup: { blocks: ['part-rp-1'], skills: [], mcps: ['builtin-mcp-clubhouse'] }, settings: {},
-      };
-      const projectPartsMod = await import('./managed-agents/project-parts');
-      const projectTemplatesMod = await import('./managed-agents/project-templates');
-      const svcSpy = vi.spyOn(managedAgentService, 'managedAgents').mockReturnValue({} as never);
-      const revPartSpy = vi.spyOn(projectPartsMod, 'reviewProjectPart').mockResolvedValue({
-        item: { key: 'block:guide', kind: 'block', name: 'guide', state: 'available', hash: 'h1' },
-        projectName: proj.name,
-        content: { kind: 'block', content: 'Hello' },
-        droppedEnvValues: [], dependencies: [], matches: [], suggestedName: 'guide',
-      });
-      const addPartSpy = vi.spyOn(projectPartsMod, 'addProjectPart').mockImplementation(async (_s, _pp, _k, _h, _c, pre) => {
-        pre?.catalog?.check();
-        pre?.catalog?.committed?.({ id: summary.id } as never);
-        return summary;
-      });
-      const updPartSpy = vi.spyOn(projectPartsMod, 'updateProjectPart').mockImplementation(async (_s, _pp, _id, _rev, _h, pre) => {
-        pre?.catalog?.check();
-        pre?.catalog?.committed?.({ id: summary.id } as never);
-        return { ...summary, revision: 2 };
-      });
-      const keepPartSpy = vi.spyOn(projectPartsMod, 'keepProjectPart').mockImplementation(async (_s, _pp, _id, _h, pre) => {
-        pre?.check();
-        pre?.atomicCommitted?.('{}');
-      });
-      const revTplSpy = vi.spyOn(projectTemplatesMod, 'reviewProjectTemplate').mockResolvedValue({
-        item: { key: 'starter', name: 'Repo Starter', state: 'changed', hash: 'th1', templateId: 'tpl-rp-1' },
-        projectName: proj.name, description: '', refs: [], settings: [], permissions: [], notes: [], suggestedName: 'Repo Starter',
-        push: {
-          changes: [],
-          targets: [{ projectPath: proj.path, agentId: 'a1', agentName: 'A1', color: 'indigo', running: false, applicable: 0, total: 0 }],
-        },
-      });
-      const addTplSpy = vi.spyOn(projectTemplatesMod, 'addProjectTemplate').mockImplementation(async (_s, _pp, _k, _h, _c, pre) => {
-        pre?.check();
-        pre?.atomicCommitted?.('{}');
-        return template;
-      });
-      const updTplSpy = vi.spyOn(projectTemplatesMod, 'updateProjectTemplate').mockImplementation(async (_s, _pp, _id, _h, _c, _apply, pre) => {
-        pre?.templatePrecondition.check();
-        pre?.templatePrecondition.atomicCommitted?.('{}');
-        return { failed: [] };
-      });
-      const keepTplSpy = vi.spyOn(projectTemplatesMod, 'keepProjectTemplate').mockImplementation(async (_s, _pp, _id, _h, pre) => {
-        pre?.check();
-        pre?.atomicCommitted?.('{}');
-      });
-
-      try {
-        const { port } = await startAndPair();
-        const cases: Array<['POST', string, Record<string, unknown>]> = [
-          ['POST', `/api/v1/projects/${proj.id}/managed/parts/review`, { key: 'block:guide' }],
-          ['POST', `/api/v1/projects/${proj.id}/managed/parts/add`, { key: 'block:guide', hash: 'h1', choice: { mode: 'copy', name: 'Repo Guide' } }],
-          ['POST', `/api/v1/projects/${proj.id}/managed/parts/part-rp-1/update`, { expectedRevision: 1, hash: 'h1' }],
-          ['POST', `/api/v1/projects/${proj.id}/managed/parts/part-rp-1/keep`, { hash: 'h1' }],
-          ['POST', `/api/v1/projects/${proj.id}/managed/templates/review`, { key: 'starter', approvePermissions: false }],
-          ['POST', `/api/v1/projects/${proj.id}/managed/templates/add`, { key: 'starter', hash: 'th1', choice: { name: 'Repo Starter', approvePermissions: false } }],
-          ['POST', `/api/v1/projects/${proj.id}/managed/templates/tpl-rp-1/update`, { hash: 'th1', choice: { approvePermissions: false, targets: [{ projectId: proj.id, agentId: 'a1' }] } }],
-          ['POST', `/api/v1/projects/${proj.id}/managed/templates/tpl-rp-1/keep`, { hash: 'th1' }],
-        ];
-        for (const [method, route, body] of cases) {
-          const res = await request(port, method, route, body);
-          expect(res.status, `paired ${method} ${route}`).toBe(200);
-          expect(res.body).not.toContain(proj.path);
-          expect(res.body).not.toContain('projectPath');
-        }
-
-        // Mid-request revocation AFTER commit on keep-project-part -> 409 committed
-        keepPartSpy.mockImplementationOnce(async (_s, _pp, _id, _h, pre) => {
-          pre?.check();
-          pre?.atomicCommitted?.('{}');
-          vi.mocked(annexPeers.getPeer).mockReturnValue(undefined);
-        });
-        const committedRes = await request(port, 'POST', `/api/v1/projects/${proj.id}/managed/parts/part-rp-1/keep`, { hash: 'h1' });
-        expect(committedRes.status).toBe(409);
-        expect(JSON.parse(committedRes.body)).toEqual({
-          error: 'managed_parity_committed_connection_changed',
-          committed: true,
-        });
-
-        // Satellite peer refused with 403 on all 8 routes
-        vi.mocked(annexPeers.getPeer).mockReturnValue({ ...TEST_CONTROLLER, role: 'satellite' } as never);
-        for (const [method, route, body] of cases) {
-          expect((await request(port, method, route, body)).status, `satellite ${method} ${route}`).toBe(403);
-        }
-
-        // Unpaired caller refused with 401 on all 8 routes
-        vi.mocked(annexPeers.getPeer).mockReturnValue(TEST_CONTROLLER as never);
-        for (const [method, route, body] of cases) {
-          asUnpaired();
-          expect((await request(port, method, route, body)).status, `unpaired ${method} ${route}`).toBe(401);
-        }
-      } finally {
-        vi.mocked(annexPeers.getPeer).mockReturnValue(TEST_CONTROLLER as never);
-        svcSpy.mockRestore();
-        revPartSpy.mockRestore();
-        addPartSpy.mockRestore();
-        updPartSpy.mockRestore();
-        keepPartSpy.mockRestore();
-        revTplSpy.mockRestore();
-        addTplSpy.mockRestore();
-        updTplSpy.mockRestore();
-        keepTplSpy.mockRestore();
-      }
-    });
-  });
-
   describe('remote app settings and logging parity routes (#4140, #4674)', () => {
     it('serves logging and read-only app settings routes for paired controllers and refuses unpaired/satellite callers', async () => {
       const themeService = await import('./theme-service');
@@ -1727,7 +1181,6 @@ describe('annex-server', () => {
         '/api/v1/app/session-settings',
         '/api/v1/app/experimental-settings',
         '/api/v1/app/usage-summary?days=1',
-        '/api/v1/app/sound-packs',
         '/api/v1/app/update-status',
       ];
       for (const route of getRoutes) {
@@ -1778,8 +1231,6 @@ describe('annex-server', () => {
       expect((await request(port, 'POST', '/api/v1/app/default-access', { expectedRevision: 'a'.repeat(64), level: 'nope' })).status).toBe(400);
       expect((await request(port, 'PATCH', '/api/v1/app/orchestration-settings', { expectedRevision: 'a'.repeat(64), globalHelperCap: 0 })).status).toBe(400);
       expect((await request(port, 'PATCH', '/api/v1/app/session-settings', { expectedRevision: 'a'.repeat(64), promptForName: 'yes' })).status).toBe(400);
-      expect((await request(port, 'DELETE', '/api/v1/app/sound-packs/..%2Fevil')).status).toBe(400);
-      expect((await request(port, 'DELETE', '/api/v1/app/sound-packs/plugin%3Afoo')).status).toBe(400);
 
       const writeRoutes: Array<['POST' | 'PATCH' | 'DELETE', string, Record<string, unknown> | undefined]> = [
         ['POST', '/api/v1/app/theme', { expectedRevision: 'a'.repeat(64), themeId: 'dracula' }],
@@ -1789,7 +1240,6 @@ describe('annex-server', () => {
         ['POST', '/api/v1/app/default-access', { expectedRevision: 'a'.repeat(64), level: 'ask' }],
         ['PATCH', '/api/v1/app/orchestration-settings', { expectedRevision: 'a'.repeat(64), globalHelperCap: 4 }],
         ['PATCH', '/api/v1/app/session-settings', { expectedRevision: 'a'.repeat(64), promptForName: false }],
-        ['DELETE', '/api/v1/app/sound-packs/retro', undefined],
       ];
 
       // Unpaired callers refused with 401
@@ -1923,7 +1373,7 @@ describe('annex-server', () => {
         expect(postRevokeDisconnect.status).toBe(409);
         expect(JSON.parse(postRevokeDisconnect.body)).toMatchObject({ committed: true });
 
-        // Post-commit revocation returns 409 committed (never 403), both inside handler and at post-run recheck
+        // Post-commit revocation returns 409 committed (never 403)
         vi.mocked(annexPeers.getPeer).mockReturnValue(TEST_CONTROLLER as never);
         fakeFeedbackService.releaseHeldReports.mockImplementationOnce(async (_tok: string, assertAuthorized?: () => void) => {
           assertAuthorized?.();
@@ -1934,7 +1384,7 @@ describe('annex-server', () => {
         expect(postRevokeRelease.status).toBe(409);
         expect(JSON.parse(postRevokeRelease.body)).toMatchObject({ committed: true });
 
-        // Revoke right after release handler's own auth check so it returns 200 with committed: true and appParityWriteRoute post-run recheck returns 409
+        // The handler checks once more after building its answer, so ending access while it does is noticed too
         vi.mocked(annexPeers.getPeer).mockReturnValue(TEST_CONTROLLER as never);
         fakeFeedbackService.releaseHeldReports.mockImplementationOnce(async (_tok: string, assertAuthorized?: () => void) => {
           assertAuthorized?.();
@@ -1949,7 +1399,7 @@ describe('annex-server', () => {
         });
         const postRunRevokeRelease = await request(port, 'POST', '/api/v1/app/feedback/held/release', { releaseToken: 'r'.repeat(64) });
         expect(postRunRevokeRelease.status).toBe(409);
-        expect(JSON.parse(postRunRevokeRelease.body)).toEqual({ error: 'authorization_revoked_after_commit', committed: true });
+        expect(JSON.parse(postRunRevokeRelease.body)).toEqual({ error: 'feedback_committed_connection_changed', committed: true });
 
         // Restore pairing and test post-commit revocation on clear
         vi.mocked(annexPeers.getPeer).mockReset();

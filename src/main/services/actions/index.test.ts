@@ -30,12 +30,13 @@ const h = vi.hoisted(() => ({
   focused: true,
   idle: 0,
   sleepSeconds: 0,
-  known: new Map<string, { projectPath: string; name: string; parentAgentId?: string; scribe?: true }>(),
+  known: new Map<string, { projectPath: string; name: string; parentAgentId?: string; scribe?: true; controllerHelper?: true }>(),
   dispatcherName: 'Rosie',
   allowDispatcherSelf: false,
   hasQueuedMessage: undefined as ((messageId: string) => boolean) | undefined,
   queuedMessages: [] as Array<{ messageId: string; queuedAt: number }>,
   chatState: undefined as string | undefined,
+  realRuntime: undefined as ((agentId: string) => unknown) | undefined,
   transcript: undefined as ChatEvent[] | undefined,
   transcriptFailed: false,
   transcriptReads: 0,
@@ -60,7 +61,7 @@ vi.mock('electron', async () => {
     BrowserWindow: { getFocusedWindow: () => h.focused ? {} : null },
   };
 });
-vi.mock('os', () => ({ uptime: () => performance.now() / 1000 + h.sleepSeconds }));
+vi.mock('os', async (importOriginal) => ({ ...await importOriginal<typeof import('os')>(), uptime: () => performance.now() / 1000 + h.sleepSeconds }));
 // Exercise the actual remote feed adapter, with only the host caches/transport faked.
 vi.mock('../annex-client', () => ({ getSatellite: () => h.remote, getSatellites: () => h.remote ? [h.remote] : [] }));
 vi.mock('../annex-identity', () => ({ getIdentity: () => ({ fingerprint: h.localMachine }) }));
@@ -99,7 +100,7 @@ vi.mock('../agent-runtime', () => {
       return { events: h.transcript ?? [] };
     },
   };
-  return { getAgentRuntime: () => (h.chatState ? runtime : undefined), isAgentStoppingError: () => false };
+  return { getAgentRuntime: (id: string) => (h.realRuntime ? h.realRuntime(id) : h.chatState ? runtime : undefined), isAgentStoppingError: () => false };
 });
 vi.mock('../app-event-bus', () => ({
   onAppEvent: (fn: (event: AppEvent) => void) => { h.events.add(fn); return () => { h.events.delete(fn); }; },
@@ -114,7 +115,7 @@ vi.mock('../persisted-bindings', () => ({ persistedBindingsRestored: (id: string
 vi.mock('../git-service', () => ({ getCheckedOutBranch: async (repoPath: string) => h.branches.get(repoPath) ?? null }));
 vi.mock('../clubhouse-mcp/orchestration-gate', () => ({ isCrossProjectEnabled: () => false, isOrchestrationEnabled: () => false, orchestrationControl: () => undefined }));
 vi.mock('../dispatcher/dispatcher-settings', () => ({ isDispatcherEnabled: () => true }));
-vi.mock('../clubhouse-mcp/tools/agent-lifecycle', () => ({ agentInputReadiness: vi.fn(() => 'running'), sleepAgent: vi.fn(), wakeWiredAgent: vi.fn() }));
+vi.mock('../clubhouse-mcp/tools/agent-lifecycle', () => ({ agentInputReadiness: vi.fn(() => 'running'), durableAgentIn: vi.fn(), sleepAgent: vi.fn(), wakeWiredAgent: vi.fn() }));
 vi.mock('../clubhouse-mcp/tools/dispatcher-delivery', () => {
   h.deliver = vi.fn(async () => ({ delivered: true, woke: false }));
   return { deliverToDispatcher: h.deliver, dispatcherInboxId: (id: string) => id };
@@ -145,7 +146,7 @@ vi.mock('../agent-grants-service', async () => {
 vi.mock('./actions-store', () => ({
   createActionsStorage: () => ({
     load: () => ({ actions: h.saved.actions, state: h.saved.state }),
-    saveActions: (a: unknown[]) => { h.saved.actions = a; },
+    save: (actions: unknown[], state: unknown) => { h.saved.actions = actions; h.saved.state = state; },
     saveState: (s: unknown) => { h.saved.state = s; },
   }),
   createRunHistory: () => ({
@@ -155,7 +156,6 @@ vi.mock('./actions-store', () => ({
   }),
 }));
 
-import { markScribePassHelper, unmarkScribePassHelper } from '../scribe/scribe-helper-tracker';
 import {
   actionHistory,
   actionNames,
@@ -172,17 +172,20 @@ import {
   readActionDetailsForAgent,
   readsActionBoard,
   readSelectedActionDetailsPageForAgent,
-  listAppActions,
   observeActions,
   removeAppAction,
   runActionNow,
   recordExternalRun,
   setAppActionGate,
   setActionEnabled,
+  setDispatcherActions,
+  dispatcherActionNames,
+  appActionNames,
   startActions,
   stopActions,
 } from './index';
-import { ActionError } from '../../../shared/actions';
+import { ActionError, type Action, type ActionInput } from '../../../shared/actions';
+import { durableAgentIn, wakeWiredAgent } from '../clubhouse-mcp/tools/agent-lifecycle';
 import { app, powerMonitor } from 'electron';
 import { publishAppEvent } from '../app-event-bus';
 import { clearLastSleepReasons, forgetLastSleepReason, noteLastSleepReason } from '../agent-runtime/last-sleep-reason';
@@ -253,6 +256,7 @@ beforeEach(async () => {
   h.idle = 0;
   h.sleepSeconds = 0;
   h.chatState = undefined;
+  h.realRuntime = undefined;
   h.queuedMessages = [];
   h.hasQueuedMessage = undefined;
   h.transcript = undefined;
@@ -402,6 +406,29 @@ describe('stall alert delivery (#5508)', () => {
     expect(summary).not.toContain('hook-secret');
   });
 
+  it.each(['same run', 'another run', 'another permission'] as const)('keeps a terminal agent\'s pending permission in the alert until it changes: %s', async (change) => {
+    const { getAgentRuntime } = await vi.importActual<typeof import('../agent-runtime')>('../agent-runtime');
+    const { agentRegistry } = await import('../agent-registry');
+    const registration = () => ({ projectPath: 'project-folder', orchestrator: 'claude-code' as const, runtime: 'pty' as const });
+    const registered = vi.spyOn(agentRegistry, 'get').mockReturnValue(registration());
+    try {
+      h.realRuntime = getAgentRuntime;
+      h.allowDispatcherSelf = true;
+      h.running.add('disp');
+      h.hookWaiting.add('disp');
+      const permission = (requestId: string): PendingPermissionInfo => ({ agentId: 'disp', requestId, toolName: 'Shell', message: 'Run hook command', createdAt: Date.now(), timeoutMs: 60 * 60_000 });
+      h.permissions = [permission('hook')];
+      createAction({ trigger: waitTrigger, steps: message('Triage') }, { kind: 'dispatcher' });
+      await vi.advanceTimersByTimeAsync(30 * 60_000);
+      expect(deliveredSummary()).toContain('Pending permission: Run hook command');
+      const request = vi.mocked(h.deliver).mock.calls[0][0];
+      expect(request.admission()).toBe(true);
+      if (change === 'another run') registered.mockReturnValue(registration());
+      if (change === 'another permission') h.permissions = [permission('later')];
+      expect(request.admission()).toBe(change === 'same run');
+    } finally { registered.mockRestore(); }
+  });
+
   it.each(['resolved', 'read revoked'] as const)('omits pending text when %s during the transcript read', async (change) => {
     h.allowDispatcherSelf = true;
     h.running.add('disp');
@@ -482,7 +509,7 @@ describe('stall alert delivery (#5508)', () => {
   });
 });
 
-it('excludes both Dispatcher identities, owned helper ancestry, and all scribe pass helpers from any-agent turn batches', async () => {
+it('excludes both Dispatcher identities, owned helper ancestry, and Scribes from any-agent turn batches', async () => {
   try {
     h.known.set('lead', { projectPath: 'project-folder', name: 'Lead' });
     h.known.set('disp-chat', { projectPath: 'dispatcher-folder', name: 'Chat' });
@@ -490,20 +517,17 @@ it('excludes both Dispatcher identities, owned helper ancestry, and all scribe p
     h.known.set('nested', { projectPath: 'project-folder', name: 'Nested', parentAgentId: 'helper' });
     h.known.set('internal', { projectPath: 'dispatcher-folder', name: 'Internal' });
     h.known.set('scribe-known', { projectPath: 'project-folder', name: 'Scribe Known', scribe: true });
-    h.known.set('scribe-tracked', { projectPath: 'project-folder', name: 'Scribe Tracked' });
-    markScribePassHelper('scribe-tracked');
     const a = createAction({
       trigger: { kind: 'event', event: 'agent.turn_ended', source: { kind: 'any' }, coalesceSeconds: 10 },
       steps: [{ kind: 'notify', text: 'Turns finished' }],
     }, { kind: 'user' });
-    for (const agentId of ['disp', 'disp-chat', 'helper', 'nested', 'internal', 'scribe-known', 'scribe-tracked', 'lead']) {
+    for (const agentId of ['disp', 'disp-chat', 'helper', 'nested', 'internal', 'scribe-known', 'lead']) {
       publishAppEvent({ type: 'turn.ended', agentId, via: 'chat', outcome: 'done' });
     }
     await vi.advanceTimersByTimeAsync(10_000);
     expect(actionHistory(a.id)).toHaveLength(1);
     expect(actionHistory(a.id)[0].trigger).toMatchObject({ agentIds: ['lead'], detail: 'Finished turns: Lead' });
   } finally {
-    unmarkScribePassHelper('scribe-tracked');
     stopActions();
   }
 });
@@ -685,6 +709,8 @@ it('a scheduled Dispatcher-owned wake reaches deliverToDispatcher while it is as
 });
 
 describe('Clubhouse’s own actions (#3040)', () => {
+  const savedAppActions = () => (h.saved.actions as Action[]).filter((a) => a.owner.kind === 'app');
+
   it('are hidden from every list, lookup and history people and agents use', async () => {
     expect(actionsReady()).toBe(true);
     const mine = createAction({ trigger: nightly, steps: [{ kind: 'notify', text: 'hi' }] }, { kind: 'user' });
@@ -694,7 +720,7 @@ describe('Clubhouse’s own actions (#3040)', () => {
     expect(listActions().map((a) => a.id)).toEqual([mine.id]);
     expect(getAction(upkeep.id)).toBeUndefined();
     expect(getAction(sub.id)).toBeUndefined();
-    expect(listAppActions().map((a) => a.name).sort()).toEqual(['Idle upkeep', 'Upkeep']);
+    expect(savedAppActions().map((a) => a.name).sort()).toEqual(['Idle upkeep', 'Upkeep']);
     expect(() => runActionNow(upkeep.id)).toThrow(ActionError);
     expect(actionHistory(upkeep.id)).toEqual([]);
   });
@@ -715,7 +741,7 @@ describe('Clubhouse’s own actions (#3040)', () => {
 
     expect(after.id).toBe(before.id);
     expect(after.subscription).toBe(true);
-    expect(listAppActions()).toHaveLength(1);
+    expect(savedAppActions()).toHaveLength(1);
     // The same definition keeps the wait in progress; a changed one starts over.
     expect((h.saved.state as { waits: unknown[] }).waits).toEqual(delayMinutes === 20 ? [wait] : []);
   });
@@ -1232,5 +1258,94 @@ describe('delayed remote deletion witnesses survive adapter and engine restart',
     expect(actionHistory(action.id).some((run) => run.outcome === 'done')).toBe(false);
     if (change === 'unpaired') expect(remoteSourceRefusal('disp', target, 'agent.deleted', wait.deletionWitness)).toContain('Annex Network');
     else expect(actionHistory(action.id)).toMatchObject([{ outcome: 'skipped' }]);
+  });
+});
+
+describe('the Dispatcher’s actions for a Scribe', () => {
+  type Named = ActionInput & { name: string };
+  const PREFIX = 'Scribe durable_s ';
+  const MINUTE = 60_000;
+  const wake = (over: Partial<Named> = {}): Named => ({
+    name: `${PREFIX}wake`, trigger: { kind: 'schedule', preset: 'cron', cron: '*/30 * * * *', missed: 'skip' },
+    steps: [{ kind: 'message', agentId: 'durable_s', text: 'Check now', latestOnly: true }], overlap: 'skip', enabled: true, ...over,
+  });
+  const stall = (agentId = 'lead'): Named => ({
+    name: `${PREFIX}stall ${agentId}`, trigger: { kind: 'event', event: 'agent.no_progress', source: { kind: 'agent', agentId }, delayMinutes: 20 },
+    steps: [{ kind: 'message', agentId: 'disp', text: 'No progress' }], overlap: 'queue', enabled: true,
+  });
+  const byName = (name: string) => listActions().find((action) => action.name === name)!;
+
+  beforeEach(() => {
+    vi.mocked(wakeWiredAgent).mockReset();
+    h.allowDispatcherSelf = true;
+    h.known.set('lead', { projectPath: '/p1', name: 'Lead' });
+    h.known.set('durable_s', { projectPath: '/helpers', name: 'scribe-night', parentAgentId: 'disp', scribe: true, controllerHelper: true });
+  });
+
+  it('makes them match what is wanted, and leaves every other action alone', () => {
+    const other = createAction({ name: 'Mine', trigger: { kind: 'once', at: Date.now() + MINUTE }, steps: [{ kind: 'notify', text: 'x' }] }, { kind: 'user' });
+    expect(setDispatcherActions(PREFIX, [wake(), stall()])).toEqual(new Map());
+    expect(dispatcherActionNames('Scribe ').sort()).toEqual([`${PREFIX}stall lead`, `${PREFIX}wake`]);
+    expect(appActionNames('Scribe ')).toEqual([]);
+    expect(byName(`${PREFIX}wake`).owner).toEqual({ kind: 'dispatcher' });
+
+    const before = byName(`${PREFIX}wake`);
+    setDispatcherActions(PREFIX, [wake({ endsAt: Date.now() + 60 * MINUTE })]);
+    expect(dispatcherActionNames('Scribe ')).toEqual([`${PREFIX}wake`]);
+    expect(byName(`${PREFIX}wake`)).toMatchObject({ id: before.id, endsAt: Date.now() + 60 * MINUTE });
+    setDispatcherActions(PREFIX, []);
+    expect(listActions().map((action) => action.id)).toEqual([other.id]);
+  });
+
+  it('keeps the wait of one that did not change, and one a person turned off stays off', async () => {
+    h.running.add('lead');
+    setDispatcherActions(PREFIX, [wake(), stall()]);
+    setActionEnabled(byName(`${PREFIX}wake`).id, false);
+    const { waits } = structuredClone(h.saved.state as EngineState);
+    expect(waits).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(5 * MINUTE);
+    setDispatcherActions(PREFIX, [wake({ endsAt: Date.now() + 60 * MINUTE }), stall()]);
+    expect((h.saved.state as EngineState).waits).toEqual(waits);
+    expect(byName(`${PREFIX}wake`).enabled).toBe(false);
+  });
+
+  it('checks the Dispatcher’s rights for each, and says which was refused', () => {
+    h.allowDispatcherSelf = false;
+    const refused = setDispatcherActions(PREFIX, [wake(), stall()]);
+    expect([...refused.keys()]).toEqual([`${PREFIX}wake`, `${PREFIX}stall lead`]);
+    for (const reason of refused.values()) expect(reason).toBeTruthy();
+    expect(listActions()).toEqual([]);
+  });
+
+  it('still tells the Dispatcher about a stalled agent while the Scribe itself hangs', async () => {
+    // Its wake never comes back, as with a CLI that hangs on start.
+    vi.mocked(wakeWiredAgent).mockReturnValue(new Promise<never>(() => {}));
+    // One minute past a half hour, so the next wake is 29 minutes away.
+    await vi.advanceTimersByTimeAsync(31 * MINUTE - (Date.now() % (30 * MINUTE)));
+    h.running.add('lead');
+    setDispatcherActions(PREFIX, [wake(), stall()]);
+    publishAppEvent({ type: 'turn.started', agentId: 'lead', via: 'chat' });
+    await vi.advanceTimersByTimeAsync(10 * MINUTE);
+    publishAppEvent({ type: 'turn.ended', agentId: 'lead', via: 'chat', outcome: 'completed' });
+    await vi.advanceTimersByTimeAsync(19 * MINUTE + 30_000);
+    expect(wakeWiredAgent).toHaveBeenCalledTimes(1);
+    expect(h.deliver).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(MINUTE);
+    await flush();
+    expect(h.deliver).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(h.deliver).mock.calls[0][0]).toMatchObject({ targetId: 'disp', text: expect.stringContaining('No progress') });
+    // The hung wake is still that one run: it is never started again beside itself.
+    await vi.advanceTimersByTimeAsync(60 * MINUTE);
+    expect(wakeWiredAgent).toHaveBeenCalledTimes(1);
+  });
+
+  it('finds the Scribe to wake where the Dispatcher’s helpers are, which is in no project', async () => {
+    vi.mocked(wakeWiredAgent).mockResolvedValue({ content: [{ type: 'text', text: '{}' }] });
+    setDispatcherActions(PREFIX, [wake()]);
+    runActionNow(byName(`${PREFIX}wake`).id);
+    await flush();
+    const { locate } = vi.mocked(wakeWiredAgent).mock.calls[0][0];
+    await locate!('durable_s');
+    expect(durableAgentIn).toHaveBeenCalledWith('/helpers', 'durable_s');
   });
 });

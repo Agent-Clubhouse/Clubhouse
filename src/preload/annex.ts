@@ -1,7 +1,8 @@
 import { ipcRenderer } from 'electron';
 import { IPC } from '../shared/ipc-channels';
+import { subscription } from './subscription';
 import type { AnnexAgentUpdate } from '../shared/mobile-control';
-import type { AnnexDevice, AnnexNetworkMemberListing, AnnexPeerListing } from '../shared/types';
+import type { AnnexDevice, AnnexNetworkMemberListing, AnnexPeerListing, AnnexStatus } from '../shared/types';
 
 export const annex = {
   annex: {
@@ -13,21 +14,8 @@ export const annex = {
     ipcRenderer.invoke(IPC.ANNEX.GET_STATUS),
   regeneratePin: () =>
     ipcRenderer.invoke(IPC.ANNEX.REGENERATE_PIN),
-  onStatusChanged: (callback: (status: {
-    advertising: boolean;
-    port: number;
-    pin: string;
-    connectedCount: number;
-    fingerprint: string;
-    alias: string;
-    icon: string;
-    color: string;
-  }) => void) => {
-    const listener = (_event: Electron.IpcRendererEvent, s: Parameters<typeof callback>[0]) => callback(s);
-    ipcRenderer.on(IPC.ANNEX.STATUS_CHANGED, listener);
-    return () => { ipcRenderer.removeListener(IPC.ANNEX.STATUS_CHANGED, listener); };
-  },
-  onAgentSpawned: (callback: (agent: {
+  onStatusChanged: subscription<[status: AnnexStatus]>(IPC.ANNEX.STATUS_CHANGED),
+  onAgentSpawned: subscription<[agent: {
     id: string;
     name: string;
     kind: 'quick';
@@ -39,16 +27,8 @@ export const annex = {
     parentAgentId: string | null;
     projectId: string;
     headless: boolean;
-  }) => void) => {
-    const listener = (_event: Electron.IpcRendererEvent, agent: Parameters<typeof callback>[0]) => callback(agent);
-    ipcRenderer.on(IPC.ANNEX.AGENT_SPAWNED, listener);
-    return () => { ipcRenderer.removeListener(IPC.ANNEX.AGENT_SPAWNED, listener); };
-  },
-  onAgentUpdated: (callback: (update: AnnexAgentUpdate) => void) => {
-    const listener = (_event: Electron.IpcRendererEvent, update: AnnexAgentUpdate) => callback(update);
-    ipcRenderer.on(IPC.ANNEX.AGENT_UPDATED, listener);
-    return () => { ipcRenderer.removeListener(IPC.ANNEX.AGENT_UPDATED, listener); };
-  },
+  }]>(IPC.ANNEX.AGENT_SPAWNED),
+  onAgentUpdated: subscription<[update: AnnexAgentUpdate]>(IPC.ANNEX.AGENT_UPDATED),
   /** Every paired device, whichever way it's paired, with where it stands (#3057). */
   listDevices: (): Promise<AnnexDevice[]> =>
     ipcRenderer.invoke(IPC.ANNEX.LIST_DEVICES),
@@ -61,29 +41,15 @@ export const annex = {
   /** Removes a device and ends its connections, whichever way it's paired. */
   removeDevice: (fingerprint: string): Promise<boolean> =>
     ipcRenderer.invoke(IPC.ANNEX.REMOVE_DEVICE, fingerprint),
-  onDevicesChanged: (callback: (devices: AnnexDevice[]) => void) => {
-    const listener = (_event: Electron.IpcRendererEvent, devices: AnnexDevice[]) => callback(devices);
-    ipcRenderer.on(IPC.ANNEX.DEVICES_CHANGED, listener);
-    return () => { ipcRenderer.removeListener(IPC.ANNEX.DEVICES_CHANGED, listener); };
-  },
+  onDevicesChanged: subscription<[devices: AnnexDevice[]]>(IPC.ANNEX.DEVICES_CHANGED),
   listPeers: (): Promise<AnnexPeerListing[]> =>
     ipcRenderer.invoke(IPC.ANNEX.LIST_PEERS),
   removePeer: (fingerprint: string): Promise<boolean> =>
     ipcRenderer.invoke(IPC.ANNEX.REMOVE_PEER, fingerprint),
-  removeAllPeers: () =>
-    ipcRenderer.invoke(IPC.ANNEX.REMOVE_ALL_PEERS),
   unlockPairing: () =>
     ipcRenderer.invoke(IPC.ANNEX.UNLOCK_PAIRING),
-  onPeersChanged: (callback: (peers: AnnexPeerListing[]) => void) => {
-    const listener = (_event: Electron.IpcRendererEvent, peers: Parameters<typeof callback>[0]) => callback(peers);
-    ipcRenderer.on(IPC.ANNEX.PEERS_CHANGED, listener);
-    return () => { ipcRenderer.removeListener(IPC.ANNEX.PEERS_CHANGED, listener); };
-  },
-  onLockStateChanged: (callback: (state: { locked: boolean; remainingMs: number }) => void) => {
-    const listener = (_event: Electron.IpcRendererEvent, state: Parameters<typeof callback>[0]) => callback(state);
-    ipcRenderer.on(IPC.ANNEX.LOCK_STATE_CHANGED, listener);
-    return () => { ipcRenderer.removeListener(IPC.ANNEX.LOCK_STATE_CHANGED, listener); };
-  },
+  onPeersChanged: subscription<[peers: AnnexPeerListing[]]>(IPC.ANNEX.PEERS_CHANGED),
+  onLockStateChanged: subscription<[state: { locked: boolean; remainingMs: number }]>(IPC.ANNEX.LOCK_STATE_CHANGED),
   disconnectController: (fingerprint: string) =>
     ipcRenderer.invoke(IPC.ANNEX.DISCONNECT_CONTROLLER, fingerprint),
   disableAndDisconnect: () =>

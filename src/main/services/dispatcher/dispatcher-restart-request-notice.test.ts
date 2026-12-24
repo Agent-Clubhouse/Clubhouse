@@ -11,7 +11,7 @@ vi.mock('./dispatcher-service', () => ({ getDispatcherChatAgentId: () => 'chat',
 vi.mock('./dispatcher-runtime-events', () => ({ onDispatcherRuntimeEvent: (_matches: unknown, listener: (event: ChatEvent) => void) => { h.listener = listener; return () => {}; } }));
 vi.mock('../agent-runtime', () => ({ getAgentRuntime: () => chat }));
 const chat = { isRunning: () => true, addNotice: h.tell };
-import { _resetDispatcherRequestsForTesting, _whenRequestsSavedForTesting, getRequestsPath, pendingRestartRequestNotice } from './dispatcher-requests';
+import { _resetDispatcherRequestsForTesting, whenRequestsSaved, getRequestsPath, pendingRestartRequestNotice } from './dispatcher-requests';
 import { installRequestTracking } from './dispatcher-request-outcomes';
 import { deliverUpdateToChat } from './dispatcher-channel';
 h.base = fs.mkdtempSync(path.join(os.tmpdir(), 'restart-held-requests-'));
@@ -31,7 +31,7 @@ it('records one readable notice after reopening and never resends the held reque
   expect(h.tell.mock.calls[0][0].message).toContain('never sent: “Check the made-up build” (unsent)');
   expect(h.tell.mock.calls[0][0].message).toContain('may have been sent: “Prepare a made-up release” (uncertain)');
   expect(deliverUpdateToChat).not.toHaveBeenCalled(); stop();
-  await _whenRequestsSavedForTesting(); await _resetDispatcherRequestsForTesting(); stop = installRequestTracking();
+  await whenRequestsSaved(); await _resetDispatcherRequestsForTesting(); stop = installRequestTracking();
   expect(h.tell).toHaveBeenCalledOnce(); stop();
 });
 it('keeps the saved notice pending after recording fails and tries on the next chat start', async () => {

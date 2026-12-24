@@ -30,6 +30,7 @@ const injection = vi.hoisted(() => ({
   injectClubhouseMcp: vi.fn(async () => {}),
   buildClubhouseMcpDef: vi.fn(() => ({ command: 'node', args: ['bridge.js'] })),
   CLUBHOUSE_NONCE_ENV: 'CLUBHOUSE_HOOK_NONCE',
+  getBridgeScriptPath: () => 'bridge.js',
   isInjectedClubhouseBridge: vi.fn(() => false),
   isClubhouseMcpEntry: vi.fn((def: { bridge?: boolean }) => def?.bridge === true),
 }));
@@ -58,7 +59,8 @@ import { tryStartChatAgent, type ChatStartFacts } from './chat-spawn';
 import { clearChatDrivers, registerChatDriver } from './chat-drivers';
 import { clearChatRuntimes, getAgentRuntime } from './index';
 import { clearDriverHealth } from './chat-driver-health';
-import { createAntigravityAcpDriver, ANTIGRAVITY_LOGIN_HINT } from '../../chat/antigravity';
+import { createAntigravityAcpDriver } from '../../chat/antigravity/driver';
+import { ANTIGRAVITY_LOGIN_HINT } from '../../chat/antigravity/launch';
 import { createFakeAgy, type FakeAgy, type FakeAgyConfig } from '../../orchestrators/adapters/testing/fake-agy';
 
 /**
@@ -68,11 +70,6 @@ import { createFakeAgy, type FakeAgy, type FakeAgyConfig } from '../../orchestra
  * `failed` with the reason and never opens the terminal; a good one is chat.
  */
 
-const fakeMcp = {
-  buildAntigravityAcpBridgeServer: () => ({ name: 'clubhouse', command: 'node', args: ['bridge.js'], env: [] }),
-  planAntigravityAcpMcpServers: (input: { bridge: unknown }) => ({ ok: true as const, servers: [input.bridge], notices: [] }),
-};
-
 let fakes: FakeAgy[] = [];
 let cwd: string;
 
@@ -80,7 +77,7 @@ async function setup(config: FakeAgyConfig) {
   const fake = await createFakeAgy(config);
   fakes.push(fake);
   const shim = await fake.shim();
-  registerChatDriver(createAntigravityAcpDriver({ mcp: fakeMcp as never, logDir: cwd }));
+  registerChatDriver(createAntigravityAcpDriver({ logDir: cwd }));
   const provider = { id: ANTIGRAVITY_PROVIDER_ID, conventions: { mcpConfigFile: '.agents/mcp_config.json' }, getBinaryPath: () => shim } as unknown as OrchestratorProvider;
   const params = { agentId: 'agent-e2e', projectPath: cwd, cwd, kind: 'durable' as const, permissionMode: 'auto' as const, mission: 'hello' };
   return { fake, provider, params };

@@ -80,64 +80,40 @@ export async function readRemotePluginManagedParts(
   })).parts;
 }
 
-export async function writeRemoteSourceSkill(
-  request: PluginAgentConfigTransport,
-  machine: string,
-  projectId: string,
-  skillName: string,
-  content: string,
-): Promise<void> {
+const SOURCE_SKILL = {
+  name: 'skill', what: 'source skill', tooLarge: 'Source skill content is too large', path: remoteSourceSkillPath,
+  isWritten: isRemoteSourceSkillWriteResponse, isDeleted: isRemoteSourceSkillDeleteResponse,
+};
+const SOURCE_AGENT_TEMPLATE = {
+  name: 'template', what: 'source agent template', tooLarge: 'Source agent template content is too large', path: remoteSourceAgentTemplatePath,
+  isWritten: isRemoteSourceAgentTemplateWriteResponse, isDeleted: isRemoteSourceAgentTemplateDeleteResponse,
+};
+type SourceEntry = typeof SOURCE_SKILL | typeof SOURCE_AGENT_TEMPLATE;
+
+function sourceEntryPath(entry: SourceEntry, projectId: string, name: string): string {
   assertProject(projectId);
-  if (!isProviderSkillName(skillName)) throw new Error('Invalid skill name');
+  if (!isProviderSkillName(name)) throw new Error(`Invalid ${entry.name} name`);
+  return entry.path(projectId, name);
+}
+
+const writeSourceEntry = (entry: SourceEntry) => async (request: PluginAgentConfigTransport, machine: string, projectId: string, name: string, content: string): Promise<void> => {
+  const path = sourceEntryPath(entry, projectId, name);
   const body = JSON.stringify({ content });
-  if (Buffer.byteLength(body) > PLUGIN_AGENT_CONFIG_LIMITS.maxBodyBytes) throw new Error('Source skill content is too large');
+  if (Buffer.byteLength(body) > PLUGIN_AGENT_CONFIG_LIMITS.maxBodyBytes) throw new Error(entry.tooLarge);
   await parityCall(request, machine, {
-    method: 'POST', path: remoteSourceSkillPath(projectId, skillName), body, maxResponseBytes: 16 * 1024,
-    refused: 'writing the source skill', result: 'source skill write result', accepts: (value) => isRemoteSourceSkillWriteResponse(value, projectId, skillName),
+    method: 'POST', path, body, maxResponseBytes: 16 * 1024,
+    refused: `writing the ${entry.what}`, result: `${entry.what} write result`, accepts: (value): value is unknown => entry.isWritten(value, projectId, name),
   });
-}
+};
 
-export async function deleteRemoteSourceSkill(
-  request: PluginAgentConfigTransport,
-  machine: string,
-  projectId: string,
-  skillName: string,
-): Promise<void> {
-  assertProject(projectId);
-  if (!isProviderSkillName(skillName)) throw new Error('Invalid skill name');
+const deleteSourceEntry = (entry: SourceEntry) => async (request: PluginAgentConfigTransport, machine: string, projectId: string, name: string): Promise<void> => {
   await parityCall(request, machine, {
-    method: 'DELETE', path: remoteSourceSkillPath(projectId, skillName), maxResponseBytes: 16 * 1024,
-    refused: 'deleting the source skill', result: 'source skill delete result', accepts: (value) => isRemoteSourceSkillDeleteResponse(value, projectId, skillName),
+    method: 'DELETE', path: sourceEntryPath(entry, projectId, name), maxResponseBytes: 16 * 1024,
+    refused: `deleting the ${entry.what}`, result: `${entry.what} delete result`, accepts: (value): value is unknown => entry.isDeleted(value, projectId, name),
   });
-}
+};
 
-export async function writeRemoteSourceAgentTemplate(
-  request: PluginAgentConfigTransport,
-  machine: string,
-  projectId: string,
-  agentName: string,
-  content: string,
-): Promise<void> {
-  assertProject(projectId);
-  if (!isProviderSkillName(agentName)) throw new Error('Invalid template name');
-  const body = JSON.stringify({ content });
-  if (Buffer.byteLength(body) > PLUGIN_AGENT_CONFIG_LIMITS.maxBodyBytes) throw new Error('Source agent template content is too large');
-  await parityCall(request, machine, {
-    method: 'POST', path: remoteSourceAgentTemplatePath(projectId, agentName), body, maxResponseBytes: 16 * 1024,
-    refused: 'writing the source agent template', result: 'source agent template write result', accepts: (value) => isRemoteSourceAgentTemplateWriteResponse(value, projectId, agentName),
-  });
-}
-
-export async function deleteRemoteSourceAgentTemplate(
-  request: PluginAgentConfigTransport,
-  machine: string,
-  projectId: string,
-  agentName: string,
-): Promise<void> {
-  assertProject(projectId);
-  if (!isProviderSkillName(agentName)) throw new Error('Invalid template name');
-  await parityCall(request, machine, {
-    method: 'DELETE', path: remoteSourceAgentTemplatePath(projectId, agentName), maxResponseBytes: 16 * 1024,
-    refused: 'deleting the source agent template', result: 'source agent template delete result', accepts: (value) => isRemoteSourceAgentTemplateDeleteResponse(value, projectId, agentName),
-  });
-}
+export const writeRemoteSourceSkill = writeSourceEntry(SOURCE_SKILL);
+export const deleteRemoteSourceSkill = deleteSourceEntry(SOURCE_SKILL);
+export const writeRemoteSourceAgentTemplate = writeSourceEntry(SOURCE_AGENT_TEMPLATE);
+export const deleteRemoteSourceAgentTemplate = deleteSourceEntry(SOURCE_AGENT_TEMPLATE);

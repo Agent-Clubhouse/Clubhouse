@@ -19,6 +19,7 @@ import { resolveOrchestrator } from './agent-system';
 import { managedAgents } from './managed-agents';
 import { instructionsFileRel, renderManagedInstructions, resolveManagedSetup } from './managed-agents/delivery';
 import { AgentConfigTargetNotFoundError } from './agent-config-target-error';
+import { fillBuffer } from '../util/fill-buffer';
 
 export const CONFIG_MAX_BYTES = 256 * 1024;
 export const CONFIG_TEXT_BYTES = 32 * 1024;
@@ -70,12 +71,7 @@ async function ownInstructions(root: string, relative: string): Promise<{ text: 
     // every ancestor after open before any bytes can leave the descriptor.
     await verifyPaths();
     const bytes = Buffer.alloc(CONFIG_TEXT_BYTES + 1);
-    let size = 0;
-    while (size < bytes.length) {
-      const next = await handle.read(bytes, size, bytes.length - size, size);
-      if (!next.bytesRead) break;
-      size += next.bytesRead;
-    }
+    const size = await fillBuffer(handle, bytes);
     await verifyPaths();
     return { text: prefix(bytes.subarray(0, size).toString('utf8')), truncated: size > CONFIG_TEXT_BYTES || stat.size > BigInt(CONFIG_TEXT_BYTES) };
   } finally { await handle.close(); }

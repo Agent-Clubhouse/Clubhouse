@@ -12,24 +12,15 @@
 
 import { createHash } from 'crypto';
 import type { PendingPermissionInfo } from '../../shared/permission-types';
+import { canonicalJson } from '../../shared/canonical';
 import type { ChatEvent } from '../../shared/chat';
 
 /** The largest event a phone can fetch. It's an HTTP response, not a frame, so it isn't held to the socket's 16 MiB. Tunable. */
 export const FULL_EVENT_MAX_BYTES = 32 * 1024 * 1024;
 
-/** Stable JSON: key order can't change a digest. */
-function canonical(value: unknown): string {
-  if (Array.isArray(value)) return `[${value.map(canonical).join(',')}]`;
-  if (value && typeof value === 'object') {
-    const entries = Object.entries(value as Record<string, unknown>).filter(([, v]) => v !== undefined);
-    return `{${entries.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([k, v]) => `${JSON.stringify(k)}:${canonical(v)}`).join(',')}}`;
-  }
-  return JSON.stringify(value) ?? 'null';
-}
-
 /** What a phone quotes back to say which version of an event it reviewed. */
 export function fullEventDigest(event: unknown): string {
-  return `sha256:${createHash('sha256').update(canonical(event)).digest('hex')}`;
+  return `sha256:${createHash('sha256').update(canonicalJson(event)).digest('hex')}`;
 }
 
 /** The event with this seq in this session, from a transcript's events. */

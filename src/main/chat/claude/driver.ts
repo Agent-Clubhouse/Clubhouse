@@ -4,11 +4,9 @@ import { randomUUID } from 'crypto';
 import { carryInstallation, installationDelivery, installationOf } from '../../services/mcp-installations/launch-plan';
 import { LogRedactor } from '../../../shared/log-redaction';
 import { CLAUDE_WORKING_WINDOW_NOTE, type ContextLimits } from '../../../shared/context-window';
-import * as fsp from 'fs/promises';
 import * as os from 'os';
 import * as path from 'path';
-import { fileURLToPath } from 'url';
-import { MINIMAL_CHAT_CAPABILITIES, PERMISSION_LEVEL_LABELS, type ChatCapabilities, type ChatDriverId, type PermissionLevel } from '../../../shared/chat/capabilities';
+import { MINIMAL_CHAT_CAPABILITIES, PERMISSION_LEVEL_LABELS, type ChatCapabilities, type PermissionLevel } from '../../../shared/chat/capabilities';
 import { levelFromClaudeMode } from './permission-mode';
 import type {
   ChatErrorCode,
@@ -30,30 +28,29 @@ import type {
 import { COMPACTION_STARTED } from '../../../shared/chat/events';
 import { claudeMcpToolPrefix, type ChatProviderInventory } from '../../../shared/chat/provider-inventory';
 import {
-  ChatNonAdmissionError,
+  refusedBeforeWrite,
   type ChatDriver,
   type ChatDriverProbe,
   type ChatDriverSendOptions,
   type ChatDriverSession,
   type ChatDriverStartOptions,
-  type ChatNonAdmissionCode,
   type PermissionResponseExtras,
 } from '../../../shared/chat/runtime';
 import { AsyncQueue } from '../../orchestrators/adapters/async-queue';
+import { sendAttempt } from '../../orchestrators/adapters/send-attempt';
 import { throwIfStartAborted, untilStartAborted } from '../../orchestrators/adapters/start-abort';
+import { imageData, textAndImages, type ImageBlock } from '../message-input';
 import type { ClaudeChatEvent, ClaudeCommand, ClaudePermissionMode, ClaudePermissionUpdate, ClaudeUsage } from './events';
 import { lookupClaudeCliVersion, type ClaudeVersionLookup } from './cli-version';
 import { ClaudeSdkTransport } from './sdk-transport';
 import { claudePermissionReason, loggableReasonType, permissionReasonText } from './permission-reason';
-import { ClaudeStreamTransport } from './stream-transport';
 import { CLAUDE_EFFORTS, ClaudeStartupTimeoutError, type ClaudeEffort, type ClaudeImageInput, type ClaudeTransport, type ClaudeTransportLog, type ClaudeTransportOptions } from './transport';
 import { safeMcpErrorLine } from '../../services/mcp-error-text';
 import { isTelemetryExportTool } from '../../services/agent-runtime/telemetry-export-tool-display';
 import { isRecord } from '../../../shared/records';
 
-export type ClaudeChatDriverId = Extract<ChatDriverId, 'claude_agent_sdk' | 'claude_stream_json'>;
-
 const PROVIDER = 'claude-code';
+const DRIVER_ID = 'claude_agent_sdk';
 
 // ── Permission ladder ───────────────────────────────────────────────────────
 
@@ -322,28 +319,10 @@ const TURN_OPENING_KINDS: ReadonlySet<ClaudeChatEvent['kind']> = new Set([
 
 const IMAGE_TYPES: ReadonlySet<string> = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp']);
 
-function toClaudePreWriteError(err: unknown, code: ChatNonAdmissionCode, attemptId?: string): ChatNonAdmissionError {
-  if (err instanceof ChatNonAdmissionError) {
-    return attemptId !== undefined && err.attemptId !== attemptId
-      ? new ChatNonAdmissionError(err.message, { stage: err.stage, code: err.code, attemptId, rpcCode: err.rpcCode, cause: err.cause ?? err })
-      : err;
-  }
-  return new ChatNonAdmissionError(err instanceof Error ? err.message : String(err), {
-    stage: 'before_write',
-    code,
-    attemptId,
-    cause: err,
-  });
-}
-
-/** An image block as Claude input: inline data, or a local file read from `path` or a file: `uri`. */
-export async function claudeImageInput(block: Extract<ContentBlock, { type: 'image' }>): Promise<ClaudeImageInput> {
+/** An image block as Claude input. */
+export async function claudeImageInput(block: ImageBlock): Promise<ClaudeImageInput> {
   if (!IMAGE_TYPES.has(block.mimeType)) throw new Error(`Claude doesn't accept ${block.mimeType} images`);
-  const mediaType = block.mimeType as ClaudeImageInput['mediaType'];
-  if (block.data) return { mediaType, data: block.data };
-  const file = block.path ?? (block.uri?.startsWith('file:') ? fileURLToPath(block.uri) : undefined);
-  if (!file) throw new Error(`Claude chat can't attach an image from ${block.uri ?? 'nowhere'}: only inline data or local files`);
-  return { mediaType, data: (await fsp.readFile(file)).toString('base64') };
+  return { mediaType: block.mimeType as ClaudeImageInput['mediaType'], data: await imageData(block, 'Claude') };
 }
 
 const LIMIT_STATUS: Record<string, 'ok' | 'warning' | 'exceeded'> = {
@@ -371,17 +350,12 @@ function tokens(u: ClaudeUsage | undefined) {
 /** Sum the CLI's cumulative per-model usage (main loop, subagents, compaction) into session tokens. */
 function sessionTokens(modelUsage: Record<string, unknown> | undefined) {
   if (!modelUsage) return undefined;
-  let input = 0, output = 0, cachedInput = 0, cacheWrite = 0;
+  const total: ClaudeUsage = { inputTokens: 0, outputTokens: 0, cacheReadInputTokens: 0, cacheCreationInputTokens: 0 };
   for (const m of Object.values(modelUsage)) {
     if (!isRecord(m)) continue;
-    input += typeof m.inputTokens === 'number' ? m.inputTokens : 0;
-    output += typeof m.outputTokens === 'number' ? m.outputTokens : 0;
-    cachedInput += typeof m.cacheReadInputTokens === 'number' ? m.cacheReadInputTokens : 0;
-    cacheWrite += typeof m.cacheCreationInputTokens === 'number' ? m.cacheCreationInputTokens : 0;
+    for (const key of Object.keys(total) as Array<keyof ClaudeUsage>) total[key] += typeof m[key] === 'number' ? m[key] : 0;
   }
-  // Total input, as in tokens(): uncached input plus cache reads and writes.
-  const totalInput = input + cachedInput + cacheWrite;
-  return { input: totalInput, output, cachedInput, cacheWrite, total: totalInput + output };
+  return tokens(total);
 }
 
 /** Every plan window the CLI reports (rate_limit_event's rateLimitType, get_usage's rate_limits keys). */
@@ -546,10 +520,7 @@ export function claudeModelRow(rows: ClaudeModelRow[], model: string | undefined
 
 // ── Session ─────────────────────────────────────────────────────────────────
 
-export type ClaudeTransportFactory = (id: ClaudeChatDriverId, opts: ClaudeTransportOptions) => ClaudeTransport;
-
-const defaultTransportFactory: ClaudeTransportFactory = (id, opts) =>
-  id === 'claude_agent_sdk' ? new ClaudeSdkTransport(opts) : new ClaudeStreamTransport(opts);
+export type ClaudeTransportFactory = (opts: ClaudeTransportOptions) => ClaudeTransport;
 
 interface ToolInfo { name: string; input: Obj; parentToolCallId?: string }
 
@@ -563,11 +534,8 @@ export class ClaudeChatDriverSession implements ChatDriverSession {
   private readonly queue = new AsyncQueue<ChatEventDraft>();
   /** The tool calls still waiting for their result. */
   private readonly tools = new Map<string, ToolInfo>();
-  private readonly pendingPermissions = new Map<string, ClaudePermissionUpdate[]>();
-  /** The tool call each pending permission is for: requestId → toolCallId. */
-  private readonly permissionTools = new Map<string, string>();
-  /** The CLI's own words for each pending permission, uncut: requestId → decision_reason. */
-  private readonly permissionReasons = new Map<string, string>();
+  /** By requestId. `toolCallId` is the call it's for, `reason` the CLI's own words (decision_reason), uncut. */
+  private readonly pendingPermissions = new Map<string, { suggestions: ClaudePermissionUpdate[]; toolCallId?: string; reason?: string }>();
   /** AskUserQuestion requests, surfaced as `question`: requestId → tool input. */
   private readonly pendingQuestions = new Map<string, Obj>();
   /** Subagent names from task_started; later task_* messages don't repeat them. */
@@ -644,14 +612,11 @@ export class ClaudeChatDriverSession implements ChatDriverSession {
   private inventoryKey: string | undefined;
   /** The init list the last mcp_status read was for: the same list again isn't re-read. */
   private mcpStatusReadFor: string | undefined;
-  /** False once the SDK showed it has no mcpServerStatus(). */
-  private mcpStatusAvailable = true;
 
   private readonly logRedactor = new LogRedactor();
   private readonly log?: ClaudeTransportLog;
 
   constructor(
-    readonly driverId: ClaudeChatDriverId,
     private readonly transport: ClaudeTransport,
     private readonly opts: ChatDriverStartOptions,
     log?: ClaudeTransportLog,
@@ -666,27 +631,8 @@ export class ClaudeChatDriverSession implements ChatDriverSession {
     this.capabilities = claudeCapabilities(opts.level);
   }
 
-  /**
-   * Whether the result's `usage` is documented as the main loop alone (per turn) and `modelUsage` as
-   * every query-pipeline call (main loop, Task subagents, sidechains, compaction), cumulative across
-   * turns, carried over by a resume and reset by /clear. That is the Agent SDK's declaration of
-   * SDKResultMessage in the version package.json pins (@anthropic-ai/claude-agent-sdk 0.3.336,
-   * sdk.d.ts around line 6608; unchanged from 0.3.332). Inclusive still leaves out helper calls
-   * outside the query pipeline (token-count probes), counts auto mode's permission classifier only
-   * where it is billed, and the totals are estimates. The stream-json CLI transport has no such
-   * statement of its own, so its figures stay unscoped.
-   */
-  private get measuredCoverage(): boolean {
-    return this.driverId === 'claude_agent_sdk';
-  }
-
   get nativeSessionId(): string | undefined {
     return this.transport.sessionId || this.opts.resumeNativeSessionId || undefined;
-  }
-
-  /** Asked to carry on an earlier native session, by id or as the latest one. */
-  private get continuesSession(): boolean {
-    return !!this.opts.resumeNativeSessionId || !!this.opts.continueLatest;
   }
 
   get events(): AsyncIterable<ChatEventDraft> {
@@ -729,18 +675,17 @@ export class ClaudeChatDriverSession implements ChatDriverSession {
    * failed server's redacted error, as the shared MCP list (D95). One read per
    * new init list, under a timeout; a list is read again at the next init
    * when a server was still starting or the read failed or timed out. Quiet
-   * when the SDK has no such call or the read fails.
+   * when the read fails.
    */
   private async readMcpStatus(init: ChatMcpServer[]): Promise<void> {
     const key = JSON.stringify(init);
     this.mcpInitKey = key;
-    if (!this.mcpStatusAvailable || !this.transport.mcpServerStatus || this.closing) return;
+    if (!this.transport.mcpServerStatus || this.closing) return;
     if (!init.some(mcpServerNeedsStatus)) { this.mcpStatusReadFor = undefined; return; }
     if (key === this.mcpStatusReadFor) return;
     this.mcpStatusReadFor = key;
     try {
       const reply = await withTimeout(this.transport.mcpServerStatus(), MCP_STATUS_TIMEOUT_MS, () => new Error(`mcp_status timed out after ${MCP_STATUS_TIMEOUT_MS}ms`));
-      if (reply === undefined) { this.mcpStatusAvailable = false; return; }
       const status = claudeMcpServersFromStatus(reply);
       // A newer init with another list has its own read, if it needs one. One
       // with the same list sent no read of its own, so this reply answers it too.
@@ -799,17 +744,12 @@ export class ClaudeChatDriverSession implements ChatDriverSession {
     // The list is capped by the CLI at 64, so a full-cap list cannot prove
     // completeness. Scalar echoes do not account for coalesced siblings.
     const previous = this.inputReceiptHistory.get(turnId)?.inputIds;
-    const valid = Array.isArray(value) && value.length > 0 && value.length < 64
-      && value.every(id => typeof id === 'string' && this.sentInputIds.has(id)
-        && (!this.inputTurnOwners.has(id) || this.inputTurnOwners.get(id) === turnId))
-      && new Set(value).size === value.length
-      && (!previous || previous.every((id, index) => value[index] === id));
-    const contradiction = Array.isArray(value) && value.length > 0 && value.length < 64
-      && value.every(id => typeof id === 'string')
-      && (value.some(id => !this.sentInputIds.has(id) || this.inputTurnOwners.has(id) && this.inputTurnOwners.get(id) !== turnId)
-        || !!previous && !previous.every((id, index) => value[index] === id));
-    if (!valid) this.invalidReceiptTurns.add(turnId);
-    const inputIds = valid && !this.invalidReceiptTurns.has(turnId) ? [...value] as string[] : undefined;
+    const listed = Array.isArray(value) && value.length > 0 && value.length < 64
+      && value.every((id): id is string => typeof id === 'string') ? value : undefined;
+    const contradiction = !!listed && (listed.some(id => !this.sentInputIds.has(id) || (this.inputTurnOwners.get(id) ?? turnId) !== turnId)
+      || !!previous?.some((id, index) => listed[index] !== id));
+    if (!listed || contradiction || new Set(listed).size !== listed.length) this.invalidReceiptTurns.add(turnId);
+    const inputIds = listed && !this.invalidReceiptTurns.has(turnId) ? [...listed] : undefined;
     if (inputIds) for (const id of inputIds) this.inputTurnOwners.set(id, turnId);
     const receipt = { turnId, ...(inputIds ? { inputIds } : { invalid: true, ...(contradiction && { contradiction: true }) }) };
     this.inputReceiptHistory.set(turnId, receipt);
@@ -823,45 +763,25 @@ export class ClaudeChatDriverSession implements ChatDriverSession {
   async send(content: ContentBlock[], delivery: MessageDelivery, beforeInput?: () => void, options?: ChatDriverSendOptions): Promise<MessageDelivery> {
     const attemptId = options?.attemptId;
     this.logRedactor.remember(content);
-    const text = content
-      .map((b) => (b.type === 'text' ? b.text : b.type === 'file' ? b.path : b.type === 'resource' ? b.text ?? b.uri : ''))
-      .filter(Boolean)
-      .join('\n');
-    let images: ClaudeImageInput[];
-    try {
-      images = await Promise.all(
-        content.filter((b): b is Extract<ContentBlock, { type: 'image' }> => b.type === 'image').map(claudeImageInput),
-      );
-    } catch (err) {
-      throw toClaudePreWriteError(err, 'invalid_image', attemptId);
-    }
-    try {
-      beforeInput?.();
-    } catch (err) {
-      throw toClaudePreWriteError(err, 'before_input_refused', attemptId);
-    }
-    if (this.transportEnded) {
-      throw new ChatNonAdmissionError('Claude session is not running', {
-        stage: 'before_write',
-        code: 'session_not_open',
-        attemptId,
-      });
-    }
-    // Idle: whatever was asked, the message starts a turn.
-    const actual: MessageDelivery = this.turnRunning ? delivery : 'prompt';
+    const { text, images } = await textAndImages(content, claudeImageInput, attemptId);
     const inputId = options?.inputId ?? randomUUID();
-    let handoffEntered = false;
-    const markHandoff = () => {
-      if (handoffEntered) return;
-      handoffEntered = true;
-      this.sentInputIds.add(inputId);
-      while (this.sentInputIds.size > 4096) {
-        const oldest = this.sentInputIds.values().next().value!;
-        this.sentInputIds.delete(oldest); this.inputTurnOwners.delete(oldest);
-      }
-      options?.onHandoffEntered?.();
-    };
+    const attempt = sendAttempt({
+      attemptId,
+      onHandoffEntered: () => {
+        this.sentInputIds.add(inputId);
+        while (this.sentInputIds.size > 4096) {
+          const oldest = this.sentInputIds.values().next().value!;
+          this.sentInputIds.delete(oldest); this.inputTurnOwners.delete(oldest);
+        }
+        options?.onHandoffEntered?.();
+      },
+    }, beforeInput);
+    let actual: MessageDelivery;
     try {
+      attempt.beforeInput();
+      if (this.transportEnded) throw refusedBeforeWrite('Claude session is not running', 'session_not_open', attemptId);
+      // Idle: whatever was asked, the message starts a turn.
+      actual = this.turnRunning ? delivery : 'prompt';
       this.transport.send(
         {
           text,
@@ -871,26 +791,12 @@ export class ClaudeChatDriverSession implements ChatDriverSession {
           // 'now' would make the CLI cut (interrupt) the turn and run the message alone.
           priority: actual === 'steer' ? 'next' : actual === 'queued' ? 'later' : undefined,
         },
-        markHandoff,
+        attempt.handOff,
       );
     } catch (err) {
-      if (!handoffEntered) {
-        if (err instanceof ChatNonAdmissionError) {
-          throw attemptId !== undefined && err.attemptId !== attemptId
-            ? new ChatNonAdmissionError(err.message, {
-              stage: err.stage,
-              code: err.code,
-              attemptId,
-              rpcCode: err.rpcCode,
-              cause: err.cause ?? err,
-            })
-            : err;
-        }
-        throw toClaudePreWriteError(err, 'session_not_open', attemptId);
-      }
-      throw err;
+      throw attempt.failure(err, 'session_not_open');
     }
-    markHandoff();
+    attempt.handOff();
     if (!this.turnRunning) this.beginTurn('prompt');
     if (/(^|\s)\/(model|effort)\b/.test(text)) this.slashThisTurn = true;
     // Built-ins only run at the start of a message (#2135), and only a known argument changes anything.
@@ -910,23 +816,15 @@ export class ClaudeChatDriverSession implements ChatDriverSession {
   }
 
   permissionReasonText(requestId: string): string | undefined {
-    return this.permissionReasons.get(requestId);
+    return this.pendingPermissions.get(requestId)?.reason;
   }
 
   async respondPermission(requestId: string, optionId: string, extras?: PermissionResponseExtras): Promise<void> {
-    const suggestions = this.pendingPermissions.get(requestId);
-    if (!suggestions) throw new Error(`No pending Claude permission request ${requestId}`);
-    this.pendingPermissions.delete(requestId);
-    const toolCallId = this.permissionTools.get(requestId);
-    this.permissionTools.delete(requestId);
+    const pending = this.pendingPermissions.get(requestId);
+    if (!pending) throw new Error(`No pending Claude permission request ${requestId}`);
+    const { suggestions, toolCallId } = pending;
     // e.g. a revised plan for ExitPlanMode
     const updatedInput = isRecord(extras?.updatedInput) ? extras.updatedInput : undefined;
-    // Nothing was answered: hold the request again, so a queued permission_cancelled is still recorded.
-    const reopen = (message: string): never => {
-      this.pendingPermissions.set(requestId, suggestions);
-      if (toolCallId) this.permissionTools.set(requestId, toolCallId);
-      throw new Error(message);
-    };
     let sent: boolean;
     if (optionId === CLAUDE_OPTION_ALLOW) {
       sent = this.transport.respondToPermission(requestId, { behavior: 'allow', updatedInput });
@@ -936,10 +834,11 @@ export class ClaudeChatDriverSession implements ChatDriverSession {
       // A denial message tells Claude what to do instead.
       sent = this.transport.respondToPermission(requestId, { behavior: 'deny', message: extras?.message || 'The user denied this request.' });
     } else {
-      return reopen(`Unknown Claude permission option ${optionId}`);
+      throw new Error(`Unknown Claude permission option ${optionId}`);
     }
-    if (!sent) reopen(`Claude permission request ${requestId} is no longer open`);
-    this.permissionReasons.delete(requestId);
+    // Not answered: the request stays held, so a queued permission_cancelled is still recorded.
+    if (!sent) throw new Error(`Claude permission request ${requestId} is no longer open`);
+    this.pendingPermissions.delete(requestId);
     // An approved, edited plan replaces the one shown for review, so the
     // transcript matches what Claude was told to implement.
     const tool = toolCallId ? this.tools.get(toolCallId) : undefined;
@@ -957,23 +856,11 @@ export class ClaudeChatDriverSession implements ChatDriverSession {
   async answerQuestion(requestId: string, answers: ChatQuestionAnswers): Promise<void> {
     const input = this.pendingQuestions.get(requestId);
     if (!input) throw new Error(`No pending Claude question ${requestId}`);
-    this.pendingQuestions.delete(requestId);
     if (!this.transport.respondToPermission(requestId, { behavior: 'allow', updatedInput: claudeQuestionInput(input, answers) })) {
-      this.pendingQuestions.set(requestId, input);
       throw new Error(`Claude question ${requestId} is no longer open`);
     }
-    this.push({ type: 'question_resolved', data: { requestId, answers } }, true);
-  }
-
-  async declineQuestion(requestId: string, reason?: string): Promise<void> {
-    const input = this.pendingQuestions.get(requestId);
-    if (!input) throw new Error(`No pending Claude question ${requestId}`);
     this.pendingQuestions.delete(requestId);
-    if (!this.transport.respondToPermission(requestId, { behavior: 'deny', message: reason ?? 'No interactive user available to answer.' })) {
-      this.pendingQuestions.set(requestId, input);
-      throw new Error(`Claude question ${requestId} is no longer open`);
-    }
-    this.push({ type: 'question_resolved', data: { requestId, answers: {}, cancelled: true } }, true);
+    this.push({ type: 'question_resolved', data: { requestId, answers } }, true);
   }
 
   async setLevel(level: PermissionLevel): Promise<PermissionLevel | void> {
@@ -1179,10 +1066,10 @@ export class ClaudeChatDriverSession implements ChatDriverSession {
         this.push({
           type: 'session_started',
           data: {
-            driver: this.driverId,
+            driver: DRIVER_ID,
             provider: PROVIDER,
             cwd: this.opts.cwd,
-            resumed: this.continuesSession,
+            resumed: !!this.opts.resumeNativeSessionId,
             nativeSessionId: this.nativeSessionId,
             cliVersion,
             model: this.model,
@@ -1207,7 +1094,7 @@ export class ClaudeChatDriverSession implements ChatDriverSession {
         });
         const installation = installationOf(this.opts);
         const inventory: ChatProviderInventory | undefined = ev.sessionId && ev.sessionId.length <= 512 ? {
-          provider: 'claude-code', driver: this.driverId, source: 'system/init' as const,
+          provider: 'claude-code', driver: DRIVER_ID, source: 'system/init' as const,
           nativeSessionId: ev.sessionId, skills: ev.skills ?? null,
           mcpTools: installation ? installation.inventory(ev.sessionId, ev.mcpTools ?? null) : ev.mcpTools ?? null,
         } : undefined;
@@ -1222,7 +1109,7 @@ export class ClaudeChatDriverSession implements ChatDriverSession {
             model: ev.model || undefined,
             ...(mcpServers && { mcpServers }),
             ...(ev.sessionId && ev.sessionId.length <= 512 && { providerSkills: {
-              provider: PROVIDER, driver: this.driverId, source: 'system/init' as const,
+              provider: PROVIDER, driver: DRIVER_ID, source: 'system/init' as const,
               nativeSessionId: ev.sessionId, names: ev.skills ?? null,
             } }),
             ...(inventoryChanged && { providerInventory: inventory }),
@@ -1235,9 +1122,6 @@ export class ClaudeChatDriverSession implements ChatDriverSession {
         if (mcpServers) void this.readMcpStatus(mcpServers);
         return;
       }
-      case 'user_message':
-        // The chat runtime records what it sent; CLI echoes add nothing.
-        return;
       case 'message_chunk':
       case 'thought_chunk':
       case 'message':
@@ -1301,9 +1185,9 @@ export class ClaudeChatDriverSession implements ChatDriverSession {
           this.push({ type: 'question', data: { requestId: ev.requestId, questions, toolCallId: ev.toolCallId, subagentId: this.subagentOf(ev.toolCallId) } }, true);
           return;
         }
-        this.pendingPermissions.set(ev.requestId, ev.suggestions);
-        if (ev.toolCallId) this.permissionTools.set(ev.requestId, ev.toolCallId);
-        if (ev.decisionReason?.trim()) this.permissionReasons.set(ev.requestId, ev.decisionReason);
+        this.pendingPermissions.set(ev.requestId, {
+          suggestions: ev.suggestions, toolCallId: ev.toolCallId, ...(ev.decisionReason?.trim() && { reason: ev.decisionReason }),
+        });
         // For a check Claude Code keeps in every mode, why it asked matters more than what the tool does (#4791).
         const reason = claudePermissionReason(ev);
         const reasonText = reason && permissionReasonText(reason);
@@ -1331,8 +1215,6 @@ export class ClaudeChatDriverSession implements ChatDriverSession {
           return;
         }
         if (!this.pendingPermissions.delete(ev.requestId)) return;
-        this.permissionTools.delete(ev.requestId);
-        this.permissionReasons.delete(ev.requestId);
         this.push({ type: 'permission_resolved', data: { requestId: ev.requestId, decision: 'cancelled', by: 'agent' } }, true);
         return;
       case 'permission_denied': {
@@ -1363,12 +1245,19 @@ export class ClaudeChatDriverSession implements ChatDriverSession {
         // modelUsage says the model's window; a working window (--autocompact) is smaller, and fill is against that.
         const size = window && this.contextLimits?.effectiveTokens ? Math.min(window, this.contextLimits.effectiveTokens) : window;
         const context = this.lastContext && size ? { used: this.lastContext.used, size } : undefined;
+        // `usage` is the main loop alone, per turn. `modelUsage` is every query-pipeline call (main
+        // loop, Task subagents, sidechains, compaction), cumulative across turns, carried over by a
+        // resume and reset by /clear: the Agent SDK's declaration of SDKResultMessage in the version
+        // package.json pins (@anthropic-ai/claude-agent-sdk 0.3.336, sdk.d.ts around line 6608;
+        // unchanged from 0.3.332). Inclusive still leaves out helper calls outside the query pipeline
+        // (token-count probes), counts auto mode's permission classifier only where it is billed, and
+        // the totals are estimates.
         this.push({
           type: 'usage',
-          data: { scope: 'turn', ...(this.measuredCoverage && { coverage: 'main' as const }), tokens: t, costUsd: turnCost, costIsEstimate: turnCost !== undefined ? costIsEstimate : undefined, ...(context && { context }) },
+          data: { scope: 'turn', coverage: 'main', tokens: t, costUsd: turnCost, costIsEstimate: turnCost !== undefined ? costIsEstimate : undefined, ...(context && { context }) },
         }, true);
         if (ev.totalCostUsd !== undefined || ev.modelUsage) {
-          this.push({ type: 'usage', data: { scope: 'session', ...(this.measuredCoverage && { coverage: 'inclusive' as const }), tokens: sessionTokens(ev.modelUsage), costUsd: ev.totalCostUsd, costIsEstimate } }, true);
+          this.push({ type: 'usage', data: { scope: 'session', coverage: 'inclusive', tokens: sessionTokens(ev.modelUsage), costUsd: ev.totalCostUsd, costIsEstimate } }, true);
         }
         this.push({ type: 'turn_ended', data: { stopReason, durationMs: ev.durationMs, usage: t, costUsd: turnCost } }, true);
         this.turnRunning = false;
@@ -1461,12 +1350,6 @@ export class ClaudeChatDriverSession implements ChatDriverSession {
       case 'tool_progress':
         this.mapToolProgress(ev);
         return;
-      case 'background_tasks':
-        // Known and expected, so it doesn't count as drift. Subagent status
-        // still comes from task_started / task_notification: whether this set
-        // lists foreground subagents isn't settled, and reading a missing one
-        // as finished would end it early.
-        return;
       case 'vcs_changed':
         this.push({ type: 'workspace_changed', data: { reason: 'vcs', vcsKind: ev.vcsKind, ...(ev.branch ? { branch: ev.branch } : {}) } });
         return;
@@ -1487,7 +1370,7 @@ export class ClaudeChatDriverSession implements ChatDriverSession {
         this.push({ type: 'notice', data: { level: ev.level, code: ev.code, message: ev.message } }, true);
         return;
       case 'unmapped':
-        this.push({ type: 'protocol_unknown', data: { driver: this.driverId, kind: 'field', name: ev.subtype ? `${ev.type}/${ev.subtype}` : ev.type } });
+        this.push({ type: 'protocol_unknown', data: { driver: DRIVER_ID, kind: 'field', name: ev.subtype ? `${ev.type}/${ev.subtype}` : ev.type } });
         return;
       case 'session_ended':
         this.transportEnded = true;
@@ -1503,7 +1386,6 @@ export class ClaudeChatDriverSession implements ChatDriverSession {
           this.push({ type: 'question_resolved', data: { requestId, answers: {}, cancelled: true } }, true);
         }
         this.pendingPermissions.clear();
-        this.permissionReasons.clear();
         this.pendingQuestions.clear();
         this.push({
           type: 'session_ended',
@@ -1554,7 +1436,7 @@ export class ClaudeChatDriverSession implements ChatDriverSession {
     this.lastTotalCostUsd = total;
     if (previous === undefined) {
       // The first result of a resumed session already carries the earlier turns.
-      return this.continuesSession ? undefined : total;
+      return this.opts.resumeNativeSessionId ? undefined : total;
     }
     // A mid-session /clear resets the running total.
     return total >= previous ? total - previous : total;
@@ -1622,10 +1504,7 @@ export class ClaudeChatDriverSession implements ChatDriverSession {
 
 export function claudeTransportOptions(opts: ChatDriverStartOptions, log?: ClaudeTransportLog): ClaudeTransportOptions {
   if (opts.extraArgs?.length) log?.('warn', '[claude-chat] extraArgs are not supported by the Claude transports', { extraArgs: opts.extraArgs });
-  const allowedTools = [
-    ...(opts.allowedTools ?? []),
-    ...(opts.preapprovedClubhouseTools ?? []).map((tool) => `${claudeMcpToolPrefix('clubhouse')}${tool}`),
-  ];
+  const allowedTools = (opts.preapprovedClubhouseTools ?? []).map((tool) => `${claudeMcpToolPrefix('clubhouse')}${tool}`);
   return {
     ...carryInstallation(installationOf(opts)),
     binary: opts.binaryPath,
@@ -1638,12 +1517,9 @@ export function claudeTransportOptions(opts: ChatDriverStartOptions, log?: Claud
     ...(opts.contextWindow && { autocompact: opts.contextWindow }),
     appendSystemPrompt: opts.systemPrompt,
     resume: opts.resumeNativeSessionId,
-    ...(opts.continueLatest === true && { continueLatest: true }),
     mcpServers: opts.mcpServers as ClaudeTransportOptions['mcpServers'],
     // Allow rules, which Auto mode's classifier doesn't second-guess (#3578).
     ...(allowedTools.length > 0 && { allowedTools }),
-    ...(opts.disallowedTools?.length && { disallowedTools: [...opts.disallowedTools] }),
-    ...(opts.persistSession === false && { persistSession: false }),
     log,
     signal: opts.signal,
   };
@@ -1656,18 +1532,12 @@ export interface ClaudeChatDriverDeps {
   lookupVersion?: ClaudeVersionLookup;
 }
 
-/** `ChatDriver` for Claude Code: `claude_agent_sdk` (default) or `claude_stream_json`. */
+/** `ChatDriver` for Claude Code, over the Agent SDK. */
 export class ClaudeChatDriver implements ChatDriver {
+  readonly id = DRIVER_ID;
   readonly provider = PROVIDER;
-  /** Both transports pass the rules to the CLI. */
-  readonly supportsToolRules = true;
-  readonly supportsNoSessionPersistence = true;
-  readonly supportsContinueLatest = true;
 
-  constructor(
-    readonly id: ClaudeChatDriverId,
-    private readonly deps: ClaudeChatDriverDeps = {},
-  ) {}
+  constructor(private readonly deps: ClaudeChatDriverDeps = {}) {}
 
   /**
    * Zero-token check: spawn, complete `initialize`, close. Sends no prompt.
@@ -1717,12 +1587,9 @@ export class ClaudeChatDriver implements ChatDriver {
     throwIfStartAborted(opts.signal);
     const installation = installationOf(opts);
     installationDelivery.require(opts.agentId, installation);
-    if (opts.continueLatest && opts.resumeNativeSessionId) {
-      throw new Error('A chat session can\'t both resume a session id and continue the latest one');
-    }
-    installation?.route(opts.provider, { mode: 'chat', driver: this.id }, !!(opts.resumeNativeSessionId || opts.continueLatest || opts.commandPrefix));
+    installation?.route(opts.provider, { mode: 'chat', driver: this.id }, !!(opts.resumeNativeSessionId || opts.commandPrefix));
     const transport = this.createTransport(claudeTransportOptions(opts, this.deps.log));
-    const session = new ClaudeChatDriverSession(this.id, transport, opts, this.deps.log);
+    const session = new ClaudeChatDriverSession(transport, opts, this.deps.log);
     try {
       // The transport kills the CLI if cancelled during init; past init the
       // abort still settles the start here, and the close below ends the CLI.
@@ -1737,23 +1604,6 @@ export class ClaudeChatDriver implements ChatDriver {
   }
 
   private createTransport(opts: ClaudeTransportOptions): ClaudeTransport {
-    return (this.deps.createTransport ?? defaultTransportFactory)(this.id, opts);
+    return this.deps.createTransport?.(opts) ?? new ClaudeSdkTransport(opts);
   }
-}
-
-/**
- * Register both Claude drivers with the chat runtime's registry
- * (`registerChatDriver` in services/agent-runtime/chat-drivers.ts). The SDK
- * driver goes first: the registry falls back to the first one registered for
- * a provider, and the SDK is Claude's default mode. Returns one unregister.
- */
-export function registerClaudeChatDrivers(
-  register: (driver: ChatDriver) => () => void,
-  deps: ClaudeChatDriverDeps = {},
-): () => void {
-  const unregister = [
-    register(new ClaudeChatDriver('claude_agent_sdk', deps)),
-    register(new ClaudeChatDriver('claude_stream_json', deps)),
-  ];
-  return () => unregister.forEach((u) => u());
 }

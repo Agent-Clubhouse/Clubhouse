@@ -9,7 +9,6 @@ describe('ResizeDivider', () => {
         onResize={vi.fn()}
         onToggleCollapse={vi.fn()}
         collapsed={false}
-        collapseDirection="left"
       />
     );
     expect(getByTestId('resize-divider')).toBeInTheDocument();
@@ -22,7 +21,6 @@ describe('ResizeDivider', () => {
         onResize={vi.fn()}
         onToggleCollapse={onToggle}
         collapsed={false}
-        collapseDirection="left"
       />
     );
     fireEvent.doubleClick(getByTestId('resize-divider'));
@@ -36,7 +34,6 @@ describe('ResizeDivider', () => {
         onResize={vi.fn()}
         onToggleCollapse={onToggle}
         collapsed={false}
-        collapseDirection="left"
       />
     );
     expect(queryByTestId('collapse-button')).toBeNull();
@@ -50,7 +47,6 @@ describe('ResizeDivider', () => {
         onResize={vi.fn()}
         onToggleCollapse={vi.fn()}
         collapsed={false}
-        collapseDirection="left"
       />
     );
     expect(getByTestId('resize-divider').style.cursor).toBe('col-resize');
@@ -63,7 +59,6 @@ describe('ResizeDivider', () => {
         onResize={onResize}
         onToggleCollapse={vi.fn()}
         collapsed={false}
-        collapseDirection="left"
       />
     );
     fireEvent.mouseDown(getByTestId('resize-divider'), { clientX: 100 });

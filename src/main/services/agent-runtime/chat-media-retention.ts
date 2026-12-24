@@ -24,6 +24,7 @@ import * as path from 'path';
 import { isMediaRef } from '../../../shared/chat';
 import { agentMediaDir, chatTranscriptRoot, isRemovableAgentFolder } from './chat-transcript';
 import { appLog } from '../log-service';
+import { logFailure } from '../log-failure';
 
 export const CHAT_MEDIA_TOTAL_CAP_BYTES = 1024 * 1024 * 1024;
 /** Pruning goes below the cap so it doesn't run again after every new image. */
@@ -111,7 +112,7 @@ export function scheduleChatMediaPrune(delayMs = PRUNE_DELAY_MS): void {
     running = pruneChatMedia()
       .catch((error: unknown) => {
         // telemetry-exempt: best-effort housekeeping; the next check retries.
-        appLog('core:chat', 'warn', 'Chat media cleanup failed', { meta: { error: error instanceof Error ? error.message : String(error) } });
+        logFailure('core:chat', 'Chat media cleanup failed', error);
       })
       .finally(() => { running = undefined; });
   }, delayMs);
@@ -139,6 +140,6 @@ export async function removeAgentChatMedia(agentId: string): Promise<void> {
     await fsp.rm(agentMediaDir(agentId), { recursive: true, force: true, maxRetries: 3 });
   } catch (error) {
     // telemetry-exempt: best-effort cleanup; the size cap removes it later.
-    appLog('core:chat', 'warn', 'Could not remove a deleted agent\'s chat media', { meta: { agentId, error: error instanceof Error ? error.message : String(error) } });
+    logFailure('core:chat', 'Could not remove a deleted agent\'s chat media', error, { agentId });
   }
 }

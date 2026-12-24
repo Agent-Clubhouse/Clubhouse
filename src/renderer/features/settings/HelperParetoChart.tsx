@@ -5,17 +5,17 @@ import {
   type AutoLevel, type PresetCell, type PresetCellView, type PresetChoice, type ProviderRoutingView,
 } from '../../../shared/helper-routing';
 import {
-  autoOptimizePreview, benchmarkEntryKey, buildBenchmarkLandscape, buildParetoView, BUNDLED_BENCHMARK_CATALOG,
+  assignableCells, autoOptimizePreview, benchmarkEntryKey, buildBenchmarkLandscape, buildParetoView, BUNDLED_BENCHMARK_CATALOG,
   computeAutoOptimizeProposal, isPlottableEntry, tierComparisons,
   type AutoOptimizeChange, type AutoOptimizeIneligibleReason, type AutoOptimizeProposal,
-  type BenchmarkCatalog, type BenchmarkDataset, type BenchmarkEntry, type BenchmarkMatchResult,
+  type BenchmarkCatalog, type BenchmarkEntry, type BenchmarkMatchResult,
   type LandscapePoint, type ParetoCellInput, type ParetoPoint, type ParetoProviderInput, type ParetoView, type ProviderLandscape,
 } from '../../../shared/helper-benchmarks';
 import { BUILTIN_PROVIDER_IDS, providerDescriptor } from '../../../shared/providers/descriptors';
 import { Button } from '../../components/Button';
 import { TabList, tabPanelProps } from '../../components/TabList';
 import { orderedProviders, providerName, type Eligible } from './helper-auto-pick';
-import { assignableCells, suboptimalChoices, type SuboptimalChoice } from './helper-chart-tuning';
+import { suboptimalChoices, type SuboptimalChoice } from './helper-chart-tuning';
 import { settingsHelp, settingsInput } from './SettingsLayout';
 
 interface HelperParetoChartProps {
@@ -27,12 +27,12 @@ interface HelperParetoChartProps {
   canJumpToPreset?: boolean;
   onJumpToPreset?: (provider: string, tier: AutoLevel) => void;
   copilotAuto?: boolean;
-  /** The selected dataset, for a page that needs it too. Unset, the chart keeps its own selection. */
-  benchmarkId?: string;
-  onBenchmarkChange?: (id: string) => void;
-  /** The CLI being tuned, for a page that needs it too. Used with `onFocusProviderChange`; without that the chart keeps its own. */
+  /** The selected dataset. */
+  benchmarkId: string;
+  onBenchmarkChange: (id: string) => void;
+  /** The CLI being tuned. */
   focusProvider?: string;
-  onFocusProviderChange?: (provider: string | undefined) => void;
+  onFocusProviderChange: (provider: string | undefined) => void;
   /** Saves one preset picked on the chart, and says whether it was saved. Unset, the chart only shows results. */
   onAssignPreset?: (provider: string, tier: AutoLevel, cell: PresetCell) => Promise<boolean>;
   /** Something is being saved, so picking on the chart waits. */
@@ -241,10 +241,12 @@ function placeLabels(items: ReadonlyArray<{ x: number; y: number; text: string }
   });
 }
 
+const y = (pct: number) => BOTTOM - pct / 100 * (BOTTOM - TOP);
+
 function pointCoordinates(point: ParetoPoint, x: (cost: number) => number) {
   if (!point.match.plottable) return null;
   const { costUsdPerTask, successRatePct } = point.match.entry;
-  return { x: x(costUsdPerTask), y: BOTTOM - successRatePct / 100 * (BOTTOM - TOP) };
+  return { x: x(costUsdPerTask), y: y(successRatePct) };
 }
 
 function Plot({
@@ -298,75 +300,47 @@ function Plot({
   const low = logarithmic ? Math.log10(min) - (min === max ? 0.5 : 0) : 0;
   const high = logarithmic ? Math.log10(max) + (min === max ? 0.5 : 0) : max || 1;
   const x = (cost: number) => LEFT + ((logarithmic ? Math.log10(cost) : cost) - low) / (high - low) * (RIGHT - LEFT);
-  const y = (pct: number) => BOTTOM - pct / 100 * (BOTTOM - TOP);
   const ticks = Array.from({ length: 5 }, (_, index) => {
     const scaled = low + (high - low) * index / 4;
     return { x: LEFT + (RIGHT - LEFT) * index / 4, cost: logarithmic ? 10 ** scaled : scaled };
   });
 
-  const handleKey = (event: KeyboardEvent<SVGGElement>, point: ParetoPoint, providerIndex: number) => {
-    let next: ParetoPoint | undefined;
+  /** Left and Right move along a series, Up and Down go to the nearest mark of the next series that has one. */
+  const handleKey = <T,>(event: KeyboardEvent<SVGGElement>, point: T, marks: {
+    series: readonly T[][];
+    index: number;
+    distance: (a: T, b: T) => number;
+    focus: (point: T) => void;
+    onSelect: (point: T) => void;
+    onEscape: () => void;
+  }) => {
+    const { series, index, distance } = marks;
+    let next: T | undefined;
     switch (event.key) {
       case 'ArrowLeft':
-      case 'ArrowRight': {
-        const series = seriesPoints[providerIndex];
-        next = series[series.indexOf(point) + (event.key === 'ArrowLeft' ? -1 : 1)];
+      case 'ArrowRight':
+        next = series[index][series[index].indexOf(point) + (event.key === 'ArrowLeft' ? -1 : 1)];
         break;
-      }
       case 'ArrowUp':
       case 'ArrowDown': {
         const direction = event.key === 'ArrowUp' ? -1 : 1;
-        const tierIndex = AUTO_LEVELS.indexOf(point.tier);
-        for (let index = providerIndex + direction; index >= 0 && index < seriesPoints.length; index += direction) {
-          const distance = (other: ParetoPoint) => Math.abs(AUTO_LEVELS.indexOf(other.tier) - tierIndex);
-          next = [...seriesPoints[index]].sort((a, b) => distance(a) - distance(b))[0];
+        for (let other = index + direction; other >= 0 && other < series.length; other += direction) {
+          next = [...series[other]].sort((a, b) => distance(a, point) - distance(b, point))[0];
           if (next) break;
         }
         break;
       }
       case 'Enter':
       case ' ':
-        onInspect(point);
+        marks.onSelect(point);
         break;
       case 'Escape':
-        onDismiss();
+        marks.onEscape();
         break;
       default: return;
     }
     event.preventDefault();
-    if (next) controls.current.get(pointKey(next))?.focus();
-  };
-
-  const handleLandscapeKey = (event: KeyboardEvent<SVGGElement>, point: LandscapePoint, seriesIndex: number) => {
-    let next: LandscapePoint | undefined;
-    switch (event.key) {
-      case 'ArrowLeft':
-      case 'ArrowRight': {
-        const series = landscapeSeries[seriesIndex];
-        next = series[series.indexOf(point) + (event.key === 'ArrowLeft' ? -1 : 1)];
-        break;
-      }
-      case 'ArrowUp':
-      case 'ArrowDown': {
-        const direction = event.key === 'ArrowUp' ? -1 : 1;
-        const distance = (other: LandscapePoint) => Math.abs(x(other.entry.costUsdPerTask ?? 0) - x(point.entry.costUsdPerTask ?? 0));
-        for (let index = seriesIndex + direction; index >= 0 && index < landscapeSeries.length; index += direction) {
-          next = [...landscapeSeries[index]].sort((a, b) => distance(a) - distance(b))[0];
-          if (next) break;
-        }
-        break;
-      }
-      case 'Enter':
-      case ' ':
-        onLandscapeActivate(point);
-        break;
-      case 'Escape':
-        onLandscapeDismiss();
-        break;
-      default: return;
-    }
-    event.preventDefault();
-    if (next) landscapeControls.current.get(next.key)?.focus();
+    if (next) marks.focus(next);
   };
   const previewed = new Set<string>(currentView ? view.providers.filter((series) => series.points.some(({ pending }) => pending)).map(({ provider }) => provider) : []);
 
@@ -425,7 +399,11 @@ function Plot({
               onMouseEnter={() => onLandscapeHover(key)} onMouseLeave={() => onLandscapeHover(undefined)}
               onFocus={() => { setLandscapeRovingKey(key); onLandscapeFocus(key); }} onBlur={() => onLandscapeFocus(undefined)}
               onClick={() => { landscapeControls.current.get(key)?.focus(); onLandscapeActivate(point); }}
-              onKeyDown={(event) => handleLandscapeKey(event, point, seriesIndex)}
+              onKeyDown={(event) => handleKey(event, point, {
+                series: landscapeSeries, index: seriesIndex, onSelect: onLandscapeActivate, onEscape: onLandscapeDismiss,
+                distance: (a, b) => Math.abs(x(a.entry.costUsdPerTask ?? 0) - x(b.entry.costUsdPerTask ?? 0)),
+                focus: (next) => landscapeControls.current.get(next.key)?.focus(),
+              })}
               data-testid="helper-pareto-landscape-point" data-provider={provider} data-standing={standing}
             >
               <circle r="8" fill="transparent" aria-hidden="true" />
@@ -516,7 +494,11 @@ function Plot({
                 onMouseEnter={() => onLandscapeHover(benchmarkEntryKey(point.match.entry!))} onMouseLeave={() => onLandscapeHover(undefined)}
                 onFocus={() => { setRovingKey(key); onPointFocus(point.tier); }}
                 onClick={() => { controls.current.get(key)?.focus(); onInspect(point); }}
-                onKeyDown={(event) => handleKey(event, point, providerIndex)}
+                onKeyDown={(event) => handleKey(event, point, {
+                  series: seriesPoints, index: providerIndex, onSelect: onInspect, onEscape: onDismiss,
+                  distance: (a, b) => Math.abs(AUTO_LEVELS.indexOf(a.tier) - AUTO_LEVELS.indexOf(b.tier)),
+                  focus: (next) => controls.current.get(pointKey(next))?.focus(),
+                })}
                 data-shape={style.shape}
               >
                 <circle r="12" fill="transparent" aria-hidden="true" />
@@ -537,7 +519,7 @@ function Plot({
 }
 
 function PointModel({ point, resolvedModel }: { point: ParetoPoint; resolvedModel?: string }) {
-  const show = (model: string | null, effort: string | null) => model ? `${model} · ${effort ?? 'CLI default effort'}` : UNAVAILABLE;
+  const show = (model: string | null, effort: string | null) => (model ? choiceName(model, effort) : UNAVAILABLE);
   return (
     <div className="break-words">
       <div>Saved: {point.savedModel ? show(point.savedModel, point.savedEffort) : 'No override'}</div>
@@ -738,7 +720,7 @@ const signed = (value: number, text: string) => `${value > 0 ? '+' : value < 0 ?
 export function useAutoOptimize(providers: Readonly<Record<string, ProviderRoutingView>> | undefined, scope?: string) {
   const { benchmarks } = BUNDLED_BENCHMARK_CATALOG;
   const [open, setOpen] = useState(false);
-  const [benchmarkId, setBenchmarkId] = useState(benchmarks[0]?.id);
+  const [benchmarkId, setBenchmarkId] = useState(benchmarks[0].id);
   const proposals = useMemo(() => {
     const all = providers ? orderedProviders(providers) : [];
     const scoped = all.filter(([provider]) => provider === scope);
@@ -746,13 +728,13 @@ export function useAutoOptimize(providers: Readonly<Record<string, ProviderRouti
     return new Map(benchmarks.map((item): [string, AutoOptimizeProposal] => [item.id, computeAutoOptimizeProposal(item, entries)]));
   }, [benchmarks, providers, scope]);
   const benchmark = benchmarks.find(({ id }) => id === benchmarkId) ?? benchmarks[0];
-  const proposal = open && benchmark ? proposals.get(benchmark.id) : undefined;
+  const proposal = open ? proposals.get(benchmark.id) : undefined;
   const preview = useMemo(() => (proposal ? autoOptimizePreview(proposal) : undefined), [proposal]);
   return {
     open, setOpen, benchmark, benchmarkId, setBenchmarkId, proposal, preview,
     canOptimize: [...proposals.values()].some((item) => item.providers.length > 0),
     /** The selected benchmark suggests at least one change. */
-    hasSuggestion: !!benchmark && !!proposals.get(benchmark.id)?.hasChanges,
+    hasSuggestion: !!proposals.get(benchmark.id)?.hasChanges,
   };
 }
 
@@ -810,7 +792,7 @@ export function AutoOptimizeControls({ optimize, disabled, busy, error, onApply 
           Auto-optimize
         </Button>
       </div>
-      {proposal && benchmark && (
+      {proposal && (
         <section role="region" aria-labelledby={headingId} data-testid="helper-optimize-preview" className="space-y-2 rounded-md border border-surface-1 bg-surface-0 p-2.5"
           onKeyDown={(event) => { if (event.key === 'Escape' && !busy) setOpen(false); }}>
           <h4 id={headingId} ref={heading} tabIndex={-1} className="text-[13px] font-semibold text-ctp-text focus:outline-none">Review Auto-optimize changes</h4>
@@ -925,7 +907,7 @@ const plottedCosts = (view: ParetoView | undefined) =>
  */
 export function HelperParetoChart({
   providers, catalog = BUNDLED_BENCHMARK_CATALOG, preview, pendingLabel, remoteHostName,
-  canJumpToPreset = true, onJumpToPreset, copilotAuto = true, benchmarkId: controlledBenchmarkId, onBenchmarkChange,
+  canJumpToPreset = true, onJumpToPreset, copilotAuto = true, benchmarkId, onBenchmarkChange,
   focusProvider, onFocusProviderChange, onAssignPreset, assignDisabled = false, onPreviewOptimize,
 }: HelperParetoChartProps) {
   const headingId = useId();
@@ -938,9 +920,6 @@ export function HelperParetoChart({
   const dataToggle = useRef<HTMLButtonElement>(null);
   const landscapeTableId = useId();
   const comparisonId = useId();
-  const [ownBenchmarkId, setOwnBenchmarkId] = useState(catalog.benchmarks[0]?.id);
-  const benchmarkId = controlledBenchmarkId ?? ownBenchmarkId;
-  const [ownFocus, setOwnFocus] = useState<string>();
   const [preferLog, setPreferLog] = useState(true);
   /** Only what the person changed: a CLI that is turned off starts hidden, and any other starts shown. */
   const [visibility, setVisibility] = useState<ReadonlyMap<string, boolean>>(new Map());
@@ -957,15 +936,12 @@ export function HelperParetoChart({
   const [saveNotice, setSaveNotice] = useState<string>();
 
   const benchmark = catalog.benchmarks.find(({ id }) => id === benchmarkId) ?? catalog.benchmarks[0];
-  // Keep preset rows and previews readable with an empty catalog. An empty entry list cannot produce observations.
-  const emptyBenchmark: BenchmarkDataset = { ...BUNDLED_BENCHMARK_CATALOG.benchmarks[0], entries: [] };
-  const metricLabel = benchmark?.metricLabel ?? 'Score';
-  const benchmarkName = benchmark ? `${benchmark.name} ${benchmark.version}` : 'Helper benchmarks';
+  const { metricLabel } = benchmark;
+  const benchmarkName = `${benchmark.name} ${benchmark.version}`;
   const providerViews = new Map(providers);
   const tunable = providers.filter(([, view]) => view.autoEligible).map(([provider]) => provider);
-  const requested = onFocusProviderChange ? focusProvider : ownFocus;
   // A CLI that is gone since shows the overview.
-  const tuned = requested !== undefined && tunable.includes(requested) ? requested : undefined;
+  const tuned = focusProvider !== undefined && tunable.includes(focusProvider) ? focusProvider : undefined;
   const isVisible = (provider: string) => {
     const item = providerViews.get(provider);
     return visibility.get(provider) ?? !(item?.autoEligible && item.enabled === false);
@@ -973,11 +949,11 @@ export function HelperParetoChart({
   const isShown = (provider: string) => (tuned === undefined ? isVisible(provider) : provider === tuned);
   const inputs = providers.map(([provider, view]) => benchmarkInput(provider, view));
   const shownInputs = inputs.filter(({ provider }) => isShown(provider));
-  const view = buildParetoView({ providers: shownInputs, benchmark: benchmark ?? emptyBenchmark, preview });
-  const currentView = preview ? buildParetoView({ providers: shownInputs, benchmark: benchmark ?? emptyBenchmark }) : undefined;
-  const fullLandscape = useMemo((): ProviderLandscape[] => (benchmark ? buildBenchmarkLandscape(benchmark, providers) : []), [benchmark, providers]);
-  const offered = useMemo(() => new Map(benchmark
-    ? providers.map(([provider, item]): [string, Map<string, PresetCell>] => [provider, assignableCells(provider, item, benchmark)]) : []), [benchmark, providers]);
+  const view = buildParetoView({ providers: shownInputs, benchmark, preview });
+  const currentView = preview ? buildParetoView({ providers: shownInputs, benchmark }) : undefined;
+  const fullLandscape = useMemo(() => buildBenchmarkLandscape(benchmark, providers), [benchmark, providers]);
+  const offered = useMemo(() => new Map(
+    providers.map(([provider, item]): [string, Map<string, PresetCell>] => [provider, assignableCells(provider, item, benchmark)])), [benchmark, providers]);
   const landscape = fullLandscape.filter(({ provider }) => isShown(provider));
   const candidates = tuned === undefined ? [] : landscape;
   const costs = [
@@ -986,7 +962,7 @@ export function HelperParetoChart({
   ];
   const costDomain = costs.length ? { min: Math.min(...costs), max: Math.max(...costs), hasZeroCost: costs.includes(0) } : view.costDomain;
   // The alert is about what is saved, so a preview doesn't clear it.
-  const suboptimal = benchmark ? suboptimalChoices(currentView ?? view, benchmark, providers, offered) : [];
+  const suboptimal = suboptimalChoices(currentView ?? view, benchmark, providers, offered);
   const currentUses = tierUses(currentView ?? view);
   const previewUses = tierUses(view, ({ pending }) => pending);
   const landscapeUse = ({ key }: LandscapePoint): string | null => {
@@ -1002,8 +978,7 @@ export function HelperParetoChart({
   };
 
   const openProvider = (next: string | undefined, nextTier?: AutoLevel) => {
-    setOwnFocus(next);
-    onFocusProviderChange?.(next);
+    onFocusProviderChange(next);
     if (nextTier) setTier(nextTier);
     setSelection(undefined);
     setSaveNotice(undefined);
@@ -1053,8 +1028,7 @@ export function HelperParetoChart({
     const resolution = providerView?.autoEligible ? providerView.choices.models.find(({ id }) => id === point.effectiveModel)?.resolvedId : undefined;
     const resolvedModel = typeof resolution === 'string' && resolution !== point.effectiveModel ? resolution : undefined;
     const missing = !providerView?.autoEligible ? 'This provider has no difficulty presets'
-      : !providerView.cells[point.tier] ? 'The host did not provide this tier'
-        : !benchmark ? 'No benchmark dataset is available' : undefined;
+      : !providerView.cells[point.tier] ? 'The host did not provide this tier' : undefined;
     return { point, coverage, provenance: provenance(point.match, metricLabel, missing), warnings: pointWarnings(point, view, metricLabel), resolvedModel };
   }));
   const inspected = selection ? rows.find(({ point }) => pointKey(point) === pointKey(selection)) : undefined;
@@ -1098,10 +1072,9 @@ export function HelperParetoChart({
           <div className="flex flex-wrap items-center gap-2">
             <label className="flex items-center gap-2">
               Benchmark
-              <select className={settingsInput} value={benchmark?.id ?? ''} disabled={!benchmark}
+              <select className={settingsInput} value={benchmark.id}
                 onChange={(event) => {
-                  setOwnBenchmarkId(event.currentTarget.value);
-                  onBenchmarkChange?.(event.currentTarget.value);
+                  onBenchmarkChange(event.currentTarget.value);
                   setSelection(undefined);
                   setSaveNotice(undefined);
                   clearLandscape();
@@ -1117,7 +1090,7 @@ export function HelperParetoChart({
           </div>
         </div>
         <p className={settingsHelp}>
-          {benchmark ? `${benchmarkName} · ${benchmark.metric} · ${benchmark.taskCount} tasks · Snapshot ${benchmark.snapshotDate}` : 'No benchmark dataset is available.'}
+          {benchmarkName} · {benchmark.metric} · {benchmark.taskCount} tasks · Snapshot {benchmark.snapshotDate}
         </p>
         {remoteHostName && <p className={settingsHelp}>Comparing presets for {remoteHostName} against viewer-bundled benchmarks ({catalog.asOf})</p>}
         {costDomain.hasZeroCost && <p id={axisHelpId} className={settingsHelp}>A visible result costs $0.00 per task. Zero cannot be shown on a log scale.</p>}
@@ -1145,7 +1118,7 @@ export function HelperParetoChart({
             {providers.map(([provider, providerView]) => {
               const visibleSeries = view.providers.find((item) => item.provider === provider);
               const coverage = visibleSeries?.coverage ?? buildParetoView({
-                providers: inputs.filter((input) => input.provider === provider), benchmark: benchmark ?? emptyBenchmark, preview,
+                providers: inputs.filter((input) => input.provider === provider), benchmark, preview,
               }).providers[0].coverage;
               const style = providerStyle(provider);
               const status = providerStatus(provider, providerView, copilotAuto);
@@ -1256,11 +1229,9 @@ export function HelperParetoChart({
           <Button ref={dataToggle} onClick={() => setShowTable((visible) => !visible)} aria-expanded={showTable} aria-controls={showTable ? tableId : undefined}>
             {showTable ? 'Hide data' : 'Show data'}
           </Button>
-          {benchmark && (
-            <Button onClick={() => setShowLandscape((visible) => !visible)} aria-expanded={showLandscape} aria-controls={showLandscape ? landscapeTableId : undefined}>
-              {showLandscape ? 'Hide all benchmarked models' : 'Show all benchmarked models'}
-            </Button>
-          )}
+          <Button onClick={() => setShowLandscape((visible) => !visible)} aria-expanded={showLandscape} aria-controls={showLandscape ? landscapeTableId : undefined}>
+            {showLandscape ? 'Hide all benchmarked models' : 'Show all benchmarked models'}
+          </Button>
           {tuned === undefined && baseline && (
             <Button onClick={() => setShowComparison((visible) => !visible)} aria-expanded={showComparison} aria-controls={showComparison ? comparisonId : undefined}>
               {showComparison ? 'Hide comparison' : 'Compare providers'}
@@ -1305,8 +1276,8 @@ export function HelperParetoChart({
             flushSync(() => inspect(point));
             panel.current?.focus();
           }}
-          caption={benchmark ? `${benchmarkName} · ${benchmark.snapshotDate} · ${benchmark.harnessSummary}` : 'Helper presets · No benchmark dataset available'} />}
-        {benchmark && showLandscape && (
+          caption={`${benchmarkName} · ${benchmark.snapshotDate} · ${benchmark.harnessSummary}`} />}
+        {showLandscape && (
           <LandscapeTable id={landscapeTableId} landscape={landscape} metricLabel={metricLabel} benchmarkName={benchmarkName} use={landscapeUse}
             assign={assigning ? {
               tier, disabled: assignDisabled, onAssign: assign,
@@ -1316,18 +1287,16 @@ export function HelperParetoChart({
       </div>
       <div className="space-y-1.5 text-ctp-subtext0">
         <p>Public benchmarks are advisory. They do not affect Auto selection or use local quota and runtime telemetry.</p>
-        {benchmark && (
-          <details>
-            <summary className="focus-ring w-fit cursor-pointer rounded">About this benchmark</summary>
-            <div className="mt-1.5 space-y-1">
-              <p>Harness: {benchmark.harnessSummary}</p>
-              <p>Cost methodology: {benchmark.costMethodology} · Denominator: {benchmark.costDenominator}</p>
-              <p className="flex flex-wrap gap-x-3">
-                {benchmark.sources.map(({ label, url }) => <a key={`${label}/${url}`} href={url} target="_blank" rel="noreferrer" className="text-ctp-blue underline">{label}</a>)}
-              </p>
-            </div>
-          </details>
-        )}
+        <details>
+          <summary className="focus-ring w-fit cursor-pointer rounded">About this benchmark</summary>
+          <div className="mt-1.5 space-y-1">
+            <p>Harness: {benchmark.harnessSummary}</p>
+            <p>Cost methodology: {benchmark.costMethodology} · Denominator: {benchmark.costDenominator}</p>
+            <p className="flex flex-wrap gap-x-3">
+              {benchmark.sources.map(({ label, url }) => <a key={`${label}/${url}`} href={url} target="_blank" rel="noreferrer" className="text-ctp-blue underline">{label}</a>)}
+            </p>
+          </div>
+        </details>
       </div>
     </section>
   );

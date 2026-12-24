@@ -1,6 +1,6 @@
 import {
   cloneElement, isValidElement, useCallback, useEffect, useId, useLayoutEffect, useRef, useState,
-  type ReactElement, type ReactNode, type Ref,
+  type ComponentProps, type ReactElement, type ReactNode, type Ref,
 } from 'react';
 import { createPortal } from 'react-dom';
 import { useKeyboardShortcutsStore } from '../stores/keyboardShortcutsStore';
@@ -117,11 +117,9 @@ type TriggerProps = {
   onPointerDown?: (e: React.PointerEvent<HTMLElement>) => void;
 };
 
-export function Tooltip({ content, shortcut, shortcutAction, side = 'bottom', disabled, onlyWhenTruncated, children }: {
+export function Tooltip({ content, shortcutAction, side = 'bottom', disabled, onlyWhenTruncated, children }: {
   content: ReactNode;
-  /** A binding string like "Meta+Shift+P", shown formatted for the platform. */
-  shortcut?: string;
-  /** A keyboard shortcuts store action id; shows its current binding. Wins over `shortcut`. */
+  /** A keyboard shortcuts store action id; shows its current binding. */
   shortcutAction?: string;
   side?: TooltipSide;
   /** Render the child alone, with no tooltip. */
@@ -139,8 +137,7 @@ export function Tooltip({ content, shortcut, shortcutAction, side = 'bottom', di
   // After a click, stay closed until the pointer leaves.
   const suppressed = useRef(false);
 
-  const actionBinding = useKeyboardShortcutsStore((s) => (shortcutAction ? s.shortcuts[shortcutAction]?.currentBinding : undefined));
-  const binding = shortcutAction ? actionBinding : shortcut;
+  const binding = useKeyboardShortcutsStore((s) => (shortcutAction ? s.shortcuts[shortcutAction]?.currentBinding : undefined));
   const keys = binding ? formatShortcut(binding) : '';
 
   const clearTimer = () => { if (timer.current) { clearTimeout(timer.current); timer.current = null; } };
@@ -222,5 +219,19 @@ export function Tooltip({ content, shortcut, shortcutAction, side = 'bottom', di
         document.body,
       )}
     </>
+  );
+}
+
+/** An icon button that its tooltip names. `label` is its accessible name where that says more than `tip`. */
+export function IconButton({ tip, label = tip, shortcutAction, side, ...button }: ComponentProps<'button'> & {
+  tip: string;
+  label?: string;
+  shortcutAction?: string;
+  side?: TooltipSide;
+}) {
+  return (
+    <Tooltip content={tip} shortcutAction={shortcutAction} side={side}>
+      <button type="button" aria-label={label} {...button} />
+    </Tooltip>
   );
 }

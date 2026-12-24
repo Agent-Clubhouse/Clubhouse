@@ -24,35 +24,22 @@ import shell from 'highlight.js/lib/languages/shell';
 import sql from 'highlight.js/lib/languages/sql';
 import cpp from 'highlight.js/lib/languages/cpp';
 
+const LANGUAGES = {
+  typescript, javascript, python, go, rust, java, kotlin, swift, csharp, markdown,
+  json, css, html: xml, xml, shell, bash: shell, sql, cpp,
+};
+
 let languagesRegistered = false;
 
 /** Building every grammar takes a while, so it waits for the first code block instead of running at launch. */
 function registerLanguages(): void {
   if (languagesRegistered) return;
   languagesRegistered = true;
-  hljs.registerLanguage('typescript', typescript);
-  hljs.registerLanguage('javascript', javascript);
-  hljs.registerLanguage('python', python);
-  hljs.registerLanguage('go', go);
-  hljs.registerLanguage('rust', rust);
-  hljs.registerLanguage('java', java);
-  hljs.registerLanguage('kotlin', kotlin);
-  hljs.registerLanguage('swift', swift);
-  hljs.registerLanguage('csharp', csharp);
-  hljs.registerLanguage('markdown', markdown);
-  hljs.registerLanguage('json', json);
-  hljs.registerLanguage('css', css);
-  hljs.registerLanguage('html', xml);
-  hljs.registerLanguage('xml', xml);
-  hljs.registerLanguage('shell', shell);
-  hljs.registerLanguage('bash', shell);
-  hljs.registerLanguage('sql', sql);
-  hljs.registerLanguage('cpp', cpp);
+  for (const [name, language] of Object.entries(LANGUAGES)) hljs.registerLanguage(name, language);
 }
 
 // Configure marked with highlight.js via renderer
 const renderer = new marked.Renderer();
-const _originalCode = renderer.code;
 renderer.code = function (args: { text: string; lang?: string; escaped?: boolean }) {
   registerLanguages();
   const lang = args.lang || '';

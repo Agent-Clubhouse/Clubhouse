@@ -1,6 +1,7 @@
 import { inputClass } from './agentSettingsUi';
 import { InstructionEditor } from '../managed/InstructionEditor';
 import { cleanedManagedBlock, isManagedBlockText, isManagedPartAdmission, isManagedPartView, type LocalManagedPartView, type ManagedBlockDraft, type ManagedPartAdmission, type ManagedPartView } from '../../../shared/remote-managed-parts';
+import { annexPort } from './RemoteFileEditor';
 import { RemotePartActions, RemotePartField, RemotePartIntro, usePartDraft, type RemotePartDraftProps, type RemotePartFieldProps, type RemotePartKind, type RemotePartPort } from './RemoteManagedPartEditor';
 
 const empty: ManagedBlockDraft = { name: '', description: '', content: '' };
@@ -22,12 +23,7 @@ export function RemoteBlockDraft(props: RemotePartDraftProps<ManagedBlockDraft, 
 
 type ManagedPartsPort = RemotePartPort<ManagedBlockDraft, LocalManagedPartView, ManagedPartAdmission>;
 const block: RemotePartKind<ManagedBlockDraft, LocalManagedPartView, ManagedPartAdmission> = {
-  port: {
-    read: (host, target) => window.clubhouse.annexClient.managedPartsRead(host, target),
-    review: (host, change) => window.clubhouse.annexClient.managedPartsReview(host, change),
-    submit: (host, target, admission) => window.clubhouse.annexClient.managedPartsSubmit(host, target, admission),
-    status: (host, target, operation) => window.clubhouse.annexClient.managedPartsOutcome(host, target, operation),
-  },
+  port: annexPort('managedParts'),
   noun: 'block', short: 'block', label: 'Host instruction block', title: 'Instruction block on the host', newTitle: 'New instruction block on the host', unavailable: 'Block unavailable.',
   prefix: 'managed_parts', refused: 'The host refused the block. Check its name and instructions. Your draft is still here.',
   isView: isManagedPartView, draftOf, clean: cleanedManagedBlock, Draft: RemoteBlockDraft,

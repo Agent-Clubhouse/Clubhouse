@@ -13,6 +13,7 @@ import {
   diag,
   ROOT_CONTEXT,
   TraceFlags,
+  type Context,
   type SpanContext,
   DiagLogLevel,
   SpanKind,
@@ -31,9 +32,7 @@ import { AsyncLocalStorageContextManager } from '@opentelemetry/context-async-ho
 import { resourceFromAttributes } from '@opentelemetry/resources';
 import { BasicTracerProvider, BatchSpanProcessor, type SpanProcessor } from '@opentelemetry/sdk-trace-base';
 import {
-  AggregationTemporality,
   createAllowListAttributesProcessor,
-  InstrumentType,
   MeterProvider,
   PeriodicExportingMetricReader,
 } from '@opentelemetry/sdk-metrics';
@@ -80,9 +79,6 @@ import { classifyExportError, sanitizeAttribute } from './redaction';
 import { FlowSampler } from './sampler';
 import { sanitizeStack, type Scrubber } from './scrubber';
 import { ExportResultCode, type ExportResult } from '@opentelemetry/core';
-import type { ReadableLogRecord } from '@opentelemetry/sdk-logs';
-import type { ReadableSpan } from '@opentelemetry/sdk-trace-base';
-import { convertRecordLines, type RunningTotals } from './replay';
 import type {
   Classification,
   ExportRecord,
@@ -91,13 +87,12 @@ import type {
   FlowExtras,
   FlowOptions,
   DestinationHealthRecord,
-  ReplayReport,
-  ReplayRunOptions,
   ReplaySpan,
   SpanHandle,
   TelemetryRuntime,
 } from './types';
-import { errorTypeName, errorTypeOf } from './types';
+import { observeFlow } from '../../shared/telemetry/flow';
+import { errorTypeName, errorTypeOf, NOOP_SPAN } from './types';
 
 export interface SdkOptions {
   /**
@@ -138,11 +133,6 @@ const EVENT_SEVERITY: Record<EventSeverity, { number: SeverityNumber; text: stri
   fatal: { number: SeverityNumber.FATAL, text: 'FATAL' },
 };
 const METRIC_CARDINALITY_LIMIT = 200;
-
-
-function isPromiseLike<T>(value: unknown): value is PromiseLike<T> {
-  return !!value && typeof (value as { then?: unknown }).then === 'function';
-}
 
 import { parseWireTraceparent, scoped } from './trace-context';
 
@@ -458,16 +448,9 @@ export function startSdk(opts: SdkOptions): TelemetryRuntime {
     fn: (s: SpanHandle) => T,
     extras?: FlowExtras<T>,
   ): T {
-    if (!levelAllows(spanLevel, SPANS[name].level)) return fn({ set: () => {} });
+    if (!levelAllows(spanLevel, SPANS[name].level)) return fn(NOOP_SPAN);
     return tracer.startActiveSpan(name, { kind, attributes: { ...toAttributes(opts2.attrs), ...userAttrs } }, kind === SpanKind.SERVER ? rootFlowParent() : context.active(), (span) => {
-      const classifyResult = (r: Awaited<T>): Classification => {
-        if (opts2.signal?.aborted) return { outcome: 'cancelled' };
-        try {
-          return extras?.classify ? extras.classify(r) : 'ok';
-        } catch { /* telemetry-exempt: telemetry internals are best effort; preserve the existing fallback without recursive reporting */
-          return 'ok';
-        }
-      };
+      const settled = (c: Classification): void => finish(span, opts2.signal?.aborted ? { outcome: 'cancelled' } : c);
       const onError = (err: unknown): void => {
         if (opts2.signal?.aborted) {
           finish(span, { outcome: 'cancelled' });
@@ -476,105 +459,32 @@ export function startSdk(opts: SdkOptions): TelemetryRuntime {
         recordException(span, err, { origin: 'main', handled: false });
         finish(span, { error: errorTypeOf(err) });
       };
-      let result: T;
-      try {
-        result = fn(handleFor(span));
-      } catch (err) {
-        onError(err);
-        throw err;
-      }
-      if (isPromiseLike<Awaited<T>>(result)) {
-        // Observe without altering the caller's promise chain.
-        Promise.resolve(result).then(
-          (r) => finish(span, classifyResult(r)),
-          (err) => onError(err),
-        );
-        return result;
-      }
-      finish(span, classifyResult(result as Awaited<T>));
-      return result;
+      return observeFlow(() => fn(handleFor(span)), extras, settled, onError);
     });
   }
+
+  /** Start a span for work that already happened, at the time it began. */
+  function startReplay(s: ReplaySpan, kind: SpanKind, parent: Context): Span {
+    return tracer.startSpan(s.name, { kind, startTime: s.startMs, attributes: { ...toAttributes(s.attrs), ...userAttrs } }, parent);
+  }
+
+  function endReplay(span: Span, s: ReplaySpan): void {
+    const attrs = [ATTR.outcome(s.outcome)];
+    if (s.errorType) attrs.push(ATTR.errorType(s.errorType));
+    span.setAttributes(toAttributes(attrs));
+    if (s.outcome === 'error') span.setStatus({ code: SpanStatusCode.ERROR });
+    span.end(s.endMs);
+  }
+
+  const kindOf = (name: SpanName): SpanKind => (SPANS[name].root ? SpanKind.SERVER : SpanKind.INTERNAL);
 
   let shutDown = false;
-  let replayRetired = false;
-
-  /**
-   * Backfill (#2920): recorded lines through the converter, then this destination's
-   * own filter, error-tail rule, limits, stamp and exporters, in batches.
-   */
-  async function replayToDestination(destinationId: string, lines: readonly string[], runOpts: ReplayRunOptions): Promise<ReplayReport> {
-    const report: ReplayReport = { ok: true, spans: 0, logs: 0, metricPoints: 0, filtered: 0, skipped: 0 };
-    const dest = destinations.find((d) => d.id === destinationId);
-    const filter = dest ? filters.get(dest.id) : undefined;
-    // Never to the developer destination: its purpose is live feedback correlation (#2920).
-    if (!dest || !filter || replayRetired || shutDown || dest.kind === 'framebriar') return { ...report, ok: false, reason: 'not_enabled' };
-    const cumulative = dest.exporters.metricExporter.selectAggregationTemporality?.(InstrumentType.COUNTER) === AggregationTemporality.CUMULATIVE;
-    const converted = convertRecordLines(lines, {
-      resource: (run) => resourceFromAttributes({
-        ...opts.resourceAttributes,
-        ...(run?.appVersion && { 'service.version': run.appVersion }),
-        ...(run?.uiChrome && { 'clubhouse.ui.chrome': run.uiChrome }),
-        ...(run?.serviceInstanceId && { 'service.instance.id': run.serviceInstanceId }),
-      }),
-      temporality: cumulative ? 'cumulative' : 'delta',
-      scrub,
-      itemAttributes: userAttrs,
-      // Azure stamps metric envelopes with the export time: replayed windows would land now.
-      metrics: dest.kind !== 'azure',
-      framebriar: dest.kind === 'framebriar',
-      ...(runOpts.state && { totals: (runOpts.state.totals ??= new Map()) as RunningTotals }),
-    });
-    report.skipped = converted.skipped;
-
-    let spans = converted.spans.filter((s) => filter.span({ name: s.name, attributes: s.attributes, isError: s.status.code === SpanStatusCode.ERROR }));
-    if (filter.errorTail) {
-      // As ErrorTailSpanProcessor: at Errors level, only traces that failed.
-      const failed = runOpts.errorTraceIds ?? new Set(converted.spans.filter((s) => s.status.code === SpanStatusCode.ERROR).map((s) => s.spanContext().traceId));
-      spans = spans.filter((s) => failed.has(s.spanContext().traceId));
-    }
-    let logs = converted.logs.filter((l) => filter.log({ name: String(l.eventName), attributes: l.attributes }));
-    const maxSpans = runOpts.maxSpans ?? opts.sessionCaps?.traces ?? 50_000;
-    const maxLogs = runOpts.maxLogs ?? opts.sessionCaps?.logs ?? 10_000;
-    report.filtered = converted.spans.length - spans.length + converted.logs.length - logs.length;
-    if (spans.length > maxSpans) { report.filtered += spans.length - maxSpans; spans = spans.slice(0, maxSpans); }
-    if (logs.length > maxLogs) { report.filtered += logs.length - maxLogs; logs = logs.slice(0, maxLogs); }
-
-    const spanExporter = new StampSpanExporter(new ObservedSpanExporter(dest.exporters.spanExporter, hooksFor(dest)), stampFor(dest));
-    const logExporter = new StampLogExporter(new ObservedLogExporter(dest.exporters.logExporter, hooksFor(dest)), stampFor(dest));
-    const metricExporter = new FilteredMetricExporter(new ObservedMetricExporter(dest.exporters.metricExporter, hooksFor(dest)), filter);
-    // An exporter that never answers counts as a failure, so a backfill can't hang.
-    const send = <T>(exp: { export(items: T, cb: (r: ExportResult) => void): void }, items: T) =>
-      new Promise<boolean>((resolve) => {
-        const timer = setTimeout(() => resolve(false), opts.exportTimeoutMs ?? 60_000);
-        exp.export(items, (r) => { clearTimeout(timer); resolve(r.code === ExportResultCode.SUCCESS); });
-      });
-    const BATCH = 256;
-    const stopped = () => runOpts.signal?.aborted === true || replayRetired || shutDown;
-
-    for (const [items, count] of [[spans, 'spans'], [logs, 'logs']] as const) {
-      for (let i = 0; i < items.length; i += BATCH) {
-        if (stopped()) return { ...report, ok: false, reason: 'cancelled' };
-        const batch = items.slice(i, i + BATCH);
-        const ok = count === 'spans' ? await send(spanExporter, batch as ReadableSpan[]) : await send(logExporter, batch as ReadableLogRecord[]);
-        if (!ok) return { ...report, ok: false, reason: 'export_failed' };
-        report[count] += batch.length;
-      }
-    }
-    const points = converted.metrics.scopeMetrics.reduce((n, sm) => n + sm.metrics.filter((m) => filter.metric(m.descriptor.name)).reduce((k, m) => k + m.dataPoints.length, 0), 0);
-    if (points > 0) {
-      if (stopped()) return { ...report, ok: false, reason: 'cancelled' };
-      if (!await send(metricExporter, converted.metrics)) return { ...report, ok: false, reason: 'export_failed' };
-      report.metricPoints = points;
-    }
-    return report;
-  }
 
   return {
     level,
 
     flow(name, flowOpts, fn, extras) {
-      return runSpan(name, SPANS[name].root ? SpanKind.SERVER : SpanKind.INTERNAL, flowOpts, fn, extras);
+      return runSpan(name, kindOf(name), flowOpts, fn, extras);
     },
 
     step(name, fn, stepOpts = {}) {
@@ -620,45 +530,20 @@ export function startSdk(opts: SdkOptions): TelemetryRuntime {
 
     replaySpan(s: ReplaySpan) {
       if (!levelAllows(spanLevel, SPANS[s.name].level)) return;
-      const span = tracer.startSpan(s.name, {
-        kind: SPANS[s.name].root ? SpanKind.SERVER : SpanKind.INTERNAL,
-        startTime: s.startMs,
-        attributes: { ...toAttributes(s.attrs), ...userAttrs },
-      }, s.traceparent && parseTraceparent(s.traceparent)
-        ? trace.setSpanContext(ROOT_CONTEXT, sampledRemote(parseTraceparent(s.traceparent)!)) : parentFor(s.name));
-      const attrs = [ATTR.outcome(s.outcome)];
-      if (s.errorType) attrs.push(ATTR.errorType(s.errorType));
-      span.setAttributes(toAttributes(attrs));
-      if (s.outcome === 'error') span.setStatus({ code: SpanStatusCode.ERROR });
-      span.end(s.endMs);
+      const remote = s.traceparent ? parseTraceparent(s.traceparent) : undefined;
+      const parent = remote ? trace.setSpanContext(ROOT_CONTEXT, sampledRemote(remote)) : parentFor(s.name);
+      endReplay(startReplay(s, kindOf(s.name), parent), s);
     },
 
     replayTree({ root, children }) {
       if (!levelAllows(spanLevel, SPANS[root.name].level)) return;
-      const rootSpan = tracer.startSpan(root.name, {
-        kind: SPANS[root.name].root ? SpanKind.SERVER : SpanKind.INTERNAL,
-        startTime: root.startMs,
-        attributes: { ...toAttributes(root.attrs), ...userAttrs },
-      }, parentFor(root.name));
+      const rootSpan = startReplay(root, kindOf(root.name), parentFor(root.name));
       const parentCtx = trace.setSpan(ROOT_CONTEXT, rootSpan);
       for (const c of children) {
         if (!levelAllows(spanLevel, SPANS[c.name].level)) continue;
-        const child = tracer.startSpan(c.name, {
-          kind: SpanKind.INTERNAL,
-          startTime: c.startMs,
-          attributes: { ...toAttributes(c.attrs), ...userAttrs },
-        }, parentCtx);
-        const cAttrs = [ATTR.outcome(c.outcome)];
-        if (c.errorType) cAttrs.push(ATTR.errorType(c.errorType));
-        child.setAttributes(toAttributes(cAttrs));
-        if (c.outcome === 'error') child.setStatus({ code: SpanStatusCode.ERROR });
-        child.end(c.endMs);
+        endReplay(startReplay(c, SpanKind.INTERNAL, parentCtx), c);
       }
-      const rAttrs = [ATTR.outcome(root.outcome)];
-      if (root.errorType) rAttrs.push(ATTR.errorType(root.errorType));
-      rootSpan.setAttributes(toAttributes(rAttrs));
-      if (root.outcome === 'error') rootSpan.setStatus({ code: SpanStatusCode.ERROR });
-      rootSpan.end(root.endMs);
+      endReplay(rootSpan, root);
     },
 
     traceparent() {
@@ -683,10 +568,6 @@ export function startSdk(opts: SdkOptions): TelemetryRuntime {
 
     preview: () => [...tees.values()].flatMap((t) => t.snapshot()).sort((a, b) => a.time - b.time),
 
-    async replay(destinationId, lines, runOpts = {}) {
-      return replayToDestination(destinationId, lines, runOpts);
-    },
-
     recentExports: (sinceMs) => exportLog.filter((r) => r.at >= sinceMs),
 
     destinationHealth: () => Object.fromEntries([...health].map(([id, h]) => [id, { ...h }])),
@@ -701,8 +582,6 @@ export function startSdk(opts: SdkOptions): TelemetryRuntime {
 
     async shutdown(timeoutMs) {
       if (shutDown) return;
-      // Close replay admission before the live providers begin their final flush.
-      replayRetired = true;
       await this.forceFlush(timeoutMs);
       shutDown = true;
       await settleWithin(

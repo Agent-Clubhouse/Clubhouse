@@ -148,7 +148,7 @@ describe('live probes, replayed through the fake CLI (no real CLI, no prompt)', 
     const r = await report();
     expect(r.mismatch).toBeNull();
     expect(r.complete).toBe(true);
-    expect(r.argv).toEqual(expect.arrayContaining(['-p', '--input-format', 'stream-json']));
+    expect(r.argv).toEqual(expect.arrayContaining(['--input-format', 'stream-json']));
     expect(r.unexpected).toEqual([]);
   });
 

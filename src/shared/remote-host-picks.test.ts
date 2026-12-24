@@ -28,14 +28,14 @@ describe('agent icon contract', () => {
 });
 
 describe('folder setting contract', () => {
+  const dirs = { kind: 'plugin.directory', pluginId: 'dirs', scope: 'app', key: 'dir' } as const;
   it('validates targets and refuses traversal segments', () => {
-    expect(isFolderSettingTarget({ kind: 'goobers.instanceRoot' })).toBe(true);
-    expect(isFolderSettingTarget({ kind: 'plugin.directory', pluginId: 'dirs', scope: 'app', key: 'dir' })).toBe(true);
+    expect(isFolderSettingTarget(dirs)).toBe(true);
     expect(isFolderSettingTarget({ kind: 'plugin.directory', pluginId: '..', scope: 'app', key: 'dir' })).toBe(false);
-    expect(isFolderSettingTarget({ kind: 'goobers.instanceRoot', path: '/x' })).toBe(false);
+    expect(isFolderSettingTarget({ ...dirs, path: '/x' })).toBe(false);
   });
   it('rejects duplicate rows, control characters and a clear that became a path', () => {
-    const row = { target: { kind: 'goobers.instanceRoot' }, label: 'L', scope: 'App', value: '/x', revision: rev };
+    const row = { target: dirs, label: 'L', scope: 'App', value: '/x', revision: rev };
     expect(isFolderSettingsView({ version: 1, truncated: false, settings: [row] })).toBe(true);
     expect(isFolderSettingsView({ version: 1, truncated: false, settings: [row, row] })).toBe(false);
     expect(isFolderSettingsView({ version: 1, truncated: false, settings: [{ ...row, value: 'a\u0000' }] })).toBe(false);
@@ -44,7 +44,7 @@ describe('folder setting contract', () => {
     expect(isFolderSettingAdmission({ operation, admission: rev, summary: { value: '' } }, change)).toBe(true);
   });
   it('binds a receipt to its setting', () => {
-    const t = { kind: 'goobers.instanceRoot' } as const;
+    const t = dirs;
     expect(isFolderSettingReceipt({ operation, subject: t, state: 'settled', applied: true }, t, operation)).toBe(true);
     expect(isFolderSettingReceipt({ operation, subject: { kind: 'plugin.directory', pluginId: 'x', scope: 'app', key: 'k' }, state: 'settled', applied: true }, t, operation)).toBe(false);
   });

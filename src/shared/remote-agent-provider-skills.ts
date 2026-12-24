@@ -1,12 +1,12 @@
 import type { HostOperationAdmission, HostOperationReceipt } from './remote-host-operation';
-import { isRecord } from './records';
-import { agentFileContract, isAgentFileSource, isAgentFileTarget, isBoundedText, isNamedAgentFileTarget, onlyKeys, sameAgentFileTarget,
+import { isRecord, onlyKeys } from './records';
+import { agentFileContract, isAgentFileSource, isAgentFileTarget, isBoundedText, projectAgentFields, sameAgentFileTarget,
   type AgentFileChange, type AgentFileSource, type AgentFileSummary, type AgentFileTarget, type AgentFileView } from './remote-agent-file';
+import { closedRecord, type Checked } from './shapes';
 
 /** Full ordinary existing SKILL.md only. */
 export const AGENT_PROVIDER_SKILLS_LIMITS = { textBytes: 32 * 1024, encodedBytes: 256 * 1024 } as const;
 export type AgentProviderSkillsAgent = AgentFileTarget;
-export interface AgentProviderSkillsTarget extends AgentProviderSkillsAgent { name: string }
 export type AgentProviderSkillsSource = AgentFileSource;
 export type AgentProviderSkillsView = AgentFileView<AgentProviderSkillsTarget, AgentProviderSkillsSource, 'agent_running'>;
 export type AgentProviderSkillsChange = AgentFileChange<AgentProviderSkillsTarget>;
@@ -20,7 +20,8 @@ export type AgentProviderSkillsReceipt = HostOperationReceipt<AgentProviderSkill
 
 export const isProviderSkillName = (value: unknown): value is string => typeof value === 'string'
   && /^[a-zA-Z0-9_-][a-zA-Z0-9_.-]{0,199}$/.test(value) && !/[. ]$/.test(value) && value !== '.' && value !== '..';
-const isSkillTarget = (value: unknown): value is AgentProviderSkillsTarget => isNamedAgentFileTarget(value, isProviderSkillName);
+const isSkillTarget = closedRecord({ ...projectAgentFields, name: isProviderSkillName });
+export type AgentProviderSkillsTarget = Checked<typeof isSkillTarget>;
 const sameSkillTarget = (a: AgentProviderSkillsTarget, b: AgentProviderSkillsTarget): boolean => sameAgentFileTarget(a, b) && a.name === b.name;
 export const AGENT_PROVIDER_SKILLS = agentFileContract<AgentProviderSkillsTarget, AgentProviderSkillsSource, 'agent_running', AgentProviderSkillsResult>({
   prefix: 'agent_provider_skills', bytes: AGENT_PROVIDER_SKILLS_LIMITS.encodedBytes,

@@ -26,20 +26,23 @@
 import * as path from 'path';
 import { registerGlobalTool } from '../tool-registry';
 import type { McpToolResult } from '../types';
+import { booleanField, enumField, numberField, objectSchema, stringField } from '../input-schema';
 import { agentRegistry } from '../../agent-registry';
 import * as agentConfig from '../../agent-config';
+import { LANDING_COMMIT_PATTERN } from '../../agent-loss-checks';
 import { getOrchestrationPolicy, withAgentLock } from '../../orchestration-policy';
 import { isAgentRunning, killAgent } from '../../agent-system';
 import { recordDisposeRequest } from '../../helper-dispose-requests';
-import { listHelpersEverywhere, type HelperEntry } from '../../helper-index';
+import { listHelpersEverywhere } from '../../helper-index';
 import * as projectStore from '../../project-store';
 import { appLog } from '../../log-service';
-import { captureHelperEval } from '../../helper-evals-store';
+import { captureHelperEval, type HelperHandoffReview } from '../../helper-evals-store';
+import { captureHelperPullRequests, captureHelperTurnCutOff, captureHelperUsage, isHelperMidTurn } from '../../helper-evals-capture';
 import { recordHelperDisposed } from '../../../telemetry/helper-usage';
 import { broadcastToAllWindows } from '../../../util/ipc-broadcast';
 import { findMainWindow } from '../../../ipc/window-handlers';
 import { IPC } from '../../../../shared/ipc-channels';
-import { isDisposedAgent } from '../../../../shared/agent-helpers';
+import { isDisposedAgent, pickHelper } from '../../../../shared/agent-helpers';
 import {
   HELPER_HANDOFF_HOWS,
   type DurableAgentConfig,
@@ -49,11 +52,9 @@ import {
 } from '../../../../shared/types';
 import { formatLandedProofNote } from '../../../../shared/helper-work-summary';
 import { errorText } from '../../../../shared/error-text';
+import { HELPER_CLOSEOUT_MAX_REVIEW_ROUNDS, HELPER_VERDICTS, type HelperVerdict } from '../../../../shared/helper-evals';
 
 export { formatLandedProofNote };
-
-/** Safe abbreviated or full hex commit SHA for `hand_off`'s optional `landingCommit` (#5883). */
-const LANDING_COMMIT_PATTERN = /^[0-9a-f]{7,64}$/i;
 
 /** Longest handoff note kept. */
 export const HANDOFF_NOTE_MAX_LENGTH = 2000;
@@ -83,16 +84,9 @@ async function findOwnHelper(
   callerId: string,
   ref: string,
 ): Promise<{ helper: DurableAgentConfig; helperPath: string } | { error: string }> {
-  const helpers = await listHelpersEverywhere(homePath, callerId, { includeDisposed: true });
-  const found = (entry: HelperEntry) => ({ helper: entry.config, helperPath: entry.projectPath });
-  const byId = helpers.find((h) => h.config.id === ref);
-  if (byId) return found(byId);
-  const wanted = ref.trim().toLowerCase();
-  const byName = helpers.filter((h) => h.config.name.toLowerCase() === wanted);
-  const live = byName.filter((h) => !isDisposedAgent(h.config));
-  if (live.length === 1) return found(live[0]);
-  if (live.length > 1) return { error: `More than one of your helpers is named "${ref}". Use its id.` };
-  if (byName.length === 1) return found(byName[0]);
+  const found = pickHelper(await listHelpersEverywhere(homePath, callerId, { includeDisposed: true }), ref);
+  if (found === 'several') return { error: `More than one of your helpers is named "${ref}". Use its id.` };
+  if (found) return { helper: found.config, helperPath: found.projectPath };
   return { error: `"${ref}" is not one of your helpers. Only an agent's own direct helpers can be handed off or disposed.` };
 }
 
@@ -189,10 +183,24 @@ export async function handOff(callerId: string, args: Record<string, unknown>): 
       landingCommit = trimmed.toLowerCase();
     }
   }
+  const review: HelperHandoffReview = {};
+  if (args.reviewRounds !== undefined) {
+    const rounds = args.reviewRounds;
+    if (typeof rounds !== 'number' || !Number.isSafeInteger(rounds) || rounds < 0 || rounds > HELPER_CLOSEOUT_MAX_REVIEW_ROUNDS) {
+      return textResult(`reviewRounds must be a whole number from 0 to ${HELPER_CLOSEOUT_MAX_REVIEW_ROUNDS}. Leave it out if you don't know.`, true);
+    }
+    review.reviewRounds = rounds;
+  }
+  if (args.verdict !== undefined) {
+    if (!(HELPER_VERDICTS as readonly unknown[]).includes(args.verdict)) {
+      return textResult(`verdict must be one of: ${HELPER_VERDICTS.join(', ')}. Leave it out if you have none.`, true);
+    }
+    review.verdict = args.verdict as HelperVerdict;
+  }
 
   const projectPath = callerProject(callerId);
   if (!projectPath) return textResult('Clubhouse could not find the project you are running in.', true);
-  return withAgentLock(projectPath, callerId, () => handOffLocked(projectPath, callerId, ref, how as HelperHandoffHow, note, landingCommit));
+  return withAgentLock(projectPath, callerId, () => handOffLocked(projectPath, callerId, ref, how as HelperHandoffHow, note, landingCommit, review));
 }
 
 async function handOffLocked(
@@ -201,7 +209,8 @@ async function handOffLocked(
   ref: string,
   how: HelperHandoffHow,
   note: string,
-  landingCommit?: string,
+  landingCommit: string | undefined,
+  review: HelperHandoffReview,
 ): Promise<McpToolResult> {
   try {
     const found = await findOwnHelper(homePath, callerId, ref);
@@ -220,7 +229,10 @@ async function handOffLocked(
       note,
       ...(landingCommit !== undefined ? { landingCommit } : {}),
     });
-    captureHelperEval((store) => store.handoff(helper.id, handoff, helper.branch));
+    captureHelperEval((store) => store.handoff(helper.id, handoff, helper.branch, ...(Object.keys(review).length > 0 ? [review] : [])));
+    // After the hand-off itself, which waits for neither git nor the usage store.
+    captureHelperPullRequests(helper.id, handoff.note, helper.targetProjectPath ?? helperPath);
+    captureHelperUsage(helper.id);
     appLog('core:orchestration', 'info', 'Helper handed off', {
       meta: { orchestratorId: callerId, helperId: helper.id, how, ...(landingCommit ? { landingCommit } : {}) },
     });
@@ -332,7 +344,9 @@ async function disposeLocked(homePath: string, callerId: string, ref: string, fo
     // Stop it so it no longer holds its worktree open (EBUSY on Windows).
     const wasRunning = isAgentRunning(helper.id);
     if (wasRunning) {
+      const midTurn = isHelperMidTurn(helper.id);
       await killAgent(helper.id, helperPath, undefined, 'agent_tool', { waitForExit: true });
+      if (midTurn) captureHelperTurnCutOff(helper.id);
     }
 
     // disposeHelper checks again now the helper is stopped; force never
@@ -368,6 +382,7 @@ async function disposeLocked(homePath: string, callerId: string, ref: string, fo
     const final = result.checks ?? checks;
     const forced = force && workAtRisk(final);
     captureHelperEval((store) => store.dispose(helper.id, forced, final));
+    captureHelperUsage(helper.id, { final: true });
     await refreshRenderer(helperPath);
     appLog('core:orchestration', 'info', 'Helper disposed by its orchestrator', {
       meta: { orchestratorId: callerId, helperId: helper.id, forced },
@@ -397,19 +412,14 @@ export function registerHelperDisposeTools(): void {
         '"merged" (you merged its branch) or "copied" (you copied its changes). ' +
         'A helper in another project can\'t be "merged": hand it off as "pushed" or "copied". ' +
         'This does not dispose the helper; call dispose_helper afterwards.',
-      inputSchema: {
-        type: 'object',
-        properties: {
-          helper: { type: 'string', description: 'The helper\'s agent id or name. Only your own direct helpers.' },
-          how: { type: 'string', enum: [...HELPER_HANDOFF_HOWS], description: 'How you took the work.' },
-          note: { type: 'string', description: `Short note on what you took (PR, commit, files). Up to ${HANDOFF_NOTE_MAX_LENGTH} characters.` },
-          landingCommit: {
-            type: 'string',
-            description: 'Optional commit SHA where the work landed on the default branch (e.g. squash-merge or cherry-pick SHA). Recorded as a hint for dispose_helper; never proof on its own.',
-          },
-        },
-        required: ['helper', 'how'],
-      },
+      inputSchema: objectSchema({
+        helper: stringField('The helper\'s agent id or name. Only your own direct helpers.'),
+        how: enumField([...HELPER_HANDOFF_HOWS], 'How you took the work.'),
+        note: stringField(`Short note on what you took (PR, commit, files). Up to ${HANDOFF_NOTE_MAX_LENGTH} characters.`),
+        landingCommit: stringField('Optional commit SHA where the work landed on the default branch (e.g. squash-merge or cherry-pick SHA). Recorded as a hint for dispose_helper; never proof on its own.'),
+        reviewRounds: numberField('Optional: how many review rounds the work took (0 if it passed without changes). Leave it out if you don\'t know.', { minimum: 0, maximum: HELPER_CLOSEOUT_MAX_REVIEW_ROUNDS }),
+        verdict: enumField([...HELPER_VERDICTS], 'Optional: your final verdict on the work. "accepted" as delivered, "accepted_with_changes" when you or another agent had to change it, or "rejected".'),
+      }, ['helper', 'how']),
     },
     handOff,
     { group: 'orchestration', grant: { actions: ['agent.dispose'], target: 'my_helpers', askHandledByTool: true } },
@@ -425,14 +435,10 @@ export function registerHelperDisposeTools(): void {
         'has status "held" with the facts; decide whether to save the work, ask the user, or call ' +
         'again with force: true. force overrides lost work, never a check that couldn\'t run. ' +
         'If the user asked to approve everything, the request goes to the user and force is refused.',
-      inputSchema: {
-        type: 'object',
-        properties: {
-          helper: { type: 'string', description: 'The helper\'s agent id or name. Only your own direct helpers.' },
-          force: { type: 'boolean', description: 'Dispose even though uncommitted or unpushed work would be lost.' },
-        },
-        required: ['helper'],
-      },
+      inputSchema: objectSchema({
+        helper: stringField('The helper\'s agent id or name. Only your own direct helpers.'),
+        force: booleanField('Dispose even though uncommitted or unpushed work would be lost.'),
+      }, ['helper']),
     },
     disposeHelperTool,
     { group: 'orchestration', grant: { actions: ['agent.dispose'], target: 'my_helpers', askHandledByTool: true } },

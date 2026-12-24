@@ -610,13 +610,13 @@ describe('bundled MCP effective runtime and native flag evidence', () => {
       runtime: 'chat', driver: 'claude_agent_sdk', authorizationDigest: canonicalHash({ agent, runtime: { mode: 'chat', driver: 'claude_agent_sdk' } }),
     }));
     const current = await pluginConsumerFence(async () => ({ readable: true, projects: [{ path: root }] }));
-    fs.writeFileSync(runtimeFile, JSON.stringify({ [agent.orchestrator!]: { mode: 'chat', driver: 'claude_stream_json' } }));
+    fs.writeFileSync(runtimeFile, JSON.stringify({ [agent.orchestrator!]: { mode: 'chat' } }));
     expect(current).toThrow('Shared plugin evidence changed.');
     resetAllSettingsStoresForTests();
     const status = (await listGovernance(agent.id))[0];
     expect(agent).toEqual(before);
     expect(statusRead).toHaveBeenLastCalledWith(expect.objectContaining({
-      runtime: 'chat', driver: 'claude_stream_json', authorizationDigest: canonicalHash({ agent, runtime: { mode: 'chat', driver: 'claude_stream_json' } }),
+      runtime: 'chat', driver: null, authorizationDigest: canonicalHash({ agent, runtime: { mode: 'chat' } }),
     }));
     expect(status.digest).not.toBe(proposal.digest);
     expect(status).toMatchObject({ state: 'retired', admission: 'blocked', verification: 'unavailable' });

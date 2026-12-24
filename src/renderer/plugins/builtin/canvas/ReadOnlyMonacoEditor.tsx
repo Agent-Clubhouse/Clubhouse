@@ -1,8 +1,7 @@
-import React, { useEffect, useRef, useState } from 'react';
-import { loadMonaco, ensureThemes, applyMonacoTheme, monacoThemeName } from '../files/monaco-theme';
+import React, { useEffect, useRef } from 'react';
+import { FILE_EDITOR_OPTIONS, MonacoLoadState, useMonacoSurface } from '../files/monaco-surface';
 import { EXT_TO_LANG } from '../files/file-icons';
 import { revealLocation, type EditorLocation } from '../files/reveal-location';
-import { useThemeStore } from '../../../stores/themeStore';
 
 /** Detect Monaco language from a file path's extension */
 export function languageFromPath(filePath: string): string {
@@ -28,73 +27,34 @@ interface ReadOnlyMonacoEditorProps {
 }
 
 export function ReadOnlyMonacoEditor({ value, filePath, readOnly = true, onSave, reveal, draft, onChange }: ReadOnlyMonacoEditorProps) {
-  const containerRef = useRef<HTMLDivElement>(null);
-  const editorRef = useRef<any>(null);
-  const monacoRef = useRef<any>(null);
-  // The applied theme, not the selection: they differ while a plugin theme is unregistered.
-  const themeId = useThemeStore((s) => s.theme.id);
-  const themeIdRef = useRef(themeId);
   // Latest props for the async editor creation and the Cmd+S handler — props can
   // change while Monaco is loading, and the keybinding outlives the mount render.
   const latestPropsRef = useRef({ value, filePath, readOnly, onSave, reveal, draft, onChange });
   latestPropsRef.current = { value, filePath, readOnly, onSave, reveal, draft, onChange };
   /** File the editor's current model was created for. */
   const modelPathRef = useRef<string | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [loadError, setLoadError] = useState<string | null>(null);
 
-  // Keep ref in sync so the async creation effect always uses the latest theme
-  useEffect(() => {
-    themeIdRef.current = themeId;
-  }, [themeId]);
-
-  // Create editor once on mount
-  useEffect(() => {
-    if (!containerRef.current) return;
-    let disposed = false;
-
-    loadMonaco().then(async (m) => {
-      if (disposed || !containerRef.current) return;
-      monacoRef.current = m;
-      await ensureThemes(m);
-
+  const { containerRef, editorRef, monacoRef, loading, loadError } = useMonacoSurface({
+    name: 'ReadOnlyMonacoEditor',
+    create: (m, container, theme) => {
       const latest = latestPropsRef.current;
-      const language = languageFromPath(latest.filePath);
-      const model = m.editor.createModel(latest.draft ?? latest.value, language);
+      const model = m.editor.createModel(latest.draft ?? latest.value, languageFromPath(latest.filePath));
       modelPathRef.current = latest.filePath;
-
-      const editor = m.editor.create(containerRef.current, {
+      return m.editor.create(container, {
+        ...FILE_EDITOR_OPTIONS,
         model,
-        theme: monacoThemeName(themeIdRef.current),
+        theme,
         readOnly: latest.readOnly,
         fontSize: 12,
-        fontFamily: 'SF Mono, Fira Code, JetBrains Mono, monospace',
-        bracketPairColorization: { enabled: true },
-        minimap: {
-          enabled: true,
-          renderCharacters: true,
-          maxColumn: 80,
-          showSlider: 'mouseover',
-        },
-        wordWrap: 'off',
-        automaticLayout: true,
-        scrollBeyondLastLine: false,
         padding: { top: 4 },
         fixedOverflowWidgets: false,
-        folding: true,
-        showFoldingControls: 'mouseover',
-        guides: {
-          indentation: true,
-          highlightActiveIndentation: true,
-          bracketPairs: 'active',
-        },
-        renderWhitespace: 'selection',
         stickyScroll: { enabled: true, maxLineCount: 3 },
         lineNumbers: 'on',
         lineNumbersMinChars: 3,
         domReadOnly: latest.readOnly,
       });
-
+    },
+    onReady: (editor, m) => {
       // Ctrl/Cmd+S to save when editable
       editor.addCommand(m.KeyMod.CtrlCmd | m.KeyCode.KeyS, () => {
         const { onSave: save, filePath: currentPath, readOnly: isReadOnly } = latestPropsRef.current;
@@ -111,26 +71,10 @@ export function ReadOnlyMonacoEditor({ value, filePath, readOnly = true, onSave,
         if (changed && modelPathRef.current === currentPath) changed(editor.getModel()?.getValue() ?? '');
       });
 
-      editorRef.current = editor;
-      if (latest.reveal) revealLocation(editor, latest.reveal);
-      setLoading(false);
-    }).catch((err) => {
-      if (disposed) return;
-      console.error('[ReadOnlyMonacoEditor] Monaco failed to initialise:', err);
-      setLoadError(err instanceof Error ? err.message : String(err));
-      setLoading(false);
-    });
-
-    return () => {
-      disposed = true;
-      if (editorRef.current) {
-        const model = editorRef.current.getModel();
-        editorRef.current.dispose();
-        model?.dispose();
-        editorRef.current = null;
-      }
-    };
-  }, []);
+      if (latestPropsRef.current.reveal) revealLocation(editor, latestPropsRef.current.reveal);
+    },
+    ownModels: (editor) => [editor.getModel()],
+  });
 
   // Toggle readOnly when prop changes
   useEffect(() => {
@@ -166,26 +110,9 @@ export function ReadOnlyMonacoEditor({ value, filePath, readOnly = true, onSave,
     revealLocation(editorRef.current, reveal);
   }, [reveal?.line, reveal?.column]);
 
-  // React to theme changes
-  useEffect(() => {
-    if (!monacoRef.current) return;
-    applyMonacoTheme(monacoRef.current, themeId);
-  }, [themeId]);
-
-  return React.createElement('div', {
-    ref: containerRef,
-    className: 'w-full h-full',
-    style: { position: 'relative' },
-  },
-    loading
-      ? React.createElement('div', {
-          className: 'absolute inset-0 flex items-center justify-center text-ctp-subtext0 text-xs',
-        }, 'Loading\u2026')
-      : null,
-    loadError
-      ? React.createElement('div', {
-          className: 'absolute inset-0 flex items-center justify-center p-4 text-center text-ctp-error text-xs',
-        }, `Could not load the editor: ${loadError}`)
-      : null,
+  return (
+    <div ref={containerRef} className="w-full h-full" style={{ position: 'relative' }}>
+      <MonacoLoadState loading={loading} loadError={loadError} loadingText="Loading…" what="editor" />
+    </div>
   );
 }

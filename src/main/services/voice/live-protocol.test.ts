@@ -6,7 +6,7 @@ const parse = (e: unknown) => parseLiveServerEvent(JSON.stringify(e));
 describe('parseLiveServerEvent', () => {
   it('reads the documented session lifecycle events', () => {
     expect(parse({ type: 'session.started', event_id: 'e1', session: { id: 'live_123', expires_at: 1788307200, status: 'active' } }))
-      .toEqual({ type: 'session.started', eventId: 'e1', sessionId: 'live_123', expiresAt: 1788307200 });
+      .toEqual({ type: 'session.started', eventId: 'e1' });
     expect(parse({ type: 'session.updated', event_id: 'e2', session: { instructions: 'x' } })).toEqual({ type: 'session.updated', eventId: 'e2' });
     expect(parse({ type: 'session.paused' })).toEqual({ type: 'session.paused', eventId: undefined });
     expect(parse({ type: 'session.resumed' })).toEqual({ type: 'session.resumed', eventId: undefined });
@@ -41,18 +41,14 @@ describe('parseLiveServerEvent', () => {
       type: 'error', event_id: 'event_error',
       error: { type: 'invalid_request_error', code: 'immutable_field_update', message: 'secret sk-test-should-not-survive', param: 'session.delegation.type', client_event_id: 'event_update' },
     });
-    expect(event).toEqual({ type: 'error', eventId: 'event_error', code: 'immutable_field_update', errorType: 'invalid_request_error', clientEventId: 'event_update' });
+    expect(event).toEqual({ type: 'error', eventId: 'event_error', code: 'immutable_field_update', errorType: 'invalid_request_error' });
     expect(JSON.stringify(event)).not.toContain('sk-test');
-  });
-
-  it('reads commentary and thinking acknowledgements', () => {
-    expect(parse({ type: 'session.commentary.appended', client_event_id: 'c1' })).toEqual({ type: 'session.commentary.appended', eventId: undefined, clientEventId: 'c1' });
-    expect(parse({ type: 'session.thinking.appended' })).toEqual({ type: 'session.thinking.appended', eventId: undefined, clientEventId: undefined });
   });
 
   it.each([
     ['reflected input audio', { type: 'session.input_audio.append', audio: 'AAAA' }],
     ['reflected output audio', { type: 'session.output_audio.delta', delta: 'AAAA', start_ms: 0, end_ms: 20 }],
+    ['an acknowledged append', { type: 'session.commentary.appended', client_event_id: 'c1' }],
     ['a nested Responses event', { type: 'response.event', delegation_id: 'd', event: {} }],
     ['an event this build does not know', { type: 'session.brand_new' }],
   ])('ignores %s', (_n, e) => {

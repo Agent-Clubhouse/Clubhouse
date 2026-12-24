@@ -3,7 +3,7 @@
  * environment: what every agent in it runs under. What an agent does
  * (instructions, skills, MCP servers, access, model and so on) belongs to its
  * template and parts, or to a plain agent's own files. The project's old agent
- * defaults are legacy: read-only, copied or imported only when someone asks.
+ * defaults are legacy: kept as saved, and nothing edits them.
  *
  * The settings UI, `read_settings` and docs/project-settings.md follow this.
  */
@@ -36,17 +36,3 @@ export const AGENT_DEFAULTS_OWNERSHIP: Readonly<Record<keyof Required<ProjectAge
   persona: 'retired',
   mission: 'retired',
 };
-
-/** The legacy keys, in the order the settings page shows them. */
-export const LEGACY_AGENT_DEFAULT_KEYS = ['instructions', 'permissions', 'mcpJson', 'buildCommand', 'testCommand', 'lintCommand'] as const;
-
-/** True when the project still has a legacy value saved. Blank text and empty lists count as none. */
-export function hasLegacyAgentDefaults(defaults: ProjectAgentDefaults): boolean {
-  return !!(defaults.instructions?.trim()
-    || defaults.permissions?.allow?.length
-    || defaults.permissions?.deny?.length
-    || defaults.mcpJson?.trim()
-    || defaults.buildCommand?.trim()
-    || defaults.testCommand?.trim()
-    || defaults.lintCommand?.trim());
-}

@@ -5,8 +5,9 @@ import type { AppUpdateRequest } from '../shared/app-update';
 import type { WelcomeTourState } from '../shared/welcome-tour';
 import { ipcRenderer } from 'electron';
 import { IPC } from '../shared/ipc-channels';
+import { subscription } from './subscription';
 import type { AppNotice } from '../shared/one-time-notices';
-import type { CliInstallStatus, NotificationSettings, BadgeSettings, ResolvedProtocolAction, TerminalColors, ThemeColors, ThemeDefinition, ThemeGradients, LiveAgentInfo, UpdateAgentAction, UpdateAgentActionResult } from '../shared/types';
+import type { CliInstallStatus, NotificationSettings, BadgeSettings, ResolvedProtocolAction, TerminalColors, ThemeColors, ThemeDefinition, ThemeGradients, LiveAgentInfo, SoundSettings, UpdateAgentAction, UpdateAgentActionResult, UpdateStatus } from '../shared/types';
 
 export const app = {
   app: {
@@ -22,43 +23,22 @@ export const app = {
   closeNotification: (agentId: string, projectId: string) =>
     ipcRenderer.invoke(IPC.APP.CLOSE_NOTIFICATION, agentId, projectId),
   onNotificationClicked: (callback: (agentId: string, projectId: string, requestKey?: string) => void) => {
-    const listener = (_event: Electron.IpcRendererEvent, agentId: string, projectId: string, requestKey?: string) =>
-      requestKey === undefined ? callback(agentId, projectId) : callback(agentId, projectId, requestKey);
-    ipcRenderer.on(IPC.APP.NOTIFICATION_CLICKED, listener);
-    return () => { ipcRenderer.removeListener(IPC.APP.NOTIFICATION_CLICKED, listener); };
+    return subscription<[agentId: string, projectId: string, requestKey?: string]>(IPC.APP.NOTIFICATION_CLICKED)((agentId, projectId, requestKey) =>
+      (requestKey === undefined ? callback(agentId, projectId) : callback(agentId, projectId, requestKey)));
   },
-  onAgentAttention: (callback: (agentId: string, payload: { message: string; title?: string }) => void) => {
-    const listener = (_event: Electron.IpcRendererEvent, agentId: string, payload: { message: string; title?: string }) =>
-      callback(agentId, payload);
-    ipcRenderer.on(IPC.APP.AGENT_ATTENTION, listener);
-    return () => { ipcRenderer.removeListener(IPC.APP.AGENT_ATTENTION, listener); };
-  },
+  onAgentAttention: subscription<[agentId: string, payload: { message: string; title?: string }]>(IPC.APP.AGENT_ATTENTION),
   /** Open Settings, at `page` when one is given (an agent's start_adding_device opens Annex Network, #3068). */
   onOpenSettings: (callback: (page?: string) => void) => {
-    const listener = (_event: Electron.IpcRendererEvent, page?: unknown) => callback(typeof page === 'string' ? page : undefined);
-    ipcRenderer.on(IPC.APP.OPEN_SETTINGS, listener);
-    return () => { ipcRenderer.removeListener(IPC.APP.OPEN_SETTINGS, listener); };
+    return subscription<[page?: unknown]>(IPC.APP.OPEN_SETTINGS)((page) => callback(typeof page === 'string' ? page : undefined));
   },
-  onOpenAbout: (callback: () => void) => {
-    const listener = () => callback();
-    ipcRenderer.on(IPC.APP.OPEN_ABOUT, listener);
-    return () => { ipcRenderer.removeListener(IPC.APP.OPEN_ABOUT, listener); };
-  },
-  onNotice: (callback: (notice: AppNotice) => void) => {
-    const listener = (_event: Electron.IpcRendererEvent, notice: AppNotice) => callback(notice);
-    ipcRenderer.on(IPC.APP.NOTICE, listener);
-    return () => { ipcRenderer.removeListener(IPC.APP.NOTICE, listener); };
-  },
+  onOpenAbout: subscription(IPC.APP.OPEN_ABOUT),
+  onNotice: subscription<[notice: AppNotice]>(IPC.APP.NOTICE),
 
   getTheme: () =>
     ipcRenderer.invoke(IPC.APP.GET_THEME),
   saveTheme: (settings: { themeId: string }) =>
     ipcRenderer.invoke(IPC.APP.SAVE_THEME, settings),
-  onThemeChanged: (callback: () => void) => {
-    const listener = () => callback();
-    ipcRenderer.on(IPC.APP.THEME_CHANGED, listener);
-    return () => { ipcRenderer.removeListener(IPC.APP.THEME_CHANGED, listener); };
-  },
+  onThemeChanged: subscription(IPC.APP.THEME_CHANGED),
   syncPluginThemes: (themes: Array<{ id: string; name: string; type: 'dark' | 'light' }>) =>
     ipcRenderer.invoke(IPC.APP.SYNC_PLUGIN_THEMES, themes),
   syncActiveTheme: (theme: {
@@ -106,11 +86,7 @@ export const app = {
     ipcRenderer.invoke(IPC.APP.GET_ORCHESTRATION_SETTINGS),
   saveOrchestrationSettings: (settings: { globalHelperCap: number }): Promise<void> =>
     ipcRenderer.invoke(IPC.APP.SAVE_ORCHESTRATION_SETTINGS, settings),
-  onOrchestrationSettingsChanged: (callback: (settings: { globalHelperCap: number }) => void) => {
-    const listener = (_event: unknown, settings: { globalHelperCap: number }) => callback(settings);
-    ipcRenderer.on(IPC.APP.ORCHESTRATION_SETTINGS_CHANGED, listener);
-    return () => { ipcRenderer.removeListener(IPC.APP.ORCHESTRATION_SETTINGS_CHANGED, listener); };
-  },
+  onOrchestrationSettingsChanged: subscription<[settings: { globalHelperCap: number }]>(IPC.APP.ORCHESTRATION_SETTINGS_CHANGED),
   /** App-wide helper presets (#2671). */
   getHelperRouting: (options?: HelperRoutingReadOptions): Promise<HelperRoutingSettings> =>
     ipcRenderer.invoke(IPC.APP.GET_HELPER_ROUTING, options),
@@ -142,25 +118,14 @@ export const app = {
     ipcRenderer.invoke(IPC.APP.GET_APP_UPDATE_REQUEST),
   cancelAppUpdateRequest: (requestId: string): Promise<AppUpdateRequest> =>
     ipcRenderer.invoke(IPC.APP.CANCEL_APP_UPDATE_REQUEST, requestId),
-  onAppUpdateRequestChanged: (callback: (request: AppUpdateRequest | null) => void) => {
-    const listener = (_event: Electron.IpcRendererEvent, request: AppUpdateRequest | null) => callback(request);
-    ipcRenderer.on(IPC.APP.APP_UPDATE_REQUEST_CHANGED, listener);
-    return () => { ipcRenderer.removeListener(IPC.APP.APP_UPDATE_REQUEST_CHANGED, listener); };
-  },
-  applyUpdate: () =>
-    ipcRenderer.invoke(IPC.APP.APPLY_UPDATE),
+  onAppUpdateRequestChanged: subscription<[request: AppUpdateRequest | null]>(IPC.APP.APP_UPDATE_REQUEST_CHANGED),
   getLiveAgentsForUpdate: (): Promise<LiveAgentInfo[]> =>
     ipcRenderer.invoke(IPC.APP.GET_LIVE_AGENTS_FOR_UPDATE),
   getPendingResumes: () =>
     ipcRenderer.invoke(IPC.APP.GET_PENDING_RESUMES),
   getPendingProtocolAction: (): Promise<ResolvedProtocolAction | null> =>
     ipcRenderer.invoke(IPC.APP.GET_PENDING_PROTOCOL_ACTION),
-  onProtocolAction: (callback: (action: ResolvedProtocolAction) => void) => {
-    const listener = (_event: Electron.IpcRendererEvent, action: ResolvedProtocolAction) =>
-      callback(action);
-    ipcRenderer.on(IPC.APP.PROTOCOL_ACTION, listener);
-    return () => { ipcRenderer.removeListener(IPC.APP.PROTOCOL_ACTION, listener); };
-  },
+  onProtocolAction: subscription<[action: ResolvedProtocolAction]>(IPC.APP.PROTOCOL_ACTION),
   resolveWorkingAgent: (agentId: string, action: UpdateAgentAction): Promise<UpdateAgentActionResult> =>
     ipcRenderer.invoke(IPC.APP.RESOLVE_WORKING_AGENT, agentId, action),
   confirmUpdateRestart: (data: { agentNames: Record<string, string>; agentMeta?: Record<string, unknown> }) =>
@@ -171,9 +136,7 @@ export const app = {
   },
   onDevSimulateUpdateRestart: (callback: () => void) => {
     if (process.env.NODE_ENV !== 'development') return () => {};
-    const listener = () => callback();
-    ipcRenderer.on(IPC.APP.DEV_SIMULATE_UPDATE_RESTART, listener);
-    return () => { ipcRenderer.removeListener(IPC.APP.DEV_SIMULATE_UPDATE_RESTART, listener); };
+    return subscription(IPC.APP.DEV_SIMULATE_UPDATE_RESTART)(callback);
   },
   getPendingReleaseNotes: () =>
     ipcRenderer.invoke(IPC.APP.GET_PENDING_RELEASE_NOTES),
@@ -185,37 +148,11 @@ export const app = {
     ipcRenderer.invoke(IPC.APP.READ_CLIPBOARD_TEXT),
   readClipboardImage: (): Promise<{ base64: string; mimeType: string } | null> =>
     ipcRenderer.invoke(IPC.APP.READ_CLIPBOARD_IMAGE),
-  getSessionSettings: () =>
-    ipcRenderer.invoke(IPC.APP.GET_SESSION_SETTINGS),
-  saveSessionSettings: (settings: { promptForName: boolean; projectOverrides?: Record<string, boolean> }) =>
-    ipcRenderer.invoke(IPC.APP.SAVE_SESSION_SETTINGS, settings),
   getSoundSettings: () =>
     ipcRenderer.invoke(IPC.APP.GET_SOUND_SETTINGS),
-  saveSoundSettings: (settings: {
-    activePack?: string | null;
-    slotAssignments: Partial<Record<string, { packId: string }>>;
-    eventSettings: Record<string, { enabled: boolean; volume: number }>;
-    projectOverrides?: Record<string, {
-      activePack?: string | null;
-      slotAssignments?: Partial<Record<string, { packId: string }>>;
-    }>;
-  }) =>
+  saveSoundSettings: (settings: SoundSettings) =>
     ipcRenderer.invoke(IPC.APP.SAVE_SOUND_SETTINGS, settings),
-  onUpdateStatusChanged: (callback: (status: {
-    state: string;
-    availableVersion: string | null;
-    releaseNotes: string | null;
-    releaseMessage: string | null;
-    downloadProgress: number;
-    error: string | null;
-    downloadPath: string | null;
-    artifactUrl: string | null;
-    applyAttempted: boolean;
-  }) => void) => {
-    const listener = (_event: Electron.IpcRendererEvent, s: Parameters<typeof callback>[0]) => callback(s);
-    ipcRenderer.on(IPC.APP.UPDATE_STATUS_CHANGED, listener);
-    return () => { ipcRenderer.removeListener(IPC.APP.UPDATE_STATUS_CHANGED, listener); };
-  },
+  onUpdateStatusChanged: subscription<[status: UpdateStatus]>(IPC.APP.UPDATE_STATUS_CHANGED),
   restart: () =>
     ipcRenderer.invoke(IPC.APP.RESTART),
   getExperimentalSettings: (): Promise<Record<string, boolean>> =>

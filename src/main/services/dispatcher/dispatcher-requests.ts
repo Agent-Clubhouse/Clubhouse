@@ -1,6 +1,5 @@
-import * as fsp from 'fs/promises';
-import { replaceFile } from '../../util/atomic-file';
-import { readStateFileSync, setAsideStateFileSync } from '../../util/state-file-backup';
+import { serialQueue } from '../../util/serial-queue';
+import { openStateFileSync, saveStateFile } from '../../util/state-file-backup';
 import { localCallInputs } from '../dispatcher-federation-local-work';
 import type { FederatedRequest } from '../../../shared/dispatcher-federation-requests';
 /**
@@ -28,11 +27,12 @@ import type { FederatedRequest } from '../../../shared/dispatcher-federation-req
  */
 import * as path from 'path';
 import { getBaseDirPath } from '../base-dir';
+import { logFailure } from '../log-failure';
 import { appLog } from '../log-service';
 import { deadlineTimer } from '../timing';
 import type { ChatEvent, MessageDelivery, TurnStopReason } from '../../../shared/chat';
 import type { NewsKind } from './dispatcher-triage';
-import { errorText } from '../../../shared/error-text';
+import { listenerSet } from '../../util/listener-set';
 
 const NS = 'core:dispatcher';
 
@@ -159,9 +159,9 @@ export function matchRequest(requests: readonly DispatcherRequest[], q: RequestQ
 let requests: DispatcherRequest[] | null = null;
 /** False while the saved file can't be read or set aside: nothing is saved over it. */
 let loaded = false;
-let saving: Promise<void> = Promise.resolve();
+const saves = serialQueue();
 const timer = deadlineTimer(() => checkRequestTimeouts(), { unref: true, wakeEachStep: true });
-const listeners = new Set<() => void>();
+const listeners = listenerSet((err) => { logFailure(NS, 'Dispatcher request listener failed', err); });
 
 export type RequestEndedHandler = (request: DispatcherRequest, ending: RequestEnding, detail?: string) => void;
 let endedHandler: RequestEndedHandler | null = null;
@@ -185,23 +185,13 @@ function parseRequests(text: string): DispatcherRequest[] {
 
 function load(now = Date.now()): DispatcherRequest[] {
   if (loaded && requests) return requests;
-  const file = getRequestsPath();
-  const read = readStateFileSync(file, { parse: parseRequests });
-  if (read.state === 'io-failed') {
-    appLog(NS, 'warn', 'Dispatcher requests not read', { meta: { error: errorText(read.error) } });
-    return (requests ??= []);
-  }
-  if (read.state === 'corrupt') {
-    appLog(NS, 'warn', 'Dispatcher requests are damaged; setting them aside', { meta: { error: errorText(read.error) } });
-    try {
-      setAsideStateFileSync(file, { setAsidePath: (attempt) => `${file}.corrupt-${Date.now()}-${attempt}` });
-    } catch (err) {
-      // telemetry-exempt: logged; the damaged file stays where it is and is not saved over
-      appLog(NS, 'warn', 'Damaged Dispatcher requests not set aside', { meta: { error: errorText(err) } });
-      return (requests ??= []);
-    }
-  }
-  const saved = read.state === 'good' ? read.value : [];
+  const opened = openStateFileSync(getRequestsPath(), parseRequests, {
+    unreadable: 'Dispatcher requests not read',
+    damaged: 'Dispatcher requests are damaged; setting them aside',
+    notSetAside: 'Damaged Dispatcher requests not set aside',
+  }, (message, error) => appLog(NS, 'warn', message, { meta: { error } }));
+  if (!opened) return (requests ??= []);
+  const saved = opened.saved ?? [];
   // Requests made while the file couldn't be read stay as they are, after the saved ones.
   const made = requests ?? [];
   loaded = true;
@@ -246,15 +236,7 @@ function save(): void {
   if (!loaded) return;
   const body = JSON.stringify({ requests }, null, 2);
   const file = getRequestsPath();
-  saving = saving.then(async () => {
-    try {
-      await fsp.mkdir(path.dirname(file), { recursive: true });
-      await replaceFile(file, body, undefined);
-    } catch (err) {
-      // telemetry-exempt: the requests stay in memory for this run; logged
-      appLog(NS, 'warn', 'Dispatcher requests not saved', { meta: { error: err instanceof Error ? err.message : String(err) } });
-    }
-  });
+  void saves(() => saveStateFile(file, body, (err) => logFailure(NS, 'Dispatcher requests not saved', err)));
 }
 
 function changed(now = Date.now()): void {
@@ -262,14 +244,7 @@ function changed(now = Date.now()): void {
   requests = requests.filter((r) => now - r.handedOffAt < REQUEST_TTL_MS).slice(-REQUESTS_MAX);
   save();
   schedule();
-  for (const listener of listeners) {
-    try {
-      listener();
-    } catch (err) {
-      // telemetry-exempt: logged; one listener must not stop the others
-      appLog(NS, 'warn', 'Dispatcher request listener failed', { meta: { error: err instanceof Error ? err.message : String(err) } });
-    }
-  }
+  listeners.emit();
 }
 
 function copy(r: DispatcherRequest): DispatcherRequest {
@@ -296,10 +271,7 @@ export function requestsUnderWay(): number {
 }
 
 /** Hear of every change to the requests. Returns a function that stops listening. */
-export function onRequestsChanged(listener: () => void): () => void {
-  listeners.add(listener);
-  return () => { listeners.delete(listener); };
-}
+export const onRequestsChanged = listeners.on;
 
 /**
  * Who tells the chat that a request ended without an answer. Timeouts run
@@ -320,7 +292,7 @@ function end(r: DispatcherRequest, ending: RequestEnding, now: number, detail?: 
     endedHandler?.(copy(r), ending, clean);
   } catch (err) {
     // telemetry-exempt: logged; the request is ended either way
-    appLog(NS, 'warn', 'Dispatcher request outcome not passed on', { meta: { request: r.id, error: err instanceof Error ? err.message : String(err) } });
+    logFailure(NS, 'Dispatcher request outcome not passed on', err, { request: r.id });
   }
 }
 
@@ -796,11 +768,10 @@ function schedule(): void {
 
 /** For tests. */
 export async function _resetDispatcherRequestsForTesting(): Promise<void> {
-  await saving;
+  await saves.settled();
   timer.clear();
   requests = null;
   loaded = false;
-  saving = Promise.resolve();
   listeners.clear();
   endedHandler = null;
   recoveringWork = false;
@@ -808,12 +779,7 @@ export async function _resetDispatcherRequestsForTesting(): Promise<void> {
 }
 
 /** Wait for request outcomes and held-input classifications to reach their saved record. */
-export function whenRequestsSaved(): Promise<void> { return saving; }
-
-/** For tests: wait for the file to be written. */
-export function _whenRequestsSavedForTesting(): Promise<void> {
-  return saving;
-}
+export function whenRequestsSaved(): Promise<void> { return saves.settled(); }
 
 /** Network requests use a stable receiver-local id and never dedupe by text. */
 export async function beginRemoteRequest(id: string, text: string, remote: NonNullable<DispatcherRequest['remote']>, now = Date.now()): Promise<DispatcherRequest> {
@@ -823,7 +789,7 @@ export async function beginRemoteRequest(id: string, text: string, remote: NonNu
   const request: DispatcherRequest = { id, text: text.slice(0, TEXT_MAX), remote: structuredClone(remote), at: now, handedOffAt: now, status: 'under_way', turn: 'sending', agents: [] };
   all.push(request);
   changed(now);
-  await saving;
+  await saves.settled();
   return copy(request);
 }
 

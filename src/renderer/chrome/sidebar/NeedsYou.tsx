@@ -5,7 +5,6 @@ import { useAppGrantRequests } from './useNeedsAttention';
 import { isDispatcherAgent } from '../../features/dispatcher/dispatcherStore';
 import { RemoteApprovals } from '../../features/dispatcher/RemoteApprovals';
 import { useFollowerApprovals, followerApprovalId } from '../../features/dispatcher/remoteApprovalRows';
-import type { Agent } from '../../../shared/types';
 import { AgentAvatar } from '../../features/agents/AgentAvatar';
 import { isWaitingReason, needsAttentionKey, type NeedsAttentionItem } from './treeModel';
 import { StatusDot } from '../../features/agents/agent-status';
@@ -14,12 +13,11 @@ import { StatusDot } from '../../features/agents/agent-status';
  * Pinned list of agents waiting on the user (docs/chrome-redesign-spec.md §2).
  * Hidden when empty. Each row gets a second line saying what is being asked.
  */
-export function NeedsYou({ items, projectNames, activeAgentId, onSelect, onSelectItem }: {
+export function NeedsYou({ items, projectNames, activeAgentId, onSelectItem }: {
   items: NeedsAttentionItem[];
   projectNames: Record<string, string>;
   activeAgentId: string | null;
-  onSelect?: (agent: Agent) => void;
-  onSelectItem?: (item: NeedsAttentionItem) => void;
+  onSelectItem: (item: NeedsAttentionItem) => void;
 }) {
   const dispatcherOpen = useUIStore((s) => s.dispatcherOpen);
   const appRequests = useAppGrantRequests();
@@ -53,8 +51,7 @@ export function NeedsYou({ items, projectNames, activeAgentId, onSelect, onSelec
               onClick={() => {
                 const card = isDispatcherAgent(agent) && reason === 'grant_request' && message.startsWith('Waiting on ') ? document.querySelector<HTMLElement>('[data-testid="needs-you"] [data-testid="dispatcher-remote-approval"], [data-testid="needs-you"] [data-testid="host-only-approval"]') : null;
                 if (card) { card.scrollIntoView({ block: 'nearest' }); card.focus(); }
-                else if (onSelectItem) onSelectItem(item);
-                else onSelect?.(agent);
+                else onSelectItem(item);
               }}
               className={`w-full flex items-start gap-2 px-2 py-1.5 rounded-md text-left cursor-pointer ${active ? 'bg-surface-0' : 'hover:bg-surface-0/60'}`}
             >
@@ -89,21 +86,20 @@ export function NeedsYou({ items, projectNames, activeAgentId, onSelect, onSelec
 }
 
 /**
- * The 30px form of Needs you, used while a tab's list or Settings fills the
+ * The 30px form of Needs you, used while Settings or Help fills the
  * sidebar, so blocked agents stay visible (spec §2). Clicking it opens the
  * first waiting agent.
  */
-export function NeedsYouStrip({ items, onSelect, onSelectItem }: {
+export function NeedsYouStrip({ items, onSelectItem }: {
   items: NeedsAttentionItem[];
-  onSelect?: (agent: Agent) => void;
-  onSelectItem?: (item: NeedsAttentionItem) => void;
+  onSelectItem: (item: NeedsAttentionItem) => void;
 }) {
   if (items.length === 0) return null;
   return (
     <div data-testid="needs-you-strip" className="flex-shrink-0 mx-2 mb-2 h-[30px] flex items-center gap-2 px-2 rounded-md border border-surface-0">
       <button
         type="button"
-        onClick={() => (onSelectItem ? onSelectItem(items[0]) : onSelect?.(items[0].agent))}
+        onClick={() => onSelectItem(items[0])}
         className="min-w-0 flex-1 h-full flex items-center gap-2 text-left cursor-pointer"
       >
         <StatusDot dot="needs" />

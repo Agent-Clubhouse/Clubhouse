@@ -1,25 +1,9 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { useNow } from '../../hooks/useNow';
 import { usePendingPermissionStore, selectPendingForAgent } from '../../stores/pendingPermissionStore';
-import type { PendingPermissionInfo, PermissionResolveRejection } from '../../../shared/permission-types';
+import type { PendingPermissionInfo } from '../../../shared/permission-types';
 import { useRemoteComputerName } from './useRemoteComputerName';
-import { isRemoteAgentId } from '../../stores/remoteProjectStore';
-import { permissionContentVersion, permissionLogicalId, revalidatePermissionAtClick, useRemotePermissionReview } from './queuePermissionReview';
-
-/** Human-readable explanation for a refused decision. */
-export function explainRejection(reason: PermissionResolveRejection): string {
-  switch (reason) {
-    case 'expired':
-      return 'That request timed out before the decision was sent — the agent will ask again.';
-    case 'not_found':
-      return 'That request was already answered.';
-    case 'agent_mismatch':
-      return 'That request belongs to a different agent and was not applied.';
-    case 'unknown_agent':
-      return 'This agent is no longer running.';
-    case 'invalid_decision':
-      return 'The decision could not be sent.';
-  }
-}
+import { usePermissionDecision } from './queuePermissionReview';
 
 /** Seconds left before the queue falls back to 'ask'. */
 export function secondsRemaining(permission: PendingPermissionInfo, now: number): number {
@@ -57,12 +41,7 @@ export function DurablePermissionPrompt({ agentId }: Props) {
   const selectedTarget = usePendingPermissionStore((s) => s.selectedTarget);
   const appliedTargetNonce = useRef<number | null>(null);
   const selectionAgent = useRef(agentId);
-  const resolve = usePendingPermissionStore((s) => s.resolve);
   const [selectedRequestId, setSelectedRequestId] = useState<string | null>(null);
-  const [now, setNow] = useState(() => Date.now());
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const inFlightRef = useRef<Set<string>>(new Set());
 
   const pending = useMemo(
     () => selectPendingForAgent({ byRequestId }, agentId),
@@ -91,65 +70,10 @@ export function DurablePermissionPrompt({ agentId }: Props) {
     setSelectedRequestId(requestId);
   };
   const permission = pending[selectedIndex];
-  const renderedLogicalId = useMemo(
-    () => (permission ? permissionLogicalId(permission) : null),
-    [permission?.agentId, permission?.requestId, permission?.chatRequestId],
-  );
-  const renderedContentVersion = useMemo(
-    () => (permission ? permissionContentVersion(permission) : null),
-    [permission],
-  );
-
-  const { needsFullReview, reviewed, reviewError, expanded, setExpanded } = useRemotePermissionReview(agentId, permission);
+  const { busy, displayedError, needsFullReview, reviewed, expanded, setExpanded, decide } = usePermissionDecision(agentId, permission);
 
   // Tick the countdown only while a prompt is on screen.
-  useEffect(() => {
-    if (!permission) return;
-    const timer = setInterval(() => setNow(Date.now()), 1000);
-    return () => clearInterval(timer);
-  }, [permission?.requestId]);
-
-  // A new or genuinely changed request gets a clean slate; clearing to empty keeps any refusal error visible.
-  useEffect(() => {
-    if (!renderedContentVersion) return;
-    setError(null);
-    setBusy(false);
-  }, [renderedLogicalId, renderedContentVersion]);
-
-  const handleDecision = useCallback(async (decision: 'allow' | 'deny') => {
-    if (!permission || !renderedLogicalId || !renderedContentVersion || busy) return;
-    // Synchronous per-request in-flight guard surviving same-content snapshot refreshes (#5261).
-    if (inFlightRef.current.has(renderedContentVersion)) return;
-    // Revalidate live logical identity, reviewed content version, route, truncation and host digest at click time (#5261).
-    const check = revalidatePermissionAtClick({
-      agentId,
-      rendered: permission,
-      renderedLogicalId,
-      renderedContentVersion,
-      decision,
-      reviewed,
-    });
-    if (check.status === 'rejected') {
-      setError(check.error);
-      return;
-    }
-    inFlightRef.current.add(renderedContentVersion);
-    setBusy(true);
-    setError(null);
-    try {
-      const outcome = check.reviewedDigest
-        ? await resolve(agentId, check.live.requestId, decision, check.reviewedDigest)
-        : await resolve(agentId, check.live.requestId, decision);
-      if (outcome.status === 'rejected') setError(explainRejection(outcome.reason));
-    } catch (err) {
-      setError(isRemoteAgentId(agentId) && err instanceof Error ? err.message : 'Could not reach the agent to send that decision.');
-    } finally {
-      inFlightRef.current.delete(renderedContentVersion);
-      setBusy(false);
-    }
-  }, [permission, renderedLogicalId, renderedContentVersion, busy, resolve, agentId, reviewed]);
-
-  const displayedError = error ?? reviewError;
+  const now = useNow(!!permission, 1000, permission?.requestId);
 
   if (!permission) {
     // Surface the tail of a refused decision even after the prompt clears.
@@ -229,7 +153,7 @@ export function DurablePermissionPrompt({ agentId }: Props) {
         <div className="flex items-center justify-end gap-2">
           <button
             className="px-2.5 py-1 text-xs rounded border border-surface-1 text-ctp-subtext0 hover:bg-surface-1 hover:text-ctp-text transition-colors disabled:opacity-50"
-            onClick={() => handleDecision('deny')}
+            onClick={() => void decide('deny')}
             disabled={busy}
             data-testid="durable-permission-deny"
           >
@@ -237,7 +161,7 @@ export function DurablePermissionPrompt({ agentId }: Props) {
           </button>
           <button
             className="px-2.5 py-1 text-xs rounded bg-ctp-accent text-ctp-on-accent hover:bg-ctp-accent/80 transition-colors disabled:opacity-50"
-            onClick={() => handleDecision('allow')}
+            onClick={() => void decide('allow')}
             disabled={busy || needsFullReview && !reviewed}
             data-testid="durable-permission-approve"
           >

@@ -368,19 +368,6 @@ export interface SessionCapable {
   hasSessionInStore?(sessionId: string, stateDir: string): Promise<boolean | undefined>;
 }
 
-/**
- * Providers that consume the `agentFile` / `agentSource` SpawnOpts to load a
- * named CLI agent definition from a source directory.  Currently only Copilot
- * CLI implements this; other providers silently ignore those fields.
- *
- * The single helper produces the args used by both the PTY path (via
- * `buildSpawnCommand`), so the flag-construction logic lives in exactly one
- * place per provider.
- */
-export interface AgentFileCapable {
-  buildAgentFileArgs(opts: { agentFile?: string; agentSource?: string }): string[];
-}
-
 // ── Type Guards ─────────────────────────────────────────────────────────────
 
 /** Check if a provider supports hooks (writeHooksConfig, parseHookEvent) */
@@ -401,24 +388,10 @@ export function isSessionCapable(provider: OrchestratorProvider): provider is Or
     && typeof (provider as unknown as SessionCapable).listSessions === 'function';
 }
 
-/** Check if a provider consumes agentFile / agentSource (e.g. Copilot CLI's --agent / --source) */
-export function isAgentFileCapable(provider: OrchestratorProvider): provider is OrchestratorProvider & AgentFileCapable {
-  return typeof (provider as unknown as AgentFileCapable).buildAgentFileArgs === 'function';
-}
-
 type CapabilityCarrier = {
   getCapabilities?: () => Partial<ProviderCapabilities>;
   capabilities?: Partial<ProviderCapabilities>;
 };
-
-export function supportsPositionalMission(provider: OrchestratorProvider | CapabilityCarrier): boolean {
-  const anyProvider = provider as Partial<CapabilityCarrier> & Partial<OrchestratorProvider>;
-  const caps = typeof anyProvider.getCapabilities === 'function'
-    ? anyProvider.getCapabilities()
-    : anyProvider.capabilities;
-  if (caps?.supportsPositionalMission !== undefined) return !!caps.supportsPositionalMission;
-  return typeof anyProvider.id === 'string' && anyProvider.id === 'claude-code';
-}
 
 export function supportsAutoResumeAfterUpdate(provider: OrchestratorProvider | CapabilityCarrier): boolean {
   const anyProvider = provider as Partial<CapabilityCarrier> & Partial<OrchestratorProvider>;

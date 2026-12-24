@@ -4,7 +4,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   GIT_POLL_INTERVAL_MS, createGitTarget, refreshGitStatus, resetGitStatusPolls, subscribeGitStatus, type GitTarget,
 } from './git-status-poll';
-import { SidebarPanel } from './main';
 import { GitCanvasWidget } from './GitCanvasWidget';
 import type { RemoteGitOps } from './remote-git';
 import { createMockAPI } from '../../testing';
@@ -150,20 +149,18 @@ describe('Git target identity', () => {
     expect(key('', 'p1')).not.toBe(key('', 'p2'));
   });
 
-  it('separates hosts, projects, worktrees, agents, blocked selections and local folders', () => {
+  it('separates hosts, projects, worktrees, agents and local folders', () => {
     const project = 'remote||a||project';
     const keys = [
       key('/repo', 'p1'),
       key('/repo', project),
       key('/repo', 'remote||b||project'),
       key('/repo', 'remote||a||other'),
-      key('/repo', project, undefined, false, wt('1')),
-      key('/repo', project, undefined, false, wt('2')),
+      key('/repo', project, undefined, wt('1')),
+      key('/repo', project, undefined, wt('2')),
       key('/repo', project, 'remote||a||agent'),
       key('/repo', project, 'remote||a||other-agent'),
       key('/elsewhere', project, 'remote||a||agent'),
-      key('/repo', project, undefined, true),
-      key('/repo', 'p1', undefined, true),
     ];
     expect(new Set(keys).size).toBe(keys.length);
   });
@@ -171,22 +168,22 @@ describe('Git target identity', () => {
   it('shares a remote root or worktree when only the unsent path differs', () => {
     const project = 'remote||a||project';
     expect(key('__remote__', project)).toBe(key('/repo', project));
-    expect(key('__remote__', project, undefined, false, wt('1'))).toBe(key('/repo', project, undefined, false, wt('1')));
+    expect(key('__remote__', project, undefined, wt('1'))).toBe(key('/repo', project, undefined, wt('1')));
   });
 });
 
-describe('Git tab and canvas card on one folder', () => {
+describe('two Git canvas cards on one folder', () => {
   it('read status once per interval between them, until both are gone', async () => {
     const info = vi.spyOn(window.clubhouse.git, 'info').mockResolvedValue(clean);
-    vi.spyOn(window.clubhouse.git, 'log').mockResolvedValue([]);
     const api = createMockAPI({
       context: { mode: 'project', projectId: 'shared-poll', projectPath: '/shared-poll' },
       projects: { list: () => [{ id: 'shared-poll', name: 'Project', path: '/shared-poll' }], getActive: () => null },
     });
-    const tab = render(React.createElement(SidebarPanel, { api }));
-    const card = render(React.createElement(GitCanvasWidget, {
-      widgetId: 'w', api, metadata: { projectId: 'shared-poll' }, onUpdateMetadata: vi.fn(), size: { width: 800, height: 600 },
+    const renderCard = (widgetId: string) => render(React.createElement(GitCanvasWidget, {
+      widgetId, api, metadata: { projectId: 'shared-poll' }, onUpdateMetadata: vi.fn(), size: { width: 800, height: 600 },
     }));
+    const other = renderCard('w1');
+    const card = renderCard('w2');
     await act(async () => { await flush(); });
     expect(card.container).toHaveTextContent('Working tree clean');
 
@@ -194,7 +191,7 @@ describe('Git tab and canvas card on one folder', () => {
     await act(async () => { await tick(); });
     expect(info).toHaveBeenCalledTimes(1);
 
-    tab.unmount();
+    other.unmount();
     await act(async () => { await tick(); });
     expect(info).toHaveBeenCalledTimes(2);
 

@@ -5,6 +5,7 @@ import { RemoteAgentDetailsView } from './details/RemoteAgentDetailsView';
 import { CardNote } from './details/DetailsCard';
 import { DISPATCHER_PROJECT_ID } from '../../../shared/dispatcher-types';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { readThen } from '../../hooks/useRead';
 import { ATTR, tel } from '../../telemetry';
 import { Agent } from '../../../shared/types';
 import { providerDescriptor } from '../../../shared/providers/descriptors';
@@ -105,14 +106,14 @@ export function SleepingAgent({ agent, details = false }: {
   const [remoteWakeView, setRemoteWakeView] = useState<{ key: string; nextRuntime: 'chat' | 'terminal' | null; loading: boolean }>({ key: remoteWakeKey, nextRuntime: null, loading: true });
   useEffect(() => {
     if (!remoteParts || agent.kind !== 'durable') return;
-    let current = true;
     setRemoteWakeView((previous) => previous.key === remoteWakeKey && previous.nextRuntime !== null
       ? previous : { key: remoteWakeKey, nextRuntime: null, loading: true });
-    Promise.resolve().then(() => window.clubhouse.annexClient.runtimeInfo(remoteParts.satelliteId, remoteParts.agentId)).then((value) => {
+    return readThen(async () => {
+      const value = await window.clubhouse.annexClient.runtimeInfo(remoteParts.satelliteId, remoteParts.agentId);
       if (!isAgentRuntimeInfo(value, remoteParts.agentId)) throw new Error('The host next-wake runtime is unavailable.');
-      if (current) setRemoteWakeView({ key: remoteWakeKey, nextRuntime: value.nextRuntime, loading: false });
-    }).catch(() => { if (current) setRemoteWakeView({ key: remoteWakeKey, nextRuntime: null, loading: false }); });
-    return () => { current = false; };
+      return value.nextRuntime;
+    }, (nextRuntime) => setRemoteWakeView({ key: remoteWakeKey, nextRuntime, loading: false }),
+    () => setRemoteWakeView({ key: remoteWakeKey, nextRuntime: null, loading: false }));
   }, [remoteParts, agent.kind, remoteWakeKey, remoteReceipt]);
   // Use the agent's own project, not the globally-active project. The
   // Dispatcher (#2538) has its folder instead.
@@ -560,6 +561,3 @@ function LastSession({ info, branch, baseDir, onBrowse }: {
     </section>
   );
 }
-
-// Re-export with old name for backwards compatibility during migration
-export { SleepingAgent as SleepingClaude };

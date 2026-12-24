@@ -30,6 +30,8 @@ import { randomUUID } from 'crypto';
 import * as fsp from 'fs/promises';
 import * as path from 'path';
 import { replaceFile } from '../../util/atomic-file';
+import { orIfMissing } from '../../util/missing-file';
+import { keyedSerialQueue } from '../../util/serial-queue';
 import {
   ASSET_CATALOG_VERSION,
   type AssetCatalogErrorCode,
@@ -47,7 +49,7 @@ import {
 } from '../../../shared/asset-catalog-types';
 import { persist } from '../../telemetry/persist';
 import { getBaseDirPath } from '../base-dir';
-import { appLog } from '../log-service';
+import { logFailure } from '../log-failure';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { appendSettingsAudit, auditChanged, currentSettingsOrigin, withSettingsSurface } from '../settings-audit';
 import { canonicalHash } from './canonical-hash';
@@ -96,7 +98,7 @@ const INDEX_FILE = 'catalog.json';
  * One turn at a time per catalog, in this process. Other processes are kept out by
  * the app's single-instance lock, and a dev build's base dir differs from a packaged one's.
  */
-const writeQueues = new Map<string, Promise<unknown>>();
+const inTurn = keyedSerialQueue();
 function emptyIndex(): CatalogIndex {
   return { version: ASSET_CATALOG_VERSION, assets: {}, compositions: {}, runs: {} };
 }
@@ -178,11 +180,6 @@ export function createAssetCatalogStore(options: AssetCatalogStoreOptions) {
 
   // By directory, not by instance: two stores on one catalog take turns, so neither commits over the other.
   const queueKey = path.resolve(dir);
-  const serial = <T>(fn: () => Promise<T>): Promise<T> => {
-    const run = (writeQueues.get(queueKey) ?? Promise.resolve()).catch((): void => undefined).then(fn);
-    writeQueues.set(queueKey, run.catch((): void => undefined));
-    return run;
-  };
 
   async function writeCatalogFile(file: string, body: string, beforeCommit?: () => Promise<void>, precondition?: NativeWritePrecondition): Promise<void> {
     precondition?.check(); precondition?.effect();
@@ -272,6 +269,17 @@ export function createAssetCatalogStore(options: AssetCatalogStoreOptions) {
     return entry;
   }
 
+  /** A live entry the caller may change: not built in, still at the revision they saw. A plugin needs the guarded path. */
+  function getEditableEntry(index: CatalogIndex, input: { assetId: string; expectedRevision: number }, guardedWrite: boolean): CatalogEntry {
+    const entry = getLiveEntry(index, input.assetId);
+    if (entry.kind === 'plugin' && !guardedWrite) throw new AssetCatalogError('invalid_payload');
+    if (entry.source.kind === 'builtin') throw new AssetCatalogError('builtin_read_only', { assetId: entry.id });
+    if (input.expectedRevision !== entry.headRevision) {
+      throw new AssetCatalogError('stale_revision', { assetId: entry.id, expected: input.expectedRevision, current: entry.headRevision });
+    }
+    return entry;
+  }
+
   function validated(kind: AssetKind, raw: unknown, source: AssetSource): { payload: AssetPayload; projection: AssetProjection } {
     const result = validatePayload(kind, raw, source.kind === 'builtin');
     if (result.ok === false) throw new AssetCatalogError('invalid_payload', { issues: result.issues });
@@ -296,32 +304,27 @@ export function createAssetCatalogStore(options: AssetCatalogStoreOptions) {
   }
 
   /** The write has committed by now, so a failed record of it can't report the write as failed. */
-  async function auditCommitted(scope: 'app' | 'agent', key: string, targetId: string): Promise<void> {
+  async function auditCommitted(key: string, targetId: string): Promise<void> {
     try {
-      await auditChanged(scope, key, targetId);
+      await auditChanged('app', key, targetId);
     } catch (err) {
       // telemetry-exempt: the change it describes has happened, and the log says the record is missing
-      appLog('core:asset-catalog', 'warn', 'Could not record a committed catalog write', {
-        meta: { key, targetId, error: err instanceof Error ? err.message : String(err) },
-      });
+      logFailure('core:asset-catalog', 'Could not record a committed catalog write', err, { key, targetId });
     }
   }
 
-  /** Runs a write, recording the refusal if it's refused. Agents are stopped first. */
-  async function guarded<T>(
-    audit: { scope: 'app' | 'agent'; key: string; targetId?: string },
-    fn: () => Promise<T>,
-  ): Promise<T> {
+  /** Runs a write in its turn, recording the refusal if it's refused. Agents are stopped first. */
+  async function guarded<T>(key: string, assetId: string | undefined, fn: () => Promise<T>): Promise<T> {
     try {
       if (!isUserWritePermitted()) throw new AssetCatalogError('agent_not_permitted');
-      return await fn();
+      return await inTurn(queueKey, fn);
     } catch (err) {
       if (err instanceof AssetCatalogError) {
         await appendSettingsAudit({
           ...currentSettingsOrigin(),
-          scope: audit.scope,
-          key: audit.key,
-          ...(audit.targetId && { targetId: audit.targetId }),
+          scope: 'app',
+          key,
+          ...(isAssetId(assetId) && { targetId: assetId }),
           outcome: 'refused',
           code: err.code,
         });
@@ -373,14 +376,7 @@ export function createAssetCatalogStore(options: AssetCatalogStoreOptions) {
    * leaves files that nothing reads.
    */
   async function sweepUnlocked(index: CatalogIndex): Promise<void> {
-    const list = async (at: string): Promise<string[]> => {
-      try {
-        return await fsp.readdir(at);
-      } catch (err) {
-        if ((err as NodeJS.ErrnoException).code === 'ENOENT') return [];
-        throw err;
-      }
-    };
+    const list = (at: string): Promise<string[]> => orIfMissing(fsp.readdir(at), []);
     for (const name of await list(dir)) {
       if (name.startsWith(`${INDEX_FILE}.tmp.`)) await fsp.rm(path.join(dir, name), { force: true });
     }
@@ -403,14 +399,29 @@ export function createAssetCatalogStore(options: AssetCatalogStoreOptions) {
       await sweepUnlocked(index);
     } catch (err) {
       // telemetry-exempt: the write has committed; leftovers are unread and the next sweep gets them
-      appLog('core:asset-catalog', 'warn', 'Could not remove unreferenced catalog files', {
-        meta: { error: err instanceof Error ? err.message : String(err) },
-      });
+      logFailure('core:asset-catalog', 'Could not remove unreferenced catalog files', err);
     }
   }
 
+  /** Put an asset's new entry in the index, and record the change under `auditKey`. */
+  async function commitEntry(index: CatalogIndex, entry: CatalogEntry, auditKey: string, beforeCommit?: () => Promise<void>, precondition?: AssetCatalogWritePrecondition): Promise<CatalogEntry> {
+    await commitIndex({ ...index, assets: { ...index.assets, [entry.id]: entry } }, beforeCommit, precondition);
+    noteCatalogCommit(precondition, entry);
+    await auditCommitted(auditKey, entry.id);
+    return entry;
+  }
+
+  async function commitDeletion(index: CatalogIndex, entry: CatalogEntry, beforeCommit?: () => Promise<void>, precondition?: AssetCatalogWritePrecondition): Promise<void> {
+    // A copy going can free what its origin kept for it, so tombstones are looked at again.
+    const next = pruneTombstones(tombstoned(index, entry, now()));
+    await commitIndex(next, beforeCommit, precondition);
+    noteCatalogCommit(precondition, entry);
+    await auditCommitted(`assetCatalog.${entry.kind}.deleted`, entry.id);
+    await sweepAfterCommit(next);
+  }
+
   function installBuiltin(input: BuiltinInstall): Promise<CatalogEntry> {
-    return guarded({ scope: 'app', key: 'assetCatalog.builtin', targetId: isAssetId(input.assetId) ? input.assetId : undefined }, () => serial(async () => {
+    return guarded('assetCatalog.builtin', input.assetId, async () => {
       if (currentSettingsOrigin().surface !== 'system') throw new AssetCatalogError('agent_not_permitted');
       const source: AssetSource = { kind: 'builtin', builtinId: input.builtinId };
       const issues = [...nameIssues(input.name), ...sourceIssues(source, true)];
@@ -432,14 +443,12 @@ export function createAssetCatalogStore(options: AssetCatalogStoreOptions) {
         ? { ...revived, name: input.name, headRevision: record.revision, revisions: [...revived.revisions, record] }
         : { id: input.assetId, kind: input.kind, name: input.name, owner, source, createdAt: savedAt, headRevision: record.revision, revisions: [record] };
       await writeRevisionFile(entry, record, payload);
-      await commitIndex({ ...index, assets: { ...index.assets, [entry.id]: entry } });
-      await auditCommitted('app', 'assetCatalog.builtin', entry.id);
-      return entry;
-    }));
+      return commitEntry(index, entry, 'assetCatalog.builtin');
+    });
   }
 
   function removeBuiltin(input: { assetId: string; expectedRevision: number }): Promise<void> {
-    return guarded({ scope: 'app', key: 'assetCatalog.builtin', targetId: isAssetId(input.assetId) ? input.assetId : undefined }, () => serial(async () => {
+    return guarded('assetCatalog.builtin', input.assetId, async () => {
       if (currentSettingsOrigin().surface !== 'system') throw new AssetCatalogError('agent_not_permitted');
       const index = await loadIndex();
       const entry = getLiveEntry(index, input.assetId);
@@ -447,11 +456,8 @@ export function createAssetCatalogStore(options: AssetCatalogStoreOptions) {
       if (input.expectedRevision !== entry.headRevision) {
         throw new AssetCatalogError('stale_revision', { assetId: entry.id, expected: input.expectedRevision, current: entry.headRevision });
       }
-      const next = pruneTombstones(tombstoned(index, entry, now()));
-      await commitIndex(next);
-      await auditCommitted('app', `assetCatalog.${entry.kind}.deleted`, entry.id);
-      await sweepAfterCommit(next);
-    }));
+      await commitDeletion(index, entry);
+    });
   }
 
   const api = {
@@ -473,7 +479,7 @@ export function createAssetCatalogStore(options: AssetCatalogStoreOptions) {
 
     /** Save a new asset, unassigned. A main-only guard runs after queued/payload work, before every index rename attempt. */
     createAsset(input: { kind: AssetKind; name: string; payload: unknown; source?: AssetSource; owner?: AssetOwner }, beforeCommit?: () => Promise<void>, precondition?: AssetCatalogWritePrecondition): Promise<CatalogEntry> {
-      return guarded({ scope: 'app', key: `assetCatalog.${input.kind}` }, () => serial(async () => {
+      return guarded(`assetCatalog.${input.kind}`, undefined, async () => {
         const source = input.source ?? { kind: 'user' as const };
         const owner = input.owner ?? { kind: 'library' as const };
         const issues = [...nameIssues(input.name), ...sourceIssues(source), ...ownerIssues(owner)];
@@ -496,11 +502,8 @@ export function createAssetCatalogStore(options: AssetCatalogStoreOptions) {
           revisions: [record],
         };
         await writeRevisionFile(entry, record, payload, precondition);
-        await commitIndex({ ...index, assets: { ...index.assets, [entry.id]: entry } }, beforeCommit, precondition);
-        noteCatalogCommit(precondition, entry);
-        await auditCommitted('app', `assetCatalog.${entry.kind}.created`, entry.id);
-        return entry;
-      }));
+        return commitEntry(index, entry, `assetCatalog.${entry.kind}.created`, beforeCommit, precondition);
+      });
     },
 
     /** Publish children first and the composite last, in one index commit. Failed staging leaves no visible partial bundle. */
@@ -512,7 +515,7 @@ export function createAssetCatalogStore(options: AssetCatalogStoreOptions) {
       constituentOrder?: string[];
       children: Array<{ assetId?: string; key: string; kind: 'skill' | 'rule' | 'mcp' | 'hook'; name: string; payload: AssetPayloadByKind['skill' | 'rule' | 'mcp' | 'hook'] }>;
     }, beforeCommit?: () => Promise<void>, precondition?: AssetCatalogWritePrecondition): Promise<CatalogEntry> {
-      return guarded({ scope: 'app', key: 'assetCatalog.plugin' }, () => serial(async () => {
+      return guarded('assetCatalog.plugin', undefined, async () => {
         requireValidName(input.name);
         if (!safePluginMetadata(input.name)) throw new AssetCatalogError('invalid_payload');
         if (sourceIssues(input.source).length) throw new AssetCatalogError('invalid_payload');
@@ -550,67 +553,45 @@ export function createAssetCatalogStore(options: AssetCatalogStoreOptions) {
         for (const { entry, payload } of staged) await writeRevisionFile(entry, entry.revisions[entry.revisions.length - 1], payload);
         await checkPinnedChildren({ ...index, assets }, 'plugin', staged[staged.length - 1].payload);
         await commitIndex({ ...index, assets }, beforeCommit, precondition);
-        await auditCommitted('app', 'assetCatalog.plugin.created', plugin.id);
+        await auditCommitted('assetCatalog.plugin.created', plugin.id);
         return plugin;
-      }));
+      });
     },
 
     /** Save a new immutable revision, which becomes the latest. There's no separate publish step. */
     saveRevision(input: { assetId: string; expectedRevision: number; payload: unknown }, precondition?: AssetCatalogWritePrecondition, beforeCommit?: () => Promise<void>): Promise<CatalogEntry> {
-      return guarded({ scope: 'app', key: 'assetCatalog.revision', targetId: isAssetId(input.assetId) ? input.assetId : undefined }, () => serial(async () => {
+      return guarded('assetCatalog.revision', input.assetId, async () => {
         const index = await loadIndex();
-        const entry = getLiveEntry(index, input.assetId);
-        if (entry.kind === 'plugin' && (!beforeCommit || !precondition)) throw new AssetCatalogError('invalid_payload');
-        if (entry.source.kind === 'builtin') throw new AssetCatalogError('builtin_read_only', { assetId: entry.id });
-        if (input.expectedRevision !== entry.headRevision) {
-          throw new AssetCatalogError('stale_revision', { assetId: entry.id, expected: input.expectedRevision, current: entry.headRevision });
-        }
+        const entry = getEditableEntry(index, input, !!beforeCommit && !!precondition);
         const { payload, projection } = validated(entry.kind, input.payload, entry.source);
         await checkPinnedChildren(index, entry.kind, payload);
         const record: AssetRevisionRecord = { revision: entry.headRevision + 1, savedAt: now(), contentHash: canonicalHash(payload), projection };
 
         const updated: CatalogEntry = { ...entry, headRevision: record.revision, revisions: [...entry.revisions, record] };
         await writeRevisionFile(entry, record, payload, precondition);
-        await commitIndex({ ...index, assets: { ...index.assets, [entry.id]: updated } }, beforeCommit, precondition);
-        noteCatalogCommit(precondition, updated);
-        await auditCommitted('app', `assetCatalog.${entry.kind}.revision`, entry.id);
-        return updated;
-      }));
+        return commitEntry(index, updated, `assetCatalog.${entry.kind}.revision`, beforeCommit, precondition);
+      });
     },
 
     /** Change the display name. References are by id and destinations come from the payload, so neither moves. */
     renameAsset(input: { assetId: string; expectedName: string; name: string }, precondition?: AssetCatalogWritePrecondition): Promise<CatalogEntry> {
-      return guarded({ scope: 'app', key: 'assetCatalog.name', targetId: isAssetId(input.assetId) ? input.assetId : undefined }, () => serial(async () => {
+      return guarded('assetCatalog.name', input.assetId, async () => {
         requireValidName(input.name);
         const index = await loadIndex();
         const entry = getLiveEntry(index, input.assetId);
         if (entry.source.kind === 'builtin') throw new AssetCatalogError('builtin_read_only', { assetId: entry.id });
         if (entry.name !== input.expectedName) throw new AssetCatalogError('stale_name', { assetId: entry.id });
-        const updated: CatalogEntry = { ...entry, name: input.name };
-        await commitIndex({ ...index, assets: { ...index.assets, [entry.id]: updated } }, undefined, precondition);
-        noteCatalogCommit(precondition, updated);
-        await auditCommitted('app', `assetCatalog.${entry.kind}.name`, entry.id);
-        return updated;
-      }));
+        return commitEntry(index, { ...entry, name: input.name }, `assetCatalog.${entry.kind}.name`, undefined, precondition);
+      });
     },
 
     /** Delete an asset. A revision a copy's origin names stays readable; the rest of its payloads go. */
     deleteAsset(input: { assetId: string; expectedRevision: number }, precondition?: AssetCatalogWritePrecondition, beforeCommit?: () => Promise<void>): Promise<void> {
-      return guarded({ scope: 'app', key: 'assetCatalog.delete', targetId: isAssetId(input.assetId) ? input.assetId : undefined }, () => serial(async () => {
+      return guarded('assetCatalog.delete', input.assetId, async () => {
         const index = await loadIndex();
-        const entry = getLiveEntry(index, input.assetId);
-        if (entry.kind === 'plugin' && (!beforeCommit || !precondition)) throw new AssetCatalogError('invalid_payload');
-        if (entry.source.kind === 'builtin') throw new AssetCatalogError('builtin_read_only', { assetId: entry.id });
-        if (input.expectedRevision !== entry.headRevision) {
-          throw new AssetCatalogError('stale_revision', { assetId: entry.id, expected: input.expectedRevision, current: entry.headRevision });
-        }
-        // A copy going can free what its origin kept for it, so tombstones are looked at again.
-        const next = pruneTombstones(tombstoned(index, entry, now()));
-        await commitIndex(next, beforeCommit, precondition);
-        noteCatalogCommit(precondition, entry);
-        await auditCommitted('app', `assetCatalog.${entry.kind}.deleted`, entry.id);
-        await sweepAfterCommit(next);
-      }));
+        const entry = getEditableEntry(index, input, !!beforeCommit && !!precondition);
+        await commitDeletion(index, entry, beforeCommit, precondition);
+      });
     },
   };
   builtinInstallers.set(api, installBuiltin);

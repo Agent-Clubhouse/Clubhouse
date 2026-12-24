@@ -6,7 +6,8 @@ import { missingEnvReason } from '../../../../shared/mcp-start-problems';
 import { useManagedStatus } from '../../managed/managedApi';
 import { useMcpBindingStore, type McpBindingEntry } from '../../../stores/mcpBindingStore';
 import { isRemoteProjectId } from '../../../stores/remoteProjectStore';
-import { CardNote, DetailsCard } from './DetailsCard';
+import { KIND_WORD } from '../helpers/ConnectionsCard';
+import { CardNote, EmbeddedCard } from './DetailsCard';
 import { dispatcherAgentDisplayName, useDispatcherStore } from '../../dispatcher/dispatcherStore';
 
 /**
@@ -131,14 +132,6 @@ function useAgentBindings(agentId: string): McpBindingEntry[] {
   return mine.length ? mine : EMPTY_BINDINGS;
 }
 
-const KIND_WORD: Record<McpBindingEntry['targetKind'], string> = {
-  agent: 'agent',
-  browser: 'browser',
-  terminal: 'terminal',
-  'group-project': 'group project',
-  plugin: 'plugin',
-};
-
 function StatusMark({ status }: { status: McpRowStatus }) {
   const fill = status === 'connected' ? 'bg-ctp-success'
     : status === 'needs_auth' ? 'bg-ctp-warning'
@@ -163,7 +156,7 @@ export function McpServerRow({ row }: { row: McpRow }) {
   );
 }
 
-export function McpCard({ agent, projectPath, live, spawnedAt, refreshKey, open, onToggle, embedded }: {
+export function McpCard({ agent, projectPath, live, spawnedAt, refreshKey, open }: {
   agent: Agent;
   /** For a managed agent's start problems (missing variables), from its managed status. */
   projectPath?: string;
@@ -172,10 +165,8 @@ export function McpCard({ agent, projectPath, live, spawnedAt, refreshKey, open,
   spawnedAt: number | undefined;
   refreshKey: unknown;
   open: boolean;
-  onToggle: () => void;
-  embedded?: boolean;
 }) {
-  // Opening the card checks again, so a handshake since the last turn shows up.
+  // Opening the card this is in checks again, so a handshake since the last turn shows up.
   const clubhouse = useClubhouseMcpConnection(agent, spawnedAt, `${String(refreshKey)}:${open}`);
   const dispatcher = useDispatcherStore((s) => s.state);
   // The Dispatcher's own card shows its connection, so it isn't repeated here.
@@ -194,7 +185,7 @@ export function McpCard({ agent, projectPath, live, spawnedAt, refreshKey, open,
   }
 
   return (
-    <DetailsCard id="mcp" title="MCP servers" summary={mcpSummary(rows, configuredOnly)} open={open} onToggle={onToggle} embedded={embedded}>
+    <EmbeddedCard id="mcp" title="MCP servers" summary={mcpSummary(rows, configuredOnly)}>
       {rows.length > 0 && (
         <ul className="flex flex-col">
           {rows.map((r) => <McpServerRow key={r.name} row={r} />)}
@@ -219,6 +210,6 @@ export function McpCard({ agent, projectPath, live, spawnedAt, refreshKey, open,
         </>
       )}
       {note && <CardNote>{note}</CardNote>}
-    </DetailsCard>
+    </EmbeddedCard>
   );
 }

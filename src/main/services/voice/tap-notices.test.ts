@@ -32,7 +32,6 @@ describe('tap notices', () => {
     const tap = notices();
     const first = tap.takeLine();
     expect(tap.pendingCount()).toBe(20);
-    tap.deferLine(first!);
     expect(tap.takeLine()).toBe(first);
   });
 

@@ -1,4 +1,4 @@
-import { useEffect, useCallback, useState, useSyncExternalStore } from 'react';
+import { useEffect, useState, useSyncExternalStore } from 'react';
 import {
   useKeyboardShortcutsStore,
   formatBinding,
@@ -8,10 +8,8 @@ import {
 import { pluginHotkeyRegistry, PluginShortcut } from '../../plugins/plugin-hotkeys';
 import { usePluginStore } from '../../plugins/plugin-store';
 import { useClipboardSettingsStore } from '../../stores/clipboardSettingsStore';
-import { Toggle } from '../../components/Toggle';
-import { SettingsPage, SettingsSection, SettingsField } from './SettingsLayout';
+import { SettingsPage, SettingsSection, SettingsToggleField } from './SettingsLayout';
 import { Button } from '../../components/Button';
-import { isNewChromeEnabled } from '../../chrome/chromeFlag';
 
 const ROW = 'flex items-center gap-3 min-h-[30px] py-1 border-t border-surface-0';
 const KBD = 'inline-flex items-center px-1.5 h-5 rounded border border-surface-1 text-xs font-mono text-ctp-subtext1';
@@ -29,6 +27,56 @@ function ResetIcon() {
 
 const RESET_BUTTON = 'w-5 h-5 inline-flex items-center justify-center rounded text-ctp-overlay1 hover:text-ctp-text hover:bg-surface-0 cursor-pointer focus-ring';
 
+/** A binding you click to record a new one, with a reset once it differs from the default. */
+function BindingControl({ binding, isModified, isEditing, onEdit, onStop, onRecord, onReset }: {
+  binding: string;
+  isModified: boolean;
+  isEditing: boolean;
+  onEdit: () => void;
+  onStop: () => void;
+  onRecord: (binding: string) => void;
+  onReset: () => void;
+}) {
+  useEffect(() => {
+    if (!isEditing) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (e.key === 'Escape') {
+        onStop();
+        return;
+      }
+      const recorded = eventToBinding(e);
+      if (recorded) onRecord(recorded);
+    };
+    window.addEventListener('keydown', handleKeyDown, true);
+    return () => window.removeEventListener('keydown', handleKeyDown, true);
+  }, [isEditing, onStop, onRecord]);
+
+  return (
+    <div className="flex-shrink-0 flex items-center gap-1.5">
+      {isModified && !isEditing && (
+        <button
+          type="button"
+          onClick={onReset}
+          className={RESET_BUTTON}
+          title="Reset to default"
+          aria-label="Reset to default"
+        >
+          <ResetIcon />
+        </button>
+      )}
+      {isEditing ? (
+        <span className={RECORDING}>Press a key combo…</span>
+      ) : (
+        <button type="button" onClick={onEdit} className={KBD_BUTTON}>
+          {binding ? formatBinding(binding) : 'Unbound'}
+        </button>
+      )}
+    </div>
+  );
+}
+
 function ShortcutRow({ shortcut }: { shortcut: ShortcutDefinition }) {
   const editingId = useKeyboardShortcutsStore((s) => s.editingId);
   const startEditing = useKeyboardShortcutsStore((s) => s.startEditing);
@@ -37,32 +85,6 @@ function ShortcutRow({ shortcut }: { shortcut: ShortcutDefinition }) {
   const resetBinding = useKeyboardShortcutsStore((s) => s.resetBinding);
 
   const conflictLabel = useKeyboardShortcutsStore((s) => (shortcut.conflictWith ? s.shortcuts[shortcut.conflictWith]?.label : undefined));
-
-  const isEditing = editingId === shortcut.id;
-  // An action left unbound by a conflict is not "modified"; there is nothing of its own to reset.
-  const isModified = !shortcut.conflictWith && shortcut.currentBinding !== shortcut.defaultBinding;
-
-  const handleKeyDown = useCallback(
-    (e: KeyboardEvent) => {
-      e.preventDefault();
-      e.stopPropagation();
-      if (e.key === 'Escape') {
-        stopEditing();
-        return;
-      }
-      const binding = eventToBinding(e);
-      if (binding) {
-        setBinding(shortcut.id, binding);
-      }
-    },
-    [shortcut.id, setBinding, stopEditing],
-  );
-
-  useEffect(() => {
-    if (!isEditing) return;
-    window.addEventListener('keydown', handleKeyDown, true);
-    return () => window.removeEventListener('keydown', handleKeyDown, true);
-  }, [isEditing, handleKeyDown]);
 
   return (
     <div className={ROW} data-testid={`shortcut-row-${shortcut.id}`}>
@@ -74,80 +96,37 @@ function ShortcutRow({ shortcut }: { shortcut: ShortcutDefinition }) {
           </span>
         )}
       </span>
-      <div className="flex-shrink-0 flex items-center gap-1.5">
-        {isModified && !isEditing && (
-          <button
-            type="button"
-            onClick={() => resetBinding(shortcut.id)}
-            className={RESET_BUTTON}
-            title="Reset to default"
-            aria-label="Reset to default"
-          >
-            <ResetIcon />
-          </button>
-        )}
-        {isEditing ? (
-          <span className={RECORDING}>Press a key combo…</span>
-        ) : (
-          <button type="button" onClick={() => startEditing(shortcut.id)} className={KBD_BUTTON}>
-            {shortcut.currentBinding ? formatBinding(shortcut.currentBinding) : 'Unbound'}
-          </button>
-        )}
-      </div>
+      <BindingControl
+        binding={shortcut.currentBinding}
+        // An action left unbound by a conflict is not "modified"; there is nothing of its own to reset.
+        isModified={!shortcut.conflictWith && shortcut.currentBinding !== shortcut.defaultBinding}
+        isEditing={editingId === shortcut.id}
+        onEdit={() => startEditing(shortcut.id)}
+        onStop={stopEditing}
+        onRecord={(binding) => setBinding(shortcut.id, binding)}
+        onReset={() => resetBinding(shortcut.id)}
+      />
     </div>
   );
 }
 
 function PluginShortcutRow({ shortcut }: { shortcut: PluginShortcut }) {
   const [isEditing, setIsEditing] = useState(false);
-  const isModified = shortcut.currentBinding !== shortcut.defaultBinding;
-
-  const handleKeyDown = useCallback(
-    (e: KeyboardEvent) => {
-      e.preventDefault();
-      e.stopPropagation();
-      if (e.key === 'Escape') {
-        setIsEditing(false);
-        return;
-      }
-      const binding = eventToBinding(e);
-      if (binding) {
-        pluginHotkeyRegistry.setBinding(shortcut.fullCommandId, binding);
-        setIsEditing(false);
-      }
-    },
-    [shortcut.fullCommandId],
-  );
-
-  useEffect(() => {
-    if (!isEditing) return;
-    window.addEventListener('keydown', handleKeyDown, true);
-    return () => window.removeEventListener('keydown', handleKeyDown, true);
-  }, [isEditing, handleKeyDown]);
-
   return (
     <div className={ROW}>
       <span className="flex-1 min-w-0 text-[13px] text-ctp-text">{shortcut.title}</span>
-      <div className="flex-shrink-0 flex items-center gap-1.5">
-        {isModified && !isEditing && (
-          <button
-            type="button"
-            onClick={() => pluginHotkeyRegistry.resetBinding(shortcut.fullCommandId)}
-            className={RESET_BUTTON}
-            title="Reset to default"
-            aria-label="Reset to default"
-          >
-            <ResetIcon />
-          </button>
-        )}
-        {isEditing ? (
-          <span className={RECORDING}>Press a key combo…</span>
-        ) : (
-          <button type="button" onClick={() => setIsEditing(true)} className={KBD_BUTTON}>
-            {shortcut.currentBinding ? formatBinding(shortcut.currentBinding) : 'Unbound'}
-          </button>
-        )}
-      </div>
+      <BindingControl
+        binding={shortcut.currentBinding}
+        isModified={shortcut.currentBinding !== shortcut.defaultBinding}
+        isEditing={isEditing}
+        onEdit={() => setIsEditing(true)}
+        onStop={() => setIsEditing(false)}
+        onRecord={(binding) => {
+          pluginHotkeyRegistry.setBinding(shortcut.fullCommandId, binding);
+          setIsEditing(false);
+        }}
+        onReset={() => pluginHotkeyRegistry.resetBinding(shortcut.fullCommandId)}
+      />
     </div>
   );
 }
@@ -192,7 +171,7 @@ export function KeyboardShortcutsSettingsView() {
   return (
     <SettingsPage
       title="Keyboard shortcuts"
-      description={isNewChromeEnabled() ? "Click a binding to record a new one. Panel shortcuts apply while an agent panel rail is visible." : "Click a binding to record a new one."}
+      description="Click a binding to record a new one. Panel shortcuts apply while an agent panel rail is visible."
       actions={hasAnyOverride ? (
         <Button onClick={resetAll} kind="ghost">
           Reset all to defaults
@@ -200,12 +179,12 @@ export function KeyboardShortcutsSettingsView() {
       ) : undefined}
     >
       <SettingsSection title="Compatibility">
-        <SettingsField
+        <SettingsToggleField
           label="Clipboard compatibility"
           help="Use explicit clipboard handling for terminal paste. Turn this on if paste does not work on your platform."
-        >
-          <Toggle aria-label="Clipboard compatibility" checked={clipboardCompat} onChange={(v) => saveClipboard(v)} />
-        </SettingsField>
+          checked={clipboardCompat}
+          onChange={(v) => saveClipboard(v)}
+        />
       </SettingsSection>
 
       {Object.entries(grouped).map(([category, items]) => (

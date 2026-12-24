@@ -5,9 +5,10 @@ import { randomUUID } from 'crypto';
 import { getBaseDirPath } from '../base-dir';
 import { appLog } from '../log-service';
 import { markImportsChanged } from './change-signal';
-import { retirementFileWitness } from './retirement-witness';
+import { SAFE_OPEN, fileSignature } from './checkout';
 import { ACTIVE_PHASES, IMPORT_EFFECTS, ImportError, containsControlCharacters, validateGithubUrl, validateImportBranch, type ImportPlan, type ImportReceipt, type ImportState } from './types';
-import { isRecord } from '../../../shared/records';
+import { isRecord, onlyKeys } from '../../../shared/records';
+import { fillBuffer, fillBufferSync } from '../../util/fill-buffer';
 
 export const IMPORT_STATE_MAX_BYTES = 128 * 1024;
 /** In-flight imports and unused previews at once. Finished outcomes are history and don't count (#4523). */
@@ -15,10 +16,6 @@ export const IMPORT_HISTORY_MAX = 32;
 const PHASES = new Set([...ACTIVE_PHASES, 'completed', 'partial', 'cancelled', 'interrupted', 'failed']);
 const ID = /^[a-f0-9-]{36}$/;
 const HASH = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
-
-function fileSignature(stat: fs.BigIntStats): string {
-  return `${stat.dev}:${stat.ino}:${stat.mode}:${stat.nlink}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`;
-}
 
 async function verifyMissingParent(file: string): Promise<void> {
   let directory = path.dirname(file);
@@ -41,16 +38,12 @@ async function verifyMissingParent(file: string): Promise<void> {
   throw new ImportError('history_unavailable', 'Import history absence exceeds the bounded parent inspection. Existing state was not replaced.');
 }
 
-function keys(value: Record<string, unknown>, allowed: readonly string[]): boolean {
-  return Object.keys(value).every((key) => allowed.includes(key));
-}
-
 function boundedString(value: unknown, max = 4096): value is string {
   return typeof value === 'string' && value.length > 0 && value.length <= max && !containsControlCharacters(value);
 }
 
 function validPlan(value: unknown): value is ImportPlan {
-  if (!isRecord(value) || !keys(value, ['id', 'agentId', 'url', 'defaultBranch', 'branch', 'commit', 'headCommit', 'destination', 'parent', 'parentIdentity', 'createdAt', 'expiresAt', 'effects'])) return false;
+  if (!isRecord(value) || !onlyKeys(value, ['id', 'agentId', 'url', 'defaultBranch', 'branch', 'commit', 'headCommit', 'destination', 'parent', 'parentIdentity', 'createdAt', 'expiresAt', 'effects'])) return false;
   if (typeof value.id !== 'string' || !ID.test(value.id) || !boundedString(value.agentId, 200)
     || !boundedString(value.url, 200) || !boundedString(value.branch, 200) || !boundedString(value.defaultBranch, 200)
     || typeof value.commit !== 'string' || !HASH.test(value.commit) || typeof value.headCommit !== 'string' || !HASH.test(value.headCommit)
@@ -69,7 +62,7 @@ function validPlan(value: unknown): value is ImportPlan {
 }
 
 function validReceipt(value: unknown): value is ImportReceipt {
-  return isRecord(value) && keys(value, ['id', 'plan', 'phase', 'updatedAt', 'directoryIdentity', 'cloneCompleted', 'projectId', 'gitignore', 'reason', 'failedAt', 'progress', 'agentCreated', 'agentStarted', 'agentCreation', 'retirement'])
+  return isRecord(value) && onlyKeys(value, ['id', 'plan', 'phase', 'updatedAt', 'directoryIdentity', 'cloneCompleted', 'projectId', 'gitignore', 'reason', 'failedAt', 'progress', 'agentCreated', 'agentStarted', 'agentCreation', 'retirement'])
     && typeof value.id === 'string' && ID.test(value.id) && validPlan(value.plan)
     && typeof value.phase === 'string' && PHASES.has(value.phase)
     && typeof value.updatedAt === 'number' && Number.isSafeInteger(value.updatedAt)
@@ -80,7 +73,7 @@ function validReceipt(value: unknown): value is ImportReceipt {
     && (value.reason === undefined || (typeof value.reason === 'string' && /^[a-z_]{1,100}$/.test(value.reason)))
     && (value.failedAt === undefined || (typeof value.failedAt === 'string' && PHASES.has(value.failedAt)))
     && (value.agentCreation === undefined || (isRecord(value.agentCreation)
-      && keys(value.agentCreation, ['key', 'requestId', 'phase', 'agentId'])
+      && onlyKeys(value.agentCreation, ['key', 'requestId', 'phase', 'agentId'])
       && typeof value.agentCreation.key === 'string' && /^[a-f0-9]{64}$/.test(value.agentCreation.key)
       && typeof value.agentCreation.requestId === 'string' && ID.test(value.agentCreation.requestId)
       && ['reserved', 'completed', 'failed'].includes(String(value.agentCreation.phase))
@@ -88,15 +81,15 @@ function validReceipt(value: unknown): value is ImportReceipt {
       && (value.agentCreation.receiptSaved === undefined || (value.agentCreation.receiptSaved === false && value.agentCreation.phase === 'completed'))
       && (value.agentCreation.phase !== 'completed' || boundedString(value.agentCreation.agentId, 200))))
     && (value.retirement === undefined || (isRecord(value.retirement)
-      && keys(value.retirement, ['id', 'importId', 'agentId', 'destination', 'directoryIdentity', 'project', 'outcome', 'reviewedAt', 'phase'])
+      && onlyKeys(value.retirement, ['id', 'importId', 'agentId', 'destination', 'directoryIdentity', 'project', 'outcome', 'reviewedAt', 'phase'])
       && typeof value.retirement.id === 'string' && ID.test(value.retirement.id)
       && value.retirement.importId === value.id && value.retirement.agentId === value.plan.agentId
       && value.retirement.destination === value.plan.destination
       && (value.retirement.directoryIdentity === undefined || boundedString(value.retirement.directoryIdentity, 100))
       && (value.retirement.project === undefined || (isRecord(value.retirement.project)
-        && keys(value.retirement.project, ['id', 'path']) && boundedString(value.retirement.project.id, 200)
+        && onlyKeys(value.retirement.project, ['id', 'path']) && boundedString(value.retirement.project.id, 200)
         && value.retirement.project.path === value.plan.destination))
-      && isRecord(value.retirement.outcome) && keys(value.retirement.outcome, ['phase', 'reason', 'failedAt'])
+      && isRecord(value.retirement.outcome) && onlyKeys(value.retirement.outcome, ['phase', 'reason', 'failedAt'])
       && ['failed', 'cancelled', 'interrupted'].includes(String(value.retirement.outcome.phase))
       && (value.retirement.outcome.reason === undefined || (typeof value.retirement.outcome.reason === 'string' && /^[a-z_]{1,100}$/.test(value.retirement.outcome.reason)))
       && (value.retirement.outcome.failedAt === undefined || ['reserved', 'initializing'].includes(String(value.retirement.outcome.failedAt)))
@@ -115,27 +108,35 @@ function encodedBytes(state: ImportState): number {
   return Buffer.byteLength(`${JSON.stringify(state, null, 2)}\n`, 'utf8');
 }
 
+/** How long a stopped attempt that downloaded nothing stays listed. */
+export const STOPPED_ATTEMPT_KEPT_MS = 7 * 24 * 60 * 60_000;
+
+/** An attempt whose history ends before its first download: no checkout, project or agent came of it. */
+function neverDownloaded(r: ImportReceipt): boolean {
+  return !r.cloneCompleted && !r.projectId && !r.agentCreation
+    && (['reserved', 'initializing'].includes(r.phase)
+      || (['failed', 'cancelled'].includes(r.phase) && ['reserved', 'initializing'].includes(r.failedAt ?? '')));
+}
+
 /**
- * Makes room near the byte limit by dropping the oldest receipts whose retirement completed and
- * that name no project, with their plans (#4523). Their provenance stays retired in the project
- * registry, which no longer reads them. Any other receipt is kept, so the write can still refuse.
+ * Forgets stopped attempts that never downloaded anything, with their plans: old ones, and the
+ * oldest others while the history is over its byte limit (#4523). Only the record goes. A folder
+ * the attempt made, a project registered there since and the registry's entry all stay. Any
+ * other receipt is kept, so the write can still refuse.
  */
-export function compactRetiredReceipts(state: ImportState): void {
-  if (encodedBytes(state) <= IMPORT_STATE_MAX_BYTES) return;
-  const retired = state.receipts
-    .filter((r) => r.retirement?.phase === 'completed' && !r.retirement.project && !r.projectId)
-    .sort((a, b) => a.updatedAt - b.updatedAt);
-  for (const receipt of retired) {
+export function dropStoppedAttempts(state: ImportState, now: number, running: (importId: string) => boolean): void {
+  const stopped = state.receipts.filter((r) => neverDownloaded(r) && !running(r.id)).sort((a, b) => a.updatedAt - b.updatedAt);
+  for (const receipt of stopped) {
+    if (now - receipt.updatedAt < STOPPED_ATTEMPT_KEPT_MS && encodedBytes(state) <= IMPORT_STATE_MAX_BYTES) return;
     state.receipts = state.receipts.filter((r) => r !== receipt);
     state.plans = state.plans.filter((p) => p.id !== receipt.plan.id);
-    if (encodedBytes(state) <= IMPORT_STATE_MAX_BYTES) return;
   }
 }
 
 export function encodeImportState(state: ImportState): string {
   const body = `${JSON.stringify(state, null, 2)}\n`;
   if (Buffer.byteLength(body, 'utf8') > IMPORT_STATE_MAX_BYTES) {
-    throw new ImportError('history_limit', 'Import history reached its byte limit. Existing imports are preserved; no new filesystem operation was started. Retiring stopped imports in Repository imports frees room; completed imports are kept.');
+    throw new ImportError('history_limit', 'Import history reached its byte limit. Existing imports are preserved; no new filesystem operation was started. Clubhouse drops only stopped attempts that downloaded nothing; other outcomes are kept.');
   }
   return body;
 }
@@ -150,7 +151,7 @@ export function decodeImportState(raw: string): ImportState {
     // telemetry-exempt: the explicit corrupt-history result preserves the original bytes.
     throw invalid();
   }
-  if (!isRecord(value) || !keys(value, ['version', 'plans', 'receipts']) || value.version !== 1
+  if (!isRecord(value) || !onlyKeys(value, ['version', 'plans', 'receipts']) || value.version !== 1
     || !Array.isArray(value.plans) || value.plans.length > IMPORT_HISTORY_MAX || !value.plans.every(validPlan)
     || !Array.isArray(value.receipts) || !value.receipts.every(validReceipt)
     || value.receipts.filter(isLiveReceipt).length > IMPORT_HISTORY_MAX
@@ -163,7 +164,6 @@ export function decodeImportState(raw: string): ImportState {
 type HistoryCategory = 'read_version' | 'temp_seal' | 'commit' | 'close';
 interface FileSeal { stat: fs.BigIntStats; bytes: Buffer }
 const VERSION_FIELDS = ['dev', 'ino', 'mode', 'nlink', 'size', 'mtimeNs', 'ctimeNs'] as const;
-const SAFE_OPEN = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0) | (fs.constants.O_NONBLOCK ?? 0);
 
 function historyUnavailable(category: HistoryCategory, stage: string, fields: readonly string[] = []): ImportError {
   appLog('core:project', 'warn', 'Import history verification failed', { meta: { category, stage, fields } });
@@ -187,12 +187,7 @@ function checkVersion(expected: fs.BigIntStats, actual: fs.BigIntStats, category
 
 function readBounded(fd: number): Buffer {
   const buffer = Buffer.alloc(IMPORT_STATE_MAX_BYTES + 1);
-  let total = 0;
-  while (total < buffer.length) {
-    const bytes = fs.readSync(fd, buffer, total, buffer.length - total, total);
-    if (!bytes) break;
-    total += bytes;
-  }
+  const total = fillBufferSync(fd, buffer);
   if (total > IMPORT_STATE_MAX_BYTES) throw new ImportError('history_corrupt', 'Import history exceeds its byte limit. Existing state was not replaced.');
   return buffer.subarray(0, total);
 }
@@ -295,12 +290,7 @@ export class ImportStore {
       const opened = await handle.stat({ bigint: true });
       const openDrift = checkVersion(seal.stat, opened, 'read_version', 'open');
       const buffer = Buffer.alloc(IMPORT_STATE_MAX_BYTES + 1);
-      let total = 0;
-      while (total < buffer.length) {
-        const { bytesRead } = await handle.read(buffer, total, buffer.length - total, total);
-        if (!bytesRead) break;
-        total += bytesRead;
-      }
+      const total = await fillBuffer(handle, buffer);
       if (!buffer.subarray(0, total).equals(seal.bytes)) throw historyUnavailable('read_version', 'read_bytes');
       const after = await handle.stat({ bigint: true });
       const atPath = await fsp.lstat(this.file, { bigint: true });
@@ -324,33 +314,17 @@ export class ImportStore {
     return result!;
   }
 
-  /** Seal the exact journal committed by this operation; never adopt a later valid ledger. */
-  retirementCommitWitness(expected: ImportState): () => void {
-    const witness = retirementFileWitness(this.file, IMPORT_STATE_MAX_BYTES);
-    decodeImportState(witness.bytes.toString('utf8'));
-    if (!witness.bytes.equals(Buffer.from(encodeImportState(expected), 'utf8'))) {
-      throw new ImportError('retirement_changed', 'The durable retirement intent changed before provenance commit.');
-    }
-    return witness.check;
-  }
-
   async get(): Promise<ImportState> {
     await this.queue;
     return (await this.read()).state;
   }
 
-  update(
-    fn: (state: ImportState) => void,
-    hooks?: { precondition?: () => void; onCommitted?: () => void },
-  ): Promise<ImportState> {
+  update(fn: (state: ImportState) => void): Promise<ImportState> {
     const operation = this.queue.then(async () => {
-      hooks?.precondition?.();
       const { state, seal: original } = await this.read();
-      hooks?.precondition?.();
       fn(state);
       const body = encodeImportState(state);
       decodeImportState(body);
-      hooks?.precondition?.();
       try { await fsp.mkdir(path.dirname(this.file), { recursive: true }); } catch {
         // telemetry-exempt: parent creation diagnostics remain private.
         throw historyUnavailable('temp_seal', 'parent');
@@ -416,12 +390,10 @@ export class ImportStore {
           if (fileSignature(current) === fileSignature(verifiedOriginal!.stat)) break;
           if (attempt === 1) throw historyUnavailable(category, 'final_churn', ['ctimeNs']);
         }
-        hooks?.precondition?.();
         stage = 'rename';
         await fsp.rename(temp, this.file);
         committed = true;
         markImportsChanged();
-        hooks?.onCommitted?.();
       } catch (error) {
         // telemetry-exempt: cleanup only the exact owned staged bytes; preserve unexpected state.
         failure = error instanceof ImportError ? error : historyUnavailable(category, `${stage}_io`);

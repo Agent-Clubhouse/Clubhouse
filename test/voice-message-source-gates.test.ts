@@ -71,19 +71,16 @@ const REVIEWED: Record<string, number> = {
   'src/shared/chat/message-routing.ts === mission': 1,
   // Display only: the voice call screen lists this call's spoken messages in its transcript. Grants nothing.
   'src/renderer/features/dispatcher/voice/voice-transcript.ts === voice': 1,
-  // A one-shot run notes how its own mission was delivered; nothing about the person.
-  'src/main/services/agent-runtime/chat-one-shot.ts !== mission': 1,
   // MCP notices batch together; nothing about the person.
   'src/main/services/agent-runtime/chat-runtime.ts === mcp': 2,
   // Restart queue settlement marks group_project notices expired instead of dropped; nothing about voice.
-  'src/main/services/agent-runtime/chat-runtime.ts === group_project': 3,
+  'src/main/services/agent-runtime/chat-runtime.ts === group_project': 1,
   // Restart queue release requires an explicit check for every source except local 'user' and 'system' ('voice' stays out on purpose).
   'src/main/services/agent-runtime/chat-runtime.ts includes system': 1,
   'src/main/services/agent-runtime/chat-runtime.ts includes user': 1,
   // Not message sources: saved-permission and agent-default provenance, and library asset sources.
-  'src/main/services/agent-grants-service.ts === user': 2,
+  'src/main/services/agent-grants-service.ts === user': 1,
   'src/renderer/features/agents/AgentGrantsSettings.tsx === user': 1,
-  'src/renderer/features/settings/ProjectAgentDefaultsSection.tsx === user': 1,
   'src/shared/agent-grant-changes.ts === user': 1,
   'src/shared/dispatcher-card-model.ts === user': 1,
   'src/shared/remote-managed-library.ts includes user': 1,

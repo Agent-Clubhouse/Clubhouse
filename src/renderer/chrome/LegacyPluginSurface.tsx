@@ -3,7 +3,6 @@ import { PluginContentView, PluginErrorBoundary } from '../panels/PluginContentV
 import { usePluginStore } from '../plugins/plugin-store';
 import { getActiveContext } from '../plugins/plugin-loader';
 import { createPluginAPI } from '../plugins/plugin-api-factory';
-import { PluginAPIProvider } from '../plugins/plugin-context';
 import { useProjectStore } from '../stores/projectStore';
 import type { LegacyPluginTab } from './pluginTabSurfaces';
 
@@ -16,7 +15,7 @@ function LegacySidebar({ tab }: { tab: LegacyPluginTab }) {
   const api = useMemo(() => ctx ? createPluginAPI(ctx, tab.mode, entry?.manifest) : null, [ctx, tab.mode, entry?.manifest, revision]);
   const Sidebar = mod?.SidebarPanel;
   return Sidebar && api ? <div className="max-h-[40%] overflow-auto border-b border-surface-0">
-    <PluginErrorBoundary pluginId={tab.id}><PluginAPIProvider api={api}><Sidebar api={api} /></PluginAPIProvider></PluginErrorBoundary>
+    <PluginErrorBoundary pluginId={tab.id}><Sidebar api={api} /></PluginErrorBoundary>
   </div> : null;
 }
 export function LegacyPluginSurface({ tab }: { tab: LegacyPluginTab }) {

@@ -10,35 +10,21 @@
  * - Configuration state is projected as configured/not-configured booleans only.
  */
 import {
-  BACKFILL_DAY_CHOICES,
   TELEMETRY_DESTINATION_KINDS,
-  type BackfillOffer,
-  type BackfillRange,
-  type BackfillStatus,
   type OtlpTemporality,
   type SecureStorageState,
   type TelemetryConfirmation,
   type TelemetryDestinationHealth,
   type TelemetryDestinationKind,
   type TelemetryFilterPreset,
-  type TelemetryPreviewItem,
-  type TelemetryTestReport,
 } from './telemetry/settings-types';
 import type { TelemetryLevel } from './telemetry/attributes';
 
 export const TELEMETRY_STATUS_PATH = '/api/v1/app/telemetry/status';
-export const TELEMETRY_PREVIEW_PATH = '/api/v1/app/telemetry/preview';
 export const TELEMETRY_SAVE_AZURE_PATH = '/api/v1/app/telemetry/azure';
 export const TELEMETRY_CLEAR_AZURE_PATH = '/api/v1/app/telemetry/azure/clear';
 export const TELEMETRY_SAVE_OTLP_PATH = '/api/v1/app/telemetry/otlp';
 export const TELEMETRY_CLEAR_OTLP_PATH = '/api/v1/app/telemetry/otlp/clear';
-export const TELEMETRY_FILTER_PATH = '/api/v1/app/telemetry/filter';
-export const TELEMETRY_ADVANCED_PATH = '/api/v1/app/telemetry/advanced';
-export const TELEMETRY_TEST_PATH = '/api/v1/app/telemetry/test';
-export const TELEMETRY_RESET_ID_PATH = '/api/v1/app/telemetry/reset-id';
-export const TELEMETRY_CLEAR_OFFLINE_PATH = '/api/v1/app/telemetry/clear-offline';
-export const TELEMETRY_DELETE_LOCAL_DATA_PATH = '/api/v1/app/telemetry/delete-local-data';
-export const TELEMETRY_RESUME_PATH = '/api/v1/app/telemetry/resume';
 
 /** UTF-8 byte caps matching local IPC limits; HTTP body caps cover 6x JSON escaping. */
 export const MAX_AZURE_CONNECTION_STRING_BYTES = 4096;
@@ -52,32 +38,8 @@ export const TELEMETRY_PARITY_SAVE_AZURE_MAX_BYTES = 32 * 1024;
 /** Covers MAX_OTLP_ENDPOINT_BYTES + MAX_OTLP_HEADERS * (name + value) + ack.host at 6x JSON escaping + framing. */
 export const TELEMETRY_PARITY_SAVE_OTLP_MAX_BYTES = 1024 * 1024;
 
-export function telemetryBackfillOfferPath(destination: TelemetryDestinationKind): string {
-  return `/api/v1/app/telemetry/destinations/${encodeURIComponent(destination)}/backfill/offer`;
-}
-
-export function telemetryBackfillStartPath(destination: TelemetryDestinationKind): string {
-  return `/api/v1/app/telemetry/destinations/${encodeURIComponent(destination)}/backfill/start`;
-}
-
-export function telemetryBackfillStatusPath(destination: TelemetryDestinationKind): string {
-  return `/api/v1/app/telemetry/destinations/${encodeURIComponent(destination)}/backfill/status`;
-}
-
-export function telemetryBackfillCancelPath(destination: TelemetryDestinationKind): string {
-  return `/api/v1/app/telemetry/destinations/${encodeURIComponent(destination)}/backfill/cancel`;
-}
-
-export function telemetryBackfillDismissPath(destination: TelemetryDestinationKind): string {
-  return `/api/v1/app/telemetry/destinations/${encodeURIComponent(destination)}/backfill/dismiss`;
-}
-
 export function isValidTelemetryDestinationKind(value: unknown): value is TelemetryDestinationKind {
   return typeof value === 'string' && (TELEMETRY_DESTINATION_KINDS as readonly string[]).includes(value);
-}
-
-export function isValidBackfillRange(value: unknown): value is BackfillRange {
-  return value === 'all' || (typeof value === 'number' && (BACKFILL_DAY_CHOICES as readonly number[]).includes(value));
 }
 
 /** Extracts the ingestion host locally from a controller-entered Azure connection string (never from host replies). */
@@ -169,43 +131,4 @@ export interface RemoteTelemetryOtlpHeaderInput {
 export interface RemoteTelemetryOtlpConfigInput {
   endpoint: string;
   headers: RemoteTelemetryOtlpHeaderInput[];
-}
-
-export interface RemoteTelemetryStatusResponse {
-  status: RemoteTelemetryStatus;
-}
-
-export interface RemoteTelemetryPreviewResponse {
-  items: TelemetryPreviewItem[];
-  truncated?: boolean;
-}
-
-export type RemoteTelemetryTestResponse = TelemetryTestReport;
-
-export interface RemoteBackfillOfferResponse {
-  offer: BackfillOffer | null;
-}
-
-export interface RemoteBackfillStatusResponse {
-  status: BackfillStatus | null;
-}
-
-export interface RemoteBackfillStartResponse {
-  ok: boolean;
-  reason?: string;
-}
-
-export interface RemoteBackfillActionResponse {
-  ok: true;
-}
-
-export interface RemoteTelemetryFilterInput {
-  destination: TelemetryDestinationKind;
-  level: TelemetryLevel;
-  preset: TelemetryFilterPreset;
-}
-
-export interface RemoteTelemetryAdvancedInput {
-  sampleRate?: number;
-  otlpTemporality?: OtlpTemporality;
 }

@@ -15,15 +15,15 @@ import { _resetPairingBindingsForTesting, configurePairingBindings, retireEndedP
 beforeEach(() => { vi.clearAllMocks(); fixture.dir = fs.mkdtempSync(path.join(os.tmpdir(), 'federation-request-store-')); });
 afterEach(() => { vi.restoreAllMocks(); removeTestTempDirSync(fixture.dir); });
 describe('durable federation request records', () => {
-  it('reloads committed pauses and rolls back a failed atomic save', async () => {
+  it('reloads committed records and rolls back a failed atomic save', async () => {
     const store = createFederationRequestStore();
-    await store.update((f) => { f.paused.laptop = 'rate limit'; });
-    expect(createFederationRequestStore().get().paused.laptop).toBe('rate limit');
+    await store.update((f) => { f.crossings.laptop = [1]; });
+    expect(createFederationRequestStore().get().crossings.laptop).toEqual([1]);
     const write = vi.spyOn(fs.promises, 'rename').mockRejectedValue(new Error('disk unavailable'));
-    await expect(store.update((f) => { f.paused.laptop = 'changed'; })).rejects.toThrow();
-    expect(store.get().paused.laptop).toBe('rate limit');
+    await expect(store.update((f) => { f.crossings.laptop = [2]; })).rejects.toThrow();
+    expect(store.get().crossings.laptop).toEqual([1]);
     write.mockRestore();
-    expect(createFederationRequestStore().get().paused.laptop).toBe('rate limit');
+    expect(createFederationRequestStore().get().crossings.laptop).toEqual([1]);
   });
   it('durably preserves refusal/successor identity across reload and rolls back a failed successor admission (#3999)', async () => {
     const original = JSON.parse(fs.readFileSync(path.resolve('test/fixtures/dispatcher-federation/legacy-depth-trip.json'), 'utf8')).requests[0] as FederatedRequest;
@@ -47,26 +47,18 @@ describe('durable federation request records', () => {
     expect(reloaded.get().requests.find(r => r.id === next.id)?.successorId).toBeUndefined();
     expect(createFederationRequestStore().get().requests).toEqual(reloaded.get().requests);
   });
-  it.each(['legacy-depth-trip.json', 'legacy-resource-trips.json'])('lifts only exact legacy automatic trips from %s and persists them once', async (fixtureName) => {
+  it.each(['legacy-depth-trip.json', 'legacy-resource-trips.json'])('loads every pause an older build saved in %s as not paused', async (fixtureName) => {
     const filename = path.join(fixture.dir, 'dispatcher-federation-requests.json');
-    const before = JSON.parse(fs.readFileSync(path.resolve('test/fixtures/dispatcher-federation', fixtureName), 'utf8'));
-    fs.writeFileSync(filename, JSON.stringify(before));
+    const { pauseEpochs, pauseNotices, ...before } = JSON.parse(fs.readFileSync(path.resolve('test/fixtures/dispatcher-federation', fixtureName), 'utf8'));
+    fs.writeFileSync(filename, JSON.stringify({ ...before, pauseEpochs, pauseNotices }));
     const store = createFederationRequestStore();
-    expect(store.get().paused).toEqual({ human: 'Paused by the person', unknown: 'An unknown pause' });
-    await store.ready?.(); await store.ready?.();
-    const after = createFederationRequestStore().get();
-    expect(after.requests).toEqual(before.requests); expect(after.news).toEqual(before.news);
-    expect(after.crossings).toEqual(before.crossings);
-    for (const machine of ['laptop', 'queue-peer']) {
-      expect(after.pauseNotices?.[machine]).toBeUndefined(); expect(after.pauseEpochs?.[machine]).toBeUndefined();
-    }
-    expect(after.pauseNotices?.human).toEqual(before.pauseNotices.human);
-    expect(JSON.parse(fs.readFileSync(filename, 'utf8'))).toEqual(after);
-    expect(vi.mocked(appLog).mock.calls.filter((call) => call[2] === 'Retired Dispatcher limit pause cleared')).toHaveLength(1);
+    expect(store.get()).toEqual({ ...before, paused: {} });
+    await store.update(() => {});
+    // Older builds refuse a file without the paused key.
+    expect(JSON.parse(fs.readFileSync(filename, 'utf8'))).toEqual({ ...before, paused: {} });
   });
   it('repairs only legacy positive integer depth overflow and persists one state-only log', async () => {
     const before = JSON.parse(fs.readFileSync(path.resolve('test/fixtures/dispatcher-federation/legacy-depth-trip.json'), 'utf8'));
-    before.paused = { human: 'Paused by the person' };
     before.requests[0].cause.depth = Number.MAX_SAFE_INTEGER + 1;
     before.news.laptop.cause.depth = Number.MAX_SAFE_INTEGER + 1;
     before.pendingNews = { old: structuredClone(before.news.laptop) };
@@ -79,14 +71,14 @@ describe('durable federation request records', () => {
     expect(reloaded.requests[0]).toMatchObject({ id: before.requests[0].id, text: before.requests[0].text, cause: { depth: Number.MAX_SAFE_INTEGER }, replyPrompts: [{ cause: { depth: Number.MAX_SAFE_INTEGER } }] });
     expect(reloaded.news?.laptop.cause.depth).toBe(Number.MAX_SAFE_INTEGER);
     expect(reloaded.pendingNews?.old.cause.depth).toBe(Number.MAX_SAFE_INTEGER);
-    expect(reloaded.paused).toEqual(before.paused);
+    expect(reloaded.paused).toEqual({});
     expect(vi.mocked(appLog).mock.calls.filter((call) => call[2] === 'Dispatcher tracing depth metadata repaired')).toEqual([
       ['core:dispatcher', 'info', 'Dispatcher tracing depth metadata repaired', { meta: { state: 'federation_depth_metadata_repaired' } }],
     ]);
   });
   it('loads and persists tracing depths beyond eight without changing history', async () => {
     const before = JSON.parse(fs.readFileSync(path.resolve('test/fixtures/dispatcher-federation/legacy-depth-trip.json'), 'utf8'));
-    before.paused = {}; before.pauseNotices = {}; before.requests[0].cause.depth = 1000;
+    before.requests[0].cause.depth = 1000;
     fs.writeFileSync(path.join(fixture.dir, 'dispatcher-federation-requests.json'), JSON.stringify(before));
     const store = createFederationRequestStore(); expect(store.get().requests[0].cause.depth).toBe(1000);
     await store.update(() => {}); expect(createFederationRequestStore().get().requests).toEqual(before.requests);
@@ -96,8 +88,8 @@ describe('durable federation request records', () => {
     let current = true;
     const open = fs.promises.open.bind(fs.promises);
     vi.spyOn(fs.promises, 'open').mockImplementation(async (...args) => { const handle = await open(...args); current = false; return handle; });
-    await expect(store.update((f) => { f.paused.laptop = 'old pairing'; }, () => current)).rejects.toThrow('authorization changed');
-    expect(store.get().paused).toEqual({});
+    await expect(store.update((f) => { f.crossings.laptop = [1]; }, () => current)).rejects.toThrow('authorization changed');
+    expect(store.get().crossings).toEqual({});
   });
   it('loads old v1 request, reply, news and paused records without changing saved depths or bytes', () => {
     const request: FederatedRequest = {
@@ -111,7 +103,7 @@ describe('durable federation request records', () => {
     const value = { version: 1, requests: [request], paused: { laptop: 'Paused by the person' }, crossings: {}, news: { laptop: { ...request, localRequestId: '', cause: { rootId: 'old-news', depth: 6 } } } };
     const raw = JSON.stringify(value, null, 2);
     const filename = path.join(fixture.dir, 'dispatcher-federation-requests.json'); fs.writeFileSync(filename, raw);
-    expect(createFederationRequestStore().get()).toEqual(value);
+    expect(createFederationRequestStore().get()).toEqual({ ...value, paused: {} });
     expect(fs.readFileSync(filename, 'utf8')).toBe(raw);
   });
   it.each(['null', '{"version":1}', '{"version":1,"requests":[{}],"paused":{},"crossings":{}}'])('fails closed for unreadable records: %s', async (raw) => {

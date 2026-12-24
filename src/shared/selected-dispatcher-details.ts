@@ -1,3 +1,4 @@
+import { isRecord, onlyKeys } from './records';
 import { isRemoteAgentDetails, REMOTE_DETAILS_MAX_BYTES, type RemoteAgentDetails } from './remote-agent-details';
 import { isRemoteDetailsQuery, type RemoteConnectionDetailsQuery } from './remote-details-query';
 import { REMOTE_ACTION_PAGE_SOURCE, isRemoteActionRelationshipPage } from './remote-action-page';
@@ -11,16 +12,19 @@ export interface SelectedDispatcherDetails {
   details: RemoteAgentDetails;
 }
 
+/** The role wrapper around its own agent's details, when `accepts` takes them, within the details size limit. */
+function isRoleResponse(value: unknown, accepts: (details: RemoteAgentDetails) => boolean): value is SelectedDispatcherDetails {
+  if (!isRecord(value) || !onlyKeys(value, ['version', 'role', 'agentId', 'details'])
+    || value.version !== 1 || value.role !== 'dispatcher' || typeof value.agentId !== 'string' || !value.agentId || value.agentId.length > 2048
+    || !isRemoteAgentDetails(value.details, value.agentId) || !accepts(value.details)) return false;
+  try { return new TextEncoder().encode(JSON.stringify(value)).byteLength <= REMOTE_DETAILS_MAX_BYTES; }
+  catch { return false; /* telemetry-exempt: malformed remote envelopes are unavailable, never partially admitted. */ }
+}
+
 /** Only a whole matching role response, never an inventory/source page or private receipt. */
 export function isSelectedDispatcherDetails(value: unknown): value is SelectedDispatcherDetails {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
-  const v = value as SelectedDispatcherDetails;
-  if (!Object.keys(v).every((key) => ['version', 'role', 'agentId', 'details'].includes(key))
-    || v.version !== 1 || v.role !== 'dispatcher' || typeof v.agentId !== 'string' || !v.agentId || v.agentId.length > 2048
-    || !isRemoteAgentDetails(v.details, v.agentId) || v.details.connectionPageOnly === true || v.details.helperPageOnly === true
-    || ('inventoryPageOnly' in v.details && v.details.inventoryPageOnly === true)) return false;
-  try { return new TextEncoder().encode(JSON.stringify(v)).byteLength <= REMOTE_DETAILS_MAX_BYTES; }
-  catch { return false; /* telemetry-exempt: malformed remote envelopes are unavailable, never partially admitted. */ }
+  return isRoleResponse(value, (details) => details.connectionPageOnly !== true && details.helperPageOnly !== true
+    && !('inventoryPageOnly' in details && details.inventoryPageOnly === true));
 }
 
 /** A Connections source page of the host-selected role. No other card, page kind or caller identity. */
@@ -31,16 +35,12 @@ export function isSelectedDispatcherConnectionsQuery(value: unknown): value is S
 
 /** The role wrapper around exactly the requested Connections page, bound to its role agent. */
 export function isSelectedDispatcherConnectionPage(value: unknown, query: SelectedDispatcherConnectionsQuery): value is SelectedDispatcherDetails {
-  if (!value || typeof value !== 'object' || Array.isArray(value) || !isSelectedDispatcherConnectionsQuery(query)) return false;
-  const v = value as SelectedDispatcherDetails;
-  if (!Object.keys(v).every((key) => ['version', 'role', 'agentId', 'details'].includes(key))
-    || v.version !== 1 || v.role !== 'dispatcher' || typeof v.agentId !== 'string' || !v.agentId || v.agentId.length > 2048
-    || !isRemoteAgentDetails(v.details, v.agentId) || v.details.connectionPageOnly !== true || v.details.helperPageOnly === true
-    || ('inventoryPageOnly' in v.details && v.details.inventoryPageOnly === true)) return false;
-  const page = v.details.cards.find((card) => card.id === 'connections')?.connectionPage;
-  if (!page || page.source !== query.source || page.offset !== (query.offset ?? 0) || page.projectOffset !== (query.projectOffset ?? 0)) return false;
-  try { return new TextEncoder().encode(JSON.stringify(v)).byteLength <= REMOTE_DETAILS_MAX_BYTES; }
-  catch { return false; /* telemetry-exempt: malformed remote envelopes are unavailable, never partially admitted. */ }
+  return isRecord(value) && isSelectedDispatcherConnectionsQuery(query) && isRoleResponse(value, (details) => {
+    if (details.connectionPageOnly !== true || details.helperPageOnly === true
+      || ('inventoryPageOnly' in details && details.inventoryPageOnly === true)) return false;
+    const page = details.cards.find((card) => card.id === 'connections')?.connectionPage;
+    return !!page && page.source === query.source && page.offset === (query.offset ?? 0) && page.projectOffset === (query.projectOffset ?? 0);
+  });
 }
 
 /** A relationship page of the host-selected role's Actions, under the shared inventory query rules. */
@@ -56,17 +56,13 @@ export function isSelectedDispatcherPageQuery(value: unknown): value is Selected
 
 /** The role wrapper around exactly the requested Actions page, bound to its role agent. */
 export function isSelectedDispatcherActionsPage(value: unknown, query: SelectedDispatcherActionsQuery): value is SelectedDispatcherDetails {
-  if (!value || typeof value !== 'object' || Array.isArray(value) || !isSelectedDispatcherActionsQuery(query)) return false;
-  const v = value as SelectedDispatcherDetails;
-  if (!Object.keys(v).every((key) => ['version', 'role', 'agentId', 'details'].includes(key))
-    || v.version !== 1 || v.role !== 'dispatcher' || typeof v.agentId !== 'string' || !v.agentId || v.agentId.length > 2048
-    || !isRemoteAgentDetails(v.details, v.agentId) || v.details.connectionPageOnly === true || v.details.helperPageOnly === true
-    || !('inventoryPageOnly' in v.details) || v.details.inventoryPageOnly !== true || v.details.inventoryPages !== 1) return false;
-  const page = v.details.inventoryPage;
-  if (!isRemoteActionRelationshipPage(page) || page.source !== query.source || page.offset !== (query.offset ?? 0)
-    || page.state === 'recorded' && query.selection !== undefined && page.selection !== query.selection) return false;
-  try { return new TextEncoder().encode(JSON.stringify(v)).byteLength <= REMOTE_DETAILS_MAX_BYTES; }
-  catch { return false; /* telemetry-exempt: malformed remote envelopes are unavailable, never partially admitted. */ }
+  return isRecord(value) && isSelectedDispatcherActionsQuery(query) && isRoleResponse(value, (details) => {
+    if (details.connectionPageOnly === true || details.helperPageOnly === true
+      || !('inventoryPageOnly' in details) || details.inventoryPageOnly !== true || details.inventoryPages !== 1) return false;
+    const page = details.inventoryPage;
+    return isRemoteActionRelationshipPage(page) && page.source === query.source && page.offset === (query.offset ?? 0)
+      && !(page.state === 'recorded' && query.selection !== undefined && page.selection !== query.selection);
+  });
 }
 
 /** Dispatches a role page response to the validator for its query kind. */

@@ -5,7 +5,6 @@ import { RemoteProjectCloseHost } from './RemoteProjectCloseHost';
 import { getCommandActions } from '../command-palette/command-actions';
 import { useCommandSource } from '../command-palette/use-command-source';
 import { ChromeSidebar } from '../../chrome/ChromeSidebar';
-import { ProjectRail } from '../../panels/ProjectRail';
 import { ProjectSettings } from '../settings/ProjectSettings';
 import { showConfirmDialog } from '../../plugins/PluginDialog';
 import { useProjectStore } from '../../stores/projectStore';
@@ -43,15 +42,11 @@ beforeEach(() => {
   vi.mocked(showConfirmDialog).mockReturnValue({ promise: Promise.resolve(true), cleanup: vi.fn() });
 });
 
-function openClose(surface: 'sidebar' | 'classic' | 'settings') {
+function openClose(surface: 'sidebar' | 'settings') {
   if (surface === 'sidebar') {
     render(<ChromeSidebar />);
     fireEvent.click(screen.getByTestId('project-menu-button-p2'));
     fireEvent.click(screen.getByTestId('project-menu-close-project'));
-  } else if (surface === 'classic') {
-    render(<ProjectRail />);
-    fireEvent.contextMenu(screen.getByTestId('project-p2').parentElement!);
-    fireEvent.click(screen.getByTestId('ctx-close-project'));
   } else {
     useUIStore.setState({ explorerTab: 'settings', previousExplorerTab: 'agents', settingsContext: 'p2', settingsSubPage: 'project' });
     render(<ProjectSettings projectId="p2" />);
@@ -60,7 +55,7 @@ function openClose(surface: 'sidebar' | 'classic' | 'settings') {
 }
 
 describe('shared non-destructive Close project', () => {
-  it.each(['sidebar', 'classic', 'settings'] as const)('%s confirms and unregisters the clicked project while preserving running agents/files', async (surface) => {
+  it.each(['sidebar', 'settings'] as const)('%s confirms and unregisters the clicked project while preserving running agents/files', async (surface) => {
     openClose(surface);
     await waitFor(() => expect(window.clubhouse.project.remove).toHaveBeenCalledWith('p2'));
     await waitFor(() => expect(useProjectStore.getState().projects.map((item) => item.id)).toEqual(['p1']));
@@ -72,7 +67,7 @@ describe('shared non-destructive Close project', () => {
     expect(window.clubhouse.pty.kill).not.toHaveBeenCalled();
     await act(async () => {});
   });
-  it.each(['sidebar', 'classic', 'settings'] as const)('%s cancellation leaves registration, settings and running agents untouched', async (surface) => {
+  it.each(['sidebar', 'settings'] as const)('%s cancellation leaves registration, settings and running agents untouched', async (surface) => {
     vi.mocked(showConfirmDialog).mockReturnValue({ promise: Promise.resolve(false), cleanup: vi.fn() });
     openClose(surface);
     await act(async () => {});
@@ -218,7 +213,6 @@ describe("Close project while one of its settings pages is open", () => {
   });
   const entries = {
     'sidebar menu': { target: 'p2', close: async () => { await act(async () => { closeProjectFromUi('p2'); }); } },
-    'classic rail menu': { target: 'p2', close: async () => { openClose('classic'); await act(async () => {}); } },
     shortcut: { target: 'p1', close: () => closeFrom('shortcut') },
     palette: { target: 'p1', close: () => closeFrom('palette') },
   };

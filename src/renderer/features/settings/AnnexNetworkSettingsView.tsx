@@ -8,16 +8,10 @@ import { AnnexDeviceList } from './AnnexDeviceList';
 import { AnnexIdentitySection } from './AnnexIdentitySection';
 import { AnnexPairingQr } from './AnnexPairingQr';
 import { PairingWizard, type RepairTarget } from './PairingWizard';
-import { SettingsPage, SettingsSection, SettingsField, settingsInput, settingsError } from './SettingsLayout';
+import { SettingsPage, SettingsSection, SettingsField, SettingsToggleField, settingsInput, settingsError } from './SettingsLayout';
 import type { AnnexSettings } from '../../../shared/types';
 import { AnnexStatusSection } from './AnnexStatusSection';
 import { useAnnexStatusRead } from './useAnnexStatusRead';
-import type { AnnexStatusReadPort } from './annexStatusPresentation';
-
-const diagnosticPort: AnnexStatusReadPort = {
-  local: debug => window.clubhouse.annex.readDiagnosticStatus(debug),
-  peer: (fingerprint, debug) => window.clubhouse.annex.readPeerDiagnosticStatus(fingerprint, debug),
-};
 import { RemotePairingRecoveryPanel } from './RemotePairingRecoveryPanel';
 import { HandoffArtifactsPanel } from './HandoffArtifactsPanel';
 
@@ -25,7 +19,7 @@ import { HandoffArtifactsPanel } from './HandoffArtifactsPanel';
  * Settings > Annex Network (#3067): one page for the whole network, in place
  * of Annex and Annex control. Every device both controls and is controlled.
  */
-export function AnnexNetworkSettingsView({ statusPort = diagnosticPort }: { statusPort?: AnnexStatusReadPort } = {}) {
+export function AnnexNetworkSettingsView() {
   const settings = useAnnexStore((s) => s.settings);
   const status = useAnnexStore((s) => s.status);
   const devices = useAnnexStore((s) => s.devices);
@@ -49,7 +43,7 @@ export function AnnexNetworkSettingsView({ statusPort = diagnosticPort }: { stat
   const [debugStatus, setDebugStatus] = useState(false);
   const statusGeneration = JSON.stringify([settings.enableServer, settings.enableClient, settings.networkEnabled,
     devices.map(device => [device.fingerprint, device.pairedAt, device.sessionOnly, device.state])]);
-  const diagnosticRead = useAnnexStatusRead(statusPort, debugStatus, statusGeneration);
+  const diagnosticRead = useAnnexStatusRead(debugStatus, statusGeneration);
   // On while either half runs, so an older server-only or client-only setup still shows its tools.
   const on = settings.enableServer || settings.enableClient;
   const reverseInbound = settings.enableServer && settings.enableClient && devices.some((device) =>
@@ -141,20 +135,20 @@ export function AnnexNetworkSettingsView({ statusPort = diagnosticPort }: { stat
             <Toggle aria-label="Annex Network on this computer" checked={on} onChange={(value) => { void setOn(value); }} />
           </div>
         </SettingsField>
-        <SettingsField
+        <SettingsToggleField
           label="Only accept connections from this computer"
           help={reverseInbound
             ? "Listen only on this computer and turn off local discovery. Computers shown as reachable through this computer's connection don't need a forward here. Other computers and your phone still need a forward you set up."
             : 'Listen only on this computer and turn off local discovery. Other computers on your network and your phone can reach this computer only through a forward you set up.'}
-        >
-          <Toggle aria-label="Only accept connections from this computer" checked={settings.loopbackOnly === true}
-            onChange={(value) => { void saveCurrentSettings({ loopbackOnly: value }); }} />
-        </SettingsField>
-        <SettingsField label="Accept handoffs from other computers"
-          help="Allow agents on this Annex Network to offer work here. Handoff permissions and receiver agreement are still required.">
-          <Toggle aria-label="Accept handoffs from other computers" checked={settings.acceptHandoffs !== false}
-            onChange={(value) => { void saveCurrentSettings({ acceptHandoffs: value }); }} />
-        </SettingsField>
+          checked={settings.loopbackOnly === true}
+          onChange={(value) => { void saveCurrentSettings({ loopbackOnly: value }); }}
+        />
+        <SettingsToggleField
+          label="Accept handoffs from other computers"
+          help="Allow agents on this Annex Network to offer work here. Handoff permissions and receiver agreement are still required."
+          checked={settings.acceptHandoffs !== false}
+          onChange={(value) => { void saveCurrentSettings({ acceptHandoffs: value }); }}
+        />
         {status.peerStoreProblem && <p className={settingsError} role="alert" data-testid="annex-peer-store-notice">
           {status.peerStoreProblem.message} {status.peerStoreProblem.action}
         </p>}
@@ -176,7 +170,6 @@ export function AnnexNetworkSettingsView({ statusPort = diagnosticPort }: { stat
             devices={devices}
             debug={debugStatus}
             statusObservation={diagnosticRead.observation}
-            statusPort={statusPort}
             statusGeneration={statusGeneration}
             canConnect={settings.enableClient}
             onPairAgain={settings.enableClient ? (device) => {

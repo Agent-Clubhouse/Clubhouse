@@ -19,7 +19,6 @@ Object.defineProperty(globalThis, 'window', {
         getAppUpdateRequest: vi.fn().mockResolvedValue(null),
         cancelAppUpdateRequest: vi.fn(),
         onAppUpdateRequestChanged: vi.fn().mockReturnValue(vi.fn()),
-        applyUpdate: vi.fn().mockResolvedValue(undefined),
         getLiveAgentsForUpdate: vi.fn().mockResolvedValue([]),
         confirmUpdateRestart: vi.fn().mockResolvedValue(undefined),
         resolveWorkingAgent: vi.fn().mockResolvedValue({ status: 'resolved', isWorking: false }),

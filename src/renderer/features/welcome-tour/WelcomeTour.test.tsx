@@ -4,10 +4,9 @@ import { act, render, screen, fireEvent, cleanup } from '@testing-library/react'
 import { WelcomeTour, WelcomeTourContent } from './LazyWelcomeTour';
 import { USER_NAVIGATION_WINDOW_MS } from './useCloseOnNavigation';
 import { openWelcomeTour, startWelcomeTourIfDue, useWelcomeTourStore } from './welcomeTourStore';
-import { findHelpTopic, HELP_LINKS, LINKS_WITHOUT_STAND_IN, openHelpLink } from './tour-actions';
+import { findHelpTopic, HELP_LINKS, openHelpLink } from './tour-actions';
 import { SCENES } from './scenes';
 import { playScene } from './scene-engine';
-import { useChromeFlagStore } from '../../chrome/chromeFlag';
 import { useProjectStore } from '../../stores/projectStore';
 import { useUIStore } from '../../stores/uiStore';
 import { useAgentStore } from '../../stores/agentStore';
@@ -35,7 +34,6 @@ beforeEach(() => {
     getUpdateSettings: vi.fn(async () => ({ autoUpdate: false, lastSeenVersion: null })),
     getVersion: vi.fn(async () => '1.0.0'),
   });
-  useChromeFlagStore.setState({ enabled: true });
   useProjectStore.setState({ projects: [], activeProjectId: null } as never);
   useUIStore.setState({ explorerTab: 'agents', dispatcherOpen: false, activeHostId: null });
   useOrchestratorStore.setState({ allOrchestrators: [], availability: {} });
@@ -66,12 +64,6 @@ describe('startWelcomeTourIfDue', () => {
     seed({ seenVersion: WELCOME_TOUR_VERSION });
     await expect(startWelcomeTourIfDue()).resolves.toBe(false);
     expect(useWelcomeTourStore.getState().open).toBe(false);
-    expect(saved).toEqual([]);
-  });
-
-  it('waits for the new layout: a classic session neither opens it nor marks it', async () => {
-    useChromeFlagStore.setState({ enabled: false });
-    await expect(startWelcomeTourIfDue()).resolves.toBe(false);
     expect(saved).toEqual([]);
   });
 
@@ -220,12 +212,6 @@ describe('the tour', () => {
     expect(saved.at(-1)).toEqual({ seenVersion: WELCOME_TOUR_VERSION, variant: 'upgrade', variantVersion: WELCOME_TOUR_VERSION });
   });
 
-  it('doesn\'t open from anywhere in the classic layout, where there\'s no pane for it', async () => {
-    useChromeFlagStore.setState({ enabled: false });
-    await openWelcomeTour();
-    expect(useWelcomeTourStore.getState().open).toBe(false);
-  });
-
   it('reopens from Help at the first step, with the audience it was decided for', async () => {
     seed({ seenVersion: WELCOME_TOUR_VERSION, variant: 'new', variantVersion: WELCOME_TOUR_VERSION });
     useProjectStore.setState({ projects: [{ id: 'p1' }] } as never);
@@ -239,7 +225,7 @@ describe('the tour', () => {
 describe('help links', () => {
   it('every link finds a topic Help has today, except the ones shown only once their page exists', () => {
     for (const [link, ids] of Object.entries(HELP_LINKS)) {
-      if (LINKS_WITHOUT_STAND_IN.includes(link as never)) continue;
+      if (link === 'fromClassic') continue;
       // Each list ends on a topic that exists now, so nothing links nowhere.
       expect(findHelpTopic(ids), link).not.toBeNull();
     }

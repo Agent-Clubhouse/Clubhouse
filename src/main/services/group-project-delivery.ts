@@ -39,7 +39,7 @@ import { isChatAgentMidTurn } from './agent-runtime/chat-busy';
 import type {
   BulletinMessage, GroupProject, GroupProjectDeliveryHold, GroupProjectDeliveryMember, GroupProjectDeliveryMembers, GroupProjectMembership,
 } from '../../shared/group-project-types';
-import { isValidBoardIncarnation, isValidPostId } from '../../shared/group-project-identity';
+import { deliveryHold, isValidBoardIncarnation, isValidPostId } from '../../shared/group-project-identity';
 import { parseAgentAddress, formatAgentAddress } from '../../shared/agent-address';
 import { resolveMentions } from '../../shared/group-project-mentions';
 import { groupProjectMentionMembers } from './group-project-tool-members';
@@ -58,11 +58,12 @@ import {
   reserveDeliveryAttempt,
   settleDeliveryAttempt,
   type DeliveryAttemptRecord,
+  type ReserveAttemptInput,
+  type SettleAttemptInput,
 } from './group-project-delivery-ledger';
 import { getLocalMachineId } from './local-machine-id';
 import { onAgentConfigChanged } from './agent-config';
-import * as groupProjectWake from './group-project-wake';
-import type { GroupWakeOutcome } from './group-project-wake';
+import { wakeForGroupPost } from './group-project-wake';
 import { groupProjectHost } from './group-project-host';
 import { isAgentAlive } from './group-project-lifecycle';
 import { getAgentRuntime } from './agent-runtime';
@@ -73,6 +74,7 @@ import { groupProjectMay, roleModeOf } from './group-project-roles';
 import { isChatNonAdmissionError, type ActionQueueSettlement, type ActionQueueSettlementMeta } from '../../shared/chat';
 import { ATTR } from '../../shared/telemetry/attributes';
 import { tel } from '../telemetry/facade';
+import { logFailure } from './log-failure';
 import { appLog } from './log-service';
 
 export const COALESCE_MS = 15_000;
@@ -162,7 +164,8 @@ function clearDeliveryHold(groupProjectId: string): boolean {
   return true;
 }
 
-function enqueueHeldPost(groupProjectId: string, message: BulletinMessage): void {
+function holdPost(groupProjectId: string, hold: GroupProjectDeliveryHold, message: BulletinMessage): void {
+  recordDeliveryHold(groupProjectId, hold);
   const list = heldPosts.get(groupProjectId) ?? [];
   if (list.some((m) => m.id === message.id)) return;
   list.push(message);
@@ -170,27 +173,12 @@ function enqueueHeldPost(groupProjectId: string, message: BulletinMessage): void
   heldPosts.set(groupProjectId, list);
 }
 
-async function resolveMembersForDelivery(gp: GroupProject): Promise<GroupProjectDeliveryMembers> {
-  if (typeof groupProjectHost.resolveDeliveryMembers === 'function') {
-    return groupProjectHost.resolveDeliveryMembers(gp.id);
-  }
-  const list = await groupProjectHost.resolveMembers(gp.id);
-  return { members: list.map((m) => ({ ...m, kind: 'durable' as const })), unverified: [], verified: false };
-}
-
 function isAmbiguousLocalRecipient(member: GroupProjectDeliveryMember, verified: boolean): boolean {
-  if (!verified) return false;
-  if ((member.kind === 'durable' || member.kind === 'helper') && !member.projectId) return true;
-  if (member.kind === 'quick' && !member.runId) return true;
-  return false;
+  return verified && !(member.kind === 'quick' ? member.runId : member.projectId);
 }
 
 function ambiguousRecipientHold(): GroupProjectDeliveryHold {
-  return {
-    code: 'ambiguous_recipient',
-    reason: 'Automatic delivery is held for unverified recipients while a project’s agent configuration cannot be read.',
-    since: new Date().toISOString(),
-  };
+  return deliveryHold('ambiguous_recipient', 'Automatic delivery is held for unverified recipients while a project’s agent configuration cannot be read.');
 }
 
 function hasAmbiguousRecipients(gp: GroupProject, deliveryMembers: GroupProjectDeliveryMembers): boolean {
@@ -202,74 +190,53 @@ function hasAmbiguousRecipients(gp: GroupProject, deliveryMembers: GroupProjectD
 }
 
 function unreadableLedgerHold(): GroupProjectDeliveryHold {
-  return {
-    code: 'unreadable_ledger',
-    reason: 'Automatic delivery is held because the local delivery ledger cannot be read or written safely.',
-    since: new Date().toISOString(),
-  };
+  return deliveryHold('unreadable_ledger', 'Automatic delivery is held because the local delivery ledger cannot be read or written safely.');
 }
 
+/** Which board and which computer a notice's fences are kept under. */
+interface DeliveryIdentity { boardIncarnation: string; machineId: string }
+
 type GroupIdentityResolution =
-  | { ok: true; hold: null; boardIncarnation: string; machineId: string }
+  | ({ ok: true; hold: null } & DeliveryIdentity)
   | { ok: false; hold: GroupProjectDeliveryHold };
 
 async function resolveGroupIdentity(gp: GroupProject): Promise<GroupIdentityResolution> {
   const identity = await groupProjectHost.deliveryIdentity(gp.id);
   if (identity.hold) return { ok: false, hold: identity.hold };
   if (!isValidBoardIncarnation(identity.boardIncarnation)) {
-    return {
-      ok: false,
-      hold: {
-        code: 'missing_incarnation',
-        reason: 'Automatic delivery is held until a verified board identity is persisted. Delivery will resume automatically once synced.',
-        since: new Date().toISOString(),
-      },
-    };
+    return { ok: false, hold: deliveryHold('missing_incarnation', 'Automatic delivery is held until a verified board identity is persisted. Delivery will resume automatically once synced.') };
   }
   const machine = await getLocalMachineId();
-  if (machine.ok === false) {
-    return { ok: false, hold: { code: machine.code, reason: machine.reason, since: new Date().toISOString() } };
-  }
+  if (machine.ok === false) return { ok: false, hold: deliveryHold(machine.code, machine.reason) };
   try {
     await ensureDeliveryLedgerReady();
   } catch (err) {
     // telemetry-exempt: corrupt or unreadable ledger fails closed with a visible hold
-    appLog('core:group-project', 'warn', 'Delivery ledger unavailable; holding automatic delivery', {
-      meta: { groupProjectId: gp.id, error: err instanceof Error ? err.message : String(err) },
-    });
+    logFailure('core:group-project', 'Delivery ledger unavailable; holding automatic delivery', err, { groupProjectId: gp.id });
     return { ok: false, hold: unreadableLedgerHold() };
   }
   return { ok: true, hold: null, boardIncarnation: identity.boardIncarnation, machineId: machine.machineId };
 }
 
-async function checkGroupIdentityReady(gp: GroupProject): Promise<GroupProjectDeliveryHold | null> {
-  return (await resolveGroupIdentity(gp)).hold;
-}
-
-async function checkGroupDeliveryReadiness(
-  gp: GroupProject,
-  preResolved?: GroupProjectDeliveryMembers,
-): Promise<{ hold: GroupProjectDeliveryHold | null; deliveryMembers?: GroupProjectDeliveryMembers }> {
-  const identityHold = await checkGroupIdentityReady(gp);
-  if (identityHold) return { hold: identityHold };
-  const deliveryMembers = preResolved ?? await resolveMembersForDelivery(gp);
-  if (hasAmbiguousRecipients(gp, deliveryMembers)) {
-    return { hold: ambiguousRecipientHold(), deliveryMembers };
-  }
-  return { hold: null, deliveryMembers };
-}
-
 async function checkGroupDeliveryReady(gp: GroupProject, preResolved?: GroupProjectDeliveryMembers): Promise<GroupProjectDeliveryHold | null> {
-  return (await checkGroupDeliveryReadiness(gp, preResolved)).hold;
+  const { hold } = await resolveGroupIdentity(gp);
+  if (hold) return hold;
+  const deliveryMembers = preResolved ?? await groupProjectHost.resolveDeliveryMembers(gp.id);
+  return hasAmbiguousRecipients(gp, deliveryMembers) ? ambiguousRecipientHold() : null;
+}
+
+/** Look again at a held group project: still held, or delivering what it held. */
+async function recheckHeld(gp: GroupProject, preResolved?: GroupProjectDeliveryMembers): Promise<void> {
+  const hold = await checkGroupDeliveryReady(gp, preResolved);
+  if (hold) recordDeliveryHold(gp.id, hold);
+  else await resumeHeldDelivery(gp);
 }
 
 async function resumeHeldDelivery(gp: GroupProject): Promise<void> {
   clearDeliveryHold(gp.id);
   const queued = heldPosts.get(gp.id);
   heldPosts.delete(gp.id);
-  if (queued) {
-    for (const msg of queued) await onPost(gp, msg);
-  }
+  for (const message of queued ?? []) await onPost(gp, message);
   for (const state of [...members.values()]) {
     if (state.groupProjectId !== gp.id || !state.asleep) continue;
     const held = state.asleep;
@@ -300,15 +267,9 @@ function explicitRuntimeGeneration(runtime: object): number | undefined {
 
 function runtimeGenerationFor(state: MemberState, runtime: object): number {
   const explicit = explicitRuntimeGeneration(runtime);
-  if (explicit !== undefined) {
-    state.runtimeRef = runtime;
-    state.runtimeGeneration = explicit;
-    return explicit;
-  }
-  if (state.runtimeRef !== runtime) {
-    state.runtimeRef = runtime;
-    state.runtimeGeneration++;
-  }
+  if (explicit !== undefined) state.runtimeGeneration = explicit;
+  else if (state.runtimeRef !== runtime) state.runtimeGeneration++;
+  state.runtimeRef = runtime;
   return state.runtimeGeneration;
 }
 
@@ -320,33 +281,18 @@ function postSeqMap(messages: ReadonlyArray<Pick<NoticeMessage, 'id' | 'seq'>>):
   return map;
 }
 
-function resolveWakeWithOutcome(): typeof groupProjectWake.wakeForGroupPostWithOutcome | undefined {
-  try {
-    const fn = groupProjectWake.wakeForGroupPostWithOutcome;
-    return typeof fn === 'function' ? fn : undefined;
-  } catch {
-    // telemetry-exempt: partial test mocks only expose wakeForGroupPost
-    return undefined;
-  }
+/** Keep a member's notice until its group project delivers again. */
+function holdBatch(state: MemberState, hold: GroupProjectDeliveryHold, batch: Batch): void {
+  recordDeliveryHold(state.groupProjectId, hold);
+  state.asleep = merge(state.asleep, batch);
 }
 
-async function runGroupWake(
-  groupProjectId: string,
-  agentId: string,
-  name: string,
-  text: string,
-  routed: Array<{ fromClubhouse?: boolean; text: string }>,
-  senders: Array<string | undefined>,
-  directIds: string[],
-  attemptId: string,
-  allPostIds: string[],
-): Promise<GroupWakeOutcome> {
-  const wakeWithOutcome = resolveWakeWithOutcome();
-  if (wakeWithOutcome) {
-    return wakeWithOutcome(groupProjectId, agentId, name, text, routed, senders, directIds, { attemptId, allPostIds });
-  }
-  const delivered = await groupProjectWake.wakeForGroupPost(groupProjectId, agentId, name, text, routed, senders, directIds);
-  return delivered ? { delivered: true, outcome: 'delivered' } : { delivered: false, outcome: 'pre_write_refused' };
+/** No notice waits in the member's runtime any more. With an attempt id, only when that attempt's was the one waiting. */
+function clearQueued(state: MemberState, attemptId?: string): void {
+  if (attemptId !== undefined && state.queuedAttemptId !== attemptId) return;
+  state.queued = null;
+  state.queuedAttemptId = undefined;
+  state.queuedMessageId = undefined;
 }
 
 function clearTimers(state: MemberState): void {
@@ -396,12 +342,6 @@ function senderName(sender: string): string {
 
 // ── Who hears about a post ──────────────────────────────────────────────────
 
-/** A channel name as stored, or null when it isn't one an agent may create. */
-export function validTopic(topic: string): string | null {
-  const canonical = topic.trim().toLowerCase();
-  return TOPIC_NAME.test(canonical) ? canonical : null;
-}
-
 /**
  * A channel an agent may post to or subscribe to, as stored: one that already
  * exists, any inbox, or a new one with a plain name. Null for a new channel
@@ -424,11 +364,6 @@ export function memberSubscriptions(membership: GroupProjectMembership, address:
   for (const t of own?.add ?? []) topics.add(t.toLowerCase());
   for (const t of own?.remove ?? []) topics.delete(t.toLowerCase());
   return topics;
-}
-
-/** Compatibility helper; all parsing is shared with the board tools. */
-export function mentions(body: string, name: string): boolean {
-  return resolveMentions(body, [{ name, address: name }]).addresses.has(name);
 }
 
 /** The lead: an agent granted lead on this group project, Allow or Ask first (#3360). */
@@ -454,20 +389,18 @@ async function onPost(gp: GroupProject, message: BulletinMessage): Promise<void>
   }
   const identity = await resolveGroupIdentity(gp);
   if (identity.ok === false) {
-    recordDeliveryHold(gp.id, identity.hold);
-    enqueueHeldPost(gp.id, message);
+    holdPost(gp.id, identity.hold, message);
     return;
   }
   const [deliveryMembers, membership, mentionMembers] = await Promise.all([
-    resolveMembersForDelivery(gp), groupProjectHost.getMembership(gp.id), groupProjectMentionMembers(gp.id),
+    groupProjectHost.resolveDeliveryMembers(gp.id), groupProjectHost.getMembership(gp.id), groupProjectMentionMembers(gp.id),
   ]);
   const resolved = deliveryMembers.members;
   const unverified = new Set(deliveryMembers.unverified);
   let heldAnyRecipient = false;
   if (unverified.size > 0) {
     heldAnyRecipient = true;
-    recordDeliveryHold(gp.id, ambiguousRecipientHold());
-    enqueueHeldPost(gp.id, message);
+    holdPost(gp.id, ambiguousRecipientHold(), message);
   }
   const mentionedAddresses = resolveMentions(message.body, mentionMembers).addresses;
   forgetFormerMembers(gp, resolved, unverified);
@@ -478,8 +411,7 @@ async function onPost(gp: GroupProject, message: BulletinMessage): Promise<void>
     if (!agentId) continue;
     if (unverified.has(agentId) || isAmbiguousLocalRecipient(member, deliveryMembers.verified)) {
       heldAnyRecipient = true;
-      recordDeliveryHold(gp.id, ambiguousRecipientHold());
-      enqueueHeldPost(gp.id, message);
+      holdPost(gp.id, ambiguousRecipientHold(), message);
       continue;
     }
     const inbox = await groupProjectHost.inboxFor(gp.id, member.name, member.address);
@@ -490,19 +422,11 @@ async function onPost(gp: GroupProject, message: BulletinMessage): Promise<void>
     if (isOwnPost(message, state, gp)) continue;
     let fenced = false;
     try {
-      fenced = await isPostFenced({
-        boardIncarnation: identity.boardIncarnation,
-        machineId: identity.machineId,
-        agentId,
-        postId: message.id,
-      });
+      fenced = await isPostFenced({ boardIncarnation: identity.boardIncarnation, machineId: identity.machineId, agentId, postId: message.id });
     } catch (err) {
       // telemetry-exempt: unreadable ledger fails closed and holds the post
-      recordDeliveryHold(gp.id, unreadableLedgerHold());
-      enqueueHeldPost(gp.id, message);
-      appLog('core:group-project', 'warn', 'Held group project post because delivery ledger could not be checked', {
-        meta: { groupProjectId: gp.id, agentId, error: err instanceof Error ? err.message : String(err) },
-      });
+      holdPost(gp.id, unreadableLedgerHold(), message);
+      logFailure('core:group-project', 'Held group project post because delivery ledger could not be checked', err, { groupProjectId: gp.id, agentId });
       return;
     }
     if (fenced) continue;
@@ -535,20 +459,31 @@ type MemberDeliveryCheck =
   | { status: 'held'; gp: GroupProject; hold: GroupProjectDeliveryHold }
   | { status: 'gone' };
 
+/** Whether an agent is, for certain, one of the members a notice may go to. */
+function checkRecipient(gp: GroupProject, { members: resolved, unverified, verified }: GroupProjectDeliveryMembers, agentId: string): MemberDeliveryCheck {
+  if (unverified.includes(agentId)) return { status: 'held', gp, hold: ambiguousRecipientHold() };
+  const member = resolved.find((m) => groupProjectHost.localAgentId(gp, m.address) === agentId);
+  if (!member) return { status: 'gone' };
+  if (isAmbiguousLocalRecipient(member, verified)) return { status: 'held', gp, hold: ambiguousRecipientHold() };
+  return { status: 'member', gp, member };
+}
+
 /** Whether a notice may still go: the group project is on notices, and the agent is still a verified member. */
 async function checkMemberDelivery(state: MemberState): Promise<MemberDeliveryCheck> {
   const gp = await groupProjectHost.get(state.groupProjectId);
   if (!gp || !groupProjectMay(gp, 'deliver')) return { status: 'gone' };
-  const deliveryMembers = await resolveMembersForDelivery(gp);
-  if (deliveryMembers.unverified.includes(state.agentId)) {
-    return { status: 'held', gp, hold: ambiguousRecipientHold() };
-  }
-  const member = deliveryMembers.members.find((m) => groupProjectHost.localAgentId(gp, m.address) === state.agentId);
-  if (!member) return { status: 'gone' };
-  if (isAmbiguousLocalRecipient(member, deliveryMembers.verified)) {
-    return { status: 'held', gp, hold: ambiguousRecipientHold() };
-  }
-  return { status: 'member', gp, member };
+  return checkRecipient(gp, await groupProjectHost.resolveDeliveryMembers(gp.id), state.agentId);
+}
+
+/** Drop a group project's notices, with the posts and hold kept for it. */
+function forgetGroup(groupProjectId: string): void {
+  deliveryHolds.delete(groupProjectId);
+  heldPosts.delete(groupProjectId);
+  forgetGroupMembers(groupProjectId);
+}
+
+function forgetGroupMembers(groupProjectId: string): void {
+  for (const state of [...members.values()]) if (state.groupProjectId === groupProjectId) forget(state);
 }
 
 function forget(state: MemberState): void {
@@ -566,14 +501,12 @@ function forget(state: MemberState): void {
       return undefined;
     }).catch((err: unknown) => {
       // telemetry-exempt: the notice stays queued and is harmless; logged
-      appLog('core:group-project', 'warn', 'Could not take back a queued notice', { meta: { agentId: state.agentId, error: err instanceof Error ? err.message : String(err) } });
+      logFailure('core:group-project', 'Could not take back a queued notice', err, { agentId: state.agentId });
     }).finally(() => {
       if (queuedAttemptId && state.reclaimingAttemptId === queuedAttemptId) state.reclaimingAttemptId = undefined;
     });
   }
-  state.queued = null;
-  state.queuedAttemptId = undefined;
-  state.queuedMessageId = undefined;
+  clearQueued(state);
 }
 
 /** Drop what's held for agents no longer in the group project, keeping unverified agents held safely. */
@@ -594,6 +527,41 @@ function flush(state: MemberState): Promise<void> {
   return serialize(state, () => flushNow(state));
 }
 
+/** Reserve every post a notice will name, before anything reaches the agent. Null when all of them are already spoken for. */
+function reserveNotice(
+  state: MemberState, identity: DeliveryIdentity, kind: GroupProjectDeliveryMember['kind'], batch: Batch,
+  more: Pick<ReserveAttemptInput, 'runtimeGeneration' | 'supersedeAttemptId'> = {},
+): Promise<DeliveryAttemptRecord | null> {
+  return reserveDeliveryAttempt({
+    groupProjectId: state.groupProjectId,
+    boardIncarnation: identity.boardIncarnation,
+    recipient: { machineId: identity.machineId, agentId: state.agentId, kind },
+    postIds: batch.messages.map((m) => m.id),
+    postSeqs: postSeqMap(batch.messages),
+    ...more,
+  });
+}
+
+/** Wake a sleeping member with a reserved notice and settle the reservation. `confirmed`: the notice still has to be acknowledged. */
+async function wakeWithNotice(gp: GroupProject, state: MemberState, reserved: DeliveryAttemptRecord, batch: Batch): Promise<{ refused: boolean; confirmed: boolean }> {
+  const { attemptId } = reserved;
+  const { text, routed } = noticeParts(gp, state, batch);
+  const direct = batch.messages.filter((m) => m.direct);
+  const { outcome, reason } = await wakeForGroupPost(
+    gp.id, state.agentId, state.name, text, routed,
+    direct.map((m) => m.senderAddress), direct.map((m) => m.id), { attemptId, allPostIds: reserved.postIds },
+  );
+  if (outcome === 'delivered') {
+    const settled = await settleDeliveryAttempt({ attemptId, outcome: 'confirmed' });
+    return { refused: false, confirmed: settled.applied };
+  }
+  const refused = outcome === 'pre_write_refused';
+  await settleDeliveryAttempt(refused
+    ? { attemptId, outcome: 'replaced_unsent', reason: reason ?? 'wake_refused' }
+    : { attemptId, outcome: 'uncertain', reason: reason ?? 'wake_ambiguous' });
+  return { refused, confirmed: false };
+}
+
 async function flushNow(state: MemberState): Promise<void> {
   const window = state.window;
   state.window = null;
@@ -606,28 +574,25 @@ async function flushNow(state: MemberState): Promise<void> {
   state.asleep = null;
   if (batch.messages.length === 0) return;
   if (check.status === 'held') {
-    recordDeliveryHold(gp.id, check.hold);
-    state.asleep = merge(state.asleep, batch);
+    holdBatch(state, check.hold, batch);
     return;
   }
   const identity = await resolveGroupIdentity(gp);
   if (identity.ok === false) {
-    recordDeliveryHold(gp.id, identity.hold);
-    state.asleep = merge(state.asleep, batch);
+    holdBatch(state, identity.hold, batch);
     return;
   }
   const recheck = await checkMemberDelivery(state);
   if (recheck.status === 'gone') { forget(state); return; }
   if (recheck.status === 'held') {
-    recordDeliveryHold(gp.id, recheck.hold);
-    state.asleep = merge(state.asleep, batch);
+    holdBatch(state, recheck.hold, batch);
     return;
   }
   count('coalesced', batch.messages.length - 1);
   if (!isAgentAlive(state.agentId) || !getAgentRuntime(state.agentId)?.isRunning()) {
     batch = merge(merge(state.queued, state.deferred ?? { messages: [] }), batch);
-    state.queued = state.deferred = null;
-    state.queuedAttemptId = undefined;
+    clearQueued(state);
+    state.deferred = null;
     if (state.deferTimer) clearTimeout(state.deferTimer);
     state.deferTimer = null;
     state.asleep = merge(state.asleep, batch);
@@ -635,19 +600,11 @@ async function flushNow(state: MemberState): Promise<void> {
       let reserved: DeliveryAttemptRecord | null;
       try {
         // Reserve EVERY rendered post in the coalesced wake notice before touching wake lifecycle.
-        reserved = await reserveDeliveryAttempt({
-          groupProjectId: gp.id,
-          boardIncarnation: identity.boardIncarnation,
-          recipient: { machineId: identity.machineId, agentId: state.agentId, kind: recheck.member.kind },
-          postIds: batch.messages.map((m) => m.id),
-          postSeqs: postSeqMap(batch.messages),
-        });
+        reserved = await reserveNotice(state, identity, recheck.member.kind, batch);
       } catch (err) {
         // telemetry-exempt: ledger reservation failure aborts wake and holds the batch
         recordDeliveryHold(gp.id, unreadableLedgerHold());
-        appLog('core:group-project', 'warn', 'Aborted group project wake because delivery reservation failed', {
-          meta: { groupProjectId: gp.id, agentId: state.agentId, error: err instanceof Error ? err.message : String(err) },
-        });
+        logFailure('core:group-project', 'Aborted group project wake because delivery reservation failed', err, { groupProjectId: gp.id, agentId: state.agentId });
         return;
       }
       if (!reserved) {
@@ -656,30 +613,10 @@ async function flushNow(state: MemberState): Promise<void> {
       }
       const reservedIds = new Set(reserved.postIds);
       const reservedBatch: Batch = { messages: batch.messages.filter((m) => reservedIds.has(m.id)) };
-      const { text, routed } = noticeParts(gp, state, reservedBatch);
-      const direct = reservedBatch.messages.filter((m) => m.direct);
-      const outcome = await runGroupWake(
-        gp.id,
-        state.agentId,
-        state.name,
-        text,
-        routed,
-        direct.map((m) => m.senderAddress),
-        direct.map((m) => m.id),
-        reserved.attemptId,
-        reserved.postIds,
-      );
-      if (outcome.outcome === 'delivered') {
-        const settled = await settleDeliveryAttempt({ attemptId: reserved.attemptId, outcome: 'confirmed' });
+      const woken = await wakeWithNotice(gp, state, reserved, reservedBatch);
+      if (!woken.refused) {
         state.asleep = null;
-        if (settled.applied) await acknowledge(state, reservedBatch, identity);
-        return;
-      }
-      if (outcome.outcome === 'pre_write_refused') {
-        await settleDeliveryAttempt({ attemptId: reserved.attemptId, outcome: 'replaced_unsent', reason: outcome.reason ?? 'wake_refused' });
-      } else {
-        await settleDeliveryAttempt({ attemptId: reserved.attemptId, outcome: 'uncertain', reason: outcome.reason ?? 'wake_ambiguous' });
-        state.asleep = null;
+        if (woken.confirmed) await acknowledge(state, reservedBatch, identity);
         return;
       }
     }
@@ -713,7 +650,7 @@ async function send(state: MemberState, batch: Batch): Promise<void> {
         state.deferTimer = null;
         const held = state.deferred;
         state.deferred = null;
-        if (held) void serialize(state, async () => { await deliver(state, held); }).catch(logReceiptFailure);
+        if (held) void serialize(state, () => deliver(state, held)).catch(logReceiptFailure);
       }, frees);
     }
     return;
@@ -726,65 +663,59 @@ function isBusy(agentId: string): boolean {
   return !!runtime && runtime.kind === 'chat' && isChatAgentMidTurn(runtime.getState());
 }
 
-async function acknowledge(
-  state: MemberState,
-  batch: Batch,
-  identity?: { boardIncarnation: string; machineId: string },
-): Promise<void> {
+/** Move the member's cursor past this delivered batch, but never past a post still waiting or refused. */
+async function acknowledge(state: MemberState, batch: Batch, { boardIncarnation, machineId }: DeliveryIdentity): Promise<void> {
   const check = await checkMemberDelivery(state);
   if (check.status !== 'member' || members.get(keyOf(state.groupProjectId, state.agentId)) !== state) return;
   const targetSeq = Math.max(0, ...batch.messages.map((m) => m.seq ?? 0));
   if (!targetSeq) return;
   const confirmedIds = new Set(batch.messages.map((m) => m.id));
-  let minGapSeq: number | undefined;
-  for (const pendingBatch of [state.window, state.asleep, state.deferred, state.queued]) {
-    if (!pendingBatch) continue;
-    for (const m of pendingBatch.messages) {
-      if (confirmedIds.has(m.id) || m.seq === undefined) continue;
-      if (minGapSeq === undefined || m.seq < minGapSeq) minGapSeq = m.seq;
-    }
-  }
-  if (identity) {
-    const persistedGap = await lowestUnfencedPostSeq({
-      boardIncarnation: identity.boardIncarnation,
-      machineId: identity.machineId,
-      agentId: state.agentId,
-    }).catch((): undefined => undefined);
-    if (persistedGap !== undefined && (minGapSeq === undefined || persistedGap < minGapSeq)) {
-      minGapSeq = persistedGap;
-    }
-  }
-  const safeSeq = minGapSeq !== undefined ? Math.min(targetSeq, minGapSeq - 1) : targetSeq;
+  const waiting = [state.window, state.asleep, state.deferred, state.queued].flatMap((pending) => pending?.messages ?? [])
+    .filter((m) => !confirmedIds.has(m.id)).map((m) => m.seq);
+  const refused = await lowestUnfencedPostSeq({ boardIncarnation, machineId, agentId: state.agentId }).catch((): undefined => undefined);
+  const gaps = [...waiting, refused].filter((seq): seq is number => seq !== undefined);
+  const safeSeq = Math.min(targetSeq, ...gaps.map((seq) => seq - 1));
   if (safeSeq > 0) await markNotified(state.groupProjectId, state.agentId, safeSeq);
 }
 
-async function deliver(state: MemberState, batch: Batch, options?: { retryOfAttemptId?: string }): Promise<DeliveryAttemptRecord | null> {
+/**
+ * What each end of a queued notice settles its attempt as. A runtime's 'dropped' is ambiguous (it is
+ * emitted for generic and post-write submit failures as well), so like 'uncertain' it settles
+ * terminally as 'uncertain', preserving the fence and blocking automatic replay.
+ */
+const QUEUE_OUTCOMES: Record<ActionQueueSettlement, Pick<SettleAttemptInput, 'outcome' | 'reason'>> = {
+  delivered: { outcome: 'confirmed' },
+  replaced: { outcome: 'replaced_unsent', reason: 'replaced' },
+  expired: { outcome: 'replaced_unsent', reason: 'expired' },
+  dropped: { outcome: 'uncertain', reason: 'runtime_dropped_ambiguous' },
+  uncertain: { outcome: 'uncertain', reason: 'runtime_uncertain' },
+};
+
+async function deliver(state: MemberState, batch: Batch): Promise<void> {
   const check = await checkMemberDelivery(state);
-  if (check.status === 'gone') { forget(state); return null; }
+  if (check.status === 'gone') { forget(state); return; }
   const gp = check.gp;
   const validMessages = batch.messages.filter((m) => isValidPostId(m.id));
-  if (validMessages.length === 0) return null;
+  if (validMessages.length === 0) return;
   const safeBatch: Batch = validMessages.length === batch.messages.length ? batch : { messages: validMessages };
   if (check.status === 'held') {
-    recordDeliveryHold(gp.id, check.hold);
-    state.asleep = merge(state.asleep, safeBatch);
-    return null;
+    holdBatch(state, check.hold, safeBatch);
+    return;
   }
   const identity = await resolveGroupIdentity(gp);
   if (identity.ok === false) {
-    recordDeliveryHold(gp.id, identity.hold);
-    state.asleep = merge(state.asleep, safeBatch);
-    return null;
+    holdBatch(state, identity.hold, safeBatch);
+    return;
   }
   if (deliveryHolds.has(gp.id)) clearDeliveryHold(gp.id);
   const runtime = getAgentRuntime(state.agentId);
   if (!runtime?.isRunning()) {
     state.asleep = merge(state.asleep, safeBatch);
     count('held_asleep');
-    return null;
+    return;
   }
   const busyBeforeReserve = isBusy(state.agentId);
-  let replacing = !options?.retryOfAttemptId && busyBeforeReserve && !!state.queued && !!state.queuedAttemptId;
+  let replacing = busyBeforeReserve && !!state.queued && !!state.queuedAttemptId;
   let priorNotice = replacing ? state.queued : null;
   let priorAttemptId = replacing ? state.queuedAttemptId : undefined;
   let reclaimedPrior = false;
@@ -796,17 +727,11 @@ async function deliver(state: MemberState, batch: Batch, options?: { retryOfAtte
       removed = await runtime.removeQueued([priorMessageId]);
     } catch (err) {
       // telemetry-exempt: could not prove queue removal; keep prior fence and send new posts only
-      appLog('core:group-project', 'warn', 'Could not reclaim queued group project notice before replacement', {
-        meta: { groupProjectId: gp.id, agentId: state.agentId, attemptId: priorAttemptId, error: err instanceof Error ? err.message : String(err) },
-      });
+      logFailure('core:group-project', 'Could not reclaim queued group project notice before replacement', err, { groupProjectId: gp.id, agentId: state.agentId, attemptId: priorAttemptId });
     } finally {
       if (state.reclaimingAttemptId === priorAttemptId) state.reclaimingAttemptId = undefined;
     }
-    if (state.queuedAttemptId === priorAttemptId) {
-      state.queued = null;
-      state.queuedAttemptId = undefined;
-      state.queuedMessageId = undefined;
-    }
+    clearQueued(state, priorAttemptId);
     if (removed.includes(priorMessageId)) {
       // Provably removed from the runtime queue before dispatch: release prior fence before merging.
       await settleDeliveryAttempt({ attemptId: priorAttemptId, outcome: 'replaced_unsent', reason: 'replaced' }).catch(logReceiptFailure);
@@ -822,29 +747,26 @@ async function deliver(state: MemberState, batch: Batch, options?: { retryOfAtte
 
   let candidate = replacing && priorNotice ? merge(priorNotice, safeBatch) : safeBatch;
   const runtimeGen = runtimeGenerationFor(state, runtime);
-  let reserved: DeliveryAttemptRecord | null;
-  try {
-    // Persist the full reserved batch BEFORE touching the provider runtime.
-    reserved = await reserveDeliveryAttempt({
-      groupProjectId: gp.id,
-      boardIncarnation: identity.boardIncarnation,
-      recipient: { machineId: identity.machineId, agentId: state.agentId, kind: check.member.kind },
-      postIds: candidate.messages.map((m) => m.id),
-      postSeqs: postSeqMap(candidate.messages),
-      runtimeGeneration: runtimeGen,
-      ...(replacing && priorAttemptId ? { supersedeAttemptId: priorAttemptId } : {}),
-      ...(options?.retryOfAttemptId ? { retryOfAttemptId: options.retryOfAttemptId } : {}),
-    });
-  } catch (err) {
-    // telemetry-exempt: ledger write failure fails closed and aborts send before any provider write
-    if (err instanceof DeliveryLedgerUnavailableError) recordDeliveryHold(gp.id, unreadableLedgerHold());
-    state.asleep = merge(state.asleep, reclaimedPrior ? candidate : safeBatch);
-    appLog('core:group-project', 'warn', 'Aborted group project notice because delivery reservation failed', {
-      meta: { groupProjectId: gp.id, agentId: state.agentId, error: err instanceof Error ? err.message : String(err) },
-    });
-    return null;
-  }
-  if (!reserved) return null;
+  const { kind } = check.member;
+  const settle = (attemptId: string, outcome: SettleAttemptInput['outcome'], reason?: string, expectedRuntimeGeneration = runtimeGen) =>
+    settleDeliveryAttempt({ attemptId, expectedRuntimeGeneration, outcome, reason });
+  /** Persist the full reserved batch BEFORE touching the provider runtime; `unsent` waits when that fails. */
+  const reserve = async (unsent: Batch, supersedeAttemptId?: string): Promise<DeliveryAttemptRecord | null> => {
+    try {
+      return await reserveNotice(state, identity, kind, candidate, {
+        runtimeGeneration: runtimeGen,
+        ...(supersedeAttemptId ? { supersedeAttemptId } : {}),
+      });
+    } catch (err) {
+      // telemetry-exempt: ledger write failure fails closed and aborts send before any provider write
+      if (err instanceof DeliveryLedgerUnavailableError) recordDeliveryHold(gp.id, unreadableLedgerHold());
+      state.asleep = merge(state.asleep, unsent);
+      logFailure('core:group-project', 'Aborted group project notice because delivery reservation failed', err, { groupProjectId: gp.id, agentId: state.agentId });
+      return null;
+    }
+  };
+  let reserved = await reserve(reclaimedPrior ? candidate : safeBatch, replacing ? priorAttemptId : undefined);
+  if (!reserved) return;
 
   // When superseding without removeQueued, re-verify queue ownership AFTER the awaited fsync.
   // If the prior queued notice drained or lost ownership while reserving, cancel the merged
@@ -857,36 +779,13 @@ async function deliver(state: MemberState, batch: Batch, options?: { retryOfAtte
       && isBusy(state.agentId)
       && priorRecord?.state === 'reserved';
     if (!stillOwned) {
-      await settleDeliveryAttempt({
-        attemptId: reserved.attemptId,
-        expectedRuntimeGeneration: runtimeGen,
-        outcome: 'replaced_unsent',
-        reason: 'supersede_raced_with_drain',
-      }).catch(logReceiptFailure);
+      await settle(reserved.attemptId, 'replaced_unsent', 'supersede_raced_with_drain').catch(logReceiptFailure);
       replacing = false;
       priorNotice = null;
       priorAttemptId = undefined;
       candidate = safeBatch;
-      try {
-        reserved = await reserveDeliveryAttempt({
-          groupProjectId: gp.id,
-          boardIncarnation: identity.boardIncarnation,
-          recipient: { machineId: identity.machineId, agentId: state.agentId, kind: check.member.kind },
-          postIds: candidate.messages.map((m) => m.id),
-          postSeqs: postSeqMap(candidate.messages),
-          runtimeGeneration: runtimeGen,
-          ...(options?.retryOfAttemptId ? { retryOfAttemptId: options.retryOfAttemptId } : {}),
-        });
-      } catch (err) {
-        // telemetry-exempt: ledger write failure fails closed and aborts send before any provider write
-        if (err instanceof DeliveryLedgerUnavailableError) recordDeliveryHold(gp.id, unreadableLedgerHold());
-        state.asleep = merge(state.asleep, safeBatch);
-        appLog('core:group-project', 'warn', 'Aborted group project notice because delivery reservation failed', {
-          meta: { groupProjectId: gp.id, agentId: state.agentId, error: err instanceof Error ? err.message : String(err) },
-        });
-        return null;
-      }
-      if (!reserved) return null;
+      reserved = await reserve(safeBatch);
+      if (!reserved) return;
     }
   }
 
@@ -898,19 +797,14 @@ async function deliver(state: MemberState, batch: Batch, options?: { retryOfAtte
   // Its settlements would name that generation and be rejected as stale, leaving the attempt reserved
   // for good. Released unsent, the notice waits as when stopped. Only a reported generation counts,
   // whatever the object: a lookup may return a new generation-less object for the same live runtime
-  // (a terminal agent's), which sends as before, and the fallback counter is left as it was.
+  // (a terminal that isn't registered yet), which sends as before, and the fallback counter is left as it was.
   const running = !!liveRuntime?.isRunning();
   const reported = running && liveRuntime ? explicitRuntimeGeneration(liveRuntime) : undefined;
   if (!liveRuntime || !running || (reported !== undefined && reported !== runtimeGen)) {
-    await settleDeliveryAttempt({
-      attemptId: reserved.attemptId,
-      expectedRuntimeGeneration: runtimeGen,
-      outcome: 'replaced_unsent',
-      reason: running ? 'runtime_generation_changed_before_send' : 'runtime_stopped_before_send',
-    }).catch(logReceiptFailure);
+    await settle(reserved.attemptId, 'replaced_unsent', running ? 'runtime_generation_changed_before_send' : 'runtime_stopped_before_send').catch(logReceiptFailure);
     state.asleep = merge(state.asleep, notice);
     count('held_asleep');
-    return null;
+    return;
   }
   if (replacing) count('coalesced');
   const { text, routed } = noticeParts(gp, state, notice);
@@ -918,6 +812,9 @@ async function deliver(state: MemberState, batch: Batch, options?: { retryOfAtte
   const attemptId = reserved.attemptId;
   const busyNow = isBusy(state.agentId);
   let settledByCallback = false;
+  const confirm = async (): Promise<void> => {
+    if ((await settle(attemptId, 'confirmed')).applied) await acknowledge(state, notice, identity);
+  };
   try {
     if (liveRuntime.kind === 'chat') {
       if (busyNow) {
@@ -925,9 +822,7 @@ async function deliver(state: MemberState, batch: Batch, options?: { retryOfAtte
         state.queuedAttemptId = attemptId;
         state.queuedMessageId = undefined;
       } else {
-        state.queued = null;
-        state.queuedAttemptId = undefined;
-        state.queuedMessageId = undefined;
+        clearQueued(state);
       }
       const onSettled = (settled: ActionQueueSettlement, meta?: ActionQueueSettlementMeta) => {
         if (meta?.attemptId !== undefined && meta.attemptId !== attemptId) {
@@ -936,45 +831,16 @@ async function deliver(state: MemberState, batch: Batch, options?: { retryOfAtte
           });
           return;
         }
-        const callbackGen = meta?.runtimeGeneration ?? runtimeGen;
-        if (settled === 'dropped' && state.reclaimingAttemptId === attemptId) {
-          // Provably removed from the runtime queue before dispatch by our own removeQueued call.
-          settledByCallback = true;
-          return;
-        }
         settledByCallback = true;
-        if (settled === 'delivered') {
-          return settleDeliveryAttempt({ attemptId, expectedRuntimeGeneration: callbackGen, outcome: 'confirmed' })
-            .then(async (res) => {
-              if (!res.applied) return;
-              if (state.queuedAttemptId === attemptId) { state.queued = null; state.queuedAttemptId = undefined; state.queuedMessageId = undefined; }
-              await acknowledge(state, notice, identity);
-            })
-            .catch(logReceiptFailure);
-        }
-        if (settled === 'replaced') {
-          return settleDeliveryAttempt({ attemptId, expectedRuntimeGeneration: callbackGen, outcome: 'replaced_unsent', reason: 'replaced' })
-            .then((): undefined => undefined)
-            .catch(logReceiptFailure);
-        }
-        if (settled === 'expired') {
-          return settleDeliveryAttempt({ attemptId, expectedRuntimeGeneration: callbackGen, outcome: 'replaced_unsent', reason: 'expired' })
-            .then((res) => {
-              if (!res.applied) return;
-              if (members.get(keyOf(gp.id, state.agentId)) === state) state.asleep = merge(state.asleep, notice);
-              if (state.queuedAttemptId === attemptId) { state.queued = null; state.queuedAttemptId = undefined; state.queuedMessageId = undefined; }
-            })
-            .catch(logReceiptFailure);
-        }
-        // Ambiguous runtime 'dropped' (emitted for generic/post-write submit failures as well) and 'uncertain'
-        // settle terminally as 'uncertain', preserving the fence and blocking automatic replay.
-        const reason = settled === 'dropped' ? 'runtime_dropped_ambiguous' : 'runtime_uncertain';
-        return settleDeliveryAttempt({ attemptId, expectedRuntimeGeneration: callbackGen, outcome: 'uncertain', reason })
-          .then((res) => {
-            if (!res.applied) return;
-            if (state.queuedAttemptId === attemptId) { state.queued = null; state.queuedAttemptId = undefined; state.queuedMessageId = undefined; }
-          })
-          .catch(logReceiptFailure);
+        // Provably removed from the runtime queue before dispatch by our own removeQueued call.
+        if (settled === 'dropped' && state.reclaimingAttemptId === attemptId) return;
+        const { outcome, reason } = QUEUE_OUTCOMES[settled];
+        return settle(attemptId, outcome, reason, meta?.runtimeGeneration ?? runtimeGen).then(async (res) => {
+          if (!res.applied || settled === 'replaced') return;
+          if (settled === 'expired' && members.get(keyOf(gp.id, state.agentId)) === state) state.asleep = merge(state.asleep, notice);
+          clearQueued(state, attemptId);
+          if (settled === 'delivered') await acknowledge(state, notice, identity);
+        }).catch(logReceiptFailure);
       };
       const result = await deliverWithRuntime(liveRuntime, text, { asleep: 'refuse', busy: 'send', options: {
         source: 'group_project',
@@ -997,33 +863,25 @@ async function deliver(state: MemberState, batch: Batch, options?: { retryOfAtte
           if (result.messageId) void attachQueuedMessageId(attemptId, result.messageId).catch(logReceiptFailure);
         }
       } else {
-        if (state.queuedAttemptId === attemptId) { state.queued = null; state.queuedAttemptId = undefined; state.queuedMessageId = undefined; }
-        const settled = await settleDeliveryAttempt({ attemptId, expectedRuntimeGeneration: runtimeGen, outcome: 'confirmed' });
-        if (settled.applied) await acknowledge(state, notice, identity);
+        clearQueued(state, attemptId);
+        await confirm();
       }
     } else {
-      state.queued = null;
-      state.queuedAttemptId = undefined;
-      state.queuedMessageId = undefined;
+      clearQueued(state);
       await deliverWithRuntime(liveRuntime, text, { asleep: 'refuse', busy: 'send', options: { source: 'group_project', attemptId, routed } }, () => new Error('recipient_not_running'));
-      const settled = await settleDeliveryAttempt({ attemptId, expectedRuntimeGeneration: runtimeGen, outcome: 'confirmed' });
-      if (settled.applied) await acknowledge(state, notice, identity);
+      await confirm();
     }
     if (!replacing) count('sent');
-    return reserved;
   } catch (err) {
     // telemetry-exempt: classified into definite pre-write refusal or terminal uncertain and logged
-    if (state.queuedAttemptId === attemptId) { state.queued = null; state.queuedAttemptId = undefined; state.queuedMessageId = undefined; }
+    clearQueued(state, attemptId);
     if (isChatNonAdmissionError(err, attemptId)) {
-      await settleDeliveryAttempt({ attemptId, expectedRuntimeGeneration: runtimeGen, outcome: 'replaced_unsent', reason: err.code }).catch(logReceiptFailure);
+      await settle(attemptId, 'replaced_unsent', err.code).catch(logReceiptFailure);
       state.asleep = merge(state.asleep, notice);
     } else {
-      await settleDeliveryAttempt({ attemptId, expectedRuntimeGeneration: runtimeGen, outcome: 'uncertain', reason: 'send_error_ambiguous' }).catch(logReceiptFailure);
+      await settle(attemptId, 'uncertain', 'send_error_ambiguous').catch(logReceiptFailure);
     }
-    appLog('core:group-project', 'warn', 'Group project notice not delivered', {
-      meta: { groupProjectId: gp.id, agentId: state.agentId, attemptId, error: err instanceof Error ? err.message : String(err) },
-    });
-    return reserved;
+    logFailure('core:group-project', 'Group project notice not delivered', err, { groupProjectId: gp.id, agentId: state.agentId, attemptId });
   }
 }
 
@@ -1082,6 +940,13 @@ function logReceiptFailure(err: unknown): void {
   appLog('core:group-project', 'warn', 'Could not save group project notice receipt', { meta: { error: String(err) } });
 }
 
+/** Of these messages, the ones no earlier notice to this agent has claimed or delivered. */
+async function unfenced<T extends { id: string }>({ boardIncarnation, machineId }: DeliveryIdentity, agentId: string, messages: T[]): Promise<T[]> {
+  if (messages.length === 0) return [];
+  const ids = new Set(await filterUnfencedPostIds({ boardIncarnation, machineId, agentId, postIds: messages.map((m) => m.id) }));
+  return messages.filter((m) => ids.has(m.id));
+}
+
 /** Reconnect scans still running; tracked only so tests can wait for them to finish. */
 const connecting = new Set<Promise<void>>();
 
@@ -1089,22 +954,12 @@ function onConnected(agentId: string): void {
   const run: Promise<void> = (async () => {
     for (const gp of await groupProjectHost.list()) {
       if (!groupProjectMay(gp, 'deliver')) continue;
-      const readiness = await checkGroupDeliveryReadiness(gp);
-      if (readiness.hold && readiness.hold.code !== 'ambiguous_recipient') {
-        recordDeliveryHold(gp.id, readiness.hold);
-        continue;
-      }
-      const deliveryMembers = readiness.deliveryMembers ?? await resolveMembersForDelivery(gp);
-      if (deliveryMembers.unverified.includes(agentId)) {
-        recordDeliveryHold(gp.id, ambiguousRecipientHold());
-        continue;
-      }
-      const member = deliveryMembers.members.find((m) => groupProjectHost.localAgentId(gp, m.address) === agentId);
-      if (!member) continue;
-      if (isAmbiguousLocalRecipient(member, deliveryMembers.verified)) {
-        recordDeliveryHold(gp.id, ambiguousRecipientHold());
-        continue;
-      }
+      const { hold } = await resolveGroupIdentity(gp);
+      if (hold) { recordDeliveryHold(gp.id, hold); continue; }
+      const recipient = checkRecipient(gp, await groupProjectHost.resolveDeliveryMembers(gp.id), agentId);
+      if (recipient.status === 'gone') continue;
+      if (recipient.status === 'held') { recordDeliveryHold(gp.id, recipient.hold); continue; }
+      const { member } = recipient;
       const state = stateOf(gp.id, agentId, member.name);
       if (state.wakeTimer) continue;
       state.wakeTimer = setTimeout(() => {
@@ -1128,30 +983,13 @@ function onConnected(agentId: string): void {
           const candidates = posts.filter((m) => isValidPostId(m.id) && m.seq !== undefined && m.seq > cursor && !isHousekeepingBulletinMessage(m))
             .map((m) => ({ ...m, urgent: false, mentioned: resolveMentions(m.body, mentionMembers).addresses.has(member.address) }))
             .filter((m) => !isOwnPost(m, state, gp) && (subscriptions.has(m.topic) || m.mentioned || isLead(gp, member.address)));
-          const unfencedIds = candidates.length > 0
-            ? new Set(await filterUnfencedPostIds({
-              boardIncarnation: identity.boardIncarnation,
-              machineId: identity.machineId,
-              agentId,
-              postIds: candidates.map((m) => m.id),
-            }))
-            : new Set<string>();
-          const messages = candidates.filter((m) => unfencedIds.has(m.id));
+          const messages = await unfenced(identity, agentId, candidates);
           state.asleep = null;
           // Preserve concurrent posts in state.window by postId (never dropping adjacent/out-of-order seqs).
           if (state.timer) clearTimeout(state.timer);
           state.timer = null;
           const fetchedIds = new Set(posts.map((m) => m.id));
-          const pendingWindow = state.window?.messages.filter((m) => !fetchedIds.has(m.id)) ?? [];
-          const unfencedWindow = pendingWindow.length > 0
-            ? new Set(await filterUnfencedPostIds({
-              boardIncarnation: identity.boardIncarnation,
-              machineId: identity.machineId,
-              agentId,
-              postIds: pendingWindow.map((m) => m.id),
-            }))
-            : new Set<string>();
-          const newer = pendingWindow.filter((m) => unfencedWindow.has(m.id));
+          const newer = await unfenced(identity, agentId, state.window?.messages.filter((m) => !fetchedIds.has(m.id)) ?? []);
           state.window = newer.length ? { messages: newer } : null;
           if (state.window) state.timer = setTimeout(() => { void flush(state).catch(logReceiptFailure); }, COALESCE_MS);
           if (messages.length) await send(state, { messages });
@@ -1177,28 +1015,36 @@ async function unreadPosts(group: string, cursor: number): Promise<BulletinMessa
 
 async function postedMessage(groupProjectId: string, seq: number, messageId?: string): Promise<BulletinMessage | undefined> {
   const recent = await groupProjectHost.readRecentBySeq(groupProjectId, RECENT_POSTS_LIMIT);
-  const found = messageId ? (recent.find((m) => m.id === messageId) ?? recent.find((m) => m.seq === seq)) : recent.find((m) => m.seq === seq);
+  const posted = (posts: BulletinMessage[]) => (messageId ? posts.find((m) => m.id === messageId) : undefined) ?? posts.find((m) => m.seq === seq);
+  const found = posted(recent);
   if (found || recent.length < RECENT_POSTS_LIMIT) return found;
-  const all = await groupProjectHost.readAll(groupProjectId, undefined, Number.MAX_SAFE_INTEGER);
-  return messageId ? (all.find((m) => m.id === messageId) ?? all.find((m) => m.seq === seq)) : all.find((m) => m.seq === seq);
+  return posted(await groupProjectHost.readAll(groupProjectId, undefined, Number.MAX_SAFE_INTEGER));
 }
 
 let stop: (() => void) | null = null;
 let changes: Promise<void> = Promise.resolve();
+
+function forgetEverything(): void {
+  members.clear();
+  senderAddresses.clear();
+  deliveryHolds.clear();
+  heldPosts.clear();
+}
+
+/** Whether a group project's delivery is held, or posts still wait from when it was. */
+const isHeld = (groupProjectId: string): boolean => deliveryHolds.has(groupProjectId) || heldPosts.has(groupProjectId);
 
 /** Start notifying members of posts. Returns the stop. */
 export function watchGroupProjectDelivery(): () => void {
   if (stop) return stop;
   groupProjectHost.setDeliveryHoldProvider?.(getGroupProjectDeliveryHold);
   const recheckHeldGroup = (groupProjectId: string): void => {
-    if (!deliveryHolds.has(groupProjectId) && !heldPosts.has(groupProjectId)) return;
+    if (!isHeld(groupProjectId)) return;
     changes = changes.catch(logReceiptFailure).then(async () => {
-      if (!deliveryHolds.has(groupProjectId) && !heldPosts.has(groupProjectId)) return;
+      if (!isHeld(groupProjectId)) return;
       const gp = await groupProjectHost.get(groupProjectId);
       if (!gp || !groupProjectMay(gp, 'deliver')) return;
-      const hold = await checkGroupDeliveryReady(gp);
-      if (hold) recordDeliveryHold(gp.id, hold);
-      else await resumeHeldDelivery(gp);
+      await recheckHeld(gp);
     }).catch(logReceiptFailure);
   };
   const recheckAllHeldGroups = (): void => {
@@ -1207,12 +1053,10 @@ export function watchGroupProjectDelivery(): () => void {
   };
   const offChange = groupProjectHost.onChange((change) => {
     if (change.part === 'deleted') {
-      deliveryHolds.delete(change.groupProjectId);
-      heldPosts.delete(change.groupProjectId);
-      for (const state of [...members.values()]) if (state.groupProjectId === change.groupProjectId) forget(state);
+      forgetGroup(change.groupProjectId);
       changes = changes.catch(logReceiptFailure).then(async () => {
         // Drain earlier post work before pruning, so it cannot recreate a receipt.
-        for (const state of [...members.values()]) if (state.groupProjectId === change.groupProjectId) forget(state);
+        forgetGroupMembers(change.groupProjectId);
         await pruneNotificationReceipts({ deletedGroups: [change.groupProjectId] });
         await clearGroupDeliveryLedger(change.groupProjectId).catch(logReceiptFailure);
       }).catch(logReceiptFailure);
@@ -1221,19 +1065,17 @@ export function watchGroupProjectDelivery(): () => void {
     if (change.part === 'membership' || change.part === 'record') {
       // Members left, the group project stopped delivering, a valid incarnation arrived, or host cleared the board.
       if (change.cleared) {
-        deliveryHolds.delete(change.groupProjectId);
-        heldPosts.delete(change.groupProjectId);
-        for (const state of [...members.values()]) if (state.groupProjectId === change.groupProjectId) forget(state);
+        forgetGroup(change.groupProjectId);
       }
       changes = changes.catch(logReceiptFailure).then(async () => {
         if (change.cleared) {
-          for (const state of [...members.values()]) if (state.groupProjectId === change.groupProjectId) forget(state);
+          forgetGroupMembers(change.groupProjectId);
           await resetGroupNotificationReceipts(change.groupProjectId);
           await clearGroupDeliveryLedger(change.groupProjectId).catch(logReceiptFailure);
         }
         const gp = await groupProjectHost.get(change.groupProjectId);
         const deliveryMembers = gp && groupProjectMay(gp, 'deliver')
-          ? await resolveMembersForDelivery(gp)
+          ? await groupProjectHost.resolveDeliveryMembers(gp.id)
           : { members: [], unverified: [], verified: false };
         const resolved = deliveryMembers.members;
         const unverified = new Set(deliveryMembers.unverified);
@@ -1248,34 +1090,24 @@ export function watchGroupProjectDelivery(): () => void {
               if (local) await initializeNotified(gp.id, local, baseline);
             }
           }
-          if (groupProjectMay(gp, 'deliver') && (deliveryHolds.has(gp.id) || heldPosts.has(gp.id))) {
-            const hold = await checkGroupDeliveryReady(gp, deliveryMembers);
-            if (hold) recordDeliveryHold(gp.id, hold);
-            else await resumeHeldDelivery(gp);
-          }
+          if (groupProjectMay(gp, 'deliver') && isHeld(gp.id)) await recheckHeld(gp, deliveryMembers);
         }
-        else for (const state of [...members.values()]) if (state.groupProjectId === change.groupProjectId) forget(state);
+        else forgetGroupMembers(change.groupProjectId);
       }).catch((err) => {
         // telemetry-exempt: held notices are re-checked when they go anyway; logged
-        appLog('core:group-project', 'warn', 'Could not re-check group project notice recipients', { meta: { groupProjectId: change.groupProjectId, error: err instanceof Error ? err.message : String(err) } });
+        logFailure('core:group-project', 'Could not re-check group project notice recipients', err, { groupProjectId: change.groupProjectId });
       });
       return;
     }
     if (change.part !== 'board') return;
     changes = changes.catch(logReceiptFailure).then(async () => {
       const gp = await groupProjectHost.get(change.groupProjectId);
-      if (gp && groupProjectMay(gp, 'deliver') && (deliveryHolds.has(gp.id) || heldPosts.has(gp.id))) {
-        const hold = await checkGroupDeliveryReady(gp);
-        if (hold) recordDeliveryHold(gp.id, hold);
-        else await resumeHeldDelivery(gp);
-      }
+      if (gp && groupProjectMay(gp, 'deliver') && isHeld(gp.id)) await recheckHeld(gp);
       const message = await postedMessage(change.groupProjectId, change.seq, change.messageId);
       if (message && gp) await onPost(gp, message);
     }).catch((err) => {
       // telemetry-exempt: a missed notice leaves the post on the board; logged
-      appLog('core:group-project', 'warn', 'Group project notice failed', {
-        meta: { groupProjectId: change.groupProjectId, error: err instanceof Error ? err.message : String(err) },
-      });
+      logFailure('core:group-project', 'Group project notice failed', err, { groupProjectId: change.groupProjectId });
     });
   });
   const offConnected = onAgentMcpConnected(onConnected);
@@ -1288,10 +1120,7 @@ export function watchGroupProjectDelivery(): () => void {
     offAgentConfig();
     groupProjectHost.setDeliveryHoldProvider?.(null);
     for (const state of members.values()) clearTimers(state);
-    members.clear();
-    senderAddresses.clear();
-    deliveryHolds.clear();
-    heldPosts.clear();
+    forgetEverything();
     stop = null;
     changes = Promise.resolve();
   };
@@ -1335,141 +1164,6 @@ export async function listTopicSubscriptions(groupProjectId: string, agentId: st
   return [...memberSubscriptions(membership, key, inbox)].sort();
 }
 
-export interface RetryUncertainDeliveryResult {
-  ok: boolean;
-  attemptId?: string;
-  reason?: string;
-}
-
-/**
- * Explicit person-initiated retry for a terminal `'uncertain'` delivery attempt.
- *
- * Never mutates the original `'uncertain'` record: rechecks current grants,
- * identity, and verified membership, then creates a NEW linked attempt via
- * `retryOfAttemptId`.
- */
-export async function retryUncertainDeliveryAttempt(
-  groupProjectId: string,
-  attemptId: string,
-  options: { confirmedDuplicateRisk: boolean },
-): Promise<RetryUncertainDeliveryResult> {
-  if (!options.confirmedDuplicateRisk) {
-    return { ok: false, reason: 'duplicate_risk_confirmation_required' };
-  }
-  let original: DeliveryAttemptRecord | undefined;
-  try {
-    original = await getDeliveryAttempt(attemptId);
-  } catch (err) {
-    // telemetry-exempt: unreadable ledger refuses retry cleanly
-    return { ok: false, reason: err instanceof Error ? err.message : 'unreadable_ledger' };
-  }
-  if (!original || original.groupProjectId !== groupProjectId) {
-    return { ok: false, reason: 'attempt_not_found' };
-  }
-  if (original.state !== 'uncertain') {
-    return { ok: false, reason: `attempt_not_uncertain:${original.state}` };
-  }
-  const gp = await groupProjectHost.get(groupProjectId);
-  if (!gp || !groupProjectMay(gp, 'deliver')) {
-    return { ok: false, reason: 'delivery_not_permitted' };
-  }
-  const identity = await resolveGroupIdentity(gp);
-  if (identity.ok === false) {
-    recordDeliveryHold(gp.id, identity.hold);
-    return { ok: false, reason: identity.hold.code };
-  }
-  if (identity.boardIncarnation !== original.boardIncarnation || identity.machineId !== original.recipient.machineId) {
-    return { ok: false, reason: 'identity_changed' };
-  }
-  const deliveryMembers = await resolveMembersForDelivery(gp);
-  if (deliveryMembers.unverified.includes(original.recipient.agentId)) {
-    recordDeliveryHold(gp.id, ambiguousRecipientHold());
-    return { ok: false, reason: 'ambiguous_recipient' };
-  }
-  const member = deliveryMembers.members.find((m) => groupProjectHost.localAgentId(gp, m.address) === original.recipient.agentId);
-  if (!member) return { ok: false, reason: 'member_removed' };
-  if (isAmbiguousLocalRecipient(member, deliveryMembers.verified)) {
-    recordDeliveryHold(gp.id, ambiguousRecipientHold());
-    return { ok: false, reason: 'ambiguous_recipient' };
-  }
-
-  const allPosts = await groupProjectHost.readAll(gp.id, undefined, Number.MAX_SAFE_INTEGER);
-  const wanted = new Set(original.postIds);
-  const matched = allPosts.filter((m) => wanted.has(m.id));
-  if (matched.length === 0) return { ok: false, reason: 'posts_missing' };
-  const [inbox, mentionMembers] = await Promise.all([
-    groupProjectHost.inboxFor(gp.id, member.name, member.address),
-    groupProjectMentionMembers(gp.id),
-  ]);
-  const noticeMessages: NoticeMessage[] = matched.map((m) => {
-    const mentioned = resolveMentions(m.body, mentionMembers).addresses.has(member.address);
-    return {
-      id: m.id,
-      topic: m.topic,
-      sender: m.sender,
-      senderAddress: m.senderAddress,
-      mentioned,
-      seq: m.seq,
-      urgent: false,
-      direct: mentioned || m.topic === inbox,
-    };
-  });
-
-  const state = stateOf(gp.id, original.recipient.agentId, member.name);
-  let createdAttempt: DeliveryAttemptRecord | null = null;
-  let failureReason: string | undefined;
-  await serialize(state, async () => {
-    const runtime = getAgentRuntime(state.agentId);
-    if (!isAgentAlive(state.agentId) || !runtime?.isRunning()) {
-      if (!noticeMessages.some((m) => m.direct)) {
-        failureReason = 'recipient_not_running';
-        return;
-      }
-      const reserved = await reserveDeliveryAttempt({
-        groupProjectId: gp.id,
-        boardIncarnation: identity.boardIncarnation,
-        recipient: { machineId: identity.machineId, agentId: state.agentId, kind: member.kind },
-        postIds: noticeMessages.map((m) => m.id),
-        postSeqs: postSeqMap(noticeMessages),
-        retryOfAttemptId: original.attemptId,
-      });
-      if (!reserved) {
-        failureReason = 'retry_in_flight';
-        return;
-      }
-      createdAttempt = reserved;
-      const batch: Batch = { messages: noticeMessages };
-      const { text, routed } = noticeParts(gp, state, batch);
-      const direct = noticeMessages.filter((m) => m.direct);
-      const outcome = await runGroupWake(
-        gp.id,
-        state.agentId,
-        state.name,
-        text,
-        routed,
-        direct.map((m) => m.senderAddress),
-        direct.map((m) => m.id),
-        reserved.attemptId,
-        reserved.postIds,
-      );
-      if (outcome.outcome === 'delivered') {
-        const settled = await settleDeliveryAttempt({ attemptId: reserved.attemptId, outcome: 'confirmed' });
-        if (settled.applied) await acknowledge(state, batch, identity);
-      } else if (outcome.outcome === 'pre_write_refused') {
-        await settleDeliveryAttempt({ attemptId: reserved.attemptId, outcome: 'replaced_unsent', reason: outcome.reason ?? 'wake_refused' });
-      } else {
-        await settleDeliveryAttempt({ attemptId: reserved.attemptId, outcome: 'uncertain', reason: outcome.reason ?? 'wake_ambiguous' });
-      }
-      return;
-    }
-    createdAttempt = await deliver(state, { messages: noticeMessages }, { retryOfAttemptId: original.attemptId });
-    if (!createdAttempt) failureReason = 'retry_not_started';
-  });
-
-  if (!createdAttempt) return { ok: false, reason: failureReason ?? 'retry_not_started' };
-  return { ok: true, attemptId: (createdAttempt as DeliveryAttemptRecord).attemptId };
-}
-
 /** Timers as loaded, so a test's fake timers cannot stall the idle bound below. */
 const realSetTimeout = setTimeout;
 const realClearTimeout = clearTimeout;
@@ -1503,9 +1197,6 @@ export async function _whenDeliveryIdleForTesting(timeoutMs = 8_000): Promise<vo
 /** For tests. */
 export function _resetDeliveryForTesting(): void {
   stop?.();
-  members.clear();
-  senderAddresses.clear();
-  deliveryHolds.clear();
-  heldPosts.clear();
+  forgetEverything();
   _resetDeliveryLedgerCacheForTesting();
 }

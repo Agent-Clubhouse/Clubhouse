@@ -110,32 +110,16 @@ export function statusRingColor(agent: Pick<Agent, 'status'>, detailed: Detailed
   return DOT_COLOR[agentDot(agent, detailed)];
 }
 
-export function StatusDot({ dot, className = '' }: { dot: AgentDot; className?: string }) {
+export function StatusDot({ dot }: { dot: AgentDot }) {
   return (
     <span
-      className={`w-2 h-2 rounded-full flex-shrink-0 ${DOT_CLASS[dot]} ${className}`}
+      className={`w-2 h-2 rounded-full flex-shrink-0 ${DOT_CLASS[dot]}`}
       role="img"
       aria-label={DOT_LABEL[dot]}
       title={DOT_LABEL[dot]}
       data-dot={dot}
     />
   );
-}
-
-/** Order for status summaries: what needs attention first. */
-const SUMMARY_ORDER: AgentDot[] = ['needs', 'error', 'working', 'starting', 'idle', 'sleeping'];
-
-/** How many agents are in each status, in summary order, skipping empty ones. */
-export function statusCounts(
-  agents: Pick<Agent, 'id' | 'status'>[],
-  detailed: Record<string, DetailedLike | undefined>,
-): { dot: AgentDot; count: number }[] {
-  const counts = new Map<AgentDot, number>();
-  for (const a of agents) {
-    const d = agentDot(a, detailed[a.id]);
-    counts.set(d, (counts.get(d) ?? 0) + 1);
-  }
-  return SUMMARY_ORDER.filter((d) => counts.has(d)).map((dot) => ({ dot, count: counts.get(dot)! }));
 }
 
 /** Hook messages that only restate the status word. */

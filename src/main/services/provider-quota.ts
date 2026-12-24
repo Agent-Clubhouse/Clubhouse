@@ -50,8 +50,9 @@ import { agentRegistry } from './agent-registry';
 import { appLog } from './log-service';
 import { recordQuotaHistory } from './quota-history';
 import { exhaustedPoolText, mixedPoolSummary } from './provider-quota-summary';
-import { QuotaSampler, type QuotaSamplerSession } from './quota-sampler';
+import { QuotaSampler, sessionModel, type QuotaSamplerSession } from './quota-sampler';
 import { quotaWindowKey, sameReset } from '../../shared/quota-pace';
+import { listenerSet } from '../util/listener-set';
 
 /** These are tunable starting proposals, not measured values. */
 export const QUOTA_CACHE_MS = 5 * 60_000;
@@ -110,26 +111,11 @@ export type ProviderQuotaSignal =
   | { kind: 'quota_updated'; providerId: string; source: 'cli_query' | 'session_event'; now: number }
   | { kind: 'runtime_rate_limited'; providerId: string; agentId: string; resetsAt?: number; now: number };
 
-export type ProviderQuotaSignalListener = (signal: ProviderQuotaSignal) => void;
-
 const entries = new Map<string, QuotaEntry>();
-const quotaSignalListeners = new Set<ProviderQuotaSignalListener>();
+const quotaSignalListeners = listenerSet<[signal: ProviderQuotaSignal]>();
 
 /** Subscribe to token-free quota updates and observed runtime rate-limit signals. Never probes. */
-export function onProviderQuotaSignal(listener: ProviderQuotaSignalListener): () => void {
-  quotaSignalListeners.add(listener);
-  return () => { quotaSignalListeners.delete(listener); };
-}
-
-function emitQuotaSignal(signal: ProviderQuotaSignal): void {
-  for (const listener of [...quotaSignalListeners]) {
-    try {
-      listener(signal);
-    } catch {
-      // telemetry-exempt: one listener failing must not break quota recording or other listeners
-    }
-  }
-}
+export const onProviderQuotaSignal = quotaSignalListeners.on;
 
 function windowWireName(window: QuotaWindow): QuotaWindowName {
   if (window.name === 'week') return 'weekly';
@@ -292,16 +278,10 @@ function startRead(providerId: string, entry: QuotaEntry): Promise<SettledRead> 
       // Prune an already-expired quota cooldown without logging a clear; otherwise
       // a fresh authoritative read started strictly after an active quota cooldown
       // clears it once the limiting window has room again.
+      if (entry.cooldowns.quota && entry.cooldowns.quota.until <= now) delete entry.cooldowns.quota;
       const quotaCooldown = entry.cooldowns.quota;
-      if (quotaCooldown && quotaCooldown.until <= now) {
-        delete entry.cooldowns.quota;
-      }
-      const activeQuotaCooldown = entry.cooldowns.quota;
-      const clearedQuotaCooldownReason = reading.kind === 'windows'
-        && activeQuotaCooldown
-        && activeQuotaCooldown.until > now
-        && activeQuotaCooldown.at < startedAt
-        ? quotaCooldownClearReason(activeQuotaCooldown, projected)
+      const clearedQuotaCooldownReason = reading.kind === 'windows' && quotaCooldown && quotaCooldown.at < startedAt
+        ? quotaCooldownClearReason(quotaCooldown, projected)
         : undefined;
       if (clearedQuotaCooldownReason) {
         delete entry.cooldowns.quota;
@@ -316,7 +296,7 @@ function startRead(providerId: string, entry: QuotaEntry): Promise<SettledRead> 
         activity: backgroundSampler ? (window) => backgroundSampler?.activityFor(providerId, window, entry.windows) : undefined,
       });
       if (reading.kind === 'windows') {
-        emitQuotaSignal({ kind: 'quota_updated', providerId, source: 'cli_query', now });
+        quotaSignalListeners.emitToCurrent({ kind: 'quota_updated', providerId, source: 'cli_query', now });
       }
       return {
         startedAt,
@@ -524,6 +504,14 @@ export function classifyStartFailure(err: unknown): StartFailureClass {
   return 'availability';
 }
 
+/** When the last of the limits already known to be reached comes back. */
+function knownReachedReset(entry: QuotaEntry, now: number): number | undefined {
+  return entry.windows
+    .filter((w) => w.limitReached && !w.syntheticReset && w.resetsAt !== undefined && w.resetsAt > now)
+    .map((w) => w.resetsAt!)
+    .sort((a, b) => b - a)[0];
+}
+
 /**
  * Auto leaves this provider alone for a fixed while. Runtime rate limits
  * are cooldown evidence, not evidence that any plan window is exhausted.
@@ -535,10 +523,7 @@ export async function noteProviderFailure(providerId: string, kind: StartFailure
     const now = Date.now();
     // A limit we already know is reached says when it comes back.
     const knownReset = kind === 'quota'
-      ? resetsAt ?? entry.windows
-        .filter((w) => w.limitReached && !w.syntheticReset && w.resetsAt !== undefined && w.resetsAt > now)
-        .map((w) => w.resetsAt!)
-        .sort((a, b) => b - a)[0]
+      ? resetsAt ?? knownReachedReset(entry, now)
       : undefined;
     const until = knownReset && knownReset > now ? knownReset : now + COOLDOWN_MS[kind];
     if (kind === 'quota') {
@@ -550,36 +535,22 @@ export async function noteProviderFailure(providerId: string, kind: StartFailure
         || (b.usedPercent ?? -1) - (a.usedPercent ?? -1)
         || (b.resetsAt ?? 0) - (a.resetsAt ?? 0))[0];
       const prev = entry.cooldowns.quota && entry.cooldowns.quota.until > now ? entry.cooldowns.quota : undefined;
-      const nextUntil = Math.max(prev?.until ?? 0, until);
-      const targetIsFresh = target !== undefined
-        && !target.syntheticReset
-        && Number.isFinite(target.asOf)
-        && now - target.asOf <= QUOTA_STALE_MS;
-      const resetsMatch = target !== undefined
-        && (resetsAt === undefined || target.resetsAt === undefined || sameReset(target.resetsAt, resetsAt, REPORTED_RESET_TOLERANCE_MS));
-      const targetReset = targetIsFresh && resetsMatch
-        && target.resetsAt !== undefined
-        && target.resetsAt > now
-        ? target.resetsAt
-        : undefined;
-      const targetUsed = targetIsFresh && resetsMatch
-        && typeof target.usedPercent === 'number'
-        && Number.isFinite(target.usedPercent)
-        ? target.usedPercent
-        : undefined;
       // Take (limitingWindow, anchoredReset, usedPercent) solely from the current
       // matching fresh window; never inherit prev's anchor or attach on a mismatched reset.
-      const anchor = targetIsFresh && resetsMatch && (targetReset !== undefined || targetUsed !== undefined)
-        ? {
-          limitingWindow: windowWireName(target),
-          ...(targetReset !== undefined && { anchoredReset: targetReset }),
-          ...(targetUsed !== undefined && { usedPercent: targetUsed }),
-        }
-        : undefined;
+      const anchors = target !== undefined
+        && !target.syntheticReset
+        && Number.isFinite(target.asOf)
+        && now - target.asOf <= QUOTA_STALE_MS
+        && (resetsAt === undefined || target.resetsAt === undefined || sameReset(target.resetsAt, resetsAt, REPORTED_RESET_TOLERANCE_MS));
+      const usedPercent = Number.isFinite(target?.usedPercent) ? target?.usedPercent : undefined;
       entry.cooldowns.quota = {
-        until: nextUntil,
+        until: Math.max(prev?.until ?? 0, until),
         at: now,
-        ...(anchor ?? {}),
+        ...(anchors && (target.resetsAt !== undefined || usedPercent !== undefined) && {
+          limitingWindow: windowWireName(target),
+          ...(target.resetsAt !== undefined && { anchoredReset: target.resetsAt }),
+          ...(usedPercent !== undefined && { usedPercent }),
+        }),
       };
     } else {
       entry.cooldowns[kind] = { until: Math.max(entry.cooldowns[kind]?.until ?? 0, until), at: now };
@@ -623,11 +594,9 @@ export async function recheckProviderQuotaCooldown(
   try {
     const entry = entryFor(providerId);
     const now = Date.now();
-    const authCooling = Boolean(entry.cooldowns.auth && entry.cooldowns.auth.until > now);
-    const availCooling = Boolean(entry.cooldowns.availability && entry.cooldowns.availability.until > now);
-    const quotaCooldown = entry.cooldowns.quota && entry.cooldowns.quota.until > now ? entry.cooldowns.quota : undefined;
-    if (!quotaCooldown) return { coolingDown: authCooling || availCooling };
-    if (authCooling || availCooling) return { coolingDown: true };
+    const active = activeCooldowns(entry, now);
+    const quotaCooldown = active.find((cooldown) => cooldown === entry.cooldowns.quota);
+    if (!quotaCooldown || active.length > 1) return { coolingDown: active.length > 0 };
 
     const provider = getProvider(providerId as OrchestratorId);
     if (!provider?.readPlanQuota) return { coolingDown: true };
@@ -756,15 +725,10 @@ export function watchSessionQuota(options: { backgroundSampling?: boolean } = {}
       if (kind && running?.orchestrator) {
         const now = Date.now();
         const providerId = running.orchestrator;
-        const knownReset = kind === 'quota'
-          ? entryFor(providerId).windows
-            .filter((w) => w.limitReached && !w.syntheticReset && w.resetsAt !== undefined && w.resetsAt > now)
-            .map((w) => w.resetsAt!)
-            .sort((a, b) => b - a)[0]
-          : undefined;
+        const knownReset = kind === 'quota' ? knownReachedReset(entryFor(providerId), now) : undefined;
         void noteProviderFailure(providerId, kind);
         if (kind === 'quota' && data.willRetry !== true) {
-          emitQuotaSignal({
+          quotaSignalListeners.emitToCurrent({
             kind: 'runtime_rate_limited',
             providerId,
             agentId: event.agentId,
@@ -791,7 +755,7 @@ export function watchSessionQuota(options: { backgroundSampling?: boolean } = {}
         recordQuotaHistory(providerId, entry.windows, now, {
           activity: backgroundSampler ? (window) => backgroundSampler?.activityFor(providerId, window, entry.windows) : undefined,
         });
-        emitQuotaSignal({ kind: 'quota_updated', providerId, source: 'session_event', now });
+        quotaSignalListeners.emitToCurrent({ kind: 'quota_updated', providerId, source: 'session_event', now });
       }
       if (planLimitReached && getProvider(providerId as OrchestratorId)?.readPlanQuota
         && viewOf(entry, now).state !== 'exhausted'
@@ -844,15 +808,9 @@ function startBackgroundQuotaSampler(setActivityListener: (listener: ChatEventLi
         } else if (!isChatAgentBusy(state)) continue;
         const known = sources.knownAgent(id);
         const config = configs.peekCachedDurableConfig(reg.projectPath, id);
-        let liveModel: string | null | undefined;
-        for (const event of runtime?.getSessionControlEvents?.() ?? []) {
-          if ((event.type === 'session_started' || event.type === 'session_info') && event.data.model !== undefined) liveModel = event.data.model;
-          else if (event.type === 'model_changed') liveModel = event.data.modelId;
-        }
-        // null/default/unrecognized live reports deliberately suppress a stale saved pool.
-        const model = liveModel !== undefined ? liveModel : config?.model;
+        const model = sessionModel(runtime?.getSessionControlEvents?.(), config?.model);
         sessions.push({ provider: reg.orchestrator, helper: !!(known?.parentAgentId || known?.controllerHelper || config?.parentAgentId),
-          ...(model && model !== 'default' && { model }) });
+          ...(model && { model }) });
       }
       return sessions;
     };

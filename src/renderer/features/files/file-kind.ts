@@ -1,6 +1,6 @@
 /**
- * What the file viewers can show, shared by the Files tab and the Canvas File
- * Viewer card so the two never disagree (#5458).
+ * What the file viewers can show, shared by the Canvas File Viewer card and the
+ * chat file preview (#5458).
  */
 import type { ChatFilePreview } from '../../../shared/chat';
 import { BINARY_EXTENSIONS, IMAGE_EXTENSIONS } from '../../plugins/builtin/files/file-icons';

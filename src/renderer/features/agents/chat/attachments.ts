@@ -5,6 +5,8 @@
  */
 
 import type { ContentBlock } from '../../../../shared/chat';
+import { ipcErrorMessage } from '../../../utils/ipc-error';
+import { blobDataUrl, drawnSmall } from './rich/media';
 
 export interface ComposerAttachment {
   /** Staged id from main. */
@@ -20,30 +22,17 @@ export interface ComposerAttachment {
 const INLINE_PREVIEW_BYTES = 256 * 1024;
 const THUMB_PX = 64;
 
-function readAsDataUrl(file: File): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => resolve(String(reader.result));
-    reader.onerror = () => reject(reader.error ?? new Error('Could not read the file'));
-    reader.readAsDataURL(file);
-  });
-}
-
 /** A thumbnail small enough to keep in the draft store, or undefined when it can't be made. */
 async function thumbnail(file: File): Promise<string | undefined> {
   try {
-    if (file.size <= INLINE_PREVIEW_BYTES) return await readAsDataUrl(file);
+    if (file.size <= INLINE_PREVIEW_BYTES) return await blobDataUrl(file);
     if (typeof createImageBitmap !== 'function') return undefined;
     const bitmap = await createImageBitmap(file);
-    const scale = Math.min(1, THUMB_PX / Math.max(bitmap.width, bitmap.height));
-    const canvas = document.createElement('canvas');
-    canvas.width = Math.max(1, Math.round(bitmap.width * scale));
-    canvas.height = Math.max(1, Math.round(bitmap.height * scale));
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return undefined;
-    ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
-    bitmap.close();
-    return canvas.toDataURL('image/jpeg', 0.8);
+    try {
+      return drawnSmall(bitmap, bitmap.width, bitmap.height, THUMB_PX, 0.8, 'image/jpeg') ?? undefined;
+    } finally {
+      bitmap.close();
+    }
   } catch {
     // telemetry-exempt: a missing thumbnail only changes the chip's icon.
     return undefined;
@@ -62,8 +51,7 @@ export async function attachmentFromFile(agentId: string, file: File, imagesAllo
     staged = await window.clubhouse.chat.stageAttachment(agentId, file, { imagesAllowed });
   } catch (err) {
     // telemetry-exempt: shown to the user next to the composer.
-    const message = err instanceof Error ? err.message : String(err);
-    return { error: message.replace(/^Error invoking remote method '[^']+': (Error: )?/, '') };
+    return { error: ipcErrorMessage(err) };
   }
   if (staged.kind === 'image' && !imagesAllowed && staged.pasted) return { error: "This agent's chat can't take pasted images" };
   const kind = staged.kind === 'image' && imagesAllowed ? 'image' : 'file';

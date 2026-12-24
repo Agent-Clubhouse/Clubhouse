@@ -1,6 +1,7 @@
 import { serialQueue } from '../util/serial-queue';
-import { createSettingsStore } from './settings-store';
+import { createSettingsStore, type SettingsCommitPrecondition } from './settings-store';
 import type { ReplicaChange } from './replica-network';
+import { listenerSet } from '../util/listener-set';
 
 interface ReplicaConfig<R, S extends { records: R[] }> {
   read(): S;
@@ -24,14 +25,8 @@ interface ReplicaConfig<R, S extends { records: R[] }> {
 export function createReplicaStore<R, S extends { records: R[] } = { records: R[] }>(config: ReplicaConfig<R, S>) {
   let state: S | undefined;
   const pending = serialQueue();
-  const listeners = new Set<(change: ReplicaChange) => void>();
+  const listeners = listenerSet<[change: ReplicaChange]>((error) => config.observerFailed(error));
   const get = (): S => state ??= config.read();
-  const notify = (change: ReplicaChange): void => {
-    for (const listener of listeners) {
-      try { listener(change); }
-      catch (error) { config.observerFailed(error); } // telemetry-exempt: domain reports observer failures
-    }
-  };
   const update = <T = void>(change: (previous: S) => S, source?: string, current: () => boolean = () => true,
     before?: (previous: S, next: S) => void, committed?: () => void, result?: () => T): Promise<T> => pending(async () => {
     if (!current()) throw new Error(config.pairingChanged);
@@ -45,11 +40,11 @@ export function createReplicaStore<R, S extends { records: R[] } = { records: R[
     committed?.();
     state = next;
     config.committed?.(previous, next);
-    notify({ source, recordsChanged: next.records !== previous.records });
+    listeners.emit({ source, recordsChanged: next.records !== previous.records });
     return result?.() as T;
   });
   return {
-    get, update, notify,
+    get, update, notify: listeners.emit,
     records: (): R[] => structuredClone(get().records),
     full: (): boolean => get().records.length >= config.maxRecords,
     page(after?: string): { records: R[]; next?: string } {
@@ -70,17 +65,13 @@ export function createReplicaStore<R, S extends { records: R[] } = { records: R[
       const incoming = config.parseIncoming(raw);
       return update((previous) => config.merge(previous, incoming), source, current);
     },
-    onChange(listener: (change: ReplicaChange) => void): () => void {
-      listeners.add(listener);
-      return () => { listeners.delete(listener); };
-    },
+    onChange: listeners.on,
     settled: (): Promise<void> => pending.settled(),
   };
 }
 
-/** Same atomic writer, lazy load, validation and missing/corrupt-file policy for both replicas. */
-export function createReplicaDisk<S>(filename: string, defaults: S, parseSaved: (raw: Record<string, unknown>) => S,
-  unreadableMessage: string, pairingChanged: string) {
+/** Atomic private writes in order, lazy validated load; a missing file is the defaults, an unreadable one refuses and is never overwritten. */
+export function createGuardedDisk<S>(filename: string, defaults: S, parseSaved: (raw: Record<string, unknown>) => S, unreadableMessage: string) {
   let unreadable = false;
   const disk = createSettingsStore<S>(filename, defaults, parseSaved, {
     atomic: true, mode: 0o600, rollBackFailedSaves: true,
@@ -91,6 +82,16 @@ export function createReplicaDisk<S>(filename: string, defaults: S, parseSaved: 
   });
   return {
     read: (): S => { const value = disk.get(); if (unreadable) throw new Error(unreadableMessage); return value; },
+    save: (value: S, precondition?: SettingsCommitPrecondition): Promise<void> => disk.save(value, precondition),
+  };
+}
+
+/** The guarded disk with a pairing check just before each replacement. */
+export function createReplicaDisk<S>(filename: string, defaults: S, parseSaved: (raw: Record<string, unknown>) => S,
+  unreadableMessage: string, pairingChanged: string) {
+  const disk = createGuardedDisk<S>(filename, defaults, parseSaved, unreadableMessage);
+  return {
+    read: disk.read,
     save: (value: S, current?: () => boolean): Promise<void> => disk.save(value, { prepare: async () => {}, check: () => { if (current && !current()) throw new Error(pairingChanged); } }),
   };
 }

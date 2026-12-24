@@ -7,7 +7,8 @@ import { guardProjectClose, useProjectStore } from '../../stores/projectStore';
 import { useUIStore } from '../../stores/uiStore';
 import { useAgentStore } from '../../stores/agentStore';
 import { useToastStore } from '../../stores/toastStore';
-import { AGENT_COLORS, getAgentColorHex } from '../../../shared/name-generator';
+import { getAgentColorHex } from '../../../shared/name-generator';
+import { PROJECT_RESET_EFFECTS } from '../../../shared/remote-project-management';
 import { ResetProjectDialog } from './ResetProjectDialog';
 import { ImageCropDialog } from '../../components/ImageCropDialog';
 import { EmojiPicker } from '../../components/EmojiPicker';
@@ -29,6 +30,8 @@ import {
 import { Button } from '../../components/Button';
 import { HandoffSecretSettingsSection } from './HandoffSecretSettingsSection';
 import { LinkedProjectsSection } from './LinkedProjectsSection';
+import { ProjectColorField } from './ProjectColorField';
+import { joinNames } from '../../../shared/join-names';
 
 function NameField({ projectId }: { projectId: string }) {
   const { projects, updateProject } = useProjectStore();
@@ -50,11 +53,7 @@ function NameField({ projectId }: { projectId: string }) {
 
   const save = () => {
     const trimmed = value.trim();
-    if (trimmed === '' || trimmed === project.name) {
-      updateProject(project.id, { displayName: '' });
-    } else {
-      updateProject(project.id, { displayName: trimmed });
-    }
+    updateProject(project.id, { displayName: trimmed === project.name ? '' : trimmed });
   };
 
   return (
@@ -107,21 +106,7 @@ function AppearanceFields({ projectId }: { projectId: string }) {
     }
   };
 
-  const handleCropCancel = () => {
-    setCropImageDataUrl(null);
-  };
-
-  const handleEmojiSelect = async (emoji: string) => {
-    await updateProject(project.id, { emoji });
-  };
-
-  const handleRemoveIcon = async () => {
-    if (hasEmoji) {
-      await updateProject(project.id, { emoji: '' });
-    } else {
-      await updateProject(project.id, { icon: '' });
-    }
-  };
+  const handleRemoveIcon = () => updateProject(project.id, hasEmoji ? { emoji: '' } : { icon: '' });
 
   return (
     <>
@@ -158,7 +143,7 @@ function AppearanceFields({ projectId }: { projectId: string }) {
           {showEmojiPicker && (
             <div className="absolute top-9 right-0 z-dropdown">
               <EmojiPicker
-                onSelect={handleEmojiSelect}
+                onSelect={(emoji) => void updateProject(project.id, { emoji })}
                 onClose={() => setShowEmojiPicker(false)}
               />
             </div>
@@ -172,31 +157,11 @@ function AppearanceFields({ projectId }: { projectId: string }) {
           imageDataUrl={cropImageDataUrl}
           maskShape="square"
           onConfirm={handleCropConfirm}
-          onCancel={handleCropCancel}
+          onCancel={() => setCropImageDataUrl(null)}
         />
       )}
 
-      <SettingsField label="Color">
-        <div className="flex items-center gap-2.5" role="group" aria-label="Project color">
-          {AGENT_COLORS.map((c) => {
-            const isSelected = project.color === c.id || (!project.color && c.id === 'indigo');
-            return (
-              <button
-                key={c.id}
-                title={c.label}
-                aria-label={c.label}
-                aria-pressed={isSelected}
-                onClick={() => updateProject(project.id, { color: c.id })}
-                className={`w-[18px] h-[18px] rounded-full cursor-pointer focus-ring ${
-                  isSelected ? 'outline outline-2 outline-ctp-text outline-offset-2' : ''
-                }`}
-                // Swatch colors are data from the agent palette.
-                style={{ backgroundColor: c.hex }}
-              />
-            );
-          })}
-        </div>
-      </SettingsField>
+      <ProjectColorField color={project.color || 'indigo'} onChange={(color) => updateProject(project.id, { color })} />
     </>
   );
 }
@@ -244,10 +209,11 @@ function LaunchWrapperSection({ projectId, projectPath }: { projectId: string; p
     [catalog, snapshot, defaultMcps, anyAgentMcpIds],
   );
 
-  const newCount = diffEntries.filter((e) => e.state === 'new').length;
-  const changedCount = diffEntries.filter((e) => e.state === 'changed').length;
-  const removedCount = diffEntries.filter((e) => e.state === 'removed').length;
-  const hasDiff = newCount + changedCount + removedCount > 0;
+  const counts = (['new', 'changed', 'removed'] as const).flatMap((state) => {
+    const count = diffEntries.filter((e) => e.state === state).length;
+    return count > 0 ? [`${count} ${state}`] : [];
+  });
+  const hasDiff = counts.length > 0;
 
   if (!loaded) return null;
   if (!wrapper) {
@@ -285,28 +251,15 @@ function LaunchWrapperSection({ projectId, projectPath }: { projectId: string; p
     if (!wrapper?.refreshCommandId) return;
     setRefreshing(true);
     try {
-      const commandId = wrapper.refreshCommandId;
-      const pluginId = wrapper.contributingPluginId;
+      const { refreshCommandId: commandId, contributingPluginId: pluginId } = wrapper;
       // Try the configured id directly first (covers ids the plugin registered raw,
       // and ids the API stored as `${pluginId}:${commandId}`).
       // Then fall back to the prefixed form.
-      const tryInvoke = async (): Promise<void> => {
-        if (pluginCommandRegistry.has(commandId)) {
-          await pluginCommandRegistry.execute(commandId);
-          return;
-        }
-        if (pluginId) {
-          const prefixed = `${pluginId}:${commandId}`;
-          if (pluginCommandRegistry.has(prefixed)) {
-            await pluginCommandRegistry.execute(prefixed);
-            return;
-          }
-        }
-        throw new Error(`Refresh command not registered: ${commandId}`);
-      };
+      const registered = [commandId, ...(pluginId ? [`${pluginId}:${commandId}`] : [])].find((id) => pluginCommandRegistry.has(id));
+      if (!registered) throw new Error(`Refresh command not registered: ${commandId}`);
 
       await Promise.race([
-        tryInvoke(),
+        pluginCommandRegistry.execute(registered),
         new Promise<void>((_, rej) =>
           setTimeout(() => rej(new Error('refresh timed out after 15s')), 15000),
         ),
@@ -329,19 +282,11 @@ function LaunchWrapperSection({ projectId, projectPath }: { projectId: string; p
     await load();
   };
 
-  const catalogHelp = hasDiff
-    ? `${joinCounts([
-      newCount ? `${newCount} new` : '',
-      changedCount ? `${changedCount} changed` : '',
-      removedCount ? `${removedCount} removed` : '',
-    ])} since you last looked.`
-    : 'No changes since you last looked.';
-
   return (
     <SettingsSection title="Launch wrapper" meta={<span className="font-mono">{wrapper.binary}</span>}>
       <SettingsField
         label="Catalog"
-        help={<span className={hasDiff ? 'text-ctp-warning' : undefined}>{catalogHelp}</span>}
+        help={<span className={hasDiff ? 'text-ctp-warning' : undefined}>{hasDiff ? joinNames(counts) : 'No changes'} since you last looked.</span>}
       >
         {wrapper.refreshCommandId && (
           <Button
@@ -415,13 +360,6 @@ const MCP_STATE_WORDS = {
   removed: { label: 'Removed from the catalog', cls: 'text-ctp-error' },
 } as const;
 
-/** "a", "a and b", "a, b and c". */
-function joinCounts(parts: string[]): string {
-  const list = parts.filter(Boolean);
-  if (list.length <= 1) return list.join('');
-  return `${list.slice(0, -1).join(', ')} and ${list[list.length - 1]}`;
-}
-
 function RefreshIcon() {
   return (
     <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -433,6 +371,7 @@ function RefreshIcon() {
 function RemoveProjectSection({ projectId, projectPath, projectName }: { projectId: string; projectPath: string; projectName: string }) {
   const toggleSettings = useUIStore((s) => s.toggleSettings);
   const [showResetDialog, setShowResetDialog] = useState(false);
+  const listFiles = useCallback(() => window.clubhouse.project.listClubhouseFiles(projectPath), [projectPath]);
 
   const reset = async () => {
     try {
@@ -472,7 +411,11 @@ function RemoveProjectSection({ projectId, projectPath, projectName }: { project
       {showResetDialog && (
         <ResetProjectDialog
           projectName={projectName}
-          projectPath={projectPath}
+          title="Reset project"
+          effects={PROJECT_RESET_EFFECTS}
+          confirmLabel="Delete .clubhouse/ and close"
+          failureMessage="Couldn't delete .clubhouse, so the project was not closed. Some files may already be deleted."
+          listFiles={listFiles}
           onConfirm={handleReset}
           onCancel={() => setShowResetDialog(false)}
         />

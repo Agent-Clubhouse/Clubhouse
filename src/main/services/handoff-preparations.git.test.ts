@@ -11,8 +11,11 @@ const state = vi.hoisted(() => ({ dir: '', repo: '', project: 'registered' }));
 vi.mock('electron', () => ({ app: { getPath: () => state.dir } }));
 vi.mock('./handoff-preflight-host', () => ({ callerHandoffSource: async () => ({ project: { id: state.project, path: state.repo }, worktreeRoot: state.repo, bounds: { totalBytes: 1024 ** 3, perFileBytes: 256 * 1024 ** 2, maxFiles: 10000 } }) }));
 import { parseHandoff, transitionHandoff, type HandoffManifestSummary } from '../../shared/handoffs';
-import { prepareCallerHandoff, ensurePreparedHandoff, bindPreparedHandoff, settleHandoffPreparationBinding, preparedSourceForRecord, pruneHandoffPreparations, _resetHandoffPreparationsForTesting } from './handoff-preparations';
+import { callerHandoffSource } from './handoff-preflight-host';
+import { prepareCallerHandoff, selectPreparedHandoff, bindPreparedHandoff, settleHandoffPreparationBinding, preparedSourceForRecord, pruneHandoffPreparations, _resetHandoffPreparationsForTesting } from './handoff-preparations';
 const exec = promisify(execFile);
+const selectSummary = async (owner: string, summary: HandoffManifestSummary) =>
+  (await selectPreparedHandoff(owner, 'worktree', summary, await callerHandoffSource(owner), () => {})).summary;
 const from = { machine: Array(16).fill('ab').join(':'), agentId: 'owner' };
 const to = { machine: Array(16).fill('cd').join(':'), agentId: 'receiver' };
 function agreement(manifest: HandoffManifestSummary) {
@@ -32,8 +35,8 @@ afterEach(() => { vi.restoreAllMocks(); vi.unstubAllEnvs(); removeTestTempDirSyn
 it('binds only an owned preparation, survives restart and refuses another agreement or project', async () => {
   const preview = await prepareCallerHandoff('owner', 'worktree');
   expect(preview.ready).toBe(true); expect(preview.manifest.files).toMatchObject([{ path: 'work.txt' }]);
-  expect(await ensurePreparedHandoff('owner', 'worktree', { sha256: preview.summary.sha256, totalBytes: preview.summary.totalBytes, fileCount: preview.summary.fileCount })).toEqual(preview.summary);
-  await expect(ensurePreparedHandoff('other', 'worktree', preview.summary)).rejects.toThrow('Prepare');
+  expect(await selectSummary('owner', { sha256: preview.summary.sha256, totalBytes: preview.summary.totalBytes, fileCount: preview.summary.fileCount })).toEqual(preview.summary);
+  await expect(selectSummary('other', preview.summary)).rejects.toThrow('Prepare');
   const record = agreement(preview.summary); await bindPreparedHandoff(record); settleHandoffPreparationBinding(record.id); _resetHandoffPreparationsForTesting();
   expect((await preparedSourceForRecord(record)).snapshot.manifest).toEqual(preview.manifest);
   await expect(preparedSourceForRecord({ ...record, id: randomUUID() })).rejects.toThrow('unavailable');
@@ -45,7 +48,7 @@ it('prunes declined/cancelled source staging immediately and leaves other prepar
   const other = await prepareCallerHandoff('other', 'worktree');
   const terminal = transitionHandoff(record, { state: 'cancelled', operationId: randomUUID(), at: Date.now(), by: { kind: 'agent', address: from } }, record.version);
   await pruneHandoffPreparations([terminal]); expect(fs.existsSync(original.snapshot.root)).toBe(false);
-  expect(await ensurePreparedHandoff('other', 'worktree', other.summary)).toEqual(other.summary);
+  expect(await selectSummary('other', other.summary)).toEqual(other.summary);
 }, 30_000);
 it('retains an in-flight binding before visibility, then expires the orphan after a restart', async () => {
   const preview = await prepareCallerHandoff('owner', 'worktree'); const record = agreement(preview.summary); await bindPreparedHandoff(record);

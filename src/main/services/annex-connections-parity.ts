@@ -15,22 +15,14 @@
  */
 import * as os from 'os';
 import { parseAgentAddress } from '../../shared/agent-address';
-import type { AgentNavigationTarget, CanvasNavigationSnapshot, GroupProjectNavigationIndex } from '../../shared/canvas-index-types';
-import type { NavigableCanvasTargetKind } from '../../shared/canvas-persistence';
-import type { AddCardConnection, ConnectionPickerDirectory } from '../../shared/connection-picker';
-import type { AgentConnectionSources, ConnectionSourceKind, RemoveConnectionSourceResult } from '../../shared/connection-sources';
-import type { ConnectionGuidanceSnapshot, SaveConnectionGuidance } from '../../shared/connection-guidance';
+import type { AgentNavigationTarget, GroupProjectNavigationIndex } from '../../shared/canvas-index-types';
 import { IPC } from '../../shared/ipc-channels';
 import {
   MCP_UNBIND_CANVAS_CLEANUP,
-  type McpBindCause,
-  type McpBindResult,
-  type McpUnbindCause,
   type McpUnbindResult,
 } from '../../shared/mcp-unbind';
 import {
   CONNECTIONS_PARITY_LIMITS,
-  hasOnlyKeys,
   isNavigableCanvasTargetKind,
   isValidAddCardConnection,
   isValidBindCause,
@@ -54,13 +46,10 @@ import {
   type RemoteAgentNavigationProject,
   type RemoteAgentNavigationTarget,
   type RemoteBindTarget,
-  type RemoteSourceRemovalKind,
 } from '../../shared/remote-connections-parity';
-import type { DispatcherLink } from '../../shared/types';
 import { createDiagRedactor } from '../telemetry/diag-redaction';
 import { broadcastToAllWindows } from '../util/ipc-broadcast';
-import { bindingManager, type McpBinding } from './clubhouse-mcp';
-import type { ConnectionToolCatalog } from './clubhouse-mcp/types';
+import { bindingManager } from './clubhouse-mcp';
 import { ConnectionsAuthorizationRevokedError, isConnectionsAuthRevokedError } from './connection-auth-fence';
 import { addCardConnection, listConnectionPickerTargets } from './connection-card';
 import {
@@ -91,7 +80,7 @@ import { federationDirection } from './dispatcher-federation-policy';
 import { bindToGroupProject } from './group-project-bind';
 import { GroupProjectHostError } from './group-project-host';
 import { excludeMember, isMembershipManaged } from './group-project-membership';
-import { appLog } from './log-service';
+import { logFailure } from './log-failure';
 import { ORCHESTRATOR_CONNECTION_SOURCE_ID } from './orchestrator-connections';
 import {
   clearBindingRemovedByUser,
@@ -100,165 +89,60 @@ import {
   markBindingRemovedByUser,
 } from './persisted-bindings';
 import { auditChanged } from './settings-audit';
-import type { SettingsCommitPrecondition } from './settings-store';
-import { isRecord } from '../../shared/records';
+import { isRecord, onlyKeys, pickFields } from '../../shared/records';
+import { answerWith, ok, refuse, revoked, whileAuthorized } from './annex-parity-access';
+import { bodyFields, jsonBytes } from './annex-parity-input';
+import type { ParityReply } from './annex-parity-routes';
 
-export interface ConnectionsParityReply {
-  status: number;
-  body: unknown;
-}
-
-export interface AnnexConnectionsParityDeps {
-  getAllBindings: () => McpBinding[];
-  getBindingsForAgent: (agentId: string) => McpBinding[];
-  restoreInstructions: (agentId: string, targetId: string, instructions: Record<string, string>) => void;
-  listToolConnections: () => Array<{ agentId: string; targetId: string }>;
-  listDispatcherLinks: () => Promise<DispatcherLink[]>;
-  listConnectionSources: (agentId: string) => Promise<AgentConnectionSources>;
-  listConnectionPickerTargets: (agentId: string) => Promise<ConnectionPickerDirectory>;
-  resolveTargetCanvasIndex: (kind: NavigableCanvasTargetKind, targetId: string) => Promise<GroupProjectNavigationIndex>;
-  readTargetCanvasForNavigation: (
-    kind: NavigableCanvasTargetKind,
-    targetId: string,
-    projectId?: string,
-  ) => Promise<CanvasNavigationSnapshot>;
-  resolveAgentNavigationTarget: (agentId: string) => Promise<AgentNavigationTarget>;
-  getConnectionGuidance: (agentId: string, targetId: string) => Promise<ConnectionGuidanceSnapshot>;
-  getConnectionGuidanceCatalog: (agentId: string, targetId: string) => ConnectionToolCatalog;
-  previewConnectionGuidance: (agentId: string, targetId: string, instructions: Record<string, string>) => Record<string, string>;
-  saveConnectionGuidance: (
-    agentId: string,
-    targetId: string,
-    request: SaveConnectionGuidance,
-    precondition?: SettingsCommitPrecondition,
-  ) => Promise<ConnectionGuidanceSnapshot>;
-  addCardConnection: (request: AddCardConnection, precondition?: ConnectionCommitPrecondition) => Promise<void>;
-  makeTwoWay: (fromAgentId: string, toAgentId: string, precondition?: ConnectionCommitPrecondition) => Promise<void>;
-  applyConnectionTools: (
-    agentId: string,
-    targetId: string,
-    disabledTools: string[],
-    options: { restore?: boolean; start?: boolean; precondition?: ConnectionCommitPrecondition; turnOn?: string[]; refuseUnappliedEnable?: boolean; queuedAs?: (operationId: string) => void },
-  ) => Promise<string[]>;
-  copyMemberToolState: typeof copyMemberToolState;
-  setLocalWake: (fromAgentId: string, toAgentId: string, on: boolean, precondition?: ConnectionCommitPrecondition) => Promise<void>;
-  removeConnectionSource: (
-    agentId: string,
-    targetId: string,
-    kind: ConnectionSourceKind,
-    precondition?: ConnectionCommitPrecondition,
-  ) => Promise<RemoveConnectionSourceResult>;
-  setToolsAcrossMachines: (
-    agentId: string,
-    address: string,
-    outgoing: boolean,
-    disabledTools: string[],
-    precondition?: ConnectionCommitPrecondition,
-  ) => Promise<void>;
-  removeSourceAcrossMachines: (
-    agentId: string,
-    address: string,
-    kind: RemoteSourceRemovalKind,
-    precondition?: ConnectionCommitPrecondition,
-  ) => Promise<void>;
-  bindWire: (agentId: string, target: RemoteBindTarget) => boolean;
-  unbindWire: (agentId: string, targetId: string) => void;
-  clearBindingRemovedByUser: (agentId: string, targetId: string) => void;
-  markBindingRemovedByUser: (agentId: string, targetId: string) => void;
-  keepHeldBinding: (agentId: string, targetId: string) => boolean;
-  isFederationDirection: (agentId: string, targetId: string) => boolean;
-  bindToGroupProject: (
-    groupProjectId: string,
-    agentId: string,
-    cause: McpBindCause | undefined,
-    hooks: { bindNow: () => void; joined: () => void; precondition?: SettingsCommitPrecondition },
-  ) => Promise<McpBindResult>;
-  isMembershipManaged: (groupProjectId: string) => Promise<boolean>;
-  excludeMember: (
-    groupProjectId: string,
-    agentId: string,
-    options?: { precondition?: SettingsCommitPrecondition },
-  ) => Promise<void>;
-  isRemovalUnsaved: (pair: { agentId: string; targetId: string }) => Promise<boolean>;
-  broadcastBindingsChanged: () => void;
-  auditChanged: (scope: 'agent', key: string, agentId: string) => void;
-}
+export type ConnectionsParityReply = ParityReply;
 
 function federationEnd(id: string) {
   const parsed = parseAgentAddress(id);
   return { agentId: parsed.agentId, ...(parsed.machine && { machineId: parsed.machine }) };
 }
 
-function getDefaultDeps(): AnnexConnectionsParityDeps {
+function getDefaultDeps() {
   return {
     getAllBindings: () => bindingManager.getAllBindings(),
-    getBindingsForAgent: (agentId) => bindingManager.getBindingsForAgent(agentId),
-    restoreInstructions: (agentId, targetId, instructions) => bindingManager.restoreInstructions(agentId, targetId, instructions),
+    getBindingsForAgent: (agentId: string) => bindingManager.getBindingsForAgent(agentId),
+    restoreInstructions: (agentId: string, targetId: string, instructions: Record<string, string>) =>
+      bindingManager.restoreInstructions(agentId, targetId, instructions),
     listToolConnections: () => listSoleOwnedPairs(ORCHESTRATOR_CONNECTION_SOURCE_ID),
     listDispatcherLinks: () => listDispatcherLinksForUser({ strict: true }),
-    listConnectionSources: (agentId) => listConnectionSources(agentId),
-    listConnectionPickerTargets: (agentId) => listConnectionPickerTargets(agentId),
-    resolveTargetCanvasIndex: (kind, targetId) => resolveTargetCanvasIndex(kind, targetId),
-    readTargetCanvasForNavigation: (kind, targetId, projectId) => (
-      projectId === undefined
-        ? readTargetCanvasForNavigation(kind, targetId)
-        : readTargetCanvasForNavigation(kind, targetId, projectId)
-    ),
-    resolveAgentNavigationTarget: (agentId) => resolveAgentNavigationTarget(agentId),
-    getConnectionGuidance: (agentId, targetId) => getConnectionGuidance(agentId, targetId),
-    getConnectionGuidanceCatalog: (agentId, targetId) => getConnectionGuidanceCatalog(agentId, targetId),
-    previewConnectionGuidance: (agentId, targetId, instructions) => previewConnectionGuidance(agentId, targetId, instructions),
-    saveConnectionGuidance: (agentId, targetId, request, precondition) => (
-      precondition ? saveConnectionGuidance(agentId, targetId, request, precondition) : saveConnectionGuidance(agentId, targetId, request)
-    ),
-    addCardConnection: (request, precondition) => (
-      precondition ? addCardConnection(request, precondition) : addCardConnection(request)
-    ),
-    makeTwoWay: (fromAgentId, toAgentId, precondition) => (
-      precondition ? makeTwoWay(fromAgentId, toAgentId, precondition) : makeTwoWay(fromAgentId, toAgentId)
-    ),
-    applyConnectionTools: (agentId, targetId, disabledTools, options) => applyConnectionTools(agentId, targetId, disabledTools, options),
-    copyMemberToolState: (agentId, targetId) => copyMemberToolState(agentId, targetId),
-    setLocalWake: (fromAgentId, toAgentId, on, precondition) => (
-      precondition ? setLocalWake(fromAgentId, toAgentId, on, precondition) : setLocalWake(fromAgentId, toAgentId, on)
-    ),
-    removeConnectionSource: (agentId, targetId, kind, precondition) => (
-      precondition ? removeConnectionSource(agentId, targetId, kind, precondition) : removeConnectionSource(agentId, targetId, kind)
-    ),
-    setToolsAcrossMachines: (agentId, address, outgoing, disabledTools, precondition) => (
-      precondition
-        ? setToolsAcrossMachines(agentId, address, outgoing, disabledTools, precondition)
-        : setToolsAcrossMachines(agentId, address, outgoing, disabledTools)
-    ),
-    removeSourceAcrossMachines: (agentId, address, kind, precondition) => (
-      precondition
-        ? removeSourceAcrossMachines(agentId, address, kind, precondition)
-        : removeSourceAcrossMachines(agentId, address, kind)
-    ),
-    bindWire: (agentId, target) => bindingManager.bind(agentId, target),
-    unbindWire: (agentId, targetId) => { bindingManager.unbind(agentId, targetId); },
-    clearBindingRemovedByUser: (agentId, targetId) => { clearBindingRemovedByUser(agentId, targetId); },
-    markBindingRemovedByUser: (agentId, targetId) => { markBindingRemovedByUser(agentId, targetId); },
-    keepHeldBinding: (agentId, targetId) => keepHeldBinding(agentId, targetId),
-    isFederationDirection: (agentId, targetId) => !!federationDirection(federationEnd(agentId), federationEnd(targetId)),
-    bindToGroupProject: (groupProjectId, agentId, cause, hooks) => bindToGroupProject(groupProjectId, agentId, cause, hooks),
-    isMembershipManaged: (groupProjectId) => isMembershipManaged(groupProjectId),
-    excludeMember: async (groupProjectId, agentId, options) => {
-      if (options?.precondition) await excludeMember(groupProjectId, agentId, { precondition: options.precondition });
-      else await excludeMember(groupProjectId, agentId);
-    },
-    isRemovalUnsaved: (pair) => isRemovalUnsaved(pair),
+    listConnectionSources,
+    listConnectionPickerTargets,
+    resolveTargetCanvasIndex,
+    readTargetCanvasForNavigation,
+    resolveAgentNavigationTarget,
+    getConnectionGuidance,
+    getConnectionGuidanceCatalog,
+    previewConnectionGuidance,
+    saveConnectionGuidance,
+    addCardConnection,
+    makeTwoWay,
+    applyConnectionTools,
+    copyMemberToolState,
+    setLocalWake,
+    removeConnectionSource,
+    setToolsAcrossMachines,
+    removeSourceAcrossMachines,
+    bindWire: (agentId: string, target: RemoteBindTarget) => bindingManager.bind(agentId, target),
+    unbindWire: (agentId: string, targetId: string) => { bindingManager.unbind(agentId, targetId); },
+    clearBindingRemovedByUser,
+    markBindingRemovedByUser,
+    keepHeldBinding,
+    isFederationDirection: (agentId: string, targetId: string) => !!federationDirection(federationEnd(agentId), federationEnd(targetId)),
+    bindToGroupProject,
+    isMembershipManaged,
+    excludeMember,
+    isRemovalUnsaved,
     broadcastBindingsChanged: () => { broadcastToAllWindows(IPC.MCP_BINDING.BINDINGS_CHANGED, bindingManager.getAllBindings()); },
-    auditChanged: (scope, key, agentId) => { void auditChanged(scope, key, agentId); },
+    auditChanged: (scope: 'agent', key: string, agentId: string) => { void auditChanged(scope, key, agentId); },
   };
 }
+export type AnnexConnectionsParityDeps = ReturnType<typeof getDefaultDeps>;
 
-const refuse = (status: number, error: string): ConnectionsParityReply => ({ status, body: { error } });
-const revoked = (): ConnectionsParityReply => refuse(403, 'authorization_revoked');
-const committedChanged = (): ConnectionsParityReply => ({
-  status: 409,
-  body: { error: 'connections_committed_connection_changed', committed: true },
-});
+const COMMITTED_CHANGED: ParityReply = { status: 409, body: { error: 'connections_committed_connection_changed', committed: true } };
 
 /** Fixed text per kind of failure; nothing the group project's computer wrote is passed on. */
 const COPY_CHANGE_MESSAGES: Partial<Record<GroupProjectHostError['code'], string>> = {
@@ -295,39 +179,36 @@ function redactText(input: string): string {
   return createDiagRedactor({ homeDir: os.homedir() }).text(input);
 }
 
-function boundedReply(
-  body: unknown,
-  maxBytes: number = CONNECTIONS_PARITY_LIMITS.maxResponseBytes,
-): ConnectionsParityReply {
-  if (Buffer.byteLength(JSON.stringify(body), 'utf8') > maxBytes) {
-    return refuse(413, 'response_too_large');
-  }
-  return { status: 200, body };
-}
+const DONE = ok({ ok: true });
 
-function makeAuthPrecondition(
-  authorized: () => boolean,
-  onCommitted: () => void,
-): ConnectionCommitPrecondition {
-  const assertAuthorized = (): void => {
-    if (!authorized()) throw new ConnectionsAuthorizationRevokedError();
-  };
-  return {
-    prepare: async () => { assertAuthorized(); },
-    check: () => { assertAuthorized(); },
-    atomicCommitted: () => { onCommitted(); },
-    committed: () => { onCommitted(); },
-  };
+const bounded = (body: unknown, maxBytes: number = CONNECTIONS_PARITY_LIMITS.maxResponseBytes): ParityReply => (
+  jsonBytes(body) > maxBytes ? refuse(413, 'response_too_large') : ok(body)
+);
+
+/** The code for a failure, and what to say when the failure itself says nothing. */
+type Failure = readonly [error: string, message: string];
+
+const failedWith = ([error, message]: Failure, cause: unknown): ParityReply => refuse(409, error, cause instanceof Error ? redactText(cause.message) : message);
+
+/** This value if it's right, or else this refusal. */
+const valid = <T>(value: unknown, isValid: (value: unknown) => value is T, error: string): T => (isValid(value) ? value : answerWith(refuse(400, error)));
+const optional = <T>(value: unknown, isValid: (value: unknown) => value is T, error: string): T | undefined => (value === undefined ? undefined : valid(value, isValid, error));
+const agentIdFrom = (value: unknown): string => valid(value, isValidConnectionId, 'invalid_agent_id');
+const targetIdFrom = (value: unknown): string => valid(value, isValidConnectionAddress, 'invalid_target_id');
+const isFlag = (value: unknown): value is boolean => typeof value === 'boolean';
+
+function toolOptionsFrom(raw: unknown): { restore: boolean; start: boolean; turnOn?: string[] } {
+  if (raw === undefined) return { restore: false, start: false };
+  const error = 'invalid_options';
+  if (!isRecord(raw) || !onlyKeys(raw, ['restore', 'start', 'turnOn'])) return answerWith(refuse(400, error));
+  const turnOn = optional(raw.turnOn, isValidToolNameList, error);
+  return { restore: optional(raw.restore, isFlag, error) === true, start: optional(raw.start, isFlag, error) === true, ...(turnOn && { turnOn }) };
 }
 
 function sanitizeTargetCanvasIndex(index: GroupProjectNavigationIndex): GroupProjectNavigationIndex {
   return {
-    stores: index.stores.map((store) => ({
-      ...store,
-      hits: store.hits.map((hit) => ({ ...hit })),
-      ...(store.error !== undefined && { error: redactText(store.error) }),
-    })),
-    ...(index.groupProjects !== undefined && { groupProjects: structuredClone(index.groupProjects) }),
+    stores: index.stores.map((store) => ({ ...store, ...(store.error !== undefined && { error: redactText(store.error) }) })),
+    ...(index.groupProjects !== undefined && { groupProjects: index.groupProjects }),
     ...(index.error !== undefined && { error: redactText(index.error) }),
   };
 }
@@ -336,24 +217,13 @@ function sanitizeAgentTarget(target: AgentNavigationTarget): RemoteAgentNavigati
   if ('error' in target) {
     return { error: redactText(target.error) };
   }
-  const project: RemoteAgentNavigationProject = {
-    id: target.project.id,
-    name: target.project.name,
-    ...(target.project.displayName !== undefined && { displayName: target.project.displayName }),
-  };
+  const project: RemoteAgentNavigationProject = pickFields(target.project, ['id', 'name', 'displayName']);
   if (target.config === undefined) {
     return { project };
   }
   const cfg = target.config;
   const config: RemoteAgentNavigationConfig = {
-    id: cfg.id,
-    name: cfg.name,
-    color: cfg.color,
-    ...(cfg.icon !== undefined && { icon: cfg.icon }),
-    ...(cfg.emoji !== undefined && { emoji: cfg.emoji }),
-    ...(cfg.orchestrator !== undefined && { orchestrator: cfg.orchestrator }),
-    ...(cfg.model !== undefined && { model: cfg.model }),
-    ...(cfg.parentAgentId !== undefined && { parentAgentId: cfg.parentAgentId }),
+    ...pickFields(cfg, ['id', 'name', 'color', 'icon', 'emoji', 'orchestrator', 'model', 'parentAgentId']),
     ...(cfg.creation !== undefined && {
       creation: {
         state: cfg.creation.state,
@@ -364,622 +234,279 @@ function sanitizeAgentTarget(target: AgentNavigationTarget): RemoteAgentNavigati
   return { project, config };
 }
 
+type Authorized = () => boolean;
+
+/** What a change is made with. */
+interface Change {
+  /** Goes with every save, so that nothing is saved once access has ended. */
+  precondition: ConnectionCommitPrecondition;
+  /** Says that something is changed. A save with `precondition` says so itself. */
+  made: () => void;
+  isMade: () => boolean;
+  /** One part of the change, whose failure has an answer of its own. */
+  step: <T>(work: () => T | Promise<T>, refusal?: (error: unknown) => ParityReply | undefined | Promise<ParityReply | undefined>) => Promise<T>;
+}
+
+/**
+ * Makes a change for a caller while they may. One whose access ended hears whether anything was changed
+ * by then. A failure is answered with `failure`, or thrown on without one.
+ */
+const changing = (authorized: Authorized, failure: Failure | undefined, make: (change: Change) => Promise<ParityReply>): Promise<ParityReply> => (
+  whileAuthorized(authorized, (access) => {
+    let changed = false;
+    const made = (): void => { changed = true; };
+    // Some services carry on after a failure, but never after this one.
+    const check = (): void => { if (!authorized()) throw new ConnectionsAuthorizationRevokedError(); };
+    const ended = (): ParityReply | undefined => (changed ? COMMITTED_CHANGED : undefined);
+    const step: Change['step'] = (work, refusal) => (
+      access.step(work, (error) => (isConnectionsAuthRevokedError(error) ? ended() ?? revoked() : refusal?.(error)), ended)
+    );
+    const precondition = { prepare: async () => check(), check, atomicCommitted: made, committed: made };
+    return step(() => make({ precondition, made, isMade: () => changed, step }), failure && ((error) => failedWith(failure, error)));
+  })
+);
+
+/** Makes a change that is made once the service is done, and has nothing to show for it. */
+const changingAll = (authorized: Authorized, failure: Failure, make: (precondition: ConnectionCommitPrecondition) => Promise<unknown>): Promise<ParityReply> => (
+  changing(authorized, failure, async ({ precondition, made }) => {
+    await make(precondition);
+    made();
+    return DONE;
+  })
+);
+
+/** Reads something for a caller. `load` first checks what they asked for. */
+const reading = (authorized: Authorized, load: () => unknown, failure?: Failure, maxBytes?: number): Promise<ParityReply> => (
+  whileAuthorized(authorized, async ({ step }) => bounded(await step(load, failure && ((error) => failedWith(failure, error))), maxBytes))
+);
+
 export function createAnnexConnectionsParityHost(deps: AnnexConnectionsParityDeps = getDefaultDeps()) {
-  async function readBindings(authorized: () => boolean): Promise<ConnectionsParityReply> {
-    if (!authorized()) return revoked();
-    const bindings = structuredClone(deps.getAllBindings());
-    if (!authorized()) return revoked();
-    return boundedReply({ bindings });
+  const { maxGuidanceResponseBytes } = CONNECTIONS_PARITY_LIMITS;
+
+  function refusePlugin(agentId: string, targetId: string): void {
+    if (deps.getBindingsForAgent(agentId).some((b) => b.targetId === targetId && b.targetKind === 'plugin')) answerWith(refuse(403, 'plugin_binding_forbidden'));
   }
 
-  async function readToolConnections(authorized: () => boolean): Promise<ConnectionsParityReply> {
-    if (!authorized()) return revoked();
-    const pairs = structuredClone(deps.listToolConnections());
-    if (!authorized()) return revoked();
-    return boundedReply({ pairs });
-  }
+  const setDisabledToolsForRemote = (body: unknown, authorized: Authorized): Promise<ParityReply> => (
+    changing(authorized, [SET_TOOLS_REFUSED, 'Could not update connection tools.'], async ({ precondition, made, isMade, step }) => {
+      const asked = bodyFields(body, ['agentId', 'targetId', 'disabledTools', 'options']);
+      const agentId = agentIdFrom(asked.agentId);
+      const targetId = targetIdFrom(asked.targetId);
+      const disabledTools = valid(asked.disabledTools, isValidToolNameList, 'invalid_disabled_tools');
+      const options = toolOptionsFrom(asked.options);
+      refusePlugin(agentId, targetId);
 
-  async function readDispatcherLinks(authorized: () => boolean): Promise<ConnectionsParityReply> {
-    if (!authorized()) return revoked();
-    try {
-      const links = await deps.listDispatcherLinks();
-      if (!authorized()) return revoked();
-      return boundedReply({ links: structuredClone(links) });
-    } catch (err) {
-      // telemetry-exempt: structured 409 refusal returned to the authenticated caller.
-      if (!authorized()) return revoked();
-      const message = err instanceof Error ? redactText(err.message) : 'Dispatcher links could not be read.';
-      return { status: 409, body: { error: 'dispatcher_links_unreadable', message } };
-    }
-  }
-
-  async function readConnectionSources(agentId: unknown, authorized: () => boolean): Promise<ConnectionsParityReply> {
-    if (!authorized()) return revoked();
-    if (!isValidConnectionId(agentId)) return refuse(400, 'invalid_agent_id');
-    try {
-      const sources = await deps.listConnectionSources(agentId);
-      if (!authorized()) return revoked();
-      return boundedReply(structuredClone(sources));
-    } catch (err) {
-      // telemetry-exempt: structured 409 refusal returned to the authenticated caller.
-      if (!authorized()) return revoked();
-      const message = err instanceof Error ? redactText(err.message) : 'Connection sources could not be read.';
-      return { status: 409, body: { error: 'connection_sources_unreadable', message } };
-    }
-  }
-
-  async function readCardTargets(agentId: unknown, authorized: () => boolean): Promise<ConnectionsParityReply> {
-    if (!authorized()) return revoked();
-    if (!isValidConnectionId(agentId)) return refuse(400, 'invalid_agent_id');
-    try {
-      const directory = await deps.listConnectionPickerTargets(agentId);
-      if (!authorized()) return revoked();
-      return boundedReply(structuredClone(directory));
-    } catch (err) {
-      // telemetry-exempt: structured 409 refusal returned to the authenticated caller.
-      if (!authorized()) return revoked();
-      const message = err instanceof Error ? redactText(err.message) : 'Connection targets could not be read.';
-      return { status: 409, body: { error: 'card_targets_unreadable', message } };
-    }
-  }
-
-  async function readTargetCanvases(
-    kind: unknown,
-    targetId: unknown,
-    authorized: () => boolean,
-  ): Promise<ConnectionsParityReply> {
-    if (!authorized()) return revoked();
-    if (!isNavigableCanvasTargetKind(kind)) return refuse(400, 'invalid_target_kind');
-    if (!isValidConnectionId(targetId)) return refuse(400, 'invalid_target_id');
-    try {
-      const index = await deps.resolveTargetCanvasIndex(kind, targetId);
-      if (!authorized()) return revoked();
-      return boundedReply(sanitizeTargetCanvasIndex(index));
-    } catch (err) {
-      // telemetry-exempt: structured 409 refusal returned to the authenticated caller.
-      if (!authorized()) return revoked();
-      const message = err instanceof Error ? redactText(err.message) : 'Target canvases could not be read.';
-      return { status: 409, body: { error: 'target_canvases_unreadable', message } };
-    }
-  }
-
-  async function readCanvasNavigation(
-    kind: unknown,
-    targetId: unknown,
-    projectId: unknown,
-    authorized: () => boolean,
-  ): Promise<ConnectionsParityReply> {
-    if (!authorized()) return revoked();
-    if (!isNavigableCanvasTargetKind(kind)) return refuse(400, 'invalid_target_kind');
-    if (!isValidConnectionId(targetId)) return refuse(400, 'invalid_target_id');
-    let validProjectId: string | undefined;
-    if (projectId !== undefined) {
-      if (!isValidSafeProjectId(projectId)) return refuse(400, 'invalid_project_id');
-      validProjectId = projectId;
-    }
-    try {
-      const snapshot = validProjectId === undefined
-        ? await deps.readTargetCanvasForNavigation(kind, targetId)
-        : await deps.readTargetCanvasForNavigation(kind, targetId, validProjectId);
-      if (!authorized()) return revoked();
-      return boundedReply(structuredClone(snapshot));
-    } catch (err) {
-      // telemetry-exempt: structured 409 refusal returned to the authenticated caller.
-      if (!authorized()) return revoked();
-      const message = err instanceof Error ? redactText(err.message) : 'Canvas navigation data could not be read.';
-      return { status: 409, body: { error: 'canvas_navigation_unavailable', message } };
-    }
-  }
-
-  async function readAgentTarget(agentId: unknown, authorized: () => boolean): Promise<ConnectionsParityReply> {
-    if (!authorized()) return revoked();
-    if (!isValidConnectionId(agentId)) return refuse(400, 'invalid_agent_id');
-    try {
-      const target = await deps.resolveAgentNavigationTarget(agentId);
-      if (!authorized()) return revoked();
-      return boundedReply(sanitizeAgentTarget(target));
-    } catch (err) {
-      // telemetry-exempt: structured 409 refusal returned to the authenticated caller.
-      if (!authorized()) return revoked();
-      const message = err instanceof Error ? redactText(err.message) : 'Agent target could not be resolved.';
-      return { status: 409, body: { error: 'agent_target_unreadable', message } };
-    }
-  }
-
-  function isPluginBinding(agentId: string, targetId: string): boolean {
-    return deps.getBindingsForAgent(agentId).some((b) => b.targetId === targetId && b.targetKind === 'plugin');
-  }
-
-  async function readConnectionGuidance(
-    agentId: unknown,
-    targetId: unknown,
-    authorized: () => boolean,
-  ): Promise<ConnectionsParityReply> {
-    if (!authorized()) return revoked();
-    if (!isValidConnectionId(agentId)) return refuse(400, 'invalid_agent_id');
-    if (!isValidConnectionAddress(targetId)) return refuse(400, 'invalid_target_id');
-    try {
-      const snapshot = await deps.getConnectionGuidance(agentId, targetId);
-      if (!authorized()) return revoked();
-      return boundedReply(structuredClone(snapshot), CONNECTIONS_PARITY_LIMITS.maxGuidanceResponseBytes);
-    } catch (err) {
-      // telemetry-exempt: structured 409 refusal returned to the authenticated caller.
-      if (!authorized()) return revoked();
-      const message = err instanceof Error ? redactText(err.message) : 'Connection guidance could not be read.';
-      return { status: 409, body: { error: 'connection_guidance_unavailable', message } };
-    }
-  }
-
-  async function readConnectionToolCatalog(
-    agentId: unknown,
-    targetId: unknown,
-    authorized: () => boolean,
-  ): Promise<ConnectionsParityReply> {
-    if (!authorized()) return revoked();
-    if (!isValidConnectionId(agentId)) return refuse(400, 'invalid_agent_id');
-    if (!isValidConnectionAddress(targetId)) return refuse(400, 'invalid_target_id');
-    try {
-      const catalog = deps.getConnectionGuidanceCatalog(agentId, targetId);
-      if (!authorized()) return revoked();
-      return boundedReply(structuredClone(catalog));
-    } catch (err) {
-      // telemetry-exempt: structured 409 refusal returned to the authenticated caller.
-      if (!authorized()) return revoked();
-      const message = err instanceof Error ? redactText(err.message) : 'Connection tool catalog could not be read.';
-      return { status: 409, body: { error: 'connection_tool_catalog_unavailable', message } };
-    }
-  }
-
-  async function previewConnectionGuidanceForRemote(
-    body: unknown,
-    authorized: () => boolean,
-  ): Promise<ConnectionsParityReply> {
-    if (!authorized()) return revoked();
-    if (!isRecord(body) || !hasOnlyKeys(body, ['agentId', 'targetId', 'instructions'])) return refuse(400, 'invalid_body');
-    if (!isValidConnectionId(body.agentId)) return refuse(400, 'invalid_agent_id');
-    if (!isValidConnectionAddress(body.targetId)) return refuse(400, 'invalid_target_id');
-    if (!isValidInstructionsMap(body.instructions)) return refuse(400, 'invalid_instructions');
-    try {
-      const descriptions = deps.previewConnectionGuidance(body.agentId, body.targetId, body.instructions);
-      if (!authorized()) return revoked();
-      return boundedReply({ descriptions: structuredClone(descriptions) }, CONNECTIONS_PARITY_LIMITS.maxGuidanceResponseBytes);
-    } catch (err) {
-      // telemetry-exempt: structured 409 refusal returned to the authenticated caller.
-      if (!authorized()) return revoked();
-      const message = err instanceof Error ? redactText(err.message) : 'Connection guidance preview failed.';
-      return { status: 409, body: { error: 'connection_guidance_preview_unavailable', message } };
-    }
-  }
-
-  async function saveConnectionGuidanceForRemote(
-    body: unknown,
-    authorized: () => boolean,
-  ): Promise<ConnectionsParityReply> {
-    if (!authorized()) return revoked();
-    if (!isRecord(body) || !hasOnlyKeys(body, ['agentId', 'targetId', 'request'])) return refuse(400, 'invalid_body');
-    if (!isValidConnectionId(body.agentId)) return refuse(400, 'invalid_agent_id');
-    if (!isValidConnectionAddress(body.targetId)) return refuse(400, 'invalid_target_id');
-    if (!isValidSaveGuidanceRequest(body.request)) return refuse(400, 'invalid_guidance_request');
-    if (isPluginBinding(body.agentId, body.targetId)) return refuse(403, 'plugin_binding_forbidden');
-    if (!authorized()) return revoked();
-    let committed = false;
-    const precondition = makeAuthPrecondition(authorized, () => { committed = true; });
-    try {
-      const snapshot = await deps.saveConnectionGuidance(body.agentId, body.targetId, body.request, precondition);
-      committed = true;
-      if (!authorized()) return committedChanged();
-      return boundedReply(structuredClone(snapshot), CONNECTIONS_PARITY_LIMITS.maxGuidanceResponseBytes);
-    } catch (err) {
-      // telemetry-exempt: structured 409 refusal returned to the authenticated caller.
-      if (isConnectionsAuthRevokedError(err) || !authorized()) {
-        return committed ? committedChanged() : revoked();
-      }
-      const message = err instanceof Error ? redactText(err.message) : 'Connection guidance could not be saved.';
-      return { status: 409, body: { error: 'connection_guidance_save_refused', message } };
-    }
-  }
-
-  async function setWireInstructionsForRemote(
-    body: unknown,
-    authorized: () => boolean,
-  ): Promise<ConnectionsParityReply> {
-    if (!authorized()) return revoked();
-    if (!isRecord(body) || !hasOnlyKeys(body, ['agentId', 'targetId', 'instructions'])) return refuse(400, 'invalid_body');
-    if (!isValidConnectionId(body.agentId)) return refuse(400, 'invalid_agent_id');
-    if (!isValidConnectionAddress(body.targetId)) return refuse(400, 'invalid_target_id');
-    if (!isValidInstructionsMap(body.instructions)) return refuse(400, 'invalid_instructions');
-    if (isPluginBinding(body.agentId, body.targetId)) return refuse(403, 'plugin_binding_forbidden');
-    if (!authorized()) return revoked();
-    deps.auditChanged('agent', 'agent.mcp_binding.instructions', body.agentId);
-    deps.restoreInstructions(body.agentId, body.targetId, body.instructions);
-    if (!authorized()) return committedChanged();
-    return { status: 200, body: { ok: true } };
-  }
-
-  async function addCardConnectionForRemote(
-    body: unknown,
-    authorized: () => boolean,
-  ): Promise<ConnectionsParityReply> {
-    if (!authorized()) return revoked();
-    if (!isValidAddCardConnection(body)) return refuse(400, 'invalid_card_connection');
-    let committed = false;
-    const precondition = makeAuthPrecondition(authorized, () => { committed = true; });
-    try {
-      const directory = await deps.listConnectionPickerTargets(body.agentId);
-      if (!authorized()) return revoked();
-      const matched = directory.targets.find((target) => (
-        target.id === body.targetId && target.kind === body.targetKind && target.machineId === body.machineId
-      ));
-      if (matched?.controllerOf && matched.machineId) {
-        return { status: 409, body: { error: 'remote_controller_diagnostic_only', message: 'Remote controllers are shown for diagnostics only.' } };
-      }
-      if (!authorized()) return revoked();
-      await deps.addCardConnection(body, precondition);
-      committed = true;
-      if (!authorized()) return committedChanged();
-      return { status: 200, body: { ok: true } };
-    } catch (err) {
-      // telemetry-exempt: structured 409 refusal returned to the authenticated caller.
-      if (isConnectionsAuthRevokedError(err) || !authorized()) {
-        return committed ? committedChanged() : revoked();
-      }
-      const message = err instanceof Error ? redactText(err.message) : 'Could not add the connection.';
-      return { status: 409, body: { error: 'card_connection_refused', message } };
-    }
-  }
-
-  async function makeTwoWayForRemote(
-    body: unknown,
-    authorized: () => boolean,
-  ): Promise<ConnectionsParityReply> {
-    if (!authorized()) return revoked();
-    if (!isRecord(body) || !hasOnlyKeys(body, ['fromAgentId', 'toAgentId'])) return refuse(400, 'invalid_body');
-    if (!isValidConnectionId(body.fromAgentId) || !isValidConnectionId(body.toAgentId)) return refuse(400, 'invalid_agent_id');
-    if (!authorized()) return revoked();
-    let committed = false;
-    const precondition = makeAuthPrecondition(authorized, () => { committed = true; });
-    try {
-      deps.auditChanged('agent', 'agent.mcp_binding.link', body.fromAgentId);
-      await deps.makeTwoWay(body.fromAgentId, body.toAgentId, precondition);
-      committed = true;
-      if (!authorized()) return committedChanged();
-      return { status: 200, body: { ok: true } };
-    } catch (err) {
-      // telemetry-exempt: structured 409 refusal returned to the authenticated caller.
-      if (isConnectionsAuthRevokedError(err) || !authorized()) {
-        return committed ? committedChanged() : revoked();
-      }
-      const message = err instanceof Error ? redactText(err.message) : 'Could not make the connection two-way.';
-      return { status: 409, body: { error: 'make_two_way_refused', message } };
-    }
-  }
-
-  async function setDisabledToolsForRemote(
-    body: unknown,
-    authorized: () => boolean,
-  ): Promise<ConnectionsParityReply> {
-    if (!authorized()) return revoked();
-    if (!isRecord(body) || !hasOnlyKeys(body, ['agentId', 'targetId', 'disabledTools', 'options'])) return refuse(400, 'invalid_body');
-    if (!isValidConnectionId(body.agentId)) return refuse(400, 'invalid_agent_id');
-    if (!isValidConnectionAddress(body.targetId)) return refuse(400, 'invalid_target_id');
-    if (!isValidToolNameList(body.disabledTools)) return refuse(400, 'invalid_disabled_tools');
-    let opts: { restore?: boolean; start?: boolean; turnOn?: string[] } = {};
-    if (body.options !== undefined) {
-      if (!isRecord(body.options) || !hasOnlyKeys(body.options, ['restore', 'start', 'turnOn'])) return refuse(400, 'invalid_options');
-      if (body.options.restore !== undefined && typeof body.options.restore !== 'boolean') return refuse(400, 'invalid_options');
-      if (body.options.start !== undefined && typeof body.options.start !== 'boolean') return refuse(400, 'invalid_options');
-      const turnOn = body.options.turnOn;
-      if (turnOn !== undefined && !isValidToolNameList(turnOn)) return refuse(400, 'invalid_options');
-      opts = { restore: body.options.restore === true, start: body.options.start === true, ...(isValidToolNameList(turnOn) && { turnOn }) };
-    }
-    if (isPluginBinding(body.agentId, body.targetId)) return refuse(403, 'plugin_binding_forbidden');
-    if (!authorized()) return revoked();
-    let committed = false;
-    const precondition = makeAuthPrecondition(authorized, () => { committed = true; });
-    const agentId = body.agentId;
-    // Audited once made: a refused or unknown change isn't recorded as one (#5089).
-    let audited = false;
-    const audit = () => {
-      if (audited) return;
-      audited = true;
-      deps.auditChanged('agent', 'agent.mcp_binding.disabled_tools', agentId);
-    };
-    const targetId = body.targetId;
-    const memberState = async (): Promise<CopyMemberToolState | 'unreadable' | undefined> => {
-      try {
-        return await deps.copyMemberToolState(agentId, targetId);
-      } catch (err) {
-        // telemetry-exempt: logged; the reply then claims nothing it couldn't read
-        appLog('core:annex', 'warn', 'Could not read a member’s tool switches for a reply', { meta: { agentId, error: err instanceof Error ? err.message : String(err) } });
-        return 'unreadable';
-      }
-    };
-    // This request's change, if it now waits for a copy's host. Said even if the connection is gone since.
-    let queuedId: string | undefined;
-    const pending = () => (queuedId ? { waitingForHost: true as const, operationId: queuedId } : {});
-    try {
-      await deps.applyConnectionTools(agentId, targetId, body.disabledTools, {
-        restore: opts.restore === true,
-        start: opts.start === true,
-        precondition,
-        refuseUnappliedEnable: true,
-        queuedAs: (operationId) => { queuedId = operationId; },
-        ...(opts.turnOn && { turnOn: opts.turnOn }),
-      });
-      committed = true;
-      audit();
-      if (!authorized()) return committedChanged();
-      const state = await memberState();
-      if (!authorized()) return committedChanged();
-      if (state === 'unreadable') return { status: 200, body: { ok: true, unconfirmed: true, ...pending() } };
-      if (!state) return { status: 200, body: { ok: true, ...pending() } };
-      const { keptOff: _kept, ...reply } = state;
-      return { status: 200, body: { ok: true, ...reply, ...pending() } };
-    } catch (err) {
-      // telemetry-exempt: structured 409 refusal returned to the authenticated caller.
-      if (committed) audit();
-      if (isConnectionsAuthRevokedError(err) || !authorized()) {
-        return committed ? committedChanged() : revoked();
-      }
-      if (err instanceof MemberEnableUnavailableError) {
-        return { status: 409, body: { error: SET_TOOLS_ENABLE_UNAVAILABLE, message: SET_TOOLS_ENABLE_UNAVAILABLE_MESSAGE } };
-      }
-      const state = await memberState();
-      if (!authorized()) return committed ? committedChanged() : revoked();
-      // By the error and the change it names, never by whether the connection is still there.
-      const operationId = (err as { operationId?: string } | undefined)?.operationId ?? queuedId;
-      if (operationId || state || (err instanceof GroupProjectHostError && err.code === 'outcome_unknown')) {
-        return copyChangeReply(err, state === 'unreadable' ? undefined : state, operationId);
-      }
-      const message = err instanceof Error ? redactText(err.message) : 'Could not update connection tools.';
-      return { status: 409, body: { error: SET_TOOLS_REFUSED, message } };
-    }
-  }
-
-  async function setLocalWakeForRemote(
-    body: unknown,
-    authorized: () => boolean,
-  ): Promise<ConnectionsParityReply> {
-    if (!authorized()) return revoked();
-    if (!isRecord(body) || !hasOnlyKeys(body, ['fromAgentId', 'toAgentId', 'on'])) return refuse(400, 'invalid_body');
-    if (!isValidConnectionId(body.fromAgentId) || !isValidConnectionId(body.toAgentId)) return refuse(400, 'invalid_agent_id');
-    if (typeof body.on !== 'boolean') return refuse(400, 'invalid_wake_flag');
-    if (!authorized()) return revoked();
-    let committed = false;
-    const precondition = makeAuthPrecondition(authorized, () => { committed = true; });
-    try {
-      deps.auditChanged('agent', 'agent.mcp_binding.disabled_tools', body.fromAgentId);
-      await deps.setLocalWake(body.fromAgentId, body.toAgentId, body.on, precondition);
-      committed = true;
-      if (!authorized()) return committedChanged();
-      return { status: 200, body: { ok: true } };
-    } catch (err) {
-      // telemetry-exempt: structured 409 refusal returned to the authenticated caller.
-      if (isConnectionsAuthRevokedError(err) || !authorized()) {
-        return committed ? committedChanged() : revoked();
-      }
-      const message = err instanceof Error ? redactText(err.message) : 'Could not update local wake setting.';
-      return { status: 409, body: { error: 'set_local_wake_refused', message } };
-    }
-  }
-
-  async function removeConnectionSourceForRemote(
-    body: unknown,
-    authorized: () => boolean,
-  ): Promise<ConnectionsParityReply> {
-    if (!authorized()) return revoked();
-    if (!isRecord(body) || !hasOnlyKeys(body, ['agentId', 'targetId', 'kind'])) return refuse(400, 'invalid_body');
-    if (!isValidConnectionId(body.agentId)) return refuse(400, 'invalid_agent_id');
-    if (!isValidConnectionAddress(body.targetId)) return refuse(400, 'invalid_target_id');
-    if (!isValidConnectionSourceKind(body.kind)) return refuse(400, 'invalid_source_kind');
-    if (!authorized()) return revoked();
-    let committed = false;
-    const precondition = makeAuthPrecondition(authorized, () => { committed = true; });
-    try {
-      const result = await deps.removeConnectionSource(body.agentId, body.targetId, body.kind, precondition);
-      if (result.ok) committed = true;
-      if (!authorized()) {
-        return committed ? committedChanged() : revoked();
-      }
-      if ('error' in result) {
-        return { status: 200, body: { ok: false as const, error: redactText(result.error) } };
-      }
-      return { status: 200, body: structuredClone(result) };
-    } catch (err) {
-      // telemetry-exempt: structured refusal or revocation returned to the authenticated caller.
-      if (isConnectionsAuthRevokedError(err) || !authorized()) {
-        return committed ? committedChanged() : revoked();
-      }
-      const message = err instanceof Error ? redactText(err.message) : 'Could not remove the connection source.';
-      return { status: 409, body: { error: 'remove_connection_source_refused', message } };
-    }
-  }
-
-  async function setToolsAcrossMachinesForRemote(
-    body: unknown,
-    authorized: () => boolean,
-  ): Promise<ConnectionsParityReply> {
-    if (!authorized()) return revoked();
-    if (!isRecord(body) || !hasOnlyKeys(body, ['agentId', 'address', 'outgoing', 'disabledTools'])) return refuse(400, 'invalid_body');
-    if (!isValidConnectionId(body.agentId)) return refuse(400, 'invalid_agent_id');
-    if (!isValidConnectionAddress(body.address)) return refuse(400, 'invalid_address');
-    if (typeof body.outgoing !== 'boolean') return refuse(400, 'invalid_direction');
-    if (!isValidToolNameList(body.disabledTools, 50)) return refuse(400, 'invalid_disabled_tools');
-    if (!authorized()) return revoked();
-    let committed = false;
-    const precondition = makeAuthPrecondition(authorized, () => { committed = true; });
-    try {
-      await deps.setToolsAcrossMachines(body.agentId, body.address, body.outgoing, body.disabledTools, precondition);
-      committed = true;
-      if (!authorized()) return committedChanged();
-      return { status: 200, body: { ok: true } };
-    } catch (err) {
-      // telemetry-exempt: structured 409 refusal returned to the authenticated caller.
-      if (isConnectionsAuthRevokedError(err) || !authorized()) {
-        return committed ? committedChanged() : revoked();
-      }
-      const message = err instanceof Error ? redactText(err.message) : 'Could not update cross-computer connection tools.';
-      return { status: 409, body: { error: 'set_remote_tools_refused', message } };
-    }
-  }
-
-  async function removeRemoteSourceForRemote(
-    body: unknown,
-    authorized: () => boolean,
-  ): Promise<ConnectionsParityReply> {
-    if (!authorized()) return revoked();
-    if (!isRecord(body) || !hasOnlyKeys(body, ['agentId', 'address', 'kind'])) return refuse(400, 'invalid_body');
-    if (!isValidConnectionId(body.agentId)) return refuse(400, 'invalid_agent_id');
-    if (!isValidConnectionAddress(body.address)) return refuse(400, 'invalid_address');
-    if (!isValidRemoteSourceKind(body.kind)) return refuse(400, 'invalid_remote_source_kind');
-    if (!authorized()) return revoked();
-    let committed = false;
-    const precondition = makeAuthPrecondition(authorized, () => { committed = true; });
-    try {
-      await deps.removeSourceAcrossMachines(body.agentId, body.address, body.kind, precondition);
-      committed = true;
-      if (!authorized()) return committedChanged();
-      return { status: 200, body: { ok: true } };
-    } catch (err) {
-      // telemetry-exempt: structured 409 refusal returned to the authenticated caller.
-      if (isConnectionsAuthRevokedError(err) || !authorized()) {
-        return committed ? committedChanged() : revoked();
-      }
-      const message = err instanceof Error ? redactText(err.message) : 'Could not remove cross-computer connection source.';
-      return { status: 409, body: { error: 'remove_remote_source_refused', message } };
-    }
-  }
-
-  async function bindWireForRemote(
-    body: unknown,
-    authorized: () => boolean,
-  ): Promise<ConnectionsParityReply> {
-    if (!authorized()) return revoked();
-    if (!isRecord(body) || !hasOnlyKeys(body, ['agentId', 'target', 'cause'])) return refuse(400, 'invalid_body');
-    if (!isValidConnectionId(body.agentId)) return refuse(400, 'invalid_agent_id');
-    if (isRecord(body.target) && body.target.targetKind === 'plugin') return refuse(403, 'plugin_binding_forbidden');
-    if (!isValidBindTarget(body.target)) return refuse(400, 'invalid_bind_target');
-    let cause: McpBindCause | undefined;
-    if (body.cause !== undefined) {
-      if (!isValidBindCause(body.cause)) return refuse(400, 'invalid_bind_cause');
-      cause = body.cause;
-    }
-    const target = body.target;
-    let committed = false;
-    const precondition = makeAuthPrecondition(authorized, () => { committed = true; });
-    const bindNow = (): void => {
-      if (!authorized()) throw new ConnectionsAuthorizationRevokedError();
-      deps.clearBindingRemovedByUser(body.agentId as string, target.targetId);
-      const isNew = deps.bindWire(body.agentId as string, target);
-      committed = true;
-      if (!isNew) deps.broadcastBindingsChanged();
-    };
-    if (target.targetKind !== 'group-project') {
-      if (!authorized()) return revoked();
-      bindNow();
-      if (!authorized()) return committedChanged();
-      return { status: 200, body: { result: null } };
-    }
-    if (!authorized()) return revoked();
-    try {
-      const result = await deps.bindToGroupProject(target.targetId, body.agentId, cause, {
-        bindNow,
-        joined: () => {
-          committed = true;
-          deps.broadcastBindingsChanged();
-        },
-        precondition,
-      });
-      if (!authorized()) {
-        return committed ? committedChanged() : revoked();
-      }
-      return { status: 200, body: { result: result ?? null } };
-    } catch (err) {
-      // telemetry-exempt: structured refusal or revocation returned to the authenticated caller.
-      if (isConnectionsAuthRevokedError(err) || !authorized()) {
-        return committed ? committedChanged() : revoked();
-      }
-      const message = err instanceof Error ? redactText(err.message) : 'Could not bind to group project.';
-      return { status: 409, body: { error: 'bind_wire_refused', message } };
-    }
-  }
-
-  async function unbindWireForRemote(
-    body: unknown,
-    authorized: () => boolean,
-  ): Promise<ConnectionsParityReply> {
-    if (!authorized()) return revoked();
-    if (!isRecord(body) || !hasOnlyKeys(body, ['agentId', 'targetId', 'cause'])) return refuse(400, 'invalid_body');
-    if (!isValidConnectionId(body.agentId)) return refuse(400, 'invalid_agent_id');
-    if (!isValidConnectionAddress(body.targetId)) return refuse(400, 'invalid_target_id');
-    let cause: McpUnbindCause | undefined;
-    if (body.cause !== undefined) {
-      if (!isValidUnbindCause(body.cause)) return refuse(400, 'invalid_unbind_cause');
-      cause = body.cause;
-    }
-    if (isPluginBinding(body.agentId, body.targetId)) return refuse(403, 'plugin_binding_forbidden');
-    if (cause === MCP_UNBIND_CANVAS_CLEANUP && deps.keepHeldBinding(body.agentId, body.targetId)) {
-      return { status: 200, body: { kept: true } satisfies McpUnbindResult };
-    }
-    if (deps.isFederationDirection(body.agentId, body.targetId)) {
-      return { status: 200, body: { kept: true } satisfies McpUnbindResult };
-    }
-    const bound = deps.getBindingsForAgent(body.agentId).find((b) => b.targetId === body.targetId);
-    if (!authorized()) return revoked();
-    // Match local IPC (mcp-binding-handlers.ts): unbind and mark removed even if group exclusion fails.
-    deps.unbindWire(body.agentId, body.targetId);
-    deps.markBindingRemovedByUser(body.agentId, body.targetId);
-    let committed = true;
-    if (cause !== MCP_UNBIND_CANVAS_CLEANUP && bound?.targetKind === 'group-project') {
-      const precondition = makeAuthPrecondition(authorized, () => { committed = true; });
-      try {
-        const managed = await deps.isMembershipManaged(body.targetId);
-        if (!authorized()) return committedChanged();
-        if (managed) {
-          await deps.excludeMember(body.targetId, body.agentId, { precondition });
+      // This request's change, if it now waits for a copy's host. Said even if the connection is gone since.
+      let queuedId: string | undefined;
+      const memberState = async (): Promise<CopyMemberToolState | 'unreadable' | undefined> => {
+        try {
+          return await deps.copyMemberToolState(agentId, targetId);
+        } catch (err) {
+          // telemetry-exempt: logged; the reply then claims nothing it couldn't read
+          logFailure('core:annex', 'Could not read a member’s tool switches for a reply', err, { agentId });
+          return 'unreadable';
+        } finally {
+          precondition.check();
         }
-      } catch (err) {
-        // telemetry-exempt: structured 409 refusal returned to the authenticated caller; wire unbind already committed.
-        if (isConnectionsAuthRevokedError(err) || !authorized()) {
-          return committed ? committedChanged() : revoked();
+      };
+
+      await step(async () => {
+        try {
+          await deps.applyConnectionTools(agentId, targetId, disabledTools, {
+            ...options, precondition, refuseUnappliedEnable: true, queuedAs: (operationId) => { queuedId = operationId; },
+          });
+          made();
+        } finally {
+          // Audited once made: a refused or unknown change isn't recorded as one (#5089).
+          if (isMade()) deps.auditChanged('agent', 'agent.mcp_binding.disabled_tools', agentId);
         }
-        const message = err instanceof Error ? redactText(err.message) : 'Could not exclude agent from group project.';
-        return { status: 409, body: { error: 'unbind_group_exclude_failed', message, unbound: true } };
+      }, async (err) => {
+        if (err instanceof MemberEnableUnavailableError) return refuse(409, SET_TOOLS_ENABLE_UNAVAILABLE, SET_TOOLS_ENABLE_UNAVAILABLE_MESSAGE);
+        const state = await memberState();
+        // By the error and the change it names, never by whether the connection is still there.
+        const operationId = (err as { operationId?: string } | undefined)?.operationId ?? queuedId;
+        const isCopyChange = operationId || state || (err instanceof GroupProjectHostError && err.code === 'outcome_unknown');
+        return isCopyChange ? copyChangeReply(err, state === 'unreadable' ? undefined : state, operationId) : undefined;
+      });
+      const state = await memberState();
+      const { keptOff: _kept, ...shown }: Partial<CopyMemberToolState> = state === 'unreadable' ? { unconfirmed: true } : state ?? {};
+      return ok({ ok: true, ...shown, ...(queuedId && { waitingForHost: true, operationId: queuedId }) });
+    })
+  );
+
+  const bindWireForRemote = (body: unknown, authorized: Authorized): Promise<ParityReply> => (
+    changing(authorized, ['bind_wire_refused', 'Could not bind to group project.'], async ({ precondition, made }) => {
+      const asked = bodyFields(body, ['agentId', 'target', 'cause']);
+      const agentId = agentIdFrom(asked.agentId);
+      if (isRecord(asked.target) && asked.target.targetKind === 'plugin') return refuse(403, 'plugin_binding_forbidden');
+      const target = valid(asked.target, isValidBindTarget, 'invalid_bind_target');
+      const cause = optional(asked.cause, isValidBindCause, 'invalid_bind_cause');
+      const bindNow = (): void => {
+        precondition.check();
+        deps.clearBindingRemovedByUser(agentId, target.targetId);
+        const isNew = deps.bindWire(agentId, target);
+        made();
+        if (!isNew) deps.broadcastBindingsChanged();
+      };
+      if (target.targetKind !== 'group-project') {
+        bindNow();
+        return ok({ result: null });
       }
-    }
-    if (!authorized()) return committedChanged();
-    const removalNotSaved = await deps.isRemovalUnsaved({ agentId: body.agentId, targetId: body.targetId });
-    if (!authorized()) return committedChanged();
-    const result: McpUnbindResult = { kept: false, ...(removalNotSaved && { removalNotSaved }) };
-    return { status: 200, body: result };
-  }
+      const joined = (): void => {
+        made();
+        deps.broadcastBindingsChanged();
+      };
+      return ok({ result: (await deps.bindToGroupProject(target.targetId, agentId, cause, { bindNow, joined, precondition })) ?? null });
+    })
+  );
+
+  const unbindWireForRemote = (body: unknown, authorized: Authorized): Promise<ParityReply> => (
+    changing(authorized, undefined, async ({ precondition, made, step }) => {
+      const asked = bodyFields(body, ['agentId', 'targetId', 'cause']);
+      const agentId = agentIdFrom(asked.agentId);
+      const targetId = targetIdFrom(asked.targetId);
+      const cause = optional(asked.cause, isValidUnbindCause, 'invalid_unbind_cause');
+      refusePlugin(agentId, targetId);
+      const isCleanup = cause === MCP_UNBIND_CANVAS_CLEANUP;
+      if ((isCleanup && deps.keepHeldBinding(agentId, targetId)) || deps.isFederationDirection(agentId, targetId)) return ok({ kept: true } satisfies McpUnbindResult);
+      const bound = deps.getBindingsForAgent(agentId).find((b) => b.targetId === targetId);
+      // Match local IPC (mcp-binding-handlers.ts): unbind and mark removed even if group exclusion fails.
+      deps.unbindWire(agentId, targetId);
+      deps.markBindingRemovedByUser(agentId, targetId);
+      made();
+      if (!isCleanup && bound?.targetKind === 'group-project') {
+        await step(async () => {
+          const managed = await deps.isMembershipManaged(targetId);
+          precondition.check();
+          if (managed) await deps.excludeMember(targetId, agentId, { precondition });
+        }, (error) => {
+          const { status, body: said } = failedWith(['unbind_group_exclude_failed', 'Could not exclude agent from group project.'], error);
+          return { status, body: { ...said as object, unbound: true } };
+        });
+      }
+      const removalNotSaved = await deps.isRemovalUnsaved({ agentId, targetId });
+      return ok({ kept: false, ...(removalNotSaved && { removalNotSaved }) } satisfies McpUnbindResult);
+    })
+  );
 
   return {
-    readBindings,
-    readToolConnections,
-    readDispatcherLinks,
-    readConnectionSources,
-    readCardTargets,
-    readTargetCanvases,
-    readCanvasNavigation,
-    readAgentTarget,
-    readConnectionGuidance,
-    readConnectionToolCatalog,
-    previewConnectionGuidanceForRemote,
-    saveConnectionGuidanceForRemote,
-    setWireInstructionsForRemote,
-    addCardConnectionForRemote,
-    makeTwoWayForRemote,
+    readBindings: (authorized: Authorized) => reading(authorized, () => ({ bindings: deps.getAllBindings() })),
+    readToolConnections: (authorized: Authorized) => reading(authorized, () => ({ pairs: deps.listToolConnections() })),
+    readDispatcherLinks: (authorized: Authorized) => (
+      reading(authorized, async () => ({ links: await deps.listDispatcherLinks() }), ['dispatcher_links_unreadable', 'Dispatcher links could not be read.'])
+    ),
+    readConnectionSources: (agentId: unknown, authorized: Authorized) => (
+      reading(authorized, () => deps.listConnectionSources(agentIdFrom(agentId)), ['connection_sources_unreadable', 'Connection sources could not be read.'])
+    ),
+    readCardTargets: (agentId: unknown, authorized: Authorized) => (
+      reading(authorized, () => deps.listConnectionPickerTargets(agentIdFrom(agentId)), ['card_targets_unreadable', 'Connection targets could not be read.'])
+    ),
+    readTargetCanvases: (kind: unknown, targetId: unknown, authorized: Authorized) => reading(authorized, async () => sanitizeTargetCanvasIndex(
+      await deps.resolveTargetCanvasIndex(valid(kind, isNavigableCanvasTargetKind, 'invalid_target_kind'), valid(targetId, isValidConnectionId, 'invalid_target_id')),
+    ), ['target_canvases_unreadable', 'Target canvases could not be read.']),
+    readCanvasNavigation: (kind: unknown, targetId: unknown, projectId: unknown, authorized: Authorized) => reading(authorized, () => deps.readTargetCanvasForNavigation(
+      valid(kind, isNavigableCanvasTargetKind, 'invalid_target_kind'),
+      valid(targetId, isValidConnectionId, 'invalid_target_id'),
+      ...(projectId === undefined ? [] : [valid(projectId, isValidSafeProjectId, 'invalid_project_id')]),
+    ), ['canvas_navigation_unavailable', 'Canvas navigation data could not be read.']),
+    readAgentTarget: (agentId: unknown, authorized: Authorized) => reading(authorized, async () => (
+      sanitizeAgentTarget(await deps.resolveAgentNavigationTarget(agentIdFrom(agentId)))
+    ), ['agent_target_unreadable', 'Agent target could not be resolved.']),
+    readConnectionGuidance: (agentId: unknown, targetId: unknown, authorized: Authorized) => reading(authorized, () => (
+      deps.getConnectionGuidance(agentIdFrom(agentId), targetIdFrom(targetId))
+    ), ['connection_guidance_unavailable', 'Connection guidance could not be read.'], maxGuidanceResponseBytes),
+    readConnectionToolCatalog: (agentId: unknown, targetId: unknown, authorized: Authorized) => reading(authorized, () => (
+      deps.getConnectionGuidanceCatalog(agentIdFrom(agentId), targetIdFrom(targetId))
+    ), ['connection_tool_catalog_unavailable', 'Connection tool catalog could not be read.']),
+    previewConnectionGuidanceForRemote: (body: unknown, authorized: Authorized) => reading(authorized, () => {
+      const { agentId, targetId, instructions } = bodyFields(body, ['agentId', 'targetId', 'instructions']);
+      return { descriptions: deps.previewConnectionGuidance(agentIdFrom(agentId), targetIdFrom(targetId), valid(instructions, isValidInstructionsMap, 'invalid_instructions')) };
+    }, ['connection_guidance_preview_unavailable', 'Connection guidance preview failed.'], maxGuidanceResponseBytes),
+
+    saveConnectionGuidanceForRemote: (body: unknown, authorized: Authorized) => (
+      changing(authorized, ['connection_guidance_save_refused', 'Connection guidance could not be saved.'], async ({ precondition, made }) => {
+        const asked = bodyFields(body, ['agentId', 'targetId', 'request']);
+        const agentId = agentIdFrom(asked.agentId);
+        const targetId = targetIdFrom(asked.targetId);
+        const request = valid(asked.request, isValidSaveGuidanceRequest, 'invalid_guidance_request');
+        refusePlugin(agentId, targetId);
+        const snapshot = await deps.saveConnectionGuidance(agentId, targetId, request, precondition);
+        made();
+        return bounded(snapshot, maxGuidanceResponseBytes);
+      })
+    ),
+    setWireInstructionsForRemote: (body: unknown, authorized: Authorized) => changing(authorized, undefined, async ({ made }) => {
+      const asked = bodyFields(body, ['agentId', 'targetId', 'instructions']);
+      const agentId = agentIdFrom(asked.agentId);
+      const targetId = targetIdFrom(asked.targetId);
+      const instructions = valid(asked.instructions, isValidInstructionsMap, 'invalid_instructions');
+      refusePlugin(agentId, targetId);
+      deps.auditChanged('agent', 'agent.mcp_binding.instructions', agentId);
+      deps.restoreInstructions(agentId, targetId, instructions);
+      made();
+      return DONE;
+    }),
+    addCardConnectionForRemote: (body: unknown, authorized: Authorized) => (
+      changingAll(authorized, ['card_connection_refused', 'Could not add the connection.'], async (precondition) => {
+        const card = valid(body, isValidAddCardConnection, 'invalid_card_connection');
+        const { targets } = await deps.listConnectionPickerTargets(card.agentId);
+        precondition.check();
+        const target = targets.find(({ id, kind, machineId }) => id === card.targetId && kind === card.targetKind && machineId === card.machineId);
+        if (target?.controllerOf && target.machineId) answerWith(refuse(409, 'remote_controller_diagnostic_only', 'Remote controllers are shown for diagnostics only.'));
+        await deps.addCardConnection(card, precondition);
+      })
+    ),
+    makeTwoWayForRemote: (body: unknown, authorized: Authorized) => (
+      changingAll(authorized, ['make_two_way_refused', 'Could not make the connection two-way.'], async (precondition) => {
+        const asked = bodyFields(body, ['fromAgentId', 'toAgentId']);
+        const from = agentIdFrom(asked.fromAgentId);
+        const to = agentIdFrom(asked.toAgentId);
+        deps.auditChanged('agent', 'agent.mcp_binding.link', from);
+        await deps.makeTwoWay(from, to, precondition);
+      })
+    ),
     setDisabledToolsForRemote,
-    setLocalWakeForRemote,
-    removeConnectionSourceForRemote,
-    setToolsAcrossMachinesForRemote,
-    removeRemoteSourceForRemote,
+    setLocalWakeForRemote: (body: unknown, authorized: Authorized) => (
+      changingAll(authorized, ['set_local_wake_refused', 'Could not update local wake setting.'], async (precondition) => {
+        const asked = bodyFields(body, ['fromAgentId', 'toAgentId', 'on']);
+        const from = agentIdFrom(asked.fromAgentId);
+        const to = agentIdFrom(asked.toAgentId);
+        const on = valid(asked.on, isFlag, 'invalid_wake_flag');
+        deps.auditChanged('agent', 'agent.mcp_binding.disabled_tools', from);
+        await deps.setLocalWake(from, to, on, precondition);
+      })
+    ),
+    removeConnectionSourceForRemote: (body: unknown, authorized: Authorized) => (
+      changing(authorized, ['remove_connection_source_refused', 'Could not remove the connection source.'], async ({ precondition, made }) => {
+        const { agentId, targetId, kind } = bodyFields(body, ['agentId', 'targetId', 'kind']);
+        const result = await deps.removeConnectionSource(agentIdFrom(agentId), targetIdFrom(targetId), valid(kind, isValidConnectionSourceKind, 'invalid_source_kind'), precondition);
+        if (result.ok) made();
+        return ok('error' in result ? { ok: false, error: redactText(result.error) } : result);
+      })
+    ),
+    setToolsAcrossMachinesForRemote: (body: unknown, authorized: Authorized) => (
+      changingAll(authorized, ['set_remote_tools_refused', 'Could not update cross-computer connection tools.'], async (precondition) => {
+        const { agentId, address, outgoing, disabledTools } = bodyFields(body, ['agentId', 'address', 'outgoing', 'disabledTools']);
+        await deps.setToolsAcrossMachines(
+          agentIdFrom(agentId),
+          valid(address, isValidConnectionAddress, 'invalid_address'),
+          valid(outgoing, isFlag, 'invalid_direction'),
+          valid(disabledTools, (tools): tools is string[] => isValidToolNameList(tools, 50), 'invalid_disabled_tools'),
+          precondition,
+        );
+      })
+    ),
+    removeRemoteSourceForRemote: (body: unknown, authorized: Authorized) => (
+      changingAll(authorized, ['remove_remote_source_refused', 'Could not remove cross-computer connection source.'], async (precondition) => {
+        const { agentId, address, kind } = bodyFields(body, ['agentId', 'address', 'kind']);
+        await deps.removeSourceAcrossMachines(
+          agentIdFrom(agentId), valid(address, isValidConnectionAddress, 'invalid_address'), valid(kind, isValidRemoteSourceKind, 'invalid_remote_source_kind'), precondition,
+        );
+      })
+    ),
     bindWireForRemote,
     unbindWireForRemote,
   };
 }
 
-export function createDefaultAnnexConnectionsParityHost() {
-  return createAnnexConnectionsParityHost(getDefaultDeps());
-}
+export const createDefaultAnnexConnectionsParityHost = () => createAnnexConnectionsParityHost(getDefaultDeps());

@@ -4,7 +4,7 @@ import * as path from 'path';
 /**
  * Where Copilot keeps its sessions: `$COPILOT_HOME/session-state`, defaulting
  * to `~/.copilot/session-state` (the user's home on Windows too). A leading
- * `~` is expanded and blanks are ignored, as `resolveCopilotHome` does for the
+ * `~` is expanded and blanks are ignored, as `cliStateDir` does for the
  * terminal path: a profile's `COPILOT_HOME=~/x` must not make every session
  * look missing (#2296). Read from the env the CLI runs with.
  */

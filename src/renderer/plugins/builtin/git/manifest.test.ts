@@ -32,10 +32,6 @@ describe('git plugin manifest', () => {
     expect(manifest.permissions).toContain('annex');
   });
 
-  it('contributes tab.title', () => {
-    expect(manifest.contributes!.tab!.title).toBe('Git');
-  });
-
   it('declares a git-status canvas widget', () => {
     const widgets = manifest.contributes?.canvasWidgets;
     expect(widgets).toBeDefined();
@@ -47,28 +43,9 @@ describe('git plugin manifest', () => {
     expect(widget.metadataKeys).toEqual(['projectId', 'worktreePath', 'agentId', 'worktreeId']);
   });
 
-  it('contributes help topics', () => {
-    expect(manifest.contributes?.help).toBeDefined();
-    expect(manifest.contributes!.help!.topics).toBeDefined();
-    expect(manifest.contributes!.help!.topics!.length).toBeGreaterThan(0);
-  });
-
-  it('contributes a sidebar-content layout tab', () => {
-    expect(manifest.contributes?.tab).toBeDefined();
-    expect(manifest.contributes!.tab!.layout).toBe('sidebar-content');
-    expect(manifest.contributes!.tab!.label).toBe('Git');
-  });
-
-  it('contributes a refresh command with defaultBinding', () => {
-    const cmds = manifest.contributes?.commands;
-    expect(cmds).toBeDefined();
-    const refresh = cmds!.find((c) => c.id === 'refresh');
-    expect(refresh).toBeDefined();
-    expect(refresh!.defaultBinding).toBe('Meta+Shift+G');
-  });
-
-  it('has a tab icon (SVG string)', () => {
-    expect(manifest.contributes!.tab!.icon).toContain('<svg');
+  it('contributes no commands, and the tab that a paired computer on v0.43 shows', () => {
+    expect(manifest.contributes?.tab).toMatchObject({ label: 'Git', title: 'Git', layout: 'sidebar-content', icon: expect.stringContaining('<svg') });
+    expect(manifest.contributes?.commands).toBeUndefined();
   });
 
   it('does not contribute a rail item (project-scoped only)', () => {

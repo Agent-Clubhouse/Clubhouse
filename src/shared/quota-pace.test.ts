@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { QuotaView } from './helper-routing';
 import {
-  FIVE_HOUR_WINDOW_MS, PROJECTION_LOOKBACKS, WEEKLY_WINDOW_MS, isProjectionCurrent, pacePercent, projectQuota, quotaBars, quotaProjections, quotaWindowKey, sameReset, queryQuotaHistory, summarizeQuotaHistory, type QuotaSample,
+  FIVE_HOUR_WINDOW_MS, PROJECTION_LOOKBACKS, WEEKLY_WINDOW_MS, isProjectionCurrent, pacePercent, projectQuota, quotaBars, quotaProjections, quotaWindowKey, sameReset, queryQuotaHistory, type QuotaSample,
 } from './quota-pace';
 
 const MIN = 60_000;
@@ -149,7 +149,7 @@ describe('nullable quota history', () => {
     expect(sameReset(reset, reset + 8 * MIN, 10 * MIN)).toBe(true);
   });
 
-  it('queries untimed/timed epochs and summarizes empty or ranged evidence without changing the source', () => {
+  it('queries untimed/timed epochs and ranges without changing the source', () => {
     const samples = [
       { at: NOW - MIN, usedPercent: 10, resetsAt: null, activity: { fixedActive: 1, helperActive: 0 } },
       { at: NOW, usedPercent: 20, resetsAt: NOW + DAY },
@@ -159,7 +159,5 @@ describe('nullable quota history', () => {
     untimed[0].activity!.fixedActive = 9;
     expect(samples[0].activity!.fixedActive).toBe(1);
     expect(queryQuotaHistory(samples, { since: NOW, until: NOW })).toEqual([samples[1]]);
-    expect(summarizeQuotaHistory(samples)).toEqual({ sampleCount: 2, firstAt: NOW - MIN, lastAt: NOW, minUsedPercent: 10, maxUsedPercent: 20 });
-    expect(summarizeQuotaHistory([])).toEqual({ sampleCount: 0, firstAt: null, lastAt: null, minUsedPercent: null, maxUsedPercent: null });
   });
 });

@@ -59,7 +59,6 @@ export function startFederatedRequests(): () => void {
     },
     send: async (callerId, machine, targetId, envelope, cause, key) => {
       let deliveryId = '';
-      if (envelope.kind === 'pause') targetId = remoteFederationController(machine)?.agentId ?? targetId;
       const reply = await forwardPreparedAgentCall(callerId, formatAgentAddress({ agentId: targetId, machine }), 'Dispatcher', 'hand_off_request',
         { envelope, idempotency_key: key }, Date.now(), cause, (id) => { deliveryId = id; });
       return { deliveryId, ...(reply.isError && { error: messageOf(reply) }) };
@@ -103,7 +102,6 @@ export function startFederatedRequests(): () => void {
       }
       const peer = listPeers().find((p) => p.fingerprint.toLowerCase() === r.machineId)?.alias ?? r.machineId;
       const text = kind === 'needs_user' ? `${origin} asks: ${r.text}\n${r.reason ?? ''}`
-        : kind === 'pause' ? `Controller connection with ${peer} is paused. ${r.reason ?? 'A fixed cross-machine limit was reached.'}`
         : kind === 'failure' ? `Request ${r.originRequestId} to ${peer}: ${r.delivery}. ${r.reason ?? ''}`
         : `${peer}'s Dispatcher reports ${r.outcome} for request ${r.originRequestId}: ${r.reason ?? ''}`;
       const shown = await deliverToChat(controller, { message: text, from: kind === 'needs_user' ? origin : `${peer}'s Dispatcher`,
@@ -162,9 +160,6 @@ export function startFederatedRequests(): () => void {
       }
       catch (err) { return result(err instanceof FederationRefusal ? { error: err.details() } : err instanceof Error ? err.message : String(err), true); }
     },
-    readPauseForDisplay: (machine, options) => active ? instance.readPauseForDisplay(machine, options) : { state: 'unavailable', inputs: [{ field: 'Active request-service metadata', source: 'host-cache', observedAt: Date.now() }] },
-    allowed: (machine, args, tool) => instance.allowed(machine, args, tool),
-    pauseReason: (machine) => instance.pauseReason(machine),
     before: async (caller, machine, target, cause, args, tool) => {
       const proofs = new Set([cause && causeProofs.get(cause), causeProofs.get(args)].filter((proof): proof is CauseProof => !!proof));
       for (const proof of proofs) {
@@ -192,6 +187,7 @@ export function startFederatedRequests(): () => void {
   return () => { active = false; clearInterval(timer); stopRouter(); stopControllerWatch(); stopContext(); stopHandoffs(); stopTelemetry(); if (requests === instance) requests = undefined; };
 }
 
+/** `paused: true` answers a pause from an older computer, which expects it. Nothing is paused. */
 export async function receiveFederatedRequest(request: Parameters<DispatcherAgentCallReceiver['receive']>[0]) {
   if (!requests) return { ...result('Federated requests are starting. Retry shortly.', true), annexDelivery: { state: 'retry_later' as const, reason: 'starting' } };
   try { return result(await requests.receive(request.origin, request.targetId, request.cause, request.args.envelope) ?? { paused: true }); }

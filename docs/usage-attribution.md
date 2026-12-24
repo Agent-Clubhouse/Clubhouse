@@ -91,6 +91,11 @@ node scripts/usage-rollup.mjs [--by day,provider,role,agentId] [--since YYYY-MM-
     recorder's diag budget and their log file is still there.
   - A day with logging off reads as no turns, not as zero use.
 
+### Helper evals
+
+A helper's own record also keeps what it used, read from the usage store at
+hand-off and disposal. See [Helper evals](helper-evals.md).
+
 ### Settings › Usage
 
 The Usage page (`src/renderer/features/settings/UsageSettingsView.tsx`) shows
@@ -256,7 +261,7 @@ these chat events. The contract is in `src/shared/chat/events.ts`
 
 | Driver | Turn figure | Running total | Source |
 | --- | --- | --- | --- |
-| Claude Agent SDK, stream-json | Result `usage` (main loop, `scope: main` only when the driver has measured coverage, else `unscoped`) | Per-model totals | `provider_turn` |
+| Claude Agent SDK | Result `usage` (main loop, `scope: main`) | Per-model totals | `provider_turn` |
 | Codex app-server | Difference of `thread/tokenUsage/updated` totals | Per thread | `cumulative_delta` |
 | Copilot SDK | Sum of `assistant.usage` calls | Sum over the session | `summed_calls` |
 | ACP (provider-neutral) | None in the pinned schema | None (context and cost only) | `unknown`, `completeness: none` |

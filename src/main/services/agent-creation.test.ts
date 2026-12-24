@@ -80,7 +80,6 @@ vi.mock('./agent-settings-service', async (importOriginal) => ({
   // The real check, so a CLI without permission rules refuses them as it does in the app.
   assertPermissionRulesSupported: (await importOriginal<typeof import('./agent-settings-service')>()).assertPermissionRulesSupported,
 }));
-vi.mock('./legacy-defaults', () => ({ copyIntoNewAgent: vi.fn(async () => undefined) }));
 vi.mock('./agent-system', () => ({
   resolveOrchestrator: vi.fn(async () => ({ displayName: 'Claude Code', writeInstructions: vi.fn(), conventions: {} })),
 }));
@@ -109,11 +108,10 @@ import {
   resolveHelpersForDelete,
   getDurableConfig,
   updateDurableConfig,
+  setDeletionCleanup,
   setManagedSetup,
   renameDurable,
 } from './agent-config';
-import { readProjectAgentDefaults } from './agent-settings-service';
-import { copyIntoNewAgent } from './legacy-defaults';
 import { getDispatcherPath } from './dispatcher/dispatcher-paths';
 import { cancelDurableCreation, onDurableCreationEvent, startDurableCreation } from './agent-creation';
 
@@ -593,7 +591,11 @@ describe('startDurableCreation (#2226)', () => {
     const slow = slowWorktreeAdd();
     const started = await startDurableCreation(PROJECT_PATH, { name: 'deleted', color: 'indigo' });
     await slow.reached;
-    await deleteDurable(PROJECT_PATH, started.agentId);
+    const ended = vi.fn(async () => {});
+    const undo = setDeletionCleanup(ended);
+    try { await deleteDurable(PROJECT_PATH, started.agentId); } finally { undo(); }
+    // What is saved for it elsewhere ends too, such as a connection.
+    expect(ended.mock.calls).toEqual([[started.agentId]]);
     expect(await started.done).toBe('cancelled');
     expect((await listDurable(PROJECT_PATH)).some((a) => a.id === started.agentId)).toBe(false);
   });
@@ -901,68 +903,6 @@ describe('interrupted creation recovery (#2226)', () => {
     expect(await recoverInterruptedCreations(PROJECT_PATH)).toEqual([]);
     slow.release();
     expect(await started.done).toBe('ready');
-  });
-});
-
-describe('the project\'s legacy defaults at creation (#3243, #3245)', () => {
-  beforeEach(() => {
-    vi.mocked(copyIntoNewAgent).mockReset();
-    vi.mocked(copyIntoNewAgent).mockResolvedValue(undefined);
-  });
-
-  it('copies nothing unless asked, for createDurable and the asynchronous API alike', async () => {
-    const config = await createDurable(PROJECT_PATH, 'plain', 'indigo');
-    expect(config.worktreePath).toBe(agentPath('plain'));
-    const started = await startDurableCreation(PROJECT_PATH, { name: 'helper', color: 'indigo' }, { inject: async () => undefined, injectRequired: true });
-    expect(await started.done).toBe('ready');
-    expect(copyIntoNewAgent).not.toHaveBeenCalled();
-  });
-
-  it('copies into the new worktree when asked, before ready, saving the commands on the agent', async () => {
-    vi.mocked(copyIntoNewAgent).mockImplementation(async (_projectPath, agent, saveCommands) => {
-      expect(agent.worktreePath).toBe(agentPath('copier'));
-      expect(dirs.has(agentPath('copier'))).toBe(true);
-      await saveCommands({ buildCommand: 'make' });
-    });
-    const config = await createDurable(PROJECT_PATH, 'copier', 'indigo', undefined, true, undefined, undefined, undefined, undefined, {}, { copyLegacyDefaults: true });
-    expect(copyIntoNewAgent).toHaveBeenCalledTimes(1);
-    expect(config).toMatchObject({ buildCommand: 'make' });
-    expect(config).not.toHaveProperty('creation');
-  });
-
-  it.each([
-    ['a folder name', { folderName: 'elsewhere' }],
-    ['a branch name', { branchName: 'feat/other' }],
-    ['a branch to start from', { branchFrom: 'main' }],
-  ])('refuses the copy with %s, before anything is made', async (_label, worktreeOptions) => {
-    await expect(createDurable(PROJECT_PATH, 'picky', 'indigo', undefined, true, undefined, undefined, undefined, undefined, worktreeOptions, { copyLegacyDefaults: true }))
-      .rejects.toMatchObject({ message: expect.stringMatching(/can't be combined with a folder name, branch name or branch to start from/) });
-    expect(gitArgv()).toEqual([]);
-    expect(diskAgents()).toEqual([]);
-    expect(copyIntoNewAgent).not.toHaveBeenCalled();
-  });
-
-  it('still takes worktree options without the copy', async () => {
-    const config = await createDurable(PROJECT_PATH, 'picky', 'indigo', undefined, true, undefined, undefined, undefined, undefined, { folderName: 'elsewhere' });
-    expect(config.worktreePath).toBe(agentPath('elsewhere'));
-  });
-
-  it('never copies into an agent without its own folder', async () => {
-    await createDurable(PROJECT_PATH, 'root', 'indigo', undefined, false, undefined, undefined, undefined, undefined, {}, { copyLegacyDefaults: true });
-    expect(copyIntoNewAgent).not.toHaveBeenCalled();
-  });
-
-  it('logs a failed copy and still makes the agent', async () => {
-    vi.mocked(copyIntoNewAgent).mockRejectedValueOnce(new Error('disk full'));
-    const config = await createDurable(PROJECT_PATH, 'survivor', 'indigo', undefined, true, undefined, undefined, undefined, undefined, {}, { copyLegacyDefaults: true });
-    expect(config).not.toHaveProperty('creation');
-    expect(diskAgents().map((a) => a.name)).toContain('survivor');
-  });
-
-  it('checks a creation without reading the legacy defaults', async () => {
-    vi.mocked(readProjectAgentDefaults).mockClear();
-    await expect(checkDurableCreation(PROJECT_PATH, { name: 'other', color: 'indigo' })).resolves.toBeUndefined();
-    expect(readProjectAgentDefaults).not.toHaveBeenCalled();
   });
 });
 

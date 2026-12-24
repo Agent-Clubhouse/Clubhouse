@@ -4,9 +4,8 @@
  * own; consent and the developer's host are confirmed in one prompt.
  */
 import { useCallback, useEffect, useState } from 'react';
-import { Toggle } from '../../components/Toggle';
 import { Button } from '../../components/Button';
-import { SettingsSection, SettingsField, settingsHelp } from './SettingsLayout';
+import { SettingsSection, SettingsToggleField, settingsHelp } from './SettingsLayout';
 import { DestinationControls, TelemetryPausedNotice } from './TelemetrySettingsSection';
 import { FeedbackTelemetryPrompt, type TelemetryShareAsk } from './FeedbackTelemetryPrompt';
 import type { TelemetryDestinationStatus, TelemetryEnableResult } from '../../../shared/telemetry/settings-types';
@@ -87,14 +86,12 @@ export function DeveloperTelemetrySection({ refreshKey }: { refreshKey?: unknown
         <p className={settingsHelp}>
           Send user activity and errors to the Clubhouse developer so your feedback comes with context, with the same redaction as any telemetry. It works while Feedback is connected and stays off until you turn it on.
         </p>
-        <SettingsField label="Send telemetry">
-          <Toggle
-            aria-label="Send telemetry to the Clubhouse developer"
-            checked={dest.enabled}
-            disabled={!dest.configured && !dest.enabled}
-            onChange={(v) => void toggle(v)}
-          />
-        </SettingsField>
+        <SettingsToggleField label="Send telemetry"
+          aria-label="Send telemetry to the Clubhouse developer"
+          checked={dest.enabled}
+          disabled={!dest.configured && !dest.enabled}
+          onChange={(v) => void toggle(v)}
+        />
         {!dest.configured && (
           <p className={settingsHelp} data-testid="developer-telemetry-needs-feedback">Connect Feedback above first.</p>
         )}

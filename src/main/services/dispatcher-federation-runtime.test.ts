@@ -69,11 +69,9 @@ it('requires both explicit intent fields and the existing local request/controll
   expect((await offer({}, 'unrelated-agent')).isError).toBe(true);
   expect(h.send).not.toHaveBeenCalled();
 });
-it('does not adopt a new pairing or bypass a paused link for a successor', async () => {
+it('does not adopt a new pairing for a successor', async () => {
   const old = body(await offer()).request;
   h.pairing = 'replacement'; expect((await offer({ retry_of: old.id, new_intent_id: 'new' })).isError).toBe(true);
-  h.pairing = 'remote-pair'; h.file.paused[h.machine] = 'Human pause';
-  expect((await offer({ retry_of: old.id, new_intent_id: 'new' })).isError).toBe(true);
   expect(h.send).toHaveBeenCalledTimes(1);
 });
 it.each(['delivered', 'expired'] as const)('describes %s delivery without claiming receiver completion', async delivery => {

@@ -8,17 +8,13 @@ import {
   agentBackupPath,
   agentBackupRestorePath,
   agentDeleteHelpersPreviewPath,
-  agentDisposeChecksPath,
   agentGrantsPath,
   agentGrantsResetPath,
   agentGrantsUndoPath,
-  agentHelperAccessPath,
   agentHelpersPath,
-  agentRemoveDisposedPath,
   agentSessionNamePath,
   agentTurnOffOrchestrationPath,
   GRANT_TOOLS_PATH,
-  REMOVE_DISPOSED_MANY_PATH,
 } from '../../shared/remote-agent-parity';
 import {
   createAnnexAgentParityHost,
@@ -133,16 +129,11 @@ describe('remote-agent-parity shared validators and paths (#4666)', () => {
   it('builds canonical route paths', () => {
     expect(agentHelpersPath('proj_a', 'orch_1', { recursive: true, includeDisposed: true }))
       .toBe('/api/v1/projects/proj_a/agents/orch_1/helpers?recursive=true&includeDisposed=true');
-    expect(agentDisposeChecksPath('proj_a', 'h1')).toBe('/api/v1/projects/proj_a/agents/h1/dispose-checks');
     expect(agentDeleteHelpersPreviewPath('proj_a', 'orch_1', 'dispose'))
       .toBe('/api/v1/projects/proj_a/agents/orch_1/delete-helpers-preview?choice=dispose');
-    expect(agentHelperAccessPath('proj_a', 'orch_1', 'claude-code'))
-      .toBe('/api/v1/projects/proj_a/agents/orch_1/helper-access?helperProvider=claude-code');
     expect(agentGrantsPath('proj_a', 'orch_1')).toBe('/api/v1/projects/proj_a/agents/orch_1/grants');
     expect(GRANT_TOOLS_PATH).toBe('/api/v1/app/grant-tools');
     expect(agentBackupPath('proj_a')).toBe('/api/v1/projects/proj_a/agent-backup');
-    expect(agentRemoveDisposedPath('proj_a', 'h1')).toBe('/api/v1/projects/proj_a/agents/h1/remove-disposed');
-    expect(REMOVE_DISPOSED_MANY_PATH).toBe('/api/v1/agents/remove-disposed');
     expect(agentTurnOffOrchestrationPath('proj_a', 'orch_1')).toBe('/api/v1/projects/proj_a/agents/orch_1/turn-off-orchestration');
     expect(agentSessionNamePath('orch_1', 'sess_1')).toBe('/api/v1/agents/orch_1/sessions/sess_1/name');
     expect(agentGrantsResetPath('proj_a', 'orch_1')).toBe('/api/v1/projects/proj_a/agents/orch_1/grants/reset');
@@ -583,5 +574,233 @@ describe('annex-agent-parity host write handlers (#4666)', () => {
     expect(await host.undoAgentGrantChange('proj_a', 'orch_1', { historyEntryId: 'gh_1' }, () => true)).toEqual({
       status: 404, body: { error: 'agent_not_found' },
     });
+  });
+});
+
+type AgentHost = ReturnType<typeof createAnnexAgentParityHost>;
+type Ask = (host: AgentHost, authorized: () => boolean, projectId?: string, agentId?: string) => Promise<{ status: number; body: unknown }>;
+const NO_QUERY = new URLSearchParams();
+
+/** Every route that names an agent, with the services it asks in order. */
+const AGENT_ROUTES: Array<[string, string[], Ask]> = [
+  ['readHelpers', ['listProjects', 'listHelpersEverywhere', 'listProjects'], (h, ok, p = 'proj_a', a = 'orch_1') => h.readHelpers(p, a, NO_QUERY, ok)],
+  ['readDisposeChecks', ['listProjects', 'getDisposeChecks'], (h, ok, p = 'proj_a', a = 'h1') => h.readDisposeChecks(p, a, ok)],
+  ['readDeleteHelpersPreview', ['listProjects', 'resolveHelpersForDelete'], (h, ok, p = 'proj_a', a = 'orch_1') => h.readDeleteHelpersPreview(p, a, new URLSearchParams('choice=keep'), ok)],
+  ['readHelperAccess', ['listProjects', 'resolveHelperLaunchSettings'], (h, ok, p = 'proj_a', a = 'orch_1') => h.readHelperAccess(p, a, NO_QUERY, ok)],
+  ['readAgentGrants', ['listProjects', 'readAgentGrants'], (h, ok, p = 'proj_a', a = 'orch_1') => h.readAgentGrants(p, a, ok)],
+  ['removeDisposed', ['listProjects', 'getDurableConfig', 'deleteUnregister', 'removeDisposedHelpersOf', 'broadcastSnapshotRefresh'], (h, ok, p = 'proj_a', a = 'h_disposed') => h.removeDisposed(p, a, {}, ok)],
+  ['turnOffOrchestration', ['listProjects', 'turnOffOrchestration', 'broadcastSnapshotRefresh'], (h, ok, p = 'proj_a', a = 'orch_1') => h.turnOffOrchestration(p, a, { choice: 'keep' }, ok)],
+  ['updateSessionName', ['listProjects', 'updateSessionName'], (h, ok, p = 'proj_a', a = 'orch_1') => h.updateSessionName(a, 'sess_1', { projectId: p, friendlyName: 'Mine' }, ok)],
+  ['setAgentGrant', ['listProjects', 'setAgentGrant'], (h, ok, p = 'proj_a', a = 'orch_1') => h.setAgentGrant(p, a, { action: 'agent.read', target: '*', mode: 'allow' }, ok)],
+  ['resetAgentGrants', ['listProjects', 'resetAgentGrants'], (h, ok, p = 'proj_a', a = 'orch_1') => h.resetAgentGrants(p, a, undefined, ok)],
+  ['undoAgentGrantChange', ['listProjects', 'undoAgentGrantChange'], (h, ok, p = 'proj_a', a = 'orch_1') => h.undoAgentGrantChange(p, a, { historyEntryId: 'gh_1' }, ok)],
+];
+const ALL_ROUTES: typeof AGENT_ROUTES = [
+  ...AGENT_ROUTES,
+  ['readBackupInfo', ['listProjects', 'getBackupInfo'], (h, ok, p = 'proj_a') => h.readBackupInfo(p, ok)],
+  ['restoreFromBackup', ['listProjects', 'restoreFromBackup', 'broadcastSnapshotRefresh'], (h, ok, p = 'proj_a') => h.restoreFromBackup(p, {}, ok)],
+  ['readGrantTools', ['grantToolMap'], (h, ok) => h.readGrantTools(ok)],
+  ['removeDisposedMany', ['listProjects', 'getDurableConfig', 'deleteUnregister', 'removeDisposedHelpersOf', 'listProjects', 'getDurableConfig', 'broadcastSnapshotRefresh'],
+    (h, ok) => h.removeDisposedMany({ entries: [{ projectId: 'proj_a', agentId: 'h_disposed' }, { projectId: 'proj_a', agentId: 'h_live' }] }, ok)],
+];
+/** A change that has begun is finished, and shown to everyone, whoever is still paired. */
+const FINISHES: Record<string, string[]> = {
+  deleteUnregister: ['removeDisposedHelpersOf', 'broadcastSnapshotRefresh'],
+  removeDisposedHelpersOf: ['broadcastSnapshotRefresh'],
+  turnOffOrchestration: ['broadcastSnapshotRefresh'],
+  restoreFromBackup: ['broadcastSnapshotRefresh'],
+};
+const QUIET = new Set(['dispatcherFolderProject', 'isDispatcherAgent']);
+
+/** Deps that note each service asked, and call `during` while it answers. */
+function tracedDeps(during: (count: number) => void = () => {}, overrides: Partial<AnnexAgentParityDeps> = {}) {
+  const asked: string[] = [];
+  const deps = Object.fromEntries(Object.entries(makeDeps(overrides)).map(([name, service]) => [name, QUIET.has(name) ? service : (...args: unknown[]) => {
+    asked.push(name);
+    during(asked.length);
+    return (service as (...a: unknown[]) => unknown)(...args);
+  }])) as unknown as AnnexAgentParityDeps;
+  return { host: createAnnexAgentParityHost(deps), asked };
+}
+
+describe('annex-agent-parity: access that ends halfway', () => {
+  const REVOKED = { status: 403, body: { error: 'authorization_revoked' } };
+
+  it.each(ALL_ROUTES)('%s asks its services in order, and none before access is checked', async (_name, services, ask) => {
+    const paired = tracedDeps();
+    expect((await ask(paired.host, () => true)).status).toBe(200);
+    expect(paired.asked).toEqual(services);
+
+    const unpaired = tracedDeps();
+    expect(await ask(unpaired.host, () => false)).toEqual(REVOKED);
+    expect(unpaired.asked).toEqual([]);
+  });
+
+  it.each(ALL_ROUTES)('%s stops at whichever service access ends in, but finishes a change it began', async (_name, services, ask) => {
+    for (let last = 1; last <= services.length; last++) {
+      let paired = true;
+      const { host, asked } = tracedDeps((count) => { if (count === last) paired = false; });
+      expect(await ask(host, () => paired)).toEqual(REVOKED);
+      const removedEarlier = services.slice(0, last).includes('removeDisposedHelpersOf') && services[last - 1] !== 'broadcastSnapshotRefresh';
+      const finishes = removedEarlier ? ['broadcastSnapshotRefresh'] : FINISHES[services[last - 1]] ?? [];
+      expect(asked).toEqual([...services.slice(0, last), ...finishes]);
+    }
+  });
+
+  it.each(ALL_ROUTES)('%s says access ended when a service fails after it did', async (_name, services, ask) => {
+    let paired = true;
+    const failing = services.findIndex((name) => name !== 'listProjects');
+    const { host } = tracedDeps((count) => { if (count === failing + 1) { paired = false; throw new Error('/private/path'); } });
+    expect(await ask(host, () => paired)).toEqual(REVOKED);
+  });
+});
+
+describe('annex-agent-parity: what a request names', () => {
+  it.each(AGENT_ROUTES)('%s refuses an id it cannot read, and a project this computer does not have', async (_name, _services, ask) => {
+    for (const bad of ['..%2Fetc', '%E0%A4%A', 'a%20b', '']) {
+      const { host, asked } = tracedDeps();
+      expect(await ask(host, () => true, bad)).toEqual({ status: 400, body: { error: 'invalid_id' } });
+      expect(await ask(host, () => true, 'proj_a', bad)).toEqual({ status: 400, body: { error: 'invalid_id' } });
+      expect(asked).toEqual([]);
+    }
+    const { host, asked } = tracedDeps();
+    expect(await ask(host, () => true, 'proj_unknown')).toEqual({ status: 404, body: { error: 'project_not_found' } });
+    expect(asked).toEqual(['listProjects']);
+  });
+
+  it.each([
+    ['readHelpers', 'recursive=true&recursive=true'], ['readHelpers', 'recursive=yes'], ['readHelpers', 'includeDisposed='], ['readHelpers', 'other=1'],
+    ['readDeleteHelpersPreview', ''], ['readDeleteHelpersPreview', 'choice=cancel'], ['readDeleteHelpersPreview', 'choice=keep&choice=keep'], ['readDeleteHelpersPreview', 'choice=keep&force=true'],
+    ['readHelperAccess', 'helperProvider=a&helperProvider=b'], ['readHelperAccess', 'helperProvider=..'], ['readHelperAccess', 'provider=a'], ['readHelperAccess', '__proto__=a'],
+  ] as const)('%s refuses the query "%s"', async (name, query) => {
+    const { host, asked } = tracedDeps();
+    expect(await host[name]('proj_a', 'orch_1', new URLSearchParams(query), () => true)).toEqual({ status: 400, body: { error: 'invalid_query' } });
+    expect(asked).toEqual([]);
+  });
+
+  it('passes flags on as given, and leaves out what was not', async () => {
+    const deps = makeDeps();
+    const host = createAnnexAgentParityHost(deps);
+    await host.readHelpers('proj_a', 'orch_1', new URLSearchParams('recursive=false&includeDisposed=true'), () => true);
+    expect(deps.listHelpersEverywhere).toHaveBeenLastCalledWith(PROJECT_A.path, 'orch_1', { recursive: false, includeDisposed: true });
+    await host.readHelpers('proj_a', 'orch_1', NO_QUERY, () => true);
+    expect(deps.listHelpersEverywhere).toHaveBeenLastCalledWith(PROJECT_A.path, 'orch_1', { recursive: undefined, includeDisposed: undefined });
+  });
+
+  it('keeps the backup of the Dispatcher folder out of reach', async () => {
+    const { host } = tracedDeps();
+    expect(await host.readBackupInfo('__dispatcher__', () => true)).toEqual({ status: 404, body: { error: 'project_not_found' } });
+    expect(await host.restoreFromBackup('__dispatcher__', {}, () => true)).toEqual({ status: 404, body: { error: 'project_not_found' } });
+  });
+
+  it.each([
+    ['removeDisposed', [1]], ['removeDisposed', []], ['resetAgentGrants', { a: 1 }], ['resetAgentGrants', null],
+    ['turnOffOrchestration', { choice: 'drop' }], ['turnOffOrchestration', { choice: 'keep', force: 'yes' }], ['turnOffOrchestration', { choice: 'keep', by: 'me' }],
+    ['setAgentGrant', { action: 'a', target: 'b', mode: 'ask', by: 'me' }], ['setAgentGrant', undefined], ['undoAgentGrantChange', {}],
+  ] as const)('%s refuses the body %j', async (name, body) => {
+    const { host, asked } = tracedDeps();
+    expect(await host[name]('proj_a', 'orch_1', body, () => true)).toEqual({ status: 400, body: { error: 'invalid_body' } });
+    expect(asked).toEqual([]);
+  });
+
+  it('refuses a list of deleted helpers that is too long, or not a list', async () => {
+    const { host, asked } = tracedDeps();
+    const entry = { projectId: 'proj_a', agentId: 'h_gone' };
+    for (const body of [{ entries: Array(5001).fill(entry) }, { entries: 'all' }, { entries: [entry, 'all'] }, { entries: [entry], force: true }, null]) {
+      expect(await host.removeDisposedMany(body, () => true)).toEqual({ status: 400, body: { error: 'invalid_body' } });
+    }
+    expect(asked).toEqual([]);
+    expect(await host.removeDisposedMany({ entries: Array(5000).fill(entry) }, () => true)).toEqual({ status: 200, body: { removed: 0, failed: [] } });
+  });
+});
+
+describe('annex-agent-parity: removals that do not go through', () => {
+  it('passes on why, and shows nothing as changed', async () => {
+    const deps = makeDeps({ deleteUnregister: vi.fn(async (): Promise<DeleteResult> => ({ ok: false, message: 'Settings are being saved' })) });
+    const host = createAnnexAgentParityHost(deps);
+    expect(await host.removeDisposed('proj_a', 'h_disposed', undefined, () => true)).toEqual({ status: 200, body: { ok: false, message: 'Settings are being saved' } });
+    expect(await host.removeDisposedMany({ entries: [{ projectId: 'proj_a', agentId: 'h_disposed' }] }, () => true)).toEqual({
+      status: 200, body: { removed: 0, failed: [{ agentId: 'h_disposed', message: 'Settings are being saved' }] },
+    });
+    expect(deps.removeDisposedHelpersOf).not.toHaveBeenCalled();
+    expect(deps.broadcastSnapshotRefresh).not.toHaveBeenCalled();
+  });
+
+  it('shows what was removed before a later removal failed', async () => {
+    const deps = makeDeps();
+    vi.mocked(deps.deleteUnregister).mockResolvedValueOnce({ ok: true, message: 'Removed' }).mockRejectedValueOnce(new Error('disk full'));
+    const entry = { projectId: 'proj_a', agentId: 'h_disposed' };
+    await expect(createAnnexAgentParityHost(deps).removeDisposedMany({ entries: [entry, entry] }, () => true)).rejects.toThrow('disk full');
+    expect(deps.broadcastSnapshotRefresh).toHaveBeenCalledTimes(1);
+  });
+
+  it('shows a removal whose own deleted helpers could not be cleaned up', async () => {
+    const deps = makeDeps({ removeDisposedHelpersOf: vi.fn(async () => { throw new Error('disk full'); }) });
+    const host = createAnnexAgentParityHost(deps);
+    await expect(host.removeDisposed('proj_a', 'h_disposed', {}, () => true)).rejects.toThrow('disk full');
+    await expect(host.removeDisposedMany({ entries: [{ projectId: 'proj_a', agentId: 'h_disposed' }] }, () => true)).rejects.toThrow('disk full');
+    expect(deps.broadcastSnapshotRefresh).toHaveBeenCalledTimes(2);
+  });
+
+  it('says nothing changed when turning off orchestration was cancelled or refused', async () => {
+    const deps = makeDeps();
+    const host = createAnnexAgentParityHost(deps);
+    for (const result of [{ ok: true, cancelled: true, message: 'Cancelled' }, { ok: false, message: 'Busy' }] as TurnOffOrchestrationResult[]) {
+      vi.mocked(deps.turnOffOrchestration).mockResolvedValueOnce(result);
+      expect(await host.turnOffOrchestration('proj_a', 'orch_1', { choice: 'dispose', force: true }, () => true)).toEqual({ status: 200, body: result });
+    }
+    expect(deps.turnOffOrchestration).toHaveBeenLastCalledWith(PROJECT_A.path, 'orch_1', 'dispose', { force: true });
+    expect(deps.broadcastSnapshotRefresh).not.toHaveBeenCalled();
+  });
+});
+
+describe('annex-agent-parity: what leaves this computer', () => {
+  const TOKEN = 'sk-ant-api03-1234567890abcdefghijklmnopqrstuvwxyz1234567890';
+
+  it('keeps secrets out of every message a check or a removal gives', async () => {
+    const said = `git said ${TOKEN}`;
+    const host = createAnnexAgentParityHost(makeDeps({
+      getDisposeChecks: vi.fn(async (): Promise<HelperDisposeChecks> => ({ dirty: 0, unpushed: 0, unmerged: 0, error: said })),
+      resolveHelpersForDelete: vi.fn(async (): Promise<HelperCascadeResult> => ({ ok: false, message: said, helperIds: [] })),
+      turnOffOrchestration: vi.fn(async () => ({ ok: false, message: said, failed: [{ id: 'h1', name: 'h1', reason: said }] }) as unknown as TurnOffOrchestrationResult),
+      deleteUnregister: vi.fn(async (): Promise<DeleteResult> => ({ ok: false, message: said })),
+    }));
+    const replies = [
+      await host.readDisposeChecks('proj_a', 'h1', () => true),
+      await host.readDeleteHelpersPreview('proj_a', 'orch_1', new URLSearchParams('choice=dispose'), () => true),
+      await host.turnOffOrchestration('proj_a', 'orch_1', { choice: 'dispose' }, () => true),
+      await host.removeDisposed('proj_a', 'h_disposed', {}, () => true),
+    ];
+    for (const reply of replies) {
+      expect(reply.status).toBe(200);
+      expect(JSON.stringify(reply.body)).toContain('git said');
+      expect(JSON.stringify(reply.body)).not.toContain(TOKEN);
+    }
+  });
+
+  it('asks for the projects of helpers only when there are helpers', async () => {
+    const { host, asked } = tracedDeps(undefined, { listHelpersEverywhere: vi.fn(async () => []) });
+    expect(await host.readHelpers('proj_a', 'orch_1', NO_QUERY, () => true)).toEqual({ status: 200, body: [] });
+    expect(asked).toEqual(['listProjects', 'listHelpersEverywhere']);
+  });
+
+  it('lists helpers without their projects when the projects cannot be read again', async () => {
+    const deps = makeDeps();
+    vi.mocked(deps.listProjects).mockResolvedValueOnce([PROJECT_A]).mockRejectedValueOnce(new Error('locked'));
+    const { body } = await createAnnexAgentParityHost(deps).readHelpers('proj_a', 'orch_1', NO_QUERY, () => true);
+    expect(body).toMatchObject([{ projectId: undefined, projectPath: PROJECT_A.path }, { projectPath: PROJECT_B.path }]);
+  });
+
+  it('says who owns a helper only while it is not deleted', async () => {
+    const helperOwnership = vi.fn(() => ({ state: 'owned' }) as never);
+    const { body } = await createAnnexAgentParityHost(makeDeps({ helperOwnership })).readHelpers('proj_a', 'orch_1', NO_QUERY, () => true);
+    expect((body as Array<{ ownership?: unknown }>).map((h) => 'ownership' in h)).toEqual([true, false]);
+    expect(helperOwnership.mock.calls).toEqual([['h1']]);
+  });
+
+  it('shows nothing as changed when a backup restored nobody', async () => {
+    const deps = makeDeps({ restoreFromBackup: vi.fn(async () => ({ restoredCount: 0, agents: [] })) });
+    expect(await createAnnexAgentParityHost(deps).restoreFromBackup('proj_a', undefined, () => true)).toEqual({ status: 200, body: { restoredCount: 0, agents: [] } });
+    expect(deps.broadcastSnapshotRefresh).not.toHaveBeenCalled();
   });
 });

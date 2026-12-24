@@ -69,8 +69,6 @@ export interface TelemetrySettings extends TelemetrySettingsFile {
   legacyDestination?: LegacyDestination;
 }
 
-export const DEFAULT_TELEMETRY_SETTINGS: TelemetrySettings = { ...TELEMETRY_SETTINGS.defaults };
-
 /** The Phase 2 flat fields, before the destinations list. */
 interface Phase2Fields {
   enabled?: unknown;
@@ -115,15 +113,9 @@ function normalizeEntry(raw: unknown): TelemetryDestinationEntry | null {
     preset: TELEMETRY_FILTER_PRESETS.includes(r.preset as never) ? (r.preset as TelemetryDestinationEntry['preset']) : defaultEntry(kind).preset,
   };
   if (typeof r.confirmedHost === 'string') entry.confirmedHost = r.confirmedHost;
-  if (typeof r.backfilledThrough === 'number' && Number.isFinite(r.backfilledThrough) && r.backfilledThrough > 0) entry.backfilledThrough = r.backfilledThrough;
-  if (r.backfillProgress && typeof r.backfillProgress === 'object') {
-    const progress: NonNullable<TelemetryDestinationEntry['backfillProgress']> = {};
-    for (const kind of ['span', 'log', 'metric'] as const) {
-      const p = (r.backfillProgress as Record<string, { t?: unknown; n?: unknown }>)[kind];
-      if (p && typeof p.t === 'number' && Number.isFinite(p.t) && typeof p.n === 'number' && Number.isSafeInteger(p.n) && p.n >= 0) progress[kind] = { t: p.t, n: p.n };
-    }
-    if (Object.keys(progress).length > 0) entry.backfillProgress = progress;
-  }
+  // How far recorded history was sent, by a version that could (until December 2026): kept as it was, and read by nothing here.
+  if (r.backfilledThrough !== undefined) entry.backfilledThrough = r.backfilledThrough;
+  if (r.backfillProgress !== undefined) entry.backfillProgress = r.backfillProgress;
   if (kind === 'framebriar') {
     const f = (r.framebriar && typeof r.framebriar === 'object' ? r.framebriar : {}) as Record<string, unknown>;
     entry.framebriar = { userOff: f.userOff === true };
@@ -146,19 +138,15 @@ function normalizeEntry(raw: unknown): TelemetryDestinationEntry | null {
  */
 function fromPhase2(p: Phase2Fields): TelemetryDestinationEntry[] {
   const active: TelemetryDestinationKind = p.destination === 'otlp' ? 'otlp' : 'azure';
-  const level = normalizeLevel(p.level);
-  return TELEMETRY_DESTINATION_KINDS.map((kind) => {
-    const entry = { ...defaultEntry(kind), level, enabled: p.enabled === true && kind === active };
-    if (kind === 'otlp') {
-      entry.otlp = {
-        endpoint: typeof p.otlpEndpoint === 'string' ? p.otlpEndpoint : '',
-        headerNames: Array.isArray(p.otlpHeaderNames) ? p.otlpHeaderNames.filter((n): n is string => typeof n === 'string') : [],
-        temporality: normalizeTemporality(p.otlpTemporality),
-      };
-      if (typeof p.otlpConfirmedHost === 'string') entry.confirmedHost = p.otlpConfirmedHost;
-    }
-    return entry;
-  });
+  return TELEMETRY_DESTINATION_KINDS.map((kind) => normalizeEntry({
+    kind,
+    level: p.level,
+    enabled: p.enabled === true && kind === active,
+    ...(kind === 'otlp' && {
+      confirmedHost: p.otlpConfirmedHost,
+      otlp: { endpoint: p.otlpEndpoint, headerNames: p.otlpHeaderNames, temporality: p.otlpTemporality },
+    }),
+  }));
 }
 
 /**
@@ -358,7 +346,7 @@ function hasActiveSetup(settings: TelemetrySettings): boolean {
   return settings.destinations.some((d) => d.enabled || couldFollow(d));
 }
 
-function withoutSuspension(settings: TelemetrySettings): TelemetrySettings {
+export function withoutSuspension(settings: TelemetrySettings): TelemetrySettings {
   const next = { ...settings };
   delete next.exportSuspended;
   return next;
@@ -438,12 +426,18 @@ const managed = createManagedSettings<TelemetrySettings>(TELEMETRY_SETTINGS as t
 
 export const getTelemetrySettings = managed.store.get;
 
+/** What the saved file means now, without recording it as this run's load. */
+function settingsFromFile(primary: Exclude<ReturnType<typeof peekStoredSettingsSync>, 'unreadable'>): TelemetrySettings {
+  const settings = migrateTelemetrySettings({ ...TELEMETRY_SETTINGS.defaults, ...(primary === 'missing' ? {} : primary) }, false);
+  return applySavedFlag(graduateExport(settings, readLegacyExportGate()), readSavedFlagState());
+}
+
 /** Same main-owned primary/opt-in resolution used by a conditional writer. */
 export function readTelemetrySettingsSnapshot(): TelemetrySettings {
   getTelemetrySettings();
   const primary = peekStoredSettingsSync(TELEMETRY_SETTINGS.filename);
   if (primary === 'unreadable') throw new Error('Telemetry settings are unavailable.');
-  return applySavedFlag(graduateExport(migrateTelemetrySettings({ ...TELEMETRY_SETTINGS.defaults, ...(primary === 'missing' ? {} : primary) }, false), readLegacyExportGate()), readSavedFlagState());
+  return settingsFromFile(primary);
 }
 
 /**
@@ -460,7 +454,7 @@ export function updateTelemetrySettings(fn: (current: TelemetrySettings) => Tele
     return managed.store.update((current) => {
       const primary = precondition ? peekStoredSettingsSync(TELEMETRY_SETTINGS.filename) : undefined;
       const base = primary && primary !== 'unreadable'
-        ? applySavedFlag(graduateExport(migrateTelemetrySettings({ ...TELEMETRY_SETTINGS.defaults, ...(primary === 'missing' ? {} : primary) }, false), readLegacyExportGate()), readSavedFlagState())
+        ? settingsFromFile(primary)
         : current;
       return { ...fn(base), developerRule: DEVELOPER_RULE, exportGraduation: EXPORT_GRADUATION };
     }, precondition);
@@ -524,6 +518,12 @@ export function legacySecrets(settings: TelemetrySettings = getTelemetrySettings
   return out;
 }
 
+export function withoutLegacyDestination(settings: TelemetrySettings): TelemetrySettings {
+  const next = { ...settings };
+  delete next.legacyDestination;
+  return next;
+}
+
 /**
  * Move a Phase 1 plaintext secret into the secret store and wipe it from
  * telemetry-settings.json. Call after `app.whenReady()`. If secure storage is
@@ -540,11 +540,7 @@ export async function migrateLegacySecrets(token?: TelemetryMutationToken): Prom
     connectionString: current.connectionString ?? legacy.connectionString,
     otlpHeaders: current.otlpHeaders ?? legacy.otlpHeaders,
   }), token ? { telemetryMutation: token, check: () => {} } : undefined);
-  await updateTelemetrySettings((s) => {
-    const next = { ...s };
-    delete next.legacyDestination;
-    return next;
-  }, token ? { telemetryMutation: token, prepare: async () => {}, check: () => {} } : undefined);
+  await updateTelemetrySettings(withoutLegacyDestination, token ? { telemetryMutation: token, prepare: async () => {}, check: () => {} } : undefined);
   return true;
 }
 
@@ -683,17 +679,12 @@ export function validateDestination(dest: DestinationConfig | null | undefined):
     // Instrumentation-key-only ingestion was retired; the endpoint is required
     // so the exporter never falls back to its global default host.
     if (!parts.ingestionendpoint) return { ok: false, reason: 'missing_ingestion_endpoint' };
-    let url: URL;
-    try {
-      url = new URL(parts.ingestionendpoint);
-    } catch {
-      return { ok: false, reason: 'invalid_url' };
-    }
-    if (url.username || url.password) return { ok: false, reason: 'credentials_in_url' };
-    // The exporter upgrades any http: endpoint to https:, so only https: is meaningful.
-    if (url.protocol !== 'https:') return { ok: false, reason: 'https_required' };
-    if (!isAllowedAzureIngestionHost(url)) return { ok: false, reason: 'not_azure_ingestion_host' };
-    return { ok: true, host: url.host, url };
+    const endpoint = validateEndpointUrl(parts.ingestionendpoint);
+    if (!('url' in endpoint)) return endpoint;
+    // The exporter upgrades any http: endpoint to https:, so only https: is meaningful, on loopback too.
+    if (endpoint.url.protocol !== 'https:') return { ok: false, reason: 'https_required' };
+    if (!isAllowedAzureIngestionHost(endpoint.url)) return { ok: false, reason: 'not_azure_ingestion_host' };
+    return endpoint;
   }
   if (dest.kind === 'otlp') {
     if (typeof dest.endpoint !== 'string') return { ok: false, reason: 'missing_endpoint' };

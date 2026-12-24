@@ -1,5 +1,4 @@
 import { sameExactFileIdentity } from '../util/exact-file-identity';
-import { parseCodexMcpConfig, CodexMcpConfigError, type ParsedCodexMcpConfig } from '../../shared/codex-mcp-config';
 import { isPermissionRules } from '../../shared/permission-rules';
 import { isLaunchCatalog } from '../../shared/remote-agent-launch-catalog';
 import { isProviderSkillName } from '../../shared/remote-agent-provider-skills';
@@ -8,7 +7,7 @@ import { auditChanges, projectAuditTarget, type AuditKeyFormat } from './setting
 import { noteRoutingPolicyChanged } from './helper-routing-changes';
 import { randomUUID } from 'crypto';
 import * as fsp from 'fs/promises';
-import { constants as fsConstants, realpathSync, statSync } from 'fs';
+import { constants as fsConstants, realpathSync, statSync, type BigIntStats } from 'fs';
 import * as path from 'path';
 import * as os from 'os';
 import { McpServerEntry, SkillEntry, AgentTemplateEntry, PermissionsConfig, ProjectAgentDefaults, LaunchWrapperConfig, McpCatalogEntry, WrapperCatalogSnapshot } from '../../shared/types';
@@ -21,8 +20,11 @@ import { validateCommandPrefix } from './command-prefix-validation';
 
 const LOG_NS = 'core:agent-settings';
 import { UnsupportedPermissionRulesError } from './permission-rules-error';
-import { MANAGED_SKILLS_MANIFEST, MAX_LISTED_SKILLS, skillsFolderOf } from '../../shared/skills-folder';
+import { skillsFolderOf } from '../../shared/skills-folder';
 import { isRecord } from '../../shared/records';
+import { hasAsciiControl } from '../../shared/ascii-control';
+import { fillBuffer } from '../util/fill-buffer';
+import { keyedSerialQueue } from '../util/serial-queue';
 export { UnsupportedPermissionRulesError } from './permission-rules-error';
 
 /** Check whether an error is a filesystem "file not found" (ENOENT). */
@@ -79,40 +81,17 @@ interface ProjectSettings {
   mcpConfigs?: Record<string, Record<string, string>>;
 }
 
-export async function readClaudeMd(worktreePath: string): Promise<string> {
-  const filePath = path.join(worktreePath, 'CLAUDE.md');
-  try {
-    return await fsp.readFile(filePath, 'utf-8');
-  } catch (err) {
-    appLog(LOG_NS, 'warn', `Failed to read CLAUDE.md at ${filePath}`, { meta: { error: err instanceof Error ? err.message : String(err) } });
-    return '';
-  }
-}
-
-export async function writeClaudeMd(worktreePath: string, content: string): Promise<void> {
-  const filePath = path.join(worktreePath, 'CLAUDE.md');
-  await fsp.writeFile(filePath, content, 'utf-8');
+function mcpServerEntries(servers: Record<string, Partial<Pick<McpServerEntry, 'command' | 'args' | 'env'>>>, scope: McpServerEntry['scope']): McpServerEntry[] {
+  return Object.entries(servers).map(([name, { command, args, env }]) => ({ name, command: command || '', args, env, scope }));
 }
 
 async function parseMcpServers(filePath: string, scope: 'project' | 'global', strict = false): Promise<McpServerEntry[]> {
   try {
     const raw = await fsp.readFile(filePath, 'utf-8');
-    if (strict) {
-      const global: unknown = JSON.parse(raw);
-      if (!global || typeof global !== 'object' || Array.isArray(global)) throw new Error('Invalid global MCP configuration.');
-      const servers = (global as { mcpServers?: unknown }).mcpServers;
-      if (servers === undefined) return [];
-      return Object.entries(parseMcpJson(JSON.stringify({ mcpServers: servers }))).map(([name, def]) => ({ name, command: def.command || '', args: def.args, env: def.env, scope }));
-    }
     const parsed = JSON.parse(raw);
-    const servers = parsed.mcpServers || {};
-    return Object.entries(servers).map(([name, config]: [string, Record<string, unknown>]) => ({
-      name,
-      command: (config.command as string) || '',
-      args: config.args as string[] | undefined,
-      env: config.env as Record<string, string> | undefined,
-      scope,
-    }));
+    if (strict && !isRecord(parsed)) throw new Error('Invalid global MCP configuration.');
+    const servers = parsed.mcpServers;
+    return mcpServerEntries(strict && servers !== undefined ? parseMcpJson(JSON.stringify({ mcpServers: servers })) : servers || {}, scope);
   } catch (err) {
     if (strict && !isEnoent(err)) throw new Error('MCP configuration is unreadable.');
     if (!isEnoent(err)) {
@@ -125,9 +104,7 @@ async function parseMcpServers(filePath: string, scope: 'project' | 'global', st
 export async function readMcpConfig(worktreePath: string, conv?: SettingsConventions, options: { strict?: boolean } = {}): Promise<McpServerEntry[]> {
   const c = conv || CLAUDE_CODE_CONVENTIONS;
   const raw = await readLocalMcpJson(worktreePath, c);
-  const projectServers: McpServerEntry[] = raw === null ? [] : Object.entries(parseMcpJson(raw)).map(([name, def]) => ({
-    name, command: def.command || '', args: def.args, env: def.env, scope: 'project',
-  }));
+  const projectServers = raw === null ? [] : mcpServerEntries(parseMcpJson(raw), 'project');
   const globalServers = c.configDir === '.claude' ? await parseMcpServers(path.join(os.homedir(), '.claude.json'), 'global', options.strict) : [];
 
   // Dedupe: project-scoped servers take priority over global ones with the same name
@@ -137,29 +114,7 @@ export async function readMcpConfig(worktreePath: string, conv?: SettingsConvent
   return [...projectServers, ...uniqueGlobal];
 }
 
-export { MAX_LISTED_SKILLS };
-/** How much of a SKILL.md is read for its front matter `name`. */
-const FRONT_MATTER_BYTES = 8192;
-
-/** The folder names Clubhouse's skills manifest lists, or none. Read only. */
-async function managedSkillFolders(skillsDir: string): Promise<Set<string>> {
-  let handle: Awaited<ReturnType<typeof fsp.open>> | undefined;
-  try {
-    const file = path.join(skillsDir, MANAGED_SKILLS_MANIFEST);
-    const st = await fsp.lstat(file);
-    if (st.isSymbolicLink() || !st.isFile()) return new Set();
-    handle = await fsp.open(file, fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0) | (fsConstants.O_NONBLOCK ?? 0));
-    const raw = JSON.parse(await handle.readFile('utf-8')) as { skills?: unknown };
-    return new Set(Array.isArray(raw?.skills) ? raw.skills.filter((s): s is string => typeof s === 'string') : []);
-  } catch {
-    // telemetry-exempt: no manifest (or an unreadable one) means Clubhouse delivered none of these.
-    return new Set();
-  } finally {
-    await handle?.close().catch((): undefined => undefined);
-  }
-}
-
-export type SafeEntryKind = 'skill' | 'agent template' | 'mission';
+export type SafeEntryKind = 'skill' | 'agent template';
 
 interface DirWitnessEntry {
   dirPath: string;
@@ -169,14 +124,6 @@ interface DirWitnessEntry {
 
 const WINDOWS_DRIVE_RE = /^[a-zA-Z]:/;
 const WINDOWS_RESERVED_NAME_RE = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i;
-
-function hasControlChars(value: string): boolean {
-  for (let i = 0; i < value.length; i++) {
-    const code = value.charCodeAt(i);
-    if (code <= 0x1f || code === 0x7f) return true;
-  }
-  return false;
-}
 
 function errCode(err: unknown): string {
   return (err as NodeJS.ErrnoException)?.code ?? 'UNKNOWN';
@@ -206,29 +153,15 @@ function assertSafeEntryName(name: unknown, kind: SafeEntryKind): asserts name i
   }
 }
 
-function splitSafeRelativeSubdir(subdir: string, kind: SafeEntryKind): string[] {
-  if (typeof subdir !== 'string' || !subdir || hasControlChars(subdir)) {
-    throw invalidEntryPath(kind);
-  }
-  if (subdir.startsWith('/') || subdir.startsWith('\\') || WINDOWS_DRIVE_RE.test(subdir) || path.isAbsolute(subdir)) {
+export function splitSafeEntrySubdir(subdir: string, kind: SafeEntryKind): string[] {
+  if (typeof subdir !== 'string' || !subdir || hasAsciiControl(subdir)
+    || subdir.startsWith('/') || subdir.startsWith('\\') || WINDOWS_DRIVE_RE.test(subdir) || path.isAbsolute(subdir)) {
     throw invalidEntryPath(kind);
   }
   const segments = subdir.split(/[\\/]/);
-  if (segments.length === 0 || segments.length > 16) {
-    throw invalidEntryPath(kind);
-  }
-  for (const segment of segments) {
-    if (
-      !segment
-      || segment === '.'
-      || segment === '..'
-      || segment.includes(':')
-      || /[. ]$/.test(segment)
-      || WINDOWS_RESERVED_NAME_RE.test(segment)
-    ) {
-      throw invalidEntryPath(kind);
-    }
-  }
+  // A segment that ends in a dot is `.`, `..` or a name Windows would change.
+  const unsafe = (segment: string) => !segment || segment.includes(':') || /[. ]$/.test(segment) || WINDOWS_RESERVED_NAME_RE.test(segment);
+  if (segments.length > 16 || segments.some(unsafe)) throw invalidEntryPath(kind);
   return segments;
 }
 
@@ -254,19 +187,65 @@ async function isRegularFileNoFollow(filePath: string): Promise<boolean> {
   }
 }
 
-async function assertDirWitnessUnchanged(witness: readonly DirWitnessEntry[], kind: SafeEntryKind): Promise<void> {
-  for (const entry of witness) {
-    let now: import('fs').BigIntStats;
-    try {
-      now = await fsp.lstat(entry.dirPath, { bigint: true });
-    } catch {
-      // telemetry-exempt: generic error avoids exposing raw filesystem paths.
-      throw invalidEntryPath(kind);
-    }
-    if (now.isSymbolicLink() || !now.isDirectory() || now.dev !== entry.dev || now.ino !== entry.ino) {
-      throw invalidEntryPath(kind);
-    }
+/** What is at a path, without following a link; null when nothing is. A failed look never exposes the raw path. */
+async function entryAt(entryPath: string, kind: SafeEntryKind): Promise<BigIntStats | null> {
+  try {
+    return await fsp.lstat(entryPath, { bigint: true });
+  } catch (err) {
+    if (isEnoent(err)) return null;
+    throw invalidEntryPath(kind);
   }
+}
+
+/** Refuse anything but a real directory, and with `same`, any but that one. */
+function assertRealDir(st: BigIntStats | null, kind: SafeEntryKind, same?: Pick<DirWitnessEntry, 'dev' | 'ino'>): void {
+  if (!st || st.isSymbolicLink() || !st.isDirectory() || (same && (st.dev !== same.dev || st.ino !== same.ino))) {
+    throw invalidEntryPath(kind);
+  }
+}
+
+async function realPathOf(entryPath: string, kind: SafeEntryKind): Promise<string> {
+  try {
+    return await fsp.realpath(entryPath);
+  } catch {
+    // telemetry-exempt: generic error avoids exposing raw filesystem paths.
+    throw invalidEntryPath(kind);
+  }
+}
+
+async function assertDirWitnessUnchanged(witness: readonly DirWitnessEntry[], kind: SafeEntryKind): Promise<void> {
+  for (const entry of witness) assertRealDir(await entryAt(entry.dirPath, kind), kind, entry);
+}
+
+/** Where a path really is, once it is known to be a real directory: the first entry of a witness. */
+async function canonicalDirWitness(dirPath: string, kind: SafeEntryKind): Promise<DirWitnessEntry> {
+  const canonical = await realPathOf(dirPath, kind);
+  const st = await entryAt(canonical, kind);
+  assertRealDir(st, kind);
+  return { dirPath: canonical, dev: st.dev, ino: st.ino };
+}
+
+/** A directory under `canonicalRoot` that is neither a link nor reached through one. Null when it's missing. */
+async function containedDirWitness(canonicalRoot: string, dirPath: string, kind: SafeEntryKind): Promise<DirWitnessEntry | null> {
+  if (!isContainedPath(canonicalRoot, dirPath)) throw invalidEntryPath(kind);
+  const st = await entryAt(dirPath, kind);
+  if (!st) return null;
+  assertRealDir(st, kind);
+  const real = await realPathOf(dirPath, kind);
+  if (real !== dirPath || !isContainedPath(canonicalRoot, real)) {
+    throw invalidEntryPath(kind);
+  }
+  return { dirPath, dev: st.dev, ino: st.ino };
+}
+
+/** Refuse anything there that isn't a regular file. Returns whether one is there. */
+async function checkRegularFile(filePath: string, kind: SafeEntryKind): Promise<boolean> {
+  const st = await entryAt(filePath, kind);
+  if (!st) return false;
+  if (st.isSymbolicLink() || !st.isFile()) {
+    throw invalidEntryPath(kind);
+  }
+  return true;
 }
 
 async function resolveExistingRoot(
@@ -274,184 +253,36 @@ async function resolveExistingRoot(
   rootSegments: readonly string[],
   kind: SafeEntryKind,
 ): Promise<{ canonicalBase: string; canonicalRoot: string; witness: DirWitnessEntry[] } | null> {
-  if (typeof baseDir !== 'string' || !baseDir || hasControlChars(baseDir)) {
+  if (typeof baseDir !== 'string' || !baseDir || hasAsciiControl(baseDir)) {
     throw invalidEntryPath(kind);
   }
   const resolvedBase = path.resolve(baseDir);
-  let baseStat: import('fs').BigIntStats;
-  try {
-    baseStat = await fsp.lstat(resolvedBase, { bigint: true });
-  } catch (err) {
-    if (isEnoent(err)) {
-      let ancestor = path.dirname(resolvedBase);
-      while (ancestor && ancestor !== path.dirname(ancestor)) {
-        try {
-          const ancStat = await fsp.lstat(ancestor, { bigint: true });
-          if (ancStat.isSymbolicLink() || !ancStat.isDirectory()) throw invalidEntryPath(kind);
-          break;
-        } catch (ancErr) {
-          if (isEnoent(ancErr)) {
-            ancestor = path.dirname(ancestor);
-            continue;
-          }
-          throw invalidEntryPath(kind);
-        }
-      }
-      return null;
+  const baseStat = await entryAt(resolvedBase, kind);
+  if (!baseStat) {
+    // Absent is fine, unless the nearest folder above it isn't a real one.
+    for (let ancestor = path.dirname(resolvedBase); ancestor !== path.dirname(ancestor); ancestor = path.dirname(ancestor)) {
+      const st = await entryAt(ancestor, kind);
+      if (!st) continue;
+      assertRealDir(st, kind);
+      break;
     }
-    throw invalidEntryPath(kind);
+    return null;
   }
-  if (baseStat.isSymbolicLink() || !baseStat.isDirectory()) {
-    throw invalidEntryPath(kind);
-  }
+  assertRealDir(baseStat, kind);
 
-  let canonicalBase: string;
-  let canonicalBaseStat: import('fs').BigIntStats;
-  try {
-    canonicalBase = await fsp.realpath(resolvedBase);
-    canonicalBaseStat = await fsp.lstat(canonicalBase, { bigint: true });
-  } catch {
-    // telemetry-exempt: generic error avoids exposing raw filesystem paths.
-    throw invalidEntryPath(kind);
-  }
-  if (canonicalBaseStat.isSymbolicLink() || !canonicalBaseStat.isDirectory()) {
-    throw invalidEntryPath(kind);
-  }
-
-  const witness: DirWitnessEntry[] = [
-    { dirPath: canonicalBase, dev: canonicalBaseStat.dev, ino: canonicalBaseStat.ino },
-  ];
+  const base = await canonicalDirWitness(resolvedBase, kind);
+  const canonicalBase = base.dirPath;
+  const witness: DirWitnessEntry[] = [base];
 
   let current = canonicalBase;
   for (const seg of rootSegments) {
-    const next = path.join(current, seg);
-    if (!isContainedPath(canonicalBase, next)) throw invalidEntryPath(kind);
-    let st: import('fs').BigIntStats;
-    try {
-      st = await fsp.lstat(next, { bigint: true });
-    } catch (err) {
-      if (isEnoent(err)) return null;
-      throw invalidEntryPath(kind);
-    }
-    if (st.isSymbolicLink() || !st.isDirectory()) {
-      throw invalidEntryPath(kind);
-    }
-    let realNext: string;
-    try {
-      realNext = await fsp.realpath(next);
-    } catch {
-      // telemetry-exempt: generic error avoids exposing raw filesystem paths.
-      throw invalidEntryPath(kind);
-    }
-    if (realNext !== next || !isContainedPath(canonicalBase, realNext)) {
-      throw invalidEntryPath(kind);
-    }
-    witness.push({ dirPath: next, dev: st.dev, ino: st.ino });
-    current = next;
+    const next = await containedDirWitness(canonicalBase, path.join(current, seg), kind);
+    if (!next) return null;
+    witness.push(next);
+    current = next.dirPath;
   }
 
   return { canonicalBase, canonicalRoot: current, witness };
-}
-
-async function readSafeLeafFile(
-  canonicalRoot: string,
-  witness: readonly DirWitnessEntry[],
-  leafPath: string,
-  kind: SafeEntryKind,
-  logLabel: string,
-): Promise<string> {
-  if (!isContainedPath(canonicalRoot, leafPath)) {
-    throw invalidEntryPath(kind);
-  }
-  let before: import('fs').BigIntStats;
-  try {
-    before = await fsp.lstat(leafPath, { bigint: true });
-  } catch (err) {
-    // telemetry-exempt: missing file returns empty; non-ENOENT logs sanitized errno code only.
-    if (isEnoent(err)) return '';
-    appLog(LOG_NS, 'warn', `Failed to read ${logLabel}`, { meta: { code: errCode(err) } });
-    return '';
-  }
-  if (before.isSymbolicLink() || !before.isFile()) {
-    throw invalidEntryPath(kind);
-  }
-
-  let handle: Awaited<ReturnType<typeof fsp.open>> | undefined;
-  try {
-    handle = await fsp.open(
-      leafPath,
-      fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0) | (fsConstants.O_NONBLOCK ?? 0),
-    );
-  } catch (err) {
-    if (isEnoent(err)) return '';
-    if (errCode(err) === 'ELOOP') throw invalidEntryPath(kind);
-    appLog(LOG_NS, 'warn', `Failed to read ${logLabel}`, { meta: { code: errCode(err) } });
-    return '';
-  }
-
-  try {
-    const opened = await handle.stat({ bigint: true });
-    if (!opened.isFile() || !sameExactFileIdentity(before, opened)) {
-      throw invalidEntryPath(kind);
-    }
-    const content = await handle.readFile('utf-8');
-    await assertDirWitnessUnchanged(witness, kind);
-    const after = await fsp.lstat(leafPath, { bigint: true });
-    if (after.isSymbolicLink() || !after.isFile() || !sameExactFileIdentity(opened, after)) {
-      throw invalidEntryPath(kind);
-    }
-    return content;
-  } catch (err) {
-    if (err instanceof InvalidEntryPathError && err.kind === kind) throw err;
-    appLog(LOG_NS, 'warn', `Failed to read ${logLabel}`, { meta: { code: errCode(err) } });
-    return '';
-  } finally {
-    await handle.close().catch((): undefined => undefined);
-  }
-}
-
-async function readSafeEntryContent(
-  baseDir: string,
-  rootSegments: readonly string[],
-  entryName: string,
-  fileName: string,
-  kind: SafeEntryKind,
-  logLabel: string,
-): Promise<string> {
-  assertSafeEntryName(entryName, kind);
-  const root = await resolveExistingRoot(baseDir, rootSegments, kind);
-  if (!root) return '';
-
-  const entryDir = path.join(root.canonicalRoot, entryName);
-  if (!isContainedPath(root.canonicalRoot, entryDir)) {
-    throw invalidEntryPath(kind);
-  }
-  let entryStat: import('fs').BigIntStats;
-  try {
-    entryStat = await fsp.lstat(entryDir, { bigint: true });
-  } catch (err) {
-    if (isEnoent(err)) return '';
-    throw invalidEntryPath(kind);
-  }
-  if (entryStat.isSymbolicLink() || !entryStat.isDirectory()) {
-    throw invalidEntryPath(kind);
-  }
-  let canonicalEntry: string;
-  try {
-    canonicalEntry = await fsp.realpath(entryDir);
-  } catch {
-    // telemetry-exempt: generic error avoids exposing raw filesystem paths.
-    throw invalidEntryPath(kind);
-  }
-  if (canonicalEntry !== entryDir || !isContainedPath(root.canonicalRoot, canonicalEntry)) {
-    throw invalidEntryPath(kind);
-  }
-
-  const witness: DirWitnessEntry[] = [
-    ...root.witness,
-    { dirPath: entryDir, dev: entryStat.dev, ino: entryStat.ino },
-  ];
-  return readSafeLeafFile(root.canonicalRoot, witness, path.join(entryDir, fileName), kind, logLabel);
 }
 
 async function writeSafeEntryContent(
@@ -463,83 +294,41 @@ async function writeSafeEntryContent(
   kind: SafeEntryKind,
 ): Promise<void> {
   assertSafeEntryName(entryName, kind);
-  if (typeof baseDir !== 'string' || !baseDir || hasControlChars(baseDir)) {
+  if (typeof baseDir !== 'string' || !baseDir || hasAsciiControl(baseDir)) {
     throw invalidEntryPath(kind);
   }
 
   const resolvedBase = path.resolve(baseDir);
   const missingBaseSegments: string[] = [];
   let existingAncestor = resolvedBase;
-  let existingAncestorStat: import('fs').BigIntStats | undefined;
-
-  while (true) {
-    try {
-      existingAncestorStat = await fsp.lstat(existingAncestor, { bigint: true });
-      break;
-    } catch (err) {
-      if (!isEnoent(err)) throw invalidEntryPath(kind);
-      const parent = path.dirname(existingAncestor);
-      if (parent === existingAncestor) throw invalidEntryPath(kind);
-      const seg = path.basename(existingAncestor);
-      if (!seg || seg === '.' || seg === '..') throw invalidEntryPath(kind);
-      missingBaseSegments.unshift(seg);
-      existingAncestor = parent;
-    }
+  let existingAncestorStat = await entryAt(existingAncestor, kind);
+  while (!existingAncestorStat) {
+    const parent = path.dirname(existingAncestor);
+    if (parent === existingAncestor) throw invalidEntryPath(kind);
+    const seg = path.basename(existingAncestor);
+    if (!seg || seg === '.' || seg === '..') throw invalidEntryPath(kind);
+    missingBaseSegments.unshift(seg);
+    existingAncestor = parent;
+    existingAncestorStat = await entryAt(existingAncestor, kind);
   }
+  assertRealDir(existingAncestorStat, kind);
 
-  if (existingAncestorStat.isSymbolicLink() || !existingAncestorStat.isDirectory()) {
-    throw invalidEntryPath(kind);
-  }
-
-  let canonicalAncestor: string;
-  let canonicalAncestorStat: import('fs').BigIntStats;
-  try {
-    canonicalAncestor = await fsp.realpath(existingAncestor);
-    canonicalAncestorStat = await fsp.lstat(canonicalAncestor, { bigint: true });
-  } catch {
-    // telemetry-exempt: generic error avoids exposing raw filesystem paths.
-    throw invalidEntryPath(kind);
-  }
-  if (canonicalAncestorStat.isSymbolicLink() || !canonicalAncestorStat.isDirectory()) {
-    throw invalidEntryPath(kind);
-  }
-
-  const witness: DirWitnessEntry[] = [
-    { dirPath: canonicalAncestor, dev: canonicalAncestorStat.dev, ino: canonicalAncestorStat.ino },
-  ];
+  const ancestor = await canonicalDirWitness(existingAncestor, kind);
+  const canonicalAncestor = ancestor.dirPath;
+  const witness: DirWitnessEntry[] = [ancestor];
 
   const allSegments = [...missingBaseSegments, ...rootSegments, entryName];
   let current = canonicalAncestor;
   let firstMissingIndex = allSegments.length;
 
   for (let i = 0; i < allSegments.length; i++) {
-    const next = path.join(current, allSegments[i]);
-    if (!isContainedPath(canonicalAncestor, next)) throw invalidEntryPath(kind);
-    let st: import('fs').BigIntStats;
-    try {
-      st = await fsp.lstat(next, { bigint: true });
-    } catch (err) {
-      if (isEnoent(err)) {
-        firstMissingIndex = i;
-        break;
-      }
-      throw invalidEntryPath(kind);
+    const next = await containedDirWitness(canonicalAncestor, path.join(current, allSegments[i]), kind);
+    if (!next) {
+      firstMissingIndex = i;
+      break;
     }
-    if (st.isSymbolicLink() || !st.isDirectory()) {
-      throw invalidEntryPath(kind);
-    }
-    let realNext: string;
-    try {
-      realNext = await fsp.realpath(next);
-    } catch {
-      // telemetry-exempt: generic error avoids exposing raw filesystem paths.
-      throw invalidEntryPath(kind);
-    }
-    if (realNext !== next || !isContainedPath(canonicalAncestor, realNext)) {
-      throw invalidEntryPath(kind);
-    }
-    witness.push({ dirPath: next, dev: st.dev, ino: st.ino });
-    current = next;
+    witness.push(next);
+    current = next.dirPath;
   }
 
   const intendedRoot = path.join(canonicalAncestor, ...missingBaseSegments, ...rootSegments);
@@ -550,19 +339,7 @@ async function writeSafeEntryContent(
   }
 
   // If the destination directory already exists, validate any existing leaf before mutating anything.
-  if (firstMissingIndex === allSegments.length) {
-    try {
-      const leafStat = await fsp.lstat(leafPath, { bigint: true });
-      if (leafStat.isSymbolicLink() || !leafStat.isFile()) {
-        throw invalidEntryPath(kind);
-      }
-    } catch (err) {
-      if (!isEnoent(err)) {
-        if (err instanceof InvalidEntryPathError && err.kind === kind) throw err;
-        throw invalidEntryPath(kind);
-      }
-    }
-  }
+  if (firstMissingIndex === allSegments.length) await checkRegularFile(leafPath, kind);
 
   // Create only missing directories step by step after all existing ancestors passed validation.
   for (let i = firstMissingIndex; i < allSegments.length; i++) {
@@ -574,34 +351,14 @@ async function writeSafeEntryContent(
     } catch (err) {
       if (errCode(err) !== 'EEXIST') throw invalidEntryPath(kind);
     }
-    let st: import('fs').BigIntStats;
-    let realNext: string;
-    try {
-      st = await fsp.lstat(next, { bigint: true });
-      realNext = await fsp.realpath(next);
-    } catch {
-      // telemetry-exempt: generic error avoids exposing raw filesystem paths.
-      throw invalidEntryPath(kind);
-    }
-    if (st.isSymbolicLink() || !st.isDirectory() || realNext !== next || !isContainedPath(canonicalAncestor, realNext)) {
-      throw invalidEntryPath(kind);
-    }
-    witness.push({ dirPath: next, dev: st.dev, ino: st.ino });
+    const created = await containedDirWitness(canonicalAncestor, next, kind);
+    if (!created) throw invalidEntryPath(kind);
+    witness.push(created);
     current = next;
   }
 
   await assertDirWitnessUnchanged(witness, kind);
-  try {
-    const leafStat = await fsp.lstat(leafPath, { bigint: true });
-    if (leafStat.isSymbolicLink() || !leafStat.isFile()) {
-      throw invalidEntryPath(kind);
-    }
-  } catch (err) {
-    if (!isEnoent(err)) {
-      if (err instanceof InvalidEntryPathError && err.kind === kind) throw err;
-      throw invalidEntryPath(kind);
-    }
-  }
+  await checkRegularFile(leafPath, kind);
 
   const tmpPath = path.join(targetDir, `.clubhouse-${process.pid}-${randomUUID()}.tmp`);
   let createdTmp = false;
@@ -618,17 +375,7 @@ async function writeSafeEntryContent(
     handle = undefined;
 
     await assertDirWitnessUnchanged(witness, kind);
-    try {
-      const leafStat = await fsp.lstat(leafPath, { bigint: true });
-      if (leafStat.isSymbolicLink() || !leafStat.isFile()) {
-        throw invalidEntryPath(kind);
-      }
-    } catch (err) {
-      if (!isEnoent(err)) {
-        if (err instanceof InvalidEntryPathError && err.kind === kind) throw err;
-        throw invalidEntryPath(kind);
-      }
-    }
+    await checkRegularFile(leafPath, kind);
 
     await fsp.rename(tmpPath, leafPath);
     createdTmp = false;
@@ -660,117 +407,13 @@ async function deleteSafeEntryDir(
   if (!root) return;
 
   const targetDir = path.join(root.canonicalRoot, entryName);
-  if (!isContainedPath(root.canonicalRoot, targetDir)) {
-    throw invalidEntryPath(kind);
-  }
-  let targetStat: import('fs').BigIntStats;
-  try {
-    targetStat = await fsp.lstat(targetDir, { bigint: true });
-  } catch (err) {
-    if (isEnoent(err)) return;
-    throw invalidEntryPath(kind);
-  }
-  if (targetStat.isSymbolicLink() || !targetStat.isDirectory()) {
-    throw invalidEntryPath(kind);
-  }
-  let canonicalTarget: string;
-  try {
-    canonicalTarget = await fsp.realpath(targetDir);
-  } catch {
-    // telemetry-exempt: generic error avoids exposing raw filesystem paths.
-    throw invalidEntryPath(kind);
-  }
-  if (canonicalTarget !== targetDir || !isContainedPath(root.canonicalRoot, canonicalTarget)) {
-    throw invalidEntryPath(kind);
-  }
+  const target = await containedDirWitness(root.canonicalRoot, targetDir, kind);
+  if (!target) return;
 
   await assertDirWitnessUnchanged(root.witness, kind);
-  const finalStat = await fsp.lstat(targetDir, { bigint: true });
-  if (
-    finalStat.isSymbolicLink()
-    || !finalStat.isDirectory()
-    || finalStat.dev !== targetStat.dev
-    || finalStat.ino !== targetStat.ino
-  ) {
-    throw invalidEntryPath(kind);
-  }
+  assertRealDir(await fsp.lstat(targetDir, { bigint: true }), kind, target);
 
   await fsp.rm(targetDir, { recursive: true, force: true });
-}
-
-/** The `name` in front matter text, or undefined. Quoted or bare, without a trailing comment. */
-export function frontMatterNameOf(text: string): string | undefined {
-  const m = /^---\n([\s\S]*?)\n---/.exec(text.replace(/^\uFEFF/, '').replace(/\r\n/g, '\n'));
-  const raw = m && /^name:[ \t]*(.*)$/m.exec(m[1])?.[1].trim();
-  if (!raw) return undefined;
-  const quoted = /^"([^"]*)"$/.exec(raw) ?? /^'([^']*)'$/.exec(raw);
-  const name = quoted ? quoted[1] : raw.replace(/[ \t]+#.*$/, '');
-  return name.trim() || undefined;
-}
-
-/**
- * The front matter `name` of a SKILL.md, from its first few KB. Reads text;
- * never runs anything, and reads only a regular file, so a link out of the
- * folder (or to a pipe) isn't followed.
- */
-async function frontMatterName(skillPath: string): Promise<string | undefined> {
-  let handle: Awaited<ReturnType<typeof fsp.open>> | undefined;
-  try {
-    const file = path.join(skillPath, 'SKILL.md');
-    if (!(await fsp.lstat(file)).isFile()) return undefined;
-    // No following a link swapped in after the check, and no waiting on a pipe (where the platform has the flags).
-    handle = await fsp.open(file, fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0) | (fsConstants.O_NONBLOCK ?? 0));
-    const buf = Buffer.alloc(FRONT_MATTER_BYTES);
-    const { bytesRead } = await handle.read(buf, 0, FRONT_MATTER_BYTES, 0);
-    return frontMatterNameOf(buf.subarray(0, bytesRead).toString('utf-8'));
-  } catch {
-    // telemetry-exempt: no SKILL.md, or not readable: the folder name stands.
-    return undefined;
-  } finally {
-    await handle?.close().catch((): undefined => undefined);
-  }
-}
-
-/**
- * The skill folders in an agent's provider folder (#2929: "found on disk").
- * Read only and bounded: it lists folders, reads Clubhouse's manifest and the
- * start of each SKILL.md, and runs nothing. Finding a folder here never means
- * the provider loaded it.
- */
-export async function listSkills(worktreePath: string, conv?: SettingsConventions): Promise<SkillEntry[]> {
-  const c = conv || CLAUDE_CODE_CONVENTIONS;
-  const folder = skillsFolderOf(c);
-  let rootSegments: string[];
-  try {
-    rootSegments = splitSafeRelativeSubdir(folder, 'skill');
-  } catch {
-    // telemetry-exempt: invalid convention path fails closed without listing.
-    return [];
-  }
-  const displaySkillsDir = path.join(worktreePath, folder);
-  try {
-    const root = await resolveExistingRoot(worktreePath, rootSegments, 'skill');
-    if (!root) return [];
-    const entries = await fsp.readdir(root.canonicalRoot, { withFileTypes: true });
-    const all = entries
-      .filter((e) => !e.isSymbolicLink() && e.isDirectory() && isProviderSkillName(e.name) && !WINDOWS_RESERVED_NAME_RE.test(e.name))
-      .sort((a, b) => a.name.localeCompare(b.name));
-    if (all.length > MAX_LISTED_SKILLS) appLog(LOG_NS, 'info', 'Skills list cut to its limit', { meta: { found: all.length, shown: MAX_LISTED_SKILLS } });
-    const dirs = all.slice(0, MAX_LISTED_SKILLS);
-    const managed = await managedSkillFolders(root.canonicalRoot);
-    return Promise.all(dirs.map(async (e) => {
-      const canonicalSkillPath = path.join(root.canonicalRoot, e.name);
-      const displaySkillPath = path.join(displaySkillsDir, e.name);
-      const hasReadme = await isRegularFileNoFollow(path.join(canonicalSkillPath, 'README.md'));
-      const skillName = await frontMatterName(canonicalSkillPath);
-      return { name: e.name, path: displaySkillPath, hasReadme, ...(skillName && { skillName }), ...(managed.has(e.name) && { managed: true }) };
-    }));
-  } catch (err) {
-    // telemetry-exempt: symlink/containment failures fail closed; other errors log sanitized code only.
-    if (err instanceof InvalidEntryPathError && err.kind === 'skill') return [];
-    appLog(LOG_NS, 'warn', 'Failed to list skills', { meta: { code: errCode(err) } });
-    return [];
-  }
 }
 
 function assertStrictProjectSettings(value: unknown): asserts value is ProjectSettings {
@@ -886,33 +529,22 @@ async function settingsMutation<T>(projectPath: string, run: () => Promise<T>): 
 }
 
 // Every read-modify-write shares this queue, including source-folder discovery.
-const settingsWrites = new Map<string, Promise<void>>();
+const queueSettingsWrite = keyedSerialQueue();
 function updateSettings<T>(
   projectPath: string,
   update: (settings: ProjectSettings) => T | Promise<T>,
   precondition?: () => void,
 ): Promise<T> {
   const key = projectSettingsKey(projectPath);
-  return settingsMutation(projectPath, () => {
-    const previous = settingsWrites.get(key);
-    const run = async () => {
-      precondition?.();
-      const settings = await readSettings(projectPath);
-      precondition?.();
-      const value = await update(settings);
-      // null means the caller found nothing to change.
-      if (value !== null) {
-        if (precondition) await writeSettings(projectPath, settings, precondition);
-        else await writeSettings(projectPath, settings);
-      }
-      return value;
-    };
-    const result = previous ? previous.then(run) : run();
-    const settled = result.then((): void => undefined, (): void => undefined);
-    settingsWrites.set(key, settled);
-    void settled.then(() => { if (settingsWrites.get(key) === settled) settingsWrites.delete(key); });
-    return result;
-  });
+  return settingsMutation(projectPath, () => queueSettingsWrite(key, async () => {
+    precondition?.();
+    const settings = await readSettings(projectPath);
+    precondition?.();
+    const value = await update(settings);
+    // null means the caller found nothing to change.
+    if (value !== null) await writeSettings(projectPath, settings, precondition);
+    return value;
+  }));
 }
 
 async function writeSettings(projectPath: string, settings: ProjectSettings, precondition?: () => void): Promise<void> {
@@ -947,59 +579,28 @@ async function writeSettings(projectPath: string, settings: ProjectSettings, pre
     backupPath: `${file}.bak`,
     backup: prior.state === 'good' ? { kind: 'body', body: prior.raw } : { kind: 'preserve' },
     backupMode,
-    precondition: precondition ? {
-      prepare: async () => {},
-      check: precondition,
-    } : undefined,
+    precondition: precondition && { prepare: async () => {}, check: precondition },
   });
 }
 
-async function resolveSourceSubdirSegments(
-  projectPath: string,
-  field: 'defaultSkillsPath' | 'defaultAgentsPath',
-  defaultSubdir: string,
-  kind: SafeEntryKind,
-): Promise<string[]> {
-  const clubhouse = await resolveExistingRoot(projectPath, ['.clubhouse'], kind);
-  if (!clubhouse) {
-    return ['.clubhouse', ...splitSafeRelativeSubdir(defaultSubdir, kind)];
-  }
-  const settingsFile = path.join(clubhouse.canonicalRoot, 'settings.json');
-  try {
-    const st = await fsp.lstat(settingsFile);
-    if (st.isSymbolicLink() || !st.isFile()) {
-      throw invalidEntryPath(kind);
-    }
-  } catch (err) {
-    if (isEnoent(err)) {
-      return ['.clubhouse', ...splitSafeRelativeSubdir(defaultSubdir, kind)];
-    }
-    if (err instanceof InvalidEntryPathError && err.kind === kind) throw err;
-    throw invalidEntryPath(kind);
-  }
-  const settings = await readSettings(clubhouse.canonicalBase);
-  const subdir = settings[field] || defaultSubdir;
-  return ['.clubhouse', ...splitSafeRelativeSubdir(subdir, kind)];
-}
+const SOURCE_FOLDERS = {
+  skill: { field: 'defaultSkillsPath', defaultSubdir: 'skills', contentFile: 'SKILL.md' },
+  'agent template': { field: 'defaultAgentsPath', defaultSubdir: 'agent-templates', contentFile: 'README.md' },
+} as const;
 
 /**
- * Shared safe relative subdir splitter reusing #4865 validation.
- */
-export function splitSafeEntrySubdir(subdir: string, kind: 'skill' | 'agent template'): string[] {
-  return splitSafeRelativeSubdir(subdir, kind);
-}
-
-/**
- * Shared project source-directory resolver matching `writeSource*` / `deleteSource*`
- * (`defaultSkillsPath || 'skills'` and `defaultAgentsPath || 'agent-templates'`, with `.bak` fallback).
+ * Where a project keeps its source skills or agent templates: the folder its
+ * settings name (with `.bak` fallback), else the default one.
  */
 export async function resolveSourceEntryRootSegments(
   projectPath: string,
   kind: 'skill' | 'agent template',
 ): Promise<string[]> {
-  return kind === 'skill'
-    ? resolveSourceSubdirSegments(projectPath, 'defaultSkillsPath', 'skills', 'skill')
-    : resolveSourceSubdirSegments(projectPath, 'defaultAgentsPath', 'agent-templates', 'agent template');
+  const { field, defaultSubdir } = SOURCE_FOLDERS[kind];
+  const clubhouse = await resolveExistingRoot(projectPath, ['.clubhouse'], kind);
+  const hasSettings = clubhouse && await checkRegularFile(path.join(clubhouse.canonicalRoot, 'settings.json'), kind);
+  const saved = hasSettings ? (await readSettings(clubhouse.canonicalBase))[field] : undefined;
+  return ['.clubhouse', ...splitSafeEntrySubdir(saved || defaultSubdir, kind)];
 }
 
 /**
@@ -1022,18 +623,13 @@ export async function assertSafeExistingEntryTarget(
   }
   try {
     const st = await fsp.lstat(targetDir, { bigint: true });
-    if (st.isSymbolicLink() || !st.isDirectory()) {
-      throw invalidEntryPath(kind);
-    }
+    assertRealDir(st, kind);
     const realTarget = await fsp.realpath(targetDir);
     if (realTarget !== targetDir || !isContainedPath(root.canonicalRoot, realTarget)) {
       throw invalidEntryPath(kind);
     }
     await assertDirWitnessUnchanged(root.witness, kind);
-    const recheck = await fsp.lstat(targetDir, { bigint: true });
-    if (recheck.isSymbolicLink() || !recheck.isDirectory() || recheck.dev !== st.dev || recheck.ino !== st.ino) {
-      throw invalidEntryPath(kind);
-    }
+    assertRealDir(await fsp.lstat(targetDir, { bigint: true }), kind, st);
   } catch (err) {
     if (isEnoent(err)) return root.canonicalRoot;
     const code = errCode(err);
@@ -1045,144 +641,63 @@ export async function assertSafeExistingEntryTarget(
   return root.canonicalRoot;
 }
 
-export async function listSourceSkills(projectPath: string): Promise<SkillEntry[]> {
+async function listSourceEntries(projectPath: string, kind: 'skill' | 'agent template'): Promise<SkillEntry[]> {
   let rootSegments: string[];
   try {
-    rootSegments = await resolveSourceSubdirSegments(projectPath, 'defaultSkillsPath', 'skills', 'skill');
+    rootSegments = await resolveSourceEntryRootSegments(projectPath, kind);
   } catch {
-    // telemetry-exempt: invalid source skills path fails closed without listing.
+    // telemetry-exempt: invalid source path fails closed without listing.
     return [];
   }
-  const displaySkillsDir = path.join(projectPath, ...rootSegments);
+  const displayDir = path.join(projectPath, ...rootSegments);
   try {
-    const root = await resolveExistingRoot(projectPath, rootSegments, 'skill');
+    const root = await resolveExistingRoot(projectPath, rootSegments, kind);
     if (!root) return [];
     const entries = await fsp.readdir(root.canonicalRoot, { withFileTypes: true });
     const dirs = entries
       .filter((e) => !e.isSymbolicLink() && e.isDirectory() && isProviderSkillName(e.name) && !WINDOWS_RESERVED_NAME_RE.test(e.name));
     return Promise.all(dirs.map(async (e) => {
-      const canonicalSkillPath = path.join(root.canonicalRoot, e.name);
-      const displaySkillPath = path.join(displaySkillsDir, e.name);
-      const hasReadme = await isRegularFileNoFollow(path.join(canonicalSkillPath, 'README.md'));
-      return { name: e.name, path: displaySkillPath, hasReadme };
+      const hasReadme = await isRegularFileNoFollow(path.join(root.canonicalRoot, e.name, 'README.md'));
+      return { name: e.name, path: path.join(displayDir, e.name), hasReadme };
     }));
   } catch (err) {
     // telemetry-exempt: symlink/containment failures fail closed; other errors log sanitized code only.
-    if (err instanceof InvalidEntryPathError && err.kind === 'skill') return [];
-    appLog(LOG_NS, 'warn', 'Failed to list source skills', { meta: { code: errCode(err) } });
+    if (err instanceof InvalidEntryPathError && err.kind === kind) return [];
+    appLog(LOG_NS, 'warn', `Failed to list source ${kind}s`, { meta: { code: errCode(err) } });
     return [];
   }
 }
 
-export async function listSourceAgentTemplates(projectPath: string): Promise<AgentTemplateEntry[]> {
-  let rootSegments: string[];
-  try {
-    rootSegments = await resolveSourceSubdirSegments(projectPath, 'defaultAgentsPath', 'agent-templates', 'agent template');
-  } catch {
-    // telemetry-exempt: invalid source agent template path fails closed without listing.
-    return [];
-  }
-  const displayAgentsDir = path.join(projectPath, ...rootSegments);
-  try {
-    const root = await resolveExistingRoot(projectPath, rootSegments, 'agent template');
-    if (!root) return [];
-    const entries = await fsp.readdir(root.canonicalRoot, { withFileTypes: true });
-    const dirs = entries
-      .filter((e) => !e.isSymbolicLink() && e.isDirectory() && isProviderSkillName(e.name) && !WINDOWS_RESERVED_NAME_RE.test(e.name));
-    return Promise.all(dirs.map(async (e) => {
-      const canonicalAgentPath = path.join(root.canonicalRoot, e.name);
-      const displayAgentPath = path.join(displayAgentsDir, e.name);
-      const hasReadme = await isRegularFileNoFollow(path.join(canonicalAgentPath, 'README.md'));
-      return { name: e.name, path: displayAgentPath, hasReadme };
-    }));
-  } catch (err) {
-    // telemetry-exempt: symlink/containment failures fail closed; other errors log sanitized code only.
-    if (err instanceof InvalidEntryPathError && err.kind === 'agent template') return [];
-    appLog(LOG_NS, 'warn', 'Failed to list source agent templates', { meta: { code: errCode(err) } });
-    return [];
-  }
+export function listSourceSkills(projectPath: string): Promise<SkillEntry[]> {
+  return listSourceEntries(projectPath, 'skill');
 }
 
-/**
- * Read the content of a source skill's SKILL.md file (project-level .clubhouse/skills/).
- */
-export async function readSourceSkillContent(projectPath: string, skillName: string): Promise<string> {
-  assertSafeEntryName(skillName, 'skill');
-  const rootSegments = await resolveSourceSubdirSegments(projectPath, 'defaultSkillsPath', 'skills', 'skill');
-  return readSafeEntryContent(projectPath, rootSegments, skillName, 'SKILL.md', 'skill', 'source skill content');
+export function listSourceAgentTemplates(projectPath: string): Promise<AgentTemplateEntry[]> {
+  return listSourceEntries(projectPath, 'agent template');
 }
 
-/**
- * Write the content of a source skill's SKILL.md file.
- */
-export async function writeSourceSkillContent(projectPath: string, skillName: string, content: string): Promise<void> {
-  assertSafeEntryName(skillName, 'skill');
-  const rootSegments = await resolveSourceSubdirSegments(projectPath, 'defaultSkillsPath', 'skills', 'skill');
-  await writeSafeEntryContent(projectPath, rootSegments, skillName, 'SKILL.md', content, 'skill');
-}
+const writeSourceEntry = (kind: 'skill' | 'agent template') => async (projectPath: string, name: string, content: string): Promise<void> => {
+  assertSafeEntryName(name, kind);
+  const rootSegments = await resolveSourceEntryRootSegments(projectPath, kind);
+  await writeSafeEntryContent(projectPath, rootSegments, name, SOURCE_FOLDERS[kind].contentFile, content, kind);
+};
 
-/**
- * Delete a source skill directory.
- */
-export async function deleteSourceSkill(projectPath: string, skillName: string): Promise<void> {
-  assertSafeEntryName(skillName, 'skill');
-  const rootSegments = await resolveSourceSubdirSegments(projectPath, 'defaultSkillsPath', 'skills', 'skill');
-  await deleteSafeEntryDir(projectPath, rootSegments, skillName, 'skill');
-}
+const deleteSourceEntry = (kind: 'skill' | 'agent template') => async (projectPath: string, name: string): Promise<void> => {
+  assertSafeEntryName(name, kind);
+  await deleteSafeEntryDir(projectPath, await resolveSourceEntryRootSegments(projectPath, kind), name, kind);
+};
 
-/**
- * Read the content of a mission file at .clubhouse/missions/<id>.md.
- * Returns empty string when the mission file does not exist or fails to read.
- */
-export async function readSourceMissionContent(projectPath: string, missionId: string): Promise<string> {
-  if (!missionId) return '';
-  if (!isProviderSkillName(missionId) || WINDOWS_RESERVED_NAME_RE.test(missionId)) {
-    appLog(LOG_NS, 'warn', 'Skipped invalid mission identifier', { meta: { reason: 'invalid_name' } });
-    return '';
-  }
-  try {
-    const root = await resolveExistingRoot(projectPath, ['.clubhouse', 'missions'], 'mission');
-    if (!root) return '';
-    return await readSafeLeafFile(
-      root.canonicalRoot,
-      root.witness,
-      path.join(root.canonicalRoot, `${missionId}.md`),
-      'mission',
-      'mission content',
-    );
-  } catch {
-    // telemetry-exempt: legacy migration treats invalid mission paths as empty without disclosing id or path.
-    appLog(LOG_NS, 'warn', 'Skipped invalid mission path', { meta: { reason: 'invalid_path' } });
-    return '';
-  }
-}
+/** Write the content of a source skill's SKILL.md file. */
+export const writeSourceSkillContent = writeSourceEntry('skill');
 
-/**
- * Read the content of a source agent template's README.md file (project-level .clubhouse/agent-templates/).
- */
-export async function readSourceAgentTemplateContent(projectPath: string, agentName: string): Promise<string> {
-  assertSafeEntryName(agentName, 'agent template');
-  const rootSegments = await resolveSourceSubdirSegments(projectPath, 'defaultAgentsPath', 'agent-templates', 'agent template');
-  return readSafeEntryContent(projectPath, rootSegments, agentName, 'README.md', 'agent template', 'source agent template');
-}
+/** Delete a source skill directory. */
+export const deleteSourceSkill = deleteSourceEntry('skill');
 
-/**
- * Write the content of a source agent template's README.md file.
- */
-export async function writeSourceAgentTemplateContent(projectPath: string, agentName: string, content: string): Promise<void> {
-  assertSafeEntryName(agentName, 'agent template');
-  const rootSegments = await resolveSourceSubdirSegments(projectPath, 'defaultAgentsPath', 'agent-templates', 'agent template');
-  await writeSafeEntryContent(projectPath, rootSegments, agentName, 'README.md', content, 'agent template');
-}
+/** Write the content of a source agent template's README.md file. */
+export const writeSourceAgentTemplateContent = writeSourceEntry('agent template');
 
-/**
- * Delete a source agent template directory.
- */
-export async function deleteSourceAgentTemplate(projectPath: string, agentName: string): Promise<void> {
-  assertSafeEntryName(agentName, 'agent template');
-  const rootSegments = await resolveSourceSubdirSegments(projectPath, 'defaultAgentsPath', 'agent-templates', 'agent template');
-  await deleteSafeEntryDir(projectPath, rootSegments, agentName, 'agent template');
-}
+/** Delete a source agent template directory. */
+export const deleteSourceAgentTemplate = deleteSourceEntry('agent template');
 
 /**
  * Read permissions from .claude/settings.local.json in the given worktree.
@@ -1213,55 +728,13 @@ async function readPermissionSettings(worktreePath: string, c: SettingsConventio
 }
 
 /**
- * Read the content of a skill's SKILL.md file.
- * Uses conventions to resolve the correct config directory.
- */
-export async function readSkillContent(worktreePath: string, skillName: string, conv?: SettingsConventions): Promise<string> {
-  assertSafeEntryName(skillName, 'skill');
-  const c = conv || CLAUDE_CODE_CONVENTIONS;
-  const rootSegments = splitSafeRelativeSubdir(skillsFolderOf(c), 'skill');
-  return readSafeEntryContent(worktreePath, rootSegments, skillName, 'SKILL.md', 'skill', 'skill content');
-}
-
-/**
- * Write the content of a skill's SKILL.md file, creating the directory if needed.
- */
-export async function writeSkillContent(worktreePath: string, skillName: string, content: string, conv?: SettingsConventions): Promise<void> {
-  assertSafeEntryName(skillName, 'skill');
-  const c = conv || CLAUDE_CODE_CONVENTIONS;
-  const rootSegments = splitSafeRelativeSubdir(skillsFolderOf(c), 'skill');
-  await writeSafeEntryContent(worktreePath, rootSegments, skillName, 'SKILL.md', content, 'skill');
-}
-
-/**
  * Delete a skill directory and all its contents.
  */
 export async function deleteSkill(worktreePath: string, skillName: string, conv?: SettingsConventions): Promise<void> {
   assertSafeEntryName(skillName, 'skill');
   const c = conv || CLAUDE_CODE_CONVENTIONS;
-  const rootSegments = splitSafeRelativeSubdir(skillsFolderOf(c), 'skill');
+  const rootSegments = splitSafeEntrySubdir(skillsFolderOf(c), 'skill');
   await deleteSafeEntryDir(worktreePath, rootSegments, skillName, 'skill');
-}
-
-/** Passive local native-format snapshot. Not used by launch/chat or the JSON editor.
- * A missing file returns null; empty and invalid files retain their exact UTF-8 text.
- * Future MCP-only writes must splice text ranges, preserving every other byte.
- */
-export async function readCodexMcpConfig(worktreePath: string): Promise<{
-  format: 'toml'; raw: string;
-  validation: { ok: true; servers: ParsedCodexMcpConfig['servers'] } | { ok: false; code: CodexMcpConfigError['code'] };
-} | null> {
-  let raw: string;
-  try { raw = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(await fsp.readFile(path.join(worktreePath, '.codex', 'config.toml'))); }
-  catch (error) {
-    if (isEnoent(error)) return null;
-    throw new Error('Could not read Codex TOML configuration. The file was preserved.');
-  }
-  try { return { format: 'toml', raw, validation: { ok: true, servers: parseCodexMcpConfig(raw).servers } }; }
-  catch (error) {
-    if (!(error instanceof CodexMcpConfigError)) throw error;
-    return { format: 'toml', raw, validation: { ok: false, code: error.code } };
-  }
 }
 
 /** Missing and intentionally empty are different. Never hide read errors or non-JSON files. */
@@ -1276,50 +749,6 @@ export async function readLocalMcpJson(worktreePath: string, conv?: SettingsConv
     throw new Error('Local MCP configuration uses an unsupported non-JSON format. This editor and chat preparation cannot read it; the file was preserved.');
   }
   return raw;
-}
-
-/**
- * Read the raw MCP config file content as a string.
- * Uses conventions to resolve the correct MCP config file path.
- */
-export async function readMcpRawJson(worktreePath: string, conv?: SettingsConventions): Promise<string> {
-  const c = conv || CLAUDE_CODE_CONVENTIONS;
-  if (c.settingsFormat && c.settingsFormat !== 'json') {
-    throw new Error('The MCP JSON editor does not support this provider’s non-JSON settings format. The file was preserved.');
-  }
-  const warning = await getMcpShadowWarning(worktreePath, c);
-  if (warning) appLog(LOG_NS, 'warn', warning, { meta: { worktreePath, mcpConfigFile: c.mcpConfigFile } });
-  return await readLocalMcpJson(worktreePath, c) ?? '{\n  "mcpServers": {}\n}';
-}
-
-/**
- * Write raw JSON string to MCP config file. Validates JSON before writing.
- * Returns { ok: true } on success, or { ok: false, error: string } on parse failure.
- */
-export async function writeMcpRawJson(worktreePath: string, content: string, conv?: SettingsConventions, beforeWrite?: () => Promise<void>): Promise<{ ok: boolean; error?: string }> {
-  const c = conv || CLAUDE_CODE_CONVENTIONS;
-  // Non-JSON config files (e.g. TOML) — refuse to write JSON content
-  if (c.settingsFormat && c.settingsFormat !== 'json') {
-    return { ok: false, error: 'MCP config writes are not supported for non-JSON settings formats' };
-  }
-  try {
-    parseMcpJson(content); // Validate shape and transport before touching the file
-  } catch (e) {
-    return { ok: false, error: e instanceof Error ? e.message : 'Invalid JSON' };
-  }
-
-  const shadowWarning = await getMcpShadowWarning(worktreePath, c);
-  if (shadowWarning) {
-    appLog(LOG_NS, 'warn', shadowWarning, { meta: { worktreePath, mcpConfigFile: c.mcpConfigFile } });
-  }
-
-  const filePath = path.join(worktreePath, c.mcpConfigFile);
-  // Ensure parent directory exists (e.g. .github/ for copilot)
-  const dir = path.dirname(filePath);
-  await fsp.mkdir(dir, { recursive: true });
-  await beforeWrite?.();
-  await fsp.writeFile(filePath, content, 'utf-8');
-  return { ok: true };
 }
 
 /**
@@ -1345,21 +774,12 @@ export async function writePermissions(worktreePath: string, permissions: Permis
   beforeEffect?.('directory');
   await fsp.mkdir(settingsDir, { recursive: true });
 
-  // Build the permissions object, omitting empty arrays
-  const permsObj: Record<string, string[]> = {};
-  if (permissions.allow && permissions.allow.length > 0) {
-    permsObj.allow = permissions.allow;
-  }
-  if (permissions.deny && permissions.deny.length > 0) {
-    permsObj.deny = permissions.deny;
-  }
-
-  const merged: Record<string, unknown> = { ...existing };
-  if (Object.keys(permsObj).length > 0) {
-    merged.permissions = permsObj;
-  } else {
-    delete merged.permissions;
-  }
+  // Without empty arrays
+  const rules: PermissionsConfig = {
+    ...(permissions.allow?.length && { allow: permissions.allow }), ...(permissions.deny?.length && { deny: permissions.deny }),
+  };
+  const merged: Record<string, unknown> = { ...existing, permissions: rules };
+  if (Object.keys(rules).length === 0) delete merged.permissions;
 
   beforeEffect?.('file');
   await fsp.writeFile(settingsPath, JSON.stringify(merged, null, 2), 'utf-8');
@@ -1403,12 +823,7 @@ async function readProjectSettingsMetadata(projectPath: string): Promise<Project
     const before = await handle.stat({ bigint: true });
     if (!before.isFile() || before.size > BigInt(PROJECT_SETTINGS_METADATA_MAX_BYTES)) return uncertain;
     const buffer = Buffer.alloc(PROJECT_SETTINGS_METADATA_MAX_BYTES + 1);
-    let length = 0;
-    while (length < buffer.length) {
-      const { bytesRead } = await handle.read(buffer, length, buffer.length - length, length);
-      if (!bytesRead) break;
-      length += bytesRead;
-    }
+    const length = await fillBuffer(handle, buffer);
     if (length > PROJECT_SETTINGS_METADATA_MAX_BYTES) return uncertain;
     const after = await handle.stat({ bigint: true }), current = await fsp.stat(file, { bigint: true });
     if (!sameExactFileIdentity(before, after) || before.size !== after.size || before.mtimeNs !== after.mtimeNs
@@ -1552,42 +967,22 @@ export async function writeLaunchWrapper(
   options?: { clearCatalogSnapshot?: boolean },
 ): Promise<void> {
   await updateSettings(projectPath, (settings) => {
-    if (wrapper) {
-      settings.launchWrapper = wrapper;
-    } else {
-      delete settings.launchWrapper;
-      if (options?.clearCatalogSnapshot) {
-        delete settings.wrapperCatalogSnapshot;
-      }
-    }
+    settings.launchWrapper = wrapper;
+    if (!wrapper && options?.clearCatalogSnapshot) delete settings.wrapperCatalogSnapshot;
   }, precondition);
 }
 
-/**
- * Write the MCP catalog to .clubhouse/settings.json.
- */
-export async function writeMcpCatalog(
-  projectPath: string,
-  catalog: McpCatalogEntry[],
-  precondition?: () => void,
-): Promise<void> {
-  await updateSettings(projectPath, (settings) => {
-    settings.mcpCatalog = catalog;
-  }, precondition);
-}
-
-/**
- * Write project default MCP IDs to .clubhouse/settings.json.
- */
-export async function writeDefaultMcps(
-  projectPath: string,
-  mcpIds: string[],
-  precondition?: () => void,
-): Promise<void> {
-  await updateSettings(projectPath, (settings) => {
-    settings.defaultMcps = mcpIds;
-  }, precondition);
-}
+/** Saves one field of .clubhouse/settings.json; undefined removes it. */
+const settingWriter = <Field extends keyof ProjectSettings>(field: Field) => (
+  async (projectPath: string, value: ProjectSettings[Field], precondition?: () => void): Promise<void> => {
+    await updateSettings(projectPath, (settings) => { settings[field] = value; }, precondition);
+  }
+);
+export const writeMcpCatalog = settingWriter('mcpCatalog');
+/** The project's default MCP IDs. */
+export const writeDefaultMcps = settingWriter('defaultMcps');
+/** The last-acknowledged wrapper catalog snapshot. */
+export const writeWrapperCatalogSnapshot = settingWriter('wrapperCatalogSnapshot');
 
 /**
  * Read the last-acknowledged wrapper catalog snapshot from .clubhouse/settings.json.
@@ -1596,20 +991,6 @@ export async function writeDefaultMcps(
 export async function readWrapperCatalogSnapshot(projectPath: string): Promise<WrapperCatalogSnapshot | undefined> {
   const settings = await readSettings(projectPath);
   return settings.wrapperCatalogSnapshot;
-}
-
-/**
- * Write the wrapper catalog snapshot to .clubhouse/settings.json.
- * Pass undefined to remove the snapshot.
- */
-export async function writeWrapperCatalogSnapshot(projectPath: string, snapshot: WrapperCatalogSnapshot | undefined): Promise<void> {
-  await updateSettings(projectPath, (settings) => {
-    if (snapshot) {
-      settings.wrapperCatalogSnapshot = snapshot;
-    } else {
-      delete settings.wrapperCatalogSnapshot;
-    }
-  });
 }
 
 export async function readMcpConfigs(projectPath: string): Promise<Record<string, Record<string, string>>> {

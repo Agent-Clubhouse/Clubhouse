@@ -25,16 +25,14 @@ import { createIndicatorLoop, watchDevicePixelRatio } from '../indicator/indicat
 import { tel } from '../../../../telemetry/facade';
 import { indicatorLabel } from './indicator-label';
 import { drawAvatarDisc } from './indicator-avatar';
+import { SAMPLE_SIZE, isLocalPicture, pictureCacheKey, rgbCss } from '../indicator/indicator-palette';
+import { DEFAULT_SEED } from '../indicator/indicator-field';
 import {
   DEFAULT_BACKDROP,
-  SAMPLE_SIZE,
-  isLocalPicture,
   paletteV2CacheKey,
   paletteV2FromColor,
   paletteV2FromPixels,
-  pictureCacheKey,
   resolveElementBackdrop,
-  rgbCss,
   type BackdropInfo,
   type IndicatorV2Palette,
   type PaletteEntryV2,
@@ -42,7 +40,6 @@ import {
 } from '../indicator-v2/indicator-v2-palette';
 import { SOFT_FROM, SOFT_TO, createPaletteStoreV3, makeEntryV3, type PaletteEntryV3 } from './indicator-v3-sprites';
 import {
-  DEFAULT_SEED,
   allocatePoses,
   dustForV3,
   evaluatePosesV3,
@@ -57,8 +54,6 @@ import {
   type IndicatorV3Layout,
   type MorphState,
 } from './indicator-v3-state';
-
-export { indicatorLabel };
 
 /** Struck-through microphone badge shown whenever muted, at every size (min 12 px). */
 function MicOffIcon() {
@@ -88,8 +83,6 @@ export interface SceneV3 {
   dust: OrbitalMoteV3[];
   /** Pre-allocated pose buffer evaluated once per frame (zero per-frame allocations). */
   poses: MotePose[];
-  /** Empty profile so v1's unmodified createIndicatorLoop skips bar computation. */
-  profile: number[];
 }
 
 /** Build the V3 scene for a `width` × `height` CSS px box, or null if below MIN_INDICATOR_SIZE. */
@@ -102,7 +95,6 @@ export function sceneForV3(width: number, height: number, dpr: number, seed: num
     scale: backingSizeV3(width, height, dpr).scale,
     dust,
     poses: allocatePoses(dust.length),
-    profile: [],
   };
 }
 
@@ -229,7 +221,7 @@ export function CosmicIndicatorV3(props: CosmicIndicatorV3Props) {
     };
   }, [pictureUrl, pictureKey, fallbackColor, highContrast, backdropKey]);
 
-  // Main animation loop: reuses v1's unmodified createIndicatorLoop & watchDevicePixelRatio.
+  // Main animation loop: reuses v1's createIndicatorLoop & watchDevicePixelRatio.
   useEffect(() => {
     const el = canvas.current;
     const host = box.current;
@@ -259,7 +251,7 @@ export function CosmicIndicatorV3(props: CosmicIndicatorV3Props) {
         });
         return scene;
       },
-      draw: (scene, clock, _bars, p) => {
+      draw: (scene, clock, p) => {
         morphRef.current = stepMorphState(morphRef.current, clock);
         drawFrameV3(ctx, scene, clock, p, entry.current, image.current, morphRef.current.weights, morphRef.current.ringPhase);
       },

@@ -12,7 +12,7 @@
 
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import type { Agent } from '../../../../shared/types';
-import { Tooltip } from '../../../components/Tooltip';
+import { IconButton, Tooltip } from '../../../components/Tooltip';
 import { holdChromeSurface, reportChromeFeature } from '../../../chrome/telemetry';
 import { OrchestratorGlyph } from '../OrchestratorGlyph';
 import { AgentContextMenu, useAgentRowActions } from '../useAgentRowActions';
@@ -103,11 +103,10 @@ export function RuntimeSwitch({ value, onChange, disabled, compact, review }: {
   );
 }
 
-/** Tooltip body: an optional title line, then detail lines. */
-function TipLines({ title, lines }: { title?: string; lines: string[] }) {
+/** Tooltip body: detail lines. */
+function TipLines({ lines }: { lines: string[] }) {
   return (
     <span className="flex flex-col gap-0.5">
-      {title && <span className="font-medium text-ctp-text">{title}</span>}
       {lines.map((l) => <span key={l}>{l}</span>)}
     </span>
   );
@@ -162,30 +161,28 @@ const QUIET = 'h-7 rounded-md flex items-center gap-1.5 text-xs text-ctp-overlay
 
 /** The ⋯ menu: the sidebar row's actions for this agent. Mounted only where the menu is offered. */
 function PaneMenu({ agent }: { agent: Agent }) {
-  const actions = useAgentRowActions(agent).filter((a) => a.visible);
+  const actions = useAgentRowActions(agent);
   const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
   useEffect(() => (menu ? holdChromeSurface('row_menu') : undefined), [menu]);
   if (actions.length === 0) return null;
   return (
     <>
-      <Tooltip content="More actions">
-        <button
-          type="button"
-          aria-label={`More actions for ${agent.name}`}
-          aria-haspopup="menu"
-          aria-expanded={menu !== null}
-          onClick={(e) => {
-            if (menu) { setMenu(null); return; }
-            const r = e.currentTarget.getBoundingClientRect();
-            setMenu({ x: r.right - 160, y: r.bottom + 4 });
-            reportChromeFeature('row_menu_open');
-          }}
-          className={`${QUIET} w-7 justify-center`}
-          data-testid="pane-menu-button"
-        >
-          <MoreIcon />
-        </button>
-      </Tooltip>
+      <IconButton
+        tip="More actions"
+        label={`More actions for ${agent.name}`}
+        aria-haspopup="menu"
+        aria-expanded={menu !== null}
+        onClick={(e) => {
+          if (menu) { setMenu(null); return; }
+          const r = e.currentTarget.getBoundingClientRect();
+          setMenu({ x: r.right - 160, y: r.bottom + 4 });
+          reportChromeFeature('row_menu_open');
+        }}
+        className={`${QUIET} w-7 justify-center`}
+        data-testid="pane-menu-button"
+      >
+        <MoreIcon />
+      </IconButton>
       {menu && <AgentContextMenu actions={actions} position={menu} onClose={() => setMenu(null)} />}
     </>
   );
@@ -211,14 +208,9 @@ export interface AgentPaneToolbarProps {
   detailsToggle?: ReactNode;
   /** Offer the agent's ⋯ menu (the main pane; popouts have their actions in the title bar). */
   showMenu?: boolean;
-  /**
-   * Name the agent at the start of the bar. Off in the new layout, where the
-   * breadcrumb or popout title names it; on in the classic shell, which has neither.
-   */
-  showName?: boolean;
 }
 
-export function AgentPaneToolbar({ agent, orchestrator, dot, activity, model, details, usage, runtime, review, detailsToggle, showMenu, showName }: AgentPaneToolbarProps) {
+export function AgentPaneToolbar({ agent, orchestrator, dot, activity, model, details, usage, runtime, review, detailsToggle, showMenu }: AgentPaneToolbarProps) {
   const computerName = useRemoteComputerName(agent.id);
   const switchShown = !!runtime && (!!runtime.onChange || !!review);
   const ref = useRef<HTMLDivElement>(null);
@@ -235,7 +227,6 @@ export function AgentPaneToolbar({ agent, orchestrator, dot, activity, model, de
       data-narrow={narrow || undefined}
     >
       {/* The name keeps its width (up to 40%) and the activity text gives way first. */}
-      {showName && <span className="text-[13px] font-medium text-ctp-text truncate min-w-0 max-w-[40%] flex-shrink-0" title={agent.name} data-testid="pane-agent-name">{agent.name}</span>}
       {computerName && <span className="truncate" title={computerName} data-testid="pane-computer">On {computerName}</span>}
       <StatusDot dot={dot} />
       <span className="text-ctp-text flex-shrink-0" data-testid="pane-status">{DOT_LABEL[dot]}</span>
@@ -259,7 +250,7 @@ export function AgentPaneToolbar({ agent, orchestrator, dot, activity, model, de
  * The toolbar for an agent in the terminal runtime, fed from hook status: the
  * same bar the chat runtime shows, so switching runtimes keeps it in place.
  */
-export function TerminalPaneToolbar({ agent, runtime, review, detailsToggle, showMenu, showName }: Pick<AgentPaneToolbarProps, 'agent' | 'runtime' | 'review' | 'detailsToggle' | 'showMenu' | 'showName'>) {
+export function TerminalPaneToolbar({ agent, runtime, review, detailsToggle, showMenu }: Pick<AgentPaneToolbarProps, 'agent' | 'runtime' | 'review' | 'detailsToggle' | 'showMenu'>) {
   const detailed = useAgentStatus(agent);
   const dot = agentDot(agent, detailed);
   // "Idle" after a stop only repeats the Done the status word already says.
@@ -276,7 +267,6 @@ export function TerminalPaneToolbar({ agent, runtime, review, detailsToggle, sho
       review={review}
       detailsToggle={detailsToggle}
       showMenu={showMenu}
-      showName={showName}
     />
   );
 }

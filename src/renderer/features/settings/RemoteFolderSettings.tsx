@@ -1,25 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
-import type { FolderSettingAdmission, FolderSettingChange, FolderSettingReceipt, FolderSettingRow, FolderSettingTarget, FolderSettingsView } from '../../../shared/remote-folder-setting';
+import type { FolderSettingChange, FolderSettingReceipt, FolderSettingRow, FolderSettingTarget, FolderSettingsView } from '../../../shared/remote-folder-setting';
 import { Button } from '../../components/Button';
-import { ReviewedOperationError, describeReceipt, describeRefusal, runReviewedOperation, type ReviewedAdmission } from '../remote/reviewed-operation';
+import { ReviewedOperationError, describeReceipt, describeRefusal, runReviewedOperation } from '../remote/reviewed-operation';
 import { SettingsField, settingsInput } from './SettingsLayout';
-
-/**
- * Folder settings behind a native folder picker on the host, edited by typing a path on that host.
- * The path is never read from this computer; the host decides whether it is acceptable.
- */
-export interface FolderSettingsPort {
-  read(host: string): Promise<FolderSettingsView>;
-  review(host: string, change: FolderSettingChange): Promise<FolderSettingAdmission>;
-  submit(host: string, target: FolderSettingTarget, admission: ReviewedAdmission): Promise<FolderSettingReceipt>;
-  status(host: string, target: FolderSettingTarget, operation: string): Promise<FolderSettingReceipt>;
-}
-const port: FolderSettingsPort = {
-  read: h => window.clubhouse.annexClient.folderSettingsRead(h),
-  review: (h, c) => window.clubhouse.annexClient.folderSettingReview(h, c),
-  submit: (h, t, a) => window.clubhouse.annexClient.folderSettingSubmit(h, t, a),
-  status: (h, t, o) => window.clubhouse.annexClient.folderSettingOutcome(h, t, o),
-};
 
 interface Intent { operation: string; receipt?: FolderSettingReceipt; checked?: boolean }
 /** The last operation per setting, kept across remounts so a lost reply can still be checked. Never resubmitted. */
@@ -27,9 +10,10 @@ const intents = new Map<string, Intent>();
 export function clearFolderSettingIntentsForTesting() { intents.clear(); }
 const rowKey = (host: string, target: FolderSettingTarget) => JSON.stringify([host, target]);
 
-function FolderSettingEditor({ host, row, label, generation, connected, stale, api, onSaved }: {
-  host: string; row: FolderSettingRow; label: string; generation: string; connected: boolean; stale: boolean; api: FolderSettingsPort; onSaved: () => Promise<void>;
+function FolderSettingEditor({ host, row, label, generation, connected, stale, onSaved }: {
+  host: string; row: FolderSettingRow; label: string; generation: string; connected: boolean; stale: boolean; onSaved: () => Promise<void>;
 }) {
+  const api = window.clubhouse.annexClient;
   const key = rowKey(host, row.target), lifetime = JSON.stringify([key, generation, connected]);
   const [draft, setDraft] = useState(row.value);
   const [busy, setBusy] = useState(false);
@@ -60,7 +44,7 @@ function FolderSettingEditor({ host, row, label, generation, connected, stale, a
     const change: FolderSettingChange = { target: row.target, revision: row.revision, expected: row.value, value: draft.trim() };
     try {
       const { admission, receipt } = await runReviewedOperation({
-        review: () => api.review(host, change), submit: a => api.submit(host, row.target, a), status: op => api.status(host, row.target, op),
+        review: () => api.folderSettingReview(host, change), submit: a => api.folderSettingSubmit(host, row.target, a), status: op => api.folderSettingOutcome(host, row.target, op),
         current: () => live(t), admitted: a => { intents.set(key, { operation: a.operation }); },
       });
       intents.set(key, { operation: admission.operation, receipt }); render(n => n + 1);
@@ -83,7 +67,7 @@ function FolderSettingEditor({ host, row, label, generation, connected, stale, a
     const t = token;
     setBusy(true); setError(undefined);
     try {
-      const receipt = await api.status(host, row.target, intent.operation);
+      const receipt = await api.folderSettingOutcome(host, row.target, intent.operation);
       intents.set(key, { operation: intent.operation, receipt, checked: true });
       if (live(t)) setMessage(describeReceipt(receipt, 'folder'));
       if (receipt.state === 'settled' && receipt.applied !== null) await onSaved();
@@ -95,7 +79,6 @@ function FolderSettingEditor({ host, row, label, generation, connected, stale, a
   const id = `remote-folder-${key.length}-${row.revision.slice(0, 8)}`;
   return <SettingsField label={row.label} htmlFor={id}
     help={<span>{row.scope === 'App' ? row.description : `${row.scope}${row.description ? `. ${row.description}` : ''}`}
-      {row.check && <span className={row.check.ok ? 'text-ctp-success' : 'text-ctp-error'}> {row.check.ok ? 'The host found a Goobers instance root here.' : row.check.message ?? 'The host did not find a Goobers instance root here.'}</span>}
       {message && <span role="status"> {message}{stale && ' Reading the settings again failed.'}</span>}
       {error && <span role="alert" className="text-ctp-error"> {error}</span>}
       {held && !busy && <span> Check the original outcome before saving this setting again. If it cannot be checked, reload the app to save again.</span>}
@@ -107,8 +90,12 @@ function FolderSettingEditor({ host, row, label, generation, connected, stale, a
   </SettingsField>;
 }
 
-export function FolderSettingsPanel({ host, label, generation, connected, api = port }: {
-  host: string; label: string; generation: string; connected: boolean; api?: FolderSettingsPort;
+/**
+ * Folder settings behind a native folder picker on the host, edited by typing a path on that host.
+ * The path is never read from this computer; the host decides whether it is acceptable.
+ */
+export function FolderSettingsPanel({ host, label, generation, connected }: {
+  host: string; label: string; generation: string; connected: boolean;
 }) {
   const [view, setView] = useState<FolderSettingsView>();
   // The last rows read, kept on screen (not saveable) when a read fails while a reported result is still being read back.
@@ -120,7 +107,7 @@ export function FolderSettingsPanel({ host, label, generation, connected, api = 
   const lifetime = JSON.stringify([host, generation, connected]);
   const read = async (t = token.current) => {
     let failed = true;
-    try { const next = await api.read(host); failed = false; if (token.current === t) { lastRead.current = next; setView(next); keep(undefined); setError(undefined); } }
+    try { const next = await window.clubhouse.annexClient.folderSettingsRead(host); failed = false; if (token.current === t) { lastRead.current = next; setView(next); keep(undefined); setError(undefined); } }
     catch {
       // telemetry-exempt: no host path or private error is shown.
       if (token.current === t) { setView(undefined); setError(`Folder settings could not be read on ${label}. It may be offline or need an update.`); }
@@ -140,7 +127,7 @@ export function FolderSettingsPanel({ host, label, generation, connected, api = 
     {!connected && <p>Host offline. Retained outcomes do not authorize a change.</p>}
     {error && <p role="alert" className="text-ctp-error">{error}</p>}
     {shown && shown.settings.length === 0 && <p>No folder settings on {label}.</p>}
-    {shown?.settings.map(row => <FolderSettingEditor key={`${rowKey(host, row.target)}`} host={host} row={row} label={label} generation={generation} connected={connected} stale={!view} api={api} onSaved={readAfterResult} />)}
+    {shown?.settings.map(row => <FolderSettingEditor key={`${rowKey(host, row.target)}`} host={host} row={row} label={label} generation={generation} connected={connected} stale={!view} onSaved={readAfterResult} />)}
     {shown?.truncated && <p>Only the first {shown.settings.length} settings are shown.</p>}
     <Button kind="quiet" disabled={!connected} onClick={() => void read()}>Read folder settings again</Button>
   </div>;

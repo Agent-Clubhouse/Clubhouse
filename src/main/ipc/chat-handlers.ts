@@ -1,6 +1,5 @@
 import { deliverToAgent } from '../services/deliver-to-agent';
 import { AgentStoppingError } from '../services/agent-runtime/agent-stopping';
-import { addressFromNamespacedId } from '../../shared/agent-address';
 /**
  * IPC for the chat runtime. Every action resolves the agent's runtime through
  * the registry, so a request for an agent that isn't running in chat fails
@@ -19,8 +18,9 @@ import { handleChatEventForCheckpoints, listTurns, getChanges, revertTurn, undoR
 import * as chatRuntimeSettings from '../services/chat-runtime-settings';
 import * as annexEventBus from '../services/annex-event-bus';
 import { broadcastToAllWindows } from '../util/ipc-broadcast';
-import { withHostSender, withHostValidatedArgs, withValidatedArgs, stringArg, numberArg, objectArg, arrayArg, booleanArg, type ArgValidator } from './validation';
-import { assertHumanWindow, handle } from './handle';
+import { withHostSender, withValidatedArgs, stringArg, numberArg, objectArg, arrayArg, booleanArg, nullableArg, type ArgValidator } from './validation';
+import { assertHumanWindow, handle, handleNoArgs, handleWithEvent } from './handle';
+import { remoteRunTarget } from './remote-refs';
 import { resolveAttachments, sniffImage, stageAttachmentData, stageAttachmentPath } from '../services/agent-runtime/chat-attachments';
 import { fetchRemoteImage, mediaFilePath, readMedia } from '../services/agent-runtime/chat-media';
 import { importChatImage, MAX_STAT_PATHS, readChatFilePreview, resolveChatFile, resolveChatLink, statChatPaths } from '../services/agent-runtime/chat-files';
@@ -29,12 +29,7 @@ import { isDispatcherChatLockedByVoice, VOICE_CALL_ACTIVE_MESSAGE } from '../ser
 import { captureDesktopChat, captureDesktopTerminal, setChatView } from './installation-chat-views';
 
 /** Classify remote intent before any local resolution, including malformed namespaces. */
-function remoteImageTarget(agentId: string): { machine: string; agentId: string } | null {
-  if (!agentId.startsWith('remote||')) return null;
-  const target = addressFromNamespacedId(agentId);
-  if (!target?.machine || !target.agentId || target.machine.length > 256 || target.agentId.length > 256) throw new Error('Invalid remote image target');
-  return { machine: target.machine, agentId: target.agentId };
-}
+const remoteImageTarget = (agentId: string) => remoteRunTarget(agentId, 'Invalid remote image target');
 function localPathOnly(agentId: string): void {
   if (agentId.startsWith('remote||')) throw new Error('Files on another computer cannot be opened on this computer');
 }
@@ -42,13 +37,25 @@ function localPathOnly(agentId: string): void {
 async function remoteChatFiles() {
   return (await import('../services/annex-client')).remoteChatFiles;
 }
+/** Asks about a chat's files on the computer the chat runs on. The window is checked again before a host's answer is given to it. */
+async function readWhereChatRuns(
+  event: IpcMainInvokeEvent, agentId: string,
+  remotely: (files: Awaited<ReturnType<typeof remoteChatFiles>>, host: string, id: string) => Promise<unknown>, locally: () => unknown,
+): Promise<unknown> {
+  assertRichMedia(event);
+  const remote = remoteImageTarget(agentId);
+  if (!remote) return locally();
+  const answer = await remotely(await remoteChatFiles(), remote.machine, remote.agentId);
+  assertRichMedia(event);
+  return answer;
+}
 async function imageBytes(agentId: string, mediaRef: string) {
   const target = remoteImageTarget(agentId);
   return target ? (await import('../services/annex-client')).requestChatMedia(target.machine, target.agentId, mediaRef) : readMedia(agentId, mediaRef);
 }
 
 /** An effort: a level, omitted to keep the current one, or null for the provider's default. */
-const effortArg: ArgValidator<string | null | undefined> = (value, argName) => (value === null ? null : stringArg({ optional: true })(value, argName));
+const effortArg = nullableArg(stringArg({ optional: true }));
 
 function requireChatRuntime(agentId: string) {
   const runtime = getAgentRuntime(agentId);
@@ -182,10 +189,7 @@ export function registerChatHandlers(): void {
   }, captureDesktopChat, captureDesktopTerminal);
   const handleRich = richHandlerRegistrar();
 
-  ipcMain.handle(IPC.CHAT.VIEW_MOUNT, withHostValidatedArgs(
-    [stringArg({ maxLength: 512 }), numberArg({ integer: true, min: 1 }), booleanArg()],
-    setChatView, IPC.CHAT.VIEW_MOUNT,
-  ));
+  handleWithEvent(IPC.CHAT.VIEW_MOUNT, [stringArg({ maxLength: 512 }), numberArg({ integer: true, min: 1 }), booleanArg()], setChatView);
 
   handle(IPC.CHAT.READ_TRANSCRIPT,
     [stringArg(), numberArg({ integer: true, min: 1, optional: true }), stringArg({ optional: true })],
@@ -229,7 +233,7 @@ export function registerChatHandlers(): void {
   // webUtils.getPathForFile, which resolves only files the user dropped or
   // picked; page code can't stage an arbitrary path. Exposing a raw invoke
   // would break this.
-  ipcMain.handle(IPC.CHAT.STAGE_ATTACHMENT, withHostValidatedArgs(
+  handleWithEvent(IPC.CHAT.STAGE_ATTACHMENT,
     [stringArg(), objectArg<StageInput>({ validate: validateStageInput })],
     async (event, agentId, input) => {
       assertTopFrameOfAppWindow(event);
@@ -243,19 +247,16 @@ export function registerChatHandlers(): void {
           if (!input.data.byteLength) throw new Error('The pasted image is empty');
           if (input.data.byteLength > CHAT_IMAGE_MAX_BYTES) throw new Error('Images must be 3.75 MB or smaller');
           if (!sniffImage(input.data)) throw new Error('Only PNG, JPEG, GIF or WebP images can be pasted');
-          const result = await (await import('../services/annex-client')).requestChatImageUpload(target.machine, target.agentId, input.data);
-          assertTopFrameOfAppWindow(event);
-          return { id: result.attachmentId, name: name || 'image', kind: 'image' as const, mimeType: result.mimeType, size: result.bytes, pasted: true };
         }
         // Disk files match local staging: raster images <= 3.75 MB with image capability go to /attachments;
         // everything else (including 0-byte files, disk images > 3.75 MB up to 20 MB, and disk images when
         // images are not allowed) goes to /file-attachments as kind 'file'.
-        if (input.data.byteLength <= CHAT_IMAGE_MAX_BYTES && input.imagesAllowed === true && sniffImage(input.data)) {
-          const result = await (await import('../services/annex-client')).requestChatImageUpload(target.machine, target.agentId, input.data);
-          assertTopFrameOfAppWindow(event);
-          return { id: result.attachmentId, name: name || 'image', kind: 'image' as const, mimeType: result.mimeType, size: result.bytes, pasted: false };
-        }
         const annexClient = await import('../services/annex-client');
+        if (pasted || (input.data.byteLength <= CHAT_IMAGE_MAX_BYTES && input.imagesAllowed === true && sniffImage(input.data))) {
+          const result = await annexClient.requestChatImageUpload(target.machine, target.agentId, input.data);
+          assertTopFrameOfAppWindow(event);
+          return { id: result.attachmentId, name: name || 'image', kind: 'image' as const, mimeType: result.mimeType, size: result.bytes, pasted };
+        }
         const result = name !== undefined
           ? await annexClient.requestChatFileUpload(target.machine, target.agentId, input.data, name)
           : await annexClient.requestChatFileUpload(target.machine, target.agentId, input.data);
@@ -269,8 +270,7 @@ export function registerChatHandlers(): void {
         return stageAttachmentData(agentId, input.data, name);
       }
       throw new Error('Attachment needs a file path or image data');
-    }, IPC.CHAT.STAGE_ATTACHMENT,
-  ));
+    });
 
   // Stored images are named by reference only; main maps it to the agent's media folder.
   handleRich(IPC.CHAT.READ_MEDIA, withValidatedArgs(
@@ -319,30 +319,14 @@ export function registerChatHandlers(): void {
   // answers for any regular file the user can read (#2478), or says why not.
   handleRich(IPC.CHAT.STAT_PATHS, withValidatedArgs(
     [stringArg(), arrayArg(stringArg({ maxLength: 1024 }), { maxLength: MAX_STAT_PATHS })],
-    async (event, agentId, paths) => {
-      assertRichMedia(event);
-      const remote = remoteImageTarget(agentId);
-      if (remote) {
-        const infos = await (await remoteChatFiles()).stat(remote.machine, remote.agentId, paths);
-        assertRichMedia(event);
-        return infos;
-      }
-      return statChatPaths(agentId, paths);
-    },
+    (event, agentId, paths) => readWhereChatRuns(event, agentId,
+      (files, host, id) => files.stat(host, id, paths), () => statChatPaths(agentId, paths)),
   ));
 
   handleRich(IPC.CHAT.READ_FILE_PREVIEW, withValidatedArgs(
     [stringArg(), stringArg({ maxLength: 1024 })],
-    async (event, agentId, filePath) => {
-      assertRichMedia(event);
-      const remote = remoteImageTarget(agentId);
-      if (remote) {
-        const preview = await (await remoteChatFiles()).preview(remote.machine, remote.agentId, filePath);
-        assertRichMedia(event);
-        return preview;
-      }
-      return readChatFilePreview(agentId, filePath);
-    },
+    (event, agentId, filePath) => readWhereChatRuns(event, agentId,
+      (files, host, id) => files.preview(host, id, filePath), () => readChatFilePreview(agentId, filePath)),
   ));
 
   // Local images in agent markdown (#2422): stored as media when they're images, so
@@ -350,16 +334,8 @@ export function registerChatHandlers(): void {
   // Remote chats import on their host (#4668), never from this computer.
   handleRich(IPC.CHAT.IMPORT_LOCAL_IMAGE, withValidatedArgs(
     [stringArg(), stringArg({ maxLength: 1024 })],
-    async (event, agentId, src) => {
-      assertRichMedia(event);
-      const remote = remoteImageTarget(agentId);
-      if (remote) {
-        const imported = await (await remoteChatFiles()).importLocalImage(remote.machine, remote.agentId, src);
-        assertRichMedia(event);
-        return imported;
-      }
-      return importChatImage(agentId, src);
-    },
+    (event, agentId, src) => readWhereChatRuns(event, agentId,
+      (files, host, id) => files.importLocalImage(host, id, src), () => importChatImage(agentId, src)),
   ));
 
   handleRich(IPC.CHAT.FILE_ACTION, withValidatedArgs(
@@ -462,23 +438,20 @@ export function registerChatHandlers(): void {
     [stringArg(), stringArg({ optional: true }), objectArg<AgentRuntimeQuery>({ optional: true, validate: validateRuntimeQuery })],
     getAgentRuntimeInfo);
 
-  ipcMain.handle(IPC.CHAT.GET_RUNTIME_SETTINGS, withHostSender(() => chatRuntimeSettings.getSettings(), IPC.CHAT.GET_RUNTIME_SETTINGS));
+  handleNoArgs(IPC.CHAT.GET_RUNTIME_SETTINGS, () => chatRuntimeSettings.getSettings());
 
   handle(IPC.CHAT.SAVE_RUNTIME_SETTINGS, [objectArg<ChatRuntimeSettings>()], async (settings) => {
     await chatRuntimeSettings.saveSettings(chatRuntimeSettings.cleanRuntimeSettings(settings as Record<string, unknown>));
   });
 
-  ipcMain.handle(IPC.CHAT.RETRY_HANDSHAKE, withHostValidatedArgs(
-    [stringArg(), stringArg()],
-    async (event, projectPath, agentId) => {
-      assertTopFrameOfAppWindow(event, 'Handshake retry is only available from a local Clubhouse window.');
-      const remote = remoteImageTarget(agentId);
-      if (remote) {
-        return (await import('../services/annex-client')).retryRemoteAgentHandshake(remote.machine, remote.agentId);
-      }
-      return retryAgentHandshake(projectPath, agentId);
-    }, IPC.CHAT.RETRY_HANDSHAKE,
-  ));
+  handleWithEvent(IPC.CHAT.RETRY_HANDSHAKE, [stringArg(), stringArg()], async (event, projectPath, agentId) => {
+    assertTopFrameOfAppWindow(event, 'Handshake retry is only available from a local Clubhouse window.');
+    const remote = remoteImageTarget(agentId);
+    if (remote) {
+      return (await import('../services/annex-client')).retryRemoteAgentHandshake(remote.machine, remote.agentId);
+    }
+    return retryAgentHandshake(projectPath, agentId);
+  });
 
   // ── Checkpoints / Changes panel ──
   handle(IPC.CHAT.LIST_CHECKPOINTS, [stringArg()], listTurns);

@@ -1,5 +1,5 @@
 import { widerOrSame, type GrantAction, type GrantTarget } from './agent-grants';
-import { connectionReadSummary, type AgentGrantChanges, type GrantChangeMode } from './agent-grant-changes';
+import { connectionReadSummary, GRANT_MODE_RANK, type AgentGrantChanges, type GrantChangeMode } from './agent-grant-changes';
 
 /**
  * What the Dispatcher teaches in its first conversation (#3048, part of
@@ -112,12 +112,12 @@ const ABILITIES: Readonly<Record<GrantAction, Ability | null>> = {
   'agent.read': { group: 'tracking', verb: 'see the status and output of', noun: 'agent' },
   'agent.observe': {
     group: 'tracking',
-    verb: 'observe activity and Scribe records for',
+    verb: 'observe the activity of',
     noun: 'agent',
     line: (target) => target.kind === 'any'
-      ? 'observe activity and Scribe records for any agent, including time-bounded Scribes'
+      ? 'watch any agent over time with a Scribe that takes notes'
       : target.kind === 'app'
-        ? 'observe app activity and Scribe records, including time-bounded Scribes'
+        ? 'watch agents over time with a Scribe that takes notes'
         : undefined,
   },
   'agent.watch': { group: 'tracking', verb: 'watch turn activity across readable agents', noun: 'app' },
@@ -211,8 +211,6 @@ export interface GrantLike {
   varies?: true;
 }
 
-const RANK: Record<GrantChangeMode, number> = { off: 0, ask: 1, allow: 2 };
-
 /** Memory isn't a grant: the Dispatcher always reads and searches what it remembers. */
 export const MEMORY_LINE = 'remember what we decide, and search what was said before';
 
@@ -242,7 +240,7 @@ function formatCapabilities(grants: readonly GrantLike[]): CapabilityGroup[] {
   // A Wake-on view is a narrower reach of connected agents, so a wider view at least as strong hides it (#5869).
   const ownLine = (g: GrantLike) => typeof ABILITIES[g.action]!.line?.(g.target) === 'string' && !(g.target.kind === 'connected' && g.target.wakeOn);
   const kept = on.filter((g) => ownLine(g) || !on.some((h) => h !== g && h.action === g.action
-    && RANK[h.mode] >= RANK[g.mode]
+    && GRANT_MODE_RANK[h.mode] >= GRANT_MODE_RANK[g.mode]
     && widerOrSame(h.target, g.target) && !widerOrSame(g.target, h.target)));
 
   // Group, then target and mode, in the order ABILITIES lists actions.

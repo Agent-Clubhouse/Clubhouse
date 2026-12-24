@@ -1,6 +1,6 @@
-import { autoCandidateProviders, collectAutoCandidates, collectAutoRoutingCandidate, autoQuotaRefusal, probeAutoAvailability } from './auto-routing-candidates';
+import { autoCandidateProviders, collectAutoRoutingCandidate, autoQuotaRefusal, probeAutoAvailability } from './auto-routing-candidates';
 import { providerAvailabilityForDisplay } from './provider-availability-display';
-import { antigravityAutoQuota, antigravityBucketWindowName, antigravityGroupForModel, poolLabel, poolQuota, quotaPools } from '../../shared/helper-routing';
+import { antigravityAutoQuota, antigravityBucketWindowName, antigravityGroupForModel, parseFiniteMs, poolLabel, poolQuota, quotaPools } from '../../shared/helper-routing';
 export { antigravityAutoQuota };
 import { isHelperAutoRuleChange } from '../../shared/helper-auto-rules';
 import { preparePressure } from './helper-burn-pressure';
@@ -70,6 +70,7 @@ import {
   type ProviderRoutingView,
   type SavedPresets,
 } from '../../shared/helper-routing';
+import { bucketKey } from '../../shared/quota-pace';
 import { isEffortValue } from '../../shared/agent-helpers';
 import { getAllProviders, getProvider } from '../orchestrators';
 import type { OrchestratorId } from '../orchestrators';
@@ -81,7 +82,7 @@ import { mixedPoolSummary } from './provider-quota-summary';
 import { checkHelperEffort, checkHelperModel, modelListFor } from './model-check';
 import { peekHelperCalibrationModel, peekHelperRoutingModel } from './helper-model-catalog';
 import * as orchestrationSettings from './orchestration-settings';
-import { appendSettingsAudit, type SettingsAuditSurface } from './settings-audit';
+import { appendSettingsAudit, type SettingsAuditSurface, type SettingsAuditValue } from './settings-audit';
 import { AUTO_TIERS, decideAutoProvider, type AutoCandidate, type AutoDecision } from './helper-auto-policy';
 import { _resetQuotaPacingForTesting, hasUnusableAntigravityFiveHourBucket, peekQuotaPacingRatio, primaryPacingModelGroup } from './helper-quota-pacing';
 import { _resetHelperAutoStateForTesting, commitAutoDecision, reserveAutoDecision, rotationCursors, settleAutoDecision } from './helper-auto-state';
@@ -92,6 +93,9 @@ import { readProjectAgentDefaults, updateProjectAgentDefaults } from './agent-se
 import type { DurableAgentConfig } from '../../shared/types';
 import { decideControllerHelperAuto, decideHelperAuto, type ResolvedOrchestrationPolicy } from '../../shared/orchestration-policy';
 import { getDispatcherHelpersPath } from './dispatcher/dispatcher-paths';
+import { listenerSet } from '../util/listener-set';
+import { serialQueue } from '../util/serial-queue';
+import { errorText } from '../../shared/error-text';
 
 function errorType(err: unknown): string {
   return err instanceof Error ? err.name : 'unknown';
@@ -158,45 +162,6 @@ async function resolveCell(
   provider: PresetProvider,
   level: AutoLevel,
 ): Promise<{ resolved: ResolvedCell | null; problems: string[] }> {
-  if (isAutoBoundLevel(level)) return resolveBoundCell(provider, level);
-  const difficulty = level;
-  const custom = orchestrationSettings.getPresets()[provider]?.[difficulty];
-  const builtin = BUILTIN_PRESETS[provider][difficulty];
-  const problems: string[] = [];
-  if (custom) {
-    const check = await checkCell(provider, custom);
-    if (check.state !== 'stale') {
-      return {
-        resolved: {
-          cell: custom, source: 'custom_mapping',
-          fallback: check.state === 'unverified' ? 'model_unverified' : 'none',
-          ...(check.message && { warning: check.message }),
-        },
-        problems,
-      };
-    }
-    problems.push(`your saved choice (${check.message})`);
-  }
-  const check = await checkCell(provider, builtin);
-  if (check.state === 'stale') {
-    problems.push(`the default (${check.message})`);
-    return { resolved: null, problems };
-  }
-  return {
-    resolved: {
-      cell: builtin, source: 'builtin_mapping',
-      // A stale saved choice is the bigger thing to say; the warning still carries an unverified one.
-      fallback: custom ? 'builtin_preset' : check.state === 'unverified' ? 'model_unverified' : 'none',
-      ...(check.message && { warning: check.message }),
-    },
-    problems,
-  };
-}
-
-async function resolveBoundCell(
-  provider: PresetProvider,
-  level: 'minimum' | 'maximum',
-): Promise<{ resolved: ResolvedCell | null; problems: string[] }> {
   const custom = orchestrationSettings.getPresets()[provider]?.[level];
   const problems: string[] = [];
   if (custom) {
@@ -211,14 +176,31 @@ async function resolveBoundCell(
         problems,
       };
     }
-    problems.push(`your saved ${level} (${check.message})`);
+    problems.push(`your saved ${isAutoBoundLevel(level) ? level : 'choice'} (${check.message})`);
   }
-  const follows = AUTO_LEVEL_FOLLOWS[level];
-  const followed = await resolveCell(provider, follows);
-  problems.push(...followed.problems.map((p) => `${follows}: ${p}`));
-  if (!followed.resolved) return { resolved: null, problems };
+  if (isAutoBoundLevel(level)) {
+    const follows = AUTO_LEVEL_FOLLOWS[level];
+    const followed = await resolveCell(provider, follows);
+    problems.push(...followed.problems.map((p) => `${follows}: ${p}`));
+    if (!followed.resolved) return { resolved: null, problems };
+    return {
+      resolved: { ...followed.resolved, follows, ...(custom && { fallback: 'builtin_preset' as const }) },
+      problems,
+    };
+  }
+  const builtin = BUILTIN_PRESETS[provider][level];
+  const check = await checkCell(provider, builtin);
+  if (check.state === 'stale') {
+    problems.push(`the default (${check.message})`);
+    return { resolved: null, problems };
+  }
   return {
-    resolved: { ...followed.resolved, follows, ...(custom && { fallback: 'builtin_preset' as const }) },
+    resolved: {
+      cell: builtin, source: 'builtin_mapping',
+      // A stale saved choice is the bigger thing to say; the warning still carries an unverified one.
+      fallback: custom ? 'builtin_preset' : check.state === 'unverified' ? 'model_unverified' : 'none',
+      ...(check.message && { warning: check.message }),
+    },
     problems,
   };
 }
@@ -277,16 +259,6 @@ export async function resolveAutoLevel(provider: string, level: AutoLevel): Prom
   };
 }
 
-/** The provider's minimum level: its cheapest mapped model, for small background steps. */
-export function resolveProviderMinimum(provider: string): Promise<AutoLevelResolution> {
-  return resolveAutoLevel(provider, 'minimum');
-}
-
-/** The provider's maximum level: its strongest mapped model. */
-export function resolveProviderMaximum(provider: string): Promise<AutoLevelResolution> {
-  return resolveAutoLevel(provider, 'maximum');
-}
-
 // ── What a start decides ─────────────────────────────────────────────────
 
 export const AUTO_CLI = 'auto';
@@ -294,8 +266,6 @@ export const AUTO_CLI = 'auto';
 export interface StartPlanRequest {
   /** Whether this orchestrator may use Auto, for `cli: "auto"`. */
   auto?: HelperAutoView;
-  /** Who is asking. Auto doesn't use it: no orchestrator's choice is favored. */
-  orchestratorId?: string;
   cli?: string;
   model?: string;
   effort?: string;
@@ -349,6 +319,10 @@ export type StartPlanResult =
   /** `message` is for the orchestrator. `userReason` follows "because" in what a person who approved the start reads. */
   | { ok: false; code: 'no_valid_mapping' | 'auto_not_supported' | 'auto_off' | 'no_candidate'; message: string; userReason: string; decision?: HelperDecisionRecord };
 
+type StartRefusal = Extract<StartPlanResult, { ok: false }>;
+
+const refusal = (code: StartRefusal['code'], message: string, userReason: string): StartRefusal => ({ ok: false, code, message, userReason });
+
 /**
  * The order is: the request, then a preset (with `difficulty`), then nothing
  * passed, so the CLI's own default. A preset's effort
@@ -364,18 +338,12 @@ export async function planHelperStart(request: StartPlanRequest): Promise<StartP
     if (!request.auto?.effective) return autoOffRefusal(request.auto);
     // Only a difficulty: minimum and maximum (#3044) are mapping levels, not something a start asks for.
     if (!isHelperDifficulty(difficulty)) {
-      return {
-        ok: false,
-        code: 'no_valid_mapping',
-        message: `provider "auto" needs a difficulty: ${HELPER_DIFFICULTIES.join(', ')}.`,
-        userReason: 'it named no difficulty Auto can use.',
-      };
+      return refusal('no_valid_mapping', `provider "auto" needs a difficulty: ${HELPER_DIFFICULTIES.join(', ')}.`, 'it named no difficulty Auto can use.');
     }
     return prepareAuto(request);
   }
-  const namedCli = cli;
-  const provider = namedCli ?? orchestratorCli;
-  const providerSource: HelperRoutingFieldSource = namedCli ? 'request' : 'orchestrator';
+  const provider = cli ?? orchestratorCli;
+  const providerSource: HelperRoutingFieldSource = cli ? 'request' : 'orchestrator';
   let resolvedModel = model;
   let modelSource: HelperRoutingFieldSource = model ? 'request' : 'cli_default';
   let resolvedEffort = effort;
@@ -386,23 +354,16 @@ export async function planHelperStart(request: StartPlanRequest): Promise<StartP
 
   if (validDifficulty) {
     if (!isPresetProvider(provider)) {
-      return {
-        ok: false,
-        code: 'auto_not_supported',
-        message: `${provider ?? 'This CLI'} has no presets, so difficulty can't pick for it. Name a model with list_models instead.`,
-        userReason: `${provider ?? 'its CLI'} has no presets.`,
-      };
+      return refusal('auto_not_supported', `${provider ?? 'This CLI'} has no presets, so difficulty can't pick for it. Name a model with list_models instead.`,
+        `${provider ?? 'its CLI'} has no presets.`);
     }
     if (!resolvedModel) {
       const { resolved, problems } = await resolveCell(provider, validDifficulty);
       if (!resolved) {
-        return {
-          ok: false,
-          code: 'no_valid_mapping',
-          message: `No ${validDifficulty} preset for ${provider} is offered now: ${problems.join('; ')} ` +
+        return refusal('no_valid_mapping',
+          `No ${validDifficulty} preset for ${provider} is offered now: ${problems.join('; ')} ` +
             'Name a model with list_models, or ask the user to update Settings > Smart routing.',
-          userReason: `no ${validDifficulty} preset for ${provider} is offered now. Change it in Settings > Smart routing.`,
-        };
+          `no ${validDifficulty} preset for ${provider} is offered now. Change it in Settings > Smart routing.`);
       }
       resolvedModel = resolved.cell.model;
       modelSource = resolved.source;
@@ -415,24 +376,41 @@ export async function planHelperStart(request: StartPlanRequest): Promise<StartP
     }
   }
 
-  const usedPreset = modelSource === 'custom_mapping' || modelSource === 'builtin_mapping';
+  return namedPlan(request, validDifficulty, {
+    provider,
+    model: resolvedModel,
+    effort: resolvedEffort,
+    source: { provider: providerSource, model: modelSource, effort: effortSource },
+    fallback,
+    warning,
+  });
+}
+
+/** The plan for a CLI the request or its orchestrator named, with or without a preset. */
+function namedPlan(
+  request: Pick<StartPlanRequest, 'cli' | 'model' | 'effort'>,
+  difficulty: HelperDifficulty | null,
+  chosen: Pick<StartPlan, 'provider' | 'model' | 'effort' | 'warning'> & Pick<HelperRouting, 'source' | 'fallback'>,
+): StartPlanResult {
+  const { provider, effort, warning, source, fallback } = chosen;
+  const usedPreset = source.model === 'custom_mapping' || source.model === 'builtin_mapping';
   // 'default' passes no --model, and is saved as no model.
-  const passedModel = resolvedModel && resolvedModel !== 'default' ? resolvedModel : undefined;
+  const model = normalizeRoutedModel(chosen.model);
   return {
     ok: true,
     plan: {
       ...(provider && { provider }),
-      ...(passedModel && { model: passedModel }),
-      ...(resolvedEffort && { effort: resolvedEffort }),
+      ...(model && { model }),
+      ...(effort && { effort }),
       ...(warning && { warning }),
       routing: {
-        mode: validDifficulty ? 'preset' : 'explicit',
+        mode: difficulty ? 'preset' : 'explicit',
         balanced: false,
         decidedAt: new Date().toISOString(),
         policyVersion: HELPER_ROUTING_POLICY_VERSION,
-        requested: { provider: cli ?? null, model: model ?? null, effort: effort ?? null, difficulty: validDifficulty },
-        resolved: { provider: provider ?? null, model: passedModel ?? null, effort: resolvedEffort ?? null, difficulty: validDifficulty },
-        source: { provider: providerSource, model: modelSource, effort: effortSource },
+        requested: { provider: request.cli ?? null, model: request.model ?? null, effort: request.effort ?? null, difficulty },
+        resolved: { provider: provider ?? null, model: model ?? null, effort: effort ?? null, difficulty },
+        source,
         reason: usedPreset ? 'preset_on_cli' : 'explicit_request',
         fallback,
         context: { status: 'none' },
@@ -589,7 +567,7 @@ async function prepareAuto(request: StartPlanRequest): Promise<StartPlanResult> 
   // kick off a single-flight background refresh via the host bridge (no static
   // annex-settings import) while Auto consumes the synchronous in-memory cache.
   triggerSharedPeerForecastRefresh();
-  await collectAutoCandidates(autoCandidateProviders(getProvider), async (provider) => {
+  await Promise.all(autoCandidateProviders(getProvider).map(async (provider) => {
     const isEnabled = enabled.length === 0 || enabled.includes(provider);
     const policySkip = isEnabled ? autoPolicySkip(provider, autoAllowed(provider)) : undefined;
     const candidate = await collectAutoRoutingCandidate({
@@ -631,7 +609,7 @@ async function prepareAuto(request: StartPlanRequest): Promise<StartPlanResult> 
       const reason = candidate.refusalReason;
       if (reason !== 'incompatible_access' && reason !== 'incompatible_runtime') skipped[provider] = reason;
     }
-  });
+  }));
   // A stable order for what's shown. The choice doesn't depend on it.
   options.sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
   const usable = options.filter((o) => o.quota.state !== 'exhausted' && o.quota.state !== 'near_limit');
@@ -660,7 +638,7 @@ function noCandidate(
   options: readonly AutoOption[],
   orchestratorCli: string | undefined,
   context: { now?: number; load?: Readonly<Record<string, AutoLoad>>; decision?: AutoDecision; cooldownCleared?: Readonly<Record<string, QuotaCooldownClearReason>>; keySkipped?: Readonly<Record<string, HelperRoutingSkip>>; poolSkips?: readonly PoolSkip[] } = {},
-): Extract<StartPlanResult, { ok: false }> {
+): StartRefusal {
   // By provider for the record; by name (a provider, or a provider's pool) for the words.
   const all = { ...skipped };
   const named: Record<string, HelperRoutingSkip> = { ...skipped };
@@ -705,20 +683,16 @@ export interface AutoLoad {
 }
 
 const percentBp = (percent: number | null | undefined): number | undefined => (typeof percent === 'number' && Number.isFinite(percent) ? Math.round(percent * 100) : undefined);
-const epochOf = (iso: string | null | undefined): number | undefined => {
-  const ms = iso ? Date.parse(iso) : NaN;
-  return Number.isFinite(ms) ? ms : undefined;
-};
 
 function decisionWindow(name: DecisionQuotaWindow['name'], window: QuotaWindowView): DecisionQuotaWindow {
   const usedBp = percentBp(window.usedPercent);
-  const resetsAtMs = epochOf(window.resetsAt);
+  const resetsAtMs = parseFiniteMs(window.resetsAt);
   return { name, ...(usedBp !== undefined && { usedBp }), ...(resetsAtMs !== undefined && { resetsAtMs }), ...(window.limitReached && { limitReached: true }) };
 }
 
 /** A quota view as the decision record keeps it: basis points and epoch ms, with nothing unavailable filled in. */
 function recordQuota(quota: QuotaView, model: string): DecisionQuota {
-  const asOfMs = epochOf(quota.asOf);
+  const asOfMs = parseFiniteMs(quota.asOf);
   const windows = [
     ...(quota.weekly ? [decisionWindow('weekly', quota.weekly)] : []),
     ...(quota.fiveHour ? [decisionWindow('fiveHour', quota.fiveHour)] : []),
@@ -796,11 +770,7 @@ function autoDecisionRecord(args: {
       ...(evaluation?.tier && { tier: AUTO_TIERS.indexOf(evaluation.tier) }),
       ...(evaluation && {
         score: {
-          basis: evaluation.score.basis,
-          ...(evaluation.score.weeklyUsedBp !== undefined && { weeklyUsedBp: evaluation.score.weeklyUsedBp }),
-          ...(evaluation.score.cyclePhaseBp !== undefined && { cyclePhaseBp: evaluation.score.cyclePhaseBp }),
-          ...(evaluation.score.targetBp !== undefined && { targetBp: evaluation.score.targetBp }),
-          ...(evaluation.score.pressureBp !== undefined && { pressureBp: evaluation.score.pressureBp }),
+          ...evaluation.score,
           ...(evaluation.rank !== undefined && { rank: evaluation.rank }),
         },
       }),
@@ -950,7 +920,7 @@ export function decideAutoPlan(plan: StartPlan, load: Readonly<Record<string, Au
   const weeklyHistoryKeyFor = (o: AutoOption, pool: string): string => {
     if (providerDescriptor(o.provider)?.helperRouting.quotaPools && o.quota.buckets?.length) {
       const weeklyBucket = o.quota.buckets.find((b) => b.group === pool && antigravityBucketWindowName(b.window) === 'week');
-      if (weeklyBucket) return `bucket:${weeklyBucket.group}|${weeklyBucket.window}|${weeklyBucket.bucket}`;
+      if (weeklyBucket) return bucketKey(weeklyBucket.group, weeklyBucket.window, weeklyBucket.bucket);
     }
     return 'weekly';
   };
@@ -975,9 +945,9 @@ export function decideAutoPlan(plan: StartPlan, load: Readonly<Record<string, Au
     const modelGroup = o.pool ?? primaryPacingModelGroup(o.provider, o.quota, modelForGroup);
     const pacingRatio = fiveHour ? peekQuotaPacingRatio(o.provider, planIdentity?.plan, modelGroup, now) : undefined;
     const weeklyUsedBp = percentBp(weekly?.usedPercent);
-    const weeklyResetsAtMs = epochOf(weekly?.resetsAt) ?? null;
+    const weeklyResetsAtMs = parseFiniteMs(weekly?.resetsAt) ?? null;
     const fiveHourUsedBp = percentBp(fiveHour?.usedPercent);
-    const fiveHourResetsAtMs = epochOf(fiveHour?.resetsAt) ?? null;
+    const fiveHourResetsAtMs = parseFiniteMs(fiveHour?.resetsAt) ?? null;
     const reserveProvider = AUTO_RESERVE_PROVIDERS.find((p) => p === o.provider);
     const reserveCeilingBp = budgetRules && budgetRules.mode !== 'invalid' && reserveProvider
       ? 10_000 - autoReserve(budgetRules.reserves, reserveProvider) * 100
@@ -985,7 +955,7 @@ export function decideAutoPlan(plan: StartPlan, load: Readonly<Record<string, Au
     const burnForecast = !o.untried && weeklyUsedBp !== undefined && o.quota.state !== 'unknown'
       ? (() => {
         const windowKey = weeklyHistoryKeyFor(o, modelGroup);
-        const samples = typeof quotaHistoryV2 === 'function' ? quotaHistoryV2(o.provider)[windowKey] ?? [] : [];
+        const samples = quotaHistoryV2(o.provider)[windowKey] ?? [];
         const localCounts = peekLocalActivePoolCounts(o.provider, modelGroup, o.quota);
         const localBurn = computeBurnDecomposition({
           provider: o.provider,
@@ -1000,7 +970,7 @@ export function decideAutoPlan(plan: StartPlan, load: Readonly<Record<string, Au
           activeHelperCount: Math.max(localCounts.helperActive, total(o.provider)),
         });
         const configuredPeers = peekCachedPeerForecastsForProvider(o.provider, now);
-        const aggregated = aggregateLocalAndPeerForecasts({
+        return aggregateLocalAndPeerForecasts({
           local: localBurn,
           localCalibrationPlan: planIdentity?.plan ?? null,
           ...(fiveHourUsedBp !== undefined && {
@@ -1013,25 +983,6 @@ export function decideAutoPlan(plan: StartPlan, load: Readonly<Record<string, Au
           configuredPeers,
           now,
         });
-        return {
-          pool: aggregated.pool,
-          confidence: aggregated.confidence,
-          effectiveUsedBp: aggregated.effectiveUsedBp,
-          ...(aggregated.effectiveFiveHourUsedBp !== undefined && { effectiveFiveHourUsedBp: aggregated.effectiveFiveHourUsedBp }),
-          ...(aggregated.peerLimitReached && { peerLimitReached: true }),
-          activeFixedCount: aggregated.activeFixedCount,
-          ...(aggregated.unknownFixedBaseline && { unknownFixedBaseline: true }),
-          localFixedRateBpPerHr: aggregated.localFixedRateBpPerHr,
-          localHelperRateBpPerHr: aggregated.localHelperRateBpPerHr,
-          localResidualRateBpPerHr: aggregated.localResidualRateBpPerHr,
-          localTotalRateBpPerHr: aggregated.localTotalRateBpPerHr,
-          combinedFixedRateBpPerHr: aggregated.combinedFixedRateBpPerHr,
-          combinedTotalRateBpPerHr: aggregated.combinedTotalRateBpPerHr,
-          combinedActiveHelperLoad: aggregated.combinedActiveHelperLoad,
-          peerCoverage: aggregated.peerCoverage,
-          matchedPeerCount: aggregated.matchedPeerCount,
-          ...(aggregated.mismatchedPeerCount > 0 && { mismatchedPeerCount: aggregated.mismatchedPeerCount }),
-        };
       })()
       : undefined;
     return {
@@ -1137,15 +1088,7 @@ export type AutoHelperWakeBeforeCommitResult = { ok: true } | { ok: false; reaso
 export type AutoHelperWakeResult =
   | { action: 'skip' }
   | { action: 'stay' }
-  | {
-    action: 'rerouted';
-    provider: OrchestratorId;
-    model?: string;
-    effort?: string;
-    cliChanged: boolean;
-    routing: HelperRouting;
-    decision?: HelperDecisionRecord;
-  }
+  | ({ action: 'rerouted'; decision?: HelperDecisionRecord } & AutoHelperWakeBeforeCommit)
   | { action: 'fallback'; reason: string; detail?: string };
 
 export interface AutoHelperWakeRequest {
@@ -1158,7 +1101,6 @@ export interface AutoHelperWakeRequest {
   getLoad: () => Promise<Record<string, AutoLoad>>;
   /** Serializes the decision under the same start lock used by start_helper. */
   withLock: <T>(fn: () => Promise<T>) => Promise<T>;
-  orchestratorId?: string;
   orchestratorCli?: string;
   /** Runs inside the lock before committing the reservation; returning ok:false or throwing falls back cleanly. */
   beforeCommit?: (next: AutoHelperWakeBeforeCommit) => Promise<AutoHelperWakeBeforeCommitResult>;
@@ -1181,12 +1123,11 @@ function normalizeRoutedModel(model: string | null | undefined): string | undefi
 export async function evaluateAutoHelperWake(request: AutoHelperWakeRequest): Promise<AutoHelperWakeResult> {
   const { helper } = request;
   if (helper.routing?.mode !== 'auto') return { action: 'skip' };
+  const fallback = (reason: string, detail?: string): AutoHelperWakeResult => ({ action: 'fallback', reason, detail });
 
   try {
     const difficulty = helper.routing?.requested?.difficulty ?? helper.routing?.resolved?.difficulty;
-    if (!isHelperDifficulty(difficulty)) {
-      return { action: 'fallback', reason: 'missing_difficulty', detail: 'Saved Auto routing has no valid difficulty.' };
-    }
+    if (!isHelperDifficulty(difficulty)) return fallback('missing_difficulty', 'Saved Auto routing has no valid difficulty.');
     const taskProfile = helper.routing?.taskProfile;
     const auto = await request.readAuto();
     const planned = await planHelperStart({
@@ -1194,33 +1135,24 @@ export async function evaluateAutoHelperWake(request: AutoHelperWakeRequest): Pr
       difficulty,
       ...(taskProfile && { taskProfile }),
       projectPath: request.projectPath,
-      orchestratorId: request.orchestratorId,
       orchestratorCli: request.orchestratorCli,
       auto,
     });
-    if (planned.ok === false) {
-      return { action: 'fallback', reason: planned.code, detail: planned.message };
-    }
-    if (!planned.plan?.pendingAuto) {
-      return { action: 'fallback', reason: 'no_pending_auto', detail: 'Auto planning produced no pending candidates.' };
-    }
+    if (planned.ok === false) return fallback(planned.code, planned.message);
+    if (!planned.plan?.pendingAuto) return fallback('no_pending_auto', 'Auto planning produced no pending candidates.');
     const pendingPlan = planned.plan;
 
     return await request.withLock(async (): Promise<AutoHelperWakeResult> => {
       const still = await request.readAuto();
       if (!still.effective) {
         const off = autoOffRefusal(still);
-        return { action: 'fallback', reason: off.code, detail: off.message };
+        return fallback(off.code, off.message);
       }
       const load = await request.getLoad();
       const decisionNow = request.now ?? Date.now();
       const decided = decideAutoPlan(pendingPlan, load, decisionNow);
-      if (decided.ok === false) {
-        return { action: 'fallback', reason: decided.code, detail: decided.message };
-      }
-      if (!decided.plan?.provider) {
-        return { action: 'fallback', reason: 'no_candidate', detail: 'Auto chose no provider.' };
-      }
+      if (decided.ok === false) return fallback(decided.code, decided.message);
+      if (!decided.plan?.provider) return fallback('no_candidate', 'Auto chose no provider.');
 
       const decisionId = decided.plan.decision?.decisionId;
       const nextProvider = decided.plan.provider as OrchestratorId;
@@ -1236,46 +1168,38 @@ export async function evaluateAutoHelperWake(request: AutoHelperWakeRequest): Pr
         return { action: 'stay' };
       }
 
-      const reroutedRouting: HelperRouting = { ...decided.plan.routing, reason: 'rerouted_on_wake' };
       const reroutedDecision: HelperDecisionRecord | undefined = decided.plan.decision
         ? { ...decided.plan.decision, reason: 'rerouted_on_wake' }
         : undefined;
 
-      if (request.beforeCommit) {
-        let checked: AutoHelperWakeBeforeCommitResult;
-        try {
-          checked = await request.beforeCommit({
-            provider: nextProvider,
-            ...(nextModel && { model: nextModel }),
-            ...(nextEffort && { effort: nextEffort }),
-            cliChanged,
-            routing: reroutedRouting,
-          });
-        } catch (err) {
-          // telemetry-exempt: returned as fallback reason and logged by caller; wake continues on saved choice
-          if (decisionId) settleAutoDecision(decisionId, 'creation_refused');
-          return { action: 'fallback', reason: 'commit_failed', detail: err instanceof Error ? err.message : String(err) };
-        }
-        if (checked.ok === false) {
-          if (decisionId) settleAutoDecision(decisionId, 'creation_refused');
-          return { action: 'fallback', reason: checked.reason, detail: checked.detail };
-        }
-      }
-
-      if (decisionId) commitAutoDecision(decisionId, helper.id, decisionNow);
-      return {
-        action: 'rerouted',
+      const next: AutoHelperWakeBeforeCommit = {
         provider: nextProvider,
         ...(nextModel && { model: nextModel }),
         ...(nextEffort && { effort: nextEffort }),
         cliChanged,
-        routing: reroutedRouting,
-        ...(reroutedDecision && { decision: reroutedDecision }),
+        routing: { ...decided.plan.routing, reason: 'rerouted_on_wake' },
       };
+
+      if (request.beforeCommit) {
+        let checked: AutoHelperWakeBeforeCommitResult;
+        try {
+          checked = await request.beforeCommit(next);
+        } catch (err) {
+          // telemetry-exempt: returned as fallback reason and logged by caller; wake continues on saved choice
+          checked = { ok: false, reason: 'commit_failed', detail: errorText(err) };
+        }
+        if (checked.ok === false) {
+          if (decisionId) settleAutoDecision(decisionId, 'creation_refused');
+          return fallback(checked.reason, checked.detail);
+        }
+      }
+
+      if (decisionId) commitAutoDecision(decisionId, helper.id, decisionNow);
+      return { action: 'rerouted', ...next, ...(reroutedDecision && { decision: reroutedDecision }) };
     });
   } catch (err) {
     // telemetry-exempt: returned as fallback reason and logged by caller; wake continues on saved choice
-    return { action: 'fallback', reason: 'routing_error', detail: err instanceof Error ? err.message : String(err) };
+    return fallback('routing_error', errorText(err));
   }
 }
 
@@ -1285,143 +1209,60 @@ export async function evaluateAutoHelperWake(request: AutoHelperWakeRequest): Pr
  * (`easy`, `medium`, `hard`) and internal Clubhouse levels (`minimum`, `maximum`
  * via `resolveAutoLevel`).
  */
-export interface ControllerHelperStartPlanRequest {
-  orchestratorId?: string;
-  cli?: string;
-  model?: string;
-  effort?: string;
-  difficulty?: string;
-  /** Internal Clubhouse Auto level (`minimum`, `easy`, `medium`, `hard`, `maximum`) for controller helpers (e.g. scribes at `minimum`, judges at `maximum`). */
+export interface ControllerHelperStartPlanRequest extends Omit<StartPlanRequest, 'auto' | 'projectPath'> {
+  /** Internal Clubhouse Auto level (`minimum`, `easy`, `medium`, `hard`, `maximum`) for controller helpers (call summaries at `minimum`). */
   autoLevel?: AutoLevel;
-  taskProfile?: HelperTaskProfile;
-  requireHeadless?: boolean;
-  orchestratorCli?: string;
   /** Optional registered target project path; omitted for non-project controller helpers. */
   projectPath?: string;
 }
 
 export async function planControllerHelperStart(request: ControllerHelperStartPlanRequest): Promise<StartPlanResult> {
-  const { cli, model, effort, difficulty, autoLevel, orchestratorCli, orchestratorId, taskProfile, requireHeadless, projectPath } = request;
+  const { cli, model, effort, difficulty, autoLevel, orchestratorCli, taskProfile, requireHeadless, projectPath } = request;
   const effectiveProjectPath = projectPath ?? getDispatcherHelpersPath();
 
   if (autoLevel !== undefined) {
     if (!isAutoLevel(autoLevel)) {
-      return {
-        ok: false,
-        code: 'no_valid_mapping',
-        message: `${String(autoLevel)} isn't an Auto level. Use one of ${AUTO_LEVELS.join(', ')}.`,
-        userReason: 'it named no Auto level Clubhouse can use.',
-      };
+      return refusal('no_valid_mapping', `${String(autoLevel)} isn't an Auto level. Use one of ${AUTO_LEVELS.join(', ')}.`, 'it named no Auto level Clubhouse can use.');
     }
+    const baseDifficulty: HelperDifficulty = isAutoBoundLevel(autoLevel) ? AUTO_LEVEL_FOLLOWS[autoLevel] : autoLevel;
     if (cli === AUTO_CLI) {
       const auto = await readHelperAuto({ dispatcherController: true, ...(projectPath && { projectPath }) });
-      const baseDifficulty: HelperDifficulty = isAutoBoundLevel(autoLevel) ? AUTO_LEVEL_FOLLOWS[autoLevel] : autoLevel;
       const planned = await planHelperStart({
-        cli: AUTO_CLI,
-        difficulty: baseDifficulty,
-        auto,
-        projectPath: effectiveProjectPath,
-        orchestratorId,
-        orchestratorCli,
-        taskProfile,
-        requireHeadless,
+        cli: AUTO_CLI, difficulty: baseDifficulty, auto, projectPath: effectiveProjectPath, orchestratorCli, taskProfile, requireHeadless,
       });
       if (!planned.ok || !planned.plan?.pendingAuto || !isAutoBoundLevel(autoLevel)) return planned;
-      const resolvedOptions: AutoOption[] = [];
-      const skipped = { ...planned.plan.pendingAuto.skipped };
-      for (const option of planned.plan.pendingAuto.options) {
-        const bound = await resolveAutoLevel(option.provider, autoLevel);
-        if (bound.ok === false) {
-          skipped[option.provider] = bound.code;
-          continue;
-        }
-        resolvedOptions.push({
-          ...option,
-          cell: {
-            cell: { model: bound.model, effort: bound.effort },
-            source: bound.source,
-            fallback: bound.fallback,
-            ...(bound.follows && { follows: bound.follows }),
-            ...(bound.warning && { warning: bound.warning }),
-          },
-        });
+      const pending = planned.plan.pendingAuto;
+      const options: AutoOption[] = [];
+      const skipped = { ...pending.skipped };
+      for (const option of pending.options) {
+        const { resolved } = await resolveCell(option.provider, autoLevel);
+        if (resolved) options.push({ ...option, cell: resolved });
+        else skipped[option.provider] = 'no_valid_mapping';
       }
-      if (resolvedOptions.length === 0) {
-        return noCandidate(baseDifficulty, skipped, [], orchestratorCli, {
-          ...(planned.plan.pendingAuto.cooldownCleared && { cooldownCleared: planned.plan.pendingAuto.cooldownCleared }),
-        });
+      if (options.length === 0) {
+        return noCandidate(baseDifficulty, skipped, [], orchestratorCli, { ...(pending.cooldownCleared && { cooldownCleared: pending.cooldownCleared }) });
       }
-      return {
-        ok: true,
-        plan: {
-          ...planned.plan,
-          pendingAuto: {
-            ...planned.plan.pendingAuto,
-            options: resolvedOptions,
-            skipped,
-          },
-        },
-      };
+      return { ok: true, plan: { ...planned.plan, pendingAuto: { ...pending, options, skipped } } };
     }
 
     const provider = cli ?? orchestratorCli;
     const providerSource: HelperRoutingFieldSource = cli ? 'request' : 'orchestrator';
-    if (!provider) {
-      return {
-        ok: false,
-        code: 'auto_not_supported',
-        message: 'No CLI was named for this controller helper Auto level.',
-        userReason: 'no CLI was named.',
-      };
-    }
+    if (!provider) return refusal('auto_not_supported', 'No CLI was named for this controller helper Auto level.', 'no CLI was named.');
     const resolved = await resolveAutoLevel(provider, autoLevel);
-    if (resolved.ok === false) {
-      return {
-        ok: false,
-        code: resolved.code,
-        message: resolved.message,
-        userReason: resolved.message,
-      };
-    }
-    const resolvedDifficulty: HelperDifficulty = isAutoBoundLevel(autoLevel) ? AUTO_LEVEL_FOLLOWS[autoLevel] : autoLevel;
-    const passedModel = resolved.model !== 'default' ? resolved.model : undefined;
-    const resolvedEffort = effort ?? resolved.effort ?? undefined;
-    const effortSource: HelperRoutingFieldSource = effort ? 'request' : resolved.effort ? resolved.source : 'cli_default';
-    return {
-      ok: true,
-      plan: {
-        provider: resolved.provider,
-        ...(passedModel && { model: passedModel }),
-        ...(resolvedEffort && { effort: resolvedEffort }),
-        ...(resolved.warning && { warning: resolved.warning }),
-        routing: {
-          mode: 'preset',
-          balanced: false,
-          decidedAt: new Date().toISOString(),
-          policyVersion: HELPER_ROUTING_POLICY_VERSION,
-          requested: { provider: cli ?? null, model: model ?? null, effort: effort ?? null, difficulty: resolvedDifficulty },
-          resolved: { provider: resolved.provider, model: passedModel ?? null, effort: resolvedEffort ?? null, difficulty: resolvedDifficulty },
-          source: { provider: providerSource, model: resolved.source, effort: effortSource },
-          reason: 'preset_on_cli',
-          fallback: resolved.fallback,
-          context: { status: 'none' },
-        },
-      },
-    };
+    if (resolved.ok === false) return refusal(resolved.code, resolved.message, resolved.message);
+    return namedPlan(request, baseDifficulty, {
+      provider: resolved.provider,
+      model: resolved.model,
+      effort: effort ?? resolved.effort ?? undefined,
+      source: { provider: providerSource, model: resolved.source, effort: effort ? 'request' : resolved.effort ? resolved.source : 'cli_default' },
+      fallback: resolved.fallback,
+      warning: resolved.warning,
+    });
   }
 
   const auto = cli === AUTO_CLI ? await readHelperAuto({ dispatcherController: true, ...(projectPath && { projectPath }) }) : undefined;
   return planHelperStart({
-    cli,
-    model,
-    effort,
-    difficulty,
-    taskProfile,
-    requireHeadless,
-    orchestratorId,
-    orchestratorCli,
-    projectPath: effectiveProjectPath,
-    ...(auto && { auto }),
+    cli, model, effort, difficulty, taskProfile, requireHeadless, orchestratorCli, projectPath: effectiveProjectPath, ...(auto && { auto }),
   });
 }
 
@@ -1439,30 +1280,25 @@ export async function readHelperAuto(context: {
 } = {}): Promise<HelperAutoView> {
   const app = orchestrationSettings.getAutoHelpers();
   const { projectPath, agent, dispatcher, dispatcherController } = context;
-  if (dispatcherController) {
-    const projectOff = projectPath ? (await readProjectAgentDefaults(projectPath)).helperAuto === 'off' : false;
-    return {
-      ...decideControllerHelperAuto({ app, projectOff }),
-      scopes: {
-        app: { value: app, editable: true },
-        ...(projectPath && { project: { value: projectOff ? 'off' as const : null, choices: ['off', null] as ['off', null], editable: true } }),
-        agent: { value: null, editable: false },
-      },
-    };
-  }
-  if (dispatcher) {
+  if (dispatcher && !dispatcherController) {
     // The Dispatcher chat doesn't start helpers, and nothing here is its to change.
     return { effective: false, source: 'dispatcher_locked', reason: 'dispatcher_locked', scopes: { app: { value: app, editable: false }, agent: { value: null, editable: false } } };
   }
   const projectOff = projectPath ? (await readProjectAgentDefaults(projectPath)).helperAuto === 'off' : false;
+  const appAndProject = {
+    app: { value: app, editable: true },
+    ...(projectPath && { project: { value: projectOff ? 'off' as const : null, choices: ['off', null] as ['off', null], editable: true } }),
+  };
+  if (dispatcherController) {
+    return { ...decideControllerHelperAuto({ app, projectOff }), scopes: { ...appAndProject, agent: { value: null, editable: false } } };
+  }
   const policy = agent?.policy;
   // Its own switch, MCP or not. A saved value comes back with MCP, and clearing or turning it off still works without.
   const stored = agent?.config.orchestration?.autoHelpers ?? null;
   return {
     ...decideHelperAuto({ app, projectOff, ...(policy && { policy }) }),
     scopes: {
-      app: { value: app, editable: true },
-      ...(projectPath && { project: { value: projectOff ? 'off' as const : null, choices: ['off', null] as ['off', null], editable: true } }),
+      ...appAndProject,
       ...(agent && {
         // Personas were retired (#2901): always null, kept for clients that read it.
         persona: { value: null, editable: false as const },
@@ -1473,9 +1309,9 @@ export async function readHelperAuto(context: {
 }
 
 /** The refusal for `cli: "auto"` while it's off, saying why. */
-export function autoOffRefusal(auto: HelperAutoView | undefined): Extract<StartPlanResult, { ok: false }> {
+export function autoOffRefusal(auto: HelperAutoView | undefined): StartRefusal {
   const why = routingLabel('autoOff', auto?.reason ?? 'not_enabled');
-  return { ok: false, code: 'auto_off', message: `Smart routing is off for you: ${why}. Name a CLI, or ask the user to turn it on.`, userReason: `Smart routing is off: ${why}.` };
+  return refusal('auto_off', `Smart routing is off for you: ${why}. Name a CLI, or ask the user to turn it on.`, `Smart routing is off: ${why}.`);
 }
 
 // ── The settings ─────────────────────────────────────────────────────────
@@ -1484,13 +1320,11 @@ export function autoOffRefusal(auto: HelperAutoView | undefined): Extract<StartP
 let stateEpoch = 0;
 let lastStateSignature: string | null = null;
 
-type ChangeListener = (revision: string) => void;
-const listeners = new Set<ChangeListener>();
+const listeners = listenerSet<[revision: string]>((err) => {
+  appLog('core:mcp', 'warn', 'A helper routing listener failed', { meta: { error: errorType(err) } });
+});
 
-export function onHelperRoutingChanged(listener: ChangeListener): () => void {
-  listeners.add(listener);
-  return () => { listeners.delete(listener); };
-}
+export const onHelperRoutingChanged = listeners.on;
 
 let lastEmitted: string | null = null;
 
@@ -1498,14 +1332,7 @@ function emitChanged(): void {
   const revision = helperRoutingRevision();
   if (revision === lastEmitted) return;
   lastEmitted = revision;
-  for (const listener of listeners) {
-    try {
-      listener(revision);
-    } catch (err) {
-      // telemetry-exempt: logged; one listener doesn't stop the others
-      appLog('core:mcp', 'warn', 'A helper routing listener failed', { meta: { error: errorType(err) } });
-    }
-  }
+  listeners.emit(revision);
 }
 
 /** For the snapshot: a saved value or a cell's state changed since a client last looked. Reads nothing from a CLI. */
@@ -1696,7 +1523,7 @@ function cellText(cell: PresetCell | undefined): string | null {
 }
 
 /** Writes run one at a time, so two can't both pass the revision check. */
-let writeChain: Promise<unknown> = Promise.resolve();
+let writes = serialQueue();
 /** A project write made here, which moves the revision itself. */
 let ownProjectWrites = 0;
 
@@ -1762,9 +1589,7 @@ export function updateHelperPresets(update: HelperRoutingUpdate, origin: PresetW
   const release: () => void = !origin.projectPath && isAutoBudgetPolicy(update?.autoBudgetPolicy)
     && savedPartOf(update.revision) === orchestrationSettings.getPresetsRevision()
     ? orchestrationSettings.stageAutoBudgetRestriction(update.autoBudgetPolicy) : () => undefined;
-  const run = writeChain.catch((): undefined => undefined).then(() => writePresets(update, origin)).finally(release);
-  writeChain = run.catch((): undefined => undefined);
-  return run;
+  return writes(() => writePresets(update, origin).finally(release));
 }
 
 async function writePresets(update: HelperRoutingUpdate, { surface, projectPath }: PresetWriteOrigin): Promise<HelperRoutingSettings> {
@@ -1792,6 +1617,8 @@ async function writePresets(update: HelperRoutingUpdate, { surface, projectPath 
     if (err instanceof HelperRoutingError) return refuse(err);
     throw err;
   }
+  const audit = (key: string, before: SettingsAuditValue, after: SettingsAuditValue, scope: 'app' | 'project' = 'app') =>
+    appendSettingsAudit({ surface, scope, key, before, after, outcome: 'ok' });
   const stale = async () => refuse(new HelperRoutingError(
     'helper_routing_stale',
     'These presets changed since this page loaded. Check the new values and make your change again.',
@@ -1816,8 +1643,7 @@ async function writePresets(update: HelperRoutingUpdate, { surface, projectPath 
     if (change.operation !== 'delete') next.push({ id: existing?.id ?? randomUUID(), createdAtMs: existing?.createdAtMs ?? Date.now(),
       provider: change.provider, startMs: change.startMs, endMs: change.endMs, zone: change.zone });
     await orchestrationSettings.saveHelperAutoRules(next);
-    await appendSettingsAudit({ surface, scope: 'app', key: 'helper_auto.rules',
-      before: JSON.stringify(before), after: JSON.stringify(next), outcome: 'ok' });
+    await audit('helper_auto.rules', JSON.stringify(before), JSON.stringify(next));
   }
   if (update.auto !== undefined) {
     if (projectPath) {
@@ -1835,26 +1661,25 @@ async function writePresets(update: HelperRoutingUpdate, { surface, projectPath 
         ownProjectWrites--;
       }
       await orchestrationSettings.bumpPresetsRevision();
-      await appendSettingsAudit({ surface, scope: 'project', key: 'helper_auto', before, after: update.auto === 'off' ? 'off' : null, outcome: 'ok' });
+      await audit('helper_auto', before, update.auto === 'off' ? 'off' : null, 'project');
     } else {
       const before = orchestrationSettings.getAutoHelpers();
       await orchestrationSettings.saveAutoHelpers(update.auto === true);
-      await appendSettingsAudit({ surface, scope: 'app', key: 'helper_auto', before, after: update.auto === true, outcome: 'ok' });
+      await audit('helper_auto', before, update.auto === true);
     }
   }
   if (update.copilotAuto !== undefined) {
     const before = orchestrationSettings.getCopilotAuto();
     await orchestrationSettings.saveCopilotAuto(update.copilotAuto);
-    await appendSettingsAudit({ surface, scope: 'app', key: 'helper_auto.copilot-cli', before, after: update.copilotAuto, outcome: 'ok' });
+    await audit('helper_auto.copilot-cli', before, update.copilotAuto);
   }
   if (update.autoBudgetPolicy !== undefined) {
-    const before = orchestrationSettings.getAutoBudgetSetting();
+    const saved = orchestrationSettings.getAutoBudgetSetting();
+    const before = saved && saved !== 'invalid' ? saved : null;
     await orchestrationSettings.saveAutoBudgetPolicy(update.autoBudgetPolicy);
-    await appendSettingsAudit({ surface, scope: 'app', key: 'helper_auto.budget.enabled',
-      before: before && before !== 'invalid' ? before.enabled : null, after: update.autoBudgetPolicy.enabled, outcome: 'ok' });
+    await audit('helper_auto.budget.enabled', before ? before.enabled : null, update.autoBudgetPolicy.enabled);
     for (const provider of AUTO_RESERVE_PROVIDERS) {
-      await appendSettingsAudit({ surface, scope: 'app', key: `helper_auto.budget.${provider}`,
-        before: before && before !== 'invalid' ? before.reserves[provider] : null, after: update.autoBudgetPolicy.reserves[provider], outcome: 'ok' });
+      await audit(`helper_auto.budget.${provider}`, before ? before.reserves[provider] : null, update.autoBudgetPolicy.reserves[provider]);
     }
   }
   if (projectPath || (!update.cells?.length && !update.reset)) {
@@ -1893,7 +1718,7 @@ async function writePresets(update: HelperRoutingUpdate, { surface, projectPath 
  */
 setRoutingPolicyListener(() => {
   if (ownProjectWrites > 0) return;
-  writeChain = writeChain.catch((): undefined => undefined).then(async () => {
+  void writes(async () => {
     await orchestrationSettings.bumpPresetsRevision();
     emitChanged();
   }).catch((err: unknown) => {
@@ -1904,7 +1729,7 @@ setRoutingPolicyListener(() => {
 
 /** For testing: wait for writes and revision moves to settle. */
 export function _settleHelperRoutingForTesting(): Promise<unknown> {
-  return writeChain;
+  return writes.settled();
 }
 
 /** For testing. */
@@ -1915,6 +1740,6 @@ export function _resetHelperRoutingForTesting(): void {
   _resetHelperAutoStateForTesting();
   _resetQuotaPacingForTesting();
   untriedTrials.clear();
-  writeChain = Promise.resolve();
+  writes = serialQueue();
   listeners.clear();
 }

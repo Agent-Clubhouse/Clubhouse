@@ -38,3 +38,13 @@ export function encodeSavedPairings(rows: AnnexPeer[]): string {
     return { ...result, ...(value && { [field]: value }) };
   }), null, 2);
 }
+/** Saved rows under each identity, whatever the case it was saved in. */
+export function rowsByIdentity(rows: readonly AnnexPeer[]): Map<string, AnnexPeer[]> {
+  const out = new Map<string, AnnexPeer[]>();
+  for (const row of rows) {
+    if (typeof row.fingerprint !== 'string') continue;
+    const key = row.fingerprint.toLowerCase();
+    out.set(key, [...(out.get(key) ?? []), row]);
+  }
+  return out;
+}

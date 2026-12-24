@@ -27,6 +27,7 @@ import { findDisposeRequest, listDisposeRequests, updateDisposeRequestChecks } f
 import { disposeHelperForUser, reportDisposeDecision, sleepDisposeRequest, workAtRisk } from './helper-dispose-decisions';
 import { approveHelperStart, declineHelperStart } from './clubhouse-mcp/tools/helper-tools';
 import * as agentConfig from './agent-config';
+import { samePath } from '../util/same-path';
 
 /** Refusals from routing, before anything is created (#2671). */
 const DEFINITE_REFUSALS = new Set(['no_valid_mapping', 'no_candidate', 'auto_off', 'auto_not_supported']);
@@ -35,12 +36,6 @@ const DEFINITE_REFUSALS = new Set(['no_valid_mapping', 'no_candidate', 'auto_off
 const UNNAMED_ORCHESTRATOR = 'An orchestrator';
 
 export interface HelperRequestProject { id: string; path: string; name?: string; displayName?: string }
-
-function samePath(a: string, b: string): boolean {
-  const ra = path.resolve(a);
-  const rb = path.resolve(b);
-  return process.platform === 'win32' ? ra.toLowerCase() === rb.toLowerCase() : ra === rb;
-}
 
 function projectFor(projects: readonly HelperRequestProject[], projectPath: string): HelperRequestProject | undefined {
   return projects.find((p) => samePath(p.path, projectPath));

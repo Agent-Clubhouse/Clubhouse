@@ -46,7 +46,7 @@ async function desktop(name: AnnexAppRole, profile?: DisposableProfile, cli?: Fa
     label: name, profile, args: ['--disable-gpu'], env: (cli ?? fakes)!.env, experimental: { chat: true },
     userDataFiles: fresh ? {
       'orchestrator-settings.json': { enabled: ['claude-code'], autoDetected: true },
-      'chat-runtime-settings.json': { 'claude-code': { mode: 'chat', driver: 'claude_stream_json' } },
+      'chat-runtime-settings.json': { 'claude-code': { mode: 'chat' } },
       'dispatcher-settings.json': { setup: { status: 'done', upgrade: false } },
       'annex-settings.json': { enableServer: false, enableClient: false, deviceName: name, alias: name, icon: 'computer', color: 'indigo', autoReconnect: true },
     } : {},

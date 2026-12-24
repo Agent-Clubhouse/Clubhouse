@@ -185,6 +185,11 @@ type DisplayItem =
 function buildDisplayItems(events: TranscriptEvent[]): DisplayItem[] {
   const items: DisplayItem[] = [];
   let currentText = '';
+  const flushText = () => {
+    const text = currentText.trim();
+    if (text) items.push({ kind: 'text', text });
+    currentText = '';
+  };
 
   for (const event of events) {
     // --verbose format: assistant messages contain tool_use and text blocks
@@ -193,10 +198,7 @@ function buildDisplayItems(events: TranscriptEvent[]): DisplayItem[] {
       if (Array.isArray(msg.content)) {
         for (const block of msg.content) {
           if (block.type === 'tool_use' && block.name) {
-            if (currentText.trim()) {
-              items.push({ kind: 'text', text: currentText.trim() });
-              currentText = '';
-            }
+            flushText();
             items.push({ kind: 'tool', name: block.name, id: block.id });
           } else if (block.type === 'text' && block.text) {
             currentText += block.text;
@@ -209,10 +211,7 @@ function buildDisplayItems(events: TranscriptEvent[]): DisplayItem[] {
 
     // Legacy streaming format: content_block_start
     if (event.type === 'content_block_start' && event.content_block?.type === 'tool_use') {
-      if (currentText.trim()) {
-        items.push({ kind: 'text', text: currentText.trim() });
-        currentText = '';
-      }
+      flushText();
       items.push({ kind: 'tool', name: event.content_block.name || 'unknown', id: event.content_block.id });
     }
 
@@ -224,18 +223,10 @@ function buildDisplayItems(events: TranscriptEvent[]): DisplayItem[] {
       }
     }
 
-    if (event.type === 'message_start') {
-      if (currentText.trim()) {
-        items.push({ kind: 'text', text: currentText.trim() });
-        currentText = '';
-      }
-    }
+    if (event.type === 'message_start') flushText();
 
     if (event.type === 'result') {
-      if (currentText.trim()) {
-        items.push({ kind: 'text', text: currentText.trim() });
-        currentText = '';
-      }
+      flushText();
       items.push({
         kind: 'result',
         text: typeof event.result === 'string' ? event.result : '',
@@ -245,9 +236,7 @@ function buildDisplayItems(events: TranscriptEvent[]): DisplayItem[] {
     }
   }
 
-  if (currentText.trim()) {
-    items.push({ kind: 'text', text: currentText.trim() });
-  }
+  flushText();
 
   return items;
 }

@@ -6,11 +6,11 @@
  */
 
 import { registerGlobalTool } from '../tool-registry';
-import { appLog } from '../../log-service';
 import { MAX_SEARCH_LIMIT, searchDispatcher, type SearchScope } from '../../dispatcher/dispatcher-search';
 import { McpArgError, optionalNumber, optionalString, requireString } from './validation';
-import { errorText } from '../../../../shared/error-text';
+import { guardedAnswer } from '../guarded-answer';
 import { jsonResult, textResult } from '../tool-result';
+import { objectSchema } from '../input-schema';
 
 /** The longest query taken. */
 export const MAX_QUERY_CHARS = 500;
@@ -25,15 +25,11 @@ export function registerDispatcherSearchTools(): void {
         'Search your memory and past conversations for words or a "quoted phrase"; every word must appear. ' +
         'Memory hits give the page (what read_memory takes) and line. Conversation hits give the transcript ' +
         'file and line, newest first, to link back to where something was said. Use scope history for retained older memory versions; historical evidence is not current authority.',
-      inputSchema: {
-        type: 'object',
-        properties: {
-          query: { type: 'string', description: 'Words to find. Put "quotes" around a phrase that must appear as written.' },
-          scope: { type: 'string', enum: [...SCOPES], description: 'memory, transcripts, all (the default), or history (retained older page versions only).' },
-          limit: { type: 'number', description: `Hits per source at most (default 10, at most ${MAX_SEARCH_LIMIT}).` },
-        },
-        required: ['query'],
-      },
+      inputSchema: objectSchema({
+        query: { type: 'string', description: 'Words to find. Put "quotes" around a phrase that must appear as written.' },
+        scope: { type: 'string', enum: [...SCOPES], description: 'memory, transcripts, all (the default), or history (retained older page versions only).' },
+        limit: { type: 'number', description: `Hits per source at most (default 10, at most ${MAX_SEARCH_LIMIT}).` },
+      }, ['query']),
     },
     async (agentId, args) => {
       let query: string;
@@ -51,14 +47,8 @@ export function registerDispatcherSearchTools(): void {
       }
       if (!query) return textResult('Missing required argument: query', true);
       if (query.length > MAX_QUERY_CHARS) return textResult(`query is too long (${query.length} characters, at most ${MAX_QUERY_CHARS}).`, true);
-      try {
-        const result = await searchDispatcher(query, { scope, limit });
-        return jsonResult(result);
-      } catch (err) {
-        // telemetry-exempt: logged, and the error reaches the agent as the tool result
-        appLog('core:mcp', 'warn', 'search_memory failed', { meta: { agentId, error: errorText(err) } });
-        return textResult(`The search failed: ${errorText(err)}`, true);
-      }
+      return guardedAnswer('search_memory', agentId, async () => jsonResult(await searchDispatcher(query, { scope, limit })),
+        { prefix: 'The search failed: ' });
     },
     { group: ['dispatcher', 'dispatcherChat'], grant: { actions: ['agent.read'], target: 'self' } },
   );

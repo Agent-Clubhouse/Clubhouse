@@ -2,6 +2,7 @@ import { isHumanGroupRolesView, type HumanGroupRolesView } from '../../../shared
 import { useCallback, useEffect, useState } from 'react';
 import type { GroupProjectMembershipView, GroupProjectRolesView } from '../../../shared/group-project-types';
 import { Button } from '../../components/Button';
+import { useBusy } from '../../hooks/useSaving';
 import { useGroupProjectStore } from '../../stores/groupProjectStore';
 import { ipcErrorMessage } from '../../utils/ipc-error';
 import { SettingsBlock, SettingsSection, settingsError, settingsHelp } from '../settings/SettingsLayout';
@@ -19,16 +20,16 @@ import { isCopyRoster, rosterGaps, rosterUnavailableText, rosterVouched, time, u
 type Mode = 'allow' | 'ask' | 'off';
 const MODE_LABEL: Readonly<Record<Mode, string>> = { allow: 'Allow', ask: 'Ask first', off: 'Off' };
 
-function ModeSelect({ label, value, disabled, onChange }: { label: string; value: Mode; disabled: boolean; onChange: (mode: Mode) => void }) {
+function ModeSelect<M extends Mode>({ label, modes, value, disabled, onChange }: { label: string; modes: readonly M[]; value: M; disabled: boolean; onChange: (mode: M) => void }) {
   return (
     <select
       aria-label={label}
       className="text-xs bg-surface-0 text-ctp-text rounded px-1.5 py-0.5"
       value={value}
       disabled={disabled}
-      onChange={(e) => onChange(e.target.value as Mode)}
+      onChange={(e) => onChange(e.target.value as M)}
     >
-      {(['allow', 'ask', 'off'] as const).map((m) => <option key={m} value={m}>{MODE_LABEL[m]}</option>)}
+      {modes.map((m) => <option key={m} value={m}>{MODE_LABEL[m]}</option>)}
     </select>
   );
 }
@@ -36,8 +37,7 @@ function ModeSelect({ label, value, disabled, onChange }: { label: string; value
 export function GroupProjectRolesSection({ groupProjectId }: { groupProjectId: string }) {
   const [roles, setRoles] = useState<HumanGroupRolesView | null>(null);
   const [members, setMembers] = useState<GroupProjectMembershipView['members']>([]);
-  const [error, setError] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
+  const { busy, error, setError, run } = useBusy();
   const api = window.clubhouse.groupProject;
   const savedGrants = useGroupProjectStore((s) => s.projects.find((p) => p.id === groupProjectId)?.metadata?.grants);
   // #3548: the roles the host enforces, for every member on every computer.
@@ -65,19 +65,11 @@ export function GroupProjectRolesSection({ groupProjectId }: { groupProjectId: s
     return api.onMembershipChanged((id) => { if (id === groupProjectId) void load(); });
   }, [api, groupProjectId, load, savedGrants]);
 
-  const change = async (run: () => Promise<GroupProjectRolesView>) => {
-    setBusy(true);
-    setError(null);
-    try {
-      const view = await run();
-      setRoles(isHumanGroupRolesView(view, groupProjectId) ? view : await api.getRoles(groupProjectId));
-    } catch (err) {
-      // telemetry-exempt: uncertainty is shown inline; the GET-backed view stays unchanged.
-      setError(`Role change not confirmed. ${ipcErrorMessage(err)}`);
-    } finally {
-      setBusy(false);
-    }
-  };
+  // Uncertainty is shown inline; the GET-backed view stays unchanged.
+  const change = (save: () => Promise<GroupProjectRolesView>) => run(async () => {
+    const view = await save();
+    setRoles(isHumanGroupRolesView(view, groupProjectId) ? view : await api.getRoles(groupProjectId));
+  }, (err) => `Role change not confirmed. ${ipcErrorMessage(err)}`);
 
   const holder = (agentId: string) => roles?.holders.find((h) => h.agentId === agentId);
   /** Which computer a member is on, when the roster says it's another one. */
@@ -99,7 +91,7 @@ export function GroupProjectRolesSection({ groupProjectId }: { groupProjectId: s
           {copy && (
             <div className="flex flex-col gap-3">
               <p className={settingsHelp}>These permissions belong to {hostName}, and changes wait for it.</p>
-              <HostRoles roster={roster} hostName={hostName} />
+              <HostRoles roster={roster} host={hostName} />
             </div>
           )}
           {!copy && !roles && !error && <p role="status" className={settingsHelp}>Loading permissions...</p>}
@@ -120,16 +112,13 @@ export function GroupProjectRolesSection({ groupProjectId }: { groupProjectId: s
                 ] as const).map(([grant, label]) => (
                   <label key={grant} className="flex items-center justify-between gap-2 text-sm text-ctp-text">
                     {label}
-                    <select
-                      aria-label={label}
-                      className="text-xs bg-surface-0 text-ctp-text rounded px-1.5 py-0.5"
+                    <ModeSelect
+                      label={label}
+                      modes={['allow', 'off']}
                       value={roles.own[grant]}
                       disabled={busy}
-                      onChange={(e) => void change(() => api.setOwnGrant(groupProjectId, grant, e.target.value as 'allow' | 'off'))}
-                    >
-                      <option value="allow">Allow</option>
-                      <option value="off">Off</option>
-                    </select>
+                      onChange={(mode) => void change(() => api.setOwnGrant(groupProjectId, grant, mode))}
+                    />
                   </label>
                 ))}
               </div>
@@ -145,18 +134,16 @@ export function GroupProjectRolesSection({ groupProjectId }: { groupProjectId: s
                       <li key={m.agentId} className="flex items-center justify-between gap-2">
                         <span className="text-sm text-ctp-text min-w-0 truncate">{nameOf(m)}</span>
                         <span className="flex items-center gap-2">
-                          <ModeSelect
-                            label={`Lead for ${nameOf(m)}`}
-                            value={holder(m.agentId)?.lead ?? 'off'}
-                            disabled={busy}
-                            onChange={(mode) => void change(() => api.setRole(groupProjectId, m.agentId, 'lead', mode, roles!.revision))}
-                          />
-                          <ModeSelect
-                            label={`Admin for ${nameOf(m)}`}
-                            value={holder(m.agentId)?.admin ?? 'off'}
-                            disabled={busy}
-                            onChange={(mode) => void change(() => api.setRole(groupProjectId, m.agentId, 'admin', mode, roles!.revision))}
-                          />
+                          {([['lead', 'Lead'], ['admin', 'Admin']] as const).map(([role, title]) => (
+                            <ModeSelect
+                              key={role}
+                              label={`${title} for ${nameOf(m)}`}
+                              modes={['allow', 'ask', 'off']}
+                              value={holder(m.agentId)?.[role] ?? 'off'}
+                              disabled={busy}
+                              onChange={(mode) => void change(() => api.setRole(groupProjectId, m.agentId, role, mode, roles!.revision))}
+                            />
+                          ))}
                         </span>
                       </li>
                     ))}
@@ -177,8 +164,7 @@ export function GroupProjectRolesSection({ groupProjectId }: { groupProjectId: s
  * change from another computer can't set the host's grants, and Ask first
  * can't be answered for one.
  */
-function HostRoles({ roster, hostName }: { roster: GroupProjectRosterView | null; hostName: string }) {
-  const host = roster?.hostName ?? hostName;
+function HostRoles({ roster, host }: { roster: GroupProjectRosterView | null; host: string }) {
   if (!roster) {
     return (
       <div className="flex flex-col gap-1" data-testid="roles-host-checking">

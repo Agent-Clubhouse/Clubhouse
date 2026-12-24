@@ -17,20 +17,20 @@
  * controller/satellite never receives the runtime bindings, only the synced
  * definitions.
  *
- * Because both the local window and the annex controller call this same
- * function over the same snapshot (`wireDefinitions` + `zoneWireDefinitions`
+ * Because both the local window and the annex controller use these same
+ * functions over the same snapshot (`wireDefinitions` + `zoneWireDefinitions`
  * are both serialised in `CanvasStateSnapshot`), a wire that exists logically
  * renders identically everywhere.
  *
  * ## Endpoint resolution (stable, in priority order)
  *
- * Binding wire (`kind: 'binding'`):
+ * Binding wire:
  *   - source: agent view by `agentId`
  *   - target: view by `id` → agent view by `agentId` → plugin view by
  *     `metadata.groupProjectId`
  *   An agent with more than one card gets a wire from each card (#2415).
  *
- * Zone wire (`kind: 'zone'`): rendered as a **single** wire to the zone itself
+ * Zone wire: rendered as a **single** wire to the zone itself
  * (not one wire per contained agent). Under the hood the zone wire expands to
  * per-agent bindings (see `zone-wire-expansion.ts`), but visually it is one
  * wire that auto-tracks the zone as members are added/removed.
@@ -48,22 +48,9 @@
  * and activity tracking are deterministic.
  */
 
-import type { CanvasView, AgentCanvasView, ZoneCanvasView, PluginCanvasView } from './canvas-types';
+import type { CanvasView, AgentCanvasView, ZoneCanvasView } from './canvas-types';
 import type { McpBindingEntry } from '../../../stores/mcpBindingStore';
 import type { ZoneWireDefinition } from './zone-wire-store';
-
-/** A wire resolved to concrete source/target views, ready to render. */
-export interface RenderedWire {
-  /** Stable unique key for React + activity tracking. */
-  key: string;
-  kind: 'binding' | 'zone';
-  source: CanvasView;
-  target: CanvasView;
-  /** Present when `kind === 'binding'`. */
-  binding?: McpBindingEntry;
-  /** Present when `kind === 'zone'`. */
-  zoneWire?: ZoneWireDefinition;
-}
 
 /** O(1) lookup indexes over the view list. */
 export interface ViewIndex {
@@ -163,47 +150,3 @@ export function resolveZoneWireViews(
 
   return { source: source as ZoneCanvasView, target };
 }
-
-/**
- * THE rendering contract: resolve every renderable wire from synced state.
- *
- * Returns binding wires first, then zone wires, each in input order, so output
- * ordering is deterministic.
- */
-export function resolveRenderedWires(
-  views: CanvasView[],
-  wireDefinitions: McpBindingEntry[],
-  zoneWireDefinitions: ZoneWireDefinition[] = [],
-): RenderedWire[] {
-  const index = buildViewIndex(views);
-  const out: RenderedWire[] = [];
-
-  for (const binding of wireDefinitions) {
-    resolveBindingWireViews(binding, index).forEach((pair, i) => {
-      out.push({
-        key: `binding:${bindingWireKey(binding, pair, i)}`,
-        kind: 'binding',
-        source: pair.source,
-        target: pair.target,
-        binding,
-      });
-    });
-  }
-
-  for (const wire of zoneWireDefinitions) {
-    const resolved = resolveZoneWireViews(wire, index);
-    if (!resolved) continue;
-    out.push({
-      key: `zone:${wire.id}`,
-      kind: 'zone',
-      source: resolved.source,
-      target: resolved.target,
-      zoneWire: wire,
-    });
-  }
-
-  return out;
-}
-
-// Re-export so callers (and the plugin's PluginCanvasView typing) stay co-located.
-export type { PluginCanvasView };

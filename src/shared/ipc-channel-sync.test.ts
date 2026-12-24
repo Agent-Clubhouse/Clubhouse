@@ -160,17 +160,10 @@ const MAIN_TO_RENDERER_ONLY_CHANNELS = new Set([
   // Protocol activation is pushed main→renderer via webContents.send when a
   // clubhouse:// link is opened while the app is running (see protocol-service.ts).
   'IPC.APP.PROTOCOL_ACTION',
-  // Goobers connection/daemon/health transitions and targeted cache
-  // invalidation are pushed main→renderer via broadcastToAllWindows (§6.2).
-  'IPC.GOOBERS.STATE_CHANGED',
   // Telemetry enabled/level changes are broadcast main→renderer (telemetry spec §6.2).
   'IPC.TELEMETRY.STATE_CHANGED',
-  'IPC.GOOBERS.DATA_INVALIDATED',
-  // A paired computer saved a Goobers setting or a plugin directory setting; windows reload what they hold in memory.
-  'IPC.GOOBERS.SETTINGS_CHANGED',
+  // A paired computer saved a plugin directory setting; windows reload what they hold in memory.
   'IPC.PLUGIN.SETTING_SYNCED',
-  'IPC.PLUGIN.BROKER_HOST_REQUEST',
-  'IPC.PLUGIN.ISOLATED_RETIRED',
   // A paired computer set or removed an agent icon; windows re-read the image.
   'IPC.AGENT.ICON_CHANGED',
   // Chat → Terminal / driver fallback notices are broadcast main→renderer from chat-spawn.ts.
@@ -181,6 +174,8 @@ const MAIN_TO_RENDERER_ONLY_CHANNELS = new Set([
   'IPC.DISPATCHER.CHANGED',
   // Actions changes and notices are broadcast main→renderer from services/actions.
   'IPC.ACTIONS.CHANGED',
+  // Scribe starts, ends and notes are broadcast main→renderer from services/scribe and scribe-tools.ts.
+  'IPC.SCRIBE.CHANGED',
 ]);
 
 /**

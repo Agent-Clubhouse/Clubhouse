@@ -7,7 +7,6 @@ import { useAgentPanelScope } from './agentPanelScope';
 import { AgentPanelShell } from './AgentPanelShell';
 import { ChromeTitleBar } from './ChromeTitleBar';
 import { panelScopeKey, useAgentPanelStore } from './agentPanelStore';
-import { useChromeFlagStore } from './chromeFlag';
 import { getCommandActions } from '../features/command-palette/command-actions';
 import { useChromeStore } from './chromeStore';
 import { useUIStore } from '../stores/uiStore';
@@ -19,7 +18,6 @@ import { useAnnexClientStore } from '../stores/annexClientStore';
 import { useWelcomeTourStore } from '../features/welcome-tour/welcomeTourStore';
 beforeEach(() => {
   useDispatcherStore.setState({ state: null, project: null });
-  useChromeFlagStore.setState({ enabled: true });
   useAgentPanelStore.setState({ panels: {}, activeScope: null });
   useUIStore.setState({ explorerTab: 'agents', dispatcherOpen: false, activeHostId: null });
   useProjectStore.setState({ activeProjectId: 'p' });
@@ -30,7 +28,7 @@ beforeEach(() => {
   useRemoteProjectStore.setState({ remoteAgents: {} });
   useAnnexClientStore.setState({ satellites: [] });
 });
-afterEach(() => { cleanup(); useChromeFlagStore.setState({ enabled: false }); });
+afterEach(() => { cleanup(); });
 describe('agent panel eligibility and identity', () => {
   it('resolves the local Dispatcher chat synthetic project independently of selected project, agent and host', () => {
     useUIStore.setState({ dispatcherOpen: true, activeHostId: 'remote-host' });

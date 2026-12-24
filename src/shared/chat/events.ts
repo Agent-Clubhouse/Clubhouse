@@ -1,7 +1,7 @@
 /**
  * Chat event contract: the normalized event model every chat driver emits.
  *
- * Drivers (Claude Agent SDK / stream-json, Codex app-server, Copilot SDK)
+ * Drivers (Claude Agent SDK, Codex app-server, Copilot SDK)
  * translate their native protocol into these events in the main process. The
  * main process stamps the envelope, appends it to the agent's transcript and
  * publishes it on the chat event bus; the renderer, Annex and telemetry are
@@ -194,9 +194,8 @@ export interface ChatImage {
   /** Base64 bytes from the driver. Never written or published. */
   data?: string;
   /**
-   * A content-addressed asset (`sha256:<hex>`) the driver can resolve: a
-   * Copilot binary tool result (#2421). Main reads the bytes from the
-   * agent's own session and stores them as `mediaRef`.
+   * Only in transcripts written before the Copilot SDK driver: the
+   * content-addressed asset (`sha256:<hex>`) the image came from (#2421).
    */
   assetId?: string;
   /** The image couldn't be resolved or stored: chat says so instead of dropping it. */
@@ -224,15 +223,14 @@ export interface PermissionOption {
 
 /**
  * Why a provider asked for permission (#4791). `summary` is a short line in
- * Clubhouse's words; `detail` is the provider's own text; `type`, `code` and
- * `classifierApprovable` are the provider's raw values, kept for logs.
+ * Clubhouse's words; `detail` is the provider's own text; `type` and `code`
+ * are the provider's raw values, kept for logs.
  */
 export interface PermissionReason {
   summary: string;
   detail?: string;
   type?: string;
   code?: string;
-  classifierApprovable?: boolean;
   /** The provider asks even when the agent runs with full access (a check its bypass mode keeps). */
   keptInFullAccess?: boolean;
 }
@@ -758,8 +756,6 @@ interface ChatEnvelopeBase<T extends ChatEventType> {
   type: T;
   data: ChatEventDataMap[T];
 }
-
-export type ChatEventOf<T extends ChatEventType> = ChatEnvelopeBase<T>;
 
 /** Discriminated union of every chat event. Narrow on `type`. */
 export type ChatEvent = { [T in ChatEventType]: ChatEnvelopeBase<T> }[ChatEventType];

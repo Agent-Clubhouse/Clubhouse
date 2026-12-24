@@ -1,4 +1,5 @@
 import { useContext, useState } from 'react';
+import { useBusy } from '../../../hooks/useSaving';
 import type { CallLogRead, VoiceCallCard as VoiceCallCardData } from '../../../../shared/chat/events';
 import { Button } from '../../../components/Button';
 import { ipcErrorMessage } from '../../../utils/ipc-error';
@@ -20,23 +21,13 @@ export function VoiceCallCard({ card }: { card: VoiceCallCardData }) {
   const remote = !!useRemoteChat() || isRemoteAgentId(richLinks?.agentId || mediaAgent || fileAgent || '');
   const [open, setOpen] = useState(false);
   const [read, setRead] = useState<CallLogRead | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
+  const { busy, error, run } = useBusy();
   const toggle = async () => {
     if (remote) return;
     if (open) { setOpen(false); return; }
     setOpen(true);
     if (read) return;
-    setBusy(true);
-    setError(null);
-    try {
-      setRead(await window.clubhouse.dispatcher.readCallLog(card.page));
-    } catch (err) {
-      // telemetry-exempt: the read error is shown to the person in the card
-      setError(ipcErrorMessage(err));
-    } finally {
-      setBusy(false);
-    }
+    await run(async () => setRead(await window.clubhouse.dispatcher.readCallLog(card.page)), ipcErrorMessage);
   };
   const summary = card.state === 'written' && card.summary ? card.summary
     : card.state === 'unavailable' ? 'No summary could be written.' : 'Summary pending.';

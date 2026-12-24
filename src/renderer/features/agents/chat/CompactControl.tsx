@@ -18,6 +18,12 @@ export const controlOptionClass = (selected: boolean) => `w-full flex items-cent
 export function ControlSelection({ selected }: { selected: boolean }) {
   return <span className="w-3 flex-shrink-0" aria-hidden="true">{selected && <CheckIcon size={12} />}</span>;
 }
+/** One choice of a radio menu: its mark, then `children`. */
+export function ControlOption({ selected, children, ...props }: ComponentProps<'button'> & { selected: boolean }) {
+  return <button type="button" role="menuitemradio" aria-checked={selected} className={controlOptionClass(selected)} {...props}>
+    <ControlSelection selected={selected} />{children}
+  </button>;
+}
 export function ControlDetails({ label, children }: { label: string; children: ReactNode }) {
   return <details className="px-2 py-1 text-xs text-ctp-overlay1"><summary className="cursor-pointer rounded focus-visible:outline focus-visible:outline-2">{label}</summary><div className="pt-2 flex flex-col gap-1.5">{children}</div></details>;
 }

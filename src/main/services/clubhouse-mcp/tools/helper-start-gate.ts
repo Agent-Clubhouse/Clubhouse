@@ -1,4 +1,3 @@
-import * as path from 'path';
 import { resolveOrchestrationPolicy, type OrchestrationControl } from '../../../../shared/orchestration-policy';
 import { peekCachedDurableConfig, type AgentConfigWritePrecondition } from '../../agent-config';
 import { getAgentGrantChanges, getAgentGrantRevision } from '../../agent-grants-store';
@@ -8,6 +7,7 @@ import { getOrchestrationPolicy, withAgentLock } from '../../orchestration-polic
 import { isDispatcherAgent } from '../dispatcher-gate';
 import { callerGrants, decideGrant } from '../grant-check';
 import { isOrchestrationEnabled, orchestrationControl } from '../orchestration-gate';
+import { samePath } from '../../../util/same-path';
 
 export type StartGateOutcome<T> =
   | { kind: 'created'; value: T }
@@ -89,14 +89,6 @@ export class StartAdmissionRefused extends Error {
     super(`helper start refused at admission: ${outcome.kind}`);
     this.name = 'StartAdmissionRefused';
   }
-}
-
-function samePath(a: string, b: string): boolean {
-  const norm = (p: string) => {
-    const resolved = path.resolve(p);
-    return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
-  };
-  return norm(a) === norm(b);
 }
 
 /**

@@ -1,5 +1,6 @@
 /** The person's Connections-card sources and the network directory last seen from each peer. */
-import type { AddCardConnection, ConnectionPickerDirectory, ConnectionPickerTarget } from '../../shared/connection-picker';
+import type { ConnectionPickerDirectory, ConnectionPickerTarget } from '../../shared/connection-picker';
+import type { AddCardConnection } from '../../shared/remote-connections-parity';
 import { CONNECTION_SWITCHES, localToolsFromAllow } from '../../shared/connection-grants';
 import { isDisposedAgent } from '../../shared/agent-helpers';
 import { formatAgentAddress, isMachineFingerprint } from '../../shared/agent-address';
@@ -192,8 +193,7 @@ export async function addCardConnection(
       if (file.memberships.some((m) => m.agentId === caller.id && m.groupId === target.id)) throw new Error('This agent is already a member.');
       return { ...file, memberships: [...file.memberships, { agentId: caller.id, groupId: target.id }] };
     };
-    if (precondition) await store.update(updateMembership, precondition);
-    else await store.update(updateMembership);
+    await store.update(updateMembership, precondition);
     if (removedDuringSave) { await removeCardConnection(caller.id, target.id); throw new Error('A newer removal canceled this connection.'); }
     clearBindingRemovedByUser(caller.id, target.id);
     claimSourceBinding(CARD_CONNECTION_SOURCE_ID, { agentId: caller.id, targetId: target.id, targetKind: 'group-project', label: target.name, agentName: caller.name, targetName: target.name });
@@ -213,15 +213,10 @@ export async function addCardConnection(
       return target.machineId ? { disabledTools: CONNECTION_SWITCHES.filter((s) => !selected.includes(s.tool)).map((s) => s.tool), enabledTools: [] } : local;
     };
     const changes = [{ from, to, ...convert(request.allow) }, ...(request.twoWay ? [{ from: to, to: from, ...convert(request.allowBack) }] : [])];
-    if (precondition) await linkCardDirections(changes, precondition);
-    else await linkCardDirections(changes);
+    await linkCardDirections(changes, precondition);
     if (removedDuringSave) {
-      if (precondition) await removeCardDirection(from, to, precondition);
-      else await removeCardDirection(from, to);
-      if (request.twoWay) {
-        if (precondition) await removeCardDirection(to, from, precondition);
-        else await removeCardDirection(to, from);
-      }
+      await removeCardDirection(from, to, precondition);
+      if (request.twoWay) await removeCardDirection(to, from, precondition);
       throw new Error('A newer removal canceled this connection.');
     }
     clearBindingRemovedByUser(caller.id, targetId);
@@ -240,14 +235,12 @@ export async function removeCardConnection(
   const from = connectionEnd(agentId);
   const remote = connectionEnd(targetId);
   if (getConnectionDirection(from, remote)?.cardLink) {
-    if (precondition) await removeCardDirection(from, remote, precondition);
-    else await removeCardDirection(from, remote);
+    await removeCardDirection(from, remote, precondition);
   }
   else {
     if (options?.restrictToCardDirections) throw new Error('The personal card source changed before removal.');
     const dropMembership = (file: CardFile) => ({ ...file, memberships: file.memberships.filter((m) => m.agentId !== agentId || m.groupId !== targetId) });
-    if (precondition) await store.update(dropMembership, precondition);
-    else await store.update(dropMembership);
+    await store.update(dropMembership, precondition);
     // A record-managed group project (#3357): removing the membership excludes the agent there.
     if ((await groupProjectRegistry.list()).some((g) => g.id === targetId) && await isMembershipManaged(targetId)) {
       if (precondition) await excludeGroupMember(targetId, agentId, { precondition });

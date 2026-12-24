@@ -2,6 +2,7 @@ import { useMemo, useRef } from 'react';
 import type { Agent, AgentDetailedStatus, Project } from '../../../shared/types';
 import { AgentRow, MarkedText, onComputers, type MachineInfo } from './AgentRow';
 import { Button } from '../../components/Button';
+import { ChevronDown } from './FoldChevron';
 import { ProjectMachineTag, ProjectSquare } from './ProjectGroup';
 import { useTreeKeyboard } from './ProjectTree';
 import { agentDot, filterTree } from './treeModel';
@@ -13,12 +14,6 @@ import { agentDot, filterTree } from './treeModel';
  */
 
 const ROW_INDENT = 26;
-
-const ChevronDown = (
-  <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-    <path d="M6 9l6 6 6-6" />
-  </svg>
-);
 
 export interface FilterResultsProps {
   query: string;

@@ -5,22 +5,22 @@ import * as fsp from 'fs/promises';
 import { randomUUID } from 'crypto';
 import type { InstructionReplacementPrecondition } from './types';
 import { sameExactFileIdentity } from '../util/exact-file-identity';
+import { fillBuffer } from '../util/fill-buffer';
 
 export async function replaceInstructionFileIfUnchanged(filePath: string, expected: string, content: string,
   precondition?: InstructionReplacementPrecondition,
-  parentsCurrent?: () => boolean, sourceCurrent?: () => boolean, bounded = !!precondition): Promise<boolean> {
+  parentsCurrent?: () => boolean, sourceCurrent?: () => boolean): Promise<boolean> {
   const before = await fsp.lstat(filePath, { bigint: true });
   if (!before.isFile() || before.isSymbolicLink()) return false;
-  if (bounded && before.size > BigInt(2 * 1024 * 1024)) throw new Error('instructions_too_large');
+  if (precondition && before.size > BigInt(2 * 1024 * 1024)) throw new Error('instructions_too_large');
   const file = await fsp.open(filePath, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   let current: string;
   try {
     const opened = await file.stat({ bigint: true });
     if (!opened.isFile() || !sameExactFileIdentity(opened, before)) return false;
-    if (bounded) {
+    if (precondition) {
       const bytes = Buffer.alloc(2 * 1024 * 1024 + 1);
-      let size = 0;
-      while (size < bytes.length) { const read = await file.read(bytes, size, bytes.length - size, size); if (!read.bytesRead) break; size += read.bytesRead; }
+      const size = await fillBuffer(file, bytes);
       if (size > 2 * 1024 * 1024) throw new Error('instructions_too_large');
       current = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes.subarray(0, size));
     } else current = await file.readFile('utf-8');

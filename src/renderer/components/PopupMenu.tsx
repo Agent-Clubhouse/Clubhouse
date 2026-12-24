@@ -35,25 +35,17 @@ export interface MenuSeparator { id: string; separator: true }
 
 export type MenuEntry = MenuItem | MenuSeparator;
 
-/**
- * The surface the menu opens over. `dropdown` is the app shell; `modal`,
- * `canvasDialog` and `top` put it just above those layers. Defaults to
- * `modal` while a Modal is open, otherwise `dropdown`.
- */
-export type MenuLayer = 'dropdown' | 'modal' | 'canvasOverlay' | 'canvasDialog' | 'top';
-
 const isSeparator = (e: MenuEntry): e is MenuSeparator => 'separator' in e;
 const ITEMS = '[role="menuitem"]:not([aria-disabled="true"])';
 const MARGIN = 8;
 
-export function PopupMenu({ items, position, label, testId, minWidth = 180, layer, above, onClose }: {
+export function PopupMenu({ items, position, label, testId, minWidth = 180, above, onClose }: {
   items: MenuEntry[];
   /** Viewport point the menu opens at; it's kept on screen. */
   position: { x: number; y: number };
   label: string;
   testId: string;
   minWidth?: number;
-  layer?: MenuLayer;
   /** Open upward: `position.y` is the menu's bottom edge. */
   above?: boolean;
   onClose: () => void;
@@ -62,14 +54,14 @@ export function PopupMenu({ items, position, label, testId, minWidth = 180, laye
   const [pos, setPos] = useState<{ left: number; top: number } | null>(null);
   const enabled = items.filter((i): i is MenuItem => !isSeparator(i) && !i.disabled);
   const [activeId, setActiveId] = useState<string | undefined>(() => (enabled.find((i) => i.selected) ?? enabled[0])?.id);
-  const [autoLayer, setAutoLayer] = useState<MenuLayer>('dropdown');
+  const [overModal, setOverModal] = useState(false);
   const x = Number.isFinite(position.x) ? position.x : MARGIN;
   const y = Number.isFinite(position.y) ? position.y : MARGIN;
-  const l = layer ?? autoLayer;
-  const zIndex = l === 'dropdown' ? Z_INDEX.dropdown : Z_INDEX[l] + 1;
+  // Just above a Modal while one is open.
+  const zIndex = overModal ? Z_INDEX.modal + 1 : Z_INDEX.dropdown;
   // A modal mounting in the same commit is in the DOM by now, though its effect hasn't run.
   useLayoutEffect(() => {
-    if (hasOpenModal() || document.querySelector('[role="dialog"][aria-modal="true"]')) setAutoLayer('modal');
+    if (hasOpenModal() || document.querySelector('[role="dialog"][aria-modal="true"]')) setOverModal(true);
   }, []);
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;

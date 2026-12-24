@@ -68,11 +68,6 @@ async function syncDir(dir: string): Promise<void> {
   }
 }
 
-function fail(kind: RetiredLeadFailure): void {
-  // telemetry-exempt: startup migration, logged to the app log with a fixed kind only
-  appLog('core:dispatcher', 'warn', 'Retired Lead files kept', { meta: { kind } });
-}
-
 /** Read a regular file's bytes without following a symlink; null when it is not a plain file. */
 async function readPlainFile(file: string): Promise<Buffer | null> {
   const handle = await fsp.open(file, fs.constants.O_RDONLY | NOFOLLOW);
@@ -114,13 +109,17 @@ async function ensurePlainDir(dir: string): Promise<boolean> {
 /** Never throws. Copies, verifies, flushes, then moves each original into the archive; moves nothing unless every copy matched. */
 export async function archiveSavedDispatcherLead(userDataDir: string): Promise<RetiredLeadResult> {
   const result: RetiredLeadResult = { archived: [], moved: [], changed: [] };
+  const fail = (failure: RetiredLeadFailure): RetiredLeadResult => {
+    // telemetry-exempt: startup migration, logged to the app log with a fixed kind only
+    appLog('core:dispatcher', 'warn', 'Retired Lead files kept', { meta: { kind: failure } });
+    return { ...result, failure };
+  };
   let names: string[];
   try {
     names = (await fsp.readdir(userDataDir)).filter(isRetiredDispatcherLeadName).sort();
   } catch {
     // telemetry-exempt: startup migration; the caller logs one fixed failure kind
-    fail('list_failed');
-    return { ...result, failure: 'list_failed' };
+    return fail('list_failed');
   }
 
   // Only plain files are ours; a symlink or folder with one of these names is left as it is.
@@ -130,8 +129,7 @@ export async function archiveSavedDispatcherLead(userDataDir: string): Promise<R
       if ((await fsp.lstat(path.join(userDataDir, name))).isFile()) plain.push(name);
     } catch {
       // telemetry-exempt: startup migration; the caller logs one fixed failure kind
-      fail('copy_failed');
-      return { ...result, failure: 'copy_failed' };
+      return fail('copy_failed');
     }
   }
   if (plain.length === 0) return result;
@@ -143,8 +141,7 @@ export async function archiveSavedDispatcherLead(userDataDir: string): Promise<R
     archive = await fsp.mkdtemp(path.join(root, 'dispatcher-lead-'));
   } catch {
     // telemetry-exempt: startup migration; the caller logs one fixed failure kind
-    fail('archive_unavailable');
-    return { ...result, failure: 'archive_unavailable' };
+    return fail('archive_unavailable');
   }
   result.archive = archive;
 
@@ -154,22 +151,14 @@ export async function archiveSavedDispatcherLead(userDataDir: string): Promise<R
       const bytes = await readPlainFile(path.join(userDataDir, name));
       if (bytes === null) throw new Error('not a plain file');
       await writeNewFile(target, bytes);
-      const back = await readPlainFile(target);
-      if (back === null || !back.equals(bytes)) {
-        fail('copy_mismatch');
-        return { ...result, failure: 'copy_mismatch' };
-      }
       // The source must still hold what was copied; a writer in between means keep it.
-      const again = await readPlainFile(path.join(userDataDir, name));
-      if (again === null || !again.equals(bytes)) {
-        fail('copy_mismatch');
-        return { ...result, failure: 'copy_mismatch' };
+      for (const file of [target, path.join(userDataDir, name)]) {
+        if (!(await readPlainFile(file))?.equals(bytes)) return fail('copy_mismatch');
       }
       result.archived.push(name);
     } catch {
       // telemetry-exempt: startup migration; the caller logs one fixed failure kind
-      fail('copy_failed');
-      return { ...result, failure: 'copy_failed' };
+      return fail('copy_failed');
     }
   }
 
@@ -178,8 +167,7 @@ export async function archiveSavedDispatcherLead(userDataDir: string): Promise<R
     await syncDir(root);
   } catch {
     // telemetry-exempt: startup migration; the caller logs one fixed failure kind
-    fail('sync_failed');
-    return { ...result, failure: 'sync_failed' };
+    return fail('sync_failed');
   }
 
   for (const name of plain) {

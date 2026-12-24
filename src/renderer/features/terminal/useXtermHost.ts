@@ -1,8 +1,8 @@
 /**
  * The xterm host lifecycle shared by the terminal views (#5459): the theme and
  * font the terminal is drawn with, its creation and disposal, and live updates
- * to both.  Everything a view does with the terminal (PTY I/O, replay,
- * clipboard, file drop, diagnostics) stays in the view.
+ * to both.  What the terminal is used for (PTY I/O, replay, clipboard, file
+ * drop, diagnostics) is not here: see `usePtyTerminal`.
  *
  * These are two hooks because effects run in declaration order: a view calls
  * `useXtermHost` before the effects that need the terminal, and

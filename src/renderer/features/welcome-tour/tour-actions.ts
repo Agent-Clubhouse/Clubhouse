@@ -1,5 +1,6 @@
 import type { SettingsSubPage } from '../../../shared/types';
 import { useUIStore } from '../../stores/uiStore';
+import { openSettingsPage } from '../../stores/openSettingsPage';
 import { getHelpSections } from '../help/help-content';
 import { useDispatcherStore } from '../dispatcher/dispatcherStore';
 import { openAutoSettings, openDispatcherSettings, openDispatcherSetup } from '../dispatcher/dispatcherNav';
@@ -34,9 +35,6 @@ export const HELP_LINKS = {
   gettingStarted: ['getting-started'],
 } as const satisfies Record<string, readonly string[]>;
 
-/** Links shown only once their page exists, since nothing else says the same. */
-export const LINKS_WITHOUT_STAND_IN: readonly HelpLink[] = ['fromClassic'];
-
 export type HelpLink = keyof typeof HELP_LINKS;
 
 /** The first of `ids` that Help has, with its section. Null when none is there. */
@@ -67,10 +65,7 @@ export function openHelpLink(link: HelpLink | null): void {
 
 export function openAppSettings(page: SettingsSubPage): void {
   leaveTour();
-  const ui = useUIStore.getState();
-  ui.setSettingsContext('app');
-  ui.setSettingsSubPage(page);
-  if (ui.explorerTab !== 'settings') ui.toggleSettings();
+  openSettingsPage(page);
 }
 
 /** The Dispatcher's own setup (#3047), which owns its first conversation. With it turned off, Settings › Dispatcher. */

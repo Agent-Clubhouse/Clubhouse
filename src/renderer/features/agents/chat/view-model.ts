@@ -501,13 +501,6 @@ export function composerModes(caps: ChatCapabilities | null, running: boolean): 
 
 export const LEVEL_LABELS: Readonly<Record<PermissionLevel, string>> = PERMISSION_LEVEL_LABELS;
 
-export const LEVEL_DESCRIPTIONS: Record<PermissionLevel, string> = {
-  plan: 'Reads and plans, changes nothing',
-  ask: 'Asks before edits and commands',
-  auto_edit: 'Edits files, asks before commands',
-  auto: 'Decides what needs approval',
-  full_access: 'No prompts',
-};
 
 export function isRunningState(state: ChatViewState['state']): boolean {
   return state === 'running' || state === 'waiting_permission' || state === 'waiting_input';
@@ -528,18 +521,24 @@ export function isSessionEnded(state: ChatViewState): boolean {
   return false;
 }
 
+/** The last item of a kind that belongs to a tool call; none without the call's id. */
+function lastItemOf<K extends 'tool_call' | 'plan_document'>(items: ChatItem[], kind: K, toolCallId: string | undefined): Extract<ChatItem, { kind: K }> | undefined {
+  if (!toolCallId) return undefined;
+  for (let i = items.length - 1; i >= 0; i--) {
+    const it = items[i];
+    if (it.kind === kind && 'toolCallId' in it && it.toolCallId === toolCallId) return it as Extract<ChatItem, { kind: K }>;
+  }
+  return undefined;
+}
+
 /**
  * The file changes a permission request would allow: the diff content of its
  * tool call, whichever driver supplied it (Claude from the tool input,
  * Copilot from the permission request's diff). Empty when there's nothing to preview.
  */
 export function diffsForRequest(items: ChatItem[], req: PendingPermission): Array<Extract<ToolCallContent, { type: 'diff' }>> {
-  if (!req.toolCallId) return [];
-  for (let i = items.length - 1; i >= 0; i--) {
-    const it = items[i];
-    if (it.kind === 'tool_call' && it.toolCallId === req.toolCallId) return diffContent(it);
-  }
-  return [];
+  const tool = lastItemOf(items, 'tool_call', req.toolCallId);
+  return tool ? diffContent(tool) : [];
 }
 
 /** A command from a tool input: a string, or an argv array (Codex). */
@@ -559,25 +558,22 @@ function inputCommand(input: unknown): string | undefined {
 export function commandForRequest(items: ChatItem[], req: PendingPermission): string | undefined {
   const fromInput = inputCommand(req.rawInput);
   if (fromInput) return fromInput;
-  if (!req.toolCallId) return undefined;
-  for (let i = items.length - 1; i >= 0; i--) {
-    const it = items[i];
-    if (it.kind !== 'tool_call' || it.toolCallId !== req.toolCallId) continue;
-    if (it.toolKind !== 'execute' && !it.content.some((c) => c.type === 'terminal')) return undefined;
-    return terminalContent(it)?.command || inputCommand(it.rawInput);
-  }
-  return undefined;
+  const tool = lastItemOf(items, 'tool_call', req.toolCallId);
+  if (!tool || (tool.toolKind !== 'execute' && !tool.content.some((c) => c.type === 'terminal'))) return undefined;
+  return terminalContent(tool)?.command || inputCommand(tool.rawInput);
 }
 
 /** The plan document a permission request approves, if it's a plan approval. */
 export function planForRequest(items: ChatItem[], req: PendingPermission): PlanDocumentItem | undefined {
-  if (!req.toolCallId) return undefined;
-  for (let i = items.length - 1; i >= 0; i--) {
-    const it = items[i];
-    if (it.kind === 'plan_document' && it.toolCallId === req.toolCallId) return it;
-  }
-  return undefined;
+  return lastItemOf(items, 'plan_document', req.toolCallId);
 }
+
+/** What a permission card shows of the request besides its own text. */
+export const requestPreview = (items: ChatItem[], req: PendingPermission) => ({
+  plan: planForRequest(items, req),
+  diffs: diffsForRequest(items, req),
+  command: commandForRequest(items, req),
+});
 
 /**
  * Without structured plan approval, a session in Plan with a plan ready and no

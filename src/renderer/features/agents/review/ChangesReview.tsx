@@ -1,8 +1,7 @@
 import { useOperationReceipt } from '../../../utils/use-operation-receipt';
 /**
  * The Changes review (#2032, "Git, rethought"): an agent's branch against its
- * merge base with main, as a view beside Chat and Terminal. It replaces the
- * Git tab in the new layout.
+ * merge base with main, as a view beside Chat and Terminal.
  *
  * The list on the left holds uncommitted files with stage checkboxes and a
  * commit box (which can hand the message to the agent), the branch's own
@@ -22,6 +21,7 @@ import { totals } from '../details/ChangesCard';
 import { createReviewGit } from './review-git';
 import { GitStatusReadError } from '../../../plugins/builtin/git/GitStatusReadError';
 import { createGitTarget, refreshGitStatus, subscribeGitStatus } from '../../../plugins/builtin/git/git-status-poll';
+import { readThen, useRead } from '../../../hooks/useRead';
 import { holdChromeView } from '../../../chrome/telemetry';
 
 type Diff = Parameters<typeof DiffCard>[0]['diff'];
@@ -88,13 +88,8 @@ function FileBlock({ file, loadDiff, staged, onDiscard, version }: {
   const wanted = open || diff !== null;
   useEffect(() => {
     if (!wanted) return;
-    let cancelled = false;
     setDiff('loading');
-    loadDiff(file.path).then(
-      (d) => { if (!cancelled) setDiff(d ?? 'failed'); },
-      () => { if (!cancelled) setDiff('failed'); },
-    );
-    return () => { cancelled = true; };
+    return readThen(() => loadDiff(file.path), (d) => setDiff(d ?? 'failed'), () => setDiff('failed'));
   }, [wanted, loadDiff, file.path, version]);
 
   return (
@@ -139,18 +134,10 @@ function FileBlock({ file, loadDiff, staged, onDiscard, version }: {
   );
 }
 
+/** One of the review's reads, and how to ask it again. A failed read leaves that part empty; the rest still shows. */
 function useAsync<T>(fn: () => Promise<T>, deps: unknown[]): [T | null, () => void] {
-  const [value, setValue] = useState<T | null>(null);
   const [tick, setTick] = useState(0);
-  useEffect(() => {
-    let cancelled = false;
-    Promise.resolve().then(fn).then(
-      (v) => { if (!cancelled) setValue(v); },
-      // telemetry-exempt: the review shows what loaded; a failed read leaves that part empty.
-      () => { if (!cancelled) setValue(null); },
-    );
-    return () => { cancelled = true; };
-  }, [...deps, tick]);
+  const [value] = useRead<T | null>(true, fn, null, [...deps, tick]);
   return [value, useCallback(() => setTick((t) => t + 1), [])];
 }
 
@@ -160,8 +147,8 @@ function sameStatus(a: GitInfo | null, b: GitInfo | null): boolean {
 }
 
 /**
- * The folder's git status, from the poll shared with the Git tab and Git canvas
- * cards on it (#5457). The returned function reads again for all of them.
+ * The folder's git status, from the poll shared with the Git canvas cards on it
+ * (#5457). The returned function reads again for all of them.
  */
 function useSharedStatus(cwd: string, projectId: string | undefined, agentId: string | undefined, refreshKey: unknown): [GitInfo | null, () => void] {
   const target = useMemo(() => createGitTarget(cwd, projectId, agentId), [cwd, projectId, agentId]);
@@ -222,7 +209,7 @@ function ScopedChangesReview({ agentName, cwd, branch, onChanged, onAskAgent, re
   const [reloads, setReloads] = useState(0);
   const refresh = useCallback(() => { reloadInfo(); reloadLog(); reloadPr(); onChanged(); setReloads((n) => n + 1); }, [reloadInfo, reloadLog, reloadPr, onChanged]);
 
-  // The Git tab reported clubhouse.view = git; the review reports its own view while it shows.
+  // The review reports its own clubhouse.view while it shows.
   useEffect(() => holdChromeView('changes'), []);
 
   const run = async (key: string, op: (current: () => boolean) => Promise<GitOpResult>, after?: (r: GitOpResult) => void) => {

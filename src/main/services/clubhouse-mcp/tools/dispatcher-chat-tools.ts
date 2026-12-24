@@ -33,7 +33,9 @@ import { readDispatcherAbilities } from '../../dispatcher/dispatcher-teaching';
 import { noteRequestDone } from '../../dispatcher/dispatcher-requests';
 import { capabilitiesText } from '../../../../shared/dispatcher-teaching';
 import { errorText } from '../../../../shared/error-text';
+import { guardedAnswer } from '../guarded-answer';
 import { jsonResult, textResult } from '../tool-result';
+import { enumField, objectSchema, stringField, stringListField } from '../input-schema';
 
 /** One request or report: long enough for a plan, short enough to stay a message. */
 export const MAX_CHANNEL_TEXT = 8_000;
@@ -88,14 +90,10 @@ export function registerDispatcherChatTools(): void {
         'what done looks like. It returns a request id; the outcome comes back here as an update with that id. ' +
         'For the user\'s answer to a question about a request, a change to it, or trying it again, pass its request_id. ' +
         'Tell the user in a few words, in the first person, what you\'re doing, such as "I\'ll set that up."',
-      inputSchema: {
-        type: 'object',
-        properties: {
-          request: { type: 'string', description: 'What the user wants done, in plain words, with what they said about it.' },
-          request_id: { type: 'string', description: 'The id of an earlier request this follows up on or tries again. Leave it out for something new.' },
-        },
-        required: ['request'],
-      },
+      inputSchema: objectSchema({
+        request: stringField('What the user wants done, in plain words, with what they said about it.'),
+        request_id: stringField('The id of an earlier request this follows up on or tries again. Leave it out for something new.'),
+      }, ['request']),
     },
     async (agentId, args) => {
       const request = readText(args, 'request');
@@ -122,24 +120,12 @@ export function registerDispatcherChatTools(): void {
         'Read your memory: notes on the user\'s agents, what happened when, and each piece of work. ' +
         'With no page, returns the index and the list of pages; with a page such as agents/webapp-lead.md, ' +
         'that page. Read only.',
-      inputSchema: {
-        type: 'object',
-        properties: {
-          page: { type: 'string', description: 'A page from the list, relative to memory. Leave it out for the index.' },
-        },
-      },
+      inputSchema: objectSchema({
+        page: stringField('A page from the list, relative to memory. Leave it out for the index.'),
+      }),
     },
-    async (agentId, args) => {
-      try {
-        const read = await readDispatcherMemory(optionalString(args, 'page'));
-        return jsonResult(read);
-      } catch (err) {
-        if (err instanceof MemoryReadError) return textResult(err.message, true);
-        // telemetry-exempt: logged, and the error reaches the agent as the tool result
-        appLog('core:mcp', 'warn', 'read_memory failed', { meta: { agentId, error: errorText(err) } });
-        return textResult(`Memory could not be read: ${errorText(err)}`, true);
-      }
-    },
+    (agentId, args) => guardedAnswer('read_memory', agentId, async () => jsonResult(await readDispatcherMemory(optionalString(args, 'page'))),
+      { refusals: [MemoryReadError], prefix: 'Memory could not be read: ' }),
     { group: ['dispatcher', 'dispatcherChat'], grant: { actions: ['agent.read'], target: 'self' } },
   );
 
@@ -147,26 +133,17 @@ export function registerDispatcherChatTools(): void {
     'write_memory',
     {
       description: 'Replace a memory page with plain markdown. Read it first, keep its sources and unknown headers, and edit only Notes on an agent page, never its Card. Topic pages need Status and Source headers; Created is preserved and Updated is stamped for you. Previous versions are kept in bounded history.',
-      inputSchema: {
-        type: 'object',
-        properties: {
-          page: { type: 'string', description: 'The .md page relative to memory, such as topics/checkout.md. History and archive are read only.' },
-          text: { type: 'string', description: 'The whole page, including its headers and any unchanged sections.' },
-        },
-        required: ['page', 'text'],
-      },
+      inputSchema: objectSchema({
+        page: stringField('The .md page relative to memory, such as topics/checkout.md. History and archive are read only.'),
+        text: stringField('The whole page, including its headers and any unchanged sections.'),
+      }, ['page', 'text']),
     },
     async (agentId, args) => {
       const page = requireString(args, 'page')?.trim();
-      if (!page || typeof args.text !== 'string') return textResult('write_memory needs page and text.', true);
-      try {
-        return textResult(JSON.stringify(await writeDispatcherMemory(page, args.text), null, 2));
-      } catch (err) {
-        if (err instanceof MemoryReadError) return textResult(err.message, true);
-        // telemetry-exempt: logged, and the error reaches the agent as the tool result
-        appLog('core:mcp', 'warn', 'write_memory failed', { meta: { agentId, error: errorText(err) } });
-        return textResult(`Memory could not be written: ${errorText(err)}`, true);
-      }
+      const { text } = args;
+      if (!page || typeof text !== 'string') return textResult('write_memory needs page and text.', true);
+      return guardedAnswer('write_memory', agentId, async () => jsonResult(await writeDispatcherMemory(page, text)),
+        { refusals: [MemoryReadError], prefix: 'Memory could not be written: ' });
     },
     { group: 'dispatcher', grant: { actions: ['memory.write'], target: 'self' } },
   );
@@ -177,17 +154,10 @@ export function registerDispatcherChatTools(): void {
       description:
         'What you are allowed to do for the user right now, from your Clubhouse permissions, in groups. ' +
         'Use it to answer "What can you do?": keep its groups, leave nothing out, and offer nothing it doesn\'t list.',
-      inputSchema: { type: 'object', properties: {} },
+      inputSchema: objectSchema({}),
     },
-    async (agentId) => {
-      try {
-        return textResult(capabilitiesText(await readDispatcherAbilities()));
-      } catch (err) {
-        // telemetry-exempt: logged, and the error reaches the agent as the tool result
-        appLog('core:mcp', 'warn', 'list_abilities failed', { meta: { agentId, error: errorText(err) } });
-        return textResult(`Your permissions could not be read: ${errorText(err)}`, true);
-      }
-    },
+    (agentId) => guardedAnswer('list_abilities', agentId, async () => textResult(capabilitiesText(await readDispatcherAbilities())),
+      { prefix: 'Your permissions could not be read: ' }),
     { group: 'dispatcherChat', grant: { actions: ['agent.read'], target: 'self' } },
   );
 
@@ -199,30 +169,18 @@ export function registerDispatcherChatTools(): void {
         '`kind`: needs_user now; answer now for their request; routine at the next check-in; check_in only when news is waiting. ' +
         'For an agent\'s news, set `from` and name the agent in your own voice. Skip low-value news and keep agent discussions private. ' +
         'With present_url or present_artifact_path, message explains why; the Dispatcher chat decides whether to show it in its panel, mention it, or drop it.',
-      inputSchema: {
-        type: 'object',
-        properties: {
-          message: { type: 'string', description: 'One or two plain sentences. With `from`, the facts from that agent the user needs. For a check-in, what changed overall.' },
-          present_url: { type: 'string', description: 'Optional HTTP(S) URL to ask the Dispatcher chat to present in its panel (no credentials).' },
-          present_artifact_path: { type: 'string', description: 'Optional normalized absolute artifact folder path to ask the Dispatcher chat to present in its panel.' },
-          present_title: { type: 'string', description: 'Optional short title for the presentation request (requires present_url or present_artifact_path).' },
-          kind: {
-            type: 'string',
-            enum: [...NEWS_KINDS],
-            description: 'needs_user: theirs to answer or decide, or a problem that needs them. answer: the outcome of their request. ' +
-              'routine: can wait for a check-in. check_in: your check-in summary. Default needs_user.',
-          },
-          from: { type: 'string', description: 'The agent whose news this is, by id or name. Leave it out for your own words and check-ins.' },
-          request_id: { type: 'string', description: 'The request id from the hand-off this is about. Set it for a request\'s outcome and for a question about one.' },
-          done: {
-            type: 'array',
-            items: { type: 'string' },
-            description: 'Steps of the request that are finished, one short line each, such as "Cloned acme/web into ~/src/web". '
-              + 'Kept with the request, so trying it again skips them. Needs request_id.',
-          },
-        },
-        required: ['message'],
-      },
+      inputSchema: objectSchema({
+        message: stringField('One or two plain sentences. With `from`, the facts from that agent the user needs. For a check-in, what changed overall.'),
+        present_url: stringField('Optional HTTP(S) URL to ask the Dispatcher chat to present in its panel (no credentials).'),
+        present_artifact_path: stringField('Optional normalized absolute artifact folder path to ask the Dispatcher chat to present in its panel.'),
+        present_title: stringField('Optional short title for the presentation request (requires present_url or present_artifact_path).'),
+        kind: enumField([...NEWS_KINDS], 'needs_user: theirs to answer or decide, or a problem that needs them. answer: the outcome of their request. ' +
+          'routine: can wait for a check-in. check_in: your check-in summary. Default needs_user.'),
+        from: stringField('The agent whose news this is, by id or name. Leave it out for your own words and check-ins.'),
+        request_id: stringField('The request id from the hand-off this is about. Set it for a request\'s outcome and for a question about one.'),
+        done: stringListField('Steps of the request that are finished, one short line each, such as "Cloned acme/web into ~/src/web". '
+          + 'Kept with the request, so trying it again skips them. Needs request_id.'),
+      }, ['message']),
     },
     async (agentId, args) => {
       const message = readText(args, 'message');
@@ -245,7 +203,7 @@ export function registerDispatcherChatTools(): void {
       const done = readDone(args);
       if (!Array.isArray(done)) return done;
       if (done.length && !request) return textResult('done needs request_id: the steps belong to a request.', true);
-      try {
+      return guardedAnswer('tell_user', agentId, async () => {
         // Noted whatever becomes of the news: the steps are done either way.
         const noted = done.length && request ? noteRequestDone(request, done) : 0;
         if (noted === null) return textResult(`There is no request ${request}, so the steps weren't noted. Use the id from the hand-off.`, true);
@@ -255,11 +213,7 @@ export function registerDispatcherChatTools(): void {
         if (result.held === 'later') return withNote(`Not shown yet. ${result.reason ?? 'Held for the next check-in summary.'}`);
         if (result.held === 'never') return withNote(`Not shown. ${result.reason ?? 'It was held back.'}`);
         return failure(result) ?? withNote('The user has it.');
-      } catch (err) {
-        // telemetry-exempt: logged, and the error reaches the agent as the tool result
-        appLog('core:mcp', 'warn', 'tell_user failed', { meta: { agentId, error: errorText(err) } });
-        return textResult(`It could not be delivered: ${errorText(err)}`, true);
-      }
+      }, { prefix: 'It could not be delivered: ' });
     },
     { group: 'dispatcher', grant: { actions: ['user.notify'], target: 'app' } },
   );

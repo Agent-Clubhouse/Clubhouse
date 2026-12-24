@@ -163,9 +163,9 @@ describe('SIMULATED query adapter', () => {
     const log = vi.fn();
     const broadcast = vi.fn();
     const unsubscribe = onChatEvent(broadcast);
-    const driver = new ClaudeChatDriver('claude_agent_sdk', {
+    const driver = new ClaudeChatDriver({
       log,
-      createTransport: (_kind, opts) => new ClaudeSdkTransport(opts, async () => ({
+      createTransport: (opts) => new ClaudeSdkTransport(opts, async () => ({
         query: () => ({
           initializationResult: async () => ({ commands: [], models: [] }),
           getContextUsage: async () => ({}),

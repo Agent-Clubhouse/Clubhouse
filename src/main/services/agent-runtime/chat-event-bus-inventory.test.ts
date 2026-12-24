@@ -11,7 +11,6 @@ const classified = {
   'main/services/agent-runtime/run-usage-meter.ts': [excluded],
   'main/services/annex-server.ts': ['OPT-IN captureInstallationChat'],
   'main/services/app-event-sources.ts': [excluded],
-  'main/services/dispatcher-federation-context.ts': [excluded],
   'main/services/dispatcher/dispatcher-call-summary-helper.ts': [excluded],
   'main/services/dispatcher/dispatcher-runtime-events.ts': ['OPT-IN captureDispatcherRuntime'],
   'main/services/durable-agent-auto-failover.ts': [excluded],
@@ -19,11 +18,8 @@ const classified = {
   'main/services/helper-ownership/helper-tap-watcher.ts': [excluded],
   'main/services/person-asks.ts': [excluded],
   'main/services/provider-quota.ts': [excluded],
-  'main/services/remote-turn-provenance.ts': [excluded],
-  'main/services/scribe/inactivity-alerts.ts': [excluded],
-  'main/services/scribe/scribe-judge.ts': [excluded],
-  'main/services/scribe/scribe-runtime.ts': [excluded],
-  'main/services/voice-approval-gate.ts': [excluded, excluded],
+  'main/services/turn-tracking.ts': [excluded],
+  'main/services/voice-approval-gate.ts': [excluded],
   'main/services/voice/dispatcher-port.ts': [excluded],
 };
 
@@ -47,8 +43,6 @@ it('classifies every production chat subscription and its installation capture',
         const parent = node.parent;
         if ((ts.isImportSpecifier(parent) || ts.isExportSpecifier(parent)) && !parent.propertyName) return;
         if (ts.isFunctionDeclaration(parent) || ts.isMethodSignature(parent) || ts.isPropertySignature(parent)) return;
-        // Scribe passes the bus through its dependency objects. Classify the calls on those objects below.
-        if (ts.isShorthandPropertyAssignment(parent) && file.startsWith('main/services/scribe/')) return;
         const callee = ts.isPropertyAccessExpression(parent) || ts.isElementAccessExpression(parent) ? parent : node;
         const call = callee.parent;
         // Aliasing or forwarding the subscription would hide call sites. Require explicit review.

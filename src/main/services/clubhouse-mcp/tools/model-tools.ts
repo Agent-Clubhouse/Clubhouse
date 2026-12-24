@@ -23,12 +23,13 @@ import { registerGlobalTool } from '../tool-registry';
 import type { McpToolResult } from '../types';
 import { modelListFor } from '../../model-check';
 import { getSettings as getOrchestratorSettings } from '../../orchestrator-settings';
-import { appLog } from '../../log-service';
 import { getAllProviders, getProvider } from '../../../orchestrators';
 import type { ModelInfo, OrchestratorId, OrchestratorProvider } from '../../../orchestrators';
 import { McpArgError, optionalString } from './validation';
 import { errorText } from '../../../../shared/error-text';
-import { errorResult, jsonResult } from '../tool-result';
+import { guardedAnswer } from '../guarded-answer';
+import { jsonResult } from '../tool-result';
+import { booleanField, objectSchema, stringField } from '../input-schema';
 
 /** Told to the caller with every list: what a list does and doesn't reflect. */
 export const LIST_SCOPE_NOTE =
@@ -123,30 +124,13 @@ export function registerModelTools(): void {
         'Lists reflect each CLI\'s login and user-level settings; a project-level model restriction is not applied. ' +
         'For Antigravity, effort is passed as --effort: low, medium, high, xhigh or max; any advertised model-specific effort set also applies. The model id stays unchanged. ' +
         'Each model contextWindow contains exact-provider/model choices or an explicit unsupported/pick_model/unavailable reason. It is catalog_only evidence, potentially stale, never proof of activation. Use an offered choice id as create_managed_agent.settings.contextWindow, not a guessed numeric size. Saved desired, launch-requested, runtime numeric and provider activation are separate agent/session evidence, not supplied by list_models; unknown activation stays unconfirmed. Lists are cached for about ten minutes; refresh asks the CLIs again.',
-      inputSchema: {
-        type: 'object',
-        properties: {
-          provider: {
-            type: 'string',
-            description: 'Optional CLI id, for example claude-code, codex-cli or copilot-cli. Defaults to every enabled CLI.',
-          },
-          cli: {
-            type: 'string',
-            description: 'The older name for provider, and it still works. Pass one of them. If both are given they must match.',
-          },
-          refresh: { type: 'boolean', description: 'Ask the CLIs again instead of using the cached lists.' },
-        },
-      },
+      inputSchema: objectSchema({
+        provider: stringField('Optional CLI id, for example claude-code, codex-cli or copilot-cli. Defaults to every enabled CLI.'),
+        cli: stringField('The older name for provider, and it still works. Pass one of them. If both are given they must match.'),
+        refresh: booleanField('Ask the CLIs again instead of using the cached lists.'),
+      }),
     },
-    async (agentId, args) => {
-      try {
-        return await listModels(args);
-      } catch (err) {
-        // telemetry-exempt: the error reaches the calling agent as the tool result
-        if (!(err instanceof McpArgError)) appLog('core:mcp', 'warn', 'list_models failed', { meta: { agentId, error: errorText(err) } });
-        return errorResult(errorText(err));
-      }
-    },
+    (agentId, args) => guardedAnswer('list_models', agentId, () => listModels(args), { refusals: [McpArgError] }),
     { group: 'orchestration', grant: { actions: ['models.read'], target: 'app' } },
   );
 }

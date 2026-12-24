@@ -11,7 +11,7 @@ import {
   type HostAvailabilityPreload,
 } from '../../shared/annex-operation-binding';
 import { IPC } from '../../shared/ipc-channels';
-import { REMOTE_PARITY_INVENTORY } from '../../shared/remote-parity-inventory';
+import { REMOTE_PARITY_INVENTORY } from '../../../test/inventories/remote-parity-inventory';
 import type { AnnexPeer } from '../../shared/types';
 import * as annexServer from './annex-server';
 import * as annexSettings from './annex-settings';

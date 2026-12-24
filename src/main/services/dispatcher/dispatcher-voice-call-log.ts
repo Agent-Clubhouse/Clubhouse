@@ -23,15 +23,16 @@ import { replaceFile } from '../../util/atomic-file';
  */
 import * as fsp from 'fs/promises';
 import * as path from 'path';
+import { errorKind } from '../../../shared/error-text';
+import { serialQueue } from '../../util/serial-queue';
 import { VOICE_CALL_CARD_CODE, type CallLogRead, type VoiceCallCard } from '../../../shared/chat/events';
 import type { VoiceCallContext } from '../agent-runtime/voice-call-transcript';
 import { appLog } from '../log-service';
 import { boundedMemoryText, resolveMemoryPage, MemoryReadError } from './dispatcher-memory-reader';
 import { memoryPaths, readIfExists } from './dispatcher-memory';
 import { getRequests } from './dispatcher-requests';
-import { setVoiceCallJournal } from '../voice/voice-call-log';
 import { isVoiceEnabled } from '../voice/voice-credentials';
-import { onVoiceCallLog, redactCallLog, redactTranscriptText, type VoiceCallLog } from '../voice/voice-call-log';
+import { onVoiceCallLog, redactCallLog, redactTranscriptText, setVoiceCallJournal, type VoiceCallLog } from '../voice/voice-call-log';
 import {
   boundCallSummary,
   callLogPage,
@@ -86,20 +87,21 @@ export function callCardMessage(card: VoiceCallCard): string {
   return `${card.title}: ${tail}`;
 }
 
-const defaultPostCard = async (card: VoiceCallCard): Promise<void> => {
-  // A notice: written into the chat for the person, never sent to the agent.
+/** The Dispatcher chat's running session, when it is a chat. */
+async function dispatcherChatRuntime() {
   const [{ getAgentRuntime }, { getDispatcherChatAgentId }] = await Promise.all([import('../agent-runtime'), import('./dispatcher-service')]);
   const chatId = getDispatcherChatAgentId();
   const runtime = chatId ? getAgentRuntime(chatId) : undefined;
-  if (!runtime || runtime.kind !== 'chat') return;
-  await runtime.addNotice?.({ level: 'info', code: VOICE_CALL_CARD_CODE, message: callCardMessage(card), voiceCall: card });
+  return runtime?.kind === 'chat' ? runtime : undefined;
+}
+
+const defaultPostCard = async (card: VoiceCallCard): Promise<void> => {
+  // A notice: written into the chat for the person, never sent to the agent.
+  await (await dispatcherChatRuntime())?.addNotice?.({ level: 'info', code: VOICE_CALL_CARD_CODE, message: callCardMessage(card), voiceCall: card });
 };
 
 const defaultPostContext: CallLogDeps['postContext'] = async (call, updateOnly) => {
-  const [{ getAgentRuntime }, { getDispatcherChatAgentId }] = await Promise.all([import('../agent-runtime'), import('./dispatcher-service')]);
-  const chatId = getDispatcherChatAgentId();
-  const runtime = chatId ? getAgentRuntime(chatId) : undefined;
-  if (runtime?.kind === 'chat') runtime.addVoiceCallContext?.(call, updateOnly);
+  (await dispatcherChatRuntime())?.addVoiceCallContext?.(call, updateOnly);
 };
 
 const defaultOpenRequestIds = (): string[] => {
@@ -169,7 +171,7 @@ async function postCard(card: VoiceCallCard): Promise<void> {
     await deps.postCard(card);
   } catch (err) {
     // telemetry-exempt: the card is display only; the call log is stored either way
-    appLog(NS, 'warn', 'Could not show the voice call card', { meta: { kind: err instanceof Error ? err.name : typeof err } });
+    appLog(NS, 'warn', 'Could not show the voice call card', { meta: { kind: errorKind(err) } });
   }
 }
 
@@ -180,13 +182,6 @@ async function postContext(call: VoiceCallContext, updateOnly = false): Promise<
   } catch {
     // A missing chat runtime cannot prevent storing or displaying the call.
   }
-}
-
-function mergeOpenRequestIds(fromCall: readonly string[] | undefined, liveOpen: readonly string[] | undefined): string[] {
-  const merged = new Set<string>();
-  for (const id of fromCall ?? []) merged.add(id);
-  for (const id of liveOpen ?? []) merged.add(id);
-  return [...merged];
 }
 
 async function summarizeInto(page: string, log: CallLog, root: string | undefined, updateContext = false): Promise<void> {
@@ -230,7 +225,7 @@ export async function storeCallLog(
   // A recovered call that was stored before the crash keeps its page.
   if (options.skipIfStored && (await readIfExists(path.join(memoryPaths(root).root, callLogPage(redacted)))) !== null) return null;
   const transcript = renderTranscriptLines(redacted.turns).join('\n');
-  const openRequestIds = mergeOpenRequestIds(redacted.openRequestIds, deps.openRequestIds?.());
+  const openRequestIds = [...new Set([...(redacted.openRequestIds ?? []), ...(deps.openRequestIds?.() ?? [])])];
   const unspokenUpdates = redacted.unspokenTellUserUpdates;
   const handoffExtras = {
     ...(transcript && { transcript }),
@@ -255,7 +250,7 @@ export async function storeCallLog(
   await postContext({ callId: redacted.callId, page, ...handoffExtras });
   await postCard({ callId: redacted.callId, page, title: callTitle(redacted), state: 'pending' });
   const summary = summarizeInto(page, redacted, root, true).catch((err: unknown) => {
-    appLog(NS, 'warn', 'Voice call summary failed', { meta: { kind: err instanceof Error ? err.name : typeof err } });
+    appLog(NS, 'warn', 'Voice call summary failed', { meta: { kind: errorKind(err) } });
   });
   return { page, summary };
 }
@@ -290,15 +285,9 @@ export async function retryPendingCallSummaries(pages: string[], root?: string):
   for (const page of pages.slice(0, MAX_SUMMARY_RETRIES_PER_RUN)) {
     const stored = await readCallTranscript(page, root);
     if (!stored || stored.log.header.summary !== 'pending') continue;
-    const turns = parseTranscriptTurns(stored.transcript);
+    const { callId, startedAt, endedAt, endReason } = stored.log.header;
     // Redacted when stored; again here in case the page was edited by hand.
-    const log = redactCallLog({
-      callId: stored.log.header.callId,
-      startedAt: stored.log.header.startedAt,
-      endedAt: stored.log.header.endedAt,
-      endReason: stored.log.header.endReason,
-      turns,
-    });
+    const log = redactCallLog({ callId, startedAt, endedAt, endReason, turns: parseTranscriptTurns(stored.transcript) });
     await summarizeInto(page, log, root);
   }
 }
@@ -332,15 +321,14 @@ function boundForJournal(log: VoiceCallLog): VoiceCallLog {
   return { ...log, turns: kept };
 }
 
-let journalChain: Promise<void> = Promise.resolve();
+const enqueueJournal = serialQueue();
 /** Calls already cleaned up: a journal save still queued for one is dropped. */
 const journalDone = new Set<string>();
 
 function queueJournal(work: () => Promise<void>): Promise<void> {
-  journalChain = journalChain.then(work).catch((err: unknown) => {
-    appLog(NS, 'warn', 'Voice call journal write failed', { meta: { kind: err instanceof Error ? err.name : typeof err } });
+  return enqueueJournal(work).catch((err: unknown) => {
+    appLog(NS, 'warn', 'Voice call journal write failed', { meta: { kind: errorKind(err) } });
   });
-  return journalChain;
 }
 
 /** Keep the live call's transcript so far, redacted and bounded, for recovery after a crash. */
@@ -442,7 +430,7 @@ export function startVoiceCallLog(): () => void {
       .then(() => clearCallJournal(log.callId))
       .catch((err: unknown) => {
         // The journal stays: the next start tries again from it.
-        appLog(NS, 'warn', 'Could not store the voice call log', { meta: { kind: err instanceof Error ? err.name : typeof err } });
+        appLog(NS, 'warn', 'Could not store the voice call log', { meta: { kind: errorKind(err) } });
       });
   });
   const offJournal = setVoiceCallJournal({
@@ -450,7 +438,7 @@ export function startVoiceCallLog(): () => void {
     done: (callId) => { void clearCallJournal(callId); },
   });
   void recoverInterruptedCall().catch((err: unknown) => {
-    appLog(NS, 'warn', 'Could not recover an interrupted voice call', { meta: { kind: err instanceof Error ? err.name : typeof err } });
+    appLog(NS, 'warn', 'Could not recover an interrupted voice call', { meta: { kind: errorKind(err) } });
   });
   return () => { offSink(); offJournal(); };
 }

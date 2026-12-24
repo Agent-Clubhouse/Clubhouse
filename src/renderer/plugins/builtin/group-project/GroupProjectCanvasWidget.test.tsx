@@ -100,7 +100,6 @@ function createMockAnnex() {
   const gpBulletinTopic = vi.fn().mockResolvedValue([] as BulletinMessage[]);
   const gpBulletinAll = vi.fn().mockResolvedValue([] as BulletinMessage[]);
   const gpBulletinPost = vi.fn().mockResolvedValue(undefined);
-  const gpInjectMessage = vi.fn().mockResolvedValue(true);
   const gpDeleteMessage = vi.fn().mockResolvedValue({ deleted: true });
   const gpDeleteTopic = vi.fn().mockResolvedValue({ deleted: true });
   const gpSetTopicProtection = vi.fn().mockResolvedValue(undefined);
@@ -111,7 +110,6 @@ function createMockAnnex() {
     gpBulletinTopic,
     gpBulletinAll,
     gpBulletinPost,
-    gpInjectMessage,
     gpDeleteMessage,
     gpDeleteTopic,
     gpSetTopicProtection,
@@ -124,7 +122,6 @@ function createMockAnnex() {
     gpBulletinTopic,
     gpBulletinAll,
     gpBulletinPost,
-    gpInjectMessage,
     gpDeleteMessage,
     gpDeleteTopic,
     gpSetTopicProtection,
@@ -371,45 +368,6 @@ describe('GroupProjectCanvasWidget — main.ts plugin registration', () => {
     deactivate();
     expect(stopProjects).toHaveBeenCalledTimes(1);
     expect(stopOperations).toHaveBeenCalledTimes(1);
-  });
-});
-
-// ── PTY injection via context hook ──────────────────────────────────
-
-describe('GroupProjectCanvasWidget — PTY injection via context', () => {
-  it('routes local injection through groupProject.injectMessage IPC without raw pty.write or inline paste escapes', async () => {
-    const injectSpy = vi.spyOn(window.clubhouse.groupProject, 'injectMessage').mockResolvedValue(true);
-    const ptyWriteSpy = vi.spyOn(window.clubhouse.pty, 'write');
-    const mock = createMockAnnex();
-
-    const { result } = renderHook(() => useGroupProjectContext(GP_ID, false, null, mock.annex));
-
-    await act(async () => {
-      await result.current.injectMessage('agent-1', 'Check the bulletin board');
-    });
-
-    expect(injectSpy).toHaveBeenCalledWith('agent-1', 'Check the bulletin board');
-    const sentText = injectSpy.mock.calls[0][1];
-    expect(sentText).not.toContain('\x1b[200~');
-    expect(sentText).not.toContain('\x1b[201~');
-    expect(ptyWriteSpy).not.toHaveBeenCalled();
-    expect(mock.gpInjectMessage).not.toHaveBeenCalled();
-  });
-
-  it('routes remote injection through annex.gpInjectMessage without local IPC or pty.write', async () => {
-    const injectSpy = vi.spyOn(window.clubhouse.groupProject, 'injectMessage');
-    const ptyWriteSpy = vi.spyOn(window.clubhouse.pty, 'write');
-    const mock = createMockAnnex();
-
-    const { result } = renderHook(() => useGroupProjectContext(GP_ID, true, 'sat-1', mock.annex));
-
-    await act(async () => {
-      await result.current.injectMessage('agent-1', 'Remote nudge');
-    });
-
-    expect(mock.gpInjectMessage).toHaveBeenCalledWith('sat-1', 'agent-1', 'Remote nudge');
-    expect(injectSpy).not.toHaveBeenCalled();
-    expect(ptyWriteSpy).not.toHaveBeenCalled();
   });
 });
 

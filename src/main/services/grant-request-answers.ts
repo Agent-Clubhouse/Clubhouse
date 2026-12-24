@@ -18,7 +18,7 @@ import { reviewApprovalView } from '../../shared/approval-routing';
 
 import { answerBrowserEvaluateApproval } from './browser-evaluate-approval';
 import { answerFileOfferRequest } from './file-offer-requests';
-import { GRANT_ACTION_LABELS } from '../../shared/agent-grant-changes';
+import { GRANT_ACTION_LABELS } from '../../shared/agent-grants';
 import { GRANT_MODE_LABELS, type GrantRequest, type GrantRequestAnswer } from '../../shared/grant-requests';
 import { setAgentGrant } from './agent-grants-service';
 import type { GrantChangeApprovalSnapshot } from './clubhouse-mcp/tools/grant-request-tools';

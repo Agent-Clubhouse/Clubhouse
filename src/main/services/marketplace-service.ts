@@ -7,8 +7,6 @@ import * as crypto from 'crypto';
 import { app } from 'electron';
 import AdmZip from 'adm-zip';
 import { appLog } from './log-service';
-import { pluginBroker } from './plugin-broker';
-import { deactivateIsolatedPluginByPluginId } from './plugin-isolation-runtime';
 import { createSettingsStore } from './settings-store';
 import type { MarketplaceSettings } from '../../shared/types';
 import type {
@@ -29,6 +27,8 @@ import { tel } from '../telemetry/facade';
 import type { SpanHandle } from '../telemetry/types';
 import { byteSizeBucket, classifyFetchError, flowClassifyingThrows } from '../telemetry/workspace';
 import { ATTR } from '../../shared/telemetry/attributes';
+import { errorText } from '../../shared/error-text';
+import { keyedSerialQueue } from '../util/serial-queue';
 
 const REGISTRY_URL =
   'https://raw.githubusercontent.com/Agent-Clubhouse/Clubhouse-Workshop/main/registry/registry.json';
@@ -110,10 +110,7 @@ async function fetchOfficialRegistry(span: SpanHandle): Promise<MarketplaceFetch
  * The URL should point to a registry.json following the same schema as the official registry.
  * A featured.json can optionally be co-located (same directory as registry.json).
  */
-export async function fetchCustomRegistry(marketplace: CustomMarketplace): Promise<{
-  registry: MarketplaceRegistry;
-  featured: MarketplaceFeatured | null;
-}> {
+export async function fetchCustomRegistry(marketplace: CustomMarketplace): Promise<MarketplaceFetchResult> {
   // The marketplace name and URL are never sent (spec §4.11).
   return flowClassifyingThrows('clubhouse.marketplace.fetch_registry', { attrs: [ATTR.registryKind('custom')] },
     (span) => fetchCustomRegistryNow(marketplace, span), classifyFetchError);
@@ -138,10 +135,7 @@ async function fetchCustomMarketplaceFile(url: string): Promise<Response> {
   throw new Error(`Custom marketplace redirected more than ${MAX_REGISTRY_REDIRECTS} times.`);
 }
 
-async function fetchCustomRegistryNow(marketplace: CustomMarketplace, span: SpanHandle): Promise<{
-  registry: MarketplaceRegistry;
-  featured: MarketplaceFeatured | null;
-}> {
+async function fetchCustomRegistryNow(marketplace: CustomMarketplace, span: SpanHandle): Promise<MarketplaceFetchResult> {
   // The saved list can be edited by hand, so the URL is checked again here. A
   // refused entry stays listed with this error, so it can still be removed.
   assertCustomMarketplaceUrl(marketplace.url);
@@ -170,9 +164,7 @@ async function fetchCustomRegistryNow(marketplace: CustomMarketplace, span: Span
   // Try to fetch featured.json from the same directory
   let featured: MarketplaceFeatured | null = null;
   try {
-    const baseUrl = marketplace.url.replace(/\/[^/]*$/, '');
-    const featuredUrl = `${baseUrl}/featured.json`;
-    const featuredRes = await fetchCustomMarketplaceFile(featuredUrl);
+    const featuredRes = await fetchCustomMarketplaceFile(marketplace.url.replace(/\/[^/]*$/, '/featured.json'));
     if (featuredRes.ok) {
       featured = await featuredRes.json();
     }
@@ -186,18 +178,18 @@ async function fetchCustomRegistryNow(marketplace: CustomMarketplace, span: Span
   return { registry, featured };
 }
 
+interface CustomRegistryResult extends MarketplaceFetchResult {
+  marketplace: CustomMarketplace;
+  error?: string;
+}
+
 /**
  * Fetch the official registry plus all enabled custom marketplaces.
  * Returns a unified list of plugins with source marketplace tags.
  */
 export async function fetchAllRegistries(customMarketplaces: CustomMarketplace[]): Promise<{
   official: MarketplaceFetchResult;
-  custom: Array<{
-    marketplace: CustomMarketplace;
-    registry: MarketplaceRegistry;
-    featured: MarketplaceFeatured | null;
-    error?: string;
-  }>;
+  custom: CustomRegistryResult[];
   allPlugins: MarketplacePluginWithSource[];
 }> {
   // Fetch official registry
@@ -213,47 +205,22 @@ export async function fetchAllRegistries(customMarketplaces: CustomMarketplace[]
   const seenIds = new Set(allPlugins.map((p) => p.id));
 
   // Fetch enabled custom registries in parallel
-  const enabledCustom = customMarketplaces.filter((m) => m.enabled);
-  const customResults = await Promise.allSettled(
-    enabledCustom.map(async (m) => {
-      const result = await fetchCustomRegistry(m);
-      return { marketplace: m, ...result };
-    }),
-  );
-
-  const custom: Array<{
-    marketplace: CustomMarketplace;
-    registry: MarketplaceRegistry;
-    featured: MarketplaceFeatured | null;
-    error?: string;
-  }> = [];
-
-  for (const result of customResults) {
-    if (result.status === 'fulfilled') {
-      const { marketplace, registry, featured } = result.value;
-      custom.push({ marketplace, registry, featured });
-
-      // Add non-duplicate plugins with source tags
-      for (const plugin of registry.plugins) {
-        if (!seenIds.has(plugin.id) && !isRetiredPlugin(plugin.id)) {
-          seenIds.add(plugin.id);
-          allPlugins.push({
-            ...plugin,
-            marketplaceId: marketplace.id,
-            marketplaceName: marketplace.name,
-          });
-        }
-      }
-    } else {
-      const marketplace = enabledCustom[customResults.indexOf(result)];
-      const error = result.reason instanceof Error ? result.reason.message : String(result.reason);
+  const custom = await Promise.all(customMarketplaces.filter((m) => m.enabled).map(async (marketplace): Promise<CustomRegistryResult> => {
+    try {
+      return { marketplace, ...await fetchCustomRegistry(marketplace) };
+    } catch (err) {
+      const error = errorText(err);
       appLog('marketplace', 'warn', `Failed to fetch custom registry "${marketplace.name}": ${error}`);
-      custom.push({
-        marketplace,
-        registry: { version: 1, updated: '', plugins: [] },
-        featured: null,
-        error,
-      });
+      return { marketplace, registry: { version: 1, updated: '', plugins: [] }, featured: null, error };
+    }
+  }));
+
+  // Add non-duplicate plugins with source tags
+  for (const { marketplace, registry } of custom) {
+    for (const plugin of registry.plugins) {
+      if (seenIds.has(plugin.id) || isRetiredPlugin(plugin.id)) continue;
+      seenIds.add(plugin.id);
+      allPlugins.push({ ...plugin, marketplaceId: marketplace.id, marketplaceName: marketplace.name });
     }
   }
 
@@ -277,10 +244,6 @@ function resolvePluginInstallDir(pluginsDir: string, pluginId: string): string {
   return pluginDir;
 }
 
-function isErrnoCode(err: unknown, code: string): boolean {
-  return typeof err === 'object' && err !== null && (err as NodeJS.ErrnoException).code === code;
-}
-
 type InstallStage = Parameters<typeof ATTR.installFailureStage>[0];
 
 /** Where an install got to and how big the download was, for telemetry. */
@@ -294,7 +257,7 @@ export interface MarketplaceInstallExecution {
   progress?(phase: 'downloading' | 'verifying' | 'extracting' | 'installing'): void;
   expected: { api: number; permissions: string[]; installedIdentity: string | null };
 }
-const installLocks = new Map<string, Promise<unknown>>();
+const installLocks = keyedSerialQueue();
 /** Exact bounded installed tree identity, resolved on the host; never accepts renderer paths. */
 export function marketplacePluginInstallPath(pluginId: string): string { return resolvePluginInstallDir(getCommunityPluginsDir(), pluginId); }
 export function installedPluginIdentity(pluginId: string): string | null {
@@ -311,11 +274,8 @@ export function installedPluginIdentity(pluginId: string): string | null {
  * (spec §4.11): the failure stage and download size bucket, never the id
  * (hashed) or the asset URL.
  */
-export async function installPlugin(req: MarketplaceInstallRequest, execution?: MarketplaceInstallExecution): Promise<MarketplaceInstallResult> {
-  const before = installLocks.get(req.pluginId) ?? Promise.resolve();
-  const work = before.catch(() => {}).then(() => installPluginMeasured(req, execution));
-  installLocks.set(req.pluginId, work);
-  try { return await work; } finally { if (installLocks.get(req.pluginId) === work) installLocks.delete(req.pluginId); }
+export function installPlugin(req: MarketplaceInstallRequest, execution?: MarketplaceInstallExecution): Promise<MarketplaceInstallResult> {
+  return installLocks(req.pluginId, () => installPluginMeasured(req, execution));
 }
 async function installPluginMeasured(req: MarketplaceInstallRequest, execution?: MarketplaceInstallExecution): Promise<MarketplaceInstallResult> {
   const track: InstallTrack = { stage: 'invalid_id', bytes: 0 };
@@ -323,10 +283,6 @@ async function installPluginMeasured(req: MarketplaceInstallRequest, execution?:
     attrs: [ATTR.pluginRef('other'), ATTR.pluginIdHash(req.pluginId), ATTR.pluginOrigin('marketplace')],
   }, async (span) => {
     const result = await installPluginNow(req, track, execution);
-    if (result.success) {
-      pluginBroker.onPluginUpdated(req.pluginId);
-      deactivateIsolatedPluginByPluginId(req.pluginId, 'updated');
-    }
     if (track.bytes > 0) span.set(ATTR.sizeBucket(byteSizeBucket(track.bytes)));
     if (!result.success) span.set(ATTR.installFailureStage(track.stage));
     return result;
@@ -398,7 +354,7 @@ async function installPluginNow(req: MarketplaceInstallRequest, track: InstallTr
   try {
     pluginDir = resolvePluginInstallDir(pluginsDir, pluginId);
   } catch (err: unknown) {
-    const message = err instanceof Error ? err.message : String(err);
+    const message = errorText(err);
     appLog('marketplace', 'error', `Refusing to install plugin: ${message}`);
     return { success: false, error: message };
   }
@@ -508,7 +464,7 @@ async function installPluginNow(req: MarketplaceInstallRequest, track: InstallTr
       if (installedPluginIdentity(pluginId) !== execution.expected.installedIdentity) return { success: false, disposition: 'not-committed', error: 'stale_installed_plugin' };
       let hadPrevious = false; let published = false;
       try {
-        try { fs.renameSync(pluginDir, backupDir); hadPrevious = true; } catch (error) { if (!isErrnoCode(error, 'ENOENT')) throw error; }
+        try { fs.renameSync(pluginDir, backupDir); hadPrevious = true; } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
         execution.check();
         if (inspectPluginInstall(extractDir).identity !== approved.identity) throw new Error('reviewed_artifact_bytes_mismatch');
         fs.renameSync(extractDir, pluginDir); published = true;
@@ -528,24 +484,20 @@ async function installPluginNow(req: MarketplaceInstallRequest, track: InstallTr
     // 8. Swap into place: move the old install aside, move the new one in,
     //    and restore the old one if the second move fails.
     let hadPrevious = false;
-    execution?.check();
-    if (execution && installedPluginIdentity(pluginId) !== execution.expected.installedIdentity) return { success: false, error: 'stale_installed_plugin' };
     try {
       await fsp.rename(pluginDir, backupDir);
       hadPrevious = true;
     } catch (err: unknown) {
-      if (!isErrnoCode(err, 'ENOENT')) throw err;
+      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
     }
     try {
-      execution?.check();
       await fsp.rename(extractDir, pluginDir);
     } catch (err: unknown) {
       if (hadPrevious) {
         try {
           await fsp.rename(backupDir, pluginDir);
         } catch (restoreErr: unknown) {
-          const restoreMsg = restoreErr instanceof Error ? restoreErr.message : String(restoreErr);
-          appLog('marketplace', 'error', `Failed to restore previous install of ${pluginId} from ${backupDir}: ${restoreMsg}`);
+          appLog('marketplace', 'error', `Failed to restore previous install of ${pluginId} from ${backupDir}: ${errorText(restoreErr)}`);
           // Leave the staging directory (and the backup in it) for manual recovery.
           preserveStaging = true;
           track.stage = 'restore';
@@ -557,7 +509,7 @@ async function installPluginNow(req: MarketplaceInstallRequest, track: InstallTr
     appLog('marketplace', 'info', `Plugin ${pluginId} installed successfully`);
     return { success: true };
   } catch (err: unknown) {
-    const message = err instanceof Error ? err.message : String(err);
+    const message = errorText(err);
     appLog('marketplace', 'error', `Failed to install ${pluginId}: ${message}`);
     return { success: false, error: message };
   } finally {

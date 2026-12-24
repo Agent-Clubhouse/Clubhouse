@@ -239,16 +239,6 @@ describe('the nominal current-pairing refusal (#4524)', () => {
     expect(fs.readFileSync(ledgerFile(), 'utf8')).toBe(saved);
   });
 
-  it('still skips unavailable peers only when wherePaired was requested', () => {
-    peers = [member()];
-    const absent = Array(16).fill('cc').join(':');
-    rebindRecord('connection', 'mixed', [OTHER, absent], { wherePaired: true });
-    expect(recordBound('connection', 'mixed', [OTHER])).toBe(true);
-    expect(recordBound('connection', 'mixed', [absent])).toBe(false);
-    expect(bindingState('connection', 'mixed', OTHER)).toBe('active');
-    expect(bindingState('connection', 'mixed', absent)).toBe('inactive');
-  });
-
   it('still does nothing without a configured binding host', () => {
     _resetPairingBindingsForTesting();
     expect(() => rebindRecord('connection', 'unconfigured', [OTHER])).not.toThrow();

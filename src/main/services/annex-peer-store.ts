@@ -2,13 +2,15 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import { app } from 'electron';
+import { isBoolean, isString, listOf, mapOf, matching, oneOf, openRecord, optional, whole } from '../../shared/shapes';
 import type { AnnexPeer, AnnexPeerStoreProblem } from '../../shared/types';
 import { annexEphemeralSession } from './annex-network-profile';
 import { backupUnreadableFile, countLeftoverTempFiles, replaceFileSync } from './settings-store';
 import { readStateFileSync, readStateFileWithBackupSync, writeStateFileWithBackupSync } from '../util/state-file-backup';
 import { appLog } from './log-service';
 import { devicesChanged } from './annex-device-signal';
-import { copySavedPairing, decodeSavedPairing, encodeSavedPairings, freshSavedPairing, savedPairingIncarnation } from './annex-pairing-incarnation';
+import { pendingCall } from './timing';
+import { copySavedPairing, decodeSavedPairing, encodeSavedPairings, freshSavedPairing, rowsByIdentity, savedPairingIncarnation } from './annex-pairing-incarnation';
 
 export const PEER_OBSERVATION_FLUSH_MS = 30_000;
 const PRIVATE_MODE = 0o600;
@@ -47,34 +49,29 @@ function parseMainPeers(raw: string): AnnexPeer[] {
   if (!Array.isArray(rows) || !rows.every((row) => row && typeof row === 'object' && !Array.isArray(row))) throw new Error('annex_peer_store_invalid');
   return (rows as AnnexPeer[]).map(decodeSavedPairing);
 }
+
+const isPort = whole(1, 65535);
+const isPorts = mapOf(isPort);
+const isHosts = listOf(isString);
+const isTrustedRow = openRecord({
+  fingerprint: matching(/\S/), publicKey: isString, pairedAt: isString,
+  role: optional(oneOf('controller', 'satellite', 'member')),
+  kind: optional(oneOf('desktop', 'phone')),
+  tlsCertificateFingerprint: optional(isString), tlsCertificatePem: optional(isString),
+  pairingId: optional(isString), addedBy: optional(isString), networkPending: optional(isBoolean),
+  alias: optional(isString), icon: optional(isString), color: optional(isString), lastSeen: optional(isString),
+  knownHosts: optional(isHosts), hostPorts: optional(isPorts), mainPort: optional(whole(0, 65535)), sharedEndpoints: optional(isPorts),
+  typedHost: optional(isString), typedHostCert: optional(isString), privateHosts: optional(isHosts),
+  announcedReach: optional(openRecord({ hosts: isHosts, port: optional(isPort) })),
+  heldRoutes: optional(openRecord({
+    certFingerprint: optional(isString), heldAt: optional(isString), typedHost: optional(isString),
+    knownHosts: optional(isHosts), hostPorts: optional(isPorts),
+  })),
+});
+/** Every row whole, and each computer once. */
 function parseTrustedPeers(raw: string): AnnexPeer[] {
   const rows = parseMainPeers(raw);
-  const seen = new Set<string>();
-  for (const row of rows) {
-    if (typeof row.fingerprint !== 'string' || !row.fingerprint.trim() || seen.has(row.fingerprint.toLowerCase())
-      || typeof row.publicKey !== 'string' || typeof row.pairedAt !== 'string') throw new Error('annex_peer_snapshot_invalid');
-    seen.add(row.fingerprint.toLowerCase());
-    if (row.role !== undefined && !['controller', 'satellite', 'member'].includes(row.role)
-      || row.kind !== undefined && !['desktop', 'phone'].includes(row.kind)
-      || row.networkPending !== undefined && typeof row.networkPending !== 'boolean') throw new Error('annex_peer_snapshot_invalid');
-    const fields = row as unknown as Record<string, unknown>;
-    const port = (value: unknown) => Number.isInteger(value) && Number(value) > 0 && Number(value) <= 65535;
-    const ports = (value: unknown) => value && typeof value === 'object' && !Array.isArray(value) && Object.values(value).every(port);
-    if (row.mainPort !== undefined && !(row.mainPort === 0 || port(row.mainPort))
-      || row.hostPorts !== undefined && !ports(row.hostPorts) || row.sharedEndpoints !== undefined && !ports(row.sharedEndpoints)) throw new Error('annex_peer_snapshot_invalid');
-    if (row.announcedReach !== undefined && (!row.announcedReach || typeof row.announcedReach !== 'object'
-      || !Array.isArray(row.announcedReach.hosts) || !row.announcedReach.hosts.every((host) => typeof host === 'string')
-      || row.announcedReach.port !== undefined && !port(row.announcedReach.port))) throw new Error('annex_peer_snapshot_invalid');
-    if (row.heldRoutes !== undefined && (!row.heldRoutes || typeof row.heldRoutes !== 'object' || Array.isArray(row.heldRoutes)
-      || row.heldRoutes.certFingerprint !== undefined && typeof row.heldRoutes.certFingerprint !== 'string'
-      || row.heldRoutes.heldAt !== undefined && typeof row.heldRoutes.heldAt !== 'string'
-      || row.heldRoutes.typedHost !== undefined && typeof row.heldRoutes.typedHost !== 'string'
-      || row.heldRoutes.knownHosts !== undefined && (!Array.isArray(row.heldRoutes.knownHosts) || !row.heldRoutes.knownHosts.every((host) => typeof host === 'string'))
-      || row.heldRoutes.hostPorts !== undefined && !ports(row.heldRoutes.hostPorts))) throw new Error('annex_peer_snapshot_invalid');
-    if (['alias', 'icon', 'color', 'lastSeen', 'typedHost', 'typedHostCert', 'tlsCertificateFingerprint', 'tlsCertificatePem', 'pairingId', 'addedBy']
-      .some((key) => fields[key] !== undefined && typeof fields[key] !== 'string')
-      || ['knownHosts', 'privateHosts'].some((key) => fields[key] !== undefined && (!Array.isArray(fields[key]) || !fields[key].every((host: unknown) => typeof host === 'string')))) throw new Error('annex_peer_snapshot_invalid');
-  }
+  if (!rows.every((row) => isTrustedRow(row)) || new Set(rows.map((row) => row.fingerprint.toLowerCase())).size !== rows.length) throw new Error('annex_peer_snapshot_invalid');
   return rows;
 }
 /** A row can be normalized only if doing so does not migrate retained legacy data. */
@@ -99,12 +96,7 @@ function validateProposedPeers(raw: string, committed: string | undefined): void
     const key = retainedRowKey(row);
     retained.set(key, (retained.get(key) ?? 0) + 1);
   }
-  const identities = new Map<string, number>();
-  for (const row of rows) {
-    if (typeof row.fingerprint !== 'string') continue;
-    const key = row.fingerprint.toLowerCase();
-    identities.set(key, (identities.get(key) ?? 0) + 1);
-  }
+  const identities = rowsByIdentity(rows);
   for (const row of rows) {
     const key = retainedRowKey(row);
     const remaining = retained.get(key) ?? 0;
@@ -112,7 +104,7 @@ function validateProposedPeers(raw: string, committed: string | undefined): void
     // A legacy row with only observation updates is retained, never blessed as a newly valid row.
     // New/changed rows must validate, and cannot collide with any retained row.
     parseTrustedPeers(JSON.stringify([row]));
-    if ((identities.get(row.fingerprint.toLowerCase()) ?? 0) > 1) throw new Error('annex_peer_snapshot_invalid');
+    if (identities.get(row.fingerprint.toLowerCase())!.length > 1) throw new Error('annex_peer_snapshot_invalid');
   }
 }
 const READ_RETRY_CODES = new Set(['EMFILE', 'ENFILE', 'EACCES', 'EPERM', 'EBUSY', 'EIO', 'EAGAIN', 'ETIMEDOUT']);
@@ -151,7 +143,7 @@ export class AnnexPeerStore {
   private backupMissing = false;
   private needsMainRestore = false;
   private preserveCorruptMain = false;
-  private timer: ReturnType<typeof setTimeout> | undefined;
+  private readonly nextFlush = pendingCall(() => { this.flush(); });
   private notice: AnnexPeerStoreProblem | undefined;
   private loading = false;
   private recovered = false;
@@ -239,8 +231,7 @@ export class AnnexPeerStore {
   }
 
   private clearPending(): void {
-    if (this.timer) clearTimeout(this.timer);
-    this.timer = undefined; this.pending = undefined;
+    this.nextFlush.clear(); this.pending = undefined;
   }
   private assertWritable(): void {
     if (!this.loaded) this.load();
@@ -325,10 +316,7 @@ export class AnnexPeerStore {
     const body = encodeSavedPairings(rows);
     if (body === this.committed) { this.clearPending(); return; }
     this.pending = body;
-    if (!this.timer) {
-      this.timer = setTimeout(() => { this.timer = undefined; this.flush(); }, PEER_OBSERVATION_FLUSH_MS);
-      this.timer.unref?.();
-    }
+    this.nextFlush.start(PEER_OBSERVATION_FLUSH_MS);
   }
 
   flush(): boolean {

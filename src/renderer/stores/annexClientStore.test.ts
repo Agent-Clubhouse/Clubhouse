@@ -21,9 +21,7 @@ const mockAnnexClient = {
   ptyInput: vi.fn(),
   clipboardImage: vi.fn(),
   ptyResize: vi.fn(),
-  ptyGetBuffer: vi.fn(async () => ''),
   ptySpawnShell: vi.fn(async () => {}),
-  agentSpawn: vi.fn(),
   agentKill: vi.fn(),
   agentWake: vi.fn(),
   agentCreateDurable: vi.fn(async () => ({})),
@@ -37,8 +35,6 @@ const mockAnnexClient = {
   sessionTranscript: vi.fn(async () => ({})),
   sessionSummary: vi.fn(async () => ({})),
   canvasMutation: vi.fn(async () => {}),
-  forgetSatellite: vi.fn(),
-  forgetAllSatellites: vi.fn(),
   onSatellitesChanged: vi.fn((_cb: (satellites: SatelliteConnection[]) => void): (() => void) => vi.fn()),
   onDiscoveredChanged: vi.fn((_cb: (services: DiscoveredService[]) => void): (() => void) => vi.fn()),
   onSatelliteEvent: vi.fn((_cb: (event: { satelliteId: string; type: string; payload: unknown }) => void): (() => void) => vi.fn()),
@@ -1228,7 +1224,6 @@ describe('annexClientStore', () => {
   // -------------------------------------------------------------------------
 
   it.each([
-    ['agentSpawn', 'sendAgentSpawn', ['sat', { projectId: 'p', prompt: 'Task' }]],
     ['agentKill', 'sendAgentKill', ['sat', 'a']],
     ['agentReorder', 'sendAgentReorder', ['sat', 'p', ['a']]],
   ] as const)('shows failures and accepts success for %s', async (ipc, action, args) => {
@@ -1241,13 +1236,15 @@ describe('annexClientStore', () => {
     expect(useToastStore.getState().toasts.some(t => t.message.includes('Host refused'))).toBe(true);
   });
 
-  it.each(['canvas:mutation:error', 'error'])('shows host failure events: %s', (type) => {
+  it.each(['canvas:mutation:error', 'error'])('shows a host failure event once, also while the computers are still loading: %s', (type) => {
+    const toast = vi.spyOn(useToastStore.getState(), 'addToast');
     let callback: ((event: any) => void) | undefined;
     mockAnnexClient.onSatelliteEvent.mockImplementationOnce((cb: any) => { callback = cb; return vi.fn(); });
     const cleanup = initAnnexClientListener();
     callback!({ satelliteId: 'sat-1', type, payload: { message: 'Host refused mutation' } });
-    expect(useToastStore.getState().toasts.some(t => t.message.includes('Host refused mutation'))).toBe(true);
+    expect(toast.mock.calls).toEqual([['Remote action failed: Host refused mutation', 'error']]);
     cleanup();
+    toast.mockRestore();
   });
 
   describe('a remote computer refusing a terminal size (#4409)', () => {
@@ -1512,6 +1509,26 @@ describe('annexClientStore', () => {
       satellitePtyDataBus.emit('sat-1', 'agent-1', 'hello');
 
       expect(listener).not.toHaveBeenCalled();
+    });
+
+    it('settles who hears an event as it is delivered: not one removed meanwhile, nor one added', async () => {
+      const { satellitePtyDataBus } = await import('./annexClientStore');
+      const removed = vi.fn();
+      const added = vi.fn();
+      const offs: Array<() => void> = [];
+      offs.push(satellitePtyDataBus.on(() => {
+        offs[1]();
+        if (offs.length === 2) offs.push(satellitePtyDataBus.on(added));
+      }));
+      offs.push(satellitePtyDataBus.on(removed));
+
+      satellitePtyDataBus.emit('sat-1', 'agent-1', 'first');
+      expect(removed).not.toHaveBeenCalled();
+      expect(added).not.toHaveBeenCalled();
+
+      satellitePtyDataBus.emit('sat-1', 'agent-1', 'second');
+      expect(added.mock.calls).toEqual([['sat-1', 'agent-1', 'second']]);
+      offs.forEach((off) => off());
     });
   });
 });

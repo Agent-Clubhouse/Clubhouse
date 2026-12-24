@@ -10,6 +10,7 @@ import { captureInstructionParents } from '../orchestrators/instruction-file-cre
 import { withAgentTransition } from './agent-transition';
 import { isAgentRunning } from './agent-system';
 import { isProviderSkillName } from '../../shared/remote-agent-provider-skills';
+import { fillBuffer, fillBufferSync } from '../util/fill-buffer';
 export { isProviderSkillName } from '../../shared/remote-agent-provider-skills';
 
 export const PROVIDER_SKILL_TEXT_BYTES = 32 * 1024;
@@ -26,12 +27,7 @@ async function readFile(root: string, relative: string, maximum: number) {
     const opened = await handle.stat({ bigint: true });
     if (!opened.isFile() || opened.nlink !== 1n || opened.dev !== before.dev || opened.ino !== before.ino) return fail();
     const bytes = Buffer.alloc(maximum + 1);
-    let size = 0;
-    while (size < bytes.length) {
-      const read = await handle.read(bytes, size, bytes.length - size, size);
-      if (!read.bytesRead) break;
-      size += read.bytesRead;
-    }
+    const size = await fillBuffer(handle, bytes);
     if (size > maximum) return fail();
     content = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes.subarray(0, size));
   } finally { await handle.close(); }
@@ -136,12 +132,7 @@ export async function captureAgentProviderSkillFile(projectPath: string, agentId
               if (!staged.isFile() || staged.nlink !== 1n || staged.dev !== owned.dev || staged.ino !== owned.ino || staged.size !== owned.size
                 || staged.mtimeNs !== owned.mtimeNs || staged.ctimeNs !== owned.ctimeNs) return fail('changed');
               const expected = Buffer.from(content, 'utf8'), bytes = Buffer.alloc(expected.length + 1);
-              let size = 0;
-              while (size < bytes.length) {
-                const read = fs.readSync(fd, bytes, size, bytes.length - size, size);
-                if (!read) break;
-                size += read;
-              }
+              const size = fillBufferSync(fd, bytes);
               if (size !== expected.length || !bytes.subarray(0, size).equals(expected)) return fail('changed');
               editable(); beforeReplace();
               fs.fchmodSync(fd, Number(source.before.mode) & 0o777);

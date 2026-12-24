@@ -257,7 +257,6 @@ describe('annex-server group project routes, snapshot richness, and broadcasts',
     vi.mocked(annexEventBus.onPtyData).mockReturnValue(() => {});
     vi.mocked(annexEventBus.onHookEvent).mockReturnValue(() => {});
     vi.mocked(annexEventBus.onPtyExit).mockReturnValue(() => {});
-    vi.mocked(annexEventBus.onAgentSpawned).mockReturnValue(() => {});
     vi.mocked(annexEventBus.onGroupProjectChanged).mockImplementation((cb) => {
       onGroupProjectChangedCb = cb;
       return unsubChanged;

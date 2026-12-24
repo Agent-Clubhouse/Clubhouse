@@ -227,10 +227,10 @@ import {
   deleteDurable,
   deleteUnregister,
   disposeHelper,
+  setDeletionCleanup,
   flushAllAgentConfigs,
   getDisposeChecks,
   getDurableConfig,
-  getParentAgent,
   getWorktreeStatus,
   helperCreationBlock,
   listDurable,
@@ -243,7 +243,7 @@ import {
   setHelperStartFields,
   setOrchestrationConfig,
   setHelperHandoff,
-  setParentAgent,
+  transferHelperParent,
   updateDurable,
   updateDurableConfig,
 } from './agent-config';
@@ -255,12 +255,6 @@ import { delivered } from './managed-agents/delivery-records';
 import {
   _resetGrantRequestsForTesting, listGrantRequests, onGrantRequestsChanged, recordGrantRequest,
 } from './grant-requests';
-import {
-  _resetScribeEventCollectorForTesting,
-  onScribeCollectedEvent,
-  readScribeEvents,
-  registerScribeTargets,
-} from './scribe/event-collector';
 
 const PROJECT_PATH = path.resolve('helpers-project');
 const CONFIG_PATH = path.join(PROJECT_PATH, '.clubhouse', 'agents.json');
@@ -468,7 +462,7 @@ describe('helper handoff (#2229)', () => {
     expect(rows[3]).not.toHaveProperty('handoff');
 
     await setHelperHandoff(PROJECT_PATH, 'durable_2_help', 'durable_1_orch', { how: 'copied', note: '' });
-    await setParentAgent(PROJECT_PATH, 'durable_2_help', null);
+    await resolveHelpersForDelete(PROJECT_PATH, 'durable_1_orch', 'keep');
     expect((await listDurable(PROJECT_PATH)).find((a) => a.id === 'durable_2_help')).not.toHaveProperty('handoff');
   });
 });
@@ -490,7 +484,6 @@ describe('old configs', () => {
     }
     expect(files.get(CONFIG_PATH)).toBe(before);
     expect(await listHelpers(PROJECT_PATH, 'durable_1_a')).toEqual([]);
-    expect(await getParentAgent(PROJECT_PATH, 'durable_1_a')).toBeNull();
   });
 
   it('repairs self-parenting, cycles, malformed values and live orphans during verified initialization', async () => {
@@ -563,18 +556,16 @@ describe('old configs', () => {
   });
 });
 
-describe('setParentAgent', () => {
+describe('helper links', () => {
   beforeEach(() => {
     seed([agent('durable_1_a'), agent('durable_2_b'), agent('durable_3_c'), agent('durable_4_d', { disposedAt: DISPOSED_AT })]);
   });
 
-  it('links a helper, lists it and finds its parent', async () => {
-    await setParentAgent(PROJECT_PATH, 'durable_2_b', 'durable_1_a', { disposable: true });
+  it('lists a helper, and releasing it drops its link', async () => {
+    seed([agent('durable_1_a'), agent('durable_2_b', { parentAgentId: 'durable_1_a', disposable: true })]);
     expect((await listHelpers(PROJECT_PATH, 'durable_1_a')).map((a) => a.id)).toEqual(['durable_2_b']);
-    expect((await getParentAgent(PROJECT_PATH, 'durable_2_b'))?.id).toBe('durable_1_a');
-    expect((await listDurable(PROJECT_PATH)).find((a) => a.id === 'durable_2_b')?.disposable).toBe(true);
 
-    await setParentAgent(PROJECT_PATH, 'durable_2_b', null);
+    await resolveHelpersForDelete(PROJECT_PATH, 'durable_1_a', 'keep');
     const released = (await listDurable(PROJECT_PATH)).find((a) => a.id === 'durable_2_b');
     expect(released).not.toHaveProperty('parentAgentId');
     expect(released).not.toHaveProperty('disposable');
@@ -583,11 +574,11 @@ describe('setParentAgent', () => {
   it('notifies agent config listeners with the project path (#2225)', async () => {
     const listener = vi.fn();
     const stop = onAgentConfigChanged(listener);
-    await setParentAgent(PROJECT_PATH, 'durable_2_b', 'durable_1_a');
+    await renameDurable(PROJECT_PATH, 'durable_2_b', 'Renamed');
     expect(listener).toHaveBeenCalledWith(PROJECT_PATH);
     stop();
     listener.mockClear();
-    await setParentAgent(PROJECT_PATH, 'durable_2_b', null);
+    await renameDurable(PROJECT_PATH, 'durable_2_b', 'Renamed again');
     expect(listener).not.toHaveBeenCalled();
   });
 
@@ -606,32 +597,40 @@ describe('setParentAgent', () => {
     watcherCallback('change', 'agents.json');
     expect(listener).toHaveBeenCalledWith(PROJECT_PATH);
     // The listener reads the edit, not the stale cache.
-    expect((await getParentAgent(PROJECT_PATH, 'durable_2_b'))?.id).toBe('durable_1_a');
+    expect((await getDurableConfig(PROJECT_PATH, 'durable_2_b'))?.parentAgentId).toBe('durable_1_a');
     stop();
   });
 
-  it('rejects self-parenting', async () => {
-    await expect(setParentAgent(PROJECT_PATH, 'durable_1_a', 'durable_1_a')).rejects.toThrow(/own parent/);
-  });
+  describe('moving a helper to another manager', () => {
+    const move = (helperId: string, from: string, to: string) => transferHelperParent(PROJECT_PATH, helperId, {
+      expectedParentId: from, newParentId: to, newParentProjectPath: PROJECT_PATH,
+    });
+    beforeEach(() => {
+      seed([
+        agent('durable_1_a'), agent('durable_2_b', { parentAgentId: 'durable_1_a' }), agent('durable_3_c', { parentAgentId: 'durable_2_b' }),
+        agent('durable_4_d', { parentAgentId: 'durable_3_c' }), agent('durable_5_gone', { disposedAt: DISPOSED_AT }),
+      ]);
+    });
 
-  it('rejects direct and transitive cycles', async () => {
-    await setParentAgent(PROJECT_PATH, 'durable_2_b', 'durable_1_a');
-    await setParentAgent(PROJECT_PATH, 'durable_3_c', 'durable_2_b');
-    await expect(setParentAgent(PROJECT_PATH, 'durable_1_a', 'durable_2_b')).rejects.toThrow(/cycle/);
-    await expect(setParentAgent(PROJECT_PATH, 'durable_1_a', 'durable_3_c')).rejects.toThrow(/cycle/);
-    expect((await listDurable(PROJECT_PATH)).find((a) => a.id === 'durable_1_a')).not.toHaveProperty('parentAgentId');
-  });
+    it('refuses the helper itself', async () => {
+      await expect(move('durable_2_b', 'durable_1_a', 'durable_2_b')).rejects.toThrow(/own parent/);
+    });
 
-  it('rejects unknown and deleted agents', async () => {
-    await expect(setParentAgent(PROJECT_PATH, 'durable_1_a', 'durable_9_missing')).rejects.toThrow(/not found/);
-    await expect(setParentAgent(PROJECT_PATH, 'durable_9_missing', 'durable_1_a')).rejects.toThrow(/not found/);
-    await expect(setParentAgent(PROJECT_PATH, 'durable_1_a', 'durable_4_d')).rejects.toThrow(/disposed/);
-    await expect(setParentAgent(PROJECT_PATH, 'durable_4_d', 'durable_1_a')).rejects.toThrow(/disposed/);
+    it('refuses its own helpers, direct and further down', async () => {
+      await expect(move('durable_2_b', 'durable_1_a', 'durable_3_c')).rejects.toThrow(/cycle/);
+      await expect(move('durable_2_b', 'durable_1_a', 'durable_4_d')).rejects.toThrow(/cycle/);
+      expect((await getDurableConfig(PROJECT_PATH, 'durable_2_b'))?.parentAgentId).toBe('durable_1_a');
+    });
+
+    it('refuses unknown and deleted agents', async () => {
+      await expect(move('durable_2_b', 'durable_1_a', 'durable_9_missing')).rejects.toThrow(/not found/);
+      await expect(move('durable_9_missing', 'durable_1_a', 'durable_1_a')).rejects.toThrow(/not found/);
+      await expect(move('durable_2_b', 'durable_1_a', 'durable_5_gone')).rejects.toThrow(/disposed/);
+    });
   });
 
   it('lists every helper below an agent with recursive', async () => {
-    await setParentAgent(PROJECT_PATH, 'durable_2_b', 'durable_1_a');
-    await setParentAgent(PROJECT_PATH, 'durable_3_c', 'durable_2_b');
+    seed([agent('durable_1_a'), agent('durable_2_b', { parentAgentId: 'durable_1_a' }), agent('durable_3_c', { parentAgentId: 'durable_2_b' })]);
     expect((await listHelpers(PROJECT_PATH, 'durable_1_a', { recursive: true })).map((a) => a.id))
       .toEqual(['durable_2_b', 'durable_3_c']);
   });
@@ -730,14 +729,6 @@ describe('start_helper fields (#2227)', () => {
     expect(nonHelper).not.toHaveProperty('requestedAccess');
   });
 
-  it('clears both when the helper is released with setParentAgent', async () => {
-    await setHelperStartFields(PROJECT_PATH, 'durable_2_help', { pendingTask: 'Fix it', requestedAccess: 'auto' });
-    await setParentAgent(PROJECT_PATH, 'durable_2_help', null);
-    const released = (await listDurable(PROJECT_PATH)).find((a) => a.id === 'durable_2_help');
-    expect(released).not.toHaveProperty('pendingTask');
-    expect(released).not.toHaveProperty('requestedAccess');
-  });
-
   it('records a start\'s context outcome on its routing, only when it has one (#2671)', async () => {
     await initializeDurableProject(PROJECT_PATH);
     const entry = (await listDurable(PROJECT_PATH)).find((a) => a.id === 'durable_2_help')!;
@@ -753,7 +744,7 @@ describe('start_helper fields (#2227)', () => {
     const entry = (await listDurable(PROJECT_PATH)).find((a) => a.id === 'durable_2_help')!;
     entry.effort = 'high';
     entry.routing = { context: { status: 'none' } } as never;
-    await setParentAgent(PROJECT_PATH, 'durable_2_help', null);
+    await resolveHelpersForDelete(PROJECT_PATH, 'durable_1_orch', 'keep');
     const released = (await listDurable(PROJECT_PATH)).find((a) => a.id === 'durable_2_help');
     expect(released).not.toHaveProperty('effort');
     expect(released).not.toHaveProperty('routing');
@@ -965,7 +956,9 @@ describe('start_helper fields (#2227)', () => {
     expect(onDisk('durable_2_help')?.pendingTask).toBe('Task B');
 
     // Reparenting blocks old parent from clearing or restoring pendingTask.
-    await setParentAgent(PROJECT_PATH, 'durable_2_help', 'durable_3_other');
+    await transferHelperParent(PROJECT_PATH, 'durable_2_help', {
+      expectedParentId: 'durable_1_orch', newParentId: 'durable_3_other', newParentProjectPath: PROJECT_PATH,
+    });
     await expect(setHelperStartFields(PROJECT_PATH, 'durable_2_help', {
       pendingTask: null,
       guard: { parentAgentId: 'durable_1_orch', expectedPendingTask: 'Task B' },
@@ -979,7 +972,7 @@ describe('start_helper fields (#2227)', () => {
     expect(onDisk('durable_2_help')?.pendingTask).toBe('Task B');
 
     // Releasing blocks old parent from mutating the released agent.
-    await setParentAgent(PROJECT_PATH, 'durable_2_help', null);
+    await resolveHelpersForDelete(PROJECT_PATH, 'durable_3_other', 'keep');
     await expect(setHelperStartFields(PROJECT_PATH, 'durable_2_help', {
       pendingTask: 'Old parent task',
       guard: { parentAgentId: 'durable_3_other', expectedPendingTask: null },
@@ -1469,6 +1462,29 @@ describe('delete cascade', () => {
       expect(delivered.has('durable_2_h')).toBe(false);
     });
 
+    it('a disposal ends the helper’s connections once it is saved, in a cascade too, and never for one that was refused (#4598)', async () => {
+      const saved: unknown[] = [];
+      const undo = setDeletionCleanup(async (id) => { saved.push([id, (await getDurableConfig(PROJECT_PATH, id))?.disposedAt]); });
+      try {
+        seedFamily({ durable_2_h: {}, durable_3_a: {}, durable_4_b: {}, durable_5_dirty: { dirty: 1 } });
+        expect(await disposeHelper(PROJECT_PATH, 'durable_5_dirty')).toMatchObject({ ok: false });
+        expect(saved).toEqual([]);
+        expect(await disposeHelper(PROJECT_PATH, 'durable_2_h')).toMatchObject({ ok: true });
+        expect(saved).toEqual([['durable_2_h', expect.any(String)]]);
+        expect(await resolveHelpersForDelete(PROJECT_PATH, 'durable_1_orch', 'dispose', { force: true })).toMatchObject({ ok: true });
+        expect(saved.map((entry) => (entry as string[])[0]).sort()).toEqual(['durable_2_h', 'durable_3_a', 'durable_4_b', 'durable_5_dirty']);
+      } finally { undo(); }
+    });
+
+    it('a helper stays deleted when its connections could not be ended (#4598)', async () => {
+      const undo = setDeletionCleanup(async () => { throw new Error('ENOSPC'); });
+      try {
+        seedFamily({ durable_2_h: {} });
+        expect(await disposeHelper(PROJECT_PATH, 'durable_2_h')).toMatchObject({ ok: true, message: 'Deleted' });
+        expect((await getDurableConfig(PROJECT_PATH, 'durable_2_h'))?.disposedAt).toEqual(expect.any(String));
+      } finally { undo(); }
+    });
+
     it('a cascade disposal releases each helper it deleted', async () => {
       seedFamily({ durable_2_a: {}, durable_3_b: {} });
       hold('durable_2_a');
@@ -1496,10 +1512,8 @@ describe('delete cascade', () => {
       for (const id of ['durable_2_h', 'durable_4_h', 'durable_5_h', 'durable_6_h']) hold(id);
       await deleteDurable(PROJECT_PATH, 'durable_2_h');
       expect(reservationSummary().held).toBe(3);
-      await setParentAgent(PROJECT_PATH, 'durable_4_h', null);
-      expect(reservationSummary().held).toBe(2);
       await deleteUnregister(PROJECT_PATH, 'durable_5_h');
-      expect(reservationSummary().held).toBe(1);
+      expect(reservationSummary().held).toBe(2);
       // Its parent deleted: the helper stays as an ordinary agent, and isn't Auto's load.
       await deleteDurable(PROJECT_PATH, 'durable_3_orch');
       expect(reservationSummary().held).toBe(0);
@@ -1508,7 +1522,9 @@ describe('delete cascade', () => {
     it('a helper moved to another parent is still a helper, and keeps it', async () => {
       seed([agent('durable_1_a'), agent('durable_2_b'), agent('durable_3_h', { parentAgentId: 'durable_1_a' })]);
       hold('durable_3_h');
-      await setParentAgent(PROJECT_PATH, 'durable_3_h', 'durable_2_b');
+      await transferHelperParent(PROJECT_PATH, 'durable_3_h', {
+        expectedParentId: 'durable_1_a', newParentId: 'durable_2_b', newParentProjectPath: PROJECT_PATH,
+      });
       expect(reservationSummary().held).toBe(1);
     });
   });
@@ -1544,7 +1560,7 @@ describe('delete cascade', () => {
 
   it('disposeHelper with expectedParentId refuses a helper released or moved meanwhile (#2229)', async () => {
     seedFamily({ durable_2_h: {} });
-    await setParentAgent(PROJECT_PATH, 'durable_2_h', null);
+    await resolveHelpersForDelete(PROJECT_PATH, 'durable_1_orch', 'keep');
     expect(await disposeHelper(PROJECT_PATH, 'durable_2_h', { force: true, expectedParentId: 'durable_1_orch' }))
       .toMatchObject({ ok: false, message: expect.stringMatching(/no longer a helper/) });
     expect(worktreeRemovals()).toEqual([]);
@@ -1558,7 +1574,7 @@ describe('delete cascade', () => {
 
   it('a helper released while git ran is not marked deleted, and its worktreePath is cleared (#2229)', async () => {
     seedFamily({ durable_2_h: {} });
-    hooks.beforeBranchDelete = () => setParentAgent(PROJECT_PATH, 'durable_2_h', null);
+    hooks.beforeBranchDelete = async () => { await resolveHelpersForDelete(PROJECT_PATH, 'durable_1_orch', 'keep'); };
 
     const result = await disposeHelper(PROJECT_PATH, 'durable_2_h', { expectedParentId: 'durable_1_orch' });
 
@@ -1642,7 +1658,6 @@ describe('helpers in another project (#2511)', () => {
     await listDurable(OTHER_PROJECT_PATH);
     await flushAllAgentConfigs();
     expect(files.get(OTHER_CONFIG_PATH)).toBe(before);
-    expect(await getParentAgent(OTHER_PROJECT_PATH, 'durable_3_far')).toMatchObject({ id: 'durable_1_orch' });
   });
 
   it('never unparents a helper whose parent project was removed', async () => {
@@ -1655,7 +1670,6 @@ describe('helpers in another project (#2511)', () => {
     await flushAllAgentConfigs();
     expect(loaded.find((a) => a.id === 'durable_3_far')?.parentAgentId).toBe('durable_1_orch');
     expect(otherOnDisk('durable_3_far')).toMatchObject({ parentAgentId: 'durable_1_orch', parentProjectPath: PROJECT_PATH });
-    expect(await getParentAgent(OTHER_PROJECT_PATH, 'durable_3_far')).toBeNull();
   });
 
   it('normalizeHelperFields drops a malformed parent project and one without a parent', () => {
@@ -1729,9 +1743,11 @@ describe('helpers in another project (#2511)', () => {
     expect(otherOnDisk('durable_3_far')).not.toHaveProperty('parentProjectPath');
   });
 
-  it('setParentAgent with a local parent drops the parent project', async () => {
+  it('moving a helper to a local parent drops the parent project', async () => {
     seedAcross();
-    await setParentAgent(OTHER_PROJECT_PATH, 'durable_3_far', 'durable_5_own');
+    await transferHelperParent(OTHER_PROJECT_PATH, 'durable_3_far', {
+      expectedParentId: 'durable_1_orch', newParentId: 'durable_5_own', newParentProjectPath: OTHER_PROJECT_PATH,
+    });
     await flushAllAgentConfigs();
     expect(otherOnDisk('durable_3_far')?.parentAgentId).toBe('durable_5_own');
     expect(otherOnDisk('durable_3_far')).not.toHaveProperty('parentProjectPath');
@@ -1905,86 +1921,5 @@ describe('the saved context choice (#2660)', () => {
     await updateDurableConfig(PROJECT_PATH, 'durable_1_a', { freeAgentMode: true });
     expect(contextCheck).not.toHaveBeenCalled();
     expect((await saved('durable_1_a')).contextWindow).toBe('500000');
-  });
-});
-
-describe('Scribe pre-dispose helper snapshot (#4752)', () => {
-  afterEach(() => {
-    _resetScribeEventCollectorForTesting();
-  });
-
-  it('captures a scrubbed pre-dispose snapshot BEFORE worktree removal and preserves disposeChecks and hand_off', async () => {
-    seed([
-      agent('durable_parent'),
-      withWorktree(
-        'durable_helper',
-        { dirty: 0, unpushed: 0, unmerged: 2 },
-        {
-          parentAgentId: 'durable_parent',
-          orchestrator: 'claude-code',
-          model: 'claude-sonnet-4-5',
-          effort: 'high',
-          contextWindow: '200000',
-          handoff: {
-            how: 'pushed',
-            note: 'Branch pushed with secret ghp_1234567890abcdefghij1234567890',
-            at: '2026-12-05T12:00:00.000Z',
-          },
-        },
-      ),
-    ]);
-
-    let worktreeExistedDuringSnapshot = false;
-    registerScribeTargets('scribe-dispose-test', [{ kind: 'agent', agentId: 'durable_parent' }]);
-    const stopListen = onScribeCollectedEvent((event) => {
-      if (event.type === 'helper.snapshot' && event.agentId === 'durable_helper') {
-        worktreeExistedDuringSnapshot = dirs.has(worktree('durable_helper'));
-      }
-    });
-
-    try {
-      const result = await disposeHelper(PROJECT_PATH, 'durable_helper', { expectedParentId: 'durable_parent' });
-      expect(result).toMatchObject({ ok: true });
-    } finally {
-      stopListen();
-    }
-
-    expect(worktreeExistedDuringSnapshot).toBe(true);
-    expect(dirs.has(worktree('durable_helper'))).toBe(false);
-
-    const { events } = readScribeEvents({ types: ['helper.snapshot'] });
-    expect(events).toHaveLength(1);
-    const snap = events[0];
-    expect(snap).toMatchObject({
-      type: 'helper.snapshot',
-      agentId: 'durable_helper',
-      parentAgentId: 'durable_parent',
-      reason: 'dispose',
-      disposeChecks: { dirty: 0, unpushed: 0, unmerged: 2, error: null },
-      metadata: {
-        provider: 'claude-code',
-        model: 'claude-sonnet-4-5',
-        effort: 'high',
-      },
-    });
-    expect(snap.type === 'helper.snapshot' && snap.handoff?.how).toBe('pushed');
-    expect(snap.type === 'helper.snapshot' && snap.handoff?.note).not.toContain('ghp_1234567890abcdefghij1234567890');
-    expect(snap.type === 'helper.snapshot' && snap.handoff?.note).toContain('<redacted>');
-  });
-
-  it('still completes helper disposal if the snapshot hook throws unexpectedly', async () => {
-    seed([
-      agent('durable_parent'),
-      withWorktree('durable_helper_err', { dirty: 0, unpushed: 0, unmerged: 0 }, { parentAgentId: 'durable_parent' }),
-    ]);
-    const collectorMod = await import('./scribe/event-collector');
-    const spy = vi.spyOn(collectorMod, 'captureHelperSnapshotBeforeDispose').mockRejectedValueOnce(new Error('simulated collector module failure'));
-    try {
-      const result = await disposeHelper(PROJECT_PATH, 'durable_helper_err', { expectedParentId: 'durable_parent' });
-      expect(result).toMatchObject({ ok: true });
-      expect(dirs.has(worktree('durable_helper_err'))).toBe(false);
-    } finally {
-      spy.mockRestore();
-    }
   });
 });

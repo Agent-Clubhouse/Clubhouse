@@ -2,6 +2,7 @@ import { MAX_DELAY_MINUTES } from '../../shared/actions';
 import type { QuickAgentOwner, TurnOutcome, QuickTemplateChoice, SpawnAgentParams } from '../../shared/types';
 import { clearAgentChain, forgetHookTurn, publishAppEvent, setAgentChain } from './app-event-bus';
 import type { AgentRegistration } from './agent-registry';
+import { listenerSet } from '../util/listener-set';
 
 export interface QuickAgentRun {
   agentId: string;
@@ -40,20 +41,10 @@ interface ObservedQuickRuntime {
   isCurrent(): boolean;
 }
 let observedRuntimes = new WeakMap<QuickAgentRun, ObservedQuickRuntime>();
-const runtimeObservers = new Set<() => void>();
+const runtimeObservers = listenerSet();
 
 /** Passive catalog invalidation only. Observers cannot affect a launch or completion. */
-export function observeQuickAgentRuntimes(observer: () => void): () => void {
-  runtimeObservers.add(observer);
-  return () => { runtimeObservers.delete(observer); };
-}
-
-function runtimeChanged(): void {
-  for (const observer of runtimeObservers) {
-    try { observer(); }
-    catch { /* telemetry-exempt: catalog observers must never change runtime outcomes. */ }
-  }
-}
+export const observeQuickAgentRuntimes = runtimeObservers.on;
 
 /** Called only with a specific created runtime, never a post-await ID lookup. No execution authority. */
 export function noteQuickAgentRuntime(run: QuickAgentRun, registration: AgentRegistration | undefined, isCurrent: () => boolean): void {
@@ -61,7 +52,7 @@ export function noteQuickAgentRuntime(run: QuickAgentRun, registration: AgentReg
     if (!registration || runs.get(run.agentId) !== run || run.finishedAt !== undefined || registration.projectPath !== run.projectPath || !isCurrent()) return;
     observedRuntimes.set(run, { registration, nonce: registration.nonce,
       display: Object.freeze({ provider: registration.orchestrator, runtime: registration.runtime, ...(registration.cwd && { cwd: registration.cwd }) }), isCurrent });
-    runtimeChanged();
+    runtimeObservers.emit();
   } catch { /* telemetry-exempt: a display observation must never change the spawn's outcome. */ }
 }
 
@@ -113,7 +104,10 @@ export function knownQuickAgents(now = Date.now()): ReadonlyMap<string, QuickAge
   return runs;
 }
 
-export function beginQuickAgentRun(input: {
+/** Launch choices copied to the display as asked for; one that was not given is left out. */
+const DISPLAYED_CHOICES = ['orchestrator', 'model', 'effort', 'access', 'freeAgentMode', 'permissionMode', 'approvalPolicy', 'sandbox'] as const;
+
+export function beginQuickAgentRun(input: Pick<QuickRunDisplay, typeof DISPLAYED_CHOICES[number]> & {
   agentId: string;
   projectPath: string;
   name?: string;
@@ -121,14 +115,6 @@ export function beginQuickAgentRun(input: {
   quickOwner?: QuickAgentOwner;
   chain?: string[];
   cwd?: string;
-  orchestrator?: string;
-  model?: string;
-  effort?: string;
-  access?: SpawnAgentParams['access'];
-  freeAgentMode?: boolean;
-  permissionMode?: SpawnAgentParams['permissionMode'];
-  approvalPolicy?: SpawnAgentParams['approvalPolicy'];
-  sandbox?: SpawnAgentParams['sandbox'];
   managedTemplate?: QuickTemplateChoice;
 }): QuickAgentRun {
   const previous = runs.get(input.agentId);
@@ -145,14 +131,7 @@ export function beginQuickAgentRun(input: {
     chain: [...(input.chain ?? [])],
     display: Object.freeze({
       cwd: input.cwd ?? input.projectPath,
-      ...(input.orchestrator !== undefined && { orchestrator: input.orchestrator }),
-      ...(input.model !== undefined && { model: input.model }),
-      ...(input.effort !== undefined && { effort: input.effort }),
-      ...(input.access !== undefined && { access: input.access }),
-      ...(input.freeAgentMode !== undefined && { freeAgentMode: input.freeAgentMode }),
-      ...(input.permissionMode !== undefined && { permissionMode: input.permissionMode }),
-      ...(input.approvalPolicy !== undefined && { approvalPolicy: input.approvalPolicy }),
-      ...(input.sandbox !== undefined && { sandbox: input.sandbox }),
+      ...Object.fromEntries(DISPLAYED_CHOICES.filter((key) => input[key] !== undefined).map((key) => [key, input[key]])) as Partial<QuickRunDisplay>,
       ...(input.managedTemplate && { template: Object.freeze({ id: input.managedTemplate.id,
         added: Object.freeze([...(input.managedTemplate.addParts ?? [])].slice(0, 50)),
         removed: Object.freeze([...(input.managedTemplate.removeParts ?? [])].slice(0, 50)),
@@ -179,7 +158,7 @@ export function finishQuickAgentRun(run: QuickAgentRun, outcome: 'completed' | '
   if (run.finishedAt !== undefined) return;
   run.finishedAt = Date.now();
   run.completion = outcome;
-  runtimeChanged();
+  runtimeObservers.emit();
   publishAppEvent({
     type: 'agent.quick_finished',
     agentId: run.agentId,

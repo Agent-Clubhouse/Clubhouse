@@ -5,7 +5,7 @@
  * Includes brute-force protection for the pairing endpoint.
  */
 import { AnnexPeerClientsStore } from './annex-peer-clients';
-import { copySavedPairing, freshSavedPairing, savedPairingIncarnation } from './annex-pairing-incarnation';
+import { copySavedPairing, freshSavedPairing, rowsByIdentity, savedPairingIncarnation } from './annex-pairing-incarnation';
 import { createHash } from 'crypto';
 import * as path from 'path';
 import { app } from 'electron';
@@ -17,7 +17,6 @@ import { devicesChanged, type DeviceChange } from './annex-device-signal';
 import { annexStatusChanged } from './annex-status-signal';
 import { isAnnexLoopback } from '../../shared/annex-problems';
 import { formatAddress, hostPortsWithFallback, isPrivateHost, KNOWN_HOSTS_MAX, parseTypedHost, rememberHost, withPrivateHost } from './annex-reach';
-import type { DisplayInput, DisplayReceipt, DisplayValue } from './display-settings';
 import type { AnnexHeldRoutes, AnnexPeer, AnnexPeerListing } from '../../shared/types';
 import { EVERY_PAIRING, announceEndedPairings, configurePairingBindings, defaultPairingBindingHost, retireAllPairings, retireEndedPairings, type EndedPairing } from './pairing-bindings';
 import { getIdentity } from './annex-identity';
@@ -64,13 +63,8 @@ function loadPeers(): AnnexPeer[] {
   clientStore();
   if (cachedPeers) return cachedPeers;
   const rows = annexPeerStore().load();
-  const identities = new Map<string, number>();
-  for (const row of rows) {
-    if (typeof row.fingerprint !== 'string') continue;
-    const key = row.fingerprint.toLowerCase();
-    identities.set(key, (identities.get(key) ?? 0) + 1);
-  }
-  cachedPeers = rows.map((row) => typeof row.fingerprint === 'string' && (identities.get(row.fingerprint.toLowerCase()) ?? 0) > 1 ? row : copySavedPairing(row, withHostPorts(row)));
+  const identities = rowsByIdentity(rows);
+  cachedPeers = rows.map((row) => typeof row.fingerprint === 'string' && identities.get(row.fingerprint.toLowerCase())!.length > 1 ? row : copySavedPairing(row, withHostPorts(row)));
   return cachedPeers;
 }
 
@@ -82,17 +76,8 @@ function loadPeers(): AnnexPeer[] {
  * Throws, saving nothing, when the record can't be written: no pairing ends unrecorded.
  */
 function recordCertificatesOf(next: readonly AnnexPeer[], previous: readonly AnnexPeer[]): void {
-  const group = (rows: readonly AnnexPeer[]) => {
-    const out = new Map<string, AnnexPeer[]>();
-    for (const row of rows) {
-      if (typeof row.fingerprint !== 'string') continue;
-      const key = row.fingerprint.toLowerCase();
-      out.set(key, [...(out.get(key) ?? []), row]);
-    }
-    return out;
-  };
-  const kept = group(next);
-  const dropped = group(previous.filter((row) => typeof row.fingerprint === 'string' && !kept.has(row.fingerprint.toLowerCase())));
+  const kept = rowsByIdentity(next);
+  const dropped = rowsByIdentity(previous.filter((row) => typeof row.fingerprint === 'string' && !kept.has(row.fingerprint.toLowerCase())));
   const entries = [...kept, ...dropped].flatMap(([fingerprint, rows]) =>
     rows.map((row) => ({ fingerprint, certificate: row.tlsCertificateFingerprint, replace: rows.length === 1 })));
   if (!recordCertificates(entries)) throw new Error('certificate_record_unavailable');
@@ -195,114 +180,8 @@ export function peekPeerAlias(fingerprint: string): string | undefined {
   return matches?.length === 1 && typeof matches[0].alias === 'string' ? matches[0].alias : undefined;
 }
 
-/** Only already established display metadata, never credential/store loading or pairing evidence. */
-export interface PeerDisplayMetadata {
-  alias: DisplayValue<string | null>;
-  lastSeen: DisplayValue<string | null>;
-}
-export const PEER_DISPLAY_SCAN_LIMIT = 1024;
-
-function peerDisplayProjection(fingerprint: string): DisplayValue<PeerDisplayMetadata> {
-  const inputs = [{ field: 'Retained machine metadata', source: 'host-cache' as const, observedAt: Date.now() }];
-  const unknown = <T>(reason?: 'invalid' | 'limit'): DisplayValue<T> => ({ state: 'unavailable', inputs, ...(reason && { reason }) });
-  const known = <T>(value: T): DisplayValue<T> => ({ state: 'ok', value, inputs });
-  if (typeof fingerprint !== 'string' || !fingerprint || fingerprint.length > 256) return unknown('invalid');
-  if (!cachedPeers) return unknown();
-  // Refuse an incomplete uniqueness check; every examined row, including
-  // nonmatches, counts. This does not bound the existing lifecycle cache heap.
-  if (cachedPeers.length > PEER_DISPLAY_SCAN_LIMIT) return unknown('limit');
-  const key = fingerprint.toLowerCase();
-  let selected: AnnexPeer | undefined;
-  for (const peer of cachedPeers) {
-    if (!peer || typeof peer.fingerprint !== 'string' || peer.fingerprint.length > 256 || peer.fingerprint.toLowerCase() !== key) continue;
-    if (selected) return unknown('invalid');
-    selected = peer;
-  }
-  // Absence in memory is not proof that a machine has never been configured.
-  if (!selected) return unknown();
-  const alias = selected.alias === undefined || selected.alias === '' ? known(null)
-    : typeof selected.alias !== 'string' ? unknown<string | null>('invalid')
-    : selected.alias.length > 1024 ? unknown<string | null>('limit') : known(selected.alias);
-  const lastSeen = selected.lastSeen === undefined || selected.lastSeen === '' ? known(null)
-    : typeof selected.lastSeen !== 'string' ? unknown<string | null>('invalid')
-    : selected.lastSeen.length > 128 ? unknown<string | null>('limit')
-    : Number.isFinite(Date.parse(selected.lastSeen)) ? known(selected.lastSeen) : unknown<string | null>('invalid');
-  return known({ alias, lastSeen });
-}
-
-function peerDisplaySignature(value: DisplayValue<PeerDisplayMetadata>): string {
-  const field = <T>(value: DisplayValue<T>) => ({ state: value.state, ...(value.state === 'ok' ? { value: value.value } : { reason: value.reason }) });
-  return JSON.stringify({ ...field(value), ...(value.state === 'ok' && { value: { alias: field(value.value.alias), lastSeen: field(value.value.lastSeen) } }) });
-}
-
-/** Separate closure scope keeps only a selected key and bounded safe signature,
- * never a peer object, certificates, raw cache or unrelated machine records. */
-function peerDisplayReceipt(fingerprint: string, signature: string): DisplayReceipt {
-  return { current: () => { try { return peerDisplaySignature(peerDisplayProjection(fingerprint)) === signature; } catch { return false; } } };
-}
-export function readPeerMetadataForDisplay(fingerprint: string, options: { receipts?: DisplayReceipt[] } = {}): DisplayValue<PeerDisplayMetadata> {
-  const value = peerDisplayProjection(fingerprint);
-  if (typeof fingerprint === 'string' && fingerprint.length > 0 && fingerprint.length <= 256) options.receipts?.push(peerDisplayReceipt(fingerprint, peerDisplaySignature(value)));
-  return value;
-}
-
-/** Selected retained pairing association for display only. This is not a
- * transport pin check, membership permission, publication or authorization. */
-export interface PeerPairingDisplayEvidence {
-  state: 'ok' | 'unavailable';
-  inputs: DisplayInput[];
-  matches(reference: unknown): boolean | undefined;
-}
-interface PeerPairingDisplayFrame { key: string; applicable?: boolean; pairing?: string }
-function peerPairingDisplayFrame(fingerprint: string): PeerPairingDisplayFrame {
-  if (!cachedPeers) return { key: 'unavailable' };
-  if (cachedPeers.length > PEER_DISPLAY_SCAN_LIMIT) return { key: 'limit' };
-  let selected: AnnexPeer | undefined;
-  for (const peer of cachedPeers) {
-    if (!peer || typeof peer.fingerprint !== 'string' || peer.fingerprint.length > 256 || peer.fingerprint.toLowerCase() !== fingerprint.toLowerCase()) continue;
-    if (selected) return { key: 'ambiguous' };
-    selected = peer;
-  }
-  if (!selected) return { key: 'absent' };
-  // Explicit inapplicable states remain distinguishable from missing/legacy or
-  // malformed evidence. No inference that an unclassified peer is a desktop.
-  if (selected.role === 'controller' || selected.role === 'satellite' || selected.kind === 'phone' || selected.networkPending === true) return { key: 'inapplicable', applicable: false };
-  if (selected.role !== 'member' || selected.kind !== 'desktop' || selected.networkPending !== undefined && selected.networkPending !== false
-    || typeof selected.pairingId !== 'string' || selected.pairingId.length > 64 || !/^[A-Za-z0-9-]{8,64}$/.test(selected.pairingId)
-    || typeof selected.pairedAt !== 'string' || selected.pairedAt.length > 128 || !Number.isFinite(Date.parse(selected.pairedAt))
-    || typeof selected.tlsCertificateFingerprint !== 'string' || !selected.tlsCertificateFingerprint || selected.tlsCertificateFingerprint.length > 256) return { key: 'invalid' };
-  // Hash bounded selected scalars only; do not retain the record, credential
-  // material, root, unrelated entries or caller-provided reference in closures.
-  const key = createHash('sha256').update(JSON.stringify([selected.pairingId, selected.pairedAt, selected.tlsCertificateFingerprint])).digest('hex');
-  return { key, applicable: true, pairing: selected.pairingId };
-}
-function peerPairingDisplayObservation(fingerprint: string, key: string, applicable: boolean | undefined, pairing: string | undefined): { value: PeerPairingDisplayEvidence; receipt: DisplayReceipt } {
-  const receipt: DisplayReceipt = { current: () => { try { return peerPairingDisplayFrame(fingerprint).key === key; } catch { return false; } } };
-  return { receipt, value: {
-    state: applicable === undefined ? 'unavailable' : 'ok',
-    inputs: [{ field: 'Retained selected peer pairing metadata', source: 'host-cache', observedAt: Date.now() }],
-    matches(reference) {
-      if (!receipt.current() || applicable === undefined) return undefined;
-      if (!applicable) return false;
-      return typeof reference === 'string' && reference.length <= 64 && reference === pairing;
-    },
-  } };
-}
-/** Cache only. Consumers must preserve this private receipt and independent
- * eligible/pinned transport, selected-target and final authorization fences. */
-export function capturePeerPairingForDisplay(fingerprint: string, options: { receipts: DisplayReceipt[] }): PeerPairingDisplayEvidence {
-  if (typeof fingerprint !== 'string' || !fingerprint || fingerprint.length > 256) return { state: 'unavailable', inputs: [{ field: 'Retained selected peer pairing metadata', source: 'host-cache', observedAt: Date.now() }], matches: () => undefined };
-  const frame = peerPairingDisplayFrame(fingerprint), observed = peerPairingDisplayObservation(fingerprint, frame.key, frame.applicable, frame.pairing);
-  options.receipts.push(observed.receipt);
-  return observed.value;
-}
-
 export function getPeer(fingerprint: string): AnnexPeer | undefined {
   return loadPeers().find((p) => p.fingerprint === fingerprint);
-}
-
-export function isPairedPeer(fingerprint: string): boolean {
-  return loadPeers().some((p) => p.fingerprint === fingerprint);
 }
 
 /**
@@ -382,12 +261,6 @@ export function removePeerIfCurrent(expected: PeerTrust & Pick<AnnexPeer, 'kind'
   const proposed = peers.filter(peer => peer !== matches[0]);
   try { savePeers(proposed); return 'removed'; }
   catch { return annexPeerStore().hasCommitted(proposed) ? 'removed-unconfirmed' : 'not-removed'; }
-}
-
-export function removeAllPeers(): void {
-  loadPeers();
-  savePeers([]);
-  appLog('core:annex', 'info', 'All peers removed');
 }
 
 /**
@@ -659,19 +532,6 @@ export function unlockPairing(source?: string): void {
     bruteForceState.clear();
   }
   appLog('core:annex', 'info', 'Pairing unlocked', { meta: { source: source || 'all' } });
-}
-
-/**
- * Check if any source is currently locked.
- */
-export function isPairingLocked(): boolean {
-  const now = Date.now();
-  for (const entry of bruteForceState.values()) {
-    if (entry.attempts >= MAX_TOTAL_ATTEMPTS && entry.lockedUntil > now) {
-      return true;
-    }
-  }
-  return false;
 }
 
 // ---------------------------------------------------------------------------

@@ -28,13 +28,12 @@ import {
   setHandoffParticipantCheck, _resetForTesting, type RegisteredToolGrant,
 } from './tool-registry';
 import { agentRegistry } from '../agent-registry';
-import { mcpAdapter } from './mcp-adapter';
 import { registerClubhouseMcpTools } from './tools/register-all';
 import { bindingManager } from './binding-manager';
 import {
   AGENT_CALL_TOOLS, capToHolder, checkActionsCaller, checkDeleteAgentsTarget, checkGrantRequestCaller, checkHelperTransferCaller,
   checkIncomingConfigurationRead, checkIncomingRemoteTool, checkLocalOnlyTool, checkPaneSurface, checkRemoteToolRoute,
-  checkScribeToolsCaller, checkSelfTarget, checkToolGrant, checkToolGrantWithEvidence, connectionToolOff, decideGrant,
+  checkSelfTarget, checkToolGrant, checkToolGrantWithEvidence, connectionToolOff, decideGrant,
   dispatcherControlOff, groupMemberToolOff, isConfigurationReadTool, isListable, isRemoteDispatcherNewsTool,
   outgoingRemoteToolRefusal, registerActionOwnerLookup, remoteDirectionPermits, toolGroupAllows, toolGroupRefusal,
   wireToolEligible, type IncomingRemoteCall, type ToolGroup, type ToolGroups,
@@ -433,7 +432,6 @@ function oldGroupAllows(group: ToolGroups | undefined, agentId: string): boolean
 
 function registerAll(): RegisteredToolGrant[] {
   _resetForTesting();
-  mcpAdapter._resetForTesting();
   registerClubhouseMcpTools();
   return listToolGrants();
 }
@@ -538,13 +536,11 @@ describe('grant check parity (#2968)', () => {
     // set_helper_presets (#2785) is new, and needs settings.app.write, which no agent holds with Allow yet.
     // The device tools (#3068) are new: only the Dispatcher sees devices, and it asks before changing any.
     const localAnnexTools = ['get_annex_status', 'list_annex_peers', 'get_annex_peer', 'list_annex_links', 'get_annex_link_health', 'get_annex_versions', 'list_annex_discovered', 'get_annex_peer_report_cached'];
-    const scribeTools = ['scribe_record_episode', 'scribe_emit_finding', 'scribe_update_finding', 'scribe_search', 'scribe_read_raw', 'scribe_read_episodes', 'scribe_list_findings'];
     const deviceTools = ['probe_capacity', 'list_devices', 'reconnect_device', 'remove_device', 'rename_device', 'start_adding_device'];
     const manage = deviceTools.filter((t) => t !== 'list_devices' && t !== 'probe_capacity');
     expect(diffs.sort()).toEqual([
       ...CALLERS.map((caller) => `${caller}: send_file_to_computer`), // New send permission defaults to Ask first.
       ...['helper', 'orchestrator', 'plain'].flatMap((caller) => localAnnexTools.map((tool) => `${caller}: ${tool}`)),
-      ...['helper', 'orchestrator', 'plain'].flatMap((caller) => scribeTools.map((tool) => `${caller}: ${tool}`)),
       // check_app_update (#4702) uses the existing app.update grant, Ask first for the Dispatcher by default.
       'dispatcher: check_app_update', 'dispatcher: message_parent', ...manage.map((t) => `dispatcher: ${t}`), 'dispatcher: set_helper_presets',
       ...deviceTools.map((t) => `helper: ${t}`), 'helper: set_helper_presets',
@@ -586,6 +582,20 @@ describe('everyday flows keep working (#2968)', () => {
     // Reading, never changing: the builder's writes stay the Dispatcher's.
     for (const name of ['save_agent_template', 'create_agent_part', 'push_agent_template']) {
       expect(ok('orchestrator', 'global', name), name).toBe(false);
+    }
+  });
+
+  it('the Dispatcher asks first before a Scribe watches an agent on another computer it has no connection to', () => {
+    const far = `far@${Array(32).fill('cc').join(':')}`;
+    for (const name of ['start_scribe', 'update_scribe']) {
+      const { grant } = byName('global', name);
+      const check = (relations: GrantCallTarget['relations']) => {
+        const targets = new Map<ToolGrantDeclaration, GrantCallTarget[]>();
+        for (const d of toolGrantDeclarations(grant!)) if (d.target === 'agent_arg') targets.set(d, [{ kind: 'agent', agentId: far, relations }]);
+        return checkToolGrant('dispatcher', grant, { remoteAgents: [far] }, undefined, targets);
+      };
+      expect(check([]), name).toMatchObject({ ok: false, reason: 'ask_first', asks: [{ action: 'connection.manage' }] });
+      expect(check(['connected']).ok, name).toBe(true);
     }
   });
 
@@ -1354,9 +1364,9 @@ describe('agent.observe Fixed Rule 2 and facts.scribe MCP enforcement (#4750)', 
       agentRegistry.register('scribe', { projectPath: PROJECT, orchestrator: 'claude-code', runtime: 'chat' });
       agentRegistry.register('peer', { projectPath: PROJECT, orchestrator: 'claude-code', runtime: 'chat' });
       agentRegistry.register('dispatcher', { projectPath: PROJECT, orchestrator: 'claude-code', runtime: 'chat' });
-      // Even with parentAgentId, scribeTargets: [any], orchestration on, and bindings to peer/parent/browser/group,
-      // a scribe must see and invoke ONLY read-only tools.
-      setMcpCaller('scribe', PROJECT, { parentAgentId: 'dispatcher', scribe: true, scribeTargets: [{ kind: 'any' }] });
+      // Even with orchestration on, and bindings to peer/parent/browser/group, a scribe sees and
+      // invokes ONLY read-only tools, its own note, and messages to the Dispatcher that has it.
+      setMcpCaller('scribe', PROJECT, { parentAgentId: 'dispatcher', scribe: true });
       setOrchestrationEnabled('scribe', true, { crossProject: true });
       bindingManager.bind('scribe', { targetId: 'peer', targetKind: 'agent', label: 'Peer' });
       bindingManager.bind('scribe', { targetId: 'dispatcher', targetKind: 'agent', label: 'Dispatcher' });
@@ -1371,9 +1381,13 @@ describe('agent.observe Fixed Rule 2 and facts.scribe MCP enforcement (#4750)', 
       expect(listedNames).toContain(buildToolName(peerBinding, 'get_status'));
       expect(listedNames).toContain(buildToolName(peerBinding, 'read_output'));
       expect(listedNames).toContain(buildToolName(peerBinding, 'check_connectivity'));
-      // Every listed tool must be read-only OR one of the schema-validated Scribe-store write tools
-      // (no destructive, send, start, stop, answer, or approve tools).
-      const scribeStoreWriteTools = new Set(['scribe_record_episode', 'scribe_emit_finding', 'scribe_update_finding']);
+      expect(listedNames).toContain('message_parent');
+      expect(listedNames).toContain('add_scribe_note');
+      expect(listedNames).not.toContain(buildToolName(peerBinding, 'send_message'));
+      const parentBinding = bindingManager.getBindingsForAgent('scribe').find((b) => b.targetId === 'dispatcher')!;
+      // Every listed tool must be read-only, its note, or a message to its parent
+      // (no destructive, start, stop, answer, or approve tools).
+      const scribeWriteTools = new Set(['add_scribe_note', 'message_parent', ...['send_message', 'send_file'].map((tool) => buildToolName(parentBinding, tool))]);
       for (const def of listed) {
         const suffix = def.name.includes('__') ? def.name.split('__').pop()! : def.name;
         const kind = def.name.startsWith('clubhouse__') ? 'agent'
@@ -1381,23 +1395,25 @@ describe('agent.observe Fixed Rule 2 and facts.scribe MCP enforcement (#4750)', 
             : def.name.startsWith('group__') ? 'group-project'
               : 'global';
         const ann = annotationsByName.get(`${kind}:${suffix}`);
-        if (kind === 'global' && scribeStoreWriteTools.has(suffix)) {
-          expect(ann?.readOnlyHint, `scribe store write tool ${def.name}`).toBe(false);
+        if (scribeWriteTools.has(def.name)) {
+          expect(ann?.readOnlyHint, `scribe write tool ${def.name}`).toBe(false);
         } else {
           expect(ann?.readOnlyHint, `listed tool ${def.name} must be readOnlyHint: true`).toBe(true);
         }
         expect(ann?.destructiveHint, `listed tool ${def.name} must not be destructive`).toBe(false);
       }
 
-      // Mutating global tools (including cancel_delivery which checks agent.read on self, and message_parent) fail closed.
+      // Mutating global tools (including cancel_delivery which checks agent.read on self) fail closed.
       const mutatingGlobalCalls: Array<[string, Record<string, unknown>]> = [
-        ['message_parent', { text: 'hello' }],
         ['cancel_delivery', { delivery_id: 'd1' }],
         ['request_grant', { action: 'agent.message', target: 'parent', reason: 'test' }],
         ['notify_user', { message: 'hi' }],
         ['create_action', { trigger: { kind: 'schedule' }, steps: [{ kind: 'notify', text: 'x' }] }],
         ['subscribe', { event: 'agent.woke' }],
         ['start_helper', { prompt: 'x' }],
+        ['start_scribe', { title: 'x', brief: 'x', agents: ['peer'] }],
+        ['stop_scribe', { scribeId: 'scribe' }],
+        ['extend_scribe', { scribeId: 'scribe', addMinutes: 10 }],
         ['dispose_helper', { helper: 'peer' }],
         ['answer_helper_question', { helper: 'peer', answers: [] }],
         ['connect_agents', { from: 'scribe', to: 'peer' }],
@@ -1414,8 +1430,8 @@ describe('agent.observe Fixed Rule 2 and facts.scribe MCP enforcement (#4750)', 
       }
 
       // Mutating wire tools on peer and parent fail closed.
-      for (const binding of [peerBinding, bindingManager.getBindingsForAgent('scribe').find((b) => b.targetId === 'dispatcher')!]) {
-        for (const suffix of ['send_message', 'send_file', 'clear_agent', 'compact_agent', 'wake_agent', 'sleep_agent', 'change_provider']) {
+      for (const binding of [peerBinding, parentBinding]) {
+        for (const suffix of [...(binding === peerBinding ? ['send_message', 'send_file'] : []), 'clear_agent', 'compact_agent', 'wake_agent', 'sleep_agent', 'change_provider']) {
           const res = await callTool('scribe', buildToolName(binding, suffix), suffix === 'send_message' ? { message: 'hi' } : {});
           expect(res.isError, `wire mutating tool ${binding.targetId}:${suffix} must fail closed`).toBe(true);
         }
@@ -1625,7 +1641,6 @@ describe('callers and targets a handler refuses (#5460)', () => {
     setMcpCaller('durable', PROJECT, {});
     setMcpCaller('helper', PROJECT, { parentAgentId: 'durable' });
     setMcpCaller('scribe', PROJECT, { parentAgentId: 'durable', scribe: true });
-    setMcpCaller('judge', PROJECT, { parentAgentId: 'durable', scribe: true, scribeJudge: true });
     setMcpCallerQuick('quick', PROJECT);
     setDispatcherAgent('controller', true);
     setDispatcherChatAgent('chat', true);
@@ -1638,13 +1653,11 @@ describe('callers and targets a handler refuses (#5460)', () => {
   });
 
   it('refuses request_grant from another computer first, then from Scribes and the Dispatcher chat', () => {
-    for (const id of ['durable', 'helper', 'quick', 'controller', 'scribe', 'judge', 'chat']) {
+    for (const id of ['durable', 'helper', 'quick', 'controller', 'scribe', 'chat']) {
       expect(checkGrantRequestCaller(id, true), id).toBe(REMOTE);
     }
     for (const id of ['durable', 'helper', 'quick', 'controller']) expect(checkGrantRequestCaller(id, false), id).toBeUndefined();
-    for (const id of ['scribe', 'judge']) {
-      expect(checkGrantRequestCaller(id, false), id).toBe('Scribes are observe-only and cannot request or change permissions.');
-    }
+    expect(checkGrantRequestCaller('scribe', false)).toBe('Scribes are observe-only and cannot request or change permissions.');
     expect(checkGrantRequestCaller('chat', false)).toBe('Dispatcher chat cannot request or change permissions.');
   });
 
@@ -1666,11 +1679,6 @@ describe('callers and targets a handler refuses (#5460)', () => {
     expect(checkHelperTransferCaller('chat')).toBe('Dispatcher chat cannot transfer helpers. Hand this to the Dispatcher controller.');
     expect(checkHelperTransferCaller('scribe')).toBe('Scribe agents are observe-only and cannot transfer helpers.');
     expect(checkHelperTransferCaller('quick')).toBe('Quick agents cannot transfer helpers.');
-  });
-
-  it('keeps the Scribe tools from judge helpers only', () => {
-    expect(checkScribeToolsCaller('judge')).toBe('Scribe judge helpers have no access to Scribe tools.');
-    for (const id of ['scribe', 'durable', 'controller']) expect(checkScribeToolsCaller(id), id).toBeUndefined();
   });
 
   it('limits the Dispatcher chat panel to Browser and Artifacts', () => {

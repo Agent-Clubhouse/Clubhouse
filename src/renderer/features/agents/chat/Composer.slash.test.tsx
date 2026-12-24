@@ -3,7 +3,7 @@ import { describe, it, expect, vi } from 'vitest';
 import { useState } from 'react';
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import { MINIMAL_CHAT_CAPABILITIES, type AvailableCommand } from '../../../../shared/chat';
-import { Composer, slashTokenAt, type ComposerProps } from './Composer';
+import { Composer, type ComposerProps } from './Composer';
 
 const COMMANDS: AvailableCommand[] = [
   { name: 'effort', description: 'Set reasoning effort' },
@@ -28,7 +28,6 @@ function Harness(props: Partial<ComposerProps>) {
       agentName="gallant-swift"
       capabilities={{ ...MINIMAL_CHAT_CAPABILITIES, slashCommands: true }}
       running={false}
-      level="ask"
       model={null}
       effort={null}
       commands={COMMANDS}
@@ -36,7 +35,6 @@ function Harness(props: Partial<ComposerProps>) {
       onTextChange={setText}
       onSend={vi.fn()}
       onStop={vi.fn()}
-      onLevelChange={vi.fn()}
       {...props}
     />
   );
@@ -49,28 +47,6 @@ function type(value: string, caret = value.length) {
   typePrompt(el, value, caret);
 }
 const menu = () => screen.queryByTestId('chat-slash-menu');
-
-describe('slashTokenAt', () => {
-  it('finds a slash word at the start or after whitespace', () => {
-    expect(slashTokenAt('/eff', 4)).toEqual({ start: 0, end: 4, query: 'eff' });
-    expect(slashTokenAt('a test /effor', 13)).toEqual({ start: 7, end: 13, query: 'effor' });
-    expect(slashTokenAt('line one\n/co', 12)).toEqual({ start: 9, end: 12, query: 'co' });
-    expect(slashTokenAt('say / ', 5)).toEqual({ start: 4, end: 5, query: '' });
-  });
-
-  it('takes the rest of the word after the caret', () => {
-    expect(slashTokenAt('try /effort now', 7)).toEqual({ start: 4, end: 11, query: 'ef' });
-  });
-
-  it('ignores paths, URLs and slashes inside words', () => {
-    expect(slashTokenAt('see src/foo', 11)).toBeNull();
-    expect(slashTokenAt('open /tmp/x', 11)).toBeNull();
-    expect(slashTokenAt('open /tmp/x', 8)).toBeNull();
-    expect(slashTokenAt('https://x.y', 11)).toBeNull();
-    expect(slashTokenAt('and/or', 6)).toBeNull();
-    expect(slashTokenAt('/effort high', 12)).toBeNull();
-  });
-});
 
 describe('Composer slash menu (#2090)', () => {
   it('opens for a slash after other text and completes in place', () => {

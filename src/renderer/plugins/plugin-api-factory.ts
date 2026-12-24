@@ -4,6 +4,7 @@ import type {
   PluginRenderMode,
   PluginManifest,
   PluginContextInfo,
+  PluginPermission,
 } from '../../shared/plugin-types';
 import { bindPluginContext, gated, hasPermission } from './plugin-api-shared';
 import { createStorageAPI } from './plugin-api-storage';
@@ -28,7 +29,6 @@ import { createRemovedMcpAPI } from './plugin-api-removed';
 // Re-export test helpers and utilities used by external consumers
 export { _resetEnforcedViolations } from './plugin-api-shared';
 export { computeDataDir, computeWorkspaceRoot } from './plugin-api-files';
-export { _resetBadgeStoreCache } from './plugin-api-badges';
 
 export function createPluginAPI(ctx: PluginContext, mode?: PluginRenderMode, manifest?: PluginManifest): PluginAPI {
   // Capture the activation context once. API methods use this ID even if the
@@ -58,96 +58,41 @@ export function createPluginAPI(ctx: PluginContext, mode?: PluginRenderMode, man
     projectPath: ctx.projectPath,
   };
 
+  /** An API namespace behind its permission, and behind the scope check when `available` says it may be missing. */
+  const gate = <T,>(apiName: string, permission: PluginPermission, construct: () => T, available = true, scope = scopeLabel): T =>
+    gated(available, scope, apiName, permission, ctx.pluginId, manifest, construct);
+
   const api: PluginAPI = {
-    project: gated(
-      projectAvailable && !!ctx.projectPath && !!ctx.projectId, scopeLabel, 'project', 'files',
-      ctx.pluginId, manifest, () => createProjectAPI(ctx),
-    ),
-    projects: gated(
-      projectsAvailable, 'project', 'projects', 'projects',
-      ctx.pluginId, manifest, () => createProjectsAPI(),
-    ),
-    git: gated(
-      projectAvailable && !!ctx.projectPath, scopeLabel, 'git', 'git',
-      ctx.pluginId, manifest, () => createGitAPI(ctx),
-    ),
-    storage: gated(
-      true, scopeLabel, 'storage', 'storage',
-      ctx.pluginId, manifest, () => createStorageAPI(ctx),
-    ),
-    ui: gated(
-      true, scopeLabel, 'ui', 'notifications',
-      ctx.pluginId, manifest, () => createUIAPI(ctx),
-    ),
-    commands: gated(
-      true, scopeLabel, 'commands', 'commands',
-      ctx.pluginId, manifest, () => createCommandsAPI(ctx),
-    ),
-    events: gated(
-      true, scopeLabel, 'events', 'events',
-      ctx.pluginId, manifest, () => createEventsAPI(),
-    ),
+    project: gate('project', 'files', () => createProjectAPI(ctx), projectAvailable && !!ctx.projectPath && !!ctx.projectId),
+    projects: gate('projects', 'projects', () => createProjectsAPI(), projectsAvailable, 'project'),
+    git: gate('git', 'git', () => createGitAPI(ctx), projectAvailable && !!ctx.projectPath),
+    storage: gate('storage', 'storage', () => createStorageAPI(ctx)),
+    ui: gate('ui', 'notifications', () => createUIAPI(ctx)),
+    commands: gate('commands', 'commands', () => createCommandsAPI(ctx)),
+    events: gate('events', 'events', () => createEventsAPI()),
     settings: createSettingsAPI(ctx), // always available
-    agents: gated(
-      true, scopeLabel, 'agents', 'agents',
-      ctx.pluginId, manifest, () => createAgentsAPI(ctx, manifest),
-    ),
-    navigation: gated(
-      true, scopeLabel, 'navigation', 'navigation',
-      ctx.pluginId, manifest, () => createNavigationAPI(),
-    ),
-    widgets: gated(
-      true, scopeLabel, 'widgets', 'widgets',
-      ctx.pluginId, manifest, () => createWidgetsAPI(),
-    ),
-    terminal: gated(
-      true, scopeLabel, 'terminal', 'terminal',
-      ctx.pluginId, manifest, () => createTerminalAPI(ctx),
-    ),
-    logging: gated(
-      true, scopeLabel, 'logging', 'logging',
-      ctx.pluginId, manifest, () => createLoggingAPI(ctx),
-    ),
-    files: gated(
-      projectAvailable && !!ctx.projectPath, scopeLabel, 'files', 'files',
-      ctx.pluginId, manifest, () => createFilesAPI(ctx, manifest),
-    ),
-    process: gated(
+    agents: gate('agents', 'agents', () => createAgentsAPI(ctx, manifest)),
+    navigation: gate('navigation', 'navigation', () => createNavigationAPI()),
+    widgets: gate('widgets', 'widgets', () => createWidgetsAPI()),
+    terminal: gate('terminal', 'terminal', () => createTerminalAPI(ctx)),
+    logging: gate('logging', 'logging', () => createLoggingAPI(ctx)),
+    files: gate('files', 'files', () => createFilesAPI(ctx, manifest), projectAvailable && !!ctx.projectPath),
+    process: gate(
+      'process', 'process', () => createProcessAPI(ctx, manifest),
       (projectAvailable && !!ctx.projectPath) || hasPermission(manifest, 'process'),
-      scopeLabel, 'process', 'process',
-      ctx.pluginId, manifest, () => createProcessAPI(ctx, manifest),
     ),
-    badges: gated(
-      true, scopeLabel, 'badges', 'badges',
-      ctx.pluginId, manifest, () => createBadgesAPI(ctx),
-    ),
-    agentConfig: gated(
+    badges: gate('badges', 'badges', () => createBadgesAPI(ctx)),
+    agentConfig: gate(
+      'agentConfig', 'agent-config', () => createAgentConfigAPI(ctx, manifest),
       // Available in project mode (as before), OR in app/dual-app mode when plugin has cross-project permission
       (projectAvailable && !!ctx.projectPath) || hasPermission(manifest, 'agent-config.cross-project'),
-      scopeLabel, 'agentConfig', 'agent-config',
-      ctx.pluginId, manifest, () => createAgentConfigAPI(ctx, manifest),
     ),
-    sounds: gated(
-      true, scopeLabel, 'sounds', 'sounds',
-      ctx.pluginId, manifest, () => createSoundsAPI(),
-    ),
-    theme: gated(
-      true, scopeLabel, 'theme', 'theme',
-      ctx.pluginId, manifest, () => createThemeAPI(ctx),
-    ),
-    workspace: gated(
-      true, scopeLabel, 'workspace', 'workspace',
-      ctx.pluginId, manifest, () => createWorkspaceAPI(ctx, manifest),
-    ),
-    canvas: gated(
-      true, scopeLabel, 'canvas', 'canvas',
-      ctx.pluginId, manifest, () => createCanvasAPI(ctx, manifest, () => apiRef.current!),
-    ),
+    sounds: gate('sounds', 'sounds', () => createSoundsAPI()),
+    theme: gate('theme', 'theme', () => createThemeAPI(ctx)),
+    workspace: gate('workspace', 'workspace', () => createWorkspaceAPI(ctx, manifest)),
+    canvas: gate('canvas', 'canvas', () => createCanvasAPI(ctx, manifest, () => apiRef.current!)),
     window: createWindowAPI(ctx, manifest), // always available (v0.8+)
-    annex: gated(
-      true, scopeLabel, 'annex', 'annex',
-      ctx.pluginId, manifest, () => createAnnexAPI(ctx),
-    ),
+    annex: gate('annex', 'annex', () => createAnnexAPI(ctx)),
     mcp: createRemovedMcpAPI(ctx), // removed in Clubhouse 1.0: every method rejects
     context: contextInfo, // always available
   };

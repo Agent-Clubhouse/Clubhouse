@@ -77,11 +77,6 @@ export function gitCallsIn(command: string): GitCall[] {
   return out;
 }
 
-/** The git subcommands in a shell command that can move refs or HEAD. */
-export function gitVerbsIn(command: string): GitVerb[] {
-  return [...new Set(gitCallsIn(command).map((c) => c.verb))];
-}
-
 /**
  * The shell command (and its cwd, when the tool says) in a tool call's input.
  * Claude, Copilot and Codex hooks use `{ command }`; Codex chat sends

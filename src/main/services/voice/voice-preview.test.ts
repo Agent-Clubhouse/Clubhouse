@@ -63,7 +63,7 @@ beforeEach(() => {
   speaker ={ name: 'Navi', personality: friendly };
   create = vi.fn(async () => { const s = new FakeVoiceSession(`test_${sessions.length + 1}`); vi.spyOn(s, 'onEvent'); sessions.push(s); return s; });
   _setVoiceSampleDepsForTesting({
-    backend: () => ({ ...fakeVoiceBackend(create), info: { ...fakeVoiceBackend(create).info, supportsAnnounce: true } }),
+    backend: () => fakeVoiceBackend(create, FAKE_OPENING_PROMPT_VOICE_INFO),
     callActive: () => flags.call,
     enabled: () => flags.enabled,
     disclosureAccepted: () => flags.disclosure,
@@ -111,16 +111,9 @@ describe('the intro', () => {
 
 describe('Test this voice', () => {
   it('asks a backend that can speak first to say the intro, in the chosen voice, once', async () => {
-    _setVoiceSampleDepsForTesting({
-      backend: () => fakeVoiceBackend(create, FAKE_OPENING_PROMPT_VOICE_INFO),
-      callActive: () => false, enabled: () => true, disclosureAccepted: () => true,
-      speaker: () => speaker, now: () => clock.now, usage: usageDeps(),
-      setTimer: () => null, clearTimer: () => undefined,
-    });
     await playVoiceSample(OFFER);
     expect(create.mock.calls[0][1].voice).toBe('bright');
     expect(sessions[0].startPrompts).toEqual([sampleStartPrompt(speaker)]);
-    expect(sessions[0].announced).toEqual([]);
   });
 
   it('starts a session with the chosen voice and the intro, attached, and answers its media', async () => {
@@ -231,7 +224,7 @@ describe('Test this voice', () => {
   it('checks for a call again after reading the speaker, and creates nothing if one started', async () => {
     let reads = 0;
     _setVoiceSampleDepsForTesting({
-      backend: () => ({ ...fakeVoiceBackend(create), info: { ...fakeVoiceBackend(create).info, supportsAnnounce: true } }),
+      backend: () => fakeVoiceBackend(create, FAKE_OPENING_PROMPT_VOICE_INFO),
       callActive: () => ++reads > 1,
       enabled: () => true,
       disclosureAccepted: () => true,
@@ -281,9 +274,4 @@ it('refuses a backend that can\'t speak first before creating a billed session',
   _setVoiceSampleDepsForTesting({ enabled: () => true, disclosureAccepted: () => true, speaker: () => speaker, backend: () => fakeVoiceBackend(create, info) });
   await expect(playVoiceSample(OFFER)).rejects.toThrow("can't play a sample yet");
   expect(create).not.toHaveBeenCalled();
-});
-
-it('explicitly requests the introduction after attaching', async () => {
-  await playVoiceSample(OFFER);
-  expect(sessions[0].announced).toEqual([sampleIntro(speaker)]);
 });

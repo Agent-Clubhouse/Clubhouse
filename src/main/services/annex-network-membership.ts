@@ -30,6 +30,8 @@ import {
   type NetworkMessage,
   type NetworkRemoval,
 } from '../../shared/annex-network-protocol';
+import { listenerSet } from '../util/listener-set';
+import { rowsByIdentity } from './annex-pairing-incarnation';
 import * as annexPeers from './annex-peers';
 import * as annexIdentity from './annex-identity';
 import * as annexSettings from './annex-settings';
@@ -37,6 +39,7 @@ import * as annexTls from './annex-tls';
 import * as networkChannel from './annex-network-channel';
 import { devicesChanged } from './annex-device-signal';
 import { appLog } from './log-service';
+import { logFailure } from './log-failure';
 import { hostPortsWithFallback, isPrivateHost, shareableEndpoints } from './annex-reach';
 
 // ---------------------------------------------------------------------------
@@ -80,12 +83,9 @@ function state(): MembershipState {
  * original spelling). More than one spelling of the same identity is ambiguous: refused.
  */
 function savedRowFor(fingerprint: string): { peer?: AnnexPeer; ambiguous: boolean } {
-  const fp = lower(fingerprint);
-  const spellings = annexPeers.listPeers()
-    .filter((p) => typeof p.fingerprint === 'string' && lower(p.fingerprint) === fp)
-    .map((p) => p.fingerprint);
-  if (spellings.length > 1) return { ambiguous: true };
-  return { peer: spellings.length ? annexPeers.getPeer(spellings[0]) : undefined, ambiguous: false };
+  const rows = rowsByIdentity(annexPeers.listPeers()).get(lower(fingerprint)) ?? [];
+  if (rows.length > 1) return { ambiguous: true };
+  return { peer: rows[0], ambiguous: false };
 }
 
 /**
@@ -95,37 +95,27 @@ function savedRowFor(fingerprint: string): { peer?: AnnexPeer; ambiguous: boolea
  * keeps what was recorded before. Returns false when the record couldn't be written.
  */
 function keepSavedCertificates(): boolean {
-  const rows = new Map<string, AnnexPeer[]>();
-  for (const peer of annexPeers.listPeers()) {
-    if (typeof peer.fingerprint !== 'string') continue;
-    rows.set(lower(peer.fingerprint), [...(rows.get(lower(peer.fingerprint)) ?? []), peer]);
-  }
-  return knownCertificates.recordCertificates([...rows].flatMap(([fingerprint, peers]) =>
+  return knownCertificates.recordCertificates([...rowsByIdentity(annexPeers.listPeers())].flatMap(([fingerprint, peers]) =>
     peers.map((peer) => ({ fingerprint, certificate: peer.tlsCertificateFingerprint, replace: peers.length === 1 }))));
 }
 
 /** Removals kept. A view must stay well under the protocol's limit (NETWORK_MEMBERS_MAX * 4). */
 const REMOVALS_KEPT = 200;
 
-const changeListeners = new Set<() => void>();
+const changeListeners = listenerSet();
 
 /** Hears every change to the membership (for pushing it to phones, #3062). */
-export function onMembershipChanged(listener: () => void): () => void {
-  changeListeners.add(listener);
-  return () => { changeListeners.delete(listener); };
-}
+export const onMembershipChanged = changeListeners.on;
 
 function save(next: MembershipState): void {
   if (next.removals.length > REMOVALS_KEPT) {
     next.removals = [...next.removals].sort((x, y) => Date.parse(y.removedAt) - Date.parse(x.removedAt)).slice(0, REMOVALS_KEPT);
   }
   void Promise.resolve(store.save(next)).catch((err: unknown) => {
-    appLog('core:annex', 'warn', 'Could not save Annex Network state', { meta: { error: err instanceof Error ? err.message : String(err) } });
+    logFailure('core:annex', 'Could not save Annex Network state', err);
   });
   devicesChanged();
-  for (const listener of [...changeListeners]) {
-    try { listener(); } catch { /* telemetry-exempt: one listener failing must not stop the others */ }
-  }
+  changeListeners.emitToCurrent();
 }
 
 const lower = (fp: string) => fp.toLowerCase();
@@ -414,13 +404,6 @@ function isSelf(fingerprint: string): boolean {
   return !!self && lower(self.fingerprint) === lower(fingerprint);
 }
 
-/** Removals this machine tracks confirmations for (it made them). */
-function removalKeys(s: MembershipState): Record<string, true> {
-  const out: Record<string, true> = {};
-  for (const key of Object.keys(s.confirmations)) if (key.startsWith('remove:')) out[key.slice(7)] = true;
-  return out;
-}
-
 function confirm(s: MembershipState, key: string, by: string): boolean {
   const list = s.confirmations[key] ?? [];
   if (list.some((fp) => lower(fp) === lower(by))) return false;
@@ -584,7 +567,8 @@ function applyRemoval(removal: NetworkRemoval, from: string, s: MembershipState)
   // recorded first. If that can't be written nothing changes, and the removal is applied when heard again.
   if ((isSelf(removal.fingerprint) || peer?.role === 'member') && !keepSavedCertificates()) return false;
   s.removals = [...s.removals.filter((r) => lower(r.fingerprint) !== lower(removal.fingerprint)), removal];
-  if (lower(removal.fingerprint) in removalKeys(s)) confirm(s, `remove:${lower(removal.fingerprint)}`, from);
+  // Only removals this machine made are tracked.
+  if (`remove:${lower(removal.fingerprint)}` in s.confirmations) confirm(s, `remove:${lower(removal.fingerprint)}`, from);
   if (isSelf(removal.fingerprint)) {
     leaveNetwork(from, s);
     return true;
@@ -702,8 +686,6 @@ function onMessage(from: string, message: NetworkMessage): void {
 
   switch (message.type) {
     case 'hello':
-      changed = addMember(message.member, from, s) || changed;
-      break;
     case 'member-joined':
       changed = addMember(message.member, from, s) || changed;
       break;
@@ -775,11 +757,9 @@ export function vouchFromPhone(phone: string, members: NetworkMember[]): VouchRe
   const now = new Date().toISOString();
   for (const input of members) {
     const fp = lower(input.fingerprint);
-    if (isSelf(fp)) { result.skipped.push({ fingerprint: fp, reason: 'self' }); continue; }
     const existing = annexPeers.getPeer(fp);
-    if (existing && existing.role !== 'member') { result.skipped.push({ fingerprint: fp, reason: 'one-to-one' }); continue; }
-    if (existing) { result.skipped.push({ fingerprint: fp, reason: 'member' }); continue; }
-    if (!proves(input)) { result.skipped.push({ fingerprint: fp, reason: 'invalid' }); continue; }
+    const reason = isSelf(fp) ? 'self' : existing ? (existing.role === 'member' ? 'member' : 'one-to-one') : proves(input) ? null : 'invalid';
+    if (reason) { result.skipped.push({ fingerprint: fp, reason }); continue; }
     // It keeps the pairing it has in the network; one a removal here ended (or none) is a new pairing, made here (#3107).
     const removal = removalOf(fp, s);
     const keeps = input.pairingId && !(removal && endsPairing(removal, input));

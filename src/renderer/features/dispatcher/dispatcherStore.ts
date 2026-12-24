@@ -2,7 +2,7 @@ import { create } from 'zustand';
 import type { Agent } from '../../../shared/types';
 import { findSenderAgent, type MessageSender } from '../../../shared/chat';
 import { DISPATCHER_PROJECT_ID, type DispatcherState } from '../../../shared/dispatcher-types';
-import { DEFAULT_DISPATCHER_BEHAVIOR, type DispatcherBehavior, type DispatcherBehaviorState } from '../../../shared/dispatcher-behavior';
+import type { DispatcherBehaviorState } from '../../../shared/dispatcher-behavior';
 import { useProjectStore } from '../../stores/projectStore';
 import { dispatcherRoleDisplayName } from '../../../shared/dispatcher-name';
 
@@ -81,8 +81,7 @@ export function dispatcherAgentDisplayName(
   name: string,
   state: DispatcherState | null = useDispatcherStore.getState().state,
 ): string {
-  if (agentId === state?.agentId) return dispatcherRoleDisplayName('chat', state.config?.name || name);
-  if (agentId === state?.chatAgentId) return dispatcherRoleDisplayName('chat', state.config?.name || name);
+  if (state && (agentId === state.agentId || agentId === state.chatAgentId)) return dispatcherRoleDisplayName('chat', state.config?.name || name);
   return name;
 }
 
@@ -159,7 +158,3 @@ export function useDispatcherModelsByHand(): boolean {
   return useDispatcherStore((s) => s.state?.models?.byHand ?? false);
 }
 
-/** The current Behavior level, for code outside React (the group chat, #3043). Standard until the state lands. */
-export function dispatcherBehaviorLevel(): DispatcherBehavior {
-  return useDispatcherStore.getState().state?.behavior?.level ?? DEFAULT_DISPATCHER_BEHAVIOR;
-}

@@ -51,9 +51,9 @@ describe('memory-only Annex credentials', () => {
     expect(peers.listPeers()).toEqual([]);
     const peer = { fingerprint: 'test-peer', alias: 'Fixture', publicKey: 'test', pairedAt: new Date().toISOString() } as AnnexPeer;
     peers.addPeer(peer); peers.updateLastSeen(peer.fingerprint);
-    expect(peers.isPairedPeer(peer.fingerprint)).toBe(true);
+    expect(peers.getPeer(peer.fingerprint)?.fingerprint).toBe(peer.fingerprint);
     expect(peers.removePeer(peer.fingerprint)).toBe(true);
-    peers.addPeer(peer); peers.removeAllPeers();
+    peers.addPeer(peer); peers.resetPeerStore();
     expect(peers.listPeers()).toEqual([]);
     tls.deleteCert(); identity.deleteIdentity();
     expect(identity.getIdentity()).toBeNull();

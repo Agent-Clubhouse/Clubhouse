@@ -5,12 +5,7 @@
  * turned off.
  *
  * Policy, per field: the agent's own `orchestration` fields, then
- * ORCHESTRATION_DEFAULTS. The persona layer that sat between them (a
- * persona's `orchestration:` front matter and the project's or user's
- * `orchestrator.md`) was retired in #2901. What it decided is written to an
- * agent's own fields when it switches to managed, and once by the startup
- * pass for agents that stay unmanaged (D62): see carryPersonaOrchestration
- * and managed-agents/legacy-migration.
+ * ORCHESTRATION_DEFAULTS.
  *
  * An unset `connectToDispatcher` follows the agent's resolved `orchestrate`,
  * and a helper's is always false, whatever is set (#2578). It never opens the tool gate, which reads only
@@ -22,8 +17,7 @@
  * registry. So an edit to agents.json never hands a running agent the
  * orchestration tools it didn't have.
  *
- * Policy writes for one agent (set, turn-off, the carry before a switch) run
- * one at a time under a per-agent lock, each on a fresh read of the config.
+ * Policy writes for one agent (set, turn-off) run one at a time under a per-agent lock, each on a fresh read of the config.
  *
  * Cross-project helpers (#2512): with `crossProjectHelpers` on (and
  * orchestration), the crossProject gate opens too, and the agent may start
@@ -36,7 +30,6 @@
  * start and dispose helpers (#2227, #2229) enforce them.
  */
 
-import * as path from 'path';
 import * as agentConfig from './agent-config';
 import { noteDeleteReviewEffect } from './delete-review-guard';
 import { isAgentRunning, killAgent } from './agent-system';
@@ -46,7 +39,6 @@ export { OrchestratorNotFoundError };
 import * as orchestrationSettings from './orchestration-settings';
 import * as projectStore from './project-store';
 import { readProjectAgentDefaults } from './agent-settings-service';
-import { legacyPersonaOrchestration, orchestrationToCarry } from './managed-agents/legacy-migration';
 import { listHelpersEverywhere, type HelperEntry } from './helper-index';
 import { getDispatcherPath, isDispatcherCoordinatorPath } from './dispatcher/dispatcher-paths';
 import {
@@ -58,6 +50,7 @@ import {
 import { isDispatcherAgent } from './clubhouse-mcp/dispatcher-gate';
 import { mcpCallerKind, setMcpCaller, setMcpCallerUnreadable } from './clubhouse-mcp/mcp-call-gate';
 import { appLog } from './log-service';
+import { logFailure } from './log-failure';
 import { noteRoutingPolicyChanged } from './helper-routing-changes';
 import { appendSettingsAudit, currentSettingsOrigin, type SettingsAuditRow, type SettingsAuditSurface } from './settings-audit';
 import { noteManagedSettingsChanged } from './managed-agents/changed-notice';
@@ -70,7 +63,6 @@ import {
   checkControllerHelperLimit,
   decideHelperAuto,
   checkHelperLimit,
-  normalizeOrchestrationConfig,
   resolveHelperAccess,
   resolveOrchestrationPolicy,
   validateOrchestrationPatch,
@@ -86,17 +78,8 @@ import {
   type SetOrchestrationPolicyResult,
   type TurnOffOrchestrationResult,
 } from '../../shared/orchestration-policy';
-import { errorText } from '../../shared/error-text';
-
-/** A project path as a comparison key: resolved, and case-folded on Windows. */
-function pathKey(p: string): string {
-  const resolved = path.resolve(p);
-  return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
-}
-
-function samePath(a: string, b: string): boolean {
-  return pathKey(a) === pathKey(b);
-}
+import { pathKey, samePath } from '../util/same-path';
+import { keyedSerialQueue } from '../util/serial-queue';
 
 /** Whether the agent is running (in the registry) for this project. */
 function isLiveIn(projectPath: string, agentId: string): boolean {
@@ -109,7 +92,7 @@ export class OrchestrationPolicyChangedError extends Error {}
 
 // ── Per-agent lock ───────────────────────────────────────────────────────
 
-const locks = new Map<string, Promise<unknown>>();
+const agentLocks = keyedSerialQueue();
 
 /**
  * Run `fn` after every earlier locked call for this agent has settled. Policy
@@ -120,17 +103,8 @@ const locks = new Map<string, Promise<unknown>>();
  * that names the agent's project by another path, such as a helper's project
  * for a parent in another project, takes the same lock (#2512).
  */
-export async function withAgentLock<T>(_projectPath: string, agentId: string, fn: () => Promise<T>): Promise<T> {
-  const key = agentId;
-  const previous = locks.get(key) ?? Promise.resolve();
-  const run = previous.catch((): undefined => undefined).then(fn);
-  const settled = run.catch((): undefined => undefined);
-  locks.set(key, settled);
-  try {
-    return await run;
-  } finally {
-    if (locks.get(key) === settled) locks.delete(key);
-  }
+export function withAgentLock<T>(_projectPath: string, agentId: string, fn: () => Promise<T>): Promise<T> {
+  return agentLocks(agentId, fn);
 }
 
 // ── Resolution ───────────────────────────────────────────────────────────
@@ -238,9 +212,7 @@ export async function syncOrchestrationGate(projectPath: string, agentId: string
   } catch (err) {
     // telemetry-exempt: the gate fails closed and the spawn goes on
     setOrchestrationEnabled(agentId, false);
-    appLog('core:orchestration', 'warn', 'Could not read the orchestration policy; orchestration is off for this run', {
-      meta: { agentId, error: errorText(err) },
-    });
+    logFailure('core:orchestration', 'Could not read the orchestration policy; orchestration is off for this run', err, { agentId });
   }
 }
 
@@ -370,27 +342,19 @@ export async function setOrchestrationPolicy(
       await options.commitPrecondition.prepare();
       options.commitPrecondition.check();
     }
-    if (options.agentPrecondition) {
-      const authorization = options.agentPrecondition;
-      const guarded: agentConfig.ManagedSetupCommitPrecondition = {
-        ...(authorization.accepted && { accepted: authorization.accepted }),
-        prepare: () => authorization.prepare(),
-        check: (currentAgent) => {
-          // A fresh permission read cannot authorize overwriting an external policy edit.
-          if (JSON.stringify(currentAgent.orchestration) !== JSON.stringify(storedBefore)) {
-            throw new OrchestrationPolicyChangedError('The agent policy changed while the edit was prepared. Read it again and retry.');
-          }
-          authorization.check(currentAgent);
-        },
-      };
-      if (options.identityUpdates) await agentConfig.setOrchestrationConfig(projectPath, agentId, stored, guarded, options.settingsUpdates, options.identityUpdates);
-      else if (options.settingsUpdates) await agentConfig.setOrchestrationConfig(projectPath, agentId, stored, guarded, options.settingsUpdates);
-      else await agentConfig.setOrchestrationConfig(projectPath, agentId, stored, guarded);
-    } else if (options.settingsUpdates) {
-      await agentConfig.setOrchestrationConfig(projectPath, agentId, stored, undefined, options.settingsUpdates);
-    } else {
-      await agentConfig.setOrchestrationConfig(projectPath, agentId, stored);
-    }
+    const authorization = options.agentPrecondition;
+    const guarded: agentConfig.ManagedSetupCommitPrecondition | undefined = authorization && {
+      ...(authorization.accepted && { accepted: authorization.accepted }),
+      prepare: () => authorization.prepare(),
+      check: (currentAgent) => {
+        // A fresh permission read cannot authorize overwriting an external policy edit.
+        if (JSON.stringify(currentAgent.orchestration) !== JSON.stringify(storedBefore)) {
+          throw new OrchestrationPolicyChangedError('The agent policy changed while the edit was prepared. Read it again and retry.');
+        }
+        authorization.check(currentAgent);
+      },
+    };
+    await agentConfig.setOrchestrationConfig(projectPath, agentId, stored, guarded, options.settingsUpdates, options.identityUpdates);
     if (options.commitPrecondition) {
       await options.commitPrecondition.prepare();
       options.commitPrecondition.check();
@@ -530,43 +494,6 @@ export async function turnOffOrchestration(
   });
 }
 
-/**
- * Before an unmanaged agent switches to managed (#2901): the persona layer is
- * retired, so every field the agent's persona or the project's Orchestrator
- * persona decided (managed-agents/legacy-migration) is written to its own
- * fields, and the policy resolves as it did with the layer (a persona's
- * Auto off over the agent's own on included, audited with its old value). A managed agent,
- * or one whose persona layer decides nothing, is left as it is. The gate isn't
- * touched: the outcome doesn't change. A switch that fails afterwards keeps the
- * fields, since nothing else would give them back.
- *
- * `plain`: the same for an agent that stays unmanaged (D62), so it keeps
- * what a project or user `orchestrator.md`, or its persona, gave it.
- *
- * Returns the fields written, or undefined when there were none.
- */
-export async function carryPersonaOrchestration(projectPath: string, agentId: string, why: 'managed' | 'plain' = 'managed'): Promise<OrchestrationPolicyConfig | undefined> {
-  return withAgentLock(projectPath, agentId, async () => {
-    const agent = await agentConfig.getDurableConfig(projectPath, agentId);
-    if (!agent || agent.managed) return undefined;
-    const carried = orchestrationToCarry(agent.orchestration, await legacyPersonaOrchestration(projectPath, agent));
-    if (!carried) return undefined;
-    const previous: Record<string, unknown> = { ...agent.orchestration };
-    await agentConfig.setOrchestrationConfig(projectPath, agentId, normalizeOrchestrationConfig({ ...agent.orchestration, ...carried }));
-    for (const [key, value] of Object.entries(carried)) {
-      // Only autoHelpers can have a value before: a persona's Auto off overrides the agent's own on (orchestrationToCarry).
-      const before = (previous[key] as boolean | number | string | undefined) ?? null;
-      await appendSettingsAudit({ surface: 'persona', targetId: agentId, scope: 'agent', key: `orchestration.${key}`, before, after: value as boolean | number | string, outcome: 'ok', code: why === 'plain' ? 'carried_from_persona_layer' : 'carried_to_managed' });
-    }
-    appLog('core:orchestration', 'info', why === 'plain'
-      ? 'Orchestration defaults from the persona layer kept on a plain agent'
-      : 'Orchestration defaults from the persona kept on the agent before it switched to managed', {
-      meta: { agentId, fields: Object.keys(carried) },
-    });
-    return carried;
-  });
-}
-
 // ── Access and limits ────────────────────────────────────────────────────
 
 /**
@@ -639,9 +566,7 @@ export async function checkHelperLimitFor(
   orchestratorId: string,
   options: { projectPaths?: string[] } = {},
 ): Promise<HelperLimitCheck> {
-  if (isDispatcherCoordinatorPath(projectPath)) {
-    return checkControllerHelperLimitFor(orchestratorId, projectPath);
-  }
+  if (isDispatcherCoordinatorPath(projectPath)) return checkControllerHelperLimitFor(orchestratorId, projectPath);
   const policy = await getOrchestrationPolicy(projectPath, orchestratorId);
   if (!policy) throw new OrchestratorNotFoundError();
   const globalCap = orchestrationSettings.getGlobalHelperCap();
@@ -660,7 +585,7 @@ export async function checkHelperLimitFor(
 
   const paths = new Map<string, string>();
   for (const p of [projectPath, ...(options.projectPaths ?? (await projectStore.list()).map((proj) => proj.path))]) {
-    const key = process.platform === 'win32' ? path.resolve(p).toLowerCase() : path.resolve(p);
+    const key = pathKey(p);
     if (!paths.has(key)) paths.set(key, p);
   }
   let totalHelperCount = 0;
@@ -669,9 +594,7 @@ export async function checkHelperLimitFor(
       totalHelperCount += await countLiveHelpers(p);
     } catch (err) {
       // telemetry-exempt: one unreadable project doesn't block every start
-      appLog('core:orchestration', 'warn', 'Skipped a project while counting helpers', {
-        meta: { projectPath: p, error: errorText(err) },
-      });
+      logFailure('core:orchestration', 'Skipped a project while counting helpers', err, { projectPath: p });
     }
   }
   return checkHelperLimit({ helperCount, totalHelperCount, maxHelpers: policy.maxHelpers, globalCap });
@@ -680,27 +603,23 @@ export async function checkHelperLimitFor(
 // ── The call gate ───────────────────────────────────────────────────────
 
 /**
- * Refresh the call gate's copy of running agents' configs, and through it their
+ * Keep the call gate's copy of running agents' configs current, and through it their
  * tool lists: an agent whose config couldn't be read at start opens once a read
  * succeeds, and a CLI is told to re-list when that moves its access.
+ * Returns an unsubscribe function.
  */
-function refreshMcpCallers(onlyProject?: string): void {
-  for (const [agentId, { projectPath }] of agentRegistry.getAllRegistrations()) {
-    if (onlyProject !== undefined && !samePath(projectPath, onlyProject)) continue;
-    // Quick callers have no durable record. Their spawn-time kind and scope
-    // survive project storage failures and subsequent recovery unchanged.
-    if (mcpCallerKind(agentId) === 'quick') continue;
-    agentConfig.getDurableConfig(projectPath, agentId, { forLaunch: true }).then((config) => setMcpCaller(agentId, projectPath, config)).catch((err) => {
-      setMcpCallerUnreadable(agentId, projectPath);
-      // telemetry-exempt: logged; unknown saved authority stays closed until a strict refresh succeeds
-      appLog('core:orchestration', 'warn', 'Could not update the MCP call gate after a change', {
-        meta: { agentId, error: errorText(err) },
-      });
-    });
-  }
-}
-
-/** Keep the call gate's copy of running agents' configs current. Returns an unsubscribe function. */
 export function watchMcpCallers(): () => void {
-  return agentConfig.onAgentConfigChanged((projectPath) => refreshMcpCallers(projectPath));
+  return agentConfig.onAgentConfigChanged((changedPath) => {
+    for (const [agentId, { projectPath }] of agentRegistry.getAllRegistrations()) {
+      if (!samePath(projectPath, changedPath)) continue;
+      // Quick callers have no durable record. Their spawn-time kind and scope
+      // survive project storage failures and subsequent recovery unchanged.
+      if (mcpCallerKind(agentId) === 'quick') continue;
+      agentConfig.getDurableConfig(projectPath, agentId, { forLaunch: true }).then((config) => setMcpCaller(agentId, projectPath, config)).catch((err) => {
+        setMcpCallerUnreadable(agentId, projectPath);
+        // telemetry-exempt: logged; unknown saved authority stays closed until a strict refresh succeeds
+        logFailure('core:orchestration', 'Could not update the MCP call gate after a change', err, { agentId });
+      });
+    }
+  });
 }

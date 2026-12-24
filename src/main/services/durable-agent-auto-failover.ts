@@ -21,10 +21,11 @@ import {
   evaluateAutoFailoverSafePoint,
   formatAutoSwitchNotice,
   normalizeDurableAgentAutoRouting,
+  type DurableAutoSwitchPoint,
 } from '../../shared/agent-auto-routing';
 import { isDisposedAgent } from '../../shared/agent-helpers';
-import type { ChatEvent } from '../../shared/chat';
-import type { ProviderMoveProvenance } from '../../shared/types';
+import type { AgentRuntime, ChatEvent, RuntimePendingSnapshot } from '../../shared/chat';
+import type { DurableAgentConfig, ProviderMoveProvenance } from '../../shared/types';
 import { durableAgentAutoSwitched } from '../telemetry/feature-events';
 import { getDurableConfig, updateDurableConfig } from './agent-config';
 import { agentRegistry } from './agent-registry';
@@ -63,6 +64,16 @@ function errorName(err: unknown): string {
   return err instanceof Error ? err.name : 'unknown';
 }
 
+/** Whether this agent may be moved by Auto at all: opted in, not deleted or a helper, and in no provider change already. */
+function autoMayMove(config: DurableAgentConfig | null): config is DurableAgentConfig {
+  if (!config || isDisposedAgent(config) || config.parentAgentId || config.providerTransition) return false;
+  const auto = normalizeDurableAgentAutoRouting(config.autoRouting);
+  return auto?.enabled === true && auto.paused !== true;
+}
+
+const savedConfig = (projectPath: string, agentId: string) =>
+  getDurableConfig(projectPath, agentId, { forLaunch: true }).catch((): null => null);
+
 async function evaluateAgentFailover(agentId: string, trigger: FailoverTrigger): Promise<void> {
   if (inProgress.has(agentId)) return;
 
@@ -73,26 +84,24 @@ async function evaluateAgentFailover(agentId: string, trigger: FailoverTrigger):
   const runtime = getAgentRuntime(agentId);
   if (!runtime || runtime.kind !== 'chat' || !runtime.isRunning()) return;
 
-  const config = await getDurableConfig(reg.projectPath, agentId, { forLaunch: true }).catch((): null => null);
-  if (!config || isDisposedAgent(config) || config.parentAgentId || config.providerTransition) return;
-
-  const autoConfig = normalizeDurableAgentAutoRouting(config.autoRouting);
-  if (!autoConfig || autoConfig.enabled !== true || autoConfig.paused === true) return;
+  const config = await savedConfig(reg.projectPath, agentId);
+  if (!autoMayMove(config)) return;
 
   const initialPending = runtime.getPendingSnapshot?.();
   if (!initialPending) return;
 
   const isQuotaStalled = trigger.stalledOnQuota === true || stalledOnQuotaAgents.has(agentId);
-  const initialSafe = evaluateAutoFailoverSafePoint({
-    runtimeKind: runtime.kind,
-    runtimeState: runtime.getState(),
-    pendingPermissionsCount: initialPending.pendingPermissionIds.length,
-    pendingQuestionsCount: initialPending.pendingQuestionIds.length,
-    hasActiveTurn: initialPending.hasActiveTurn,
-    inFlightToolsCount: initialPending.inFlightToolCount ?? 0,
+  const safePointOf = (live: AgentRuntime, pending: RuntimePendingSnapshot) => evaluateAutoFailoverSafePoint({
+    runtimeKind: live.kind,
+    runtimeState: live.getState(),
+    pendingPermissionsCount: pending.pendingPermissionIds.length,
+    pendingQuestionsCount: pending.pendingQuestionIds.length,
+    hasActiveTurn: pending.hasActiveTurn,
+    inFlightToolsCount: pending.inFlightToolCount ?? 0,
     atTurnBoundary: trigger.atTurnBoundary,
     stalledOnQuota: isQuotaStalled,
   });
+  const initialSafe = safePointOf(runtime, initialPending);
   if (initialSafe.safe === false) {
     pendingFailoverCheck.add(agentId);
     appLog('core:agent', 'debug', 'Durable agent Auto failover deferred until safe point', {
@@ -117,9 +126,18 @@ async function evaluateAgentFailover(agentId: string, trigger: FailoverTrigger):
       return;
     }
 
+    const providers = { fromProvider: reg.orchestrator, toProvider: selection.provider };
+    const recordSwitch = (outcome: 'switched' | 'deferred_unsafe' | 'failed', safePoint: DurableAutoSwitchPoint) => durableAgentAutoSwitched({
+      ...providers,
+      reason: selection.reason,
+      safePoint,
+      level: selection.level,
+      outcome,
+      policyVersion: selection.policyVersion,
+    });
+
     // Re-read config and freeze queue across atomic safe-point re-verification -> save -> stop.
-    const freshConfig = await getDurableConfig(reg.projectPath, agentId, { forLaunch: true }).catch((): null => null);
-    const freshAuto = normalizeDurableAgentAutoRouting(freshConfig?.autoRouting);
+    const freshConfig = await savedConfig(reg.projectPath, agentId);
     const liveReg = agentRegistry.get(agentId);
     const liveRuntime = getAgentRuntime(agentId);
     const freeze = liveRuntime?.kind === 'chat' ? liveRuntime.freezeQueueForStop?.() : undefined;
@@ -132,52 +150,22 @@ async function evaluateAgentFailover(agentId: string, trigger: FailoverTrigger):
 
     try {
       if (
-        !freshConfig
-        || isDisposedAgent(freshConfig)
-        || freshConfig.parentAgentId
-        || freshConfig.providerTransition
-        || !freshAuto
-        || freshAuto.enabled !== true
-        || freshAuto.paused === true
+        !autoMayMove(freshConfig)
         || !liveReg
         || liveReg.runtime !== 'chat'
         || liveReg.orchestrator !== reg.orchestrator
         || !liveRuntime
         || liveRuntime.kind !== 'chat'
         || !liveRuntime.isRunning()
-      ) {
-        releaseFreeze(false);
-        return;
-      }
+      ) return;
 
       const frozenPending = freeze ? freeze.snapshot() : liveRuntime.getPendingSnapshot?.();
-      if (!frozenPending) {
-        releaseFreeze(false);
-        return;
-      }
+      if (!frozenPending) return;
 
-      const recheck = evaluateAutoFailoverSafePoint({
-        runtimeKind: liveRuntime.kind,
-        runtimeState: liveRuntime.getState(),
-        pendingPermissionsCount: frozenPending.pendingPermissionIds.length,
-        pendingQuestionsCount: frozenPending.pendingQuestionIds.length,
-        hasActiveTurn: frozenPending.hasActiveTurn,
-        inFlightToolsCount: frozenPending.inFlightToolCount ?? 0,
-        atTurnBoundary: trigger.atTurnBoundary,
-        stalledOnQuota: isQuotaStalled,
-      });
+      const recheck = safePointOf(liveRuntime, frozenPending);
       if (!recheck.safe) {
-        releaseFreeze(false);
         pendingFailoverCheck.add(agentId);
-        durableAgentAutoSwitched({
-          fromProvider: reg.orchestrator,
-          toProvider: selection.provider,
-          reason: selection.reason,
-          safePoint: initialSafe.safePoint,
-          level: selection.level,
-          outcome: 'deferred_unsafe',
-          policyVersion: selection.policyVersion,
-        });
+        recordSwitch('deferred_unsafe', initialSafe.safePoint);
         return;
       }
 
@@ -187,19 +175,10 @@ async function evaluateAgentFailover(agentId: string, trigger: FailoverTrigger):
           const savedCount = await savePreservedQueue(agentId, queued);
           if (savedCount === 0) throw new Error('Preserved queue save returned 0');
         } catch (err) {
-          releaseFreeze(false);
           appLog('core:agent', 'error', 'Durable agent Auto failover aborted: could not preserve queued work', {
             meta: { agentId, queuedCount: queued.length, error: errorName(err) },
           });
-          durableAgentAutoSwitched({
-            fromProvider: reg.orchestrator,
-            toProvider: selection.provider,
-            reason: selection.reason,
-            safePoint: recheck.safePoint,
-            level: selection.level,
-            outcome: 'failed',
-            policyVersion: selection.policyVersion,
-          });
+          recordSwitch('failed', recheck.safePoint);
           return;
         }
       }
@@ -222,24 +201,10 @@ async function evaluateAgentFailover(agentId: string, trigger: FailoverTrigger):
       try {
         await updateDurableConfig(reg.projectPath, agentId, { providerMove: provenance });
       } catch (err) {
-        releaseFreeze(false);
         appLog('core:agent', 'error', 'Durable agent Auto failover aborted: could not persist pending providerMove', {
-          meta: {
-            agentId,
-            fromProvider: reg.orchestrator,
-            toProvider: selection.provider,
-            error: errorName(err),
-          },
+          meta: { agentId, ...providers, error: errorName(err) },
         });
-        durableAgentAutoSwitched({
-          fromProvider: reg.orchestrator,
-          toProvider: selection.provider,
-          reason: selection.reason,
-          safePoint: recheck.safePoint,
-          level: selection.level,
-          outcome: 'failed',
-          policyVersion: selection.policyVersion,
-        });
+        recordSwitch('failed', recheck.safePoint);
         return;
       }
 
@@ -249,6 +214,7 @@ async function evaluateAgentFailover(agentId: string, trigger: FailoverTrigger):
       });
       releaseFreeze(true);
 
+      const switched = { ...providers, reason: selection.reason, safePoint: recheck.safePoint };
       const recordPostKillFailure = (stage: string, err?: unknown): void => {
         const priorNotices = takeNextStartNotices(agentId);
         for (const notice of priorNotices) {
@@ -264,71 +230,43 @@ async function evaluateAgentFailover(agentId: string, trigger: FailoverTrigger):
         appLog('core:agent', 'warn', 'Durable agent Auto failover failed after stop; queued work and bootstrap will be delivered on the next wake', {
           meta: {
             agentId,
-            fromProvider: reg.orchestrator,
-            toProvider: selection.provider,
-            reason: selection.reason,
-            safePoint: recheck.safePoint,
+            ...switched,
             stage,
             preservedQueuedCount: queued.length,
             ...(err !== undefined && { error: errorName(err) }),
           },
         });
-        durableAgentAutoSwitched({
-          fromProvider: reg.orchestrator,
-          toProvider: selection.provider,
-          reason: selection.reason,
-          safePoint: recheck.safePoint,
-          level: selection.level,
-          outcome: 'failed',
-          policyVersion: selection.policyVersion,
-        });
+        recordSwitch('failed', recheck.safePoint);
       };
 
-      let stopped: boolean;
-      try {
-        stopped = await waitForAgentStopped(agentId);
-      } catch (err) {
-        recordPostKillFailure('wait_for_stop', err);
-        return;
-      }
-      if (!stopped) {
-        recordPostKillFailure('wait_for_stop');
-        return;
-      }
-
+      let stage = 'wait_for_stop';
       let bootstrap: Awaited<ReturnType<typeof buildProviderMoveBootstrap>>;
-      try {
-        bootstrap = await buildProviderMoveBootstrap(agentId, provenance, queued);
-      } catch (err) {
-        recordPostKillFailure('build_bootstrap', err);
-        return;
-      }
-
-      noteNextStartNotice(agentId, {
-        level: 'info',
-        code: 'auto_provider_switched',
-        message: formatAutoSwitchNotice({
-          fromProvider: reg.orchestrator,
-          toProvider: selection.provider,
-          reason: selection.reason,
-          safePoint: recheck.safePoint,
-          bootstrapped: true,
-        }),
-      });
-
-      const targetModel = selection.model && selection.model !== 'default' ? selection.model : undefined;
-      const targetEffort = selection.effort || undefined;
-
       let spawnOutcome: SpawnOutcome | undefined;
       try {
+        if (!await waitForAgentStopped(agentId)) {
+          recordPostKillFailure(stage);
+          return;
+        }
+        stage = 'build_bootstrap';
+        bootstrap = await buildProviderMoveBootstrap(agentId, provenance, queued);
+
+        noteNextStartNotice(agentId, {
+          level: 'info',
+          code: 'auto_provider_switched',
+          message: formatAutoSwitchNotice({
+            ...switched,
+            bootstrapped: true,
+          }),
+        });
+        stage = 'spawn';
         await spawnAgent({
           agentId,
           projectPath: reg.projectPath,
           cwd: freshConfig.worktreePath || reg.projectPath,
           kind: 'durable',
           orchestrator: selection.provider,
-          model: targetModel,
-          effort: targetEffort,
+          model: selection.model && selection.model !== 'default' ? selection.model : undefined,
+          effort: selection.effort || undefined,
           freeAgentMode: freshConfig.freeAgentMode,
           resume: false,
           sessionId: undefined,
@@ -338,7 +276,7 @@ async function evaluateAgentFailover(agentId: string, trigger: FailoverTrigger):
           onOutcome: (outcome) => { spawnOutcome = outcome; },
         });
       } catch (err) {
-        recordPostKillFailure('spawn', err);
+        recordPostKillFailure(stage, err);
         return;
       }
 
@@ -352,10 +290,7 @@ async function evaluateAgentFailover(agentId: string, trigger: FailoverTrigger):
       await updateDurableConfig(reg.projectPath, agentId, {
         providerMove: { ...provenance, bootstrapPending: false },
         lastAutoSwitch: {
-          fromProvider: reg.orchestrator,
-          toProvider: selection.provider,
-          reason: selection.reason,
-          safePoint: recheck.safePoint,
+          ...switched,
           switchedAt,
           level: selection.level,
           bootstrapped: true,
@@ -381,22 +316,11 @@ async function evaluateAgentFailover(agentId: string, trigger: FailoverTrigger):
       pendingFailoverCheck.delete(agentId);
       stalledOnQuotaAgents.delete(agentId);
 
-      durableAgentAutoSwitched({
-        fromProvider: reg.orchestrator,
-        toProvider: selection.provider,
-        reason: selection.reason,
-        safePoint: recheck.safePoint,
-        level: selection.level,
-        outcome: 'switched',
-        policyVersion: selection.policyVersion,
-      });
+      recordSwitch('switched', recheck.safePoint);
       appLog('core:agent', 'info', 'Durable agent Auto failover switched provider at safe point', {
         meta: {
           agentId,
-          fromProvider: reg.orchestrator,
-          toProvider: selection.provider,
-          reason: selection.reason,
-          safePoint: recheck.safePoint,
+          ...switched,
           level: selection.level,
           policyVersion: selection.policyVersion,
           bootstrapped: true,

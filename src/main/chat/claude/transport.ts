@@ -4,8 +4,6 @@ import { AsyncQueue } from '../../orchestrators/adapters/async-queue';
 import type { ClaudeChatEvent, ClaudeChatEventBody, ClaudePermissionMode, ClaudePermissionUpdate } from './events';
 import { ClaudeNormalizer, type ClaudeWireMessage } from './normalizer';
 
-export type ClaudeTransportKind = 'sdk' | 'stream-json';
-
 export const CLAUDE_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'] as const;
 export type ClaudeEffort = typeof CLAUDE_EFFORTS[number];
 
@@ -32,19 +30,9 @@ export interface ClaudeTransportOptions {
   mcpServers?: Record<string, Record<string, unknown>>;
   /** Resume this native session id. */
   resume?: string;
-  /** Continue the most recent session in `cwd`. Ignored with `resume`. */
-  continueLatest?: boolean;
-  /** With `resume`: branch into a new session id instead of appending. */
-  forkSession?: boolean;
-  /** With `resume`: resume from this message uuid. */
-  resumeSessionAt?: string;
   /** Appended to Claude Code's own system prompt (the TUI's default prompt is kept). */
   appendSystemPrompt?: string;
   allowedTools?: string[];
-  disallowedTools?: string[];
-  /** False: the CLI saves no session to disk, so it can't be resumed. Default true. */
-  persistSession?: boolean;
-  additionalDirectories?: string[];
   /** Extra env layered over the shell environment. */
   env?: Record<string, string>;
   /** Validated command prefix, as for PTY agents (e.g. `source ~/.nvm/nvm.sh`). */
@@ -75,8 +63,6 @@ export interface ClaudeUserInput {
    * next tool boundary, `later` queues for the next turn.
    */
   priority?: 'now' | 'next' | 'later';
-  /** false appends context without starting a turn. */
-  shouldQuery?: boolean;
 }
 
 export type ClaudePermissionDecision =
@@ -86,10 +72,9 @@ export type ClaudePermissionDecision =
       /** Pass the request's `suggestions` here for "Always allow". */
       updatedPermissions?: ClaudePermissionUpdate[];
     }
-  | { behavior: 'deny'; message: string; interrupt?: boolean };
+  | { behavior: 'deny'; message: string };
 
 export interface ClaudeTransport {
-  readonly kind: ClaudeTransportKind;
   /** Normalized events; finishes after `session_ended`. */
   readonly events: AsyncIterable<ClaudeChatEvent>;
   readonly sessionId: string;
@@ -117,7 +102,6 @@ export interface ClaudeTransport {
   /**
    * The CLI's MCP server list (`mcp_status`) as it sends it: each entry's name,
    * status and, for a failed server, its error. Local: nothing goes to the model.
-   * Resolves undefined when this SDK has no such call.
    */
   mcpServerStatus?(): Promise<unknown>;
   /** End the session: closes stdin and lets the CLI exit, killing it if it doesn't. */
@@ -127,7 +111,7 @@ export interface ClaudeTransport {
   hasExited?(): boolean;
 }
 
-/** Build the stream-json user message both transports send. */
+/** Build the user message as the CLI's stream-json input takes it. */
 export function toWireUserMessage(input: ClaudeUserInput, sessionId: string): Record<string, unknown> {
   const content: unknown[] = [];
   for (const img of input.images ?? []) {
@@ -142,7 +126,6 @@ export function toWireUserMessage(input: ClaudeUserInput, sessionId: string): Re
   };
   if (input.uuid) msg.uuid = input.uuid;
   if (input.priority) msg.priority = input.priority;
-  if (input.shouldQuery === false) msg.shouldQuery = false;
   return msg;
 }
 
@@ -162,7 +145,7 @@ export function toWirePermissionResult(
       ...base,
     };
   }
-  return { behavior: 'deny', message: decision.message, ...(decision.interrupt ? { interrupt: true } : {}), ...base };
+  return { behavior: 'deny', message: decision.message, ...base };
 }
 
 interface PendingPermission {
@@ -188,8 +171,7 @@ export class ClaudeStartupTimeoutError extends Error {
  * Shared plumbing: one normalizer, one event queue and the pending-permission
  * table. Subclasses own the process and the control protocol.
  */
-export abstract class ClaudeTransportBase implements ClaudeTransport {
-  abstract readonly kind: ClaudeTransportKind;
+export abstract class ClaudeTransportBase {
   protected readonly normalizer = new ClaudeNormalizer();
   private readonly queue = new AsyncQueue<ClaudeChatEvent>();
   private readonly pendingPermissions = new Map<string, PendingPermission>();
@@ -210,15 +192,6 @@ export abstract class ClaudeTransportBase implements ClaudeTransport {
     return this.normalizer.currentSessionId;
   }
 
-  abstract start(): Promise<void>;
-  abstract send(input: ClaudeUserInput): void;
-  abstract interrupt(): Promise<void>;
-  abstract setPermissionMode(mode: ClaudePermissionMode): Promise<string | void>;
-  abstract setModel(model?: string): Promise<void>;
-  abstract setEffort(effort: ClaudeEffort | null): Promise<void>;
-  abstract appliedSettings(): Promise<ClaudeAppliedSettings>;
-  abstract close(): Promise<void>;
-
   respondToPermission(requestId: string, decision: ClaudePermissionDecision): boolean {
     const pending = this.pendingPermissions.get(requestId);
     if (!pending) {
@@ -226,14 +199,13 @@ export abstract class ClaudeTransportBase implements ClaudeTransport {
       return false;
     }
     this.pendingPermissions.delete(requestId);
-    this.forgetRequest(requestId);
     this.log('info', 'Permission decision', { requestId, behavior: decision.behavior });
     pending.resolve(toWirePermissionResult(decision, pending.input, pending.toolUseId));
     return true;
   }
 
   protected log(level: 'debug' | 'info' | 'warn' | 'error', message: string, meta?: Record<string, unknown>): void {
-    this.opts.log?.(level, `[claude-${this.kind}] ${message}`, this.logRedactor.meta(meta));
+    this.opts.log?.(level, `[claude-sdk] ${message}`, this.logRedactor.meta(meta));
   }
 
   protected pushWire(msg: ClaudeWireMessage): void {
@@ -263,19 +235,8 @@ export abstract class ClaudeTransportBase implements ClaudeTransport {
 
   /** The chat's id for a CLI request. Replies to the CLI carry its own id. */
   private requestCounter = 0;
-  private readonly nativeRequests = new Map<string, string>();
-  protected chatRequestId(id: string): string {
-    const requestId = `claude-${this.requestTag}-${++this.requestCounter}`;
-    this.nativeRequests.set(id, requestId);
-    return requestId;
-  }
-  protected hasNativePermission(id: string): boolean { return this.nativeRequests.has(id); }
-  protected cancelNativePermission(id: string): void {
-    const requestId = this.nativeRequests.get(id);
-    if (requestId) this.cancelPermission(requestId);
-  }
-  private forgetRequest(requestId: string): void {
-    for (const [native, chat] of this.nativeRequests) if (chat === requestId) this.nativeRequests.delete(native);
+  protected chatRequestId(): string {
+    return `claude-${this.requestTag}-${++this.requestCounter}`;
   }
 
   /**
@@ -290,7 +251,6 @@ export abstract class ClaudeTransportBase implements ClaudeTransport {
   ): Promise<Record<string, unknown> | null> {
     return new Promise((resolve) => {
       if (signal?.aborted) {
-        this.forgetRequest(body.requestId);
         resolve(null);
         return;
       }
@@ -306,7 +266,6 @@ export abstract class ClaudeTransportBase implements ClaudeTransport {
     const pending = this.pendingPermissions.get(requestId);
     if (!pending) return;
     this.pendingPermissions.delete(requestId);
-    this.forgetRequest(requestId);
     pending.resolve(null);
     this.pushEvent({ kind: 'permission_cancelled', requestId });
   }

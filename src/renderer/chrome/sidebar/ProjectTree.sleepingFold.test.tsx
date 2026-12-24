@@ -31,6 +31,7 @@ function props(over: Partial<ProjectTreeProps> = {}): ProjectTreeProps {
     onDismissCompleted: vi.fn(),
     onClearCompleted: vi.fn(),
     onOpenSettings: vi.fn(),
+    onCloseProject: vi.fn(),
     onReorderAgents: vi.fn(),
     ...over,
   };

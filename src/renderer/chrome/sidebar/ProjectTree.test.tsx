@@ -170,13 +170,14 @@ describe('ProjectTree menus', () => {
   });
 
   it('exposes remote settings and close through their host-aware callbacks', () => {
-    const props = setup({ isRemoteProject: id => id === 'b' });
-    fireEvent.click(screen.getByTestId('project-menu-button-b'));
+    const remote = 'remote||sat||b';
+    const props = setup({ projects: [project('a'), project(remote)] });
+    fireEvent.click(screen.getByTestId(`project-menu-button-${remote}`));
     fireEvent.click(screen.getByTestId('project-menu-settings'));
-    expect(props.onOpenSettings).toHaveBeenCalledWith('b');
-    fireEvent.click(screen.getByTestId('project-menu-button-b'));
+    expect(props.onOpenSettings).toHaveBeenCalledWith(remote);
+    fireEvent.click(screen.getByTestId(`project-menu-button-${remote}`));
     fireEvent.click(screen.getByTestId('project-menu-close-project'));
-    expect(props.onCloseProject).toHaveBeenCalledWith('b');
+    expect(props.onCloseProject).toHaveBeenCalledWith(remote);
   });
 
   it('opens project settings and pins from the menu', () => {
@@ -191,7 +192,7 @@ describe('ProjectTree menus', () => {
 
   it('opens creation for the remote project selected by its New agent action', () => {
     const remote = 'remote||sat||project';
-    const props = setup({ projects: [project(remote)], agentsByProject: {}, activeProjectId: remote, activeAgentId: null, isRemoteProject: () => true });
+    const props = setup({ projects: [project(remote)], agentsByProject: {}, activeProjectId: remote, activeAgentId: null });
     fireEvent.click(screen.getByRole('button', { name: /^New agent in / }));
     expect(props.onNewAgent).toHaveBeenCalledWith(remote);
   });
@@ -214,15 +215,6 @@ describe('ProjectTree menus', () => {
     fireEvent.contextMenu(screen.getByTestId('agent-item-s2'));
     fireEvent.click(screen.getByTestId('ctx-move-up'));
     expect(props.onReorderAgents).toHaveBeenCalledWith('a', ['a1', 's2', 'a3', 's1']);
-  });
-
-  it('has no move, settings or close items on a satellite', () => {
-    setup({ onReorder: undefined, onOpenSettings: undefined, onCloseProject: undefined, onReorderAgents: undefined, onNewAgent: undefined });
-    fireEvent.contextMenu(key('project:a'));
-    expect(screen.queryByTestId('project-menu-move-up')).toBeNull();
-    expect(screen.queryByTestId('project-menu-settings')).toBeNull();
-    expect(screen.queryByTestId('project-menu-close-project')).toBeNull();
-    expect(screen.getByTestId('project-menu-pin')).toBeTruthy();
   });
 });
 
@@ -299,11 +291,6 @@ describe('ProjectTree agent drag and keyboard reorder (#2115)', () => {
     });
     expect(row('q1').hasAttribute('draggable')).toBe(false);
     // a1 is the only awake durable agent: nothing to reorder against.
-    expect(row('a1').hasAttribute('draggable')).toBe(false);
-  });
-
-  it('has no draggable rows on a satellite', () => {
-    setup({ onReorder: undefined, onReorderAgents: undefined });
     expect(row('a1').hasAttribute('draggable')).toBe(false);
   });
 
@@ -471,14 +458,14 @@ describe('ProjectTree sort modes and inactive projects (#2116)', () => {
 
   it('offers Mark inactive on another machine\'s row only when it is linked, whose copies share the mark', () => {
     const remoteId = 'remote||sat||b';
-    setup({ projects: [project('a'), project(remoteId)], isRemoteProject: (id) => id === remoteId, isLinkedProject: (id) => id === remoteId });
+    setup({ projects: [project('a'), project(remoteId)], isLinkedProject: (id) => id === remoteId });
     fireEvent.contextMenu(key(`project:${remoteId}`));
     expect(screen.queryByText('Mark inactive')).not.toBeNull();
   });
 
   it('keeps Mark inactive off another machine\'s row that is not linked', () => {
     const remoteId = 'remote||sat||b';
-    setup({ projects: [project('a'), project(remoteId)], isRemoteProject: (id) => id === remoteId, isLinkedProject: () => false });
+    setup({ projects: [project('a'), project(remoteId)], isLinkedProject: () => false });
     fireEvent.contextMenu(key(`project:${remoteId}`));
     expect(screen.queryByText('Mark inactive')).toBeNull();
   });
@@ -541,12 +528,6 @@ describe('ProjectTree sort modes and inactive projects (#2116)', () => {
     expect(document.activeElement).toBe(screen.getByTestId('sidebar-sort-agents-manual'));
     fireEvent.keyDown(menu, { key: 'ArrowUp' });
     expect(document.activeElement).toBe(screen.getByTestId('sidebar-sort-projects-recent'));
-  });
-
-  it('has no Mark inactive on a satellite', () => {
-    setup({ onReorder: undefined, onOpenSettings: undefined, onCloseProject: undefined, onReorderAgents: undefined, onNewAgent: undefined });
-    fireEvent.contextMenu(key('project:a'));
-    expect(screen.queryByText('Mark inactive')).toBeNull();
   });
 });
 

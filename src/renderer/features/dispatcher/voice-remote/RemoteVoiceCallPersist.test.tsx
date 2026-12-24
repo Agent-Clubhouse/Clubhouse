@@ -23,7 +23,7 @@ import { VoiceCallHost } from '../voice/VoiceCallHost';
 import { VoiceCallPill } from '../voice/VoiceCallPill';
 import { VoiceControls } from '../voice/VoiceControls';
 import { resetVoiceCallStoreForTests, useVoiceCallStore, voiceCall } from '../voice/voiceCallStore';
-import { FAKE_ANSWER, FakePeer, FakeStream } from '../voice/__tests__/voice-fakes';
+import { FAKE_ANSWER, FakePeer, FakeStream, fakeDisclosurePrompt } from '../voice/__tests__/voice-fakes';
 import { RemoteVoiceCallHost } from './RemoteVoiceCallHost';
 import { RemoteVoiceCallPill } from './RemoteVoiceCallPill';
 import { resetRemoteVoiceCallStoreForTests, useRemoteVoiceCallStore } from './remoteVoiceCallStore';
@@ -89,7 +89,7 @@ beforeEach(() => {
     startSession: localStartSession,
     stopSession: localStopSession,
     micStatus: vi.fn(async () => 'granted'),
-    getDisclosurePrompt: undefined,
+    getDisclosurePrompt: vi.fn(async () => fakeDisclosurePrompt(true)),
     isDisclosureAccepted: vi.fn(async () => true),
     acceptDisclosure: vi.fn(async () => undefined),
     onFlagChanged: (l: (on: boolean) => void) => { flagListeners.add(l); return () => { flagListeners.delete(l); }; },
@@ -102,7 +102,6 @@ beforeEach(() => {
     stop: remoteStop,
     playbackDrained: vi.fn(async () => undefined),
     availability,
-    restart: vi.fn(async () => ({ ok: false, code: 'renegotiate_unsupported' })),
     onEvent: (l: (n: RemoteVoiceEventNotice) => void) => { eventListeners.add(l); return () => { eventListeners.delete(l); }; },
   };
   w.clubhouse.dispatcher = { ...w.clubhouse.dispatcher };

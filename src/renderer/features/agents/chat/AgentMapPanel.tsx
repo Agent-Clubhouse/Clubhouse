@@ -16,6 +16,7 @@ import type { Agent } from '../../../../shared/types';
 import type { ChatViewState } from '../../../stores/chatStore';
 import { AgentAvatar } from '../AgentAvatar';
 import { chatDot, DOT_CLASS, DOT_LABEL, FINISHED_LABEL, StatusDot, type AgentDot } from '../agent-status';
+import { useNow } from '../../../hooks/useNow';
 import { AgentMessage, ThoughtRow } from './MessageBlocks';
 import { ToolRow } from './ToolBlocks';
 import { scrollWithin } from './scroll';
@@ -37,17 +38,6 @@ const STATUS_DOT: Record<AgentMapStatus, AgentDot | null> = {
 function NodeDot({ status }: { status: AgentMapStatus }) {
   const dot = STATUS_DOT[status];
   return <span className={`w-2 h-2 rounded-full flex-shrink-0 ${dot ? DOT_CLASS[dot] : 'border border-ctp-overlay0'}`} aria-hidden="true" />;
-}
-
-function useNow(active: boolean): number {
-  const [now, setNow] = useState(() => Date.now());
-  useEffect(() => {
-    if (!active) return;
-    setNow(Date.now());
-    const id = setInterval(() => setNow(Date.now()), 1000);
-    return () => clearInterval(id);
-  }, [active]);
-  return now;
 }
 
 function nodeMeta(node: AgentMapNode, now: number): string {
@@ -183,7 +173,7 @@ export interface SubagentListProps {
 /** This agent and its subagents, for the Subagents card. */
 export function SubagentList({ missedSubagentId, agent, state, map, selected, onSelect, onShowInStream }: SubagentListProps) {
   const anyRunning = map.nodes.some((n) => n.status === 'running');
-  const now = useNow(anyRunning);
+  const now = useNow(anyRunning, 1000);
   const rootDot = chatDot(state.state);
   const [showAll, setShowAll] = useState(false);
   const { running, finished } = useMemo(() => groupSubagents(map.nodes), [map.nodes]);

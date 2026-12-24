@@ -19,6 +19,7 @@ import { readProviderSkills, type ChatProviderSkills } from '../../shared/chat/p
 import { useMemo } from 'react';
 import { localizeRemoteEvent, readRemoteTranscript, remoteChat, remoteChatTarget, type RemoteChatMeta } from './remoteChatBackend';
 import { satellitePrefix } from './remoteProjectStore';
+import { omitRecordKey, omitRecordKeys } from './agent/agentUtils';
 import { CHAT_TRANSCRIPT_TAIL } from './chatTranscriptTail';
 import { onRemoteChatEvent, onSatelliteSnapshot, useAnnexClientStore } from './annexClientStore';
 import { create } from 'zustand';
@@ -574,8 +575,6 @@ function startSession(state: ChatViewState, event: ChatEvent): ChatViewState {
     sessionStartedAt: event.ts,
     lastSeq: state.lastSeq,
     usage: { ...createChatViewState(event.agentId).usage, limits: state.usage.limits },
-    contextRequest: null,
-    contextLimits: null,
   };
 }
 
@@ -957,17 +956,12 @@ export function reduceChatEvent(prev: ChatViewState | undefined, event: ChatEven
       const d = event.data;
       const final = event.type === 'agent_message';
       const id = `msg:${sid}:${d.messageId}`;
+      const fields = { streaming: !final, ...(d.subagentId !== undefined && { subagentId: d.subagentId }) };
       const items = upsertItem<AgentMessageItem>(
         state.items,
         id,
-        () => ({
-          ...itemBase(event, id), kind: 'agent_message', messageId: d.messageId, text: d.text, streaming: !final,
-          ...(d.subagentId !== undefined && { subagentId: d.subagentId }),
-        }),
-        (existing) => ({
-          ...existing, text: final ? d.text : existing.text + d.text, streaming: !final,
-          ...(d.subagentId !== undefined && { subagentId: d.subagentId }),
-        }),
+        () => ({ ...itemBase(event, id), kind: 'agent_message', messageId: d.messageId, text: d.text, ...fields }),
+        (existing) => ({ ...existing, text: final ? d.text : existing.text + d.text, ...fields }),
       );
       return { ...state, items };
     }
@@ -976,23 +970,17 @@ export function reduceChatEvent(prev: ChatViewState | undefined, event: ChatEven
     case 'agent_thought': {
       const d = event.data;
       const final = event.type === 'agent_thought';
-      const durationMs = event.type === 'agent_thought' ? event.data.durationMs : undefined;
       const id = `thought:${sid}:${d.messageId}`;
+      const fields = {
+        streaming: !final,
+        ...(event.type === 'agent_thought' && event.data.durationMs !== undefined && { durationMs: event.data.durationMs }),
+        ...(d.subagentId !== undefined && { subagentId: d.subagentId }),
+      };
       const items = upsertItem<ThoughtItem>(
         state.items,
         id,
-        () => {
-          const item: ThoughtItem = { ...itemBase(event, id), kind: 'thought', messageId: d.messageId, text: d.text, streaming: !final };
-          if (durationMs !== undefined) item.durationMs = durationMs;
-          if (d.subagentId !== undefined) item.subagentId = d.subagentId;
-          return item;
-        },
-        (existing) => {
-          const item: ThoughtItem = { ...existing, text: final ? d.text : existing.text + d.text, streaming: !final };
-          if (durationMs !== undefined) item.durationMs = durationMs;
-          if (d.subagentId !== undefined) item.subagentId = d.subagentId;
-          return item;
-        },
+        () => ({ ...itemBase(event, id), kind: 'thought', messageId: d.messageId, text: d.text, ...fields }),
+        (existing) => ({ ...existing, text: final ? d.text : existing.text + d.text, ...fields }),
       );
       return { ...state, items };
     }
@@ -1083,11 +1071,10 @@ export function reduceChatEvent(prev: ChatViewState | undefined, event: ChatEven
       const items = upsertItem<QuestionItem>(
         state.items,
         id,
-        () => {
-          const item: QuestionItem = { ...itemBase(event, id), kind: 'question', requestId: event.data.requestId, questions: event.data.questions };
-          if (event.data.toolCallId !== undefined) item.toolCallId = event.data.toolCallId;
-          return item;
-        },
+        () => ({
+          ...itemBase(event, id), kind: 'question', requestId: event.data.requestId, questions: event.data.questions,
+          ...(event.data.toolCallId !== undefined && { toolCallId: event.data.toolCallId }),
+        }),
         (existing) => ({ ...existing, questions: event.data.questions }),
       );
       return { ...state, items, pendingQuestions: [...pendingQuestions, q] };
@@ -1109,15 +1096,12 @@ export function reduceChatEvent(prev: ChatViewState | undefined, event: ChatEven
     case 'plan_document': {
       const d = event.data;
       const id = `plan:${sid}:${d.planId}`;
+      const fields = { markdown: d.markdown, status: d.status, ...(d.toolCallId !== undefined && { toolCallId: d.toolCallId }) };
       const items = upsertItem<PlanDocumentItem>(
         state.items,
         id,
-        () => {
-          const item: PlanDocumentItem = { ...itemBase(event, id), kind: 'plan_document', planId: d.planId, markdown: d.markdown, status: d.status };
-          if (d.toolCallId !== undefined) item.toolCallId = d.toolCallId;
-          return item;
-        },
-        (existing) => ({ ...existing, markdown: d.markdown, status: d.status, ...(d.toolCallId !== undefined && { toolCallId: d.toolCallId }) }),
+        () => ({ ...itemBase(event, id), kind: 'plan_document', planId: d.planId, ...fields }),
+        (existing) => ({ ...existing, ...fields }),
       );
       return { ...state, items };
     }
@@ -1302,10 +1286,7 @@ export function remoteTranscriptRevision(agentId: string): number { return remot
 export function refreshRemoteTranscript(agentId: string): number {
   const revision = remoteTranscriptRevision(agentId) + 1;
   remoteTranscriptRevisions.set(agentId, revision);
-  useChatStore.setState((state) => {
-    const receipts = { ...state.remoteReadReceipts }; delete receipts[agentId];
-    return { remoteReadReceipts: receipts };
-  });
+  useChatStore.setState((state) => ({ remoteReadReceipts: omitRecordKey(state.remoteReadReceipts, agentId) }));
   void useChatStore.getState().loadTranscript(agentId);
   return revision;
 }
@@ -1412,18 +1393,15 @@ export function releaseUnviewedChatItems(): void {
   if (drop.length === 0) return;
   useChatStore.setState((st) => {
     const agents = { ...st.agents };
-    const loaded = { ...st.loaded };
-    const partial = { ...st.partial };
-    const remoteReadReceipts = { ...st.remoteReadReceipts };
-    for (const id of drop) {
-      if (!agents[id]) continue;
-      agents[id] = { ...agents[id], items: NO_ITEMS };
-      delete loaded[id];
-      delete partial[id];
+    for (const id of drop) agents[id] = { ...agents[id], items: NO_ITEMS };
+    const dropped = new Set(drop);
+    return {
+      agents,
+      loaded: omitRecordKeys(st.loaded, dropped),
+      partial: omitRecordKeys(st.partial, dropped),
       // A receipt claims a loaded transcript, which this window no longer holds.
-      delete remoteReadReceipts[id];
-    }
-    return { agents, loaded, partial, remoteReadReceipts };
+      remoteReadReceipts: omitRecordKeys(st.remoteReadReceipts, dropped),
+    };
   });
 }
 
@@ -1498,21 +1476,18 @@ export const useChatStore = create<ChatStoreState>((set, get) => {
    * Send an answer once: a second click, in this view or another one showing
    * the same agent, while the first is in flight is ignored.
    */
-  const answerOnce = async (agentId: string, requestId: string, send: () => Promise<void>): Promise<void> => {
+  const answerOnce = async (agentId: string, requestId: string, send: () => Promise<void | { status: 'rejected'; message: string }>): Promise<void> => {
     const key = answerKey(agentId, requestId);
     if (get().answering[key]) return;
     set((s) => ({ answering: { ...s.answering, [key]: true } }));
     try {
-      await send();
+      const result = await send();
+      if (result && result.status === 'rejected') throw new Error(result.message);
     } catch (error) {
       if (error instanceof Error && error.message.includes('This request was already answered or has ended.')) throw new Error('That request was already answered or has ended.');
       throw error;
     } finally {
-      set((s) => {
-        const answering = { ...s.answering };
-        delete answering[key];
-        return { answering };
-      });
+      set((s) => ({ answering: omitRecordKey(s.answering, key) }));
     }
   };
 
@@ -1536,13 +1511,11 @@ export const useChatStore = create<ChatStoreState>((set, get) => {
       const buffered = pendingLive.get(agentId) ?? [];
       pendingLive.delete(agentId);
       set(s => {
-        const loading = { ...s.loading };
-        delete loading[agentId];
         const previous = foldChatEvents(s.agents[agentId], agentId, buffered);
         const settled = settleDeadSession(settleCompaction(previous));
         const state: ChatSessionState = terminal === 'error' ? 'error' : 'sleeping';
         return {
-          loading, live: { ...s.live, [agentId]: false },
+          loading: omitRecordKey(s.loading, agentId), live: { ...s.live, [agentId]: false },
           agents: { ...s.agents, [agentId]: { ...settled, state, items: stopStreaming(settled.items, undefined) } },
         };
       });
@@ -1564,30 +1537,17 @@ export const useChatStore = create<ChatStoreState>((set, get) => {
       let events: ChatEvent[] | null = null;
       // An agent on another desktop is read from there (#2390), never from this machine's chat runtime.
       const remote = remoteChatTarget(agentId);
-      const remoteRevision = remoteTranscriptRevisions.get(agentId) ?? 0;
+      const remoteRevision = remoteTranscriptRevision(agentId);
       const remoteSnapshot = remote ? useAnnexClientStore.getState().satellites.find((s) => s.id === remote.satelliteId)?.snapshot : undefined;
       if (remote) remoteTranscriptRevisions.set(agentId, remoteRevision);
-      let remoteLive: boolean | undefined;
-      let remoteState: string | null = null;
-      let remoteCut = false;
-      let displayRunId: string | null = null;
-      let nextBeforeSeq: number | null | undefined;
-      let historyBinding: import('../../shared/remote-session-history').RemoteSessionHistoryBinding | undefined;
-      let remoteMeta: RemoteChatMeta = {};
+      let read: Awaited<ReturnType<typeof readRemoteTranscript>> | undefined;
       // Whether a chat runtime runs this agent now; asked alongside the read.
       const live = remote ? Promise.resolve(undefined) : localRuntimeInfo(agentId);
       let remoteNotFound = false;
       try {
         if (remote) {
-          const read = await readRemoteTranscript(agentId, tail);
+          read = await readRemoteTranscript(agentId, tail);
           events = read.events;
-          remoteLive = read.live;
-          remoteState = read.state;
-          remoteCut = read.truncated;
-          displayRunId = read.displayRunId;
-          nextBeforeSeq = read.nextBeforeSeq;
-          historyBinding = read.historyBinding;
-          remoteMeta = read.meta;
         } else {
           events = (await window.clubhouse.chat.readTranscript(agentId, tail)) ?? [];
         }
@@ -1599,7 +1559,7 @@ export const useChatStore = create<ChatStoreState>((set, get) => {
         }
       }
       const localInfo = remote ? undefined : await live;
-      const runtimeLive = remote ? remoteLive : localInfo?.live;
+      const runtimeLive = remote ? read?.live : localInfo?.live;
       if (pendingLive.get(agentId) !== pending) return; // Reset/replaced while the read was in flight.
       const refreshPending = remote !== null && remoteTranscriptRevisions.get(agentId) !== remoteRevision;
       const buffered = pending;
@@ -1619,11 +1579,10 @@ export const useChatStore = create<ChatStoreState>((set, get) => {
         // Keep the state this window already had, with the live events that
         // arrived meanwhile, and leave it marked not loaded so the next view
         // that mounts tries again (#2150 review).
-        set((s) => {
-          const loading = { ...s.loading };
-          delete loading[agentId];
-          return { agents: { ...s.agents, [agentId]: foldChatEvents(s.agents[agentId], agentId, buffered) }, loading };
-        });
+        set((s) => ({
+          agents: { ...s.agents, [agentId]: foldChatEvents(s.agents[agentId], agentId, buffered) },
+          loading: omitRecordKey(s.loading, agentId),
+        }));
         if (refreshPending && !remoteNotFound) await get().loadTranscript(agentId, tail);
         return;
       }
@@ -1637,26 +1596,25 @@ export const useChatStore = create<ChatStoreState>((set, get) => {
       // crashed mid-turn): what it was waiting on can't be answered.
       if (runtimeLive === false) fromTranscript = settleDeadSession(fromTranscript);
       // What a cut page left out about the session (its start, its picker lists), from the page itself.
-      if (remote) fromTranscript = withRemoteMeta(fromTranscript, remoteMeta);
+      if (read) fromTranscript = withRemoteMeta(fromTranscript, read.meta);
       else if (runtimeLive) fromTranscript = withLocalSessionMeta(fromTranscript, localInfo?.session);
       // A tail that came back full may have cut earlier events off; a page from another desktop says so itself.
-      const transcriptCut = remote ? remoteCut : tail !== undefined && events.length >= tail;
+      const transcriptCut = read ? read.truncated : tail !== undefined && events.length >= tail;
       // ...including the model_changed that reported the effort: show what's known.
       if (transcriptCut) fromTranscript = { ...fromTranscript, effortReported: true };
       const next = foldChatEvents(fromTranscript, agentId, buffered);
       const changedSession = next.sessionId !== fromTranscript.sessionId;
       const cut = !changedSession && transcriptCut;
-      set((s) => {
-        const loading = { ...s.loading };
-        delete loading[agentId];
-        return {
-          agents: { ...s.agents, [agentId]: next },
-          loading,
-          partial: { ...s.partial, [agentId]: cut },
-          loaded: { ...s.loaded, [agentId]: true },
-          ...(remote && !refreshPending ? { remoteReadReceipts: { ...s.remoteReadReceipts, [agentId]: { revision: remoteRevision, snapshot: remoteSnapshot, sessionId: next.sessionId, live: remoteLive ?? null, state: remoteState, truncated: cut, displayRunId, nextBeforeSeq, historyBinding } } } : {}),
-        };
-      });
+      set((s) => ({
+        agents: { ...s.agents, [agentId]: next },
+        loading: omitRecordKey(s.loading, agentId),
+        partial: { ...s.partial, [agentId]: cut },
+        loaded: { ...s.loaded, [agentId]: true },
+        ...(read && !refreshPending ? { remoteReadReceipts: { ...s.remoteReadReceipts, [agentId]: {
+          revision: remoteRevision, snapshot: remoteSnapshot, sessionId: next.sessionId, live: read.live ?? null, state: read.state, truncated: cut,
+          displayRunId: read.displayRunId, nextBeforeSeq: read.nextBeforeSeq, historyBinding: read.historyBinding,
+        } } } : {}),
+      }));
       // Read for an agent no view holds now (a reconnect re-reading it): don't keep it.
       releaseUnviewedChatItems();
       // A resume that arrived during the read needs that session's earlier
@@ -1684,12 +1642,12 @@ export const useChatStore = create<ChatStoreState>((set, get) => {
       if (released) next = { ...next, items: NO_ITEMS };
       set((s) => ({
         agents: { ...s.agents, [event.agentId]: next },
-        ...(released && (s.loaded[event.agentId] || s.partial[event.agentId] || s.remoteReadReceipts[event.agentId]) ? {
-          loaded: Object.fromEntries(Object.entries(s.loaded).filter(([id]) => id !== event.agentId)),
-          partial: Object.fromEntries(Object.entries(s.partial).filter(([id]) => id !== event.agentId)),
-          remoteReadReceipts: Object.fromEntries(Object.entries(s.remoteReadReceipts).filter(([id]) => id !== event.agentId)),
+        ...(released ? {
+          loaded: omitRecordKey(s.loaded, event.agentId),
+          partial: omitRecordKey(s.partial, event.agentId),
+          remoteReadReceipts: omitRecordKey(s.remoteReadReceipts, event.agentId),
         } : {}),
-        ...(remoteChatTarget(event.agentId) && event.type === 'session_started' ? { remoteReadReceipts: Object.fromEntries(Object.entries(s.remoteReadReceipts).filter(([id]) => id !== event.agentId)) } : {}),
+        ...(remoteChatTarget(event.agentId) && event.type === 'session_started' ? { remoteReadReceipts: omitRecordKey(s.remoteReadReceipts, event.agentId) } : {}),
         ...(changedSession && prev ? {
           partial: { ...s.partial, [event.agentId]: false },
           loaded: { ...s.loaded, [event.agentId]: !released && event.seq === 1 },
@@ -1705,21 +1663,14 @@ export const useChatStore = create<ChatStoreState>((set, get) => {
       lastLoadTail.delete(agentId);
       unviewedEvents.delete(agentId);
       recentlyViewed = recentlyViewed.filter((id) => id !== agentId);
-      set((s) => {
-        const agents = { ...s.agents };
-        const loading = { ...s.loading };
-        const partial = { ...s.partial };
-        const loaded = { ...s.loaded };
-        delete agents[agentId];
-        delete loading[agentId];
-        delete partial[agentId];
-        delete loaded[agentId];
-        const live = { ...s.live };
-        const remoteReadReceipts = { ...s.remoteReadReceipts };
-        delete remoteReadReceipts[agentId];
-        delete live[agentId];
-        return { agents, loading, partial, loaded, live, remoteReadReceipts };
-      });
+      set((s) => ({
+        agents: omitRecordKey(s.agents, agentId),
+        loading: omitRecordKey(s.loading, agentId),
+        partial: omitRecordKey(s.partial, agentId),
+        loaded: omitRecordKey(s.loaded, agentId),
+        live: omitRecordKey(s.live, agentId),
+        remoteReadReceipts: omitRecordKey(s.remoteReadReceipts, agentId),
+      }));
     },
 
     // An agent on another desktop goes through that desktop's chat commands (#2390); the rest, this machine's runtime.
@@ -1737,19 +1688,13 @@ export const useChatStore = create<ChatStoreState>((set, get) => {
         ? window.clubhouse.chat.removeQueued(agentId, messageIds)
         : window.clubhouse.chat.removeQueued(agentId)),
     respondPermission: (agentId, requestId, optionId, extras) =>
-      answerOnce(agentId, requestId, async () => {
-        const result = remoteChatTarget(agentId)
-          ? await remoteChat.respondPermission(agentId, get().agents[agentId]?.sessionId, requestId, optionId, undefined, extras)
-          : await window.clubhouse.chat.respondPermission(agentId, requestId, optionId, extras);
-        if (result && result.status === 'rejected') throw new Error(result.message);
-      }),
+      answerOnce(agentId, requestId, async () => (remoteChatTarget(agentId)
+        ? remoteChat.respondPermission(agentId, get().agents[agentId]?.sessionId, requestId, optionId, undefined, extras)
+        : window.clubhouse.chat.respondPermission(agentId, requestId, optionId, extras))),
     answerQuestion: (agentId, requestId, answers) =>
-      answerOnce(agentId, requestId, async () => {
-        const result = remoteChatTarget(agentId)
-          ? await remoteChat.answerQuestion(agentId, get().agents[agentId]?.sessionId, requestId, answers)
-          : await window.clubhouse.chat.answerQuestion(agentId, requestId, answers);
-        if (result && result.status === 'rejected') throw new Error(result.message);
-      }),
+      answerOnce(agentId, requestId, async () => (remoteChatTarget(agentId)
+        ? remoteChat.answerQuestion(agentId, get().agents[agentId]?.sessionId, requestId, answers)
+        : window.clubhouse.chat.answerQuestion(agentId, requestId, answers))),
     setLevel: (agentId, level, expectedSessionId) => (remoteChatTarget(agentId)
       ? remoteChat.setLevel(agentId, expectedSessionId ?? get().agents[agentId]?.sessionId, level)
       : expectedSessionId === undefined ? window.clubhouse.chat.setLevel(agentId, level)
@@ -1783,8 +1728,8 @@ export function useChatStatuses(): Record<string, { state: ChatSessionState | nu
 export function useLiveChatPendingPermissions(): Record<string, PendingPermission[]> {
   return useChatStore(useShallow((s) => {
     const out: Record<string, PendingPermission[]> = {};
-    for (const [id, a] of Object.entries(s.agents)) {
-      if (s.live[id] === true && a.pendingPermissions.length > 0) out[id] = a.pendingPermissions;
+    for (const [id, a] of Object.entries(liveAgents(s))) {
+      if (a.pendingPermissions.length > 0) out[id] = a.pendingPermissions;
     }
     return out;
   }));
@@ -1825,16 +1770,9 @@ export function initChatEventListener(): () => void {
   // so each requested chat is read again, including failed initial reads.
   // A read already in flight observes the revision and follows up once it settles.
   const offSnapshot = onSatelliteSnapshot((satelliteId) => {
-    const state = useChatStore.getState();
     const prefix = satellitePrefix(satelliteId);
-    for (const [id, revision] of remoteTranscriptRevisions) {
-      if (!id.startsWith(prefix)) continue;
-      remoteTranscriptRevisions.set(id, revision + 1);
-      useChatStore.setState((s) => {
-        const receipts = { ...s.remoteReadReceipts }; delete receipts[id];
-        return { remoteReadReceipts: receipts };
-      });
-      void state.loadTranscript(id);
+    for (const id of remoteTranscriptRevisions.keys()) {
+      if (id.startsWith(prefix)) refreshRemoteTranscript(id);
     }
   });
   return () => { offLocal(); offRemote(); offSnapshot(); };

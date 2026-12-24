@@ -34,12 +34,3 @@ export function reportedSkillsFor(
   return { supported, report };
 }
 
-/**
- * What a row in the agent's Skills list may say about a skill found on disk:
- * loaded only when the provider's report names it (by folder or SKILL.md
- * name), else not confirmed. `null` names (no valid report) confirm nothing.
- */
-export function loadedState(skill: { name: string; skillName?: string }, names: string[] | null | undefined): 'reported' | 'not-confirmed' {
-  if (!names) return 'not-confirmed';
-  return names.includes(skill.name) || (!!skill.skillName && names.includes(skill.skillName)) ? 'reported' : 'not-confirmed';
-}

@@ -4,12 +4,13 @@
  * on the canvas having been opened this session.
  */
 
-import { BrowserWindow, ipcMain } from 'electron';
+import { BrowserWindow } from 'electron';
 import { IPC } from '../../shared/ipc-channels';
 import { getAgentCanvasMemberships } from '../services/canvas-store-reader';
 import { readTargetCanvasForNavigation, resolveAgentNavigationTarget, resolveTargetCanvasIndex } from '../services/connection-target-navigation';
 import { appLog } from '../services/log-service';
-import { withHostValidatedArgs, stringArg } from './validation';
+import { stringArg } from './validation';
+import { handleWithEvent } from './handle';
 
 /** Same rule as the MCP binding handlers: only application windows, never webviews. */
 function assertCallerIsAppWindow(event: Electron.IpcMainInvokeEvent): void {
@@ -20,40 +21,24 @@ function assertCallerIsAppWindow(event: Electron.IpcMainInvokeEvent): void {
 }
 
 export function registerCanvasIndexHandlers(): void {
-  ipcMain.handle(IPC.CANVAS_CMD.GET_AGENT_CANVASES, withHostValidatedArgs(
-    [stringArg(), stringArg({ optional: true })],
-    async (event, agentId, projectId) => {
-      assertCallerIsAppWindow(event);
-      return getAgentCanvasMemberships(agentId, projectId ?? null);
-    },
-    IPC.CANVAS_CMD.GET_AGENT_CANVASES,
-  ));
-  ipcMain.handle(IPC.CANVAS_CMD.GET_TARGET_CANVASES, withHostValidatedArgs(
-    [stringArg(), stringArg()],
-    async (event, kind, targetId) => {
-      assertCallerIsAppWindow(event);
-      if (kind !== 'group-project' && kind !== 'browser' && kind !== 'terminal') {
-        throw new Error('Unsupported Canvas target kind.');
-      }
-      return resolveTargetCanvasIndex(kind, targetId);
-    },
-    IPC.CANVAS_CMD.GET_TARGET_CANVASES,
-  ));
-  ipcMain.handle(IPC.CANVAS_CMD.READ_FOR_NAVIGATION, withHostValidatedArgs(
-    [stringArg(), stringArg(), stringArg({ optional: true })],
-    async (event, kind, targetId, projectId) => {
-      assertCallerIsAppWindow(event);
-      if (kind !== 'group-project' && kind !== 'browser' && kind !== 'terminal') throw new Error('Unsupported Canvas target kind.');
-      return readTargetCanvasForNavigation(kind, targetId, projectId);
-    },
-    IPC.CANVAS_CMD.READ_FOR_NAVIGATION,
-  ));
-  ipcMain.handle(IPC.CANVAS_CMD.RESOLVE_AGENT_TARGET, withHostValidatedArgs(
-    [stringArg()],
-    async (event, agentId) => {
-      assertCallerIsAppWindow(event);
-      return resolveAgentNavigationTarget(agentId);
-    },
-    IPC.CANVAS_CMD.RESOLVE_AGENT_TARGET,
-  ));
+  handleWithEvent(IPC.CANVAS_CMD.GET_AGENT_CANVASES, [stringArg(), stringArg({ optional: true })], async (event, agentId, projectId) => {
+    assertCallerIsAppWindow(event);
+    return getAgentCanvasMemberships(agentId, projectId ?? null);
+  });
+  handleWithEvent(IPC.CANVAS_CMD.GET_TARGET_CANVASES, [stringArg(), stringArg()], async (event, kind, targetId) => {
+    assertCallerIsAppWindow(event);
+    if (kind !== 'group-project' && kind !== 'browser' && kind !== 'terminal') {
+      throw new Error('Unsupported Canvas target kind.');
+    }
+    return resolveTargetCanvasIndex(kind, targetId);
+  });
+  handleWithEvent(IPC.CANVAS_CMD.READ_FOR_NAVIGATION, [stringArg(), stringArg(), stringArg({ optional: true })], async (event, kind, targetId, projectId) => {
+    assertCallerIsAppWindow(event);
+    if (kind !== 'group-project' && kind !== 'browser' && kind !== 'terminal') throw new Error('Unsupported Canvas target kind.');
+    return readTargetCanvasForNavigation(kind, targetId, projectId);
+  });
+  handleWithEvent(IPC.CANVAS_CMD.RESOLVE_AGENT_TARGET, [stringArg()], async (event, agentId) => {
+    assertCallerIsAppWindow(event);
+    return resolveAgentNavigationTarget(agentId);
+  });
 }

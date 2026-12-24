@@ -8,6 +8,7 @@ import type { HandoffManifestSummary } from '../../shared/handoffs';
 import { HANDOFF_CHUNK_BYTES, isHandoffBase64, parseHandoffTransferRequest, type HandoffTransferRequest } from '../../shared/handoff-transfer';
 import { scanHandoffSecrets } from '../../shared/handoff-secrets';
 import type { HandoffSecretPolicy } from './handoff-secret-settings';
+import { makePrivateFolder, realFolder } from './handoff-private-folder';
 import { HandoffSnapshotError, verifyHandoffSnapshot } from './handoff-snapshot';
 import { isRecord } from '../../shared/records';
 
@@ -40,12 +41,9 @@ export class Staging {
   }
   async directory(name: string, create: boolean): Promise<void> {
     await this.check();
-    if (create) {
-      try { await fs.promises.mkdir(name, { mode: 0o700 }); }
-      catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error; }
-    }
-    const stat = await fs.promises.lstat(name, { bigint: true });
-    if (!stat.isDirectory() || stat.isSymbolicLink() || !path.isAbsolute(name) || path.relative(name, await fs.promises.realpath(name)) !== '') throw new HandoffSnapshotError('unsafe_entry');
+    if (create) await makePrivateFolder(name);
+    const stat = await realFolder(name);
+    if (!stat) throw new HandoffSnapshotError('unsafe_entry');
     const pinned = this.directories.get(name);
     if (pinned && pinned !== identity(stat)) throw new HandoffSnapshotError('source_changed');
     this.directories.set(name, identity(stat)); await this.check();

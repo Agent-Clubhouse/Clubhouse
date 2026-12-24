@@ -9,7 +9,6 @@ import { useAgentStore } from '../stores/agentStore';
 import { useChromeStore } from './chromeStore';
 import { usePluginStore } from '../plugins/plugin-store';
 import { useQuickAgentStore } from '../stores/quickAgentStore';
-import { useChromeFlagStore } from './chromeFlag';
 import type { SettingsSubPage } from '../../shared/types';
 
 vi.mock('../app-initializer', () => ({ initApp: async () => () => {} }));
@@ -27,7 +26,6 @@ const projects = [{ id: 'p1', name: 'Alpha', path: '/synthetic/alpha' }, { id: '
 beforeAll(async () => { await SettingsPage.preload(); });
 
 beforeEach(() => {
-  useChromeFlagStore.setState({ enabled: true });
   useProjectStore.setState({ projects, projectsLoaded: true, activeProjectId: 'p1', gitStatus: { p1: true, p2: true }, projectIcons: {} });
   useUIStore.setState({ explorerTab: 'settings', canvasNavigation: false, canvasNavigationProjectId: null, dispatcherOpen: false, previousExplorerTab: 'agents', settingsContext: 'app', settingsSubPage: 'display', activeHostId: null });
   useAgentStore.setState({ agents: {}, activeAgentId: null, agentSettingsOpenFor: null, loadDurableAgents: vi.fn(async () => {}) });
@@ -38,7 +36,7 @@ beforeEach(() => {
 
 describe('project menu reaches the actual Settings destination', () => {
   it.each([
-    ['app', 'display', 'p1'], ['app', 'display', 'p2'], ['p1', 'notifications', 'p2'], ['p2', 'project', 'p1'],
+    ['app', 'display', 'p1'], ['app', 'display', 'p2'], ['p1', 'plugins', 'p2'], ['p2', 'project', 'p1'],
   ] as Array<[string, SettingsSubPage, string]>)('from %s/%s opens clicked %s General and expands that scope', async (context, page, target) => {
     useUIStore.setState({ settingsContext: context, settingsSubPage: page });
     // Include an inactive target without changing which project is active.

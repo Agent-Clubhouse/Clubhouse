@@ -1,51 +1,13 @@
 /**
- * What the benchmark chart needs to tune presets (#6238): which preset runs
- * each benchmarked result, and which selected difficulties have a better option
- * the person could pick. Pure: it only reads the loaded presets and catalog.
+ * What the benchmark chart needs to tune presets (#6238): which selected
+ * difficulties have a better option the person could pick. Pure: it only reads the loaded presets and catalog.
  */
 
-import { isEffortValue } from '../../../shared/agent-helpers';
 import {
-  benchmarkEntryKey, isPlottableEntry, matchPresetBenchmark, parseStructuredModelIdentity,
+  benchmarkEntryKey, isPlottableEntry,
   type BenchmarkDataset, type BenchmarkEntry, type ParetoView, type PlottableEntry,
 } from '../../../shared/helper-benchmarks';
-import { isPresetModel, type AutoLevel, type PresetCell, type ProviderRoutingView } from '../../../shared/helper-routing';
-import { providerDescriptor } from '../../../shared/providers/descriptors';
-
-const CLI_DEFAULT_MODEL = 'default';
-
-/** Lower is preferred when several listed ids run the same result. An id that names its version keeps running what was measured. */
-function idRank(provider: string, model: string, effort: string | null, benchmark: BenchmarkDataset): number {
-  if (model === CLI_DEFAULT_MODEL) return 3;
-  if (/\[[^\]]*\]$/.test(model)) return 2;
-  return matchPresetBenchmark({ provider, model, effort }, benchmark).entry ? 0 : 1;
-}
-
-/**
- * The preset that runs each benchmarked result, by result key. It follows
- * Auto-optimize's rules for choosing an id (`liveChoices` in
- * helper-benchmarks.ts), but also takes a fallback list, as the preset selects do.
- */
-export function assignableCells(provider: string, view: ProviderRoutingView, benchmark: BenchmarkDataset): Map<string, PresetCell> {
-  const ranked = new Map<string, { cell: PresetCell; rank: number }>();
-  const routing = providerDescriptor(provider)?.helperRouting;
-  for (const { id, resolvedId, efforts } of view.autoEligible ? view.choices.models : []) {
-    if (!isPresetModel(id) || id === routing?.cliAutoModelAlias || (id === CLI_DEFAULT_MODEL && !routing?.allowsDefaultModelPreset)) continue;
-    const embedded = parseStructuredModelIdentity(id)?.embeddedEffort ?? null;
-    // An id that names its effort runs at that one. A model with no listed levels takes none.
-    const levels: Array<string | null> = embedded ? [efforts.includes(embedded) ? embedded : null] : efforts.length ? efforts : [null];
-    for (const effort of levels) {
-      if (effort !== null && !isEffortValue(effort)) continue;
-      const { entry } = matchPresetBenchmark({ provider, model: id, effort, resolvedId: typeof resolvedId === 'string' ? resolvedId : null }, benchmark);
-      if (!entry) continue;
-      const key = benchmarkEntryKey(entry);
-      const rank = idRank(provider, id, effort, benchmark);
-      const previous = ranked.get(key);
-      if (!previous || rank < previous.rank) ranked.set(key, { cell: { model: id, effort }, rank });
-    }
-  }
-  return new Map([...ranked].map(([key, { cell }]): [string, PresetCell] => [key, cell]));
-}
+import type { AutoLevel, PresetCell, ProviderRoutingView } from '../../../shared/helper-routing';
 
 export interface SuboptimalChoice {
   provider: string;

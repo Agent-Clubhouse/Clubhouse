@@ -5,13 +5,16 @@ import { AgentAvatar } from '../../features/agents/AgentAvatar';
 import { OrchestratorGlyph } from '../../features/agents/OrchestratorGlyph';
 import { useEffectiveOrchestrator } from '../../features/agents/effective-orchestrator';
 import { formatAgo } from '../../features/agents/states/format';
+import { useNow } from '../../hooks/useNow';
 import { useAgentStore } from '../../stores/agentStore';
 import { AgentContextMenu, OverflowIcon, useAgentRowActions, type ActionDef } from '../../features/agents/useAgentRowActions';
 import { holdChromeSurface, reportChromeFeature, type ChromeSurface } from '../telemetry';
 import { AgentHoverCard } from './AgentHoverCard';
+import { FoldChevron } from './FoldChevron';
 import type { AgentDot } from './treeModel';
 import { StatusDot } from '../../features/agents/agent-status';
-import { Tooltip } from '../../components/Tooltip';
+import { IconButton } from '../../components/Tooltip';
+import { joinNames } from '../../../shared/join-names';
 
 /**
  * One 30px agent row (docs/chrome-redesign-spec.md §2): status dot, 18px
@@ -88,7 +91,7 @@ export function onComputer(name: string, machine: string | undefined, offline = 
 /** Computers in a sentence: "Studio (offline) and Desk". */
 function computerList(machines: readonly MachineInfo[]): string {
   const names = machines.map((m) => `${m.fullName ?? m.label}${m.offline ? ' (offline)' : ''}`);
-  return names.length > 2 ? `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}` : names.join(' and ');
+  return joinNames(names);
 }
 
 /** A project header's accessible name: on one computer as for a row, on several (a linked group) naming each with its own offline state. */
@@ -118,13 +121,6 @@ export function MachineLabel({ label, idTail, testId }: { label?: string; idTail
 export const MachineGlyph = () => (
   <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className="flex-shrink-0">
     <rect x="3" y="4" width="18" height="12" rx="2" /><path d="M8 20h8M12 16v4" />
-  </svg>
-);
-
-const Caret = ({ open }: { open: boolean }) => (
-  <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"
-    style={{ transform: open ? 'rotate(90deg)' : undefined, transition: 'transform 120ms' }}>
-    <path d="M9 6l6 6-6 6" />
   </svg>
 );
 
@@ -173,13 +169,7 @@ export function MarkedText({ text, query }: { text: string; query?: string }) {
 
 /** Update the relative label even when no new agent event arrives. */
 function ActivityTime({ at, label }: { at: number; label: string }) {
-  const [now, setNow] = useState(() => Date.now());
-  useEffect(() => {
-    setNow(Date.now());
-    const timer = setInterval(() => setNow(Date.now()), 60_000);
-    return () => clearInterval(timer);
-  }, [at]);
-  const ago = formatAgo(at, now);
+  const ago = formatAgo(at, useNow(true, 60_000, at));
   return <time dateTime={new Date(at).toISOString()} aria-label={`${label}: ${ago}`} className="text-ctp-overlay1 tabular-nums whitespace-nowrap">{ago}</time>;
 }
 
@@ -348,7 +338,7 @@ export const AgentRow = React.memo(function AgentRow({
               style={{ left: indent - CARET_OFFSET }}
               className="absolute top-0 h-full w-4 flex items-center justify-center text-ctp-overlay1 hover:text-ctp-text cursor-pointer"
             >
-              <Caret open={helpersExpanded} />
+              <FoldChevron open={helpersExpanded} />
             </button>
           )}
           <StatusDot dot={dot} />
@@ -378,12 +368,11 @@ export const AgentRow = React.memo(function AgentRow({
           )}
         </div>
         {actions.length > 0 && (
-          <Tooltip content="More actions">
-          <button
-            type="button"
+          <IconButton
+            tip="More actions"
+            label={`More actions for ${accessibleName}`}
             tabIndex={-1}
             data-testid="action-overflow"
-            aria-label={`More actions for ${accessibleName}`}
             onClick={(e) => {
               e.stopPropagation();
               const r = e.currentTarget.getBoundingClientRect();
@@ -392,8 +381,7 @@ export const AgentRow = React.memo(function AgentRow({
             className="mr-1 flex-shrink-0 w-6 h-6 rounded hidden group-hover/row:flex items-center justify-center text-ctp-subtext0 hover:bg-surface-1 hover:text-ctp-text cursor-pointer"
           >
             <OverflowIcon />
-          </button>
-          </Tooltip>
+          </IconButton>
         )}
       </div>
       {menu && <AgentContextMenu actions={menuActions} position={menu} onClose={() => setMenu(null)} />}

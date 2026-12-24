@@ -1,5 +1,6 @@
 import * as fsp from 'fs/promises';
 import { replaceFile } from '../../util/atomic-file';
+import { serialQueue } from '../../util/serial-queue';
 import { readStateFile, setAsideStateFile } from '../../util/state-file-backup';
 /**
  * Agent cards (#3041, part of #3034): each agent connected to the Dispatcher
@@ -46,10 +47,10 @@ import {
   agentPageExists,
   agentPagePath,
   ensureAgentPage,
-  memoryPaths,
   memorySlug,
   moveAgentPage,
   readAgentCard,
+  relativeMemoryPage,
   writeAgentCard,
 } from './dispatcher-memory';
 import { errorText } from '../../../shared/error-text';
@@ -213,6 +214,13 @@ export function cardRequestText(reason: CardRequestReason, dispatcherName: strin
     : `Your setup changed. Call ${UPDATE_CARD_TOOL} with your card as it is now: ${fields}. Send it even if nothing changed.`;
 }
 
+/** Where an agent's card stands: whether it has one, was asked in time to still answer, or is yet to be asked. */
+export function cardRequestState(rec: Pick<CardRecord, 'connected' | 'request'>, hasCard: boolean, now: number): Pick<AgentCardStatus, 'state' | 'asking'> {
+  const deliveredAt = rec.request?.deliveredAt;
+  const waiting = rec.connected && !!deliveredAt && now - Date.parse(deliveredAt) < NO_ANSWER_MS;
+  return { state: hasCard ? 'ready' : waiting ? 'asking' : 'none', asking: waiting || (rec.connected && !!rec.request && !deliveredAt) };
+}
+
 const UNREADABLE_MESSAGE = 'Clubhouse couldn\'t read the saved agent cards, so nothing was changed. Try again.';
 
 function parseStore(text: string): CardStore {
@@ -224,7 +232,8 @@ function parseStore(text: string): CardStore {
 export class AgentCards {
   private store: CardStore | null = null;
   private loading: Promise<CardStore | null> | null = null;
-  private queue: Promise<unknown> = Promise.resolve();
+  /** One store change at a time: syncs, deliveries and saves never interleave. */
+  private readonly serial = serialQueue();
 
   constructor(private readonly deps: AgentCardDeps) {}
 
@@ -239,13 +248,6 @@ export class AgentCards {
 
   private iso(): string {
     return new Date(this.now()).toISOString();
-  }
-
-  /** One store change at a time: syncs, deliveries and saves never interleave. */
-  private serial<T>(fn: () => Promise<T>): Promise<T> {
-    const run = this.queue.then(fn, fn);
-    this.queue = run.catch((): void => undefined);
-    return run;
   }
 
   /** Null while the file can't be read or set aside: nothing is changed or saved over it. */
@@ -284,8 +286,7 @@ export class AgentCards {
   }
 
   private pageRelative(page: string): string {
-    const paths = memoryPaths(this.deps.memoryRoot);
-    return path.relative(paths.root, agentPagePath(page, this.deps.memoryRoot)).split(path.sep).join('/');
+    return relativeMemoryPage(agentPagePath(page, this.deps.memoryRoot), this.deps.memoryRoot);
   }
 
   /**
@@ -437,32 +438,12 @@ export class AgentCards {
    * name another agent.
    */
   saveOwnCard(agentId: string, fields: Partial<AgentCardFields>): Promise<SaveCardResult> {
-    return this.serial(async () => {
-      if (!this.deps.activeDispatcherId()) return { ok: false, error: NOT_CONNECTED_MESSAGE };
-      const store = await this.load();
-      if (!store) return { ok: false, error: UNREADABLE_MESSAGE };
-      let rec = store.agents[agentId];
-      if (!rec?.connected && this.deps.isWiredToDispatcher(agentId)) {
-        // Wired before the records caught up: sync once and look again.
-        await this.syncNow();
-        rec = store.agents[agentId];
-      }
-      if (!rec?.connected) return { ok: false, error: NOT_CONNECTED_MESSAGE };
-      const root = this.deps.memoryRoot;
-      const existing = await readAgentCard(rec.page, root);
-      const card: Partial<AgentCardFields> = { ...(existing ? parseCard(existing) : {}) };
-      for (const [key] of FIELD_LABELS) {
-        const value = fields[key];
-        if (value !== undefined) card[key] = oneLine(value);
-      }
-      const text = renderCard(card);
-      if (!text) return { ok: false, error: 'The card is empty. Say what you\'re for, when to reach you, or what you own.' };
-      await writeAgentCard(rec.page, text, root);
-      rec.answeredAt = this.iso();
-      delete rec.request;
-      await this.save();
-      this.notify([agentId]);
-      return { ok: true, card: parseCard(text), page: this.pageRelative(rec.page) };
+    return this.saveCard(agentId, fields, {
+      notConnected: NOT_CONNECTED_MESSAGE,
+      empty: 'The card is empty. Say what you\'re for, when to reach you, or what you own.',
+      // Wired before the records caught up.
+      mayBeConnected: () => this.deps.isWiredToDispatcher(agentId),
+      savedAt: 'answeredAt',
     });
   }
 
@@ -474,28 +455,47 @@ export class AgentCards {
    * can still update its card later with update_my_card.
    */
   saveUserCard(agentId: string, fields: Partial<AgentCardFields>): Promise<SaveCardResult> {
+    return this.saveCard(agentId, fields, {
+      notConnected: NOT_CONNECTED_EDIT_MESSAGE,
+      empty: 'Say when to reach it or what it owns.',
+      // Just turned on: the records may not have caught up yet.
+      mayBeConnected: () => true,
+      maxField: MAX_CARD_FIELD,
+      reason: 'user card',
+      savedAt: 'editedAt',
+    });
+  }
+
+  private saveCard(agentId: string, fields: Partial<AgentCardFields>, by: {
+    notConnected: string;
+    empty: string;
+    /** Whether an agent without a connected record is worth one sync and another look. */
+    mayBeConnected(): boolean;
+    maxField?: number;
+    reason?: string;
+    savedAt: 'answeredAt' | 'editedAt';
+  }): Promise<SaveCardResult> {
     return this.serial(async () => {
-      if (!this.deps.activeDispatcherId()) return { ok: false, error: NOT_CONNECTED_EDIT_MESSAGE };
+      if (!this.deps.activeDispatcherId()) return { ok: false, error: by.notConnected };
       const store = await this.load();
       if (!store) return { ok: false, error: UNREADABLE_MESSAGE };
       let rec = store.agents[agentId];
-      // Just turned on: the records may not have caught up yet.
-      if (!rec?.connected) {
+      if (!rec?.connected && by.mayBeConnected()) {
         await this.syncNow();
         rec = store.agents[agentId];
       }
-      if (!rec?.connected) return { ok: false, error: NOT_CONNECTED_EDIT_MESSAGE };
+      if (!rec?.connected) return { ok: false, error: by.notConnected };
       const root = this.deps.memoryRoot;
       const existing = await readAgentCard(rec.page, root);
       const card: Partial<AgentCardFields> = { ...(existing ? parseCard(existing) : {}) };
       for (const [key] of FIELD_LABELS) {
         const value = fields[key];
-        if (value !== undefined) card[key] = oneLine(value).slice(0, MAX_CARD_FIELD);
+        if (value !== undefined) card[key] = oneLine(value).slice(0, by.maxField);
       }
       const text = renderCard(card);
-      if (!text) return { ok: false, error: 'Say when to reach it or what it owns.' };
-      await writeAgentCard(rec.page, text, root, 'user card');
-      rec.editedAt = this.iso();
+      if (!text) return { ok: false, error: by.empty };
+      await writeAgentCard(rec.page, text, root, by.reason);
+      rec[by.savedAt] = this.iso();
       delete rec.request;
       await this.save();
       this.notify([agentId]);
@@ -522,24 +522,15 @@ export class AgentCards {
 
   /** The agent's card as its Details card and list_agents show it, or null when it has no record. */
   async status(agentId: string): Promise<AgentCardStatus | null> {
-    await this.queue;
+    await this.serial.settled();
     const rec = (await this.load())?.agents[agentId];
     if (!rec) return null;
     const text = await readAgentCard(rec.page, this.deps.memoryRoot);
-    const delivered = rec.request?.deliveredAt ? Date.parse(rec.request.deliveredAt) : NaN;
-    const asking = rec.connected && !!rec.request && (!rec.request.deliveredAt || this.now() - delivered < NO_ANSWER_MS);
-    const waiting = !!rec.request?.deliveredAt && this.now() - delivered < NO_ANSWER_MS;
     return {
-      state: text ? 'ready' : waiting && rec.connected ? 'asking' : 'none',
-      asking,
+      ...cardRequestState(rec, !!text, this.now()),
       page: this.pageRelative(rec.page),
       card: text ? parseCard(text) : null,
       text: text ?? NO_DESCRIPTION,
     };
-  }
-
-  /** For tests: drop the cached store so the next read comes from disk. */
-  _forgetCacheForTesting(): void {
-    this.store = null;
   }
 }

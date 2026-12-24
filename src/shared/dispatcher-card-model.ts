@@ -9,7 +9,8 @@
  */
 
 import type { GrantAction, GrantTarget } from './agent-grants';
-import type { AgentGrantsView, GrantChangeMode, GrantRow } from './agent-grant-changes';
+import { GRANT_MODE_RANK, type AgentGrantsView, type GrantChangeMode, type GrantRow } from './agent-grant-changes';
+import { joinNames } from './join-names';
 
 /** The actions that act on an agent, most telling first, with how the card says each. */
 export const DISPATCHER_REACH: ReadonlyArray<{ action: GrantAction; verb: string; label: string }> = [
@@ -40,8 +41,6 @@ export interface ReachRow {
   followsConnections?: boolean;
 }
 
-const RANK: Record<GrantChangeMode, number> = { off: 0, ask: 1, allow: 2 };
-
 function isPlainConnected(t: GrantTarget): boolean {
   return t.kind === 'connected' && !t.onlyDispatcher && !t.excludeDispatcher && !t.wakeOn;
 }
@@ -58,16 +57,11 @@ export function reachRows(view: Pick<AgentGrantsView, 'rows'>): ReachRow[] {
     const connectedMode = connected?.mode ?? 'off';
     const anyMode = any?.mode ?? 'off';
     const explicitAny = action !== 'connection.read' || any?.source === 'user' || any?.source === 'dispatcher' || any?.source === 'self' || any?.source === 'template';
-    const widerApplies = explicitAny && anyMode !== 'off' && RANK[anyMode] >= RANK[connectedMode];
+    const widerApplies = explicitAny && anyMode !== 'off' && GRANT_MODE_RANK[anyMode] >= GRANT_MODE_RANK[connectedMode];
     const everyAgent = widerApplies && (action !== 'connection.read' || anyMode === 'allow');
     return { action, label, verb, mode: widerApplies ? anyMode : connectedMode, everyAgent,
       ...(action === 'connection.read' && { followsConnections: connected?.followsConnections === true && !widerApplies }) };
   });
-}
-
-function joinList(items: string[]): string {
-  if (items.length <= 1) return items.join('');
-  return `${items.slice(0, -1).join(', ')} and ${items[items.length - 1]}`;
 }
 
 function sentence(text: string): string {
@@ -81,8 +75,8 @@ export function reachSummary(rows: readonly ReachRow[]): string {
   const parts: string[] = [];
   if (allowed.length > 0) {
     const shown = allowed.length > 4 ? [...allowed.slice(0, 3), `${allowed.length - 3} more`] : allowed;
-    parts.push(`${sentence(joinList(shown))}.`);
+    parts.push(`${sentence(joinNames(shown))}.`);
   }
-  if (asks.length > 0) parts.push(`Asks you first to ${joinList(asks)}.`);
+  if (asks.length > 0) parts.push(`Asks you first to ${joinNames(asks)}.`);
   return parts.length > 0 ? parts.join(' ') : 'Nothing on this agent.';
 }

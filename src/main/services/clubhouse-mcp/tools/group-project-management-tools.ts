@@ -134,13 +134,6 @@ export const GROUP_PROJECT_MANAGEMENT_TOOLS = [
   ['delete_group_project', 'delete with reviewed impact token', 'group_project.admin'],
 ] as const;
 
-/** UI navigation and host migration are deliberate exclusions, not MCP mutations. */
-export const GROUP_PROJECT_MCP_EXCLUSIONS = {
-  canvases: 'Opening or placing a Canvas card is UI navigation; membership and management never require Canvas. Deletion inventories saved references.',
-  unread: 'Unread markers are UI state per computer; MCP reads accept since timestamps.',
-  hostMove: 'Host movement, failover and election are design-only (#3551).',
-} as const;
-
 export function registerGroupProjectManagementTools(legacyCreate?: (caller: string, args: Record<string, unknown>) => Promise<McpToolResult>): void {
   type Handler = (caller: string, args: Record<string, unknown>, id: string) => Promise<unknown>;
   const definitions = new Map(GROUP_PROJECT_MANAGEMENT_TOOLS.map(([name, capability, action]) => [name, { capability, action }]));

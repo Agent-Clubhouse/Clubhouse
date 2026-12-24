@@ -3,15 +3,11 @@
  */
 import type { ContentBlock, MessageSource } from '../../../shared/chat';
 import { boundCallSummary } from '../dispatcher/dispatcher-memory-calls';
-import { redactTranscriptText } from '../voice/voice-call-log';
+import { redactTranscriptText, redactUnspokenItems, sanitizeRequestIds } from '../voice/voice-call-log';
 
 /** Safe upper bound for the inline redacted transcript carried in the end-of-call handoff. */
 export const VOICE_CALL_TRANSCRIPT_MAX_CHARS = 24_000;
 const TRANSCRIPT_TRUNCATION_MARKER = '\n[… middle of transcript truncated; read the saved transcript file for the full call …]\n';
-const SAFE_REQUEST_ID = /^req_[A-Za-z0-9_-]{1,64}$/;
-const MAX_OPEN_REQUESTS = 20;
-const MAX_UNSPOKEN_UPDATES = 10;
-const MAX_UNSPOKEN_ITEM_CHARS = 400;
 
 export interface VoiceCallContext {
   callId: string;
@@ -38,32 +34,6 @@ export function boundCallTranscript(text: string): string {
   return `${redacted.slice(0, head).trimEnd()}${TRANSCRIPT_TRUNCATION_MARKER}${redacted.slice(-tail).trimStart()}`;
 }
 
-function cleanRequestIds(ids: readonly string[] | undefined): string[] | undefined {
-  if (!Array.isArray(ids) || !ids.length) return undefined;
-  const seen = new Set<string>();
-  const out: string[] = [];
-  for (const raw of ids) {
-    const id = typeof raw === 'string' ? raw.trim() : '';
-    if (!id || !SAFE_REQUEST_ID.test(id) || seen.has(id)) continue;
-    seen.add(id);
-    out.push(id);
-    if (out.length >= MAX_OPEN_REQUESTS) break;
-  }
-  return out.length ? out : undefined;
-}
-
-function cleanUnspokenUpdates(items: readonly string[] | undefined): string[] | undefined {
-  if (!Array.isArray(items) || !items.length) return undefined;
-  const out: string[] = [];
-  for (const raw of items) {
-    const cleaned = redactTranscriptText(String(raw)).replace(/\s+/g, ' ').trim();
-    if (!cleaned) continue;
-    out.push(cleaned.length > MAX_UNSPOKEN_ITEM_CHARS ? `${cleaned.slice(0, MAX_UNSPOKEN_ITEM_CHARS - 1).trimEnd()}…` : cleaned);
-    if (out.length >= MAX_UNSPOKEN_UPDATES) break;
-  }
-  return out.length ? out : undefined;
-}
-
 export function voiceCallBlocks(calls: readonly VoiceCallContext[]): Extract<ContentBlock, { type: 'text' }>[] {
   return calls.map((call) => {
     const lines = [
@@ -74,12 +44,12 @@ export function voiceCallBlocks(calls: readonly VoiceCallContext[]): Extract<Con
     if (transcript) {
       lines.push('Transcript:', transcript);
     }
-    const openRequests = cleanRequestIds(call.openRequestIds);
-    if (openRequests?.length) {
+    const openRequests = sanitizeRequestIds(call.openRequestIds);
+    if (openRequests.length) {
       lines.push(`Open Controller requests from this call: ${openRequests.join(', ')}.`);
     }
-    const unspoken = cleanUnspokenUpdates(call.unspokenUpdates);
-    if (unspoken?.length) {
+    const unspoken = redactUnspokenItems(call.unspokenUpdates);
+    if (unspoken.length) {
       lines.push('Unspoken updates from this call:', ...unspoken.map((item) => `- ${item}`));
     }
     lines.push(
@@ -96,13 +66,15 @@ export class VoiceCallContextQueue {
   private calls: VoiceCallContext[] = [];
   private seen = new Set<string>();
   add(call: VoiceCallContext, updateOnly = false): void {
+    const openRequestIds = sanitizeRequestIds(call.openRequestIds);
+    const unspokenUpdates = redactUnspokenItems(call.unspokenUpdates);
     const cleaned: VoiceCallContext = {
       callId: call.callId,
       ...(call.page !== undefined && { page: call.page }),
       ...(call.summary !== undefined && { summary: call.summary ? boundCallSummary(redactTranscriptText(call.summary)) : undefined }),
       ...(call.transcript !== undefined && { transcript: boundCallTranscript(call.transcript) || undefined }),
-      ...(call.openRequestIds !== undefined && { openRequestIds: cleanRequestIds(call.openRequestIds) }),
-      ...(call.unspokenUpdates !== undefined && { unspokenUpdates: cleanUnspokenUpdates(call.unspokenUpdates) }),
+      ...(openRequestIds.length > 0 && { openRequestIds }),
+      ...(unspokenUpdates.length > 0 && { unspokenUpdates }),
     };
     const pending = this.calls.find(c => c.callId === cleaned.callId);
     if (pending) {

@@ -62,11 +62,6 @@ export const IPC = {
     IS_WORKING: 'managed:is-working',
     RESTART: 'managed:restart',
     SET_CLUBHOUSE_FEATURES: 'managed:set-clubhouse-features',
-    DISMISS_MIGRATION_NOTICE: 'managed:dismiss-migration-notice',
-    /** Blocks in an agent's setup that repeat a built-in persona (#3579), removing the copies, and Undo. */
-    PERSONA_COPIES: 'managed:persona-copies',
-    REMOVE_PERSONA_COPIES: 'managed:remove-persona-copies',
-    RESTORE_PART_REVISION: 'managed:restore-part-revision',
     /** The root-file names git ignores for the whole repository because of the project's managed agents (D97). */
     PROJECT_GIT_EXCLUDES: 'managed:project-git-excludes',
     /** Skill import: whether each dropped or picked file is executable, by its mode (D96). */
@@ -104,15 +99,6 @@ export const IPC = {
     FORK_PLUGIN: 'managed:fork-plugin',
     PREVIEW_SETUP: 'managed:preview-setup',
   },
-  /** The project's legacy agent defaults (#3245): read-only, imported as parts or copied into a plain agent when asked. */
-  LEGACY_DEFAULTS: {
-    DESCRIBE: 'legacy-defaults:describe',
-    PREVIEW_IMPORT: 'legacy-defaults:preview-import',
-    IMPORT: 'legacy-defaults:import',
-    PREVIEW_COPY: 'legacy-defaults:preview-copy',
-    COPY: 'legacy-defaults:copy',
-    PREVIEW_COPY_NEW: 'legacy-defaults:preview-copy-new',
-  },
   PTY: {
     SPAWN_SHELL: 'pty:spawn-shell',
     WRITE: 'pty:write',
@@ -137,7 +123,6 @@ export const IPC = {
     REPO_KEYS: 'project:repo-keys',
     GIT_INIT: 'project:git-init',
     UPDATE: 'project:update',
-    PICK_ICON: 'project:pick-icon',
     REORDER: 'project:reorder',
     READ_ICON: 'project:read-icon',
     PICK_IMAGE: 'project:pick-image',
@@ -161,8 +146,6 @@ export const IPC = {
     CHANGED: 'project:changed',
     IMPORT_LIST: 'project:import-list',
     IMPORT_CANCEL: 'project:import-cancel',
-    IMPORT_RETIRE_REVIEW: 'project:import-retire-review',
-    IMPORT_RETIRE: 'project:import-retire',
     /** Main → renderer: a repository import here may read differently, a burst at a time (#5470). */
     IMPORTS_CHANGED: 'project:imports-changed',
     LINKS_HYDRATE: 'project:links-hydrate',
@@ -185,9 +168,7 @@ export const IPC = {
     GET_RUNNING_STATUSES: 'agent:get-running-statuses',
     DELETE_DURABLE: 'agent:delete-durable',
     READ_INSTRUCTIONS: 'agent:read-instructions',
-    SAVE_INSTRUCTIONS: 'agent:save-instructions',
     READ_MCP_CONFIG: 'agent:read-mcp-config',
-    LIST_SKILLS: 'agent:list-skills',
     HOOK_EVENT: 'agent:hook-event',
     GET_WORKTREE_STATUS: 'agent:get-worktree-status',
     /** Delete a durable agent in a mode, settling its helpers first (#3182). */
@@ -264,16 +245,6 @@ export const IPC = {
     SAVE_ICON: 'agent:save-icon',
     READ_ICON: 'agent:read-icon',
     REMOVE_ICON: 'agent:remove-icon',
-    READ_PERMISSIONS: 'agent:read-permissions',
-    SAVE_PERMISSIONS: 'agent:save-permissions',
-    READ_SKILL_CONTENT: 'agent:read-skill-content',
-    WRITE_SKILL_CONTENT: 'agent:write-skill-content',
-    DELETE_SKILL: 'agent:delete-skill',
-    READ_CODEX_MCP_VALUES: 'agent:read-codex-mcp-values',
-    SAVE_CODEX_MCP_VALUES: 'agent:save-codex-mcp-values',
-    READ_MCP_RAW_JSON: 'agent:read-mcp-raw-json',
-    GET_MCP_SHADOW_WARNING: 'agent:get-mcp-shadow-warning',
-    WRITE_MCP_RAW_JSON: 'agent:write-mcp-raw-json',
     READ_PROJECT_AGENT_DEFAULTS: 'agent:read-project-agent-defaults',
     SAVE_PROJECT_USER_DEFAULTS: 'agent:save-project-user-defaults',
     UPDATE_PLUGIN_AGENT_DEFAULTS: 'agent:update-plugin-agent-defaults',
@@ -286,7 +257,6 @@ export const IPC = {
     WRITE_SOURCE_AGENT_TEMPLATE_CONTENT: 'agent:write-source-agent-template-content',
     DELETE_SOURCE_AGENT_TEMPLATE: 'agent:delete-source-agent-template',
     GET_PROJECT_CONFIG_BREAKDOWN: 'agent:get-project-config-breakdown',
-    REMOVE_PLUGIN_INJECTION_ITEM: 'agent:remove-plugin-injection-item',
     LIST_SESSIONS: 'agent:list-sessions',
     UPDATE_SESSION_NAME: 'agent:update-session-name',
     READ_SESSION_TRANSCRIPT: 'agent:read-session-transcript',
@@ -357,7 +327,6 @@ export const IPC = {
     SHOW_IN_FOLDER: 'file:show-in-folder',
     MKDIR: 'file:mkdir',
     DELETE: 'file:delete',
-    TRASH: 'file:trash',
     RENAME: 'file:rename',
     COPY: 'file:copy',
     STAT: 'file:stat',
@@ -369,20 +338,13 @@ export const IPC = {
   },
   GIT: {
     INFO: 'git:info',
-    CHECKOUT: 'git:checkout',
     STAGE: 'git:stage',
     UNSTAGE: 'git:unstage',
     STAGE_ALL: 'git:stage-all',
-    UNSTAGE_ALL: 'git:unstage-all',
     DISCARD: 'git:discard',
     COMMIT: 'git:commit',
-    PUSH: 'git:push',
-    PULL: 'git:pull',
     DIFF: 'git:diff',
-    STASH: 'git:stash',
-    STASH_POP: 'git:stash-pop',
     LIST_WORKTREES: 'git:list-worktrees',
-    LOG: 'git:log',
     SHOW_COMMIT: 'git:show-commit',
     COMMIT_DIFF: 'git:commit-diff',
     HEAD_SHA: 'git:head-sha',
@@ -450,7 +412,6 @@ export const IPC = {
     SAVE_UPDATE_SETTINGS: 'app:save-update-settings',
     CHECK_FOR_UPDATES: 'app:check-for-updates',
     GET_UPDATE_STATUS: 'app:get-update-status',
-    APPLY_UPDATE: 'app:apply-update',
     UPDATE_STATUS_CHANGED: 'app:update-status-changed',
     GET_APP_UPDATE_REQUEST: 'app:get-update-request',
     CANCEL_APP_UPDATE_REQUEST: 'app:cancel-update-request',
@@ -463,8 +424,6 @@ export const IPC = {
     READ_CLIPBOARD_IMAGE: 'app:read-clipboard-image',
     GET_SOUND_SETTINGS: 'app:get-sound-settings',
     SAVE_SOUND_SETTINGS: 'app:save-sound-settings',
-    GET_SESSION_SETTINGS: 'app:get-session-settings',
-    SAVE_SESSION_SETTINGS: 'app:save-session-settings',
     RESTART: 'app:restart',
     GET_EXPERIMENTAL_SETTINGS: 'app:get-experimental-settings',
     IS_EXPERIMENTAL_SETTINGS_UNREADABLE: 'app:is-experimental-settings-unreadable',
@@ -501,18 +460,6 @@ export const IPC = {
     LIST_ORPHANED_PLUGIN_IDS: 'plugin:list-orphaned-plugin-ids',
     /** Main to windows: a paired computer saved a plugin directory setting, which windows hold in memory. */
     SETTING_SYNCED: 'plugin:setting-synced',
-    /** Main to trusted host window: forwarded `broker-host` request with main-authenticated pluginId (#4939). */
-    BROKER_HOST_REQUEST: 'plugin:broker-host-request',
-    /** Trusted host window to main: reply to a forwarded `broker-host` request (#4939, dormant in step 3). */
-    BROKER_HOST_REPLY: 'plugin:broker-host-reply',
-    /** Trusted host window to main: prepare an isolated plugin runtime activation and mint its broker port (#4939 step 4, dormant). */
-    ISOLATED_ACTIVATE: 'plugin:isolated-activate',
-    /** Trusted host window to main: tear down an isolated plugin runtime activation and revoke its port (#4939 step 4, dormant). */
-    ISOLATED_DEACTIVATE: 'plugin:isolated-deactivate',
-    /** Main to trusted host window: watchdog retired an isolated plugin runtime (#4939 step 4, dormant). */
-    ISOLATED_RETIRED: 'plugin:isolated-retired',
-    /** Trusted host window to main: mirror a plugin's pending-approval state to PluginBroker (#4939 step 4). */
-    SET_PENDING_APPROVAL: 'plugin:set-pending-approval',
   },
   LOG: {
     GET_LOG_SETTINGS: 'log:get-settings',
@@ -533,7 +480,6 @@ export const IPC = {
     REQUEST_AGENT_STATE: 'window:request-agent-state',
     AGENT_STATE_RESPONSE: 'window:agent-state-response',
     AGENT_STATE_CHANGED: 'window:agent-state-changed',
-    SET_TITLE: 'window:set-title',
     // Canvas state sync
     GET_CANVAS_STATE: 'window:get-canvas-state',
     REQUEST_CANVAS_STATE: 'window:request-canvas-state',
@@ -583,7 +529,6 @@ export const IPC = {
     AGENT_UPDATED: 'annex:agent-updated',
     LIST_PEERS: 'annex:list-peers',
     REMOVE_PEER: 'annex:remove-peer',
-    REMOVE_ALL_PEERS: 'annex:remove-all-peers',
     UNLOCK_PAIRING: 'annex:unlock-pairing',
     PEERS_CHANGED: 'annex:peers-changed',
     LIST_DEVICES: 'annex:list-devices',
@@ -644,7 +589,6 @@ export const IPC = {
     GIT_OPERATION: 'annex-client:git-operation',
     OPERATION_RECEIPT: 'annex-client:operation-receipt',
     CHAT_PAGE: 'annex-client:chat-page',
-    AGENT_SETTINGS: 'annex-client:agent-settings',
     AGENT_DETAILS: 'annex-client:agent-details',
     DISPATCHER_DETAILS: 'annex-client:dispatcher-details',
     AGENT_CHANGES: 'annex-client:agent-changes',
@@ -685,13 +629,6 @@ export const IPC = {
     GP_GET_ROLES: 'annex-client:gp-get-roles',
     /** Give an agent lead or admin on a satellite group project (#3360). */
     GP_SET_ROLE: 'annex-client:gp-set-role',
-    /** Group-project remote parity membership and cross-host create controls (#4677). */
-    GP_ADD_MEMBER: 'annex-client:gp-add-member',
-    GP_EXCLUDE_MEMBER: 'annex-client:gp-exclude-member',
-    GP_CONFIRM_UNLINKED_MEMBERS: 'annex-client:gp-confirm-unlinked-members',
-    GP_SET_AUTOMATIC_MEMBERSHIP: 'annex-client:gp-set-automatic-membership',
-    GP_CREATE_HOSTS: 'annex-client:gp-create-hosts',
-    GP_CREATE_ON_HOST: 'annex-client:gp-create-on-host',
     HOST_AVAILABILITY: 'annex-client:host-availability',
     AGENT_HELPER_TEMPLATE: 'annex-client:agent-helper-template',
     AGENT_ICON: 'annex-client:agent-icon',
@@ -732,14 +669,10 @@ export const IPC = {
     AGENT_PROVIDER_MCP: 'annex-client:agent-provider-mcp',
     AGENT_PERMISSIONS: 'annex-client:agent-permissions',
     AGENT_LIST_HELPERS: 'annex-client:agent-list-helpers',
-    AGENT_DISPOSE_CHECKS: 'annex-client:agent-dispose-checks',
     AGENT_DELETE_HELPERS_PREVIEW: 'annex-client:agent-delete-helpers-preview',
-    AGENT_HELPER_ACCESS: 'annex-client:agent-helper-access',
     AGENT_GET_GRANTS: 'annex-client:agent-get-grants',
     AGENT_GET_GRANT_TOOLS: 'annex-client:agent-get-grant-tools',
     AGENT_BACKUP_INFO: 'annex-client:agent-backup-info',
-    AGENT_REMOVE_DISPOSED: 'annex-client:agent-remove-disposed',
-    AGENT_REMOVE_DISPOSED_MANY: 'annex-client:agent-remove-disposed-many',
     AGENT_TURN_OFF_ORCHESTRATION: 'annex-client:agent-turn-off-orchestration',
     AGENT_UPDATE_SESSION_NAME: 'annex-client:agent-update-session-name',
     AGENT_SET_GRANT: 'annex-client:agent-set-grant',
@@ -758,13 +691,7 @@ export const IPC = {
     APP_SAVE_HEADLESS_SETTINGS: 'annex-client:app-save-headless-settings',
     APP_GET_DEFAULT_ACCESS: 'annex-client:app-get-default-access',
     APP_SET_DEFAULT_ACCESS: 'annex-client:app-set-default-access',
-    APP_GET_ORCHESTRATION_SETTINGS: 'annex-client:app-get-orchestration-settings',
-    APP_SAVE_ORCHESTRATION_SETTINGS: 'annex-client:app-save-orchestration-settings',
-    APP_GET_SESSION_SETTINGS: 'annex-client:app-get-session-settings',
-    APP_SAVE_SESSION_SETTINGS: 'annex-client:app-save-session-settings',
-    APP_GET_EXPERIMENTAL_SETTINGS: 'annex-client:app-get-experimental-settings',
     APP_GET_USAGE_SUMMARY: 'annex-client:app-get-usage-summary',
-    APP_GET_UPDATE_STATUS: 'annex-client:app-get-update-status',
     APP_GET_FEEDBACK_STATUS: 'annex-client:app-get-feedback-status',
     APP_CONNECT_FEEDBACK: 'annex-client:app-connect-feedback',
     APP_DISCONNECT_FEEDBACK: 'annex-client:app-disconnect-feedback',
@@ -775,43 +702,11 @@ export const IPC = {
     APP_CLEAR_TELEMETRY_AZURE: 'annex-client:app-clear-telemetry-azure',
     APP_SAVE_TELEMETRY_OTLP: 'annex-client:app-save-telemetry-otlp',
     APP_CLEAR_TELEMETRY_OTLP: 'annex-client:app-clear-telemetry-otlp',
-    APP_GET_TELEMETRY_BACKFILL_OFFER: 'annex-client:app-get-telemetry-backfill-offer',
-    APP_GET_TELEMETRY_BACKFILL_STATUS: 'annex-client:app-get-telemetry-backfill-status',
-    APP_START_TELEMETRY_BACKFILL: 'annex-client:app-start-telemetry-backfill',
-    APP_CANCEL_TELEMETRY_BACKFILL: 'annex-client:app-cancel-telemetry-backfill',
-    APP_DISMISS_TELEMETRY_BACKFILL: 'annex-client:app-dismiss-telemetry-backfill',
-    ANNEX_GET_SETTINGS: 'annex-client:annex-get-settings',
-    ANNEX_LIST_NETWORK_MEMBERS: 'annex-client:annex-list-network-members',
-    ANNEX_RENAME_DEVICE: 'annex-client:annex-rename-device',
-    MANAGED_CREATE_PART: 'annex-client:managed-create-part',
-    MANAGED_UPDATE_PART: 'annex-client:managed-update-part',
-    MANAGED_FORK_PART: 'annex-client:managed-fork-part',
-    MANAGED_DELETE_PART: 'annex-client:managed-delete-part',
-    MANAGED_RESTORE_PART_REVISION: 'annex-client:managed-restore-part-revision',
-    MANAGED_DELETE_TEMPLATE: 'annex-client:managed-delete-template',
-    MANAGED_TEMPLATE_FROM_AGENT: 'annex-client:managed-template-from-agent',
-    MANAGED_CREATE_AGENT: 'annex-client:managed-create-agent',
-    MANAGED_CONVERT_AGENT: 'annex-client:managed-convert-agent',
-    MANAGED_UNMANAGE_AGENT: 'annex-client:managed-unmanage-agent',
-    MANAGED_APPLY_SETTINGS: 'annex-client:managed-apply-settings',
-    MANAGED_SET_CLUBHOUSE_FEATURES: 'annex-client:managed-set-clubhouse-features',
-    MANAGED_REMOVE_PERSONA_COPIES: 'annex-client:managed-remove-persona-copies',
-    MANAGED_REVIEW_PROJECT_PART: 'annex-client:managed-review-project-part',
-    MANAGED_ADD_PROJECT_PART: 'annex-client:managed-add-project-part',
-    MANAGED_UPDATE_PROJECT_PART: 'annex-client:managed-update-project-part',
-    MANAGED_KEEP_PROJECT_PART: 'annex-client:managed-keep-project-part',
-    MANAGED_REVIEW_PROJECT_TEMPLATE: 'annex-client:managed-review-project-template',
-    MANAGED_ADD_PROJECT_TEMPLATE: 'annex-client:managed-add-project-template',
-    MANAGED_UPDATE_PROJECT_TEMPLATE: 'annex-client:managed-update-project-template',
-    MANAGED_KEEP_PROJECT_TEMPLATE: 'annex-client:managed-keep-project-template',
     PROJECT_CLUBHOUSE_FILES: 'annex-client:project-clubhouse-files',
     PROJECT_WRITE_LAUNCH_WRAPPER: 'annex-client:project-write-launch-wrapper',
     PROJECT_WRITE_MCP_CATALOG: 'annex-client:project-write-mcp-catalog',
     PROJECT_WRITE_DEFAULT_MCPS: 'annex-client:project-write-default-mcps',
-    PROJECT_LINKS_APPLY: 'annex-client:project-links-apply',
     PROJECT_RESET: 'annex-client:project-reset',
-    PROJECT_IMPORT_RETIRE_REVIEW: 'annex-client:project-import-retire-review',
-    PROJECT_IMPORT_RETIRE: 'annex-client:project-import-retire',
   },
   GROUP_PROJECT: {
     CREATE: 'group-project:create',
@@ -852,7 +747,6 @@ export const IPC = {
     REMOTE_SCOPE_PREVIEW: 'group-project:remote-scope-preview',
     REMOTE_SCOPE_APPLY: 'group-project:remote-scope-apply',
     REMOTE_DELETE: 'group-project:remote-delete',
-    INJECT_MESSAGE: 'group-project:inject-message',
     /** Members, exclusions and the auto-join offer, from the membership record (#3357). */
     LIST_MEMBERS: 'group-project:list-members',
     /** Add an agent (removes its exclusion). */
@@ -1010,10 +904,8 @@ export const IPC = {
     INSPECT_MEMORY_PAGE: 'dispatcher:inspect-memory-page',
     /** Inspector: the memory access record, most recent first. */
     INSPECT_MEMORY_ACCESS: 'dispatcher:inspect-memory-access',
-    /** Inspector (#4757): controller generic helpers and scribes, read-only and debug-gated. */
+    /** Inspector (#4757): the Dispatcher's own helpers, read-only and debug-gated. */
     INSPECT_HELPERS: 'dispatcher:inspect-helpers',
-    /** Inspector (#4757): one scribe's read-only debug detail (brief, cursor, working notes, episodes, spend). */
-    INSPECT_SCRIBE_DETAIL: 'dispatcher:inspect-scribe-detail',
     /** The Dispatcher's controller helpers for the sidebar's Helpers row: name, task, state and time in it, waiting taps. Not debug-gated. */
     HELPER_SUMMARIES: 'dispatcher:helper-summaries',
     /** A voice call's stored log (`page`, under memory calls/ or archive/calls/ only), for the call card's View transcript. Read-only. */
@@ -1037,12 +929,6 @@ export const IPC = {
     CLEAR_OFFLINE: 'telemetry-settings:clear-offline',
     DELETE_LOCAL_DATA: 'telemetry-settings:delete-local-data',
     RESUME: 'telemetry-settings:resume',
-    /** Backfill on connect (#2920): the offer after turning a destination on, and its run. */
-    BACKFILL_OFFER: 'telemetry-settings:backfill-offer',
-    BACKFILL_START: 'telemetry-settings:backfill-start',
-    BACKFILL_CANCEL: 'telemetry-settings:backfill-cancel',
-    BACKFILL_STATUS: 'telemetry-settings:backfill-status',
-    BACKFILL_DISMISS: 'telemetry-settings:backfill-dismiss',
   },
   FEEDBACK: {
     GET_STATUS: 'feedback:get-status',
@@ -1062,9 +948,7 @@ export const IPC = {
   },
   /** Experimental voice chat with the Dispatcher. No channel takes or returns a key. */
   VOICE: {
-    /** Whether OPENAI_API_KEY is in the environment. Never the key. */
-    GET_KEY_STATUS: 'voice:get-key-status',
-    /** Re-reads the login shell for voice only; other features keep the launch environment. */
+    /** Re-reads the login shell for voice only; other features keep the launch environment. Answers whether OPENAI_API_KEY is in it, never the key. */
     CHECK_KEY_AGAIN: 'voice:check-key-again',
     /** Renderer → main: the media offer ({ transport: 'webrtc', offerSdp }), and nothing else. Answers a VoiceStartResult. */
     START_SESSION: 'voice:start-session',
@@ -1130,86 +1014,10 @@ export const IPC = {
     STOP: 'voice-remote:stop',
     /** Renderer → main: (sessionId). Goodbye playback finished on this window's remote call; main sends the drained heartbeat. */
     PLAYBACK_DRAINED: 'voice-remote:playback-drained',
-    /** Renderer → main: (sessionId, { transport: 'webrtc', offerSdp }). An ICE restart; answers a RemoteVoiceRestartResult. */
-    RESTART: 'voice-remote:restart',
     /** Renderer → main: (machine). Whether that computer's Dispatcher would take a call now, read fresh from its catalog. */
     AVAILABILITY: 'voice-remote:availability',
     /** Main → the window that owns a call: a RemoteVoiceEventNotice. */
     EVENT: 'voice-remote:event',
-  },
-  /**
-   * Experimental group voice calls (#5189), behind voiceGroupCalls. Only the
-   * window that started a call controls it and hears its snapshots. No channel
-   * takes or returns a key; only media offers come from the renderer.
-   */
-  VOICE_GROUP: {
-    /** Renderer → main: the Dispatchers that can join. Answers GroupCallCandidate[] (empty while off). */
-    CANDIDATES: 'voice-group:candidates',
-    /** Renderer → main: (hostIds). Lists every destination to confirm. Answers GroupCallResult<GroupCallConsentRequest>. */
-    PREPARE: 'voice-group:prepare',
-    /** Renderer → main: the person backed out of the confirmation. */
-    CANCEL_PREPARED: 'voice-group:cancel-prepared',
-    /**
-     * Renderer → main: (hostId), before making that host's offer (to start or rejoin). Grants this window's
-     * microphone token and, for a backend that needs one (Azure Voice Live), allocates its per-call data port.
-     * Answers GroupCallResult<GroupCallMediaPrep>.
-     */
-    PREPARE_MEDIA: 'voice-group:prepare-media',
-    /** Renderer → main: (consentId, { [hostId]: media offer }). Answers GroupCallResult<GroupCallStartedView>. */
-    START: 'voice-group:start',
-    /** Renderer → main: (legId, media offer). A fresh session for a paused leg. Answers GroupCallResult<string> (the media answer). */
-    REJOIN: 'voice-group:rejoin',
-    /** Renderer → main: (legId). That participant's playback finished. */
-    PLAYBACK_DRAINED: 'voice-group:playback-drained',
-    /** Renderer → main: stop whoever is speaking. */
-    INTERRUPT: 'voice-group:interrupt',
-    /**
-     * Renderer → main: (legId, keep?). Talk to that participant; it speaks
-     * next. With keep ("Keep asking", #5640 Q7) it answers every exchange
-     * until the person picks again or goes back to auto.
-     */
-    PICK: 'voice-group:pick',
-    /** Renderer → main: back to auto: who answers follows names and topics again (#5640 Q7). */
-    AUTO: 'voice-group:auto',
-    /** Renderer → main: (legId, muted). */
-    MUTE: 'voice-group:mute',
-    /** Renderer → main: (legId). End that participant only. */
-    END_LEG: 'voice-group:end-leg',
-    /** Renderer → main: end the call for everyone. */
-    END_ALL: 'voice-group:end-all',
-    /** Renderer → main: the current GroupCallSnapshot, or null. */
-    GET_SNAPSHOT: 'voice-group:get-snapshot',
-    /** Main → the window that started the call: a GroupCallSnapshot. */
-    SNAPSHOT: 'voice-group:snapshot',
-    /** Renderer → main: who can be added now, and who can't and why. Answers GroupCallHosts. */
-    HOSTS: 'voice-group:hosts',
-    /**
-     * Renderer → main: (hostId). Add one Dispatcher to the live 1:1 call with this computer's Dispatcher, or to the
-     * group call. Lists every destination to confirm. Answers GroupCallResult<GroupCallConsentRequest>.
-     */
-    PREPARE_ADD: 'voice-group:prepare-add',
-    /**
-     * Renderer → main: (consentId, media offer for the new leg). Answers GroupCallResult<GroupCallStartedView>.
-     * A 1:1 call is adopted in place as the `adopted` leg; on a refusal it goes on unchanged.
-     */
-    ADD: 'voice-group:add',
-    /** Renderer → main: (legId). That leg's peer connection failed: it pauses, then leaves after the grace. */
-    LEG_MEDIA_LOST: 'voice-group:leg-media-lost',
-  },
-  GOOBERS: {
-    GET_STATE: 'goobers:get-state',
-    VALIDATE_ROOT: 'goobers:validate-root',
-    CONNECT: 'goobers:connect',
-    DISCONNECT: 'goobers:disconnect',
-    LIST_RUNS: 'goobers:list-runs',
-    DAEMON_START: 'goobers:daemon-start',
-    DAEMON_STOP: 'goobers:daemon-stop',
-    /** Main → renderer broadcast: connection/daemon/health transitions. */
-    STATE_CHANGED: 'goobers:state-changed',
-    /** Main → renderer broadcast: targeted cache invalidation. */
-    DATA_INVALIDATED: 'goobers:data-invalidated',
-    /** Main → renderer broadcast: the saved Goobers settings changed outside a window (a paired computer saved one). */
-    SETTINGS_CHANGED: 'goobers:settings-changed',
   },
   TELEMETRY: {
     /** Renderer → main, fire-and-forget: a batch of renderer telemetry items. */
@@ -1221,23 +1029,13 @@ export const IPC = {
     /** Main → renderer broadcast: { enabled, level } changed. */
     STATE_CHANGED: 'telemetry:state-changed',
   },
-  /** Scribe UI management on the Dispatcher (#4756). */
+  /** Settings > Dispatcher > Scribe (#4756). */
   SCRIBE: {
     GET_OVERVIEW: 'scribe:get-overview',
-    UPDATE_SETTINGS: 'scribe:update-settings',
-    PRUNE_STORAGE: 'scribe:prune-storage',
-    CLEAR_STORAGE: 'scribe:clear-storage',
-    START: 'scribe:start',
-    UPDATE: 'scribe:update',
-    EXTEND: 'scribe:extend',
+    SET_ENABLED: 'scribe:set-enabled',
     STOP: 'scribe:stop',
-    UPDATE_FINDING: 'scribe:update-finding',
-    CREATE_BRIEF: 'scribe:create-brief',
-    UPDATE_BRIEF: 'scribe:update-brief',
-    DUPLICATE_BRIEF: 'scribe:duplicate-brief',
-    DELETE_BRIEF: 'scribe:delete-brief',
-    RESET_BRIEFS: 'scribe:reset-briefs',
-    /** Main → renderer broadcast whenever Scribe state, settings, findings, or briefs change. */
+    OPEN_NOTES: 'scribe:open-notes',
+    /** Main → renderer broadcast: a Scribe started, changed or ended, or the switch moved. */
     CHANGED: 'scribe:changed',
   },
 } as const;

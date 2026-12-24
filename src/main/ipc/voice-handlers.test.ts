@@ -16,10 +16,6 @@ const svc = vi.hoisted(() => ({
   usage: vi.fn(() => ({ minutes: 3, dollars: 0.15 })),
 }));
 const gates = vi.hoisted(() => ({ voice: true, disclosure: true }));
-const group = vi.hoisted(() => ({
-  noteHandedOverDataPort: vi.fn(),
-  lookup: null as ((sessionId: string) => number | null) | null,
-}));
 const os = vi.hoisted(() => ({ getMediaAccessStatus: vi.fn((_media: string): string => 'granted') }));
 
 vi.mock('electron', () => ({
@@ -28,11 +24,7 @@ vi.mock('electron', () => ({
   systemPreferences: { getMediaAccessStatus: os.getMediaAccessStatus },
 }));
 vi.mock('../services/log-service', () => ({ appLog: vi.fn() }));
-vi.mock('./voice-group-handlers', () => ({
-  noteHandedOverDataPort: group.noteHandedOverDataPort,
-  setOneToOneOwnerLookup: (fn: (sessionId: string) => number | null) => { group.lookup = fn; },
-}));
-vi.mock('../services/voice/voice-credentials', () => ({ getVoiceKeyStatus: vi.fn(), checkVoiceKeyAgain: vi.fn(), isVoiceEnabled: () => gates.voice, isVoiceAzureEnabled: () => false }));
+vi.mock('../services/voice/voice-credentials', () => ({ checkVoiceKeyAgain: vi.fn(), isVoiceEnabled: () => gates.voice, isVoiceAzureEnabled: () => false }));
 vi.mock('../services/voice/disclosure', () => ({ isVoiceDisclosureAccepted: () => gates.disclosure, acceptVoiceDisclosure: vi.fn() }));
 vi.mock('../services/voice/voice-session-service', () => ({
   startVoiceSession: svc.start,
@@ -48,7 +40,6 @@ import { ipcMain } from 'electron';
 import * as loaders from '../services/voice-loaders';
 import { _setVoiceCallLogDepsForTesting, followCall } from '../services/voice/voice-call-log';
 import { IPC } from '../../shared/ipc-channels';
-import { isVoiceStartResult } from '../../shared/voice';
 import { _resetVoiceOwnerForTesting, registerVoiceHandlers, systemMicAccess } from './voice-handlers';
 import { createMockHostEvent, installTestHostEntryUrl } from './__test-utils__/mock-host-event';
 import { _resetMicTokensForTesting, hasMicToken, noteMicDecision } from '../services/voice/mic-token';
@@ -209,8 +200,10 @@ describe('voice:start-session', () => {
       expect(svc.start).not.toHaveBeenCalled();
       svc.start.mockResolvedValue({ sessionId: 'retry', answerSdp: ANSWER });
       expect(await start(createMockHostEvent({ id: 32 }), MEDIA)).toEqual({ ok: true, sessionId: 'retry', answerSdp: ANSWER });
-      expect(group.lookup?.('retry')).toBe(32);
       expect(svc.start).toHaveBeenCalledTimes(1);
+      // The second window owns the call: it can stop it.
+      await handlers.get(IPC.VOICE.STOP_SESSION)!(createMockHostEvent({ id: 32 }), 'retry');
+      expect(svc.stop).toHaveBeenCalledWith('stopped', 'retry');
       emitEnded('retry', 'stopped');
     } finally {
       load.mockRestore();
@@ -226,7 +219,6 @@ describe('voice:start-session', () => {
     // A copy made in main, not the object that came over IPC.
     expect(svc.start.mock.calls[0][0]).not.toBe(MEDIA);
     expect(result).toEqual({ ok: true, sessionId: 'live_1', answerSdp: ANSWER });
-    expect(isVoiceStartResult(result)).toBe(true);
     expect(JSON.stringify(result)).not.toContain('HANDLERSENTINEL');
   });
 
@@ -540,29 +532,3 @@ describe('accepting the disclosure', () => {
     expect(acceptVoiceDisclosure).toHaveBeenCalledTimes(1);
   });
 });
-
-describe('handing a 1:1 call over to a group call (#5189, review of #5405)', () => {
-  it('M12: the real wiring passes the window\'s data port on, and the window stops owning the call', async () => {
-    const { createVoiceDataPort, _resetVoiceDataPortsForTesting } = await import('../services/voice/voice-data-port');
-    const { notifyVoiceSessionHandedOver } = await import('../services/voice/voice-handover');
-    _resetVoiceDataPortsForTesting();
-    group.noteHandedOverDataPort.mockClear();
-    const event = createMockHostEvent({ id: 7 });
-    const { portId } = createVoiceDataPort({ senderId: 7, windowId: 0, isDestroyed: () => false, sendFrame: () => undefined, sendClose: () => undefined });
-    svc.start.mockResolvedValue({ sessionId: 'live_h', answerSdp: ANSWER });
-    expect(isVoiceStartResult(await handlers.get(IPC.VOICE.START_SESSION)!(event, { ...MEDIA, dataPortId: portId }))).toBe(true);
-    await nextTurn();
-    // Item 4's lookup: this window owns the 1:1 call.
-    expect(group.lookup?.('live_h')).toBe(7);
-    notifyVoiceSessionHandedOver('live_h');
-    expect(group.noteHandedOverDataPort).toHaveBeenCalledWith('live_h', portId);
-    expect(group.lookup?.('live_h')).toBeNull();
-    // Its end is no longer this window's to hear: no SESSION_ENDED for a call the group took over.
-    const sent: string[] = [];
-    (event.sender as unknown as { send: (c: string) => void }).send = (c) => { sent.push(c); };
-    for (const l of svc.endedListeners) l({ sessionId: 'live_h', reason: 'stopped' });
-    await nextTurn();
-    expect(sent).not.toContain(IPC.VOICE.SESSION_ENDED);
-  });
-});
-

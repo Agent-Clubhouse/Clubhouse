@@ -48,6 +48,7 @@ vi.mock('../services/agent-config', () => ({
   getDisposeChecks: vi.fn(async () => ({ dirty: 0, unpushed: 0, unmerged: 0 })),
   disposeHelper: vi.fn(async () => ({ ok: true, message: 'Deleted' })),
   getBackupInfo: vi.fn(),
+  updateSessionName: vi.fn(),
 }));
 
 vi.mock('../services/agent-creation', async (importOriginal) => ({
@@ -169,6 +170,9 @@ import * as dispatcherService from '../services/dispatcher/dispatcher-service';
 import * as os from 'os';
 import * as nodePath from 'path';
 
+/** The pending entry a surface would show for this request, if there is one. */
+const pendingById = (requestId: string) => permissionQueue.listPending().find((entry) => entry.requestId === requestId);
+
 describe('agent-handlers', () => {
   let handlers: Map<string, (...args: any[]) => any>;
 
@@ -255,6 +259,11 @@ describe('agent-handlers', () => {
     expect(result).toEqual([{ id: 'a1', name: 'Bot', access: 'ask' }]);
   });
 
+  it.each(['Name', null])('UPDATE_SESSION_NAME sets or clears the name (%j)', async (name) => {
+    await handlers.get(IPC.AGENT.UPDATE_SESSION_NAME)!({}, '/project', 'a1', 'sess-1', name);
+    expect(agentConfig.updateSessionName).toHaveBeenLastCalledWith('/project', 'a1', 'sess-1', name);
+  });
+
   it('LIST_DURABLE cuts disposed helpers down only when asked, and never a live agent', async () => {
     const live = { id: 'a1', name: 'Bot', color: 'indigo', createdAt: 'x', access: 'ask', lastSessionId: 's1' };
     const gone = { id: 'h1', name: 'helper', color: 'rose', createdAt: 'y', access: 'plan', parentAgentId: 'a1', disposedAt: 'z', sessionHistory: [{ sessionId: 's2' }] };
@@ -299,14 +308,6 @@ describe('agent-handlers', () => {
       { folderName: 'helper-1', branchName: 'helper-1/work', branchFrom: 'orch/standby', extra: 'ignored' });
     expect(agentConfig.createDurable).toHaveBeenCalledWith('/project', 'Helper one', '#ff0000', undefined, true, undefined, undefined, undefined, undefined,
       { folderName: 'helper-1', branchName: 'helper-1/work', branchFrom: 'orch/standby' }, {});
-  });
-
-  it('CREATE_DURABLE copies the project\'s legacy defaults only when asked with an explicit true (#3245)', async () => {
-    const handler = handlers.get(IPC.AGENT.CREATE_DURABLE)!;
-    await handler({}, '/project', 'copier', '#ff0000', undefined, true, undefined, undefined, undefined, undefined, undefined, { copyLegacyDefaults: true });
-    expect(vi.mocked(agentConfig.createDurable).mock.lastCall?.[10]).toEqual({ copyLegacyDefaults: true });
-    await handler({}, '/project', 'copier', '#ff0000', undefined, true, undefined, undefined, undefined, undefined, undefined, { copyLegacyDefaults: 'yes' });
-    expect(vi.mocked(agentConfig.createDurable).mock.lastCall?.[10]).toEqual({});
   });
 
   describe('Dispatcher singleton guards (#2535)', () => {
@@ -1182,7 +1183,7 @@ describe('agent-handlers', () => {
         expect(result).toEqual({ status: 'rejected', reason: 'invalid_decision' });
       }
       // Still pending — nothing was applied.
-      expect(permissionQueue.getPermission(requestId)).toBeDefined();
+      expect(pendingById(requestId)).toBeDefined();
     });
 
     it('rejects non-string arguments before they reach the queue', async () => {
@@ -1197,7 +1198,7 @@ describe('agent-handlers', () => {
       expect(() => handler({}, 'agent-1', '', 'allow')).toThrow(/at least 1 character/);
       expect(() => handler({}, 'agent-1', requestId)).toThrow(/must be a string/);
 
-      expect(permissionQueue.getPermission(requestId)).toBeDefined();
+      expect(pendingById(requestId)).toBeDefined();
     });
 
     it('refuses to resolve a request belonging to another agent', async () => {
@@ -1210,7 +1211,7 @@ describe('agent-handlers', () => {
       );
 
       expect(result).toEqual({ status: 'rejected', reason: 'agent_mismatch' });
-      expect(permissionQueue.getPermission(requestId)).toBeDefined();
+      expect(pendingById(requestId)).toBeDefined();
       permissionQueue.resolvePermission(requestId, 'deny');
       await expect(decision).resolves.toBe('deny');
     });
@@ -1223,7 +1224,7 @@ describe('agent-handlers', () => {
       );
 
       expect(result).toEqual({ status: 'rejected', reason: 'unknown_agent' });
-      expect(permissionQueue.getPermission(requestId)).toBeDefined();
+      expect(pendingById(requestId)).toBeDefined();
     });
 
     it('refuses an unknown request id', async () => {

@@ -19,6 +19,7 @@
  */
 
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
+import { readThen } from '../../../hooks/useRead';
 import { createPortal } from 'react-dom';
 import type { Agent } from '../../../../shared/types';
 import type { AgentGrantsView, GrantChangeMode } from '../../../../shared/agent-grant-changes';
@@ -55,14 +56,9 @@ function useDispatcherGrants(state: DispatcherState | null, enabled: boolean) {
   const id = state?.agentId ?? null;
   useEffect(() => {
     if (!enabled || !path || !id) return;
-    let alive = true;
     setFailed(false);
-    Promise.resolve().then(() => window.clubhouse.agent.getGrants(path, id)).then(
-      (next) => { if (alive) setView(next); },
-      // telemetry-exempt: the card says it couldn't read them; Permissions offers to try again.
-      () => { if (alive) setFailed(true); },
-    );
-    return () => { alive = false; };
+    // When it fails, the card says it couldn't read them; Permissions offers to try again.
+    return readThen(() => window.clubhouse.agent.getGrants(path, id), setView, () => setFailed(true));
   }, [enabled, path, id, nonce]);
   const reload = useCallback(() => setNonce((n) => n + 1), []);
   return { view, setView, failed, reload, path, id };

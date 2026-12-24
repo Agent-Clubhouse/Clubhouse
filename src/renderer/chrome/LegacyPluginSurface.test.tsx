@@ -10,7 +10,6 @@ vi.mock('../panels/PluginContentView', () => ({
 }));
 vi.mock('../plugins/plugin-loader', () => ({ getActiveContext: () => ({}) }));
 vi.mock('../plugins/plugin-api-factory', () => ({ createPluginAPI: () => ({}) }));
-vi.mock('../plugins/plugin-context', () => ({ PluginAPIProvider: ({ children }: { children: ReactNode }) => <>{children}</> }));
 const tab = { id: 'notes', label: 'Notes', mode: 'project' as const, layout: 'sidebar-content' as const };
 afterEach(() => { cleanup(); usePluginStore.setState({ modules: {} }); });
 

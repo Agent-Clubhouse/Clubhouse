@@ -21,6 +21,7 @@ import { isVoiceEnabled, resolveVoiceKey, type VoiceApiKey } from './voice-crede
 import { LIVE_REDACTED, redactLiveText } from './live-redaction';
 import type { VoiceEvent } from './backend';
 import { VOICE_TRANSCRIPT_MAX_TURNS, VOICE_TRANSCRIPT_MAX_TURN_CHARS, type VoiceTranscriptTurn } from '../../../shared/voice';
+import { listenerSet } from '../../util/listener-set';
 
 const NS = 'voice:bridge';
 
@@ -89,7 +90,8 @@ const MAX_HANDOFF_OPEN_REQUESTS = 20;
 const MAX_HANDOFF_UNSPOKEN_ITEMS = 10;
 const MAX_HANDOFF_UNSPOKEN_ITEM_CHARS = 400;
 
-function sanitizeRequestIds(ids: readonly string[] | undefined): string[] {
+/** The request ids that are safe to show an agent, each once and bounded. */
+export function sanitizeRequestIds(ids: readonly string[] | undefined): string[] {
   if (!Array.isArray(ids) || !ids.length) return [];
   const seen = new Set<string>();
   const out: string[] = [];
@@ -103,7 +105,8 @@ function sanitizeRequestIds(ids: readonly string[] | undefined): string[] {
   return out;
 }
 
-function redactUnspokenItems(items: readonly string[] | undefined, red: (text: string) => string): string[] {
+/** Unspoken updates redacted, each on one line, and bounded. */
+export function redactUnspokenItems(items: readonly string[] | undefined, red: (text: string) => string = redactTranscriptText): string[] {
   if (!Array.isArray(items) || !items.length) return [];
   const out: string[] = [];
   for (const raw of items) {
@@ -153,7 +156,6 @@ export function redactCallLog(log: VoiceCallLog): VoiceCallLog {
     prev = { ...turn };
     merged.push(prev);
   }
-  const turns: VoiceCallTurn[] = merged.map((t) => ({ ...t, text: red(t.text) }));
   const openRequestIds = sanitizeRequestIds(log.openRequestIds);
   const unspokenTellUserUpdates = redactUnspokenItems(log.unspokenTellUserUpdates, red);
   return {
@@ -161,14 +163,16 @@ export function redactCallLog(log: VoiceCallLog): VoiceCallLog {
     startedAt: String(log.startedAt),
     endedAt: String(log.endedAt),
     endReason: String(log.endReason),
-    turns,
+    turns: merged.map((t) => ({ ...t, text: red(t.text) })),
     ...(log.unspokenUpdates && Number.isSafeInteger(log.unspokenUpdates) && log.unspokenUpdates > 0 ? { unspokenUpdates: log.unspokenUpdates } : {}),
     ...(openRequestIds.length > 0 ? { openRequestIds } : {}),
     ...(unspokenTellUserUpdates.length > 0 ? { unspokenTellUserUpdates } : {}),
   };
 }
 
-const sinks = new Set<(log: VoiceCallLog) => void>();
+const sinks = listenerSet<[log: VoiceCallLog]>((err) => {
+  appLog(NS, 'warn', 'Voice call log listener failed', { meta: { kind: err instanceof Error ? err.name : typeof err } });
+});
 
 /**
  * Where a live call's transcript so far is kept, so a crash or a quit that
@@ -204,10 +208,7 @@ function journalSafely(run: (j: VoiceCallJournal) => void): void {
  * Told once per call that ended with something said, while voice is on. The
  * log is unredacted: the sink must call redactCallLog before keeping or showing it.
  */
-export function onVoiceCallLog(sink: (log: VoiceCallLog) => void): () => void {
-  sinks.add(sink);
-  return () => { sinks.delete(sink); };
-}
+export const onVoiceCallLog = sinks.on;
 
 /** How soon, at most this often, words heard on a live call reach whoever is showing them. */
 export const LIVE_TRANSCRIPT_EVERY_MS = 250;
@@ -228,9 +229,9 @@ export function watchLiveTranscript(callId: string, watcher: LiveTranscriptWatch
   return live.get(callId)?.watch(watcher) ?? (() => undefined);
 }
 
-/** A live call's latest turns now, redacted. Empty for a call that isn't live (or a log that is off). */
-export function liveTranscriptTurns(callId: string): VoiceTranscriptTurn[] {
-  return live.get(callId)?.currentTurns() ?? [];
+interface Utterance {
+  began: number;
+  turn: VoiceCallTurn | null;
 }
 
 /**
@@ -250,7 +251,7 @@ export class CallTranscriptRecorder {
    * can land after the reply they prompted; the id places them by when the
    * person started, and keeps one utterance's deltas in one turn.
    */
-  private readonly utterances = new Map<string, { began: number; turn: VoiceCallTurn | null }>();
+  private readonly utterances = new Map<string, Utterance>();
   private readonly startedAt: string;
   private chars = 0;
   private cut = false;
@@ -286,16 +287,24 @@ export class CallTranscriptRecorder {
     if (this.done) return;
     if (event.type === 'speech_started') {
       this.breakNext = true;
-      if (event.utterance !== undefined && !this.utterances.has(event.utterance)) {
-        if (this.utterances.size >= UTTERANCES_MAX) this.utterances.delete(this.utterances.keys().next().value as string);
-        this.utterances.set(event.utterance, { began: deps.now().getTime(), turn: null });
-      }
+      if (event.utterance !== undefined) this.utterance(event.utterance);
       return;
     }
     if (event.type !== 'transcript' || typeof event.delta !== 'string' || !event.delta) return;
     this.add(event.speaker === 'voice' ? 'voice' : 'person', event.delta, event.utterance);
     this.journalIfDue();
     this.tellSoon();
+  }
+
+  /** What is known of an utterance. One not seen before begins now. */
+  private utterance(id: string): Utterance {
+    let known = this.utterances.get(id);
+    if (!known) {
+      if (this.utterances.size >= UTTERANCES_MAX) this.utterances.delete(this.utterances.keys().next().value as string);
+      known = { began: deps.now().getTime(), turn: null };
+      this.utterances.set(id, known);
+    }
+    return known;
   }
 
   watch(watcher: LiveTranscriptWatcher): () => void {
@@ -323,11 +332,6 @@ export class CallTranscriptRecorder {
       // telemetry-exempt: display only; the call and its log go on. Only the error's kind is logged.
       appLog(NS, 'warn', 'Voice live transcript failed', { meta: { kind: err instanceof Error ? err.name : typeof err } });
     }
-  }
-
-  /** The latest turns, redacted, as a watcher would get them. */
-  currentTurns(): VoiceTranscriptTurn[] {
-    return this.done ? [] : this.latestTurns();
   }
 
   private latestTurns(): VoiceTranscriptTurn[] {
@@ -382,13 +386,7 @@ export class CallTranscriptRecorder {
       return;
     }
     if (utterance !== undefined) {
-      let known = this.utterances.get(utterance);
-      if (!known) {
-        // No start was seen: it began when its words came.
-        if (this.utterances.size >= UTTERANCES_MAX) this.utterances.delete(this.utterances.keys().next().value as string);
-        known = { began: deps.now().getTime(), turn: null };
-        this.utterances.set(utterance, known);
-      }
+      const known = this.utterance(utterance);
       if (known.turn) known.turn.text += delta;
       else known.turn = this.open('person', delta, known.began);
       this.breakNext = false;
@@ -435,22 +433,17 @@ export class CallTranscriptRecorder {
  * The voice service's whole hook: follow a session, and at its end hand the
  * call to the listeners on a later tick, so the end path does no work for
  * it. Storage redacts the call once (redactCallLog) before it is written or
- * shown to the summary helper. Neither callback throws. `startedAt` is the
- * start the log will carry, so the call's memory page can be named before it
- * ends.
+ * shown to the summary helper. Neither callback throws.
  */
 export function followCall(callId: string): {
-  startedAt: string;
   onEvent: (event: VoiceEvent) => void;
   onEnded: (reason: string) => void;
   setUnspokenUpdates: (count: number) => void;
   setHandoffContext: (context: { openRequestIds?: readonly string[]; unspokenTellUserUpdates?: readonly string[] } | undefined) => void;
 } {
-  const now = deps.now();
-  const recorder = deps.enabled() ? new CallTranscriptRecorder(callId, now) : null;
+  const recorder = deps.enabled() ? new CallTranscriptRecorder(callId) : null;
   if (recorder) live.set(callId, recorder);
   return {
-    startedAt: now.toISOString(),
     onEvent: (event) => { recorder?.onEvent(event); },
     setUnspokenUpdates: (count) => { recorder?.setUnspokenUpdates(count); },
     setHandoffContext: (context) => { recorder?.setHandoffContext(context); },
@@ -466,14 +459,7 @@ export function followCall(callId: string): {
       // Every end (hang-up, the other end, an error, the window leaving, a quit) comes through here.
       // The sink stores it and then drops the journal; a crash before then leaves the journal for the next start.
       journalSafely((j) => j.save(log));
-      setImmediate(() => {
-        for (const sink of sinks) {
-          try { sink(log); } catch (err) {
-            // telemetry-exempt: a listener's failure is logged by kind; the others still get the call.
-            appLog(NS, 'warn', 'Voice call log listener failed', { meta: { kind: err instanceof Error ? err.name : typeof err } });
-          }
-        }
-      });
+      setImmediate(() => sinks.emit(log));
     },
   };
 }

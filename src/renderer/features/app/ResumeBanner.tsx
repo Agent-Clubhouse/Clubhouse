@@ -83,6 +83,8 @@ const CARD_STATUS: Record<ResumeStatus, [NoticeTone, string]> = {
   timed_out: ['warning', 'Needs you'],
 };
 
+const offersResume = (status: ResumeStatus) => status === 'manual' || status === 'timed_out' || status === 'failed';
+
 export function ResumeBanner({ sessions, onManualResume, onDismiss, variant = 'bar' }: ResumeBannerProps) {
   const allSucceeded = sessions.length > 0 && sessions.every((s) => s.status === 'resumed');
 
@@ -116,7 +118,7 @@ export function ResumeBanner({ sessions, onManualResume, onDismiss, variant = 'b
                   <span className={`w-2 h-2 rounded-full flex-shrink-0 ${NOTICE_DOT[tone]}`} aria-hidden="true" />
                   <span className="min-w-0 truncate text-ctp-text">{s.agentName}</span>
                   <span className="flex-shrink-0">{word}</span>
-                  {(s.status === 'manual' || s.status === 'timed_out' || s.status === 'failed') && (
+                  {offersResume(s.status) && (
                     <Button kind="ghost" className="ml-auto !h-6" onClick={() => onManualResume(s.agentId)}>
                       {s.status === 'manual' ? 'Resume' : 'Retry'}
                     </Button>
@@ -155,27 +157,18 @@ export function ResumeBanner({ sessions, onManualResume, onDismiss, variant = 'b
           <span className="text-ctp-text font-medium">{s.agentName}</span>
           {s.status === 'resuming' && <span className="text-ctp-subtext0">resuming...</span>}
           {s.status === 'resumed' && <span className="text-ctp-green/60">resumed</span>}
-          {s.status === 'manual' && (
-            <button
-              onClick={() => onManualResume(s.agentId)}
-              className="px-2 py-0.5 rounded-md bg-ctp-peach/15 border border-ctp-peach/30 text-ctp-peach
-                hover:bg-ctp-peach/25 transition-colors cursor-pointer font-medium"
-            >
-              Resume
-            </button>
-          )}
           {s.status === 'failed' && (
             <span className="px-2 py-0.5 rounded-md bg-ctp-red/10 border border-ctp-red/20 text-ctp-red">
               {s.error || 'Failed'}
             </span>
           )}
-          {(s.status === 'timed_out' || s.status === 'failed') && (
+          {offersResume(s.status) && (
             <button
               onClick={() => onManualResume(s.agentId)}
               className="px-2 py-0.5 rounded-md bg-ctp-peach/15 border border-ctp-peach/30 text-ctp-peach
                 hover:bg-ctp-peach/25 transition-colors cursor-pointer font-medium"
             >
-              Retry
+              {s.status === 'manual' ? 'Resume' : 'Retry'}
             </button>
           )}
         </div>

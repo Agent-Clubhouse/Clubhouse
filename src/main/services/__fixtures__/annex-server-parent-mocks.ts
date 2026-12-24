@@ -320,7 +320,6 @@ vi.mock('../annex-peers', async (importOriginal) => ({
   listPeers: vi.fn(() => []),
   listPeersForDisplay: vi.fn().mockReturnValue([]),
   removePeer: vi.fn(),
-  removeAllPeers: vi.fn(),
   assertPairingStoreWritable: vi.fn(),
   assertSavedPairingCurrent: vi.fn(),
   removePeerIfCurrent: vi.fn().mockReturnValue('not-removed'),
@@ -336,7 +335,6 @@ vi.mock('../annex-event-bus', () => ({
   onPtyData: vi.fn(() => () => {}),
   onHookEvent: vi.fn(() => () => {}),
   onPtyExit: vi.fn(() => () => {}),
-  onAgentSpawned: vi.fn(() => () => {}),
   onGroupProjectChanged: vi.fn().mockReturnValue(() => {}),
   onBulletinMessage: vi.fn().mockReturnValue(() => {}),
   emitGroupProjectChanged: vi.fn(),
@@ -449,8 +447,6 @@ vi.mock('../../util/ipc-broadcast', () => ({
   broadcastToAllWindows: (...args: unknown[]) => mockBroadcastToAllWindows(...args),
 }));
 vi.mock('../annex-project-files', async original => ({ ...(await original<typeof import('../annex-project-files')>()), projectFileOperation: vi.fn() }));
-const soundImportFixture = vi.hoisted(() => ({ capabilities: vi.fn(), catalog: vi.fn(), review: vi.fn(), commit: vi.fn(), status: vi.fn(), requireSupported: vi.fn(), receive: vi.fn() }));
-vi.mock('../sound-pack-import-host', () => ({ soundPackImportHost: () => ({ ...soundImportFixture, operations: soundImportFixture }) }));
 const agentHelperTemplateFixture = vi.hoisted(() => ({ read: vi.fn(), admit: vi.fn(), submit: vi.fn(), status: vi.fn() }));
 vi.mock('../annex-agent-helper-template-host', () => ({ annexAgentHelperTemplates: agentHelperTemplateFixture }));
 const hostPickFixture = vi.hoisted(() => ({
@@ -509,7 +505,6 @@ export {
   mockBonjour,
   rolesView,
   mockBroadcastToAllWindows,
-  soundImportFixture,
   agentHelperTemplateFixture,
   hostPickFixture,
   availabilityRoute,

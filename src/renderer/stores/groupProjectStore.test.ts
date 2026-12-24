@@ -15,7 +15,6 @@ vi.stubGlobal('window', {
       create: vi.fn(),
       update: vi.fn(),
       delete: vi.fn(),
-      postBulletinMessage: vi.fn(),
       onChanged: mockOnChanged,
       getOperations: mockGetOperations,
       onOperationsChanged: mockOnOperationsChanged,

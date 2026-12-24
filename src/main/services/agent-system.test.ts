@@ -106,7 +106,6 @@ const mockGetDurableConfig = vi.fn(() => null);
 const mockAddSessionEntry = vi.fn();
 const mockUpdateSessionId = vi.fn(async () => {});
 const mockGetSessionHistory = vi.fn(async (): Promise<Array<{ sessionId: string; startedAt: string; lastActiveAt: string }>> => []);
-const mockRemoveSessionEntries = vi.fn(async () => {});
 const mockContextWindowForLaunch = vi.fn();
 vi.mock('./context-window', () => ({
   contextWindowForLaunch: (...args: unknown[]) => mockContextWindowForLaunch(...args),
@@ -119,7 +118,6 @@ vi.mock('./provider-profiles-removed', () => ({ removedProfileStateDirs: (id: st
 vi.mock('./agent-config', () => ({
   initializeDurableProject: vi.fn(async () => {}),
   getSessionHistory: (...args: unknown[]) => mockGetSessionHistory(...(args as [])),
-  removeSessionEntries: (...args: unknown[]) => mockRemoveSessionEntries(...(args as [])),
   getDurableConfig: (...args: unknown[]) => mockGetDurableConfig(...args),
   peekCachedDurableConfig: () => mockGetDurableConfig(),
   addSessionEntry: (...args: unknown[]) => mockAddSessionEntry(...args),
@@ -171,11 +169,6 @@ vi.mock('./managed-agents', () => ({
   deliverForSpawn: (...args: unknown[]) => mockDeliverForSpawn(...(args as [])),
   quickLaunchFor: (...args: unknown[]) => mockQuickLaunchFor(...args),
 }));
-// The automatic switch to managed (D59): null starts the agent as it is. auto-migrate.test covers the switch.
-const mockMigrateAtSpawn = vi.fn(async (..._args: unknown[]): Promise<unknown> => null);
-vi.mock('./managed-agents/auto-migrate', () => ({
-  migrateAtSpawn: (...args: unknown[]) => mockMigrateAtSpawn(...args),
-}));
 
 vi.mock('./agent-mcp-servers', () => ({
   resolveProjectMcpServers: vi.fn(async () => ({})),
@@ -206,12 +199,12 @@ vi.mock('./log-service', () => ({
 
 // Mock orchestrators/shared so we can control wrapper validation outcomes
 const mockApplyLaunchWrapper = vi.fn(
-  (_cfg: unknown, _id: string, binary: string, args: string[], _mcpIds?: string[], _mcpConfigs?: unknown) => ({ binary: '/wrapped/bin', args: ['--wrap', ...args] }),
+  (_cfg: unknown, _id: string, args: string[], _mcpIds?: string[], _mcpConfigs?: unknown) => ({ binary: '/wrapped/bin', args: ['--wrap', ...args] }),
 );
-const mockValidateWrapperConfig = vi.fn(() => ({ ok: true as const }));
+const mockWrapperProblem = vi.fn((..._args: unknown[]): string | undefined => undefined);
 vi.mock('../orchestrators/shared', () => ({
   applyLaunchWrapper: (...args: unknown[]) => mockApplyLaunchWrapper(...args),
-  validateWrapperConfig: (...args: unknown[]) => mockValidateWrapperConfig(...(args as [unknown, string, { isPluginEnabled: (id: string) => boolean }])),
+  wrapperProblem: (...args: unknown[]) => mockWrapperProblem(...args),
 }));
 
 // Mock ipc-broadcast — track AGENT_AWOKE/AGENT_WAKING/etc. broadcasts so tests
@@ -222,7 +215,6 @@ const mockBroadcastToAllWindows = vi.fn();
 vi.mock('../util/ipc-broadcast', () => ({ onWindowBroadcast: () => () => {},
   broadcastToAllWindows: (...args: unknown[]) => mockBroadcastToAllWindows(...args),
   setChannelPolicy: vi.fn(),
-  clearChannelPolicy: vi.fn(),
   clearAllPolicies: vi.fn(),
   flushAllPending: vi.fn(),
   pendingCount: vi.fn(() => 0),
@@ -355,7 +347,6 @@ vi.mock('../orchestrators', () => ({
   isHookCapable: vi.fn((p: any) => p.getCapabilities().hooks && typeof p.writeHooksConfig === 'function'),
   isHeadlessCapable: vi.fn((p: any) => p.getCapabilities().headless && typeof p.buildHeadlessCommand === 'function'),
   isSessionCapable: vi.fn((p: any) => p.getCapabilities().sessionResume && typeof p.listSessions === 'function'),
-  isAgentFileCapable: vi.fn((p: any) => typeof p.buildAgentFileArgs === 'function'),
 }));
 
 // Per-orchestrator hook server gating. Defaults to enabled so existing
@@ -847,8 +838,6 @@ describe('agent-system', () => {
           ['resume', {}, { resume: true }],
           ['session', {}, { sessionId: 'another' }],
           ['system prompt', {}, { systemPrompt: 'different' }],
-          ['turn limit', {}, { maxTurns: 3 }],
-          ['budget', {}, { maxBudgetUsd: 1 }],
           ['project path', {}, { projectPath: '/other' }],
           ['working directory', {}, { cwd: '/other' }],
           ['missing working directory', {}, { cwd: '' }],
@@ -1484,8 +1473,8 @@ describe('agent-system', () => {
 
       it('skip the CLI\'s permission check for the chat alone: the internal handoff and voice-context tools, in chat and the terminal', async () => {
         await dispatcherStart('/dispatcher-chat-folder');
-        expect(mockTryStartChatAgent.mock.calls.at(-1)![0].preapprovedClubhouseTools).toEqual(['start_work', 'tell_user', 'voice_call_context', 'voice_offer_floor']);
-        expect(mockProvider.buildSpawnCommand.mock.calls.at(-1)![0].allowedTools).toEqual(['mcp__clubhouse__start_work', 'mcp__clubhouse__tell_user', 'mcp__clubhouse__voice_call_context', 'mcp__clubhouse__voice_offer_floor']);
+        expect(mockTryStartChatAgent.mock.calls.at(-1)![0].preapprovedClubhouseTools).toEqual(['start_work', 'tell_user', 'voice_call_context']);
+        expect(mockProvider.buildSpawnCommand.mock.calls.at(-1)![0].allowedTools).toEqual(['mcp__clubhouse__start_work', 'mcp__clubhouse__tell_user', 'mcp__clubhouse__voice_call_context']);
       });
 
       it('preapproves only voice_call_context for the durable Dispatcher controller in its own folder (#5929)', async () => {
@@ -4464,51 +4453,12 @@ describe('agent-system', () => {
       expect(mockDeliverForSpawn).toHaveBeenCalledTimes(1);
     });
 
-    it('switches a legacy-configured agent to managed before anything is written, and starts it as managed (D59)', async () => {
-      mockDeliverForSpawn.mockClear();
-      mockMigrateAtSpawn.mockClear();
-      const legacy = { id: 'agent-1', name: 'agent-1', worktreePath: '/project/.clubhouse/agents/agent-1' };
-      const managedConfig = { ...legacy, managed: { version: 1, blocks: ['agent-1-notes'], skills: [], mcps: [] } };
-      mockGetDurableConfig.mockReturnValue(legacy);
-      mockMigrateAtSpawn.mockImplementationOnce(async () => {
-        // Nothing has been written into its folder yet.
-        expect(mockDeliverForSpawn).not.toHaveBeenCalled();
-        mockGetDurableConfig.mockReturnValue(managedConfig);
-        return managedConfig;
-      });
-      await spawnAgent({ agentId: 'agent-1', projectPath: '/project', cwd: '/project', kind: 'durable' });
-      expect(mockMigrateAtSpawn).toHaveBeenCalledWith('/project', expect.objectContaining({ id: 'agent-1' }));
-      expect(mockDeliverForSpawn).toHaveBeenCalledWith('/project', managedConfig, expect.objectContaining({ id: 'claude-code' }));
-
-      // The next start is an ordinary managed one: no switch.
-      mockMigrateAtSpawn.mockClear();
-      mockDeliverForSpawn.mockClear();
-      await spawnAgent({ agentId: 'agent-1', projectPath: '/project', cwd: '/project', kind: 'durable' });
-      expect(mockMigrateAtSpawn).not.toHaveBeenCalled();
-      expect(mockDeliverForSpawn).toHaveBeenCalledTimes(1);
-    });
-
-    it('starts the agent on the files in its folder when the switch fails or does not apply (D59, #2901)', async () => {
-      mockDeliverForSpawn.mockClear();
-      mockMigrateAtSpawn.mockClear();
-      mockGetDurableConfig.mockReturnValue({ id: 'agent-1', name: 'agent-1', worktreePath: '/project/.clubhouse/agents/agent-1' });
-      await spawnAgent({ agentId: 'agent-1', projectPath: '/project', cwd: '/project', kind: 'durable' });
-      expect(mockMigrateAtSpawn).toHaveBeenCalledTimes(1);
-      expect(mockDeliverForSpawn).not.toHaveBeenCalled();
-      expect(mockPtySpawn).toHaveBeenCalled();
-    });
-
-    it('never asks to switch a quick agent', async () => {
-      mockMigrateAtSpawn.mockClear();
-      await spawnAgent({ agentId: 'agent-1', projectPath: '/project', cwd: '/project', kind: 'quick' });
-      expect(mockMigrateAtSpawn).not.toHaveBeenCalled();
-    });
-
     it('does nothing for an agent that is not managed', async () => {
       mockDeliverForSpawn.mockClear();
       mockGetDurableConfig.mockReturnValue({ id: 'agent-1', name: 'agent-1', worktreePath: '/project/.clubhouse/agents/agent-1' });
       await spawnAgent({ agentId: 'agent-1', projectPath: '/project', cwd: '/project', kind: 'durable' });
       expect(mockDeliverForSpawn).not.toHaveBeenCalled();
+      expect(mockPtySpawn).toHaveBeenCalled();
     });
   });
 
@@ -4819,9 +4769,9 @@ describe('agent-system', () => {
 
     beforeEach(() => {
       mockReadLaunchWrapper.mockReturnValue(wrapperCfg);
-      mockValidateWrapperConfig.mockReturnValue({ ok: true });
+      mockWrapperProblem.mockReturnValue(undefined);
       mockApplyLaunchWrapper.mockImplementation(
-        (_cfg: unknown, _id: string, binary: string, args: string[]) => ({ binary: '/wrapped/bin', args: ['--wrap', ...args] }),
+        (_cfg: unknown, _id: string, args: string[]) => ({ binary: '/wrapped/bin', args: ['--wrap', ...args] }),
       );
     });
 
@@ -4837,7 +4787,7 @@ describe('agent-system', () => {
         kind: 'durable',
       });
 
-      expect(mockValidateWrapperConfig).toHaveBeenCalled();
+      expect(mockWrapperProblem).toHaveBeenCalled();
       expect(mockApplyLaunchWrapper).toHaveBeenCalled();
       expect(mockPtySpawn).toHaveBeenCalledWith(
         'agent-wrap-ok',
@@ -4851,7 +4801,7 @@ describe('agent-system', () => {
     });
 
     it('skips wrapping and omits wrapper env when validation fails (PTY)', async () => {
-      mockValidateWrapperConfig.mockReturnValue({ ok: false, reason: 'wrapper binary is not available on PATH' });
+      mockWrapperProblem.mockReturnValue('wrapper binary is not available on PATH');
 
       await spawnAgent({
         agentId: 'agent-wrap-skip',
@@ -4889,7 +4839,7 @@ describe('agent-system', () => {
           outputKind: 'stream-json' as const,
         }),
       );
-      mockValidateWrapperConfig.mockReturnValue({ ok: false, reason: 'wrapper plugin foo is not enabled' });
+      mockWrapperProblem.mockReturnValue('wrapper binary is not available on PATH');
 
       await spawnAgent({
         agentId: 'headless-wrap-skip',
@@ -4910,7 +4860,7 @@ describe('agent-system', () => {
         (c) => c[1] === 'warn' && typeof c[2] === 'string' && c[2].includes('Skipping wrapper'),
       );
       expect(warnCall).toBeDefined();
-      expect(warnCall![2]).toContain('not enabled');
+      expect(warnCall![2]).toContain('not available on PATH');
 
       delete (mockProvider as any).buildHeadlessCommand;
     });
@@ -4930,7 +4880,6 @@ describe('agent-system', () => {
       expect(mockApplyLaunchWrapper).toHaveBeenCalledWith(
         wrapperCfg,
         'claude-code',
-        expect.any(String),
         expect.any(Array),
         ['my-mcp'],
         testConfigs,
@@ -5000,23 +4949,19 @@ describe('listSessions: saved ids the CLI store lacks (#2156)', () => {
     const sessions = await listSessions('/project', 'durable_cp', 'codex-cli');
 
     expect(sessions.map((s) => s.sessionId).sort()).toEqual(['real-1', 'unknown-1']);
-    expect(mockRemoveSessionEntries).not.toHaveBeenCalled();
   });
 
-  it('prunes nothing when the store can\'t tell (no store where it looked)', async () => {
+  it('lists every entry when the store can\'t tell (no store where it looked)', async () => {
     sessionCapable(mockCodexProvider);
-    mockRemoveSessionEntries.mockClear();
     mockGetDurableConfig.mockResolvedValue({ id: 'durable_cp', orchestrator: 'codex-cli' });
     mockGetSessionHistory.mockResolvedValue([entry('a-1'), entry('b-1')]);
     (mockCodexProvider as Record<string, unknown>).hasSession = vi.fn(async () => undefined);
     const sessions = await listSessions('/project', 'durable_cp', 'codex-cli');
     expect(sessions.map((s) => s.sessionId).sort()).toEqual(['a-1', 'b-1']);
-    expect(mockRemoveSessionEntries).not.toHaveBeenCalled();
   });
 
-  it('leaves another CLI\'s sessions out without pruning them, whether or not this CLI has a store (#2593)', async () => {
+  it('leaves another CLI\'s sessions out, whether or not this CLI has a store (#2593)', async () => {
     sessionCapable(mockCodexProvider);
-    mockRemoveSessionEntries.mockClear();
     mockGetDurableConfig.mockResolvedValue({ id: 'durable_cp', orchestrator: 'codex-cli' });
     mockGetSessionHistory.mockResolvedValue([{ ...entry('claude-1'), orchestrator: 'claude-code' }, { ...entry('codex-1'), orchestrator: 'codex-cli' }]);
     (mockCodexProvider as Record<string, unknown>).hasSession = vi.fn(async (id: string) => id === 'codex-1');
@@ -5024,52 +4969,15 @@ describe('listSessions: saved ids the CLI store lacks (#2156)', () => {
     const sessions = await listSessions('/project', 'durable_cp', 'codex-cli');
 
     expect(sessions.map((s) => s.sessionId)).toEqual(['codex-1']);
-    expect(mockRemoveSessionEntries).not.toHaveBeenCalled();
   });
 
-  it('hides unavailable entries without pruning saved history, including removed provider profiles (#2749)', async () => {
+  it('lists every entry that exists', async () => {
     sessionCapable(mockCodexProvider);
-    mockRemoveSessionEntries.mockClear();
-    mockGetDurableConfig.mockResolvedValue({ id: 'durable_cp', orchestrator: 'codex-cli' });
-    mockGetSessionHistory.mockResolvedValue([entry('old-profile-1'), entry('dead-1'), entry('real-1')]);
-    (mockCodexProvider as Record<string, unknown>).hasSession = vi.fn(async (id: string) => id === 'real-1');
-    const inStore = vi.fn(async (id: string, dir: string) => dir === '/old/codex-home' && id === 'old-profile-1');
-    (mockCodexProvider as Record<string, unknown>).hasSessionInStore = inStore;
-    mockRemovedProfileStateDirs.mockResolvedValue(['/old/codex-home']);
-    try {
-      const sessions = await listSessions('/project', 'durable_cp', 'codex-cli');
-      expect(sessions.map((s) => s.sessionId)).toEqual(['real-1']);
-      expect(mockRemoveSessionEntries).not.toHaveBeenCalled();
-      expect(mockRemovedProfileStateDirs).toHaveBeenCalledWith('codex-cli');
-    } finally {
-      mockRemovedProfileStateDirs.mockResolvedValue([]);
-    }
-  });
-
-  it('keeps an entry when a removed profile\'s store can\'t be read (#2749)', async () => {
-    sessionCapable(mockCodexProvider);
-    mockRemoveSessionEntries.mockClear();
-    mockGetDurableConfig.mockResolvedValue({ id: 'durable_cp', orchestrator: 'codex-cli' });
-    mockGetSessionHistory.mockResolvedValue([entry('old-profile-1')]);
-    (mockCodexProvider as Record<string, unknown>).hasSession = vi.fn(async () => false);
-    (mockCodexProvider as Record<string, unknown>).hasSessionInStore = vi.fn(async () => undefined);
-    mockRemovedProfileStateDirs.mockResolvedValue(['/old/codex-home']);
-    try {
-      await listSessions('/project', 'durable_cp', 'codex-cli');
-      expect(mockRemoveSessionEntries).not.toHaveBeenCalled();
-    } finally {
-      mockRemovedProfileStateDirs.mockResolvedValue([]);
-    }
-  });
-
-  it('prunes nothing when every entry exists', async () => {
-    sessionCapable(mockCodexProvider);
-    mockRemoveSessionEntries.mockClear();
     mockGetDurableConfig.mockResolvedValue({ id: 'durable_cp', orchestrator: 'codex-cli' });
     mockGetSessionHistory.mockResolvedValue([entry('real-1')]);
     (mockCodexProvider as Record<string, unknown>).hasSession = vi.fn(async () => true);
-    await listSessions('/project', 'durable_cp', 'codex-cli');
-    expect(mockRemoveSessionEntries).not.toHaveBeenCalled();
+    const sessions = await listSessions('/project', 'durable_cp', 'codex-cli');
+    expect(sessions.map((s) => s.sessionId)).toEqual(['real-1']);
   });
 });
 
@@ -5458,13 +5366,13 @@ describe('runtime preference from the launch plan (#5462)', () => {
     const { planned, route } = watchInstallation();
     mockTryStartChatAgent.mockResolvedValue('chat');
     for (const extra of [{}, { orchestrator: '' }]) {
-      use(chat, { 'claude-code': { mode: 'terminal', driver: 'claude_stream_json' } });
+      use(chat, { 'claude-code': { mode: 'terminal', driver: 'claude_agent_sdk' } });
       save({}, runtimeMode);
       planned.length = 0; route.mockClear();
       await start(extra);
       expect(planned).toStrictEqual([{ runtime: { mode }, settingsReads: 0 }]);
       // Once the CLI is resolved, its own setting counts.
-      expect(route.mock.calls).toStrictEqual([['claude-code', chat ? { mode: routed, driver: 'claude_stream_json' } : { mode: 'terminal' }, false]]);
+      expect(route.mock.calls).toStrictEqual([['claude-code', chat ? { mode: routed, driver: 'claude_agent_sdk' } : { mode: 'terminal' }, false]]);
     }
   });
 

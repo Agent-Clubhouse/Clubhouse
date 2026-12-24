@@ -2,7 +2,7 @@ import { createSettingsStore, type SettingsCommitPrecondition } from './settings
 import { readDisplaySettings, ownDisplayValue, displayInput, agentDisplayInput, type DisplayValue } from './display-settings';
 import type { FreeAgentPermissionMode } from '../../shared/types';
 import {
-  DEFAULT_ACCESS, accessForLegacyToggle, isAccessLevel, legacyLaunchFor, savedAccess, withAccess, isLegacyFreeAgent, type AccessLevel,
+  DEFAULT_ACCESS, accessForLegacyToggle, isAccessLevel, savedAccess, withAccess, isLegacyFreeAgent, type AccessLevel,
 } from '../../shared/agent-access';
 
 export type { FreeAgentPermissionMode };
@@ -63,11 +63,6 @@ export function accessForNewAgent(request: { access?: unknown; freeAgentMode?: b
   const base = getDefaultAccess();
   if (request.freeAgentMode === undefined) return base;
   return accessForLegacyToggle(base, request.freeAgentMode, getPermissionMode(projectPath));
-}
-
-/** The legacy launch pair for a level, keeping the old mode when Free Agent Mode is off. */
-export function launchForAccess(level: AccessLevel, projectPath?: string): { freeAgentMode: boolean; permissionMode: FreeAgentPermissionMode } {
-  return legacyLaunchFor(level, getPermissionMode(projectPath));
 }
 
 /** The Access a durable agent's quick agents start at: its quick agent defaults' level, else its own. */

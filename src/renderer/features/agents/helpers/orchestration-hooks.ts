@@ -20,7 +20,10 @@ import {
 import { useAgentStore } from '../../../stores/agentStore';
 import { useProjectStore } from '../../../stores/projectStore';
 import { useUIStore } from '../../../stores/uiStore';
+import { openSettingsPage } from '../../../stores/openSettingsPage';
 import { startRequestsFor, useHelperStartRequestStore } from '../../../stores/helperStartRequestStore';
+import { readThen, useRead } from '../../../hooks/useRead';
+import { useConfigList } from './useConfigList';
 import { sameProjectPath } from '../../../utils/project-path';
 import { isDispatcherProjectId } from '../../dispatcher/dispatcherStore';
 import { closeDispatcher, openDispatcher } from '../../dispatcher/dispatcherNav';
@@ -32,14 +35,11 @@ import { errorText } from '../../../../shared/error-text';
 export function useGlobalHelperCap(): { cap: number; loaded: boolean } {
   const [cap, setCap] = useState<number | null>(null);
   useEffect(() => {
-    let alive = true;
-    Promise.resolve().then(() => window.clubhouse.app.getOrchestrationSettings()).then(
-      (s) => { if (alive) setCap(s?.globalHelperCap ?? DEFAULT_GLOBAL_HELPER_CAP); },
+    const stop = readThen(() => window.clubhouse.app.getOrchestrationSettings(), (s) => setCap(s?.globalHelperCap ?? DEFAULT_GLOBAL_HELPER_CAP),
       // The default cap shows; saving still reports its own error.
-      () => { if (alive) setCap(DEFAULT_GLOBAL_HELPER_CAP); },
-    );
+      () => setCap(DEFAULT_GLOBAL_HELPER_CAP));
     const off = window.clubhouse.app.onOrchestrationSettingsChanged?.((s) => setCap(s.globalHelperCap));
-    return () => { alive = false; off?.(); };
+    return () => { stop(); off?.(); };
   }, []);
   return { cap: cap ?? DEFAULT_GLOBAL_HELPER_CAP, loaded: cap !== null };
 }
@@ -57,10 +57,7 @@ export function parseHelperCount(raw: string, ceiling: number): { value: number 
 
 /** Open Settings → Helpers, where the app-wide cap is set. */
 export function openHelpersSettings(): void {
-  const ui = useUIStore.getState();
-  if (ui.explorerTab !== 'settings') ui.toggleSettings();
-  ui.setSettingsContext('app');
-  ui.setSettingsSubPage('helpers');
+  openSettingsPage('helpers');
 }
 
 // ── Project agent configs ───────────────────────────────────────────────
@@ -83,25 +80,7 @@ export function useProjectAgentConfigs(projectPath: string | undefined, projectI
     .filter((a) => a.projectId === projectId && a.kind === 'durable')
     .map((a) => `${a.id}:${a.status}:${a.parentAgentId ?? ''}:${a.creationFailed ? 'f' : ''}`)
     .join(','));
-  const [configs, setConfigs] = useState<DurableAgentConfig[] | null>(null);
-  const [nonce, setNonce] = useState(0);
-  useEffect(() => {
-    if (!projectPath) return;
-    return window.clubhouse.agent.onConfigsChanged?.((changed) => {
-      if (sameProjectPath(changed, projectPath)) setNonce((n) => n + 1);
-    });
-  }, [projectPath]);
-  useEffect(() => {
-    if (!projectPath) { setConfigs(null); return; }
-    let alive = true;
-    Promise.resolve().then(() => window.clubhouse.agent.listDurable(projectPath)).then(
-      (list) => { if (alive) setConfigs(Array.isArray(list) ? list as DurableAgentConfig[] : []); },
-      // The cards say there are no helpers rather than break details.
-      () => { if (alive) setConfigs([]); },
-    );
-    return () => { alive = false; };
-  }, [projectPath, railKey, nonce]);
-  const reload = useCallback(() => setNonce((n) => n + 1), []);
+  const [configs, reload] = useConfigList<DurableAgentConfig>(projectPath, (path) => window.clubhouse.agent.listDurable(path), [railKey], sameProjectPath);
   return { configs, reload };
 }
 
@@ -111,24 +90,14 @@ export function useProjectAgentConfigs(projectPath: string | undefined, projectI
  * project (#2514). Null for a top-level agent and until loaded.
  */
 export function useHelperLink(agent: Agent, projectPath: string | undefined): { parentAgentId: string; parentProjectPath?: string; disposable: boolean; routing?: HelperRouting } | null {
-  const [link, setLink] = useState<{ id: string; parentAgentId?: string; parentProjectPath?: string; disposable: boolean; routing?: HelperRouting } | null>(null);
   const local = agent.kind === 'durable' && !!projectPath;
-  useEffect(() => {
-    if (!local || !projectPath) { setLink(null); return; }
-    let alive = true;
-    Promise.resolve().then(() => window.clubhouse.agent.getDurableConfig(projectPath, agent.id)).then(
-      (config: DurableAgentConfig | null | undefined) => {
-        if (alive) {
-          setLink({
-            id: agent.id, parentAgentId: config?.parentAgentId, parentProjectPath: config?.parentProjectPath || undefined, disposable: !!config?.disposable, routing: config?.routing,
-          });
-        }
-      },
-      // No helper header; the agent's view still works.
-      () => { if (alive) setLink(null); },
-    );
-    return () => { alive = false; };
-  }, [local, projectPath, agent.id, agent.parentAgentId, agent.parentProjectPath]);
+  // Without an answer there's no helper header; the agent's view still works.
+  const [link] = useRead(local, async () => {
+    const config: DurableAgentConfig | null | undefined = await window.clubhouse.agent.getDurableConfig(projectPath!, agent.id);
+    return {
+      id: agent.id, parentAgentId: config?.parentAgentId, parentProjectPath: config?.parentProjectPath || undefined, disposable: !!config?.disposable, routing: config?.routing,
+    };
+  }, null, [projectPath, agent.id, agent.parentAgentId, agent.parentProjectPath]);
   const loaded = link?.id === agent.id;
   const parentAgentId = (loaded ? link.parentAgentId : undefined) ?? (local ? agent.parentAgentId : undefined);
   if (!parentAgentId) return null;
@@ -163,14 +132,10 @@ export interface OrchestrationState {
   turnOff: TurnOffRequest | null;
   setPolicy: (patch: OrchestrationPolicyPatch) => Promise<boolean>;
   setOrchestrate: (on: boolean) => Promise<void>;
-  setCrossProjectHelpers: (on: boolean) => Promise<void>;
-  /** Null clears this agent's own switch, so it follows Settings > Smart selection. */
-  setAutoHelpers: (on: boolean | null) => Promise<void>;
-  /** "Connect to Dispatcher" (#2534). */
-  setConnectToDispatcher: (on: boolean) => Promise<void>;
+  /** Null for `autoHelpers` clears this agent's own switch, so it follows Settings > Smart selection. */
+  setHelperSwitch: (patch: Pick<OrchestrationPolicyPatch, 'crossProjectHelpers' | 'autoHelpers'>) => Promise<void>;
   /** The turn-off dialog finished; `policy` is the new one when it went off. */
   finishTurnOff: (policy?: ResolvedOrchestrationPolicy) => void;
-  reload: () => void;
 }
 
 /**
@@ -178,8 +143,6 @@ export interface OrchestrationState {
  * card and both Helpers settings pages.
  */
 export function useOrchestration(projectPath: string | undefined, agent: Pick<Agent, 'id' | 'name' | 'status'>): OrchestrationState {
-  const [policy, setPolicyState] = useState<ResolvedOrchestrationPolicy | null>(null);
-  const [access, setAccess] = useState<HelperAccessResolution | null>(null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [note, setNote] = useState<string | null>(null);
@@ -190,16 +153,10 @@ export function useOrchestration(projectPath: string | undefined, agent: Pick<Ag
   const agentRef = useRef(agent);
   agentRef.current = agent;
 
-  useEffect(() => {
-    if (!projectPath) { setPolicyState(null); return; }
-    let alive = true;
-    Promise.resolve().then(() => window.clubhouse.agent.getOrchestrationPolicy(projectPath, agent.id)).then(
-      (p) => { if (alive) setPolicyState(p ?? null); },
-      // The card shows orchestration as unavailable.
-      () => { if (alive) setPolicyState(null); },
-    );
-    return () => { alive = false; };
-  }, [projectPath, agent.id, nonce]);
+  // Null shows orchestration as unavailable.
+  const [policy, setPolicyState] = useRead<ResolvedOrchestrationPolicy | null>(
+    !!projectPath, () => window.clubhouse.agent.getOrchestrationPolicy(projectPath!, agent.id), null, [projectPath, agent.id, nonce],
+  );
 
   // The policy follows the agent's config, which can change from elsewhere.
   useEffect(() => {
@@ -211,17 +168,10 @@ export function useOrchestration(projectPath: string | undefined, agent: Pick<Ag
     return () => { offConfigs?.(); };
   }, [projectPath]);
 
-  // The ceiling follows the orchestrator's live level, so re-read as it starts and stops.
-  useEffect(() => {
-    if (!projectPath) { setAccess(null); return; }
-    let alive = true;
-    Promise.resolve().then(() => window.clubhouse.agent.resolveHelperAccess(projectPath, agent.id)).then(
-      (r) => { if (alive) setAccess(r ?? null); },
-      // The access row shows no ceiling line.
-      () => { if (alive) setAccess(null); },
-    );
-    return () => { alive = false; };
-  }, [projectPath, agent.id, running, policy?.access, nonce]);
+  // The ceiling follows the orchestrator's live level, so re-read as it starts and stops. Null shows no ceiling line.
+  const [access] = useRead<HelperAccessResolution | null>(
+    !!projectPath, () => window.clubhouse.agent.resolveHelperAccess(projectPath!, agent.id), null, [projectPath, agent.id, running, policy?.access, nonce],
+  );
 
   // Another agent's note or error never shows on this one.
   useEffect(() => { setNote(null); setError(null); setTurnOff(null); }, [agent.id]);
@@ -261,19 +211,9 @@ export function useOrchestration(projectPath: string | undefined, agent: Pick<Ag
     }
   }, [setPolicy]);
 
-  const setCrossProjectHelpers = useCallback(async (on: boolean) => {
+  const setHelperSwitch = useCallback<OrchestrationState['setHelperSwitch']>(async (patch) => {
     setNote(null);
-    await setPolicy({ crossProjectHelpers: on });
-  }, [setPolicy]);
-
-  const setAutoHelpers = useCallback(async (on: boolean | null) => {
-    setNote(null);
-    await setPolicy({ autoHelpers: on });
-  }, [setPolicy]);
-
-  const setConnectToDispatcher = useCallback(async (on: boolean) => {
-    setNote(null);
-    await setPolicy({ connectToDispatcher: on });
+    await setPolicy(patch);
   }, [setPolicy]);
 
   const finishTurnOff = useCallback((next?: ResolvedOrchestrationPolicy) => {
@@ -282,11 +222,9 @@ export function useOrchestration(projectPath: string | undefined, agent: Pick<Ag
     else setNonce((n) => n + 1);
   }, []);
 
-  const reload = useCallback(() => setNonce((n) => n + 1), []);
-
   return useMemo(() => ({
-    policy, access, globalCap, saving, error, note, turnOff, setPolicy, setOrchestrate, setCrossProjectHelpers, setAutoHelpers, setConnectToDispatcher, finishTurnOff, reload,
-  }), [policy, access, globalCap, saving, error, note, turnOff, setPolicy, setOrchestrate, setCrossProjectHelpers, setAutoHelpers, setConnectToDispatcher, finishTurnOff, reload]);
+    policy, access, globalCap, saving, error, note, turnOff, setPolicy, setOrchestrate, setHelperSwitch, finishTurnOff,
+  }), [policy, access, globalCap, saving, error, note, turnOff, setPolicy, setOrchestrate, setHelperSwitch, finishTurnOff]);
 }
 
 // ── Start approvals (#2234) ─────────────────────────────────────────────

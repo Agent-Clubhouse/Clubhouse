@@ -106,7 +106,7 @@ describe('Group Project guidance parity across delivered surfaces (#3618)', () =
 
   it('keeps referenced board and connection tool names registered', () => {
     // Assert against the actual registration metadata: a rename must update guidance too.
-    const boardNames = new Set([...toolSource.matchAll(/nameSuffix: '([^']+)'/g)].map(m => m[1]));
+    const boardNames = new Set([...toolSource.matchAll(/registerToolTemplate\('group-project', '([^']+)'/g)].map(m => m[1]));
     const connectionNames = new Set([...connectionSource.matchAll(/registerGlobalTool\('([^']+)'/g)].map(m => m[1]));
     for (const guidance of [basics, text, lead, admin, boardSkill, controller, procedures]) {
       for (const name of ['get_project_info', 'list_members', 'read_bulletin', 'read_topic', 'read_message',

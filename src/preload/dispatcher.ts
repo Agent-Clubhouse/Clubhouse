@@ -1,5 +1,6 @@
 import { ipcRenderer } from 'electron';
 import { IPC } from '../shared/ipc-channels';
+import { subscription } from './subscription';
 import type { DispatcherState, StartFreshResult, StartFreshScope } from '../shared/dispatcher-types';
 import type { AgentCardFields, AgentCardView } from '../shared/dispatcher-agent-card';
 import type { DispatcherBehavior, DispatcherBehaviorAuto } from '../shared/dispatcher-behavior';
@@ -12,8 +13,8 @@ import type { CallLogRead } from '../shared/chat/events';
 import type { DispatcherUsageSplit } from '../shared/dispatcher-usage';
 import type { DispatcherPresenceSnapshot } from '../shared/dispatcher-presence';
 import type {
-  InspectorFile, InspectorHelpersAndScribes, InspectorInstructions, InspectorMemoryAccess, InspectorMemoryIndex,
-  InspectorMemoryPage, InspectorScribeDetail, InspectorSkills,
+  InspectorFile, InspectorHelpers, InspectorInstructions, InspectorMemoryAccess, InspectorMemoryIndex,
+  InspectorMemoryPage, InspectorSkills,
 } from '../shared/dispatcher-inspector';
 import type { DispatcherRole } from '../shared/dispatcher-behavior';
 import type { DispatcherHelperSummary } from '../shared/helper-ownership';
@@ -50,13 +51,7 @@ export const dispatcher = {
       ipcRenderer.invoke(IPC.DISPATCHER.CHECK_BEHAVIOR, provider, level),
     /** Today's usage, conversations apart from background work (#3040). */
     getUsage: (): Promise<DispatcherUsageSplit> => ipcRenderer.invoke(IPC.DISPATCHER.GET_USAGE),
-    onChanged: (callback: (state: DispatcherState) => void): (() => void) => {
-      const listener = (_event: Electron.IpcRendererEvent, state: DispatcherState) => callback(state);
-      ipcRenderer.on(IPC.DISPATCHER.CHANGED, listener);
-      return () => {
-        ipcRenderer.removeListener(IPC.DISPATCHER.CHANGED, listener);
-      };
-    },
+    onChanged: subscription<[state: DispatcherState]>(IPC.DISPATCHER.CHANGED),
     /** An agent's card (#3049), or null when Clubhouse has never asked it for one. */
     getAgentCard: (agentId: string): Promise<AgentCardView | null> => ipcRenderer.invoke(IPC.DISPATCHER.GET_AGENT_CARD, agentId),
     /** The user's edit of an agent's card. Fields left out keep what the card said. */
@@ -69,20 +64,8 @@ export const dispatcher = {
       ipcRenderer.invoke(IPC.DISPATCHER.ANSWER_REMOTE_APPROVAL, machine, requestId, answer, reviewedDigest, updateMode),
     /** The Dispatchers on this person's other computers (#3349), read-only. */
     getPresence: (): Promise<DispatcherPresenceSnapshot> => ipcRenderer.invoke(IPC.DISPATCHER.GET_PRESENCE),
-    onPresenceChanged: (callback: (snapshot: DispatcherPresenceSnapshot) => void): (() => void) => {
-      const listener = (_event: Electron.IpcRendererEvent, snapshot: DispatcherPresenceSnapshot) => callback(snapshot);
-      ipcRenderer.on(IPC.DISPATCHER.PRESENCE_CHANGED, listener);
-      return () => {
-        ipcRenderer.removeListener(IPC.DISPATCHER.PRESENCE_CHANGED, listener);
-      };
-    },
-    onAgentCardChanged: (callback: (agentId: string) => void): (() => void) => {
-      const listener = (_event: Electron.IpcRendererEvent, agentId: string) => callback(agentId);
-      ipcRenderer.on(IPC.DISPATCHER.AGENT_CARD_CHANGED, listener);
-      return () => {
-        ipcRenderer.removeListener(IPC.DISPATCHER.AGENT_CARD_CHANGED, listener);
-      };
-    },
+    onPresenceChanged: subscription<[snapshot: DispatcherPresenceSnapshot]>(IPC.DISPATCHER.PRESENCE_CHANGED),
+    onAgentCardChanged: subscription<[agentId: string]>(IPC.DISPATCHER.AGENT_CARD_CHANGED),
     /** Its controller helpers for the sidebar's Helpers row: name, task, state and time in it. Not debug-gated. */
     helperSummaries: (): Promise<DispatcherHelperSummary[]> => ipcRenderer.invoke(IPC.DISPATCHER.HELPER_SUMMARIES),
     /** A voice call card's View transcript: the stored call log page (calls/ only). Read-only. */
@@ -99,8 +82,7 @@ export const dispatcher = {
       memoryIndex: (): Promise<InspectorMemoryIndex> => ipcRenderer.invoke(IPC.DISPATCHER.INSPECT_MEMORY_INDEX),
       memoryPage: (page: string): Promise<InspectorMemoryPage> => ipcRenderer.invoke(IPC.DISPATCHER.INSPECT_MEMORY_PAGE, page),
       memoryAccess: (): Promise<InspectorMemoryAccess> => ipcRenderer.invoke(IPC.DISPATCHER.INSPECT_MEMORY_ACCESS),
-      helpers: (): Promise<InspectorHelpersAndScribes> => ipcRenderer.invoke(IPC.DISPATCHER.INSPECT_HELPERS),
-      scribeDetail: (scribeId: string): Promise<InspectorScribeDetail> => ipcRenderer.invoke(IPC.DISPATCHER.INSPECT_SCRIBE_DETAIL, scribeId),
+      helpers: (): Promise<InspectorHelpers> => ipcRenderer.invoke(IPC.DISPATCHER.INSPECT_HELPERS),
     },
   },
 };

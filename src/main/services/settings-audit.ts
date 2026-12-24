@@ -100,13 +100,9 @@ function recordEvent(row: SettingsAuditRow): void {
   }
 }
 
-async function record(row: SettingsAuditRow): Promise<void> {
-  recordEvent(row);
-}
-
 /** Never throws. */
 export async function appendSettingsAudit(row: SettingsAuditRow): Promise<void> {
-  if (enabled) await record(row);
+  if (enabled) recordEvent(row);
 }
 
 // ── Who asked ────────────────────────────────────────────────────────────
@@ -165,7 +161,7 @@ export async function auditChanges(
       ...who, scope, key: `${prefix}.${key}`, ...(targetId && { targetId }), outcome: 'ok',
       ...(was !== undefined && now !== undefined ? { before: was, after: now } : { changed: true as const }),
     };
-    await record(row);
+    recordEvent(row);
   }
 }
 
@@ -177,7 +173,7 @@ export function projectAuditTarget(projectPath: string): string {
 /** A setting that isn't a key on a record, such as a file's contents: only that it changed. */
 export async function auditChanged(scope: SettingsAuditRow['scope'], key: string, targetId?: string): Promise<void> {
   if (!enabled) return;
-  await record({ ...currentSettingsOrigin(), scope, key, ...(targetId && { targetId }), changed: true, outcome: 'ok' });
+  recordEvent({ ...currentSettingsOrigin(), scope, key, ...(targetId && { targetId }), changed: true, outcome: 'ok' });
 }
 
 /** Start recording, and have the app's settings stores report to it. Called once at startup. */

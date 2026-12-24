@@ -1,15 +1,14 @@
 import { useCallback, useEffect, useState } from 'react';
 import type { DurableAgentConfig } from '../../../shared/types';
 import { isDisposedAgent } from '../../../shared/agent-helpers';
-import type { ManagedConvertPreview } from '../../../shared/managed-agents-types';
 import { Button } from '../../components/Button';
 import { useProjectStore } from '../../stores/projectStore';
 import { useAgentStore } from '../../stores/agentStore';
 import { isRemoteProjectId } from '../../stores/remoteProjectStore';
 import { SettingsPage, SettingsSection, settingsError, settingsHelp } from '../settings/SettingsLayout';
 import { convertSummary } from './ManagedGeneralSection';
-import { errorText, managed, unwrap } from './managedApi';
-import { legacyLabel, legacyUse, migrationFailedLine, type LegacyUse } from './legacy';
+import { errorText, managed, unwrap, useConvertPreview } from './managedApi';
+import { legacyLabel, legacyUse, type LegacyUse } from './legacy';
 
 /** An unmanaged agent the page can offer to switch. */
 interface Candidate {
@@ -24,12 +23,9 @@ const keyOf = (projectPath: string, agentId: string) => `${projectPath}\n${agent
 
 /**
  * Settings › Managed agents › Switch agents (#2901): every unmanaged agent in
- * every local project, with the persona it still names, if any. Agents that
- * used Clubhouse Mode or a persona switch on their own (D59), so the list is
- * mostly plain agents, agents whose automatic switch failed (with the
- * reason), and running ones waiting for their next start. Agents with a
- * persona or a failed automatic switch are ticked; Switch
- * converts the ticked ones one at a time, keeping what each has now. Plain
+ * every local project, with the persona it still names, if any. Agents with a
+ * persona start ticked; Switch converts the ticked ones one at a time, keeping
+ * what each has now. Plain
  * agents are switched only when the person ticks them. Helpers, disposed
  * agents and agents still being created aren't listed. A running agent starts
  * unticked, since its session keeps the old files until its next start, and
@@ -79,9 +75,7 @@ export function SwitchAgentsSettingsView() {
     return status === 'waking' || status === 'spawning' || status === 'creating';
   };
   const canSwitch = (c: Candidate) => !!c.agent.worktreePath && !isStarting(c);
-  /** Names a persona, or its automatic switch failed. These start ticked. */
-  const legacyConfigured = (c: Candidate) => !!c.legacy || !!c.agent.managedMigrationFailure;
-  const isTicked = (c: Candidate) => canSwitch(c) && (ticks[c.key] ?? (legacyConfigured(c) && !isRunning(c)));
+  const isTicked = (c: Candidate) => canSwitch(c) && (ticks[c.key] ?? (!!c.legacy && !isRunning(c)));
   const ticked = candidates.filter(isTicked);
 
   const switchTicked = async () => {
@@ -108,7 +102,7 @@ export function SwitchAgentsSettingsView() {
   return (
     <SettingsPage
       title="Move to managed"
-      description="Agents that Clubhouse doesn't manage. Agents that used Clubhouse Mode or a persona switch on their own at their next start, so most agents here are plain ones, plus any that couldn't switch. Switching keeps what each one has now: its instructions file becomes a block for that agent only, and its skills and MCP servers become parts."
+      description="Agents that Clubhouse doesn't manage. Switching keeps what each one has now: its instructions file becomes a block for that agent only, and its skills and MCP servers become parts."
       actions={
         <Button kind="primary" disabled={busy || n === 0} onClick={() => void switchTicked()} data-testid="managed-switch-run">
           {busy ? 'Switching…' : `Switch ${n} to managed`}
@@ -151,10 +145,9 @@ export function SwitchAgentsSettingsView() {
                   </span>
                   {!c.agent.worktreePath && <span className="block text-xs text-ctp-overlay1">Works in the project folder, so it can't be managed.</span>}
                   {c.agent.worktreePath && isStarting(c) && <span className="block text-xs text-ctp-overlay1" data-testid="managed-switch-waking">Waking. Switch it once it has started.</span>}
-                  {c.agent.managedMigrationFailure && <span className="block text-xs text-ctp-warning" data-testid="managed-switch-failed">{migrationFailedLine(c.agent.managedMigrationFailure.message)}</span>}
                   {c.agent.worktreePath && isRunning(c) && (
                     <span className="block text-xs text-ctp-overlay1" data-testid="managed-switch-running">
-                      {c.legacy && !c.agent.managedMigrationFailure && !c.agent.managedMigration && !c.agent.switchedToManagedAt && c.agent.clubhouseFeatures !== false ? 'Running. It switches on its own at its next start.' : 'Running: the switch applies at its next start.'}
+                      Running: the switch applies at its next start.
                     </span>
                   )}
                 </span>
@@ -175,16 +168,8 @@ export function SwitchAgentsSettingsView() {
 
 /** What Keep would bring over for one agent. Reads only. */
 function ConvertPreview({ projectPath, agentId }: { projectPath: string; agentId: string }) {
-  const [preview, setPreview] = useState<ManagedConvertPreview | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [compatibility, setCompatibility] = useState<import('../../../shared/managed-agents-types').ManagedCompatibilityReceipt | null>(null);
-  useEffect(() => {
-    let cancelled = false;
-    unwrap(managed().previewConvert(projectPath, agentId))
-      .then((p) => { if (!cancelled) { setPreview(p); setCompatibility(p.compatibility ?? null); } })
-      .catch((err) => { /* telemetry-exempt: shown in the row */ if (!cancelled) setError(errorText(err)); });
-    return () => { cancelled = true; };
-  }, [projectPath, agentId]);
+  const { value: preview, error } = useConvertPreview(projectPath, agentId);
+  const compatibility = preview?.compatibility;
   return (
     <div className="pl-7 pt-1.5 flex flex-col gap-1 text-xs" data-testid="managed-switch-preview">
       {!preview && !error && <span className="text-ctp-overlay1">Reading what it has…</span>}

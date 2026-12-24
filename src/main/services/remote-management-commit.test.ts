@@ -7,7 +7,7 @@ import * as fsp from 'fs/promises';
 import * as os from 'os';
 import * as path from 'path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-const state = vi.hoisted(() => ({ dir: '', controller: 'sender', paused: false, grantsOff: false }));
+const state = vi.hoisted(() => ({ dir: '', controller: 'sender', grantsOff: false }));
 vi.mock('fs', async (original) => ({ ...await original<typeof import('fs')>(), promises: await import('fs/promises') }));
 vi.mock('fs/promises', async original => {
   const actual = await original<typeof import('fs/promises')>();
@@ -35,7 +35,7 @@ vi.mock('./dispatcher-federation', () => ({ onFederationControllersChanged: () =
 vi.mock('./dispatcher-federation-policy', async original => ({
   ...await original<typeof import('./dispatcher-federation-policy')>(), federationDirection: () => ({}), federationMessageDirection: () => undefined,
 }));
-const router = vi.hoisted(() => ({ allowed: () => !state.paused }));
+const router = vi.hoisted(() => ({}));
 vi.mock('./dispatcher-federation-runtime', () => ({
   countFederatedDuplicate: vi.fn(), federatedRequests: () => router,
   receiveFederatedNewsCause: vi.fn(), receiveFederatedRequest: vi.fn(),
@@ -60,7 +60,7 @@ const actual = await vi.importActual<typeof import('fs/promises')>('fs/promises'
 let store: string;
 beforeEach(async () => {
   state.dir = await actual.mkdtemp(path.join(os.tmpdir(), 'remote-commit-'));
-  state.controller = 'sender'; state.paused = false; state.grantsOff = false;
+  state.controller = 'sender'; state.grantsOff = false;
   store = path.join(state.dir, 'projects.json');
   await actual.writeFile(store, JSON.stringify({ version: 1, projects: [{ id: 'p', name: 'Original', path: path.join(state.dir, 'project') }] }));
   vi.mocked(fsp.writeFile).mockImplementation(actual.writeFile); vi.mocked(fsp.rename).mockImplementation(actual.rename);
@@ -68,13 +68,13 @@ beforeEach(async () => {
   agentRegistry.register('controller', { projectPath: state.dir, runtime: 'chat', orchestrator: 'claude-code', nonce: 'original' });
 });
 afterEach(async () => { agentConfig.clearAgentConfigCache(); agentRegistry.untrack('controller'); await actual.rm(state.dir, { recursive: true, force: true }); });
-it.each(['controller', 'pause'] as const)('refuses a %s change after the real handler staged projects.json', async change => {
+it('refuses a controller change after the real handler staged projects.json', async () => {
   const before = await actual.readFile(store, 'utf8');
   let staged = false;
   spyOnAtomicFileWrites(fsp).mockImplementation(async (...args) => {
     if (path.basename(String(args[0])).startsWith('.projects.json.tmp-')) {
       staged = true;
-      if (change === 'controller') state.controller = 'replacement'; else state.paused = true;
+      state.controller = 'replacement';
     }
   });
   const result = await federationReceiver.receive({
@@ -95,12 +95,12 @@ it.each(['controller', 'pause'] as const)('refuses a %s change after the real ha
 });
 
 
-it.each(['controller', 'pause'] as const)('independent review: remote close_project refuses a %s change before native registry rename', async change => {
+it('independent review: remote close_project refuses a controller change before native registry rename', async () => {
   const before = await actual.readFile(store, 'utf8');
   let staged = false;
   spyOnAtomicFileWrites(fsp).mockImplementation(async (...args) => {
     if (path.basename(String(args[0])).startsWith('.projects.json.tmp-')) {
-      staged = true; if (change === 'controller') state.controller = 'replacement'; else state.paused = true;
+      staged = true; state.controller = 'replacement';
     }
   });
   const result = await federationReceiver.receive({ origin: { machineId: 'peer', machineName: 'Peer', agentId: 'sender', agentName: 'Sender' }, targetId: 'controller', deliveryId: 'close-call', cause: { rootId: 'root', depth: 0 }, tool: 'close_project', args: { projectId: 'p' } });

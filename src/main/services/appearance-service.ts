@@ -33,7 +33,7 @@ import { resolveLocalPath } from './agent-runtime/chat-media';
 import { resizeIcon } from './icon-images';
 import { getDispatcherPath } from './dispatcher/dispatcher-paths';
 import { getDispatcherChatPath, getDispatcherState, isDispatcherAgentId, isDispatcherChatAgentId } from './dispatcher/dispatcher-service';
-import { appLog } from './log-service';
+import { logFailure } from './log-failure';
 import * as projectStore from './project-store';
 
 export type AppearanceErrorCode =
@@ -100,15 +100,6 @@ function assertColor(color: string): void {
   }
 }
 
-function assertEmoji(emoji: string): void {
-  if (emoji.length > EMOJI_MAX_LENGTH) throw new AppearanceError('invalid_emoji', 'That emoji is too long. Use a single emoji.');
-}
-
-/** An emoji and an image can't both show: each clears the other. */
-function assertOneIcon(emoji: string | undefined, imagePath: string | undefined): void {
-  if (emoji && imagePath) throw new AppearanceError('conflicting_icon', 'Set an emoji or an image, not both.');
-}
-
 function imageError(imagePath: string, why: string): AppearanceError {
   return new AppearanceError('invalid_image', `Can't use the image ${imagePath}: ${why}`);
 }
@@ -126,18 +117,17 @@ async function readImage(imagePath: string, cwd: string | undefined): Promise<{ 
   const real = await resolveLocalPath(imagePath, cwd);
   if (!real) throw imageError(imagePath, cwd ? 'the file doesn\'t exist.' : 'the file doesn\'t exist, or the path isn\'t absolute.');
   // One handle for the check and the read, and non-blocking so a FIFO can't stall the app.
-  const handle = await fsp.open(real, fs.constants.O_RDONLY | (fs.constants.O_NONBLOCK ?? 0)).catch((err: unknown) => {
+  const unreadable = (err: unknown): never => {
     throw imageError(imagePath, `the file can't be read (${(err as NodeJS.ErrnoException).code ?? 'unknown error'}).`);
-  });
+  };
+  const handle = await fsp.open(real, fs.constants.O_RDONLY | (fs.constants.O_NONBLOCK ?? 0)).catch(unreadable);
   let bytes: Buffer;
   try {
     const stat = await handle.stat();
     if (!stat.isFile()) throw imageError(imagePath, 'it isn\'t a file.');
     if (stat.size > ICON_SOURCE_MAX_BYTES) throw imageError(imagePath, `it's larger than ${megabytes(ICON_SOURCE_MAX_BYTES)}.`);
     const buffer = Buffer.alloc(stat.size);
-    const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0).catch((err: unknown) => {
-      throw imageError(imagePath, `the file can't be read (${(err as NodeJS.ErrnoException).code ?? 'unknown error'}).`);
-    });
+    const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0).catch(unreadable);
     bytes = buffer.subarray(0, bytesRead);
   } finally {
     await handle.close();
@@ -155,6 +145,13 @@ async function readImage(imagePath: string, cwd: string | undefined): Promise<{ 
     throw imageError(imagePath, `it's ${megabytes(bytes.length)} and can't be resized on this computer. Use a PNG or JPEG, or a file of ${ICON_STORED_MAX_BYTES / 1024} KB or less.`);
   }
   return { bytes: resized, extension: 'png' };
+}
+
+/** Check a new emoji or image, and read the image. The two can't both show: each clears the other. */
+async function checkedIcon({ emoji, imagePath }: { emoji?: string; imagePath?: string }, cwd: string | undefined): Promise<{ bytes: Buffer; extension: string } | undefined> {
+  if (emoji && emoji.length > EMOJI_MAX_LENGTH) throw new AppearanceError('invalid_emoji', 'That emoji is too long. Use a single emoji.');
+  if (emoji && imagePath) throw new AppearanceError('conflicting_icon', 'Set an emoji or an image, not both.');
+  return imagePath ? readImage(imagePath, cwd) : undefined;
 }
 
 function describeProject(project: Project): ProjectAppearance {
@@ -220,9 +217,7 @@ export async function listAgentAppearances(projectRef?: string): Promise<Array<A
       agents = await agentConfig.listDurable(project.path);
     } catch (err) {
       // telemetry-exempt: logged; one unreadable project must not hide the others
-      appLog('core:cli', 'warn', 'Could not list a project\'s agents', {
-        meta: { projectPath: project.path, error: err instanceof Error ? err.message : String(err) },
-      });
+      logFailure('core:cli', 'Could not list a project\'s agents', err, { projectPath: project.path });
       continue;
     }
     for (const agent of agents) {
@@ -247,9 +242,7 @@ export async function updateProjectAppearance(
     throw new AppearanceError('invalid_name', `Keep the display name to ${NAME_MAX_LENGTH} characters or fewer.`);
   }
   if (color) assertColor(color);
-  if (emoji) assertEmoji(emoji);
-  assertOneIcon(emoji, imagePath);
-  const image = imagePath ? await readImage(imagePath, actor.cwd) : undefined;
+  const image = await checkedIcon(updates, actor.cwd);
 
   const write: Parameters<typeof projectStore.update>[1] = {};
   if (displayName !== undefined) write.displayName = displayName;
@@ -320,9 +313,7 @@ export async function updateAgentAppearance(
   // Creation writes the agent's record as it goes.
   if (config.creation?.state === 'creating') throw new AppearanceError('agent_creating', 'The agent is still being created.');
   if (color !== undefined) assertColor(color);
-  if (emoji) assertEmoji(emoji);
-  assertOneIcon(emoji, imagePath);
-  const image = imagePath ? await readImage(imagePath, actor.cwd) : undefined;
+  const image = await checkedIcon(updates, actor.cwd);
 
   const write: Parameters<typeof agentConfig.updateDurable>[2] = {};
   if (color !== undefined) write.color = color;

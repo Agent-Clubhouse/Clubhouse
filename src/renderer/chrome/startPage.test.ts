@@ -1,6 +1,5 @@
-import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { openNewAgentFromShortcut, openNewAgentPage, openQuickPrompt } from './startPage';
-import { useChromeFlagStore } from './chromeFlag';
 import { useChromeStore } from './chromeStore';
 import { useUIStore } from '../stores/uiStore';
 import { useProjectStore } from '../stores/projectStore';
@@ -13,25 +12,15 @@ beforeEach(() => {
   useQuickAgentStore.setState({ selectedCompletedId: 'q1' });
 });
 
-afterEach(() => useChromeFlagStore.setState({ enabled: true }));
-
 describe('openNewAgentFromShortcut (⌘⇧N)', () => {
-  it('opens the Quick Agent dialog in the legacy shell', () => {
-    useChromeFlagStore.setState({ enabled: false });
-    openNewAgentFromShortcut();
-    expect(useUIStore.getState().quickAgentDialogOpen).toBe(true);
-    expect(useChromeStore.getState().newAgent).toBeNull();
-  });
 
   it('opens the New agent page with Durable chosen in the new shell', () => {
-    useChromeFlagStore.setState({ enabled: true });
     openNewAgentFromShortcut();
     expect(useUIStore.getState().quickAgentDialogOpen).toBe(false);
     expect(useChromeStore.getState().newAgent).toMatchObject({ kind: 'durable', projectId: undefined });
   });
 
   it('keeps the selected computer and project when opening remote creation', () => {
-    useChromeFlagStore.setState({ enabled: true });
     useUIStore.setState({ activeHostId: 'sat-1' });
     useProjectStore.setState({ activeProjectId: 'remote||sat-1||x' });
     openNewAgentFromShortcut();
@@ -43,7 +32,6 @@ describe('openNewAgentFromShortcut (⌘⇧N)', () => {
   });
 
   it('keeps the dialog with no projects', () => {
-    useChromeFlagStore.setState({ enabled: true });
     useUIStore.setState({ activeHostId: null, quickAgentDialogOpen: false });
     useProjectStore.setState({ projects: [], activeProjectId: null });
     openNewAgentFromShortcut();
@@ -54,7 +42,6 @@ describe('openNewAgentFromShortcut (⌘⇧N)', () => {
 
 describe('openNewAgentPage', () => {
   it("opens remote projects without a local fallback and refuses a removed local project", () => {
-    useChromeFlagStore.setState({ enabled: true });
     expect(openNewAgentPage('durable', 'remote||sat1||p9', { onCreated: () => {} })).toBe(true);
     expect(useUIStore.getState().activeHostId).toBe('sat1');
     useChromeStore.getState().closeNewAgent();
@@ -64,7 +51,6 @@ describe('openNewAgentPage', () => {
   });
 
   it('opens with the kind and project asked for, fresh on every open', () => {
-    useChromeFlagStore.setState({ enabled: true });
     openNewAgentPage('quick', 'p1');
     const first = useChromeStore.getState().newAgent;
     expect(first).toMatchObject({ kind: 'quick', projectId: 'p1' });
@@ -73,27 +59,12 @@ describe('openNewAgentPage', () => {
   });
 
   it("keeps the opener's options and says it opened", () => {
-    useChromeFlagStore.setState({ enabled: true });
     const onCreated = () => {};
     expect(openNewAgentPage('durable', 'p1', { onCreated, stayInView: true })).toBe(true);
     expect(useChromeStore.getState().newAgent).toMatchObject({ kind: 'durable', projectId: 'p1', onCreated, stayInView: true });
   });
 
-  it('returns false and does nothing where the page cannot open', () => {
-    // Legacy shell.
-    useChromeFlagStore.setState({ enabled: false });
-    expect(openNewAgentPage('quick', 'p1', { onCreated: () => {} })).toBe(false);
-    expect(useChromeStore.getState().newAgent).toBeNull();
-    expect(useUIStore.getState().quickAgentDialogOpen).toBe(false);
-    useChromeFlagStore.setState({ enabled: true });
-    useUIStore.setState({ activeHostId: 'sat-1' });
-    expect(openNewAgentPage('durable')).toBe(true);
-    expect(useUIStore.getState().activeHostId).toBe('sat-1');
-    expect(useUIStore.getState().quickAgentDialogOpen).toBe(false);
-  });
-
   it('returns false with no projects, even in the new shell', () => {
-    useChromeFlagStore.setState({ enabled: true });
     useProjectStore.setState({ projects: [], activeProjectId: null });
     expect(openNewAgentPage('durable', undefined, { onClosed: () => {} })).toBe(false);
     expect(useChromeStore.getState().newAgent).toBeNull();
@@ -101,7 +72,6 @@ describe('openNewAgentPage', () => {
   });
 
   it('tells the previous opener nothing was made when a new open replaces it', () => {
-    useChromeFlagStore.setState({ enabled: true });
     const onClosed = vi.fn();
     openNewAgentPage('durable', 'p1', { onClosed });
     openNewAgentPage('quick');
@@ -112,7 +82,6 @@ describe('openNewAgentPage', () => {
 });
 
 it('routes the remote quick shortcut to the selected host creation form', () => {
-  useChromeFlagStore.setState({ enabled: true });
   useUIStore.setState({ activeHostId: 'sat-1' });
   useProjectStore.setState({ activeProjectId: 'remote||sat-1||p' });
   openQuickPrompt();

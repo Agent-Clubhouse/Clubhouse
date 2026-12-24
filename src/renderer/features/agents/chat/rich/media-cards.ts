@@ -9,7 +9,7 @@
  * A path in the middle of a sentence is a mention and stays a chip.
  */
 
-import { dataUrlOf } from './media';
+import { dataUrlOf, drawnSmall } from './media';
 
 export type MediaKind = 'audio' | 'video';
 
@@ -156,20 +156,6 @@ function once(el: HTMLMediaElement, event: string): Promise<void> {
   });
 }
 
-function posterOf(video: HTMLVideoElement): string | undefined {
-  const w = video.videoWidth;
-  const h = video.videoHeight;
-  if (!w || !h) return undefined;
-  const scale = Math.min(1, POSTER_PX / Math.max(w, h));
-  const canvas = document.createElement('canvas');
-  canvas.width = Math.max(1, Math.round(w * scale));
-  canvas.height = Math.max(1, Math.round(h * scale));
-  const ctx = canvas.getContext('2d');
-  if (!ctx) return undefined;
-  ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
-  return canvas.toDataURL('image/webp', 0.8);
-}
-
 /** Duration and (for video) a poster, from a detached, muted element that never plays. */
 async function probe(src: string, kind: MediaKind): Promise<MediaMeta> {
   const el = document.createElement(kind);
@@ -186,7 +172,7 @@ async function probe(src: string, kind: MediaKind): Promise<MediaMeta> {
         const seeked = once(el, 'seeked');
         el.currentTime = Math.min(0.1, (meta.duration ?? 0) / 2);
         await seeked;
-        meta.poster = posterOf(el);
+        meta.poster = drawnSmall(el, el.videoWidth, el.videoHeight, POSTER_PX, 0.8) ?? undefined;
       } catch {
         // telemetry-exempt: no poster; the card shows the video icon instead.
       }
@@ -264,14 +250,14 @@ let listening = false;
 /** Fired on a card's player when another chat player starts, so the card can let its source go. */
 export const MEDIA_SUPERSEDED = 'chat-media-superseded';
 
-export function installSinglePlayback(doc: Document = document): void {
+export function installSinglePlayback(): void {
   if (listening) return;
   listening = true;
   // `play` doesn't bubble; the capture phase still sees it.
-  doc.addEventListener('play', (e) => {
+  document.addEventListener('play', (e) => {
     const playing = e.target;
     if (!(playing instanceof HTMLMediaElement) || !playing.closest(CHAT_MEDIA_SELECTOR)) return;
-    for (const other of Array.from(doc.querySelectorAll<HTMLMediaElement>('audio, video'))) {
+    for (const other of Array.from(document.querySelectorAll<HTMLMediaElement>('audio, video'))) {
       if (other === playing || !other.closest(CHAT_MEDIA_SELECTOR)) continue;
       if (!other.paused) other.pause();
       // A paused card still holds its source: it closes too.

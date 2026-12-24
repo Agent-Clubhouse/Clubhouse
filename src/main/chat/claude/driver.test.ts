@@ -29,8 +29,6 @@ import {
   claudeToolKind,
   claudeToolTitle,
   levelFromClaudeMode,
-  registerClaudeChatDrivers,
-  type ClaudeChatDriverId,
   type ClaudeChatDriverSession,
   type ClaudeTransportFactory,
 } from './driver';
@@ -41,7 +39,6 @@ import { clearClaudeCliVersionCache, lookupClaudeCliVersion, type ClaudeVersionL
 import { ClaudeNormalizer } from './normalizer';
 import { ClaudeSdkTransport } from './sdk-transport';
 import { spawnClaude } from './spawn';
-import { ClaudeStreamTransport } from './stream-transport';
 import type { ClaudePermissionDecision, ClaudeTransport, ClaudeUserInput } from './transport';
 
 vi.mock('../../util/shell', async (importActual) => {
@@ -54,14 +51,6 @@ vi.mock('../../services/settings-store', () => ({
 }));
 
 const FAKE_CLAUDE = path.join(__dirname, '__fixtures__', 'fake-claude.mjs');
-
-/** Real transports; the stream one runs the fake through node (Windows can't exec .mjs). */
-const transportFactory: ClaudeTransportFactory = (id, opts) =>
-  id === 'claude_agent_sdk'
-    ? new ClaudeSdkTransport(opts)
-    : new ClaudeStreamTransport(opts, (o) => (o.binary === FAKE_CLAUDE
-      ? spawnClaude({ ...o, binary: process.execPath, args: [FAKE_CLAUDE, ...o.args] })
-      : spawnClaude(o)));
 
 type DraftOf<T extends ChatEventDraft['type']> = Extract<ChatEventDraft, { type: T }>;
 
@@ -108,11 +97,11 @@ class Drafts {
   }
 }
 
-describe.each<ClaudeChatDriverId>(['claude_agent_sdk', 'claude_stream_json'])('ClaudeChatDriver %s (fake claude)', (id) => {
+describe('ClaudeChatDriver (fake claude)', () => {
   let tmp: string;
   let session: ClaudeChatDriverSession | null = null;
   let drafts: Drafts;
-  const driver = new ClaudeChatDriver(id, { createTransport: transportFactory });
+  const driver = new ClaudeChatDriver();
 
   beforeEach(() => { tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'clubhouse-claude-driver-')); });
   afterEach(async () => {
@@ -130,20 +119,20 @@ describe.each<ClaudeChatDriverId>(['claude_agent_sdk', 'claude_stream_json'])('C
   it.each(['resume', 'new driver'] as const)('refuses old cards after %s of the same session', async (replacement) => {
     for (const kind of ['permission', 'question'] as const) {
       const transports: ClaudeTransport[] = [];
-      const factory: ClaudeTransportFactory = (driverId, options) => {
-        const transport = transportFactory(driverId, options);
+      const factory: ClaudeTransportFactory = (options) => {
+        const transport = new ClaudeSdkTransport(options);
         vi.spyOn(transport, 'respondToPermission');
         transports.push(transport);
         return transport;
       };
-      const firstDriver = new ClaudeChatDriver(id, { createTransport: factory });
+      const firstDriver = new ClaudeChatDriver({ createTransport: factory });
       const options: ChatDriverStartOptions = { agentId: 'a1', provider: 'claude-code', cwd: tmp, binaryPath: FAKE_CLAUDE, level: 'ask', resumeNativeSessionId: 'shared-session' };
       const first = await firstDriver.start(options);
       const firstEvents = new Drafts(first.events);
       await first.send([{ type: 'text', text: kind === 'permission' ? 'tool' : 'ask' }], 'prompt');
       const old = await firstEvents.waitFor(kind === 'permission' ? 'permission_request' : 'question');
       await first.close();
-      const nextDriver = replacement === 'resume' ? firstDriver : new ClaudeChatDriver(id, { createTransport: factory });
+      const nextDriver = replacement === 'resume' ? firstDriver : new ClaudeChatDriver({ createTransport: factory });
       session = await nextDriver.start(options);
       const currentEvents = new Drafts(session.events);
       try {
@@ -180,7 +169,7 @@ describe.each<ClaudeChatDriverId>(['claude_agent_sdk', 'claude_stream_json'])('C
         return spawnClaude({ ...o, binary: process.execPath });
       },
     }));
-    const fallbackDriver = new ClaudeChatDriver(id, { createTransport: transportFactory, lookupVersion });
+    const fallbackDriver = new ClaudeChatDriver({ lookupVersion });
     const policy = (over: Partial<CliVersionPolicy> = {}): CliVersionPolicy => ({ tested: {}, denylist: [], ...over });
 
     beforeEach(() => {
@@ -203,11 +192,11 @@ describe.each<ClaudeChatDriverId>(['claude_agent_sdk', 'claude_stream_json'])('C
 
     it('applies the denylist and minimum version to the fallback version', async () => {
       const probe = await fallbackDriver.probe(FAKE_CLAUDE, { ...OMIT, FAKE_CLAUDE_VERSION: '2.1.150' });
-      expect(evaluateCliVersion(id, 'claude-code', probe.cliVersion, policy({
-        denylist: [{ driver: id, versions: ['2.1.150'], reason: 'test entry' }],
+      expect(evaluateCliVersion('claude_agent_sdk', 'claude-code', probe.cliVersion, policy({
+        denylist: [{ driver: 'claude_agent_sdk', versions: ['2.1.150'], reason: 'test entry' }],
       }))).toMatchObject({ status: 'known_bad', version: '2.1.150' });
-      expect(evaluateCliVersion(id, 'claude-code', probe.cliVersion, policy({
-        tested: { [id]: { minVersion: '2.1.200' } },
+      expect(evaluateCliVersion('claude_agent_sdk', 'claude-code', probe.cliVersion, policy({
+        tested: { claude_agent_sdk: { minVersion: '2.1.200' } },
       }))).toMatchObject({ status: 'below_min', version: '2.1.150' });
     });
 
@@ -215,7 +204,7 @@ describe.each<ClaudeChatDriverId>(['claude_agent_sdk', 'claude_stream_json'])('C
       const probe = await fallbackDriver.probe(FAKE_CLAUDE, { ...OMIT, FAKE_CLAUDE_VERSION: 'no version here' });
       expect(probe).toMatchObject({ handshakeOk: true, versionTransient: true });
       expect(probe.cliVersion).toBeUndefined();
-      expect(evaluateCliVersion(id, 'claude-code', probe.cliVersion, policy())).toEqual({ status: 'unknown' });
+      expect(evaluateCliVersion('claude_agent_sdk', 'claude-code', probe.cliVersion, policy())).toEqual({ status: 'unknown' });
     });
 
     it('caches the fallback per executable across probes', async () => {
@@ -237,7 +226,7 @@ describe.each<ClaudeChatDriverId>(['claude_agent_sdk', 'claude_stream_json'])('C
     await start({ resumeNativeSessionId: 'resumed-1' });
     const started = await drafts.waitFor('session_started');
     expect(started.data).toMatchObject({
-      driver: id, provider: 'claude-code', cwd: tmp, resumed: true, nativeSessionId: 'resumed-1',
+      driver: 'claude_agent_sdk', provider: 'claude-code', cwd: tmp, resumed: true, nativeSessionId: 'resumed-1',
       cliVersion: '2.1.300-fake', level: 'ask', capabilities: claudeCapabilities('ask'),
     });
     expect((await drafts.waitFor('commands_available')).data.commands).toEqual([{ name: 'review', description: 'Review a PR', inputHint: '<pr>' }]);
@@ -254,8 +243,7 @@ describe.each<ClaudeChatDriverId>(['claude_agent_sdk', 'claude_stream_json'])('C
     const turnUsage = drafts.of('usage').filter((d) => d.turnId === 'turn-1');
     expect(turnUsage.map((d) => [d.data.scope, d.data.costUsd])).toEqual([['turn', 0.0012], ['session', 0.0012]]);
     // The turn figure is the main loop's; the session total (modelUsage) also counts subagents and compaction.
-    // Documented for the Agent SDK only; the stream-json transport says nothing, so it is unscoped.
-    expect(turnUsage.map((d) => [d.data.scope, d.data.coverage])).toEqual(id === 'claude_agent_sdk' ? [['turn', 'main'], ['session', 'inclusive']] : [['turn', undefined], ['session', undefined]]);
+    expect(turnUsage.map((d) => [d.data.scope, d.data.coverage])).toEqual([['turn', 'main'], ['session', 'inclusive']]);
     expect(drafts.of('agent_message')[0].data).toEqual({ messageId: 'msg_hello', text: 'Hello' });
     // Context is the last main-loop call's prompt (2,000 + 30,000 cache read + 8,000 cache write)
     // against the model's window from modelUsage.
@@ -271,8 +259,8 @@ describe.each<ClaudeChatDriverId>(['claude_agent_sdk', 'claude_stream_json'])('C
     expect(drafts.of('session_info').filter((d) => d.data.nativeSessionId).map((d) => d.data)).toEqual([{
       nativeSessionId: 'fake-session-1', cliVersion: '2.1.300-fake', model: 'claude-fake-1',
       mcpServers: [{ name: 'clubhouse', status: 'connected' }, { name: 'github', status: 'needs_auth' }],
-      providerSkills: { provider: 'claude-code', driver: id, source: 'system/init', nativeSessionId: 'fake-session-1', names: [] },
-      providerInventory: { provider: 'claude-code', driver: id, source: 'system/init', nativeSessionId: 'fake-session-1', skills: [], mcpTools: [] },
+      providerSkills: { provider: 'claude-code', driver: 'claude_agent_sdk', source: 'system/init', nativeSessionId: 'fake-session-1', names: [] },
+      providerInventory: { provider: 'claude-code', driver: 'claude_agent_sdk', source: 'system/init', nativeSessionId: 'fake-session-1', skills: [], mcpTools: [] },
     }]);
     // The CLI's model id maps onto its menu row, so the chip names it.
     expect(drafts.of('model_changed').map((d) => d.data.modelId)).toEqual(['fake']);
@@ -336,15 +324,6 @@ describe.each<ClaudeChatDriverId>(['claude_agent_sdk', 'claude_stream_json'])('C
     expect((await drafts.waitFor('question_resolved')).data).toEqual({ requestId: q.data.requestId, answers: { 'Which DB?': 'SQLite' } });
   });
 
-  it('declines AskUserQuestion with a deny the CLI receives (#5456)', async () => {
-    const s = await start();
-    await s.send([{ type: 'text', text: 'ask' }], 'prompt');
-    const q = await drafts.waitFor('question');
-    await s.declineQuestion(q.data.requestId, 'Nobody is here.');
-    await drafts.waitFor('agent_message', (d) => d.data.text === 'declined:Nobody is here.');
-    expect(drafts.of('question_resolved').map((d) => d.data)).toEqual([{ requestId: q.data.requestId, answers: {}, cancelled: true }]);
-  });
-
   it('tags subagent text and tools with the Task call id', async () => {
     const s = await start();
     await s.send([{ type: 'text', text: 'sub' }], 'prompt');
@@ -366,8 +345,6 @@ describe.each<ClaudeChatDriverId>(['claude_agent_sdk', 'claude_stream_json'])('C
       type: 'safetyCheck',
       keptInFullAccess: true,
     });
-    // classifier_approvable reaches Clubhouse on the wire only; the SDK does not pass it on.
-    expect(req.data.reason?.classifierApprovable).toBe(id === 'claude_stream_json' ? false : undefined);
     expect(req.data.description).toMatch(/^Claude Code's safety check asks about this.*can't rule out a dangerous removal/);
     expect(req.data.description).not.toBe('Write a.js');
     await s.respondPermission(req.data.requestId, 'deny', { message: 'no' });
@@ -493,7 +470,7 @@ describe.each<ClaudeChatDriverId>(['claude_agent_sdk', 'claude_stream_json'])('C
     ]);
     await drafts.waitFor('turn_ended');
     await s.send([{ type: 'text', text: 'novel' }], 'prompt');
-    expect((await drafts.waitFor('protocol_unknown')).data).toEqual({ driver: id, kind: 'field', name: 'system/brand_new_thing' });
+    expect((await drafts.waitFor('protocol_unknown')).data).toEqual({ driver: 'claude_agent_sdk', kind: 'field', name: 'system/brand_new_thing' });
   });
 
   it('reads every plan window from get_usage at start: 5-hour, weekly and per-model', async () => {
@@ -521,19 +498,6 @@ describe.each<ClaudeChatDriverId>(['claude_agent_sdk', 'claude_stream_json'])('C
     await crashing.send([{ type: 'text', text: 'crash' }], 'prompt');
     await drafts.done;
     expect(drafts.of('session_ended')[0].data.reason).toBe('error');
-  });
-});
-
-describe('registerClaudeChatDrivers', () => {
-  it('registers the SDK driver first, then stream-json, and unregisters both', () => {
-    const registered: string[] = [];
-    const unregister = registerClaudeChatDrivers((d) => {
-      registered.push(`${d.provider}:${d.id}`);
-      return () => registered.splice(registered.indexOf(`${d.provider}:${d.id}`), 1);
-    });
-    expect(registered).toEqual(['claude-code:claude_agent_sdk', 'claude-code:claude_stream_json']);
-    unregister();
-    expect(registered).toEqual([]);
   });
 });
 
@@ -606,15 +570,13 @@ describe('Claude contract mapping helpers', () => {
 
 /** An in-memory transport: the test emits normalized events, the driver's calls are recorded. */
 class ScriptedTransport implements ClaudeTransport {
-  readonly kind = 'sdk' as const;
   readonly sent: ClaudeUserInput[] = [];
   readonly answers: Array<[string, ClaudePermissionDecision]> = [];
   sessionId = '';
   private readonly queue = new AsyncQueue<ClaudeChatEvent>();
-  private seq = 0;
   get events(): AsyncIterable<ClaudeChatEvent> { return this.queue; }
   emit(body: ClaudeChatEventBody): void {
-    this.queue.push({ ...body, sessionId: this.sessionId, turnId: 0, seq: ++this.seq } as ClaudeChatEvent);
+    this.queue.push({ ...body, sessionId: this.sessionId });
   }
   async start(): Promise<void> { this.emit({ kind: 'initialized', commands: [], models: this.models, raw: { claude_code_version: '2.1.300' } }); }
   send(input: ClaudeUserInput, onBeforeWrite?: () => void): void { onBeforeWrite?.(); this.sent.push(input); }
@@ -647,7 +609,7 @@ describe('ClaudeChatDriverSession mapping (scripted transport)', () => {
   async function scripted(extra: Partial<ChatDriverStartOptions> = {}, setup?: (t: ScriptedTransport) => void) {
     const transport = new ScriptedTransport();
     setup?.(transport);
-    const driver = new ClaudeChatDriver('claude_agent_sdk', { createTransport: () => transport });
+    const driver = new ClaudeChatDriver({ createTransport: () => transport });
     const session = await driver.start({ agentId: 'a', provider: 'claude-code', cwd: os.tmpdir(), binaryPath: 'claude', level: 'ask', ...extra });
     const drafts = new Drafts(session.events);
     await drafts.waitFor('session_started');
@@ -706,7 +668,7 @@ describe('ClaudeChatDriverSession mapping (scripted transport)', () => {
     Object.assign(transport, { contextUsage: fail, planUsage: fail });
     transport.readApplied = fail;
     const log = vi.fn();
-    const session = await new ClaudeChatDriver('claude_agent_sdk', { createTransport: () => transport, log }).start({ agentId: 'a', provider: 'claude-code', cwd: os.tmpdir(), binaryPath: 'claude', level: 'ask', systemPrompt: marker });
+    const session = await new ClaudeChatDriver({ createTransport: () => transport, log }).start({ agentId: 'a', provider: 'claude-code', cwd: os.tmpdir(), binaryPath: 'claude', level: 'ask', systemPrompt: marker });
     await new Promise((r) => setImmediate(r));
     for (const suffix of ['Could not read the context limits', 'Could not read plan usage', 'Could not read the applied model and effort']) {
       const entry = log.mock.calls.find((c) => c[1].endsWith(suffix));
@@ -757,23 +719,6 @@ describe('ClaudeChatDriverSession mapping (scripted transport)', () => {
     transport.emit({ kind: 'permission_cancelled', requestId: 'p1' });
     await drafts.waitFor('permission_resolved');
     expect(drafts.of('permission_resolved').map((d) => d.data)).toEqual([{ requestId: 'p1', decision: 'cancelled', by: 'agent' }]);
-    await session.close();
-  });
-
-  it('declines a question once, and keeps it pending when the CLI no longer takes the reply (#5456)', async () => {
-    const { transport, session, drafts } = await scripted();
-    const input = { questions: [{ question: 'Which?', header: 'Pick', options: [{ label: 'A' }, { label: 'B' }] }] };
-    transport.emit({ kind: 'permission_request', requestId: 'q1', toolName: 'AskUserQuestion', input, suggestions: [] });
-    await drafts.waitFor('question');
-    await expect(session.declineQuestion('unknown')).rejects.toThrow('No pending Claude question');
-    transport.openRequests = false;
-    await expect(session.declineQuestion('q1')).rejects.toThrow('no longer open');
-    transport.openRequests = true;
-    await session.declineQuestion('q1');
-    await drafts.waitFor('question_resolved');
-    expect(transport.answers).toEqual([['q1', { behavior: 'deny', message: 'No interactive user available to answer.' }]]);
-    expect(drafts.of('question_resolved').map((d) => d.data)).toEqual([{ requestId: 'q1', answers: {}, cancelled: true }]);
-    await expect(session.declineQuestion('q1')).rejects.toThrow('No pending Claude question');
     await session.close();
   });
 
@@ -878,36 +823,20 @@ describe('ClaudeChatDriverSession mapping (scripted transport)', () => {
       expect(mcpLists(drafts)).toEqual([[{ name: 'ok', status: 'connected' }, { name: 'gh', status: 'needs_auth' }]]);
     });
 
-    it('stays quiet when the SDK has no mcpServerStatus(), and stops asking', async () => {
-      // No method on the transport at all.
+    it('stays quiet when the transport has no mcpServerStatus()', async () => {
       const bare = await scripted();
       bare.transport.emit(init([{ name: 'workiq', status: 'failed' }]));
       await bare.drafts.waitFor('session_info', (d) => !!d.data.mcpServers);
       await settle();
       expect(mcpLists(bare.drafts)).toEqual([[{ name: 'workiq', status: 'failed' }]]);
       await bare.session.close();
-
-      // The SDK transport over a Query without the method resolves undefined.
-      const sdk = new ClaudeSdkTransport({ binary: 'claude', cwd: os.tmpdir() } as ConstructorParameters<typeof ClaudeSdkTransport>[0]);
-      (sdk as unknown as { query: object }).query = {};
-      await expect(sdk.mcpServerStatus()).resolves.toBeUndefined();
-
-      const read = vi.fn(async () => undefined);
-      const { transport, drafts } = await scripted({}, (t) => { (t as WithStatus).mcpServerStatus = read; });
-      transport.emit(init([{ name: 'workiq', status: 'failed' }]));
-      await drafts.waitFor('session_info', (d) => !!d.data.mcpServers);
-      await settle(); await settle();
-      transport.emit(init([{ name: 'workiq', status: 'pending' }]));
-      await settle(); await settle();
-      expect(read).toHaveBeenCalledTimes(1);
-      expect(mcpLists(drafts).every((l) => l?.every((m) => !m.error))).toBe(true);
     });
 
     it('a failed read is logged at debug and changes nothing', async () => {
       const log = vi.fn();
       const transport = new ScriptedTransport();
       (transport as WithStatus).mcpServerStatus = async () => { throw new Error('mcp_status unsupported'); };
-      const session = await new ClaudeChatDriver('claude_agent_sdk', { createTransport: () => transport, log }).start({ agentId: 'a', provider: 'claude-code', cwd: os.tmpdir(), binaryPath: 'claude', level: 'ask' });
+      const session = await new ClaudeChatDriver({ createTransport: () => transport, log }).start({ agentId: 'a', provider: 'claude-code', cwd: os.tmpdir(), binaryPath: 'claude', level: 'ask' });
       const drafts = new Drafts(session.events);
       transport.emit(init([{ name: 'workiq', status: 'failed' }]));
       await drafts.waitFor('session_info', (d) => !!d.data.mcpServers);
@@ -921,7 +850,7 @@ describe('ClaudeChatDriverSession mapping (scripted transport)', () => {
       const log = vi.fn();
       const transport = new ScriptedTransport();
       (transport as WithStatus).mcpServerStatus = () => new Promise(() => {});
-      const session = await new ClaudeChatDriver('claude_agent_sdk', { createTransport: () => transport, log }).start({ agentId: 'a', provider: 'claude-code', cwd: os.tmpdir(), binaryPath: 'claude', level: 'ask' });
+      const session = await new ClaudeChatDriver({ createTransport: () => transport, log }).start({ agentId: 'a', provider: 'claude-code', cwd: os.tmpdir(), binaryPath: 'claude', level: 'ask' });
       const drafts = new Drafts(session.events);
       vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
       try {
@@ -1042,18 +971,18 @@ describe('ClaudeChatDriverSession mapping (scripted transport)', () => {
     const startOpts = (signal: AbortSignal): ChatDriverStartOptions =>
       ({ agentId: 'a', provider: 'claude-code', cwd: os.tmpdir(), binaryPath: 'claude', level: 'ask', signal });
 
-    it.each<ClaudeChatDriverId>(['claude_agent_sdk', 'claude_stream_json'])('%s: a cancelled start creates no transport', async (id) => {
+    it('a cancelled start creates no transport', async () => {
       const createTransport = vi.fn(() => new ScriptedTransport());
       const ac = new AbortController();
       ac.abort();
-      await expect(new ClaudeChatDriver(id, { createTransport }).start(startOpts(ac.signal))).rejects.toThrow('Chat start cancelled');
+      await expect(new ClaudeChatDriver({ createTransport }).start(startOpts(ac.signal))).rejects.toThrow('Chat start cancelled');
       expect(createTransport).not.toHaveBeenCalled();
     });
 
     it('passes the signal to the transport', async () => {
       const ac = new AbortController();
       let seen: AbortSignal | undefined;
-      const driver = new ClaudeChatDriver('claude_agent_sdk', { createTransport: (_id, o) => { seen = o.signal; return new ScriptedTransport(); } });
+      const driver = new ClaudeChatDriver({ createTransport: (o) => { seen = o.signal; return new ScriptedTransport(); } });
       await (await driver.start(startOpts(ac.signal))).close();
       expect(seen).toBe(ac.signal);
     });
@@ -1063,7 +992,7 @@ describe('ClaudeChatDriverSession mapping (scripted transport)', () => {
       transport.start = () => new Promise<void>(() => {});
       const close = vi.spyOn(transport, 'close');
       const ac = new AbortController();
-      const pending = new ClaudeChatDriver('claude_agent_sdk', { createTransport: () => transport }).start(startOpts(ac.signal));
+      const pending = new ClaudeChatDriver({ createTransport: () => transport }).start(startOpts(ac.signal));
       await new Promise((r) => setImmediate(r));
       ac.abort();
       await expect(pending).rejects.toThrow('Chat start cancelled');
@@ -1074,7 +1003,7 @@ describe('ClaudeChatDriverSession mapping (scripted transport)', () => {
       const transport = new ScriptedTransport();
       const close = vi.spyOn(transport, 'close');
       const ac = new AbortController();
-      const session = await new ClaudeChatDriver('claude_agent_sdk', { createTransport: () => transport }).start(startOpts(ac.signal));
+      const session = await new ClaudeChatDriver({ createTransport: () => transport }).start(startOpts(ac.signal));
       ac.abort();
       expect(close).not.toHaveBeenCalled();
       await session.close();
@@ -1086,7 +1015,7 @@ describe('ClaudeChatDriverSession mapping (scripted transport)', () => {
     try {
       const transport = new ScriptedTransport();
       transport.readApplied = () => new Promise(() => {});
-      const driver = new ClaudeChatDriver('claude_agent_sdk', { createTransport: () => transport });
+      const driver = new ClaudeChatDriver({ createTransport: () => transport });
       let started = false;
       const pending = driver.start({ agentId: 'a', provider: 'claude-code', cwd: os.tmpdir(), binaryPath: 'claude', level: 'ask' }).then((s) => { started = true; return s; });
       await vi.advanceTimersByTimeAsync(APPLIED_SETTINGS_TIMEOUT_MS - 1);
@@ -1215,7 +1144,7 @@ describe('ClaudeChatDriverSession mapping (scripted transport)', () => {
     expect(menu).toHaveLength(3);
     // The per-turn init reports the same id: no flip back to the raw model.
     await session.send([{ type: 'text', text: 'go' }], 'prompt');
-    transport.emit({ kind: 'session_started', model: 'claude-opus-5-5[1m]', cwd: '/', permissionMode: 'default', cliVersion: '2.1.300', tools: [], slashCommands: [] });
+    transport.emit({ kind: 'session_started', model: 'claude-opus-5-5[1m]', permissionMode: 'default', cliVersion: '2.1.300' });
     await settle();
     expect(drafts.of('model_changed')).toHaveLength(1);
     expect(drafts.of('session_info').filter((d) => d.data.models)).toHaveLength(2);
@@ -1229,7 +1158,7 @@ describe('ClaudeChatDriverSession mapping (scripted transport)', () => {
       models: [],
       raw: {},
     });
-    const driver = new ClaudeChatDriver('claude_agent_sdk', { createTransport: () => transport });
+    const driver = new ClaudeChatDriver({ createTransport: () => transport });
     const session = await driver.start({ agentId: 'a', provider: 'claude-code', cwd: os.tmpdir(), binaryPath: 'claude', level: 'ask' });
     const drafts = new Drafts(session.events);
     expect((await drafts.waitFor('commands_available')).data.commands).toEqual([
@@ -1262,23 +1191,6 @@ describe('ClaudeChatDriverSession mapping (scripted transport)', () => {
     transport.emit(result({ totalCostUsd: 1.75 }));
     await settle();
     expect(drafts.of('turn_ended').map((d) => d.data.costUsd)).toEqual([undefined, 0.25]);
-  });
-
-  it('counts a continued latest session as resumed (#5456)', async () => {
-    const { session, transport, drafts } = await scripted({ continueLatest: true });
-    await session.send([{ type: 'text', text: 'go' }], 'prompt');
-    transport.emit(result({ totalCostUsd: 1.5 }));
-    await settle();
-    expect(drafts.of('session_started').map((d) => d.data.resumed)).toEqual([true]);
-    expect(drafts.of('turn_ended').map((d) => d.data.costUsd)).toEqual([undefined]);
-  });
-
-  it('refuses both a session id and continueLatest before making a transport (#5456)', async () => {
-    const createTransport = vi.fn(() => new ScriptedTransport());
-    const driver = new ClaudeChatDriver('claude_agent_sdk', { createTransport });
-    await expect(driver.start({ agentId: 'a', provider: 'claude-code', cwd: os.tmpdir(), binaryPath: 'claude', level: 'ask', resumeNativeSessionId: 'old', continueLatest: true }))
-      .rejects.toThrow('continue the latest one');
-    expect(createTransport).not.toHaveBeenCalled();
   });
 
   it('reports exactly one error per failed turn, with a contract code', async () => {
@@ -1328,7 +1240,7 @@ describe('ClaudeChatDriverSession mapping (scripted transport)', () => {
       for (let call = 0; call < 200; call++) {
         const toolCallId = `t${turn}-${call}`;
         transport.emit({ kind: 'tool_call', toolCallId, name: 'Write', input: { file_path: '/work/a.txt', content: 'x'.repeat(100) } });
-        transport.emit({ kind: 'tool_progress', toolCallId, toolName: 'Write', elapsedSeconds: 1, heartbeat: false });
+        transport.emit({ kind: 'tool_progress', toolCallId });
         transport.emit({ kind: 'tool_call_update', toolCallId, name: 'Write', status: 'completed', content: 'ok' });
       }
       transport.emit(result({}));
@@ -1354,13 +1266,13 @@ describe('ClaudeChatDriverSession mapping (scripted transport)', () => {
     const { session, transport, drafts } = await scripted();
     await session.send([{ type: 'text', text: 'run' }], 'prompt');
     transport.emit({ kind: 'tool_call', toolCallId: 'b1', name: 'Bash', input: { command: 'npm test' } });
-    transport.emit({ kind: 'tool_progress', toolCallId: 'b1', toolName: 'Bash', elapsedSeconds: 3, heartbeat: false });
-    transport.emit({ kind: 'tool_progress', toolCallId: 'b1', toolName: 'Bash', elapsedSeconds: 6, heartbeat: false });
-    transport.emit({ kind: 'tool_progress', toolCallId: 'b1', toolName: 'Bash', elapsedSeconds: 9, heartbeat: true });
+    transport.emit({ kind: 'tool_progress', toolCallId: 'b1' });
+    transport.emit({ kind: 'tool_progress', toolCallId: 'b1' });
+    transport.emit({ kind: 'tool_progress', toolCallId: 'b1' });
     transport.emit({ kind: 'tool_call_update', toolCallId: 'b1', name: 'Bash', status: 'completed', content: 'ok' });
-    transport.emit({ kind: 'tool_progress', toolCallId: 'b1', toolName: 'Bash', elapsedSeconds: 12, heartbeat: true });
+    transport.emit({ kind: 'tool_progress', toolCallId: 'b1' });
     // Progress for a tool this session never saw adds nothing.
-    transport.emit({ kind: 'tool_progress', toolCallId: 'ghost', toolName: 'Bash', elapsedSeconds: 1, heartbeat: false });
+    transport.emit({ kind: 'tool_progress', toolCallId: 'ghost' });
     await settle();
     expect(drafts.of('tool_call_update').map((d) => [d.data.toolCallId, d.data.status])).toEqual([['b1', 'in_progress'], ['b1', 'completed']]);
     expect(drafts.of('tool_call_update')[0].turnId).toBe('turn-1');
@@ -1369,8 +1281,8 @@ describe('ClaudeChatDriverSession mapping (scripted transport)', () => {
   it('turns a subagent retry into a notice (#2109)', async () => {
     const { transport, drafts } = await scripted();
     transport.emit({
-      kind: 'tool_progress', toolCallId: 'task', toolName: 'Task', elapsedSeconds: 0, heartbeat: false, subagentType: 'Explore',
-      retry: { attempt: 2, maxRetries: 10, retryDelayMs: 4000, errorStatus: 529, errorCategory: 'overloaded' },
+      kind: 'tool_progress', toolCallId: 'task', subagentType: 'Explore',
+      retry: { attempt: 2, maxRetries: 10, errorStatus: 529, errorCategory: 'overloaded' },
     });
     await settle();
     expect(drafts.of('notice').map((d) => d.data)).toContainEqual({
@@ -1381,8 +1293,8 @@ describe('ClaudeChatDriverSession mapping (scripted transport)', () => {
   it('turns a main-loop API retry into a notice, inside the turn', async () => {
     const { session, transport, drafts } = await scripted();
     await session.send([{ type: 'text', text: 'go' }], 'prompt');
-    transport.emit({ kind: 'api_retry', attempt: 2, maxRetries: 10, retryDelayMs: 4000, errorStatus: 529, error: 'overloaded', noResponse: false });
-    transport.emit({ kind: 'api_retry', attempt: 3, maxRetries: 10, error: 'server_error', noResponse: false });
+    transport.emit({ kind: 'api_retry', attempt: 2, maxRetries: 10, errorStatus: 529, noResponse: false });
+    transport.emit({ kind: 'api_retry', attempt: 3, maxRetries: 10, noResponse: false });
     transport.emit({ kind: 'api_retry', attempt: 1, maxRetries: 1, noResponse: true });
     transport.emit(result());
     await drafts.waitFor('turn_ended');
@@ -1455,10 +1367,9 @@ describe('ClaudeChatDriverSession mapping (scripted transport)', () => {
     expect(drafts.of('protocol_unknown')).toEqual([]);
   });
 
-  it('maps VCS changes to workspace_changed and treats background tasks as known (#2109)', async () => {
+  it('maps VCS changes to workspace_changed (#2109)', async () => {
     const { transport, drafts } = await scripted();
-    transport.emit({ kind: 'vcs_changed', vcsKind: 'commit', branch: 'fix/x', cwd: '/repo' });
-    transport.emit({ kind: 'background_tasks', tasks: [{ taskId: 't1', taskType: 'local_bash', description: 'dev server', ambient: false }] });
+    transport.emit({ kind: 'vcs_changed', vcsKind: 'commit', branch: 'fix/x' });
     await settle();
     expect(drafts.of('workspace_changed').map((d) => d.data)).toEqual([{ reason: 'vcs', vcsKind: 'commit', branch: 'fix/x' }]);
     expect(drafts.of('protocol_unknown')).toHaveLength(0);
@@ -1533,7 +1444,7 @@ describe('ClaudeChatDriverSession mapping (scripted transport)', () => {
     transport.emit({ kind: 'compaction', phase: 'started' });
     // The CLI can repeat the status; one start notice goes out.
     transport.emit({ kind: 'compaction', phase: 'started' });
-    transport.emit({ kind: 'compacted', trigger: 'manual', preTokens: 180_000 });
+    transport.emit({ kind: 'compacted' });
     transport.emit(result());
     await drafts.waitFor('turn_ended');
     expect(drafts.of('notice').map((d) => [d.turnId, d.data.code, d.data.message])).toEqual([
@@ -1548,7 +1459,7 @@ describe('ClaudeChatDriverSession mapping (scripted transport)', () => {
     transport.emit({ kind: 'compaction', phase: 'started' });
     transport.emit({ kind: 'compaction', phase: 'failed', error: 'summary too long' });
     transport.emit({ kind: 'compaction', phase: 'started' });
-    transport.emit({ kind: 'conversation_reset', trigger: 'clear' });
+    transport.emit({ kind: 'conversation_reset' });
     await drafts.waitFor('notice', (d) => d.data.code === 'conversation_reset');
     expect(drafts.of('notice').map((d) => [d.data.level, d.data.code, d.data.message])).toEqual([
       ['info', COMPACTION_STARTED, 'Compacting context…'],
@@ -1563,7 +1474,7 @@ describe('ClaudeChatDriverSession mapping (scripted transport)', () => {
     const { transport, drafts } = await scripted();
     transport.emit({ kind: 'rate_limit', status: 'allowed' });
     transport.emit({ kind: 'subagent', phase: 'notification', taskId: 'x', raw: { status: 'completed' } });
-    transport.emit({ kind: 'compacted', trigger: 'auto' });
+    transport.emit({ kind: 'compacted' });
     transport.emit({ kind: 'error', message: 'stream broke', fatal: true });
     transport.end(1);
     await drafts.done;
@@ -1795,26 +1706,6 @@ describe('context limits (#2660)', () => {
   });
 });
 
-describe('a session that is not saved (#5456)', () => {
-  const opts = { agentId: 'a', provider: 'claude-code', cwd: '/', binaryPath: 'claude', level: 'ask' as const };
-
-  it('is asked of the transport only for persistSession: false', () => {
-    expect(claudeTransportOptions({ ...opts, persistSession: false }).persistSession).toBe(false);
-    expect(claudeTransportOptions(opts)).not.toHaveProperty('persistSession');
-    expect(claudeTransportOptions({ ...opts, persistSession: true })).not.toHaveProperty('persistSession');
-  });
-});
-
-describe('continuing the latest session (#5456)', () => {
-  const opts = { agentId: 'a', provider: 'claude-code', cwd: '/', binaryPath: 'claude', level: 'ask' as const };
-
-  it('is asked of the transport only for continueLatest: true', () => {
-    expect(claudeTransportOptions({ ...opts, continueLatest: true }).continueLatest).toBe(true);
-    expect(claudeTransportOptions(opts)).not.toHaveProperty('continueLatest');
-    expect(claudeTransportOptions({ ...opts, continueLatest: false })).not.toHaveProperty('continueLatest');
-  });
-});
-
 describe('pre-approved Clubhouse tools (#3578)', () => {
   const opts = { agentId: 'a', provider: 'claude-code', cwd: '/', binaryPath: 'claude', level: 'auto' as const };
 
@@ -1827,18 +1718,10 @@ describe('pre-approved Clubhouse tools (#3578)', () => {
     expect(claudeTransportOptions({ ...opts, preapprovedClubhouseTools: ['start_work'] }).permissionMode).toBe('auto');
   });
 
-  it('join the caller\'s own tool rules (#5455), which a start without them does not have', () => {
-    const rules = claudeTransportOptions({ ...opts, allowedTools: ['Read'], disallowedTools: ['Write'], preapprovedClubhouseTools: ['start_work'] });
-    expect(rules.allowedTools).toEqual(['Read', 'mcp__clubhouse__start_work']);
-    expect(rules.disallowedTools).toEqual(['Write']);
-    expect(claudeTransportOptions(opts)).not.toHaveProperty('disallowedTools');
-    expect(claudeTransportOptions({ ...opts, allowedTools: [], disallowedTools: [] })).not.toHaveProperty('disallowedTools');
-  });
-
   it('a denial logs which check refused it, never the call\'s input', async () => {
     const log = vi.fn();
     const transport = new ScriptedTransport();
-    const session = await new ClaudeChatDriver('claude_agent_sdk', { createTransport: () => transport, log }).start(opts);
+    const session = await new ClaudeChatDriver({ createTransport: () => transport, log }).start(opts);
     const drafts = new Drafts(session.events);
     const raw = {
       type: 'system', subtype: 'permission_denied', tool_name: 'mcp__clubhouse__start_work', tool_use_id: 't1',
@@ -1857,7 +1740,7 @@ describe('pre-approved Clubhouse tools (#3578)', () => {
   it.each(['mcp__clubhouse__update_telemetry_export', 'mcp__clubhouse__get_telemetry_export', undefined])('a denial of %s logs none of the CLI\'s own words', async (toolName) => {
     const log = vi.fn();
     const transport = new ScriptedTransport();
-    const session = await new ClaudeChatDriver('claude_agent_sdk', { createTransport: () => transport, log }).start(opts);
+    const session = await new ClaudeChatDriver({ createTransport: () => transport, log }).start(opts);
     const drafts = new Drafts(session.events);
     const secret = 'InstrumentationKey=private-denied';
     transport.emit(new ClaudeNormalizer().normalize({
@@ -1875,7 +1758,7 @@ describe('Claude pre-write NonAdmission contract (#5187)', () => {
   const opts = { agentId: 'a', provider: 'claude-code', cwd: '/', binaryPath: 'claude', level: 'ask' as const };
   async function openSession() {
     const transport = new ScriptedTransport();
-    const session = await new ClaudeChatDriver('claude_agent_sdk', { createTransport: () => transport }).start(opts);
+    const session = await new ClaudeChatDriver({ createTransport: () => transport }).start(opts);
     const drafts = new Drafts(session.events);
     return { session, transport, drafts };
   }
@@ -1919,7 +1802,7 @@ describe('Claude pre-write NonAdmission contract (#5187)', () => {
     // Transport refusal before write (e.g. unwritable stdin / closed transport) leaves turnRunning clean.
     const originalSend = transport.send.bind(transport);
     transport.send = () => {
-      throw new ChatNonAdmissionError('Claude stream-json stdin is not writable', { stage: 'before_write', code: 'transport_not_writable' });
+      throw new ChatNonAdmissionError('Claude stdin is not writable', { stage: 'before_write', code: 'transport_not_writable' });
     };
     await expectNonAdmission(
       session.send([{ type: 'text', text: 'unwritable' }], 'prompt', undefined, { attemptId: 'att-stdin', onHandoffEntered: handoff }),
@@ -1963,7 +1846,7 @@ describe('Claude pre-write NonAdmission contract (#5187)', () => {
 it('bounds the event pump drain after Restart has physical exit proof', async () => {
   const transport = new ScriptedTransport();
   Object.assign(transport, { stopForRestart: async () => ({ exitConfirmed: true }) });
-  const session = await new ClaudeChatDriver('claude_agent_sdk', { createTransport: () => transport }).start({ agentId: 'a', provider: 'claude-code', cwd: os.tmpdir(), binaryPath: 'claude', level: 'ask' });
+  const session = await new ClaudeChatDriver({ createTransport: () => transport }).start({ agentId: 'a', provider: 'claude-code', cwd: os.tmpdir(), binaryPath: 'claude', level: 'ask' });
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
   try {
     const stopping = session.stopForRestart!();

@@ -23,6 +23,8 @@ export interface ReviewTransport { host: string; identity(): readonly unknown[];
 export interface ReviewTransports {
   /** Undefined when the host has no connection to capture. */
   capture(host: string): ReviewTransport | undefined;
+  /** How many admissions may be open at once, when it is not the usual number. */
+  maxLeases?: number;
   request(host: string, prefix: string, route: string, maxResponseBytes: number, body?: unknown, document?: DocumentScope, notFoundCode?: string): Promise<unknown>;
 }
 export interface Commit { operation: string; admission: string }
@@ -93,7 +95,7 @@ export function documentCurrent(document: DocumentScope): boolean {
 const leaseCurrent = (lease: Lease) => lease.transport.current() && (!lease.document || documentCurrent(lease.document));
 const sha256 = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex');
 
-export function createReviewedOperations({ capture, request }: ReviewTransports) {
+export function createReviewedOperations({ capture, request, maxLeases = HOST_OPERATION_LIMITS.records }: ReviewTransports) {
   const leases = new Map<string, Lease>();
   const proofKey = randomBytes(32);
   let pending = 0;
@@ -119,7 +121,7 @@ export function createReviewedOperations({ capture, request }: ReviewTransports)
     read?: { document: DocumentScope; proof: string; subject: unknown[]; revision: string }): Promise<Admission> {
     const { prefix } = op;
     for (const [id, lease] of leases) if (lease.expires <= performance.now()) leases.delete(id);
-    if (leases.size + pending >= HOST_OPERATION_LIMITS.records) throw new Error(`${prefix}_busy`);
+    if (leases.size + pending >= maxLeases) throw new Error(`${prefix}_busy`);
     const transport = capture(host);
     if (!transport) throw new Error(`${prefix}_transport_retired`);
     if (read) checkProof(prefix, read.proof, transport, read.document, read.subject, read.revision);

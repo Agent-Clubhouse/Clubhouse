@@ -1,8 +1,8 @@
 /** Numeric-only local quota evidence. Atomic persistence is shared with learned pacing cohorts. */
 import type { QuotaWindow } from '../../shared/helper-routing';
-import { normalizePacingCohorts, type PersistedPacingCohort } from '../../shared/helper-quota-pacing';
+import { normalizePacingCohorts, isQuotaKey, type PersistedPacingCohort } from '../../shared/helper-quota-pacing';
 import {
-  quotaWindowKey, sameReset, queryQuotaHistory, summarizeQuotaHistory, SAME_RESET_TOLERANCE_MS,
+  quotaWindowKey, sameReset, queryQuotaHistory, SAME_RESET_TOLERANCE_MS,
   type QuotaActivity, type QuotaHistorySampleV2, type QuotaSample,
 } from '../../shared/quota-pace';
 import { appLog } from './log-service';
@@ -16,7 +16,6 @@ export const QUOTA_HISTORY_BUCKET_MS = 30 * 60_000;
 export const QUOTA_HISTORY_MIN_GAP_MS = 5 * 60_000;
 export const QUOTA_HISTORY_MAX_SAMPLES = 1200;
 export const QUOTA_HISTORY_MAX_WINDOWS = 32;
-const MAX_KEY_LENGTH = 200;
 
 type ProviderSamples = Record<string, QuotaHistorySampleV2[]>;
 export interface QuotaHistoryStoreV2 {
@@ -26,15 +25,6 @@ export interface QuotaHistoryStoreV2 {
 }
 
 const finite = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
-function publicKey(v: unknown): v is string {
-  if (typeof v !== 'string' || v.length === 0 || v.length > MAX_KEY_LENGTH
-    || ['__proto__', 'constructor', 'prototype'].includes(v)) return false;
-  for (let i = 0; i < v.length; i++) {
-    const code = v.charCodeAt(i);
-    if (code < 0x20 || code === 0x7f || v[i] === '@' || v[i] === '/' || v[i] === '\\') return false;
-  }
-  return true;
-}
 
 function activity(raw: unknown): QuotaActivity | undefined {
   if (!isRecord(raw)) return undefined;
@@ -96,8 +86,8 @@ function normalize(raw: Record<string, unknown>): QuotaHistoryStoreV2 {
   const providers: QuotaHistoryStoreV2['providers'] = {};
   const now = Date.now();
   for (const [provider, windows] of Object.entries(isRecord(raw.providers) ? raw.providers : {})) {
-    if (!publicKey(provider) || !isRecord(windows)) continue;
-    providers[provider] = Object.fromEntries(Object.entries(windows).filter(([key]) => publicKey(key))
+    if (!isQuotaKey(provider) || !isRecord(windows)) continue;
+    providers[provider] = Object.fromEntries(Object.entries(windows).filter(([key]) => isQuotaKey(key))
       .map(([key, rows]): [string, QuotaHistorySampleV2[]] => [key, compactQuotaHistory(Array.isArray(rows)
         ? rows.map(sample).filter((s): s is QuotaHistorySampleV2 => s !== undefined) : [], now)])
       .filter(([, samples]) => samples.length > 0).slice(-QUOTA_HISTORY_MAX_WINDOWS));
@@ -129,7 +119,7 @@ export interface RecordQuotaHistoryOptions {
 /** Never throws or waits for disk. Existing three-argument callers remain valid. */
 export function recordQuotaHistory(providerId: string, windows: readonly QuotaWindow[], now = Date.now(), options: RecordQuotaHistoryOptions = {}): void {
   try {
-    if (!publicKey(providerId) || !finite(now)) return;
+    if (!isQuotaKey(providerId) || !finite(now)) return;
     const before = store.get();
     const next: ProviderSamples = {};
     const tolerance = finite(options.resetToleranceMs) ? Math.max(0, options.resetToleranceMs) : SAME_RESET_TOLERANCE_MS;
@@ -142,7 +132,7 @@ export function recordQuotaHistory(providerId: string, windows: readonly QuotaWi
       const key = quotaWindowKey(window);
       const used = window.usedPercent;
       const reset = window.resetsAt ?? null;
-      if (!key || !publicKey(key) || !finite(used) || used < 0 || used > 100 || !finite(window.asOf)
+      if (!key || !isQuotaKey(key) || !finite(used) || used < 0 || used > 100 || !finite(window.asOf)
         || window.asOf < now - QUOTA_HISTORY_RETENTION_MS || !(reset === null || finite(reset))) continue;
       const samples = next[key] ?? [];
       const last = samples[samples.length - 1];
@@ -177,10 +167,6 @@ export function quotaHistoryV2(providerId: string, options: Parameters<typeof qu
     failed('Could not read plan-limit history', err);
     return {};
   }
-}
-
-export function quotaHistorySummary(providerId: string, options: Parameters<typeof queryQuotaHistory>[1] = {}): Record<string, ReturnType<typeof summarizeQuotaHistory>> {
-  return Object.fromEntries(Object.entries(quotaHistoryV2(providerId, options)).map(([key, rows]) => [key, summarizeQuotaHistory(rows)]));
 }
 
 /** Backward-compatible tuple projection, now including untimed windows. */

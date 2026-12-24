@@ -4,7 +4,7 @@ import type { ActionsHostContext, HumanActionChange, RemoteActionIntent, RemoteA
 import { Button } from '../../components/Button';
 import { remoteHumanLifetime, useRemoteHumanLifetime } from './remoteHumanLifetime';
 
-interface ActionsApi {
+export interface ActionsApi {
   list(): Promise<ActionView[]>;
   create(input: ActionInput, groupProjectId?: string, reviewedLifetime?: string): Promise<ActionView>;
   update(id: string, input: ActionInput, original?: ActionView): Promise<ActionView>;

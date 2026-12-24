@@ -5,7 +5,8 @@
  * belong to the chrome refresh (§9.1).
  */
 import { exactModel } from '../../shared/telemetry/model-values';
-import { ATTR, BUILTIN_THEME_IDS, SETTINGS_KEYS, countBucket } from '../../shared/telemetry/attributes';
+import { ATTR, SETTINGS_KEYS, countBucket } from '../../shared/telemetry/attributes';
+import { BUILTIN_THEME_IDS, type BuiltinThemeId } from '../../shared/types';
 import { tel } from './facade';
 import type { HelperRouting, AutoLevel } from '../../shared/helper-routing';
 import type { DurableAutoSwitchPoint, DurableAutoSwitchReason } from '../../shared/agent-auto-routing';
@@ -129,7 +130,7 @@ export function themeChanged(themeId: string): void {
   const builtin = builtinThemes.has(themeId);
   tel.event('clubhouse.theme.changed', [
     ATTR.themeKind(builtin ? 'builtin' : 'plugin'),
-    ATTR.themeBuiltinId(builtin ? (themeId as (typeof BUILTIN_THEME_IDS)[number]) : 'other'),
+    ATTR.themeBuiltinId(builtin ? (themeId as BuiltinThemeId) : 'other'),
   ]);
   tel.event('clubhouse.settings.changed', [ATTR.settingsKey('theme')]);
 }

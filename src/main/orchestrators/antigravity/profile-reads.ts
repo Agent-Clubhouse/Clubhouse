@@ -15,7 +15,7 @@ import * as fsp from 'fs/promises';
 import * as os from 'os';
 import * as path from 'path';
 import { tel } from '../../telemetry/facade';
-import { ANTIGRAVITY_GLOBAL_PATHS } from '../../../shared/providers/antigravity';
+import { ANTIGRAVITY_GLOBAL_MCP_PATH } from '../../../shared/providers/antigravity';
 
 // ── JSONC parser with member spans ─────────────────────────────────────────
 
@@ -132,6 +132,13 @@ export function memberOf(node: JsoncNode, key: string): JsoncMember | undefined 
   return found.length > 1 ? 'duplicate' : found[0];
 }
 
+/** `text` without these ranges, which don't overlap. */
+export function cutRanges(text: string, ranges: Array<[number, number]>): string {
+  let out = text;
+  for (const [a, b] of [...ranges].sort((x, y) => y[0] - x[0])) out = out.slice(0, a) + out.slice(b);
+  return out;
+}
+
 /** Plain JS value of a node (for small, already allowlisted reads). */
 export function toPlain(node: JsoncNode): unknown {
   if (node.kind === 'value') return node.value;
@@ -146,7 +153,7 @@ export function toPlain(node: JsoncNode): unknown {
 const fromHome = (rel: string, home: string = os.homedir()): string => path.join(home, ...rel.split('/'));
 
 export function globalMcpConfigPath(home?: string): string {
-  return fromHome(ANTIGRAVITY_GLOBAL_PATHS.globalMcp, home);
+  return fromHome(ANTIGRAVITY_GLOBAL_MCP_PATH, home);
 }
 
 /** Bounded read; larger files count as unreadable. */

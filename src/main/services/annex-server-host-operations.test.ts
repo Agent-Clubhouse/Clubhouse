@@ -100,7 +100,7 @@ describe('annex-server', () => {
     });
     it('rejects caller paths/settings/actor and an oversized review before host admission', async () => {
       const { port } = await startAndPair();
-      for (const raw of [{ target: { projectId: 'other' } }, { path: '/private' }, { settings: {} }, { actor: 'Dispatcher' }]) expect((await request(port, 'POST', route + '/reviews', raw)).status).toBe(409);
+      for (const raw of [{ target: { projectId: 'other' } }, { path: '/private' }, { settings: {} }, { actor: 'Dispatcher' }]) expect((await request(port, 'POST', route + '/reviews', raw)).status).toBe(400);
       expect((await request(port, 'POST', route + '/reviews', { value: 'x'.repeat(5000) })).status).toBe(413); expect(agentHelperTemplateFixture.admit).not.toHaveBeenCalled();
     });
   });
@@ -997,7 +997,7 @@ describe('annex-server', () => {
     it('serves the folder catalog and the same review, submit and GET-only flow', async () => {
       const { port } = await startAndPair();
       expect((await request(port, 'GET', '/api/v1/folder-settings')).status).toBe(200);
-      const change = { target: { kind: 'goobers.instanceRoot' }, revision: 'a'.repeat(64), expected: '', value: '/host/path' };
+      const change = { target: { kind: 'plugin.directory', pluginId: 'dirs', scope: 'app', key: 'dir' }, revision: 'a'.repeat(64), expected: '', value: '/host/path' };
       expect((await request(port, 'POST', '/api/v1/folder-settings/reviews', change)).status).toBe(200);
       expect(hostPickFixture.folder.operations.admit).toHaveBeenCalledWith(expect.any(String), change, expect.any(Function));
       expect((await request(port, 'POST', '/api/v1/folder-settings/operations', { operation: 'fixture', admission: 'inert' })).status).toBe(202);

@@ -214,7 +214,7 @@ test('Preview off, fresh install: new layout, Preview toggle roundtrip, Chat def
   await expectSettingsPages(w, []);
 
   // The opt-in itself: the pages follow the switch at once, and it saves only that.
-  // With no saved flags, Preview on lists Experimental (not Goobers).
+  // With no saved flags, Preview on lists Experimental.
   await w.locator('[data-testid="nav-settings"]').click();
   await settingsNav(w, 'Updates').click();
   const preview = w.getByRole('switch', { name: 'Preview versions' });
@@ -224,7 +224,6 @@ test('Preview off, fresh install: new layout, Preview toggle roundtrip, Chat def
   await expect(settingsNav(w, 'Experimental')).toBeVisible({ timeout: 10_000 });
   await expect(settingsNav(w, 'Annex Network')).toBeVisible();
   await w.waitForTimeout(1_000);
-  await expect(settingsNav(w, 'Goobers')).toHaveCount(0);
   expect(await eligible(w)).toBe(true);
   expect(await flagsInForce(w)).toEqual({});
   await expectSavedPreview(profile, true);
@@ -352,11 +351,10 @@ test('Preview off, saved Chat off: Agents & CLIs turns it back on', async () => 
 test('Preview off: the Dispatcher wakes in chat', async () => {
   fakes = await installFakeClis({ claude: 'session-info' });
   profile = createDisposableProfile({ label: 'stable-dispatcher-chat' });
-  // Stream-json, which the fixtures speak.
   // Set up already (#3047), so its view opens on the chat.
   const userDataFiles = {
     ...stableFiles(),
-    'chat-runtime-settings.json': { [ORCHESTRATOR]: { mode: 'chat', driver: 'claude_stream_json' } },
+    'chat-runtime-settings.json': { [ORCHESTRATOR]: { mode: 'chat' } },
     'dispatcher-settings.json': { setup: { status: 'done', upgrade: false } },
   };
   app = await launchApp({ preserveFirstLoad: true, profile, userDataFiles, env: { ...STABLE_BUILD, ...fakes.env } });

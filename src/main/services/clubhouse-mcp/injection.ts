@@ -10,7 +10,7 @@ import { assertRemoteManagementAuthority } from '../remote-management-authority'
  * travel only in the spawned CLI's environment (CLUBHOUSE_BRIDGE_ENV_VARS),
  * and the bridge script reads them from the environment it inherits from the
  * CLI:
- *   - Claude Code (PTY, Agent SDK, stream-json) and Copilot CLI pass their
+ *   - Claude Code (PTY, Agent SDK) and Copilot CLI pass their
  *     whole environment to stdio MCP servers.
  *   - Codex starts stdio servers with a minimal environment, so the entry
  *     names the variables in `env_vars` and Codex forwards them.
@@ -25,6 +25,7 @@ import * as fsp from 'fs/promises';
 import * as path from 'path';
 import { existsSync } from 'fs';
 import { replaceFile } from '../../util/atomic-file';
+import { serialQueue } from '../../util/serial-queue';
 import { appLog } from '../log-service';
 import { pathExists } from '../fs-utils';
 import { injectMcpServerSection, stripMcpServerSection } from '../toml-utils';
@@ -94,23 +95,8 @@ function validateBridgeScript(): void {
   bridgeScriptValidated = true;
 }
 
-/**
- * Async mutex for serializing concurrent config writes.
- * Each caller appends to the tail of a single promise chain,
- * ensuring strictly sequential execution even if multiple calls
- * arrive in the same microtask.
- */
-let lockTail: Promise<void> = Promise.resolve();
-
-function withInjectionLock<T>(fn: () => Promise<T>): Promise<T> {
-  const prev = lockTail;
-  let resolve: () => void;
-  lockTail = new Promise<void>((r) => { resolve = r; });
-  return prev.then(async () => {
-    try { return await fn(); }
-    finally { resolve!(); }
-  });
-}
+/** Config writes run one at a time. */
+const withInjectionLock = serialQueue();
 
 /**
  * Inject the Clubhouse MCP server entry into the agent's MCP config.
@@ -164,6 +150,18 @@ async function injectClubhouseMcpImpl(
   }
 }
 
+async function writeMcpConfig(mcpConfigPath: string, content: string): Promise<void> {
+  const dir = path.dirname(mcpConfigPath);
+  if (!(await pathExists(dir))) {
+    assertRemoteManagementAuthority();
+    await fsp.mkdir(dir, { recursive: true });
+  }
+  await replaceFile(mcpConfigPath, content, undefined, {
+    prepare: async (): Promise<void> => { assertRemoteManagementAuthority(); },
+    check: assertRemoteManagementAuthority,
+  });
+}
+
 async function injectTomlMcp(
   mcpConfigPath: string,
   agentId: string,
@@ -181,16 +179,7 @@ async function injectTomlMcp(
   // included), and drop nonces an older Clubhouse left elsewhere in the file.
   const updated = injectMcpServerSection(scrubClubhouseNonceToml(existing), 'clubhouse', serverDef);
 
-  // Write atomically
-  const dir = path.dirname(mcpConfigPath);
-  if (!(await pathExists(dir))) {
-    assertRemoteManagementAuthority();
-    await fsp.mkdir(dir, { recursive: true });
-  }
-  await replaceFile(mcpConfigPath, updated, undefined, {
-    prepare: async (): Promise<void> => { assertRemoteManagementAuthority(); },
-    check: assertRemoteManagementAuthority,
-  });
+  await writeMcpConfig(mcpConfigPath, updated);
 
   appLog('core:mcp', 'info', 'Injected Clubhouse MCP into TOML config', {
     meta: { agentId, configPath: mcpConfigPath },
@@ -222,16 +211,7 @@ async function injectJsonMcp(
   const mcpServers = config.mcpServers as Record<string, McpServerDef>;
   mcpServers['clubhouse'] = serverDef;
 
-  // Write config atomically (write to temp, then rename)
-  const dir = path.dirname(mcpConfigPath);
-  if (!(await pathExists(dir))) {
-    assertRemoteManagementAuthority();
-    await fsp.mkdir(dir, { recursive: true });
-  }
-  await replaceFile(mcpConfigPath, JSON.stringify(config, null, 2), undefined, {
-    prepare: async (): Promise<void> => { assertRemoteManagementAuthority(); },
-    check: assertRemoteManagementAuthority,
-  });
+  await writeMcpConfig(mcpConfigPath, JSON.stringify(config, null, 2));
 
   appLog('core:mcp', 'info', 'Injected Clubhouse MCP into config', {
     meta: { agentId, configPath: mcpConfigPath },

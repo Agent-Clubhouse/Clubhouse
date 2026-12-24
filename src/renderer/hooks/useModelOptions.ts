@@ -1,5 +1,5 @@
-import { useState, useEffect } from 'react';
 import { useProjectStore } from '../stores/projectStore';
+import { useReadFor } from './useRead';
 
 const LOADING_OPTIONS = [{ id: 'default', label: 'Default' }];
 
@@ -18,24 +18,10 @@ interface ModelOptionsResult {
 export function useModelOptions(orchestrator?: string, projectPath?: string): ModelOptionsResult {
   // Only the path, so a change to the project list doesn't re-render the caller (#4352).
   const path = useProjectStore((s) => projectPath ?? s.projects.find((p) => p.id === s.activeProjectId)?.path);
-  const key = path ? `${orchestrator ?? ''}\n${path}` : null;
-  const [loaded, setLoaded] = useState<{ key: string; options: Array<{ id: string; label: string }> } | null>(null);
-
-  useEffect(() => {
-    if (!path || !key) return;
-    let cancelled = false;
-    window.clubhouse.agent.getModelOptions(path, orchestrator)
-      .then((result) => {
-        if (!cancelled) setLoaded({ key, options: Array.isArray(result) && result.length > 0 ? result : LOADING_OPTIONS });
-      })
-      .catch(() => {
-        // Keep loading placeholder on error
-        if (!cancelled) setLoaded({ key, options: LOADING_OPTIONS });
-      });
-
-    return () => { cancelled = true; };
-  }, [path, orchestrator, key]);
-
-  const current = key !== null && loaded?.key === key ? loaded : null;
-  return { options: current?.options ?? LOADING_OPTIONS, loading: key !== null && !current };
+  // An error keeps the placeholder.
+  const options = useReadFor(!!path, [path, orchestrator], async () => {
+    const result = await window.clubhouse.agent.getModelOptions(path!, orchestrator);
+    return Array.isArray(result) && result.length > 0 ? result : LOADING_OPTIONS;
+  }, LOADING_OPTIONS);
+  return { options: options ?? LOADING_OPTIONS, loading: !!path && !options };
 }

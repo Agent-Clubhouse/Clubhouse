@@ -6,7 +6,6 @@ const mockGetUpdateSettings = vi.fn();
 const mockSaveUpdateSettings = vi.fn();
 const mockCheckForUpdates = vi.fn();
 const mockGetUpdateStatus = vi.fn();
-const mockApplyUpdate = vi.fn();
 const mockOnUpdateStatusChanged = vi.fn();
 const mockGetVersion = vi.fn();
 const mockGetPendingReleaseNotes = vi.fn();
@@ -21,7 +20,6 @@ Object.defineProperty(globalThis, 'window', {
         saveUpdateSettings: mockSaveUpdateSettings,
         checkForUpdates: mockCheckForUpdates,
         getUpdateStatus: mockGetUpdateStatus,
-        applyUpdate: mockApplyUpdate,
         onUpdateStatusChanged: mockOnUpdateStatusChanged,
         getVersion: mockGetVersion,
         getPendingReleaseNotes: mockGetPendingReleaseNotes,
@@ -345,16 +343,6 @@ describe('updateStore', () => {
       // Advance the remaining 2 hours to hit the new timer
       vi.advanceTimersByTime(DISMISS_DURATION_MS / 2);
       expect(useUpdateStore.getState().dismissed).toBe(false);
-    });
-  });
-
-  describe('applyUpdate', () => {
-    it('calls IPC applyUpdate', async () => {
-      mockApplyUpdate.mockResolvedValue(undefined);
-
-      await useUpdateStore.getState().applyUpdate();
-
-      expect(mockApplyUpdate).toHaveBeenCalled();
     });
   });
 

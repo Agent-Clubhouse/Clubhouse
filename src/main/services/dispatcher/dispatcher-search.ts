@@ -24,7 +24,8 @@ import * as readline from 'readline';
 import { getDispatcherFolders, getDispatcherMemoryPath } from './dispatcher-paths';
 import { getAllProviders } from '../../orchestrators/registry';
 import { isSessionCapable } from '../../orchestrators/types';
-import { MEMORY_HISTORY_DIR, recordMemoryRead } from './dispatcher-memory';
+import { isRecord } from '../../../shared/records';
+import { MEMORY_HISTORY_DIR, recordMemoryRead, relativeMemoryPage } from './dispatcher-memory';
 
 /** History is opt-in so obsolete versions never compete with current facts by default. */
 export type SearchScope = 'all' | 'memory' | 'transcripts' | 'history';
@@ -34,7 +35,7 @@ export const DEFAULT_SEARCH_LIMIT = 10;
 /** Hits per source at most, whatever the caller asks for. */
 export const MAX_SEARCH_LIMIT = 50;
 /** Search terms at most; the rest of a long query is ignored. */
-export const MAX_SEARCH_TERMS = 12;
+const MAX_SEARCH_TERMS = 12;
 /** Characters of text around a match in a hit. */
 export const SNIPPET_CHARS = 280;
 /** Memory pages read at most, and the largest page read. */
@@ -219,7 +220,7 @@ async function searchMemory(root: string, terms: readonly string[], historyOnly:
       incomplete = true;
       continue;
     }
-    const page = path.relative(root, file).split(path.sep).join('/');
+    const page = relativeMemoryPage(file, root);
     for (const para of paragraphs(text)) {
       const lower = para.text.toLowerCase();
       if (!matchesAll(lower, terms)) continue;
@@ -240,7 +241,7 @@ export interface RecordText {
 type Obj = Record<string, unknown>;
 
 function obj(v: unknown): Obj | undefined {
-  return v && typeof v === 'object' && !Array.isArray(v) ? (v as Obj) : undefined;
+  return isRecord(v) ? v : undefined;
 }
 
 function str(v: unknown): string | undefined {
@@ -269,9 +270,8 @@ function toolText(name: unknown, input: unknown): string {
 }
 
 function timestamp(v: unknown): string | undefined {
-  if (typeof v === 'string' && !Number.isNaN(Date.parse(v))) return new Date(v).toISOString();
-  if (typeof v === 'number' && Number.isFinite(v)) return new Date(v).toISOString();
-  return undefined;
+  const known = typeof v === 'string' ? !Number.isNaN(Date.parse(v)) : Number.isFinite(v);
+  return known ? new Date(v as string | number).toISOString() : undefined;
 }
 
 function joined(parts: Array<string | undefined>): string {
@@ -409,8 +409,7 @@ async function searchTranscript(
   meta: { provider: string; sessionId: string },
   terms: readonly string[],
   budget: Budget,
-  out: TranscriptHit[],
-  scores: Map<TranscriptHit, number>,
+  out: Array<TranscriptHit & { score: number }>,
 ): Promise<void> {
   let size: number;
   try {
@@ -445,7 +444,7 @@ async function searchTranscript(
       if (!found) continue;
       const lower = found.text.toLowerCase();
       if (!matchesAll(lower, terms)) continue;
-      const hit: TranscriptHit = {
+      out.push({
         ...meta,
         file,
         line,
@@ -453,9 +452,8 @@ async function searchTranscript(
         ...(found.at && { at: found.at }),
         text: snippet(found.text, terms),
         link: `${file}#L${line}`,
-      };
-      out.push(hit);
-      scores.set(hit, score(lower, terms));
+        score: score(lower, terms),
+      });
     }
   } catch {
     // telemetry-exempt: an unreadable transcript is skipped; the others still count
@@ -491,7 +489,7 @@ async function searchTranscripts(
   stores: readonly TranscriptStore[],
   terms: readonly string[],
   maxBytes: number,
-): Promise<{ hits: TranscriptHit[]; scores: Map<TranscriptHit, number>; incomplete: boolean }> {
+): Promise<{ hits: Array<TranscriptHit & { score: number }>; incomplete: boolean }> {
   const sessions: SessionRef[] = [];
   for (const store of stores) {
     for (const folder of folders) {
@@ -507,8 +505,7 @@ async function searchTranscripts(
   // Newest first across providers, so the budget goes to recent work.
   sessions.sort((a, b) => b.lastActiveAt - a.lastActiveAt);
 
-  const hits: TranscriptHit[] = [];
-  const scores = new Map<TranscriptHit, number>();
+  const hits: Array<TranscriptHit & { score: number }> = [];
   const budget: Budget = { left: maxBytes, ranOut: false };
   const seen = new Set<string>();
   for (const s of sessions) {
@@ -525,9 +522,9 @@ async function searchTranscripts(
     }
     if (!file || seen.has(file)) continue;
     seen.add(file);
-    await searchTranscript(file, { provider: s.store.provider, sessionId: s.sessionId }, terms, budget, hits, scores);
+    await searchTranscript(file, { provider: s.store.provider, sessionId: s.sessionId }, terms, budget, hits);
   }
-  return { hits, scores, incomplete: budget.ranOut };
+  return { hits, incomplete: budget.ranOut };
 }
 
 // ── Search ─────────────────────────────────────────────────────────────────
@@ -555,17 +552,17 @@ export async function searchDispatcher(query: string, options: SearchOptions = {
   }
 
   if (scope === 'all' || scope === 'transcripts') {
-    const { hits, scores, incomplete } = await searchTranscripts(
+    const { hits, incomplete } = await searchTranscripts(
       options.folders ?? getDispatcherFolders(),
       options.stores ?? providerTranscriptStores(),
       terms,
       options.maxTranscriptBytes ?? MAX_TRANSCRIPT_BYTES,
     );
     const when = (h: TranscriptHit) => (h.at ? Date.parse(h.at) : 0);
-    hits.sort((a, b) => when(b) - when(a) || (scores.get(b) ?? 0) - (scores.get(a) ?? 0));
+    hits.sort((a, b) => when(b) - when(a) || b.score - a.score);
     if (hits.length > limit) result.more = true;
     if (incomplete) result.incomplete = true;
-    result.transcripts = hits.slice(0, limit);
+    result.transcripts = hits.slice(0, limit).map(({ score: _score, ...hit }) => hit);
   }
 
   return result;

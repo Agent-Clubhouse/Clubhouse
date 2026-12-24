@@ -12,7 +12,6 @@ import {
   type ManagedSettingsRow,
   type ManagedTemplateSettings,
 } from '../../../shared/managed-agents-types';
-import { providerDescriptor } from '../../../shared/providers/descriptors';
 import { Toggle } from '../../components/Toggle';
 import { BlockList, type BuilderAgent } from './BlockList';
 import { LibraryPanel, PartToggleList } from './LibraryPanel';
@@ -20,7 +19,7 @@ import { PartDialog } from './PartDialog';
 import { AntigravityBudgetBanner, PluginProjectionDiagnostics, PluginSelectionSection } from './PluginBuilderSection';
 import { ProjectPartsSection } from './ProjectParts';
 import { DroppedEnvNote } from './parts-ui';
-import { ManagedUiError, errorText, managed, unwrap, useManagedParts, useSetupProjectionPreview } from './managedApi';
+import { errorText, isRefusal, managed, unwrap, useManagedParts, useSetupProjection } from './managedApi';
 import { reportChromeActionFailed } from '../../chrome/telemetry';
 
 export type BuilderTab = 'instructions' | 'skills' | 'mcp' | 'plugins' | 'preview';
@@ -112,9 +111,7 @@ export function useBuilderSetup(target: BuilderTarget): {
       if (failed.current > mine && failed.current === saves.current) reload();
       return true;
     } catch (err) {
-      if (!(err instanceof ManagedUiError) || err.code === 'failed') {
-        reportChromeActionFailed('managed_setup_save', err);
-      }
+      if (!isRefusal(err)) reportChromeActionFailed('managed_setup_save', err);
       setError(null);
       // An older refusal answering late must not replace a newer one, here or in the message.
       failed.current = Math.max(failed.current, mine);
@@ -174,30 +171,21 @@ export function ManagedBuilder({ target, tab }: { target: BuilderTarget; tab: Bu
   const targetProvider = target.kind === 'draft'
     ? (target.preview?.settings.orchestrator ?? target.provider)
     : target.agent.providerId;
-  const isAntigravity = !!providerDescriptor(targetProvider)?.hasManagedInstructionsByteBudget;
   const activePlugins = target.kind === 'agent' && pluginDraft !== null ? pluginDraft : (setup?.plugins ?? []);
   const pluginDraftDirty = target.kind === 'agent' && pluginDraft !== null
     && JSON.stringify(pluginDraft) !== JSON.stringify(setup?.plugins ?? []);
   const previewSetupInput: SetupDraft | null = setup
     ? (target.kind === 'agent' && pluginDraft !== null ? { ...setup, plugins: pluginDraft } : setup)
     : null;
-  const hasPlugins = activePlugins.length > 0;
-  const shouldPreviewProjection = !!previewSetupInput && (tab === 'plugins' || isAntigravity || hasPlugins);
-  const projectionPreview = useSetupProjectionPreview(
-    shouldPreviewProjection && previewSetupInput
-      ? {
-          setup: previewSetupInput,
-          ...(targetProvider && { provider: targetProvider }),
-          ...(projectPath && { projectPath }),
-          ...(agent && { agentId: agent.agentId }),
-          ...(!agent && agentName && { agentName }),
-        }
-      : null,
-    shouldPreviewProjection,
-  );
-  const pluginSaveBlocked = !!(
-    projectionPreview.value?.blocked
-    || (isAntigravity && projectionPreview.value?.antigravityBudget && !projectionPreview.value.antigravityBudget.fits)
+  const projection = useSetupProjection(
+    previewSetupInput && {
+      setup: previewSetupInput,
+      ...(targetProvider && { provider: targetProvider }),
+      ...(projectPath && { projectPath }),
+      ...(agent && { agentId: agent.agentId }),
+      ...(!agent && agentName && { agentName }),
+    },
+    tab === 'plugins',
   );
 
   if (!setup) {
@@ -262,9 +250,7 @@ export function ManagedBuilder({ target, tab }: { target: BuilderTarget; tab: Bu
       update(kind, list.includes(id) ? list.map((x) => (x === id ? copy.id : x)) : [...list, copy.id]);
       return copy.id;
     } catch (err) {
-      if (!(err instanceof ManagedUiError) || err.code === 'failed') {
-        reportChromeActionFailed('managed_part_fork', err);
-      }
+      if (!isRefusal(err)) reportChromeActionFailed('managed_part_fork', err);
       setActionError(errorText(err));
       return undefined;
     }
@@ -273,9 +259,7 @@ export function ManagedBuilder({ target, tab }: { target: BuilderTarget; tab: Bu
     if (!agent) return;
     try { await unwrap(managed().backToShared(agent.projectPath, agent.agentId, id)); }
     catch (err) {
-      if (!(err instanceof ManagedUiError) || err.code === 'failed') {
-        reportChromeActionFailed('managed_part_back_to_shared', err);
-      }
+      if (!isRefusal(err)) reportChromeActionFailed('managed_part_back_to_shared', err);
       setActionError(errorText(err));
     }
   };
@@ -289,6 +273,21 @@ export function ManagedBuilder({ target, tab }: { target: BuilderTarget; tab: Bu
         if (kind === 'block') { if (!setup.blocks.includes(id)) update('block', [...setup.blocks, id]); }
         else toggle(kind, id, true);
       }}
+    />
+  );
+  const toggleList = (kind: 'skill' | 'mcp', parts: typeof skills, note: string) => (
+    <PartToggleList
+      kind={kind}
+      parts={parts.value}
+      error={parts.error}
+      onRetry={parts.reload}
+      selected={setup[listKey(kind)]}
+      agent={agent}
+      note={note}
+      onToggle={(id, on) => toggle(kind, id, on)}
+      onFork={(id) => void fork(kind, id)}
+      onEdit={(id) => setDialog({ kind, editId: id })}
+      onNew={() => setDialog({ kind })}
     />
   );
   const onCreated = (part: ManagedPartSummary) => {
@@ -309,9 +308,7 @@ export function ManagedBuilder({ target, tab }: { target: BuilderTarget; tab: Bu
       {(error || actionError) && <p role="alert" className="text-xs text-ctp-error">{error ?? actionError}</p>}
       {saveFailure?.showing === 'edit' && error && <p className="text-xs text-ctp-warning">These values may not be saved.</p>}
       {(tab === 'instructions' || tab === 'skills' || tab === 'mcp') && repoParts(tab === 'instructions' ? 'block' : tab === 'skills' ? 'skill' : 'mcp')}
-      {tab === 'instructions' && (isAntigravity || (projectionPreview.value?.antigravityBudget && !projectionPreview.value.antigravityBudget.fits)) && (
-        <AntigravityBudgetBanner budget={projectionPreview.value?.antigravityBudget} />
-      )}
+      {tab === 'instructions' && projection.showBudget && <AntigravityBudgetBanner budget={projection.value?.antigravityBudget} />}
       {tab === 'instructions' && (
         <div className="flex flex-col gap-4 min-w-0">
           <BlockList
@@ -344,51 +341,23 @@ export function ManagedBuilder({ target, tab }: { target: BuilderTarget; tab: Bu
         </div>
       )}
       {tab === 'skills' && skillWarning && <p role="alert" className="text-xs text-ctp-warning" data-testid="managed-skill-clash">{skillWarning}</p>}
-      {tab === 'skills' && (
-        <PartToggleList
-          kind="skill"
-          parts={skills.value}
-          error={skills.error}
-          onRetry={skills.reload}
-          selected={setup.skills}
-          agent={agent}
-          note={`${setup.skills.length} on · copied into ${agentName ?? 'the agent'}'s folder at its next start`}
-          onToggle={(id, on) => toggle('skill', id, on)}
-          onFork={(id) => void fork('skill', id)}
-          onEdit={(id) => setDialog({ kind: 'skill', editId: id })}
-          onNew={() => setDialog({ kind: 'skill' })}
-        />
-      )}
-      {tab === 'mcp' && (
-        <PartToggleList
-          kind="mcp"
-          parts={mcps.value}
-          error={mcps.error}
-          onRetry={mcps.reload}
-          selected={setup.mcps}
-          agent={agent}
-          note="Sign-in comes from your environment. Clubhouse stores no secrets."
-          onToggle={(id, on) => toggle('mcp', id, on)}
-          onFork={(id) => void fork('mcp', id)}
-          onEdit={(id) => setDialog({ kind: 'mcp', editId: id })}
-          onNew={() => setDialog({ kind: 'mcp' })}
-        />
-      )}
+      {tab === 'skills' && toggleList('skill', skills, `${setup.skills.length} on · copied into ${agentName ?? 'the agent'}'s folder at its next start`)}
+      {tab === 'mcp' && toggleList('mcp', mcps, 'Sign-in comes from your environment. Clubhouse stores no secrets.')}
       {tab === 'plugins' && (
         <PluginSelectionSection
           selections={activePlugins}
           onChange={updatePlugins}
-          projection={projectionPreview.value?.pluginProjection}
-          antigravityBudget={projectionPreview.value?.antigravityBudget}
-          showAntigravityBudget={isAntigravity || !!(projectionPreview.value?.antigravityBudget && !projectionPreview.value.antigravityBudget.fits)}
+          projection={projection.value?.pluginProjection}
+          antigravityBudget={projection.value?.antigravityBudget}
+          showAntigravityBudget={projection.showBudget}
           draftDirty={pluginDraftDirty}
           saving={savingPlugins}
-          canSave={!pluginSaveBlocked}
+          canSave={!projection.blocked}
           onSave={target.kind === 'agent' ? () => void commitPluginDraft() : undefined}
           onDiscard={target.kind === 'agent' ? discardPluginDraft : undefined}
         />
       )}
-      {tab === 'preview' && agent && <PreviewPane agent={agent} setup={target.kind === 'draft' ? setup : undefined} />}
+      {tab === 'preview' && agent && <PreviewPane agent={agent} />}
       {tab === 'preview' && !agent && target.kind === 'draft' && target.preview && (
         <PreviewPane draft={{ projectPath: target.preview.projectPath, name: agentName ?? '', setup, settings: target.preview.settings }} />
       )}
@@ -415,11 +384,11 @@ export interface PreviewDraft {
  * Clubhouse would give it. While a running agent waits on changes, "Running
  * now" shows what its session started with.
  */
-export function PreviewPane({ agent, setup, draft }: { agent?: BuilderAgent; setup?: SetupDraft; draft?: PreviewDraft }) {
+export function PreviewPane({ agent, draft }: { agent?: BuilderAgent; draft?: PreviewDraft }) {
   const [preview, setPreview] = useState<ManagedPreview | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [showWildcards, setShowWildcards] = useState(false);
-  const key = JSON.stringify(draft ?? setup ?? null);
+  const key = JSON.stringify(draft ?? null);
   useEffect(() => {
     let cancelled = false;
     const load = () => {
@@ -434,7 +403,7 @@ export function PreviewPane({ agent, setup, draft }: { agent?: BuilderAgent; set
             },
             settings: draft.settings,
           })
-        : agent ? managed().preview(agent.projectPath, agent.agentId, setup) : null;
+        : agent ? managed().preview(agent.projectPath, agent.agentId) : null;
       if (!request) return;
       void unwrap(request)
         .then((p) => { if (!cancelled) { setPreview(p); setError(null); } })
@@ -465,7 +434,7 @@ export function PreviewPane({ agent, setup, draft }: { agent?: BuilderAgent; set
         <div className="@container">
           <div className={`grid grid-cols-1 ${running ? '@min-[800px]:grid-cols-2' : ''} border border-surface-0 rounded-md overflow-hidden`}>
             <div className="min-w-0">
-              {running && <div className="px-3 pt-2 text-xs font-medium text-ctp-subtext1"><span>Next start</span> · {draft || setup ? 'draft setup' : 'saved setup'}</div>}
+              {running && <div className="px-3 pt-2 text-xs font-medium text-ctp-subtext1"><span>Next start</span> · {draft ? 'draft setup' : 'saved setup'}</div>}
               <BlockInstructionsPreview blocks={preview.blocks} text={text} raw={showWildcards && text !== preview.instructions} />
             </div>
             {running && (
@@ -567,51 +536,27 @@ function SettingsSummary({ rows, running }: { rows: ManagedSettingsRow[]; runnin
 /** What the CLI reads besides the setup: files Clubhouse can't move or turn off, and the ones it turned off. */
 function OutsideTheSetup({ preview }: { preview: ManagedPreview }) {
   const cli = preview.cliName ?? 'the CLI';
-  const list = (paths: string[], testId: string, prefix = '') => (
-    <ul className="flex flex-col gap-0.5 text-xs font-mono text-ctp-text" data-testid={testId}>
-      {paths.map((p) => <li key={p} className="truncate">{prefix}{p}</li>)}
-    </ul>
+  const section = (title: string, paths: string[] | undefined, testId: string, note?: string, prefix = '') => !!paths?.length && (
+    <section>
+      <h3 className="text-[13px] font-semibold text-ctp-text mb-1">{title}</h3>
+      {note && <p className="text-xs text-ctp-overlay1 mb-1">{note}</p>}
+      <ul className="flex flex-col gap-0.5 text-xs font-mono text-ctp-text" data-testid={testId}>
+        {paths.map((p) => <li key={p} className="truncate">{prefix}{p}</li>)}
+      </ul>
+    </section>
   );
   return (
     <>
-      {preview.repoSkills && preview.repoSkills.length > 0 && (
-        <section>
-          <h3 className="text-[13px] font-semibold text-ctp-text mb-1">Also loaded from the repo</h3>
-          <p className="text-xs text-ctp-overlay1 mb-1">Git tracks these skill folders, so Clubhouse leaves them in place and {cli} loads them too.</p>
-          {list(preview.repoSkills, 'managed-preview-repo-skills')}
-        </section>
-      )}
-      {preview.keptSkills && preview.keptSkills.length > 0 && (
-        <section>
-          <h3 className="text-[13px] font-semibold text-ctp-text mb-1">Also loaded</h3>
-          <p className="text-xs text-ctp-overlay1 mb-1">
-            {preview.keptSkillsReason === 'link'
-              ? `The skills folder links to somewhere outside this agent's folder, so Clubhouse moves nothing out of it and ${cli} loads these too.`
-              : `Clubhouse couldn't ask git which of these it tracks, so it leaves them in place and ${cli} loads them too.`}
-          </p>
-          {list(preview.keptSkills, 'managed-preview-kept-skills')}
-        </section>
-      )}
-      {preview.grantedSkipped && preview.grantedSkipped.length > 0 && (
-        <section>
-          <h3 className="text-[13px] font-semibold text-ctp-text mb-1">Not delivered</h3>
-          {list(preview.grantedSkipped, 'managed-preview-granted-skipped')}
-        </section>
-      )}
-      {preview.alsoRead && preview.alsoRead.length > 0 && (
-        <section>
-          <h3 className="text-[13px] font-semibold text-ctp-text mb-1">Also read by {cli}</h3>
-          <p className="text-xs text-ctp-overlay1 mb-1">{cli} reads these instruction files as well. Clubhouse can't turn them off.</p>
-          {list(preview.alsoRead, 'managed-preview-also-read')}
-        </section>
-      )}
-      {preview.notRead && preview.notRead.length > 0 && (
-        <section>
-          <h3 className="text-[13px] font-semibold text-ctp-text mb-1">Instruction files above its folder</h3>
-          <p className="text-xs text-ctp-overlay1 mb-1">{cli} would read these too. Clubhouse tells it not to.</p>
-          {list(preview.notRead, 'managed-preview-not-read', 'Not read: ')}
-        </section>
-      )}
+      {section('Also loaded from the repo', preview.repoSkills, 'managed-preview-repo-skills',
+        `Git tracks these skill folders, so Clubhouse leaves them in place and ${cli} loads them too.`)}
+      {section('Also loaded', preview.keptSkills, 'managed-preview-kept-skills', preview.keptSkillsReason === 'link'
+        ? `The skills folder links to somewhere outside this agent's folder, so Clubhouse moves nothing out of it and ${cli} loads these too.`
+        : `Clubhouse couldn't ask git which of these it tracks, so it leaves them in place and ${cli} loads them too.`)}
+      {section('Not delivered', preview.grantedSkipped, 'managed-preview-granted-skipped')}
+      {section(`Also read by ${cli}`, preview.alsoRead, 'managed-preview-also-read',
+        `${cli} reads these instruction files as well. Clubhouse can't turn them off.`)}
+      {section('Instruction files above its folder', preview.notRead, 'managed-preview-not-read',
+        `${cli} would read these too. Clubhouse tells it not to.`, 'Not read: ')}
     </>
   );
 }

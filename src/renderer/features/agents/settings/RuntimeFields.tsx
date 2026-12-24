@@ -17,13 +17,11 @@ export interface RuntimeSession {
   cliVersion?: string | null;
 }
 
-export function RuntimeFields({ runtime, cli, isRunning, managed, remote, session, effortField, handshakeRetry }: {
+export function RuntimeFields({ runtime, cli, isRunning, managed, session, effortField, handshakeRetry }: {
   runtime: RuntimeSettings;
   cli: AgentCli;
   isRunning: boolean;
   managed: boolean;
-  /** The agent lives on another machine, whose policy is set there. */
-  remote: boolean;
   session?: RuntimeSession;
   /** A managed agent's effort, under its model. */
   effortField?: ReactNode;
@@ -149,7 +147,7 @@ export function RuntimeFields({ runtime, cli, isRunning, managed, remote, sessio
         {runtime.accessStatus && <p role="status" className="mt-1">{runtime.accessStatus.text}</p>}
       </Field>
       <ExecutionPolicyFields value={executionPolicy} provider={cli.id} runtime={runtime.viewOffered ? runtime.accessRuntime : 'terminal'} version={session?.provider === cli.id ? session.cliVersion ?? undefined : undefined}
-        disabled={locked || runtime.executionPolicyStatus?.pending || remote} className={selectClass}
+        disabled={locked || runtime.executionPolicyStatus?.pending} className={selectClass}
         onChange={runtime.changeExecutionPolicy} />
       <SaveErrorLine status={runtime.executionPolicyStatus} />
     </>

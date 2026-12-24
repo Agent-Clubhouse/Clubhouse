@@ -111,6 +111,7 @@ vi.mock('../../src/main/services/agent-system', async (original) => {
 
 import * as server from '../../src/main/services/annex-server';
 import * as client from '../../src/main/services/annex-client';
+import type { GitOperationParams } from '../../src/main/services/annex-git-client';
 import * as control from '../../src/main/services/annex-control';
 import * as identity from '../../src/main/services/annex-identity';
 import * as annexTls from '../../src/main/services/annex-tls';
@@ -125,7 +126,7 @@ import { MINIMAL_CHAT_CAPABILITIES, type ChatEventDraft } from '../../src/shared
 import type { ControlRequestInput } from '../../src/main/services/annex-control';
 import { ClaudeCodeProvider, registerProvider } from '../../src/main/orchestrators';
 import { groupProjectHost } from '../../src/main/services/group-project-host';
-import { flushAllGroupProjects } from '../../src/main/services/group-project-registry';
+import { groupProjectRegistry } from '../../src/main/services/group-project-registry';
 import { getBulletinBoard, flushAllBulletinBoards } from '../../src/main/services/group-project-bulletin';
 import type { BulletinMessage } from '../../src/shared/group-project-types';
 import type { SessionTranscriptPage } from '../../src/shared/session-types';
@@ -658,7 +659,7 @@ export async function createInventoryPeer(alias: string) {
     },
     async networkGroup(id: string) {
       const group = await groupProjectHost.get(id);
-      return group ? { group, messages: await getBulletinBoard(id).getAllMessages(), protectedTopics: getBulletinBoard(id).getProtectedTopics() } : null;
+      return group ? { group, messages: await getBulletinBoard(id).getAllMessages(), protectedTopics: (await getBulletinBoard(id).replicaSince(0)).protectedTopics } : null;
     },
     networkPost(input: { id: string; body: string }) {
       return groupProjectHost.post(input.id, 'user', 'general', input.body, { author: { label: 'user' } });
@@ -853,7 +854,7 @@ export async function createInventoryPeer(alias: string) {
       fs.writeFileSync(path.join(gitRoot, 'extra.txt'), 'extra\n');
       return { projectId: (await projectStore.add(gitRoot)).id, baseline: git(['rev-parse', 'HEAD']) };
     },
-    async gitOperation(input: { projectId: string; params: client.GitOperationParams }) {
+    async gitOperation(input: { projectId: string; params: GitOperationParams }) {
       if (!remote) throw new Error('Inventory peer is not configured');
       const host = remote.fingerprint;
       const original = await client.requestGitOperation(host, input.projectId, input.params);
@@ -895,7 +896,7 @@ export async function createInventoryPeer(alias: string) {
         await board.postMessage('Fixture', 'general', 'b'.repeat(BULLETIN_MESSAGE_BYTES));
       }
       await flushAllBulletinBoards();
-      await flushAllGroupProjects();
+      await groupProjectRegistry.flush();
       return group.id;
     },
     async bulletin(input: { groupId: string; kind: 'messages' | 'topic' }) {
@@ -990,7 +991,7 @@ export async function createInventoryPeer(alias: string) {
       control.resetControlForTests();
       await agentConfig.flushAllAgentConfigs();
       await flushAllBulletinBoards();
-      await flushAllGroupProjects();
+      await groupProjectRegistry.flush();
       policy.restore();
       listenerAudit.restore();
     },

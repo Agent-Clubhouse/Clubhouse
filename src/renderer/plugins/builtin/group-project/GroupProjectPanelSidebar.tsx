@@ -1,7 +1,8 @@
 import React, { useState, useCallback, useEffect, useRef } from 'react';
 import { ResizeDivider } from '../../../components/ResizeDivider';
 import { Tooltip } from '../../../components/Tooltip';
-import { stopPlainWheelPropagation, useWheelContainment } from '../../../hooks/useWheelContainment';
+import { useRailHover } from '../../../hooks/useRailHover';
+import { useWheelContainment } from '../../../hooks/useWheelContainment';
 
 /* ---------- Constants ---------- */
 
@@ -100,16 +101,6 @@ export function useGroupProjectPanelLayout() {
   };
 }
 
-/* ---------- Wheel containment ---------- */
-
-// #1545: Contain plain wheel/trackpad scrolling inside this panel's scroll
-// regions so it never bubbles up to pan the canvas underneath (same fix as
-// #1536/#1538 for the Agent canvas picker in AgentCanvasView.tsx — see
-// handlePickerWheel there for the full rationale). Ctrl/Cmd+wheel is a canvas
-// zoom gesture and is intentionally allowed to bubble so zoom keeps working
-// while hovering the panel.
-export { stopPlainWheelPropagation };
-
 /* ---------- Component ---------- */
 
 interface GroupProjectPanelSidebarProps {
@@ -131,24 +122,10 @@ export function GroupProjectPanelSidebar({
   onToggleCollapse,
   children,
 }: GroupProjectPanelSidebarProps) {
-  const [hovered, setHovered] = useState(false);
-  const hoverTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const { hovered, onEnter, onLeave } = useRailHover();
+  // #1545: plain wheel scrolling stays in the panel instead of panning the canvas underneath.
+  // Ctrl/Cmd+wheel, the canvas zoom, still bubbles so zoom keeps working while hovering the panel.
   const handleWheelContainment = useWheelContainment();
-
-  const handleEnter = useCallback(() => {
-    if (hoverTimerRef.current) clearTimeout(hoverTimerRef.current);
-    setHovered(true);
-  }, []);
-
-  const handleLeave = useCallback(() => {
-    hoverTimerRef.current = setTimeout(() => setHovered(false), 150);
-  }, []);
-
-  useEffect(() => {
-    return () => {
-      if (hoverTimerRef.current) clearTimeout(hoverTimerRef.current);
-    };
-  }, []);
 
   if (collapsed) {
     return (
@@ -163,8 +140,8 @@ export function GroupProjectPanelSidebar({
           <button
             type="button"
             className="h-full w-full border-r border-surface-0 bg-ctp-mantle flex items-center justify-center text-ctp-overlay1 hover:bg-surface-0 hover:text-ctp-text focus-ring"
-            onMouseEnter={handleEnter}
-            onMouseLeave={handleLeave}
+            onMouseEnter={onEnter}
+            onMouseLeave={onLeave}
             onClick={onToggleCollapse}
             aria-label="Expand panel"
             data-testid="panel-rail-toggle"
@@ -180,8 +157,8 @@ export function GroupProjectPanelSidebar({
           <div
             className="absolute top-0 left-0 z-10 h-full shadow-xl border-r border-surface-0 bg-ctp-mantle overflow-y-auto"
             style={{ width }}
-            onMouseEnter={handleEnter}
-            onMouseLeave={handleLeave}
+            onMouseEnter={onEnter}
+            onMouseLeave={onLeave}
             onWheel={handleWheelContainment}
             data-testid="panel-rail-overlay"
           >
@@ -206,7 +183,6 @@ export function GroupProjectPanelSidebar({
         onResize={onResize}
         onToggleCollapse={onToggleCollapse}
         collapsed={false}
-        collapseDirection="left"
       />
     </>
   );

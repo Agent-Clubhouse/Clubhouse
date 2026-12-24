@@ -5,11 +5,9 @@ import { useRemoteDispatcherSelection } from '../features/dispatcher/remoteDispa
 import { useDispatcherAgentId, useDispatcherStore } from '../features/dispatcher/dispatcherStore';
 import { useWelcomeTourStore } from '../features/welcome-tour/welcomeTourStore';
 import { useChromeStore } from './chromeStore';
-import { useChromeFlagStore } from './chromeFlag';
 import { hostOf } from './hosts';
 
 interface DisplayedHostInput {
-  enabled: boolean;
   host: string | null;
   tab: string;
   dispatcherOpen: boolean;
@@ -22,7 +20,6 @@ interface DisplayedHostInput {
 }
 
 export function resolveDisplayedHost(input: DisplayedHostInput): string | null {
-  if (!input.enabled) return input.host;
   if (input.tour) return null;
   if (input.newAgent) return input.newAgent.projectId ? hostOf(input.newAgent.projectId) : input.host;
   if (input.tab === 'settings' || input.tab === 'help' || input.tab.startsWith('plugin:app:')) return null;
@@ -39,7 +36,6 @@ export function getDisplayedHost(tabOverride?: string): string | null {
   const dispatcherState = useDispatcherStore.getState();
   const remoteDispatcher = useRemoteDispatcherSelection.getState();
   return resolveDisplayedHost({
-    enabled: useChromeFlagStore.getState().enabled,
     host: ui.activeHostId,
     tab: tabOverride ?? ui.explorerTab,
     dispatcherOpen: ui.dispatcherOpen,
@@ -54,7 +50,6 @@ export function getDisplayedHost(tabOverride?: string): string | null {
 
 /** The computer whose content is visible, rather than the host retained underneath an app page. */
 export function useDisplayedHost(): string | null {
-  const enabled = useChromeFlagStore(s => s.enabled);
   const host = useUIStore(s => s.activeHostId);
   const tab = useUIStore(s => s.explorerTab);
   const dispatcherOpen = useUIStore(s => s.dispatcherOpen);
@@ -65,7 +60,6 @@ export function useDisplayedHost(): string | null {
   const machine = useRemoteDispatcherSelection(s => s.machine);
   const satellites = useAnnexClientStore(s => s.satellites);
   return resolveDisplayedHost({
-    enabled,
     host,
     tab,
     dispatcherOpen,

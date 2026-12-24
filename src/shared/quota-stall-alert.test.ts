@@ -8,7 +8,6 @@ import {
   evaluateQuotaForAgent,
   extractReadableWindows,
   formatQuotaStallAlertBatch,
-  isQuotaStallAlert,
   sanitizeAlertLabel,
   type QuotaStallAlert,
 } from './quota-stall-alert';
@@ -198,15 +197,15 @@ describe('QuotaAlertTracker deduplication & hysteresis', () => {
   });
 
   it('enforces hysteresis so oscillations near the threshold do not spam, while a clear drop re-arms', () => {
-    const tracker = new QuotaAlertTracker({ nearLimitPercent: 95, hysteresisDropPercent: 5 });
+    const tracker = new QuotaAlertTracker();
     expect(tracker.recordAlert(makeAlert({ usedPercent: 95 }), NOW)).toBe(true);
 
     // Dips to 93% (>= 90% clear threshold): stays armed/suppressed.
-    tracker.recordHealthy('local', 'orch-1', 'claude-code', 'fiveHour', 93, IN_2H, NOW + 60_000);
+    tracker.recordWindowReadings('local', 'orch-1', 'claude-code', [{ windowName: 'fiveHour', usedPercent: 93, resetsAt: IN_2H, limitReached: false }], NOW + 60_000);
     expect(tracker.recordAlert(makeAlert({ usedPercent: 96 }), NOW + 120_000)).toBe(false);
 
     // Drops to 88% (< 90% clear threshold): re-arms!
-    tracker.recordHealthy('local', 'orch-1', 'claude-code', 'fiveHour', 88, IN_2H, NOW + 180_000);
+    tracker.recordWindowReadings('local', 'orch-1', 'claude-code', [{ windowName: 'fiveHour', usedPercent: 88, resetsAt: IN_2H, limitReached: false }], NOW + 180_000);
     expect(tracker.recordAlert(makeAlert({ usedPercent: 95 }), NOW + 240_000)).toBe(true);
   });
 
@@ -218,8 +217,8 @@ describe('QuotaAlertTracker deduplication & hysteresis', () => {
     expect(tracker.recordAlert(makeAlert({ resetsAt: nextWindowReset }), NOW + 3 * 60 * 60_000)).toBe(true);
   });
 
-  it('applies unknown-reset cooldown and does not clear runtime stalls on unknown quota reads', () => {
-    const tracker = new QuotaAlertTracker({ unknownResetCooldownMs: DEFAULT_QUOTA_ALERT_UNKNOWN_RESET_COOLDOWN_MS });
+  it('applies unknown-reset cooldown to runtime stalls', () => {
+    const tracker = new QuotaAlertTracker();
     const runtimeStall = makeAlert({
       provider: 'copilot-cli',
       state: 'exhausted',
@@ -229,16 +228,14 @@ describe('QuotaAlertTracker deduplication & hysteresis', () => {
       resetsAt: null,
     });
     expect(tracker.recordAlert(runtimeStall, NOW)).toBe(true);
-    tracker.recordUnknown('local', 'orch-1', 'copilot-cli', NOW + 5 * 60_000);
-    expect(tracker.getActive(NOW + 5 * 60_000)).toHaveLength(1);
     expect(tracker.recordAlert(runtimeStall, NOW + 10 * 60_000)).toBe(false);
     // After 30-minute cooldown, a continued runtime stall re-alerts.
     expect(tracker.recordAlert(runtimeStall, NOW + DEFAULT_QUOTA_ALERT_UNKNOWN_RESET_COOLDOWN_MS)).toBe(true);
   });
 });
 
-describe('formatQuotaStallAlertBatch & validation', () => {
-  it('validates structured alerts and formats a bounded actionable Dispatcher message', () => {
+describe('formatQuotaStallAlertBatch', () => {
+  it('formats a bounded actionable Dispatcher message', () => {
     const localAlert = makeAlert();
     const remoteAlert = makeAlert({
       scope: 'remote',
@@ -251,11 +248,6 @@ describe('formatQuotaStallAlertBatch & validation', () => {
       usedPercent: 100,
       resetsAt: IN_7D,
     });
-
-    expect(isQuotaStallAlert(localAlert)).toBe(true);
-    expect(isQuotaStallAlert(remoteAlert)).toBe(true);
-    expect(isQuotaStallAlert({ ...localAlert, resetsAt: 'not-a-date' })).toBe(false);
-    expect(isQuotaStallAlert({ ...localAlert, state: 'unknown' })).toBe(false);
 
     const text = formatQuotaStallAlertBatch([localAlert, remoteAlert]);
     expect(text).toContain(QUOTA_ALERT_TAG);

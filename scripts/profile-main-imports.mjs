@@ -45,7 +45,7 @@ for (const [label, pattern] of Object.entries(areas)) {
 }
 if (process.argv[2] === '--check-voice') {
   for (const file of modules.keys()) {
-    if (/\/(voice-backends|voice-control-settings|voice-session-service|annex-voice-host|annex-voice-remote|group-call-service|azure-voice-live-backend|live-session)\.ts$/.test(file)) {
+    if (/\/(voice-backends|voice-control-settings|voice-session-service|annex-voice-host|annex-voice-remote|azure-voice-live-backend|live-session)\.ts$/.test(file)) {
       throw new Error('Eager voice implementation: ' + file);
     }
   }

@@ -6,8 +6,6 @@ import { assertExecutionPolicy, hasExecutionPolicy } from '../../shared/executio
 import type { PlanQuotaReading } from '../../shared/helper-routing';
 import { probeCodexQuota } from './quota-probes';
 import * as path from 'path';
-import { execFile } from 'child_process';
-import { promisify } from 'util';
 import * as fsp from 'fs/promises';
 import {
   OrchestratorConventions,
@@ -26,19 +24,18 @@ import {
 import type { McpServerDef } from '../../shared/types';
 import type { StreamJsonEvent } from '../services/jsonl-parser';
 import type { ListModelsOptions } from './types';
-import { BaseProvider } from './base-provider';
+import { BaseProvider, knownHookEvent, nodeManagerPaths, packageManagerPaths, runForStdout } from './base-provider';
 import { codexContextWindowOptions, parseCodexContextCatalog, type ContextWindowOptions } from '../../shared/context-window';
 import { probeCodexModels, type ModelProbeContext } from './model-probes';
+import { joinedPrompt, modelArgs, openAiEnv } from './cli-args';
 import { cwdKey } from './copilot-session-store';
 import { createCodexHeadlessNormalizer } from './codex-headless-events';
 import { isInjectedClubhouseBridge } from '../services/clubhouse-mcp/injection';
-import { cliStateDir, homePath, testModelProbesDisabled, validateHookUrl, buildHookCurlCommand, parseJsonlFile } from './shared';
+import { cliStateDir, homePath, testModelProbesDisabled, validateHookUrl, buildHookCurlCommand } from './shared';
+import { readAt, withOpenFile } from '../util/open-file';
 import { getShellEnvironment, refreshShellEnvironment } from '../util/shell';
-import { resolveProcessLaunch } from '../util/process-launch';
 import { appLog } from '../services/log-service';
 import { stripTerminalEscapes } from '../../shared/terminal-text';
-
-const execFileAsync = promisify(execFile);
 
 /** Format a string as a TOML value (double-quoted). */
 function tomlValue(s: string): string {
@@ -274,32 +271,18 @@ export class CodexCliProvider extends BaseProvider implements HeadlessCapable, H
   protected readonly binaryNames = ['codex'];
 
   protected getExtraBinaryPaths(): string[] {
-    const paths = [
+    return [
       homePath('.local', 'bin', 'codex'),
       homePath('.npm-global', 'bin', 'codex'),
-    ];
-    if (process.platform === 'win32') {
-      // Windows apps inherit the full persistent user/system environment, so
-      // unlike packaged macOS apps they do not need version-manager paths here.
-      paths.push(
-        homePath('AppData', 'Roaming', 'npm', 'codex.cmd'),
-        homePath('AppData', 'Roaming', 'npm', 'codex'),
-      );
-    } else {
-      paths.push(
-        '/usr/local/bin/codex',
-        '/opt/homebrew/bin/codex',
-        // Node version manager locations — common when codex is installed via npm
-        homePath('.volta', 'bin', 'codex'),
-        homePath('.local', 'share', 'pnpm', 'codex'),
-        homePath('.local', 'share', 'fnm', 'aliases', 'default', 'bin', 'codex'),
+      ...packageManagerPaths('codex'),
+      ...nodeManagerPaths('codex'),
+      ...(process.platform === 'win32' ? [] : [
         // NVM installs — nvm creates a `current` symlink to the active version
         homePath('.nvm', 'current', 'bin', 'codex'),
         // Bun global installs
         homePath('.bun', 'bin', 'codex'),
-      );
-    }
-    return paths;
+      ]),
+    ];
   }
 
   protected getInstructionsPath(worktreePath: string): string {
@@ -331,15 +314,10 @@ export class CodexCliProvider extends BaseProvider implements HeadlessCapable, H
   async getContextWindowOptions(model: string | undefined, opts?: ListModelsOptions): Promise<ContextWindowOptions> {
     const catalog = testModelProbesDisabled() ? null : await this.cachedContextCatalog(opts, async () => {
       const env = { ...getShellEnvironment(), ...opts?.env };
-      const launch = resolveProcessLaunch(this.findBinary(), ['debug', 'models'], env);
-      const { stdout } = await execFileAsync(launch.binary, launch.args, {
+      return parseCodexContextCatalog(await runForStdout(this.findBinary(), ['debug', 'models'], env, {
         timeout: 5000,
         maxBuffer: 32 * 1024 * 1024,
-        shell: false,
-        windowsVerbatimArguments: launch.windowsVerbatimArguments,
-        env,
-      });
-      return parseCodexContextCatalog(stdout);
+      }));
     });
     if (!catalog) {
       return { configurable: false, state: 'unavailable', label: 'Context window', reason: 'Couldn\'t read Codex\'s model catalog.' };
@@ -376,28 +354,13 @@ export class CodexCliProvider extends BaseProvider implements HeadlessCapable, H
     // doesn't block main, and checks running together share it (#5511). The binary lookup below
     // then reads the cache rather than running the login shell itself.
     const shellEnv = await refreshShellEnvironment();
-    let binary: string;
-    try {
-      binary = await this.findBinaryAsync();
-    } catch (err: unknown) {
-      // telemetry-exempt: Binary availability is returned to the caller with the lookup error.
-      return {
-        available: false,
-        error: err instanceof Error ? err.message : `Could not find ${this.displayName}`,
-      };
-    }
+    const binary = await this.lookUpBinary();
+    if (typeof binary !== 'string') return binary;
 
     // Binary found — verify it actually runs (catches broken installs / wrong arch)
     try {
       const env = { ...shellEnv, ...envOverride };
-      const launch = resolveProcessLaunch(binary, ['--version'], env);
-      const { stdout } = await execFileAsync(launch.binary, launch.args, {
-        timeout: 10000,
-        shell: false,
-        windowsVerbatimArguments: launch.windowsVerbatimArguments,
-        env,
-      });
-      const version = String(stdout ?? '').trim();
+      const version = (await runForStdout(binary, ['--version'], env, { timeout: 10000 })).trim();
       // Written only once this check knows the version, so a check still running never hides another's
       // answer. Before the read: a newly installed Codex gets no flags until its own list is in.
       this.lastVersion = version || undefined;
@@ -460,14 +423,7 @@ export class CodexCliProvider extends BaseProvider implements HeadlessCapable, H
   private async readFeatures(binary: string, env: Record<string, string>, version: string): Promise<ReadonlySet<string> | null> {
     let features: ReadonlySet<string>;
     try {
-      const launch = resolveProcessLaunch(binary, ['features', 'list'], env);
-      const { stdout } = await execFileAsync(launch.binary, launch.args, {
-        timeout: CODEX_FEATURES_LIST_TIMEOUT_MS,
-        shell: false,
-        windowsVerbatimArguments: launch.windowsVerbatimArguments,
-        env,
-      });
-      features = parseCodexFeatureList(String(stdout ?? ''));
+      features = parseCodexFeatureList(await runForStdout(binary, ['features', 'list'], env, { timeout: CODEX_FEATURES_LIST_TIMEOUT_MS }));
     } catch {
       // telemetry-exempt: without the list no feature flag is passed, and the start goes on as before.
       // Not kept, so the next start tries again.
@@ -510,9 +466,7 @@ export class CodexCliProvider extends BaseProvider implements HeadlessCapable, H
       args.push(...codexAutonomyArgs(opts.permissionMode));
     }
 
-    if (opts.model && opts.model !== 'default') {
-      args.push('--model', opts.model);
-    }
+    args.push(...modelArgs(opts.model));
     if (opts.contextWindow) args.push('-c', `model_context_window=${opts.contextWindow}`);
     if (opts.effort) args.push('-c', `model_reasoning_effort=${opts.effort}`);
     if (opts.noDesktopControl) args.push(...this.desktopControlOffArgs());
@@ -523,22 +477,9 @@ export class CodexCliProvider extends BaseProvider implements HeadlessCapable, H
     // output is injected — otherwise Codex's arg parser misreads the
     // trailing -c flags as extra positionals and exits with a usage error.
     // See trailingArgs on SpawnCommandResult.
-    const trailingArgs: string[] = [];
-    if (opts.mission || opts.systemPrompt) {
-      const parts: string[] = [];
-      if (opts.systemPrompt) parts.push(opts.systemPrompt);
-      if (opts.mission) parts.push(opts.mission);
-      trailingArgs.push(parts.join('\n\n'));
-    }
+    const trailingArgs = opts.mission || opts.systemPrompt ? [joinedPrompt(opts)] : [];
 
-    // Explicitly pass through API keys so they reach the spawned process even
-    // when Electron's own process.env doesn't have them (Dock launch, stale cache).
-    const shellEnv = getShellEnvironment();
-    const env: Record<string, string> = {};
-    if (shellEnv.OPENAI_API_KEY) env.OPENAI_API_KEY = shellEnv.OPENAI_API_KEY;
-    if (shellEnv.OPENAI_BASE_URL) env.OPENAI_BASE_URL = shellEnv.OPENAI_BASE_URL;
-
-    return { binary, args, env, trailingArgs };
+    return { binary, args, env: openAiEnv(), trailingArgs };
   }
 
   // ── MCP args ───────────────────────────────────────────────────────────
@@ -658,11 +599,9 @@ export class CodexCliProvider extends BaseProvider implements HeadlessCapable, H
   }
 
   parseHookEvent(raw: unknown): NormalizedHookEvent | null {
-    if (!raw || typeof raw !== 'object') return null;
-    const obj = raw as Record<string, unknown>;
-    const eventName = (obj.hook_event_name as string) || '';
-    const kind = EVENT_NAME_MAP[eventName];
-    if (!kind) return null;
+    const event = knownHookEvent(raw, EVENT_NAME_MAP);
+    if (!event) return null;
+    const { fields: obj, eventName, kind } = event;
 
     return {
       kind,
@@ -687,42 +626,42 @@ export class CodexCliProvider extends BaseProvider implements HeadlessCapable, H
   }
 
   /**
-   * Collect rollout transcripts under `<CODEX_HOME>/sessions`.
+   * The rollout transcripts under a store's `sessions` folder, by path.
    *
    * Codex partitions them by date — `sessions/YYYY/MM/DD/rollout-<ts>-<uuid>.jsonl`
    * — so this walks rather than reading a flat directory.  The walk is depth-
-   * limited and count-capped so a long-lived store can't stall the main process,
-   * and it tolerates a flat or differently-partitioned layout rather than
-   * hardcoding the current three levels.
+   * limited, and it tolerates a flat or differently-partitioned layout rather
+   * than hardcoding the current three levels.  Newest date partitions sort last
+   * by name, so it descends in reverse and the most recent sessions come first.
    */
+  private async *rolloutFiles(dir: string, onUnreadable: (err: unknown, depth: number) => void, depth = 0): AsyncGenerator<string> {
+    if (depth > CODEX_SESSION_WALK_MAX_DEPTH) return;
+    let entries;
+    try {
+      entries = await fsp.readdir(dir, { withFileTypes: true });
+    } catch (err) {
+      // telemetry-exempt: The caller decides whether an unreadable folder is reported or makes its answer unknown.
+      onUnreadable(err, depth);
+      return;
+    }
+    for (const entry of [...entries].sort((a, b) => b.name.localeCompare(a.name))) {
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) yield* this.rolloutFiles(full, onUnreadable, depth + 1);
+      else if (ROLLOUT_FILE_PATTERN.test(entry.name)) yield full;
+    }
+  }
+
+  /** The newest rollout transcripts, count-capped so a long-lived store can't stall the main process. */
   private async collectRolloutFiles(sessionsDir: string): Promise<string[]> {
     const found: string[] = [];
-
-    const walk = async (dir: string, depth: number): Promise<void> => {
-      if (depth > CODEX_SESSION_WALK_MAX_DEPTH || found.length >= CODEX_SESSION_SCAN_LIMIT) return;
-      let entries;
-      try {
-        entries = await fsp.readdir(dir, { withFileTypes: true });
-      } catch (err) {
-        if ((err as NodeJS.ErrnoException | null | undefined)?.code !== 'ENOENT') {
-          tel.exception(Object.assign(new Error('codex_session_directory_read_failed'), { stack: undefined }), { origin: 'main', handled: true });
-        }
-        return;
-      }
-      // Newest date partitions sort last by name, so descend in reverse to hit
-      // recent sessions before the scan limit bites.
-      for (const entry of [...entries].sort((a, b) => b.name.localeCompare(a.name))) {
-        if (found.length >= CODEX_SESSION_SCAN_LIMIT) return;
-        const full = path.join(dir, entry.name);
-        if (entry.isDirectory()) {
-          await walk(full, depth + 1);
-        } else if (ROLLOUT_FILE_PATTERN.test(entry.name)) {
-          found.push(full);
-        }
+    const reportUnreadable = (err: unknown) => {
+      if ((err as NodeJS.ErrnoException | null | undefined)?.code !== 'ENOENT') {
+        tel.exception(Object.assign(new Error('codex_session_directory_read_failed'), { stack: undefined }), { origin: 'main', handled: true });
       }
     };
-
-    await walk(sessionsDir, 0);
+    for await (const file of this.rolloutFiles(sessionsDir, reportUnreadable)) {
+      if (found.push(file) >= CODEX_SESSION_SCAN_LIMIT) break;
+    }
     return found;
   }
 
@@ -739,14 +678,7 @@ export class CodexCliProvider extends BaseProvider implements HeadlessCapable, H
     try {
       // The meta record is the first line; read a bounded prefix rather than
       // the whole transcript, which can be megabytes.
-      const handle = await fsp.open(filePath, 'r');
-      try {
-        const buf = Buffer.alloc(ROLLOUT_META_READ_BYTES);
-        const { bytesRead } = await handle.read(buf, 0, ROLLOUT_META_READ_BYTES, 0);
-        raw = buf.subarray(0, bytesRead).toString('utf-8');
-      } finally {
-        await handle.close();
-      }
+      raw = (await withOpenFile(filePath, 'r', (handle) => readAt(handle, 0, ROLLOUT_META_READ_BYTES))).toString('utf-8');
     } catch (err) {
       if ((err as NodeJS.ErrnoException | null | undefined)?.code !== 'ENOENT') {
         tel.exception(Object.assign(new Error('codex_session_metadata_read_failed'), { stack: undefined }), { origin: 'main', handled: true });
@@ -808,29 +740,14 @@ export class CodexCliProvider extends BaseProvider implements HeadlessCapable, H
 
   /** hasSession, for the store under another CODEX_HOME (#2749). */
   async hasSessionInStore(sessionId: string, codexHome: string): Promise<boolean | undefined> {
-    const sessionsDir = path.join(codexHome, 'sessions');
     let unreadable = false;
-    const walk = async (dir: string, depth: number): Promise<boolean> => {
-      if (depth > CODEX_SESSION_WALK_MAX_DEPTH) return false;
-      let entries;
-      try {
-        entries = await fsp.readdir(dir, { withFileTypes: true });
-      } catch (err) {
-        // telemetry-exempt: Missing stores return false; unreadable partitions mark the caller result unknown.
-        // No store at all means no sessions; anything else means we can't tell.
-        if (depth > 0 || (err as NodeJS.ErrnoException).code !== 'ENOENT') unreadable = true;
-        return false;
-      }
-      for (const entry of entries) {
-        if (entry.isDirectory()) {
-          if (await walk(path.join(dir, entry.name), depth + 1)) return true;
-        } else if (ROLLOUT_FILE_PATTERN.exec(entry.name)?.[2]?.toLowerCase() === sessionId.toLowerCase()) {
-          return true;
-        }
-      }
-      return false;
+    // No store at all means no sessions; anything else means we can't tell.
+    const noteUnreadable = (err: unknown, depth: number) => {
+      if (depth > 0 || (err as NodeJS.ErrnoException).code !== 'ENOENT') unreadable = true;
     };
-    if (await walk(sessionsDir, 0)) return true;
+    for await (const file of this.rolloutFiles(path.join(codexHome, 'sessions'), noteUnreadable)) {
+      if (ROLLOUT_FILE_PATTERN.exec(path.basename(file))?.[2]?.toLowerCase() === sessionId.toLowerCase()) return true;
+    }
     return unreadable ? undefined : false;
   }
 
@@ -843,19 +760,8 @@ export class CodexCliProvider extends BaseProvider implements HeadlessCapable, H
    * never matched and the picker was always empty.
    */
   async listSessions(cwd: string): Promise<Array<{ sessionId: string; startedAt: string; lastActiveAt: string }>> {
-    const sessionsDir = path.join(this.resolveCodexHome(), 'sessions');
     const targetCwd = cwdKey(cwd);
-
-    let files: string[];
-    try {
-      files = await this.collectRolloutFiles(sessionsDir);
-    } catch (err) {
-      tel.exception(Object.assign(new Error('codex_session_scan_failed'), { stack: undefined }), { origin: 'main', handled: true });
-      appLog('core:orchestrator', 'warn', 'Failed to scan Codex session store', {
-        meta: { sessionsDir, error: err instanceof Error ? err.message : String(err) },
-      });
-      return [];
-    }
+    const files = await this.collectRolloutFiles(path.join(this.resolveCodexHome(), 'sessions'));
 
     const sessions: Array<{ sessionId: string; startedAt: string; lastActiveAt: string }> = [];
     const seenIds = new Set<string>();
@@ -903,13 +809,7 @@ export class CodexCliProvider extends BaseProvider implements HeadlessCapable, H
   async transcriptPath(sessionId: string, _cwd: string, opts?: TranscriptReadOptions): Promise<string | null> {
     const sessionsDir = path.join(this.resolveCodexHome(), 'sessions');
     if (opts?.passiveLookup) return new PassiveSessionLookup(opts.stats).find(sessionsDir, (name) => ROLLOUT_FILE_PATTERN.exec(name)?.[2] === sessionId, true);
-    let files: string[];
-    try {
-      files = await this.collectRolloutFiles(sessionsDir);
-    } catch {
-      tel.exception(Object.assign(new Error('codex_transcript_lookup_failed'), { stack: undefined }), { origin: 'main', handled: true });
-      return null;
-    }
+    const files = await this.collectRolloutFiles(sessionsDir);
     return files.find((f) => ROLLOUT_FILE_PATTERN.exec(path.basename(f))?.[2] === sessionId) ?? null;
   }
 
@@ -923,16 +823,7 @@ export class CodexCliProvider extends BaseProvider implements HeadlessCapable, H
     cwd: string,
     opts?: TranscriptReadOptions,
   ): Promise<StreamJsonEvent[] | null> {
-    const filePath = await (opts?.passiveLookup ? this.transcriptPath(sessionId, cwd, opts) : this.transcriptPath(sessionId, cwd));
-    if (!filePath) return null;
-
-    const events = await parseJsonlFile(filePath, opts);
-    if (!events) {
-      appLog('core:orchestrator', 'warn', 'Failed to read session transcript', {
-        meta: { filePath },
-      });
-    }
-    return events;
+    return this.readTranscriptFile(await this.transcriptPath(sessionId, cwd, opts), opts);
   }
 
   /**
@@ -958,10 +849,7 @@ export class CodexCliProvider extends BaseProvider implements HeadlessCapable, H
     if (!opts.mission) return null;
 
     const binary = this.findBinary();
-    const parts: string[] = [];
-    if (opts.systemPrompt) parts.push(opts.systemPrompt);
-    parts.push(opts.mission);
-    const prompt = parts.join('\n\n');
+    const prompt = joinedPrompt(opts);
 
     // Continuing an existing thread uses the `exec resume` subcommand, which
     // takes [SESSION_ID] [PROMPT] positionals.  Note it accepts NEITHER
@@ -984,19 +872,12 @@ export class CodexCliProvider extends BaseProvider implements HeadlessCapable, H
       args.push('--sandbox', 'workspace-write');
     }
 
-    if (opts.model && opts.model !== 'default') {
-      args.push('--model', opts.model);
-    }
-
-    const shellEnv = getShellEnvironment();
-    const env: Record<string, string> = {};
-    if (shellEnv.OPENAI_API_KEY) env.OPENAI_API_KEY = shellEnv.OPENAI_API_KEY;
-    if (shellEnv.OPENAI_BASE_URL) env.OPENAI_BASE_URL = shellEnv.OPENAI_BASE_URL;
+    args.push(...modelArgs(opts.model));
 
     return {
       binary,
       args,
-      env,
+      env: openAiEnv(),
       outputKind: 'stream-json',
       // `codex exec --json` emits Codex's own event vocabulary, not Claude
       // Code's stream-json — see codex-headless-events.

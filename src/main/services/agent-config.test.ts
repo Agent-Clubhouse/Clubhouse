@@ -71,12 +71,6 @@ vi.mock('./icon-cleanup', async (importOriginal) => {
 });
 
 // Mock fs-utils
-const legacyMode = vi.hoisted(() => ({ on: false }));
-vi.mock('./managed-agents/legacy-migration', async (importOriginal) => ({
-  ...await importOriginal<typeof import('./managed-agents/legacy-migration')>(),
-  legacyClubhouseModeEnabled: () => legacyMode.on,
-}));
-
 vi.mock('./fs-utils', () => ({
   pathExists: vi.fn(),
 }));
@@ -128,10 +122,8 @@ import {
   addSessionEntry,
   touchSessionEntry,
   quarantineSession,
-  isSessionQuarantined,
   updateSessionName,
   getSessionHistory,
-  removeSessionEntries,
   ensureGitignore as _ensureGitignore,
   saveAgentIcon,
   writeAgentIconFile,
@@ -453,21 +445,6 @@ describe('createDurable', () => {
       { name: 'revoked-handoff-helper', color: 'indigo', useWorktree: false }, { connectToDispatcher: false }))).rejects.toThrow('controller retired');
     expect((await listDurable(PROJECT_PATH)).some(a => a.name === 'revoked-handoff-helper')).toBe(false);
     expect(execFile).not.toHaveBeenCalled();
-  });
-
-  it('stamps a new agent as carried: it never had the retired persona layer (D62)', async () => {
-    const config = await createDurable(PROJECT_PATH, 'my-agent', 'indigo');
-    expect(config.personaLayerCarriedAt).toBe(config.createdAt);
-  });
-
-  it('marks a new agent in a project the old Clubhouse Mode setting covers as not using it, so the switch never takes it (#2901)', async () => {
-    legacyMode.on = true;
-    try {
-      expect((await createDurable(PROJECT_PATH, 'my-agent', 'indigo')).clubhouseModeOverride).toBe(true);
-    } finally {
-      legacyMode.on = false;
-    }
-    expect((await createDurable(PROJECT_PATH, 'other-agent', 'indigo')).clubhouseModeOverride).toBeUndefined();
   });
 
   it('branch = {name}/standby', async () => {
@@ -2460,7 +2437,6 @@ describe('addSessionEntry', () => {
       expect(config!.lastSessionId).toBeUndefined();
       expect(config!.quarantinedSessionIds).toEqual(['bad']);
       expect(config!.sessionHistory).toHaveLength(1);
-      expect(await isSessionQuarantined(PROJECT_PATH, 'durable_1', 'bad')).toBe(true);
     });
 
     it('a late session end never makes a quarantined session the resume id again', async () => {
@@ -2493,41 +2469,6 @@ describe('addSessionEntry', () => {
       expect(config!.quarantinedSessionIds).toHaveLength(20);
       expect(config!.quarantinedSessionIds!.at(-1)).toBe('old-24');
     });
-  });
-});
-
-describe('removeSessionEntries (#2156)', () => {
-  function setup(agents: any[]) {
-    const written: Record<string, string> = {};
-    const agentsJsonPath = path.join(PROJECT_PATH, '.clubhouse', 'agents.json');
-    written[agentsJsonPath] = JSON.stringify(agents);
-    vi.mocked(pathExists).mockImplementation(async (p: any) => String(p).endsWith('agents.json'));
-    vi.mocked(fsp.readFile).mockImplementation(async (p: any) => written[String(p)] || '[]');
-    vi.mocked(fsp.writeFile).mockImplementation(async (p: any, data: any) => { written[String(p)] = String(data); });
-    vi.mocked(fsp.rename).mockImplementation(async (src: any, dest: any) => {
-      written[String(dest)] = written[String(src)] || '';
-      delete written[String(src)];
-    });
-    vi.mocked(fsp.mkdir).mockResolvedValue(undefined);
-  }
-  const entry = (id: string) => ({ sessionId: id, startedAt: '2026-10-17T00:00:00Z', lastActiveAt: '2026-10-17T01:00:00Z' });
-
-  it('drops the given history entries and a resume id that points at one of them', async () => {
-    setup([{ id: 'durable_cp', name: 'lucky-mantis', color: 'indigo', createdAt: '2024-01-01', lastSessionId: 'dead-2',
-      sessionHistory: [entry('dead-1'), entry('real-1'), entry('dead-2')] }]);
-    await removeSessionEntries(PROJECT_PATH, 'durable_cp', ['dead-1', 'dead-2']);
-    const config = await getDurableConfig(PROJECT_PATH, 'durable_cp');
-    expect(config!.sessionHistory!.map((s) => s.sessionId)).toEqual(['real-1']);
-    expect(config!.lastSessionId ?? null).toBeNull();
-  });
-
-  it('keeps a resume id that is still valid', async () => {
-    setup([{ id: 'durable_cp2', name: 'x', color: 'indigo', createdAt: '2024-01-01', lastSessionId: 'real-1',
-      sessionHistory: [entry('dead-1'), entry('real-1')] }]);
-    await removeSessionEntries(PROJECT_PATH, 'durable_cp2', ['dead-1']);
-    const config = await getDurableConfig(PROJECT_PATH, 'durable_cp2');
-    expect(config!.lastSessionId).toBe('real-1');
-    expect(config!.sessionHistory).toHaveLength(1);
   });
 });
 

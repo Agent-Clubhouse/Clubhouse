@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Modal } from '../../components/Modal';
 import { Button } from '../../components/Button';
+import { readThen } from '../../hooks/useRead';
 import { inputClass } from '../agents/agentSettingsUi';
 import { SettingsSection, settingsError, settingsHelp } from '../settings/SettingsLayout';
 import {
@@ -10,7 +11,7 @@ import {
   type ProjectTemplateReview,
   type ProjectTemplatesInventory,
 } from '../../../shared/managed-agents-types';
-import { errorText, managed, partKindLabel, unwrap } from './managedApi';
+import { errorText, managed, partKindLabel, unwrap, useManagedAction } from './managedApi';
 import { changeText, TemplatePushDialog } from './TemplatePushDialog';
 
 function stateText(item: ProjectTemplateItem): string {
@@ -137,22 +138,14 @@ export function ProjectTemplateDialog({ projectPath, item, onClose, onDone }: {
   // stays on screen while the next is read, but can't be acted on.
   const [current, setCurrent] = useState(false);
   const [readError, setReadError] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
+  const { busy, error, run } = useManagedAction();
   const [name, setName] = useState('');
   const [pushing, setPushing] = useState(false);
-  useEffect(() => {
-    let cancelled = false;
-    void unwrap(managed().reviewProjectTemplate(projectPath, item.key, approve))
-      .then((r) => { if (!cancelled) { setReview(r); setCurrent(true); setReadError(null); setName((n) => n || r.suggestedName); } })
-      .catch((err) => { /* telemetry-exempt: shown to the person */ if (!cancelled) setReadError(errorText(err)); });
-    return () => { cancelled = true; };
-  }, [projectPath, item.key, approve]);
-  const run = async (fn: () => Promise<void>) => {
-    setBusy(true);
-    setError(null);
-    try { await fn(); } catch (err) { /* telemetry-exempt: shown to the person */ setError(errorText(err)); } finally { setBusy(false); }
-  };
+  useEffect(() => readThen(
+    () => unwrap(managed().reviewProjectTemplate(projectPath, item.key, approve)),
+    (r) => { setReview(r); setCurrent(true); setReadError(null); setName((n) => n || r.suggestedName); },
+    (err) => setReadError(errorText(err)),
+  ), [projectPath, item.key, approve]);
   const hash = review?.item.hash ?? '';
   const unresolved = review?.refs.filter((r) => r.unresolved) ?? [];
   const change = review?.current;

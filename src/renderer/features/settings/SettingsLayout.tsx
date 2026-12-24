@@ -1,4 +1,5 @@
-import type { ReactNode } from 'react';
+import type { ComponentProps, ReactNode } from 'react';
+import { Toggle } from '../../components/Toggle';
 
 /**
  * Page layout for the settings pages in the chrome style (#2016): an 18px
@@ -108,6 +109,41 @@ export function SettingsField({
       </div>
       {children != null && <div className="flex-shrink-0 flex items-center gap-2">{children}</div>}
     </div>
+  );
+}
+
+/** What the row components below add to their control. */
+type RowProps = Pick<ComponentProps<typeof SettingsField>, 'label' | 'help' | 'testId'>;
+
+/** A row whose one control is a switch. The label names the switch, unless `aria-label` does. */
+export function SettingsToggleField({ label, help, testId, ...toggle }: RowProps & ComponentProps<typeof Toggle>) {
+  return (
+    <SettingsField label={label} help={help} testId={testId}>
+      <Toggle aria-label={typeof label === 'string' ? label : undefined} {...toggle} />
+    </SettingsField>
+  );
+}
+
+/** A dropdown. `onChange` gets the chosen value, and `emptyLabel` adds a first choice whose value is empty. */
+export function SettingsSelect({ options, emptyLabel, onChange, className = '', ...select }: Omit<ComponentProps<'select'>, 'onChange' | 'children'> & {
+  options: ReadonlyArray<{ value: string | number; label: string }>;
+  emptyLabel?: string;
+  onChange: (value: string) => void;
+}) {
+  return (
+    <select {...select} className={`${settingsInput} ${className}`} onChange={(e) => onChange(e.target.value)}>
+      {emptyLabel && <option value="">{emptyLabel}</option>}
+      {options.map(({ value, label }) => <option key={value} value={value}>{label}</option>)}
+    </select>
+  );
+}
+
+/** A row whose one control is a dropdown. The label names it, through `id` when there is one, unless `aria-label` does. */
+export function SettingsSelectField({ label, help, testId, ...select }: RowProps & ComponentProps<typeof SettingsSelect>) {
+  return (
+    <SettingsField label={label} help={help} testId={testId} htmlFor={select.id}>
+      <SettingsSelect aria-label={!select.id && typeof label === 'string' ? label : undefined} {...select} />
+    </SettingsField>
   );
 }
 

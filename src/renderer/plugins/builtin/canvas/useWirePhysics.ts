@@ -42,8 +42,6 @@ interface EndpointSpring {
   displacementY: number;
   velocityX: number;
   velocityY: number;
-  prevX: number;
-  prevY: number;
 }
 
 function perpDirection(edge: Edge): { x: number; y: number } {
@@ -108,11 +106,9 @@ export function useWirePhysics(
     for (const wire of currentWires) {
       // Ensure springs exist
       if (!springs.has(wire.key)) {
-        const fromPos = currentViewPos?.get(wire.fromViewId) ?? { x: 0, y: 0 };
-        const toPos = currentViewPos?.get(wire.toViewId) ?? { x: 0, y: 0 };
         springs.set(wire.key, {
-          from: { displacementX: 0, displacementY: 0, velocityX: 0, velocityY: 0, prevX: fromPos.x, prevY: fromPos.y },
-          to: { displacementX: 0, displacementY: 0, velocityX: 0, velocityY: 0, prevX: toPos.x, prevY: toPos.y },
+          from: { displacementX: 0, displacementY: 0, velocityX: 0, velocityY: 0 },
+          to: { displacementX: 0, displacementY: 0, velocityX: 0, velocityY: 0 },
         });
       }
 
@@ -153,12 +149,6 @@ export function useWirePhysics(
         // Clamp
         endpoint.displacementX = clamp(endpoint.displacementX, MAX_OFFSET);
         endpoint.displacementY = clamp(endpoint.displacementY, MAX_OFFSET);
-
-        // Update previous position
-        if (currentPos) {
-          endpoint.prevX = currentPos.x;
-          endpoint.prevY = currentPos.y;
-        }
 
         // Check if active
         if (

@@ -318,9 +318,6 @@ export class ConsentArbiter {
     return TAP_LINE;
   }
 
-  /** A backend refused the line: keep it for the next natural turn. */
-  deferLine(line: string): void { this.pendingLine = line; }
-
   /** Read-only accounting for the call log; nothing is taken or approved. */
   pendingCount(): number {
     if (this.stoppedPendingCount !== null) return this.stoppedPendingCount;

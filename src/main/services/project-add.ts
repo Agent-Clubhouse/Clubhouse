@@ -11,7 +11,7 @@ import * as projectStore from './project-store';
 import { ensureGitignore, initializeDurableProjects } from './agent-config';
 import { getDefaultBranch, getOriginUrl, isInsideGitRepo } from './git-service';
 import { getBaseDirPath } from './base-dir';
-import { appLog } from './log-service';
+import { logFailure } from './log-failure';
 import { tel } from '../telemetry/facade';
 
 /** What happened to the project's .gitignore: Clubhouse's lines added, already there, or the write failed. */
@@ -49,9 +49,7 @@ export function registerProjectFolder(dirPath: string, guard?: ImportRegistratio
     } catch (err) {
       // telemetry-exempt: logged, and reported to the caller as gitignore: failed
       gitignore = 'failed';
-      appLog('core:project', 'warn', 'ensureGitignore failed (non-fatal)', {
-        meta: { dirPath, error: err instanceof Error ? err.message : String(err) },
-      });
+      logFailure('core:project', 'ensureGitignore failed (non-fatal)', err, { dirPath });
     }
     return { project, created, gitignore };
   });

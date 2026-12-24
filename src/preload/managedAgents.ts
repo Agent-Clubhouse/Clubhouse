@@ -1,6 +1,7 @@
 import type { ManagedHookStatus, ManagedHookRequest, ManagedHookActionResult } from '../shared/managed-hook-types';
 import { ipcRenderer, webUtils } from 'electron';
 import { IPC } from '../shared/ipc-channels';
+import { subscription } from './subscription';
 import type {
   InertManagedPartSummary,
   ManagedAgentSetup,
@@ -11,8 +12,6 @@ import type {
   ManagedPartContent,
   ManagedPartKind,
   ManagedPartSummary,
-  ManagedPersonaCopies,
-  ManagedPersonaCopiesRemoval,
   ManagedPlainChoice,
   ManagedPlainPreview,
   ManagedPluginDiscoveryResult,
@@ -51,12 +50,6 @@ const managed = {
   forkPart: (id: string, agent?: { projectPath: string; agentId: string }, name?: string) => call<ManagedPartSummary>(IPC.MANAGED.FORK_PART, id, agent, name),
   backToShared: (projectPath: string, agentId: string, id: string) => call<void>(IPC.MANAGED.BACK_TO_SHARED, projectPath, agentId, id),
   deletePart: (id: string, expectedRevision: number, mode: 'copy' | 'remove') => call<void>(IPC.MANAGED.DELETE_PART, id, expectedRevision, mode),
-  /** Blocks in the agent's setup that repeat a built-in persona's text (#3579). Reads only. */
-  personaCopies: (projectPath: string, agentId: string) => call<ManagedPersonaCopies[]>(IPC.MANAGED.PERSONA_COPIES, projectPath, agentId),
-  /** Remove a block's duplicate persona copies as a new revision. Refused as stale when the block or the count offered changed. */
-  removePersonaCopies: (projectPath: string, agentId: string, id: string, expectedRevision: number, expectedRemoved: number) => call<ManagedPersonaCopiesRemoval>(IPC.MANAGED.REMOVE_PERSONA_COPIES, projectPath, agentId, id, expectedRevision, expectedRemoved),
-  /** Save an earlier revision of a custom part as its newest (Undo). */
-  restorePartRevision: (id: string, revision: number, expectedRevision: number) => call<ManagedPartSummary>(IPC.MANAGED.RESTORE_PART_REVISION, id, revision, expectedRevision),
   consumers: (id: string) => call<ManagedPartConsumer[]>(IPC.MANAGED.CONSUMERS, id),
   getSetup: (projectPath: string, agentId: string) => call<ManagedAgentSetup | null>(IPC.MANAGED.GET_SETUP, projectPath, agentId),
   saveSetup: (projectPath: string, agentId: string, setup: SetupInput) => call<ManagedAgentSetup>(IPC.MANAGED.SAVE_SETUP, projectPath, agentId, setup),
@@ -90,8 +83,6 @@ const managed = {
   status: (projectPath: string, agentId: string) => call<ManagedAgentStatus>(IPC.MANAGED.STATUS, projectPath, agentId),
   /** `status` for many agents in one call, answered in the same order (#5445). */
   statusBatch: (agents: Array<{ projectPath: string; agentId: string }>) => call<Array<ManagedResult<ManagedAgentStatus>>>(IPC.MANAGED.STATUS_BATCH, agents),
-  /** Hide "Switched to managed when Clubhouse updated" for this agent (D59). */
-  dismissMigrationNotice: (projectPath: string, agentId: string) => call<void>(IPC.MANAGED.DISMISS_MIGRATION_NOTICE, projectPath, agentId),
   /** The root-file names git ignores for the whole repository while the project has managed agents (D97). */
   projectGitExcludes: (projectPath: string) => call<string[]>(IPC.MANAGED.PROJECT_GIT_EXCLUDES, projectPath),
   isWorking: (agentId: string) => call<boolean>(IPC.MANAGED.IS_WORKING, agentId),
@@ -122,11 +113,7 @@ const managed = {
     call<{ failed: Array<{ agentId: string; message: string }> }>(IPC.MANAGED.UPDATE_PROJECT_TEMPLATE, projectPath, templateId, hash, choice),
   keepProjectTemplate: (projectPath: string, templateId: string, hash: string) => call<void>(IPC.MANAGED.KEEP_PROJECT_TEMPLATE, projectPath, templateId, hash),
   /** Parts, templates or setups changed somewhere. Returns an unsubscribe function. */
-  onChanged: (listener: () => void): (() => void) => {
-    const handler = () => listener();
-    ipcRenderer.on(IPC.MANAGED.CHANGED, handler);
-    return () => { ipcRenderer.removeListener(IPC.MANAGED.CHANGED, handler); };
-  },
+  onChanged: subscription(IPC.MANAGED.CHANGED),
   /** Host-only, redacted bundled MCP proposals. These methods cannot activate or approve an installation. */
   listPluginHooks: (projectPath: string, agentId: string) =>
     call<ManagedHookStatus[]>(IPC.MANAGED.LIST_PLUGIN_HOOKS, projectPath, agentId),

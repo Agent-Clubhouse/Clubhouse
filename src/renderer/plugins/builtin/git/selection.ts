@@ -1,8 +1,7 @@
 /**
- * Selection-persistence logic for the git diff views.
+ * Selection-persistence logic for the Git canvas card.
  *
- * Both the canvas widget and the sidebar/main panel poll `git.info()` on an
- * interval. A transient or failed read can return an empty (or briefly
+ * The card polls `git.info()` on an interval. A transient or failed read can return an empty (or briefly
  * incomplete) status snapshot. Dropping the user's file selection on any single
  * such poll resets the diff view to "Select a file" while they're still looking
  * at it. This helper keeps the decision pure and well-tested.

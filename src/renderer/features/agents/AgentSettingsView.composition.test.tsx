@@ -2,9 +2,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Agent } from '../../../shared/types';
-import { useChromeFlagStore } from '../../chrome/chromeFlag';
 import { useAgentStore } from '../../stores/agentStore';
-import { useOrchestratorStore } from '../../stores/orchestratorStore';
 import { useToastStore } from '../../stores/toastStore';
 import { defaultAgent, enableTwoClis, installSettingsBridge, resetStores } from './agent-settings-test-utils';
 import { useAgentSettingsPages } from './agentSettingsPages';
@@ -32,9 +30,6 @@ vi.mock('../../components/ImageCropDialog', () => ({
   ImageCropDialog: () => <div data-testid="image-crop-dialog" />,
 }));
 
-vi.mock('./SkillsSection', () => ({ SkillsSection: () => <div data-testid="skills-section" /> }));
-vi.mock('./McpJsonSection', () => ({ McpJsonSection: () => <div data-testid="mcp-json-section" /> }));
-vi.mock('./CodexMcpSection', () => ({ CodexMcpSection: () => <div data-testid="codex-mcp-section" /> }));
 
 async function renderSettings(agentOverrides: Partial<Agent> = {}) {
   const agent = { ...defaultAgent, ...agentOverrides };
@@ -47,22 +42,16 @@ async function renderSettings(agentOverrides: Partial<Agent> = {}) {
 }
 
 describe('AgentSettingsView composition', () => {
-  // The single-page (classic) editor, which has no page nav. The 'new layout'
-  // blocks turn the new layout on themselves.
   beforeEach(() => {
     vi.clearAllMocks();
     resetStores();
     installSettingsBridge();
     // The pages store outlives a view; a shell left open by one test mustn't show in the next.
     useAgentSettingsPages.getState().reset();
-    useChromeFlagStore.setState({ enabled: false });
     useToastStore.setState({ toasts: [] });
   });
 
-  afterEach(() => {
-    cleanup();
-    useChromeFlagStore.setState({ enabled: true });
-  });
+  afterEach(cleanup);
 
   it('keeps available agents visible and offers deliberate recovery for uncertain storage (#3686)', async () => {
     window.clubhouse.agent.getBackupInfo = vi.fn().mockResolvedValue({ recoveryRequired: true, backupAgents: [{ id: 'agent-1' }] });
@@ -73,23 +62,9 @@ describe('AgentSettingsView composition', () => {
     expect(window.clubhouse.agent.restoreFromBackup).not.toHaveBeenCalled();
   });
 
-  describe('header', () => {
-    it('renders agent name', async () => {
-      await renderSettings();
-      // Agent name appears in both header and appearance section
-      expect(screen.getAllByText('bold-falcon').length).toBeGreaterThanOrEqual(1);
-      expect(screen.getByText('Settings')).toBeInTheDocument();
-    });
-
-    it('renders back button', async () => {
-      await renderSettings();
-      expect(screen.getByTitle('Back')).toBeInTheDocument();
-    });
-
-    it('renders reload button', async () => {
-      await renderSettings();
-      expect(screen.getByRole('button', { name: 'Reload from disk' })).toBeInTheDocument();
-    });
+  it('renders reload button', async () => {
+    await renderSettings();
+    expect(screen.getByRole('button', { name: 'Reload from disk' })).toBeInTheDocument();
   });
 
   describe('running state', () => {
@@ -142,39 +117,38 @@ describe('AgentSettingsView composition', () => {
     });
   });
 
-  describe('classic single page', () => {
+  describe('pages of a plain agent', () => {
     it('has no uppercase labels', async () => {
       const { container } = await renderSettings();
       expect(container.querySelector('.uppercase')).toBeNull();
     });
 
-    it('stacks every section on one page', async () => {
+    it('has no Instructions, Skills, MCP servers or Allow and deny pages (#3979)', async () => {
       await renderSettings();
-      expect(await screen.findByTestId('skills-section')).toBeInTheDocument();
-      expect(screen.getByTestId('agent-settings-section-grants')).toContainElement(await screen.findByTestId('agent-grants-settings'));
-      expect(screen.getByRole('heading', { name: 'Quick agent defaults' })).toBeInTheDocument();
-      expect(screen.queryByTestId('agent-settings-nav')).not.toBeInTheDocument();
+      expect(screen.getByTestId('agent-settings-page-grants')).toContainElement(await screen.findByTestId('agent-grants-settings'));
+      expect(screen.getByTestId('agent-settings-page-quick')).toBeInTheDocument();
+      for (const page of ['instructions', 'skills', 'mcp', 'permissions']) {
+        expect(screen.queryByTestId(`agent-settings-page-${page}`)).not.toBeInTheDocument();
+      }
     });
   });
 
   describe('legacy configuration with Clubhouse-managed agents (#2901)', () => {
-    it('offers no Clubhouse Mode, whatever an old config holds, and keeps the file editors (#2901)', async () => {
-      (window.clubhouse.agent as any).getDurableConfig = vi.fn().mockResolvedValue({ clubhouseModeOverride: false });
+    it('offers no Clubhouse Mode (#2901)', async () => {
+      (window.clubhouse.agent as any).getDurableConfig = vi.fn().mockResolvedValue({});
       await renderSettings();
       expect(await screen.findByTestId('managed-general-off')).toHaveTextContent('uses the instructions, skills and MCP config in its folder');
-      expect(await screen.findByTestId('skills-section')).toBeInTheDocument();
       expect(screen.queryByRole('switch', { name: 'Clubhouse Mode for this agent' })).not.toBeInTheDocument();
       expect(screen.queryByTestId('managed-clubhouse-mode')).not.toBeInTheDocument();
       expect(screen.queryByLabelText('Persona')).not.toBeInTheDocument();
       expect(screen.queryByRole('heading', { name: 'Clubhouse Mode' })).not.toBeInTheDocument();
     });
 
-    it('names the persona of an unmanaged agent, with the offer to switch, and keeps its file editors', async () => {
+    it('names the persona of an unmanaged agent, with the offer to switch', async () => {
       (window.clubhouse.agent as any).getDurableConfig = vi.fn().mockResolvedValue({ persona: 'qa' });
       await renderSettings();
       expect(await screen.findByTestId('managed-general-legacy')).toHaveTextContent('bold-falcon uses the Quality Assurance persona. Switch to managed keeps what it has now.');
       expect(screen.getByRole('button', { name: 'Switch to managed…' })).toBeInTheDocument();
-      expect(await screen.findByTestId('skills-section')).toBeInTheDocument();
     });
 
     it('a plain agent gets the usual Setup text', async () => {
@@ -184,57 +158,12 @@ describe('AgentSettingsView composition', () => {
     });
   });
 
-  describe('main agent tab - editable mode', () => {
-    it('renders instructions section', async () => {
-      await renderSettings();
-      expect(await screen.findByRole('heading', { name: 'Instructions', exact: true })).toBeInTheDocument();
-    });
-
-    it('renders skills section', async () => {
-      await renderSettings();
-      expect(await screen.findByTestId('skills-section')).toBeInTheDocument();
-    });
-
-    it('mounts the native MCP value editor only for Codex', async () => {
-      const original = useOrchestratorStore.getState().allOrchestrators[0];
-      act(() => { useOrchestratorStore.setState({ allOrchestrators: [original, { ...original, id: 'codex-cli', conventions: { ...original.conventions, mcpConfigFile: '.codex/config.toml' } }] }); });
-      await renderSettings({ orchestrator: 'codex-cli' });
-      expect(await screen.findByTestId('codex-mcp-section')).toBeInTheDocument();
-      expect(screen.queryByTestId('mcp-json-section')).not.toBeInTheDocument();
-    });
-
-    it('renders MCP JSON section', async () => {
-      await renderSettings();
-      expect(await screen.findByTestId('mcp-json-section')).toBeInTheDocument();
-    });
-
-    it('renders permissions section', async () => {
-      await renderSettings();
-      expect(await screen.findByText('Allow and deny rules')).toBeInTheDocument();
-    });
-
-    it('does not render a Structured Mode toggle, even with the legacy experimental flag set', async () => {
-      window.clubhouse.app.getExperimentalSettings = vi.fn().mockResolvedValue({ structuredMode: true });
-      await renderSettings();
-      expect(await screen.findByTestId('agent-settings-access')).toBeInTheDocument();
-      expect(screen.queryByTestId('structured-mode-field')).not.toBeInTheDocument();
-      expect(screen.queryByText('Structured Mode')).not.toBeInTheDocument();
-    });
-
-    it('shows shared settings info note', async () => {
-      await renderSettings();
-      expect(screen.getByText(/Skills and MCP settings live in the agent worktree/)).toBeInTheDocument();
-    });
-
-    it('shows unavailable permission rules without presenting empty editable lists after a failed read', async () => {
-      vi.mocked(window.clubhouse.agentSettings.readPermissions).mockRejectedValueOnce(new Error('PRIVATE_SETTINGS_ERROR'));
-      await renderSettings();
-      expect(await screen.findByRole('alert')).toHaveTextContent('Permission rules are unavailable');
-      expect(screen.queryByLabelText('Allowed tools, one per line', { selector: '#agent-settings-perm-allow' })).not.toBeInTheDocument();
-      expect(screen.queryByLabelText('Denied tools, one per line')).not.toBeInTheDocument();
-      expect(document.body).not.toHaveTextContent('PRIVATE_SETTINGS_ERROR');
-      expect(window.clubhouse.agentSettings.savePermissions).not.toHaveBeenCalled();
-    });
+  it('does not render a Structured Mode toggle, even with the legacy experimental flag set', async () => {
+    window.clubhouse.app.getExperimentalSettings = vi.fn().mockResolvedValue({ structuredMode: true });
+    await renderSettings();
+    expect(await screen.findByTestId('agent-settings-access')).toBeInTheDocument();
+    expect(screen.queryByTestId('structured-mode-field')).not.toBeInTheDocument();
+    expect(screen.queryByText('Structured Mode')).not.toBeInTheDocument();
   });
 
   describe('orchestrator dropdown', () => {
@@ -258,11 +187,7 @@ describe('AgentSettingsView composition', () => {
     });
   });
 
-  describe('new layout, managed agent', () => {
-    beforeEach(() => {
-      useChromeFlagStore.setState({ enabled: true });
-    });
-
+  describe('a managed agent', () => {
     it('gives a managed agent one Settings page with its runtime, effort, auto-sleep, orchestration and helper template (#2895)', async () => {
       const managedConfig = { managed: { version: 1, blocks: [], skills: [], mcps: [] }, effort: 'high', helperTemplateId: 'builtin-template-quality-assurance' };
       (window.clubhouse.agent as any).getDurableConfig = vi.fn().mockResolvedValue(managedConfig);

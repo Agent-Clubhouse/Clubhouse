@@ -1,6 +1,5 @@
-import React, { useEffect, useRef, useState } from 'react';
-import { loadMonaco, ensureThemes, applyMonacoTheme, monacoThemeName } from '../files/monaco-theme';
-import { useThemeStore } from '../../../stores/themeStore';
+import React, { useEffect } from 'react';
+import { EDITOR_FONT, MonacoLoadState, useMonacoSurface } from '../files/monaco-surface';
 import { languageFromPath } from './ReadOnlyMonacoEditor';
 
 interface MonacoDiffEditorProps {
@@ -10,33 +9,20 @@ interface MonacoDiffEditorProps {
 }
 
 export function MonacoDiffEditor({ original, modified, filePath }: MonacoDiffEditorProps) {
-  const containerRef = useRef<HTMLDivElement>(null);
-  const editorRef = useRef<any>(null);
-  const monacoRef = useRef<any>(null);
-  // The applied theme, not the selection: they differ while a plugin theme is unregistered.
-  const themeId = useThemeStore((s) => s.theme.id);
-  const [loading, setLoading] = useState(true);
-  const [loadError, setLoadError] = useState<string | null>(null);
+  const createModels = (m: any) => {
+    const language = languageFromPath(filePath);
+    return { original: m.editor.createModel(original, language), modified: m.editor.createModel(modified, language) };
+  };
 
-  // Create diff editor once on mount
-  useEffect(() => {
-    if (!containerRef.current) return;
-    let disposed = false;
-
-    loadMonaco().then(async (m) => {
-      if (disposed || !containerRef.current) return;
-      monacoRef.current = m;
-      await ensureThemes(m);
-
-      const language = languageFromPath(filePath);
-      const originalModel = m.editor.createModel(original, language);
-      const modifiedModel = m.editor.createModel(modified, language);
-
-      const editor = m.editor.createDiffEditor(containerRef.current, {
-        theme: monacoThemeName(themeId),
+  const { containerRef, editorRef, monacoRef, loading, loadError } = useMonacoSurface({
+    name: 'MonacoDiffEditor',
+    create: (m, container, theme) => {
+      const models = createModels(m);
+      const editor = m.editor.createDiffEditor(container, {
+        theme,
         readOnly: true,
         fontSize: 12,
-        fontFamily: 'SF Mono, Fira Code, JetBrains Mono, monospace',
+        fontFamily: EDITOR_FONT,
         automaticLayout: true,
         scrollBeyondLastLine: false,
         padding: { top: 4 },
@@ -48,73 +34,25 @@ export function MonacoDiffEditor({ original, modified, filePath }: MonacoDiffEdi
         domReadOnly: true,
         minimap: { enabled: false },
       });
-
-      editor.setModel({
-        original: originalModel,
-        modified: modifiedModel,
-      });
-
-      editorRef.current = editor;
-      setLoading(false);
-    }).catch((err) => {
-      if (disposed) return;
-      console.error('[MonacoDiffEditor] Monaco failed to initialise:', err);
-      setLoadError(err instanceof Error ? err.message : String(err));
-      setLoading(false);
-    });
-
-    return () => {
-      disposed = true;
-      if (editorRef.current) {
-        const model = editorRef.current.getModel();
-        editorRef.current.dispose();
-        model?.original?.dispose();
-        model?.modified?.dispose();
-        editorRef.current = null;
-      }
-    };
-  }, []);
+      editor.setModel(models);
+      return editor;
+    },
+    ownModels: (editor) => [editor.getModel()?.original, editor.getModel()?.modified],
+  });
 
   // Update models when content or filePath changes
   useEffect(() => {
     if (!editorRef.current || !monacoRef.current) return;
-    const m = monacoRef.current;
     const editor = editorRef.current;
     const oldModel = editor.getModel();
-
-    const language = languageFromPath(filePath);
-    const originalModel = m.editor.createModel(original, language);
-    const modifiedModel = m.editor.createModel(modified, language);
-
-    editor.setModel({
-      original: originalModel,
-      modified: modifiedModel,
-    });
-
+    editor.setModel(createModels(monacoRef.current));
     oldModel?.original?.dispose();
     oldModel?.modified?.dispose();
   }, [filePath, original, modified]);
 
-  // React to theme changes
-  useEffect(() => {
-    if (!monacoRef.current) return;
-    applyMonacoTheme(monacoRef.current, themeId);
-  }, [themeId]);
-
-  return React.createElement('div', {
-    ref: containerRef,
-    className: 'w-full h-full',
-    style: { position: 'relative' },
-  },
-    loading
-      ? React.createElement('div', {
-          className: 'absolute inset-0 flex items-center justify-center text-ctp-subtext0 text-xs',
-        }, 'Loading diff\u2026')
-      : null,
-    loadError
-      ? React.createElement('div', {
-          className: 'absolute inset-0 flex items-center justify-center p-4 text-center text-ctp-error text-xs',
-        }, `Could not load the diff viewer: ${loadError}`)
-      : null,
+  return (
+    <div ref={containerRef} className="w-full h-full" style={{ position: 'relative' }}>
+      <MonacoLoadState loading={loading} loadError={loadError} loadingText="Loading diff…" what="diff viewer" />
+    </div>
   );
 }

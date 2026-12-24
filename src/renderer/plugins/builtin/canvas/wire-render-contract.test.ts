@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { resolveRenderedWires, resolveZoneWireViews, buildViewIndex } from './wire-render-contract';
+import { bindingWireKey, buildViewIndex, resolveBindingWireViews, resolveZoneWireViews } from './wire-render-contract';
 import type { AgentCanvasView, ZoneCanvasView, PluginCanvasView, CanvasView } from './canvas-types';
 import type { McpBindingEntry } from '../../../stores/mcpBindingStore';
 import type { ZoneWireDefinition } from './zone-wire-store';
@@ -38,47 +38,49 @@ function zoneWire(id: string, sourceZoneId: string, targetId: string, targetType
   return { id, sourceZoneId, targetId, targetType };
 }
 
-describe('resolveRenderedWires — binding wires', () => {
+/** Every wire drawn for these bindings. */
+function bindingWires(views: CanvasView[], bindings: McpBindingEntry[]) {
+  const index = buildViewIndex(views);
+  return bindings.flatMap((b) => resolveBindingWireViews(b, index).map((pair, i) => ({ key: bindingWireKey(b, pair, i), ...pair })));
+}
+
+describe('binding wires', () => {
   it('resolves an agent→agent binding to one wire with both endpoints', () => {
     const a1 = makeAgent('v1', 'durable_1');
     const a2 = makeAgent('v2', 'durable_2');
-    const wires = resolveRenderedWires([a1, a2], [binding('durable_1', 'durable_2', 'agent')], []);
+    const wires = bindingWires([a1, a2], [binding('durable_1', 'durable_2', 'agent')]);
     expect(wires).toHaveLength(1);
-    expect(wires[0].kind).toBe('binding');
     expect(wires[0].source.id).toBe('v1');
     expect(wires[0].target.id).toBe('v2');
-    expect(wires[0].key).toBe('binding:durable_1--durable_2');
+    expect(wires[0].key).toBe('durable_1--durable_2');
   });
 
   it('resolves an agent→group-project binding via groupProjectId', () => {
     const a1 = makeAgent('v1', 'durable_1');
     const gp = makeGroupProject('v2', 'gp_123');
-    const wires = resolveRenderedWires([a1, gp], [binding('durable_1', 'gp_123', 'group-project')], []);
+    const wires = bindingWires([a1, gp], [binding('durable_1', 'gp_123', 'group-project')]);
     expect(wires).toHaveLength(1);
     expect(wires[0].target.id).toBe('v2');
   });
 
   it('drops a binding whose source or target view is missing (no throw)', () => {
     const a1 = makeAgent('v1', 'durable_1');
-    expect(resolveRenderedWires([a1], [binding('durable_1', 'gp_missing', 'group-project')], [])).toHaveLength(0);
-    expect(resolveRenderedWires([a1], [binding('durable_missing', 'durable_1', 'agent')], [])).toHaveLength(0);
+    expect(bindingWires([a1], [binding('durable_1', 'gp_missing', 'group-project')])).toHaveLength(0);
+    expect(bindingWires([a1], [binding('durable_missing', 'durable_1', 'agent')])).toHaveLength(0);
   });
 });
 
-describe('resolveRenderedWires — zone wires', () => {
+describe('zone wires', () => {
   it('renders ONE wire to the zone, with the zone as an endpoint (not one per member)', () => {
     const zone = makeZone('z1', ['v1', 'v2']);
     const a1 = makeAgent('v1', 'durable_1');
     const a2 = makeAgent('v2', 'durable_2');
     const target = makeAgent('v3', 'durable_3');
     const views: CanvasView[] = [zone, a1, a2, target];
-    const wires = resolveRenderedWires(views, [], [zoneWire('zw1', 'z1', 'durable_3', 'agent')]);
-    const zoneWires = wires.filter((w) => w.kind === 'zone');
-    expect(zoneWires).toHaveLength(1);
-    expect(zoneWires[0].source.id).toBe('z1');
-    expect(zoneWires[0].source.type).toBe('zone');
-    expect(zoneWires[0].target.id).toBe('v3');
-    expect(zoneWires[0].key).toBe('zone:zw1');
+    const wire = resolveZoneWireViews(zoneWire('zw1', 'z1', 'durable_3', 'agent'), buildViewIndex(views));
+    expect(wire?.source.id).toBe('z1');
+    expect(wire?.source.type).toBe('zone');
+    expect(wire?.target.id).toBe('v3');
   });
 
   it('resolves zone→zone, zone→group-project targets', () => {
@@ -96,34 +98,22 @@ describe('resolveRenderedWires — zone wires', () => {
     const z1 = makeZone('z1', []);
     const a1 = makeAgent('v1', 'durable_1');
     // target missing
-    expect(resolveRenderedWires([z1], [], [zoneWire('zw1', 'z1', 'durable_x', 'agent')])).toHaveLength(0);
+    expect(resolveZoneWireViews(zoneWire('zw1', 'z1', 'durable_x', 'agent'), buildViewIndex([z1]))).toBeNull();
     // source not a zone
     expect(resolveZoneWireViews(zoneWire('zw2', 'v1', 'durable_1', 'agent'), buildViewIndex([a1]))).toBeNull();
   });
-
-  it('emits binding wires before zone wires, deterministically', () => {
-    const a1 = makeAgent('v1', 'durable_1');
-    const a2 = makeAgent('v2', 'durable_2');
-    const zone = makeZone('z1', ['v1']);
-    const wires = resolveRenderedWires(
-      [a1, a2, zone],
-      [binding('durable_1', 'durable_2', 'agent')],
-      [zoneWire('zw1', 'z1', 'durable_2', 'agent')],
-    );
-    expect(wires.map((w) => w.kind)).toEqual(['binding', 'zone']);
-  });
 });
 
-describe('resolveRenderedWires — an agent with more than one card (#2415)', () => {
+describe('an agent with more than one card (#2415)', () => {
   it('draws a binding wire from every card of the agent, not only the last', () => {
     const first = makeAgent('v1', 'durable_1');
     const second = makeAgent('v2', 'durable_1');
     const gp = makeGroupProject('v3', 'gp_123');
-    const wires = resolveRenderedWires([first, second, gp], [binding('durable_1', 'gp_123', 'group-project')], []);
+    const wires = bindingWires([first, second, gp], [binding('durable_1', 'gp_123', 'group-project')]);
     expect(wires.map((w) => w.source.id)).toEqual(['v1', 'v2']);
     expect(wires.every((w) => w.target.id === 'v3')).toBe(true);
     // The first card keeps the plain key; keys stay unique.
-    expect(wires[0].key).toBe('binding:durable_1--gp_123');
+    expect(wires[0].key).toBe('durable_1--gp_123');
     expect(new Set(wires.map((w) => w.key)).size).toBe(2);
   });
 
@@ -131,7 +121,7 @@ describe('resolveRenderedWires — an agent with more than one card (#2415)', ()
     const src = makeAgent('v1', 'durable_1');
     const tgtA = makeAgent('v2', 'durable_2');
     const tgtB = makeAgent('v3', 'durable_2');
-    const wires = resolveRenderedWires([src, tgtA, tgtB], [binding('durable_1', 'durable_2', 'agent')], []);
+    const wires = bindingWires([src, tgtA, tgtB], [binding('durable_1', 'durable_2', 'agent')]);
     expect(wires.map((w) => w.target.id)).toEqual(['v2', 'v3']);
   });
 
@@ -141,17 +131,16 @@ describe('resolveRenderedWires — an agent with more than one card (#2415)', ()
   });
 });
 
-describe('resolveRenderedWires — a codex-cli agent on a group project (#2415)', () => {
+describe('a codex-cli agent on a group project (#2415)', () => {
   function codexAgent(id: string, agentId: string): AgentCanvasView {
     const v = makeAgent(id, agentId);
     return { ...v, metadata: { agentId, orchestrator: 'codex-cli' } };
   }
 
   it('draws the wire for a single codex-cli card connected to a group project', () => {
-    const wires = resolveRenderedWires(
+    const wires = bindingWires(
       [codexAgent('v1', 'durable_codex'), makeGroupProject('v2', 'gp_123')],
       [binding('durable_codex', 'gp_123', 'group-project')],
-      [],
     );
     expect(wires).toHaveLength(1);
     expect(wires[0].source.id).toBe('v1');
@@ -160,10 +149,9 @@ describe('resolveRenderedWires — a codex-cli agent on a group project (#2415)'
 
   it('draws it alongside a claude-code agent on the same group project', () => {
     const claude = { ...makeAgent('v1', 'durable_claude'), metadata: { orchestrator: 'claude-code' } };
-    const wires = resolveRenderedWires(
+    const wires = bindingWires(
       [claude, codexAgent('v2', 'durable_codex'), makeGroupProject('v3', 'gp_123')],
       [binding('durable_claude', 'gp_123', 'group-project'), binding('durable_codex', 'gp_123', 'group-project')],
-      [],
     );
     expect(wires.map((w) => w.source.id)).toEqual(['v1', 'v2']);
   });

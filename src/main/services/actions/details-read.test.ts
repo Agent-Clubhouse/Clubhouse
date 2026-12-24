@@ -25,13 +25,13 @@ it.each(['intact', 'corrupt-primary-with-backup'] as const)('projects selected r
   const run: ActionRun = { id: 'r', actionId: 'own', owner: { kind: 'agent', agentId: 'selected' }, trigger: { kind: 'manual', at }, chain: ['PRIVATE_CHAIN'], startedAt: at, outcome: 'done', reason: 'PRIVATE_REASON', steps: [{ kind: 'message', outcome: 'done', detail: 'PRIVATE_DETAIL', remoteDelivery: receipt }] };
   history.put(run); await history.flush();
   const remoteDelivery = vi.fn(() => ({ ...receipt, state: 'expired' as const, updatedAt: '2' }));
-  const storage = { load: vi.fn(() => ({ actions: [action('own', 'selected', { kind: 'agent', agentId: 'selected' }), action('unrelated', 'other'), action('app-internal', 'selected', { kind: 'app' })], state: { nextAt: {}, waits: [] } })), saveActions: vi.fn(), saveState: vi.fn() };
+  const storage = { load: vi.fn(() => ({ actions: [action('own', 'selected', { kind: 'agent', agentId: 'selected' }), action('unrelated', 'other'), action('app-internal', 'selected', { kind: 'app' })], state: { nextAt: {}, waits: [] } })), save: vi.fn(), saveState: vi.fn() };
   const steps = { run: vi.fn(async () => ({ kind: 'notify' as const, outcome: 'done' as const, detail: 'unused' })) };
   const engine = new ActionsEngine({ clock: { now: () => at + 1, setTimeout: vi.fn(() => 1), clearTimeout: vi.fn() }, storage, history, steps,
     facts: { remoteDelivery, agentExists: () => true, isRunning: () => false, agentName: () => 'Selected', agentProjectId: () => 'p', projectName: () => 'Project', projectIdForPath: () => 'p', repoOwner: () => ({}) },
     rights: { checkStep: () => null, checkSource: () => null, maxActions: () => null } });
   try {
-    engine.start(); storage.load.mockClear(); storage.saveActions.mockClear(); storage.saveState.mockClear(); steps.run.mockClear();
+    engine.start(); storage.load.mockClear(); storage.save.mockClear(); storage.saveState.mockClear(); steps.run.mockClear();
     const put = vi.spyOn(history, 'put'); const list = vi.spyOn(history, 'list');
     if (condition === 'corrupt-primary-with-backup') { await fs.writeFile(path.join(root, 'action-history.json'), 'broken legacy history'); await fs.writeFile(path.join(root, 'action-history.json.bak'), 'PRIVATE_BACKUP'); }
     const before = await fs.readFile(path.join(root, 'action-history.json')); const entries = await fs.readdir(root); const beforeMemory = history.list('own'); list.mockClear();
@@ -39,7 +39,7 @@ it.each(['intact', 'corrupt-primary-with-backup'] as const)('projects selected r
     expect.soft(projected.summary).toBe('1 related'); expect.soft(projected.rows.map((r) => r.action?.group)).toEqual(['owned', 'targeting', 'triggered-by']);
     expect.soft(projected.rows[0].action?.lastRun).toEqual({ outcome: 'done', startedAt: at }); expect.soft(projected.notes.join(' ')).toContain('recorded history');
     expect.soft(remoteDelivery).not.toHaveBeenCalled(); expect.soft(put).not.toHaveBeenCalled(); expect.soft(list.mock.calls).toEqual([['own']]);
-    expect.soft(storage.load).not.toHaveBeenCalled(); expect.soft(storage.saveActions).not.toHaveBeenCalled(); expect.soft(storage.saveState).not.toHaveBeenCalled(); expect.soft(steps.run).not.toHaveBeenCalled();
+    expect.soft(storage.load).not.toHaveBeenCalled(); expect.soft(storage.save).not.toHaveBeenCalled(); expect.soft(storage.saveState).not.toHaveBeenCalled(); expect.soft(steps.run).not.toHaveBeenCalled();
     await history.flush();
     expect.soft(await fs.readFile(path.join(root, 'action-history.json'))).toEqual(before); expect.soft(await fs.readdir(root)).toEqual(entries); if (condition === 'corrupt-primary-with-backup') expect.soft(await fs.readFile(path.join(root, 'action-history.json.bak'), 'utf8')).toBe('PRIVATE_BACKUP'); expect.soft(history.list('own')).toEqual(beforeMemory);
     expect.soft(JSON.stringify(projected)).not.toContain('PRIVATE_'); expect.soft(JSON.stringify(projected)).not.toContain('unrelated'); expect.soft(JSON.stringify(projected)).not.toContain('app-internal');

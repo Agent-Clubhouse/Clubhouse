@@ -21,6 +21,7 @@ import type { GroupProject, GroupProjectRolesView } from '../../shared/group-pro
 import { getProjectAdmins } from '../../shared/group-project-admin';
 import { getAgentGrantChanges, listAgentsWithGrantChanges, updateAgentGrantChanges } from './agent-grants-store';
 import { groupProjectHost } from './group-project-host';
+import { logFailure } from './log-failure';
 import { appLog } from './log-service';
 import { departedRoleRevocationPrecondition, groupWritePrecondition } from './group-project-write-authority';
 import type { SettingsCommitPrecondition } from './settings-store';
@@ -194,7 +195,7 @@ export function watchGroupProjectRoles(): () => void {
     if (change.part !== 'deleted') return;
     void purgeGroupProjectRoles(change.groupProjectId).catch((err) => {
       // telemetry-exempt: a grant on a deleted group project covers nothing; logged
-      appLog('core:group-project', 'warn', 'Could not remove a deleted group project\'s role grants', { meta: { groupProjectId: change.groupProjectId, error: err instanceof Error ? err.message : String(err) } });
+      logFailure('core:group-project', 'Could not remove a deleted group project\'s role grants', err, { groupProjectId: change.groupProjectId });
     });
   });
   stopRoles = () => { off(); stopRoles = null; };

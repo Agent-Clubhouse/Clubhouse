@@ -1,9 +1,6 @@
-import { attachRemoteWatch, remoteWatchCapability } from './remote-file-watch';
+import { watchRemoteFiles } from './remote-file-watch';
 import { useSyncExternalStore } from 'react';
 export { isRemoteProjectId, parseNamespacedId } from '../stores/remoteProjectStore';
-import { useAgentStore } from '../stores/agentStore';
-import { useChromeStore } from '../chrome/chromeStore';
-import { useRemoteProjectStore } from '../stores/remoteProjectStore';
 import type { FileNode } from '../../shared/types';
 import type { FilesAPI } from '../../shared/plugin-types';
 import { ANNEX_FILE_LIMITS as LIMIT, remoteLargeSaveUnavailableReason, type RemoteFileRequest, type RemoteFileResults, type RemoteSaveDisposition } from '../../shared/annex-files';
@@ -159,23 +156,8 @@ export function remoteFiles(satelliteId: string, projectId: string, root?: strin
     search: (query, options) => request({ op: 'search', query, options }),
     showInFolder: async () => { throw new Error('not_supported'); },
     forRoot: () => { throw new Error('not_supported'); },
-    watch: (glob, callback) => watch.watch(glob, callback),
+    watch: (glob, callback) => watchRemoteFiles(satelliteId, { projectId, ...(hostRoot !== undefined && { root: hostRoot }), ...(agentId && { agentId }) }, displayRoot, watchPermission, glob, callback),
   };
-  const watch = attachRemoteWatch(api, satelliteId, { projectId, ...(hostRoot !== undefined && { root: hostRoot }), ...(agentId && { agentId }) }, displayRoot, watchPermission);
   Object.defineProperty(api, SAVE_REVIEW, { value: capability, enumerable: true });
   return api;
-}
-
-export function useSelectedRemoteFileScope(projectId: string | undefined) {
-  const selectedId = useAgentStore(s => s.activeAgentId);
-  const agent = useRemoteProjectStore(s => selectedId ? s.remoteAgents[selectedId] : undefined);
-  const projectScopeId = useChromeStore(s => s.projectScopeId);
-  return projectId && agent?.projectId === projectId && projectScopeId !== projectId
-    ? { cwd: agent.worktreePath ?? '__remote__', agentId: agent.id, isWorktree: !!agent.worktreePath }
-    : null;
-}
-
-/** Scope rebinding retains the captured plugin permission closure. */
-export function rebindRemoteFiles(original: object, satelliteId: string, projectId: string, root?: string, agentId?: string) {
-  return remoteFiles(satelliteId, projectId, root, agentId, remoteWatchCapability(original)?.permission);
 }

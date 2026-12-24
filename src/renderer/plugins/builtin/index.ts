@@ -1,5 +1,5 @@
 import type { PluginManifest, PluginModule } from '../../../shared/plugin-types';
-import { BASE_DEFAULT_PLUGIN_IDS } from '../../../shared/builtin-plugin-defaults';
+import { DEFAULT_PLUGIN_IDS } from '../../../shared/builtin-plugin-defaults';
 import { manifest as terminalManifest } from './terminal/manifest';
 import * as terminalModule from './terminal/main';
 import { manifest as filesManifest } from './files/manifest';
@@ -14,34 +14,17 @@ import { manifest as groupProjectManifest } from './group-project/manifest';
 import * as groupProjectModule from './group-project/main';
 import { manifest as stickyNoteManifest } from './sticky-note/manifest';
 import * as stickyNoteModule from './sticky-note/main';
-import { manifest as goobersManifest } from './goobers/manifest';
-import * as goobersModule from './goobers/main';
 
 export interface BuiltinPlugin {
   manifest: PluginManifest;
   module: PluginModule;
 }
 
-/** Experimental feature flags that gate conditional built-in plugins. */
-export interface ExperimentalFlags {
-  goobers?: boolean;
-  [key: string]: boolean | undefined;
-}
-
-/** True on the platform Goobers deliberately does not support (spec §2.6, §7.8). */
-function isUnsupportedGoobersPlatform(): boolean {
-  const w = typeof window !== 'undefined' ? (window as unknown as { clubhouse?: { platform?: string } }) : undefined;
-  return w?.clubhouse?.platform === 'win32';
-}
-
-/** Plugin IDs that are always enabled by default in a fresh install. */
-const BASE_DEFAULT_IDS = BASE_DEFAULT_PLUGIN_IDS;
-
 /** Canvas sub-plugin IDs — hidden from the plugin list unless canvas is enabled. */
 export const CANVAS_SUB_PLUGIN_IDS: ReadonlySet<string> = new Set(['group-project', 'sticky-note']);
 
-export function getBuiltinPlugins(experimentalFlags: ExperimentalFlags = {}): BuiltinPlugin[] {
-  const plugins: BuiltinPlugin[] = [
+export function getBuiltinPlugins(): BuiltinPlugin[] {
+  return [
     { manifest: terminalManifest, module: terminalModule },
     { manifest: filesManifest, module: filesModule },
     { manifest: browserManifest, module: browserModule },
@@ -50,21 +33,9 @@ export function getBuiltinPlugins(experimentalFlags: ExperimentalFlags = {}): Bu
     { manifest: groupProjectManifest, module: groupProjectModule },
     { manifest: stickyNoteManifest, module: stickyNoteModule },
   ];
-
-  // Filtered at registration, not just gated in the service, so nothing
-  // half-appears on an unsupported platform (spec §7.8).
-  if (experimentalFlags.goobers && !isUnsupportedGoobersPlatform()) {
-    plugins.push({ manifest: goobersManifest, module: goobersModule });
-  }
-
-  return plugins;
 }
 
 /** Returns the set of builtin plugin IDs that should be auto-enabled on first install. */
-export function getDefaultEnabledIds(experimentalFlags: ExperimentalFlags = {}): ReadonlySet<string> {
-  const ids = [...BASE_DEFAULT_IDS];
-  if (experimentalFlags.goobers) {
-    ids.push('goobers');
-  }
-  return new Set(ids);
+export function getDefaultEnabledIds(): ReadonlySet<string> {
+  return new Set(DEFAULT_PLUGIN_IDS);
 }

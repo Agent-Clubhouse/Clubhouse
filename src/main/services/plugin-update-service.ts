@@ -8,8 +8,6 @@ import { IPC } from '../../shared/ipc-channels';
 import { appLog } from './log-service';
 import { broadcastToAllWindows } from '../util/ipc-broadcast';
 import { fetchAllRegistries, installPlugin } from './marketplace-service';
-import { pluginBroker } from './plugin-broker';
-import { deactivateIsolatedPluginByPluginId } from './plugin-isolation-runtime';
 import { listCustomMarketplaces } from './custom-marketplace-service';
 import { isNewerVersion } from './auto-update-service';
 import type {
@@ -35,7 +33,7 @@ const STARTUP_DELAY_MS = 60_000; // 1 minute after startup
 // State
 // ---------------------------------------------------------------------------
 
-let status: PluginUpdatesStatus = {
+const INITIAL_STATUS: PluginUpdatesStatus = {
   updates: [],
   incompatibleUpdates: [],
   checking: false,
@@ -44,23 +42,21 @@ let status: PluginUpdatesStatus = {
   error: null,
 };
 
+let status = INITIAL_STATUS;
+
 let checkTimer: ReturnType<typeof every> | null = null;
 
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
 
-function getCommunityPluginsDir(): string {
-  return path.join(app.getPath('home'), '.clubhouse', 'plugins');
-}
-
 /**
  * Read installed community plugin manifests from disk.
- * Returns a map of pluginId -> { version, pluginPath }.
+ * Returns a map of pluginId -> version.
  */
-async function getInstalledPlugins(): Promise<Map<string, { version: string; name: string; pluginPath: string }>> {
-  const pluginsDir = getCommunityPluginsDir();
-  const installed = new Map<string, { version: string; name: string; pluginPath: string }>();
+async function getInstalledPlugins(): Promise<Map<string, string>> {
+  const pluginsDir = path.join(app.getPath('home'), '.clubhouse', 'plugins');
+  const installed = new Map<string, string>();
 
   if (!await pathExists(pluginsDir)) return installed;
 
@@ -73,13 +69,7 @@ async function getInstalledPlugins(): Promise<Map<string, { version: string; nam
 
     try {
       const raw = JSON.parse(await fsp.readFile(manifestPath, 'utf-8'));
-      if (raw.id && raw.version) {
-        installed.set(raw.id, {
-          version: raw.version,
-          name: raw.name || raw.id,
-          pluginPath: path.join(pluginsDir, entry.name),
-        });
-      }
+      if (raw.id && raw.version) installed.set(raw.id, raw.version);
     } catch {
       // Skip malformed manifests
     }
@@ -88,9 +78,20 @@ async function getInstalledPlugins(): Promise<Map<string, { version: string; nam
   return installed;
 }
 
-function broadcastStatus(): void {
+/** Change part of the status and tell every window. */
+function setStatus(change: Partial<PluginUpdatesStatus>): void {
+  status = { ...status, ...change };
   broadcastToAllWindows(IPC.MARKETPLACE.PLUGIN_UPDATES_CHANGED, { ...status });
 }
+
+function clearUpdating(pluginId: string, change: Partial<PluginUpdatesStatus> = {}): void {
+  const { [pluginId]: _, ...updating } = status.updating;
+  setStatus({ ...change, updating });
+}
+
+/** What the last finished check found. */
+const lastResult = (): PluginUpdateCheckResult =>
+  ({ updates: status.updates, incompatibleUpdates: status.incompatibleUpdates, checkedAt: status.lastCheck || new Date().toISOString() });
 
 // ---------------------------------------------------------------------------
 // Core update check
@@ -104,9 +105,7 @@ type UpdateTrigger = Parameters<typeof ATTR.updateTrigger>[0];
  * A call while a check is already running returns its state, unmeasured.
  */
 export async function checkForPluginUpdates(trigger: UpdateTrigger = 'manual'): Promise<PluginUpdateCheckResult> {
-  if (status.checking) {
-    return { updates: status.updates, incompatibleUpdates: status.incompatibleUpdates, checkedAt: status.lastCheck || new Date().toISOString() };
-  }
+  if (status.checking) return lastResult();
   const outcome = await tel.flow('clubhouse.plugin.update_check', { attrs: [ATTR.updateTrigger(trigger)] }, async (span) => {
     const attempt = await checkForPluginUpdatesNow();
     span.set(ATTR.updatesAvailable(attempt.result.updates.length), ATTR.updatesIncompatible(attempt.result.incompatibleUpdates.length));
@@ -132,9 +131,7 @@ interface CheckAttempt {
 }
 
 async function checkForPluginUpdatesNow(): Promise<CheckAttempt> {
-
-  status = { ...status, checking: true, error: null };
-  broadcastStatus();
+  setStatus({ checking: true, error: null });
 
   appLog('marketplace:updates', 'info', 'Checking for plugin updates');
 
@@ -146,50 +143,28 @@ async function checkForPluginUpdatesNow(): Promise<CheckAttempt> {
     const incompatibleUpdates: IncompatiblePluginUpdate[] = [];
 
     for (const regPlugin of allPlugins) {
-      const local = installed.get(regPlugin.id);
-      if (!local) continue; // Not installed — skip
+      const currentVersion = installed.get(regPlugin.id);
+      if (currentVersion === undefined) continue; // Not installed — skip
 
       const latestVersion = regPlugin.latest;
-      if (!isNewerVersion(latestVersion, local.version)) continue; // Already up to date
+      if (!isNewerVersion(latestVersion, currentVersion)) continue; // Already up to date
 
       const release = regPlugin.releases[latestVersion];
       if (!release) continue; // No release artifact for latest version
 
+      const update = { pluginId: regPlugin.id, pluginName: regPlugin.name, currentVersion, latestVersion };
       // Guard: skip updates that require an API version the host app doesn't support
       if (!SUPPORTED_PLUGIN_API_VERSIONS.includes(release.api)) {
-        incompatibleUpdates.push({
-          pluginId: regPlugin.id,
-          pluginName: regPlugin.name,
-          currentVersion: local.version,
-          latestVersion,
-          requiredApi: release.api,
-        });
+        incompatibleUpdates.push({ ...update, requiredApi: release.api });
         appLog('marketplace:updates', 'info', `Skipping update for ${regPlugin.id}: requires API ${release.api}, supported: ${SUPPORTED_PLUGIN_API_VERSIONS.join(', ')}`);
         continue;
       }
 
-      updates.push({
-        pluginId: regPlugin.id,
-        pluginName: regPlugin.name,
-        currentVersion: local.version,
-        latestVersion,
-        assetUrl: release.asset,
-        sha256: release.sha256,
-        size: release.size,
-        api: release.api,
-      });
+      updates.push({ ...update, assetUrl: release.asset, sha256: release.sha256, size: release.size, api: release.api });
     }
 
     const checkedAt = new Date().toISOString();
-    status = {
-      ...status,
-      updates,
-      incompatibleUpdates,
-      checking: false,
-      lastCheck: checkedAt,
-      error: null,
-    };
-    broadcastStatus();
+    setStatus({ updates, incompatibleUpdates, checking: false, lastCheck: checkedAt, error: null });
 
     appLog('marketplace:updates', 'info', `Plugin update check complete: ${updates.length} update(s) available, ${incompatibleUpdates.length} incompatible`, {
       meta: { pluginIds: updates.map((u) => u.pluginId), incompatibleIds: incompatibleUpdates.map((u) => u.pluginId), checkedAt },
@@ -199,13 +174,8 @@ async function checkForPluginUpdatesNow(): Promise<CheckAttempt> {
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     appLog('marketplace:updates', 'error', `Plugin update check failed: ${msg}`);
-    status = { ...status, checking: false, error: msg };
-    broadcastStatus();
-    return {
-      result: { updates: status.updates, incompatibleUpdates: status.incompatibleUpdates, checkedAt: status.lastCheck || new Date().toISOString() },
-      failed: true,
-      error: err,
-    };
+    setStatus({ checking: false, error: msg });
+    return { result: lastResult(), failed: true, error: err };
   }
 }
 
@@ -240,11 +210,7 @@ async function updatePluginNow(pluginId: string): Promise<PluginUpdateResult> {
   }
 
   // Mark as updating
-  status = {
-    ...status,
-    updating: { ...status.updating, [pluginId]: 'downloading' },
-  };
-  broadcastStatus();
+  setStatus({ updating: { ...status.updating, [pluginId]: 'downloading' } });
 
   appLog('marketplace:updates', 'info', `Updating plugin: ${pluginId} ${updateInfo.currentVersion} -> ${updateInfo.latestVersion}`);
 
@@ -253,8 +219,7 @@ async function updatePluginNow(pluginId: string): Promise<PluginUpdateResult> {
     // download, SHA256 verification, staged extraction, and swapping out the
     // old version only once the new one validates — a failed update leaves
     // the current install in place)
-    status = { ...status, updating: { ...status.updating, [pluginId]: 'installing' } };
-    broadcastStatus();
+    setStatus({ updating: { ...status.updating, [pluginId]: 'installing' } });
 
     const result = await installPlugin({
       pluginId,
@@ -264,30 +229,13 @@ async function updatePluginNow(pluginId: string): Promise<PluginUpdateResult> {
     });
 
     if (!result.success) {
-      // Clean up updating state
-      const { [pluginId]: _, ...restUpdating } = status.updating;
-      status = { ...status, updating: restUpdating };
-      broadcastStatus();
+      clearUpdating(pluginId);
       return { success: false, pluginId, error: result.error };
     }
 
-    // Revoke any active broker ports and isolated runtimes for the old version
-    pluginBroker.onPluginUpdated(pluginId);
-    deactivateIsolatedPluginByPluginId(pluginId, 'updated');
-
-    // Mark as reloading (renderer will handle the hot-reload)
-    status = { ...status, updating: { ...status.updating, [pluginId]: 'reloading' } };
-
-    // Remove from the updates list since it's now installed
-    status = {
-      ...status,
-      updates: status.updates.filter((u) => u.pluginId !== pluginId),
-    };
-
-    // Clear updating state
-    const { [pluginId]: __, ...finalUpdating } = status.updating;
-    status = { ...status, updating: finalUpdating };
-    broadcastStatus();
+    // Remove from the updates list since it's now installed.
+    // The renderer handles the hot-reload
+    clearUpdating(pluginId, { updates: status.updates.filter((u) => u.pluginId !== pluginId) });
 
     appLog('marketplace:updates', 'info', `Plugin ${pluginId} updated to ${updateInfo.latestVersion}`);
 
@@ -296,9 +244,7 @@ async function updatePluginNow(pluginId: string): Promise<PluginUpdateResult> {
     const msg = err instanceof Error ? err.message : String(err);
     appLog('marketplace:updates', 'error', `Failed to update plugin ${pluginId}: ${msg}`);
 
-    const { [pluginId]: ___, ...errUpdating } = status.updating;
-    status = { ...status, updating: errUpdating };
-    broadcastStatus();
+    clearUpdating(pluginId);
 
     return { success: false, pluginId, error: msg };
   }
@@ -336,13 +282,6 @@ export function stopPeriodicPluginUpdateChecks(): void {
 
 /** @internal Reset state — exported for tests only. */
 export function _resetState(): void {
-  status = {
-    updates: [],
-    incompatibleUpdates: [],
-    checking: false,
-    lastCheck: null,
-    updating: {},
-    error: null,
-  };
+  status = INITIAL_STATUS;
   stopPeriodicPluginUpdateChecks();
 }

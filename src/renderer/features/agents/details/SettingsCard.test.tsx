@@ -52,7 +52,7 @@ beforeEach(() => {
   window.clubhouse.project.readDefaultMcps = vi.fn(async () => ['github', 'linear']) as never;
   window.clubhouse.project.readLaunchWrapper = vi.fn(async () => ({ binary: 'wrap' })) as never;
   window.clubhouse.agentSettings.readMcpConfig = vi.fn(async () => [{ name: 'playwright' }]) as never;
-  window.clubhouse.agentSettings.readInstructions = vi.fn(async () => ({ text: 'one\ntwo\nthree\n', token: 'a'.repeat(64) })) as never;
+  window.clubhouse.agentSettings.readInstructions = vi.fn(async () => 'one\ntwo\nthree\n');
 });
 
 afterEach(() => {
@@ -414,26 +414,13 @@ describe('Settings card for legacy configuration (#2901)', () => {
     }
   });
 
-  it('says why the automatic switch failed beside the switch offer, for an agent that used Clubhouse Mode too (D59)', async () => {
-    const status = vi.spyOn(window.clubhouse.managed, 'status').mockResolvedValue({ ok: true, value: { managed: false, running: false, waiting: false, changes: [], cliChanged: false, migrationFailed: 'It was changing state at the time.' } } as never);
-    try {
-      await renderSettled(<AgentDetails agent={agent} chat={chatState()} />);
-      const card = (await openSettings());
-      expect(await card.findByTestId('details-settings-migration-failed')).toHaveTextContent("Clubhouse couldn't switch it when it updated. It was changing state at the time.");
-      expect(card.getByTestId('details-settings-legacy')).not.toHaveTextContent('uses');
-      expect(card.getByRole('button', { name: 'Switch to managed…' })).toBeTruthy();
-    } finally {
-      status.mockRestore();
-    }
-  });
-
-  it('names the persona, and says nothing for a plain agent, whatever an old Clubhouse Mode field says', async () => {
+  it('names the persona, and says nothing for a plain agent', async () => {
     saved = { idleSleep: 30, persona: 'qa' };
     const { unmount } = await renderSettled(<AgentDetails agent={agent} chat={chatState()} />);
     expect(await (await openSettings()).findByTestId('details-settings-legacy')).toHaveTextContent('faithful-urchin uses the Quality Assurance persona.');
     unmount();
 
-    saved = { idleSleep: 30, clubhouseModeOverride: false };
+    saved = { idleSleep: 30 };
     await renderSettled(<AgentDetails agent={agent} chat={chatState()} />);
     // The card stays open from before.
     const card = within(screen.getByTestId('details-card-settings'));

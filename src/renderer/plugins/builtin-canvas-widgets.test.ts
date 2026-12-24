@@ -78,7 +78,7 @@ describe('built-in plugin canvas widget declarations', () => {
   };
 
   // Include all experimental plugins for comprehensive widget testing
-  const allPlugins = getBuiltinPlugins({});
+  const allPlugins = getBuiltinPlugins();
 
   for (const [pluginId, expectedWidgetIds] of Object.entries(EXPECTED_CANVAS_WIDGETS)) {
     describe(`${pluginId} plugin`, () => {
@@ -135,7 +135,7 @@ describe('getBuiltinProjectPluginIds', () => {
   });
 
   it('includes all project/dual-scoped builtins (app-first gate controls activation)', () => {
-    const ids = getBuiltinProjectPluginIds({});
+    const ids = getBuiltinProjectPluginIds();
     // All project/dual-scoped builtins should be present
     expect(ids).toContain('browser');
     expect(ids).toContain('canvas');
@@ -145,7 +145,7 @@ describe('getBuiltinProjectPluginIds', () => {
   });
 
   it('excludes app-scoped builtins', () => {
-    const allPlugins = getBuiltinPlugins({});
+    const allPlugins = getBuiltinPlugins();
     const ids = getBuiltinProjectPluginIds();
     const appOnly = allPlugins.filter((p) => p.manifest.scope === 'app');
     for (const p of appOnly) {
@@ -154,8 +154,8 @@ describe('getBuiltinProjectPluginIds', () => {
   });
 
   it('all builtins with canvas widgets and project/dual scope are in the returned list', () => {
-    const allPlugins = getBuiltinPlugins({});
-    const projectIds = getBuiltinProjectPluginIds({});
+    const allPlugins = getBuiltinPlugins();
+    const projectIds = getBuiltinProjectPluginIds();
 
     const pluginsWithWidgets = allPlugins.filter(
       (p) =>
@@ -272,7 +272,7 @@ describe('all built-in plugins with canvas widgets can be pre-registered', () =>
   });
 
   it('pre-registering all built-in canvas widgets populates the registry', () => {
-    const allPlugins = getBuiltinPlugins({});
+    const allPlugins = getBuiltinPlugins();
 
     for (const { manifest } of allPlugins) {
       if (manifest.contributes?.canvasWidgets) {
@@ -300,7 +300,7 @@ describe('all built-in plugins with canvas widgets can be pre-registered', () =>
   });
 
   it('only pre-registers widgets for plugins in the enabled set', () => {
-    const allPlugins = getBuiltinPlugins({});
+    const allPlugins = getBuiltinPlugins();
     // Simulate only enabling terminal and files — not group-project or browser
     const enabledSet = new Set(['terminal', 'files']);
 
@@ -322,7 +322,7 @@ describe('all built-in plugins with canvas widgets can be pre-registered', () =>
   });
 
   it('pre-registered widgets have correct labels from manifests', () => {
-    const allPlugins = getBuiltinPlugins({});
+    const allPlugins = getBuiltinPlugins();
     for (const { manifest } of allPlugins) {
       if (manifest.contributes?.canvasWidgets) {
         for (const widgetDecl of manifest.contributes.canvasWidgets) {
@@ -347,7 +347,7 @@ describe('pre-registered widgets without activation do not crash renderer', () =
   });
 
   it('all pre-registered placeholders have null component (verifies guard is needed)', () => {
-    const allPlugins = getBuiltinPlugins({});
+    const allPlugins = getBuiltinPlugins();
     for (const { manifest } of allPlugins) {
       if (manifest.contributes?.canvasWidgets) {
         for (const widgetDecl of manifest.contributes.canvasWidgets) {
@@ -421,14 +421,6 @@ describe('pre-registered widgets without activation do not crash renderer', () =
       expect(screen.getByText(/Ghost Widget is not available/)).toBeInTheDocument();
     });
   });
-
-  it('group-project manifest declares requiresMcp: true', () => {
-    const allPlugins = getBuiltinPlugins({});
-    const groupProject = allPlugins.find((p) => p.manifest.id === 'group-project');
-    expect(groupProject).toBeDefined();
-    expect(groupProject!.manifest.requiresMcp).toBe(true);
-  });
-
 });
 
 // ── Enabling canvas cascades to its sub-plugins ─────────────────────────
@@ -548,7 +540,7 @@ describe('CanvasContextMenu filters widgets by enabled state', () => {
 // ── Built-in plugin activate() registers canvas widgets ─────────────────
 
 describe('built-in plugin activate() canvas widget registration', () => {
-  const allPlugins = getBuiltinPlugins({});
+  const allPlugins = getBuiltinPlugins();
   const pluginsWithWidgets = allPlugins.filter(
     (p) => p.manifest.contributes?.canvasWidgets && p.manifest.contributes.canvasWidgets.length > 0,
   );

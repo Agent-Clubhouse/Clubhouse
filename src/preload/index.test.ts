@@ -32,10 +32,8 @@ import { mcpBinding } from './mcpBinding';
 import { agentPanel } from './agentPanel';
 import { panelBrowser } from './panelBrowser';
 import { hookServer } from './hookServer';
-import { goobers } from './goobers';
 import { voice } from './voice';
 import { voiceRemote } from './voice-remote';
-import { voiceGroup } from './voice-group';
 import { telemetrySettings } from './telemetrySettings';
 import { feedback } from './feedback';
 import { telemetry } from './telemetry';
@@ -48,7 +46,6 @@ import { marketplace } from './marketplace';
 import { file } from './file';
 import { agentSettings } from './agentSettings';
 import { managedAgents } from './managedAgents';
-import { legacyDefaults } from './legacyDefaults';
 import { pty } from './pty';
 import { agent } from './agent';
 import { canvas } from './canvas';
@@ -85,20 +82,8 @@ describe('preload IPC bridge', () => {
     expect(invoke).toHaveBeenLastCalledWith('annex-client:get-satellites');
     await api.annex.listNetworkMembers();
     expect(invoke).toHaveBeenLastCalledWith('annex:list-network-members');
-    await api.annex.removeAllPeers();
-    expect(invoke).toHaveBeenLastCalledWith('annex:remove-all-peers');
     await api.mcpBinding.connectAcrossMachines('agent', 'other@host', { twoWay: false });
     expect(invoke).toHaveBeenLastCalledWith('mcp-binding:connect-across-machines', 'agent', 'other@host', { twoWay: false });
-  });
-
-  it('returns the paired local read and sends only its token and proposed text on save', async () => {
-    const view = { text: 'original', token: 'a'.repeat(64) };
-    invoke.mockResolvedValueOnce(view);
-    await expect(api.agentSettings.readInstructions('/folder', '/project', 'agent')).resolves.toEqual(view);
-    expect(invoke).toHaveBeenLastCalledWith('agent:read-instructions', '/folder', '/project', 'agent');
-    invoke.mockResolvedValueOnce({ status: 'stale' });
-    await expect(api.agentSettings.saveInstructions(view.token, 'draft')).resolves.toEqual({ status: 'stale' });
-    expect(invoke).toHaveBeenLastCalledWith('agent:save-instructions', view.token, 'draft');
   });
 
   it('forwards checkpoint read, review, submit and status without hiding host refusal', async () => {
@@ -158,7 +143,6 @@ describe('preload IPC bridge', () => {
       git,
       agentSettings,
       managedAgents,
-      legacyDefaults,
       file,
       plugin,
       marketplace,
@@ -174,10 +158,8 @@ describe('preload IPC bridge', () => {
       agentPanel,
       canvas,
       hookServer,
-      goobers,
       voice,
       voiceRemote,
-      voiceGroup,
       telemetrySettings,
       feedback,
       telemetry,
@@ -394,7 +376,7 @@ describe('preload IPC bridge', () => {
         ['mcp-1'],
         { 'mcp-1': { mode: 'safe' } },
         { folderName: 'builder', branchName: 'builder/work', branchFrom: 'main' },
-        { copyLegacyDefaults: true },
+        { creationRequestId: 'request-1' },
       )).resolves.toBe('bridge-result');
 
       expect(invoke).toHaveBeenCalledWith(
@@ -409,7 +391,7 @@ describe('preload IPC bridge', () => {
         ['mcp-1'],
         { 'mcp-1': { mode: 'safe' } },
         { folderName: 'builder', branchName: 'builder/work', branchFrom: 'main' },
-        { copyLegacyDefaults: true },
+        { creationRequestId: 'request-1' },
       );
     });
 
@@ -494,98 +476,8 @@ describe('preload IPC bridge', () => {
     });
   });
 
-  describe('annexClient managed write parity (#4662)', () => {
-    it('forwards PR 1 managed library and template writes with exact arguments', async () => {
-      const createInput = { name: 'Block A', content: { kind: 'block' as const, content: 'text' } };
-      await api.annexClient.managedCreatePart('sat-1', createInput);
-      expect(invoke).toHaveBeenLastCalledWith('annex-client:managed-create-part', 'sat-1', createInput);
-
-      const updateInput = { expectedRevision: 1, name: 'Block B' };
-      await api.annexClient.managedUpdatePart('sat-1', 'part-1', updateInput);
-      expect(invoke).toHaveBeenLastCalledWith('annex-client:managed-update-part', 'sat-1', 'part-1', updateInput);
-
-      await api.annexClient.managedForkPart('sat-1', 'part-1');
-      expect(invoke).toHaveBeenLastCalledWith('annex-client:managed-fork-part', 'sat-1', 'part-1');
-
-      const forkInput = { name: 'Fork', agent: { projectId: 'p1', agentId: 'a1' } };
-      await api.annexClient.managedForkPart('sat-1', 'part-1', forkInput);
-      expect(invoke).toHaveBeenLastCalledWith('annex-client:managed-fork-part', 'sat-1', 'part-1', forkInput);
-
-      const deleteInput = { expectedRevision: 2, mode: 'copy' as const };
-      await api.annexClient.managedDeletePart('sat-1', 'part-1', deleteInput);
-      expect(invoke).toHaveBeenLastCalledWith('annex-client:managed-delete-part', 'sat-1', 'part-1', deleteInput);
-
-      const restoreInput = { revision: 1, expectedRevision: 2 };
-      await api.annexClient.managedRestorePartRevision('sat-1', 'part-1', restoreInput);
-      expect(invoke).toHaveBeenLastCalledWith('annex-client:managed-restore-part-revision', 'sat-1', 'part-1', restoreInput);
-
-      await api.annexClient.managedDeleteTemplate('sat-1', 'tmpl-1');
-      expect(invoke).toHaveBeenLastCalledWith('annex-client:managed-delete-template', 'sat-1', 'tmpl-1');
-
-      const fromAgentInput = { name: 'Saved' };
-      await api.annexClient.managedTemplateFromAgent('sat-1', 'p1', 'a1', fromAgentInput);
-      expect(invoke).toHaveBeenLastCalledWith('annex-client:managed-template-from-agent', 'sat-1', 'p1', 'a1', fromAgentInput);
-    });
-
-    it('forwards PR 2 managed agent creation, switching, settings and cleanup writes with exact arguments', async () => {
-      const createInput = { name: 'Nova', color: 'cyan', creationRequestId: 'req-1', settings: { access: 'ask' as const } };
-      await api.annexClient.managedCreateAgent('sat-1', 'p1', createInput);
-      expect(invoke).toHaveBeenLastCalledWith('annex-client:managed-create-agent', 'sat-1', 'p1', createInput);
-
-      const convertInput = { keep: true };
-      await api.annexClient.managedConvertAgent('sat-1', 'p1', 'a1', convertInput);
-      expect(invoke).toHaveBeenLastCalledWith('annex-client:managed-convert-agent', 'sat-1', 'p1', 'a1', convertInput);
-
-      const unmanageInput = { token: 'tok-1', restoreInstructions: false };
-      await api.annexClient.managedUnmanageAgent('sat-1', 'p1', 'a1', unmanageInput);
-      expect(invoke).toHaveBeenLastCalledWith('annex-client:managed-unmanage-agent', 'sat-1', 'p1', 'a1', unmanageInput);
-
-      const applyInput = { settings: { model: null, effort: null } };
-      await api.annexClient.managedApplySettings('sat-1', 'p1', 'a1', applyInput);
-      expect(invoke).toHaveBeenLastCalledWith('annex-client:managed-apply-settings', 'sat-1', 'p1', 'a1', applyInput);
-
-      const featuresInput = { on: false };
-      await api.annexClient.managedSetClubhouseFeatures('sat-1', 'p1', 'a1', featuresInput);
-      expect(invoke).toHaveBeenLastCalledWith('annex-client:managed-set-clubhouse-features', 'sat-1', 'p1', 'a1', featuresInput);
-
-      const removeCopiesInput = { id: 'b1', expectedRevision: 2, expectedRemoved: 1 };
-      await api.annexClient.managedRemovePersonaCopies('sat-1', 'p1', 'a1', removeCopiesInput);
-      expect(invoke).toHaveBeenLastCalledWith('annex-client:managed-remove-persona-copies', 'sat-1', 'p1', 'a1', removeCopiesInput);
-    });
-
-    it('forwards PR 3 repository part and template review/import writes with exact arguments and explicit approvePermissions', async () => {
-      const reviewPart = { key: 'block:guide' };
-      await api.annexClient.managedReviewProjectPart('sat-1', 'p1', reviewPart);
-      expect(invoke).toHaveBeenLastCalledWith('annex-client:managed-review-project-part', 'sat-1', 'p1', reviewPart);
-
-      const addPart = { key: 'block:guide', hash: 'h1', choice: { mode: 'copy' as const, name: 'Guide' } };
-      await api.annexClient.managedAddProjectPart('sat-1', 'p1', addPart);
-      expect(invoke).toHaveBeenLastCalledWith('annex-client:managed-add-project-part', 'sat-1', 'p1', addPart);
-
-      const updatePart = { expectedRevision: 1, hash: 'h2' };
-      await api.annexClient.managedUpdateProjectPart('sat-1', 'p1', 'part-1', updatePart);
-      expect(invoke).toHaveBeenLastCalledWith('annex-client:managed-update-project-part', 'sat-1', 'p1', 'part-1', updatePart);
-
-      const keepPart = { hash: 'h2' };
-      await api.annexClient.managedKeepProjectPart('sat-1', 'p1', 'part-1', keepPart);
-      expect(invoke).toHaveBeenLastCalledWith('annex-client:managed-keep-project-part', 'sat-1', 'p1', 'part-1', keepPart);
-
-      const reviewTpl = { key: 'starter', approvePermissions: false };
-      await api.annexClient.managedReviewProjectTemplate('sat-1', 'p1', reviewTpl);
-      expect(invoke).toHaveBeenLastCalledWith('annex-client:managed-review-project-template', 'sat-1', 'p1', reviewTpl);
-
-      const addTpl = { key: 'starter', hash: 'h2', choice: { name: 'Starter', approvePermissions: true } };
-      await api.annexClient.managedAddProjectTemplate('sat-1', 'p1', addTpl);
-      expect(invoke).toHaveBeenLastCalledWith('annex-client:managed-add-project-template', 'sat-1', 'p1', addTpl);
-
-      const updateTpl = { hash: 'h3', choice: { approvePermissions: false, targets: [{ projectId: 'p1', agentId: 'a1' }] } };
-      await api.annexClient.managedUpdateProjectTemplate('sat-1', 'p1', 'tmpl-1', updateTpl);
-      expect(invoke).toHaveBeenLastCalledWith('annex-client:managed-update-project-template', 'sat-1', 'p1', 'tmpl-1', updateTpl);
-
-      const keepTpl = { hash: 'h3' };
-      await api.annexClient.managedKeepProjectTemplate('sat-1', 'p1', 'tmpl-1', keepTpl);
-      expect(invoke).toHaveBeenLastCalledWith('annex-client:managed-keep-project-template', 'sat-1', 'p1', 'tmpl-1', keepTpl);
-
+  describe('annexClient project parity (#4675)', () => {
+    it('forwards project reads and writes with exact arguments', async () => {
       await api.annexClient.projectClubhouseFiles('sat-1', 'p1');
       expect(invoke).toHaveBeenLastCalledWith('annex-client:project-clubhouse-files', 'sat-1', 'p1');
 
@@ -603,43 +495,8 @@ describe('preload IPC bridge', () => {
       await api.annexClient.projectWriteDefaultMcps('sat-1', 'p1', ['ado']);
       expect(invoke).toHaveBeenLastCalledWith('annex-client:project-write-default-mcps', 'sat-1', 'p1', ['ado']);
 
-      const linkOp = { type: 'link' as const, a: 'p1', b: 'p2' };
-      await api.annexClient.projectLinksApply('sat-1', linkOp);
-      expect(invoke).toHaveBeenLastCalledWith('annex-client:project-links-apply', 'sat-1', linkOp);
-
       await api.annexClient.projectReset('sat-1', 'p1', 'Alpha');
       expect(invoke).toHaveBeenLastCalledWith('annex-client:project-reset', 'sat-1', 'p1', 'Alpha');
-
-      await api.annexClient.projectImportRetireReview('sat-1', 'dispatcher', 'imp-1', '/projects/repo');
-      expect(invoke).toHaveBeenLastCalledWith('annex-client:project-import-retire-review', 'sat-1', 'dispatcher', 'imp-1', '/projects/repo');
-
-      await api.annexClient.projectImportRetire('sat-1', 'rev-1');
-      expect(invoke).toHaveBeenLastCalledWith('annex-client:project-import-retire', 'sat-1', 'rev-1');
-    });
-
-    it('invokes the 6 #4677 group-project parity channels with no undefined trailing args', async () => {
-      const REMOTE_FP = 'aa:bb:cc:dd:ee:ff:00:11:22:33:44:55:66:77:88:99';
-      await api.annexClient.gpAddMember('sat-1', 'gp_1', 'a1');
-      expect(invoke).toHaveBeenLastCalledWith('annex-client:gp-add-member', 'sat-1', 'gp_1', 'a1');
-
-      await api.annexClient.gpExcludeMember('sat-1', 'gp_1', 'a1');
-      expect(invoke).toHaveBeenLastCalledWith('annex-client:gp-exclude-member', 'sat-1', 'gp_1', 'a1');
-
-      await api.annexClient.gpConfirmUnlinkedMembers('sat-1', 'gp_1', ['a1']);
-      expect(invoke).toHaveBeenLastCalledWith('annex-client:gp-confirm-unlinked-members', 'sat-1', 'gp_1', { confirmLeaving: ['a1'] });
-
-      await api.annexClient.gpSetAutomaticMembership('sat-1', 'gp_1', { autoJoin: false, includeLinkedComputers: true });
-      expect(invoke).toHaveBeenLastCalledWith('annex-client:gp-set-automatic-membership', 'sat-1', 'gp_1', { autoJoin: false, includeLinkedComputers: true });
-
-      await api.annexClient.gpCreateHosts('sat-1');
-      expect(invoke).toHaveBeenLastCalledWith('annex-client:gp-create-hosts', 'sat-1');
-
-      const opts = { scope: { level: 'app' as const, reach: 'network' as const } };
-      await api.annexClient.gpCreateOnHost('sat-1', REMOTE_FP, 'Squad', opts);
-      expect(invoke).toHaveBeenLastCalledWith('annex-client:gp-create-on-host', 'sat-1', REMOTE_FP, 'Squad', opts);
-
-      await api.annexClient.gpCreateOnHost('sat-1', REMOTE_FP, 'Squad', opts, 'rc_1');
-      expect(invoke).toHaveBeenLastCalledWith('annex-client:gp-create-on-host', 'sat-1', REMOTE_FP, 'Squad', opts, 'rc_1');
     });
 
     it('invokes exact-plan human hook governance and the paired-host proxy', async () => {

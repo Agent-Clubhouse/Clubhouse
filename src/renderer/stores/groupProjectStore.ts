@@ -41,14 +41,6 @@ interface GroupProjectStoreState {
   remotePreviewScope: (host: string, id: string, scope: GroupProjectScope) => Promise<{ leaving: GroupProjectMemberView[]; returning: GroupProjectMemberView[] }>;
   setScope: (id: string, scope: GroupProjectScope, confirmLeaving: string[]) => Promise<GroupProject>;
   remove: (id: string, token: string) => Promise<void>;
-  postBulletinMessage: (projectId: string, topic: string, body: string) => Promise<void>;
-  deleteMessage: (projectId: string, topic: string, messageId: string) => Promise<boolean>;
-  deleteTopic: (projectId: string, topic: string) => Promise<boolean>;
-  setTopicProtection: (projectId: string, topic: string, isProtected: boolean) => Promise<boolean>;
-  getRetentionConfig: (projectId: string) => Promise<{ maxPerTopic: number; maxTotal: number }>;
-  saveRetentionConfig: (projectId: string, maxPerTopic: number, maxTotal: number) => Promise<{ saved: boolean; trimmed: number }>;
-  clearAllMessages: (projectId: string) => Promise<{ removed: number }>;
-  estimateTrim: (projectId: string, maxPerTopic: number, maxTotal: number) => Promise<{ wouldRemove: number }>;
 }
 
 /** Reads of one group project's operations that began; an older read never replaces a newer one. */
@@ -112,8 +104,6 @@ export const useGroupProjectStore = create<GroupProjectStoreState>((set) => ({
     }));
   },
 
-
-
   scopeOptions: () => window.clubhouse.groupProject.scopeOptions(),
 
   dismissUnknown: async (id, operationId) => {
@@ -152,40 +142,6 @@ export const useGroupProjectStore = create<GroupProjectStoreState>((set) => ({
     set((state) => ({
       projects: state.projects.filter((p) => p.id !== id),
     }));
-  },
-
-  postBulletinMessage: async (projectId, topic, body) => {
-    await window.clubhouse.groupProject.postBulletinMessage(projectId, topic, body);
-  },
-
-
-
-  deleteMessage: async (projectId, topic, messageId) => {
-    return window.clubhouse.groupProject.deleteMessage(projectId, topic, messageId);
-  },
-
-  deleteTopic: async (projectId, topic) => {
-    return window.clubhouse.groupProject.deleteTopic(projectId, topic);
-  },
-
-  setTopicProtection: async (projectId, topic, isProtected) => {
-    return window.clubhouse.groupProject.setTopicProtection(projectId, topic, isProtected);
-  },
-
-  getRetentionConfig: async (projectId) => {
-    return window.clubhouse.groupProject.getRetentionConfig(projectId);
-  },
-
-  saveRetentionConfig: async (projectId, maxPerTopic, maxTotal) => {
-    return window.clubhouse.groupProject.saveRetentionConfig(projectId, maxPerTopic, maxTotal);
-  },
-
-  clearAllMessages: async (projectId) => {
-    return window.clubhouse.groupProject.clearAllMessages(projectId);
-  },
-
-  estimateTrim: async (projectId, maxPerTopic, maxTotal) => {
-    return window.clubhouse.groupProject.estimateTrim(projectId, maxPerTopic, maxTotal);
   },
 }));
 

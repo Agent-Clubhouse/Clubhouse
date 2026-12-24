@@ -756,7 +756,7 @@ it('serializes simultaneous admissions with a host post and keeps later admissio
     d.explicit.push({ address: 'one', kind: 'durable', name: 'One', addedAt: new Date().toISOString() });
   });
   await Promise.all([
-    ...Array.from({ length: 10 }, () => groupProjectHost.ensureMemberAdmission(gp.id, 'One', 'one')),
+    ...Array.from({ length: 10 }, () => groupProjectHost.ensureMemberAdmissions(gp.id, [{ name: 'One', address: 'one' }])),
     groupProjectHost.post(gp.id, 'user', 'general', 'concurrent'),
   ]);
   expect(await groupProjectHost.readTopic(gp.id, 'system')).toHaveLength(1);
@@ -764,7 +764,7 @@ it('serializes simultaneous admissions with a host post and keeps later admissio
   const before = (await groupProjectHost.get(gp.id))!.seq;
   const commit = vi.spyOn(groupProjectHost as unknown as { commit: (...args: unknown[]) => unknown }, 'commit');
   const emit = vi.spyOn(groupProjectHost as unknown as { emit: (...args: unknown[]) => unknown }, 'emit');
-  await groupProjectHost.ensureMemberAdmission(gp.id, 'One', 'one');
+  await groupProjectHost.ensureMemberAdmissions(gp.id, [{ name: 'One', address: 'one' }]);
   expect(commit).not.toHaveBeenCalled(); expect(emit).not.toHaveBeenCalled();
   expect((await groupProjectHost.get(gp.id))!.seq).toBe(before);
 });
@@ -816,7 +816,7 @@ it('fails closed for explicit remote admission until its machine is an authentic
   await groupProjectHost.updateMembership(gp.id, d => { d.explicit.push({ address, name: 'Twin', kind: 'durable', addedAt: 'x' }); });
   const before = (await groupProjectHost.get(gp.id))!.seq;
   const emit = vi.spyOn(groupProjectHost as unknown as { emit: (...args: unknown[]) => unknown }, 'emit');
-  await groupProjectHost.ensureMemberAdmission(gp.id, 'Twin', address);
+  await groupProjectHost.ensureMemberAdmissions(gp.id, [{ name: 'Twin', address }]);
   expect(await groupProjectHost.readTopic(gp.id, 'system')).toEqual([]);
   expect((await groupProjectHost.get(gp.id))!.seq).toBe(before);
   expect(emit).not.toHaveBeenCalled();
@@ -880,7 +880,7 @@ it('does not admit a vouched networkPending desktop before reciprocal membership
   // Same provider as mcp-binding-handlers.ts supplies in production.
   groupProjectHost.setNetworkLink({ connected: () => false, isMember: isNetworkComputer } as Parameters<typeof groupProjectHost.setNetworkLink>[0]);
   const before = (await groupProjectHost.get(gp.id))!.seq;
-  await groupProjectHost.ensureMemberAdmission(gp.id, 'Pending', address);
+  await groupProjectHost.ensureMemberAdmissions(gp.id, [{ name: 'Pending', address }]);
   expect.soft(await getBulletinBoard(gp.id).inboxOf(address)).toBeFalsy();
   expect.soft((await groupProjectHost.get(gp.id))!.seq).toBe(before);
   expect.soft(await groupProjectHost.readTopic(gp.id, 'system')).toEqual([]);
@@ -905,7 +905,7 @@ it.each([
     d.explicit.push({ address, name: "Desk", kind: "durable", addedAt: "x" });
   });
   groupProjectHost.setNetworkLink({ connected: () => false, isMember: isNetworkComputer } as Parameters<typeof groupProjectHost.setNetworkLink>[0]);
-  await groupProjectHost.ensureMemberAdmission(gp.id, "Desk", address);
+  await groupProjectHost.ensureMemberAdmissions(gp.id, [{ name: "Desk", address }]);
   expect(Boolean(await getBulletinBoard(gp.id).inboxOf(address))).toBe(admitted);
   expect((await groupProjectHost.readTopic(gp.id, "system")).length).toBe(admitted ? 1 : 0);
 });

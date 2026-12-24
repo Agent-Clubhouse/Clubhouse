@@ -32,11 +32,11 @@
  * survives a restart. Clear chat leaves it alone; Forget everything drops the
  * held news (clearHeldNews).
  */
-import * as fsp from 'fs/promises';
 import * as path from 'path';
-import { replaceFile } from '../../util/atomic-file';
-import { readStateFileSync, setAsideStateFileSync } from '../../util/state-file-backup';
+import { serialQueue } from '../../util/serial-queue';
+import { openStateFileSync, saveStateFile } from '../../util/state-file-backup';
 import { getBaseDirPath } from '../base-dir';
+import { logFailure } from '../log-failure';
 import { appLog } from '../log-service';
 import { recordNewsTriage } from '../../telemetry/dispatcher-telemetry';
 import { bindingManager } from '../clubhouse-mcp/binding-manager';
@@ -57,7 +57,6 @@ import { clearAgentMessages, findInInbox, lastAgentMessage } from './dispatcher-
 import { CHAT_UPDATE_TAG, setChatDelivery, type ChannelMessage } from './dispatcher-channel';
 import { findRequestFor, reachedThisAttempt, restoreRequest, settleRequest, type DispatcherRequest } from './dispatcher-requests';
 import { isDispatcherIdentityAgentId } from './dispatcher-service';
-import { errorText } from '../../../shared/error-text';
 
 const NS = 'core:dispatcher';
 
@@ -99,18 +98,13 @@ export interface ChatHold {
 
 export type ChatDecision = ChatMessage | ChatHold;
 
-export function isChatHold(decision: ChatDecision | null): decision is ChatHold {
-  return !!decision && 'hold' in decision;
-}
-
-
 // ── Triage state ──────────────────────────────────────────────────────────
 
 let state: TriageState | null = null;
 let loaded = false;
 /** Held news was forgotten before the file could be read, so its held news is dropped too. */
 let heldForgotten = false;
-let saving: Promise<void> = Promise.resolve();
+const saves = serialQueue();
 
 export function getNewsStatePath(): string {
   return path.join(getBaseDirPath(), 'dispatcher-news.json');
@@ -134,24 +128,14 @@ function parseState(text: string): TriageState {
 /** Not marked loaded while the file can't be read or set aside, so nothing is saved over it. */
 function readState(): TriageState {
   if (loaded && state) return state;
-  const file = getNewsStatePath();
-  const read = readStateFileSync(file, { parse: parseState });
-  if (read.state === 'io-failed') {
-    appLog(NS, 'warn', 'Dispatcher news state not read', { meta: { error: errorText(read.error) } });
-    return (state ??= emptyTriageState());
-  }
-  if (read.state === 'corrupt') {
-    appLog(NS, 'warn', 'Dispatcher news state is damaged; setting it aside', { meta: { error: errorText(read.error) } });
-    try {
-      setAsideStateFileSync(file, { setAsidePath: (attempt) => `${file}.corrupt-${Date.now()}-${attempt}` });
-    } catch (err) {
-      // telemetry-exempt: logged; the damaged file stays where it is and is not saved over
-      appLog(NS, 'warn', 'Damaged Dispatcher news state not set aside', { meta: { error: errorText(err) } });
-      return (state ??= emptyTriageState());
-    }
-  }
+  const opened = openStateFileSync(getNewsStatePath(), parseState, {
+    unreadable: 'Dispatcher news state not read',
+    damaged: 'Dispatcher news state is damaged; setting it aside',
+    notSetAside: 'Damaged Dispatcher news state not set aside',
+  }, (message, error) => appLog(NS, 'warn', message, { meta: { error } }));
+  if (!opened) return (state ??= emptyTriageState());
   loaded = true;
-  const saved = read.state === 'good' ? read.value : emptyTriageState();
+  const saved = opened.saved ?? emptyTriageState();
   if (!state) return (state = saved);
   // What was held or shown while the file couldn't be read adds to what it holds.
   const lastCheckInAt = state.lastCheckInAt ?? saved.lastCheckInAt;
@@ -173,15 +157,7 @@ function writeState(next: TriageState): void {
 function persist(next: TriageState): void {
   const file = getNewsStatePath();
   const body = JSON.stringify(next, null, 2);
-  saving = saving.then(async () => {
-    try {
-      await fsp.mkdir(path.dirname(file), { recursive: true });
-      await replaceFile(file, body, undefined);
-    } catch (err) {
-      // telemetry-exempt: the state stays in memory for this run; logged
-      appLog(NS, 'warn', 'Dispatcher news state not saved', { meta: { error: errorText(err) } });
-    }
-  });
+  void saves(() => saveStateFile(file, body, (err) => logFailure(NS, 'Dispatcher news state not saved', err)));
 }
 
 /** News waiting for the next check-in, for the check-in itself and for tests. */
@@ -310,7 +286,7 @@ export function createGroupChatDelivery(deps: GroupChatDeps = {}): (report: Chat
   const now = deps.now ?? Date.now;
   const findAgent = deps.findAgent ?? defaultFindAgent;
   const isOwnAgent = deps.isOwnAgent ?? isDispatcherIdentityAgentId;
-  let chain: Promise<unknown> = Promise.resolve();
+  const decisions = serialQueue();
 
   const decide = async (report: ChatReport): Promise<ChatDecision> => {
     const at = now();
@@ -340,35 +316,24 @@ export function createGroupChatDelivery(deps: GroupChatDeps = {}): (report: Chat
     const before = readState();
     const decision = triageNews(item, before, at);
     appLog(NS, 'info', 'Dispatcher news triage', { meta: { kind, show: decision.show, reason: 'reason' in decision ? decision.reason : undefined, fromAgent: !!sender, request: request?.id } });
-    const outcome = {
+    recordNewsTriage({
       kind,
       show: decision.show,
       ...('reason' in decision && { reason: decision.reason }),
       fromAgent: !!sender,
-    };
+      ...(decision.show === 'check_in' && { held: decision.held.length }),
+    });
 
-    if (decision.show === 'never') {
-      writeState(applyTriage(before, item, decision, at));
-      recordNewsTriage(outcome);
-      return { hold: 'never', reason: NEVER_REASONS[decision.reason] };
-    }
-    if (decision.show === 'later') {
-      writeState(applyTriage(before, item, decision, at));
-      recordNewsTriage(outcome);
-      return { hold: 'later', reason: LATER_REASONS[decision.reason] };
-    }
-    // Remembered as shown now, so a repeat sent meanwhile is caught, and undone if it never reaches the chat.
+    // News to show is remembered as shown now, so a repeat sent meanwhile is caught, and undone if it never reaches the chat.
     writeState(applyTriage(before, item, decision, at));
+    if (decision.show === 'never') return { hold: 'never', reason: NEVER_REASONS[decision.reason] };
+    if (decision.show === 'later') return { hold: 'later', reason: LATER_REASONS[decision.reason] };
     const settled = request && decision.show === 'now' ? settleRequest(request.id, decision.reason, at) : null;
     const notDelivered = () => {
       writeState(revertShown(readState(), item, decision));
       if (settled) restoreRequest(settled, now());
     };
-    if (decision.show === 'check_in') {
-      recordNewsTriage({ ...outcome, held: decision.held.length });
-      return { ...checkInMessage(cleaned, decision.held), notDelivered };
-    }
-    recordNewsTriage(outcome);
+    if (decision.show === 'check_in') return { ...checkInMessage(cleaned, decision.held), notDelivered };
     return {
       ...(sender ? agentNews(sender, cleaned, decision.reason, request?.id) : ownWords(cleaned, decision.reason, request?.id)),
       notDelivered,
@@ -376,11 +341,7 @@ export function createGroupChatDelivery(deps: GroupChatDeps = {}): (report: Chat
     };
   };
 
-  return (report) => {
-    const run = chain.then(() => decide(report), () => decide(report));
-    chain = run.catch((): void => undefined);
-    return run;
-  };
+  return (report) => decisions(() => decide(report));
 }
 
 let uninstall: (() => void) | null = null;
@@ -394,17 +355,16 @@ export function installGroupChat(deps: GroupChatDeps = {}): void {
 
 /** For tests. */
 export async function _resetDispatcherNewsForTesting(): Promise<void> {
-  await saving;
+  await saves.settled();
   uninstall?.();
   uninstall = null;
   clearAgentMessages();
   state = null;
   loaded = false;
   heldForgotten = false;
-  saving = Promise.resolve();
 }
 
 /** For tests: wait for the state file to be written. */
 export function _whenNewsSavedForTesting(): Promise<void> {
-  return saving;
+  return saves.settled();
 }

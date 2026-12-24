@@ -336,7 +336,6 @@ describe('inside the voice boundary', () => {
       personality: vi.fn(() => ({ preset: 'friendly', text: '' })),
       sendCallContextRequest: vi.fn(() => ({ sent: Promise.resolve({ kind: 'unavailable' as const }), cancel() {} })),
       sendVoiceMessage: vi.fn(async () => ({ kind: 'sent' as const })),
-      addVoiceNote: vi.fn(async () => undefined),
       waitingOnPerson: vi.fn(() => null),
       waitingItems: vi.fn(() => ({ status: 'fresh' as const, capturedAt: 0, items: [] })),
       listAsks: vi.fn(() => []),

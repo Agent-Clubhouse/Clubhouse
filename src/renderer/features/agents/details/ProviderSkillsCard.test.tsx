@@ -17,22 +17,22 @@ describe('ProviderSkillsCard', () => {
   it('invalidates an inherited report when the project default changes, and refuses unresolved inheritance', () => {
     const inherited = { ...agent, orchestrator: undefined };
     useProjectStore.setState({ projects: [{ id: 'p', name: 'project', path: '/project', orchestrator: 'claude-code' }] });
-    const { rerender } = render(<ProviderSkillsCard agent={inherited} chat={chat()} open onToggle={vi.fn()} />);
+    const { rerender } = render(<ProviderSkillsCard agent={inherited} chat={chat()} />);
     expect(screen.getByText('review')).toBeInTheDocument();
     act(() => { useProjectStore.setState({ projects: [{ id: 'p', name: 'project', path: '/project', orchestrator: 'codex-cli' }] }); });
     expect(screen.queryByText('review')).not.toBeInTheDocument();
     expect(screen.queryByTestId('details-card-provider-skills')).toBeNull();
     // An explicit agent override still wins over the new project default.
-    rerender(<ProviderSkillsCard agent={agent} chat={chat()} open onToggle={vi.fn()} />);
+    rerender(<ProviderSkillsCard agent={agent} chat={chat()} />);
     expect(screen.getByText('review')).toBeInTheDocument();
-    rerender(<ProviderSkillsCard agent={inherited} chat={chat()} open onToggle={vi.fn()} />);
+    rerender(<ProviderSkillsCard agent={inherited} chat={chat()} />);
     act(() => { useProjectStore.setState({ projects: [] }); });
     expect(screen.queryByText('review')).not.toBeInTheDocument();
   });
 
   it('renders literal names, exact session/source/time, limited coverage and no execution claim', () => {
     const state = chat(['../review', '<script>alert(1)</script>']);
-    const { container } = render(<ProviderSkillsCard agent={agent} chat={state} open onToggle={vi.fn()} />);
+    const { container } = render(<ProviderSkillsCard agent={agent} chat={state} />);
     expect(screen.getByText('../review')).toBeInTheDocument();
     expect(screen.getByText('<script>alert(1)</script>')).toBeInTheDocument();
     expect(container.querySelector('script')).toBeNull();
@@ -45,25 +45,25 @@ describe('ProviderSkillsCard', () => {
   });
 
   it('distinguishes explicit none from missing/malformed unknown and does not fetch metadata', () => {
-    const { rerender } = render(<ProviderSkillsCard agent={agent} chat={chat([])} open onToggle={vi.fn()} />);
+    const { rerender } = render(<ProviderSkillsCard agent={agent} chat={chat([])} />);
     expect(screen.getByText(/explicitly reported no skills/)).toBeInTheDocument();
     expect(screen.getByText(/Opening this card sends nothing/)).toBeInTheDocument();
     for (const state of [chat(null), { ...chat(), providerSkills: null }]) {
-      rerender(<ProviderSkillsCard agent={agent} chat={state} open onToggle={vi.fn()} />);
+      rerender(<ProviderSkillsCard agent={agent} chat={state} />);
       expect(screen.queryByTestId('details-card-provider-skills')).toBeNull();
       expect(screen.queryByText(/explicitly reported no skills/)).not.toBeInTheDocument();
     }
   });
 
   it('hides mismatched agent/session/provider/driver/native identities and labels history', () => {
-    const { rerender } = render(<ProviderSkillsCard agent={{ ...agent, status: 'sleeping' }} chat={{ ...chat(), state: 'sleeping' }} open onToggle={vi.fn()} />);
+    const { rerender } = render(<ProviderSkillsCard agent={{ ...agent, status: 'sleeping' }} chat={{ ...chat(), state: 'sleeping' }} />);
     expect(screen.getByText(/Last session snapshot/)).toBeInTheDocument();
     for (const extra of [{ agentId: 'other' }, { sessionId: 's2' }, { provider: 'codex' }, { driver: 'claude_stream_json' }, { nativeSessionId: 'other' }] as Partial<ChatViewState>[]) {
-      rerender(<ProviderSkillsCard agent={agent} chat={{ ...chat(), ...extra }} open onToggle={vi.fn()} />);
+      rerender(<ProviderSkillsCard agent={agent} chat={{ ...chat(), ...extra }} />);
       expect(screen.queryByText('review')).not.toBeInTheDocument();
       expect(screen.queryByTestId('details-card-provider-skills')).toBeNull();
     }
-    rerender(<ProviderSkillsCard agent={{ ...agent, orchestrator: 'codex' }} chat={chat()} open onToggle={vi.fn()} />);
+    rerender(<ProviderSkillsCard agent={{ ...agent, orchestrator: 'codex' }} chat={chat()} />);
     expect(screen.queryByText('review')).not.toBeInTheDocument();
     expect(screen.queryByText(/unavailable for this provider or session/)).toBeNull();
     expect(screen.queryByTestId('details-card-provider-skills')).toBeNull();
@@ -82,7 +82,7 @@ describe('ProviderSkillsCard', () => {
     managed.onChanged = vi.fn((callback) => { listeners.add(callback); return () => { listeners.delete(callback); }; });
     useProjectStore.setState({ projects: [{ id: 'p', name: 'project', path: '/project', orchestrator: 'codex-cli' }] });
     try {
-      const props = { chat: chat(null), open: true, onToggle: vi.fn() };
+      const props = { chat: chat(null) };
       const { rerender } = render(<ProviderSkillsCard {...props} agent={{ ...agent, status: 'sleeping' }} />);
       expect(await screen.findByRole('list', { name: 'Set up by Clubhouse' })).toHaveTextContent('Prepare handoff');
       // Delivery broadcasts before the runtime starts, so this reload still sees sleeping metadata.
@@ -111,7 +111,7 @@ describe('ProviderSkillsCard', () => {
     managed.onChanged = vi.fn(() => () => {});
     useProjectStore.setState({ projects: [{ id: 'p', name: 'project', path: '/project' }] });
     try {
-      render(<ProviderSkillsCard agent={agent} chat={chat(null)} open onToggle={vi.fn()} />);
+      render(<ProviderSkillsCard agent={agent} chat={chat(null)} />);
       expect(await screen.findByRole('list', { name: label })).toHaveTextContent('Build');
       expect(screen.queryByText('Prepare handoff')).toBeNull();
       expect(screen.getByTestId('details-card-provider-skills-summary')).toHaveTextContent(`1 ${deliveredSkillIds.length ? 'installed' : 'set up'} by Clubhouse`);
@@ -133,7 +133,7 @@ describe('ProviderSkillsCard', () => {
     managed.onChanged = vi.fn((callback) => { changed = callback; return () => {}; });
     useProjectStore.setState({ projects: [{ id: 'p', name: 'project', path: '/project', orchestrator: 'codex-cli' }] });
     try {
-      render(<ProviderSkillsCard agent={{ ...agent, orchestrator: 'codex-cli', status: agentStatus as Agent['status'] }} chat={chat()} open onToggle={vi.fn()} />);
+      render(<ProviderSkillsCard agent={{ ...agent, orchestrator: 'codex-cli', status: agentStatus as Agent['status'] }} chat={chat()} />);
       expect(await screen.findByText('Prepare handoff')).toBeInTheDocument();
       expect(within(screen.getByRole('list', { name: label })).getByText('Prepare handoff')).toBeInTheDocument();
       expect(screen.getByTestId('details-card-provider-skills-summary')).toHaveTextContent(`1 ${label === 'Installed by Clubhouse' ? 'installed' : 'set up'} by Clubhouse`);
@@ -152,7 +152,7 @@ describe('ProviderSkillsCard', () => {
     managed.status = vi.fn(async () => ({ ok: true, value: { managed: false, running: true, waiting: false, changes: [], cliChanged: false, builtinSkills: [] } }));
     useProjectStore.setState({ projects: [{ id: 'p', name: 'project', path: '/project' }] });
     try {
-      render(<ProviderSkillsCard agent={agent} chat={chat(null)} open onToggle={vi.fn()} />);
+      render(<ProviderSkillsCard agent={agent} chat={chat(null)} />);
       await waitFor(() => expect(managed.status).toHaveBeenCalledWith('/project', 'a'));
       expect(screen.queryByTestId('details-card-provider-skills')).toBeNull();
     } finally { Object.assign(managed, saved); }
@@ -172,7 +172,7 @@ describe('ProviderSkillsCard', () => {
     managed.onChanged = vi.fn(() => () => {});
     useProjectStore.setState({ projects: [{ id: 'p', name: 'project', path: '/project', orchestrator: 'codex-cli' }] });
     try {
-      render(<ProviderSkillsCard agent={{ ...agent, orchestrator: 'codex-cli', status: agentStatus as Agent['status'] }} chat={chat()} open onToggle={vi.fn()} />);
+      render(<ProviderSkillsCard agent={{ ...agent, orchestrator: 'codex-cli', status: agentStatus as Agent['status'] }} chat={chat()} />);
       const list = await screen.findByTestId('details-installed-skills');
       expect(list).toHaveTextContent('Build');
       expect(screen.getByText(label)).toBeInTheDocument();

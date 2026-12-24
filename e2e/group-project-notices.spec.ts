@@ -48,7 +48,7 @@ test('three posts in a burst reach a member as one notice', async () => {
     label: 'gp-notices',
     userDataFiles: {
       'orchestrator-settings.json': { enabled: ['claude-code'], autoDetected: true },
-      'chat-runtime-settings.json': { 'claude-code': { mode: 'chat', driver: 'claude_stream_json' } },
+      'chat-runtime-settings.json': { 'claude-code': { mode: 'chat' } },
     },
     env: fakes.env,
   });

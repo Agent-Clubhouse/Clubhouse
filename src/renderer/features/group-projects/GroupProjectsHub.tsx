@@ -3,6 +3,7 @@ import type { GroupProject } from '../../../shared/group-project-types';
 import { Button } from '../../components/Button';
 import { useGroupProjectStore } from '../../stores/groupProjectStore';
 import { useProjectStore } from '../../stores/projectStore';
+import { useLive } from '../managed/managedApi';
 import { SettingsPage, settingsError, settingsHelp, settingsInput } from '../settings/SettingsLayout';
 import { CreateGroupProjectForm } from './CreateGroupProjectForm';
 import { buildDirectory, NEEDS_REVIEW_HEADING, projectLabel, shortRowState, type CoverageById, type DirectoryProject } from './groupProjectsDirectory';
@@ -10,27 +11,13 @@ import { useGroupCoverage } from './useGroupCoverage';
 import type { GroupProjectsView } from './groupProjectsNavStore';
 
 function MemberCount({ id }: { id: string }) {
-  const [count, setCount] = useState<number | null>();
-  useEffect(() => {
-    let active = true;
-    let request = 0;
-    const load = async () => {
-      const current = ++request;
-      try {
-        const result = await window.clubhouse.groupProject.listMembers(id);
-        if (active && current === request) setCount(result.members.length);
-      } catch {
-        // telemetry-exempt: the directory keeps its list available without a count.
-        if (active && current === request) setCount(null);
-      }
-    };
-    void load();
-    const unsubscribe = window.clubhouse.groupProject.onMembershipChanged((changed) => { if (changed === id) void load(); });
-    return () => { active = false; unsubscribe(); };
-  }, [id]);
+  const { value: count, error } = useLive(
+    async () => (await window.clubhouse.groupProject.listMembers(id)).members.length, [id], true,
+    (load) => window.clubhouse.groupProject.onMembershipChanged((changed) => { if (changed === id) load(); }),
+  );
   return (
     <span id={`group-project-members-${id}`} className="whitespace-nowrap">
-      {count === undefined ? 'Loading...' : count === null ? 'Count unavailable' : `${count} ${count === 1 ? 'member' : 'members'}`}
+      {error ? 'Count unavailable' : count === null ? 'Loading...' : `${count} ${count === 1 ? 'member' : 'members'}`}
     </span>
   );
 }

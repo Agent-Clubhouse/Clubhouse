@@ -2,7 +2,6 @@ import { ExecutionPolicyFields } from '../agents/ExecutionPolicyFields';
 import { useId, useState } from 'react';
 import { TabList, tabPanelProps } from '../../components/TabList';
 import { isListed, type ManagedTemplate, type ManagedTemplateChange, type ManagedTemplatePushTarget } from '../../../shared/managed-agents-types';
-import { providerDescriptor } from '../../../shared/providers/descriptors';
 import { DEFAULT_MAX_HELPERS, MAX_HELPER_LIMIT, ORCHESTRATION_DEFAULTS } from '../../../shared/orchestration-policy';
 import { normalizeIdleSleep } from '../../../shared/idle-sleep';
 import { ACCESS_DESCRIPTIONS, ACCESS_LEVELS, accessLabel, accessLevelsFor, isAccessLevel, type AccessLevel } from '../../../shared/agent-access';
@@ -13,13 +12,14 @@ import { PopupMenu } from '../../components/PopupMenu';
 import { Toggle } from '../../components/Toggle';
 import { SettingsField, SettingsPage, SettingsSection, settingsError, settingsHelp, settingsInput } from '../settings/SettingsLayout';
 import { ManagedBuilder, type SetupDraft } from './ManagedBuilder';
-import { AntigravityBudgetBanner, PluginProjectionDiagnostics } from './PluginBuilderSection';
+import { ProjectionProblems } from './PluginBuilderSection';
 import { TemplatePushDialog } from './TemplatePushDialog';
 import { ProjectTemplatesSection } from './ProjectTemplates';
 import { TemplateGrantsSection } from './TemplateGrantsSection';
 import { settingsAccess } from './create-managed-agent';
-import { ManagedUiError, errorText, managed, unwrap, useManagedTemplates, useSetupProjectionPreview } from './managedApi';
-import { reportChromeActionFailed } from '../../chrome/telemetry';
+import { errorText, isRefusal, managed, unwrap, useManagedTemplates, useSetupProjection } from './managedApi';
+import { reportChromeActionFailed, type ChromeAction } from '../../chrome/telemetry';
+import { useBusy } from '../../hooks/useSaving';
 import { changedLine } from './attribution';
 import {
   EffortSelect, HelperSelectionHelp, HELPER_TEMPLATE_HELP, HelperSelectionSelect, HelperTemplateSelect, IDLE_SLEEP_HELP, IdleSleepSelect,
@@ -57,6 +57,12 @@ export function copyName(name: string, taken: string[]): string {
 /** The person's copy of a built-in template an app update retired (D99). */
 const RETIRED_TEMPLATE_NOTE = 'Your copy of a built-in template Clubhouse no longer ships. Edit it like any of your templates.';
 
+/** What a failure of `action` says, reported unless it is a plain refusal. */
+const failedAs = (action: ChromeAction) => (err: unknown) => {
+  if (!isRefusal(err)) reportChromeActionFailed(action, err);
+  return errorText(err);
+};
+
 const usage = (n: number) => (n === 0 ? 'No agents' : `${n} agent${n === 1 ? '' : 's'}`);
 
 function TemplateRow({ t, children }: { t: ListedTemplate; children: React.ReactNode }) {
@@ -84,8 +90,7 @@ function TemplateEditor({ initial, onDone }: { initial: TemplateDraft; onDone: (
   const [draft, setDraft] = useState<TemplateDraft>(initial);
   const [tab, setTab] = useState<EditorTab>('instructions');
   const tabsId = useId();
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const { busy, error, setError, run } = useBusy();
   const [push, setPush] = useState<{ changes: ManagedTemplateChange[]; targets: ManagedTemplatePushTarget[] } | null>(null);
   const orch = draft.settings.orchestration ?? {};
   const orchestrate = orch.orchestrate === true;
@@ -117,14 +122,7 @@ function TemplateEditor({ initial, onDone }: { initial: TemplateDraft; onDone: (
   const settings = draft.settings;
   const allOrchestrators = useOrchestratorStore((st) => st.allOrchestrators);
   const cli = settings.orchestrator ?? '';
-  const isAntigravity = !!providerDescriptor(cli)?.hasManagedInstructionsByteBudget;
-  const hasPlugins = (draft.setup.plugins?.length ?? 0) > 0;
-  const shouldCheckProjection = isAntigravity || hasPlugins;
-  const projectionPreview = useSetupProjectionPreview(
-    shouldCheckProjection ? { setup: draft.setup, ...(cli && { provider: cli }) } : null,
-    shouldCheckProjection,
-  );
-  const projectionBlocked = !!(projectionPreview.value?.blocked || (isAntigravity && projectionPreview.value?.antigravityBudget && !projectionPreview.value.antigravityBudget.fits));
+  const projection = useSetupProjection({ setup: draft.setup, ...(cli && { provider: cli }) });
   const { options: modelOptions, loading: modelsLoading } = useModelOptions(cli || undefined);
   const modelValue = settings.model ?? 'default';
   const modelChoices = modelOptions.some((o) => o.id === modelValue) ? modelOptions : [...modelOptions, { id: modelValue, label: modelValue }];
@@ -151,57 +149,34 @@ function TemplateEditor({ initial, onDone }: { initial: TemplateDraft; onDone: (
   const input = () => ({ name: draft.name, description: draft.description, setup: draft.setup, settings: draft.settings });
   const next = () => ({ setup: draft.setup, settings: draft.settings });
 
-  const saveOnly = async () => {
-    setBusy(true);
-    setError(null);
-    try {
-      await unwrap(managed().saveTemplate({ ...input(), ...(draft.id && { id: draft.id }) }));
-      onDone();
-    } catch (err) {
-      if (!(err instanceof ManagedUiError) || err.code === 'failed') {
-        reportChromeActionFailed('managed_template_save', err);
-      }
-      setError(errorText(err));
-      setBusy(false);
-    }
-  };
+  const attempt = (action: 'managed_template_save' | 'managed_template_push', work: () => Promise<void>) => run(work, failedAs(action));
+
+  const saveOnly = () => attempt('managed_template_save', async () => {
+    await unwrap(managed().saveTemplate({ ...input(), ...(draft.id && { id: draft.id }) }));
+    onDone();
+  });
 
   const save = async () => {
-    if (!draft.id) { await saveOnly(); return; }
-    setBusy(true);
-    setError(null);
-    try {
-      const preview = await unwrap(managed().previewTemplatePush(draft.id, next()));
+    const { id } = draft;
+    if (!id) { await saveOnly(); return; }
+    await attempt('managed_template_save', async () => {
+      const preview = await unwrap(managed().previewTemplatePush(id, next()));
       if (preview.changes.length === 0 || preview.targets.length === 0) { await saveOnly(); return; }
       setPush(preview);
-      setBusy(false);
-    } catch (err) {
-      if (!(err instanceof ManagedUiError) || err.code === 'failed') {
-        reportChromeActionFailed('managed_template_save', err);
-      }
-      setError(errorText(err));
-      setBusy(false);
-    }
+    });
   };
 
   const saveAndApply = async (targets: ManagedTemplatePushTarget[]) => {
-    if (!draft.id) return;
-    setBusy(true);
-    setError(null);
-    try {
+    const { id } = draft;
+    if (!id) return;
+    await attempt('managed_template_push', async () => {
       // The push compares with the saved template, so it runs before the save.
-      const { failed } = await unwrap(managed().pushTemplate(draft.id, next(), targets.map((t) => ({ projectPath: t.projectPath, agentId: t.agentId }))));
-      await unwrap(managed().saveTemplate({ ...input(), id: draft.id }));
+      const { failed } = await unwrap(managed().pushTemplate(id, next(), targets.map((t) => ({ projectPath: t.projectPath, agentId: t.agentId }))));
+      await unwrap(managed().saveTemplate({ ...input(), id }));
       if (failed.length === 0) { onDone(`Saved ${draft.name} and applied it to ${targets.length} agent${targets.length === 1 ? '' : 's'}.`); return; }
-      const nameOf = (id: string) => targets.find((t) => t.agentId === id)?.agentName ?? id;
+      const nameOf = (agentId: string) => targets.find((t) => t.agentId === agentId)?.agentName ?? agentId;
       onDone(`Saved ${draft.name}. Couldn't apply it to ${failed.map((f) => `${nameOf(f.agentId)} (${f.message})`).join(', ')}.`);
-    } catch (err) {
-      if (!(err instanceof ManagedUiError) || err.code === 'failed') {
-        reportChromeActionFailed('managed_template_push', err);
-      }
-      setError(errorText(err));
-      setBusy(false);
-    }
+    });
   };
 
   return (
@@ -210,21 +185,12 @@ function TemplateEditor({ initial, onDone }: { initial: TemplateDraft; onDone: (
       description="Agents made from a template aren't linked to it. Saving can apply your changes to the ones you pick."
       actions={<>
         <Button onClick={() => onDone()} disabled={busy}>Cancel</Button>
-        <Button kind="primary" onClick={() => void save()} disabled={busy || !draft.name.trim() || projectionBlocked} data-testid="managed-template-save">Save</Button>
+        <Button kind="primary" onClick={() => void save()} disabled={busy || !draft.name.trim() || projection.blocked} data-testid="managed-template-save">Save</Button>
       </>}
       testId="managed-template-editor"
     >
       {error && !push && <p role="alert" className={`${settingsError} mt-2`}>{error}</p>}
-      {(isAntigravity || (projectionPreview.value?.antigravityBudget && !projectionPreview.value.antigravityBudget.fits)) && (
-        <div className="mt-2">
-          <AntigravityBudgetBanner budget={projectionPreview.value?.antigravityBudget} testId="template-antigravity-budget" />
-        </div>
-      )}
-      {projectionPreview.value?.blocked && (
-        <div className="mt-2">
-          <PluginProjectionDiagnostics projection={projectionPreview.value.pluginProjection} />
-        </div>
-      )}
+      <ProjectionProblems projection={projection} className="mt-2" testId="template-antigravity-budget" />
       <SettingsSection title="Template">
         <SettingsField label="Name" htmlFor="managed-template-name">
           <input id="managed-template-name" className={`${settingsInput} w-[260px]`} value={draft.name} onChange={(e) => setDraft({ ...draft, name: e.target.value })} autoFocus />
@@ -421,7 +387,7 @@ export function TemplatesSettingsView() {
   const [menu, setMenu] = useState<{ t: ListedTemplate; at: { x: number; y: number } } | null>(null);
   const [deleting, setDeleting] = useState<ListedTemplate | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
-  const [actionError, setActionError] = useState<string | null>(null);
+  const { error: actionError, setError: setActionError, run } = useBusy();
 
   if (editing) {
     return <TemplateEditor key={editing.id ?? 'new'} initial={editing} onDone={(n) => { setEditing(null); setNotice(n ?? null); }} />;
@@ -434,29 +400,15 @@ export function TemplatesSettingsView() {
 
   const edit = (t: ListedTemplate) => setEditing({ id: t.id, name: t.name, description: t.description, setup: t.setup, settings: t.settings });
   const copy = async (t: ListedTemplate) => {
-    setActionError(null);
     setNotice(null);
-    try {
+    await run(async () => {
       const made = await unwrap(managed().saveTemplate({ name: copyName(t.name, all.map((x) => x.name)), description: t.description, setup: t.setup, settings: t.settings }));
       setNotice(`Made ${made.name}.`);
-    } catch (err) {
-      if (!(err instanceof ManagedUiError) || err.code === 'failed') {
-        reportChromeActionFailed('managed_template_copy', err);
-      }
-      setActionError(errorText(err));
-    }
+    }, failedAs('managed_template_copy'));
   };
   const remove = async (t: ListedTemplate) => {
     setDeleting(null);
-    setActionError(null);
-    try {
-      await unwrap(managed().deleteTemplate(t.id));
-    } catch (err) {
-      if (!(err instanceof ManagedUiError) || err.code === 'failed') {
-        reportChromeActionFailed('managed_template_delete', err);
-      }
-      setActionError(errorText(err));
-    }
+    await run(() => unwrap(managed().deleteTemplate(t.id)), failedAs('managed_template_delete'));
   };
 
   return (

@@ -17,6 +17,7 @@ import {
   isEnvReference,
 } from './clubhouse-mcp/injection';
 import {
+  cutRanges,
   parseJsonc,
   toPlain,
   type JsoncMember,
@@ -25,7 +26,8 @@ import {
 import { isCopilotClubhouseHookEntry } from '../orchestrators/copilot-hooks-document';
 import { isClubhouseHookCommand } from './clubhouse-owned-files';
 import { ANTIGRAVITY_STATUS_HOOK_NAME } from '../../shared/providers/antigravity';
-import { isRecord } from '../../shared/records';
+import { canonical } from '../../shared/canonical';
+import { isPlainRecord, isRecord, onlyKeys } from '../../shared/records';
 
 /**
  * Worktree-relative paths (POSIX separators) where providers let Clubhouse
@@ -125,6 +127,13 @@ export class SessionConfigRefusalError extends Error {
 
 const SESSION_CONFIG_FILES_LOWER = SESSION_CONFIG_FILES.map((file) => file.toLowerCase());
 const SESSION_HEADER_KEY = 'x-clubhouse-nonce';
+/** The fields that carry headers, with what makes a value a literal: two of them hold an environment variable's name. */
+const HEADER_MAPS: ReadonlyMap<string, (value: unknown) => boolean> = new Map([
+  ['headers', isLiteralEnvValue],
+  ['http_headers', isLiteralEnvValue],
+  ['headersFromEnv', isLiteralEnvMappingValue],
+  ['env_http_headers', isLiteralEnvMappingValue],
+]);
 const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '[::1]']);
 const ENV_VAR_NAME_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
@@ -170,39 +179,27 @@ export function normalizeSessionConfigPath(relPath: string): string {
   return normalized.replace(/^\/+/, '').replace(/\/+$/, '');
 }
 
-function normalizeRelPath(relPath: string): string {
-  return normalizeSessionConfigPath(relPath);
-}
-
 function matchesSuffix(relPath: string, suffix: string): boolean {
-  const normalized = normalizeRelPath(relPath).toLowerCase();
+  const normalized = normalizeSessionConfigPath(relPath).toLowerCase();
   const target = suffix.toLowerCase();
   return normalized === target || normalized.endsWith(`/${target}`);
 }
 
 /** Whether `relPath` is a provider config file Clubhouse may write per session (case-insensitive). */
 export function isSessionConfigPath(relPath: string): boolean {
-  const normalized = normalizeRelPath(relPath).toLowerCase();
+  const normalized = normalizeSessionConfigPath(relPath).toLowerCase();
   return SESSION_CONFIG_FILES_LOWER.some((file) => normalized === file || normalized.endsWith(`/${file}`));
 }
 
 function isTomlConfigPath(relPath: string): boolean {
-  return normalizeRelPath(relPath).toLowerCase().endsWith('.toml');
+  return normalizeSessionConfigPath(relPath).toLowerCase().endsWith('.toml');
 }
 
 function isAntigravityJsoncPath(relPath: string): boolean {
   return matchesSuffix(relPath, '.agents/mcp_config.json') || matchesSuffix(relPath, '.agents/hooks.json');
 }
 
-function isPlainTable(value: unknown): value is TomlTable {
-  if (!isRecord(value)) return false;
-  const proto = Object.getPrototypeOf(value);
-  return proto === Object.prototype || proto === null;
-}
-
-function hasOnlyKeys(obj: Record<string, unknown>, allowed: readonly string[]): boolean {
-  return Object.keys(obj).every((key) => allowed.includes(key));
-}
+const isPlainTable = (value: unknown): value is TomlTable => isPlainRecord(value);
 
 function stripSurroundingQuotes(raw: string): string {
   const trimmed = raw.trim();
@@ -248,18 +245,8 @@ function isAppManagedMcpEntry(entry: unknown): boolean {
     }
   }
 
-  if (isLoopbackMcpUrl(entry.url) || isLoopbackMcpUrl(entry.serverUrl)) {
-    if (
-      hasSessionHeaderKey(entry.headers)
-      || hasSessionHeaderKey(entry.headersFromEnv)
-      || hasSessionHeaderKey(entry.http_headers)
-      || hasSessionHeaderKey(entry.env_http_headers)
-    ) {
-      return true;
-    }
-  }
-
-  return false;
+  return (isLoopbackMcpUrl(entry.url) || isLoopbackMcpUrl(entry.serverUrl))
+    && [...HEADER_MAPS.keys()].some((field) => hasSessionHeaderKey(entry[field]));
 }
 
 function isLiteralEnvValue(value: unknown): boolean {
@@ -269,6 +256,12 @@ function isLiteralEnvValue(value: unknown): boolean {
 function isLiteralEnvMappingValue(value: unknown): boolean {
   if (typeof value !== 'string') return true;
   return !ENV_VAR_NAME_RE.test(value) && !isEnvReference(value);
+}
+
+/** Whether `key`, in the table or field named `parentKey`, holds this session's nonce itself rather than a reference to it. */
+function isLiteralSessionValue(key: string, parentKey: string, value: unknown): boolean {
+  if (key === CLUBHOUSE_NONCE_ENV) return isLiteralEnvValue(value);
+  return key.toLowerCase() === SESSION_HEADER_KEY && !!HEADER_MAPS.get(parentKey)?.(value);
 }
 
 // ── Strict hook matching ──────────────────────────────────────────────────
@@ -302,58 +295,38 @@ function isStrictExecHook(exec: string, args: unknown): boolean {
   return hasPost || hasHeader;
 }
 
+/** The field a hook runs, the fields Clubhouse may write beside it, and what makes it Clubhouse's own. The first field present decides. */
+const HOOK_FORMS: ReadonlyArray<[field: string, beside: string[], isStrict: (run: string, args: unknown) => boolean]> = [
+  ['bash', ['timeoutSec'], isStrictHookCommand],
+  ['powershell', ['timeoutSec'], isStrictPowerShellHookCommand],
+  ['exec', ['args', 'timeoutSec'], isStrictExecHook],
+  ['command', ['async', 'timeout'], isStrictHookCommand],
+];
+
 function isStrictClubhouseHookEntry(entry: unknown): boolean {
   if (!isRecord(entry)) return false;
   if (isCopilotClubhouseHookEntry(entry)) return true;
   const kind = entry.type ?? 'command';
   if (kind !== 'command') return false;
 
-  if ('bash' in entry) {
-    return hasOnlyKeys(entry, ['type', 'bash', 'timeoutSec'])
-      && typeof entry.bash === 'string'
-      && isStrictHookCommand(entry.bash);
-  }
-  if ('powershell' in entry) {
-    return hasOnlyKeys(entry, ['type', 'powershell', 'timeoutSec'])
-      && typeof entry.powershell === 'string'
-      && isStrictPowerShellHookCommand(entry.powershell);
-  }
-  if ('exec' in entry) {
-    return hasOnlyKeys(entry, ['type', 'exec', 'args', 'timeoutSec'])
-      && typeof entry.exec === 'string'
-      && isStrictExecHook(entry.exec, entry.args);
-  }
-  return hasOnlyKeys(entry, ['type', 'command', 'async', 'timeout'])
-    && typeof entry.command === 'string'
-    && isStrictHookCommand(entry.command);
+  const form = HOOK_FORMS.find(([field]) => field in entry);
+  if (!form) return false;
+  const [field, beside, isStrict] = form;
+  const run = entry[field];
+  return onlyKeys(entry, ['type', field, ...beside]) && typeof run === 'string' && isStrict(run, entry.args);
 }
 
 function stringHasUnrecognizedCallback(text: string): boolean {
   if (LITERAL_HEADER_RE.test(text) || LITERAL_ENV_ASSIGN_RE.test(text)) return true;
-  if (LOOPBACK_HOOK_SUBSTRING_RE.test(text) && /X-Clubhouse-Nonce|CLUBHOUSE_HOOK_NONCE/i.test(text)) return true;
-  return false;
+  return LOOPBACK_HOOK_SUBSTRING_RE.test(text) && /X-Clubhouse-Nonce|CLUBHOUSE_HOOK_NONCE/i.test(text);
 }
 
 function hookHasUnrecognizedCallback(entry: unknown): boolean {
   if (!isRecord(entry)) return false;
-  for (const field of ['command', 'bash', 'powershell', 'exec'] as const) {
-    const val = entry[field];
-    if (typeof val === 'string' && stringHasUnrecognizedCallback(val)) return true;
-  }
-  if (Array.isArray(entry.args)) {
-    for (const arg of entry.args) {
-      if (typeof arg === 'string' && stringHasUnrecognizedCallback(arg)) return true;
-    }
-  }
-  if (isRecord(entry.headers)) {
-    for (const [k, v] of Object.entries(entry.headers)) {
-      if (k.toLowerCase() === SESSION_HEADER_KEY && isLiteralEnvValue(v)) return true;
-    }
-  }
-  if (isRecord(entry.env) && CLUBHOUSE_NONCE_ENV in entry.env && isLiteralEnvValue(entry.env[CLUBHOUSE_NONCE_ENV])) {
-    return true;
-  }
-  return false;
+  const texts: unknown[] = [entry.command, entry.bash, entry.powershell, entry.exec, ...(Array.isArray(entry.args) ? entry.args : [])];
+  if (texts.some((text) => typeof text === 'string' && stringHasUnrecognizedCallback(text))) return true;
+  if (isRecord(entry.headers) && Object.entries(entry.headers).some(([k, v]) => k.toLowerCase() === SESSION_HEADER_KEY && isLiteralEnvValue(v))) return true;
+  return isRecord(entry.env) && CLUBHOUSE_NONCE_ENV in entry.env && isLiteralEnvValue(entry.env[CLUBHOUSE_NONCE_ENV]);
 }
 
 type HookStripOutcome =
@@ -374,53 +347,26 @@ function stripHooksMapStrict(hooksMap: Record<string, unknown>): HookStripOutcom
       cleaned[eventKey] = entries;
       continue;
     }
-    if (entries.length === 0) {
-      cleaned[eventKey] = entries;
-      continue;
-    }
 
     let eventRemovedAny = false;
     const kept: unknown[] = [];
 
     for (const entry of entries) {
-      if (isRecord(entry) && Array.isArray(entry.hooks)) {
-        if (entry.hooks.length === 0) {
-          kept.push(entry);
-          continue;
-        }
-        const userHooks: unknown[] = [];
-        let groupRemoved = false;
-        for (const hook of entry.hooks) {
-          if (isStrictClubhouseHookEntry(hook)) {
-            groupRemoved = true;
-          } else {
-            if (hookHasUnrecognizedCallback(hook)) {
-              return { kind: 'refuse', reason: 'unrecognized_hook_callback' };
-            }
-            userHooks.push(hook);
-          }
-        }
-        if (!groupRemoved) {
-          kept.push(entry);
-          continue;
-        }
-        eventRemovedAny = true;
-        removedAny = true;
-        const onlyAppGroup = userHooks.length === 0
-          && hasOnlyKeys(entry, ['hooks', 'matcher'])
-          && (entry.matcher === undefined || entry.matcher === '' || entry.matcher === '*');
-        if (!onlyAppGroup) {
-          kept.push({ ...entry, hooks: userHooks });
-        }
-      } else if (isStrictClubhouseHookEntry(entry)) {
-        eventRemovedAny = true;
-        removedAny = true;
-      } else {
-        if (hookHasUnrecognizedCallback(entry)) {
-          return { kind: 'refuse', reason: 'unrecognized_hook_callback' };
-        }
+      const group: { hooks: unknown[]; matcher?: unknown } | null = isRecord(entry) && Array.isArray(entry.hooks) ? { ...entry, hooks: entry.hooks as unknown[] } : null;
+      const hooks = group ? group.hooks : [entry];
+      const userHooks = hooks.filter((hook) => !isStrictClubhouseHookEntry(hook));
+      if (userHooks.some(hookHasUnrecognizedCallback)) return { kind: 'refuse', reason: 'unrecognized_hook_callback' };
+      if (userHooks.length === hooks.length) {
         kept.push(entry);
+        continue;
       }
+      eventRemovedAny = true;
+      removedAny = true;
+      if (!group) continue;
+      const onlyAppGroup = userHooks.length === 0
+        && onlyKeys(group, ['hooks', 'matcher'])
+        && (group.matcher === undefined || group.matcher === '' || group.matcher === '*');
+      if (!onlyAppGroup) kept.push({ ...group, hooks: userHooks });
     }
 
     if (kept.length > 0 || !eventRemovedAny) {
@@ -444,57 +390,17 @@ function hasAnyDuplicateKey(node: JsoncNode): boolean {
     }
     return false;
   }
-  if (node.kind === 'array') {
-    return node.items.some(hasAnyDuplicateKey);
-  }
-  return false;
+  return node.kind === 'array' && node.items.some(hasAnyDuplicateKey);
 }
 
+/** Strings go first, so what looks like a comment inside one doesn't count. */
 function hasJsoncComments(text: string): boolean {
-  let i = text.charCodeAt(0) === 0xfeff ? 1 : 0;
-  let inString = false;
-  while (i < text.length) {
-    const ch = text[i];
-    if (inString) {
-      if (ch === '\\') { i += 2; continue; }
-      if (ch === '"') inString = false;
-      i++;
-      continue;
-    }
-    if (ch === '"') { inString = true; i++; continue; }
-    if (ch === '/' && (text[i + 1] === '/' || text[i + 1] === '*')) return true;
-    i++;
-  }
-  return false;
+  return /\/[/*]/.test(text.replace(/"[^"\\]*(?:\\[\s\S][^"\\]*)*"?/g, '""'));
 }
 
 /** Advance past whitespace and JSONC comments starting at `pos`. */
 function skipJsoncTrivia(text: string, pos: number, limit: number): number {
-  let i = pos;
-  while (i < limit) {
-    const c = text[i];
-    if (c === ' ' || c === '\t' || c === '\r' || c === '\n') { i++; continue; }
-    if (c === '/' && text[i + 1] === '/') {
-      while (i < limit && text[i] !== '\n') i++;
-      continue;
-    }
-    if (c === '/' && text[i + 1] === '*') {
-      const close = text.indexOf('*/', i + 2);
-      if (close < 0 || close + 2 > limit) return limit;
-      i = close + 2;
-      continue;
-    }
-    break;
-  }
-  return i;
-}
-
-function cutRanges(text: string, ranges: Array<[number, number]>): string {
-  let out = text;
-  for (const [a, b] of [...ranges].sort((x, y) => y[0] - x[0])) {
-    out = out.slice(0, a) + out.slice(b);
-  }
-  return out;
+  return pos + /^(?:[ \t\r\n]+|\/\/[^\n]*|\/\*[\s\S]*?\*\/)*/.exec(text.slice(pos, limit))![0].length;
 }
 
 /** CRLF-safe span removal for one member of a JSONC object, preserving surrounding comments. */
@@ -523,24 +429,39 @@ function findMember(obj: ObjectNode, key: string): { member: JsoncMember; index:
   return index >= 0 ? { member: obj.members[index], index } : undefined;
 }
 
-function scrubJsoncEnvObject(text: string, envObj: ObjectNode): { text: string; changed: boolean } {
-  const idx = envObj.members.findIndex((m) => m.key === CLUBHOUSE_NONCE_ENV && isLiteralEnvValue(toPlain(m.value)));
-  if (idx < 0) return { text, changed: false };
-  return { text: cutRanges(text, jsoncMemberRemoval(text, envObj, idx)), changed: true };
+/** The text without this object's literal nonce in `env`, or null when it has none. */
+function scrubJsoncEnv(text: string, owner: ObjectNode): string | null {
+  const env = findMember(owner, 'env')?.member.value;
+  if (env?.kind !== 'object') return null;
+  const idx = env.members.findIndex((m) => m.key === CLUBHOUSE_NONCE_ENV && isLiteralEnvValue(toPlain(m.value)));
+  return idx < 0 ? null : cutRanges(text, jsoncMemberRemoval(text, env, idx));
 }
 
-function scrubJsoncHeaderObject(
-  text: string,
-  headerObj: ObjectNode,
-  mappingMode: boolean,
-): { text: string; changed: boolean } {
-  const idx = headerObj.members.findIndex((m) => {
-    if (m.key.toLowerCase() !== SESSION_HEADER_KEY) return false;
-    const plain = toPlain(m.value);
-    return mappingMode ? isLiteralEnvMappingValue(plain) : isLiteralEnvValue(plain);
-  });
-  if (idx < 0) return { text, changed: false };
-  return { text: cutRanges(text, jsoncMemberRemoval(text, headerObj, idx)), changed: true };
+/** The text without the first literal session header this server carries, or null when it has none. */
+function scrubJsoncHeader(text: string, server: ObjectNode): string | null {
+  for (const [headerKey, isLiteral] of HEADER_MAPS) {
+    const headers = findMember(server, headerKey)?.member.value;
+    if (headers?.kind !== 'object') continue;
+    const idx = headers.members.findIndex((m) => m.key.toLowerCase() === SESSION_HEADER_KEY && isLiteral(toPlain(m.value)));
+    if (idx >= 0) return cutRanges(text, jsoncMemberRemoval(text, headers, idx));
+  }
+  return null;
+}
+
+/** The text without the first app-managed server entry or literal runtime field, or null when there is none left. */
+function removeFirstRuntimeField(text: string, root: ObjectNode): string | null {
+  for (const containerKey of ['mcpServers', 'mcp_servers']) {
+    const servers = findMember(root, containerKey)?.member.value;
+    if (servers?.kind !== 'object') continue;
+    for (let i = 0; i < servers.members.length; i++) {
+      const server = servers.members[i].value;
+      if (isAppManagedMcpEntry(toPlain(server))) return cutRanges(text, jsoncMemberRemoval(text, servers, i));
+      if (server.kind !== 'object') continue;
+      const scrubbed = scrubJsoncEnv(text, server) ?? scrubJsoncHeader(text, server);
+      if (scrubbed !== null) return scrubbed;
+    }
+  }
+  return scrubJsoncEnv(text, root);
 }
 
 function sanitizeJsoncSessionConfig(relPath: string, content: string): SessionConfigFilterResult {
@@ -572,70 +493,10 @@ function sanitizeJsoncSessionConfig(relPath: string, content: string): SessionCo
     const root = parseRoot(current);
     if (!root) return { kind: 'refuse', reason: 'jsonc_edit_failed' };
 
-    let stepApplied = false;
-
-    for (const containerKey of ['mcpServers', 'mcp_servers'] as const) {
-      const container = findMember(root, containerKey);
-      if (!container || container.member.value.kind !== 'object') continue;
-      const serversObj = container.member.value;
-
-      for (let i = 0; i < serversObj.members.length; i++) {
-        const serverMember = serversObj.members[i];
-        const plain = toPlain(serverMember.value);
-        if (isAppManagedMcpEntry(plain)) {
-          current = cutRanges(current, jsoncMemberRemoval(current, serversObj, i));
-          changed = true;
-          stepApplied = true;
-          break;
-        }
-        if (serverMember.value.kind === 'object') {
-          const envMember = findMember(serverMember.value, 'env');
-          if (envMember && envMember.member.value.kind === 'object') {
-            const scrubbed = scrubJsoncEnvObject(current, envMember.member.value);
-            if (scrubbed.changed) {
-              current = scrubbed.text;
-              changed = true;
-              stepApplied = true;
-              break;
-            }
-          }
-          for (const [headerKey, mappingMode] of [
-            ['headers', false],
-            ['http_headers', false],
-            ['headersFromEnv', true],
-            ['env_http_headers', true],
-          ] as const) {
-            const hm = findMember(serverMember.value, headerKey);
-            if (hm && hm.member.value.kind === 'object') {
-              const scrubbed = scrubJsoncHeaderObject(current, hm.member.value, mappingMode);
-              if (scrubbed.changed) {
-                current = scrubbed.text;
-                changed = true;
-                stepApplied = true;
-                break;
-              }
-            }
-          }
-          if (stepApplied) break;
-        }
-      }
-      if (stepApplied) break;
-    }
-
-    if (stepApplied) continue;
-
-    // Top-level `env` literal scrubbing
-    const topEnv = findMember(root, 'env');
-    if (topEnv && topEnv.member.value.kind === 'object') {
-      const scrubbed = scrubJsoncEnvObject(current, topEnv.member.value);
-      if (scrubbed.changed) {
-        current = scrubbed.text;
-        changed = true;
-        continue;
-      }
-    }
-
-    break;
+    const next = removeFirstRuntimeField(current, root);
+    if (next === null) break;
+    current = next;
+    changed = true;
   }
 
   // Handle hooks in `.agents/hooks.json` (and any top-level `hooks` object).
@@ -672,33 +533,27 @@ function sanitizeJsoncSessionConfig(relPath: string, content: string): SessionCo
 
 // ── Strict JSON sanitization ──────────────────────────────────────────────
 
+/** Takes this object's literal nonce out of `env`, and `env` with it when nothing else is there. */
+function scrubPlainEnv(owner: Record<string, unknown>): boolean {
+  if (!isRecord(owner.env) || !(CLUBHOUSE_NONCE_ENV in owner.env) || !isLiteralEnvValue(owner.env[CLUBHOUSE_NONCE_ENV])) return false;
+  const envCopy = { ...owner.env };
+  delete envCopy[CLUBHOUSE_NONCE_ENV];
+  if (Object.keys(envCopy).length > 0) owner.env = envCopy;
+  else delete owner.env;
+  return true;
+}
+
 function scrubPlainRuntimeFields(entry: Record<string, unknown>): { entry: Record<string, unknown>; changed: boolean } {
-  let changed = false;
   const copy: Record<string, unknown> = { ...entry };
+  let changed = scrubPlainEnv(copy);
 
-  if (isRecord(copy.env)) {
-    const envCopy = { ...copy.env };
-    if (CLUBHOUSE_NONCE_ENV in envCopy && isLiteralEnvValue(envCopy[CLUBHOUSE_NONCE_ENV])) {
-      delete envCopy[CLUBHOUSE_NONCE_ENV];
-      changed = true;
-      if (Object.keys(envCopy).length > 0) copy.env = envCopy;
-      else delete copy.env;
-    }
-  }
-
-  for (const [headerKey, mappingMode] of [
-    ['headers', false],
-    ['http_headers', false],
-    ['headersFromEnv', true],
-    ['env_http_headers', true],
-  ] as const) {
+  for (const [headerKey, isLiteral] of HEADER_MAPS) {
     const headerVal = copy[headerKey];
     if (!isRecord(headerVal)) continue;
     const headerCopy = { ...headerVal };
     let fieldChanged = false;
     for (const [k, v] of Object.entries(headerCopy)) {
-      if (k.toLowerCase() !== SESSION_HEADER_KEY) continue;
-      if (mappingMode ? isLiteralEnvMappingValue(v) : isLiteralEnvValue(v)) {
+      if (k.toLowerCase() === SESSION_HEADER_KEY && isLiteral(v)) {
         delete headerCopy[k];
         fieldChanged = true;
       }
@@ -764,13 +619,7 @@ function sanitizeStrictJsonSessionConfig(relPath: string, content: string): Sess
   // Scrub top-level `env` in settings files
   if ('env' in current) {
     if (!isRecord(current.env)) return { kind: 'refuse', reason: 'invalid_container_shape' };
-    if (CLUBHOUSE_NONCE_ENV in current.env && isLiteralEnvValue(current.env[CLUBHOUSE_NONCE_ENV])) {
-      const envCopy = { ...current.env };
-      delete envCopy[CLUBHOUSE_NONCE_ENV];
-      changed = true;
-      if (Object.keys(envCopy).length > 0) current.env = envCopy;
-      else delete current.env;
-    }
+    if (scrubPlainEnv(current)) changed = true;
   }
 
   // Strict hook filtering (never drop non-array keys or empty containers)
@@ -824,26 +673,12 @@ function lineRemovalRange(text: string, range: [number, number]): [number, numbe
 function isLiteralTomlSessionKeyValue(fullPath: (string | number)[], node: AST.TOMLKeyValue): boolean {
   const lastKey = fullPath[fullPath.length - 1];
   if (typeof lastKey !== 'string') return false;
-  let parentKey = '';
-  for (let i = fullPath.length - 2; i >= 0; i--) {
-    const seg = fullPath[i];
-    if (typeof seg === 'string') {
-      parentKey = seg;
-      break;
-    }
-  }
+  const parentKey = fullPath.slice(0, -1).reverse().find((seg): seg is string => typeof seg === 'string') ?? '';
   let value: unknown;
   try { value = getStaticTOMLValue(node.value); }
   catch { return false; }
 
-  if (lastKey === CLUBHOUSE_NONCE_ENV) {
-    return isLiteralEnvValue(value);
-  }
-  if (lastKey.toLowerCase() === SESSION_HEADER_KEY) {
-    if (parentKey === 'headers' || parentKey === 'http_headers') return isLiteralEnvValue(value);
-    if (parentKey === 'headersFromEnv' || parentKey === 'env_http_headers') return isLiteralEnvMappingValue(value);
-  }
-  return false;
+  return isLiteralSessionValue(lastKey, parentKey, value);
 }
 
 function isBridgePath(fullPath: (string | number)[], bridgeNames: ReadonlySet<string>): boolean {
@@ -865,11 +700,7 @@ function rewriteInlineTable(
 
   for (const child of inline.body) {
     const full = [...prefix, ...tomlKeyParts(child.key)];
-    if (isBridgePath(full, bridgeNames)) {
-      changed = true;
-      continue;
-    }
-    if (isLiteralTomlSessionKeyValue(full, child)) {
+    if (isBridgePath(full, bridgeNames) || isLiteralTomlSessionKeyValue(full, child)) {
       changed = true;
       continue;
     }
@@ -888,76 +719,63 @@ function rewriteInlineTable(
 }
 
 function hasAnyRemainingSessionMaterialToml(doc: TomlTable): boolean {
-  if ('mcp_servers' in doc && isPlainTable(doc.mcp_servers)) {
-    for (const val of Object.values(doc.mcp_servers)) {
-      if (isAppManagedMcpEntry(val)) return true;
-    }
-  }
+  if (isPlainTable(doc.mcp_servers) && Object.values(doc.mcp_servers).some(isAppManagedMcpEntry)) return true;
   const walk = (obj: unknown, parentKey: string): boolean => {
     if (Array.isArray(obj)) return obj.some((item) => walk(item, parentKey));
     if (!isPlainTable(obj)) return false;
     for (const [k, v] of Object.entries(obj)) {
-      if (k === CLUBHOUSE_NONCE_ENV && isLiteralEnvValue(v)) return true;
-      if (k.toLowerCase() === SESSION_HEADER_KEY) {
-        if ((parentKey === 'headers' || parentKey === 'http_headers') && isLiteralEnvValue(v)) return true;
-        if ((parentKey === 'headersFromEnv' || parentKey === 'env_http_headers') && isLiteralEnvMappingValue(v)) return true;
-      }
-      if (walk(v, k)) return true;
+      if (isLiteralSessionValue(k, parentKey, v) || walk(v, k)) return true;
     }
     return false;
   };
   return walk(doc, '');
 }
 
-function sanitizeTomlSessionConfig(content: string): SessionConfigFilterResult {
-  let nativeDoc: TomlTable;
+/** The file as both parsers read it, or null when either can't. */
+function parseToml(content: string): { doc: TomlTable; ast: AST.TOMLProgram } | null {
   try {
-    nativeDoc = parseNativeToml(content, { integersAsBigInt: 'asNeeded' });
+    return { doc: parseNativeToml(content, { integersAsBigInt: 'asNeeded' }), ast: parseTOML(content, { tomlVersion: '1.0.0' }) };
   } catch {
-    return { kind: 'refuse', reason: 'invalid_toml' };
+    return null;
   }
+}
 
-  let ast: AST.TOMLProgram;
-  try {
-    ast = parseTOML(content, { tomlVersion: '1.0.0' });
-  } catch {
-    return { kind: 'refuse', reason: 'invalid_toml' };
-  }
+const isEmptyToml = ({ doc, ast }: { doc: TomlTable; ast: AST.TOMLProgram }) => Object.keys(doc).length === 0 && ast.comments.length === 0;
+
+function sanitizeTomlSessionConfig(content: string): SessionConfigFilterResult {
+  const parsed = parseToml(content);
+  if (!parsed) return { kind: 'refuse', reason: 'invalid_toml' };
+  const { doc: nativeDoc, ast } = parsed;
 
   const bridgeNames = new Set<string>();
   if ('mcp_servers' in nativeDoc) {
     if (!isPlainTable(nativeDoc.mcp_servers)) return { kind: 'refuse', reason: 'invalid_mcp_servers' };
     for (const [name, serverVal] of Object.entries(nativeDoc.mcp_servers)) {
-      if (isPlainTable(serverVal) && isAppManagedMcpEntry(serverVal)) {
-        bridgeNames.add(name);
-      }
+      if (isAppManagedMcpEntry(serverVal)) bridgeNames.add(name);
     }
   }
 
   const edits: TextEdit[] = [];
 
+  const cutLines = (range: [number, number]) => {
+    const [start, end] = lineRemovalRange(content, range);
+    edits.push({ start, end, replacement: '' });
+  };
+
   const handleKeyValue = (kv: AST.TOMLKeyValue, prefix: (string | number)[]): boolean => {
     const full = [...prefix, ...tomlKeyParts(kv.key)];
-    if (isBridgePath(full, bridgeNames)) {
-      const [start, end] = lineRemovalRange(content, kv.range);
-      edits.push({ start, end, replacement: '' });
-      return true;
-    }
-    if (isLiteralTomlSessionKeyValue(full, kv)) {
-      const [start, end] = lineRemovalRange(content, kv.range);
-      edits.push({ start, end, replacement: '' });
+    if (isBridgePath(full, bridgeNames) || isLiteralTomlSessionKeyValue(full, kv)) {
+      cutLines(kv.range);
       return true;
     }
     if (kv.value.type === 'TOMLInlineTable') {
       const rewritten = rewriteInlineTable(content, kv.value, full, bridgeNames);
       if (rewritten.changed) {
         if (rewritten.text === '{}' && full.length === 1 && full[0] === 'mcp_servers') {
-          const [start, end] = lineRemovalRange(content, kv.range);
-          edits.push({ start, end, replacement: '' });
+          cutLines(kv.range);
           return true;
         }
         edits.push({ start: kv.value.range[0], end: kv.value.range[1], replacement: rewritten.text });
-        return false;
       }
     }
     return false;
@@ -966,25 +784,15 @@ function sanitizeTomlSessionConfig(content: string): SessionConfigFilterResult {
   for (const entry of ast.body[0].body) {
     if (entry.type === 'TOMLTable') {
       if (isBridgePath(entry.resolvedKey, bridgeNames)) {
-        const [start, end] = lineRemovalRange(content, entry.range);
-        edits.push({ start, end, replacement: '' });
+        cutLines(entry.range);
         continue;
       }
-      let removedCount = 0;
-      for (const child of entry.body) {
-        if (handleKeyValue(child, entry.resolvedKey)) removedCount++;
-      }
+      const removed = entry.body.filter((child) => handleKeyValue(child, entry.resolvedKey));
       // If we emptied a `[mcp_servers]` container table by removing bridge keys, drop the empty header too.
-      if (
-        removedCount > 0
-        && removedCount === entry.body.length
-        && entry.resolvedKey.length === 1
-        && entry.resolvedKey[0] === 'mcp_servers'
-      ) {
+      if (removed.length > 0 && removed.length === entry.body.length && entry.resolvedKey.length === 1 && entry.resolvedKey[0] === 'mcp_servers') {
         // Replace individual child edits with removing the whole table range.
         while (edits.length && edits[edits.length - 1].start >= entry.range[0]) edits.pop();
-        const [start, end] = lineRemovalRange(content, entry.range);
-        edits.push({ start, end, replacement: '' });
+        cutLines(entry.range);
       }
     } else if (entry.type === 'TOMLKeyValue') {
       handleKeyValue(entry, []);
@@ -1015,22 +823,10 @@ function sanitizeTomlSessionConfig(content: string): SessionConfigFilterResult {
     .replace(/(?:\r?\n){3,}/g, `${eol}${eol}`)
     .replace(/^(?:\r?\n)+/, '');
 
-  let verifiedNative: TomlTable;
-  let verifiedAst: AST.TOMLProgram;
-  try {
-    verifiedNative = parseNativeToml(collapsed, { integersAsBigInt: 'asNeeded' });
-    verifiedAst = parseTOML(collapsed, { tomlVersion: '1.0.0' });
-  } catch {
-    return { kind: 'refuse', reason: 'toml_edit_failed' };
-  }
-
-  if (hasAnyRemainingSessionMaterialToml(verifiedNative)) {
-    return { kind: 'refuse', reason: 'toml_edit_incomplete' };
-  }
-
-  if (Object.keys(verifiedNative).length === 0 && verifiedAst.comments.length === 0) {
-    return { kind: 'omit' };
-  }
+  const verified = parseToml(collapsed);
+  if (!verified) return { kind: 'refuse', reason: 'toml_edit_failed' };
+  if (hasAnyRemainingSessionMaterialToml(verified.doc)) return { kind: 'refuse', reason: 'toml_edit_incomplete' };
+  if (isEmptyToml(verified)) return { kind: 'omit' };
 
   const trimmedEnd = collapsed.replace(/(?:\r?\n)+$/, '');
   return { kind: 'replace', content: `${trimmedEnd}${eol}` };
@@ -1067,13 +863,8 @@ export function isEmptySessionConfigSkeleton(relPath: string, content: string): 
   if (Buffer.byteLength(content, 'utf8') > MAX_SESSION_CONFIG_BYTES) return false;
 
   if (isTomlConfigPath(relPath)) {
-    try {
-      const doc = parseNativeToml(content, { integersAsBigInt: 'asNeeded' });
-      const ast = parseTOML(content, { tomlVersion: '1.0.0' });
-      return Object.keys(doc).length === 0 && ast.comments.length === 0;
-    } catch {
-      return false;
-    }
+    const toml = parseToml(content);
+    return !!toml && isEmptyToml(toml);
   }
 
   if (hasJsoncComments(content)) return false;
@@ -1095,43 +886,12 @@ export function isEmptySessionConfigSkeleton(relPath: string, content: string): 
   const keys = Object.keys(parsed);
   if (keys.length === 0) return true;
 
+  const isEmptyRecord = (value: unknown) => isRecord(value) && Object.keys(value).length === 0;
   if (matchesSuffix(relPath, '.github/hooks/hooks.json')) {
-    if (keys.every((k) => k === 'version' || k === 'hooks')) {
-      if ('version' in parsed && parsed.version !== 1) return false;
-      if ('hooks' in parsed && (!isRecord(parsed.hooks) || Object.keys(parsed.hooks).length > 0)) return false;
-      return true;
-    }
-    return false;
+    return keys.every((key) => (key === 'version' ? parsed.version === 1 : key === 'hooks' && isEmptyRecord(parsed.hooks)));
   }
-
-  if (keys.length === 1) {
-    const [only] = keys;
-    const val = parsed[only];
-    if ((only === 'mcpServers' || only === 'mcp_servers' || only === 'hooks') && isRecord(val) && Object.keys(val).length === 0) {
-      return true;
-    }
-  }
-
-  return false;
-}
-
-/**
- * Safe boolean check for whether `content` at `relPath` contains any
- * Clubhouse-generated per-session config entries. Never returns or logs values.
- */
-export function hasClubhouseSessionConfig(relPath: string, content: string): boolean {
-  return sanitizeSessionConfig(relPath, content).kind !== 'unchanged';
-}
-
-function canonicalValue(value: unknown): string {
-  if (Array.isArray(value)) return `[${value.map(canonicalValue).join(',')}]`;
-  if (isRecord(value)) {
-    const entries = Object.entries(value)
-      .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
-      .map(([k, v]) => `${JSON.stringify(k)}:${canonicalValue(v)}`);
-    return `{${entries.join(',')}}`;
-  }
-  return JSON.stringify(value);
+  const [only] = keys;
+  return keys.length === 1 && (only === 'mcpServers' || only === 'mcp_servers' || only === 'hooks') && isEmptyRecord(parsed[only]);
 }
 
 /** Canonical sorted-key JSON representation, or null if invalid, commented, or has duplicate keys. */
@@ -1140,20 +900,21 @@ export function canonicalJsonText(text: string): string | null {
   try {
     const node = parseJsonc(text);
     if (hasAnyDuplicateKey(node)) return null;
-    return canonicalValue(toPlain(node));
+    return canonical(toPlain(node));
   } catch {
     return null;
   }
 }
 
-/** Strict size, NUL-byte, and UTF-8 check for raw session config bytes. */
-export function decodeSessionConfigBuffer(raw: Buffer): { ok: true; text: string } | { ok: false; reason: string } {
-  if (raw.byteLength > MAX_SESSION_CONFIG_BYTES) {
+/** Strict size, NUL-byte, and UTF-8 check for a session config's raw bytes or text. */
+export function decodeSessionConfigBuffer(raw: Buffer | string): { ok: true; text: string } | { ok: false; reason: string } {
+  if (Buffer.byteLength(raw, 'utf8') > MAX_SESSION_CONFIG_BYTES) {
     return { ok: false, reason: 'session_config_too_large' };
   }
-  if (raw.includes(0)) {
+  if (raw.includes('\0')) {
     return { ok: false, reason: 'session_config_binary' };
   }
+  if (typeof raw === 'string') return { ok: true, text: raw };
   try {
     return { ok: true, text: new TextDecoder('utf-8', { fatal: true }).decode(raw) };
   } catch {
@@ -1164,23 +925,21 @@ export function decodeSessionConfigBuffer(raw: Buffer): { ok: true; text: string
 /** Decode and filter one side (`null` = absent) of a session config file, failing closed on any ambiguity. */
 export function filterSessionConfigSide(relPath: string, raw: Buffer | string | null): SessionConfigSideResult {
   if (raw === null) return { kind: 'absent' };
-  let text: string;
-  if (Buffer.isBuffer(raw)) {
-    const decoded = decodeSessionConfigBuffer(raw);
-    if (decoded.ok === false) return { kind: 'refuse', reason: decoded.reason };
-    text = decoded.text;
-  } else {
-    if (Buffer.byteLength(raw, 'utf8') > MAX_SESSION_CONFIG_BYTES) {
-      return { kind: 'refuse', reason: 'session_config_too_large' };
-    }
-    if (raw.includes('\0')) {
-      return { kind: 'refuse', reason: 'session_config_binary' };
-    }
-    text = raw;
-  }
-  const filtered = sanitizeSessionConfig(relPath, text);
-  if (filtered.kind === 'unchanged') return { kind: 'unchanged', content: text };
-  return filtered;
+  const decoded = decodeSessionConfigBuffer(raw);
+  if (decoded.ok === false) return { kind: 'refuse', reason: decoded.reason };
+  const filtered = sanitizeSessionConfig(relPath, decoded.text);
+  return filtered.kind === 'unchanged' ? { kind: 'unchanged', content: decoded.text } : filtered;
+}
+
+/** `filterSessionConfigSide`, throwing instead of refusing. The error names `errorPath`. */
+export function filterSessionConfigSideOrThrow(
+  relPath: string,
+  raw: Buffer | string | null,
+  errorPath = relPath,
+): Exclude<SessionConfigSideResult, { kind: 'refuse' }> {
+  const side = filterSessionConfigSide(relPath, raw);
+  if (side.kind === 'refuse') throw new SessionConfigRefusalError(side.reason, errorPath);
+  return side;
 }
 
 function isEquivalentSessionConfigText(relPath: string, a: string, b: string): boolean {
@@ -1215,33 +974,20 @@ export function reconcileSessionConfigDiff(
   let afterPresent = false;
   let modified = '';
 
-  if (after.kind === 'absent') {
-    afterPresent = false;
-    modified = '';
-  } else if (after.kind === 'omit') {
-    if (beforePresent && before.kind === 'unchanged' && isEmptySessionConfigSkeleton(relPath, original)) {
+  if (after.kind === 'omit') {
+    if (before.kind === 'unchanged' && isEmptySessionConfigSkeleton(relPath, original)) {
       afterPresent = true;
       modified = original;
-    } else {
-      afterPresent = false;
-      modified = '';
     }
   } else if (after.kind === 'unchanged') {
     afterPresent = true;
     modified = after.content;
-    if (beforePresent && before.kind === 'replace' && isEquivalentSessionConfigText(relPath, original, modified)) {
+    if (before.kind === 'replace' && isEquivalentSessionConfigText(relPath, original, modified)) {
       original = modified;
     }
-  } else {
-    // after.kind === 'replace'
+  } else if (after.kind === 'replace') {
     afterPresent = true;
-    if (beforePresent && before.kind === 'unchanged' && isEquivalentSessionConfigText(relPath, original, after.content)) {
-      modified = original;
-    } else if (beforePresent && before.kind === 'replace' && isEquivalentSessionConfigText(relPath, original, after.content)) {
-      modified = original;
-    } else {
-      modified = after.content;
-    }
+    modified = beforePresent && isEquivalentSessionConfigText(relPath, original, after.content) ? original : after.content;
   }
 
   // Also check if before was omit while after was a clean empty skeleton (reverse direction)
@@ -1252,4 +998,15 @@ export function reconcileSessionConfigDiff(
 
   const changed = beforePresent !== afterPresent || original !== modified;
   return { kind: 'ok', original, modified, beforePresent, afterPresent, changed };
+}
+
+/** `reconcileSessionConfigDiff`, throwing instead of refusing. */
+export function reconcileSessionConfigDiffOrThrow(
+  relPath: string,
+  beforeRaw: Buffer | string | null,
+  afterRaw: Buffer | string | null,
+): Extract<SessionConfigDiffResult, { kind: 'ok' }> {
+  const diff = reconcileSessionConfigDiff(relPath, beforeRaw, afterRaw);
+  if (diff.kind === 'refuse') throw new SessionConfigRefusalError(diff.reason, relPath);
+  return diff;
 }

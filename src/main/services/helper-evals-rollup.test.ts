@@ -2,7 +2,7 @@ import * as fsp from 'fs/promises';
 import * as os from 'os';
 import * as path from 'path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { HelperLifecycleEvalRecord } from '../../shared/helper-evals';
+import type { HelperEvalTokenTotals, HelperLaterFixes, HelperLifecycleEvalRecord } from '../../shared/helper-evals';
 import type { HelperDecisionRecord } from '../../shared/telemetry/helper-usage-contract';
 import {
   blindHelperEvalRollup,
@@ -11,8 +11,7 @@ import {
   getHelperEvalRollup,
 } from './helper-evals-rollup';
 import { HelperEvalsStore } from './helper-evals-store';
-import { getScribeCalibrationSummary, ScribeBlindingSession } from './scribe/scribe-synthesis';
-import type { ScribeStore } from './scribe/scribe-store';
+import { BlindingSession } from './helper-evals-blinding';
 
 vi.mock('./log-service', () => ({ appLog: vi.fn() }));
 
@@ -230,7 +229,119 @@ describe('deterministic zero-token helper eval rollup (#5937 Phase 3)', () => {
   });
 });
 
-describe('ScribeBlindingSession adapter, calibration bridge & zero-auto-burn invariant', () => {
+describe('usage gaps, verdicts and mixed models', () => {
+  const tokens: HelperEvalTokenTotals = { input: 10, cachedInput: null, cacheWrite: null, output: 1, reasoning: null };
+  const mixed = () => {
+    const record = makeRecord({ helperId: 'mixed' });
+    Object.assign(record.execution, {
+      turns: null, tokens, tokenCoverage: 'partial',
+      usage: { capturedAtMs: NOW, lines: 2, gaps: ['subagents_excluded'], byModel: [
+        { provider: 'codex-cli', model: 'model-one', tokens }, { provider: 'claude-code', model: 'model-two', tokens },
+      ] },
+    });
+    record.outcome.verdict = 'accepted';
+    return record;
+  };
+
+  it('counts them per bucket, and leaves earlier records out of each', () => {
+    const [bucket] = buildHelperEvalRollup([mixed(), makeRecord({ helperId: 'earlier' })], { now: NOW }).buckets;
+    expect(bucket).toMatchObject({
+      sampleCount: 2, multiModelRecordCount: 1, usageGapCounts: { subagents_excluded: 1 },
+      verdictCounts: { accepted: 1, accepted_with_changes: 0, rejected: 0 }, medianTurns: 4,
+    });
+  });
+
+  it('keeps gaps, verdicts and models out of the blinded buckets', () => {
+    const rollup = buildHelperEvalRollup([mixed()], { now: NOW });
+    const [bucket] = blindHelperEvalRollup(rollup, new BlindingSession());
+    expect(bucket.multiModelRecordCount).toBe(1);
+    for (const hidden of ['subagents_excluded', 'usageGapCounts', 'verdict', 'model-one', 'model-two']) expect(JSON.stringify(bucket)).not.toContain(hidden);
+  });
+});
+
+describe('later fix candidates', () => {
+  const candidate = { commit: 'c'.repeat(40), pullRequest: 12, mergedAtMs: NOW, follows: 'a'.repeat(40), reasons: ['same_files_and_fix_title' as const], titleWord: 'fix', sharedFiles: 1 };
+  const found = (over: Partial<HelperLaterFixes>): HelperLaterFixes => ({ status: 'checked', changes: [], candidates: [], candidatesOmitted: 0, candidateCount: 0, revertCount: 0, busyFiles: 0, ...over });
+  const laterFixes = new Map<string, HelperLaterFixes>([
+    ['clear', found({})],
+    ['candidate', found({ candidates: [candidate], candidateCount: 1, busyFiles: 2 })],
+    ['reverted', found({ candidates: [{ ...candidate, reasons: ['reverts_it'] }], candidateCount: 1, revertCount: 1 })],
+    ['own', found({ candidates: [{ ...candidate, sameHelper: true }] })],
+    ['pending', found({ status: 'pending', candidates: [candidate], candidateCount: 1 })],
+    ['unknown', found({ status: 'unknown', unknownReason: 'merge_not_found' })],
+    ['review', found({ status: 'not_applicable' })],
+  ]);
+  const records = [...laterFixes.keys()].map((evalId) => makeRecord({ helperId: evalId, evalId }));
+
+  it('counts them by status and never touches the clean landing rate', () => {
+    const plain = buildHelperEvalRollup(records, { now: NOW });
+    const rollup = buildHelperEvalRollup(records, { now: NOW, laterFixes });
+    const { laterFixCandidates, ...bucket } = rollup.buckets[0];
+    expect(laterFixCandidates).toEqual({ checked: 4, checkedWithCandidates: 2, checkedWithReverts: 1, checkedWithBusyFiles: 1, pending: 1, unknown: 1, notApplicable: 1 });
+    expect(bucket).toEqual(plain.buckets[0]);
+    expect(bucket.cleanLandingRate).toBe(1);
+    expect(rollup.laterFixes?.note).toMatch(/not confirmed defects.*4 to 5 in 10/);
+    expect(rollup.laterFixes).toMatchObject({ windowDays: 7, unknownReasons: { merge_not_found: 1 }, recordsOmitted: 0 });
+    expect(rollup.laterFixes?.records.map((record) => record.evalId)).toEqual(['candidate', 'reverted', 'own', 'pending']);
+  });
+
+  it('says nothing when they were not looked for', () => {
+    const rollup = buildHelperEvalRollup(records, { now: NOW });
+    expect(rollup).not.toHaveProperty('laterFixes');
+    expect(rollup.buckets[0]).not.toHaveProperty('laterFixCandidates');
+  });
+
+  it('keeps them out of the blinded buckets', () => {
+    const blinded = blindHelperEvalRollup(buildHelperEvalRollup(records, { now: NOW, laterFixes }), new BlindingSession());
+    expect(JSON.stringify(blinded)).not.toMatch(/laterFix|pullRequest|cccccc/);
+  });
+});
+
+describe('blinded token figures', () => {
+  const NONE: HelperEvalTokenTotals = { input: null, cachedInput: null, cacheWrite: null, output: null, reasoning: null };
+  const shapeOf = (value: unknown): unknown => {
+    if (Array.isArray(value)) return value.map(shapeOf);
+    if (value && typeof value === 'object') return Object.fromEntries(Object.entries(value).map(([key, inner]) => [key, shapeOf(inner)]));
+    return value === null ? 'null' : typeof value;
+  };
+  const packetFor = async (provider: string, tokens: HelperEvalTokenTotals, tokenCoverage: HelperLifecycleEvalRecord['execution']['tokenCoverage'], turns: number | null = 4) => {
+    const record = makeRecord({ helperId: 'h', provider });
+    Object.assign(record.execution, { tokens, tokenCoverage, turns });
+    const store = { listAll: async () => [record] } as unknown as HelperEvalsStore;
+    return buildBlindedHelperEvalPacket(new BlindingSession(), { store, now: () => NOW });
+  };
+
+  it('have one shape for every CLI that reports, whatever else it reports', async () => {
+    const packets = await Promise.all([
+      packetFor('copilot-cli', { ...NONE, input: 10, cachedInput: 4, output: 2 }, 'complete'),
+      packetFor('claude-code', { ...NONE, input: 10, cachedInput: 4, cacheWrite: 3, output: 2 }, 'partial'),
+      packetFor('codex-cli', { ...NONE, input: 10, cachedInput: 4, output: 2, reasoning: 1 }, 'partial'),
+    ]);
+    expect(packets[1]).toEqual(packets[0]);
+    expect(packets[2]).toEqual(packets[0]);
+    expect(packets[0].records[0]).toMatchObject({ tokens: { input: 10, output: 2 }, tokenCoverage: 'known', turns: 4 });
+    expect(packets[0].buckets[0]).toMatchObject({ tokenCoverage: 'known', tokenCoverageCounts: { known: 1, unknown: 0 } });
+    for (const hidden of ['cachedInput', 'cacheWrite', 'reasoning', 'complete"', 'partial']) expect(JSON.stringify(packets[1])).not.toContain(hidden);
+  });
+
+  it('do not tell a CLI that never reports from one whose figures are missing', async () => {
+    const packets = await Promise.all([
+      packetFor('antigravity-cli', NONE, 'not_supported'), packetFor('codex-cli', NONE, 'none'),
+      packetFor('claude-code', { ...NONE, output: 5 }, 'partial'),
+    ]);
+    expect(packets[1]).toEqual(packets[0]);
+    expect(packets[2]).toEqual(packets[0]);
+    expect(packets[0].records[0]).toMatchObject({ tokens: { input: null, output: null }, tokenCoverage: 'unknown' });
+    // A chat whose CLI reports nothing has turns; a terminal run has none. Neither shows.
+    expect(await packetFor('copilot-cli', NONE, 'not_supported', null)).toEqual(packets[0]);
+    expect(packets[0].records[0].turns).toBeNull();
+    expect(packets[0].buckets[0]).toMatchObject({ medianTurns: null, p90Turns: null });
+    const reporting = await packetFor('codex-cli', { ...NONE, input: 1, output: 1 }, 'partial');
+    expect(Object.keys(shapeOf(reporting.records[0]) as object)).toEqual(Object.keys(packets[0].records[0]));
+  });
+});
+
+describe('BlindingSession adapter & zero-auto-burn invariant', () => {
   let baseDir: string;
   let store: HelperEvalsStore;
 
@@ -260,7 +371,7 @@ describe('ScribeBlindingSession adapter, calibration bridge & zero-auto-burn inv
     await store.handoff('helper-codex-1', { how: 'pushed', at: new Date(NOW).toISOString(), note: 'Pushed PR' });
     await store.dispose('helper-codex-1', false, { dirty: 0, unpushed: 0, unmerged: 0 });
 
-    const blinding = new ScribeBlindingSession();
+    const blinding = new BlindingSession();
     const packet = await buildBlindedHelperEvalPacket(blinding, {
       store,
       includeCloseoutExcerpts: true,
@@ -288,45 +399,8 @@ describe('ScribeBlindingSession adapter, calibration bridge & zero-auto-burn inv
 
     // Also verify blindHelperEvalRollup directly
     const rawRollup = await getHelperEvalRollup({}, { store, now: () => NOW });
-    const blindedBuckets = blindHelperEvalRollup(rawRollup, new ScribeBlindingSession());
+    const blindedBuckets = blindHelperEvalRollup(rawRollup, new BlindingSession());
     expect(blindedBuckets[0].effort).toBeNull();
     expect(JSON.stringify(blindedBuckets)).not.toContain('codex-cli');
-  });
-
-  it('attaches zero-token helperEvals to getScribeCalibrationSummary only when includeHelperEvals is true', async () => {
-    await store.start({
-      helperId: 'helper-1',
-      parentAgentId: 'orch-1',
-      projectId: 'proj-1',
-      crossProject: false,
-      task: 'Run deterministic calibration check',
-      decision: makeDecision('claude-code', 'claude-sonnet-4-6', 'medium'),
-    });
-
-    const emptyScribeStore = {
-      listScribes: vi.fn(async () => []),
-      readRaw: vi.fn(async () => ({ items: [], total: 0 })),
-      readEpisodes: vi.fn(async () => ({ items: [], total: 0 })),
-      listFindings: vi.fn(async () => ({ items: [], total: 0 })),
-    } as unknown as ScribeStore;
-
-    // Default (includeHelperEvals omitted): preserves existing shape without helperEvals
-    const withoutBridge = await getScribeCalibrationSummary({}, { store: emptyScribeStore, helperEvalsStore: store, now: () => NOW });
-    expect(withoutBridge.helperEvals).toBeUndefined();
-    expect(withoutBridge.applyMode).toBe('proposal_only');
-    expect(withoutBridge.autoApplied).toBe(false);
-    expect(withoutBridge.memoryMutated).toBe(false);
-
-    // Opt-in bridge: includes zero-token helperEvals rollup
-    const withBridge = await getScribeCalibrationSummary(
-      { includeHelperEvals: true },
-      { store: emptyScribeStore, helperEvalsStore: store, now: () => NOW },
-    );
-    expect(withBridge.helperEvals).toBeDefined();
-    expect(withBridge.helperEvals?.totalRecords).toBe(1);
-    expect(withBridge.helperEvals?.applyMode).toBe('proposal_only');
-    expect(withBridge.helperEvals?.autoApplied).toBe(false);
-    expect(withBridge.helperEvals?.memoryMutated).toBe(false);
-    expect(withBridge.helperEvals?.buckets[0].provider).toBe('claude-code');
   });
 });

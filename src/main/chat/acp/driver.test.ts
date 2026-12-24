@@ -525,18 +525,6 @@ describe('ACP driver: permissions and questions', () => {
     expect((await asked.response).result).toEqual({ action: 'accept', content: { name: 'x', color: 'g', ok: true, count: 3, tags: ['a', 'b'] } });
   });
 
-  it('declines an asked question, leaving the resolution to the runtime (#5456)', async () => {
-    const { agent, session, drafts } = await open({}, {}, { ...SPEC, claims: { questions: true } });
-    const asked = agent.elicit({ mode: 'form', sessionId: 'session-1', message: 'Sure?', requestedSchema: { properties: {} } });
-    await drafts.untilType('question');
-    const { requestId } = drafts.of('question')[0].data;
-    await expect(session.declineQuestion!('unknown')).rejects.toThrow(/No open question/);
-    await session.declineQuestion!(requestId);
-    expect((await asked.response).result).toEqual({ action: 'decline' });
-    expect(drafts.of('question_resolved')).toEqual([]);
-    await expect(session.declineQuestion!(requestId)).rejects.toThrow(/No open question/);
-  });
-
   it('declines a form chat cannot show, and says so', async () => {
     const { agent, drafts } = await open();
     const asked = agent.elicit({ mode: 'form', sessionId: 'session-1', message: 'Pick', requestedSchema: { properties: { x: { type: 'object' } as never } } });
@@ -724,16 +712,12 @@ describe('ACP driver: config and unknowns', () => {
     ]);
   });
 
-  it('passes MCP servers: stdio as baseline, HTTP only when advertised, secrets from env by name', async () => {
-    const mcp = { mcpServers: { clubhouse: { command: '/bin/bridge', args: ['--x'], env: { A: '1' } }, web: { type: 'http', url: 'https://x' } }, mcpHttpEndpoints: { clubhouse: { url: 'http://127.0.0.1:1/mcp', headersFromEnv: { 'X-Nonce': 'NONCE' } } }, env: { NONCE: 'n1' } };
-    const stdioOnly = await open({}, mcp);
-    expect(stdioOnly.agent.sentRequests('session/new')[0]).toMatchObject({ mcpServers: [{ name: 'clubhouse', command: '/bin/bridge', args: ['--x'], env: [{ name: 'A', value: '1' }] }] });
-    expect(stdioOnly.drafts.of('notice')[0].data).toMatchObject({ code: 'mcp_servers_unsupported', message: expect.stringContaining('web') });
-    const http = await open({ initialize: { protocolVersion: 1, agentCapabilities: { mcpCapabilities: { http: true } } } }, mcp);
-    expect(http.agent.sentRequests('session/new')[0]).toMatchObject({ mcpServers: [
-      { type: 'http', name: 'clubhouse', url: 'http://127.0.0.1:1/mcp', headers: [{ name: 'X-Nonce', value: 'n1' }] },
-      { type: 'http', name: 'web', url: 'https://x', headers: [] },
-    ] });
+  it('passes MCP servers over stdio, whatever the agent advertises', async () => {
+    const { agent } = await open(
+      { initialize: { protocolVersion: 1, agentCapabilities: { mcpCapabilities: { http: true } } } },
+      { mcpServers: { clubhouse: { command: '/bin/bridge', args: ['--x'], env: { A: '1' } } } },
+    );
+    expect(agent.sentRequests('session/new')[0]).toMatchObject({ mcpServers: [{ name: 'clubhouse', command: '/bin/bridge', args: ['--x'], env: [{ name: 'A', value: '1' }] }] });
   });
 
   it('cancels a start in progress: no session is opened and the transport is closed', async () => {

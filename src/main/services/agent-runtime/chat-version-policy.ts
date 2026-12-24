@@ -45,13 +45,12 @@ export const TESTED_CLI_VERSIONS: Readonly<Partial<Record<ChatDriverId, CliVersi
   // Agent SDK 0.3.316 ships with Claude Code 2.1.316. Tested 2026-11-01 on that
   // pair by handshake and a fake-model round trip through the MCP bridge
   // (send_message, read_output, a wire added mid-session, resume), no live prompt.
-  // The SDK is now 0.3.336 (Claude Code 2.1.336). On 2026-12-10 both drivers
+  // The SDK is now 0.3.336 (Claude Code 2.1.336). On 2026-12-10 it
   // passed a credential-free initialize handshake on 2.1.336 and on 2.1.316, but
   // no bridge round trip: the fake-model smoke still fails before any Clubhouse
   // tool reaches the model (#3887), so testedMax and the nightly pin stay at 2.1.316.
   // Last live-tested on Claude Code 2.1.302 on 2026-10-18 (chat-itest-2026-10-18).
   claude_agent_sdk: { testedMax: '2.1.316' },
-  claude_stream_json: { testedMax: '2.1.316' },
   // Tested 2026-11-01 on codex-cli 0.166.0 by handshake, schema diff and a
   // fake-model round trip through the MCP bridge, no live prompt. Last
   // live-tested on 0.163.0 on 2026-10-18 (resume, approvals, compaction, token
@@ -85,28 +84,14 @@ export function cliLabel(provider: string): string {
 }
 
 const VERSION_RE = /(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+[0-9A-Za-z.-]+)?/;
-const EXACT_VERSION_RE = new RegExp(`^${VERSION_RE.source}$`);
-const MAX_VERSION_LENGTH = 64;
-
-/** Drop leading zeros so "02.1.0" and "2.1.0" match; keep the prerelease; drop build metadata. */
-function normalize(m: RegExpExecArray): string {
-  return `${Number(m[1])}.${Number(m[2])}.${Number(m[3])}${m[4] ? `-${m[4]}` : ''}`;
-}
 
 /**
  * First `x.y.z[-prerelease]` in a CLI's version text, e.g. "2.1.300 (Claude
- * Code)" → "2.1.300". Build metadata (`+…`) is dropped.
+ * Code)" → "2.1.300". Leading zeros and build metadata (`+…`) are dropped.
  */
 export function parseCliVersion(raw: string | undefined): string | undefined {
   const m = raw ? VERSION_RE.exec(raw) : null;
-  return m ? normalize(m) : undefined;
-}
-
-/** A value that is exactly one version (for denylist entries), normalized; undefined otherwise. */
-export function parseExactVersion(raw: unknown): string | undefined {
-  if (typeof raw !== 'string' || raw.length > MAX_VERSION_LENGTH) return undefined;
-  const m = EXACT_VERSION_RE.exec(raw.trim());
-  return m ? normalize(m) : undefined;
+  return m ? `${Number(m[1])}.${Number(m[2])}.${Number(m[3])}${m[4] ? `-${m[4]}` : ''}` : undefined;
 }
 
 /** SemVer precedence: numeric core, a prerelease before its release, identifiers numeric where numeric. */
@@ -139,10 +124,6 @@ export function compareCliVersions(a: string, b: string): number {
   return 0;
 }
 
-export function getCliDenylist(): CliDenylistEntry[] {
-  return [...BUILTIN_CLI_DENYLIST];
-}
-
 // ── Verdict ─────────────────────────────────────────────────────────────────
 
 export type CliVersionStatus = 'ok' | 'untested' | 'below_min' | 'known_bad' | 'unknown';
@@ -162,7 +143,7 @@ export interface CliVersionPolicy {
 function denylistMatch(entry: CliDenylistEntry, driver: ChatDriverId, provider: string, version: string): boolean {
   if (entry.driver !== undefined && entry.driver !== driver) return false;
   if (entry.driver === undefined && entry.provider !== provider) return false;
-  if (entry.versions?.some((v) => parseExactVersion(v) === version)) return true;
+  if (entry.versions?.some((v) => parseCliVersion(v) === version)) return true;
   if (entry.range) {
     const { from, to } = entry.range;
     return (!from || compareCliVersions(version, from) >= 0) && (!to || compareCliVersions(version, to) <= 0);
@@ -174,7 +155,7 @@ export function evaluateCliVersion(
   driver: ChatDriverId,
   provider: string,
   rawVersion: string | undefined,
-  policy: CliVersionPolicy = { tested: TESTED_CLI_VERSIONS, denylist: getCliDenylist() },
+  policy: CliVersionPolicy = { tested: TESTED_CLI_VERSIONS, denylist: BUILTIN_CLI_DENYLIST },
 ): CliVersionVerdict {
   const version = parseCliVersion(rawVersion);
   if (!version) return { status: 'unknown' };

@@ -9,18 +9,12 @@ vi.mock('../services/git-service', () => ({
   getBranchChanges: vi.fn(async () => ({ available: true, files: [] })),
   getGithubRepo: vi.fn(async () => 'o/r'),
   getGitInfo: vi.fn(() => ({ branch: 'main' })),
-  checkout: vi.fn(),
   stage: vi.fn(),
   unstage: vi.fn(),
   stageAll: vi.fn(),
-  unstageAll: vi.fn(),
   discardFile: vi.fn(),
   commit: vi.fn(),
-  push: vi.fn(),
-  pull: vi.fn(),
   getFileDiff: vi.fn(() => 'diff --git a/file'),
-  stash: vi.fn(),
-  stashPop: vi.fn(),
   getHeadSha: vi.fn(async () => 'abc1234'),
   getDiffNumstat: vi.fn(async () => [{ path: 'a.ts', added: 1, removed: 0, binary: false }]),
   pushUpstream: vi.fn(),
@@ -47,10 +41,10 @@ describe('git-handlers', () => {
 
   it('registers all git IPC handlers', () => {
     const expectedChannels = [
-      IPC.GIT.INFO, IPC.GIT.CHECKOUT, IPC.GIT.STAGE, IPC.GIT.UNSTAGE,
-      IPC.GIT.STAGE_ALL, IPC.GIT.UNSTAGE_ALL, IPC.GIT.DISCARD,
-      IPC.GIT.COMMIT, IPC.GIT.PUSH, IPC.GIT.PULL,
-      IPC.GIT.DIFF, IPC.GIT.STASH, IPC.GIT.STASH_POP,
+      IPC.GIT.INFO, IPC.GIT.STAGE, IPC.GIT.UNSTAGE,
+      IPC.GIT.STAGE_ALL, IPC.GIT.DISCARD,
+      IPC.GIT.COMMIT,
+      IPC.GIT.DIFF,
       IPC.GIT.HEAD_SHA, IPC.GIT.DIFF_NUMSTAT,
     ];
     for (const channel of expectedChannels) {
@@ -89,12 +83,6 @@ describe('git-handlers', () => {
     }
   });
 
-  it('CHECKOUT delegates to gitService.checkout', async () => {
-    const handler = handlers.get(IPC.GIT.CHECKOUT)!;
-    await handler({}, '/project', 'feature');
-    expect(gitService.checkout).toHaveBeenCalledWith('/project', 'feature');
-  });
-
   it('STAGE delegates to gitService.stage', async () => {
     const handler = handlers.get(IPC.GIT.STAGE)!;
     await handler({}, '/project', 'file.ts');
@@ -113,12 +101,6 @@ describe('git-handlers', () => {
     expect(gitService.stageAll).toHaveBeenCalledWith('/project');
   });
 
-  it('UNSTAGE_ALL delegates to gitService.unstageAll', async () => {
-    const handler = handlers.get(IPC.GIT.UNSTAGE_ALL)!;
-    await handler({}, '/project');
-    expect(gitService.unstageAll).toHaveBeenCalledWith('/project');
-  });
-
   it('DISCARD delegates to gitService.discardFile with isUntracked flag', async () => {
     const handler = handlers.get(IPC.GIT.DISCARD)!;
     await handler({}, '/project', 'file.ts', true);
@@ -129,18 +111,6 @@ describe('git-handlers', () => {
     const handler = handlers.get(IPC.GIT.COMMIT)!;
     await handler({}, '/project', 'fix: bug');
     expect(gitService.commit).toHaveBeenCalledWith('/project', 'fix: bug');
-  });
-
-  it('PUSH delegates to gitService.push', async () => {
-    const handler = handlers.get(IPC.GIT.PUSH)!;
-    await handler({}, '/project');
-    expect(gitService.push).toHaveBeenCalledWith('/project');
-  });
-
-  it('PULL delegates to gitService.pull', async () => {
-    const handler = handlers.get(IPC.GIT.PULL)!;
-    await handler({}, '/project');
-    expect(gitService.pull).toHaveBeenCalledWith('/project');
   });
 
   it('DIFF delegates to gitService.getFileDiff', async () => {
@@ -154,18 +124,6 @@ describe('git-handlers', () => {
     const handler = handlers.get(IPC.GIT.DIFF)!;
     await handler({}, '/project', 'file.ts', false, 'abc1234');
     expect(gitService.getFileDiff).toHaveBeenCalledWith('/project', 'file.ts', false, 'abc1234');
-  });
-
-  it('STASH delegates to gitService.stash', async () => {
-    const handler = handlers.get(IPC.GIT.STASH)!;
-    await handler({}, '/project');
-    expect(gitService.stash).toHaveBeenCalledWith('/project');
-  });
-
-  it('STASH_POP delegates to gitService.stashPop', async () => {
-    const handler = handlers.get(IPC.GIT.STASH_POP)!;
-    await handler({}, '/project');
-    expect(gitService.stashPop).toHaveBeenCalledWith('/project');
   });
 
   it('rejects invalid file arguments before delegating', async () => {

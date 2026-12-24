@@ -34,6 +34,18 @@ function keyFor(agent: DurableAgentConfig, heads: LibraryHeads): string {
   return JSON.stringify([setup.blocks, setup.skills, setup.mcps, granted, parts]);
 }
 
+/** Metadata only: part text isn't held here. */
+function metadataOf(resolved: ResolvedSetupMetadata): ResolvedSetupMetadata {
+  const bare = ({ id, name, revision, builtin }: ResolvedSetupMetadata['blocks'][number]) => ({ id, name, revision, builtin });
+  return {
+    blocks: resolved.blocks.map(bare),
+    skills: resolved.skills.map(bare),
+    mcps: resolved.mcps.map(bare),
+    missing: resolved.missing,
+    ...(resolved.pluginPlan && { pluginPlan: resolved.pluginPlan }),
+  };
+}
+
 export async function resolveSetupForStatus(
   service: ManagedAgentsService,
   agent: DurableAgentConfig,
@@ -44,14 +56,7 @@ export async function resolveSetupForStatus(
   // Plugin selections resolve pinned revisions and projection plans dynamically; never serve stale cached heads.
   if (setup.plugins && setup.plugins.length > 0) {
     const resolved = await resolveManagedSetup(service, agent.managed!, agent, projectPath ? { projectPath } : undefined);
-    const bare = ({ id, name, revision, builtin }: ResolvedSetupMetadata['blocks'][number]) => ({ id, name, revision, builtin });
-    return {
-      blocks: resolved.blocks.map(bare),
-      skills: resolved.skills.map(bare),
-      mcps: resolved.mcps.map(bare),
-      missing: resolved.missing,
-      ...(resolved.pluginPlan && { pluginPlan: resolved.pluginPlan }),
-    };
+    return metadataOf(resolved);
   }
   const heads = await libraryHeads();
   let memo = memos.get(service);
@@ -66,9 +71,7 @@ export async function resolveSetupForStatus(
       .every((p) => heads[p.id]?.name === p.name && heads[p.id].headRevision === p.revision)
       && resolved.missing.every((id) => !heads[id]);
     if (!asKeyed) memo.delete(key);
-    // Metadata only: part text isn't held here.
-    const bare = ({ id, name, revision, builtin }: ResolvedSetupMetadata['blocks'][number]) => ({ id, name, revision, builtin });
-    return { blocks: resolved.blocks.map(bare), skills: resolved.skills.map(bare), mcps: resolved.mcps.map(bare), missing: resolved.missing };
+    return metadataOf(resolved);
   }, (err: unknown) => {
     memo.delete(key);
     throw err;

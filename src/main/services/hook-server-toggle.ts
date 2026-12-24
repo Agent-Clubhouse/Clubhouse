@@ -23,6 +23,7 @@ import * as path from 'path';
 import { agentRegistry, readProjectOrchestrator, DEFAULT_ORCHESTRATOR } from './agent-registry';
 import { getProvider } from '../orchestrators';
 import { isHookCapable } from '../orchestrators';
+import { logFailure } from './log-failure';
 import { appLog } from './log-service';
 import * as configPipeline from './config-pipeline';
 import * as permissionQueue from './annex-permission-queue';
@@ -49,9 +50,7 @@ function repairNoticeFor(orchestratorId: string) {
         // This existing channel has a renderer toast consumer; restart broadcasts alone do not.
         broadcastToAllWindows(IPC.CHAT.RUNTIME_NOTICE, agentId, { level: 'warn', code, message });
       } catch (err) {
-        appLog(NS, 'warn', `Could not deliver ${cliName} hook repair notice`, {
-          meta: { agentId, error: err instanceof Error ? err.message : String(err) },
-        });
+        logFailure(NS, `Could not deliver ${cliName} hook repair notice`, err, { agentId });
       }
     },
   };
@@ -94,9 +93,7 @@ export async function applyDisabledForOrchestrator(orchestratorId: string): Prom
       } else await configPipeline.restoreForAgent(agentId);
       if (!repairRequired) affectedAgentIds.push(agentId);
     } catch (err) {
-      appLog(NS, 'error', 'Failed to strip hooks for agent', {
-        meta: { agentId, orchestrator: orchestratorId, error: err instanceof Error ? err.message : String(err) },
-      });
+      logFailure(NS, 'Failed to strip hooks for agent', err, { agentId, orchestrator: orchestratorId }, 'error');
     }
   }
 
@@ -142,9 +139,7 @@ async function reconcileStoppedDurableAgents(
   try {
     projects = await projectStore.list();
   } catch (err) {
-    appLog(NS, 'warn', 'Durable agent reconciliation skipped — failed to list projects', {
-      meta: { orchestrator: orchestratorId, error: err instanceof Error ? err.message : String(err) },
-    });
+    logFailure(NS, 'Durable agent reconciliation skipped — failed to list projects', err, { orchestrator: orchestratorId });
     return affected;
   }
 
@@ -165,9 +160,7 @@ async function reconcileStoppedDurableAgents(
     try {
       durables = await agentConfig.listDurable(project.path);
     } catch (err) {
-      appLog(NS, 'warn', 'Failed to list durable agents for project', {
-        meta: { projectPath: project.path, error: err instanceof Error ? err.message : String(err) },
-      });
+      logFailure(NS, 'Failed to list durable agents for project', err, { projectPath: project.path });
       continue;
     }
 
@@ -187,13 +180,7 @@ async function reconcileStoppedDurableAgents(
           : await configPipeline.stripClubhouseHooksFromFile(hookConfigPath);
         if (stripped) affected.push(durable.id);
       } catch (err) {
-        appLog(NS, 'error', 'Failed to strip hooks for stopped durable agent', {
-          meta: {
-            agentId: durable.id,
-            orchestrator: orchestratorId,
-            error: err instanceof Error ? err.message : String(err),
-          },
-        });
+        logFailure(NS, 'Failed to strip hooks for stopped durable agent', err, { agentId: durable.id, orchestrator: orchestratorId }, 'error');
       }
     }
   }
@@ -249,9 +236,7 @@ export async function applyEnabledForOrchestrator(orchestratorId: string): Promi
     } catch (err) {
       repairNotice?.send(agentId,
         `${repairNotice.cliName} hook setup failed: ${err instanceof Error ? err.message : String(err)}. Review the hook file and restart after repair.`);
-      appLog(NS, 'error', 'Failed to re-inject hooks for agent', {
-        meta: { agentId, orchestrator: orchestratorId, error: err instanceof Error ? err.message : String(err) },
-      });
+      logFailure(NS, 'Failed to re-inject hooks for agent', err, { agentId, orchestrator: orchestratorId }, 'error');
     }
   }
 
@@ -269,9 +254,5 @@ export async function onOrchestratorHookServerChanged(
   orchestratorId: string,
   enabled: boolean,
 ): Promise<void> {
-  if (enabled) {
-    await applyEnabledForOrchestrator(orchestratorId);
-  } else {
-    await applyDisabledForOrchestrator(orchestratorId);
-  }
+  await (enabled ? applyEnabledForOrchestrator : applyDisabledForOrchestrator)(orchestratorId);
 }

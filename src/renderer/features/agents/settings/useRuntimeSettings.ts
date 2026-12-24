@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { readThen } from '../../../hooks/useRead';
 import { accessFromLegacy, isAccessLevel, isLegacyFreeAgent, type AccessLevel, type AccessRuntime } from '../../../../shared/agent-access';
 import {
   normalizeDurableAgentAutoRouting,
@@ -145,16 +146,13 @@ export function useRuntimeSettings({ agent, projectPath, cli, managed, refreshKe
   const contextOptions = useContextWindowOptions(!!projectPath && !locked, projectPath, cli.id, savedModel);
   useEffect(() => {
     if (!projectPath) return;
-    let alive = true;
     const fresh = saves.watch();
-    readConfig(projectPath, agent.id).then((c) => {
-      if (!alive || !fresh('contextWindow')) return;
+    // A failed read leaves the current context choice and notice unchanged.
+    return readThen(() => readConfig(projectPath, agent.id), (c) => {
+      if (!fresh('contextWindow')) return;
       setContextWindow(c?.contextWindow);
       setContextWindowNotice(c?.contextWindowNotice);
-    }).catch(() => {
-      // telemetry-exempt: a failed read leaves the current context choice and notice unchanged.
     });
-    return () => { alive = false; };
   }, [projectPath, agent.id, savedModel, cli.id, refreshKey]);
   useEffect(() => {
     if (!projectPath) return;
@@ -203,59 +201,36 @@ export function useRuntimeSettings({ agent, projectPath, cli, managed, refreshKe
   const [viewLoadFailed, setViewLoadFailed] = useState(false);
   const [viewLoadAttempt, setViewLoadAttempt] = useState(0);
 
-  useEffect(() => {
-    let cancelled = false;
-    // Same gate as main: on unless the flag is saved off.
-    window.clubhouse.app.getExperimentalSettings()
-      .then((s) => { if (!cancelled) setViewOffered(isGraduatedFlagOn(s, 'chat')); })
-      .catch(() => { /* flag stays off */ });
-    return () => { cancelled = true; };
-  }, []);
+  // Same gate as main: on unless the flag is saved off. It stays off when it can't be read.
+  useEffect(() => readThen(() => window.clubhouse.app.getExperimentalSettings(), (s) => setViewOffered(isGraduatedFlagOn(s, 'chat'))), []);
 
   // Load the persona and view from durable config
   useEffect(() => {
     if (!projectPath) return;
-    let cancelled = false;
     const fresh = saves.watch();
     setViewLoadedTarget(''); setViewLoadFailed(false);
-    (async () => {
-      try {
-        const config = await readConfig(projectPath, agent.id);
-        if (cancelled) return;
-        setPersona(config?.persona ?? '');
-        if (fresh('runtimeMode')) setView(config?.runtimeMode ?? '');
-        setViewLoadedTarget(configTarget);
-      } catch {
-        // telemetry-exempt: do not offer an unknown rollback value after a failed read.
-        if (!cancelled) setViewLoadFailed(true);
-      }
-    })();
-    return () => { cancelled = true; };
+    return readThen(() => readConfig(projectPath, agent.id), (config) => {
+      setPersona(config?.persona ?? '');
+      if (fresh('runtimeMode')) setView(config?.runtimeMode ?? '');
+      setViewLoadedTarget(configTarget);
+    }, () => setViewLoadFailed(true)); // Never offers an unknown rollback value after a failed read.
   }, [projectPath, agent.id, viewLoadAttempt]);
 
   // Load the saved model, execution policy and Access
   useEffect(() => {
     if (!projectPath) return;
-    let alive = true;
     const fresh = saves.watch();
     const readAutoRouting = watchAutoRouting();
-    (async () => {
-      try {
-        const config = await readConfig(projectPath, agent.id);
-        if (!alive) return;
-        readAutoRouting(config);
-        // Sync agent model from disk — disk is the source of truth. Classification
-        // into known-vs-custom is left to the effect that waits on the model list.
-        if (fresh('model')) setSavedModel(config?.model || 'default');
-        if (fresh('executionPolicy')) setExecutionPolicy({ sandbox: config?.sandbox, approvalPolicy: config?.approvalPolicy });
-        if (fresh('access')) setAccess(config?.access ?? accessFromLegacy(config?.freeAgentMode, 'auto'));
-      } catch {
-        // telemetry-exempt: the rows keep what they show and saving still validates in main;
-        // Auto routing says it couldn't read and locks.
-        if (alive) readAutoRouting(null);
-      }
-    })();
-    return () => { alive = false; };
+    // After a failed read the rows keep what they show and saving still validates in main;
+    // Auto routing says it couldn't read and locks.
+    return readThen(() => readConfig(projectPath, agent.id), (config) => {
+      readAutoRouting(config);
+      // Sync agent model from disk — disk is the source of truth. Classification
+      // into known-vs-custom is left to the effect that waits on the model list.
+      if (fresh('model')) setSavedModel(config?.model || 'default');
+      if (fresh('executionPolicy')) setExecutionPolicy({ sandbox: config?.sandbox, approvalPolicy: config?.approvalPolicy });
+      if (fresh('access')) setAccess(config?.access ?? accessFromLegacy(config?.freeAgentMode, 'auto'));
+    }, () => readAutoRouting(null));
   }, [projectPath, agent.id, refreshKey, rereadKey, autoReadAttempt]);
 
   const viewReady = viewLoadedTarget === configTarget;

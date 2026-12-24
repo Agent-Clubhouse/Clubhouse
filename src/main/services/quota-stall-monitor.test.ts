@@ -16,7 +16,6 @@ import {
   _setQuotaStallMonitorDepsForTesting,
   flushQuotaStallAlerts,
   formatProviderNearLimitNotification,
-  getActiveQuotaStallAlerts,
   observeRemoteProviderQuotas,
   startQuotaStallMonitor,
   type LocalDurableAgentInfo,
@@ -284,7 +283,7 @@ describe('quota-stall-monitor (local detection, deduplication, coalescing, unkno
     await flushQuotaStallAlerts();
 
     expect(h.delivered).toHaveLength(0);
-    expect(getActiveQuotaStallAlerts(BASE_NOW)).toEqual([]);
+    expect(h.publishedAlerts).toEqual([]);
 
     // Actual runtime rate_limited error on Copilot DOES alert with resetsAt: null (never fabricated).
     h.emitQuotaSignal({ kind: 'runtime_rate_limited', providerId: 'copilot-cli', agentId: 'cop-1', now: BASE_NOW + 1_000 });
@@ -374,7 +373,7 @@ describe('quota-stall-monitor (local detection, deduplication, coalescing, unkno
       });
     };
 
-    startQuotaStallMonitor({ coalesceMs: 100, nearLimitPercent: 95, hysteresisDropPercent: 5 });
+    startQuotaStallMonitor({ coalesceMs: 100 });
 
     // Initial crossing -> alerts.
     setPct(96);
@@ -456,18 +455,17 @@ describe('quota-stall-monitor (remote Annex forwarding & satellite observation)'
       h.emitRemoteHelperRouting('fp-remote', payload);
       expect(payload[provider].quota.state).toBe('known');
     }
-    return { observe, delivered: h.delivered };
+    return { observe, delivered: h.delivered, publishedAlerts: h.publishedAlerts };
   }
 
   it('cancels a pending remote 5-hour alert when a newer reading recovers before the flush', async () => {
     const h = remotePoolHarness();
     await h.observe('reached');
-    expect(getActiveQuotaStallAlerts()).toMatchObject([{ agent: { id: 'r-claude' }, limitingWindow: 'fiveHour' }]);
+    expect(h.publishedAlerts).toMatchObject([{ agent: { id: 'r-claude' }, limitingWindow: 'fiveHour' }]);
     await h.observe('healthy');
     await vi.advanceTimersByTimeAsync(200);
     await flushQuotaStallAlerts();
     expect(h.delivered).toHaveLength(0);
-    expect(getActiveQuotaStallAlerts()).toEqual([]);
   });
 
   it('re-arms a delivered Claude 5-hour alert after recovery without alerting healthy Gemini', async () => {
@@ -476,7 +474,6 @@ describe('quota-stall-monitor (remote Annex forwarding & satellite observation)'
     await flushQuotaStallAlerts();
     expect(h.delivered).toHaveLength(1);
     await h.observe('healthy');
-    expect(getActiveQuotaStallAlerts()).toEqual([]);
     await h.observe('reached');
     await flushQuotaStallAlerts();
     expect(h.delivered).toHaveLength(2);
@@ -1001,7 +998,6 @@ describe('quota reset seen first by a session event (#5294)', () => {
       await settle();
       expect(h.notifications).toHaveLength(1);
       expect(h.delivered).toHaveLength(1);
-      expect(getActiveQuotaStallAlerts(Date.now())).toEqual([]);
       expect(peekProviderQuota('codex-cli')).toMatchObject({ state: 'known', weekly: { usedPercent: 0 } });
 
       // The new window filling up is a new alert, to the person and the Dispatcher.
@@ -1044,7 +1040,6 @@ describe('quota reset seen first by a session event (#5294)', () => {
     }
     await settle();
     expect(h.delivered).toHaveLength(0);
-    expect(getActiveQuotaStallAlerts(BASE_NOW)).toEqual([]);
   });
 });
 
@@ -1168,7 +1163,6 @@ describe('regression tests for #4820 review blockers', () => {
     h.emitAppEvent({ type: 'agent.asleep', agentId: 'qa-a', at: h.now });
     await flushQuotaStallAlerts();
     expect(h.delivered).toHaveLength(0);
-    expect(getActiveQuotaStallAlerts(h.now)).toHaveLength(0);
 
     // Also covers agent.deleted and in-flight queued delivery fencing.
     let releaseFirstDelivery!: () => void;

@@ -40,7 +40,7 @@ describe('approvals from other computers (#3354)', () => {
     const expression = 'fetch("/api");' + ' '.repeat(600) + 'document.cookie';
     const request = { ...REQUEST, browserEvaluateReview: { agentId: 'docs', widgetId: 'widget', webContentsId: 42, url: 'https://example.com/', uniqueContextId: 'ctx', expression } };
     useAnnexClientStore.setState({ satellites: [satellite([request])] } as never);
-    render(<NeedsYou items={[]} projectNames={{}} activeAgentId={null} onSelect={() => {}} />);
+    render(<NeedsYou items={[]} projectNames={{}} activeAgentId={null} onSelectItem={() => {}} />);
     expect(screen.getByTestId('browser-evaluate-review').querySelector('pre')?.textContent).toBe(expression);
     expect(window.clubhouse.dispatcher.answerRemoteApproval).not.toHaveBeenCalled();
     fireEvent.click(screen.getByTestId('dispatcher-remote-approval-allow_once'));
@@ -90,7 +90,7 @@ describe('approvals from other computers (#3354)', () => {
 
   it.each(['resolved', 'expired'])('shows a host-only Needs you card and clears when the host reports %s', async () => {
     useAnnexClientStore.setState({ satellites: [{ ...satellite([]), snapshot: { grantRequests: [], pendingGrantRequests: [{ hostLabel: 'Mac Mini', requestId: 'private', kind: 'call', createdAt: REQUEST.requestedAt }] } }] } as never);
-    render(<NeedsYou items={[]} projectNames={{}} activeAgentId={null} onSelect={vi.fn()} />);
+    render(<NeedsYou items={[]} projectNames={{}} activeAgentId={null} onSelectItem={vi.fn()} />);
     const card = screen.getByTestId('host-only-approval');
     expect(card).toHaveTextContent('call on Mac Mini');
     expect(card).toHaveTextContent('Approve on Mac Mini');
@@ -112,7 +112,7 @@ describe('approvals from other computers (#3354)', () => {
 
   it('shows the bounded fallback without answer buttons in chat and Needs you', () => {
     useAnnexClientStore.setState({ satellites: [satellite([{ ...REQUEST, reviewUnavailable: true, answers: [] }])] } as never);
-    render(<><RemoteApprovals /><NeedsYou items={[]} projectNames={{}} activeAgentId={null} onSelect={vi.fn()} /></>);
+    render(<><RemoteApprovals /><NeedsYou items={[]} projectNames={{}} activeAgentId={null} onSelectItem={vi.fn()} /></>);
     expect(screen.getAllByText('Answer on Laptop.')).toHaveLength(2);
     expect(screen.queryAllByRole('button')).toHaveLength(0);
   });
@@ -122,12 +122,12 @@ describe('approvals from other computers (#3354)', () => {
     const agent = { id: 'dispatcher', projectId: '__dispatcher__', name: 'Dispatcher', kind: 'durable', status: 'running' } as import('../../../shared/types').Agent;
     const select = vi.fn();
     const item = { agent, reason: 'grant_request' as const, message: 'Allow a local operation', at: 0 };
-    const { rerender } = render(<NeedsYou items={[item]} projectNames={{}} activeAgentId={null} onSelect={select} />);
+    const { rerender } = render(<NeedsYou items={[item]} projectNames={{}} activeAgentId={null} onSelectItem={select} />);
     fireEvent.click(screen.getByTestId('needs-you-row-dispatcher'));
-    expect(select).toHaveBeenCalledWith(agent);
+    expect(select).toHaveBeenCalledWith(item);
     const scroll = vi.fn();
     screen.getByTestId('host-only-approval').scrollIntoView = scroll;
-    rerender(<NeedsYou items={[{ ...item, message: 'Waiting on Mac Mini.' }]} projectNames={{}} activeAgentId={null} onSelect={select} />);
+    rerender(<NeedsYou items={[{ ...item, message: 'Waiting on Mac Mini.' }]} projectNames={{}} activeAgentId={null} onSelectItem={select} />);
     fireEvent.click(screen.getByTestId('needs-you-row-dispatcher'));
     expect(scroll).toHaveBeenCalledOnce();
     expect(select).toHaveBeenCalledTimes(1);
@@ -137,7 +137,7 @@ describe('approvals from other computers (#3354)', () => {
     const request = { requestId: 'app', agentId: '__app__', agentName: 'Clubhouse', projectPath: '__app__', kind: 'call', actions: ['settings.app.write'], where: 'app', createdAt: REQUEST.requestedAt, expiresAt: REQUEST.expiresAt } as GrantRequest;
     useGrantRequestStore.setState({ requests: { app: request } });
     useAnnexClientStore.setState({ satellites: [] } as never);
-    render(<NeedsYou items={[]} projectNames={{}} activeAgentId={null} onSelect={vi.fn()} />);
+    render(<NeedsYou items={[]} projectNames={{}} activeAgentId={null} onSelectItem={vi.fn()} />);
     expect(screen.getByTestId('grant-request-app')).toBeInTheDocument();
     expect(screen.getByTestId('grant-request-allow')).toBeEnabled();
   });
@@ -183,7 +183,7 @@ describe('approvals from other computers (#3354)', () => {
 
   it('shows all offered approvals without a member entry, and answers updates', async () => {
     useAnnexClientStore.setState({ satellites: [satellite([{ ...REQUEST, update: { version: '1.0.0', workingAgents: [] } }])] } as never);
-    render(<NeedsYou items={[]} projectNames={{}} activeAgentId={null} onSelect={vi.fn()} />);
+    render(<NeedsYou items={[]} projectNames={{}} activeAgentId={null} onSelectItem={vi.fn()} />);
     expect(screen.getByTestId('needs-you')).toBeInTheDocument();
     fireEvent.click(screen.getByText('Restart when idle'));
     await waitFor(() => expect(window.clubhouse.dispatcher.answerRemoteApproval).toHaveBeenCalledWith('laptop', REQUEST.requestId, 'allow_once', undefined, 'when_idle'));

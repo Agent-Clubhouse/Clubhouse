@@ -1,898 +1,200 @@
 /**
- * Scribe MCP tools (#4754):
- * - Schema-validated write tools (anti-drift):
- *   - `scribe_record_episode`
- *   - `scribe_emit_finding`
- *   - `scribe_update_finding`
- * - On-demand bounded read/search tools (`agent.observe`-gated):
- *   - `scribe_search`
- *   - `scribe_read_raw`
- *   - `scribe_read_episodes`
- *   - `scribe_list_findings`
- *
- * All 7 tools require `agent.observe` on `app` (covered by `any` for the
- * Dispatcher controller and by `app`/`any` for scribes and explicitly granted
- * agents such as judge helpers). Scribe helpers bound to a specific scribe are
- * additionally scoped to their own `scribeId`.
+ * Scribe tools. The Dispatcher starts, changes, extends, stops and lists its
+ * Scribes; a Scribe adds notes to its own file. What a Scribe reads goes
+ * through the ordinary connection tools (scribe/scribe-watch.ts).
  */
-
-import { HELPER_TASK_PROFILES } from '../../../../shared/telemetry/helper-usage-contract';
-import { getDispatcherAgentId, isDispatcherEnabled } from '../../dispatcher/dispatcher-service';
+import {
+  DEFAULT_SCRIBE_DURATION_MINUTES, DEFAULT_SCRIBE_WAKE_MINUTES, MAX_SCRIBE_BRIEF_CHARS, MAX_SCRIBE_DURATION_MINUTES,
+  MAX_SCRIBE_TARGETS, MAX_SCRIBE_TITLE_CHARS, SCRIBE_WAKE_MINUTES, type ScribeWatch,
+} from '../../../../shared/scribe';
+import { errorText } from '../../../../shared/error-text';
+import { IPC } from '../../../../shared/ipc-channels';
+import { broadcastToAllWindows } from '../../../util/ipc-broadcast';
+import { samePath } from '../../../util/same-path';
+import { knownAgents } from '../../app-event-sources';
+import { isNetworkComputer } from '../../annex-agent-call-peers';
+import { bindingTargetOf, connectionEnd } from '../../connection-grants';
 import { appLog } from '../../log-service';
-import type { ScribeTarget } from '../../scribe/event-collector';
-import type { ScribeInactivityAlert } from '../../scribe/inactivity-alerts';
-import { getScribeRuntime, ScribeDisabledError, ScribeNotAllowedError } from '../../scribe/scribe-runtime';
-import {
-  getScribeJudgeEngine,
-  ScribeSynthesisBudgetError,
-  ScribeSynthesisDisabledError,
-  ScribeSynthesisInvalidInputError,
-  ScribeSynthesisNotAllowedError,
-  type ScribeRunBudgetInput,
-} from '../../scribe/scribe-judge';
-import { getScribeCalibrationSummary } from '../../scribe/scribe-synthesis';
-import {
-  getScribeStore,
-  type FindingRouteEvent,
-  type ScribeSearchTier,
-} from '../../scribe/scribe-store';
-import {
-  FINDING_CATEGORIES,
-  FINDING_CONFIDENCES,
-  FINDING_SEVERITIES,
-  FINDING_STATUSES,
-  PROPOSED_CHANGE_TARGETS,
-  SCRIBE_STATUSES,
-  ScribeValidationError,
-  type ScribeFindingCategory,
-  type ScribeFindingConfidence,
-  type ScribeFindingSeverity,
-  type ScribeFindingStatus,
-  type ScribeWakePolicy,
-} from '../../scribe/scribe-types';
-import { callerGrants, checkScribeToolsCaller } from '../grant-check';
-import { isMcpCallerScribe } from '../mcp-call-gate';
+import * as projectStore from '../../project-store';
+import { addScribeNote, MAX_NOTE_CHARS } from '../../scribe/scribe-notes';
+import { extendScribe, listScribes, ScribeError, startScribe, stopScribe, updateScribe } from '../../scribe/scribe-service';
+import { dispatcherMayRead, isLiveScribe, mayWatch, storedScribes } from '../../scribe/scribe-watch';
+import { numberField, objectSchema, stringField, stringListField } from '../input-schema';
+import type { ToolGrantDeclaration } from '../tool-grants';
 import { registerGlobalTool } from '../tool-registry';
+import { errorResult, jsonResult } from '../tool-result';
 import type { McpToolResult } from '../types';
-import { deliverToDispatcher } from './dispatcher-delivery';
 import { McpArgError, optionalNumber, optionalString, requireString } from './validation';
-import { jsonResult } from '../tool-result';
 
-const EVIDENCE_REF_ITEM_SCHEMA = {
-  type: 'object',
-  properties: {
-    eventSeq: { type: 'number', minimum: 0, description: 'Raw event sequence number.' },
-    eventId: { type: 'string', description: 'Event identifier.' },
-    episodeId: { type: 'string', description: 'Episode identifier.' },
-    ts: { type: 'number', minimum: 0, description: 'Timestamp in epoch milliseconds.' },
-    agentId: { type: 'string', description: 'Observed target agent id.' },
-    machineId: { type: 'string', description: 'Observed machine id.' },
-    projectId: { type: 'string', description: 'Observed project id.' },
-    provider: { type: 'string', nullable: true, description: 'Host-stamped provider id.' },
-    model: { type: 'string', nullable: true, description: 'Host-stamped model id.' },
-    effort: { type: 'string', nullable: true, description: 'Host-stamped effort level.' },
-    contextWindow: { type: 'string', nullable: true, description: 'Host-stamped context window choice.' },
-    excerpt: { type: 'string', description: 'Short bounded evidence excerpt.' },
-  },
-};
+const MAX_STALL_MINUTES = 24 * 60;
 
-const PROPOSED_CHANGE_SCHEMA = {
-  type: 'object',
-  properties: {
-    target: {
-      type: 'string',
-      enum: [...PROPOSED_CHANGE_TARGETS],
-      description: 'Area affected by the proposed change.',
-    },
-    summary: { type: 'string', description: 'Concise summary of the proposed change.' },
-    rationale: { type: 'string', description: 'Optional rationale citing supporting evidence.' },
-  },
-  required: ['target', 'summary'],
-};
+type Handler = (callerId: string, args: Record<string, unknown>) => Promise<McpToolResult>;
 
-const COMMON_FILTER_PROPERTIES = {
-  scribeId: { type: 'string', description: 'Filter to a single scribe id.' },
-  targetAgentId: { type: 'string', description: 'Filter to a target agent id.' },
-  machineId: { type: 'string', description: 'Filter to a machine id.' },
-  projectId: { type: 'string', description: 'Filter to a project id.' },
-  provider: { type: 'string', description: 'Filter to a host-stamped provider id.' },
-  model: { type: 'string', description: 'Filter to a host-stamped model id.' },
-  effort: { type: 'string', description: 'Filter to a host-stamped effort level.' },
-  fromTs: { type: 'number', description: 'Minimum timestamp in epoch milliseconds.' },
-  toTs: { type: 'number', description: 'Maximum timestamp in epoch milliseconds.' },
-  query: { type: 'string', description: 'Keyword or quoted-phrase search filter.' },
-  limit: { type: 'number', minimum: 1, maximum: 100, description: 'Maximum items to return (default 20, max 100).' },
-  offset: { type: 'number', minimum: 0, description: 'Pagination offset (default 0).' },
-  maxResponseBytes: { type: 'number', minimum: 256, maximum: 262144, description: 'Maximum UTF-8 payload bytes (default 65536).' },
-};
-
-function errorResult(code: string, message: string): McpToolResult {
-  return jsonResult({ error: { code, message } }, true);
-}
-
-function handleToolError(agentId: string, toolName: string, err: unknown): McpToolResult {
-  if (err instanceof ScribeValidationError) {
-    return jsonResult(err.toJSON(), true);
-  }
-  if (err instanceof McpArgError) {
-    return errorResult('invalid_input', err.message);
-  }
-  if (err instanceof ScribeNotAllowedError) {
-    return errorResult('not_allowed', err.message);
-  }
-  if (err instanceof ScribeDisabledError || err instanceof ScribeSynthesisDisabledError || err instanceof ScribeSynthesisInvalidInputError
-    || err instanceof ScribeSynthesisBudgetError || err instanceof ScribeSynthesisNotAllowedError) {
-    return errorResult(err.code, err.message);
-  }
-  const msg = err instanceof Error ? err.message : String(err);
-  appLog('core:scribe', 'warn', `${toolName} failed`, {
-    meta: { agentId, toolName, errorType: err instanceof Error ? err.name : typeof err },
-  });
-  return errorResult('internal', msg);
-}
-
-/**
- * Default host-side router for new/escalated Scribe findings: delivers a
- * scrubbed, untrusted-data-framed notification to the Dispatcher controller first.
- */
-async function defaultRouteFindingToDispatcher(event: FindingRouteEvent): Promise<boolean> {
-  if (!isDispatcherEnabled()) return false;
-  const dispatcherId = getDispatcherAgentId();
-  if (!dispatcherId || event.callerAgentId === dispatcherId) return false;
-  try {
-    const res = await deliverToDispatcher({
-      senderId: event.callerAgentId ?? 'scribe',
-      targetId: dispatcherId,
-      targetName: 'Dispatcher',
-      text: event.message,
-      routed: [{ text: event.message }],
-      taskId: event.finding.id,
-      submit: true,
-      toolName: 'scribe_emit_finding',
-      args: { findingId: event.finding.id, scribeId: event.finding.scribeId },
-      wakeAsReceiver: true,
-      queueRemoteNews: true,
-    });
-    return res.delivered;
-  } catch {
-    // telemetry-exempt: Dispatcher unavailability must never fail persisted findings
-    return false;
-  }
-}
-
-/**
- * If the caller is a Scribe helper bound to a specific scribe record (and does
- * not hold `agent.observe` on `any`), returns its own `scribeId` so reads and
- * writes cannot cross into another scribe's data.
- */
-async function resolveScopedScribeId(agentId: string): Promise<string | null> {
-  const refusal = checkScribeToolsCaller(agentId);
-  if (refusal) throw new ScribeNotAllowedError(refusal);
-  if (!isMcpCallerScribe(agentId)) return null;
-  const hasAnyObserve = callerGrants(agentId).some(
-    (g) => g.action === 'agent.observe' && g.target.kind === 'any' && g.mode === 'allow',
-  );
-  if (hasAnyObserve) return null;
-  const owned = await getScribeStore().findScribeByHelperAgentId(agentId);
-  return owned ? owned.id : null;
-}
-
-function extractCommonFilters(args: Record<string, unknown>, scopedScribeId: string | null) {
-  const requestedScribeId = optionalString(args, 'scribeId');
-  if (scopedScribeId && requestedScribeId && requestedScribeId !== scopedScribeId) {
-    throw new McpArgError(`Access denied: this scribe is scoped to "${scopedScribeId}".`);
-  }
-  return {
-    scribeId: scopedScribeId ?? requestedScribeId,
-    targetAgentId: optionalString(args, 'targetAgentId'),
-    machineId: optionalString(args, 'machineId'),
-    projectId: optionalString(args, 'projectId'),
-    provider: optionalString(args, 'provider'),
-    model: optionalString(args, 'model'),
-    effort: optionalString(args, 'effort'),
-    fromTs: optionalNumber(args, 'fromTs'),
-    toTs: optionalNumber(args, 'toTs'),
-    query: optionalString(args, 'query'),
-    limit: optionalNumber(args, 'limit'),
-    offset: optionalNumber(args, 'offset'),
-    maxResponseBytes: optionalNumber(args, 'maxResponseBytes'),
-  };
-}
-
-function optionalEnum<T extends string>(
-  args: Record<string, unknown>,
-  key: string,
-  allowed: readonly T[],
-): T | undefined {
-  const val = optionalString(args, key);
-  if (val === undefined) return undefined;
-  if (!(allowed as readonly string[]).includes(val)) {
-    throw new McpArgError(`${key} must be one of ${allowed.join(', ')}`);
-  }
-  return val as T;
-}
-
-function findingFilters(args: Record<string, unknown>) {
-  return {
-    status: optionalEnum<ScribeFindingStatus>(args, 'status', FINDING_STATUSES),
-    severity: optionalEnum<ScribeFindingSeverity>(args, 'severity', FINDING_SEVERITIES),
-    category: optionalEnum<ScribeFindingCategory>(args, 'category', FINDING_CATEGORIES),
-    confidence: optionalEnum<ScribeFindingConfidence>(args, 'confidence', FINDING_CONFIDENCES),
-  };
-}
-
-/** A Scribe bound to its own record writes only there. */
-function requireOwnScribe(args: Record<string, unknown>, scopedScribeId: string | null, does: string): void {
-  const requestedId = requireString(args, 'scribeId');
-  if (scopedScribeId && requestedId !== scopedScribeId) {
-    throw new ScribeNotAllowedError(`This scribe may only ${does} "${scopedScribeId}".`);
-  }
-}
-
-/** The evidence filters the summary and judge tools share. `helperEvals` says what including them adds. */
-function evidenceFilterProperties(helperEvals: string) {
-  return {
-    scribeIds: { type: 'array', items: { type: 'string' }, description: 'Optional list of scribe ids to include.' },
-    projectId: { type: 'string', description: 'Optional project filter.' },
-    targetAgentId: { type: 'string', description: 'Optional target agent filter.' },
-    machineId: { type: 'string', description: 'Optional machine filter.' },
-    fromTs: { type: 'number', description: 'Optional minimum timestamp (epoch ms).' },
-    toTs: { type: 'number', description: 'Optional maximum timestamp (epoch ms).' },
-    includeHelperEvals: { type: 'boolean', description: `Optional: include ${helperEvals} (default false).` },
-    taskProfile: { type: 'string', enum: [...HELPER_TASK_PROFILES], description: 'Optional helper task profile filter when includeHelperEvals is true.' },
-  };
-}
-
-function evidenceFilters(args: Record<string, unknown>) {
-  const scribeIds = Array.isArray(args.scribeIds)
-    ? args.scribeIds.filter((s): s is string => typeof s === 'string' && s.trim().length > 0)
-    : [];
-  return {
-    ...(scribeIds.length > 0 ? { scribeIds } : {}),
-    projectId: optionalString(args, 'projectId'),
-    targetAgentId: optionalString(args, 'targetAgentId'),
-    machineId: optionalString(args, 'machineId'),
-    fromTs: optionalNumber(args, 'fromTs'),
-    toTs: optionalNumber(args, 'toTs'),
-    ...(args.includeHelperEvals === true ? { includeHelperEvals: true } : {}),
-    ...(args.taskProfile !== undefined ? { taskProfile: optionalEnum(args, 'taskProfile', HELPER_TASK_PROFILES) } : {}),
-  };
-}
-
-const SCRIBE_TARGET_ITEM_SCHEMA = {
-  type: 'object',
-  properties: {
-    kind: { type: 'string', enum: ['all_readable', 'agent', 'project', 'machine'], description: 'Target kind.' },
-    agentId: { type: 'string', description: 'Agent id (required when kind is agent).' },
-    projectId: { type: 'string', description: 'Project id (required when kind is project).' },
-    machineId: { type: 'string', description: 'Optional machine fingerprint (required when kind is machine).' },
-  },
-  required: ['kind'],
-};
-
-const SCRIBE_WAKE_POLICY_SCHEMA = {
-  type: 'object',
-  properties: {
-    mode: { type: 'string', enum: ['coalesce', 'interval'], description: 'Batched event wake (coalesce) or periodic check (interval).' },
-    coalesceSeconds: { type: 'number', minimum: 10, maximum: 600, description: 'Coalesce window in seconds (10-600).' },
-    maxQuietMinutes: { type: 'number', minimum: 1, maximum: 1440, description: 'Optional periodic check or heartbeat interval in minutes.' },
-    throttle: {
-      type: 'object',
-      properties: {
-        maxRuns: { type: 'number', minimum: 1, maximum: 60, description: 'Maximum passes per sliding window.' },
-        perMinutes: { type: 'number', minimum: 1, maximum: 10080, description: 'Sliding window length in minutes.' },
-      },
-      required: ['maxRuns', 'perMinutes'],
-    },
-  },
-  required: ['mode'],
-};
-
-const SCRIBE_INACTIVITY_ALERT_ITEM_SCHEMA = {
-  type: 'object',
-  properties: {
-    id: { type: 'string', description: 'Unique alert id within this scribe.' },
-    kind: { type: 'string', enum: ['no_progress', 'waiting_input', 'queue_unpicked'], description: 'Inactivity condition kind.' },
-    thresholdMinutes: { type: 'number', minimum: 1, maximum: 10080, description: 'Minutes before alerting the Dispatcher.' },
-    notifyOnHostOffline: { type: 'boolean', description: 'Emit a distinct host_offline notice when a remote target host goes offline.' },
-  },
-  required: ['id', 'kind', 'thresholdMinutes'],
-};
-
-function parseTargetsArg(raw: unknown): ScribeTarget[] {
-  if (!Array.isArray(raw) || raw.length === 0) {
-    throw new McpArgError('targets must be a non-empty array of ScribeTarget objects.');
-  }
-  const out: ScribeTarget[] = [];
-  for (const item of raw) {
-    if (!item || typeof item !== 'object') throw new McpArgError('Each target must be an object.');
-    const obj = item as Record<string, unknown>;
-    const kind = obj.kind;
-    const machineId = typeof obj.machineId === 'string' && obj.machineId.trim() ? obj.machineId.trim() : undefined;
-    if (kind === 'all_readable') {
-      out.push(machineId ? { kind: 'all_readable', machineId } : { kind: 'all_readable' });
-    } else if (kind === 'machine') {
-      if (!machineId) throw new McpArgError('machine target requires machineId.');
-      out.push({ kind: 'machine', machineId });
-    } else if (kind === 'agent') {
-      if (typeof obj.agentId !== 'string' || !obj.agentId.trim()) throw new McpArgError('agent target requires agentId.');
-      out.push(machineId ? { kind: 'agent', agentId: obj.agentId.trim(), machineId } : { kind: 'agent', agentId: obj.agentId.trim() });
-    } else if (kind === 'project') {
-      if (typeof obj.projectId !== 'string' || !obj.projectId.trim()) throw new McpArgError('project target requires projectId.');
-      out.push(machineId ? { kind: 'project', projectId: obj.projectId.trim(), machineId } : { kind: 'project', projectId: obj.projectId.trim() });
-    } else {
-      throw new McpArgError(`Invalid target kind "${String(kind)}".`);
-    }
-  }
-  return out;
-}
-
-function parseInactivityAlertsArg(raw: unknown): ScribeInactivityAlert[] | undefined {
-  if (raw === undefined) return undefined;
-  if (!Array.isArray(raw)) throw new McpArgError('inactivityAlerts must be an array.');
-  const out: ScribeInactivityAlert[] = [];
-  for (const item of raw) {
-    if (!item || typeof item !== 'object') throw new McpArgError('Each inactivity alert must be an object.');
-    const obj = item as Record<string, unknown>;
-    if (typeof obj.id !== 'string' || !obj.id.trim()) throw new McpArgError('inactivityAlerts[].id must be a non-empty string.');
-    if (obj.kind !== 'no_progress' && obj.kind !== 'waiting_input' && obj.kind !== 'queue_unpicked') {
-      throw new McpArgError('inactivityAlerts[].kind must be no_progress, waiting_input, or queue_unpicked.');
-    }
-    if (typeof obj.thresholdMinutes !== 'number' || !Number.isFinite(obj.thresholdMinutes) || obj.thresholdMinutes <= 0) {
-      throw new McpArgError('inactivityAlerts[].thresholdMinutes must be a positive number.');
-    }
-    out.push({
-      id: obj.id.trim(),
-      kind: obj.kind,
-      thresholdMinutes: obj.thresholdMinutes,
-      ...(typeof obj.notifyOnHostOffline === 'boolean' ? { notifyOnHostOffline: obj.notifyOnHostOffline } : {}),
-    });
-  }
-  return out;
-}
-
-/** What `start_scribe` and `update_scribe` both take. */
-function planArgs(args: Record<string, unknown>) {
-  return {
-    goals: Array.isArray(args.goals) ? args.goals.filter((g): g is string => typeof g === 'string') : undefined,
-    wakePolicy: args.wakePolicy && typeof args.wakePolicy === 'object' ? (args.wakePolicy as ScribeWakePolicy) : undefined,
-    inactivityAlerts: parseInactivityAlertsArg(args.inactivityAlerts),
-  };
-}
-
-const JUDGE_BUDGET_SCHEMA = {
-  type: 'object',
-  properties: {
-    maxDurationMs: {
-      type: 'number',
-      minimum: 10000,
-      description: 'Wall-clock budget cap in milliseconds.',
-    },
-    maxTokens: {
-      type: 'number',
-      minimum: 1000,
-      description: 'Live cumulative token budget cap enforced on usage events.',
-    },
-  },
-};
-
-const SHADOW_CANDIDATE_SCHEMA = {
-  type: 'object',
-  properties: {
-    provider: { type: 'string', description: 'Candidate provider id.' },
-    model: { type: 'string', description: 'Candidate model id.' },
-    effort: { type: 'string', nullable: true, description: 'Optional candidate effort level.' },
-  },
-  required: ['provider', 'model'],
-};
-
-function parseBudgetArg(raw: unknown): ScribeRunBudgetInput | undefined {
-  if (raw === undefined) return undefined;
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
-    throw new McpArgError('budget must be an object with optional maxDurationMs and maxTokens.');
-  }
-  const obj = raw as Record<string, unknown>;
-  return {
-    maxDurationMs: optionalNumber(obj, 'maxDurationMs'),
-    maxTokens: optionalNumber(obj, 'maxTokens'),
-  };
-}
-
-function parseShadowCandidateArg(raw: unknown, label: string) {
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
-    throw new McpArgError(`${label} must be an object with provider and model.`);
-  }
-  const obj = raw as Record<string, unknown>;
-  const provider = requireString(obj, 'provider');
-  const model = requireString(obj, 'model');
-  const effort = obj.effort === null ? null : optionalString(obj, 'effort');
-  return {
-    provider,
-    model,
-    ...(effort !== undefined ? { effort } : {}),
-  };
-}
-
-function judgeRequest(agentId: string, args: Record<string, unknown>) {
-  return {
-    // Host always stamps initiator; never read or trust any model-supplied initiatedBy argument.
-    initiator: 'mcp_agent' as const,
-    callerAgentId: agentId,
-    filters: evidenceFilters(args),
-    preferredProvider: optionalString(args, 'preferredProvider'),
-    budget: parseBudgetArg(args.budget),
-  };
-}
-
-type Definition = Parameters<typeof registerGlobalTool>[1];
-type Access = Parameters<typeof registerGlobalTool>[3];
-type Run<Scope extends unknown[] = []> = (agentId: string, args: Record<string, unknown>, ...scope: Scope) => Promise<unknown>;
-
-/** Register a Scribe tool. `run` gives the value to answer with; whatever it throws is reported by its code. */
-function registerScribeTool(name: string, definition: Definition, access: Access, run: Run): void {
-  registerGlobalTool(name, definition, async (agentId, args) => {
+/** `handler`, answering what it throws. */
+function answered(tool: string, handler: Handler): Handler {
+  return async (callerId, args) => {
     try {
-      return jsonResult(await run(agentId, args));
+      return await handler(callerId, args);
     } catch (err) {
-      // telemetry-exempt: validation, permission and runtime errors are returned as structured MCP results; the rest is logged there
-      return handleToolError(agentId, name, err);
+      // telemetry-exempt: returned to the calling agent; anything unexpected is logged here
+      if (!(err instanceof ScribeError || err instanceof McpArgError)) {
+        appLog('core:scribe', 'warn', `${tool} failed`, { meta: { agentId: callerId, error: errorText(err) } });
+      }
+      return errorResult(errorText(err));
     }
-  }, access);
+  };
 }
+
+// ── Reading what to watch ───────────────────────────────────────────────────
+
+function listArg(args: Record<string, unknown>, key: string): string[] | undefined {
+  const value = args[key];
+  if (value === undefined || value === null) return undefined;
+  if (!Array.isArray(value) || value.some((item) => typeof item !== 'string' || !item.trim())) throw new McpArgError(`${key} must be a list of ids or names`);
+  return [...new Set((value as string[]).map((item) => item.trim()))];
+}
+
+/** The one of `items` a reference names, by id or name. Its name must fit only one. */
+function pick<T extends { id: string; name?: string }>(items: readonly T[], ref: string, what: string): T {
+  const byId = items.find((item) => item.id === ref);
+  if (byId) return byId;
+  const exact = items.filter((item) => item.name === ref);
+  const found = exact.length ? exact : items.filter((item) => item.name?.toLowerCase() === ref.toLowerCase());
+  if (found.length === 1) return found[0];
+  throw new McpArgError(found.length ? `More than one ${what} is named "${ref}". Use an id: ${found.map((item) => item.id).join(', ')}.` : `There is no ${what} "${ref}" you can have watched.`);
+}
+
+function agentIds(refs: readonly string[]): string[] {
+  const agents = [...knownAgents()].flatMap(([id, agent]) => (mayWatch(id, agent) ? [{ id, name: agent.name }] : []));
+  return [...new Set(refs.map((ref) => pick(agents, ref, 'agent').id))];
+}
+
+async function projectIds(refs: readonly string[]): Promise<string[]> {
+  const projects = (await projectStore.list()).filter((p) => dispatcherMayRead('project.read', { kind: 'project', projectPath: p.path }));
+  return [...new Set(refs.map((ref) => (
+    projects.find((p) => samePath(p.path, ref)) ?? pick(projects.map((p) => ({ id: p.id, name: p.displayName || p.name })), ref, 'project')).id))];
+}
+
+function remoteAgents(refs: readonly string[]): string[] {
+  return [...new Set(refs.map((ref) => {
+    const end = connectionEnd(ref);
+    if (!end.machineId) throw new McpArgError(`"${ref}" is on this computer. Name it in agents.`);
+    if (!isNetworkComputer(end.machineId)) throw new McpArgError(`The computer of "${ref}" is not in this Annex Network.`);
+    return bindingTargetOf(end);
+  }))];
+}
+
+function minutesArg(args: Record<string, unknown>, key: string, min: number, max: number): number | undefined {
+  const value = optionalNumber(args, key);
+  if (value !== undefined && !(Number.isInteger(value) && value >= min && value <= max)) throw new McpArgError(`${key} must be a whole number from ${min} to ${max}`);
+  return value;
+}
+
+function textArg(args: Record<string, unknown>, key: 'title' | 'brief', max: number): string | undefined {
+  const value = optionalString(args, key)?.trim();
+  if (value && value.length > max) throw new McpArgError(`${key} can have at most ${max} characters`);
+  return value || undefined;
+}
+
+/** The parts of a watch the call gives, checked. What it leaves out is left out. */
+async function readWatch(args: Record<string, unknown>): Promise<Partial<ScribeWatch>> {
+  const [agents, projects, remote] = [listArg(args, 'agents'), listArg(args, 'projects'), listArg(args, 'remoteAgents')];
+  if ((agents?.length ?? 0) + (projects?.length ?? 0) + (remote?.length ?? 0) > MAX_SCRIBE_TARGETS) throw new McpArgError(`A Scribe can watch at most ${MAX_SCRIBE_TARGETS} agents and projects`);
+  const title = textArg(args, 'title', MAX_SCRIBE_TITLE_CHARS)?.replace(/\s+/g, ' ');
+  const brief = textArg(args, 'brief', MAX_SCRIBE_BRIEF_CHARS);
+  const wakeMinutes = SCRIBE_WAKE_MINUTES.find((minutes) => minutes === args.wakeMinutes);
+  if (args.wakeMinutes !== undefined && !wakeMinutes) throw new McpArgError(`wakeMinutes must be one of: ${SCRIBE_WAKE_MINUTES.join(', ')}`);
+  const stallMinutes = minutesArg(args, 'stallMinutes', 0, MAX_STALL_MINUTES);
+  return {
+    ...(title && { title }), ...(brief && { brief }), ...(wakeMinutes && { wakeMinutes }),
+    ...(stallMinutes !== undefined && { stallMinutes }),
+    ...(agents && { agentIds: agentIds(agents) }),
+    ...(projects && { projectIds: await projectIds(projects) }),
+    ...(remote && { remoteAgents: remoteAgents(remote) }),
+  };
+}
+
+// ── The tools ───────────────────────────────────────────────────────────────
+
+const WATCH_FIELDS = {
+  title: stringField('A short name for the Scribe.'),
+  brief: stringField('What to look for, and what is worth telling you at once.'),
+  agents: stringListField('Agents on this computer to watch, by id or unique name.'),
+  projects: stringListField('Projects to watch, by id, name or path: every agent in them, new ones too.'),
+  remoteAgents: stringListField('Agents on paired computers to watch, as agentId@machine. This connects the Scribe to them for reading; the other computer checks each read.'),
+  wakeMinutes: { type: 'number', enum: SCRIBE_WAKE_MINUTES, description: `Minutes between its checks. Default ${DEFAULT_SCRIBE_WAKE_MINUTES}.` },
+  stallMinutes: numberField('Tell you when a watched agent makes no progress for this many minutes, even if the Scribe itself hangs. On a paired computer: when it waits that long for an answer or a permission. 0 or left out: no alerts.', { minimum: 0, maximum: MAX_STALL_MINUTES }),
+};
+const SCRIBE_ID = stringField('The Scribe’s id, from start_scribe or list_scribes.');
+
+const OBSERVE: ToolGrantDeclaration = { actions: ['agent.observe'], target: 'app' };
+/** What the caller needs on everything it names: to read it itself, and for another computer's agent also to connect to it. */
+const WATCHED: readonly ToolGrantDeclaration[] = [
+  OBSERVE,
+  { actions: ['agent.read'], target: 'agent_arg', allowRemote: true, strictTargets: true, ifArgs: ['agents', 'remoteAgents'], from: { args: ['agents', 'remoteAgents'], names: 'registered' } },
+  { actions: ['project.read'], target: 'project_arg', ifArgs: ['projects'], from: { args: ['projects'] } },
+  { actions: ['connection.manage'], target: 'agent_arg', allowRemote: true, ifArgs: ['remoteAgents'], from: { args: ['remoteAgents'], names: 'registered' } },
+];
 
 export function registerScribeTools(): void {
-  const OBSERVE_APP_GRANT = { actions: ['agent.observe'] as const, target: 'app' as const };
-  // Autonomous Scribe passes require `agent.create` on `my_helpers` to be Allow;
-  // handle `Ask first` inside the tool so it refuses cleanly up front instead of
-  // raising a dead-end approval prompt that background passes would still refuse.
-  const CREATE_HELPER_GRANT = { actions: ['agent.create'] as const, target: 'my_helpers' as const, askHandledByTool: true as const };
+  registerGlobalTool('start_scribe', {
+    description:
+      'Start a Scribe: a helper of yours that watches agents for a set time, takes notes and tells you what matters. It can only read. ' +
+      'It counts toward your helper limit and starts like start_helper does. Not for work that changes anything: use start_helper.',
+    inputSchema: objectSchema({
+      ...WATCH_FIELDS,
+      durationMinutes: numberField(`How long it runs. Default ${DEFAULT_SCRIBE_DURATION_MINUTES}, at most ${MAX_SCRIBE_DURATION_MINUTES} (7 days).`, { minimum: 5, maximum: MAX_SCRIBE_DURATION_MINUTES }),
+      provider: stringField('The CLI it runs on, or "auto". Left out: chosen as for an easy task.'),
+    }, ['title', 'brief']),
+  }, answered('start_scribe', async (callerId, args) => {
+    const watch = await readWatch(args);
+    const { title, brief, agentIds: agents = [], projectIds: projects = [], remoteAgents: remote = [], wakeMinutes = DEFAULT_SCRIBE_WAKE_MINUTES, stallMinutes } = watch;
+    if (!title || !brief) throw new McpArgError('title and brief are required');
+    if (!agents.length && !projects.length && !remote.length) throw new McpArgError('Name at least one of agents, projects or remoteAgents to watch');
+    return startScribe(callerId, {
+      title, brief, agentIds: agents, projectIds: projects, remoteAgents: remote, wakeMinutes, ...(stallMinutes && { stallMinutes }),
+      durationMinutes: minutesArg(args, 'durationMinutes', 5, MAX_SCRIBE_DURATION_MINUTES) ?? DEFAULT_SCRIBE_DURATION_MINUTES,
+    }, optionalString(args, 'provider'));
+  }), { group: 'dispatcher', grant: [...WATCHED, { actions: ['agent.create'], target: 'my_helpers', askHandledByTool: true }] });
 
-  /** A tool over recorded data. A Scribe with its own record gets that record's id as `scopedScribeId`, before its arguments are read. */
-  const dataTool = (name: string, definition: Definition, run: Run<[scopedScribeId: string | null]>) =>
-    registerScribeTool(name, definition, { grant: OBSERVE_APP_GRANT }, async (agentId, args) => run(agentId, args, await resolveScopedScribeId(agentId)));
-  /** A tool only the Dispatcher controller has. */
-  const dispatcherTool = (name: string, grant: Access['grant'], definition: Definition, run: Run) =>
-    registerScribeTool(name, definition, { group: 'dispatcher', grant }, run);
+  registerGlobalTool('update_scribe', {
+    description: 'Change a running Scribe of yours. Give only what changes; a list replaces the one it had.',
+    inputSchema: objectSchema({ scribeId: SCRIBE_ID, ...WATCH_FIELDS }, ['scribeId']),
+  }, answered('update_scribe', async (callerId, args) => jsonResult(await updateScribe(callerId, requireString(args, 'scribeId'), await readWatch(args)))),
+  { group: 'dispatcher', grant: WATCHED });
 
-  // Ensure the default singleton routes new/escalated findings to the Dispatcher controller first.
-  getScribeStore().setFindingRouter(defaultRouteFindingToDispatcher);
+  registerGlobalTool('extend_scribe', {
+    description: 'Give a running Scribe of yours more time, up to 7 days from now.',
+    inputSchema: objectSchema({ scribeId: SCRIBE_ID, addMinutes: numberField('Minutes to add.', { minimum: 1, maximum: MAX_SCRIBE_DURATION_MINUTES }) }, ['scribeId', 'addMinutes']),
+  }, answered('extend_scribe', async (callerId, args) => {
+    const addMinutes = minutesArg(args, 'addMinutes', 1, MAX_SCRIBE_DURATION_MINUTES);
+    if (!addMinutes) throw new McpArgError('addMinutes is required');
+    return jsonResult(await extendScribe(callerId, requireString(args, 'scribeId'), addMinutes));
+  }), { group: 'dispatcher', grant: OBSERVE });
 
-  dataTool('scribe_record_episode',
-    {
-      description:
-        'Record a schema-validated Scribe observation episode for a pass. Host stamps timestamp and spend, ' +
-        'scrubs secrets automatically, advances the scribe cursor, and enforces bounded episode retention.',
-      inputSchema: {
-        type: 'object',
-        properties: {
-          schemaVersion: { type: 'number', minimum: 1, description: 'Episode schema version (must be 1).' },
-          scribeId: { type: 'string', description: 'Target scribe identifier.' },
-          pass: { type: 'number', minimum: 1, description: 'Positive pass number.' },
-          cursorFrom: { type: 'number', minimum: 0, description: 'Starting raw event cursor sequence.' },
-          cursorTo: { type: 'number', minimum: 0, description: 'Ending raw event cursor sequence (>= cursorFrom).' },
-          summary: { type: 'string', description: 'Concise summary of observed activity in this pass.' },
-          observedCounts: {
-            type: 'object',
-            description: 'Structured numeric counts observed during the pass (all values must be non-negative numbers).',
-            properties: {
-              events: { type: 'number', minimum: 0, description: 'Total raw events processed.' },
-              turns: { type: 'number', minimum: 0, description: 'Completed turns observed.' },
-              failures: { type: 'number', minimum: 0, description: 'Failed turns or tool errors observed.' },
-              waiting: { type: 'number', minimum: 0, description: 'Waiting interactions observed.' },
-              errors: { type: 'number', minimum: 0, description: 'Agent errors observed.' },
-              snapshots: { type: 'number', minimum: 0, description: 'Helper snapshots observed.' },
-            },
-            additionalProperties: true,
-          },
-          openThreads: {
-            type: 'array',
-            items: { type: 'string' },
-            description: 'Open threads or hypotheses to carry into the next pass.',
-          },
-          evidenceRefs: {
-            type: 'array',
-            items: EVIDENCE_REF_ITEM_SCHEMA,
-            description: 'Structured references to raw events or episodes supporting this pass.',
-          },
-          findingIds: {
-            type: 'array',
-            items: { type: 'string' },
-            description: 'Finding ids created or updated during this pass.',
-          },
-          workingNotes: {
-            type: 'string',
-            description: 'Optional bounded working notes persisted for the next pass.',
-          },
-        },
-        required: [
-          'schemaVersion',
-          'scribeId',
-          'pass',
-          'cursorFrom',
-          'cursorTo',
-          'summary',
-          'observedCounts',
-          'openThreads',
-          'evidenceRefs',
-          'findingIds',
-        ],
-      },
-    },
-    async (agentId, args, scopedScribeId) => {
-      requireOwnScribe(args, scopedScribeId, 'record episodes for');
-      return { episode: await getScribeStore().recordEpisode(args) };
-    },
-  );
+  registerGlobalTool('stop_scribe', {
+    description: 'Stop a Scribe of yours now. Its alerts and connections go with it; its notes stay.',
+    inputSchema: objectSchema({ scribeId: SCRIBE_ID }, ['scribeId']),
+  }, answered('stop_scribe', async (callerId, args) => {
+    const { removed } = await stopScribe(requireString(args, 'scribeId'), callerId);
+    return jsonResult({ state: 'stopped', ...(!removed && { note: 'Its agent could not be removed yet. Clubhouse tries again every minute.' }) });
+  }), { group: 'dispatcher', grant: OBSERVE });
 
-  dataTool('scribe_emit_finding',
-    {
-      description:
-        'Persist a schema-validated Scribe finding with evidence references, sample size, and optional dedup signatureKey. ' +
-        'Secrets are scrubbed automatically; new or escalated findings route to the Dispatcher first.',
-      inputSchema: {
-        type: 'object',
-        properties: {
-          scribeId: { type: 'string', description: 'Owning scribe identifier.' },
-          signatureKey: { type: 'string', description: 'Optional normalized key for deduplication and suppression.' },
-          severity: { type: 'string', enum: [...FINDING_SEVERITIES], description: 'Finding severity: info, warning, or attention.' },
-          category: { type: 'string', enum: [...FINDING_CATEGORIES], description: 'Finding category.' },
-          confidence: { type: 'string', enum: [...FINDING_CONFIDENCES], description: 'Epistemic confidence: confirmed or hypothesis.' },
-          sampleSize: { type: 'number', minimum: 1, description: 'Sample size n (>= 1).' },
-          title: { type: 'string', description: 'Short finding headline.' },
-          summary: { type: 'string', description: 'Evidence-backed finding summary.' },
-          evidenceRefs: {
-            type: 'array',
-            minItems: 1,
-            items: EVIDENCE_REF_ITEM_SCHEMA,
-            description: 'At least one structured evidence reference.',
-          },
-          proposedChange: PROPOSED_CHANGE_SCHEMA,
-          relatedFindingIds: {
-            type: 'array',
-            items: { type: 'string' },
-            description: 'Optional related finding ids.',
-          },
-          materialNewEvidence: {
-            type: 'boolean',
-            description: 'Set true only when material new evidence justifies reopening a dismissed signature.',
-          },
-        },
-        required: ['scribeId', 'severity', 'category', 'confidence', 'sampleSize', 'title', 'summary', 'evidenceRefs'],
-      },
-    },
-    async (agentId, args, scopedScribeId) => {
-      requireOwnScribe(args, scopedScribeId, 'emit findings for');
-      return await getScribeStore().emitFinding(args, { callerAgentId: agentId });
-    },
-  );
+  registerGlobalTool('list_scribes', {
+    description: 'List your running Scribes: what each watches, when it ends, and the file its notes are in.',
+    inputSchema: objectSchema({}),
+  }, answered('list_scribes', async () => jsonResult({ scribes: await listScribes() })), { group: 'dispatcher', grant: OBSERVE });
 
-  dataTool('scribe_update_finding',
-    {
-      description:
-        'Update an existing Scribe finding status, severity, confidence, recurrence, evidence, or append-only correction. ' +
-        'Original title and summary are immutable; append corrections instead.',
-      inputSchema: {
-        type: 'object',
-        properties: {
-          findingId: { type: 'string', description: 'Target finding identifier.' },
-          status: { type: 'string', enum: [...FINDING_STATUSES], description: 'Updated finding status: open, closed, or dismissed.' },
-          severity: { type: 'string', enum: [...FINDING_SEVERITIES], description: 'Updated finding severity.' },
-          confidence: { type: 'string', enum: [...FINDING_CONFIDENCES], description: 'Updated confidence level.' },
-          addSampleSize: { type: 'number', minimum: 1, description: 'Additional sample count to add.' },
-          incrementRecurrence: { type: 'boolean', description: 'Increment recurrenceCount by 1.' },
-          addEvidenceRefs: {
-            type: 'array',
-            items: EVIDENCE_REF_ITEM_SCHEMA,
-            description: 'Additional structured evidence references to append.',
-          },
-          addRelatedFindingIds: {
-            type: 'array',
-            items: { type: 'string' },
-            description: 'Additional related finding ids to link.',
-          },
-          proposedChange: PROPOSED_CHANGE_SCHEMA,
-          correction: { type: 'string', description: 'Append-only correction note (never overwrites original summary).' },
-        },
-        required: ['findingId'],
-      },
-    },
-    async (agentId, args, scopedScribeId) => {
-      const findingId = requireString(args, 'findingId');
-      if (scopedScribeId) {
-        const existing = await getScribeStore().getFinding(findingId);
-        if (!existing || existing.scribeId !== scopedScribeId) {
-          throw new ScribeNotAllowedError(`This scribe may only update findings belonging to "${scopedScribeId}".`);
-        }
-      }
-      return await getScribeStore().updateFinding(args, { callerAgentId: agentId });
-    },
-  );
-
-  dataTool('scribe_search',
-    {
-      description:
-        'Search Scribe findings, episodes, and raw events on demand with bounded paginated excerpts and filters. ' +
-        'Requires agent.observe permission.',
-      inputSchema: {
-        type: 'object',
-        properties: {
-          ...COMMON_FILTER_PROPERTIES,
-          tiers: {
-            type: 'array',
-            items: { type: 'string', enum: ['raw', 'episodes', 'findings'] },
-            description: 'Optional subset of tiers to search (default: all three).',
-          },
-          status: { type: 'string', enum: [...FINDING_STATUSES], description: 'Filter findings by status.' },
-          severity: { type: 'string', enum: [...FINDING_SEVERITIES], description: 'Filter findings by severity.' },
-          category: { type: 'string', enum: [...FINDING_CATEGORIES], description: 'Filter findings by category.' },
-          confidence: { type: 'string', enum: [...FINDING_CONFIDENCES], description: 'Filter findings by confidence.' },
-        },
-      },
-    },
-    async (agentId, args, scopedScribeId) => {
-      const base = extractCommonFilters(args, scopedScribeId);
-      let tiers: ScribeSearchTier[] | undefined;
-      if (args.tiers !== undefined) {
-        if (!Array.isArray(args.tiers)) throw new McpArgError('tiers must be an array');
-        tiers = args.tiers.map((item) => {
-          if (item !== 'raw' && item !== 'episodes' && item !== 'findings') {
-            throw new McpArgError('tiers entries must be raw, episodes, or findings');
-          }
-          return item;
-        });
-      }
-      return await getScribeStore().search({
-        ...base,
-        ...(tiers ? { tiers } : {}),
-        ...findingFilters(args),
-      });
-    },
-  );
-
-  dataTool('scribe_read_raw',
-    {
-      description:
-        'Read paginated, size-capped raw Scribe events and snapshots on demand with optional sequence, metadata, time, and keyword filters.',
-      inputSchema: {
-        type: 'object',
-        properties: {
-          ...COMMON_FILTER_PROPERTIES,
-          afterSeq: { type: 'number', minimum: 0, description: 'Return only raw events with sequence > afterSeq.' },
-        },
-      },
-    },
-    async (agentId, args, scopedScribeId) => {
-      const base = extractCommonFilters(args, scopedScribeId);
-      const afterSeq = optionalNumber(args, 'afterSeq');
-      return await getScribeStore().readRaw({
-        ...base,
-        ...(afterSeq !== undefined ? { afterSeq } : {}),
-      });
-    },
-  );
-
-  dataTool('scribe_read_episodes',
-    {
-      description:
-        'Read paginated, size-capped Scribe episodes on demand with optional metadata, time, and keyword filters.',
-      inputSchema: {
-        type: 'object',
-        properties: {
-          ...COMMON_FILTER_PROPERTIES,
-          order: { type: 'string', enum: ['asc', 'desc'], description: 'Sort order by timestamp (default desc).' },
-        },
-      },
-    },
-    async (agentId, args, scopedScribeId) => {
-      const base = extractCommonFilters(args, scopedScribeId);
-      const order = optionalEnum(args, 'order', ['asc', 'desc'] as const);
-      return await getScribeStore().readEpisodes({
-        ...base,
-        ...(order ? { order } : {}),
-      });
-    },
-  );
-
-  dataTool('scribe_list_findings',
-    {
-      description:
-        'List persistent Scribe findings with pagination, size caps, and status, severity, category, confidence, metadata, and keyword filters.',
-      inputSchema: {
-        type: 'object',
-        properties: {
-          ...COMMON_FILTER_PROPERTIES,
-          status: { type: 'string', enum: [...FINDING_STATUSES], description: 'Filter by finding status.' },
-          severity: { type: 'string', enum: [...FINDING_SEVERITIES], description: 'Filter by finding severity.' },
-          category: { type: 'string', enum: [...FINDING_CATEGORIES], description: 'Filter by finding category.' },
-          confidence: { type: 'string', enum: [...FINDING_CONFIDENCES], description: 'Filter by finding confidence.' },
-        },
-      },
-    },
-    (agentId, args, scopedScribeId) => getScribeStore().listFindings({
-      ...extractCommonFilters(args, scopedScribeId),
-      ...findingFilters(args),
-    }),
-  );
-
-  // ── Dispatcher Controller Lifecycle Tools (#4755) ──────────────────────────
-
-  dispatcherTool('start_scribe', [OBSERVE_APP_GRANT, CREATE_HELPER_GRANT],
-    {
-      description:
-        'Start a time-bounded, observe-only Scribe watching target agents, projects, or machines. ' +
-        'Runs on a lightweight minimum-level Auto helper woken by a host-owned hidden wake Action with fresh context on every pass.',
-      inputSchema: {
-        type: 'object',
-        properties: {
-          id: { type: 'string', description: 'Optional safe scribe identifier (generated when omitted).' },
-          title: { type: 'string', description: 'Short human-readable label for the Scribe card.' },
-          brief: { type: 'string', description: 'Free-form observation brief ("watching X, optionally looking for Y").' },
-          goals: { type: 'array', items: { type: 'string' }, description: 'Optional focus items or hypotheses to track.' },
-          targets: { type: 'array', items: SCRIBE_TARGET_ITEM_SCHEMA, minItems: 1, description: 'Watched targets.' },
-          expiresAt: { type: 'string', description: 'Required finite ISO 8601 expiry timestamp (at most 7 days ahead).' },
-          wakePolicy: SCRIBE_WAKE_POLICY_SCHEMA,
-          inactivityAlerts: { type: 'array', items: SCRIBE_INACTIVITY_ALERT_ITEM_SCHEMA, description: 'Optional host-owned deterministic inactivity alerts.' },
-          provider: { type: 'string', description: 'Optional provider override (resolved at minimum Auto level).' },
-          createdBy: { type: 'string', enum: ['user', 'dispatcher'], description: 'Whether requested by the user or started proactively.' },
-        },
-        required: ['brief', 'targets', 'expiresAt'],
-      },
-    },
-    (agentId, args) => getScribeRuntime().startScribe({
-      id: optionalString(args, 'id'),
-      title: optionalString(args, 'title'),
-      brief: requireString(args, 'brief'),
-      targets: parseTargetsArg(args.targets),
-      expiresAt: requireString(args, 'expiresAt'),
-      ...planArgs(args),
-      provider: optionalString(args, 'provider'),
-      createdBy: optionalEnum(args, 'createdBy', ['user', 'dispatcher'] as const),
-      callerAgentId: agentId,
-    }),
-  );
-
-  dispatcherTool('update_scribe', [OBSERVE_APP_GRANT, CREATE_HELPER_GRANT],
-    {
-      description: 'Update an active or paused Scribe brief, goals, expiry, wake policy, or inactivity alerts.',
-      inputSchema: {
-        type: 'object',
-        properties: {
-          scribeId: { type: 'string', description: 'Scribe identifier.' },
-          title: { type: 'string', description: 'Updated short title.' },
-          brief: { type: 'string', description: 'Updated observation brief.' },
-          goals: { type: 'array', items: { type: 'string' }, description: 'Updated goals list.' },
-          expiresAt: { type: 'string', description: 'Updated finite ISO 8601 expiry timestamp.' },
-          wakePolicy: SCRIBE_WAKE_POLICY_SCHEMA,
-          inactivityAlerts: { type: 'array', items: SCRIBE_INACTIVITY_ALERT_ITEM_SCHEMA, description: 'Updated inactivity alerts.' },
-        },
-        required: ['scribeId'],
-      },
-    },
-    (agentId, args) => getScribeRuntime().updateScribe(requireString(args, 'scribeId'), {
-      title: optionalString(args, 'title'),
-      brief: optionalString(args, 'brief'),
-      expiresAt: optionalString(args, 'expiresAt'),
-      ...planArgs(args),
-      callerAgentId: agentId,
-    }),
-  );
-
-  dispatcherTool('extend_scribe', [OBSERVE_APP_GRANT, CREATE_HELPER_GRANT],
-    {
-      description: 'Extend a running Scribe expiry by a new ISO 8601 timestamp or additional minutes (capped at 7 days from now).',
-      inputSchema: {
-        type: 'object',
-        properties: {
-          scribeId: { type: 'string', description: 'Scribe identifier.' },
-          expiresAt: { type: 'string', description: 'New finite ISO 8601 expiry timestamp.' },
-          addMinutes: { type: 'number', minimum: 1, maximum: 10080, description: 'Minutes to add to the current expiry.' },
-        },
-        required: ['scribeId'],
-      },
-    },
-    (agentId, args) => getScribeRuntime().extendScribe(requireString(args, 'scribeId'), {
-      expiresAt: optionalString(args, 'expiresAt'),
-      addMinutes: optionalNumber(args, 'addMinutes'),
-      callerAgentId: agentId,
-    }),
-  );
-
-  dispatcherTool('stop_scribe', OBSERVE_APP_GRANT,
-    {
-      description:
-        'Stop a Scribe early, remove its hidden wake Action, unregister inactivity alerts, and dispose its helper while retaining all open findings.',
-      inputSchema: {
-        type: 'object',
-        properties: {
-          scribeId: { type: 'string', description: 'Scribe identifier.' },
-          runWrapUp: { type: 'boolean', description: 'Optionally run one final wrap-up pass if unread events remain.' },
-        },
-        required: ['scribeId'],
-      },
-    },
-    (agentId, args) => getScribeRuntime().stopScribe(requireString(args, 'scribeId'), {
-      runWrapUp: args.runWrapUp === true,
-      reason: 'stopped',
-    }),
-  );
-
-  dispatcherTool('list_scribes', OBSERVE_APP_GRANT,
-    {
-      description: 'List active and recent Scribes with their status, brief, targets, expiry, cursor, pass count, and direct spend.',
-      inputSchema: {
-        type: 'object',
-        properties: {
-          status: { type: 'string', enum: [...SCRIBE_STATUSES], description: 'Optional status filter.' },
-        },
-      },
-    },
-    async (agentId, args) => {
-      const statusFilter = optionalEnum(args, 'status', SCRIBE_STATUSES);
-      const all = await getScribeRuntime().listScribes();
-      const items = statusFilter ? all.filter((s) => s.status === statusFilter) : all;
-      return { items, total: items.length };
-    },
-  );
-
-  // ── Tier 2 Zero-Token Observational Calibration Tool (#4758 PR A) ─────────
-
-  dispatcherTool('scribe_calibration_summary', OBSERVE_APP_GRANT,
-    {
-      description:
-        'Compute a deterministic, zero-token cross-scribe observational calibration and recurring proposal summary from host-stamped metadata. ' +
-        'Reports complete denominators, absent spend as unknown (never 0), and 2+ recurrence proposal candidates without spawning a model or mutating memory/presets.',
-      inputSchema: {
-        type: 'object',
-        properties: {
-          ...evidenceFilterProperties('deterministic zero-token local helper-eval rollup metrics'),
-        },
-      },
-    },
-    (agentId, args) => getScribeCalibrationSummary(evidenceFilters(args)),
-  );
-
-  // ── Tier 2 Opt-In Token-Spending Judge & Shadow Tools (#4758 PR B) ────────
-
-  dispatcherTool('scribe_run_synthesis', [OBSERVE_APP_GRANT, CREATE_HELPER_GRANT],
-    {
-      description:
-        'Run an opt-in, budget-capped, blinded read-only Tier 2 synthesis judge across Scribes to produce playbooks, retrospectives, and proposal-only recommendations. ' +
-        'Off by default (requires synthesisEnabled: true in scribe-settings.json); never auto-applies proposals or mutates memory.',
-      inputSchema: {
-        type: 'object',
-        properties: {
-          ...evidenceFilterProperties('blinded local helper-eval rollup metrics in the synthesis evidence packet'),
-          preferredProvider: { type: 'string', description: 'Optional enabled read-only-sandboxed judge provider override.' },
-          budget: JUDGE_BUDGET_SCHEMA,
-        },
-      },
-    },
-    (agentId, args) => getScribeJudgeEngine().runSynthesis(judgeRequest(agentId, args)),
-  );
-
-  dispatcherTool('scribe_run_shadow', [OBSERVE_APP_GRANT, CREATE_HELPER_GRANT],
-    {
-      description:
-        'Run an opt-in, budget-capped, blinded read-only Tier 2 shadow comparison between two candidate model configurations. ' +
-        'Off by default (requires shadowRunsEnabled: true in scribe-settings.json); blinds hypothesis and evidence on the host and never auto-applies proposals.',
-      inputSchema: {
-        type: 'object',
-        properties: {
-          hypothesis: { type: 'string', description: 'Comparison hypothesis to test (blinded on host before reaching the judge).' },
-          candidateA: SHADOW_CANDIDATE_SCHEMA,
-          candidateB: SHADOW_CANDIDATE_SCHEMA,
-          ...evidenceFilterProperties('blinded local helper-eval rollup metrics in the shadow comparison evidence packet'),
-          preferredProvider: { type: 'string', description: 'Optional enabled read-only-sandboxed judge provider override.' },
-          budget: JUDGE_BUDGET_SCHEMA,
-        },
-        required: ['hypothesis', 'candidateA', 'candidateB'],
-      },
-    },
-    (agentId, args) => getScribeJudgeEngine().runShadowComparison({
-      hypothesis: requireString(args, 'hypothesis'),
-      candidateA: parseShadowCandidateArg(args.candidateA, 'candidateA'),
-      candidateB: parseShadowCandidateArg(args.candidateB, 'candidateB'),
-      ...judgeRequest(agentId, args),
-    }),
-  );
+  registerGlobalTool('add_scribe_note', {
+    description: `Add a note to your own notes file. Clubhouse adds the time and removes secrets. At most ${MAX_NOTE_CHARS} characters.`,
+    inputSchema: objectSchema({ text: stringField('The note, as Markdown.') }, ['text']),
+  }, answered('add_scribe_note', async (callerId, args) => {
+    // From its saved row, not the call: a Scribe that has ended writes nothing more.
+    const row = (await storedScribes()).find(({ id }) => id === callerId);
+    if (!row || !isLiveScribe(row)) throw new ScribeError('Only a running Scribe can add notes.');
+    await addScribeNote(callerId, row.scribeRun.title, requireString(args, 'text'));
+    // Settings offers the file once there is one.
+    broadcastToAllWindows(IPC.SCRIBE.CHANGED);
+    return jsonResult({ saved: true });
+  }), { group: 'scribe', grant: OBSERVE });
 }

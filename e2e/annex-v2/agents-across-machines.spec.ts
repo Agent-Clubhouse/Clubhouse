@@ -193,7 +193,7 @@ async function launchDesktop(label: string, fakes: FakeClis, deviceName: string,
     args: ['--disable-gpu'],
     userDataFiles: {
       'orchestrator-settings.json': { enabled: [orchestrator], autoDetected: true },
-      'chat-runtime-settings.json': { [orchestrator]: { mode: 'chat', ...(orchestrator === 'claude-code' && { driver: 'claude_stream_json' }) } },
+      'chat-runtime-settings.json': { [orchestrator]: { mode: 'chat' } },
       'annex-settings.json': { enableServer: false, enableClient: false, deviceName, alias: deviceName, icon: 'computer', color: 'indigo', autoReconnect: true },
     },
     env: fakes.env,

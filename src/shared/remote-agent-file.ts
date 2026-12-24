@@ -4,9 +4,15 @@
  * servers each add their own text rule.
  */
 import { isHostOperationAdmission, isHostOperationReceipt, isRevision, type HostOperationAdmission, type HostOperationReceipt } from './remote-host-operation';
-import { isRecord } from './records';
+import { isRecord, onlyKeys } from './records';
+import { closedRecord, matching, type Checked } from './shapes';
 
-export interface AgentFileTarget { projectId: string; agentId: string }
+const isId = matching(/^[a-zA-Z0-9_-]{1,200}$/);
+/** What names one agent of an ordinary project. */
+export const projectAgentFields = { projectId: (value: unknown): value is string => isId(value) && value !== 'dispatcher', agentId: isId };
+export const isAgentFileTarget = closedRecord(projectAgentFields);
+export type AgentFileTarget = Checked<typeof isAgentFileTarget>;
+
 export interface AgentFileSource {
   provider: string;
   /** Provider-owned relative path, never a path of the computer that asks. */
@@ -23,15 +29,6 @@ export interface AgentFileChange<Target> { target: Target; revision: string; con
 /** Repeats the complete proposed text for review. A receipt never does. */
 export type AgentFileSummary<Source> = Source & { content: string };
 
-export const onlyKeys = (value: Record<string, unknown>, allowed: readonly string[]): boolean => Object.keys(value).every(key => allowed.includes(key));
-const isId = (value: unknown): value is string => typeof value === 'string' && /^[a-zA-Z0-9_-]{1,200}$/.test(value);
-const isAgentWith = (value: unknown, extra: readonly string[]): value is AgentFileTarget => isRecord(value)
-  && onlyKeys(value, ['projectId', 'agentId', ...extra]) && isId(value.projectId) && isId(value.agentId) && value.projectId !== 'dispatcher';
-/** Exactly one agent of an ordinary project. */
-export const isAgentFileTarget = (value: unknown): value is AgentFileTarget => isAgentWith(value, []);
-/** One of several files of that agent, by name. */
-export const isNamedAgentFileTarget = (value: unknown, isName: (name: unknown) => boolean): value is AgentFileTarget & { name: string } =>
-  isAgentWith(value, ['name']) && isName((value as { name?: unknown }).name);
 export const sameAgentFileTarget = (a: AgentFileTarget, b: AgentFileTarget): boolean => a.projectId === b.projectId && a.agentId === b.agentId;
 
 /** Where the file is. The path stays inside the folder it is relative to, on every platform. */

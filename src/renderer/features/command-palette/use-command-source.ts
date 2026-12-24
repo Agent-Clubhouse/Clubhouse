@@ -1,10 +1,10 @@
 import { useMemo, useState, useEffect, useCallback } from 'react';
-import type { SettingsSubPage } from '../../../shared/types';
 import { useStore } from 'zustand';
+import type { Project } from '../../../shared/types';
 import { useProjectStore } from '../../stores/projectStore';
 import { useAgentStore } from '../../stores/agentStore';
 import { useUIStore } from '../../stores/uiStore';
-import { usePanelStore } from '../../stores/panelStore';
+import { openSettingsPage } from '../../stores/openSettingsPage';
 import { usePluginStore } from '../../plugins/plugin-store';
 import { useKeyboardShortcutsStore, formatBinding } from '../../stores/keyboardShortcutsStore';
 import { useAnnexStore } from '../../stores/annexStore';
@@ -14,7 +14,6 @@ import { pluginCommandRegistry } from '../../plugins/plugin-commands';
 import { CATEGORY, type CommandItem } from './command-registry';
 import { useSettingsCategories } from '../../panels/AccessoryPanel';
 import { openNewAgentOrDialog, openQuickPrompt } from '../../chrome/startPage';
-import { isNewChromeEnabled } from '../../chrome/chromeFlag';
 import { useChromeStore } from '../../chrome/chromeStore';
 import { agentDot, groupProjectAgents } from '../../chrome/sidebar/treeModel';
 import { DOT_LABEL } from '../agents/agent-status';
@@ -40,6 +39,16 @@ interface CrossProjectCanvas {
   projectPath: string;
 }
 
+function canvasEntries(project: Project, canvases: { id: string; name: string }[]): CrossProjectCanvas[] {
+  return canvases.map((canvas) => ({
+    canvasId: canvas.id,
+    canvasName: canvas.name,
+    projectId: project.id,
+    projectName: project.displayName || project.name,
+    projectPath: project.path,
+  }));
+}
+
 /** Helper to get formatted shortcut string for a given shortcut ID */
 function getShortcut(shortcuts: Record<string, { currentBinding: string }>, id: string): string | undefined {
   const def = shortcuts[id];
@@ -48,6 +57,14 @@ function getShortcut(shortcuts: Record<string, { currentBinding: string }>, id: 
 }
 
 const CANVAS_TAB = 'plugin:canvas';
+
+type Command = Omit<CommandItem, 'category'>;
+/** `place` is the project the canvas is in, or `app`: searching for it finds the canvas. */
+const canvasItem = (id: string, label: string, place: string, detail: string | undefined, execute: CommandItem['execute']): CommandItem => ({
+  id: `canvas:${id}`, label, detail, execute, category: CATEGORY.canvases, icon: 'canvas', keywords: ['canvas', 'workspace', 'space', place],
+});
+
+const asCommands = (items: Command[]) => items.map((item): CommandItem => ({ ...item, category: CATEGORY.commands }));
 
 /** Other projects' stored canvases as last read, so the palette opens with its rows in place while it reads them again. */
 let lastStoredCanvases: CrossProjectCanvas[] = [];
@@ -63,15 +80,12 @@ export function useCommandSource(): CommandItem[] {
   const setExplorerTab = useUIStore((s) => s.setExplorerTab);
   const toggleSettings = useUIStore((s) => s.toggleSettings);
   const setSettingsSubPage = useUIStore((s) => s.setSettingsSubPage);
-  const setSettingsContext = useUIStore((s) => s.setSettingsContext);
   const toggleHelp = useUIStore((s) => s.toggleHelp);
   const openAbout = useUIStore((s) => s.openAbout);
   const activeProjectId = useProjectStore((s) => s.activeProjectId);
   const pluginsMap = usePluginStore((s) => s.plugins);
   const projectEnabled = usePluginStore((s) => s.projectEnabled);
   const shortcuts = useKeyboardShortcutsStore((s) => s.shortcuts);
-  const toggleExplorerCollapse = usePanelStore((s) => s.toggleExplorerCollapse);
-  const toggleAccessoryCollapse = usePanelStore((s) => s.toggleAccessoryCollapse);
   const annexSettings = useAnnexStore((s) => s.settings);
   const satellites = useAnnexClientStore((s) => s.satellites);
   const satelliteProjects = useRemoteProjectStore((s) => s.satelliteProjects);
@@ -94,26 +108,10 @@ export function useCommandSource(): CommandItem[] {
 
   // Build cross-project canvas entries from live Zustand stores (reactive)
   const refreshOtherCanvases = useCallback(() => {
-    const canvasEntries: CrossProjectCanvas[] = [];
-    for (const project of projects) {
-      if (project.id === activeProjectId) continue;
-      // Check if a live store exists for this project
-      const knownIds = getKnownProjectIds();
-      if (knownIds.includes(project.id)) {
-        const store = getProjectCanvasStore(project.id);
-        const canvases = store.getState().canvases;
-        for (const canvas of canvases) {
-          canvasEntries.push({
-            canvasId: canvas.id,
-            canvasName: canvas.name,
-            projectId: project.id,
-            projectName: project.displayName || project.name,
-            projectPath: project.path,
-          });
-        }
-      }
-    }
-    return canvasEntries;
+    const live = new Set(getKnownProjectIds());
+    return projects
+      .filter((project) => project.id !== activeProjectId && live.has(project.id))
+      .flatMap((project) => canvasEntries(project, getProjectCanvasStore(project.id).getState().canvases));
   }, [projects, activeProjectId]);
 
   // Load canvases from non-active projects (reactive via store subscriptions)
@@ -132,7 +130,7 @@ export function useCommandSource(): CommandItem[] {
       const knownIds = new Set(getKnownProjectIds());
       // Load canvases from storage only for projects without a live store
       const unloaded = projects.filter((project) => project.id !== activeProjectId && !knownIds.has(project.id));
-      const canvasEntries = (await Promise.all(unloaded.map(async (project): Promise<CrossProjectCanvas[]> => {
+      const stored = (await Promise.all(unloaded.map(async (project): Promise<CrossProjectCanvas[]> => {
         try {
           const instances = await window.clubhouse.plugin.storageRead({
             pluginId: 'canvas',
@@ -141,20 +139,13 @@ export function useCommandSource(): CommandItem[] {
             projectPath: project.path,
           }) as { id: string; name: string }[] | null;
           if (!Array.isArray(instances)) return [];
-          return instances.map((inst) => ({
-            canvasId: inst.id,
-            canvasName: inst.name,
-            projectId: project.id,
-            projectName: project.displayName || project.name,
-            projectPath: project.path,
-          }));
+          return canvasEntries(project, instances);
         } catch { /* telemetry-exempt: best-effort palette list; partial results, no notice */ return []; }
       }))).flat();
       if (!cancelled) {
-        lastStoredCanvases = canvasEntries;
+        lastStoredCanvases = stored;
         // Merge: storage-loaded canvases + live store canvases
-        const liveCanvases = refreshOtherCanvases();
-        setOtherProjectCanvases([...canvasEntries, ...liveCanvases]);
+        setOtherProjectCanvases([...stored, ...refreshOtherCanvases()]);
       }
     }
     loadOtherSpaces();
@@ -165,27 +156,15 @@ export function useCommandSource(): CommandItem[] {
   useEffect(() => {
     const unsubs: (() => void)[] = [];
     for (const project of projects) {
-      if (project.id === activeProjectId) continue;
-      const knownIds = getKnownProjectIds();
-      if (knownIds.includes(project.id)) {
-        const store = getProjectCanvasStore(project.id);
-        const unsub = store.subscribe(() => {
-          setOtherProjectCanvases((prev) => {
-            // Remove old entries for this project, add fresh ones from store
-            const withoutProject = prev.filter((e) => e.projectId !== project.id);
-            const canvases = store.getState().canvases;
-            const fresh = canvases.map((canvas) => ({
-              canvasId: canvas.id,
-              canvasName: canvas.name,
-              projectId: project.id,
-              projectName: project.displayName || project.name,
-              projectPath: project.path,
-            }));
-            return [...withoutProject, ...fresh];
-          });
-        });
-        unsubs.push(unsub);
-      }
+      if (project.id === activeProjectId || !getKnownProjectIds().includes(project.id)) continue;
+      const store = getProjectCanvasStore(project.id);
+      unsubs.push(store.subscribe(() => {
+        // Remove old entries for this project, add fresh ones from store
+        setOtherProjectCanvases((prev) => [
+          ...prev.filter((e) => e.projectId !== project.id),
+          ...canvasEntries(project, store.getState().canvases),
+        ]);
+      }));
     }
     return () => { unsubs.forEach((u) => u()); };
   }, [projects, activeProjectId]);
@@ -195,7 +174,7 @@ export function useCommandSource(): CommandItem[] {
   // agents) doesn't rebuild the entire 400+ line command list.
 
   const projectItems = useMemo((): CommandItem[] => {
-    return projects.map((p, i) => ({
+    return projects.map((p) => ({
       id: `project:${p.id}`,
       label: p.displayName || p.name,
       category: CATEGORY.projects,
@@ -203,23 +182,22 @@ export function useCommandSource(): CommandItem[] {
       detail: p.id === activeProjectId ? 'Active project' : p.path,
       project: p,
       projectIconUrl: projectIcons[p.id],
-      shortcut: getShortcut(shortcuts, `switch-project-${i + 1}`),
       execute: () => setActiveProject(p.id),
     }));
-  }, [projects, projectIcons, activeProjectId, shortcuts, setActiveProject]);
+  }, [projects, projectIcons, activeProjectId, setActiveProject]);
+
+  const openAgent = useCallback(({ id, projectId }: { id: string; projectId: string }) => {
+    setActiveProject(projectId);
+    setExplorerTab('agents', projectId);
+    setActiveAgent(id, projectId);
+  }, [setActiveProject, setExplorerTab, setActiveAgent]);
 
   const agentItems = useMemo((): CommandItem[] => {
     const items: CommandItem[] = [];
-    // switch-agent-N numbers: durable agents in the legacy shell, the sidebar's
-    // rows in the new one (command-actions.ts).
+    // Match the sidebar order used by the switch-agent shortcuts.
     const activeAgents = Object.values(agents).filter((a) => a.projectId === activeProjectId);
-    let numbered: string[];
-    if (isNewChromeEnabled()) {
-      const { durable, quick, sleeping } = groupProjectAgents(activeAgents);
-      numbered = [...durable, ...quick, ...sleeping].map((a) => a.id);
-    } else {
-      numbered = activeAgents.filter((a) => a.kind === 'durable').map((a) => a.id);
-    }
+    const { durable, quick, sleeping } = groupProjectAgents(activeAgents);
+    const numbered = [...durable, ...quick, ...sleeping].map((a) => a.id);
     for (const [agentId, agent] of Object.entries(agents)) {
       const project = projects.find((p) => p.id === agent.projectId);
       const index = numbered.indexOf(agentId);
@@ -239,14 +217,12 @@ export function useCommandSource(): CommandItem[] {
           // The Dispatcher is in no project; it opens its own view (#2538).
           if (isDispatcherAgent(agent)) { openDispatcher(); return; }
           closeDispatcher();
-          setActiveProject(agent.projectId);
-          setExplorerTab('agents', agent.projectId);
-          setActiveAgent(agentId, agent.projectId);
+          openAgent(agent);
         },
       });
     }
     return items;
-  }, [agents, detailed, projects, activeProjectId, shortcuts, setActiveProject, setExplorerTab, setActiveAgent]);
+  }, [agents, detailed, projects, activeProjectId, shortcuts, openAgent]);
 
   const spaceItems = useMemo((): CommandItem[] => {
     const items: CommandItem[] = [];
@@ -256,56 +232,34 @@ export function useCommandSource(): CommandItem[] {
     if (canvasPluginEnabled) {
       if (activeProjectId) {
         for (const canvas of projectCanvases) {
-          items.push({
-            id: `canvas:project:${canvas.id}`,
-            label: canvas.name,
-            category: CATEGORY.canvases,
-            icon: 'canvas',
-            keywords: ['canvas', 'workspace', 'space', activeProjectLabel || ''],
-            detail: canvas.id === projectActiveCanvasId ? `${activeProjectLabel ?? 'Project'}, open` : activeProjectLabel,
-            execute: () => {
-              setActiveProject(activeProjectId);
-              setExplorerTab(CANVAS_TAB, activeProjectId, { canvasNavigation: true });
-              getProjectCanvasStore(activeProjectId).getState().setActiveCanvas(canvas.id);
-            },
-          });
+          const detail = canvas.id === projectActiveCanvasId ? `${activeProjectLabel ?? 'Project'}, open` : activeProjectLabel;
+          items.push(canvasItem(`project:${canvas.id}`, canvas.name, activeProjectLabel || '', detail, () => {
+            setActiveProject(activeProjectId);
+            setExplorerTab(CANVAS_TAB, activeProjectId, { canvasNavigation: true });
+            getProjectCanvasStore(activeProjectId).getState().setActiveCanvas(canvas.id);
+          }));
         }
       }
       for (const entry of otherProjectCanvases) {
-        items.push({
-          id: `canvas:project:${entry.projectId}:${entry.canvasId}`,
-          label: entry.canvasName,
-          category: CATEGORY.canvases,
-          icon: 'canvas',
-          keywords: ['canvas', 'workspace', 'space', entry.projectName],
-          detail: entry.projectName,
-          execute: async () => {
-            await window.clubhouse.plugin.storageWrite({
-              pluginId: 'canvas',
-              scope: 'project-local',
-              key: 'canvas-active-id',
-              value: entry.canvasId,
-              projectPath: entry.projectPath,
-            });
-            setActiveProject(entry.projectId);
-            setExplorerTab(CANVAS_TAB, entry.projectId, { canvasNavigation: true });
-          },
-        });
+        items.push(canvasItem(`project:${entry.projectId}:${entry.canvasId}`, entry.canvasName, entry.projectName, entry.projectName, async () => {
+          await window.clubhouse.plugin.storageWrite({
+            pluginId: 'canvas',
+            scope: 'project-local',
+            key: 'canvas-active-id',
+            value: entry.canvasId,
+            projectPath: entry.projectPath,
+          });
+          setActiveProject(entry.projectId);
+          setExplorerTab(CANVAS_TAB, entry.projectId, { canvasNavigation: true });
+        }));
       }
       for (const canvas of appCanvases) {
-        items.push({
-          id: `canvas:app:${canvas.id}`,
-          label: canvas.name,
-          category: CATEGORY.canvases,
-          icon: 'canvas',
-          keywords: ['canvas', 'workspace', 'space', 'app'],
-          detail: canvas.id === appActiveCanvasId && !activeProjectId ? 'App canvas, open' : 'App canvas',
-          execute: () => {
-            setActiveProject(null);
-            setExplorerTab(isNewChromeEnabled() ? 'plugin:app:canvas' : CANVAS_TAB, undefined, { canvasNavigation: true });
-            useAppCanvasStore.getState().setActiveCanvas(canvas.id);
-          },
-        });
+        const detail = canvas.id === appActiveCanvasId && !activeProjectId ? 'App canvas, open' : 'App canvas';
+        items.push(canvasItem(`app:${canvas.id}`, canvas.name, 'app', detail, () => {
+          setActiveProject(null);
+          setExplorerTab('plugin:app:canvas', undefined, { canvasNavigation: true });
+          useAppCanvasStore.getState().setActiveCanvas(canvas.id);
+        }));
       }
     }
 
@@ -317,18 +271,17 @@ export function useCommandSource(): CommandItem[] {
   ]);
 
   const navigationItems = useMemo((): CommandItem[] => {
-    const items: CommandItem[] = [];
+    const items: Command[] = [];
 
     if (activeProjectId) {
       const enabledPluginIds = projectEnabled[activeProjectId] || [];
       for (const pluginId of enabledPluginIds) {
         const entry = pluginsMap[pluginId];
         const tabLabel = entry?.manifest.contributes?.tab?.label;
-        if (tabLabel && (!isNewChromeEnabled() || (entry.manifest.contributes?.tab?.layout === 'full' && pluginId !== 'canvas'))) {
+        if (tabLabel && entry.manifest.contributes?.tab?.layout === 'full' && pluginId !== 'canvas') {
           items.push({
             id: `nav:plugin:${pluginId}`,
             label: `Go to ${tabLabel}`,
-            category: CATEGORY.commands,
             keywords: [pluginId],
             execute: () => setExplorerTab(`plugin:${pluginId}`, activeProjectId),
           });
@@ -339,13 +292,11 @@ export function useCommandSource(): CommandItem[] {
     items.push({
       id: 'nav:agents',
       label: 'Go to Agents',
-      category: CATEGORY.commands,
       execute: () => { if (activeProjectId) setExplorerTab('agents', activeProjectId); },
     });
     items.push({
       id: 'nav:help',
       label: 'Open help',
-      category: CATEGORY.commands,
       shortcut: getShortcut(shortcuts, 'toggle-help'),
       icon: 'help',
       execute: () => toggleHelp(),
@@ -353,21 +304,15 @@ export function useCommandSource(): CommandItem[] {
     items.push({
       id: 'nav:about',
       label: 'About Clubhouse',
-      category: CATEGORY.commands,
       execute: () => openAbout(),
     });
 
-    return items;
+    return asCommands(items);
   }, [activeProjectId, pluginsMap, projectEnabled, shortcuts, setExplorerTab, setActiveProject, toggleHelp, openAbout]);
 
   // Every page the sidebar's settings navigator lists, app and per project, so
   // the two can't drift apart. ⌘, belongs to Open settings, not to one page.
   const settingsItems = useMemo((): CommandItem[] => {
-    const openApp = (page: SettingsSubPage) => {
-      if (useUIStore.getState().explorerTab !== 'settings') toggleSettings();
-      setSettingsContext('app');
-      setSettingsSubPage(page);
-    };
     const items: CommandItem[] = [{
       id: 'settings:open',
       label: 'Open settings',
@@ -387,7 +332,7 @@ export function useCommandSource(): CommandItem[] {
         keywords: c.page === 'helpers'
           ? ['settings', 'managed', 'agent parts', 'orchestration']
           : c.group === 'managed' ? ['settings', 'managed', 'agent parts'] : ['settings', 'preferences', 'config'],
-        execute: () => openApp(c.page),
+        execute: () => openSettingsPage(c.page),
       });
     }
     for (const p of projects) {
@@ -409,44 +354,29 @@ export function useCommandSource(): CommandItem[] {
       }
     }
     return items;
-  }, [settingsCategories, projects, shortcuts, toggleSettings, setSettingsContext, setSettingsSubPage, openProjectSettings]);
+  }, [settingsCategories, projects, shortcuts, toggleSettings, setSettingsSubPage, openProjectSettings]);
 
   const actionItems = useMemo((): CommandItem[] => {
-    const items: CommandItem[] = [];
+    const items: Command[] = [];
 
     items.push({
       id: 'action:toggle-sidebar',
       label: 'Toggle sidebar',
-      category: CATEGORY.commands,
       shortcut: getShortcut(shortcuts, 'toggle-sidebar'),
-      execute: () => (isNewChromeEnabled() ? useChromeStore.getState().toggleSidebar() : toggleExplorerCollapse()),
+      execute: () => useChromeStore.getState().toggleSidebar(),
     });
-    // The new shell has no accessory column.
-    if (!isNewChromeEnabled()) {
-      items.push({
-        id: 'action:toggle-accessory',
-        label: 'Toggle accessory panel',
-        category: CATEGORY.commands,
-        shortcut: getShortcut(shortcuts, 'toggle-accessory'),
-        execute: () => toggleAccessoryCollapse(),
-      });
-    }
-    // The new shell: ⌘⇧N opens the New agent page with Durable chosen (#2031).
-    if (isNewChromeEnabled()) {
-      items.push({
-        id: 'action:new-agent',
-        label: 'New agent',
-        category: CATEGORY.commands,
-        shortcut: getShortcut(shortcuts, 'new-quick-agent'),
-        keywords: ['agent', 'durable', 'create'],
-        execute: () => openNewAgentOrDialog('durable'),
-      });
-    }
+    // ⌘⇧N opens the New agent page with Durable chosen (#2031).
+    items.push({
+      id: 'action:new-agent',
+      label: 'New agent',
+      shortcut: getShortcut(shortcuts, 'new-quick-agent'),
+      keywords: ['agent', 'durable', 'create'],
+      execute: () => openNewAgentOrDialog('durable'),
+    });
     items.push({
       id: 'action:new-quick-agent',
       label: 'New quick agent',
-      category: CATEGORY.commands,
-      shortcut: getShortcut(shortcuts, isNewChromeEnabled() ? 'open-quick-agent' : 'new-quick-agent'),
+      shortcut: getShortcut(shortcuts, 'open-quick-agent'),
       keywords: ['agent', 'mission', 'quick'],
       // The same as its shortcut: ⌘N's one-line prompt in the new layout (#2812).
       execute: () => openQuickPrompt(),
@@ -454,7 +384,6 @@ export function useCommandSource(): CommandItem[] {
     items.push({
       id: 'action:add-project',
       label: 'Add project',
-      category: CATEGORY.commands,
       shortcut: getShortcut(shortcuts, 'add-project'),
       keywords: ['new', 'open', 'folder'],
       execute: () => { useProjectStore.getState().pickAndAddProject(); },
@@ -464,7 +393,6 @@ export function useCommandSource(): CommandItem[] {
       items.push({
         id: 'action:close-project',
         label: 'Close project',
-        category: CATEGORY.commands,
         shortcut: getShortcut(shortcuts, 'close-project'),
         keywords: ['remove', 'delete', 'close', 'project'],
         execute: () => closeProjectFromUi(activeProjectId),
@@ -477,7 +405,6 @@ export function useCommandSource(): CommandItem[] {
     items.push({
       id: 'action:toggle-annex-network',
       label: annexOn ? 'Turn Annex Network off' : 'Turn Annex Network on',
-      category: CATEGORY.commands,
       keywords: ['annex', 'network', 'server', 'client', 'phone', 'ios', 'remote', 'control', 'connect', 'discover'],
       execute: () => {
         useAnnexStore.getState().saveSettings({
@@ -491,36 +418,20 @@ export function useCommandSource(): CommandItem[] {
     items.push({
       id: 'action:annex-show-pin',
       label: 'Show one-time code',
-      category: CATEGORY.commands,
       keywords: ['annex', 'network', 'pairing', 'pin', 'code', 'phone'],
       detail: annexSettings.enableServer && annexStatus.pin ? `One-time code: ${annexStatus.pin}` : undefined,
-      execute: () => {
-        const uiState = useUIStore.getState();
-        if (uiState.explorerTab !== 'settings') toggleSettings();
-        setSettingsContext('app');
-        setSettingsSubPage('annex');
-      },
+      execute: () => openSettingsPage('annex'),
     });
 
     items.push({
       id: 'action:agent-config',
       label: 'Agent config',
-      category: CATEGORY.commands,
       keywords: ['durable', 'agents', 'orchestrator', 'config'],
-      execute: () => {
-        const uiState = useUIStore.getState();
-        if (uiState.explorerTab !== 'settings') toggleSettings();
-        setSettingsContext('app');
-        setSettingsSubPage('orchestrators');
-      },
+      execute: () => openSettingsPage('orchestrators'),
     });
 
-    return items;
-  }, [
-    shortcuts, activeProjectId, annexSettings, annexStatus,
-    toggleSettings, toggleExplorerCollapse, toggleAccessoryCollapse,
-    setSettingsContext, setSettingsSubPage, openProjectSettings,
-  ]);
+    return asCommands(items);
+  }, [shortcuts, activeProjectId, annexSettings, annexStatus]);
 
   // Group Projects (#3544): the hub, and each group by its stable id, never by name alone.
   // The group's scope and host disambiguate same-named groups. Settings > Group Projects stays as an alias.
@@ -562,10 +473,10 @@ export function useCommandSource(): CommandItem[] {
     }),
   [pluginsMap]);
 
-  // The new shell (spec §4.3): hosts, and every satellite's projects and agents.
+  // List each host and its projects and agents (spec §4.3).
   // Opening one on another host switches host first.
   const hostItems = useMemo((): CommandItem[] => {
-    if (!isNewChromeEnabled() || satellites.length === 0) return [];
+    if (satellites.length === 0) return [];
     const items: CommandItem[] = [{
       id: 'host:local',
       label: 'Switch to this computer',
@@ -607,17 +518,12 @@ export function useCommandSource(): CommandItem[] {
           agent,
           dot,
           keywords: [project, sat.alias],
-          execute: () => {
-            switchHost(sat.id);
-            setActiveProject(agent.projectId);
-            setExplorerTab('agents', agent.projectId);
-            setActiveAgent(agent.id, agent.projectId);
-          },
+          execute: () => { switchHost(sat.id); openAgent(agent); },
         });
       }
     }
     return items;
-  }, [satellites, satelliteProjects, remoteAgents, remoteDetailed, setActiveProject, setExplorerTab, setActiveAgent]);
+  }, [satellites, satelliteProjects, remoteAgents, remoteDetailed, setActiveProject, openAgent]);
 
   // Combine all category memos — only rebuilds when a sub-memo changes
   return useMemo(

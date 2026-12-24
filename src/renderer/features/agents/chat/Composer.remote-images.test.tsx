@@ -15,8 +15,8 @@ const staged = (name: string): StagedChatAttachment => ({ id: `remote-${name}`, 
 function Harness({ agent = id, session = 'session-1', text = '', images = true }: { agent?: string; session?: string; text?: string; images?: boolean }) {
   const [attachments, setAttachments] = useState<ComposerAttachment[]>([]);
   const props: ComposerProps = {
-    agentName: 'Remote', capabilities: { ...MINIMAL_CHAT_CAPABILITIES, images }, running: false, level: 'ask', model: null, effort: null, commands: [], text,
-    onTextChange: vi.fn(), onSend: send, onStop: vi.fn(), onLevelChange: vi.fn(), attachmentAgentId: agent, attachmentSessionId: session,
+    agentName: 'Remote', capabilities: { ...MINIMAL_CHAT_CAPABILITIES, images }, running: false, model: null, effort: null, commands: [], text,
+    onTextChange: vi.fn(), onSend: send, onStop: vi.fn(), attachmentAgentId: agent, attachmentSessionId: session,
     attachments, onAttachmentsChange: (next) => { changed(next); setAttachments(next); },
   };
   return <Composer {...props} />;

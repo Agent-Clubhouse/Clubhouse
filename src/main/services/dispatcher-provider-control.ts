@@ -18,39 +18,33 @@ import { broadcastToAllWindows } from '../util/ipc-broadcast';
 import { IPC } from '../../shared/ipc-channels';
 import type { RecipientDispatcherControl } from './annex-recipient-control';
 import { canonical } from '../../shared/canonical';
-import { hasAsciiControl } from '../../shared/ascii-control';
+import { closedRecord, isBoolean, line, matching, nullable, oneOf, optional, text } from '../../shared/shapes';
 import type { DurableAgentConfig } from '../../shared/types';
 import type { ProviderSelection } from '../../shared/mobile-control';
 
-const PROVIDER_CONTROL_FIELDS = ['provider', 'contractVersion', 'model', 'effort', 'requireHandoff', 'handoffId'] as const;
-const CHANGE_PROVIDER_CONTROL_FIELDS = [...PROVIDER_CONTROL_FIELDS, 'expectedState', 'reason', 'resetsAt', 'bootstrap'] as const;
 const ISO_TIMESTAMP_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?(?:Z|[+-]\d{2}:\d{2})$/;
+const isIsoTimestamp = (value: unknown): value is string => matching(ISO_TIMESTAMP_RE)(value) && !Number.isNaN(Date.parse(value));
+const isModelId = (value: unknown): value is string => line(256)(value) && value !== 'default';
 
-function isValidIsoTimestamp(value: unknown): value is string {
-  return typeof value === 'string' && value.length > 0 && value.length <= 64
-    && !hasAsciiControl(value) && ISO_TIMESTAMP_RE.test(value) && !Number.isNaN(Date.parse(value));
-}
+const previewFields = {
+  provider: line(128),
+  contractVersion: optional(oneOf(2)),
+  model: optional(nullable(isModelId)),
+  effort: optional(nullable(line(64))),
+  requireHandoff: optional(isBoolean),
+  handoffId: optional(line(128)),
+};
+const isPreviewArgs = closedRecord(previewFields);
+const isChangeArgs = closedRecord({
+  ...previewFields,
+  expectedState: text(Infinity, 1),
+  reason: optional(line(128)),
+  resetsAt: optional(isIsoTimestamp),
+  bootstrap: optional(isBoolean),
+});
 
-export function isValidDispatcherProviderArgs(change: boolean, args: Record<string, unknown>): boolean {
-  const allowed: readonly string[] = change ? CHANGE_PROVIDER_CONTROL_FIELDS : PROVIDER_CONTROL_FIELDS;
-  if (Object.keys(args).some((key) => !allowed.includes(key))) return false;
-  if (typeof args.provider !== 'string' || !args.provider || args.provider.length > 128 || hasAsciiControl(args.provider)) return false;
-  if (change && (typeof args.expectedState !== 'string' || !args.expectedState)) return false;
-  if (args.contractVersion !== undefined && args.contractVersion !== 2) return false;
-  if (args.model !== undefined && args.model !== null
-    && (typeof args.model !== 'string' || !args.model || args.model.length > 256 || args.model === 'default' || hasAsciiControl(args.model))) return false;
-  if (args.effort !== undefined && args.effort !== null
-    && (typeof args.effort !== 'string' || !args.effort || args.effort.length > 64 || hasAsciiControl(args.effort))) return false;
-  if (args.requireHandoff !== undefined && typeof args.requireHandoff !== 'boolean') return false;
-  if (args.handoffId !== undefined
-    && (typeof args.handoffId !== 'string' || !args.handoffId || args.handoffId.length > 128 || hasAsciiControl(args.handoffId))) return false;
-  if (change) {
-    if (args.reason !== undefined && (typeof args.reason !== 'string' || !args.reason || args.reason.length > 128 || hasAsciiControl(args.reason))) return false;
-    if (args.resetsAt !== undefined && !isValidIsoTimestamp(args.resetsAt)) return false;
-    if (args.bootstrap !== undefined && typeof args.bootstrap !== 'boolean') return false;
-  }
-  return true;
-}
+export const isValidDispatcherProviderArgs = (change: boolean, args: Record<string, unknown>): boolean =>
+  (change ? isChangeArgs : isPreviewArgs)(args);
 
 function selectionFromArgs(args: Record<string, unknown>): ProviderSelection | undefined {
   if (args.contractVersion === undefined && args.model === undefined && args.effort === undefined) return undefined;

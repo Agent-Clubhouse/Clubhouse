@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import type { McpCatalogEntry, Project, QuickRunChanges } from '../../../shared/types';
+import type { Project, QuickRunChanges } from '../../../shared/types';
 import { CLUBHOUSE_MCP_PART_ID, isListed, type ManagedTemplate, type ManagedTemplateSettings } from '../../../shared/managed-agents-types';
 import { AGENT_COLORS, generateDurableName } from '../../../shared/name-generator';
 import { validateAgentGitName } from '../../../shared/agent-name';
@@ -15,6 +15,8 @@ import { useModelOptions } from '../../hooks/useModelOptions';
 import { AgentAvatar } from '../../features/agents/AgentAvatar';
 import { AccessSelect, accessHelp } from '../../features/agents/AccessSelect';
 import { useQuickAgentAccess } from '../../features/agents/useQuickAgentAccess';
+import { CliOptions, useProjectMcps } from '../../features/agents/newAgentFields';
+import { readThen } from '../../hooks/useRead';
 import { Toggle } from '../../components/Toggle';
 import { Button } from '../../components/Button';
 import { Tooltip } from '../../components/Tooltip';
@@ -26,13 +28,12 @@ import { ManagedUiError, useManagedTemplates } from '../../features/managed/mana
 import { createManagedDurableAgent, settingsAccess, type ManagedAgentInput } from '../../features/managed/create-managed-agent';
 import type { SetupDraft } from '../../features/managed/ManagedBuilder';
 import { RemoteNewAgentPage } from './RemoteNewAgentPage';
-import { isRemoteProjectId, parseNamespacedId } from '../../stores/remoteProjectStore';
+import { parseNamespacedId } from '../../stores/remoteProjectStore';
 import { useChromeStore, settleNewAgent, retainNewAgentResult, type NewAgentRequest } from '../chromeStore';
 import { openCreatedAgent } from '../startPage';
 import { ProjectPicker } from './ProjectPicker';
 import { reportChromeActionFailed, reportChromeFeature } from '../telemetry';
 import { IS_MAC, Row, Rule, footerLinkClass, inputClass, mono, selectClass } from './newAgentUi';
-import { LegacyCopyPreviewList, useHasLegacyDefaults } from '../../features/agents/LegacyDefaultsCopy';
 import { NO_QUICK_CHANGES, QuickRunParts } from './QuickRunParts';
 import { BuilderStep, CopyStep, SCRATCH_SEED, TemplateStep, draftFromSeed, templateSeed, type BuilderDraft, type BuilderSeed } from './NewManagedAgentSteps';
 
@@ -170,29 +171,22 @@ function LocalNewAgentPage({ request }: { request: NewAgentRequest }) {
   const [model, setModel] = useState('default');
   const [customModel, setCustomModel] = useState('');
   const [useWorktree, setUseWorktree] = useState(true);
-  // The project's legacy agent defaults (#3245): copied into a new plain agent only while this is on.
-  const [copyLegacy, setCopyLegacy] = useState(true);
   const [isGit, setIsGit] = useState<boolean | null>(null);
   const [pickedAccess, setPickedAccess] = useState<AccessLevel | null>(null);
   // The level the current quick template filled in, so another template (or None) takes it back
   // unless the person changed it since (#2999).
   const templateAccess = useRef<AccessLevel | null>(null);
-  const [mcpCatalog, setMcpCatalog] = useState<McpCatalogEntry[]>([]);
-  const [selectedMcps, setSelectedMcps] = useState<string[]>([]);
   const [mission, setMission] = useState('');
   const [parentAgentId, setParentAgentId] = useState('');
+  // A quick agent can start from a template (D25). It stays a quick agent: the
+  // runtime rows stay, and the template only fills them in.
   const [quickTemplateId, setQuickTemplateId] = useState('');
   const [quickTemplate, setQuickTemplate] = useState<ManagedTemplate | null>(null);
   // This launch's part changes (#2928): start clean with each template, and never saved.
   const [quickChanges, setQuickChanges] = useState<QuickRunChanges>(NO_QUICK_CHANGES);
   // Clubhouse-managed agents (#2893).
-  const remote = isRemoteProjectId(projectId);
   const [managedPref, setManagedPref] = useState(readManagedPref);
-  const isManaged = durable && !remote && managedPref;
-  const hasLegacyDefaults = useHasLegacyDefaults(durable && !remote ? project?.path : undefined);
-  // A quick agent can start from a template (D25). It stays a quick agent: the
-  // runtime rows stay, and the template only fills them in.
-  const quickTemplates = !durable && !remote;
+  const isManaged = durable && managedPref;
   const [clubhouseFeatures, setClubhouseFeatures] = useState(true);
   const [image, setImage] = useState<string | null>(null);
   const [cropUrl, setCropUrl] = useState<string | null>(null);
@@ -229,8 +223,8 @@ function LocalNewAgentPage({ request }: { request: NewAgentRequest }) {
     (durable ? nameRef.current : missionRef.current)?.focus();
   }, [durable]);
 
-  // Per project: git (the worktree row), the MCP catalog and its defaults.
   const projectPath = project?.path;
+  const mcps = useProjectMcps(projectPath);
 
   /**
    * A template fills in the CLI, model and Access it sets. Each can still be changed.
@@ -258,32 +252,18 @@ function LocalNewAgentPage({ request }: { request: NewAgentRequest }) {
     if (m && ((cli && cli === willRun) || modelOptions.some((o) => o.id === m))) setModel(m);
     if (level) setPickedAccess(level);
   };
-  // Leaving Quick (Durable, or a project without quick templates) takes the template, and the level it filled in, with it.
+  // Leaving Quick takes the template, and the level it filled in, with it.
   useEffect(() => {
-    if (!quickTemplates && quickTemplateId) pickQuickTemplate(null);
-  }, [quickTemplates]);
+    if (durable && quickTemplateId) pickQuickTemplate(null);
+  }, [durable]);
   useEffect(() => {
-    if (!projectPath) return;
-    let cancelled = false;
+    if (!projectPath) return undefined;
     setIsGit(null);
     setParentAgentId('');
     setOrchestrator('');
     setModel('default');
-    window.clubhouse.project.checkGit(projectPath)
-      .then((git: boolean) => { if (!cancelled) setIsGit(!!git); })
-      .catch(() => { if (!cancelled) setIsGit(false); });
-    Promise.all([
-      window.clubhouse.project.readMcpCatalog(projectPath),
-      window.clubhouse.project.readDefaultMcps(projectPath),
-    ]).then(([catalog, defaults]) => {
-      if (cancelled) return;
-      setMcpCatalog(catalog || []);
-      setSelectedMcps(defaults || []);
-    }).catch(() => {
-      // telemetry-exempt: no catalog means the MCP row stays hidden, as in AddAgentDialog
-      if (!cancelled) { setMcpCatalog([]); setSelectedMcps([]); }
-    });
-    return () => { cancelled = true; };
+    // Git decides the worktree row.
+    return readThen(() => window.clubhouse.project.checkGit(projectPath), (git) => setIsGit(!!git), () => setIsGit(false));
   }, [projectPath]);
 
   const resolvedModel = model === 'custom' ? customModel.trim() : model;
@@ -300,8 +280,6 @@ function LocalNewAgentPage({ request }: { request: NewAgentRequest }) {
   // With its own worktree a durable agent's name becomes a folder and a git
   // branch, so it is checked here as strictly as the main process will (#2221).
   // A managed agent always gets its own folder.
-  // Only into a plain agent's own new worktree: legacy defaults never reached the project folder.
-  const offersLegacyCopy = durable && !isManaged && !remote && !!isGit && useWorktree && hasLegacyDefaults === true;
   const nameProblem = durable && (isManaged || (!!isGit && useWorktree)) && name.trim()
     ? validateAgentGitName(name.trim(), 'folder')
     : null;
@@ -430,9 +408,8 @@ function LocalNewAgentPage({ request }: { request: NewAgentRequest }) {
           useWorktree: !!isGit && useWorktree,
           orchestrator: resolvedOrchestrator,
           access,
-          mcpIds: selectedMcps.length > 0 ? selectedMcps : undefined,
-          clubhouseFeatures: !remote && !clubhouseFeatures ? false : undefined,
-          copyLegacyDefaults: offersLegacyCopy && copyLegacy,
+          mcpIds: mcps.selected.length > 0 ? mcps.selected : undefined,
+          clubhouseFeatures: clubhouseFeatures ? undefined : false,
         },
         { onError: (message, createdAgentId) => failed(createdAgentId
           ? `Created the agent${isGit && useWorktree ? ' and its worktree' : ''}, but couldn't start it: ${message}`
@@ -458,7 +435,7 @@ function LocalNewAgentPage({ request }: { request: NewAgentRequest }) {
       ] as const;
       spawnQuick(...args, undefined, undefined, {
         fallbackAccess: defaultAccess,
-        ...(quickTemplates && quickTemplateId && {
+        ...(quickTemplateId && {
           managedTemplateId: quickTemplateId,
           ...(quickChanges.added.length > 0 && { addParts: quickChanges.added }),
           ...(quickChanges.removed.length > 0 && { removeParts: quickChanges.removed }),
@@ -661,16 +638,14 @@ function LocalNewAgentPage({ request }: { request: NewAgentRequest }) {
             <Rule />
             <Row
               label="Clubhouse managed"
-              help={remote
-                ? 'Not available yet for a project on another computer.'
-                : isManaged
-                  ? 'Clubhouse builds its instructions, skills, MCP servers and settings from parts you choose, and keeps them up to date. It gets its own worktree.'
-                  : 'A plain agent. You manage its instructions, skills and MCP servers yourself.'}
+              help={isManaged
+                ? 'Clubhouse builds its instructions, skills, MCP servers and settings from parts you choose, and keeps them up to date. It gets its own worktree.'
+                : 'A plain agent. You manage its instructions, skills and MCP servers yourself.'}
             >
-              <Toggle checked={isManaged} onChange={setManaged} disabled={remote || busy} aria-label="Clubhouse managed" />
-              <span className={`text-[13px] ${remote ? 'text-ctp-overlay1' : 'text-ctp-text'}`}>Clubhouse managed</span>
+              <Toggle checked={isManaged} onChange={setManaged} disabled={busy} aria-label="Clubhouse managed" />
+              <span className="text-[13px] text-ctp-text">Clubhouse managed</span>
             </Row>
-            {!isManaged && !remote && (
+            {!isManaged && (
               <Row
                 label="Clubhouse features"
                 help={clubhouseFeatures
@@ -697,16 +672,14 @@ function LocalNewAgentPage({ request }: { request: NewAgentRequest }) {
                 className="flex-1 h-24 px-2.5 py-2 rounded-md border border-surface-1 bg-ctp-crust text-[13px] leading-normal text-ctp-text placeholder:text-ctp-overlay0 focus-ring resize-none"
               />
             </Row>
-            {quickTemplates && (
-              <QuickTemplateRow
-                value={quickTemplateId}
-                onChange={pickQuickTemplate}
-                disabled={busy}
-                mcpLaunchFlags={selectedOrch?.mcpLaunchFlags === true}
-                cliName={selectedOrch?.displayName ?? 'this CLI'}
-              />
-            )}
-            {quickTemplates && quickTemplate && quickTemplate.id === quickTemplateId && (
+            <QuickTemplateRow
+              value={quickTemplateId}
+              onChange={pickQuickTemplate}
+              disabled={busy}
+              mcpLaunchFlags={selectedOrch?.mcpLaunchFlags === true}
+              cliName={selectedOrch?.displayName ?? 'this CLI'}
+            />
+            {quickTemplate && quickTemplate.id === quickTemplateId && (
               <QuickRunParts
                 template={quickTemplate}
                 value={quickChanges}
@@ -739,10 +712,7 @@ function LocalNewAgentPage({ request }: { request: NewAgentRequest }) {
             onChange={(e) => { setOrchestrator(e.target.value); setModel('default'); }}
             className={`${selectClass} w-40 disabled:opacity-60 disabled:cursor-not-allowed`}
           >
-            {(parent && !effectiveOrchestrators.some((o) => o.id === runOrchestrator) ? [...effectiveOrchestrators, ...allOrchestrators.filter((o) => o.id === runOrchestrator)] : effectiveOrchestrators).map((o) => {
-              const a = availability[o.id];
-              return <option key={o.id} value={o.id}>{o.displayName}{a && !a.available ? ' (not found)' : ''}</option>;
-            })}
+            <CliOptions clis={parent && !effectiveOrchestrators.some((o) => o.id === runOrchestrator) ? [...effectiveOrchestrators, ...allOrchestrators.filter((o) => o.id === runOrchestrator)] : effectiveOrchestrators} />
           </select>
           <select
             aria-label="Model"
@@ -773,19 +743,6 @@ function LocalNewAgentPage({ request }: { request: NewAgentRequest }) {
           </Row>
         )}
 
-        {offersLegacyCopy && project && (
-          <Row
-            label="Legacy defaults"
-            top
-            help={copyLegacy
-              ? <LegacyCopyPreviewList projectPath={project.path} name={worktreeName} orchestrator={runOrchestrator} />
-              : 'Nothing from them is copied. You can copy them later from the project\'s settings.'}
-          >
-            <Toggle checked={copyLegacy} onChange={setCopyLegacy} disabled={busy} aria-label="Copy this project's legacy defaults" data-testid="new-agent-copy-legacy" />
-            <span className="text-[13px] text-ctp-text">Copy this project&apos;s legacy defaults</span>
-          </Row>
-        )}
-
         {!isManaged && <Row
           label="Access"
           htmlFor="new-agent-access"
@@ -804,15 +761,15 @@ function LocalNewAgentPage({ request }: { request: NewAgentRequest }) {
           />
         </Row>}
 
-        {durable && !isManaged && mcpCatalog.length > 0 && (
-          <Row label="MCP servers" top help={`Project defaults from the MCP catalog, ${selectedMcps.length} of ${mcpCatalog.length}.`}>
+        {durable && !isManaged && mcps.catalog.length > 0 && (
+          <Row label="MCP servers" top help={`Project defaults from the MCP catalog, ${mcps.selected.length} of ${mcps.catalog.length}.`}>
             <div className="w-[288px] max-h-32 overflow-y-auto rounded-md border border-surface-1 bg-ctp-crust p-1.5 grid grid-cols-2 gap-x-2">
-              {mcpCatalog.map((entry) => (
+              {mcps.catalog.map((entry) => (
                 <label key={entry.id} className="h-6 flex items-center gap-1.5 text-xs text-ctp-text cursor-pointer" title={entry.description}>
                   <input
                     type="checkbox"
-                    checked={selectedMcps.includes(entry.id)}
-                    onChange={() => setSelectedMcps((prev) => (prev.includes(entry.id) ? prev.filter((m) => m !== entry.id) : [...prev, entry.id]))}
+                    checked={mcps.selected.includes(entry.id)}
+                    onChange={() => mcps.toggle(entry.id)}
                     className="w-3.5 h-3.5 accent-ctp-accent"
                   />
                   <span className="truncate">{entry.name}</span>

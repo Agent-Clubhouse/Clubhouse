@@ -8,7 +8,6 @@ import { manifest as browserManifest } from '../../renderer/plugins/builtin/brow
 import { manifest as gitManifest } from '../../renderer/plugins/builtin/git/manifest';
 import { manifest as canvasManifest } from '../../renderer/plugins/builtin/canvas/manifest';
 import { manifest as stickyNoteManifest } from '../../renderer/plugins/builtin/sticky-note/manifest';
-import { manifest as goobersManifest } from '../../renderer/plugins/builtin/goobers/manifest';
 import { manifest as groupProjectManifest } from '../../renderer/plugins/builtin/group-project/manifest';
 import { appLog } from './log-service';
 import { discoverCommunityPlugins, type DiscoveredPlugin } from './plugin-discovery';
@@ -53,7 +52,6 @@ const builtinManifestById = new Map<string, PluginManifest>([
   [canvasManifest.id, canvasManifest],
   [groupProjectManifest.id, groupProjectManifest],
   [stickyNoteManifest.id, stickyNoteManifest],
-  [goobersManifest.id, goobersManifest],
 ]);
 
 let manifestsEnabled = true;
@@ -79,16 +77,7 @@ function validateTrustedManifest(rawManifest: unknown, bundled = false): {
   errors: string[];
 } {
   const result = bundled ? validateBuiltinManifest(rawManifest) : validateManifest(rawManifest);
-  if (!result.valid || !result.manifest) {
-    return {
-      manifest: undefined,
-      errors: result.errors,
-    };
-  }
-  return {
-    manifest: result.manifest,
-    errors: [],
-  };
+  return { manifest: result.valid ? result.manifest : undefined, errors: result.errors };
 }
 
 /** The folder that owns `pluginId`, or the first with that id when the owner is gone or not known yet. */
@@ -96,17 +85,6 @@ async function findCommunityPlugin(pluginId: string): Promise<DiscoveredPlugin |
   const matches = (await discoverCommunityPlugins()).filter(({ manifest }) => manifest?.id === pluginId);
   const ownerPath = communityOwnerPaths.get(pluginId);
   return matches.find(({ pluginPath }) => pluginPath === ownerPath) ?? matches[0];
-}
-
-/**
- * The folder the registered manifest for `pluginId` came from, or undefined
- * when that folder is no longer on disk or no longer uses the id.
- */
-export async function getOwnedPluginRoot(pluginId: string): Promise<string | undefined> {
-  const ownerPath = communityOwnerPaths.get(pluginId);
-  if (ownerPath === undefined) return undefined;
-  const discovered = await findCommunityPlugin(pluginId);
-  return discovered?.pluginPath === ownerPath ? ownerPath : undefined;
 }
 
 export async function initializeTrustedManifests(): Promise<void> {
@@ -238,15 +216,15 @@ export function getAllowedCommands(pluginId: string): string[] {
   return getManifest(pluginId)?.allowedCommands ?? [];
 }
 
-/**
- * List all registered manifests (built-in + community).
- * Used by the annex snapshot to advertise installed plugins.
- */
 /** Whether the id is a plugin bundled with the app, as opposed to one found on disk. */
 export function isBuiltinPluginId(pluginId: string): boolean {
   return builtinManifestById.has(pluginId);
 }
 
+/**
+ * List all registered manifests (built-in + community).
+ * Used by the annex snapshot to advertise installed plugins.
+ */
 export function listAllManifests(): PluginManifest[] {
   return Array.from(trustedManifests.values()).filter((manifest) => getManifest(manifest.id) !== undefined);
 }

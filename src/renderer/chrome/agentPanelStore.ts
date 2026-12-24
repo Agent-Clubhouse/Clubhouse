@@ -2,6 +2,7 @@ import { isValidPluginId } from '../../shared/manifest-validator';
 import { create } from 'zustand';
 import { hasOpenModal, isTopModal } from '../components/layers';
 import { reportChromeActionFailed } from './telemetry';
+import { parseNamespacedId } from '../stores/remoteProjectStore';
 
 export const PANEL_STORAGE_KEY = 'clubhouse_agent_panels_v1';
 /** Fixed slots, including on restricted rails such as the Dispatcher. */
@@ -35,6 +36,18 @@ export const panelSurfaceAllowed = (scope: AgentPanelScope | null, surface: Pane
 export function clampPanelSurface(scope: AgentPanelScope | null, surface: PanelSurface): PanelSurface {
   return panelSurfaceAllowed(scope, surface) ? surface
     : scope?.allowedSurfaces?.includes('artifacts') ? 'artifacts' : scope?.allowedSurfaces?.[0] ?? 'files';
+}
+/**
+ * The panel scope of an agent, from the ids this window gives it. Local is this renderer profile. A paired
+ * host is its pinned fingerprint, never a routing ID or path; null when it isn't known or the ids don't match.
+ */
+export function panelScopeFor(projectId: string, agentId: string, satellites: ReadonlyArray<{ id: string; fingerprint: string }>): AgentPanelScope | null {
+  const project = parseNamespacedId(projectId);
+  const agent = parseNamespacedId(agentId);
+  if (project?.satelliteId !== agent?.satelliteId) return null;
+  if (!project || !agent) return { hostId: 'local', projectId, agentId };
+  const fingerprint = satellites.find((host) => host.id === project.satelliteId)?.fingerprint;
+  return fingerprint ? { hostId: `remote:${fingerprint.toLowerCase()}`, projectId: project.agentId, agentId: agent.agentId } : null;
 }
 export const panelScopeKey = (scope: AgentPanelScope): string => JSON.stringify([scope.hostId, scope.projectId, scope.agentId]);
 const RESERVED_PLUGIN_IDS = new Set(['__proto__', 'constructor', 'prototype']);
@@ -107,7 +120,6 @@ interface PanelStore {
   setActiveScope: (scope: AgentPanelScope | null) => void;
   update: (scope: AgentPanelScope, patch: Partial<AgentPanelState>) => void;
   toggle: (scope: AgentPanelScope, surface?: PanelSurface) => void;
-  markChanged: (scope: AgentPanelScope, surface: PanelSurface) => void;
   addTab: (scope: AgentPanelScope, surface: PanelTabSurface) => void;
   openFile: (scope: AgentPanelScope, path: string, location?: PanelFileLocation) => void;
   setFileFollow: (scope: AgentPanelScope, follow: boolean) => void;
@@ -148,11 +160,6 @@ export const useAgentPanelStore = create<PanelStore>((set, get) => ({
     if (surface === 'browser' && scope.hostId !== 'local') return;
     const current = get().panels[panelScopeKey(scope)] ?? DEFAULT_PANEL;
     get().update(scope, { innerTabs: appendPanelTab(current.innerTabs, surface) });
-  },
-  markChanged: (scope, surface) => {
-    const current = get().panels[panelScopeKey(scope)] ?? DEFAULT_PANEL;
-    if (current.open && current.surface === surface) return;
-    get().update(scope, { changed: { ...current.changed, [surface]: true } });
   },
   openFile: (scope, path, location) => {
     const current = get().panels[panelScopeKey(scope)] ?? DEFAULT_PANEL;

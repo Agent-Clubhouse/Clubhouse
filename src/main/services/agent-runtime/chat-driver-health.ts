@@ -23,6 +23,7 @@ import { createHash } from 'crypto';
 import * as fs from 'fs';
 import { MINIMAL_CHAT_CAPABILITIES, type ChatDriver, type ChatDriverProbe } from '../../../shared/chat';
 import { appLog } from '../log-service';
+import { errorText } from '../../../shared/error-text';
 import { ATTR } from '../../../shared/telemetry/attributes';
 
 /** Consecutive failures that pause a driver key. */
@@ -117,7 +118,7 @@ async function runProbe(driver: ChatDriver, binaryPath: string, env: Record<stri
     // Launched the way start() will be, through the project's command prefix.
     return await settleWithin(driver.probe(binaryPath, env, commandPrefix ? { commandPrefix } : undefined), PROBE_DEADLINE_MS, { handshakeOk: false, capabilities: MINIMAL_CHAT_CAPABILITIES, error: `probe did not finish within ${PROBE_DEADLINE_MS}ms`, errorCode: 'rpc_timeout' } as ChatDriverProbe);
   } catch (err) { // telemetry-exempt: a throwing probe is a failed handshake, recorded by the caller and reported by chat-spawn
-    return { handshakeOk: false, capabilities: MINIMAL_CHAT_CAPABILITIES, error: err instanceof Error ? err.message : String(err) };
+    return { handshakeOk: false, capabilities: MINIMAL_CHAT_CAPABILITIES, error: errorText(err) };
   }
 }
 

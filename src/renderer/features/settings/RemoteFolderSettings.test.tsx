@@ -1,6 +1,6 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, expect, it, vi } from 'vitest';
-import { FolderSettingsPanel, clearFolderSettingIntentsForTesting, type FolderSettingsPort } from './RemoteFolderSettings';
+import { FolderSettingsPanel, clearFolderSettingIntentsForTesting } from './RemoteFolderSettings';
 import type { FolderSettingRow } from '../../../shared/remote-folder-setting';
 
 // Every wait here crosses several async hops and a full render. Testing Library's default 1 s
@@ -9,19 +9,21 @@ import type { FolderSettingRow } from '../../../shared/remote-folder-setting';
 const WAIT = { timeout: 8000 };
 vi.setConfig({ testTimeout: 20_000 });
 
-let api: FolderSettingsPort, rows: FolderSettingRow[], next: number;
-const goobers: FolderSettingRow = { target: { kind: 'goobers.instanceRoot' }, label: 'Goobers instance root', scope: 'App', value: '', revision: 'a'.repeat(64) };
-const props = (over = {}) => ({ host: 'host', label: 'Studio Mac', generation: 'one', connected: true, api, ...over });
-const receipt = (operation: string, over = {}) => ({ operation, subject: goobers.target, state: 'settled' as const, applied: true as boolean | null, ...over });
-const input = () => screen.findByLabelText('Goobers instance root on Studio Mac', undefined, WAIT);
+type Client = typeof window.clubhouse.annexClient;
+let api: { read: Client['folderSettingsRead']; review: Client['folderSettingReview']; submit: Client['folderSettingSubmit']; status: Client['folderSettingOutcome'] }, rows: FolderSettingRow[], next: number;
+const appRow: FolderSettingRow = { target: { kind: 'plugin.directory', pluginId: 'dirs', scope: 'app', key: 'dir' }, label: 'Dirs: Output', scope: 'App', value: '', revision: 'a'.repeat(64) };
+const props = (over = {}) => ({ host: 'host', label: 'Studio Mac', generation: 'one', connected: true, ...over });
+const receipt = (operation: string, over = {}) => ({ operation, subject: appRow.target, state: 'settled' as const, applied: true as boolean | null, ...over });
+const input = () => screen.findByLabelText('Dirs: Output on Studio Mac', undefined, WAIT);
 beforeEach(() => {
-  clearFolderSettingIntentsForTesting(); next = 0; rows = [goobers];
+  clearFolderSettingIntentsForTesting(); next = 0; rows = [appRow];
   api = {
     read: vi.fn(async () => ({ version: 1 as const, settings: rows, truncated: false })),
     review: vi.fn(async (_h, c) => ({ operation: `00000000-0000-4000-8000-00000000000${++next}`, admission: 'b'.repeat(64), summary: { value: c.value } })),
-    submit: vi.fn(async (_h, _t, a) => { rows = [{ ...goobers, value: '/host/instance', revision: 'd'.repeat(64) }]; return receipt(a.operation); }),
+    submit: vi.fn(async (_h, _t, a) => { rows = [{ ...appRow, value: '/host/instance', revision: 'd'.repeat(64) }]; return receipt(a.operation); }),
     status: vi.fn(async (_h, _t, op) => receipt(op)),
   };
+  Object.assign(window.clubhouse.annexClient, { folderSettingsRead: api.read, folderSettingReview: api.review, folderSettingSubmit: api.submit, folderSettingOutcome: api.status });
 });
 
 it('types a path for the host, reviews it against the read revision and shows the host-saved value', async () => {
@@ -29,7 +31,7 @@ it('types a path for the host, reviews it against the read revision and shows th
   fireEvent.change(await input(), { target: { value: ' /host/instance ' } });
   fireEvent.click(screen.getByRole('button', { name: 'Save on Studio Mac' }));
   await screen.findByText(/The host applied the folder change/, undefined, WAIT);
-  expect(api.review).toHaveBeenCalledExactlyOnceWith('host', { target: goobers.target, revision: goobers.revision, expected: '', value: '/host/instance' });
+  expect(api.review).toHaveBeenCalledExactlyOnceWith('host', { target: appRow.target, revision: appRow.revision, expected: '', value: '/host/instance' });
   await waitFor(async () => expect(await input()).toHaveValue('/host/instance'), WAIT);
   expect(api.submit).toHaveBeenCalledTimes(1);
 });
@@ -58,12 +60,11 @@ it('never resubmits after a lost reply; status is the only recovery', async () =
   expect(api.submit).toHaveBeenCalledTimes(1); expect(api.status).toHaveBeenCalledTimes(1);
 });
 
-it('shows the Goobers host check and a project-scoped plugin row with its scope', async () => {
-  rows = [{ ...goobers, value: '/x', check: { ok: false, message: 'No instance.yaml' } },
+it('shows a project-scoped plugin row with its scope', async () => {
+  rows = [{ ...appRow, value: '/x' },
     { target: { kind: 'plugin.directory', pluginId: 'dirs', scope: 'proj', key: 'dir' }, label: 'Dirs: Output', scope: 'My project', value: '', revision: 'e'.repeat(64) }];
   render(<FolderSettingsPanel {...props()} />);
-  await screen.findByText('No instance.yaml', undefined, WAIT);
-  expect(screen.getByLabelText('Dirs: Output for My project on Studio Mac')).toBeTruthy();
+  await screen.findByLabelText('Dirs: Output for My project on Studio Mac', undefined, WAIT);
 });
 
 const MAY_HAVE_REACHED = 'This change may have reached the host. Its outcome is unknown. Check the original outcome; it will not be sent again.';
@@ -83,7 +84,7 @@ const applyThenFailRead = () => { vi.mocked(api.read).mockRejectedValueOnce(new 
 
 it('holds a new save for an unresolved setting, across remounts, until the original is checked', async () => {
   const other: FolderSettingRow = { target: { kind: 'plugin.directory', pluginId: 'dirs', scope: 'proj', key: 'dir' }, label: 'Dirs: Output', scope: 'My project', value: '', revision: 'e'.repeat(64) };
-  rows = [goobers, other];
+  rows = [appRow, other];
   vi.mocked(api.submit).mockRejectedValueOnce(new Error('lost'));
   const first = render(<FolderSettingsPanel {...props()} />);
   await type('/host/instance'); fireEvent.click(screen.getAllByRole('button', { name: 'Save on Studio Mac' })[0]);
@@ -97,7 +98,7 @@ it('holds a new save for an unresolved setting, across remounts, until the origi
   expect(free).toBeEnabled();
   await check(); await screen.findByText(/The host applied the folder change/, undefined, WAIT);
   expect(screen.queryByText(HELD)).toBeNull(); expect(screen.queryByText(RELOAD)).toBeNull();
-  expect(api.status).toHaveBeenCalledExactlyOnceWith('host', goobers.target, '00000000-0000-4000-8000-000000000001');
+  expect(api.status).toHaveBeenCalledExactlyOnceWith('host', appRow.target, '00000000-0000-4000-8000-000000000001');
   expect(api.review).toHaveBeenCalledTimes(1); expect(api.submit).toHaveBeenCalledTimes(1);
 });
 
@@ -119,7 +120,7 @@ it('keeps holding after a failed or pending check, and releases on the final ans
 });
 
 it('keeps an applied result on screen, not saveable, when the read after it fails', async () => {
-  vi.mocked(api.submit).mockImplementationOnce(async (_h, _t, a) => { applyThenFailRead(); rows = [{ ...goobers, value: '/host/instance', revision: 'd'.repeat(64) }]; return receipt(a.operation); });
+  vi.mocked(api.submit).mockImplementationOnce(async (_h, _t, a) => { applyThenFailRead(); rows = [{ ...appRow, value: '/host/instance', revision: 'd'.repeat(64) }]; return receipt(a.operation); });
   render(<FolderSettingsPanel {...props()} />);
   await save();
   await screen.findByText(READ_FAILED, undefined, WAIT);
@@ -160,7 +161,7 @@ it('keeps the result when a manual read succeeds and the earlier read after the 
 });
 
 it('keeps both results when two rows save close together and the first read fails last', async () => {
-  rows = [goobers, { target: { kind: 'plugin.directory', pluginId: 'dirs', scope: 'proj', key: 'dir' }, label: 'Dirs: Output', scope: 'My project', value: '', revision: 'e'.repeat(64) }];
+  rows = [appRow, { target: { kind: 'plugin.directory', pluginId: 'dirs', scope: 'proj', key: 'dir' }, label: 'Dirs: Output', scope: 'My project', value: '', revision: 'e'.repeat(64) }];
   vi.mocked(api.submit).mockImplementation(async (_h, _t, a) => receipt(a.operation));
   const failResultRead = holdNextResultRead();
   render(<FolderSettingsPanel {...props()} />);
@@ -195,7 +196,7 @@ it('still clears the rows when a read with no result to show fails', async () =>
   render(<FolderSettingsPanel {...props()} />); await input();
   vi.mocked(api.read).mockRejectedValueOnce(new Error('offline'));
   fireEvent.click(screen.getByRole('button', { name: 'Read folder settings again' }));
-  await screen.findByRole('alert', undefined, WAIT); expect(screen.queryByLabelText('Goobers instance root on Studio Mac')).toBeNull();
+  await screen.findByRole('alert', undefined, WAIT); expect(screen.queryByLabelText('Dirs: Output on Studio Mac')).toBeNull();
 });
 
 it.each([

@@ -8,7 +8,6 @@
 
 import { registerGlobalTool } from '../tool-registry';
 import type { McpToolResult } from '../types';
-import { appLog } from '../../log-service';
 import {
   DEFAULT_CONTROLS_PAGE,
   DispatcherControlError,
@@ -19,24 +18,15 @@ import {
   listOrchestratorControls,
   setOrchestratorHelpers,
 } from '../../dispatcher-controls';
-import { compactResult, errorResult } from '../tool-result';
+import { guardedAnswer } from '../guarded-answer';
+import { compactResult } from '../tool-result';
+import { objectSchema } from '../input-schema';
 
 type Handler = (agentId: string, args: Record<string, unknown>) => Promise<unknown>;
 
 function guarded(tool: string, run: Handler): (agentId: string, args: Record<string, unknown>) => Promise<McpToolResult> {
-  return async (agentId, args) => {
-    try {
-      // Compact: readback stays small.
-      return compactResult(await run(agentId, args));
-    } catch (err) {
-      const message = err instanceof Error ? err.message : String(err);
-      if (!(err instanceof DispatcherControlError)) {
-        // telemetry-exempt: logged; the error reaches the Dispatcher as the tool result
-        appLog('core:mcp', 'warn', `${tool} failed`, { meta: { agentId, error: message } });
-      }
-      return errorResult(message);
-    }
-  };
+  // Compact: readback stays small.
+  return (agentId, args) => guardedAnswer(tool, agentId, async () => compactResult(await run(agentId, args)), { refusals: [DispatcherControlError] });
 }
 
 const LINK_PROPERTIES = {
@@ -63,15 +53,11 @@ export function registerDispatcherControlTools(): void {
         'Set a connected orchestrator\'s cross-project helpers switch and helper cap. No helper is stopped: ' +
         'a cap below its live helpers returns helpersOverCap and refuses new starts until the count drops. ' +
         'Orchestration, Connect to Dispatcher, access and approvals are the user\'s and can\'t be changed here.',
-      inputSchema: {
-        type: 'object',
-        properties: {
-          agent_id: { type: 'string', description: 'A connected orchestrator\'s id, from list_agents.' },
-          cross_project_helpers: { type: 'boolean' },
-          max_helpers: { type: 'number', description: 'Whole number from 1 to the app-wide helper cap.' },
-        },
-        required: ['agent_id'],
-      },
+      inputSchema: objectSchema({
+        agent_id: { type: 'string', description: 'A connected orchestrator\'s id, from list_agents.' },
+        cross_project_helpers: { type: 'boolean' },
+        max_helpers: { type: 'number', description: 'Whole number from 1 to the app-wide helper cap.' },
+      }, ['agent_id']),
     },
     guarded('set_orchestrator_helpers', setOrchestratorHelpers),
     { ...options, grant: { actions: ['agent.configure'], target: 'agent_arg', from: { args: ['agent_id'] } } },
@@ -87,7 +73,7 @@ export function registerDispatcherControlTools(): void {
         'A new connection can read status and output, send messages and files, and wake; clear_agent and compact_agent stay off ' +
         'unless you name them in allow. Tools the user already set on a direction are kept, and naming tools for it is refused. ' +
         'Each connection in the result reads back its tools: allowed, disabled, and tools_yours (whether set_connection_tools can change them).',
-      inputSchema: { type: 'object', properties: { ...LINK_PROPERTIES, ...ALLOW_PROPERTIES }, required: ['from', 'to'] },
+      inputSchema: objectSchema({ ...LINK_PROPERTIES, ...ALLOW_PROPERTIES }, ['from', 'to']),
     },
     guarded('connect_orchestrators', connectOrchestrators),
     { ...options, grant: { actions: ['connection.manage'], target: 'agent_arg', from: { args: ['from', 'to'] } } },
@@ -98,7 +84,7 @@ export function registerDispatcherControlTools(): void {
     {
       description:
         'Remove a connection you made with connect_orchestrators. Connections the user made and connections to you can\'t be removed here.',
-      inputSchema: { type: 'object', properties: LINK_PROPERTIES, required: ['from', 'to'] },
+      inputSchema: objectSchema(LINK_PROPERTIES, ['from', 'to']),
     },
     guarded('disconnect_orchestrators', disconnectOrchestrators),
     { ...options, grant: { actions: ['connection.manage'], target: 'agent_arg' } },
@@ -110,15 +96,12 @@ export function registerDispatcherControlTools(): void {
       description:
         'Read connected orchestrators\' helper settings, the connections you made with their status and tools, and optionally your recent ' +
         'audit rows. A suspended connection has an end that is no longer connected to you, and returns when it is connected again.',
-      inputSchema: {
-        type: 'object',
-        properties: {
-          agent_id: { type: 'string', description: 'Just this agent and its connections. Any agent connected to you; its helper settings show only if it orchestrates.' },
-          limit: { type: 'number', description: `Orchestrators per page: up to ${MAX_CONTROLS_PAGE}, default ${DEFAULT_CONTROLS_PAGE}.` },
-          cursor: { type: 'string', description: 'next_cursor from the last page.' },
-          audit: { type: 'number', description: 'Newest audit rows to add: 0 to 50, default 0.' },
-        },
-      },
+      inputSchema: objectSchema({
+        agent_id: { type: 'string', description: 'Just this agent and its connections. Any agent connected to you; its helper settings show only if it orchestrates.' },
+        limit: { type: 'number', description: `Orchestrators per page: up to ${MAX_CONTROLS_PAGE}, default ${DEFAULT_CONTROLS_PAGE}.` },
+        cursor: { type: 'string', description: 'next_cursor from the last page.' },
+        audit: { type: 'number', description: 'Newest audit rows to add: 0 to 50, default 0.' },
+      }),
     },
     guarded('list_orchestrator_controls', listOrchestratorControls),
     { ...options, grant: { actions: ['agent.read'], target: 'connected' } },

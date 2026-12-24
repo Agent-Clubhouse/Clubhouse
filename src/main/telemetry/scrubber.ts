@@ -3,10 +3,23 @@
  * attribute and every sanitized stack trace in the export pipeline.
  */
 
+import * as os from 'os';
+
 export interface ScrubberContext {
   homeDir?: string;
   username?: string;
   hostname?: string;
+}
+
+/** What to scrub for the person using this computer. */
+export function thisComputer(): ScrubberContext {
+  let username: string | undefined;
+  try {
+    username = os.userInfo().username;
+  } catch {
+    username = undefined;
+  }
+  return { homeDir: os.homedir(), username, hostname: os.hostname() };
 }
 
 export type Scrubber = (input: string) => string;

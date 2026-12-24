@@ -63,7 +63,7 @@ export interface StallPendingSummary {
   pendingPermission?: PendingPermissionSummary;
 }
 
-// Match Scribe's alert ceiling; actionMessage applies its tighter 1700-character envelope.
+// actionMessage applies its tighter 1700-character envelope.
 const MAX_ALERT_SUMMARY_CHARS = 2000;
 function stallText(text: string, limit: number, structured = false): string {
   const scrub = structured ? scrubStructuredDetail : scrubInteractionText;
@@ -131,10 +131,9 @@ export interface EngineState {
 
 export interface EngineStorage {
   load(): { actions: Action[]; state: EngineState };
-  saveActions(actions: Action[]): void;
   saveState(state: EngineState): void;
   /** Both in one write, so a crash can't keep one without the other (#6133). */
-  save?(actions: Action[], state: EngineState): void;
+  save(actions: Action[], state: EngineState): void;
   flush?(): Promise<void>;
 }
 
@@ -322,10 +321,10 @@ export interface EngineDeps {
 export const SCHEDULE_GRACE_MS = 2 * 60 * 1000;
 /** The longest single timer: also how soon a clock change is noticed. */
 export const MAX_TIMER_MS = 60 * 1000;
-/** Match Scribe’s bounded reconnect grace before trusting a fresh peer snapshot. */
+/** How long to wait after a reconnect before trusting a fresh peer snapshot. */
 export const REMOTE_RECONNECT_GRACE_MS = 90_000;
-/** Match Scribe: ordinary timer lateness is not evidence of computer sleep. */
-export const CLOCK_JUMP_TOLERANCE_MS = 60 * 1000;
+/** Ordinary timer lateness is not evidence of computer sleep. */
+const CLOCK_JUMP_TOLERANCE_MS = 60 * 1000;
 const INACTIVITY_EVENTS: ReadonlySet<ActionEventKind> = new Set([
   'agent.idle', 'agent.no_progress', 'agent.message_queued', 'agent.waiting', 'group_project.board_idle', 'device.offline',
 ]);
@@ -335,6 +334,23 @@ const HOUR_MS = 60 * 60 * 1000;
 /** The details only a group board event writes, for runs of a board watcher since deleted (#3672). */
 const BOARD_DETAILS: ReadonlySet<string> = new Set((['group_project.message_posted', 'group_project.member_joined', 'group_project.member_left', 'group_project.board_idle'] as const)
   .map((kind) => `A group project ${eventPhrase(kind)}`));
+
+const SOURCE_UNREADABLE = 'The source permission or read access is no longer available';
+
+/** State kept per action, dropped with the action. */
+const PER_ACTION_STATE = ['lastFiredDate', 'throttleStarts', 'hourlyStarts', 'idleFiredAt'] as const;
+
+/** How a message that didn't arrive ends its run. Of several, the one with the highest rank does. */
+interface DeliveryLoss { outcome: 'uncertain' | 'expired' | 'cancelled'; code: RunReasonCode; rank: number }
+
+/** What a queued message's settlement says on its step, and for one that didn't arrive, what it does to the run. */
+const SETTLED_DELIVERY: Record<ActionQueueSettlement, { detail: string; loss?: DeliveryLoss }> = {
+  delivered: { detail: 'Delivered the queued message' },
+  uncertain: { detail: 'Delivery could not be confirmed', loss: { outcome: 'uncertain', code: 'delivery_uncertain', rank: 3 } },
+  expired: { detail: 'Queued message expired before delivery', loss: { outcome: 'expired', code: 'delivery_expired', rank: 2 } },
+  replaced: { detail: 'Queued message replaced by a newer message from this action', loss: { outcome: 'cancelled', code: 'delivery_replaced', rank: 1 } },
+  dropped: { detail: 'Queued message dropped before delivery', loss: { outcome: 'cancelled', code: 'delivery_dropped', rank: 1 } },
+};
 
 // ── Event matching ──────────────────────────────────────────────────────────
 
@@ -362,6 +378,15 @@ interface Occurrence {
   actionIds?: string[];
   /** A finished turn or commit replaces a no-progress deadline; a turn start keeps it. */
   progress?: boolean;
+}
+
+function occurrenceDetail(occ: Occurrence): string {
+  const branch = occ.branch === '*' ? 'many branches' : occ.branch;
+  return `${occ.subject} ${eventPhrase(occ.kind)}${branch ? ` (${branch})` : ''}`;
+}
+
+function delayMsOf(trigger: EventTrigger): number {
+  return trigger.delaySeconds !== undefined ? trigger.delaySeconds * 1000 : (trigger.delayMinutes ?? 0) * 60_000;
 }
 
 /** Whether two owners are the same person, Dispatcher, agent or Clubhouse. */
@@ -404,7 +429,6 @@ interface QueuedRun {
   trigger: ActionRunTrigger;
   chain: string[];
   runId: string;
-  stopEpoch: number;
 }
 
 interface EventBatch {
@@ -424,7 +448,6 @@ export class ActionsEngine {
   private lastClockAt = 0;
   private timerExpectedWakeAt: number | null = null;
   private suspendedAt: number | null = null;
-  private stopEpoch = 0;
   /** Actions with a run going, and what waits behind it. */
   private running = new Map<string, QueuedRun[]>();
   /** When each agent last started a turn, for the idle re-check. */
@@ -492,26 +515,12 @@ export class ActionsEngine {
     this.suspendedAt = null;
     const loaded = this.deps.storage.load();
     for (const a of loaded.actions) this.actions.set(a.id, a);
-    this.state = {
-      ...loaded.state, nextAt: { ...loaded.state.nextAt }, waits: loaded.state.waits.map((wait) => ({ ...wait })),
-      ...(loaded.state.offlineDevices && { offlineDevices: Object.fromEntries(Object.entries(loaded.state.offlineDevices).map(([id, stretch]) => [id, { ...stretch, notifiedActionIds: [...stretch.notifiedActionIds] }])) }),
-      ...(loaded.state.lastFiredDate && { lastFiredDate: { ...loaded.state.lastFiredDate } }),
-      ...(loaded.state.throttleStarts && { throttleStarts: Object.fromEntries(Object.entries(loaded.state.throttleStarts).map(([id, times]) => [id, [...times]])) }),
-      ...(loaded.state.hourlyStarts && { hourlyStarts: Object.fromEntries(Object.entries(loaded.state.hourlyStarts).map(([id, times]) => [id, [...times]])) }),
-      ...(loaded.state.idleFiredAt && { idleFiredAt: { ...loaded.state.idleFiredAt } }),
-    };
-    const dates = this.state.lastFiredDate;
-    for (const id of Object.keys(dates ?? {})) {
-      if (dates && !this.actions.has(id)) delete dates[id];
-    }
-    for (const id of Object.keys(this.state.throttleStarts ?? {})) {
-      if (!this.actions.has(id)) delete this.state.throttleStarts![id];
-    }
-    for (const id of Object.keys(this.state.hourlyStarts ?? {})) {
-      if (!this.actions.has(id)) delete this.state.hourlyStarts![id];
-    }
-    for (const id of Object.keys(this.state.idleFiredAt ?? {})) {
-      if (!this.actions.has(id)) delete this.state.idleFiredAt![id];
+    this.state = structuredClone(loaded.state);
+    for (const field of PER_ACTION_STATE) {
+      const byAction = this.state[field];
+      for (const id of Object.keys(byAction ?? {})) {
+        if (!this.actions.has(id)) delete byAction![id];
+      }
     }
     // Waits for actions that are gone or off are dropped.
     this.state.waits = this.state.waits.filter((w) => this.actions.get(w.actionId)?.enabled);
@@ -543,7 +552,6 @@ export class ActionsEngine {
     this.timerExpectedWakeAt = null;
     this.suspendedAt = null;
     this.started = false;
-    this.stopEpoch++;
     this.turnBatches.clear();
     this.branchChecks.clear();
     this.waitingSummaries.clear();
@@ -551,11 +559,7 @@ export class ActionsEngine {
     for (const id of this.running.keys()) {
       this.cancelQueued(id, 'shutdown', 'Clubhouse closed before it started');
     }
-    this.flushHistory();
-  }
-
-  /** Start persistence now rather than leaving shutdown records on the history debounce. */
-  private flushHistory(): void {
+    // Start persistence now rather than leaving shutdown records on the history debounce.
     void this.deps.history.flush?.().catch(() => {
       // telemetry-exempt: the history store reports persistence failures
     });
@@ -579,7 +583,7 @@ export class ActionsEngine {
   }
 
   /**
-   * A bounded timer firing over a minute late is a silent sleep/clock jump (as in Scribe).
+   * A bounded timer firing over a minute late is a silent sleep/clock jump.
    * Preserve the countdown at the last observation, conservatively excluding at most one
    * extra timer step when no suspend event supplied the exact sleep start. Nothing is saved
    * about the clock itself: relaunch keeps the existing restore/missed-run rules.
@@ -712,8 +716,7 @@ export class ActionsEngine {
 
   /** Whether the reader may read that agent's turns: it still exists, and its source check passes. */
   private readsAgentTurns(reader: ActionOwner, agentId: string): boolean {
-    return this.deps.facts.agentExists(agentId)
-      && !this.deps.rights.checkSource(reader, { kind: 'event', event: 'agent.turn_ended', source: { kind: 'agent', agentId } });
+    return this.deps.facts.agentExists(agentId) && this.canReadAgent(reader, agentId);
   }
 
   /**
@@ -731,7 +734,7 @@ export class ActionsEngine {
    * a current member on the group's host holding group_project.read, Ask first counting as no
    * (rights.ts). See Actions is no membership. People read everything, as before.
    */
-  private readsBoard(reader: ActionOwner, groupProjectId: string): boolean {
+  readsBoard(reader: ActionOwner, groupProjectId: string): boolean {
     if (reader.kind !== 'agent' && reader.kind !== 'dispatcher') return true;
     return !!groupProjectId && this.deps.rights.checkSource(reader, {
       kind: 'event', event: 'group_project.message_posted', source: { kind: 'group_project', groupProjectId },
@@ -826,7 +829,8 @@ export class ActionsEngine {
     if (count >= max) throw new ActionError('not_allowed', `That’s ${max} actions already, the most this owner can have. Delete one first.`);
   }
 
-  create(input: unknown, owner: ActionOwner, opts: { subscription?: boolean; author?: ActionOwner } = {}): Action {
+  /** The checked input, with every agent reference in its canonical form. */
+  private validInput(input: unknown) {
     const valid = assertActionInput(input, this.now());
     const canonical = this.deps.facts.canonicalAgentReference;
     if (canonical) {
@@ -836,6 +840,11 @@ export class ActionsEngine {
         if (step.kind === 'quick' && step.worktreeAgentId) step.worktreeAgentId = canonical(step.worktreeAgentId);
       }
     }
+    return valid;
+  }
+
+  create(input: unknown, owner: ActionOwner, opts: { subscription?: boolean; author?: ActionOwner } = {}): Action {
+    const valid = this.validInput(input);
     this.checkRights(owner, valid.trigger, valid.steps);
     const quickAccess = owner.kind === 'group_project' ? this.checkGroupAuthor(opts.author ?? { kind: 'user' }, valid.steps) : undefined;
     this.checkTargets(valid.trigger, valid.steps);
@@ -922,15 +931,7 @@ export class ActionsEngine {
   /** Replace an action's definition. The owner stays; rights are checked against it. */
   update(id: string, input: unknown, author: ActionOwner = { kind: 'user' }): Action {
     const current = this.require(id);
-    const valid = assertActionInput(input, this.now());
-    const canonical = this.deps.facts.canonicalAgentReference;
-    if (canonical) {
-      if (valid.trigger.kind === 'event' && valid.trigger.source.kind === 'agent') valid.trigger.source.agentId = canonical(valid.trigger.source.agentId);
-      for (const step of valid.steps) {
-        if ('agentId' in step) step.agentId = canonical(step.agentId);
-        if (step.kind === 'quick' && step.worktreeAgentId) step.worktreeAgentId = canonical(step.worktreeAgentId);
-      }
-    }
+    const valid = this.validInput(input);
     this.checkRights(current.owner, valid.trigger, valid.steps);
     this.checkPersonBoardAuthor(current.owner, [current.trigger, valid.trigger], author);
     const authorCeiling = current.owner.kind === 'group_project' ? this.checkGroupAuthor(author, valid.steps) : undefined;
@@ -1022,10 +1023,7 @@ export class ActionsEngine {
   remove(id: string): void {
     const action = this.require(id);
     this.actions.delete(id);
-    if (this.state.lastFiredDate) delete this.state.lastFiredDate[id];
-    if (this.state.throttleStarts) delete this.state.throttleStarts[id];
-    if (this.state.hourlyStarts) delete this.state.hourlyStarts[id];
-    if (this.state.idleFiredAt) delete this.state.idleFiredAt[id];
+    for (const field of PER_ACTION_STATE) delete this.state[field]?.[id];
     this.idleVersions.delete(id);
     this.dropWaits(id);
     delete this.state.nextAt[id];
@@ -1123,12 +1121,7 @@ export class ActionsEngine {
   }
 
   private writeAll(): void {
-    const { storage } = this.deps;
-    if (storage.save) storage.save(this.list(), this.snapshotState());
-    else {
-      storage.saveActions(this.list());
-      this.saveState();
-    }
+    this.deps.storage.save(this.list(), this.snapshotState());
     this.fullWrites++;
   }
 
@@ -1139,13 +1132,7 @@ export class ActionsEngine {
   /** The state as it is now, detached from later changes. */
   private snapshotState(): EngineState {
     this.trimHourlyStarts();
-    return {
-      ...this.state, nextAt: { ...this.state.nextAt }, waits: this.state.waits.map((wait) => ({ ...wait })),
-      ...(this.state.offlineDevices && { offlineDevices: Object.fromEntries(Object.entries(this.state.offlineDevices).map(([id, stretch]) => [id, { ...stretch, notifiedActionIds: [...stretch.notifiedActionIds] }])) }),
-      ...(this.state.lastFiredDate && { lastFiredDate: { ...this.state.lastFiredDate } }),
-      ...(this.state.throttleStarts && { throttleStarts: Object.fromEntries(Object.entries(this.state.throttleStarts).map(([id, times]) => [id, [...times]])) }),
-      ...(this.state.hourlyStarts && { hourlyStarts: Object.fromEntries(Object.entries(this.state.hourlyStarts).map(([id, times]) => [id, [...times]])) }),
-    };
+    return structuredClone(this.state);
   }
 
   /** Drop starts the hourly limit no longer counts, so the saved file doesn't grow. */
@@ -1272,8 +1259,7 @@ export class ActionsEngine {
       if (event.type === 'device.offline') (this.state.offlineDevices ??= {})[id] ??= { since: this.now(), notifiedActionIds: [] };
       else {
         if (this.state.offlineDevices) delete this.state.offlineDevices[id];
-        this.dropWaitsWhere((wait) => wait.device?.id.toLowerCase() === id && this.actions.get(wait.actionId)?.trigger.kind === 'event'
-          && (this.actions.get(wait.actionId)?.trigger as EventTrigger).event === 'device.offline', true);
+        this.dropWaitsWhere((wait) => wait.device?.id.toLowerCase() === id && this.waitsFor(wait.actionId, 'device.offline'), true);
       }
       if (event.device.kind === 'computer') this.syncRemoteWaits({ id, online: event.type === 'device.online' });
       this.saveState();
@@ -1296,44 +1282,43 @@ export class ActionsEngine {
     if (event.type === 'turn.started') {
       this.lastTurnStart.set(event.agentId, event.at);
       // A new turn cancels an idle wait quietly; the next turn end starts it again.
-      this.dropWaitsWhere((w) => w.agentId === event.agentId && this.isIdleAction(w.actionId), true);
+      this.dropWaitsWhere((w) => w.agentId === event.agentId && this.waitsFor(w.actionId, 'agent.idle'), true);
     }
     if (event.type === 'agent.asleep' || event.type === 'agent.deleted') {
-      this.dropWaitsWhere((w) => w.agentId === event.agentId && this.isQueuedMessageAction(w.actionId), true);
+      this.dropWaitsWhere((w) => w.agentId === event.agentId && this.waitsFor(w.actionId, 'agent.message_queued'), true);
     }
     if (event.type === 'agent.asleep' || event.type === 'agent.deleted' || event.type === 'agent.quick_finished') {
-      this.dropWaitsWhere((w) => w.agentId === event.agentId && this.isNoProgressAction(w.actionId), false);
+      this.dropWaitsWhere((w) => w.agentId === event.agentId && this.waitsFor(w.actionId, 'agent.no_progress'), false);
     }
     const occurrences = this.occurrencesFor(event);
     const chain = event.chain ?? [];
     for (const occ of occurrences) {
       if (event.type === 'agent.deleted' && deletionWitness?.target === event.agentId) occ.deletionWitness = deletionWitness;
-      for (const action of this.list()) {
-        if (!action.enabled || action.trigger.kind !== 'event') continue;
-        if (action.trigger.event !== occ.kind) continue;
-        if (occ.actionIds && !occ.actionIds.includes(action.id)) continue;
-        if (!this.matchesSource(action.trigger, occ)) continue;
-        this.onMatch(action, action.trigger, occ, chain);
-      }
+      this.matchActions(occ, chain);
     }
     if (event.type === 'agent.deleted') this.agentDeleted(event.agentId, event.name);
+  }
+
+  private matchActions(occ: Occurrence, chain: string[]): void {
+    for (const action of this.list()) {
+      if (!action.enabled || action.trigger.kind !== 'event') continue;
+      if (action.trigger.event !== occ.kind) continue;
+      if (occ.actionIds && !occ.actionIds.includes(action.id)) continue;
+      if (!this.matchesSource(action.trigger, occ)) continue;
+      this.onMatch(action, action.trigger, occ, chain);
+    }
   }
 
   /** Snapshot state is an observation, never a fabricated turn end or outcome. */
   handleRemoteAgentState(agentId: string, value: { status: string; detailed?: string }): void {
     if (!this.started || !parseAgentAddress(agentId).machine || !this.deps.facts.agentExists(agentId)) return;
-    if (value.status !== 'running' || value.detailed !== 'idle') this.dropWaitsWhere((wait) => wait.agentId === agentId && this.isIdleAction(wait.actionId), true);
-    if (value.status !== 'running' || !['needs_permission', 'waiting_input'].includes(value.detailed ?? '')) this.dropWaitsWhere((wait) => wait.agentId === agentId && this.actions.get(wait.actionId)?.trigger.kind === 'event'
-      && (this.actions.get(wait.actionId)?.trigger as EventTrigger).event === 'agent.waiting', true);
+    if (value.status !== 'running' || value.detailed !== 'idle') this.dropWaitsWhere((wait) => wait.agentId === agentId && this.waitsFor(wait.actionId, 'agent.idle'), true);
+    if (value.status !== 'running' || !['needs_permission', 'waiting_input'].includes(value.detailed ?? '')) this.dropWaitsWhere((wait) => wait.agentId === agentId && this.waitsFor(wait.actionId, 'agent.waiting'), true);
     if (value.status !== 'running') return;
     if (value.detailed === 'needs_permission' || value.detailed === 'waiting_input') {
       this.handleEvent({ type: 'agent.waiting', agentId, via: 'hook', reason: value.detailed === 'needs_permission' ? 'permission' : 'question', at: this.now() });
     } else if (value.detailed === 'idle') {
-      for (const action of this.list()) {
-        const trigger = action.trigger;
-        const occ: Occurrence = { kind: 'agent.idle', agentId, subject: this.agentSubject(agentId) };
-        if (action.enabled && trigger.kind === 'event' && trigger.event === occ.kind && this.matchesSource(trigger, occ)) this.onMatch(action, trigger, occ, []);
-      }
+      this.matchActions({ kind: 'agent.idle', agentId, subject: this.agentSubject(agentId) }, []);
     } else if (value.detailed === 'tool_error') {
       this.handleEvent({ type: 'agent.error', agentId, via: 'hook', message: 'The paired computer reports a tool error.', at: this.now() });
     }
@@ -1374,25 +1359,21 @@ export class ActionsEngine {
     this.reconcileClock();
     if (event.status !== 'queued') {
       const all = event.reason === 'clearContext' || event.reason === 'session_close';
-      this.dropWaitsWhere((w) => this.isQueuedMessageAction(w.actionId) && w.agentId === event.agentId
+      this.dropWaitsWhere((w) => this.waitsFor(w.actionId, 'agent.message_queued') && w.agentId === event.agentId
         && (all || w.messageId === event.messageId), true);
       this.armTimer();
       return;
     }
     if (!event.messageId.trim() || event.messageId.length > 512 || /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(event.messageId) || !this.deps.facts.agentExists(event.agentId)) return;
-    const occ: Occurrence = {
+    this.matchActions({
       kind: 'agent.message_queued', agentId: event.agentId, messageId: event.messageId,
       projectId: this.deps.facts.agentProjectId(event.agentId), subject: this.agentSubject(event.agentId),
-    };
-    for (const action of this.list()) {
-      if (!action.enabled || action.trigger.kind !== 'event' || action.trigger.event !== occ.kind) continue;
-      if (this.matchesSource(action.trigger, occ)) this.onMatch(action, action.trigger, occ, chain);
-    }
+    }, chain);
   }
 
-  private isQueuedMessageAction(actionId: string): boolean {
+  private waitsFor(actionId: string, event: ActionEventKind): boolean {
     const trigger = this.actions.get(actionId)?.trigger;
-    return trigger?.kind === 'event' && trigger.event === 'agent.message_queued';
+    return trigger?.kind === 'event' && trigger.event === event;
   }
 
   private noteState(event: AppEvent): void {
@@ -1437,16 +1418,6 @@ export class ActionsEngine {
     }
   }
 
-  private isIdleAction(actionId: string): boolean {
-    const a = this.actions.get(actionId);
-    return a?.trigger.kind === 'event' && a.trigger.event === 'agent.idle';
-  }
-
-  private isNoProgressAction(actionId: string): boolean {
-    const a = this.actions.get(actionId);
-    return a?.trigger.kind === 'event' && a.trigger.event === 'agent.no_progress';
-  }
-
   private agentSubject(agentId: string, fallbackName?: string): string {
     return this.deps.facts.agentName(agentId) ?? fallbackName ?? 'An agent';
   }
@@ -1465,10 +1436,8 @@ export class ActionsEngine {
       case 'agent.asleep':
         return f.agentExists(event.agentId) ? [agentOcc('agent.slept', event.agentId)] : [];
       case 'agent.created':
-      case 'agent.deleted': {
-        const kind = event.type === 'agent.created' ? 'agent.created' : 'agent.deleted';
-        return [{ kind, agentId: event.agentId, projectId: f.projectIdForPath(event.projectPath), subject: this.agentSubject(event.agentId, event.name) }];
-      }
+      case 'agent.deleted':
+        return [{ kind: event.type, agentId: event.agentId, projectId: f.projectIdForPath(event.projectPath), subject: this.agentSubject(event.agentId, event.name) }];
       case 'turn.started':
         return noProgress(event.agentId);
       case 'turn.ended': {
@@ -1478,11 +1447,9 @@ export class ActionsEngine {
         return out;
       }
       case 'agent.waiting':
-        return f.agentExists(event.agentId) ? [agentOcc('agent.waiting', event.agentId)] : [];
       case 'agent.error':
-        return f.agentExists(event.agentId) ? [agentOcc('agent.error', event.agentId)] : [];
       case 'agent.compacted':
-        return f.agentExists(event.agentId) ? [agentOcc('agent.compacted', event.agentId)] : [];
+        return f.agentExists(event.agentId) ? [agentOcc(event.type, event.agentId)] : [];
       case 'agent.quick_finished':
         return f.agentExists(event.agentId) ? [agentOcc('agent.quick_finished', event.agentId, event.name)] : [];
       case 'helper.finished':
@@ -1542,7 +1509,7 @@ export class ActionsEngine {
     if (trigger.event === 'group_project.board_idle') this.idleVersions.set(action.id, (this.idleVersions.get(action.id) ?? 0) + 1);
     // A refused board watch must not reveal activity through runs, coalescing records or waits (#3672).
     if (this.refusedBoardWatch(action, trigger)) return;
-    const delayMs = trigger.delaySeconds !== undefined ? trigger.delaySeconds * 1000 : (trigger.delayMinutes ?? 0) * 60_000;
+    const delayMs = delayMsOf(trigger);
     if (occ.agentId && (this.deps.facts.isQuickAgent?.(occ.agentId) || (delayMs > 0 && trigger.source.kind === 'project'))
       && !this.canReadAgent(action.owner, occ.agentId)) return;
     // A refused device watch must not reveal activity through skipped runs or pending waits.
@@ -1558,8 +1525,7 @@ export class ActionsEngine {
       this.collectTurn(action, trigger, occ, chain);
       return;
     }
-    const branchText = occ.branch === '*' ? 'many branches' : occ.branch;
-    const detail = `${occ.subject} ${eventPhrase(occ.kind)}${branchText ? ` (${branchText})` : ''}`;
+    const detail = occurrenceDetail(occ);
     this.observe(action, { type: 'trigger', trigger: 'event', event: trigger.event, delayed: delayMs > 0 });
     if (!delayMs) {
       const runTrigger: ActionRunTrigger = { kind: 'event', at: this.now(), detail,
@@ -1675,14 +1641,13 @@ export class ActionsEngine {
     // Without the activity grant, even a per-turn skipped history entry would reveal activity.
     if (refused) return;
     const anyAgent = trigger.source.kind === 'any';
-    const branchText = occ.branch === '*' ? 'many branches' : occ.branch;
     const event: ActionRunEvent = {
       at: this.now(), event: occ.kind,
       source: occ.device ? { kind: 'device', deviceId: occ.device.id, deviceKind: occ.device.kind }
         : occ.groupProjectId ? { kind: 'group_project', groupProjectId: occ.groupProjectId, ...(occ.topic && { topic: occ.topic }) }
         : occ.agentId ? { kind: 'agent', agentId: occ.agentId }
         : occ.projectId ? { kind: 'project', projectId: occ.projectId } : { kind: 'app' },
-      detail: `${occ.subject} ${eventPhrase(occ.kind)}${branchText ? ` (${branchText})` : ''}`,
+      detail: occurrenceDetail(occ),
       ...(occ.device && { device: occ.device }),
     };
     if (occ.deletionWitness) this.deletionWitnesses.set(event, occ.deletionWitness);
@@ -1751,8 +1716,9 @@ export class ActionsEngine {
       case 'agent.message_queued': return !!agentId && !!wait.messageId && f.agentExists(agentId)
         && f.isMessageStillQueued?.(agentId, wait.messageId) === true;
       case 'agent.no_progress': return !!agentId && f.agentExists(agentId) && f.isRunning(agentId);
-      case 'agent.slept': return !!agentId && (parseAgentAddress(agentId).machine && f.remoteSleeping ? f.remoteSleeping(agentId) : !f.isRunning(agentId));
-      case 'agent.woke': return !!agentId && f.isRunning(agentId);
+      case 'agent.slept':
+      case 'agent.woke':
+      case 'agent.waiting': return !!agentId && this.agentStateHoldsNow(kind, agentId);
       // Still idle: no newer turn, and running or asleep only because it was idle (an automatic idle
       // sleep keeps e.g. the Dispatcher's idle upkeep). A Stop, another agent's sleep, a crash, an
       // exit or a deletion ends it; so does a sleep whose reason isn't known, as after a restart (#5506).
@@ -1762,7 +1728,6 @@ export class ActionsEngine {
         && (f.isRunning(agentId) || f.sleepReason?.(agentId) === 'idle');
       case 'agent.created': return !!agentId && f.agentExists(agentId);
       case 'agent.deleted': return !!agentId && !f.agentExists(agentId);
-      case 'agent.waiting': return !!agentId && f.isWaiting?.(agentId) === true;
       case 'agent.turn_ended':
       case 'agent.turn_failed':
       case 'agent.error':
@@ -1901,7 +1866,7 @@ export class ActionsEngine {
       return;
     }
     if (!branchHolds || !this.conditionHolds(action, wait)) {
-      if (atLaunch || this.isNoProgressAction(action.id)) {
+      if (atLaunch || this.waitsFor(action.id, 'agent.no_progress')) {
         this.observe(action, { type: 'wait', what: 'dropped', ...(action.trigger.kind === 'event' && { event: action.trigger.event }) });
         return;
       }
@@ -1912,7 +1877,7 @@ export class ActionsEngine {
     }
     this.observe(action, { type: 'wait', what: 'fired', ...(action.trigger.kind === 'event' && { event: action.trigger.event }) });
     if (wait.agentId && action.trigger.kind === 'event' && (action.trigger.event === 'agent.idle' || action.trigger.event === 'agent.no_progress' || action.trigger.event === 'agent.waiting')) {
-      const delay = action.trigger.delaySeconds !== undefined ? action.trigger.delaySeconds * 1000 : (action.trigger.delayMinutes ?? 0) * 60_000;
+      const delay = delayMsOf(action.trigger);
       // #5505 moves dueAt across sleep while startedAt stays fixed. Recover active elapsed
       // from the remaining countdown, including ordinary timer lateness, without saved fields.
       const quietMs = Math.max(0, delay + this.now() - wait.dueAt);
@@ -2013,7 +1978,7 @@ export class ActionsEngine {
       const start = latest ?? action.createdAt;
       if ((this.state.idleFiredAt?.[action.id] ?? -1) >= start) return;
       this.state.waits = this.state.waits.filter((wait) => wait.actionId !== action.id);
-      const delay = trigger.delaySeconds !== undefined ? trigger.delaySeconds * 1000 : (trigger.delayMinutes ?? 0) * 60_000;
+      const delay = delayMsOf(trigger);
       this.state.waits.push({ actionId: action.id, startedAt: start, dueAt: start + delay, chain: [], detail: 'A group project has a quiet board' });
       this.saveState();
       this.tick();
@@ -2027,7 +1992,7 @@ export class ActionsEngine {
       const action = this.actions.get(wait.actionId);
       if (action && !this.canReadProjectWait(action, wait)) {
         this.settleWait(wait, true);
-      } else if (action && this.isQueuedMessageAction(wait.actionId) && !this.conditionHolds(action, wait)) {
+      } else if (action && this.waitsFor(wait.actionId, 'agent.message_queued') && !this.conditionHolds(action, wait)) {
         this.dropWaitsWhere((w) => w === wait, true);
       } else if (wait.pausedAt === undefined && wait.dueAt <= now) this.finishWait(wait, true);
     }
@@ -2084,9 +2049,15 @@ export class ActionsEngine {
     return run.id;
   }
 
-  private underHourlyLimit(actionId: string): boolean {
+  /** Records the run, and every run `queue` holds behind it, as skipped when the action is at its hourly limit. Null: it may start. */
+  private skipAtHourlyLimit(action: Action, run: QueuedRun, queue: QueuedRun[] = []): string | null {
     const now = this.now();
-    return (this.state.hourlyStarts?.[actionId] ?? []).filter((t) => now - t < HOUR_MS).length < MAX_RUNS_PER_HOUR;
+    if ((this.state.hourlyStarts?.[action.id] ?? []).filter((t) => now - t < HOUR_MS).length < MAX_RUNS_PER_HOUR) return null;
+    for (const { trigger, chain, runId } of [run, ...queue.splice(0)]) {
+      this.observe(action, { type: 'limit', what: 'hourly', chainDepth: chain.length });
+      this.recordOnly(action, trigger, chain, 'skipped', 'hourly_limit', `Ran ${MAX_RUNS_PER_HOUR} times in the last hour`, runId);
+    }
+    return run.runId;
   }
 
   private recordHourlyStart(actionId: string): void {
@@ -2116,7 +2087,7 @@ export class ActionsEngine {
     }
     action = this.actions.get(action.id) ?? action;
     const readable = this.readableTurnTrigger(action, trigger);
-    if (!readable) return this.recordOnly(action, this.redactedTrigger(trigger), [], 'skipped', 'rights_refused', 'The source permission or read access is no longer available');
+    if (!readable) return this.recordOnly(action, this.redactedTrigger(trigger), [], 'skipped', 'rights_refused', SOURCE_UNREADABLE);
     trigger = readable;
     if (chain.includes(action.id)) {
       this.observe(action, { type: 'limit', what: 'self', chainDepth: chain.length });
@@ -2132,82 +2103,84 @@ export class ActionsEngine {
     if (ended) return this.recordOnly(action, trigger, chain, 'skipped', 'lifetime_limit', ended);
     const filtered = this.eventFilterReason(action);
     if (filtered) return this.recordOnly(action, trigger, chain, 'skipped', 'event_filter', filtered);
-    const runId = this.newId('run');
+    const run: QueuedRun = { trigger, chain, runId: this.newId('run') };
     const queue = this.running.get(action.id);
     if (queue) {
       if ((action.overlap === 'queue' || opts.forceQueue) && queue.length < MAX_QUEUED_RUNS) {
-        queue.push({ trigger, chain, runId, stopEpoch: this.stopEpoch });
+        queue.push(run);
         this.observe(action, { type: 'overlap', what: 'queued', trigger: trigger.kind });
-        return runId;
+        return run.runId;
       }
       this.observe(action, { type: 'overlap', what: 'skipped', trigger: trigger.kind });
       return this.recordOnly(action, trigger, chain, 'skipped', 'overlap', 'The last run was still going');
     }
-    if (!this.underHourlyLimit(action.id)) {
-      this.observe(action, { type: 'limit', what: 'hourly', chainDepth: chain.length });
-      return this.recordOnly(action, trigger, chain, 'skipped', 'hourly_limit', `Ran ${MAX_RUNS_PER_HOUR} times in the last hour`);
-    }
-    this.running.set(action.id, []);
-    this.execute(action, trigger, chain, runId, this.stopEpoch).catch(() => {
+    const limited = this.skipAtHourlyLimit(action, run);
+    if (limited) return limited;
+    this.execute(action, run).catch(() => {
       // telemetry-exempt: execute settles its own run; this only keeps a rejection from going unhandled
     });
-    return runId;
+    return run.runId;
   }
 
-  /** Run, then the next queued run. Whatever happens, the action never stays marked as running. */
-  private async execute(action: Action, trigger: ActionRunTrigger, chain: string[], runId: string, runEpoch: number, queued = false): Promise<void> {
-    let next: { action: Action; run: QueuedRun } | null = null;
+  /**
+   * Run, then each run queued behind it. A queued run is taken, checked and started in one go, so
+   * nothing changes in between; until then a stop, an edit or a deletion finds it in the queue.
+   * Whatever happens, the action never stays marked as running.
+   */
+  private async execute(action: Action, first: QueuedRun): Promise<void> {
+    const queue: QueuedRun[] = [];
+    this.running.set(action.id, queue);
     try {
-      next = await this.runOnce(action, trigger, chain, runId, runEpoch, queued);
-      // Recheck synchronously before finally deletes running so a microtask
-      // enqueued while settling runOnce — or a synchronous observer re-entry
-      // during a non-recursive nextQueued branch — cannot be dropped.
-      let rechecks = 0;
-      while (!next && (this.running.get(action.id)?.length ?? 0) > 0 && rechecks++ < MAX_QUEUED_RUNS) {
-        next = this.nextQueued(action.id);
+      await this.runOnce(action, first);
+      // Bounded, because an observer can queue another run as each one is refused.
+      for (let refused = 0; queue.length > 0 && refused <= MAX_QUEUED_RUNS; refused++) {
+        const next = queue.shift()!;
+        const latest = this.actions.get(action.id);
+        const trigger = latest && this.queuedStart(latest, next);
+        if (!trigger) continue;
+        await this.runOnce(latest, { ...next, trigger });
+        refused = -1;
       }
     } finally {
-      if (!next) this.running.delete(action.id);
+      this.running.delete(action.id);
     }
-    if (next) await this.execute(next.action, next.run.trigger, next.run.chain, next.run.runId, next.run.stopEpoch, true);
   }
 
-  /** One run. Returns the queued run to start next, if any. */
-  private async runOnce(action: Action, trigger: ActionRunTrigger, chain: string[], runId: string, runEpoch: number, queued: boolean): Promise<{ action: Action; run: QueuedRun } | null> {
-    const actionId = action.id;
-    // A queued handoff can cross an await just before stop() drains the queue.
-    if (queued && this.stopEpoch !== runEpoch) {
-      this.recordOnly(action, trigger, chain, 'cancelled', 'shutdown', 'Clubhouse closed before it started', runId);
-      this.flushHistory();
-      return this.nextQueued(actionId);
+  /** What a queued run starts with, or null once it is recorded as not started: edits, limits and expiry can come while it waits. */
+  private queuedStart(action: Action, run: QueuedRun): ActionRunTrigger | null {
+    const drop = (outcome: 'cancelled' | 'throttled', code: RunReasonCode, reason: string): null => {
+      this.recordOnly(action, run.trigger, run.chain, outcome, code, reason, run.runId);
+      return null;
+    };
+    const throttled = this.throttleReason(action);
+    if (throttled) return drop('throttled', 'throttled', throttled);
+    const ended = this.enforceLifetime(action);
+    if (ended) return drop('cancelled', 'lifetime_limit', ended);
+    if (!action.enabled && run.trigger.kind !== 'manual') {
+      const off = 'The action was turned off before this run started';
+      drop('cancelled', 'turned_off', off);
+      this.cancelQueued(action.id, 'turned_off', off);
+      return null;
     }
-    action = this.actions.get(actionId) ?? action;
-    const readable = this.readableTurnTrigger(action, trigger);
+    if (this.skipAtHourlyLimit(action, run, this.running.get(action.id))) return null;
+    const readable = this.readableTurnTrigger(action, run.trigger);
     if (!readable) {
-      const reason = 'The source permission or read access is no longer available';
-      this.recordOnly(action, this.redactedTrigger(trigger), [], 'cancelled', 'rights_refused', reason);
-      return this.nextQueued(actionId);
+      this.recordOnly(action, this.redactedTrigger(run.trigger), [], 'cancelled', 'rights_refused', SOURCE_UNREADABLE);
+      return null;
     }
-    trigger = readable;
+    const filtered = this.eventFilterReason(action);
+    if (filtered) {
+      drop('cancelled', 'event_filter', filtered);
+      this.cancelQueued(action.id, 'event_filter', filtered);
+      return null;
+    }
+    return readable;
+  }
+
+  /** One run that may start: fire or queuedStart checked it just now. */
+  private async runOnce(action: Action, { trigger, chain, runId }: QueuedRun): Promise<void> {
+    const actionId = action.id;
     if (action.trigger.kind !== 'once' && this.actions.has(actionId)) {
-      // A queued handoff crosses an await: edits and expiry can happen before it starts.
-      action = this.require(actionId);
-      const throttled = this.throttleReason(action);
-      if (throttled) {
-        this.recordOnly(action, trigger, chain, 'throttled', 'throttled', throttled);
-        return this.nextQueued(actionId);
-      }
-      const ended = this.enforceLifetime(action);
-      if (ended) {
-        this.recordOnly(action, trigger, chain, 'cancelled', 'lifetime_limit', ended);
-        return null;
-      }
-      const filtered = this.eventFilterReason(action);
-      if (filtered) {
-        this.recordOnly(action, trigger, chain, 'cancelled', 'event_filter', filtered);
-        this.cancelQueued(actionId, 'event_filter', filtered);
-        return null;
-      }
       if (action.trigger.kind === 'event') {
         const date = this.localDate();
         const dates = this.state.lastFiredDate ??= {};
@@ -2232,19 +2205,24 @@ export class ActionsEngine {
 
     let failure: string | undefined;
     let failureCode: RunReasonCode | undefined;
-    let deliveryLoss: { outcome: 'uncertain' | 'expired' | 'cancelled'; reason: string; code: RunReasonCode } | undefined;
+    let deliveryLoss: DeliveryLoss & { reason: string } | undefined;
+    const observeRun = (endedAt: number, why: { reason?: string; reasonCode?: RunReasonCode }) => this.observe(action, {
+      type: 'run', outcome: run.outcome, trigger: trigger.kind, steps: run.steps.length,
+      stepResults: run.steps.map((s) => ({ kind: s.kind, outcome: s.outcome })),
+      chainDepth: chain.length, durationMs: endedAt - run.startedAt, ...why,
+    });
+    const refuse = (reason: string) => {
+      failure = reason;
+      failureCode = 'rights_refused';
+    };
     // What it watches is checked again on every run too: a mechanical failure, like a step.
     const sourceRefused = this.deps.rights.checkSource(action.owner, action.trigger, this.deletionWitnessFor(trigger));
-    if (sourceRefused) {
-      failure = `Couldn’t run: ${sourceRefused}`;
-      failureCode = 'rights_refused';
-    }
+    if (sourceRefused) refuse(`Couldn’t run: ${sourceRefused}`);
     for (const step of sourceRefused ? [] : action.steps) {
       const currentTrigger = this.readableTurnTrigger(action, trigger);
       if (!currentTrigger) {
         run.trigger = this.redactedTrigger(trigger);
-        failure = 'The source permission or read access is no longer available';
-        failureCode = 'rights_refused';
+        refuse(SOURCE_UNREADABLE);
         break;
       }
       trigger = currentTrigger;
@@ -2252,14 +2230,12 @@ export class ActionsEngine {
       // Rights are checked again on every run: what was allowed may not be now.
       const refused = this.deps.rights.checkStep(action.owner, step);
       if (step.kind === 'quick' && action.owner.kind === 'group_project' && action.quickAccess !== 'full_access') {
-        failure = 'Couldn’t run: This Action was not authorized to start quick agents.';
-        failureCode = 'rights_refused';
+        refuse('Couldn’t run: This Action was not authorized to start quick agents.');
         run.steps.push({ kind: step.kind, outcome: 'failed', detail: failure, refusal: 'rights_refused' });
         break;
       }
       if (refused) {
-        failure = `Couldn’t run: ${refused}`;
-        failureCode = 'rights_refused';
+        refuse(`Couldn’t run: ${refused}`);
         run.steps.push({ kind: step.kind, outcome: 'failed', detail: refused, refusal: 'rights_refused' });
         break;
       }
@@ -2276,34 +2252,15 @@ export class ActionsEngine {
         if (!receipt) return;
         receipt.delivery = delivery;
         if (meta?.attemptId && !receipt.attemptId) receipt.attemptId = meta.attemptId;
-        receipt.detail = delivery === 'delivered' ? 'Delivered the queued message'
-          : delivery === 'uncertain' ? 'Delivery could not be confirmed'
-            : delivery === 'expired' ? 'Queued message expired before delivery'
-              : delivery === 'replaced' ? 'Queued message replaced by a newer message from this action'
-                : 'Queued message dropped before delivery';
+        const { detail, loss } = SETTLED_DELIVERY[delivery];
+        receipt.detail = detail;
         run.deliveryUpdatedAt = this.now();
-        if (delivery !== 'delivered') {
-          const nextLoss: { outcome: 'uncertain' | 'expired' | 'cancelled'; reason: string; code: RunReasonCode } = delivery === 'uncertain'
-            ? { outcome: 'uncertain', reason: receipt.detail, code: 'delivery_uncertain' }
-            : delivery === 'expired'
-              ? { outcome: 'expired', reason: receipt.detail, code: 'delivery_expired' }
-              : {
-                outcome: 'cancelled',
-                reason: receipt.detail,
-                code: delivery === 'replaced' ? 'delivery_replaced' : 'delivery_dropped',
-              };
-          const rank = (outcome: 'uncertain' | 'expired' | 'cancelled') => (outcome === 'uncertain' ? 3 : outcome === 'expired' ? 2 : 1);
-          if (!deliveryLoss || rank(nextLoss.outcome) > rank(deliveryLoss.outcome)) {
-            deliveryLoss = nextLoss;
-          }
+        if (loss) {
+          if (!deliveryLoss || loss.rank > deliveryLoss.rank) deliveryLoss = { ...loss, reason: detail };
           if (run.outcome !== 'running' && run.outcome !== 'failed') {
             run.outcome = deliveryLoss.outcome;
             run.reason = deliveryLoss.reason;
-            this.observe(action, {
-              type: 'run', outcome: run.outcome, trigger: trigger.kind, steps: run.steps.length,
-              stepResults: run.steps.map((s) => ({ kind: s.kind, outcome: s.outcome })),
-              chainDepth: chain.length, durationMs: this.now() - run.startedAt, reasonCode: deliveryLoss.code,
-            });
+            observeRun(this.now(), { reasonCode: deliveryLoss.code });
           }
         }
         if (!hidden) this.deps.history.put({ ...run, steps: [...run.steps] });
@@ -2338,14 +2295,7 @@ export class ActionsEngine {
     if (failure) run.reason = failure;
     else if (deliveryLoss) run.reason = deliveryLoss.reason;
     if (!hidden) this.deps.history.put({ ...run, steps: [...run.steps] });
-    this.observe(action, {
-      type: 'run',
-      outcome: run.outcome,
-      trigger: trigger.kind,
-      steps: run.steps.length,
-      stepResults: run.steps.map((s) => ({ kind: s.kind, outcome: s.outcome })),
-      chainDepth: chain.length,
-      durationMs: run.endedAt - run.startedAt,
+    observeRun(run.endedAt, {
       ...(failure && { reason: failure }),
       ...((failureCode ?? deliveryLoss?.code) && { reasonCode: failureCode ?? deliveryLoss?.code }),
     });
@@ -2367,43 +2317,5 @@ export class ActionsEngine {
     } else {
       this.deps.hooks?.changed?.();
     }
-
-    return this.nextQueued(actionId);
-  }
-
-  private nextQueued(actionId: string): { action: Action; run: QueuedRun } | null {
-    const queue = this.running.get(actionId);
-    const nextRun = queue?.shift();
-    const latest = this.actions.get(actionId);
-    if (!nextRun || !latest) return null;
-    if (nextRun.stopEpoch !== this.stopEpoch) {
-      this.recordOnly(latest, nextRun.trigger, nextRun.chain, 'cancelled', 'shutdown', 'Clubhouse closed before it started', nextRun.runId);
-      this.flushHistory();
-      return this.nextQueued(actionId);
-    }
-    const throttled = this.throttleReason(latest);
-    if (throttled) {
-      this.recordOnly(latest, nextRun.trigger, nextRun.chain, 'throttled', 'throttled', throttled);
-      return this.nextQueued(actionId);
-    }
-    const ended = this.enforceLifetime(latest);
-    if (ended) {
-      this.recordOnly(latest, nextRun.trigger, nextRun.chain, 'cancelled', 'lifetime_limit', ended);
-      return null;
-    }
-    if (!latest.enabled && nextRun.trigger.kind !== 'manual') {
-      this.recordOnly(latest, nextRun.trigger, nextRun.chain, 'cancelled', 'turned_off', 'The action was turned off before this run started');
-      for (const rest of queue?.splice(0) ?? []) this.recordOnly(latest, rest.trigger, rest.chain, 'cancelled', 'turned_off', 'The action was turned off before this run started');
-      return null;
-    }
-    if (!this.underHourlyLimit(actionId)) {
-      const reason = `Ran ${MAX_RUNS_PER_HOUR} times in the last hour`;
-      for (const dropped of [nextRun, ...(queue?.splice(0) ?? [])]) {
-        this.observe(latest, { type: 'limit', what: 'hourly', chainDepth: dropped.chain.length });
-        this.recordOnly(latest, dropped.trigger, dropped.chain, 'skipped', 'hourly_limit', reason);
-      }
-      return null;
-    }
-    return { action: latest, run: nextRun };
   }
 }

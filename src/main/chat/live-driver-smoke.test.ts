@@ -145,8 +145,7 @@ function copilotIsolation(binary: string): ReturnType<Spec['isolate']> {
 }
 
 const SPECS: Spec[] = [
-  { id: 'claude_agent_sdk', provider: 'claude-code', sdk: '@anthropic-ai/claude-agent-sdk', make: () => new ClaudeChatDriver('claude_agent_sdk'), isolate: claudeIsolation },
-  { id: 'claude_stream_json', provider: 'claude-code', make: () => new ClaudeChatDriver('claude_stream_json'), isolate: claudeIsolation },
+  { id: 'claude_agent_sdk', provider: 'claude-code', sdk: '@anthropic-ai/claude-agent-sdk', make: () => new ClaudeChatDriver(), isolate: claudeIsolation },
   { id: 'codex_app_server', provider: 'codex-cli', make: () => new CodexChatDriver(), isolate: codexIsolation },
   {
     id: 'copilot_sdk',

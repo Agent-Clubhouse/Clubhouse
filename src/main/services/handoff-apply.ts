@@ -7,6 +7,7 @@ import { safeHandoffDiagnosticPath } from '../../shared/handoff-secrets';
 import type { HandoffApplyCheckpoint } from '../../shared/handoffs';
 import type { HandoffSecretPolicy } from './handoff-secret-settings';
 import { removeHandoffTemporary } from './handoff-cleanup';
+import { makePrivateFolder, realFolder } from './handoff-private-folder';
 import { openHandoffRepository, openHandoffSnapshotArtifact, verifyHandoffSnapshot, HandoffSnapshotError, type HandoffSnapshot } from './handoff-snapshot';
 interface Entry { name: string; mode: '100644' | '100755' | '120000'; size: number; oid?: string; file?: number; target?: string; sha256?: string }
 const compare = (a: string, b: string) => a < b ? -1 : a > b ? 1 : 0;
@@ -143,12 +144,9 @@ export async function applyHandoffSnapshot(options: ApplyHandoffSnapshotOptions)
   const check = async () => { await options.authorize(); options.secretPolicy?.assertCurrent(); await checkOwnership(); };
   const directory = async (name: string, create: boolean) => {
     await check();
-    if (create) {
-      try { await fs.promises.mkdir(name, { mode: 0o700 }); }
-      catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error; }
-    }
-    const stat = await fs.promises.lstat(name, { bigint: true });
-    if (!stat.isDirectory() || stat.isSymbolicLink() || !path.isAbsolute(name) || path.relative(name, await fs.promises.realpath(name)) !== '') throw new HandoffSnapshotError('unsafe_entry');
+    if (create) await makePrivateFolder(name);
+    const stat = await realFolder(name);
+    if (!stat) throw new HandoffSnapshotError('unsafe_entry');
     pinned.set(name, identity(stat)); await check();
   };
   await directory(repository.root, false);
@@ -227,8 +225,7 @@ export async function recoverPendingHandoffApply(projectRoot: string, id: string
   const paths = handoffApplyPaths(repository.root, id);
   if (checkpoint.stagingId !== id || !path.isAbsolute(checkpoint.worktree) || path.relative(paths.worktree, checkpoint.worktree) !== '' || checkpoint.branch !== paths.branch) throw new HandoffSnapshotError('invalid_staging');
   const directory = async (name: string) => {
-    const stat = await fs.promises.lstat(name);
-    if (!stat.isDirectory() || stat.isSymbolicLink() || !path.isAbsolute(name) || path.relative(name, await fs.promises.realpath(name)) !== '') throw new HandoffSnapshotError('unsafe_entry');
+    if (!await realFolder(name)) throw new HandoffSnapshotError('unsafe_entry');
   };
   try { await fs.promises.lstat(paths.worktree); await directory(paths.worktree); return 'published'; }
   catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }

@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
-import { layoutElk, ElkLayoutInput, resolveOverlaps, pickRootNode } from './elk-layout';
+import type { ElkLayoutInput } from '../../../shared/canvas-layout-types';
+import { layoutElk, resolveOverlaps, pickRootNode } from './elk-layout';
 
 function emptyInput(): ElkLayoutInput {
   return { cards: [], edges: [], zones: [] };
@@ -236,41 +237,5 @@ describe('pickRootNode', () => {
       { source: 'b', target: 'c' },
     ];
     expect(pickRootNode(cards, edges)).toBe('b');
-  });
-
-  it('prefers GP hub card when gpHubIds is provided', () => {
-    const cards = [{ id: 'a' }, { id: 'hub' }, { id: 'c' }];
-    const edges = [
-      { source: 'a', target: 'c' },
-      { source: 'a', target: 'hub' },
-    ];
-    // 'a' has degree 2, 'hub' has degree 1, 'c' has degree 1
-    // Without gpHubIds, 'a' would be picked. With gpHubIds, 'hub' should be preferred
-    expect(pickRootNode(cards, edges, ['hub'])).toBe('hub');
-  });
-
-  it('falls back to most-connected if GP hub has no connections', () => {
-    const cards = [{ id: 'a' }, { id: 'hub' }, { id: 'c' }];
-    const edges = [
-      { source: 'a', target: 'c' },
-    ];
-    // 'hub' has degree 0, so should fall back to 'a' (degree 1)
-    expect(pickRootNode(cards, edges, ['hub'])).toBe('a');
-  });
-
-  it('picks the most-connected hub among multiple GP hubs', () => {
-    const cards = [{ id: 'a' }, { id: 'hub1' }, { id: 'hub2' }];
-    const edges = [
-      { source: 'hub1', target: 'a' },
-      { source: 'hub2', target: 'a' },
-      { source: 'hub2', target: 'hub1' },
-    ];
-    // hub1 degree=2, hub2 degree=2 — first with max wins
-    // Actually hub2: source twice = 2, target 0 => degree 2
-    // hub1: source once = 1, target twice = 2 => degree 2? No.
-    // hub1: source=1 (to a), target=1 (from hub2) => degree 2
-    // hub2: source=2 (to a, to hub1), target=0 => degree 2
-    // Equal — first one (hub1) wins
-    expect(pickRootNode(cards, edges, ['hub1', 'hub2'])).toBe('hub1');
   });
 });

@@ -13,9 +13,6 @@ import { AgentStoppingError } from '../agent-runtime/agent-stopping';
  * - register an active-voice-call sink so Controller tell_user / request
  *   updates route directly to Voice during a live call (zero live Chat
  *   delivery) and unspoken updates flush cleanly to Chat on hang-up;
- * - accept live display notes without forwarding them to the chat model;
- *   the call log supplies a rich summary and bounded redacted transcript at
- *   call end;
  * - say whether anything is waiting on a person (a permission or question in
  *   either Dispatcher agent, a grant request, a remote approval), and whether
  *   the Dispatcher asked it, without reading it;
@@ -46,12 +43,6 @@ import { personWaitingCount, type PersonWaitingItem, type PersonWaitingSnapshot 
 export type { PersonAsk, PersonWaitingItem, PersonWaitingSnapshot };
 export type VoiceChannelUpdate = VoiceChannelDelivery;
 
-/** A call as its log names it (voice-call-log followCall): its id and the start the log carries. */
-export interface VoiceCallRef {
-  callId: string;
-  startedAt: string;
-}
-
 export type DispatcherRole = 'chat' | 'controller';
 export type PersonWaiting = 'dispatcher' | 'elsewhere' | null;
 
@@ -70,8 +61,6 @@ export interface VoiceDispatcherPort {
   available(): boolean;
   /** The name the person gave the Dispatcher (cleaned), or its default name. Read-only; the voice speaks as it. */
   displayName(): string;
-  /** The Dispatcher chat agent's id, for its picture (#5639); null before it exists. Optional for test ports. */
-  chatAgentId?(): string | null;
   /**
    * The personality the person set for the Dispatcher: its preset, and the
    * text it is told (the person's own words for Custom). Read-only; Test this
@@ -93,15 +82,6 @@ export interface VoiceDispatcherPort {
    * detach callback that flushes any unspoken delivery ids cleanly to Chat.
    */
   registerVoiceCallSink?(listener: (update: VoiceChannelUpdate) => void): (unspokenDeliveryIds?: readonly string[]) => void;
-  /**
-   * Keep voice talk for the Dispatcher's chat agent: 'said' for what the
-   * voice model said, 'heard' for words of the person's that went to nobody.
-   * Nothing shows in the chat. The words are kept whole, in memory, and go to
-   * the agent once as labelled context in front of the next message a person
-   * sends it (typed, spoken, from Annex); they start no turn and answer
-   * nothing.
-   */
-  addVoiceNote(kind: 'said' | 'heard', text: string, call?: VoiceCallRef): Promise<void>;
   /**
    * Whether anything waits on a person: 'dispatcher' when either Dispatcher
    * agent asked (its permission or question, a grant or remote approval it
@@ -173,9 +153,6 @@ export function createDispatcherPort(options: { stillAllowed?: () => void } = {}
     displayName() {
       return dispatcherDisplayName('chat');
     },
-    chatAgentId() {
-      return getDispatcherChatAgentId();
-    },
     personality() {
       const { preset, text } = getDispatcherPersonality();
       return { preset, text };
@@ -238,9 +215,6 @@ export function createDispatcherPort(options: { stillAllowed?: () => void } = {}
     },
     registerVoiceCallSink(listener) {
       return registerActiveVoiceCallSink(listener);
-    },
-    async addVoiceNote() {
-      // Live call talk stays with voice. The call log supplies call-end context.
     },
     waitingOnPerson() {
       const chatId = getDispatcherChatAgentId();

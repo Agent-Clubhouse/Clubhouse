@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { readThen } from '../../hooks/useRead';
 import type { HtmlPreviewPermission } from '../../../shared/html-preview';
 import { SettingsSection } from './SettingsLayout';
 export function HtmlPreviewPermissions() {
@@ -6,22 +7,11 @@ export function HtmlPreviewPermissions() {
   const [choices, setChoices] = useState<HtmlPreviewPermission[]>([]);
   const [failure, setFailure] = useState(false);
   useEffect(() => {
-    let cancelled = false;
-    if (api)
-      void api.permissions().then(
-        (result) => {
-          if (!cancelled) {
-            setChoices(result.choices);
-            setFailure(!!result.unavailable);
-          }
-        },
-        () => {
-          if (!cancelled) setFailure(true);
-        },
-      );
-    return () => {
-      cancelled = true;
-    };
+    if (!api) return;
+    return readThen(() => api.permissions(), (result) => {
+      setChoices(result.choices);
+      setFailure(!!result.unavailable);
+    }, () => setFailure(true));
   }, [api]);
   const revoke = async (id: string) => {
     try {

@@ -1,13 +1,11 @@
 import React, { useEffect, useState } from 'react';
 import { render, screen, act } from '@testing-library/react';
 import { vi } from 'vitest';
-import { PluginAPIProvider, usePluginAPI } from './plugin-context';
 import { createMockAPI } from './testing';
 import type { PluginAPI } from '../../shared/plugin-types';
 
 /** Thin canary component that exercises one API namespace and shows the result. */
-function Canary({ use }: { use: (api: PluginAPI) => Promise<string> | string }) {
-  const api = usePluginAPI();
+function Canary({ api, use }: { api: PluginAPI; use: (api: PluginAPI) => Promise<string> | string }) {
   const [result, setResult] = useState('pending');
 
   useEffect(() => {
@@ -27,11 +25,7 @@ function renderCanary(
   apiOverrides?: Partial<PluginAPI>,
 ) {
   const api = createMockAPI(apiOverrides);
-  return render(
-    <PluginAPIProvider api={api}>
-      <Canary use={use} />
-    </PluginAPIProvider>,
-  );
+  return render(<Canary api={api} use={use} />);
 }
 
 describe('Plugin API core canary tests', () => {
@@ -74,8 +68,7 @@ describe('Plugin API core canary tests', () => {
       },
     });
 
-    function EventCanary() {
-      const a = usePluginAPI();
+    function EventCanary({ api: a }: { api: PluginAPI }) {
       const [received, setReceived] = useState('waiting');
       useEffect(() => {
         const sub = a.events.on('test', (data: unknown) => setReceived(String(data)));
@@ -84,11 +77,7 @@ describe('Plugin API core canary tests', () => {
       return <div data-testid="result">{received}</div>;
     }
 
-    render(
-      <PluginAPIProvider api={api}>
-        <EventCanary />
-      </PluginAPIProvider>,
-    );
+    render(<EventCanary api={api} />);
 
     expect(screen.getByTestId('result').textContent).toBe('waiting');
 

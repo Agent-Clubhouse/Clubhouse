@@ -1,14 +1,15 @@
 import React, { useCallback, useMemo, useRef, useState, useEffect, useLayoutEffect } from 'react';
-import type { CanvasView, CanvasViewType, ZoneCanvasView, AgentCanvasView as AgentCanvasViewType, Viewport, Position, Size, CanvasViewAttention } from './canvas-types';
+import type { CanvasView, CanvasViewType, ZoneCanvasView, AgentCanvasView as AgentCanvasViewType, Viewport, Position, Size } from './canvas-types';
 import { GRID_SIZE } from './canvas-types';
-import type { ResizeDirection } from './CanvasView';
+import type { ResizeDirection } from './ResizeHandles';
 import { snapSize, snapPosition, screenToCanvas, viewportToCenterView, findAgentCard } from './canvas-operations';
 import { ZoneBackground } from './ZoneBackground';
 import { ZoneCard } from './ZoneCard';
 import { ZoneDeleteDialog } from './ZoneDeleteDialog';
 import { ZoneThemeProvider } from './ZoneThemeProvider';
+import { isGroupProjectView } from './canvas-bindings';
 import { useZoneContainment, getViewThemeOverride } from './zone-containment';
-import { CanvasViewComponent } from './CanvasView';
+import { CanvasViewComponent, type CanvasViewComponentProps } from './CanvasView';
 import { CanvasControls } from './CanvasControls';
 import { CanvasContextMenu } from './CanvasContextMenu';
 import { CanvasAttentionIndicators } from './CanvasAttentionIndicators';
@@ -36,10 +37,12 @@ import { useCanvasContextMenu } from './useCanvasContextMenu';
 import { ZoomedViewOverlay } from './ZoomedViewOverlay';
 import { PinnedWidgetBar } from './PinnedWidgetBar';
 import { CANVAS_Z } from './canvas-chrome';
+import { CenterIcon } from './canvas-buttons';
 import { PopupMenu } from '../../../components/PopupMenu';
 import { viewStructure } from './canvas-navigation-handoff';
 import { DeleteGroupProjectDialog } from '../../../features/settings/DeleteGroupProjectDialog';
 import { useGroupProjectStore } from '../../../stores/groupProjectStore';
+import { trackWindowDrag } from '../../../utils/window-drag';
 
 function CanvasGroupProjectDeleteDialog({ id, name, onClose }: { id: string; name: string; onClose: () => void }) {
   const remove = useGroupProjectStore((state) => state.remove);
@@ -52,16 +55,6 @@ const LayoutCenterIcon = (
   <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
     <circle cx="12" cy="12" r="10" />
     <circle cx="12" cy="12" r="3" />
-  </svg>
-);
-
-const CenterIcon = (
-  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
-    <circle cx="12" cy="12" r="3" />
-    <line x1="12" y1="2" x2="12" y2="6" />
-    <line x1="12" y1="18" x2="12" y2="22" />
-    <line x1="2" y1="12" x2="6" y2="12" />
-    <line x1="18" y1="12" x2="22" y2="12" />
   </svg>
 );
 
@@ -117,17 +110,9 @@ interface CanvasWorkspaceProps {
   navigationFocus?: { viewId: string; onRevealed: (viewport: Viewport) => void };
 }
 
-interface CanvasViewCardProps {
-  view: CanvasView;
-  api: PluginAPI;
-  isZoomed: boolean;
-  isSelected: boolean;
-  isMultiSelected: boolean;
-  dragOffset?: { dx: number; dy: number };
-  attention: CanvasViewAttention | null;
-  allViews: CanvasView[];
-  zoneThemeId?: string;
-  onStartWireDrag: (view: AgentCanvasViewType) => void;
+/** The card's props, with the handlers below taking the view's id so they stay the same for every card. */
+interface CanvasViewCardProps extends Omit<CanvasViewComponentProps,
+  'onClose' | 'onFocus' | 'onSelect' | 'onToggleSelect' | 'onCenterView' | 'onZoomView' | 'onDragEnd' | 'onResizeEnd' | 'onUpdate' | 'onViewContextMenu'> {
   onRemoveView: (viewId: string) => void;
   onFocusView: (viewId: string) => void;
   onSelectView: (viewId: string | null) => void;
@@ -135,28 +120,14 @@ interface CanvasViewCardProps {
   onToggleSelectView: (viewId: string) => void;
   onCenterView: (viewId: string) => void;
   onZoomView: (viewId: string) => void;
-  onDragStart: (viewId: string, mouseX: number, mouseY: number) => void;
-  onDragMove?: (viewId: string, position: Position) => void;
   onDragEnd: (viewId: string, position: Position) => void;
   onResizeEnd: (viewId: string, size: Size, position: Position) => void;
   onUpdateView: (viewId: string, updates: Partial<CanvasView>) => void;
-  onCreateAgentCard?: (parentView: AgentCanvasViewType, agentId: string) => void;
-  onFocusAgentCard: (pickerView: AgentCanvasViewType, agentId: string) => boolean;
   onViewContextMenu: (viewId: string, event: React.MouseEvent) => void;
-  isLayoutCenter: boolean;
 }
 
 const CanvasViewCard = React.memo(function CanvasViewCard({
   view,
-  api,
-  isZoomed,
-  isSelected,
-  isMultiSelected,
-  dragOffset,
-  attention,
-  allViews,
-  zoneThemeId,
-  onStartWireDrag,
   onRemoveView,
   onFocusView,
   onSelectView,
@@ -164,15 +135,11 @@ const CanvasViewCard = React.memo(function CanvasViewCard({
   onToggleSelectView,
   onCenterView,
   onZoomView,
-  onDragStart,
-  onDragMove,
   onDragEnd,
   onResizeEnd,
   onUpdateView,
-  onCreateAgentCard,
-  onFocusAgentCard,
   onViewContextMenu,
-  isLayoutCenter,
+  ...cardProps
 }: CanvasViewCardProps) {
   const onClose = useCallback(() => onRemoveView(view.id), [onRemoveView, view.id]);
   const onFocus = useCallback(() => onFocusView(view.id), [onFocusView, view.id]);
@@ -189,37 +156,27 @@ const CanvasViewCard = React.memo(function CanvasViewCard({
   const onContextMenu = useCallback((event: React.MouseEvent) => onViewContextMenu(view.id, event), [onViewContextMenu, view.id]);
 
   return (
-    <ZoneThemeProvider themeId={zoneThemeId}>
+    <ZoneThemeProvider themeId={cardProps.zoneThemeId}>
       <CanvasViewComponent
+        {...cardProps}
         view={view}
-        api={api}
-        isZoomed={isZoomed}
-        isSelected={isSelected}
-        isMultiSelected={isMultiSelected}
-        dragOffset={dragOffset}
-        attention={attention}
-        allViews={allViews}
-        zoneThemeId={zoneThemeId}
-        onStartWireDrag={onStartWireDrag}
         onClose={onClose}
         onFocus={onFocus}
         onSelect={onSelect}
         onToggleSelect={onToggleSelect}
         onCenterView={onCenter}
         onZoomView={onZoom}
-        onDragStart={onDragStart}
-        onDragMove={onDragMove}
         onDragEnd={onDragEndForView}
         onResizeEnd={onResizeEndForView}
         onUpdate={onUpdate}
-        onCreateAgentCard={onCreateAgentCard}
-        onFocusAgentCard={onFocusAgentCard}
         onViewContextMenu={onContextMenu}
-        isLayoutCenter={isLayoutCenter}
       />
     </ZoneThemeProvider>
   );
 });
+
+const isNotRunning = (agent: { status: string }) => agent.status === 'sleeping' || agent.status === 'error';
+const sleepingIds = (api: PluginAPI) => new Set(api.agents.list().filter(isNotRunning).map((agent) => agent.id));
 
 export function CanvasWorkspace({
   views,
@@ -373,20 +330,11 @@ export function CanvasWorkspace({
   const nonZoneViews = useMemo(() => views.filter((v) => v.type !== 'zone'), [views]);
 
   // ── Sleeping agent tracking (for wire dimming) ─────────────────
-  const [sleepingLocalIds, setSleepingLocalIds] = useState<ReadonlySet<string>>(() => {
-    const s = new Set<string>();
-    for (const a of api.agents.list()) {
-      if (a.status === 'sleeping' || a.status === 'error') s.add(a.id);
-    }
-    return s;
-  });
+  const [sleepingLocalIds, setSleepingLocalIds] = useState<ReadonlySet<string>>(() => sleepingIds(api));
   useEffect(() => {
     const sub = api.agents.onAnyChange(() => {
       setSleepingLocalIds((prev) => {
-        const next = new Set<string>();
-        for (const a of api.agents.list()) {
-          if (a.status === 'sleeping' || a.status === 'error') next.add(a.id);
-        }
+        const next = sleepingIds(api);
         if (prev.size === next.size && [...prev].every((id) => next.has(id))) return prev;
         return next;
       });
@@ -398,7 +346,7 @@ export function CanvasWorkspace({
   const sleepingAgentIds = useMemo(() => {
     const sleeping = new Set<string>(sleepingLocalIds);
     for (const [nsId, agent] of Object.entries(remoteAgents)) {
-      if (agent.status === 'sleeping' || agent.status === 'error') sleeping.add(nsId);
+      if (isNotRunning(agent)) sleeping.add(nsId);
     }
     return sleeping;
   }, [sleepingLocalIds, remoteAgents]);
@@ -406,14 +354,9 @@ export function CanvasWorkspace({
   // ── Satellite pause detection ─────────────────────────────────
   const satellitePaused = useAnnexClientStore((s) => s.satellitePaused);
   const activeProjectId = useProjectStore((s) => s.activeProjectId);
-  const isAnySatellitePaused = useMemo(() => {
-    if (!activeProjectId || !isRemoteProjectId(activeProjectId)) return false;
-    const parsed = parseNamespacedId(activeProjectId);
-    if (!parsed) return false;
-    return !!satellitePaused[parsed.satelliteId];
-  }, [satellitePaused, activeProjectId]);
   // The paused computer's name when it's known (#2766).
   const activeSatelliteId = activeProjectId && isRemoteProjectId(activeProjectId) ? parseNamespacedId(activeProjectId)?.satelliteId ?? null : null;
+  const isAnySatellitePaused = !!activeSatelliteId && !!satellitePaused[activeSatelliteId];
   const pausedComputerName = useSatelliteName(activeSatelliteId);
 
   const handleWireClick = useCallback((binding: McpBindingEntry, event: React.MouseEvent) => {
@@ -563,12 +506,7 @@ export function CanvasWorkspace({
       flushViewportChange();
       setIsPanning(false);
     };
-    window.addEventListener('mousemove', handleMouseMove);
-    window.addEventListener('mouseup', handleMouseUp);
-    return () => {
-      window.removeEventListener('mousemove', handleMouseMove);
-      window.removeEventListener('mouseup', handleMouseUp);
-    };
+    return trackWindowDrag(handleMouseMove, handleMouseUp);
   }, [isPanning, viewport.zoom, scheduleViewportChange, flushViewportChange, panStartRef]);
 
   // ── Mouse down: initiate pan or lasso selection ───────────────
@@ -608,15 +546,9 @@ export function CanvasWorkspace({
       onZoomView(null);
     } else {
       onZoomView(viewId);
-      const view = views.find((v) => v.id === viewId);
-      if (view) {
-        const rect = containerRef.current?.getBoundingClientRect();
-        if (rect) {
-          onViewportChange(viewportToCenterView(view, rect.width, rect.height, viewport.zoom));
-        }
-      }
+      handleCenterView(viewId);
     }
-  }, [views, viewport.zoom, zoomedViewId, onZoomView, onViewportChange]);
+  }, [zoomedViewId, onZoomView, handleCenterView]);
 
   // An agent gets one card per canvas (#2415). Picking an agent that already
   // has a card closes the empty picker card and brings the existing card into
@@ -874,7 +806,6 @@ export function CanvasWorkspace({
           views={views}
           onSelectView={handleSearchSelect}
           attentionMap={attentionMap}
-          api={api}
         />
       )}
 
@@ -915,11 +846,10 @@ export function CanvasWorkspace({
             {
               id: 'center-view',
               label: 'Center in viewport',
-              icon: CenterIcon,
+              icon: <CenterIcon size={14} />,
               onSelect: () => handleCenterViewFromMenu(viewContextMenu.viewId, handleCenterView),
             },
-            ...views.filter((view) => view.id === viewContextMenu.viewId && view.type === 'plugin'
-              && view.pluginWidgetType === 'plugin:group-project:group-project'
+            ...views.filter((view) => view.id === viewContextMenu.viewId && isGroupProjectView(view)
               && typeof view.metadata.groupProjectId === 'string').map((view) => ({
                 id: 'delete-group-project', label: 'Delete group project', danger: true,
                 onSelect: () => setDeleteGroup({ id: view.metadata.groupProjectId as string, name: view.displayName }),

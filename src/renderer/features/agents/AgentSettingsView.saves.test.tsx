@@ -9,7 +9,6 @@ import { claudeContextWindowOptions } from '../../../shared/context-window';
 import { useAgentStore } from '../../stores/agentStore';
 import { useProjectStore } from '../../stores/projectStore';
 import { useOrchestratorStore } from '../../stores/orchestratorStore';
-import { useChromeFlagStore } from '../../chrome/chromeFlag';
 import { AgentSettingsView } from './AgentSettingsView';
 import { applyUpdates } from './details/useDurableConfig';
 import { SAVE_REFUSED, SAVE_UNCONFIRMED } from './settings/useConfirmedSave';
@@ -64,7 +63,7 @@ vi.mock('./settings/useConfirmedSave', async (importOriginal) => {
     const saves = real.useConfirmedSave(...args);
     const target = `${args[0] ?? ''}\n${args[1]}`;
     const statuses: SaveCommit['fields'] = Object.fromEntries(
-      ['model', 'mcpIds', 'mcpConfigs', 'runtimeMode', 'executionPolicy', 'access', 'contextWindow', 'name', 'color', 'icon']
+      ['model', 'runtimeMode', 'executionPolicy', 'access', 'contextWindow', 'name', 'color', 'icon']
         .map((field) => [field, saves.status(field)]),
     );
     const fields: SaveCommit['fields'] = Object.fromEntries(Object.entries(statuses)
@@ -123,9 +122,6 @@ vi.mock('./CliConfigScopesSection', () => ({ CliConfigScopesSection: () => null 
 vi.mock('./AgentConfigRecoveryNotice', () => ({ AgentConfigRecoveryNotice: () => null }));
 vi.mock('../actions/AgentActionsPage', () => ({ AgentActionsPage: () => null }));
 vi.mock('../managed/ManagedGeneralSection', () => ({ ManagedGeneralSection: () => null }));
-vi.mock('./McpJsonSection', () => ({ McpJsonSection: () => null }));
-vi.mock('./CodexMcpSection', () => ({ CodexMcpSection: () => null }));
-vi.mock('./SkillsSection', () => ({ SkillsSection: () => null }));
 vi.mock('../../components/SettingsMonacoEditor', () => ({ SettingsMonacoEditor: () => null }));
 vi.mock('../../components/ImageCropDialog', () => ({
   ImageCropDialog: ({ onConfirm }: { onConfirm: (url: string) => void }) => <button type="button" onClick={() => onConfirm('data:new')}>Use crop</button>,
@@ -142,7 +138,7 @@ const agent: Agent = {
 type Saved = Record<string, unknown>;
 const initial: Saved = {
   id: 'agent-1', name: 'bold-falcon', color: 'indigo', model: 'sonnet', access: 'ask', contextWindow: '500000',
-  runtimeMode: 'terminal', approvalPolicy: 'never', mcpIds: ['fs'], mcpConfigs: { fs: { '--root': '/a' } },
+  runtimeMode: 'terminal', approvalPolicy: 'never',
 };
 
 /** What main has saved. Writes change it, reads copy it. */
@@ -285,7 +281,7 @@ function heldOperation() {
 }
 
 const fieldOf = (row: string) => ({
-  model: 'model', 'custom model': 'model', 'MCP toggle': 'mcpIds', 'MCP parameter': 'mcpConfigs',
+  model: 'model', 'custom model': 'model',
   view: 'runtimeMode', 'execution policy': 'executionPolicy', access: 'access', context: 'contextWindow',
   name: 'name', color: 'color', emoji: 'icon', 'emoji removal': 'icon', image: 'icon', 'image removal': 'icon',
 }[row]!);
@@ -372,7 +368,6 @@ async function open(config: Saved = {}, shown: Partial<Agent> = {}) {
       if (typeof runtimeMode !== 'string' || typeof contextWindow !== 'string' || typeof approvalPolicy !== 'string') {
         throw new Error('Expected saved view, context and approval fixture values to be strings.');
       }
-      expect(checkbox('Filesystem')).toBeChecked();
       expect(screen.getByLabelText('View')).toHaveValue(runtimeMode);
       expect(context()).toHaveValue(contextWindow);
       expect(screen.getByLabelText('Approval policy')).toHaveValue(approvalPolicy);
@@ -385,11 +380,6 @@ const stored = () => useAgentStore.getState().agents[agent.id];
 const model = () => screen.getByLabelText('Model', { selector: '#agent-settings-model' });
 const access = () => screen.getByLabelText('Access', { selector: '#agent-settings-access' });
 const context = () => screen.getByRole('combobox', { name: 'Working context' });
-const checkbox = (name: string) => screen.getByRole('checkbox', { name });
-const parameter = () => screen.getByPlaceholderText('Root folder');
-const openParameters = async () => {
-  await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Parameters for Filesystem' })); });
-};
 const change = async (element: HTMLElement, value: string) => {
   await act(async () => { fireEvent.change(element, { target: { value } }); });
 };
@@ -406,7 +396,6 @@ beforeEach(({ signal }) => {
   vi.clearAllMocks();
   managedChanged = [];
   saved = { ...initial };
-  useChromeFlagStore.setState({ enabled: false });
   useProjectStore.setState({ projects: [{ id: 'proj-1', name: 'my-app', path: '/project' }], activeProjectId: 'proj-1' });
   useOrchestratorStore.setState({
     availability: {}, enabled: ['codex-cli'],
@@ -427,17 +416,9 @@ beforeEach(({ signal }) => {
   window.clubhouse.agent.pickIcon = vi.fn().mockResolvedValue('data:picked');
   window.clubhouse.agent.getModelOptions = vi.fn().mockResolvedValue([{ id: 'default', label: 'Default' }, { id: 'sonnet', label: 'Sonnet' }, { id: 'opus', label: 'Opus' }]);
   window.clubhouse.agent.getContextWindowOptions = vi.fn().mockResolvedValue(claudeContextWindowOptions('opus'));
-  window.clubhouse.agentSettings.readInstructions = vi.fn().mockResolvedValue({ text: '', token: 'a'.repeat(64) });
-  window.clubhouse.agentSettings.readPermissions = vi.fn().mockResolvedValue({ allow: [] });
-  window.clubhouse.project.readMcpCatalog = vi.fn().mockResolvedValue([
-    { id: 'fs', name: 'Filesystem', command: 'fs', args: [{ name: '--root', description: 'Root folder' }] },
-    { id: 'db', name: 'Database', command: 'db' },
-  ]);
   for (const method of ['getDurableConfig', 'updateDurableConfig', 'updateDurable', 'saveIcon', 'removeIcon', 'pickIcon', 'getModelOptions', 'getContextWindowOptions']) {
     observeBridge(current, window.clubhouse.agent, method);
   }
-  for (const method of ['readInstructions', 'readPermissions']) observeBridge(current, window.clubhouse.agentSettings, method);
-  observeBridge(current, window.clubhouse.project, 'readMcpCatalog');
   for (const method of ['getExperimentalSettings', 'getDefaultAccess']) observeBridge(current, window.clubhouse.app, method);
   vi.spyOn(window.clubhouse.managed, 'onChanged').mockImplementation((callback) => {
     const listener = () => callback();
@@ -480,8 +461,7 @@ function finishCase(current: CaseOwner): Promise<void> {
     for (const attempt of current.attempts) {
       try { confirmAttempt(attempt); } catch (error) { failures.push(error); }
     }
-    for (const finish of [cleanup, () => vi.restoreAllMocks(), ...current.restores,
-      () => useChromeFlagStore.setState({ enabled: true })]) {
+    for (const finish of [cleanup, () => vi.restoreAllMocks(), ...current.restores]) {
       try { finish(); } catch (error) { failures.push(error); }
     }
     current.finished = true;
@@ -509,8 +489,6 @@ const rows: Row[] = [
     choose: async () => { (await change(model(), 'custom')); const text = screen.getByLabelText('Custom model'); (await change(text, 'my-model')); await act(async () => { fireEvent.blur(text); }); },
     confirmed: () => { expect(model()).toHaveValue('sonnet'); expect(screen.queryByLabelText('Custom model')).not.toBeInTheDocument(); },
   },
-  { row: 'MCP toggle', choose: async () => { await act(async () => { fireEvent.click(checkbox('Database')); }); }, confirmed: () => { expect(checkbox('Database')).not.toBeChecked(); expect(checkbox('Filesystem')).toBeChecked(); } },
-  { row: 'MCP parameter', choose: async () => { (await openParameters()); (await change(parameter(), '/b')); }, confirmed: () => expect(parameter()).toHaveValue('/a') },
   { row: 'view', choose: async () => (await change(screen.getByLabelText('View'), 'chat')), confirmed: () => expect(screen.getByLabelText('View')).toHaveValue('terminal') },
   { row: 'execution policy', choose: async () => (await change(screen.getByLabelText('Approval policy'), '')), confirmed: () => expect(screen.getByLabelText('Approval policy')).toHaveValue('never'), refused: 'synthetic refusal' },
   { row: 'access', choose: async () => (await change(access(), 'auto')), confirmed: () => expect(access()).toHaveValue('ask'), refused: SAVE_UNCONFIRMED },
@@ -575,9 +553,9 @@ describe('a settings save that doesn’t go through (#4352)', () => {
     await open();
     window.clubhouse.agent.getDurableConfig = vi.fn().mockRejectedValue(new Error('read failed'));
     const mark = owner().commits.length;
-    await act(async () => { fireEvent.click(checkbox('Database')); });
-    await saveSettled('mcpIds', mark);
-    expect(checkbox('Database')).not.toBeChecked();
+    await change(model(), 'opus');
+    await saveSettled('model', mark);
+    expect(model()).toHaveValue('sonnet');
     expect(screen.getByText(SAVE_UNCONFIRMED)).toBeInTheDocument();
   }));
 });
@@ -631,39 +609,16 @@ describe('choices made while one is saving (#4352)', () => {
     return held;
   }
 
-  it('keeps every keystroke of a parameter and writes the latest next', owned(async () => {
-    await open();
-    (await openParameters());
-    const held = holdNextWrite();
-    for (const text of ['/b', '/bc', '/bcd']) (await change(parameter(), text));
-    expect(parameter()).toHaveValue('/bcd');
-    expect(window.clubhouse.agent.updateDurableConfig).toHaveBeenCalledTimes(1);
-    const mark = owner().commits.length;
-    await act(async () => held.resolve());
-    await saveSettled('mcpConfigs', mark, true);
-    const parameterAttempts = owner().attempts.filter((attempt) => attemptField(attempt) === 'mcpConfigs');
-    expect(parameterAttempts).toHaveLength(2);
-    parameterAttempts.forEach(confirmAttempt);
-    expect(parameterAttempts[1].writes[0].args[2]).toMatchObject({ mcpConfigs: { fs: { '--root': '/bcd' } } });
-    expect(parameterAttempts[1].reads[0].value).toMatchObject({ mcpConfigs: { fs: { '--root': '/bcd' } } });
-    expect(parameterAttempts[1].result).toBeNull();
-    expect(window.clubhouse.agent.updateDurableConfig).toHaveBeenCalledTimes(2);
-    expect(saved.mcpConfigs).toEqual({ fs: { '--root': '/bcd' } });
-    expect(parameter()).toHaveValue('/bcd');
-    expect(screen.queryByText(SAVE_UNCONFIRMED)).not.toBeInTheDocument();
-  }));
-
   it('reports only the latest choice when an earlier one is refused', owned(async () => {
     await open();
     const held = holdNextWrite();
-    await act(async () => { fireEvent.click(checkbox('Database')); });
-    await act(async () => { fireEvent.click(checkbox('Filesystem')); });
+    (await change(model(), 'opus'));
+    (await change(model(), 'default'));
     await waitFor(held.entered);
     const mark = owner().commits.length;
     await act(async () => held.reject());
-    await saveSettled('mcpIds', mark, true);
-    expect(saved.mcpIds).toEqual(['db']);
-    expect(checkbox('Filesystem')).not.toBeChecked();
+    await saveSettled('model', mark, true);
+    expect(model()).toHaveValue('default');
     expect(screen.queryByText(SAVE_REFUSED)).not.toBeInTheDocument();
   }));
 
@@ -684,19 +639,19 @@ describe('choices made while one is saving (#4352)', () => {
   it('ignores a Reload’s read of a field that is still saving', owned(async () => {
     await open();
     const held = holdNextWrite();
-    await act(async () => { fireEvent.click(checkbox('Database')); });
+    (await change(model(), 'opus'));
     const readsBefore = vi.mocked(window.clubhouse.agent.getDurableConfig).mock.calls.length;
     const freshnessBefore = owner().freshness.length;
     await act(async () => { fireEvent.click(screen.getByTestId('agent-settings-reload')); });
     await waitFor(() => expect(vi.mocked(window.clubhouse.agent.getDurableConfig).mock.calls.length).toBeGreaterThan(readsBefore));
     const reread = vi.mocked(window.clubhouse.agent.getDurableConfig).mock.results.slice(readsBefore);
     await act(async () => { await Promise.all(reread.map((result) => result.value)); });
-    expect(owner().freshness.slice(freshnessBefore)).toContainEqual({ field: 'mcpIds', accepted: false });
-    expect(checkbox('Database')).toBeChecked();
+    expect(owner().freshness.slice(freshnessBefore)).toContainEqual({ field: 'model', accepted: false });
+    expect(model()).toHaveValue('opus');
     const mark = owner().commits.length;
     await act(async () => held.resolve());
-    await saveSettled('mcpIds', mark, true);
-    expect(checkbox('Database')).toBeChecked();
+    await saveSettled('model', mark, true);
+    expect(model()).toHaveValue('opus');
   }));
 
   it('ignores a read that started during a save and answers after it', owned(async () => {
@@ -744,12 +699,12 @@ describe('choices made while one is saving (#4352)', () => {
     expect(input).toHaveValue('third-name');
   }));
 
-  it('doesn’t let a slow read for one agent land in another’s MCP servers', owned(async () => {
+  it('doesn’t let a slow read for one agent land in another’s settings', owned(async () => {
     const other = { ...agent, id: 'agent-2', name: 'quiet-otter' };
     const slow = heldOperation();
     window.clubhouse.agent.getDurableConfig = vi.fn((_path: string, id: string) => {
-      if (id === other.id) return Promise.resolve({ id, mcpIds: ['db'] } as never);
-      return slow.start(() => ({ ...initial, mcpIds: ['fs'] }) as never);
+      if (id === other.id) return Promise.resolve({ id, runtimeMode: 'chat' } as never);
+      return slow.start(() => ({ ...initial }) as never);
     });
     await act(async () => { useAgentStore.setState({ agents: { [agent.id]: agent }, agentSettingsOpenFor: agent.id, agentIcons: {} }); });
     await renderSettled(<Panel />);
@@ -757,12 +712,10 @@ describe('choices made while one is saving (#4352)', () => {
     act(() => useAgentStore.setState({ agents: { [agent.id]: other as Agent } }));
     await waitFor(() => {
       expect(window.clubhouse.agent.getDurableConfig).toHaveBeenCalledWith('/project', other.id);
-      expect(checkbox('Database')).toBeChecked();
+      expect(screen.getByLabelText('View')).toHaveValue('chat');
     });
-    expect(checkbox('Database')).toBeChecked();
     await act(async () => { slow.resolve(); await Promise.allSettled([...owner().strict.keys()]); });
-    expect(checkbox('Database')).toBeChecked();
-    expect(checkbox('Filesystem')).not.toBeChecked();
+    expect(screen.getByLabelText('View')).toHaveValue('chat');
   }));
 
   it('shows the saved choice after leaving for another agent and coming back mid-save', owned(async () => {

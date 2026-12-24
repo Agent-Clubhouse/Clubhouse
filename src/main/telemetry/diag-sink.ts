@@ -4,6 +4,7 @@
  * logging settings. Nothing here can reach an exporter.
  */
 import type { DiagLevel } from '../../shared/telemetry/diag';
+import { listenerSet } from '../util/listener-set';
 
 /** A redacted diag line, ready to be written. */
 export interface DiagRecord {
@@ -26,19 +27,13 @@ export interface DiagSink {
 }
 
 let sink: DiagSink | null = null;
-const listeners = new Set<() => void>();
+const listeners = listenerSet();
 
 /** Install or remove the diag sink (local-control.ts). */
 export function setDiagSink(next: DiagSink | null): void {
   if (next === sink) return;
   sink = next;
-  for (const l of listeners) {
-    try {
-      l();
-    } catch {
-      // Listeners must not break the switch.
-    }
-  }
+  listeners.emit();
 }
 
 export function getDiagSink(): DiagSink | null {
@@ -46,10 +41,7 @@ export function getDiagSink(): DiagSink | null {
 }
 
 /** Called whenever diag recording starts or stops. Returns an unsubscribe. */
-export function onDiagSinkChange(listener: () => void): () => void {
-  listeners.add(listener);
-  return () => listeners.delete(listener);
-}
+export const onDiagSinkChange = listeners.on;
 
 /** Test-only reset. */
 export function _resetDiagSinkForTests(): void {

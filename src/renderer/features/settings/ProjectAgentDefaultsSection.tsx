@@ -1,17 +1,14 @@
 import { useEffect, useId, useRef, useState, useCallback, useMemo, type ReactNode } from 'react';
+import { useBusy } from '../../hooks/useSaving';
 
-import type { SourceControlProvider, ProjectAgentDefaults, ProjectAgentDefaultsPatch, ProjectConfigBreakdown, ProvenancedConfigItem } from '../../../shared/types';
-import { expectedRemovalValueForItem } from '../../../shared/remote-agent-config-parity';
+import type { SourceControlProvider, ProjectAgentDefaults, ProjectAgentDefaultsPatch, ProjectConfigBreakdown } from '../../../shared/types';
 import { ipcErrorMessage } from '../../utils/ipc-error';
 import { usePluginStore } from '../../plugins/plugin-store';
-import { Toggle } from '../../components/Toggle';
-import { Modal } from '../../components/Modal';
-import { SettingsSection, SettingsField, settingsInput, settingsHelp } from './SettingsLayout';
+import { SettingsSection, SettingsField, SettingsSelectField, SettingsToggleField, settingsInput, settingsHelp } from './SettingsLayout';
+import { useLeftoverCleanup } from './useLeftoverCleanup';
 import { Button } from '../../components/Button';
-import { LegacyDefaultsSection } from './LegacyDefaultsSection';
 
 const CODE_CLASS = 'font-mono text-ctp-subtext1';
-const SELECT_CLASS = `${settingsInput} w-[220px]`;
 const TEXT_INPUT_CLASS = `${settingsInput} w-[220px] font-mono`;
 
 function Code({ children }: { children: ReactNode }) {
@@ -20,81 +17,6 @@ function Code({ children }: { children: ReactNode }) {
 
 interface Props {
   projectPath: string;
-}
-
-// ── Provenance meta text ─────────────────────────────────────────────────
-
-function ProvenanceMeta({ item, isOrphan }: { item: ProvenancedConfigItem; isOrphan?: boolean }) {
-  const p = item.provenance;
-  if (p.source === 'user') return null;
-  if (p.source === 'built-in') {
-    return <span className="text-xs text-ctp-overlay1">Built-in</span>;
-  }
-  return (
-    <span className={`text-xs ${isOrphan ? 'text-ctp-warning' : 'text-ctp-overlay1'}`}>
-      {isOrphan ? 'Uninstalled plugin' : 'Plugin'} <span className="font-mono">{p.pluginId}</span>
-    </span>
-  );
-}
-
-// ── Remove button for plugin items ───────────────────────────────────────
-
-function RemoveButton({ onClick, disabled }: { onClick: () => void; disabled?: boolean }) {
-  return (
-    <Button
-      onClick={onClick}
-      disabled={disabled}
-      kind="quiet" className="w-7 px-0 text-ctp-subtext0 hover:text-ctp-error flex-shrink-0"
-      title="Remove this item"
-      aria-label="Remove this item"
-    >
-      <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-        <line x1="18" y1="6" x2="6" y2="18" />
-        <line x1="6" y1="6" x2="18" y2="18" />
-      </svg>
-    </Button>
-  );
-}
-
-// ── Confirmation dialog ──────────────────────────────────────────────────
-
-function ConfirmDialog({
-  open,
-  title,
-  message,
-  onConfirm,
-  onCancel,
-  confirming,
-  confirmLabel = 'Remove',
-  confirmingLabel = 'Removing…',
-  testId,
-}: {
-  open: boolean;
-  title: string;
-  message: string;
-  onConfirm: () => void;
-  onCancel: () => void;
-  confirming?: boolean;
-  confirmLabel?: string;
-  confirmingLabel?: string;
-  testId?: string;
-}) {
-  return (
-    <Modal open={open} onClose={onCancel} title={title} width="w-[420px] max-w-[calc(100vw-32px)]" footer={
-      <>
-        <Button onClick={onCancel} kind="ghost">
-          Cancel
-        </Button>
-        <Button onClick={onConfirm} disabled={confirming} kind="danger-solid">
-          {confirming ? confirmingLabel : confirmLabel}
-        </Button>
-      </>
-    }>
-      <div data-testid={testId}>
-        <p className={settingsHelp}>{message}</p>
-      </div>
-    </Modal>
-  );
 }
 
 // ── Orphaned plugin injections ───────────────────────────────────────────
@@ -108,30 +30,9 @@ function OrphanBanner({
   projectPath: string;
   onCleaned: () => void;
 }) {
-  const [cleaning, setCleaning] = useState<string | null>(null);
+  const { cleaning, clean, cleanAll } = useLeftoverCleanup(projectPath, onCleaned);
 
   if (orphanedPluginIds.length === 0) return null;
-
-  const handleClean = async (pluginId: string) => {
-    setCleaning(pluginId);
-    try {
-      await window.clubhouse.plugin.cleanupProjectInjections(pluginId, projectPath);
-      onCleaned();
-    } catch { /* ignore */ } finally {
-      setCleaning(null);
-    }
-  };
-
-  const handleCleanAll = async () => {
-    for (const id of orphanedPluginIds) {
-      setCleaning(id);
-      try {
-        await window.clubhouse.plugin.cleanupProjectInjections(id, projectPath);
-      } catch { /* ignore */ }
-    }
-    setCleaning(null);
-    onCleaned();
-  };
 
   return (
     <div data-testid="orphan-plugin-injections">
@@ -140,7 +41,7 @@ function OrphanBanner({
         help="Plugins you uninstalled left these settings in your project defaults."
       >
         {orphanedPluginIds.length > 1 && (
-          <Button onClick={handleCleanAll} disabled={cleaning !== null} kind="danger">
+          <Button onClick={() => cleanAll(orphanedPluginIds)} disabled={cleaning !== null} kind="danger">
             {cleaning ? 'Cleaning…' : 'Clean all'}
           </Button>
         )}
@@ -148,7 +49,7 @@ function OrphanBanner({
       {orphanedPluginIds.map((id) => (
         <div key={id} className="flex items-center gap-4 h-[34px] pl-5 border-t border-surface-0">
           <span className="flex-1 min-w-0 truncate text-xs font-mono text-ctp-text">{id}</span>
-          <Button onClick={() => handleClean(id)} disabled={cleaning !== null} kind="ghost">
+          <Button onClick={() => clean(id)} disabled={cleaning !== null} kind="ghost">
             {cleaning === id ? 'Cleaning…' : 'Clean up'}
           </Button>
         </div>
@@ -160,8 +61,8 @@ function OrphanBanner({
 // ── Editor values ────────────────────────────────────────────────────────
 
 /**
- * What the page edits: the project's environment only (#3245). The legacy
- * agent defaults are read-only below, and a save never touches them.
+ * What the page edits: the project's environment only (#3245). A save never
+ * touches the older agent defaults, which nothing shows or edits any more.
  */
 interface EditorValues {
   helperAutoOff: boolean;
@@ -206,25 +107,14 @@ function ProjectAgentDefaultsEditor({ projectPath }: Props) {
   const [values, setValues] = useState<EditorValues>(EMPTY_VALUES);
   const [baseline, setBaseline] = useState<EditorValues>(EMPTY_VALUES);
   const [hadFreeAgentMode, setHadFreeAgentMode] = useState(false);
-  const [saving, setSaving] = useState(false);
-  const [saveError, setSaveError] = useState<string | null>(null);
+  const { busy: saving, error: saveError, run } = useBusy();
   const [loaded, setLoaded] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
   const loadSeq = useRef(0);
   const idBase = useId();
 
-  // Provenance breakdown state
+  // Read for the plugins that were uninstalled and left settings here.
   const [breakdown, setBreakdown] = useState<ProjectConfigBreakdown | null>(null);
-  const [removeTarget, setRemoveTarget] = useState<ProvenancedConfigItem | null>(null);
-  const [removing, setRemoving] = useState<string | null>(null);
-  const [removeError, setRemoveError] = useState<string | null>(null);
-  const removeErrorTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  // Bumped when a plugin item is removed, so the legacy section reads its values again.
-  const [legacyReload, setLegacyReload] = useState(0);
-
-  useEffect(() => () => {
-    if (removeErrorTimer.current) clearTimeout(removeErrorTimer.current);
-  }, []);
 
   // Get known plugin IDs for orphan detection.
   // Select the raw plugins map (stable ref) and derive IDs in useMemo to avoid
@@ -244,7 +134,7 @@ function ProjectAgentDefaultsEditor({ projectPath }: Props) {
       try {
         bd = await window.clubhouse.agentSettings.getProjectConfigBreakdown(projectPath, pluginIdsRef.current);
       } catch {
-        // Without a breakdown the editor shows the raw values; the save still keeps plugin parts.
+        // Without it the page only leaves out the uninstalled plugins; the save still keeps plugin parts.
       }
       if (seq !== loadSeq.current) return;
       const next = editorValuesFrom(d);
@@ -284,47 +174,12 @@ function ProjectAgentDefaultsEditor({ projectPath }: Props) {
 
   const handleSave = async () => {
     const saved = values;
-    setSaving(true);
-    setSaveError(null);
-    try {
+    const written = await run(async () => {
       await window.clubhouse.agentSettings.saveProjectUserDefaults(projectPath, patchFrom(saved, baseline, hadFreeAgentMode));
-    } catch (err) {
-      setSaveError(ipcErrorMessage(err));
-      setSaving(false);
-      return;
-    }
-    setBaseline(saved);
-    setHadFreeAgentMode(false);
-    setSaving(false);
-    await load();
-  };
-
-  const handleRemoveItem = async () => {
-    if (!removeTarget) return;
-    setRemoving(removeTarget.id);
-    setRemoveError(null);
-    if (removeErrorTimer.current) {
-      clearTimeout(removeErrorTimer.current);
-      removeErrorTimer.current = null;
-    }
-    try {
-      await window.clubhouse.agentSettings.removePluginInjectionItem(
-        projectPath,
-        removeTarget.id,
-        expectedRemovalValueForItem(removeTarget),
-      );
-    } catch (err) {
-      setRemoveError(ipcErrorMessage(err));
-      removeErrorTimer.current = setTimeout(() => {
-        setRemoveError(null);
-        removeErrorTimer.current = null;
-      }, 5000);
-    } finally {
-      await refreshBreakdown();
-      setLegacyReload((n) => n + 1);
-      setRemoving(null);
-      setRemoveTarget(null);
-    }
+      setBaseline(saved);
+      setHadFreeAgentMode(false);
+    }, ipcErrorMessage);
+    if (written) await load();
   };
 
   if (loadError && !loaded) {
@@ -345,16 +200,6 @@ function ProjectAgentDefaultsEditor({ projectPath }: Props) {
   const setValue = <K extends keyof EditorValues>(key: K, value: EditorValues[K]) => {
     setValues((prev) => ({ ...prev, [key]: value }));
   };
-
-  const renderPluginItem = (item: ProvenancedConfigItem, isOrphan: boolean) => (
-    <div className="flex items-center gap-3 min-h-[34px]">
-      <div className="flex items-baseline gap-2 min-w-0 flex-1">
-        <span className="text-xs text-ctp-text font-mono truncate">{item.label}</span>
-        <ProvenanceMeta item={item} isOrphan={isOrphan} />
-      </div>
-      <RemoveButton onClick={() => setRemoveTarget(item)} disabled={removing !== null} />
-    </div>
-  );
 
   return (
     <div data-testid="project-agent-defaults-section">
@@ -377,26 +222,20 @@ function ProjectAgentDefaultsEditor({ projectPath }: Props) {
         {loadError && (
           <p role="alert" className="text-xs text-ctp-error mb-2">Couldn&apos;t reload this project&apos;s settings. {loadError}</p>
         )}
-        {removeError && (
-          <p role="alert" className="text-xs text-ctp-error mb-2">Couldn&apos;t remove item. {removeError}</p>
-        )}
 
-        <SettingsField
+        <SettingsSelectField
           label="Source control provider"
           help={<>Fills <Code>@@SourceControlProvider</Code> for agents that aren&apos;t Clubhouse-managed. Managed agents work out the host from the repository.</>}
-          htmlFor={`${idBase}-scp`}
-        >
-          <select
-            id={`${idBase}-scp`}
-            value={values.sourceControlProvider}
-            onChange={(e) => setValue('sourceControlProvider', e.target.value as SourceControlProvider | '')}
-            className={SELECT_CLASS}
-          >
-            <option value="">Use app setting</option>
-            <option value="github">GitHub (gh CLI)</option>
-            <option value="azure-devops">Azure DevOps (az CLI)</option>
-          </select>
-        </SettingsField>
+          id={`${idBase}-scp`}
+          value={values.sourceControlProvider}
+          onChange={(value) => setValue('sourceControlProvider', value as SourceControlProvider | '')}
+          className="w-[220px]"
+          options={[
+            { value: '', label: 'Use app setting' },
+            { value: 'github', label: 'GitHub (gh CLI)' },
+            { value: 'azure-devops', label: 'Azure DevOps (az CLI)' },
+          ]}
+        />
 
         <SettingsField
           label="Command prefix"
@@ -413,17 +252,14 @@ function ProjectAgentDefaultsEditor({ projectPath }: Props) {
           />
         </SettingsField>
 
-        <SettingsField
+        <SettingsToggleField
           label="Turn off Smart routing here"
           help="Orchestrators here can’t let Clubhouse pick a helper’s provider. A project can turn this off, but not on."
-        >
-          <Toggle
-            aria-label="Turn off Smart routing in this project"
-            checked={values.helperAutoOff}
-            onChange={(v) => setValue('helperAutoOff', v)}
-            data-testid="project-helper-auto-off"
-          />
-        </SettingsField>
+          aria-label="Turn off Smart routing in this project"
+          checked={values.helperAutoOff}
+          onChange={(v) => setValue('helperAutoOff', v)}
+          data-testid="project-helper-auto-off"
+        />
       </SettingsSection>
 
       {orphanedPluginIds.length > 0 && (
@@ -431,28 +267,10 @@ function ProjectAgentDefaultsEditor({ projectPath }: Props) {
           <OrphanBanner
             orphanedPluginIds={orphanedPluginIds}
             projectPath={projectPath}
-            onCleaned={() => { void refreshBreakdown(); setLegacyReload((n) => n + 1); }}
+            onCleaned={() => { void refreshBreakdown(); }}
           />
         </SettingsSection>
       )}
-
-      <LegacyDefaultsSection
-        projectPath={projectPath}
-        reloadKey={legacyReload}
-        plugins={{ breakdown, orphanedPluginIds, renderItem: renderPluginItem }}
-      />
-
-      <ConfirmDialog
-        open={removeTarget !== null}
-        title="Remove plugin injection?"
-        message={removeTarget
-          ? `Remove "${removeTarget.label}", injected by the plugin "${removeTarget.provenance.source === 'plugin' ? removeTarget.provenance.pluginId : 'unknown'}"? The plugin may inject it again the next time it activates.`
-          : ''}
-        onConfirm={handleRemoveItem}
-        onCancel={() => setRemoveTarget(null)}
-        confirming={removing !== null}
-        testId="remove-injection-confirm"
-      />
     </div>
   );
 }

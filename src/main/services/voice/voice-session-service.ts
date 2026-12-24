@@ -33,15 +33,15 @@ import { VoiceQuietActivity } from './quiet-activity';
 import { isVoiceDisclosureAccepted, sameVoiceDisclosureContext, type VoiceDisclosureContext } from './disclosure';
 import { stopVoiceSample } from './voice-preview';
 import { reserveVoiceCall } from './voice-reservation';
-import { followCall, liveTranscriptTurns } from './voice-call-log';
+import { followCall } from './voice-call-log';
 import { VoiceEndCall } from './voice-end-call';
 import { requestVoiceCallContext } from './voice-call-context';
 import { isOtherVoiceBusy, notifyVoiceBusyChanged, setDesktopVoiceBusy } from './voice-busy';
-import { notifyVoiceSessionHandedOver, registerVoiceHandover, type VoiceSessionHandover } from './voice-handover';
 export { THIRD_PERSON_WORDS, voiceInstructions } from './voice-instructions';
 export { isVoiceSessionBusy, setOtherVoiceBusy } from './voice-busy';
 import { voiceInstructions } from './voice-instructions';
 import { triggerCallGreeting } from './voice-greeting';
+import { listenerSet } from '../../util/listener-set';
 
 const NS = 'voice:bridge';
 
@@ -71,8 +71,6 @@ export class VoiceServiceError extends Error {
 
 interface Active {
   providerId: string;
-  /** The Dispatcher's call background this call was started with ('' when none). A group call that adopts it keeps it. */
-  background: string;
   session: VoiceBackendSession;
   bridge: VoiceDispatcherBridge;
   endCall: VoiceEndCall;
@@ -95,29 +93,22 @@ setDesktopVoiceBusy(() => active !== null || starting);
 /** Stop came while a session was starting: it ends as soon as it exists. */
 let cancelStart = false;
 let cancelContext: (() => void) | undefined;
-const endedListeners = new Set<(ended: VoiceSessionEnded) => void>();
+const endedListeners = listenerSet<[ended: VoiceSessionEnded]>((err) => {
+  appLog(NS, 'warn', 'Voice ended listener failed', { meta: { kind: err instanceof Error ? err.name : typeof err } });
+});
 
 /** Told once per session when it ends, however it ends. */
-export function onVoiceSessionEnded(listener: (ended: VoiceSessionEnded) => void): () => void {
-  endedListeners.add(listener);
-  return () => { endedListeners.delete(listener); };
-}
+export const onVoiceSessionEnded = endedListeners.on;
 
-const modeListeners = new Set<(changed: VoiceModeChanged) => void>();
+const modeListeners = listenerSet<[changed: VoiceModeChanged]>();
 
 /** Told when the live session moves between active and standby, until it ends. Display only. */
-export function onVoiceSessionMode(listener: (changed: VoiceModeChanged) => void): () => void {
-  modeListeners.add(listener);
-  return () => { modeListeners.delete(listener); };
-}
+export const onVoiceSessionMode = modeListeners.on;
 
-const endingListeners = new Set<(ending: VoiceSessionEnding) => void>();
+const endingListeners = listenerSet<[ending: VoiceSessionEnding]>();
 
 /** Told when a voice-initiated hang-up begins its goodbye and awaits playback drain. */
-export function onVoiceSessionEnding(listener: (ending: VoiceSessionEnding) => void): () => void {
-  endingListeners.add(listener);
-  return () => { endingListeners.delete(listener); };
-}
+export const onVoiceSessionEnding = endingListeners.on;
 
 /** Called by the owning window once goodbye playback has drained on the live session. */
 export function notifyVoicePlaybackDrained(sessionId: string): void {
@@ -152,7 +143,7 @@ export function getVoiceUsageToday(): VoiceUsageToday {
   return readVoiceUsageToday(usageDeps);
 }
 
-function ended(current: Active, reason: VoiceEndReason | 'group', options: { silent?: boolean } = {}): void {
+function ended(current: Active, reason: VoiceEndReason): void {
   if (current.ended) return;
   current.ended = true;
   current.callLog.setUnspokenUpdates(current.bridge.pendingUpdates);
@@ -166,18 +157,7 @@ function ended(current: Active, reason: VoiceEndReason | 'group', options: { sil
   if (active === current) active = null;
   if (!current.stopping && !starting) current.release();
   notifyVoiceBusyChanged();
-  // Handed over to a group call: the session goes on there, so nobody is told it ended.
-  if (options.silent || reason === 'group') return;
-  tellEnded(current.session.id, reason);
-}
-
-function tellEnded(sessionId: string, reason: VoiceEndReason): void {
-  for (const listener of endedListeners) {
-    try { listener({ sessionId, reason }); } catch (err) {
-      // telemetry-exempt: a listener's failure is logged by kind; the others still hear of the end.
-      appLog(NS, 'warn', 'Voice ended listener failed', { meta: { kind: err instanceof Error ? err.name : typeof err } });
-    }
-  }
+  endedListeners.emit({ sessionId: current.session.id, reason });
 }
 
 export interface VoiceStarted {
@@ -185,42 +165,26 @@ export interface VoiceStarted {
   answerSdp: string;
 }
 
-function contextFor(backend: VoiceBackend): VoiceDisclosureContext | undefined {
-  return typeof disclosureContextForBackend === 'function' ? disclosureContextForBackend(backend.info) : undefined;
-}
-
 function providerFlagEnabled(providerId: string): boolean {
-  if (!isVoiceEnabled()) return false;
-  if (providerId === AZURE_VOICE_LIVE_PROVIDER_ID) {
-    return typeof isVoiceAzureEnabled === 'function' ? isVoiceAzureEnabled() : false;
-  }
-  return true;
+  return isVoiceEnabled() && (providerId !== AZURE_VOICE_LIVE_PROVIDER_ID || isVoiceAzureEnabled());
 }
 
 /**
- * Revalidate frozen consent and provider selection across async boundaries.
+ * Refuse a start that was stopped meanwhile, and revalidate frozen consent and provider selection across async boundaries.
  * Changing the provider, endpoint, or notice while a start is in flight must
  * never start a new provider on old consent or complete on invalidated consent.
  */
-function assertConsentStillValid(frozenBackend: VoiceBackend, frozenContext: VoiceDisclosureContext | undefined): void {
+function assertStartStillValid(frozenBackend: VoiceBackend, frozenContext: VoiceDisclosureContext): void {
+  if (cancelStart) throw new VoiceServiceError('cancelled', 'Voice was stopped while it started.');
   if (!backendOverride && !providerFlagEnabled(frozenBackend.info.id)) {
     throw new VoiceServiceError('off', 'Voice is turned off in Dispatcher settings.');
   }
   if (!isVoiceDisclosureAccepted(frozenContext)) {
     throw new VoiceServiceError('disclosure', 'Read and accept how voice works before starting it.');
   }
-  if (!backendOverride && frozenContext) {
-    const currentBackend = selectedVoiceBackend();
-    const currentContext = contextFor(currentBackend);
-    if (
-      currentBackend.info.id !== frozenBackend.info.id
-      || !currentContext
-      || (typeof sameVoiceDisclosureContext === 'function'
-        ? !sameVoiceDisclosureContext(currentContext, frozenContext)
-        : currentContext.noticeHash !== frozenContext.noticeHash || currentContext.intendedHost !== frozenContext.intendedHost)
-    ) {
-      throw new VoiceServiceError('disclosure', 'Voice provider or disclosure changed while starting. Please start again.');
-    }
+  // The context names its provider, so another provider picked meanwhile differs too.
+  if (!backendOverride && !sameVoiceDisclosureContext(disclosureContextForBackend(selectedVoiceBackend().info), frozenContext)) {
+    throw new VoiceServiceError('disclosure', 'Voice provider or disclosure changed while starting. Please start again.');
   }
 }
 
@@ -234,7 +198,7 @@ export async function startVoiceSession(media: unknown): Promise<VoiceStarted> {
   if (!port.available()) throw new VoiceServiceError('dispatcher_off', 'Turn on the Dispatcher to talk with it.');
   // Freeze backend and disclosure context synchronously before any await.
   const backend = backendOverride ?? selectedVoiceBackend();
-  const frozenContext = contextFor(backend);
+  const frozenContext = disclosureContextForBackend(backend.info);
   if (!isVoiceDisclosureAccepted(frozenContext)) throw new VoiceServiceError('disclosure', 'Read and accept how voice works before starting it.');
   const release = reserveVoiceCall();
   if (!release) throw new VoiceServiceError('busy', 'Voice is already on.');
@@ -245,8 +209,7 @@ export async function startVoiceSession(media: unknown): Promise<VoiceStarted> {
   try {
     // A call ends any voice test first: never two billed sessions at once.
     await stopVoiceSample();
-    if (cancelStart) throw new VoiceServiceError('cancelled', 'Voice was stopped while it started.');
-    assertConsentStillValid(backend, frozenContext);
+    assertStartStillValid(backend, frozenContext);
     // D2(a): send Dispatcher call context on Azure calls when enabled (covered by Azure's disclosure).
     const includeCallContext = backend.info.id !== AZURE_VOICE_LIVE_PROVIDER_ID || SEND_DISPATCHER_CALL_CONTEXT_TO_AZURE;
     let background = '';
@@ -255,8 +218,7 @@ export async function startVoiceSession(media: unknown): Promise<VoiceStarted> {
       cancelContext = context.cancel;
       background = await context.background;
       cancelContext = undefined;
-      if (cancelStart) throw new VoiceServiceError('cancelled', 'Voice was stopped while it started.');
-      assertConsentStillValid(backend, frozenContext);
+      assertStartStillValid(backend, frozenContext);
     }
     // Spoken approvals: off unless turned on separately, and only on a backend that supports them.
     // Read once, so the call's instructions and its consent arbiter agree; the gate checks again on every answer.
@@ -286,11 +248,9 @@ export async function startVoiceSession(media: unknown): Promise<VoiceStarted> {
     const meter = new VoiceUsageMeter(() => { void stopVoiceSession('idle', session.id); }, meterDeps);
     meter.start();
     try {
-      if (cancelStart) throw new VoiceServiceError('cancelled', 'Voice was stopped while it started.');
-      assertConsentStillValid(backend, frozenContext);
+      assertStartStillValid(backend, frozenContext);
       await session.attach();
-      if (cancelStart) throw new VoiceServiceError('cancelled', 'Voice was stopped while it started.');
-      assertConsentStillValid(backend, frozenContext);
+      assertStartStillValid(backend, frozenContext);
     } catch (err) {
       // telemetry-exempt: attach already logged its scrubbed detail; the session is ended and the error passed on.
       await session.close();
@@ -298,7 +258,6 @@ export async function startVoiceSession(media: unknown): Promise<VoiceStarted> {
       throw err;
     }
     const callLog = followCall(session.id);
-    // The bridge learns what the backend can do from its descriptor, never by probing the session.
     // Hanging up by voice ends through stopVoiceSession, like the red button. It gets no port: it can't send or answer anything.
     const endCall: VoiceEndCall = new VoiceEndCall(session, {
       pendingRequests: (): number => bridge.pending.length,
@@ -306,22 +265,17 @@ export async function startVoiceSession(media: unknown): Promise<VoiceStarted> {
       end: () => { void stopVoiceSession('stopped', session.id); },
       onGoodbyeStarted: () => {
         if (active?.session.id !== session.id || active.ended) return;
-        for (const listener of endingListeners) {
-          try { listener({ sessionId: session.id }); } catch { /* telemetry-exempt: drain notice only; safety cap still ends the call. */ }
-        }
+        endingListeners.emit({ sessionId: session.id });
       },
     });
     // Spoken approvals are fail-closed: an arbiter only when Spoken approvals is on and the backend supports them (never Azure).
     const consent = spokenApprovals ? new ConsentArbiter(session) : undefined;
     const bridge: VoiceDispatcherBridge = new VoiceDispatcherBridge(session, port, {
-      supportsAnnounce: backend.info.supportsAnnounce,
-      supportsCancelSpeech: backend.info.supportsCancelSpeech,
       endCall: (id: string, request: string): boolean | string => endCall.delegated(id, request),
-      call: { callId: session.id, startedAt: callLog.startedAt },
       ...(consent ? { consent, consentDelivery: consent } : {}),
       onPendingUpdates: callLog.setUnspokenUpdates,
     });
-    const current: Active = { providerId: backend.info.id, background, session, bridge, endCall, consent, meter, callLog, ended: false, release };
+    const current: Active = { providerId: backend.info.id, session, bridge, endCall, consent, meter, callLog, ended: false, release };
     active = current;
     notifyVoiceBusyChanged();
     session.onEvent(current.callLog.onEvent);
@@ -332,9 +286,7 @@ export async function startVoiceSession(media: unknown): Promise<VoiceStarted> {
       if (event.type !== 'mode') return;
       meter.setMode(event.mode);
       // The owner window hears the mode for its overlay; never once the session has ended.
-      if (!current.ended) for (const listener of modeListeners) {
-        try { listener({ sessionId: session.id, mode: event.mode }); } catch { /* telemetry-exempt: display only; the call goes on. */ }
-      }
+      if (!current.ended) modeListeners.emit({ sessionId: session.id, mode: event.mode });
     });
     session.onClosed((closed) => {
       appLog(NS, 'info', 'Voice session ended', { meta: { reason: closed.reason, seconds: closed.seconds } });
@@ -384,47 +336,6 @@ export async function stopVoiceSession(reason: VoiceEndReason = 'stopped', sessi
     current.release();
   }
 }
-
-/** The live 1:1 call's session id, when one could be handed over now. */
-export function handoverableVoiceSessionId(): string | null {
-  const current = active;
-  return current && !current.ended && !current.stopping && !current.endCall.isEnding && !current.session.isClosed ? current.session.id : null;
-}
-
-/**
- * Turn the live 1:1 call over to a group call (#5189), without hanging up: the
- * backend session, its media and the voice slot stay up and pass to the
- * caller. Here the call ends quietly: its bridge, spoken approvals, spoken
- * hang-up and meter stop, its call log closes with what was said so far, and
- * no ended event goes out (the renderer keeps its peer connection). Null when
- * there is no such call, or it is ending.
- */
-export async function handOverVoiceSession(sessionId: string): Promise<VoiceSessionHandover | null> {
-  const current = active;
-  if (!current || current.session.id !== sessionId || handoverableVoiceSessionId() !== sessionId) return null;
-  const turns = liveTranscriptTurns(sessionId);
-  // Held, not released: the slot goes with the session.
-  current.stopping = true;
-  ended(current, 'group', { silent: true });
-  await current.bridge.stop();
-  if (current.session.isClosed) {
-    // It ended while its bridge stopped: nothing is handed over, the slot is free again, and its
-    // window hears of the end as of any other (the quiet end above told it nothing).
-    current.release();
-    tellEnded(sessionId, 'connection_lost');
-    return null;
-  }
-  notifyVoiceSessionHandedOver(sessionId);
-  return { session: current.session, providerId: current.providerId, turns, background: current.background, release: current.release };
-}
-
-// The group call service reaches the handover through voice-handover.ts, so it never imports this module.
-registerVoiceHandover({
-  handoverableId: handoverableVoiceSessionId,
-  turns: (id) => liveTranscriptTurns(id),
-  providerId: (id) => (active && active.session.id === id ? active.providerId : null),
-  handOver: handOverVoiceSession,
-});
 
 /** After settings are saved: voice ends if its flag, its provider's flag, or the Dispatcher was turned off. */
 export async function onVoiceSettingsChanged(): Promise<void> {

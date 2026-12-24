@@ -12,6 +12,8 @@ import { create } from 'zustand';
 import { CachedDomain, reconcileCachedValue, remoteProjectionMutated } from './snapshot-delta';
 import { usePluginStore } from '../plugins/plugin-store';
 import { isDroppedBuiltin } from '../plugins/retired-plugins';
+import { omitRecordKey } from './agent/agentUtils';
+import { remoteCanvasState, type RemoteCanvasState } from './remote-canvas';
 import type {
   Project,
   Agent,
@@ -112,10 +114,10 @@ interface RemoteProjectStoreState {
   remoteAgentIcons: Record<string, string>;
 
   /** Remote canvas state keyed by namespaced project ID */
-  remoteCanvasState: Record<string, { canvases: unknown[]; activeCanvasId: string; wireDefinitions?: unknown[]; zoneWireDefinitions?: unknown[] }>;
+  remoteCanvasState: Record<string, RemoteCanvasState>;
 
   /** App-level (global) canvas state keyed by satelliteId */
-  remoteAppCanvasState: Record<string, { canvases: unknown[]; activeCanvasId: string; wireDefinitions?: unknown[]; zoneWireDefinitions?: unknown[] }>;
+  remoteAppCanvasState: Record<string, RemoteCanvasState>;
 
   /** Remote group projects keyed by satelliteId */
   remoteGroupProjects: Record<string, unknown[]>;
@@ -153,10 +155,10 @@ interface RemoteProjectStoreState {
   removeRemoteAgent: (satelliteId: string, agentId: string) => void;
 
   /** Update canvas state for a remote project. */
-  updateRemoteCanvasState: (namespacedProjectId: string, state: { canvases: unknown[]; activeCanvasId: string; wireDefinitions?: unknown[]; zoneWireDefinitions?: unknown[] }) => void;
+  updateRemoteCanvasState: (namespacedProjectId: string, state: RemoteCanvasState) => void;
 
   /** Update app-level (global scope) canvas state for a satellite. */
-  updateRemoteAppCanvasState: (satelliteId: string, state: { canvases: unknown[]; activeCanvasId: string; wireDefinitions?: unknown[]; zoneWireDefinitions?: unknown[] }) => void;
+  updateRemoteAppCanvasState: (satelliteId: string, state: RemoteCanvasState) => void;
 
   /** Update a remote group project (create/update/delete). */
   updateRemoteGroupProject: (satelliteId: string, action: string, project: unknown) => void;
@@ -177,8 +179,6 @@ export interface PluginMatchResult {
   status: 'matched' | 'missing' | 'version_mismatch';
   /** Source of the locally matched plugin (builtin vs community/marketplace). */
   source?: 'builtin' | 'community' | 'marketplace';
-  localVersion?: string;
-  remoteVersion?: string;
   scope?: string;
   contributes?: unknown;
   /** Whether the remote plugin declares `annex` permission (defaults to false for old satellites). */
@@ -194,88 +194,18 @@ function computePluginMatchState(remotePlugins: SnapshotPluginSummary[]): Plugin
   // A computer on an older build still lists plugins Clubhouse has since removed; they aren't "missing" here.
   const offered = remotePlugins.filter((remote) => !isDroppedBuiltin(remote.id, (id) => id in localPlugins));
 
-  return offered.map((remote) => {
-    const annexEnabled = remote.annexEnabled ?? false;
+  return offered.map((remote): PluginMatchResult => {
     const local = localPlugins[remote.id];
-    if (!local) {
-      return {
-        id: remote.id,
-        name: remote.name,
-        status: 'missing' as const,
-        remoteVersion: remote.version,
-        scope: remote.scope,
-        contributes: remote.contributes,
-        annexEnabled,
-      };
-    }
-    if (local.manifest.version !== remote.version) {
-      return {
-        id: remote.id,
-        name: remote.name,
-        status: 'version_mismatch' as const,
-        source: local.source,
-        localVersion: local.manifest.version,
-        remoteVersion: remote.version,
-        scope: remote.scope,
-        contributes: remote.contributes,
-        annexEnabled,
-      };
-    }
     return {
       id: remote.id,
       name: remote.name,
-      status: 'matched' as const,
-      source: local.source,
-      localVersion: local.manifest.version,
-      remoteVersion: remote.version,
+      status: !local ? 'missing' : local.manifest.version !== remote.version ? 'version_mismatch' : 'matched',
+      ...(local && { source: local.source }),
       scope: remote.scope,
       contributes: remote.contributes,
-      annexEnabled,
+      annexEnabled: remote.annexEnabled ?? false,
     };
   });
-}
-
-/**
- * Re-namespace agentId/projectId/metadata fields inside canvas views
- * so they match the namespaced IDs used in remoteAgents. This mirrors
- * the logic in the canvas:state event handler in annexClientStore.
- */
-function namespaceCanvasViews(satelliteId: string, views: unknown[]): unknown[] {
-  return (views as Record<string, unknown>[]).map((v) => {
-    const patched = { ...v };
-    if (typeof patched.agentId === 'string' && !patched.agentId.startsWith('remote||')) {
-      patched.agentId = namespacedAgentId(satelliteId, patched.agentId);
-    }
-    if (typeof patched.projectId === 'string' && !patched.projectId.startsWith('remote||')) {
-      patched.projectId = namespacedProjectId(satelliteId, patched.projectId);
-    }
-    if (patched.metadata && typeof patched.metadata === 'object') {
-      const meta = { ...(patched.metadata as Record<string, unknown>) };
-      if (typeof meta.agentId === 'string' && !meta.agentId.startsWith('remote||')) {
-        meta.agentId = namespacedAgentId(satelliteId, meta.agentId);
-      }
-      if (typeof meta.projectId === 'string' && !meta.projectId.startsWith('remote||')) {
-        meta.projectId = namespacedProjectId(satelliteId, meta.projectId);
-      }
-      if (typeof meta.groupProjectId === 'string' && !meta.groupProjectId.startsWith('remote||')) {
-        meta.groupProjectId = `remote||${satelliteId}||${meta.groupProjectId}`;
-      }
-      patched.metadata = meta;
-    }
-    return patched;
-  });
-}
-
-/** Namespace views inside an entire canvas state object (canvases + views). */
-function namespaceCanvasData(
-  satelliteId: string,
-  data: { canvases: unknown[]; activeCanvasId: string; wireDefinitions?: unknown[]; zoneWireDefinitions?: unknown[] },
-): { canvases: unknown[]; activeCanvasId: string; wireDefinitions?: unknown[]; zoneWireDefinitions?: unknown[] } {
-  const canvases = (data.canvases as Array<{ views?: unknown[] } & Record<string, unknown>>).map((canvas) => {
-    if (!canvas.views || !Array.isArray(canvas.views)) return canvas;
-    return { ...canvas, views: namespaceCanvasViews(satelliteId, canvas.views) };
-  });
-  return { ...data, canvases };
 }
 
 /** Shared transformation; plugin matching also reads the current local plugin cache. */
@@ -345,25 +275,9 @@ function projectSnapshot(satelliteId: string, satelliteName: string, snapshot: S
     }
   }
 
-  // Namespace canvas state by project ID, including agentId/projectId
-  // fields within each canvas view so they match the namespaced IDs
-  // used in remoteAgents.
-  const newCanvasState: Record<string, { canvases: unknown[]; activeCanvasId: string; wireDefinitions?: unknown[]; zoneWireDefinitions?: unknown[] }> = {};
-  if (snapshot.canvasState) {
-    for (const [projId, cs] of Object.entries(snapshot.canvasState)) {
-      const typed = cs as { canvases: Array<{ views?: unknown[] } & Record<string, unknown>>; activeCanvasId: string; wireDefinitions?: unknown[] };
-      const namespacedCanvases = typed.canvases.map((canvas) => {
-        if (!canvas.views || !Array.isArray(canvas.views)) return canvas;
-        return {
-          ...canvas,
-          views: namespaceCanvasViews(satelliteId, canvas.views),
-        };
-      });
-      newCanvasState[namespacedProjectId(satelliteId, projId)] = {
-        ...typed,
-        canvases: namespacedCanvases,
-      };
-    }
+  const newCanvasState: Record<string, RemoteCanvasState> = {};
+  for (const [projId, state] of Object.entries(snapshot.canvasState ?? {})) {
+    newCanvasState[namespacedProjectId(satelliteId, projId)] = remoteCanvasState(satelliteId, state as RemoteCanvasState);
   }
 
   // Extract detailed statuses from agentsMeta (snapshot includes current status for running agents)
@@ -390,11 +304,16 @@ function projectSnapshot(satelliteId: string, satelliteName: string, snapshot: S
     remoteProjectIcons: newProjectIcons,
     remoteAgentIcons: newAgentIcons,
     remoteCanvasState: newCanvasState,
-    remoteAppCanvasState: snapshot.appCanvasState ? { [satelliteId]: namespaceCanvasData(satelliteId, snapshot.appCanvasState) } : {},
+    remoteAppCanvasState: snapshot.appCanvasState ? { [satelliteId]: remoteCanvasState(satelliteId, snapshot.appCanvasState as RemoteCanvasState) } : {},
     remoteGroupProjects: snapshot.groupProjects ? { [satelliteId]: snapshot.groupProjects } : {},
     remoteBulletinDigests: Object.fromEntries(Object.entries(snapshot.bulletinDigests ?? {}).map(([id, digest]) => [`${satelliteId}::${id}`, digest])),
     remoteGroupProjectMembers: Object.fromEntries(Object.entries(snapshot.groupProjectMembers ?? {}).map(([id, members]) => [`${satelliteId}::${id}`, members])),
   };
+}
+
+/** A copy of `record` without the keys that start with `prefix`. */
+function withoutPrefix<T>(record: Record<string, T>, prefix: string): Record<string, T> {
+  return Object.fromEntries(Object.entries(record).filter(([key]) => !key.startsWith(prefix)));
 }
 
 export const useRemoteProjectStore = create<RemoteProjectStoreState>((set, get) => ({
@@ -415,103 +334,41 @@ export const useRemoteProjectStore = create<RemoteProjectStoreState>((set, get) 
     const marker = Object.getOwnPropertyDescriptor(snapshot, 'agentRunStateVersion');
     const currentRunStates = typeof marker?.value === 'number' && marker.value === 1;
     const projected = projectSnapshot(satelliteId, satelliteName, snapshot);
-    const projects = projected.satelliteProjects[satelliteId];
     const newAgents = projected.remoteAgents;
-    const newDetailedStatuses = projected.remoteAgentDetailedStatus;
-    const pluginMatches = projected.pluginMatchState[satelliteId];
-    const newProjectIcons = projected.remoteProjectIcons;
-    const newAgentIcons = projected.remoteAgentIcons;
-    const newCanvasState = projected.remoteCanvasState;
+    const prefix = satellitePrefix(satelliteId);
 
     // Merge into store (replace this satellite's data, keep others)
     set((state) => {
-      // Single-pass cleanup: iterate all namespaced keys once to remove
-      // entries belonging to this satellite, tracking running agents.
-      const prefix = satellitePrefix(satelliteId);
-      const filteredAgents = { ...state.remoteAgents };
-      const filteredStatuses = { ...state.remoteAgentDetailedStatus };
-      const filteredProjectIcons = { ...state.remoteProjectIcons };
-      const filteredAgentIcons = { ...state.remoteAgentIcons };
-      const runningAgentIds = new Set<string>();
-
-      for (const key of Object.keys(filteredAgents)) {
-        if (key.startsWith(prefix)) {
-          if (filteredAgents[key].status === 'running') runningAgentIds.add(key);
-          delete filteredAgents[key];
-        }
-      }
-      for (const key of Object.keys(filteredStatuses)) {
-        if (key.startsWith(prefix)) delete filteredStatuses[key];
-      }
-      for (const key of Object.keys(filteredProjectIcons)) {
-        if (key.startsWith(prefix)) delete filteredProjectIcons[key];
-      }
-      for (const key of Object.keys(filteredAgentIcons)) {
-        if (key.startsWith(prefix)) delete filteredAgentIcons[key];
-      }
-
       // Legacy hosts can capture sleeping before a later wake and finish the build afterward.
       // Preserve their existing protection; only declared atomic frames replace run state outright.
       if (!currentRunStates) {
         for (const [nsId, agent] of Object.entries(newAgents)) {
-          if (agent.status === 'sleeping' && runningAgentIds.has(nsId)) {
+          if (agent.status === 'sleeping' && state.remoteAgents[nsId]?.status === 'running') {
             newAgents[nsId] = { ...agent, status: 'running' };
           }
         }
       }
 
       return {
-        satelliteProjects: {
-          ...state.satelliteProjects,
-          [satelliteId]: projects,
-        },
-        remoteAgents: {
-          ...filteredAgents,
-          ...newAgents,
-        },
-        remoteAgentDetailedStatus: {
-          ...filteredStatuses,
-          ...newDetailedStatuses,
-        },
-        pluginMatchState: {
-          ...state.pluginMatchState,
-          [satelliteId]: pluginMatches,
-        },
-        remoteProjectIcons: {
-          ...filteredProjectIcons,
-          ...newProjectIcons,
-        },
-        remoteAgentIcons: {
-          ...filteredAgentIcons,
-          ...newAgentIcons,
-        },
-        remoteCanvasState: {
-          ...state.remoteCanvasState,
-          ...newCanvasState,
-        },
+        satelliteProjects: { ...state.satelliteProjects, ...projected.satelliteProjects },
+        remoteAgents: { ...withoutPrefix(state.remoteAgents, prefix), ...newAgents },
+        remoteAgentDetailedStatus: { ...withoutPrefix(state.remoteAgentDetailedStatus, prefix), ...projected.remoteAgentDetailedStatus },
+        pluginMatchState: { ...state.pluginMatchState, ...projected.pluginMatchState },
+        remoteProjectIcons: { ...withoutPrefix(state.remoteProjectIcons, prefix), ...projected.remoteProjectIcons },
+        remoteAgentIcons: { ...withoutPrefix(state.remoteAgentIcons, prefix), ...projected.remoteAgentIcons },
+        remoteCanvasState: { ...state.remoteCanvasState, ...projected.remoteCanvasState },
+        // What the snapshot leaves out stays as it was, the same object.
         remoteAppCanvasState: snapshot.appCanvasState
-          ? { ...state.remoteAppCanvasState, [satelliteId]: namespaceCanvasData(satelliteId, snapshot.appCanvasState) }
+          ? { ...state.remoteAppCanvasState, ...projected.remoteAppCanvasState }
           : state.remoteAppCanvasState,
         remoteGroupProjects: snapshot.groupProjects
-          ? { ...state.remoteGroupProjects, [satelliteId]: snapshot.groupProjects }
+          ? { ...state.remoteGroupProjects, ...projected.remoteGroupProjects }
           : state.remoteGroupProjects,
         remoteBulletinDigests: snapshot.bulletinDigests
-          ? (() => {
-              const updated = { ...state.remoteBulletinDigests };
-              for (const [gpId, digest] of Object.entries(snapshot.bulletinDigests!)) {
-                updated[`${satelliteId}::${gpId}`] = digest as unknown[];
-              }
-              return updated;
-            })()
+          ? { ...state.remoteBulletinDigests, ...projected.remoteBulletinDigests }
           : state.remoteBulletinDigests,
         remoteGroupProjectMembers: snapshot.groupProjectMembers
-          ? (() => {
-              const updated = { ...state.remoteGroupProjectMembers };
-              for (const [gpId, members] of Object.entries(snapshot.groupProjectMembers!)) {
-                updated[`${satelliteId}::${gpId}`] = members as Array<{ agentId: string; agentName: string; status: string }>;
-              }
-              return updated;
-            })()
+          ? { ...state.remoteGroupProjectMembers, ...projected.remoteGroupProjectMembers }
           : state.remoteGroupProjectMembers,
       };
     });
@@ -549,55 +406,18 @@ export const useRemoteProjectStore = create<RemoteProjectStoreState>((set, get) 
       const prefix = satellitePrefix(satelliteId);
       const compositePrefix = `${satelliteId}::`;
 
-      // Build filtered copies — single pass per map
-      const newAgents = { ...state.remoteAgents };
-      const newStatuses = { ...state.remoteAgentDetailedStatus };
-      const newProjectIcons = { ...state.remoteProjectIcons };
-      const newAgentIcons = { ...state.remoteAgentIcons };
-      const newCanvasState = { ...state.remoteCanvasState };
-      const newBulletinDigests = { ...state.remoteBulletinDigests };
-      const newGroupProjectMembers = { ...state.remoteGroupProjectMembers };
-
-      for (const key of Object.keys(newAgents)) {
-        if (key.startsWith(prefix)) { delete newAgents[key]; delete newStatuses[key]; }
-      }
-      for (const key of Object.keys(newProjectIcons)) {
-        if (key.startsWith(prefix)) delete newProjectIcons[key];
-      }
-      for (const key of Object.keys(newAgentIcons)) {
-        if (key.startsWith(prefix)) delete newAgentIcons[key];
-      }
-      for (const key of Object.keys(newCanvasState)) {
-        if (key.startsWith(prefix)) delete newCanvasState[key];
-      }
-      for (const key of Object.keys(newBulletinDigests)) {
-        if (key.startsWith(compositePrefix)) delete newBulletinDigests[key];
-      }
-      for (const key of Object.keys(newGroupProjectMembers)) {
-        if (key.startsWith(compositePrefix)) delete newGroupProjectMembers[key];
-      }
-
-      const newProjects = { ...state.satelliteProjects };
-      delete newProjects[satelliteId];
-      const newPluginMatch = { ...state.pluginMatchState };
-      delete newPluginMatch[satelliteId];
-      const newAppCanvasState = { ...state.remoteAppCanvasState };
-      delete newAppCanvasState[satelliteId];
-      const newGroupProjects = { ...state.remoteGroupProjects };
-      delete newGroupProjects[satelliteId];
-
       return {
-        satelliteProjects: newProjects,
-        remoteAgents: newAgents,
-        remoteAgentDetailedStatus: newStatuses,
-        pluginMatchState: newPluginMatch,
-        remoteProjectIcons: newProjectIcons,
-        remoteAgentIcons: newAgentIcons,
-        remoteCanvasState: newCanvasState,
-        remoteAppCanvasState: newAppCanvasState,
-        remoteGroupProjects: newGroupProjects,
-        remoteBulletinDigests: newBulletinDigests,
-        remoteGroupProjectMembers: newGroupProjectMembers,
+        satelliteProjects: omitRecordKey(state.satelliteProjects, satelliteId),
+        remoteAgents: withoutPrefix(state.remoteAgents, prefix),
+        remoteAgentDetailedStatus: withoutPrefix(state.remoteAgentDetailedStatus, prefix),
+        pluginMatchState: omitRecordKey(state.pluginMatchState, satelliteId),
+        remoteProjectIcons: withoutPrefix(state.remoteProjectIcons, prefix),
+        remoteAgentIcons: withoutPrefix(state.remoteAgentIcons, prefix),
+        remoteCanvasState: withoutPrefix(state.remoteCanvasState, prefix),
+        remoteAppCanvasState: omitRecordKey(state.remoteAppCanvasState, satelliteId),
+        remoteGroupProjects: omitRecordKey(state.remoteGroupProjects, satelliteId),
+        remoteBulletinDigests: withoutPrefix(state.remoteBulletinDigests, compositePrefix),
+        remoteGroupProjectMembers: withoutPrefix(state.remoteGroupProjectMembers, compositePrefix),
       };
     });
   },

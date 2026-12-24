@@ -78,7 +78,7 @@ describe('@@SourceControlProvider replacement', () => {
 });
 
 describe('what stays as written (D10, D60)', () => {
-  it('leaves @@If / @@EndIf blocks alone: only Clubhouse Mode resolved them (managed-agents/legacy-migration)', () => {
+  it('leaves @@If / @@EndIf blocks alone: only Clubhouse Mode resolved them', () => {
     const input = 'Agent: @@AgentName\n@@If(github)\nPR for @@AgentName\n@@EndIf';
     expect(replaceWildcards(input, { ...ctx, sourceControlProvider: 'github' })).toBe('Agent: bold-falcon\n@@If(github)\nPR for bold-falcon\n@@EndIf');
   });

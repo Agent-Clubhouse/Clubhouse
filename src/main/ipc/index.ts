@@ -10,7 +10,6 @@ import { registerGitHandlers } from './git-handlers';
 import { registerAgentHandlers } from './agent-handlers';
 import { registerChatHandlers } from './chat-handlers';
 import { registerAgentSettingsHandlers } from './agent-settings-handlers';
-import { registerLegacyDefaultsHandlers } from './legacy-defaults-handlers';
 import { registerManagedAgentsHandlers } from './managed-agents-handlers';
 import { registerMcpInstallEntryHandlers } from './mcp-install-entry-handlers';
 import { registerAppHandlers } from './app-handlers';
@@ -27,11 +26,8 @@ import { registerGroupProjectHandlers } from './group-project-handlers';
 import { registerAnnexClientHandlers } from './annex-client-handlers';
 import { registerMarketplaceHandlers } from './marketplace-handlers';
 import { registerSettingsHandlers } from './settings-handlers';
-import { registerGoobersHandlers } from './goobers-handlers';
 import { registerVoiceHandlers } from './voice-handlers';
 import { registerVoiceRemoteHandlers } from './voice-remote-handlers';
-import { registerVoiceGroupHandlers } from './voice-group-handlers';
-import { watchDispatcherForGroupCalls } from './voice-group-dispatcher-watch';
 import { registerTelemetrySettingsHandlers } from './telemetry-settings-handlers';
 import { registerFeedbackHandlers } from './feedback-handlers';
 import { registerDispatcherHandlers } from './dispatcher-handlers';
@@ -45,6 +41,7 @@ import { registerBuiltinChatDrivers } from '../services/agent-runtime/builtin-ch
 import { autoDetectDefaults, setAntigravityPreviewOptOut } from '../services/orchestrator-settings';
 import { getSettings as getExperimentalSettings, savedSettingsUnreadable } from '../services/experimental-settings';
 import * as logService from '../services/log-service';
+import { logFailure } from '../services/log-failure';
 import { runStartupRetention } from '../telemetry/local-control';
 import { registerDefaultBroadcastPolicies } from '../util/ipc-broadcast-policies';
 import { registerAnnexStatusHandlers } from './annex-status-handlers';
@@ -72,9 +69,7 @@ export function registerAllHandlers(): void {
   // they actually have installed.  Fire-and-forget: store.save() updates
   // the in-memory cache synchronously; the disk write is async.
   autoDetectDefaults(getAllProviders()).catch((err) => {
-    logService.appLog('core:orchestrator', 'warn', 'Auto-detect orchestrator defaults failed', {
-      meta: { error: err instanceof Error ? err.message : String(err) },
-    });
+    logFailure('core:orchestrator', 'Auto-detect orchestrator defaults failed', err);
   });
 
   // Initialize logging service early so handlers can use it
@@ -100,7 +95,6 @@ export function registerAllHandlers(): void {
   registerChatHandlers();
   registerAgentSettingsHandlers();
   registerCliConfigScopesHandlers();
-  registerLegacyDefaultsHandlers();
   registerManagedAgentsHandlers();
   registerMcpInstallEntryHandlers();
   registerAppHandlers();
@@ -126,12 +120,8 @@ export function registerAllHandlers(): void {
   // After the group-project lifecycle listener is attached, so restored
   // group-project wires post their joins and start polling.
   restorePersistedBindings();
-  registerGoobersHandlers();
   registerVoiceHandlers();
   registerVoiceRemoteHandlers();
-  registerVoiceGroupHandlers();
-  // A group call with this computer's leg ends when its Dispatcher is turned off or stops.
-  watchDispatcherForGroupCalls();
   registerTelemetrySettingsHandlers();
   registerFeedbackHandlers();
 

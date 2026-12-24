@@ -2,8 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { FederationBackpressure, FederationRefusal } from '../../../../shared/dispatcher-federation-requests';
 import type { McpToolHandler } from '../types';
 const state = vi.hoisted(() => ({ handlers: new Map<string, McpToolHandler>(), report: vi.fn(), triage: vi.fn() }));
-vi.mock('../mcp-adapter', () => ({ mcpAdapter: { registerMcpCommand: vi.fn() } }));
-vi.mock('../tool-registry', () => ({ registerGlobalTool: (name: string, _definition: unknown, handler: McpToolHandler) => { state.handlers.set(name, handler); } }));
+vi.mock('../tool-registry', () => ({ registerToolTemplate: vi.fn(), registerGlobalTool: (name: string, _definition: unknown, handler: McpToolHandler) => { state.handlers.set(name, handler); } }));
 vi.mock('../../dispatcher-federation-runtime', () => ({ federatedRequests: () => ({ report: state.report, triage: state.triage }) }));
 import { registerFederatedRequestTools } from './federated-request-tools';
 describe('federated report admission errors', () => {

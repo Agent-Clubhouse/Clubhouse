@@ -1,8 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { ProjectSettings } from './ProjectSettings';
-import { installUnsavedFilesGuard } from '../files/unsavedFilesGuard';
-import { fileState } from '../../plugins/builtin/files/state';
+import { registerUnsavedDraftSource } from '../files/unsavedFilesGuard';
 import { useProjectStore } from '../../stores/projectStore';
 import { useUIStore } from '../../stores/uiStore';
 import { useToastStore } from '../../stores/toastStore';
@@ -30,6 +29,17 @@ async function confirmReset() {
 }
 
 describe('Reset project result', () => {
+  it('names everything Reset deletes', async () => {
+    await act(async () => { render(<ProjectSettings projectId="p2" />); });
+    await act(async () => { fireEvent.click(screen.getByText('Reset…')); });
+    expect(screen.getByRole('dialog', { name: 'Reset project' })).toBeInTheDocument();
+    const effects = screen.getByText(/Permanently delete \.clubhouse/).textContent;
+    for (const part of ['agents', 'worktrees', 'uncommitted work', 'canvases', 'saved connections', 'settings']) {
+      expect(effects).toContain(part);
+    }
+    expect(window.clubhouse.project.listClubhouseFiles).toHaveBeenCalledWith('/synthetic/beta');
+  });
+
   const failures = {
     'resolves false': () => vi.spyOn(window.clubhouse.project, 'resetProject').mockResolvedValue(false),
     rejects: () => vi.spyOn(window.clubhouse.project, 'resetProject').mockRejectedValue(new Error('private path')),
@@ -51,9 +61,9 @@ describe('Reset project result', () => {
   });
 
   it('asks about unsaved files before deleting anything, and only once', async () => {
-    const remove = installUnsavedFilesGuard();
+    let drafts = ['draft.ts'];
+    const remove = registerUnsavedDraftSource({ names: () => drafts, discard: () => { drafts = []; } });
     try {
-      fileState.setTabDirty(fileState.openTab('draft.ts').id, true);
       await confirmReset();
       await act(async () => { fireEvent.click(screen.getByTestId('plugin-dialog-cancel')); });
       expect(window.clubhouse.project.resetProject).not.toHaveBeenCalled();
@@ -66,7 +76,6 @@ describe('Reset project result', () => {
       expect(screen.queryByTestId('plugin-dialog')).toBeNull();
     } finally {
       remove();
-      fileState.reset();
     }
   });
 

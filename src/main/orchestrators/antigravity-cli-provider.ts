@@ -27,6 +27,8 @@ import type {
 import type { StreamJsonEvent } from '../services/jsonl-parser';
 import { MODEL_LIST_TTL_MS, BaseProvider } from './base-provider';
 import type { ModelProbeContext } from './model-probes';
+import { QUIESCENT_PASTE_TIMING } from './paste-timing';
+import { joinedPrompt, modelArgs, resumeArgs } from './cli-args';
 import { homePath } from './shared';
 import { assertExecutionPolicy } from '../../shared/execution-policy';
 import { getShellEnvironment, refreshShellEnvironment } from '../util/shell';
@@ -131,16 +133,7 @@ export class AntigravityCliProvider extends BaseProvider implements HookCapable,
    * conservative one Clubhouse has, until measured on a real session.
    */
   override getPasteSubmitTiming(): PasteSubmitTiming {
-    return {
-      initialDelayMs: 2500,
-      retryDelayMs: 800,
-      finalCheckDelayMs: 400,
-      chunkSize: 256,
-      chunkDelayMs: 120,
-      postEndMarkerDelayMs: 300,
-      quiescenceMs: 200,
-      quiescencePollMs: 50,
-    };
+    return QUIESCENT_PASTE_TIMING;
   }
 
   // ── Core interface ──────────────────────────────────────────────────────
@@ -171,13 +164,8 @@ export class AntigravityCliProvider extends BaseProvider implements HookCapable,
   async checkAvailability(envOverride?: Record<string, string>): Promise<{ available: boolean; error?: string; version?: string }> {
     // A fresh shell environment, read without blocking main and shared with other checks (#5511).
     const shellEnv = await refreshShellEnvironment();
-    let binary: string;
-    try {
-      binary = await this.findBinaryAsync();
-    } catch (err: unknown) {
-      // telemetry-exempt: Binary availability is returned to the caller with the lookup error.
-      return { available: false, error: err instanceof Error ? err.message : `Could not find ${this.displayName}` };
-    }
+    const binary = await this.lookUpBinary();
+    if (typeof binary !== 'string') return binary;
     try {
       const env = { ...shellEnv, ...envOverride };
       const launch = resolveProcessLaunch(binary, ['--version'], env);
@@ -233,22 +221,12 @@ export class AntigravityCliProvider extends BaseProvider implements HookCapable,
       }
     }
 
-    if (opts.resume) {
-      if (opts.sessionId) args.push('--conversation', opts.sessionId);
-      else args.push('--continue');
-    }
-
-    args.push(...antigravityAccessArgs(level));
-
-    if (opts.model && opts.model !== 'default') args.push('--model', opts.model);
+    args.push(...resumeArgs(opts, '--conversation'), ...antigravityAccessArgs(level), ...modelArgs(opts.model));
     if (opts.effort) args.push('--effort', opts.effort);
 
     if (opts.mission || opts.systemPrompt) {
-      const parts: string[] = [];
-      if (opts.systemPrompt) parts.push(opts.systemPrompt);
-      if (opts.mission) parts.push(opts.mission);
       // -i runs the prompt and keeps the session open; this is always a terminal.
-      args.push('--prompt-interactive', parts.join('\n\n'));
+      args.push('--prompt-interactive', joinedPrompt(opts));
     }
 
     return { binary, args };
@@ -272,7 +250,7 @@ export class AntigravityCliProvider extends BaseProvider implements HookCapable,
     if (opts.disallowedTools?.length) {
       command.args[settingsIndex] = JSON.stringify({ agentMode: '', permissions: { deny: ANTIGRAVITY_DENY_ACTIONS } });
     }
-    command.args.push('-p', [opts.systemPrompt, opts.mission].filter(Boolean).join('\n\n'), '--output-format', 'stream-json', '--disable-slash-commands');
+    command.args.push('-p', joinedPrompt(opts), '--output-format', 'stream-json', '--disable-slash-commands');
     return { ...command, outputKind: 'stream-json', processGroup: true, requireSuccessfulResult: true, createEventNormalizer: createAntigravityHeadlessNormalizer };
   }
 

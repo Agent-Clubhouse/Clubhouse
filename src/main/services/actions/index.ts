@@ -26,6 +26,7 @@ import {
   subscriptionStep,
   summarizeActionUsage,
   type Action,
+  type ActionInput,
   type ActionNames,
   type ActionNotice,
   type ActionOwner,
@@ -55,19 +56,18 @@ import { canonicalActionReference, remoteActionAgent, remoteActionState, remoteS
 import { localConnectionWakeOn } from '../connection-grants-store';
 import { isCrossProjectEnabled, isOrchestrationEnabled, orchestrationControl } from '../clubhouse-mcp/orchestration-gate';
 import { isDispatcherEnabled } from '../dispatcher/dispatcher-settings';
-import { agentInputReadiness, sleepAgent, wakeWiredAgent } from '../clubhouse-mcp/tools/agent-lifecycle';
+import { agentInputReadiness, durableAgentIn, sleepAgent, wakeWiredAgent } from '../clubhouse-mcp/tools/agent-lifecycle';
 import { deliverToDispatcher, dispatcherInboxId } from '../clubhouse-mcp/tools/dispatcher-delivery';
 import { clearDispatcherBackgroundWork, noteDispatcherBackgroundWork } from '../dispatcher/dispatcher-usage';
 import { dispatcherDisplayName, getDispatcherAgentId, isDispatcherAgentId, isDispatcherIdentityAgentId, isDispatcherPath } from '../dispatcher/dispatcher-service';
 import { isDispatcherHelpersPath } from '../dispatcher/dispatcher-paths';
 import { isMcpCallerScribe } from '../clubhouse-mcp/mcp-call-gate';
-import { isTrackedScribePassHelper } from '../scribe/scribe-helper-tracker';
 import { appLog } from '../log-service';
 import * as notificationService from '../notification-service';
 import * as projectStore from '../project-store';
 import { startActionQuickAgent } from './quick-routing';
 import { createActionsStorage, createRunHistory, purgeStoredGroupProjectActions, storedGroupProjectActions } from './actions-store';
-import { ActionsEngine, type ActionRights, type EngineFacts, type EngineObservation } from './engine';
+import { ActionsEngine, type EngineFacts, type EngineObservation } from './engine';
 import { matchProjectRef } from './project-ref';
 import { createGrantRights } from './rights';
 import { grantsFromFacts } from '../agent-grants-service';
@@ -78,6 +78,7 @@ import { listDevices } from '../annex-devices';
 import { groupProjectRegistry } from '../group-project-registry';
 import { groupProjectHost } from '../group-project-host';
 import { groupProjectMay } from '../group-project-roles';
+import { listenerSet } from '../../util/listener-set';
 
 export { ActionError };
 
@@ -248,7 +249,7 @@ const facts: EngineFacts & { parentOf(id: string): string | undefined; agentWork
   agentWorktree: (id) => knownAgent(id)?.worktreePath,
   dispatcherAgentId: () => getDispatcherAgentId() ?? undefined,
   isDispatcherOwnedAgent: (id) => {
-    if (isTrackedScribePassHelper(id) || isMcpCallerScribe(id)) return true;
+    if (isMcpCallerScribe(id)) return true;
     const seen = new Set<string>();
     let current: string | undefined = id;
     while (current && !seen.has(current)) {
@@ -287,6 +288,9 @@ export type AppActionGate = (ctx: { actionId: string; name: string }) => Promise
 
 const appGates = new Map<string, AppActionGate>();
 
+/** How the first version of Scribe named its hidden wake actions. scribe-upgrade.ts removes them. */
+export const OLD_SCRIBE_WAKE = 'scribe-wake:';
+
 /** Set (or clear, with null) the gate for Clubhouse's own action with this name. */
 export function setAppActionGate(name: string, gate: AppActionGate | null): void {
   if (gate) appGates.set(name, gate);
@@ -302,6 +306,8 @@ async function deliverActionToDispatcher(req: DispatcherStepDelivery): Promise<{
   let { text, routed } = req;
   let admission = req.stallAdmission;
   const gate = req.owner.kind === 'app' ? appGates.get(req.actionName) : undefined;
+  // One that was due before it could be removed: nothing is left for it to wake.
+  if (req.owner.kind === 'app' && req.actionName.startsWith(OLD_SCRIBE_WAKE)) return { delivered: false, skipped: true, text: 'Scribes of an earlier version have ended.' };
   if (gate) {
     let decision: Awaited<ReturnType<AppActionGate>>;
     try {
@@ -345,17 +351,12 @@ async function deliverActionToDispatcher(req: DispatcherStepDelivery): Promise<{
   }
 }
 
-const observers = new Set<(o: EngineObservation) => void>();
+const observers = listenerSet<[o: EngineObservation]>();
 
 /** For telemetry: every trigger, wait, overlap decision, limit hit and run outcome. */
-export function observeActions(fn: (o: EngineObservation) => void): () => void {
-  observers.add(fn);
-  return () => { observers.delete(fn); };
-}
+export const observeActions = observers.on;
 
 let engine: ActionsEngine | null = null;
-/** The rights the running engine checks with, so a reader is judged by the same rule as its history (#3672). */
-let engineRights: ActionRights | null = null;
 let starting: Promise<void> | null = null;
 let pendingPurge: Promise<void> = Promise.resolve();
 
@@ -385,6 +386,12 @@ function syncPresence(): void {
       ? [{ id: a.id, absenceMinutes: a.trigger.absenceMinutes }] : []) ?? []);
 }
 
+/** Returns how to stop listening. */
+function listenTo(source: NodeJS.EventEmitter, event: string, fn: () => void): () => void {
+  source.on(event, fn);
+  return () => { source.removeListener(event, fn); };
+}
+
 function createPresence(): ActionPresence {
   let idleFailed = false;
   return new ActionPresence({
@@ -406,27 +413,16 @@ function createPresence(): ActionPresence {
         }
       },
       listen: (listener) => {
-        const focus = () => listener('focus');
-        const blur = () => listener('blur');
-        app.on('browser-window-focus', focus);
-        app.on('browser-window-blur', blur);
-        // Lock/unlock are macOS/Windows only; Linux uses focus, suspend/resume and idle time where reported.
-        const lock = () => listener('lock');
-        const unlock = () => listener('unlock');
-        const suspend = () => listener('suspend');
-        const resume = () => listener('resume');
-        powerMonitor.on('lock-screen', lock);
-        powerMonitor.on('unlock-screen', unlock);
-        powerMonitor.on('suspend', suspend);
-        powerMonitor.on('resume', resume);
-        return () => {
-          app.removeListener('browser-window-focus', focus);
-          app.removeListener('browser-window-blur', blur);
-          powerMonitor.removeListener('lock-screen', lock);
-          powerMonitor.removeListener('unlock-screen', unlock);
-          powerMonitor.removeListener('suspend', suspend);
-          powerMonitor.removeListener('resume', resume);
-        };
+        const stops = [
+          listenTo(app, 'browser-window-focus', () => listener('focus')),
+          listenTo(app, 'browser-window-blur', () => listener('blur')),
+          // Lock/unlock are macOS/Windows only; Linux uses focus, suspend/resume and idle time where reported.
+          listenTo(powerMonitor, 'lock-screen', () => listener('lock')),
+          listenTo(powerMonitor, 'unlock-screen', () => listener('unlock')),
+          listenTo(powerMonitor, 'suspend', () => listener('suspend')),
+          listenTo(powerMonitor, 'resume', () => listener('resume')),
+        ];
+        return () => { for (const stop of stops) stop(); };
       },
     },
   });
@@ -497,7 +493,11 @@ function createEngine(): ActionsEngine {
       const p = projectById(id);
       return p ? { id: p.id, path: p.path, ...(p.orchestrator && { orchestrator: p.orchestrator }), name: projectLabel(p) } : undefined;
     },
-    wake: async (req) => parseToolResult(await wakeWiredAgent(req)),
+    wake: async (req) => {
+      // The Dispatcher's own helpers are in no project, so the usual search doesn't find them.
+      const known = knownAgent(req.targetId);
+      return parseToolResult(await wakeWiredAgent({ ...req, ...(known?.controllerHelper && { locate: (id: string) => durableAgentIn(known.projectPath, id) }) }));
+    },
     wakeRefusal: (owner, agentId) => rights.checkStep(owner, { kind: 'wake', agentId }),
     groupPost: async (id, topic, text, chain) => { await groupProjectHost.post(id, 'Group project action', topic, text, { chain }); },
     // Compatibility for saved Actions: direct group messages now live on the board.
@@ -524,7 +524,6 @@ function createEngine(): ActionsEngine {
       deliver: deliverActionToDispatcher,
     },
   });
-  engineRights = rights;
   return new ActionsEngine({
     clock: { now: () => Date.now(), setTimeout: (fn, ms) => setTimeout(fn, ms), clearTimeout: (h) => clearTimeout(h as ReturnType<typeof setTimeout>) },
     storage: createActionsStorage(),
@@ -543,7 +542,7 @@ function createEngine(): ActionsEngine {
       turnedOff: (action, reason) => {
         postActionNotice({ actionId: action.id, name: action.name, message: `“${action.name}”: ${reason}`, exists: true });
       },
-      observe: (o) => { for (const fn of observers) { try { fn(o); } catch { /* telemetry-exempt: an observer can't break a run */ } } },
+      observe: observers.emit,
     },
   });
 }
@@ -585,12 +584,8 @@ async function startActionsNow(): Promise<void> {
   unsubs.push(onLocalQueueTransition((event) => withoutGroupWriteScope(() => {
     engine?.handleQueueTransition(event, currentAgentChain(event.agentId, event.at));
   })));
-  const onSuspend = () => engine?.suspend();
-  powerMonitor.on('suspend', onSuspend);
-  unsubs.push(() => powerMonitor.removeListener('suspend', onSuspend));
-  const onResume = () => engine?.resume();
-  powerMonitor.on('resume', onResume);
-  unsubs.push(() => powerMonitor.removeListener('resume', onResume));
+  unsubs.push(listenTo(powerMonitor, 'suspend', () => engine?.suspend()));
+  unsubs.push(listenTo(powerMonitor, 'resume', () => engine?.resume()));
   engine.start();
   unsubs.push(subscribeRemoteActionEvents((event, deletionWitness) => withoutGroupWriteScope(() => engine?.handleEvent(event, deletionWitness)),
     (id, value) => withoutGroupWriteScope(() => engine?.handleRemoteAgentState(id, value)),
@@ -610,7 +605,6 @@ export function stopActions(): void {
   unsubs = [];
   engine?.stop();
   engine = null;
-  engineRights = null;
 }
 
 function requireEngine(): ActionsEngine {
@@ -802,13 +796,7 @@ export function readsActionBoard(reader: ActionOwner, action: Pick<Action, 'trig
   const { trigger } = action;
   if (trigger.kind !== 'event' || trigger.source.kind !== 'group_project') return true;
   if (reader.kind !== 'agent' && reader.kind !== 'dispatcher') return true;
-  requireEngine();
-  const rights = engineRights;
-  if (!rights) throw new ActionError('unavailable', 'Actions are still starting. Try again in a moment.');
-  const { groupProjectId } = trigger.source;
-  return !!groupProjectId && rights.checkSource(reader, {
-    kind: 'event', event: 'group_project.message_posted', source: { kind: 'group_project', groupProjectId },
-  }) === null;
+  return requireEngine().readsBoard(reader, trigger.source.groupProjectId);
 }
 
 // ── Lookups for the Clubhouse MCP tools ─────────────────────────────────────
@@ -838,6 +826,44 @@ export function projectIdOfAgent(agentId: string): string | undefined {
 export function findProjectId(ref: string, usable: (projectId: string) => boolean = () => true): string | undefined {
   return matchProjectRef(projects.filter((p) => usable(p.id)), ref, samePath);
 }
+
+/**
+ * Make the Dispatcher's actions whose names start with `prefix` match
+ * `wanted`: missing ones are created, changed ones updated, the rest removed.
+ * One that already matches keeps its waits and next time, and one a person
+ * turned off stays off. Each has its rights checked like any action of the
+ * Dispatcher's; returns why any was refused, by name.
+ */
+export function setDispatcherActions(prefix: string, wanted: ReadonlyArray<ActionInput & { name: string }>): Map<string, string> {
+  const e = requireEngine();
+  const existing = new Map(e.list().filter((a) => a.owner.kind === 'dispatcher' && a.name.startsWith(prefix)).map((a) => [a.name, a]));
+  const names = new Set(wanted.map((input) => input.name));
+  for (const [name, action] of existing) if (!names.has(name)) e.remove(action.id);
+  const refused = new Map<string, string>();
+  for (const input of wanted) {
+    const current = existing.get(input.name);
+    try {
+      if (!current) { e.create(input, { kind: 'dispatcher' }); continue; }
+      const next = { ...input, enabled: current.enabled };
+      if (!sameDefinition(current, assertActionInput(next))) e.update(current.id, next);
+    } catch (err) {
+      // telemetry-exempt: returned, and the caller says so
+      if (!(err instanceof ActionError)) throw err;
+      refused.set(input.name, err.message);
+    }
+  }
+  return refused;
+}
+
+function actionNamesOf(owner: ActionOwner['kind'], prefix: string): string[] {
+  return requireEngine().list().filter((a) => a.owner.kind === owner && a.name.startsWith(prefix)).map((a) => a.name);
+}
+
+/** The names of the Dispatcher's actions that start with `prefix`. */
+export const dispatcherActionNames = (prefix: string): string[] => actionNamesOf('dispatcher', prefix);
+
+/** The same for Clubhouse's own actions. */
+export const appActionNames = (prefix: string): string[] => actionNamesOf('app', prefix);
 
 // ── Clubhouse's own actions ─────────────────────────────────────────────────
 
@@ -894,11 +920,6 @@ export function removeAppAction(key: string): boolean {
   const existing = findAppAction(e, key);
   if (existing) e.remove(existing.id);
   return !!existing;
-}
-
-/** Clubhouse's own actions, by name. Never shown to people or agents. */
-export function listAppActions(): Action[] {
-  return requireEngine().list().filter((a) => a.owner.kind === 'app');
 }
 
 /** Whether Actions have started, so Clubhouse's own can be set up. */

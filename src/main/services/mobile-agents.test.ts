@@ -234,11 +234,12 @@ describe('agent.create', () => {
     expect(params.model).toBeUndefined();
     expect(result).toEqual({ agentId: 'durable_new', projectId: 'p1', name: 'brave-otter', branch: 'brave-otter/standby', worktreePath: '/work/app/.clubhouse/agents/brave-otter', state: 'creating' });
   });
-  it('copies no legacy agent defaults, and says when the project has some (#3245)', async () => {
+  it('copies no legacy agent defaults (#3245)', async () => {
     const { readProjectAgentDefaults } = await import('./agent-settings-service');
     vi.mocked(readProjectAgentDefaults).mockResolvedValueOnce({ instructions: 'Use pnpm.' });
     const result = await createMobileAgent(project, create(), allow);
-    expect(result).toMatchObject({ agentId: 'durable_new', legacyDefaults: 'not_copied' });
+    expect(result).toMatchObject({ agentId: 'durable_new' });
+    expect(result).not.toHaveProperty('legacyDefaults');
     expect(vi.mocked(startDurableCreation).mock.calls[0][2]).toBeUndefined();
   });
   it('passes the model, MCP servers and branch through, with no persona and nothing injected', async () => {
@@ -318,7 +319,7 @@ describe('Free Agent Mode from a phone (#2462)', () => {
   });
   it('refuses persona and Clubhouse mode, with words, and writes nothing (#2901)', async () => {
     const managed = agent({ managed: { version: 1, blocks: [], skills: [], mcps: [] } });
-    for (const cfg of [managed, agent(), agent({ clubhouseModeOverride: true })]) {
+    for (const cfg of [managed, agent()]) {
       for (const change of [{ clubhouseMode: true }, { clubhouseMode: false }]) {
         expect(await refusal(updateMobileAgent(project, cfg, { agentId: 'durable_1', freeAgentMode: true, ...change }, live))).toMatchObject({
           code: 'managed_agent', statusCode: 409, detail: expect.stringContaining('Clubhouse Mode was retired'),
@@ -479,14 +480,14 @@ describe('agent settings', () => {
     });
   });
   it('has no Clubhouse Mode switch for any agent: Clubhouse Mode was retired (#2901)', async () => {
-    for (const cfg of [agent({ managed: { version: 1, blocks: [], skills: [], mcps: [] } }), agent(), agent({ clubhouseModeOverride: true })]) {
+    for (const cfg of [agent({ managed: { version: 1, blocks: [], skills: [], mcps: [] } }), agent()]) {
       const result = await buildAgentSettings(project, cfg, 'sleeping');
       expect(result.settings.clubhouseMode).toEqual({ value: null, editable: 'never', projectEnabled: false });
       expect(result.settings.persona).toEqual({ value: null, editable: 'never' });
     }
   });
   it('resolves inherited auto-sleep from the app setting, and runtime from the live agent', async () => {
-    const result = await buildAgentSettings(project, agent({ orchestrator: 'codex-cli', clubhouseModeOverride: true }), 'running');
+    const result = await buildAgentSettings(project, agent({ orchestrator: 'codex-cli' }), 'running');
     expect(result).toMatchObject({ state: 'running', sleeping: false });
     expect(result.settings).toMatchObject({
       runtime: { value: 'default', editable: 'never', resolved: 'terminal' },
@@ -938,7 +939,6 @@ describe('managed agent.create v1', () => {
     const result = await createMobileAgent(project, { ...command, blank: true }, allow);
     expect(managedTest.agents.get(result.agentId)).toEqual(desktop);
     expect(desktop.managed).toEqual({ version: 1, blocks: ['builtin-block-identity'], skills: [], mcps: ['builtin-mcp-clubhouse'] });
-    expect(result).toMatchObject({ legacyDefaults: 'not_copied' });
     expect(vi.mocked(agentConfig.createDurable).mock.lastCall).toHaveLength(7);
     vi.mocked(readProjectAgentDefaults).mockResolvedValue({});
   });
@@ -1299,7 +1299,7 @@ describe('runtime preference (#5462)', () => {
   });
 
   it('gives a phone the same runtime across Chat on and off, CLI settings, agent overrides and missing drivers', async () => {
-    const settings = [undefined, { mode: 'chat' as const }, { mode: 'terminal' as const }, { mode: 'chat' as const, driver: 'claude_stream_json' as const }];
+    const settings = [undefined, { mode: 'chat' as const }, { mode: 'terminal' as const }, { mode: 'chat' as const, driver: 'claude_agent_sdk' as const }];
     for (const orchestrator of ['claude-code', 'codex-cli', 'copilot-cli', 'antigravity-cli']) {
       for (const runtimeMode of [undefined, 'chat' as const, 'terminal' as const]) {
         for (const enabled of [true, false]) {

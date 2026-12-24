@@ -76,7 +76,7 @@ const metricNames = (s: Sink) => [
 ].sort();
 
 describe('multi-destination fan-out', () => {
-  it('keeps new forecast identities, empirical bands and error reports local across buffered/live paths and destination filters', async () => {
+  it('keeps calibration identities local across buffered/live paths and destination filters', async () => {
     const azure = sink(), otlp = sink(), activity = sink();
     const recorded: string[] = [];
     setLocalSink({ ...passThroughSink('standard'), event: (name) => recorded.push(name) });
@@ -84,25 +84,19 @@ describe('multi-destination fan-out', () => {
       ATTR.helperCalibrationRevisionHash('private-cell-generation'),
       ATTR.helperCalibrationModelHash('private-canonical-model'),
       ATTR.helperCalibrationIdentityReason('cached_catalog'),
-      ATTR.helperForecastIntervalMethod('weighted_empirical'),
-      ATTR.helperForecastNominalCoverageBp(8000),
-      ATTR.helperForecastWeeklyLowerBp(100),
-      ATTR.helperForecastWeeklyUpperBp(300),
-      ATTR.helperForecastWeeklyMaeBp(25),
-      ATTR.helperForecastQualification('shadow_proxy_only'),
     ];
     beginPending();
-    tel.event('clubhouse.helper.forecast', attrs, { localOnly: true });
+    tel.event('clubhouse.helper.decision', attrs, { localOnly: true });
     const r = start([
       dest('azure', 'azure', azure, 'standard'),
       dest('otlp', 'otlp', otlp, 'detailed'),
       dest('activity', 'otlp', activity, 'detailed', 'user_activity'),
     ]);
     setRuntime(r);
-    tel.event('clubhouse.helper.forecast', attrs, { localOnly: true });
+    tel.event('clubhouse.helper.decision', attrs, { localOnly: true });
     tel.event('clubhouse.ui.feature_used');
     await r.forceFlush(1000);
-    expect(recorded).toEqual(['clubhouse.helper.forecast', 'clubhouse.helper.forecast', 'clubhouse.ui.feature_used']);
+    expect(recorded).toEqual(['clubhouse.helper.decision', 'clubhouse.helper.decision', 'clubhouse.ui.feature_used']);
     for (const destination of [azure, otlp, activity]) {
       expect(eventNames(destination)).toEqual(['clubhouse.ui.feature_used']);
       expect(JSON.stringify(destination.logs.getFinishedLogRecords())).not.toContain('private-');
@@ -322,7 +316,7 @@ describe('review fixes', () => {
       sessionCaps: { traces: 3, logs: 2 },
     });
     for (let i = 0; i < 10; i++) r.flow('clubhouse.git.commit', {}, () => undefined); // Azure only
-    for (let i = 0; i < 10; i++) r.event('clubhouse.goobers.liveness'); // Azure only
+    for (let i = 0; i < 10; i++) r.event('clubhouse.agent.session_capture'); // Azure only
     r.flow('clubhouse.agent.create', {}, () => undefined, { classify: () => ({ error: 'write_failed' }) });
     r.event('clubhouse.app.unclean_exit');
     await r.forceFlush(1000);
@@ -404,11 +398,11 @@ describe('filters', () => {
     expect(f.log({ name: 'clubhouse.app.unclean_exit', attributes: {} })).toBe(true);
     expect(f.log({ name: 'clubhouse.ui.feature_used', attributes: {} })).toBe(true);
     expect(f.log({ name: 'clubhouse.ui.hang', attributes: {} })).toBe(true);
-    expect(f.log({ name: 'clubhouse.goobers.liveness', attributes: {} })).toBe(false);
+    expect(f.log({ name: 'clubhouse.agent.session_capture', attributes: {} })).toBe(false);
     expect(f.metric('clubhouse.app.sessions')).toBe(true);
     expect(f.metric('clubhouse.telemetry.dropped')).toBe(true);
     expect(f.metric('clubhouse.agent.runs')).toBe(false);
-    expect(f.metric('clubhouse.goobers.polls')).toBe(false);
+    expect(f.metric('clubhouse.annex.replays')).toBe(false);
     expect(f.log({ name: 'clubhouse.telemetry.enabled', attributes: {} })).toBe(true);
     expect(f.log({ name: 'clubhouse.telemetry.disabled', attributes: {} })).toBe(true);
   });

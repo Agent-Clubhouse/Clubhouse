@@ -39,8 +39,7 @@ import { MAX_LISTED_SKILLS } from '../../../shared/skills-folder';
 import type { CatalogEntry } from '../../../shared/asset-catalog-types';
 import { declaredDependencies } from './dependencies';
 import { entries, mcpServerContent, missing, readFile, readMcpServers, readSkillBundle, safeName, SourceError, sourceProblem } from './discovery';
-import { builtinPart, ManagedError, type ManagedAgentsService, type ManagedPartWritePrecondition } from './service';
-import type { SettingsCommitPrecondition } from '../settings-store';
+import { builtinPart, freeName, ManagedError, type ManagedAgentsService } from './service';
 
 const SKILLS = `${PROJECT_PARTS_FOLDER}/skills`;
 const INSTRUCTIONS = `${PROJECT_PARTS_FOLDER}/instructions`;
@@ -228,13 +227,6 @@ async function current(service: ProjectPartsService, project: ProjectRef, key: s
   return { item, repo: read as RepoPart & { content: ManagedPartContent; hash: string } };
 }
 
-function freeName(live: Record<string, CatalogEntry>, kind: ManagedPartKind, wanted: string): string {
-  const taken = new Set(Object.values(live).filter((e) => e.kind === kind).map((e) => e.name.toLowerCase()));
-  if (!taken.has(wanted.toLowerCase())) return wanted;
-  for (let n = 2; n < 1000; n++) if (!taken.has(`${wanted} ${n}`.toLowerCase())) return `${wanted} ${n}`;
-  return `${wanted} ${Date.now()}`;
-}
-
 /** Everything a person needs to decide on one repository part: its content, what matches it in the library, and for a change, the library's version. */
 export async function reviewProjectPart(service: ProjectPartsService, projectPath: string, key: string): Promise<ProjectPartReview> {
   const project = await registeredProject(projectPath);
@@ -267,7 +259,7 @@ export async function reviewProjectPart(service: ProjectPartsService, projectPat
     droppedEnvValues: repo.droppedEnvValues,
     dependencies: deps.declared.map((d) => `${d.name} (${d.kind})`),
     matches: matches.sort((a, b) => Number(b.sameContent) - Number(a.sameContent) || a.name.localeCompare(b.name)),
-    suggestedName: freeName(live, repo.kind, repo.name),
+    suggestedName: freeName(repo.name, new Set(Object.values(live).filter((e) => e.kind === repo.kind).map((e) => e.name.toLowerCase()))),
     ...(currentPart && { current: currentPart }),
   };
 }
@@ -284,7 +276,6 @@ export async function addProjectPart(
   key: string,
   hash: string,
   choice: ProjectPartChoice,
-  precondition?: ManagedPartWritePrecondition,
 ): Promise<ManagedPartSummary> {
   const project = await registeredProject(projectPath);
   const { item, repo } = await current(service, project, key);
@@ -298,23 +289,19 @@ export async function addProjectPart(
       throw new ManagedError('invalid', `${p.name} already follows another repository part. Add the copy as its own part.`);
     }
     // From now on a change to the repository's copy shows on that part, as for one made from it.
-    if (precondition?.metadata) await service.linkProjectPart(p.id, { projectId: project.id, key }, repo.hash, precondition.metadata);
-    else await service.linkProjectPart(p.id, { projectId: project.id, key }, repo.hash);
+    await service.linkProjectPart(p.id, { projectId: project.id, key }, repo.hash);
     const { content: _content, ...summary } = await service.getPart(p.id);
     return summary;
   }
   const name = choice.name.trim();
   if (!name || nameIssues(name).length > 0 || redactSecretValues(name) !== name) throw new ManagedError('invalid', 'Check the name.');
-  const createInput = {
+  const created = await service.createPart({
     name,
     description: `From ${project.name}'s repository (${PROJECT_PARTS_FOLDER}). A change there asks before it updates this part.`,
     content: repo.content,
-    source: { kind: 'project' as const, projectId: project.id, key },
+    source: { kind: 'project', projectId: project.id, key },
     projectHash: repo.hash,
-  };
-  const created = precondition
-    ? await service.createPart(createInput, undefined, precondition)
-    : await service.createPart(createInput);
+  });
   appLog('core:managed', 'info', 'Project part added to the library', { meta: { partId: created.id, kind: repo.kind } });
   return created;
 }
@@ -330,11 +317,9 @@ export async function updateProjectPart(
   partId: string,
   expectedRevision: number,
   hash: string,
-  precondition?: ManagedPartWritePrecondition,
 ): Promise<ManagedPartSummary> {
   const { repo } = await followed(service, projectPath, partId, hash);
-  const input = { id: partId, expectedRevision, content: repo.content, projectHash: repo.hash };
-  return precondition ? service.updatePart(input, precondition) : service.updatePart(input);
+  return service.updatePart({ id: partId, expectedRevision, content: repo.content, projectHash: repo.hash });
 }
 
 /** Keep mine: the library part stays as it is, and this repository copy doesn't ask again. */
@@ -343,11 +328,9 @@ export async function keepProjectPart(
   projectPath: string,
   partId: string,
   hash: string,
-  precondition?: SettingsCommitPrecondition,
 ): Promise<void> {
   await followed(service, projectPath, partId, hash);
-  if (precondition) await service.keepProjectVersion(partId, hash, precondition);
-  else await service.keepProjectVersion(partId, hash);
+  await service.keepProjectVersion(partId, hash);
 }
 
 /** A library part that follows one of this project's repository parts, and that part read now, pinned to the copy the person reviewed. */

@@ -18,7 +18,6 @@ export function isValidHelperProvider(value: unknown): value is string {
 }
 
 export const GRANT_TOOLS_PATH = '/api/v1/app/grant-tools';
-export const REMOVE_DISPOSED_MANY_PATH = '/api/v1/agents/remove-disposed';
 
 /** Valid session id for session-name updates, matching agent-session-resume's validSelectedSessionId. */
 export function isValidParitySessionId(value: unknown): value is string {
@@ -32,10 +31,6 @@ export function isValidFriendlySessionName(value: unknown): value is string | nu
   if (value === null) return true;
   return typeof value === 'string' && value.length <= 200
     && !Array.from(value).some((ch) => ch.charCodeAt(0) < 32 || ch.charCodeAt(0) === 127);
-}
-
-export function agentRemoveDisposedPath(projectId: string, agentId: string): string {
-  return `/api/v1/projects/${encodeURIComponent(projectId)}/agents/${encodeURIComponent(agentId)}/remove-disposed`;
 }
 
 export function agentTurnOffOrchestrationPath(projectId: string, agentId: string): string {
@@ -77,17 +72,8 @@ export function agentHelpersPath(
   return `/api/v1/projects/${encodeURIComponent(projectId)}/agents/${encodeURIComponent(agentId)}/helpers${query ? `?${query}` : ''}`;
 }
 
-export function agentDisposeChecksPath(projectId: string, agentId: string): string {
-  return `/api/v1/projects/${encodeURIComponent(projectId)}/agents/${encodeURIComponent(agentId)}/dispose-checks`;
-}
-
 export function agentDeleteHelpersPreviewPath(projectId: string, agentId: string, choice: HelperDeleteChoice): string {
   return `/api/v1/projects/${encodeURIComponent(projectId)}/agents/${encodeURIComponent(agentId)}/delete-helpers-preview?choice=${encodeURIComponent(choice)}`;
-}
-
-export function agentHelperAccessPath(projectId: string, agentId: string, helperProvider?: string): string {
-  const query = helperProvider !== undefined ? `?helperProvider=${encodeURIComponent(helperProvider)}` : '';
-  return `/api/v1/projects/${encodeURIComponent(projectId)}/agents/${encodeURIComponent(agentId)}/helper-access${query}`;
 }
 
 export function agentGrantsPath(projectId: string, agentId: string): string {

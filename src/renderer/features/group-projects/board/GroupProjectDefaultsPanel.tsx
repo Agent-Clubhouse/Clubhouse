@@ -45,13 +45,9 @@ export function GroupProjectDefaultsPanel({ groupProjectId, ctx, includeText }: 
     }
   }, [project?.description, project?.instructions, project?.metadata?.defaultDisabledTools]);
 
-  const computeDefaultDisabledTools = useCallback(() => {
-    return [...defaultDisabledTools];
-  }, [defaultDisabledTools]);
-
   const hasUnsavedChanges = project
     ? (includeText && (editDesc !== (project.description || '') || editInstr !== (project.instructions || ''))) ||
-      JSON.stringify(computeDefaultDisabledTools().sort()) !==
+      JSON.stringify([...defaultDisabledTools].sort()) !==
         JSON.stringify(getDefaultDisabledTools().sort())
     : false;
 
@@ -79,7 +75,6 @@ export function GroupProjectDefaultsPanel({ groupProjectId, ctx, includeText }: 
     setSaving(true);
     setSaveError(null);
     try {
-      const defaultDisabledTools = computeDefaultDisabledTools();
       // Only what was switched on here: the list may be older than what is off now.
       const turnOn = getDefaultDisabledTools().filter((tool) => !defaultDisabledTools.includes(tool));
       await update(groupProjectId, {
@@ -108,13 +103,26 @@ export function GroupProjectDefaultsPanel({ groupProjectId, ctx, includeText }: 
     } finally {
       setSaving(false);
     }
-  }, [hasUnsavedChanges, saving, update, groupProjectId, includeText, editDesc, editInstr, computeDefaultDisabledTools, setDisabledTools, ctx.isRemote, project?.metadata]);
+  }, [hasUnsavedChanges, saving, update, groupProjectId, includeText, editDesc, editInstr, defaultDisabledTools, setDisabledTools, ctx.isRemote, project?.metadata]);
 
   const displayName = project?.name || 'Group Project';
   const enabledPrivilegedDefaults = GROUP_PROJECT_PRIVILEGED_TOOL_SUFFIXES.filter(
     (suffix) => !defaultDisabledTools.includes(suffix),
   ).length;
   const disabledDefaultCount = defaultDisabledTools.length;
+  const textField = (key: string, label: string, value: string, setValue: (value: string) => void, placeholder: string) => (
+    <div className="flex-1 min-w-0">
+      <FieldLabel htmlFor={`${groupProjectId}-${key}`}>{label}</FieldLabel>
+      <textarea
+        id={`${groupProjectId}-${key}`}
+        value={value}
+        onChange={(e) => setValue(e.target.value)}
+        placeholder={placeholder}
+        rows={5}
+        className={`${FIELD} py-1.5 resize-none`}
+      />
+    </div>
+  );
 
   return (
     <div className="flex gap-3 px-3 py-2 border-b border-surface-0">
@@ -133,28 +141,8 @@ export function GroupProjectDefaultsPanel({ groupProjectId, ctx, includeText }: 
       )}
       {includeText && (
         <>
-          <div className="flex-1 min-w-0">
-            <FieldLabel htmlFor={`${groupProjectId}-description`}>Description</FieldLabel>
-            <textarea
-              id={`${groupProjectId}-description`}
-              value={editDesc}
-              onChange={(e) => setEditDesc(e.target.value)}
-              placeholder="What this group project is for"
-              rows={5}
-              className={`${FIELD} py-1.5 resize-none`}
-            />
-          </div>
-          <div className="flex-1 min-w-0">
-            <FieldLabel htmlFor={`${groupProjectId}-instructions`}>Instructions</FieldLabel>
-            <textarea
-              id={`${groupProjectId}-instructions`}
-              value={editInstr}
-              onChange={(e) => setEditInstr(e.target.value)}
-              placeholder="Rules every agent here follows"
-              rows={5}
-              className={`${FIELD} py-1.5 resize-none`}
-            />
-          </div>
+          {textField('description', 'Description', editDesc, setEditDesc, 'What this group project is for')}
+          {textField('instructions', 'Instructions', editInstr, setEditInstr, 'Rules every agent here follows')}
         </>
       )}
       <div className={`flex flex-col justify-between flex-shrink-0 gap-2 ${includeText ? 'w-44' : 'w-full max-w-md'}`}>

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { coronaAlpha, createClock, stepClock, type IndicatorProps, type IndicatorState } from '../indicator/indicator-state';
+import { DEFAULT_SEED } from '../indicator/indicator-field';
 import {
-  DEFAULT_SEED,
   ORBITAL_RINGS,
   RING_FRONT_CLEAR,
   RING_FRONT_MAX_NDC,

@@ -20,16 +20,21 @@ import { replaceFile } from '../../util/atomic-file';
  * Anything that can't be told is kept.
  */
 
+import * as fs from 'fs';
 import * as fsp from 'fs/promises';
 import * as path from 'path';
+import { pipeline } from 'stream/promises';
 import { StringDecoder } from 'string_decoder';
+import { createGunzip } from 'zlib';
 import { app } from 'electron';
 import { isMediaRef } from '../../../shared/chat';
 import { peekDurableConfigs } from '../agent-config';
 import { agentRegistry } from '../agent-registry';
 import { getDispatcherFolders } from '../dispatcher/dispatcher-paths';
+import { readHelperArchive } from '../disposed-helper-archive';
 import { getFinishedQuickAgents, isFinishedQuickAgentsReady, wholeFinishedQuickAgentIds } from '../finished-quick-agents-store';
 import { appLog } from '../log-service';
+import { logFailure } from '../log-failure';
 import { peekProjectsChecked } from '../project-store';
 import { chatTranscriptRoot, removeOrphanTranscripts, transcriptPath } from './chat-transcript';
 
@@ -86,14 +91,16 @@ async function isAbsent(from: string, target: string): Promise<boolean> {
 }
 
 /**
- * The agent ids saved in a folder's agents.json; undefined when that can't be
- * told. `file` is false for a readable folder with neither it nor its backup.
+ * The agent ids saved in a folder's agents.json (`listed`), and with them the
+ * deleted helpers that were archived from it (`ids`); undefined when that can't
+ * be told. `file` is false for a readable folder with neither agents.json nor
+ * its backup.
  */
-async function savedAgents(folder: string): Promise<{ ids: string[]; file: boolean } | undefined> {
+export async function savedAgents(folder: string): Promise<{ ids: string[]; listed: string[]; file: boolean } | undefined> {
   const primary = path.join(folder, '.clubhouse', 'agents.json');
   try {
     if (!(await fsp.stat(folder)).isDirectory()) return undefined;
-    let raw: string;
+    let raw: string | null = null;
     try {
       raw = await fsp.readFile(primary, 'utf-8');
     } catch (error) {
@@ -101,12 +108,16 @@ async function savedAgents(folder: string): Promise<{ ids: string[]; file: boole
       if (errorCode(error) !== 'ENOENT') return undefined;
       // No agents only when neither file is there: a backup without its
       // primary doesn't say who exists now.
-      return await isAbsent(folder, primary) && await isAbsent(folder, `${primary}.bak`) ? { ids: [], file: false } : undefined;
+      if (!await isAbsent(folder, primary) || !await isAbsent(folder, `${primary}.bak`)) return undefined;
     }
-    const rows: unknown = JSON.parse(raw);
+    const rows: unknown = raw === null ? [] : JSON.parse(raw);
     if (!Array.isArray(rows)) return undefined;
-    const ids = rows.map((row) => (row as { id?: unknown } | null)?.id);
-    return ids.every((id): id is string => typeof id === 'string' && id.length > 0) ? { ids, file: true } : undefined;
+    // After agents.json: a record is in the archive before it leaves that file.
+    const archive = await readHelperArchive(folder);
+    if (!archive.whole) return undefined;
+    const listed = rows.map((row) => (row as { id?: unknown } | null)?.id);
+    if (!listed.every((id): id is string => typeof id === 'string' && id.length > 0)) return undefined;
+    return { listed, ids: [...listed, ...archive.entries.map((entry) => entry.agent.id)], file: raw !== null };
   } catch {
     // telemetry-exempt: the caller keeps everything it can't check, and logs why.
     return undefined;
@@ -191,43 +202,40 @@ async function recordedCwds(file: string): Promise<string[] | undefined> {
     cwds.push(event.data.cwd);
     return true;
   };
-  const handle = await fsp.open(file, 'r');
-  try {
-    const buffer = Buffer.alloc(READ_BYTES);
-    const decoder = new StringDecoder('utf-8');
-    /** The pieces of a line still being read. */
-    let pieces: string[] = [];
-    for (;;) {
-      const { bytesRead } = await handle.read(buffer, 0, buffer.length, null);
-      if (!bytesRead) break;
-      const lines = decoder.write(buffer.subarray(0, bytesRead)).split('\n');
+  const decoder = new StringDecoder('utf-8');
+  /** The pieces of a line still being read. */
+  let pieces: string[] = [];
+  const read = async (chunks: AsyncIterable<Buffer>): Promise<boolean> => {
+    for await (const chunk of chunks) {
+      const lines = decoder.write(chunk).split('\n');
       const rest = lines.pop()!;
       for (const line of lines) {
         pieces.push(line);
-        if (!take(pieces.join(''))) return undefined;
+        if (!take(pieces.join(''))) return false;
         pieces = [];
       }
       pieces.push(rest);
     }
     pieces.push(decoder.end());
-    return take(pieces.join('')) ? cwds : undefined;
-  } finally {
-    await handle.close();
-  }
+    return take(pieces.join(''));
+  };
+  const source = fs.createReadStream(file, { highWaterMark: READ_BYTES });
+  // An archived chat (chat-transcript-retention.ts) is read as it is.
+  const whole = file.endsWith('.gz') ? await pipeline(source, createGunzip(), read) : await pipeline(source, read);
+  return whole ? cwds : undefined;
 }
 
 /** Every folder the agent ran in, or undefined when that can't be proved. */
-async function ranIn(candidate: Candidate): Promise<Set<string> | undefined> {
+async function ranIn(sessionFiles: readonly string[], legacy: string): Promise<Set<string> | undefined> {
   const cwds = new Set<string>();
   try {
-    for (const file of candidate.sessionFiles) {
+    for (const file of sessionFiles) {
       const found = await recordedCwds(file);
       if (!found?.length) return undefined;
       for (const cwd of found) cwds.add(cwd);
     }
     // The log from before sessions had their own files may name other folders.
-    const legacy = transcriptPath(candidate.agentId);
-    if (!await isAbsent(chatTranscriptRoot(), legacy)) {
+    if (!await isAbsent(path.dirname(legacy), legacy)) {
       const found = (await fsp.lstat(legacy)).isFile() ? await recordedCwds(legacy) : undefined;
       if (!found) return undefined;
       for (const cwd of found) cwds.add(cwd);
@@ -242,20 +250,24 @@ async function ranIn(candidate: Candidate): Promise<Set<string> | undefined> {
 /**
  * Whether the places the agent ran in say it is gone. A worktree's agent is
  * saved in the project above it; an agent without one runs in its project.
+ * `legacy` needn't be there. `read` gives the ids that say it isn't gone.
  */
-async function confirmedGone(candidate: Candidate, read: (folder: string) => ReturnType<typeof savedAgents>): Promise<boolean> {
-  const cwds = await ranIn(candidate);
+export async function confirmedGone(
+  agentId: string, sessionFiles: readonly string[], legacy: string,
+  read: (folder: string) => Promise<{ ids: readonly string[]; file: boolean } | undefined>,
+): Promise<boolean> {
+  const cwds = await ranIn(sessionFiles, legacy);
   if (!cwds) return false;
   for (const cwd of cwds) {
     if (!path.isAbsolute(cwd)) return false;
     const project = /^(.*)[\\/]\.clubhouse[\\/]agents[\\/][^\\/]+/.exec(cwd)?.[1];
     const home = await read(project ?? cwd);
-    if (!home?.file || home.ids.includes(candidate.agentId)) return false;
+    if (!home?.file || home.ids.includes(agentId)) return false;
     // A project registered inside another agent's worktree keeps its own list.
     // A removed worktree has none; one that is there must be readable.
     if (project !== undefined && !await isAbsent(project, cwd)) {
       const own = await read(cwd);
-      if (!own || own.ids.includes(candidate.agentId)) return false;
+      if (!own || own.ids.includes(agentId)) return false;
     }
   }
   return true;
@@ -304,7 +316,7 @@ export async function sweepOrphanChatTranscripts(): Promise<OrphanSweepResult> {
     // Only the finished lists could still name a quick agent.
     if (!existing.quickWhole && agentId.startsWith('quick_')) { unconfirmed++; continue; }
     const candidate = await inspect(agentId);
-    if (candidate && await confirmedGone(candidate, read)) orphans.push(candidate);
+    if (candidate && await confirmedGone(agentId, candidate.sessionFiles, transcriptPath(agentId), read)) orphans.push(candidate);
     else unconfirmed++;
   }
   const foundBytes = orphans.reduce((sum, orphan) => sum + orphan.bytes, 0);
@@ -332,7 +344,7 @@ export async function sweepOrphanChatTranscripts(): Promise<OrphanSweepResult> {
     } catch (error) {
       // telemetry-exempt: logged; the next start tries again.
       failed++;
-      appLog('core:chat', 'warn', 'Could not remove a deleted agent\'s chat transcripts', { meta: { agentId: orphan.agentId, error: error instanceof Error ? error.message : String(error) } });
+      logFailure('core:chat', 'Could not remove a deleted agent\'s chat transcripts', error, { agentId: orphan.agentId });
     }
   }
   appLog('core:chat', 'info', 'Removed chat transcripts of agents that no longer exist', {
@@ -347,7 +359,7 @@ export function scheduleOrphanTranscriptSweep(delayMs = SWEEP_DELAY_MS): void {
   const timer = setTimeout(() => {
     void sweepOrphanChatTranscripts().catch((error: unknown) => {
       // telemetry-exempt: logged; without a completion record the next start tries again.
-      appLog('core:chat', 'warn', 'Cleanup of deleted agents\' chat transcripts failed', { meta: { error: error instanceof Error ? error.message : String(error) } });
+      logFailure('core:chat', 'Cleanup of deleted agents\' chat transcripts failed', error);
     });
   }, delayMs);
   timer.unref?.();

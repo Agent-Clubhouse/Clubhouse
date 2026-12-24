@@ -8,6 +8,7 @@ import type { Agent, DurableAgentConfig, HelperDisposeChecks } from '../../../..
 import type { AgentAccessLevel, OrchestrationControl } from '../../../../shared/orchestration-policy';
 import { ACCESS_LEVELS } from '../../../../shared/orchestration-policy';
 import { isDisposedAgent } from '../../../../shared/agent-helpers';
+import { plural } from '../../../../shared/helper-request-copy';
 import type { AgentDot } from '../agent-status';
 
 export { ACCESS_LEVEL_LABELS, CONTROL_LABELS, accessLabel } from '../../../../shared/helper-policy-display';
@@ -26,10 +27,6 @@ export function controlHelp(control: OrchestrationControl, orchestratorName: str
 /** Whether `level` is above `ceiling`. */
 export function aboveCeiling(level: AgentAccessLevel, ceiling: AgentAccessLevel): boolean {
   return ACCESS_LEVELS.indexOf(level) > ACCESS_LEVELS.indexOf(ceiling);
-}
-
-export function plural(n: number, one: string, many: string): string {
-  return `${n} ${n === 1 ? one : many}`;
 }
 
 // ── Helper state ────────────────────────────────────────────────────────
@@ -211,9 +208,3 @@ export function checkLines(checks: HelperDisposeChecks): CheckLine[] {
 }
 
 const ORDER: Record<CheckLine['kind'], number> = { failed: 0, risk: 1, info: 2, ok: 3 };
-
-/** "a", "a and b", "a, b and c". */
-export function joinNames(names: string[]): string {
-  if (names.length <= 1) return names[0] ?? '';
-  return `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`;
-}

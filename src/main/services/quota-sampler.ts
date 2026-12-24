@@ -1,5 +1,6 @@
 /** Activity-gated scheduling only. The injected reader owns token-free probing, cache, backoff and single-flight. */
 import { antigravityGroupForModel, type QuotaWindow } from '../../shared/helper-routing';
+import type { ChatEvent } from '../../shared/chat/events';
 import type { QuotaActivity } from '../../shared/quota-pace';
 
 export const QUOTA_SAMPLE_INTERVAL_MS = 10 * 60_000;
@@ -8,6 +9,20 @@ export interface QuotaSamplerSession {
   provider: string;
   helper: boolean;
   model?: string;
+}
+
+/**
+ * The model a session runs on: the last one it reported, else the saved one.
+ * null/default/unrecognized live reports deliberately suppress a stale saved pool.
+ */
+export function sessionModel(events: readonly ChatEvent[] = [], savedModel?: string): string | undefined {
+  let liveModel: string | null | undefined;
+  for (const event of events) {
+    if ((event.type === 'session_started' || event.type === 'session_info') && event.data.model !== undefined) liveModel = event.data.model;
+    else if (event.type === 'model_changed') liveModel = event.data.modelId;
+  }
+  const model = liveModel !== undefined ? liveModel : savedModel;
+  return model && model !== 'default' ? model : undefined;
 }
 
 export interface QuotaSamplerDependencies {

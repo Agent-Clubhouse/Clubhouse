@@ -4,12 +4,21 @@ import type { AccessLevel } from '../../shared/agent-access';
 import { APP_UPDATE_FAILURE_MESSAGES } from '../../shared/app-update';
 import { canonical } from '../../shared/canonical';
 import type { FeedbackStatus } from '../../shared/feedback-types';
-import type { LoggingSettings, Project, SoundPackInfo, UpdateSettings, UpdateStatus } from '../../shared/types';
+import { MAX_HELPER_LIMIT } from '../../shared/orchestration-policy';
+import {
+  MAX_AVAILABLE_THEMES_RESPONSE_BYTES,
+  MAX_FEEDBACK_HELD_TOKEN_LENGTH,
+  MAX_LOG_NAMESPACES_PATCH,
+  MAX_LOG_NAMESPACES_RESPONSE_BYTES,
+  MAX_ORCHESTRATOR_ENTRIES,
+  MAX_PROJECT_OVERRIDES_PATCH,
+} from '../../shared/remote-app-parity';
+import type { LoggingSettings, Project, UpdateSettings, UpdateStatus } from '../../shared/types';
 import type { UsageSummary } from '../../shared/usage-summary';
 import { createAnnexAppParityHost, type AnnexAppParityDeps } from './annex-app-parity';
+import type { ParityReply } from './annex-parity-routes';
 import { LastAvailableCliError } from './orchestrator-settings';
 import type { PeekedSettings, SettingsCommitPrecondition } from './settings-store';
-import { SoundPackNotPublishedError } from './sound-pack-import-model';
 
 const rev = (raw: unknown) => createHash('sha256').update(canonical(raw)).digest('hex');
 
@@ -177,11 +186,6 @@ function makeDeps(overrides: Partial<AnnexAppParityDeps> = {}): AnnexAppParityDe
     } as unknown as UsageSummary)),
     maskSyntheticQuotaView: vi.fn((_id, quota) => quota),
     providerQuotaProjections: vi.fn(() => ({})),
-    getAllSoundPacks: vi.fn(async (): Promise<SoundPackInfo[]> => [
-      { id: 'retro', name: 'Retro', description: 'Auth Bearer sk-1234567890abcdef123456', sounds: { 'agent-done': 'agent-done.mp3' }, source: 'user' },
-      { id: 'plugin:chime', name: 'Chime', sounds: { error: 'error.wav' }, source: 'plugin', pluginId: 'chime' },
-    ]),
-    deleteSoundPack: vi.fn(async (packId: string) => packId === 'retro'),
     getUpdateStatus: vi.fn((): UpdateStatus => ({
       state: 'error',
       availableVersion: '1.2.3',
@@ -615,16 +619,6 @@ describe('annex-app-parity host handlers', () => {
     expect(await read()).not.toHaveProperty('projections');
   });
 
-  it('reads sound packs without local paths and redacts secret-like text', async () => {
-    const host = createAnnexAppParityHost(makeDeps());
-    const reply = await host.readSoundPacks(() => true);
-    expect(reply.status).toBe(200);
-    const json = JSON.stringify(reply.body);
-    expect(json).toContain('retro');
-    expect(json).toContain('plugin:chime');
-    expect(json).not.toContain('sk-1234567890abcdef123456');
-  });
-
   it('reads sanitized update status without downloadPath or raw host error strings', async () => {
     const host = createAnnexAppParityHost(makeDeps());
     const reply = await host.readUpdateStatus(() => true);
@@ -819,29 +813,6 @@ describe('annex-app-parity host handlers', () => {
     expect(deps.broadcastOrchestrationSettingsChanged).toHaveBeenCalledOnce();
   });
 
-  it('deletes user sound packs safely while refusing traversal, plugin packs, missing packs and busy imports', async () => {
-    const deps = makeDeps();
-    const host = createAnnexAppParityHost(deps);
-
-    expect(await host.deleteSoundPack('..%2Fetc', undefined, () => true)).toEqual({ status: 400, body: { error: 'invalid_id' } });
-    expect(await host.deleteSoundPack('plugin%3Achime', undefined, () => true)).toEqual({
-      status: 400,
-      body: { error: 'plugin_pack_not_deletable', message: 'Plugin sound packs cannot be deleted here.' },
-    });
-    expect(await host.deleteSoundPack('missing', undefined, () => true)).toEqual({ status: 404, body: { error: 'sound_pack_not_found' } });
-
-    const deleted = await host.deleteSoundPack('retro', undefined, () => true);
-    expect(deleted).toEqual({ status: 200, body: { deleted: true, packId: 'retro' }, committed: true });
-
-    const busyHost = createAnnexAppParityHost(makeDeps({
-      deleteSoundPack: vi.fn(async () => { throw new SoundPackNotPublishedError('sound_pack_import_busy'); }),
-    }));
-    expect(await busyHost.deleteSoundPack('retro', undefined, () => true)).toEqual({
-      status: 409,
-      body: { error: 'sound_pack_busy', message: 'Wait for the active sound pack import to finish before deleting.' },
-    });
-  });
-
   it('refuses hookServerEnabled in PATCH /app/orchestrators and preserves saved hookServerEnabled keys (#4879 fix 1)', async () => {
     const deps = makeDeps();
     const host = createAnnexAppParityHost(deps);
@@ -890,23 +861,6 @@ describe('annex-app-parity host handlers', () => {
     );
     expect(hookUnregistered).toEqual({ status: 400, body: { error: 'unknown_orchestrator' } });
     expect(deps.setOrchestratorHookServerEnabled).not.toHaveBeenCalled();
-  });
-
-  it('re-checks authorization inside the sound pack delete critical section before deleting (#4879 fix 3)', async () => {
-    let authed = true;
-    let deletedOnDisk = false;
-    const deps = makeDeps({
-      deleteSoundPack: vi.fn(async (_packId: string, assertAuthorized?: () => void) => {
-        authed = false;
-        assertAuthorized?.();
-        deletedOnDisk = true;
-        return true;
-      }) as AnnexAppParityDeps['deleteSoundPack'],
-    });
-    const host = createAnnexAppParityHost(deps);
-    const reply = await host.deleteSoundPack('retro', undefined, () => authed);
-    expect(reply).toEqual({ status: 403, body: { error: 'authorization_revoked' } });
-    expect(deletedOnDisk).toBe(false);
   });
 
   it('returns committed shape when post-commit theme broadcast throws (#4879 fix 5)', async () => {
@@ -1019,14 +973,8 @@ describe('annex-app-parity host handlers', () => {
     expect(sessionDeps.recordSettingsChanged).toHaveBeenCalledWith('session');
   });
 
-  it('caps large logging namespaces, sound packs, and themes responses with truncated: true', async () => {
+  it('caps large logging namespaces and themes responses with truncated: true', async () => {
     const manyNamespaces = Array.from({ length: 600 }, (_, i) => `ns:${i}`);
-    const manyPacks: SoundPackInfo[] = Array.from({ length: 140 }, (_, i) => ({
-      id: `pack-${i}`,
-      name: `Pack ${i}`,
-      sounds: {},
-      source: 'user' as const,
-    }));
     const manyPluginThemes = Array.from({ length: 260 }, (_, i) => ({
       id: `plugin:theme-${i}`,
       name: `Theme ${i}`,
@@ -1034,7 +982,6 @@ describe('annex-app-parity host handlers', () => {
     }));
     const deps = makeDeps({
       getLogNamespaces: () => manyNamespaces,
-      getAllSoundPacks: async () => manyPacks,
       getPluginThemes: () => manyPluginThemes,
     });
     const host = createAnnexAppParityHost(deps);
@@ -1043,11 +990,6 @@ describe('annex-app-parity host handlers', () => {
     expect(nsRes.status).toBe(200);
     expect((nsRes.body as { namespaces: string[]; truncated?: boolean }).truncated).toBe(true);
     expect((nsRes.body as { namespaces: string[] }).namespaces.length).toBeLessThanOrEqual(512);
-
-    const spRes = await host.readSoundPacks(() => true);
-    expect(spRes.status).toBe(200);
-    expect((spRes.body as { packs: SoundPackInfo[]; truncated?: boolean }).truncated).toBe(true);
-    expect((spRes.body as { packs: SoundPackInfo[] }).packs.length).toBeLessThanOrEqual(128);
 
     const thRes = await host.readTheme(() => true);
     expect(thRes.status).toBe(200);
@@ -1383,5 +1325,387 @@ describe('annex-app-parity host handlers', () => {
       body: { error: 'feedback_committed_connection_changed', committed: true },
       committed: true,
     });
+  });
+});
+
+describe('annex-app-parity access, saves and changes', () => {
+  type Host = ReturnType<typeof createAnnexAppParityHost>;
+  type Ask = (host: Host, authorized: () => boolean) => Promise<ParityReply>;
+  const yes = () => true;
+  const refused = (error: string, status = 400) => ({ status, body: { error } });
+  const REVOKED = refused('authorization_revoked', 403);
+  const made = (error: string) => ({ status: 409, body: { error, committed: true }, committed: true });
+  const INVITATION = 'A'.repeat(43);
+  const TOKEN = 't'.repeat(64);
+
+  /** Deps where this one ends access once it's done, and `authorized` to ask with. */
+  const endingIn = (name: keyof AnnexAppParityDeps, fails = false) => {
+    const deps = makeDeps();
+    const real = deps[name] as (...args: unknown[]) => unknown;
+    let still = true;
+    const end = (value: unknown) => { still = false; if (fails) throw new Error('/private/path'); return value; };
+    const ending = vi.fn((...args: unknown[]) => { const value = real(...args); return value instanceof Promise ? value.then(end) : end(value); });
+    return { deps: { ...deps, [name]: ending } as AnnexAppParityDeps, authorized: () => still, ending };
+  };
+
+  const READS: Array<[string, keyof AnnexAppParityDeps, Ask]> = [
+    ['readLoggingSettings', 'getLoggingSettings', (h, a) => h.readLoggingSettings(a)],
+    ['readLoggingNamespaces', 'getLogNamespaces', (h, a) => h.readLoggingNamespaces(a)],
+    ['readTheme', 'getPluginThemes', (h, a) => h.readTheme(a)],
+    ['readOrchestratorSettings', 'getOrchestratorSettings', (h, a) => h.readOrchestratorSettings(a)],
+    ['readHeadlessSettings', 'listProjects', (h, a) => h.readHeadlessSettings(a)],
+    ['readDefaultAccess', 'getDefaultAccess', (h, a) => h.readDefaultAccess(a)],
+    ['readOrchestrationSettings', 'getOrchestrationSettings', (h, a) => h.readOrchestrationSettings(a)],
+    ['readSessionSettings', 'listProjects', (h, a) => h.readSessionSettings(a)],
+    ['readExperimentalSettings', 'getExperimentalSettingsForRenderer', (h, a) => h.readExperimentalSettings(a)],
+    ['readUsageSummary', 'readUsageSummary', (h, a) => h.readUsageSummary(new URLSearchParams('days=7'), a)],
+    ['readUpdateStatus', 'getUpdateStatus', (h, a) => h.readUpdateStatus(a)],
+    ['readFeedbackStatus', 'getFeedbackStatus', (h, a) => h.readFeedbackStatus(a)],
+  ];
+
+  it.each(READS)('%s answers nobody whose access ended, also when the read fails', async (_name, source, ask) => {
+    for (const fails of [false, true]) {
+      const { deps, authorized, ending } = endingIn(source, fails);
+      expect(await ask(createAnnexAppParityHost(deps), authorized)).toEqual(REVOKED);
+      expect(ending).toHaveBeenCalled();
+    }
+    const deps = makeDeps();
+    expect(await ask(createAnnexAppParityHost(deps), () => false)).toEqual(REVOKED);
+    for (const service of Object.values(deps)) expect(service).not.toHaveBeenCalled();
+    const failing = makeDeps({ [source]: () => { throw new Error('EIO'); } });
+    await expect(ask(createAnnexAppParityHost(failing), yes)).rejects.toThrow('EIO');
+  });
+
+  type Save = [name: string, file: string, service: keyof AnnexAppParityDeps, last: keyof AnnexAppParityDeps, body: object, ask: (host: Host, body: unknown, authorized: () => boolean) => Promise<ParityReply>];
+  /** `last` is what puts the change into effect or tells the others. */
+  const SAVES: Save[] = [
+    ['saveLoggingSettings', 'logging', 'updateLoggingSettings', 'syncLocalRecording', { enabled: false }, (h, b, a) => h.saveLoggingSettings(b, a)],
+    ['saveTheme', 'theme', 'updateThemeSettings', 'broadcastThemeChangedToAnnex', { themeId: 'dracula' }, (h, b, a) => h.saveTheme(b, a)],
+    ['saveOrchestratorSettings', 'orchestrator', 'updateOrchestratorSettingsChecked', 'broadcastSnapshotRefresh', { enabled: ['codex-cli'] }, (h, b, a) => h.saveOrchestratorSettings(b, a)],
+    ['setOrchestratorHookServer', 'orchestrator', 'setOrchestratorHookServerEnabled', 'onOrchestratorHookServerChanged', { orchestratorId: 'codex-cli', enabled: true }, (h, b, a) => h.setOrchestratorHookServer(b, a)],
+    ['saveHeadlessSettings', 'headless', 'updateHeadlessSettings', 'recordSettingsChanged', { defaultMode: 'interactive' }, (h, b, a) => h.saveHeadlessSettings(b, a)],
+    ['setDefaultAccess', 'free-agent', 'setDefaultAccess', 'broadcastSnapshotRefresh', { level: 'auto' }, (h, b, a) => h.setDefaultAccess(b, a)],
+    ['saveOrchestrationSettings', 'orchestration', 'saveOrchestrationSettings', 'broadcastSnapshotRefresh', { globalHelperCap: 3 }, (h, b, a) => h.saveOrchestrationSettings(b, a)],
+    ['saveSessionSettings', 'session', 'updateSessionSettings', 'recordSettingsChanged', { promptForName: false }, (h, b, a) => h.saveSessionSettings(b, a)],
+  ];
+  const revisionIn = (deps: AnnexAppParityDeps, file: string) => rev(deps.peekSettings(`${file}-settings.json`));
+
+  it.each(SAVES)('%s saves, puts it into effect and answers with what is saved', async (_name, file, service, last, body, ask) => {
+    const deps = makeDeps();
+    const expectedRevision = revisionIn(deps, file);
+    const reply = await ask(createAnnexAppParityHost(deps), { expectedRevision, ...body }, yes);
+    expect(reply).toMatchObject({ status: 200, committed: true, body: { revision: revisionIn(deps, file) } });
+    expect((reply.body as { revision: string }).revision).not.toBe(expectedRevision);
+    expect(deps[service]).toHaveBeenCalledTimes(1);
+    expect(deps[last]).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(SAVES)('%s saves nothing for a caller whose access ended, or who saw something older', async (_name, file, service, last, body, ask) => {
+    /** Runs the save with something happening right before its last check. */
+    const before = async (happens: (files: { state: PeekedSettings | null }) => void, authorized: () => boolean) => {
+      const base = makeDeps();
+      const files: { state: PeekedSettings | null } = { state: null };
+      const wrote = vi.fn();
+      const deps = makeDeps({
+        peekSettings: vi.fn((name: string) => files.state ?? base.peekSettings(name)),
+        [service]: vi.fn(async (...args: unknown[]) => {
+          const given = args.at(-1) as SettingsCommitPrecondition | { precondition: SettingsCommitPrecondition };
+          const guard = 'precondition' in given ? given.precondition : given;
+          await guard.prepare();
+          happens(files);
+          guard.check();
+          wrote();
+        }),
+      });
+      const reply = await ask(createAnnexAppParityHost(deps), { expectedRevision: revisionIn(base, file), ...body }, authorized);
+      expect(deps[service]).toHaveBeenCalledTimes(1);
+      expect(wrote).not.toHaveBeenCalled();
+      expect(deps[last]).not.toHaveBeenCalled();
+      return reply;
+    };
+    let still = true;
+    expect(await before(() => { still = false; }, () => still)).toEqual(REVOKED);
+    expect(await before((files) => { files.state = { someone: 'else' }; }, yes)).toEqual(refused('settings_changed', 409));
+    expect(await before((files) => { files.state = 'unreadable'; }, yes)).toEqual(refused('settings_unreadable', 409));
+
+    for (const [peekSettings, error] of [[() => ({ someone: 'else' }), 'settings_changed'], [() => 'unreadable' as const, 'settings_unreadable']] as const) {
+      const deps = makeDeps({ peekSettings });
+      expect(await ask(createAnnexAppParityHost(deps), { expectedRevision: revisionIn(makeDeps(), file), ...body }, yes)).toEqual(refused(error, 409));
+      expect(deps[service]).not.toHaveBeenCalled();
+    }
+    const deps = makeDeps();
+    expect(await ask(createAnnexAppParityHost(deps), { expectedRevision: revisionIn(deps, file), ...body }, () => false)).toEqual(REVOKED);
+    expect(deps[service]).not.toHaveBeenCalled();
+  });
+
+  it.each(SAVES)('%s says it is saved whatever goes wrong after that', async (name, file, service, last, body, ask) => {
+    const ENDED = made('settings_committed_connection_changed');
+    const UNREAD = made('settings_committed_readback_unavailable');
+    const save = (deps: AnnexAppParityDeps, authorized: () => boolean) => ask(createAnnexAppParityHost(deps), { expectedRevision: revisionIn(deps, file), ...body }, authorized);
+    // Everyone else still hears of it when access ends as soon as it's saved.
+    const saved = endingIn(service);
+    expect(await save(saved.deps, saved.authorized)).toEqual(ENDED);
+    expect(saved.deps[last]).toHaveBeenCalledTimes(1);
+    for (const fails of [false, true]) {
+      const told = endingIn(last, fails);
+      expect(await save(told.deps, told.authorized)).toEqual(ENDED);
+      // Nothing is read for a caller who won't get it.
+      const read = vi.mocked(told.deps.peekSettings).mock.invocationCallOrder.at(-1)!;
+      expect(read).toBeLessThan(told.ending.mock.invocationCallOrder[0]);
+    }
+    const untold = makeDeps({ [last]: vi.fn(() => { throw new Error('/private/path'); }) });
+    expect(await save(untold, yes)).toEqual(made(name === 'saveLoggingSettings' ? 'settings_committed_sync_failed' : 'settings_committed_side_effect_failed'));
+    // The file or the settings in it can't be read any more.
+    for (const breaks of ['peekSettings', 'view'] as const) {
+      let broken = false;
+      const deps = makeDeps();
+      const real = { peek: deps.peekSettings, last: deps[last] as (...args: unknown[]) => unknown };
+      deps.peekSettings = (at) => (broken && breaks === 'peekSettings' ? 'unreadable' : real.peek(at));
+      Object.assign(deps, { [last]: (...args: unknown[]) => { broken = true; return real.last(...args); } });
+      const views = { logging: 'getLoggingSettings', theme: 'getThemeSettings', orchestrator: 'getOrchestratorSettings', headless: 'getHeadlessSettings', 'free-agent': 'getDefaultAccess', orchestration: 'getOrchestrationSettings', session: 'getSessionSettings' } as const;
+      const view = views[file as keyof typeof views];
+      const realView = deps[view] as () => unknown;
+      Object.assign(deps, { [view]: () => { if (broken && breaks === 'view') throw new Error('EIO'); return realView(); } });
+      expect(await save(deps, yes)).toEqual(UNREAD);
+    }
+  });
+
+  it.each(SAVES)('%s throws on a save that failed, unless access ended by then', async (_name, _file, service, last, body, ask) => {
+    let still = true;
+    const deps = makeDeps({ [service]: vi.fn(async () => { throw new Error('EIO'); }) });
+    const asked = { expectedRevision: revisionIn(deps, _file), ...body };
+    await expect(ask(createAnnexAppParityHost(deps), asked, yes)).rejects.toThrow('EIO');
+    const ending = makeDeps({ [service]: vi.fn(async () => { still = false; throw new Error('EIO'); }) });
+    expect(await ask(createAnnexAppParityHost(ending), asked, () => still)).toEqual(REVOKED);
+    for (const { [last]: told } of [deps, ending]) expect(told).not.toHaveBeenCalled();
+  });
+
+  it.each(SAVES)('%s refuses a body it cannot read before saving', async (name, file, service, _last, body, ask) => {
+    const deps = makeDeps();
+    const expectedRevision = revisionIn(deps, file);
+    const wrong: Record<string, unknown[]> = {
+      saveLoggingSettings: [{}, { enabled: 'yes' }, { retention: 'x' }, { minLogLevel: 'x' }, { diagBudgetNoteDismissed: 1 }, { namespaces: null }, { namespaces: [] }, { namespaces: { 'core:ipc': 1 } }, { namespaces: { 'a b': true } }, { namespaces: JSON.parse('{"__proto__":true}') }, { enabled: true, namespaces: { 'core:ipc': null } }, { namespaces: Object.fromEntries(Array.from({ length: MAX_LOG_NAMESPACES_PATCH + 1 }, (_, i) => [`ns:${i}`, true])) }],
+      saveTheme: [{}, { themeId: 5 }, { themeId: '' }],
+      saveOrchestratorSettings: [{}, { enabled: 'codex-cli' }, { enabled: ['a b'] }, { enabled: [5] }, { enabled: Array(MAX_ORCHESTRATOR_ENTRIES + 1).fill('codex-cli') }],
+      setOrchestratorHookServer: [{}, { orchestratorId: 'codex-cli' }, { orchestratorId: 'codex-cli', enabled: 1 }, { orchestratorId: 5, enabled: true }],
+      saveHeadlessSettings: [{}, { defaultMode: 'x' }, { defaultMode: null }, { projectOverridesById: null }, { projectOverridesById: [] }, { projectOverridesById: { 'proj-1': true } }, { defaultMode: 'x', projectOverridesById: {} }],
+      setDefaultAccess: [{}, { level: 'x' }, { level: null }],
+      saveOrchestrationSettings: [{}, { controllerHelperCap: 2 }, ...[0, 1.5, '3', MAX_HELPER_LIMIT + 1, null].flatMap((cap) => [{ globalHelperCap: cap }, { globalHelperCap: 3, controllerHelperCap: cap }])],
+      saveSessionSettings: [{}, { promptForName: 'yes' }, { projectOverridesById: null }, { projectOverridesById: { 'proj-1': 'headless' } }, { promptForName: 1, projectOverridesById: {} }],
+    };
+    const host = createAnnexAppParityHost(deps);
+    for (const part of wrong[name]) expect(await ask(host, { expectedRevision, ...(part as object) }, yes)).toEqual(refused('invalid_body'));
+    for (const whole of [null, [], 'x', body, { ...body, expectedRevision: 'x' }, { ...body, expectedRevision, x: 1 }]) expect(await ask(host, whole, yes)).toEqual(refused('invalid_body'));
+    expect(deps[service]).not.toHaveBeenCalled();
+    expect(deps.listProjects).not.toHaveBeenCalled();
+  });
+
+  it('changes only the overrides it is given, for projects that are here', async () => {
+    const cases = [
+      { file: 'headless', get: 'getHeadlessSettings', on: 'headless', ask: (h: Host, b: unknown, a: () => boolean) => h.saveHeadlessSettings(b, a), other: { '/abs/unregistered': 'headless' } },
+      { file: 'session', get: 'getSessionSettings', on: true, ask: (h: Host, b: unknown, a: () => boolean) => h.saveSessionSettings(b, a), other: { '/abs/unregistered': true } },
+    ] as const;
+    for (const { file, get, on, ask, other } of cases) {
+      const save = async (projectOverridesById: unknown, deps = makeDeps(), authorized = yes) => {
+        const reply = await ask(createAnnexAppParityHost(deps), { expectedRevision: revisionIn(deps, file), projectOverridesById }, authorized);
+        return { reply, overrides: deps[get]().projectOverrides };
+      };
+      const kept = makeDeps()[get]().projectOverrides;
+      expect(await save({ 'proj-1': on })).toMatchObject({ reply: { status: 200, body: { projectOverridesById: { 'proj-1': on } } }, overrides: { '/abs/proj-1': on, ...other } });
+      expect((await save({ 'proj-1': null })).overrides).toEqual(other);
+      expect(await save({})).toMatchObject({ reply: { status: 200, committed: true }, overrides: kept });
+      for (const [asked, error, status] of [[{ gone: on }, 'project_not_found', 404], [{ 'proj-1': on, gone: null }, 'project_not_found', 404], [{ '..': on }, 'invalid_id', 400], [JSON.parse('{"__proto__":null}'), 'invalid_id', 400],
+        [Object.fromEntries(Array.from({ length: MAX_PROJECT_OVERRIDES_PATCH + 1 }, (_, i) => [`p${i}`, on])), 'invalid_body', 400]] as const) {
+        expect(await save(asked)).toEqual({ reply: refused(error, status), overrides: kept });
+      }
+      const { deps, authorized } = endingIn('listProjects');
+      expect(await save({ gone: on }, deps, authorized)).toEqual({ reply: REVOKED, overrides: kept });
+    }
+  });
+
+  it('shows no override that is not one, and works out a default mode that was never saved', async () => {
+    const mode = async (saved: object) => (await createAnnexAppParityHost(makeDeps({ getHeadlessSettings: () => saved as never })).readHeadlessSettings(yes)).body;
+    expect(await mode({ projectOverrides: { '/abs/proj-1/': 'odd' } })).toEqual({ defaultMode: 'headless', projectOverridesById: {}, revision: expect.any(String) });
+    expect(await mode({ enabled: false })).toMatchObject({ defaultMode: 'interactive', enabled: false });
+    expect(await mode({ enabled: false, defaultMode: 'headless' })).toMatchObject({ defaultMode: 'headless' });
+    const session = await createAnnexAppParityHost(makeDeps({ getSessionSettings: () => ({ promptForName: 'x', projectOverrides: { '/abs/proj-1': 5 } }) as never })).readSessionSettings(yes);
+    expect(session.body).toMatchObject({ promptForName: false, projectOverridesById: {} });
+  });
+
+  it('checks log namespaces again against what is saved by then', async () => {
+    const deps = makeDeps();
+    const real = deps.updateLoggingSettings;
+    deps.updateLoggingSettings = (fn, precondition) => real((current) => fn({ ...current, namespaces: {} }), precondition);
+    deps.getLogNamespaces = () => [];
+    const host = createAnnexAppParityHost(deps);
+    expect(await host.saveLoggingSettings({ expectedRevision: revisionIn(deps, 'logging'), namespaces: { 'core:ipc': false } }, yes)).toEqual(refused('unknown_log_namespace'));
+    expect(deps.getLoggingSettings().namespaces).toEqual({ 'core:ipc': true });
+  });
+
+  it('saves each CLI once, and keeps one that is saved but not here', async () => {
+    const deps = makeDeps({ getRegisteredProviders: () => [{ id: 'codex-cli', displayName: 'Codex CLI' }] });
+    const host = createAnnexAppParityHost(deps);
+    const expectedRevision = revisionIn(deps, 'orchestrator');
+    expect(await host.setOrchestratorHookServer({ expectedRevision, orchestratorId: 'claude-code', enabled: true }, yes)).toEqual(refused('unknown_orchestrator'));
+    expect(await host.saveOrchestratorSettings({ expectedRevision, enabled: ['claude-code', 'codex-cli', 'claude-code'] }, yes)).toMatchObject({ body: { settings: { enabled: ['claude-code', 'codex-cli'] } } });
+    expect(vi.mocked(deps.updateOrchestratorSettingsChecked).mock.calls[0].slice(0, 2)).toEqual([{ enabled: ['claude-code', 'codex-cli'] }, deps.isOrchestratorAvailable]);
+  });
+
+  it('answers only the usage questions it knows', async () => {
+    const deps = makeDeps();
+    const host = createAnnexAppParityHost(deps);
+    for (const query of ['', 'days=8', 'days=07', 'days=-7', 'days=7&days=7', 'days=7&x=1', 'days=7&refreshQuota=1', 'days=7&refreshQuota=']) {
+      expect(await host.readUsageSummary(new URLSearchParams(query), yes)).toEqual(refused('invalid_query'));
+    }
+    expect(deps.readUsageSummary).not.toHaveBeenCalled();
+    await host.readUsageSummary(new URLSearchParams('days=7&refreshQuota=true'), yes);
+    await host.readUsageSummary(new URLSearchParams('days=1&refreshQuota=false'), yes);
+    expect(vi.mocked(deps.readUsageSummary).mock.calls).toEqual([[7, { refreshQuota: true }], [1]]);
+  });
+
+  it('names a theme once, the one that comes with the app first, and hides secrets in the others', async () => {
+    const getBuiltinThemes = () => [...makeDeps().getBuiltinThemes(), { id: 'dracula', name: 'Again', type: 'dark' as const }];
+    const getPluginThemes = () => [{ id: 'dracula', name: 'Copy', type: 'light' as const }, { id: 'plugin:solar', name: 'Solar token=sk-secret1234567890123456', type: 'light' as const }];
+    const { body } = await createAnnexAppParityHost(makeDeps({ getBuiltinThemes, getPluginThemes })).readTheme(yes);
+    const themes = (body as { availableThemes: Array<{ id: string; name: string; source: string }> }).availableThemes;
+    expect(themes.map(({ id, source }) => [id, source])).toEqual([['catppuccin-mocha', 'builtin'], ['dracula', 'builtin'], ['plugin:solar', 'plugin']]);
+    expect(themes[1].name).toBe('Dracula');
+    expect(themes[2].name).not.toContain('sk-secret');
+    expect(body).not.toHaveProperty('truncated');
+  });
+
+  it('shows only the helper settings it knows, and tells everyone about new caps', async () => {
+    const deps = makeDeps();
+    const all = { globalHelperCap: 3, controllerHelperCap: 2, helperPresets: [], helperPresetsRevision: 4, autoHelpers: false, copilotAuto: true, helperAutoBudget: 1, helperAutoRules: [] };
+    deps.getOrchestrationSettings = () => ({ ...all, secret: 'x' }) as never;
+    const host = createAnnexAppParityHost(deps);
+    expect((await host.readOrchestrationSettings(yes)).body).toEqual({ settings: all, revision: revisionIn(deps, 'orchestration') });
+    await host.saveOrchestrationSettings({ expectedRevision: revisionIn(deps, 'orchestration'), globalHelperCap: 3 }, yes);
+    expect(deps.recordSettingsChanged).toHaveBeenCalledWith('orchestration');
+    expect(deps.broadcastOrchestrationSettingsChanged).toHaveBeenCalledWith({ ...all, secret: 'x' });
+  });
+
+  it('shows only experiments that are on or off, with a revision for everything shown', async () => {
+    const read = async (part: Partial<AnnexAppParityDeps>) => (await createAnnexAppParityHost(makeDeps(part)).readExperimentalSettings(yes)).body as { settings: object; revision: string };
+    expect((await read({ getExperimentalSettingsForRenderer: () => ({ chat: false, goobers: 'x', unknown: true }) as never })).settings).toEqual({ chat: false });
+    const revisions = await Promise.all([read({}), read({ isPreviewEligible: () => false }), read({ isExperimentalSettingsUnreadable: () => true }), read({ peekSettings: () => ({ chat: false }) })]);
+    expect(new Set(revisions.map(({ revision }) => revision)).size).toBe(4);
+  });
+
+  it('leaves a provider without a quota as it is, but for its unmasked projections', async () => {
+    const deps = makeDeps({ readUsageSummary: async () => ({ days: 7, providers: [{ id: 'x', projections: { session: 1 } }] }) as never });
+    expect((await createAnnexAppParityHost(deps).readUsageSummary(new URLSearchParams('days=7'), yes)).body).toEqual({ days: 7, providers: [{ id: 'x' }] });
+    expect(deps.maskSyntheticQuotaView).not.toHaveBeenCalled();
+  });
+
+  it('cuts lists at the size that fits, and says so', async () => {
+    const long = 'n'.repeat(4000);
+    const host = createAnnexAppParityHost(makeDeps({
+      getLogNamespaces: () => Array.from({ length: 200 }, (_, i) => `${long}${i}`),
+      getPluginThemes: () => Array.from({ length: 200 }, (_, i) => ({ id: `plugin:${i}`, name: long, type: 'dark' as const })),
+    }));
+    for (const [reply, list, max] of [[await host.readLoggingNamespaces(yes), 'namespaces', MAX_LOG_NAMESPACES_RESPONSE_BYTES], [await host.readTheme(yes), 'availableThemes', MAX_AVAILABLE_THEMES_RESPONSE_BYTES]] as const) {
+      const body = reply.body as Record<string, unknown>;
+      const bytes = Buffer.byteLength(JSON.stringify(body[list]));
+      expect(body.truncated).toBe(true);
+      expect(bytes).toBeLessThanOrEqual(max);
+      expect(bytes).toBeGreaterThan(max - 4200);
+    }
+  });
+
+  const FEEDBACK: Array<[string, keyof AnnexAppParityDeps, string, Ask]> = [
+    ['connectFeedback', 'connectFeedback', 'feedback_connect_failed', (h, a) => h.connectFeedback({ invitation: INVITATION }, a)],
+    ['disconnectFeedback', 'disconnectFeedback', 'feedback_disconnect_failed', (h, a) => h.disconnectFeedback({}, a)],
+    ['releaseHeldFeedback', 'releaseHeldFeedback', 'feedback_release_held_failed', (h, a) => h.releaseHeldFeedback({ releaseToken: TOKEN }, a)],
+    ['clearHeldFeedback', 'clearHeldFeedback', 'feedback_clear_held_failed', (h, a) => h.clearHeldFeedback({ clearToken: TOKEN }, a)],
+  ];
+
+  it.each(FEEDBACK)('%s names its failure without paths or secrets', async (_name, service, failed, ask) => {
+    const failing = async (error: unknown) => ask(createAnnexAppParityHost(makeDeps({ [service]: vi.fn(async () => { throw error; }) })), yes);
+    expect(await failing(new Error('No room in /Users/someone/store for token=sk-secret1234567890123456'))).toEqual({
+      status: 409, body: { error: failed, message: expect.not.stringMatching(/someone|sk-secret/) },
+    });
+    for (const quiet of [new Error(''), 'text', null, undefined]) expect(await failing(quiet)).toEqual(refused(failed, 409));
+    expect(await failing(Object.assign(new Error('half'), { committed: true }))).toEqual({ status: 409, body: { error: failed, message: 'half' } });
+    const deps = makeDeps({ isFeedbackEnabled: () => false });
+    expect(await ask(createAnnexAppParityHost(deps), yes)).toEqual({ status: 409, body: { error: 'feedback_stopped', message: 'Clubhouse is quitting.' } });
+    expect(await ask(createAnnexAppParityHost(deps), () => false)).toEqual(REVOKED);
+    expect(deps[service]).not.toHaveBeenCalled();
+  });
+
+  it.each(FEEDBACK)('%s stops the service right before it changes anything when access has ended', async (_name, service, _failed, ask) => {
+    let still = true;
+    const changed = vi.fn();
+    const deps = makeDeps({ [service]: vi.fn(async (...args: unknown[]) => { still = false; (args.at(-1) as () => void)(); changed(); }) });
+    expect(await ask(createAnnexAppParityHost(deps), () => still)).toEqual(REVOKED);
+    expect(changed).not.toHaveBeenCalled();
+  });
+
+  it('still says it is changed when access has ended and the answer cannot be built', async () => {
+    let still = true;
+    const host = createAnnexAppParityHost(makeDeps({ releaseHeldFeedback: async () => { still = false; return { released: 1, remaining: 0, failed: 0, status: {} } as never; } }));
+    expect(await host.releaseHeldFeedback({ releaseToken: TOKEN }, () => still)).toEqual(made('feedback_committed_connection_changed'));
+  });
+
+  it('hides an invitation however it comes back', async () => {
+    const sent = ` ${INVITATION}\u0020`;
+    const host = createAnnexAppParityHost(makeDeps({ connectFeedback: vi.fn(async () => { throw new Error(`[${sent}] and [${INVITATION}]`); }) }));
+    expect(await host.connectFeedback({ invitation: sent }, yes)).toEqual({ status: 409, body: { error: 'feedback_connect_failed', message: '[<redacted>] and [<redacted>]' } });
+  });
+
+  it('counts an invitation as used only when the service got to use it and may have', async () => {
+    const connect = async (invitation: string, notice: FeedbackStatus['notice'], checks: boolean) => {
+      const status = { ...makeDeps().getStoppedFeedbackStatus(), notice };
+      const host = createAnnexAppParityHost(makeDeps({ connectFeedback: vi.fn(async (_invitation, check) => { if (checks) check?.(); return { connected: false, status }; }) }));
+      return (await host.connectFeedback({ invitation }, yes)).committed;
+    };
+    for (const notice of ['access-required', 'connection-uncertain', 'enrollment-response-rejected'] as const) expect(await connect(` ${INVITATION} `, notice, true)).toBe(true);
+    expect(await connect(INVITATION, 'access-required', false)).toBeUndefined();
+    expect(await connect(INVITATION, null, true)).toBeUndefined();
+    expect(await connect('short', 'access-required', true)).toBeUndefined();
+  });
+
+  it('answers a feedback change with only what a caller may know', async () => {
+    const status = makeDeps().getStoppedFeedbackStatus();
+    const extra = { secret: 'x', status };
+    const host = createAnnexAppParityHost(makeDeps({
+      connectFeedback: async () => ({ connected: 'yes', ...extra }) as never,
+      disconnectFeedback: async () => ({ forgotten: true, revoked: 'maybe', ...extra }) as never,
+      releaseHeldFeedback: async () => ({ released: 0, remaining: 2, failed: 1, code: 'stale-release', ...extra }) as never,
+      clearHeldFeedback: async () => ({ cleared: 3, remaining: 0, failed: 0, ...extra }) as never,
+    }));
+    expect(await FEEDBACK[0][3](host, yes)).toEqual({ status: 200, body: { connected: false, status } });
+    expect(await FEEDBACK[1][3](host, yes)).toEqual({ status: 200, body: { forgotten: true, revoked: null, status }, committed: true });
+    expect(await FEEDBACK[2][3](host, yes)).toEqual({ status: 200, body: { released: 0, remaining: 2, failed: 1, code: 'stale-release', status } });
+    expect(await FEEDBACK[3][3](host, yes)).toEqual({ status: 200, body: { cleared: 3, remaining: 0, failed: 0, status }, committed: true });
+  });
+
+  it('shows a feedback status it can trust the shape of', async () => {
+    const raw = makeDeps().getStoppedFeedbackStatus();
+    const read = async (part: object, outbox: object = {}) => (
+      await createAnnexAppParityHost(makeDeps({ getFeedbackStatus: async () => ({ ...raw, ...part, outbox: { ...raw.outbox, ...outbox } }) as never })).readFeedbackStatus(yes)
+    ).body as FeedbackStatus;
+    expect(await read({ started: 1, connected: 'x', enrolled: null, canCapture: 1, notice: undefined, expiresAt: 5, storage: { available: false } }, { state: 5, pending: -1, blocked: NaN, bytes: 7, heldBytes: Infinity, releaseToken: 5, clearToken: TOKEN.repeat(9) })).toEqual({
+      ...raw, storage: { available: false, reason: 'storage-unavailable' }, outbox: { ...raw.outbox, bytes: 7, clearToken: TOKEN.repeat(9).slice(0, MAX_FEEDBACK_HELD_TOKEN_LENGTH) },
+    });
+    expect((await read({ expiresAt: '9'.repeat(99) }, { state: 's'.repeat(99) })).expiresAt).toHaveLength(64);
+    expect((await read({}, { state: 's'.repeat(99) })).outbox.state).toHaveLength(64);
+    expect((await read({}, { correlationWaiting: 2 })).outbox.correlationWaiting).toBe(2);
+    for (const correlationWaiting of [0, -1, NaN, 'x']) expect((await read({}, { correlationWaiting })).outbox).not.toHaveProperty('correlationWaiting');
+  });
+
+  it('shows an update status without a progress or link that makes no sense', async () => {
+    const read = async (part: object, settings: object = {}) => {
+      const deps = makeDeps();
+      const host = createAnnexAppParityHost({ ...deps, getUpdateStatus: () => ({ ...deps.getUpdateStatus(), ...part }), getUpdateSettings: () => ({ ...deps.getUpdateSettings(), ...settings }) });
+      return (await host.readUpdateStatus(yes)).body as Record<string, unknown>;
+    };
+    for (const [downloadProgress, shown] of [[-1, 0], [101, 100], [NaN, 0], [42, 42]]) expect((await read({ downloadProgress })).downloadProgress).toBe(shown);
+    for (const [artifactUrl, shown] of [['http://example.com/a', 'http://example.com/a'], ['file:///etc/passwd', null], ['nonsense', null], ['', null], [null, null]]) expect((await read({ artifactUrl })).artifactUrl).toBe(shown);
+    expect(await read({ availableVersion: undefined, releaseNotes: 'token=sk-secret1234567890123456', releaseMessage: 'token=sk-secret1234567890123456', error: 'raw', errorCategory: undefined, applyAttempted: 1 }, { lastCheck: 5 })).toMatchObject({
+      availableVersion: null, releaseNotes: expect.not.stringContaining('sk-secret'), releaseMessage: expect.not.stringContaining('sk-secret'), error: APP_UPDATE_FAILURE_MESSAGES.check, applyAttempted: false, lastCheck: null,
+    });
+    expect(await read({ error: null, releaseNotes: null, releaseMessage: null })).toMatchObject({ error: null, releaseNotes: null, releaseMessage: null });
+    expect(await read({ errorCategory: undefined })).not.toHaveProperty('errorCategory');
   });
 });

@@ -2,7 +2,7 @@ import { Button } from '../../../components/Button';
 import { providerDescriptor } from '../../../../shared/providers/descriptors';
 import { useWelcomeTourStore } from '../welcomeTourStore';
 import { curve, type SceneContext } from '../scene-engine';
-import { AgentStack, Av, Ov, TourLink, Wire, pos } from '../stage-parts';
+import { AgentNode, Av, Ov, TourLink, Wire, pos } from '../stage-parts';
 import { openHelpLink, openSmartRoutingSettings } from '../tour-actions';
 import type { SceneDef } from './types';
 
@@ -76,7 +76,7 @@ function SmartRoutingStage() {
       {([['Orchestrator', 16], ['Difficulty', 196], ['CLI and plan', 330], ['Helpers', 534]] as const).map(([label, x]) => (
         <div key={label} className="lab" style={pos(x, 16)}>{label}</div>
       ))}
-      <AgentStack n="orch" x={16} y={46} w={150} ch="O" name="planner" status="Orchestrator" />
+      <AgentNode stacked n="orch" x={16} y={46} w={150} ch="O" name="planner" status="Orchestrator" />
       <div className="pc rv newc n-req" style={pos(16, 120, 150, { minHeight: 44 })} />
       {DIFFS.map(([k, label, y]) => <div key={k} className={`dp rv n-d${k}`} style={pos(196, y, 100)}>{label}</div>)}
       <div className="prov rv n-pa" style={pos(330, 46, 170)}>
@@ -129,11 +129,6 @@ function model(c: SceneContext, ms: number, card: 'a' | 'b', id: string, difficu
   c.at(ms, () => { const e = c.q(`.n-p${card}m`); if (e) e.textContent = `${difficulty === 'easy' ? 'Easy' : 'Hard'}: ${preset(id, difficulty)}`; });
 }
 
-function path(c: SceneContext, ms: number, selector: string): void {
-  c.on(ms, selector);
-  c.on(ms, selector, 'hot');
-}
-
 function play(c: SceneContext): void {
   const [a, b] = ((c.q('.n-root')?.getAttribute('data-pair') ?? 'claude-code codex-cli').split(' ') as [string, string]);
   const s = story([a, b]);
@@ -144,10 +139,10 @@ function play(c: SceneContext): void {
 
   // An easy job: both CLIs are considered, and one gets it.
   request(c, 400, 'Rename config keys', 'easy');
-  path(c, 800, '.n-rq-e');
+  c.hot(800, '.n-rq-e');
   c.on(1000, '.n-de', 'lit');
   c.pulse(800, curve(166, 142, 196, D.e), 'var(--wt-accent)', 350);
-  path(c, 1300, '.n-e-a, .n-e-b');
+  c.hot(1300, '.n-e-a, .n-e-b');
   model(c, 1500, 'a', a, 'easy');
   model(c, 1500, 'b', b, 'easy');
   c.caption(1500, '.n-why', readsPlan(b)
@@ -156,7 +151,7 @@ function play(c: SceneContext): void {
   c.on(2300, `.n-p${s.first}`, 'lit');
   c.off(2300, `.n-e-${other}`, 'hot');
   c.on(2300, `.n-e-${other}`, 'gone');
-  path(c, 2700, `.n-${s.first}-hp`);
+  c.hot(2700, `.n-${s.first}-hp`);
   c.pulse(2700, `M500 ${V[s.first]} L534 ${V[s.first]}`, 'var(--wt-accent)', 300);
   c.on(2950, '.n-hp-first');
 
@@ -178,14 +173,14 @@ function play(c: SceneContext): void {
 
   // A hard job: only the other CLI is left.
   request(c, 5300, 'Migrate the auth flow', 'hard');
-  path(c, 5700, '.n-rq-h');
+  c.hot(5700, '.n-rq-h');
   c.on(5900, '.n-dh', 'lit');
   c.pulse(5700, curve(166, 142, 196, D.h), 'var(--wt-accent)', 350);
-  path(c, 6200, `.n-h-${s.then}`);
+  c.hot(6200, `.n-h-${s.then}`);
   model(c, 6400, s.then, s.thenId, 'hard');
   c.caption(6400, '.n-why', `${thenName} takes it, with the model you mapped to hard.`);
   c.on(6900, `.n-p${s.then}`, 'lit');
-  path(c, 7300, `.n-${s.then}-hp`);
+  c.hot(7300, `.n-${s.then}-hp`);
   c.pulse(7300, `M500 ${V[s.then]} L534 ${V[s.then]}`, 'var(--wt-accent)', 300);
   c.on(7550, '.n-hp-then');
   c.caption(8800, '.n-why', 'Each helper keeps its CLI and model, even if the limits change later.');

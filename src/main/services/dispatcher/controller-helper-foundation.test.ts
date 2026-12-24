@@ -84,7 +84,7 @@ import {
 import { resetAppEventBus, onAppEvent, publishAppEvent, type AppEvent } from '../app-event-bus';
 import {
   knownAgent,
-  settleAgentDiffsForTests,
+  settleAgentDiffs,
   startAppEventSources,
   stopAppEventSources,
 } from '../app-event-sources';
@@ -101,7 +101,6 @@ import {
   getGlobalHelperCap,
   getSettings,
   saveAutoHelpers,
-  saveControllerHelperCap,
   saveCopilotAuto,
   savePresets,
   saveSettings,
@@ -367,7 +366,7 @@ describe('app-event-sources, core:usage, and dispatcher-usage for controller hel
       controllerHelper: true,
       targetProjectPath: repoDir,
     })).done;
-    await settleAgentDiffsForTests();
+    await settleAgentDiffs();
 
     expect(knownAgent(helper.id)).toMatchObject({
       projectPath: storePath,
@@ -420,7 +419,7 @@ describe('app-event-sources, core:usage, and dispatcher-usage for controller hel
 
     // Disposing publishes agent.deleted
     await disposeHelper(storePath, helper.id, { expectedParentId: CONTROLLER_ID });
-    await settleAgentDiffsForTests();
+    await settleAgentDiffs();
     expect(events.some((e) => e.type === 'agent.deleted' && e.agentId === helper.id)).toBe(true);
   });
 });
@@ -431,7 +430,7 @@ describe('controller-helper concurrency cap app setting (#4749 PR 1)', () => {
     expect(getControllerHelperCap()).toBe(DEFAULT_CONTROLLER_HELPER_CAP);
     expect(getSettings()).toEqual({ globalHelperCap: 20 });
 
-    await saveControllerHelperCap(3);
+    await saveSettings({ globalHelperCap: 20, controllerHelperCap: 3 });
     expect(getControllerHelperCap()).toBe(3);
 
     // Unrelated saves preserve the saved controllerHelperCap
@@ -444,9 +443,9 @@ describe('controller-helper concurrency cap app setting (#4749 PR 1)', () => {
     expect(getGlobalHelperCap()).toBe(12);
 
     // Invalid caps are rejected without changing disk
-    await expect(saveControllerHelperCap(0)).rejects.toThrow(/controllerHelperCap/);
-    await expect(saveControllerHelperCap(1.5)).rejects.toThrow(/controllerHelperCap/);
-    await expect(saveControllerHelperCap(101)).rejects.toThrow(/controllerHelperCap/);
+    await expect(saveSettings({ globalHelperCap: 12, controllerHelperCap: 0 })).rejects.toThrow(/controllerHelperCap/);
+    await expect(saveSettings({ globalHelperCap: 12, controllerHelperCap: 1.5 })).rejects.toThrow(/controllerHelperCap/);
+    await expect(saveSettings({ globalHelperCap: 12, controllerHelperCap: 101 })).rejects.toThrow(/controllerHelperCap/);
     expect(getControllerHelperCap()).toBe(3);
   });
 
@@ -456,8 +455,7 @@ describe('controller-helper concurrency cap app setting (#4749 PR 1)', () => {
     expect(refused).toMatchObject({ ok: false, reason: 'controller-cap' });
     if (refused.ok === false) expect(refused.message).toMatch(/3 of 3/);
 
-    await saveControllerHelperCap(1);
-    await saveSettings({ globalHelperCap: 10 });
+    await saveSettings({ globalHelperCap: 10, controllerHelperCap: 1 });
     setOrchestrationEnabled(CONTROLLER_ID, true, { crossProject: true, control: 'hands-off' });
 
     // Under cap before creating
@@ -533,7 +531,6 @@ describe('controller-helper Auto routing policy (#4749 PR 1)', () => {
     const easyPlan = await planControllerHelperStart({
       cli: 'auto',
       difficulty: 'medium',
-      orchestratorId: CONTROLLER_ID,
       orchestratorCli: 'claude-code',
     });
     expect(easyPlan.ok).toBe(true);
@@ -549,7 +546,6 @@ describe('controller-helper Auto routing policy (#4749 PR 1)', () => {
     const minNamed = await planControllerHelperStart({
       cli: 'claude-code',
       autoLevel: 'minimum',
-      orchestratorId: CONTROLLER_ID,
     });
     expect(minNamed.ok).toBe(true);
     if (minNamed.ok && minNamed.plan) {
@@ -561,7 +557,6 @@ describe('controller-helper Auto routing policy (#4749 PR 1)', () => {
     const maxNamed = await planControllerHelperStart({
       cli: 'claude-code',
       autoLevel: 'maximum',
-      orchestratorId: CONTROLLER_ID,
     });
     expect(maxNamed.ok).toBe(true);
     if (maxNamed.ok && maxNamed.plan) {
@@ -574,7 +569,6 @@ describe('controller-helper Auto routing policy (#4749 PR 1)', () => {
     const minAuto = await planControllerHelperStart({
       cli: 'auto',
       autoLevel: 'minimum',
-      orchestratorId: CONTROLLER_ID,
     });
     expect(minAuto.ok).toBe(true);
     if (!minAuto.ok || !minAuto.plan) throw new Error('expected minimum Auto plan');

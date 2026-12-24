@@ -20,6 +20,7 @@ import { assertNoCopilotTerminalHooksForChat } from '../../orchestrators/copilot
 import { randomUUID } from 'crypto';
 import * as path from 'path';
 import type { OrchestratorProvider } from '../../orchestrators';
+import { untilStartAborted } from '../../orchestrators/adapters/start-abort';
 import type { FreeAgentPermissionMode, DurableAgentConfig } from '../../../shared/types';
 import { accessFromLegacy } from '../../../shared/agent-access';
 import { providerDescriptor } from '../../../shared/providers/descriptors';
@@ -36,6 +37,8 @@ import { resolveAgentMcpServers } from '../agent-mcp-servers';
 import { touchSessionEntry } from '../agent-config';
 import { broadcastAgentExit } from '../agent-exit-broadcast';
 import { appLog } from '../log-service';
+import { errorText } from '../../../shared/error-text';
+import { logFailure } from '../log-failure';
 import { resolveLaunchRuntimePreference } from './launch-runtime-preference';
 import { isGraduatedFeatureOn } from '../experimental-settings';
 import { RICH_CHAT_CONTENT_FLAG } from '../../../shared/chat';
@@ -144,18 +147,14 @@ function driverLabel(driver: ChatDriver): string {
 
 /** Copilot has one chat driver, so a failed start opens the CLI view (#2868); say what to do next. */
 function copilotRecoveryHint(provider: string, driver?: ChatDriver['id'], failures = ''): string {
-  const protocolRecovery = providerDescriptor(provider)?.fixedChatDriver === 'copilot_sdk' && driver === 'copilot_sdk' ? copilotProtocolRecovery(failures) : undefined;
-  if (protocolRecovery) return `. ${protocolRecovery}`;
-  return providerDescriptor(provider)?.fixedChatDriver === 'copilot_sdk' && driver === 'copilot_sdk'
-    ? '. Copilot chat failed to start. Resolve the reported problem, then sleep and wake the agent to try chat again.'
-    : '';
+  if (providerDescriptor(provider)?.fixedChatDriver !== 'copilot_sdk' || driver !== 'copilot_sdk') return '';
+  return `. ${copilotProtocolRecovery(failures) ?? 'Copilot chat failed to start. Resolve the reported problem, then sleep and wake the agent to try chat again.'}`;
 }
 
 /**
  * Drivers to try for a provider, in fallback order: the preferred one (or the
  * provider default), then the provider's other drivers in registration order.
- * For Claude that is Agent SDK, then stream-json; the terminal comes last. An
- * opt-in driver only appears when it is the preferred one.
+ * The terminal comes last.
  */
 export function chatDriverCandidates(provider: string, preferred?: ChatDriver['id']): ChatDriver[] {
   // Copilot has one chat driver; when it fails the agent opens in the CLI view.
@@ -166,7 +165,7 @@ export function chatDriverCandidates(provider: string, preferred?: ChatDriver['i
   }
   const first = resolveChatDriver(provider, preferred);
   if (!first) return [];
-  return [first, ...listChatDrivers().filter((d) => d.provider === provider && d !== first && !d.optIn)];
+  return [first, ...listChatDrivers().filter((d) => d.provider === provider && d !== first)];
 }
 
 export { isLoginRequiredError };
@@ -447,9 +446,7 @@ export async function tryStartChatAgent(
   try {
     binaryPath = provider.getBinaryPath();
   } catch (err) {
-    appLog('core:chat', 'warn', 'CLI binary not found for chat; using the terminal', {
-      meta: { agentId: params.agentId, provider: provider.id, error: err instanceof Error ? err.message : String(err) },
-    });
+    logFailure('core:chat', 'CLI binary not found for chat; using the terminal', err, { agentId: params.agentId, provider: provider.id });
     recordBreadcrumb('error', `chat.binary_missing.${codePart(provider.id)}`);
     facts.reason = 'binary_missing';
     if (params.installation || chatFailsExplicitly(provider.id)) {
@@ -492,30 +489,14 @@ export async function tryStartChatAgent(
   } finally { finishProviderAttempt(params.agentId, recoveryAttempt); }
 }
 
-/**
- * Wait for `pending` unless `signal` aborts first, which rejects with
- * ChatStartCancelledError. The abort listener is removed either way. It only
- * stops waiting: what `pending` waits on carries on, and a late result is
- * ignored.
- */
+/** Wait for `pending` unless `signal` aborts first, which rejects with ChatStartCancelledError. It only stops waiting. */
 export function untilCancelled<T>(pending: Promise<T>, signal: AbortSignal): Promise<T> {
-  return new Promise<T>((resolve, reject) => {
-    const onAbort = () => {
-      signal.removeEventListener('abort', onAbort);
-      reject(new ChatStartCancelledError());
-    };
-    if (signal.aborted) {
-      // Its outcome no longer matters, and a rejection of it isn't left unhandled here.
-      pending.catch((): undefined => undefined);
-      reject(new ChatStartCancelledError());
-      return;
-    }
-    signal.addEventListener('abort', onAbort);
-    pending.then(
-      (value) => { signal.removeEventListener('abort', onAbort); resolve(value); },
-      (err: unknown) => { signal.removeEventListener('abort', onAbort); reject(err); },
-    );
-  });
+  if (signal.aborted) {
+    // A start already cancelled stays cancelled, even when `pending` has settled; its failure isn't left unhandled.
+    pending.catch((): undefined => undefined);
+    return Promise.reject(new ChatStartCancelledError());
+  }
+  return untilStartAborted(pending, signal, () => {}, () => new ChatStartCancelledError());
 }
 
 /** Exactly the environment passed to both a launch probe and session start. */
@@ -706,23 +687,13 @@ async function runChatStart(
       if (params.strictManagedMcp && mcpPort <= 0) throw new MobileControlError('managed_mcp_unavailable');
       if (injectFile) await injectClubhouseMcp(params.cwd, params.agentId, mcpPort, provider.conventions);
     } catch (err) {
-      if (err instanceof ChatStartCancelledError || err instanceof RemoteManagementAuthorityError || err instanceof MobileControlError) {
-        if (err instanceof MobileControlError && injectFile) configPipeline.restoreForAgent(params.agentId);
-        throw err;
-      }
       // Antigravity refused its config (#3793): starting would run an unintended MCP setup.
-      if (err instanceof AntigravityMcpConfigError) throw err;
-      if (params.strictManagedMcp) {
+      if (err instanceof ChatStartCancelledError || err instanceof RemoteManagementAuthorityError || err instanceof AntigravityMcpConfigError) throw err;
+      if (err instanceof MobileControlError || params.strictManagedMcp) {
         if (injectFile) configPipeline.restoreForAgent(params.agentId);
-        throw new MobileControlError('managed_mcp_unavailable');
+        throw err instanceof MobileControlError ? err : new MobileControlError('managed_mcp_unavailable');
       }
-      appLog('core:mcp', 'warn', 'MCP bridge injection skipped for chat agent', {
-        meta: { agentId: params.agentId, error: err instanceof Error ? err.message : String(err) },
-      });
-    }
-    if (params.strictManagedMcp && mcpPort <= 0) {
-      if (injectFile) configPipeline.restoreForAgent(params.agentId);
-      throw new MobileControlError('managed_mcp_unavailable');
+      logFailure('core:mcp', 'MCP bridge injection skipped for chat agent', err, { agentId: params.agentId });
     }
     const mcpServers = {
       ...configuredServers,
@@ -779,9 +750,7 @@ async function runChatStart(
       };
       // Tracked so quit and update wait for it before the final config flush (#2053).
       trackSessionCapture(params.agentId, outsideRemoteManagementCall(() => touchSessionEntry(params.projectPath, params.agentId, id, provider.id)).then(() => captured('captured'), (err) => {
-        appLog('core:chat', 'warn', 'Failed to persist native session id', {
-          meta: { agentId: params.agentId, error: err instanceof Error ? err.message : String(err) },
-        });
+        logFailure('core:chat', 'Failed to persist native session id', err, { agentId: params.agentId });
         noteSessionCaptureFailure(params.agentId);
         captured('persist_failed');
       }));
@@ -942,37 +911,29 @@ async function runChatStart(
       return { ok: true };
     } catch (err) {
       stopIdleWatch();
-      const cleanupGuardFailure = async () => {
+      // Killed or replaced mid-start.
+      const cancelled = signal.aborted || runtime.wasStopped;
+      // stop() already ended a killed one the usual way. A replaced or failed one is
+      // closed here without firing onEnded: another start or a fallback reuses this
+      // agent id, and a late untrack/exit broadcast would hit it.
+      if (!cancelled || !start.confirmRestartExit) {
+        await runtime.abandon();
+        unregisterChatRuntime(params.agentId, runtime);
+      }
+      if (guardFailed) {
         start.prepared = false;
         agentRegistry.setRuntime(params.agentId, 'pty');
         await configPipeline.restoreForAgent(params.agentId);
         if (!sessionStarted) {
           for (const notice of prepared.nextStartNotices) noteNextStartNotice(params.agentId, notice);
         }
-      };
-      if (signal.aborted || runtime.wasStopped) {
-        // Killed or replaced mid-start. stop() already ended it the usual way;
-        // a replaced start is abandoned here, without onEnded.
-        if (!start.confirmRestartExit) {
-          await runtime.abandon();
-          unregisterChatRuntime(params.agentId, runtime);
-        }
-        if (guardFailed) {
-          await cleanupGuardFailure();
-          throw err;
-        }
+        throw err;
+      }
+      if (cancelled) {
         if ((err as { code?: unknown })?.code === 'chat_input_outcome_unknown') throw err;
         throw new ChatStartCancelledError();
       }
-      // Close the chat CLI without firing onEnded: a fallback reuses this
-      // agent id, and a late untrack/exit broadcast would hit it.
-      await runtime.abandon();
-      unregisterChatRuntime(params.agentId, runtime);
-      if (guardFailed) {
-        await cleanupGuardFailure();
-        throw err;
-      }
-      const message = err instanceof Error ? err.message : String(err);
+      const message = errorText(err);
       appLog('core:chat', 'warn', 'Chat start failed', { meta: { agentId: params.agentId, driver: driver.id, error: new LogRedactor([], [params.mission ?? '', params.systemPrompt ?? '']).text(message), sessionStarted } });
       recordBreadcrumb('error', `chat.start_failed.${codePart(driver.id)}`);
       const code = errorCodeOf(err);

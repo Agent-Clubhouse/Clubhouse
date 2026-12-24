@@ -3,7 +3,7 @@ import { useEffect } from 'react';
 import { runUnguarded } from '../../../stores/navigationGuard';
 import { useAgentStore } from '../../../stores/agentStore';
 import { AGENT_SETTINGS_PAGES, useAgentSettingsPages, type AgentSettingsPage } from '../agentSettingsPages';
-import { joinNames } from './joinNames';
+import { joinNames } from '../../../../shared/join-names';
 
 /** Asks before leaving settings with unsaved edits, then goes where the person was going. */
 export function LeaveSettingsDialog({ dirtyPages }: { dirtyPages: AgentSettingsPage[] }) {

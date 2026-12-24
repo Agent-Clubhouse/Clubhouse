@@ -66,7 +66,7 @@ import { prepareWorkAfterInactivity } from '../../dispatcher/dispatcher-idle-con
 import { freezeDispatcherAdmissions, holdDispatcherUntilRestart, noteDispatcherProcessStopped } from './dispatcher-delivery-hold';
 import { IPC } from '../../../../shared/ipc-channels';
 import { registerAgentTools } from './agent-tools';
-import { mcpAdapter } from '../mcp-adapter';
+import * as toolRegistry from '../tool-registry';
 import {
   wakeDispatcher, deliverToDispatcher, dispatcherInboxId, holdDispatcherDeliveries, isDispatcherTarget, sleepingDispatcherHint, _resetDispatcherDeliveryForTesting,
   type DispatcherDeliveryRequest,
@@ -136,7 +136,7 @@ describe('messages to the Dispatcher (#3037)', () => {
       const captured = new Promise<StepContext>((resolve) => { capture = resolve; });
       const engine = new ActionsEngine({
         clock: { now: () => now, setTimeout: (fn) => { tick = fn; return 0; }, clearTimeout: () => {} },
-        storage: { load: () => ({ actions: [], state: { nextAt: {}, waits: [] } }), saveActions: () => {}, saveState: () => {} },
+        storage: { load: () => ({ actions: [], state: { nextAt: {}, waits: [] } }), save: () => {}, saveState: () => {} },
         history: { put: () => {}, list: () => [] },
         facts: {
           agentExists: () => true, isRunning: () => true, isWaiting: () => waiting,
@@ -721,11 +721,11 @@ describe('messages to the Dispatcher (#3037)', () => {
   });
 
   it('an agent send_message command wakes the sleeping controller and delivers its tagged message (#3465)', async () => {
-    const commands = vi.spyOn(mcpAdapter, 'registerMcpCommand').mockImplementation(() => {});
+    const commands = vi.spyOn(toolRegistry, 'registerToolTemplate').mockImplementation(() => {});
     registerAgentTools();
-    const sendMessage = commands.mock.calls.find(([command]) => command.id === 'agent.sendMessage')![0];
+    const [, , , sendMessage] = commands.mock.calls.find(([, nameSuffix]) => nameSuffix === 'send_message')!;
     mocks.getDurableConfig.mockResolvedValue({ id: 'disp', name: 'Dispatcher', orchestrator: 'claude-code', freeAgentMode: true });
-    const result = await sendMessage.handler('disp', 'sender', { message: 'cold launch message', task_id: 'cold1' });
+    const result = await sendMessage('disp', 'sender', { message: 'cold launch message', task_id: 'cold1' });
     expect(result.isError).toBeFalsy();
     expect(result.content[0]).toMatchObject({ type: 'text', text: expect.stringContaining('was asleep and was woken to take it') });
     expect(system.spawnAgent).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({

@@ -1,11 +1,11 @@
 import { useUIStore } from '../../stores/uiStore';
+import { openSettingsPage } from '../../stores/openSettingsPage';
 import { useChromeStore } from '../../chrome/chromeStore';
 import { requestLeaveAgentSettings } from '../agents/agentSettingsPages';
 import { useDispatcherStore, visibleDispatcherAgentId } from './dispatcherStore';
 import { useDispatcherDebugStore, type DispatcherDebugTarget } from './dispatcherDebug';
 import { useRemoteDispatcherSelection } from './remoteDispatcherSelection';
 import { useDispatcherHelpersStore } from './dispatcherHelpers';
-import { requestScribeSettingsFocus } from '../scribe/useScribeOverview';
 
 /**
  * Opening and closing the Dispatcher's view (#2538). The view is a uiStore
@@ -77,24 +77,12 @@ export function openDispatcherSetup(): void {
 export function openDispatcherSettings(): void {
   if (openInMainWindow('dispatcher-settings')) return;
   closeDispatcher();
-  const ui = useUIStore.getState();
-  ui.setSettingsContext('app');
-  ui.setSettingsSubPage('dispatcher');
-  if (ui.explorerTab !== 'settings') ui.toggleSettings();
-}
-
-/** Settings > Dispatcher scrolled to the Scribe section (#4756). */
-export function openDispatcherScribeSettings(): void {
-  requestScribeSettingsFocus();
-  openDispatcherSettings();
+  openSettingsPage('dispatcher');
 }
 
 /** "Set up Auto" (#3045): Settings > Smart selection (#3186), where the Auto mapping is chosen per provider. */
 export function openAutoSettings(): void {
   if (openInMainWindow('auto-settings')) return;
   closeDispatcher();
-  const ui = useUIStore.getState();
-  ui.setSettingsContext('app');
-  ui.setSettingsSubPage('smart-selection');
-  if (ui.explorerTab !== 'settings') ui.toggleSettings();
+  openSettingsPage('smart-selection');
 }

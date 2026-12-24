@@ -1,4 +1,4 @@
-import { app, webContents, type WebContents, type WebFrameMain, type WebPreferences, type Session } from 'electron';
+import { app, webContents, type ProcessMetric, type WebContents, type WebFrameMain, type WebPreferences, type Session } from 'electron';
 import { randomUUID } from 'crypto';
 import { setMaxListeners } from 'events';
 import { HtmlPreviewSessions, type HtmlPreviewSlot } from './html-preview-sessions';
@@ -36,7 +36,6 @@ interface View {
   guest?: WebContents;
   proxy: HtmlPreviewProxy;
   port: number;
-  proxyToken: string;
   navigationCredit: string | null;
   openedAt: number;
   probeAt?: number;
@@ -103,6 +102,14 @@ export function htmlPreviewArguments(inherited: string, additional: readonly str
   const preserved = settings.filter((setting) => setting && setting.split('=')[0].trim() !== 'dnsPrefetchingEnabled');
   return [...args, '--blink-settings=' + [...preserved, 'dnsPrefetchingEnabled=false'].join(',')];
 }
+/** Why this reading ends the view, if it does. */
+const overBudget = (view: View, metric: ProcessMetric, now: number) => view.budget.sample({
+  pid: metric.pid,
+  ownerPid: view.ownerPid,
+  cpuSeconds: metric.cpu.cumulativeCPUUsage,
+  memoryKiB: metric.memory?.workingSetSize,
+  now,
+});
 function stopResources(view: View): void {
   view.resources.abort();
   view.resources = new AbortController();
@@ -172,13 +179,7 @@ function startSampler(): void {
       }
       const metric = metrics.find((metric) => metric.pid === guest.getOSProcessId());
       if (metric) {
-        const failure = view.budget.sample({
-          pid: metric.pid,
-          ownerPid: view.ownerPid,
-          cpuSeconds: metric.cpu.cumulativeCPUUsage,
-          memoryKiB: metric.memory?.workingSetSize,
-          now,
-        });
+        const failure = overBudget(view, metric, now);
         if (failure) {
           retire(view, failure);
           continue;
@@ -192,12 +193,11 @@ function startSampler(): void {
       if (view.probeAt !== undefined) {
         if (now - view.probeAt > LIMIT.hangMs) retire(view, 'HTML Preview stopped responding and was closed.');
       } else {
-        const began = now;
-        view.probeAt = began;
+        view.probeAt = now;
         // Constant internal liveness probe, not a page/Browser execution API.
         void guest.executeJavaScript('void 0').then(
           () => {
-            if (view.probeAt === began) view.probeAt = undefined;
+            if (view.probeAt === now) view.probeAt = undefined;
           },
           () => {
             if (view.state !== 'unavailable') retire(view, 'HTML Preview is no longer available.');
@@ -220,14 +220,7 @@ function requestAllowed(view: View, details: Electron.OnBeforeRequestListenerDet
     view.navigationCredit = null;
     return true;
   }
-  if (
-    details.resourceType === 'subFrame' ||
-    details.resourceType === 'webSocket' ||
-    details.resourceType === 'ping' ||
-    details.resourceType === 'object' ||
-    details.resourceType === 'cspReport'
-  )
-    return false;
+  if (['subFrame', 'webSocket', 'ping', 'object', 'cspReport'].includes(details.resourceType)) return false;
   if (details.url.startsWith('data:') || details.url.startsWith('blob:'))
     return ['image', 'font', 'media'].includes(details.resourceType);
   if (!view.remote || !htmlPreviewNetworkUrl(details.url) || details.url.startsWith(view.base)) return false;
@@ -306,26 +299,15 @@ export async function openHtmlPreview(owner: WebContents, input: HtmlPreviewOpen
     const slot = sessions.acquire();
     acquiredSlot = slot;
     const id = randomUUID(),
-      partition = slot.partition,
       base = `https://${id}.html-preview.invalid/`;
-    const remembered = htmlRememberedChoice(scope),
-      ses = slot.session;
-    const view = {} as View;
-    const proxyToken = randomUUID();
-    const proxy = new HtmlPreviewProxy(
-      {
-        allowed: () => live(view) && view.remote && view.state !== 'unavailable',
-        exceeded: () => retire(view, 'HTML Preview exceeded its network budget.'),
-      },
-      proxyToken,
-    );
-    Object.assign(view, {
+    const remembered = htmlRememberedChoice(scope);
+    const view: View = {
       id,
       owner,
       ownerFrame,
       ownerPid,
-      partition,
-      session: ses,
+      partition: slot.partition,
+      session: slot.session,
       slot,
       base,
       bootstrap: base + 'bootstrap',
@@ -335,8 +317,11 @@ export async function openHtmlPreview(owner: WebContents, input: HtmlPreviewOpen
       remembered,
       remote: !!remembered,
       state: 'starting',
-      proxy,
-      proxyToken,
+      proxy: new HtmlPreviewProxy({
+        allowed: () => live(view) && view.remote && view.state !== 'unavailable',
+        exceeded: () => retire(view, 'HTML Preview exceeded its network budget.'),
+      }, randomUUID()),
+      port: 0,
       navigationCredit: base + 'bootstrap',
       openedAt: Date.now(),
       budget: new HtmlPreviewBudget(),
@@ -345,14 +330,14 @@ export async function openHtmlPreview(owner: WebContents, input: HtmlPreviewOpen
       requestCount: 0,
       attached: false,
       disposed: false,
-    });
+    };
     setMaxListeners(32, view.resources.signal);
     try {
-      view.port = await proxy.start();
+      view.port = await view.proxy.start();
       await setupSession(view);
     } catch {
       // telemetry-exempt: private HTML/source/identity errors are represented by bounded UI reasons.
-      proxy.close();
+      view.proxy.close();
       throw new Error('An isolated HTML Preview session could not be created. Source remains available.');
     }
     views.set(id, view);
@@ -506,20 +491,15 @@ export function attachHtmlPreview(owner: WebContents, guest: WebContents): boole
         return;
       }
       // The inert bootstrap is the only document until isolation and independent budgets are live.
-      let metric = app.getAppMetrics().find((metric) => metric.pid === guest.getOSProcessId());
+      const measured = () => app.getAppMetrics().find((metric) => metric.pid === guest.getOSProcessId());
+      let metric = measured();
       for (let attempt = 0; !metric && attempt < 10 && live(view) && !view.reason; attempt++) {
         await new Promise((resolve) => setTimeout(resolve, 100));
-        metric = app.getAppMetrics().find((metric) => metric.pid === guest.getOSProcessId());
+        metric = measured();
       }
       if (!live(view) || view.reason) return;
       const failure = metric
-        ? view.budget.sample({
-            pid: metric.pid,
-            ownerPid: view.ownerPid,
-            cpuSeconds: metric.cpu.cumulativeCPUUsage,
-            memoryKiB: metric.memory?.workingSetSize,
-            now: Date.now(),
-          })
+        ? overBudget(view, metric, Date.now())
         : 'HTML Preview resource limits are unavailable on this host.';
       if (failure) {
         retire(view, failure);

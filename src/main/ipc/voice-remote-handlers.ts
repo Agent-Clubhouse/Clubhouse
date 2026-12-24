@@ -6,25 +6,28 @@
  *   the other computer. The answer is the SDP answer, a session id and when it
  *   expires, or a code: never a key.
  * - Each call belongs to the window that started it. Only that window can hang
- *   it up, restart or resume it, and only it hears the call's events. Its
+ *   it up or resume it, and only it hears the call's events. Its
  *   page going away (closed, reloaded, navigated, or its renderer gone) hangs
  *   up.
  */
-import { ipcMain, type WebContents } from 'electron';
+import type { WebContents } from 'electron';
 import { IPC } from '../../shared/ipc-channels';
 import { isVoiceMediaOffer, type VoiceMediaOffer } from '../../shared/voice';
-import type { RemoteVoiceAvailabilityResult, RemoteVoiceRestartResult, RemoteVoiceStartResult, RemoteVoiceEventNotice } from '../../shared/voice-remote';
+import type { RemoteVoiceAvailabilityResult, RemoteVoiceStartResult, RemoteVoiceEventNotice } from '../../shared/voice-remote';
 import type { RemoteVoiceCaller, RemoteVoiceDeps } from '../services/annex-voice-remote';
 import { loadRemoteVoice, loadVoiceDisclosure } from '../services/voice-loaders';
 import { appLog } from '../services/log-service';
-import { objectArg, stringArg, withHostValidatedArgs } from './validation';
+import { objectArg, stringArg } from './validation';
+import { handle, handleWithEvent } from './handle';
+import { watchPageLeave } from './voice-page-leave';
 
 let caller: RemoteVoiceCaller | null = null;
 /** A page claim stays invalid after navigation, even if its window starts again. */
 interface OwnerPage { sender: WebContents; left: boolean }
 const owners = new Map<number, OwnerPage>();
 
-function offerArg() {
+/** The media offer a window makes for a call. */
+export function voiceOfferArg() {
   return objectArg<VoiceMediaOffer>({
     validate: (value, argName) => {
       if (!isVoiceMediaOffer(value)) throw new Error(`${argName} must be a WebRTC media offer`);
@@ -42,7 +45,6 @@ async function productionDeps(): Promise<RemoteVoiceDeps> {
     peerState: annex.remoteVoicePeerState,
     isVoiceEnabled,
     isDisclosureAccepted: isVoiceDisclosureAccepted,
-    supportsPut: false,
     sendFrame: annex.sendRemoteVoiceFrame,
     log: (level, msg, meta) => appLog('voice:remote', level, msg, { meta }),
   };
@@ -75,45 +77,18 @@ function watchOwner(sender: WebContents): OwnerPage {
   if (current) return current;
   const page: OwnerPage = { sender, left: false };
   owners.set(id, page);
-  const leave = (): void => {
-    if (page.left) return;
+  watchPageLeave(sender, () => {
     page.left = true;
-    sender.removeListener('destroyed', leave);
-    sender.removeListener('render-process-gone', leave);
-    sender.removeListener('did-start-navigation', onNavigate);
     owners.delete(id);
     void caller?.ownerGone(id);
-  };
-  const onNavigate = (details: unknown, _url?: unknown, legacyInPlace?: unknown, legacyMainFrame?: unknown): void => {
-    const d = (details ?? {}) as { isMainFrame?: unknown; isSameDocument?: unknown };
-    const mainFrame = typeof d.isMainFrame === 'boolean' ? d.isMainFrame : legacyMainFrame === true;
-    const sameDocument = typeof d.isSameDocument === 'boolean' ? d.isSameDocument : legacyInPlace === true;
-    if (mainFrame && !sameDocument) leave();
-  };
-  if (sender.isDestroyed()) { leave(); return page; }
-  sender.once('destroyed', leave);
-  sender.once('render-process-gone', leave);
-  sender.on('did-start-navigation', onNavigate);
+  });
   return page;
 }
 
-/**
- * The one paired-call caller, for a group call's remote legs (#5189). The same
- * instance windows use, so the paired event stream reaches both. A group leg
- * is owned by GROUP_REMOTE_OWNER, which is never a window: no window hears its
- * events, and no window's page leaving hangs it up.
- */
-export function sharedRemoteVoiceCaller(): Promise<RemoteVoiceCaller> {
-  return getCaller();
-}
-
-/** The owner of a group call's remote legs: not a webContents id (those are positive). */
-export const GROUP_REMOTE_OWNER = -1;
-
 export function registerVoiceRemoteHandlers(injectedCaller?: RemoteVoiceCaller): void {
   if (injectedCaller) { caller = injectedCaller; wire(caller); }
-  ipcMain.handle(IPC.VOICE_REMOTE.START, withHostValidatedArgs(
-    [stringArg({ maxLength: 256 }), offerArg(), stringArg({ maxLength: 128, optional: true })],
+  handleWithEvent(IPC.VOICE_REMOTE.START,
+    [stringArg({ maxLength: 256 }), voiceOfferArg(), stringArg({ maxLength: 128, optional: true })],
     async (event, machine, offer, resumeOf): Promise<RemoteVoiceStartResult> => {
       const sender = event.sender;
       // Capture the starting page before the first await, including lazy setup.
@@ -127,33 +102,16 @@ export function registerVoiceRemoteHandlers(injectedCaller?: RemoteVoiceCaller):
         return { ok: false, code: 'cancelled' };
       }
       return result;
-    },
-    IPC.VOICE_REMOTE.START,
-  ));
-  ipcMain.handle(IPC.VOICE_REMOTE.AVAILABILITY, withHostValidatedArgs(
+    });
+  handle(IPC.VOICE_REMOTE.AVAILABILITY,
     [stringArg({ maxLength: 256 })],
-    async (_event, machine): Promise<RemoteVoiceAvailabilityResult> => (await getCaller()).availability(machine),
-    IPC.VOICE_REMOTE.AVAILABILITY,
-  ));
-  ipcMain.handle(IPC.VOICE_REMOTE.STOP, withHostValidatedArgs(
-    [stringArg({ maxLength: 128 })],
-    async (event, sessionId): Promise<void> => {
-      await (await getCaller()).stop(event.sender.id, sessionId);
-    },
-    IPC.VOICE_REMOTE.STOP,
-  ));
-  ipcMain.handle(IPC.VOICE_REMOTE.PLAYBACK_DRAINED, withHostValidatedArgs(
-    [stringArg({ maxLength: 128 })],
-    async (event, sessionId): Promise<void> => {
-      (await getCaller()).playbackDrained(event.sender.id, sessionId);
-    },
-    IPC.VOICE_REMOTE.PLAYBACK_DRAINED,
-  ));
-  ipcMain.handle(IPC.VOICE_REMOTE.RESTART, withHostValidatedArgs(
-    [stringArg({ maxLength: 128 }), offerArg()],
-    async (event, sessionId, offer): Promise<RemoteVoiceRestartResult> => (await getCaller()).restart(event.sender.id, sessionId, offer.offerSdp),
-    IPC.VOICE_REMOTE.RESTART,
-  ));
+    async (machine): Promise<RemoteVoiceAvailabilityResult> => (await getCaller()).availability(machine));
+  handleWithEvent(IPC.VOICE_REMOTE.STOP, [stringArg({ maxLength: 128 })], async (event, sessionId): Promise<void> => {
+    await (await getCaller()).stop(event.sender.id, sessionId);
+  });
+  handleWithEvent(IPC.VOICE_REMOTE.PLAYBACK_DRAINED, [stringArg({ maxLength: 128 })], async (event, sessionId): Promise<void> => {
+    (await getCaller()).playbackDrained(event.sender.id, sessionId);
+  });
 }
 
 /** For tests. */

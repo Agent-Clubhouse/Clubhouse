@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { createReplicaDisk, createReplicaStore } from './replica-store';
+import { createGuardedDisk, createReplicaDisk, createReplicaStore } from './replica-store';
 
 const settings = vi.hoisted(() => ({ create: vi.fn() }));
 vi.mock('./settings-store', () => ({ createSettingsStore: settings.create }));
@@ -130,6 +130,16 @@ describe('shared replica disk adapter', () => {
     expect(JSON.stringify(disk.read())).toBe(raw);
     await expect(disk.save(saved, () => current)).rejects.toThrow('Pairing changed');
     expect(persisted).toEqual([]);
+  });
+
+  it('hands a guarded save its own precondition unchanged', async () => {
+    const saved: Saved = { version: 1, records: [], migrated: [] };
+    const save = vi.fn(async () => {});
+    settings.create.mockImplementationOnce(() => ({ get: () => saved, save }));
+    const disk = createGuardedDisk<Saved>('unchanged.json', saved, (value) => value as unknown as Saved, 'Unreadable');
+    const precondition = { prepare: async () => {}, check: () => {} };
+    await disk.save(saved, precondition);
+    expect(save).toHaveBeenCalledExactlyOnceWith(saved, precondition);
   });
 
   it('preserves atomic options and refuses corruption while accepting missing files', () => {

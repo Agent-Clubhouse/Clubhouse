@@ -1,23 +1,17 @@
 import { providerSessionHistory } from '../../../shared/providers/descriptors';
 import { ANTIGRAVITY_CLI_TRANSCRIPT_UNAVAILABLE } from './antigravity-transcript';
-import { useState, useEffect, useCallback, useRef, RefObject } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import { DISPATCHER_CONTROLLER_NAME } from '../../../shared/dispatcher-name';
 import { useDispatcherStore } from '../dispatcher/dispatcherStore';
 import { Modal } from '../../components/Modal';
 import { Button } from '../../components/Button';
 import { Spinner } from '../../components/Spinner';
 import { inputClass } from './agentSettingsUi';
+import { formatAgo } from './states/format';
+import type { SessionListEntry } from '../../../shared/types';
+import { errorText } from '../../../shared/error-text';
 
 const RECENT_COUNT = 5;
-
-interface SessionEntry {
-  sessionId: string;
-  startedAt: string;
-  lastActiveAt: string;
-  friendlyName?: string;
-  /** It kept failing every turn (#3240): choosing it starts a new session instead. */
-  blocked?: boolean;
-}
 
 export interface SessionPickerRemoteTarget {
   satelliteId: string;
@@ -34,38 +28,19 @@ interface SessionPickerDialogProps {
   onClose: () => void;
 }
 
-function formatRelativeTime(dateStr: string): string {
-  const date = new Date(dateStr);
-  const now = Date.now();
-  const diffMs = now - date.getTime();
-  const diffMin = Math.floor(diffMs / 60_000);
-  const diffHr = Math.floor(diffMs / 3_600_000);
-  const diffDay = Math.floor(diffMs / 86_400_000);
+/** Outside the row, so it runs when the field appears and not on every key. */
+const focusField = (field: HTMLInputElement | null) => { field?.focus(); };
 
-  if (diffMin < 1) return 'just now';
-  if (diffMin < 60) return `${diffMin}m ago`;
-  if (diffHr < 24) return `${diffHr}h ago`;
-  if (diffDay < 7) return `${diffDay}d ago`;
-  return date.toLocaleDateString();
-}
-
-function SessionRow({
-  session, displayTitle, idx, isLatest, editingId, editValue, editInputRef,
-  setEditValue, handleRename, setEditingId, startEditing, onResume, canRename, busy, selected,
-}: {
-  session: SessionEntry;
+function SessionRow({ session, displayTitle, idx, editValue, onEdit, onRename, onResume, busy, selected }: {
+  session: SessionListEntry;
   displayTitle?: string;
   idx: number;
-  isLatest: boolean;
-  editingId: string | null;
-  editValue: string;
-  editInputRef: RefObject<HTMLInputElement | null>;
-  setEditValue: (v: string) => void;
-  handleRename: (sessionId: string) => void;
-  setEditingId: (id: string | null) => void;
-  startEditing: (session: SessionEntry) => void;
-  onResume: (sessionId: string) => void;
-  canRename: boolean;
+  /** The name being typed, while this session is being renamed. */
+  editValue: string | undefined;
+  /** Null stops renaming. */
+  onEdit: (value: string | null) => void;
+  onRename: () => void;
+  onResume: () => void;
   busy: boolean;
   selected: boolean;
 }) {
@@ -77,20 +52,20 @@ function SessionRow({
       className={`flex items-center gap-3 px-3 py-2 rounded-lg hover:bg-surface-1 group transition-colors ${selected ? 'bg-surface-1' : ''}`}
     >
       <div className="flex-1 min-w-0">
-        {editingId === session.sessionId ? (
+        {editValue !== undefined ? (
           <form
-            onSubmit={(e) => { e.preventDefault(); handleRename(session.sessionId); }}
+            onSubmit={(e) => { e.preventDefault(); onRename(); }}
             className="flex items-center gap-2"
           >
             <input
-              ref={editInputRef}
+              ref={focusField}
               type="text"
               value={editValue}
-              onChange={(e) => setEditValue(e.target.value)}
+              onChange={(e) => onEdit(e.target.value)}
               placeholder="Enter a name..."
               className="flex-1 bg-surface-1 border border-surface-2 rounded px-2 py-1 text-xs text-ctp-text focus-ring"
-              onBlur={() => handleRename(session.sessionId)}
-              onKeyDown={(e) => { if (e.key === 'Escape') { e.preventDefault(); setEditingId(null); } }}
+              onBlur={onRename}
+              onKeyDown={(e) => { if (e.key === 'Escape') { e.preventDefault(); onEdit(null); } }}
             />
           </form>
         ) : (
@@ -99,14 +74,14 @@ function SessionRow({
               <span className="text-sm text-ctp-text truncate">
                 {displayTitle ?? (session.friendlyName || `Session ${session.sessionId.slice(0, 8)}`)}
               </span>
-              {isLatest && (
+              {idx === 0 && (
                 <span className="text-xs px-1.5 py-0.5 rounded-full bg-ctp-accent/20 text-ctp-accent shrink-0">
                   latest
                 </span>
               )}
             </div>
             <div className="text-xs text-ctp-subtext0 mt-0.5">
-              {formatRelativeTime(session.lastActiveAt)}
+              {formatAgo(Date.parse(session.lastActiveAt))}
               <span className="mx-1 opacity-50">·</span>
               <span className="font-mono opacity-60">{session.sessionId.slice(0, 12)}...</span>
               {session.blocked && (
@@ -120,21 +95,21 @@ function SessionRow({
         )}
       </div>
 
-      {editingId !== session.sessionId && (
+      {editValue === undefined && (
         <div className="flex items-center gap-1 opacity-0 group-hover:opacity-100 transition-opacity shrink-0">
-          {canRename && <button
+          <button
             disabled={busy}
-            onClick={() => startEditing(session)}
+            onClick={() => onEdit(session.friendlyName || '')}
             title="Rename"
             className="p-1 rounded text-ctp-subtext0 hover:text-ctp-text hover:bg-surface-2 cursor-pointer transition-colors"
           >
             <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
               <path d="M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z" />
             </svg>
-          </button>}
+          </button>
           <button
             disabled={busy}
-            onClick={() => onResume(session.sessionId)}
+            onClick={onResume}
             data-testid={`resume-session-${idx}`}
             title={session.blocked ? 'This session kept failing, so a new session starts instead' : undefined}
             className="px-2.5 py-1 text-xs rounded bg-ctp-accent text-ctp-on-accent hover:bg-ctp-accent/80 cursor-pointer transition-colors font-medium"
@@ -149,10 +124,9 @@ function SessionRow({
 
 export function SessionPickerDialog({ agentId, projectPath = '', orchestrator, remoteTarget, onResume, onClose }: SessionPickerDialogProps) {
   const controller = useDispatcherStore((s) => !remoteTarget && s.state?.agentId === agentId);
-  const [sessions, setSessions] = useState<SessionEntry[]>([]);
+  const [sessions, setSessions] = useState<SessionListEntry[]>([]);
   const [loading, setLoading] = useState(true);
-  const [editingId, setEditingId] = useState<string | null>(null);
-  const [editValue, setEditValue] = useState('');
+  const [editing, setEditing] = useState<{ sessionId: string; value: string } | null>(null);
   const [manualId, setManualId] = useState('');
   const [showManual, setShowManual] = useState(false);
   const [listError, setListError] = useState<string | null>(null);
@@ -165,12 +139,16 @@ export function SessionPickerDialog({ agentId, projectPath = '', orchestrator, r
   const currentTarget = useRef(targetKey);
   currentTarget.current = targetKey;
   const [listedTarget, setListedTarget] = useState(targetKey);
-  const editInputRef = useRef<HTMLInputElement>(null);
+  /** Whether the list asked for now is still the one on show when an answer comes. */
+  const watchTarget = () => {
+    const epoch = loadEpoch.current;
+    return () => epoch === loadEpoch.current && targetKey === currentTarget.current;
+  };
 
   const loadSessions = useCallback(async () => {
-    const epoch = ++loadEpoch.current;
-    const key = targetKey;
-    setLoading(true); setListError(null); setSessions([]); setListedTarget(key);
+    loadEpoch.current++;
+    const current = watchTarget();
+    setLoading(true); setListError(null); setSessions([]); setListedTarget(targetKey);
     try {
       if (!remoteTarget && !projectPath) throw new Error('The local project path is unavailable.');
       const result = remoteTarget
@@ -178,22 +156,22 @@ export function SessionPickerDialog({ agentId, projectPath = '', orchestrator, r
         : await window.clubhouse.agent.listSessions(projectPath, agentId, orchestrator);
       if (remoteTarget && (!Array.isArray(result) || !result.every((entry: unknown) => {
         if (!entry || typeof entry !== 'object') return false;
-        const session = entry as Partial<SessionEntry>;
+        const session = entry as Partial<SessionListEntry>;
         return typeof session.sessionId === 'string' && !!session.sessionId && typeof session.startedAt === 'string' && Number.isFinite(Date.parse(session.startedAt))
           && typeof session.lastActiveAt === 'string' && Number.isFinite(Date.parse(session.lastActiveAt))
           && (session.friendlyName === undefined || typeof session.friendlyName === 'string') && (session.blocked === undefined || typeof session.blocked === 'boolean');
       }))) throw new Error('The host returned an invalid session list.');
-      if (epoch === loadEpoch.current && key === currentTarget.current) setSessions(result as SessionEntry[]);
+      if (current()) setSessions(result as SessionListEntry[]);
     } catch (error) {
-      if (epoch === loadEpoch.current && key === currentTarget.current) setListError(`Could not load sessions: ${error instanceof Error ? error.message : String(error)}`);
+      if (current()) setListError(`Could not load sessions: ${errorText(error)}`);
     } finally {
-      if (epoch === loadEpoch.current && key === currentTarget.current) setLoading(false);
+      if (current()) setLoading(false);
     }
   }, [projectPath, agentId, orchestrator, remoteTarget?.satelliteId, remoteTarget?.agentId, remoteTarget?.projectId, targetKey]);
 
   useEffect(() => {
     setSelectedId(null); setResumeError(null); setResumeBusy(false); resumeBusyRef.current = false;
-    setEditingId(null); setEditValue(''); setShowManual(false); setManualId('');
+    setEditing(null); setShowManual(false); setManualId('');
     void loadSessions();
     return () => { loadEpoch.current++; };
   }, [loadSessions]);
@@ -201,16 +179,14 @@ export function SessionPickerDialog({ agentId, projectPath = '', orchestrator, r
   const handleResume = useCallback((sessionId: string) => {
     if (!remoteTarget) { void onResume(sessionId); return; }
     if (resumeBusyRef.current || loading || listedTarget !== targetKey || !sessions.some((session) => session.sessionId === sessionId)) return;
-    const key = targetKey;
-    const epoch = loadEpoch.current;
-    const current = () => key === currentTarget.current && epoch === loadEpoch.current;
+    const current = watchTarget();
     resumeBusyRef.current = true; setResumeBusy(true); setResumeError(null); setSelectedId(sessionId);
     void (async () => {
       try {
         await onResume(sessionId);
         if (current()) onClose();
       } catch (error) {
-        if (current()) setResumeError(`Could not resume session: ${error instanceof Error ? error.message : String(error)}`);
+        if (current()) setResumeError(`Could not resume session: ${errorText(error)}`);
       } finally {
         if (current()) { resumeBusyRef.current = false; setResumeBusy(false); }
       }
@@ -221,45 +197,39 @@ export function SessionPickerDialog({ agentId, projectPath = '', orchestrator, r
   const visibleSessions = listedTarget === targetKey ? sessions : [];
   const isLoading = loading || listedTarget !== targetKey;
 
-  // Focus edit input when editing starts
-  useEffect(() => {
-    if (editingId && editInputRef.current) {
-      editInputRef.current.focus();
-    }
-  }, [editingId]);
-
-  const handleRename = useCallback(async (sessionId: string) => {
-    const name = editValue.trim() || null;
-    const key = targetKey;
-    const epoch = loadEpoch.current;
+  const handleRename = async (sessionId: string) => {
+    const name = editing?.value.trim() || null;
+    const current = watchTarget();
     setResumeError(null);
     try {
       if (remoteTarget) {
-        await window.clubhouse.annexClient.agentUpdateSessionName(
-          remoteTarget.satelliteId,
-          remoteTarget.projectId,
-          remoteTarget.agentId,
-          sessionId,
-          name,
-        );
+        await window.clubhouse.annexClient.agentUpdateSessionName(remoteTarget.satelliteId, remoteTarget.projectId, remoteTarget.agentId, sessionId, name);
       } else {
         await window.clubhouse.agent.updateSessionName(projectPath, agentId, sessionId, name);
       }
-      if (epoch === loadEpoch.current && key === currentTarget.current) {
-        setEditingId(null); setEditValue('');
+      if (current()) {
+        setEditing(null);
         void loadSessions();
       }
     } catch (error) {
-      if (epoch === loadEpoch.current && key === currentTarget.current) {
-        setResumeError(`Could not rename session: ${error instanceof Error ? error.message : String(error)}`);
-      }
+      if (current()) setResumeError(`Could not rename session: ${errorText(error)}`);
     }
-  }, [editValue, projectPath, agentId, loadSessions, remoteTarget, targetKey]);
+  };
 
-  const startEditing = useCallback((session: SessionEntry) => {
-    setEditingId(session.sessionId);
-    setEditValue(session.friendlyName || '');
-  }, []);
+  const sessionRow = (session: SessionListEntry, idx: number) => (
+    <SessionRow
+      key={session.sessionId}
+      session={session}
+      displayTitle={controller ? DISPATCHER_CONTROLLER_NAME : undefined}
+      idx={idx}
+      editValue={editing?.sessionId === session.sessionId ? editing.value : undefined}
+      onEdit={(value) => setEditing(value === null ? null : { sessionId: session.sessionId, value })}
+      onRename={() => void handleRename(session.sessionId)}
+      onResume={() => handleResume(session.sessionId)}
+      busy={resumeBusy}
+      selected={selectedId === session.sessionId}
+    />
+  );
 
   const footer = remoteTarget ? (
     <p className="w-full text-xs text-ctp-subtext0">Choose a session from this host’s list.</p>
@@ -330,26 +300,7 @@ export function SessionPickerDialog({ agentId, projectPath = '', orchestrator, r
             <div className="px-3 pt-1 pb-1">
               <span className="text-xs font-medium text-ctp-overlay1">Recent</span>
             </div>
-            {visibleSessions.slice(0, RECENT_COUNT).map((session, idx) => (
-              <SessionRow
-                key={session.sessionId}
-                session={session}
-                displayTitle={controller ? DISPATCHER_CONTROLLER_NAME : undefined}
-                idx={idx}
-                isLatest={idx === 0}
-                editingId={editingId}
-                editValue={editValue}
-                editInputRef={editInputRef}
-                setEditValue={setEditValue}
-                handleRename={handleRename}
-                setEditingId={setEditingId}
-                startEditing={startEditing}
-                onResume={handleResume}
-                canRename={true}
-                busy={resumeBusy}
-                selected={selectedId === session.sessionId}
-              />
-            ))}
+            {visibleSessions.slice(0, RECENT_COUNT).map(sessionRow)}
           </>
         )}
 
@@ -359,26 +310,7 @@ export function SessionPickerDialog({ agentId, projectPath = '', orchestrator, r
             <div className="px-3 pt-3 pb-1">
               <span className="text-xs font-medium text-ctp-overlay1">Older</span>
             </div>
-            {visibleSessions.slice(RECENT_COUNT).map((session, idx) => (
-              <SessionRow
-                key={session.sessionId}
-                session={session}
-                displayTitle={controller ? DISPATCHER_CONTROLLER_NAME : undefined}
-                idx={idx + RECENT_COUNT}
-                isLatest={false}
-                editingId={editingId}
-                editValue={editValue}
-                editInputRef={editInputRef}
-                setEditValue={setEditValue}
-                handleRename={handleRename}
-                setEditingId={setEditingId}
-                startEditing={startEditing}
-                onResume={handleResume}
-                canRename={true}
-                busy={resumeBusy}
-                selected={selectedId === session.sessionId}
-              />
-            ))}
+            {visibleSessions.slice(RECENT_COUNT).map((session, idx) => sessionRow(session, idx + RECENT_COUNT))}
           </>
         )}
       </div>

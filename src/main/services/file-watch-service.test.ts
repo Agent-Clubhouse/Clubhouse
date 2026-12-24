@@ -46,8 +46,7 @@ vi.mock('../../shared/ipc-channels', () => ({
   },
 }));
 
-import { onWatchedFileChange, startWatch, stopWatch, stopAllWatches, cleanupWatchesForWindow, getActiveWatchCount, extractBaseDir, compileWatchGlob, compileWatchNoiseClassifier, compileWatchNoiseFilter, _activeWatches, _watchKey, MAX_PENDING_EVENTS } from './file-watch-service';
-import type { BrowserWindow } from 'electron';
+import { onWatchedFileChange, startWatch, stopWatch, stopAllWatches, cleanupWatchesForWebContents, getActiveWatchCount, extractBaseDir, compileWatchGlob, compileWatchNoiseClassifier, _activeWatches, _watchKey, MAX_PENDING_EVENTS } from './file-watch-service';
 import { replaceFile } from './settings-store';
 
 /**
@@ -96,12 +95,6 @@ function sentEvents(sender: ReturnType<typeof makeSender>): Array<{ type: string
   return sender.send.mock.calls.flatMap(
     (call: unknown[]) => (call[1] as { events: Array<{ type: string; path: string }> }).events,
   );
-}
-
-function makeWindow(webContentsId = 1) {
-  return {
-    webContents: { id: webContentsId },
-  } as unknown as BrowserWindow;
 }
 
 describe('file-watch-service', () => {
@@ -314,7 +307,7 @@ describe('file-watch-service', () => {
     });
   });
 
-  describe('cleanupWatchesForWindow', () => {
+  describe('cleanupWatchesForWebContents', () => {
     it('stops watches belonging to the given window', () => {
       const sender1 = makeSender(10);
       const sender2 = makeSender(20);
@@ -322,8 +315,7 @@ describe('file-watch-service', () => {
       startWatch('w20', path.join(tmpDir, '**', '*.js'), sender2 as any);
       expect(getActiveWatchCount()).toBe(2);
 
-      const win = makeWindow(10);
-      cleanupWatchesForWindow(win);
+      cleanupWatchesForWebContents(10);
 
       // w10 should be gone, w20 should remain
       expect(getActiveWatchCount()).toBe(1);
@@ -336,8 +328,8 @@ describe('file-watch-service', () => {
       startWatch('w99', path.join(tmpDir, '**', '*.ts'), sender as any);
       expect(getActiveWatchCount()).toBe(1);
 
-      const win = makeWindow(1); // different webContentsId
-      expect(() => cleanupWatchesForWindow(win)).not.toThrow();
+      // different webContentsId
+      expect(() => cleanupWatchesForWebContents(1)).not.toThrow();
 
       // w99 should still be active
       expect(getActiveWatchCount()).toBe(1);
@@ -491,7 +483,7 @@ describe('file-watch-service', () => {
       expect(getActiveWatchCount()).toBe(2);
 
       // Cleanup for window with id 100 should only remove wA
-      cleanupWatchesForWindow(makeWindow(100));
+      cleanupWatchesForWebContents(100);
 
       expect(getActiveWatchCount()).toBe(1);
       stopWatch('wB', senderB.id);
@@ -679,7 +671,7 @@ describe('file-watch lifecycle and cleanup', () => {
       const entry = _activeWatches.get(_watchKey(sender.id, 'w1'))!;
       const closeSpy = vi.spyOn(entry.watcher, 'close');
 
-      cleanupWatchesForWindow(makeWindow(10));
+      cleanupWatchesForWebContents(10);
 
       expect(closeSpy).toHaveBeenCalledOnce();
       expect(getActiveWatchCount()).toBe(0);
@@ -690,7 +682,7 @@ describe('file-watch lifecycle and cleanup', () => {
       startWatch('w1', path.join(tmpDir, '**', '*.ts'), sender as any);
       expect(sender._listenerCount('destroyed')).toBe(1);
 
-      cleanupWatchesForWindow(makeWindow(10));
+      cleanupWatchesForWebContents(10);
 
       expect(sender._listenerCount('destroyed')).toBe(0);
     });
@@ -706,7 +698,7 @@ describe('file-watch lifecycle and cleanup', () => {
 
       const clearTimeoutSpy = vi.spyOn(global, 'clearTimeout');
 
-      cleanupWatchesForWindow(makeWindow(10));
+      cleanupWatchesForWebContents(10);
 
       expect(clearTimeoutSpy).toHaveBeenCalled();
       expect(getActiveWatchCount()).toBe(0);
@@ -723,7 +715,7 @@ describe('file-watch lifecycle and cleanup', () => {
       const closeSpy2 = vi.spyOn(_activeWatches.get(_watchKey(sender.id, 'w2'))!.watcher, 'close');
       const closeSpy3 = vi.spyOn(_activeWatches.get(_watchKey(sender.id, 'w3'))!.watcher, 'close');
 
-      cleanupWatchesForWindow(makeWindow(10));
+      cleanupWatchesForWebContents(10);
 
       expect(closeSpy1).toHaveBeenCalledOnce();
       expect(closeSpy2).toHaveBeenCalledOnce();
@@ -740,7 +732,7 @@ describe('file-watch lifecycle and cleanup', () => {
 
       const closeSpy20 = vi.spyOn(_activeWatches.get(_watchKey(sender20.id, 'w20'))!.watcher, 'close');
 
-      cleanupWatchesForWindow(makeWindow(10));
+      cleanupWatchesForWebContents(10);
 
       expect(closeSpy20).not.toHaveBeenCalled();
       expect(getActiveWatchCount()).toBe(1);
@@ -938,7 +930,7 @@ describe('file-watch lifecycle and cleanup', () => {
         throw new Error('already closed');
       });
 
-      expect(() => cleanupWatchesForWindow(makeWindow(10))).not.toThrow();
+      expect(() => cleanupWatchesForWebContents(10)).not.toThrow();
 
       expect(_activeWatches.has(_watchKey(sender.id, 'w1'))).toBe(false);
       expect(getActiveWatchCount()).toBe(0);
@@ -1235,13 +1227,5 @@ describe('compileWatchNoiseClassifier (#5594)', () => {
     const glob = `/p/**/${'{a,b}'.repeat(9)}{dist,x}/**`;
     expect(verdict(glob, 'dist/app.js')).toBe('drop');
     expect(verdict(glob, 'src/a.ts')).toBe('keep');
-  });
-
-  it('keeps the boolean filter for callers that do not look at entries', () => {
-    const isNoise = compileWatchNoiseFilter('/p/**/*');
-    expect(isNoise('change', 'dist/app.js')).toBe(true);
-    expect(isNoise('change', 'dist')).toBe(true);
-    expect(isNoise('rename', 'dist')).toBe(false);
-    expect(isNoise('change', 'src/a.ts')).toBe(false);
   });
 });

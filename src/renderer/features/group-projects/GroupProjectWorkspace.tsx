@@ -42,7 +42,6 @@ export interface GroupProjectWorkspaceProps {
   /** Where the person came from; Back names it. Absent: the Group Projects hub. */
   source?: Pick<GroupWorkspaceSource, 'label'> | null;
   onBack: () => void;
-  onSectionChange?: (section: GroupWorkspaceSection) => void;
 }
 
 /** What a group project covers, in a person's words. */
@@ -63,7 +62,7 @@ export function GroupProjectWorkspace(props: GroupProjectWorkspaceProps) {
   return <RemoteGroupDeleteProvider key={props.groupId}><WorkspaceFor {...props} /></RemoteGroupDeleteProvider>;
 }
 
-function WorkspaceFor({ groupId, section, source, onBack, onSectionChange }: GroupProjectWorkspaceProps) {
+function WorkspaceFor({ groupId, section, source, onBack }: GroupProjectWorkspaceProps) {
   const requested = resolveGroupWorkspaceRoute({ groupId, section }).section;
   const [active, setActive] = useState<GroupWorkspaceSection>(requested);
   useEffect(() => { setActive(requested); }, [groupId, requested]);
@@ -94,40 +93,30 @@ function WorkspaceFor({ groupId, section, source, onBack, onSectionChange }: Gro
     return (id: string) => names.get(id);
   }, [projects]);
 
-  const choose = (next: GroupWorkspaceSection) => {
-    setActive(next);
-    onSectionChange?.(next);
-  };
+  const backButton = <Button kind="quiet" onClick={onBack}>{`Back to ${source?.label ?? 'Group Projects'}`}</Button>;
 
-  const backLabel = `Back to ${source?.label ?? 'Group Projects'}`;
-  const backButton = <Button kind="quiet" onClick={onBack}>{backLabel}</Button>;
-
+  let missing: ReactElement | null = null;
   if (loadError && !project) {
-    return (
-      <div ref={rootRef} className="flex h-full flex-col bg-ctp-base px-6 py-4" data-testid="group-project-workspace">
-        <div>{backButton}</div>
+    missing = (
+      <>
         <p role="alert" className={`${settingsError} mt-3`}>Could not load group projects. {loadError}</p>
         <div className="mt-2"><Button onClick={() => void loadProjects()}>Retry</Button></div>
-      </div>
+      </>
+    );
+  } else if (!loaded) {
+    missing = <p role="status" className={`${settingsHelp} mt-3`}>Loading group project...</p>;
+  } else if (!project) {
+    missing = (
+      <p role="alert" className={`${settingsError} mt-3`}>
+        This group project is not on this computer. It may have been deleted on its host.
+      </p>
     );
   }
-
-  if (!loaded) {
+  if (missing || !project) {
     return (
       <div ref={rootRef} className="flex h-full flex-col bg-ctp-base px-6 py-4" data-testid="group-project-workspace">
         <div>{backButton}</div>
-        <p role="status" className={`${settingsHelp} mt-3`}>Loading group project...</p>
-      </div>
-    );
-  }
-
-  if (!project) {
-    return (
-      <div ref={rootRef} className="flex h-full flex-col bg-ctp-base px-6 py-4" data-testid="group-project-workspace">
-        <div>{backButton}</div>
-        <p role="alert" className={`${settingsError} mt-3`}>
-          This group project is not on this computer. It may have been deleted on its host.
-        </p>
+        {missing}
       </div>
     );
   }
@@ -149,7 +138,7 @@ function WorkspaceFor({ groupId, section, source, onBack, onSectionChange }: Gro
               id="group-project-section-select"
               className="h-7 rounded-md border border-surface-1 bg-ctp-crust px-2 text-xs text-ctp-text focus-ring"
               value={active}
-              onChange={(event) => choose(event.target.value as GroupWorkspaceSection)}
+              onChange={(event) => setActive(event.target.value as GroupWorkspaceSection)}
             >
               {GROUP_WORKSPACE_SECTIONS.map((id) => <option key={id} value={id}>{SECTION_LABELS[id]}</option>)}
             </select>
@@ -162,7 +151,7 @@ function WorkspaceFor({ groupId, section, source, onBack, onSectionChange }: Gro
                   <button
                     type="button"
                     aria-current={active === id ? 'page' : undefined}
-                    onClick={() => choose(id)}
+                    onClick={() => setActive(id)}
                     className={`h-7 w-full rounded-md px-2.5 text-left text-xs focus-ring hover:bg-surface-0 ${active === id ? 'bg-surface-1 text-ctp-text' : 'text-ctp-subtext1'}`}
                   >
                     {SECTION_LABELS[id]}
@@ -186,7 +175,7 @@ function WorkspaceFor({ groupId, section, source, onBack, onSectionChange }: Gro
               <div className="h-full overflow-y-auto">
                 <div className="max-w-[720px] px-6 pb-20">
                   <RefusalsBand project={project} />
-                  <SectionBody section={active} project={project} ctx={ctx} onOpenPermissions={() => choose('permissions')} />
+                  <SectionBody section={active} project={project} ctx={ctx} onOpenPermissions={() => setActive('permissions')} />
                 </div>
               </div>
             )}

@@ -2,19 +2,21 @@ import React, { useCallback, useMemo, useRef, useState } from 'react';
 import type { Agent, AgentDetailedStatus, CompletedQuickAgent, Project } from '../../../shared/types';
 import { getAgentColorHex } from '../../../shared/name-generator';
 import { AgentRow, MachineGlyph, MachineLabel, describeComputers, onComputers, type MachineInfo } from './AgentRow';
-import { agentDot, buildProjectTree, countDescendants, helperRollup, isInSleepingFold, localParentId, moveWithinGroup, projectRollup, siblingGroups, type AgentNode } from './treeModel';
-import type { ProjectFold } from '../chromeStore';
+import { agentDot, buildProjectTree, descendants, helperRollup, isInSleepingFold, localParentId, moveWithinGroup, projectRollup, siblingGroups, type AgentNode } from './treeModel';
+import { foldKey, useChromeStore, type ProjectFold } from '../chromeStore';
 import { PopupMenu, type MenuItem } from '../../components/PopupMenu';
 import { reportChromeFeature } from '../telemetry';
 import type { ActionDef } from '../../features/agents/useAgentRowActions';
 import type { AgentDragHandlers } from './AgentRow';
 import { useRefocusAfterMove } from './useRefocusAfterMove';
 import { AutoClosingFold } from './AutoClosingFold';
-import { Tooltip } from '../../components/Tooltip';
+import { FoldChevron } from './FoldChevron';
+import { IconButton, Tooltip } from '../../components/Tooltip';
 import { TruncatedLabel } from '../../components/TruncatedLabel';
 import { markdownToPlainText } from '../../utils/safe-markdown';
 import { OtherProjectParentLine } from '../../features/agents/helpers/OtherProjectParentLine';
 import { useAgentStore } from '../../stores/agentStore';
+import { useToastStore } from '../../stores/toastStore';
 
 /**
  * One project in the sidebar tree: a header (chevron, square, name, roll-up,
@@ -33,13 +35,6 @@ import { useAgentStore } from '../../stores/agentStore';
  * orchestrator is in another project (#2514) is a root here, with a muted line
  * naming the orchestrator and its project; it never nests across projects.
  */
-
-const Chevron = ({ open }: { open: boolean }) => (
-  <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"
-    style={{ transform: open ? 'rotate(90deg)' : undefined, transition: 'transform 120ms' }}>
-    <path d="M9 6l6 6-6 6" />
-  </svg>
-);
 
 const PinIcon = (
   <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -84,38 +79,35 @@ export function ProjectSquare({ project, iconUrl }: { project: Project; iconUrl?
   );
 }
 
-export interface ProjectGroupProps {
+/** What the project tree hands each project's group unchanged. */
+export interface ProjectGroupActions {
+  onSelectProject: (projectId: string) => void;
+  onNewAgent: (projectId: string) => void;
+  onSelectAgent: (agent: Agent) => void;
+  onSelectCompleted: (projectId: string, completedId: string) => void;
+  onDismissCompleted: (projectId: string, completedId: string) => void;
+  onClearCompleted: (projectId: string) => void;
+  /** Opens the project's settings. */
+  onOpenSettings: (projectId: string) => void;
+  /** Unregisters the clicked project. */
+  onCloseProject: (projectId: string) => void;
+  /** For an agent on another machine: a short label for it, and whether that machine is offline (#3065). */
+  agentMachine?: (agent: Agent) => MachineInfo | undefined;
+}
+
+interface ProjectGroupProps extends ProjectGroupActions {
   project: Project;
   iconUrl?: string;
   agents: Agent[];
   detailed: Record<string, AgentDetailedStatus>;
   completed: CompletedQuickAgent[];
-  collapsed: boolean;
-  pinned: boolean;
-  sleepingOpen: boolean;
-  /** The sleeping fold is pinned, so it doesn't close itself (#2580). */
-  sleepingPinned?: boolean;
-  finishedOpen: boolean;
   activeProjectId: string | null;
   activeAgentId: string | null;
   /** The header itself is the selection (project-root scope). */
   headerSelected: boolean;
   selectedCompletedId: string | null;
-  onSelectProject: (projectId: string) => void;
-  onToggleCollapsed: (projectId: string) => void;
-  onTogglePinned: (projectId: string) => void;
-  onToggleFold: (projectId: string, fold: ProjectFold) => void;
-  /** Close a fold without it counting as the user's toggle. */
-  onCloseFold?: (projectId: string, fold: ProjectFold) => void;
-  onToggleSleepingPinned?: (projectId: string) => void;
-  /** Absent for a satellite's projects, which can't be changed from here. */
-  onNewAgent?: (projectId: string) => void;
-  draggable?: boolean;
-  onSelectAgent: (agent: Agent) => void;
+  draggable: boolean;
   onOpenTerminal?: (agent: Agent) => void;
-  onSelectCompleted: (projectId: string, completedId: string) => void;
-  onDismissCompleted: (projectId: string, completedId: string) => void;
-  onClearCompleted: (projectId: string) => void;
   dragHandlers: {
     onDragStart: (e: React.DragEvent, projectId: string) => void;
     onDragOver: (e: React.DragEvent, projectId: string) => void;
@@ -125,37 +117,26 @@ export interface ProjectGroupProps {
   dropIndicator: boolean;
   /** Move up / Move down, the keyboard equivalents of dragging; absent where reordering isn't possible. */
   onMoveProject?: (projectId: string, direction: -1 | 1) => void;
-  canMoveUp?: boolean;
-  canMoveDown?: boolean;
-  /** Opens the project's settings; absent for a satellite's projects. */
-  onOpenSettings?: (projectId: string) => void;
-  /** Unregisters the clicked local project; absent on satellite projects. */
-  onCloseProject?: (projectId: string) => void;
-  /** Saves a new durable-agent order; absent for a satellite's projects. */
+  canMoveUp: boolean;
+  canMoveDown: boolean;
+  /** Saves a new durable-agent order; absent in Recent order, where dragging a row says how to reorder instead (#2116). */
   onReorderAgents?: (projectId: string, orderedIds: string[]) => void;
   /** Projects are in Recent order, so Move up / Move down are replaced by a note saying so (#2116). */
-  sortedByRecent?: boolean;
-  /** The tree section the project is shown in; idle projects offer Mark active. */
-  inSection?: 'pinned' | 'active' | 'idle';
-  /** Mark inactive / Mark active (#2116); absent for a satellite's projects. */
-  onSetInactive?: (projectId: string, inactive: boolean) => void;
-  /** Agents are in Recent order: dragging a row says how to reorder instead (#2116). */
-  onAgentReorderHint?: () => void;
-  /** For an agent on another machine: a short label for it, and whether that machine is offline (#3065). */
-  agentMachine?: (agent: Agent) => MachineInfo | undefined;
+  sortedByRecent: boolean;
+  /** Shown inside the idle row, a level deeper; idle projects offer Mark active. */
+  idle: boolean;
+  /** Offers Mark inactive / Mark active (#2116). */
+  canSetInactive: boolean;
   /** For a project on another machine: every computer it is on, for its header (#3607). */
   machines?: readonly MachineInfo[];
   /** More project menu items, after the project's own: Merge with… and Split per computer (#3065). */
   extraMenuItems?: MenuItem[];
-  /** Tree depth of the header: 1, or 2 inside the idle row. */
-  level?: number;
-  /** Agents whose helpers are folded away (#2231). */
-  collapsedAgentIds?: ReadonlySet<string>;
-  onToggleAgentCollapsed?: (agentId: string) => void;
-  /** The header's tree parent: the idle row, when it is inside it. */
-  parentKey?: string;
 }
 
+const HEADER_BUTTON = 'w-6 h-6 rounded flex items-center justify-center cursor-pointer hover:bg-surface-1';
+
+/** The tree key of the "N idle projects" row. */
+export const IDLE_KEY = 'idle';
 const HEADER_INDENT = 6;
 /** Drag data type for agent rows, so a project drop never mistakes one for a project. */
 const AGENT_DRAG_TYPE = 'application/x-clubhouse-agent';
@@ -164,7 +145,41 @@ const ROW_INDENT = 26;
 const HELPER_INDENT = 18;
 /** Half a row: where the guide line's tick meets a helper row. */
 const ROW_MID = 15;
-const NO_COLLAPSED: ReadonlySet<string> = new Set();
+
+const REORDER_HINT = {
+  project: 'Projects are sorted by recent activity. Switch to manual order in the Order menu to reorder them.',
+  agent: 'Agents are sorted by recent activity. Switch to manual order in the Order menu to reorder them.',
+} as const;
+export const showReorderHint = (kind: keyof typeof REORDER_HINT) => useToastStore.getState().addToast(REORDER_HINT[kind], 'info');
+
+/** In Recent order a drag only explains how to reorder. */
+const hintDragHandlers: AgentDragHandlers = {
+  onDragStart: (e) => { e.preventDefault(); e.stopPropagation(); showReorderHint('agent'); },
+  onDragOver: () => {},
+  onDrop: () => {},
+  onDragEnd: () => {},
+};
+
+const toggleCollapsed = (projectId: string) => {
+  useChromeStore.getState().toggleProjectCollapsed(projectId);
+  reportChromeFeature('project_collapse');
+};
+const togglePinned = (projectId: string) => {
+  useChromeStore.getState().togglePinned(projectId);
+  reportChromeFeature('project_pin');
+};
+const toggleFold = (projectId: string, fold: ProjectFold) => {
+  useChromeStore.getState().toggleFold(projectId, fold);
+  reportChromeFeature('fold_toggle');
+};
+const toggleSleepingPinned = (projectId: string) => {
+  useChromeStore.getState().toggleSleepingFoldPinned(projectId);
+  reportChromeFeature('sleeping_fold_pin');
+};
+const toggleAgentCollapsed = (agentId: string) => {
+  useChromeStore.getState().toggleAgentCollapsed(agentId);
+  reportChromeFeature('fold_toggle');
+};
 
 /**
  * The guide line beside one helper (#2231): a vertical stroke under the
@@ -188,15 +203,21 @@ function GuideLine({ x, first, last, tick }: { x: number; first: boolean; last: 
   );
 }
 
-export const ProjectGroup = React.memo(function ProjectGroup(props: ProjectGroupProps) {
-  const {
-    project, iconUrl, agents, detailed, completed, collapsed, pinned, sleepingOpen, sleepingPinned = false, finishedOpen,
-    activeProjectId, activeAgentId, headerSelected, selectedCompletedId,
-    onSelectProject, onToggleCollapsed, onTogglePinned, onToggleFold, onCloseFold, onToggleSleepingPinned, onNewAgent,
-    onSelectAgent, onOpenTerminal, onSelectCompleted, onDismissCompleted, onClearCompleted, dragHandlers, dropIndicator, draggable = true,
-    onMoveProject, canMoveUp, canMoveDown, onOpenSettings, onCloseProject, onReorderAgents, level = 1, parentKey,
-    sortedByRecent, inSection, onSetInactive, onAgentReorderHint, agentMachine, machines, extraMenuItems,
-  } = props;
+export const ProjectGroup = React.memo(function ProjectGroup({
+  project, iconUrl, agents, detailed, completed, activeProjectId, activeAgentId, headerSelected, selectedCompletedId,
+  onSelectProject, onNewAgent, onSelectAgent, onOpenTerminal, onSelectCompleted, onDismissCompleted, onClearCompleted,
+  dragHandlers, dropIndicator, draggable, onMoveProject, canMoveUp, canMoveDown, onOpenSettings, onCloseProject, onReorderAgents,
+  sortedByRecent, idle, canSetInactive, agentMachine, machines, extraMenuItems,
+}: ProjectGroupProps) {
+  const level = idle ? 2 : 1;
+  const collapsed = useChromeStore((s) => s.collapsedProjectIds.includes(project.id));
+  const pinned = useChromeStore((s) => s.pinnedProjectIds.includes(project.id));
+  const sleepingOpen = useChromeStore((s) => s.expandedFolds.includes(foldKey(project.id, 'sleeping')));
+  // Pinned, the sleeping fold doesn't close itself (#2580).
+  const sleepingPinned = useChromeStore((s) => s.pinnedSleepingFolds.includes(project.id));
+  const finishedOpen = useChromeStore((s) => s.expandedFolds.includes(foldKey(project.id, 'finished')));
+  /** Agents whose helpers are folded away (#2231). */
+  const collapsedAgentIds = useChromeStore((s) => s.collapsedAgentIds);
   const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
   // This project's saved agents haven't arrived yet (#4460).
   const loadingAgents = useAgentStore((s) => !!s.loadingAgentLists[project.id]);
@@ -204,18 +225,21 @@ export const ProjectGroup = React.memo(function ProjectGroup(props: ProjectGroup
   const projectKey = `project:${project.id}`;
   const label = project.displayName || project.name;
   const tree = useMemo(() => buildProjectTree(agents), [agents]);
-  const collapsedAgents = props.collapsedAgentIds ?? NO_COLLAPSED;
-  const { onToggleAgentCollapsed } = props;
   const rollup = projectRollup(agents, detailed);
   const isActiveProject = project.id === activeProjectId;
   /** Everyone in the sleeping fold, helpers included. */
-  const sleepingCount = tree.sleeping.reduce((n, node) => n + 1 + countDescendants(node), 0);
+  const sleepingCount = tree.sleeping.reduce((n, node) => n + 1 + descendants(node).length, 0);
   const expanded = !collapsed;
   // On another computer the header's name, Pin and menu say so: a same-named project there reads differently.
   const named = onComputers(label, machines ?? []);
   /** The selected agent is in the sleeping fold, so closing it would hide the selection. */
   const selectionInSleeping = isActiveProject && !!activeAgentId && isInSleepingFold(tree, activeAgentId);
-  const closeSleepingFold = useCallback(() => onCloseFold?.(project.id, 'sleeping'), [onCloseFold, project.id]);
+  // Read through a ref: a callback that changed on each project switch would restart the fold's timer.
+  const isActiveRef = useRef(isActiveProject);
+  isActiveRef.current = isActiveProject;
+  const closeSleepingFold = useCallback(() => {
+    useChromeStore.getState().closeFold(project.id, 'sleeping', !isActiveRef.current);
+  }, [project.id]);
 
   // Reordering durable agents (§4.8): by drag, by Move up / Move down in the
   // row menu, or by Alt+Up / Alt+Down on the row. A move stays inside the
@@ -245,8 +269,8 @@ export const ProjectGroup = React.memo(function ProjectGroup(props: ProjectGroup
       for (const [id, group] of groupOf) {
         const i = group.indexOf(id);
         const list: ActionDef[] = [];
-        if (i > 0) list.push({ id: 'move-up', label: 'Move up', icon: null, hoverColor: '', visible: true, handler: () => { move(id, group[i - 1]); } });
-        if (i < group.length - 1) list.push({ id: 'move-down', label: 'Move down', icon: null, hoverColor: '', visible: true, handler: () => { move(id, group[i + 1]); } });
+        if (i > 0) list.push({ id: 'move-up', label: 'Move up', icon: null, handler: () => { move(id, group[i - 1]); } });
+        if (i < group.length - 1) list.push({ id: 'move-down', label: 'Move down', icon: null, handler: () => { move(id, group[i + 1]); } });
         actions.set(id, list);
       }
     }
@@ -287,13 +311,6 @@ export const ProjectGroup = React.memo(function ProjectGroup(props: ProjectGroup
     onDragEnd: () => { agentDragRef.current = null; setAgentDrag(null); },
     onDragLeave: (_e, id) => setAgentDrag((drag) => (drag && drag.overId === id ? { ...drag, overId: null } : drag)),
   }), [reorder]);
-  /** In Recent order a drag only explains how to reorder. */
-  const hintDragHandlers = useMemo<AgentDragHandlers | undefined>(() => (onAgentReorderHint ? {
-    onDragStart: (e) => { e.preventDefault(); e.stopPropagation(); onAgentReorderHint(); },
-    onDragOver: () => {},
-    onDrop: () => {},
-    onDragEnd: () => {},
-  } : undefined), [onAgentReorderHint]);
 
   /** Where the drop line goes: above the target when moving up, below it when moving down. */
   const dropEdge = useCallback((agentId: string): 'top' | 'bottom' | undefined => {
@@ -304,7 +321,7 @@ export const ProjectGroup = React.memo(function ProjectGroup(props: ProjectGroup
 
   const renderAgent = (agent: Agent, indent = ROW_INDENT, parentKey = projectKey, depth = 1, node?: AgentNode) => {
     const hasHelpers = !!node && node.children.length > 0;
-    const folded = hasHelpers && collapsedAgents.has(agent.id);
+    const folded = hasHelpers && collapsedAgentIds.includes(agent.id);
     // Only a folded parent shows the roll-up, so only it walks its helpers.
     const rolled = folded ? helperRollup(node!, detailed) : undefined;
     return (
@@ -315,7 +332,7 @@ export const ProjectGroup = React.memo(function ProjectGroup(props: ProjectGroup
         helpersExpanded={hasHelpers ? !folded : undefined}
         helperNeeds={rolled?.needs}
         helperWorking={rolled?.working}
-        onToggleHelpers={hasHelpers ? onToggleAgentCollapsed : undefined}
+        onToggleHelpers={hasHelpers ? toggleAgentCollapsed : undefined}
         dot={agentDot(agent, detailed[agent.id])}
         detailed={detailed[agent.id]}
         // A linked group's agents from another project have that project's folder and terminal, not this one's.
@@ -333,7 +350,7 @@ export const ProjectGroup = React.memo(function ProjectGroup(props: ProjectGroup
         extraActions={moveActions(agent)}
         onSelect={onSelectAgent}
         drag={reorder.actions.has(agent.id) && reorder.groupOf.get(agent.id)!.length > 1 ? agentDragHandlers
-          : agent.kind === 'durable' && agent.projectId === project.id ? hintDragHandlers : undefined}
+          : !onReorderAgents && agent.kind === 'durable' && agent.projectId === project.id ? hintDragHandlers : undefined}
         dropEdge={dropEdge(agent.id)}
       />
     );
@@ -342,7 +359,7 @@ export const ProjectGroup = React.memo(function ProjectGroup(props: ProjectGroup
   /** An agent and, unless folded, its helpers on a guide line, each a level deeper. */
   const renderNode = (node: AgentNode, indent: number, parentKey: string, depth: number): React.ReactNode => {
     const { agent, children } = node;
-    const open = children.length > 0 && !collapsedAgents.has(agent.id);
+    const open = children.length > 0 && !collapsedAgentIds.includes(agent.id);
     return (
       <React.Fragment key={agent.id}>
         {renderAgent(agent, indent, parentKey, depth, node)}
@@ -366,15 +383,15 @@ export const ProjectGroup = React.memo(function ProjectGroup(props: ProjectGroup
     ] : sortedByRecent ? [
       { id: 'sorted-recent', label: 'Sorted by recent activity', disabled: true, onSelect: () => {} },
     ] : []),
-    { id: 'pin', label: pinned ? 'Unpin' : 'Pin to top', onSelect: () => onTogglePinned(project.id) },
+    { id: 'pin', label: pinned ? 'Unpin' : 'Pin to top', onSelect: () => togglePinned(project.id) },
     // Pinned projects can't be marked inactive: unpin first (#2116).
-    ...(onSetInactive && inSection === 'idle' ? [{ id: 'mark-active', label: 'Mark active', onSelect: () => onSetInactive(project.id, false) }]
-      : onSetInactive && !pinned ? [{ id: 'mark-inactive', label: 'Mark inactive', onSelect: () => onSetInactive(project.id, true) }]
+    ...(canSetInactive && idle ? [{ id: 'mark-active', label: 'Mark active', onSelect: () => useChromeStore.getState().markProjectActive(project.id) }]
+      : canSetInactive && !pinned ? [{ id: 'mark-inactive', label: 'Mark inactive', onSelect: () => useChromeStore.getState().markProjectInactive(project.id) }]
         : []),
-    { id: 'collapse', label: expanded ? 'Collapse' : 'Expand', onSelect: () => onToggleCollapsed(project.id) },
-    ...(onNewAgent ? [{ id: 'new-agent', label: 'New agent…', onSelect: () => onNewAgent(project.id) }] : []),
-    ...(onOpenSettings ? [{ id: 'settings', label: 'Project settings', onSelect: () => onOpenSettings(project.id) }] : []),
-    ...(onCloseProject ? [{ id: 'close-project', label: 'Close project', onSelect: () => onCloseProject(project.id) }] : []),
+    { id: 'collapse', label: expanded ? 'Collapse' : 'Expand', onSelect: () => toggleCollapsed(project.id) },
+    { id: 'new-agent', label: 'New agent…', onSelect: () => onNewAgent(project.id) },
+    { id: 'settings', label: 'Project settings', onSelect: () => onOpenSettings(project.id) },
+    { id: 'close-project', label: 'Close project', onSelect: () => onCloseProject(project.id) },
     ...(extraMenuItems ?? []),
   ];
   const openMenu = (x: number, y: number) => {
@@ -397,7 +414,7 @@ export const ProjectGroup = React.memo(function ProjectGroup(props: ProjectGroup
         aria-selected={headerSelected}
         aria-label={named}
         data-tree-key={projectKey}
-        data-tree-parent={parentKey}
+        data-tree-parent={idle ? IDLE_KEY : undefined}
         aria-keyshortcuts={onMoveProject ? 'Alt+ArrowUp Alt+ArrowDown' : undefined}
         onKeyDown={(e) => {
           if (e.target !== e.currentTarget) return;
@@ -429,10 +446,10 @@ export const ProjectGroup = React.memo(function ProjectGroup(props: ProjectGroup
           tabIndex={-1}
           data-tree-toggle
           aria-label={expanded ? `Collapse ${label}` : `Expand ${label}`}
-          onClick={() => onToggleCollapsed(project.id)}
+          onClick={() => toggleCollapsed(project.id)}
           className="w-5 h-5 flex-shrink-0 flex items-center justify-center text-ctp-overlay1 hover:text-ctp-text cursor-pointer"
         >
-          <Chevron open={expanded} />
+          <FoldChevron open={expanded} />
         </button>
         <button
           type="button"
@@ -449,43 +466,27 @@ export const ProjectGroup = React.memo(function ProjectGroup(props: ProjectGroup
         </button>
         {/* Actions show on hover and on keyboard focus anywhere in the header; the roll-up shows otherwise. */}
         <span className="flex-shrink-0 hidden group-hover:flex group-focus-within:flex items-center gap-1 pr-1.5 text-xs text-ctp-subtext0">
-          <Tooltip content={pinned ? 'Unpin project' : 'Pin to top'}>
-            <button
-              type="button"
-              tabIndex={-1}
-              aria-label={pinned ? `Unpin ${named}` : `Pin ${named}`}
-              aria-pressed={pinned}
-              onClick={() => onTogglePinned(project.id)}
-              className={`w-6 h-6 rounded flex items-center justify-center cursor-pointer hover:bg-surface-1 ${pinned ? 'text-ctp-text' : ''}`}
-            >
-              {PinIcon}
-            </button>
-          </Tooltip>
-          {onNewAgent && (
-            <Tooltip content="New agent">
-              <button
-                type="button"
-                tabIndex={-1}
-                aria-label={`New agent in ${label}`}
-                onClick={() => onNewAgent(project.id)}
-                className="w-6 h-6 rounded flex items-center justify-center cursor-pointer hover:bg-surface-1"
-              >
-                {PlusIcon}
-              </button>
-            </Tooltip>
-          )}
-          <Tooltip content="Project menu">
-            <button
-              type="button"
-              tabIndex={-1}
-              aria-label={`Menu for ${named}`}
-              data-testid={`project-menu-button-${project.id}`}
-              onClick={(e) => { const r = e.currentTarget.getBoundingClientRect(); openMenu(r.right, r.bottom); }}
-              className="w-6 h-6 rounded flex items-center justify-center cursor-pointer hover:bg-surface-1"
-            >
-              {MoreIcon}
-            </button>
-          </Tooltip>
+          <IconButton
+            tip={pinned ? 'Unpin project' : 'Pin to top'}
+            label={pinned ? `Unpin ${named}` : `Pin ${named}`}
+            tabIndex={-1}
+            aria-pressed={pinned}
+            onClick={() => togglePinned(project.id)}
+            className={`${HEADER_BUTTON} ${pinned ? 'text-ctp-text' : ''}`}
+          >
+            {PinIcon}
+          </IconButton>
+          <IconButton tip="New agent" label={`New agent in ${label}`} tabIndex={-1} onClick={() => onNewAgent(project.id)} className={HEADER_BUTTON}>{PlusIcon}</IconButton>
+          <IconButton
+            tip="Project menu"
+            label={`Menu for ${named}`}
+            tabIndex={-1}
+            data-testid={`project-menu-button-${project.id}`}
+            onClick={(e) => { const r = e.currentTarget.getBoundingClientRect(); openMenu(r.right, r.bottom); }}
+            className={HEADER_BUTTON}
+          >
+            {MoreIcon}
+          </IconButton>
         </span>
         <span className="flex-shrink-0 flex group-hover:hidden group-focus-within:hidden items-center gap-1 pr-1.5 text-xs text-ctp-subtext0">
           {pinned && <span className="text-ctp-overlay0">pinned</span>}
@@ -513,29 +514,27 @@ export const ProjectGroup = React.memo(function ProjectGroup(props: ProjectGroup
                   data-tree-toggle
                   data-testid={`sleeping-fold-${project.id}`}
                   aria-expanded={sleepingOpen}
-                  onClick={() => onToggleFold(project.id, 'sleeping')}
+                  onClick={() => toggleFold(project.id, 'sleeping')}
                   className="min-w-0 flex-1 h-full flex items-center gap-1.5 rounded-md text-xs text-ctp-overlay1 hover:text-ctp-text cursor-pointer"
                   style={{ paddingLeft: ROW_INDENT - 2 }}
                 >
-                  <Chevron open={sleepingOpen} />
+                  <FoldChevron open={sleepingOpen} />
                   <span>{sleepingCount} sleeping</span>
                 </button>
                 {/* Tab reaches it from the fold's row, which shows it on focus. */}
-                {sleepingOpen && onToggleSleepingPinned && (
-                  <Tooltip content={sleepingPinned ? 'Stop keeping open' : 'Keep open'}>
-                    <button
-                      type="button"
-                      data-testid={`sleeping-fold-pin-${project.id}`}
-                      aria-label={`Keep sleeping agents open in ${label}`}
-                      aria-pressed={sleepingPinned}
-                      onClick={() => onToggleSleepingPinned(project.id)}
-                      className={`mr-1 flex-shrink-0 w-6 h-6 rounded items-center justify-center cursor-pointer hover:bg-surface-1 ${
-                        sleepingPinned ? 'flex text-ctp-text' : 'hidden group-hover/sleeping:flex group-focus-within/sleeping:flex text-ctp-subtext0'
-                      }`}
-                    >
-                      {PinIcon}
-                    </button>
-                  </Tooltip>
+                {sleepingOpen && (
+                  <IconButton
+                    tip={sleepingPinned ? 'Stop keeping open' : 'Keep open'}
+                    label={`Keep sleeping agents open in ${label}`}
+                    data-testid={`sleeping-fold-pin-${project.id}`}
+                    aria-pressed={sleepingPinned}
+                    onClick={() => toggleSleepingPinned(project.id)}
+                    className={`mr-1 flex-shrink-0 w-6 h-6 rounded items-center justify-center cursor-pointer hover:bg-surface-1 ${
+                      sleepingPinned ? 'flex text-ctp-text' : 'hidden group-hover/sleeping:flex group-focus-within/sleeping:flex text-ctp-subtext0'
+                    }`}
+                  >
+                    {PinIcon}
+                  </IconButton>
                 )}
               </div>
               {sleepingOpen && tree.sleeping.map((n) => renderNode(n, ROW_INDENT + 12, `fold:${project.id}:sleeping`, 2))}
@@ -554,10 +553,10 @@ export const ProjectGroup = React.memo(function ProjectGroup(props: ProjectGroup
                   data-tree-toggle
                   data-testid={`finished-quick-${project.id}`}
                   aria-expanded={finishedOpen}
-                  onClick={() => onToggleFold(project.id, 'finished')}
+                  onClick={() => toggleFold(project.id, 'finished')}
                   className="flex items-center gap-1.5 hover:text-ctp-text cursor-pointer"
                 >
-                  <Chevron open={finishedOpen} />
+                  <FoldChevron open={finishedOpen} />
                   <span>{completed.length} finished quick agent{completed.length === 1 ? '' : 's'}</span>
                 </button>
                 {finishedOpen && (
@@ -588,17 +587,9 @@ export const ProjectGroup = React.memo(function ProjectGroup(props: ProjectGroup
                     <span className="text-[13px] text-ctp-subtext1 truncate">{c.name}</span>
                     <TruncatedLabel text={(c.summary && markdownToPlainText(c.summary)) || c.mission || ''} className="text-xs text-ctp-overlay1 min-w-0" />
                   </button>
-                  <Tooltip content="Dismiss">
-                    <button
-                      type="button"
-                      tabIndex={-1}
-                      aria-label={`Dismiss ${c.name}`}
-                      onClick={() => onDismissCompleted(project.id, c.id)}
-                      className="w-6 h-6 flex-shrink-0 rounded flex items-center justify-center text-ctp-overlay1 hover:text-ctp-text hover:bg-surface-1 cursor-pointer"
-                    >
-                      <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" aria-hidden="true"><path d="M18 6L6 18M6 6l12 12" /></svg>
-                    </button>
-                  </Tooltip>
+                  <IconButton tip="Dismiss" label={`Dismiss ${c.name}`} tabIndex={-1} onClick={() => onDismissCompleted(project.id, c.id)} className={`${HEADER_BUTTON} flex-shrink-0 text-ctp-overlay1 hover:text-ctp-text`}>
+                    <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" aria-hidden="true"><path d="M18 6L6 18M6 6l12 12" /></svg>
+                  </IconButton>
                 </div>
               ))}
             </>

@@ -162,8 +162,15 @@ export function MediaCard({ card, agentId }: { card: Pick<MediaCardHost, 'path' 
   );
   const playLabel = resumeAt !== undefined ? `Resume ${card.name} from ${formatDuration(resumeAt)}` : `Play ${card.name}`;
 
+  const open = playback.state === 'open';
+  const closeButton = open && (
+    <Button kind="quiet" icon={<XIcon />} aria-label={`Close the player for ${card.name}`} title="Close" onClick={() => close()} />
+  );
+  const playProps = {
+    ref: playButton, type: 'button', onClick: (): void => { void play(); }, 'aria-busy': playback.state === 'loading', 'aria-label': playLabel, title: playLabel,
+  } as const;
+
   if (card.kind === 'audio') {
-    const open = playback.state === 'open';
     return (
       <div
         ref={root}
@@ -177,12 +184,7 @@ export function MediaCard({ card, agentId }: { card: Pick<MediaCardHost, 'path' 
             <span className="w-7 h-7 flex items-center justify-center text-ctp-overlay1 flex-shrink-0"><Icon /></span>
           ) : (
             <button
-              ref={playButton}
-              type="button"
-              onClick={() => void play()}
-              aria-busy={playback.state === 'loading'}
-              aria-label={playLabel}
-              title={playLabel}
+              {...playProps}
               className="w-7 h-7 rounded-full bg-surface-1 text-ctp-text flex items-center justify-center flex-shrink-0 hover:bg-surface-2 aria-busy:opacity-60"
             >
               <PlayIcon size={12} />
@@ -195,7 +197,7 @@ export function MediaCard({ card, agentId }: { card: Pick<MediaCardHost, 'path' 
             {playback.state !== 'loading' && resumeAt !== undefined && !open && <span className="text-[11.5px] text-ctp-overlay1 tabular-nums">{formatDuration(resumeAt)} /</span>}
             {shownDuration && playback.state !== 'loading' && <span className="text-[11.5px] text-ctp-overlay1 tabular-nums" data-testid="chat-media-duration">{shownDuration}</span>}
             {previewButton}
-            {open && <Button kind="quiet" icon={<XIcon />} aria-label={`Close the player for ${card.name}`} title="Close" onClick={() => close()} />}
+            {closeButton}
           </span>
         </div>
         {open && (
@@ -210,7 +212,6 @@ export function MediaCard({ card, agentId }: { card: Pick<MediaCardHost, 'path' 
     );
   }
 
-  const open = playback.state === 'open';
   // Reserved before anything loads; the player keeps the video's own shape once it's known.
   const aspect = meta?.aspect && meta.aspect > 0.2 && meta.aspect < 5 ? meta.aspect : 16 / 9;
   return (
@@ -230,12 +231,7 @@ export function MediaCard({ card, agentId }: { card: Pick<MediaCardHost, 'path' 
         </div>
       ) : (
         <button
-          ref={playButton}
-          type="button"
-          onClick={() => void play()}
-          aria-busy={playback.state === 'loading'}
-          aria-label={playLabel}
-          title={playLabel}
+          {...playProps}
           className="group relative block w-full aspect-video rounded-lg overflow-hidden border border-surface-1 bg-ctp-crust"
         >
           {meta?.poster
@@ -277,7 +273,7 @@ export function MediaCard({ card, agentId }: { card: Pick<MediaCardHost, 'path' 
             />
           )}
           {previewButton}
-          {open && <Button kind="quiet" icon={<XIcon />} aria-label={`Close the player for ${card.name}`} title="Close" onClick={() => close()} />}
+          {closeButton}
         </span>
       </div>
       <Status playback={playback} meta={meta} onPreview={preview} />

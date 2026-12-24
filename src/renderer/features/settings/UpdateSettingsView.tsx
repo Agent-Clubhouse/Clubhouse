@@ -1,6 +1,5 @@
 import { useUpdateStore } from '../../stores/updateStore';
-import { Toggle } from '../../components/Toggle';
-import { SettingsPage, SettingsField } from './SettingsLayout';
+import { SettingsPage, SettingsField, SettingsToggleField } from './SettingsLayout';
 import { Button } from '../../components/Button';
 
 export function UpdateSettingsView() {
@@ -23,26 +22,19 @@ export function UpdateSettingsView() {
   return (
     <SettingsPage title="Updates" description="Automatic update checks and downloads.">
       <div className="mt-[22px]">
-        <SettingsField
+        <SettingsToggleField
           label="Automatic updates"
           help={status.autoUpdatesDisabledForLaunch
             ? 'Automatic updates are off for this launch.'
             : 'Check for updates every 4 hours and download in the background.'}
-        >
-          <Toggle
-            aria-label="Automatic updates"
-            checked={settings.autoUpdate}
-            onChange={(v) => saveSettings({ ...settings, autoUpdate: v })}
-          />
-        </SettingsField>
+          checked={settings.autoUpdate}
+          onChange={(v) => saveSettings({ ...settings, autoUpdate: v })}
+        />
 
-        <SettingsField label="Preview versions" help="Get upcoming features early, before they are officially released.">
-          <Toggle
-            aria-label="Preview versions"
-            checked={settings.previewChannel}
-            onChange={(v) => saveSettings({ ...settings, previewChannel: v })}
-          />
-        </SettingsField>
+        <SettingsToggleField label="Preview versions" help="Get upcoming features early, before they are officially released."
+          checked={settings.previewChannel}
+          onChange={(v) => saveSettings({ ...settings, previewChannel: v })}
+        />
 
         <SettingsField
           label="Status"

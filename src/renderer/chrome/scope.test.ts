@@ -1,7 +1,6 @@
 import { describe, it, expect, beforeEach } from 'vitest';
 import { renderHook } from '@testing-library/react';
-import { relativeTo, resolveChromeScope, useChromeScope } from './scope';
-import { useChromeFlagStore } from './chromeFlag';
+import { relativeTo, useChromeScope } from './scope';
 import { useChromeStore } from './chromeStore';
 import { useProjectStore } from '../stores/projectStore';
 import { useAgentStore } from '../stores/agentStore';
@@ -20,52 +19,29 @@ describe('relativeTo', () => {
   });
 });
 
-describe('resolveChromeScope', () => {
-  it('points at the selected agent worktree', () => {
-    expect(resolveChromeScope(project, agent(), null)).toMatchObject({
-      kind: 'agent', cwd: '/src/ch/.clubhouse/agents/gallant-swift', relativeRoot: '.clubhouse/agents/gallant-swift', label: 'gallant-swift', isWorktree: true,
-    });
-  });
-
-  it('carries the worktree branch when the agent has one', () => {
-    expect(resolveChromeScope(project, agent({ branch: 'gallant-swift/rows' }), null)?.branch).toBe('gallant-swift/rows');
-    expect(resolveChromeScope(project, agent(), null)?.branch).toBeUndefined();
-    expect(resolveChromeScope(project, agent({ branch: 'x' }), 'p1')?.branch).toBeUndefined();
-  });
-
-  it('falls back to the project root for an agent without a worktree', () => {
-    expect(resolveChromeScope(project, agent({ worktreePath: undefined }), null)).toMatchObject({
-      kind: 'agent', cwd: '/src/ch', relativeRoot: '.', isWorktree: false, agentName: 'gallant-swift',
-    });
-  });
-
-  it('points at the project root when the project header is selected or no agent is', () => {
-    expect(resolveChromeScope(project, agent(), 'p1')).toMatchObject({ kind: 'project', cwd: '/src/ch', label: 'Clubhouse' });
-    expect(resolveChromeScope(project, undefined, null)).toMatchObject({ kind: 'project' });
-    expect(resolveChromeScope(project, agent({ projectId: 'other' }), null)).toMatchObject({ kind: 'project' });
-  });
-});
-
 describe('useChromeScope', () => {
   beforeEach(() => {
     useProjectStore.setState({ projects: [project] as never, activeProjectId: 'p1' });
     useAgentStore.setState({ agents: { a1: agent() }, activeAgentId: 'a1' });
     useChromeStore.setState({ projectScopeId: null });
   });
+  const scopeOf = (projectId: string | undefined) => renderHook(() => useChromeScope(projectId)).result.current;
 
-  it('is null while the new layout is off', () => {
-    useChromeFlagStore.setState({ enabled: false });
-    expect(renderHook(() => useChromeScope('p1')).result.current).toBeNull();
+  it('is the selected agent, for the active local project only', () => {
+    expect(scopeOf('p1')).toBe('agent');
+    expect(scopeOf('other')).toBeNull();
+    expect(scopeOf(undefined)).toBeNull();
+    useProjectStore.setState({ activeProjectId: 'remote||s1||p1' });
+    expect(scopeOf('remote||s1||p1')).toBeNull();
   });
 
-  it('resolves for the active project when the new layout is on', () => {
-    useChromeFlagStore.setState({ enabled: true });
-    try {
-      expect(renderHook(() => useChromeScope('p1')).result.current?.kind).toBe('agent');
-      expect(renderHook(() => useChromeScope('other')).result.current).toBeNull();
-      expect(renderHook(() => useChromeScope(undefined)).result.current).toBeNull();
-    } finally {
-      useChromeFlagStore.setState({ enabled: false });
-    }
+  it('is the project when its header is selected or no agent in it is', () => {
+    useChromeStore.setState({ projectScopeId: 'p1' });
+    expect(scopeOf('p1')).toBe('project');
+    useChromeStore.setState({ projectScopeId: null });
+    useAgentStore.setState({ activeAgentId: null });
+    expect(scopeOf('p1')).toBe('project');
+    useAgentStore.setState({ agents: { a1: agent({ projectId: 'other' }) }, activeAgentId: 'a1' });
+    expect(scopeOf('p1')).toBe('project');
   });
 });

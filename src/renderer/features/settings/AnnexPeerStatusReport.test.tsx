@@ -1,13 +1,13 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { AnnexPeerStatusReport } from './AnnexPeerStatusReport';
-import { deferred, statusFixture } from './annexStatusFixtures.test-helper';
+import { deferred, serveStatus, statusFixture } from './annexStatusFixtures.test-helper';
 
-describe('peer status report read port', () => {
+describe('peer status report', () => {
   it('only reads the intended peer when opened, labels its view and keeps debug permissions separate', async () => {
     const wire = statusFixture('Remote mini', true);
     wire.debug.allowed = false;
-    const port = { local: vi.fn(), peer: vi.fn().mockResolvedValue(wire) };
-    render(<AnnexPeerStatusReport peerId="peer-a" name="Laptop" generation="g" debug port={port} />);
+    const port = serveStatus({ local: vi.fn(), peer: vi.fn().mockResolvedValue(wire) });
+    render(<AnnexPeerStatusReport peerId="peer-a" name="Laptop" generation="g" debug />);
     expect(port.peer).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole('button', { name: 'Read peer status' }));
     await waitFor(() => expect(screen.getByText(/Reporting computer: Remote mini/)).toBeInTheDocument());
@@ -21,8 +21,8 @@ describe('peer status report read port', () => {
 
   it('retires a closed report and does not reuse its late payload on reopening', async () => {
     const first = deferred<unknown>(), next = deferred<unknown>();
-    const port = { local: vi.fn(), peer: vi.fn().mockReturnValueOnce(first.promise).mockReturnValueOnce(next.promise) };
-    render(<AnnexPeerStatusReport peerId="peer-a" name="Laptop" generation="g" debug={false} port={port} />);
+    const port = serveStatus({ local: vi.fn(), peer: vi.fn().mockReturnValueOnce(first.promise).mockReturnValueOnce(next.promise) });
+    render(<AnnexPeerStatusReport peerId="peer-a" name="Laptop" generation="g" debug={false} />);
     fireEvent.click(screen.getByRole('button', { name: 'Read peer status' }));
     await waitFor(() => expect(port.peer).toHaveBeenCalledTimes(1));
     fireEvent.click(screen.getByRole('button', { name: 'Close peer report' }));

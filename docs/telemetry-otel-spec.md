@@ -306,7 +306,7 @@ Quick agents have no main-process create step. The renderer `spawnQuickAgent` (`
   - `c.agent.kind` (`durable`/`quick`/`companion`)
   - `c.orchestrator` (`claude-code`/`codex-cli`/`copilot-cli`/`antigravity-cli`/`other`; `antigravity-cli` added for #3800, reviewed with the Antigravity provider, existing values unchanged)
   - `c.agent.runtime` (`pty`/`headless`/`chat`)
-  - `c.chat.driver` (`claude_agent_sdk`/`claude_stream_json`/`codex_app_server`/`copilot_sdk`/`antigravity_acp`; `antigravity_acp` added for #3800), from chat's capability record. Data from before #2868 can also carry `copilot_acp`, and the allowlist sends anything else as `other`. It is added by the chat telemetry work (§9.1). Claude chat is designed to default to the Agent SDK, with raw `-p` stream-json as a second mode.
+  - `c.chat.driver` (`claude_agent_sdk`/`claude_stream_json`/`codex_app_server`/`copilot_sdk`/`antigravity_acp`; `antigravity_acp` added for #3800), from chat's capability record. Data from before #2868 can also carry `copilot_acp`, and the allowlist sends anything else as `other`. It is added by the chat telemetry work (§9.1). Claude chat runs on the Agent SDK. Raw `-p` stream-json was a second mode until #5498, so older versions can still send `claude_stream_json`.
   - Antigravity (#3800) adds only those two enum values and no attribute. Its auth type, plan, quota, raw model ids, prompts, log paths and CLI version are not exported.
   - `c.agent.resume` (bool)
   - `c.model.family` (bucketed from the model string: `opus`/`sonnet`/`haiku`/`gpt-5`/`default`/`other`; the raw model is never sent)
@@ -464,12 +464,12 @@ Failures here often come back as return values (`false`, `[]`) rather than excep
 
 ### 4.8 Git and worktrees (`git-service.ts`, `agent-config.ts`)
 
-- **User-initiated operations** get spans (`c.git.op`, S). The operations are checkout, stage/unstage (all), discard, commit, push, pull, create branch, stash/pop, diff, show commit, worktree list.
+- **User-initiated operations** get spans (`c.git.op`, S). The operations are checkout, stage/unstage (all), discard, commit, push, pull, stash/pop, diff, show commit, worktree list.
   - Span name: `c.git.<op>`.
   - Attributes: `c.git.op`, `c.outcome`, `process.exit.code`, `c.git.timed_out`.
   - `error.type ∈ {timeout, not_a_repo, validation, nonzero_exit, no_remote, conflict, auth}`, classified from exit codes and stderr **patterns matched locally**. Stderr is never sent.
 - **Worktree create/remove** spans are children of `c.agent.create` and `c.agent.delete`. `c.agent.delete` carries `c.agent.delete.mode ∈ {commit_push, cleanup_branch, save_patch, force, unregister}`.
-- **Polled `getGitInfo`**, every 3 s per widget (`builtin/git/main.ts:107`, `GitCanvasWidget.tsx:84`), **never gets a span.** It feeds histogram `c.git.status.duration` (s), dimension `c.size_bucket` (from file count), plus counter `c.git.status.polls`. A span is emitted only when one poll exceeds 2 s, as a slow-operation exemplar at level D.
+- **Polled `getGitInfo`**, every 3 s per widget (`git-status-poll.ts`, `GitCanvasWidget.tsx`), **never gets a span.** It feeds histogram `c.git.status.duration` (s), dimension `c.size_bucket` (from file count), plus counter `c.git.status.polls`. A span is emitted only when one poll exceeds 2 s, as a slow-operation exemplar at level D.
 - `c.git.subprocess.duration` histogram by `c.git.op` covers both of the above.
 - **As implemented (Phase 5a).** The status histogram's dimension is `c.git.status.file_count_bucket`, on the shared count buckets (`0`, `1-9`, `10-99`, `100-999`, `1000-9999`, `>=10000`), not `c.size_bucket`, whose values are byte sizes. The slow-poll exemplar is `c.git.status.slow`. `c.git.worktree_add` and `c.git.worktree_remove` are only emitted while a root flow is active, so they never appear as orphans before the agent create/delete flows exist.
 
@@ -477,8 +477,8 @@ Failures here often come back as return values (`false`, `[]`) rather than excep
 
 | Instrument | Notes | Level |
 |---|---|---|
-| `c.file.open` (renderer span) | `FileViewer.ts:170-212`. Attributes: `c.file.kind` (`binary`/`image`/`svg`/`markdown`/`text`/`too_large`/`none`), `c.file.ext_bucket` (from a static list of ~40 common extensions, else `other`), `c.size_bucket`, `error.type` (errno code: `ENOENT`/`EACCES`/`EISDIR`/…/`path_denied`) | S |
-| `c.file.save` | `saveFile` `:314`; same attributes | S |
+| `c.file.open` (renderer span) | `FileViewerCanvasWidget.tsx`. Attributes: `c.file.kind` (`binary`/`image`/`svg`/`markdown`/`text`/`too_large`/`none`), `c.file.ext_bucket` (from a static list of ~40 common extensions, else `other`), `c.size_bucket`, `error.type` (errno code: `ENOENT`/`EACCES`/`EISDIR`/…/`path_denied`) | S |
+| `c.file.save` | `FileViewerCanvasWidget.tsx` saves; same attributes | S |
 | `c.file.ops` counter | main `file-handlers.ts`, by `c.file.op` (`read`/`write`/`read_tree`/`mkdir`/`delete`/`rename`/`copy`/`stat`) and result. **Path-sandbox denials** (`assertAllowedPath`) are an E-level counter. | S |
 | `c.file.tree.read` span | `readTree`. Attributes: `c.tree.node_count_bucket`, `c.tree.hit_cap` (10,000-node limit) | S |
 | `c.search.query` span | `searchFiles` (`search-service.ts:88`). Attributes: `c.search.engine` (`rg`/`node`), `c.search.truncated`, `c.search.match_count_bucket`, option flags. `error.type ∈ {timeout, max_buffer, bad_regex, rg_failed}`. **The query text is never sent.** | S |
@@ -487,13 +487,13 @@ Failures here often come back as return values (`false`, `[]`) rather than excep
 | `c.editor.open_external` | `OPEN_IN_EDITOR`. Attributes: `c.editor.bucket` (`vscode`/`cursor`/`zed`/`jetbrains`/`other`) | S |
 | `c.file.path_denied` | counter of paths refused by `assertAllowedPath` (Phase 5a) | E |
 | `c.editor.monaco_load` | first load of the Monaco editor chunk (Phase 5a) | S |
-| `c.editor.save_conflict` event | a file changed on disk while its editor tab had unsaved edits (Phase 5a) | E |
+| `c.editor.save_conflict` event | a file changed on disk while its editor tab had unsaved edits (Phase 5a). Only versions with the old Files tab send it | E |
 
 **As implemented (Phase 5a).** `c.file.ops` carries `c.file.result` (`ok`/`error`) and, on error, `error.type` as the errno code (`ENOENT`, `EACCES`, ...) or `path_denied`. `c.tree.node_count_bucket` and `c.search.match_count_bucket` use the shared count buckets (see §4.8). Search flags are `c.search.regex`, `c.search.case_sensitive` and `c.search.whole_word`.
 
 ### 4.10 Plugins: built-in and community (`renderer/plugins/plugin-loader.ts`)
 
-**Plugin identity attribute.** `c.plugin.ref` is the raw plugin ID **only** when the plugin is built-in, or listed in the cached official registry with `official:true` and no `marketplaceId`. Otherwise it is `hmac(id)`. `c.plugin.origin ∈ {builtin, official_registry, custom_marketplace, preview, sideloaded}` always accompanies it. The built-ins are `terminal`, `files`, `browser`, `git`, `canvas`, `review`, `group-project`, `sticky-note`, `goobers`.
+**Plugin identity attribute.** `c.plugin.ref` is the raw plugin ID **only** when the plugin is built-in, or listed in the cached official registry with `official:true` and no `marketplaceId`. Otherwise it is `hmac(id)`. `c.plugin.origin ∈ {builtin, official_registry, custom_marketplace, preview, sideloaded}` always accompanies it. The built-ins are `terminal`, `files`, `browser`, `git`, `canvas`, `review`, `group-project`, `sticky-note`.
 
 **As implemented (Phase 5a).** `c.plugin.ref` is an enum: a built-in ID, or `other`. Any other plugin is identified by `c.plugin.id_hash` (salted HMAC, spans only), so hashes never share a key with raw IDs. `c.plugin.origin` is `builtin`, `marketplace` or `sideloaded` for now. The renderer knows the plugin source but not the registry flags, so the official-registry split, and raw IDs for official plugins, follow when the marketplace instrumentation lands (Phase 5b). `c.plugin.api_version` is the manifest's `engine.api` as a string (`0.9`); unsupported versions report `other`. `c.plugin.activate` is only emitted for real attempts: not for already-active contexts, blocked statuses, or an errored plugin whose retry is still backing off. `c.plugin.protocol.requests` carries `c.plugin.protocol.result`.
 
@@ -563,35 +563,16 @@ The 7 errors and 31 warnings in §2.1 (identity request errors, WS errors, heart
 - `c.annex.clients` (gauge) goes by the `?client=` a socket connects with: `desktop`, `mobile`, or `unknown` for anything else, including a client too old to send it. Authentication type says nothing, because phones use mTLS too. It grants nothing.
 - No permission scopes exist, so `c.annex.control.denied` is counted by channel (`ws`/`rest`): control messages and destructive routes that require mTLS.
 - `c.annex.remote_spawn` covers the send. The satellite's ack isn't correlated today, so the satellite's own `c.agent.spawn`, continued from the same trace, is the end-to-end view.
-- `c.annex.rest` (Detailed) carries `c.annex.route` (40 templates kept in sync with `ANNEX_HTTP_ROUTE_TABLE` by a test) and `c.http.class`. It continues an inbound `traceparent` header from mTLS controllers only.
+- `c.annex.rest` (Detailed) carries `c.annex.route` (a template of each route, worked out from `ANNEX_HTTP_ROUTE_TABLE` when `annex-server.ts` loads) and `c.http.class`. It continues an inbound `traceparent` header from mTLS controllers only.
 - `c.annex.events.bytes` counts UTF-8 bytes of the serialized message.
 - `c.annex.tool_input.requests` counts permission requests sent to Annex clients by `c.annex.tool_input.bucket`: `<=64k`, `<=256k`, `<=1m` or `>1m`. No contents.
 - `c.annex.chat_page.overflow` counts chat pages whose pending requests had to shrink, by `c.annex.chat_page.stage`: `minimal` or `error`.
 - `c.annex.frames.over_limit` counts frames over the 8 MiB per-frame limit, by `c.annex.event.type` and `c.annex.frame.action`: `fallback`, which includes a `canvas:state` marker and a `frame:omitted`, or `sent_over_limit` for a type with no fallback.
 - `c.annex.snapshots` counts each snapshot by `c.annex.snapshot.result`: `ok`, `icons_left_out`, `canvas_omitted`, `icons_dropped`, `over_mobile_limit`, `build_failed` or `send_failed`. Histograms `c.annex.snapshot.bytes` and `c.annex.snapshot.icon_bytes` (split by `c.annex.snapshot.trigger`, `connect` or `refresh`), `c.annex.snapshot.icons`, `c.annex.snapshot.icons_left_out` and `c.annex.snapshot.items` give its sizes. No image data.
 
-### 4.13 Goobers (`goobers-*.ts`)
+### 4.13 Goobers (removed)
 
-| Instrument | Notes | Level |
-|---|---|---|
-| `c.goobers.activate` | `subscribe()` → first liveness result | S |
-| `c.goobers.liveness` state-change event | only **on transition**, not per poll. `c.goobers.state ∈ {not_running, starting, unknown, running, recovering}`; `error.type ∈ {non_loopback_address, unexpected_readyz_status, identity_check_failed, auth_required, recovery_stalled, degraded}` | S |
-| `c.goobers.polls` counter, `c.goobers.poll.skipped` counter, `c.goobers.poll.duration` histogram | the 5 s / 30 s poll loop. **No spans.** | D |
-| `c.goobers.daemon.start` / `.stop` | `goobers-daemon.ts:133`, `:197`. `c.outcome`; `error.type ∈ {lock_contention, exited_before_ready, ready_timeout, binary_not_found, binary_not_executable, invalid_root}` | S |
-| `c.goobers.sse.connect` | with `c.sse.terminal_reason ∈ {auth_required, no_read_model, schema_changed}`; reconnect counter | S |
-
-**As shipped in Phase 6b:**
-
-- **Codes keep the code's spelling.** Enum values use hyphens (`not-running`, `auth-required`, `recovery-stalled`). There is no `recovering` daemon state: recovery is `starting` with error code `recovering`. Only codes are exported, never messages, because those interpolate the instance root, the daemon address and instance ids.
-- **`c.goobers.liveness`** is an event on any change of (`c.goobers.state`, `c.goobers.connection`, `c.goobers.error`), measured around every liveness probe (`refreshConnectionOnce`).
-- **`c.goobers.activate`** runs from activation to the end of the first reconcile.
-- **`c.goobers.daemon.start` / `.stop`** are flows. A ready timeout is `timeout`; a failure is `error.type = goobers_daemon_failed`, with the service's code in `c.goobers.error` (free-text start errors become `daemon-start-failed`).
-- **The SSE stream** is metrics plus an event:
-  - `c.goobers.stream.mode` event on every stream-status change (`live`/`reconnecting`/`polling`/`unavailable`)
-  - `c.goobers.sse.reconnects` counter
-  - `c.goobers.sse.terminals` counter by `c.sse.terminal_reason` (`auth-required`/`no-read-model`/`schema-changed`)
-- **`c.goobers.data.age`** (gauge, s) is sampled per model (`instance`/`run`/`workflow`) at each poll tick, so only while the panel is watched. Freshness resets when the instance root changes. A model counts as fresh on a successful running probe (instance), a 200 from `listRuns` (run), or a stream invalidation naming it.
-- **The poll loop** (Detailed only) is `c.goobers.polls`, `c.goobers.poll.skipped` (the previous tick was still running) and `c.goobers.poll.duration`.
+The Goobers view and everything it recorded were removed in #4720. Rows about it below that carry a date or a phase are kept as history.
 
 ### 4.14 Settings and feature usage
 
@@ -599,7 +580,7 @@ These are low-volume **event records** (level S) and land in `customEvents`:
 
 | Event | Attributes |
 |---|---|
-| `c.settings.changed` | `c.settings.key` (the managed-settings key, e.g. `editor`, `mcp`, `goobers`, `logging`, `annex`, `theme`, …; a static list), `c.settings.field` (top-level field name from a per-key allowlist, otherwise omitted). Never the value, except for allowlisted enum/bool fields. |
+| `c.settings.changed` | `c.settings.key` (the managed-settings key, e.g. `editor`, `mcp`, `logging`, `annex`, `theme`, …; a static list), `c.settings.field` (top-level field name from a per-key allowlist, otherwise omitted). Never the value, except for allowlisted enum/bool fields. |
 | `c.settings.page_viewed` | `c.settings.page` (`SettingsSubPage` union, `shared/types.ts:570`) |
 | `c.command_palette.executed` | `c.command.prefix` (text before the first `:`, e.g. `toggle-settings`, `project`, `agent`, `plugin-cmd`), `c.command.category` |
 | `c.help.topic_viewed` | `c.help.topic` (static IDs from `help-content.ts`). **Search text is never sent.** |
@@ -804,7 +785,7 @@ Explicitly **not set**: `host.name`, `os.description`, `process.command_args`, `
 | Orchestrators | `c.orchestrators.used` (sorted CSV from the enum) |
 | Theme | `c.theme.kind`, `c.theme.builtin_id` |
 | Feature flags | `c.headless.enabled`, `c.annex.server`, `c.annex.client`, `c.annex.satellites.count` |
-| Experimental | `c.experimental.*` (known keys only: `goobers`, `themeGradients`, plus chat's flag once it exists) |
+| Experimental | `c.experimental.*` (known keys only: `themeGradients`, plus chat's flag once it exists) |
 | Plugins | `c.plugins.builtin_enabled` (CSV of built-in IDs), `c.plugins.community.count`, `c.marketplace.custom.count`, `c.plugins.external_enabled` |
 | Logging | `c.logging.enabled`, `c.logging.min_level` |
 | Notifications | notification booleans |
@@ -1204,7 +1185,7 @@ An **Azure Monitor Workbook** is an interactive report saved inside the user's A
 | **Data integrity** | persistence write failures, recoveries and guard-blocked autosaves by store; canvas load results; editor save conflicts; bulletin evictions | 4.10, 12 (H1, H11) |
 | **Plugins** | activation failures by plugin ref and `error.type`; module-load results by kind; Monaco load timeouts; marketplace install failure stages; plugin telemetry throttled or rejected | 4.10, 4.11, 6.9 |
 | **Workspace and performance** | project switch p95; git operation failures; search engine and timeouts; long frames by view; memory and CPU trend per process type | 4.7–4.9, 4.15 |
-| **Annex and Goobers** | pair results; connect failures by `error.type` and address family; reconnects; heartbeat RTT; identity regenerations; Goobers data age and stream mode | 4.12, 4.13 |
+| **Annex** | pair results; connect failures by `error.type` and address family; reconnects; heartbeat RTT; identity regenerations | 4.12 |
 
 **Example query** (Agents tab, spawn health by CLI version):
 
@@ -1261,7 +1242,7 @@ One destination failing never shortens another's flush or shutdown. Export resul
 | `all` | everything the level allows | everything the level allows | everything the level allows |
 | `user_activity` ("User activity and errors") | `c.agent.spawn`, `.kill`, `.create`, `.delete`, `c.agent.turn` (chat turn start to end), `c.agent.permission` (permission decisions), `c.agent.run` (normal runs too), `c.app.startup`, plus any span that ended in error. Never a Detailed span (`c.agent.tool_call`, `c.ipc.invoke`, `c.annex.rest`), whatever the level. | every Errors-level event (exceptions, `c.app.unclean_exit`, `c.renderer.gone`, `c.child_process.gone`, `c.ui.action_failed`, …), `c.telemetry.enabled` / `.disabled`, plus feature and navigation events: `c.ui.feature_used` (also carries view and surface changes; there is no separate navigation event), `c.popout.opened`, `c.settings.changed`, `c.theme.changed`, and the feedback lifecycle (`c.feedback.captured`, `.submitted`, `.delivered`, `.connected`, `.access`; #2524) | `c.app.sessions`, `c.telemetry.dropped` (so a gap can be told from silence) and `c.app.startup.duration` |
 
-The Goobers poll counters are Detailed metrics, so the preset never sends them. The test event (`c.telemetry.test`) passes every preset, but carries its target's id in `c.telemetry.destination` and reaches only that destination.
+The test event (`c.telemetry.test`) passes every preset, but carries its target's id in `c.telemetry.destination` and reaches only that destination.
 
 **Destination interface** (`destinations/types.ts`, `destinations/registry.ts`). An adapter per kind supplies:
 
@@ -1311,7 +1292,7 @@ The `tel.*` signals are also written to local files, so flow timings and classif
 
 **Behavior change for release notes.** Telemetry export used to run independently of local logging. Now it sends only what local recording produces. With **Record locally** or **Record telemetry signals** off, an enabled destination sends nothing, and a destination's level can no longer exceed the local **Telemetry detail** level. Installs already exporting at Detailed are migrated to local Detailed once, so they keep their data.
 
-- **Producer gates.** `isTelemetryActive()` is true exactly while local recording is on, and `telemetryLevel()` is local recording's level. Neither reads export state. Every producer (§4: health sampler and watchdog, workspace gauges, lifecycle trees, session marker, agent, chat, Annex, Goobers, update and git signals, and the renderer's long-frame and perf observers) gates on them. Renderers get a separate `producers` flag in the telemetry state for the same reason.
+- **Producer gates.** `isTelemetryActive()` is true exactly while local recording is on, and `telemetryLevel()` is local recording's level. Neither reads export state. Every producer (§4: health sampler and watchdog, workspace gauges, lifecycle trees, session marker, agent, chat, Annex, update and git signals, and the renderer's long-frame and perf observers) gates on them. Renderers get a separate `producers` flag in the telemetry state for the same reason.
 - **Policy switch.** `EXPORT_WITHOUT_LOCAL_RECORDING` in `facade.ts` is the one place that decides what a running exporter gets while local recording is off.
   - `false` (shipped): local recording is the sole gate for everything, and the exporter receives nothing.
   - `true` (kept for tests and a possible reversal): feature `tel.*` calls made directly by feature code still reach the exporter, but no producer runs.
@@ -1345,61 +1326,7 @@ The `tel.*` signals are also written to local files, so flow timings and classif
 - **Retention.** Files are `~/.clubhouse/logs/telemetry-<recorder start, ms precision>.jsonl`, then `.1.jsonl`, `.2.jsonl` for later chunks. Turning recording off and on starts a new file. "Delete local telemetry data" restarts the recorder so it drops the deleted salt; existing files stay until retention prunes them. The log retention tier's age and total-size limits (`LOG_RETENTION_TIERS`) prune them together with `session-*.jsonl` logs left by earlier versions ([#2298](https://github.com/Agent-Clubhouse/Clubhouse/issues/2298), [#2313](https://github.com/Agent-Clubhouse/Clubhouse/issues/2313)). `local-retention.ts` runs once at startup whether or not recording is on and when recording starts (`local-control.ts`), hourly while recording, and after every rotation, and never deletes a file being written.
 - **Exit.** `flushBeforeExit` and `forceFlushTelemetry` flush the recorder alongside the SDK, within the same timeout, including a diag-only recorder.
 
-**Replaying the record** ([#2920](https://github.com/Agent-Clubhouse/Clubhouse/issues/2920)). Decision, 2026-11-08: the record stays in this JSON Lines format and is made provably OpenTelemetry-compatible. It is not rewritten as OTLP.
-
-- **Rejected alternative (A): write OTLP JSON Lines natively**, the OpenTelemetry file-exporter shape. Measured on a real 2 MB file, metric lines are 99% of the bytes, and OTLP JSON wraps every data point's attributes in nested key and value objects: roughly 1.5 to 2.5 times the size. Retention is by age and size, so the same disk would hold about half the history. Diag lines and `detail` would still need stripping before any replay, and every reader and the help's recipe for removing diag lines would change.
-- **Chosen (B): one converter.** `replay.ts` `convertRecordLines(lines, { resource, temporality, scrub })` turns a run's lines into SDK readable objects: `ReadableSpan`s, `ReadableLogRecord`s and one `ResourceMetrics`. It's the single path by which recorded lines reach any destination. Backfill and any later replay hand its output to each destination's own exporters, because Azure Monitor isn't an OTLP endpoint. Nothing else reads record lines and sends them.
-  - It never puts out diag, `session`, `evicted` or `dropped` lines, an event's `detail`, or any attribute the registry doesn't know or whose value its format refuses. Every attribute goes through `sanitizeAttribute` and the export scrubber again, and metric attributes are limited to each metric's declared dimensions.
-  - Ids in the record are already hashed (`detailIds` included). Attributes only the developer destination may get (`FRAMEBRIAR_ONLY_ATTRIBUTES`, such as the feedback report id) are left out unless the caller says the conversion is for that destination.
-  - Names are checked as the registry's own names (`isKnownSpan`, `isKnownEvent`, `isKnownMetric`), so a damaged file can't pass off an inherited object key as one.
-  - It applies no destination level, filter, error tail or limit; the caller does.
-  - The caller also passes, per destination, what the live pipeline adds there:
-    - **The resource for each run.** It's built from the run's session line (app version, shell, instance id), so an older run isn't labelled with today's.
-    - **The item attributes copied onto spans and log records**: the install id where live adds it, never for the developer destination (#2977).
-    - **Whether to include metrics.** The Azure Monitor exporter stamps metric envelopes with the export time, so replayed metrics would land in the wrong minute. Backfill leaves metrics out for Azure; spans and log records keep their own times there.
-  - A parent span is remote only for a root span under a traceparent; any other parent was local, so a caller's error-tail decisions match live. Cumulative totals start again at each run's session line. Overflow series carry `otel.metric.overflow`, as the SDK marks them. Exceptions carry no custom event name, as live.
-  - It imports OpenTelemetry, so it's loaded lazily, never from the main bundle.
-  - Events become log records with the event name and `microsoft.custom_event.name`, and exceptions become `clubhouse.exception` records whose message is the type, as on export.
-  - Histograms come out with one bucket holding every observation, because the record keeps count, sum, min and max only.
-  - For a destination that wants cumulative metrics, per-window counters and histograms become running totals from the run's first window.
-  - **Gauges written on change** ([#3125](https://github.com/Agent-Clubhouse/Clubhouse/issues/3125)): each gauge line becomes exactly one gauge point, at the window it was measured in. A gap between two lines means the last value held. The converter doesn't fill in the missing minutes, merge a heartbeat that repeats the previous value, or carry a value across a run's session line. Backfill sends the lines it selects as they are, so the first point inside a backfill window can come up to 15 minutes after the window starts. Files from before #3125 have a gauge line every minute and convert the same way.
-- **Format v4** adds `scope` and `temporality` to the session line, so replay doesn't guess.
-- **v3 files are converted, not skipped**, on the assumption that held for every v3 file Clubhouse wrote: scope `clubhouse` with no version, and per-window (delta) metric aggregates.
-  - Only versions 3 and 4 are replayed: an older or later format isn't.
-  - Neither is a file whose session line names any other scope or temporality.
-- `replay.test.ts` proves all of this:
-  - a real recorder's file, holding detail, a raw id given only as `detailIds` and a diag line, converts with none of them in the output;
-  - v3 lines convert on the assumption;
-  - the converted data posted through the real OTLP trace, log and metric exporters is accepted by a mock collector, and the bodies hold neither the detail nor the diag text.
-
-**Backfill on connect** ([#2920](https://github.com/Agent-Clubhouse/Clubhouse/issues/2920)). When the user turns a destination on, Clubhouse can offer to send it the history the record already holds, within limits the user picks. It's never automatic. These are the defaults, with any open for the maintainer:
-- **When it's offered.** Only right after the user turns a destination on from off in Settings (`setEnabled` succeeded in this run of the app), and only if the record holds history from before that moment. The moment is taken before the runtime starts, so anything buffered while it starts goes out live and isn't counted as history. Nothing is sent until the user accepts. Never on startup, by migration, when Feedback reconnects, on a resume, or when a destination already on is turned on again.
-- **Never across an identity change.** History from before the current hash salt came into use (`hashSaltSince`, set when an identity is adopted or reset; the local salt keeps its own `since`) is never sent. Stamped with today's install id, older hashes would link the old id to the new one, which a reset exists to prevent.
-  - An identity from before this was recorded counts from the start of the record.
-  - With no salt at all, nothing is offered.
-- **Not for the developer destination.** Its purpose is live feedback correlation.
-- **The limits.** The last 1, 7 or 30 days before the destination was turned on, or everything kept. Never more than the retention tier's total-size limit (500 MB when the tier has none). Runs of the app go oldest first.
-  - Each run's lines inside the window are sorted by time (stably, so lines with the same time keep their file order) and cut into slices of one kind (spans, log records or metrics), up to 256 lines each. So each slice is exactly one export the destination confirms or not.
-  - Every slice carries the run's session line. Cumulative totals carry across a run's slices.
-  - The error-tail rule uses every failed trace in the whole run. That's slightly more than live, which decides per local root segment: the healthy segments of a failing multi-request trace go too.
-  - A run whose session line is gone (its first chunk evicted, or past the byte limit) isn't sent, since nothing says which build or process recorded it.
-  - In all, one backfill sends at most the hourly session caps (50,000 spans and 10,000 log records), across slices. Slices are paced 50 ms apart, so a backfill never floods a destination.
-- **The path.** `backfill.ts` reads the files, then `bootstrap.replayToDestination` hands them to the runtime's `replay`. That runs the record converter, then that destination's own filter, error-tail rule, limits (the session caps by default), stamp and exporters, in batches of 256. Other destinations get nothing. No metrics go to Azure Monitor.
-- **Sent once.** Two marks per destination:
-  - **`backfillProgress`:** per kind of line, the time of the last line the exporter confirmed and how many lines at that time were sent. It advances only past confirmed slices.
-  - **`backfilledThrough`:** how far history counts as sent. A finished backfill sets it to when the destination was turned on and clears the progress. Every path that turns a destination off sets it to that moment, taken after the runtime stops, because the destination was sent everything live while it was on. Those paths are its switch, clearing its settings, and deleting local data.
-
-  So turning a destination on again offers only what was recorded while it was off, and nothing is sent twice.
-- **Stopping.** A failure stops the backfill, and it never retries on its own. An exporter that doesn't answer within its export timeout counts as a failure. Cancelling stops between slices. Either way the offer stays, and starting it again by hand resumes after the progress marks: nothing repeated, nothing skipped. A second start while one runs is refused.
-- **Turning the destination off ends the offer.** It stops any backfill and marks everything up to that moment as sent, so history that wasn't backfilled then is never offered.
-- **Azure Monitor's disk queue.** Its exporter keeps batches it can't send (offline, throttled, server errors) in its own disk queue and reports success. That queue is bounded:
-  - the exporter (beta.46) won't write past 50 MB and cleans up after 48 hours, neither configurable;
-  - Clubhouse prunes the folder to 20 MB and 48 hours, oldest first, every 15 minutes (`offline.ts`, §6.7).
-
-  A backfill still never leans on it:
-  - **Before starting:** a backfill to Azure starts only if Azure is reachable. That means a live export succeeded in the last ten minutes, none has failed since, and the offline queue is empty. Otherwise it's refused (`not_reachable`) and the offer stays.
-  - **While sending:** if the queue grows after a slice, Azure is queuing rather than sending, so the backfill stops (`not_reachable`). That slice counts as sent, because the exporter delivers it when Azure is back, and the rest waits for the user to send it again.
-- **Where the code lives.** The runtime method and converter are in the lazily loaded SDK chunk. `backfill.ts` is in the main bundle and imports no OpenTelemetry. The Settings offer comes in a later part.
+**No history upload.** From 2026-11-08 to December 2026 Clubhouse could send the recorded history to a destination just turned on ([#2920](https://github.com/Agent-Clubhouse/Clubhouse/issues/2920)): a converter from the record to SDK objects, a per-destination replay and progress marks. The maintainer had it removed as part of making Clubhouse simpler. A destination now gets what's recorded while it is on. The record keeps its JSON Lines format (v4, with `scope` and `temporality` on the session line). `backfilledThrough` and `backfillProgress` in `telemetry-settings.json` are kept as they were and not read, and `hashSaltSince` is still saved.
 
 **Diagnostic lines** ([#2299](https://github.com/Agent-Clubhouse/Clubhouse/issues/2299), part of [#2295](https://github.com/Agent-Clubhouse/Clubhouse/issues/2295)). A local-only tier for the text that signals can't carry: error messages, paths, raw ids, stderr. `t:"diag"` lines share the file, chunking, rolling eviction and retention with the signals, but are not telemetry.
 
@@ -1420,7 +1347,7 @@ The `tel.*` signals are also written to local files, so flow timings and classif
 
 | `t` | Fields |
 |---|---|
-| `session` | `v` (format version, 4), `ts`, `appVersion`, `platform`, `arch`, `uiChrome` (the `clubhouse.ui.chrome` value, `legacy` or `v2`), `level`, `signals?` (`false` when only diag lines are recorded), `scope` (`clubhouse`) and `temporality` (`delta`), both from v4 (#2920, below), `gaugeHeartbeatMs?` (900000; present once gauges are written on change, #3125). First line of the first file. |
+| `session` | `v` (format version, 4), `ts`, `appVersion`, `platform`, `arch`, `uiChrome` (the `clubhouse.ui.chrome` value, `legacy` or `v2`), `level`, `signals?` (`false` when only diag lines are recorded), `scope` (`clubhouse`) and `temporality` (`delta`), both from v4 (#2920), `gaugeHeartbeatMs?` (900000; present once gauges are written on change, #3125). First line of the first file. |
 | `span` | `ts` (end), `name`, `traceId`, `spanId`, `parentSpanId?`, `startMs`, `durationMs`, `outcome` (`ok`/`error`/`cancelled`/...), `errorType?`, `attrs` |
 | `event` | `ts`, `name`, `severity` (`info`/`warn`/`error`/`fatal`), `traceId?`, `spanId?`, `attrs`, `detail?` (local only, §6.13) |
 | `exception` | `ts`, `type` (class name only), `stack` (sanitized frames), `traceId?`, `spanId?`, `attrs` (origin, handled, extras) |
@@ -1442,7 +1369,7 @@ The local record is also the record of who changed what. There's no separate aud
   - `clubhouse.audit.grant_change`: a change to an agent's permissions or a connection's. Attributes: `clubhouse.audit.surface`, `clubhouse.grant.change.layer` (`own`, `template`, `control` for the approval setting's rows, `connection`), `clubhouse.grant.change.mode` (`off`/`ask`/`allow`, or `reset`; for a connection `off` when it has tools turned off, else `allow`), the action when there is one, the actor's and the agent's id hashes. A change that changes nothing (the same list saved again, a reset with nothing to reset) isn't recorded, and a template push is one event with its `actions`. Detail: `target` (the target kind) and `action`; for a connection, `disabled` (tool names), `link` when the user's own link changed, and `migrated` for a wire's list moving into the store at startup (surface `system`), and the other end's id hash in `detailIds.to`.
 
 **Decisions**, with the defaults taken. They're open to the maintainer:
-- **Rich locally, filtered on export** (#2920 item 4). An event may carry a `detail` object that's written to the local record only. The facade never hands it to the SDK, so no export destination or backfill gets it. It holds what the export schema can't, such as a setting's key and its old and new values.
+- **Rich locally, filtered on export** (#2920 item 4). An event may carry a `detail` object that's written to the local record only. The facade never hands it to the SDK, so no export destination gets it. It holds what the export schema can't, such as a setting's key and its old and new values.
   - It's held to the settings audit's rule (`local-detail.ts`): booleans, whole numbers, null, short words or ids (`^[\w.:[\]-]{1,64}$`), lists of up to 8 of those, and one level of nesting.
   - A string the recorder's scrubber would change (a username, hostname, address or home path) is left out. So is a token-shaped secret: well-known key prefixes, JWTs, and any run of 32 or more characters with no dot.
   - Anything else is left out, so names, paths, commands and free text never reach the file.
@@ -1452,9 +1379,8 @@ The local record is also the record of who changed what. There's no separate aud
     - The key's name doesn't look secret or content-bearing: token, secret, password, credential, auth, header, cookie, API, private or access key, endpoint, URL, env, args, command, mission, prompt or instructions. This check wins over the allowlist and over booleans.
 
     Every other key records only `changed: true`. That's on top of each row's own catalog, which already keeps values only for keys it marks as values.
-  - **Backfill must drop the detail.** The detail is local by construction. A replay of the local record to a destination (#2920 part four) must strip `detail` from every line, and its tests must show that.
 - **Ids stay hashed locally.** Without an install identity, local recording keeps one salt from run to run in `telemetry-local-salt.json`: 0600, next to `telemetry-settings.json`, and holding the salt only, never an install id.
-  - The first install identity adopts that salt and the file is removed, so hashes recorded before export was set up match exported ones, and a later backfill needs no rehashing.
+  - The first install identity adopts that salt and the file is removed, so hashes recorded before export was set up match exported ones.
   - Resetting the install id and "Delete local telemetry data" both remove it.
   - Readers match a hash back by hashing the ids they know with the running recorder's salt (`localRecordSalt()`, which never creates one).
     - An id that matches none, such as an agent since removed, shows as `hash:<hash>`.
@@ -1745,7 +1671,6 @@ These recur across hot spots. No single span catches them, so each gets a rule i
 | Projects / git / files | `c.project.switch`ᴿ, `c.project.add`ᴿ, `c.project.remove`ᴿ, `c.project.git_init`ᴿ, `c.git.<op>`ᴿ, `c.git.worktree_add`, `c.git.worktree_remove`, `c.file.open`ᴿ, `c.file.save`ᴿ, `c.file.tree.read`, `c.search.query`ᴿ, `c.editor.open_external` |
 | Plugins / canvas / marketplace | `c.plugin_system.init`, `c.plugin.activate`, `c.plugin.deactivate`, `c.canvas.load`ᴿ, `c.canvas.command`ᴿ, `c.marketplace.fetch_registry`ᴿ, `c.plugin.install`ᴿ, `c.plugin.update_check`ᴿ, `c.plugin.update`ᴿ, `c.plugin.uninstall`ᴿ |
 | Annex | `c.annex.server.start`ᴿ, `c.annex.discover`ᴿ, `c.annex.pair`ᴿ, `c.annex.connect`ᴿ, `c.annex.snapshot.build`, `c.annex.rest`ᴿ (D), `c.annex.remote_spawn`ᴿ, `c.annex.replay`ᴿ |
-| Goobers | `c.goobers.activate`ᴿ, `c.goobers.daemon.start`ᴿ, `c.goobers.daemon.stop`ᴿ, `c.goobers.sse.connect`ᴿ |
 | IPC | `c.ipc.<channel>` (D) |
 
 **Spans added in revision 2:** `c.shell.spawn`ᴿ, `c.provider.list_sessions`, `c.pty.inject`, `c.hooks.teardown`, `c.editor.monaco_load`, plugin spans `clubhouse.plugin.<name>`ᴿ.
@@ -1768,10 +1693,9 @@ These recur across hot spots. No single span catches them, so each gets a rule i
 | Projects / git / files | `c.projects.count`, `c.git.status.duration`, `c.git.status.polls`, `c.git.subprocess.duration`, `c.file.ops`, `c.file_watch.active`, `c.file_watch.errors` |
 | Plugins / canvas | `c.plugin.permission_violation`, `c.plugin.api_calls`, `c.plugin.protocol.requests`, `c.canvas.save.duration`, `c.canvas.saves`, `c.canvas.views` |
 | Annex | `c.annex.reconnects`, `c.annex.reconnect.delay`, `c.annex.disconnects`, `c.annex.heartbeat.rtt`, `c.annex.events`, `c.annex.events.bytes`, `c.annex.send_failures`, `c.annex.clients`, `c.annex.tool_input.requests`, `c.annex.chat_page.overflow`, `c.annex.frames.over_limit`, `c.annex.snapshots`, `c.annex.snapshot.bytes`, `c.annex.snapshot.icon_bytes`, `c.annex.snapshot.icons`, `c.annex.snapshot.icons_left_out`, `c.annex.snapshot.items` |
-| Goobers | `c.goobers.polls`, `c.goobers.poll.skipped`, `c.goobers.poll.duration` |
 | Telemetry | `c.telemetry.dropped`, `c.telemetry.export.failures`, `c.telemetry.offline.items` |
 | Process health (rev 2) | `c.process.eventloop.delay.p99`, `c.process.eventloop.delay.max`, `c.process.memory`, `c.process.cpu`, `c.renderer.long_frames`, `c.renderer.long_frame.duration` |
-| Regression signals (rev 2) | `c.persist.writes`, `c.persist.write.duration`, `c.persist.flush_barrier.wait`, `c.chat.protocol.unknown`, `c.agent.status_reconciled`, `c.agent.name_collision`, `c.pty.write.dropped`, `c.terminal.focus_recovered`, `c.plugin.module_load`, `c.plugin.activation.recovered`, `c.plugin.command.duplicate_registration`, `c.bulletin.post`, `c.annex.control.denied`, `c.goobers.data.age` |
+| Regression signals (rev 2) | `c.persist.writes`, `c.persist.write.duration`, `c.persist.flush_barrier.wait`, `c.chat.protocol.unknown`, `c.agent.status_reconciled`, `c.agent.name_collision`, `c.pty.write.dropped`, `c.terminal.focus_recovered`, `c.plugin.module_load`, `c.plugin.activation.recovered`, `c.plugin.command.duplicate_registration`, `c.bulletin.post`, `c.annex.control.denied` |
 | Plugin telemetry (rev 2) | `c.plugin.telemetry.rejected`, `c.plugin.telemetry.throttled`, plugin metrics `clubhouse.plugin.<name>` |
 
 ## Appendix B: App Insights table mapping

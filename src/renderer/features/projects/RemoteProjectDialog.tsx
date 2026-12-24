@@ -1,19 +1,18 @@
 import { RemoteProjectMaintenance } from './RemoteProjectMaintenance';
 import { AGENT_COLORS } from '../../../shared/name-generator';
 import React, { useEffect, useState } from 'react';
-import { REMOTE_PROJECT_ICON_MAX_BYTES, type ProjectManagementOperation, type ProjectManagementResult, type RemoteProjectSettings } from '../../../shared/remote-project-management';
+import { REMOTE_PROJECT_ICON_MAX_BYTES, type ProjectManagementOperation, type RemoteProjectSettings } from '../../../shared/remote-project-management';
 import { Modal } from '../../components/Modal';
 import { Button } from '../../components/Button';
 import { Tooltip } from '../../components/Tooltip';
 import { settingsInput, settingsLabel } from '../settings/SettingsLayout';
+import { useProjectRequest } from './useProjectRequest';
 
 type Computer = { id: string; alias: string };
 export function RemoteProjectDialog({ mode, computers, initialMachine, projectId, onDismiss }: {
   mode: 'add' | 'close' | 'settings'; computers: Computer[]; initialMachine?: string; projectId?: string; onDismiss: () => void;
 }) {
   const [machine, setMachine] = useState(initialMachine ?? computers[0]?.id ?? '');
-  const [result, setResult] = useState<ProjectManagementResult | null>(null);
-  const [busy, setBusy] = useState(false);
   const [loaded, setLoaded] = useState(mode === 'add');
   const [refresh, setRefresh] = useState(0);
   const [settings, setSettings] = useState<RemoteProjectSettings | null>(null);
@@ -24,53 +23,23 @@ export function RemoteProjectDialog({ mode, computers, initialMachine, projectId
   const [orchestrator, setOrchestrator] = useState('');
   const [icon, setIcon] = useState<string | null | undefined>();
   const [force, setForce] = useState(false);
-  const [operationId, setOperationId] = useState(() => crypto.randomUUID());
-  const [unconfirmed, setUnconfirmed] = useState(false);
-  const [submitted, setSubmitted] = useState<{ operation: ProjectManagementOperation; input: Record<string, unknown> } | null>(null);
   const computer = computers.find(c => c.id === machine)?.alias ?? machine;
+  const { result, setResult, busy, unconfirmed, setUnconfirmed, submitted, pending, completed, operationId, startOver, read, send } = useProjectRequest(machine, computer, false);
   useEffect(() => {
-    let current = true;
-    setResult(null); setSubmitted(null); setLoaded(mode === 'add'); setSettings(null); setOperationId(crypto.randomUUID());
+    startOver(); setLoaded(mode === 'add'); setSettings(null);
     if (mode === 'add') return;
-    setBusy(true);
-    window.clubhouse.annexClient.projectManagement(machine, mode === 'close' ? 'preview' : 'settings', { projectId }).then(value => {
-      if (!current) return;
-      setResult(value); setLoaded(value.status === 'completed');
-      // A host answer to this read settles the earlier unconfirmed request; a failed read keeps the hold.
-      if (value.status === 'completed' || value.status === 'refused') setUnconfirmed(false);
+    return read(mode === 'close' ? 'preview' : 'settings', projectId, `Could not read projects on ${computer}. Reconnect and try again.`, value => {
+      setLoaded(value.status === 'completed');
       setSettings(value.project ?? null); setOrchestrators(value.orchestrators ?? []);
       if (value.project) { setName(value.project.displayName || value.project.name); setColor(value.project.color || 'indigo'); setOrchestrator(value.project.orchestrator || ''); }
-    }).catch(() => { if (current) setResult({ status: 'indeterminate', computer, message: `Could not read projects on ${computer}. Reconnect and try again.` }); }).finally(() => { if (current) setBusy(false); });
-    return () => { current = false; };
+    });
   }, [machine, mode, projectId, computer, refresh]);
-  const pending = result?.status === 'needs_approval' || result?.status === 'queued';
-  const completed = result?.status === 'completed' && !!submitted;
   const unavailable = result?.status === 'unavailable';
   const locked = busy || pending || completed || unconfirmed;
   const build = (id: string) => ({
       operation: (mode === 'settings' ? 'update' : mode) as ProjectManagementOperation,
       input: { operationId: id, ...(projectId && { projectId }), ...(mode === 'add' ? { path, ...(name.trim() && { displayName: name.trim() }) } : mode === 'close' ? { force } : { ...(name !== (settings?.displayName || settings?.name || '') && { displayName: name }), ...(color !== (settings?.color || 'indigo') && { color }), ...(orchestrator !== (settings?.orchestrator || '') && { orchestrator: orchestrator || null }), ...(icon !== undefined && icon !== settings?.icon && !(icon === null && !settings?.icon) && { icon }) }) },
   });
-  const send = async (retry = false) => {
-    if (unconfirmed) return;
-    let command = retry && submitted ? submitted : build(operationId);
-    // One id names one request: never send different input under an id that was already sent.
-    if (!(retry && submitted) && submitted?.input.operationId === operationId && JSON.stringify(submitted.input) !== JSON.stringify(command.input)) {
-      const fresh = crypto.randomUUID(); setOperationId(fresh); command = build(fresh);
-    }
-    setSubmitted(command); setBusy(true);
-    try {
-      const value = await window.clubhouse.annexClient.projectManagement(machine, command.operation, command.input); setResult(value);
-      if (value.status === 'indeterminate') setUnconfirmed(true);
-      else if (value.status !== 'needs_approval' && value.status !== 'queued' && value.status !== 'completed') setOperationId(crypto.randomUUID());
-    }
-    catch {
-      // telemetry-exempt: add, update and close share this catch, which cannot tell whether the host applied the request; the dialog shows "No confirmed result".
-      setUnconfirmed(true);
-      setResult({ status: 'indeterminate', computer, message: mode === 'add' ? `No confirmed result from ${computer}. Check its project list, then start a new request.` : `No confirmed result from ${computer}. Check its projects before sending again.` });
-    }
-    finally { setBusy(false); }
-  };
   // Unsent edits: anything the next request would carry beyond its ids. Ask before Esc, backdrop, X or Done drops them.
   const edited = mode === 'add' ? !!path.trim() || !!name.trim() : mode === 'close' ? force : Object.keys(build(operationId).input).some(k => k !== 'operationId' && k !== 'projectId');
   const dirty = edited && !locked && !(submitted && result?.status !== 'refused');
@@ -86,10 +55,10 @@ export function RemoteProjectDialog({ mode, computers, initialMachine, projectId
     footer={dismiss => <>
       {!loaded && !busy && !unavailable && !unconfirmed && <Button kind="ghost" onClick={() => setRefresh(v => v + 1)}>Try again</Button>}
       {unconfirmed && !busy && (mode === 'add'
-        ? <Button kind="ghost" onClick={() => { setUnconfirmed(false); setSubmitted(null); setResult(null); setOperationId(crypto.randomUUID()); }}>Start a new request</Button>
+        ? <Button kind="ghost" onClick={() => { setUnconfirmed(false); startOver(); }}>Start a new request</Button>
         : <Button kind="ghost" onClick={() => setRefresh(v => v + 1)}>Check {computer}</Button>)}
       <Button kind="ghost" disabled={busy} onClick={dismiss}>Done</Button>
-      {!completed && !unavailable && <Button kind={mode === 'close' ? 'danger-solid' : 'primary'} disabled={busy || unconfirmed || !machine || (mode === 'add' && !path.trim()) || !loaded} onClick={() => void send(pending)}>{pending ? 'Retry after approval' : mode === 'settings' ? 'Save settings' : mode === 'add' ? 'Add project' : 'Close project'}</Button>}
+      {!completed && !unavailable && <Button kind={mode === 'close' ? 'danger-solid' : 'primary'} disabled={busy || unconfirmed || !machine || (mode === 'add' && !path.trim()) || !loaded} onClick={() => void send(build, mode === 'add' ? `No confirmed result from ${computer}. Check its project list, then start a new request.` : `No confirmed result from ${computer}. Check its projects before sending again.`)}>{pending ? 'Retry after approval' : mode === 'settings' ? 'Save settings' : mode === 'add' ? 'Add project' : 'Close project'}</Button>}
     </>}
   >
     <div className="space-y-4 text-sm text-ctp-text">

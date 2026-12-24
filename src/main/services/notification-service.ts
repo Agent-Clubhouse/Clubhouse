@@ -43,13 +43,15 @@ function notificationKey(agentId: string, projectId: string): string {
   return `${agentId}:${projectId}`;
 }
 
+/** Stop tracking a notification that is gone from the screen. */
+function forgetEntry(key: string): void {
+  clearTimeout(activeNotifications.get(key)?.timer);
+  activeNotifications.delete(key);
+}
+
 function clearEntry(key: string): void {
-  const entry = activeNotifications.get(key);
-  if (entry) {
-    clearTimeout(entry.timer);
-    entry.notification.close();
-    activeNotifications.delete(key);
-  }
+  activeNotifications.get(key)?.notification.close();
+  forgetEntry(key);
 }
 
 export function sendNotification(
@@ -63,10 +65,8 @@ export function sendNotification(
   if (!Notification.isSupported()) return;
 
   // If there's already a notification for this agent, close it first
-  if (agentId && projectId) {
-    const key = notificationKey(agentId, projectId);
-    clearEntry(key);
-  }
+  const key = agentId && projectId ? notificationKey(agentId, projectId) : undefined;
+  if (key) clearEntry(key);
 
   const icon = getNotificationIcon();
   const n = new Notification({ title, body, silent, ...(icon ? { icon } : {}) });
@@ -78,47 +78,23 @@ export function sendNotification(
       win.focus();
     }
     // Broadcast navigation event to ALL windows so pop-outs stay in sync
-    if (agentId && projectId) {
+    if (key) {
       if (requestKey === undefined) broadcastToAllWindows(IPC.APP.NOTIFICATION_CLICKED, agentId, projectId);
       else broadcastToAllWindows(IPC.APP.NOTIFICATION_CLICKED, agentId, projectId, requestKey);
-    }
-    // Clean up tracking on click
-    if (agentId && projectId) {
-      const key = notificationKey(agentId, projectId);
-      const entry = activeNotifications.get(key);
-      if (entry) {
-        clearTimeout(entry.timer);
-        activeNotifications.delete(key);
-      }
+      forgetEntry(key);
     }
   });
 
   n.on('close', () => {
     // Clean up tracking when OS dismisses the notification
-    if (agentId && projectId) {
-      const key = notificationKey(agentId, projectId);
-      const entry = activeNotifications.get(key);
-      if (entry) {
-        clearTimeout(entry.timer);
-        activeNotifications.delete(key);
-      }
-    }
+    if (key) forgetEntry(key);
   });
 
   n.show();
 
   // Track and auto-dismiss
-  if (agentId && projectId) {
-    const key = notificationKey(agentId, projectId);
-    const timer = setTimeout(() => {
-      const entry = activeNotifications.get(key);
-      if (entry) {
-        entry.notification.close();
-        activeNotifications.delete(key);
-      }
-    }, DISMISS_TIMEOUT_MS);
-
-    activeNotifications.set(key, { notification: n, timer });
+  if (key) {
+    activeNotifications.set(key, { notification: n, timer: setTimeout(() => clearEntry(key), DISMISS_TIMEOUT_MS) });
   } else {
     // Notifications without agent context still auto-dismiss
     setTimeout(() => n.close(), DISMISS_TIMEOUT_MS);
@@ -130,6 +106,5 @@ export function sendNotification(
  * Called from the renderer when the user navigates to the agent view.
  */
 export function closeNotification(agentId: string, projectId: string): void {
-  const key = notificationKey(agentId, projectId);
-  clearEntry(key);
+  clearEntry(notificationKey(agentId, projectId));
 }

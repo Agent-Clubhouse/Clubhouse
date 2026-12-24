@@ -15,16 +15,14 @@ import type {
 import type { MarketplaceSettings } from '../../shared/types';
 import { isValidPluginId, reservedPluginIdError } from '../../shared/manifest-validator';
 import { withHostSender, objectArg } from './validation';
-import { handle } from './handle';
+import { handle, handleNoArgs } from './handle';
 
 export function registerMarketplaceHandlers(): void {
   ipcMain.handle(IPC.MARKETPLACE.HOST_REFRESH_MANIFEST, withHostSender((event, id, operation) => marketplaceRendererBridge.refreshManifest(event.sender, id, operation), IPC.MARKETPLACE.HOST_REFRESH_MANIFEST));
   ipcMain.handle(IPC.MARKETPLACE.HOST_CLAIM, withHostSender((event, id, operation) => { marketplaceRendererBridge.claim(event.sender, id, operation); }, IPC.MARKETPLACE.HOST_CLAIM));
   ipcMain.handle(IPC.MARKETPLACE.HOST_READY, withHostSender((event) => { marketplaceRendererBridge.register(event.sender); }, IPC.MARKETPLACE.HOST_READY));
   ipcMain.handle(IPC.MARKETPLACE.HOST_REPLY, withHostSender((event, reply) => { marketplaceRendererBridge.reply(event.sender, reply); }, IPC.MARKETPLACE.HOST_REPLY));
-  ipcMain.handle(IPC.MARKETPLACE.FETCH_REGISTRY, withHostSender(async () => {
-    return marketplaceService.fetchRegistry();
-  }, IPC.MARKETPLACE.FETCH_REGISTRY));
+  handleNoArgs(IPC.MARKETPLACE.FETCH_REGISTRY, async () => marketplaceService.fetchRegistry());
 
   handle(IPC.MARKETPLACE.INSTALL_PLUGIN, [objectArg<MarketplaceInstallRequest>({
     validate: (v, name) => {
@@ -38,9 +36,7 @@ export function registerMarketplaceHandlers(): void {
     },
   })], marketplaceService.installPlugin);
 
-  ipcMain.handle(IPC.MARKETPLACE.CHECK_PLUGIN_UPDATES, withHostSender(async () => {
-    return pluginUpdateService.checkForPluginUpdates();
-  }, IPC.MARKETPLACE.CHECK_PLUGIN_UPDATES));
+  handleNoArgs(IPC.MARKETPLACE.CHECK_PLUGIN_UPDATES, async () => pluginUpdateService.checkForPluginUpdates());
 
   handle(IPC.MARKETPLACE.UPDATE_PLUGIN,
     [objectArg<PluginUpdateRequest>({
@@ -52,9 +48,7 @@ export function registerMarketplaceHandlers(): void {
     async (req) => pluginUpdateService.updatePlugin(req.pluginId));
 
   // Custom marketplace CRUD
-  ipcMain.handle(IPC.MARKETPLACE.LIST_CUSTOM, withHostSender(async () => {
-    return customMarketplaceService.listCustomMarketplaces();
-  }, IPC.MARKETPLACE.LIST_CUSTOM));
+  handleNoArgs(IPC.MARKETPLACE.LIST_CUSTOM, async () => customMarketplaceService.listCustomMarketplaces());
 
   handle(IPC.MARKETPLACE.ADD_CUSTOM, [objectArg<CustomMarketplaceAddRequest>({
     validate: (v, name) => {
@@ -76,7 +70,7 @@ export function registerMarketplaceHandlers(): void {
     },
   })], customMarketplaceService.toggleCustomMarketplace);
 
-  ipcMain.handle(IPC.MARKETPLACE.FETCH_CUSTOM_REGISTRIES, withHostSender(async () => {
+  handleNoArgs(IPC.MARKETPLACE.FETCH_CUSTOM_REGISTRIES, async () => {
     const customs = await customMarketplaceService.listCustomMarketplaces();
     const { showBetaPlugins } = marketplaceService.getMarketplaceSettings();
     const allCustoms = showBetaPlugins
@@ -84,11 +78,9 @@ export function registerMarketplaceHandlers(): void {
       : customs;
     const result = await marketplaceService.fetchAllRegistries(allCustoms);
     return result.custom;
-  }, IPC.MARKETPLACE.FETCH_CUSTOM_REGISTRIES));
+  });
 
-  ipcMain.handle(IPC.MARKETPLACE.GET_SETTINGS, withHostSender(async () => {
-    return marketplaceService.getMarketplaceSettings();
-  }, IPC.MARKETPLACE.GET_SETTINGS));
+  handleNoArgs(IPC.MARKETPLACE.GET_SETTINGS, async () => marketplaceService.getMarketplaceSettings());
 
   handle(IPC.MARKETPLACE.SAVE_SETTINGS, [objectArg<MarketplaceSettings>({
     validate: (v, name) => {

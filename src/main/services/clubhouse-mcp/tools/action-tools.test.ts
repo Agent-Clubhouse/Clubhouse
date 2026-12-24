@@ -66,7 +66,7 @@ vi.mock('../../actions', async () => {
     h.stepCalls.length = 0;
     h.engine = new ActionsEngine({
       clock: { now: () => Date.now(), setTimeout: () => 0, clearTimeout: () => undefined },
-      storage: { load: () => ({ actions: [], state: { nextAt: {}, waits: [] } }), saveActions: () => undefined, saveState: () => undefined },
+      storage: { load: () => ({ actions: [], state: { nextAt: {}, waits: [] } }), save: () => undefined, saveState: () => undefined },
       history: {
         put: (run) => { h.history.set(run.id, run); },
         list: (id) => [...(h.history.values() as Iterable<ActionRun>)].filter((r) => r.actionId === id),

@@ -8,15 +8,16 @@ import type {
   InertManagedPartSummary,
   ManagedAgentSetup,
   ManagedAgentStatus,
+  ManagedConvertPreview,
   ManagedErrorCode,
   ManagedPartKind,
   ManagedPartSummary,
-  ManagedPersonaCopies,
   ManagedResult,
   ManagedSetupProjectionPreview,
   ManagedTemplate,
   ProjectPartsInventory,
 } from '../../../shared/managed-agents-types';
+import { providerDescriptor } from '../../../shared/providers/descriptors';
 import { onManagedStatusChanged, readManagedStatus } from './managedStatusBatch';
 
 const MESSAGES: Record<ManagedErrorCode, string> = {
@@ -49,12 +50,40 @@ export function isStale(err: unknown): boolean {
   return err instanceof ManagedUiError && err.code === 'stale';
 }
 
+/** A plain refusal, such as a taken name: shown to the person, not a fault to report. */
+export function isRefusal(err: unknown): err is ManagedUiError {
+  return err instanceof ManagedUiError && err.code !== 'failed';
+}
+
 export function errorText(err: unknown): string {
   if (err instanceof ManagedUiError) return err.message;
   return MESSAGES.failed;
 }
 
 export const managed = () => window.clubhouse.managed;
+
+/**
+ * One request at a time from a dialog or section: `busy` while it runs, then
+ * its error in words. `failed` handles the error itself, before busy ends.
+ */
+export function useManagedAction() {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const run = async (work: () => Promise<unknown>, failed?: (err: unknown) => Promise<void>): Promise<void> => {
+    setBusy(true);
+    setError(null);
+    try {
+      await work();
+    } catch (err) {
+      // telemetry-exempt: shown to the person beside the control.
+      if (failed) await failed(err);
+      else setError(errorText(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return { busy, error, setError, run };
+}
 const onManagedChanged = (reload: () => void) => managed().onChanged(reload);
 
 /**
@@ -62,7 +91,7 @@ const onManagedChanged = (reload: () => void) => managed().onChanged(reload);
  * (an unmanaged row, ids not known yet), it loads nothing and
  * doesn't listen, so a list of agent rows adds no listeners.
  */
-function useLive<T>(load: () => Promise<T>, deps: unknown[], enabled = true, subscribe = onManagedChanged): { value: T | null; error: string | null; reload: () => void } {
+export function useLive<T>(load: () => Promise<T>, deps: unknown[], enabled = true, subscribe = onManagedChanged): { value: T | null; error: string | null; reload: () => void } {
   const [value, setValue] = useState<T | null>(null);
   const [error, setError] = useState<string | null>(null);
   const seq = useRef(0);
@@ -72,6 +101,10 @@ function useLive<T>(load: () => Promise<T>, deps: unknown[], enabled = true, sub
     load().then((v) => { if (id === seq.current) { setValue(v); setError(null); } })
       .catch((err) => { if (id === seq.current) setError(errorText(err)); });
   }, [enabled, ...deps]);
+  // A save that finishes after the page moved on reloads what is shown now, not what it was started for.
+  const latest = useRef(run);
+  latest.current = run;
+  const reload = useCallback(() => latest.current(), []);
   useEffect(() => {
     // New ids: the last answer was about something else, so it doesn't show meanwhile.
     setValue(null);
@@ -81,7 +114,7 @@ function useLive<T>(load: () => Promise<T>, deps: unknown[], enabled = true, sub
     const off = subscribe(run);
     return () => { seq.current++; off(); };
   }, [run, enabled]);
-  return { value, error, reload: run };
+  return { value, error, reload };
 }
 
 export function useManagedParts(kind: ManagedPartKind, enabled = true) {
@@ -93,22 +126,28 @@ export function useManagedPlugins(enabled = true) {
   return useLive<InertManagedPartSummary[]>(() => unwrap(managed().listPlugins()), [], enabled);
 }
 
-/** Live canonical plugin projection and Antigravity 24,000-byte UTF-8 budget preview (#6004). */
-export function useSetupProjectionPreview(
+/**
+ * How a setup's plugins project onto its CLI, and what is left of Antigravity's
+ * 24,000-byte UTF-8 instruction budget (#6004), read again as the setup changes.
+ * Only a setup with plugins or for Antigravity has anything to check, unless `always`.
+ */
+export function useSetupProjection(
   input: { setup: Omit<ManagedAgentSetup, 'version'>; provider?: string; projectPath?: string; agentId?: string; agentName?: string } | null,
-  enabled = true,
+  always = false,
 ) {
-  const key = input ? JSON.stringify(input) : '';
-  return useLive<ManagedSetupProjectionPreview | null>(
+  const hasBudget = !!providerDescriptor(input?.provider)?.hasManagedInstructionsByteBudget;
+  const wanted = !!input && (always || hasBudget || (input.setup.plugins?.length ?? 0) > 0);
+  const { value } = useLive<ManagedSetupProjectionPreview | null>(
     () => {
-      if (!input) return Promise.resolve(null);
       const api = managed();
-      if (typeof api?.previewSetup !== 'function') return Promise.resolve(null);
+      if (!input || typeof api?.previewSetup !== 'function') return Promise.resolve(null);
       return unwrap(api.previewSetup(input));
     },
-    [key],
-    enabled && !!input,
+    [wanted ? JSON.stringify(input) : ''],
+    wanted,
   );
+  const overBudget = !!value?.antigravityBudget && !value.antigravityBudget.fits;
+  return { value, showBudget: hasBudget || overBudget, blocked: !!value?.blocked || (hasBudget && overBudget) };
 }
 
 /** What a project's repository offers under .clubhouse/parts/, read again whenever parts change. */
@@ -120,17 +159,13 @@ export function useProjectParts(projectPath: string | undefined) {
   );
 }
 
-export function useManagedTemplates() {
-  return useLive<Array<ManagedTemplate & { usedBy: number }>>(() => unwrap(managed().listTemplates()), []);
+/** What switching the agent to managed would bring over, read once. Nothing is written until the switch. */
+export function useConvertPreview(projectPath: string, agentId: string) {
+  return useLive<ManagedConvertPreview>(() => unwrap(managed().previewConvert(projectPath, agentId)), [projectPath, agentId], true, () => () => {});
 }
 
-/** Blocks in the agent's setup that repeat a built-in persona's text (#3579), read again whenever parts change. */
-export function useManagedPersonaCopies(projectPath: string | undefined, agentId: string | undefined) {
-  return useLive<ManagedPersonaCopies[]>(
-    () => (projectPath && agentId ? unwrap(managed().personaCopies(projectPath, agentId)) : Promise.resolve([])),
-    [projectPath, agentId],
-    !!projectPath && !!agentId,
-  );
+export function useManagedTemplates() {
+  return useLive<Array<ManagedTemplate & { usedBy: number }>>(() => unwrap(managed().listTemplates()), []);
 }
 
 /** A mounted card can refetch after startup, whose delivery event precedes the running runtime. */

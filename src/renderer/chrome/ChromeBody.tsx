@@ -40,7 +40,6 @@ import { useWelcomeTourStore } from '../features/welcome-tour/welcomeTourStore';
 
 const SURFACE_FOR_MODE: Record<SidebarMode, ChromeSurface> = {
   tree: 'sidebar_agents',
-  list: 'sidebar_list',
   settings: 'sidebar_settings',
   help: 'sidebar_help',
   'agent-settings': 'sidebar_agent_settings',
@@ -76,7 +75,7 @@ function useShowsStartPage(projectId: string | null): boolean {
   const explorerTab = useUIStore((s) => s.explorerTab);
   const scope = useChromeScope(projectId ?? undefined);
   const selectedCompletedId = useQuickAgentStore((s) => s.selectedCompletedId);
-  return explorerTab === 'agents' && scope?.kind === 'project' && !selectedCompletedId;
+  return explorerTab === 'agents' && scope === 'project' && !selectedCompletedId;
 }
 
 export function ChromeBody() {
@@ -252,7 +251,6 @@ export function ChromeBody() {
         onResize={resizeSidebar}
         onToggleCollapse={toggleSidebar}
         collapsed={sidebarCollapsed}
-        collapseDirection="left"
       />
       <div className="flex-1 min-w-0 min-h-0 bg-ctp-base">
         <AgentPanelShell scope={panelScope}>{content}</AgentPanelShell>

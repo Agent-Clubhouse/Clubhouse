@@ -7,13 +7,18 @@ import * as fsp from 'fs/promises';
 import { randomBytes } from 'crypto';
 import type { GroupProject, GroupProjectCreateOptions, GroupProjectHost, GroupProjectScope } from '../../shared/group-project-types';
 import { resolveGroupProjectScope } from '../../shared/group-project-scope';
+import { errorText } from '../../shared/error-text';
+import { isRecord } from '../../shared/records';
 import { appLog } from './log-service';
+import { logFailure } from './log-failure';
 import { persist } from '../telemetry/persist';
+import { orIfMissing } from '../util/missing-file';
 import { replaceFile, type SettingsCommitPrecondition } from './settings-store';
 import * as projectStore from './project-store';
 import { groupProjectsDir, registryPath, tombstonesPath } from './group-project-paths';
-import { StaleAnswerError } from './group-project-json-file';
+import { pathExists, StaleAnswerError } from './group-project-json-file';
 import { bindGroupCreation, ownsGroupCreation, groupWritePrecondition, beforeGroupWriteEffect, withoutGroupWriteScope, type GroupWriteScope } from './group-project-write-authority';
+import { listenerSet } from '../util/listener-set';
 
 /** Main-owned scope transition only; never accepted from IPC or HTTP. */
 export interface ScopeRecordTransition {
@@ -36,30 +41,13 @@ async function readTombstonedIds(): Promise<Set<string> | 'all'> {
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code === 'ENOENT') return new Set();
     // telemetry-exempt: logged; the host's own read of this file refuses and surfaces it
-    appLog('core:group-project', 'error', 'Group project tombstones could not be read; hiding every group project until repaired', {
-      meta: { error: err instanceof Error ? err.message : String(err) },
-    });
+    logFailure('core:group-project', 'Group project tombstones could not be read; hiding every group project until repaired', err, undefined, 'error');
     return 'all';
   }
 }
 
-async function ensureDir(dir: string): Promise<void> {
-  await fsp.mkdir(dir, { recursive: true });
-}
-
-async function pathExists(p: string): Promise<boolean> {
-  try {
-    await fsp.access(p);
-    return true;
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return false;
-    throw err;
-  }
-}
-
 const FLUSH_DELAY_MS = 500;
-
-type ChangeListener = () => void;
+const TOMBSTONES_UNREADABLE = 'Group project tombstones could not be read. Repair group-projects/tombstones.json and restart.';
 
 type StoredGroupProject = GroupProject & { _scopeInference?: 'legacy-v1' };
 
@@ -100,7 +88,7 @@ class GroupProjectRegistry {
   private flushTimer: ReturnType<typeof setTimeout> | null = null;
   private pendingFlush: Promise<void> | null = null;
   private pendingPublication: Promise<void> | null = null;
-  private listeners = new Set<ChangeListener>();
+  private listeners = listenerSet();
 
   /** Load from disk if not already loaded. */
   private async ensureLoaded(): Promise<void> {
@@ -136,9 +124,7 @@ class GroupProjectRegistry {
           projects.set(p.id, p);
         }
       } catch (err) {
-        appLog('core:group-project', 'error', 'Failed to parse group-projects registry', {
-          meta: { error: err instanceof Error ? err.message : String(err) },
-        });
+        logFailure('core:group-project', 'Failed to parse group-projects registry', err, undefined, 'error');
         throw err;
       }
     }
@@ -164,7 +150,7 @@ class GroupProjectRegistry {
             try {
               await this.writeSnapshot(original);
             } catch (rollbackError) {
-              throw Object.assign(new Error(`Scope migration inventory changed and rollback failed: ${rollbackError instanceof Error ? rollbackError.message : String(rollbackError)}`), {
+              throw Object.assign(new Error(`Scope migration inventory changed and rollback failed: ${errorText(rollbackError)}`), {
                 errors: [error, rollbackError],
               });
             }
@@ -206,7 +192,7 @@ class GroupProjectRegistry {
 
   private async writeSnapshot(data: string, precondition?: SettingsCommitPrecondition): Promise<void> {
     if (precondition) { await precondition.prepare(); precondition.check(); }
-    await ensureDir(groupProjectsDir());
+    await fsp.mkdir(groupProjectsDir(), { recursive: true });
     await persist.timed('group_registry', () => replaceFile(registryPath(), data, undefined, precondition));
   }
 
@@ -214,9 +200,7 @@ class GroupProjectRegistry {
     if (this.flushTimer) clearTimeout(this.flushTimer);
     this.flushTimer = setTimeout(() => {
       void this.flush().catch((err) => {
-        appLog('core:group-project', 'error', 'Failed to write group-projects registry', {
-          meta: { error: err instanceof Error ? err.message : String(err) },
-        });
+        logFailure('core:group-project', 'Failed to write group-projects registry', err, undefined, 'error');
       });
     }, FLUSH_DELAY_MS);
   }
@@ -255,9 +239,7 @@ class GroupProjectRegistry {
   }
 
   private notifyListeners(): void {
-    for (const fn of this.listeners) {
-      try { withoutGroupWriteScope(fn); } catch { /* ignore */ }
-    }
+    withoutGroupWriteScope(() => this.listeners.emit());
   }
 
   /**
@@ -370,38 +352,23 @@ class GroupProjectRegistry {
 
   /** Record this machine's fingerprint as the host of a record that had none (sharing it with the network). */
   async pinHost(id: string, machine: string, transition?: ScopeRecordTransition): Promise<GroupProject | null> {
-    await this.ensureLoaded();
-    const project = this.projects.get(id);
-    if (!project) return null;
-    if (project.host?.machine && project.host.machine !== machine) throw new Error('A group project keeps its host.');
-    transition?.check();
-    if (transition && project !== transition.record) throw new Error('The original scope record was replaced.');
-    beforeGroupWriteEffect(id, 'record');
-    project.host = { machine };
-    transition?.changed();
-    this.markDirty();
-    return project;
+    return this.change(id, (project) => { project.host = { machine }; }, transition, (project) => {
+      if (project.host?.machine && project.host.machine !== machine) throw new Error('A group project keeps its host.');
+    });
   }
 
   /** Change a record's scope (#3355). Only the host service calls this. */
   async setScope(id: string, scope: GroupProjectScope, transition?: ScopeRecordTransition): Promise<GroupProject | null> {
-    await this.ensureLoaded();
-    const project = this.projects.get(id);
-    if (!project) return null;
-    transition?.check();
-    if (transition && project !== transition.record) throw new Error('The original scope record was replaced.');
-    beforeGroupWriteEffect(id, 'record');
-    project.scope = scope;
-    this.inferredScopeIds.delete(id);
-    this.inferredScopeCandidates.delete(id);
-    transition?.changed();
-    this.markDirty();
-    return project;
+    return this.change(id, (project) => {
+      project.scope = scope;
+      this.inferredScopeIds.delete(id);
+      this.inferredScopeCandidates.delete(id);
+    }, transition);
   }
 
   async get(id: string): Promise<GroupProject | null> {
     await this.ensureLoaded();
-    return this.isHidden(id) ? null : this.projects.get(id) ?? (ownsGroupCreation(id) ? this.creating.get(id)?.project : undefined) ?? null;
+    return this.getSync(id);
   }
 
   private isHidden(id: string): boolean {
@@ -425,7 +392,7 @@ class GroupProjectRegistry {
   }
 
   private assertReadable(): void {
-    if (this.hideAll) throw new Error('Group project tombstones could not be read. Repair group-projects/tombstones.json and restart.');
+    if (this.hideAll) throw new Error(TOMBSTONES_UNREADABLE);
   }
 
   private visible(): GroupProject[] {
@@ -452,14 +419,9 @@ class GroupProjectRegistry {
       return this.visible();
     }
     const hidden = await readTombstonedIds();
-    if (hidden === 'all') throw new Error('Group project tombstones could not be read. Repair group-projects/tombstones.json and restart.');
-    let raw: string;
-    try {
-      raw = await fsp.readFile(registryPath(), 'utf-8');
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
-      throw error;
-    }
+    if (hidden === 'all') throw new Error(TOMBSTONES_UNREADABLE);
+    const raw = await orIfMissing(fsp.readFile(registryPath(), 'utf-8'), null);
+    if (raw === null) return [];
     let records: unknown;
     try {
       records = JSON.parse(raw);
@@ -470,36 +432,39 @@ class GroupProjectRegistry {
     if (!Array.isArray(records)) throw new Error('Group-project registry is not a list. Repair it and retry Open.');
     const ids = new Set<string>();
     return records.map((record: unknown): GroupProject => {
-      if (!record || typeof record !== 'object' || Array.isArray(record)) {
-        throw new Error('Group-project registry contains an invalid entry. Repair it and retry Open.');
-      }
-      const value = record as Record<string, unknown>;
-      if (typeof value.id !== 'string' || !value.id || ids.has(value.id)
-        || typeof value.name !== 'string' || typeof value.createdAt !== 'string'
-        || !value.metadata || typeof value.metadata !== 'object' || Array.isArray(value.metadata)
-        || (value.description !== undefined && typeof value.description !== 'string')
-        || (value.instructions !== undefined && typeof value.instructions !== 'string')) {
+      if (!isRecord(record)) throw new Error('Group-project registry contains an invalid entry. Repair it and retry Open.');
+      const { id, name, createdAt, description = '', instructions = '', metadata } = record;
+      if (typeof id !== 'string' || !id || ids.has(id) || typeof name !== 'string' || typeof createdAt !== 'string'
+        || !isRecord(metadata) || typeof description !== 'string' || typeof instructions !== 'string') {
         throw new Error('Group-project registry contains invalid or ambiguous identities. Repair it and retry Open.');
       }
-      ids.add(value.id);
-      return {
-        id: value.id, name: value.name, createdAt: value.createdAt,
-        description: typeof value.description === 'string' ? value.description : '',
-        instructions: typeof value.instructions === 'string' ? value.instructions : '',
-        metadata: value.metadata as Record<string, unknown>,
-      };
+      ids.add(id);
+      return { id, name, createdAt, description, instructions, metadata };
     }).filter((project) => !hidden.has(project.id));
   }
 
   async update(id: string, fields: { name?: string; description?: string; instructions?: string; metadata?: Record<string, unknown> }): Promise<GroupProject | null> {
+    return this.change(id, (project) => {
+      if (fields.name !== undefined) project.name = fields.name;
+      if (fields.description !== undefined) project.description = fields.description;
+      if (fields.instructions !== undefined) project.instructions = fields.instructions;
+      if (fields.metadata !== undefined) project.metadata = { ...project.metadata, ...fields.metadata };
+    });
+  }
+
+  /** Change a record held here, or answer null without one. `refuse` throws before anything else is checked. */
+  private async change(
+    id: string, apply: (project: GroupProject) => void, transition?: ScopeRecordTransition, refuse?: (project: GroupProject) => void,
+  ): Promise<GroupProject | null> {
     await this.ensureLoaded();
     const project = this.projects.get(id);
     if (!project) return null;
+    refuse?.(project);
+    transition?.check();
+    if (transition && project !== transition.record) throw new Error('The original scope record was replaced.');
     beforeGroupWriteEffect(id, 'record');
-    if (fields.name !== undefined) project.name = fields.name;
-    if (fields.description !== undefined) project.description = fields.description;
-    if (fields.instructions !== undefined) project.instructions = fields.instructions;
-    if (fields.metadata !== undefined) project.metadata = { ...project.metadata, ...fields.metadata };
+    apply(project);
+    transition?.changed();
     this.markDirty();
     return project;
   }
@@ -516,9 +481,8 @@ class GroupProjectRegistry {
   }
 
   /** Register a change listener. Returns unsubscribe function. */
-  onChange(listener: ChangeListener): () => void {
-    this.listeners.add(listener);
-    return () => { this.listeners.delete(listener); };
+  onChange(listener: () => void): () => void {
+    return this.listeners.on(listener);
   }
 
   /** For testing: seed a project directly into the in-memory cache. */
@@ -530,26 +494,8 @@ class GroupProjectRegistry {
   /** For testing: reset all state. */
   _resetForTesting(): void {
     if (this.flushTimer) clearTimeout(this.flushTimer);
-    this.flushTimer = null;
-    this.pendingFlush = null;
-    this.pendingPublication = null;
-    this.projects.clear();
-    this.creating.clear();
-    this.hidden.clear();
-    this.hideAll = false;
-    this.inferredScopeIds.clear();
-    this.inferredScopeCandidates.clear();
-    this.listeners.clear();
-    this.loaded = false;
-    this.loadPromise = null;
-    this.dirty = false;
-    this.revision = 0;
+    Object.assign(this, new GroupProjectRegistry(), { migrationHost: this.migrationHost });
   }
 }
 
 export const groupProjectRegistry = new GroupProjectRegistry();
-
-/** Flush the registry if a pending write is queued. */
-export async function flushAllGroupProjects(): Promise<void> {
-  await groupProjectRegistry.flush();
-}

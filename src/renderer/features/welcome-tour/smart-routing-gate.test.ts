@@ -7,37 +7,37 @@ const allowed = { copilotAllowed: true };
 
 describe('smartRoutingSceneShows (#2814, #3896)', () => {
   it('one CLI: no scene, Smart routing stays a card in Also new', () => {
-    expect(smartRoutingSceneShows([ready('claude-code')], allowed)).toBe(false);
+    expect(smartRoutingSceneShows(smartRoutingClis([ready('claude-code')], allowed))).toBe(false);
   });
 
   it('Claude Code with Codex: the scene', () => {
-    expect(smartRoutingSceneShows([ready('claude-code'), ready('codex-cli')], allowed)).toBe(true);
+    expect(smartRoutingSceneShows(smartRoutingClis([ready('claude-code'), ready('codex-cli')], allowed))).toBe(true);
   });
 
   it('Claude Code with Copilot: the scene, since one plan can be read', () => {
-    expect(smartRoutingSceneShows([ready('claude-code'), ready('copilot-cli')], allowed)).toBe(true);
-    expect(smartRoutingSceneShows([ready('codex-cli'), ready('copilot-cli')], allowed)).toBe(true);
+    expect(smartRoutingSceneShows(smartRoutingClis([ready('claude-code'), ready('copilot-cli')], allowed))).toBe(true);
+    expect(smartRoutingSceneShows(smartRoutingClis([ready('codex-cli'), ready('copilot-cli')], allowed))).toBe(true);
   });
 
   it('Copilot with enabled Antigravity offers the scene because Antigravity has a quota reader', () => {
-    expect(smartRoutingSceneShows([ready('copilot-cli'), ready('antigravity-cli')], allowed)).toBe(true);
+    expect(smartRoutingSceneShows(smartRoutingClis([ready('copilot-cli'), ready('antigravity-cli')], allowed))).toBe(true);
   });
 
   it('enabled Antigravity counts toward the two Auto candidates', () => {
-    expect(smartRoutingSceneShows([ready('claude-code'), ready('antigravity-cli')], allowed)).toBe(true);
+    expect(smartRoutingSceneShows(smartRoutingClis([ready('claude-code'), ready('antigravity-cli')], allowed))).toBe(true);
   });
 
   it('Copilot turned off for Smart routing doesn’t count', () => {
-    expect(smartRoutingSceneShows([ready('claude-code'), ready('copilot-cli')], { copilotAllowed: false })).toBe(false);
+    expect(smartRoutingSceneShows(smartRoutingClis([ready('claude-code'), ready('copilot-cli')], { copilotAllowed: false }))).toBe(false);
   });
 
   it('a CLI that isn’t installed, or is turned off in Agents & CLIs, doesn’t count', () => {
-    expect(smartRoutingSceneShows([ready('claude-code'), { id: 'codex-cli', installed: false, turnedOn: true }], allowed)).toBe(false);
-    expect(smartRoutingSceneShows([ready('claude-code'), { id: 'codex-cli', installed: true, turnedOn: false }], allowed)).toBe(false);
+    expect(smartRoutingSceneShows(smartRoutingClis([ready('claude-code'), { id: 'codex-cli', installed: false, turnedOn: true }], allowed))).toBe(false);
+    expect(smartRoutingSceneShows(smartRoutingClis([ready('claude-code'), { id: 'codex-cli', installed: true, turnedOn: false }], allowed))).toBe(false);
   });
 
   it('an unknown CLI id doesn’t count', () => {
-    expect(smartRoutingSceneShows([ready('claude-code'), ready('some-new-cli')], allowed)).toBe(false);
+    expect(smartRoutingSceneShows(smartRoutingClis([ready('claude-code'), ready('some-new-cli')], allowed))).toBe(false);
   });
 });
 

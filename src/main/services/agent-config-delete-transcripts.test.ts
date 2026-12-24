@@ -16,7 +16,7 @@ vi.mock('./grant-requests', () => ({ dropGrantRequestsFor: vi.fn() }));
 vi.mock('./helper-index', () => ({ listHelpersEverywhere: vi.fn(async () => []) }));
 vi.mock('./git-service', () => ({ isInsideGitRepo: async () => false }));
 
-import { clearAgentConfigCache, deleteDurable, deleteForce, deleteUnregister, flushAllAgentConfigs } from './agent-config';
+import { clearAgentConfigCache, deleteDurable, deleteForce, deleteUnregister, flushAllAgentConfigs, peekDurableConfigs, setDeletionCleanup } from './agent-config';
 import { appendChatEvent, flushAllTranscripts, resetTranscriptCache, transcriptPath } from './agent-runtime/chat-transcript';
 
 const GONE = 'durable_1_gone';
@@ -89,11 +89,25 @@ describe('deleting an agent removes its transcripts (#4485)', () => {
     expect(saved.map((agent) => agent.id)).toEqual([KEPT]);
   });
 
-  it('removing from a project that doesn\'t list the agent leaves its transcripts', async () => {
+  it.each(paths)('%s ends its connections once it is gone, and succeeds when that fails (#4598)', async (_name, run) => {
+    const ended: unknown[] = [];
+    const undo = setDeletionCleanup(async (id) => {
+      ended.push([id, (await peekDurableConfigs(project)).map((agent) => agent.id)]);
+      throw new Error('ENOSPC');
+    });
+    try { await run(); } finally { undo(); }
+    expect(ended).toEqual([[GONE, [KEPT]]]);
+    expect(fs.existsSync(folder(GONE))).toBe(false);
+  });
+
+  it('removing from a project that doesn\'t list the agent leaves its transcripts and connections', async () => {
+    const ended = vi.fn(async () => {});
+    const undo = setDeletionCleanup(ended);
     const other = path.join(m.root, 'other');
     fs.mkdirSync(path.join(other, '.clubhouse'), { recursive: true });
     fs.writeFileSync(path.join(other, '.clubhouse', 'agents.json'), '[]');
-    await deleteUnregister(other, GONE);
+    try { await deleteUnregister(other, GONE); await deleteDurable(other, GONE); } finally { undo(); }
+    expect(ended).not.toHaveBeenCalled();
     expect(fs.existsSync(transcriptPath(GONE, 's1'))).toBe(true);
     expect(fs.existsSync(transcriptPath(GONE))).toBe(true);
   });

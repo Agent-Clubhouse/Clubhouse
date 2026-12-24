@@ -10,16 +10,18 @@ import { isGroupScopeTarget, isGroupScopeValue, type GroupScopeTarget } from '..
 import type { HostOperationReceipt } from '../../shared/remote-host-operation';
 
 const reject = (reason: string): never => { throw new HostOperationError(`${PREFIX}_${reason}`); };
+/** Only a Network member, asking about a Network-reach group project this computer holds (not a copy). */
+export async function networkMemberMayReach(asker: string, id: string): Promise<boolean> {
+  if (!asker || !groupProjectHost.isNetworkMember(asker.toLowerCase()) || !groupProjectHost.selfMachine()) return false;
+  const p = await groupProjectHost.get(id);
+  return !!p && !groupProjectHost.isReplica(p) && p.scope?.reach === 'network';
+}
 const defaults = {
   state: (id: string, scope: GroupProjectScope) => groupProjectHost.scopeApplyState(id, scope),
   exclusive: <T>(id: string, run: () => Promise<T>) => groupProjectHost.exclusive(id, run),
   apply: (id: string, witness: GroupScopeApplyWitness, outcomes: GroupScopeApplyResult['members']) => groupProjectHost.setScope(id, witness.preview.scope,
     { withinExclusive: true, confirmLeaving: witness.preview.leaving.map(m => m.address), reviewed: { witness, outcomes } }),
-  allowed: async (asker: string, id: string) => {
-    if (!asker || !groupProjectHost.isNetworkMember(asker.toLowerCase()) || !groupProjectHost.selfMachine()) return false;
-    const p = await groupProjectHost.get(id);
-    return !!p && !groupProjectHost.isReplica(p) && p.scope?.reach === 'network';
-  },
+  allowed: networkMemberMayReach,
 };
 export type GroupScopeApplyHostDeps = typeof defaults;
 function refusal(error: unknown): never {

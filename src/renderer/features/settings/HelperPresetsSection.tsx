@@ -9,7 +9,8 @@ import { HelperAutoRules } from './HelperAutoRules';
  * in the effort column instead of a select.
  */
 
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { readThen } from '../../hooks/useRead';
 import {
   AUTO_LEVEL_FOLLOWS,
   AUTO_LEVELS,
@@ -26,16 +27,15 @@ import {
   type QuotaPoolView,
   type QuotaView,
 } from '../../../shared/helper-routing';
+import { errorText } from '../../../shared/error-text';
 import { defaultAutoBudgetPolicy, isAutoReserveProvider } from '../../../shared/helper-auto-budget';
 import { autoOptimizeCells } from '../../../shared/helper-benchmarks';
 import { providerDescriptor } from '../../../shared/providers/descriptors';
 import { Button } from '../../components/Button';
 import { Toggle } from '../../components/Toggle';
 import { AUTO_OPTIMIZE_PENDING, AutoOptimizeControls, focusHelperPreset, HelperParetoChart, useAutoOptimize } from './HelperParetoChart';
-import { SettingsBlock, SettingsSection, settingsHelp, settingsInput } from './SettingsLayout';
+import { SettingsBlock, SettingsSection, SettingsSelect, settingsHelp, settingsInput } from './SettingsLayout';
 import { autoPick, inactiveReason, orderedProviders, providerName, type Eligible } from './helper-auto-pick';
-
-export { orderedProviders };
 
 const LEVEL_NAMES: Record<AutoLevel, string> = { minimum: 'Minimum', easy: 'Easy', medium: 'Medium', hard: 'Hard', maximum: 'Maximum' };
 /** The model select's value for a minimum or maximum with no choice of its own. */
@@ -153,17 +153,16 @@ function PresetRow({ provider, difficulty, view, labels, busy, onSave, onReset }
             No effort levels
           </span>
         ) : (
-          <select
+          <SettingsSelect
             aria-label={`${providerName(provider)} ${difficulty} effort`}
-            className={`${settingsInput} w-24`}
+            className="w-24"
             disabled={busy}
             value={shown.effort ?? ''}
-            onChange={(e) => onSave(shown.model, e.target.value || null)}
+            onChange={(value) => onSave(shown.model, value || null)}
             data-testid={`${testId}-effort`}
-          >
-            <option value="">Default</option>
-            {efforts.map((level) => <option key={level} value={level}>{level}</option>)}
-          </select>
+            emptyLabel="Default"
+            options={efforts.map((level) => ({ value: level, label: level }))}
+          />
         )}
         <Button kind="quiet" disabled={busy || !cell.custom} onClick={onReset} data-testid={`${testId}-reset`}>Reset</Button>
       </div>
@@ -172,17 +171,7 @@ function PresetRow({ provider, difficulty, view, labels, busy, onSave, onReset }
   );
 }
 
-/**
- * `title`, `autoLabel` and `footer` let the Smart routing page (#2899, #3186)
- * name it. Unset, it reads as it always has.
- */
-export function HelperPresetsSection({ title = 'Presets by difficulty', autoLabel = 'Smart routing', toggleText, footer }: {
-  title?: string;
-  autoLabel?: string;
-  /** Visible text beside the switch, when the section title already names it. Defaults to `autoLabel`. */
-  toggleText?: string;
-  footer?: ReactNode;
-} = {}) {
+export function HelperPresetsSection() {
   const [settings, setSettings] = useState<HelperRoutingSettings | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -198,15 +187,11 @@ export function HelperPresetsSection({ title = 'Presets by difficulty', autoLabe
   const checkEpoch = useRef(0);
 
   useEffect(() => {
-    let alive = true;
     const epoch = checkEpoch.current;
-    const current = () => alive && epoch === checkEpoch.current;
-    window.clubhouse.app.getHelperRouting().then(
-      (loaded) => { if (current()) setSettings(loaded); },
-      // telemetry-exempt: shown on the page.
-      (err: unknown) => { if (current()) setError(`Couldn’t read the presets. ${err instanceof Error ? err.message : String(err)}`); },
-    );
-    return () => { alive = false; };
+    const current = () => epoch === checkEpoch.current;
+    return readThen(() => window.clubhouse.app.getHelperRouting(), (loaded) => { if (current()) setSettings(loaded); },
+      // Shown on the page.
+      (err) => { if (current()) setError(`Couldn’t read the presets. ${errorText(err)}`); });
   }, [refetches]);
 
   // While the page is open, read again when the limits would be new: never for a page nobody is looking at.
@@ -243,7 +228,7 @@ export function HelperPresetsSection({ title = 'Presets by difficulty', autoLabe
       return result.ok !== false;
     } catch (err) {
       // telemetry-exempt: shown on the page; main records refusals.
-      setError(`Couldn’t save. ${err instanceof Error ? err.message : String(err)}`);
+      setError(`Couldn’t save. ${errorText(err)}`);
       return false;
     } finally {
       setPreview(undefined);
@@ -266,7 +251,7 @@ export function HelperPresetsSection({ title = 'Presets by difficulty', autoLabe
       setSettings(await window.clubhouse.app.getHelperRouting({ refresh: true }));
     } catch (err) {
       // telemetry-exempt: shown on the page.
-      setError(`Couldn’t check again. ${err instanceof Error ? err.message : String(err)}`);
+      setError(`Couldn’t check again. ${errorText(err)}`);
     } finally {
       checkEpoch.current++;
       setChecking(false);
@@ -277,7 +262,7 @@ export function HelperPresetsSection({ title = 'Presets by difficulty', autoLabe
   // A fixed order (#3186): picking a model must not move the section being edited.
   const providers = useMemo((): [string, ProviderRoutingView][] => (settings ? orderedProviders(settings.providers) : []), [settings]);
   return (
-    <SettingsSection title={title}>
+    <SettingsSection title="Smart routing and presets">
       <SettingsBlock>
         {settings && (
           <label className="flex items-center gap-2.5 text-[13px] text-ctp-text mb-1.5">
@@ -285,10 +270,10 @@ export function HelperPresetsSection({ title = 'Presets by difficulty', autoLabe
               checked={settings.auto.scopes.app.value}
               disabled={busy}
               onChange={(on) => void update({ auto: on })}
-              aria-label={`Let orchestrators use ${autoLabel}`}
+              aria-label="Let orchestrators use Smart routing"
               data-testid="helper-presets-auto"
             />
-            <span>{toggleText ?? autoLabel}</span>
+            <span>Let orchestrators use Smart routing for helpers</span>
           </label>
         )}
         {settings && (
@@ -413,7 +398,7 @@ export function HelperPresetsSection({ title = 'Presets by difficulty', autoLabe
               )}
               {view.autoCandidate === false && (
                 <p className="mt-0.5 text-xs text-ctp-overlay1" data-testid={`helper-presets-${provider}-not-candidate`}>
-                  {autoLabel} skips {providerName(provider)}, using these presets only when a helper targets it directly.
+                  Smart routing skips {providerName(provider)}, using these presets only when a helper targets it directly.
                 </p>
               )}
               <ul className="flex flex-col">
@@ -434,7 +419,9 @@ export function HelperPresetsSection({ title = 'Presets by difficulty', autoLabe
           ) : null
         ))}
         {error && !optimize.proposal && <p className="mt-1.5 text-xs text-ctp-error" role="alert" data-testid="helper-presets-error">{error}</p>}
-        {footer && <p className={`${settingsHelp} mt-2`} data-testid="helper-presets-footer">{footer}</p>}
+        <p className={`${settingsHelp} mt-2`} data-testid="helper-presets-footer">
+          Smart routing balances plan use across your CLIs for orchestrators and built-in templates.
+        </p>
       </SettingsBlock>
     </SettingsSection>
   );

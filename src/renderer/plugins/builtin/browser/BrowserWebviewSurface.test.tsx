@@ -1,13 +1,8 @@
 import React from 'react';
 import { render, screen, fireEvent, act } from '@testing-library/react';
-import { MainPanel } from './main';
 import { BrowserCanvasWidget } from './BrowserCanvasWidget';
-import { browserState } from './state';
 import { createMockAPI } from '../../testing';
 import type { ProtocolSettings } from './url-validation';
-
-// Both Browser hosts go through one surface: the same input must give the same
-// outcome in the project tab and on the canvas card.
 
 vi.mock('../../../stores/mcpBindingStore', () => ({
   useMcpBindingStore: vi.fn((selector: (s: unknown) => unknown) =>
@@ -27,7 +22,6 @@ function createBrowserAPI(values: ProtocolSettings, listeners: Array<(key: strin
         return { dispose: () => {} };
       },
     },
-    window: { ...createMockAPI().window, setTitle: vi.fn(), resetTitle: vi.fn() },
   });
 }
 
@@ -57,26 +51,9 @@ function guestOf(container: HTMLElement) {
   return guest;
 }
 
-describe('Browser shared webview surface', () => {
-  beforeEach(() => {
-    browserState.reset();
-  });
-
+describe('Browser webview surface', () => {
   describe.each(cases)('$input ($settings)', ({ input, settings, url, error }) => {
-    it('in the project tab', () => {
-      const { container } = render(<MainPanel api={createBrowserAPI(settings)} />);
-      enter('browser-address-bar', input);
-
-      if (error) {
-        expect(screen.getByRole('alert').textContent).toContain(error);
-        expect(container.querySelector('webview')).toBeNull();
-      } else {
-        expect(screen.queryByRole('alert')).not.toBeInTheDocument();
-        expect(guestOf(container).getAttribute('src')).toBe(url);
-      }
-    });
-
-    it('on the canvas card', () => {
+    it('opens or refuses the address', () => {
       const onUpdateMetadata = vi.fn();
       render(
         <BrowserCanvasWidget
@@ -99,15 +76,8 @@ describe('Browser shared webview surface', () => {
     });
   });
 
-  it('gives the guest the same attributes in both hosts', () => {
-    const attributes = (container: HTMLElement) => {
-      const guest = guestOf(container);
-      return ['src', 'partition', 'class', 'nodeintegration', 'sandbox', 'contextisolation']
-        .map((name) => guest.getAttribute(name));
-    };
-    const tab = render(<MainPanel api={createBrowserAPI(off)} />);
-    enter('browser-address-bar', 'https://example.com');
-    const card = render(
+  it('gives the guest a sandboxed page in the plugin partition', () => {
+    const { container } = render(
       <BrowserCanvasWidget
         widgetId="widget-1"
         api={createBrowserAPI(off)}
@@ -117,34 +87,9 @@ describe('Browser shared webview surface', () => {
       />,
     );
 
-    const expected = ['https://example.com', 'persist:plugin-browser', 'w-full h-full', 'false', 'true', 'true'];
-    expect(attributes(tab.container)).toEqual(expected);
-    expect(attributes(card.container)).toEqual(expected);
-  });
-
-  it('does not make the project tab wait for dom-ready', () => {
-    const { container } = render(<MainPanel api={createBrowserAPI(off)} />);
-    enter('browser-address-bar', 'https://example.com');
-    const goBack = vi.fn();
-    Object.assign(guestOf(container), { goBack });
-
-    fireEvent.click(screen.getByTestId('browser-back-btn'));
-    act(() => { browserState.dispatchCommand('back'); });
-
-    expect(goBack).toHaveBeenCalledTimes(2);
-  });
-
-  it('records the page title of the project tab', () => {
-    const api = createBrowserAPI(off);
-    const { container } = render(<MainPanel api={api} />);
-    enter('browser-address-bar', 'https://example.com');
-
-    act(() => {
-      guestOf(container).dispatchEvent(Object.assign(new Event('page-title-updated'), { title: 'Example' }));
-    });
-
-    expect(browserState.currentTitle).toBe('Example');
-    expect(api.window.setTitle).toHaveBeenLastCalledWith('Browser \u2014 Example');
+    const guest = guestOf(container);
+    expect(['src', 'partition', 'class', 'nodeintegration', 'sandbox', 'contextisolation'].map((name) => guest.getAttribute(name)))
+      .toEqual(['https://example.com', 'persist:plugin-browser', 'w-full h-full', 'false', 'true', 'true']);
   });
 
   it('drops a saved page from the card when its protocol is turned off', () => {

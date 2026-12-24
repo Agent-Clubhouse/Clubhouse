@@ -92,7 +92,6 @@ const mockGetDurableConfig = vi.fn((..._args: unknown[]) => null);
 const mockAddSessionEntry = vi.fn();
 const mockUpdateSessionId = vi.fn(async (..._args: unknown[]) => {});
 const mockGetSessionHistory = vi.fn(async (): Promise<Array<{ sessionId: string; startedAt: string; lastActiveAt: string }>> => []);
-const mockRemoveSessionEntries = vi.fn(async (..._args: unknown[]) => {});
 const mockContextWindowForLaunch = vi.fn();
 vi.mock('./context-window', () => ({
   contextWindowForLaunch: (...args: unknown[]) => mockContextWindowForLaunch(...args),
@@ -105,7 +104,6 @@ vi.mock('./provider-profiles-removed', () => ({ removedProfileStateDirs: (id: st
 vi.mock('./agent-config', () => ({
   initializeDurableProject: vi.fn(async () => {}),
   getSessionHistory: (...args: unknown[]) => mockGetSessionHistory(...(args as [])),
-  removeSessionEntries: (...args: unknown[]) => mockRemoveSessionEntries(...(args as [])),
   getDurableConfig: (...args: unknown[]) => mockGetDurableConfig(...args),
   peekCachedDurableConfig: () => mockGetDurableConfig(),
   addSessionEntry: (...args: unknown[]) => mockAddSessionEntry(...args),
@@ -155,11 +153,6 @@ vi.mock('./managed-agents', () => ({
   deliverForSpawn: (...args: unknown[]) => mockDeliverForSpawn(...(args as [])),
   quickLaunchFor: (...args: unknown[]) => mockQuickLaunchFor(...args),
 }));
-// The automatic switch to managed (D59): null starts the agent as it is. auto-migrate.test covers the switch.
-const mockMigrateAtSpawn = vi.fn(async (..._args: unknown[]): Promise<unknown> => null);
-vi.mock('./managed-agents/auto-migrate', () => ({
-  migrateAtSpawn: (...args: unknown[]) => mockMigrateAtSpawn(...args),
-}));
 
 vi.mock('./agent-mcp-servers', () => ({
   resolveProjectMcpServers: vi.fn(async () => ({})),
@@ -190,12 +183,12 @@ vi.mock('./log-service', () => ({
 
 // Mock orchestrators/shared so we can control wrapper validation outcomes
 const mockApplyLaunchWrapper = vi.fn(
-  (_cfg: unknown, _id: string, binary: string, args: string[], _mcpIds?: string[], _mcpConfigs?: unknown) => ({ binary: '/wrapped/bin', args: ['--wrap', ...args] }),
+  (_cfg: unknown, _id: string, args: string[], _mcpIds?: string[], _mcpConfigs?: unknown) => ({ binary: '/wrapped/bin', args: ['--wrap', ...args] }),
 );
-const mockValidateWrapperConfig = vi.fn((..._args: unknown[]) => ({ ok: true as const }));
+const mockWrapperProblem = vi.fn((..._args: unknown[]): string | undefined => undefined);
 vi.mock('../orchestrators/shared', () => ({
   applyLaunchWrapper: (...args: Parameters<typeof mockApplyLaunchWrapper>) => mockApplyLaunchWrapper(...args),
-  validateWrapperConfig: (...args: unknown[]) => mockValidateWrapperConfig(...(args as [unknown, string, { isPluginEnabled: (id: string) => boolean }])),
+  wrapperProblem: (...args: unknown[]) => mockWrapperProblem(...args),
 }));
 
 // Mock ipc-broadcast — track AGENT_AWOKE/AGENT_WAKING/etc. broadcasts so tests
@@ -206,7 +199,6 @@ const mockBroadcastToAllWindows = vi.fn();
 vi.mock('../util/ipc-broadcast', () => ({ onWindowBroadcast: () => () => {},
   broadcastToAllWindows: (...args: unknown[]) => mockBroadcastToAllWindows(...args),
   setChannelPolicy: vi.fn(),
-  clearChannelPolicy: vi.fn(),
   clearAllPolicies: vi.fn(),
   flushAllPending: vi.fn(),
   pendingCount: vi.fn(() => 0),
@@ -360,7 +352,6 @@ vi.mock('../orchestrators', () => ({
   isHookCapable: vi.fn((p: MockProviderShape) => p.getCapabilities().hooks && typeof p.writeHooksConfig === 'function'),
   isHeadlessCapable: vi.fn((p: MockProviderShape) => p.getCapabilities().headless && typeof p.buildHeadlessCommand === 'function'),
   isSessionCapable: vi.fn((p: MockProviderShape) => p.getCapabilities().sessionResume && typeof p.listSessions === 'function'),
-  isAgentFileCapable: vi.fn((p: MockProviderShape) => typeof p.buildAgentFileArgs === 'function'),
 }));
 
 // Per-orchestrator hook server gating. Defaults to enabled so existing

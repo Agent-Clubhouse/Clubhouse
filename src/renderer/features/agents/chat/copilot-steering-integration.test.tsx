@@ -84,7 +84,7 @@ async function running(steer: boolean, resumed = false) {
     respondPermission: vi.fn(), answerQuestion: vi.fn(), setLevel: vi.fn(),
   };
   const state = foldChatEvents(undefined, agent.id, bridge.events);
-  const view = render(<ChatViewBody agent={agent} state={state} actions={actions} providerName="Copilot" />);
+  const view = render(<ChatViewBody agent={agent} state={state} actions={actions} />);
   return { runtime, driver, operations, view, actions, state };
 }
 
@@ -99,7 +99,7 @@ describe('Copilot composer through renderer store, real IPC handlers and runtime
     expect(session.state.driver).toBe('copilot_sdk');
     expect(screen.getByTestId('chat-send-primary')).toHaveTextContent('Steer');
     render(<ExperimentalSettingsView />);
-    await screen.findByRole('switch', { name: 'Goobers' });
+    await screen.findByRole('switch', { name: 'Dispatcher debug view' });
     expect(screen.queryByRole('switch', { name: /Copilot ACP/ })).not.toBeInTheDocument();
     expect(preferences.saved).toEqual(legacy ? { 'copilot-cli': { mode: 'chat', driver: legacy } } : {});
   });
@@ -126,7 +126,7 @@ describe('Copilot composer through renderer store, real IPC handlers and runtime
     expect(screen.getByTestId('chat-send-primary')).toHaveTextContent('Stop & send');
     // A preference/flag is not a session event. Re-rendering the existing
     // active state cannot convert its driver or promise a new capability.
-    old.view.rerender(<ChatViewBody agent={agent} state={{ ...old.state }} actions={old.actions} providerName="Copilot SDK selected for next start" />);
+    old.view.rerender(<ChatViewBody agent={agent} state={{ ...old.state }} actions={old.actions} />);
     expect(screen.getByTestId('chat-send-primary')).toHaveTextContent('Stop & send');
     old.view.unmount();
     await old.runtime.stop();
@@ -135,7 +135,7 @@ describe('Copilot composer through renderer store, real IPC handlers and runtime
     expect(current.state.capabilities?.steer).toBe(true);
     expect(screen.getByTestId('chat-send-primary')).toHaveTextContent('Steer');
     const replay = foldChatEvents(undefined, agent.id, bridge.events);
-    current.view.rerender(<ChatViewBody agent={agent} state={replay} actions={current.actions} providerName="Copilot" />);
+    current.view.rerender(<ChatViewBody agent={agent} state={replay} actions={current.actions} />);
     expect(screen.getByTestId('chat-send-primary')).toHaveTextContent('Steer');
     typePrompt(screen.getByLabelText('Message'), 'after reconnect');
     fireEvent.click(screen.getByTestId('chat-send-primary'));
@@ -164,7 +164,7 @@ describe('Copilot composer through renderer store, real IPC handlers and runtime
       type: 'session_info', data: { capabilities: { steer: false, interrupt: true } },
     });
     expect(useChatStore.getState().agents[agent.id].capabilities?.steer).toBe(true);
-    act(() => current.view.rerender(<ChatViewBody agent={agent} state={restored} actions={current.actions} providerName="Copilot" />));
+    act(() => current.view.rerender(<ChatViewBody agent={agent} state={restored} actions={current.actions} />));
     expect(screen.getByTestId('chat-send-primary')).toHaveTextContent('Steer');
   });
 
@@ -238,7 +238,7 @@ describe('Copilot helper steering through the SDK and fake CLI', () => {
         ['mcp', [{ type: 'text', text: coalesceUpdateTexts(updates) }]],
       ]);
       const state = foldChatEvents(undefined, agent.id, bridge.events);
-      const view = render(<ChatViewBody agent={agent} state={state} actions={{ send: vi.fn(), interrupt: vi.fn(), respondPermission: vi.fn(), answerQuestion: vi.fn(), setLevel: vi.fn() }} providerName="Copilot" />);
+      const view = render(<ChatViewBody agent={agent} state={state} actions={{ send: vi.fn(), interrupt: vi.fn(), respondPermission: vi.fn(), answerQuestion: vi.fn(), setLevel: vi.fn() }} />);
       expect(view.container.querySelectorAll('[data-testid="chat-user-message"][data-delivery="steer"][data-source="user"]')).toHaveLength(1);
       expect(view.container.querySelectorAll('[data-testid="chat-user-message"][data-delivery="steer"][data-source="mcp"]')).toHaveLength(1);
       const helperBubble = view.container.querySelector('[data-testid="chat-user-message"][data-delivery="steer"][data-source="mcp"]');

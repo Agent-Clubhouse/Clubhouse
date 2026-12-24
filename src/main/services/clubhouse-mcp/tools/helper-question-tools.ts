@@ -36,6 +36,7 @@ import * as agentConfig from '../../agent-config';
 import { agentRegistry } from '../../agent-registry';
 import { getAgentRuntime } from '../../agent-runtime';
 import { deliverToAgent } from '../../deliver-to-agent';
+import { logFailure } from '../../log-failure';
 import { appLog } from '../../log-service';
 import type { ChatEventDataMap, ChatQuestion, ChatQuestionAnswers } from '../../../../shared/chat';
 import { McpArgError, optionalString } from './validation';
@@ -51,8 +52,9 @@ import {
 } from '../../helper-ownership/owner-inbox';
 import { isDispatcherCoordinatorId as isDispatcherAgentId } from '../dispatcher-gate';
 import { isDispatcherEnabled } from '../../dispatcher/dispatcher-settings';
-import { errorText } from '../../../../shared/error-text';
+import { guardedAnswer } from '../guarded-answer';
 import { textResult } from '../tool-result';
+import { objectSchema } from '../input-schema';
 
 type QuestionData = ChatEventDataMap['question'];
 type QuestionRoute = NonNullable<QuestionData['routedTo']>;
@@ -78,6 +80,17 @@ export function formatHelperQuestion(helper: { id: string; name: string }, id: s
   ].join('\n');
 }
 
+/** A routed question as an owner's delivery. */
+function questionDelivery(record: RoutedQuestionRecord) {
+  const { id: questionId, helperId, helperName, questions } = record;
+  return {
+    kind: 'question' as const,
+    text: formatHelperQuestion({ id: helperId, name: helperName }, questionId, questions),
+    routed: [{ sender: { agentId: helperId, name: helperName }, text: formatQuestionLines(questions).join('\n') }],
+    helperId, helperName, questionId,
+  };
+}
+
 type SendOutcome = 'sent' | 'queued' | 'stopping';
 
 /**
@@ -86,24 +99,20 @@ type SendOutcome = 'sent' | 'queued' | 'stopping';
  * kept for its next wake.
  */
 async function sendQuestion(record: RoutedQuestionRecord, owner: HelperOwner): Promise<SendOutcome> {
-  const helper = { id: record.helperId, name: record.helperName };
-  const text = formatHelperQuestion(helper, record.id, record.questions);
-  const routed = [{ sender: { agentId: helper.id, name: helper.name }, text: formatQuestionLines(record.questions).join('\n') }];
+  const delivery = questionDelivery(record);
   const runtime = getAgentRuntime(owner.ownerId);
   if (!isDispatcherAgentId(owner.ownerId) && runtime?.isRunning()) {
     // Updates still in the delivery window go first, so the question arrives after them, at once.
-    const outcome = await deliverToAgent(runtime, text, {
+    const outcome = await deliverToAgent(runtime, delivery.text, {
       asleep: 'refuse', busy: 'send',
       beforeSend: () => flushHelperUpdates(owner.ownerId),
-      options: { source: 'mcp', taskId: `helper_question_${record.id}`, routed },
+      options: { source: 'mcp', taskId: `helper_question_${record.id}`, routed: delivery.routed },
     });
     if (outcome.outcome === 'stopping' || outcome.outcome === 'refused') return 'stopping';
     watchParent(owner.ownerId, runtime);
     return 'sent';
   }
-  const outcome = await deliverToOwner(owner.ownerId, {
-    kind: 'question', text, routed, helperId: helper.id, helperName: helper.name, questionId: record.id,
-  });
+  const outcome = await deliverToOwner(owner.ownerId, delivery);
   return outcome === 'delivered' ? 'sent' : 'queued';
 }
 
@@ -144,9 +153,7 @@ export async function routeHelperQuestion(helperId: string, question: QuestionDa
     return null;
   } catch (err) {
     // telemetry-exempt: logged; the question stays in the helper's chat
-    appLog('core:mcp', 'warn', 'Could not send a helper question to its owner', {
-      meta: { helperId, error: errorText(err) },
-    });
+    logFailure('core:mcp', 'Could not send a helper question to its owner', err, { helperId });
     return null;
   }
 }
@@ -197,9 +204,7 @@ async function passQuestionsUp(ownerId: string, why: string): Promise<void> {
       }
     } catch (err) {
       // telemetry-exempt: logged; the question stays open in the helper's chat
-      appLog('core:mcp', 'warn', 'Could not pass a helper question up', {
-        meta: { helperId: entry.helperId, error: errorText(err) },
-      });
+      logFailure('core:mcp', 'Could not pass a helper question up', err, { helperId: entry.helperId });
     }
   }
 }
@@ -225,21 +230,7 @@ export async function rerouteHelperQuestionsOnTransfer(
 ): Promise<number> {
   pruneRouted();
   let rerouted = 0;
-  const queueForNewOwner = (moved: RoutedQuestionRecord): void => {
-    const text = formatHelperQuestion({ id: moved.helperId, name: moved.helperName }, moved.id, moved.questions);
-    const routed = [{
-      sender: { agentId: moved.helperId, name: moved.helperName },
-      text: formatQuestionLines(moved.questions).join('\n'),
-    }];
-    keepForOwner(newOwner.ownerId, {
-      kind: 'question',
-      text,
-      routed,
-      helperId: moved.helperId,
-      helperName: moved.helperName,
-      questionId: moved.id,
-    });
-  };
+  const queueForNewOwner = (moved: RoutedQuestionRecord): void => { keepForOwner(newOwner.ownerId, questionDelivery(moved)); };
   const canDeliverDirectlyToNewOwner = (): boolean => {
     if (isDispatcherAgentId(newOwner.ownerId)) return true;
     const ownerRuntime = getAgentRuntime(newOwner.ownerId);
@@ -283,9 +274,7 @@ export async function rerouteHelperQuestionsOnTransfer(
       // telemetry-exempt: logged; ownerId is already moved and queued for the new manager
       queueForNewOwner(moved);
       rerouted++;
-      appLog('core:mcp', 'warn', 'Could not immediately deliver transferred helper question; queued for new manager', {
-        meta: { helperId, to: newOwner.ownerId, questionId: entry.id, error: errorText(err) },
-      });
+      logFailure('core:mcp', 'Could not immediately deliver transferred helper question; queued for new manager', err, { helperId, to: newOwner.ownerId, questionId: entry.id });
     }
   }
   return rerouted;
@@ -443,9 +432,7 @@ async function tellPersonThroughDispatcher(entry: RoutedQuestionRecord, ownerNam
     return result.outcome === 'delivered' || result.outcome === 'started';
   } catch (err) {
     // telemetry-exempt: logged; the question is still in the helper's chat for the person
-    appLog('core:mcp', 'warn', 'Could not report an escalated helper question in the Dispatcher chat', {
-      meta: { helperId: entry.helperId, error: errorText(err) },
-    });
+    logFailure('core:mcp', 'Could not report an escalated helper question in the Dispatcher chat', err, { helperId: entry.helperId });
     return false;
   }
 }
@@ -478,32 +465,18 @@ export function registerHelperQuestionTools(): void {
         'waits until you answer. Give answer for a single question, or answers keyed by question number ' +
         'for several. For an option, give its label; for a pick-several question, a list. If the user ' +
         'should decide, set escalate: true and the question goes to them instead.',
-      inputSchema: {
-        type: 'object',
-        properties: {
-          requestId: { type: 'string', description: 'The requestId from the question message.' },
-          answer: { type: 'string', description: 'The answer, when there is one question that takes one answer.' },
-          answers: {
-            type: 'object',
-            description:
-              'Answers keyed by question number ("1", "2", ...), each text or, for a pick-several question, a list of text.',
-          },
-          escalate: { type: 'boolean', description: 'Pass the question to the user instead of answering it.' },
+      inputSchema: objectSchema({
+        requestId: { type: 'string', description: 'The requestId from the question message.' },
+        answer: { type: 'string', description: 'The answer, when there is one question that takes one answer.' },
+        answers: {
+          type: 'object',
+          description:
+            'Answers keyed by question number ("1", "2", ...), each text or, for a pick-several question, a list of text.',
         },
-        required: ['requestId'],
-      },
+        escalate: { type: 'boolean', description: 'Pass the question to the user instead of answering it.' },
+      }, ['requestId']),
     },
-    async (agentId, args) => {
-      try {
-        return await answerHelperQuestion(agentId, args);
-      } catch (err) {
-        if (!(err instanceof McpArgError || err instanceof QuestionToolError)) {
-          // telemetry-exempt: the error reaches the calling agent as the tool result
-          appLog('core:mcp', 'warn', 'answer_helper_question failed', { meta: { agentId, error: errorText(err) } });
-        }
-        return textResult(errorText(err), true);
-      }
-    },
+    (agentId, args) => guardedAnswer('answer_helper_question', agentId, () => answerHelperQuestion(agentId, args), { refusals: [McpArgError, QuestionToolError] }),
     { group: 'orchestration', grant: { actions: ['agent.message'], target: 'my_helpers' } },
   );
 }

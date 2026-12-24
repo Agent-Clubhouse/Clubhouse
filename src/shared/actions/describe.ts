@@ -138,7 +138,7 @@ export function eventPhrase(kind: ActionEventKind): string {
 }
 
 /** Labels for the grouped event menu. */
-export const EVENT_LABELS: Record<ActionEventKind, string> = {
+export const EVENT_LABELS = {
   'agent.woke': 'Wakes',
   'agent.slept': 'Goes to sleep',
   'agent.created': 'Is created',
@@ -168,7 +168,7 @@ export const EVENT_LABELS: Record<ActionEventKind, string> = {
   'project.removed': 'A project is removed',
 };
 
-export function formatMinutes(minutes: number): string {
+function formatMinutes(minutes: number): string {
   if (minutes % (24 * 60) === 0) {
     const d = minutes / (24 * 60);
     return d === 1 ? '1 day' : `${d} days`;

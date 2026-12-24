@@ -4,10 +4,12 @@
  */
 
 import React, { useMemo, useRef, useEffect } from 'react';
-import type { CanvasView, AgentCanvasView as AgentCanvasViewType, PluginCanvasView as PluginCanvasViewType } from './canvas-types';
+import type { CanvasView, AgentCanvasView as AgentCanvasViewType } from './canvas-types';
 import { useMcpBindingStore } from '../../../stores/mcpBindingStore';
 import { NEW_AGENT_WIRE_DISABLED_TOOLS } from '../../../../shared/wire-defaults';
 import { CANVAS_Z } from './canvas-chrome';
+import { isBrowserView, wireEndId } from './canvas-bindings';
+import { isValidWireTarget } from './useWiring';
 
 interface LinkDropdownProps {
   /** The agent view that owns this dropdown. */
@@ -18,11 +20,9 @@ interface LinkDropdownProps {
   onClose: () => void;
 }
 
+/** Agents and browsers. Zones and group projects are connected by dragging a wire. */
 function isValidLinkTarget(source: AgentCanvasViewType, target: CanvasView): boolean {
-  if (target.id === source.id) return false;
-  if (target.type === 'agent' && (target as AgentCanvasViewType).agentId) return true;
-  if (target.type === 'plugin' && (target as PluginCanvasViewType).pluginWidgetType === 'plugin:browser:webview') return true;
-  return false;
+  return (target.type === 'agent' || isBrowserView(target)) && isValidWireTarget(source, target);
 }
 
 function targetLabel(view: CanvasView): string {
@@ -64,21 +64,18 @@ export function LinkDropdown({ agentView, views, onClose }: LinkDropdownProps) {
     [bindings, agentId],
   );
 
-  const resolveTargetId = (target: CanvasView) =>
-    target.type === 'agent' ? (target as AgentCanvasViewType).agentId ?? target.id : target.id;
-
-  const isBound = (target: CanvasView) => agentBindings.some((b) => b.targetId === resolveTargetId(target));
+  const isBound = (target: CanvasView) => agentBindings.some((b) => b.targetId === wireEndId(target));
 
   const handleToggle = async (target: CanvasView) => {
     if (!agentId) return;
     if (isBound(target)) {
-      await unbind(agentId, resolveTargetId(target));
+      await unbind(agentId, wireEndId(target));
     } else {
       const projectName = (target.metadata?.projectName as string)
         || (agentView.metadata?.projectName as string)
         || undefined;
       await bind(agentId, {
-        targetId: resolveTargetId(target),
+        targetId: wireEndId(target),
         targetKind: targetKind(target),
         label: targetLabel(target),
         agentName: agentView.displayName || agentView.title,
@@ -87,7 +84,7 @@ export function LinkDropdown({ agentView, views, onClose }: LinkDropdownProps) {
       });
       // A new agent wire lets its sender read, message and wake; reset needs turning on (#2969).
       if (targetKind(target) === 'agent') {
-        await setDisabledTools(agentId, resolveTargetId(target), [...NEW_AGENT_WIRE_DISABLED_TOOLS], { start: true }).catch(() => {
+        await setDisabledTools(agentId, wireEndId(target), [...NEW_AGENT_WIRE_DISABLED_TOOLS], { start: true }).catch(() => {
           // telemetry-exempt: the wire is drawn; its defaults are set the next time it's bound
         });
       }

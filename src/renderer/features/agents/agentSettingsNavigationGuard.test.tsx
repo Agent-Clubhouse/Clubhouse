@@ -7,7 +7,6 @@ import { useEffect } from 'react';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Agent } from '../../../shared/types';
-import { useChromeFlagStore } from '../../chrome/chromeFlag';
 import { useChromeStore } from '../../chrome/chromeStore';
 import { useChromeScope } from '../../chrome/scope';
 import { useAgentStore } from '../../stores/agentStore';
@@ -56,7 +55,6 @@ describe('agent settings navigation guard (#4509)', () => {
       gitStatus: { p1: true, p2: true },
     });
     useUIStore.setState({ explorerTab: 'agents', previousExplorerTab: null, projectExplorerTab: {}, dispatcherOpen: false, activeHostId: null });
-    useChromeFlagStore.setState({ enabled: true });
     useChromeStore.setState({ projectScopeId: null, newAgent: null });
     useQuickAgentStore.setState({ selectedCompletedId: null });
     render(<Harness />);
@@ -244,7 +242,7 @@ describe('agent settings navigation guard (#4509)', () => {
       }
       function ScopedRoute() {
         const scope = useChromeScope('p1');
-        return scope?.kind === 'project' ? <div data-testid="project-home" /> : <SettingsPane />;
+        return scope === 'project' ? <div data-testid="project-home" /> : <SettingsPane />;
       }
       cleanup();
       render(<ScopedRoute />);

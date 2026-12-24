@@ -2,6 +2,7 @@ import { app } from 'electron';
 import { APP_UPDATE_FAILURE_MESSAGES, APP_UPDATE_IDLE_WAIT_MS, APP_UPDATE_OWNER_ID, APP_UPDATE_OWNER_PATH, AppUpdateError, type AppUpdateMode, type AppUpdateRequest, type AppUpdateStatus } from '../../shared/app-update';
 import type { UpdateStatus } from '../../shared/types';
 import type { ChatPendingWorkDiagnostic } from '../../shared/chat';
+import { pickFields } from '../../shared/records';
 import { GRANT_REQUEST_DETAILS_MAX, type GrantRequestAnswer } from '../../shared/grant-requests';
 import * as updater from './auto-update-service';
 import { getDispatcherState, getDispatcherPath } from './dispatcher/dispatcher-service';
@@ -86,12 +87,7 @@ function logChatIdleWait(phase: 'waiting' | 'timeout', diag: ChatPendingWorkDiag
       {
         meta: {
           phase,
-          state: diag.state,
-          hasTurnId: diag.hasTurnId,
-          draining: diag.draining,
-          queuedCount: diag.queuedCount,
-          pendingTurnsCount: diag.pendingTurnsCount,
-          driverId: diag.driverId,
+          ...pickFields(diag, ['state', 'hasTurnId', 'draining', 'queuedCount', 'pendingTurnsCount', 'driverId']),
         },
       },
     );

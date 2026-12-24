@@ -841,6 +841,18 @@ describe('AgentTerminal', () => {
       expect(g.__testAttachClipboard).toHaveBeenCalled();
     });
 
+    it('drops a paste that ends after the view moved to another remote agent', async () => {
+      useClipboardSettingsStore.setState({ clipboardCompat: true });
+      const view = render(<AgentTerminal agentId="remote||sat-1||agent-1" />);
+      const pasteIntoFirst = g.__testAttachClipboard.mock.calls[0][2];
+      pasteIntoFirst('early');
+      expect(g.__annexMockState.sendPtyInput.mock.calls).toEqual([['sat-1', 'agent-1', 'early']]);
+      view.rerender(<AgentTerminal agentId="remote||sat-1||agent-2" />);
+      pasteIntoFirst('late');
+      expect(g.__annexMockState.sendPtyInput).toHaveBeenCalledTimes(1);
+      await act(async () => {});
+    });
+
     it('does not attach clipboard handlers when clipboardCompat is false', () => {
       useClipboardSettingsStore.setState({ clipboardCompat: false });
       render(<AgentTerminal agentId="agent-1" />);
@@ -929,12 +941,6 @@ describe('AgentTerminal', () => {
       } finally { vi.stubGlobal('crypto', originalCrypto); }
     });
 
-    it('does not show banner for local agent file drop', async () => {
-      render(<AgentTerminal agentId="agent-1" />);
-      // Flush the getBuffer() microtask so the terminal is ready
-      await act(async () => {});
-      expect(screen.queryByTestId('remote-banner')).toBeNull();
-    });
   });
 
   describe('scroll-to-bottom button', () => {

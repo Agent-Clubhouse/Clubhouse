@@ -82,7 +82,7 @@ Claude Code and Codex CLI also read lists of tools to allow or deny without aski
 
 ## Plugin permissions are different
 
-Plugins declare what they may use in the app, such as files or the network. That's separate from what agents may do. See [Plugin permissions](#help:plugins-permissions).
+Plugins declare which parts of the plugin API they use, such as files or terminals. That's separate from what agents may do. See [Plugin permissions](#help:plugins-permissions).
 
 These permissions are a guardrail on Clubhouse, not a sandbox. Other programs running as you aren't limited by them.
 

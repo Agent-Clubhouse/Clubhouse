@@ -9,10 +9,10 @@ vi.mock('fs/promises', async (original) => {
   const actual = await original<typeof import('fs/promises')>();
   return { ...actual, mkdtemp: (prefix: string) => state.directory ? Promise.resolve(state.directory) : actual.mkdtemp(prefix) };
 });
-import { createMessageFile, removeMessageFile } from './message-file';
+import { createMessageFile } from './message-file';
 let root: string | undefined;
 afterEach(async () => { state.directory = undefined; if (root) await fs.rm(root, { recursive: true, force: true }); });
-it('creates an isolated directory and opaque exclusive private file, then cleans up both', async () => {
+it('creates an isolated directory and opaque exclusive private file', async () => {
   root = await fs.mkdtemp(path.join(os.tmpdir(), 'message-file-security-'));
   const file = await createMessageFile('private bytes', root);
   expect(path.dirname(path.dirname(file))).toBe(root);
@@ -20,8 +20,6 @@ it('creates an isolated directory and opaque exclusive private file, then cleans
   expect(path.basename(file)).toBe(`${opaque}.md`);
   expect(await fs.readFile(file, 'utf8')).toBe('private bytes');
   if (process.platform !== 'win32') expect((await fs.stat(file)).mode & 0o777).toBe(0o600);
-  await removeMessageFile(file);
-  await expect(fs.stat(path.dirname(file))).rejects.toMatchObject({ code: 'ENOENT' });
 });
 it.each(['file', 'symlink'] as const)('refuses to overwrite a pre-existing %s even if one appears before exclusive creation', async (kind) => {
   root = await fs.mkdtemp(path.join(os.tmpdir(), 'message-file-race-'));

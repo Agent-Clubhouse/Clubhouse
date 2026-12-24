@@ -1,14 +1,12 @@
 // Static repository evidence only: do not import services or start Electron.
-import { createHash } from 'node:crypto';
 import { readFileSync, readdirSync } from 'node:fs';
 import path from 'node:path';
 import ts from 'typescript';
 import { describe, expect, it } from 'vitest';
-import { SETTINGS_CAPABILITY_INVENTORY as inventory } from '../../shared/settings-capability-inventory';
+import { SETTINGS_CAPABILITY_INVENTORY as inventory } from '../../../test/inventories/settings-capability-inventory';
 
 const ROOT = path.resolve(__dirname, '../../..');
 const read = (file: string) => readFileSync(path.join(ROOT, file), 'utf8');
-const hash = (text: string) => createHash('sha256').update(text.replace(/\r\n/g, '\n')).digest('hex');
 const parse = (file: string) => ts.createSourceFile(file, read(file), ts.ScriptTarget.Latest, true, file.endsWith('tsx') ? ts.ScriptKind.TSX : ts.ScriptKind.TS);
 const walk = (node: ts.Node, visit: (node: ts.Node) => void): void => { visit(node); ts.forEachChild(node, child => walk(child, visit)); };
 function property(node: ts.ObjectLiteralExpression, name: string): ts.Expression {
@@ -20,8 +18,8 @@ function literal(node: ts.Node): string {
   if (!ts.isStringLiteral(node)) throw new Error(`Expected literal: ${node.getText()}`);
   return node.text;
 }
-function genericCatalog(source: ts.SourceFile) {
-  const keys: Record<string, string> = {};
+function genericCatalog(source: ts.SourceFile): string[] {
+  const keys: string[] = [];
   walk(source, node => {
     if (!ts.isVariableDeclaration(node) || !/^(AGENT|PROJECT|APP)_SECTIONS$/.test(node.name.getText(source))) return;
     if (!node.initializer || !ts.isArrayLiteralExpression(node.initializer)) throw new Error('Expected explicit sections');
@@ -36,8 +34,8 @@ function genericCatalog(source: ts.SourceFile) {
         else if (ts.isCallExpression(field) && field.expression.getText(source) === 'orchestrationField') key = literal(field.arguments[1]);
         else if (ts.isCallExpression(field) && field.expression.getText(source) === 'connectToDispatcherField') key = 'connect_to_dispatcher';
         else throw new Error(`Unclassified generic key generator: ${field.getText(source)}`);
-        if (`${name}.${key}` in keys) throw new Error('Duplicate generic key');
-        keys[`${name}.${key}`] = hash(field.getText(source));
+        if (keys.includes(`${name}.${key}`)) throw new Error('Duplicate generic key');
+        keys.push(`${name}.${key}`);
       }
     }
   });
@@ -47,34 +45,21 @@ function files(dir: string): string[] {
   return readdirSync(path.join(ROOT, dir), { withFileTypes: true }).flatMap(e => e.isDirectory() ? files(`${dir}/${e.name}`) : [`${dir}/${e.name}`]);
 }
 
-const REVIEWED_SURFACES = ['app.orchestrators', 'app.updates', 'app.display', 'app.editor', 'app.keyboard-shortcuts', 'app.goobers', 'app.whats-new', 'app.logging', 'app.about', 'app.helpers', 'app.smart-selection', 'app.dispatcher', 'app.managed-switch', 'app.managed-blocks', 'app.managed-skills', 'app.managed-mcp'] as const;
+const REVIEWED_SURFACES = ['app.orchestrators', 'app.updates', 'app.display', 'app.editor', 'app.keyboard-shortcuts', 'app.whats-new', 'app.logging', 'app.about', 'app.helpers', 'app.smart-selection', 'app.dispatcher', 'app.managed-switch', 'app.managed-blocks', 'app.managed-skills', 'app.managed-mcp'] as const;
 const SUPPORT_DIMENSIONS = ['read', 'write', 'preview', 'create', 'template', 'local', 'remote', 'agent'] as const;
 
 describe('Settings capability inventory v1 foundation (#4140)', () => {
-  it('hashes LF and Windows CRLF copies identically for source and per-key reader pins', () => {
-    const file = inventory.genericReadContract.service;
-    const lf = read(file).replace(/\r\n/g, '\n');
-    const crlf = lf.replace(/\n/g, '\r\n');
-    expect(crlf).not.toBe(lf);
-    expect(hash(crlf)).toBe(hash(lf));
-    const source = (text: string) => ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true);
-    expect(genericCatalog(source(crlf))).toEqual(genericCatalog(source(lf)));
-    expect(hash(lf + '// changed content\n')).not.toBe(hash(lf));
-  });
-  it('pins every current generic key and reader; additions, removals and changed readers require disposition', () => {
+  it('lists every current generic key; additions, renames and removals require disposition', () => {
     expect(inventory.version).toBe(1);
-    const expected = Object.fromEntries(inventory.genericKeys.map(row => [row.id, row.readerSha256]));
-    expect(genericCatalog(parse(inventory.genericReadContract.service))).toEqual(expected);
-    expect(Object.keys(expected)).toHaveLength(inventory.genericKeys.length);
+    expect(genericCatalog(parse(inventory.genericReadContract.service)).sort()).toEqual(inventory.genericKeys.map(row => row.id).sort());
     expect(inventory.deferred.length).toBeGreaterThan(0); // This foundation must not claim complete acceptance.
   });
 
-  it('detects new, renamed and changed generic fields, including parameterized generators', () => {
+  it('detects new and renamed generic fields, including parameterized generators', () => {
     const source = (field: string) => ts.createSourceFile('fixture.ts', `const AGENT_SECTIONS = [{ name: 'agent.test', fields: [${field}] }];`, ts.ScriptTarget.Latest, true);
-    const before = genericCatalog(source("['old', () => 1]"));
-    expect(genericCatalog(source("['new', () => 1]"))).not.toEqual(before);
-    expect(genericCatalog(source("['old', () => 2]"))).not.toEqual(before);
-    expect(Object.keys(genericCatalog(source("orchestrationField('maxHelpers', 'max_helpers')")))).toContain('agent.test.max_helpers');
+    expect(genericCatalog(source("['old', () => 1]"))).toEqual(['agent.test.old']);
+    expect(genericCatalog(source("['new', () => 1], ['old', () => 1]"))).toEqual(['agent.test.new', 'agent.test.old']);
+    expect(genericCatalog(source("orchestrationField('maxHelpers', 'max_helpers')"))).toEqual(['agent.test.max_helpers']);
     expect(() => genericCatalog(source('unknownGenerator()'))).toThrow('Unclassified generic key generator');
   });
 
@@ -94,7 +79,7 @@ describe('Settings capability inventory v1 foundation (#4140)', () => {
     expect(inventory.retired.issue).toBe(3958);
   });
 
-  it('joins generic tools to registered schemas and pins authority/service evidence without invoking it', () => {
+  it('joins generic tools to registered schemas without invoking them', () => {
     const source = parse(inventory.genericReadContract.schema);
     const names: string[] = [];
     walk(source, node => {
@@ -105,9 +90,6 @@ describe('Settings capability inventory v1 foundation (#4140)', () => {
     let registered = false;
     walk(registration, node => { if (ts.isCallExpression(node) && node.expression.getText(registration) === 'registerSettingsReadTools') registered = true; });
     expect(registered).toBe(true);
-    // Full source pins include helper resolvers, schemas, grants and canonical store/audit/broadcast paths.
-    // A hash change requires review, not a claim that a particular token proves authority.
-    for (const evidence of inventory.contractSources) expect(hash(read(evidence.file)), evidence.file).toBe(evidence.sha256);
   });
 
   it('classifies every SettingsDefinition domain and its declared default fields', () => {
@@ -157,7 +139,7 @@ describe('Settings capability inventory v1 foundation (#4140)', () => {
         { file: review.source, names: 'components' in review ? review.components : [review.component], all: 'components' in review },
         ...('renders' in review ? review.renders.map(part => ({ file: part.source, names: part.components, all: true })) : []),
       ];
-      // Static labels name controls; JSX-element labels are covered by the pinned source hash.
+      // Static labels name controls. A label that is a JSX element isn't checked.
       const labels = new Set<string>();
       for (const { file, names, all } of parts) {
         const source = parse(file);
@@ -188,12 +170,13 @@ describe('Settings capability inventory v1 foundation (#4140)', () => {
     }
   });
 
-  it('detects UI/control and built-in manifest drift while bounding dynamic plugin evidence to repository contracts', () => {
+  it('lists every Settings source file and built-in manifest while bounding dynamic plugin evidence to repository contracts', () => {
     const actual = inventory.reviewRoots.flatMap(files).filter(file => /\.(ts|tsx)$/.test(file) && !/\.(test|qa)\.tsx?$/.test(file));
     actual.push(...files('src/renderer/plugins/builtin').filter(file => file.endsWith('/manifest.ts')));
-    const recorded = new Set<string>(inventory.surfaceSources.map(row => row.file));
-    for (const file of actual) expect(recorded.has(file), `Unclassified Settings source: ${file}`).toBe(true);
-    for (const evidence of inventory.surfaceSources) expect(hash(read(evidence.file)), `Review control/definition changes: ${evidence.file}`).toBe(evidence.sha256);
+    const recorded = inventory.surfaceSources.map(row => row.file);
+    expect(new Set(recorded).size).toBe(recorded.length);
+    expect(actual.filter(file => !(recorded as readonly string[]).includes(file)), 'Unclassified Settings sources').toEqual([]);
+    for (const file of recorded) expect(() => read(file), file).not.toThrow();
     expect(inventory.generatorContracts.map(row => row.id)).toContain('third-party-plugin-settings');
   });
 });

@@ -1,4 +1,4 @@
-import { useNow } from './useNow';
+import { useNow } from '../../../hooks/useNow';
 /**
  * Agent details (#2032, "Design decided 2026-10-17"): a 340px column of cards
  * beside the transcript or terminal, behind one toolbar button (⌥⌘D). It
@@ -18,25 +18,22 @@ import { useNow } from './useNow';
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Agent, Project } from '../../../../shared/types';
-import { relevantUsageLimits, resolveActiveChatModel } from '../../../../shared/chat';
 import type { BranchChanges } from '../../../../shared/git-branch';
 import type { ChatItem, ChatSessionView } from '../../../stores/chatStore';
 import { useAgentStore } from '../../../stores/agentStore';
 import { useOrchestratorStore } from '../../../stores/orchestratorStore';
-import { isRemoteProjectId, parseNamespacedId } from '../../../stores/remoteProjectStore';
-import { useAnnexClientStore } from '../../../stores/annexClientStore';
-import { DISPATCHER_PROJECT_ID } from '../../../../shared/dispatcher-types';
+import { isRemoteProjectId } from '../../../stores/remoteProjectStore';
 import { dispatcherWiresAgentId, isDispatcherAgent, useLocalProject } from '../../dispatcher/dispatcherStore';
-import { Tooltip } from '../../../components/Tooltip';
+import { IconButton } from '../../../components/Tooltip';
+import { useReadFor } from '../../../hooks/useRead';
 import { jumpToCanvas, useAgentCanvases } from './agent-canvases';
 import { CanvasMembershipList } from './CanvasMembershipList';
 import { getOrchestratorLabel } from '../orchestrator-colors';
-import { DRIVER_LABELS, limitLabel, limitName } from '../chat/ChatHeader';
+import { contextAndLimits, DRIVER_LABELS, limitLabel, limitName } from '../chat/ChatHeader';
 import { SubagentList, subagentSummary } from '../chat/AgentMapPanel';
 import { buildAgentMap, formatCost, formatDuration, formatTokens, type AgentMap } from '../chat/view-model';
 import { ChangesCard, type ChangesScope } from './ChangesCard';
 import { AgentActionsCard, DispatcherActionsCard } from '../../actions/AgentActionsPage';
-import { DispatcherScribeCard } from '../../scribe/DispatcherScribeCard';
 import { CardNote, CardRow, DetailsCard, UsageBar } from './DetailsCard';
 import { SettingsCard } from './SettingsCard';
 import { McpCard } from './McpCard';
@@ -80,18 +77,12 @@ export function agentCwd(agent: Agent, projectPath: string | undefined): string 
 export function useProjectPath(projectId: string | undefined): string | undefined {
   // The Dispatcher's folder too (#2538): it's in no project.
   const known = useLocalProject(projectId)?.path;
-  const [fetched, setFetched] = useState<{ id: string; path: string | undefined } | null>(null);
-  useEffect(() => {
-    if (known || !projectId || isRemoteProjectId(projectId) || !window.clubhouse.window?.isPopout?.()) return;
-    let alive = true;
-    Promise.resolve().then(() => window.clubhouse.project.list()).then(
-      (projects) => { if (alive) setFetched({ id: projectId, path: (projects as Project[]).find((p) => p.id === projectId)?.path }); },
-      // telemetry-exempt: the cards that need the folder say so; the rest work without it.
-      () => { /* no folder */ },
-    );
-    return () => { alive = false; };
-  }, [known, projectId]);
-  return known ?? (fetched?.id === projectId ? fetched.path : undefined);
+  // When it can't be read, the cards that need the folder say so; the rest work without it.
+  const fetched = useReadFor(
+    !known && !!projectId && !isRemoteProjectId(projectId) && !!window.clubhouse.window?.isPopout?.(), [projectId],
+    async () => (await window.clubhouse.project.list() as Project[]).find((p) => p.id === projectId)?.path, undefined,
+  );
+  return known ?? fetched ?? undefined;
 }
 
 /** Minimum gap between branch reads while an agent is busy (each tool event bumps the refresh key). */
@@ -199,14 +190,7 @@ function LocalAgentDetails({ agent, chat, agentMap, onShowInStream, missedSubage
   const spawnedAt = useAgentStore((s) => s.agentSpawnedAt[agent.id]);
   const orchestrators = useOrchestratorStore((s) => s.allOrchestrators);
   const agentCli = useEffectiveOrchestrator(agent);
-  const remoteAgent = parseNamespacedId(agent.id);
-  const remoteProject = parseNamespacedId(agent.projectId);
-  const satellite = useAnnexClientStore((s) => s.satellites.find((sat) => sat.id === remoteAgent?.satelliteId));
-  // Presentation only: recognizing a remote Dispatcher must not map its cards to this computer's controls.
-  const remoteDispatcher = !!remoteAgent && (satellite?.snapshot?.dispatcher?.agent?.id === remoteAgent.agentId
-    || remoteProject?.satelliteId === remoteAgent.satelliteId && remoteProject.agentId === DISPATCHER_PROJECT_ID);
-  const dispatcher = remoteDispatcher || isDispatcherAgent(agent);
-  const remoteHost = satellite?.alias || satellite?.snapshot?.machine?.name || 'the other machine';
+  const dispatcher = isDispatcherAgent(agent);
 
   // Chat refreshes when a turn starts or ends, or the agent commits, pushes
   // or rebases mid-turn; the terminal when its hook status moves on.
@@ -240,7 +224,7 @@ function LocalAgentDetails({ agent, chat, agentMap, onShowInStream, missedSubage
   const hasWires = useMcpBindingStore((s) => s.bindings.some((b) => b.agentId === wiresId || (b.targetKind === 'agent' && b.targetId === wiresId)));
   // A person can start a connection even before this agent has any wires.
   const connectionsRequested = focus?.agentId === agent.id && focus.card === 'connections';
-  const showConnections = remoteDispatcher || !isRemoteProjectId(agent.projectId) && (agent.kind === 'durable' || dispatcher || hasWires || connectionsRequested);
+  const showConnections = agent.kind === 'durable' || dispatcher || hasWires || connectionsRequested;
   // A tool-made wire removed here is a user removal: the usual unbind, with no cause (#2230).
   const disconnectToolWire = useCallback(async (c: Connection) => {
     const unbind = useMcpBindingStore.getState().unbind;
@@ -255,9 +239,7 @@ function LocalAgentDetails({ agent, chat, agentMap, onShowInStream, missedSubage
   // Subagents: only when the agent reports them.
   const showSubagents = !dispatcher && !!map && map.mode !== 'none';
 
-  // Context window: only once the agent has reported how full it is.
-  const ctx = !asleep && !dispatcher && chat && chat.capabilities && chat.capabilities.usage !== 'none' ? chat.usage.context : null;
-  const ctxPct = ctx && ctx.size > 0 ? Math.min(100, Math.round((ctx.used / ctx.size) * 100)) : null;
+  const { ctx, ctxPct, limits } = contextAndLimits(chat, agent.model, agent.orchestrator);
 
   // Session: live stats only; the settings are in the Settings card.
   const session = chat?.usage.session;
@@ -272,10 +254,6 @@ function LocalAgentDetails({ agent, chat, agentMap, onShowInStream, missedSubage
     lastSession && lastSession.durationMs > 0 ? formatShortDuration(lastSession.durationMs) : null,
     lastSession && lastSession.costUsd > 0 ? formatUsd(lastSession.costUsd) : null,
   ].filter(Boolean).join(' · ');
-  const activeModel = resolveActiveChatModel(chat?.model, agent.model);
-  const limits = chat?.capabilities?.limits
-    ? relevantUsageLimits(chat.usage.limits, { model: activeModel, provider: chat.provider ?? agent.orchestrator })
-    : [];
   const showEvidence = !dispatcher && (!asleep || !!chat);
   const available = new Set<CardId>(['settings', 'actions']);
   if (!dispatcher) { available.add('changes'); available.add('session'); }
@@ -285,11 +263,10 @@ function LocalAgentDetails({ agent, chat, agentMap, onShowInStream, missedSubage
   if (orchestration.showOrchestrate) available.add('orchestrate');
   if (showConnections) available.add('connections');
   if (showEvidence) available.add('skills-mcp');
-  if (dispatcher) available.add('scribe');
   // Its peers on other computers (#3349), compact. Settings › Dispatcher has the full list.
   const presence = useDispatcherPresence();
-  const otherMachines = remoteDispatcher ? satellite?.snapshot?.dispatcherPresence?.remotes ?? [] : dispatcher ? presence?.remotes ?? [] : [];
-  const showOtherMachines = remoteDispatcher || otherMachines.length > 0;
+  const otherMachines = dispatcher ? presence?.remotes ?? [] : [];
+  const showOtherMachines = otherMachines.length > 0;
   if (showOtherMachines) available.add('other-machines');
   const requested = focus?.agentId === agent.id ? containingDetailsCard(focus.card) : null;
   const focusCard = requested && available.has(requested) ? requested : dispatcher ? 'actions' : 'session';
@@ -335,20 +312,18 @@ function LocalAgentDetails({ agent, chat, agentMap, onShowInStream, missedSubage
       <div className="flex-shrink-0 h-[26px] flex items-center gap-1.5 px-1 text-xs text-ctp-overlay1">
         <span className="font-semibold text-ctp-subtext1">Details</span>
         <span className="truncate">{agent.name}</span>
-        <Tooltip content="Hide details" shortcutAction="toggle-agent-details">
-          <button
-            type="button"
-            onClick={() => setOpen(false)}
-            aria-label="Hide details"
-            className="ml-auto w-6 h-6 rounded-md grid place-items-center text-ctp-overlay1 hover:bg-surface-0 hover:text-ctp-text"
-            data-testid="agent-details-close"
-          >
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.8} strokeLinecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" /></svg>
-          </button>
-        </Tooltip>
+        <IconButton
+          tip="Hide details"
+          shortcutAction="toggle-agent-details"
+          onClick={() => setOpen(false)}
+          className="ml-auto w-6 h-6 rounded-md grid place-items-center text-ctp-overlay1 hover:bg-surface-0 hover:text-ctp-text"
+          data-testid="agent-details-close"
+        >
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.8} strokeLinecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" /></svg>
+        </IconButton>
       </div>
 
-      {agent.kind === 'durable' && agent.status === 'error' && !agent.creationFailed && !dispatcher && !isRemoteProjectId(agent.projectId) && (
+      {agent.kind === 'durable' && agent.status === 'error' && !agent.creationFailed && !dispatcher && (
         <div className="px-1 text-xs text-ctp-subtext0">
           <p>Its CLI could not start.</p>
           <Button kind="ghost" onClick={() => openAgentSettingsOn(agent.id, 'runtime')}>Change CLI</Button>
@@ -361,10 +336,9 @@ function LocalAgentDetails({ agent, chat, agentMap, onShowInStream, missedSubage
         onToggle={() => toggleCard('changes')}
         cwd={cwd}
         branch={branch}
-        // Checkpoints are this machine's: none for an agent on another desktop (#2390).
-        chat={chat && !isRemoteProjectId(agent.projectId) ? { sessionId: chat.sessionId, refreshKey } : undefined}
+        chat={chat ? { sessionId: chat.sessionId, refreshKey } : undefined}
         agentId={agent.id}
-        scope={chat && !isRemoteProjectId(agent.projectId) ? scope : 'branch'}
+        scope={chat ? scope : 'branch'}
         onScope={setScope}
         onReviewAll={onReviewAll}
       />}
@@ -389,11 +363,7 @@ function LocalAgentDetails({ agent, chat, agentMap, onShowInStream, missedSubage
         </DetailsCard>
       )}
 
-      {remoteDispatcher ? (
-        <DetailsCard id="connections" title="Connections" summary={`Change on ${remoteHost}`} open={open('connections')} onToggle={() => toggleCard('connections')}>
-          <CardNote>This Dispatcher’s connections are managed on {remoteHost}. They aren’t shared in this computer’s view.</CardNote>
-        </DetailsCard>
-      ) : showConnections && (
+      {showConnections && (
         <ConnectionsCard
           agent={wiresAgent}
           helperIds={helperIds}
@@ -405,29 +375,14 @@ function LocalAgentDetails({ agent, chat, agentMap, onShowInStream, missedSubage
       )}
 
       {showOtherMachines && (
-        <DetailsCard id="other-machines" title="Other computers" summary={remoteDispatcher && !satellite?.snapshot?.dispatcherPresence ? 'not shared here' : otherMachinesSummary(otherMachines)} open={open('other-machines')} onToggle={() => toggleCard('other-machines')}>
-          {remoteDispatcher && !satellite?.snapshot?.dispatcherPresence
-            ? <CardNote>{remoteHost} hasn’t shared its other computers here.</CardNote>
-            : <OtherMachinesList compact remotes={otherMachines} />}
-          {remoteDispatcher && <CardNote>Change on {remoteHost}.</CardNote>}
+        <DetailsCard id="other-machines" title="Other computers" summary={otherMachinesSummary(otherMachines)} open={open('other-machines')} onToggle={() => toggleCard('other-machines')}>
+          <OtherMachinesList compact remotes={otherMachines} />
         </DetailsCard>
       )}
 
-      {remoteDispatcher
-        ? <DetailsCard id="actions" title="Actions" summary={`Change on ${remoteHost}`} open={open('actions')} onToggle={() => toggleCard('actions')}>
-            <CardNote>Actions made by this Dispatcher are managed on {remoteHost}.</CardNote>
-          </DetailsCard>
-        : dispatcher
+      {dispatcher
         ? <DispatcherActionsCard open={open('actions')} onToggle={() => toggleCard('actions')} />
         : <AgentActionsCard key={agent.id} agentId={agent.id} agentName={agent.name} projectId={agent.projectId} open={open('actions')} onToggle={() => toggleCard('actions')} />}
-
-      {remoteDispatcher ? (
-        <DetailsCard id="scribe" title="Scribe" summary={`Change on ${remoteHost}`} open={open('scribe')} onToggle={() => toggleCard('scribe')}>
-          <CardNote>Scribes for this Dispatcher are managed on {remoteHost}.</CardNote>
-        </DetailsCard>
-      ) : dispatcher && (
-        <DispatcherScribeCard open={open('scribe')} onToggle={() => toggleCard('scribe')} />
-      )}
 
       {showEvidence && <DetailsCard id="skills-mcp" title="Skills and MCP" summary={asleep ? 'last session evidence' : 'connections and session reports'} open={open('skills-mcp')} onToggle={() => toggleCard('skills-mcp')}>
         <CardNote>Configured skills and MCP servers are in Settings. These are connection status and CLI-reported session evidence.</CardNote>
@@ -438,10 +393,8 @@ function LocalAgentDetails({ agent, chat, agentMap, onShowInStream, missedSubage
           spawnedAt={spawnedAt}
           refreshKey={refreshKey}
           open={open('skills-mcp')}
-          onToggle={() => toggleCard('skills-mcp')}
-          embedded
         />}
-        {chat && <ProviderSkillsCard agent={agent} chat={chat} open={open('skills-mcp')} onToggle={() => toggleCard('skills-mcp')} embedded />}
+        {chat && <ProviderSkillsCard agent={agent} chat={chat} />}
       </DetailsCard>}
 
       {asleep && !dispatcher && (
@@ -467,7 +420,8 @@ function LocalAgentDetails({ agent, chat, agentMap, onShowInStream, missedSubage
           {cost || tokens ? <>{cost}{cost && tokens ? <span className="text-ctp-overlay1"> · </span> : null}{tokens ? <span className={cost ? 'text-ctp-overlay1' : ''}>{formatTokens(tokens)} tokens</span> : null}</>
             : <span className="text-ctp-overlay1">{chat ? 'none yet' : 'not reported in the Terminal view'}</span>}
         </CardRow>
-        {ctx && ctxPct !== null && (
+        {/* Only once the agent has reported how full it is. */}
+        {!asleep && !dispatcher && ctx && ctxPct !== null && (
           <section aria-label="Context window" data-testid="details-session-context">
             <CardRow label="Context window" labelWidth="wide">
               <span>{ctxPct}% of {formatTokens(ctx.size)}{ctx.window === 'input' ? ' input' : ''}</span>

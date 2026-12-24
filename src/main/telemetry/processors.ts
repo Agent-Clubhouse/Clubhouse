@@ -144,27 +144,26 @@ export class ErrorTailSpanProcessor extends ForwardingSpanProcessor {
       for (const s of buffer) this.next.onEnd(s);
     }
   }
+}
 
-  pendingTraceCount(): number {
-    return this.traces.size;
+/** Every destination's chain; one failing must not cut another's flush short. */
+abstract class FanOut<P extends { forceFlush(): Promise<void>; shutdown(): Promise<void> }> {
+  constructor(protected readonly children: P[]) {}
+  async forceFlush(): Promise<void> {
+    await Promise.allSettled(this.children.map((c) => c.forceFlush()));
+  }
+  async shutdown(): Promise<void> {
+    await Promise.allSettled(this.children.map((c) => c.shutdown()));
   }
 }
 
 /** Hands every span to each destination's chain. */
-export class FanOutSpanProcessor implements SpanProcessor {
-  constructor(private readonly children: SpanProcessor[]) {}
+export class FanOutSpanProcessor extends FanOut<SpanProcessor> implements SpanProcessor {
   onStart(span: Span, parentContext: Context): void {
     for (const c of this.children) c.onStart(span, parentContext);
   }
   onEnd(span: ReadableSpan): void {
     for (const c of this.children) c.onEnd(span);
-  }
-  async forceFlush(): Promise<void> {
-    // One destination failing must not cut another's flush short.
-    await Promise.allSettled(this.children.map((c) => c.forceFlush()));
-  }
-  async shutdown(): Promise<void> {
-    await Promise.allSettled(this.children.map((c) => c.shutdown()));
   }
 }
 
@@ -182,13 +181,21 @@ export class FilterSpanProcessor extends ForwardingSpanProcessor {
 
 // --- Logs -------------------------------------------------------------------
 
-export class RedactionLogProcessor implements LogRecordProcessor {
-  constructor(
-    private readonly next: LogRecordProcessor,
-    private readonly hooks: PipelineHooks,
-    /** Optional: the multi-destination pipeline caps per destination instead (SessionCapLogProcessor). */
-    private readonly caps?: SessionCaps,
-  ) {}
+abstract class ForwardingLogProcessor implements LogRecordProcessor {
+  constructor(protected readonly next: LogRecordProcessor) {}
+  abstract onEmit(record: SdkLogRecord, ctx?: Context): void;
+  forceFlush(): Promise<void> {
+    return this.next.forceFlush();
+  }
+  shutdown(): Promise<void> {
+    return this.next.shutdown();
+  }
+}
+
+export class RedactionLogProcessor extends ForwardingLogProcessor {
+  constructor(next: LogRecordProcessor, private readonly hooks: PipelineHooks) {
+    super(next);
+  }
 
   onEmit(record: SdkLogRecord, ctx?: Context): void {
     const eventName = record.eventName;
@@ -204,58 +211,33 @@ export class RedactionLogProcessor implements LogRecordProcessor {
     Object.assign(bag, attributes);
     // Body is always the event name, never a message.
     record.setBody(eventName);
-    if (this.caps && !this.caps.tryAcquire('logs')) return;
     this.next.onEmit(record, ctx);
-  }
-
-  forceFlush(): Promise<void> {
-    return this.next.forceFlush();
-  }
-
-  shutdown(): Promise<void> {
-    return this.next.shutdown();
   }
 }
 
 /** Hands every (already redacted) log record to each destination's chain. */
-export class FanOutLogProcessor implements LogRecordProcessor {
-  constructor(private readonly children: LogRecordProcessor[]) {}
+export class FanOutLogProcessor extends FanOut<LogRecordProcessor> implements LogRecordProcessor {
   onEmit(record: SdkLogRecord, ctx?: Context): void {
     for (const c of this.children) c.onEmit(record, ctx);
   }
-  async forceFlush(): Promise<void> {
-    // One destination failing must not cut another's flush short.
-    await Promise.allSettled(this.children.map((c) => c.forceFlush()));
-  }
-  async shutdown(): Promise<void> {
-    await Promise.allSettled(this.children.map((c) => c.shutdown()));
-  }
 }
 
-export class FilterLogProcessor implements LogRecordProcessor {
-  constructor(private readonly next: LogRecordProcessor, private readonly filter: CompiledFilter) {}
+export class FilterLogProcessor extends ForwardingLogProcessor {
+  constructor(next: LogRecordProcessor, private readonly filter: CompiledFilter) {
+    super(next);
+  }
   onEmit(record: SdkLogRecord, ctx?: Context): void {
     if (this.filter.log({ name: record.eventName ?? '', attributes: record.attributes })) this.next.onEmit(record, ctx);
-  }
-  forceFlush(): Promise<void> {
-    return this.next.forceFlush();
-  }
-  shutdown(): Promise<void> {
-    return this.next.shutdown();
   }
 }
 
 /** One destination's log budget for the session. */
-export class SessionCapLogProcessor implements LogRecordProcessor {
-  constructor(private readonly next: LogRecordProcessor, private readonly caps: SessionCaps) {}
+export class SessionCapLogProcessor extends ForwardingLogProcessor {
+  constructor(next: LogRecordProcessor, private readonly caps: SessionCaps) {
+    super(next);
+  }
   onEmit(record: SdkLogRecord, ctx?: Context): void {
     if (this.caps.tryAcquire('logs')) this.next.onEmit(record, ctx);
-  }
-  forceFlush(): Promise<void> {
-    return this.next.forceFlush();
-  }
-  shutdown(): Promise<void> {
-    return this.next.shutdown();
   }
 }
 
@@ -310,52 +292,60 @@ function suppressed<T>(fn: () => T): T {
   return context.with(suppressTracing(context.active()), fn);
 }
 
-export class ObservedSpanExporter implements SpanExporter {
-  constructor(private readonly inner: SpanExporter, private readonly hooks: ObserveHooks) {}
+/** Wraps another exporter; only what is exported changes. */
+abstract class ForwardingExporter<Inner extends { shutdown(): Promise<void>; forceFlush?(): Promise<void> }> {
+  constructor(protected readonly inner: Inner) {}
+  shutdown(): Promise<void> {
+    return this.inner.shutdown();
+  }
+  forceFlush(): Promise<void> {
+    return this.inner.forceFlush?.() ?? Promise.resolve();
+  }
+}
+
+/**
+ * The reader asks the exporter for its temporality and aggregation
+ * preferences; they are the wrapped exporter's, so Azure keeps its delta
+ * temporality.
+ */
+abstract class ForwardingMetricExporter extends ForwardingExporter<PushMetricExporter> {
+  selectAggregationTemporality?: PushMetricExporter['selectAggregationTemporality'];
+  selectAggregation?: PushMetricExporter['selectAggregation'];
+  constructor(inner: PushMetricExporter) {
+    super(inner);
+    if (inner.selectAggregationTemporality) this.selectAggregationTemporality = inner.selectAggregationTemporality.bind(inner);
+    if (inner.selectAggregation) this.selectAggregation = inner.selectAggregation.bind(inner);
+  }
+}
+
+export class ObservedSpanExporter extends ForwardingExporter<SpanExporter> implements SpanExporter {
+  constructor(inner: SpanExporter, private readonly hooks: ObserveHooks) {
+    super(inner);
+  }
   export(spans: ReadableSpan[], resultCallback: (result: ExportResult) => void): void {
     for (const s of spans) {
       this.hooks.tee?.push({ signal: 'traces', destination: this.hooks.destination, name: s.name, time: hrToMs(s.startTime), attributes: scalarAttrs(s.attributes) });
     }
     suppressed(() => this.inner.export(spans, observe('traces', this.hooks, resultCallback)));
   }
-  shutdown(): Promise<void> {
-    return this.inner.shutdown();
-  }
-  forceFlush(): Promise<void> {
-    return this.inner.forceFlush?.() ?? Promise.resolve();
-  }
 }
 
-export class ObservedLogExporter implements LogRecordExporter {
-  constructor(private readonly inner: LogRecordExporter, private readonly hooks: ObserveHooks) {}
+export class ObservedLogExporter extends ForwardingExporter<LogRecordExporter> implements LogRecordExporter {
+  constructor(inner: LogRecordExporter, private readonly hooks: ObserveHooks) {
+    super(inner);
+  }
   export(logs: ReadableLogRecord[], resultCallback: (result: ExportResult) => void): void {
     for (const l of logs) {
       this.hooks.tee?.push({ signal: 'logs', destination: this.hooks.destination, name: l.eventName ?? '', time: hrToMs(l.hrTime), attributes: scalarAttrs(l.attributes) });
     }
     suppressed(() => this.inner.export(logs, observe('logs', this.hooks, resultCallback)));
   }
-  shutdown(): Promise<void> {
-    return this.inner.shutdown();
-  }
-  forceFlush(): Promise<void> {
-    return this.inner.forceFlush?.() ?? Promise.resolve();
-  }
 }
 
-export class ObservedMetricExporter implements PushMetricExporter {
-  constructor(private readonly inner: PushMetricExporter, private readonly hooks: ObserveHooks) {
-    // The reader asks the exporter for its temporality and aggregation
-    // preferences; forward them so Azure keeps its delta temporality.
-    if (inner.selectAggregationTemporality) {
-      this.selectAggregationTemporality = inner.selectAggregationTemporality.bind(inner);
-    }
-    if (inner.selectAggregation) {
-      this.selectAggregation = inner.selectAggregation.bind(inner);
-    }
+export class ObservedMetricExporter extends ForwardingMetricExporter implements PushMetricExporter {
+  constructor(inner: PushMetricExporter, private readonly hooks: ObserveHooks) {
+    super(inner);
   }
-  selectAggregationTemporality?: PushMetricExporter['selectAggregationTemporality'];
-  selectAggregation?: PushMetricExporter['selectAggregation'];
-
   export(metrics: ResourceMetrics, resultCallback: (result: ExportResult) => void): void {
     for (const scope of metrics.scopeMetrics) {
       for (const metric of scope.metrics) {
@@ -372,12 +362,6 @@ export class ObservedMetricExporter implements PushMetricExporter {
       }
     }
     suppressed(() => this.inner.export(metrics, observe('metrics', this.hooks, resultCallback)));
-  }
-  forceFlush(): Promise<void> {
-    return this.inner.forceFlush();
-  }
-  shutdown(): Promise<void> {
-    return this.inner.shutdown();
   }
 }
 
@@ -413,32 +397,18 @@ function stampAttributes(
 }
 
 /**
- * Per-destination copy of a shared span. A plain object with every
- * ReadableSpan field, so exporters that spread, clone or serialize it keep
- * the stamped attributes, and other destinations keep seeing the original.
+ * Per-destination copy of a shared span, which redactSpan already made a plain
+ * object with every ReadableSpan field, so exporters that spread, clone or
+ * serialize it keep the stamped attributes, and other destinations keep seeing
+ * the original.
  */
 function stampSpan(span: ReadableSpan, stamp: DestinationStamp): ReadableSpan {
-  const spanContext = span.spanContext();
   return {
-    name: span.name,
-    kind: span.kind,
-    spanContext: () => spanContext,
-    parentSpanContext: span.parentSpanContext,
-    startTime: span.startTime,
-    endTime: span.endTime,
-    status: span.status,
+    ...span,
     attributes: stampAttributes(span.attributes, span.resource, stamp) as ReadableSpan['attributes'],
-    links: span.links,
     events: stamp.dropAttributes?.length ? span.events.map((e) => (e.attributes && stamp.dropAttributes!.some((k) => k in e.attributes!)
       ? { ...e, attributes: Object.fromEntries(Object.entries(e.attributes).filter(([k]) => !stamp.dropAttributes!.includes(k))) }
       : e)) : span.events,
-    duration: span.duration,
-    ended: span.ended,
-    resource: span.resource,
-    instrumentationScope: span.instrumentationScope,
-    droppedAttributesCount: span.droppedAttributesCount,
-    droppedEventsCount: span.droppedEventsCount,
-    droppedLinksCount: span.droppedLinksCount,
   };
 }
 
@@ -459,29 +429,21 @@ function stampLog(log: ReadableLogRecord, stamp: DestinationStamp): ReadableLogR
   };
 }
 
-export class StampSpanExporter implements SpanExporter {
-  constructor(private readonly inner: SpanExporter, private readonly stamp: DestinationStamp) {}
+export class StampSpanExporter extends ForwardingExporter<SpanExporter> implements SpanExporter {
+  constructor(inner: SpanExporter, private readonly stamp: DestinationStamp) {
+    super(inner);
+  }
   export(spans: ReadableSpan[], resultCallback: (result: ExportResult) => void): void {
     this.inner.export(spans.map((s) => stampSpan(s, this.stamp)), resultCallback);
   }
-  shutdown(): Promise<void> {
-    return this.inner.shutdown();
-  }
-  forceFlush(): Promise<void> {
-    return this.inner.forceFlush?.() ?? Promise.resolve();
-  }
 }
 
-export class StampLogExporter implements LogRecordExporter {
-  constructor(private readonly inner: LogRecordExporter, private readonly stamp: DestinationStamp) {}
+export class StampLogExporter extends ForwardingExporter<LogRecordExporter> implements LogRecordExporter {
+  constructor(inner: LogRecordExporter, private readonly stamp: DestinationStamp) {
+    super(inner);
+  }
   export(logs: ReadableLogRecord[], resultCallback: (result: ExportResult) => void): void {
     this.inner.export(logs.map((l) => stampLog(l, this.stamp)), resultCallback);
-  }
-  shutdown(): Promise<void> {
-    return this.inner.shutdown();
-  }
-  forceFlush(): Promise<void> {
-    return this.inner.forceFlush?.() ?? Promise.resolve();
   }
 }
 
@@ -490,18 +452,10 @@ export class StampLogExporter implements LogRecordExporter {
  * this only drops whole metric streams it doesn't take; temporality and
  * aggregation preferences come from the wrapped exporter.
  */
-export class FilteredMetricExporter implements PushMetricExporter {
-  constructor(private readonly inner: PushMetricExporter, private readonly filter: CompiledFilter) {
-    if (inner.selectAggregationTemporality) {
-      this.selectAggregationTemporality = inner.selectAggregationTemporality.bind(inner);
-    }
-    if (inner.selectAggregation) {
-      this.selectAggregation = inner.selectAggregation.bind(inner);
-    }
+export class FilteredMetricExporter extends ForwardingMetricExporter implements PushMetricExporter {
+  constructor(inner: PushMetricExporter, private readonly filter: CompiledFilter) {
+    super(inner);
   }
-  selectAggregationTemporality?: PushMetricExporter['selectAggregationTemporality'];
-  selectAggregation?: PushMetricExporter['selectAggregation'];
-
   export(metrics: ResourceMetrics, resultCallback: (result: ExportResult) => void): void {
     const scopeMetrics = metrics.scopeMetrics
       .map((scope) => ({ ...scope, metrics: scope.metrics.filter((m) => this.filter.metric(m.descriptor.name)) }))
@@ -511,11 +465,5 @@ export class FilteredMetricExporter implements PushMetricExporter {
       return;
     }
     this.inner.export({ ...metrics, scopeMetrics }, resultCallback);
-  }
-  forceFlush(): Promise<void> {
-    return this.inner.forceFlush();
-  }
-  shutdown(): Promise<void> {
-    return this.inner.shutdown();
   }
 }

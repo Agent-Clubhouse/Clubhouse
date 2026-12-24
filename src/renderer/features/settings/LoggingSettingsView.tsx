@@ -3,26 +3,26 @@ import { useLoggingStore } from '../../stores/loggingStore';
 import type { LogLevel, LogRetention } from '../../../shared/types';
 import { LOG_LEVEL_PRIORITY, LOG_RETENTION_TIERS } from '../../../shared/types';
 import { DIAG_WINDOW_BYTES } from '../../../shared/telemetry/diag';
-import { Toggle } from '../../components/Toggle';
 import { Spinner } from '../../components/Spinner';
 import { TelemetrySettingsSection } from './TelemetrySettingsSection';
-import { SettingsPage, SettingsSection, SettingsField, settingsHelp } from './SettingsLayout';
+import { SettingsPage, SettingsSection, SettingsField, SettingsToggleField, settingsHelp } from './SettingsLayout';
 
-const RETENTION_LABELS: Record<LogRetention, string> = {
+export const RETENTION_LABELS: Record<LogRetention, string> = {
   low: 'Low',
   medium: 'Medium',
   high: 'High',
   unlimited: 'Unlimited',
 };
 
-/** Retention choices, described from the same tiers the cleanup applies. */
-const RETENTION_TIERS = (Object.keys(LOG_RETENTION_TIERS) as LogRetention[]).map((id) => {
+/** A retention choice, described from the same tiers the cleanup applies. */
+export function describeRetention(id: LogRetention): string {
   const { retentionDays, maxTotalBytes } = LOG_RETENTION_TIERS[id];
-  const desc = retentionDays === 0 && maxTotalBytes === 0
-    ? 'No limits on age or size'
-    : `${retentionDays} days, up to ${Math.round(maxTotalBytes / (1024 * 1024))} MB`;
-  return { id, label: RETENTION_LABELS[id], desc };
-});
+  if (retentionDays === 0 && maxTotalBytes === 0) return 'No limits on age or size';
+  return `${retentionDays} days, up to ${Math.round(maxTotalBytes / (1024 * 1024))} MB`;
+}
+
+const RETENTION_TIERS = (Object.keys(LOG_RETENTION_TIERS) as LogRetention[])
+  .map((id) => ({ id, label: RETENTION_LABELS[id], title: describeRetention(id) }));
 
 /** A 28px segmented control, one choice at a time. */
 function Segmented<T extends string>({ value, options, onChange, disabled, 'aria-label': ariaLabel, mono }: {
@@ -99,18 +99,18 @@ export function LoggingSettingsView() {
           />
         )}
 
-        <SettingsField
+        <SettingsToggleField
           label="Record locally"
           help="Off writes nothing, so telemetry export has nothing to send."
-        >
-          <Toggle aria-label="Record locally" checked={settings.enabled} onChange={(v) => saveSettings({ enabled: v })} />
-        </SettingsField>
+          checked={settings.enabled}
+          onChange={(v) => saveSettings({ enabled: v })}
+        />
 
-        <SettingsField label="Retention" help={retentionTier?.desc}>
+        <SettingsField label="Retention" help={retentionTier?.title}>
           <Segmented
             aria-label="Retention"
             value={settings.retention}
-            options={RETENTION_TIERS.map((t) => ({ id: t.id, label: t.label, title: t.desc }))}
+            options={RETENTION_TIERS}
             onChange={(v) => saveSettings({ retention: v })}
             disabled={!settings.enabled}
           />
@@ -149,30 +149,24 @@ export function LoggingSettingsView() {
       {namespaces.length > 0 && (
         <SettingsSection title="Namespaces" meta="Turn one off to stop writing its diagnostic lines.">
           {namespaces.map((ns) => (
-            <SettingsField key={ns} label={<span className="font-mono text-xs text-ctp-subtext1">{ns}</span>}>
-              <Toggle
-                aria-label={ns}
-                checked={isNamespaceEnabled(ns)}
-                onChange={(v) => handleNamespaceToggle(ns, v)}
-                disabled={!settings.enabled}
-              />
-            </SettingsField>
+            <SettingsToggleField key={ns} label={<span className="font-mono text-xs text-ctp-subtext1">{ns}</span>}
+              aria-label={ns}
+              checked={isNamespaceEnabled(ns)}
+              onChange={(v) => handleNamespaceToggle(ns, v)}
+              disabled={!settings.enabled}
+            />
           ))}
         </SettingsSection>
       )}
 
       <SettingsSection title="Local telemetry">
-        <SettingsField
+        <SettingsToggleField
           label="Record telemetry signals"
           help="Timings, error types and totals. Signals are anonymized the same way as export."
-        >
-          <Toggle
-            aria-label="Record telemetry signals"
-            checked={settings.enabled && settings.telemetryRecording !== false}
-            onChange={(v) => saveSettings({ telemetryRecording: v })}
-            disabled={!settings.enabled}
-          />
-        </SettingsField>
+          checked={settings.enabled && settings.telemetryRecording !== false}
+          onChange={(v) => saveSettings({ telemetryRecording: v })}
+          disabled={!settings.enabled}
+        />
 
         <SettingsField
           label="Telemetry detail"

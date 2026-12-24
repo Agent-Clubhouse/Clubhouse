@@ -1,3 +1,4 @@
+import { errorText } from '../../../shared/error-text';
 import { LogRedactor } from '../../../shared/log-redaction';
 import { isInstallationTool, parseInstallationCall } from '../mcp-installations/review';
 /**
@@ -6,7 +7,7 @@ import { isInstallationTool, parseInstallationCall } from '../mcp-installations/
  */
 
 import type * as http from 'http';
-import { createLoopbackHttpServer, readLoopbackBody } from '../loopback-http-server';
+import { answer, createLoopbackHttpServer, readLoopbackBody } from '../loopback-http-server';
 import { randomUUID } from 'crypto';
 import { appLog } from '../log-service';
 import { getAgentNonce, agentRegistry } from '../agent-registry';
@@ -101,23 +102,15 @@ export function agentEndpointUrl(port: number, agentId: string): string {
 /** Parse route: /mcp/:agentId or /mcp/:agentId/:action */
 function parseRoute(url: string): { agentId: string; action: string } | null {
   if (!url.startsWith('/mcp/')) return null;
-  const rest = url.slice('/mcp/'.length);
-  const parts = rest.split('/');
-  if (parts.length < 1 || !parts[0]) return null;
-  return { agentId: parts[0], action: parts.length > 1 ? parts.slice(1).join('/') : '' };
+  const [agentId, ...action] = url.slice('/mcp/'.length).split('/');
+  return agentId ? { agentId, action: action.join('/') } : null;
 }
 
 function validateNonce(agentId: string, req: http.IncomingMessage, expectedNonce: string | undefined): boolean {
   const receivedNonce = req.headers[NONCE_HEADER.toLowerCase()] as string | undefined;
-  if (!expectedNonce || !nonceMatches(receivedNonce, expectedNonce)) {
-    if (!expectedNonce) {
-      appLog('core:mcp', 'warn', 'Rejected MCP request — no nonce registered for agent', { meta: { agentId } });
-    } else {
-      appLog('core:mcp', 'warn', 'Rejected MCP request with invalid nonce', { meta: { agentId } });
-    }
-    return false;
-  }
-  return true;
+  if (expectedNonce && nonceMatches(receivedNonce, expectedNonce)) return true;
+  appLog('core:mcp', 'warn', expectedNonce ? 'Rejected MCP request with invalid nonce' : 'Rejected MCP request — no nonce registered for agent', { meta: { agentId } });
+  return false;
 }
 
 function jsonResponse(res: http.ServerResponse, statusCode: number, body: unknown): void {
@@ -195,9 +188,9 @@ async function handleToolsCall(
     });
     // Success is covered by the mcp.tool_call span; only errors are logged.
     if (result.isError) {
-      const errorText = result.content?.find(c => c.type === 'text')?.text;
+      const detail = result.content?.find(c => c.type === 'text')?.text;
       appLog('core:mcp', 'warn', 'Tool call returned error', {
-        meta: { agentId, toolName, ...(errorText ? { errorDetail: logRedactor.text(errorText) } : {}) },
+        meta: { agentId, toolName, ...(detail && { errorDetail: logRedactor.text(detail) }) },
       });
     }
 
@@ -228,9 +221,9 @@ async function handleToolsCall(
   } catch (err) {
     recordMcpToolCall(toolName, callStartMs, 'threw', isGlobal, { agentId });
     appLog('core:mcp', 'error', 'Tool call threw exception', {
-      meta: { agentId, toolName, error: logRedactor.text(err instanceof Error ? err.message : String(err)) },
+      meta: { agentId, toolName, error: logRedactor.text(errorText(err)) },
     });
-    return jsonRpcError(id, -32000, err instanceof Error ? err.message : String(err));
+    return jsonRpcError(id, -32000, errorText(err));
   }
 }
 
@@ -295,30 +288,18 @@ async function handleRequest(req: http.IncomingMessage, res: http.ServerResponse
   let requestId: JsonRpcRequest['id'];
   try {
     route = parseRoute(req.url || '');
-    if (!route) {
-      res.writeHead(404);
-      res.end();
-      return;
-    }
+    if (!route) return answer(res, 404);
 
     const { agentId, action } = route;
 
     const admittedNonce = getAgentNonce(agentId);
-    if (!validateNonce(agentId, req, admittedNonce)) {
-      res.writeHead(403);
-      res.end();
-      return;
-    }
+    if (!validateNonce(agentId, req, admittedNonce)) return answer(res, 403);
     // SSE endpoint for the stdio bridge script.
     if (req.method === 'GET' && action === 'events') {
       handleSSE(agentId, res);
       return;
     }
-    if (action !== '' && req.method !== 'POST') {
-      res.writeHead(405);
-      res.end();
-      return;
-    }
+    if (action !== '' && req.method !== 'POST') return answer(res, 405);
 
     // Streamable HTTP session: a request that names one must name a live
     // session of this agent (404 tells the client to initialize again).
@@ -326,25 +307,17 @@ async function handleRequest(req: http.IncomingMessage, res: http.ServerResponse
     const sessionId = typeof sessionHeader === 'string' ? sessionHeader : undefined;
     const session = sessionId ? mcpSessions.get(sessionId) : undefined;
     // Another agent's session: 404, and leave it alone.
-    if (sessionId && session?.agentId !== agentId) {
-      res.writeHead(404);
-      res.end();
-      return;
-    }
+    if (sessionId && session?.agentId !== agentId) return answer(res, 404);
     if (session && session.nonce !== admittedNonce) {
       // This agent's session, issued under an earlier nonce: the agent restarted.
       endSession(sessionId!);
-      res.writeHead(404);
-      res.end();
-      return;
+      return answer(res, 404);
     }
 
     // Server-to-client stream (tools/list_changed) for a session.
     if (req.method === 'GET') {
       if (!sessionId || !String(req.headers.accept ?? '').includes('text/event-stream')) {
-        res.writeHead(sessionId ? 406 : 400);
-        res.end();
-        return;
+        return answer(res, sessionId ? 406 : 400);
       }
       handleSSE(agentId, res, sessionId);
       return;
@@ -352,22 +325,12 @@ async function handleRequest(req: http.IncomingMessage, res: http.ServerResponse
 
     // The client ends its session.
     if (req.method === 'DELETE') {
-      if (!sessionId || !session) {
-        res.writeHead(400);
-        res.end();
-        return;
-      }
+      if (!sessionId || !session) return answer(res, 400);
       endSession(sessionId);
-      res.writeHead(200);
-      res.end();
-      return;
+      return answer(res, 200);
     }
 
-    if (req.method !== 'POST') {
-      res.writeHead(405);
-      res.end();
-      return;
-    }
+    if (req.method !== 'POST') return answer(res, 405);
 
     const body = await readLoopbackBody(req, res, MAX_BODY_SIZE);
     if (body === null) return;
@@ -375,7 +338,7 @@ async function handleRequest(req: http.IncomingMessage, res: http.ServerResponse
     // must never acquire the replacement's scope, session or handshake evidence.
     const stillAdmitted = () => !!admittedNonce && getAgentNonce(agentId) === admittedNonce
       && (!sessionId || mcpSessions.get(sessionId) === session && session?.nonce === admittedNonce);
-    if (!stillAdmitted()) { res.writeHead(403); res.end(); return; }
+    if (!stillAdmitted()) return answer(res, 403);
 
     let rpcRequest: JsonRpcRequest;
     try {
@@ -397,12 +360,10 @@ async function handleRequest(req: http.IncomingMessage, res: http.ServerResponse
     if (id === undefined || id === null || typeof method !== 'string') {
       if (method === 'notifications/initialized') {
         appLog('core:mcp', 'info', 'Agent MCP connection initialized', { meta: { agentId } });
-        if (!setAgentConnection(agentId, { connectedAt: Date.now(), toolCount: null }, admittedNonce!)) { res.writeHead(403); res.end(); return; }
+        if (!setAgentConnection(agentId, { connectedAt: Date.now(), toolCount: null }, admittedNonce!)) return answer(res, 403);
         emitAgentMcpConnected(agentId);
       }
-      res.writeHead(202);
-      res.end();
-      return;
+      return answer(res, 202);
     }
 
     let response: JsonRpcResponse;
@@ -426,7 +387,7 @@ async function handleRequest(req: http.IncomingMessage, res: http.ServerResponse
         response = jsonRpcError(id, -32601, `Method not found: ${method}`);
     }
 
-    if (!stillAdmitted()) { res.writeHead(403); res.end(); return; }
+    if (!stillAdmitted()) return answer(res, 403);
     jsonResponse(res, 200, response);
   } catch {
     // telemetry-exempt: transport failures are reported through core:mcp below.
@@ -487,18 +448,12 @@ export function _sessionCountForTesting(agentId: string): number {
   return [...mcpSessions.values()].filter((s) => s.agentId === agentId).length;
 }
 
-let unsubscribeBindingChanges: (() => void) | null = null;
-let unsubscribeOrchestrationGate: (() => void) | null = null;
-let unsubscribeAgentAuth: (() => void) | null = null;
+let subscriptions: Array<() => void> = [];
 
 /** Drop the change subscriptions, so a restart doesn't notify each change twice. */
 function unsubscribeAll(): void {
-  unsubscribeBindingChanges?.();
-  unsubscribeBindingChanges = null;
-  unsubscribeAgentAuth?.();
-  unsubscribeAgentAuth = null;
-  unsubscribeOrchestrationGate?.();
-  unsubscribeOrchestrationGate = null;
+  for (const unsubscribe of subscriptions) unsubscribe();
+  subscriptions = [];
 }
 
 const loopbackServer = createLoopbackHttpServer({
@@ -529,14 +484,12 @@ export function start(): Promise<number> {
   // A retry after a failed start: the last attempt's subscriptions go first.
   unsubscribeAll();
   // Subscribe to binding changes to notify agents
-  unsubscribeBindingChanges = bindingManager.onChange((agentId) => {
-    notifyToolsChanged(agentId);
-  });
+  subscriptions.push(bindingManager.onChange((agentId) => notifyToolsChanged(agentId)));
   // Turning orchestration on or off adds or removes the orchestration tools (#2228).
-  unsubscribeOrchestrationGate = onOrchestrationGateChange(notifyToolsChanged);
+  subscriptions.push(onOrchestrationGateChange(notifyToolsChanged));
   // A new nonce or an untracked agent invalidates its sessions, and wakes or
   // sleeps it as a wire target: the agents wired to it have a new tool list (#2564).
-  unsubscribeAgentAuth = agentRegistry.onAuthChange((agentId) => {
+  subscriptions.push(agentRegistry.onAuthChange((agentId) => {
     endAgentSessions(agentId);
     if (!getAgentNonce(agentId)) {
       const wasConnected = agentConnections.delete(agentId);
@@ -545,7 +498,7 @@ export function start(): Promise<number> {
       if (wasConnected) broadcastToAllWindows(IPC.MCP_BINDING.AGENT_CONNECTION_CHANGED, agentId);
     }
     for (const boundAgentId of agentsWiredTo(agentId)) notifyToolsChanged(boundAgentId);
-  });
+  }));
 
   return loopbackServer.start();
 }

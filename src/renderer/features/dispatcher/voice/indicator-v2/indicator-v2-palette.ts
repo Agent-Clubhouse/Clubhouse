@@ -21,38 +21,16 @@ import {
   CONTRAST_HIGH,
   CONTRAST_STD,
   HUE_BINS,
-  LruCache,
   MIN_MEAN_CHROMA,
-  PALETTE_CACHE_MAX,
-  SAMPLE_SIZE,
   hexToRgb,
   hslToRgb,
-  identitySeed,
-  isLocalPicture,
   luminance,
-  pictureCacheKey,
   rgbCss,
   rgbToHsl,
   type Rgb,
 } from '../indicator/indicator-palette';
 import { SPRITE_PX, type CreateCanvas, type SpriteCanvas } from '../indicator/indicator-resources';
 import { COSMIC_V2_CONTRACT_VERSION } from './indicator-v2-state';
-
-export {
-  ATTENTION,
-  PALETTE_CACHE_MAX,
-  SAMPLE_SIZE,
-  SPRITE_PX,
-  hexToRgb,
-  identitySeed,
-  isLocalPicture,
-  luminance,
-  pictureCacheKey,
-  rgbCss,
-  type CreateCanvas,
-  type Rgb,
-  type SpriteCanvas,
-};
 
 export type MoteTintV2 = 'primary' | 'secondary' | 'analogous' | 'flare' | 'spark';
 export const MOTE_TINTS_V2: readonly MoteTintV2[] = ['primary', 'secondary', 'analogous', 'flare', 'spark'];
@@ -407,39 +385,30 @@ export interface PaletteEntryV2 {
   sprites: SpritesV2 | null;
 }
 
-function makeDustSprite(create: CreateCanvas, color: Rgb, mode: BackdropMode): SpriteCanvas {
+/** A round sprite of one colour whose alpha follows `stops`, from the centre (0) to the rim (1). */
+export function makeRadialSprite(create: CreateCanvas, color: Rgb, stops: ReadonlyArray<readonly [at: number, alpha: number]>): SpriteCanvas {
   const c = create(SPRITE_PX, SPRITE_PX);
   const ctx = c.getContext('2d');
   if (ctx) {
     const mid = SPRITE_PX / 2;
     const g = ctx.createRadialGradient(mid, mid, 0, mid, mid, mid);
-    if (mode === 'dark') {
-      // Crisp bright star-dust core with a whisper-soft halo that reaches alpha 0 well before the rim.
-      g.addColorStop(0, rgbCss(color, 1));
-      g.addColorStop(0.24, rgbCss(color, 0.78));
-      g.addColorStop(0.55, rgbCss(color, 0.22));
-      g.addColorStop(1, rgbCss(color, 0));
-    } else {
-      // Slightly tighter core for crisp source-over dust on light themes.
-      g.addColorStop(0, rgbCss(color, 0.95));
-      g.addColorStop(0.32, rgbCss(color, 0.65));
-      g.addColorStop(0.65, rgbCss(color, 0.16));
-      g.addColorStop(1, rgbCss(color, 0));
-    }
+    for (const [at, alpha] of stops) g.addColorStop(at, rgbCss(color, alpha));
     ctx.fillStyle = g;
     ctx.fillRect(0, 0, SPRITE_PX, SPRITE_PX);
   }
   return c;
 }
 
+/** Crisp bright star-dust core with a whisper-soft halo that reaches alpha 0 well before the rim; a slightly tighter core for source-over dust on light themes. */
+const DUST_STOPS = {
+  dark: [[0, 1], [0.24, 0.78], [0.55, 0.22], [1, 0]],
+  light: [[0, 0.95], [0.32, 0.65], [0.65, 0.16], [1, 0]],
+} as const;
+
 export function makeSpritesV2(palette: IndicatorV2Palette, create: CreateCanvas): SpritesV2 {
-  return {
-    primary: makeDustSprite(create, palette.primary, palette.mode),
-    secondary: makeDustSprite(create, palette.secondary, palette.mode),
-    analogous: makeDustSprite(create, palette.analogous, palette.mode),
-    flare: makeDustSprite(create, palette.flare, palette.mode),
-    spark: makeDustSprite(create, palette.spark, palette.mode),
-  };
+  const out = {} as SpritesV2;
+  for (const tint of MOTE_TINTS_V2) out[tint] = makeRadialSprite(create, palette[tint], DUST_STOPS[palette.mode]);
+  return out;
 }
 
 export function releaseSpritesV2(s: SpritesV2 | null): void {
@@ -448,10 +417,6 @@ export function releaseSpritesV2(s: SpritesV2 | null): void {
     s[key].width = 0;
     s[key].height = 0;
   }
-}
-
-export function createPaletteStoreV2(max = PALETTE_CACHE_MAX): LruCache<PaletteEntryV2> {
-  return new LruCache<PaletteEntryV2>(max, (entry) => releaseSpritesV2(entry.sprites));
 }
 
 /**

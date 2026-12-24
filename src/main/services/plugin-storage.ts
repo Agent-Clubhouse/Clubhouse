@@ -8,7 +8,9 @@ import type {
   PluginStorageDeleteRequest,
   PluginStorageListRequest,
 } from '../../shared/plugin-types';
+import { logFailure } from './log-failure';
 import { appLog } from './log-service';
+import { isMissingFileError } from '../util/missing-file';
 import { persist } from '../telemetry/persist';
 import { withCanvasWriteBarrier } from './canvas-write-barrier';
 import { isGroupProjectCanvasKey, stripDeletedGroupProjectsFromCanvasKey } from '../../shared/group-project-canvas-cascade';
@@ -78,10 +80,6 @@ function getStorageDir(pluginId: string, scope: 'project' | 'project-local' | 'g
   return path.join(getGlobalPluginDataDir(), pluginId);
 }
 
-async function ensureDir(dirPath: string): Promise<void> {
-  await fs.mkdir(dirPath, { recursive: true });
-}
-
 class PluginStoragePathTraversalError extends Error {
   constructor(target: string) {
     super(`Path traversal detected: ${target}`);
@@ -133,17 +131,6 @@ function getBackupPath(file: string): string {
 function getCorruptQuarantinePath(file: string): string {
   const stamp = new Date().toISOString().replace(/[:.]/g, '-');
   return path.join(path.dirname(file), `.corrupt-${stamp}-${path.basename(file)}`);
-}
-
-/**
- * Only these mean "there is no file here". Anything else (EACCES, EIO, EBUSY,
- * EMFILE, a transiently unmounted/locked directory…) means the file may well
- * exist but could not be read right now — reporting that as "missing" lets a
- * caller hydrate an empty state and autosave it over the real data.
- */
-function isMissingFileError(err: unknown): boolean {
-  const code = (err as NodeJS.ErrnoException | null)?.code;
-  return code === 'ENOENT' || code === 'ENOTDIR';
 }
 
 type JsonFileRead = { found: boolean; value?: unknown; error?: unknown };
@@ -246,9 +233,7 @@ export async function readKey(req: PluginStorageReadRequest, options: PluginStor
   const error = primary.error ?? backup.error;
   if (error) {
     persist.recovery('plugin_kv', 'unreadable');
-    appLog('core:plugin-storage', 'warn', 'Plugin storage key is unreadable', {
-      meta: { pluginId: req.pluginId, key: req.key, error: error instanceof Error ? error.message : String(error) },
-    });
+    logFailure('core:plugin-storage', 'Plugin storage key is unreadable', error, { pluginId: req.pluginId, key: req.key });
     throw error;
   }
   return undefined;
@@ -276,7 +261,7 @@ export async function writeKeyWithinCanvasBarrier(req: PluginStorageWriteRequest
   }
   const dir = path.join(getStorageDir(req.pluginId, req.scope, req.projectPath), 'kv');
   await assertSafePath(dir, `${req.key}.json`);
-  await ensureDir(dir);
+  await fs.mkdir(dir, { recursive: true });
   const file = path.join(dir, `${req.key}.json`);
   const json = JSON.stringify(req.value);
 
@@ -328,6 +313,5 @@ export async function listKeys(req: PluginStorageListRequest): Promise<string[]>
 export async function mkdirPlugin(pluginId: string, scope: 'project' | 'global', relativePath: string, projectPath?: string): Promise<void> {
   const base = getStorageDir(pluginId, scope, projectPath);
   await assertSafePath(base, relativePath);
-  const dirPath = path.join(base, relativePath);
-  await ensureDir(dirPath);
+  await fs.mkdir(path.join(base, relativePath), { recursive: true });
 }

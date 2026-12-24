@@ -1,7 +1,9 @@
 import { initialsTextColor } from '../../../shared/agent-avatar';
+import type { DiffLine } from '../../../shared/line-diff';
 import { AGENT_COLORS } from '../../../shared/name-generator';
 import { WILDCARDS } from './managedApi';
 import { Button } from '../../components/Button';
+import { joinNames } from '../../../shared/join-names';
 
 export function PartCatalogStatus({ error, onRetry }: { error?: string | null; onRetry?: () => void }) {
   return error ? (
@@ -23,15 +25,15 @@ export function AgentDot({ name, color }: { name: string; color: string }) {
   );
 }
 
-/** Shown under an editor: the wildcards a block can use, with this agent's values when known. */
-export function WildcardBar({ values }: { values?: Partial<Record<string, string>> }) {
+/** Shown under an editor: the wildcards a block can use. */
+export function WildcardBar() {
   return (
     <div data-testid="managed-wildcards" className="flex flex-wrap gap-x-4 gap-y-1 px-2.5 py-2 rounded-md border border-surface-0 bg-ctp-mantle text-xs text-ctp-overlay1">
       <span>Wildcards</span>
       {WILDCARDS.map((w) => (
         <span key={w.token}>
           <code className="font-mono text-ctp-subtext1">{w.token}</code>{' '}
-          {values?.[w.token] ?? w.describe}
+          {w.describe}
         </span>
       ))}
     </div>
@@ -57,11 +59,31 @@ export function CheckIcon() {
 /** What to do about env values an MCP part was stored with, which Clubhouse no longer uses (D46). */
 export function droppedEnvText(names: string[]): string {
   if (names.length === 1) return `Set ${names[0]} in your environment. Clubhouse no longer stores this value.`;
-  const list = `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`;
-  return `Set ${list} in your environment. Clubhouse no longer stores these values.`;
+  return `Set ${joinNames(names)} in your environment. Clubhouse no longer stores these values.`;
 }
 
 export function DroppedEnvNote({ names, testId, className = '' }: { names?: string[]; testId: string; className?: string }) {
   if (!names || names.length === 0) return null;
   return <p data-testid={testId} className={`text-xs text-ctp-warning ${className}`}>{droppedEnvText(names)}</p>;
+}
+
+/** Two versions of a part, line by line: a minus sign on the lines only in theirs, a plus sign on the lines only in yours. */
+export function VersionDiff({ diff, label, testId }: { diff: DiffLine[]; label: string; testId: string }) {
+  return (
+    <pre
+      data-testid={testId}
+      aria-label={label}
+      className="mt-2 max-h-80 overflow-auto px-2.5 py-2 rounded-md border border-surface-0 bg-ctp-mantle font-mono text-[11.5px] leading-[1.6] whitespace-pre-wrap break-words"
+    >
+      {diff.map((l, i) => (
+        <div
+          key={i}
+          data-kind={l.kind}
+          className={l.kind === 'theirs' ? 'text-ctp-error' : l.kind === 'yours' ? 'text-ctp-success' : 'text-ctp-subtext0'}
+        >
+          {l.kind === 'theirs' ? '- ' : l.kind === 'yours' ? '+ ' : '  '}{l.text || ' '}
+        </div>
+      ))}
+    </pre>
+  );
 }

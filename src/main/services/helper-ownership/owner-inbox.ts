@@ -1,6 +1,4 @@
-import * as fsp from 'fs/promises';
-import { replaceFile } from '../../util/atomic-file';
-import { readStateFileSync, setAsideStateFileSync } from '../../util/state-file-backup';
+import { coalescedSaves, openStateFileSync, saveStateFile } from '../../util/state-file-backup';
 /**
  * The owner inbox: what Clubhouse holds for an agent that owns helpers.
  *
@@ -19,8 +17,8 @@ import { readStateFileSync, setAsideStateFileSync } from '../../util/state-file-
 import * as path from 'path';
 import type { ChatQuestion, RoutedMessagePart } from '../../../shared/chat';
 import { getBaseDirPath } from '../base-dir';
+import { logFailure } from '../log-failure';
 import { appLog } from '../log-service';
-import { errorText } from '../../../shared/error-text';
 
 /** A helper question sent (or queued) to an owner and not answered by it yet. */
 export interface RoutedQuestionRecord {
@@ -76,10 +74,7 @@ let loaded = false;
 const routed = new Map<string, RoutedQuestionRecord>();
 let pending: InboxItem[] = [];
 const reported = new Set<string>();
-let saving: Promise<void> = Promise.resolve();
-let saveQueued = false;
-/** Bumped by the test reset, so a save queued before it does nothing. */
-let generation = 0;
+const saves = coalescedSaves(save);
 
 function inboxFile(): string {
   return deps?.file() ?? path.join(getBaseDirPath(), 'helper-owner-inbox.json');
@@ -113,28 +108,18 @@ function parseInbox(text: string): Partial<InboxFile> {
 /** Not marked loaded while the file can't be read or set aside, so nothing is saved over it. */
 function load(): void {
   if (loaded) return;
-  const file = inboxFile();
-  const read = readStateFileSync(file, { parse: parseInbox });
-  if (read.state === 'io-failed') {
-    appLog('core:orchestration', 'warn', 'Could not read the helper owner inbox', { meta: { error: errorText(read.error) } });
-    return;
-  }
-  if (read.state === 'corrupt') {
-    appLog('core:orchestration', 'warn', 'The helper owner inbox is damaged; setting it aside', { meta: { error: errorText(read.error) } });
-    try {
-      setAsideStateFileSync(file, { setAsidePath: (attempt) => `${file}.corrupt-${Date.now()}-${attempt}` });
-    } catch (err) {
-      // telemetry-exempt: logged; the damaged file stays where it is and is not saved over
-      appLog('core:orchestration', 'warn', 'Could not set aside the damaged helper owner inbox', { meta: { error: errorText(err) } });
-      return;
-    }
-  }
+  const opened = openStateFileSync(inboxFile(), parseInbox, {
+    unreadable: 'Could not read the helper owner inbox',
+    damaged: 'The helper owner inbox is damaged; setting it aside',
+    notSetAside: 'Could not set aside the damaged helper owner inbox',
+  }, (message, error) => appLog('core:orchestration', 'warn', message, { meta: { error } }));
+  if (!opened) return;
   loaded = true;
-  if (read.state !== 'good') return;
-  const raw = read.value;
+  const raw = opened.saved;
+  if (!raw) return;
   const cutoff = inboxNow() - ROUTED_QUESTION_TTL_MS;
   // Anything added while the file couldn't be read is newer than what it holds, and still has to be saved.
-  if (routed.size + pending.length + reported.size > 0) scheduleSave();
+  if (routed.size + pending.length + reported.size > 0) saves.schedule();
   for (const r of raw.routed ?? []) if (validRecord(r) && r.at >= cutoff && !routed.has(r.id)) routed.set(r.id, r);
   const added = pending;
   const saved = (raw.pending ?? []).filter(validItem).filter((s) => !added.some((i) => i.id === s.id
@@ -147,26 +132,8 @@ async function save(): Promise<void> {
   load();
   if (!loaded) return;
   const body: InboxFile = { version: 1, routed: [...routed.values()], pending, reported: [...reported] };
-  const target = inboxFile();
-  try {
-    await fsp.mkdir(path.dirname(target), { recursive: true });
-    await replaceFile(target, `${JSON.stringify(body, null, 2)}\n`, undefined);
-  } catch (err) {
-    // telemetry-exempt: logged; the inbox stays in memory and is written with the next change
-    appLog('core:orchestration', 'warn', 'Could not save the helper owner inbox', { meta: { error: errorText(err) } });
-  }
-}
-
-function scheduleSave(): void {
-  if (saveQueued) return;
-  saveQueued = true;
-  const queuedFor = generation;
-  saving = saving.then(() => {
-    // Reset since this was queued: the state it was to write is gone.
-    if (queuedFor !== generation) return;
-    saveQueued = false;
-    return save();
-  });
+  await saveStateFile(inboxFile(), `${JSON.stringify(body, null, 2)}\n`,
+    (err) => logFailure('core:orchestration', 'Could not save the helper owner inbox', err));
 }
 
 // ── Routed questions ────────────────────────────────────────────────────────
@@ -184,7 +151,7 @@ export function listRoutedQuestions(): RoutedQuestionRecord[] {
 export function putRoutedQuestion(record: RoutedQuestionRecord): void {
   load();
   routed.set(record.id, { ...record });
-  scheduleSave();
+  saves.schedule();
 }
 
 export function deleteRoutedQuestion(id: string): void {
@@ -194,7 +161,7 @@ export function deleteRoutedQuestion(id: string): void {
   const before = pending.length;
   pending = pending.filter((i) => i.questionId !== id);
   if (before !== pending.length) clearReportedIfEmpty();
-  scheduleSave();
+  saves.schedule();
 }
 
 // ── Pending items ───────────────────────────────────────────────────────────
@@ -213,7 +180,7 @@ export function enqueueForOwner(item: Omit<InboxItem, 'at'> & { at?: number }): 
     const drop = new Set(mine.filter((i) => i.kind === 'tap').slice(0, mine.length - MAX_PENDING_PER_OWNER).map((i) => i.id));
     pending = pending.filter((i) => !drop.has(i.id));
   }
-  scheduleSave();
+  saves.schedule();
   return full;
 }
 
@@ -233,7 +200,7 @@ export function removePending(ids: Iterable<string>): void {
   if (drop.size === 0) return;
   pending = pending.filter((i) => !drop.has(i.id));
   clearReportedIfEmpty();
-  scheduleSave();
+  saves.schedule();
 }
 
 /** The Dispatcher was told this owner has items waiting. */
@@ -241,7 +208,7 @@ export function markReported(ownerId: string): void {
   load();
   if (reported.has(ownerId)) return;
   reported.add(ownerId);
-  scheduleSave();
+  saves.schedule();
 }
 
 export function wasReported(ownerId: string): boolean {
@@ -258,16 +225,13 @@ function clearReportedIfEmpty(): void {
 // ── Tests ───────────────────────────────────────────────────────────────────
 
 /** Resolves once every queued save is written. */
-export async function flushOwnerInbox(): Promise<void> {
-  while (saveQueued) await saving;
-  await saving;
+export function flushOwnerInbox(): Promise<void> {
+  return saves.settled();
 }
 
 /** Forget what is in memory, so the next read loads the file again (a restart). */
 export function _reloadOwnerInboxForTesting(): void {
-  // `saving` is kept, so a flush still waits for a write already under way.
-  generation++;
-  saveQueued = false;
+  saves.reset();
   loaded = false;
   routed.clear();
   pending = [];

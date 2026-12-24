@@ -1,71 +1,94 @@
 import { tel } from '../../telemetry/facade';
-import { NdjsonRpcBase, DEFAULT_RPC_TIMEOUT_MS, ProcessExitedError, type BaseRpcOpts, type RpcRequestOptions } from './ndjson-rpc-base';
+import { LogRedactor } from '../../../shared/log-redaction';
+import { errorText } from '../../../shared/error-text';
+import { spawn, type ChildProcess } from 'child_process';
+import { stopStructuredChild } from './stop-structured-child';
+import { cleanInheritedEnv, cleanSpawnEnv } from '../../util/shell';
 import { RpcError } from './rpc-error';
 import {
   isKnownNotificationMethod,
   isKnownServerRequestMethod,
-  type ClientInfo,
   type CodexClientRequestMethod,
   type CodexRequestParams,
   type CodexResponse,
-  type CodexServerRequestMethod,
-  type CodexServerRequestResult,
   type CodexUnrecognizedMessage,
-  type CommandExecutionApprovalDecision,
-  type FileChangeApprovalDecision,
   type InitializeResponse,
   type RateLimitSnapshot,
   type RequestId,
   type ServerNotification,
   type ServerRequest,
-  type ThreadListParams,
-  type ThreadReadParams,
   type ThreadResumeParams,
   type ThreadStartParams,
   type TurnStartParams,
   type UserInput,
 } from './codex-protocol';
 
+/** Rejection for requests still pending when the agent process exits. */
+export class ProcessExitedError extends Error {
+  constructor(readonly code: number | null, readonly signal: string | null) {
+    super(`Process exited with code ${code}, signal ${signal}`);
+    this.name = 'ProcessExitedError';
+  }
+}
+
+/** Default RPC request timeout (ms). Prevents indefinite hangs on init failures. */
+const DEFAULT_RPC_TIMEOUT_MS = 30_000;
+
+export interface RpcRequestOptions {
+  /** Main-only scoped wake admission, after logging/preparation and before the native request write. */
+  beforeWrite?: () => void;
+  /** Invoked synchronously immediately before the serialized request is written to stdin. */
+  onHandoffEntered?: () => void;
+  /**
+   * Per-request timeout override in milliseconds.  `null` disables the
+   * timeout — for requests whose reply legitimately takes minutes, such as
+   * one that only answers when the whole turn has ended.
+   */
+  timeoutMs?: number | null;
+}
+
 /** JSON-RPC error codes Clubhouse sends back for server requests it can't serve. */
 export const CODEX_RPC_METHOD_NOT_FOUND = -32601;
 export const CODEX_RPC_INTERNAL_ERROR = -32603;
 
-/** Thrown before any RPC write when steer/interrupt targets a thread with no active turn. */
+/** Thrown before any RPC write when a steer targets a thread with no active turn. */
 export class NoActiveCodexTurnError extends Error {
-  constructor(readonly threadId: string, operation: 'steer' | 'interrupt' = 'steer') {
-    super(`No active Codex turn to ${operation} on thread ${threadId}`);
+  constructor(readonly threadId: string) {
+    super(`No active Codex turn to steer on thread ${threadId}`);
     this.name = 'NoActiveCodexTurnError';
   }
 }
 
-export interface CodexAppServerClientOpts
-  extends Omit<BaseRpcOpts, 'onNotification' | 'onServerRequest'> {
-  clientInfo?: ClientInfo;
-  /** Opt into experimental methods and fields (`initialize.capabilities.experimentalApi`). */
-  experimentalApi?: boolean;
-  /** Notification methods the server should not send on this connection. */
-  optOutNotificationMethods?: string[];
+export interface CodexAppServerClientOpts {
+  binary: string;
+  args: string[];
+  cwd?: string;
+  env?: Record<string, string>;
+  /** RPC request timeout in milliseconds (default: 30000) */
+  rpcTimeoutMs?: number;
+  /** Spawn with windowsVerbatimArguments (args are pre-quoted for cmd.exe). */
+  windowsVerbatimArguments?: boolean;
+  /** Called when the process exits */
+  onExit?: (code: number | null, signal: string | null) => void;
+  /** Optional logger for diagnostic messages */
+  onLog?: (level: 'debug' | 'info' | 'warn' | 'error', message: string, meta?: Record<string, unknown>) => void;
   /** A notification whose method the vendored schema knows. */
   onCodexNotification?: (notification: ServerNotification) => void;
   /**
    * A server request whose method the vendored schema knows. Codex blocks the
-   * turn until it is answered with respondToServerRequest (or one of the
-   * approval helpers). With no handler, the client answers with an error, and
-   * a handler that throws or rejects while the request is still open gets an
-   * internal-error reply, so a broken handler can't hang the turn.
+   * turn until it is answered with respond or respondWithError. With no
+   * handler, the client answers with an error, and a handler that throws
+   * while the request is still open gets an internal-error reply, so a broken
+   * handler can't hang the turn.
+   * The handler must be synchronous: a rejected promise would go unanswered.
    */
-  onCodexServerRequest?: (request: ServerRequest) => void | Promise<void>;
+  onCodexServerRequest?: (request: ServerRequest) => void;
   /**
    * A message the vendored schema has no type for — usually a method from a
    * newer Codex. Unknown server requests have already been answered with
    * "method not found" when this fires, so the turn is never left blocked.
    */
   onUnrecognizedMessage?: (message: CodexUnrecognizedMessage) => void;
-}
-
-/** A text `UserInput` for turn/start and turn/steer. */
-export function textInput(text: string): UserInput {
-  return { type: 'text', text, text_elements: [] };
 }
 
 /**
@@ -80,30 +103,116 @@ export function textInput(text: string): UserInput {
  * turn/interrupt), and tolerates anything the pinned schema doesn't know by
  * logging and surfacing it. Mapping to Clubhouse's chat events lives above it.
  */
-export class CodexAppServerClient extends NdjsonRpcBase<CodexAppServerClientOpts> {
-  protected readonly processLabel = 'Codex app-server';
-  protected readonly exitLabel = 'Codex app-server process';
-  protected readonly malformedLabel = 'Codex';
-
-  private initializeResult: InitializeResponse | null = null;
+export class CodexAppServerClient {
+  private proc: ChildProcess | null = null;
+  private processExitObserved = false;
+  private nextId = 1;
+  private readonly pending = new Map<
+    number | string,
+    { resolve: (result: unknown) => void; reject: (err: Error) => void }
+  >();
+  private killed = false;
+  private stopping: Promise<boolean> = Promise.resolve(true);
+  private readonly stderrBuffer: string[] = [];
+  private chunks: string[] = [];
+  private readonly logRedactor: LogRedactor;
   private readonly activeTurns = new Map<string, string>();
   /** Last completed turn per thread, so a late turn/start reply can't revive it. */
   private readonly completedTurns = new Map<string, string>();
-  private readonly openServerRequests = new Map<RequestId, CodexServerRequestMethod>();
+  /** Server requests that are still waiting on an answer from this client. */
+  private readonly openServerRequests = new Set<RequestId>();
 
-  /** The server's `initialize` result, once start() has resolved. */
-  get serverInfo(): InitializeResponse | null {
-    return this.initializeResult;
+  constructor(private readonly opts: CodexAppServerClientOpts) {
+    this.logRedactor = new LogRedactor(opts.args);
+  }
+
+  private log(level: 'debug' | 'info' | 'warn' | 'error', message: string, meta?: Record<string, unknown>): void {
+    this.opts.onLog?.(level, message, this.logRedactor.meta(meta));
+  }
+
+  getStderr(): string {
+    return this.stderrBuffer.join('');
+  }
+
+  kill(): void {
+    if (this.killed) return;
+    this.killed = true;
+    this.flush();
+    this.logRedactor.endRun();
+    // Ends stdin, then kills the whole process tree (a Windows .cmd shim's
+    // cmd.exe and the CLI under it), not just the direct child. A process that
+    // ignores that is forced after a wait (#4412).
+    const proc = this.proc;
+    if (!proc) return;
+    this.stopping = stopStructuredChild(proc).then((gone) => {
+      if (!gone) this.log('error', 'Codex app-server is still running after a forced kill', { pid: proc.pid });
+      return gone;
+    });
+  }
+
+  /** After kill(): true once the process has exited, false if even a forced kill didn't end it. */
+  stopped(): Promise<boolean> {
+    return this.stopping;
+  }
+
+  hasExited(): boolean {
+    return this.processExitObserved || !!this.proc && (this.proc.exitCode != null || this.proc.signalCode != null);
+  }
+
+  /** Restart-only stop; a child exit event or status is the evidence. */
+  async stopForRestart(): Promise<{ exitConfirmed: boolean }> {
+    this.kill();
+    if (await this.stopped()) return { exitConfirmed: true };
+    const child = this.proc;
+    return { exitConfirmed: !!child && await stopStructuredChild(child) };
+  }
+
+  get alive(): boolean {
+    return this.proc !== null && !this.killed && this.proc.exitCode === null;
+  }
+
+  private spawnProcess(): void {
+    this.processExitObserved = false;
+    this.proc = spawn(this.opts.binary, this.opts.args, {
+      stdio: ['pipe', 'pipe', 'pipe'],
+      cwd: this.opts.cwd,
+      // Never hand it the host Claude Code session's markers or messaging
+      // socket, even if a caller's env (or process.env, when none is given)
+      // carries them. process.env is Clubhouse's own, so it also loses any
+      // inherited agent nonce (#2222).
+      env: cleanSpawnEnv({ ...(this.opts.env ?? cleanInheritedEnv({ ...process.env })) }),
+      ...(this.opts.windowsVerbatimArguments && { windowsVerbatimArguments: true }),
+    });
+
+    this.logRedactor.startRun();
+    this.proc.stdout?.setEncoding('utf8');
+    this.proc.stdout?.on('data', (chunk: string) => this.feed(chunk));
+
+    const stderrLog = this.logRedactor.stream();
+    const logStderr = (text: string) => { if (text.trim()) this.log('warn', 'Codex app-server stderr', { text: text.trim() }); };
+    this.proc.stderr?.setEncoding('utf8');
+    this.proc.stderr?.on('data', (chunk: string) => {
+      this.stderrBuffer.push(chunk);
+      logStderr(stderrLog.feed(chunk));
+    });
+
+    this.proc.stderr?.on('end', () => logStderr(stderrLog.flush()));
+    this.proc.on('exit', (code, signal) => {
+      this.processExitObserved = true;
+      logStderr(stderrLog.flush());
+      this.handleProcessExit(code, signal);
+    });
+    this.proc.on('error', (err) => {
+      this.logRedactor.endRun();
+      this.log('error', 'Codex app-server spawn error', { error: err.message });
+      this.rejectAllPending(err);
+      this.opts.onExit?.(null, null);
+    });
   }
 
   /** The in-progress turn on a thread, per turn/started and turn/completed. */
   getActiveTurnId(threadId: string): string | undefined {
     return this.activeTurns.get(threadId);
-  }
-
-  /** Server requests that are still waiting on an answer from this client. */
-  getOpenServerRequests(): ReadonlyMap<RequestId, CodexServerRequestMethod> {
-    return this.openServerRequests;
   }
 
   /** Spawn the child process, begin parsing stdout, and complete the init handshake. */
@@ -118,20 +227,9 @@ export class CodexAppServerClient extends NdjsonRpcBase<CodexAppServerClientOpts
 
     this.log('info', 'Starting Codex init handshake');
     const result = await this.request('initialize', {
-      clientInfo: this.opts.clientInfo ?? {
-        name: 'clubhouse',
-        title: 'Clubhouse',
-        version: '1.0.0',
-      },
-      capabilities: {
-        experimentalApi: this.opts.experimentalApi ?? false,
-        requestAttestation: false,
-        ...(this.opts.optOutNotificationMethods && {
-          optOutNotificationMethods: this.opts.optOutNotificationMethods,
-        }),
-      },
+      clientInfo: { name: 'clubhouse', title: 'Clubhouse', version: '1.0.0' },
+      capabilities: { experimentalApi: false, requestAttestation: false },
     });
-    this.initializeResult = result;
     this.notify('initialized');
     this.log('info', 'Codex init handshake complete', {
       userAgent: result?.userAgent,
@@ -150,24 +248,13 @@ export class CodexAppServerClient extends NdjsonRpcBase<CodexAppServerClientOpts
     return this.request('thread/resume', params);
   }
 
-  threadList(params: ThreadListParams = {}) {
-    return this.request('thread/list', params);
-  }
-
-  threadRead(params: ThreadReadParams) {
-    return this.request('thread/read', params);
-  }
-
   /**
    * Start a turn. The reply already carries the new turn, so it becomes the
    * thread's active turn here rather than waiting for turn/started; until then
    * a steer would start a second turn and an interrupt would find nothing.
    */
-  async turnStart(params: TurnStartParams, beforeInput?: () => void, onHandoffEntered?: () => void) {
-    const rpcOptions = (beforeInput || onHandoffEntered)
-      ? { ...(beforeInput && { beforeWrite: beforeInput }), ...(onHandoffEntered && { onHandoffEntered }) }
-      : undefined;
-    const result = await (rpcOptions ? this.request('turn/start', params, rpcOptions) : this.request('turn/start', params));
+  async turnStart(params: TurnStartParams, options?: RpcRequestOptions) {
+    const result = await this.request('turn/start', params, options);
     const turn = result?.turn;
     if (turn?.status === 'inProgress' && this.completedTurns.get(params.threadId) !== turn.id) {
       this.activeTurns.set(params.threadId, turn.id);
@@ -177,22 +264,19 @@ export class CodexAppServerClient extends NdjsonRpcBase<CodexAppServerClientOpts
 
   /**
    * Add input to the thread's in-progress turn. Codex rejects the steer when
-   * `expectedTurnId` isn't the active turn; it defaults to the tracked one.
+   * `expectedTurnId` is no longer the active turn.
    */
-  turnSteer(threadId: string, input: UserInput[], expectedTurnId = this.activeTurns.get(threadId), beforeInput?: () => void, onHandoffEntered?: () => void) {
+  turnSteer(threadId: string, input: UserInput[], options?: RpcRequestOptions) {
+    const expectedTurnId = this.activeTurns.get(threadId);
     if (!expectedTurnId) {
-      return Promise.reject(new NoActiveCodexTurnError(threadId, 'steer'));
+      return Promise.reject(new NoActiveCodexTurnError(threadId));
     }
-    const rpcOptions = (beforeInput || onHandoffEntered)
-      ? { ...(beforeInput && { beforeWrite: beforeInput }), ...(onHandoffEntered && { onHandoffEntered }) }
-      : undefined;
-    return rpcOptions
-      ? this.request('turn/steer', { threadId, input, expectedTurnId }, rpcOptions)
-      : this.request('turn/steer', { threadId, input, expectedTurnId });
+    return this.request('turn/steer', { threadId, input, expectedTurnId }, options);
   }
 
-  /** Interrupt a turn; defaults to the thread's tracked active turn. */
-  turnInterrupt(threadId: string, turnId = this.activeTurns.get(threadId)) {
+  /** Interrupt the thread's active turn. */
+  turnInterrupt(threadId: string) {
+    const turnId = this.activeTurns.get(threadId);
     if (!turnId) {
       return Promise.reject(new Error(`No active Codex turn to interrupt on thread ${threadId}`));
     }
@@ -234,28 +318,23 @@ export class CodexAppServerClient extends NdjsonRpcBase<CodexAppServerClientOpts
     // Method and id only: params carry prompt text and MCP config secrets (#1919).
     this.log('debug', `RPC request → ${method}`, { id, method });
     options?.beforeWrite?.();
-    if (!this.proc || !this.alive || !this.proc.stdin?.writable) {
-      return Promise.reject(new ProcessExitedError(this.proc?.exitCode ?? null, this.proc?.signalCode ?? null));
-    }
 
     return new Promise((resolve, reject) => {
-      const timer = timeoutMs === null ? null : setTimeout(() => {
-        if (this.pending.has(id)) {
-          this.pending.delete(id);
-          this.log('error', `RPC timeout → ${method}`, { id, timeoutMs });
-          reject(new Error(`RPC request '${method}' timed out after ${timeoutMs}ms`));
-        }
+      const timer = timeoutMs === null ? undefined : setTimeout(() => {
+        if (!this.pending.delete(id)) return;
+        this.log('error', `RPC timeout → ${method}`, { id, timeoutMs });
+        reject(new Error(`RPC request '${method}' timed out after ${timeoutMs}ms`));
       }, timeoutMs);
 
       this.pending.set(id, {
-        resolve: (result) => { if (timer) clearTimeout(timer); resolve(result); },
-        reject: (err) => { if (timer) clearTimeout(timer); reject(err); },
+        resolve: (result) => { clearTimeout(timer); resolve(result); },
+        reject: (err) => { clearTimeout(timer); reject(err); },
       });
       try {
         this.sendStrict(msg, options?.onHandoffEntered);
       } catch (err) {
         // telemetry-exempt: send failures reject the pending RPC request below.
-        if (timer) clearTimeout(timer);
+        clearTimeout(timer);
         this.pending.delete(id);
         reject(err instanceof Error ? err : new Error(String(err)));
       }
@@ -269,28 +348,60 @@ export class CodexAppServerClient extends NdjsonRpcBase<CodexAppServerClientOpts
     this.send(msg);
   }
 
-  // ── Answering server requests ───────────────────────────────────────────
+  private send(msg: Record<string, unknown>): void {
+    if (!this.proc?.stdin?.writable) return;
+    this.proc.stdin.write(JSON.stringify(msg) + '\n');
+  }
 
-  /** Answer a server request with the result type its method expects. */
-  respondToServerRequest<M extends CodexServerRequestMethod>(
-    id: RequestId,
-    method: M,
-    result: CodexServerRequestResult<M>,
-  ): void {
-    const open = this.openServerRequests.get(id);
-    if (open && open !== method) {
-      this.log('warn', 'Codex server request answered as a different method', { id, open, method });
+  /** Write an RPC request line or throw ProcessExitedError before handoff if stdin is gone/unwritable. */
+  private sendStrict(msg: Record<string, unknown>, onBeforeWrite?: () => void): void {
+    if (!this.proc || !this.alive || !this.proc.stdin?.writable) {
+      throw new ProcessExitedError(this.proc?.exitCode ?? null, this.proc?.signalCode ?? null);
     }
-    this.respond(id, result);
+    const line = JSON.stringify(msg) + '\n';
+    onBeforeWrite?.();
+    this.proc.stdin.write(line);
   }
 
-  respondToCommandApproval(id: RequestId, decision: CommandExecutionApprovalDecision): void {
-    this.respondToServerRequest(id, 'item/commandExecution/requestApproval', { decision });
+  private feed(chunk: string): void {
+    this.chunks.push(chunk);
+
+    if (chunk.indexOf('\n') === -1) return;
+
+    const buffer = this.chunks.join('');
+    let start = 0;
+    let idx: number;
+
+    while ((idx = buffer.indexOf('\n', start)) !== -1) {
+      const line = buffer.substring(start, idx).trim();
+      start = idx + 1;
+      if (line && !this.receive(line, 'ndjson_rpc_line_dispatch_failed')) this.log('warn', 'Malformed JSON line from Codex stdout', { line });
+    }
+
+    this.chunks = start < buffer.length ? [buffer.substring(start)] : [];
   }
 
-  respondToFileChangeApproval(id: RequestId, decision: FileChangeApprovalDecision): void {
-    this.respondToServerRequest(id, 'item/fileChange/requestApproval', { decision });
+  private flush(): void {
+    const buffer = this.chunks.join('').trim();
+    if (buffer) this.receive(buffer, 'ndjson_rpc_tail_dispatch_failed');
+    this.chunks = [];
   }
+
+  /** Dispatches one line's message. False when it isn't JSON, or handling it failed. */
+  private receive(line: string, failure: string): boolean {
+    try {
+      this.dispatch(JSON.parse(line));
+      return true;
+    } catch (err) {
+      // telemetry-exempt: malformed JSON or a tail cut off at shutdown (SyntaxError) is expected; other dispatch failures are reported.
+      if (!(err instanceof SyntaxError)) {
+        tel.exception(Object.assign(new Error(failure), { stack: undefined }), { origin: 'main', handled: true });
+      }
+      return false;
+    }
+  }
+
+  // ── Answering server requests ───────────────────────────────────────────
 
   /** Send a raw JSON-RPC result for a server request. */
   respond(id: RequestId, result: unknown): void {
@@ -316,7 +427,7 @@ export class CodexAppServerClient extends NdjsonRpcBase<CodexAppServerClientOpts
 
   // ── Inbound dispatch ────────────────────────────────────────────────────
 
-  protected override dispatch(msg: Record<string, unknown>): void {
+  private dispatch(msg: Record<string, unknown>): void {
     const hasId = 'id' in msg && (typeof msg.id === 'number' || typeof msg.id === 'string');
     const hasMethod = typeof msg.method === 'string';
 
@@ -374,33 +485,20 @@ export class CodexAppServerClient extends NdjsonRpcBase<CodexAppServerClientOpts
       return;
     }
 
-    this.openServerRequests.set(id, method);
+    this.openServerRequests.add(id);
     const handler = this.opts.onCodexServerRequest;
     if (!handler) {
       this.respondWithError(id, CODEX_RPC_METHOD_NOT_FOUND, `No handler for '${method}'`);
       return;
     }
     const request = { id, method, params } as ServerRequest;
-    const failIfOpen = () => {
-      if (this.openServerRequests.has(id)) {
-        this.respondWithError(id, CODEX_RPC_INTERNAL_ERROR, `Clubhouse failed to handle '${method}'`);
-      }
-    };
-    let returned: void | Promise<void> = undefined;
-    const ok = this.invokeHandler('onCodexServerRequest', () => { returned = handler(request); });
-    if (!ok) {
-      failIfOpen();
-    } else if (returned && typeof (returned as Promise<void>).then === 'function') {
-      (returned as Promise<void>).then(undefined, (err: unknown) => {
-        this.log('error', 'Codex onCodexServerRequest handler rejected', {
-          error: err instanceof Error ? err.message : String(err),
-        });
-        failIfOpen();
-      });
+    const ok = this.invokeHandler('onCodexServerRequest', () => handler(request));
+    if (!ok && this.openServerRequests.has(id)) {
+      this.respondWithError(id, CODEX_RPC_INTERNAL_ERROR, `Clubhouse failed to handle '${method}'`);
     }
   }
 
-  protected override handleUnknownMessage(msg: Record<string, unknown>): void {
+  private handleUnknownMessage(msg: Record<string, unknown>): void {
     this.log('warn', 'Codex message with neither id nor method', { keys: Object.keys(msg) });
     this.surfaceUnrecognized({ kind: 'other', message: msg });
   }
@@ -417,13 +515,13 @@ export class CodexAppServerClient extends NdjsonRpcBase<CodexAppServerClientOpts
     } catch (err) {
       tel.exception(Object.assign(new Error('codex_consumer_handler_failed'), { stack: undefined }), { origin: 'main', handled: true });
       this.log('error', `Codex ${name} handler threw`, {
-        error: err instanceof Error ? err.message : String(err),
+        error: errorText(err),
       });
       return false;
     }
   }
 
-  protected handleResponse(msg: Record<string, unknown>): void {
+  private handleResponse(msg: Record<string, unknown>): void {
     const id = msg.id as RequestId;
     const pending = this.pending.get(id);
     if (!pending) {
@@ -446,12 +544,28 @@ export class CodexAppServerClient extends NdjsonRpcBase<CodexAppServerClientOpts
     }
   }
 
-  protected override handleProcessExit(code: number | null, signal: string | null): void {
-    super.handleProcessExit(code, signal);
-    // After super, which flushes buffered stdout that could otherwise
-    // repopulate these.
+  private handleProcessExit(code: number | null, signal: string | null): void {
+    const stderr = this.getStderr().trim();
+    this.log(code === 0 ? 'info' : 'error', 'Codex app-server process exited', {
+      code,
+      signal,
+      pendingRequests: this.pending.size,
+      ...(stderr ? { stderr: stderr } : {}),
+    });
+    this.flush();
+    this.rejectAllPending(new ProcessExitedError(code, signal));
+    this.logRedactor.endRun();
+    this.opts.onExit?.(code, signal);
+    // Last: the flush above can repopulate these.
     this.activeTurns.clear();
     this.completedTurns.clear();
     this.openServerRequests.clear();
+  }
+
+  private rejectAllPending(err: Error): void {
+    for (const [, { reject }] of this.pending) {
+      reject(err);
+    }
+    this.pending.clear();
   }
 }

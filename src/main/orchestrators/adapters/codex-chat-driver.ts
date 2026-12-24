@@ -1,4 +1,3 @@
-import { toChatSendReceipt } from '../../services/agent-delivery-receipt';
 import { tel } from '../../telemetry/facade';
 import { codexLevelSettings } from '../../../shared/codex-policy-settings';
 import { assertExecutionPolicy, hasExecutionPolicy, supportsIndependentCodexPolicy } from '../../../shared/execution-policy';
@@ -13,6 +12,8 @@ import { MINIMAL_CHAT_CAPABILITIES, type ChatCapabilities, type PermissionLevel 
 import type { AvailableCommand, ChatEventDraft, ChatQuestionAnswers, ContentBlock, MessageDelivery } from '../../../shared/chat/events';
 import {
   ChatNonAdmissionError,
+  refusedBeforeWrite,
+  toPreWriteError,
   type ChatDriver,
   type ChatDriverProbe,
   type ChatDriverSendOptions,
@@ -21,8 +22,9 @@ import {
   type ChatNonAdmissionCode,
   type ChatSendReceipt,
 } from '../../../shared/chat/runtime';
+import { errorText } from '../../../shared/error-text';
 import { AsyncQueue } from './async-queue';
-import { CodexAppServerClient, NoActiveCodexTurnError } from './codex-app-server-client';
+import { CodexAppServerClient, NoActiveCodexTurnError, ProcessExitedError, type RpcRequestOptions } from './codex-app-server-client';
 import { CodexChatEventMapper, toCodexInput, toCodexMcpServers } from './codex-chat-events';
 import {
   type JsonValue,
@@ -35,9 +37,9 @@ import {
   type ThreadStartResponse,
   type TurnStartParams,
 } from './codex-protocol';
+import { sendAttempt } from './send-attempt';
 import { resolveStructuredSpawn } from './structured-spawn';
 import { throwIfStartAborted, untilStartAborted } from './start-abort';
-import { ProcessExitedError, type RpcRequestOptions } from './ndjson-rpc-base';
 import { RpcError } from './rpc-error';
 
 type LogFn = (level: 'debug' | 'info' | 'warn' | 'error', message: string, meta?: Record<string, unknown>) => void;
@@ -205,7 +207,7 @@ export class CodexChatDriver implements ChatDriver {
   readonly id = 'codex_app_server' as const;
   readonly provider = 'codex-cli';
 
-  constructor(private readonly deps: { onLog?: LogFn; ephemeralThread?: boolean } = {}) {}
+  constructor(private readonly deps: { onLog?: LogFn } = {}) {}
 
   async probe(binaryPath: string, env?: Record<string, string>, opts?: { commandPrefix?: string }): Promise<ChatDriverProbe> {
     const spawnCmd = resolveStructuredSpawn(binaryPath, ['app-server'], opts?.commandPrefix);
@@ -220,7 +222,7 @@ export class CodexChatDriver implements ChatDriver {
       return { handshakeOk: true, cliVersion: parseCodexVersion(info?.userAgent), capabilities: CODEX_CHAT_CAPABILITIES };
     } catch (err) {
       // telemetry-exempt: probe failures are surfaced in the returned handshake result.
-      const message = err instanceof Error ? err.message : String(err);
+      const message = errorText(err);
       const missingNode = err instanceof ProcessExitedError && isMissingNodeExit(err.code, client.getStderr());
       const spawnError = err instanceof Error && 'code' in err
         && (err.code === 'ENOENT' || err.code === 'EACCES');
@@ -243,10 +245,7 @@ export class CodexChatDriver implements ChatDriver {
 
   async start(opts: CodexChatStartOptions): Promise<ChatDriverSession> {
     throwIfStartAborted(opts.signal);
-    if (this.deps.ephemeralThread && opts.resumeNativeSessionId) {
-      throw new Error('Ephemeral Codex sessions cannot resume an existing thread');
-    }
-    const session = new CodexChatSession(opts, this.deps.onLog, this.deps.ephemeralThread ?? false);
+    const session = new CodexChatSession(opts, this.deps.onLog);
     // A cancelled start kills app-server; open() then fails and is ignored.
     await untilStartAborted(session.open(), opts.signal, () => session.abortStart());
     return session;
@@ -293,7 +292,7 @@ class CodexChatSession implements ChatDriverSession {
   private readonly logRedactor: LogRedactor;
   private readonly log?: LogFn;
 
-  constructor(private readonly opts: CodexChatStartOptions, log?: LogFn, private readonly ephemeralThread = false) {
+  constructor(private readonly opts: CodexChatStartOptions, log?: LogFn) {
     this.logRedactor = new LogRedactor(opts.extraArgs);
     this.logRedactor.remember(opts);
     this.log = log && ((level, message, meta) => log(level, message, this.logRedactor.meta(meta)));
@@ -417,14 +416,9 @@ class CodexChatSession implements ChatDriverSession {
       opts.assertAuthorized?.();
       result = opts.resumeNativeSessionId
         ? await this.client.threadResume({ threadId: opts.resumeNativeSessionId, excludeTurns: true, ...shared })
-        : await this.client.threadStart({ ...shared, ...(this.ephemeralThread && { ephemeral: true }) });
-      if (this.ephemeralThread && result.thread.ephemeral !== true) {
-        throw new Error('Codex did not confirm an ephemeral thread');
-      }
+        : await this.client.threadStart(shared);
     } catch (err) {
-      this.closing = true;
-      this.logRedactor.endRun();
-      this.client.kill();
+      this.abortStart();
       throw err;
     }
 
@@ -496,47 +490,20 @@ class CodexChatSession implements ChatDriverSession {
     try {
       threadId = this.requireThread();
     } catch (err) {
-      throw toCodexPreWriteError(err, 'session_not_open', attemptId);
+      throw toPreWriteError(err, 'session_not_open', attemptId);
     }
 
     const makeRpcControls = () => {
-      let beforeWriteThrew = false;
-      let handoffEntered = false;
-      const beforeWrite = beforeInput
-        ? () => {
-          try {
-            beforeInput();
-          } catch (err) {
-            beforeWriteThrew = true;
-            throw err;
-          }
-        }
-        : undefined;
-      const onHandoffEntered = () => {
-        handoffEntered = true;
-        options?.onHandoffEntered?.();
-      };
+      const attempt = sendAttempt(options, beforeInput);
       const rpcOptions: RpcRequestOptions = {
-        ...(beforeWrite && { beforeWrite }),
-        onHandoffEntered,
+        ...(beforeInput && { beforeWrite: attempt.beforeInput }),
+        onHandoffEntered: attempt.handOff,
       };
       return {
-        beforeWrite,
-        onHandoffEntered,
         rpcOptions,
         classify(err: unknown, steer = false): unknown {
-          if (!handoffEntered) {
-            if (beforeWriteThrew) return toCodexPreWriteError(err, 'before_input_refused', attemptId);
-            if (steer && err instanceof NoActiveCodexTurnError) {
-              return toCodexPreWriteError(err, 'no_active_turn', attemptId);
-            }
-            return toCodexPreWriteError(err, 'transport_not_writable', attemptId);
-          }
-          if (err instanceof RpcError) {
-            const nonAdmission = classifyCodexRpcNonAdmission(err, attemptId, steer);
-            if (nonAdmission) return nonAdmission;
-          }
-          return err;
+          if (attempt.isHandedOff() && err instanceof RpcError) return classifyCodexRpcNonAdmission(err, attemptId, steer) ?? err;
+          return attempt.failure(err, steer && err instanceof NoActiveCodexTurnError ? 'no_active_turn' : 'transport_not_writable');
         },
       };
     };
@@ -544,17 +511,13 @@ class CodexChatSession implements ChatDriverSession {
     const command = parseCodexSlashCommand(content);
     if (command) {
       if (command.name === 'invalid') {
-        throw new ChatNonAdmissionError(command.error, { stage: 'before_write', code: 'invalid_command', attemptId });
+        throw refusedBeforeWrite(command.error, 'invalid_command', attemptId);
       }
       // Each command starts its own turn, so it can't join a running one. A
       // command already sent counts as running until its turn ends, which
       // closes the gap before turn/started arrives.
       if (this.client.getActiveTurnId(threadId) || this.commandRunning) {
-        throw new ChatNonAdmissionError(`Finish or stop the current turn before running /${command.name}`, {
-          stage: 'before_write',
-          code: 'command_busy',
-          attemptId,
-        });
+        throw refusedBeforeWrite(`Finish or stop the current turn before running /${command.name}`, 'command_busy', attemptId);
       }
       this.commandRunning = true;
       const ctrl = makeRpcControls();
@@ -579,19 +542,19 @@ class CodexChatSession implements ChatDriverSession {
         this.commandRunning = false;
         throw ctrl.classify(err);
       }
-      return toChatSendReceipt({ boundary: 'chat', delivery: 'prompt', ...(nativeTurn && { nativeTurn }) });
+      return { delivery: 'prompt', ...(nativeTurn && { nativeTurn }) };
     }
     let input: ReturnType<typeof toCodexInput>;
     try {
       input = toCodexInput(content);
     } catch (err) {
-      throw toCodexPreWriteError(err, 'invalid_prompt', attemptId);
+      throw toPreWriteError(err, 'invalid_prompt', attemptId);
     }
     if (delivery === 'steer' && this.client.getActiveTurnId(threadId)) {
       const steerCtrl = makeRpcControls();
       try {
-        await this.client.turnSteer(threadId, input, undefined, steerCtrl.beforeWrite, steerCtrl.onHandoffEntered);
-        return toChatSendReceipt({ boundary: 'chat', delivery: 'steer' });
+        await this.client.turnSteer(threadId, input, steerCtrl.rpcOptions);
+        return { delivery: 'steer' };
       } catch (err) {
         const classified = steerCtrl.classify(err, true);
         // The turn can end between the check and the steer, and Codex then
@@ -606,11 +569,7 @@ class CodexChatSession implements ChatDriverSession {
       }
     }
     if (this.commandRunning) {
-      throw new ChatNonAdmissionError('Wait for the current command to finish before starting a new turn', {
-        stage: 'before_write',
-        code: 'command_busy',
-        attemptId,
-      });
+      throw refusedBeforeWrite('Wait for the current command to finish before starting a new turn', 'command_busy', attemptId);
     }
     // Queueing is the runtime's job (capabilities.queue === 'client'), so
     // anything that isn't a live steer starts a turn.
@@ -619,8 +578,8 @@ class CodexChatSession implements ChatDriverSession {
     const startCtrl = makeRpcControls();
     try {
       const turnParams = { threadId, input, ...overrides };
-      const { turn } = await this.client.turnStart(turnParams, startCtrl.beforeWrite, startCtrl.onHandoffEntered);
-      return toChatSendReceipt({ boundary: 'chat', delivery: 'prompt', nativeTurn: { id: turn.id, completed: turn.status !== 'inProgress' || turn.id === this.lastEndedTurnId } });
+      const { turn } = await this.client.turnStart(turnParams, startCtrl.rpcOptions);
+      return { delivery: 'prompt', nativeTurn: { id: turn.id, completed: turn.status !== 'inProgress' || turn.id === this.lastEndedTurnId } };
     } catch (err) {
       this.nextTurn = { ...overrides, ...this.nextTurn };
       throw startCtrl.classify(err);
@@ -655,7 +614,7 @@ class CodexChatSession implements ChatDriverSession {
   async answerQuestion(requestId: string, answers: ChatQuestionAnswers): Promise<void> {
     const resolved = this.mapper.resolveQuestion(requestId, answers);
     if (!resolved) throw new Error(`No open Codex question ${requestId}`);
-    this.client.respondToServerRequest(resolved.reply.id, resolved.reply.method, resolved.reply.result);
+    this.client.respond(resolved.reply.id, resolved.reply.result);
     this.emit(resolved.event);
   }
 
@@ -715,7 +674,7 @@ class CodexChatSession implements ChatDriverSession {
       return (res?.data ?? []).filter((m) => !m.hidden);
     } catch (err) {
       tel.exception(Object.assign(new Error('codex_model_list_failed'), { stack: undefined }), { origin: 'main', handled: true });
-      this.log?.('warn', 'Codex model/list failed; no model menu', { error: err instanceof Error ? err.message : String(err) });
+      this.log?.('warn', 'Codex model/list failed; no model menu', { error: errorText(err) });
       return [];
     }
   }
@@ -806,20 +765,6 @@ class CodexChatSession implements ChatDriverSession {
   }
 }
 
-function toCodexPreWriteError(err: unknown, code: ChatNonAdmissionCode, attemptId?: string): ChatNonAdmissionError {
-  if (err instanceof ChatNonAdmissionError) {
-    return attemptId !== undefined && err.attemptId !== attemptId
-      ? new ChatNonAdmissionError(err.message, { stage: err.stage, code: err.code, attemptId, rpcCode: err.rpcCode, cause: err.cause ?? err })
-      : err;
-  }
-  return new ChatNonAdmissionError(err instanceof Error ? err.message : String(err), {
-    stage: 'before_write',
-    code,
-    attemptId,
-    cause: err,
-  });
-}
-
 function isCodexStaleExpectedTurnError(err: RpcError): boolean {
   if (/\bexpected(?:TurnId|\s+turn)\b/i.test(err.message)) return true;
   if (err.data && typeof err.data === 'object') {
@@ -829,6 +774,13 @@ function isCodexStaleExpectedTurnError(err: RpcError): boolean {
   return false;
 }
 
+const RPC_REFUSALS: Partial<Record<number, ChatNonAdmissionCode>> = {
+  [-32700]: 'rpc_parse_error',
+  [-32600]: 'rpc_invalid_request',
+  [-32601]: 'rpc_method_not_found',
+  [-32602]: 'rpc_invalid_params',
+};
+
 /**
  * Only standard JSON-RPC framing/validation codes (-32700..-32602) and
  * turn/steer stale-expectedTurnId refusals (excluding -32603 internal errors)
@@ -836,24 +788,8 @@ function isCodexStaleExpectedTurnError(err: RpcError): boolean {
  */
 function classifyCodexRpcNonAdmission(err: RpcError, attemptId: string | undefined, steer: boolean): ChatNonAdmissionError | undefined {
   if (err.code === -32603) return undefined;
-  if (steer && isCodexStaleExpectedTurnError(err)) {
-    return new ChatNonAdmissionError(err.message, {
-      stage: 'rpc_pre_admission',
-      code: 'stale_expected_turn',
-      attemptId,
-      rpcCode: err.code,
-      cause: err,
-    });
-  }
-  let code: ChatNonAdmissionCode | undefined;
-  switch (err.code) {
-    case -32700: code = 'rpc_parse_error'; break;
-    case -32600: code = 'rpc_invalid_request'; break;
-    case -32601: code = 'rpc_method_not_found'; break;
-    case -32602: code = 'rpc_invalid_params'; break;
-    default: return undefined;
-  }
-  return new ChatNonAdmissionError(err.message, {
+  const code = steer && isCodexStaleExpectedTurnError(err) ? 'stale_expected_turn' : RPC_REFUSALS[err.code];
+  return code && new ChatNonAdmissionError(err.message, {
     stage: 'rpc_pre_admission',
     code,
     attemptId,

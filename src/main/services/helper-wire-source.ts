@@ -22,7 +22,8 @@ import { bindingSignature, startingTools, type CollectedBindings, type Persisted
 import { isDisposedAgent } from '../../shared/agent-helpers';
 import type { DurableAgentConfig } from '../../shared/types';
 import { AUTOMATIC_CONNECTION_SWITCHES } from '../../shared/connection-grants';
-import { appLog } from './log-service';
+import { logFailure } from './log-failure';
+import { registeredProjects, STALE, watchWires, WireSignatures } from './wire-watch';
 
 export const HELPER_WIRE_SOURCE_ID = 'helper-wires';
 
@@ -33,7 +34,7 @@ export const HELPER_WIRE_SOURCE_ID = 'helper-wires';
  * directions start like any new connection: send and wake, no clear or
  * compact (#3333).
  */
-function pairBindings(
+export function helperPairBindings(
   parent: DurableAgentConfig,
   helper: DurableAgentConfig,
   helperProjectName?: string,
@@ -52,25 +53,6 @@ function pairBindings(
       ...startingTools(AUTOMATIC_CONNECTION_SWITCHES.helperToParent),
     },
   ];
-}
-
-/**
- * Both directions of every live parent ↔ helper pair in one project. A helper
- * whose parent is in another project (`parentProjectPath`, #2511) is left to
- * {@link helperWiresAcrossProjects}.
- */
-export function bindingsFromHelperAgents(
-  agents: readonly DurableAgentConfig[],
-  projectName?: string,
-): PersistedBinding[] {
-  const byId = new Map(agents.map((a) => [a.id, a]));
-  const out: PersistedBinding[] = [];
-  for (const helper of agents) {
-    if (helper.parentProjectPath) continue;
-    const parent = helper.parentAgentId ? byId.get(helper.parentAgentId) : undefined;
-    if (parent) out.push(...pairBindings(parent, helper, projectName, projectName));
-  }
-  return out;
 }
 
 /** A project's agents, or null when they couldn't be read. */
@@ -125,7 +107,7 @@ export async function helperWiresAcrossProjects(projects: readonly ProjectAgents
         continue;
       }
       const parent = home.byId.get(helper.parentAgentId);
-      if (parent) wires.bindings.push(...pairBindings(parent, helper, project.name, home.project.name));
+      if (parent) wires.bindings.push(...helperPairBindings(parent, helper, project.name, home.project.name));
     }
   }
   return out;
@@ -140,18 +122,12 @@ async function readProjects(projects: ReadonlyArray<{ path: string; name?: strin
       agents = await listDurable(project.path);
     } catch (err) {
       // telemetry-exempt: logged; the caller treats the project's wires as unknown
-      appLog('core:mcp', 'warn', failure, {
-        meta: { projectPath: project.path, error: err instanceof Error ? err.message : String(err) },
-      });
+      logFailure('core:mcp', failure, err, { projectPath: project.path });
       agents = null;
     }
     out.push({ ...project, agents });
   }
   return out;
-}
-
-async function registeredProjects(): Promise<Array<{ path: string; name?: string }>> {
-  return (await projectStore.list()).map((p) => ({ path: p.path, name: p.displayName || p.name }));
 }
 
 /** Stable description of a project's helper wires, to tell a relevant change from any other write. */
@@ -164,18 +140,12 @@ function wireSignature(wires: ProjectHelperWires): string {
 }
 
 /**
- * projectPath → signature of the wires the bindings are known to reflect,
- * committed only after a rebuild in which every source collected. A project's
- * signature covers the wires of the helpers it holds, so a change to a parent
- * in another project changes it too.
+ * A project's signature covers the wires of the helpers it holds, so a change
+ * to a parent in another project changes it too.
  */
-const committed = new Map<string, string>();
-/** Signatures read by the current rebuild's collect, committed by afterRebuild. */
-const collected = new Map<string, string>();
+const signatures = new WireSignatures();
 /** projectPath → pairs from the last successful read, kept unverified when a read fails. */
 const lastPairs = new Map<string, Array<{ agentId: string; targetId: string }>>();
-/** Never equal to a real signature: forces the next change check to rebuild. */
-const STALE = '\u0000stale';
 
 export const helperWireBindingSource: PersistedBindingSource = {
   id: HELPER_WIRE_SOURCE_ID,
@@ -184,9 +154,9 @@ export const helperWireBindingSource: PersistedBindingSource = {
     const listed = await registeredProjects();
     // A project that is no longer registered has no wires: pruned like any other change.
     const listedPaths = new Set(listed.map((p) => p.path));
-    for (const projectPath of new Set([...committed.keys(), ...lastPairs.keys()])) {
+    for (const projectPath of new Set([...signatures.committed.keys(), ...lastPairs.keys()])) {
       if (listedPaths.has(projectPath)) continue;
-      collected.set(projectPath, '');
+      signatures.collected.set(projectPath, '');
       lastPairs.delete(projectPath);
     }
     const projects = await readProjects(
@@ -208,22 +178,14 @@ export const helperWireBindingSource: PersistedBindingSource = {
       const unresolved = new Set(wires.unresolved);
       const kept = previous.filter((p) => unresolved.has(p.agentId) || unresolved.has(p.targetId));
       unverified.push(...kept);
-      collected.set(project.path, wireSignature(wires));
+      signatures.collected.set(project.path, wireSignature(wires));
       lastPairs.set(project.path, [...wires.bindings.map((b) => ({ agentId: b.agentId, targetId: b.targetId })), ...kept]);
       bindings.push(...wires.bindings);
     }
     return { bindings, unverified };
   },
-  afterRebuild(complete) {
-    // An incomplete run skipped pruning, so the bindings may still hold wires
-    // these signatures no longer list: mark them stale so the next check rebuilds.
-    for (const [projectPath, signature] of collected) committed.set(projectPath, complete ? signature : STALE);
-    collected.clear();
-  },
+  afterRebuild: (complete) => signatures.afterRebuild(complete),
 };
-
-/** Retry delays after a rebuild that did not bring a project's wires up to date. */
-const RETRY_DELAYS_MS = [1_000, 5_000, 15_000, 60_000];
 
 /**
  * Call `onWiresChanged` when a project's helper wires change (a helper is
@@ -233,19 +195,9 @@ const RETRY_DELAYS_MS = [1_000, 5_000, 15_000, 60_000];
  * config write retries it again. Returns an unsubscribe function.
  */
 export function watchHelperWires(onWiresChanged: () => unknown): () => void {
-  let timer: ReturnType<typeof setTimeout> | null = null;
-  let stopped = false;
-  let attempt = 0;
   const dirtyProjects = new Set<string>();
 
-  /** Returns false when nothing was scheduled (stopped, or a check is already pending). */
-  const schedule = (delayMs: number): boolean => {
-    if (stopped || timer) return false;
-    timer = setTimeout(() => { timer = null; void check(); }, delayMs);
-    return true;
-  };
-
-  const check = async (): Promise<void> => {
+  const outOfDate = async (): Promise<Map<string, string>> => {
     const paths = [...dirtyProjects];
     dirtyProjects.clear();
     // A parent in one project wires helpers in others (#2513), so every
@@ -257,9 +209,7 @@ export function watchHelperWires(onWiresChanged: () => unknown): () => void {
       listedOk = true;
     } catch (err) {
       // telemetry-exempt: logged; the changed projects are still checked
-      appLog('core:mcp', 'warn', 'Could not list projects after a config change', {
-        meta: { error: err instanceof Error ? err.message : String(err) },
-      });
+      logFailure('core:mcp', 'Could not list projects after a config change', err);
     }
     const toRead = [...listed, ...paths.filter((p) => !listed.some((l) => l.path === p)).map((p) => ({ path: p }))];
     const wiresByProject = await helperWiresAcrossProjects(await readProjects(toRead, 'Could not read agents after a config change'));
@@ -269,50 +219,25 @@ export function watchHelperWires(onWiresChanged: () => unknown): () => void {
       // Collect reads only registered projects, so an unregistered one is held to no wires.
       if (listedOk && !listedPaths.has(projectPath)) continue;
       const signature = wireSignature(wires);
-      if (signature !== (committed.get(projectPath) ?? '')) wanted.set(projectPath, signature);
+      if (signature !== (signatures.committed.get(projectPath) ?? '')) wanted.set(projectPath, signature);
     }
     if (listedOk) {
-      for (const [projectPath, signature] of committed) {
+      for (const [projectPath, signature] of signatures.committed) {
         if (!listedPaths.has(projectPath) && signature !== '') wanted.set(projectPath, '');
       }
     }
-    if (wanted.size === 0) {
-      attempt = 0;
-      return;
-    }
-    try {
-      await onWiresChanged();
-    } catch (err) {
-      // telemetry-exempt: logged; retried below
-      appLog('core:mcp', 'warn', 'Helper wire rebuild failed', {
-        meta: { error: err instanceof Error ? err.message : String(err) },
-      });
-    }
-    const missed = [...wanted].filter(([projectPath, signature]) => committed.get(projectPath) !== signature);
-    if (missed.length === 0 || stopped) {
-      attempt = 0;
-      return;
-    }
-    if (attempt >= RETRY_DELAYS_MS.length) {
-      appLog('core:mcp', 'warn', 'Helper wires still out of date after retries; the next agent change retries', {
-        meta: { projects: missed.map(([projectPath]) => projectPath) },
-      });
-      attempt = 0;
-      return;
-    }
-    for (const [projectPath] of missed) dirtyProjects.add(projectPath);
-    // A check already pending covers these projects; only a scheduled retry uses up an attempt.
-    if (schedule(RETRY_DELAYS_MS[attempt])) attempt++;
+    return wanted;
   };
 
-  const changed = (): void => {
-    attempt = 0;
-    // A new write supersedes a pending retry. Coalesce a burst of writes (and
-    // the watcher echo of our own flush), and stay out of the writer's call stack.
-    if (timer) clearTimeout(timer);
-    timer = null;
-    schedule(50);
-  };
+  const { changed, stop } = watchWires({
+    signatures,
+    outOfDate,
+    rebuild: onWiresChanged,
+    readAgain: (missed) => { for (const projectPath of missed) dirtyProjects.add(projectPath); },
+    rebuildFailed: 'Helper wire rebuild failed',
+    gaveUp: 'Helper wires still out of date after retries; the next agent change retries',
+    missedMeta: (missed) => ({ projects: missed }),
+  });
   const unsubscribers = [
     onAgentConfigChanged((projectPath) => {
       dirtyProjects.add(projectPath);
@@ -322,16 +247,13 @@ export function watchHelperWires(onWiresChanged: () => unknown): () => void {
     projectStore.onProjectsChanged(changed),
   ];
   return () => {
-    stopped = true;
+    stop();
     for (const unsubscribe of unsubscribers) unsubscribe();
-    if (timer) clearTimeout(timer);
-    timer = null;
   };
 }
 
 /** For testing: forget the signatures seen so far. */
 export function _resetHelperWireSourceForTesting(): void {
-  committed.clear();
-  collected.clear();
+  signatures.clear();
   lastPairs.clear();
 }

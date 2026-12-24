@@ -1,4 +1,4 @@
-import { TelemetryConfirmDialog } from './TelemetryConfirmDialog';
+import { TelemetryConfirmDialog, type TelemetryConfirmationDetails } from './TelemetryConfirmDialog';
 import { NEVER_SENT, SENT } from '../../../shared/telemetry/consent-copy';
 /**
  * Settings → Logging → Telemetry export (docs/telemetry-otel-spec.md §6.8).
@@ -11,16 +11,15 @@ import { NEVER_SENT, SENT } from '../../../shared/telemetry/consent-copy';
  * masked forms only.
  */
 import { useCallback, useEffect, useState } from 'react';
-import { Toggle } from '../../components/Toggle';
+import { readThen } from '../../hooks/useRead';
 import { Modal } from '../../components/Modal';
 import { ConfirmDestructiveAction } from '../../components/ConfirmDestructiveAction';
-import { SettingsSection, SettingsField, settingsInput } from './SettingsLayout';
+import { SettingsSection, SettingsToggleField, settingsInput } from './SettingsLayout';
 import { useUIStore } from '../../stores/uiStore';
 import type { TelemetryLevel } from '../../../shared/telemetry/attributes';
 import type {
   OtlpHeaderInput,
   TelemetryAcknowledgements,
-  TelemetryConfirmation,
   TelemetryDestinationStatus,
   TelemetryEnableResult,
   TelemetryFilterPreset,
@@ -29,7 +28,6 @@ import type {
   TelemetryTestReport,
 } from '../../../shared/telemetry/settings-types';
 import { Button } from '../../components/Button';
-import { TelemetryBackfillOffer } from './TelemetryBackfillOffer';
 
 const LEVELS: Array<{ id: TelemetryLevel; label: string; desc: string }> = [
   { id: 'errors', label: 'Errors only', desc: 'Crashes and failed operations' },
@@ -58,16 +56,7 @@ function healthText(d: TelemetryDestinationStatus): { text: string; bad: boolean
   }
 }
 
-/** Spec §5.5. Shown in the consent step and in "Learn what's sent". */
-export { NEVER_SENT } from '../../../shared/telemetry/consent-copy';
-
-interface PendingConfirm {
-  needs: TelemetryConfirmation[];
-  host?: string;
-  /** Every host that would receive data, for the consent step. */
-  hosts?: string[];
-  /** Framebriar's host when the dialog also confirms it. */
-  followHost?: string;
+interface PendingConfirm extends TelemetryConfirmationDetails {
   /** Destination id the user is turning on or saving. */
   target: string;
   retry: (ack: TelemetryAcknowledgements) => Promise<TelemetryEnableResult>;
@@ -75,6 +64,25 @@ interface PendingConfirm {
 }
 
 const api = () => window.clubhouse.telemetrySettings;
+
+/** What Advanced can clear, by the call that does it, and what each asks first. */
+const CLEARINGS = {
+  resetId: {
+    title: 'Reset telemetry ID?',
+    description: "A new install ID and hash salt will be created. Data already sent stays in your destination but can't be linked to new data.",
+    confirmLabel: 'Reset',
+  },
+  clearOffline: {
+    title: 'Clear the offline queue?',
+    description: "Telemetry that couldn't be sent yet is deleted from this computer and won't reach your destination.",
+    confirmLabel: 'Clear',
+  },
+  deleteLocalData: {
+    title: 'Delete local telemetry data?',
+    description: 'Telemetry is turned off, and the install ID, hash salt and offline queue are removed from this computer. Your destination settings are kept.',
+    confirmLabel: 'Delete',
+  },
+};
 
 /** Opened in the browser by the user; Clubhouse makes no request itself (spec §6.10). */
 export const WORKBOOK_DOCS_URL = 'https://github.com/Agent-Clubhouse/Clubhouse/blob/main/docs/telemetry/workbook/README.md';
@@ -146,9 +154,7 @@ export function TelemetrySettingsSection() {
   const [test, setTest] = useState<{ panel: string; report: TelemetryTestReport | 'sending' } | null>(null);
   const [preview, setPreview] = useState<TelemetryPreviewItem[] | null>(null);
   const [learnOpen, setLearnOpen] = useState(false);
-  const [confirmReset, setConfirmReset] = useState(false);
-  const [confirmDelete, setConfirmDelete] = useState(false);
-  const [confirmClearQueue, setConfirmClearQueue] = useState(false);
+  const [clearing, setClearing] = useState<keyof typeof CLEARINGS | null>(null);
 
   // App Insights form
   const [connectionString, setConnectionString] = useState('');
@@ -158,28 +164,19 @@ export function TelemetrySettingsSection() {
   const [headers, setHeaders] = useState<Array<OtlpHeaderInput & { stored?: string }>>([]);
   const [sampleRate, setSampleRate] = useState('1');
 
-  /** Status updates never overwrite fields the user is still editing. */
-  const applyStatus = useCallback((s: TelemetryStatus) => setStatus(s), []);
   const syncOtlpForm = useCallback((s: TelemetryStatus) => {
     setEndpoint(s.otlp?.endpoint ?? '');
     setHeaders((s.otlp?.headers ?? []).map((h) => ({ name: h.name, stored: h.last4 })));
   }, []);
 
-  useEffect(() => {
-    let cancelled = false;
-    api()?.getStatus?.().then((s) => {
-      if (cancelled || !s) return;
-      setStatus(s);
-      syncOtlpForm(s);
-      setSampleRate(String(s.sampleRate ?? 1));
-    }).catch(() => {});
-    return () => {
-      cancelled = true;
-    };
-  }, [syncOtlpForm]);
+  useEffect(() => readThen(async () => api()?.getStatus?.(), (s) => {
+    if (!s) return;
+    setStatus(s);
+    syncOtlpForm(s);
+    setSampleRate(String(s.sampleRate ?? 1));
+  }), [syncOtlpForm]);
 
   const handleResult = useCallback(async (
-    panel: string,
     target: string,
     run: (ack: TelemetryAcknowledgements) => Promise<TelemetryEnableResult>,
     ack: TelemetryAcknowledgements = {},
@@ -187,7 +184,8 @@ export function TelemetrySettingsSection() {
   ): Promise<boolean> => {
     setError(null);
     const result = await run(ack);
-    if (result.status) applyStatus(result.status);
+    // Fields the user is still editing stay as typed.
+    if (result.status) setStatus(result.status);
     if (result.ok) {
       onSuccess?.(result.status);
       return true;
@@ -196,9 +194,9 @@ export function TelemetrySettingsSection() {
       setConfirm({ needs: result.needs, host: result.host, hosts: result.hosts, followHost: result.followHost, target, retry: run, onSuccess });
       return false;
     }
-    setError({ panel, message: 'message' in result ? result.message : 'Something went wrong.' });
+    setError({ panel: target, message: 'message' in result ? result.message : 'Something went wrong.' });
     return false;
-  }, [applyStatus]);
+  }, []);
 
   if (!status) return null;
 
@@ -213,17 +211,17 @@ export function TelemetrySettingsSection() {
     if (!confirm) return;
     const pending = confirm;
     setConfirm(null);
-    await handleResult(pending.target, pending.target, pending.retry, ack, pending.onSuccess);
+    await handleResult(pending.target, pending.retry, ack, pending.onSuccess);
   };
 
   // onSuccess also runs after a confirmed retry (e.g. weak storage), so the
   // typed secret never lingers in the input.
-  const saveCs = () => handleResult('azure', 'azure', (ack) => api().saveAzure(connectionString, ack), {}, () => {
+  const saveCs = () => handleResult('azure', (ack) => api().saveAzure(connectionString, ack), {}, () => {
     setConnectionString('');
     setReplacingCs(false);
   });
 
-  const saveOtlp = () => handleResult('otlp', 'otlp', (ack) =>
+  const saveOtlp = () => handleResult('otlp', (ack) =>
     api().saveOtlp({ endpoint, headers: headers.map(({ name, value }) => ({ name, value: value || undefined })) }, ack), {}, syncOtlpForm);
 
   const runTest = async (panel: string) => {
@@ -245,6 +243,19 @@ export function TelemetrySettingsSection() {
     );
   };
 
+  /** The end of a destination's panel. */
+  const filterAndTest = (id: 'azure' | 'otlp', destination?: TelemetryDestinationStatus) => (
+    <>
+      {destination && (
+        <DestinationControls dest={destination} onFilter={(level, preset) => void handleResult(id, () => api().setFilter(id, level, preset))} />
+      )}
+      <div className="flex items-center gap-3">
+        <Button kind="ghost" disabled={!destination?.active} onClick={() => void runTest(id)}>Send test event</Button>
+        {testLine(id)}
+      </div>
+    </>
+  );
+
   const errorLine = (panel: string) =>
     error?.panel === panel ? <p className="text-xs text-ctp-error mt-2" role="alert">{error.message}</p> : null;
 
@@ -254,7 +265,7 @@ export function TelemetrySettingsSection() {
       {status.exportPaused && (
         <TelemetryPausedNotice
           fileCopy={status.pausedFileCopy}
-          onResume={() => void handleResult('paused', 'paused', () => api().resume())}
+          onResume={() => void handleResult('paused', () => api().resume())}
           error={error?.panel === 'paused' ? error.message : undefined}
         />
       )}
@@ -280,15 +291,12 @@ export function TelemetrySettingsSection() {
         defaultOpen={azureOn || error?.panel === 'azure'}
         forceOpen={error?.panel === 'azure'}
       >
-        <SettingsField label="Send telemetry">
-          <Toggle
-            aria-label="Send telemetry to Application Insights"
-            checked={azureOn}
-            disabled={!status.azure.configured && !azureOn}
-            onChange={(v) => void handleResult('azure', 'azure', (ack) => api().setEnabled('azure', v, ack))}
-          />
-        </SettingsField>
-        <TelemetryBackfillOffer destinationId="azure" label={azure?.label ?? 'Azure Application Insights'} on={azureOn} />
+        <SettingsToggleField label="Send telemetry"
+          aria-label="Send telemetry to Application Insights"
+          checked={azureOn}
+          disabled={!status.azure.configured && !azureOn}
+          onChange={(v) => void handleResult('azure', (ack) => api().setEnabled('azure', v, ack))}
+        />
         <div>
           <label className="block text-xs text-ctp-overlay1 mb-1" htmlFor="telemetry-cs">Connection string</label>
           {status.azure.configured && !replacingCs ? (
@@ -297,7 +305,7 @@ export function TelemetrySettingsSection() {
                 IKey …{status.azure.ikeyLast4} · {status.azure.host}
               </span>
               <button type="button" className={linkClass} onClick={() => setReplacingCs(true)}>Replace</button>
-              <button type="button" className={linkClass} onClick={() => void handleResult('azure', 'azure', () => api().clearAzure())}>Clear</button>
+              <button type="button" className={linkClass} onClick={() => void handleResult('azure', () => api().clearAzure())}>Clear</button>
             </div>
           ) : (
             <div className="flex gap-2">
@@ -317,18 +325,8 @@ export function TelemetrySettingsSection() {
           )}
           {errorLine('azure')}
         </div>
-        {azure && (
-          <DestinationControls
-            dest={azure}
-            onFilter={(level, preset) => void handleResult('azure', 'azure', () => api().setFilter('azure', level, preset))}
-          />
-        )}
-        <div className="flex items-center gap-3">
-          <Button kind="ghost" disabled={!azure?.active} onClick={() => void runTest('azure')}>Send test event</Button>
-          {testLine('azure')}
-        </div>
+        {filterAndTest('azure', azure)}
       </CollapsiblePanel>
-
 
       {/* Preview, Workbook */}
       <div className="mt-3">
@@ -353,15 +351,12 @@ export function TelemetrySettingsSection() {
         forceOpen={error?.panel === 'otlp'}
       >
         <div className="text-xs text-ctp-overlay1">Send to an OpenTelemetry (OTLP) backend, on its own or alongside Application Insights.</div>
-        <SettingsField label="Send to OTLP">
-          <Toggle
-            aria-label="Send telemetry to OTLP"
-            checked={otlpOn}
-            disabled={!status.otlp.configured && !otlpOn}
-            onChange={(v) => void handleResult('otlp', 'otlp', (ack) => api().setEnabled('otlp', v, ack))}
-          />
-        </SettingsField>
-        <TelemetryBackfillOffer destinationId="otlp" label={otlp?.label ?? 'OTLP'} on={otlpOn} />
+        <SettingsToggleField label="Send to OTLP"
+          aria-label="Send telemetry to OTLP"
+          checked={otlpOn}
+          disabled={!status.otlp.configured && !otlpOn}
+          onChange={(v) => void handleResult('otlp', (ack) => api().setEnabled('otlp', v, ack))}
+        />
         <div>
           <label className="block text-xs text-ctp-overlay1 mb-1" htmlFor="telemetry-otlp-endpoint">Endpoint</label>
           <input
@@ -406,7 +401,7 @@ export function TelemetrySettingsSection() {
         <div className="flex items-center gap-3 flex-wrap">
           <Button kind="ghost" disabled={!endpoint.trim()} onClick={() => void saveOtlp()}>Save</Button>
           {status.otlp.configured && (
-            <Button kind="ghost" onClick={() => void handleResult('otlp', 'otlp', () => api().clearOtlp(), {}, syncOtlpForm)}>Clear</Button>
+            <Button kind="ghost" onClick={() => void handleResult('otlp', () => api().clearOtlp(), {}, syncOtlpForm)}>Clear</Button>
           )}
         </div>
         {errorLine('otlp')}
@@ -418,22 +413,13 @@ export function TelemetrySettingsSection() {
                 type="radio"
                 name="telemetry-temporality"
                 checked={status.otlp.temporality === t}
-                onChange={() => void handleResult('otlp', 'otlp', () => api().setAdvanced({ otlpTemporality: t }))}
+                onChange={() => void handleResult('otlp', () => api().setAdvanced({ otlpTemporality: t }))}
               />
               {t === 'cumulative' ? 'Cumulative' : 'Delta'}
             </label>
           ))}
         </div>
-        {otlp && (
-          <DestinationControls
-            dest={otlp}
-            onFilter={(level, preset) => void handleResult('otlp', 'otlp', () => api().setFilter('otlp', level, preset))}
-          />
-        )}
-        <div className="flex items-center gap-3">
-          <Button kind="ghost" disabled={!otlp?.active} onClick={() => void runTest('otlp')}>Send test event</Button>
-          {testLine('otlp')}
-        </div>
+        {filterAndTest('otlp', otlp)}
       </CollapsiblePanel>
 
       {/* The developer destination follows Feedback, so it's set up there (#2097). */}
@@ -462,7 +448,7 @@ export function TelemetrySettingsSection() {
             />
             <Button
               kind="ghost"
-              onClick={() => void handleResult('general', 'general', () => api().setAdvanced({ sampleRate: Number(sampleRate) }), {}, (s) => setSampleRate(String(s.sampleRate)))}
+              onClick={() => void handleResult('general', () => api().setAdvanced({ sampleRate: Number(sampleRate) }), {}, (s) => setSampleRate(String(s.sampleRate)))}
             >
               Apply
             </Button>
@@ -472,14 +458,14 @@ export function TelemetrySettingsSection() {
             <div className="text-xs text-ctp-overlay1 mt-px">
               Random, not derived from this computer. Resetting it also rotates the hash salt, so nothing sent before can be linked to anything sent after.
             </div>
-            <button type="button" className={`${linkClass} mt-1`} onClick={() => setConfirmReset(true)}>Reset telemetry ID</button>
+            <button type="button" className={`${linkClass} mt-1`} onClick={() => setClearing('resetId')}>Reset telemetry ID</button>
           </div>
           <div className="text-[13px] text-ctp-text">
             Offline queue (Application Insights only): {status.offlineItems} {status.offlineItems === 1 ? 'item' : 'items'}{' '}
-            <button type="button" className={linkClass} onClick={() => setConfirmClearQueue(true)}>Clear</button>
+            <button type="button" className={linkClass} onClick={() => setClearing('clearOffline')}>Clear</button>
           </div>
           <div>
-            <button type="button" className={linkClass} onClick={() => setConfirmDelete(true)}>Delete local telemetry data</button>
+            <button type="button" className={linkClass} onClick={() => setClearing('deleteLocalData')}>Delete local telemetry data</button>
           </div>
         </div>
       </details>
@@ -505,39 +491,17 @@ export function TelemetrySettingsSection() {
         )}
       </Modal>
 
-      <ConfirmDestructiveAction
-        open={confirmReset}
-        title="Reset telemetry ID?"
-        description="A new install ID and hash salt will be created. Data already sent stays in your destination but can't be linked to new data."
-        confirmLabel="Reset"
-        onCancel={() => setConfirmReset(false)}
-        onConfirm={() => {
-          setConfirmReset(false);
-          void handleResult('general', 'general', () => api().resetId());
-        }}
-      />
-      <ConfirmDestructiveAction
-        open={confirmClearQueue}
-        title="Clear the offline queue?"
-        description="Telemetry that couldn't be sent yet is deleted from this computer and won't reach your destination."
-        confirmLabel="Clear"
-        onCancel={() => setConfirmClearQueue(false)}
-        onConfirm={() => {
-          setConfirmClearQueue(false);
-          void handleResult('general', 'general', () => api().clearOffline());
-        }}
-      />
-      <ConfirmDestructiveAction
-        open={confirmDelete}
-        title="Delete local telemetry data?"
-        description="Telemetry is turned off, and the install ID, hash salt and offline queue are removed from this computer. Your destination settings are kept."
-        confirmLabel="Delete"
-        onCancel={() => setConfirmDelete(false)}
-        onConfirm={() => {
-          setConfirmDelete(false);
-          void handleResult('general', 'general', () => api().deleteLocalData());
-        }}
-      />
+      {clearing && (
+        <ConfirmDestructiveAction
+          open
+          {...CLEARINGS[clearing]}
+          onCancel={() => setClearing(null)}
+          onConfirm={() => {
+            setClearing(null);
+            void handleResult('general', () => api()[clearing]());
+          }}
+        />
+      )}
     </div>
   );
 }

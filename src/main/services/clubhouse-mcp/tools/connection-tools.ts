@@ -19,9 +19,10 @@
  */
 
 import { registerGroupProjectManagementTools } from './group-project-management-tools';
-import { registerGlobalTool } from '../tool-registry';
+import { registerGlobalTool, type ToolRegistrationOptions } from '../tool-registry';
 import { bindingManager } from '../binding-manager';
-import type { McpToolResult } from '../types';
+import type { McpToolDefinition, McpToolResult } from '../types';
+import { booleanField, objectSchema, stringField } from '../input-schema';
 import { McpArgError, optionalBoolean, requireString } from './validation';
 import { agentRegistry, getAgentProjectPath } from '../../agent-registry';
 import * as agentConfig from '../../agent-config';
@@ -50,7 +51,7 @@ import {
 } from '../../orchestrator-connections';
 import { appLog } from '../../log-service';
 import { getConnectionDirection, setConnectionDirections, listAllConnectionDirections, updateAgentNetworkLinks, type DirectionToolsChange } from '../../connection-grants-store';
-import { activeAgentLinks, CONNECTION_SWITCHES, NEW_CONNECTION_DISABLED_TOOLS, NEW_CONNECTION_ENABLED_TOOLS, localToolsFromAllow } from '../../../../shared/connection-grants';
+import { activeAgentLinks, CONNECTION_SWITCHES, NEW_CONNECTION_DISABLED_TOOLS, NEW_CONNECTION_ENABLED_TOOLS, localToolsFromAllow, networkDirectionTools } from '../../../../shared/connection-grants';
 import { isDisposedAgent } from '../../../../shared/agent-helpers';
 import { isDispatcherAgent, isDispatcherCoordinatorId, isTrackedDispatcher } from '../dispatcher-gate';
 import { holdsGrant } from '../grant-check';
@@ -297,12 +298,13 @@ async function disconnect(callerId: string, scope: CallerScope, pairs: Array<{ a
   return { stored: removed.length, outcomes };
 }
 
+/** The answer to a call that threw. With `args`, the call is also recorded. */
 function errorResult(tool: string, callerId: string, err: unknown, args?: Record<string, unknown>): McpToolResult {
   const expected = err instanceof ConnectionScopeError || err instanceof McpArgError || err instanceof DispatcherControlError;
-  if (args && (tool === 'connect_agents' || tool === 'disconnect_agents' || tool === 'set_connection_tools' || tool === 'join_group_project' || tool === 'leave_group_project')) {
+  if (args) {
     recordDispatcherControl({
       tool, actorId: callerId,
-      targets: [args?.from ?? args?.agent, args?.to ?? args?.project].filter((v): v is string => typeof v === 'string'),
+      targets: [args.from ?? args.agent, args.to ?? args.project].filter((v): v is string => typeof v === 'string'),
       outcome: expected ? 'refused' : 'error', code: expected ? err.name : 'error',
     });
   }
@@ -310,6 +312,20 @@ function errorResult(tool: string, callerId: string, err: unknown, args?: Record
   const message = err instanceof Error ? err.message : String(err);
   appLog('core:mcp', 'error', `${tool} failed`, { meta: { agentId: callerId, error: message } });
   return text(`${tool} failed: ${message}`, true);
+}
+
+type Handler = (callerId: string, args: Record<string, unknown>) => Promise<McpToolResult>;
+
+/** `handler`, answering what it throws. With `audited`, a call that throws is recorded. */
+function answered(tool: string, handler: Handler, audited = true): Handler {
+  return async (callerId, args) => {
+    try {
+      return await handler(callerId, args);
+    } catch (err) {
+      // telemetry-exempt: errorResult logs unexpected failures and returns them to the calling agent
+      return errorResult(tool, callerId, err, audited ? args : undefined);
+    }
+  };
 }
 
 const STAYS_NOTE = 'It stays connected because a canvas connection, zone or helper connection also connects it; change that on the canvas.';
@@ -323,40 +339,35 @@ function membershipMessage(agent: DurableAgentConfig, project: GroupProject, out
 }
 
 async function handleCreateGroupProject(callerId: string, args: Record<string, unknown>): Promise<McpToolResult> {
-  try {
-    const name = requireString(args, 'name').trim();
-    if (!name) throw new McpArgError('name must not be empty');
-    if (name.length > MAX_GROUP_PROJECT_NAME) throw new McpArgError(`name must be at most ${MAX_GROUP_PROJECT_NAME} characters`);
-    const rawMembers = args.members ?? [];
-    if (!Array.isArray(rawMembers) || rawMembers.some((m) => typeof m !== 'string')) {
-      throw new McpArgError('members must be an array of agent names or ids');
-    }
-    const scope = await callerScope(callerId);
-    // Resolve everyone before creating anything, so a bad name creates nothing.
-    const members: DurableAgentConfig[] = [];
-    for (const ref of rawMembers as string[]) {
-      const agent = resolveAgent(scope, ref, 'Member');
-      if (!members.some((m) => m.id === agent.id)) members.push(agent);
-    }
-
-    const callerProject = (await projectStore.list()).find((project) => project.path === scope.projectPath);
-    if (!callerProject) {
-      throw new ConnectionScopeError('Your project is not registered. Register it before creating a group project.');
-    }
-    const { createManagedGroupProject } = await import('../../group-project-management');
-    const created = await createManagedGroupProject(name, { projectId: callerProject.id });
-    const project = (await groupProjectHost.update(created.id, { metadata: { [GROUP_PROJECT_CREATOR_KEY]: callerId } }, { author: { agentId: callerId, label: callerId } })) ?? created;
-    appLog('core:mcp', 'info', 'Orchestrator created a group project', {
-      meta: { agentId: callerId, groupProjectId: project.id, members: members.length },
-    });
-    const lines = [`Created group project "${project.name}" (id ${project.id}).`];
-    // Its members are a record (#3357): agents in scope join by themselves, the rest are added.
-    for (const m of members) lines.push(membershipMessage(m, project, await joinRecord(m, project, callerId)));
-    return text(lines.join('\n'));
-  } catch (err) {
-    // telemetry-exempt: errorResult logs unexpected failures and returns them to the calling agent
-    return errorResult('create_group_project', callerId, err);
+  const name = requireString(args, 'name').trim();
+  if (!name) throw new McpArgError('name must not be empty');
+  if (name.length > MAX_GROUP_PROJECT_NAME) throw new McpArgError(`name must be at most ${MAX_GROUP_PROJECT_NAME} characters`);
+  const rawMembers = args.members ?? [];
+  if (!Array.isArray(rawMembers) || rawMembers.some((m) => typeof m !== 'string')) {
+    throw new McpArgError('members must be an array of agent names or ids');
   }
+  const scope = await callerScope(callerId);
+  // Resolve everyone before creating anything, so a bad name creates nothing.
+  const members: DurableAgentConfig[] = [];
+  for (const ref of rawMembers as string[]) {
+    const agent = resolveAgent(scope, ref, 'Member');
+    if (!members.some((m) => m.id === agent.id)) members.push(agent);
+  }
+
+  const callerProject = (await projectStore.list()).find((project) => project.path === scope.projectPath);
+  if (!callerProject) {
+    throw new ConnectionScopeError('Your project is not registered. Register it before creating a group project.');
+  }
+  const { createManagedGroupProject } = await import('../../group-project-management');
+  const created = await createManagedGroupProject(name, { projectId: callerProject.id });
+  const project = (await groupProjectHost.update(created.id, { metadata: { [GROUP_PROJECT_CREATOR_KEY]: callerId } }, { author: { agentId: callerId, label: callerId } })) ?? created;
+  appLog('core:mcp', 'info', 'Orchestrator created a group project', {
+    meta: { agentId: callerId, groupProjectId: project.id, members: members.length },
+  });
+  const lines = [`Created group project "${project.name}" (id ${project.id}).`];
+  // Its members are a record (#3357): agents in scope join by themselves, the rest are added.
+  for (const m of members) lines.push(membershipMessage(m, project, await joinRecord(m, project, callerId)));
+  return text(lines.join('\n'));
 }
 
 function groupProjectRef(args: Record<string, unknown>): string {
@@ -369,53 +380,43 @@ function groupProjectRef(args: Record<string, unknown>): string {
 }
 
 async function handleAddToGroupProject(callerId: string, args: Record<string, unknown>, granted = false): Promise<McpToolResult> {
-  try {
-    const projectRef = granted ? requireString(args, 'project') : groupProjectRef(args);
-    const helperRef = requireString(args, granted ? 'agent' : 'helper');
-    const scope = await callerScope(callerId, granted);
-    const agent = resolveAgent(scope, helperRef, 'helper');
-    const project = await resolveGroupProject(callerId, projectRef, granted);
-    // Scope decides who can join (#3355), before a record or a connection is made. Fails closed.
-    const [outcome]: JoinOutcome[] = !(await groupProjectHost.inScope(project.id, agent.id).catch(() => false))
-      ? ['out_of_scope']
-      : await isMembershipManaged(project.id)
-        ? [await joinRecord(agent, project, callerId)]
-        : await connect(callerId, scope, [membership(agent, project)]);
-    if (granted) recordDispatcherControl({ tool: 'join_group_project', actorId: callerId, targets: [agent.id, project.id], outcome: outcome === 'created' || outcome === 'existing' ? 'ok' : 'refused' });
-    return text(membershipMessage(agent, project, outcome), outcome === 'invalid' || outcome === 'removed' || outcome === 'out_of_scope');
-  } catch (err) {
-    // telemetry-exempt: errorResult logs unexpected failures and returns them to the calling agent
-    return errorResult(granted ? 'join_group_project' : 'add_to_group_project', callerId, err, granted ? args : undefined);
-  }
+  const projectRef = granted ? requireString(args, 'project') : groupProjectRef(args);
+  const helperRef = requireString(args, granted ? 'agent' : 'helper');
+  const scope = await callerScope(callerId, granted);
+  const agent = resolveAgent(scope, helperRef, 'helper');
+  const project = await resolveGroupProject(callerId, projectRef, granted);
+  // Scope decides who can join (#3355), before a record or a connection is made. Fails closed.
+  const [outcome]: JoinOutcome[] = !(await groupProjectHost.inScope(project.id, agent.id).catch(() => false))
+    ? ['out_of_scope']
+    : await isMembershipManaged(project.id)
+      ? [await joinRecord(agent, project, callerId)]
+      : await connect(callerId, scope, [membership(agent, project)]);
+  if (granted) recordDispatcherControl({ tool: 'join_group_project', actorId: callerId, targets: [agent.id, project.id], outcome: outcome === 'created' || outcome === 'existing' ? 'ok' : 'refused' });
+  return text(membershipMessage(agent, project, outcome), outcome === 'invalid' || outcome === 'removed' || outcome === 'out_of_scope');
 }
 
 async function handleRemoveFromGroupProject(callerId: string, args: Record<string, unknown>, granted = false): Promise<McpToolResult> {
-  try {
-    const projectRef = granted ? requireString(args, 'project') : groupProjectRef(args);
-    const helperRef = requireString(args, granted ? 'agent' : 'helper');
-    const scope = await callerScope(callerId, granted);
-    const agent = resolveAgent(scope, helperRef, 'helper');
-    const project = await resolveGroupProject(callerId, projectRef, granted);
-    if (granted) {
-      const owned = (await readConnections(scope.projectPath)).some((c) => c.ownerId === callerId && c.agentId === agent.id && c.targetId === project.id && c.targetKind === 'group-project');
-      if (!owned && isMember(agent.id, project.id)) throw new ConnectionScopeError('You did not make that membership source.');
-    }
-    if (await isMembershipManaged(project.id)) {
-      if (!(await isGroupMember(project.id, agent.id))) return text(`${agent.name} is not in "${project.name}".`);
-      await excludeGroupMember(project.id, agent.id, { author: { agentId: callerId, label: callerId } });
-      return text(`${agent.name} left "${project.name}".`);
-    }
-    const { stored, outcomes: [outcome] } = await disconnect(callerId, scope, [{ agentId: agent.id, targetId: project.id }]);
-    if (granted) recordDispatcherControl({ tool: 'leave_group_project', actorId: callerId, targets: [agent.id, project.id], outcome: 'ok' });
-    if (outcome === 'unbound') return text(`${agent.name} left "${project.name}".`);
-    if (outcome === 'kept') {
-      return text(`${stored > 0 ? 'Removed the saved membership. ' : ''}${agent.name} is still in "${project.name}". ${STAYS_NOTE}`);
-    }
-    return text(stored > 0 ? `Removed the saved membership; ${agent.name} was not in "${project.name}".` : `${agent.name} is not in "${project.name}".`);
-  } catch (err) {
-    // telemetry-exempt: errorResult logs unexpected failures and returns them to the calling agent
-    return errorResult(granted ? 'leave_group_project' : 'remove_from_group_project', callerId, err, granted ? args : undefined);
+  const projectRef = granted ? requireString(args, 'project') : groupProjectRef(args);
+  const helperRef = requireString(args, granted ? 'agent' : 'helper');
+  const scope = await callerScope(callerId, granted);
+  const agent = resolveAgent(scope, helperRef, 'helper');
+  const project = await resolveGroupProject(callerId, projectRef, granted);
+  if (granted) {
+    const owned = (await readConnections(scope.projectPath)).some((c) => c.ownerId === callerId && c.agentId === agent.id && c.targetId === project.id && c.targetKind === 'group-project');
+    if (!owned && isMember(agent.id, project.id)) throw new ConnectionScopeError('You did not make that membership source.');
   }
+  if (await isMembershipManaged(project.id)) {
+    if (!(await isGroupMember(project.id, agent.id))) return text(`${agent.name} is not in "${project.name}".`);
+    await excludeGroupMember(project.id, agent.id, { author: { agentId: callerId, label: callerId } });
+    return text(`${agent.name} left "${project.name}".`);
+  }
+  const { stored, outcomes: [outcome] } = await disconnect(callerId, scope, [{ agentId: agent.id, targetId: project.id }]);
+  if (granted) recordDispatcherControl({ tool: 'leave_group_project', actorId: callerId, targets: [agent.id, project.id], outcome: 'ok' });
+  if (outcome === 'unbound') return text(`${agent.name} left "${project.name}".`);
+  if (outcome === 'kept') {
+    return text(`${stored > 0 ? 'Removed the saved membership. ' : ''}${agent.name} is still in "${project.name}". ${STAYS_NOTE}`);
+  }
+  return text(stored > 0 ? `Removed the saved membership; ${agent.name} was not in "${project.name}".` : `${agent.name} is not in "${project.name}".`);
 }
 
 function readPair(scope: CallerScope, args: Record<string, unknown>): { from: DurableAgentConfig; to: DurableAgentConfig; twoWay: boolean } {
@@ -488,65 +489,55 @@ async function manageRemote(callerId: string, scope: CallerScope, args: Record<s
 }
 
 async function handleConnectAgents(callerId: string, args: Record<string, unknown>): Promise<McpToolResult> {
-  try {
-    const scope = await callerScope(callerId, true);
-    if (isRemotePair(args)) return await manageRemote(callerId, scope, args, 'add');
-    const { from, to, twoWay } = readPair(scope, args);
-    const wires = [agentWire(scope, from, to), ...(twoWay ? [agentWire(scope, to, from)] : [])];
-    const allow = readAllow(args, 'allow');
-    const allowBack = readAllow(args, 'allow_back') ?? allow;
-    for (const [i, wire] of wires.entries()) {
-      const tools = i === 0 ? allow : allowBack;
-      if (!tools) continue;
-      assertResetGrant(callerId, scope, i === 0 ? to : from, tools);
-      if (getConnectionDirection({ agentId: wire.agentId }, { agentId: wire.targetId })
-        || bindingManager.getBindingsForAgent(wire.agentId).some((b) => b.targetId === wire.targetId)) {
-        throw new ConnectionScopeError('Tools are already saved or another source connects that direction. Connect without allow to keep them, then edit only a direction you own.');
-      }
+  const scope = await callerScope(callerId, true);
+  if (isRemotePair(args)) return await manageRemote(callerId, scope, args, 'add');
+  const { from, to, twoWay } = readPair(scope, args);
+  const wires = [agentWire(scope, from, to), ...(twoWay ? [agentWire(scope, to, from)] : [])];
+  const allow = readAllow(args, 'allow');
+  const allowBack = readAllow(args, 'allow_back') ?? allow;
+  for (const [i, wire] of wires.entries()) {
+    const tools = i === 0 ? allow : allowBack;
+    if (!tools) continue;
+    assertResetGrant(callerId, scope, i === 0 ? to : from, tools);
+    if (getConnectionDirection({ agentId: wire.agentId }, { agentId: wire.targetId })
+      || bindingManager.getBindingsForAgent(wire.agentId).some((b) => b.targetId === wire.targetId)) {
+      throw new ConnectionScopeError('Tools are already saved or another source connects that direction. Connect without allow to keep them, then edit only a direction you own.');
     }
-    const outcomes = await connect(callerId, scope, wires, [allow, allowBack]);
-    const lines = wires.map((w, i) => {
-      const label = `${w.agentName} → ${w.targetName}`;
-      if (outcomes[i] === 'created') return `Connected ${label}.`;
-      if (outcomes[i] === 'existing') return `${label} was already connected; the connection is now saved.`;
-      if (outcomes[i] === 'removed') return `The user removed this connection (${label}).`;
-      return `Could not connect ${label}.`;
-    });
-    recordDispatcherControl({ tool: 'connect_agents', actorId: callerId, targets: [from.id, to.id], outcome: outcomes.some((o) => o === 'invalid' || o === 'removed') ? 'refused' : 'ok' });
-    return text([...lines, ...wires.map((w) => JSON.stringify({ from: { agentId: w.agentId }, to: { agentId: w.targetId }, tools: readLocalDirectionTools(w.agentId, w.targetId) }))].join('\n'), outcomes.some((o) => o === 'invalid' || o === 'removed'));
-  } catch (err) {
-    // telemetry-exempt: errorResult logs unexpected failures and returns them to the calling agent
-    return errorResult('connect_agents', callerId, err, args);
   }
+  const outcomes = await connect(callerId, scope, wires, [allow, allowBack]);
+  const lines = wires.map((w, i) => {
+    const label = `${w.agentName} → ${w.targetName}`;
+    if (outcomes[i] === 'created') return `Connected ${label}.`;
+    if (outcomes[i] === 'existing') return `${label} was already connected; the connection is now saved.`;
+    if (outcomes[i] === 'removed') return `The user removed this connection (${label}).`;
+    return `Could not connect ${label}.`;
+  });
+  recordDispatcherControl({ tool: 'connect_agents', actorId: callerId, targets: [from.id, to.id], outcome: outcomes.some((o) => o === 'invalid' || o === 'removed') ? 'refused' : 'ok' });
+  return text([...lines, ...wires.map((w) => JSON.stringify({ from: { agentId: w.agentId }, to: { agentId: w.targetId }, tools: readLocalDirectionTools(w.agentId, w.targetId) }))].join('\n'), outcomes.some((o) => o === 'invalid' || o === 'removed'));
 }
 
 async function handleDisconnectAgents(callerId: string, args: Record<string, unknown>): Promise<McpToolResult> {
-  try {
-    if (Object.keys(args).some((key) => !['from', 'to', 'twoWay', 'two_way'].includes(key))) {
-      throw new McpArgError('Unknown disconnect_agents argument. Only from, to, twoWay and two_way are accepted.');
-    }
-    const scope = await callerScope(callerId, true);
-    if (isRemotePair(args)) return await manageRemote(callerId, scope, args, 'remove');
-    const { from, to, twoWay } = readPair(scope, args);
-    const pairs = [{ agentId: from.id, targetId: to.id, label: `${from.name} → ${to.name}` }];
-    if (twoWay) pairs.push({ agentId: to.id, targetId: from.id, label: `${to.name} → ${from.name}` });
-    const owned = (await readConnections(scope.projectPath)).filter((c) => c.ownerId === callerId);
-    if (pairs.some((p) => bindingManager.getBindingsForAgent(p.agentId).some((b) => b.targetId === p.targetId)
-      && !owned.some((c) => c.agentId === p.agentId && c.targetId === p.targetId))) {
-      throw new ConnectionScopeError('You did not make that connection source. Canvas, user, helper and other agents’ sources cannot be removed here.');
-    }
-    const { outcomes } = await disconnect(callerId, scope, pairs);
-    recordDispatcherControl({ tool: 'disconnect_agents', actorId: callerId, targets: [from.id, to.id], outcome: 'ok' });
-    const lines = pairs.map((p, i) => {
-      if (outcomes[i] === 'unbound') return `Disconnected ${p.label}.`;
-      if (outcomes[i] === 'kept') return `${p.label}: removed the saved connection. ${STAYS_NOTE}`;
-      return `${p.label} was not connected.`;
-    });
-    return text(lines.join('\n'));
-  } catch (err) {
-    // telemetry-exempt: errorResult logs unexpected failures and returns them to the calling agent
-    return errorResult('disconnect_agents', callerId, err, args);
+  if (Object.keys(args).some((key) => !['from', 'to', 'twoWay', 'two_way'].includes(key))) {
+    throw new McpArgError('Unknown disconnect_agents argument. Only from, to, twoWay and two_way are accepted.');
   }
+  const scope = await callerScope(callerId, true);
+  if (isRemotePair(args)) return await manageRemote(callerId, scope, args, 'remove');
+  const { from, to, twoWay } = readPair(scope, args);
+  const pairs = [{ agentId: from.id, targetId: to.id, label: `${from.name} → ${to.name}` }];
+  if (twoWay) pairs.push({ agentId: to.id, targetId: from.id, label: `${to.name} → ${from.name}` });
+  const owned = (await readConnections(scope.projectPath)).filter((c) => c.ownerId === callerId);
+  if (pairs.some((p) => bindingManager.getBindingsForAgent(p.agentId).some((b) => b.targetId === p.targetId)
+    && !owned.some((c) => c.agentId === p.agentId && c.targetId === p.targetId))) {
+    throw new ConnectionScopeError('You did not make that connection source. Canvas, user, helper and other agents’ sources cannot be removed here.');
+  }
+  const { outcomes } = await disconnect(callerId, scope, pairs);
+  recordDispatcherControl({ tool: 'disconnect_agents', actorId: callerId, targets: [from.id, to.id], outcome: 'ok' });
+  const lines = pairs.map((p, i) => {
+    if (outcomes[i] === 'unbound') return `Disconnected ${p.label}.`;
+    if (outcomes[i] === 'kept') return `${p.label}: removed the saved connection. ${STAYS_NOTE}`;
+    return `${p.label} was not connected.`;
+  });
+  return text(lines.join('\n'));
 }
 
 function readAllow(args: Record<string, unknown>, key: string): string[] | undefined {
@@ -632,78 +623,77 @@ async function handleSetConnectionTools(callerId: string, args: Record<string, u
   }
 }
 
+/** What a saved direction with another computer says of itself. */
+function networkDirection(d: ReturnType<typeof listAllConnectionDirections>[number]) {
+  const makers = activeAgentLinks(d);
+  return {
+    from: d.from, to: d.to, target_kind: 'agent' as const,
+    sources: [...(d.link ? ['network-connections'] : []), ...(d.cardLink ? ['connections-card'] : []), ...(makers.length ? ['network-agent-connections'] : [])],
+    ...(makers[0] && { made_by_agent: makers[0].agentId, made_by_machine: makers[0].machineId }),
+    tools: networkDirectionTools(d.disabledTools),
+  };
+}
+
 async function handleListConnections(callerId: string, args: Record<string, unknown>): Promise<McpToolResult> {
-  try {
-    const scope = await callerScope(callerId, true);
-    if (typeof args.agent === 'string' && connectionEnd(args.agent).machineId) {
-      const target = connectionEnd(args.agent);
-      if (!isNetworkComputer(target.machineId!)) throw new ConnectionScopeError('That computer is not in this Annex Network.');
-      const same = (end: typeof target) => end.agentId === target.agentId && end.machineId === target.machineId;
-      const connections = listAllConnectionDirections((d) => (same(d.from) || same(d.to)) && (!!d.link || !!d.cardLink || !!activeAgentLinks(d).length)).map((d) => {
-        const makers = activeAgentLinks(d);
-        const owner = makers.find((l) => l.agentId === callerId && l.machineId === annexIdentity.getIdentity()?.fingerprint?.toLowerCase());
-        const covered = [d.from, d.to].every((end) => {
-          if (end.machineId) return holdsGrant(callerId, 'connection.manage', { kind: 'agent', relations: bindingManager.getBindingsForAgent(callerId).some((b) => b.targetId === bindingTargetOf(end)) ? ['connected'] : [] });
-          const local = scope.agents.find((a) => a.id === end.agentId);
-          return !!local && holdsGrant(callerId, 'connection.manage', agentGrantTarget(callerId, scope, local));
-        });
-        return { from: d.from, to: d.to, target_kind: 'agent', sources: [...(d.link ? ['network-connections'] : []), ...(d.cardLink ? ['connections-card'] : []), ...(makers.length ? ['network-agent-connections'] : [])],
-          ...(makers[0] && { made_by_agent: makers[0].agentId, made_by_machine: makers[0].machineId }),
-          tools: { allowed: CONNECTION_SWITCHES.filter((s) => !d.disabledTools.includes(s.tool)).map((s) => s.tool), disabled: CONNECTION_SWITCHES.filter((s) => d.disabledTools.includes(s.tool)).map((s) => s.tool) },
-          may_change: !!owner && makers.length === 1 && !d.link && !d.cardLink && d.setByAgent === callerId && (!d.from.machineId || d.agentToolsProtected === false) && covered };
-      });
-      return text(JSON.stringify({ connections, unreadable: [] }));
-    }
-    const agent = args.agent === undefined ? scope.caller : resolveAgent(scope, requireString(args, 'agent'), 'agent');
-    const stored = await readConnections(scope.projectPath);
-    const owned = stored.filter((c) => c.ownerId === callerId);
-    const { bySource, failed } = await collectSourcesByPair();
-    const bindings = bindingManager.getAllBindings().filter((b) => b.agentId === agent.id || (b.targetKind === 'agent' && b.targetId === agent.id));
-    const connections = bindings.map((b) => {
-      const key = `${b.agentId}\u0000${b.targetId}`;
-      const sources = [...bySource].filter(([, keys]) => keys.has(key)).map(([id]) => id);
-      const managedEnds = [b.agentId, b.targetId].map((id) => scope.agents.find((a) => a.id === id));
-      const creator = stored.find((c) => c.agentId === b.agentId && c.targetId === b.targetId)?.ownerId;
-      const from = connectionEnd(b.agentId);
-      const to = connectionEnd(b.targetId);
-      const direction = b.targetKind === 'agent' ? getConnectionDirection(from, to) : undefined;
-      const makers = activeAgentLinks(direction);
-      const disabled = direction?.disabledTools ?? b.disabledTools ?? [];
-      const tools = from.machineId || to.machineId
-        ? {
-          allowed: CONNECTION_SWITCHES.filter((s) => !disabled.includes(s.tool)).map((s) => s.tool),
-          disabled: CONNECTION_SWITCHES.filter((s) => disabled.includes(s.tool)).map((s) => s.tool),
-        }
-        : readLocalDirectionTools(b.agentId, b.targetId);
-      return {
-        from, to, target_kind: b.targetKind, sources,
-        ...((creator || makers[0]) && { made_by_agent: creator ?? makers[0].agentId }),
-        ...(makers[0] && { made_by_machine: makers[0].machineId }),
-        ...(b.targetKind === 'agent' && { tools }),
-        may_change: !!(to.machineId && makers.length === 1 && makers[0].agentId === callerId && makers[0].machineId === annexIdentity.getIdentity()?.fingerprint?.toLowerCase() && !direction.link && !direction.cardLink && direction.setByAgent === callerId && holdsGrant(callerId, 'connection.manage', remoteGrantTarget(callerId, to)) && managedEnds[0] && holdsGrant(callerId, 'connection.manage', agentGrantTarget(callerId, scope, managedEnds[0]))) || b.targetKind === 'agent' && failed.length === 0 && direction?.setByAgent === callerId && !direction.link && !direction.cardLink
-          && managedEnds.every((end) => end && holdsGrant(callerId, 'connection.manage', agentGrantTarget(callerId, scope, end)))
-          && sources.length === 1 && sources[0] === ORCHESTRATOR_CONNECTION_SOURCE_ID
-          && owned.some((c) => c.agentId === b.agentId && c.targetId === b.targetId),
-      };
-    });
-    // The incoming network direction is held by the remote sender, so it has no local binding.
-    for (const d of listAllConnectionDirections((x) => !!x.from.machineId && !x.to.machineId && x.to.agentId === agent.id && (!!x.link || !!x.cardLink || !!activeAgentLinks(x).length))) {
+  const scope = await callerScope(callerId, true);
+  if (typeof args.agent === 'string' && connectionEnd(args.agent).machineId) {
+    const target = connectionEnd(args.agent);
+    if (!isNetworkComputer(target.machineId!)) throw new ConnectionScopeError('That computer is not in this Annex Network.');
+    const same = (end: typeof target) => end.agentId === target.agentId && end.machineId === target.machineId;
+    const connections = listAllConnectionDirections((d) => (same(d.from) || same(d.to)) && (!!d.link || !!d.cardLink || !!activeAgentLinks(d).length)).map((d) => {
       const makers = activeAgentLinks(d);
-      const ownedLink = makers.find((l) => l.agentId === callerId && l.machineId === annexIdentity.getIdentity()?.fingerprint?.toLowerCase());
-      connections.push({
-        from: d.from, to: d.to, target_kind: 'agent', sources: [...(d.link ? ['network-connections'] : []), ...(d.cardLink ? ['connections-card'] : []), ...(makers.length ? ['network-agent-connections'] : [])],
-        ...(makers[0] && { made_by_agent: makers[0].agentId, made_by_machine: makers[0].machineId }),
-        tools: { allowed: CONNECTION_SWITCHES.filter((s) => !d.disabledTools.includes(s.tool)).map((s) => s.tool), disabled: CONNECTION_SWITCHES.filter((s) => d.disabledTools.includes(s.tool)).map((s) => s.tool) },
-        may_change: !!ownedLink && !d.link && !d.cardLink && makers.length === 1 && d.setByAgent === callerId && d.agentToolsProtected === false
-          && holdsGrant(callerId, 'connection.manage', remoteGrantTarget(callerId, d.from))
-          && holdsGrant(callerId, 'connection.manage', agentGrantTarget(callerId, scope, agent)),
+      const owner = makers.find((l) => l.agentId === callerId && l.machineId === annexIdentity.getIdentity()?.fingerprint?.toLowerCase());
+      const covered = [d.from, d.to].every((end) => {
+        if (end.machineId) return holdsGrant(callerId, 'connection.manage', { kind: 'agent', relations: bindingManager.getBindingsForAgent(callerId).some((b) => b.targetId === bindingTargetOf(end)) ? ['connected'] : [] });
+        const local = scope.agents.find((a) => a.id === end.agentId);
+        return !!local && holdsGrant(callerId, 'connection.manage', agentGrantTarget(callerId, scope, local));
       });
-    }
-    return text(JSON.stringify({ connections, unreadable: failed }));
-  } catch (err) {
-    // telemetry-exempt: unexpected failures are logged and surfaced by errorResult
-    return errorResult('list_connections', callerId, err);
+      return { ...networkDirection(d),
+        may_change: !!owner && makers.length === 1 && !d.link && !d.cardLink && d.setByAgent === callerId && (!d.from.machineId || d.agentToolsProtected === false) && covered };
+    });
+    return text(JSON.stringify({ connections, unreadable: [] }));
   }
+  const agent = args.agent === undefined ? scope.caller : resolveAgent(scope, requireString(args, 'agent'), 'agent');
+  const stored = await readConnections(scope.projectPath);
+  const owned = stored.filter((c) => c.ownerId === callerId);
+  const { bySource, failed } = await collectSourcesByPair();
+  const bindings = bindingManager.getAllBindings().filter((b) => b.agentId === agent.id || (b.targetKind === 'agent' && b.targetId === agent.id));
+  const connections = bindings.map((b) => {
+    const key = `${b.agentId}\u0000${b.targetId}`;
+    const sources = [...bySource].filter(([, keys]) => keys.has(key)).map(([id]) => id);
+    const managedEnds = [b.agentId, b.targetId].map((id) => scope.agents.find((a) => a.id === id));
+    const creator = stored.find((c) => c.agentId === b.agentId && c.targetId === b.targetId)?.ownerId;
+    const from = connectionEnd(b.agentId);
+    const to = connectionEnd(b.targetId);
+    const direction = b.targetKind === 'agent' ? getConnectionDirection(from, to) : undefined;
+    const makers = activeAgentLinks(direction);
+    const disabled = direction?.disabledTools ?? b.disabledTools ?? [];
+    const tools = from.machineId || to.machineId
+      ? networkDirectionTools(disabled)
+      : readLocalDirectionTools(b.agentId, b.targetId);
+    return {
+      from, to, target_kind: b.targetKind, sources,
+      ...((creator || makers[0]) && { made_by_agent: creator ?? makers[0].agentId }),
+      ...(makers[0] && { made_by_machine: makers[0].machineId }),
+      ...(b.targetKind === 'agent' && { tools }),
+      may_change: !!(to.machineId && makers.length === 1 && makers[0].agentId === callerId && makers[0].machineId === annexIdentity.getIdentity()?.fingerprint?.toLowerCase() && !direction.link && !direction.cardLink && direction.setByAgent === callerId && holdsGrant(callerId, 'connection.manage', remoteGrantTarget(callerId, to)) && managedEnds[0] && holdsGrant(callerId, 'connection.manage', agentGrantTarget(callerId, scope, managedEnds[0]))) || b.targetKind === 'agent' && failed.length === 0 && direction?.setByAgent === callerId && !direction.link && !direction.cardLink
+        && managedEnds.every((end) => end && holdsGrant(callerId, 'connection.manage', agentGrantTarget(callerId, scope, end)))
+        && sources.length === 1 && sources[0] === ORCHESTRATOR_CONNECTION_SOURCE_ID
+        && owned.some((c) => c.agentId === b.agentId && c.targetId === b.targetId),
+    };
+  });
+  // The incoming network direction is held by the remote sender, so it has no local binding.
+  for (const d of listAllConnectionDirections((x) => !!x.from.machineId && !x.to.machineId && x.to.agentId === agent.id && (!!x.link || !!x.cardLink || !!activeAgentLinks(x).length))) {
+    const makers = activeAgentLinks(d);
+    const ownedLink = makers.find((l) => l.agentId === callerId && l.machineId === annexIdentity.getIdentity()?.fingerprint?.toLowerCase());
+    connections.push({
+      ...networkDirection(d),
+      may_change: !!ownedLink && !d.link && !d.cardLink && makers.length === 1 && d.setByAgent === callerId && d.agentToolsProtected === false
+        && holdsGrant(callerId, 'connection.manage', remoteGrantTarget(callerId, d.from))
+        && holdsGrant(callerId, 'connection.manage', agentGrantTarget(callerId, scope, agent)),
+    });
+  }
+  return text(JSON.stringify({ connections, unreadable: failed }));
 }
 
 const AGENT_REF = 'An agent name or id: you or one of your helpers.';
@@ -712,104 +702,86 @@ const PROJECT_REF = 'A group project name or id: one you created with create_gro
 
 /** Register the orchestrator connection tools. */
 export function registerConnectionTools(): void {
-  const options = { group: 'orchestration' as const };
   const connectionOptions = { group: 'connections' as const };
 
-  registerGroupProjectManagementTools(handleCreateGroupProject);
+  registerGroupProjectManagementTools(answered('create_group_project', handleCreateGroupProject, false));
 
+  const helperMembershipOptions: ToolRegistrationOptions = {
+    group: 'orchestration', grant: { actions: ['connection.manage'], target: 'agent_arg', from: { args: ['helper'], names: 'self_and_helpers' } },
+  };
+  const helperMembershipSchema: McpToolDefinition['inputSchema'] = objectSchema({
+    group_project: stringField(PROJECT_REF),
+    project: stringField('Legacy alias for group_project.'),
+    helper: stringField(AGENT_REF),
+  }, ['helper']);
   registerGlobalTool('add_to_group_project', {
     description: 'Add you or one of your helpers to a group project. Supply group_project, or its legacy alias project. The membership is saved and comes back when Clubhouse restarts.',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        group_project: { type: 'string', description: PROJECT_REF },
-        project: { type: 'string', description: 'Legacy alias for group_project.' },
-        helper: { type: 'string', description: AGENT_REF },
-      },
-      required: ['helper'],
-    },
-  }, handleAddToGroupProject, { ...options, grant: { actions: ['connection.manage'], target: 'agent_arg', from: { args: ['helper'], names: 'self_and_helpers' } } });
+    inputSchema: helperMembershipSchema,
+  }, answered('add_to_group_project', (caller, args) => handleAddToGroupProject(caller, args), false), helperMembershipOptions);
 
   registerGlobalTool('remove_from_group_project', {
     description: 'Exclude you or one of your helpers from a group project. Supply group_project, or its legacy alias project. The group project membership is updated.',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        group_project: { type: 'string', description: PROJECT_REF },
-        project: { type: 'string', description: 'Legacy alias for group_project.' },
-        helper: { type: 'string', description: AGENT_REF },
-      },
-      required: ['helper'],
-    },
-  }, handleRemoveFromGroupProject, { ...options, grant: { actions: ['connection.manage'], target: 'agent_arg', from: { args: ['helper'], names: 'self_and_helpers' } } });
+    inputSchema: helperMembershipSchema,
+  }, answered('remove_from_group_project', (caller, args) => handleRemoveFromGroupProject(caller, args), false), helperMembershipOptions);
 
   const membershipGrant = [
     { actions: ['connection.manage'] as const, target: 'agent_arg' as const, strictTargets: true, from: { args: ['agent'], names: 'registered' as const } },
     { actions: ['connection.manage'] as const, target: 'group_project_arg' as const, from: { args: ['project'] } },
   ];
-  const membershipSchema = { type: 'object' as const, properties: {
-    project: { type: 'string', description: 'Group project name or id.' },
-    agent: { type: 'string', description: 'A local durable agent or Dispatcher id or unique name.' },
-  }, required: ['project', 'agent'] };
+  const membershipSchema = objectSchema({
+    project: stringField('Group project name or id.'),
+    agent: stringField('A local durable agent or Dispatcher id or unique name.'),
+  }, ['project', 'agent']);
   registerGlobalTool('join_group_project', {
     description: 'Add an agent you may manage to a group project you may manage.', inputSchema: membershipSchema,
-  }, (caller, args) => handleAddToGroupProject(caller, args, true), { ...connectionOptions, grant: membershipGrant });
+  }, answered('join_group_project', (caller, args) => handleAddToGroupProject(caller, args, true)), { ...connectionOptions, grant: membershipGrant });
   registerGlobalTool('leave_group_project', {
     description: 'Remove a membership source you made for an agent and group project you may manage.', inputSchema: membershipSchema,
-  }, (caller, args) => handleRemoveFromGroupProject(caller, args, true), { ...connectionOptions, grant: membershipGrant });
+  }, answered('leave_group_project', (caller, args) => handleRemoveFromGroupProject(caller, args, true)), { ...connectionOptions, grant: membershipGrant });
 
+  const pairOptions: ToolRegistrationOptions = {
+    ...connectionOptions, grant: { actions: ['connection.manage'], target: 'agent_arg', allowRemote: true, from: { args: ['from', 'to'], names: 'registered' } },
+  };
   registerGlobalTool('connect_agents', {
     description:
       'Connect two agents covered by your connection.manage grants. ' +
       'New directions allow status, output, reachability, messages, files and wake; clear and compact stay off. ' +
       'Set twoWay to connect both directions. Each direction is saved and read back; existing switches are kept.',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        from: { type: 'string', description: CONNECTION_AGENT_REF },
-        to: { type: 'string', description: CONNECTION_AGENT_REF },
-        twoWay: { type: 'boolean', description: 'Also connect `to` back to `from`. Default false.' },
-        allow: { type: 'array', items: { type: 'string', enum: CONNECTION_SWITCHES.map((s) => s.tool) }, description: 'Optional tools to allow on a new outgoing direction. Reset tools require your agent.reset grant on the receiver.' },
-        allow_back: { type: 'array', items: { type: 'string', enum: CONNECTION_SWITCHES.map((s) => s.tool) }, description: 'Optional tools for the reverse direction; defaults to allow when given.' },
-      },
-      required: ['from', 'to'],
-    },
-  }, handleConnectAgents, { ...connectionOptions, grant: { actions: ['connection.manage'], target: 'agent_arg', allowRemote: true, from: { args: ['from', 'to'], names: 'registered' } } });
+    inputSchema: objectSchema({
+      from: stringField(CONNECTION_AGENT_REF),
+      to: stringField(CONNECTION_AGENT_REF),
+      twoWay: booleanField('Also connect `to` back to `from`. Default false.'),
+      allow: { type: 'array', items: { type: 'string', enum: CONNECTION_SWITCHES.map((s) => s.tool) }, description: 'Optional tools to allow on a new outgoing direction. Reset tools require your agent.reset grant on the receiver.' },
+      allow_back: { type: 'array', items: { type: 'string', enum: CONNECTION_SWITCHES.map((s) => s.tool) }, description: 'Optional tools for the reverse direction; defaults to allow when given.' },
+    }, ['from', 'to']),
+  }, answered('connect_agents', handleConnectAgents), pairOptions);
 
   registerGlobalTool('disconnect_agents', {
     description:
       'Remove a connection made with connect_agents. Set twoWay to remove both directions. ' +
       'Connections drawn on the canvas, and the connection between you and your helpers, stay.',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        from: { type: 'string', description: CONNECTION_AGENT_REF },
-        to: { type: 'string', description: CONNECTION_AGENT_REF },
-        twoWay: { type: 'boolean', description: 'Also remove `to` → `from`. Default false.' },
-        two_way: { type: 'boolean', description: 'Compatibility spelling of twoWay.' },
-      },
-      required: ['from', 'to'],
-    },
-  }, handleDisconnectAgents, { ...connectionOptions, grant: { actions: ['connection.manage'], target: 'agent_arg', allowRemote: true, from: { args: ['from', 'to'], names: 'registered' } } });
+    inputSchema: objectSchema({
+      from: stringField(CONNECTION_AGENT_REF),
+      to: stringField(CONNECTION_AGENT_REF),
+      twoWay: booleanField('Also remove `to` → `from`. Default false.'),
+      two_way: booleanField('Compatibility spelling of twoWay.'),
+    }, ['from', 'to']),
+  }, answered('disconnect_agents', handleDisconnectAgents), pairOptions);
 
   registerGlobalTool('set_connection_tools', {
     description: 'Set one direction of a connection you made. Other sources and directions stay unchanged. Returns saved switches. Reset tools require your agent.reset grant on the receiver. Dispatcher-owned connections keep their existing ownership rules.',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        from: { type: 'string', description: CONNECTION_AGENT_REF },
-        to: { type: 'string', description: CONNECTION_AGENT_REF },
-        allow: { type: 'array', items: { type: 'string', enum: CONNECTION_SWITCHES.map((s) => s.tool) } },
-        twoWay: { type: 'boolean', description: 'Also set the reverse direction. Default false.' },
-        two_way: { type: 'boolean', description: 'Compatibility spelling of twoWay for Dispatcher connections.' },
-        allow_back: { type: 'array', items: { type: 'string', enum: CONNECTION_SWITCHES.map((s) => s.tool) } },
-      },
-      required: ['from', 'to', 'allow'],
-    },
-  }, handleSetConnectionTools, { ...connectionOptions, grant: { actions: ['connection.manage'], target: 'agent_arg', allowRemote: true, from: { args: ['from', 'to'], names: 'registered' } } });
+    inputSchema: objectSchema({
+      from: stringField(CONNECTION_AGENT_REF),
+      to: stringField(CONNECTION_AGENT_REF),
+      allow: { type: 'array', items: { type: 'string', enum: CONNECTION_SWITCHES.map((s) => s.tool) } },
+      twoWay: booleanField('Also set the reverse direction. Default false.'),
+      two_way: booleanField('Compatibility spelling of twoWay for Dispatcher connections.'),
+      allow_back: { type: 'array', items: { type: 'string', enum: CONNECTION_SWITCHES.map((s) => s.tool) } },
+    }, ['from', 'to', 'allow']),
+  }, handleSetConnectionTools, pairOptions);
 
   registerGlobalTool('list_connections', {
     description: 'View saved connections, sources, switches and whether you may change each direction. Follows connection.manage until connection.read is set. Leave agent out or pass your exact id to view your own without asking by default. Saved choices still apply. Where the default would ask first, skipping that also needs agent.read on yourself to be allowed. Names and addresses keep their existing checks. Changes need connection.manage.',
-    inputSchema: { type: 'object', properties: { agent: { type: 'string', description: 'Leave out or pass your exact own id to read your connections without asking by default; saved choices still apply. Where the default would ask first, skipping that also needs agent.read on yourself to be allowed. Your own name is checked like any other name. Another agent id or unique name, or an agentId@machine network address, needs connection.read (which follows connection.manage until set) on it.' } } },
-  }, handleListConnections, { ...connectionOptions, group: 'connectionReads', grant: { actions: ['connection.read'], target: 'agent_arg', allowRemote: true, from: { args: ['agent'], names: 'registered', missing: 'caller' } } });
+    inputSchema: objectSchema({ agent: stringField('Leave out or pass your exact own id to read your connections without asking by default; saved choices still apply. Where the default would ask first, skipping that also needs agent.read on yourself to be allowed. Your own name is checked like any other name. Another agent id or unique name, or an agentId@machine network address, needs connection.read (which follows connection.manage until set) on it.') }),
+  }, answered('list_connections', handleListConnections, false), { group: 'connectionReads', grant: { actions: ['connection.read'], target: 'agent_arg', allowRemote: true, from: { args: ['agent'], names: 'registered', missing: 'caller' } } });
 }

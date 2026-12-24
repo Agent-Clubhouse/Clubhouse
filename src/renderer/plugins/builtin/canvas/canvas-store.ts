@@ -3,12 +3,12 @@ import { create, StoreApi, UseBoundStore } from 'zustand';
 import type { ScopedStorage } from '../../../../shared/plugin-types';
 import { generateCanvasName } from '../../../../shared/name-generator';
 import { rendererLog } from '../../renderer-logger';
-import type { CanvasView, CanvasViewType, CanvasInstance, CanvasInstanceData, AgentCanvasView, ZoneCanvasView, Position, Size, Viewport } from './canvas-types';
+import type { CanvasView, CanvasViewType, CanvasInstance, CanvasInstanceData, ZoneCanvasView, Position, Size, Viewport } from './canvas-types';
 import type { CanvasWidgetMetadata, CanvasWidgetFilter, CanvasWidgetHandle } from '../../../../shared/plugin-types';
 import { useMcpBindingStore, type McpBindingEntry } from '../../../stores/mcpBindingStore';
 import { MCP_UNBIND_CANVAS_CLEANUP } from '../../../../shared/mcp-unbind';
-import { connectionKey, connectionKeysForViews, findBindingsForView } from './canvas-bindings';
-import { generateZoneWireId, type ZoneWireDefinition } from './zone-wire-store';
+import { connectionKey, connectionKeysForViews, findBindingsForView, isShellTerminalView, wireEndId, wireRecord } from './canvas-bindings';
+import { generateZoneWireId, zoneWireRecord, type ZoneWireDefinition } from './zone-wire-store';
 import { withCanvasPersistenceTimeout } from './canvas-persistence-timeout';
 import { persist } from '../../../telemetry/persist';
 import { ATTR, tel } from '../../../telemetry';
@@ -31,7 +31,6 @@ import {
   findAgentCard,
   updateViewPosition as updateViewPosOp,
   updateViewSize as updateViewSizeOp,
-  updateViewTitle as updateViewTitleOp,
   bringToFront as bringToFrontOp,
   clampViewport,
   clampPosition,
@@ -48,7 +47,7 @@ import { errorText } from '../../../../shared/error-text';
 // reparenting, snapshot replacement and component unmount must retain shells.
 // Undoing a canvas deletion restores the board, not these sessions.
 function closeRemovedTerminal(view: CanvasView, projectId?: string): void {
-  if (view.type !== 'plugin' || view.pluginWidgetType !== 'plugin:terminal:shell') return;
+  if (!isShellTerminalView(view)) return;
   const ownerProjectId = (view.metadata.projectId as string | undefined) ?? projectId;
   const sessionId = `canvas-widget-terminal:${view.id}`;
   let close: Promise<void>;
@@ -126,9 +125,6 @@ export interface CanvasState {
 
   // Canvas tab management
   addCanvas: () => string;
-  insertCanvas: (canvas: CanvasInstance) => void;
-  /** Load existing canvases from storage (if not loaded), insert a new canvas, and persist immediately. */
-  loadAndInsertCanvas: (canvas: CanvasInstance, storage: ScopedStorage) => Promise<void>;
   removeCanvas: (canvasId: string) => void;
   /**
    * Delete a canvas with everything on it: unbind the live connections of its
@@ -158,10 +154,8 @@ export interface CanvasState {
   removeView: (viewId: string) => void;
   moveView: (viewId: string, position: Position) => void;
   resizeView: (viewId: string, size: Size) => void;
-  renameView: (viewId: string, title: string) => void;
   focusView: (viewId: string) => void;
   updateView: (viewId: string, updates: Partial<CanvasView>) => void;
-  updateViewMetadata: (viewId: string, metadataUpdates: CanvasWidgetMetadata) => void;
   queryViews: (filter?: CanvasWidgetFilter) => CanvasWidgetHandle[];
 
   // Zone operations
@@ -294,18 +288,7 @@ function updateActiveCanvas(state: CanvasState, updater: (canvas: CanvasInstance
     if (c.id !== state.activeCanvasId) return c;
     return { ...c, ...updater(c) };
   });
-  const active = canvases.find((c) => c.id === state.activeCanvasId)!;
-  return {
-    canvases,
-    views: active.views,
-    viewport: active.viewport,
-    zoomedViewId: active.zoomedViewId,
-    selectedViewId: active.selectedViewId,
-    minimapAutoHide: active.minimapAutoHide,
-    elkAlgorithm: active.elkAlgorithm,
-    elkDirection: active.elkDirection,
-    layoutCenterId: active.layoutCenterId,
-  };
+  return { canvases, ...syncDerivedState(canvases, state.activeCanvasId) };
 }
 
 function syncDerivedState(canvases: CanvasInstance[], activeCanvasId: string): Pick<CanvasState, 'views' | 'viewport' | 'zoomedViewId' | 'selectedViewId' | 'minimapAutoHide' | 'elkAlgorithm' | 'elkDirection' | 'layoutCenterId'> {
@@ -378,19 +361,8 @@ function normalizeCanvasInstance(
     rendererLog('canvas', 'error', `Skipped malformed canvas instance on ${options.source}`, {
       meta: { id: s?.id, error: err instanceof Error ? err.message : String(err) },
     });
-    return {
-      id: s?.id ?? generateCanvasId(),
-      name: s?.name ?? generateCanvasName(),
-      views: [],
-      viewport: { panX: 0, panY: 0, zoom: 1 },
-      nextZIndex: 0,
-      zoomedViewId: null,
-      selectedViewId: null,
-      minimapAutoHide: true,
-      elkAlgorithm: 'layered',
-      elkDirection: 'RIGHT',
-      layoutCenterId: null,
-    };
+    const empty = createCanvasInstance();
+    return { ...empty, id: s?.id ?? empty.id, name: s?.name ?? empty.name };
   }
 }
 
@@ -438,10 +410,8 @@ export function createCanvasStore(projectId?: string): UseBoundStore<StoreApi<Ca
   });
   let _loadGeneration = 0;
   let _wiresLoading: number | undefined;
-  let _wiresOrigin: 'local' | 'remote' | null = null;
-  let _zoneWiresOrigin: 'local' | 'remote' | null = null;
 
-  // Persistence gates, set by loadCanvas/loadWires. Autosave fires shortly
+  // Persistence gates (`canvasPersist`), set by loadCanvas/loadWires. Autosave fires shortly
   // after hydration regardless of user edits, and each save rewrites the
   // primary AND the backup — so if hydration produced the wrong state, every
   // recovery copy is lost. Saves are only allowed once hydration has shown
@@ -454,10 +424,22 @@ export function createCanvasStore(projectId?: string): UseBoundStore<StoreApi<Ca
   //                      a recovery key before the first write replaces it.
   //  - 'ok':             clean hydration.
   type CanvasPersist = 'blocked' | 'verify-empty' | 'snapshot-first' | 'ok';
-  let _canvasPersist: CanvasPersist = 'blocked';
-  let _recoverySnapshot: unknown;
-  // Last observed local disk contents, updated after each successful write.
-  let _diskBaseline = new Map<string, string>();
+  type WireOrigin = 'local' | 'remote' | null;
+  type WirePersistBlock = 'remote' | 'local-unreadable' | null;
+  let _guards = {
+    canvasPersist: 'blocked' as CanvasPersist,
+    recoverySnapshot: undefined as unknown,
+    wiresOrigin: null as WireOrigin,
+    zoneWiresOrigin: null as WireOrigin,
+    wiresPersistBlocked: null as WirePersistBlock,
+    zoneWiresPersistBlocked: null as WirePersistBlock,
+    // Compare wire content so no-op edits do not turn hydration's empty list
+    // into a failed save. Never persist over data we could not read.
+    unreadableWiresBaseline: undefined as string | undefined,
+    unreadableZoneWiresBaseline: undefined as string | undefined,
+    // Last observed local disk contents, updated after each successful write.
+    diskBaseline: new Map<string, string>(),
+  };
   let _restoredBaseline: Map<string, string> | undefined;
   let _checkingRestore: { generation: number; promise: Promise<boolean> } | undefined;
   const verifyRestoredDisk = async (storage: ScopedStorage): Promise<boolean> => {
@@ -472,8 +454,8 @@ export function createCanvasStore(projectId?: string): UseBoundStore<StoreApi<Ca
       const changed = DISK_CONTENT_KEYS.some((key, index) => baseline.get(key) !== diskFingerprint(values[index]));
       if (changed) {
         const state = store.getState();
-        const localWires = _wiresOrigin === 'local' ? state.wireDefinitions : [];
-        const localZoneWires = _zoneWiresOrigin === 'local' ? state.zoneWireDefinitions : [];
+        const localWires = _guards.wiresOrigin === 'local' ? state.wireDefinitions : [];
+        const localZoneWires = _guards.zoneWiresOrigin === 'local' ? state.zoneWireDefinitions : [];
         // Use an independent versioned bundle, never an active or automatic
         // recovery key. A fresh UUID avoids replacing any previous copy.
         const key = `${STORAGE_KEY_UNSAVED_COPY_PREFIX}${Date.now()}-${crypto.randomUUID()}`;
@@ -490,8 +472,8 @@ export function createCanvasStore(projectId?: string): UseBoundStore<StoreApi<Ca
         rendererLog('canvas', 'info', 'Kept unsaved canvas recovery copy', { meta: { key } });
         _restoredBaseline = undefined;
         // Keep all retained wires closed while the newer disk version loads.
-        _wiresPersistBlocked = 'remote';
-        _zoneWiresPersistBlocked = 'remote';
+        _guards.wiresPersistBlocked = 'remote';
+        _guards.zoneWiresPersistBlocked = 'remote';
         const backupChanged = baseline.get(STORAGE_KEY_INSTANCES_BACKUP) !== diskFingerprint(values[1]);
         const loading = state.loadCanvas(storage, backupChanged ? 'backup' : undefined);
         const localGeneration = _loadGeneration;
@@ -513,42 +495,22 @@ export function createCanvasStore(projectId?: string): UseBoundStore<StoreApi<Ca
     _checkingRestore = { generation, promise: checking };
     return checking;
   };
-  type WirePersistBlock = 'remote' | 'local-unreadable' | null;
-  let _zoneWiresPersistBlocked: WirePersistBlock = null;
-  let _wiresPersistBlocked: WirePersistBlock = null;
-  // Compare wire content so no-op edits do not turn hydration's empty list
-  // into a failed save. Never persist over data we could not read.
-  let _unreadableWiresBaseline: string | undefined;
-  let _unreadableZoneWiresBaseline: string | undefined;
   // Each project has its own store; Home has a singleton store. Keep the
   // failed local state AND its persistence guards here while viewing remote.
-  let _failedLocalState: {
-    state: CanvasState;
-    canvasPersist: CanvasPersist;
-    recoverySnapshot: unknown;
-    wiresPersistBlocked: WirePersistBlock;
-    zoneWiresPersistBlocked: WirePersistBlock;
-    unreadableWiresBaseline: typeof _unreadableWiresBaseline;
-    unreadableZoneWiresBaseline: typeof _unreadableZoneWiresBaseline;
-    diskBaseline: Map<string, string>;
-    wiresOrigin: typeof _wiresOrigin;
-    zoneWiresOrigin: typeof _zoneWiresOrigin;
-  } | undefined;
+  let _failedLocalState: { state: CanvasState; guards: typeof _guards } | undefined;
+
+  /** Change the active canvas and what the store shows of it. */
+  const patchActive = (update: (canvas: CanvasInstance) => Partial<CanvasInstance>): void => {
+    store.setState(updateActiveCanvas(store.getState(), update));
+  };
 
   const store = create<CanvasState>((set, get) => ({
     canvases: [initialCanvas],
     activeCanvasId: initialCanvas.id,
-    views: initialCanvas.views,
-    viewport: initialCanvas.viewport,
-    zoomedViewId: null,
-    selectedViewId: null,
+    ...syncDerivedState([initialCanvas], initialCanvas.id),
     selectedViewIds: [],
     wireDefinitions: [],
     zoneWireDefinitions: [],
-    minimapAutoHide: true,
-    elkAlgorithm: 'layered',
-    elkDirection: 'RIGHT',
-    layoutCenterId: null,
     loaded: false,
     dataOrigin: null,
     remoteSource: null,
@@ -596,11 +558,11 @@ export function createCanvasStore(projectId?: string): UseBoundStore<StoreApi<Ca
       ++_loadGeneration;
       _failedLocalState = undefined;
       _restoredBaseline = undefined;
-      _wiresOrigin = 'local';
-      _zoneWiresOrigin = 'local';
-      _canvasPersist = 'ok';
-      _wiresPersistBlocked = null;
-      _zoneWiresPersistBlocked = null;
+      _guards.wiresOrigin = 'local';
+      _guards.zoneWiresOrigin = 'local';
+      _guards.canvasPersist = 'ok';
+      _guards.wiresPersistBlocked = null;
+      _guards.zoneWiresPersistBlocked = null;
       set({
         canvases, activeCanvasId: canvasId, wireDefinitions, zoneWireDefinitions, loaded: true, dataOrigin: 'local', wiresLoaded: true, loadError: null,
         ...syncDerivedState(canvases, canvasId),
@@ -613,8 +575,8 @@ export function createCanvasStore(projectId?: string): UseBoundStore<StoreApi<Ca
       const generation = ++_loadGeneration;
       let loadResult: CanvasLoadResult = 'failed';
       const nextBaseline = new Map<string, string>();
-      _canvasPersist = 'blocked';
-      _recoverySnapshot = undefined;
+      _guards.canvasPersist = 'blocked';
+      _guards.recoverySnapshot = undefined;
       try {
         // Restore zone wire definitions alongside the canvas. They expand into
         // bindings at runtime (no MCP state of their own), so they belong with
@@ -694,7 +656,7 @@ export function createCanvasStore(projectId?: string): UseBoundStore<StoreApi<Ca
           // Degraded or invalid: keep every record that survived, and preserve
           // the raw data before the first save rewrites primary and backup.
           canvases = chosen.status === 'degraded' ? chosen.canvases : [createCanvasInstance()];
-          _recoverySnapshot = chosen.raw;
+          _guards.recoverySnapshot = chosen.raw;
           nextPersist = 'snapshot-first';
           loadResult = 'degraded';
           persist.recovery('canvas', 'records_dropped');
@@ -718,15 +680,15 @@ export function createCanvasStore(projectId?: string): UseBoundStore<StoreApi<Ca
           : canvases[0].id;
 
         if (generation !== _loadGeneration) return 'ok';
-        if (_diskBaseline.has(STORAGE_KEY_WIRES)) nextBaseline.set(STORAGE_KEY_WIRES, _diskBaseline.get(STORAGE_KEY_WIRES)!);
-        _diskBaseline = nextBaseline;
+        if (_guards.diskBaseline.has(STORAGE_KEY_WIRES)) nextBaseline.set(STORAGE_KEY_WIRES, _guards.diskBaseline.get(STORAGE_KEY_WIRES)!);
+        _guards.diskBaseline = nextBaseline;
         _restoredBaseline = undefined;
-        _canvasPersist = nextPersist;
-        _zoneWiresOrigin = 'local';
-        const resetRemoteWires = _wiresOrigin !== 'local';
-        if (resetRemoteWires) _wiresOrigin = null;
-        _zoneWiresPersistBlocked = nextZoneWiresBlocked ? 'local-unreadable' : null;
-        _unreadableZoneWiresBaseline = JSON.stringify(loadedZoneWires);
+        _guards.canvasPersist = nextPersist;
+        _guards.zoneWiresOrigin = 'local';
+        const resetRemoteWires = _guards.wiresOrigin !== 'local';
+        if (resetRemoteWires) _guards.wiresOrigin = null;
+        _guards.zoneWiresPersistBlocked = nextZoneWiresBlocked ? 'local-unreadable' : null;
+        _guards.unreadableZoneWiresBaseline = JSON.stringify(loadedZoneWires);
         set((state) => ({ canvases, activeCanvasId, ...(resetRemoteWires ? { wireDefinitions: [], wiresLoaded: false } : {}), zoneWireDefinitions: loadedZoneWires, loaded: true, dataOrigin: 'local', loadError: null, hydrationSeq: state.hydrationSeq + 1, ...syncDerivedState(canvases, activeCanvasId) }));
         span.set(
           ATTR.canvasCount(canvases.length),
@@ -736,7 +698,7 @@ export function createCanvasStore(projectId?: string): UseBoundStore<StoreApi<Ca
         if (generation !== _loadGeneration) return 'ok';
         // Unexpected failure — never substitute an empty canvas, which the
         // next autosave would persist over the user's data.
-        _canvasPersist = 'blocked';
+        _guards.canvasPersist = 'blocked';
         loadResult = 'failed';
         rendererLog('canvas', 'error', 'loadCanvas failed — not loading, saves blocked', {
           meta: { error: errorText(err) },
@@ -752,14 +714,14 @@ export function createCanvasStore(projectId?: string): UseBoundStore<StoreApi<Ca
       const assertCurrent = () => {
         if (token?.cancelled || generation !== _loadGeneration) throw new Error('Canvas source changed before the local save completed');
       };
-      const diskBaseline = _diskBaseline;
+      const diskBaseline = _guards.diskBaseline;
       if (_restoredBaseline && await verifyRestoredDisk(storage)) return;
-      if (_canvasPersist === 'blocked') {
+      if (_guards.canvasPersist === 'blocked') {
         persist.guardBlocked('canvas', 'not_hydrated');
         rendererLog('canvas', 'warn', 'saveCanvas skipped — canvas was not hydrated from storage');
         return;
       }
-      if (_canvasPersist === 'verify-empty') {
+      if (_guards.canvasPersist === 'verify-empty') {
         // Hydration found nothing. Confirm that's still true before the first
         // write — a transiently unavailable directory reads back as missing.
         let primary: unknown;
@@ -784,19 +746,19 @@ export function createCanvasStore(projectId?: string): UseBoundStore<StoreApi<Ca
           return;
         }
         // The guard may have closed while we read (hydrateFromRemote); keep it closed.
-        if (_canvasPersist !== 'verify-empty') return;
-        _canvasPersist = 'ok';
+        if (_guards.canvasPersist !== 'verify-empty') return;
+        _guards.canvasPersist = 'ok';
       }
-      if (_canvasPersist === 'snapshot-first') {
+      if (_guards.canvasPersist === 'snapshot-first') {
         // If this write fails we stay in 'snapshot-first' and retry next save.
-        await writeInOrder(storage, `${STORAGE_KEY_INSTANCES_RECOVERY_PREFIX}${Date.now()}`, _recoverySnapshot, assertCurrent);
+        await writeInOrder(storage, `${STORAGE_KEY_INSTANCES_RECOVERY_PREFIX}${Date.now()}`, _guards.recoverySnapshot, assertCurrent);
         assertCurrent();
-        if (_canvasPersist !== 'snapshot-first') return;
-        _recoverySnapshot = undefined;
-        _canvasPersist = 'ok';
+        if (_guards.canvasPersist !== 'snapshot-first') return;
+        _guards.recoverySnapshot = undefined;
+        _guards.canvasPersist = 'ok';
       }
-      if (_canvasPersist !== 'ok') return;
-      if (_zoneWiresPersistBlocked === 'local-unreadable' && JSON.stringify(get().zoneWireDefinitions) !== _unreadableZoneWiresBaseline) {
+      if (_guards.canvasPersist !== 'ok') return;
+      if (_guards.zoneWiresPersistBlocked === 'local-unreadable' && JSON.stringify(get().zoneWireDefinitions) !== _guards.unreadableZoneWiresBaseline) {
         throw new Error('Canvas zone connection changes not saved: persisted zone connections could not be read');
       }
 
@@ -804,13 +766,8 @@ export function createCanvasStore(projectId?: string): UseBoundStore<StoreApi<Ca
       // Capture everything before the first await: the store can switch to a
       // satellite's canvas while these writes are in flight.
       const { canvases, activeCanvasId, zoneWireDefinitions } = get();
-      const zoneWiresBlocked = _zoneWiresPersistBlocked;
-      const zoneData = zoneWireDefinitions.map((w) => ({
-        id: w.id,
-        sourceZoneId: w.sourceZoneId,
-        targetId: w.targetId,
-        targetType: w.targetType,
-      }));
+      const zoneWiresBlocked = _guards.zoneWiresPersistBlocked;
+      const zoneData = zoneWireDefinitions.map(zoneWireRecord);
       const data: CanvasInstanceData[] = canvases.map((c) => ({
         id: c.id,
         name: c.name,
@@ -851,7 +808,13 @@ export function createCanvasStore(projectId?: string): UseBoundStore<StoreApi<Ca
       const generation = _loadGeneration;
       if (_wiresLoading === generation) return;
       _wiresLoading = generation;
-      if (_wiresPersistBlocked !== 'local-unreadable') _unreadableWiresBaseline = JSON.stringify(_wiresOrigin === 'remote' ? [] : get().wireDefinitions);
+      if (_guards.wiresPersistBlocked !== 'local-unreadable') _guards.unreadableWiresBaseline = JSON.stringify(_guards.wiresOrigin === 'remote' ? [] : get().wireDefinitions);
+      const wiresNotLoaded = () => {
+        _guards.wiresPersistBlocked = 'local-unreadable';
+        const clearRemote = _guards.wiresOrigin === 'remote';
+        _guards.wiresOrigin = 'local';
+        set({ ...(clearRemote ? { wireDefinitions: [] } : {}), wiresLoaded: true });
+      };
       try {
         let saved: McpBindingEntry[] | null;
         try {
@@ -860,23 +823,20 @@ export function createCanvasStore(projectId?: string): UseBoundStore<StoreApi<Ca
           // Unreadable — mark loaded so canvas autosave isn't held up, but
           // block saveWires so the empty list never overwrites the real wires.
           if (generation !== _loadGeneration) return;
-          _wiresPersistBlocked = 'local-unreadable';
           rendererLog('canvas', 'error', 'Canvas wires unreadable — wire saves disabled for this session', {
             meta: { error: errorText(err) },
           });
-          const clearRemote = _wiresOrigin === 'remote';
-          _wiresOrigin = 'local';
-          set({ ...(clearRemote ? { wireDefinitions: [] } : {}), wiresLoaded: true });
+          wiresNotLoaded();
           return;
         }
         if (generation !== _loadGeneration) return;
-        _diskBaseline.set(STORAGE_KEY_WIRES, diskFingerprint(saved));
+        _guards.diskBaseline.set(STORAGE_KEY_WIRES, diskFingerprint(saved));
         // Re-open the guard only with the set() that swaps in local wires: the
         // store may still hold a satellite's (hydrateFromRemote), and they must
         // never be saved here. No local wires means none, not the satellite's.
         if (!saved || !Array.isArray(saved) || saved.length === 0) {
-          _wiresPersistBlocked = null;
-          _wiresOrigin = 'local';
+          _guards.wiresPersistBlocked = null;
+          _guards.wiresOrigin = 'local';
           set({ wireDefinitions: [], wiresLoaded: true });
           return;
         }
@@ -910,20 +870,17 @@ export function createCanvasStore(projectId?: string): UseBoundStore<StoreApi<Ca
           }
         }
         if (generation !== _loadGeneration) return;
-        _wiresPersistBlocked = null;
-        _wiresOrigin = 'local';
+        _guards.wiresPersistBlocked = null;
+        _guards.wiresOrigin = 'local';
         set({ wireDefinitions: restoredDefinitions, wiresLoaded: true });
       } catch (err) {
         // Restore failed part-way — keep whatever was persisted rather than
         // overwriting it with a partial list, but don't hold up canvas autosave.
         if (generation !== _loadGeneration) return;
-        _wiresPersistBlocked = 'local-unreadable';
         rendererLog('canvas', 'error', 'Canvas wire restore failed — wire saves disabled for this session', {
           meta: { error: errorText(err) },
         });
-        const clearRemote = _wiresOrigin === 'remote';
-        _wiresOrigin = 'local';
-        set({ ...(clearRemote ? { wireDefinitions: [] } : {}), wiresLoaded: true });
+        wiresNotLoaded();
       } finally {
         if (_wiresLoading === generation) _wiresLoading = undefined;
       }
@@ -931,11 +888,11 @@ export function createCanvasStore(projectId?: string): UseBoundStore<StoreApi<Ca
 
     saveWires: async (storage, token) => {
       const generation = _loadGeneration;
-      const diskBaseline = _diskBaseline;
+      const diskBaseline = _guards.diskBaseline;
       if (_restoredBaseline && await verifyRestoredDisk(storage)) return;
-      if (_wiresPersistBlocked === 'remote') return;
-      if (_wiresPersistBlocked === 'local-unreadable') {
-        if (JSON.stringify(get().wireDefinitions) !== _unreadableWiresBaseline) {
+      if (_guards.wiresPersistBlocked === 'remote') return;
+      if (_guards.wiresPersistBlocked === 'local-unreadable') {
+        if (JSON.stringify(get().wireDefinitions) !== _guards.unreadableWiresBaseline) {
           throw new Error('Canvas connection changes not saved: persisted connections could not be read');
         }
         rendererLog('canvas', 'warn', 'saveWires skipped — persisted wires could not be read');
@@ -947,17 +904,9 @@ export function createCanvasStore(projectId?: string): UseBoundStore<StoreApi<Ca
       assertCurrent();
       // Persist wire definitions — the canvas-owned source of truth.
       // Unlike MCP bindings, wire definitions are not cleared when agents sleep.
-      const data = get().wireDefinitions.map((b) => ({
-        agentId: b.agentId,
-        targetId: b.targetId,
-        targetKind: b.targetKind,
-        label: b.label,
-        agentName: b.agentName,
-        targetName: b.targetName,
-        projectName: b.projectName,
-        ...(b.instructions ? { instructions: b.instructions } : {}),
-        ...(b.disabledTools && b.disabledTools.length > 0 ? { disabledTools: b.disabledTools } : {}),
-        ...(b.routedPath ? { routedPath: b.routedPath } : {}),
+      const data = get().wireDefinitions.map((wire) => ({
+        ...wireRecord(wire),
+        ...(wire.routedPath ? { routedPath: wire.routedPath } : {}),
       }));
       await writeInOrder(storage, STORAGE_KEY_WIRES, data, assertCurrent);
       diskBaseline.set(STORAGE_KEY_WIRES, diskFingerprint(data));
@@ -1015,7 +964,7 @@ export function createCanvasStore(projectId?: string): UseBoundStore<StoreApi<Ca
       // save may already be running, so a timeout must not invalidate it.
       if (token) token.cancelled = true;
       else ++_loadGeneration;
-      if (get().dataOrigin === 'local') _restoredBaseline = _diskBaseline;
+      if (get().dataOrigin === 'local') _restoredBaseline = _guards.diskBaseline;
       set({ autosaveFailed: true });
     },
 
@@ -1024,16 +973,8 @@ export function createCanvasStore(projectId?: string): UseBoundStore<StoreApi<Ca
       const local = _failedLocalState;
       _failedLocalState = undefined;
       ++_loadGeneration;
-      _canvasPersist = local.canvasPersist;
-      _recoverySnapshot = local.recoverySnapshot;
-      _wiresPersistBlocked = local.wiresPersistBlocked;
-      _zoneWiresPersistBlocked = local.zoneWiresPersistBlocked;
-      _unreadableWiresBaseline = local.unreadableWiresBaseline;
-      _unreadableZoneWiresBaseline = local.unreadableZoneWiresBaseline;
-      _wiresOrigin = local.wiresOrigin;
-      _zoneWiresOrigin = local.zoneWiresOrigin;
-      _diskBaseline = local.diskBaseline;
-      _restoredBaseline = local.diskBaseline;
+      _guards = local.guards;
+      _restoredBaseline = _guards.diskBaseline;
       set({ ...local.state, autosaveFailed: true, hydrationSeq: get().hydrationSeq + 1 });
       try {
         const recovered = await verifyRestoredDisk(storage);
@@ -1042,8 +983,8 @@ export function createCanvasStore(projectId?: string): UseBoundStore<StoreApi<Ca
           const generation = _loadGeneration;
           // These wires were edited before the previous local read finished;
           // a failed re-read must not classify them as already persisted.
-          _wiresPersistBlocked = 'local-unreadable';
-          _unreadableWiresBaseline = '[]';
+          _guards.wiresPersistBlocked = 'local-unreadable';
+          _guards.unreadableWiresBaseline = '[]';
           await withCanvasPersistenceTimeout(get().loadWires(storage));
           if (generation === _loadGeneration && pending.length) {
             for (const wire of pending) {
@@ -1063,13 +1004,12 @@ export function createCanvasStore(projectId?: string): UseBoundStore<StoreApi<Ca
       const local = get();
       if (local.dataOrigin === 'local' && local.autosaveFailed) {
         _failedLocalState = {
-          state: { ...local,
-            wireDefinitions: _wiresOrigin === 'local' ? local.wireDefinitions : [],
-            zoneWireDefinitions: _zoneWiresOrigin === 'local' ? local.zoneWireDefinitions : [],
-          }, canvasPersist: _canvasPersist, recoverySnapshot: _recoverySnapshot,
-          wiresPersistBlocked: _wiresPersistBlocked, zoneWiresPersistBlocked: _zoneWiresPersistBlocked,
-          unreadableWiresBaseline: _unreadableWiresBaseline, unreadableZoneWiresBaseline: _unreadableZoneWiresBaseline,
-          diskBaseline: _diskBaseline, wiresOrigin: _wiresOrigin, zoneWiresOrigin: _zoneWiresOrigin,
+          state: {
+            ...local,
+            wireDefinitions: _guards.wiresOrigin === 'local' ? local.wireDefinitions : [],
+            zoneWireDefinitions: _guards.zoneWiresOrigin === 'local' ? local.zoneWireDefinitions : [],
+          },
+          guards: { ..._guards },
         };
       }
       ++_loadGeneration;
@@ -1078,13 +1018,12 @@ export function createCanvasStore(projectId?: string): UseBoundStore<StoreApi<Ca
       // written to this machine's storage (the app canvas store is shared by
       // the local and remote views). The next loadCanvas/loadWires from local
       // storage re-opens the guards.
-      _canvasPersist = 'blocked';
-      _wiresPersistBlocked = 'remote';
-      _zoneWiresPersistBlocked = 'remote';
-      _wiresOrigin = 'remote';
-      _zoneWiresOrigin = 'remote';
-      const existingState = get();
-      const existingCanvasMap = new Map(existingState.canvases.map((c) => [c.id, c]));
+      _guards.canvasPersist = 'blocked';
+      _guards.wiresPersistBlocked = 'remote';
+      _guards.zoneWiresPersistBlocked = 'remote';
+      _guards.wiresOrigin = 'remote';
+      _guards.zoneWiresOrigin = 'remote';
+      const existingCanvasMap = new Map(local.canvases.map((c) => [c.id, c]));
 
       const canvases: CanvasInstance[] = (canvasData as CanvasInstanceData[]).map((s) =>
         normalizeCanvasInstance(s, { source: 'remote', existing: existingCanvasMap.get(s?.id) }),
@@ -1092,26 +1031,17 @@ export function createCanvasStore(projectId?: string): UseBoundStore<StoreApi<Ca
 
       // Preserve the controller's active canvas tab if the user hasn't switched
       // on the satellite. Only follow satellite active tab on first hydration.
-      const resolvedActive = existingState.loaded && existingState.canvases.length > 0
-        ? (canvases.find((c) => c.id === existingState.activeCanvasId)
-          ? existingState.activeCanvasId
-          : (activeId && canvases.find((c) => c.id === activeId) ? activeId : canvases[0].id))
-        : (activeId && canvases.find((c) => c.id === activeId) ? activeId : canvases[0].id);
+      const wanted = [...(local.loaded ? [local.activeCanvasId] : []), activeId];
+      const resolvedActive = wanted.find((id) => canvases.some((c) => c.id === id)) ?? canvases[0].id;
 
-      // Restore wire definitions from remote state if provided.
-      // Wire definitions are already namespaced by the annex client handler.
-      const wireUpdate = remoteWireDefinitions && Array.isArray(remoteWireDefinitions) && remoteWireDefinitions.length > 0
-        ? { wireDefinitions: remoteWireDefinitions as McpBindingEntry[] }
-        : {};
-
-      // Restore zone wire definitions from remote state. Unlike bindings, an
-      // empty array is meaningful (all zone wires removed), so only skip when
-      // the field is absent entirely.
-      const zoneWireUpdate = remoteZoneWireDefinitions && Array.isArray(remoteZoneWireDefinitions)
-        ? { zoneWireDefinitions: remoteZoneWireDefinitions as ZoneWireDefinition[] }
-        : {};
-
-      set((state) => ({ canvases, activeCanvasId: resolvedActive, loaded: true, dataOrigin: 'remote', remoteSource: source ?? null, wiresLoaded: true, hydrationSeq: state.hydrationSeq + 1, ...wireUpdate, ...zoneWireUpdate, ...syncDerivedState(canvases, resolvedActive) }));
+      set((state) => ({
+        canvases, activeCanvasId: resolvedActive, loaded: true, dataOrigin: 'remote', remoteSource: source ?? null, wiresLoaded: true, hydrationSeq: state.hydrationSeq + 1,
+        // Wire definitions are already namespaced by the annex client handler.
+        // An empty list means all wires were removed; only an absent one leaves them as they are.
+        ...(Array.isArray(remoteWireDefinitions) && { wireDefinitions: remoteWireDefinitions as McpBindingEntry[] }),
+        ...(Array.isArray(remoteZoneWireDefinitions) && { zoneWireDefinitions: remoteZoneWireDefinitions as ZoneWireDefinition[] }),
+        ...syncDerivedState(canvases, resolvedActive),
+      }));
     },
 
     // ── Canvas tab management ────────────────────────────────────
@@ -1121,26 +1051,6 @@ export function createCanvasStore(projectId?: string): UseBoundStore<StoreApi<Ca
       const canvases = [...get().canvases, canvas];
       set({ canvases, activeCanvasId: canvas.id, ...syncDerivedState(canvases, canvas.id) });
       return canvas.id;
-    },
-
-    insertCanvas: (canvas) => {
-      const canvases = [...get().canvases, canvas];
-      set({ canvases, activeCanvasId: canvas.id, ...syncDerivedState(canvases, canvas.id) });
-    },
-
-    loadAndInsertCanvas: async (canvas, storage) => {
-      // Ensure existing canvases are loaded from disk first
-      if (!get().loaded) {
-        await get().loadCanvas(storage);
-        // Inserting into an unhydrated placeholder and saving it would
-        // overwrite the canvases we failed to read.
-        if (!get().loaded) throw new Error(get().loadError ?? 'Canvas data could not be loaded');
-      }
-      // Insert the new canvas
-      const canvases = [...get().canvases, canvas];
-      set({ canvases, activeCanvasId: canvas.id, loaded: true, ...syncDerivedState(canvases, canvas.id) });
-      // Persist immediately so the canvas survives re-mounts
-      await get().saveCanvas(storage);
     },
 
     removeCanvas: (canvasId) => {
@@ -1229,7 +1139,7 @@ export function createCanvasStore(projectId?: string): UseBoundStore<StoreApi<Ca
 
     addView: (type, position) => {
       let newViewId = '';
-      set(updateActiveCanvas(get(), (canvas) => {
+      patchActive((canvas) => {
         const existingNames = canvas.views.map((v) => v.displayName);
         const view = createViewOp(type, position, canvas.nextZIndex, existingNames);
         newViewId = view.id;
@@ -1240,13 +1150,13 @@ export function createCanvasStore(projectId?: string): UseBoundStore<StoreApi<Ca
           views: type === 'zone' ? newViews : recomputeZones(newViews),
           nextZIndex: canvas.nextZIndex + 1,
         };
-      }));
+      });
       return newViewId;
     },
 
     addPluginView: (pluginId, pluginWidgetType, label, position, metadata, defaultSize) => {
       let newViewId = '';
-      set(updateActiveCanvas(get(), (canvas) => {
+      patchActive((canvas) => {
         const existingNames = canvas.views.map((v) => v.displayName);
         const view = createPluginViewOp(
           pluginId, pluginWidgetType, label, position,
@@ -1257,7 +1167,7 @@ export function createCanvasStore(projectId?: string): UseBoundStore<StoreApi<Ca
           views: recomputeZones([...canvas.views, view]),
           nextZIndex: canvas.nextZIndex + 1,
         };
-      }));
+      });
       return newViewId;
     },
 
@@ -1266,9 +1176,7 @@ export function createCanvasStore(projectId?: string): UseBoundStore<StoreApi<Ca
       // other views use the view id directly (mirrors moveView logic).
       const removedView = get().views.find((v) => v.id === viewId);
       if (removedView) closeRemovedTerminal(removedView, projectId);
-      const wireId = (removedView?.type === 'agent' && (removedView as AgentCanvasView).agentId)
-        ? (removedView as AgentCanvasView).agentId!
-        : viewId;
+      const wireId = removedView ? wireEndId(removedView) : viewId;
       // A duplicate agent card (saved before #2415): the agent's other card
       // stays, and so do the wires it shares with this one.
       const agentStays = wireId !== viewId && !!findAgentCard(get().views, wireId, viewId);
@@ -1305,9 +1213,7 @@ export function createCanvasStore(projectId?: string): UseBoundStore<StoreApi<Ca
     moveView: (viewId, position) => {
       // Atomic update — move view and invalidate wire paths in a single set()
       const movedView = get().views.find((v) => v.id === viewId);
-      const affectedId = (movedView?.type === 'agent' && (movedView as AgentCanvasView).agentId)
-        ? (movedView as AgentCanvasView).agentId!
-        : viewId;
+      const affectedId = movedView ? wireEndId(movedView) : viewId;
 
       const canvasUpdate = updateActiveCanvas(get(), (canvas) => ({
         views: recomputeZones(updateViewPosOp(canvas.views, viewId, position)),
@@ -1332,43 +1238,21 @@ export function createCanvasStore(projectId?: string): UseBoundStore<StoreApi<Ca
     },
 
     resizeView: (viewId, size) => {
-      set(updateActiveCanvas(get(), (canvas) => ({
+      patchActive((canvas) => ({
         views: recomputeZones(updateViewSizeOp(canvas.views, viewId, size)),
-      })));
-    },
-
-    renameView: (viewId, title) => {
-      set(updateActiveCanvas(get(), (canvas) => ({
-        views: updateViewTitleOp(canvas.views, viewId, title),
-      })));
-    },
-
-    focusView: (viewId) => {
-      set(updateActiveCanvas(get(), (canvas) => {
-        const result = bringToFrontOp(canvas.views, viewId, canvas.nextZIndex);
-        return {
-          views: result.views,
-          nextZIndex: result.nextZIndex,
-        };
       }));
     },
 
+    focusView: (viewId) => {
+      patchActive((canvas) => bringToFrontOp(canvas.views, viewId, canvas.nextZIndex));
+    },
+
     updateView: (viewId, updates) => {
-      set(updateActiveCanvas(get(), (canvas) => ({
+      patchActive((canvas) => ({
         views: canvas.views.map((v) =>
           v.id === viewId ? { ...v, ...updates } as CanvasView : v
         ),
-      })));
-    },
-
-    updateViewMetadata: (viewId, metadataUpdates) => {
-      set(updateActiveCanvas(get(), (canvas) => ({
-        views: canvas.views.map((v) =>
-          v.id === viewId
-            ? { ...v, metadata: { ...v.metadata, ...metadataUpdates } } as CanvasView
-            : v
-        ),
-      })));
+      }));
     },
 
     queryViews: (filter?) => {
@@ -1401,10 +1285,7 @@ export function createCanvasStore(projectId?: string): UseBoundStore<StoreApi<Ca
       if (removeContents) {
         for (const containedId of zone.containedViewIds) {
           const containedView = state.views.find((v) => v.id === containedId);
-          const wireId = (containedView?.type === 'agent' && (containedView as AgentCanvasView).agentId)
-            ? (containedView as AgentCanvasView).agentId!
-            : containedId;
-          removedWireIds.add(wireId);
+          removedWireIds.add(containedView ? wireEndId(containedView) : containedId);
         }
       }
       const filtered = state.wireDefinitions.filter(
@@ -1413,84 +1294,51 @@ export function createCanvasStore(projectId?: string): UseBoundStore<StoreApi<Ca
 
       // Remove zone wires originating from or targeting this zone (and, when
       // removeContents, any contained views identified above).
-      const removedZoneIds = new Set<string>(removedWireIds);
-      removedZoneIds.add(zoneId);
       const zoneFiltered = state.zoneWireDefinitions.filter(
-        (w) => !removedZoneIds.has(w.sourceZoneId) && !removedZoneIds.has(w.targetId),
+        (w) => !removedWireIds.has(w.sourceZoneId) && !removedWireIds.has(w.targetId),
       );
 
       set({ ...canvasUpdate, wireDefinitions: filtered, zoneWireDefinitions: zoneFiltered });
     },
 
     updateZoneTheme: (zoneId, themeId) => {
-      set(updateActiveCanvas(get(), (canvas) => ({
+      patchActive((canvas) => ({
         views: canvas.views.map((v) =>
           v.id === zoneId && v.type === 'zone'
             ? { ...v, themeId } as ZoneCanvasView
             : v,
         ),
-      })));
+      }));
     },
 
     // ── Viewport ─────────────────────────────────────────────────
 
-    setViewport: (viewport) => {
-      set(updateActiveCanvas(get(), () => ({
-        viewport: clampViewport(viewport),
-      })));
-    },
+    setViewport: (viewport) => patchActive(() => ({ viewport: clampViewport(viewport) })),
 
     // ── Minimap auto-hide ─────────────────────────────────────────
 
-    setMinimapAutoHide: (value) => {
-      set(updateActiveCanvas(get(), () => ({
-        minimapAutoHide: value,
-      })));
-    },
+    setMinimapAutoHide: (minimapAutoHide) => patchActive(() => ({ minimapAutoHide })),
 
     // ── ELK layout preferences ──────────────────────────────────
 
-    setElkAlgorithm: (value) => {
-      set(updateActiveCanvas(get(), () => ({
-        elkAlgorithm: value,
-      })));
-    },
-
-    setElkDirection: (value) => {
-      set(updateActiveCanvas(get(), () => ({
-        elkDirection: value,
-      })));
-    },
-
-    setLayoutCenterId: (value) => {
-      set(updateActiveCanvas(get(), () => ({
-        layoutCenterId: value,
-      })));
-    },
+    setElkAlgorithm: (elkAlgorithm) => patchActive(() => ({ elkAlgorithm })),
+    setElkDirection: (elkDirection) => patchActive(() => ({ elkDirection })),
+    setLayoutCenterId: (layoutCenterId) => patchActive(() => ({ layoutCenterId })),
 
     // ── Zoom ──────────────────────────────────────────────────────
 
-    zoomView: (viewId) => {
-      set(updateActiveCanvas(get(), () => ({
-        zoomedViewId: viewId,
-      })));
-    },
+    zoomView: (zoomedViewId) => patchActive(() => ({ zoomedViewId })),
 
     // ── Selection ────────────────────────────────────────────────
 
     selectView: (viewId) => {
-      set(updateActiveCanvas(get(), (canvas) => {
+      patchActive((canvas) => {
         if (viewId === null) {
           return { selectedViewId: null };
         }
         // Also bring selected view to front
-        const result = bringToFrontOp(canvas.views, viewId, canvas.nextZIndex);
-        return {
-          selectedViewId: viewId,
-          views: result.views,
-          nextZIndex: result.nextZIndex,
-        };
-      }));
+        return { selectedViewId: viewId, ...bringToFrontOp(canvas.views, viewId, canvas.nextZIndex) };
+      });
     },
 
     // ── Multi-selection ──────────────────────────────────────────
@@ -1513,19 +1361,19 @@ export function createCanvasStore(projectId?: string): UseBoundStore<StoreApi<Ca
     },
 
     moveViews: (positions) => {
-      set(updateActiveCanvas(get(), (canvas) => ({
+      patchActive((canvas) => ({
         views: recomputeZones(canvas.views.map((v) => {
           const newPos = positions.get(v.id);
           return newPos ? { ...v, position: clampPosition(newPos) } : v;
         })),
-      })));
+      }));
     },
   }));
   // Wire definitions can also change while removing views, or applying navigation. Track every local mutation centrally.
   store.subscribe((state, previous) => {
     if (state.dataOrigin !== 'local' || previous.dataOrigin !== 'local') return;
-    if (state.wireDefinitions !== previous.wireDefinitions) _wiresOrigin = 'local';
-    if (state.zoneWireDefinitions !== previous.zoneWireDefinitions) _zoneWiresOrigin = 'local';
+    if (state.wireDefinitions !== previous.wireDefinitions) _guards.wiresOrigin = 'local';
+    if (state.zoneWireDefinitions !== previous.zoneWireDefinitions) _guards.zoneWiresOrigin = 'local';
   });
   return store;
 }

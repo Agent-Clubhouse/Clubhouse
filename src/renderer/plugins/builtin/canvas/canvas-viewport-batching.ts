@@ -48,18 +48,9 @@ export function useBatchedViewportChange(
   }, [flush]);
 
   const flushNow = useCallback(() => {
-    if (rafIdRef.current !== null) {
-      cancelFrame(rafIdRef.current);
-      rafIdRef.current = null;
-    }
-
-    const next = pendingRef.current;
-    pendingRef.current = null;
-    if (next) {
-      committedRef.current = next;
-      onViewportChange(next);
-    }
-  }, [onViewportChange]);
+    if (rafIdRef.current !== null) cancelFrame(rafIdRef.current);
+    flush();
+  }, [flush]);
 
   useEffect(() => () => {
     if (rafIdRef.current !== null) cancelFrame(rafIdRef.current);

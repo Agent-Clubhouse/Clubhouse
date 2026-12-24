@@ -23,17 +23,15 @@ import {
   type VoiceMicStatus,
   type VoiceMode,
   type VoiceModeChanged,
-  type VoicePrepareResult,
   type VoiceSessionEnded,
   type VoiceSessionEnding,
   type VoiceStartResult,
   type VoiceTranscriptChanged,
   type VoiceTranscriptTurn,
 } from '../../../../shared/voice';
-import { watchPlaybackDrain, type PlaybackDrainDeps, type PlaybackDrainWatch } from './useAudioLevel';
-import {
-  VOICE_CLIENT_MAX_DC_BUFFERED_BYTES, VOICE_CLIENT_MAX_INFLIGHT_FRAMES, closeVoiceDataChannel, relayVoiceDataChannel,
-} from './voice-data-channel';
+import { CallBase, VOICE_MIC_CONSTRAINTS, errorName, isMicRefusal, micRefusedMessage, stopTracks, type CallMediaDeps } from './call-media';
+import { watchPlaybackDrain, type PlaybackDrainDeps } from './useAudioLevel';
+import { closeVoiceDataChannel, relayVoiceDataChannel } from './voice-data-channel';
 
 export type VoicePhase = 'idle' | 'starting' | 'live';
 
@@ -63,17 +61,7 @@ export interface VoiceCallDataPortDeps {
   onClose(listener: (payload: VoiceDataPortClosePayload) => void): () => void;
 }
 
-export interface VoiceCallDeps {
-  /** Asks main to let this window ask for the microphone once. */
-  prepare(): Promise<VoicePrepareResult>;
-  /** After a refused microphone: which gate refused it. */
-  micStatus(): Promise<VoiceMicStatus>;
-  getUserMedia(constraints: MediaStreamConstraints): Promise<MediaStream>;
-  createPeer(): RTCPeerConnection;
-  /** Plays the Dispatcher's voice. */
-  playRemote(stream: MediaStream | null): void;
-  /** In a group call (#5189): silence the Dispatcher's voice while it doesn't hold the floor. */
-  setRemoteMuted?(muted: boolean): void;
+export interface VoiceCallDeps extends CallMediaDeps {
   startSession(media: VoiceMediaOffer): Promise<VoiceStartResult>;
   /** Ends this window's session: that one only, when its id is given; without one, a start still in progress. */
   stopSession(sessionId?: string): Promise<void>;
@@ -92,10 +80,6 @@ export interface VoiceCallDeps {
   drainDeps?: PlaybackDrainDeps;
 }
 
-export const VOICE_MIC_CONSTRAINTS: MediaStreamConstraints = { audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true }, video: false };
-
-export { VOICE_CLIENT_MAX_DC_BUFFERED_BYTES, VOICE_CLIENT_MAX_INFLIGHT_FRAMES };
-
 /** What a person is told when main ends a call. A Stop, a closed window or an asked-for close needs no message. */
 export const ENDED_MESSAGES: Partial<Record<VoiceSessionEnded['reason'], string>> = {
   turned_off: 'Voice ended because it or the Dispatcher was turned off.',
@@ -105,49 +89,25 @@ export const ENDED_MESSAGES: Partial<Record<VoiceSessionEnded['reason'], string>
   idle: 'Voice ended after a few quiet minutes.',
 };
 
-export class VoiceCall {
-  private state: VoiceCallState = { phase: 'idle', micLive: false, muted: false, error: null, mode: 'active', remote: null, heard: [] };
-  private readonly listeners = new Set<() => void>();
-  private stream: MediaStream | null = null;
-  private peer: RTCPeerConnection | null = null;
+export const IDLE_CALL: VoiceCallState = { phase: 'idle', micLive: false, muted: false, error: null, mode: 'active', remote: null, heard: [] };
+
+export class VoiceCall extends CallBase<VoiceCallState, VoiceCallDeps> {
   private dataChannel: RTCDataChannel | null = null;
   private dataPortId: string | null = null;
-  private sessionId: string | null = null;
-  /** Bumped by every end, so a start that is still awaiting sees it was ended. */
-  private generation = 0;
   /** Listening for main's notice that the session ended, only while a call is on. */
   private offEnded: (() => void) | null = null;
   private offEnding: (() => void) | null = null;
   private offMode: (() => void) | null = null;
   private offDataPort: (() => void) | null = null;
   private offWords: (() => void) | null = null;
-  private drainWatch: PlaybackDrainWatch | null = null;
-  private endingSessionId: string | null = null;
   private lastVoiceSignature = '';
 
   private finalWordsSessionId: string | null = null;
   private offFinalWords: (() => void) | null = null;
 
-  /**
-   * Becoming one leg of a group call (#5189). While 'joining', main's notice
-   * that this session ended is held, not acted on; once 'joined', main's group
-   * call owns the session and this object only holds its media.
-   */
-  private group: 'none' | 'joining' | 'joined' = 'none';
-  private heldEnd: (() => void) | null = null;
-  /** Told when a group leg's connection fails here, which only this window sees. */
-  private groupLost: (() => void) | null = null;
-  /** Whether a group call sends the microphone here. Always true on a call of its own. */
-  private routed = true;
-
-  constructor(private readonly deps: VoiceCallDeps) {}
-
-  getState = (): VoiceCallState => this.state;
-
-  subscribe = (listener: () => void): (() => void) => {
-    this.listeners.add(listener);
-    return () => { this.listeners.delete(listener); };
-  };
+  constructor(deps: VoiceCallDeps) {
+    super(IDLE_CALL, deps);
+  }
 
   async start(): Promise<void> {
     if (this.state.phase !== 'idle') return;
@@ -155,15 +115,10 @@ export class VoiceCall {
     this.offFinalWords = null;
     const generation = ++this.generation;
     this.set({ phase: 'starting', error: null, muted: false, heard: [] });
-    this.deps.setRemoteMuted?.(false);
     // A session can end before its id has come back to this window: remember those.
     const endedEarly = new Map<string, VoiceSessionEnded>();
     const endingEarly = new Set<string>();
-    const onEnded = (ended: VoiceSessionEnded) => {
-      const finish = () => this.end({ tellMain: false, error: ENDED_MESSAGES[ended.reason] ?? null });
-      if (this.group === 'none') finish();
-      else if (this.group === 'joining') this.heldEnd = finish;
-    };
+    const onEnded = (ended: VoiceSessionEnded) => this.end({ tellMain: false, error: ENDED_MESSAGES[ended.reason] ?? null });
     this.offEnded = this.deps.onSessionEnded((ended) => {
       if (this.sessionId === null) endedEarly.set(ended.sessionId, ended);
       else if (ended.sessionId === this.sessionId) onEnded(ended);
@@ -306,50 +261,8 @@ export class VoiceCall {
    */
   setMuted(muted: boolean): void {
     if (this.state.phase === 'idle' || this.state.muted === muted) return;
-    for (const track of this.stream?.getAudioTracks() ?? []) track.enabled = this.routed && !muted;
+    for (const track of this.stream?.getAudioTracks() ?? []) track.enabled = !muted;
     this.set({ muted });
-  }
-
-  /** This window's session id while the call is live, for handing it to a group call. */
-  get liveSessionId(): string | null {
-    return this.state.phase === 'live' ? this.sessionId : null;
-  }
-
-  /** The person confirmed adding someone: main may take this session into a group call at any moment. */
-  joiningGroup(): void {
-    if (this.state.phase === 'live' && this.group === 'none') this.group = 'joining';
-  }
-
-  /** Main made this session a leg of a group call: it goes on, and the group call owns it. */
-  joinedGroup(onLost: () => void): void {
-    if (this.group !== 'joining') return;
-    this.group = 'joined';
-    this.groupLost = onLost;
-    this.heldEnd = null;
-  }
-
-  /** The add didn't happen: this is a call of its own again, including an end that arrived meanwhile. */
-  notJoiningGroup(): void {
-    if (this.group !== 'joining') return;
-    this.group = 'none';
-    const finish = this.heldEnd;
-    this.heldEnd = null;
-    finish?.();
-  }
-
-  /** The group call's routing for this leg: whether it is sent the microphone and whether it is heard. */
-  setGroupRoute(sendMic: boolean, play: boolean): void {
-    if (this.group !== 'joined') return;
-    this.routed = sendMic;
-    for (const track of this.stream?.getAudioTracks() ?? []) track.enabled = sendMic && !this.state.muted;
-    this.deps.setRemoteMuted?.(!play);
-  }
-
-  /** This leg left the group call (removed, or the call ended): let its media go. Main is not told; the group call did that. */
-  leaveGroup(): void {
-    if (this.group !== 'joined') return;
-    this.groupLost = null;
-    this.end({ tellMain: false, error: null });
   }
 
   /** The view is going away: end the call. The object can start again later. */
@@ -360,21 +273,12 @@ export class VoiceCall {
   private end({ tellMain, error, closePortFirst = false }: { tellMain: boolean; error: string | null; closePortFirst?: boolean }): void {
     const wasActive = this.state.phase !== 'idle' || this.stream !== null || this.peer !== null || this.dataPortId !== null;
     const portId = this.dataPortId;
-    // A leg of a group call is ended through the group call, never by stopping a session of its own.
-    if (this.group === 'joined') tellMain = false;
-    // Ended here with a reason: the connection failed.
-    const lost = error !== null ? this.groupLost : null;
-    this.groupLost = null;
-    this.group = 'none';
-    this.heldEnd = null;
-    this.routed = true;
     this.generation++;
     this.offEnded?.();
     this.offEnded = null;
     this.offEnding?.();
     this.offEnding = null;
-    this.drainWatch?.stop();
-    this.drainWatch = null;
+    this.stopDrain();
     this.endingSessionId = null;
     this.lastVoiceSignature = '';
     this.offMode?.();
@@ -395,18 +299,7 @@ export class VoiceCall {
     const finalWords = tellMain && wasActive && this.sessionId !== null ? this.offWords : null;
     if (!finalWords) this.offWords?.();
     this.offWords = null;
-    if (this.stream) {
-      for (const track of this.stream.getTracks()) track.removeEventListener('ended', this.refreshMic);
-      stopTracks(this.stream);
-    }
-    this.stream = null;
-    if (this.peer) {
-      this.peer.ontrack = null;
-      this.peer.onconnectionstatechange = null;
-      try { this.peer.close(); } catch { /* telemetry-exempt: already closed. */ }
-    }
-    this.peer = null;
-    this.deps.playRemote(null);
+    this.releaseMedia();
     if (tellMain && wasActive) {
       const sessionId = this.sessionId;
       // Window-detected connection loss (peer failed, data channel closed or errored) closes the
@@ -426,7 +319,6 @@ export class VoiceCall {
     }
     this.sessionId = null;
     this.set({ phase: 'idle', micLive: false, muted: false, error, mode: 'active', remote: null });
-    lost?.();
   }
 
   /** Never throws, even if the bridge to main is already gone. */
@@ -440,7 +332,6 @@ export class VoiceCall {
   }
 
   private beginDrain(sessionId: string): void {
-    if (this.group !== 'none') return;
     this.endingSessionId = sessionId;
     if (!this.state.remote || this.drainWatch) return;
     this.drainWatch = watchPlaybackDrain(
@@ -469,55 +360,9 @@ export class VoiceCall {
       if (sig) this.drainWatch?.noteOutputActivity();
     }
   }
-
-  private refreshMic = (): void => {
-    const live = !!this.stream?.getTracks().some((t) => t.readyState === 'live');
-    if (live !== this.state.micLive) this.set({ micLive: live });
-  };
-
-  private set(patch: Partial<VoiceCallState>): void {
-    this.state = { ...this.state, ...patch };
-    for (const listener of this.listeners) listener();
-  }
-}
-
-function stopTracks(stream: MediaStream): void {
-  for (const track of stream.getTracks()) track.stop();
-}
-
-function errorName(err: unknown): string {
-  const name = (err as { name?: unknown } | null)?.name;
-  return typeof name === 'string' ? name : '';
-}
-
-/** getUserMedia refused or couldn't open the microphone: a gate may be why. */
-function isMicRefusal(err: unknown): boolean {
-  const name = errorName(err);
-  return name === 'NotAllowedError' || name === 'SecurityError' || name === 'NotReadableError';
 }
 
 function startError(err: unknown): string {
   if (errorName(err) === 'NotFoundError') return 'No microphone was found.';
   return "Voice couldn't start.";
-}
-
-/**
- * Says which gate refused the microphone: Clubhouse's own permission, macOS
- * privacy settings or the Windows microphone privacy setting. Linux has no
- * system gate to name.
- */
-export function micRefusedMessage(name: string, status: VoiceMicStatus | null): string {
-  const systemBlocks = status?.system === 'denied' || status?.system === 'restricted';
-  if (systemBlocks && status?.platform === 'darwin') {
-    return 'macOS is blocking Clubhouse from the microphone. Allow Clubhouse in System Settings > Privacy & Security > Microphone, then start again.';
-  }
-  if (systemBlocks && status?.platform === 'win32') {
-    return 'Windows is blocking the microphone. In Settings > Privacy & security > Microphone, turn on microphone access and access for desktop apps, then start again.';
-  }
-  if (status?.clubhouse === 'refused') {
-    return "Clubhouse didn't allow the microphone for this call, which can happen if starting took too long. Start again.";
-  }
-  if (name === 'NotReadableError') return "The microphone couldn't start. Another app may be using it.";
-  if (status?.platform === 'linux') return 'The microphone was refused. Check that your system has a working input and that nothing blocks it.';
-  return "The microphone was refused. Check your system's microphone settings, then start again.";
 }

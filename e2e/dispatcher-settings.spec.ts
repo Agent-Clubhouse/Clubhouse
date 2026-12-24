@@ -28,7 +28,7 @@ import { addProject } from './smoke-helpers';
 
 const USER_DATA_FILES = {
   'orchestrator-settings.json': { enabled: ['claude-code'], autoDetected: true },
-  'chat-runtime-settings.json': { 'claude-code': { mode: 'chat', driver: 'claude_stream_json' } },
+  'chat-runtime-settings.json': { 'claude-code': { mode: 'chat' } },
   // First-run setup (#3047) is done, so the Dispatcher's view shows its chat until Set up… asks for setup.
   'dispatcher-settings.json': { setup: { status: 'done', upgrade: false } },
 };

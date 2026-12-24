@@ -48,7 +48,7 @@ const DEFAULT_ROWS = 30;
 /** Max scrollback lines kept by headless terminals. */
 const SCROLLBACK_LINES = 10_000;
 
-function create(agentId: string, options: HeadlessOptions): HeadlessSession {
+function createTerminal(options: HeadlessOptions): { terminal: Terminal; serializer: SerializeAddon } {
   const terminal = new Terminal({
     cols: options.cols ?? DEFAULT_COLS,
     rows: options.rows ?? DEFAULT_ROWS,
@@ -59,7 +59,11 @@ function create(agentId: string, options: HeadlessOptions): HeadlessSession {
 
   const serializer = new SerializeAddon();
   terminal.loadAddon(serializer);
+  return { terminal, serializer };
+}
 
+function create(agentId: string, options: HeadlessOptions): HeadlessSession {
+  const { terminal, serializer } = createTerminal(options);
   const session: HeadlessSession = { terminal, serializer, seq: undefined, waiters: new Set(), cols: terminal.cols, rows: terminal.rows };
   sessions.set(agentId, session);
   return session;
@@ -234,14 +238,7 @@ export async function serializeRawWithin(
   raw: string,
   options: { cols?: number; rows?: number; maxEncodedBytes: number },
 ): Promise<{ data: string; scrollbackLines?: number } | null> {
-  const terminal = new Terminal({
-    cols: options.cols ?? DEFAULT_COLS,
-    rows: options.rows ?? DEFAULT_ROWS,
-    scrollback: SCROLLBACK_LINES,
-    allowProposedApi: true,
-  });
-  const serializer = new SerializeAddon();
-  terminal.loadAddon(serializer);
+  const { terminal, serializer } = createTerminal({ cols: options.cols, rows: options.rows });
   try {
     await new Promise<void>((resolve) => terminal.write(raw, resolve));
     const fitted = serializeWithin(serializer, options.maxEncodedBytes);
@@ -250,17 +247,6 @@ export async function serializeRawWithin(
     serializer.dispose();
     terminal.dispose();
   }
-}
-
-/**
- * Serialize the full terminal state: scrollback + visible buffer.
- * Returns a string that can be written directly to a fresh xterm on the
- * controller to reproduce the exact visual state.
- */
-export function serialize(agentId: string): string {
-  const session = sessions.get(agentId);
-  if (!session) return '';
-  return session.serializer.serialize({ scrollback: SCROLLBACK_LINES });
 }
 
 /**

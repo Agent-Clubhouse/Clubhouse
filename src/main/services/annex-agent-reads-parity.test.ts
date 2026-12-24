@@ -171,7 +171,6 @@ describe('annex-agent-reads-parity (#4013)', () => {
             },
           ],
         },
-        'codex-cli',
         new Set(CLI_CONFIG_KEYS['codex-cli']),
         '/Users/alice',
         {},
@@ -297,6 +296,102 @@ describe('annex-agent-reads-parity (#4013)', () => {
         status: 500,
         body: { error: 'response_too_large' },
       });
+    });
+
+    const UNAVAILABLE = { status: 200, body: { status: 'unavailable', scopes: [] } };
+    const REVOKED = { status: 403, body: { error: 'authorization_revoked' } };
+    const read = (deps: Partial<AnnexAgentReadsParityDeps>, authorized = () => true) => createAnnexAgentReadsParityHost(makeDeps(deps)).readCliConfigScopes('proj-1', 'agent-1', authorized);
+    const settings = (text: string) => ({ state: 'ok', bytes: new TextEncoder().encode(text) });
+    /** An agent and a project that name no CLI, so that the project's old settings file decides. */
+    const undecided: Partial<AnnexAgentReadsParityDeps> = {
+      peekDurableConfigsChecked: async () => ({ readable: true, agents: [makeAgent({ orchestrator: undefined })] }),
+      readOnlyWorktreeFile: async () => settings('{"orchestrator":"codex-cli"}'),
+    };
+    const ALL = { ...makeDeps(), ...undecided } as Record<string, (...args: unknown[]) => unknown>;
+    const WAITS = ['projectRegistryMutationState', 'peekProjectsChecked', 'peekDurableConfigsChecked', 'captureReadOnlyAgentTargetWitness', 'readOnlyWorktreeFile', 'readCliConfigScopes', 'allowedCliConfigKeys', 'envRoots'];
+
+    it.each(WAITS)('answers nobody whose access ended with %s, and a failure there as unavailable', async (name) => {
+      for (const fails of [false, true]) {
+        for (let at = 1; ; at += 1) {
+          let still = true;
+          let count = 0;
+          const reply = (ends: boolean) => read({ ...undecided, [name]: async (...args: unknown[]) => {
+            count += 1;
+            if (count === at) {
+              still = !ends;
+              if (fails) throw new Error('EIO /Users/someone');
+            }
+            return ALL[name](...args);
+          } }, () => still);
+          const ended = await reply(true);
+          if (count < at) { expect(at).toBeGreaterThan(1); break; }
+          expect(ended).toEqual(REVOKED);
+          count = 0;
+          still = true;
+          if (fails) expect(await reply(false)).toEqual(UNAVAILABLE);
+        }
+      }
+    });
+
+    it('answers nothing about a project or an agent that changed at any point of the read', async () => {
+      const state = { generation: 1, pending: false };
+      for (const change of [{ generation: 2, pending: false }, { generation: 1, pending: true }]) {
+        let reads = 0;
+        expect((await read({ ...undecided, projectRegistryMutationState: () => { reads += 1; return state; } })).body).toMatchObject({ status: 'ok' });
+        expect(reads).toBeGreaterThan(4);
+        for (let at = 2; at <= reads; at += 1) {
+          let count = 0;
+          expect(await read({ ...undecided, projectRegistryMutationState: () => { count += 1; return count === at ? change : state; } })).toEqual(UNAVAILABLE);
+          expect(count).toBe(at);
+        }
+      }
+      for (const name of ['readOnlyWorktreeFile', 'readCliConfigScopes', 'allowedCliConfigKeys', 'envRoots']) {
+        let same = true;
+        expect(await read({ ...undecided, captureReadOnlyAgentTargetWitness: () => ({ current: () => same }), [name]: async (...args: unknown[]) => { same = false; return ALL[name](...args); } })).toEqual(UNAVAILABLE);
+      }
+    });
+
+    it('reads only for one readable agent of one readable project', async () => {
+      const strict = makeDeps();
+      await createAnnexAgentReadsParityHost(strict).readCliConfigScopes('proj-1', 'agent-1', () => true);
+      expect(strict.peekProjectsChecked).toHaveBeenCalledWith({ strict: true });
+      expect(strict.peekDurableConfigsChecked).toHaveBeenCalledWith('/workspace/proj-1', { strict: true });
+      const readCliConfigScopes = vi.fn();
+      const refused: Array<Partial<AnnexAgentReadsParityDeps>> = [
+        { peekProjectsChecked: async () => ({ readable: false, projects: [makeProject()] }) },
+        { peekProjectsChecked: async () => ({ readable: true, projects: [makeProject({ id: 'other' })] }) },
+        { peekProjectsChecked: async () => ({ readable: true, projects: [makeProject(), makeProject()] }) },
+        { peekDurableConfigsChecked: async () => ({ readable: false, agents: [makeAgent()] }) },
+        { peekDurableConfigsChecked: async () => ({ readable: true, agents: [makeAgent({ id: 'other' })] }) },
+        { peekDurableConfigsChecked: async () => ({ readable: true, agents: [makeAgent(), makeAgent()] }) },
+        { peekDurableConfigsChecked: async () => ({ readable: true, agents: [makeAgent({ creation: { state: 'failed' } as never })] }) },
+        { peekDurableConfigsChecked: async () => ({ readable: true, agents: [makeAgent({ createdAt: '' })] }) },
+      ];
+      for (const deps of refused) expect(await read({ ...deps, readCliConfigScopes })).toEqual(UNAVAILABLE);
+      expect(readCliConfigScopes).not.toHaveBeenCalled();
+    });
+
+    it('asks the agent, then its project, then the old settings file which CLI it is', async () => {
+      const providerOf = async (agent: string | undefined, project: string | undefined, file: { state: string; bytes?: Uint8Array }) => {
+        const readCliConfigScopes = vi.fn(async (): Promise<CliConfigScopes> => ({ status: 'ok', scopes: [] }));
+        const readOnlyWorktreeFile = vi.fn(async () => file);
+        const reply = await read({
+          peekProjectsChecked: async () => ({ readable: true, projects: [makeProject({ orchestrator: project })] }),
+          peekDurableConfigsChecked: async () => ({ readable: true, agents: [makeAgent({ orchestrator: agent })] }),
+          readOnlyWorktreeFile, readCliConfigScopes,
+        });
+        if (agent || project) expect(readOnlyWorktreeFile).not.toHaveBeenCalled();
+        else expect(readOnlyWorktreeFile).toHaveBeenCalledWith('/workspace/proj-1', '.clubhouse/settings.json', 256 * 1024);
+        return readCliConfigScopes.mock.calls.length ? (readCliConfigScopes.mock.calls as unknown[][])[0][0] : (reply.body as CliConfigScopes).status;
+      };
+      const codex = settings('{"orchestrator":"codex-cli"}');
+      expect(await providerOf('copilot-cli', 'codex-cli', codex)).toBe('copilot-cli');
+      expect(await providerOf(undefined, 'copilot-cli', codex)).toBe('copilot-cli');
+      expect(await providerOf(undefined, undefined, codex)).toBe('codex-cli');
+      for (const file of [{ state: 'missing' }, settings('{}'), settings('{"orchestrator":""}'), settings('{"orchestrator":null}')]) expect(await providerOf(undefined, undefined, file)).toBe('claude-code');
+      expect(await providerOf(undefined, undefined, settings('{"orchestrator":"other-cli"}'))).toBe('unsupported');
+      const unreadable = [{ state: 'too-large' }, { state: 'ok' }, settings('[]'), settings('null'), settings('{'), settings('{"orchestrator":5}'), { ...codex, state: 'too-large' }, { state: 'ok', bytes: new Uint8Array([...codex.bytes.slice(0, -2), 0xff, ...codex.bytes.slice(-2)]) }];
+      for (const file of unreadable) expect(await providerOf(undefined, undefined, file)).toBe('unavailable');
     });
   });
 });

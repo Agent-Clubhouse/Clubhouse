@@ -75,7 +75,7 @@ import { broadcastToAllWindows } from '../../../util/ipc-broadcast';
 import { appLog } from '../../log-service';
 import { IPC } from '../../../../shared/ipc-channels';
 import { AGENT_COLORS } from '../../../../shared/name-generator';
-import { isDisposedAgent, isEffortValue } from '../../../../shared/agent-helpers';
+import { isDisposedAgent, isEffortValue, pickHelper } from '../../../../shared/agent-helpers';
 import { HELPER_DIFFICULTIES, isHelperDifficulty, type HelperAutoView, type HelperDifficulty, type HelperContextStatus, type HelperRouting, type HelperStartWarning } from '../../../../shared/helper-routing';
 import {
   ACCESS_LEVELS,
@@ -112,7 +112,7 @@ import { _resetHelperDeliveryForTesting, deliverHelperUpdate, deliverNow } from 
 import { deliverToOwner, keepForOwner, resolveFrom } from '../../helper-ownership/owner-delivery';
 import { noteRerouteOnWake } from '../../helper-ownership/reroute-wake-notes';
 import { checkHelperEffort, checkHelperModel } from '../../model-check';
-import { AUTO_CLI, autoOffRefusal, decideAutoPlan, evaluateAutoHelperWake, planHelperStart, readHelperAuto, startDecisionRecord, type AutoLoad, type StartPlan } from '../../helper-routing';
+import { AUTO_CLI, autoOffRefusal, decideAutoPlan, evaluateAutoHelperWake, planHelperStart, readHelperAuto, startDecisionRecord, type AutoHelperWakeBeforeCommit, type AutoLoad, type StartPlan } from '../../helper-routing';
 import { commitAutoDecision, reservedLoad, settleAutoDecision } from '../../helper-auto-state';
 import { captureHelperEval } from '../../helper-evals-store';
 import { recordHelperDecision, recordHelperReuse, recordHelperSpawnResult } from '../../../telemetry/helper-usage';
@@ -130,9 +130,15 @@ import { forwardProjectRead, canContinueProjectRead, currentRemoteCaller } from 
 import { cachedComputers } from './remote-snapshots';
 import { isDispatcherAgent, isDispatcherChatAgent } from '../dispatcher-gate';
 import { getDispatcherHelpersPath, isDispatcherCoordinatorPath, isDispatcherHelpersPath } from '../../dispatcher/dispatcher-paths';
+import { readOnlyPolicyWhereEnforced } from '../../dispatcher/read-only-helper-policy';
 import { applyTemplateGrants } from '../../agent-grants-service';
 import { errorText } from '../../../../shared/error-text';
+import { guardedAnswer } from '../guarded-answer';
 import { jsonResult, textResult } from '../tool-result';
+import type { ScribeRun, ScribeStart } from '../../../../shared/scribe';
+import { enumField, objectSchema, stringField, stringListField } from '../input-schema';
+import { samePath } from '../../../util/same-path';
+import { serialQueue } from '../../../util/serial-queue';
 
 // ── Results ──────────────────────────────────────────────────────────────
 
@@ -148,16 +154,8 @@ function optionalText(args: Record<string, unknown>, key: string): string | unde
 }
 
 /** Run a handler, turning argument errors and refusals into tool errors. */
-async function guarded(tool: string, agentId: string, fn: () => Promise<McpToolResult>): Promise<McpToolResult> {
-  try {
-    return await fn();
-  } catch (err) {
-    // telemetry-exempt: the error reaches the calling agent as the tool result
-    if (!(err instanceof McpArgError || err instanceof HelperToolError)) {
-      appLog('core:mcp', 'warn', `${tool} failed`, { meta: { agentId, error: errorText(err) } });
-    }
-    return textResult(errorText(err), true);
-  }
+function guarded(tool: string, agentId: string, fn: () => Promise<McpToolResult>): Promise<McpToolResult> {
+  return guardedAnswer(tool, agentId, fn, { refusals: [McpArgError, HelperToolError] });
 }
 
 /** A refusal meant for the caller, as is. */
@@ -181,13 +179,9 @@ async function resolveCaller(agentId: string, forLaunch = false): Promise<Caller
 
 /** One of the caller's live direct helpers in any project, by id or (case-insensitive) name. */
 async function resolveOwnHelper(caller: Caller, ref: string): Promise<HelperEntry> {
-  const helpers = await listHelpersEverywhere(caller.projectPath, caller.config.id);
-  const byId = helpers.find((h) => h.config.id === ref);
-  if (byId) return byId;
-  const lower = ref.toLowerCase();
-  const byName = helpers.filter((h) => h.config.name.toLowerCase() === lower);
-  if (byName.length === 1) return byName[0];
-  if (byName.length > 1) throw new HelperToolError(`More than one of your helpers is named "${ref}". Use its id.`);
+  const helper = pickHelper(await listHelpersEverywhere(caller.projectPath, caller.config.id), ref);
+  if (helper === 'several') throw new HelperToolError(`More than one of your helpers is named "${ref}". Use its id.`);
+  if (helper) return helper;
   throw new HelperToolError(`"${ref}" is not one of your helpers. Call list_helpers to see them.`);
 }
 
@@ -227,6 +221,18 @@ interface TargetProject {
   targetProjectPath?: string;
 }
 
+/** The registered project at a path, else with a (case-insensitive) name. Throws when several share the name. */
+function namedProject(projects: readonly Project[], ref: string): Project | undefined {
+  const lower = ref.toLowerCase();
+  const byPath = projects.filter((p) => samePath(p.path, ref));
+  const matches = byPath.length > 0 ? byPath
+    : projects.filter((p) => p.name.toLowerCase() === lower || p.displayName?.toLowerCase() === lower);
+  if (matches.length > 1) throw new HelperToolError(`More than one project is named "${ref}". Use its path from list_projects.`);
+  return matches[0];
+}
+
+const notAProject = (ref: string) => `"${ref}" is not a project in Clubhouse. Call list_projects to see them.`;
+
 /**
  * The project start_helper's `project` names (a registered local project, by
  * name or path), checked for a helper of `orchestratorId` (an agent in
@@ -243,15 +249,8 @@ async function resolveTargetProject(homePath: string, orchestratorId: string, re
   if (isDispatcherCoordinatorPath(homePath)) {
     const storePath = getDispatcherHelpersPath();
     if (!ref) return { path: storePath, projectId: null, name: 'Dispatcher', cross: false, controllerHelper: true };
-    const lower = ref.toLowerCase();
-    const byPath = projects.filter((p) => samePath(p.path, ref));
-    const byName = projects.filter((p) => p.name.toLowerCase() === lower || p.displayName?.toLowerCase() === lower);
-    const matches = byPath.length > 0 ? byPath : byName;
-    if (matches.length > 1) throw new HelperToolError(`More than one project is named "${ref}". Use its path from list_projects.`);
-    if (matches.length === 0) {
-      throw new HelperToolError(`"${ref}" is not a project in Clubhouse. Call list_projects to see them.`);
-    }
-    const target = matches[0];
+    const target = namedProject(projects, ref);
+    if (!target) throw new HelperToolError(notAProject(ref));
     const name = projectName(target);
     if (!(await isCrossProjectAllowed(homePath, orchestratorId))) throw new HelperToolError(CROSS_PROJECT_OFF_MESSAGE);
     const targetGit = await findGitCommonDir(target.path);
@@ -261,16 +260,11 @@ async function resolveTargetProject(homePath: string, orchestratorId: string, re
   const home: TargetProject = { path: homePath, projectId: projects.find((p) => samePath(p.path, homePath))?.id ?? null, name: await nameOfProject(projects, homePath), cross: false };
   if (!ref) return home;
 
-  const lower = ref.toLowerCase();
-  const byPath = projects.filter((p) => samePath(p.path, ref));
-  const byName = projects.filter((p) => p.name.toLowerCase() === lower || p.displayName?.toLowerCase() === lower);
-  const matches = byPath.length > 0 ? byPath : byName;
-  if (matches.length > 1) throw new HelperToolError(`More than one project is named "${ref}". Use its path from list_projects.`);
-  if (matches.length === 0) {
+  const target = namedProject(projects, ref);
+  if (!target) {
     if (samePath(ref, homePath)) return home;
-    throw new HelperToolError(`"${ref}" is not a project in Clubhouse. Call list_projects to see them.`);
+    throw new HelperToolError(notAProject(ref));
   }
-  const target = matches[0];
   if (await agentConfig.isSameProject(target.path, homePath)) return home;
 
   const name = projectName(target);
@@ -329,12 +323,10 @@ const inflight = new Set<Promise<void>>();
  * the helper's record being written, so two starts can't both pass the
  * per-orchestrator limit or the global cap.
  */
-let startChain: Promise<unknown> = Promise.resolve();
+let startQueue = serialQueue();
 
-export async function withStartLock<T>(fn: () => Promise<T>): Promise<T> {
-  const run = startChain.catch((): undefined => undefined).then(fn);
-  startChain = run.catch((): undefined => undefined);
-  return run;
+export function withStartLock<T>(fn: () => Promise<T>): Promise<T> {
+  return startQueue(fn);
 }
 
 /** Whether this orchestrator may use Auto for a helper in that project. A project's `off` applies at either end. */
@@ -405,14 +397,6 @@ async function resolveLaunchFor(
   return rankHelperLaunch(resolved, requested, provider);
 }
 
-function samePath(a: string, b: string): boolean {
-  const norm = (p: string) => {
-    const resolved = path.resolve(p);
-    return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
-  };
-  return norm(a) === norm(b);
-}
-
 /**
  * Why a ready helper must not be spawned now, or null. Checked right before
  * the spawn, with nothing awaited after it: the helper is still this
@@ -470,6 +454,44 @@ function helperLaunchFingerprint(config: Readonly<DurableAgentConfig>): string {
   ]);
 }
 
+interface SettledLaunch { config: DurableAgentConfig; provider: OrchestratorId | undefined; launch: HelperLaunch; fingerprint: string }
+
+/**
+ * The helper's row and the access it launches with, read again after the access
+ * is resolved so no edit or reparenting in between is missed (#5260). `refusal`
+ * says why a row must not be spawned; `changed` answers for one that keeps changing.
+ */
+async function settleLaunch(
+  owner: { projectPath: string; config: DurableAgentConfig },
+  helper: { path: string; id: string; requestedAccess?: string },
+  refusal: (row: DurableAgentConfig | null) => string | null,
+  changed: string,
+): Promise<SettledLaunch | { refused: string }> {
+  for (let pass = 0; pass < 2; pass++) {
+    const current = await agentConfig.getDurableConfig(helper.path, helper.id, { forLaunch: true });
+    const before = refusal(current);
+    if (before) return { refused: before };
+    const provider = current.orchestrator ?? owner.config.orchestrator;
+    const launch = await resolveLaunchFor(owner.projectPath, owner.config.id, provider, effectiveHelperRequestedAccess(current) ?? helper.requestedAccess);
+    const config = await agentConfig.getDurableConfig(helper.path, helper.id, { forLaunch: true });
+    const after = refusal(config);
+    if (after) return { refused: after };
+    const fingerprint = helperLaunchFingerprint(config);
+    if (fingerprint === helperLaunchFingerprint(current)) return { config, provider, launch, fingerprint };
+  }
+  return { refused: changed };
+}
+
+/**
+ * The access a spawn got. Only that attempt's own onLaunchAccess counts as actual;
+ * agentRegistry may belong to a newer run (#5260).
+ */
+function launchedAccess(provider: string | undefined, actual: LaunchAccess | undefined, estimated: HelperLaunch['level']) {
+  return actual
+    ? { access: providerAccessLevel(provider, actual), accessLevel: fiveLevelOf(actual), accessProvenance: 'launched' }
+    : { access: 'unknown', accessProvenance: 'unverified', estimatedAccess: estimated };
+}
+
 /**
  * The background half of start_helper: wait for the worktree, then spawn
  * the helper with its task and tell the orchestrator. The task is saved on
@@ -494,21 +516,22 @@ async function finishHelperStart(
   requestedEffort: string | undefined,
   done: Promise<'ready' | 'failed' | 'cancelled'>,
   decisionId?: string,
+  scribe = false,
 ): Promise<void> {
+  // A Scribe that didn't start is removed below: left there, its schedule would start it after all.
+  const next = scribe ? 'It was removed. Start another with start_scribe.' : 'Its task is saved: wake_helper delivers it.';
   let taskTaken = false;
   // What became of an Auto decision. Anything that ends this without a spawn is a failure to start.
   let result: HelperSpawnResult = 'spawn_failed';
   let cooldownKind: ReturnType<typeof classifyStartFailure> | undefined;
-  const leaveAsleep = async (reason: string, restoreOnDisk: boolean): Promise<void> => {
+  const leaveAsleep = (reason: string): void => {
     appLog('core:mcp', 'info', 'start_helper: helper left asleep', {
       meta: { orchestratorId: orchestrator.id, helperId, reason },
     });
-    if (restoreOnDisk) await restoreTask(helperPath, helperId, orchestrator.id, task);
     taskTaken = false;
     result = 'left_asleep';
     notifyOrchestrator(orchestrator.id,
-      `Helper "${helperName}" (${helperId}) is ready but was not started because ${reason}. ` +
-      'Its task is saved: wake_helper delivers it.');
+      `Helper "${helperName}" (${helperId}) is ready but was not started because ${reason}. ${next}`);
   };
   try {
     const outcome = await done;
@@ -524,44 +547,13 @@ async function finishHelperStart(
       return;
     }
 
-    let finalConfig: DurableAgentConfig | null = null;
-    let finalProvider: string | undefined;
-    let finalLaunch: HelperLaunch | undefined;
-    let finalFp = '';
-    for (let pass = 0; pass < 2; pass++) {
-      const current = await agentConfig.getDurableConfig(helperPath, helperId, { forLaunch: true });
-      const preBlocker = spawnBlocker(homePath, orchestrator.id, current);
-      if (preBlocker || !current) {
-        await leaveAsleep(preBlocker ?? 'it no longer exists', false);
-        return;
-      }
-      const beforeFp = helperLaunchFingerprint(current);
-      const resolvedProvider = current.orchestrator ?? orchestrator.orchestrator;
-      const resolvedLaunch = await resolveLaunchFor(
-        homePath,
-        orchestrator.id,
-        resolvedProvider,
-        effectiveHelperRequestedAccess(current) ?? requestedAccess,
-      );
-      // Re-read after resolveLaunchFor to ensure no concurrent edit or reparenting.
-      const confirmed = await agentConfig.getDurableConfig(helperPath, helperId, { forLaunch: true });
-      const postBlocker = spawnBlocker(homePath, orchestrator.id, confirmed);
-      if (postBlocker || !confirmed) {
-        await leaveAsleep(postBlocker ?? 'it no longer exists', false);
-        return;
-      }
-      if (helperLaunchFingerprint(confirmed) === beforeFp) {
-        finalConfig = confirmed;
-        finalProvider = resolvedProvider;
-        finalLaunch = resolvedLaunch;
-        finalFp = beforeFp;
-        break;
-      }
-    }
-    if (!finalConfig || !finalLaunch) {
-      await leaveAsleep('its settings changed while it was starting', false);
+    const settled = await settleLaunch({ projectPath: homePath, config: orchestrator }, { path: helperPath, id: helperId, requestedAccess },
+      (row) => spawnBlocker(homePath, orchestrator.id, row), 'its settings changed while it was starting');
+    if ('refused' in settled) {
+      leaveAsleep(settled.refused);
       return;
     }
+    const { config: finalConfig, provider: finalProvider, launch: finalLaunch, fingerprint: finalFp } = settled;
 
     // Atomically clear pendingTask under withAgentActivity only if ownership,
     // task, and launch-deciding fields still match (#5260). Never overwrite
@@ -576,7 +568,7 @@ async function finishHelperStart(
       },
     });
     if (cleared === false) {
-      await leaveAsleep('its ownership, pending task, or settings changed while it was starting', false);
+      leaveAsleep('its ownership, pending task, or settings changed while it was starting');
       return;
     }
     taskTaken = true;
@@ -592,7 +584,7 @@ async function finishHelperStart(
       model: finalConfig.model,
       mission: helperMission(orchestrator.name, task),
       missionRouted: [{ sender: { agentId: orchestrator.id, name: orchestrator.name }, text: task }],
-      orchestrator: finalProvider as OrchestratorId | undefined,
+      orchestrator: finalProvider,
       // Both explicitly: an unset mode would be filled from project settings
       // at spawn, and the config may hold another freeAgentMode.
       freeAgentMode: finalLaunch.freeAgentMode,
@@ -609,18 +601,12 @@ async function finishHelperStart(
     taskTaken = false;
     result = 'started';
     clearHelperSpawning(helperId);
-    // Use ONLY this attempt's captured onLaunchAccess as actual; never
-    // fall back to agentRegistry, which may belong to a newer run (#5260).
-    const effectiveLevel = actualLaunch ? providerAccessLevel(finalProvider, actualLaunch) : 'unknown';
-    const effectiveAccess = actualLaunch ? fiveLevelOf(actualLaunch) : undefined;
+    const access = launchedAccess(finalProvider, actualLaunch, finalLaunch.level);
     appLog('core:mcp', 'info', 'start_helper: helper started', {
       meta: {
         orchestratorId: orchestrator.id,
         helperId,
-        access: effectiveLevel,
-        ...(effectiveAccess && { accessLevel: effectiveAccess }),
-        accessProvenance: actualLaunch ? 'launched' : 'unverified',
-        ...(!actualLaunch && { estimatedAccess: finalLaunch.level }),
+        ...access,
       },
     });
     const branch = finalConfig.branch ? ` on branch ${finalConfig.branch}` : '';
@@ -629,7 +615,7 @@ async function finishHelperStart(
     const effortNote = requestedEffort && !finalConfig.effort
       ? ` Its model or CLI changed, so the effort you asked for (${requestedEffort}) was not used.`
       : '';
-    const accessPhrase = actualLaunch ? `${effectiveLevel} access` : `unverified access (estimated ${finalLaunch.level})`;
+    const accessPhrase = actualLaunch ? `${access.access} access` : `unverified access (estimated ${finalLaunch.level})`;
     notifyOrchestrator(orchestrator.id,
       `Helper "${helperName}" (${helperId}) is ready${branch} with ${accessPhrase} and has started its task.${effortNote}`);
   } catch (err) {
@@ -648,7 +634,7 @@ async function finishHelperStart(
       meta: { orchestratorId: orchestrator.id, helperId, error: new LogRedactor([], [task]).text(reason) },
     });
     notifyOrchestrator(orchestrator.id,
-      `Helper "${helperName}" (${helperId}) was created but failed to start: ${reason} Its task is saved: wake_helper delivers it.`);
+      `Helper "${helperName}" (${helperId}) was created but failed to start: ${reason} ${next}`);
   } finally {
     clearHelperSpawning(helperId);
     captureHelperEval((store) => store.spawn(helperId, result));
@@ -657,6 +643,7 @@ async function finishHelperStart(
       settleAutoDecision(decisionId, result);
       recordHelperSpawnResult({ decisionId, helperId, result, ...(cooldownKind && { cooldownKind }) });
     }
+    if (scribe && result !== 'started') await (await import('../../scribe/scribe-service')).abandonScribe(helperId);
   }
 }
 
@@ -739,12 +726,14 @@ function parseStartArgs(args: Record<string, unknown>): HelperStartArgs {
   return parsed;
 }
 
+interface StartWarnings { modelWarning?: string; effortWarning?: string; quotaWarning?: HelperStartWarning }
+
 type StartOutcome =
   /** `message` for the orchestrator's tool result; `reason` to follow "because" in an approval's answer. */
   | { kind: 'refused'; message: string; reason: string; code?: string; userReason?: string }
   | { kind: 'too_many'; waiting: number }
-  | { kind: 'needs_approval'; control: OrchestrationControl; request: HelperStartRequest; reused: boolean; modelWarning?: string; effortWarning?: string; quotaWarning?: HelperStartWarning }
-  | { kind: 'starting'; helperId: string; name: string; branch?: string; launch: HelperLaunch; project: TargetProject; effort?: string; routing?: HelperRouting; modelWarning?: string; effortWarning?: string; quotaWarning?: HelperStartWarning };
+  | { kind: 'needs_approval'; control: OrchestrationControl; request: HelperStartRequest; reused: boolean } & StartWarnings
+  | { kind: 'starting'; helperId: string; name: string; branch?: string; launch: HelperLaunch; project: TargetProject; effort?: string; routing?: HelperRouting; scribeNotes?: string[] } & StartWarnings;
 
 /** A sentence as the tail of "…because <reason>": its first letter lowered unless it starts an acronym or name. */
 function asReason(text: string): string {
@@ -768,6 +757,12 @@ function noticeApprovalNeeded(orchestrator: DurableAgentConfig, args: HelperStar
   });
 }
 
+
+/** A Scribe's time runs from when it is really started, not from when it was asked for. */
+function startScribeRun({ durationMinutes, ...watch }: ScribeStart): ScribeRun {
+  const startedAt = Date.now();
+  return { ...watch, startedAt, endsAt: startedAt + durationMinutes * 60_000 };
+}
 
 /**
  * The start path, for start_helper and for a start the user approved
@@ -811,18 +806,20 @@ async function runHelperStart(orchestratorId: string, args: HelperStartArgs, app
 
   // Checked before anything is created, with the checks saving it runs: a helper never starts without its setup.
   // With no template named, the orchestrator's own helper template, else the app's default (#2895).
-  let managedHelper: Awaited<ReturnType<typeof managedHelperSetup>>;
+  // A Scribe gets no template: its parts and permissions are for helpers that work on something.
+  let prepared: Awaited<ReturnType<typeof managedHelperSetup>> | undefined;
   try {
-    managedHelper = await managedHelperSetup(managedAgents(), args, orchestrator.helperTemplateId);
+    if (!args.scribe) prepared = await managedHelperSetup(managedAgents(), args, orchestrator.helperTemplateId);
   } catch (err) {
     // telemetry-exempt: the refusal reaches the calling agent as the tool result
     return refused(`Could not start helper "${args.name}": ${errorText(err)}`);
   }
+  const managedHelper = prepared;
   // No model or difficulty asked for: the helper template's, when it is for the CLI the helper runs on (D52).
   // Managed helpers have no persona, so that CLI is the one asked for, else the orchestrator's; Auto decides later.
   const orchestratorCli = orchestrator.orchestrator ?? agentRegistry.get(orchestratorId)?.orchestrator;
   const runsOn = args.cli === AUTO_CLI ? undefined : (args.cli ?? orchestratorCli);
-  const templateModel = await helperTemplateModel(managedHelper.settings, args, runsOn, async (helperCli, templateModelId) => {
+  const templateModel = managedHelper && await helperTemplateModel(managedHelper.settings, args, runsOn, async (helperCli, templateModelId) => {
     const check = await checkHelperModel(helperCli, templateModelId);
     return check.ok && !check.warning;
   });
@@ -844,7 +841,7 @@ async function runHelperStart(orchestratorId: string, args: HelperStartArgs, app
     }
     const auto = cli === AUTO_CLI ? await autoStateFor(homePath, modelProject, orchestrator) : undefined;
     const planned = await planHelperStart({
-      cli, model, effort, difficulty, taskProfile: args.taskProfile as HelperTaskProfile | undefined, projectPath: modelProject, orchestratorId,
+      cli, model, effort, difficulty, taskProfile: args.taskProfile as HelperTaskProfile | undefined, projectPath: modelProject,
       ...(auto && { auto }),
       orchestratorCli: orchestrator.orchestrator ?? agentRegistry.get(orchestratorId)?.orchestrator,
     });
@@ -935,8 +932,7 @@ async function runHelperStart(orchestratorId: string, args: HelperStartArgs, app
         meta: { agentId: orchestratorId, control, requestId: recorded.request.requestId, reused: recorded.reused, crossProject: target.cross },
       });
       return {
-        kind: 'needs_approval', control, request: recorded.request, reused: recorded.reused,
-        ...(modelWarning && { modelWarning }), ...(effortWarning && { effortWarning }), ...(quotaWarning && { quotaWarning }),
+        kind: 'needs_approval', control, request: recorded.request, reused: recorded.reused, modelWarning, effortWarning, quotaWarning,
       };
     };
 
@@ -993,14 +989,17 @@ async function runHelperStart(orchestratorId: string, args: HelperStartArgs, app
         freeAgentMode: launch.freeAgentMode,
         // A helper's level comes from the orchestration policy, never the app's Default access (#2761).
         access: launch.access,
+        ...(args.scribe && { scribe: true as const, scribeRun: startScribeRun(args.scribe) }),
       };
       // A managed helper's setup is required: if it can't be saved, the creation fails rather than start a helper without it.
       // What start_helper changed from the template is kept for the helper's Details (D91).
-      const { settings: templateSettings, helperChanges, ...setup } = managedHelper;
-      const executionPolicy = helperExecutionPolicy({
+      const templateSettings = managedHelper?.settings;
+      const parentPolicy = agentRegistry.get(orchestratorId)?.launchCap;
+      // A Scribe only reads, so it runs in a read-only sandbox wherever its CLI has one.
+      const executionPolicy = args.scribe ? readOnlyPolicyWhereEnforced(helperProvider, parentPolicy, launch.access) : helperExecutionPolicy({
         ...(templateSettings?.sandbox && { sandbox: templateSettings.sandbox }),
         ...(templateSettings?.approvalPolicy && { approvalPolicy: templateSettings.approvalPolicy }),
-      }, agentRegistry.get(orchestratorId)?.launchCap, launch.access);
+      }, parentPolicy, launch.access);
       assertExecutionPolicy(helperProvider, 'chat', executionPolicy);
       // The helper template's Clubhouse permissions, capped by what the orchestrator holds (#2971).
       // Capped again as they are saved: the orchestrator's can be lowered while the helper is made.
@@ -1011,7 +1010,10 @@ async function runHelperStart(orchestratorId: string, args: HelperStartArgs, app
       // once more, synchronously, as the helper's first record is accepted.
       const gated = await createUnderCurrentPolicy(homePath, orchestratorId, approvedIn, binding, (writePrecondition) => startDurableCreation(target.path, params, {
         inject: async (created) => {
-          await managedAgents().saveSetup(target.path, created.id, setup, { helperChanges });
+          if (managedHelper) {
+            const { settings: _settings, helperChanges, ...setup } = managedHelper;
+            await managedAgents().saveSetup(target.path, created.id, setup, { helperChanges });
+          }
           if (Object.keys(executionPolicy).length) await agentConfig.updateDurableConfig(target.path, created.id, executionPolicy);
           if (helperGrants.length > 0) await applyTemplateGrants(created.id, helperGrants, undefined, capGrants);
         },
@@ -1037,7 +1039,8 @@ async function runHelperStart(orchestratorId: string, args: HelperStartArgs, app
     }
 
     const { agentId: helperId, config, done } = started;
-    captureHelperEval((store) => store.start({
+    // A Scribe has no task to evaluate.
+    if (managedHelper) captureHelperEval((store) => store.start({
       helperId, parentAgentId: orchestratorId, projectId: target.projectId ?? null, crossProject: target.cross,
       task, taskProfile: args.taskProfile as HelperTaskProfile | undefined,
       difficulty: (difficulty as HelperDifficulty | undefined) ?? decision.requested.difficulty,
@@ -1046,6 +1049,15 @@ async function runHelperStart(orchestratorId: string, args: HelperStartArgs, app
       accessLevel: launch.access, decision,
     }));
     markHelperSpawning(helperId, orchestratorId);
+    /** Refuse a helper that was created but can't run. A Scribe is removed too: it would count as a running one. */
+    const giveUp = async (message: string): Promise<StartOutcome> => {
+      clearHelperSpawning(helperId); abandonDecision();
+      if (args.scribe) {
+        await done;
+        await (await import('../../scribe/scribe-service')).abandonScribe(helperId);
+      }
+      return refused(message);
+    };
     // Keep the pending task and requested access beside its main-only lineage before
     // worktree creation starts so concurrent human Access edits are never overwritten
     // later and a crash in between preserves both (#2227, #3000, #5260).
@@ -1062,14 +1074,23 @@ async function runHelperStart(orchestratorId: string, args: HelperStartArgs, app
       helperInputs = await bindLocalCausalInputs(orchestratorId, helperId, helperId, helperMission(orchestrator.name, task), causalInputs, true);
     } catch (err) {
       // telemetry-exempt: leave the helper asleep when its task provenance cannot be saved
-      clearHelperSpawning(helperId); abandonDecision();
       captureHelperEval((store) => store.spawn(helperId, 'creation_refused'));
-      return refused(`Could not save ${name}'s task: ${errorText(err)}`);
+      return giveUp(`Could not save ${name}'s task: ${errorText(err)}`);
+    }
+    // A Scribe starts only with its wake and its end in place, so none is ever left running without them.
+    let scribeNotes: string[] = [];
+    if (args.scribe) {
+      try {
+        if (await done === 'ready') scribeNotes = await (await import('../../scribe/scribe-service')).armScribe(helperId);
+      } catch (err) {
+        // telemetry-exempt: the refusal reaches the calling agent as the tool result
+        return giveUp(`Could not start ${name}: ${errorText(err)}`);
+      }
     }
     // The helper's row now counts it, and an Auto reservation names it, so it is counted once.
     commitAutoDecision(decision.decisionId, helperId);
     recordHelperDecision({ ...decision, helperId });
-    const background = withFederationInputs(helperInputs, () => finishHelperStart(homePath, target.path, orchestrator, helperId, name, task, access, plan?.effort, done, decision.decisionId))
+    const background = withFederationInputs(helperInputs, () => finishHelperStart(homePath, target.path, orchestrator, helperId, name, task, access, plan?.effort, done, decision.decisionId, !!args.scribe))
       .catch((err) => {
         appLog('core:mcp', 'error', 'start_helper: background start failed', { meta: { helperId, error: new LogRedactor([], [task]).text(errorText(err)) } });
       });
@@ -1085,8 +1106,8 @@ async function runHelperStart(orchestratorId: string, args: HelperStartArgs, app
     });
     return {
       kind: 'starting', helperId, name: config.name, ...(config.branch && { branch: config.branch }), launch, project: target,
-      ...(plan?.effort && { effort: plan.effort }), ...(plan && { routing: plan.routing }),
-      ...(modelWarning && { modelWarning }), ...(effortWarning && { effortWarning }), ...(quotaWarning && { quotaWarning }),
+      ...(plan?.effort && { effort: plan.effort }), ...(plan && { routing: plan.routing }), modelWarning, effortWarning, quotaWarning,
+      ...(scribeNotes.length > 0 && { scribeNotes }),
     };
   });
 }
@@ -1107,9 +1128,16 @@ onStartRequestsChanged((change) => {
 export const HELPER_PERSONA_IGNORED = 'persona was ignored: helpers start from a template. Pass provider or model to choose them.';
 
 async function startHelper(agentId: string, args: Record<string, unknown>): Promise<McpToolResult> {
-  const parsed = parseStartArgs(args);
-  const personaNote = parsed.persona ? { personaNote: HELPER_PERSONA_IGNORED } : {};
+  return startHelperWith(agentId, parseStartArgs(args));
+}
+
+/** start_helper with its arguments already read. start_scribe starts through it too, so both pass the same gate. */
+export async function startHelperWith(agentId: string, parsed: HelperStartArgs): Promise<McpToolResult> {
   const outcome = await runHelperStart(agentId, parsed);
+  const notes = ({ modelWarning, effortWarning, quotaWarning }: StartWarnings) => ({
+    modelWarning, effortWarning, quotaWarning: quotaWarning?.message,
+    ...(parsed.persona && { personaNote: HELPER_PERSONA_IGNORED }),
+  });
   switch (outcome.kind) {
     case 'refused':
       return textResult(outcome.message, true);
@@ -1126,10 +1154,7 @@ async function startHelper(agentId: string, args: Record<string, unknown>): Prom
         control: outcome.control,
         ...(outcome.reused && { reused: true }),
         expiresAt: outcome.request.expiresAt,
-        ...(outcome.modelWarning && { modelWarning: outcome.modelWarning }),
-        ...(outcome.effortWarning && { effortWarning: outcome.effortWarning }),
-        ...(outcome.quotaWarning && { quotaWarning: outcome.quotaWarning.message }),
-        ...personaNote,
+        ...notes(outcome),
         message:
           (outcome.reused ? 'You already asked for this start, and it is still waiting. ' : '') +
           'This agent is set to ask the user before starting helpers, so nothing was created yet. ' +
@@ -1147,10 +1172,8 @@ async function startHelper(agentId: string, args: Record<string, unknown>): Prom
         access: outcome.launch.level,
         ...(outcome.effort && { effort: outcome.effort }),
         ...(outcome.routing && { routing: outcome.routing }),
-        ...(outcome.modelWarning && { modelWarning: outcome.modelWarning }),
-        ...(outcome.effortWarning && { effortWarning: outcome.effortWarning }),
-        ...(outcome.quotaWarning && { quotaWarning: outcome.quotaWarning.message }),
-        ...personaNote,
+        ...notes(outcome),
+        ...(outcome.scribeNotes && { notes: outcome.scribeNotes }),
         ...(outcome.launch.clamped && { accessNote: `Access lowered to ${accessLabel(outcome.launch.access)}: a helper never gets more than you run with or than its CLI allows at that level.` }),
         message:
           `Helper "${outcome.name}" is being created${outcome.project.cross ? ` in ${outcome.project.name}` : ''}. Its worktree can take up to a minute; ` +
@@ -1207,14 +1230,10 @@ async function targetBlocker(request: HelperStartRequest): Promise<string | null
  */
 export async function approveHelperStart(projectPath: string, requestId: string): Promise<HelperStartDecisionResult> {
   const asked = peekStartRequest(projectPath, requestId);
-  if (!asked) return { ok: false, message: NOT_WAITING };
-  const early = approvalBlocker(asked);
+  const early = asked ? approvalBlocker(asked) ?? await targetBlocker(asked) : NOT_WAITING;
   if (early) return { ok: false, message: early };
-  const target = await targetBlocker(asked);
-  if (target) return { ok: false, message: target };
   const waiting = peekStartRequest(projectPath, requestId);
-  if (!waiting) return { ok: false, message: NOT_WAITING };
-  const blocker = approvalBlocker(waiting);
+  const blocker = waiting ? approvalBlocker(waiting) : NOT_WAITING;
   if (blocker) return { ok: false, message: blocker };
   const causalInputs = heldCausalInputs.get(requestId) ?? [];
   const binding = heldBindings.get(requestId);
@@ -1232,7 +1251,7 @@ export async function approveHelperStart(projectPath: string, requestId: string)
   if (outcome.kind === 'starting') {
     notifyOrchestrator(orchestratorId,
       `The user approved starting ${what}. It is being created as ${outcome.helperId} with ` +
-      `${outcome.launch.level} access. You will get a message when it has started its task, or why it failed.`);
+      `${outcome.launch.level} access. You will get a message when it has started its task, or why it failed.${(outcome.scribeNotes ?? []).map((note) => ` ${note}`).join('')}`);
     return { ok: true, message: `Starting ${outcome.name}`, helperId: outcome.helperId, ...(outcome.quotaWarning && { warning: outcome.quotaWarning }) };
   }
   const reason = outcome.kind === 'refused' ? outcome.reason : 'it could not be started.';
@@ -1452,15 +1471,8 @@ function stillStopping(helper: DurableAgentConfig, message: string | undefined):
   });
 }
 
-export interface HelperWakeRerouteOutcome {
-  rerouted: boolean;
-  provider?: OrchestratorId;
-  model?: string;
-  effort?: string;
-  cliChanged?: boolean;
-  routing?: HelperRouting;
-  decisionId?: string;
-}
+/** `rerouted` says whether the rest is there. */
+export type HelperWakeRerouteOutcome = { rerouted: boolean; decisionId?: string } & Partial<AutoHelperWakeBeforeCommit>;
 
 /**
  * Re-run Smart routing ("auto") when waking a sleeping Auto-routed helper.
@@ -1474,7 +1486,8 @@ export async function rerouteAutoHelperOnWake(options: {
   parent: DurableAgentConfig;
 }): Promise<HelperWakeRerouteOutcome> {
   const { helperPath, helper, parentProjectPath, parent } = options;
-  if (helper.routing?.mode !== 'auto') return { rerouted: false };
+  // A Scribe stays on its CLI: another one may have no read-only sandbox.
+  if (helper.routing?.mode !== 'auto' || helper.scribe) return { rerouted: false };
 
   const targetProjectPath = helper.targetProjectPath ?? helperPath;
   const result = await evaluateAutoHelperWake({
@@ -1483,43 +1496,24 @@ export async function rerouteAutoHelperOnWake(options: {
     readAuto: () => autoStateFor(parentProjectPath, targetProjectPath, parent),
     getLoad: () => currentHelperLoad(parentProjectPath, { excludeHelperId: helper.id }),
     withLock: withStartLock,
-    orchestratorId: parent.id,
     orchestratorCli: parent.orchestrator ?? agentRegistry.get(parent.id)?.orchestrator,
     beforeCommit: async (next) => {
       // Re-read under withStartLock so concurrent wakes or mid-probe Settings edits cannot be clobbered.
       const latest = await agentConfig.getDurableConfig(helperPath, helper.id, { forLaunch: true });
-      const norm = (value: string | null | undefined) => (value && value !== 'default' ? value : undefined);
-      const matchesSnapshot = (row: Readonly<DurableAgentConfig>) => (
-        !isDisposedAgent(row)
-        && row.parentAgentId === parent.id
-        && row.routing?.mode === 'auto'
-        && row.orchestrator === helper.orchestrator
-        && norm(row.model) === norm(helper.model)
-        && (row.effort || undefined) === (helper.effort || undefined)
-        && row.access === helper.access
-        && row.freeAgentMode === helper.freeAgentMode
-        && row.requestedAccess === helper.requestedAccess
-        && row.sandbox === helper.sandbox
-        && row.approvalPolicy === helper.approvalPolicy
-      );
-      if (!latest || agentSystem.isAgentRunning(helper.id) || !matchesSnapshot(latest)) {
-        return {
-          ok: false,
-          reason: 'stale_helper_state',
-          detail: 'Helper state changed while wake re-routing was being prepared.',
-        };
-      }
+      const matchesSnapshot = (row: Readonly<DurableAgentConfig>) => !isDisposedAgent(row) && row.parentAgentId === parent.id
+        && row.routing?.mode === 'auto' && helperLaunchFingerprint(row) === helperLaunchFingerprint(helper);
+      const stale = (step: string) => ({
+        ok: false as const, reason: 'stale_helper_state', detail: `Helper state changed while wake re-routing was being ${step}.`,
+      });
+      if (!latest || agentSystem.isAgentRunning(helper.id) || !matchesSnapshot(latest)) return stale('prepared');
       const parentPolicy = agentRegistry.get(parent.id)?.launchCap;
-      if (next.cliChanged) {
-        if (hasExecutionPolicy(latest) || (parentPolicy && hasExecutionPolicy(parentPolicy))) {
-          try {
-            const launch = await resolveLaunchFor(parentProjectPath, parent.id, next.provider, effectiveHelperRequestedAccess(latest));
-            const effectivePolicy = helperExecutionPolicy(latest, parentPolicy, launch.access);
-            assertExecutionPolicy(next.provider, 'chat', effectivePolicy);
-          } catch (err) {
-            // telemetry-exempt: returned as fallback reason and logged by rerouteAutoHelperOnWake
-            return { ok: false, reason: 'execution_policy_incompatible', detail: errorText(err) };
-          }
+      if (next.cliChanged && (hasExecutionPolicy(latest) || (parentPolicy && hasExecutionPolicy(parentPolicy)))) {
+        try {
+          const launch = await resolveLaunchFor(parentProjectPath, parent.id, next.provider, effectiveHelperRequestedAccess(latest));
+          assertExecutionPolicy(next.provider, 'chat', helperExecutionPolicy(latest, parentPolicy, launch.access));
+        } catch (err) {
+          // telemetry-exempt: returned as fallback reason and logged by rerouteAutoHelperOnWake
+          return { ok: false, reason: 'execution_policy_incompatible', detail: errorText(err) };
         }
       }
       const sameParentPolicy = () => {
@@ -1543,21 +1537,14 @@ export async function rerouteAutoHelperOnWake(options: {
           match: (row) => !agentSystem.isAgentRunning(helper.id) && matchesSnapshot(row) && sameParentPolicy(),
         },
       });
-      if (committed === false) {
-        return {
-          ok: false,
-          reason: 'stale_helper_state',
-          detail: 'Helper state changed while wake re-routing was being committed.',
-        };
-      }
-      return { ok: true };
+      return committed === false ? stale('committed') : { ok: true };
     },
   });
 
   if (result.action === 'rerouted') {
-    if (result.decision) {
-      recordHelperDecision({ ...result.decision, helperId: helper.id });
-      const decision = result.decision;
+    const { action: _action, decision, ...next } = result;
+    if (decision) {
+      recordHelperDecision({ ...decision, helperId: helper.id });
       captureHelperEval((store) => store.reroute(helper.id, decision));
     }
     helperRouted(result.routing);
@@ -1574,15 +1561,7 @@ export async function rerouteAutoHelperOnWake(options: {
         reason: result.routing.reason,
       },
     });
-    return {
-      rerouted: true,
-      provider: result.provider,
-      model: result.model,
-      effort: result.effort,
-      cliChanged: result.cliChanged,
-      routing: result.routing,
-      decisionId: result.decision?.decisionId,
-    };
+    return { rerouted: true, ...next, decisionId: decision?.decisionId };
   }
 
   if (result.action === 'fallback') {
@@ -1668,22 +1647,18 @@ async function wakeHelper(agentId: string, args: Record<string, unknown>): Promi
   const missionText = [helper.pendingTask, message].filter(Boolean).join('\n\n');
   let reroute: HelperWakeRerouteOutcome = { rerouted: false };
   let provider = helper.orchestrator ?? caller.config.orchestrator;
-  let model = helper.model;
-  let effort = helper.effort;
-  let resume = !!helper.lastSessionId;
-  let sessionId = resume ? helper.lastSessionId : undefined;
-  let launch: HelperLaunch | undefined;
-  let preSpawnEstimate: HelperLaunch['level'] | undefined;
+  let resume: boolean;
+  let helperToRun: DurableAgentConfig;
+  let launch: HelperLaunch;
   let spawnOutcome: agentSystem.SpawnOutcome | undefined;
   let actualLaunch: LaunchAccess | undefined;
   let taskTaken = false;
   let wakeResult: HelperSpawnResult = 'spawn_failed';
   let wakeError: unknown;
-  const assertWakeable = (current: DurableAgentConfig | null): DurableAgentConfig => {
-    if (!current) throw new HelperToolError('The helper is no longer available.');
-    if (isDisposedAgent(current)) throw new HelperToolError(`${current.name} was disposed and cannot be woken.`);
-    if (current.parentAgentId !== agentId) throw new HelperToolError(`${current.name} is no longer your helper.`);
-    return current;
+  const refusal = (row: DurableAgentConfig | null): string | null => {
+    if (!row) return 'The helper is no longer available.';
+    if (isDisposedAgent(row)) return `${row.name} was disposed and cannot be woken.`;
+    return row.parentAgentId === agentId ? null : `${row.name} is no longer your helper.`;
   };
   try {
     reroute = await rerouteAutoHelperOnWake({
@@ -1692,45 +1667,17 @@ async function wakeHelper(agentId: string, args: Record<string, unknown>): Promi
       parentProjectPath: caller.projectPath,
       parent: caller.config,
     });
-    if (reroute.rerouted && reroute.provider) {
-      provider = reroute.provider;
-      model = reroute.model;
-      effort = reroute.effort;
-      if (reroute.cliChanged) {
-        resume = false;
-        sessionId = undefined;
-      }
-    }
+    provider = reroute.provider ?? provider;
     // Re-read and revalidate across reroute/persist/launch resolution without
     // falling back to stale snapshots on deletion, disposal, reparenting, or
     // concurrent human edits to parent, sandbox, approvalPolicy, model, effort,
     // CLI, or access (#5260).
-    let finalHelper: DurableAgentConfig | null = null;
-    let finalFp = '';
-    for (let pass = 0; pass < 2; pass++) {
-      const current = assertWakeable(await agentConfig.getDurableConfig(helperPath, helper.id, { forLaunch: true }));
-      const nextProvider = current.orchestrator ?? caller.config.orchestrator;
-      if (nextProvider !== provider) {
-        resume = false;
-        sessionId = undefined;
-      }
-      provider = nextProvider;
-      model = current.model;
-      effort = current.effort;
-      const beforeFp = helperLaunchFingerprint(current);
-      const resolvedLaunch = await resolveLaunchFor(caller.projectPath, agentId, provider, effectiveHelperRequestedAccess(current));
-      const confirmed = assertWakeable(await agentConfig.getDurableConfig(helperPath, helper.id, { forLaunch: true }));
-      if (helperLaunchFingerprint(confirmed) === beforeFp) {
-        launch = resolvedLaunch;
-        preSpawnEstimate = resolvedLaunch.level;
-        finalHelper = confirmed;
-        finalFp = beforeFp;
-        break;
-      }
-    }
-    if (!launch || !finalHelper) {
-      throw new HelperToolError(`${helper.name}'s settings changed while waking; try again.`);
-    }
+    const settled = await settleLaunch(caller, { path: helperPath, id: helper.id }, refusal, `${helper.name}'s settings changed while waking; try again.`);
+    if ('refused' in settled) throw new HelperToolError(settled.refused);
+    ({ config: helperToRun, launch } = settled);
+    // A session belongs to one CLI.
+    resume = !!helper.lastSessionId && !reroute.cliChanged && settled.provider === provider;
+    provider = settled.provider;
     if (helper.pendingTask) {
       // Atomically clear pendingTask under withAgentActivity only if ownership,
       // task, and launch-deciding fields still match (#5260).
@@ -1739,7 +1686,7 @@ async function wakeHelper(agentId: string, args: Record<string, unknown>): Promi
         guard: {
           parentAgentId: agentId,
           expectedPendingTask: helper.pendingTask,
-          match: (row) => helperLaunchFingerprint(row) === finalFp,
+          match: (row) => helperLaunchFingerprint(row) === settled.fingerprint,
         },
       });
       if (cleared === false) {
@@ -1747,8 +1694,6 @@ async function wakeHelper(agentId: string, args: Record<string, unknown>): Promi
       }
       taskTaken = true;
     }
-    const launchToRun = launch;
-    const helperToRun = finalHelper;
     broadcastToAllWindows(IPC.AGENT.AGENT_WAKING, helper.id);
     const pendingInputs = helper.pendingTask ? savedLocalWorkInputs(agentId, helper.id, helper.id, helperMission(caller.config.name, helper.pendingTask)) : [];
     const currentInputs = hasFederationInputScope() ? captureFederationInputs() : localCallInputs();
@@ -1757,15 +1702,15 @@ async function wakeHelper(agentId: string, args: Record<string, unknown>): Promi
       projectPath: helperPath,
       cwd: helperToRun.worktreePath || helperPath,
       kind: 'durable',
-      model,
-      ...(effort && { effort }),
+      model: helperToRun.model,
+      ...(helperToRun.effort && { effort: helperToRun.effort }),
       ...(mission && { mission, missionRouted: [{ sender: callerSender, text: missionText }] }),
       orchestrator: provider,
-      freeAgentMode: launchToRun.freeAgentMode,
-      permissionMode: launchToRun.permissionMode,
-      access: launchToRun.access,
+      freeAgentMode: launch.freeAgentMode,
+      permissionMode: launch.permissionMode,
+      access: launch.access,
       resume,
-      ...(resume && sessionId && { sessionId }),
+      ...(resume && { sessionId: helper.lastSessionId }),
       helperRoutingResolved: true,
       unattended: true,
       onOutcome: (o) => { spawnOutcome = o; },
@@ -1796,7 +1741,7 @@ async function wakeHelper(agentId: string, args: Record<string, unknown>): Promi
         helperId: helper.id,
         provider,
         result: wakeResult,
-        ...(wakeResult === 'spawn_failed' && { error: wakeError }),
+        error: wakeError,
       });
     }
   }
@@ -1804,20 +1749,13 @@ async function wakeHelper(agentId: string, args: Record<string, unknown>): Promi
     // A wake that keeps the helper's existing choice reuses its earlier decision.
     recordHelperReuse({ helperId: helper.id, kind: resume ? 'resume' : 'wake' });
   }
-  // Use ONLY this attempt's captured onLaunchAccess as actual; never
-  // fall back to agentRegistry, which may belong to a newer run (#5260).
-  const effectiveLevel = actualLaunch ? providerAccessLevel(provider, actualLaunch) : 'unknown';
-  const effectiveAccess = actualLaunch ? fiveLevelOf(actualLaunch) : undefined;
-  const accessProvenance = actualLaunch ? 'launched' : 'unverified';
+  const access = launchedAccess(provider, actualLaunch, launch.level);
   appLog('core:mcp', 'info', 'wake_helper: helper woken', {
     meta: {
       agentId,
       helperId: helper.id,
       resume,
-      access: effectiveLevel,
-      ...(effectiveAccess && { accessLevel: effectiveAccess }),
-      accessProvenance,
-      ...(!actualLaunch && preSpawnEstimate && { estimatedAccess: preSpawnEstimate }),
+      ...access,
       rerouted: reroute.rerouted,
     },
   });
@@ -1826,16 +1764,13 @@ async function wakeHelper(agentId: string, args: Record<string, unknown>): Promi
     name: helper.name,
     status: 'running',
     resumed: resume,
-    access: effectiveLevel,
-    ...(effectiveAccess && { accessLevel: effectiveAccess }),
-    accessProvenance,
-    ...(!actualLaunch && preSpawnEstimate && { estimatedAccess: preSpawnEstimate }),
+    ...access,
     ...(helper.pendingTask && { taskDelivered: true }),
     ...(reroute.rerouted && {
       rerouted: true,
       provider,
-      ...(model && { model }),
-      ...(effort && { effort }),
+      ...(helperToRun.model && { model: helperToRun.model }),
+      ...(helperToRun.effort && { effort: helperToRun.effort }),
       ...(reroute.routing && { routing: reroute.routing }),
     }),
   });
@@ -1928,142 +1863,92 @@ async function listProjects(agentId: string, args: Record<string, unknown>): Pro
 
 // ── Registration ─────────────────────────────────────────────────────────
 
+function helperTool(
+  name: string,
+  definition: Parameters<typeof registerGlobalTool>[1],
+  run: (agentId: string, args: Record<string, unknown>) => Promise<McpToolResult>,
+  access: Parameters<typeof registerGlobalTool>[3],
+): void {
+  registerGlobalTool(name, definition, (agentId, args) => guarded(name, agentId, () => run(agentId, args)), access);
+}
+
 export function registerHelperTools(): void {
-  registerGlobalTool(
-    'start_helper',
-    {
-      description:
-        'Start a helper agent of your own, in its own worktree, and give it a task. Returns at once ' +
-        'with the helper id in the "starting" state: making the worktree can take up to a minute. ' +
-        'You get a message when the helper has started its task, or why it failed. The helper can ' +
-        'reply with message_parent, and you can message it over the connection Clubhouse adds between you. ' +
-        'If you have call_wire_tool, your tool list is fixed at session start, so reach that connection with it, using the helper id. ' +
-        'With difficulty, Clubhouse picks a model and effort for the helper\'s CLI from the user\'s helper presets. Anything you name wins, and "routing" in the result says what was used and why. ' +
-        'When Smart routing is on, default to provider "auto" with difficulty; it picks the CLI and re-evaluates on wake if Smart routing conditions change. Name a CLI, model or effort only when the user asked for it, or for a deliberate user-requested case such as a security review. The task needing it alone is not a reason. If Auto is refused because Smart routing is off, start again with just the difficulty. ' +
-        'Its access is never more than yours. If you are set to ask the user before starting helpers, ' +
-        'it returns "needs_approval" with a requestId instead, and you get a message when the user ' +
-        'approves or declines. With project, the helper is created in another Clubhouse project ' +
-        '(see list_projects); that needs cross-project helpers turned on for you. ' +
-        'Templates replace personas: every helper is built from a template ' +
-        '(the one you name, else your helper template, which is the default helper template unless the person set one for you), with parts added or removed for it only, and persona is ignored. ' +
-        'Naming a template or changing parts needs the person to let orchestrators choose helper templates; otherwise every helper gets your helper template. ' +
-        'You own every helper you start: once its work is verified (nothing uncommitted or unpushed, and merged or pushed), record it with hand_off and dispose of it with dispose_helper so idle helpers do not pile up, unless it still holds unique work in progress, unlanded completed source, or a user-preserved named identity or custom setup.',
-      inputSchema: {
-        type: 'object',
-        properties: {
-          name: { type: 'string', description: 'The helper\'s name (also its default folder).' },
-          task: { type: 'string', description: 'The task, sent as the helper\'s first message.' },
-          persona: { type: 'string', description: 'Ignored: templates replace personas, so use template.' },
-          template: { type: 'string', description: `${NEEDS_MANAGED} The template to build the helper from (list_agent_templates). Leave out for your helper template (the default helper template unless the person set one for you).` },
-          addParts: { type: 'array', items: { type: 'string' }, description: `${NEEDS_MANAGED} Agent part ids (list_agent_parts) to add for this helper only.` },
-          removeParts: { type: 'array', items: { type: 'string' }, description: `${NEEDS_MANAGED} Agent part ids from the template to leave out for this helper only. To swap a part, remove one and add another. The Clubhouse MCP part can't be removed.` },
-          provider: {
-            type: 'string',
-            description: 'Optional CLI id for the helper, for example claude-code, codex-cli or copilot-cli. Defaults to yours when omitted. When Smart routing is on for you, default to "auto" with difficulty. Name a CLI, model or effort only when the user asked for it, or for a deliberate user-requested case such as a security review. The task needing it alone is not a reason. Clubhouse picks Claude Code or Codex, favoring the CLI that has used less of its plan limit. This balances plan use, not cost. Copilot is a last resort if allowed in Settings. Its quota is unknown, and it never outranks another eligible CLI, even one with low or temporarily unreadable quota. It refuses if Smart routing is off.',
-          },
-          cli: {
-            type: 'string',
-            description: 'The older name for provider, and it still works. Pass one of them. If both are given they must match.',
-          },
-          model: {
-            type: 'string',
-            description:
-              'Optional model for the helper: an id from list_models for the helper\'s CLI (or an alias that CLI accepts). ' +
-              'Refused if the CLI\'s live list doesn\'t have it; only warned if Clubhouse fell back to a list that may be stale.',
-          },
-          effort: {
-            type: 'string',
-            description:
-              'Optional reasoning effort, kept for every start and wake: one of the model\'s "efforts" from list_models. Defaults to what the CLI picks. ' +
-              'Antigravity accepts low, medium, high, xhigh or max even when per-model effort metadata is absent; advertised model-specific levels still apply. ' +
-              'Checked like model. A later change to the helper\'s model or CLI clears it.',
-          },
-          taskProfile: {
-            type: 'string', enum: [...HELPER_TASK_PROFILES],
-            description: 'Optional explicit task category for local Auto burn calibration. Never inferred from task text; omitted means unspecified.',
-          },
-          difficulty: {
-            type: 'string',
-            enum: [...HELPER_DIFFICULTIES],
-            description:
-              'Optional: how demanding the task is, so the model and effort come from the presets for the helper\'s CLI. It never changes the CLI. ' +
-              'easy: mechanical, well specified, easy to check. medium: normal feature or bug work in a known area with clear acceptance. ' +
-              'hard: ambiguous, cross-cutting, concurrency, security or data-loss risk, or a mistake that is costly to catch.',
-          },
-          access: { type: 'string', enum: ['same', ...FIVE_LEVELS, ...ACCESS_LEVELS], description: 'Access level: same (default), or a lower one: plan, ask, auto_edit, auto or full_access (standard, auto and bypass still work). A level above yours is refused.' },
-          branchFrom: { type: 'string', description: 'Optional branch or commit the helper\'s branch starts from. Defaults to HEAD.' },
-          folder: { type: 'string', description: 'Optional folder name under .clubhouse/agents/. Defaults to the name.' },
-          project: {
-            type: 'string',
-            description:
-              'Optional project name or path from list_projects, to start the helper in another project. ' +
-              'Defaults to yours. A project in the same git repository as yours is refused.',
-          },
-        },
-        required: ['name', 'task'],
-      },
-    },
-    (agentId, args) => guarded('start_helper', agentId, () => startHelper(agentId, args)),
+  helperTool('start_helper', {
+    description:
+      'Start a helper agent of your own, in its own worktree, and give it a task. Returns at once ' +
+      'with the helper id in the "starting" state: making the worktree can take up to a minute. ' +
+      'You get a message when the helper has started its task, or why it failed. The helper can ' +
+      'reply with message_parent, and you can message it over the connection Clubhouse adds between you. ' +
+      'If you have call_wire_tool, your tool list is fixed at session start, so reach that connection with it, using the helper id. ' +
+      'With difficulty, Clubhouse picks a model and effort for the helper\'s CLI from the user\'s helper presets. Anything you name wins, and "routing" in the result says what was used and why. ' +
+      'When Smart routing is on, default to provider "auto" with difficulty; it picks the CLI and re-evaluates on wake if Smart routing conditions change. Name a CLI, model or effort only when the user asked for it, or for a deliberate user-requested case such as a security review. The task needing it alone is not a reason. If Auto is refused because Smart routing is off, start again with just the difficulty. ' +
+      'Its access is never more than yours. If you are set to ask the user before starting helpers, ' +
+      'it returns "needs_approval" with a requestId instead, and you get a message when the user ' +
+      'approves or declines. With project, the helper is created in another Clubhouse project ' +
+      '(see list_projects); that needs cross-project helpers turned on for you. ' +
+      'Templates replace personas: every helper is built from a template ' +
+      '(the one you name, else your helper template, which is the default helper template unless the person set one for you), with parts added or removed for it only, and persona is ignored. ' +
+      'Naming a template or changing parts needs the person to let orchestrators choose helper templates; otherwise every helper gets your helper template. ' +
+      'You own every helper you start: once its work is verified (nothing uncommitted or unpushed, and merged or pushed), record it with hand_off and dispose of it with dispose_helper so idle helpers do not pile up, unless it still holds unique work in progress, unlanded completed source, or a user-preserved named identity or custom setup.',
+    inputSchema: objectSchema({
+      name: stringField('The helper\'s name (also its default folder).'),
+      task: stringField('The task, sent as the helper\'s first message.'),
+      persona: stringField('Ignored: templates replace personas, so use template.'),
+      template: stringField(`${NEEDS_MANAGED} The template to build the helper from (list_agent_templates). Leave out for your helper template (the default helper template unless the person set one for you).`),
+      addParts: stringListField(`${NEEDS_MANAGED} Agent part ids (list_agent_parts) to add for this helper only.`),
+      removeParts: stringListField(`${NEEDS_MANAGED} Agent part ids from the template to leave out for this helper only. To swap a part, remove one and add another. The Clubhouse MCP part can't be removed.`),
+      provider: stringField('Optional CLI id for the helper, for example claude-code, codex-cli or copilot-cli. Defaults to yours when omitted. When Smart routing is on for you, default to "auto" with difficulty. Name a CLI, model or effort only when the user asked for it, or for a deliberate user-requested case such as a security review. The task needing it alone is not a reason. Clubhouse picks Claude Code or Codex, favoring the CLI that has used less of its plan limit. This balances plan use, not cost. Copilot is a last resort if allowed in Settings. Its quota is unknown, and it never outranks another eligible CLI, even one with low or temporarily unreadable quota. It refuses if Smart routing is off.'),
+      cli: stringField('The older name for provider, and it still works. Pass one of them. If both are given they must match.'),
+      model: stringField('Optional model for the helper: an id from list_models for the helper\'s CLI (or an alias that CLI accepts). ' +
+        'Refused if the CLI\'s live list doesn\'t have it; only warned if Clubhouse fell back to a list that may be stale.'),
+      effort: stringField('Optional reasoning effort, kept for every start and wake: one of the model\'s "efforts" from list_models. Defaults to what the CLI picks. ' +
+        'Antigravity accepts low, medium, high, xhigh or max even when per-model effort metadata is absent; advertised model-specific levels still apply. ' +
+        'Checked like model. A later change to the helper\'s model or CLI clears it.'),
+      taskProfile: enumField([...HELPER_TASK_PROFILES], 'Optional explicit task category for local Auto burn calibration. Never inferred from task text; omitted means unspecified.'),
+      difficulty: enumField([...HELPER_DIFFICULTIES], 'Optional: how demanding the task is, so the model and effort come from the presets for the helper\'s CLI. It never changes the CLI. ' +
+        'easy: mechanical, well specified, easy to check. medium: normal feature or bug work in a known area with clear acceptance. ' +
+        'hard: ambiguous, cross-cutting, concurrency, security or data-loss risk, or a mistake that is costly to catch.'),
+      access: enumField(['same', ...FIVE_LEVELS, ...ACCESS_LEVELS], 'Access level: same (default), or a lower one: plan, ask, auto_edit, auto or full_access (standard, auto and bypass still work). A level above yours is refused.'),
+      branchFrom: stringField('Optional branch or commit the helper\'s branch starts from. Defaults to HEAD.'),
+      folder: stringField('Optional folder name under .clubhouse/agents/. Defaults to the name.'),
+      project: stringField('Optional project name or path from list_projects, to start the helper in another project. ' +
+        'Defaults to yours. A project in the same git repository as yours is refused.'),
+    }, ['name', 'task']),
+  }, startHelper,
     // Choosing its template, parts or access gives the helper what agent.grant covers (#3000).
     { group: 'orchestration', grant: [{ actions: ['agent.create'], target: 'project_arg', askHandledByTool: true, from: { args: ['project'], missing: 'caller' } }, { actions: ['agent.grant'], target: 'project_arg', ifArgs: ['template', 'addParts', 'removeParts', 'access'] }] },
   );
 
-  registerGlobalTool(
-    'list_helpers',
-    {
-      description:
-        'List your helpers in every project: project, status (creating, starting, running, idle, waiting, stopping, ' +
-        'sleeping or failed), the model and effort set for it (none means its CLI picks), how a start decided them ("routing"), branch, worktree, commits ahead of and behind its remote branch, uncommitted files, ' +
-        'last commit and last activity.',
-      inputSchema: { type: 'object', properties: {} },
-    },
-    (agentId) => guarded('list_helpers', agentId, () => listOwnHelpers(agentId)),
-    { group: 'orchestration', grant: { actions: ['agent.read'], target: 'my_helpers' } },
-  );
+  helperTool('list_helpers', {
+    description:
+      'List your helpers in every project: project, status (creating, starting, running, idle, waiting, stopping, ' +
+      'sleeping or failed), the model and effort set for it (none means its CLI picks), how a start decided them ("routing"), branch, worktree, commits ahead of and behind its remote branch, uncommitted files, ' +
+      'last commit and last activity.',
+    inputSchema: objectSchema({}),
+  }, listOwnHelpers, { group: 'orchestration', grant: { actions: ['agent.read'], target: 'my_helpers' } });
 
-  registerGlobalTool(
-    'sleep_helper',
-    {
-      description: 'Put one of your helpers to sleep. Returns once it has stopped. Its worktree and session stay; wake_helper resumes it.',
-      inputSchema: {
-        type: 'object',
-        properties: { helper: { type: 'string', description: 'The helper\'s id or name.' } },
-        required: ['helper'],
-      },
-    },
-    (agentId, args) => guarded('sleep_helper', agentId, () => sleepHelper(agentId, args)),
-    { group: 'orchestration', grant: { actions: ['agent.sleep'], target: 'my_helpers' } },
-  );
+  helperTool('sleep_helper', {
+    description: 'Put one of your helpers to sleep. Returns once it has stopped. Its worktree and session stay; wake_helper resumes it.',
+    inputSchema: objectSchema({ helper: stringField('The helper\'s id or name.') }, ['helper']),
+  }, sleepHelper, { group: 'orchestration', grant: { actions: ['agent.sleep'], target: 'my_helpers' } });
 
-  registerGlobalTool(
-    'wake_helper',
-    {
-      description:
-        'Wake one of your sleeping helpers, resuming its last session (or starting a fresh session if an Auto-routed helper switches CLI), optionally with a message. ' +
-        'A running helper just gets the message.',
-      inputSchema: {
-        type: 'object',
-        properties: {
-          helper: { type: 'string', description: 'The helper\'s id or name.' },
-          message: { type: 'string', description: 'Optional message for the helper.' },
-        },
-        required: ['helper'],
-      },
-    },
-    (agentId, args) => guarded('wake_helper', agentId, () => wakeHelper(agentId, args)),
-    { group: 'orchestration', grant: [{ actions: ['agent.wake'], target: 'my_helpers' }, { actions: ['agent.message'], target: 'my_helpers', ifArgs: ['message'] }] },
-  );
+  helperTool('wake_helper', {
+    description:
+      'Wake one of your sleeping helpers, resuming its last session (or starting a fresh session if an Auto-routed helper switches CLI), optionally with a message. ' +
+      'A running helper just gets the message.',
+    inputSchema: objectSchema({
+      helper: stringField('The helper\'s id or name.'),
+      message: stringField('Optional message for the helper.'),
+    }, ['helper']),
+  }, wakeHelper, { group: 'orchestration', grant: [{ actions: ['agent.wake'], target: 'my_helpers' }, { actions: ['agent.message'], target: 'my_helpers', ifArgs: ['message'] }] });
 
-  registerGlobalTool(
-    'list_projects',
-    {
-      description:
-        'List registered Clubhouse projects (name, path, default branch). Omit machine for this computer; name a paired computer for its authorized catalog, labelled by computer and observation time, even when its Dispatcher is off. Hidden rows are counted without names or paths. Recipient Ask returns opaque operationId/requestId/expiry; only after a human answer, explicitly repeat with those exact IDs and the original computer’s full fingerprint (aliases are not accepted for follow-up). Uncertain outcomes never auto-retry. ' +
-        'Local helper markers say which can take a helper from you: your own project is marked "yours"; ' +
-        'projects marked "sameRepository" (the same git repository as yours) or "notGit" can\'t take a helper from you.',
-      inputSchema: { type: 'object', properties: { machine: { type: 'string', description: 'Paired computer name or full fingerprint. Omit for this computer; an invalid or unavailable remote never falls back locally.' }, operationId: { type: 'string', description: 'Original opaque pending read operation; only for explicit follow-up.' }, requestId: { type: 'string', description: 'Original recipient approval request; requires operationId and machine.' } } },
-    },
-    (agentId, args) => guarded('list_projects', agentId, () => listProjects(agentId, args)),
+  helperTool('list_projects', {
+    description:
+      'List registered Clubhouse projects (name, path, default branch). Omit machine for this computer; name a paired computer for its authorized catalog, labelled by computer and observation time, even when its Dispatcher is off. Hidden rows are counted without names or paths. Recipient Ask returns opaque operationId/requestId/expiry; only after a human answer, explicitly repeat with those exact IDs and the original computer’s full fingerprint (aliases are not accepted for follow-up). Uncertain outcomes never auto-retry. ' +
+      'Local helper markers say which can take a helper from you: your own project is marked "yours"; ' +
+      'projects marked "sameRepository" (the same git repository as yours) or "notGit" can\'t take a helper from you.',
+    inputSchema: objectSchema({ machine: stringField('Paired computer name or full fingerprint. Omit for this computer; an invalid or unavailable remote never falls back locally.'), operationId: stringField('Original opaque pending read operation; only for explicit follow-up.'), requestId: stringField('Original recipient approval request; requires operationId and machine.') }),
+  }, listProjects,
     // The Dispatcher (#2536) gets it too; it is in no project, so nothing is "yours". Its chat (#3913)
     // reads it so a project with no agents is still found; project.read only, names, paths and branches.
     { group: ['crossProject', 'dispatcher', 'dispatcherChat'], grant: LIST_PROJECTS_GRANT,
@@ -2078,23 +1963,15 @@ export function registerHelperTools(): void {
     },
   );
 
-  registerGlobalTool(
-    'message_parent',
-    {
-      description:
-        'For helper agents: send a message to the agent that started you (your parent), such as ' +
-        'progress, a question or your result. Agents without a parent get an error.',
-      inputSchema: {
-        type: 'object',
-        properties: {
-          text: { type: 'string', description: 'The message.' },
-          message: { type: 'string', description: 'Same as text, for callers that use that name.' },
-        },
-      },
-    },
-    (agentId, args) => guarded('message_parent', agentId, () => messageParent(agentId, args)),
-    { grant: { actions: ['agent.message'], target: 'parent' } },
-  );
+  helperTool('message_parent', {
+    description:
+      'For helper agents: send a message to the agent that started you (your parent), such as ' +
+      'progress, a question or your result. Agents without a parent get an error.',
+    inputSchema: objectSchema({
+      text: stringField('The message.'),
+      message: stringField('Same as text, for callers that use that name.'),
+    }),
+  }, messageParent, { grant: { actions: ['agent.message'], target: 'parent' } });
 }
 
 /** For testing: wait for every background start, then forget the start state. */
@@ -2108,7 +1985,7 @@ export function _resetHelperToolsForTesting(): void {
   spawnFailures.clear();
   highWaterActivity.clear();
   inflight.clear();
-  startChain = Promise.resolve();
+  startQueue = serialQueue();
   lastApprovalNotice.clear();
   heldCausalInputs.clear();
   heldBindings.clear();

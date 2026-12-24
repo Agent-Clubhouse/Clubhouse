@@ -23,10 +23,10 @@ interface ProjectState {
   checkGit: (projectId: string, dirPath: string) => Promise<boolean>;
   gitInit: (projectId: string, dirPath: string) => Promise<boolean>;
   updateProject: (id: string, updates: Partial<Pick<Project, 'color' | 'icon' | 'emoji' | 'name' | 'displayName' | 'orchestrator'>>) => Promise<void>;
-  pickProjectIcon: (projectId: string) => Promise<void>;
   pickProjectImage: () => Promise<string | null>;
   saveCroppedProjectIcon: (projectId: string, dataUrl: string) => Promise<void>;
   reorderProjects: (orderedIds: string[]) => Promise<void>;
+  /** Does nothing for a project without an icon. */
   loadProjectIcon: (project: Project) => Promise<void>;
 }
 
@@ -81,12 +81,7 @@ export const useProjectStore = create<ProjectState>((set, get) => ({
     }
     set({ projects, projectsLoaded: true, projectsError: null });
     checkActiveGit(get);
-    // Load icons for projects that have them
-    for (const p of projects) {
-      if (p.icon) {
-        get().loadProjectIcon(p);
-      }
-    }
+    for (const p of projects) void get().loadProjectIcon(p);
   },
 
   syncProjectDisplay: async () => {
@@ -115,8 +110,7 @@ export const useProjectStore = create<ProjectState>((set, get) => ({
       for (const p of iconChanged) delete projectIcons[p.id];
       return { projectIcons };
     });
-    for (const p of iconChanged) void get().loadProjectIcon(p);
-    for (const p of added) if (p.icon) void get().loadProjectIcon(p);
+    for (const p of [...iconChanged, ...added]) void get().loadProjectIcon(p);
   },
 
   addProject: async (path) => {
@@ -129,9 +123,7 @@ export const useProjectStore = create<ProjectState>((set, get) => ({
       project.id !== loadedProjectId ? 'project' : 'any',
     );
     get().checkGit(project.id, project.path);
-    if (project.icon) {
-      get().loadProjectIcon(project);
-    }
+    void get().loadProjectIcon(project);
     return project;
   },
 
@@ -190,19 +182,6 @@ export const useProjectStore = create<ProjectState>((set, get) => ({
         const { [id]: _, ...projectIcons } = s.projectIcons;
         return { projectIcons };
       });
-    }
-  },
-
-  pickProjectIcon: async (projectId) => {
-    const filename = await window.clubhouse.project.pickIcon(projectId);
-    if (!filename) return;
-    // Reload projects to get updated icon field
-    const projects = await window.clubhouse.project.list();
-    set({ projects });
-    // Load the new icon into cache
-    const project = projects.find((p: Project) => p.id === projectId);
-    if (project?.icon) {
-      get().loadProjectIcon(project);
     }
   },
 

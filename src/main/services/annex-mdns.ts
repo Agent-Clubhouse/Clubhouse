@@ -10,6 +10,7 @@
 import Bonjour from 'bonjour-service';
 import type { EventEmitter } from 'events';
 import { appLog } from './log-service';
+import { logFailure } from './log-failure';
 import { annexStatusChanged } from './annex-status-signal';
 
 export type MdnsRole = 'advertise' | 'discover';
@@ -56,6 +57,13 @@ export function markMdnsStopped(role: MdnsRole, now = Date.now()): void {
   annexStatusChanged();
 }
 
+/** Stops a browser, service or instance. One that is already gone may throw, which is only logged. */
+export function stopMdnsPart(namespace: string, failed: string, stop: () => void): void {
+  try { stop(); } catch (err) {
+    appLog(namespace, 'debug', failed, { meta: { error: err instanceof Error ? err.message : String(err) } });
+  }
+}
+
 /** What has been observed for `role`; `unknown` when nothing started in this run. */
 export function observeMdns(role: MdnsRole, windowMs: number, now = Date.now()): MdnsObservation {
   const entry = observed.get(role);
@@ -85,9 +93,7 @@ function logOnce(role: MdnsRole, err: unknown, fatal: boolean): void {
   const now = Date.now();
   if ((lastLogged.get(key) ?? -Infinity) + LOG_EVERY_MS > now) return;
   lastLogged.set(key, now);
-  appLog('core:annex', 'warn', fatal ? 'mDNS socket could not start' : 'mDNS send failed', {
-    meta: { role, code, error: err instanceof Error ? err.message : String(err) },
-  });
+  logFailure('core:annex', fatal ? 'mDNS socket could not start' : 'mDNS send failed', err, { role, code });
 }
 
 /**

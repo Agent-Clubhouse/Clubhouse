@@ -23,7 +23,6 @@ const h = vi.hoisted(() => ({
   disk: new Map<string, unknown>(),
   flags: { voiceDispatcher: true, voiceAzureLive: true } as Record<string, boolean>,
   callLogEnds: [] as Array<{ sessionId: string; reason: string; flushedWords: string[] }>,
-  flushedFinalWords: [] as string[],
   transcriptListeners: new Map<string, Set<(turns: Array<{ speaker: 'person' | 'voice'; text: string }>) => void>>(),
 }));
 
@@ -65,7 +64,6 @@ vi.mock('./dispatcher-port', () => ({
     onDispatcherEvent: () => () => undefined,
     sendVoiceMessage: vi.fn(async () => ({ kind: 'sent', messageId: 'm1' })),
     sendCallContextRequest: vi.fn(() => ({ sent: Promise.resolve({ kind: 'unavailable' as const }), cancel: vi.fn() })),
-    addVoiceNote: vi.fn(async (_speaker: string, text: string) => { h.flushedFinalWords.push(text); }),
     turnCarries: () => false,
     turnIsNews: () => false,
   }),
@@ -74,7 +72,6 @@ vi.mock('./voice-call-log', () => ({
   followCall: (sessionId: string) => {
     const words: string[] = [];
     return {
-      startedAt: Date.now(),
       onEvent: (ev: { type: string; speaker?: 'person' | 'voice'; delta?: string }) => {
         if (ev.type === 'transcript' && ev.delta) words.push(ev.delta);
       },
@@ -225,7 +222,6 @@ beforeEach(async () => {
   h.disk.clear();
   h.flags = { [VOICE_DISPATCHER_FLAG]: true, [VOICE_AZURE_FLAG]: true };
   h.callLogEnds.length = 0;
-  h.flushedFinalWords.length = 0;
   h.transcriptListeners.clear();
   _setVoiceBackendForTesting(undefined);
   _setVoiceUsageDepsForTesting({
@@ -360,7 +356,6 @@ describe('MEDIUM: Azure call end reasons and final word flushing across all 6 en
     await flushImmediate();
 
     expect(h.callLogEnds).toEqual([{ sessionId: 'azvl_hangup', reason: 'stopped', flushedWords: ['thanks bye'] }]);
-    expect(h.flushedFinalWords).toContain('thanks bye');
     expect(call.getState().phase).toBe('idle');
     expect(call.getState().error).toBeNull();
     expect(call.getState().heard).toEqual([{ speaker: 'person', text: 'thanks bye' }]);
@@ -373,7 +368,6 @@ describe('MEDIUM: Azure call end reasons and final word flushing across all 6 en
     await flushImmediate();
 
     expect(h.callLogEnds).toEqual([{ sessionId: 'azvl_leave', reason: 'window_closed', flushedWords: ['closing tab'] }]);
-    expect(h.flushedFinalWords).toContain('closing tab');
   });
 
   it('3. idle end records "idle", flushes final words, and shows the idle message (not connection_lost)', async () => {
@@ -383,7 +377,6 @@ describe('MEDIUM: Azure call end reasons and final word flushing across all 6 en
     await flushImmediate();
 
     expect(h.callLogEnds).toEqual([{ sessionId: 'azvl_idle', reason: 'idle', flushedWords: ['hello earlier'] }]);
-    expect(h.flushedFinalWords).toContain('hello earlier');
     expect(call.getState().phase).toBe('idle');
     expect(call.getState().error).toBe(ENDED_MESSAGES.idle);
     expect(host.sent.some((m) => m.channel === IPC.VOICE.DATA_PORT_CLOSE)).toBe(false);
@@ -397,7 +390,6 @@ describe('MEDIUM: Azure call end reasons and final word flushing across all 6 en
     await flushImmediate();
 
     expect(h.callLogEnds).toEqual([{ sessionId: 'azvl_flagoff', reason: 'turned_off', flushedWords: ['before flag off'] }]);
-    expect(h.flushedFinalWords).toContain('before flag off');
     expect(call.getState().phase).toBe('idle');
     expect(call.getState().error).toBe(ENDED_MESSAGES.turned_off);
     expect(host.sent.some((m) => m.channel === IPC.VOICE.DATA_PORT_CLOSE)).toBe(false);
@@ -410,7 +402,6 @@ describe('MEDIUM: Azure call end reasons and final word flushing across all 6 en
     await flushImmediate();
 
     expect(h.callLogEnds).toEqual([{ sessionId: 'azvl_voice_hangup', reason: 'stopped', flushedWords: ['hang up now'] }]);
-    expect(h.flushedFinalWords).toContain('hang up now');
     expect(call.getState().phase).toBe('idle');
     expect(call.getState().error).toBeNull();
     expect(host.sent.some((m) => m.channel === IPC.VOICE.DATA_PORT_CLOSE)).toBe(false);

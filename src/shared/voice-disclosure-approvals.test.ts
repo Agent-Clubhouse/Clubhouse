@@ -40,7 +40,7 @@ describe('the disclosure says what Spoken approvals does, for each setting', () 
     expect(SPOKEN_APPROVALS_ON_DISCLOSURE).not.toMatch(/exact|literal|never creates a grant/i);
     // The residual, named: misrecognition, another voice in the room, echo.
     expect(SPOKEN_APPROVALS_ON_DISCLOSURE).toContain('A misheard word, another voice in the room or echo from your speakers can count as a yes.');
-    // The same context is checked for a group call, which has no arbiter: it says so.
+    // Calls that never get an arbiter are named. Group calls are gone, but new words would ask everyone who accepted again.
     expect(SPOKEN_APPROVALS_ON_DISCLOSURE).toContain('Group calls and calls from paired devices never answer approvals.');
     expect(bullets.join(' ')).not.toContain('Voice never answers approvals');
   });

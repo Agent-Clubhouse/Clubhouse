@@ -1,7 +1,5 @@
-import * as path from 'path';
 import { describe, expect, it } from 'vitest';
-import { ClaudeNormalizer, initializedFromWire, permissionRequestFromWire } from './normalizer';
-import { buildStreamJsonArgs } from './stream-transport';
+import { ClaudeNormalizer, initializedFromWire } from './normalizer';
 import { toWirePermissionResult, toWireUserMessage } from './transport';
 
 const kinds = (evs: Array<{ kind: string }>) => evs.map((e) => e.kind);
@@ -123,13 +121,11 @@ describe('ClaudeNormalizer', () => {
     expect(u).toMatchObject({ kind: 'tool_call_update', result: { structuredPatch: [{ oldStart: 1 }] } });
   });
 
-  it('maps user replays, system subtypes and subagent tasks', () => {
+  it('drops user replays and maps system subtypes and subagent tasks', () => {
     const n = new ClaudeNormalizer();
-    expect(n.normalize({ type: 'user', isReplay: true, uuid: 'u1', message: { content: 'hi' } })).toMatchObject([
-      { kind: 'user_message', text: 'hi', uuid: 'u1', replay: true },
-    ]);
+    expect(n.normalize({ type: 'user', isReplay: true, uuid: 'u1', message: { content: 'hi' } })).toEqual([]);
     expect(n.normalize({ type: 'system', subtype: 'compact_boundary', compact_metadata: { trigger: 'auto', pre_tokens: 9000 } })).toMatchObject([
-      { kind: 'compacted', trigger: 'auto', preTokens: 9000 },
+      { kind: 'compacted' },
     ]);
     expect(n.normalize({ type: 'system', subtype: 'task_started', task_id: 'task-1' })).toMatchObject([
       { kind: 'subagent', phase: 'started', taskId: 'task-1' },
@@ -163,7 +159,7 @@ describe('ClaudeNormalizer', () => {
   it('maps conversation_reset and drops permission-check and dev-intent frames without reporting drift', () => {
     const n = new ClaudeNormalizer();
     expect(n.normalize({ type: 'conversation_reset', new_conversation_id: 'c2', trigger: 'clear', uuid: 'u', session_id: 's' })).toMatchObject([
-      { kind: 'conversation_reset', trigger: 'clear' },
+      { kind: 'conversation_reset' },
     ]);
     expect(n.normalize({ type: 'system', subtype: 'permission_check_status', tool_use_id: 't1', status: 'checking' })).toEqual([]);
     expect(n.normalize({ type: 'system', subtype: 'permission_check_status', tool_use_id: 't1', status: 'done' })).toEqual([]);
@@ -175,8 +171,6 @@ describe('ClaudeNormalizer', () => {
     const frame = { type: 'system', subtype: 'thinking_tokens', estimated_tokens: 120, estimated_tokens_delta: 40, uuid: 'u1', session_id: 's1' };
     expect(n.normalize(frame)).toEqual([]);
     expect(n.normalize(frame)).toEqual([]);
-    // Dropped frames don't advance seq.
-    expect(n.normalize({ type: 'system', subtype: 'permission_denied', tool_name: 'Bash' })).toMatchObject([{ seq: 1 }]);
   });
 
   // Wire samples (#2109): shapes from Agent SDK 0.3.301's sdk.d.ts (tool_progress,
@@ -187,9 +181,9 @@ describe('ClaudeNormalizer', () => {
     it('maps tool_progress: Bash progress, heartbeats and subagent retries', () => {
       const n = new ClaudeNormalizer();
       expect(n.normalize({ ...base, type: 'tool_progress', tool_use_id: 'toolu_bash', tool_name: 'Bash', parent_tool_use_id: null, elapsed_time_seconds: 12, task_id: 'b1' }))
-        .toMatchObject([{ kind: 'tool_progress', toolCallId: 'toolu_bash', toolName: 'Bash', elapsedSeconds: 12, heartbeat: false }]);
+        .toMatchObject([{ kind: 'tool_progress', toolCallId: 'toolu_bash' }]);
       expect(n.normalize({ ...base, type: 'tool_progress', tool_use_id: 'toolu_web', tool_name: 'WebFetch', parent_tool_use_id: 'toolu_task', elapsed_time_seconds: 30, heartbeat: true }))
-        .toMatchObject([{ kind: 'tool_progress', toolCallId: 'toolu_web', heartbeat: true, parentToolCallId: 'toolu_task' }]);
+        .toMatchObject([{ kind: 'tool_progress', toolCallId: 'toolu_web' }]);
       const [retry] = n.normalize({
         ...base, type: 'tool_progress', tool_use_id: 'toolu_task', tool_name: 'Task', parent_tool_use_id: null, elapsed_time_seconds: 0,
         subagent_type: 'Explore',
@@ -197,37 +191,24 @@ describe('ClaudeNormalizer', () => {
       });
       expect(retry).toMatchObject({
         kind: 'tool_progress', subagentType: 'Explore',
-        retry: { attempt: 2, maxRetries: 10, retryDelayMs: 4000, errorStatus: 529, errorCategory: 'overloaded' },
+        retry: { attempt: 2, maxRetries: 10, errorStatus: 529, errorCategory: 'overloaded' },
       });
     });
 
-    it('maps background_tasks_changed to the full live set', () => {
-      const n = new ClaudeNormalizer();
-      expect(n.normalize({
+    it('knowingly drops background_tasks_changed', () => {
+      expect(new ClaudeNormalizer().normalize({
         ...base, type: 'system', subtype: 'background_tasks_changed',
-        tasks: [
-          { task_id: 't1', task_type: 'local_bash', description: 'npm run dev' },
-          { task_id: 't2', task_type: 'local_agent', subagent_type: 'Explore', description: 'Find the bug', awaited: true },
-          { task_id: 't3', task_type: 'local_bash', description: 'watcher', ambient: true },
-        ],
-      })).toMatchObject([{
-        kind: 'background_tasks',
-        tasks: [
-          { taskId: 't1', taskType: 'local_bash', description: 'npm run dev', ambient: false },
-          { taskId: 't2', taskType: 'local_agent', subagentType: 'Explore', description: 'Find the bug', ambient: false },
-          { taskId: 't3', ambient: true },
-        ],
-      }]);
-      expect(n.normalize({ ...base, type: 'system', subtype: 'background_tasks_changed', tasks: [] })).toMatchObject([{ kind: 'background_tasks', tasks: [] }]);
+        tasks: [{ task_id: 't1', task_type: 'local_bash', description: 'npm run dev' }],
+      })).toEqual([]);
     });
 
     it('maps vcs_state_changed to a workspace change', () => {
       const n = new ClaudeNormalizer();
       expect(n.normalize({ ...base, type: 'system', subtype: 'vcs_state_changed', kind: 'commit', cwd: '/repo', branch: 'fix/x' }))
-        .toMatchObject([{ kind: 'vcs_changed', vcsKind: 'commit', branch: 'fix/x', cwd: '/repo' }]);
+        .toMatchObject([{ kind: 'vcs_changed', vcsKind: 'commit', branch: 'fix/x' }]);
     });
 
-    it('knowingly drops code_change_published and command_lifecycle, without advancing seq', () => {
+    it('knowingly drops code_change_published and command_lifecycle', () => {
       const n = new ClaudeNormalizer();
       expect(n.normalize({
         ...base, type: 'system', subtype: 'code_change_published',
@@ -236,7 +217,6 @@ describe('ClaudeNormalizer', () => {
       for (const state of ['queued', 'started', 'completed']) {
         expect(n.normalize({ ...base, type: 'command_lifecycle', command_uuid: 'c1', state })).toEqual([]);
       }
-      expect(n.normalize({ type: 'system', subtype: 'permission_denied', tool_name: 'Bash' })).toMatchObject([{ seq: 1 }]);
     });
 
     it('none of the five is reported as unmapped', () => {
@@ -291,7 +271,7 @@ describe('ClaudeNormalizer', () => {
 
     it('maps api_retry to a retry with its attempt and cause', () => {
       expect(new ClaudeNormalizer().normalize(samples.api_retry)).toMatchObject([{
-        kind: 'api_retry', attempt: 2, maxRetries: 10, retryDelayMs: 4000, errorStatus: 529, error: 'overloaded', noResponse: false,
+        kind: 'api_retry', attempt: 2, maxRetries: 10, errorStatus: 529, noResponse: false,
       }]);
       const [noResponse] = new ClaudeNormalizer().normalize(sys('api_retry', {
         attempt: 1, max_retries: 1, retry_delay_ms: 0, error_status: null, error: 'unknown', no_response: { waited_ms: 30_000, retry_wait_ms: 60_000 },
@@ -347,10 +327,9 @@ describe('ClaudeNormalizer', () => {
     it.each([
       'control_request_progress', 'elicitation_complete', 'files_persisted', 'hook_started', 'hook_progress', 'hook_response',
       'memory_recall', 'mirror_error', 'session_state_changed', 'worker_shutting_down',
-    ])('knowingly drops %s without advancing seq', (subtype) => {
+    ])('knowingly drops %s', (subtype) => {
       const n = new ClaudeNormalizer();
       expect(n.normalize(samples[subtype])).toEqual([]);
-      expect(n.normalize({ type: 'system', subtype: 'permission_denied', tool_name: 'Bash' })).toMatchObject([{ seq: 1 }]);
     });
   });
 
@@ -383,46 +362,11 @@ describe('ClaudeNormalizer', () => {
   it('maps an error result', () => {
     const n = new ClaudeNormalizer();
     const [r] = n.normalize({ type: 'result', subtype: 'error_max_turns', is_error: true, errors: ['too many', 3], num_turns: 9, stop_reason: 'tool_use', terminal_reason: 'max_turns' });
-    expect(r).toMatchObject({ kind: 'turn_ended', subtype: 'error_max_turns', isError: true, errors: ['too many'], numTurns: 9, stopReason: 'tool_use', terminalReason: 'max_turns' });
+    expect(r).toMatchObject({ kind: 'turn_ended', subtype: 'error_max_turns', isError: true, errors: ['too many'], stopReason: 'tool_use', terminalReason: 'max_turns' });
   });
 });
 
 describe('control protocol mapping', () => {
-  it('maps can_use_tool wire fields', () => {
-    expect(permissionRequestFromWire('r1', {
-      tool_name: 'Write',
-      input: { file_path: 'x' },
-      tool_use_id: 't9',
-      permission_suggestions: [{ type: 'setMode', mode: 'acceptEdits', destination: 'session' }, 'junk'],
-      blocked_path: 'x',
-      decision_reason: 'outside cwd',
-      agent_id: 'a1',
-      description: 'desc',
-    })).toEqual({
-      kind: 'permission_request',
-      requestId: 'r1',
-      toolName: 'Write',
-      input: { file_path: 'x' },
-      toolCallId: 't9',
-      suggestions: [{ type: 'setMode', mode: 'acceptEdits', destination: 'session' }],
-      title: undefined,
-      description: 'desc',
-      displayName: undefined,
-      blockedPath: 'x',
-      decisionReason: 'outside cwd',
-      agentId: 'a1',
-    });
-  });
-
-  it('maps the reason fields Claude Code sends in bypass mode (#4791)', () => {
-    const body = permissionRequestFromWire('r2', {
-      tool_name: 'Bash', input: { command: 'x' },
-      decision_reason: 'why', decision_reason_type: 'safetyCheck', decision_reason_code: 'wide_removal', classifier_approvable: false,
-    });
-    expect(body).toMatchObject({ decisionReason: 'why', decisionReasonType: 'safetyCheck', decisionReasonCode: 'wide_removal', classifierApprovable: false });
-    expect(permissionRequestFromWire('r3', { tool_name: 'Bash', classifier_approvable: 'no' })).toMatchObject({ classifierApprovable: undefined });
-  });
-
   it('maps the initialize response', () => {
     const body = initializedFromWire({ commands: [{ name: 'compact' }, 'junk'], models: [{ value: 'opus', displayName: 'Opus' }] });
     expect(body).toMatchObject({ kind: 'initialized', commands: [{ name: 'compact' }], models: [{ value: 'opus', displayName: 'Opus' }] });
@@ -436,7 +380,7 @@ describe('control protocol mapping', () => {
 
   it('echoes the original input on allow and keeps deny messages', () => {
     expect(toWirePermissionResult({ behavior: 'allow' }, { a: 1 }, 't1')).toEqual({ behavior: 'allow', updatedInput: { a: 1 }, toolUseID: 't1' });
-    expect(toWirePermissionResult({ behavior: 'deny', message: 'no', interrupt: true }, {})).toEqual({ behavior: 'deny', message: 'no', interrupt: true });
+    expect(toWirePermissionResult({ behavior: 'deny', message: 'no' }, {})).toEqual({ behavior: 'deny', message: 'no' });
   });
 
   it('builds text and image user messages', () => {
@@ -449,43 +393,7 @@ describe('control protocol mapping', () => {
   });
 });
 
-describe('buildStreamJsonArgs', () => {
-  it('builds the SDK-equivalent flag set', () => {
-    const dir = path.join('repo', 'extra');
-    const args = buildStreamJsonArgs({
-      binary: 'claude',
-      cwd: 'repo',
-      permissionMode: 'bypassPermissions',
-      includePartialMessages: false,
-      resume: 'abc',
-      forkSession: true,
-      resumeSessionAt: 'msg-uuid',
-      effort: 'high',
-      mcpServers: { clubhouse: { type: 'stdio', command: 'node', args: ['bridge.js'] } },
-      appendSystemPrompt: 'be brief',
-      allowedTools: ['Read', 'Bash(git:*)'],
-      disallowedTools: ['WebFetch'],
-      additionalDirectories: [dir],
-    });
-    expect(args).toEqual([
-      '-p', '--output-format', 'stream-json', '--verbose', '--input-format', 'stream-json',
-      '--permission-prompt-tool', 'stdio', '--permission-mode', 'bypassPermissions',
-      '--allow-dangerously-skip-permissions',
-      '--effort', 'high',
-      '--mcp-config', '{"mcpServers":{"clubhouse":{"type":"stdio","command":"node","args":["bridge.js"]}}}',
-      '--resume', 'abc', '--fork-session', '--resume-session-at', 'msg-uuid',
-      '--append-system-prompt', 'be brief',
-      '--allowedTools', 'Read,Bash(git:*)', '--disallowedTools', 'WebFetch',
-      '--add-dir', dir,
-    ]);
-  });
-
-  it('ignores fork options without resume', () => {
-    const args = buildStreamJsonArgs({ binary: 'claude', cwd: '.', permissionMode: 'default', forkSession: true });
-    expect(args).not.toContain('--fork-session');
-    expect(args).toContain('--include-partial-messages');
-  });
-
+describe('ClaudeNormalizer memory', () => {
   it('forgets a tool name once its result is in, and a message id once its message stops (#4486)', () => {
     const n = new ClaudeNormalizer();
     const kept = n as unknown as Record<'toolNames' | 'streamMessageIds', Map<string, string>>;

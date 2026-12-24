@@ -1,7 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import {
   mcpServerToToml,
-  jsonMcpToToml,
   stripMcpServerSection,
   injectMcpServerSection,
 } from './toml-utils';
@@ -91,62 +90,6 @@ describe('toml-utils', () => {
         args: ['--flag', 'value', '/path'],
       });
       expect(toml).toContain('args = ["--flag", "value", "/path"]');
-    });
-  });
-
-  describe('jsonMcpToToml', () => {
-    it('converts a single server', () => {
-      const json = JSON.stringify({
-        mcpServers: {
-          test: { command: 'node', args: ['/test.js'] },
-        },
-      });
-      const toml = jsonMcpToToml(json);
-      expect(toml).not.toBeNull();
-      expect(toml).toContain('[mcp_servers.test]');
-      expect(toml).toContain('command = "node"');
-    });
-
-    it('converts multiple servers', () => {
-      const json = JSON.stringify({
-        mcpServers: {
-          server1: { command: 'node', args: ['/s1.js'] },
-          server2: { command: 'python', args: ['/s2.py'] },
-        },
-      });
-      const toml = jsonMcpToToml(json);
-      expect(toml).toContain('[mcp_servers.server1]');
-      expect(toml).toContain('[mcp_servers.server2]');
-      expect(toml).toContain('command = "node"');
-      expect(toml).toContain('command = "python"');
-    });
-
-    it('returns null for empty mcpServers', () => {
-      const json = JSON.stringify({ mcpServers: {} });
-      expect(jsonMcpToToml(json)).toBeNull();
-    });
-
-    it('returns null for invalid JSON', () => {
-      expect(jsonMcpToToml('not valid json')).toBeNull();
-    });
-
-    it('supports mcp_servers key (snake_case)', () => {
-      const json = JSON.stringify({
-        mcp_servers: {
-          test: { command: 'node' },
-        },
-      });
-      const toml = jsonMcpToToml(json);
-      expect(toml).toContain('[mcp_servers.test]');
-    });
-
-    it('ends with a trailing newline', () => {
-      const json = JSON.stringify({
-        mcpServers: { test: { command: 'node' } },
-      });
-      const toml = jsonMcpToToml(json);
-      expect(toml).not.toBeNull();
-      expect(toml!.endsWith('\n')).toBe(true);
     });
   });
 

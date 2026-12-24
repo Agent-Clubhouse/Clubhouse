@@ -30,7 +30,6 @@ vi.mock('../services/annex-server', () => ({
   broadcastThemeChanged: vi.fn(),
   disconnectPeer: vi.fn(),
   revokePeer: vi.fn(() => true),
-  revokeAllPeers: vi.fn(),
 }));
 
 vi.mock('../services/annex-client', () => ({
@@ -50,7 +49,6 @@ vi.mock('../services/annex-peers', async original => ({
   listPeers: vi.fn(() => []),
   listPeersForDisplay: vi.fn(() => []),
   removePeer: vi.fn(() => true),
-  removeAllPeers: vi.fn(),
   resetPeerStore: vi.fn(),
   keepUnreadablePairingCopies: vi.fn(),
   retryPeerStoreAfterRepair: vi.fn(),
@@ -262,7 +260,6 @@ describe('annex-handlers', () => {
     expect(vi.mocked(annexServer.stop).mock.invocationCallOrder[0]).toBeLessThan(vi.mocked(annexServer.start).mock.invocationCallOrder[0]);
     expect(annexClient.scan).toHaveBeenCalledExactlyOnceWith();
     expect(annexClient.stopClient).not.toHaveBeenCalled();
-    expect(annexPeers.removeAllPeers).not.toHaveBeenCalled();
     expect(annexPeers.removePeer).not.toHaveBeenCalled();
   });
 
@@ -417,29 +414,6 @@ describe('annex-handlers', () => {
       vi.useRealTimers();
       resetAnnexStatusSignalForTests();
     }
-  });
-
-  it('REMOVE_ALL_PEERS still forgets outgoing owners when persistent revocation is blocked', () => {
-    vi.mocked(annexPeers.listPeers).mockReturnValue([{ fingerprint: 'retained' }] as never);
-    vi.mocked(annexClient.getSatellites).mockReturnValue([{ fingerprint: 'live-outgoing' }] as never);
-    vi.mocked(annexServer.revokeAllPeers).mockImplementationOnce(() => { throw new Error('Use Reset Annex'); });
-    expect(() => handlers.get(IPC.ANNEX.REMOVE_ALL_PEERS)!({})).toThrow(/Reset Annex/);
-    expect(annexClient.forgetSatellite).toHaveBeenCalledWith('retained');
-    expect(annexClient.forgetSatellite).toHaveBeenCalledWith('live-outgoing');
-  });
-
-  it('REMOVE_ALL_PEERS captures the pairings before revocation and forgets each outgoing owner', () => {
-    const peers = ['fp:one', 'fp:two', 'fp:phone'].map((fingerprint) => ({
-      fingerprint, publicKey: fingerprint, alias: fingerprint, icon: 'computer', color: 'indigo',
-      pairedAt: '', lastSeen: '',
-    }));
-    vi.mocked(annexPeers.listPeers).mockReturnValueOnce(peers);
-    vi.mocked(annexServer.revokeAllPeers).mockImplementationOnce(() => { peers.length = 0; });
-    handlers.get(IPC.ANNEX.REMOVE_ALL_PEERS)!({});
-    expect(annexServer.revokeAllPeers).toHaveBeenCalled();
-    expect(vi.mocked(annexClient.forgetSatellite).mock.calls).toEqual([['fp:one'], ['fp:two'], ['fp:phone']]);
-    expect(vi.mocked(annexServer.revokeAllPeers).mock.invocationCallOrder[0]).toBeLessThan(vi.mocked(annexClient.forgetSatellite).mock.invocationCallOrder[0]);
-    expect(broadcastToAllWindows).toHaveBeenCalledWith(IPC.ANNEX.PEERS_CHANGED, []);
   });
 
   it('LIST_PEERS marks entries that need pairing again', () => {

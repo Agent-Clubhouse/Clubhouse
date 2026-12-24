@@ -10,6 +10,7 @@ import { AGENT_PROVIDER_MCP, AGENT_PROVIDER_MCP_LIMITS, MISSING_PROVIDER_MCP_JSO
 import { captureAgentProviderMcpTarget } from './agent-provider-mcp-target';
 import { getMcpShadowWarning } from './agent-settings-service';
 import { withAgentTransition } from './agent-transition';
+import { fillBufferSync } from '../util/fill-buffer';
 
 const fail = (reason = 'unavailable'): never => { throw new Error(`agent_provider_mcp_${reason}`); };
 const identity = (s: fs.BigIntStats) => `${s.dev}:${s.ino}:${s.mode}`;
@@ -120,9 +121,9 @@ export async function captureAgentProviderMcpFile(projectPath: string, agentId: 
             if (!staged.isFile() || staged.isSymbolicLink() || staged.nlink !== 1n || identity(staged) !== temporaryIdentity) return fail('changed');
             const expected = Buffer.from(next, 'utf8'), descriptor = fs.openSync(temporary, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
             try {
-              const value = fs.fstatSync(descriptor, { bigint: true }), bytes = Buffer.alloc(expected.length + 1); let size = 0;
+              const value = fs.fstatSync(descriptor, { bigint: true }), bytes = Buffer.alloc(expected.length + 1);
               if (version(value) !== version(staged) || value.size !== BigInt(expected.length)) return fail('changed');
-              while (size < bytes.length) { const count = fs.readSync(descriptor, bytes, size, bytes.length - size, size); if (!count) break; size += count; }
+              const size = fillBufferSync(descriptor, bytes);
               if (size !== expected.length || !bytes.subarray(0, size).equals(expected)) return fail('changed');
             } finally { fs.closeSync(descriptor); }
             for (const directory of proof.missing) {
@@ -139,9 +140,9 @@ export async function captureAgentProviderMcpFile(projectPath: string, agentId: 
             if (proof.original) {
               const fd = fs.openSync(proof.file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
               try {
-                const value = fs.fstatSync(fd, { bigint: true }), bytes = Buffer.alloc(AGENT_PROVIDER_MCP_LIMITS.encodedBytes + 1); let size = 0;
+                const value = fs.fstatSync(fd, { bigint: true }), bytes = Buffer.alloc(AGENT_PROVIDER_MCP_LIMITS.encodedBytes + 1);
                 if (!value.isFile() || value.nlink !== 1n || version(value) !== version(proof.original)) return fail('changed');
-                while (size < bytes.length) { const count = fs.readSync(fd, bytes, size, bytes.length - size, size); if (!count) break; size += count; }
+                const size = fillBufferSync(fd, bytes);
                 if (createHash('sha256').update(bytes.subarray(0, size)).digest('hex') !== createHash('sha256').update(content, 'utf8').digest('hex')) return fail('changed');
                 if (version(fs.fstatSync(fd, { bigint: true })) !== version(proof.original)) return fail('changed');
               } finally { fs.closeSync(fd); }
@@ -155,9 +156,9 @@ export async function captureAgentProviderMcpFile(projectPath: string, agentId: 
             if (!applied.isFile() || applied.isSymbolicLink() || identity(applied) !== temporaryIdentity || applied.size !== BigInt(expected.length)) return fail('outcome_unknown');
             const fd = fs.openSync(proof.file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
             try {
-              const bytes = Buffer.alloc(expected.length + 1); let size = 0;
+              const bytes = Buffer.alloc(expected.length + 1);
               if (identity(fs.fstatSync(fd, { bigint: true })) !== temporaryIdentity) return fail('outcome_unknown');
-              while (size < bytes.length) { const count = fs.readSync(fd, bytes, size, bytes.length - size, size); if (!count) break; size += count; }
+              const size = fillBufferSync(fd, bytes);
               if (size !== expected.length || !bytes.subarray(0, size).equals(expected)) return fail('outcome_unknown');
             } finally { fs.closeSync(fd); }
             result = { saved: true, created: !proof.original, cleanupFailed: false };

@@ -1,19 +1,10 @@
 import { describe, expect, it, vi } from 'vitest';
 import { DISPATCHER_OFF } from '../../shared/dispatcher-types';
 import { createAnnexDispatcherParityHost, type AnnexDispatcherParityHostDeps } from './annex-dispatcher-parity';
-import {
-  checkRemoteDispatcherBehavior,
-  completeRemoteDispatcherSetup,
-  listRemoteConnectableAgents,
-  readRemoteAgentCard,
-  readRemoteDispatcherTeaching,
-  saveRemoteAgentCard,
-  setRemoteDispatcherSetupStatus,
-  tryRemoteDispatcherPersonality,
-  type DispatcherParityTransport,
-} from './annex-dispatcher-parity-client';
 import { AGENT_CARDS_UNAVAILABLE } from './dispatcher/dispatcher-agent-card-source';
-import { isRemoteDispatcherLeadResponse } from '../../shared/remote-dispatcher-parity';
+import type { LeadChoice, LeadOutboxHeld, LeadOutboxState } from '../../shared/dispatcher-lead';
+import { isRecord } from '../../shared/records';
+import type { RemoteDispatcherLeadResponse } from '../../shared/remote-dispatcher-parity';
 
 const SAMPLE_DISPATCHER_STATE = {
   ...DISPATCHER_OFF,
@@ -214,75 +205,7 @@ describe('annex-dispatcher-parity host (Slice 1: cards, connectable agents, teac
   });
 });
 
-describe('annex-dispatcher-parity client (Slice 1)', () => {
-  const okTransport = (payload: unknown): DispatcherParityTransport => vi.fn(async () => ({
-    status: 200,
-    body: Buffer.from(JSON.stringify(payload), 'utf8'),
-  }));
-
-  it('calls the expected paths and validates responses', async () => {
-    const calls: string[] = [];
-    const transport: DispatcherParityTransport = async (_machine, req) => {
-      calls.push(`${req.method} ${req.path}`);
-      if (req.path === '/api/v1/dispatcher/connectable-agents') {
-        return { status: 200, body: Buffer.from(JSON.stringify({ agents: [{ projectId: 'p1', projectName: 'P', agentId: 'a1', name: 'A', connected: true }] })) };
-      }
-      if (req.method === 'GET' && req.path === '/api/v1/dispatcher/agent-cards/a1') {
-        return { status: 200, body: Buffer.from(JSON.stringify({ agentId: 'a1', view: { state: 'ready', card: { owns: 'api/' } } })) };
-      }
-      if (req.method === 'PATCH' && req.path === '/api/v1/dispatcher/agent-cards/a1') {
-        return { status: 200, body: Buffer.from(JSON.stringify({ agentId: 'a1', view: { state: 'ready', card: { owns: 'web/' } } })) };
-      }
-      if (req.path === '/api/v1/dispatcher/teaching') {
-        return { status: 200, body: Buffer.from(JSON.stringify({ teaching: { agents: [{ id: 'a1', name: 'A', running: false }] } })) };
-      }
-      return { status: 404, body: Buffer.from('{}') };
-    };
-
-    expect(await listRemoteConnectableAgents(transport, 'fp-1')).toHaveLength(1);
-    expect(await readRemoteAgentCard(transport, 'fp-1', 'a1')).toEqual({ state: 'ready', card: { owns: 'api/' } });
-    expect(await saveRemoteAgentCard(transport, 'fp-1', 'a1', { owns: 'web/' })).toEqual({ state: 'ready', card: { owns: 'web/' } });
-    expect(await readRemoteDispatcherTeaching(transport, 'fp-1')).toEqual({ agents: [{ id: 'a1', name: 'A', running: false }] });
-    expect(calls).toEqual([
-      'GET /api/v1/dispatcher/connectable-agents',
-      'GET /api/v1/dispatcher/agent-cards/a1',
-      'PATCH /api/v1/dispatcher/agent-cards/a1',
-      'GET /api/v1/dispatcher/teaching',
-    ]);
-  });
-
-  it('rejects bad IDs, bad host responses, and propagates 409 committed without echoing raw refusals', async () => {
-    const spy = vi.fn();
-    await expect(readRemoteAgentCard(spy, 'fp-1', '../bad')).rejects.toThrow('Invalid remote agent');
-    await expect(saveRemoteAgentCard(spy, 'fp-1', '__proto__', { owns: 'x' })).rejects.toThrow('Invalid remote agent');
-    expect(spy).not.toHaveBeenCalled();
-
-    // Rejects response containing raw projectPath
-    await expect(listRemoteConnectableAgents(okTransport({
-      agents: [{ projectId: 'p1', projectPath: '/leak', projectName: 'P', agentId: 'a1', name: 'A', connected: true }],
-    }), 'fp-1')).rejects.toThrow('Invalid connectable agents');
-
-    // Rejects mismatched agentId
-    await expect(readRemoteAgentCard(okTransport({ agentId: 'other', view: null }), 'fp-1', 'a1')).rejects.toThrow('Invalid agent card');
-
-    // Surfaces committed revocation code and maps card_contains_redacted_placeholder to a readable message
-    const committedTransport: DispatcherParityTransport = async () => ({
-      status: 409,
-      body: Buffer.from(JSON.stringify({ error: 'dispatcher_parity_committed_connection_changed', committed: true })),
-    });
-    await expect(saveRemoteAgentCard(committedTransport, 'fp-1', 'a1', { owns: 'x' }))
-      .rejects.toThrow('dispatcher_parity_committed_connection_changed');
-
-    const redactedTransport: DispatcherParityTransport = async () => ({
-      status: 400,
-      body: Buffer.from(JSON.stringify({ error: 'card_contains_redacted_placeholder' })),
-    });
-    await expect(saveRemoteAgentCard(redactedTransport, 'fp-1', 'a1', { owns: 'x' }))
-      .rejects.toThrow('Cannot save an agent card containing a redacted secret placeholder.');
-  });
-});
-
-describe('annex-dispatcher-parity host & client (Slice 2: first-run setup)', () => {
+describe('annex-dispatcher-parity host (Slice 2: first-run setup)', () => {
   const validComplete = {
     name: 'Helper',
     color: 'indigo',
@@ -387,46 +310,60 @@ describe('annex-dispatcher-parity host & client (Slice 2: first-run setup)', () 
     // Slot released after completion
     expect((await host.tryPersonalityForRemote(validTry, 'peer-a', () => true)).status).toBe(200);
   });
-
-  it('client validates arguments, uses 70s timeout for try-personality, and rejects leaked host paths', async () => {
-    const host = createAnnexDispatcherParityHost(makeDeps());
-    const requests: Array<{ method: string; path: string; timeoutMs: number }> = [];
-    const transport: DispatcherParityTransport = async (_machine, req) => {
-      requests.push({ method: req.method, path: req.path, timeoutMs: req.timeoutMs });
-      if (req.path.startsWith('/api/v1/dispatcher/setup/check-behavior')) {
-        const res = await host.checkBehaviorForRemote('claude-code', 'standard', () => true);
-        return { status: res.status, body: Buffer.from(JSON.stringify(res.body)) };
-      }
-      if (req.path === '/api/v1/dispatcher/setup/status') {
-        const res = await host.setSetupStatusForRemote(JSON.parse(req.body ?? '{}'), () => true);
-        return { status: res.status, body: Buffer.from(JSON.stringify(res.body)) };
-      }
-      if (req.path === '/api/v1/dispatcher/setup/complete') {
-        const res = await host.completeSetupForRemote(JSON.parse(req.body ?? '{}'), () => true);
-        return { status: res.status, body: Buffer.from(JSON.stringify(res.body)) };
-      }
-      if (req.path === '/api/v1/dispatcher/setup/try-personality') {
-        const res = await host.tryPersonalityForRemote(JSON.parse(req.body ?? '{}'), 'peer-a', () => true);
-        return { status: res.status, body: Buffer.from(JSON.stringify(res.body)) };
-      }
-      return { status: 404, body: Buffer.from('{}') };
-    };
-
-    expect(await checkRemoteDispatcherBehavior(transport, 'fp-1', 'claude-code', 'standard')).toEqual({ ready: true });
-    expect((await setRemoteDispatcherSetupStatus(transport, 'fp-1', 'later')).setup.status).toBe('later');
-    expect((await completeRemoteDispatcherSetup(transport, 'fp-1', validComplete)).setup.status).toBe('done');
-    expect((await tryRemoteDispatcherPersonality(transport, 'fp-1', validTry)).ok).toBe(true);
-    expect(requests.at(-1)?.timeoutMs).toBeGreaterThanOrEqual(70_000);
-
-    // Rejects a host response that leaks raw path fields
-    const leakyTransport: DispatcherParityTransport = async () => ({
-      status: 200,
-      body: Buffer.from(JSON.stringify({ state: SAMPLE_DISPATCHER_STATE })),
-    });
-    await expect(setRemoteDispatcherSetupStatus(leakyTransport, 'fp-1', 'done'))
-      .rejects.toThrow('Invalid Dispatcher setup state');
-  });
 });
+
+// How desktops from before Lead was retired check the answer.
+function isLeadChoice(value: unknown): value is LeadChoice {
+  if (!isRecord(value)) return false;
+  return (
+    typeof value.machine === 'string'
+    && typeof value.name === 'string'
+    && typeof value.self === 'boolean'
+    && typeof value.online === 'boolean'
+    && (value.dispatcherOn === null || typeof value.dispatcherOn === 'boolean')
+  );
+}
+
+function isLeadOutboxHeld(value: unknown): value is LeadOutboxHeld {
+  if (!isRecord(value)) return false;
+  return (
+    typeof value.id === 'string'
+    && typeof value.machine === 'string'
+    && typeof value.text === 'string'
+    && typeof value.queuedAt === 'string'
+  );
+}
+
+function isLeadOutboxState(value: unknown): value is LeadOutboxState {
+  if (!isRecord(value)) return false;
+  return (
+    typeof value.waiting === 'number'
+    && (value.oldestAt === null || typeof value.oldestAt === 'string')
+    && typeof value.expired === 'number'
+    && (value.failed === null || typeof value.failed === 'string')
+    && (value.held === undefined || (Array.isArray(value.held) && value.held.every(isLeadOutboxHeld)))
+  );
+}
+
+function isRemoteDispatcherLeadResponse(value: unknown): value is RemoteDispatcherLeadResponse {
+  if (!isRecord(value) || !isRecord(value.lead)) return false;
+  if (value.truncated !== undefined && typeof value.truncated !== 'boolean') return false;
+  const l = value.lead;
+  if (typeof l.available !== 'boolean' || typeof l.canChoose !== 'boolean') return false;
+  if (l.role !== 'peer' && l.role !== 'lead' && l.role !== 'follower') return false;
+  if (l.lead !== null && !isLeadChoice(l.lead)) return false;
+  if (!Array.isArray(l.choices) || !l.choices.every(isLeadChoice)) return false;
+  if (!Array.isArray(l.confirmedBy) || !l.confirmedBy.every((v) => typeof v === 'string')) return false;
+  if (!Array.isArray(l.waitingOn) || !l.waitingOn.every((v) => typeof v === 'string')) return false;
+  if (l.clearedFor !== null && typeof l.clearedFor !== 'string') return false;
+  if (l.changedByName !== null && typeof l.changedByName !== 'string') return false;
+  if (l.changedAt !== null && typeof l.changedAt !== 'string') return false;
+  if (typeof l.following !== 'boolean' || typeof l.tookBack !== 'boolean') return false;
+  if (l.leadLastSeen !== null && typeof l.leadLastSeen !== 'string') return false;
+  if (!isLeadOutboxState(l.outbox)) return false;
+  if (!isRecord(l.localNews) || typeof l.localNews.count !== 'number' || typeof l.localNews.needsUser !== 'boolean') return false;
+  return true;
+}
 
 describe('annex-dispatcher-parity host: retired Lead routes (#5646)', () => {
   const PEER = {
@@ -475,5 +412,93 @@ describe('annex-dispatcher-parity host: retired Lead routes (#5646)', () => {
       await host.followLeadAgainForRemote({}, () => false),
       await host.queueForLeadForRemote({ text: 'hello' }, () => false),
     ]) expect(reply.status).toBe(403);
+  });
+});
+
+describe('annex-dispatcher-parity host: access that ends halfway', () => {
+  type Host = ReturnType<typeof createAnnexDispatcherParityHost>;
+  type Ask = (host: Host, authorized: () => boolean) => Promise<{ status: number; body: unknown }>;
+  const REVOKED = { status: 403, body: { error: 'authorization_revoked' } };
+  const COMMITTED = { status: 409, body: { error: 'dispatcher_parity_committed_connection_changed', committed: true } };
+  const SETUP = { name: 'Helper', color: 'indigo', provider: 'claude-code', behavior: 'standard', personality: { preset: 'concise', text: 'Brief.' } };
+  const { color: _color, ...TRY } = SETUP;
+  const ROUTES: Array<[string, keyof AnnexDispatcherParityHostDeps, Ask, typeof REVOKED | typeof COMMITTED]> = [
+    ['connectable agents', 'listConnectableAgents', (h, ok) => h.listConnectableAgentsForRemote(ok), REVOKED],
+    ['a card', 'readAgentCardView', (h, ok) => h.readAgentCardForRemote('durable-1', ok), REVOKED],
+    ['saving a card', 'saveAgentCardEdit', (h, ok) => h.saveAgentCardForRemote('durable-1', { owns: 'web/' }, ok), COMMITTED],
+    ['teaching', 'readDispatcherTeaching', (h, ok) => h.readTeachingForRemote(ok), REVOKED],
+    ['behavior', 'checkDispatcherBehavior', (h, ok) => h.checkBehaviorForRemote('claude-code', 'standard', ok), REVOKED],
+    ['setup status', 'setDispatcherSetupStatus', (h, ok) => h.setSetupStatusForRemote({ status: 'later' }, ok), COMMITTED],
+    ['setup', 'completeDispatcherSetup', (h, ok) => h.completeSetupForRemote(SETUP, ok), COMMITTED],
+    ['a personality try', 'tryDispatcherPersonality', (h, ok) => h.tryPersonalityForRemote(TRY, 'peer', ok), REVOKED],
+  ];
+
+  it.each(ROUTES)('%s: asks nothing without access, and says so or that the change is made when it ends', async (_name, service, ask, afterwards) => {
+    const unpaired = makeDeps();
+    expect(await ask(createAnnexDispatcherParityHost(unpaired), () => false)).toEqual(REVOKED);
+    expect(unpaired[service]).not.toHaveBeenCalled();
+
+    let paired = true;
+    const answers = makeDeps()[service] as (...args: unknown[]) => Promise<unknown>;
+    const ending = makeDeps({ [service]: vi.fn((...args: unknown[]) => { paired = false; return answers(...args); }) });
+    expect(await ask(createAnnexDispatcherParityHost(ending), () => paired)).toEqual(afterwards);
+
+    paired = true;
+    const failing = makeDeps({ [service]: vi.fn(async () => { paired = false; throw new Error('/private/path'); }) });
+    expect(await ask(createAnnexDispatcherParityHost(failing), () => paired)).toEqual(REVOKED);
+  });
+
+  it('says setup is made when it fails after its first write, but not when it was stopped before one', async () => {
+    let paired = true;
+    const setup = (run: (assertCurrent: () => void) => void) => createAnnexDispatcherParityHost(makeDeps({
+      completeDispatcherSetup: vi.fn(async (_input, options) => { run(options!.assertCurrent!); return SAMPLE_DISPATCHER_STATE; }),
+    })).completeSetupForRemote(SETUP, () => paired);
+
+    expect(await setup((assertCurrent) => { assertCurrent(); paired = false; throw new Error('disk full'); })).toEqual(COMMITTED);
+    paired = true;
+    expect(await setup((assertCurrent) => { paired = false; assertCurrent(); })).toEqual(REVOKED);
+    paired = true;
+    expect(await setup((assertCurrent) => { assertCurrent(); paired = false; assertCurrent(); })).toEqual(REVOKED);
+    paired = true;
+    expect(await setup((assertCurrent) => { assertCurrent(); throw new Error('token=sk-secret1234567890123456'); })).toEqual({
+      status: 409, body: { error: 'setup_complete_refused', message: expect.not.stringContaining('sk-secret') },
+    });
+  });
+
+  it('says what is wrong with a setup, and refuses a body it cannot read', async () => {
+    const deps = makeDeps();
+    const host = createAnnexDispatcherParityHost(deps);
+    const ok = () => true;
+    const unnamed = await host.completeSetupForRemote({ ...SETUP, name: '' }, ok);
+    expect(unnamed).toEqual({ status: 400, body: { error: 'invalid_setup_input', message: expect.any(String) } });
+    expect((unnamed.body as { message: string }).message).not.toBe('Invalid setup input.');
+    expect(await host.completeSetupForRemote({ ...SETUP, provider: '../cli' }, ok)).toMatchObject({ status: 400, body: { error: 'invalid_setup_input' } });
+    expect(await host.tryPersonalityForRemote({ ...TRY, provider: '../cli' }, 'peer', ok)).toMatchObject({ status: 400, body: { error: 'invalid_try_request' } });
+    const unread = { status: 400, body: { error: 'invalid_body' } };
+    for (const body of [{}, null, { status: 'done', more: 1 }]) expect(await host.setSetupStatusForRemote(body, ok)).toEqual(unread);
+    expect(await host.setLeadForRemote({}, ok)).toEqual(unread);
+    expect(await host.followLeadAgainForRemote({ machine: 'mac' }, ok)).toEqual(unread);
+    for (const service of [deps.completeDispatcherSetup, deps.tryDispatcherPersonality, deps.setDispatcherSetupStatus]) expect(service).not.toHaveBeenCalled();
+  });
+
+  it('throws on a failure that says nothing', async () => {
+    const silent = vi.fn(async () => { throw new Error(''); });
+    await expect(createAnnexDispatcherParityHost(makeDeps({ completeDispatcherSetup: silent })).completeSetupForRemote(SETUP, () => true)).rejects.toThrow('');
+    await expect(createAnnexDispatcherParityHost(makeDeps({ saveAgentCardEdit: silent })).saveAgentCardForRemote('durable-1', {}, () => true)).rejects.toThrow('');
+  });
+
+  it('runs one try per computer at a time, and frees its place also when the try fails', async () => {
+    let finish!: (result: { ok: true; text: string }) => void;
+    const deps = makeDeps({ tryDispatcherPersonality: vi.fn(() => new Promise<{ ok: true; text: string }>((resolve) => { finish = resolve; })) });
+    const host = createAnnexDispatcherParityHost(deps);
+    const first = host.tryPersonalityForRemote(TRY, 'a', () => true);
+    expect(await host.tryPersonalityForRemote(TRY, 'a', () => true)).toEqual({ status: 429, body: { error: 'try_in_progress' } });
+    const other = host.tryPersonalityForRemote(TRY, 'b', () => false);
+    expect(await other).toEqual(REVOKED);
+    finish({ ok: true, text: 'Hi' });
+    expect((await first).status).toBe(200);
+    vi.mocked(deps.tryDispatcherPersonality).mockRejectedValueOnce(new Error('timeout')).mockResolvedValueOnce({ ok: true, text: 'Hi' });
+    await expect(host.tryPersonalityForRemote(TRY, 'a', () => true)).rejects.toThrow('timeout');
+    expect((await host.tryPersonalityForRemote(TRY, 'a', () => true)).status).toBe(200);
   });
 });

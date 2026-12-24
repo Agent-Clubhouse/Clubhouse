@@ -3,11 +3,6 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import React from 'react';
 import { render, cleanup, screen, fireEvent, within, act, waitFor } from '@testing-library/react';
 
-vi.mock('../../panels/AccessoryPanel', async (orig) => ({
-  ...(await orig<typeof import('../../panels/AccessoryPanel')>()),
-  AccessoryPanel: () => <div data-testid="accessory-panel" />,
-}));
-
 vi.mock('./ChromeAgentDialogs', () => ({ ChromeAgentDialogs: () => null }));
 
 import { initControllerAskNotifications } from '../../app-event-bridge';
@@ -46,7 +41,7 @@ import { ChatView } from '../../features/agents/chat/ChatView';
 import { reduceChatEvent, createChatViewState, foldChatEvents, useChatStore } from '../../stores/chatStore';
 import { DISPATCHER_OFF, DISPATCHER_PROJECT_ID } from '../../../shared/dispatcher-types';
 import type { Agent, AgentDetailedStatus, SatelliteSnapshot } from '../../../shared/types';
-import { CHAT_CONTRACT_VERSION, type ChatEvent, type ChatEventOf } from '../../../shared/chat';
+import { CHAT_CONTRACT_VERSION, type ChatEvent } from '../../../shared/chat';
 import type { GrantRequest } from '../../../shared/grant-requests';
 
 async function renderSidebar(ui: React.ReactElement) {
@@ -147,7 +142,7 @@ beforeEach(() => {
   useAnnexClientStore.setState({ satellites: [], satellitePaused: {} });
   useRemoteProjectStore.setState({ satelliteProjects: {}, remoteAgents: {}, remoteAgentDetailedStatus: {}, remoteProjectIcons: {}, pluginMatchState: {} });
   useDispatcherStore.getState().setState(DISPATCHER_OFF);
-  useDispatcherDebugStore.setState({ on: false, workOpen: false, debugTarget: null, helpers: [], scribes: [] });
+  useDispatcherDebugStore.setState({ on: false, workOpen: false, debugTarget: null, helpers: [] });
   useDispatcherHelpersStore.setState({ helpers: [], selected: null });
   useRemoteDispatcherSelection.getState().select(null);
   useChatStore.setState({ agents: {}, live: {} } as never);
@@ -163,7 +158,7 @@ afterEach(() => {
   useHelperDisposeRequestStore.setState({ requests: {}, reviewing: null } as never);
   useHelperStartRequestStore.setState({ requests: {} } as never);
   useDispatcherStore.getState().setState(DISPATCHER_OFF);
-  useDispatcherDebugStore.setState({ on: false, workOpen: false, debugTarget: null, helpers: [], scribes: [] });
+  useDispatcherDebugStore.setState({ on: false, workOpen: false, debugTarget: null, helpers: [] });
   useDispatcherHelpersStore.setState({ helpers: [], selected: null });
   useRemoteDispatcherSelection.getState().select(null);
   useChatStore.setState({ agents: {}, live: {} } as never);
@@ -1042,7 +1037,7 @@ describe('Needs you selection is consumed once after its request hydrates (#5261
       ...(chat ? { chatRequestId: `chat-${letter}` } : {}),
     };
   }
-  function event(letter: string, index: number): ChatEventOf<'permission_request'> {
+  function event(letter: string, index: number): Extract<ChatEvent, { type: 'permission_request' }> {
     return {
       v: CHAT_CONTRACT_VERSION, agentId: 'helper-l', sessionId: 'selection-session', seq: index + 2, ts: NOW + index,
       type: 'permission_request', data: {

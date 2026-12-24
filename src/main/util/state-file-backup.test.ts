@@ -3,7 +3,8 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { readStateFile, readStateFileSync, readStateFileWithBackup, readStateFileWithBackupSync,
-  writeStateFileWithBackup, writeStateFileWithBackupSync, setAsideStateFile, setAsideStateFileSync } from './state-file-backup';
+  writeStateFileWithBackup, writeStateFileWithBackupSync, setAsideStateFile, setAsideStateFileSync, openStateFileSync,
+  coalescedSaves, saveStateFile } from './state-file-backup';
 import type { StateFileBackupPreparation, StateFileSetAsideOptions, StateFileWriteAsyncOptions } from './state-file-backup';
 import { _setRenameSleepForTesting, _setRenameSyncSleepForTesting } from './atomic-file';
 
@@ -252,6 +253,38 @@ for (const synchronous of [true, false]) {
   });
 }
 
+describe('opening a store that starts empty', () => {
+  const problems = { unreadable: 'unreadable', damaged: 'damaged', notSetAside: 'not set aside' };
+  const open = () => {
+    const warn = vi.fn();
+    return { opened: openStateFileSync(file, parse, problems, warn), warned: warn.mock.calls.map(([message]) => message) };
+  };
+
+  it('returns what is saved, and nothing for a missing file', () => {
+    expect(open()).toEqual({ opened: {}, warned: [] });
+    fs.writeFileSync(file, good);
+    expect(open()).toEqual({ opened: { saved: { version: 1 } }, warned: [] });
+  });
+
+  it('sets a damaged file aside and starts empty', () => {
+    fs.writeFileSync(file, 'not json');
+    expect(open()).toEqual({ opened: {}, warned: ['damaged'] });
+    const [copy] = fs.readdirSync(directory);
+    expect(copy).toMatch(/^state\.json\.corrupt-\d+-0$/);
+    expect(fs.readFileSync(path.join(directory, copy), 'utf8')).toBe('not json');
+  });
+
+  it('is null while the file cannot be read or set aside, and leaves it alone', () => {
+    fs.mkdirSync(file);
+    expect(open()).toEqual({ opened: null, warned: ['unreadable'] });
+    fs.rmdirSync(file);
+    fs.writeFileSync(file, 'not json');
+    vi.mocked(fs.openSync).mockImplementationOnce(() => { throw Object.assign(new Error('denied'), { code: 'EACCES' }); });
+    expect(open()).toEqual({ opened: null, warned: ['damaged', 'not set aside'] });
+    expect(fs.readFileSync(file, 'utf8')).toBe('not json');
+  });
+});
+
 describe('async commit fences', () => {
   it('applies the primary fence to backup publication by default', async () => {
     fs.writeFileSync(file, good); fs.writeFileSync(backupPath, 'older');
@@ -271,5 +304,43 @@ describe('async commit fences', () => {
     })).rejects.toBe(failure);
     expect(onBackupWritten).toHaveBeenCalledOnce();
     expect(fs.readFileSync(file, 'utf8')).toBe(good); expect(fs.readFileSync(backupPath, 'utf8')).toBe(good);
+  });
+});
+
+describe('stores that also stay in memory', () => {
+  it('makes the folder, and reports a failed save instead of throwing', async () => {
+    const failed = vi.fn();
+    const nested = path.join(directory, 'new', 'state.json');
+    await saveStateFile(nested, good, failed);
+    expect(fs.readFileSync(nested, 'utf8')).toBe(good);
+    expect(failed).not.toHaveBeenCalled();
+    await saveStateFile(path.join(nested, 'inside-a-file.json'), good, failed);
+    expect(failed).toHaveBeenCalledOnce();
+  });
+
+  it('puts changes made while a save waits into that save, one save at a time', async () => {
+    let state = 0; let open = 0; const saved: number[] = [];
+    const saves = coalescedSaves(async () => {
+      expect(++open).toBe(1);
+      saved.push(state);
+      await Promise.resolve();
+      open--;
+      if (state === 2) { state = 3; saves.schedule(); }
+    });
+    state = 1; saves.schedule();
+    state = 2; saves.schedule();
+    await saves.settled();
+    expect(saved).toEqual([2, 3]);
+  });
+
+  it('drops a save queued before a reset', async () => {
+    const save = vi.fn(async () => {});
+    const saves = coalescedSaves(save);
+    saves.schedule(); saves.reset();
+    await saves.settled();
+    expect(save).not.toHaveBeenCalled();
+    saves.schedule();
+    await saves.settled();
+    expect(save).toHaveBeenCalledOnce();
   });
 });

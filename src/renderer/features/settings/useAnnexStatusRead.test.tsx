@@ -1,12 +1,12 @@
 import { act, renderHook, waitFor } from '@testing-library/react';
 import { useAnnexStatusRead } from './useAnnexStatusRead';
-import { deferred, statusFixture } from './annexStatusFixtures.test-helper';
+import { deferred, serveStatus, statusFixture } from './annexStatusFixtures.test-helper';
 
 describe('read-only Annex status lifetimes', () => {
   it('ignores retired A replies after A → B → A, including their late failure/finally', async () => {
     const first = deferred<unknown>(), middle = deferred<unknown>(), current = deferred<unknown>();
-    const port = { local: vi.fn(), peer: vi.fn().mockReturnValueOnce(first.promise).mockReturnValueOnce(middle.promise).mockReturnValueOnce(current.promise) };
-    const view = renderHook(({ peer }) => useAnnexStatusRead(port, false, 'unchanged', peer), { initialProps: { peer: 'A' } });
+    const port = serveStatus({ local: vi.fn(), peer: vi.fn().mockReturnValueOnce(first.promise).mockReturnValueOnce(middle.promise).mockReturnValueOnce(current.promise) });
+    const view = renderHook(({ peer }) => useAnnexStatusRead(false, 'unchanged', peer), { initialProps: { peer: 'A' } });
     await waitFor(() => expect(port.peer).toHaveBeenCalledTimes(1));
     view.rerender({ peer: 'B' });
     await waitFor(() => expect(port.peer).toHaveBeenCalledTimes(2));
@@ -26,8 +26,8 @@ describe('read-only Annex status lifetimes', () => {
 
   it('retires a debug read immediately, never carrying its addresses into the basic observation', async () => {
     const old = deferred<unknown>(), basic = deferred<unknown>();
-    const port = { local: vi.fn().mockReturnValueOnce(old.promise).mockReturnValueOnce(basic.promise), peer: vi.fn() };
-    const view = renderHook(({ debug }) => useAnnexStatusRead(port, debug, 'g'), { initialProps: { debug: true } });
+    const port = serveStatus({ local: vi.fn().mockReturnValueOnce(old.promise).mockReturnValueOnce(basic.promise), peer: vi.fn() });
+    const view = renderHook(({ debug }) => useAnnexStatusRead(debug, 'g'), { initialProps: { debug: true } });
     await waitFor(() => expect(port.local).toHaveBeenCalledWith(true));
     view.rerender({ debug: false });
     await waitFor(() => expect(port.local).toHaveBeenCalledWith(false));
@@ -39,8 +39,8 @@ describe('read-only Annex status lifetimes', () => {
   });
 
   it('retains an explicitly stale last observation on read failure without leaking errors or inventing offline', async () => {
-    const port = { local: vi.fn().mockResolvedValueOnce(statusFixture()).mockRejectedValueOnce(new Error('https://private.example/secret')), peer: vi.fn() };
-    const view = renderHook(() => useAnnexStatusRead(port, false, 'g'));
+    const port = serveStatus({ local: vi.fn().mockResolvedValueOnce(statusFixture()).mockRejectedValueOnce(new Error('https://private.example/secret')), peer: vi.fn() });
+    const view = renderHook(() => useAnnexStatusRead(false, 'g'));
     await waitFor(() => expect(view.result.current.observation).toBeDefined());
     await act(async () => view.result.current.refresh());
     await waitFor(() => expect(view.result.current.error).toBe(true));
@@ -50,11 +50,9 @@ describe('read-only Annex status lifetimes', () => {
     expect(port.local).toHaveBeenCalledTimes(2);
   });
 
-  it('has no pairing-status fallback when the bridge is absent or returns the old PIN model', async () => {
-    const absent = renderHook(() => useAnnexStatusRead(undefined, false, 'g'));
-    expect(absent.result.current).toMatchObject({ pending: false, error: true, observation: undefined });
-    const port = { local: vi.fn().mockResolvedValue({ pin: '123456', advertising: true }), peer: vi.fn() };
-    const view = renderHook(() => useAnnexStatusRead(port, false, 'g'));
+  it('has no pairing-status fallback when the bridge returns the old PIN model', async () => {
+    const port = serveStatus({ local: vi.fn().mockResolvedValue({ pin: '123456', advertising: true }), peer: vi.fn() });
+    const view = renderHook(() => useAnnexStatusRead(false, 'g'));
     await waitFor(() => expect(view.result.current.error).toBe(true));
     expect(view.result.current.observation).toBeUndefined();
     expect(port.local).toHaveBeenCalledTimes(1);
@@ -65,8 +63,8 @@ describe('read-only Annex status lifetimes', () => {
     vi.useFakeTimers();
     try {
       const pending = deferred<unknown>();
-      const port = { local: vi.fn(), peer: vi.fn().mockReturnValue(pending.promise) };
-      const view = renderHook(() => useAnnexStatusRead(port, false, 'g', 'A'));
+      const port = serveStatus({ local: vi.fn(), peer: vi.fn().mockReturnValue(pending.promise) });
+      const view = renderHook(() => useAnnexStatusRead(false, 'g', 'A'));
       await act(async () => {});
       act(() => { view.result.current.refresh(); vi.advanceTimersByTime(60000); });
       expect(port.peer).toHaveBeenCalledExactlyOnceWith('A', false);
@@ -95,8 +93,8 @@ describe('read-only Annex status lifetimes', () => {
     afterEach(() => { vi.useRealTimers(); });
 
     it('reads once, then once for each burst of changes, with no timer between', async () => {
-      const port = { local: vi.fn().mockImplementation(async () => statusFixture()), peer: vi.fn() };
-      const view = renderHook(() => useAnnexStatusRead(port, false, 'g'));
+      const port = serveStatus({ local: vi.fn().mockImplementation(async () => statusFixture()), peer: vi.fn() });
+      const view = renderHook(() => useAnnexStatusRead(false, 'g'));
       await wait(0);
       expect(listeners).toHaveLength(3);
       await wait(10 * 60_000);
@@ -122,8 +120,8 @@ describe('read-only Annex status lifetimes', () => {
 
     it('reads once more after a read that a change overtook, never two at once', async () => {
       const slow = deferred<unknown>();
-      const port = { local: vi.fn().mockReturnValueOnce(slow.promise).mockImplementation(async () => statusFixture('Newest')), peer: vi.fn() };
-      const view = renderHook(() => useAnnexStatusRead(port, false, 'g'));
+      const port = serveStatus({ local: vi.fn().mockReturnValueOnce(slow.promise).mockImplementation(async () => statusFixture('Newest')), peer: vi.fn() });
+      const view = renderHook(() => useAnnexStatusRead(false, 'g'));
       await wait(0);
       await tell();
       await wait(250);
@@ -135,8 +133,8 @@ describe('read-only Annex status lifetimes', () => {
     });
 
     it('tries a failed read again after 5 seconds, and stops once one works', async () => {
-      const port = { local: vi.fn().mockRejectedValueOnce(new Error('busy')).mockImplementation(async () => statusFixture()), peer: vi.fn() };
-      const view = renderHook(() => useAnnexStatusRead(port, false, 'g'));
+      const port = serveStatus({ local: vi.fn().mockRejectedValueOnce(new Error('busy')).mockImplementation(async () => statusFixture()), peer: vi.fn() });
+      const view = renderHook(() => useAnnexStatusRead(false, 'g'));
       await wait(0);
       expect(view.result.current.error).toBe(true);
       await wait(4_999);
@@ -151,8 +149,8 @@ describe('read-only Annex status lifetimes', () => {
 
     it('polls every 5 seconds where the events aren\'t there', async () => {
       for (const name of ['onStatusChanged', 'onPeersChanged', 'onDevicesChanged']) Reflect.deleteProperty(window.clubhouse.annex, name);
-      const port = { local: vi.fn().mockImplementation(async () => statusFixture()), peer: vi.fn() };
-      renderHook(() => useAnnexStatusRead(port, false, 'g'));
+      const port = serveStatus({ local: vi.fn().mockImplementation(async () => statusFixture()), peer: vi.fn() });
+      renderHook(() => useAnnexStatusRead(false, 'g'));
       await wait(0);
       for (let reads = 1; reads <= 3; reads++) {
         expect(port.local).toHaveBeenCalledTimes(reads);
@@ -164,8 +162,8 @@ describe('read-only Annex status lifetimes', () => {
 
   it('keeps StrictMode cleanup from applying a retired read over the active observation', async () => {
     const old = deferred<unknown>(), current = deferred<unknown>();
-    const port = { local: vi.fn().mockReturnValueOnce(old.promise).mockReturnValueOnce(current.promise), peer: vi.fn() };
-    const view = renderHook(() => useAnnexStatusRead(port, false, 'g'), { reactStrictMode: true });
+    const port = serveStatus({ local: vi.fn().mockReturnValueOnce(old.promise).mockReturnValueOnce(current.promise), peer: vi.fn() });
+    const view = renderHook(() => useAnnexStatusRead(false, 'g'), { reactStrictMode: true });
     await waitFor(() => expect(port.local).toHaveBeenCalledTimes(2));
     await act(async () => current.resolve(statusFixture('Active')));
     await act(async () => old.resolve(statusFixture('Retired')));

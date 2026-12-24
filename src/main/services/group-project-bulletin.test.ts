@@ -285,15 +285,6 @@ describe('BulletinBoard', () => {
       expect(board.isTopicProtected('important')).toBe(false);
     });
 
-    it('getProtectedTopics returns all protected topic names', async () => {
-      const board = getBulletinBoard('gp_prot2');
-      board.setTopicProtected('alpha', true);
-      board.setTopicProtected('beta', true);
-
-      const protected_ = board.getProtectedTopics();
-      expect(protected_.sort()).toEqual(['alpha', 'beta']);
-    });
-
     it('protected topic messages survive per-topic pruning', async () => {
       const board = getBulletinBoard('gp_prot_prune');
       board.setLimits(3, 1000);

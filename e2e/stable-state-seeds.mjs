@@ -27,8 +27,8 @@ export const CHROME_STORAGE_KEY = 'clubhouse_chrome_v2';
 export const SAVED_SIDEBAR_WIDTH = 300;
 /** Settings pages every build lists, Preview or not: Annex is stable (#2811). */
 export const ANNEX_PAGES = ['Annex Network'];
-/** Settings pages listed only with Preview on. Goobers also needs its saved flag. */
-export const PREVIEW_PAGES = ['Experimental', 'Goobers'];
+/** Settings pages listed only with Preview on. */
+export const PREVIEW_PAGES = ['Experimental'];
 
 /** Preview-gated files a stable launch must not change, byte for byte. */
 export const UNTOUCHED_FILES = [

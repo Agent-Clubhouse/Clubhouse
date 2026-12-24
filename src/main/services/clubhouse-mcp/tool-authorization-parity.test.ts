@@ -7,7 +7,6 @@ import type { AgentGrantChanges, GrantChange } from '../../../shared/agent-grant
 import type { GrantAction, GrantTarget } from '../../../shared/agent-grants';
 import { CONNECTION_SWITCHES } from '../../../shared/connection-grants';
 import type { ConnectionDirection } from '../../../shared/connection-grants';
-import { deniedGroupProjectTools } from '../../../shared/group-project-admin';
 import { CROSS_PROJECT_OFF_MESSAGE, MCP_CALLER_UNKNOWN_MESSAGE, ORCHESTRATION_OFF_MESSAGE } from '../../../shared/orchestration-policy';
 
 // Follow grant-check.test's private userData convention and tool-registry.test's
@@ -45,7 +44,6 @@ import * as askFirstModule from './ask-first';
 import { bindingManager } from './binding-manager';
 import { checkToolGrant, registerActionOwnerLookup } from './grant-check';
 import { _resetGrantRequestsForTesting } from '../grant-requests';
-import { mcpAdapter } from './mcp-adapter';
 import { registerClubhouseMcpTools } from './tools/register-all';
 import { registerBrowserTools, setBrowserTakenOver, _resetForTesting as resetBrowser } from './tools/browser-tools';
 import { registerPaneTools } from './tools/pane-tools';
@@ -76,13 +74,10 @@ import * as annexPeers from '../annex-peers';
 import * as networkMembership from '../annex-network-membership';
 import * as federation from '../dispatcher-federation';
 import * as dispatcherService from '../dispatcher/dispatcher-service';
-import * as federationRuntime from '../dispatcher-federation-runtime';
 import { federationReceiver } from '../dispatcher-federation-receiver';
-import { createFederatedRequests } from '../dispatcher-federation-requests';
-import type { FederationRequestFile, FederationRequestStore } from '../dispatcher-federation-requests';
 import {
   FEDERATION_DISABLED_TOOLS, FEDERATION_MANAGEMENT_TOOLS, FEDERATION_READ_TOOLS,
-  FEDERATION_TOOLS, federationCallable, federationDirection, setFederationLookup, setFederationMessageLookup,
+  FEDERATION_TOOLS, federationCallable, setFederationLookup, setFederationMessageLookup,
 } from '../dispatcher-federation-policy';
 
 /**
@@ -128,6 +123,7 @@ const GROUPS = {
   annexPeerFetch: { tool: 'fetch_annex_peer_report', message: 'Dispatcher chat reads cached peer reports only. Hand fresh report requests to start_work.' },
   agentDelivery: { tool: 'cancel_delivery', message: 'Dispatcher chat reads delivery status only. Hand delivery changes to the controller.' },
   agentMoveHandoff: { tool: 'write_move_handoff', message: 'Only durable agents can write a provider-move handoff.' },
+  scribe: { tool: 'add_scribe_note', message: 'Only a Scribe can use this tool.' },
 } satisfies Record<ToolGroup, { tool: string; message: string }>;
 const GROUP_NAMES = Object.keys(GROUPS) as ToolGroup[];
 const ORDINARY: readonly ToolGroup[] = [
@@ -142,7 +138,7 @@ const CONTROLLER: readonly ToolGroup[] = [
 type CallerName = 'regular' | 'durable-missing-row' | 'quick' | 'orchestrator'
   | 'local-orchestrator' | 'helper' | 'dispatcher' | 'dispatcher-chat'
   | 'dispatcher-off' | 'dispatcher-chat-off' | 'fixed-cli' | 'connected-agent'
-  | 'scribe' | 'scribe-judge' | 'unknown' | 'unreadable';
+  | 'scribe' | 'unknown' | 'unreadable';
 interface CallerProfile { name: CallerName; groups: readonly ToolGroup[]; closed?: true }
 const CALLERS: readonly CallerProfile[] = [
   { name: 'regular', groups: ORDINARY },
@@ -157,8 +153,7 @@ const CALLERS: readonly CallerProfile[] = [
   { name: 'dispatcher-chat-off', groups: ['agentPanel'] },
   { name: 'fixed-cli', groups: [...ORDINARY, 'fixedToolList', 'dispatcherConnected'] },
   { name: 'connected-agent', groups: [...ORDINARY, 'dispatcherConnected', 'handoffs'] },
-  { name: 'scribe', groups: [] },
-  { name: 'scribe-judge', groups: [] },
+  { name: 'scribe', groups: ['scribe'] },
   { name: 'unknown', groups: [], closed: true },
   { name: 'unreadable', groups: [], closed: true },
 ];
@@ -176,8 +171,7 @@ function setupCaller(profile: CallerProfile): void {
   else if (profile.name !== 'unknown') setMcpCaller(CALLER, PROJECT,
     profile.name === 'durable-missing-row' ? null
       : profile.name === 'helper' ? { parentAgentId: PARENT }
-        : profile.name === 'scribe' || profile.name === 'scribe-judge'
-          ? { parentAgentId: PARENT, scribe: true, scribeJudge: profile.name === 'scribe-judge' } : {});
+        : profile.name === 'scribe' ? { parentAgentId: PARENT, scribe: true } : {});
   if (profile.name === 'orchestrator' || profile.name === 'local-orchestrator') {
     setOrchestrationEnabled(CALLER, true, { crossProject: profile.name === 'orchestrator' });
   }
@@ -259,7 +253,6 @@ beforeEach(() => {
   cleanups = [];
   resetAllSettingsStoresForTests();
   _resetForTesting();
-  mcpAdapter._resetForTesting();
   bindingManager._resetForTesting();
   _resetMcpCallGateForTesting();
   _resetOrchestrationGateForTesting();
@@ -284,7 +277,6 @@ afterEach(async () => {
   groupProjectRegistry._resetForTesting();
   bindingManager._resetForTesting();
   _resetForTesting();
-  mcpAdapter._resetForTesting();
   _resetMcpCallGateForTesting();
   _resetDispatcherGateForTesting();
   setDispatcherIdLookup(null);
@@ -316,7 +308,7 @@ describe('current tool authorization parity (#5460 Part 1)', () => {
     expect(tools.find(t => t.kind === 'global' && t.name === 'add_project')?.grant).toEqual(ADD_PROJECT_GRANT);
   });
 
-  // 16 caller profiles × all 16 ToolGroups × Allow/Ask/Off = 768 rows.
+  // 15 caller profiles × all 17 ToolGroups × Allow/Ask/Off = 765 rows.
   // The type-complete GROUPS record and startup assertion make new groups fail.
   const groupRows = CALLERS.flatMap(caller => GROUP_NAMES.flatMap(group =>
     MODES.map(mode => ({ caller, group, mode, label: `${caller.name} / ${group} / ${mode}` }))));
@@ -356,7 +348,7 @@ type WireState = 'wired' | 'unwired' | 'other-owner' | 'disabled' | 'disabled-an
 const WIRE_STATES: readonly WireState[] = ['wired', 'unwired', 'other-owner', 'disabled', 'disabled-and-off'];
 
 describe('caller × real wire declaration × connection state × grant mode', () => {
-  // 16 × 8 × 5 × 3 = 1,920 rows, each asserting listing AND call admission.
+  // 15 × 8 × 5 × 3 = 1,800 rows, each asserting listing AND call admission.
   const rows = CALLERS.flatMap(caller => WIRE_TOOLS.flatMap(tool => WIRE_STATES.flatMap(state =>
     MODES.map(mode => ({ caller, tool, state, mode, label: `${caller.name} / ${tool.kind}:${tool.suffix} / ${state} / ${mode}` })))));
   it.each(rows)('$label', async ({ caller, tool, state, mode }) => {
@@ -372,7 +364,7 @@ describe('caller × real wire declaration × connection state × grant mode', ()
     }
     if (state === 'disabled' || state === 'disabled-and-off') bindingManager.setDisabledTools(CALLER, PEER, [tool.suffix]);
     setMode(tool.action, tool.target, state === 'disabled-and-off' ? 'off' : mode);
-    const scribeWrite = (caller.name === 'scribe' || caller.name === 'scribe-judge') && tool.action !== 'agent.read';
+    const scribeWrite = caller.name === 'scribe' && tool.action !== 'agent.read';
     const expected: Expected = caller.closed ? callerRefusal
       : state === 'unwired' || state === 'other-owner'
         ? { listed: false, layer: 'wire-ownership', reason: 'no_binding', message: `No connection found for target: ${key}` }
@@ -398,7 +390,7 @@ describe('connection switches, target state and stale lists', () => {
     await connectionStore.setConnectionTools({ agentId: CALLER }, { agentId: PEER }, [], wakeOn ? ['wake_agent'] : []);
     setMode('agent.wake', { kind: 'connected' }, mode);
     const controller = caller.name === 'dispatcher';
-    const scribe = caller.name === 'scribe' || caller.name === 'scribe-judge';
+    const scribe = caller.name === 'scribe';
     const expected: Expected = caller.closed ? callerRefusal : !wakeOn && !controller
       ? { listed: false, layer: 'grant-evaluator', reason: 'tool_denied',
         message: 'wake_agent isn’t turned on for this connection. The user can turn on Wake it in the Connections card.' }
@@ -491,8 +483,6 @@ describe('ownership, group policy and handler boundaries', () => {
   it.each([false, true])('metadata admin=%s: only the wire disables a group tool; lead is an explicit grant', async admin => {
     setupCaller(CALLERS[0]);
     const metadata = { admins: admin ? [CALLER] : [] };
-    expect(deniedGroupProjectTools(metadata, CALLER)).toEqual(new Set());
-    expect(deniedGroupProjectTools(metadata, CALLER, ['clear_topic'])).toEqual(new Set(['clear_topic']));
     const handler = vi.fn(async () => OK);
     const grant: ToolGrant = { actions: ['group_project.lead'], target: 'bound' };
     registerToolTemplate('group-project', 'clear_topic', DEFINITION, handler, { grant });
@@ -698,36 +688,7 @@ function memoryDeliveries(): AnnexDeliveryStore {
 }
 
 type DispatcherAdmission = 'verified-controller' | 'unverified-controller' | 'unlearned-controller'
-  | 'news-direction' | 'missing-news-direction' | 'request-limit';
-
-/** Real request-limit evaluator; only storage and effects are in memory. */
-function memoryRequests(paused: boolean) {
-  let file: FederationRequestFile = { version: 1, requests: [], crossings: {},
-    paused: paused ? { [OTHER_MACHINE]: 'Retained host controller limit pause' } : {} };
-  const store: FederationRequestStore = {
-    get: () => structuredClone(file),
-    update: async (change, current = () => true) => {
-      if (!current()) throw new Error('Parity request-store authority changed');
-      const next = structuredClone(file);
-      change(next);
-      file = next;
-    },
-  };
-  return createFederatedRequests({
-    store, now: () => Date.now(),
-    self: () => ({ machineId: SELF_MACHINE, machineName: 'This computer', agentId: PEER, agentName: 'Dispatcher' }),
-    epoch: () => ({ sender: 'self-epoch', receiver: 'peer-epoch' }),
-    authorized: (machine, agentId, epoch) => machine === OTHER_MACHINE
-      && epoch.sender === 'self-epoch' && epoch.receiver === 'peer-epoch'
-      && federation.remoteFederationController(machine)?.agentId === agentId
-      && !!federationDirection({ agentId, machineId: machine }, { agentId: PEER }),
-    send: async () => { throw new Error('Parity request evaluator must never send'); },
-    delivery: () => undefined,
-    createLocal: async () => { throw new Error('Parity request evaluator must never create work'); },
-    present: async () => { throw new Error('Parity request evaluator must never present work'); },
-    recordLimit: () => {}, record: () => {},
-  });
-}
+  | 'news-direction' | 'missing-news-direction';
 
 function setupNetwork(state: RemoteState, tool: string, recipient: Recipient,
   admission: DispatcherAdmission = 'verified-controller') {
@@ -754,7 +715,7 @@ function setupNetwork(state: RemoteState, tool: string, recipient: Recipient,
   // One process models two host views: the sender lists PEER's publication,
   // while the recipient verifies CALLER's publication. A name is not authority.
   let receiving = false;
-  const verified = admission === 'verified-controller' || admission === 'request-limit';
+  const verified = admission === 'verified-controller';
   vi.spyOn(federation, 'remoteFederationController').mockImplementation(() => {
     if (!receiving) return recipient === 'agent' ? undefined
       : { agentId: PEER, name: 'Dispatcher', enabled: recipient === 'dispatcher' };
@@ -774,11 +735,8 @@ function setupNetwork(state: RemoteState, tool: string, recipient: Recipient,
     setMcpCaller(PEER, PROJECT, {});
     setDispatcherAgent(PEER, true);
   }
-  const requests = memoryRequests(admission === 'request-limit');
-  // Other rows leave the real request-service lifecycle unstarted, so an
-  // authorized handoff honestly defers with its production "starting" reply.
-  // The pause case installs the real evaluator over a retained in-memory limit.
-  if (admission === 'request-limit') vi.spyOn(federationRuntime, 'federatedRequests').mockReturnValue(requests);
+  // The real request-service lifecycle stays unstarted, so an authorized
+  // handoff honestly defers with its production "starting" reply.
   const transport: AgentCallTransport = {
     connected: () => true,
     supportsDurableDelivery: async () => true,
@@ -806,7 +764,7 @@ function setupNetwork(state: RemoteState, tool: string, recipient: Recipient,
     configReader: { isDispatcher: () => state === 'controller', read },
     remoteDispatcher: federationReceiver,
   }));
-  return { run, effect, read, transport, receive, requests };
+  return { run, effect, read, transport, receive };
 }
 
 describe('cross-computer listing and the real receiving host admission', () => {
@@ -821,7 +779,7 @@ describe('cross-computer listing and the real receiving host admission', () => {
     registerToolTemplate('agent', tool.suffix, DEFINITION, local, { grant: tool.grant });
     const binding = bind('agent', `${PEER}@${OTHER_MACHINE}`);
     setMode(tool.action, tool.target, mode);
-    const scribeWrite = (caller.name === 'scribe' || caller.name === 'scribe-judge') && tool.action !== 'agent.read';
+    const scribeWrite = caller.name === 'scribe' && tool.action !== 'agent.read';
     await assertParity(buildToolName(binding, tool.suffix), {}, caller.closed ? callerRefusal
       : grantExpected(scribeWrite ? 'off' : mode, tool.action, tool.where), forward, tool.action, tool.where);
     expect(local).not.toHaveBeenCalled();
@@ -890,7 +848,6 @@ describe('cross-computer listing and the real receiving host admission', () => {
     { label: 'member news direction missing', state: 'wired', admission: 'missing-news-direction' },
     { label: 'sending controller not learned yet', state: 'unwired', admission: 'unlearned-controller' },
     { label: 'member news direction verified', state: 'wired', admission: 'news-direction' },
-    { label: 'retained request limit pause', state: 'controller', admission: 'request-limit' },
     { label: 'controller identity and direction verified', state: 'controller', admission: 'verified-controller' },
   ];
   const receiverRows = receiverStates.flatMap(state => ['get_status', 'send_message', 'add_project'].map(tool => ({ ...state, tool })));
@@ -904,23 +861,20 @@ describe('cross-computer listing and the real receiving host admission', () => {
     const outcome = await network.receive({ v: AGENT_CALL_VERSION, callId: 'production-receiver-admission',
       from: { agentId: CALLER, name: 'Parity sender' }, to: PEER, tool, args: {} });
     const allowed = admission === 'news-direction' ? tool === 'send_message'
-      : state === 'controller' && (admission !== 'request-limit' || tool === 'get_status');
+      : state === 'controller';
     if (allowed) expect(outcome).toMatchObject({ result: OK, delivery: { state: 'delivered' } });
     else {
       const waiting = admission === 'unlearned-controller';
-      const paused = admission === 'request-limit';
       expect(outcome).toMatchObject({ result: { isError: true, content: [{ type: 'text', text: waiting
         ? 'This computer has not learned the sending controller yet.'
-        : paused ? 'This controller connection is paused after a fixed limit was reached.'
-          : 'That controller is not connected through this computer’s Annex Network membership.' }] },
-      delivery: { state: waiting ? 'retry_later' : 'refused', reason: waiting ? 'target_not_ready' : paused ? 'controller_link_paused' : 'not_connected' } });
+        : 'That controller is not connected through this computer’s Annex Network membership.' }] },
+      delivery: { state: waiting ? 'retry_later' : 'refused', reason: waiting ? 'target_not_ready' : 'not_connected' } });
     }
     expect(network.effect.mock.calls.length).toBe(allowed ? 1 : 0);
     expect(network.run).not.toHaveBeenCalled();
     expect(network.read).not.toHaveBeenCalled();
     expect(network.transport.post).not.toHaveBeenCalled();
     expect(askFirstModule.askFirst).not.toHaveBeenCalled();
-    if (admission === 'request-limit') expect(network.requests.allowed(OTHER_MACHINE, {}, tool)).toBe(false);
   });
 
   it('a stale controller direction cannot bypass the production management identity recheck', async () => {

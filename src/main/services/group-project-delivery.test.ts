@@ -38,7 +38,7 @@ vi.mock('./log-service', () => ({ appLog: vi.fn() }));
 // Lead is a grant on the group project (#3360).
 const urgentCounts = vi.hoisted(() => new Map<string, number>());
 const receipts = vi.hoisted(() => new Map<string, number>());
-const wake = vi.hoisted(() => vi.fn(async () => false));
+const wake = vi.hoisted(() => vi.fn(async () => ({ delivered: false, outcome: 'pre_write_refused' })));
 vi.mock('./group-project-wake', () => ({ wakeForGroupPost: wake }));
 vi.mock('./group-project-tool-members', () => ({ groupProjectMentionMembers: async () => fx.members }));
 const ledgerState = vi.hoisted(() => ({
@@ -47,7 +47,7 @@ const ledgerState = vi.hoisted(() => ({
     recipient: { machineId: string; agentId: string; kind: 'durable' | 'helper' | 'quick' };
     postIds: string[]; postSeqs?: Record<string, number>;
     state: 'reserved' | 'confirmed' | 'uncertain' | 'replaced_unsent';
-    runtimeGeneration?: number; queuedMessageId?: string; retryOfAttemptId?: string;
+    runtimeGeneration?: number; queuedMessageId?: string;
     createdAt: string; settledAt?: string; reason?: string;
   }>,
   seq: 0,
@@ -71,10 +71,10 @@ vi.mock('./group-project-delivery-ledger', () => {
       }
       return min;
     },
-    reserveDeliveryAttempt: async (i: { groupProjectId: string; boardIncarnation: string; recipient: { machineId: string; agentId: string; kind: 'durable' | 'helper' | 'quick' }; postIds: string[]; postSeqs?: Record<string, number>; runtimeGeneration?: number; supersedeAttemptId?: string; retryOfAttemptId?: string }) => {
-      const selected = [...new Set(i.postIds)].sort().filter((p) => i.retryOfAttemptId || !isFenced(i.boardIncarnation, i.recipient.machineId, i.recipient.agentId, p, i.supersedeAttemptId));
+    reserveDeliveryAttempt: async (i: { groupProjectId: string; boardIncarnation: string; recipient: { machineId: string; agentId: string; kind: 'durable' | 'helper' | 'quick' }; postIds: string[]; postSeqs?: Record<string, number>; runtimeGeneration?: number; supersedeAttemptId?: string }) => {
+      const selected = [...new Set(i.postIds)].sort().filter((p) => !isFenced(i.boardIncarnation, i.recipient.machineId, i.recipient.agentId, p, i.supersedeAttemptId));
       if (!selected.length) return null;
-      const rec = { version: 1 as const, attemptId: `dlv_${++ledgerState.seq}`, groupProjectId: i.groupProjectId, boardIncarnation: i.boardIncarnation, recipient: i.recipient, postIds: selected, ...(i.postSeqs ? { postSeqs: i.postSeqs } : {}), state: 'reserved' as const, ...(i.runtimeGeneration !== undefined ? { runtimeGeneration: i.runtimeGeneration } : {}), ...(i.retryOfAttemptId ? { retryOfAttemptId: i.retryOfAttemptId } : {}), createdAt: new Date().toISOString() };
+      const rec = { version: 1 as const, attemptId: `dlv_${++ledgerState.seq}`, groupProjectId: i.groupProjectId, boardIncarnation: i.boardIncarnation, recipient: i.recipient, postIds: selected, ...(i.postSeqs ? { postSeqs: i.postSeqs } : {}), state: 'reserved' as const, ...(i.runtimeGeneration !== undefined ? { runtimeGeneration: i.runtimeGeneration } : {}), createdAt: new Date().toISOString() };
       ledgerState.attempts.push(rec);
       return structuredClone(rec);
     },
@@ -118,6 +118,7 @@ vi.mock('./group-project-host', () => ({
     get: async () => fx.gp,
     list: async () => [fx.gp],
     resolveMembers: async () => fx.members,
+    resolveDeliveryMembers: async () => ({ members: fx.members.map((m) => ({ ...m, kind: 'durable' as const })), unverified: [], verified: false }),
     deliveryIdentity: async () => fx.deliveryIdentity,
     setDeliveryHoldProvider: vi.fn(),
     notifyDeliveryHoldChanged: vi.fn(),
@@ -147,13 +148,14 @@ vi.mock('./clubhouse-mcp/connection-events', () => ({
 }));
 
 import { _resetAllBoardsForTesting, ensureProjectChannels, ensureInboxChannel, getBulletinBoard } from './group-project-bulletin';
+import { resolveMentions } from '../../shared/group-project-mentions';
 import { readWriteRequest } from '../../shared/group-project-network';
 import { groupProjectHost } from './group-project-host';
 import { bindingManager } from './clubhouse-mcp/binding-manager';
 import { _clearDeliveryLedgerForTesting } from './group-project-delivery-ledger';
 import {
-  COALESCE_MS, RATE_LIMIT_MAX, WAKE_SUMMARY_DELAY_MS, _resetDeliveryForTesting, listTopicSubscriptions, mentions,
-  noteSenderAddress, setTopicSubscription, validTopic, watchGroupProjectDelivery,
+  COALESCE_MS, RATE_LIMIT_MAX, WAKE_SUMMARY_DELAY_MS, _resetDeliveryForTesting, listTopicSubscriptions,
+  noteSenderAddress, setTopicSubscription, watchGroupProjectDelivery,
 } from './group-project-delivery';
 
 let seq = 0;
@@ -192,7 +194,7 @@ beforeEach(() => {
   receipts.clear();
   urgentCounts.clear();
   wake.mockReset();
-  wake.mockResolvedValue(false);
+  wake.mockResolvedValue({ delivered: false, outcome: 'pre_write_refused' });
   fx.gp = { id: 'gp1', name: 'Release', description: '', instructions: '', createdAt: '', metadata: {} };
   fx.membership = { version: 1, autoJoin: true, explicit: [], excluded: [] };
   fx.members = [{ address: 'lead', name: 'lead' }, { address: 'dev', name: 'dev' }, { address: 'qa', name: 'qa' }];
@@ -270,6 +272,7 @@ describe('who hears about a post', () => {
   });
 
   it('matches @mentions on word boundaries', () => {
+    const mentions = (body: string, name: string) => resolveMentions(body, [{ name, address: name }]).addresses.has(name);
     expect(mentions('thanks @dev!', 'dev')).toBe(true);
     expect(mentions('@DEV look', 'dev')).toBe(true);
     expect(mentions('@devops look', 'dev')).toBe(false);
@@ -371,8 +374,6 @@ describe('review fixes', () => {
     expect(await setTopicSubscription('gp1', 'dev', 'dev', 'Release Notes', true)).toContain('release notes');
     const longInbox = `inbox-${'x'.repeat(80)}`;
     expect(await setTopicSubscription('gp1', 'dev', 'dev', longInbox, true)).toContain(longInbox);
-    expect(validTopic('Release-QA')).toBe('release-qa');
-    expect(validTopic('a b')).toBeNull();
   });
 
   it('a turn that ended before the notice was queued doesn\'t leave a stale queued notice', async () => {
@@ -494,7 +495,8 @@ it('only inbox and mentions request a wake, never the sender itself', async () =
   await post('qa', 'general'); await vi.advanceTimersByTimeAsync(COALESCE_MS);
   expect(wake).not.toHaveBeenCalled();
   await post('qa', 'inbox-dev'); await vi.advanceTimersByTimeAsync(COALESCE_MS);
-  expect(wake).toHaveBeenCalledWith('gp1', 'dev', 'dev', expect.any(String), expect.any(Array), expect.any(Array), expect.any(Array));
+  expect(wake).toHaveBeenCalledWith('gp1', 'dev', 'dev', expect.any(String), expect.any(Array), expect.any(Array), expect.any(Array),
+    { attemptId: expect.any(String), allPostIds: expect.any(Array) });
   wake.mockClear();
   await post('dev', 'inbox-dev', '@dev', 'dev'); await vi.advanceTimersByTimeAsync(COALESCE_MS);
   expect(wake).not.toHaveBeenCalled();
@@ -516,14 +518,15 @@ it('rebuilds a sleeping summary from sequence numbers after delivery restarts', 
 
 it('a slow wake cannot delay another recipient urgent delivery', async () => {
   const dev = runtime('dev');
-  let release!: (value: boolean) => void;
-  wake.mockImplementationOnce(() => new Promise<boolean>((resolve) => { release = resolve; }));
+  type Outcome = Awaited<ReturnType<typeof wake>>;
+  let release!: (value: Outcome) => void;
+  wake.mockImplementationOnce(() => new Promise<Outcome>((resolve) => { release = resolve; }));
   seq++;
   fx.messages.push({ id: `m${seq}`, sender: 'qa', topic: 'general', body: '@lead @dev', urgent: true, timestamp: '', seq });
   for (const fn of fx.changeListeners) fn({ groupProjectId: 'gp1', seq, part: 'board' });
   await vi.advanceTimersByTimeAsync(0);
   expect(dev.sendMessage).toHaveBeenCalledTimes(1);
-  release(false);
+  release({ delivered: false, outcome: 'pre_write_refused' });
   await vi.advanceTimersByTimeAsync(0);
 });
 

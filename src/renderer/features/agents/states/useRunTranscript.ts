@@ -129,15 +129,3 @@ export function useRunTranscript(agentId: string, live: boolean): RunTranscript 
 function emptyTotals(): RunTotals {
   return { toolCalls: 0, summary: null, resultIsError: false };
 }
-
-/** Re-render every `intervalMs` while `active`, for elapsed and relative times. */
-export function useNow(active: boolean, intervalMs = 1000): number {
-  const [now, setNow] = useState(() => Date.now());
-  useEffect(() => {
-    setNow(Date.now());
-    if (!active) return;
-    const id = setInterval(() => setNow(Date.now()), intervalMs);
-    return () => clearInterval(id);
-  }, [active, intervalMs]);
-  return now;
-}

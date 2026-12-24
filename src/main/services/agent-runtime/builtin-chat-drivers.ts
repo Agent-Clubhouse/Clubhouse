@@ -5,11 +5,11 @@
  * (chat-spawn.ts).
  */
 
-import { registerClaudeChatDrivers } from '../../chat/claude';
+import { ClaudeChatDriver } from '../../chat/claude';
 import { registerCopilotSdkChatDriver } from '../../chat/copilot/driver';
 import { CodexChatDriver } from '../../orchestrators/adapters/codex-chat-driver';
 import { app } from 'electron';
-import { antigravityAcpDriver } from '../../chat/antigravity';
+import { createAntigravityAcpDriver } from '../../chat/antigravity/driver';
 import { getLogDir } from '../../telemetry/local-control';
 import { appLog } from '../log-service';
 import { registerChatDriver } from './chat-drivers';
@@ -30,10 +30,10 @@ export interface BuiltinChatDriverOptions {
 /** Call once at startup, next to registerBuiltinProviders(). Returns an unregister for tests. */
 export function registerBuiltinChatDrivers(options: BuiltinChatDriverOptions = {}): () => void {
   const unregister = [
-    // Claude: Agent SDK first (the default for claude-code), then raw stream-json.
-    registerClaudeChatDrivers(registerChatDriver, {
+    // Claude: the Agent SDK driver.
+    registerChatDriver(new ClaudeChatDriver({
       log: (level, message, meta) => appLog('core:chat', level, message, { meta }),
-    }),
+    })),
     // Codex: app-server v2.
     registerChatDriver(new CodexChatDriver({
       onLog: (level, message, meta) => appLog('core:chat:codex', level, message, meta && { meta }),
@@ -41,7 +41,7 @@ export function registerBuiltinChatDrivers(options: BuiltinChatDriverOptions = {
     // Copilot: the SDK driver.
     registerCopilotSdkChatDriver(registerChatDriver, (level, message, meta) => appLog('core:chat:copilot', level, message, meta && { meta })),
     // Antigravity: agy acp, only alongside its experimental provider (#3797).
-    ...(options.antigravity ? [registerChatDriver(antigravityAcpDriver({
+    ...(options.antigravity ? [registerChatDriver(createAntigravityAcpDriver({
       logDir: options.logDir ?? getLogDir(),
       clientVersion: options.clientVersion ?? app.getVersion(),
       log: (level, message, meta) => appLog('core:chat:antigravity', level, message, meta && { meta }),

@@ -2,8 +2,7 @@ import { describe, it, expect, vi } from 'vitest';
 import type { ChatEvent, ChatEventDataMap } from './events';
 import { LEGACY_QUEUE_TRANSITION_STATUSES, QUEUE_TRANSITION_STATUSES } from './events';
 import {
-  deliveryUnknownMessageIds, deliveryUnknownReplay, isDeliveryUnknownTransition, isFencedAfterDeliveryUnknown, isNonDurableDeliveryUnknown,
-  mustPersistBeforePublish, normalizeQueueTransition, publishDeliveryUnknown, queueStateEventForWire, queueStateForWire,
+  isFencedAfterDeliveryUnknown, normalizeQueueTransition, publishDeliveryUnknown, queueStateEventForWire, queueStateForWire,
   type DurableCommit,
 } from './queue-state';
 
@@ -61,8 +60,6 @@ describe('queue_state delivery_unknown contract (#5187)', () => {
       const back = normalizeQueueTransition(queueStateForWire(qs('delivery_unknown', ['q1'])).transition);
       expect(back).toEqual({ messageIds: ['q1'], status: 'delivery_unknown' });
       expect(normalizeQueueTransition(qs('failed', ['q1']).transition)).toEqual({ messageIds: ['q1'], status: 'failed' });
-      expect(isDeliveryUnknownTransition(qs('failed', ['q1'], [], 'delivery_unknown').transition)).toBe(true);
-      expect(isDeliveryUnknownTransition(qs('failed', ['q1']).transition)).toBe(false);
     });
 
     it('is never a false delivered, on either side', () => {
@@ -76,23 +73,16 @@ describe('queue_state delivery_unknown contract (#5187)', () => {
     expect(QUEUE_TRANSITION_STATUSES.filter((s) => !isFencedAfterDeliveryUnknown(s))).toEqual(['removed', 'delivery_unknown']);
   });
 
-  it('never presents durable: false as durable: wire, mapping back, persist rule, replay', () => {
+  it('never presents durable: false as durable: wire and mapping back', () => {
     const local = qs('delivery_unknown', ['q1']);
     local.transition.durable = false;
-    expect(isNonDurableDeliveryUnknown(local.transition)).toBe(true);
     const wire = queueStateForWire(local);
     expect(wire.transition).toEqual({ messageIds: ['q1'], status: 'failed', reason: 'delivery_unknown', durable: false });
     expect(legacyQueueStateValid(wire)).toBe(true);
     expect(normalizeQueueTransition(wire.transition)).toEqual({ messageIds: ['q1'], status: 'delivery_unknown', durable: false });
-    expect(isNonDurableDeliveryUnknown(wire.transition)).toBe(true);
-    // Unsaved needs no commit to be published, and is never what replay re-emits.
-    expect(mustPersistBeforePublish(ev(local))).toBe(false);
-    expect(deliveryUnknownMessageIds([ev(local), ev(wire)])).toEqual([]);
-    expect(deliveryUnknownReplay([ev(local), ev(wire)])).toBeNull();
     // A durable one stays durable through the same steps.
     const durable = normalizeQueueTransition(queueStateForWire(qs('delivery_unknown', ['q1'])).transition);
     expect(durable.durable).toBeUndefined();
-    expect(isNonDurableDeliveryUnknown(durable)).toBe(false);
   });
 
   describe('durable before publish', () => {
@@ -111,12 +101,6 @@ describe('queue_state delivery_unknown contract (#5187)', () => {
       const calls: string[] = [];
       return { calls, publish: (durable: boolean) => { calls.push(durable ? 'durable' : 'unsaved'); } };
     };
-
-    it('names the events that need it', () => {
-      expect(mustPersistBeforePublish(ev(qs('delivery_unknown', ['q1'])))).toBe(true);
-      expect(mustPersistBeforePublish(ev(qs('failed', ['q1'], [], 'delivery_unknown')))).toBe(true);
-      expect(mustPersistBeforePublish(ev(qs('failed', ['q1'])))).toBe(false);
-    });
 
     it('publishes unsaved at once, and durable only after the commit resolves', async () => {
       const { calls, publish } = recorder();
@@ -185,33 +169,6 @@ describe('queue_state delivery_unknown contract (#5187)', () => {
       expect(result.state).toBe('durable');
       expect(await pending).toBe(result);
       expect(calls).toEqual(['unsaved', 'durable']);
-    });
-  });
-
-  describe('restart replay', () => {
-    it('finds the ids a transcript left unknown, whatever came after', () => {
-      const transcript = [
-        ev(qs('queued', ['q1'], ['q1'])), ev(qs('queued', ['q2'], ['q1', 'q2'])), ev(qs('queued', ['q3'], ['q1', 'q2', 'q3'])),
-        ev(qs('dispatching', ['q1'], ['q2', 'q3'])),
-        ev(qs('delivery_unknown', ['q1'], ['q2', 'q3'])),
-        ev(qs('delivered', ['q1'], ['q2', 'q3'])),
-        ev(qs('failed', ['q2'], ['q3'], 'delivery_unknown')),
-        ev(qs('dispatching', ['q2'], ['q3'])),
-        ev(qs('delivered', ['q3'])),
-      ];
-      expect(deliveryUnknownMessageIds(transcript)).toEqual(['q1', 'q2']);
-    });
-
-    it('re-emits them as terminal, out of the queue, in a form older peers accept once sent', () => {
-      const transcript = [ev(qs('queued', ['q1'], ['q1'])), ev(qs('delivery_unknown', ['q1'])), ev(qs('delivered', ['q1']))];
-      const replay = deliveryUnknownReplay(transcript, ['q1', 'q4']);
-      expect(replay).toEqual({ queuedMessageIds: ['q4'], transition: { messageIds: ['q1'], status: 'delivery_unknown' } });
-      expect(legacyQueueStateValid(queueStateForWire(replay!))).toBe(true);
-      expect(normalizeQueueTransition(queueStateForWire(replay!).transition).status).toBe('delivery_unknown');
-    });
-
-    it('has nothing to re-emit when no message was unknown', () => {
-      expect(deliveryUnknownReplay([ev(qs('failed', ['q1'])), ev(qs('delivered', ['q2']))])).toBeNull();
     });
   });
 });

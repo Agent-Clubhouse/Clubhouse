@@ -14,7 +14,6 @@ import { useProjectStore } from '../../stores/projectStore';
 import { useAnnexClientStore } from '../../stores/annexClientStore';
 import { useAnnexStore } from '../../stores/annexStore';
 import { namespacedProjectId, useRemoteProjectStore } from '../../stores/remoteProjectStore';
-import { useChromeFlagStore } from '../../chrome/chromeFlag';
 import { useChromeStore } from '../../chrome/chromeStore';
 import { useDispatcherStore } from '../dispatcher/dispatcherStore';
 import { useRemoteDispatcherSelection } from '../dispatcher/remoteDispatcherSelection';
@@ -22,7 +21,6 @@ import { DISPATCHER_OFF } from '../../../shared/dispatcher-types';
 import { remoteCommand, remoteCommandOrPending, remoteRead } from '../../services/remote-commands';
 import { REMOTE_UPDATE_CHECK_PENDING_MS } from './RemoteUpdatesSettingsView';
 import { useSettingsHostStore } from './settingsHostStore';
-import { remoteChannelReason, remoteControlReason, remoteSurfaceReason } from './remoteCapabilityReasons';
 
 vi.mock('../../services/remote-commands', () => ({ remoteCommand: vi.fn(), remoteCommandOrPending: vi.fn(), remoteRead: vi.fn() }));
 
@@ -145,7 +143,6 @@ function seedSatellites() {
 
 beforeEach(() => {
   vi.clearAllMocks();
-  useChromeFlagStore.setState({ enabled: true });
   useChromeStore.setState({ pinnedProjectIds: [], newAgent: null });
   useDispatcherStore.getState().setState(DISPATCHER_OFF);
   useRemoteDispatcherSelection.getState().select(null);
@@ -220,7 +217,6 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   useSettingsHostStore.setState({ hostId: null });
-  useChromeFlagStore.setState({ enabled: false });
 });
 
 describe('Settings computer selector and Editing label (#4700)', () => {
@@ -1084,51 +1080,6 @@ describe('Remote Updates, App catalog pages, Repository imports, and read-only i
     }
   });
 
-  it('produces plain inventory-backed read-only reasons with no em dashes and no colon reveals', () => {
-    const controlIds = [
-      'app.about.cli-install',
-      'app.orchestrators.default-access',
-      'app.orchestrators.chat-idle-timeout',
-      'app.display.theme',
-      'app.display.idle-projects',
-      'app.display.sidebar-order',
-      'app.editor.preset',
-      'app.editor.custom-command',
-      'app.editor.html-preview-choices',
-      'app.keyboard-shortcuts.clipboard-compat',
-      'app.keyboard-shortcuts.app-binding',
-      'app.goobers.binary',
-      'app.goobers.auto-connect',
-      'app.goobers.manage-daemon',
-      'app.logging.record-locally',
-      'app.logging.min-level',
-      'app.logging.log-folder',
-      'app.updates.last-checked',
-      'app.updates.download-manually',
-      'app.helpers.orphaned-helpers',
-      'app.smart-selection.provider-rules',
-      'app.dispatcher.open-card',
-      'app.managed-switch.select',
-      'app.usage.provider-summary',
-      'app.whats-new.version-history',
-    ];
-    const channels = ['managed:delete-template', 'managed:update-part', 'managed:delete-part'];
-    const surfaces = ['app.annex', 'app.group-projects', 'app.notifications', 'app.plugins', 'app.feedback', 'project.orchestrators', 'project.notifications', 'project.plugins'];
-
-    const allReasons = [
-      ...controlIds.map((id) => remoteControlReason(id, 'Mac Mini')),
-      ...channels.map((ch) => remoteChannelReason(ch, 'Mac Mini')),
-      ...surfaces.map((id) => remoteSurfaceReason(id, 'Mac Mini')),
-    ];
-
-    for (const reason of allReasons) {
-      expect(reason.length).toBeGreaterThan(10);
-      expect(reason).not.toContain('—');
-      expect(reason).not.toContain('–');
-      expect(reason).not.toMatch(/[A-Za-z]:\s/);
-    }
-  });
-
   it('renders Group Projects as an inventory-backed read-only page remotely with no local create or surviving draft across host switches', async () => {
     const createSpy = vi.fn(async () => ({ id: 'gp-local', name: 'Draft group' }));
     window.clubhouse.groupProject = {
@@ -1657,7 +1608,7 @@ describe('Remote Updates, App catalog pages, Repository imports, and read-only i
     fbView.unmount();
   });
 
-  it('manages remote telemetry credentials with password-style inputs, presence-only display, confirmation retry, and backfill controls (#4665)', async () => {
+  it('manages remote telemetry credentials with password-style inputs, presence-only display, and confirmation retry (#4665)', async () => {
     const placeholderCs = 'InstrumentationKey=00000000-0000-4000-8000-000000000000;IngestionEndpoint=https://example.applicationinsights.azure.com/';
     const placeholderOtlp = 'https://collector.example.test:4318';
     const baseStatus = {
@@ -1699,7 +1650,6 @@ describe('Remote Updates, App catalog pages, Repository imports, and read-only i
       offlineItems: 0,
     };
 
-    const localBackfillStart = vi.spyOn(window.clubhouse.telemetrySettings, 'backfillStart');
     window.clubhouse.annexClient.appGetLoggingSettings = vi.fn(async () => ({
       settings: { enabled: true, retention: 'medium' as const, minLogLevel: 'info' as const, namespaces: {} },
       revision: rev('l'),
@@ -1721,12 +1671,6 @@ describe('Remote Updates, App catalog pages, Repository imports, and read-only i
       ok: true as const,
       status: { ...baseStatus, otlp: { configured: false, temporality: 'cumulative' as const } },
     }));
-    window.clubhouse.annexClient.appGetTelemetryBackfillOffer = vi.fn(async (_fp, dest) => (
-      dest === 'azure' ? { destinationId: 'azure', until: 1_700_000_000_000, oldest: 1_699_000_000_000, days: 12, bytes: 4096 } : null
-    ));
-    window.clubhouse.annexClient.appGetTelemetryBackfillStatus = vi.fn(async () => null);
-    window.clubhouse.annexClient.appStartTelemetryBackfill = vi.fn(async () => ({ ok: true }));
-
     useUIStore.setState({ explorerTab: 'settings', settingsContext: 'app', settingsSubPage: 'logging' });
     const view = render(<MainContentView />);
 
@@ -1734,12 +1678,6 @@ describe('Remote Updates, App catalog pages, Repository imports, and read-only i
     const azureInput = await screen.findByLabelText('Azure connection string') as HTMLInputElement;
     expect(azureInput.type).toBe('password');
     expect(screen.getByTestId('remote-telemetry-otlp-saved')).toHaveTextContent('OTLP destination saved');
-
-    // Backfill offer renders for active Azure destination and calls remote backfillStart (never local).
-    const backfillBox = await screen.findByTestId('telemetry-backfill-azure');
-    fireEvent.click(within(backfillBox).getByRole('button', { name: 'Send' }));
-    await waitFor(() => expect(window.clubhouse.annexClient.appStartTelemetryBackfill).toHaveBeenCalledWith('fp-mini', 'azure', 7));
-    expect(localBackfillStart).not.toHaveBeenCalled();
 
     // Save Azure triggers destination confirmation using locally extracted host, then retries with ack and clears input.
     fireEvent.change(azureInput, { target: { value: placeholderCs } });
@@ -1841,7 +1779,6 @@ describe('Remote Updates, App catalog pages, Repository imports, and read-only i
     view.unmount();
   });
 });
-
 
 describe('remote plan limits (#4674)', () => {
   const props = { satelliteId: 'one', fingerprint: 'fp-one', hostName: 'Computer one', connected: true, generation: 1 };

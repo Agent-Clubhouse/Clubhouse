@@ -42,7 +42,7 @@ vi.mock('./delivery-unknown-ledger', () => ({
 vi.mock('../../util/ipc-broadcast', () => ({ onWindowBroadcast: () => () => {}, broadcastToAllWindows: (...args: unknown[]) => { broadcasts.calls.push(args); } }));
 
 import { readChatTranscript } from './chat-transcript';
-import { ChatAgentRuntime, ChatInputOutcomeUnknownError, ChatStartCancelledError, MAX_CONTROL_EVENTS } from './chat-runtime';
+import { ChatAgentRuntime, ChatInputOutcomeUnknownError, ChatStartCancelledError } from './chat-runtime';
 import { appendChatEvent } from './chat-transcript';
 import { FakeChatDriver } from './fake-chat-driver';
 import { ClaudeChatDriver } from '../../chat/claude/driver';
@@ -206,13 +206,13 @@ describe('ordinary Claude queue evidence', () => {
   });
 });
 
-describe.each(['claude_agent_sdk', 'claude_stream_json'] as const)('consumption receipts under ChatAgentRuntime (%s)', (driverId) => {
+describe('consumption receipts under ChatAgentRuntime', () => {
   const parent = { id: 'synthetic-receipt-parent', cause: { rootId: 'synthetic-root', depth: 1 } } as FederatedRequest;
   async function setupReceipts() {
     const transport = new ScriptedClaudeTransport();
-    const driver = new ClaudeChatDriver(driverId, { createTransport: () => transport });
+    const driver = new ClaudeChatDriver({ createTransport: () => transport });
     const { runtime } = makeRuntime(new FakeChatDriver(), {
-      driverId,
+      driverId: driver.id,
       startSession: () => driver.start({ agentId: 'agent-1', provider: 'claude-code', cwd: '/synthetic', binaryPath: 'synthetic-claude', level: 'ask' }),
     });
     const stop = startFederationTurnTracking(runtime.agentId);
@@ -3642,7 +3642,7 @@ describe('held message diagnostics (#3297)', () => {
     let state: EngineState = { nextAt: {}, waits: [] };
     const engine = new ActionsEngine({
       clock: { now: Date.now, setTimeout, clearTimeout: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>) },
-      storage: { load: () => ({ actions, state }), saveActions: (value) => { actions = value; }, saveState: (value) => { state = value; } },
+      storage: { load: () => ({ actions, state }), save: (nextActions, nextState) => { actions = nextActions; state = nextState; }, saveState: (value) => { state = value; } },
       history: { put: (run) => { history.set(run.id, structuredClone(run)); }, list: () => [...history.values()] },
       facts: { agentExists: () => true, isRunning: () => true, agentName: () => 'Target', agentProjectId: () => 'p', projectName: () => 'Project', projectIdForPath: () => 'p', repoOwner: () => ({}) },
       rights: { checkSource: () => null, checkStep: () => null, maxActions: () => null },
@@ -4300,7 +4300,7 @@ describe('held message diagnostics (#3297)', () => {
         old.emit({ type: 'turn_ended', turnId: `synthetic-${i}`, data: { stopReason: 'end_turn' } });
         await flush();
       }
-      const submissions = (runtime as unknown as { nativeSubmissions: WeakMap<object, { observed: Map<string, unknown> }> }).nativeSubmissions.get(old);
+      const submissions = (runtime as unknown as { sessionRecords: WeakMap<object, { submissions: { observed: Map<string, unknown> } }> }).sessionRecords.get(old)?.submissions;
       expect(submissions?.observed.size).toBeGreaterThan(0);
       expect(submissions?.observed.size).toBeLessThanOrEqual(64);
       expect(submissions?.observed.has('native-79')).toBe(true);
@@ -6703,7 +6703,6 @@ describe('ChatAgentRuntime', () => {
     const events = runtime.getSessionControlEvents();
     // One start, one merged session_info, and the latest mode, model and commands at most.
     expect(events.length).toBeLessThanOrEqual(5);
-    expect(events.length).toBeLessThanOrEqual(MAX_CONTROL_EVENTS);
     expect(events[0].type).toBe('session_started');
     expect(events.filter((e) => e.type === 'mode_changed').map((e) => (e.data as { level: string }).level)).toEqual(['ask']);
     expect(events.some((e) => e.type === 'commands_available')).toBe(true);
@@ -6835,43 +6834,6 @@ describe('ChatAgentRuntime', () => {
     expect(driver.last.answers).toEqual([{ requestId: 'q', answers: { [id]: 'a' } }]);
     const resolved = transcript.find((e) => e.type === 'question_resolved');
     expect(resolved?.type === 'question_resolved' && resolved.data.answers).toEqual({ [id]: 'a' });
-  });
-
-  it.each([true, false])('declines a question once, recorded once (driver can decline: %s) (#5456)', async (declines) => {
-    const driver = new FakeChatDriver();
-    driver.declinesQuestions = declines;
-    const { runtime } = makeRuntime(driver);
-    const events: ChatEvent[] = [];
-    runtime.onEvent((event) => { events.push(event); });
-    await runtime.start();
-    driver.last.emit({ type: 'question', data: { requestId: 'q1', questions: [{ id: 'a', prompt: 'Which?', multiSelect: false, allowFreeText: true }] } });
-    await flush();
-
-    await runtime.declineQuestion('q1', 'Nobody is here.');
-    // A driver that reports its own resolution is not written a second time.
-    driver.last.emit({ type: 'question_resolved', data: { requestId: 'q1', answers: {}, cancelled: true } });
-    await flush();
-
-    expect(driver.last.declined).toEqual(declines ? [{ requestId: 'q1', reason: 'Nobody is here.' }] : []);
-    expect(driver.last.answers).toEqual(declines ? [] : [{ requestId: 'q1', answers: {} }]);
-    expect(events.flatMap((e) => (e.type === 'question_resolved' ? [e.data] : [])))
-      .toEqual([{ requestId: 'q1', answers: {}, ...(declines && { cancelled: true }) }]);
-    await expect(runtime.declineQuestion('q1')).rejects.toThrow('already answered');
-  });
-
-  it('keeps a question open when the driver fails to decline it (#5456)', async () => {
-    const driver = new FakeChatDriver();
-    driver.declinesQuestions = true;
-    const { runtime } = makeRuntime(driver);
-    await runtime.start();
-    driver.last.emit({ type: 'question', data: { requestId: 'q1', questions: [{ id: 'a', prompt: 'Which?', multiSelect: false, allowFreeText: true }] } });
-    await flush();
-    driver.last.declineQuestion = async () => { throw new Error('pipe closed'); };
-
-    await expect(runtime.declineQuestion('q1')).rejects.toThrow('pipe closed');
-    expect(runtime.hasPendingQuestion('q1')).toBe(true);
-    await runtime.answerQuestion('q1', { a: 'x' });
-    expect(driver.last.answers).toEqual([{ requestId: 'q1', answers: { a: 'x' } }]);
   });
 
   it('refuses a second or late answer rather than reporting it applied', async () => {

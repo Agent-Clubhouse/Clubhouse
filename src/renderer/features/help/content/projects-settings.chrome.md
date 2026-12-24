@@ -5,8 +5,7 @@ Open a project's settings from its menu in the sidebar (**Project settings**), o
 | Page | What's there |
 |------|--------------|
 | **General** | Name, icon, color, launch wrapper, and closing or resetting the project |
-| **Agents & CLIs** | The project's default CLI, its agent environment and its legacy defaults |
-| **Notifications & alerts** | Badge overrides for this project |
+| **Agents & CLIs** | The project's default CLI and its agent environment |
 | **Plugins** | Which plugins are on in this project |
 
 ## General
@@ -29,12 +28,7 @@ New agents start at **Default access** in **Settings > Agents & CLIs**. Projects
 
 **Agent environment** holds what every agent in the project runs under, managed or not: the source control provider, a command prefix run before the agent's CLI, and turning off Smart routing for helpers here.
 
-**Legacy defaults** shows the instructions, permission rules, MCP servers and build, test and lint commands a project could set for new agents before Clubhouse-managed agents. They're read-only now and kept as they are:
-
-- Clubhouse-managed agents never get them. A managed agent's setup comes from its parts, template and own settings.
-- A new plain agent gets them only when **Copy this project's legacy defaults** is on when you create it. The form lists what would be copied first.
-- Plain agents without an MCP file of their own still get the project's MCP servers when they start, as before.
-- **Import as parts** turns the instructions and MCP servers into parts in your library. **Copy to a plain agent** puts them into one plain agent's own files. Each shows what it will do before anything changes. Permission rules can't be parts, since each CLI writes them its own way.
+Instructions, permission rules, MCP servers and commands a project saved for new agents before Clubhouse-managed agents stay in its `.clubhouse/settings.json`. Clubhouse doesn't copy them into new agents. Plain agents without an MCP file of their own still get the MCP servers saved there when they start, as before.
 
 ## Plugins
 

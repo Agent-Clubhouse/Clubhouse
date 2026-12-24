@@ -229,7 +229,7 @@ describe('annex-settings-parity (#4676)', () => {
       const host = createAnnexSettingsParityHost(deps);
 
       const reply = await host.renameDevice({ fingerprint: 'aa:bb:cc', name: 'Studio Pro' }, () => true);
-      expect(reply).toEqual({ status: 200, body: { renamed: true } });
+      expect(reply).toEqual({ status: 200, body: { renamed: true }, committed: true });
       expect(deps.assertPairingStoreWritable).toHaveBeenCalledTimes(1);
       expect(deps.renameMember).toHaveBeenCalledExactlyOnceWith('aa:bb:cc', 'Studio Pro');
     });
@@ -257,6 +257,7 @@ describe('annex-settings-parity (#4676)', () => {
         expect(await host.renameDevice({ fingerprint: 'aa:bb:cc', name }, () => true)).toEqual({
           status: 200,
           body: { renamed: true },
+          committed: true,
         });
         expect(deps.renameMember).toHaveBeenCalledExactlyOnceWith('aa:bb:cc', name);
       }
@@ -342,6 +343,7 @@ describe('annex-settings-parity (#4676)', () => {
       expect(await postHost.renameDevice({ fingerprint: 'aa:bb', name: 'Studio' }, () => allowPost)).toEqual({
         status: 409,
         body: { error: 'authorization_revoked_after_commit', committed: true },
+        committed: true,
       });
     });
   });

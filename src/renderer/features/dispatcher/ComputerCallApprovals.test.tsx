@@ -121,7 +121,7 @@ function Rail() {
   const agents = useAgentStore((s) => s.agents);
   const projects = useProjectStore((s) => s.projects);
   const local = useLocalNeedsAttention(agents, useAgentStatuses(), new Set(projects.map((p) => p.id)), null);
-  return <NeedsYou items={useEveryHostNeedsAttention(local)} projectNames={{}} activeAgentId={null} onSelect={() => undefined} />;
+  return <NeedsYou items={useEveryHostNeedsAttention(local)} projectNames={{}} activeAgentId={null} onSelectItem={() => undefined} />;
 }
 
 const shownKeys = (): string[] => {

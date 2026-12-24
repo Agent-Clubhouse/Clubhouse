@@ -263,21 +263,22 @@ export interface ProjectAgentDefaults {
   helperAuto?: 'off';
   /** Shell command prefix prepended before the CLI binary (e.g. ". ./init.ps1 &&") */
   commandPrefix?: string;
-  /** Default mission ID. Only Clubhouse Mode filled @@Mission with it; retired (#2901), read only by the switch to managed. */
+  /** Default mission ID. Only Clubhouse Mode filled @@Mission with it; retired (#2901), and nothing reads it. */
   mission?: string;
   /**
    * @deprecated Personas were retired (#2901). A project default persona id
-   * saved before then. Only the switch to managed reads it (managed-agents/
-   * legacy-migration); nothing writes or applies it.
+   * saved before then. Nothing writes or applies it.
    */
   persona?: string;
 }
 
 /**
- * Changed fields of a project's defaults. A key that's missing stays as it is;
- * `null` removes it (#3244).
+ * Changed fields of a project's agent environment. A key that's missing stays as
+ * it is; `null` removes it (#3244).
  */
-export type ProjectAgentDefaultsPatch = { [K in keyof ProjectAgentDefaults]?: ProjectAgentDefaults[K] | null };
+export type ProjectAgentDefaultsPatch = {
+  [K in 'commandPrefix' | 'helperAuto' | 'sourceControlProvider' | 'freeAgentMode']?: ProjectAgentDefaults[K] | null
+};
 
 /** A recorded CLI session for a durable agent */
 export interface SessionInfo {
@@ -291,6 +292,12 @@ export interface SessionInfo {
   friendlyName?: string;
   /** The CLI that made this session; only that CLI can resume it (#2593). Unset on older entries until the agent changes CLI. */
   orchestrator?: OrchestratorId;
+}
+
+/** A recorded session as the session picker lists it. */
+export interface SessionListEntry extends SessionInfo {
+  /** It kept failing every turn (#3240): choosing it starts a new session instead. */
+  blocked?: boolean;
 }
 
 /** Main-only guided transition evidence, revalidated on every start. Never a
@@ -360,8 +367,6 @@ export interface DurableAgentConfig extends ExecutionPolicy {
   freeAgentMode?: boolean;
   /** Access (#2761): the level its CLI starts at. `freeAgentMode` is still written beside it, derived, for older phones and a rollback. */
   access?: import('./agent-access').AccessLevel;
-  /** Clubhouse Mode turned off for this agent. Clubhouse Mode was retired (#2901); read only by the switch to managed. */
-  clubhouseModeOverride?: boolean;
   /** Last CLI session ID, used to resume previous session on wake */
   lastSessionId?: string;
   /**
@@ -390,15 +395,13 @@ export interface DurableAgentConfig extends ExecutionPolicy {
   mcpConfigs?: Record<string, Record<string, string>>;
   /**
    * @deprecated Personas were retired (#2901). The persona id an agent had
-   * before then, kept as a legacy field: the switch to managed reads it
-   * (managed-agents/legacy-migration) and drops it. Nothing writes it, and an
-   * old Dispatcher's `persona: 'dispatcher'` means nothing.
+   * before then, kept as a legacy field: settings name it where they offer the
+   * switch to managed. Nothing writes or applies it, and an old Dispatcher's `persona: 'dispatcher'` means nothing.
    */
   persona?: string;
   /**
    * @deprecated Clubhouse Mode was retired (#2901). The mission id overriding
-   * the project default; only the switch to managed (managed-agents/legacy-migration)
-   * reads it, with `.clubhouse/missions/<id>.md`, to fill @@Mission.
+   * the project default. Nothing reads it.
    */
   mission?: string;
   /** Per-agent override for @@BuildCommand (falls back to project default when unset). */
@@ -432,10 +435,8 @@ export interface DurableAgentConfig extends ExecutionPolicy {
   targetProjectPath?: string;
   /** Scribe helper (#4750): observe-only helper owned by the Dispatcher controller. */
   scribe?: boolean;
-  /** Scribe Tier 2 judge/shadow helper (#4758): read-only judge with zero Scribe tool surface. */
-  scribeJudge?: boolean;
-  /** Optional target scopes for a Scribe helper's `agent.observe` and `agent.read` grants (#4750). */
-  scribeTargets?: import('./agent-grants').GrantTarget[];
+  /** With `scribe`: what it watches, and until when. */
+  scribeRun?: import('./scribe').ScribeRun;
   /**
    * Helpers (#2224): ISO time the agent was disposed. A disposed agent keeps
    * its row and session history but has no worktree and never spawns.
@@ -505,26 +506,11 @@ export interface DurableAgentConfig extends ExecutionPolicy {
    */
   clubhouseFeatures?: false;
   /**
-   * Set when Clubhouse switched this agent to managed on its own (D59). Kept
-   * after the notice is dismissed, so it is never switched automatically
-   * again. Written only through services/managed-agents.
-   */
-  managedMigration?: import('./managed-agents-types').ManagedMigration;
-  /**
-   * When this agent first went from unmanaged to managed, by hand or on its
-   * own (D59). Written in the same save as its first setup, and kept after
-   * Stop managing, so Clubhouse never switches it on its own again.
+   * When this agent first went from unmanaged to managed. Written in the same
+   * save as its first setup, so a switch that was cut short can be told from a
+   * saved one. Kept after Switch to plain.
    */
   switchedToManagedAt?: string;
-  /** The last automatic switch to managed failed (D59). Cleared when it switches. */
-  managedMigrationFailure?: import('./managed-agents-types').ManagedMigrationFailure;
-  /**
-   * When the orchestration fields the retired persona layer (a project or
-   * user `orchestrator.md`, or its persona) decided for this unmanaged agent
-   * were kept as its own (D62). Set once, so it isn't done again. A new
-   * agent gets it at creation: it never had that layer.
-   */
-  personaLayerCarriedAt?: string;
 }
 
 /** How an orchestrator took a helper's work (#2229). */
@@ -691,6 +677,8 @@ export interface HelperStartArgs {
   addParts?: string[];
   /** Agent part ids to leave out for this helper only (#2899). */
   removeParts?: string[];
+  /** Makes the helper a Scribe. Only start_scribe sets it; start_helper has no such argument. */
+  scribe?: import('./scribe').ScribeStart;
 }
 
 /**
@@ -839,10 +827,8 @@ export interface StartDurableCreationParams extends DurableWorktreeOptions {
   targetProjectPath?: string;
   /** Observe-only Scribe helper (#4750, #4755): enforces `facts.scribe` minimal grant profile. */
   scribe?: true;
-  /** Scribe Tier 2 judge/shadow helper (#4758): read-only judge with zero Scribe tool surface. */
-  scribeJudge?: true;
-  /** Scoped target grants for an observe-only Scribe helper (#4750, #4755). */
-  scribeTargets?: import('./agent-grants').GrantTarget[];
+  /** With `scribe`: what it watches, and until when. */
+  scribeRun?: import('./scribe').ScribeRun;
 }
 
 /** Maps an orchestrator ID to its wrapper subcommand */
@@ -1017,6 +1003,22 @@ export type ResolvedProtocolAction =
   | { kind: 'open-file-not-found'; filePath: string; line?: number; column?: number }
   | { kind: 'open-folder'; folderPath: string };
 
+/** What a plugin has injected into a specific project. */
+export interface ProjectPluginInjections {
+  /** Source skill names (without the `plugin-{id}-` prefix) */
+  skills: string[];
+  /** Source agent template names (without the `plugin-{id}-` prefix) */
+  agentTemplates: string[];
+  /** Whether the plugin has an instruction block in project agent defaults */
+  hasInstructions: boolean;
+  /** Number of allow-permission rules from this plugin */
+  permissionAllowCount: number;
+  /** Number of deny-permission rules from this plugin */
+  permissionDenyCount: number;
+  /** MCP server names added by this plugin (without `plugin-{id}-` prefix) */
+  mcpServerNames: string[];
+}
+
 // ── File search types ─────────────────────────────────────────────────
 
 export interface FileSearchOptions {
@@ -1034,8 +1036,6 @@ export interface FileSearchMatch {
   column: number;
   length: number;
   lineContent: string;
-  contextBefore?: string[];
-  contextAfter?: string[];
 }
 
 export interface FileSearchFileResult {
@@ -1058,7 +1058,6 @@ export interface BadgeSettings {
   enabled: boolean;
   pluginBadges: boolean;
   projectRailBadges: boolean;
-  projectOverrides?: Record<string, Partial<Pick<BadgeSettings, 'enabled' | 'pluginBadges' | 'projectRailBadges'>>>;
 }
 
 export interface NotificationSettings {
@@ -1072,32 +1071,9 @@ export interface NotificationSettings {
   playSound: boolean;
 }
 
-// ── Sound pack types ──────────────────────────────────────────────────
+// ── Notification sounds ───────────────────────────────────────────────
 
-export type SoundEvent =
-  | 'agent-done'
-  | 'error'
-  | 'permission'
-  | 'permission-granted'
-  | 'permission-denied'
-  | 'agent-wake'
-  | 'agent-sleep'
-  | 'agent-focus'
-  | 'notification';
-
-export const ALL_SOUND_EVENTS: readonly SoundEvent[] = [
-  'agent-done',
-  'error',
-  'permission',
-  'permission-granted',
-  'permission-denied',
-  'agent-wake',
-  'agent-sleep',
-  'agent-focus',
-  'notification',
-] as const;
-
-export const SOUND_EVENT_LABELS: Record<SoundEvent, string> = {
+export const SOUND_EVENT_LABELS = {
   'agent-done': 'Agent Finished',
   'error': 'Error',
   'permission': 'Permission Request',
@@ -1109,17 +1085,9 @@ export const SOUND_EVENT_LABELS: Record<SoundEvent, string> = {
   'notification': 'General Notification',
 };
 
-export const SUPPORTED_SOUND_EXTENSIONS = ['.mp3', '.wav', '.ogg'] as const;
+export type SoundEvent = keyof typeof SOUND_EVENT_LABELS;
 
-export interface SoundPackInfo {
-  id: string;           // directory name
-  name: string;         // display name from manifest or directory name
-  description?: string;
-  author?: string;
-  sounds: Partial<Record<SoundEvent, string>>; // event → filename
-  source: 'user' | 'plugin';
-  pluginId?: string;    // set when source === 'plugin'
-}
+export const ALL_SOUND_EVENTS = Object.keys(SOUND_EVENT_LABELS) as readonly SoundEvent[];
 
 export interface SoundEventSettings {
   enabled: boolean;
@@ -1144,7 +1112,7 @@ export interface SoundSettings {
   }>;
 }
 
-export type SettingsSubPage = 'project' | 'notifications' | 'logging' | 'display' | 'editor' | 'orchestrators' | 'plugins' | 'plugin-detail' | 'about' | 'updates' | 'whats-new' | 'keyboard-shortcuts' | 'annex' | 'annex-control' | 'repository-imports' | 'experimental' | 'goobers' | 'feedback' | 'helpers' | 'smart-selection' | 'usage' | 'dispatcher' | 'actions' | 'group-projects'
+export type SettingsSubPage = 'project' | 'notifications' | 'logging' | 'display' | 'editor' | 'orchestrators' | 'plugins' | 'plugin-detail' | 'about' | 'updates' | 'whats-new' | 'keyboard-shortcuts' | 'annex' | 'annex-control' | 'repository-imports' | 'experimental' | 'feedback' | 'helpers' | 'smart-selection' | 'usage' | 'dispatcher' | 'actions' | 'group-projects'
   // Clubhouse-managed agents (#2819).
   | 'managed-blocks' | 'managed-skills' | 'managed-mcp' | 'managed-templates' | 'managed-orchestration' | 'managed-switch';
 
@@ -1183,19 +1151,6 @@ export interface EditorSettings {
   editorName: string;
 }
 
-// --- Goobers settings ---
-
-export interface GoobersSettings {
-  /** Absolute path to the instance root; '' = unconfigured. */
-  instanceRoot: string;
-  /** Bare name resolved via login shell PATH, or an absolute path. */
-  binaryPath: string;
-  /** Connect on app start when a root is configured. */
-  autoConnect: boolean;
-  /** Allow Start/Stop from Clubhouse. */
-  manageDaemon: boolean;
-}
-
 // --- Experimental settings ---
 
 export interface ExperimentalSettings {
@@ -1228,10 +1183,10 @@ export const DISPATCHER_DEBUG_FLAG = 'dispatcherDebug';
  * `voiceAzureLive` and `antigravityProvider` switches aren't either: v1.0 ignores them.
  */
 export const PREVIEW_ONLY_EXPERIMENTAL_FLAGS: readonly string[] = [
-  'goobers',
+  'goobers', // The removed Goobers view (#4720). Read by nothing; older apps and the phone still list its row.
   DISPATCHER_DEBUG_FLAG,
   'copilotSdk', // Legacy preference retained for downgrade compatibility only.
-  'voiceGroupCalls', // VOICE_GROUP_CALLS_FLAG (shared/voice-group): one call with two Dispatchers (#5189).
+  'voiceGroupCalls', // Removed group voice calls (#5189). Read by nothing; older apps and the phone still list its row.
 ];
 
 // --- Security settings ---
@@ -1526,12 +1481,6 @@ export interface AnnexNetworkMemberListing {
   lastHeard: string;
 }
 
-/** Remote network-member listing reply preserving host cap truncation (#4676). */
-export interface RemoteAnnexNetworkMembersResult {
-  members: AnnexNetworkMemberListing[];
-  truncated: boolean;
-}
-
 // ── Annex client (controller) types ───────────────────────────────────
 
 export const ANNEX_PROTOCOL_VERSION = 2;
@@ -1556,6 +1505,10 @@ export interface SatelliteConnection {
   /** Epoch ms when `snapshot` was last received from the host (#3961); absent when unknown. */
   snapshotAt?: number;
   lastError: string | null;
+  /** It tells this computer when its group project boards and rosters change (#5470). Absent: poll it. */
+  groupChangeEvents?: boolean;
+  /** It tells this computer when its repository imports change (#5470). Absent: poll them. */
+  importChangeEvents?: boolean;
   /** The classified reason behind `lastError`, with what to do about it. */
   problem?: AnnexProblem;
   /** This connection's satellite can't build a snapshot yet, and is retrying. */
@@ -1743,58 +1696,21 @@ export interface LoggingSettings {
 
 export type LocalTelemetryLevel = 'standard' | 'detailed';
 
-/** Built-in theme IDs. Plugin themes use arbitrary string IDs prefixed with `plugin:`. */
-export type BuiltinThemeId =
-  | 'catppuccin-mocha'
-  | 'catppuccin-latte'
-  | 'solarized-dark'
-  | 'terminal'
-  | 'nord'
-  | 'dracula'
-  | 'tokyo-night'
-  | 'gruvbox-dark'
-  | 'cyberpunk'
+/** Built-in theme IDs; telemetry reports any other theme as `other`. Plugin themes use arbitrary string IDs prefixed with `plugin:`. */
+export const BUILTIN_THEME_IDS = [
+  'catppuccin-mocha', 'catppuccin-latte', 'solarized-dark', 'terminal', 'nord', 'dracula', 'tokyo-night', 'gruvbox-dark', 'cyberpunk',
   // Designed around their gradients (#2916), in src/renderer/themes/gradient-themes.ts.
-  | 'aurora'
-  | 'canyon'
-  | 'daybreak'
-  | 'mist'
+  'aurora', 'canyon', 'daybreak', 'mist',
   // The seven Workshop packs (#2753), in src/renderer/themes/packs.
-| 'maple'
-| 'harvest'
-| 'pumpkin-spice'
-| 'amber-forest'
-| 'twilight-ember'
-| 'frost'
-| 'evergreen'
-| 'northern-lights'
-| 'snowfall'
-| 'polar-night'
-| 'cherry-blossom'
-| 'spring-meadow'
-| 'wisteria'
-| 'daffodil'
-| 'moonlit-garden'
-| 'sunset-beach'
-| 'ocean-breeze'
-| 'tropical'
-| 'golden-hour'
-| 'midnight-swim'
-| 'coral-reef'
-| 'tide-pool'
-| 'pacific'
-| 'deep-sea'
-| 'abyssal'
-| 'redmond'
-| 'mountain-view'
-| 'cupertino'
-| 'ai-lab'
-| 'seattle'
-| 'neon-cyberpunk'
-| 'synthwave'
-| 'neon-tokyo'
-| 'electric'
-| 'vaporwave';
+  'maple', 'harvest', 'pumpkin-spice', 'amber-forest', 'twilight-ember', 'frost',
+  'evergreen', 'northern-lights', 'snowfall', 'polar-night', 'cherry-blossom', 'spring-meadow',
+  'wisteria', 'daffodil', 'moonlit-garden', 'sunset-beach', 'ocean-breeze', 'tropical',
+  'golden-hour', 'midnight-swim', 'coral-reef', 'tide-pool', 'pacific', 'deep-sea',
+  'abyssal', 'redmond', 'mountain-view', 'cupertino', 'ai-lab', 'seattle',
+  'neon-cyberpunk', 'synthwave', 'neon-tokyo', 'electric', 'vaporwave',
+] as const;
+
+export type BuiltinThemeId = (typeof BUILTIN_THEME_IDS)[number];
 
 /** Theme IDs — builtin themes plus any plugin-contributed themes. */
 export type ThemeId = BuiltinThemeId | (string & {});
@@ -1984,14 +1900,9 @@ export interface McpServerEntry {
 }
 
 export interface SkillEntry {
-  /** The folder's name. */
   name: string;
   path: string;
   hasReadme: boolean;
-  /** The `name` in SKILL.md's front matter, when it has one: what a provider reports (#2929). */
-  skillName?: string;
-  /** Clubhouse delivered this folder for a managed agent (its skills manifest names it). */
-  managed?: boolean;
 }
 
 export interface AgentTemplateEntry {
@@ -2170,6 +2081,22 @@ export type CanvasMutation =
   | { type: 'removeZone'; zoneId: string; removeContents: boolean }
   | { type: 'updateZoneTheme'; zoneId: string; themeId: string };
 
+/** What a pop-out window shows. */
+export interface PopoutParams {
+  type: 'agent' | 'canvas';
+  agentId?: string;
+  canvasId?: string;
+  projectId?: string;
+  title?: string;
+}
+
+/** The main window's agents, as pop-out windows read them. */
+export interface AgentStateSnapshot {
+  agents: Record<string, unknown>;
+  agentDetailedStatus: Record<string, unknown>;
+  agentIcons: Record<string, string>;
+}
+
 export interface CanvasStateSnapshot {
   canvasId: string;
   name: string;
@@ -2187,17 +2114,7 @@ export interface CanvasStateSnapshot {
   /** Active canvas tab ID on the source — enables tab sync for annex controllers. */
   activeCanvasId?: string;
   /** Wire definitions for remote canvas sync — ensures wires are visible on the controller. */
-  wireDefinitions?: Array<{
-    agentId: string;
-    targetId: string;
-    targetKind: string;
-    label: string;
-    agentName?: string;
-    targetName?: string;
-    projectName?: string;
-    instructions?: Record<string, string>;
-    disabledTools?: string[];
-  }>;
+  wireDefinitions?: import('./canvas-index-types').PersistedCanvasWire[];
   /** Zone wire definitions for remote canvas sync — ensures zone wires (and
    *  their single visual wire to the zone) survive the annex round-trip. */
   zoneWireDefinitions?: Array<{

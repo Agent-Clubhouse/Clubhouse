@@ -26,9 +26,9 @@ vi.mock('./log-service', () => ({
 }));
 
 import {
-  listPeers, getPeer, peekPeerAlias, isPairedPeer, addPeer, removePeer, removeAllPeers,
+  listPeers, getPeer, peekPeerAlias, addPeer, removePeer,
   updateLastSeen, checkBruteForce, recordFailedAttempt, recordSuccessfulAttempt, forgiveFailedAttempt,
-  unlockPairing, isPairingLocked, resetForTests, peerNeedsPairing, listPeersForDisplay,
+  unlockPairing, resetForTests, peerNeedsPairing, listPeersForDisplay,
   noteReached, setTypedHost, recordLastSeen, controlsThisMachine,
   trustOf, commitVerifiedRoute, withSavedRoutes, recordClientInfo, readClientInfo,
 } from './annex-peers';
@@ -109,7 +109,6 @@ describe('annex-peers', () => {
       addPeer(peer);
       expect(listPeers()).toHaveLength(1);
       expect(getPeer('aa:bb:cc')).toEqual(peer);
-      expect(isPairedPeer('aa:bb:cc')).toBe(true);
     });
 
     it('should update existing peer on add', () => {
@@ -124,13 +123,6 @@ describe('annex-peers', () => {
       expect(removePeer('aa:bb:cc')).toBe(true);
       expect(listPeers()).toHaveLength(0);
       expect(removePeer('aa:bb:cc')).toBe(false);
-    });
-
-    it('should remove all peers', () => {
-      addPeer(makePeer('aa:bb:cc'));
-      addPeer(makePeer('dd:ee:ff'));
-      removeAllPeers();
-      expect(listPeers()).toHaveLength(0);
     });
 
     it('should update lastSeen', () => {
@@ -502,7 +494,6 @@ describe('annex-peers', () => {
       const check = checkBruteForce('192.168.1.1');
       expect(check.locked).toBe(true);
       expect(check.allowed).toBe(false);
-      expect(isPairingLocked()).toBe(true);
     });
 
     it('should reset on successful attempt', () => {
@@ -518,7 +509,6 @@ describe('annex-peers', () => {
       expect(checkBruteForce('192.168.1.1').locked).toBe(true);
       forgiveFailedAttempt('192.168.1.1');
       expect(checkBruteForce('192.168.1.1').locked).toBe(false);
-      expect(isPairingLocked()).toBe(false);
       for (let i = 0; i < 5; i++) forgiveFailedAttempt('192.168.1.1');
       expect(checkBruteForce('192.168.1.1')).toMatchObject({ allowed: true, attemptsRemaining: 3 });
       // Nothing to take back: still a no-op.
@@ -535,9 +525,9 @@ describe('annex-peers', () => {
 
     it('should unlock manually', () => {
       for (let i = 0; i < 6; i++) recordFailedAttempt('192.168.1.1');
-      expect(isPairingLocked()).toBe(true);
+      expect(checkBruteForce('192.168.1.1').locked).toBe(true);
       unlockPairing();
-      expect(isPairingLocked()).toBe(false);
+      expect(checkBruteForce('192.168.1.1').locked).toBe(false);
       expect(checkBruteForce('192.168.1.1').allowed).toBe(true);
     });
 

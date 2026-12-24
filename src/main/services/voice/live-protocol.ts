@@ -7,9 +7,9 @@
  *   (session.started/updated/paused/resumed/closed, error, transcript deltas,
  *   session.instructions.append with delegation_id: null)
  * - https://developers.openai.com/api/reference/resources/live/sideband-websocket
- *   (session.instructions.append / session.instructions.appended)
+ *   (session.instructions.append)
  * - https://developers.openai.com/api/docs/guides/live-delegation
- *   (session.delegation.created, session.commentary.append, session.thinking.append)
+ *   (session.delegation.created, session.commentary.append)
  * - https://developers.openai.com/api/docs/guides/voice-server-controls?api=live
  *   (attach replays the last 3 seconds: de-duplicate by event_id)
  *
@@ -28,7 +28,7 @@ export const LIVE_CLOSE_REASONS = ['close_requested', 'expired', 'content', 'rem
 export type LiveCloseReason = (typeof LIVE_CLOSE_REASONS)[number] | 'other';
 
 export type LiveServerEvent =
-  | { type: 'session.started'; eventId?: string; sessionId?: string; expiresAt?: number }
+  | { type: 'session.started'; eventId?: string }
   | { type: 'session.updated'; eventId?: string }
   | { type: 'session.paused'; eventId?: string }
   | { type: 'session.resumed'; eventId?: string }
@@ -37,16 +37,12 @@ export type LiveServerEvent =
   | { type: 'session.input_transcript.delta'; eventId?: string; delta: string }
   | { type: 'session.output_transcript.delta'; eventId?: string; delta: string }
   | { type: 'session.delegation.created'; eventId?: string; delegationId: string; target: 'client' | 'responses' | 'other' }
-  | { type: 'session.commentary.appended'; eventId?: string; clientEventId?: string }
-  | { type: 'session.thinking.appended'; eventId?: string; clientEventId?: string }
-  | { type: 'session.instructions.appended'; eventId?: string; clientEventId?: string }
-  | { type: 'error'; eventId?: string; code?: string; errorType?: string; clientEventId?: string }
+  | { type: 'error'; eventId?: string; code?: string; errorType?: string }
   | { type: 'ignored'; name?: string };
 
 export type LiveClientEvent =
   | { type: 'session.close' }
   | { type: 'session.commentary.append'; event_id: string; delegation_id: string; content: string }
-  | { type: 'session.thinking.append'; event_id: string; delegation_id: string; content: string }
   | { type: 'session.instructions.append'; event_id: string; delegation_id: string | null; content: string };
 
 type Json = Record<string, unknown>;
@@ -88,10 +84,7 @@ export function parseLiveServerEvent(raw: string | Buffer | ArrayBuffer | Buffer
   const usage = isObj(e.usage) ? num(e.usage.seconds) : undefined;
 
   switch (name) {
-    case 'session.started': {
-      const s = isObj(e.session) ? e.session : {};
-      return { type: name, eventId, sessionId: isLiveId(s.id) ? s.id : undefined, expiresAt: num(s.expires_at) };
-    }
+    case 'session.started':
     case 'session.updated':
     case 'session.paused':
     case 'session.resumed':
@@ -113,10 +106,6 @@ export function parseLiveServerEvent(raw: string | Buffer | ArrayBuffer | Buffer
       const target = d.target === 'client' || d.target === 'responses' ? d.target : 'other';
       return { type: name, eventId, delegationId: d.id, target };
     }
-    case 'session.commentary.appended':
-    case 'session.thinking.appended':
-    case 'session.instructions.appended':
-      return { type: name, eventId, clientEventId: isLiveId(e.client_event_id) ? e.client_event_id : undefined };
     case 'error': {
       const err = isObj(e.error) ? e.error : {};
       const code = str(err.code, 96);
@@ -127,12 +116,11 @@ export function parseLiveServerEvent(raw: string | Buffer | ArrayBuffer | Buffer
         eventId,
         code: code && /^[a-z0-9_]+$/.test(code) ? code : undefined,
         errorType: errorType && /^[a-z0-9_]+$/.test(errorType) ? errorType : undefined,
-        clientEventId: isLiveId(err.client_event_id) ? err.client_event_id : undefined,
       };
     }
     default:
       // Reflected audio (session.input_audio.append, session.output_audio.delta),
-      // nested Responses events and anything new: not acted on.
+      // acknowledged appends, nested Responses events and anything new: not acted on.
       return { type: 'ignored', name };
   }
 }

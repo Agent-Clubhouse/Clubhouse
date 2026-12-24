@@ -9,8 +9,10 @@ import type {
   ModelOption,
   Disposable,
 } from '../../shared/plugin-types';
+import { pickFields } from '../../shared/records';
+import type { SessionSummary, SessionTranscriptPage } from '../../shared/session-types';
 import { ACCESS_LEVELS, isAccessLevel, type AccessLevel } from '../../shared/agent-access';
-import { hasPermission } from './plugin-api-shared';
+import { hasPermission, requirePermission } from './plugin-api-shared';
 import { rejectRemovedPluginFeature } from './plugin-api-removed';
 import { useAgentStore } from '../stores/agentStore';
 import { getAgentStatus, onChatStatusChange } from '../features/agents/agent-status-store';
@@ -29,32 +31,56 @@ export function createAgentsAPI(ctx: PluginContext, manifest?: PluginManifest): 
     return projectId ? useProjectStore.getState().projects.find((p) => p.id === projectId)?.path : undefined;
   };
 
+  /**
+   * Reads an agent's sessions from the paired computer it runs on, or from its
+   * project here. Answers `none` when it has no project or the read fails.
+   */
+  async function readSessions<T>(
+    agentId: string,
+    none: T,
+    readRemote: (satelliteId: string, hostAgentId: string, hostProjectId: string, orchestrator?: string) => Promise<unknown>,
+    readLocal: (projectPath: string, orchestrator?: string) => Promise<unknown>,
+  ): Promise<T> {
+    const remoteParts = parseNamespacedId(agentId);
+    try {
+      if (remoteParts) {
+        const agent = useRemoteProjectStore.getState().remoteAgents[agentId];
+        const hostProjectId = agent?.projectId ? parseNamespacedId(agent.projectId)?.agentId || '' : '';
+        return await readRemote(remoteParts.satelliteId, remoteParts.agentId, hostProjectId, agent?.orchestrator) as T;
+      }
+      const projectPath = sessionProjectPath(agentId);
+      if (!projectPath) return none;
+      return await readLocal(projectPath, useAgentStore.getState().agents[agentId]?.orchestrator) as T;
+    } catch {
+      return none;
+    }
+  }
+
+  /** The project a new agent starts in: the one asked for, or the plugin's own. */
+  function startProject(method: string, requestedId: string | undefined): { projectId: string; projectPath: string } {
+    if (requestedId) {
+      const project = useProjectStore.getState().projects.find((p) => p.id === requestedId);
+      if (!project) throw new Error(`Project not found: ${requestedId}`);
+      if (project.id && project.path) return { projectId: project.id, projectPath: project.path };
+    } else if (ctx.projectId && ctx.projectPath) {
+      return { projectId: ctx.projectId, projectPath: ctx.projectPath };
+    }
+    throw new Error(`${method} requires a project context`);
+  }
+
+  const requireFreeAgent = (purpose: string) => requirePermission(ctx.pluginId, manifest, 'agents.free-agent-mode', purpose);
+
+  /** Every agent, here and on paired computers. */
+  const allAgents = () => ({ ...useAgentStore.getState().agents, ...useRemoteProjectStore.getState().remoteAgents });
+
   return {
     list(): AgentInfo[] {
-      const localAgents = useAgentStore.getState().agents;
-      const remoteAgents = useRemoteProjectStore.getState().remoteAgents;
-      const allAgents = { ...localAgents, ...remoteAgents };
-      return Object.values(allAgents)
+      return Object.values(allAgents())
         .filter((a) => !ctx.projectId || a.projectId === ctx.projectId)
-        .map((a) => ({
-          id: a.id,
-          name: a.name,
-          kind: a.kind,
-          status: a.status,
-          color: a.color,
-          icon: a.icon,
-          exitCode: a.exitCode,
-          mission: a.mission,
-          projectId: a.projectId,
-          branch: a.branch,
-          worktreePath: a.worktreePath,
-          model: a.model,
-          parentAgentId: a.parentAgentId,
-          orchestrator: a.orchestrator,
-          freeAgentMode: a.freeAgentMode,
-          pluginMetadata: a.pluginMetadata,
-          mcpIds: a.mcpIds,
-        }));
+        .map((a) => pickFields(a, [
+          'id', 'name', 'kind', 'status', 'color', 'icon', 'exitCode', 'mission', 'projectId', 'branch', 'worktreePath',
+          'model', 'parentAgentId', 'orchestrator', 'freeAgentMode', 'pluginMetadata', 'mcpIds',
+        ]));
     },
 
     async createDurable(options: {
@@ -75,12 +101,10 @@ export function createAgentsAPI(ctx: PluginContext, manifest?: PluginManifest): 
       if (options.access !== undefined && !isAccessLevel(options.access)) {
         throw new Error(`agents.createDurable: access must be one of ${ACCESS_LEVELS.join(', ')}`);
       }
-      if (options.freeAgentMode && !hasPermission(manifest, 'agents.free-agent-mode')) {
-        throw new Error(`Plugin '${ctx.pluginId}' requires 'agents.free-agent-mode' permission to use freeAgentMode`);
-      }
+      if (options.freeAgentMode) requireFreeAgent(' to use freeAgentMode');
       const elevated = hasPermission(manifest, 'agents.free-agent-mode');
-      if (options.access !== undefined && ACCESS_LEVELS.indexOf(options.access) > ACCESS_LEVELS.indexOf('ask') && !elevated) {
-        throw new Error(`Plugin '${ctx.pluginId}' requires 'agents.free-agent-mode' permission to start an agent at ${options.access}`);
+      if (options.access !== undefined && ACCESS_LEVELS.indexOf(options.access) > ACCESS_LEVELS.indexOf('ask')) {
+        requireFreeAgent(` to start an agent at ${options.access}`);
       }
       if (options.structuredMode !== undefined) {
         console.warn(`[plugin:${ctx.pluginId}] agents.createDurable: 'structuredMode' is deprecated and ignored (structured mode was removed).`);
@@ -89,19 +113,7 @@ export function createAgentsAPI(ctx: PluginContext, manifest?: PluginManifest): 
         console.warn(`[plugin:${ctx.pluginId}] agents.createDurable: 'persona' is deprecated and ignored (personas were retired).`);
       }
 
-      let projectId = ctx.projectId;
-      let projectPath = ctx.projectPath;
-
-      if (options.projectId) {
-        const project = useProjectStore.getState().projects.find((p) => p.id === options.projectId);
-        if (!project) throw new Error(`Project not found: ${options.projectId}`);
-        projectId = project.id;
-        projectPath = project.path;
-      }
-
-      if (!projectId || !projectPath) {
-        throw new Error('createDurable requires a project context');
-      }
+      const { projectId, projectPath } = startProject('createDurable', options.projectId);
 
       // Without the permission a plugin's agent never starts above Ask first, whatever the Default access (#2761).
       const access: AccessLevel | boolean | undefined = options.access ?? (elevated ? options.freeAgentMode : 'ask');
@@ -120,23 +132,8 @@ export function createAgentsAPI(ctx: PluginContext, manifest?: PluginManifest): 
     },
 
     async runQuick(mission: string, options?: { model?: string; systemPrompt?: string; projectId?: string; orchestrator?: string; freeAgentMode?: boolean; metadata?: Record<string, string> }): Promise<string> {
-      if (options?.freeAgentMode && !hasPermission(manifest, 'agents.free-agent-mode')) {
-        throw new Error(`Plugin '${ctx.pluginId}' requires 'agents.free-agent-mode' permission to use freeAgentMode`);
-      }
-
-      let projectId = ctx.projectId;
-      let projectPath = ctx.projectPath;
-
-      if (options?.projectId) {
-        const project = useProjectStore.getState().projects.find((p) => p.id === options.projectId);
-        if (!project) throw new Error(`Project not found: ${options.projectId}`);
-        projectId = project.id;
-        projectPath = project.path;
-      }
-
-      if (!projectId || !projectPath) {
-        throw new Error('runQuick requires a project context');
-      }
+      if (options?.freeAgentMode) requireFreeAgent(' to use freeAgentMode');
+      const { projectId, projectPath } = startProject('runQuick', options?.projectId);
       return useAgentStore.getState().spawnQuickAgent(
         projectId,
         projectPath,
@@ -188,18 +185,9 @@ export function createAgentsAPI(ctx: PluginContext, manifest?: PluginManifest): 
       const pid = projectId || ctx.projectId;
       if (!pid) return [];
       const records = useQuickAgentStore.getState().completedAgents[pid] || [];
-      return records.map((r) => ({
-        id: r.id,
-        projectId: r.projectId,
-        name: r.name,
-        mission: r.mission,
-        summary: r.summary,
-        filesModified: r.filesModified,
-        exitCode: r.exitCode,
-        completedAt: r.completedAt,
-        parentAgentId: r.parentAgentId,
-        pluginMetadata: r.pluginMetadata,
-      }));
+      return records.map((record) => pickFields(record, [
+        'id', 'projectId', 'name', 'mission', 'summary', 'filesModified', 'exitCode', 'completedAt', 'parentAgentId', 'pluginMetadata',
+      ]));
     },
 
     dismissCompleted(projectId: string, agentId: string): void {
@@ -210,12 +198,7 @@ export function createAgentsAPI(ctx: PluginContext, manifest?: PluginManifest): 
       // Chat agents report their chat session's state, as the chat header does (#2208).
       const status = getAgentStatus(agentId)
         || useRemoteProjectStore.getState().remoteAgentDetailedStatus[agentId];
-      if (!status) return null;
-      return {
-        state: status.state,
-        message: status.message,
-        toolName: status.toolName,
-      };
+      return status ? pickFields(status, ['state', 'message', 'toolName']) : null;
     },
 
     async getModelOptions(projectId?: string, orchestrator?: string): Promise<ModelOption[]> {
@@ -231,8 +214,7 @@ export function createAgentsAPI(ctx: PluginContext, manifest?: PluginManifest): 
       if (!project) return DEFAULT_OPTIONS;
       try {
         const result = await window.clubhouse.agent.getModelOptions(project.path, orchestrator);
-        if (Array.isArray(result) && result.length > 0) return result;
-        return DEFAULT_OPTIONS;
+        return Array.isArray(result) && result.length > 0 ? result : DEFAULT_OPTIONS;
       } catch {
         return DEFAULT_OPTIONS;
       }
@@ -241,16 +223,8 @@ export function createAgentsAPI(ctx: PluginContext, manifest?: PluginManifest): 
     listOrchestrators(): PluginOrchestratorInfo[] {
       const orchestrators = useOrchestratorStore.getState().allOrchestrators;
       return orchestrators.map((o) => ({
-        id: o.id,
-        displayName: o.displayName,
-        shortName: o.shortName,
-        badge: o.badge,
-        capabilities: {
-          headless: o.capabilities.headless,
-          hooks: o.capabilities.hooks,
-          sessionResume: o.capabilities.sessionResume,
-          permissions: o.capabilities.permissions,
-        },
+        ...pickFields(o, ['id', 'displayName', 'shortName', 'badge']),
+        capabilities: pickFields(o.capabilities, ['headless', 'hooks', 'sessionResume', 'permissions']),
       }));
     },
 
@@ -264,27 +238,16 @@ export function createAgentsAPI(ctx: PluginContext, manifest?: PluginManifest): 
     },
 
     onStatusChange(callback: (agentId: string, status: string, prevStatus: string) => void): Disposable {
-      let prevStatuses: Record<string, string> = {};
-      // Snapshot current state from both local and remote stores
-      const localAgents = useAgentStore.getState().agents;
-      const remoteAgents = useRemoteProjectStore.getState().remoteAgents;
-      for (const [id, agent] of Object.entries({ ...localAgents, ...remoteAgents })) {
-        prevStatuses[id] = agent.status;
-      }
+      const statuses = () => Object.fromEntries(Object.entries(allAgents()).map(([id, agent]) => [id, agent.status]));
+      let previous: Record<string, string> = statuses();
 
       function checkChanges() {
-        const current = { ...useAgentStore.getState().agents, ...useRemoteProjectStore.getState().remoteAgents };
-        for (const [id, agent] of Object.entries(current)) {
-          const prev = prevStatuses[id];
-          if (prev && prev !== agent.status) {
-            callback(id, agent.status, prev);
-          }
+        const current = statuses();
+        for (const [id, status] of Object.entries(current)) {
+          const prev = previous[id];
+          if (prev && prev !== status) callback(id, status, prev);
         }
-        const next: Record<string, string> = {};
-        for (const [id, agent] of Object.entries(current)) {
-          next[id] = agent.status;
-        }
-        prevStatuses = next;
+        previous = current;
       }
 
       const unsub1 = useAgentStore.subscribe(checkChanges);
@@ -301,86 +264,32 @@ export function createAgentsAPI(ctx: PluginContext, manifest?: PluginManifest): 
       return { dispose: () => { unsub1(); unsub2(); unsub3(); } };
     },
 
-    async listSessions(agentId: string) {
-      // Remote agent: proxy through annex client
-      const remoteParts = parseNamespacedId(agentId);
-      if (remoteParts) {
-        const remoteAgent = useRemoteProjectStore.getState().remoteAgents[agentId];
-        const origProjectId = remoteAgent?.projectId
-          ? (parseNamespacedId(remoteAgent.projectId)?.agentId || '')
-          : '';
-        try {
-          return await window.clubhouse.annexClient.sessionList(
-            remoteParts.satelliteId, remoteParts.agentId, origProjectId, remoteAgent?.orchestrator,
-          ) as any[];
-        } catch {
-          return [];
-        }
-      }
-
-      const projectPath = sessionProjectPath(agentId);
-      if (!projectPath) return [];
-      const agent = useAgentStore.getState().agents[agentId];
-      try {
-        return await window.clubhouse.agent.listSessions(projectPath, agentId, agent?.orchestrator);
-      } catch {
-        return [];
-      }
+    listSessions(agentId: string) {
+      return readSessions<Awaited<ReturnType<AgentsAPI['listSessions']>>>(
+        agentId, [],
+        (host, hostAgentId, hostProjectId, orchestrator) =>
+          window.clubhouse.annexClient.sessionList(host, hostAgentId, hostProjectId, orchestrator),
+        (projectPath, orchestrator) => window.clubhouse.agent.listSessions(projectPath, agentId, orchestrator),
+      );
     },
 
-    async readSessionTranscript(agentId: string, sessionId: string, offset: number, limit: number) {
-      // Remote agent: proxy through annex client
-      const remoteParts = parseNamespacedId(agentId);
-      if (remoteParts) {
-        const remoteAgent = useRemoteProjectStore.getState().remoteAgents[agentId];
-        const origProjectId = remoteAgent?.projectId
-          ? (parseNamespacedId(remoteAgent.projectId)?.agentId || '')
-          : '';
-        try {
-          return await window.clubhouse.annexClient.sessionTranscript(
-            remoteParts.satelliteId, remoteParts.agentId, sessionId, origProjectId, offset, limit, remoteAgent?.orchestrator,
-          ) as import('../../shared/session-types').SessionTranscriptPage | null;
-        } catch {
-          return null;
-        }
-      }
-
-      const projectPath = sessionProjectPath(agentId);
-      if (!projectPath) return null;
-      const agent = useAgentStore.getState().agents[agentId];
-      try {
-        const result = await window.clubhouse.agent.readSessionTranscript(projectPath, agentId, sessionId, offset, limit, agent?.orchestrator);
-        return result as import('../../shared/session-types').SessionTranscriptPage | null;
-      } catch {
-        return null;
-      }
+    readSessionTranscript(agentId: string, sessionId: string, offset: number, limit: number) {
+      return readSessions<SessionTranscriptPage | null>(
+        agentId, null,
+        (host, hostAgentId, hostProjectId, orchestrator) =>
+          window.clubhouse.annexClient.sessionTranscript(host, hostAgentId, sessionId, hostProjectId, offset, limit, orchestrator),
+        (projectPath, orchestrator) =>
+          window.clubhouse.agent.readSessionTranscript(projectPath, agentId, sessionId, offset, limit, orchestrator),
+      );
     },
 
-    async getSessionSummary(agentId: string, sessionId: string) {
-      // Remote agent: proxy through annex client
-      const remoteParts = parseNamespacedId(agentId);
-      if (remoteParts) {
-        const remoteAgent = useRemoteProjectStore.getState().remoteAgents[agentId];
-        const origProjectId = remoteAgent?.projectId
-          ? (parseNamespacedId(remoteAgent.projectId)?.agentId || '')
-          : '';
-        try {
-          return await window.clubhouse.annexClient.sessionSummary(
-            remoteParts.satelliteId, remoteParts.agentId, sessionId, origProjectId, remoteAgent?.orchestrator,
-          ) as import('../../shared/session-types').SessionSummary;
-        } catch {
-          return null;
-        }
-      }
-
-      const projectPath = sessionProjectPath(agentId);
-      if (!projectPath) return null;
-      const agent = useAgentStore.getState().agents[agentId];
-      try {
-        return await window.clubhouse.agent.getSessionSummary(projectPath, agentId, sessionId, agent?.orchestrator);
-      } catch {
-        return null;
-      }
+    getSessionSummary(agentId: string, sessionId: string) {
+      return readSessions<SessionSummary | null>(
+        agentId, null,
+        (host, hostAgentId, hostProjectId, orchestrator) =>
+          window.clubhouse.annexClient.sessionSummary(host, hostAgentId, sessionId, hostProjectId, orchestrator),
+        (projectPath, orchestrator) => window.clubhouse.agent.getSessionSummary(projectPath, agentId, sessionId, orchestrator),
+      );
     },
 
     // Companion agents were removed in Clubhouse 1.0.

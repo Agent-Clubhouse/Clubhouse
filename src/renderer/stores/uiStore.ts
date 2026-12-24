@@ -4,12 +4,10 @@ import { guarded } from './navigationGuard';
 import { rendererLog } from '../plugins/renderer-logger';
 import { usePluginStore } from '../plugins/plugin-store';
 import { migrateRetiredExplorerTab } from '../plugins/retired-plugins';
-import { isNewChromeEnabled } from '../chrome/chromeFlag';
 import { isRetiredTitleTab } from '../chrome/retiredTitleTabs';
-import { panelScopeKey, useAgentPanelStore } from '../chrome/agentPanelStore';
+import { panelScopeFor, panelScopeKey, useAgentPanelStore } from '../chrome/agentPanelStore';
 import { useAgentStore } from './agentStore';
 import { useProjectStore } from './projectStore';
-import { parseNamespacedId } from './remoteProjectStore';
 import { useAnnexClientStore } from './annexClientStore';
 
 const ACTIVE_HOST_KEY = 'clubhouse_active_host';
@@ -59,7 +57,6 @@ interface UIState {
   /** Deep link: app settings › Agents & providers, scrolled to a provider's runtime setting. */
   openRuntimeSettings: (providerId: string) => void;
   openPluginSettings: (pluginId: string) => void;
-  closePluginSettings: () => void;
   quickAgentDialogOpen: boolean;
   openQuickAgentDialog: () => void;
   closeQuickAgentDialog: () => void;
@@ -69,7 +66,7 @@ interface UIState {
 /** Redirect tabs that point at a removed built-in plugin (e.g. the Hub) to Agents. */
 function resolveExplorerTab(tab: ExplorerTab, canvasNavigation = false): ExplorerTab {
   const plugins = usePluginStore.getState().plugins;
-  if (isNewChromeEnabled() && isRetiredTitleTab(tab, plugins, canvasNavigation)) return 'agents';
+  if (isRetiredTitleTab(tab, plugins, canvasNavigation)) return 'agents';
   return migrateRetiredExplorerTab(tab, (id) => id in plugins);
 }
 
@@ -79,26 +76,35 @@ function hasCurrentCanvasNavigation(state: Pick<UIState, 'canvasNavigation' | 'c
 
 /** Ignore retired navigation in memory only. Keep saved tabs, panel tabs and canvas data on disk. */
 function closeFallbackPanel(projectId = useProjectStore.getState().activeProjectId): void {
-  if (!isNewChromeEnabled()) return;
-  if (!projectId) {
-    const store = useAgentPanelStore.getState();
-    const scope = store.activeScope;
-    const key = scope ? panelScopeKey(scope) : null;
-    const panel = key ? store.panels[key] : undefined;
-    if (key && panel?.open) useAgentPanelStore.setState({ panels: { ...store.panels, [key]: { ...panel, open: false } } });
-    return;
+  let scope = useAgentPanelStore.getState().activeScope;
+  if (projectId) {
+    const agents = useAgentStore.getState();
+    const agentId = agents.projectActiveAgent[projectId] ?? agents.activeAgentId;
+    scope = agentId ? panelScopeFor(projectId, agentId, useAnnexClientStore.getState().satellites) : null;
   }
-  const agents = useAgentStore.getState();
-  const agentId = agents.projectActiveAgent[projectId] ?? agents.activeAgentId;
-  if (!agentId) return;
-  const remote = parseNamespacedId(projectId);
-  const remoteAgent = parseNamespacedId(agentId);
-  const fingerprint = remote ? useAnnexClientStore.getState().satellites.find(host => host.id === remote.satelliteId)?.fingerprint : null;
-  if (remote && (!fingerprint || remoteAgent?.satelliteId !== remote.satelliteId)) return;
-  const key = panelScopeKey({ hostId: remote ? `remote:${fingerprint!.toLowerCase()}` : 'local',
-    projectId: remote?.agentId ?? projectId, agentId: remoteAgent?.agentId ?? agentId });
+  if (!scope) return;
+  const key = panelScopeKey(scope);
   const current = useAgentPanelStore.getState().panels[key];
   if (current?.open) useAgentPanelStore.setState(state => ({ panels: { ...state.panels, [key]: { ...current, open: false } } }));
+}
+
+/** Settings and Help close onto the tab they were opened over. */
+function returnToPreviousTab(): void {
+  const state = useUIStore.getState();
+  const previous = state.previousExplorerTab || 'agents';
+  const tab = resolveExplorerTab(previous, hasCurrentCanvasNavigation(state));
+  if (tab !== previous && state.previousExplorerTab) closeFallbackPanel();
+  useUIStore.setState({ explorerTab: tab, previousExplorerTab: null,
+    ...(tab !== previous && { canvasNavigation: false, canvasNavigationProjectId: null }) });
+}
+
+/** Open Settings at a page. Closing it still returns to the tab it was first opened over. */
+function openSettingsAt(page: Partial<UIState>): void {
+  guarded(() => useUIStore.setState((s) => ({
+    previousExplorerTab: s.explorerTab !== 'settings' ? s.explorerTab : s.previousExplorerTab,
+    explorerTab: 'settings',
+    ...page,
+  })));
 }
 
 function loadActiveHost(): string | null {
@@ -114,7 +120,6 @@ export const useUIStore = create<UIState>((set, get) => ({
   canvasNavigation: false,
   canvasNavigationProjectId: null,
   normalizeChromeTabs: () => {
-    if (!isNewChromeEnabled()) return;
     const state = get();
     const canvasNavigation = hasCurrentCanvasNavigation(state);
     const explorerTab = resolveExplorerTab(state.explorerTab, canvasNavigation);
@@ -166,7 +171,7 @@ export const useUIStore = create<UIState>((set, get) => ({
     const change = () => {
       if (tab !== requestedTab) closeFallbackPanel(projectId);
       set({ explorerTab: tab, canvasNavigation, canvasNavigationProjectId });
-      if (projectId && (!isNewChromeEnabled() || !isRetiredTitleTab(requestedTab, usePluginStore.getState().plugins, canvasNavigation)) && tab !== 'settings' && tab !== 'help') {
+      if (projectId && !isRetiredTitleTab(requestedTab, usePluginStore.getState().plugins, canvasNavigation) && tab !== 'settings' && tab !== 'help') {
         set((s) => ({ projectExplorerTab: { ...s.projectExplorerTab, [projectId]: tab } }));
       }
     };
@@ -190,38 +195,22 @@ export const useUIStore = create<UIState>((set, get) => ({
     settingsFocus: null,
   }),
   toggleSettings: () => guarded(() => {
-    const { explorerTab, previousExplorerTab } = get();
+    const { explorerTab } = get();
     if (explorerTab !== 'settings') {
       // Re-enter settings on the last-viewed section/context (kept in store for the session)
       // rather than resetting to the root every time.
       set({ previousExplorerTab: explorerTab, explorerTab: 'settings' });
     } else {
-      const previous = previousExplorerTab || 'agents';
-      const tab = isNewChromeEnabled() ? resolveExplorerTab(previous, hasCurrentCanvasNavigation(get())) : previous;
-      if (previousExplorerTab && tab !== previousExplorerTab) closeFallbackPanel();
-      set({ explorerTab: tab, previousExplorerTab: null,
-        ...(tab !== previous && { canvasNavigation: false, canvasNavigationProjectId: null }) });
+      returnToPreviousTab();
     }
   }),
-  openProjectSettings: (projectId) => guarded(() => {
-    const { explorerTab, previousExplorerTab } = get();
-    set({
-      previousExplorerTab: explorerTab !== 'settings' ? explorerTab : previousExplorerTab,
-      explorerTab: 'settings',
-      settingsContext: projectId,
-      settingsSubPage: 'project',
-    });
-  }),
+  openProjectSettings: (projectId) => openSettingsAt({ settingsContext: projectId, settingsSubPage: 'project' }),
   toggleHelp: () => guarded(() => {
-    const { explorerTab, previousExplorerTab } = get();
+    const { explorerTab } = get();
     if (explorerTab !== 'help') {
       set({ previousExplorerTab: explorerTab, explorerTab: 'help', helpSectionId: 'general', helpTopicId: null, helpSearchQuery: '' });
     } else {
-      const previous = previousExplorerTab || 'agents';
-      const tab = isNewChromeEnabled() ? resolveExplorerTab(previous, hasCurrentCanvasNavigation(get())) : previous;
-      if (previousExplorerTab && tab !== previousExplorerTab) closeFallbackPanel();
-      set({ explorerTab: tab, previousExplorerTab: null,
-        ...(tab !== previous && { canvasNavigation: false, canvasNavigationProjectId: null }) });
+      returnToPreviousTab();
     }
   }),
   setHelpSection: (id) => set({ helpSectionId: id, helpTopicId: null }),
@@ -233,21 +222,13 @@ export const useUIStore = create<UIState>((set, get) => ({
   }),
   settingsFocus: null,
   setSettingsFocus: (focus) => set({ settingsFocus: focus }),
-  openRuntimeSettings: (providerId) => guarded(() => {
-    const { explorerTab, previousExplorerTab } = get();
-    set({
-      previousExplorerTab: explorerTab !== 'settings' ? explorerTab : previousExplorerTab,
-      explorerTab: 'settings',
-      settingsContext: 'app',
-      settingsSubPage: 'orchestrators',
-      settingsFocus: `runtime:${providerId}`,
-    });
+  openRuntimeSettings: (providerId) => openSettingsAt({
+    settingsContext: 'app',
+    settingsSubPage: 'orchestrators',
+    settingsFocus: `runtime:${providerId}`,
   }),
   openPluginSettings: (pluginId) => {
     set({ pluginSettingsId: pluginId, settingsSubPage: 'plugin-detail' });
-  },
-  closePluginSettings: () => {
-    set({ pluginSettingsId: null, settingsSubPage: 'plugins' });
   },
   quickAgentDialogOpen: false,
   openQuickAgentDialog: () => set({ quickAgentDialogOpen: true }),

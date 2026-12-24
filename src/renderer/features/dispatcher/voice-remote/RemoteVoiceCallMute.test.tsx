@@ -58,7 +58,6 @@ beforeEach(() => {
     prepare: vi.fn(async () => ({ ok: true })),
     micStatus: vi.fn(async () => 'granted'),
     isDisclosureAccepted: vi.fn(async () => true),
-    getDisclosurePrompt: undefined,
     onFlagChanged: () => () => undefined,
   };
   w.clubhouse.voiceRemote = {
@@ -69,7 +68,6 @@ beforeEach(() => {
       ok: true,
       availability: { dispatcherId: 'disp', voice: { enabled: true, provider: 'GPT-Live', providerAvailable: true, allowPairedCalls: true, disclosureVersion: VOICE_DISCLOSURE_VERSION, reasons: [] } },
     })),
-    restart: vi.fn(async () => ({ ok: false, code: 'renegotiate_unsupported' })),
     onEvent: () => () => undefined,
   };
   useAnnexClientStore.setState({

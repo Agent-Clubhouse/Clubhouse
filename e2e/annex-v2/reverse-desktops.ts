@@ -143,7 +143,7 @@ export const test = base.extend<{ reverse: ReverseDesktops; reverseScenario: 'qu
           label: `reverse-${label}`, args: ['--disable-gpu'],
           userDataFiles: {
             'orchestrator-settings.json': { enabled: ['claude-code'], autoDetected: true },
-            'chat-runtime-settings.json': { 'claude-code': { mode: 'chat', driver: 'claude_stream_json' } },
+            'chat-runtime-settings.json': { 'claude-code': { mode: 'chat' } },
             'dispatcher-settings.json': { setup: { status: 'done', upgrade: false } },
             'annex-settings.json': { enableServer: false, enableClient: false, loopbackOnly: true, deviceName: label, alias: label, icon: 'computer', color: 'indigo', autoReconnect: true },
           },

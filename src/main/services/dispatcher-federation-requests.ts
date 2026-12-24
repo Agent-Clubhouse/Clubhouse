@@ -3,33 +3,13 @@ import { randomUUID } from 'crypto';
 import type { AnnexCallContext, AnnexDeliveryEpoch, AuthenticatedAnnexOrigin, AnnexDeliveryStatus } from '../../shared/annex-delivery';
 import type { FederatedRequest, FederationOutcome, FederationRequestEnvelope, FederationTriage } from '../../shared/dispatcher-federation-requests';
 import { deliveryHash } from './annex-delivery-store';
-import { createSettingsStore } from './settings-store';
-import { createRequestPauseDisplayReader, projectRequestPauseForDisplay, type RequestPauseDisplayReader } from './federation-pause-display';
-import { federationStatusChanged } from './dispatcher-federation-policy';
+import { createReplicaDisk } from './replica-store';
 import { appLog } from './log-service';
 import { bindCreatedRecords, recordActive } from './pairing-bindings';
 
 /** Requests and news are bound to the pairing they were admitted under; an ended pairing leaves them inactive, never erased. */
 export const federationRecordActive = (r: Pick<FederatedRequest, 'id' | 'machineId'>): boolean => recordActive('federation', `request:${r.id}`, [r.machineId.toLowerCase()]);
 const federationRecords = (file: FederationRequestFile | undefined): FederatedRequest[] => file ? [...file.requests, ...Object.values(file.news ?? {}), ...Object.values(file.pendingNews ?? {})] : [];
-
-export const LEGACY_DEPTH_PAUSE = 'The cross-machine causal depth limit was reached.';
-export const LEGACY_RATE_PAUSE = 'The controller link rate limit was reached.';
-export const LEGACY_QUEUE_PAUSE = 'The controller link queue is full.';
-const retiredLimitPause = (reason: string) => [LEGACY_DEPTH_PAUSE, LEGACY_RATE_PAUSE, LEGACY_QUEUE_PAUSE].includes(reason);
-
-/** Only the retired automatic fixed-limit pauses are lifted. Human and unknown pauses stay. */
-export function liftLegacyLimitPauses(file: FederationRequestFile): boolean {
-  let changed = false;
-  for (const [machine, reason] of Object.entries(file.paused)) {
-    if (!retiredLimitPause(reason)) continue;
-    delete file.paused[machine];
-    delete file.pauseEpochs?.[machine];
-    delete file.pauseNotices?.[machine];
-    changed = true;
-  }
-  return changed;
-}
 
 /** Repair only the tracing arithmetic overflow written by older builds. */
 function repairStoredDepths(file: FederationRequestFile): boolean {
@@ -39,8 +19,7 @@ function repairStoredDepths(file: FederationRequestFile): boolean {
       cause.depth = Number.MAX_SAFE_INTEGER; repaired = true;
     }
   };
-  for (const record of [...file.requests, ...Object.values(file.news ?? {}), ...Object.values(file.pendingNews ?? {}),
-    ...Object.values(file.pauseNotices ?? {}).map((notice) => notice?.request)]) {
+  for (const record of [...file.requests, ...Object.values(file.news ?? {}), ...Object.values(file.pendingNews ?? {})]) {
     repair(record?.cause);
     if (Array.isArray(record?.replyPrompts)) for (const prompt of record.replyPrompts) repair(prompt?.cause);
   }
@@ -51,32 +30,31 @@ export class FederationInputNotReady extends Error {}
 
 export { FEDERATED_REQUEST_LIMITS } from '../../shared/dispatcher-federation-requests';
 import { FEDERATED_REQUEST_LIMITS, FederationBackpressure, FederationRefusal, assertFederationDepth, nextFederationDepth } from '../../shared/dispatcher-federation-requests';
+import { serialQueue } from '../util/serial-queue';
 export interface FederationRequestFile {
   version: 1;
   requests: FederatedRequest[];
-  paused: Record<string, string>;
-  pauseEpochs?: Record<string, AnnexDeliveryEpoch>;
+  /** Always empty: links are never paused now, but older builds refuse a file without this key. */
+  paused: Record<string, never>;
   crossings: Record<string, number[]>;
   /** Causal metadata for news; these never become DispatcherRequest records. */
   news?: Record<string, FederatedRequest>;
   /** Count an admitted news input only once while runtime delivery is retryable. */
   pendingNews?: Record<string, FederatedRequest>;
-  pauseNotices?: Record<string, { request: FederatedRequest; localShown: boolean; peerSent: boolean }>;
 }
 export interface FederationRequestStore {
   get(): FederationRequestFile;
-  /** Existing committed service view only; never get/ready/repair/clone raw requests for display. */
-  readPauseForDisplay?: RequestPauseDisplayReader;
-  /** Persist any retired automatic pause before reconciliation sends saved work. */
+  /** Persist repaired tracing depths before reconciliation sends saved work. */
   ready?(): Promise<void>;
   update(change: (file: FederationRequestFile) => void, current?: () => boolean): Promise<void>;
 }
 const empty = (): FederationRequestFile => ({ version: 1, requests: [], paused: {}, crossings: {} });
 export function createFederationRequestStore(filename = 'dispatcher-federation-requests.json'): FederationRequestStore {
-  let unreadable = false;
   let depthRepairPending = false;
-  const store = createSettingsStore<FederationRequestFile>(filename, empty(), (raw) => {
+  const disk = createReplicaDisk<FederationRequestFile>(filename, empty(), (raw) => {
     if (raw.version !== 1 || !Array.isArray(raw.requests) || !raw.paused || !raw.crossings) throw new Error('Invalid federated requests');
+    // A pause an older build saved no longer applies.
+    raw.paused = {}; delete raw.pauseEpochs; delete raw.pauseNotices;
     depthRepairPending = repairStoredDepths(raw as unknown as FederationRequestFile) || depthRepairPending;
     const valid = (r: FederatedRequest) => r && typeof r.id === 'string' && typeof r.machineId === 'string'
       && typeof r.callerId === 'string' && typeof r.targetId === 'string' && typeof r.text === 'string' && typeof r.originRequestId === 'string'
@@ -87,39 +65,15 @@ export function createFederationRequestStore(filename = 'dispatcher-federation-r
       && ['accepted', 'delivered', 'refused', 'expired'].includes(r.delivery) && ['under_way', 'waiting_user', 'answered', 'declined', 'failed'].includes(r.outcome);
     if (!(raw.requests as FederatedRequest[]).every(valid) || (raw.news && !Object.values(raw.news).every((r) => valid(r as FederatedRequest))) || (raw.pendingNews && !Object.values(raw.pendingNews).every((r) => valid(r as FederatedRequest)))) throw new Error('Invalid federated request record');
     return raw as unknown as FederationRequestFile;
-  }, { atomic: true, mode: 0o600, rollBackFailedSaves: true, onLoad: (r) => {
-    if ('error' in r && (r.error as NodeJS.ErrnoException)?.code !== 'ENOENT') unreadable = true;
-    if ('raw' in r) {
-      try {
-        const value = JSON.parse(r.raw);
-        if (value?.version !== 1 || !Array.isArray(value.requests) || !value.paused || !value.crossings) unreadable = true;
-      } catch { unreadable = true; } // telemetry-exempt: get fails closed to the caller
-    }
-  } });
+  }, 'Federated request records are unreadable; no work was admitted.', 'Federation authorization changed.');
   let committed: FederationRequestFile | undefined;
-  let migrationPending = false;
-  let serial: Promise<void> = Promise.resolve();
+  const serial = serialQueue();
   const get = () => {
-    const value = committed ?? store.get();
-    if (unreadable) throw new Error('Federated request records are unreadable; no work was admitted.');
-    if (!committed) {
-      committed = structuredClone(value);
-      migrationPending = liftLegacyLimitPauses(committed);
-    }
+    committed ??= structuredClone(disk.read());
     return structuredClone(committed);
   };
-  const readPauseForDisplay = createRequestPauseDisplayReader((machine) => {
-    if (!committed || unreadable || !committed.paused || typeof committed.paused !== 'object' || Array.isArray(committed.paused)) return undefined;
-    const own = (v: object, key: string) => Object.prototype.hasOwnProperty.call(v, key);
-    if (!own(committed.paused, machine) && machine in committed.paused) return undefined;
-    const reason = own(committed.paused, machine) ? committed.paused[machine] : undefined;
-    const epochs = committed.pauseEpochs;
-    const epochUnavailable = epochs !== undefined && (!epochs || typeof epochs !== 'object' || Array.isArray(epochs)
-      || !own(epochs, machine) && machine in epochs);
-    return projectRequestPauseForDisplay(reason, epochs && own(epochs, machine) ? epochs[machine] : undefined, epochUnavailable);
-  });
-  return { get, readPauseForDisplay, async ready() { get(); if (migrationPending || depthRepairPending) await this.update(() => {}); }, update(change, current = () => true) {
-    const run = serial.catch(() => {}).then(async () => {
+  return { get, async ready() { get(); if (depthRepairPending) await this.update(() => {}); }, update(change, current = () => true) {
+    return serial(async () => {
       const value = get();
       change(value);
       if (value.requests.length > FEDERATED_REQUEST_LIMITS.records || Buffer.byteLength(JSON.stringify(value, null, 2)) > 16 * 1024 * 1024) throw new Error('Federated request records are full.');
@@ -127,23 +81,13 @@ export function createFederationRequestStore(filename = 'dispatcher-federation-r
       // Fails closed: a record that cannot be bound to the current pairing is not saved.
       bindCreatedRecords('federation', federationRecords(value).filter((r) => !known.has(`${r.id}\0${r.machineId.toLowerCase()}`))
         .map((r) => ({ key: `request:${r.id}`, peers: [r.machineId.toLowerCase()] })));
-      const pausesBefore = JSON.stringify([committed?.paused, committed?.pauseEpochs]);
-      await store.save(value, { prepare: async () => {}, check: () => { if (!current()) throw new Error('Federation authorization changed.'); } });
+      await disk.save(value, current);
       committed = structuredClone(value);
-      if (migrationPending) {
-        migrationPending = false;
-        appLog('core:dispatcher', 'info', 'Retired Dispatcher limit pause cleared', { meta: { state: 'legacy_limit_pause_cleared' } });
-        federationStatusChanged();
-      }
       if (depthRepairPending) {
         depthRepairPending = false;
         appLog('core:dispatcher', 'info', 'Dispatcher tracing depth metadata repaired', { meta: { state: 'federation_depth_metadata_repaired' } });
       }
-      // A link tripping (or a new pairing clearing it) changes its status everywhere it shows (#3349).
-      if (JSON.stringify([value.paused, value.pauseEpochs]) !== pausesBefore) federationStatusChanged();
     });
-    serial = run;
-    return run;
   } };
 }
 export interface FederationRequestDependencies {
@@ -167,7 +111,7 @@ export interface FederationRequestDependencies {
   delivery(callerId: string, id: string): AnnexDeliveryStatus | undefined;
   createLocal(request: FederatedRequest): Promise<void>;
   settleLocal?(request: FederatedRequest): void;
-  present(request: FederatedRequest, kind: 'triage' | 'needs_user' | 'reply' | 'failure' | 'pause'): Promise<void>;
+  present(request: FederatedRequest, kind: 'triage' | 'needs_user' | 'reply' | 'failure'): Promise<void>;
   fault?(): void;
   recordLimit(): void;
   record(request: FederatedRequest, event: 'crossing' | 'duplicate' | 'triage'): void;
@@ -195,13 +139,6 @@ export function parseFederationEnvelope(raw: unknown): FederationRequestEnvelope
 }
 
 export function createFederatedRequests(d: FederationRequestDependencies) {
-  // Capture only an own data-property adapter, without executing accessors or
-  // adopting a later replacement. The ordinary request service already owns d.
-  let displayPause: RequestPauseDisplayReader | undefined;
-  try {
-    const pauseDescriptor = Object.getOwnPropertyDescriptor(d.store, 'readPauseForDisplay');
-    if (pauseDescriptor && 'value' in pauseDescriptor && typeof pauseDescriptor.value === 'function') displayPause = pauseDescriptor.value;
-  } catch { /* telemetry-exempt: optional display support cannot break ordinary service construction. */ }
   const current = (r: FederatedRequest) => federationRecordActive(r) && (!r.localRequestId && d.authorizedNews ? d.authorizedNews(r.machineId, r.epoch)
     : d.authorized(r.machineId, r.direction === 'incoming' ? r.origin.agentId : r.targetId, r.epoch));
   const read = (id: string) => d.store.get().requests.find((r) => r.id === id);
@@ -240,38 +177,17 @@ export function createFederatedRequests(d: FederationRequestDependencies) {
       await replace(r.id, (saved) => { if (saved.receivedRevision === r.receivedRevision && saved.noticePending === r.noticePending) delete saved.noticePending; });
     } catch { d.fault?.(); } // telemetry-exempt: the pending notice remains durable for retry
   }
-  async function finishPause(machine: string) {
-    const notice = d.store.get().pauseNotices?.[machine];
-    if (!notice) return;
-    const r = notice.request;
-    if (!current(r)) return;
-    if (!notice.localShown) {
-      try {
-        await d.present(r, 'pause');
-        await d.store.update((file) => { if (file.pauseNotices?.[machine]) file.pauseNotices[machine].localShown = true; });
-      } catch { d.fault?.(); } // telemetry-exempt: the pause notice remains durable
-    }
-    if (!notice.peerSent) {
-      const sent = await d.send(d.self().agentId, machine, r.direction === 'incoming' ? r.origin.agentId : r.targetId,
-        { v: 1, kind: 'pause', reason: r.reason ?? 'A fixed controller limit was reached.' },
-        { rootId: r.cause.rootId, depth: r.cause.depth, parentId: r.id }, `pause:${r.cause.rootId}`);
-      if (sent.deliveryId && !sent.error) await d.store.update((file) => { if (file.pauseNotices?.[machine]) file.pauseNotices[machine].peerSent = true; });
-    }
-  }
-  async function pause(r: FederatedRequest, reason: string, informPeer = true) {
-    if (!current(r)) return;
-    await d.store.update((file) => {
-      file.paused[r.machineId] = reason; (file.pauseEpochs ??= {})[r.machineId] = r.epoch;
-      const previous = file.pauseNotices?.[r.machineId];
-      if (!previous || deliveryHash(previous.request.epoch) !== deliveryHash(r.epoch)) (file.pauseNotices ??= {})[r.machineId] = { request: { ...r, reason }, localShown: false, peerSent: !informPeer };
-    }, () => current(r));
-    d.recordLimit();
-    await finishPause(r.machineId);
+  /** Counts one crossing on this link, or says why it must wait. A refusal counts nothing. */
+  function reserveCrossing(file: FederationRequestFile, machine: string, queueFull = () => false): FederationBackpressure | undefined {
+    const now = d.now();
+    const recent = (file.crossings[machine] ?? []).filter((at) => now - at < 60_000);
+    if (recent.length >= FEDERATED_REQUEST_LIMITS.perMinute) return new FederationBackpressure('rate_limited', 'The controller link rate limit was reached.', Math.max(1, Math.min(...recent) + 60_000 - now));
+    if (queueFull()) return new FederationBackpressure('queue_full', 'The controller link queue is full.', 1000);
+    file.crossings[machine] = [...recent, now];
   }
   async function admit(r: FederatedRequest) {
     let pressure: FederationBackpressure | undefined;
     await d.store.update((file) => {
-      if (file.paused[r.machineId] && (!file.pauseEpochs?.[r.machineId] || deliveryHash(file.pauseEpochs[r.machineId]) === deliveryHash(r.epoch))) throw new Error(`Controller connection is paused: ${file.paused[r.machineId]}`);
       if (file.requests.some((q) => q.id === r.id || r.direction === 'outgoing' && (
         r.intentId && q.callerId === r.callerId && q.intentId === r.intentId
         || sameRequestOrigin(q, r) && !q.intentId && !r.intentId))) throw new Error('This request was already admitted. Retry with the same request and intent ids.');
@@ -290,11 +206,8 @@ export function createFederatedRequests(d: FederationRequestDependencies) {
           || q.replyPrompts?.some((p) => p.state === 'pending' || !terminal(q.outcome) && p.state === 'claimed')
           || q.replies?.some((p) => !p.delivery || p.delivery === 'accepted')
           || !terminal(q.outcome) && q.delivery === 'delivered'));
-      const recent = (file.crossings[r.machineId] ?? []).filter((at) => now - at < 60_000);
-      if (recent.length >= FEDERATED_REQUEST_LIMITS.perMinute) pressure = new FederationBackpressure('rate_limited', LEGACY_RATE_PAUSE, Math.max(1, Math.min(...recent) + 60_000 - d.now()));
-      else if (file.requests.filter((q) => q.machineId === r.machineId && now < q.expiresAt && current(q) && (q.delivery === 'accepted' || (q.direction === 'incoming' && !terminal(q.outcome)))).length >= FEDERATED_REQUEST_LIMITS.queued) pressure = new FederationBackpressure('queue_full', LEGACY_QUEUE_PAUSE, 1000);
+      pressure = reserveCrossing(file, r.machineId, () => file.requests.filter((q) => q.machineId === r.machineId && now < q.expiresAt && current(q) && (q.delivery === 'accepted' || (q.direction === 'incoming' && !terminal(q.outcome)))).length >= FEDERATED_REQUEST_LIMITS.queued);
       if (pressure) return;
-      file.crossings[r.machineId] = [...recent, now];
       if (r.retryOf) file.requests.find(q => q.id === r.retryOf)!.successorId = r.id;
       file.requests.push(r);
     }, () => current(r));
@@ -326,7 +239,7 @@ export function createFederatedRequests(d: FederationRequestDependencies) {
     }
   }
   async function sendPending(r: FederatedRequest) {
-    if (!current(r) || (d.store.get().paused[r.machineId] && (!d.store.get().pauseEpochs?.[r.machineId] || deliveryHash(d.store.get().pauseEpochs![r.machineId]) === deliveryHash(r.epoch)))) return;
+    if (!current(r)) return;
     if (r.direction === 'outgoing' && !r.deliveryId && r.delivery === 'accepted' && d.now() < r.expiresAt) {
       const sent = await d.send(r.callerId, r.machineId, r.targetId, { v: 1, kind: 'request', id: r.id, originRequestId: r.originRequestId, text: r.text }, r.cause, r.id);
       const uncertain = !!sent.deliveryId && d.delivery(r.callerId, sent.deliveryId)?.state === 'indeterminate';
@@ -360,9 +273,8 @@ export function createFederatedRequests(d: FederationRequestDependencies) {
         await replace(r.id, (q, file) => {
           const saved = q.replies!.find((x) => x.revision === reply.revision)!;
           if (saved.rateAdmitted) return;
-          const recent = (file.crossings[r.machineId] ?? []).filter((at) => d.now() - at < 60_000);
-          if (recent.length >= FEDERATED_REQUEST_LIMITS.perMinute) { pressure = true; return; }
-          file.crossings[r.machineId] = [...recent, d.now()]; saved.rateAdmitted = true;
+          if (reserveCrossing(file, r.machineId)) { pressure = true; return; }
+          saved.rateAdmitted = true;
         }, () => current(r));
         if (pressure) continue;
       }
@@ -383,9 +295,8 @@ export function createFederatedRequests(d: FederationRequestDependencies) {
       updated = await replace(id, (r, file) => {
         if (terminal(r.outcome)) throw new Error('This request already has a final outcome.');
         if ((r.replies?.length ?? 0) >= (expiry ? 65 : 64)) throw new Error('This request has reached its report limit.');
-        const recent = (file.crossings[r.machineId] ?? []).filter((at) => d.now() - at < 60_000);
-        if (recent.length >= FEDERATED_REQUEST_LIMITS.perMinute) throw new FederationBackpressure('rate_limited', LEGACY_RATE_PAUSE, Math.max(1, Math.min(...recent) + 60_000 - d.now()));
-        file.crossings[r.machineId] = [...recent, d.now()];
+        const pressure = reserveCrossing(file, r.machineId);
+        if (pressure) throw pressure;
         if (triage) { r.triage = triage; if (triage === 'needs_user') r.noticePending = 'needs_user'; }
         r.outcome = outcome; r.reason = text; r.revision++;
         if (expiry) r.noticePending = 'failure';
@@ -400,28 +311,11 @@ export function createFederatedRequests(d: FederationRequestDependencies) {
     return updated;
   }
   return {
-    readPauseForDisplay: ((machine, options) => displayPause ? displayPause(machine, options) : {
-      state: 'unavailable', inputs: [{ field: 'Established request-service pause metadata', source: 'host-cache', observedAt: Date.now() }],
-    }) as RequestPauseDisplayReader,
-    pauseReason(machine: string): string | undefined {
-      return this.allowed(machine, {}) ? undefined : d.store.get().paused[machine];
-    },
-    allowed(machine: string, args: Record<string, unknown>, tool = 'hand_off_request') {
-      const envelope = tool === 'hand_off_request' ? parseFederationEnvelope(args.envelope) : undefined;
-      const file = d.store.get();
-      return envelope?.kind === 'pause' || !file.paused[machine] || (!!file.pauseEpochs?.[machine] && deliveryHash(file.pauseEpochs[machine]) !== deliveryHash(d.epoch(machine)));
-    },
     async crossing(machine: string, cause: AnnexCallContext | undefined, args: Record<string, unknown>, tool = 'hand_off_request') {
       if (cause) assertFederationDepth(cause.depth);
-      if (!this.allowed(machine, args, tool)) throw new Error('The controller connection is paused after a fixed limit was reached.');
-      const envelope = tool === 'hand_off_request' ? parseFederationEnvelope(args.envelope) : undefined;
-      if (envelope?.kind === 'pause' || envelope?.kind === 'request' || envelope?.kind === 'reply') return; // Requests and replies reserve rate at durable admission.
+      if (tool === 'hand_off_request' && parseFederationEnvelope(args.envelope)) return; // Requests and replies reserve rate at durable admission.
       let pressure: FederationBackpressure | undefined;
-      await d.store.update((file) => {
-        const recent = (file.crossings[machine] ?? []).filter((at) => d.now() - at < 60_000);
-        if (recent.length >= FEDERATED_REQUEST_LIMITS.perMinute) pressure = new FederationBackpressure('rate_limited', LEGACY_RATE_PAUSE, Math.max(1, Math.min(...recent) + 60_000 - d.now()));
-        else file.crossings[machine] = [...recent, d.now()];
-      });
+      await d.store.update((file) => { pressure = reserveCrossing(file, machine); });
       if (pressure) { d.recordLimit(); throw pressure; }
     },
     async duplicate(machine: string, agent: string, args: Record<string, unknown>) {
@@ -470,14 +364,8 @@ export function createFederatedRequests(d: FederationRequestDependencies) {
             || deliveryHash(saved.cause) !== deliveryHash(cause)) throw new Error('News retry does not match its admitted origin and cause.');
           admitted = saved; duplicate = true; return;
         }
-        if (file.paused[origin.machineId] && (!file.pauseEpochs?.[origin.machineId]
-          || deliveryHash(file.pauseEpochs[origin.machineId]) === deliveryHash(sample.epoch))) throw new Error('The controller connection is paused.');
-        const recent = (file.crossings[origin.machineId] ?? []).filter((at) => d.now() - at < 60_000);
-        if (recent.length >= FEDERATED_REQUEST_LIMITS.perMinute) {
-          pressure = new FederationBackpressure('rate_limited', LEGACY_RATE_PAUSE, Math.max(1, Math.min(...recent) + 60_000 - d.now()));
-          return;
-        }
-        file.crossings[origin.machineId] = [...recent, d.now()];
+        pressure = reserveCrossing(file, origin.machineId);
+        if (pressure) return;
         (file.news ??= {})[origin.machineId] = sample;
         // Only unresolved runtime admissions need a second dedup marker.
         // News saved under a pairing that has since ended is kept too; only current, expired markers go.
@@ -547,20 +435,8 @@ export function createFederatedRequests(d: FederationRequestDependencies) {
       if (!envelope) throw new Error('Malformed federated request envelope.');
       const epoch = d.epoch(origin.machineId);
       if (!d.authorized(origin.machineId, origin.agentId, epoch)) throw new Error('Controller connection is no longer authorized.');
-      if (envelope.kind === 'pause') {
-        // An offline older peer may still deliver a retired automatic limit notice.
-        if (retiredLimitPause(envelope.reason)) return;
-        await d.store.update((file) => { file.paused[origin.machineId] = envelope.reason; (file.pauseEpochs ??= {})[origin.machineId] = epoch; }, () => d.authorized(origin.machineId, origin.agentId, epoch));
-        const file = d.store.get();
-        const news = file.news?.[origin.machineId];
-        const sample: FederatedRequest = file.requests.find((r) => r.machineId === origin.machineId && current(r)) ?? (news && current(news) ? news : undefined) ?? {
-          id: cause.rootId, direction: 'incoming', callerId: targetId, machineId: origin.machineId, targetId, origin, originRequestId: cause.rootId,
-          localRequestId: '', text: '', cause, epoch, createdAt: d.now(), expiresAt: d.now() + FEDERATED_REQUEST_LIMITS.ttl,
-          delivery: 'delivered', outcome: 'under_way', revision: 0, receivedRevision: 0, duplicates: 0,
-        };
-        await pause(sample, envelope.reason, false);
-        return;
-      }
+      // Only older computers send a pause. It is acknowledged and changes nothing.
+      if (envelope.kind === 'pause') return;
       if (envelope.kind === 'reply') {
         const original = read(envelope.id);
         if (!original || original.direction !== 'outgoing' || original.machineId !== origin.machineId || original.targetId !== origin.agentId
@@ -618,7 +494,6 @@ export function createFederatedRequests(d: FederationRequestDependencies) {
     async reconcile() {
       await d.store.ready?.();
       const file = d.store.get();
-      for (const machine of Object.keys(file.pauseNotices ?? {})) await finishPause(machine);
       for (const machine of new Set([...file.requests.map((r) => r.machineId), ...Object.keys(file.news ?? {})])) await d.flush?.(machine);
       const rateLimitedExpiries = new Set<string>();
       for (const request of d.store.get().requests) {
@@ -641,7 +516,7 @@ export function createFederatedRequests(d: FederationRequestDependencies) {
         }
         await sendPending(request);
         await showNotice(request);
-        if (request.direction === 'incoming' && request.promptState === 'pending' && this.allowed(request.machineId, {})) await presentIncoming(request);
+        if (request.direction === 'incoming' && request.promptState === 'pending') await presentIncoming(request);
         const authorizedNow = current(request);
         const waiting = !authorizedNow && !!d.awaitingController?.(request.machineId, request.epoch);
         if (!authorizedNow && !waiting && request.direction === 'incoming' && !request.revocationNotified) {

@@ -85,6 +85,13 @@ export function PopoutCanvasView({ canvasId, projectId }: PopoutCanvasViewProps)
     };
   }, [projectId, projectPath]);
 
+  const showSnapshot = useCallback((snapshot: CanvasPopoutReveal['snapshot']) => {
+    setViews(snapshot.views as CanvasView[]);
+    setViewport(clampViewport(snapshot.viewport));
+    setZoomedViewId(snapshot.zoomedViewId);
+    setZoneWireDefinitions((snapshot.zoneWireDefinitions as ZoneWireDefinition[] | undefined) ?? []);
+  }, []);
+
   // ── Initial state load via IPC ────────────────────────────────────
 
   useEffect(() => {
@@ -111,10 +118,7 @@ export function PopoutCanvasView({ canvasId, projectId }: PopoutCanvasViewProps)
       if (cancelled || generation !== snapshotGeneration.current) return;
 
       if (snapshot) {
-        setViews(snapshot.views as CanvasView[]);
-        setViewport(clampViewport(snapshot.viewport));
-        setZoomedViewId(snapshot.zoomedViewId);
-        setZoneWireDefinitions((snapshot.zoneWireDefinitions as ZoneWireDefinition[] | undefined) ?? []);
+        showSnapshot(snapshot);
       } else {
         setError(`Canvas "${canvasId}" not found`);
       }
@@ -200,7 +204,6 @@ export function PopoutCanvasView({ canvasId, projectId }: PopoutCanvasViewProps)
       if (state.canvasId !== canvasId || state.projectId !== projectId) return;
       const pending = navigationRef.current;
       if (pending) {
-        if (state.projectId !== projectId) return;
         const target = (state.views as CanvasView[]).find((view) => view.id === pending.viewId
           && isCanvasTargetView(view, pending.targetKind, pending.targetId));
         if (!target || viewStructure(state.views as CanvasView[]) !== viewStructure(pending.snapshot.views as CanvasView[])) {
@@ -210,11 +213,8 @@ export function PopoutCanvasView({ canvasId, projectId }: PopoutCanvasViewProps)
         }
         return;
       }
-      setViews(state.views as CanvasView[]);
+      showSnapshot(state);
       pendingEdits.current = false;
-      setViewport(clampViewport(state.viewport));
-      setZoomedViewId(state.zoomedViewId);
-      setZoneWireDefinitions((state.zoneWireDefinitions as ZoneWireDefinition[] | undefined) ?? []);
     });
     return remove;
   }, [canvasId, projectId]);
@@ -228,12 +228,7 @@ export function PopoutCanvasView({ canvasId, projectId }: PopoutCanvasViewProps)
       const generation = snapshotGeneration.current;
       window.clubhouse.window.getCanvasState(canvasId, scope, projectId).then((snapshot) => {
         if (disposed || generation !== snapshotGeneration.current || navigationRef.current) return;
-        if (snapshot) {
-          setViews(snapshot.views as CanvasView[]);
-          setViewport(clampViewport(snapshot.viewport));
-          setZoomedViewId(snapshot.zoomedViewId);
-          setZoneWireDefinitions((snapshot.zoneWireDefinitions as ZoneWireDefinition[] | undefined) ?? []);
-        }
+        if (snapshot) showSnapshot(snapshot);
       }).catch(() => { /* silent — main window may be busy */ });
     }, RECONCILE_INTERVAL_MS);
     return () => { disposed = true; clearInterval(interval); };

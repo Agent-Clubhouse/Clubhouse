@@ -417,3 +417,156 @@ describe('validateManifest', () => {
     expect(r.errors).toContainEqual(expect.stringContaining('contributes.tab.title requires API >= 0.8'));
   });
 });
+
+describe('exact errors of each manifest section, in order', () => {
+  const errorsOf = (overrides: Record<string, unknown>) => validateManifest(validManifest(overrides)).errors;
+  const contributing = (contributes: Record<string, unknown>, overrides: Record<string, unknown> = {}) =>
+    errorsOf({ contributes: { help: {}, ...contributes }, ...overrides });
+  const at = (path: string, errors: string[]) => errors.map((error) => `${path}${error}`);
+
+  it('help topics', () => {
+    expect(contributing({ help: { topics: {} } })).toEqual(['contributes.help.topics must be an array']);
+    expect(contributing({ help: { topics: null } })).toEqual(['contributes.help.topics must be an array']);
+    expect(contributing({ help: { topics: [null, 'x', { id: 1, content: '' }] } })).toEqual(at('contributes.help.topics', [
+      '[0] must be an object',
+      '[1] must be an object',
+      '[2].id must be a non-empty string',
+      '[2].title must be a non-empty string',
+      '[2].content must be a non-empty string',
+    ]));
+    const withoutHelp: unknown[] = [undefined, null, 'x', {}, { help: null }, { help: 'x' }];
+    for (const contributes of withoutHelp) {
+      expect(errorsOf({ contributes })).toEqual(['Plugins must include contributes.help']);
+    }
+  });
+
+  it('externalRoots', () => {
+    const permissions = ['files', 'files.external'];
+    expect(errorsOf({ permissions, externalRoots: [null, 3, { root: '' }, { settingKey: 1, root: 'r' }] })).toEqual(at('externalRoots', [
+      '[0] must be an object',
+      '[1] must be an object',
+      '[2].settingKey must be a non-empty string',
+      '[2].root must be a non-empty string',
+      '[3].settingKey must be a non-empty string',
+    ]));
+    // A value that isn't an array counts as no roots, and says only that.
+    expect(errorsOf({ permissions, externalRoots: 'x' })).toEqual(['"files.external" permission requires at least one externalRoots entry']);
+    expect(errorsOf({ externalRoots: 'x' })).toEqual([]);
+  });
+
+  it('commands', () => {
+    expect(contributing({ commands: 'x' })).toEqual([]);
+    expect(contributing({ commands: [null, 'x', { defaultBinding: null, global: null }, { defaultBinding: '', global: false }] })).toEqual([
+      'contributes.commands[2].defaultBinding must be a string',
+      'contributes.commands[2].global must be a boolean',
+    ]);
+  });
+
+  it('themes', () => {
+    expect(contributing({ themes: null })).toEqual(['contributes.themes must be an array']);
+    const good = { id: 't', name: 'T', type: 'dark', colors: {}, hljs: {}, terminal: {} };
+    expect(contributing({
+      themes: [
+        null,
+        { fonts: null, gradients: 'x' },
+        { ...good, fonts: { ui: 1, mono: null }, gradients: { background: 1, surface: 2, accent: null } },
+        { ...good, type: 'light', fonts: { ui: '' }, gradients: {} },
+      ],
+    })).toEqual(at('contributes.themes', [
+      '[0] must be an object',
+      '[1].id must be a non-empty string',
+      '[1].name must be a non-empty string',
+      '[1].type must be "dark" or "light"',
+      '[1].colors must be an object',
+      '[1].hljs must be an object',
+      '[1].terminal must be an object',
+      '[1].fonts must be an object',
+      '[1].gradients must be an object',
+      '[2].fonts.ui must be a string',
+      '[2].fonts.mono must be a string',
+      '[2].gradients.background must be a string',
+      '[2].gradients.surface must be a string',
+      '[2].gradients.accent must be a string',
+    ]));
+  });
+
+  it('agentConfig and globalDialog', () => {
+    expect(contributing({ agentConfig: null, globalDialog: 'x' })).toEqual([
+      'contributes.agentConfig must be an object',
+      'contributes.globalDialog must be an object',
+    ]);
+    expect(contributing({
+      agentConfig: { skills: null, mcpServers: 'x', agentTemplates: 1 },
+      globalDialog: { icon: 1, defaultBinding: null, commandId: {} },
+    })).toEqual([
+      'contributes.agentConfig.skills must be an object',
+      'contributes.agentConfig.mcpServers must be an object',
+      'contributes.agentConfig.agentTemplates must be an object',
+      'contributes.globalDialog.label must be a non-empty string',
+      'contributes.globalDialog.icon must be a string',
+      'contributes.globalDialog.defaultBinding must be a string',
+      'contributes.globalDialog.commandId must be a string',
+    ]);
+  });
+
+  it('tab and railItem titles', () => {
+    const contributes: Record<string, unknown> = { tab: { title: '' }, railItem: { title: null } };
+    expect(contributing(contributes, { scope: 'dual' })).toEqual([
+      'contributes.tab.title must be a non-empty string',
+      'contributes.railItem.title must be a non-empty string',
+    ]);
+    expect(contributing(contributes, { scope: 'dual', engine: { api: 0.7 } })).toEqual([
+      'contributes.tab.title requires API >= 0.8',
+      'contributes.railItem.title requires API >= 0.8',
+    ]);
+  });
+
+  it('canvasWidgets', () => {
+    const permissions = ['canvas'];
+    expect(contributing({ canvasWidgets: null })).toEqual([
+      'contributes.canvasWidgets must be an array',
+      'contributes.canvasWidgets requires the "canvas" permission',
+    ]);
+    const canvasWidgets: unknown[] = [
+      null,
+      { icon: 1, defaultSize: null, metadataKeys: 'x', pinnableToControls: 1 },
+      { id: 'w', label: 'W', defaultSize: { width: 0, height: '1' }, metadataKeys: ['a', 2, null] },
+      { id: 'w', pinnableToControls: true },
+    ];
+    const errors = at('contributes.canvasWidgets', [
+      '[0] must be an object',
+      '[1].id must be a non-empty string',
+      '[1].label must be a non-empty string',
+      '[1].icon must be a string',
+      '[1].defaultSize must be an object',
+      '[1].metadataKeys must be an array',
+      '[1].pinnableToControls must be a boolean',
+      '[2].defaultSize.width must be a positive number',
+      '[2].defaultSize.height must be a positive number',
+      '[2].metadataKeys[1] must be a string',
+      '[2].metadataKeys[2] must be a string',
+      '[3].id "w" is a duplicate',
+      '[3].label must be a non-empty string',
+    ]);
+    expect(contributing({ canvasWidgets }, { permissions })).toEqual(errors);
+    expect(contributing({ canvasWidgets }, { permissions, engine: { api: 0.8 } })).toEqual([
+      ...errors,
+      'contributes.canvasWidgets[3].pinnableToControls requires API >= 0.9',
+    ]);
+  });
+
+  it('several sections at once, in the order they are checked', () => {
+    expect(contributing({
+      help: { topics: 1 }, canvasWidgets: 1, tab: { title: 1 }, globalDialog: 1, agentConfig: 1, themes: 1, commands: [{ global: 1 }],
+    }, { permissions: ['files', 'files.external', 'canvas'], externalRoots: [1] })).toEqual([
+      'contributes.help.topics must be an array',
+      'externalRoots[0] must be an object',
+      'contributes.commands[0].global must be a boolean',
+      'contributes.themes must be an array',
+      'contributes.agentConfig must be an object',
+      'contributes.globalDialog must be an object',
+      'contributes.tab.title must be a non-empty string',
+      'contributes.canvasWidgets must be an array',
+    ]);
+  });
+});

@@ -23,7 +23,7 @@ vi.mock('../log-service', () => ({ appLog: log.appLog }));
 
 import { VOICE_DISCLOSURE_VERSION, VOICE_STANDBY_END_MINUTES } from '../../../shared/voice';
 import {
-  VoiceUsageMeter, _resetVoiceUsageStoreForTesting, costOf, localDay, readVoiceUsageToday,
+  VoiceUsageMeter, _resetVoiceUsageStoreForTesting, localDay, readVoiceUsageToday,
   type VoiceUsageDeps, type VoiceDayUsage,
 } from './usage';
 import { _resetVoiceDisclosureForTesting, acceptVoiceDisclosure, isVoiceDisclosureAccepted } from './disclosure';
@@ -73,9 +73,13 @@ beforeEach(() => {
 
 describe('voice cost', () => {
   it('prices active and standby minutes at their own rates', () => {
-    expect(costOf(60, 0)).toBeCloseTo(0.05);
-    expect(costOf(0, 60)).toBeCloseTo(0.02);
-    expect(costOf(600, 300)).toBeCloseTo(0.6);
+    const cost = (activeSeconds: number, standbySeconds: number) => readVoiceUsageToday({
+      now: () => NOON,
+      store: { get: () => ({ day: localDay(NOON), activeSeconds, standbySeconds }), save: () => {} },
+    }).dollars;
+    expect(cost(60, 0)).toBeCloseTo(0.05);
+    expect(cost(0, 60)).toBeCloseTo(0.02);
+    expect(cost(600, 300)).toBeCloseTo(0.6);
   });
 });
 

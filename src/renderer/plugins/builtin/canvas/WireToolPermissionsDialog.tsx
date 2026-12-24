@@ -42,11 +42,6 @@ const TOOL_HINTS: Record<string, string> = {
   sleep_agent: 'Put a member of this group project to sleep',
   clear_topic: 'Delete a topic and all its messages',
   delete_messages: 'Delete specific messages by ID',
-  invoke: 'Submit a task to the queue',
-  get_output: 'Get task status and output',
-  list: 'List all tasks in queue',
-  cancel: 'Cancel a pending task',
-  get_queue_info: 'Get queue configuration',
 };
 
 interface WireToolPermissionsDialogProps {

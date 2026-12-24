@@ -10,10 +10,11 @@ import type { McpToolResult } from '../types';
 import { isDispatcherAgent } from '../dispatcher-gate';
 import { agentRegistry, getAgentCwd } from '../../agent-registry';
 import { AppearanceError, renameAgent, updateAgentAppearance, updateProjectAppearance, type AppearanceActor } from '../../appearance-service';
-import { appLog } from '../../log-service';
 import { McpArgError, optionalString } from './validation';
 import { AGENT_COLORS } from '../../../../shared/name-generator';
-import { errorResult, jsonResult } from '../tool-result';
+import { guardedAnswer } from '../guarded-answer';
+import { jsonResult } from '../tool-result';
+import { objectSchema } from '../input-schema';
 
 function actorFor(agentId: string): AppearanceActor {
   const cwd = getAgentCwd(agentId) ?? agentRegistry.get(agentId)?.projectPath;
@@ -29,16 +30,8 @@ function assertOnly(args: Record<string, unknown>, allowed: readonly string[]): 
   if (unknown.length > 0) throw new McpArgError(`This tool can't change ${unknown.join(', ')}. It takes only: ${allowed.join(', ')}.`);
 }
 
-async function guarded(tool: string, agentId: string, run: () => Promise<unknown>): Promise<McpToolResult> {
-  try {
-    return jsonResult(await run());
-  } catch (err) {
-    if (err instanceof AppearanceError || err instanceof McpArgError) return errorResult(err.message);
-    const message = err instanceof Error ? err.message : String(err);
-    // telemetry-exempt: logged; the error reaches the agent as the tool result
-    appLog('core:mcp', 'warn', `${tool} failed`, { meta: { agentId, error: message } });
-    return errorResult(message);
-  }
+function guarded(tool: string, agentId: string, run: () => Promise<unknown>): Promise<McpToolResult> {
+  return guardedAnswer(tool, agentId, async () => jsonResult(await run()), { refusals: [AppearanceError, McpArgError] });
 }
 
 const COLOR_IDS = AGENT_COLORS.map((c) => c.id);
@@ -57,17 +50,14 @@ export function registerAppearanceTools(): void {
       description:
         'Change how a Clubhouse project looks: display name, color, emoji or image. Set only what should change. ' +
         'It updates in the app at once. You can change your own project; the Dispatcher can change any project.',
-      inputSchema: {
-        type: 'object',
-        properties: {
-          project: { type: 'string', description: 'Project name, path or id. Defaults to your own project.' },
-          display_name: { type: 'string', description: 'The name to show. Empty goes back to the folder name.' },
-          color: { type: 'string', enum: [...COLOR_IDS, 'none'], description: 'The project color. Use none to remove it.' },
-          emoji: { type: 'string', description: EMOJI_DESCRIPTION },
-          image_path: { type: 'string', description: IMAGE_DESCRIPTION },
-          ...REMOTE_MANAGEMENT_PROPERTIES,
-        },
-      },
+      inputSchema: objectSchema({
+        project: { type: 'string', description: 'Project name, path or id. Defaults to your own project.' },
+        display_name: { type: 'string', description: 'The name to show. Empty goes back to the folder name.' },
+        color: { type: 'string', enum: [...COLOR_IDS, 'none'], description: 'The project color. Use none to remove it.' },
+        emoji: { type: 'string', description: EMOJI_DESCRIPTION },
+        image_path: { type: 'string', description: IMAGE_DESCRIPTION },
+        ...REMOTE_MANAGEMENT_PROPERTIES,
+      }),
     },
     (agentId, args) => guarded('update_project', agentId, async () => {
       assertOnly(args, PROJECT_FIELDS);
@@ -88,17 +78,14 @@ export function registerAppearanceTools(): void {
       description:
         'Change an agent\'s color, emoji or image, at any time. Set only what should change. It updates in the app at once. ' +
         'You can change yourself; the Dispatcher can change itself and any other agent. Only the Dispatcher can rename, and only another agent.',
-      inputSchema: {
-        type: 'object',
-        properties: {
-          agent_id: { type: 'string', description: 'The agent\'s id. Defaults to you.' },
-          name: { type: 'string', description: 'A new name for another agent. Dispatcher only. Its worktree and branch keep their names.' },
-          color: { type: 'string', enum: [...COLOR_IDS], description: 'The agent color.' },
-          emoji: { type: 'string', description: EMOJI_DESCRIPTION },
-          image_path: { type: 'string', description: IMAGE_DESCRIPTION },
-          ...REMOTE_MANAGEMENT_PROPERTIES,
-        },
-      },
+      inputSchema: objectSchema({
+        agent_id: { type: 'string', description: 'The agent\'s id. Defaults to you.' },
+        name: { type: 'string', description: 'A new name for another agent. Dispatcher only. Its worktree and branch keep their names.' },
+        color: { type: 'string', enum: [...COLOR_IDS], description: 'The agent color.' },
+        emoji: { type: 'string', description: EMOJI_DESCRIPTION },
+        image_path: { type: 'string', description: IMAGE_DESCRIPTION },
+        ...REMOTE_MANAGEMENT_PROPERTIES,
+      }),
     },
     (agentId, args) => guarded('update_agent', agentId, async () => {
       assertOnly(args, AGENT_FIELDS);

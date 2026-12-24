@@ -5,7 +5,6 @@ import {
   TerminalSessionPane,
   shellStatusDotClass,
   shellStatusLabel,
-  shellStatusTextClass,
   useShellExit,
   useShellSession,
 } from './TerminalSessionPane';
@@ -19,12 +18,6 @@ describe('shell status helpers', () => {
     expect(shellStatusLabel('exited', 137)).toBe('Exited (137)');
   });
 
-  it('colors the written status red only once exited', () => {
-    expect(shellStatusTextClass('starting')).toBe('text-ctp-overlay1');
-    expect(shellStatusTextClass('running')).toBe('text-ctp-overlay1');
-    expect(shellStatusTextClass('exited')).toBe('text-ctp-red');
-  });
-
   it('marks the dot as an error only for a non-zero exit', () => {
     expect(shellStatusDotClass('starting', null)).toBe('border border-ctp-info');
     expect(shellStatusDotClass('running', null)).toBe('bg-ctp-success');
@@ -36,41 +29,25 @@ describe('shell status helpers', () => {
 
 describe('useShellSession start', () => {
   it('runs a current start, remounting the terminal', async () => {
-    const onStarted = vi.fn();
     const onError = vi.fn();
     const { result } = renderHook(() => useShellSession());
 
-    await act(() => result.current.start({ run: async () => {}, onStarted, onError }));
+    await act(() => result.current.start({ run: async () => {}, onError }));
 
     expect(result.current.status).toBe('running');
     expect(result.current.generation).toBe(1);
-    expect(onStarted).toHaveBeenCalledTimes(1);
     expect(onError).not.toHaveBeenCalled();
   });
 
-  it('ignores a stale success', async () => {
-    const onStarted = vi.fn();
-    const { result } = renderHook(() => useShellSession());
-
-    await act(() => result.current.start({ run: async () => {}, isCurrent: () => false, onStarted, onError: vi.fn() }));
-
-    expect(result.current.status).toBe('starting');
-    expect(result.current.generation).toBe(0);
-    expect(onStarted).not.toHaveBeenCalled();
-  });
-
-  it.each([
-    { current: true, status: 'exited' },
-    { current: false, status: 'starting' },
-  ])('reports every failure, exiting only when current=$current', async ({ current, status }) => {
+  it('reports a failure and exits', async () => {
     const failure = new Error('no shell');
     const onError = vi.fn();
     const { result } = renderHook(() => useShellSession());
 
-    await act(() => result.current.start({ run: () => Promise.reject(failure), isCurrent: () => current, onError }));
+    await act(() => result.current.start({ run: () => Promise.reject(failure), onError }));
 
     expect(onError).toHaveBeenCalledWith(failure);
-    expect(result.current.status).toBe(status);
+    expect(result.current.status).toBe('exited');
   });
 
   it('clears the previous exit code', async () => {
@@ -151,6 +128,7 @@ describe('useShellSession restart', () => {
       sessionId: 'a',
       kill: async () => { calls.push('kill'); },
       start: async () => { calls.push('start'); },
+      onError: vi.fn(),
     }));
 
     expect(calls).toEqual(['kill', 'start']);
@@ -159,16 +137,7 @@ describe('useShellSession restart', () => {
     expect(resumed).toBe(false);
   });
 
-  it('does not start again when the kill reply is stale', async () => {
-    const start = vi.fn(async () => {});
-    const { result } = renderHook(() => useShellSession());
-
-    await act(() => result.current.restart({ sessionId: 'a', kill: async () => {}, start, isCurrent: () => false }));
-
-    expect(start).not.toHaveBeenCalled();
-  });
-
-  it('hands a refused kill to the host, or rejects without a handler', async () => {
+  it('hands a refused kill to the host without starting again', async () => {
     const failure = new Error('refused');
     const start = vi.fn(async () => {});
     const onError = vi.fn();
@@ -177,7 +146,6 @@ describe('useShellSession restart', () => {
 
     await act(() => result.current.restart({ sessionId: 'a', kill, start, onError }));
     expect(onError).toHaveBeenCalledWith(failure);
-    await expect(result.current.restart({ sessionId: 'a', kill, start })).rejects.toBe(failure);
     expect(start).not.toHaveBeenCalled();
   });
 });

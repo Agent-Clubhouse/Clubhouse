@@ -1,7 +1,7 @@
 import { forwardRef, useEffect, useImperativeHandle, useLayoutEffect, useRef } from 'react';
 import { EditorView } from 'prosemirror-view';
 import { TextSelection } from 'prosemirror-state';
-import { parsePrompt, serializePrompt, sourcePosition } from './prompt-codec';
+import { serializePrompt, sourcePosition } from './prompt-codec';
 import { createPromptState, insertPlainText, replaceDraft } from './prompt-editor';
 
 /** How long a text the editor reported can still arrive back as a late prop. */
@@ -174,11 +174,3 @@ export const PromptEditor = forwardRef<PromptEditorHandle, Props>(function Promp
 
   return <div ref={mount} className={props.line ? 'relative flex-1 min-w-0' : 'relative min-w-0'} />;
 });
-
-/** Model-backed input helper used by component tests and no browser globals. */
-export function setPromptText(element: HTMLElement, text: string, caret = text.length) {
-  const view = promptView(element);
-  const doc = parsePrompt(text, { exact: true });
-  const tr = view.state.tr.replaceWith(0, view.state.doc.content.size, doc.content);
-  view.dispatch(tr.setSelection(TextSelection.create(tr.doc, sourcePosition(tr.doc, caret))));
-}

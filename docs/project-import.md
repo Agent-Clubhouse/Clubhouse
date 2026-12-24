@@ -179,23 +179,15 @@ pretty-JSON encoding, including newline/escaping, is capped at 128 KiB. At most
 32 imports may be previewed or in progress at once; finished, failed and cancelled
 imports don't count toward that. Unused previews expire after ten minutes. A
 finished import keeps its receipt, which carries its own copy of the plan, and its
-registry provenance. When the ledger nears its byte cap, the oldest receipts whose
-retirement completed and that name no project are removed; their registry entry
-keeps the retirement id. No other receipt is removed, so a ledger full of other
-outcomes still refuses new imports; retiring stopped imports in Repository imports
-frees room, and completed imports are kept. An older build refuses a ledger with
-more than 32 receipts as unreadable: it then refuses imports and retirement review,
-and changes nothing.
+registry provenance. Clubhouse forgets a stopped attempt that downloaded nothing by
+itself (see below). No other receipt is removed, so a ledger full of other outcomes
+still refuses new imports. An older build refuses a ledger with more than 32
+receipts as unreadable: it then refuses imports, and changes nothing.
 
 The project registry (`projects.json`) keeps at most 32 import entries, the bound
-every build reads. When it is full, the oldest retired entries, then the oldest
-finished ones, move to `project-import-provenance.json` beside it. A retired entry
-moves only once the import history's retirement completed. Live imports, stopped
-attempts that can still be retired, and retirements still being recorded stay in
-`projects.json`, so retirement still finds them. An older build doesn't read the
-provenance file: on it, adding a project at a moved import's destination counts it
-as ordinary; after upgrading again, the import provenance applies. Like
-`projects.json`, the provenance file is replaced by rename without an explicit
+every build reads. When it is full, the oldest entries that aren't live move to
+`project-import-provenance.json` beside it. An older build doesn't read the
+provenance file. Like `projects.json`, the provenance file is replaced by rename without an explicit
 flush, and a copy left by a crash between the two writes still uses one of its 4096
 entries. The provenance file is written first and `projects.json` second;
 a crash between them leaves an entry in both, which reads as one. A missing or
@@ -310,42 +302,28 @@ admissions even if a rejected probe could fall back successfully. On Windows,
 this is an admission observation, not a claim that POSIX script bytes named
 `git.exe` are natively launchable.
 
-### Retire a failed pre-clone claim
+### Stopped attempts that downloaded nothing
 
-On the host that owns the import, open **Repository imports → Review retirement**.
-Review the exact caller, receipt id, canonical destination, stopped outcome and
-independent registered project id (if any), then explicitly confirm that the
-checkout was acquired independently. Only stopped attempts whose durable history
-never progressed beyond initialization, with no checkout-completed, project or
-agent outcome, qualify. The importer-created directory itself cannot be adopted
-by retirement. Running/starting work, mismatched provenance, changed directory or
-project identities, and unreadable/ambiguous stores refuse the operation.
+A stopped attempt whose durable history never got past initialization, with no
+checkout, project or agent outcome, is forgotten a week after its last change. When
+the ledger is over its byte cap, the oldest of these go sooner. This happens as
+imports are listed, previewed or started; a running import is never forgotten, and
+neither is an attempt that reached its download. If the ledger can't be saved the
+attempts stay listed and the next read tries again.
 
-Retirement writes a durable intent before releasing the matching registry claim.
-The original plan, receipt stage/reason/outcomes and history bounds are retained;
-the receipt also records the reviewed outcome and pending/completed retirement.
-A completed retirement's receipt is the only kind removed to make room near the
-ledger's byte cap (see above); its registry entry still holds the retirement id.
-The registry retains the exact retirement id. A failed store commit is reconciled
-by reviewing that same retirement again, including after restart. Recovery never
-replays checkout or registration. No Git process runs and no checkout content,
-settings, permissions, agents or connections are changed. A registered independent
-project keeps its real id and is deliberately marked ordinary. If registration
-has not happened, later Add project establishes that identity separately.
+Only the attempt's ledger receipt and plan go. No Git process runs, and the folder
+the attempt may have made, any project registered there, and settings, permissions,
+agents and connections are untouched. The registry's entry stays too: it gives way
+only when a new, separately approved import takes the same destination, which still
+must not exist.
 
-Retirement approval grants no registration, reuse, agent creation, connection or
-wake. The retired import id cannot authorize those operations; use the independent
-project through their existing explicit approvals. Existing destinations remain
-ineligible for future imports. Remote clients can inspect history, but retirement
-review and confirmation currently require the owning host's desktop UI.
-
-Retirement publishes its registry change only through a native pre-rename fence.
-After staging, and again after each transient Windows rename wait, it checks the
-original directory identity, exact primary-registry bytes/version, exact durable
-intent bytes/version, and expected staged-registry bytes/version. A changed owner,
-unrelated concurrent project, replacement directory, altered ledger or staged file
-refuses publication and retains the pending intent for explicit reconciliation.
-These retirement-only fences do not change ordinary project registration writes.
+Until December 2026 a person could instead review and retire such an attempt by
+hand. Receipts that record a retirement still load and show as retired until they are
+forgotten like any other stopped attempt that downloaded nothing; their import ids
+never authorize anything. A destination whose registry entry records the
+retirement stays ineligible for imports. A paired desktop on v0.43.0 that asks for a retirement is
+told that this computer no longer does it. The `ordinaryProjectIds` older builds
+saved in `projects.json` stay there; nothing reads or adds to them.
 
 ### Ledger metadata drift
 

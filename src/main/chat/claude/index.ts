@@ -1,21 +1,17 @@
 /**
- * Claude chat driver transports (docs/structured-chat-research.md §7
- * "Claude: one driver, two transports"). Both run the user's own `claude`
- * and emit the same normalized events.
+ * Claude chat driver (docs/structured-chat-research.md §7). It runs the user's
+ * own `claude` through the Agent SDK and emits normalized events.
  */
 export type * from './events';
 export type {
   ClaudeImageInput,
   ClaudePermissionDecision,
   ClaudeTransport,
-  ClaudeTransportKind,
   ClaudeTransportLog,
   ClaudeTransportOptions,
   ClaudeUserInput,
 } from './transport';
-export { ClaudeSdkTransport, listClaudeSessions, readClaudeSession } from './sdk-transport';
-export { ClaudeStreamTransport, buildStreamJsonArgs } from './stream-transport';
+export { ClaudeSdkTransport } from './sdk-transport';
 
 /** Contract-facing driver (src/shared/chat): what the chat runtime should use. */
-export { ClaudeChatDriver, ClaudeChatDriverSession, registerClaudeChatDrivers } from './driver';
-export type { ClaudeChatDriverId } from './driver';
+export { ClaudeChatDriver, ClaudeChatDriverSession } from './driver';

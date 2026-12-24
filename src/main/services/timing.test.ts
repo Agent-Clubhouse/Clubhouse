@@ -3,7 +3,7 @@ import { tel } from '../telemetry/facade';
 import { APP_UPDATE_CHECK_INTERVAL_MS, PLUGIN_UPDATE_CHECK_INTERVAL_MS } from './update-check-intervals';
 
 vi.mock('../telemetry/facade', () => ({ tel: { exception: vi.fn() } }));
-import { backoff, deadlineTimer, every, MAX_TIMEOUT_MS, socketLiveness, withTimeout, settleWithin } from './timing';
+import { backoff, deadlineTimer, every, MAX_TIMEOUT_MS, pendingCall, socketLiveness, withTimeout, settleWithin } from './timing';
 
 beforeEach(() => { vi.useFakeTimers(); vi.setSystemTime(0);
   vi.mocked(tel.exception).mockImplementation(() => {}); });
@@ -39,6 +39,42 @@ describe('deadlineTimer', () => {
     expect(() => timer.schedule(Infinity)).toThrow(RangeError);
     timer.schedule(-1); vi.advanceTimersByTime(0);
     expect(fire).toHaveBeenCalledOnce();
+  });
+});
+
+describe('pendingCall', () => {
+  it('keeps the wait it has, and can start again from its own callback', () => {
+    const pendingInside: boolean[] = [];
+    const call = pendingCall(() => {
+      pendingInside.push(call.isPending());
+      if (pendingInside.length === 1) call.start(10);
+    });
+    call.start(50); call.start(20);
+    expect(call.isPending()).toBe(true);
+    vi.advanceTimersByTime(49);
+    expect(pendingInside).toEqual([]);
+    vi.advanceTimersByTime(1);
+    expect(pendingInside).toEqual([false]);
+    vi.advanceTimersByTime(10);
+    expect(pendingInside).toEqual([false, false]);
+    expect(call.isPending()).toBe(false);
+  });
+
+  it('clears, starts afresh after a clear, and never keeps the process alive', () => {
+    const fire = vi.fn();
+    const unref = vi.fn();
+    const set = vi.spyOn(globalThis, 'setTimeout');
+    const call = pendingCall(fire);
+    call.clear();
+    call.start(20); call.clear();
+    expect(call.isPending()).toBe(false);
+    vi.advanceTimersByTime(20);
+    expect(fire).not.toHaveBeenCalled();
+    set.mockReturnValueOnce({ unref } as never);
+    call.start(30);
+    expect(set).toHaveBeenLastCalledWith(expect.any(Function), 30);
+    expect(unref).toHaveBeenCalledOnce();
+    set.mockRestore();
   });
 });
 

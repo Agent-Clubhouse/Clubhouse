@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Modal } from '../../components/Modal';
 import { Button } from '../../components/Button';
+import { readThen } from '../../hooks/useRead';
 import { inputClass } from '../agents/agentSettingsUi';
 import {
   PROJECT_PARTS_FOLDER,
@@ -10,8 +11,8 @@ import {
   type ProjectPartReview,
   type ProjectPartsInventory,
 } from '../../../shared/managed-agents-types';
-import { errorText, managed, ManagedUiError, partKindLabel, unwrap, useProjectParts } from './managedApi';
-import { DroppedEnvNote } from './parts-ui';
+import { errorText, isRefusal, managed, ManagedUiError, partKindLabel, unwrap, useManagedAction, useProjectParts } from './managedApi';
+import { DroppedEnvNote, VersionDiff } from './parts-ui';
 import { lineDiff, partAsText } from './stale-edit';
 
 function stateText(item: ProjectPartItem): string {
@@ -31,7 +32,7 @@ function stateText(item: ProjectPartItem): string {
  * a retry. `now` is null when that read failed too.
  */
 function writeFailureText(err: unknown, action: 'add' | 'update', reviewedHash: string, now: ProjectPartReview | null): string {
-  if (err instanceof ManagedUiError && err.code !== 'failed') return err.message;
+  if (isRefusal(err)) return err.message;
   // Main's own text (what was created, say) stays; the generic "try again" doesn't.
   const forwarded = err instanceof ManagedUiError && err.message !== errorText(null) ? err.message : '';
   const part = now?.current;
@@ -55,7 +56,7 @@ function writeFailureText(err: unknown, action: 'add' | 'update', reviewedHash: 
  * kind. Nothing here is selected for anyone until the person picks it, and
  * a change in the repository waits for them to review it.
  */
-export function ProjectPartsSection({ projectPath, kind, selected, agentName, onUse, disabled }: {
+export function ProjectPartsSection({ projectPath, kind, selected, agentName, onUse }: {
   projectPath: string | undefined;
   kind: ManagedPartKind;
   /** The ids this setup already has. */
@@ -63,7 +64,6 @@ export function ProjectPartsSection({ projectPath, kind, selected, agentName, on
   agentName?: string;
   /** Select a library part for this agent or draft. */
   onUse?: (part: { id: string; kind: ManagedPartKind }) => void;
-  disabled?: boolean;
 }) {
   const inventory = useProjectParts(projectPath);
   const [open, setOpen] = useState<ProjectPartItem | null>(null);
@@ -81,7 +81,7 @@ export function ProjectPartsSection({ projectPath, kind, selected, agentName, on
       <div className="flex items-center gap-2">
         <h3 className="text-[13px] font-semibold text-ctp-text">From {inv.projectName}'s repository</h3>
         <span className="text-xs text-ctp-overlay1">{PROJECT_PARTS_FOLDER}</span>
-        <Button kind="quiet" className="ml-auto" onClick={inventory.reload} disabled={disabled}>Check again</Button>
+        <Button kind="quiet" className="ml-auto" onClick={inventory.reload}>Check again</Button>
       </div>
       <p className="text-xs text-ctp-overlay1 mt-0.5">Clubhouse only reads these files. Nothing in them runs, and none is used until you add it and turn it on.</p>
       <ul className="mt-1.5">
@@ -93,11 +93,11 @@ export function ProjectPartsSection({ projectPath, kind, selected, agentName, on
                 <div className="text-[13px] text-ctp-text truncate">{item.name}</div>
                 <div className={`text-xs ${item.state === 'changed' ? 'text-ctp-warning' : item.state === 'refused' ? 'text-ctp-error' : 'text-ctp-overlay1'}`}>{stateText(item)}</div>
               </div>
-              {item.state === 'available' && <Button onClick={() => setOpen(item)} disabled={disabled} aria-label={`Review ${item.name}`}>Review</Button>}
-              {(item.state === 'changed' || item.state === 'kept') && <Button onClick={() => setOpen(item)} disabled={disabled} aria-label={`Review the change to ${item.name}`}>Review change</Button>}
+              {item.state === 'available' && <Button onClick={() => setOpen(item)} aria-label={`Review ${item.name}`}>Review</Button>}
+              {(item.state === 'changed' || item.state === 'kept') && <Button onClick={() => setOpen(item)} aria-label={`Review the change to ${item.name}`}>Review change</Button>}
               {item.partId && item.state !== 'refused' && onUse && (inUse
                 ? <span className="text-xs text-ctp-success">In use</span>
-                : <Button onClick={() => onUse({ id: item.partId!, kind })} disabled={disabled} aria-label={`Use ${item.partName ?? item.name}`}>Use</Button>)}
+                : <Button onClick={() => onUse({ id: item.partId!, kind })} aria-label={`Use ${item.partName ?? item.name}`}>Use</Button>)}
             </li>
           );
         })}
@@ -139,30 +139,22 @@ export function ProjectPartDialog({ projectPath, item, agentName, canUse, onClos
   onReread: (item: ProjectPartItem) => void;
 }) {
   const [review, setReview] = useState<ProjectPartReview | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
+  const { busy, error, setError, run } = useManagedAction();
   const [name, setName] = useState('');
   const [reuse, setReuse] = useState<string>('');
   // A write may have been applied and the current state couldn't be read, so nothing more is offered.
   const [unread, setUnread] = useState(false);
-  useEffect(() => {
-    let cancelled = false;
-    void unwrap(managed().reviewProjectPart(projectPath, item.key))
-      .then((r) => { if (!cancelled) { setReview(r); setName(r.suggestedName); } })
-      .catch((err) => { /* telemetry-exempt: shown to the person */ if (!cancelled) setError(errorText(err)); });
-    return () => { cancelled = true; };
-  }, [projectPath, item.key]);
+  useEffect(() => readThen(
+    () => unwrap(managed().reviewProjectPart(projectPath, item.key)),
+    (r) => { setReview(r); setName(r.suggestedName); },
+    (err) => setError(errorText(err)),
+  ), [projectPath, item.key]);
   const change = review?.current;
   // The library already has this copy: after a write that was applied, or one made elsewhere.
   const settled = review?.item.state === 'added' ? change : undefined;
   const diff = useMemo(() => (review && change
     ? lineDiff(partAsText({ name: change.name, description: '', content: change.content }), partAsText({ name: change.name, description: '', content: review.content }))
     : []), [review, change]);
-  const run = async (fn: () => Promise<void>, failed?: (err: unknown) => Promise<void>) => {
-    setBusy(true);
-    setError(null);
-    try { await fn(); } catch (err) { /* telemetry-exempt: shown to the person */ if (failed) await failed(err); else setError(errorText(err)); } finally { setBusy(false); }
-  };
   const hash = review?.item.hash ?? '';
   // Read this project's part again, and nothing else, so a person's next choice pins what is there now. Resubmits nothing.
   const readAgain = (action: 'add' | 'update') => async (err: unknown) => {
@@ -172,7 +164,7 @@ export function ProjectPartDialog({ projectPath, item, agentName, canUse, onClos
       setReview(now);
       onReread(now.item);
     } catch { /* telemetry-exempt: shown to the person */
-      setUnread(!(err instanceof ManagedUiError) || err.code === 'failed');
+      setUnread(!isRefusal(err));
     }
     setError(writeFailureText(err, action, hash, now));
   };
@@ -242,13 +234,7 @@ export function ProjectPartDialog({ projectPath, item, agentName, canUse, onClos
               : `No agent uses ${change.name} yet.`}
           </p>
           <p className="mt-1 text-xs text-ctp-overlay1">Lines only in the library's version start with a minus sign. Lines only in the repository's copy start with a plus sign.</p>
-          <pre data-testid="managed-project-part-diff" aria-label="The library's version against the repository's copy" className="mt-2 max-h-80 overflow-auto px-2.5 py-2 rounded-md border border-surface-0 bg-ctp-mantle font-mono text-[11.5px] leading-[1.6] whitespace-pre-wrap break-words">
-            {diff.map((l, i) => (
-              <div key={i} data-kind={l.kind} className={l.kind === 'theirs' ? 'text-ctp-error' : l.kind === 'yours' ? 'text-ctp-success' : 'text-ctp-subtext0'}>
-                {l.kind === 'theirs' ? '- ' : l.kind === 'yours' ? '+ ' : '  '}{l.text || ' '}
-              </div>
-            ))}
-          </pre>
+          <VersionDiff diff={diff} label="The library's version against the repository's copy" testId="managed-project-part-diff" />
           {!unread && <p className="mt-2 text-xs text-ctp-overlay1">Keep mine leaves the part as it is until the repository changes again. Nothing changes until you pick.</p>}
         </>
       )}

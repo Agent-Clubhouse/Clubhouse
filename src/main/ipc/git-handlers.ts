@@ -3,7 +3,7 @@ import { IPC } from '../../shared/ipc-channels';
 import * as gitService from '../services/git-service';
 import { getGithubRef } from '../services/github-ref-service';
 import type { GithubRefKind } from '../../shared/github-ref';
-import { booleanArg, numberArg, stringArg } from './validation';
+import { booleanArg, stringArg } from './validation';
 import { handle } from './handle';
 
 function deferInvocation<Result>(operation: () => Promise<Result> | Result): Promise<Result> {
@@ -19,15 +19,11 @@ function deferInvocation<Result>(operation: () => Promise<Result> | Result): Pro
 export function registerGitHandlers(): void {
   // Only the profiled local UI reads coalesce; remote and effect reads stay independent.
   handle(IPC.GIT.INFO, [stringArg()], (dirPath) => deferInvocation(() => gitService.getGitInfo(dirPath, undefined, true)));
-  handle(IPC.GIT.CHECKOUT, [stringArg(), stringArg()], gitService.checkout);
   handle(IPC.GIT.STAGE, [stringArg(), stringArg()], gitService.stage);
   handle(IPC.GIT.UNSTAGE, [stringArg(), stringArg()], gitService.unstage);
   handle(IPC.GIT.STAGE_ALL, [stringArg()], gitService.stageAll);
-  handle(IPC.GIT.UNSTAGE_ALL, [stringArg()], gitService.unstageAll);
   handle(IPC.GIT.DISCARD, [stringArg(), stringArg(), booleanArg()], gitService.discardFile);
   handle(IPC.GIT.COMMIT, [stringArg(), stringArg({ minLength: 0 })], gitService.commit);
-  handle(IPC.GIT.PUSH, [stringArg()], gitService.push);
-  handle(IPC.GIT.PULL, [stringArg()], gitService.pull);
 
   handle(IPC.GIT.DIFF, [
     stringArg(),
@@ -43,13 +39,7 @@ export function registerGitHandlers(): void {
       ? gitService.getFileDiff(dirPath, filePath, staged, base, undefined, pathScope)
       : gitService.getFileDiff(dirPath, filePath, staged, base));
 
-  handle(IPC.GIT.STASH, [stringArg()], gitService.stash);
-  handle(IPC.GIT.STASH_POP, [stringArg()], gitService.stashPop);
   handle(IPC.GIT.LIST_WORKTREES, [stringArg()], (dirPath) => deferInvocation(() => gitService.listWorktrees(dirPath)));
-
-  handle(IPC.GIT.LOG,
-    [stringArg(), numberArg({ integer: true, min: 1, optional: true }), numberArg({ integer: true, min: 0, optional: true })],
-    (dirPath, limit, offset) => deferInvocation(() => gitService.getLog(dirPath, limit, offset)));
 
   handle(IPC.GIT.SHOW_COMMIT, [stringArg(), stringArg()], (dirPath, hash) => deferInvocation(() => gitService.showCommit(dirPath, hash)));
 

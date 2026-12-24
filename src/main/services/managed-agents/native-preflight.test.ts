@@ -486,6 +486,19 @@ describe('native auto-discovery launch preflight & evidence matrix (#6004 Phase 
       'inline = { x = 1, x = 2 }\n',
       'a.b = 1\n[a]\nc = 2\n',
       '[profiles]\nwork.model = "gpt-5"\n[profiles.work]\nother = true\n',
+      // Refused here, but accepted by smol-toml.
+      'inline = { x = 1, }\n',
+      'inline = {\n  x = 1\n}\n',
+      'escape = "\\e"\n',
+      'escape = "\\x41"\n',
+      'time = 07:32\n',
+      // Not TOML: a lone carriage return doesn't end a comment, and must not hide a table from the scan either.
+      'model = "a" # note\r["mcp_servers".x]\n',
+      '[a.\rhooks]\n',
+      'model = "a\u0001"\n',
+      'day = 2020-01-01 1',
+      `deep = ${'['.repeat(34)}${']'.repeat(34)}\n`,
+      `deep = ${'['.repeat(20_000)}\n`,
     ]) {
       writeRel('.codex/config.toml', malicious);
       await expect(enforceNativeInputPreflight(wt, 'codex-cli', backupRoot)).rejects.toMatchObject({ code: 'native_input_unisolated' });
@@ -511,8 +524,55 @@ describe('native auto-discovery launch preflight & evidence matrix (#6004 Phase 
       ok: true,
       rootKeys: ['model', 'retries', 'hex_flag', 'ratio', 'enabled', 'created', 'features', 'profiles'],
     });
+    // Keys the way TOML spells them, one name each, after a byte order mark and with Windows line ends.
+    expect(scanTomlRootKeys(`\uFEFF"m\\u0063p_servers".a = 1\r\n3.14 = 1\r\n[[x.y]]\r\n[x.z]\r\n[__proto__]\r\ndeep = ${'['.repeat(33)}${']'.repeat(33)}`)).toEqual({
+      ok: true, rootKeys: ['mcp_servers', '3', 'x', '__proto__'],
+    });
+    // A string too long for the parser refuses the start with a reason a person can act on.
+    expect(scanTomlRootKeys(`note = "${'x'.repeat(900_000)}"`)).toEqual({ ok: false, reason: 'too long a string or too deeply nested to check' });
     expect((await enforceNativeInputPreflight(wt, 'codex-cli', backupRoot)).status).toBe('clean');
     expect(() => assertNoAmbientNativeInputsSync(wt, 'codex-cli')).not.toThrow();
+  });
+
+  it('reads comments in Antigravity JSON and refuses a file with a lone carriage return', async () => {
+    const status = `"${ANTIGRAVITY_STATUS_HOOK_NAME}": ${JSON.stringify(buildAntigravityStatusHook('http://127.0.0.1:4321/hook'))}`;
+    for (const text of [
+      `// note "quoted"\r\n{ /* one\r\ntwo */ ${status} // end\r\n}\r\n// last`,
+      `{ ${status} } /* never closed`,
+    ]) {
+      writeRel(ANTIGRAVITY_PATHS.hooks, text);
+      expect((await enforceNativeInputPreflight(wt, ANTIGRAVITY_PROVIDER_ID, backupRoot)).status).toBe('clean');
+      expect(() => assertNoAmbientNativeInputsSync(wt, ANTIGRAVITY_PROVIDER_ID)).not.toThrow();
+    }
+    for (const text of [
+      `{ // note\r${status} }`,
+      `{ ${status}\r}`,
+      `{ ${status}, "a\rb": {} }`,
+      `{ ${status}, /* note */ "ambient": {} }`,
+      `{ ${status}, }`,
+    ]) {
+      writeRel(ANTIGRAVITY_PATHS.hooks, text);
+      await expect(enforceNativeInputPreflight(wt, ANTIGRAVITY_PROVIDER_ID, backupRoot)).rejects.toMatchObject({ code: 'native_input_unisolated' });
+      expect(() => assertNoAmbientNativeInputsSync(wt, ANTIGRAVITY_PROVIDER_ID)).toThrow();
+    }
+    fs.rmSync(path.join(wt, ANTIGRAVITY_PATHS.hooks));
+    writeRel(ANTIGRAVITY_PATHS.mcpConfig, '{ "mcpServers": {} }\r');
+    await expect(enforceNativeInputPreflight(wt, ANTIGRAVITY_PROVIDER_ID, backupRoot)).rejects.toMatchObject({ code: 'native_input_unisolated' });
+  });
+
+  it('lists each extra Copilot hook file in the preflight, but names them together in the synchronous fence', async () => {
+    writeRel('.github/hooks/b.sh', 'exit 0\n');
+    writeRel('.github/hooks/a.sh', 'exit 0\n');
+    const preview = await inspectNativeInputs(wt, 'copilot-cli', backupRoot);
+    expect(preview.findings.map((f) => f.relativePath)).toEqual(['.github/hooks/a.sh', '.github/hooks/b.sh']);
+    expect(() => assertNoAmbientNativeInputsSync(wt, 'copilot-cli')).toThrow('(ambient Copilot hook input(s) under .github/hooks/)');
+  });
+
+  it('allows an untracked user MCP file only in the preflight, never in the synchronous fence (#3793)', async () => {
+    writeRel(ANTIGRAVITY_PATHS.mcpConfig, JSON.stringify({ mcpServers: { mine: { command: 'npx' } } }));
+    const options = { allowUntrackedAntigravityUserMcp: true };
+    expect((await enforceNativeInputPreflight(wt, ANTIGRAVITY_PROVIDER_ID, backupRoot, options)).status).toBe('clean');
+    expect(() => assertNoAmbientNativeInputsSync(wt, ANTIGRAVITY_PROVIDER_ID, options)).toThrow('unreviewed ambient MCP server "mine"');
   });
 
   it('read-only synchronous preflight fence blocks ambient Codex plugins without mutating the worktree (#6004 P1 #4)', () => {

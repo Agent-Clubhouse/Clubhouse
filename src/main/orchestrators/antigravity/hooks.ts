@@ -66,10 +66,6 @@ export function buildAntigravityStatusHook(hookUrl: string): Record<string, unkn
   };
 }
 
-export function antigravityHooksPath(cwd: string): string {
-  return path.join(cwd, ANTIGRAVITY_PATHS.hooks);
-}
-
 /** Whether `file` is a worktree's `.agents/hooks.json`. */
 export function isAntigravityHooksPath(file: string): boolean {
   const resolved = path.resolve(file);

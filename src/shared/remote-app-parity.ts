@@ -6,21 +6,14 @@ import type {
   LogLevel,
   LogRetention,
   LoggingSettings,
-  SoundPackInfo,
   SpawnMode,
   ThemeId,
   UpdateState,
 } from './types';
 import type { AccessLevel } from './agent-access';
 import type { AppUpdateFailureCategory } from './app-update';
-import type {
-  FeedbackConnectResult,
-  FeedbackDisconnectResult,
-  FeedbackHeldClearResult,
-  FeedbackHeldReleaseResult,
-  FeedbackStatus,
-} from './feedback-types';
 import type { UsageSummaryDays } from './usage-summary';
+import { hasAsciiControl } from './ascii-control';
 
 export const APP_LOGGING_SETTINGS_PATH = '/api/v1/app/logging/settings';
 export const APP_LOGGING_NAMESPACES_PATH = '/api/v1/app/logging/namespaces';
@@ -29,11 +22,7 @@ export const APP_ORCHESTRATORS_PATH = '/api/v1/app/orchestrators';
 export const APP_ORCHESTRATORS_HOOK_SERVER_PATH = '/api/v1/app/orchestrators/hook-server';
 export const APP_HEADLESS_SETTINGS_PATH = '/api/v1/app/headless-settings';
 export const APP_DEFAULT_ACCESS_PATH = '/api/v1/app/default-access';
-export const APP_ORCHESTRATION_SETTINGS_PATH = '/api/v1/app/orchestration-settings';
-export const APP_SESSION_SETTINGS_PATH = '/api/v1/app/session-settings';
-export const APP_EXPERIMENTAL_SETTINGS_PATH = '/api/v1/app/experimental-settings';
 export const APP_USAGE_SUMMARY_PATH = '/api/v1/app/usage-summary';
-export const APP_UPDATE_STATUS_PATH = '/api/v1/app/update-status';
 export const APP_FEEDBACK_STATUS_PATH = '/api/v1/app/feedback/status';
 export const APP_FEEDBACK_CONNECT_PATH = '/api/v1/app/feedback/connect';
 export const APP_FEEDBACK_DISCONNECT_PATH = '/api/v1/app/feedback/disconnect';
@@ -55,8 +44,6 @@ export const MAX_LOG_NAMESPACES_RESPONSE = 512;
 export const MAX_LOG_NAMESPACES_RESPONSE_BYTES = 64 * 1024;
 export const MAX_ORCHESTRATOR_ENTRIES = 32;
 export const MAX_PROJECT_OVERRIDES_PATCH = 200;
-export const MAX_SOUND_PACKS_RESPONSE = 128;
-export const MAX_SOUND_PACKS_RESPONSE_BYTES = 128 * 1024;
 export const MAX_AVAILABLE_THEMES_RESPONSE = 256;
 export const MAX_AVAILABLE_THEMES_RESPONSE_BYTES = 64 * 1024;
 export const MAX_FEEDBACK_HELD_TOKEN_LENGTH = 128;
@@ -65,14 +52,6 @@ export const MAX_FEEDBACK_INVITATION_BYTES = 1024;
 export const MAX_FEEDBACK_STORAGE_REASON_LENGTH = 128;
 export const VALID_LOG_RETENTIONS: readonly LogRetention[] = ['low', 'medium', 'high', 'unlimited'];
 export const VALID_LOG_LEVELS: readonly LogLevel[] = ['debug', 'info', 'warn', 'error'];
-
-function hasControlChar(value: string): boolean {
-  for (const ch of value) {
-    const code = ch.charCodeAt(0);
-    if (code < 32 || code === 127) return true;
-  }
-  return false;
-}
 
 export function isValidAppParityRevision(value: unknown): value is string {
   return typeof value === 'string' && REVISION_PATTERN.test(value);
@@ -87,18 +66,7 @@ export function isValidOrchestratorId(value: unknown): value is string {
 }
 
 export function isValidThemeIdInput(value: unknown): value is string {
-  return typeof value === 'string' && value.length > 0 && value.length <= 128 && !hasControlChar(value);
-}
-
-export function isValidSoundPackId(value: unknown): value is string {
-  return typeof value === 'string'
-    && value.length > 0
-    && value.length <= 100
-    && value !== '.'
-    && value !== '..'
-    && !/[\\/]/.test(value)
-    && !value.includes('..')
-    && !hasControlChar(value);
+  return typeof value === 'string' && value.length > 0 && value.length <= 128 && !hasAsciiControl(value);
 }
 
 export function isValidLogRetention(value: unknown): value is LogRetention {
@@ -113,7 +81,7 @@ export function isValidFeedbackHeldToken(value: unknown): value is string {
   return typeof value === 'string'
     && value.length >= 1
     && value.length <= MAX_FEEDBACK_HELD_TOKEN_LENGTH
-    && !hasControlChar(value);
+    && !hasAsciiControl(value);
 }
 
 const utf8Encoder = new TextEncoder();
@@ -123,7 +91,7 @@ export function isValidFeedbackInvitation(value: unknown): value is string {
     && value.trim().length >= 1
     && value.length <= MAX_FEEDBACK_INVITATION_LENGTH
     && utf8Encoder.encode(value).byteLength <= MAX_FEEDBACK_INVITATION_BYTES
-    && !hasControlChar(value);
+    && !hasAsciiControl(value);
 }
 
 export interface RemoteLoggingSettingsResponse {
@@ -210,11 +178,6 @@ export interface RemoteExperimentalSettingsResponse {
   revision: string;
 }
 
-export interface RemoteSoundPacksResponse {
-  packs: SoundPackInfo[];
-  truncated?: true;
-}
-
 export interface RemoteUpdateStatusResponse {
   state: UpdateState;
   currentVersion: string;
@@ -262,38 +225,3 @@ export interface RemoteDefaultAccessRequest {
   expectedRevision: string;
   level: AccessLevel;
 }
-
-export interface RemoteOrchestrationSettingsPatch {
-  expectedRevision: string;
-  globalHelperCap: number;
-  controllerHelperCap?: number;
-}
-
-export interface RemoteSessionSettingsPatch {
-  expectedRevision: string;
-  promptForName?: boolean;
-  projectOverridesById?: Record<string, boolean | null>;
-}
-
-export interface RemoteDeleteSoundPackResponse {
-  deleted: true;
-  packId: string;
-}
-
-export interface RemoteFeedbackConnectRequest {
-  invitation: string;
-}
-
-export interface RemoteFeedbackReleaseHeldRequest {
-  releaseToken: string;
-}
-
-export interface RemoteFeedbackClearHeldRequest {
-  clearToken: string;
-}
-
-export type RemoteFeedbackStatusResponse = FeedbackStatus;
-export type RemoteFeedbackConnectResponse = FeedbackConnectResult;
-export type RemoteFeedbackDisconnectResponse = FeedbackDisconnectResult;
-export type RemoteFeedbackReleaseHeldResponse = FeedbackHeldReleaseResult;
-export type RemoteFeedbackClearHeldResponse = FeedbackHeldClearResult;

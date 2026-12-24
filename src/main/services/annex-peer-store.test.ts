@@ -134,10 +134,8 @@ describe('atomic Annex pairing trust', () => {
     expect(peers.getPeer('offline-machine')?.pairingId).toBe('test-pair');
     expect(peekPeerStoreProblem()).toBeUndefined();
     const reads = vi.mocked(fs.readFileSync).mockClear(); const writes = vi.mocked(fs.writeFileSync).mockClear();
-    const receipts: Array<{ current(): boolean }> = [];
-    expect(peers.capturePeerPairingForDisplay('offline-machine', { receipts }).state).toBe('unavailable');
-    expect(peers.readPeerMetadataForDisplay('offline-machine').state).toBe('ok');
-    expect(receipts[0].current()).toBe(true);
+    expect(peers.peekPeerAlias('offline-machine')).toBe('Offline studio');
+    expect(peers.peekPeerAlias('other-machine')).toBeUndefined();
     expect(reads).not.toHaveBeenCalled(); expect(writes).not.toHaveBeenCalled();
     reads.mockRestore(); writes.mockRestore();
     expect(fs.readFileSync(file)).toEqual(before);
@@ -223,7 +221,6 @@ describe('atomic Annex pairing trust', () => {
     expect(peekPeerStoreProblem()?.code).toBe('unreadable');
     expect(peers.peekStatusPeers()).toBeNull();
     expect(() => peers.addPeer(peer())).toThrow(/unreadable/);
-    expect(() => peers.removeAllPeers()).toThrow(/unreadable/);
     flushPeerObservations(); app.emit('before-quit');
     expect(rename).not.toHaveBeenCalled();
     expect(fs.readFileSync(file, 'utf8')).toBe('[truncated');

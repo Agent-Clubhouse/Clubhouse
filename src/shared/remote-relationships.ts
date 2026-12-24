@@ -1,6 +1,6 @@
 import type { ConnectionSourceKind } from './connection-sources';
 import { CONNECTION_SWITCHES } from './connection-grants';
-import { isRecord } from './records';
+import { isRecord, onlyKeys } from './records';
 
 /** Human management of ordinary agents on the selected host; never an agent grant. */
 export const REMOTE_RELATIONSHIP_CAPABILITY = 'relationship-controls';
@@ -34,32 +34,31 @@ export type RelationshipOutcome =
   | { state: 'unknown' };
 
 const id = (v: unknown): v is string => typeof v === 'string' && v.length > 0 && v.length <= 200 && !v.includes('@') && !v.includes('\0');
-const keys = (v: Record<string, unknown>, allowed: string[]) => Object.keys(v).every(k => allowed.includes(k));
 const allow = (v: unknown): v is string[] => Array.isArray(v) && v.length <= CONNECTION_SWITCHES.length
   && v.every(t => typeof t === 'string' && CONNECTION_SWITCHES.some(s => s.tool === t)) && new Set(v).size === v.length;
 
 export function parseRelationshipSelection(value: unknown): RelationshipSelection {
-  if (!isRecord(value) || !keys(value, ['projectId', 'agentId']) || !id(value.projectId) || !id(value.agentId)) throw new Error('invalid_relationship_selection');
+  if (!isRecord(value) || !onlyKeys(value, ['projectId', 'agentId']) || !id(value.projectId) || !id(value.agentId)) throw new Error('invalid_relationship_selection');
   return { projectId: value.projectId, agentId: value.agentId };
 }
 export function parseRelationshipAction(value: unknown): RelationshipAction {
   if (!isRecord(value)) throw new Error('invalid_relationship_action');
-  if (value.kind === 'connect' && keys(value, ['kind', 'targetId', 'twoWay', 'allow', 'allowBack'])
+  if (value.kind === 'connect' && onlyKeys(value, ['kind', 'targetId', 'twoWay', 'allow', 'allowBack'])
     && id(value.targetId) && typeof value.twoWay === 'boolean' && allow(value.allow) && allow(value.allowBack)
     && (value.twoWay || value.allowBack.length === 0)) {
     return { kind: 'connect', targetId: value.targetId, twoWay: value.twoWay, allow: [...value.allow], allowBack: [...value.allowBack] };
   }
-  if (value.kind === 'set-tools' && keys(value, ['kind', 'fromId', 'toId', 'allow']) && id(value.fromId) && id(value.toId) && allow(value.allow)) {
+  if (value.kind === 'set-tools' && onlyKeys(value, ['kind', 'fromId', 'toId', 'allow']) && id(value.fromId) && id(value.toId) && allow(value.allow)) {
     return { kind: 'set-tools', fromId: value.fromId, toId: value.toId, allow: [...value.allow] };
   }
-  if (value.kind === 'remove-source' && keys(value, ['kind', 'fromId', 'toId', 'source']) && id(value.fromId) && id(value.toId)
+  if (value.kind === 'remove-source' && onlyKeys(value, ['kind', 'fromId', 'toId', 'source']) && id(value.fromId) && id(value.toId)
     && (value.source === 'card_link' || value.source === 'user_link')) {
     return { kind: 'remove-source', fromId: value.fromId, toId: value.toId, source: value.source };
   }
   throw new Error('invalid_relationship_action');
 }
 export function parseRelationshipAdmission(value: unknown): RelationshipAdmission {
-  if (!isRecord(value) || !keys(value, ['version', 'epoch', 'id', 'expiresAt', 'token']) || value.version !== 1 || !id(value.epoch) || !id(value.id)
+  if (!isRecord(value) || !onlyKeys(value, ['version', 'epoch', 'id', 'expiresAt', 'token']) || value.version !== 1 || !id(value.epoch) || !id(value.id)
     || !Number.isSafeInteger(value.expiresAt) || typeof value.token !== 'string' || !value.token || value.token.length > 8192) throw new Error('invalid_relationship_admission');
   return { version: 1, epoch: value.epoch, id: value.id, expiresAt: value.expiresAt as number, token: value.token };
 }

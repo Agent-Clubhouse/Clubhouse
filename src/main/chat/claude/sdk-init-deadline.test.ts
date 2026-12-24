@@ -38,44 +38,6 @@ afterEach(() => {
   clearDriverHealth();
 });
 
-describe('Claude SDK session persistence (#5456)', () => {
-  it.each([
-    { persistSession: false, forwarded: true },
-    { persistSession: true, forwarded: false },
-    { persistSession: undefined, forwarded: false },
-  ])('persistSession $persistSession: sent to the SDK only when false', async ({ persistSession, forwarded }) => {
-    const q = fakeQuery(healthy);
-    const query = vi.fn((_args: { options: Record<string, unknown> }) => q);
-    const transport = new ClaudeSdkTransport({ ...OPTS, persistSession }, async () => ({ query: query as unknown as (a: unknown) => Query }));
-    await transport.start();
-    const { options } = query.mock.calls[0][0];
-    if (forwarded) expect(options.persistSession).toBe(false);
-    else expect(options).not.toHaveProperty('persistSession');
-    // close() waits for the event stream on a timer this file fakes, so end it first.
-    q.close();
-    await transport.close();
-  });
-});
-
-describe('Claude SDK continue latest session (#5456)', () => {
-  it.each([
-    { continueLatest: true, resume: undefined, forwarded: true },
-    { continueLatest: true, resume: 'native-1', forwarded: false },
-    { continueLatest: false, resume: undefined, forwarded: false },
-    { continueLatest: undefined, resume: undefined, forwarded: false },
-  ])('continueLatest $continueLatest with resume $resume: continue sent is $forwarded', async ({ continueLatest, resume, forwarded }) => {
-    const q = fakeQuery(healthy);
-    const query = vi.fn((_args: { options: Record<string, unknown> }) => q);
-    const transport = new ClaudeSdkTransport({ ...OPTS, continueLatest, resume }, async () => ({ query: query as unknown as (a: unknown) => Query }));
-    await transport.start();
-    const { options } = query.mock.calls[0][0];
-    if (forwarded) expect(options.continue).toBe(true);
-    else expect(options).not.toHaveProperty('continue');
-    q.close();
-    await transport.close();
-  });
-});
-
 describe('Claude SDK initialization deadline', () => {
   it('scrubs planted turn/system prompts from SDK stream errors (#1919)', async () => {
     const prompt = 'SDK-STREAM-PRIVATE-TURN-1919';
@@ -158,8 +120,8 @@ describe('Claude SDK initialization deadline', () => {
 
   it('fails the driver probe with a classified timeout, closing the transport', async () => {
     const q = fakeQuery(never);
-    const driver = new ClaudeChatDriver('claude_agent_sdk', {
-      createTransport: (_id, opts) => new ClaudeSdkTransport(opts, loaderFor([q])),
+    const driver = new ClaudeChatDriver({
+      createTransport: (opts) => new ClaudeSdkTransport(opts, loaderFor([q])),
     });
     const probe = driver.probe('/fake/claude');
     await vi.advanceTimersByTimeAsync(SDK_INIT_TIMEOUT_MS);
@@ -171,8 +133,8 @@ describe('Claude SDK initialization deadline', () => {
     const stalled = fakeQuery(never);
     const ok = fakeQuery(healthy);
     const queries = [stalled, ok];
-    const driver = new ClaudeChatDriver('claude_agent_sdk', {
-      createTransport: (_id, opts) => new ClaudeSdkTransport(opts, loaderFor(queries)),
+    const driver = new ClaudeChatDriver({
+      createTransport: (opts) => new ClaudeSdkTransport(opts, loaderFor(queries)),
     });
     // A real file, so a successful probe would be cached: the failure must not be.
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'clubhouse-sdk-deadline-'));
@@ -195,7 +157,7 @@ describe('Claude SDK initialization deadline', () => {
 
   it('bounds a driver probe that never settles at all, for every shared caller', async () => {
     let calls = 0;
-    const driver = new ClaudeChatDriver('claude_agent_sdk');
+    const driver = new ClaudeChatDriver();
     driver.probe = () => { calls++; return never(); };
     const burst = Array.from({ length: 3 }, () => probeDriver(driver, '/fake/claude'));
     await vi.advanceTimersByTimeAsync(PROBE_DEADLINE_MS);

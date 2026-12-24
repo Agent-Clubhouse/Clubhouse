@@ -4,7 +4,6 @@ import {
   canonicalJsonText,
   decodeSessionConfigBuffer,
   filterSessionConfigSide,
-  hasClubhouseSessionConfig,
   isEmptySessionConfigSkeleton,
   isSessionConfigPath,
   normalizeSessionConfigPath,
@@ -54,7 +53,7 @@ describe('clubhouse-session-config', () => {
     expect(isSessionConfigPath('my.mcp.json')).toBe(false);
   });
 
-  it('identifies session-bound config via boolean check without touching pure user files', () => {
+  it('omits a config that is all session-bound, and leaves a person\'s own alone', () => {
     const appGenerated = JSON.stringify({
       mcpServers: {
         clubhouse: {
@@ -73,9 +72,7 @@ describe('clubhouse-session-config', () => {
       },
     });
 
-    expect(hasClubhouseSessionConfig('.mcp.json', appGenerated)).toBe(true);
     expect(sanitizeSessionConfig('.mcp.json', appGenerated)).toEqual({ kind: 'omit' });
-    expect(hasClubhouseSessionConfig('.mcp.json', userOnly)).toBe(false);
     expect(sanitizeSessionConfig('.mcp.json', userOnly)).toEqual({ kind: 'unchanged' });
   });
 

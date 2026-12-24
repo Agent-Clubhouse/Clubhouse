@@ -2,9 +2,8 @@ import { useEffect, useRef, useState } from 'react';
 import type { Agent } from '../../../shared/types';
 import { isAgentLaunchCatalogView, type AgentLaunchCatalogTarget, type AgentLaunchCatalogView } from '../../../shared/remote-agent-launch-catalog';
 import { Button } from '../../components/Button';
-import { useAnnexClientStore } from '../../stores/annexClientStore';
-import { parseNamespacedId } from '../../stores/remoteProjectStore';
-import { useRemoteHumanLifetime, remoteHumanLifetime } from '../actions/remoteHumanLifetime';
+import { useRemoteAgentHost } from './RemoteFileEditor';
+import { remoteHumanLifetime } from '../actions/remoteHumanLifetime';
 const readCatalog = (host: string, target: AgentLaunchCatalogTarget) => window.clubhouse.annexClient.agentLaunchCatalogRead(host, target);
 const stillHere = () => true;
 export function AgentLaunchCatalogField({ host, target, generation, connected, current = stillHere, read = readCatalog }: {
@@ -51,9 +50,8 @@ export function AgentLaunchCatalogField({ host, target, generation, connected, c
   </section>;
 }
 export function RemoteAgentLaunchCatalog({ agent }: { agent: Agent }) {
-  const address = parseNamespacedId(agent.id), project = parseNamespacedId(agent.projectId), host = address?.satelliteId ?? '';
-  const human = useRemoteHumanLifetime(host), selected = useAnnexClientStore(state => state.satellites.find(s => s.fingerprint === host));
-  if (!address || !project || project.satelliteId !== host || agent.kind !== 'durable') return null;
-  return <AgentLaunchCatalogField host={host} target={{ projectId: project.agentId, agentId: address.agentId }} generation={human}
-    connected={selected?.state === 'connected' && !selected.needsPairing} current={() => remoteHumanLifetime(host) === human} />;
+  const found = useRemoteAgentHost(agent);
+  if (!found || agent.kind !== 'durable') return null;
+  const { host, target, human, connected } = found;
+  return <AgentLaunchCatalogField host={host} target={target} generation={human} connected={connected} current={() => remoteHumanLifetime(host) === human} />;
 }

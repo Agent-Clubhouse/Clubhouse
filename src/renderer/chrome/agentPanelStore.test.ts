@@ -42,9 +42,9 @@ describe('agent panel preferences', () => {
   });
   it('shows dots only for surfaces not showing, clearing one when it opens', () => {
     const store = useAgentPanelStore.getState();
-    store.markChanged(scope, 'changes');
+    store.agentEdited(scope, 'edited.ts', []);
     expect(loadAgentPanels()[panelScopeKey(scope)].changed.changes).toBe(true);
-    store.toggle(scope, 'changes'); store.markChanged(scope, 'changes');
+    store.toggle(scope, 'changes'); store.agentEdited(scope, 'edited.ts', []);
     expect(loadAgentPanels()[panelScopeKey(scope)].changed.changes).toBe(false);
   });
   it('handles corrupt storage and invalid active tabs without deleting source data', () => {
@@ -125,8 +125,7 @@ describe('first Terminal and Browser tab', () => {
   const tabs = (surface: 'terminal' | 'browser') => useAgentPanelStore.getState().panels[panelScopeKey(local)]?.innerTabs[surface]?.tabs;
   it.each([['terminal', 'Terminal 1'], ['browser', 'Browser 1']] as const)('creates one %s tab when the panel opens, not while closed', (surface, title) => {
     const store = useAgentPanelStore.getState();
-    store.update(local, { surface });
-    store.markChanged(local, surface);
+    store.update(local, { surface, changed: { [surface]: true } });
     expect(tabs(surface)).toBeUndefined();
     store.toggle(local);
     expect(tabs(surface)?.map(tab => tab.title)).toEqual([title]);

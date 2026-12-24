@@ -1,15 +1,9 @@
 import { describe, it, expect } from 'vitest';
 import {
   PLUGIN_PROTOCOL_SCHEME,
-  PLUGIN_SANDBOX_PROTOCOL_SCHEME,
   PLUGIN_PROTOCOL_HOST,
   buildPluginModuleUrl,
   parsePluginModuleUrl,
-  buildPluginSandboxOrigin,
-  buildPluginSandboxRuntimeUrl,
-  buildPluginSandboxModuleUrl,
-  parsePluginSandboxModuleUrl,
-  isPluginSandboxUrl,
 } from './plugin-protocol-url';
 
 describe('plugin-protocol-url', () => {
@@ -81,41 +75,7 @@ describe('plugin-protocol-url', () => {
 
     it('exposes stable scheme/host constants', () => {
       expect(PLUGIN_PROTOCOL_SCHEME).toBe('clubhouse-plugin');
-      expect(PLUGIN_SANDBOX_PROTOCOL_SCHEME).toBe('clubhouse-plugin-sandbox');
       expect(PLUGIN_PROTOCOL_HOST).toBe('plugin');
-    });
-  });
-
-  describe('clubhouse-plugin-sandbox: URL helpers (#4939 step 4)', () => {
-    it('builds and parses opaque-host module URLs and propagates version across relative imports', () => {
-      expect(buildPluginSandboxOrigin('p-abc123')).toBe('clubhouse-plugin-sandbox://p-abc123');
-      expect(buildPluginSandboxRuntimeUrl('p-abc123')).toBe('clubhouse-plugin-sandbox://p-abc123/runtime.html');
-
-      const entry = buildPluginSandboxModuleUrl('p-abc123', './dist\\main.js', 77);
-      expect(entry).toBe('clubhouse-plugin-sandbox://p-abc123/v77/dist/main.js');
-      expect(parsePluginSandboxModuleUrl(entry)).toEqual({
-        opaqueHost: 'p-abc123',
-        version: '77',
-        relativePath: 'dist/main.js',
-      });
-
-      const sibling = new URL('./lib/nested.js', entry).href;
-      expect(parsePluginSandboxModuleUrl(sibling)).toEqual({
-        opaqueHost: 'p-abc123',
-        version: '77',
-        relativePath: 'dist/lib/nested.js',
-      });
-    });
-
-    it('rejects malformed hosts, traversal segments, and non-sandbox schemes', () => {
-      expect(() => buildPluginSandboxOrigin('BAD_HOST')).toThrow();
-      expect(parsePluginSandboxModuleUrl('clubhouse-plugin://plugin/v1/dist/main.js')).toBeNull();
-      expect(parsePluginSandboxModuleUrl('clubhouse-plugin-sandbox://p-abc123/runtime.html')).toBeNull();
-      expect(parsePluginSandboxModuleUrl('clubhouse-plugin-sandbox://p-abc123/v1/%2e%2e/secret.js')).toBeNull();
-      expect(parsePluginSandboxModuleUrl('clubhouse-plugin-sandbox://p-abc123/v1/a%5cb.js')).toBeNull();
-      expect(isPluginSandboxUrl('clubhouse-plugin-sandbox://p-abc123/runtime.html')).toBe(true);
-      expect(isPluginSandboxUrl('blob:clubhouse-plugin-sandbox://p-abc123/uuid')).toBe(true);
-      expect(isPluginSandboxUrl('file:///index.html')).toBe(false);
     });
   });
 });

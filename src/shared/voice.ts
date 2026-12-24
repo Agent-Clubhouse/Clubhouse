@@ -9,6 +9,7 @@
  * main) is separate from the Dispatcher that thinks. Everything a person is
  * told about the backend comes from its descriptor (VoiceBackendInfo).
  */
+import { closedRecord, exactRecord, isString, matching, optional, text, whole, type Checked } from './shapes';
 
 /**
  * Voice in Settings > Dispatcher (graduated for v1.0): kept in
@@ -89,28 +90,6 @@ export interface VoiceKeyStatus {
   keySource: VoiceKeySource;
 }
 
-export function isVoiceKeySource(value: unknown): value is VoiceKeySource {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
-  const v = value as Record<string, unknown>;
-  if (Object.keys(v).length !== 2) return false;
-  if (v.source === 'env') {
-    return typeof v.name === 'string' && /^[A-Z][A-Z0-9_]{0,63}$/.test(v.name);
-  }
-  if (v.source === 'entra') {
-    return typeof v.command === 'string' && v.command.length > 0 && v.command.length <= 128;
-  }
-  return false;
-}
-
-export function isVoiceKeyStatus(value: unknown): value is VoiceKeyStatus {
-  if (!value || typeof value !== 'object') return false;
-  const v = value as Record<string, unknown>;
-  return Object.keys(v).length === 3
-    && typeof v.enabled === 'boolean'
-    && (v.key === 'found' || v.key === 'missing')
-    && isVoiceKeySource(v.keySource);
-}
-
 /**
  * What the person is told about a voice backend, and what the usage estimate
  * prices it at. Backend-specific words and numbers live in a descriptor only;
@@ -156,36 +135,11 @@ export interface VoiceBackendInfo {
    */
   delegationInstruction: string;
   /**
-   * The backend can be made to speak with no delegation open (its sessions
-   * have announce()). Without it, news waits and is said before the next
-   * answer.
-   */
-  supportsAnnounce: boolean;
-  /**
    * The backend can be asked to speak first once, right after a session starts
    * (its sessions have promptStart()). Used for the call greeting and Test
    * this voice. Omitted or false sends nothing.
    */
   supportsOpeningPrompt?: boolean;
-  /**
-   * Phase 3 (#5640): the backend can take another Dispatcher's finished words
-   * mid-call as background (its sessions have relayContext()). Omitted or
-   * false: a group call with it never offers the relay.
-   */
-  supportsRelay?: boolean;
-  /**
-   * #5640 D2 hand-off (voice-group-v1 §21): the backend can take the fixed
-   * offer-the-floor cue mid-call as session instructions (its sessions have
-   * cueContext()). Omitted or false: this computer never advertises
-   * `offerFloor`, and a group call with it never offers the floor.
-   */
-  supportsCue?: boolean;
-  /**
-   * Main can stop the voice mid-sentence when the person talks over it (its
-   * sessions have cancelSpeech()). Without it, the bridge still holds back
-   * its own lines, but what the backend already took is spoken.
-   */
-  supportsCancelSpeech: boolean;
   /**
    * Whether spoken voice approvals (ConsentArbiter) are allowed for this backend.
    * Fail closed: omitted or false keeps spoken approvals off.
@@ -271,20 +225,8 @@ export const GPT_LIVE_DESCRIPTOR: GptLiveDescriptor = Object.freeze({
   pricingSource: 'https://openai.com/api/pricing/ (GPT-Live, read 2026-12-07)',
   standbyAfterS: 60,
   delegationInstruction: 'For anything about their projects, agents or work, delegate to the client, then speak what comes back briefly, as your own answer.',
-  // GPT-Live documents no way to speak with no delegation open (live-delegation and
-  // live-conversations guides, read 2026-12-07).
-  supportsAnnounce: false,
   // `session.instructions.append` with `delegation_id: null` (gpt-live-backend.ts).
   supportsOpeningPrompt: true,
-  // Phase 3: the same `session.instructions.append`, fenced as background (group-instructions.ts).
-  supportsRelay: true,
-  // §21: the offer-the-floor cue, the same `session.instructions.append` (group-instructions.ts).
-  supportsCue: true,
-  // GPT-Live has no client event that stops speech in progress. Its docs put
-  // playback control at the client ("control playback at the client or media
-  // relay": voice-server-controls guide, read 2026-12-07), and here audio
-  // plays in the renderer, not main.
-  supportsCancelSpeech: false,
   supportsVoiceApprovals: true,
   requiresDataChannel: false,
 });
@@ -394,17 +336,20 @@ export function normalizeAzureVoiceEndpoint(raw: string): string | null {
   return host ? `https://${host}` : null;
 }
 
+const isProviderToken = matching(/^[a-z0-9_-]{1,64}$/);
+
 /**
  * Consent binding for provider-aware disclosure v3. No secrets ever appear here:
  * only provider id, disclosure version, notice text hash, validated host, and opaque session id.
  */
-export interface VoiceDisclosureBinding {
-  provider: string;
-  version: number;
-  noticeHash: string;
-  intendedHost: string;
-  session: string;
-}
+export const isVoiceDisclosureBinding = exactRecord({
+  provider: isProviderToken,
+  version: whole(1, Infinity),
+  noticeHash: matching(/^[a-f0-9]{16,128}$/),
+  intendedHost: matching(/^[a-z0-9.-]{1,253}$/),
+  session: matching(/^[a-zA-Z0-9_-]{8,128}$/),
+});
+export type VoiceDisclosureBinding = Checked<typeof isVoiceDisclosureBinding>;
 
 /** Full provider-aware disclosure prompt sent from main to the host window. */
 export interface VoiceDisclosurePrompt extends VoiceDisclosureBinding {
@@ -416,26 +361,11 @@ export interface VoiceDisclosurePrompt extends VoiceDisclosureBinding {
   needsConfig?: boolean;
 }
 
-const DISCLOSURE_HASH_RE = /^[a-f0-9]{16,128}$/;
-const DISCLOSURE_HOST_RE = /^[a-z0-9.-]{1,253}$/;
-const DISCLOSURE_SESSION_RE = /^[a-zA-Z0-9_-]{8,128}$/;
-
-export function isVoiceDisclosureBinding(value: unknown): value is VoiceDisclosureBinding {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
-  const v = value as Record<string, unknown>;
-  const keys = Object.keys(v);
-  return keys.length === 5
-    && typeof v.provider === 'string' && PROVIDER_TOKEN.test(v.provider)
-    && typeof v.version === 'number' && Number.isInteger(v.version) && v.version > 0
-    && typeof v.noticeHash === 'string' && DISCLOSURE_HASH_RE.test(v.noticeHash)
-    && typeof v.intendedHost === 'string' && DISCLOSURE_HOST_RE.test(v.intendedHost)
-    && typeof v.session === 'string' && DISCLOSURE_SESSION_RE.test(v.session);
-}
-
 /**
- * The disclosure line while Spoken approvals is on. One context serves every call
- * from this computer (a group call checks the same acceptance), so it says where
- * spoken approvals apply: only a call with your Dispatcher from this computer.
+ * The disclosure line while Spoken approvals is on. It says where spoken approvals
+ * apply: only a call with your Dispatcher from this computer. It still names group
+ * calls, which were removed: an acceptance is of this exact text, so any change
+ * asks everyone who turned Spoken approvals on to accept again.
  */
 export const SPOKEN_APPROVALS_ON_DISCLOSURE = "Spoken approvals are on for one-to-one calls with your Dispatcher from this computer: a clear yes on the call picks the waiting permission request's allow-once option, after the operation and its target are read back to you with a check code. The yes is tied to the whole request, including parts that aren't read out. It adds no new authority beyond the option it picks: an option that covers the rest of a turn says so, and one answer can allow more than one operation. A misheard word, another voice in the room or echo from your speakers can count as a yes. Group calls and calls from paired devices never answer approvals. Anything that can't be read back waits for a tap in Clubhouse.";
 
@@ -455,6 +385,15 @@ export interface VoiceDisclosureNoticeInput {
   /** The host's Spoken approvals setting (VOICE_SPOKEN_APPROVALS_FLAG). Missing reads as off. */
   spokenApprovals?: boolean;
   pairedDevicesUnavailable?: boolean;
+}
+
+/** A provider's notice inputs, from what its backend says of itself. */
+export function voiceNoticeInput(info: VoiceBackendInfo, intendedHost: string): VoiceDisclosureNoticeInput {
+  const { label, audioRecipient, keySource, pricingMode, activePerMin, standbyPerMin, standbyAfterS, supportsVoiceApprovals } = info;
+  return {
+    provider: info.id, label, providerOwner: info.provider, audioRecipient, intendedHost, keySource,
+    pricingMode, activePerMin, standbyPerMin, standbyAfterS, supportsVoiceApprovals,
+  };
 }
 
 /** Deterministic provider-aware disclosure bullets, shared by main (hashing) and renderer (display). */
@@ -514,38 +453,19 @@ export interface VoiceMicStatus {
 export const VOICE_DATA_PORT_MAX_FRAME_BYTES = 1024 * 1024;
 
 /** Strict format for a per-call data-port id allocated by main. */
-const VOICE_DATA_PORT_ID_RE = /^vdp_[a-f0-9]{16,64}$/;
-
-export function isVoiceDataPortId(value: unknown): value is string {
-  return typeof value === 'string' && VOICE_DATA_PORT_ID_RE.test(value);
-}
+export const isVoiceDataPortId = matching(/^vdp_[a-f0-9]{16,64}$/);
 
 /** Main → renderer frame on a per-call data port. */
-export interface VoiceDataPortSendPayload {
-  portId: string;
-  seq: number;
-  frame: string;
-}
+export const isVoiceDataPortSendPayload = exactRecord({
+  portId: isVoiceDataPortId,
+  seq: whole(0, Infinity),
+  frame: text(VOICE_DATA_PORT_MAX_FRAME_BYTES),
+});
+export type VoiceDataPortSendPayload = Checked<typeof isVoiceDataPortSendPayload>;
 
 /** Main ↔ renderer teardown notice for a per-call data port. */
-export interface VoiceDataPortClosePayload {
-  portId: string;
-}
-
-export function isVoiceDataPortSendPayload(value: unknown): value is VoiceDataPortSendPayload {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
-  const v = value as Record<string, unknown>;
-  return Object.keys(v).length === 3
-    && isVoiceDataPortId(v.portId)
-    && typeof v.seq === 'number' && Number.isInteger(v.seq) && v.seq >= 0
-    && typeof v.frame === 'string' && v.frame.length <= VOICE_DATA_PORT_MAX_FRAME_BYTES;
-}
-
-export function isVoiceDataPortClosePayload(value: unknown): value is VoiceDataPortClosePayload {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
-  const v = value as Record<string, unknown>;
-  return Object.keys(v).length === 1 && isVoiceDataPortId(v.portId);
-}
+export const isVoiceDataPortClosePayload = exactRecord({ portId: isVoiceDataPortId });
+export type VoiceDataPortClosePayload = Checked<typeof isVoiceDataPortClosePayload>;
 
 /** What voice:prepare answers: the window may now ask for the microphone once, or why not. */
 export type VoicePrepareResult =
@@ -608,25 +528,8 @@ export interface VoiceSessionEnded {
 }
 
 /** Sent to the window that started a session when a voice-initiated hang-up begins its goodbye. */
-export interface VoiceSessionEnding {
-  sessionId: string;
-}
-
-const isString = (v: unknown): v is string => typeof v === 'string';
-
-export function isVoiceSessionEnding(value: unknown): value is VoiceSessionEnding {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
-  const v = value as Record<string, unknown>;
-  return Object.keys(v).length === 1 && isString(v.sessionId) && v.sessionId.length > 0;
-}
-
-export function isVoiceStartResult(value: unknown): value is VoiceStartResult {
-  if (!value || typeof value !== 'object') return false;
-  const v = value as Record<string, unknown>;
-  if (v.ok === true) return Object.keys(v).length === 3 && isString(v.sessionId) && isString(v.answerSdp);
-  return v.ok === false && Object.keys(v).length === 3 && isString(v.message)
-    && (VOICE_START_ERROR_CODES as readonly unknown[]).includes(v.code);
-}
+export const isVoiceSessionEnding = exactRecord({ sessionId: text(Infinity, 1) });
+export type VoiceSessionEnding = Checked<typeof isVoiceSessionEnding>;
 
 /** Whether a live call is talking or waiting quietly in the backend's cheaper standby. */
 export const VOICE_MODES = ['active', 'standby'] as const;
@@ -725,17 +628,16 @@ export interface VoiceSettingsState {
 }
 
 /** A change to the saved choice: a provider, and optionally that provider's voice. */
-export interface VoiceChoiceUpdate {
-  provider: string;
-  voice?: string;
-}
+export const isVoiceChoiceUpdate = closedRecord({ provider: isProviderToken, voice: optional(matching(/^[A-Za-z0-9_:-]{1,64}$/)) });
+export type VoiceChoiceUpdate = Checked<typeof isVoiceChoiceUpdate>;
 
 /** Non-secret Azure Voice Live settings update (resource endpoint and optional tenant ID; never a key or token). */
-export interface VoiceAzureConfigUpdate {
-  endpoint: string;
+export const isVoiceAzureConfigUpdate = closedRecord({
+  endpoint: text(256),
   /** '' clears the saved tenant; omitted leaves it as it is. */
-  tenantId?: string;
-}
+  tenantId: optional(text(64)),
+});
+export type VoiceAzureConfigUpdate = Checked<typeof isVoiceAzureConfigUpdate>;
 
 const AZURE_TENANT_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
@@ -744,26 +646,6 @@ export function normalizeAzureTenantId(raw: unknown): string | null {
   if (typeof raw !== 'string') return null;
   const value = raw.trim().toLowerCase();
   return value === '' || AZURE_TENANT_ID_RE.test(value) ? value : null;
-}
-
-const PROVIDER_TOKEN = /^[a-z0-9_-]{1,64}$/;
-const VOICE_TOKEN = /^[A-Za-z0-9_:-]{1,64}$/;
-
-export function isVoiceChoiceUpdate(value: unknown): value is VoiceChoiceUpdate {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
-  const v = value as Record<string, unknown>;
-  const keys = Object.keys(v);
-  return keys.every((k) => k === 'provider' || k === 'voice')
-    && typeof v.provider === 'string' && PROVIDER_TOKEN.test(v.provider)
-    && (v.voice === undefined || (typeof v.voice === 'string' && VOICE_TOKEN.test(v.voice)));
-}
-
-export function isVoiceAzureConfigUpdate(value: unknown): value is VoiceAzureConfigUpdate {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
-  const v = value as Record<string, unknown>;
-  return Object.keys(v).every((k) => k === 'endpoint' || k === 'tenantId')
-    && typeof v.endpoint === 'string' && v.endpoint.length <= 256
-    && (v.tenantId === undefined || (typeof v.tenantId === 'string' && v.tenantId.length <= 64));
 }
 
 /** The longest a voice sample plays: main ends its session by then. */

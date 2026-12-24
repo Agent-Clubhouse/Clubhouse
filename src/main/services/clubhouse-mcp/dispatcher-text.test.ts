@@ -8,7 +8,6 @@ vi.mock('../dispatcher/dispatcher-settings', async (original) => ({
 vi.mock('./mcp-call-gate', async (original) => ({ ...await original<typeof import('./mcp-call-gate')>(), mcpCallAccess: () => 'open' }));
 
 import { getScopedToolList, setDispatcherConnectionCheck, _resetForTesting } from './tool-registry';
-import { mcpAdapter } from './mcp-adapter';
 import { CONNECTION_SWITCHES } from '../../../shared/connection-grants';
 import { registerClubhouseMcpTools } from './tools/register-all';
 import { setMcpCaller, _resetMcpCallGateForTesting } from './mcp-call-gate';
@@ -72,7 +71,6 @@ function tools(agentId: string): McpToolDefinition[] {
 
 beforeEach(() => {
   _resetForTesting();
-  mcpAdapter._resetForTesting();
   _resetMcpCallGateForTesting();
   _resetDispatcherGateForTesting();
   registerClubhouseMcpTools();
@@ -183,7 +181,7 @@ describe('what connected agents are told, under the name the user gave it (#3053
 
 describe('the Dispatcher\'s tool descriptions', () => {
   /** The tools written for the Dispatcher's two agents and the agents connected to it. */
-  const DISPATCHER_TOOLS = ['list_agents', 'inspect_helper', 'start_work', 'voice_call_context', 'voice_offer_floor', 'read_memory', 'write_memory', 'list_abilities', 'search_memory', 'tell_user', 'subscribe', 'update_my_card', 'read_provider_usage'];
+  const DISPATCHER_TOOLS = ['list_agents', 'inspect_helper', 'start_work', 'voice_call_context', 'read_memory', 'write_memory', 'list_abilities', 'search_memory', 'tell_user', 'subscribe', 'update_my_card', 'read_provider_usage'];
   const DESCRIPTION_BUDGET = 600;
   const ARGUMENT_BUDGET = 200;
 

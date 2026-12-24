@@ -3,6 +3,7 @@ import type { CanvasView, CanvasViewAttention, Viewport, Size } from './canvas-t
 import {
   computeMinimapBounds,
   canvasToMinimap,
+  fitToMinimap,
   viewportToCanvasRect,
   minimapToCanvas,
   centerViewportOn,
@@ -13,6 +14,8 @@ import {
 } from './canvas-minimap';
 import type { PluginCanvasView } from './canvas-types';
 import { CANVAS_Z } from './canvas-chrome';
+import { AnchorIcon } from './canvas-buttons';
+import { trackWindowDrag } from '../../../utils/window-drag';
 
 // ── Types ────────────────────────────────────────────────────────────
 
@@ -30,86 +33,62 @@ interface CanvasMinimapProps {
 
 // ── Tiny SVG icons for minimap view type badges ─────────────────────
 
-function AgentIcon() {
-  return (
+function BadgeIcon({ view }: { view: CanvasView }) {
+  const shape = badgeShape(view);
+  return shape && (
     <svg width="8" height="8" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
+      {BADGE_SHAPES[shape]}
+    </svg>
+  );
+}
+
+const BADGE_SHAPES = {
+  agent: (
+    <>
       <rect x="3" y="11" width="18" height="10" rx="2" />
       <circle cx="12" cy="5" r="4" />
-    </svg>
-  );
-}
-
-function AnchorIcon() {
-  return (
-    <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
-      <circle cx="12" cy="5" r="3" />
-      <line x1="12" y1="8" x2="12" y2="22" />
-      <path d="M5 12H2a10 10 0 0 0 20 0h-3" />
-    </svg>
-  );
-}
-
-function FileIcon() {
-  return (
-    <svg width="8" height="8" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
+    </>
+  ),
+  file: (
+    <>
       <path d="M14 2H6a2 2 0 00-2 2v16a2 2 0 002 2h12a2 2 0 002-2V8z" />
       <polyline points="14 2 14 8 20 8" />
-    </svg>
-  );
-}
-
-function TerminalIcon() {
-  return (
-    <svg width="8" height="8" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
+    </>
+  ),
+  terminal: (
+    <>
       <polyline points="4 17 10 11 4 5" />
       <line x1="12" y1="19" x2="20" y2="19" />
-    </svg>
-  );
-}
-
-function BrowserIcon() {
-  return (
-    <svg width="8" height="8" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
+    </>
+  ),
+  browser: (
+    <>
       <circle cx="12" cy="12" r="10" />
       <line x1="2" y1="12" x2="22" y2="12" />
       <path d="M12 2a15.3 15.3 0 014 10 15.3 15.3 0 01-4 10 15.3 15.3 0 01-4-10 15.3 15.3 0 014-10z" />
-    </svg>
-  );
-}
-
-function GitIcon() {
-  return (
-    <svg width="8" height="8" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
+    </>
+  ),
+  git: (
+    <>
       <circle cx="12" cy="18" r="3" />
       <circle cx="6" cy="6" r="3" />
       <circle cx="18" cy="6" r="3" />
       <path d="M18 9a9 9 0 01-9 9" />
       <path d="M6 9v3a3 3 0 003 3h6" />
-    </svg>
-  );
-}
+    </>
+  ),
+  plugin: <rect x="4" y="4" width="16" height="16" rx="2" />,
+};
 
-function PluginIcon() {
-  return (
-    <svg width="8" height="8" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
-      <rect x="4" y="4" width="16" height="16" rx="2" />
-    </svg>
-  );
-}
-
-function viewIcon(view: CanvasView): React.ReactNode {
-  if (view.type === 'anchor') return <AnchorIcon />;
-  if (view.type === 'agent') return <AgentIcon />;
-  if (view.type === 'plugin') {
-    const pv = view as PluginCanvasView;
-    const wt = pv.pluginWidgetType;
-    if (wt.includes('file')) return <FileIcon />;
-    if (wt.includes('terminal') || wt.includes('shell')) return <TerminalIcon />;
-    if (wt.includes('browser') || wt.includes('webview')) return <BrowserIcon />;
-    if (wt.includes('git')) return <GitIcon />;
-    return <PluginIcon />;
-  }
-  return null;
+function badgeShape(view: CanvasView): keyof typeof BADGE_SHAPES | null {
+  if (view.type === 'agent') return 'agent';
+  if (view.type !== 'plugin') return null;
+  const wt = (view as PluginCanvasView).pluginWidgetType;
+  if (wt.includes('file')) return 'file';
+  if (wt.includes('terminal') || wt.includes('shell')) return 'terminal';
+  if (wt.includes('browser') || wt.includes('webview')) return 'browser';
+  if (wt.includes('git')) return 'git';
+  return 'plugin';
 }
 
 // ── Component ────────────────────────────────────────────────────────
@@ -220,30 +199,18 @@ export function CanvasMinimap({
       if (!el) return;
 
       // Convert pixel delta on minimap to canvas-space delta
-      const scaleX = minimapSize.width / worldBounds.width;
-      const scaleY = minimapSize.height / worldBounds.height;
-      const scale = Math.min(scaleX, scaleY);
-
-      const dxMinimap = e.clientX - start.mx;
-      const dyMinimap = e.clientY - start.my;
-      const dxCanvas = dxMinimap / scale;
-      const dyCanvas = dyMinimap / scale;
+      const { scale } = fitToMinimap(worldBounds, minimapSize);
 
       // Dragging the viewport box right means the viewport moves right in
       // canvas-space, which means panX decreases.
       onViewportChange({
-        panX: start.panX - dxCanvas,
-        panY: start.panY - dyCanvas,
+        panX: start.panX - (e.clientX - start.mx) / scale,
+        panY: start.panY - (e.clientY - start.my) / scale,
         zoom: viewport.zoom,
       });
     };
     const handleMouseUp = () => setDragging(false);
-    window.addEventListener('mousemove', handleMouseMove);
-    window.addEventListener('mouseup', handleMouseUp);
-    return () => {
-      window.removeEventListener('mousemove', handleMouseMove);
-      window.removeEventListener('mouseup', handleMouseUp);
-    };
+    return trackWindowDrag(handleMouseMove, handleMouseUp);
   }, [dragging, worldBounds, minimapSize, viewport.zoom, onViewportChange]);
 
   // Don't show minimap if no views and container is empty
@@ -277,18 +244,9 @@ export function CanvasMinimap({
         // Determine highlight color
         const isSelected = view.id === selectedViewId || selectedViewIds.includes(view.id);
         const attention = attentionMap.get(view.id);
-        let borderColor = 'rgb(var(--ctp-surface2) / 0.8)';
-        let bgColor = 'rgb(var(--ctp-mantle) / 0.3)';
-        if (attention?.level === 'warning') {
-          borderColor = 'rgb(var(--ctp-warning) / 0.9)';
-          bgColor = 'rgb(var(--ctp-warning) / 0.15)';
-        } else if (attention?.level === 'error') {
-          borderColor = 'rgb(var(--ctp-error) / 0.9)';
-          bgColor = 'rgb(var(--ctp-error) / 0.15)';
-        } else if (isSelected) {
-          borderColor = 'rgb(var(--ctp-accent) / 0.9)';
-          bgColor = 'rgb(var(--ctp-accent) / 0.15)';
-        }
+        const highlight = attention?.level ?? (isSelected ? 'accent' : null);
+        const borderColor = highlight ? `rgb(var(--ctp-${highlight}) / 0.9)` : 'rgb(var(--ctp-surface2) / 0.8)';
+        const bgColor = highlight ? `rgb(var(--ctp-${highlight}) / 0.15)` : 'rgb(var(--ctp-mantle) / 0.3)';
 
         // Anchors render as small icons instead of boxes
         if (view.type === 'anchor') {
@@ -304,7 +262,7 @@ export function CanvasMinimap({
               }}
               data-testid={`minimap-view-${view.id}`}
             >
-              <AnchorIcon />
+              <AnchorIcon size={10} strokeWidth={2.5} />
             </div>
           );
         }
@@ -331,7 +289,7 @@ export function CanvasMinimap({
             {/* Show icon only if the box is large enough */}
             {rect.width >= 12 && rect.height >= 12 && (
               <span className="text-ctp-overlay1 opacity-70">
-                {viewIcon(view)}
+                <BadgeIcon view={view} />
               </span>
             )}
           </div>

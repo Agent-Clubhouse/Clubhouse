@@ -56,6 +56,44 @@ describe('registered selected Git worktree', () => {
     await expect(resolveGitTarget(project, { agentId: 'agent', expectedWorktreePath: project }, agents(worktree), trees(worktree))).rejects.toThrow('git_target_changed');
     await expect(resolveGitTarget(project, { agentId: 'agent', expectedWorktreePath: worktree }, agents(worktree), trees(project))).rejects.toThrow('git_worktree_unavailable');
   });
+  it('answers each refusal with its own status', async () => {
+    const id = computeWorktreeId(join(project, '.git'), worktree);
+    const none = async (): Promise<string | null> => null;
+    const moved = () => { let asked = 0; return async () => (++asked <= 3 ? join(project, '.git') : join(otherRepo, '.git')); };
+    const cases: Array<[number, string, Promise<unknown>]> = [
+      [400, 'git_target_conflict', resolveGitTarget(project, { worktreeId: id, agentId: 'agent' }, agents(worktree), trees(worktree))],
+      [400, 'git_target_required', resolveGitTarget(project, { agentId: 7, expectedWorktreePath: worktree }, agents(worktree), trees(worktree))],
+      [400, 'git_target_required', resolveGitTarget(project, { agentId: '', expectedWorktreePath: worktree }, agents(worktree), trees(worktree))],
+      [400, 'git_target_required', resolveGitTarget(project, { agentId: 'agent', expectedWorktreePath: '' }, agents(worktree), trees(worktree))],
+      [400, 'git_target_required', resolveGitTarget(project, { agentId: 'agent', expectedWorktreePath: 7 }, agents(worktree), trees(worktree))],
+      [400, 'git_target_required', resolveGitTarget(project, { expectedWorktreePath: worktree }, agents(worktree), trees(worktree))],
+      [404, 'agent_not_found', resolveGitTarget(project, { agentId: 'other', expectedWorktreePath: worktree }, agents(worktree), trees(worktree))],
+      [409, 'git_target_changed', resolveGitTarget(project, { agentId: 'agent', expectedWorktreePath: project }, agents(worktree), trees(worktree))],
+      [409, 'git_worktree_unavailable', resolveGitTarget(project, { agentId: 'agent', expectedWorktreePath: worktree }, agents(worktree), trees(project))],
+      [400, 'invalid_worktree_id', resolveConfinedWorktreeById(project, worktree)],
+      [404, 'worktree_not_found', resolveConfinedWorktreeById(project, computeWorktreeId(project, worktree))],
+      [409, 'git_worktree_unavailable', resolveConfinedWorktreeById(project, id, { findGitCommonDir: moved(), maxEntries: 2 })],
+      [403, 'path_traversal', resolveConfinedWorktreeById(join(root, 'none'), id)],
+      [403, 'path_traversal', resolveConfinedWorktreeById(join(project, 'sub', 'keep.txt'), id)],
+      [409, 'not_git_repo', resolveConfinedWorktreeById(root, id)],
+      [409, 'not_git_repo', resolveConfinedWorktreeById(project, id, { findGitCommonDir: none })],
+      [500, 'git_scope_failed', resolveConfinedWorktreeById(project, id, { probeRepoTopLevel: async () => ({ error: { errorType: 'timeout', exitCode: undefined, timedOut: true } }) })],
+      [403, 'path_traversal', resolveConfinedWorktreeById(project, id, { probeRepoTopLevel: async () => ({ top: otherRepo }) })],
+      [403, 'path_traversal', resolveConfinedWorktreeById(project, id, { probeRepoTopLevel: async () => ({ top: join(root, 'none') }) })],
+    ];
+    const answers = await Promise.all(cases.map(([, , asked]) => asked.catch((error: { status?: number; message: string }) => [error.status, error.message])));
+    expect(answers).toEqual(cases.map(([status, error]) => [status, error]));
+  });
+  it('lists no more worktrees than asked for, and each only once', async () => {
+    const twice = async () => [project, worktree, worktree, unownedWorktree].map((path) => ({ path, label: path, branch: 'b', isBare: false }));
+    const listed = async (maxEntries?: number) => {
+      const answer = await listConfinedWorktrees(project, { listWorktrees: twice, ...(maxEntries !== undefined && { maxEntries }) });
+      return 'entries' in answer && answer.entries.map((entry) => entry.realPath);
+    };
+    expect(await listed()).toEqual([project, worktree, unownedWorktree]);
+    expect(await listed(2)).toEqual([project, worktree]);
+    expect(await listed(0)).toEqual([]);
+  });
   it('refuses a registration that changes during worktree discovery', async () => {
     let path = worktree;
     await expect(resolveGitTarget(project, { agentId: 'agent', expectedWorktreePath: worktree }, async () => [{ id: 'agent', worktreePath: path }], async () => { path = project; return [{ path: worktree }]; })).rejects.toThrow('git_target_changed');
@@ -130,7 +168,15 @@ describe('registered selected Git worktree', () => {
     if (!listedWithLink.ok) return;
     const linkEntry = listedWithLink.entries.find((e) => e.label === 'link-wt')!;
     await expect(resolveConfinedWorktreeById(subProject, linkEntry.worktreeId, { carryPrefix: true, requireExistingPrefix: true }))
-      .rejects.toThrow('path_traversal');
+      .rejects.toMatchObject({ status: 403, message: 'path_traversal' });
+
+    // A worktree without the project's folder can't be worked in, and a file there isn't one either.
+    await removeTestTempDir(linkSub);
+    const target = (requireExistingPrefix: boolean) => resolveConfinedWorktreeById(subProject, linkEntry.worktreeId, { carryPrefix: true, requireExistingPrefix });
+    expect(await target(false)).toBe(linkSub);
+    await expect(target(true)).rejects.toMatchObject({ status: 409, message: 'git_worktree_unavailable' });
+    await writeFile(linkSub, 'x');
+    await expect(target(true)).rejects.toMatchObject({ status: 403, message: 'path_traversal' });
   });
 
   it('redacts host home directory prefixes at path boundaries only (#4669)', () => {

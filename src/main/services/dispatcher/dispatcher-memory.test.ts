@@ -27,16 +27,20 @@ import {
   boundConflictNotes,
   readAgentPage,
   readIndex,
-  readTopic,
   setIndexSection,
   writeAgentCard,
   writeAgentNotes,
   writeIndex,
-  writeTopic,
+  memoryWrite,
+  type TopicPage,
 } from './dispatcher-memory';
 
 let root: string;
 const bytes = (s: string) => Buffer.byteLength(s, 'utf-8');
+const topicPage = (topic: string) => `topics/${memorySlug(topic)}.md`;
+const topicText = (topic: string) => fs.readFileSync(path.join(root, topicPage(topic)), 'utf-8');
+const writeTopic = (topic: string, page: TopicPage) => memoryWrite(topicPage(topic), renderTopicPage(page), 'topic', root);
+const readTopic = (topic: string) => parseTopicPage(topicText(topic));
 
 beforeEach(() => {
   root = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'dispatcher-memory-')), 'memory');
@@ -58,12 +62,12 @@ describe('layout', () => {
   it('survives a restart: everything is read back from disk with no state in memory', async () => {
     await writeIndex('Checkout is the priority.\n', root);
     await writeAgentCard('webapp-lead', 'Owns the web app.', root);
-    await writeTopic('checkout', { status: 'confirmed', source: 'webapp-lead, 2026-11-07', body: '# Checkout\n\nFixed in #412.\n' }, root);
+    await writeTopic('checkout', { status: 'confirmed', source: 'webapp-lead, 2026-11-07', body: '# Checkout\n\nFixed in #412.\n' });
     vi.resetModules();
     const fresh = await import('./dispatcher-memory');
     expect(await fresh.loadIndex(root)).toBe('Checkout is the priority.\n');
     expect((await fresh.readAgentPage('webapp-lead', root))?.card).toBe('Owns the web app.');
-    expect(await fresh.readTopic('checkout', root)).toMatchObject({ status: 'confirmed', source: 'webapp-lead, 2026-11-07', body: '# Checkout\n\nFixed in #412.\n' });
+    expect(fresh.parseTopicPage(topicText('checkout'))).toMatchObject({ status: 'confirmed', source: 'webapp-lead, 2026-11-07', body: '# Checkout\n\nFixed in #412.\n' });
   });
 
   it('loads legacy memory without rewriting or dating its topic pages', async () => {
@@ -75,7 +79,7 @@ describe('layout', () => {
     fs.utimesSync(file, old, old);
     const before = fs.statSync(file).mtimeMs;
     await loadIndex(root);
-    expect(await readTopic('legacy', root)).toMatchObject({ status: 'unconfirmed', source: 'old chat', body: 'Source: body text\n' });
+    expect(readTopic('legacy')).toMatchObject({ status: 'unconfirmed', source: 'old chat', body: 'Source: body text\n' });
     expect(fs.readFileSync(file, 'utf-8')).toBe(text);
     expect(fs.statSync(file).mtimeMs).toBe(before);
   });
@@ -163,9 +167,9 @@ describe('agent pages', () => {
 describe('topic pages', () => {
   it('round-trips status, source and body exactly', async () => {
     const body = 'Status: not a header\n\nbody kept as is';
-    await writeTopic('Release 1.0', { status: 'unconfirmed', source: 'chat\nwith a newline', body }, root);
+    await writeTopic('Release 1.0', { status: 'unconfirmed', source: 'chat\nwith a newline', body });
     expect(fs.existsSync(path.join(root, 'topics', 'release-1.0.md'))).toBe(true);
-    expect(await readTopic('Release 1.0', root)).toMatchObject({ status: 'unconfirmed', source: 'chat with a newline', body });
+    expect(readTopic('Release 1.0')).toMatchObject({ status: 'unconfirmed', source: 'chat with a newline', body });
   });
 
   it.each([
@@ -194,7 +198,7 @@ describe('topic pages', () => {
     await ensureMemoryLayout(root);
     const file = path.join(root, 'topics', 'extensions.md');
     fs.writeFileSync(file, 'Owner: pm\nSource: chat\ncustom line\nStatus: unconfirmed\n\nOld body\n');
-    await writeTopic('extensions', { status: 'confirmed', source: 'transcript', body: 'New body\n' }, root);
+    await writeTopic('extensions', { status: 'confirmed', source: 'transcript', body: 'New body\n' });
     expect(fs.readFileSync(file, 'utf-8')).toMatch(/^Owner: pm\nSource: transcript\ncustom line\nStatus: confirmed\nCreated: .+\nUpdated: .+\n\nNew body\n$/);
   });
 
@@ -217,9 +221,9 @@ describe('topic pages', () => {
 
   it('stamps writes, preserves Created, and bounds explicit conflict notes', async () => {
     const page = { status: 'confirmed' as const, source: 'chat', created: '2026-01-01T00:00:00Z', body: 'Fact\n' };
-    await writeTopic('dates', page, root);
-    await writeTopic('dates', { ...page, created: '2026-02-01T00:00:00Z', body: Array.from({ length: 8 }, (_, i) => `Conflicting: 2026-11-09 source-${i} ${'x'.repeat(600)}`).join('\n') }, root);
-    const next = (await readTopic('dates', root))!;
+    await writeTopic('dates', page);
+    await writeTopic('dates', { ...page, created: '2026-02-01T00:00:00Z', body: Array.from({ length: 8 }, (_, i) => `Conflicting: 2026-11-09 source-${i} ${'x'.repeat(600)}`).join('\n') });
+    const next = readTopic('dates')!;
     expect(next.created).toBe(page.created);
     expect(Number.isFinite(Date.parse(next.updated!))).toBe(true);
     expect(next.body.split('\n')).toHaveLength(5);
@@ -227,8 +231,8 @@ describe('topic pages', () => {
     expect(next.body).toContain('source-3');
     expect(next.body.split('\n').every((line) => line.length <= 500)).toBe(true);
     expect(boundConflictNotes('Fact\n')).toBe('Fact\n');
-    await writeTopic('dates', { ...next, source: 'another chat' }, root);
-    expect((await readTopic('dates', root))?.body).toBe(next.body);
+    await writeTopic('dates', { ...next, source: 'another chat' });
+    expect(readTopic('dates')?.body).toBe(next.body);
   });
 });
 

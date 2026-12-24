@@ -1,6 +1,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import { app } from 'electron';
+import { fillBufferSync } from '../util/fill-buffer';
 
 /** Passive bounded primary read. Never invokes settings recovery, backup, temp cleanup or cache loads. */
 export function readHandoffMetadata(filename: 'handoffs.json' | 'handoff-commands.json' | 'handoff-transfer-settings.json' | 'handoff-secret-settings.json', maxBytes: number): unknown {
@@ -17,12 +18,7 @@ export function readHandoffMetadata(filename: 'handoffs.json' | 'handoff-command
     const before = fs.fstatSync(fd, { bigint: true });
     if (!before.isFile() || before.dev !== selected.dev || before.ino !== selected.ino || before.size > BigInt(maxBytes)) throw new Error('Handoff metadata unavailable.');
     const bytes = Buffer.alloc(Number(before.size));
-    let offset = 0;
-    while (offset < bytes.length) {
-      const read = fs.readSync(fd, bytes, offset, bytes.length - offset, offset);
-      if (!read) throw new Error('Handoff metadata changed.');
-      offset += read;
-    }
+    if (fillBufferSync(fd, bytes) !== bytes.length) throw new Error('Handoff metadata changed.');
     const after = fs.fstatSync(fd, { bigint: true });
     if (before.size !== after.size || before.mtimeNs !== after.mtimeNs || before.ctimeNs !== after.ctimeNs) throw new Error('Handoff metadata changed.');
     return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes));

@@ -21,7 +21,7 @@ import { watchPeerPages } from '../services/dispatcher/dispatcher-peer-pages';
 import { federationDirection } from '../services/dispatcher-federation-policy';
 import { auditChanged } from '../services/settings-audit';
 import { watchSessionQuota } from '../services/provider-quota';
-import { BrowserWindow, ipcMain } from 'electron';
+import { BrowserWindow } from 'electron';
 import { IPC } from '../../shared/ipc-channels';
 import { watchMcpCallers } from '../services/orchestration-policy';
 import { bindingManager, bridgeServer } from '../services/clubhouse-mcp';
@@ -34,6 +34,7 @@ import { onDisposeRequestsChanged } from '../services/helper-dispose-requests';
 import { onGrantRequestsChanged } from '../services/grant-requests';
 import { agentRegistry } from '../services/agent-registry';
 import { appLog } from '../services/log-service';
+import { logFailure } from '../services/log-failure';
 import {
   registerPersistedBindingSource,
   rebuildPersistedBindings,
@@ -58,7 +59,8 @@ import { dispatcherWireBindingSource, watchDispatcherWires } from '../services/d
 import { watchAgentCards } from '../services/dispatcher/dispatcher-agent-cards-watch';
 import { dispatcherConnectionSource, isRemovalUnsaved, listDispatcherLinksForUser, watchDispatcherConnections } from '../services/dispatcher-connections';
 import { broadcastToAllWindows } from '../util/ipc-broadcast';
-import { stringArg, objectArg, arrayArg, booleanArg, withHostSender, withHostValidatedArgs } from './validation';
+import { stringArg, objectArg, arrayArg, booleanArg } from './validation';
+import { handle, handleNoArgs, handleWithEvent, type Handle } from './handle';
 import { listConnectionSources, removeConnectionSource } from '../services/connection-sources';
 import type { ConnectionSourceKind } from '../../shared/connection-sources';
 import { migrateDispatcherLinkTools } from '../services/dispatcher-controls';
@@ -71,9 +73,9 @@ import { isNetworkComputer, startAgentCalls, syncLegacyFederationController } fr
 import { savedPairingIncarnation } from '../services/annex-pairing-incarnation';
 import { startHandoffs } from '../services/handoff-host';
 import { addCardConnection, listConnectionPickerTargets, startCardConnections } from '../services/connection-card';
-import type { AddCardConnection } from '../../shared/connection-picker';
+import type { AddCardConnection } from '../../shared/remote-connections-parity';
 import { startGroupProjectNetwork } from '../services/group-project-network';
-import { createPeerReconnectScheduler, type PeerReconnectScheduler } from '../services/peer-reconnect-scheduler';
+import { createPeerReconnectScheduler } from '../services/peer-reconnect-scheduler';
 import { groupProjectRemoteCreate } from '../services/group-project-remote-create';
 import * as annexEventBus from '../services/annex-event-bus';
 import { remoteGroupProjectGrantGate } from '../services/group-project-remote-grants';
@@ -153,6 +155,12 @@ function assertCallerIsAppWindow(event: Electron.IpcMainInvokeEvent): void {
   }
 }
 
+/** `handle`, for what only an application window may ask. */
+const fromWindow: Handle = (channel, args, run) => handleWithEvent(channel, args, (event, ...checked) => {
+  assertCallerIsAppWindow(event);
+  return run(...checked);
+});
+
 function broadcastBindingsChanged(): void {
   broadcastToAllWindows(IPC.MCP_BINDING.BINDINGS_CHANGED, bindingManager.getAllBindings());
 }
@@ -203,11 +211,9 @@ export function registerMcpBindingHandlers(): void {
     broadcastBindingsChanged();
   });
 
-  ipcMain.handle(IPC.MCP_BINDING.GET_BINDINGS, withHostSender(() => {
-    return bindingManager.getAllBindings();
-  }, IPC.MCP_BINDING.GET_BINDINGS));
+  handleNoArgs(IPC.MCP_BINDING.GET_BINDINGS, () => bindingManager.getAllBindings());
 
-  ipcMain.handle(IPC.MCP_BINDING.BIND, withHostValidatedArgs(
+  handleWithEvent(IPC.MCP_BINDING.BIND,
     [stringArg(), objectArg<{ targetId: string; targetKind: string; label: string; agentName?: string; targetName?: string; projectName?: string }>(), stringArg({ optional: true })],
     (event, agentId, target, cause): McpBindResult | Promise<McpBindResult> => {
       assertCallerIsAppWindow(event);
@@ -216,12 +222,12 @@ export function registerMcpBindingHandlers(): void {
         // will be stored and used when the agent wakes up and connects to the MCP
         // bridge. This is essential for canvas wire creation: wires can be
         // created before agents are started.
-        if (!agentRegistry.get(agentId as string)) {
+        if (!agentRegistry.get(agentId)) {
           appLog('core:mcp', 'debug', 'Creating binding for sleeping agent', { meta: { agentId } });
         }
         assertValidTargetKind(target.targetKind);
-        clearBindingRemovedByUser(agentId as string, target.targetId);
-        const isNew = bindingManager.bind(agentId as string, target as { targetId: string; targetKind: BindingTargetKind; label: string; agentName?: string; targetName?: string; projectName?: string });
+        clearBindingRemovedByUser(agentId, target.targetId);
+        const isNew = bindingManager.bind(agentId, target as { targetId: string; targetKind: BindingTargetKind; label: string; agentName?: string; targetName?: string; projectName?: string });
         if (!isNew) {
           // Duplicate binding — notifyChange was skipped by bind(), so the
           // renderer's mcpBindingStore won't receive a BINDINGS_CHANGED event.
@@ -242,236 +248,163 @@ export function registerMcpBindingHandlers(): void {
       if (target.targetKind !== 'group-project') { bindNow(); return undefined; }
       // Scope, exclusions and the membership record (#3355, #3357) decide; see group-project-bind.ts.
       // Joining makes no one lead: lead and admin are explicit grants (#3360).
-      return bindToGroupProject(target.targetId, agentId as string, cause as McpBindCause | undefined, {
+      return bindToGroupProject(target.targetId, agentId, cause as McpBindCause | undefined, {
         bindNow,
         joined: () => {
           broadcastBindingsChanged();
         },
       });
-    }, IPC.MCP_BINDING.BIND,
-  ));
+    });
 
-  ipcMain.handle(IPC.MCP_BINDING.UNBIND, withHostValidatedArgs(
+  fromWindow(IPC.MCP_BINDING.UNBIND,
     [stringArg(), stringArg(), stringArg({ optional: true })],
-    (event, agentId, targetId, cause): McpUnbindResult | Promise<McpUnbindResult> => {
-      assertCallerIsAppWindow(event);
-      assertNotPluginBinding(agentId as string, targetId as string);
+    (agentId, targetId, cause): McpUnbindResult | Promise<McpUnbindResult> => {
+      assertNotPluginBinding(agentId, targetId);
       // Canvas cleanup (a card or canvas tab closed, a zone member left) only
       // hides a wire the canvas displays. A helper wire (#2225) stays: closing
       // a card must not cut orchestration. Deleting the wire itself sends no
       // cause and unbinds as before.
-      if (cause === MCP_UNBIND_CANVAS_CLEANUP && keepHeldBinding(agentId as string, targetId as string)) {
+      if (cause === MCP_UNBIND_CANVAS_CLEANUP && keepHeldBinding(agentId, targetId)) {
         appLog('core:mcp', 'info', 'Binding kept on canvas cleanup: a persisted source still lists it', {
           meta: { agentId, targetId },
         });
         return { kept: true };
       }
-      if (federationDirection(federationEnd(agentId as string), federationEnd(targetId as string))) return { kept: true };
+      if (federationDirection(federationEnd(agentId), federationEnd(targetId))) return { kept: true };
       // Deleting a wire to a group project whose members come from its record
       // excludes the agent there (#3357), so it stays out across restarts.
-      const bound = bindingManager.getBindingsForAgent(agentId as string).find((b) => b.targetId === targetId);
+      const bound = bindingManager.getBindingsForAgent(agentId).find((b) => b.targetId === targetId);
       const excluding = cause !== MCP_UNBIND_CANVAS_CLEANUP && bound?.targetKind === 'group-project'
-        ? isMembershipManaged(targetId as string).then(async (managed): Promise<void> => { if (managed) await excludeMember(targetId as string, agentId as string); })
+        ? isMembershipManaged(targetId).then(async (managed): Promise<void> => { if (managed) await excludeMember(targetId, agentId); })
         : Promise.resolve();
       // Allow unbinding for sleeping/exited agents to support cleanup of stale
       // wire definitions without requiring the agent to be running.
-      bindingManager.unbind(agentId as string, targetId as string);
+      bindingManager.unbind(agentId, targetId);
       // A restore re-run (an MCP settings save) must not
       // bring this back from a store whose save hasn't landed yet.
-      markBindingRemovedByUser(agentId as string, targetId as string);
+      markBindingRemovedByUser(agentId, targetId);
       appLog('core:mcp', 'info', 'Binding removed', { meta: { agentId, targetId } });
-      return excluding.then(() => isRemovalUnsaved({ agentId: agentId as string, targetId: targetId as string }))
+      return excluding.then(() => isRemovalUnsaved({ agentId, targetId }))
         .then((removalNotSaved) => ({ kept: false, ...(removalNotSaved && { removalNotSaved }) }));
-    }, IPC.MCP_BINDING.UNBIND,
-  ));
+    });
 
-  ipcMain.handle(IPC.MCP_BINDING.LIST_CARD_TARGETS, withHostValidatedArgs([stringArg({ maxLength: 200 })], async (event, agentId) => {
-    assertCallerIsAppWindow(event);
-    return listConnectionPickerTargets(agentId as string);
-  }, IPC.MCP_BINDING.LIST_CARD_TARGETS));
-  ipcMain.handle(IPC.MCP_BINDING.ADD_CARD_CONNECTION, withHostValidatedArgs([objectArg()], async (event, request) => {
-    assertCallerIsAppWindow(event);
-    await addCardConnection(request as AddCardConnection);
-  }, IPC.MCP_BINDING.ADD_CARD_CONNECTION));
-  ipcMain.handle(IPC.MCP_BINDING.REMOVE_REMOTE_SOURCE, withHostValidatedArgs([stringArg({ maxLength: 200 }), stringArg({ maxLength: 400 }), stringArg({ maxLength: 30 })], async (event, agentId, address, kind) => {
-    assertCallerIsAppWindow(event);
-    if (kind !== 'user_link' && kind !== 'card_link' && kind !== 'tool_link') throw new Error('That connection source cannot be removed here.');
-    await removeSourceAcrossMachines(agentId as string, address as string, kind);
-  }, IPC.MCP_BINDING.REMOVE_REMOTE_SOURCE));
+  fromWindow(IPC.MCP_BINDING.LIST_CARD_TARGETS, [stringArg({ maxLength: 200 })], async (agentId) => listConnectionPickerTargets(agentId));
+  fromWindow(IPC.MCP_BINDING.ADD_CARD_CONNECTION, [objectArg<AddCardConnection>()], async (request) => {
+    await addCardConnection(request);
+  });
+  fromWindow(IPC.MCP_BINDING.REMOVE_REMOTE_SOURCE,
+    [stringArg({ maxLength: 200 }), stringArg({ maxLength: 400 }), stringArg({ maxLength: 30 })],
+    async (agentId, address, kind) => {
+      if (kind !== 'user_link' && kind !== 'card_link' && kind !== 'tool_link') throw new Error('That connection source cannot be removed here.');
+      await removeSourceAcrossMachines(agentId, address, kind);
+    });
 
-  ipcMain.handle(IPC.MCP_BINDING.GET_TOOL_CONNECTIONS, withHostSender((event) => {
-    assertCallerIsAppWindow(event);
-    return listSoleOwnedPairs(ORCHESTRATOR_CONNECTION_SOURCE_ID);
-  }, IPC.MCP_BINDING.GET_TOOL_CONNECTIONS));
-
-  ipcMain.handle(IPC.MCP_BINDING.GET_DISPATCHER_LINKS, withHostSender((event) => {
-    assertCallerIsAppWindow(event);
-    return listDispatcherLinksForUser({ strict: true });
-  }, IPC.MCP_BINDING.GET_DISPATCHER_LINKS));
+  fromWindow(IPC.MCP_BINDING.GET_TOOL_CONNECTIONS, [], () => listSoleOwnedPairs(ORCHESTRATOR_CONNECTION_SOURCE_ID));
+  fromWindow(IPC.MCP_BINDING.GET_DISPATCHER_LINKS, [], () => listDispatcherLinksForUser({ strict: true }));
 
   // Agents across machines (#3064): the user connects an agent here with one on another machine.
-  ipcMain.handle(IPC.MCP_BINDING.CONNECT_ACROSS_MACHINES, withHostValidatedArgs(
+  fromWindow(IPC.MCP_BINDING.CONNECT_ACROSS_MACHINES,
     [stringArg({ maxLength: 200 }), stringArg({ maxLength: 400 }), objectArg({ optional: true })],
-    async (event, agentId, address, options) => {
-      assertCallerIsAppWindow(event);
+    async (agentId, address, options) => {
       const o = (options ?? {}) as { twoWay?: unknown; name?: unknown };
-      await connectAcrossMachines(agentId as string, address as string, {
+      await connectAcrossMachines(agentId, address, {
         twoWay: o.twoWay === true,
         ...(typeof o.name === 'string' && o.name.length <= 200 && { name: o.name }),
       });
-    }, IPC.MCP_BINDING.CONNECT_ACROSS_MACHINES,
-  ));
-  ipcMain.handle(IPC.MCP_BINDING.SET_TOOLS_ACROSS_MACHINES, withHostValidatedArgs(
+    });
+  fromWindow(IPC.MCP_BINDING.SET_TOOLS_ACROSS_MACHINES,
     [stringArg({ maxLength: 200 }), stringArg({ maxLength: 400 }), booleanArg(), arrayArg(stringArg({ maxLength: 100 }), { maxLength: 50 })],
-    async (event, agentId, address, outgoing, tools) => {
-      assertCallerIsAppWindow(event);
-      await setToolsAcrossMachines(agentId as string, address as string, outgoing as boolean, tools as string[]);
-    }, IPC.MCP_BINDING.SET_TOOLS_ACROSS_MACHINES,
-  ));
+    async (agentId, address, outgoing, tools) => {
+      await setToolsAcrossMachines(agentId, address, outgoing, tools);
+    });
   // Only a person in this computer's own window turns a connection back on after its computer was removed or paired again.
-  ipcMain.handle(IPC.MCP_BINDING.REENABLE_ACROSS_MACHINES, withHostValidatedArgs(
-    [stringArg({ maxLength: 200 }), stringArg({ maxLength: 400 })],
-    (event, agentId, address) => {
-      assertCallerIsAppWindow(event);
-      humanRoleWindow(event).current();
-      const { agentId: remoteAgentId, machine } = parseAgentAddress(address as string);
-      if (!machine) throw new Error('That connection is not with another computer.');
-      reenableRemoteConnection(agentId as string, machine, remoteAgentId);
-      void auditChanged('agent', 'agent.mcp_binding.link', agentId as string);
-    }, IPC.MCP_BINDING.REENABLE_ACROSS_MACHINES,
-  ));
+  handleWithEvent(IPC.MCP_BINDING.REENABLE_ACROSS_MACHINES, [stringArg({ maxLength: 200 }), stringArg({ maxLength: 400 })], (event, agentId, address) => {
+    assertCallerIsAppWindow(event);
+    humanRoleWindow(event).current();
+    const { agentId: remoteAgentId, machine } = parseAgentAddress(address);
+    if (!machine) throw new Error('That connection is not with another computer.');
+    reenableRemoteConnection(agentId, machine, remoteAgentId);
+    void auditChanged('agent', 'agent.mcp_binding.link', agentId);
+  });
   // Connection permissions (D129, #2972): the user's own surface.
-  ipcMain.handle(IPC.MCP_BINDING.GET_CONNECTION_GRANTS, withHostValidatedArgs([stringArg({ maxLength: 200 })], (event, agentId) => {
-    assertCallerIsAppWindow(event);
-    return listConnectionDirectionsForInspection(agentId as string);
-  }, IPC.MCP_BINDING.GET_CONNECTION_GRANTS));
-  ipcMain.handle(IPC.MCP_BINDING.MAKE_TWO_WAY, withHostValidatedArgs([stringArg({ maxLength: 200 }), stringArg({ maxLength: 200 })], async (event, fromId, toId) => {
-    assertCallerIsAppWindow(event);
-    void auditChanged('agent', 'agent.mcp_binding.link', fromId as string);
-    await makeTwoWay(fromId as string, toId as string);
-  }, IPC.MCP_BINDING.MAKE_TWO_WAY));
+  fromWindow(IPC.MCP_BINDING.GET_CONNECTION_GRANTS, [stringArg({ maxLength: 200 })], (agentId) => listConnectionDirectionsForInspection(agentId));
+  fromWindow(IPC.MCP_BINDING.MAKE_TWO_WAY, [stringArg({ maxLength: 200 }), stringArg({ maxLength: 200 })], async (fromId, toId) => {
+    void auditChanged('agent', 'agent.mcp_binding.link', fromId);
+    await makeTwoWay(fromId, toId);
+  });
 
-  ipcMain.handle(IPC.MCP_BINDING.SET_LOCAL_WAKE, withHostValidatedArgs(
-    [stringArg({ maxLength: 200 }), stringArg({ maxLength: 200 }), booleanArg()],
-    async (event, fromId, toId, on) => {
-      assertCallerIsAppWindow(event);
-      void auditChanged('agent', 'agent.mcp_binding.disabled_tools', fromId as string);
-      await setLocalWake(fromId as string, toId as string, on as boolean);
-    }, IPC.MCP_BINDING.SET_LOCAL_WAKE,
-  ));
+  fromWindow(IPC.MCP_BINDING.SET_LOCAL_WAKE, [stringArg({ maxLength: 200 }), stringArg({ maxLength: 200 }), booleanArg()], async (fromId, toId, on) => {
+    void auditChanged('agent', 'agent.mcp_binding.disabled_tools', fromId);
+    await setLocalWake(fromId, toId, on);
+  });
 
   // Connection sources (#2744): the user's own surface.
-  ipcMain.handle(IPC.MCP_BINDING.GET_CONNECTION_SOURCES, withHostValidatedArgs([stringArg({ maxLength: 200 })], (event, agentId) => {
-    assertCallerIsAppWindow(event);
-    return listConnectionSources(agentId as string);
-  }, IPC.MCP_BINDING.GET_CONNECTION_SOURCES));
-  ipcMain.handle(IPC.MCP_BINDING.REMOVE_CONNECTION_SOURCE, withHostValidatedArgs(
+  fromWindow(IPC.MCP_BINDING.GET_CONNECTION_SOURCES, [stringArg({ maxLength: 200 })], (agentId) => listConnectionSources(agentId));
+  fromWindow(IPC.MCP_BINDING.REMOVE_CONNECTION_SOURCE,
     [stringArg({ maxLength: 200 }), stringArg({ maxLength: 200 }), stringArg({ maxLength: 40 })],
-    (event, agentId, targetId, kind) => {
-      assertCallerIsAppWindow(event);
-      return removeConnectionSource(agentId as string, targetId as string, kind as ConnectionSourceKind);
-    }, IPC.MCP_BINDING.REMOVE_CONNECTION_SOURCE,
-  ));
+    (agentId, targetId, kind) => removeConnectionSource(agentId, targetId, kind as ConnectionSourceKind));
 
-  ipcMain.handle(IPC.MCP_BINDING.SET_INSTRUCTIONS, withHostValidatedArgs(
+  fromWindow(IPC.MCP_BINDING.SET_INSTRUCTIONS, [stringArg(), stringArg(), objectArg<Record<string, string>>()], (agentId, targetId, instructions) => {
+    assertNotPluginBinding(agentId, targetId);
+    void auditChanged('agent', 'agent.mcp_binding.instructions', agentId);
+    // Allow setting instructions for sleeping (unregistered) durable agents.
+    // Binding metadata is stored in memory and will be active when the agent
+    // wakes up and connects to the MCP bridge. Blocking this for sleeping
+    // agents causes race conditions during recovery when canvas wires are
+    // restored before agents are spawned.
+    if (!agentRegistry.get(agentId)) {
+      appLog('core:mcp', 'debug', 'Setting instructions for sleeping agent binding', { meta: { agentId, targetId } });
+    }
+    // Canvas hydration cannot replace the shared editor's saved directional override.
+    bindingManager.restoreInstructions(agentId, targetId, instructions);
+    appLog('core:mcp', 'info', 'Binding instructions updated', { meta: { agentId, targetId } });
+  });
+
+  fromWindow(IPC.MCP_BINDING.GET_CONNECTION_GUIDANCE, [stringArg(), stringArg()], (agentId, targetId) => getConnectionGuidance(agentId, targetId));
+
+  fromWindow(IPC.MCP_BINDING.SAVE_CONNECTION_GUIDANCE, [stringArg(), stringArg(), objectArg<SaveConnectionGuidance>()], (agentId, targetId, request) => {
+    assertNotPluginBinding(agentId, targetId);
+    return saveConnectionGuidance(agentId, targetId, request);
+  });
+
+  fromWindow(IPC.MCP_BINDING.PREVIEW_CONNECTION_GUIDANCE,
     [stringArg(), stringArg(), objectArg<Record<string, string>>()],
-    (event, agentId, targetId, instructions) => {
-      assertCallerIsAppWindow(event);
-      assertNotPluginBinding(agentId as string, targetId as string);
-      void auditChanged('agent', 'agent.mcp_binding.instructions', agentId as string);
-      // Allow setting instructions for sleeping (unregistered) durable agents.
-      // Binding metadata is stored in memory and will be active when the agent
-      // wakes up and connects to the MCP bridge. Blocking this for sleeping
-      // agents causes race conditions during recovery when canvas wires are
-      // restored before agents are spawned.
-      if (!agentRegistry.get(agentId as string)) {
-        appLog('core:mcp', 'debug', 'Setting instructions for sleeping agent binding', { meta: { agentId, targetId } });
-      }
-      // Canvas hydration cannot replace the shared editor's saved directional override.
-      bindingManager.restoreInstructions(agentId as string, targetId as string, instructions as Record<string, string>);
-      appLog('core:mcp', 'info', 'Binding instructions updated', { meta: { agentId, targetId } });
-    }, IPC.MCP_BINDING.SET_INSTRUCTIONS,
-  ));
+    (agentId, targetId, instructions) => previewConnectionGuidance(agentId, targetId, instructions));
 
-  ipcMain.handle(IPC.MCP_BINDING.GET_CONNECTION_GUIDANCE, withHostValidatedArgs(
-    [stringArg(), stringArg()],
-    (event, agentId, targetId) => {
-      assertCallerIsAppWindow(event);
-      return getConnectionGuidance(agentId as string, targetId as string);
-    }, IPC.MCP_BINDING.GET_CONNECTION_GUIDANCE,
-  ));
+  fromWindow(IPC.MCP_BINDING.GET_CONNECTION_TOOL_CATALOG, [stringArg(), stringArg()], (agentId, targetId) => getConnectionGuidanceCatalog(agentId, targetId));
 
-  ipcMain.handle(IPC.MCP_BINDING.SAVE_CONNECTION_GUIDANCE, withHostValidatedArgs(
-    [stringArg(), stringArg(), objectArg<SaveConnectionGuidance>()],
-    (event, agentId, targetId, request) => {
-      assertCallerIsAppWindow(event);
-      assertNotPluginBinding(agentId as string, targetId as string);
-      return saveConnectionGuidance(agentId as string, targetId as string, request as SaveConnectionGuidance);
-    }, IPC.MCP_BINDING.SAVE_CONNECTION_GUIDANCE,
-  ));
-
-  ipcMain.handle(IPC.MCP_BINDING.PREVIEW_CONNECTION_GUIDANCE, withHostValidatedArgs(
-    [stringArg(), stringArg(), objectArg<Record<string, string>>()],
-    (event, agentId, targetId, instructions) => {
-      assertCallerIsAppWindow(event);
-      return previewConnectionGuidance(agentId as string, targetId as string, instructions as Record<string, string>);
-    }, IPC.MCP_BINDING.PREVIEW_CONNECTION_GUIDANCE,
-  ));
-
-  ipcMain.handle(IPC.MCP_BINDING.GET_CONNECTION_TOOL_CATALOG, withHostValidatedArgs(
-    [stringArg(), stringArg()],
-    (event, agentId, targetId) => {
-      assertCallerIsAppWindow(event);
-      return getConnectionGuidanceCatalog(agentId as string, targetId as string);
-    }, IPC.MCP_BINDING.GET_CONNECTION_TOOL_CATALOG,
-  ));
-
-  ipcMain.handle(IPC.MCP_BINDING.SET_DISABLED_TOOLS, withHostValidatedArgs(
+  fromWindow(IPC.MCP_BINDING.SET_DISABLED_TOOLS,
     [stringArg(), stringArg(), arrayArg(stringArg()), objectArg<{ restore?: boolean; start?: boolean; turnOn?: string[] }>({ optional: true })],
-    (event, agentId, targetId, disabledTools, options) => {
-      assertCallerIsAppWindow(event);
-      assertNotPluginBinding(agentId as string, targetId as string);
+    (agentId, targetId, disabledTools, options) => {
+      assertNotPluginBinding(agentId, targetId);
       // Allow modifying disabled tools for sleeping agents (same rationale as
       // SET_INSTRUCTIONS above — binding metadata is just stored, not executed).
-      if (!agentRegistry.get(agentId as string)) {
+      if (!agentRegistry.get(agentId)) {
         appLog('core:mcp', 'debug', 'Setting disabled tools for sleeping agent binding', { meta: { agentId, targetId } });
       }
       // An agent-to-agent direction's tools live in the connection store (D129); a canvas wire
       // bound again only fills a store that has none (`restore`); a wire just drawn starts with wake on (`start`).
       const opts = options as { restore?: boolean; start?: boolean; turnOn?: unknown } | undefined;
       const turnOn = Array.isArray(opts?.turnOn) ? opts.turnOn.filter((tool): tool is string => typeof tool === 'string') : undefined;
-      return applyConnectionTools(agentId as string, targetId as string, disabledTools as string[], { restore: opts?.restore === true, start: opts?.start === true, ...(turnOn && { turnOn }) })
+      return applyConnectionTools(agentId, targetId, disabledTools, { restore: opts?.restore === true, start: opts?.start === true, ...(turnOn && { turnOn }) })
         .then(() => {
           // Audited once made: a failed or unknown change isn't recorded as one (#5089).
-          void auditChanged('agent', 'agent.mcp_binding.disabled_tools', agentId as string);
+          void auditChanged('agent', 'agent.mcp_binding.disabled_tools', agentId);
           appLog('core:mcp', 'info', 'Binding disabled tools updated', { meta: { agentId, targetId, disabledTools } });
         });
-    }, IPC.MCP_BINDING.SET_DISABLED_TOOLS,
-  ));
+    });
 
-  ipcMain.handle(IPC.MCP_BINDING.GET_AGENT_CONNECTION, withHostValidatedArgs(
-    [stringArg()],
-    (event, agentId) => {
-      assertCallerIsAppWindow(event);
-      return bridgeServer.getAgentConnection(agentId as string);
-    }, IPC.MCP_BINDING.GET_AGENT_CONNECTION,
-  ));
+  fromWindow(IPC.MCP_BINDING.GET_AGENT_CONNECTION, [stringArg()], (agentId) => bridgeServer.getAgentConnection(agentId));
 
-  ipcMain.handle(IPC.MCP_BINDING.REGISTER_WEBVIEW, withHostValidatedArgs(
-    [stringArg(), stringArg()],
-    (_event, widgetId, webContentsId) => {
-      if (isReservedPanelBrowserTargetId(widgetId as string)) return false;
-      return registerWebview(widgetId as string, parseInt(webContentsId as string, 10));
-    }, IPC.MCP_BINDING.REGISTER_WEBVIEW,
-  ));
+  handle(IPC.MCP_BINDING.REGISTER_WEBVIEW, [stringArg(), stringArg()], (widgetId, webContentsId) => {
+    if (isReservedPanelBrowserTargetId(widgetId)) return false;
+    return registerWebview(widgetId, parseInt(webContentsId, 10));
+  });
 
-  ipcMain.handle(IPC.MCP_BINDING.UNREGISTER_WEBVIEW, withHostValidatedArgs(
-    [stringArg()],
-    (_event, widgetId) => {
-      if (isReservedPanelBrowserTargetId(widgetId as string)) return;
-      unregisterWebview(widgetId as string);
-    }, IPC.MCP_BINDING.UNREGISTER_WEBVIEW,
-  ));
+  handle(IPC.MCP_BINDING.UNREGISTER_WEBVIEW, [stringArg()], (widgetId) => {
+    if (isReservedPanelBrowserTargetId(widgetId)) return;
+    unregisterWebview(widgetId);
+  });
 }
 
 let bridgeState: 'idle' | 'starting' | 'started' = 'idle';
@@ -487,9 +420,7 @@ export function startMcpBridge(): void {
     // Close the dead server and drop its subscriptions, so the retry starts clean.
     bridgeServer.stop();
     bridgeState = 'idle'; // Allow retry on failure
-    appLog('core:mcp', 'error', 'Failed to start MCP bridge server', {
-      meta: { error: err instanceof Error ? err.message : String(err) },
-    });
+    logFailure('core:mcp', 'Failed to start MCP bridge server', err, {}, 'error');
   });
 }
 
@@ -508,22 +439,9 @@ export function ensureMcpBridgeStarted(): void {
 }
 
 let persistedSourcesRegistered = false;
-let stopWatchingHelperWires: (() => void) | null = null;
-let stopWatchingOrchestratorConnections: (() => void) | null = null;
-let stopWatchingDispatcherWires: (() => void) | null = null;
-let stopWatchingAgentCards: (() => void) | null = null;
-let stopWatchingDispatcherConnections: (() => void) | null = null;
-let peerReconnectScheduler: PeerReconnectScheduler | undefined;
-let stopAgentCalls: (() => void) | undefined;
-let stopGroupProjectNetwork: (() => void) | undefined;
-let stopProjectLinksNetwork: (() => void) | undefined;
-let stopLinkedProjectStateNetwork: (() => void) | undefined;
-let stopFederationControllerNetwork: (() => void) | undefined;
-let stopFederatedRequests: (() => void) | undefined;
-let stopWatchingFederation: (() => void) | null = null;
-let stopWatchingDispatcherPresence: (() => void) | null = null;
-let stopWatchingPeerPages: (() => void) | null = null;
-let stopWatchingMcpCallers: (() => void) | null = null;
+/** What restorePersistedBindings started: talking to other computers, and everything else it watches. */
+const peerNetworks: Array<() => void> = [];
+const watches: Array<() => void> = [];
 
 /**
  * Rebuild bindings from every persisted wire store (canvas wires, #1544,
@@ -544,16 +462,16 @@ export function restorePersistedBindings(): Promise<void> {
     setManagedGroupProjects(managedGroupProjectIds);
     registerPersistedBindingSource(canvasWireBindingSource);
     registerPersistedBindingSource(helperWireBindingSource);
-    stopWatchingHelperWires = watchHelperWires(() => restorePersistedBindings());
+    watches.push(watchHelperWires(() => restorePersistedBindings()));
     registerPersistedBindingSource(orchestratorConnectionSource);
-    stopWatchingOrchestratorConnections = watchOrchestratorConnections(() => restorePersistedBindings());
+    watches.push(watchOrchestratorConnections(() => restorePersistedBindings()));
     registerPersistedBindingSource(dispatcherWireBindingSource);
-    stopWatchingDispatcherWires = watchDispatcherWires(() => restorePersistedBindings());
+    watches.push(watchDispatcherWires(() => restorePersistedBindings()));
     // Cards are asked for on connect and on a setup change (#3041), once the agent has its wire.
-    stopWatchingAgentCards = watchAgentCards();
+    watches.push(watchAgentCards());
     // After the canvas source, so a pair the user also drew stays the user's.
     registerPersistedBindingSource(dispatcherConnectionSource);
-    stopWatchingDispatcherConnections = watchDispatcherConnections(() => restorePersistedBindings());
+    watches.push(watchDispatcherConnections(() => restorePersistedBindings()));
     // Group project members (#3357): the membership record, not canvas wires.
     registerPersistedBindingSource(membershipBindingSource);
     watchGroupProjectMembership();
@@ -565,24 +483,24 @@ export function restorePersistedBindings(): Promise<void> {
     startConnectionGrants({
       notify: (from, to, disabledTools) => broadcastToAllWindows(IPC.MCP_BINDING.CONNECTION_GRANTS_CHANGED, from, to, disabledTools),
     });
-    stopWatchingMcpCallers = watchMcpCallers();
-    stopWatchingCardConnections = startCardConnections();
+    watches.push(watchMcpCallers());
+    watches.push(startCardConnections());
     // Agents across machines (#3064): calls to and from other machines' agents, and the connections between them.
     registerPersistedBindingSource(federationBindingSource);
-    stopWatchingFederation = watchFederation(() => {
+    watches.push(watchFederation(() => {
       void restorePersistedBindings();
-    }, (machine) => annexClient.canReachMachine(machine));
+    }, (machine) => annexClient.canReachMachine(machine)));
     startHandoffs();
     // Other computers' Dispatchers (#3349): one read-only snapshot, recomputed when its sources change.
-    stopWatchingDispatcherPresence = watchDispatcherPresence((machine) => annexClient.canReachMachine(machine), (machine) => annexClient.lastConfirmedConnectivity(machine));
+    watches.push(watchDispatcherPresence((machine) => annexClient.canReachMachine(machine), (machine) => annexClient.lastConfirmedConnectivity(machine)));
     // And its memory pages for them, keyed by machine-qualified address.
-    stopWatchingPeerPages = watchPeerPages({ remotes: () => getDispatcherPresence().remotes, enabled: isDispatcherEnabled, onChanged: onDispatcherPresenceChanged });
+    watches.push(watchPeerPages({ remotes: () => getDispatcherPresence().remotes, enabled: isDispatcherEnabled, onChanged: onDispatcherPresenceChanged }));
     const onConnected = (listener: (machine: string) => void) => annexClient.onMachineReachable(listener);
     // Read from the open control connection each time (#5526); without one, callers ask over HTTP as before.
     const peerAgreedFeature = (machine: string, feature: ControlFeature) => annexControl.peerAgreedFeature(machine, feature);
     const reconnect = createPeerReconnectScheduler(onConnected);
-    peerReconnectScheduler = reconnect;
-    stopAgentCalls = startAgentCalls({
+    peerNetworks.push(() => reconnect.stop());
+    peerNetworks.push(startAgentCalls({
       reconnect,
       ...(GROUP_AGENT_CALL_ACTIVATED && { groupReceiver: nativeGroupCallReceiver }),
       wakeReceiver: nativeWakeGrantReceiver,
@@ -619,8 +537,8 @@ export function restorePersistedBindings(): Promise<void> {
       authorizeQueuedCall: authorizeQueuedAnnexCall,
       heldRecipient: nativeHeldMessageRecipient,
       onDeliveryFailure: reportAnnexDeliveryFailure,
-    });
-    stopFederatedRequests = startFederatedRequests();
+    }));
+    watches.push(startFederatedRequests());
     const computerMembers = () => annexPeers.listPeers().map((p) => p.fingerprint.toLowerCase()).filter(isNetworkComputer);
     const replicaOptions: ReplicaNetworkOptions = {
       reconnect,
@@ -635,10 +553,10 @@ export function restorePersistedBindings(): Promise<void> {
       pairing: (machine) => { const peer = annexPeers.getPeer(machine); return peer && JSON.stringify([peer.tlsCertificateFingerprint, peer.pairingId]); },
       onMembershipChanged: (listener) => onNetworkMembershipChanged(listener),
     };
-    stopProjectLinksNetwork = startProjectLinksNetwork({ ...replicaOptions, removedComputers: () => removedDevices() });
+    peerNetworks.push(startProjectLinksNetwork({ ...replicaOptions, removedComputers: () => removedDevices() }));
     // Pin and Mark inactive of linked copies, on the same members and transport.
-    stopLinkedProjectStateNetwork = startLinkedProjectStateNetwork(replicaOptions);
-    stopFederationControllerNetwork = startFederationControllerNetwork({
+    peerNetworks.push(startLinkedProjectStateNetwork(replicaOptions));
+    peerNetworks.push(startFederationControllerNetwork({
       ...replicaOptions,
       // Pausing direction sync still allows a paired desktop to exchange Dispatcher presence.
       isMember: isNetworkComputer,
@@ -648,9 +566,9 @@ export function restorePersistedBindings(): Promise<void> {
         return peer && JSON.stringify([peer.tlsCertificateFingerprint, peer.pairingId, savedPairingIncarnation(peer)]);
       },
       onLegacyPeer: syncLegacyFederationController,
-    });
+    }));
     // Network group projects (#3363): copies of other computers' group projects, and writes to their hosts.
-    stopGroupProjectNetwork = startGroupProjectNetwork({
+    peerNetworks.push(startGroupProjectNetwork({
       reconnect,
       transport: {
         connected: (machine) => annexClient.canReachMachine(machine),
@@ -664,7 +582,7 @@ export function restorePersistedBindings(): Promise<void> {
       onMembershipChanged: (listener) => onNetworkMembershipChanged(listener),
       notifyAgent: (agentId, text) => injectPtyMessage(agentId, text),
       purgeViews: (id) => purgeGroupProjectViews(id),
-    });
+    }));
     // The host checks other computers' agents' writes against #3360's grants.
     groupProjectHost.setRemoteWriteGate(remoteGroupProjectGrantGate);
     // Creates other computers ask for wait for a person's approval here, on the Dispatcher's Needs you row (#3547).
@@ -684,16 +602,12 @@ export function restorePersistedBindings(): Promise<void> {
     // Once, after a rebuild has read every source: Dispatcher links from before #3215 get the new defaults.
     await migrateDispatcherLinkTools().catch((err) => {
       // telemetry-exempt: logged; it runs again after the next rebuild until it's done
-      appLog('core:mcp', 'warn', 'Could not give older Dispatcher links the new connection defaults', {
-        meta: { error: err instanceof Error ? err.message : String(err) },
-      });
+      logFailure('core:mcp', 'Could not give older Dispatcher links the new connection defaults', err);
     });
     // Bound members of project-scoped group projects become explicit, once, so scope only decides new joins (#3355).
     await groupProjectHost.recordScopedWireMembers().catch((err) => {
       // telemetry-exempt: logged; it runs again after the next rebuild until each group project is marked
-      appLog('core:group-project', 'warn', 'Could not record current group project members before scope checks', {
-        meta: { error: err instanceof Error ? err.message : String(err) },
-      });
+      logFailure('core:group-project', 'Could not record current group project members before scope checks', err);
     });
     // And connections from before the 2026-11-09 defaults keep the tools they now start with (#3214).
     await migrateAutomaticConnectionTools(
@@ -701,60 +615,22 @@ export function restorePersistedBindings(): Promise<void> {
       [canvasWireBindingSource.id],
     ).catch((err) => {
       // telemetry-exempt: logged; it runs again after the next rebuild until it's done
-      appLog('core:mcp', 'warn', 'Could not save the starting tools of older helper and Dispatcher links', {
-        meta: { error: err instanceof Error ? err.message : String(err) },
-      });
+      logFailure('core:mcp', 'Could not save the starting tools of older helper and Dispatcher links', err);
     });
   }, (err): void => {
-    appLog('core:mcp', 'error', 'Persisted binding rebuild failed', {
-      meta: { error: err instanceof Error ? err.message : String(err) },
-    });
+    logFailure('core:mcp', 'Persisted binding rebuild failed', err, {}, 'error');
   });
 }
 
-let stopWatchingCardConnections: (() => void) | null = null;
-
 export function stopPeerNetworks(): void {
-  peerReconnectScheduler?.stop();
-  peerReconnectScheduler = undefined;
-  stopAgentCalls?.();
-  stopAgentCalls = undefined;
-  stopGroupProjectNetwork?.();
-  stopGroupProjectNetwork = undefined;
-  stopProjectLinksNetwork?.();
-  stopProjectLinksNetwork = undefined;
-  stopLinkedProjectStateNetwork?.();
-  stopLinkedProjectStateNetwork = undefined;
-  stopFederationControllerNetwork?.();
-  stopFederationControllerNetwork = undefined;
+  for (const stop of peerNetworks.splice(0)) stop();
 }
 
 /** For testing only: reset the registration guard so handlers can be re-registered. */
 export function _resetHandlersForTesting(): void {
   handlersRegistered = false;
   persistedSourcesRegistered = false;
-  stopWatchingFederation?.();
   stopPeerNetworks();
-  stopFederatedRequests?.();
-  stopFederatedRequests = undefined;
-  stopWatchingFederation = null;
-  stopWatchingCardConnections?.();
-  stopWatchingCardConnections = null;
-  stopWatchingDispatcherPresence?.();
-  stopWatchingDispatcherPresence = null;
-  stopWatchingPeerPages?.();
-  stopWatchingPeerPages = null;
-  stopWatchingHelperWires?.();
-  stopWatchingHelperWires = null;
-  stopWatchingOrchestratorConnections?.();
-  stopWatchingOrchestratorConnections = null;
-  stopWatchingDispatcherWires?.();
-  stopWatchingDispatcherWires = null;
-  stopWatchingAgentCards?.();
-  stopWatchingAgentCards = null;
-  stopWatchingDispatcherConnections?.();
-  stopWatchingDispatcherConnections = null;
-  stopWatchingMcpCallers?.();
-  stopWatchingMcpCallers = null;
+  for (const stop of watches.splice(0)) stop();
   bridgeState = 'idle';
 }

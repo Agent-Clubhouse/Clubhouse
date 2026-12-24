@@ -4,10 +4,9 @@ interface ResizeDividerProps {
   onResize: (delta: number) => void;
   onToggleCollapse: () => void;
   collapsed: boolean;
-  collapseDirection: 'left' | 'right';
 }
 
-export function ResizeDivider({ onResize, onToggleCollapse, collapsed, collapseDirection }: ResizeDividerProps) {
+export function ResizeDivider({ onResize, onToggleCollapse, collapsed }: ResizeDividerProps) {
   const [hovered, setHovered] = useState(false);
   const draggingRef = useRef(false);
   const startXRef = useRef(0);
@@ -43,9 +42,7 @@ export function ResizeDivider({ onResize, onToggleCollapse, collapsed, collapseD
     onToggleCollapse();
   }, [onToggleCollapse]);
 
-  const chevron = collapseDirection === 'left'
-    ? (collapsed ? '\u25B6' : '\u25C0')
-    : (collapsed ? '\u25C0' : '\u25B6');
+  const chevron = collapsed ? '\u25B6' : '\u25C0';
 
   return (
     <div

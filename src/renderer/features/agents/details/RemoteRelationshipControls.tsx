@@ -3,12 +3,6 @@ import { CONNECTION_SWITCHES, NEW_CONNECTION_DISABLED_TOOLS } from '../../../../
 import { CONNECTION_SOURCE_LABELS } from '../../../../shared/connection-sources';
 import type { RelationshipAction, RelationshipAdmission, RelationshipOutcome, RelationshipSelection, RelationshipView } from '../../../../shared/remote-relationships';
 
-export interface RelationshipControlPort {
-  read(host: string, selection: RelationshipSelection): Promise<RelationshipView>;
-  admit(host: string, selection: RelationshipSelection, readToken: string, action: RelationshipAction): Promise<RelationshipAdmission>;
-  submit(host: string, admission: RelationshipAdmission): Promise<RelationshipOutcome>;
-  status(host: string, admission: RelationshipAdmission): Promise<RelationshipOutcome>;
-}
 interface Session {
   context?: symbol;
   request?: symbol;
@@ -30,9 +24,9 @@ interface ContextLifetime { key: string; token: symbol; active: boolean }
 interface RequestLifetime { context: ContextLifetime; token: symbol; admissionId?: string }
 export function clearRelationshipControlSessionsForTesting() { sessions.clear(); }
 
-export function RemoteRelationshipControls({ host, hostName, selection, generation, connected, port, onChanged }: {
+export function RemoteRelationshipControls({ host, hostName, selection, generation, connected, onChanged }: {
   host: string; hostName: string; selection: RelationshipSelection; generation: string; connected: boolean;
-  port: RelationshipControlPort; onChanged?(): void;
+  onChanged?(): void;
 }) {
   const key = JSON.stringify([host, selection.projectId, selection.agentId]);
   const [state, setState] = useState<{ key: string; value: Session }>(() => ({ key, value: sessions.get(key) ?? empty() }));
@@ -79,7 +73,7 @@ export function RemoteRelationshipControls({ host, hostName, selection, generati
   const refresh = async (forNew = false, owner = context.current) => {
     const request = begin(owner); if (!request) return;
     try {
-      const view = await port.read(host, selection);
+      const view = await window.clubhouse.annexClient.relationshipView(host, selection);
       updateRequest(request, s => ({ ...s, view, freshForNew: forNew, error: undefined }));
     } catch (error) {
       // telemetry-exempt: the retained draft and visible error reach the human; no local fallback.
@@ -106,18 +100,18 @@ export function RemoteRelationshipControls({ host, hostName, selection, generati
     updateRequest(request, s => ({ ...s, confirm: undefined }));
     let posted = false;
     try {
-      const admission = await port.admit(host, selection, latest.view.readToken, action);
+      const admission = await window.clubhouse.annexClient.relationshipAdmit(host, selection, latest.view.readToken, action);
       if (!updateRequest(request, s => ({ ...s, admission, outcome: { state: 'unknown' }, freshForNew: false,
         previous: s.admission ? [...s.previous.filter(p => p.outcome.state === 'pending' || p.outcome.state === 'unknown').slice(-15), { admission: s.admission, outcome: s.outcome ?? { state: 'unknown' } }] : s.previous }))) return;
       request.admissionId = admission.id;
       posted = true;
-      const outcome = await port.submit(host, admission);
+      const outcome = await window.clubhouse.annexClient.relationshipSubmit(host, admission);
       if (updateRequest(request, s => ({ ...s, outcome, view: undefined }))) {
         if (outcome.state === 'completed') {
           onChanged?.();
           if (!current(request)) return;
           try {
-            const refreshed = await port.read(host, selection);
+            const refreshed = await window.clubhouse.annexClient.relationshipView(host, selection);
             updateRequest(request, s => ({ ...s, view: refreshed }));
           } catch {
             // telemetry-exempt: the confirmed mutation remains confirmed; only its readback failed.
@@ -138,7 +132,7 @@ export function RemoteRelationshipControls({ host, hostName, selection, generati
     const applyOutcome = (outcome: RelationshipOutcome) => updateRequest(request, s => s.admission?.id === receiptId ? { ...s, outcome }
       : { ...s, previous: s.previous.map(p => p.admission.id === receiptId ? { ...p, outcome } : p) });
     try {
-      const outcome = await port.status(host, admission);
+      const outcome = await window.clubhouse.annexClient.relationshipStatus(host, admission);
       applyOutcome(outcome);
     } catch {
       // telemetry-exempt: no failed lookup can authorize a repeat mutation.

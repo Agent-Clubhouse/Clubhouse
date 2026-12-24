@@ -15,7 +15,7 @@ import type { QuotaProjection } from './quota-pace';
  */
 
 import { isEffortValue } from './agent-helpers';
-import { PROVIDER_DESCRIPTORS, providerDescriptor, providerIdsWhere, type AutoProviderId, type PresetProviderId, type ProviderAutoPolicy } from './providers/descriptors';
+import { PROVIDER_DESCRIPTORS, providerDescriptor, providerIdsWhere, type PresetProviderId } from './providers/descriptors';
 import type { HelperAutoOffReason, HelperAutoSource } from './orchestration-policy';
 
 export const HELPER_DIFFICULTIES = ['easy', 'medium', 'hard'] as const;
@@ -73,32 +73,21 @@ export function isPresetProvider(value: unknown): value is PresetProvider {
 }
 
 /**
- * The providers `cli: "auto"` chooses between: descriptors with presets whose
- * Auto policy is `candidate` or `opt_in` (#3803). Ranking follows the descriptor's quota kind:
+ * The providers `cli: "auto"` chooses between. Ranking follows the descriptor's quota kind:
  * an `unknown`-quota provider (Copilot) ranks last, behind even low and
  * temporarily unmeasured providers (#3279).
  */
-export const AUTO_CANDIDATE_PROVIDERS: readonly AutoCandidateProvider[] = providerIdsWhere<AutoCandidateProvider>((d) => d.helperRouting.auto !== 'excluded' && d.helperRouting.presets !== undefined);
-export type AutoCandidateProvider = AutoProviderId & PresetProvider;
+export const AUTO_CANDIDATE_PROVIDERS = PRESET_PROVIDERS;
+export type AutoCandidateProvider = PresetProvider;
 
-export function isAutoCandidateProvider(value: unknown): value is AutoCandidateProvider {
-  return (AUTO_CANDIDATE_PROVIDERS as readonly unknown[]).includes(value);
-}
+export const isAutoCandidateProvider = isPresetProvider;
 
 /**
- * Why Auto's declared policy (#3803) skips a provider, or undefined when it may
- * be considered. `allowed` is the provider's `allowSetting` as read: a
- * `candidate` is skipped only when it is false; an `opt_in` only when it isn't
- * true; an `excluded` or unknown provider always.
+ * Why Auto skips a provider before ranking (#3803), or undefined when it may be
+ * considered. `allowed` is the provider's `allowSetting` as read.
  */
 export function autoPolicySkip(provider: string, allowed: boolean | undefined): 'auto_not_supported' | 'auto_disabled' | undefined {
-  return isAutoCandidateProvider(provider) ? autoPolicySkipFor(providerDescriptor(provider)?.helperRouting.auto, allowed) : 'auto_not_supported';
-}
-
-/** `autoPolicySkip` for a declared policy; undefined is a provider with none. */
-export function autoPolicySkipFor(auto: ProviderAutoPolicy | undefined, allowed: boolean | undefined): 'auto_not_supported' | 'auto_disabled' | undefined {
-  if (auto === undefined || auto === 'excluded') return 'auto_not_supported';
-  if (auto === 'opt_in') return allowed === true ? undefined : 'auto_disabled';
+  if (!isAutoCandidateProvider(provider)) return 'auto_not_supported';
   return allowed === false ? 'auto_disabled' : undefined;
 }
 
@@ -156,28 +145,28 @@ export function normalizeSavedPresets(raw: unknown): SavedPresets {
 }
 
 // ── Codes ────────────────────────────────────────────────────────────────
+// The lists are what the desktop advertises at this stage. A client keys on these, so nothing is listed before it works.
 
-export type HelperRoutingMode = 'explicit' | 'preset' | 'auto';
+export const HELPER_ROUTING_MODES = ['explicit', 'preset', 'auto'] as const;
+export type HelperRoutingMode = (typeof HELPER_ROUTING_MODES)[number];
 /** `sticky` and `default_order` are policy 1's, and `persona_pinned` is from before personas were retired (#2901), kept so an older saved decision still reads. */
-export type HelperRoutingReason = 'explicit_request' | 'persona_pinned' | 'preset_on_cli' | 'only_candidate' | 'lower_pressure' | 'lower_load' | 'fair_rotation' | 'better_quota_tier' | 'unknown_fallback' | 'last_resort_unmeasured' | 'sticky' | 'default_order' | 'reset_urgency' | 'scheduled_provider' | 'pacing_end_of_week' | 'rerouted_on_wake';
-export type HelperRoutingFallback = 'none' | 'builtin_preset' | 'candidate_skipped' | 'model_unverified';
+export const HELPER_ROUTING_REASONS = ['explicit_request', 'persona_pinned', 'preset_on_cli', 'only_candidate', 'lower_pressure', 'lower_load', 'fair_rotation', 'better_quota_tier', 'unknown_fallback', 'last_resort_unmeasured', 'sticky', 'default_order', 'reset_urgency', 'scheduled_provider', 'pacing_end_of_week', 'rerouted_on_wake'] as const;
+export type HelperRoutingReason = (typeof HELPER_ROUTING_REASONS)[number];
+export const HELPER_ROUTING_FALLBACKS = ['none', 'builtin_preset', 'candidate_skipped', 'model_unverified'] as const;
+export type HelperRoutingFallback = (typeof HELPER_ROUTING_FALLBACKS)[number];
 /** `persona` is from before personas were retired (#2901), kept so an older saved decision still reads. */
 export type HelperRoutingFieldSource = 'request' | 'persona' | 'orchestrator' | 'auto' | 'custom_mapping' | 'builtin_mapping' | 'cli_default';
-export type HelperRoutingSkip = 'cli_disabled' | 'cli_unavailable' | 'auto_disabled' | 'auto_not_supported' | 'no_valid_mapping' | 'mapping_changed' | 'cooling_down' | 'quota_near_limit' | 'quota_exhausted' | 'auto_reserve' | 'quota_incomplete' | 'auto_budget_invalid';
+export const HELPER_ROUTING_SKIPS = ['cli_disabled', 'cli_unavailable', 'auto_disabled', 'auto_not_supported', 'no_valid_mapping', 'mapping_changed', 'cooling_down', 'quota_near_limit', 'quota_exhausted', 'auto_reserve', 'quota_incomplete', 'auto_budget_invalid'] as const;
+export type HelperRoutingSkip = (typeof HELPER_ROUTING_SKIPS)[number];
 export const QUOTA_COOLDOWN_CLEAR_REASONS = ['below_ceiling', 'later_reset', 'lower_usage'] as const;
 export type QuotaCooldownClearReason = (typeof QUOTA_COOLDOWN_CLEAR_REASONS)[number];
 export type { HelperAutoOffReason, HelperAutoSource } from './orchestration-policy';
-export type PresetCellState = 'valid' | 'unverified' | 'stale';
+export const PRESET_CELL_STATES = ['valid', 'unverified', 'stale'] as const;
+export type PresetCellState = (typeof PRESET_CELL_STATES)[number];
 export type PresetStaleReason = 'model_unavailable' | 'effort_unavailable';
 export type HelperContextStatus = 'none' | 'applied' | 'reset' | 'not_applied';
 
-/** What the desktop advertises at this stage. A client keys on these, so nothing is listed before it works. */
-export const HELPER_ROUTING_MODES: readonly HelperRoutingMode[] = ['explicit', 'preset', 'auto'];
-export const HELPER_ROUTING_REASONS: readonly HelperRoutingReason[] = ['explicit_request', 'persona_pinned', 'preset_on_cli', 'only_candidate', 'lower_pressure', 'lower_load', 'fair_rotation', 'better_quota_tier', 'unknown_fallback', 'last_resort_unmeasured', 'sticky', 'default_order', 'reset_urgency', 'scheduled_provider', 'pacing_end_of_week', 'rerouted_on_wake'];
-export const HELPER_ROUTING_FALLBACKS: readonly HelperRoutingFallback[] = ['none', 'builtin_preset', 'candidate_skipped', 'model_unverified'];
-export const HELPER_ROUTING_SKIPS: readonly HelperRoutingSkip[] = ['cli_disabled', 'cli_unavailable', 'auto_disabled', 'auto_not_supported', 'no_valid_mapping', 'mapping_changed', 'cooling_down', 'quota_near_limit', 'quota_exhausted', 'auto_reserve', 'quota_incomplete', 'auto_budget_invalid'];
 export const HELPER_AUTO_OFF_REASONS: readonly HelperAutoOffReason[] = ['not_enabled', 'project_off', 'orchestration_off', 'mcp_off', 'dispatcher_locked'];
-export const PRESET_CELL_STATES: readonly PresetCellState[] = ['valid', 'unverified', 'stale'];
 
 /**
  * The words for every code, by family, including codes for later stages, so a
@@ -594,13 +583,21 @@ function windowView(window: QuotaWindow | undefined): QuotaWindowView | null {
   return window ? { usedPercent: window.usedPercent ?? null, resetsAt: iso(window.resetsAt), ...(window.limitReached && { limitReached: true }) } : null;
 }
 
-function isUsableFiveHourWindow(
-  w: { asOf: number; resetsAt?: number; usedPercent?: number; limitReached?: boolean },
-  now: number,
-): boolean {
+/** Heard lately, with a percent that makes sense or the provider's word that the limit is reached. */
+function isReadable(w: QuotaWindow, now: number): boolean {
   return Number.isFinite(w.asOf) && w.asOf <= now && now - w.asOf <= QUOTA_STALE_MS
-    && w.resetsAt !== undefined && Number.isFinite(w.resetsAt) && w.resetsAt > now
     && (Boolean(w.limitReached) || (typeof w.usedPercent === 'number' && Number.isFinite(w.usedPercent) && w.usedPercent >= 0 && w.usedPercent <= 100));
+}
+
+function isUsableFiveHourWindow(w: QuotaWindow, now: number): boolean {
+  return isReadable(w, now) && w.resetsAt !== undefined && Number.isFinite(w.resetsAt) && w.resetsAt > now;
+}
+
+/** Each group with a 5-hour window, and whether any of its 5-hour windows is usable. */
+function usableFiveHourGroups(windows: ReadonlyArray<{ group: string; window: QuotaWindow }>, now: number): Map<string, boolean> {
+  const usable = new Map<string, boolean>();
+  for (const { group, window } of windows) usable.set(group, usable.get(group) || isUsableFiveHourWindow(window, now));
+  return usable;
 }
 
 /**
@@ -619,19 +616,13 @@ export function classifyQuota(windows: readonly QuotaWindow[], now: number, opti
   const incomplete = windows.filter((w) => counts(w) && (!Number.isFinite(w.asOf) || w.asOf > now || now - w.asOf > QUOTA_STALE_MS
     || (w.resetsAt !== undefined && (!Number.isFinite(w.resetsAt) || w.resetsAt <= now))
     || (w.usedPercent !== undefined && (!Number.isFinite(w.usedPercent) || w.usedPercent < 0 || w.usedPercent > 100)))).map((w) => wireName(w.name));
-  const agyFiveHourByGroup = new Map<string, { usable: boolean }>();
-  for (const w of windows) {
-    if (w.name !== 'agy_bucket' || !w.group || antigravityBucketWindowName(w.window ?? '') !== '5h') continue;
-    const state = agyFiveHourByGroup.get(w.group) ?? { usable: false };
-    if (isUsableFiveHourWindow(w, now)) state.usable = true;
-    agyFiveHourByGroup.set(w.group, state);
-  }
-  const unusableFiveHourGroups = [...agyFiveHourByGroup.entries()]
-    .filter(([, state]) => !state.usable)
-    .map(([group]) => group);
+  const buckets = current.filter((w) => w.name === 'agy_bucket');
+  const fiveHour = windows.flatMap((w) => (
+    w.name === 'agy_bucket' && w.group && antigravityBucketWindowName(w.window ?? '') === '5h' ? [{ group: w.group, window: w }] : []));
+  const unusableFiveHourGroups = [...usableFiveHourGroups(fiveHour, now)].flatMap(([group, usable]) => (usable ? [] : [group]));
   const listed = {
-    ...(current.some((w) => w.name === 'agy_bucket') && { buckets: current.filter((w) => w.name === 'agy_bucket').map((w) => ({ ...windowView(w)!, group: w.group!, ...(w.models && { models: w.models }), bucket: w.bucket!, window: w.window! })) }),
-    ...(current.some((w) => w.name === 'agy_bucket') && {
+    ...(buckets.length > 0 && {
+      buckets: buckets.map((w) => ({ ...windowView(w)!, group: w.group!, ...(w.models && { models: w.models }), bucket: w.bucket!, window: w.window! })),
       unscopedLimitReached: readable.some((w) => w.limitReached && (w.name !== 'agy_bucket' || w.unscopedLimitReached)),
     }),
     ...(incomplete.length > 0 && { incompleteWindows: incomplete }),
@@ -717,7 +708,8 @@ export function antigravityGroupForModel(
   return matches.length === 1 ? matches[0] : undefined;
 }
 
-function parseFiniteMs(iso: string | null | undefined): number | undefined {
+/** An ISO time in epoch ms. Undefined for none, or one that can't be read. */
+export function parseFiniteMs(iso: string | null | undefined): number | undefined {
   if (!iso) return undefined;
   const ms = Date.parse(iso);
   return Number.isFinite(ms) ? ms : undefined;
@@ -732,8 +724,22 @@ export interface AntigravityAutoQuotaOptions {
   model?: string;
   /** Explicit bucket group override (used for per-group telemetry sampling). */
   group?: string;
-  /** Optional custom group resolver for a routed model. */
-  resolveGroup?: (model: string, buckets: NonNullable<QuotaView['buckets']>) => string | undefined;
+}
+
+/** A window as shown, read back; what can't be read is left out. */
+function windowOf(name: string, view: QuotaWindowView, asOf: number): QuotaWindow {
+  const resetsAt = parseFiniteMs(view.resetsAt);
+  return {
+    name,
+    ...(typeof view.usedPercent === 'number' && Number.isFinite(view.usedPercent) && { usedPercent: view.usedPercent }),
+    ...(resetsAt !== undefined && { resetsAt }),
+    ...(view.limitReached && { limitReached: true }),
+    asOf,
+  };
+}
+
+function bucketWindows(buckets: readonly QuotaBucket[], name: 'week' | '5h', asOf: number): Array<{ group: string; window: QuotaWindow }> {
+  return buckets.filter((b) => antigravityBucketWindowName(b.window) === name).map((b) => ({ group: b.group, window: windowOf(name, b, asOf) }));
 }
 
 /** Auto uses Antigravity's weekly and 5-hour allowances. A readable usage reply proves the CLI's signed-in session. */
@@ -749,59 +755,17 @@ export function antigravityAutoQuota(
   const allBuckets = quota.buckets ?? [];
   const targetGroup = options.group
     ?? (options.model && allBuckets.length > 0
-      ? (options.resolveGroup ? options.resolveGroup(options.model, allBuckets) : antigravityGroupForModel(options.model, allBuckets))
-      : undefined);
+      ? antigravityGroupForModel(options.model, allBuckets) : undefined);
   // Across every pool, a pool that hasn't been used yet says nothing about room, so its 0% doesn't count while another pool has a reading.
   const untried = new Set(poolIds(allBuckets).filter((group) => isUntriedPool(allBuckets, group)));
   const scopedBuckets = targetGroup ? allBuckets.filter((b) => b.group === targetGroup)
     : untried.size > 0 && untried.size < poolIds(allBuckets).length ? allBuckets.filter((b) => !untried.has(b.group)) : allBuckets;
 
-  const weeklyWindows: QuotaWindow[] = [];
-  const fiveHourCandidates: Array<{ usedPercent?: number; resetsAt?: number; limitReached?: true }> = [];
-  for (const b of scopedBuckets) {
-    const name = antigravityBucketWindowName(b.window);
-    if (!name) continue;
-    const usedPercent = typeof b.usedPercent === 'number' && Number.isFinite(b.usedPercent) ? b.usedPercent : undefined;
-    const resetsAt = parseFiniteMs(b.resetsAt);
-    if (name === 'week') {
-      weeklyWindows.push({
-        name: 'week',
-        ...(usedPercent !== undefined && { usedPercent }),
-        ...(resetsAt !== undefined && { resetsAt }),
-        ...(b.limitReached && { limitReached: true }),
-        asOf,
-      });
-    } else {
-      fiveHourCandidates.push({
-        ...(usedPercent !== undefined && { usedPercent }),
-        ...(resetsAt !== undefined && { resetsAt }),
-        ...(b.limitReached && { limitReached: true }),
-      });
-    }
-  }
-
-  const hasValidWeekly = weeklyWindows.some((w) =>
-    Number.isFinite(w.asOf) && w.asOf <= now && now - w.asOf <= QUOTA_STALE_MS
-    && (w.limitReached || (w.usedPercent !== undefined && w.usedPercent >= 0 && w.usedPercent <= 100))
-    && (w.resetsAt === undefined || w.resetsAt > now));
-
-  const fiveHourWindows: QuotaWindow[] = [];
-  for (const candidate of fiveHourCandidates) {
-    const validUsage = !!candidate.limitReached
-      || (candidate.usedPercent !== undefined && candidate.usedPercent >= 0 && candidate.usedPercent <= 100);
-    const validReset = candidate.resetsAt !== undefined && candidate.resetsAt > now;
-    // When a valid weekly bucket exists, drop unusable, expired or malformed 5h buckets so weekly-only routing works.
-    if (hasValidWeekly && (!validUsage || !validReset)) continue;
-    fiveHourWindows.push({
-      name: '5h',
-      ...(candidate.usedPercent !== undefined && { usedPercent: candidate.usedPercent }),
-      ...(candidate.resetsAt !== undefined && { resetsAt: candidate.resetsAt }),
-      ...(candidate.limitReached && { limitReached: true }),
-      asOf,
-    });
-  }
-
-  const mapped: QuotaWindow[] = [...weeklyWindows, ...fiveHourWindows];
+  const weekly = bucketWindows(scopedBuckets, 'week', asOf);
+  const hasValidWeekly = weekly.some(({ window: w }) => isReadable(w, now) && (w.resetsAt === undefined || w.resetsAt > now));
+  // When a valid weekly bucket exists, drop unusable, expired or malformed 5h buckets so weekly-only routing works.
+  const fiveHour = bucketWindows(scopedBuckets, '5h', asOf).filter(({ window }) => !hasValidWeekly || isUsableFiveHourWindow(window, now));
+  const mapped = [...weekly, ...fiveHour].map(({ window }) => window);
   // An aggregate reached bucket only exhausts its own group. Keep runtime
   // failures with no bucket scope, including when another bucket is also out.
   // Legacy remote readings without provenance retain conservative exhaustion.
@@ -809,28 +773,11 @@ export function antigravityAutoQuota(
     || !allBuckets.some((b) => b.limitReached)
     || scopedBuckets.some((b) => b.limitReached);
   if (quota.state === 'exhausted' && exhaustionApplies && !mapped.some((w) => w.limitReached)) {
-    const resetsAt = parseFiniteMs(quota.resetsAt);
-    mapped.push({
-      name: 'window',
-      limitReached: true,
-      ...(resetsAt !== undefined && { resetsAt }),
-      asOf,
-    });
+    mapped.push(windowOf('window', { usedPercent: null, resetsAt: quota.resetsAt ?? null, limitReached: true }, asOf));
   }
-  const bucketFiveHourByGroup = new Map<string, { usable: boolean }>();
-  for (const b of allBuckets) {
-    if (antigravityBucketWindowName(b.window) !== '5h') continue;
-    const usedPercent = typeof b.usedPercent === 'number' && Number.isFinite(b.usedPercent) ? b.usedPercent : undefined;
-    const resetsAt = parseFiniteMs(b.resetsAt);
-    const state = bucketFiveHourByGroup.get(b.group) ?? { usable: false };
-    if (isUsableFiveHourWindow({ asOf, resetsAt, usedPercent, limitReached: b.limitReached }, now)) {
-      state.usable = true;
-    }
-    bucketFiveHourByGroup.set(b.group, state);
-  }
-  const unusableGroupSet = new Set<string>(quota.unusableFiveHourGroups ?? []);
-  for (const [group, state] of bucketFiveHourByGroup.entries()) {
-    if (state.usable) unusableGroupSet.delete(group);
+  const unusableGroupSet = new Set(quota.unusableFiveHourGroups);
+  for (const [group, usable] of usableFiveHourGroups(bucketWindows(allBuckets, '5h', asOf), now)) {
+    if (usable) unusableGroupSet.delete(group);
     else unusableGroupSet.add(group);
   }
   const unusableFiveHourGroups = [...unusableGroupSet];

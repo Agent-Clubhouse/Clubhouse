@@ -81,49 +81,37 @@ export function personWaitingCount(
   let othersCount = 0;
   const items: PersonWaitingItem[] = [];
 
-  for (const grant of listGrantRequests(now)) {
-    const createdAt = Date.parse(grant.createdAt);
-    const parsedExpires = Date.parse(grant.expiresAt);
-    const expiresAt = Number.isFinite(parsedExpires) ? parsedExpires : null;
-    if (expiresAt !== null && expiresAt <= now) continue;
-    const isMine = mine.has(grant.agentId);
+  const add = (
+    kind: 'grant' | 'perm',
+    { agentId, requestId }: { agentId: string; requestId: string },
+    createdAt: number,
+    expiresAt: number | null,
+  ): void => {
+    if (expiresAt !== null && expiresAt <= now) return;
+    const isMine = mine.has(agentId);
     if (isMine) mineCount++;
     else othersCount++;
-    const rawId = typeof grant.requestId === 'string' ? grant.requestId.trim() : '';
-    if (!rawId || !Number.isFinite(createdAt)) continue;
+    const rawId = typeof requestId === 'string' ? requestId.trim() : '';
+    if (!rawId || !Number.isFinite(createdAt)) return;
     items.push(Object.freeze({
-      id: `grant:${rawId}`,
+      id: `${kind}:${rawId}`,
       host,
       scope: isMine ? 'dispatcher' : 'elsewhere',
-      requester: 'Clubhouse',
-      action: 'Review app request',
+      requester: kind === 'grant' ? 'Clubhouse' : isMine ? 'Dispatcher' : 'Agent',
+      action: kind === 'grant' ? 'Review app request' : 'Review permission',
       createdAt,
       expiresAt,
       snapshotAt: now,
     }));
-  }
+  };
 
+  for (const grant of listGrantRequests(now)) {
+    const expiresAt = Date.parse(grant.expiresAt);
+    add('grant', grant, Date.parse(grant.createdAt), Number.isFinite(expiresAt) ? expiresAt : null);
+  }
   for (const perm of listPending()) {
-    const createdAt = perm.createdAt;
-    const expiresAt = Number.isFinite(perm.createdAt) && Number.isFinite(perm.timeoutMs)
-      ? perm.createdAt + perm.timeoutMs
-      : null;
-    if (expiresAt !== null && expiresAt <= now) continue;
-    const isMine = mine.has(perm.agentId);
-    if (isMine) mineCount++;
-    else othersCount++;
-    const rawId = typeof perm.requestId === 'string' ? perm.requestId.trim() : '';
-    if (!rawId || !Number.isFinite(createdAt)) continue;
-    items.push(Object.freeze({
-      id: `perm:${rawId}`,
-      host,
-      scope: isMine ? 'dispatcher' : 'elsewhere',
-      requester: isMine ? 'Dispatcher' : 'Agent',
-      action: 'Review permission',
-      createdAt,
-      expiresAt,
-      snapshotAt: now,
-    }));
+    const { createdAt, timeoutMs } = perm;
+    add('perm', perm, createdAt, Number.isFinite(createdAt) && Number.isFinite(timeoutMs) ? createdAt + timeoutMs : null);
   }
 
   return {

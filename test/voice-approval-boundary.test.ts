@@ -34,20 +34,16 @@ const forbiddenName = new RegExp(`^(${VOICE_FORBIDDEN_CALLS.join('|')}|RESPOND_P
 const ALLOWED_APP_IMPORTS = new Set([
   'src/shared/chat',
   'src/shared/voice',
-  // Group calls (#5189): the flag name, limits and the renderer's snapshot shapes. Constants and types only.
-  'src/shared/voice-group',
   // The phone broker's wire contract (types, limits and fixed refusals).
   'src/shared/voice-broker',
-  // Group calls' remote legs (#5189): the paired-call caller's result and event types. Types only.
-  'src/shared/voice-remote',
   // The host call log's interface: the broker hands it turns and asks for the one cleanup. Types only.
   'src/shared/voice-call-log',
-  // Voice left Experimental for v1.0 (on unless saved false): one pure function over the saved flags.
-  'src/shared/graduated-flags',
   'src/main/services/log-service',
   'src/main/services/experimental-settings',
   'src/main/util/shell',
   'src/main/util/azure-cli-token',
+  // An in-memory list of listeners. It imports nothing and calls only what it was given.
+  'src/main/util/listener-set',
   'src/main/telemetry/diag-redaction',
   // The JSON file store under userData, for the day's voice usage counts and the disclosure answer (caps.ts, disclosure.ts).
   'src/main/services/settings-store',
@@ -91,12 +87,12 @@ const MODULE_BOUNDARIES: Record<string, { imports: string[]; forbiddenNames: str
   // cannot import the block: it continues to read microphone events alone.
   [`${VOICE_DIR}/voice-call-context.ts`]: {
     imports: ['crypto', './dispatcher-port', './voice-call-log'],
-    forbiddenNames: ['ConsentArbiter', 'onEvent', 'addVoiceNote'],
+    forbiddenNames: ['ConsentArbiter', 'onEvent'],
   },
   // A paired call's spoken notices: words from the port, and no ears or answers.
   [`${VOICE_DIR}/tap-notices.ts`]: {
     imports: ['./backend', './dispatcher-port'],
-    forbiddenNames: ['sendVoiceMessage', 'addVoiceNote', 'onEvent', 'classifyConsent'],
+    forbiddenNames: ['sendVoiceMessage', 'onEvent', 'classifyConsent'],
   },
   [VOICE_CONSENT_ARBITER]: {
     imports: ['../log-service', './backend', '../voice-approval-gate'],
@@ -107,7 +103,7 @@ const MODULE_BOUNDARIES: Record<string, { imports: string[]; forbiddenNames: str
     // './voice-delegation': re-exports END_CALL_INSTRUCTION, text only (#5375); it imports nothing
     // (scanned in azure-voice-backend-boundary.test.ts).
     imports: ['../log-service', './backend', './voice-delegation'],
-    forbiddenNames: ['sendVoiceMessage', 'addVoiceNote', 'getAgentRuntime'],
+    forbiddenNames: ['sendVoiceMessage', 'getAgentRuntime'],
   },
 };
 
@@ -210,33 +206,23 @@ const ALLOWED_EXPORTS: Record<string, string[]> = {
     'SPOKEN_CHARS_PER_SECOND', 'ConsentVerdict', 'PURE_NO_MAX_WORDS', 'isPureNo',
     'AFFIRMATIVE_PHRASES', 'NEGATION_OR_HEDGE', 'classifyConsent', 'ConsentGate', 'ConsentArbiterOptions', 'ConsentArbiter',
   ],
-  [`${VOICE_DIR}/dispatcher-port.ts`]: ['DispatcherRole', 'PersonAsk', 'PersonWaiting', 'PersonWaitingItem', 'PersonWaitingSnapshot', 'VoiceChannelUpdate', 'VoiceSendOutcome', 'VoiceCallRef', 'VoiceDispatcherPort', 'createDispatcherPort'],
+  [`${VOICE_DIR}/dispatcher-port.ts`]: ['DispatcherRole', 'PersonAsk', 'PersonWaiting', 'PersonWaitingItem', 'PersonWaitingSnapshot', 'VoiceChannelUpdate', 'VoiceSendOutcome', 'VoiceDispatcherPort', 'createDispatcherPort'],
   'src/main/services/person-asks.ts': ['CLAUDE_EDIT_TOOLS', 'PersonAsk', 'SPOKEN_DETAIL_MAX', 'agentLabel', 'agentRoots', 'listPersonAsks', 'onPersonAsksChanged', 'spokenDetail'],
   'src/main/services/person-waiting.ts': ['PersonWaitingCount', 'PersonWaitingItem', 'PersonWaitingOptions', 'PersonWaitingSnapshot', 'personWaitingCount'],
   // Start, renegotiate, hang up and the ends: no export answers anything.
   [BROKER]: [
     'AnnexVoiceBroker', 'AnnexVoiceBrokerDeps', 'VOICE_BROKER_LIMITS', 'VoiceBrokerLimits',
-    'brokerBridgeOptions', 'brokerInstructions', 'createAnnexVoiceBroker', 'isBrokerOfferSdp',
+    'brokerInstructions', 'createAnnexVoiceBroker', 'isBrokerOfferSdp',
   ],
 };
 
 /** Every member of the broker's API, the whole surface the Annex server wires. */
 const BROKER_MEMBERS = [
-  // groupDelegation (#5189 ruling 6): the hosting computer's yes/no on one of this group leg's own delegations.
-  // It only gates whether that delegation goes on to this computer's Dispatcher; it answers no approval and no
-  // Needs-you item.
-  // groupRelay (#5640 phase 3): the hosting computer hands this group leg the other Dispatcher's finished words as
-  // fenced background. It answers nothing and can't approve anything.
-  // groupCue (#5640 D2 hand-off, voice-group-v1 §21): the hosting computer gives this group leg the fixed
-  // offer-the-floor cue as fenced session instructions. It answers nothing and can't approve anything.
-  // groupHosts, groupPrepareAdd, groupAdd, groupSnapshot, groupControl (voice-group-v1 §6): the owner phone's own
-  // group call (list hosts, ask to add one, add it, read it, and mute/address/end its legs). None answers an
-  // approval, a permission or a Needs-you item.
-  'availability', 'dispose', 'groupAdd', 'groupControl', 'groupCue', 'groupDelegation', 'groupHosts', 'groupPrepareAdd', 'groupRelay', 'groupSnapshot', 'hangUp', 'heartbeat', 'liveSessionIds', 'onDeviceRevoked', 'onSuspend', 'recheck', 'renegotiate', 'start', 'summary', 'transcript',
+  'availability', 'dispose', 'hangUp', 'heartbeat', 'liveSessionIds', 'onDeviceRevoked', 'onSuspend', 'recheck', 'renegotiate', 'start', 'summary', 'transcript',
 ];
 
 /** Every member the port interface declares. The port object's keys are pinned in dispatcher-bridge.test.ts. */
-const PORT_MEMBERS = ['addVoiceNote', 'available', 'chatAgentId', 'displayName', 'listAsks', 'onAsksChanged', 'onDispatcherEvent', 'personality', 'registerVoiceCallSink', 'sendCallContextRequest', 'sendVoiceMessage', 'turnCarries', 'turnIsNews', 'waitingItems', 'waitingOnPerson'];
+const PORT_MEMBERS = ['available', 'displayName', 'listAsks', 'onAsksChanged', 'onDispatcherEvent', 'personality', 'registerVoiceCallSink', 'sendCallContextRequest', 'sendVoiceMessage', 'turnCarries', 'turnIsNews', 'waitingItems', 'waitingOnPerson'];
 
 const portMembersRule: Rule.RuleModule = {
   meta: { type: 'problem', schema: [] },
@@ -533,13 +519,6 @@ describe('the voice ESLint block, through the real flat config', () => {
   ])('holds the phone broker to the same block: rejects %s', async (code) => {
     const messages = await lint(code, BROKER);
     expect(messages.length).toBeGreaterThan(0);
-  });
-
-  it('gives a paired device\'s call bridge no consent arbiter', async () => {
-    const { brokerBridgeOptions } = await import('../src/main/services/annex-voice-broker');
-    const options = brokerBridgeOptions({ info: { supportsAnnounce: true, supportsCancelSpeech: true } } as never);
-    expect(Object.keys(options).sort()).toEqual(['neutralHostLabel', 'supportsAnnounce', 'supportsCancelSpeech']);
-    expect(options).not.toHaveProperty('consent');
   });
 
   it('rejects the gate from the phone broker', async () => {

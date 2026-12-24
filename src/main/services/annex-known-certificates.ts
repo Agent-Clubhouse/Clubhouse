@@ -8,6 +8,7 @@ import * as path from 'path';
 import { app } from 'electron';
 import { backupUnreadableFile, replaceFileSync } from './settings-store';
 import { appLog } from './log-service';
+import { logFailure } from './log-failure';
 import { annexEphemeralSession } from './annex-network-profile';
 
 const FILENAME = 'annex-known-certificates.json';
@@ -111,7 +112,7 @@ export function recordCertificates(entries: Iterable<{ fingerprint: string; cert
     loaded = next;
     return true;
   } catch (err) { // telemetry-exempt: logged; the caller keeps the pairing it was about to end
-    appLog('core:annex', 'warn', 'Could not save the device certificates', { meta: { file: FILENAME, error: err instanceof Error ? err.message : String(err) } });
+    logFailure('core:annex', 'Could not save the device certificates', err, { file: FILENAME });
     return false;
   }
 }

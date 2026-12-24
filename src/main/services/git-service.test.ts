@@ -1217,7 +1217,7 @@ describe('showCommit', () => {
   });
 
   it('parses diff-tree output into files', async () => {
-    mockGitExec(() => 'M\tsrc/app.ts\nA\tsrc/new.ts\nD\told.ts\n');
+    mockGitExec(() => 'M\0src/app.ts\0A\0src/new.ts\0D\0old.ts\0');
     const detail = await showCommit(DIR, 'abc123def');
     expect(detail.hash).toBe('abc123def');
     expect(detail.files).toHaveLength(3);
@@ -1227,7 +1227,7 @@ describe('showCommit', () => {
   });
 
   it('parses renames with origPath', async () => {
-    mockGitExec(() => 'R100\told-name.ts\tnew-name.ts\n');
+    mockGitExec(() => 'R100\0old-name.ts\0new-name.ts\0');
     const detail = await showCommit(DIR, 'abc123de');
     expect(detail.files[0]).toEqual({ status: 'R100', origPath: 'old-name.ts', path: 'new-name.ts' });
   });

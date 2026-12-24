@@ -28,11 +28,11 @@ import { agentRegistry } from '../agent-registry';
 import { getIdentity as getAnnexIdentity } from '../annex-identity';
 import { bindingManager } from './binding-manager';
 import { isDispatcherCoordinatorId, isDispatcherAgent, isDispatcherChatAgent, isTrackedDispatcher, isTrackedDispatcherChat } from './dispatcher-gate';
-import { isMcpCallerScribe, isMcpCallerScribeJudge, mcpCallerKind, mcpCallerParent, mcpCallerScribeTargets } from './mcp-call-gate';
+import { isMcpCallerScribe, mcpCallerKind, mcpCallerParent } from './mcp-call-gate';
 import { getAgentGrantChanges, readAgentGrantChangesForDisplay } from '../agent-grants-store';
 import { FEDERATION_MANAGEMENT_TOOLS, FEDERATION_READ_TOOLS, federationCallable } from '../dispatcher-federation-policy';
 import { connectionAuthority, localConnectionWakeOn } from '../connection-grants-store';
-import { applyGrantChanges, connectionReadDecision as decideConnectionRead, connectionReadScope, hasConnectionRead as canViewConnections, type TemplateGrant } from '../../../shared/agent-grant-changes';
+import { applyGrantChanges, GRANT_MODE_RANK, connectionReadDecision as decideConnectionRead, connectionReadScope, hasConnectionRead as canViewConnections, type ConnectionReadEvidence, type TemplateGrant } from '../../../shared/agent-grant-changes';
 import { isCrossProjectEnabled, isOrchestrationEnabled, orchestrationControl } from './orchestration-gate';
 import { toolGrantDeclarations, type ToolGrant, type ToolGrantDeclaration, type ToolGrantTarget } from './tool-grants';
 import type { ArgTargets } from './arg-targets';
@@ -92,10 +92,11 @@ export function prefersCallWireTool(agentId: string): boolean {
  *   Dispatcher. Also listed for agents whose CLI keeps its first tool list,
  *   which can't pick the tool up when they connect later; the tool itself
  *   refuses an agent that isn't connected. Never for the Dispatcher's agents.
+ * - `scribe` (#4750): a Scribe's own tool, and only a Scribe's.
  *
  * A tool may name several groups; it is available when any of them is on.
  */
-export type ToolGroup = 'agentPanel' | 'agentConfiguration' | 'orchestration' | 'crossProject' | 'dispatcher' | 'dispatcherChat' | 'fixedToolList' | 'actions' | 'groupProjects' | 'connections' | 'connectionReads' | 'dispatcherConnected' | 'handoffs' | 'annexPeerFetch' | 'agentDelivery' | 'agentMoveHandoff';
+export type ToolGroup = 'agentPanel' | 'agentConfiguration' | 'orchestration' | 'crossProject' | 'dispatcher' | 'dispatcherChat' | 'fixedToolList' | 'actions' | 'groupProjects' | 'connections' | 'connectionReads' | 'dispatcherConnected' | 'handoffs' | 'annexPeerFetch' | 'agentDelivery' | 'agentMoveHandoff' | 'scribe';
 
 /**
  * Whether an agent has its wire to the Dispatcher. Set by the agent card tools
@@ -208,6 +209,7 @@ const toolGroupGates: Record<ToolGroup, ToolGroupGate> = {
     isEnabled: (agentId) => !isTrackedDispatcher(agentId) && !isMcpCallerScribe(agentId) && (connectedToDispatcher(agentId) || keepsFirstToolList(agentId)),
     refusal: 'Only agents connected to the Dispatcher can use this tool.',
   },
+  scribe: { isEnabled: (agentId) => isMcpCallerScribe(agentId), refusal: 'Only a Scribe can use this tool.' },
   fixedToolList: {
     isEnabled: hasFixedToolListAccess,
     passiveDispatcher: hasFixedToolListAccess,
@@ -465,11 +467,6 @@ export function checkHelperTransferCaller(agentId: string): string | undefined {
   return undefined;
 }
 
-/** A Scribe's judge helper reads nothing of the Scribe's. */
-export function checkScribeToolsCaller(agentId: string): string | undefined {
-  return isMcpCallerScribeJudge(agentId) ? 'Scribe judge helpers have no access to Scribe tools.' : undefined;
-}
-
 /** The surfaces the Dispatcher's chat can open in its panel. */
 export function checkPaneSurface(agentId: string, surface: string): string | undefined {
   return isTrackedDispatcherChat(agentId) && !['browser', 'artifacts'].includes(surface) ? 'Dispatcher Chat supports only Browser and Artifacts' : undefined;
@@ -645,12 +642,10 @@ export function callerGrants(agentId: string, authenticatedDispatcherRead: boole
   const dispatcher = isDispatcherAgent(agentId);
   const dispatcherChat = isTrackedDispatcherChat(agentId);
   const scribe = !tracked && isMcpCallerScribe(agentId);
-  const scribeTargets = scribe ? mcpCallerScribeTargets(agentId) : undefined;
   const facts = {
     dispatcher,
     dispatcherChat,
     ...(scribe && { scribe: true }),
-    ...(scribeTargets !== undefined && { scribeTargets }),
     dispatcherConnected: !scribe && bindingManager.getBindingsForAgent(agentId).some((b) => b.targetKind === 'agent' && (isDispatcherCoordinatorId(b.targetId) || isTrackedDispatcher(b.targetId) && !isTrackedDispatcherChat(b.targetId))),
     helper: mcpCallerParent(agentId) !== undefined,
     orchestrates: dispatcher || (!tracked && !scribe && isOrchestrationEnabled(agentId)),
@@ -794,11 +789,20 @@ export function capToHolder(
   options: { elsewhere?: boolean } = {},
 ): TemplateGrant[] {
   const held = callerGrants(holderId);
-  const rank = { off: 0, ask: 1, allow: 2 } as const;
+  return capToHeld(held, () => connectionReadEvidence(holderId, { caller: callerOf(holderId), grants: held }), grants, options);
+}
+
+/** capToHolder for a holder whose grants were read already, such as an agent that isn't running. `evidenceOf`: what its viewing is decided from. */
+export function capToHeld(
+  held: readonly Grant[],
+  evidenceOf: () => ConnectionReadEvidence,
+  grants: readonly TemplateGrant[],
+  options: { elsewhere?: boolean } = {},
+): TemplateGrant[] {
   const targetOf = (g: { target: Grant['target'] }) => options.elsewhere && g.target.kind === 'project' && g.target.project === 'own' ? { kind: 'project' as const, project: 'any' as const } : g.target;
-  let evidence: ReturnType<typeof connectionReadEvidence> | undefined;
+  let evidence: ConnectionReadEvidence | undefined;
   const viewOn = (target: Grant['target']) => {
-    evidence ??= connectionReadEvidence(holderId, { caller: callerOf(holderId), grants: held });
+    evidence ??= evidenceOf();
     return connectionReadScope(evidence, target);
   };
   const capped = grants.map((g) => {
@@ -806,16 +810,16 @@ export function capToHolder(
     const target = targetOf(g);
     let best = g.action === 'connection.read' ? viewOn(target) : held
       .filter((h) => h.action === g.action && widerOrSame(h.target, target))
-      .reduce<'off' | 'ask' | 'allow'>((m, h) => (rank[h.mode] > rank[m] ? h.mode : m), 'off');
+      .reduce<'off' | 'ask' | 'allow'>((m, h) => (GRANT_MODE_RANK[h.mode] > GRANT_MODE_RANK[m] ? h.mode : m), 'off');
     // Never propagate self-permission auto-apply (`grant.self.write = allow`) to created or templated agents (#5889).
     if (g.action === 'grant.self.write' && best === 'allow') best = 'ask';
-    return rank[best] >= rank[g.mode] ? g : { ...g, mode: best };
+    return GRANT_MODE_RANK[best] >= GRANT_MODE_RANK[g.mode] ? g : { ...g, mode: best };
   });
   const views = capped.filter(g => g.action === 'connection.read' && g.mode !== null);
   return capped.map(g => {
     if (g.action !== 'connection.manage' || g.mode === 'off' || g.mode === null
       || views.some(v => widerOrSame(v.target, g.target))) return g;
     const view = viewOn(targetOf(g));
-    return rank[view] < rank[g.mode] ? { ...g, mode: view } : g;
+    return GRANT_MODE_RANK[view] < GRANT_MODE_RANK[g.mode] ? { ...g, mode: view } : g;
   });
 }

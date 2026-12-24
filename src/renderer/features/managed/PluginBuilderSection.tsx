@@ -8,7 +8,7 @@ import type {
 } from '../../../shared/managed-agents-types';
 import { Button } from '../../components/Button';
 import { Toggle } from '../../components/Toggle';
-import { useManagedPlugins } from './managedApi';
+import { useManagedPlugins, type useSetupProjection } from './managedApi';
 
 function formatBytes(n: number): string {
   return n.toLocaleString('en-US');
@@ -71,6 +71,21 @@ export function AntigravityBudgetBanner({ budget, testId = 'antigravity-budget-b
   );
 }
 
+/** What a draft's projection has to say: Antigravity's budget, then why its plugins are blocked. */
+export function ProjectionProblems({ projection: { value, showBudget }, className, testId }: {
+  projection: ReturnType<typeof useSetupProjection>;
+  /** The space above the budget. */
+  className: string;
+  testId: string;
+}) {
+  return (
+    <>
+      {showBudget && <div className={className}><AntigravityBudgetBanner budget={value?.antigravityBudget} testId={testId} /></div>}
+      {value?.blocked && <div className="mt-2"><PluginProjectionDiagnostics projection={value.pluginProjection} /></div>}
+    </>
+  );
+}
+
 /** Surfaces canonical plugin projection diagnostics and native auto-discovery preflight findings. */
 export function PluginProjectionDiagnostics({ projection, nativePreflight }: {
   projection?: ManagedPluginProjectionSummary;
@@ -119,18 +134,23 @@ export function PluginProjectionDiagnostics({ projection, nativePreflight }: {
   );
 }
 
+function groupByPlugin<T extends { pluginId: string }>(items: readonly T[] = []): Map<string, T[]> {
+  const map = new Map<string, T[]>();
+  for (const item of items) map.set(item.pluginId, [...(map.get(item.pluginId) ?? []), item]);
+  return map;
+}
+
 /**
  * Plugin selection list for ManagedBuilder (existing agent, new agent, or template) (#6004 Phase 1).
  * Toggles imported plugins on/off, displays active skills/always-on rule counts, explicitly badges
  * inert Phase 1 constituents with per-constituent exclusion checkboxes, and surfaces projection diagnostics.
  */
-export function PluginSelectionSection({ selections, onChange, projection, antigravityBudget, showAntigravityBudget, disabled, draftDirty, saving, canSave = true, onSave, onDiscard }: {
+export function PluginSelectionSection({ selections, onChange, projection, antigravityBudget, showAntigravityBudget, draftDirty, saving, canSave = true, onSave, onDiscard }: {
   selections: ManagedPluginSelection[];
   onChange: (next: ManagedPluginSelection[]) => void;
   projection?: ManagedPluginProjectionSummary;
   antigravityBudget?: AntigravityByteBudgetPreview;
   showAntigravityBudget?: boolean;
-  disabled?: boolean;
   /** Existing-agent mode: true when local plugin/exclusion edits have not been committed yet. */
   draftDirty?: boolean;
   saving?: boolean;
@@ -168,25 +188,8 @@ export function PluginSelectionSection({ selections, onChange, projection, antig
     }));
   };
 
-  const receiptsByPlugin = useMemo(() => {
-    const map = new Map<string, ManagedPluginProjectionSummary['constituents']>();
-    for (const c of projection?.constituents ?? []) {
-      const list = map.get(c.pluginId) ?? [];
-      list.push(c);
-      map.set(c.pluginId, list);
-    }
-    return map;
-  }, [projection]);
-
-  const inertByPlugin = useMemo(() => {
-    const map = new Map<string, ManagedPluginProjectionSummary['inertConstituents']>();
-    for (const item of projection?.inertConstituents ?? []) {
-      const list = map.get(item.pluginId) ?? [];
-      list.push(item);
-      map.set(item.pluginId, list);
-    }
-    return map;
-  }, [projection]);
+  const receiptsByPlugin = useMemo(() => groupByPlugin(projection?.constituents), [projection]);
+  const inertByPlugin = useMemo(() => groupByPlugin(projection?.inertConstituents), [projection]);
 
   return (
     <div data-testid="managed-plugins-builder" className="flex flex-col gap-3">
@@ -226,7 +229,7 @@ export function PluginSelectionSection({ selections, onChange, projection, antig
                 <div className="flex items-center gap-3">
                   <Toggle
                     checked={isOn}
-                    disabled={disabled || saving}
+                    disabled={saving}
                     onChange={(next) => togglePlugin(plugin, next)}
                     aria-label={`Use plugin ${plugin.name}`}
                     data-testid={`managed-plugin-toggle-${plugin.id}`}
@@ -255,7 +258,7 @@ export function PluginSelectionSection({ selections, onChange, projection, antig
                           type="checkbox"
                           className="mt-0.5"
                           checked={sel?.excludedConstituents.includes(item.constituentKey) ?? false}
-                          disabled={disabled || saving}
+                          disabled={saving}
                           onChange={(e) => toggleExclusion(plugin.id, item.constituentKey, e.target.checked)}
                           aria-label={`Exclude inert ${item.kind} ${item.constituentKey}`}
                         />
@@ -282,7 +285,7 @@ export function PluginSelectionSection({ selections, onChange, projection, antig
           <Button
             kind="primary"
             onClick={onSave}
-            disabled={disabled || saving || !canSave}
+            disabled={saving || !canSave}
             data-testid="managed-plugins-save"
           >
             {saving ? 'Saving…' : 'Save plugin changes'}
@@ -291,7 +294,7 @@ export function PluginSelectionSection({ selections, onChange, projection, antig
             <Button
               kind="quiet"
               onClick={onDiscard}
-              disabled={disabled || saving}
+              disabled={saving}
               data-testid="managed-plugins-discard"
             >
               Discard

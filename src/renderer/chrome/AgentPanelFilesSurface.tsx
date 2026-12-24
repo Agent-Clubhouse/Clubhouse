@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { FileTreeView } from '../features/files/FileTreeView';
 import { MonacoEditor } from '../plugins/builtin/files/MonacoEditor';
 import { EXT_TO_LANG } from '../plugins/builtin/files/file-icons';
+import { showConfirmDialog } from '../plugins/PluginDialog';
 import { RemoteSaveReconciliation } from '../plugins/RemoteSaveReconciliation';
 import { tel } from '../telemetry';
 import { EmptyState } from '../components/EmptyState';
@@ -24,7 +25,7 @@ export function AgentPanelFilesSurface({ scope }: { scope: AgentPanelScope }) {
   const [selection, setSelection] = useState<{ identity: string; lines: ChangedLines } | null>(null);
   const [dirty, setDirty] = useState(false);
   const [cursor, setCursor] = useState<{ identity: string; line: number; column: number } | null>(null);
-  const [saveError, setSaveError] = useState<string | null>(null);
+  const [saveError, setSaveError] = useState<{ identity: string; text: string } | null>(null);
 
   useEffect(() => {
     if (!files || !target) return;
@@ -61,15 +62,24 @@ export function AgentPanelFilesSurface({ scope }: { scope: AgentPanelScope }) {
     return tab?.location ?? (tab?.follow !== false && tab?.changedLines?.length ? { line: tab.changedLines[0].startLine } : null);
   }, [panel.open, panel.surface, tab?.location, tab?.follow, tab?.changedLines]);
   const position = cursor && cursor.identity === identity ? cursor : { line: 1, column: 1 };
-  const save = async (text: string): Promise<boolean> => {
-    if (!files || !path || !target || !panelTargetCurrent(target)) return false;
+  const save = async (text: string, normalizeTo?: 'LF' | 'CRLF'): Promise<boolean> => {
+    if (!files || !path || !target || !identity) return false;
+    if (normalizeTo && !await showConfirmDialog(
+      `"${path.slice(path.lastIndexOf('/') + 1)}" has mixed line endings. Saving will convert them to ${normalizeTo}. Continue?`,
+      { confirmLabel: 'Convert and save' },
+    ).promise) return false;
+    if (!panelTargetCurrent(target)) return false;
     try {
       await files.writeFile(path, text);
-      if (panelTargetCurrent(target)) { setLoaded({ identity: identity!, text }); setSaveError(null); }
+      // Another file may be open by now; what it shows stays.
+      if (panelTargetCurrent(target)) {
+        setLoaded(shown => shown?.identity === identity ? { identity, text } : shown);
+        setSaveError(null);
+      }
       return true;
     } catch (error) {
       tel.exception(error, { handled: true });
-      setSaveError('Could not save this file. Your editor draft is retained.');
+      setSaveError({ identity, text: 'Could not save this file. Your editor draft is retained.' });
       return false;
     }
   };
@@ -84,11 +94,11 @@ export function AgentPanelFilesSurface({ scope }: { scope: AgentPanelScope }) {
         usePanelChatBridge.getState().add(scope, { path, ...selected });
       }}>Add to chat</button>}
     </div>
-    {saveError && <p role="alert" className="p-2 text-xs text-ctp-red">{saveError}</p>}
+    {saveError && saveError.identity === identity && <p role="alert" className="p-2 text-xs text-ctp-red">{saveError.text}</p>}
     {target.satelliteId && path && <RemoteSaveReconciliation key={identity!} files={files} filePath={path} />}
     <div className="flex flex-1 min-h-0">
       <div className="w-44 min-w-[140px] overflow-auto border-r border-surface-0">
-        <FileTreeView key={`${key}:${target.root}`} host="panel" selectedPath={path} showHidden
+        <FileTreeView key={`${key}:${target.root}`} selectedPath={path} showHidden
           loadDir={fileLoader!} onSelectFile={file => {
             const relative = relativePanelPath(target.root, file);
             if (relative) useAgentPanelStore.getState().openFile(scope, relative);

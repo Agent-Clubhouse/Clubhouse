@@ -8,7 +8,6 @@ import {
   ACP_ERROR_CODES,
   ACP_PERMISSION_OPTION_KINDS,
   ACP_PROTOCOL_METHODS,
-  ACP_SCHEMA_SOURCE,
   ACP_SESSION_UPDATE_KINDS,
   ACP_STOP_REASONS,
   ACP_TOOL_CALL_STATUSES,
@@ -35,7 +34,6 @@ function consts(def: string): string[] {
 
 describe('ACP schema pin', () => {
   it('vendors the exact bytes recorded in PROVENANCE.md', () => {
-    expect(provenance).toContain(`| Version | \`${ACP_SCHEMA_SOURCE.version}\` |`);
     expect(provenance).toContain(`| \`schema.v1.json\` sha256 | \`${sha256(schemaBytes)}\` |`);
     expect(provenance).toContain(`| \`LICENSE\` sha256 | \`${sha256(fs.readFileSync(path.join(schemaDir, 'LICENSE')))}\` |`);
   });

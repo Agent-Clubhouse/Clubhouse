@@ -1,39 +1,28 @@
 import * as fs from 'fs';
 import * as path from 'path';
-import { BrowserWindow } from 'electron';
 import picomatch from 'picomatch';
 import { IPC } from '../../shared/ipc-channels';
 import { tel } from '../telemetry/facade';
 import { ATTR } from '../../shared/telemetry/attributes';
 import { WATCH_NOISE_DIRS } from '../../shared/file-watch-noise';
+import { listenerSet } from '../util/listener-set';
 
-const fileChangeListeners = new Set<() => void>();
+const fileChangeListeners = listenerSet();
 
 /** Observe existing watches; subscribers never create additional filesystem watches. */
-export function onWatchedFileChange(listener: () => void): () => void {
-  fileChangeListeners.add(listener);
-  return () => { fileChangeListeners.delete(listener); };
-}
-
-function notifyFileChange(): void {
-  for (const listener of fileChangeListeners) {
-    try { listener(); } catch {
-      // telemetry-exempt: a subscriber must not interrupt watcher delivery.
-    }
-  }
-}
+export const onWatchedFileChange = fileChangeListeners.on;
 
 type FileEventType = 'created' | 'modified' | 'deleted';
 
 interface WatchEntry {
   watchId: string;
-  glob: string;
   watcher: fs.FSWatcher;
   webContentsId: number;
   debounceTimer: ReturnType<typeof setTimeout> | null;
   pendingEvents: Map<string, FileEventType>;
   sender: Electron.WebContents;
-  destroyedListener: (() => void) | null;
+  /** Stops this watch when its window is destroyed. */
+  destroyedListener: () => void;
 }
 
 /**
@@ -122,39 +111,18 @@ export type WatchNoiseVerdict = 'keep' | 'drop' | 'drop-unless-file';
 export function compileWatchNoiseClassifier(glob: string): (eventType: string, filename: string) => WatchNoiseVerdict {
   const normalized = glob.replace(/\\/g, '/');
   const wildcard = normalized.split('/').findIndex((part) => /[*?{[]/.test(part));
-  const named = new Set<string>();
-  if (wildcard >= 0) {
-    // Segments before the first wildcard are the watched directory itself.
-    for (const alternative of expandBraces(normalized) ?? [normalized]) {
-      for (const segment of alternative.split('/').slice(wildcard)) {
-        for (const dir of WATCH_NOISE_DIRS) {
-          if (segmentNamesDir(segment, dir)) named.add(dir);
-        }
-      }
-    }
-  }
-  const excluded = new Set(WATCH_NOISE_DIRS.filter((dir) => !named.has(dir)));
+  // Segments before the first wildcard are the watched directory itself.
+  const aimed = wildcard < 0 ? [] : (expandBraces(normalized) ?? [normalized]).flatMap((alternative) => alternative.split('/').slice(wildcard));
+  const excluded = new Set(WATCH_NOISE_DIRS.filter((dir) => !aimed.some((segment) => segmentNamesDir(segment, dir))));
   return (eventType, filename) => {
     const segments = filename.split(/[\\/]/);
     // Not a plain relative name; leave it to the caller's own checks.
     if (segments.includes('') || segments.includes('..')) return 'keep';
-    const last = segments.length - 1;
-    for (let i = 0; i < last; i++) {
-      if (excluded.has(segments[i])) return 'drop';
-    }
-    if (!excluded.has(segments[last])) return 'keep';
+    const name = segments.pop()!;
+    if (segments.some((segment) => excluded.has(segment))) return 'drop';
+    if (!excluded.has(name)) return 'keep';
     return eventType === 'rename' ? 'keep' : 'drop-unless-file';
   };
-}
-
-/**
- * Boolean form of compileWatchNoiseClassifier for callers that do not look at
- * entries: true unless the event is plainly not churn. A plain file named like
- * a churn folder is dropped here; the classifier lets callers tell.
- */
-export function compileWatchNoiseFilter(glob: string): (eventType: string, filename: string) => boolean {
-  const classify = compileWatchNoiseClassifier(glob);
-  return (eventType, filename) => classify(eventType, filename) !== 'keep';
 }
 
 /** Whether `fullPath` is something other than a directory (a file, or a link to one). */
@@ -184,7 +152,7 @@ function flushPendingEvents(entry: WatchEntry): void {
     const events = Array.from(entry.pendingEvents, ([filePath, type]) => ({ type, path: filePath }));
     entry.pendingEvents.clear();
     try {
-      notifyFileChange();
+      fileChangeListeners.emit();
       entry.sender.send(IPC.FILE.WATCH_EVENT, { watchId: entry.watchId, events });
     } catch {
       stopWatch(entry.watchId, entry.webContentsId);
@@ -212,17 +180,6 @@ export function startWatch(watchId: string, glob: string, sender: Electron.WebCo
     throw new Error(`Watch directory does not exist: ${baseDir}`);
   }
 
-  const entry: WatchEntry = {
-    watchId,
-    glob,
-    watcher: null as unknown as fs.FSWatcher,
-    webContentsId,
-    debounceTimer: null,
-    pendingEvents: new Map(),
-    sender,
-    destroyedListener: null,
-  };
-
   const isMatch = compileWatchGlob(glob);
   const classifyNoise = compileWatchNoiseClassifier(glob);
   // A later event for the same path supersedes an unfinished rename or entry
@@ -246,7 +203,7 @@ export function startWatch(watchId: string, glob: string, sender: Electron.WebCo
     const watcher = fs.watch(watchDir, { recursive }, async (eventType, filename) => {
       // Before the noise filter: a change under .git (a commit or checkout made
       // outside Clubhouse) must still drop cached git reads.
-      notifyFileChange();
+      fileChangeListeners.emit();
       if (!filename) return;
       const noise = classifyNoise(eventType, filename);
       if (noise === 'drop') return;
@@ -257,33 +214,18 @@ export function startWatch(watchId: string, glob: string, sender: Electron.WebCo
       if (!isMatch(fullPath)) return;
 
       // Map fs.watch event types to our FileEvent types
-      let type: 'created' | 'modified' | 'deleted';
-      if (eventType === 'rename') {
+      let type: FileEventType | null = 'modified';
+      if (eventType === 'rename' || noise === 'drop-unless-file') {
         const check = Symbol();
         pathChecks.set(fullPath, check);
-        try {
-          await fs.promises.access(fullPath);
-          type = 'created';
-        } catch {
-          type = 'deleted';
-        }
-        if (activeWatches.get(key) !== entry || pathChecks.get(fullPath) !== check) return;
-      } else if (noise === 'drop-unless-file') {
+        if (eventType === 'rename') type = await fs.promises.access(fullPath).then(() => 'created' as const, () => 'deleted' as const);
         // Named like a churn folder: its own 'change' is churn, a plain file's is not.
-        const check = Symbol();
-        pathChecks.set(fullPath, check);
-        const isFile = await isPlainFileEntry(fullPath);
+        else if (!await isPlainFileEntry(fullPath)) type = null;
         if (activeWatches.get(key) !== entry || pathChecks.get(fullPath) !== check) return;
-        if (!isFile) {
-          pathChecks.delete(fullPath);
-          return;
-        }
-        type = 'modified';
-      } else {
-        type = 'modified';
       }
 
       pathChecks.delete(fullPath);
+      if (!type) return;
       entry.pendingEvents.set(fullPath, type);
 
       // Flush immediately if cap reached (prevents unbounded growth)
@@ -299,7 +241,8 @@ export function startWatch(watchId: string, glob: string, sender: Electron.WebCo
       entry.debounceTimer = setTimeout(() => flushPendingEvents(entry), DEBOUNCE_MS);
     });
 
-    entry.watcher = watcher;
+    const destroyedListener = () => stopWatch(watchId, webContentsId);
+    const entry: WatchEntry = { watchId, watcher, webContentsId, debounceTimer: null, pendingEvents: new Map(), sender, destroyedListener };
     activeWatches.set(key, entry);
 
     // The OS can fail a live watch (a watched folder deleted, EPERM on Windows).
@@ -309,11 +252,6 @@ export function startWatch(watchId: string, glob: string, sender: Electron.WebCo
       if (activeWatches.get(key) === entry) stopWatch(watchId, webContentsId);
     });
 
-    // Automatically clean up when the sender webContents is destroyed
-    const destroyedListener = () => {
-      stopWatch(watchId, webContentsId);
-    };
-    entry.destroyedListener = destroyedListener;
     sender.once('destroyed', destroyedListener);
   } catch (err) {
     tel.count('clubhouse.file_watch.errors', 1, [ATTR.errorType('create_failed')]);
@@ -330,10 +268,7 @@ export function stopWatch(watchId: string, webContentsId: number): void {
   if (entry.debounceTimer) {
     clearTimeout(entry.debounceTimer);
   }
-  if (entry.destroyedListener) {
-    entry.sender.removeListener('destroyed', entry.destroyedListener);
-    entry.destroyedListener = null;
-  }
+  entry.sender.removeListener('destroyed', entry.destroyedListener);
   try {
     entry.watcher.close();
   } catch {
@@ -344,24 +279,13 @@ export function stopWatch(watchId: string, webContentsId: number): void {
 
 /** Stop all watches (cleanup on window close). */
 export function stopAllWatches(): void {
-  const entries = [...activeWatches.values()];
-  for (const entry of entries) {
-    stopWatch(entry.watchId, entry.webContentsId);
-  }
+  for (const entry of [...activeWatches.values()]) stopWatch(entry.watchId, entry.webContentsId);
 }
 
-/** Clean up watches when a window is closed. */
-export function cleanupWatchesForWindow(win: BrowserWindow): void {
-  cleanupWatchesForWebContents(win.webContents.id);
-}
-
-/** The same, for a window that is already gone. */
+/** Clean up a window's watches, by id: the window may already be gone. */
 export function cleanupWatchesForWebContents(webContentsId: number): void {
-  const toStop = [...activeWatches.values()]
-    .filter((entry) => entry.webContentsId === webContentsId)
-    .map((entry) => entry.watchId);
-  for (const watchId of toStop) {
-    stopWatch(watchId, webContentsId);
+  for (const entry of [...activeWatches.values()]) {
+    if (entry.webContentsId === webContentsId) stopWatch(entry.watchId, webContentsId);
   }
 }
 
@@ -393,17 +317,10 @@ export function compileWatchGlob(glob: string): (filePath: string) => boolean {
 export function extractBaseDir(glob: string): string {
   // Normalize backslashes to forward slashes for consistent splitting.
   // Windows fs APIs accept forward slashes, so we can safely keep them.
-  const normalized = glob.replace(/\\/g, '/');
-  const parts = normalized.split('/');
-  const baseParts: string[] = [];
-  for (const part of parts) {
-    if (part.includes('*') || part.includes('?') || part.includes('{') || part.includes('[')) {
-      break;
-    }
-    baseParts.push(part);
-  }
-  const base = baseParts.join('/');
-  if (!base && !glob.startsWith('*') && !glob.startsWith('?') && !glob.startsWith('{') && !glob.startsWith('[')) {
+  const parts = glob.replace(/\\/g, '/').split('/');
+  const wildcard = parts.findIndex((part) => /[*?{[]/.test(part));
+  const base = (wildcard < 0 ? parts : parts.slice(0, wildcard)).join('/');
+  if (!base && !/^[*?{[]/.test(glob)) {
     console.warn(`extractBaseDir: Could not extract base from glob "${glob}", falling back to '.'`);
   }
   return base || '.';

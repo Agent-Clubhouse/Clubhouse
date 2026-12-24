@@ -5,6 +5,7 @@ import * as fsp from 'fs/promises';
 import * as path from 'path';
 import { pathExists } from './fs-utils';
 import { CLUBHOUSE_LOCAL_PATTERNS } from './local-excludes';
+import { fillBufferSync } from '../util/fill-buffer';
 
 const GITIGNORE_HEADER = '# Clubhouse agent manager';
 
@@ -44,12 +45,7 @@ function ensureGuardedGitignore(projectPath: string, assertSafe: () => void): bo
     let content: string | undefined;
     if (before) {
       const buffer = Buffer.alloc(limit + 1);
-      let length = 0;
-      while (length < buffer.length) {
-        const read = fs.readSync(fd, buffer, length, buffer.length - length, length);
-        if (!read) break;
-        length += read;
-      }
+      const length = fillBufferSync(fd, buffer);
       if (length > limit || BigInt(length) !== opened.size) throw unsafe();
       content = buffer.subarray(0, length).toString('utf8');
       assertSafe();

@@ -1,7 +1,7 @@
-import type { SkillAssetPayload } from './asset-catalog-types';
-import { isManagedPartTarget, sameManagedPartTarget, type ManagedPartTarget, type ManagedPartAction, type ManagedPartResult } from './remote-managed-parts';
-import { isRevision, isOperationId, isHostOperationAdmission, isHostOperationReceipt, type HostOperationAdmission, type HostOperationReceipt } from './remote-host-operation';
-import { isRecord } from './records';
+import { bringsContent, isActionOn, isViewOf, managedPartReceiptCheck, partChangeFields, partFields, partViewFields, partWords,
+  type ManagedPartAction, type ManagedPartReceipt, type ManagedPartTarget } from './remote-managed-parts';
+import { isRevision, isOperationId, isHostOperationAdmission, type HostOperationAdmission } from './remote-host-operation';
+import { closedRecord, isBoolean, listOf, nullable, oneOf, optional, text, whole, type Checked } from './shapes';
 /** Private staged managed skills. Limits match the native catalog, including JSON escaping. */
 export const MANAGED_SKILLS_PREFIX = 'managed_skills';
 export const MANAGED_SKILL_CONTROL_BYTES = 512 * 1024;
@@ -14,106 +14,68 @@ export const MANAGED_PAYLOAD_LIMITS: Readonly<ManagedPayloadLimits> = Object.fre
   payloadBytes, reservedBytes: 4 * payloadBytes, chunkBytes: 256 * 1024,
   sessions: 8, perOwner: 2, records: 64, ttlMs: 5 * 60_000,
 });
-export type ManagedPayloadState = 'preparing' | 'receiving' | 'sealed' | 'reviewed' | 'applying' | 'consumed' | 'aborted';
-export interface ManagedPayloadDescriptor {
-  session: string; mode: 'read' | 'write'; state: ManagedPayloadState; bytes: number; offset: number;
-  digest: string; expiresInMs: number; operation?: string; reason?: 'expired' | 'discarded' | 'digest_mismatch';
-}
-export interface ManagedPayloadChunk { offset: number; next: number; total: number; data: string; digest: string }
+const isState = oneOf('preparing', 'receiving', 'sealed', 'reviewed', 'applying', 'consumed', 'aborted');
+export type ManagedPayloadState = Checked<typeof isState>;
+const isDescriptor = closedRecord({
+  session: isOperationId, mode: oneOf('read', 'write'), state: isState, bytes: whole(0, payloadBytes), offset: whole(0),
+  digest: isRevision, expiresInMs: whole(0, MANAGED_PAYLOAD_LIMITS.ttlMs), operation: optional(isOperationId), reason: optional(oneOf('expired', 'discarded', 'digest_mismatch')),
+});
+export type ManagedPayloadDescriptor = Checked<typeof isDescriptor>;
+export const isManagedPayloadDescriptor = (v: unknown): v is ManagedPayloadDescriptor => isDescriptor(v) && v.offset <= v.bytes;
+const base64Chars = (bytes: number) => 4 * Math.ceil(bytes / 3);
+const isChunk = closedRecord({ offset: whole(0), next: whole(0), total: whole(0, payloadBytes), data: text(base64Chars(MANAGED_PAYLOAD_LIMITS.chunkBytes)), digest: isRevision });
+export type ManagedPayloadChunk = Checked<typeof isChunk>;
+export const isManagedPayloadChunk = (v: unknown): v is ManagedPayloadChunk =>
+  isChunk(v) && v.offset <= v.next && v.next <= v.total && v.next - v.offset <= MANAGED_PAYLOAD_LIMITS.chunkBytes;
 
-export interface ManagedSkillDraft { name: string; description: string; content: SkillAssetPayload }
-export interface ManagedSkill extends ManagedSkillDraft { id: string; revision: number; builtin: boolean; forkedFrom?: string }
-export interface ManagedSkillView { version: 1; target: ManagedPartTarget; revision: string; part: ManagedSkill | null; selected: boolean;
-  consumers: Array<{ name: string; project: string; running: boolean }>; templates: string[] }
-export interface ManagedSkillHeader extends Omit<ManagedSkillView, 'part'> { part: Omit<ManagedSkill, 'content'> | null; payload: ManagedPayloadDescriptor | null }
-export interface LocalManagedSkillView extends ManagedSkillView { readProof: string }
-export interface ManagedSkillChange { target: ManagedPartTarget; revision: string; action: ManagedPartAction; stage?: { session: string; digest: string } }
-export interface LocalManagedSkillChange extends Omit<ManagedSkillChange, 'stage'> { readProof: string; draft?: ManagedSkillDraft }
-export interface ManagedSkillSummary { action: ManagedPartAction; name: string; description: string; skillName: string; files: number; bytes: number; payloadHash: string; shared: boolean; stageDigest?: string }
-export type ManagedSkillAdmission = HostOperationAdmission<ManagedSkillSummary>;
-export type ManagedSkillReceipt = HostOperationReceipt<ManagedPartTarget, ManagedPartResult>;
-const keys = (v: Record<string, unknown>, allowed: string[]) => Object.keys(v).every(k => allowed.includes(k));
-const text = (v: unknown, max: number): v is string => typeof v === 'string' && v.length <= max;
-const integer = (v: unknown, max: number) => Number.isSafeInteger(v) && Number(v) >= 0 && Number(v) <= max;
+const isBundle = closedRecord({
+  skillName: text(64),
+  files: listOf(closedRecord({
+    path: text(200), content: text(base64Chars(MANAGED_SKILL_LIMITS.fileBytes)), encoding: optional(oneOf('utf8', 'base64')), executable: optional(isBoolean),
+  }), MANAGED_SKILL_LIMITS.files),
+});
 /** Cheap structural bounds before main encodes a draft. Native validation still decides admission. */
-export function isManagedSkillDraft(v: unknown): v is ManagedSkillDraft {
-  if (!isRecord(v) || !keys(v, ['name', 'description', 'content']) || !text(v.name, 200) || typeof v.description !== 'string' || !isRecord(v.content)
-    || !keys(v.content, ['skillName', 'files']) || !text(v.content.skillName, 64) || !Array.isArray(v.content.files) || v.content.files.length > MANAGED_SKILL_LIMITS.files) return false;
-  let total = 0;
-  for (const f of v.content.files) {
-    if (!isRecord(f) || !keys(f, ['path', 'content', 'encoding', 'executable']) || !text(f.path, 200) || !text(f.content, 4 * Math.ceil(MANAGED_SKILL_LIMITS.fileBytes / 3))
-      || f.encoding !== undefined && f.encoding !== 'utf8' && f.encoding !== 'base64' || f.executable !== undefined && typeof f.executable !== 'boolean') return false;
-    const bytes = new TextEncoder().encode(f.content).length; total += bytes;
-    if (bytes > (f.encoding === 'base64' ? 4 * Math.ceil(MANAGED_SKILL_LIMITS.fileBytes / 3) : MANAGED_SKILL_LIMITS.fileBytes)
-      || total > 4 * Math.ceil(MANAGED_SKILL_LIMITS.bundleBytes / 3) + 4 * MANAGED_SKILL_LIMITS.files) return false;
-  }
-  return true;
+function isSkillContent(v: unknown): v is Checked<typeof isBundle> {
+  // A list with a hole in it passes the check of its items.
+  if (!isBundle(v) || v.files.includes(undefined)) return false;
+  const sizes = v.files.map((f) => new TextEncoder().encode(f.content).length);
+  return v.files.every((f, i) => sizes[i] <= (f.encoding === 'base64' ? base64Chars(MANAGED_SKILL_LIMITS.fileBytes) : MANAGED_SKILL_LIMITS.fileBytes))
+    && sizes.reduce((sum, size) => sum + size, 0) <= base64Chars(MANAGED_SKILL_LIMITS.bundleBytes) + 4 * MANAGED_SKILL_LIMITS.files;
 }
-export const isLocalManagedSkillChange = (v: unknown): v is LocalManagedSkillChange => isRecord(v) && keys(v, ['target', 'revision', 'action', 'draft', 'readProof'])
-  && isManagedPartTarget(v.target) && isRevision(v.revision) && isRevision(v.readProof)
-  && (v.action === 'create' && !v.target.partId && isManagedSkillDraft(v.draft) || v.action === 'update' && !!v.target.partId && isManagedSkillDraft(v.draft)
-    || (v.action === 'fork' || v.action === 'back_to_shared') && !!v.target.partId && v.draft === undefined);
-export function isManagedPayloadChunk(v: unknown): v is ManagedPayloadChunk {
-  return isRecord(v) && keys(v, ['offset', 'next', 'total', 'data', 'digest']) && integer(v.total, MANAGED_PAYLOAD_LIMITS.payloadBytes)
-    && integer(v.offset, Number(v.total)) && integer(v.next, Number(v.total)) && Number(v.next) >= Number(v.offset) && Number(v.next) - Number(v.offset) <= MANAGED_PAYLOAD_LIMITS.chunkBytes
-    && text(v.data, 4 * Math.ceil(MANAGED_PAYLOAD_LIMITS.chunkBytes / 3)) && isRevision(v.digest);
-}
-export const isManagedSkillChange = (v: unknown): v is ManagedSkillChange => isRecord(v) && keys(v, ['target', 'revision', 'action', 'stage'])
-  && isManagedPartTarget(v.target) && isRevision(v.revision)
-  && ((v.action === 'create' && !v.target.partId || v.action === 'update' && !!v.target.partId)
-    ? isRecord(v.stage) && keys(v.stage, ['session', 'digest']) && isOperationId(v.stage.session) && isRevision(v.stage.digest)
-    : (v.action === 'fork' || v.action === 'back_to_shared') && !!v.target.partId && v.stage === undefined);
-export function isManagedPayloadDescriptor(v: unknown): v is ManagedPayloadDescriptor {
-  return isRecord(v) && keys(v, ['session', 'mode', 'state', 'bytes', 'offset', 'digest', 'expiresInMs', 'operation', 'reason']) && isOperationId(v.session)
-    && (v.mode === 'read' || v.mode === 'write') && ['preparing', 'receiving', 'sealed', 'reviewed', 'applying', 'consumed', 'aborted'].includes(String(v.state))
-    && integer(v.bytes, MANAGED_PAYLOAD_LIMITS.payloadBytes) && integer(v.offset, Number(v.bytes)) && isRevision(v.digest)
-    && integer(v.expiresInMs, MANAGED_PAYLOAD_LIMITS.ttlMs) && (v.operation === undefined || isOperationId(v.operation))
-    && (v.reason === undefined || ['expired', 'discarded', 'digest_mismatch'].includes(String(v.reason)));
-}
-function viewMetadata(v: Record<string, unknown>, target: ManagedPartTarget) {
-  return v.version === 1 && isManagedPartTarget(v.target) && sameManagedPartTarget(v.target, target) && isRevision(v.revision) && typeof v.selected === 'boolean'
-    && Array.isArray(v.consumers) && v.consumers.every(c => isRecord(c) && keys(c, ['name', 'project', 'running']) && text(c.name, 200) && text(c.project, 200) && typeof c.running === 'boolean')
-    && Array.isArray(v.templates) && v.templates.every(t => text(t, 200));
-}
-function partMetadata(p: Record<string, unknown>, target: ManagedPartTarget) {
-  return !!target.partId && p.id === target.partId && text(p.name, 200) && typeof p.description === 'string'
-    && integer(p.revision, Number.MAX_SAFE_INTEGER) && Number(p.revision) > 0 && typeof p.builtin === 'boolean'
-    && (p.forkedFrom === undefined || isManagedPartTarget({ ...target, partId: p.forkedFrom }));
-}
-export function isManagedSkillHeader(v: unknown, target: ManagedPartTarget): v is ManagedSkillHeader {
-  if (!isRecord(v) || !keys(v, ['version', 'target', 'revision', 'part', 'payload', 'selected', 'consumers', 'templates']) || !viewMetadata(v, target)) return false;
-  if (!target.partId) return v.part === null && v.payload === null;
-  return isRecord(v.part) && keys(v.part, ['id', 'name', 'description', 'revision', 'builtin', 'forkedFrom']) && partMetadata(v.part, target)
-    && isManagedPayloadDescriptor(v.payload) && v.payload.mode === 'read' && v.payload.state === 'sealed';
-}
-export function isManagedSkillView(v: unknown, target: ManagedPartTarget): v is ManagedSkillView {
-  return isRecord(v) && keys(v, ['version', 'target', 'revision', 'part', 'selected', 'consumers', 'templates']) && viewMetadata(v, target)
-    && (target.partId ? isRecord(v.part) && keys(v.part, ['id', 'name', 'description', 'revision', 'builtin', 'forkedFrom', 'content']) && partMetadata(v.part, target)
-      && isManagedSkillDraft({ name: v.part.name, description: v.part.description, content: v.part.content }) : v.part === null);
-}
+export const isManagedSkillDraft = closedRecord({ ...partWords, content: isSkillContent });
+export type ManagedSkillDraft = Checked<typeof isManagedSkillDraft>;
+const isSkillView = closedRecord({ ...partViewFields, part: nullable(closedRecord({ ...partFields, content: isSkillContent })) });
+export type ManagedSkillView = Checked<typeof isSkillView>;
+export interface LocalManagedSkillView extends ManagedSkillView { readProof: string }
+export const isManagedSkillView = (v: unknown, target: ManagedPartTarget): v is ManagedSkillView => isSkillView(v) && isViewOf(v, target);
+const isHeader = closedRecord({ ...partViewFields, part: nullable(closedRecord(partFields)), payload: nullable(isManagedPayloadDescriptor) });
+export type ManagedSkillHeader = Checked<typeof isHeader>;
+export const isManagedSkillHeader = (v: unknown, target: ManagedPartTarget): v is ManagedSkillHeader => isHeader(v) && isViewOf(v, target)
+  && (target.partId ? v.payload?.mode === 'read' && v.payload.state === 'sealed' : v.payload === null);
+
+const isSkillChange = closedRecord({ ...partChangeFields, stage: optional(closedRecord({ session: isOperationId, digest: isRevision })) });
+export type ManagedSkillChange = Checked<typeof isSkillChange>;
+export const isManagedSkillChange = (v: unknown): v is ManagedSkillChange => isSkillChange(v) && isActionOn(v, v.stage);
+const isLocalSkillChange = closedRecord({ ...partChangeFields, draft: optional(isManagedSkillDraft), readProof: isRevision });
+export type LocalManagedSkillChange = Checked<typeof isLocalSkillChange>;
+export const isLocalManagedSkillChange = (v: unknown): v is LocalManagedSkillChange => isLocalSkillChange(v) && isActionOn(v, v.draft);
 /** Native normalization of file flags and path order; all contents and path spellings remain literal. */
 export const cleanedManagedSkillDraft = (v: ManagedSkillDraft): ManagedSkillDraft => ({ name: v.name.trim(), description: v.description.trim(), content: {
   skillName: v.content.skillName, files: v.content.files.map(f => ({ path: f.path, content: f.content, ...(f.encoding === 'base64' && { encoding: 'base64' as const }), ...(f.executable === true && { executable: true }) }))
     .sort((a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0),
 } });
-function skillSummary(s: unknown, action: ManagedPartAction): s is ManagedSkillSummary {
-  return isRecord(s) && keys(s, ['action', 'name', 'description', 'skillName', 'files', 'bytes', 'payloadHash', 'shared', 'stageDigest'])
-    && s.action === action && s.shared === (action === 'update') && text(s.name, 200) && typeof s.description === 'string' && text(s.skillName, 64)
-    && integer(s.files, MANAGED_SKILL_LIMITS.files) && integer(s.bytes, MANAGED_SKILL_LIMITS.bundleBytes) && isRevision(s.payloadHash)
-    && (action === 'create' || action === 'update' ? isRevision(s.stageDigest) : s.stageDigest === undefined);
-}
-export function isManagedSkillAdmission(v: unknown, change: ManagedSkillChange): v is ManagedSkillAdmission {
-  return isHostOperationAdmission(v, (s): s is ManagedSkillSummary => skillSummary(s, change.action) && s.stageDigest === change.stage?.digest);
-}
-export function isLocalManagedSkillAdmission(v: unknown, change: LocalManagedSkillChange): v is ManagedSkillAdmission {
-  return isHostOperationAdmission(v, (s): s is ManagedSkillSummary => skillSummary(s, change.action) && (!change.draft
-    || s.name === change.draft.name.trim() && s.description === change.draft.description.trim() && s.skillName === change.draft.content.skillName && s.files === change.draft.content.files.length));
-}
-export function isManagedSkillReceipt(v: unknown, target: ManagedPartTarget, operation: string): v is ManagedSkillReceipt {
-  return isHostOperationReceipt(v, operation, MANAGED_SKILLS_PREFIX, isManagedPartTarget, (r): r is ManagedPartResult => isRecord(r)
-    && keys(r, ['partId', 'complete', 'catalog', 'metadata', 'selection']) && (r.partId === undefined || isManagedPartTarget({ ...target, partId: r.partId })) && typeof r.complete === 'boolean'
-    && ['committed', 'not_changed', 'unknown'].includes(String(r.catalog)) && ['saved', 'not_changed', 'unknown'].includes(String(r.metadata))
-    && ['observed', 'not_requested', 'unknown', 'conflict'].includes(String(r.selection))
-    && (!r.complete || !!r.partId && r.catalog !== 'unknown' && r.metadata !== 'unknown' && (r.selection === 'observed' || r.selection === 'not_requested')))
-    && sameManagedPartTarget(v.subject, target) && (v.applied !== true || v.result !== undefined) && (v.applied !== false || v.result === undefined);
-}
+/** What a review shows of any staged part, beside its content. */
+export const stagedSummaryFields = { ...partWords, action: partChangeFields.action, payloadHash: isRevision, shared: isBoolean, stageDigest: optional(isRevision) };
+export const isSummaryOf = (s: { action: ManagedPartAction; shared: boolean; stageDigest?: string }, action: ManagedPartAction): boolean =>
+  s.action === action && s.shared === (action === 'update') && bringsContent(action) === (s.stageDigest !== undefined);
+const isSkillSummary = closedRecord({ ...stagedSummaryFields, skillName: text(64), files: whole(0, MANAGED_SKILL_LIMITS.files), bytes: whole(0, MANAGED_SKILL_LIMITS.bundleBytes) });
+export type ManagedSkillSummary = Checked<typeof isSkillSummary>;
+export type ManagedSkillAdmission = HostOperationAdmission<ManagedSkillSummary>;
+export type ManagedSkillReceipt = ManagedPartReceipt;
+export const isManagedSkillAdmission = (v: unknown, change: ManagedSkillChange): v is ManagedSkillAdmission =>
+  isHostOperationAdmission(v, isSkillSummary) && isSummaryOf(v.summary, change.action) && v.summary.stageDigest === change.stage?.digest;
+export const isLocalManagedSkillAdmission = (v: unknown, change: LocalManagedSkillChange): v is ManagedSkillAdmission =>
+  isHostOperationAdmission(v, isSkillSummary) && isSummaryOf(v.summary, change.action) && (!change.draft
+    || v.summary.name === change.draft.name.trim() && v.summary.description === change.draft.description.trim()
+      && v.summary.skillName === change.draft.content.skillName && v.summary.files === change.draft.content.files.length);
+export const isManagedSkillReceipt = managedPartReceiptCheck(MANAGED_SKILLS_PREFIX);

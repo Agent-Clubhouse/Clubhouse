@@ -1,8 +1,9 @@
-import { useEffect, useRef, useState } from 'react';
+import { useRef, useState } from 'react';
 import type { Agent } from '../../../../shared/types';
 import type { RemoteAgentDetails } from '../../../../shared/remote-agent-details';
 import type { RemoteHelperRow } from '../../../../shared/remote-helper-page';
 import type { ControllerReadResult } from '../../../../shared/controller-chat';
+import { useReadFor } from '../../../hooks/useRead';
 import { useAnnexClientStore } from '../../../stores/annexClientStore';
 import { useRemoteProjectStore } from '../../../stores/remoteProjectStore';
 import { remoteDetailsAddress } from './remote-details-address';
@@ -25,23 +26,18 @@ export function RemoteHelpersCard({ agent, details, status, freshnessKey, open, 
   const identity = `${agent.id}:${freshnessKey}:${details?.readAt ?? ''}:${transport.current.generation}`;
   const [selection, setSelection] = useState<{ identity: string; offset: number; retry: number } | null>(null);
   const selected = selection?.identity === identity ? selection : null;
-  const [response, setResponse] = useState<{ key: string; snapshot: typeof snapshot; result: Result } | null>(null);
   const key = `${identity}:${selected?.offset ?? 0}:${selected?.retry ?? 0}`;
   const eligible = connected && !host?.snapshotUnavailable && status === 'ok' && !!details && details.agentId === address?.agentId;
-  // A refused page tells the enclosing view to re-read, like the Actions and Canvas pages.
-  const refused = useRef(onRefused); refused.current = onRefused;
-  useEffect(() => {
-    if (!open || !eligible || !selected || !address || details?.helperPages !== 1) return;
-    let active = true;
-    Promise.resolve().then(() => window.clubhouse.annexClient.agentDetails(address.satelliteId, address.agentId, { card: 'orchestrate', source: 'helpers', offset: selected.offset })).then(
-      (result) => { if (active) { setResponse({ key, snapshot, result }); if (result.status === 'forbidden') refused.current?.(); } },
-      // telemetry-exempt: bounded read status replaces raw transport errors.
-      () => { if (active) setResponse({ key, snapshot, result: { status: 'error' } }); },
-    );
-    return () => { active = false; };
-  }, [open, eligible, selected, key, snapshot, details?.helperPages, address?.satelliteId, address?.agentId]);
+  // Bounded read status replaces raw transport errors.
+  const read = useReadFor<Result>(
+    open && eligible && !!selected && !!address && details?.helperPages === 1, [key, snapshot],
+    () => window.clubhouse.annexClient.agentDetails(address!.satelliteId, address!.agentId, { card: 'orchestrate', source: 'helpers', offset: selected!.offset }),
+    { status: 'error' },
+    // A refused page tells the enclosing view to re-read, like the Actions and Canvas pages.
+    { onAnswer: (answer) => { if (answer.status === 'forbidden') onRefused?.(); } },
+  );
   const result: Result = !connected ? { status: 'offline' } : !eligible ? { status: status === 'ok' ? 'loading' : status } as Result
-    : selected ? response?.key === key && response.snapshot === snapshot ? response.result : { status: 'loading' } : { status: 'ok', value: details! };
+    : selected ? read ?? { status: 'loading' } : { status: 'ok', value: details! };
   const candidate = result.status === 'ok' && result.value.agentId === address?.agentId && (!selected || result.value.helperPageOnly === true) ? result.value.helperPage : undefined;
   const page = candidate?.offset === (selected?.offset ?? 0) ? candidate : undefined;
   const card = eligible ? details?.cards.find((c) => c.id === 'orchestrate') : undefined;

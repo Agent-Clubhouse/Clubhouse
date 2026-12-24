@@ -7,7 +7,6 @@ vi.mock('../services/orchestration-settings', () => ({
   getAutoHelpers: vi.fn(() => false), getSettings: vi.fn(() => ({ globalHelperCap: 7 })), saveSettings: vi.fn(async () => {}) }));
 const orchestrationBroadcast = vi.hoisted(() => vi.fn());
 vi.mock('../util/ipc-broadcast', () => ({ onWindowBroadcast: () => () => {}, broadcastToAllWindows: orchestrationBroadcast }));
-vi.mock('../services/session-settings', () => ({ getSettings: vi.fn(() => ({})), saveSettings: vi.fn(async () => {}) }));
 vi.mock('../telemetry/feature-events', () => ({ settingsChanged: vi.fn(), themeChanged: vi.fn(), popoutOpened: vi.fn(), recordToolsList: vi.fn() }));
 
 vi.mock('electron', () => ({
@@ -169,9 +168,6 @@ vi.mock('../services/dispatcher/dispatcher-service', () => ({
 }));
 vi.mock('../services/voice/voice-session-service', () => ({
   onVoiceSettingsChanged: vi.fn(async () => undefined),
-}));
-vi.mock('../services/voice/group/group-call-service', () => ({
-  onGroupCallSettingsChanged: vi.fn(async () => undefined),
 }));
 
 vi.mock('../services/one-time-notices', () => ({ notices: { takePendingNotices: vi.fn(() => []), forgetWindow: vi.fn(), pauseWindow: vi.fn() } }));
@@ -448,7 +444,6 @@ describe('app-handlers', () => {
     [IPC.APP.SAVE_BADGE_SETTINGS, 'badge'],
     [IPC.LOG.SAVE_LOG_SETTINGS, 'logging'],
     [IPC.APP.SAVE_SOUND_SETTINGS, 'sound'],
-    [IPC.APP.SAVE_SESSION_SETTINGS, 'session'],
     [IPC.APP.SAVE_EXPERIMENTAL_SETTINGS, 'experimental'],
   ])('%s reports clubhouse.settings.changed with key %s', async (channel, key) => {
     await handleHandlers.get(channel)!({}, {});
@@ -526,25 +521,16 @@ describe('app-handlers', () => {
     expect(voice.onVoiceSettingsChanged).toHaveBeenCalled();
   });
 
-  it('SAVE_EXPERIMENTAL_SETTINGS lets a group call end when voice or group calls are turned off (#5189)', async () => {
-    const group = await import('../services/voice/group/group-call-service');
-    await handleHandlers.get(IPC.APP.SAVE_EXPERIMENTAL_SETTINGS)!({}, { voiceGroupCalls: false });
-    expect(group.onGroupCallSettingsChanged).toHaveBeenCalled();
-  });
-
   it.each([
     ['dispatcher'],
     ['voice'],
-    ['voice-group'],
     ['voice-flag'],
   ])('SAVE_EXPERIMENTAL_SETTINGS: a failing %s follow-up after the save returns normally, logging only the error kind (#5104)', async (failing) => {
     const dispatcher = await import('../services/dispatcher/dispatcher-service');
     const voice = await import('../services/voice/voice-session-service');
-    const group = await import('../services/voice/group/group-call-service');
     const error = new TypeError('private detail /Users/someone/project');
     if (failing === 'dispatcher') vi.mocked(dispatcher.onExperimentalSettingsChanged).mockRejectedValueOnce(error);
     if (failing === 'voice') vi.mocked(voice.onVoiceSettingsChanged).mockRejectedValueOnce(error);
-    if (failing === 'voice-group') vi.mocked(group.onGroupCallSettingsChanged).mockRejectedValueOnce(error);
     if (failing === 'voice-flag') orchestrationBroadcast.mockImplementationOnce(() => { throw error; });
 
     await expect(handleHandlers.get(IPC.APP.SAVE_EXPERIMENTAL_SETTINGS)!({}, { chat: false })).resolves.toBeUndefined();
@@ -552,7 +538,6 @@ describe('app-handlers', () => {
     // The other follow-ups still run.
     expect(dispatcher.onExperimentalSettingsChanged).toHaveBeenCalled();
     expect(voice.onVoiceSettingsChanged).toHaveBeenCalled();
-    expect(group.onGroupCallSettingsChanged).toHaveBeenCalled();
     // Voice graduated: with nothing saved it reads on.
     expect(orchestrationBroadcast).toHaveBeenCalledWith(IPC.VOICE.FLAG_CHANGED, true);
     expect(logService.appLog).toHaveBeenCalledWith('core:ipc', 'warn', 'Experimental settings were saved, but a follow-up failed', {
@@ -1019,26 +1004,6 @@ describe('app-handlers', () => {
 
   const updateReady = () => vi.mocked(autoUpdateService.getStatus).mockReturnValue({ state: 'ready' } as never);
 
-  it('APPLY_UPDATE delegates to autoUpdateService.applyUpdate', async () => {
-    updateReady();
-    const handler = handleHandlers.get(IPC.APP.APPLY_UPDATE)!;
-    await handler({});
-    expect(autoUpdateService.applyUpdate).toHaveBeenCalled();
-  });
-
-  it('APPLY_UPDATE flushes pending agent configs before relaunch, after Linux installation', async () => {
-    updateReady();
-    const order: string[] = [];
-    mockFlushAllAgentConfigs.mockImplementationOnce(async () => { order.push('flush'); });
-    vi.mocked(autoUpdateService.applyUpdate).mockImplementationOnce(async (_status, options) => {
-      if (process.platform === 'linux') order.push('install');
-      await options?.beforeRestart?.();
-      order.push('apply');
-    });
-    await handleHandlers.get(IPC.APP.APPLY_UPDATE)!({});
-    expect(order).toEqual(process.platform === 'linux' ? ['install', 'flush', 'apply'] : ['flush', 'apply']);
-  });
-
   it('RESTART awaits the bounded exit flush before exiting', async () => {
     let release!: () => void;
     const flush = vi.spyOn(telemetry, 'flushBeforeExit').mockImplementation(() => new Promise<void>((resolve) => { release = resolve; }));
@@ -1132,8 +1097,8 @@ describe('app-handlers', () => {
     expect(order).toEqual(['install', 'capture', 'stop', 'flush', 'apply']);
   });
 
-  it('APPLY_UPDATE checks the update is ready before stopping anything', async () => {
-    await expect(handleHandlers.get(IPC.APP.APPLY_UPDATE)!({})).rejects.toThrow('No update ready to apply');
+  it('CONFIRM_UPDATE_RESTART checks the update is ready before stopping anything', async () => {
+    await expect(handleHandlers.get(IPC.APP.CONFIRM_UPDATE_RESTART)!({}, { agentNames: {} })).rejects.toThrow('No update ready to apply');
     expect(ptyManagerMock.killAll).not.toHaveBeenCalled();
     expect(captureSessionState).not.toHaveBeenCalled();
     expect(launchesOpen()).toBe(true);

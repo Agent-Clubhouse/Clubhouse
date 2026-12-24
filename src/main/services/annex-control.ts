@@ -58,7 +58,7 @@ import {
 import { ANNEX_CONTRACT_RANGE, negotiateAnnexContractVersion, type AnnexContractRange } from '../../shared/annex-operations-contract';
 import { isRefusal, type AnnexAuthResult, type AnnexCaller, type AnnexPrincipal } from './annex-authorizer';
 import * as annexTls from './annex-tls';
-import { WS_DEFLATE_OPTIONS } from './annex-wire';
+import { refusedUpgradeCode, refuseUpgrade, WS_DEFLATE_OPTIONS } from './annex-wire';
 import { appLog } from './log-service';
 import { backoff, socketLiveness } from './timing';
 import { CLIPBOARD_IMAGE_MAX_BASE64, MOBILE_CONTENT_MAX_BASE64 } from '../../shared/annex-binary-limits';
@@ -418,11 +418,6 @@ export function setControlTarget(next: ControlTarget | null): void {
   } else {
     refreshConnections();
   }
-}
-
-/** Whether this machine can be a target now (its server is running). */
-export function canServe(): boolean {
-  return target !== null;
 }
 
 // ---------------------------------------------------------------------------
@@ -1060,21 +1055,17 @@ function startRun(server: ControlTarget, principal: AnnexPrincipal, request: Con
 }
 
 /** What the requester that ran it gets. A handler that threw answers 500, as an uncaught failure would; one cut off answers `timeout`. */
-function answerForRun(outcome: RunOutcome, { requireAssertion = false }: { requireAssertion?: boolean } = {}): Stored {
+function answerForRun(outcome: RunOutcome, requireAssertion: boolean): Stored {
   if (outcome.kind === 'complete') return requireAssertion && !outcome.assertRecoveryCurrent ? { kind: 'error', code: 'authorization_revoked' }
     : { kind: 'response', response: outcome.response, ...(outcome.assertRecoveryCurrent && { assertRecoveryCurrent: outcome.assertRecoveryCurrent }) };
   if (outcome.kind === 'failed') return { kind: 'response', response: jsonResponse(500, { error: 'internal_error' }) };
   return { kind: 'error', code: outcome.timedOut ? 'timeout' : 'cancelled' };
 }
 
-/** What a retry gets: only a completed answer is ever replayed. */
+/** What a retry gets: a completed answer within the retention cap, otherwise no replay. */
 function retainedForRun(outcome: RunOutcome): Stored {
-  return outcome.kind === 'complete' && !outcome.assertRecoveryCurrent ? retainedFor(outcome.response) : { kind: 'not_retained' };
-}
-
-/** What a retry gets: the original answer within the retention cap, otherwise no replay. */
-function retainedFor(response: ControlResult): Stored {
-  return response.body.length <= SEEN_RETAIN_MAX_BYTES ? { kind: 'response', response } : { kind: 'not_retained' };
+  return outcome.kind === 'complete' && !outcome.assertRecoveryCurrent && outcome.response.body.length <= SEEN_RETAIN_MAX_BYTES
+    ? { kind: 'response', response: outcome.response } : { kind: 'not_retained' };
 }
 
 function onAbort(signal: AbortSignal, fn: () => void): void {
@@ -1097,7 +1088,7 @@ function runRead(server: ControlTarget, principal: AnnexPrincipal, request: Cont
   const run = startRun(server, principal, request, link);
   if (!run) return Promise.resolve({ kind: 'error', code: 'busy' });
   onAbort(reply, () => run.stop());
-  return untilDone(run.done.then(outcome => answerForRun(outcome, { requireAssertion })), reply, run.deadline);
+  return untilDone(run.done.then(outcome => answerForRun(outcome, requireAssertion)), reply, run.deadline);
 }
 
 /**
@@ -1125,9 +1116,7 @@ function runOnce(server: ControlTarget, principal: AnnexPrincipal, request: Cont
   // Guarded writes answer their original requester once, but neither the body nor its
   // publication witness may enter a completed slot. Its spent id/digest keep the usual TTL.
   void run.done.then((outcome) => slot.finish(guarded ? { kind: 'not_retained' } : retainedForRun(outcome)));
-  return untilDone(run.done.then(outcome => guarded && outcome.kind === 'complete'
-    ? outcome.assertRecoveryCurrent ? { kind: 'response', response: outcome.response, assertRecoveryCurrent: outcome.assertRecoveryCurrent }
-      : { kind: 'error', code: 'authorization_revoked' } : answerForRun(outcome)), reply, run.deadline);
+  return untilDone(run.done.then(outcome => answerForRun(outcome, guarded)), reply, run.deadline);
 }
 
 // ---------------------------------------------------------------------------
@@ -1482,38 +1471,31 @@ export function request(fingerprint: string, input: ControlRequestInput, options
       rawSend(link!, { v: 1, type: 'cancel', id });
       reject(new ControlRequestError(code, !readOnly, id));
     }
+    const unsent = (code: ControlErrorCode) => {
+      link.pending.delete(id);
+      cleanup();
+      reject(new ControlRequestError(code, false, id));
+    };
     options.signal?.addEventListener('abort', onAbort, { once: true });
     link.cancelled.delete(id);
     link.pending.set(id, { id, method: input.method, path: input.path, maxResponseBytes: options.maxResponseBytes, resolve, reject, cleanup, progress: () => timer.refresh?.() });
     if (link.features?.has('bulk') && bytes && (binaryPath(input.path) || bytes.length > BULK_CHUNK_BYTES)) {
-      if (bytes.length > CONTROL_FRAME_MAX_BYTES && !isAttachmentUploadPath(input.path)) { link.pending.delete(id); cleanup(); reject(new ControlRequestError('request_too_large', false, id)); return; }
+      if (bytes.length > CONTROL_FRAME_MAX_BYTES && !isAttachmentUploadPath(input.path)) { unsent('request_too_large'); return; }
       const meta = { method: input.method, path: input.path, ...(input.headers && { headers: input.headers }) };
-      if (!link.bulk.send('request', id, meta, bytes)) { link.pending.delete(id); cleanup(); reject(new ControlRequestError('busy', false, id)); }
+      if (!link.bulk.send('request', id, meta, bytes)) unsent('busy');
       return;
     }
     if (frameFits(frame) === null) {
-      link.pending.delete(id);
-      cleanup();
-      reject(new ControlRequestError('request_too_large', false, id));
+      unsent('request_too_large');
       return;
     }
-    if (!rawSend(link, frame)) {
-      link.pending.delete(id);
-      cleanup();
-      reject(new ControlRequestError('transport_unavailable', false, id));
-    }
+    if (!rawSend(link, frame)) unsent('transport_unavailable');
   });
 }
 
 // ---------------------------------------------------------------------------
 // Incoming (server: this machine requests)
 // ---------------------------------------------------------------------------
-
-function refuseUpgrade(socket: Duplex, status: number, body: Record<string, unknown>): void {
-  const json = JSON.stringify(body);
-  socket.once('finish', () => socket.destroy());
-  socket.end(`HTTP/1.1 ${status} ${status === 401 ? 'Unauthorized' : status === 403 ? 'Forbidden' : 'Service Unavailable'}\r\nContent-Type: application/json\r\nContent-Length: ${Buffer.byteLength(json)}\r\nConnection: close\r\n\r\n${json}`);
-}
 
 export function isControlUpgrade(pathname: string): boolean {
   return pathname === CONTROL_CHANNEL_PATH;
@@ -1586,26 +1568,6 @@ interface OutgoingHooks {
   closed(code: number, byUs: boolean): void;
 }
 
-/** Whether a refused upgrade says the pairing is gone, from its small JSON body. */
-function refusedForPairing(res: IncomingMessage): Promise<boolean> {
-  return new Promise((resolve) => {
-    const chunks: Buffer[] = [];
-    let size = 0;
-    const done = () => {
-      let error: unknown;
-      try { error = (JSON.parse(Buffer.concat(chunks).toString('utf8')) as { error?: unknown }).error; } catch { /* telemetry-exempt: a refusal without a JSON body is a plain one */ }
-      resolve(error === 'peer_not_paired' || error === 'needs_pairing');
-    };
-    res.on('data', (chunk: Buffer) => {
-      size += chunk.length;
-      if (size <= 16 * 1024) chunks.push(chunk);
-    });
-    res.on('end', done);
-    res.on('error', done);
-    res.on('close', done);
-  });
-}
-
 function terminalTlsError(err: unknown): boolean {
   return ['cert-mismatch', 'cert-expired', 'cert-not-yet-valid'].includes(classifyConnectionError(err))
     || typeof err === 'object' && err !== null && 'code' in err && err.code === 'ERR_ANNEX_NEEDS_PAIRING';
@@ -1652,7 +1614,7 @@ function openOutgoing(fingerprint: string, host: string, port: number, tlsOption
       try { ws.terminate(); } catch { /* telemetry-exempt: refused upgrade */ }
     };
     if (res.statusCode === 401) {
-      void refusedForPairing(res).then((pairingGone) => { hooks?.refused(pairingGone); finish(); });
+      void refusedUpgradeCode(res).then((code) => { hooks?.refused(code === 'peer_not_paired' || code === 'needs_pairing'); finish(); });
       return;
     }
     if (res.statusCode === 403) hooks?.refused(false);

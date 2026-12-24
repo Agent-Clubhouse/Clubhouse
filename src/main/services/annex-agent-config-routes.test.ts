@@ -2,14 +2,12 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 const host = vi.hoisted(() => ({ calls: [] as unknown[][], fail: null as unknown, during: () => { /* set by a test */ } }));
 const answer = vi.hoisted(() => (name: string) => vi.fn(async (_deps: unknown, ...args: unknown[]) => { host.calls.push([name, ...args]); host.during(); if (host.fail) throw host.fail; return { from: name }; }));
 vi.mock('./annex-durable-config', async original => ({ ...await original<object>(), readDurableConfigForRemote: answer('readDurable'), updateDurableConfigForRemote: answer('updateDurable') }));
-vi.mock('./annex-agent-config-parity', async original => ({ ...await original<object>(), readMcpServersForRemote: answer('readMcp'), deleteSkillForRemote: answer('deleteSkill'), readProjectConfigBreakdownForRemote: answer('breakdown'), removePluginInjectionItemForRemote: answer('removeItem') }));
+vi.mock('./annex-agent-config-parity', async original => ({ ...await original<object>(), readMcpServersForRemote: answer('readMcp'), deleteSkillForRemote: answer('deleteSkill'), readProjectConfigBreakdownForRemote: answer('breakdown') }));
 vi.mock('./annex-plugin-agent-config', async original => ({ ...await original<object>(), readPluginManagedPartsForRemote: answer('readParts'), setPluginManagedPartsForRemote: answer('setParts'), updatePluginAgentDefaultsForRemote: answer('defaults'),
   writeSourceSkillForRemote: answer('writeSkill'), deleteSourceSkillForRemote: answer('dropSkill'), writeSourceAgentTemplateForRemote: answer('writeTemplate'), deleteSourceAgentTemplateForRemote: answer('dropTemplate') }));
 import { createAgentConfigRoutes, type AgentConfigRouteDeps } from './annex-agent-config-routes';
 import { AgentConfigParityError } from './annex-agent-config-parity';
-import { DurableConfigRouteError } from './annex-durable-config';
 import type { createParityRoutes, ParityContext, ParityReads, ParityReply, ParityWrites } from './annex-parity-routes';
-import { PluginAgentConfigError } from './annex-plugin-agent-config';
 
 type Route = (url: string, params: string[], body?: unknown) => Promise<ParityReply>;
 const families: (ParityReads | ParityWrites)[] = [], live = { authorized: true };
@@ -32,7 +30,7 @@ beforeEach(() => { vi.clearAllMocks(); host.calls = []; host.fail = null; host.d
 const EVERY: [string, string[], unknown, unknown[]][] = [
   ['readDurable', ['p1', 'a1'], undefined, ['readDurable', P, 'a1', false]], ['updateDurable', ['p1', 'a1'], { mission: 'x' }, ['updateDurable', P, 'a1', { mission: 'x' }]],
   ['readMcpServers', ['p1', 'a1'], undefined, ['readMcp', P, 'a1']], ['deleteSkill', ['p1', 'a1', 'my%20skill'], undefined, ['deleteSkill', P, 'a1', 'my skill']],
-  ['readBreakdown', ['p1'], undefined, ['breakdown', P, []]], ['removeInjectedItem', ['p1'], { itemId: 'i', expectedValue: 1 }, ['removeItem', P, 'i', 1]],
+  ['readBreakdown', ['p1'], undefined, ['breakdown', P, []]],
   ['readPluginParts', ['p1', 'plug%2Fin'], undefined, ['readParts', P, 'plug/in']], ['setPluginParts', ['p1', 'plugin'], [1], ['setParts', P, 'plugin', [1]]], ['updatePluginDefaults', ['p1', 'plugin'], { a: 1 }, ['defaults', P, 'plugin', { a: 1 }]],
   ['writeSourceSkill', ['p1', 's'], { content: 'text' }, ['writeSkill', P, 's', 'text']], ['deleteSourceSkill', ['p1', 's'], undefined, ['dropSkill', P, 's']],
   ['writeSourceTemplate', ['p1', 't'], { content: 'text' }, ['writeTemplate', P, 't', 'text']], ['deleteSourceTemplate', ['p1', 't'], undefined, ['dropTemplate', P, 't']],
@@ -50,7 +48,7 @@ describe.each(EVERY)('%s', (name, params, body, call) => {
     live.authorized = false; expect(await send()).toEqual(error(403, 'authorization_revoked')); expect(host.calls).toEqual([]); expect(deps.agentChanged).not.toHaveBeenCalled();
   });
   it('passes on the refusals of the modules it calls, and nothing else', async () => {
-    for (const Known of [AgentConfigParityError, DurableConfigRouteError, PluginAgentConfigError]) { host.fail = new Known('not_allowed_here', 409); expect(await send()).toEqual(error(409, 'not_allowed_here')); }
+    host.fail = new AgentConfigParityError('not_allowed_here', 409); expect(await send()).toEqual(error(409, 'not_allowed_here'));
     host.fail = new Error('/private/path'); await expect(send()).rejects.toBe(host.fail); expect(deps.agentChanged).not.toHaveBeenCalled();
   });
 });
@@ -71,13 +69,13 @@ it('refuses a query it does not know', async () => {
 });
 it('refuses a body with anything it did not ask for', async () => {
   for (const sent of [null, [], 'text', { content: 'x', path: '/etc' }] as unknown[]) for (const name of ['writeSourceSkill', 'writeSourceTemplate']) expect(await routes[name]('/x', ['p1', 's'], sent)).toEqual(error(400, 'invalid_content'));
-  for (const sent of [null, [], 'text', { itemId: 'i', force: true }] as unknown[]) expect(await routes.removeInjectedItem('/x', ['p1'], sent)).toEqual(error(400, 'invalid_body')); expect(host.calls).toEqual([]);
+  expect(host.calls).toEqual([]);
 });
 it('refreshes the windows here after a saved change, even when the caller has just lost access', async () => {
   host.during = () => { live.authorized = false; }; await routes.updateDurable('/x', ['p1', 'a1'], {}); expect(deps.agentChanged).toHaveBeenCalledWith(P, 'a1'); expect(deps.findAgentProject).toHaveBeenCalledWith('p1', 'a1');
 });
 it('has every body required, and its own limit and codes', () => {
   expect(families.filter((family): family is ParityWrites => 'maxBytes' in family).map(({ name, body, tooLarge, malformed, guarded }) => [name, body, tooLarge, malformed, guarded])).toEqual([
-    ['agent config write', 'required', 'durable_config_too_large', 'invalid_update', false], ['project config write', 'required', 'invalid_body', undefined, false], ['plugin agent config write', 'required', 'plugin_agent_config_too_large', 'invalid_plugin_agent_config', false]]);
+    ['agent config write', 'required', 'durable_config_too_large', 'invalid_update', false], ['plugin agent config write', 'required', 'plugin_agent_config_too_large', 'invalid_plugin_agent_config', false]]);
   expect(families.every(family => family.asCaller === false)).toBe(true);
 });

@@ -1153,9 +1153,9 @@ A conflict found at creation, such as a folder or branch already in use or a mis
 
 The receipt returns as soon as the agent's record exists. Its worktree is made in the background, as on the desktop:
 
-`result: {agentId, projectId, name, branch, worktreePath, state:"creating"|"sleeping", legacyDefaults?:"not_copied"}`
+`result: {agentId, projectId, name, branch, worktreePath, state:"creating"|"sleeping"}`
 
-A phone's create never copies the project's legacy agent defaults (instructions, permission rules, MCP servers and commands saved before Clubhouse-managed agents, #3245). `legacyDefaults: "not_copied"` is present when the project has some, so the phone can say that the user can copy them from the project's settings on the desktop. It is absent otherwise; older desktops never send it.
+A phone's create never copies the project's legacy agent defaults (instructions, permission rules, MCP servers and commands saved before Clubhouse-managed agents, #3245). Desktops from November and December 2026 may add `legacyDefaults: "not_copied"` when the project has some; newer ones don't send it, because no page copies them any more.
 
 The snapshot (via `snapshot:refresh`) shows the agent, then its creation ending as ready (sleeping) or failed. To give it a first prompt, wait for it to leave `creating`, then send `agent.start {agentId, message}`.
 
@@ -1731,7 +1731,7 @@ Both return `{projectId, finishedQuickAgents: [...]}`, the project's list after 
 
 ## Terminals
 
-A paired phone is a full controller (maintainer decision, #2476), so it can open the same terminals as the desktop's Terminal tab: a shell at a project root or at an agent's worktree. It can also view and type into a terminal-mode agent's own PTY. Everything here is WebSocket-only, so it always runs on a pinned mTLS connection.
+A paired phone is a full controller (maintainer decision, #2476), so it can open the same terminals as the desktop's Terminal panel: a shell at a project root or at an agent's worktree. It can also view and type into a terminal-mode agent's own PTY. Everything here is WebSocket-only, so it always runs on a pinned mTLS connection.
 
 Capabilities: `terminal: {version:1, projectShell:true, agentShell:true, agentAttach:true, maxShellsPerConnection:8, maxInputLength:65536}`. Older desktops have no `terminal`. They accept `pty:spawn-shell` at the project root only (an `agentId` is ignored), send shell output to every client through replay, and have no `pty:close` or `pty:attach`.
 
@@ -1739,7 +1739,7 @@ Capabilities: `terminal: {version:1, projectShell:true, agentShell:true, agentAt
 
 - `pty:spawn-shell {sessionId, projectId, agentId?}` → `pty:spawn-shell:ack {sessionId, cwd}`.
   - The phone picks `sessionId`: any string of 1–128 characters, unique among its open shells. Use an unguessable random id, such as a random UUID, never a counter or a name: some answers about an id (for example a spawn over another connection's shell is `session_in_use`) say that it exists.
-  - The shell opens where the desktop's Terminal tab opens for the same selection. Without `agentId`, that's the project root. A durable agent opens at its worktree, or at the project root when it has none. A quick agent opens at the folder it runs in. `cwd` is the resolved absolute directory.
+  - The shell opens where the desktop's Terminal panel opens for the same selection. Without `agentId`, that's the project root. A durable agent opens at its worktree, or at the project root when it has none. A quick agent opens at the folder it runs in. `cwd` is the resolved absolute directory.
   - It's an interactive login shell (`$SHELL -il`, or the default shell on Windows), starting at 120×30. Send `pty:resize` once the view knows its size.
   - Spawning a `sessionId` the phone already owns replaces that shell.
 - `pty:input {agentId: sessionId, data}` and `pty:resize {agentId: sessionId, cols, rows}`. These are the existing messages, keyed by `agentId`. `data` is at most `maxInputLength` UTF-16 code units.
@@ -2443,8 +2443,9 @@ transfer old admissions or outcomes to a new phone lifetime.
 returns `{operation,target,state,applied,persistence,error?}`. `persistence` is
 `not_observed`, `observed`, `conflict` or `unknown`. An accepted cache change is
 not proof of a disk commit. Its errors are `agent_helper_template_*`, including
-409 `_stale`, 403 `_authorization_revoked`, 404 `_outcome_unknown` and
-`_target_unavailable`, 429 `_busy`, and 503 `_unavailable`.
+400 `_invalid`, 409 `_stale`, 403 `_authorization_revoked`, 404
+`_outcome_unknown` and `_target_unavailable`, 413 `_too_large`, 429 `_busy`,
+and 503 `_unavailable`.
 
 `helperSettings` uses `protocol: "helper-settings-v1"`. A person's selected-host
 Save obtains an admission by GET, then POSTs the exact change with its

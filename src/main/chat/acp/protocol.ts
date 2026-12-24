@@ -22,9 +22,6 @@
 /** Protocol major version Clubhouse requests in `initialize`. */
 export const ACP_PROTOCOL_VERSION = 1;
 
-/** Package and version the vendored schema came from (schema/PROVENANCE.md). */
-export const ACP_SCHEMA_SOURCE = { package: '@agentclientprotocol/sdk', version: '2.12.1', file: 'schema/v1/schema.json' } as const;
-
 export const ACP_AGENT_METHODS = {
   initialize: 'initialize',
   authenticate: 'authenticate',
@@ -78,7 +75,6 @@ export const ACP_SESSION_UPDATE_KINDS = [
   'session_message',
   'session_message_chunk',
 ] as const;
-export type SessionUpdateKind = (typeof ACP_SESSION_UPDATE_KINDS)[number];
 
 export const ACP_STOP_REASONS = ['end_turn', 'max_tokens', 'max_turn_requests', 'refusal', 'cancelled'] as const;
 export type StopReason = (typeof ACP_STOP_REASONS)[number];
@@ -149,9 +145,8 @@ export interface InitializeResponse {
   agentInfo?: Implementation | null;
 }
 
-export type McpServer =
-  | { name: string; command: string; args: string[]; env: Array<{ name: string; value: string }> }
-  | { type: 'http' | 'sse'; name: string; url: string; headers: Array<{ name: string; value: string }> };
+/** The stdio shape, the one Clubhouse sends; the schema also has `http` and `sse`. */
+export interface McpServer { name: string; command: string; args: string[]; env: Array<{ name: string; value: string }> }
 
 export interface SystemPrompt { mode: 'append'; content: ContentBlock[] }
 

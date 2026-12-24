@@ -1,6 +1,7 @@
 /** Paired-desktop deletion uses the local cascade and retains only original-owner outcomes. */
 import { HostOperationError } from './annex-host-operations';
 import { askerOf, limitedReads, reviewedChanges, revisionSeal } from './annex-reviewed-changes';
+import { networkMemberMayReach } from './annex-group-scope-apply-host';
 import { groupProjectHost } from './group-project-host';
 import { groupProjectDeletion } from './group-project-management';
 import { readGroupProjectDeletionInventory } from './group-project-delete-inventory';
@@ -13,11 +14,7 @@ import { GROUP_DELETE_PREFIX as PREFIX, GROUP_DELETE_LIMITS as LIMIT, GROUP_DELE
   type GroupDeleteChange, type GroupDeleteSummary, type GroupDeleteTarget, type GroupDeleteView, type GroupDeleteResult, type GroupDeleteReceipt } from '../../shared/remote-group-delete';
 const reject = (reason: string): never => { throw new HostOperationError(`${PREFIX}_${reason}`); };
 const defaults = {
-  allowed: async (asker: string, id: string) => {
-    if (!asker || !groupProjectHost.isNetworkMember(asker.toLowerCase()) || !groupProjectHost.selfMachine()) return false;
-    const p = await groupProjectHost.get(id);
-    return !!p && !groupProjectHost.isReplica(p) && p.scope?.reach === 'network';
-  },
+  allowed: networkMemberMayReach,
   async state(id: string) {
     const project = await groupProjectHost.get(id);
     if (!project?.scope) return reject('target_unavailable');
@@ -72,6 +69,10 @@ export function createAnnexGroupDelete(overrides: Partial<GroupDeleteHostDeps> =
         apply: async fence => {
           const result: GroupDeleteResult = { stages: GROUP_DELETE_STAGES.map(stage => ({ stage, state: 'not_started' })), members: reviewed.members.map(m => ({ address: m.address, binding: 'unresolved' })) };
           const before = new Set(state.bindings());
+          const observeBindings = () => {
+            const after = new Set(state.bindings());
+            for (const member of result.members) member.binding = after.has(member.address) ? 'unresolved' : before.has(member.address) ? 'observed_unbound' : 'no_applicable_binding_on_host';
+          };
           const effects = new Set<string>();
           let tombstoneCompleted = false;
           try {
@@ -90,8 +91,7 @@ export function createAnnexGroupDelete(overrides: Partial<GroupDeleteHostDeps> =
                   result.stages.find(s => s.stage === stage)!.state = 'completed';
                 },
               }));
-            const after = new Set(state.bindings());
-            for (const member of result.members) member.binding = after.has(member.address) ? 'unresolved' : before.has(member.address) ? 'observed_unbound' : 'no_applicable_binding_on_host';
+            observeBindings();
             fence();
             return result.members.some(m => m.binding === 'unresolved') ? { applied: null, error: `${PREFIX}_outcome_unknown`, result } : { applied: true, result };
           } catch (error) {
@@ -99,10 +99,7 @@ export function createAnnexGroupDelete(overrides: Partial<GroupDeleteHostDeps> =
             if (effects.size === 0) return reject(error instanceof HostOperationError ? error.code.slice(PREFIX.length + 1) : 'stale');
             // Observe each original member independently, including a release that threw midway.
             if (result.stages.find(s => s.stage === 'bindings')!.state !== 'not_started') {
-              try {
-                const after = new Set(state.bindings());
-                for (const member of result.members) member.binding = after.has(member.address) ? 'unresolved' : before.has(member.address) ? 'observed_unbound' : 'no_applicable_binding_on_host';
-              } catch { /* telemetry-exempt: retain unknown member evidence on the original receipt. */ }
+              try { observeBindings(); } catch { /* telemetry-exempt: retain unknown member evidence on the original receipt. */ }
             }
             return { applied: null, error: `${PREFIX}_outcome_unknown`, result };
           }

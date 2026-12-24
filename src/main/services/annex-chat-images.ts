@@ -2,22 +2,17 @@
  * This seam accepts refs or bytes only; it never accepts a filesystem path or URL. */
 import { CHAT_FILE_MAX_BYTES, CHAT_IMAGE_MAX_BYTES, CHAT_IMAGE_TYPES, CHAT_MEDIA_TYPES, isMediaRef, sentFileName, sniffMediaType } from '../../shared/chat';
 import { MOBILE_CONTENT_MAX_BASE64, MOBILE_CONTENT_MAX_BYTES } from '../../shared/annex-binary-limits';
+import { isRecord, onlyKeys } from '../../shared/records';
+import { contentBytes, isRemoteChatTarget, type ChatFilesTransport } from './annex-chat-files';
+import { parseParityJson, readParityRefusal } from './annex-parity-call';
 
-export interface ChatImageRequest {
-  method: 'GET' | 'POST';
-  path: string;
-  body?: Buffer;
-  headers?: Record<string, string>;
-  timeoutMs: number;
-  maxResponseBytes: number;
-}
-export interface ChatImageResponse { status: number; body: Buffer }
-export type ChatImageTransport = (machine: string, input: ChatImageRequest) => Promise<ChatImageResponse>;
+export type ChatImageTransport = ChatFilesTransport;
+type ChatImageResponse = Awaited<ReturnType<ChatFilesTransport>>;
 export interface RemoteImageUpload { attachmentId: string; mimeType: string; bytes: number }
 export interface RemoteFileUpload { attachmentId: string; kind: 'file'; name: string; mimeType: string; bytes: number }
 const METADATA_MAX_BYTES = 64 * 1024;
 const MEDIA_RESPONSE_MAX_BYTES = MOBILE_CONTENT_MAX_BASE64 + METADATA_MAX_BYTES;
-const FILE_UPLOAD_RESPONSE_KEYS = new Set(['version', 'attachmentId', 'kind', 'name', 'mimeType', 'bytes']);
+const FILE_UPLOAD_RESPONSE_KEYS = ['version', 'attachmentId', 'kind', 'name', 'mimeType', 'bytes'];
 const FILE_UPLOAD_ERROR_MESSAGES: Readonly<Record<string, string>> = {
   too_large: 'Files must be 20 MB or smaller',
   unsupported_media_type: 'This file could not be uploaded remotely',
@@ -31,8 +26,8 @@ const FILE_UPLOAD_ERROR_MESSAGES: Readonly<Record<string, string>> = {
 };
 
 function object(value: unknown): Record<string, unknown> {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Invalid image response from the other computer');
-  return value as Record<string, unknown>;
+  if (!isRecord(value)) throw new Error('Invalid image response from the other computer');
+  return value;
 }
 function json(response: ChatImageResponse, max: number): Record<string, unknown> {
   if (response.body.byteLength > max) throw new Error('Image response exceeds its byte limit');
@@ -40,11 +35,10 @@ function json(response: ChatImageResponse, max: number): Record<string, unknown>
     // Never echo an arbitrary server body (which could contain paths or private text).
     throw new Error(`The other computer refused the image request (HTTP ${response.status})`);
   }
-  try { return object(JSON.parse(response.body.toString('utf8'))); }
-  catch { throw new Error('Invalid image response from the other computer'); } // telemetry-exempt: never echo response bytes
+  return object(parseParityJson(response.body));
 }
 function target(machine: string, agentId: string): void {
-  if (!machine || machine.length > 256 || !agentId || agentId.length > 256 || /[\0\r\n]/.test(machine + agentId)) throw new Error('Invalid remote image target');
+  if (!isRemoteChatTarget(machine, agentId)) throw new Error('Invalid remote image target');
 }
 async function capabilities(request: ChatImageTransport, machine: string): Promise<Record<string, unknown>> {
   return json(await request(machine, { method: 'GET', path: '/api/v1/mobile/capabilities', timeoutMs: 30_000, maxResponseBytes: METADATA_MAX_BYTES }), METADATA_MAX_BYTES);
@@ -63,10 +57,8 @@ export async function readRemoteChatMedia(request: ChatImageTransport, machine: 
   }), MEDIA_RESPONSE_MAX_BYTES);
   if (response.tooLarge === true) throw new Error('This image is too large to show from another computer');
   if (response.kind !== 'image' || response.name !== mediaRef || typeof response.mimeType !== 'string' || !Object.prototype.hasOwnProperty.call(CHAT_MEDIA_TYPES, response.mimeType)) throw new Error('Invalid image response from the other computer');
-  const encoded = response.base64;
-  if (typeof encoded !== 'string' || !encoded || encoded.length > MOBILE_CONTENT_MAX_BASE64 || encoded.length % 4 !== 0 || !/^[A-Za-z0-9+/]*={0,2}$/.test(encoded)) throw new Error('Invalid image bytes from the other computer');
-  const data = Buffer.from(encoded, 'base64');
-  if (data.byteLength > maximum || data.toString('base64') !== encoded || sniffMediaType(data) !== response.mimeType) throw new Error('Invalid image bytes from the other computer');
+  const data = response.base64 ? contentBytes(response.base64, maximum) : null;
+  if (!data || sniffMediaType(data) !== response.mimeType) throw new Error('Invalid image bytes from the other computer');
   return { mimeType: response.mimeType, data: new Uint8Array(data) };
 }
 
@@ -90,23 +82,11 @@ export async function uploadRemoteChatImage(request: ChatImageTransport, machine
 }
 
 function fileUploadError(response: ChatImageResponse): Error {
-  if (response.body.byteLength <= METADATA_MAX_BYTES) {
-    try {
-      const parsed = JSON.parse(response.body.toString('utf8')) as unknown;
-      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-        const row = parsed as Record<string, unknown>;
-        if (response.status === 409 && row.committed === true) {
-          return new Error('Remote access was revoked after the attachment was saved on the other computer');
-        }
-        if (typeof row.error === 'string' && Object.prototype.hasOwnProperty.call(FILE_UPLOAD_ERROR_MESSAGES, row.error)) {
-          return new Error(FILE_UPLOAD_ERROR_MESSAGES[row.error]);
-        }
-      }
-    } catch {
-      // telemetry-exempt: never echo raw error bytes from the remote host.
-    }
-  }
-  return new Error(`The other computer refused the file attachment request (HTTP ${response.status})`);
+  // Only a reason named above is told: the body could hold paths or private text.
+  const { status, error, committed } = readParityRefusal(response);
+  if (status === 409 && committed === true) return new Error('Remote access was revoked after the attachment was saved on the other computer');
+  const known = typeof error === 'string' && Object.prototype.hasOwnProperty.call(FILE_UPLOAD_ERROR_MESSAGES, error) ? FILE_UPLOAD_ERROR_MESSAGES[error] : undefined;
+  return new Error(known ?? `The other computer refused the file attachment request (HTTP ${status})`);
 }
 
 /**
@@ -144,14 +124,8 @@ export async function uploadRemoteChatFile(
     throw new Error('Attachment response exceeds its byte limit');
   }
   if (response.status !== 200) throw fileUploadError(response);
-  let result: Record<string, unknown>;
-  try {
-    result = object(JSON.parse(response.body.toString('utf8')));
-  } catch {
-    // telemetry-exempt: never echo raw response bytes.
-    throw new Error('Invalid attachment response from the other computer');
-  }
-  if (!Object.keys(result).every((key) => FILE_UPLOAD_RESPONSE_KEYS.has(key))
+  const result = parseParityJson(response.body);
+  if (!isRecord(result) || !onlyKeys(result, FILE_UPLOAD_RESPONSE_KEYS)
     || result.version !== 1
     || typeof result.attachmentId !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(result.attachmentId)
     || result.kind !== 'file'

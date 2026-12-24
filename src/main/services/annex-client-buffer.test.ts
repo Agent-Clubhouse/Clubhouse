@@ -48,7 +48,6 @@ import { Terminal } from '@xterm/headless';
 import {
   cacheRemotePtyData,
   resizeRemoteBuffer,
-  getLocalRemoteBuffer,
   requestPtyBuffer,
   requestPtyBufferSnapshot,
   stopClient,
@@ -164,12 +163,6 @@ describe('annex-client remote PTY buffer cache', () => {
     it('does nothing for an agent with no cached data', () => {
       resizeRemoteBuffer('sat-1', 'unknown-agent', 100, 40);
       expect(headlessTerminal.getSize('remote:sat-1:unknown-agent')).toBeUndefined();
-    });
-  });
-
-  describe('getLocalRemoteBuffer', () => {
-    it('returns empty string when no data has been cached', () => {
-      expect(getLocalRemoteBuffer('sat-1', 'no-data-agent')).toBe('');
     });
   });
 

@@ -1,6 +1,5 @@
 /**
- * Normalized events produced by the Claude chat driver, shared by both
- * transports (Agent SDK and raw `claude -p` stream-json).
+ * Normalized events produced by the Claude chat driver.
  *
  * Provisional: the cross-provider chat contract (structured-events v2,
  * docs/structured-chat-research.md §7 "The contract") and the AgentRuntime
@@ -25,26 +24,13 @@ export interface ClaudeUsage {
   cacheCreationInputTokens: number;
 }
 
-/** Fields every event carries once the transport has stamped it. */
-export interface ClaudeEventEnvelope {
-  /** Native Claude session id; empty until `system/init` arrives. */
-  sessionId: string;
-  /** Clubhouse turn counter for this transport instance, starting at 1. */
-  turnId: number;
-  /** Monotonic sequence number for this transport instance, starting at 1. */
-  seq: number;
-}
-
 export type ClaudeChatEventBody =
   | { kind: 'input_receipt'; inputIds: unknown }
   | {
       kind: 'session_started';
       model: string;
-      cwd: string;
       permissionMode: string;
       cliVersion: string;
-      tools: string[];
-      slashCommands: string[];
       /** Only a root init describes the main session's skill list. */
       parentToolCallId?: string;
       /** Missing/malformed is unknown; an explicit [] reports none. */
@@ -52,7 +38,6 @@ export type ClaudeChatEventBody =
       /** The `mcp__` names in init's `tools`. Missing/malformed is unknown (null). */
       mcpTools?: string[] | null;
       apiKeySource?: string;
-      capabilities?: unknown;
       /** MCP servers from init's `mcp_servers`; absent when the CLI didn't send the field. */
       mcpServers?: Array<{ name: string; status: string; error?: string }>;
     }
@@ -64,7 +49,6 @@ export type ClaudeChatEventBody =
       models: Array<{ value: string; displayName?: string; description?: string; resolvedModel?: string; efforts: string[] }>;
       raw: Record<string, unknown>;
     }
-  | { kind: 'user_message'; text: string; uuid?: string; replay: boolean }
   | { kind: 'message_chunk'; messageId?: string; text: string; parentToolCallId?: string }
   | { kind: 'thought_chunk'; messageId?: string; text: string; parentToolCallId?: string }
   | { kind: 'message'; messageId: string; text: string; parentToolCallId?: string }
@@ -99,15 +83,11 @@ export type ClaudeChatEventBody =
       title?: string;
       description?: string;
       displayName?: string;
-      blockedPath?: string;
       decisionReason?: string;
       /** The CLI's reason category (`decision_reason_type`), e.g. 'safetyCheck', 'rule', 'classifier'. */
       decisionReasonType?: string;
       /** The CLI's closed-set reason code (`decision_reason_code`), e.g. 'wide_removal'. */
       decisionReasonCode?: string;
-      /** `classifier_approvable`; sent on the wire only, the SDK does not pass it on. */
-      classifierApprovable?: boolean;
-      agentId?: string;
     }
   | { kind: 'permission_cancelled'; requestId: string }
   | {
@@ -117,11 +97,9 @@ export type ClaudeChatEventBody =
       result?: string;
       errors?: string[];
       durationMs?: number;
-      numTurns?: number;
       totalCostUsd?: number;
       usage?: ClaudeUsage;
       modelUsage?: Record<string, unknown>;
-      queuedTurnCount?: number;
       /** The model's stop_reason for the turn (`end_turn`, `max_tokens`, `refusal`, …). */
       stopReason?: string;
       /** Why the CLI's loop ended (`completed`, `prompt_too_long`, `blocking_limit`, `api_error`, …). */
@@ -133,7 +111,6 @@ export type ClaudeChatEventBody =
       rateLimitType?: string;
       resetsAt?: number;
       utilization?: number;
-      isUsingOverage?: boolean;
       /** Extra usage (overage) beside the plan window, when the account has it. */
       overageStatus?: string;
       overageResetsAt?: number;
@@ -147,7 +124,7 @@ export type ClaudeChatEventBody =
       model?: string;
       usage: ClaudeUsage;
     }
-  | { kind: 'compacted'; trigger?: string; preTokens?: number }
+  | { kind: 'compacted' }
   /**
    * `system/status` around a compaction: `started` when the status turns
    * `compacting`; `failed` when it leaves with `compact_result: 'failed'`.
@@ -155,7 +132,7 @@ export type ClaudeChatEventBody =
    */
   | { kind: 'compaction'; phase: 'started' | 'failed'; error?: string }
   /** `conversation_reset`: /clear (or a plan-mode exit with clear) discarded the CLI's conversation. */
-  | { kind: 'conversation_reset'; trigger?: string }
+  | { kind: 'conversation_reset' }
   | { kind: 'subagent'; phase: 'started' | 'progress' | 'notification' | 'updated'; taskId: string; raw: Record<string, unknown> }
   | { kind: 'mode_changed'; permissionMode: string }
   | { kind: 'permission_denied'; toolName?: string; raw: Record<string, unknown> }
@@ -176,26 +153,17 @@ export type ClaudeChatEventBody =
   | {
       kind: 'tool_progress';
       toolCallId: string;
-      toolName: string;
-      elapsedSeconds: number;
-      heartbeat: boolean;
-      parentToolCallId?: string;
       subagentType?: string;
-      retry?: { attempt: number; maxRetries: number; retryDelayMs?: number; errorStatus?: number; errorCategory?: string };
+      retry?: { attempt: number; maxRetries: number; errorStatus?: number; errorCategory?: string };
     }
-  /** `system/background_tasks_changed`: every live background task (replace semantics). */
-  | { kind: 'background_tasks'; tasks: ClaudeBackgroundTask[] }
   /** `system/vcs_state_changed`: a commit, push, merge or rebase happened; the workspace's git state is stale. */
-  | { kind: 'vcs_changed'; vcsKind: string; branch?: string; cwd?: string }
+  | { kind: 'vcs_changed'; vcsKind: string; branch?: string }
   /** `system/api_retry`: the main loop's API call failed and the CLI is retrying it. */
   | {
       kind: 'api_retry';
       attempt: number;
       maxRetries: number;
-      retryDelayMs?: number;
       errorStatus?: number;
-      /** The assistant error kind (`rate_limit`, `server_error`, …). */
-      error?: string;
       /** No response headers arrived in time, rather than an error response. */
       noResponse: boolean;
     }
@@ -216,13 +184,7 @@ export interface ClaudeCommand {
   builtin?: boolean;
 }
 
-export interface ClaudeBackgroundTask {
-  taskId: string;
-  taskType: string;
-  description: string;
-  subagentType?: string;
-  /** Ambient tasks aren't user-visible activity. */
-  ambient: boolean;
-}
-
-export type ClaudeChatEvent = ClaudeEventEnvelope & ClaudeChatEventBody;
+export type ClaudeChatEvent = ClaudeChatEventBody & {
+  /** Native Claude session id; empty until `system/init` arrives. */
+  sessionId: string;
+};

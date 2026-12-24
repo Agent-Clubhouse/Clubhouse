@@ -5,8 +5,7 @@ import { readCopilotHooksConfig } from './copilot-hooks-config';
 import * as fsp from 'fs/promises';
 import * as path from 'path';
 import { randomUUID } from 'crypto';
-import { execFile } from 'child_process';
-import { isDeepStrictEqual, promisify } from 'util';
+import { isDeepStrictEqual } from 'util';
 import {
   OrchestratorConventions,
   ProviderCapabilities,
@@ -19,37 +18,23 @@ import {
   HookCapable,
   HeadlessCapable,
   SessionCapable,
-  AgentFileCapable,
   PERMISSION_HOOK_TIMEOUT_SEC,
   TranscriptReadOptions,
 } from './types';
 import type { McpServerDef } from '../../shared/types';
-import { BaseProvider } from './base-provider';
+import { BaseProvider, knownHookEvent, packageManagerPaths, runForStdout } from './base-provider';
+import { QUIESCENT_PASTE_TIMING } from './paste-timing';
 import { probeCopilotModels, type ModelProbeContext } from './model-probes';
-import { homePath, launchEnvValue, parseModelChoicesFromHelp, validateHookUrl, buildHookCurlCommand, mergeHookEntries, parseJsonlFile } from './shared';
+import { cliStateDir, homePath, parseModelChoicesFromHelp, validateHookUrl, buildHookCurlCommand, mergeHookEntries, parseJsonlFile, firstSessionId } from './shared';
 import { isCopilotClubhouseHookEntry } from './copilot-hooks-document';
+import { joinedPrompt, modelArgs, resumeArgs, toolArgs } from './cli-args';
 import { appLog } from '../services/log-service';
+import { logFailure } from '../services/log-failure';
 import { buildCliSpawnEnv, getShellEnvironment } from '../util/shell';
-import { resolveProcessLaunch } from '../util/process-launch';
 import { copilotContextWindowOptions, type ContextWindowOptions } from '../../shared/context-window';
 import type { ListModelsOptions } from './types';
 import { testModelProbesDisabled } from './shared';
 import { copilotSessionInCwd, findCopilotRunSession, findCopilotTranscript, hasCopilotSession, listCopilotSessions } from './copilot-session-store';
-
-const execFileAsync = promisify(execFile);
-
-/**
- * Copilot's state directory: `COPILOT_HOME` (per `copilot help environment`)
- * from the environment the PTY inherits (the login shell's, then Clubhouse's
- * own), else `~/.copilot`.
- */
-export function resolveCopilotHome(): string {
-  const home = launchEnvValue('COPILOT_HOME');
-  if (!home) return homePath('.copilot');
-  if (home === '~') return homePath();
-  if (home.startsWith('~/') || home.startsWith('~\\')) return homePath(home.slice(2));
-  return home;
-}
 
 const TOOL_VERBS: Record<string, string> = {
   shell: 'Running command',
@@ -84,7 +69,7 @@ const EVENT_NAME_MAP: Record<string, NormalizedHookEvent['kind']> = {
   userPromptSubmitted: 'notification',
 };
 
-export class CopilotCliProvider extends BaseProvider implements HookCapable, HeadlessCapable, SessionCapable, AgentFileCapable {
+export class CopilotCliProvider extends BaseProvider implements HookCapable, HeadlessCapable, SessionCapable {
   readonly id = 'copilot-cli' as const;
   readonly displayName = 'GitHub Copilot CLI';
   readonly shortName = 'GHCP';
@@ -106,20 +91,7 @@ export class CopilotCliProvider extends BaseProvider implements HookCapable, Hea
   protected readonly binaryNames = ['copilot'];
 
   protected getExtraBinaryPaths(): string[] {
-    const paths = [
-      homePath('.local', 'bin', 'copilot'),
-    ];
-    if (process.platform === 'win32') {
-      // Windows apps inherit the full persistent user/system environment, so
-      // unlike packaged macOS apps they do not need version-manager paths here.
-      paths.push(
-        homePath('AppData', 'Roaming', 'npm', 'copilot.cmd'),
-        homePath('AppData', 'Roaming', 'npm', 'copilot'),
-      );
-    } else {
-      paths.push('/usr/local/bin/copilot', '/opt/homebrew/bin/copilot');
-    }
-    return paths;
+    return [homePath('.local', 'bin', 'copilot'), ...packageManagerPaths('copilot')];
   }
 
   protected getInstructionsPath(worktreePath: string): string {
@@ -168,14 +140,7 @@ export class CopilotCliProvider extends BaseProvider implements HookCapable, Hea
    */
   override getPasteSubmitTiming(): PasteSubmitTiming {
     return {
-      initialDelayMs: 2500,       // raised cap; quiescence usually fires earlier
-      retryDelayMs: 800,
-      finalCheckDelayMs: 400,
-      chunkSize: 256,
-      chunkDelayMs: 120,
-      postEndMarkerDelayMs: 300,
-      quiescenceMs: 200,
-      quiescencePollMs: 50,
+      ...QUIESCENT_PASTE_TIMING,
       // Its userPromptSubmitted hook confirms submission; a repaint alone does not.
       confirmSubmit: { firstWaitMs: 1500, finalWaitMs: 5000 },
     };
@@ -206,11 +171,7 @@ export class CopilotCliProvider extends BaseProvider implements HookCapable, Hea
     // only on interactive sessions: no prompt, or a durable agent woken with a
     // first message, which uses -i (run the prompt, then stay interactive).
     if (opts.resume && (!hasPrompt || opts.interactive)) {
-      if (opts.sessionId) {
-        args.push('--resume', opts.sessionId);
-      } else {
-        args.push('--continue');
-      }
+      args.push(...resumeArgs(opts));
     } else if (opts.interactive && await this.supportsSessionIdFlag(binary)) {
       // A fresh durable session: name its id up front (#2156), so the run's
       // session is known without searching the store afterwards.
@@ -225,23 +186,14 @@ export class CopilotCliProvider extends BaseProvider implements HookCapable, Hea
       args.push('--allow-all-tools');
     }
 
-    if (opts.model && opts.model !== 'default') {
-      args.push('--model', opts.model);
-    }
+    args.push(...modelArgs(opts.model));
     if (opts.contextWindow) args.push('--context', opts.contextWindow);
     if (opts.effort) args.push('--reasoning-effort', opts.effort);
 
-    if (opts.allowedTools && opts.allowedTools.length > 0) {
-      for (const tool of opts.allowedTools) {
-        args.push('--allow-tool', tool);
-      }
-    }
+    args.push(...toolArgs('--allow-tool', opts.allowedTools));
 
     if (hasPrompt) {
-      const parts: string[] = [];
-      if (opts.systemPrompt) parts.push(opts.systemPrompt);
-      if (opts.mission) parts.push(opts.mission);
-      args.push(opts.interactive ? '-i' : '-p', parts.join('\n\n'));
+      args.push(opts.interactive ? '-i' : '-p', joinedPrompt(opts));
     }
 
     args.push(...this.buildAgentFileArgs({ agentFile: opts.agentFile, agentSource: opts.agentSource }));
@@ -259,28 +211,16 @@ export class CopilotCliProvider extends BaseProvider implements HookCapable, Hea
   async supportsSessionIdFlag(binary: string): Promise<boolean> {
     let help = this.helpCache.get(binary);
     if (!help) {
-      help = Promise.resolve().then(() => {
-        const env = getShellEnvironment();
-        const launch = resolveProcessLaunch(binary, ['--help'], env);
-        return execFileAsync(launch.binary, launch.args, {
-          timeout: 5000,
-          shell: false,
-          windowsVerbatimArguments: launch.windowsVerbatimArguments,
-          env,
-        });
-      }).then((r) => (r ? String(r.stdout) : null)).catch((): null => null);
+      help = Promise.resolve()
+        .then(() => runForStdout(binary, ['--help'], getShellEnvironment(), { timeout: 5000 }))
+        .catch((): null => null);
       this.helpCache.set(binary, help);
     }
     const text = await help;
     return !!text && /--session-id\b/.test(text);
   }
 
-  // ── AgentFileCapable ───────────────────────────────────────────────────
-
-  /**
-   * Build the `--agent` / `--source` flag pair for Copilot CLI.  Used by both
-   * `buildSpawnCommand` (PTY), so the flag-construction logic lives here only.
-   */
+  /** The `--agent` / `--source` flag pair that loads a named agent definition from a source directory. */
   buildAgentFileArgs(opts: { agentFile?: string; agentSource?: string }): string[] {
     const args: string[] = [];
     if (opts.agentFile) args.push('--agent', opts.agentFile);
@@ -307,18 +247,14 @@ export class CopilotCliProvider extends BaseProvider implements HookCapable, Hea
 
   async writeHooksConfig(cwd: string, hookUrl: string): Promise<void> {
     const safeUrl = validateHookUrl(hookUrl);
-    const makeCurl = (event: string) => buildHookCurlCommand(safeUrl, `/${event}`);
+    const handler = (event: string, timeoutSec = 5) => ({ type: 'command', bash: buildHookCurlCommand(safeUrl, `/${event}`), timeoutSec });
+    const quickHooks = (events: string[]) => Object.fromEntries(events.map((event) => [event, [handler(event)]]));
 
     const ourHooks: Record<string, unknown[]> = {
-      preToolUse: [{ type: 'command', bash: makeCurl('preToolUse'), timeoutSec: 5 }],
-      postToolUse: [{ type: 'command', bash: makeCurl('postToolUse'), timeoutSec: 5 }],
-      errorOccurred: [{ type: 'command', bash: makeCurl('errorOccurred'), timeoutSec: 5 }],
-      agentStop: [{ type: 'command', bash: makeCurl('agentStop'), timeoutSec: 5 }],
+      ...quickHooks(['preToolUse', 'postToolUse', 'errorOccurred', 'agentStop']),
       // PermissionRequest uses a long timeout to allow for remote approval via Annex
-      permissionRequest: protectedMandatoryHandlers(this.id, 'permissionRequest', [{ type: 'command', bash: makeCurl('permissionRequest'), timeoutSec: PERMISSION_HOOK_TIMEOUT_SEC }]),
-      sessionStart: [{ type: 'command', bash: makeCurl('sessionStart'), timeoutSec: 5 }],
-      sessionEnd: [{ type: 'command', bash: makeCurl('sessionEnd'), timeoutSec: 5 }],
-      userPromptSubmitted: [{ type: 'command', bash: makeCurl('userPromptSubmitted'), timeoutSec: 5 }],
+      permissionRequest: protectedMandatoryHandlers(this.id, 'permissionRequest', [handler('permissionRequest', PERMISSION_HOOK_TIMEOUT_SEC)]),
+      ...quickHooks(['sessionStart', 'sessionEnd', 'userPromptSubmitted']),
     };
 
     const githubDir = path.join(cwd, '.github');
@@ -339,11 +275,9 @@ export class CopilotCliProvider extends BaseProvider implements HookCapable, Hea
   }
 
   parseHookEvent(raw: unknown): NormalizedHookEvent | null {
-    if (!raw || typeof raw !== 'object') return null;
-    const obj = raw as Record<string, unknown>;
-    const eventName = (obj.hook_event_name as string) || '';
-    const kind = EVENT_NAME_MAP[eventName];
-    if (!kind) return null;
+    const event = knownHookEvent(raw, EVENT_NAME_MAP);
+    if (!event) return null;
+    const { fields: obj, kind } = event;
 
     // Copilot sends camelCase (toolName, toolArgs) in hook stdin
     const toolName = (obj.tool_name ?? obj.toolName) as string | undefined;
@@ -363,13 +297,10 @@ export class CopilotCliProvider extends BaseProvider implements HookCapable, Hea
     if (!opts.mission) return null;
 
     const binary = this.findBinary();
-    const parts: string[] = [];
-    if (opts.systemPrompt) parts.push(opts.systemPrompt);
-    parts.push(opts.mission);
     // --autopilot lets Copilot CLI v1.0.23+ run autonomously without per-step
     // approval round-trips. Headless mode is non-interactive by definition, so
     // we always opt in here.
-    const args = ['-p', parts.join('\n\n'), '--allow-all', '--autopilot', '--output-format', 'json'];
+    const args = ['-p', joinedPrompt(opts), '--allow-all', '--autopilot', '--output-format', 'json'];
 
     // Continue the most recent session.  Previously appended by the caller for
     // every provider; owned here so each CLI expresses resume in its own terms.
@@ -379,18 +310,19 @@ export class CopilotCliProvider extends BaseProvider implements HookCapable, Hea
       args.push('--continue');
     }
 
-    if (opts.model && opts.model !== 'default') {
-      args.push('--model', opts.model);
-    }
+    args.push(...modelArgs(opts.model));
 
     return { binary, args, outputKind: 'stream-json' };
   }
 
   // ── SessionCapable ──────────────────────────────────────────────────────
 
-  /** `<COPILOT_HOME>/session-state`, where Copilot keeps one directory per session. */
+  /**
+   * `<COPILOT_HOME>/session-state`, where Copilot keeps one directory per session.
+   * `COPILOT_HOME` is per `copilot help environment`, else `~/.copilot`.
+   */
   private sessionStateDir(): string {
-    return path.join(resolveCopilotHome(), 'session-state');
+    return path.join(cliStateDir('COPILOT_HOME', '.copilot'), 'session-state');
   }
 
   /**
@@ -403,9 +335,7 @@ export class CopilotCliProvider extends BaseProvider implements HookCapable, Hea
       return await listCopilotSessions(this.sessionStateDir(), cwd, options);
     } catch (err) {
       tel.exception(Object.assign(new Error('copilot_session_store_read_failed'), { stack: undefined }), { origin: 'main', handled: true });
-      appLog('core:orchestrator', 'warn', 'Failed to read GHCP session store', {
-        meta: { error: err instanceof Error ? err.message : String(err) },
-      });
+      logFailure('core:orchestrator', 'Failed to read GHCP session store', err);
       return [];
     }
   }
@@ -462,7 +392,7 @@ export class CopilotCliProvider extends BaseProvider implements HookCapable, Hea
     const lookupStart = performance.now();
     const counter = { probes: 0 };
     const stateDir = this.sessionStateDir();
-    const filePath = await (opts.passiveLookup ? findCopilotTranscript(stateDir, sessionId, cwd, counter, opts) : findCopilotTranscript(stateDir, sessionId, cwd, counter));
+    const filePath = await findCopilotTranscript(stateDir, sessionId, cwd, counter, opts);
     if (stats) {
       stats.lookupMs = performance.now() - lookupStart;
       stats.probes = counter.probes;
@@ -487,16 +417,9 @@ export class CopilotCliProvider extends BaseProvider implements HookCapable, Hea
    */
   extractSessionId(ptyBuffer: string): string | null {
     // Copilot CLI may emit session/conversation IDs as UUIDs in various contexts
-    const sessionPatterns = [
+    return firstSessionId(ptyBuffer, [
       /(?:session|conversation|thread)[:\s]+([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/i,
       /(?:resume|continuing)[:\s]+([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/i,
-    ];
-
-    for (const pattern of sessionPatterns) {
-      const match = ptyBuffer.match(pattern);
-      if (match) return match[1];
-    }
-
-    return null;
+    ]);
   }
 }

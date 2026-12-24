@@ -7,10 +7,9 @@ import { normalizeOrchestrationConfig } from './orchestration-policy';
  *
  * Clubhouse no longer writes it: it was how persona files carried launch
  * settings and orchestration defaults, and personas were retired (#2901). It
- * is still read for two things: a block's text is refused when it carries
- * launch settings (asset-catalog validation), and the switch to managed reads
- * a legacy persona file's orchestration defaults
- * (managed-agents/legacy-migration).
+ * is still read so a block's text is refused when it carries launch settings
+ * (asset-catalog validation), and for rules brought over from other tools
+ * (managed-agents/plugin-import).
  */
 const FRONT_MATTER_RE = /^---[ \t]*\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n)+/;
 

@@ -1,6 +1,4 @@
-import { deliverToAgent } from '../services/deliver-to-agent';
-import { AgentStoppingError } from '../services/agent-runtime/agent-stopping';
-import { humanRoleWindow } from '../services/human-role-window';
+import { humanRoleWindow, humanWindowScopes } from '../services/human-role-window';
 import { humanGroupRoles } from '../services/human-group-roles';
 import { isHumanGroupRoleChange } from '../../shared/human-group-roles';
 import { withSettingsSurface } from '../services/settings-audit';
@@ -22,17 +20,12 @@ import { onBoardChanged, onHostRosterChanged, onRosterChanged } from '../service
 import * as annexEventBus from '../services/annex-event-bus';
 import { groupProjectRemoteCreate } from '../services/group-project-remote-create';
 import { appLog } from '../services/log-service';
+import { logFailure } from '../services/log-failure';
 import { broadcastToAllWindows } from '../util/ipc-broadcast';
-import { stringArg, objectArg, numberArg, booleanArg, digestSinceArg, withHostSender, withHostValidatedArgs } from './validation';
-import { handle } from './handle';
+import { stringArg, objectArg, numberArg, booleanArg, digestSinceArg, withHostSender } from './validation';
+import { handle, handleNoArgs, handleWithEvent } from './handle';
 import type { DigestSince, GroupProjectCreateOptions, GroupProjectMembershipOptions, GroupProjectScope } from '../../shared/group-project-types';
-import { agentRegistry } from '../services/agent-registry';
-import { getAgentRuntime } from '../services/agent-runtime';
-import { injectPtyText } from '../services/agent-runtime/pty-input';
-import { getProvider } from '../orchestrators';
-import type { PasteSubmitTiming } from '../orchestrators';
 import { createManagedGroupProject, groupProjectDeletion as deletion, previewGroupProjectDeletion } from '../services/group-project-management';
-import { randomBytes } from 'crypto';
 import * as annexClient from '../services/annex-client';
 import { reviewedOperationHandler, withReadProof } from './reviewed-operation-handler';
 import { isGroupBoardChange, isGroupBoardTarget } from '../../shared/remote-group-board';
@@ -49,34 +42,12 @@ class GroupBoardHumanWindowError extends Error {
     this.name = 'GroupBoardHumanWindowError';
   }
 }
-const boardWindows = new WeakMap<Electron.WebContents, annexClient.GroupBoardWindowScope>();
-function boardWindow(event: Electron.IpcMainInvokeEvent): annexClient.GroupBoardWindowScope {
-  const sender = event.sender, frame = event.senderFrame, window = BrowserWindow.fromWebContents(sender);
-  const refuse = (): never => { throw new GroupBoardHumanWindowError(); };
-  if (!window || window.isDestroyed() || sender.isDestroyed() || !frame || frame !== sender.mainFrame) return refuse();
-  const existing = boardWindows.get(sender);
-  if (existing) { existing.current(); return existing; }
-  const controller = new AbortController();
-  const scope: annexClient.GroupBoardWindowScope = { nonce: randomBytes(16).toString('hex'), signal: controller.signal,
-    current() {
-      if (controller.signal.aborted || sender.isDestroyed() || window.isDestroyed() || frame !== sender.mainFrame
-        || BrowserWindow.fromWebContents(sender) !== window) refuse();
-    } };
-  const retire = () => {
-    controller.abort();
-    if (boardWindows.get(sender) === scope) boardWindows.delete(sender);
-    sender.off('destroyed', retire); sender.off('did-start-navigation', retire);
-  };
-  sender.once('destroyed', retire); sender.on('did-start-navigation', retire);
-  boardWindows.set(sender, scope); return scope;
-}
+const boardWindow = humanWindowScopes(() => new GroupBoardHumanWindowError());
 function broadcastChanged(): void {
   groupProjectHost.list().then((projects) => {
     broadcastToAllWindows(IPC.GROUP_PROJECT.CHANGED, projects);
   }).catch((err) => {
-    appLog('core:group-project', 'warn', 'Failed to broadcast group project changes', {
-      meta: { error: err instanceof Error ? err.message : String(err) },
-    });
+    logFailure('core:group-project', 'Failed to broadcast group project changes', err);
   });
 }
 
@@ -125,19 +96,19 @@ export function registerGroupProjectHandlers(): void {
   handle(IPC.GROUP_PROJECT.ADD_MEMBER, [stringArg(), stringArg()], addMember);
   handle(IPC.GROUP_PROJECT.EXCLUDE_MEMBER, [stringArg(), stringArg()], excludeMember);
   // The group project as a principal (#3360): its own grants, and lead and admin as grants.
-  ipcMain.handle(IPC.GROUP_PROJECT.GET_ROLES, withHostValidatedArgs([stringArg()], (event, id) => {
+  handleWithEvent(IPC.GROUP_PROJECT.GET_ROLES, [stringArg()], (event, id) => {
     const window = humanRoleWindow(event);
     return humanGroupRoles.read(`local:${window.nonce}`, id, window.current);
-  }, IPC.GROUP_PROJECT.GET_ROLES));
+  });
   ipcMain.handle(IPC.GROUP_PROJECT.SET_ROLE, withHostSender(async (event, raw: unknown) => {
     const window = humanRoleWindow(event);
     if (!isHumanGroupRoleChange(raw)) throw new Error('group_roles_invalid');
     return withSettingsSurface('ui', undefined, () => humanGroupRoles.submit(`local:${window.nonce}`, raw, window.current));
   }, IPC.GROUP_PROJECT.SET_ROLE));
-  ipcMain.handle(IPC.GROUP_PROJECT.GET_ROLE_OUTCOME, withHostValidatedArgs([stringArg(), stringArg()], (event, id, operation) => {
+  handleWithEvent(IPC.GROUP_PROJECT.GET_ROLE_OUTCOME, [stringArg(), stringArg()], (event, id, operation) => {
     const window = humanRoleWindow(event);
     return humanGroupRoles.outcome(`local:${window.nonce}`, id, operation as string, window.current);
-  }, IPC.GROUP_PROJECT.GET_ROLE_OUTCOME));
+  });
   handle(IPC.GROUP_PROJECT.SET_OWN_GRANT, [stringArg(), stringArg(), stringArg()], async (id, grant, mode) => {
     if (grant !== 'deliver' && grant !== 'wake' && grant !== 'actions') throw new Error('Grant must be deliver, wake or actions.');
     if (mode !== 'allow' && mode !== 'off') throw new Error('Mode must be allow or off.');
@@ -159,14 +130,10 @@ export function registerGroupProjectHandlers(): void {
     if (event.part === 'deleted') broadcastToAllWindows(IPC.GROUP_PROJECT.DELETED, event.groupProjectId);
   });
   void deletion.recoverPending().catch((err) => {
-    appLog('core:group-project', 'error', 'Failed to recover group project deletions', {
-      meta: { error: err instanceof Error ? err.message : String(err) },
-    });
+    logFailure('core:group-project', 'Failed to recover group project deletions', err, {}, 'error');
   });
 
-  ipcMain.handle(IPC.GROUP_PROJECT.LIST, withHostSender(async () => {
-    return groupProjectHost.list();
-  }, IPC.GROUP_PROJECT.LIST));
+  handleNoArgs(IPC.GROUP_PROJECT.LIST, async () => groupProjectHost.list());
 
   handle(IPC.GROUP_PROJECT.CREATE, [stringArg(), objectArg<GroupProjectCreateOptions>({ optional: true })], async (name, options) => {
     const project = await createManagedGroupProject(name, options as GroupProjectCreateOptions | undefined);
@@ -174,7 +141,7 @@ export function registerGroupProjectHandlers(): void {
     return project;
   });
 
-  ipcMain.handle(IPC.GROUP_PROJECT.CREATE_HOSTS, withHostSender(async () => groupProjectRemoteCreate.listHosts(), IPC.GROUP_PROJECT.CREATE_HOSTS));
+  handleNoArgs(IPC.GROUP_PROJECT.CREATE_HOSTS, async () => groupProjectRemoteCreate.listHosts());
 
   // #3547: a create on another computer. `retryOf` sends a saved request again, unchanged.
   handle(IPC.GROUP_PROJECT.CREATE_ON_HOST,
@@ -198,24 +165,16 @@ export function registerGroupProjectHandlers(): void {
       return updated;
     });
 
-  ipcMain.handle(IPC.GROUP_PROJECT.PREVIEW_DELETE, withHostValidatedArgs(
-    [stringArg()],
-    async (event, id) => {
-      return previewGroupProjectDeletion(id, event.sender.id);
-    }, IPC.GROUP_PROJECT.PREVIEW_DELETE,
-  ));
+  handleWithEvent(IPC.GROUP_PROJECT.PREVIEW_DELETE, [stringArg()], async (event, id) => previewGroupProjectDeletion(id, event.sender.id));
 
-  ipcMain.handle(IPC.GROUP_PROJECT.DELETE, withHostValidatedArgs(
-    [stringArg(), stringArg()],
-    async (event, id, token) => {
-      await deletion.confirm(id, event.sender.id, token as string);
-      appLog('core:group-project', 'info', 'Group project deleted', { meta: { id } });
-      return true;
-    }, IPC.GROUP_PROJECT.DELETE,
-  ));
+  handleWithEvent(IPC.GROUP_PROJECT.DELETE, [stringArg(), stringArg()], async (event, id, token) => {
+    await deletion.confirm(id, event.sender.id, token as string);
+    appLog('core:group-project', 'info', 'Group project deleted', { meta: { id } });
+    return true;
+  });
 
   // Scope (#3355): a person changes it here, after reviewing who would leave.
-  ipcMain.handle(IPC.GROUP_PROJECT.SCOPE_OPTIONS, withHostSender(() => groupProjectHost.scopeOptions(), IPC.GROUP_PROJECT.SCOPE_OPTIONS));
+  handleNoArgs(IPC.GROUP_PROJECT.SCOPE_OPTIONS, () => groupProjectHost.scopeOptions());
 
   // Network group projects (#3363): the person has seen the host's refusals.
   handle(IPC.GROUP_PROJECT.DISMISS_REFUSALS, [stringArg()], async (id) => {
@@ -225,7 +184,7 @@ export function registerGroupProjectHandlers(): void {
 
   // #3550: what became of changes made on a copy: waiting for the host, applied, or refused.
   handle(IPC.GROUP_PROJECT.GET_OPERATIONS, [stringArg()], (id) => groupProjectHost.operations(id));
-  ipcMain.handle(IPC.GROUP_PROJECT.DISMISS_UNKNOWN, withHostValidatedArgs([stringArg({ maxLength: 200 }), stringArg({ maxLength: 200 })], async (event, id, operationId) => {
+  handleWithEvent(IPC.GROUP_PROJECT.DISMISS_UNKNOWN, [stringArg({ maxLength: 200 }), stringArg({ maxLength: 200 })], async (event, id, operationId) => {
     const frame = event.senderFrame, window = BrowserWindow.fromWebContents(event.sender), controller = new AbortController();
     const current = () => {
       if (!window || window.isDestroyed() || BrowserWindow.fromWebContents(event.sender) !== window
@@ -235,7 +194,7 @@ export function registerGroupProjectHandlers(): void {
     current(); event.sender.once('destroyed', retire); event.sender.on('did-start-navigation', retire);
     try { const result = await groupProjectHost.dismissUnknown(id, operationId as string, current); current(); return result; }
     finally { event.sender.off('destroyed', retire); event.sender.off('did-start-navigation', retire); }
-  }, IPC.GROUP_PROJECT.DISMISS_UNKNOWN));
+  });
   groupProjectHost.onOperationsChanged((id) => broadcastToAllWindows(IPC.GROUP_PROJECT.OPERATIONS_CHANGED, id));
 
   handle(IPC.GROUP_PROJECT.PREVIEW_SCOPE, [stringArg(), objectArg<GroupProjectScope>()], async (id, scope) => groupProjectHost.previewScope(id, scope));
@@ -364,25 +323,4 @@ export function registerGroupProjectHandlers(): void {
     },
     review: annexClient.reviewGroupDelete, submit: annexClient.submitGroupDelete, outcome: annexClient.requestGroupDeleteOutcome,
   }));
-
-  handle(IPC.GROUP_PROJECT.INJECT_MESSAGE, [stringArg(), stringArg()], async (agentId, message) => {
-    const reg = agentRegistry.get(agentId);
-    if (!reg) throw new Error(`Agent ${agentId} is not registered`);
-
-    const runtime = getAgentRuntime(agentId);
-    if (!runtime) throw new Error(`Agent runtime "${reg.runtime}" does not support input`);
-    if (runtime.kind === 'pty') {
-      const timing: PasteSubmitTiming = getProvider(reg.orchestrator)?.getPasteSubmitTiming()
-        ?? { initialDelayMs: 350, retryDelayMs: 300, finalCheckDelayMs: 250, chunkSize: 512, chunkDelayMs: 30 };
-      await injectPtyText(agentId, message, timing);
-    } else {
-      const outcome = await deliverToAgent(runtime, message, { asleep: 'refuse', busy: 'send', options: { source: 'group_project' } });
-      if (outcome.outcome === 'stopping') throw new AgentStoppingError(agentId);
-      if (outcome.outcome !== 'sent') throw new Error(`Agent ${agentId} is not running`);
-    }
-
-    return true;
-  });
-
-
 }

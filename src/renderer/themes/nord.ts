@@ -27,8 +27,6 @@ export const nord = completeTheme({
   hljs: {
     keyword: '#81a1c1',
     number: '#b48ead',
-    comment: '#616e88',
-    type: '#ebcb8b',
     variable: '#d08770',
     regexp: '#bf616a',
     tag: '#81a1c1',
@@ -36,14 +34,11 @@ export const nord = completeTheme({
     symbol: '#d08770',
     meta: '#5e81ac',
     deletion: '#bf616a',
-    property: '#8fbcbb',
     punctuation: '#81a1c1',
   },
   terminal: {
     cursor: '#d8dee9',
     selectionBackground: '#4c566a66',
-    black: '#3b4252',
-    red: '#bf616a',
     magenta: '#b48ead',
     cyan: '#88c0d0',
     white: '#e5e9f0',

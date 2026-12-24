@@ -15,10 +15,9 @@ vi.mock('../telemetry/control', () => ({ getStatus: h.get, saveAzureConnectionSt
 vi.mock('./log-service', () => ({ appLog: h.appLog, rendererLog: h.rendererLog }));
 vi.mock('../telemetry/facade', () => ({ tel: { exception: h.span, event: h.span, startSpan: h.span }, getRuntime: () => null }));
 
-import { applyTelemetryExport, exportHost, prepareTelemetryExport, projectExportStatus, readTelemetryExport, TelemetryExportError, validateExportChange } from './telemetry-export-settings';
+import { applyTelemetryExport, exportHost, prepareTelemetryExport, readTelemetryExport, TelemetryExportError, validateExportChange } from './telemetry-export-settings';
 import { TELEMETRY_SETTINGS } from '../../shared/settings-definitions';
 import { TELEMETRY_CONSENT_VERSION } from '../../shared/telemetry/settings-types';
-import { currentBoundTelemetryOperation, withTelemetryMutation } from '../telemetry/mutation-lock';
 
 const SENTINEL = 'synthetic-private-telemetry-sentinel';
 const CS = `InstrumentationKey=12345678-1234-1234-1234-123456789abc;IngestionEndpoint=https://westus.applicationinsights.azure.com/;Extra=${SENTINEL}`;
@@ -45,53 +44,12 @@ const noEcho = (value: unknown) => {
 };
 
 describe('write-only telemetry settings', () => {
-  it.each(['success', 'failure', 'cancel'] as const)('drains every stopped ticket once after holder release on %s', async outcome => {
-    const plan = await prepareTelemetryExport({ destination: 'azure', enabled: false });
-    const calls: string[] = []; let allowed = true;
-    const finishes = [0, 1].map(index => vi.fn(async () => {
-      expect(currentBoundTelemetryOperation()).toBeUndefined();
-      // A no-token writer would deadlock if the dispatcher still held the lock.
-      await withTelemetryMutation('settings', async () => { calls.push(`finish:${index}`); });
-    }));
-    h.enabled.mockImplementation(async (_id, _on, _ack, preconditions) => {
-      preconditions.settings.check();
-      for (const finish of finishes) preconditions.deferDisabledBookkeeping(finish);
-      calls.push('stopped');
-      if (outcome === 'failure') throw new Error(SENTINEL);
-      if (outcome === 'cancel') allowed = false;
-      return { ok: true };
-    });
-    const result = await applyTelemetryExport(plan, () => { if (!allowed) throw new Error(SENTINEL); });
-    expect(result.ok).toBe(outcome === 'success');
-    expect(calls).toEqual(['stopped', 'finish:0', 'finish:1']);
-    for (const finish of finishes) expect(finish).toHaveBeenCalledTimes(1);
-    noEcho(result);
-  });
-
-  it.each([false, true])('reports bookkeeping failure without losing the primary failure=%s or dropping later tickets', async primaryFailure => {
-    const plan = await prepareTelemetryExport({ destination: 'azure', enabled: false });
-    const broken = vi.fn(async () => { throw new Error(SENTINEL); });
-    const later = vi.fn(async () => { await withTelemetryMutation('settings', async () => {}); });
-    h.enabled.mockImplementation(async (_id, _on, _ack, preconditions) => {
-      preconditions.deferDisabledBookkeeping(broken); preconditions.deferDisabledBookkeeping(later);
-      if (primaryFailure) throw new Error(SENTINEL);
-      return { ok: true };
-    });
-    const result = await applyTelemetryExport(plan, () => {});
-    expect(result).toMatchObject({ ok: false, bookkeeping: 'not_completed', outcome: primaryFailure ? 'not_applied' : 'partially_applied' });
-    expect('message' in result ? result.message : undefined).toBe(primaryFailure ? new TelemetryExportError().message : 'Telemetry export changed, but its history bookkeeping did not complete.');
-    expect(broken).toHaveBeenCalledTimes(1); expect(later).toHaveBeenCalledTimes(1);
-    noEcho(result);
-  });
-
   it('projects only hosts, closed health states and set/not-set credentials', async () => {
     const status = await readTelemetryExport();
     expect(status.destinations[0]).toMatchObject({ kind: 'azure', connection_string: 'set', endpoint_host: 'westus.applicationinsights.azure.com', health: { state: 'off' } });
     expect(status.destinations[1]).toMatchObject({ kind: 'otlp', headers: 'set', endpoint_host: 'collector.example' });
     noEcho(status);
     for (const value of ['https://collector.example/path', 'collector.example/private', `user:${SENTINEL}@collector.example`, `collector.example?${SENTINEL}`]) expect(exportHost(value)).toBeNull();
-    h.status.destinations[1].host = `collector.example/${SENTINEL}`;
-    noEcho(projectExportStatus(h.status));
   });
   it.each(['http://remote.example', 'http://127.0.0.2', 'ftp://localhost', `https://user:${SENTINEL}@collector.example`])('reuses existing endpoint validation: %s', async endpoint => {
     await expect(prepareTelemetryExport(validateExportChange({ destination: 'otlp', endpoint }))).rejects.toThrow(TelemetryExportError);

@@ -1,4 +1,5 @@
 import { removeTestTempDirSync } from '../../../test/temp-dir';
+import { randomUUID } from 'crypto';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -15,9 +16,7 @@ import { passThroughSink } from './__test-utils__/producing-runtime';
 import * as ledger from './helper-decision-ledger';
 import {
   _resetHelperUsageForTests,
-  bindHelperDecision,
   installHelperUsageTelemetry,
-  newDecisionId,
   recordHelperDecision,
   recordHelperDisposed,
   recordHelperReuse,
@@ -82,7 +81,7 @@ const candidate = (provider: string, over: Partial<DecisionCandidate> = {}): Dec
 
 function decision(over: Partial<HelperDecisionRecord> = {}): HelperDecisionRecord {
   return {
-    decisionId: newDecisionId(), decidedAtMs: now, policyVersion: 1, mode: 'auto', outcome: 'chosen', helperId: 'helper-1',
+    decisionId: randomUUID(), decidedAtMs: now, policyVersion: 1, mode: 'auto', outcome: 'chosen', helperId: 'helper-1',
     requested: { provider: 'auto', model: null, effort: null, difficulty: 'medium' },
     resolved: { provider: 'claude-code', model: 'claude-sonnet-5-5', effort: 'medium', difficulty: 'medium' },
     source: { model: 'builtin_mapping' }, reason: 'lower_load', fallback: 'none',
@@ -104,7 +103,7 @@ function chat(type: ChatEventType, data: unknown, extra: { agentId?: string; ses
 const started = (agentId = 'helper-1', over: Record<string, unknown> = {}) =>
   publishChatEvent(chat('session_started', { driver: 'claude_stream_json', provider: 'claude-code', cwd: '/x', resumed: false, model: 'claude-sonnet-5-5', capabilities: {}, ...over }, { agentId }));
 
-describe('Stage 3 shadow forecasts', () => {
+describe('run evidence for quota pressure', () => {
   function run(helperId: string, model = 'claude-sonnet-5-5'): void {
     started(helperId, { driver: 'claude_agent_sdk', model });
     publishChatEvent(chat('turn_started', { trigger: 'prompt' }, { agentId: helperId, turnId: 't', ts: now + 1 }));
@@ -113,71 +112,10 @@ describe('Stage 3 shadow forecasts', () => {
     publishChatEvent(chat('session_ended', { reason: 'idle_timeout' }, { agentId: helperId, ts: now + 4 }));
   }
 
-  it('joins complete usage to later quota intervals, persists immutable predictions and records errors locally only', async () => {
-    const reset = now + 86_400_000;
-    let lastPrediction: unknown;
-    for (let i = 0; i < 6; i++) {
-      const rec = decision({ decisionId: `forecast-${i}`, helperId: `h-${i}`, candidates: [
-        candidate('claude-code', { chosen: true, quota: {
-          state: 'known', source: 'cli_query', quality: 'fresh', asOfMs: now,
-          windows: [{ name: 'weekly', usedBp: i * 100, resetsAtMs: reset }],
-        } }),
-      ] });
-      recordHelperDecision(rec);
-      lastPrediction = structuredClone(ledger.getEntry(`h-${i}`)?.forecast);
-      run(`h-${i}`);
-      now += 10;
-      recordQuotaSample('claude-code', {
-        state: 'known', source: 'cli_query', asOf: new Date(now).toISOString(),
-        weekly: { usedPercent: i + (i === 5 ? 2 : 1), resetsAt: new Date(reset).toISOString() },
-      });
-      expect(ledger.getEntry(`h-${i}`)?.forecast).toEqual(lastPrediction);
-      now += 60_000;
-    }
-    expect(ledger.getEntry('h-5')).toMatchObject({
-      forecast: { weekly: { samples: 5, expectedBp: 100 } },
-      burnObservation: { reason: 'observed', attribution: 'whole_login_unknown', weekly: { observedBp: 200, errorBp: 100 } },
-    });
-    const observation = events('clubhouse.helper.forecast').at(-1)!;
-    expect(observation.attrs).toMatchObject({
-      'clubhouse.helper_forecast.weekly_error_bp': 100, 'clubhouse.helper_forecast.attribution': 'whole_login_unknown',
-      'clubhouse.helper_forecast.interval_method': 'weighted_empirical',
-      'clubhouse.helper_forecast.nominal_coverage_bp': 8000,
-      'clubhouse.helper_forecast.weekly_lower_bp': 100, 'clubhouse.helper_forecast.weekly_upper_bp': 100,
-      'clubhouse.helper_forecast.weekly_evaluated': 1, 'clubhouse.helper_forecast.weekly_mae_bp': 100,
-      'clubhouse.helper_forecast.weekly_decisions': 6, 'clubhouse.helper_forecast.weekly_unknown': 5,
-      'clubhouse.helper_forecast.weekly_bias_bp': 100, 'clubhouse.helper_forecast.weekly_coverage_bp': 0,
-      'clubhouse.helper_forecast.weekly_interval_score_bp': 1000, 'clubhouse.helper_forecast.qualification': 'shadow_proxy_only',
-      'clubhouse.helper_forecast.weekly_interval_covered': false,
-      'clubhouse.helper_forecast.five_hour_missing_window': 6,
-    });
-    expect(observation.attrs).not.toHaveProperty('clubhouse.helper_forecast.five_hour_mae_bp');
-    expect(observation.attrs).not.toHaveProperty('clubhouse.helper_forecast.five_hour_interval_covered');
-    expect(observation.kinds['clubhouse.helper_forecast.calibration_revision_hash']).toBe('hash');
-    expect(observation.kinds['clubhouse.helper_forecast.calibration_model_hash']).toBe('hash');
-    expect(observation.opts?.localOnly).toBe(true);
-    expect(exported).toEqual([]);
-    await ledger.flushLedger();
-    ledger.configureLedger({ file: path.join(dir, 'ledger.json'), now: () => now });
-    expect(ledger.getEntry('h-5')?.forecast).toEqual(lastPrediction);
-    expect(ledger.getEntry('h-5')?.burnObservation?.weekly?.errorBp).toBe(100);
-    expect(ledger.getEntry('h-5')?.burnObservation?.availableAtMs).toBe(now - 60_000);
-    recordQuotaSample('claude-code', {
-      state: 'known', source: 'cli_query', asOf: new Date(now).toISOString(),
-      weekly: { usedPercent: 10, resetsAt: new Date(reset).toISOString() },
-    });
-    expect(events('clubhouse.helper.forecast')).toHaveLength(6);
-  });
-
   it('does not calibrate changed model identity or write telemetry-off decisions', () => {
     recordHelperDecision(decision());
     run('helper-1', 'different-model');
-    now += 20;
-    recordQuotaSample('claude-code', {
-      state: 'known', source: 'cli_query', asOf: new Date(now).toISOString(),
-      weekly: { usedPercent: 50, resetsAt: new Date(now + 86_400_000).toISOString() },
-    });
-    expect(ledger.getEntry('helper-1')?.burnObservation?.reason).toBe('incomplete');
+    expect(ledger.getEntry('helper-1')?.forecastRun?.usable).toBe(false);
     setLocalSink(null);
     setRuntime(null);
     const size = ledger.ledgerSize();
@@ -196,13 +134,7 @@ describe('Stage 3 shadow forecasts', () => {
     expect(ledger.getEntry('helper-1')?.forecastRun).toEqual(evidence);
     expect(events('clubhouse.helper.usage.sample')).toEqual(usage);
     expect(events('clubhouse.helper.outcome')).toEqual(outcomes);
-    now += 20;
-    recordQuotaSample('claude-code', {
-      state: 'known', source: 'cli_query', asOf: new Date(now).toISOString(),
-      weekly: { usedPercent: 50, resetsAt: new Date(now + 86_400_000).toISOString() },
-    });
-    const observation = events('clubhouse.helper.forecast')[0];
-    expect(observation.attrs['clubhouse.helper_run.id_hash']).toBe(evidence?.runId);
+    expect(usage[0].attrs['clubhouse.helper_run.id_hash']).toBe(evidence?.runId);
   });
 
   it('keeps a chat-to-terminal fallback overlapping until the process actually exits', () => {
@@ -225,7 +157,6 @@ describe('Stage 3 shadow forecasts', () => {
     recordHelperDecision(decision());
     run('helper-1');
     broadcastAgentExit('helper-1', 0);
-    const forecast = structuredClone(ledger.getEntry('helper-1')?.forecast);
     now += 10;
     recordHelperReuse({ helperId: 'helper-1', kind: 'wake' });
     expect(ledger.getRun('helper-1')).toBeDefined();
@@ -235,22 +166,16 @@ describe('Stage 3 shadow forecasts', () => {
     broadcastAgentExit('helper-1', 0);
     expect(events('clubhouse.helper.outcome')).toHaveLength(2);
     expect(ledger.getRun('helper-1')).toBeUndefined();
-    expect(ledger.getEntry('helper-1')?.forecast).toEqual(forecast);
-    now += 20;
-    recordQuotaSample('claude-code', {
-      state: 'known', source: 'cli_query', asOf: new Date(now).toISOString(),
-      weekly: { usedPercent: 50, resetsAt: new Date(now + 86_400_000).toISOString() },
-    });
-    expect(ledger.getEntry('helper-1')?.burnObservation?.reason).toBe('incomplete');
+    expect(ledger.getEntry('helper-1')?.forecastRun?.usable).toBe(false);
   });
 
-  it('keeps a forecast usable when the chat start names no model yet (#4357)', () => {
+  it('keeps a run usable when the chat start names no model yet (#4357)', () => {
     recordHelperDecision(decision());
     started('helper-1', { model: undefined });
     expect(ledger.getEntry('helper-1')?.forecastRun?.usable).toBe(true);
   });
 
-  it('still refuses a forecast whose start names another model (#4357)', () => {
+  it('still refuses a run whose start names another model (#4357)', () => {
     recordHelperDecision(decision());
     started('helper-1', { model: 'claude-opus-5-5' });
     expect(ledger.getEntry('helper-1')?.forecastRun?.usable).toBe(false);
@@ -300,32 +225,14 @@ describe('Stage 3 shadow forecasts', () => {
     }
     publishChatEvent(chat('session_ended', { reason: 'idle_timeout' }, { ts: now + 4 }));
     expect(ledger.getEntry('helper-1')?.forecastRun).toMatchObject({ usageSamples: 1, usable: false });
-    now += 20;
-    recordQuotaSample('claude-code', {
-      state: 'known', source: 'cli_query', asOf: new Date(now).toISOString(),
-      weekly: { usedPercent: 50, resetsAt: new Date(now + 86_400_000).toISOString() },
-    });
-    expect(ledger.getEntry('helper-1')?.burnObservation?.reason).toBe('incomplete');
+    expect(ledger.getEntry('helper-1')?.forecastRun?.usable).toBe(false);
   });
 
-  it.each(['missing_usage', 'resumed', 'cancelled'])('leaves %s runs ineligible for calibration', (scenario) => {
+  it.each(['resumed', 'cancelled'])('leaves %s runs out of quota pressure', (scenario) => {
     recordHelperDecision(decision());
-    if (scenario === 'missing_usage') {
-      started('helper-1', { driver: 'claude_agent_sdk' });
-      publishChatEvent(chat('session_ended', { reason: 'idle_timeout' }, { ts: now + 4 }));
-    } else if (scenario === 'resumed') {
-      started('helper-1', { driver: 'claude_agent_sdk', resumed: true });
-      publishChatEvent(chat('session_ended', { reason: 'idle_timeout' }, { ts: now + 4 }));
-    } else {
-      started('helper-1', { driver: 'claude_agent_sdk' });
-      publishChatEvent(chat('session_ended', { reason: 'stopped' }, { ts: now + 4 }));
-    }
-    now += 20;
-    recordQuotaSample('claude-code', {
-      state: 'known', source: 'cli_query', asOf: new Date(now).toISOString(),
-      weekly: { usedPercent: 50, resetsAt: new Date(now + 86_400_000).toISOString() },
-    });
-    expect(ledger.getEntry('helper-1')?.burnObservation?.reason).toBe('incomplete');
+    started('helper-1', { driver: 'claude_agent_sdk', ...(scenario === 'resumed' && { resumed: true }) });
+    publishChatEvent(chat('session_ended', { reason: scenario === 'resumed' ? 'idle_timeout' : 'stopped' }, { ts: now + 4 }));
+    expect(ledger.getEntry('helper-1')?.forecastRun?.usable).toBe(false);
   });
 
   it.each(['cancelled', 'error', 'timeout', 'max_tokens', 'max_turns', 'refusal', 'unfinished'])(
@@ -346,12 +253,7 @@ describe('Stage 3 shadow forecasts', () => {
         'clubhouse.helper_run.outcome': 'completed', 'clubhouse.helper_run.turns': turns,
         'clubhouse.helper_usage.turns_missing': 0,
       });
-      now += 20;
-      recordQuotaSample('claude-code', {
-        state: 'known', source: 'cli_query', asOf: new Date(now).toISOString(),
-        weekly: { usedPercent: 50, resetsAt: new Date(now + 86_400_000).toISOString() },
-      });
-      expect(ledger.getEntry('helper-1')?.burnObservation?.reason).toBe('incomplete');
+      expect(ledger.getEntry('helper-1')?.forecastRun?.usable).toBe(false);
     },
   );
 });
@@ -531,11 +433,11 @@ describe('what became of a decision', () => {
     expect(r.attrs['clubhouse.helper_decision.age_ms']).toBe(0);
   });
 
-  it('binds a helper id given after the decision, before the helper launches', () => {
+  it('binds a helper id first given with the spawn result', () => {
     const rec = decision({ helperId: undefined });
     recordHelperDecision(rec);
     expect(ledger.getEntry('helper-1')).toBeUndefined();
-    bindHelperDecision(rec.decisionId, 'helper-1');
+    recordHelperSpawnResult({ decisionId: rec.decisionId, helperId: 'helper-1', result: 'started' });
     expect(ledger.getEntry('helper-1')?.decisionId).toBe(rec.decisionId);
   });
 });
@@ -955,7 +857,7 @@ describe('burnPacing ledger persistence (#5935 Phase 2)', () => {
 
     const unbound = decision({ decisionId: 'dec-burn-bind', helperId: undefined, burnPacing });
     recordHelperDecision(unbound);
-    bindHelperDecision('dec-burn-bind', 'helper-burn-1');
+    recordHelperSpawnResult({ decisionId: 'dec-burn-bind', helperId: 'helper-burn-1', result: 'started' });
 
     // Malformed burnPacing (extra unknown key) is stripped rather than failing decision recording.
     const badReceipt = { ...burnPacing, leakedEmail: 'user@example.com' } as unknown as typeof burnPacing;

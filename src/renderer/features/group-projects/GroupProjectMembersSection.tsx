@@ -34,21 +34,13 @@ function names(members: ResolvedGroupProjectMember[]): string {
   return members.map((m) => `${m.name}${m.projectName ? ` (${m.projectName})` : ''}`).join(', ');
 }
 
-export function GroupProjectMembersSection({ groupProjectId, satelliteId = null }: {
-  groupProjectId: string;
-  /**
-   * When set, routes membership writes (`addMember`, `excludeMember`,
-   * `confirmUnlinkedMembers`, `setAutomaticMembership`) through the paired
-   * desktop controller IPC. `listMembers`, `previewAutoJoin`, and
-   * `answerAutoJoinOffer` still run locally because no remote helpers exist
-   * for those channels yet.
-   */
-  satelliteId?: string | null;
-}) {
-  const scopeKey = `${satelliteId ?? ''}:${groupProjectId}`;
-  const currentScope = useRef(scopeKey);
-  currentScope.current = scopeKey;
-  const scopeGen = useRef(0);
+export function GroupProjectMembersSection({ groupProjectId }: { groupProjectId: string }) {
+  // Another group project starts clean, and nothing still in flight for the last one shows.
+  return <MembersOf key={groupProjectId} groupProjectId={groupProjectId} />;
+}
+
+function MembersOf({ groupProjectId }: { groupProjectId: string }) {
+  const mounted = useRef(false);
   const [view, setView] = useState<GroupProjectMembershipView | null>(null);
   // Read again whenever the list is: a membership or link change reloads both.
   const coverage = useOneGroupCoverage(groupProjectId, view);
@@ -63,96 +55,65 @@ export function GroupProjectMembersSection({ groupProjectId, satelliteId = null 
   const [unlinkReview, setUnlinkReview] = useState<ResolvedGroupProjectMember[] | null>(null);
 
   const load = useCallback(async () => {
-    const targetScope = scopeKey;
-    const gen = scopeGen.current;
     try {
-      const result = await window.clubhouse.groupProject.listMembers(groupProjectId);
-      if (currentScope.current !== targetScope || scopeGen.current !== gen) return;
-      setView(result);
+      setView(await window.clubhouse.groupProject.listMembers(groupProjectId));
       setLoadError(null);
     } catch (err) {
       // telemetry-exempt: shown inline with a retry; the record is unchanged.
-      if (currentScope.current === targetScope && scopeGen.current === gen) setLoadError(ipcErrorMessage(err));
+      setLoadError(ipcErrorMessage(err));
     }
-  }, [groupProjectId, scopeKey]);
+  }, [groupProjectId]);
 
   useEffect(() => {
-    scopeGen.current++;
-    setView(null);
-    setLoadError(null);
-    setBusy(false);
-    setActionError(null);
-    setReview(null);
-    setUnlinkReview(null);
+    mounted.current = true;
     void load();
-    return window.clubhouse.groupProject.onMembershipChanged((id) => {
+    const off = window.clubhouse.groupProject.onMembershipChanged((id) => {
       if (id === groupProjectId) void load();
     });
-  }, [groupProjectId, satelliteId, load]);
+    return () => { mounted.current = false; off(); };
+  }, [groupProjectId, load]);
 
   /**
    * A change that failed may still have applied: the write can land before the
    * answer is lost or the follow-up read fails, and a paired host can apply it
    * before its reply is. So a failure never says "not changed". It reads the
-   * membership again, for the group project shown now only, to show what is
-   * recorded. That read changes nothing and is not a retry.
+   * membership again to show what is recorded. That read changes nothing and
+   * is not a retry.
    */
   const act = async (run: () => Promise<GroupProjectMembershipView>, failed: string) => {
-    const targetScope = scopeKey;
-    const gen = scopeGen.current;
-    const current = () => currentScope.current === targetScope && scopeGen.current === gen;
     setBusy(true);
     setActionError(null);
     try {
-      const result = await run();
-      if (current()) setView(result);
+      setView(await run());
     } catch (err) {
       // telemetry-exempt: the error is shown inline. A membership write may already have applied before the view refresh or remote reply failed.
       const reason = sentence(ipcErrorMessage(err));
-      if (current()) setActionError(`${reason} ${failed}`);
+      setActionError(`${reason} ${failed}`);
       try {
-        const latest = await window.clubhouse.groupProject.listMembers(groupProjectId);
-        if (current()) setView(latest);
+        setView(await window.clubhouse.groupProject.listMembers(groupProjectId));
       } catch {
         // telemetry-exempt: said inline; the list below may be out of date.
-        if (current()) setActionError(`${reason} ${failed} The list could not be read again, so it may be out of date.`);
+        setActionError(`${reason} ${failed} The list could not be read again, so it may be out of date.`);
       }
     } finally {
-      if (current()) setBusy(false);
+      setBusy(false);
     }
   };
 
   const api = window.clubhouse.groupProject;
-  const addMemberAction = (agentId: string) => satelliteId
-    ? window.clubhouse.annexClient.gpAddMember(satelliteId, groupProjectId, agentId)
-    : api.addMember(groupProjectId, agentId);
-  const excludeMemberAction = (agentId: string) => satelliteId
-    ? window.clubhouse.annexClient.gpExcludeMember(satelliteId, groupProjectId, agentId)
-    : api.excludeMember(groupProjectId, agentId);
-  const confirmUnlinkedAction = (confirmLeaving: string[]) => satelliteId
-    ? window.clubhouse.annexClient.gpConfirmUnlinkedMembers(satelliteId, groupProjectId, confirmLeaving)
-    : api.confirmUnlinkedMembers(groupProjectId, confirmLeaving);
-  const setAutomaticAction = (options: GroupProjectMembershipOptions) => satelliteId
-    ? window.clubhouse.annexClient.gpSetAutomaticMembership(satelliteId, groupProjectId, {
-        autoJoin: options.autoJoin,
-        includeLinkedComputers: options.includeLinkedComputers,
-      })
-    : api.setAutomaticMembership(groupProjectId, options);
   const reviewAutomatic = async (options: GroupProjectMembershipOptions) => {
     if (!view?.automaticMembership) return;
-    const targetScope = scopeKey;
-    const gen = scopeGen.current;
     setBusy(true);
     setActionError(null);
     try {
       const preview = await api.previewAutoJoin(view.automaticMembership.scope, {
         ...options, excluded: view.excluded.map((entry) => entry.agentId),
       });
-      if (currentScope.current === targetScope && scopeGen.current === gen) setReview({ options, preview });
+      setReview({ options, preview });
     } catch (err) {
       // telemetry-exempt: the policy is unchanged, with the preview failure shown inline.
-      if (currentScope.current === targetScope && scopeGen.current === gen) setActionError(`Could not review this change. ${ipcErrorMessage(err)}`);
-    } finally { if (currentScope.current === targetScope && scopeGen.current === gen) setBusy(false); }
+      setActionError(`Could not review this change. ${ipcErrorMessage(err)}`);
+    } finally { setBusy(false); }
   };
 
   return (
@@ -196,15 +157,11 @@ export function GroupProjectMembersSection({ groupProjectId, satelliteId = null 
               <p className={settingsHelp}>{!review.options.autoJoin ? 'Current members stay. New agents stop joining automatically.' : view.includeLinkedComputers && !review.options.includeLinkedComputers ? 'Current members stay. Agents on linked computers stop joining automatically. Agents in this project on this computer keep joining.' : `Agents who would join: ${names(review.preview.wouldJoin.filter((agent) => !view.members.some((m) => m.agentId === agent.agentId))) || 'None now'}.`}</p>
               {review.preview.unreadableProjects.length > 0 && <p className={settingsHelp}>Could not check: {review.preview.unreadableProjects.map((p) => p.name).join(', ')}. The preview may be incomplete.</p>}
               {!!view.coverageLeaving?.length && <p className={settingsHelp}>Review who leaves the unlinked project copy before changing automatic membership.</p>}
-              <Button disabled={busy || !!view.coverageLeaving?.length} onClick={() => {
-                const targetScope = scopeKey;
-                const gen = scopeGen.current;
-                void act(async () => {
-                  const result = await setAutomaticAction(review.options);
-                  if (currentScope.current === targetScope && scopeGen.current === gen) setReview(null);
-                  return result;
-                }, UNCERTAIN);
-              }}>Apply automatic membership</Button>
+              <Button disabled={busy || !!view.coverageLeaving?.length} onClick={() => void act(async () => {
+                const result = await api.setAutomaticMembership(groupProjectId, review.options);
+                setReview(null);
+                return result;
+              }, UNCERTAIN)}>Apply automatic membership</Button>
               <Button disabled={busy} onClick={() => setReview(null)}>Cancel</Button>
             </div>}
             {!!view.coverageLeaving?.length && <div className="flex flex-col items-start gap-2">
@@ -213,19 +170,13 @@ export function GroupProjectMembersSection({ groupProjectId, satelliteId = null 
             </div>}
             {unlinkReview && <div role="region" aria-label="Linked membership review" className="flex flex-col items-start gap-2">
               <p className={settingsHelp}>These members leave: {unlinkReview.map((member) => `${member.name}${member.projectName ? ` (${member.projectName})` : ''}`).join(', ')}.</p>
-              <Button disabled={busy} onClick={() => {
-                const targetScope = scopeKey;
-                const gen = scopeGen.current;
-                void act(async () => {
-                  try { return await confirmUnlinkedAction(unlinkReview.map((m) => m.agentId)); }
-                  finally {
-                    if (currentScope.current === targetScope && scopeGen.current === gen) {
-                      setUnlinkReview(null);
-                      void load();
-                    }
-                  }
-                }, UNCERTAIN);
-              }}>Apply and remove {unlinkReview.length}</Button>
+              <Button disabled={busy} onClick={() => void act(async () => {
+                try { return await api.confirmUnlinkedMembers(groupProjectId, unlinkReview.map((m) => m.agentId)); }
+                finally {
+                  setUnlinkReview(null);
+                  if (mounted.current) void load();
+                }
+              }, UNCERTAIN)}>Apply and remove {unlinkReview.length}</Button>
               <Button disabled={busy} onClick={() => setUnlinkReview(null)}>Cancel</Button>
             </div>}
             {view.autoJoinOffer?.state === 'pending' && (
@@ -246,7 +197,7 @@ export function GroupProjectMembersSection({ groupProjectId, satelliteId = null 
               </div>
             )}
             {roster?.status === 'available'
-              ? <RosterMembers roster={roster} view={view} busy={busy} onRemove={(agentId) => void act(() => excludeMemberAction(agentId), UNCERTAIN)} />
+              ? <RosterMembers roster={roster} view={view} busy={busy} onRemove={(agentId) => void act(() => api.excludeMember(groupProjectId, agentId), UNCERTAIN)} />
               : <>
             {copy && (
               <p className={settingsHelp} data-testid="members-local-only">
@@ -268,7 +219,7 @@ export function GroupProjectMembersSection({ groupProjectId, satelliteId = null 
                       <Button
                         disabled={busy}
                         aria-label={`${member.kind === 'durable' ? 'Exclude' : 'Remove'} ${member.name}`}
-                        onClick={() => void act(() => excludeMemberAction(member.agentId), UNCERTAIN)}
+                        onClick={() => void act(() => api.excludeMember(groupProjectId, member.agentId), UNCERTAIN)}
                       >
                         {member.kind === 'durable' ? 'Exclude' : 'Remove'}
                       </Button>
@@ -287,7 +238,7 @@ export function GroupProjectMembersSection({ groupProjectId, satelliteId = null 
                       <Button
                         disabled={busy}
                         aria-label={`Include ${entry.name} again`}
-                        onClick={() => void act(() => addMemberAction(entry.agentId), UNCERTAIN)}
+                        onClick={() => void act(() => api.addMember(groupProjectId, entry.agentId), UNCERTAIN)}
                       >
                         Include again
                       </Button>

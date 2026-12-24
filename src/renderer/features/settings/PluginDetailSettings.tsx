@@ -1,6 +1,5 @@
 import { useUIStore } from '../../stores/uiStore';
 import { usePluginStore } from '../../plugins/plugin-store';
-import { PluginAPIProvider } from '../../plugins/plugin-context';
 import { createPluginAPI } from '../../plugins/plugin-api-factory';
 import { getActiveContext } from '../../plugins/plugin-loader';
 import { useProjectStore } from '../../stores/projectStore';
@@ -176,9 +175,7 @@ export function PluginDetailSettings() {
           const SettingsPanel = mod.SettingsPanel!;
           return (
             <PluginErrorBoundary pluginId={pluginSettingsId}>
-              <PluginAPIProvider api={api}>
-                <SettingsPanel api={api} />
-              </PluginAPIProvider>
+              <SettingsPanel api={api} />
             </PluginErrorBoundary>
           );
         })()}

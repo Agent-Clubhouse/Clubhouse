@@ -1,13 +1,15 @@
 import * as path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
-  GIT_ATTRIBUTION_WINDOW_MS, MAX_COMMAND_LENGTH, gitCallsIn, gitVerbsIn, noteAgentToolCall, recentGitCommands,
+  GIT_ATTRIBUTION_WINDOW_MS, MAX_COMMAND_LENGTH, gitCallsIn, noteAgentToolCall, recentGitCommands,
   resetGitCommandLog, shellCommandFrom,
 } from './git-command-log';
 
 afterEach(() => resetGitCommandLog());
 
-describe('gitVerbsIn', () => {
+const gitVerbsIn = (command: string) => [...new Set(gitCallsIn(command).map((call) => call.verb))];
+
+describe('gitCallsIn verbs', () => {
   it('finds each git call in a chained command', () => {
     expect(gitVerbsIn('git add . && git commit -m "x" && git push origin main')).toEqual(['commit', 'push']);
   });

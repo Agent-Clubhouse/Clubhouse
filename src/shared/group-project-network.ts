@@ -19,8 +19,6 @@ import { isValidBoardIncarnation, isValidPostId } from './group-project-identity
 import { getDefaultGroupProjectDisabledToolsFromMetadata, knownGroupProjectTools } from './group-project-permissions';
 import { isRecord } from './records';
 
-export const GROUP_PROJECT_NETWORK_VERSION = 1;
-
 const SHOWN_REASON_MAX = 300;
 
 /**
@@ -469,21 +467,21 @@ export function readChangedNotice(raw: unknown): ChangedNotice {
 
 /** The patch that turns `from` into `to`, field by field. */
 export function membershipPatch(from: GroupProjectMembership, to: GroupProjectMembership): MembershipPatch {
-  const key = (e: { address: string }) => e.address;
-  const fromExplicit = new Map(from.explicit.map((e) => [key(e), JSON.stringify(e)]));
-  const toExplicit = new Map(to.explicit.map((e) => [key(e), JSON.stringify(e)]));
-  const fromExcluded = new Map(from.excluded.map((e) => [key(e), JSON.stringify(e)]));
-  const toExcluded = new Map(to.excluded.map((e) => [key(e), JSON.stringify(e)]));
+  // Entries `other` doesn't hold exactly: one that changed is both removed and added.
+  const notIn = (other: Array<{ address: string }>) => {
+    const held = new Map(other.map((e) => [e.address, JSON.stringify(e)]));
+    return (e: { address: string }) => held.get(e.address) !== JSON.stringify(e);
+  };
   const set: Record<string, unknown> = {};
   for (const k of new Set([...Object.keys(from), ...Object.keys(to)])) {
     if (k === 'version' || k === 'explicit' || k === 'excluded') continue;
     if (JSON.stringify(from[k]) !== JSON.stringify(to[k])) set[k] = to[k] === undefined ? null : to[k];
   }
   return {
-    addExplicit: to.explicit.filter((e) => fromExplicit.get(key(e)) !== JSON.stringify(e)),
-    removeExplicit: from.explicit.filter((e) => !toExplicit.has(key(e)) || toExplicit.get(key(e)) !== JSON.stringify(e)).map(key),
-    addExcluded: to.excluded.filter((e) => fromExcluded.get(key(e)) !== JSON.stringify(e)),
-    removeExcluded: from.excluded.filter((e) => !toExcluded.has(key(e)) || toExcluded.get(key(e)) !== JSON.stringify(e)).map(key),
+    addExplicit: to.explicit.filter(notIn(from.explicit)),
+    removeExplicit: from.explicit.filter(notIn(to.explicit)).map((e) => e.address),
+    addExcluded: to.excluded.filter(notIn(from.excluded)),
+    removeExcluded: from.excluded.filter(notIn(to.excluded)).map((e) => e.address),
     set,
   };
 }
@@ -585,15 +583,9 @@ export function readRemoteCreateAnswer(raw: unknown, requestId: string): RemoteC
   fail('create answer');
 }
 
-/** Whether a host's capability answer says it takes remote create. */
-export function supportsMemberTools(raw: unknown): boolean {
-  return isRecord(raw) && raw.v === 1 && Number.isSafeInteger(raw.memberTools) && (raw.memberTools as number) >= GROUP_PROJECT_MEMBER_TOOLS_VERSION;
-}
-
-export function supportsDefaultTools(raw: unknown): boolean {
-  return isRecord(raw) && raw.v === 1 && Number.isSafeInteger(raw.defaultTools) && (raw.defaultTools as number) >= GROUP_PROJECT_DEFAULT_TOOLS_VERSION;
-}
-
-export function supportsRemoteCreate(raw: unknown): boolean {
-  return isRecord(raw) && raw.v === 1 && Number.isSafeInteger(raw.remoteCreate) && (raw.remoteCreate as number) >= GROUP_PROJECT_REMOTE_CREATE_VERSION;
-}
+/** Whether a host's capability answer says it takes this feature at `version` or later. */
+const supports = (raw: unknown, feature: keyof RemoteCreateCapabilities, version: number): boolean =>
+  isRecord(raw) && raw.v === 1 && Number.isSafeInteger(raw[feature]) && (raw[feature] as number) >= version;
+export const supportsMemberTools = (raw: unknown): boolean => supports(raw, 'memberTools', GROUP_PROJECT_MEMBER_TOOLS_VERSION);
+export const supportsDefaultTools = (raw: unknown): boolean => supports(raw, 'defaultTools', GROUP_PROJECT_DEFAULT_TOOLS_VERSION);
+export const supportsRemoteCreate = (raw: unknown): boolean => supports(raw, 'remoteCreate', GROUP_PROJECT_REMOTE_CREATE_VERSION);

@@ -55,7 +55,7 @@ describe('a catch-up answer that outlives the pairing it was asked under', () =>
     });
     const pause = kind === 'add'
       ? pauseInside(B.registry!.groupProjectRegistry, 'hasRecord')
-      : pauseInside(B.host!.groupProjectHost, 'loadReplicaTombstones');
+      : pauseInside((B.host!.groupProjectHost as unknown as { replicaTombstones: object }).replicaTombstones, 'load');
     answered = false;
     const before = { kept: await copyOnB(kept), other: await copyOnB(other), list: (await as(B, async () => B.registry!.groupProjectRegistry.list())).map((p) => p.id).sort() };
     try {

@@ -4,15 +4,15 @@ import { AUTO_LEVELS, isAutoLevel, type AutoLevel, type HelperRoutingSettings, t
 import { autoOptimizeCells } from '../../../shared/helper-benchmarks';
 import { useAnnexClientStore } from '../../stores/annexClientStore';
 import { remoteCommand, remoteRead } from '../../services/remote-commands';
+import { useHostObservation } from '../../hooks/useHostObservation';
 import { Button } from '../../components/Button';
-import { Toggle } from '../../components/Toggle';
 import { ConfirmDestructiveAction } from '../../components/ConfirmDestructiveAction';
-import { RemoteHelperQuota, useHelperQuotaObservation } from '../annex/RemoteHelperQuota';
+import { RemoteHelperQuota } from '../annex/RemoteHelperQuota';
 import { RemoteHelperRules } from '../annex/RemoteHelperRules';
 import { RemoteAutoBudget } from '../annex/RemoteAutoBudget';
 import { AUTO_OPTIMIZE_PENDING, AutoOptimizeControls, focusHelperPreset, HelperParetoChart, useAutoOptimize } from './HelperParetoChart';
 import { orderedProviders } from './helper-auto-pick';
-import { SettingsBlock, SettingsField, SettingsPage, SettingsSection, settingsError, settingsHelp, settingsInput } from './SettingsLayout';
+import { SettingsBlock, SettingsPage, SettingsSection, SettingsSelectField, SettingsToggleField, settingsError, settingsHelp } from './SettingsLayout';
 import { remoteControlReason } from './remoteCapabilityReasons';
 import { errorText } from '../../../shared/error-text';
 
@@ -46,13 +46,9 @@ export function RemoteSmartRoutingSettingsView({ satelliteId, hostName }: { sate
   const satellite = useAnnexClientStore((state) => state.satellites.find((item) => item.id === satelliteId));
   const connected = satellite?.state === 'connected' && !satellite?.needsPairing;
   const observationContext = JSON.stringify([satelliteId, satellite?.id, satellite?.fingerprint, satellite?.state, satellite?.connectionGeneration, satellite?.needsPairing === true]);
-  const ownerRef = useRef({ context: observationContext, token: Symbol() });
-  if (ownerRef.current.context !== observationContext) ownerRef.current = { context: observationContext, token: Symbol() };
   const attemptRef = useRef(0);
 
-  const quota = useHelperQuotaObservation(observationContext);
-  const [rulesRead, setRulesRead] = useState<{ owner: symbol; value?: unknown; loading: boolean }>();
-  const [budgetRead, setBudgetRead] = useState<{ owner: symbol; value?: unknown; loading: boolean }>();
+  const hostRead = useHostObservation(observationContext);
   const [routing, setRouting] = useState<HelperRoutingSettings | null>(null);
   const [auto, setAuto] = useState(false);
   const [copilotAuto, setCopilotAuto] = useState(true);
@@ -85,22 +81,17 @@ export function RemoteSmartRoutingSettingsView({ satelliteId, hostName }: { sate
 
   const load = async (refresh = false) => {
     const attempt = ++attemptRef.current;
-    const owner = ownerRef.current.token;
-    setRulesRead({ owner, loading: true });
-    setBudgetRead({ owner, loading: true });
+    const observation = hostRead.begin();
     setReadError(null);
-    const observation = quota.begin();
     try {
       const value = refresh
         ? await remoteRead(satelliteId, 'helper-routing', undefined, { refresh: true })
         : await remoteRead(satelliteId, 'helper-routing');
-      observation.accept(value);
       if (attempt !== attemptRef.current) return;
       if (!validRouting(value)) {
         throw new Error('The host did not share editable helper presets.');
       }
-      setRulesRead({ owner, value: { serverTime: value.serverTime, autoRules: value.autoRules }, loading: false });
-      setBudgetRead({ owner, value: { serverTime: value.serverTime, autoBudget: value.autoBudget, providers: value.providers }, loading: false });
+      observation.accept(value);
       if (!routingDirty) {
         takeRouting(value);
       } else {
@@ -111,11 +102,7 @@ export function RemoteSmartRoutingSettingsView({ satelliteId, hostName }: { sate
     } catch (e) {
       // telemetry-exempt: the remote read error is shown in Settings.
       observation.reject();
-      if (attempt === attemptRef.current) {
-        setReadError(errorText(e));
-        setRulesRead({ owner, loading: false });
-        setBudgetRead({ owner, loading: false });
-      }
+      if (attempt === attemptRef.current) setReadError(errorText(e));
     }
   };
 
@@ -215,31 +202,25 @@ export function RemoteSmartRoutingSettingsView({ satelliteId, hostName }: { sate
             title="Smart routing"
             actions={<Button disabled={locked || !routingDirty} onClick={() => void saveRouting('options')}>Save helper options</Button>}
           >
-            <SettingsField label="Allow automatic CLI selection" help="Let orchestrators use Smart routing for helpers.">
-              <Toggle
-                aria-label="Allow automatic CLI selection"
-                checked={auto}
-                disabled={locked || !routing.auto.scopes.app.editable}
+            <SettingsToggleField label="Allow automatic CLI selection" help="Let orchestrators use Smart routing for helpers."
+              checked={auto}
+              disabled={locked || !routing.auto.scopes.app.editable}
+              onChange={(checked) => {
+                setAuto(checked);
+                setRoutingDirty(true);
+                setRoutingChanges((prev) => ({ ...prev, auto: true }));
+              }}
+            />
+            {routing.copilotAuto !== undefined && (
+              <SettingsToggleField label="Allow Copilot as a last resort" help="Used when other eligible CLIs cannot take the work."
+                checked={copilotAuto}
+                disabled={locked}
                 onChange={(checked) => {
-                  setAuto(checked);
+                  setCopilotAuto(checked);
                   setRoutingDirty(true);
-                  setRoutingChanges((prev) => ({ ...prev, auto: true }));
+                  setRoutingChanges((prev) => ({ ...prev, copilotAuto: true }));
                 }}
               />
-            </SettingsField>
-            {routing.copilotAuto !== undefined && (
-              <SettingsField label="Allow Copilot as a last resort" help="Used when other eligible CLIs cannot take the work.">
-                <Toggle
-                  aria-label="Allow Copilot as a last resort"
-                  checked={copilotAuto}
-                  disabled={locked}
-                  onChange={(checked) => {
-                    setCopilotAuto(checked);
-                    setRoutingDirty(true);
-                    setRoutingChanges((prev) => ({ ...prev, copilotAuto: true }));
-                  }}
-                />
-              </SettingsField>
             )}
           </SettingsSection>
 
@@ -261,69 +242,53 @@ export function RemoteSmartRoutingSettingsView({ satelliteId, hostName }: { sate
                   }} />
               </SettingsBlock>
             )}
-            <SettingsField label="CLI" htmlFor="remote-helper-cli">
-              <select
-                id="remote-helper-cli"
-                aria-label="Helper CLI"
-                disabled={locked || cellDirty}
-                className={`${settingsInput} w-[220px]`}
-                value={provider}
-                onChange={(e) => {
-                  const item = routing.providers[e.target.value];
-                  chooseCell(e.target.value, item?.autoEligible ? Object.keys(item.cells)[0] : '');
-                }}
-              >
-                <option value="">Choose CLI</option>
-                {Object.entries(routing.providers)
-                  .filter(([, item]) => item.autoEligible)
-                  .map(([id]) => <option key={id} value={id}>{id}</option>)}
-              </select>
-            </SettingsField>
+            <SettingsSelectField label="CLI"
+              id="remote-helper-cli"
+              aria-label="Helper CLI"
+              disabled={locked || cellDirty}
+              className="w-[220px]"
+              value={provider}
+              onChange={(value) => {
+                const item = routing.providers[value];
+                chooseCell(value, item?.autoEligible ? Object.keys(item.cells)[0] : '');
+              }}
+              emptyLabel="Choose CLI"
+              options={Object.entries(routing.providers)
+                .filter(([, item]) => item.autoEligible)
+                .map(([id]) => ({ value: id, label: id }))}
+            />
             {eligible && (
               <>
-                <SettingsField label="Level" htmlFor="remote-helper-level">
-                  <select
-                    id="remote-helper-level"
-                    aria-label="Helper level"
-                    disabled={locked || cellDirty}
-                    className={`${settingsInput} w-[220px]`}
-                    value={level}
-                    onChange={(e) => chooseCell(provider, e.target.value)}
-                  >
-                    {levels.map((id) => <option key={id} value={id}>{id}</option>)}
-                  </select>
-                </SettingsField>
-                <SettingsField label="Model" htmlFor="remote-helper-model">
-                  <select
-                    id="remote-helper-model"
-                    ref={modelControl}
-                    aria-label="Helper model"
-                    disabled={locked || !selectedCell?.editable}
-                    className={`${settingsInput} w-[220px]`}
-                    value={model}
-                    onChange={(e) => { setModel(e.target.value); setEffort(''); previewEdits(); }}
-                  >
-                    <option value="">Choose model</option>
-                    {eligible.choices.models.map((choice) => (
-                      <option key={choice.id} value={choice.id}>{choice.label}</option>
-                    ))}
-                  </select>
-                </SettingsField>
-                <SettingsField label="Effort" htmlFor="remote-helper-effort">
-                  <select
-                    id="remote-helper-effort"
-                    aria-label="Helper effort"
-                    disabled={locked || !selectedCell?.editable}
-                    className={`${settingsInput} w-[220px]`}
-                    value={effort}
-                    onChange={(e) => { setEffort(e.target.value); previewEdits(); }}
-                  >
-                    <option value="">CLI default</option>
-                    {eligible.choices.models.find((item) => item.id === model)?.efforts.map((id) => (
-                      <option key={id} value={id}>{id}</option>
-                    ))}
-                  </select>
-                </SettingsField>
+                <SettingsSelectField label="Level"
+                  id="remote-helper-level"
+                  aria-label="Helper level"
+                  disabled={locked || cellDirty}
+                  className="w-[220px]"
+                  value={level}
+                  onChange={(value) => chooseCell(provider, value)}
+                  options={levels.map((id) => ({ value: id, label: id }))}
+                />
+                <SettingsSelectField label="Model"
+                  id="remote-helper-model"
+                  ref={modelControl}
+                  aria-label="Helper model"
+                  disabled={locked || !selectedCell?.editable}
+                  className="w-[220px]"
+                  value={model}
+                  onChange={(value) => { setModel(value); setEffort(''); previewEdits(); }}
+                  emptyLabel="Choose model"
+                  options={eligible.choices.models.map((choice) => ({ value: choice.id, label: choice.label }))}
+                />
+                <SettingsSelectField label="Effort"
+                  id="remote-helper-effort"
+                  aria-label="Helper effort"
+                  disabled={locked || !selectedCell?.editable}
+                  className="w-[220px]"
+                  value={effort}
+                  onChange={(value) => { setEffort(value); previewEdits(); }}
+                  emptyLabel="CLI default"
+                  options={eligible.choices.models.find((item) => item.id === model)?.efforts.map((id) => ({ value: id, label: id })) ?? []}
+                />
                 <SettingsBlock className="flex items-center gap-2">
                   <Button disabled={locked || !cellDirty || !model || !selectedCell?.editable} onClick={() => void saveRouting('cell')}>
                     Save helper preset
@@ -342,7 +307,7 @@ export function RemoteSmartRoutingSettingsView({ satelliteId, hostName }: { sate
 
       <SettingsSection title="Provider quota">
         <SettingsBlock>
-          <RemoteHelperQuota host={hostName} connected={connected} loading={quota.loading} value={quota.value} />
+          <RemoteHelperQuota host={hostName} connected={connected} loading={hostRead.loading} value={hostRead.value} />
         </SettingsBlock>
       </SettingsSection>
 
@@ -352,8 +317,8 @@ export function RemoteSmartRoutingSettingsView({ satelliteId, hostName }: { sate
           <RemoteHelperRules
             host={hostName}
             connected={connected}
-            loading={rulesRead?.owner === ownerRef.current.token && rulesRead.loading}
-            value={rulesRead?.owner === ownerRef.current.token ? rulesRead.value : undefined}
+            loading={hostRead.loading}
+            value={hostRead.value}
           />
         </SettingsBlock>
       </SettingsSection>
@@ -363,8 +328,8 @@ export function RemoteSmartRoutingSettingsView({ satelliteId, hostName }: { sate
           <RemoteAutoBudget
             host={hostName}
             connected={connected}
-            loading={budgetRead?.owner === ownerRef.current.token && budgetRead.loading}
-            value={budgetRead?.owner === ownerRef.current.token ? budgetRead.value : undefined}
+            loading={hostRead.loading}
+            value={hostRead.value}
           />
         </SettingsBlock>
       </SettingsSection>

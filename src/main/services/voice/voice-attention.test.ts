@@ -75,7 +75,6 @@ describe('voice attention truthfulness (#5270)', () => {
       personality: () => ({ preset: 'balanced', text: '' }),
       sendVoiceMessage: vi.fn(async (_text: string) => ({ kind: 'sent' as const, messageId: `vm-${++turnSeq}` })),
       sendCallContextRequest: vi.fn(() => ({ sent: Promise.resolve({ kind: 'unavailable' as const }), cancel: (): void => undefined })),
-      addVoiceNote: vi.fn(async () => undefined),
       waitingOnPerson: () => waitingState,
       waitingItems: () => snapshot,
       listAsks: () => [],

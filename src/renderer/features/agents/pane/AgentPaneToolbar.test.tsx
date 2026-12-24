@@ -139,16 +139,6 @@ describe('AgentPaneToolbar', () => {
     expect(screen.getByTestId('view-changes')).toHaveTextContent('Changes');
   });
 
-  it('names the agent only when asked (the classic shell)', () => {
-    const { rerender } = render(<AgentPaneToolbar agent={agent} dot="idle" />);
-    expect(screen.queryByTestId('pane-agent-name')).not.toBeInTheDocument();
-    rerender(<AgentPaneToolbar agent={agent} dot="idle" showName />);
-    expect(screen.getByTestId('pane-agent-name')).toHaveTextContent('gallant-swift');
-    // In a narrow pane the activity gives way first; the name keeps up to 40% and shows whole on hover.
-    expect(screen.getByTestId('pane-agent-name').className).toMatch(/\bflex-shrink-0\b/);
-    expect(screen.getByTestId('pane-agent-name')).toHaveAttribute('title', 'gallant-swift');
-  });
-
   it('shows a focusable meter: blue context, amber limit, red when one runs out', () => {
     const lines = ['Context 34%: 68k of 200k tokens', '5-hour limit: 40%, resets Fri 3:00 PM'];
     const { rerender } = render(<AgentPaneToolbar agent={agent} dot="working" usage={{ fillPct: 34, text: '34%', label: 'Context 34%', tone: 'normal', lines }} />);

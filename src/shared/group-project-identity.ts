@@ -46,3 +46,8 @@ export interface GroupProjectDeliveryHold {
   reason: string;
   since: string;
 }
+
+/** A hold that starts now. */
+export function deliveryHold(code: GroupProjectDeliveryHoldCode, reason: string): GroupProjectDeliveryHold {
+  return { code, reason, since: new Date().toISOString() };
+}

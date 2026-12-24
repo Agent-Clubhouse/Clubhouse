@@ -2,9 +2,9 @@
 
 Plugins declare the permissions they need in their manifest, and Clubhouse uses those declarations to decide which APIs it offers each plugin. Plugins run inside Clubhouse with your access, so install only plugins you trust.
 
-## What each permission allows
+## What each permission covers
 
-| Permission | Allows |
+| Permission | Covers |
 |------------|-----------------|
 | **files** | Read/write files within the project directory |
 | **files.external** | Access files outside the project (requires declared external roots) |
@@ -21,12 +21,12 @@ Plugins declare the permissions they need in their manifest, and Clubhouse uses 
 | **widgets** | Use shared UI components (AgentView, AgentTerminal, AgentAvatar, etc.) |
 | **logging** | Write diagnostic lines to the local record, under the plugin's `plugin:<id>` namespace |
 | **process** | Execute allowed CLI commands (requires `allowedCommands` list) |
-| **badges** | Set and clear badges on its tabs and sidebar items |
+| **badges** | Add counts to the Dock icon and clear them |
 
 ## Permission violations
 
 If a plugin calls an API it hasn't declared:
-1. The call is **blocked**
+1. The call **fails**
 2. A **red banner** identifies the plugin and missing permission
 3. The plugin is **automatically disabled**
 
@@ -45,7 +45,7 @@ Plugins needing files outside the project must:
 }
 ```
 
-The user controls which directories are exposed via the setting value. The plugin accesses files via `api.files.forRoot('docs')`.
+The setting's value picks the folder, and the plugin reads it through `api.files.forRoot('docs')`.
 
 ## Allowed commands
 
@@ -58,7 +58,7 @@ Plugins with `process` permission must list exactly which CLI commands they can 
 }
 ```
 
-Any unlisted command is blocked.
+`api.process` refuses any other command.
 
 ## Starting agents above Ask first
 

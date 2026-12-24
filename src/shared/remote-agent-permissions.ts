@@ -5,7 +5,6 @@ import { agentFileContract, isAgentFileTarget, isMessageText, messageFits, sameA
 
 /** The bound is on complete serialized messages, not a separate raw-text limit. */
 const AGENT_PERMISSIONS_LIMITS = { encodedBytes: 256 * 1024 } as const;
-export const EMPTY_PERMISSION_RULES = '{}';
 export type AgentPermissionsTarget = AgentFileTarget;
 export interface AgentPermissionsSource extends AgentFileSource { missing: boolean }
 export type AgentPermissionsView = AgentFileView<AgentPermissionsTarget, AgentPermissionsSource, 'unsupported'>;

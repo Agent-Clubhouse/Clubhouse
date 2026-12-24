@@ -51,21 +51,18 @@ vi.mock('./log-service', () => ({
 }));
 
 import * as fsp from 'fs/promises';
-import { pathExists } from './fs-utils';
 import { appLog } from './log-service';
 import { backupUnreadableFile } from './settings-store';
 import { ensureLocalExcludesOnce } from './local-excludes';
 import { replaceFile } from '../util/atomic-file';
 import {
-  readClaudeMd, writeClaudeMd, readPermissions, writePermissions,
-  readSkillContent, writeSkillContent, deleteSkill,
-  listSkills,
-  readMcpRawJson, writeMcpRawJson, readMcpConfig, readCodexMcpConfig,
+  readPermissions, writePermissions,
+  deleteSkill,
+  readMcpConfig,
   readLaunchWrapper, readDefaultMcps, writeDefaultMcps,
   readProjectAgentDefaults, writeProjectAgentDefaults, projectSettingsMutationState,
   readWrapperCatalogSnapshot, writeWrapperCatalogSnapshot,
   readMcpConfigs,
-  readSourceMissionContent,
   SettingsConventions,
 } from './agent-settings-service';
 import type { WrapperCatalogSnapshot } from '../../shared/types';
@@ -149,63 +146,6 @@ function mockSafeFs(opts: { dirs?: string[]; files?: Record<string, string> } = 
 
   return { written };
 }
-
-describe('readClaudeMd', () => {
-  beforeEach(() => {
-    vi.clearAllMocks();
-  });
-
-  it('reads from CLAUDE.md at project root', async () => {
-    vi.mocked(fsp.readFile).mockImplementation(async (p: any) => {
-      if (String(p) === path.join(WORKTREE, 'CLAUDE.md')) return '# Project content';
-      throw new Error('not found');
-    });
-
-    const result = await readClaudeMd(WORKTREE);
-    expect(result).toBe('# Project content');
-    expect(vi.mocked(fsp.readFile)).toHaveBeenCalledWith(
-      path.join(WORKTREE, 'CLAUDE.md'),
-      'utf-8',
-    );
-  });
-
-  it('does not read from .claude/CLAUDE.local.md', async () => {
-    vi.mocked(fsp.readFile).mockImplementation(async (p: any) => {
-      if (String(p).includes('CLAUDE.local.md')) return '# Local content';
-      throw new Error('not found');
-    });
-
-    const result = await readClaudeMd(WORKTREE);
-    expect(result).toBe('');
-  });
-
-  it('returns empty string when file does not exist', async () => {
-    vi.mocked(fsp.readFile).mockRejectedValue(new Error('not found'));
-
-    const result = await readClaudeMd(WORKTREE);
-    expect(result).toBe('');
-  });
-});
-
-describe('writeClaudeMd', () => {
-  beforeEach(() => {
-    vi.clearAllMocks();
-  });
-
-  it('writes to CLAUDE.md at project root', async () => {
-    await writeClaudeMd(WORKTREE, '# New content');
-    expect(vi.mocked(fsp.writeFile)).toHaveBeenCalledWith(
-      path.join(WORKTREE, 'CLAUDE.md'),
-      '# New content',
-      'utf-8',
-    );
-  });
-
-  it('does not create .claude directory', async () => {
-    await writeClaudeMd(WORKTREE, '# Content');
-    expect(vi.mocked(fsp.mkdir)).not.toHaveBeenCalled();
-  });
-});
 
 describe('readPermissions', () => {
   beforeEach(() => {
@@ -332,86 +272,6 @@ describe('writePermissions', () => {
 
 // --- Skill content CRUD ---
 
-describe('readSourceMissionContent', () => {
-  beforeEach(() => { vi.clearAllMocks(); });
-
-  it('reads the mission .md file body', async () => {
-    const missionFile = path.join('/project', '.clubhouse', 'missions', 'implement.md');
-    mockSafeFs({
-      dirs: ['/project', path.join('/project', '.clubhouse'), path.join('/project', '.clubhouse', 'missions')],
-      files: { [missionFile]: '# Mission steps' },
-    });
-    const result = await readSourceMissionContent('/project', 'implement');
-    expect(result).toBe('# Mission steps');
-    expect(fsp.open).toHaveBeenCalledWith(path.resolve(missionFile), expect.any(Number));
-  });
-
-  it('returns empty string when mission file does not exist', async () => {
-    mockSafeFs({
-      dirs: ['/project', path.join('/project', '.clubhouse'), path.join('/project', '.clubhouse', 'missions')],
-    });
-    expect(await readSourceMissionContent('/project', 'missing')).toBe('');
-  });
-
-  it('returns empty string for empty mission id without touching disk', async () => {
-    expect(await readSourceMissionContent('/project', '')).toBe('');
-    expect(fsp.open).not.toHaveBeenCalled();
-    expect(fsp.lstat).not.toHaveBeenCalled();
-  });
-
-  it('returns empty string for invalid mission id without touching disk or leaking id', async () => {
-    expect(await readSourceMissionContent('/project', '../../secret-id')).toBe('');
-    expect(fsp.open).not.toHaveBeenCalled();
-    expect(fsp.lstat).not.toHaveBeenCalled();
-    expect(fsp.readFile).not.toHaveBeenCalled();
-    expect(appLog).toHaveBeenCalledWith(
-      'core:agent-settings',
-      'warn',
-      'Skipped invalid mission identifier',
-      { meta: { reason: 'invalid_name' } },
-    );
-    expect(JSON.stringify(vi.mocked(appLog).mock.calls)).not.toContain('secret-id');
-  });
-});
-
-describe('readSkillContent', () => {
-  beforeEach(() => { vi.clearAllMocks(); });
-
-  it('reads SKILL.md from the skill directory', async () => {
-    const skillFile = path.join(WORKTREE, '.claude', 'skills', 'my-skill', 'SKILL.md');
-    mockSafeFs({
-      dirs: [
-        WORKTREE,
-        path.join(WORKTREE, '.claude'),
-        path.join(WORKTREE, '.claude', 'skills'),
-        path.join(WORKTREE, '.claude', 'skills', 'my-skill'),
-      ],
-      files: { [skillFile]: '# My Skill' },
-    });
-    const result = await readSkillContent(WORKTREE, 'my-skill');
-    expect(result).toBe('# My Skill');
-    expect(fsp.open).toHaveBeenCalledWith(path.resolve(skillFile), expect.any(Number));
-  });
-
-  it('returns empty string when file does not exist', async () => {
-    mockSafeFs({
-      dirs: [WORKTREE, path.join(WORKTREE, '.claude'), path.join(WORKTREE, '.claude', 'skills')],
-    });
-    expect(await readSkillContent(WORKTREE, 'missing')).toBe('');
-  });
-});
-
-describe('writeSkillContent', () => {
-  beforeEach(() => { vi.clearAllMocks(); });
-
-  it('creates directory and writes SKILL.md', async () => {
-    const { written } = mockSafeFs({ dirs: [WORKTREE] });
-    await writeSkillContent(WORKTREE, 'new-skill', '# Content');
-    expect(fsp.mkdir).toHaveBeenCalledWith(path.resolve(WORKTREE, '.claude', 'skills', 'new-skill'));
-    expect(written.get(path.resolve(WORKTREE, '.claude', 'skills', 'new-skill', 'SKILL.md'))).toBe('# Content');
-  });
-});
-
 describe('deleteSkill', () => {
   beforeEach(() => { vi.clearAllMocks(); });
 
@@ -429,75 +289,6 @@ describe('deleteSkill', () => {
       path.resolve(WORKTREE, '.claude', 'skills', 'old-skill'),
       { recursive: true, force: true },
     );
-  });
-});
-
-// --- Agent template content CRUD ---
-
-// --- MCP raw JSON ---
-
-describe('readMcpRawJson', () => {
-  beforeEach(() => { vi.clearAllMocks(); });
-
-  it('reads .mcp.json content', async () => {
-    vi.mocked(fsp.readFile).mockResolvedValue('{"mcpServers": {"test": {}}}');
-    expect(await readMcpRawJson(WORKTREE)).toBe('{"mcpServers": {"test": {}}}');
-  });
-
-  it('logs a warning without failing when a shadowing .mcp.json exists for GHCP', async () => {
-    vi.mocked(pathExists).mockResolvedValue(true);
-    vi.mocked(fsp.readFile).mockResolvedValue('{"mcpServers": {"test": {"command": "npx"}}}');
-
-    const conv: SettingsConventions = {
-      configDir: '.github',
-      skillsDir: 'skills',
-      agentTemplatesDir: 'agents',
-      mcpConfigFile: '.github/mcp.json',
-      localSettingsFile: 'hooks/hooks.json',
-    };
-
-    const result = await readMcpRawJson(WORKTREE, conv);
-    expect(result).toContain('"test"');
-    expect(appLog).toHaveBeenCalledWith(
-      'core:agent-settings',
-      'warn',
-      expect.stringContaining('.mcp.json also exists'),
-      expect.objectContaining({
-        meta: expect.objectContaining({
-          worktreePath: WORKTREE,
-          mcpConfigFile: '.github/mcp.json',
-        }),
-      }),
-    );
-  });
-
-  it('returns default JSON when file does not exist', async () => {
-    vi.mocked(fsp.readFile).mockRejectedValue(makeEnoent());
-    const result = await readMcpRawJson(WORKTREE);
-    expect(JSON.parse(result)).toEqual({ mcpServers: {} });
-    expect(appLog).not.toHaveBeenCalled();
-  });
-});
-
-describe('writeMcpRawJson', () => {
-  beforeEach(() => { vi.clearAllMocks(); });
-
-  it('writes valid JSON to .mcp.json', async () => {
-    const content = '{"mcpServers": {"test": {"command": "npx"}}}';
-    const result = await writeMcpRawJson(WORKTREE, content);
-    expect(result.ok).toBe(true);
-    expect(fsp.writeFile).toHaveBeenCalledWith(
-      path.join(WORKTREE, '.mcp.json'),
-      content,
-      'utf-8',
-    );
-  });
-
-  it('rejects invalid JSON without writing', async () => {
-    const result = await writeMcpRawJson(WORKTREE, '{invalid');
-    expect(result.ok).toBe(false);
-    expect(result.error).toBeDefined();
-    expect(fsp.writeFile).not.toHaveBeenCalled();
   });
 });
 
@@ -541,7 +332,7 @@ describe('readProjectAgentDefaults', () => {
 
 describe('writeProjectAgentDefaults', () => {
   it.each([false, true])('marks a defaults write pending before its first read and clears it on completion/failure (%s)', async (fail) => {
-    let finish!: (value: string) => void;
+    let finish: ((value: string) => void) | undefined;
     vi.mocked(fsp.readFile).mockImplementationOnce(() => new Promise<string>((r) => { finish = r; }));
     vi.mocked(fsp.writeFile).mockImplementation(async () => { if (fail) throw new Error('synthetic write failure'); });
     const before = projectSettingsMutationState(PROJECT);
@@ -550,7 +341,9 @@ describe('writeProjectAgentDefaults', () => {
     expect(projectSettingsMutationState(PROJECT).pending).toBe(true);
     expect(projectSettingsMutationState(PROJECT + '/.').pending).toBe(true);
     expect(projectSettingsMutationState(PROJECT).generation).toBeGreaterThan(before.generation);
-    finish('{}');
+    expect(finish).toBeUndefined();
+    await vi.waitFor(() => expect(finish).toBeDefined());
+    finish!('{}');
     expect(await settled).toBe(fail ? 'failed' : 'saved');
     expect(projectSettingsMutationState(PROJECT).pending).toBe(false);
   });
@@ -613,49 +406,6 @@ const COPILOT_CONVENTIONS: SettingsConventions = {
 describe('orchestrator convention routing', () => {
   beforeEach(() => { vi.clearAllMocks(); });
 
-  it('listSkills uses convention configDir/skillsDir', async () => {
-    mockSafeFs({
-      dirs: [
-        WORKTREE,
-        path.join(WORKTREE, '.github'),
-        path.join(WORKTREE, '.github', 'skills'),
-        path.join(WORKTREE, '.github', 'skills', 'my-skill'),
-      ],
-    });
-    vi.mocked(fsp.readdir).mockResolvedValue([
-      { name: 'my-skill', isDirectory: () => true, isFile: () => false, isSymbolicLink: () => false },
-    ] as never);
-
-    const result = await listSkills(WORKTREE, COPILOT_CONVENTIONS);
-    expect(fsp.readdir).toHaveBeenCalledWith(
-      path.resolve(WORKTREE, '.github', 'skills'),
-      { withFileTypes: true },
-    );
-    expect(result[0].path).toContain('.github');
-  });
-
-  it('readSkillContent uses convention paths', async () => {
-    const skillFile = path.join(WORKTREE, '.github', 'skills', 'test-skill', 'SKILL.md');
-    mockSafeFs({
-      dirs: [
-        WORKTREE,
-        path.join(WORKTREE, '.github'),
-        path.join(WORKTREE, '.github', 'skills'),
-        path.join(WORKTREE, '.github', 'skills', 'test-skill'),
-      ],
-      files: { [skillFile]: '# Skill' },
-    });
-    expect(await readSkillContent(WORKTREE, 'test-skill', COPILOT_CONVENTIONS)).toBe('# Skill');
-    expect(fsp.open).toHaveBeenCalledWith(path.resolve(skillFile), expect.any(Number));
-  });
-
-  it('writeSkillContent uses convention paths', async () => {
-    const { written } = mockSafeFs({ dirs: [WORKTREE] });
-    await writeSkillContent(WORKTREE, 'test-skill', '# Content', COPILOT_CONVENTIONS);
-    expect(fsp.mkdir).toHaveBeenCalledWith(path.resolve(WORKTREE, '.github', 'skills', 'test-skill'));
-    expect(written.get(path.resolve(WORKTREE, '.github', 'skills', 'test-skill', 'SKILL.md'))).toBe('# Content');
-  });
-
   it('deleteSkill uses convention paths', async () => {
     mockSafeFs({
       dirs: [
@@ -669,25 +419,6 @@ describe('orchestrator convention routing', () => {
     expect(fsp.rm).toHaveBeenCalledWith(
       path.resolve(WORKTREE, '.github', 'skills', 'test-skill'),
       { recursive: true, force: true },
-    );
-  });
-
-  it('readMcpRawJson uses convention mcpConfigFile', async () => {
-    vi.mocked(fsp.readFile).mockResolvedValue('{"mcpServers": {}}');
-    await readMcpRawJson(WORKTREE, COPILOT_CONVENTIONS);
-    expect(fsp.readFile).toHaveBeenCalledWith(
-      path.join(WORKTREE, '.github', 'mcp.json'),
-      'utf-8',
-    );
-  });
-
-  it('writeMcpRawJson uses convention mcpConfigFile', async () => {
-    const content = '{"mcpServers": {}}';
-    await writeMcpRawJson(WORKTREE, content, COPILOT_CONVENTIONS);
-    expect(fsp.writeFile).toHaveBeenCalledWith(
-      path.join(WORKTREE, '.github', 'mcp.json'),
-      content,
-      'utf-8',
     );
   });
 
@@ -742,18 +473,6 @@ describe('TOML settingsFormat guard', () => {
     expect(fsp.mkdir).not.toHaveBeenCalled();
   });
 
-  it('readMcpRawJson explicitly rejects unsupported TOML without reading or changing it', async () => {
-    await expect(readMcpRawJson(WORKTREE, CODEX_CONVENTIONS)).rejects.toThrow('non-JSON');
-    expect(fsp.readFile).not.toHaveBeenCalled();
-  });
-
-  it('writeMcpRawJson returns error for TOML conventions without writing file', async () => {
-    const result = await writeMcpRawJson(WORKTREE, '{"mcpServers": {}}', CODEX_CONVENTIONS);
-    expect(result.ok).toBe(false);
-    expect(result.error).toMatch(/not supported/i);
-    expect(fsp.writeFile).not.toHaveBeenCalled();
-  });
-
 });
 
 // =============================================================================
@@ -763,17 +482,6 @@ describe('TOML settingsFormat guard', () => {
 describe('error logging in catch blocks', () => {
   beforeEach(() => {
     vi.clearAllMocks();
-  });
-
-  it('readClaudeMd logs warning on read failure', async () => {
-    vi.mocked(fsp.readFile).mockRejectedValue(new Error('ENOENT'));
-    const result = await readClaudeMd(WORKTREE);
-    expect(result).toBe('');
-    expect(appLog).toHaveBeenCalledWith(
-      'core:agent-settings', 'warn',
-      expect.stringContaining('Failed to read CLAUDE.md'),
-      expect.objectContaining({ meta: { error: 'ENOENT' } }),
-    );
   });
 
   it('readProjectAgentDefaults does not log warning on ENOENT', async () => {
@@ -858,22 +566,6 @@ describe('error logging in catch blocks', () => {
     await expect(readProjectAgentDefaults(PROJECT, { strict: true })).rejects.toThrow('recovery');
   });
 
-  it('listSkills logs warning on directory read failure without raw path', async () => {
-    mockSafeFs({
-      dirs: [WORKTREE, path.join(WORKTREE, '.claude'), path.join(WORKTREE, '.claude', 'skills')],
-    });
-    const err = Object.assign(new Error(`EACCES: permission denied, scandir '${WORKTREE}'`), { code: 'EACCES' });
-    vi.mocked(fsp.readdir).mockRejectedValue(err);
-    const result = await listSkills(WORKTREE);
-    expect(result).toEqual([]);
-    expect(appLog).toHaveBeenCalledWith(
-      'core:agent-settings', 'warn',
-      'Failed to list skills',
-      expect.objectContaining({ meta: { code: 'EACCES' } }),
-    );
-    expect(JSON.stringify(vi.mocked(appLog).mock.calls)).not.toContain(WORKTREE);
-  });
-
   it('readPermissions does not log warning on ENOENT', async () => {
     vi.mocked(fsp.readFile).mockRejectedValue(makeEnoent());
     const result = await readPermissions(WORKTREE);
@@ -884,40 +576,6 @@ describe('error logging in catch blocks', () => {
   it('readPermissions explicitly rejects parse failure instead of returning empty rules', async () => {
     vi.mocked(fsp.readFile).mockResolvedValue('corrupt json');
     await expect(readPermissions(WORKTREE)).rejects.toThrow('Permission rules are unavailable');
-    expect(appLog).not.toHaveBeenCalled();
-  });
-
-  it('readSkillContent logs warning on read failure without raw path', async () => {
-    const skillFile = path.join(WORKTREE, '.claude', 'skills', 'test-skill', 'SKILL.md');
-    mockSafeFs({
-      dirs: [
-        WORKTREE,
-        path.join(WORKTREE, '.claude'),
-        path.join(WORKTREE, '.claude', 'skills'),
-        path.join(WORKTREE, '.claude', 'skills', 'test-skill'),
-      ],
-      files: { [skillFile]: '# Secret' },
-    });
-    const err = Object.assign(new Error(`EACCES: permission denied, open '${skillFile}'`), { code: 'EACCES' });
-    vi.mocked(fsp.open).mockRejectedValue(err);
-    const result = await readSkillContent(WORKTREE, 'test-skill');
-    expect(result).toBe('');
-    expect(appLog).toHaveBeenCalledWith(
-      'core:agent-settings', 'warn',
-      'Failed to read skill content',
-      expect.objectContaining({ meta: { code: 'EACCES' } }),
-    );
-    expect(JSON.stringify(vi.mocked(appLog).mock.calls)).not.toContain(WORKTREE);
-  });
-
-  it('readMcpRawJson rejects an unreadable file instead of fabricating an empty config', async () => {
-    vi.mocked(fsp.readFile).mockRejectedValue(new Error('EACCES'));
-    await expect(readMcpRawJson(WORKTREE)).rejects.toThrow('Could not read local MCP');
-  });
-
-  it('readMcpRawJson does not log warning on ENOENT', async () => {
-    vi.mocked(fsp.readFile).mockRejectedValue(makeEnoent());
-    await readMcpRawJson(WORKTREE);
     expect(appLog).not.toHaveBeenCalled();
   });
 
@@ -1046,21 +704,6 @@ describe('readMcpConfigs', () => {
   });
 });
 
-
-describe('passive native Codex MCP read', () => {
-  it('reads the fixed local TOML path without an editor or write operation', async () => {
-    vi.clearAllMocks(); const raw = '# native comment\n[mcp_servers.example]\ncommand="node"\n';
-    vi.mocked(fsp.readFile).mockResolvedValueOnce(Buffer.from(raw) as never);
-    expect(await readCodexMcpConfig(WORKTREE)).toMatchObject({ format: 'toml', raw, validation: { ok: true, servers: { example: { command: 'node' } } } });
-    expect(fsp.readFile).toHaveBeenCalledExactlyOnceWith(path.join(WORKTREE, '.codex', 'config.toml'));
-    expect(fsp.writeFile).not.toHaveBeenCalled(); expect(fsp.mkdir).not.toHaveBeenCalled(); expect(appLog).not.toHaveBeenCalled();
-  });
-  it('retains malformed original text with a bounded validation code', async () => {
-    vi.clearAllMocks(); vi.mocked(fsp.readFile).mockResolvedValueOnce(Buffer.from('secret="PRIVATE_INVALID') as never);
-    expect(await readCodexMcpConfig(WORKTREE)).toEqual({ format: 'toml', raw: 'secret="PRIVATE_INVALID', validation: { ok: false, code: 'invalid_toml' } });
-    expect(fsp.writeFile).not.toHaveBeenCalled(); expect(appLog).not.toHaveBeenCalled();
-  });
-});
 
 describe('project settings last-good backups (#5485)', () => {
   const primary = path.join(PROJECT, '.clubhouse', 'settings.json');

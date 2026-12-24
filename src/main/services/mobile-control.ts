@@ -17,7 +17,6 @@ import { CHAT_ATTACHMENTS_MAX, PERMISSION_LEVELS, switchNote } from '../../share
 import { MOBILE_COMMAND_TYPES, MOBILE_GRANT_ANSWERS, type MobileChatControls, type MobileCommand, type MobileResponse } from '../../shared/mobile-control';
 import { AGENT_IDLE_SLEEP_MINUTES } from '../../shared/idle-sleep';
 import { boundPendingPermissions, hasSupportedDeny, isIncompletePermission } from './annex-chat-bounds';
-import { isFeatureOffered, resolveEffectiveFeature } from '../../shared/providers/features';
 import { isDispatcherChatLockedByVoice, VOICE_CALL_ACTIVE_MESSAGE } from './voice/voice-busy';
 import { isRecord } from '../../shared/records';
 
@@ -372,8 +371,6 @@ export async function executeChatCommand(command: Extract<MobileCommand, { sessi
     const blocks: ContentBlock[] = command.text ? [{ type: 'text', text: command.text }] : [];
     if (command.attachmentIds?.length) {
       const caps = runtime.getCapabilities?.();
-      // The negotiated session decides image support; non-image file attachments do not require it (#4668).
-      const imagesOffered = isFeatureOffered(resolveEffectiveFeature({ declarations: undefined, runtime: 'chat', feature: 'images', session: caps }));
       if (!resolveAttachments) throw new MobileControlError('attachment_unavailable');
       let resolved: ContentBlock[];
       try { resolved = await resolveAttachments(command.attachmentIds, caps); }
@@ -381,7 +378,8 @@ export async function executeChatCommand(command: Extract<MobileCommand, { sessi
         if (err instanceof MobileControlError) throw err;
         throw new MobileControlError('attachment_unavailable');
       }
-      if (!imagesOffered && resolved.some((block) => block.type === 'image')) {
+      // The negotiated session decides image support; non-image file attachments do not require it (#4668).
+      if (!caps?.images && resolved.some((block) => block.type === 'image')) {
         throw new MobileControlError('images_not_supported');
       }
       blocks.push(...resolved);

@@ -593,7 +593,6 @@ vi.mock('./annex-peers', () => ({
         kind?: string;
     }) => !peer.role || !peer.tlsCertificateFingerprint || peer.kind === 'desktop' && !peer.tlsCertificatePem,
     removePeer: (fp: string) => { W.peers.delete(fp); },
-    removeAllPeers: () => { W.peers.clear(); },
     unlockPairing: () => { },
 }));
 vi.mock('./annex-event-bus', () => ({
@@ -601,7 +600,6 @@ vi.mock('./annex-event-bus', () => ({
     onPtyData: (l: (id: string, data: string, seq: number) => void) => { W.ptyData.push(l); return () => { }; },
     onPtyExit: (l: (id: string, code: number) => void) => { W.ptyExit.push(l); return () => { }; },
     onHookEvent: () => () => { },
-    onAgentSpawned: () => () => { },
     onGroupProjectChanged: () => () => { },
     onBulletinMessage: () => () => { },
     emitGroupProjectChanged: () => { },

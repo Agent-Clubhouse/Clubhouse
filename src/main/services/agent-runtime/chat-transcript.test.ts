@@ -18,7 +18,9 @@ vi.mock('fs/promises', async (importActual) => {
   return { ...actual, rename: vi.fn(actual.rename), readFile: vi.fn(actual.readFile), open: vi.fn(actual.open), stat: vi.fn(actual.stat), writeFile: vi.fn(actual.writeFile) };
 });
 
-import { appendChatEvent, chatTranscriptHead, flushAllTranscripts, readChatTranscript, lastSeqFor, transcriptPath, listChatSessions, resetTranscriptCache, flushTranscript, transcriptExists, cleanupTranscriptStaging } from './chat-transcript';
+import { appendChatEvent, chatTranscriptHead, flushAllTranscripts, readChatTranscript, transcriptPath, listChatSessions, resetTranscriptCache, flushTranscript, transcriptExists, cleanupTranscriptStaging } from './chat-transcript';
+
+const lastSeqFor = async (agentId: string, sessionId: string) => (await chatTranscriptHead(agentId, sessionId)).lastSeq;
 
 function ev(seq: number, sessionId = 's1', agentId = 'agent-1'): ChatEvent {
   return { v: CHAT_CONTRACT_VERSION, agentId, sessionId, seq, ts: seq, type: 'session_state', data: { state: 'idle' } };
@@ -589,6 +591,10 @@ describe('transcript hardening (#2198)', () => {
   });
 
   it('appends without rewriting the index or re-checking the file each time', async () => {
+    // The first load saves a real index, and on Windows may wait to retry the rename: before the timers are faked.
+    await lastSeqFor('agent-1', 's1');
+    // The index is saved on a one-second timer, which a slow computer can reach before the last append.
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     await appendChatEvent(ev(1));
     vi.mocked(fsp.rename).mockClear();
     vi.mocked(fsp.writeFile).mockClear();
@@ -603,6 +609,7 @@ describe('transcript hardening (#2198)', () => {
   });
 
   it('saves the index shortly after appends stop', async () => {
+    await lastSeqFor('agent-1', 's1');
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     await appendChatEvent(ev(1));
     await appendChatEvent(ev(2));

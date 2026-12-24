@@ -12,7 +12,7 @@ import * as path from 'path';
 vi.mock('electron', () => ({ app: { getPath: () => '/tmp/clubhouse-test' } }));
 vi.mock('../../services/log-service', () => ({ appLog: vi.fn() }));
 
-import { antigravityHooksPath, buildAntigravityStatusHook, isAntigravityHooksPath, writeAntigravityHooks } from './hooks';
+import { buildAntigravityStatusHook, isAntigravityHooksPath, writeAntigravityHooks } from './hooks';
 import { memoryReceiptStore, setAntigravityReceiptStore, type ReceiptStore } from './workspace-json';
 import * as configPipeline from '../../services/config-pipeline';
 
@@ -34,7 +34,7 @@ describe('config-pipeline restore of .agents/hooks.json', () => {
     tmp = await fsp.realpath(await fsp.mkdtemp(path.join(os.tmpdir(), 'agy-hooks-pipe-')));
     worktree = path.join(tmp, 'wt');
     await fsp.mkdir(worktree);
-    file = antigravityHooksPath(worktree);
+    file = path.join(worktree, '.agents', 'hooks.json');
     previousStore = setAntigravityReceiptStore(memoryReceiptStore());
     configPipeline._resetForTesting();
   });
@@ -89,7 +89,7 @@ describe('config-pipeline restore of .agents/hooks.json', () => {
     await writeUserFile();
     const alias = path.join(tmp, 'wt-alias');
     await fsp.symlink(worktree, alias);
-    await configPipeline.snapshotFile('agent-a', antigravityHooksPath(alias));
+    await configPipeline.snapshotFile('agent-a', path.join(alias, '.agents', 'hooks.json'));
     await writeAntigravityHooks(alias, HOOK_URL);
     await configPipeline.snapshotFile('agent-b', file);
     await writeAntigravityHooks(worktree, HOOK_URL);

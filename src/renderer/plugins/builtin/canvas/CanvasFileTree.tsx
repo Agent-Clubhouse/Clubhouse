@@ -14,22 +14,10 @@ async function loadChildren(
   // No folder to list: never list the active project in its place.
   if (!projectPath) return [];
   // api.project always reads the active project's main checkout (#6129).
-  if (isAppMode || !isSameRootPath(projectPath, api.context.projectPath ?? '')) {
-    const fullPath = joinRootPath(projectPath, dirPath);
-    const tree = await window.clubhouse.file.readTree(fullPath);
-    return tree.map((node: { name: string; path: string; isDirectory: boolean }) => ({
-      name: node.name,
-      path: dirPath ? `${dirPath}/${node.name}` : node.name,
-      isDirectory: node.isDirectory,
-    }));
-  } else {
-    const entries = await api.project.listDirectory(dirPath || '.');
-    return entries.map((e) => ({
-      name: e.name,
-      path: dirPath ? `${dirPath}/${e.name}` : e.name,
-      isDirectory: e.isDirectory,
-    }));
-  }
+  const entries: Array<{ name: string; isDirectory: boolean }> = isAppMode || !isSameRootPath(projectPath, api.context.projectPath ?? '')
+    ? await window.clubhouse.file.readTree(joinRootPath(projectPath, dirPath))
+    : await api.project.listDirectory(dirPath || '.');
+  return entries.map(({ name, isDirectory }) => ({ name, path: dirPath ? `${dirPath}/${name}` : name, isDirectory }));
 }
 
 // ── Main CanvasFileTree ─────────────────────────────────────────────────
@@ -56,6 +44,6 @@ export function CanvasFileTree({
   }, [api, isAppMode, projectPath, fileLoader]);
 
   return React.createElement(FileTreeView, {
-    host: 'card', loadDir, selectedPath, showHidden, onSelectFile,
+    loadDir, selectedPath, showHidden, onSelectFile,
   });
 }

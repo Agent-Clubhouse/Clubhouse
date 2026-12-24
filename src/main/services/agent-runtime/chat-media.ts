@@ -18,12 +18,14 @@
 import * as fs from 'fs';
 import * as fsp from 'fs/promises';
 import * as path from 'path';
-import { createHash, randomUUID } from 'crypto';
+import { createHash } from 'crypto';
 import { promises as dns } from 'dns';
-import type { ChatEventDraft, ChatImage, ChatMediaAssetResult, ContentBlock } from '../../../shared/chat';
-import { CHAT_MEDIA_MAX_BYTES, CHAT_MEDIA_MAX_PIXELS, CHAT_MEDIA_TYPES, isMediaAssetId, isMediaRef, mediaDimensions, sniffMediaType } from '../../../shared/chat';
+import type { ChatEventDraft, ChatImage, ContentBlock } from '../../../shared/chat';
+import { CHAT_MEDIA_MAX_BYTES, CHAT_MEDIA_MAX_PIXELS, CHAT_MEDIA_TYPES, isMediaRef, mediaDimensions, sniffMediaType } from '../../../shared/chat';
 import { agentMediaDir } from './chat-transcript';
+import { readAt, writeFenced, type CommitFence } from '../../util/open-file';
 import { appLog } from '../log-service';
+import { logFailure } from '../log-failure';
 import { scheduleChatMediaPrune, touchChatMedia } from './chat-media-retention';
 
 /** More images than this on one event are dropped. */
@@ -97,13 +99,8 @@ export function isNetworkOrDevicePath(p: string): boolean {
   return /^[\\/]{2}/.test(p) || (process.platform !== 'win32' && /^\/net(\/|$)/.test(p));
 }
 
-export interface StoreMediaCommitFence {
-  beforeCommit: () => void;
-  onCommitted?: () => void;
-}
-
 /** Store image bytes for an agent; undefined unless they sniff as a supported image under the cap. */
-export async function storeMedia(agentId: string, bytes: Uint8Array, commit?: StoreMediaCommitFence): Promise<ChatImage | undefined> {
+export async function storeMedia(agentId: string, bytes: Uint8Array, commit?: CommitFence): Promise<ChatImage | undefined> {
   if (!bytes.byteLength || bytes.byteLength > CHAT_MEDIA_MAX_BYTES) return undefined;
   const mimeType = sniffMediaType(bytes);
   if (!mimeType) return undefined;
@@ -126,18 +123,7 @@ export async function storeMedia(agentId: string, bytes: Uint8Array, commit?: St
   if (!reused) {
     commit?.beforeCommit();
     await fsp.mkdir(dir, { recursive: true });
-    const temp = `${file}.${randomUUID()}.tmp`;
-    let renamed = false;
-    try {
-      commit?.beforeCommit();
-      await fsp.writeFile(temp, bytes);
-      commit?.beforeCommit();
-      await fsp.rename(temp, file);
-      renamed = true;
-      commit?.onCommitted?.();
-    } finally {
-      if (!renamed) await fsp.rm(temp, { force: true });
-    }
+    await writeFenced(file, bytes, commit);
     scheduleChatMediaPrune();
   }
   return { type: 'image', mimeType, mediaRef, ...(size && { width: size.width, height: size.height }) };
@@ -177,9 +163,7 @@ async function readImageFile(real: string): Promise<Uint8Array | undefined> {
     const st = await handle.stat();
     if (!st.isFile() || st.size === 0 || st.size > CHAT_MEDIA_MAX_BYTES) return undefined;
     // Read at most the cap: a file still growing stops there.
-    const buf = Buffer.alloc(Math.min(st.size, CHAT_MEDIA_MAX_BYTES));
-    const { bytesRead } = await handle.read(buf, 0, buf.length, 0);
-    return new Uint8Array(buf.subarray(0, bytesRead));
+    return new Uint8Array(await readAt(handle, 0, Math.min(st.size, CHAT_MEDIA_MAX_BYTES)));
   } finally {
     await handle.close();
   }
@@ -229,8 +213,6 @@ export interface ChatMediaPolicyOptions {
   enabled: () => boolean;
   /** The agent's working folder: a relative `sourcePath` resolves against it. */
   cwd: () => string | undefined;
-  /** Bytes for an image's `assetId`, from the current driver session's own store (#2421). */
-  resolveAsset?: (assetId: string) => Promise<ChatMediaAssetResult | undefined>;
 }
 
 /**
@@ -299,7 +281,7 @@ export class ChatMediaPolicy {
         stored = bytes && await storeMedia(this.opts.agentId, bytes);
       } catch (err) {
         // telemetry-exempt: the echo only loses its thumbnail; logged locally.
-        appLog('core:chat', 'warn', 'Could not store a sent image', { meta: { agentId: this.opts.agentId, error: err instanceof Error ? err.message : String(err) } });
+        logFailure('core:chat', 'Could not store a sent image', err, { agentId: this.opts.agentId });
       }
       out.push(stored?.mediaRef ? { ...block, mediaRef: stored.mediaRef, ...(stored.width && stored.height && { width: stored.width, height: stored.height }) } : block);
     }
@@ -314,14 +296,18 @@ export class ChatMediaPolicy {
         if (stored) out.push(stored);
       } catch (err) {
         // telemetry-exempt: a missing image only loses its thumbnail; logged locally.
-        appLog('core:chat', 'warn', 'Could not store a chat image', { meta: { agentId: this.opts.agentId, error: err instanceof Error ? err.message : String(err) } });
+        logFailure('core:chat', 'Could not store a chat image', err, { agentId: this.opts.agentId });
       }
     }
     return out;
   }
 
   private async storeOne(image: ChatImage): Promise<ChatImage | undefined> {
-    if (image.assetId !== undefined || image.unavailable === true) return this.storeAsset(image);
+    // One the driver couldn't get stays on the call, so chat shows that an image was there.
+    if (image.unavailable === true) {
+      appLog('core:chat', 'warn', 'Chat image asset not available', { meta: { agentId: this.opts.agentId, reason: 'omitted' } });
+      return { type: 'image', mimeType: typeof image.mimeType === 'string' ? image.mimeType.slice(0, 100) : 'image/*', unavailable: true };
+    }
     const sourcePath = typeof image.sourcePath === 'string' ? image.sourcePath : undefined;
     let bytes: Uint8Array | undefined;
     if (typeof image.data === 'string') bytes = decodeBase64Image(image.data);
@@ -336,36 +322,6 @@ export class ChatMediaPolicy {
       return { type: 'image', mimeType: typeof image.mimeType === 'string' ? image.mimeType.slice(0, 100) : 'image/*', uri: image.uri };
     }
     return undefined;
-  }
-
-  /**
-   * An image the driver referenced by asset id (Copilot, #2421), stored like
-   * any other. One that can't be resolved stays on the call, marked
-   * unavailable, so chat shows that an image was there.
-   */
-  private async storeAsset(image: ChatImage): Promise<ChatImage> {
-    const mimeType = typeof image.mimeType === 'string' ? image.mimeType.slice(0, 100) : 'image/*';
-    const assetId = isMediaAssetId(image.assetId) ? image.assetId : undefined;
-    let reason: string;
-    if (!assetId) reason = image.unavailable === true ? 'omitted' : 'bad_asset_id';
-    else {
-      try {
-        const resolved = this.opts.resolveAsset ? await this.opts.resolveAsset(assetId) : undefined;
-        if (!resolved) reason = 'unsupported';
-        else if (!resolved.ok) reason = resolved.reason;
-        else {
-          const stored = await storeMedia(this.opts.agentId, resolved.bytes);
-          if (stored) return { ...stored, assetId };
-          reason = 'not_an_image';
-        }
-      } catch (err) {
-        // telemetry-exempt: becomes the image's unavailable reason, logged locally below.
-        reason = `read_failed: ${err instanceof Error ? err.message : String(err)}`;
-      }
-    }
-    // telemetry-exempt: a missing image shows as unavailable in chat; logged locally for diagnosis.
-    appLog('core:chat', 'warn', 'Chat image asset not available', { meta: { agentId: this.opts.agentId, ...(assetId && { assetId }), reason } });
-    return { type: 'image', mimeType, ...(assetId && { assetId }), unavailable: true };
   }
 }
 

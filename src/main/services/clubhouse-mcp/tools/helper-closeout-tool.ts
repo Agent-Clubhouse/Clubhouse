@@ -15,10 +15,10 @@ import type { McpToolResult } from '../types';
 import { currentRemoteCaller } from '../../annex-agent-calls';
 import { agentRegistry } from '../../agent-registry';
 import * as agentConfig from '../../agent-config';
-import { listHelpersEverywhere, type HelperEntry } from '../../helper-index';
+import { listHelpersEverywhere } from '../../helper-index';
 import { getHelperEvalsStore } from '../../helper-evals-store';
 import { appLog } from '../../log-service';
-import { isDisposedAgent } from '../../../../shared/agent-helpers';
+import { isDisposedAgent, pickHelper } from '../../../../shared/agent-helpers';
 import {
   HELPER_ARTIFACT_KINDS,
   HELPER_CLOSEOUT_MAX_ARTIFACTS,
@@ -33,122 +33,113 @@ import {
 } from '../../../../shared/helper-evals';
 import type { DurableAgentConfig } from '../../../../shared/types';
 import { errorResult, jsonResult } from '../tool-result';
+import { enumField, listField, numberField, objectSchema, stringField } from '../input-schema';
+import { McpArgError } from './validation';
 
 const ALLOWED_ARG_KEYS = new Set(['helper', 'summary', 'artifacts', 'learnings', 'gotchas', 'reviewFeedback']);
 
-function parseStringList(raw: unknown, field: string): { ok: true; value?: string[] } | { ok: false; error: string } {
-  if (raw === undefined) return { ok: true };
-  if (!Array.isArray(raw)) return { ok: false, error: `${field} must be an array of strings.` };
+function parseStringList(raw: unknown, field: string): string[] | undefined {
+  if (raw === undefined) return undefined;
+  if (!Array.isArray(raw)) throw new McpArgError(`${field} must be an array of strings.`);
   if (raw.length > HELPER_CLOSEOUT_MAX_LIST_ITEMS) {
-    return { ok: false, error: `${field} must have at most ${HELPER_CLOSEOUT_MAX_LIST_ITEMS} items.` };
+    throw new McpArgError(`${field} must have at most ${HELPER_CLOSEOUT_MAX_LIST_ITEMS} items.`);
   }
   const items: string[] = [];
   for (const entry of raw) {
-    if (typeof entry !== 'string') return { ok: false, error: `Every item in ${field} must be a string.` };
+    if (typeof entry !== 'string') throw new McpArgError(`Every item in ${field} must be a string.`);
     const trimmed = entry.trim();
     if (!trimmed) continue;
     if (trimmed.length > HELPER_CLOSEOUT_MAX_ITEM_CHARS) {
-      return { ok: false, error: `Each item in ${field} must be at most ${HELPER_CLOSEOUT_MAX_ITEM_CHARS} characters.` };
+      throw new McpArgError(`Each item in ${field} must be at most ${HELPER_CLOSEOUT_MAX_ITEM_CHARS} characters.`);
     }
     items.push(trimmed);
   }
-  return { ok: true, value: items };
+  return items;
 }
 
-function parseArtifacts(raw: unknown): { ok: true; value?: HelperArtifactRef[] } | { ok: false; error: string } {
-  if (raw === undefined) return { ok: true };
-  if (!Array.isArray(raw)) return { ok: false, error: 'artifacts must be an array of { kind, ref } objects.' };
+function parseArtifacts(raw: unknown): HelperArtifactRef[] | undefined {
+  if (raw === undefined) return undefined;
+  if (!Array.isArray(raw)) throw new McpArgError('artifacts must be an array of { kind, ref } objects.');
   if (raw.length > HELPER_CLOSEOUT_MAX_ARTIFACTS) {
-    return { ok: false, error: `artifacts must have at most ${HELPER_CLOSEOUT_MAX_ARTIFACTS} items.` };
+    throw new McpArgError(`artifacts must have at most ${HELPER_CLOSEOUT_MAX_ARTIFACTS} items.`);
   }
   const artifacts: HelperArtifactRef[] = [];
   for (const item of raw) {
     if (!item || typeof item !== 'object' || Array.isArray(item)) {
-      return { ok: false, error: 'Each artifact must be an object with kind and ref.' };
+      throw new McpArgError('Each artifact must be an object with kind and ref.');
     }
     const obj = item as Record<string, unknown>;
     const extraKeys = Object.keys(obj).filter((k) => k !== 'kind' && k !== 'ref');
     if (extraKeys.length > 0) {
-      return { ok: false, error: `Unexpected artifact key(s): ${extraKeys.join(', ')}.` };
+      throw new McpArgError(`Unexpected artifact key(s): ${extraKeys.join(', ')}.`);
     }
     if (typeof obj.kind !== 'string' || !(HELPER_ARTIFACT_KINDS as readonly string[]).includes(obj.kind)) {
-      return { ok: false, error: `artifact.kind must be one of: ${HELPER_ARTIFACT_KINDS.join(', ')}.` };
+      throw new McpArgError(`artifact.kind must be one of: ${HELPER_ARTIFACT_KINDS.join(', ')}.`);
     }
     if (typeof obj.ref !== 'string' || !obj.ref.trim() || obj.ref.trim().length > 500) {
-      return { ok: false, error: 'artifact.ref must be a non-empty string (max 500 characters).' };
+      throw new McpArgError('artifact.ref must be a non-empty string (max 500 characters).');
     }
     artifacts.push({ kind: obj.kind as HelperArtifactKind, ref: obj.ref.trim() });
   }
-  return { ok: true, value: artifacts };
+  return artifacts;
 }
 
-function parseReviewFeedback(raw: unknown): { ok: true; value?: HelperCloseoutReviewFeedback } | { ok: false; error: string } {
-  if (raw === undefined) return { ok: true };
+function parseReviewFeedback(raw: unknown): HelperCloseoutReviewFeedback | undefined {
+  if (raw === undefined) return undefined;
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
-    return { ok: false, error: 'reviewFeedback must be an object with optional rounds and notes.' };
+    throw new McpArgError('reviewFeedback must be an object with optional rounds and notes.');
   }
   const obj = raw as Record<string, unknown>;
   const extraKeys = Object.keys(obj).filter((k) => k !== 'rounds' && k !== 'notes');
   if (extraKeys.length > 0) {
-    return { ok: false, error: `Unexpected reviewFeedback key(s): ${extraKeys.join(', ')}.` };
+    throw new McpArgError(`Unexpected reviewFeedback key(s): ${extraKeys.join(', ')}.`);
   }
   let rounds: number | undefined;
   if (obj.rounds !== undefined) {
     if (typeof obj.rounds !== 'number' || !Number.isSafeInteger(obj.rounds)
       || obj.rounds < 0 || obj.rounds > HELPER_CLOSEOUT_MAX_REVIEW_ROUNDS) {
-      return { ok: false, error: `reviewFeedback.rounds must be an integer between 0 and ${HELPER_CLOSEOUT_MAX_REVIEW_ROUNDS}.` };
+      throw new McpArgError(`reviewFeedback.rounds must be an integer between 0 and ${HELPER_CLOSEOUT_MAX_REVIEW_ROUNDS}.`);
     }
     rounds = obj.rounds;
   }
   const notes = parseStringList(obj.notes, 'reviewFeedback.notes');
-  if (notes.ok === false) return { ok: false, error: notes.error };
   return {
-    ok: true,
-    value: {
-      ...(rounds !== undefined ? { rounds } : {}),
-      ...(notes.value !== undefined ? { notes: notes.value } : {}),
-    },
+    ...(rounds !== undefined ? { rounds } : {}),
+    ...(notes !== undefined ? { notes } : {}),
   };
 }
 
-function parseCloseoutArgs(
-  args: Record<string, unknown>,
-): { ok: true; helperRef?: string; input: HelperCloseoutInput } | { ok: false; error: string } {
+function parseCloseoutArgs(args: Record<string, unknown>): { helperRef?: string; input: HelperCloseoutInput } {
   const unexpected = Object.keys(args).filter((k) => !ALLOWED_ARG_KEYS.has(k));
   if (unexpected.length > 0) {
-    return { ok: false, error: `Unexpected argument(s): ${unexpected.join(', ')}.` };
+    throw new McpArgError(`Unexpected argument(s): ${unexpected.join(', ')}.`);
   }
   let helperRef: string | undefined;
   if (args.helper !== undefined) {
     if (typeof args.helper !== 'string' || !args.helper.trim()) {
-      return { ok: false, error: 'helper must be a non-empty string when provided.' };
+      throw new McpArgError('helper must be a non-empty string when provided.');
     }
     helperRef = args.helper.trim();
   }
   if (typeof args.summary !== 'string' || !args.summary.trim()) {
-    return { ok: false, error: 'Missing required argument: summary (must be a non-empty string).' };
+    throw new McpArgError('Missing required argument: summary (must be a non-empty string).');
   }
   if (args.summary.trim().length > HELPER_CLOSEOUT_MAX_SUMMARY_CHARS) {
-    return { ok: false, error: `summary must be at most ${HELPER_CLOSEOUT_MAX_SUMMARY_CHARS} characters.` };
+    throw new McpArgError(`summary must be at most ${HELPER_CLOSEOUT_MAX_SUMMARY_CHARS} characters.`);
   }
   const artifacts = parseArtifacts(args.artifacts);
-  if (artifacts.ok === false) return { ok: false, error: artifacts.error };
   const learnings = parseStringList(args.learnings, 'learnings');
-  if (learnings.ok === false) return { ok: false, error: learnings.error };
   const gotchas = parseStringList(args.gotchas, 'gotchas');
-  if (gotchas.ok === false) return { ok: false, error: gotchas.error };
   const reviewFeedback = parseReviewFeedback(args.reviewFeedback);
-  if (reviewFeedback.ok === false) return { ok: false, error: reviewFeedback.error };
 
   return {
-    ok: true,
     helperRef,
     input: {
       summary: args.summary.trim(),
-      ...(artifacts.value !== undefined ? { artifacts: artifacts.value } : {}),
-      ...(learnings.value !== undefined ? { learnings: learnings.value } : {}),
-      ...(gotchas.value !== undefined ? { gotchas: gotchas.value } : {}),
-      ...(reviewFeedback.value !== undefined ? { reviewFeedback: reviewFeedback.value } : {}),
+      ...(artifacts !== undefined ? { artifacts } : {}),
+      ...(learnings !== undefined ? { learnings } : {}),
+      ...(gotchas !== undefined ? { gotchas } : {}),
+      ...(reviewFeedback !== undefined ? { reviewFeedback } : {}),
     },
   };
 }
@@ -162,20 +153,17 @@ async function resolveAuthorizedCloseoutTarget(
   callerId: string,
   callerProjectPath: string,
   helperRef: string | undefined,
-): Promise<{ ok: true; target: DurableAgentConfig } | { ok: false; error: string }> {
+): Promise<DurableAgentConfig> {
   const callerConfig = await agentConfig.getDurableConfig(callerProjectPath, callerId);
 
   if (helperRef === undefined) {
     if (!callerConfig?.parentAgentId) {
-      return {
-        ok: false,
-        error: 'write_helper_closeout without helper is only for helper agents. A direct parent must pass helper.',
-      };
+      throw new McpArgError('write_helper_closeout without helper is only for helper agents. A direct parent must pass helper.');
     }
     if (isDisposedAgent(callerConfig)) {
-      return { ok: false, error: 'Cannot write a closeout for a disposed helper.' };
+      throw new McpArgError('Cannot write a closeout for a disposed helper.');
     }
-    return { ok: true, target: callerConfig };
+    return callerConfig;
   }
 
   // Allow a helper to explicitly pass its own id or name.
@@ -184,38 +172,23 @@ async function resolveAuthorizedCloseoutTarget(
     && (helperRef === callerConfig.id || helperRef.toLowerCase() === callerConfig.name.toLowerCase())
   ) {
     if (isDisposedAgent(callerConfig)) {
-      return { ok: false, error: 'Cannot write a closeout for a disposed helper.' };
+      throw new McpArgError('Cannot write a closeout for a disposed helper.');
     }
-    return { ok: true, target: callerConfig };
+    return callerConfig;
   }
 
   // Otherwise, caller must be the direct parent of the named helper.
   const helpers = await listHelpersEverywhere(callerProjectPath, callerId, { includeDisposed: true });
   const directHelpers = helpers.filter((entry) => entry.config.parentAgentId === callerId);
-  const byId = directHelpers.find((entry) => entry.config.id === helperRef);
-  let matched: HelperEntry | undefined = byId;
+  const matched = pickHelper(directHelpers, helperRef);
+  if (matched === 'several') throw new McpArgError(`More than one of your helpers is named "${helperRef}". Use its id.`);
   if (!matched) {
-    const wanted = helperRef.toLowerCase();
-    const byName = directHelpers.filter((entry) => entry.config.name.toLowerCase() === wanted);
-    const live = byName.filter((entry) => !isDisposedAgent(entry.config));
-    if (live.length === 1) matched = live[0];
-    else if (live.length > 1) {
-      return { ok: false, error: `More than one of your helpers is named "${helperRef}". Use its id.` };
-    } else if (byName.length === 1) {
-      matched = byName[0];
-    }
-  }
-
-  if (!matched) {
-    return {
-      ok: false,
-      error: `"${helperRef}" is not one of your direct helpers. Only a helper itself or its direct parent may write a closeout.`,
-    };
+    throw new McpArgError(`"${helperRef}" is not one of your direct helpers. Only a helper itself or its direct parent may write a closeout.`);
   }
   if (isDisposedAgent(matched.config)) {
-    return { ok: false, error: `Cannot write a closeout for disposed helper "${matched.config.name}".` };
+    throw new McpArgError(`Cannot write a closeout for disposed helper "${matched.config.name}".`);
   }
-  return { ok: true, target: matched.config };
+  return matched.config;
 }
 
 export async function writeHelperCloseoutTool(
@@ -224,23 +197,26 @@ export async function writeHelperCloseoutTool(
 ): Promise<McpToolResult> {
   const refusal = checkLocalOnlyTool('write_helper_closeout', !!(currentRemoteCaller() || remoteAskOrigin()));
   if (refusal) return errorResult(refusal);
-  const parsed = parseCloseoutArgs(args);
-  if (parsed.ok === false) return errorResult(parsed.error);
-
-  const registration = agentRegistry.get(callerId);
-  if (!registration) {
-    return errorResult('Clubhouse could not find the project you are running in.');
+  let input: HelperCloseoutInput;
+  let target: DurableAgentConfig;
+  try {
+    const parsed = parseCloseoutArgs(args);
+    input = parsed.input;
+    const registration = agentRegistry.get(callerId);
+    if (!registration) throw new McpArgError('Clubhouse could not find the project you are running in.');
+    target = await resolveAuthorizedCloseoutTarget(callerId, registration.projectPath, parsed.helperRef);
+  } catch (err) {
+    // telemetry-exempt: a refusal is the caller's answer; anything else is thrown on
+    if (err instanceof McpArgError) return errorResult(err.message);
+    throw err;
   }
 
-  const auth = await resolveAuthorizedCloseoutTarget(callerId, registration.projectPath, parsed.helperRef);
-  if (auth.ok === false) return errorResult(auth.error);
-
   try {
-    const result = await getHelperEvalsStore().writeCloseout(auth.target.id, parsed.input);
+    const result = await getHelperEvalsStore().writeCloseout(target.id, input);
     appLog('core:orchestration', 'info', 'Helper closeout written', {
       meta: {
         callerId,
-        helperId: auth.target.id,
+        helperId: target.id,
         evalId: result.evalId,
         bytes: result.bytes,
         redactionCount: result.redactionCount,
@@ -260,7 +236,7 @@ export async function writeHelperCloseoutTool(
   } catch (err) {
     // telemetry-exempt: log only fixed content-free metadata; never export closeout content or local paths
     appLog('core:orchestration', 'warn', 'Helper closeout write failed', {
-      meta: { callerId, helperId: auth.target.id, handled: true },
+      meta: { callerId, helperId: target.id, handled: true },
     });
     const message = err instanceof Error ? err.message : 'Unable to write helper closeout';
     return errorResult(`write_helper_closeout failed: ${message}`);
@@ -275,73 +251,24 @@ export function registerHelperCloseoutTool(): void {
         'Optional: write a concise, sanitized Markdown closeout report for a helper (stored strictly in Clubhouse local app data, never inside a git worktree). ' +
         'Callable by a helper for itself (omit helper) or by its direct parent orchestrator for its own direct helper (pass helper). ' +
         'Strictly optional and never required for hand_off or dispose_helper; capped at 16 KiB UTF-8 after secret and local-path scrubbing.',
-      inputSchema: {
-        type: 'object',
-        properties: {
-          helper: {
-            type: 'string',
-            description: 'Optional helper id or name when a direct parent writes a closeout for its own helper. Omit when a helper writes its own closeout.',
+      inputSchema: objectSchema({
+        helper: stringField('Optional helper id or name when a direct parent writes a closeout for its own helper. Omit when a helper writes its own closeout.'),
+        summary: stringField('Concise outcome summary (required, max 2000 characters).', { minLength: 1, maxLength: HELPER_CLOSEOUT_MAX_SUMMARY_CHARS }),
+        artifacts: listField(objectSchema({
+          kind: enumField([...HELPER_ARTIFACT_KINDS], 'Artifact reference kind.'),
+          ref: stringField('Scrubbed URL, commit SHA, branch name, or repo-relative path (never an absolute local path).', { maxLength: 500 }),
+        }, ['kind', 'ref']), 'Optional links and artifacts (max 20 items).', { maxItems: HELPER_CLOSEOUT_MAX_ARTIFACTS }),
+        learnings: listField({ type: 'string', maxLength: HELPER_CLOSEOUT_MAX_ITEM_CHARS }, 'Optional bulleted learnings (max 10 items, 400 characters each).', { maxItems: HELPER_CLOSEOUT_MAX_LIST_ITEMS }),
+        gotchas: listField({ type: 'string', maxLength: HELPER_CLOSEOUT_MAX_ITEM_CHARS }, 'Optional bulleted pitfalls or environment quirks (max 10 items, 400 characters each).', { maxItems: HELPER_CLOSEOUT_MAX_LIST_ITEMS }),
+        reviewFeedback: {
+          type: 'object',
+          properties: {
+            rounds: numberField('Optional number of review rounds (non-negative integer).', { minimum: 0, maximum: HELPER_CLOSEOUT_MAX_REVIEW_ROUNDS }),
+            notes: listField({ type: 'string', maxLength: HELPER_CLOSEOUT_MAX_ITEM_CHARS }, 'Optional review feedback notes (max 10 items, 400 characters each).', { maxItems: HELPER_CLOSEOUT_MAX_LIST_ITEMS }),
           },
-          summary: {
-            type: 'string',
-            minLength: 1,
-            maxLength: HELPER_CLOSEOUT_MAX_SUMMARY_CHARS,
-            description: 'Concise outcome summary (required, max 2000 characters).',
-          },
-          artifacts: {
-            type: 'array',
-            maxItems: HELPER_CLOSEOUT_MAX_ARTIFACTS,
-            items: {
-              type: 'object',
-              properties: {
-                kind: {
-                  type: 'string',
-                  enum: [...HELPER_ARTIFACT_KINDS],
-                  description: 'Artifact reference kind.',
-                },
-                ref: {
-                  type: 'string',
-                  maxLength: 500,
-                  description: 'Scrubbed URL, commit SHA, branch name, or repo-relative path (never an absolute local path).',
-                },
-              },
-              required: ['kind', 'ref'],
-            },
-            description: 'Optional links and artifacts (max 20 items).',
-          },
-          learnings: {
-            type: 'array',
-            maxItems: HELPER_CLOSEOUT_MAX_LIST_ITEMS,
-            items: { type: 'string', maxLength: HELPER_CLOSEOUT_MAX_ITEM_CHARS },
-            description: 'Optional bulleted learnings (max 10 items, 400 characters each).',
-          },
-          gotchas: {
-            type: 'array',
-            maxItems: HELPER_CLOSEOUT_MAX_LIST_ITEMS,
-            items: { type: 'string', maxLength: HELPER_CLOSEOUT_MAX_ITEM_CHARS },
-            description: 'Optional bulleted pitfalls or environment quirks (max 10 items, 400 characters each).',
-          },
-          reviewFeedback: {
-            type: 'object',
-            properties: {
-              rounds: {
-                type: 'number',
-                minimum: 0,
-                maximum: HELPER_CLOSEOUT_MAX_REVIEW_ROUNDS,
-                description: 'Optional number of review rounds (non-negative integer).',
-              },
-              notes: {
-                type: 'array',
-                maxItems: HELPER_CLOSEOUT_MAX_LIST_ITEMS,
-                items: { type: 'string', maxLength: HELPER_CLOSEOUT_MAX_ITEM_CHARS },
-                description: 'Optional review feedback notes (max 10 items, 400 characters each).',
-              },
-            },
-            description: 'Optional structured review feedback.',
-          },
+          description: 'Optional structured review feedback.',
         },
-        required: ['summary'],
-      },
+      }, ['summary']),
     },
     (agentId, args) => writeHelperCloseoutTool(agentId, args),
     {

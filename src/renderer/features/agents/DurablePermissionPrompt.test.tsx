@@ -2,10 +2,10 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { render, screen, fireEvent, waitFor, act } from '@testing-library/react';
 import {
   DurablePermissionPrompt,
-  explainRejection,
   secondsRemaining,
   primaryInput,
 } from './DurablePermissionPrompt';
+import { explainRejection } from './queuePermissionReview';
 import { QueuePermissionCard } from './QueuePermissionCard';
 import { useAnnexClientStore } from '../../stores/annexClientStore';
 import { usePendingPermissionStore } from '../../stores/pendingPermissionStore';

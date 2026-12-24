@@ -7,6 +7,7 @@
  */
 
 import { useEffect, useRef, useState } from 'react';
+import { useBusy } from '../../../hooks/useSaving';
 import { CONNECTION_TOOLS, WAKE_SWITCH, localWakeOn, type ConnectionDirection } from '../../../../shared/connection-grants';
 import { formatAgentAddress } from '../../../../shared/agent-address';
 import { Toggle } from '../../../components/Toggle';
@@ -80,8 +81,7 @@ function DirectionColumn({ readOnly = false, from, to, fromName, toName, connect
   onChanged: () => void;
   remote?: { agentId: string; address: string };
 }) {
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const { busy, error, setError, run: attempt } = useBusy();
   // Changed here first, so a second quick switch builds on the first (#2972).
   const [tools, setTools] = useState<readonly string[]>(disabledTools);
   const writes = useRef(0);
@@ -89,50 +89,42 @@ function DirectionColumn({ readOnly = false, from, to, fromName, toName, connect
   const [wake, setWake] = useState(wakeOn);
   const wakeWrites = useRef(0);
   useEffect(() => { if (wakeWrites.current === 0) setWake(wakeOn); }, [wakeOn]);
-  const run = async (fn: () => Promise<unknown>) => {
-    setBusy(true);
-    setError(null);
-    try {
-      await fn();
-      onChanged();
-    } catch (err) {
-      reportChromeActionFailed('agent_settings_save', err);
-      setError('Couldn\u2019t save that, so it wasn\u2019t changed. Try again.');
-    }
-    setBusy(false);
+  const notSaved = (err: unknown) => {
+    reportChromeActionFailed('agent_settings_save', err);
+    return 'Couldn\u2019t save that, so it wasn\u2019t changed. Try again.';
   };
+  const run = (fn: () => Promise<unknown>) => attempt(async () => {
+    await fn();
+    onChanged();
+  }, notSaved);
   const saveTools = (next: string[]) => remote
     ? window.clubhouse.mcpBinding.setToolsAcrossMachines(remote.agentId, remote.address, from === remote.agentId, next)
     : window.clubhouse.mcpBinding.setDisabledTools(from, to, next);
-  const toggle = (tool: string, on: boolean) => {
-    const next = on ? tools.filter((t) => t !== tool) : [...new Set([...tools, tool])];
-    const before = tools;
-    setTools(next);
-    writes.current += 1;
+  const toolsWith = (tool: string, on: boolean) => (on ? tools.filter((t) => t !== tool) : [...new Set([...tools, tool])]);
+  /** Saves a switch that already shows its new value; `undo` puts the old one back. */
+  const saveSwitch = (pending: { current: number }, work: () => Promise<unknown>, undo: () => void, saved?: () => void) => {
+    pending.current += 1;
     setError(null);
-    void Promise.resolve().then(() => saveTools(next)).then(
-      () => { writes.current -= 1; onChanged(); },
+    void Promise.resolve().then(work).then(
+      () => { pending.current -= 1; saved?.(); onChanged(); },
       (err) => {
-        writes.current -= 1;
-        reportChromeActionFailed('agent_settings_save', err);
-        setTools(before);
-        setError('Couldn\u2019t save that, so it wasn\u2019t changed. Try again.');
+        pending.current -= 1;
+        undo();
+        setError(notSaved(err));
       },
     );
   };
+  const toggle = (tool: string, on: boolean) => {
+    const next = toolsWith(tool, on);
+    setTools(next);
+    saveSwitch(writes, () => saveTools(next), () => setTools(tools));
+  };
   const toggleWake = (on: boolean) => {
     setWake(on);
-    wakeWrites.current += 1;
-    setError(null);
-    void Promise.resolve().then(() => remote ? saveTools(on ? tools.filter((t) => t !== WAKE_SWITCH.tool) : [...new Set([...tools, WAKE_SWITCH.tool])]) : window.clubhouse.mcpBinding.setLocalWake(from, to, on)).then(
-      () => { wakeWrites.current -= 1; if (remote) setTools(on ? tools.filter((t) => t !== WAKE_SWITCH.tool) : [...new Set([...tools, WAKE_SWITCH.tool])]); onChanged(); },
-      (err) => {
-        wakeWrites.current -= 1;
-        reportChromeActionFailed('agent_settings_save', err);
-        setWake(!on);
-        setError('Couldn\u2019t save that, so it wasn\u2019t changed. Try again.');
-      },
-    );
+    const undo = () => setWake(!on);
+    if (!remote) { saveSwitch(wakeWrites, () => window.clubhouse.mcpBinding.setLocalWake(from, to, on), undo); return; }
+    const next = toolsWith(WAKE_SWITCH.tool, on);
+    saveSwitch(wakeWrites, () => saveTools(next), undo, () => setTools(next));
   };
   return (
     <section className="flex-1 min-w-0 flex flex-col gap-1.5" aria-label={`${fromName} to ${toName}`} data-testid={`connection-direction-${from}-${to}`}>
@@ -214,7 +206,6 @@ export function ConnectionSourcesDialog({ agentId, otherId, agentName, otherName
       if (remote && (kind === 'card_link' || kind === 'user_link' || kind === 'tool_link')) {
         await window.clubhouse.mcpBinding.removeRemoteSource(remote.agentId, remote.address, kind);
         setResult({ kind, text: 'Removed this source. Other sources stay connected.' });
-        setBusy(null);
         onRemoved();
         return;
       }
@@ -227,7 +218,6 @@ export function ConnectionSourcesDialog({ agentId, otherId, agentName, otherName
         const r = await window.clubhouse.mcpBinding.removeConnectionSource(p.agentId, p.targetId, kind);
         if (r.ok === false) {
           setResult({ kind, text: r.error, error: true });
-          setBusy(null);
           onRemoved();
           return;
         }
@@ -243,8 +233,9 @@ export function ConnectionSourcesDialog({ agentId, otherId, agentName, otherName
     } catch (err) {
       reportChromeActionFailed('agent_settings_save', err);
       setResult({ kind, text: 'Couldn’t remove it, so nothing changed. Try again.', error: true });
+    } finally {
+      setBusy(null);
     }
-    setBusy(null);
   };
 
   const directions = agentId && otherId ? [

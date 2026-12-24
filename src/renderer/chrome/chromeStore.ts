@@ -1,10 +1,8 @@
 import { create } from 'zustand';
 import { reportChromeActionFailed } from './telemetry';
 import { CHROME_STORAGE_KEY } from './storageKey';
-import { isNewChromeEnabled } from './chromeFlag';
 import { useAgentStore } from '../stores/agentStore';
 import { guarded } from '../stores/navigationGuard';
-import { touchMru } from './titlebar/overflow';
 import { ACTIVITY_WRITE_INTERVAL_MS, DEFAULT_IDLE_DAYS } from './projectActivity';
 import { applyProjectStateOp, sanitizeProjectState, type ProjectState, type ProjectStateOp } from '../../shared/project-state';
 import { startProjectStateSync, type ProjectStateSync } from './projectStateSync';
@@ -36,8 +34,8 @@ export const SIDEBAR_DEFAULT = 264;
  * that, down to SIDEBAR_MIN (220).
  *
  * At SIDEBAR_MIN (203px of row) an icon, the Canvas label and More fit. Group
- * Projects is the longer label: with no More it fits, and with More (Goobers, or
- * a plugin's top rail item) its label is cut off and shows in its tooltip. To
+ * Projects is the longer label: with no More it fits, and with More (a
+ * plugin's top rail item) its label is cut off and shows in its tooltip. To
  * change where the labels appear, change APP_ROW_LABELS_MIN_INNER only.
  */
 export const APP_ROW_SIDEBAR_INSET = 17;
@@ -59,35 +57,6 @@ export type ProjectFold = 'sleeping' | 'finished';
 /** How the sidebar orders projects or agents (#2116): the user's own order, or most recent activity first. */
 export type SidebarSort = 'manual' | 'recent';
 export const SIDEBAR_SORTS: readonly SidebarSort[] = ['manual', 'recent'];
-
-interface PersistedChromeState {
-  version: number;
-  sidebarWidth: number;
-  sidebarCollapsed: boolean;
-  /** The project selected most recently, restored when nothing is selected (spec §5.2). */
-  lastProjectId?: string | null;
-  localDispatcherOpen?: boolean;
-  pinnedProjectIds?: string[];
-  collapsedProjectIds?: string[];
-  /** Keys of the form `${projectId}:${fold}` that the user expanded. Folds start closed. */
-  expandedFolds?: string[];
-  /** Projects whose sleeping fold is pinned: it doesn't close itself (#2580). */
-  pinnedSleepingFolds?: string[];
-  /** Per project, title-bar tab ids by most recent use: the More menu's order. */
-  tabMru?: Record<string, string[]>;
-  /** Last activity per project, for the idle rule (§5.4). */
-  projectActivity?: Record<string, number>;
-  idleDays?: number;
-  idleOpen?: boolean;
-  projectSort?: SidebarSort;
-  agentSort?: SidebarSort;
-  /** Projects the user marked inactive: they stay in the idle section until marked active (#2116). */
-  inactiveProjectIds?: string[];
-  /** Last activity per agent (wake, or a turn starting), for the Recent agent order. */
-  agentActivity?: Record<string, number>;
-  /** Agents whose helpers the user folded away in the sidebar (#2231). Helpers start shown. */
-  collapsedAgentIds?: string[];
-}
 
 /** What the New agent page opens with (#2031). */
 export interface NewAgentRequest extends NewAgentOptions {
@@ -168,20 +137,17 @@ export interface ChromeState {
    */
   closeNewAgent: (createdAgentId?: string | null) => void;
   setNewAgentBusy: (busy: boolean, known?: { projectIds: string[]; agentIds: string[] }) => void;
-  /**
-   * Close the page without ending it: the opener's callbacks move on with the
-   * returned request (From a template… hands them to the template dialogs).
-   * Refuses (null) while the page is creating, whose own settle owns them.
-   */
-  handOffNewAgent: () => NewAgentRequest | null;
   sidebarWidth: number;
   sidebarCollapsed: boolean;
+  /** The project selected most recently, restored when nothing is selected (spec §5.2). */
   lastProjectId: string | null;
   localDispatcherOpen: boolean;
   setLocalDispatcherOpen: (open: boolean) => void;
   pinnedProjectIds: string[];
   collapsedProjectIds: string[];
+  /** Keys of the form `${projectId}:${fold}` that the user expanded. Folds start closed. */
   expandedFolds: string[];
+  /** Projects whose sleeping fold is pinned: it doesn't close itself (#2580). */
   pinnedSleepingFolds: string[];
   /**
    * Projects whose sleeping fold closed itself while another project was
@@ -189,7 +155,7 @@ export interface ChromeState {
    * hand never lands here, so it stays closed. Not persisted.
    */
   sleepingFoldsClosedAway: string[];
-  tabMru: Record<string, string[]>;
+  /** Last activity per project, for the idle rule (§5.4). */
   projectActivity: Record<string, number>;
   /** Days without activity before an unpinned project folds into "N idle projects"; 0 is never. */
   idleDays: number;
@@ -197,13 +163,14 @@ export interface ChromeState {
   idleOpen: boolean;
   projectSort: SidebarSort;
   agentSort: SidebarSort;
+  /** Projects the user marked inactive: they stay in the idle section until marked active (#2116). */
   inactiveProjectIds: string[];
+  /** Last activity per agent (wake, or a turn starting), for the Recent agent order. */
   agentActivity: Record<string, number>;
+  /** Agents whose helpers the user folded away in the sidebar (#2231). Helpers start shown. */
   collapsedAgentIds: string[];
   /** Fold or unfold the helpers nested under an agent (#2231). Shared by both sidebar layouts. */
   toggleAgentCollapsed: (agentId: string) => void;
-  /** Unfold these agents' helpers, e.g. to reveal a selected helper. */
-  expandAgents: (agentIds: string[]) => void;
   /** Drop per-agent state for agents that no longer exist. */
   forgetAgents: (agentIds: string[]) => void;
   setProjectSort: (sort: SidebarSort) => void;
@@ -214,16 +181,13 @@ export interface ChromeState {
   markProjectActive: (projectId: string, at?: number) => void;
   /** Record activity for an agent (a wake, or a turn starting), for the Recent agent order. */
   markAgentActivity: (agentId: string, at?: number) => void;
-  /** Record activity in a project: an agent ran or woke, a quick agent started, a tab opened. */
+  /** Record activity in a project: an agent ran or woke, or a quick agent started. */
   markActivity: (projectId: string, at?: number) => void;
   /** Record a time only for projects with none yet, so existing projects don't start out idle. */
   seedActivity: (projectIds: string[], at?: number) => void;
   setIdleDays: (days: number) => void;
   toggleIdleOpen: () => void;
-  /** Record a tab opened in a project, for the More menu's order. */
-  touchTab: (projectId: string, tabId: string) => void;
   resizeSidebar: (delta: number) => void;
-  setSidebarWidth: (width: number) => void;
   toggleSidebar: () => void;
   setLastProjectId: (projectId: string) => void;
   togglePinned: (projectId: string) => void;
@@ -246,7 +210,7 @@ export interface ChromeState {
 }
 
 type PersistedFields = Pick<ChromeState,
-  'localDispatcherOpen' | 'sidebarWidth' | 'sidebarCollapsed' | 'lastProjectId' | 'pinnedProjectIds' | 'collapsedProjectIds' | 'expandedFolds' | 'pinnedSleepingFolds' | 'tabMru'
+  'localDispatcherOpen' | 'sidebarWidth' | 'sidebarCollapsed' | 'lastProjectId' | 'pinnedProjectIds' | 'collapsedProjectIds' | 'expandedFolds' | 'pinnedSleepingFolds'
   | 'projectActivity' | 'idleDays' | 'idleOpen' | 'projectSort' | 'agentSort' | 'inactiveProjectIds' | 'agentActivity' | 'collapsedAgentIds'>;
 
 const DEFAULTS: PersistedFields = {
@@ -258,7 +222,6 @@ const DEFAULTS: PersistedFields = {
   collapsedProjectIds: [],
   expandedFolds: [],
   pinnedSleepingFolds: [],
-  tabMru: {},
   projectActivity: {},
   idleDays: DEFAULT_IDLE_DAYS,
   idleOpen: false,
@@ -278,13 +241,12 @@ const numberRecord = (value: unknown): Record<string, number> => {
 
 export const foldKey = (projectId: string, fold: ProjectFold) => `${projectId}:${fold}`;
 
+/** `list` without `item`, or with it at the end when it wasn't there. */
+const toggled = (list: readonly string[], item: string): string[] =>
+  list.includes(item) ? list.filter((other) => other !== item) : [...list, item];
+
 const stringArray = (value: unknown): string[] =>
   Array.isArray(value) ? value.filter((v): v is string => typeof v === 'string') : [];
-
-const stringArrayRecord = (value: unknown): Record<string, string[]> => {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return {};
-  return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, stringArray(v)]));
-};
 
 export function clampSidebarWidth(width: number): number {
   if (!Number.isFinite(width)) return SIDEBAR_DEFAULT;
@@ -295,7 +257,7 @@ export function loadChromeState(): PersistedFields {
   try {
     const raw = localStorage.getItem(CHROME_STORAGE_KEY);
     if (!raw) return { ...DEFAULTS };
-    const parsed = JSON.parse(raw) as Partial<PersistedChromeState> | null;
+    const parsed = JSON.parse(raw) as Partial<PersistedFields> | null;
     if (!parsed || typeof parsed !== 'object') return { ...DEFAULTS };
     return {
       sidebarWidth: typeof parsed.sidebarWidth === 'number' ? clampSidebarWidth(parsed.sidebarWidth) : SIDEBAR_DEFAULT,
@@ -306,7 +268,6 @@ export function loadChromeState(): PersistedFields {
       collapsedProjectIds: stringArray(parsed.collapsedProjectIds),
       expandedFolds: stringArray(parsed.expandedFolds),
       pinnedSleepingFolds: stringArray(parsed.pinnedSleepingFolds),
-      tabMru: stringArrayRecord(parsed.tabMru),
       projectActivity: numberRecord(parsed.projectActivity),
       idleDays: typeof parsed.idleDays === 'number' && parsed.idleDays >= 0 ? parsed.idleDays : DEFAULT_IDLE_DAYS,
       idleOpen: parsed.idleOpen === true,
@@ -333,26 +294,8 @@ function readStoredShortcuts(): unknown {
 }
 
 function persistChromeState(state: PersistedFields): void {
-  const payload: PersistedChromeState = {
-    version: STORAGE_VERSION,
-    sidebarWidth: state.sidebarWidth,
-    sidebarCollapsed: state.sidebarCollapsed,
-    lastProjectId: state.lastProjectId,
-    localDispatcherOpen: state.localDispatcherOpen,
-    pinnedProjectIds: state.pinnedProjectIds,
-    collapsedProjectIds: state.collapsedProjectIds,
-    expandedFolds: state.expandedFolds,
-    pinnedSleepingFolds: state.pinnedSleepingFolds,
-    tabMru: state.tabMru,
-    projectActivity: state.projectActivity,
-    idleDays: state.idleDays,
-    idleOpen: state.idleOpen,
-    projectSort: state.projectSort,
-    agentSort: state.agentSort,
-    inactiveProjectIds: state.inactiveProjectIds,
-    agentActivity: state.agentActivity,
-    collapsedAgentIds: state.collapsedAgentIds,
-  };
+  const fields = Object.keys(DEFAULTS) as (keyof PersistedFields)[];
+  const payload = { version: STORAGE_VERSION, ...Object.fromEntries(fields.map((key) => [key, state[key]])) };
   try {
     // Keyboard shortcut overrides share the key but are written by their own store; keep them.
     const shortcuts = readStoredShortcuts();
@@ -364,25 +307,17 @@ function persistChromeState(state: PersistedFields): void {
 }
 
 let persistTimer: ReturnType<typeof setTimeout> | null = null;
-/**
- * Whether the store holds the saved state. With the new layout off it starts
- * from defaults without reading storage; the legacy agent list loads it on
- * first use (it shares collapsedAgentIds), and every change it makes loads
- * first, so a persist never overwrites the saved state with defaults.
- */
-let stateLoaded = false;
-
 export const useChromeStore = create<ChromeState>((set, get) => {
-  stateLoaded = isNewChromeEnabled();
-  const schedulePersist = () => {
-    // Never write a store that skipped the saved state at startup: load it
-    // first (keeping changes made since), so defaults can't overwrite it.
-    ensureChromeStateLoaded();
+  const save = (patch: Partial<ChromeState>) => {
+    set(patch);
     if (persistTimer) clearTimeout(persistTimer);
     persistTimer = setTimeout(() => {
       persistTimer = null;
       persistChromeState(get());
     }, PERSIST_DEBOUNCE_MS);
+  };
+  const saveChanged = (patch: Partial<PersistedFields>) => {
+    if (Object.entries(patch).some(([field, value]) => get()[field as keyof PersistedFields] !== value)) save(patch);
   };
   /**
    * Pins, inactive marks, activity and the idle window change through the
@@ -393,15 +328,12 @@ export const useChromeStore = create<ChromeState>((set, get) => {
     const current = pickProjectState(get());
     const next = applyProjectStateOp(current, op);
     if (next === current) return;
-    set(next);
-    schedulePersist();
+    save(next);
     projectStateSync?.send(op);
   };
 
   return {
-    // With the flag off the legacy shell runs and only the agent list's fold
-    // state is used (ensureChromeStateLoaded), so don't touch localStorage at startup.
-    ...(isNewChromeEnabled() ? loadChromeState() : DEFAULTS),
+    ...loadChromeState(),
     projectScopeId: null,
     sleepingFoldsClosedAway: [],
 
@@ -430,12 +362,6 @@ export const useChromeStore = create<ChromeState>((set, get) => {
       set({ newAgent: null, newAgentBusy: false, newAgentKnownIds: null });
       endNewAgent(request, busy && createdAgentId === null, createdAgentId);
     }, () => !get().newAgent),
-    handOffNewAgent: () => {
-      const request = get().newAgent;
-      if (!request || get().newAgentBusy) return null;
-      set({ newAgent: null, newAgentBusy: false, newAgentKnownIds: null });
-      return request;
-    },
     setNewAgentBusy: (busy, known) => {
       if (busy && known) set({ newAgentBusy: true, newAgentKnownIds: known });
       else if (get().newAgentBusy !== busy) set({ newAgentBusy: busy });
@@ -444,19 +370,7 @@ export const useChromeStore = create<ChromeState>((set, get) => {
     resizeSidebar: (delta) => {
       const { sidebarWidth, sidebarCollapsed } = get();
       if (sidebarCollapsed) return;
-      const next = clampSidebarWidth(sidebarWidth + delta);
-      if (next === sidebarWidth) return;
-      set({ sidebarWidth: next });
-      schedulePersist();
-    },
-
-    touchTab: (projectId, tabId) => {
-      // Opening one of a project's tabs is activity (§2 idle rule).
-      get().markActivity(projectId);
-      const current = get().tabMru[projectId] ?? [];
-      if (current[0] === tabId) return;
-      set({ tabMru: { ...get().tabMru, [projectId]: touchMru(current, tabId) } });
-      schedulePersist();
+      saveChanged({ sidebarWidth: clampSidebarWidth(sidebarWidth + delta) });
     },
 
     markActivity: (projectId, at = Date.now()) => projectOp({ type: 'markActivity', projectId, at }),
@@ -465,17 +379,9 @@ export const useChromeStore = create<ChromeState>((set, get) => {
 
     setIdleDays: (days) => projectOp({ type: 'setIdleDays', days }),
 
-    setProjectSort: (sort) => {
-      if (get().projectSort === sort) return;
-      set({ projectSort: sort });
-      schedulePersist();
-    },
+    setProjectSort: (sort) => saveChanged({ projectSort: sort }),
 
-    setAgentSort: (sort) => {
-      if (get().agentSort === sort) return;
-      set({ agentSort: sort });
-      schedulePersist();
-    },
+    setAgentSort: (sort) => saveChanged({ agentSort: sort }),
 
     markProjectInactive: (projectId) => projectOp({ type: 'setInactive', projectId, inactive: true, at: Date.now() }),
 
@@ -484,35 +390,19 @@ export const useChromeStore = create<ChromeState>((set, get) => {
     markAgentActivity: (agentId, at = Date.now()) => {
       const last = get().agentActivity[agentId];
       if (last !== undefined && at - last < ACTIVITY_WRITE_INTERVAL_MS) return;
-      set({ agentActivity: { ...get().agentActivity, [agentId]: at } });
-      schedulePersist();
+      save({ agentActivity: { ...get().agentActivity, [agentId]: at } });
     },
 
-    toggleIdleOpen: () => {
-      set({ idleOpen: !get().idleOpen });
-      schedulePersist();
-    },
+    toggleIdleOpen: () => save({ idleOpen: !get().idleOpen }),
 
     setLocalDispatcherOpen: (localDispatcherOpen) => {
       if (get().localDispatcherOpen === localDispatcherOpen) return;
       set({ localDispatcherOpen });
       persistChromeState(get());
     },
-    setLastProjectId: (projectId) => {
-      if (get().lastProjectId === projectId) return;
-      set({ lastProjectId: projectId });
-      schedulePersist();
-    },
+    setLastProjectId: (projectId) => saveChanged({ lastProjectId: projectId }),
 
-    setSidebarWidth: (width) => {
-      set({ sidebarWidth: clampSidebarWidth(width) });
-      schedulePersist();
-    },
-
-    toggleSidebar: () => {
-      set({ sidebarCollapsed: !get().sidebarCollapsed });
-      schedulePersist();
-    },
+    toggleSidebar: () => save({ sidebarCollapsed: !get().sidebarCollapsed }),
 
     togglePinned: (projectId) => projectOp({ type: 'setPinned', projectId, pinned: !get().pinnedProjectIds.includes(projectId) }),
 
@@ -522,74 +412,46 @@ export const useChromeStore = create<ChromeState>((set, get) => {
 
     setProjectCollapsed: (projectId, collapsed) => {
       const current = get().collapsedProjectIds;
-      const has = current.includes(projectId);
-      if (has === collapsed) return;
-      set({ collapsedProjectIds: collapsed ? [...current, projectId] : current.filter((id) => id !== projectId) });
-      schedulePersist();
+      if (current.includes(projectId) !== collapsed) save({ collapsedProjectIds: toggled(current, projectId) });
     },
 
     toggleCollapseAll: (projectIds) => {
       const current = new Set(get().collapsedProjectIds);
       const allCollapsed = projectIds.length > 0 && projectIds.every((id) => current.has(id));
-      if (allCollapsed) {
-        projectIds.forEach((id) => current.delete(id));
-      } else {
-        projectIds.forEach((id) => current.add(id));
-      }
-      set({ collapsedProjectIds: [...current] });
-      schedulePersist();
+      projectIds.forEach((id) => (allCollapsed ? current.delete(id) : current.add(id)));
+      save({ collapsedProjectIds: [...current] });
     },
 
-    toggleAgentCollapsed: (agentId) => {
-      ensureChromeStateLoaded();
-      const current = get().collapsedAgentIds;
-      set({ collapsedAgentIds: current.includes(agentId) ? current.filter((id) => id !== agentId) : [...current, agentId] });
-      schedulePersist();
-    },
-
-    expandAgents: (agentIds) => {
-      ensureChromeStateLoaded();
-      const open = new Set(agentIds);
-      const current = get().collapsedAgentIds;
-      if (!current.some((id) => open.has(id))) return;
-      set({ collapsedAgentIds: current.filter((id) => !open.has(id)) });
-      schedulePersist();
-    },
+    toggleAgentCollapsed: (agentId) => save({ collapsedAgentIds: toggled(get().collapsedAgentIds, agentId) }),
 
     forgetAgents: (agentIds) => {
-      ensureChromeStateLoaded();
       const gone = new Set(agentIds);
       const s = get();
       const collapsedAgentIds = s.collapsedAgentIds.filter((id) => !gone.has(id));
       const hadActivity = agentIds.some((id) => id in s.agentActivity);
       if (collapsedAgentIds.length === s.collapsedAgentIds.length && !hadActivity) return;
-      set({
+      save({
         collapsedAgentIds,
         agentActivity: hadActivity ? Object.fromEntries(Object.entries(s.agentActivity).filter(([id]) => !gone.has(id))) : s.agentActivity,
       });
-      schedulePersist();
     },
 
     toggleFold: (projectId, fold) => {
-      const key = foldKey(projectId, fold);
-      const current = get().expandedFolds;
-      set({
-        expandedFolds: current.includes(key) ? current.filter((k) => k !== key) : [...current, key],
+      save({
+        expandedFolds: toggled(get().expandedFolds, foldKey(projectId, fold)),
         // A toggle is the user's say on this fold, whatever closed it before.
         ...(fold === 'sleeping' ? { sleepingFoldsClosedAway: get().sleepingFoldsClosedAway.filter((id) => id !== projectId) } : {}),
       });
-      schedulePersist();
     },
 
     closeFold: (projectId, fold, whileAway = false) => {
       const key = foldKey(projectId, fold);
       const current = get().expandedFolds;
       if (!current.includes(key)) return;
-      set({
+      save({
         expandedFolds: current.filter((k) => k !== key),
         ...(whileAway && fold === 'sleeping' ? { sleepingFoldsClosedAway: [...get().sleepingFoldsClosedAway, projectId] } : {}),
       });
-      schedulePersist();
     },
 
     takeSleepingFoldClosedAway: (projectId) => {
@@ -599,11 +461,7 @@ export const useChromeStore = create<ChromeState>((set, get) => {
       return true;
     },
 
-    toggleSleepingFoldPinned: (projectId) => {
-      const current = get().pinnedSleepingFolds;
-      set({ pinnedSleepingFolds: current.includes(projectId) ? current.filter((id) => id !== projectId) : [...current, projectId] });
-      schedulePersist();
-    },
+    toggleSleepingFoldPinned: (projectId) => save({ pinnedSleepingFolds: toggled(get().pinnedSleepingFolds, projectId) }),
 
     forgetProjectsWithPrefix: (prefix) => {
       const s = get();
@@ -613,7 +471,6 @@ export const useChromeStore = create<ChromeState>((set, get) => {
         ...s.expandedFolds.map((key) => key.slice(0, key.lastIndexOf(':'))),
         ...s.pinnedSleepingFolds,
         ...(s.lastProjectId ? [s.lastProjectId] : []),
-        ...Object.keys(s.tabMru),
         ...Object.keys(s.projectActivity),
         ...s.inactiveProjectIds,
       ];
@@ -625,24 +482,19 @@ export const useChromeStore = create<ChromeState>((set, get) => {
       const gone = new Set(projectIds);
       const s = get();
       projectOp({ type: 'forget', projectIds });
-      set({
+      save({
         collapsedProjectIds: s.collapsedProjectIds.filter((id) => !gone.has(id)),
         expandedFolds: s.expandedFolds.filter((key) => !gone.has(key.slice(0, key.lastIndexOf(':')))),
         pinnedSleepingFolds: s.pinnedSleepingFolds.filter((id) => !gone.has(id)),
         sleepingFoldsClosedAway: s.sleepingFoldsClosedAway.filter((id) => !gone.has(id)),
         lastProjectId: s.lastProjectId && gone.has(s.lastProjectId) ? null : s.lastProjectId,
-        tabMru: Object.fromEntries(Object.entries(s.tabMru).filter(([id]) => !gone.has(id))),
       });
-      schedulePersist();
     },
 
     replaceProjectState: (state) => {
-      // Load the saved state first (new layout off), so its older copy can't land on top of main's later.
-      ensureChromeStateLoaded();
       const current = pickProjectState(get());
       if (JSON.stringify(current) === JSON.stringify(state)) return;
-      set(state);
-      schedulePersist();
+      save(state);
     },
   };
 });
@@ -658,7 +510,7 @@ let projectStateSync: ProjectStateSync | null = null;
 export function connectProjectStateSync(api: Parameters<typeof startProjectStateSync>[0] | undefined): ProjectStateSync | null {
   projectStateSync?.stop();
   projectStateSync = api ? startProjectStateSync(api, {
-    // localStorage, whichever layout is on: the copy to hand over the first time.
+    // localStorage stores the first copy handed over to main.
     legacy: () => pickProjectState(loadChromeState()),
     replace: (state) => useChromeStore.getState().replaceProjectState(sanitizeProjectState(state)),
     onError: (err) => reportChromeActionFailed('project_state_sync', err),
@@ -696,27 +548,10 @@ export function syncProjectActivityWithAgents(): () => void {
   });
 }
 
-/** Load the saved state into the store once, if startup skipped it (new layout off). */
-export function ensureChromeStateLoaded(): void {
-  if (stateLoaded) return;
-  stateLoaded = true;
-  const saved = loadChromeState();
-  // A field already changed from its default in this session (by an action
-  // that didn't load first) keeps that change; every other field takes the
-  // saved value.
-  const current = useChromeStore.getState();
-  const changed = Object.fromEntries(
-    (Object.keys(DEFAULTS) as (keyof PersistedFields)[])
-      .filter((key) => JSON.stringify(current[key]) !== JSON.stringify(DEFAULTS[key]))
-      .map((key) => [key, current[key]]),
-  ) as Partial<PersistedFields>;
-  useChromeStore.setState({ ...saved, ...changed });
-}
-
 /**
  * Forget the fold state of agents that leave the agent store (deleted,
  * disposed, or gone from their project on reload), so stale ids don't pile up
- * in saved state. Started by both sidebars. Returns the unsubscribe.
+ * in saved state. Started by the sidebar. Returns the unsubscribe.
  */
 export function syncCollapsedAgentsWithAgents(): () => void {
   return useAgentStore.subscribe((state, prev) => {
@@ -733,7 +568,7 @@ export function syncCollapsedAgentsWithAgents(): () => void {
  * switch-agent-N, a popout, the plugin API, a spawn) ends the project scope, so
  * the header highlight and the scoped tabs move to that agent (spec §4.5). A
  * header selection clears the project's active agent, so this never undoes it.
- * Started by ChromeBody, so it only runs in the new shell. Returns the unsubscribe.
+ * Started by ChromeBody. Returns the unsubscribe.
  */
 export function syncProjectScopeWithActiveAgent(): () => void {
   return useAgentStore.subscribe((state, prev) => {

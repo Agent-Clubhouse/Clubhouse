@@ -36,7 +36,7 @@ import { QUOTA_STALE_MS, quotaRefetchDelaySeconds } from '../../shared/helper-ro
 import { CLAUDE_WORKING_WINDOW_NOTE } from '../../shared/context-window';
 import { describe, it, expect, beforeAll, afterAll, beforeEach, vi } from 'vitest';
 import { app } from 'electron';
-import { cleanupMessageFiles, storeMessageFile, isExpiredMessageFile, MESSAGE_FILE_RETENTION_MS, MESSAGE_FILE_RETENTION_DESCRIPTION } from './clubhouse-mcp/tools/message-file-store';
+import { cleanupMessageFiles, storeMessageFile, isExpiredMessageFile, MESSAGE_FILE_RETENTION_MS } from './clubhouse-mcp/tools/message-file-store';
 import fs from 'fs';
 import path from 'path';
 import os from 'os';
@@ -634,7 +634,6 @@ vi.mock('./annex-peers', () => ({
   peerNeedsPairing: (peer: { role?: string; tlsCertificateFingerprint?: string; tlsCertificatePem?: string; kind?: string }) =>
     !peer.role || !peer.tlsCertificateFingerprint || peer.kind === 'desktop' && !peer.tlsCertificatePem,
   removePeer: (fp: string) => { W.peers.delete(fp); },
-  removeAllPeers: () => { W.peers.clear(); },
   unlockPairing: () => {},
   assertPairingStoreWritable: () => {}, // Inert store boundary; real store failures have separate temp fixtures.
   assertSavedPairingCurrent: (expected: Record<string, unknown>) => {
@@ -652,7 +651,6 @@ vi.mock('./annex-event-bus', () => ({
   onPtyData: (l: (id: string, data: string, seq: number) => void) => { W.ptyData.push(l); return () => {}; },
   onPtyExit: (l: (id: string, code: number) => void) => { W.ptyExit.push(l); return () => {}; },
   onHookEvent: () => () => {},
-  onAgentSpawned: () => () => {},
   onGroupProjectChanged: () => () => {},
   onBulletinMessage: () => () => {},
   emitGroupProjectChanged: () => {},
@@ -1716,12 +1714,12 @@ describe('Annex mobile contract fixtures', { timeout: TEST_TIMEOUT_MS }, () => {
             const framed = opts.chunked ? Buffer.concat([Buffer.from(`${size.toString(16)}\r\n`), part, Buffer.from('\r\n')]) : part;
             if (!socket.write(framed)) { socket.once('drain', pump); return; }
           }
-          if (opts.chunked && sent >= stopAt && !socket.destroyed) socket.write('0\r\n\r\n');
+          if (opts.chunked && sent >= total && !socket.destroyed) socket.write('0\r\n\r\n');
         };
         socket.on('data', (data) => {
           sentAtAnswer ??= sent;
           raw += data.toString();
-          if (opts.closeOnAnswer) socket.destroy();
+          if (opts.closeOnAnswer && raw.endsWith('}')) socket.destroy();
         });
         socket.on('error', (err) => { socketError = err.message; });
         socket.on('close', () => resolve({ raw, sent, sentAtAnswer, socketError, closedBeforeAllSent: sent < stopAt }));
@@ -1790,9 +1788,9 @@ describe('Annex mobile contract fixtures', { timeout: TEST_TIMEOUT_MS }, () => {
       });
     });
     it('answers a chunked upload once it passes the limit, before it ends', async () => {
-      const result = await upload(LIMIT * 4, { chunked: true });
+      // The end is never sent, so an answer can only have come before it.
+      const result = await upload(LIMIT * 4, { chunked: true, stopAt: LIMIT * 2, closeOnAnswer: true });
       expect(parsed(result.raw)).toEqual(onTheWire());
-      expect(result.sentAtAnswer).toBeLessThan(LIMIT * 4);
     });
     it('answers an upload over the drain bound, then closes before taking all of it', async () => {
       const total = 64 * LIMIT;
@@ -3248,7 +3246,7 @@ describe('Annex mobile contract fixtures', { timeout: TEST_TIMEOUT_MS }, () => {
       expect(await desktop.readChatFilePreview('durable_chat', file)).toMatchObject({ text: 'retained delivery' });
       await cleanupMessageFiles(undefined, Date.now() + MESSAGE_FILE_RETENTION_MS + 1000);
       await expect(desktop.readChatFilePreview('durable_chat', file)).rejects.toMatchObject({
-        code: 'expired', message: expect.stringContaining(MESSAGE_FILE_RETENTION_DESCRIPTION),
+        code: 'expired', message: expect.stringContaining('30 days, subject to a 256 MiB delivery storage budget'),
       });
       const mobile = await exchange('GET', '/api/v1/mobile/agents/durable_chat/content?' + new URLSearchParams({ path: file }));
       expect(mobile.response).toEqual({ status: 404, body: { error: 'content_unavailable', code: 'expired' } });

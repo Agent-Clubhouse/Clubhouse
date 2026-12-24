@@ -3,8 +3,10 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { persist } from '../telemetry/persist';
 import { remoteManagementPrecondition } from './remote-management-authority';
-import { replaceFile } from '../util/atomic-file';
+import { replaceFile, syncRecoveryDirectory, tempPrefix } from '../util/atomic-file';
 import type { CommitPrecondition as SettingsCommitPrecondition } from '../util/atomic-file';
+import { fillBuffer, fillBufferSync } from '../util/fill-buffer';
+import { serialQueue } from '../util/serial-queue';
 export { replaceFile, replaceFileSync } from '../util/atomic-file';
 export type { AtomicReplacementOptions, CommitPrecondition as SettingsCommitPrecondition } from '../util/atomic-file';
 
@@ -153,12 +155,7 @@ async function boundedSettingsPeek(filename: string, maxBytes: number, admittedP
     const before = await handle.stat({ bigint: true });
     if (!before.isFile() || before.size > BigInt(maxBytes)) return 'unreadable';
     const bytes = Buffer.alloc(Number(before.size));
-    let read = 0;
-    while (read < bytes.length) {
-      const next = await handle.read(bytes, read, bytes.length - read, read);
-      if (!next.bytesRead) return 'unreadable';
-      read += next.bytesRead;
-    }
+    if (await fillBuffer(handle, bytes) !== bytes.length) return 'unreadable';
     if (!samePeekFile(before, await handle.stat({ bigint: true }))
       || !samePeekFile(before, await fs.promises.stat(file, { bigint: true }))) return 'unreadable';
     return decodePeek(bytes);
@@ -176,36 +173,13 @@ function boundedSettingsPeekSync(filename: string, maxBytes: number, admittedPat
     const before = fs.fstatSync(handle, { bigint: true });
     if (!before.isFile() || before.size > BigInt(maxBytes)) return 'unreadable';
     const bytes = Buffer.alloc(Number(before.size));
-    let read = 0;
-    while (read < bytes.length) {
-      const next = fs.readSync(handle, bytes, read, bytes.length - read, read);
-      if (!next) return 'unreadable';
-      read += next;
-    }
+    if (fillBufferSync(handle, bytes) !== bytes.length) return 'unreadable';
     if (!samePeekFile(before, fs.fstatSync(handle, { bigint: true }))
       || !samePeekFile(before, fs.statSync(file, { bigint: true }))) return 'unreadable';
     return decodePeek(bytes);
   } catch { return 'unreadable'; } // telemetry-exempt: caller reports uncertainty
   finally { fs.closeSync(handle); }
 }
-
-/** Persist the new directory entry where directory fsync is supported. */
-function syncRecoveryDirectory(dir: string): void {
-  if (process.platform === 'win32') return;
-  let handle: number | undefined;
-  try {
-    handle = fs.openSync(dir, 'r');
-    fs.fsyncSync(handle);
-  } catch (err) {
-    // telemetry-exempt: these filesystems do not implement directory fsync.
-    if (!['EINVAL', 'ENOTSUP', 'ENOSYS', 'EBADF'].includes((err as NodeJS.ErrnoException)?.code ?? '')) throw err;
-  } finally {
-    if (handle !== undefined) fs.closeSync(handle);
-  }
-}
-
-// Dot-prefixed siblings stay on the same filesystem and out of ordinary file listings.
-const tempPrefix = (filePath: string): string => path.join(path.dirname(filePath), `.${path.basename(filePath)}.tmp-`);
 
 const MAX_RECOVERY_COPIES = 100;
 
@@ -269,20 +243,26 @@ export function countLeftoverTempFiles(filePath: string): number {
   const dir = path.dirname(filePath);
   const base = escapeRegExp(path.basename(filePath));
   const generated = new RegExp(`^\\.${base}(?:\\.bak)?\\.tmp-([1-9]\\d*)-[1-9]\\d*$`);
+  let count = 0;
+  forEachLeftover(dir, (name) => generated.exec(name)?.[1], () => { count++; });
+  return count;
+}
+
+/** Visit each file in `dir` that another process made at least a day ago. `pidOf` reads the maker from a generated name. */
+function forEachLeftover(dir: string, pidOf: (name: string) => string | undefined, visit: (file: string) => void): void {
   let names: string[];
   try { names = fs.readdirSync(dir); }
-  catch { return 0; } // telemetry-exempt: nothing to count when the folder can't be listed
+  catch { return; } // telemetry-exempt: no leftovers to find when the folder can't be listed
   const oldest = Date.now() - LEFTOVER_TEMP_AGE_MS;
-  let count = 0;
   for (const name of names) {
-    const match = generated.exec(name);
-    if (!match || Number(match[1]) === process.pid) continue;
+    const pid = pidOf(name);
+    if (!pid || Number(pid) === process.pid) continue;
     try {
-      const stat = fs.lstatSync(path.join(dir, name));
-      if (stat.isFile() && stat.mtimeMs <= oldest) count++;
-    } catch { /* telemetry-exempt: a file that vanished mid-count is not a leftover */ }
+      const file = path.join(dir, name);
+      const stat = fs.lstatSync(file);
+      if (stat.isFile() && stat.mtimeMs <= oldest) visit(file);
+    } catch { /* telemetry-exempt: a file that vanished is no leftover, and one that can't be removed is harmless; the next launch tries again */ }
   }
-  return count;
 }
 
 /**
@@ -293,27 +273,10 @@ export function countLeftoverTempFiles(filePath: string): number {
 function sweepTempFiles(filePath: string): void {
   const dir = path.dirname(filePath);
   const prefixes = [path.basename(tempPrefix(filePath)), `${path.basename(filePath)}.tmp-`];
-  let names: string[];
-  try {
-    names = fs.readdirSync(dir);
-  } catch {
-    // telemetry-exempt: nothing to sweep when the folder can't be listed
-    return;
-  }
-  const oldest = Date.now() - 24 * 60 * 60 * 1000;
-  for (const name of names) {
+  forEachLeftover(dir, (name) => {
     const prefix = prefixes.find((candidate) => name.startsWith(candidate));
-    if (!prefix) continue;
-    const generated = /^([1-9]\d*)-([1-9]\d*)$/.exec(name.slice(prefix.length));
-    if (!generated || Number(generated[1]) === process.pid) continue;
-    try {
-      const stat = fs.lstatSync(path.join(dir, name));
-      if (!stat.isFile() || stat.mtimeMs > oldest) continue;
-      fs.rmSync(path.join(dir, name), { force: true });
-    } catch {
-      // telemetry-exempt: a leftover temp file is harmless; the next launch tries again
-    }
-  }
+    return prefix ? /^([1-9]\d*)-[1-9]\d*$/.exec(name.slice(prefix.length))?.[1] : undefined;
+  }, (file) => fs.rmSync(file, { force: true }));
 }
 
 export function createSettingsStore<T>(
@@ -362,7 +325,7 @@ export function createSettingsStore<T>(
   let needsRecoveryCopy = false;
   let pendingWrite: Promise<void> = Promise.resolve();
   // Serializes concurrent update() calls so each read sees the prior write's result.
-  let updateLock: Promise<unknown> = Promise.resolve();
+  let updateLock = serialQueue();
 
   function parseSettings(raw: string): T {
     const merged = {
@@ -519,7 +482,7 @@ export function createSettingsStore<T>(
     },
     updateStoredText(fn, precondition) {
       precondition = remoteManagementPrecondition(precondition);
-      const result = updateLock.catch(() => {}).then(async (): Promise<T> => {
+      return updateLock(async (): Promise<T> => {
         await pendingWrite.catch(() => {});
         if (precondition) { await precondition.prepare(); precondition.check(); }
         const before = auditSnapshot();
@@ -533,22 +496,18 @@ export function createSettingsStore<T>(
         if (text !== original && before !== undefined) await reportAudit(before, parsed);
         return cloneSettings(parsed);
       });
-      updateLock = result;
-      return result;
     },
     update(fn: (current: T) => T, precondition?: SettingsCommitPrecondition): Promise<T> {
       const logicalCommit = precondition?.logicalCommit;
       precondition = remoteManagementPrecondition(precondition);
       if (logicalCommit) precondition = { ...precondition!, logicalCommit };
-      const result = updateLock.catch(() => {}).then(async (): Promise<T> => {
+      return updateLock(async (): Promise<T> => {
         if (precondition) { await precondition.prepare(); precondition.check(); }
         const current = store.get();
         const updated = fn(current);
         if (options?.skipUnchangedUpdates && updated === current) return cloneSettings(current);
         return store.save(updated, precondition).then(() => cloneSettings(updated));
       });
-      updateLock = result;
-      return result;
     },
   };
 
@@ -558,7 +517,7 @@ export function createSettingsStore<T>(
     displaySnapshot = undefined;
     needsRecoveryCopy = false;
     pendingWrite = Promise.resolve();
-    updateLock = Promise.resolve();
+    updateLock = serialQueue();
   });
 
   return store;

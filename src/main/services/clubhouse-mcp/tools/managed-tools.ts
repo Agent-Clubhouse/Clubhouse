@@ -13,7 +13,6 @@ import { accessWithExecutionPolicy, hasExecutionPolicy, validateStoredExecutionP
  * delete_agent (#3182) deletes an agent with its helpers: every choice is an
  * argument and nothing opens a dialog; its grant asks first by default.
  */
-import { legacyDefaultsNotCopied } from '../../legacy-defaults';
 import { createHash, randomBytes } from 'crypto';
 import * as path from 'path';
 import { callGrantIsApproved, grantApprovalContext, registerGlobalTool } from '../tool-registry';
@@ -25,11 +24,11 @@ import * as agentConfig from '../../agent-config';
 import { withDispatcherCatalogWrites } from '../../asset-catalog/store';
 import { activationFor, managedAgents, restartManagedAgent, statusFor } from '../../managed-agents';
 import { applyManagedSettings, convertToManaged, createManagedAgent, prepareManagedAgentCreation, previewConvert } from '../../managed-agents/agents';
-import { withSwitchLock } from '../../managed-agents/auto-migrate';
+import { withSwitchLock } from '../../managed-agents/switch-lock';
 import { previewManagedSetup } from '../../managed-agents/delivery';
 import { discoverManagedAssets } from '../../managed-agents/discovery';
 import { prepareManagedAssetImport, type ManagedAssetImportRequest } from '../../managed-agents/imports';
-import { checkTemplateSettings, ManagedError, ManagedPartCreationError } from '../../managed-agents/service';
+import { applyPushedSettings, checkTemplateSettings, ManagedError, ManagedPartCreationError } from '../../managed-agents/service';
 import { withAgentActivity } from '../../agent-transition';
 import { resolveOrchestrator } from '../../agent-system';
 import { accessForNewAgent, agentAccess, getDefaultAccess, getPermissionMode } from '../../free-agent-settings';
@@ -50,8 +49,8 @@ import { canonicalHash } from '../../asset-catalog/canonical-hash';
 import { CLUBHOUSE_MCP_PART_ID, CLUBHOUSE_PART_ALWAYS_ON, isListed, managedPluginSelections, type ManagedPartSummary, type InertManagedPartSummary, type ManagedPartContent, type ManagedPartKind, type ManagedPluginSelection, type ManagedTemplateSettings } from '../../../../shared/managed-agents-types';
 import type { DurableAgentConfig, Project } from '../../../../shared/types';
 import { agentRegistry } from '../../agent-registry';
-import { capToHolder, checkSelfTarget, checkToolGrant } from '../grant-check';
-import { callApprovalVersion } from '../../grant-requests';
+import { capToHolder, checkSelfTarget, checkToolGrant, type GrantCheck } from '../grant-check';
+import { approvalCovers, callApprovalVersion, type ConsumedCallApproval } from '../../grant-requests';
 import { askFirst, describeCallsForAsk } from '../ask-first';
 import { REMOTE_MANAGEMENT_PROPERTIES } from '../../dispatcher-federation-policy';
 import { resolveArgTargets, resolvedAgentGrantTarget, type ArgTargets } from '../arg-targets';
@@ -254,21 +253,19 @@ function tool(name: string, grant: ToolGrant, description: string, properties: R
     } catch (err) {
       // telemetry-exempt: the error reaches the Dispatcher as the tool result
       if (err instanceof ArgError) return errorResult(err.message);
-      if (err instanceof ImportAgentReceiptError) return {
-        ...jsonResult({
-          status: 'partial', reason: err.reason, message: err.message, importId: err.importId, projectId: err.projectId,
-          id: err.config.id, name: err.config.name, agentCreated: true, agentStarted: false, connectedToDispatcher: 'not_confirmed',
-        }), isError: true,
-      };
-      if (err instanceof ImportError) return { ...jsonResult({ status: 'refused', reason: err.reason, message: err.message }), isError: true };
-      if (err instanceof ManagedPartCreationError) return { ...jsonResult({ status: 'partial', receipt: err.receipt, message: err.message, assigned: false, providerLoaded: 'not_confirmed' }), isError: true };
+      if (err instanceof ImportAgentReceiptError) return jsonResult({
+        status: 'partial', reason: err.reason, message: err.message, importId: err.importId, projectId: err.projectId,
+        id: err.config.id, name: err.config.name, agentCreated: true, agentStarted: false, connectedToDispatcher: 'not_confirmed',
+      }, true);
+      if (err instanceof ImportError) return jsonResult({ status: 'refused', reason: err.reason, message: err.message }, true);
+      if (err instanceof ManagedPartCreationError) return jsonResult({ status: 'partial', receipt: err.receipt, message: err.message, assigned: false, providerLoaded: 'not_confirmed' }, true);
       if (name === 'create_managed_agent' && args.importId !== undefined) {
         const reason = err instanceof ManagedError ? err.code : 'operation_failed';
         appLog('core:mcp', 'warn', 'Imported-agent choices could not be validated', { meta: { callerId, reason } });
-        return { ...jsonResult({
+        return jsonResult({
           status: 'refused', operation: 'agent_choices', reason,
           message: 'The separate imported-agent choices could not be validated. Check import status and template, CLI/model availability and access outside agent messages. Existing project/agent files are preserved; no creation or start is silently retried.',
-        }), isError: true };
+        }, true);
       }
       if (err instanceof ManagedError) return errorResult(`${err.code}: ${err.message}`);
       appLog('core:mcp', 'warn', `${name} failed`, { meta: { callerId, error: err instanceof Error ? err.message : String(err) } });
@@ -300,6 +297,32 @@ function checkConsumerExecutionPolicy(callerId: string, agent: DurableAgentConfi
   if (refused) throw new ArgError(refused);
 }
 
+/** Ask the user first when the grants say so: what they approved, if it was needed, or what to tell the agent instead of running. */
+async function allowedOrAsked(
+  callerId: string, tool: string, args: Record<string, unknown>, grants: ToolGrant, targets: ArgTargets, context: string,
+): Promise<{ asked?: McpToolResult; approval?: ConsumedCallApproval }> {
+  const check = checkToolGrant(callerId, grants, args, undefined, targets);
+  if (check.ok !== false) return {};
+  if (check.reason !== 'ask_first') return { asked: errorResult(check.message) };
+  const outcome = await askFirst(callerId, tool, args, check.asks, context);
+  return outcome.kind === 'asked' ? { asked: errorResult(outcome.text) } : { approval: outcome.approval };
+}
+
+/** Right before a write: a fresh refusal beats any approval, and only what the user approved covers Ask first. */
+function assertStillAllowed(fresh: GrantCheck, approval: ConsumedCallApproval | undefined, context: string): void {
+  if (fresh.ok === false && (fresh.reason !== 'ask_first' || !approval || !approvalCovers(approval, context, fresh.asks))) throw new ArgError(fresh.message);
+}
+
+/** Runs `work`, which reads projects, and returns the registry generation it saw. Throws when that changed meanwhile. */
+async function inOneProjectGeneration(work: () => Promise<void>): Promise<number> {
+  const before = projectStore.projectRegistryMutationState();
+  if (before.pending) throw new ArgError('The project registry is changing. Try again.');
+  await work();
+  const after = projectStore.projectRegistryMutationState();
+  if (after.pending || after.generation !== before.generation) throw new ArgError('The project changed during authorization. Try again.');
+  return after.generation;
+}
+
 /** Exact per-consumer approval, retained through each service write. A preview token is never approval. */
 async function authorizePushWrites(
   callerId: string, args: Record<string, unknown>, pinned: PinnedWriteTarget[],
@@ -312,24 +335,13 @@ async function authorizePushWrites(
   let targets = await targetMap(pinned);
   const context = grantApprovalContext(callerId, 'push_agent_template', args, PUSH_GRANTS, targets);
   const version = callApprovalVersion(callerId);
-  let approval: import('../../grant-requests').ConsumedCallApproval | undefined;
-  {
-    const initial = checkToolGrant(callerId, PUSH_GRANTS, args, undefined, targets);
-    if (initial.ok === false) {
-      if (initial.reason !== 'ask_first') return { asked: errorResult(initial.message) };
-      const outcome = await askFirst(callerId, 'push_agent_template', args, initial.asks, context);
-      if (outcome.kind === 'asked') return { asked: errorResult(outcome.text) };
-      approval = outcome.approval;
-    }
-  }
+  const allowed = await allowedOrAsked(callerId, 'push_agent_template', args, PUSH_GRANTS, targets, context);
+  if (allowed.asked) return { asked: allowed.asked };
+  const { approval } = allowed;
   const checkTemplateWrite = () => {
     if (callApprovalVersion(callerId) !== version) throw new ArgError('Permissions changed after authorization. Request approval again.');
     const libraryContext = grantApprovalContext(callerId, 'push_agent_template', args, PUSH_GRANTS, targets);
-    const fresh = checkToolGrant(callerId, PUSH_LIBRARY_GRANT, args);
-    if (fresh.ok === false && (fresh.reason !== 'ask_first' || !approval || approval.scope.context !== libraryContext
-      || !fresh.asks.every((ask) => approval!.scope.asks.some((allowed) => allowed.action === ask.action && allowed.where === ask.where)))) {
-      throw new ArgError(fresh.message);
-    }
+    assertStillAllowed(checkToolGrant(callerId, PUSH_LIBRARY_GRANT, args), approval, libraryContext);
   };
   return { checkTemplateWrite, guard: (projectPath, agentId, settings = {}) => {
     const original = pinned.find((row) => row.project.path === projectPath && row.config.id === agentId);
@@ -339,18 +351,15 @@ async function authorizePushWrites(
     const needsConnection = Object.keys(settings).length > 0;
     return {
       prepare: async () => {
-        const before = projectStore.projectRegistryMutationState();
-        if (before.pending) throw new ArgError('The project registry is changing. Try again.');
-        const current = await resolveFresh();
-        if (current.length !== pinned.length || current.some((row, i) => row.config.id !== pinned[i].config.id || row.project.path !== pinned[i].project.path)) {
-          throw new ArgError('A template consumer changed after authorization. Request approval again.');
-        }
-        for (const row of current) checkConsumerExecutionPolicy(callerId, row.config, settingsFor.get(JSON.stringify([row.project.path, row.config.id])) ?? {}, row.project.path);
-        prepared = current.find((row) => row.project.path === projectPath && row.config.id === agentId)!;
-        targets = await targetMap(current);
-        const after = projectStore.projectRegistryMutationState();
-        if (after.pending || after.generation !== before.generation) throw new ArgError('The project changed during authorization. Try again.');
-        generation = after.generation;
+        generation = await inOneProjectGeneration(async () => {
+          const current = await resolveFresh();
+          if (current.length !== pinned.length || current.some((row, i) => row.config.id !== pinned[i].config.id || row.project.path !== pinned[i].project.path)) {
+            throw new ArgError('A template consumer changed after authorization. Request approval again.');
+          }
+          for (const row of current) checkConsumerExecutionPolicy(callerId, row.config, settingsFor.get(JSON.stringify([row.project.path, row.config.id])) ?? {}, row.project.path);
+          prepared = current.find((row) => row.project.path === projectPath && row.config.id === agentId)!;
+          targets = await targetMap(current);
+        });
       },
       check: (agent) => {
         const registry = projectStore.projectRegistryMutationState();
@@ -367,11 +376,7 @@ async function authorizePushWrites(
           throw new ArgError('Template settings, including model and provider, require an existing connection. No settings were applied.');
         }
         checkConsumerExecutionPolicy(callerId, agent, settings, projectPath);
-        const fresh = checkToolGrant(callerId, PUSH_GRANTS, args, undefined, targets);
-        if (fresh.ok === false && (fresh.reason !== 'ask_first' || !approval
-          || !fresh.asks.every((ask) => approval!.scope.asks.some((allowed) => allowed.action === ask.action && allowed.where === ask.where)))) {
-          throw new ArgError(fresh.message);
-        }
+        assertStillAllowed(checkToolGrant(callerId, PUSH_GRANTS, args, undefined, targets), approval, context);
       },
     };
   } };
@@ -711,28 +716,19 @@ export function registerManagedTools(): void {
       let targets = await targetMap(pinned);
       const context = grantApprovalContext(callerId, 'set_agent_setup', args, SETUP_GRANT, targets);
       const approvalVersion = callApprovalVersion(callerId);
-      const check = checkToolGrant(callerId, SETUP_GRANT, args, undefined, targets);
-      let approval: import('../../grant-requests').ConsumedCallApproval | undefined;
-      if (check.ok === false) {
-        if (check.reason !== 'ask_first') return errorResult(check.message);
-        const outcome = await askFirst(callerId, 'set_agent_setup', args, check.asks, context);
-        if (outcome.kind === 'asked') return errorResult(outcome.text);
-        approval = outcome.approval;
-      }
+      const allowed = await allowedOrAsked(callerId, 'set_agent_setup', args, SETUP_GRANT, targets, context);
+      if (allowed.asked) return allowed.asked;
       let prepared = pinned;
       let projectGeneration = projectStore.projectRegistryMutationState().generation;
       const precondition: agentConfig.ManagedSetupCommitPrecondition = {
         prepare: async () => {
-          const before = projectStore.projectRegistryMutationState();
-          if (before.pending) throw new ArgError('The project registry is changing. Try again.');
-          prepared = await resolveTarget();
-          if (prepared.config.id !== pinned.config.id || prepared.project.path !== pinned.project.path) {
-            throw new ArgError('The setup target changed after authorization. Make a new call and request approval again.');
-          }
-          targets = await targetMap(prepared);
-          const after = projectStore.projectRegistryMutationState();
-          if (after.pending || after.generation !== before.generation) throw new ArgError('The project changed during authorization. Try again.');
-          projectGeneration = after.generation;
+          projectGeneration = await inOneProjectGeneration(async () => {
+            prepared = await resolveTarget();
+            if (prepared.config.id !== pinned.config.id || prepared.project.path !== pinned.project.path) {
+              throw new ArgError('The setup target changed after authorization. Make a new call and request approval again.');
+            }
+            targets = await targetMap(prepared);
+          });
         },
         check: (agent) => {
           const registry = projectStore.projectRegistryMutationState();
@@ -745,17 +741,12 @@ export function registerManagedTools(): void {
             throw new ArgError('The setup target or permissions changed after authorization. Request approval again.');
           }
           // Use the SAME declaration object that keys targets. An absent target
-          // is never permission to write, and a fresh refusal beats any approval.
+          // is never permission to write.
           const checkedTargets = targets.get(SETUP_GRANT);
           if (checkedTargets?.length !== 1 || checkedTargets[0].agentId !== pinned.config.id || checkedTargets[0].projectPath !== pinned.project.path) {
             throw new ArgError('The setup target is unavailable or changed.');
           }
-          const fresh = checkToolGrant(callerId, SETUP_GRANT, args, undefined, targets);
-          if (fresh.ok === false && (fresh.reason !== 'ask_first' || !approval
-            || approval.scope.context !== context
-            || !fresh.asks.every((ask) => approval!.scope.asks.some((allowed) => allowed.action === ask.action && allowed.where === ask.where)))) {
-            throw new ArgError(fresh.message);
-          }
+          assertStillAllowed(checkToolGrant(callerId, SETUP_GRANT, args, undefined, targets), allowed.approval, context);
         },
       };
       const current = await svc().getSetup(pinned.project.path, pinned.config.id);
@@ -780,7 +771,7 @@ export function registerManagedTools(): void {
           note: 'These parts are made for this agent only. Ask the user, then call again with the same arguments and this confirm token.' });
       }
       redeemConfirm(callerId, given, digest);
-      // One switch of an agent at a time, with the automatic one (D59): the second finds it managed.
+      // One switch of an agent at a time: the second finds it managed.
       const setup = await withSwitchLock(t.agentId, () => asDispatcher(callerId, () => convertToManaged(t.project.path, t.agentId, { keep: true })));
       return jsonResult({ status: 'switched', agent: t.agentName, setup: { blocks: setup.blocks, skills: setup.skills, mcps: setup.mcps },
         note: 'It gets this setup at its next start. To give it more parts, use set_agent_setup; restart_agent applies them to a running session.' });
@@ -933,20 +924,9 @@ export function registerManagedTools(): void {
           settingsFor.set(JSON.stringify([target.projectPath, agent.id]), settings);
         },
       }));
-      let applied = 0;
-      const settled: Array<{ projectPath: string; agentId: string }> = [];
-      for (const r of results) {
-        if (r.failed) { failed.push({ agentId: r.agentId, message: r.failed }); continue; }
-        if (!r.changed) continue;
-        try {
-          await asDispatcher(callerId, () => applyManagedSettings(r.projectPath, r.agentId, r.settings, undefined, authorization.guard(r.projectPath, r.agentId, r.settings)));
-          applied++;
-          if (Object.keys(r.settings).length > 0) settled.push({ projectPath: r.projectPath, agentId: r.agentId });
-        } catch (err) {
-          // telemetry-exempt: reported to the Dispatcher per agent in the result
-          failed.push({ agentId: r.agentId, message: err instanceof Error ? err.message : String(err) });
-        }
-      }
+      const { failed: notApplied, settled, applied } = await applyPushedSettings(results, (r) =>
+        asDispatcher(callerId, () => applyManagedSettings(r.projectPath, r.agentId, r.settings, undefined, authorization.guard(r.projectPath, r.agentId, r.settings))));
+      failed.push(...notApplied);
       await asDispatcher(callerId, () => svc().settleTemplatePush(id, settled));
       const skipped = results.filter((r) => !r.failed && !r.changed).map((r) => r.agentId);
       return jsonResult({ status: 'pushed', applied, ...(skipped.length > 0 && { skipped }), failed,
@@ -1044,8 +1024,6 @@ export function registerManagedTools(): void {
       };
       // Templates and orchestration defaults cannot implicitly bootstrap a connection.
       input.settings = { ...input.settings, orchestration: { ...input.settings?.orchestration, connectToDispatcher: false } };
-      // A plain agent made here gets none of the project's legacy defaults (#3245): say so.
-      const legacy = plain ? await legacyDefaultsNotCopied(project.path) : undefined;
       if (importId) {
         const creationCall = callKey(callerId, 'create_managed_agent', { ...args, project: project.path }).split('\0');
         const creationKey = creationCall[creationCall.length - 1];
@@ -1115,8 +1093,7 @@ export function registerManagedTools(): void {
           });
       }
       return createDispatcherManagedAgent(callerId, args, project, CREATE_GRANTS,
-        () => asDispatcher(callerId, () => createManagedAgent(project.path, input, checkAccess, undefined, { capGrants })),
-        legacy ? { legacyDefaults: legacy, note: 'This project has legacy agent defaults. They weren\'t copied into the new agent; the user can copy them from the project\'s settings.' } : {});
+        () => asDispatcher(callerId, () => createManagedAgent(project.path, input, checkAccess, undefined, { capGrants })));
     });
 
   tool('restart_agent', RESTART_GRANTS,
@@ -1241,7 +1218,7 @@ export function registerManagedTools(): void {
       appLog('core:mcp', 'info', result.ok ? 'delete_agent deleted an agent' : 'delete_agent refused', {
         meta: { callerId, agentId: t.agentId, worktree, helpers, force, ok: result.ok },
       });
-      return result.ok ? jsonResult(deletedFacts(t.agentName, worktree, result)) : { ...jsonResult(refusalFacts(t.agentName, result)), isError: true };
+      return result.ok ? jsonResult(deletedFacts(t.agentName, worktree, result)) : jsonResult(refusalFacts(t.agentName, result), true);
     });
 }
 

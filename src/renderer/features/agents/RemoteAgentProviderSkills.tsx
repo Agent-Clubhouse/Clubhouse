@@ -1,7 +1,7 @@
 import { useLayoutEffect, useRef, useState } from 'react';
 import { Button } from '../../components/Button';
 import { AGENT_PROVIDER_SKILLS, isAgentProviderSkillsInventory, type AgentProviderSkillsAdmission, type AgentProviderSkillsAgent, type AgentProviderSkillsInventory, type AgentProviderSkillsReceipt, type AgentProviderSkillsTarget, type LocalAgentProviderSkillsView } from '../../../shared/remote-agent-provider-skills';
-import { RemoteFileField, useRemoteAgentScope, type RemoteAgentEditorProps, type RemoteDraftProps, type RemoteDraftSource, type RemoteFileFieldProps, type RemoteFileKind, type RemoteFilePort } from './RemoteFileEditor';
+import { annexPort, remoteAgentEditor, RemoteFileField, type RemoteDraftProps, type RemoteDraftSource, type RemoteFileFieldProps, type RemoteFileKind, type RemoteFilePort } from './RemoteFileEditor';
 import { RemoteTextDraft } from './RemoteTextDraft';
 
 export type RemoteProviderSkillsSource = RemoteDraftSource;
@@ -11,12 +11,7 @@ export function RemoteAgentProviderSkillsDraft(props: RemoteDraftProps<RemotePro
 
 export type AgentProviderSkillsPort = RemoteFilePort<AgentProviderSkillsTarget, LocalAgentProviderSkillsView, AgentProviderSkillsAdmission, AgentProviderSkillsReceipt>;
 const skills: RemoteFileKind<AgentProviderSkillsTarget, LocalAgentProviderSkillsView, AgentProviderSkillsAdmission, AgentProviderSkillsReceipt> = {
-  port: {
-    read: (host, target) => window.clubhouse.annexClient.agentProviderSkillsRead(host, target),
-    review: (host, change) => window.clubhouse.annexClient.agentProviderSkillsReview(host, change),
-    submit: (host, target, admission) => window.clubhouse.annexClient.agentProviderSkillsSubmit(host, target, admission),
-    status: (host, target, operation) => window.clubhouse.annexClient.agentProviderSkillsOutcome(host, target, operation),
-  },
+  port: annexPort('agentProviderSkills'),
   noun: 'skills', title: 'Skill file on the host', differ: 'differ',
   reading: 'Reading complete skills from the host…',
   unavailable: 'Complete skills are unavailable for this host or agent. Only existing files owned by ordinary agents can be edited here.',
@@ -67,7 +62,4 @@ export function ProviderSkillsInventoryField({ host, target, generation, connect
     <Button kind="quiet" disabled={!connected || disabled || dirty || busy} onClick={() => { if (live()) setRefresh(value => value + 1); }}>Read host skills again</Button>
   </section>;
 }
-export function RemoteAgentProviderSkills({ agent, ...page }: RemoteAgentEditorProps) {
-  const scope = useRemoteAgentScope(agent);
-  return scope ? <ProviderSkillsInventoryField {...scope} {...page} /> : null;
-}
+export const RemoteAgentProviderSkills = remoteAgentEditor(ProviderSkillsInventoryField);
