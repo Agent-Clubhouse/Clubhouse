@@ -26,6 +26,15 @@ const STORE_FILES = new Set([
   'services/group-project-write-receipts.ts',
 ]);
 
+/** The only store access one file outside them has. Anything else there fails like in any other file. */
+const ALLOWED = new Map([
+  // Makes its changes through the host, saves the group's stores before it records a write's answer, and keeps those answers.
+  ['services/group-project-remote-writes.ts', [
+    'this.host.deleteMessage(', 'this.host.deleteTopic(', 'this.host.setTopicProtected(',
+    'getBulletinBoard(item.groupProjectId).flush()', 'groupProjectRegistry.flush()', "from './group-project-write-receipts'",
+  ]],
+]);
+
 function sourceFiles(dir: string): string[] {
   return fs.readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
     const full = path.join(dir, entry.name);
@@ -59,7 +68,7 @@ const RULES: Array<{ name: string; applies: (text: string) => boolean; pattern: 
   {
     name: 'store module import',
     applies: () => true,
-    pattern: /from\s+['"][./]*(?:services\/)?group-project-(membership-file|json-file|paths|write-receipts)['"]/,
+    pattern: /from\s+['"][./]*(?:services\/)?group-project-(membership-file|json-file|paths|write-receipts|remote-writes)['"]/,
   },
   {
     name: 'file write under group-projects/',
@@ -79,7 +88,7 @@ describe('group project reads and writes go through the host (#3356)', () => {
   it('has no direct writes outside the host service', () => {
     const violations: string[] = [];
     for (const file of files) {
-      const text = fs.readFileSync(file, 'utf-8');
+      const text = (ALLOWED.get(rel(file)) ?? []).reduce((rest, allowed) => rest.replaceAll(allowed, ''), fs.readFileSync(file, 'utf-8'));
       for (const rule of RULES) {
         if (!rule.applies(text)) continue;
         text.split('\n').forEach((line, i) => {
