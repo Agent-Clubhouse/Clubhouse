@@ -1,29 +1,25 @@
 import { captureIconCleanup } from './icon-cleanup';
 import { assertRemoteManagementAuthority } from './remote-management-authority';
 import type { SettingsCommitPrecondition } from './settings-store';
-import { validateExecutionPolicy } from '../../shared/execution-policy';
-import { validateDurableAgentAutoRouting } from '../../shared/agent-auto-routing';
 import { noteProviderSelection, withAgentActivity } from './agent-transition';
 import * as path from 'path';
 import { app } from 'electron';
 import { DurableAgentConfig, DurableConfigUpdates, OrchestratorId, SessionInfo, DeleteResult, HelperCascadeResult, HelperDeleteChoice, HelperDisposeBlock, HelperDisposeChecks, HelperHandoff, HelperHandoffHow, HELPER_HANDOFF_HOWS } from '../../shared/types';
 import type { DurableWorktreeOptions } from '../../shared/types';
 import { type DurableConfigPersistence, type DurableConfigUpdateResult } from '../../shared/durable-config-result';
-import { isDisposedAgent, isEffortValue, parentLinkError } from '../../shared/agent-helpers';
+import { isDisposedAgent, parentLinkError } from '../../shared/agent-helpers';
 import { appLog } from './log-service';
 import { logFailure } from './log-failure';
-import { agentAccess, getPermissionMode } from './free-agent-settings';
-import { accessForLegacyToggle, isAccessLevel, legacyFreeAgentMode, type AccessLevel } from '../../shared/agent-access';
+import { type AccessLevel } from '../../shared/agent-access';
 import { resolveOrchestrator } from './agent-system';
 import type { HelperContextStatus, HelperRouting } from '../../shared/helper-routing';
 import { auditChanges, type AuditKeyFormat } from './settings-audit';
 import { contextWindowCheck } from './context-window';
 import { pathExists } from './fs-utils';
-import { normalizeIdleSleep } from '../../shared/idle-sleep';
 import type { ScribeRun } from '../../shared/scribe';
 import { setAgentIdleSleep } from './chat-idle-settings';
 import { validateAgentGitName } from '../../shared/agent-name';
-import { helperRequestedAccessFor, type HelperRequestedAccess, type OrchestrationPolicyConfig } from '../../shared/orchestration-policy';
+import { type HelperRequestedAccess, type OrchestrationPolicyConfig } from '../../shared/orchestration-policy';
 import { witnessWorktree, type WorktreeWitness } from './clubhouse-delivered-files';
 import { branchesDisposedWith, hasWorkAtRisk, LANDING_COMMIT_PATTERN, removeScratchWorktrees, SHA_PATTERN, workLostWith } from './agent-loss-checks';
 import { CLUBHOUSE_MCP_PART_ID, managedPluginSelections, type ManagedAgentSetup } from '../../shared/managed-agents-types';
@@ -59,7 +55,6 @@ import {
   readAgents,
   readAgentsEntry,
   setCreationRecovery,
-  validatingField,
   writeAgents,
 } from './agent-config-store';
 import { getDurableConfig, peekDurableConfigs, peekDurableConfigsComplete } from './agent-config-queries';
@@ -70,6 +65,8 @@ import {
   isDurableCreationActive, recoverInterruptedCreations, stopDurableCreation, writeCreationMutation,
 } from './agent-durable-creation';
 import { assertNotReviewed, prepareSaveAsPatch, savePatchFailure } from './agent-patch-delete';
+import { applyIdentity, applyUpdates, assertValidUpdates, type ContextWindowPreflight, type DurableSettingsIdentityPatch, forgetCliState, setOrDrop } from './agent-record-update';
+export type { DurableSettingsIdentityPatch } from './agent-record-update';
 export { resolveAgentWorktreePath, branchFromProblem } from './agent-worktree-plan';
 export { projectKey, isSameProject } from './agent-ids';
 export { readAgentIconData, agentIconFilePath, writeAgentIconFile } from './agent-icon-files';
@@ -99,14 +96,6 @@ export { captureSavePatchPreview, prepareSaveAsPatch, withSavePatchPreview } fro
 export { AgentNotFoundError, ManagedAgentClubhouseFeaturesError };
 
 setCreationRecovery(recoverInterruptedCreations);
-
-/** What the catalog said about a saved context choice, checked before an update touches the agent. */
-interface ContextWindowPreflight {
-  /** The project's CLI, for an agent with none of its own. */
-  projectCli?: string;
-  /** A kept choice the update's model doesn't offer. */
-  refused?: { value: string; message: string };
-}
 
 /**
  * Checks a context choice against the CLI and model the update ends with
@@ -195,38 +184,6 @@ function pickAudited(agent: DurableAgentConfig, catalog: Readonly<Record<string,
   return Object.fromEntries(Object.keys(catalog).map((key) => [key, record[key]]));
 }
 
-/** Main-only non-image identity patch for one guarded mixed settings acceptance. */
-export interface DurableSettingsIdentityPatch { name?: string; color?: string; emoji?: string | null }
-
-/** Set an optional field, or drop it when there is nothing to keep. */
-function setOrDrop<K extends keyof DurableAgentConfig>(agent: DurableAgentConfig, key: K, value: DurableAgentConfig[K] | null | false | ''): void {
-  if (value) Object.assign(agent, { [key]: value });
-  else Reflect.deleteProperty(agent, key);
-}
-
-/** An emoji and an image icon are mutually exclusive, so an emoji drops the image. */
-function applyIdentity(agent: DurableAgentConfig, identity: DurableSettingsIdentityPatch): void {
-  if (identity.name !== undefined) agent.name = identity.name;
-  if (identity.color !== undefined) agent.color = identity.color;
-  if (identity.emoji === undefined) return;
-  setOrDrop(agent, 'emoji', identity.emoji);
-  if (identity.emoji) delete agent.icon;
-}
-
-/** Another CLI can't resume this one's session or use its context choice (#2593). `previous` is where the saved sessions came from. */
-function forgetCliState(agent: DurableAgentConfig, previous: OrchestratorId | undefined, keepContextWindow = false): void {
-  delete agent.lastSessionId;
-  delete agent.providerTransition;
-  if (agent.contextWindow && !keepContextWindow) {
-    agent.contextWindowNotice = 'Cleared the saved context choice, because it was for another CLI.';
-    delete agent.contextWindow;
-  }
-  // Older entries don't say whose they are; after this, nothing else can tell.
-  if (previous) {
-    for (const session of agent.sessionHistory ?? []) session.orchestrator ??= previous;
-  }
-}
-
 async function updateDurableConfigInner(
   projectPath: string,
   agentId: string,
@@ -238,13 +195,7 @@ async function updateDurableConfigInner(
   identity?: DurableSettingsIdentityPatch,
   writePrecondition?: AgentConfigWritePrecondition,
 ): Promise<DurableConfigPersistence> {
-  // Checked before anything changes, so a bad value never half-applies.
-  // Each refusal names its field, for the typed result (#5335).
-  validatingField('sandbox', () => validateExecutionPolicy({ sandbox: updates.sandbox }));
-  validatingField('approvalPolicy', () => validateExecutionPolicy({ approvalPolicy: updates.approvalPolicy }));
-  if (updates.autoRouting !== undefined && updates.autoRouting !== null) {
-    validatingField('autoRouting', () => validateDurableAgentAutoRouting(updates.autoRouting));
-  }
+  assertValidUpdates(updates);
   if (identity !== undefined && (!precondition || !identity || Array.isArray(identity)
     || Object.keys(identity).some(key => !['name', 'color', 'emoji'].includes(key))
     || identity.name !== undefined && typeof identity.name !== 'string'
@@ -252,13 +203,6 @@ async function updateDurableConfigInner(
     || identity.emoji !== undefined && identity.emoji !== null && typeof identity.emoji !== 'string')) throw new DurableConfigValidationError('identity', 'Invalid guarded identity patch');
   if (onPersisted && (!beforeCommit || updates.orchestrator === undefined)) throw new Error('A persistence receipt requires a guided durable commit');
   if (updates.providerTransition !== undefined && !beforeCommit) throw new DurableConfigValidationError('providerTransition', 'providerTransition requires a guided commit');
-  if (updates.effort !== undefined && updates.effort !== null && !isEffortValue(updates.effort)) {
-    throw new DurableConfigValidationError('effort', 'effort must be an effort level such as low, medium or high');
-  }
-  if (updates.helperTemplateId !== undefined && updates.helperTemplateId !== null
-    && (typeof updates.helperTemplateId !== 'string' || updates.helperTemplateId.length > 128)) {
-    throw new DurableConfigValidationError('helperTemplateId', 'helperTemplateId must be a template id');
-  }
   if ('lastSessionId' in updates) await getDurableConfig(projectPath, agentId, { forLaunch: true });
   const preflight = await preflightContextWindow(projectPath, agentId, updates);
   // Guarded template writes prepare before reading the mutable cache snapshot.
@@ -305,105 +249,7 @@ async function updateDurableConfigInner(
   // Same synchronous acceptance as the config axes, after the original-record check.
   if (identity) applyIdentity(agent, identity);
   if (identity?.emoji) writtenFields.add('icon');
-  if (updates.quickAgentDefaults !== undefined) {
-    agent.quickAgentDefaults = updates.quickAgentDefaults;
-  }
-  if (updates.orchestrator !== undefined) {
-    // No CLI of its own means the project's, which is what its sessions came from.
-    const previous = agent.orchestrator || preflight.projectCli;
-    if (updates.orchestrator !== previous) {
-      for (const key of ['lastSessionId', 'providerTransition', 'effort', 'routing']) writtenFields.add(key);
-      if (updates.model === undefined) writtenFields.add('model');
-      // Every setting path comes through here: full settings, the card, the phone.
-      forgetCliState(agent, previous, updates.contextWindow !== undefined);
-      if (updates.providerMove === undefined) {
-        writtenFields.add('providerMove');
-        delete agent.providerMove;
-      }
-      if (updates.model === undefined) delete agent.model;
-      // A value only means something to the CLI it was chosen for.
-      if (updates.contextWindow === undefined) {
-        // A CLI change owns the cleared choice even if an older pending writer already cleared it.
-        writtenFields.add('contextWindow'); writtenFields.add('contextWindowNotice');
-      }
-      delete agent.effort;
-      delete agent.routing;
-    }
-    agent.orchestrator = updates.orchestrator;
-  }
-  for (const key of ['providerTransition', 'providerMove', 'autoRouting', 'lastAutoSwitch'] as const) {
-    if (updates[key] === null) delete agent[key];
-    else if (updates[key] !== undefined) Object.assign(agent, { [key]: structuredClone(updates[key]) });
-  }
-  if (updates.model !== undefined) {
-    const modelBefore = agent.model;
-    setOrDrop(agent, 'model', updates.model !== 'default' && updates.model);
-    // A level was checked against the old model (#2671).
-    if (agent.model !== modelBefore) {
-      writtenFields.add('effort'); writtenFields.add('routing');
-      delete agent.effort;
-      delete agent.routing;
-    }
-  }
-  if (updates.contextWindow === null) {
-    writtenFields.add('contextWindowNotice');
-    delete agent.contextWindow;
-    delete agent.contextWindowNotice;
-  } else if (updates.contextWindow !== undefined) {
-    writtenFields.add('contextWindowNotice');
-    agent.contextWindow = updates.contextWindow;
-    delete agent.contextWindowNotice;
-  } else if (preflight.refused && agent.contextWindow === preflight.refused.value) {
-    writtenFields.add('contextWindow'); writtenFields.add('contextWindowNotice');
-    delete agent.contextWindow;
-    agent.contextWindowNotice = preflight.refused.message;
-  }
-  // Access (#2761): the level is saved, and the legacy flag is written beside it.
-  // A legacy on/off alone (an older phone) moves to the nearest level.
-  if (updates.access !== undefined || updates.freeAgentMode !== undefined) {
-    const current = agentAccess(agent, projectPath);
-    const level = isAccessLevel(updates.access)
-      ? updates.access
-      : accessForLegacyToggle(current, updates.freeAgentMode === true, getPermissionMode(projectPath));
-    // A legacy on/off that changes nothing leaves an agent saved before #2761 as it was,
-    // so its setup fingerprint and its launch stay exactly as before.
-    if (isAccessLevel(updates.access) || agent.access !== undefined || level !== current) {
-      writtenFields.add('access'); writtenFields.add('freeAgentMode');
-      agent.access = level;
-      setOrDrop(agent, 'freeAgentMode', legacyFreeAgentMode(level));
-      // A person editing a helper's Access makes it the canonical ceiling for future
-      // wakes and Auto reroutes, replacing any stale start_helper requestedAccess (#5260).
-      if (agent.parentAgentId) {
-        writtenFields.add('requestedAccess');
-        agent.requestedAccess = helperRequestedAccessFor(level);
-      }
-    }
-  }
-  // The effort comes after the CLI and model, which clear it: a level set with a new model is for that model.
-  for (const key of ['effort', 'sandbox', 'approvalPolicy'] as const) {
-    if (updates[key] === null) delete agent[key];
-    else if (updates[key] !== undefined) Object.assign(agent, { [key]: updates[key] });
-  }
-  for (const key of ['helperTemplateId', 'lastSleep', 'mission', 'buildCommand', 'testCommand', 'lintCommand', 'sourceControlProvider'] as const) {
-    if (updates[key]) Object.assign(agent, { [key]: updates[key] });
-    else if (updates[key] !== undefined) delete agent[key];
-  }
-  // A quarantined session (#3240) is never the resume id again.
-  if (updates.lastSessionId !== undefined && !(updates.lastSessionId && agent.quarantinedSessionIds?.includes(updates.lastSessionId))) {
-    setOrDrop(agent, 'lastSessionId', updates.lastSessionId);
-  }
-  if (updates.mcpIds !== undefined) setOrDrop(agent, 'mcpIds', !!updates.mcpIds?.length && updates.mcpIds);
-  if (updates.mcpConfigs !== undefined) {
-    setOrDrop(agent, 'mcpConfigs', Object.keys(updates.mcpConfigs ?? {}).length > 0 && updates.mcpConfigs);
-  }
-  if (updates.runtimeMode !== undefined) {
-    setOrDrop(agent, 'runtimeMode', (updates.runtimeMode === 'chat' || updates.runtimeMode === 'terminal') && updates.runtimeMode);
-  }
-  if (updates.idleSleep !== undefined) {
-    const idleSleep = normalizeIdleSleep(updates.idleSleep);
-    if (idleSleep === 'inherit') delete agent.idleSleep;
-    else agent.idleSleep = idleSleep;
-  }
+  applyUpdates(agent, updates, { projectPath, preflight, writtenFields });
   // The policy service has validated this patch. Commit it with the native
   // settings after the same fresh-record authorization check, in one mutation.
   if (orchestration) {
