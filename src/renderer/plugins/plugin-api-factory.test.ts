@@ -367,8 +367,11 @@ describe('plugin-api-factory', () => {
     it('adds each command to the subscriptions of its context', () => {
       const ctx = makeCtx();
       const { commands } = createPluginAPI(ctx, undefined, allPermsManifest);
+      // Creating the API already subscribed to the plugin's settings.
+      const before = [...ctx.subscriptions];
       const added = [commands.register('one', vi.fn()), commands.registerWithHotkey('two', 'Two', vi.fn(), 'Meta+Shift+8')];
-      expect(ctx.subscriptions).toEqual(added);
+      expect(before).toHaveLength(1);
+      expect(ctx.subscriptions).toEqual([...before, ...added]);
 
       for (const each of added) each.dispose();
       expect(pluginCommandRegistry.has('test-plugin:one')).toBe(false);

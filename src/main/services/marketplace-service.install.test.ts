@@ -360,7 +360,7 @@ describe('installPlugin (real filesystem)', () => {
         }
       });
 
-      it.each([
+      it.each<[string, { permissions?: string[]; api?: number }]>([
         ['permissions', { permissions: ['storage', 'logging'] }],
         ['API version', { api: 0.8 }],
       ])('refuses a release whose listed %s changed after it was shown', async (_label, change) => {

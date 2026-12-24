@@ -5,6 +5,7 @@ import { validateBuiltinPlugin } from '../builtin-plugin-testing';
 import { manifest } from './manifest';
 import * as canvasModule from './main';
 import { createMockContext, createMockAPI } from '../../testing';
+import { createCommandsAPI } from '../../plugin-api-ui';
 import { useUIStore } from '../../../stores/uiStore';
 import * as logger from '../../renderer-logger';
 import * as agentCardQueue from './agent-card-queue';
@@ -65,6 +66,8 @@ describe('canvas main', () => {
   it('activate pushes disposables to ctx.subscriptions (app scope)', () => {
     const ctx = createMockContext({ pluginId: 'canvas', scope: 'dual' });
     const api = createMockAPI({
+      // The real ones: registering a command adds it to the subscriptions.
+      commands: createCommandsAPI(ctx),
       context: { mode: 'app', projectId: undefined, projectPath: undefined },
     });
 
@@ -74,6 +77,7 @@ describe('canvas main', () => {
     expect(ctx.subscriptions).toHaveLength(8);
     for (const sub of ctx.subscriptions) {
       expect(typeof sub.dispose).toBe('function');
+      sub.dispose();
     }
   });
 
