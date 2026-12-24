@@ -24,3 +24,8 @@ export function pickFields<T extends object, K extends keyof T>(from: T, names: 
 export function pickTruthy<T extends object, K extends keyof T>(from: T, names: readonly K[]): { [P in K]?: NonNullable<T[P]> } {
   return Object.fromEntries(names.filter((name) => from[name]).map((name) => [name, from[name]])) as { [P in K]?: NonNullable<T[P]> };
 }
+
+/** `obj` without its undefined-valued keys. */
+export function definedFields<T extends object>(obj: T): Partial<T> {
+  return Object.fromEntries(Object.entries(obj).filter(([, v]) => v !== undefined)) as Partial<T>;
+}

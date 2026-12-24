@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { errorText } from './error-text';
-import { isPlainRecord, isRecord } from './records';
+import { definedFields, isPlainRecord, isRecord } from './records';
 
 class Card { id = 1; }
 
@@ -31,4 +31,8 @@ describe('errorText', () => {
   ])('%s', (thrown, text) => {
     expect(errorText(thrown)).toBe(text);
   });
+});
+
+it('definedFields leaves out only what is undefined', () => {
+  expect(Object.entries(definedFields({ a: undefined, b: null, c: 0, d: '', e: false }))).toEqual([['b', null], ['c', 0], ['d', ''], ['e', false]]);
 });

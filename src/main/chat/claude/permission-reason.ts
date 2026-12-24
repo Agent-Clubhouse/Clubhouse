@@ -7,7 +7,7 @@
  * checks ask even in bypassPermissions (Full access), for example its
  * dangerous-removal check on a shell command it could not parse with
  * certainty. Clubhouse shows the reason and never allows anything from it; an
- * unattended helper's ask is denied with it (chat-runtime.ts).
+ * unattended helper's ask is denied with it (chat-asks.ts).
  */
 
 import type { ChatEventDataMap, PermissionReason } from '../../../shared/chat';
