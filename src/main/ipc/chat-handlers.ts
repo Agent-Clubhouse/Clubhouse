@@ -7,7 +7,7 @@ import { AgentStoppingError } from '../services/agent-runtime/agent-stopping';
  */
 import { retryAgentHandshake } from '../services/agent-runtime/handshake-retry';
 import * as fsp from 'fs/promises';
-import { app, clipboard, ClipboardItem, ipcMain, nativeImage, net, shell, type IpcMainInvokeEvent } from 'electron';
+import { app, clipboard, ClipboardItem, ipcMain, nativeImage, shell, type IpcMainInvokeEvent } from 'electron';
 import { IPC } from '../../shared/ipc-channels';
 import type { ChatQuestionAnswers, ChatRuntimeSettings, ContentBlock, MessageDelivery, PermissionLevel, PermissionResponseExtras } from '../../shared/chat';
 import { CHAT_ATTACHMENTS_MAX, CHAT_FILE_MAX_BYTES, CHAT_IMAGE_MAX_BYTES, PERMISSION_LEVELS, RICH_CHAT_CONTENT_FLAG, isMediaRef } from '../../shared/chat';
@@ -23,6 +23,7 @@ import { assertHumanWindow, handle, handleNoArgs, handleWithEvent } from './hand
 import { remoteRunTarget } from './remote-refs';
 import { resolveAttachments, sniffImage, stageAttachmentData, stageAttachmentPath } from '../services/agent-runtime/chat-attachments';
 import { fetchRemoteImage, mediaFilePath, readMedia } from '../services/agent-runtime/chat-media';
+import { electronImageFetch } from '../services/agent-runtime/electron-image-fetch';
 import { importChatImage, MAX_STAT_PATHS, readChatFilePreview, resolveChatFile, resolveChatLink, statChatPaths } from '../services/agent-runtime/chat-files';
 import { isGraduatedFeatureOn } from '../services/experimental-settings';
 import { isDispatcherChatLockedByVoice, VOICE_CALL_ACTIVE_MESSAGE } from '../services/voice/voice-busy';
@@ -74,44 +75,6 @@ function assertTopFrameOfAppWindow(event: IpcMainInvokeEvent, message = 'Attachm
 function assertRichMedia(event: IpcMainInvokeEvent): void {
   if (!isGraduatedFeatureOn(RICH_CHAT_CONTENT_FLAG)) throw new Error('Rich chat content is off');
   assertTopFrameOfAppWindow(event, 'Chat images can only be opened from a Clubhouse window');
-}
-
-/**
- * A fetch for click-to-load images over Electron's net (system proxy, no
- * cookies), with redirects handed back as 3xx responses so fetchRemoteImage
- * checks every hop before following it.
- */
-function electronImageFetch(url: string, init: RequestInit): Promise<Response> {
-  return new Promise((resolve, reject) => {
-    const request = net.request({ url, method: 'GET', redirect: 'manual', credentials: 'omit', useSessionCookies: false });
-    request.setHeader('Accept', 'image/*');
-    const signal = init.signal;
-    const onAbort = () => { request.abort(); reject(new Error('The image took too long to load')); };
-    if (signal?.aborted) { onAbort(); return; }
-    signal?.addEventListener('abort', onAbort, { once: true });
-    request.on('redirect', (statusCode, _method, redirectUrl) => {
-      request.abort();
-      signal?.removeEventListener('abort', onAbort);
-      resolve(new Response(null, { status: statusCode, headers: { location: redirectUrl } }));
-    });
-    request.on('response', (response) => {
-      const headers = new Headers();
-      for (const [key, value] of Object.entries(response.headers)) headers.set(key, Array.isArray(value) ? value.join(', ') : String(value));
-      const body = new ReadableStream<Uint8Array>({
-        start(controller) {
-          response.on('data', (chunk: Buffer) => controller.enqueue(new Uint8Array(chunk)));
-          response.on('end', () => { signal?.removeEventListener('abort', onAbort); controller.close(); });
-          response.on('error', (err: Error) => controller.error(err));
-          response.on('aborted', () => controller.error(new Error('The image could not be loaded')));
-        },
-        cancel() { request.abort(); },
-      });
-      const status = response.statusCode >= 200 && response.statusCode <= 599 ? response.statusCode : 502;
-      resolve(new Response(status === 204 || status === 304 ? null : body, { status, headers }));
-    });
-    request.on('error', (err) => { signal?.removeEventListener('abort', onAbort); reject(err); });
-    request.end();
-  });
 }
 
 const mediaRefArg: ArgValidator<string> = (value, argName) => {
