@@ -115,7 +115,7 @@ import { MOBILE_COMMAND_TYPES, MOBILE_GRANT_ANSWERS, type AnnexAgentUpdate, type
 import { applyProjectStateChange, getProjectState, isProjectStateReady, onProjectStateChange } from './project-state-store';
 import { isProjectIdle } from '../../shared/project-state';
 import { applyFinishedQuickAgentChange, getFinishedQuickAgents, isFinishedQuickAgentsReady, onFinishedQuickAgentsChange } from './finished-quick-agents-store';
-import type { CompletedQuickAgent, HelperDeleteChoice, Project } from '../../shared/types';
+import type { CanvasMutation, CompletedQuickAgent, HelperDeleteChoice, Project } from '../../shared/types';
 import { HelperSettingsError } from './annex-helper-settings';
 import { ANNEX_FRAME_MAX_BYTES, MOBILE_WS_FRAME_MAX_BYTES, SNAPSHOT_FRAME_MAX_BYTES, SNAPSHOT_ICONS_MAX_BYTES } from '../../shared/icon-limits';
 import { onAppEvent } from './app-event-bus';
@@ -212,7 +212,8 @@ import * as mobileDispatcherHelpers from './mobile-dispatcher-helpers';
 import * as controllerShellIdentity from './controller-shell-identity';
 import { registerControllerShells } from './pty-shell-sessions';
 import * as pluginManifestRegistry from './plugin-manifest-registry';
-import { readKey as readPluginStorageKey, writeKey as writePluginStorageKey } from './plugin-storage';
+import { readKey as readPluginStorageKey } from './plugin-storage';
+import { changeSavedCanvas } from './annex-canvas-mutations';
 import { groupProjectRegistry } from './group-project-registry';
 import { groupProjectHost } from './group-project-host';
 import { postLegacyGroupMessage } from './group-project-legacy-message';
@@ -9776,7 +9777,7 @@ function handleWsMessage(ws: WebSocket, data: string, frame: WsFrameContext = {}
       const projectId = payload.projectId as string;
       const canvasId = payload.canvasId as string;
       const scope = (payload.scope as string) || 'project';
-      const mutation = payload.mutation as Record<string, unknown>;
+      const mutation = payload.mutation as CanvasMutation;
       if (!canvasId || !mutation) break;
 
       // Server-side: read → apply → write → broadcast. The local renderer is synced only once the
@@ -11272,219 +11273,12 @@ export function broadcastThemeChanged(): void {
   broadcastWs({ type: 'theme:changed', payload: { ...getThemeColors(), terminalColors: getTerminalColors() } });
 }
 
-// ---------------------------------------------------------------------------
-// Server-side canvas mutation processing
-// ---------------------------------------------------------------------------
-//
-// Reads the persisted canvas state from plugin storage, applies the mutation
-// in-memory, writes the result back, and broadcasts to WS clients.  This
-// runs in the main process and does not depend on the renderer's canvas
-// store being loaded for the target project.
-
-interface CanvasInstanceJSON {
-  id: string;
-  name: string;
-  views: any[];
-  viewport: { panX: number; panY: number; zoom: number };
-  nextZIndex: number;
-  zoomedViewId?: string | null;
-  selectedViewId?: string | null;
-}
-
-/**
- * Strip `remote||satelliteId||originalId` namespace prefixes from agent/project
- * IDs in view update payloads.  Controllers send namespaced IDs but the
- * satellite must store originals so its renderer can resolve agents locally.
- */
-function stripNamespacedIds(updates: Record<string, unknown>): Record<string, unknown> {
-  const withOwnIds = (fields: Record<string, unknown>): Record<string, unknown> => {
-    const cleaned = { ...fields };
-    for (const key of ['agentId', 'projectId']) {
-      const id = cleaned[key];
-      if (typeof id !== 'string') continue;
-      const parts = id.split('||');
-      if (parts.length === 3 && parts[0] === 'remote') cleaned[key] = parts[2];
-    }
-    return cleaned;
-  };
-  const cleaned = withOwnIds(updates);
-  if (cleaned.metadata && typeof cleaned.metadata === 'object') {
-    cleaned.metadata = withOwnIds(cleaned.metadata as Record<string, unknown>);
-  }
-  return cleaned;
-}
-
-async function applyCanvasMutationServerSide(
-  projectId: string,
-  canvasId: string,
-  mutation: Record<string, unknown>,
-  beforeCommit?: () => void,
-): Promise<'committed' | 'not_written'> {
+/** Makes a controller's change to a project's saved canvas, and tells every controller. */
+async function applyCanvasMutationServerSide(projectId: string, canvasId: string, mutation: CanvasMutation, beforeCommit?: () => void): Promise<'committed' | 'not_written'> {
   const project = await findProjectById(projectId);
-  if (!project) return 'not_written';
-
-  const saved = (key: string) => readPluginStorageKey({ pluginId: 'canvas', scope: 'project-local', key, projectPath: project.path });
-  const emptyCanvas = (id: string): CanvasInstanceJSON =>
-    ({ id, name: 'Canvas', views: [], viewport: { panX: 0, panY: 0, zoom: 1 }, nextZIndex: 0, zoomedViewId: null });
-
-  // Read current canvas state
-  const raw = await saved('canvas-instances');
-  let canvases: CanvasInstanceJSON[] = Array.isArray(raw) && raw.length > 0
-    ? (raw as CanvasInstanceJSON[])
-    : [emptyCanvas(canvasId)];
-
-  const activeIdRaw = await saved('canvas-active-id');
-  let activeCanvasId = (typeof activeIdRaw === 'string' && activeIdRaw) || canvases[0]?.id || canvasId;
-
-  // Apply the mutation to the JSON data
-  const type = mutation.type as string;
-
-  switch (type) {
-    case 'addCanvas': {
-      const newId = `hub_${randomUUID().slice(0, 8)}`;
-      canvases.push(emptyCanvas(newId));
-      activeCanvasId = newId;
-      break;
-    }
-    case 'removeCanvas': {
-      const removeId = mutation.canvasId as string;
-      if (canvases.length <= 1) break;
-      canvases = canvases.filter((c) => c.id !== removeId);
-      if (activeCanvasId === removeId) activeCanvasId = canvases[0].id;
-      break;
-    }
-    case 'renameCanvas': {
-      const renameId = mutation.canvasId as string;
-      const name = mutation.name as string;
-      const canvas = canvases.find((c) => c.id === renameId);
-      if (canvas) canvas.name = name;
-      break;
-    }
-    case 'setActiveCanvas': {
-      const setId = mutation.canvasId as string;
-      if (canvases.find((c) => c.id === setId)) activeCanvasId = setId;
-      break;
-    }
-    default: {
-      // View-level mutations — find the target canvas
-      const canvas = canvases.find((c) => c.id === canvasId);
-      if (!canvas) return 'not_written';
-      const find = (id: unknown) => canvas.views.find((v: any) => v.id === id);
-      const add = (title: string, fields: Record<string, unknown>) => {
-        canvas.views.push({ id: `cv_${randomUUID().slice(0, 8)}`, ...fields, title, displayName: title, zIndex: canvas.nextZIndex, metadata: {} });
-        canvas.nextZIndex++;
-      };
-
-      switch (type) {
-        case 'addView': {
-          add(mutation.viewType === 'anchor' ? 'Anchor' : 'Agent', {
-            type: mutation.viewType as string || 'agent',
-            position: mutation.position || { x: 200, y: 200 },
-            size: { width: 480, height: 480 },
-          });
-          break;
-        }
-        case 'addPluginView': {
-          add(mutation.label as string || 'Plugin', {
-            type: 'plugin',
-            pluginId: mutation.pluginId,
-            pluginWidgetType: mutation.qualifiedType,
-            position: mutation.position || { x: 300, y: 300 },
-            size: mutation.defaultSize || { width: 480, height: 480 },
-          });
-          break;
-        }
-        case 'removeView': {
-          canvas.views = canvas.views.filter((v: any) => v.id !== mutation.viewId);
-          break;
-        }
-        case 'moveView': {
-          const view = find(mutation.viewId);
-          if (view) view.position = mutation.position;
-          break;
-        }
-        case 'moveViews': {
-          const positions = mutation.positions as Record<string, { x: number; y: number }>;
-          if (positions) {
-            for (const [vid, pos] of Object.entries(positions)) {
-              const view = find(vid);
-              if (view) view.position = pos;
-            }
-          }
-          break;
-        }
-        case 'resizeView': {
-          const view = find(mutation.viewId);
-          if (view) view.size = mutation.size;
-          break;
-        }
-        case 'updateView': {
-          const updates = mutation.updates as Record<string, unknown>, view = find(mutation.viewId);
-          if (view && updates) {
-            // Strip namespace prefixes from agent/project IDs — controllers
-            // send namespaced IDs (remote||satId||origId) but the satellite
-            // stores original IDs so its own renderer can resolve them.
-            canvas.views[canvas.views.indexOf(view)] = { ...view, ...stripNamespacedIds(updates) };
-          }
-          break;
-        }
-        case 'focusView': {
-          const view = find(mutation.viewId);
-          if (view) {
-            view.zIndex = canvas.nextZIndex;
-            canvas.nextZIndex++;
-          }
-          break;
-        }
-        case 'setViewport': {
-          const vp = mutation.viewport as { panX: number; panY: number; zoom: number };
-          if (vp) canvas.viewport = vp;
-          break;
-        }
-        case 'zoomView': {
-          canvas.zoomedViewId = (mutation.viewId as string) ?? null;
-          break;
-        }
-        case 'selectView': {
-          canvas.selectedViewId = (mutation.viewId as string) ?? null;
-          break;
-        }
-      }
-      break;
-    }
-  }
-
-  // One commit point: access is checked inside the storage write, after its queue and preparation,
-  // right before the first byte. Nothing is written for a controller that lost access meanwhile.
-  // Once the canvas list is written the mutation is accepted, so the active-canvas write that
-  // follows completes it rather than leaving the two keys torn.
-  await writePluginStorageKey({
-    pluginId: 'canvas',
-    scope: 'project-local',
-    key: 'canvas-instances',
-    value: canvases,
-    projectPath: project.path,
-  }, { beforeCommit });
-  await writePluginStorageKey({
-    pluginId: 'canvas',
-    scope: 'project-local',
-    key: 'canvas-active-id',
-    value: activeCanvasId,
-    projectPath: project.path,
-  });
-
-  // Broadcast the updated canvas state directly to WS clients
-  const targetCanvas = canvases.find((c) => c.id === canvasId) || canvases.find((c) => c.id === activeCanvasId);
-  if (targetCanvas) {
-    broadcastCanvasStateToClients(projectId, {
-      canvasId: targetCanvas.id,
-      ...pickFields(targetCanvas, ['name', 'views', 'viewport', 'nextZIndex']),
-      zoomedViewId: targetCanvas.zoomedViewId ?? null,
-      selectedViewId: targetCanvas.selectedViewId ?? null,
-      allCanvasTabs: canvases.map((c) => ({ id: c.id, name: c.name })),
-      activeCanvasId,
-    });
-  }
+  const written = project && await changeSavedCanvas(project.path, canvasId, mutation, beforeCommit);
+  if (!written) return 'not_written';
+  if (written.change) broadcastCanvasStateToClients(projectId, written.change);
   return 'committed';
 }
 
