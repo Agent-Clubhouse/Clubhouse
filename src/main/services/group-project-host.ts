@@ -17,15 +17,13 @@ import type {
   GroupProjectOperation, GroupProjectOperations, GroupWriteOutcome,
   GroupProjectScope, GroupProjectScopeOptions, GroupProjectTombstone, TopicDigest,
 } from '../../shared/group-project-types';
-import { GROUP_KEPT_OFF_HERE_MESSAGE, GROUP_SAVED_ON_HOST_MESSAGE, GROUP_WRITE_UNKNOWN_MESSAGE } from '../../shared/group-project-types';
+import { GROUP_SAVED_ON_HOST_MESSAGE, GROUP_WRITE_UNKNOWN_MESSAGE } from '../../shared/group-project-types';
 import { deliveryHold, isValidBoardIncarnation, isValidPostId } from '../../shared/group-project-identity';
 import {
   GroupProjectScopeError, memberInScope, membersLeavingScope, resolveGroupProjectScope, sameGroupProjectScope,
 } from '../../shared/group-project-scope';
 import { canonicalMemberAddress, memberAddress } from '../../shared/group-project-members';
-import {
-  GROUP_PROJECT_DEFAULT_DISABLED_TOOLS_VERSION, getDefaultGroupProjectDisabledToolsFromMetadata, knownGroupProjectTools,
-} from '../../shared/group-project-permissions';
+import { getDefaultGroupProjectDisabledToolsFromMetadata, knownGroupProjectTools } from '../../shared/group-project-permissions';
 import { noteLocalGroupPost, noteLocalGroupRequest, noteLocalGroupRequestResult } from './group-project-local-origin';
 import { parseAgentAddress } from '../../shared/agent-address';
 import { keyedSerialQueue } from '../util/serial-queue';
@@ -45,9 +43,29 @@ import {
 } from './group-project-paths';
 import { createHash, randomBytes, randomUUID } from 'crypto';
 import {
-  applyMemberToolChange, applyMembershipPatch, changesDefaultTools, defaultMemberToolsOff, isEmptyPatch, membershipPatch, perToolDefaults, qualifyQueuedPatch,
-  removesDefaultTools, removesMemberTools, savedDefaultToolsOff, shownReason,
-  type GroupProjectUpdateFields, type MemberSwitchChange, type MembershipPatch, type QueuedWrite, type ReplicaSnapshot, type SyncRequest, type SyncResponse, type WriteAuthor, type WriteOp, type WriteRequest, type WriteResponse, type WriteResult,
+  applyMemberToolChange,
+  applyMembershipPatch,
+  changesDefaultTools,
+  defaultMemberToolsOff,
+  isEmptyPatch,
+  membershipPatch,
+  perToolDefaults,
+  qualifyQueuedPatch,
+  removesDefaultTools,
+  removesMemberTools,
+  shownReason,
+  type GroupProjectUpdateFields,
+  type MemberSwitchChange,
+  type MembershipPatch,
+  type QueuedWrite,
+  type ReplicaSnapshot,
+  type SyncRequest,
+  type SyncResponse,
+  type WriteAuthor,
+  type WriteOp,
+  type WriteRequest,
+  type WriteResponse,
+  type WriteResult,
 } from '../../shared/group-project-network';
 import { checkedWrite, listFileRows, NETWORK_STATE, readJsonFile, StaleAnswerError, storedList, staleUnless, whileCurrent, writeJsonFile } from './group-project-json-file';
 import * as annexIdentity from './annex-identity';
@@ -78,6 +96,26 @@ import type { McpBinding } from './clubhouse-mcp/types';
 import { bindGroupCopy, bindMembershipChange, groupMemberActive, keepInactiveMembers, personInLocalWindow, switchOffMembersOf } from './group-project-bindings';
 import { bindCreatedRecords, capturePairing, recordActive, remotePeers } from './pairing-bindings';
 import { listenerSet } from '../util/listener-set';
+import {
+  changesSwitches,
+  DEFAULTS_BACK_ON,
+  forwardedMessageId,
+  isPersonAuthor,
+  mergedDefaults,
+  ownDisabledTools,
+  ownToolList,
+  patchForMachine,
+  refusalReason,
+  REMOTE_ACTION,
+  type RemoteWriteAction,
+  sameJson,
+  sentTogether,
+  switchChanges,
+  turnedOff,
+  turnedOffMessage,
+  writeLane,
+  writeToolSwitch,
+} from './group-project-write-rules';
 
 export { GroupProjectHostError, type GroupProjectHostErrorCode } from './group-project-host-error';
 
@@ -134,7 +172,6 @@ export interface GroupProjectDeliveryIdentity {
 
 type DeliveryHoldProvider = (groupProjectId: string) => GroupProjectDeliveryHold | null;
 
-
 /** How the host service reaches other computers in the network (#3363); group-project-network.ts provides it. */
 export interface GroupProjectNetworkLink {
   /** Connected to that computer now. */
@@ -152,66 +189,6 @@ export interface GroupProjectNetworkLink {
   notifyRefusal?(refusal: GroupProjectNetworkRefusal): void;
 }
 
-/** The grant a remote agent's write needs (#3360's actions). */
-export type RemoteWriteAction = 'group_project.post' | 'group_project.lead' | 'group_project.admin';
-
-const REMOTE_ACTION: Record<WriteOp['op'], RemoteWriteAction> = {
-  post: 'group_project.post',
-  ensureChannels: 'group_project.post',
-  ensureInbox: 'group_project.post',
-  deleteMessage: 'group_project.lead',
-  deleteTopic: 'group_project.lead',
-  setTopicProtected: 'group_project.lead',
-  update: 'group_project.admin',
-  membership: 'group_project.admin',
-};
-
-/**
- * The member tool switch a write comes under: null when no switch does, so only
- * grants apply, and undefined for a kind of write not listed here, which is
- * refused. A description or instructions change is `set_project_info`, whichever
- * tool made it: the host can't tell them apart.
- */
-function writeToolSwitch(write: WriteOp): string | null | undefined {
-  switch (write.op) {
-    case 'post': return 'post_bulletin';
-    case 'deleteMessage': return 'delete_messages';
-    case 'deleteTopic': return 'clear_topic';
-    case 'update': return write.fields.description !== undefined || write.fields.instructions !== undefined ? 'set_project_info' : null;
-    // Subscriptions are checked where the membership change is applied.
-    case 'membership':
-    case 'setTopicProtected':
-    case 'ensureChannels':
-    case 'ensureInbox': return null;
-    default: return undefined;
-  }
-}
-
-/** What the record turns off for a member itself, under any spelling of its address. Defaults are not part of it. */
-function ownToolList(membership: GroupProjectMembership, address: string, hostMachine: string | null): string[] | undefined {
-  const lists = Object.entries(membership.disabledTools ?? {}).filter(([key]) => canonicalMemberAddress(key, hostMachine) === address);
-  return lists.length > 0 ? lists.flatMap(([, tools]) => tools) : undefined;
-}
-function ownDisabledTools(membership: GroupProjectMembership, address: string, hostMachine: string | null): string[] {
-  return ownToolList(membership, address, hostMachine) ?? [];
-}
-
-const turnedOffMessage = (tool: string): string => `${tool} is turned off for this member on this group project.`;
-
-const DEFAULTS_BACK_ON = 'This would turn default tools back on that are off on this group project. Change those switches from an up to date Clubhouse.';
-
-/** The record fields to save on the host: per-tool default changes merged into the defaults it has. */
-function mergedDefaults(metadata: Record<string, unknown> | undefined, fields: GroupProjectUpdateFields): Omit<GroupProjectUpdateFields, 'defaultTools'> {
-  const { defaultTools, ...rest } = fields;
-  if (!defaultTools) {
-    // A whole list names nothing it turns on, so it is taken only if it turns nothing on.
-    if (changesDefaultTools(rest) && removesDefaultTools(metadata, rest)) throw new GroupProjectHostError('refused', DEFAULTS_BACK_ON);
-    return rest;
-  }
-  const tools = knownGroupProjectTools(applyMemberToolChange(savedDefaultToolsOff(metadata), defaultTools));
-  return { ...rest, metadata: { ...rest.metadata, defaultDisabledTools: tools, defaultDisabledToolsVersion: GROUP_PROJECT_DEFAULT_DISABLED_TOOLS_VERSION } };
-}
-
 /** What a remote agent's write is checked against; answers a reason to refuse, or undefined to allow. */
 export interface RemoteWriteCheck {
   approvalRequestId?: string;
@@ -227,53 +204,10 @@ export interface RemoteWriteCheck {
 export type RemoteWritePending = { status: 'needs_approval'; requestId: string; expiresAt: string };
 export type RemoteWriteGate = (check: RemoteWriteCheck) => Promise<string | RemoteWritePending | undefined> | string | RemoteWritePending | undefined;
 
-/** The person, on any of their computers: an author with no agent, labelled as the user. */
-const isPersonAuthor = (author: WriteAuthor): boolean => author.agentId === undefined && author.label === 'user';
-
-/** Membership fields kept per member address; a computer may set only its own agents' entries. */
-const PER_ADDRESS_FIELDS = new Set(['subscriptions', 'disabledTools']);
-
-/** A computer's own housekeeping changes only its own agents' membership entries. */
-function patchForMachine(patch: MembershipPatch, machine: string, current: GroupProjectMembership): MembershipPatch {
-  const own = (address: string) => parseAgentAddress(address).machine === machine;
-  const set: Record<string, unknown> = {};
-  for (const [key, value] of Object.entries(patch.set)) {
-    if (!PER_ADDRESS_FIELDS.has(key) || !value || typeof value !== 'object' || Array.isArray(value)) continue;
-    const merged: Record<string, unknown> = { ...((current[key] as Record<string, unknown> | undefined) ?? {}) };
-    for (const address of Object.keys(merged)) if (own(address)) delete merged[address];
-    for (const [address, entry] of Object.entries(value as Record<string, unknown>)) if (own(address)) merged[address] = entry;
-    set[key] = merged;
-  }
-  return {
-    addExplicit: patch.addExplicit.filter((e) => own(e.address)),
-    removeExplicit: patch.removeExplicit.filter(own),
-    addExcluded: patch.addExcluded.filter((e) => own(e.address)),
-    removeExcluded: patch.removeExcluded.filter(own),
-    set,
-    ...(patch.memberTools && { memberTools: Object.fromEntries(Object.entries(patch.memberTools).filter(([address]) => own(address))) }),
-  };
-}
-
 /** Tools kept off on this copy for one member, because its host didn't take the change. */
 interface KeptTools { groupProjectId: string; address: string; tools: string[] }
 const HOST_SUPPORT_TTL_MS = 60_000;
 interface HostSupport { at: number; supported: boolean }
-
-/** What a write does to members' switches: nothing, per-member changes, or an older whole map. */
-function switchChanges(write: WriteOp): Array<[string, MemberSwitchChange | { list: string[] }]> {
-  if (write.op !== 'membership') return [];
-  const whole = write.patch.set.disabledTools as Record<string, unknown> | null | undefined;
-  return [
-    ...Object.entries(write.patch.memberTools ?? {}),
-    ...Object.entries(whole ?? {}).flatMap(([address, list]): Array<[string, { list: string[] }]> => (Array.isArray(list) ? [[address, { list: list.filter((tool): tool is string => typeof tool === 'string') }]] : [])),
-  ];
-}
-/** What a change leaves off: what it turns off, and what the member already had off there. */
-const turnedOff = (change: MemberSwitchChange | { list: string[] }): string[] => ('list' in change ? change.list : [...change.off, ...change.held ?? []]);
-const changesSwitches = (write: WriteOp): boolean => write.op === 'membership' && (write.patch.memberTools !== undefined || write.patch.set.disabledTools !== undefined);
-/** A refusal's reason, saying what stays off here when the change turned tools off. */
-const refusalReason = (write: WriteOp, reason: string): string => (
-  !reason.includes(GROUP_KEPT_OFF_HERE_MESSAGE) && switchChanges(write).some(([, change]) => ('list' in change ? change.list : change.off).length > 0) ? `${reason} ${GROUP_KEPT_OFF_HERE_MESSAGE}` : reason);
 
 /** Private durable pre-POST claim. Presence, even after interrupted settlement, forbids automatic resend. */
 interface OutboxAttempt { version: 1; batchId: string; since: string; sourceMachine: string; host: string; payloadHash: string }
@@ -337,30 +271,6 @@ function validateReplicaState(value: unknown): ReplicaState {
 
 // Explicit wire fields: private send provenance must never leave this store.
 const stripHost = (item: OutboxItem): QueuedWrite => ({ id: item.id, groupProjectId: item.groupProjectId, queuedAt: item.queuedAt, author: item.author, write: item.write });
-/** The same write always makes the same message, so a replay after a crash finds it. */
-const forwardedMessageId = (machine: string | null, item: QueuedWrite): string =>
-  `msg_${Date.parse(item.queuedAt) || 0}_${createHash('sha256').update(`${machine}\u0000${item.id}`).digest('hex').slice(0, 12)}`;
-/** An unanswered caller holds only its own writes in this group, never the entire host. */
-const writeLane = (item: QueuedWrite): string => JSON.stringify([item.groupProjectId, item.author.agentId ?? `person:${item.author.label}`]);
-
-/**
- * How many of these go in one request: a change that sends a tool as off waits
- * for the answer to an earlier one that turns it on.
- */
-function sentTogether(items: readonly QueuedWrite[]): number {
-  const turningOn = new Set<string>();
-  const key = (item: QueuedWrite, address: string, tool: string) => `${item.groupProjectId}\n${address}\n${tool}`;
-  for (const [index, item] of items.entries()) {
-    const changes = switchChanges(item.write);
-    for (const [address, change] of changes) {
-      if (!('list' in change) && change.held?.some((tool) => turningOn.has(key(item, address, tool)))) return index;
-    }
-    for (const [address, change] of changes) {
-      if (!('list' in change)) for (const tool of change.on) turningOn.add(key(item, address, tool));
-    }
-  }
-  return items.length;
-}
 
 /** The group projects whose queue the current async context holds through exclusive(). */
 const exclusiveScope = new AsyncLocalStorage<ReadonlySet<string>>();
@@ -424,10 +334,6 @@ function validateTombstones(value: unknown): GroupProjectTombstone[] {
       state: t.state === 'deleting' ? 'deleting' : 'deleted',
     };
   });
-}
-
-function sameJson(a: unknown, b: unknown): boolean {
-  return JSON.stringify(a) === JSON.stringify(b);
 }
 
 /** A scope/cache omission is not a departure. Explicit removals and exclusions are. */
