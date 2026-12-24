@@ -14,7 +14,6 @@ import { readSystemValue, writeSystemValue } from './plugins/system-storage';
 import { WhatsNewDialog } from './features/app/WhatsNewDialog';
 import { CommandPalette } from './features/command-palette/CommandPalette';
 import { FeedbackDialogHost } from './features/feedback/FeedbackDialogHost';
-import { QuickAgentDialog } from './features/agents/QuickAgentDialog';
 import { QuickPrompt } from './chrome/QuickPrompt';
 import { CollapsedSidebarNotices } from './features/app/AppNotices';
 import { initApp } from './app-initializer';
@@ -267,7 +266,6 @@ export function App() {
       <CommandPalette />
       <RemoteProjectCloseHost />
       <QuickPrompt />
-      <QuickAgentDialog />
       <WhatsNewDialog />
       <FeedbackDialogHost />
       <FilePreviewHost />

@@ -1,4 +1,3 @@
-import { PluginHookReviewPanel } from '../managed/PluginHookReviewPanel';
 import { isManagedCompatibilityReceipt, isManagedPluginCarryOverDiff } from '../../../shared/managed-compatibility-evidence';
 import type { ManagedCompatibilityReceipt, ManagedPluginCarryOverDiff } from '../../../shared/managed-agents-types';
 import { RemoteManagedSetup } from './RemoteManagedSetup';
@@ -295,7 +294,6 @@ export function RemoteAgentSettingsView({ agent }: { agent: Agent }) {
         <p className="break-all font-mono">{preview.compatibility.desired.executionPlanDigest.sha256}</p>
       </div>}<p>Next start: {preview.nextStart}. Reset by this change: {preview.settingsReset.join(', ') || 'None'}.</p><Button disabled={sharedBusy || instructionsDirty || skillsDirty || mcpDirty || permissionsDirty || dirty || !preview.canSave} onClick={() => { void providerAction(true); }}>Apply CLI change</Button></div>}
     </>}
-    {baseline && satelliteId && projectId && agentId && <PluginHookReviewPanel agentId={agentId} remote={{ host: satelliteId, projectId }} disabled={sharedBusy} />}
     {baseline && <RemoteManagedSetup agent={agent} disabled={busy || instructionsBusy || skillsBusy || mcpBusy || permissionsBusy || permissionsDirty || dirty || providerDirty || instructionsDirty || skillsDirty || mcpDirty} onDirty={setManagedDirty} onBusy={setManagedBusy} />}
     {baseline && <RemoteAgentInstructions agent={agent} disabled={sharedBusy || dirty || providerDirty || skillsDirty || mcpDirty || permissionsDirty} onDirty={setInstructionsDirty} onBusy={setInstructionsBusy} />}
     {baseline && <RemoteAgentProviderSkills agent={agent} disabled={managedBusy || managedDirty || busy || instructionsBusy || instructionsDirty || dirty || providerDirty || mcpDirty || mcpBusy || permissionsDirty || permissionsBusy} onDirty={setSkillsDirty} onBusy={setSkillsBusy} />}

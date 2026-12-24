@@ -45,3 +45,21 @@ export function isHostOperationReceipt<Subject, Result = never>(
     && (v.state !== 'pending' || v.applied === null && v.error === undefined && v.result === undefined)
     && (v.error === undefined || typeof v.error === 'string' && v.error.startsWith(`${prefix}_`) && /^[a-z_]{1,100}$/.test(v.error));
 }
+
+/** A route template as an exact pattern: each `{placeholder}` is one whole path segment. */
+const routePattern = (template: string): RegExp => new RegExp(`^${template.split('/')
+  .map(segment => segment.startsWith('{') ? '([^/?]+)' : segment.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('/')}$`);
+
+export type HostOperationAction = 'view' | 'review' | 'submit' | 'status';
+
+/** The routes of a reviewed host operation: each view, the review of a change to it, then the one submit and its receipt. */
+export function hostOperationRoutes(kind: string, views: string[]): Array<{ method: string; pattern: RegExp; action: HostOperationAction }> {
+  return [
+    ...views.flatMap(view => [
+      { method: 'GET', pattern: routePattern(view), action: 'view' as const },
+      { method: 'POST', pattern: routePattern(`${view}/reviews`), action: 'review' as const },
+    ]),
+    { method: 'POST', pattern: routePattern(`/api/v1/${kind}/operations`), action: 'submit' },
+    { method: 'GET', pattern: routePattern(`/api/v1/${kind}/operations/{operation}`), action: 'status' },
+  ];
+}

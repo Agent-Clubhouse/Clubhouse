@@ -29,7 +29,7 @@ import {
   setupArtifactPreviewFixture,
   setupHostPickFixture,
 } from './__fixtures__/annex-server-host-setup';
-import { ANNEX_CONTRACT_RANGE } from '../../shared/annex-operations-contract';
+import { ANNEX_CONTRACT_RANGE } from '../../shared/annex-control-protocol';
 import { MINIMAL_CHAT_CAPABILITIES, type ChatEvent, type AgentRuntime } from '../../shared/chat';
 import { removeTestTempDir } from '../../../test/temp-dir';
 const gitHold = vi.hoisted(() => ({ show: null as null | (() => Promise<void>) }));
@@ -3848,6 +3848,13 @@ describe('annex-server', () => {
 
     const res = await request(port, 'GET', '/api/v1/unknown', undefined, authHeaders(token));
     expect(res.status).toBe(404);
+  });
+
+  it('answers the hook reviews of v0.44.0-beta.1 to beta.3 as an unknown route', async () => {
+    const { port, token } = await startAndPair();
+    const res = await request(port, 'POST', '/api/v1/projects/project/agents/agent/managed-hooks', { version: 1, action: 'status' }, authHeaders(token));
+    expect(res.status).toBe(404);
+    expect(JSON.parse(res.body)).toEqual({ error: 'not_found' });
   });
 
   describe('authenticated client metadata and reported status (#3961 M2)', () => {

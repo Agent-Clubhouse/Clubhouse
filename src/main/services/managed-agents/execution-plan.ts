@@ -1,38 +1,18 @@
 /** The only canonical execution-plan encoder. Host secret stores never enter this model. */
 import { createHash } from 'node:crypto';
 import type { HookAssetPayload, SkillFile } from '../../../shared/asset-catalog-types';
-import type { ManagedHookFinalPlan, ManagedHookReviewFile } from '../../../shared/managed-hook-types';
 import type { ExecutionPlanDigest } from '../../../shared/managed-agents-types';
 import { digestExecutionPlan } from '../asset-catalog/canonical-hash';
 
-export type ExecutionFence = (() => void) & { executionGeneration?: string };
-export interface ExecutionAdmissionBinding {
-  host: string;
-  project: string;
-  incarnation: string;
-  lifecycle: string;
-  policy: string;
-  authorization: string;
-  runner: string;
-  adapter: string;
-  composition: string;
-  callbackChannel: string;
-  nativeIsolation: string;
-  /** Opaque host generation; never secret-setting identifiers or version records. */
-  externalBindingsGeneration: string;
-  cwd: string;
-  env: string;
-  data: string;
-  resources: string;
-}
-export function confinedMember(member: string): string {
+export type ExecutionFence = () => void;
+function confinedMember(member: string): string {
   if (!member || member.length > 1024 || member !== member.normalize('NFC') || /[\\:~]/.test(member)
     || member.startsWith('/') || member.split('/').some(part => !part || part === '.' || part === '..'
       || part.endsWith('.') || part.endsWith(' ') || Array.from(part).some(c => c.charCodeAt(0) < 32 || c.charCodeAt(0) === 127)
       || /^(con|prn|aux|nul|com[0-9]|lpt[0-9])(?:\.|$)/i.test(part))) throw new Error('Hook inventory contains an unsafe member.');
   return member;
 }
-export function inventoryBytes(file: SkillFile): Buffer {
+function inventoryBytes(file: SkillFile): Buffer {
   if (file.encoding !== undefined && file.encoding !== 'base64' && file.encoding !== 'utf8') throw new Error('Hook inventory encoding is unsupported.');
   const bytes = Buffer.from(file.content, file.encoding === 'base64' ? 'base64' : 'utf8');
   if (file.encoding !== 'base64' && bytes.toString('utf8') !== file.content) throw new Error('Hook inventory UTF-8 bytes are invalid.');
@@ -70,24 +50,7 @@ export function hookExecutionSemantics(hook: HookAssetPayload) {
 export function canonicalExecutionPlan(input: {
   target: unknown; selections: unknown; plugins: unknown; standalone: unknown;
   projection: unknown; composition: unknown; nativeIsolation: unknown;
-  admissionBinding: ExecutionAdmissionBinding | null;
 }): ExecutionPlanDigest {
-  return Object.freeze(digestExecutionPlan({ ...input, canonicalization: 1 }));
-}
-
-/** Review identities summarize bytes without exposing instruction wildcards, MCP values or host bindings. */
-export function reviewInventory(files: readonly SkillFile[]): ManagedHookReviewFile[] {
-  return canonicalInventory(files).map(file => ({ path: file.path, sha256: file.sha256,
-    bytes: Buffer.from(file.bytes, 'base64').length, executable: file.executable, mode: file.executable ? '0500' : '0400' }));
-}
-export function reviewText(content: string): { bytes: number; sha256: string } {
-  return { bytes: Buffer.byteLength(content, 'utf8'), sha256: createHash('sha256').update(content, 'utf8').digest('hex') };
-}
-/** Explicit allowlist construction only; no canonical material or admission binding is spread into the DTO. */
-export function finalPlanReviewSnapshot(input: Omit<ManagedHookFinalPlan, 'version' | 'digestContext'>,
-  digest: ExecutionPlanDigest): ManagedHookFinalPlan {
-  const snapshot: ManagedHookFinalPlan = { version: 1, target: input.target, digestContext: { previous: null, proposed: digest },
-    provenance: input.provenance, selections: input.selections, plugins: input.plugins, projection: input.projection,
-    protectedComposition: input.protectedComposition, nativeIsolation: input.nativeIsolation };
-  return structuredClone(snapshot);
+  // Always null now, and still in the preimage: an agent's saved CLI switch is checked against this digest.
+  return Object.freeze(digestExecutionPlan({ ...input, admissionBinding: null, canonicalization: 1 }));
 }

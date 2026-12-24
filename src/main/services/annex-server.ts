@@ -1,7 +1,3 @@
-import { deriveOperationRouteRows, hostOperationRoutes, type HostOperationAction, deriveOperationCurrent, operationControllerRefused, operationRequestMaxBytes, operationRefusalStatus } from '../../shared/annex-operation-binding';
-import type { AnnexOperationDefinition } from '../../shared/annex-operations-contract';
-import { PluginHookRemote } from './managed-agents/plugin-hook-remote';
-import { isRemoteHookRequest, HOOK_REMOTE_LIMITS } from '../../shared/remote-managed-hooks';
 import { providerSessionHistory } from '../../shared/providers/descriptors';
 import { readMobileChatStat } from './annex-chat-stat';
 import { ANNEX_CHAT_PARITY_LIMITS, createDefaultAnnexChatParityHost, validateChatParityAgentId, type ChatParityReply } from './annex-chat-parity';
@@ -237,7 +233,6 @@ import { shell, app } from 'electron';
 import { normalizeSessionEvents, buildSessionSummary, paginateEvents, SUMMARY_TRANSCRIPT_MAX_BYTES } from './session-reader';
 import { isSessionCapable, getProvider } from '../orchestrators';
 import { getAgentRuntime, isChatAgent, onChatEvent } from './agent-runtime';
-import type { ChatEventListener, InstallationOutput } from './agent-runtime/chat-event-bus';
 import { heldAgentIdentityKey } from './held-agent-identity';
 import { localMemberObservation } from './group-project-member-status';
 import { chatDetailedStatus } from '../../shared/chat-agent-status';
@@ -382,7 +377,7 @@ import { DELETE_PATCH_CAPABILITY, DELETE_PATCH_COMMAND_MAX_BYTES } from '../../s
 import { DeletePatchReceiptDispatcher, DeletePatchReceiptError, deletePatchExecutorEnabled } from './delete-patch-receipt';
 import { AGENT_ICON_ERROR_PREFIX, AGENT_ICON_LIMITS } from '../../shared/remote-agent-icon';
 import { FOLDER_SETTING_ERROR_PREFIX, FOLDER_SETTING_LIMITS } from '../../shared/remote-folder-setting';
-import { HOST_OPERATION_LIMITS } from '../../shared/remote-host-operation';
+import { HOST_OPERATION_LIMITS, hostOperationRoutes, type HostOperationAction } from '../../shared/remote-host-operation';
 import { AnnexStreamScopes, AnnexStreamScopeError } from './annex-stream-scope';
 import { ANNEX_STREAM_SCOPE_FRAME, ANNEX_STREAM_SCOPE_FEATURE } from '../../shared/annex-stream-scope';
 import { createTerminalDropHost } from './annex-terminal-file-drops';
@@ -2968,61 +2963,6 @@ function observePtyAgent(agentId: string): void {
   ptyObservationListeners.set(agentId, runtime.onStateChange(() => pushAgentObservation(agentId)));
 }
 
-/** The chat an event came from, held to this server run, its project, its saved agent, its registration and its session. Undefined unless all are live. */
-function captureLiveChat(server: WebSocketServer, origin: Pick<InstallationOutput, 'agentId' | 'sessionId' | 'isRuntime'>) {
-  const { agentId, sessionId } = origin, generation = serverGeneration, epoch = mobileCommands.epoch;
-  const runtime = getAgentRuntime(agentId), registration = agentRegistry.get(agentId);
-  if (!tlsServer || runtime?.kind !== 'chat' || !origin.isRuntime(runtime)
-    || registration?.runtime !== 'chat' || !registration.nonce) return undefined;
-  const { nonce, projectPath } = registration;
-  const projects = projectStore.projectRegistryMutationState();
-  const durable = agentConfig.peekCachedDurableConfig(projectPath, agentId);
-  if (projects.pending || !durable || durable.id !== agentId || isDisposedAgent(durable) || durable.controllerHelper) return undefined;
-  const identity = heldAgentIdentityKey(durable);
-  const current = () => {
-    const now = projectStore.projectRegistryMutationState();
-    const agent = agentConfig.peekCachedDurableConfig(projectPath, agentId);
-    return !!tlsServer && wss === server && generation === serverGeneration && epoch === mobileCommands.epoch
-      && !now.pending && now.generation === projects.generation && agent?.id === agentId && !isDisposedAgent(agent)
-      && !agent.controllerHelper && heldAgentIdentityKey(agent) === identity && agentRegistry.get(agentId) === registration
-      && registration.nonce === nonce && registration.projectPath === projectPath && registration.runtime === 'chat'
-      && getAgentRuntime(agentId) === runtime && runtime.agentId === agentId && runtime.isRunning()
-      && !['sleeping', 'error'].includes(runtime.getState()) && runtime.getSessionId?.() === sessionId;
-  };
-  return { runtime, current };
-}
-
-// Chat read authority = current pairing + controller auth + exact agent/session.
-// Bind the registered durable by id and project, never a name or event-provided recipient.
-function captureInstallationChat(origin: InstallationOutput): ChatEventListener | undefined {
-  const { agentId, sessionId } = origin;
-  const server = wss, generation = serverGeneration;
-  if (!server) return;
-  // Account for missed live output at publication even if every socket was
-  // excluded at capture. Never carry an old cursor into a restarted server.
-  const gap = () => {
-    if (wss === server && generation === serverGeneration) pushWithheldEvent('controllers');
-  };
-  if (!server.clients.size) return gap;
-  const chat = captureLiveChat(server, origin);
-  if (!chat) return gap;
-  const { runtime } = chat, native = runtime.getNativeSessionId?.(), display = runtime.getDisplayRunId?.();
-  const readable = () => chat.current() && runtime.getNativeSessionId?.() === native && runtime.getDisplayRunId?.() === display && !origin.stale();
-  const audience = new Map<WebSocket, () => boolean>();
-  for (const ws of server.clients) {
-    const socket = captureSocket(server, ws);
-    if (!socket) continue;
-    const current = () => socket.same() && controlStillAllowed(ws) && readable();
-    if (current()) audience.set(ws, current);
-  }
-  if (!audience.size) return gap;
-  return event => {
-    if (event.agentId === agentId && event.sessionId === sessionId && [...audience.values()].some(current => current())) {
-      publishAnnexChat(event, audience);
-    } else gap();
-  };
-}
-
 /**
  * A check that this socket is still open with the connection, peer and pairing it has now; undefined without a known peer.
  * Each reverse subscription owns a distinct virtual socket, just like a direct connection.
@@ -4237,27 +4177,6 @@ async function handlePermissionResponse(
     return;
   }
 
-  const scoped = permissionQueue.installationPrompt(agentId, requestId, principal);
-  if (scoped !== undefined) {
-    const pairing = captureRoutePairing(ctx);
-    const authorized = () => !!principal && principal === ctx.principal?.fingerprint && !!pairing?.current()
-      && !isRefusal(ctx.reauthorize()) && stillAuthorized(ctx.principal, authorizerDeps);
-    if (!scoped || !authorized() || !scoped.current()) {
-      sendJson(res, 404, { error: 'request_not_found' });
-      return;
-    }
-    if (decision === 'allow' && incompleteInstallationPrompt(scoped.request)) {
-      sendJson(res, 409, { error: 'incomplete_representation', message: 'This approval cannot be completed on this viewer.' });
-      return;
-    }
-    if (!scoped.decide(decision, authorized)) {
-      sendJson(res, 404, { error: 'request_not_found' });
-      return;
-    }
-    sendJson(res, 200, { ok: true });
-    return;
-  }
-
   // A frame this came from left out most of a large input, so it can't be approved from here.
   const queued = permissionQueue.listPending().find((p) => p.requestId === requestId);
   const truncated = !!queued && !!boundToolInput(queued.toolInput).toolInputTruncated;
@@ -5226,35 +5145,36 @@ async function handleHumanHelperSettingsRoute(ctx: AnnexRouteContext, match: Reg
   }
 }
 
-async function handleHostAvailabilityRoute(ctx: AnnexRouteContext, operation: AnnexOperationDefinition): Promise<void> {
-  ctx.res.setHeader('Cache-Control', 'no-store');
-  if (operationControllerRefused(operation, ctx.requireMtls, () => ctx.req.resume())) return;
-  const principal = { ...ctx.principal }, server = tlsServer, generation = serverGeneration;
-  const pairing = humanPairings.capture(principal.fingerprint);
-  const current = deriveOperationCurrent(operation,
-    () => !!server && tlsServer === server && serverGeneration === generation && pairing.current()
-      && !ctx.res.destroyed && !ctx.req.socket?.destroyed && reverseRequestLive(ctx.req),
-    () => ctx.reauthorize().ok,
-    () => new HostAvailabilityError('availability_authorization_changed'));
+const HOST_AVAILABILITY_STATUS: Record<HostAvailabilityError['code'], number> = {
+  invalid_availability_change: 400,
+  availability_authorization_changed: 403,
+  availability_changed: 409,
+  availability_unreadable: 409,
+  availability_outcome_unknown: 409,
+  availability_unsupported: 422,
+};
+async function handleHostAvailabilityRoute(ctx: AnnexRouteContext): Promise<void> {
+  if (privateRequestRefused(ctx)) return;
+  const caller = callerOf(ctx), { principal } = caller, current = caller.whileWaiting(() => new HostAvailabilityError('availability_authorization_changed'));
   const refuse = (error: unknown) => {
     if (ctx.res.destroyed || ctx.res.writableEnded) return;
-    const code = error instanceof HostAvailabilityError ? error.code : 'availability_unconfirmed';
-    sendJson(ctx.res, operationRefusalStatus(operation, code), { error: code });
+    if (error instanceof HostAvailabilityError) sendJson(ctx.res, HOST_AVAILABILITY_STATUS[error.code], { error: error.code });
+    else sendJson(ctx.res, 500, { error: 'availability_unconfirmed' });
   };
   try {
     current();
     const host = await import('./host-availability-host');
     current();
-    if (!operation.request) { const view = host.hostAvailability.read(); current(); sendJson(ctx.res, operation.response.status, view); return; }
+    if (ctx.method === 'GET') { const view = host.hostAvailability.read(); current(); sendJson(ctx.res, 200, view); return; }
     readJsonBody(ctx, async body => {
       try {
         current();
         const peer = findPairedPeer(principal.fingerprint)!;
         const result = await withSettingsSurface(controllerSurface(peer), principal.fingerprint, () => host.changeHostAvailability(body, current));
         current();
-        sendJson(ctx.res, operation.response.status, result);
+        sendJson(ctx.res, 200, result);
       } catch (error) { refuse(error); }
-    }, operationRequestMaxBytes(operation));
+    });
   } catch (error) { refuse(error); }
 }
 
@@ -5855,47 +5775,6 @@ const handleSessionSummaryRoute = sessionReadRoute('get_summary_failed', [{ maxB
   sendJson(ctx.res, 200, buildSessionSummary(events, providerId));
 });
 
-function incompleteInstallationPrompt(request: permissionQueue.PendingPermission): boolean {
-  return !!boundToolInput(request.toolInput).toolInputTruncated
-    || Buffer.byteLength(request.toolName) > 1024 || Buffer.byteLength(request.message ?? '') > 4096;
-}
-
-/** Bind a live prompt to this server run, registered durable, runtime and original paired viewers. */
-function captureInstallationPermission(origin: permissionQueue.InstallationPermissionOrigin) {
-  const { agentId } = origin, server = wss;
-  if (!server) return;
-  const chat = captureLiveChat(server, origin);
-  if (!chat) return;
-  const currentAgent = () => chat.current() && !isDisabledDispatcherId(agentId) && !activeDispatcher(agentId)
-    && !mobileDispatcherHelpers.isKnownHelperId(agentId) && origin.current();
-  if (!currentAgent()) return;
-  const viewers = new Map<WebSocket, { fingerprint: string; current: () => boolean }>();
-  for (const ws of server.clients) {
-    const socket = captureSocket(server, ws);
-    if (!socket) continue;
-    const current = () => socket.same() && controlStillAllowed(ws) && currentAgent();
-    if (current()) viewers.set(ws, { fingerprint: socket.fingerprint, current });
-  }
-  return {
-    readable: (fingerprint: string) => [...viewers.values()].some(viewer => viewer.fingerprint === fingerprint && viewer.current()),
-    deliver(request: permissionQueue.PendingPermission, current: () => boolean) {
-      const audience = new Map<WebSocket, () => boolean>();
-      for (const [ws, viewer] of viewers) audience.set(ws, () => viewer.current() && current());
-      if (![...audience.values()].some(check => check())) return;
-      const incomplete = incompleteInstallationPrompt(request);
-      const payload = {
-        requestId: request.requestId, agentId,
-        toolName: Buffer.byteLength(request.toolName) <= 1024 ? request.toolName : 'Tool',
-        ...boundToolInput(request.toolInput),
-        message: incomplete ? 'This approval cannot be completed on this viewer.' : request.message,
-        timeout: request.timeoutMs, deadline: request.createdAt + request.timeoutMs,
-        remainingMs: Math.max(0, request.createdAt + request.timeoutMs - Date.now()),
-      };
-      broadcastFrame('permission:request', JSON.stringify({ type: 'permission:request', payload }), undefined, undefined, audience);
-    },
-  };
-}
-
 /** Whole queued request, fetched over the same authenticated pinned route as its answer. */
 async function handleFullQueuedPermissionRoute(ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> {
   if (ctx.requireMtls()) return;
@@ -5904,29 +5783,8 @@ async function handleFullQueuedPermissionRoute(ctx: AnnexRouteContext, match: Re
   let agentId: string, requestId: string;
   try { agentId = decodeURIComponent(match[1]); requestId = decodeURIComponent(match[2]); }
   catch { sendJson(ctx.res, 400, { error: 'invalid_path' }); return; } // telemetry-exempt: malformed path has no request content to log.
-  const scoped = permissionQueue.installationPrompt(agentId, requestId, principal);
-  const pairing = scoped && captureRoutePairing(ctx);
   if (await refusedAsDispatcherHelper(ctx.res, agentId, {}, ctx)) return;
   if (refuseIfAccessEnded(ctx)) return;
-  if (scoped !== undefined) {
-    const current = () => ctx.principal?.via === 'direct' && principal === ctx.principal.fingerprint
-      && !!pairing?.current() && !isRefusal(ctx.reauthorize()) && stillAuthorized(ctx.principal, authorizerDeps)
-      && scoped?.current() === true;
-    if (!scoped || !current()) { sendJson(ctx.res, 404, { error: 'request_not_found' }); return; }
-    try {
-      const body = JSON.stringify({ version: 1, request: scoped.request });
-      const bytes = Buffer.byteLength(body);
-      if (!current()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
-      if (bytes > FULL_EVENT_MAX_BYTES) { sendJson(ctx.res, 413, { error: 'event_too_large' }); return; }
-      ctx.res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
-      ctx.res.end(current() ? body : undefined);
-    } catch {
-      // telemetry-exempt: private responses never log transport or serialization errors.
-      if (!ctx.res.headersSent) sendJson(ctx.res, 404, { error: 'request_not_found' });
-      else ctx.res.destroy();
-    }
-    return;
-  }
   const request = permissionQueue.listPending().find(item => item.requestId === requestId && item.agentId === agentId);
   if (!request) { sendJson(ctx.res, 404, { error: 'request_not_found' }); return; }
   const event = queuedPermissionReview(request);
@@ -6127,38 +5985,6 @@ const handleDispatcherAgentCardSaveRoute = dispatcherParityWriteRoute(async (hos
 const getAnnexTelemetryParity = onFirstUse(() => createDefaultAnnexTelemetryParityHost(() => broadcastSnapshotRefresh()));
 const telemetryParityReadRoute = parityRoutes.hostReads(getAnnexTelemetryParity, { name: 'telemetry parity read', asCaller: true });
 const telemetryParityWriteRoute = parityRoutes.hostWrites(getAnnexTelemetryParity, { name: 'telemetry parity write', maxBytes: TELEMETRY_PARITY_WRITE_MAX_BYTES, afterCommit: 'authorization_revoked_after_commit' });
-
-const managedHookRemote = new PluginHookRemote();
-const handleManagedHooksRoute = parityRoutes.writes({ name: 'managed write', maxBytes: HOOK_REMOTE_LIMITS.requestBytes, body: 'undefined-when-empty' })(async (ctx, match, body, authorized) => {
-  const principal = ctx.principal.fingerprint;
-  if (!isRemoteHookRequest(body)) return { status: 400, body: { error: 'managed_hooks_invalid' } };
-  const project = await findProjectById(decodeURIComponent(match[1]));
-  const agentId = decodeURIComponent(match[2]);
-  if (!project || !/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/.test(agentId)) return { status: 404, body: { error: 'managed_hooks_unavailable' } };
-  const current = () => {
-    if (!authorized() || ctx.signal?.aborted) throw new Error('managed_hooks_authorization_revoked');
-    ctx.assertRecoveryCurrent?.();
-  };
-  current();
-  const { managedAgents } = await import('./managed-agents');
-  const host = managedAgents(), server = tlsServer, generation = serverGeneration, pairing = humanPairings.capture(principal);
-  const authority = () => {
-    const peer = findPairedPeer(principal);
-    if (!server || server !== tlsServer || generation !== serverGeneration || !pairing.current() || !peer
-      || !annexPeers.controlsThisMachine(peer) || !stillAuthorized(ctx.principal, authorizerDeps)) throw new Error('managed_hooks_authorization_revoked');
-  };
-  try {
-    const result = await managedHookRemote.request(principal, `${project.id}:${agentId}`, body, {
-      status: () => host.listPluginHooks(project.path, agentId),
-      action: request => host.pluginHookAction(project.path, agentId, request, `annex:${principal}`, current),
-    }, current, authority);
-    current();
-    if (Buffer.byteLength(JSON.stringify(result), 'utf8') > HOOK_REMOTE_LIMITS.replyBytes) return { status: 409, body: { error: 'managed_hooks_unavailable' } };
-    return { status: 200, body: result };
-  } catch { // telemetry-exempt: no script, native path, binding or backend error enters Annex metadata/logs
-    current(); return { status: 409, body: { error: 'managed_hooks_stale_or_unsupported' } };
-  }
-}, 'managed_hooks_unavailable');
 
 let annexGroupParityHost: ReturnType<typeof import('./annex-group-parity').createDefaultAnnexGroupParityHost> | null = null;
 async function getAnnexGroupParity() {
@@ -8956,7 +8782,8 @@ const ANNEX_HTTP_ROUTE_TABLE: AnnexHttpRoute[] = [
   { method: 'POST', pattern: /^\/api\/v1\/mobile\/projects\/([^/]+)\/(settings)$/, handler: handleProjectManagementRoute },
   { method: 'GET', pattern: /^\/api\/v1\/app\/settings$/, handler: handleAppSettingsRoute },
   { method: 'PATCH', pattern: /^\/api\/v1\/app\/settings$/, handler: handleAppSettingsRoute },
-  ...deriveOperationRouteRows('host-availability', handleHostAvailabilityRoute),
+  { method: 'GET', pattern: /^\/api\/v1\/app\/availability$/, handler: handleHostAvailabilityRoute },
+  { method: 'PATCH', pattern: /^\/api\/v1\/app\/availability$/, handler: handleHostAvailabilityRoute },
   { method: 'GET', pattern: /^\/api\/v1\/relationships\/capabilities$/, handler: (ctx, match) => handleRelationshipsRoute(ctx, 'capabilities', match) },
   { method: 'GET', pattern: /^\/api\/v1\/relationships\/view(\?.*)?$/, handler: (ctx, match) => handleRelationshipsRoute(ctx, 'view', match) },
   { method: 'POST', pattern: /^\/api\/v1\/relationships\/admission$/, handler: (ctx, match) => handleRelationshipsRoute(ctx, 'admit', match) },
@@ -9245,7 +9072,6 @@ const ANNEX_HTTP_ROUTE_TABLE: AnnexHttpRoute[] = [
   { method: 'POST', pattern: /^\/api\/v1\/app\/telemetry\/clear-offline$/, handler: telemetryParityWriteRoute((host, body, authorized) => host.clearOfflineQueue(body, authorized), 'telemetry_clear_offline_failed') },
   { method: 'POST', pattern: /^\/api\/v1\/app\/telemetry\/delete-local-data$/, handler: telemetryParityWriteRoute((host, body, authorized) => host.deleteLocalData(body, authorized), 'telemetry_delete_local_data_failed') },
   { method: 'POST', pattern: /^\/api\/v1\/app\/telemetry\/resume$/, handler: telemetryParityWriteRoute((host, body, authorized) => host.resumeExport(body, authorized), 'telemetry_resume_failed') },
-  { method: 'POST', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/managed-hooks$/, handler: handleManagedHooksRoute },
   { method: 'GET', pattern: /^\/api\/v1\/group-projects\/host-views(?:\?[^#]*)?$/, handler: groupParityReadRoute(async (host, authorized, _match, query) => (await host).listGroups(query, authorized), 'group_list_failed') },
   { method: 'GET', pattern: /^\/api\/v1\/group-projects\/scope-options$/, handler: groupParityReadRoute(async (host, authorized) => (await host).scopeOptions(authorized), 'group_scope_options_failed') },
   { method: 'GET', pattern: /^\/api\/v1\/group-projects\/coverage(?:\?[^#]*)?$/, handler: groupParityReadRoute(async (host, authorized, _match, query) => (await host).getCoverage(query, authorized), 'group_coverage_read_failed') },
@@ -10632,11 +10458,11 @@ function startServer(strict = false): Promise<void> {
     broadcastAndBuffer('pty:data', { agentId, data, ...(outputSeq !== undefined && { outputSeq }) });
   }));
 
-  eventSubscriptions.push(onChatEvent(publishAnnexChat, captureInstallationChat));
+  eventSubscriptions.push(onChatEvent(publishAnnexChat));
   eventSubscriptions.push(onAppEvent(event => {
     if ('agentId' in event && typeof event.agentId === 'string') {
       observePtyAgent(event.agentId);
-      // Chat output must retain its captured installation audience above.
+      // A chat agent's observation is pushed with its chat events above.
       if (getAgentRuntime(event.agentId)?.kind !== 'chat') pushAgentObservation(event.agentId);
     }
   }));
@@ -10701,7 +10527,6 @@ function startServer(strict = false): Promise<void> {
     }
   }));
 
-  eventSubscriptions.push(permissionQueue.onInstallationPermission(captureInstallationPermission));
   eventSubscriptions.push(permissionQueue.onPermissionRequest((permission) => {
     broadcastAndBuffer('permission:request', {
       requestId: permission.requestId,

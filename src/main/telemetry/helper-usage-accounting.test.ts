@@ -20,7 +20,6 @@ describe('a run across sessions', () => {
     t.turnStarted('open', 0);
     total(t, 40, 'main');
     const run = RunUsageTracker.across([t])!;
-    expect(run.hasOpenTurns).toBe(true);
     expect(run.finalSamples(9)).toEqual(t.finalSamples(9));
     expect(run.finalSamples(9)).toEqual([expect.objectContaining({ baseline: 'lifetime', figures: { input: 40, output: 1 } })]);
   });

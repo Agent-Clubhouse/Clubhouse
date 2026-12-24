@@ -2183,6 +2183,15 @@ describe('delete_agents exact batch approval', () => {
     expect((await call('delete_agents', args)).json.status).toBe('needs_approval');
   });
 
+  it('finds a live agent by its name when a deleted helper had the same one', async () => {
+    add('one').name = 'Reviewer';
+    Object.assign(add('two'), { name: 'Reviewer', parentAgentId: 'gone', disposedAt: '2026-12-01T00:00:00.000Z' });
+    await call('delete_agents', { items: [item('Reviewer'), item('two')] });
+    const items = listGrantRequests()[0].deleteReview?.items;
+    expect(items?.[0]).toMatchObject({ status: 'ready', target: { agentId: 'one' } });
+    expect(items?.[1]).toMatchObject({ status: 'refused', reason: 'This agent is disposed.' });
+  });
+
   it.each(['rename', 'removed', 'disposed', 'replacement', 'dirty', 'same dirty path edited again'])('refuses a %s target after review while completing the other', async (change) => {
     state.agents.get('one')!.worktreePath = '/work/one';
     const work: WorktreeStatus = { isValid: true, branch: 'one', uncommittedFiles: [], unpushedCommits: [], hasRemote: true };

@@ -47,7 +47,7 @@ describe('canvas main', () => {
     expect(result.errors).toHaveLength(0);
   });
 
-  it('activate registers add-agent-view command (app scope)', () => {
+  it('activate registers only the reset-viewport command (app scope)', () => {
     const ctx = createMockContext({ pluginId: 'canvas', scope: 'dual' });
     const registerFn = vi.fn(() => ({ dispose: () => {} }));
     const api = createMockAPI({
@@ -57,10 +57,7 @@ describe('canvas main', () => {
 
     canvasModule.activate(ctx, api);
 
-    expect(registerFn).toHaveBeenCalledWith('add-agent-view', expect.any(Function));
-    expect(registerFn).toHaveBeenCalledWith('add-file-view', expect.any(Function));
-    expect(registerFn).toHaveBeenCalledWith('add-anchor-view', expect.any(Function));
-    expect(registerFn).toHaveBeenCalledWith('reset-viewport', expect.any(Function));
+    expect(registerFn).toHaveBeenCalledExactlyOnceWith('reset-viewport', expect.any(Function));
   });
 
   it('activate pushes disposables to ctx.subscriptions (app scope)', () => {
@@ -73,8 +70,8 @@ describe('canvas main', () => {
 
     canvasModule.activate(ctx, api);
 
-    // One more: the connection store sync of wire copies (D129).
-    expect(ctx.subscriptions).toHaveLength(8);
+    // The canvas query provider, the connection store sync of wire copies (D129) and the command.
+    expect(ctx.subscriptions).toHaveLength(3);
     for (const sub of ctx.subscriptions) {
       expect(typeof sub.dispose).toBe('function');
       sub.dispose();
@@ -439,8 +436,7 @@ describe('canvas main', () => {
 
       canvasModule.activate(ctx, api);
 
-      expect(registerFn).toHaveBeenCalled();
-      expect(registerFn).toHaveBeenCalledWith('add-agent-view', expect.any(Function));
+      expect(registerFn).toHaveBeenCalledWith('reset-viewport', expect.any(Function));
     });
 
     it('project-scope activation does NOT register commands', () => {

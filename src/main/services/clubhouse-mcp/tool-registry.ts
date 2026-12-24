@@ -1,5 +1,4 @@
 import { withLocalCausalCall } from '../dispatcher-federation-local-work';
-import { isInstallationTool } from '../mcp-installations/review';
 /**
  * Tool Registry — manages tool definitions and generates scoped tool lists
  * based on an agent's current bindings.
@@ -24,7 +23,7 @@ import { isMcpCallerScribe, mcpCallAccess } from './mcp-call-gate';
 import { MCP_CALLER_UNKNOWN_MESSAGE } from '../../../shared/orchestration-policy';
 import {
   callerGrants, checkToolGrant, checkToolGrantWithEvidence, checkWireToolGrant,
-  connectionWakeOn, DISPATCHER_ONLY_MESSAGE, groupOffersDispatcherActions, isListable, keepsFirstToolList,
+  connectionWakeOn, groupOffersDispatcherActions, isListable, keepsFirstToolList,
   setDispatcherConnectionCheck, setHandoffParticipantCheck as setGrantHandoffParticipantCheck, toolGroupAllows, toolGroupRefusal,
   wireToolEligible,
   type GrantCheck, type GrantCheckWire, type ToolGroups,
@@ -477,7 +476,6 @@ const globalTools = new Map<string, {
 
 /** Passive admission only. Never runs a handler, creates an Ask, or consumes an approval. */
 export async function preflightDispatcherTool(agentId: string, name: string, args: Record<string, unknown>, wire?: McpBinding): Promise<boolean> {
-  if (isInstallationTool(name)) return false;
   const { getDispatcherState } = await import('../dispatcher/dispatcher-service');
   const state = getDispatcherState();
   if (!state.enabled || state.config?.id !== agentId || !state.path) return false;
@@ -901,11 +899,6 @@ export async function callTool(
     // Checked at call time too: the client's tool list may be stale.
     const groupRefusal = refuseIfToolGroupOff(agentId, toolName, globalTool.group);
     if (groupRefusal) return groupRefusal;
-    // Installation handlers check exact grants and host review before any call key or generic Ask.
-    if (isInstallationTool(toolName)) {
-      if (access !== 'open' || !isDispatcherAgent(agentId)) return refuse('tool_denied', DISPATCHER_ONLY_MESSAGE);
-      return globalTool.handler(agentId, args);
-    }
     const problem = argumentProblem(globalTool.definition.inputSchema, args);
     if (problem) return refuse('invalid_args', problem);
     // An agent named with this machine's address is the bare id from here on; another machine's is refused (#3063).

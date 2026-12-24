@@ -86,6 +86,15 @@ describe('preload IPC bridge', () => {
     expect(invoke).toHaveBeenLastCalledWith('mcp-binding:connect-across-machines', 'agent', 'other@host', { twoWay: false });
   });
 
+  it('reads host availability with only a target, and changes it on the same channel', async () => {
+    const target = { kind: 'remote' as const, fingerprint: 'host' };
+    const change = { version: 1 as const, expectedRevision: 'a'.repeat(64), key: 'keepAwake' as const, value: true };
+    await api.annexClient.hostAvailability(target);
+    expect(invoke).toHaveBeenLastCalledWith('annex-client:host-availability', target);
+    await api.annexClient.changeHostAvailability(target, change);
+    expect(invoke).toHaveBeenLastCalledWith('annex-client:host-availability', target, change);
+  });
+
   it('forwards checkpoint read, review, submit and status without hiding host refusal', async () => {
     const target = { projectId: 'project', agentId: 'agent' };
     const change = { target, revision: 'a'.repeat(64), action: 'revert' as const };
@@ -176,7 +185,6 @@ describe('preload IPC bridge', () => {
       settings: api.settings,
       htmlPreview: api.htmlPreview,
       agentArtifact: api.agentArtifact,
-      mcpInstall: api.mcpInstall,
       ...Object.assign({}, ...domainSlices),
     };
     const exposed = exposedApi.value as Record<string, unknown>;
@@ -497,27 +505,6 @@ describe('preload IPC bridge', () => {
 
       await api.annexClient.projectReset('sat-1', 'p1', 'Alpha');
       expect(invoke).toHaveBeenLastCalledWith('annex-client:project-reset', 'sat-1', 'p1', 'Alpha');
-    });
-
-    it('invokes exact-plan human hook governance and the paired-host proxy', async () => {
-      await api.managed.listPluginHooks('/repo', 'agent');
-      expect(invoke).toHaveBeenLastCalledWith('managed:list-plugin-hooks', '/repo', 'agent');
-      const request = { action: 'propose' as const, pluginId: 'plugin', constituentKey: 'hook' };
-      await api.managed.pluginHookAction('/repo', 'agent', request);
-      expect(invoke).toHaveBeenLastCalledWith('managed:plugin-hook-action', '/repo', 'agent', request);
-      await api.annexClient.managedHooks('host', { projectId: 'project', agentId: 'agent' }, { version: 1, action: 'status' });
-      expect(invoke).toHaveBeenLastCalledWith('annex-client:managed-hooks', 'host', { projectId: 'project', agentId: 'agent' }, { version: 1, action: 'status' });
-    });
-
-    it('invokes host-only bundled MCP governance without approval or execution values', async () => {
-      await api.managed.listPluginMcpGovernance('/repo', 'agent');
-      expect(invoke).toHaveBeenLastCalledWith('managed:list-plugin-mcp-governance', '/repo', 'agent');
-      await api.managed.proposePluginMcp('/repo', 'agent', 'plugin', 'child');
-      expect(invoke).toHaveBeenLastCalledWith('managed:propose-plugin-mcp', '/repo', 'agent', 'plugin', 'child');
-      await api.managed.reviewPluginMcp('/repo', 'agent', 'plugin', 'child', 'record', 'digest');
-      expect(invoke).toHaveBeenLastCalledWith('managed:review-plugin-mcp', '/repo', 'agent', 'plugin', 'child', 'record', 'digest');
-      await api.managed.revokePluginMcp('/repo', 'agent', 'plugin', 'child', 'record');
-      expect(invoke).toHaveBeenLastCalledWith('managed:revoke-plugin-mcp', '/repo', 'agent', 'plugin', 'child', 'record');
     });
 
     it('invokes the managed plugin and live setup preview IPC channels (#6004)', async () => {

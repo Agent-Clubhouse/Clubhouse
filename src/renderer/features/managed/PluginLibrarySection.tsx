@@ -1,4 +1,3 @@
-import { PluginHookReviewPanel } from './PluginHookReviewPanel';
 import { useEffect, useMemo, useState } from 'react';
 import type { ManagedPluginFormat } from '../../../shared/asset-catalog-types';
 import type {
@@ -8,7 +7,6 @@ import type {
   ManagedPluginDiscoveryResult,
   ManagedPluginImportPreview,
   ManagedPluginInspection,
-  ManagedPluginMcpGovernanceStatus,
   ManagedPluginImpactPreview,
   ManagedPluginForkTarget,
   ManagedPluginLifecycleRequest,
@@ -98,42 +96,6 @@ function ConstituentGroup({ title, items, inert, testId }: {
 /** Expandable inspection view for one imported managed plugin (#6004 Phase 1). */
 export function PluginInspectionDetail({ plugin, onKeepMine }: { plugin: InertManagedPartSummary; onKeepMine?: (target: ManagedPluginForkTarget, name: string) => void }) {
   const [detail, setDetail] = useState<ManagedPluginInspection | null>(null);
-  const [ownerIndex, setOwnerIndex] = useState(0);
-  const [governance, setGovernance] = useState<ManagedPluginMcpGovernanceStatus[]>([]);
-  const { busy: governanceBusy, error: governanceError, setError: setGovernanceError, run: runGovernance } = useManagedAction();
-  const owner = detail?.usedBy[ownerIndex];
-  const ownerProjectPath = owner?.projectPath, ownerAgentId = owner?.agentId;
-
-  useEffect(() => {
-    let cancelled = false;
-    setGovernance([]); setGovernanceError(null);
-    if (!ownerProjectPath || !ownerAgentId) return;
-    const refresh = () => {
-      void unwrap(managed().listPluginMcpGovernance(ownerProjectPath, ownerAgentId))
-        .then(rows => { if (!cancelled) { setGovernance(rows.filter(row => row.pluginId === plugin.id)); setGovernanceError(null); } })
-        .catch(err => { /* telemetry-exempt: shown in the governance review */ if (!cancelled) { setGovernance([]); setGovernanceError(errorText(err)); } });
-    };
-    refresh();
-    const unsubscribe = managed().onChanged(refresh);
-    return () => { cancelled = true; unsubscribe(); };
-  }, [ownerProjectPath, ownerAgentId, plugin.id, plugin.revision]);
-
-  const updateGovernance = async (key: string, revoke: boolean) => {
-    if (!ownerProjectPath || !ownerAgentId) return;
-    await runGovernance(async () => {
-      const prior = governance.find(row => row.constituentKey === key);
-      let next: ManagedPluginMcpGovernanceStatus;
-      if (revoke && prior?.recordId) {
-        next = await unwrap(managed().revokePluginMcp(ownerProjectPath, ownerAgentId, plugin.id, key, prior.recordId));
-      } else {
-        const proposal = await unwrap(managed().proposePluginMcp(ownerProjectPath, ownerAgentId, plugin.id, key));
-        if (!proposal.recordId) throw new Error('The host did not issue a proposal.');
-        next = await unwrap(managed().reviewPluginMcp(ownerProjectPath, ownerAgentId, plugin.id, key, proposal.recordId, proposal.digest));
-      }
-      setGovernance(rows => [...rows.filter(row => row.constituentKey !== key), next]);
-    });
-  };
-
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => readThen(
@@ -153,7 +115,6 @@ export function PluginInspectionDetail({ plugin, onKeepMine }: { plugin: InertMa
 
   return (
     <div data-testid="managed-plugin-detail" className="flex flex-col gap-3 px-3 pt-1 pb-3">
-      {ownerProjectPath && ownerAgentId && <PluginHookReviewPanel projectPath={ownerProjectPath} agentId={ownerAgentId} pluginId={plugin.id} disabled={governanceBusy} />}
       {detail.description && <p className="text-xs text-ctp-subtext0">{detail.description}</p>}
 
       <div className="flex flex-wrap items-center gap-1.5 text-xs">
@@ -203,30 +164,6 @@ export function PluginInspectionDetail({ plugin, onKeepMine }: { plugin: InertMa
         <ConstituentGroup title="Always-on rules" items={activeRules} testId="plugin-group-always-rules" />
         <ConstituentGroup title="Scoped rules" items={inertScopedRules} inert testId="plugin-group-scoped-rules" />
         <ConstituentGroup title="Bundled MCPs" items={inertMcps} inert testId="plugin-group-mcps" />
-        {inertMcps.length > 0 && <div className="rounded border border-ctp-warning/30 p-2.5 flex flex-col gap-2 text-xs" data-testid="plugin-mcp-governance">
-          <p className="text-ctp-warning">Bundled MCPs: blocked — installation route disabled.</p>
-          <p>Host-only proposals never activate an MCP. Any future eligible route requires human consent in Needs you. Allow and review tokens cannot bypass that consent.</p>
-          <p>Copies, templates and provider moves carry definitions only; approval records stay with their host, owner and session.</p>
-          {detail.usedBy.length > 0 ? <label>Review for agent
-            <select aria-label="Bundled MCP review agent" value={ownerIndex} disabled={governanceBusy} onChange={event => setOwnerIndex(Number(event.target.value))} className={settingsInput}>
-              {detail.usedBy.map((consumer, index) => <option key={`${consumer.projectPath}:${consumer.agentId}`} value={index}>{consumer.agentName} · {consumer.projectName}</option>)}
-            </select>
-          </label> : <p>Select the plugin for a managed agent to inspect a host-issued proposal. Templates never hold approval records.</p>}
-          {inertMcps.map(child => {
-            const status = governance.find(row => row.constituentKey === child.key);
-            return <div key={child.key} className="border-t border-surface-1 pt-2 flex flex-col gap-1" data-testid={`plugin-mcp-status-${child.key}`}>
-              <p>{child.key} · {status?.state ?? 'unapproved'} · {status?.review ?? 'not_requested'} · verification unavailable · admission blocked</p>
-              {status && <p className="font-mono break-all">Execution digest: {status.digest}{status.proposalDigest && status.proposalDigest !== status.digest ? ` · Prior proposal: ${status.proposalDigest}` : ''}</p>}
-              {status && <p>{status.excluded ? 'Explicitly excluded' : status.enabled ? 'Selected; blocked' : 'Plugin disabled'}</p>}
-              <div className="flex gap-2">
-                <Button disabled={!status || governanceBusy} onClick={() => void updateGovernance(child.key, false)}>Review blocked proposal</Button>
-                <Button disabled={!status?.recordId || status.state === 'retired' || governanceBusy} onClick={() => void updateGovernance(child.key, true)}>Revoke proposal</Button>
-              </div>
-            </div>;
-          })}
-          {governanceError && <p role="alert" className={settingsError}>{governanceError}</p>}
-        </div>}
-
         <ConstituentGroup title="Bundled Hooks" items={inertHooks} inert testId="plugin-group-hooks" />
         {detail.constituents.length === 0 && (
           <p className={settingsHelp}>This plugin snapshot contains no constituents.</p>

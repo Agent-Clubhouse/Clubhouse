@@ -1,4 +1,4 @@
-import { deriveOperationPreload, type HostAvailabilityPreload } from '../shared/annex-operation-binding';
+import type { HostAvailability, HostAvailabilityChange, HostAvailabilityResult, HostAvailabilityTarget } from '../shared/host-availability';
 import type { HumanGroupRolesView } from '../shared/human-group-roles';
 import type { RemoteFileWatchIntent, RemoteFileWatchUpdate } from '../shared/remote-file-watch';
 import type { CheckpointTarget, CheckpointView, CheckpointChange, CheckpointAdmission, CheckpointReceipt } from '../shared/remote-checkpoint-operation';
@@ -265,8 +265,8 @@ export const annexClient = {
   onSatellitesChanged: subscription<[satellites: unknown[]]>(IPC.ANNEX_CLIENT.SATELLITES_CHANGED),
   onDiscoveredChanged: subscription<[services: unknown[]]>(IPC.ANNEX_CLIENT.DISCOVERED_CHANGED),
   onSatelliteEvent: subscription<[event: { satelliteId: string; type: string; payload: unknown }]>(IPC.ANNEX_CLIENT.SATELLITE_EVENT),
-  ...deriveOperationPreload<HostAvailabilityPreload>('host-availability',
-    (channel, ...args) => ipcRenderer.invoke(channel, ...args), IPC.ANNEX_CLIENT.HOST_AVAILABILITY),
+  hostAvailability: (target: HostAvailabilityTarget): Promise<HostAvailability> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.HOST_AVAILABILITY, target),
+  changeHostAvailability: (target: HostAvailabilityTarget, change: HostAvailabilityChange): Promise<HostAvailabilityResult> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.HOST_AVAILABILITY, target, change),
 
   startupStatus: (fingerprint: string): Promise<import('../shared/startup-status').StartupStatus> =>
     ipcRenderer.invoke(IPC.ANNEX_CLIENT.STARTUP_STATUS, fingerprint),
@@ -306,8 +306,6 @@ export const annexClient = {
   agentProviderSkillsInventory: (host: string, target: import('../shared/remote-agent-provider-skills').AgentProviderSkillsAgent): Promise<import('../shared/remote-agent-provider-skills').AgentProviderSkillsInventory> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.AGENT_PROVIDER_SKILLS, host, 'inventory', target),
   ...reviewed<'agentProviderSkills', import('../shared/remote-agent-provider-skills').AgentProviderSkillsTarget, import('../shared/remote-agent-provider-skills').LocalAgentProviderSkillsView, import('../shared/remote-agent-provider-skills').LocalAgentProviderSkillsChange, import('../shared/remote-agent-provider-skills').AgentProviderSkillsAdmission, import('../shared/remote-agent-provider-skills').AgentProviderSkillsReceipt>('agentProviderSkills', IPC.ANNEX_CLIENT.AGENT_PROVIDER_SKILLS),
   ...reviewed<'managedTemplates', import('../shared/remote-managed-templates').TemplateTarget, import('../shared/remote-managed-templates').LocalTemplateView, import('../shared/remote-managed-templates').LocalTemplateChange, import('../shared/remote-managed-templates').TemplateAdmission, import('../shared/remote-managed-templates').TemplateReceipt>('managedTemplates', IPC.ANNEX_CLIENT.MANAGED_TEMPLATES),
-  managedHooks: (host: string, target: import('../shared/remote-managed-setup').ManagedSetupTarget, request: import('../shared/remote-managed-hooks').RemoteHookRequest): Promise<import('../shared/remote-managed-hooks').RemoteHookReply> =>
-    ipcRenderer.invoke(IPC.ANNEX_CLIENT.MANAGED_HOOKS, host, target, request),
   ...reviewed<'managedSetup', import('../shared/remote-managed-setup').ManagedSetupTarget, import('../shared/remote-managed-setup').LocalManagedSetupView, import('../shared/remote-managed-setup').LocalManagedSetupChange, import('../shared/remote-managed-setup').ManagedSetupAdmission, import('../shared/remote-managed-setup').ManagedSetupReceipt>('managedSetup', IPC.ANNEX_CLIENT.MANAGED_SETUP),
   ...reviewed<'managedParts', import('../shared/remote-managed-parts').ManagedPartTarget, import('../shared/remote-managed-parts').LocalManagedPartView, import('../shared/remote-managed-parts').LocalManagedPartChange, import('../shared/remote-managed-parts').ManagedPartAdmission, import('../shared/remote-managed-parts').ManagedPartReceipt>('managedParts', IPC.ANNEX_CLIENT.MANAGED_PARTS),
   ...reviewed<'managedSkills', import('../shared/remote-managed-parts').ManagedPartTarget, import('../shared/remote-managed-payloads').LocalManagedSkillView, import('../shared/remote-managed-payloads').LocalManagedSkillChange, import('../shared/remote-managed-payloads').ManagedSkillAdmission, import('../shared/remote-managed-payloads').ManagedSkillReceipt>('managedSkills', IPC.ANNEX_CLIENT.MANAGED_SKILLS),

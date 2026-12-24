@@ -149,9 +149,9 @@ A pure function, one decision per start. Inputs that need a CLI are read before 
 
 Under that lock, enabled CLIs, the Copilot opt-out and current cooldowns are checked again. Quota is reclassified from the latest cached windows at the decision timestamp, including session updates, stale readings and expired reset windows; this pass never probes or waits on a provider. A provider disabled while preparation was waiting cannot receive the start. Only already-prepared candidates can become eligible: enabling another provider takes effect on the next preparation.
 
-A changed model/effort cell is skipped as `mapping_changed`, rather than launching its old value with the latest revision. Its persisted cell generation is checked too, so changing a cell away and back while a start waits cannot reuse the prepared cohort. If none remain, the refusal invites one fresh Auto request to read the current mappings. Unrelated setting edits do not invalidate an unchanged prepared cell.
+A changed model/effort cell is skipped as `mapping_changed`, rather than launching its old value with the latest revision. A cell changed away and back while a start waits equals the prepared one, so the start runs it. If none remain, the refusal invites one fresh Auto request to read the current mappings. Unrelated setting edits do not invalidate an unchanged prepared cell.
 
-All orchestration-settings writers are serialized, and mapping identities use committed snapshots, not models, generations or revisions temporarily visible in the store's attempted-write cache before rename. While an ordinary edit is pending, a start can still use the previous durable mapping; a failed write never becomes a routing identity. Pending Auto/Copilot opt-outs and lower global caps apply immediately, including while queued behind metadata or mapping writes; those writes cannot briefly re-enable or raise a pending restriction. Loosening waits for commit, and a failed restrictive write releases its own pending gate. Concurrent generation initialization waits for the same durable write outcome. A failed initialization, or generation metadata appearing or disappearing while an unchanged cell waits, leaves calibration cold without refusing that valid start. Different known generations still prove a changed prepared cell and are refused.
+All orchestration-settings writers are serialized, and mapping identities use committed snapshots, not models or revisions temporarily visible in the store's attempted-write cache before rename. While an ordinary edit is pending, a start can still use the previous durable mapping; a failed write never becomes a routing identity. Pending Auto/Copilot opt-outs and lower global caps apply immediately, including while queued behind mapping writes; those writes cannot briefly re-enable or raise a pending restriction. Loosening waits for commit, and a failed restrictive write releases its own pending gate.
 
 Policy 3 (#3279) preserves policy 2's plan-consumption balancing (#2887) and adds an unreadable-quota last resort. Nothing in it knows who asked, which provider was chosen last, or the order providers were registered in.
 
@@ -172,16 +172,6 @@ Policy 3 (#3279) preserves policy 2's plan-consumption balancing (#2887) and add
 A burst on equal readings spreads by load; a burst on unequal readings goes to the lower one until a newer reading says otherwise, since running sessions report their limits as they go.
 
 **No candidate:** an immediate refusal naming each provider's reason. Nothing is queued. Explicit starts are never blocked by quota or a cooldown, only warned: `start_helper` returns `quotaWarning`, from what is already known, without asking a CLI. A person sees the same words in Needs you, on the Helpers card and in the helper header, and a phone in `startWarning`, `warning` and `routing.warning`.
-
-### Quota pressure (stage 3)
-
-Routing uses separately qualified **aggregate remaining subscription pressure**, with stage-1 fallback, only for fresh Auto helpers. See [qualification gates, risk policy and simulated chronological results](https://github.com/Agent-Clubhouse/Clubhouse/blob/3d00d9edfef89e709eadb9aa3f1a0583b05fffa6/docs/helper-auto-stage3.md). Nothing predicts what one helper will use.
-
-Each decision is grouped by an exact provider, mapped model id, canonical cached-catalog model id, effort, difficulty, **cell generation** and task-profile key (`helper-burn-pressure.ts`). App-wide `mappingRevision` keeps its public meaning but doesn't invalidate unrelated groups. Each provider/level has a random generation, persisted atomically with mapping edits in `orchestration-settings.json`. Changing a cell, including changing it back, starts cold; unchanged cells survive unrelated edits and restarts. Unset minimum/maximum follow the easy/hard cell's changes; explicit bounds remain independent. A missing calibration identity never qualifies and is never reinterpreted from an old global revision.
-
-Canonical identity is **cached-catalog evidence, not proof of actual provider execution**. Calibration synchronously peeks only model lists already read by mapping validation: no extra CLI query or refresh. Live catalog evidence must be no more than 24 hours old, not from the future or superseded by a newer observed list. Aliases require a resolved canonical id. Missing, stale, fallback or unresolved identities remain unknown with a closed `calibrationIdentityReason`; unverified mappings and failed generation persistence cannot qualify a cohort.
-
-The ledger also keeps evidence of each helper's first run. A run is usable only when it completed successfully, the usage of every turn it had is complete, scoped and deduplicated, and no other model or provider was observed. Reuse, model changes, failed or cancelled runs, unfinished turns, turns stopped for anything other than normal completion and incomplete usage make it unusable, and so does a restart while it was open. A later process-exit notification does not emit another outcome. A chat-to-terminal fallback remains a live ledger join until the terminal exits. Terminal wakes reopen unusable evidence, never reuse a previous chat run's completed measurement, and recording-off clears these live pins without writing.
 
 **One decision.** Routing never runs again for that helper. A wake reuses its saved CLI, model and effort and resumes its session. A quota change, rate limit or failure after the task is delivered never moves it. If a saved model has gone, the wake fails or falls to the CLI default as any agent does, and is reported.
 
@@ -273,7 +263,7 @@ Seven events, all `localOnly`: they go to the local recording (`~/.clubhouse/log
 | `clubhouse.helper.spawn_result` | The decision became a helper or didn't | `started`, `left_asleep`, `spawn_failed` (with cooldown kind), `creation_refused`, `cancelled`; whether the provider and model that launched differ from the decision; decision age |
 | `clubhouse.helper.reuse` | A wake or resume | The earlier decision's id and age. It is never a new decision; `decision_known=false` when the ledger has none |
 | `clubhouse.helper.usage.sample` | After each finished turn of a helper run, and once or twice at its end | Token figures with source, scope, dedup rule and completeness |
-| `clubhouse.helper.outcome` | The run ended, or the helper was disposed | Outcome, duration, turns, turns with no usage, auth, rate limit and exceeded-quota errors seen, samples dropped |
+| `clubhouse.helper.outcome` | The run ended, or the helper was disposed. One per run: the process exiting later sends no second one | Outcome, duration, turns, turns with no usage, auth, rate limit and exceeded-quota errors seen, samples dropped |
 | `clubhouse.helper_quota.sample` | A token-free plan-limit read finished | See below |
 
 Conventions that hold for every field:
@@ -292,7 +282,7 @@ If a field is ever exported, it is a deliberate per-field change, not a default.
 
 #### Joining
 
-The base folder (`~/.clubhouse`, or `~/.clubhouse-dev` in development) keeps `helper-decisions.json`, a small ledger that maps a helper id to the decision that started it. It holds ids, resolved mapping inputs, run evidence and quota pressure outcomes, never content. While the app runs, an entry whose helper has a run open, or whose start has no result yet, is never evicted. A start with no result is kept until routing reports one or a run begins (which proves it started); past 200 such starts the oldest are marked `orphaned`, which is an explicit unknown that still joins. Entries of helpers that are not running are kept 30 days, at most 500, oldest first. After a restart no run survives, so every entry is inactive and a start the previous run never resolved is `orphaned`. A helper missing from the ledger (evicted, started while telemetry was off, or the file lost) is an explicit unknown: its events say `helper_decision.known=false`. Writes are atomic, coalesced and serialized, and a failed write is reported once without affecting anything. Invalid core join fields drop a persisted entry; malformed additive calibration or run fields are omitted, keeping the historical join readable without inventing a usable cohort.
+The base folder (`~/.clubhouse`, or `~/.clubhouse-dev` in development) keeps `helper-decisions.json`, a small ledger that maps a helper id to the decision that started it. It holds ids, resolved mapping inputs, and whether its run's outcome was sent, never content. While the app runs, an entry whose helper has a run open, or whose start has no result yet, is never evicted. A start with no result is kept until routing reports one or a run begins (which proves it started); past 200 such starts the oldest are marked `orphaned`, which is an explicit unknown that still joins. Entries of helpers that are not running are kept 30 days, at most 500, oldest first. After a restart no run survives, so every entry is inactive and a start the previous run never resolved is `orphaned`. A helper missing from the ledger (evicted, started while telemetry was off, or the file lost) is an explicit unknown: its events say `helper_decision.known=false`. Writes are atomic, coalesced and serialized, and a failed write is reported once without affecting anything. Invalid core join fields drop a persisted entry; fields of older versions that are no longer used are left out the next time the file is written.
 
 Join on the hashes:
 
@@ -542,8 +532,8 @@ Settings > Smart routing presents these under **Routing rules**, with time-windo
 `[startMs, endMs)`. The saved IANA `zone` is display metadata only. Among active
 rules, greatest `createdAtMs` wins, then lexicographically greatest stable `id`.
 If that rule's provider is not admitted, ordinary Auto selection continues;
-older rules do not become fallbacks. Admission includes quotas, reserves and
-qualified pressure guards. The rule changes only provider preference and leaves
+older rules do not become fallbacks. Admission includes quotas and
+reserves. The rule changes only provider preference and leaves
 the difficulty's model mapping intact. Explicit provider and model requests use
 their existing path and never apply these rules.
 

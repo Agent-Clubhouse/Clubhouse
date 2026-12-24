@@ -209,10 +209,6 @@ vi.mock('../agent-config', () => {
   updateSessionName: vi.fn().mockResolvedValue(undefined),
 };
 });
-vi.mock('../disposed-helper-cleanup', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../disposed-helper-cleanup')>();
-  return { ...actual, removeDisposedHelpersOf: vi.fn(async () => 0) };
-});
 vi.mock('../helper-index', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../helper-index')>();
   return { ...actual, listHelpersEverywhere: vi.fn(async () => []) };

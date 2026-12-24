@@ -1,6 +1,5 @@
 import { errorText } from '../../../shared/error-text';
 import { LogRedactor } from '../../../shared/log-redaction';
-import { isInstallationTool, parseInstallationCall } from '../mcp-installations/review';
 /**
  * Bridge Server — HTTP server on localhost that handles MCP JSON-RPC
  * requests from bridge scripts. Shares its listener lifecycle with hook-server.ts.
@@ -175,9 +174,7 @@ async function handleToolsCall(
   }
 
   const logRedactor = new LogRedactor();
-  if (isInstallationTool(toolName)) {
-    if (!parseInstallationCall(toolName, args)) return jsonRpcError(id, -32602, 'Invalid installation selection.');
-  } else logRedactor.remember(args, true);
+  logRedactor.remember(args, true);
   const callStartMs = Date.now();
   const isGlobal = isGlobalTool(toolName);
   try {

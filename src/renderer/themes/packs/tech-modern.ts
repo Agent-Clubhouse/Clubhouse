@@ -29,6 +29,7 @@ export const TECH_MODERN_THEMES = completeThemes('Tech Modern', [
       error: '#ff99a4',
       success: '#6ccb5f',
       accent2: '#6ccb5f',
+      emphasis: '#c8a0ff',
       overlay: '#5e5e5e',
     },
     hljs: {
@@ -75,6 +76,7 @@ export const TECH_MODERN_THEMES = completeThemes('Tech Modern', [
       info: '#2668d5',
       success: '#047d30',
       accent2: '#1e8e3e',
+      emphasis: '#8430ce',
       overlay: '#8997ac',
     },
     hljs: {
@@ -129,6 +131,7 @@ export const TECH_MODERN_THEMES = completeThemes('Tech Modern', [
       info: '#5856d6',
       success: '#028832',
       accent2: '#5856d6',
+      emphasis: '#8944ab',
       overlay: '#a2a1a6',
       overlay0: '#aeaeb2',
       overlay1: '#a2a1a5',
@@ -184,6 +187,7 @@ export const TECH_MODERN_THEMES = completeThemes('Tech Modern', [
       info: '#48779e',
       success: '#4e7d4c',
       accent2: '#1a6dd2',
+      emphasis: '#825291',
       overlay: '#a99c8e',
       overlay0: '#b3a596',
       overlay1: '#a79d8e',
@@ -236,6 +240,7 @@ export const TECH_MODERN_THEMES = completeThemes('Tech Modern', [
       info: '#48a8d8',
       success: '#48c078',
       accent2: '#48a8d8',
+      emphasis: '#d898e8',
       overlay: '#65768c',
     },
     hljs: {

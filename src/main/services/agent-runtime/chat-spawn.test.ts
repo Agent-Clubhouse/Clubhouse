@@ -2,9 +2,6 @@ import { captureRemoteManagementAuthority, RemoteManagementAuthorityError, withR
 import * as providerRecoveryState from '../provider-recovery';
 import { getProviderRecovery } from '../provider-recovery';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import type { Query } from '@anthropic-ai/claude-agent-sdk';
-import { InstallationDelivery, installationDelivery, installationOf } from '../mcp-installations/launch-plan';
-import type { InstallationRef } from '../../../shared/mcp-installation';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -12,12 +9,6 @@ import type { ChatDriver, ChatDriverId, ChatDriverSession, ChatDriverStartOption
 import { CHAT_CONTRACT_VERSION } from '../../../shared/chat';
 import { HOST_SESSION_ENV_FIXTURE, USER_CLAUDE_CONFIG_FIXTURE } from '../../util/__fixtures__/host-session-env';
 
-// A delivery host connects once. Give each launch-origin case its own real issuer.
-const launchHost = vi.hoisted(() => ({ current: undefined as InstallationDelivery | undefined }));
-vi.mock('../mcp-installations/launch-plan', async importOriginal => {
-  const actual = await importOriginal<typeof import('../mcp-installations/launch-plan')>();
-  return { ...actual, get installationDelivery() { return launchHost.current ?? actual.installationDelivery; } };
-});
 const checkCopilotHooks = vi.hoisted(() => vi.fn(async (_cwd: string) => {}));
 vi.mock('../../orchestrators/copilot-hooks-config', () => ({ assertNoCopilotTerminalHooksForChat: checkCopilotHooks }));
 const mode = vi.hoisted(() => ({ chatOn: true, value: { mode: 'chat' } as { mode: 'chat' | 'terminal'; driver?: string } }));
@@ -148,50 +139,18 @@ beforeEach(() => {
   });
 });
 
-describe('chat spawn permission origin', () => {
-  const agentId = 'installed-agent';
-  const ref = <K extends string>(kind: K, value: string = kind) => value as InstallationRef<K>;
-  const config: DurableAgentConfig = {
-    id: agentId, name: 'Fixture', color: 'red', createdAt: '',
-    managed: { version: 1, blocks: [], skills: [], mcps: ['part'] },
-  };
-  const route = () => ({ kind: params.kind, projectPath: params.projectPath, managed: true,
-    provider: provider.id, mode: 'chat', driver: 'claude_agent_sdk' });
-  let driver: FakeChatDriver;
-  let generation: number;
+describe('chat spawn of an unattended helper', () => {
+  const helper: DurableAgentConfig = { id: params.agentId, name: 'Fixture', color: 'red', createdAt: '', parentAgentId: 'orch' };
 
   beforeEach(() => {
-    driver = new FakeChatDriver('claude_agent_sdk');
+    const driver = new FakeChatDriver('claude_agent_sdk');
     registerChatDriver(driver);
     mode.value = { mode: 'chat', driver: driver.id };
-    generation = 7;
-    launchHost.current = new InstallationDelivery();
-    launchHost.current.connect({
-      read: id => id !== agentId ? { kind: 'never' } : {
-        kind: 'applied', alias: 'fixture', tools: ['lookup'],
-        inventory: { native: [], project: [], agent: [], global: [], plugin: [], file: [], sdk: [], wrapper: [] },
-        receipt: { launch: ref('launch'), session: ref('session'), plan: {
-          version: 1, provider: ref('provider', provider.id), driver: ref('driver', driver.id), mode: 'chat', adapterBuild: ref('build'),
-          launchPolicyRevision: 1, epoch: { boot: ref('boot'), policy: 1, authorization: 1 },
-          entries: [{ hostInstance: 'host', projectRegistration: 'project', agentIncarnation: 'owner',
-            partId: 'part', partRevision: 2, installationId: ref('installation'), revision: 3, generation,
-            appliedRevision: 4, enabled: true, brokerPolicyVersion: 1, profileRevision: 1 }],
-        } },
-      },
-      owns: (id, project) => id === agentId && project === params.projectPath,
-      enabled: () => true, admitted: () => true, binaryIdentity: () => 'binary',
-      evidence: receipt => ({ receipt, identity: 'binary', binaryPath: provider.getBinaryPath!(),
-        expiresAt: performance.now() + 60_000, result: { handshakeOk: true, cliVersion: '2.1.316' } }),
-      open: () => ({} as Query), retire: vi.fn(),
-    });
   });
 
   afterEach(async () => {
-    try {
-      await getAgentRuntime(agentId)?.stop();
-      await getAgentRuntime(params.agentId)?.stop();
-      await whenSessionCapturesSettled();
-    } finally { launchHost.current = undefined; }
+    await getAgentRuntime(params.agentId)?.stop();
+    await whenSessionCapturesSettled();
   });
 
   function optionsFor(id: string) {
@@ -200,16 +159,7 @@ describe('chat spawn permission origin', () => {
     return (runtime as unknown as { opts: ChatAgentRuntimeOptions }).opts;
   }
 
-  it('positively identifies an ordinary launch on the same SDK driver', async () => {
-    expect(await tryStartChatAgent(params, provider, undefined, null)).toBe('chat');
-    const options = optionsFor(params.agentId);
-    expect(options.permissionLaunch).toStrictEqual({ kind: 'ordinary', agentId: params.agentId });
-    expect(Object.isFrozen(options.permissionLaunch)).toBe(true);
-    expect(options).not.toHaveProperty('installationOwnsOutput');
-  });
-
   it('marks a helper unattended only while another agent runs it', async () => {
-    const helper = { ...config, id: params.agentId, managed: undefined, parentAgentId: 'orch' } as DurableAgentConfig;
     try {
       expect(await tryStartChatAgent({ ...params, access: 'full_access', unattended: true }, provider, undefined, helper)).toBe('chat');
       const options = optionsFor(params.agentId);
@@ -225,7 +175,6 @@ describe('chat spawn permission origin', () => {
   });
 
   it.each([undefined, false])('leaves a helper a person started attended, its parent notwithstanding (unattended: %s)', async (unattended) => {
-    const helper = { ...config, id: params.agentId, managed: undefined, parentAgentId: 'orch' } as DurableAgentConfig;
     known.set(params.agentId, { projectPath: '/p', parentAgentId: 'orch' });
     try {
       expect(await tryStartChatAgent({ ...params, access: 'full_access', unattended }, provider, undefined, helper)).toBe('chat');
@@ -240,46 +189,6 @@ describe('chat spawn permission origin', () => {
     await getAgentRuntime(params.agentId)?.stop();
     expect(await tryStartChatAgent({ ...params, kind: 'quick', interactive: true, access: 'full_access', unattended: true }, provider, undefined, null)).toBe('chat');
     expect(optionsFor(params.agentId)).not.toHaveProperty('unattended');
-  });
-
-  it('binds installation permissions and output to the same issued launch and receipt generation', async () => {
-    const installation = installationDelivery.plan(agentId, route)!;
-    expect(installation).toBeDefined();
-    try {
-      expect(await tryStartChatAgent({ ...params, agentId, installation }, provider, undefined, config)).toBe('chat');
-      const { permissionLaunch, installationOwnsOutput } = optionsFor(agentId);
-      expect(permissionLaunch).toStrictEqual({ kind: 'installation', agentId, installation });
-      expect(Object.isFrozen(permissionLaunch)).toBe(true);
-      const issued = permissionLaunch?.kind === 'installation' ? permissionLaunch.installation : undefined;
-      expect(issued).toBe(installation);
-      expect(issued?.receipt).toBe(installation.receipt);
-      expect(issued?.receipt).toMatchObject({ launch: 'launch', session: 'session',
-        plan: { entries: [{ installationId: 'installation', generation: 7 }] } });
-      expect(installationOwnsOutput).toBe(installation.ownsOutput);
-
-      const start = driver.last.startOptions!;
-      const carried = installationOf(start)!;
-      expect(carried).toBe(installation);
-      expect(installationOwnsOutput!()).toBe(false);
-      carried.open({ query: vi.fn() }, (async function* () {})(), { pathToClaudeCodeExecutable: start.binaryPath });
-      expect(installationOwnsOutput!()).toBe(true);
-      generation++;
-      expect(installationOwnsOutput!()).toBe(false);
-      expect(installation.receipt.plan.entries[0].generation).toBe(7);
-    } finally { installation.close(); }
-  });
-
-  it.each(['missing', 'wrong agent'])('refuses an installation plan mismatch (%s) before driver start', async mismatch => {
-    const installation = mismatch === 'missing' ? undefined : installationDelivery.plan(agentId, route);
-    const id = mismatch === 'missing' ? agentId : params.agentId;
-    const beforeCreate = vi.fn();
-    try {
-      await expect(tryStartChatAgent({ ...params, agentId: id, installation, beforeCreate }, provider, undefined,
-        { ...config, id })).rejects.toThrow('MCP installation unavailable for this launch');
-      expect(beforeCreate).not.toHaveBeenCalled();
-      expect(getAgentRuntime(id)).toBeUndefined();
-      expect(driver.sessions).toHaveLength(0);
-    } finally { installation?.close(); }
   });
 });
 

@@ -1,7 +1,6 @@
 import type { HelperAutoRule, HelperAutoRuleChange } from './helper-auto-rules';
 import type { AutoBudgetPolicy, AutoBudgetReceipt } from './helper-auto-budget';
-import type { AutoBurnPacingReceipt, AutoPacingReceipt } from './helper-quota-pacing';
-import type { QuotaCalibrationPlan } from './helper-burn-pressure';
+import type { AutoBurnPacingReceipt, AutoPacingReceipt, QuotaCalibrationPlan } from './helper-quota-pacing';
 import type { HelperTaskProfile } from './telemetry/helper-usage-contract';
 import type { QuotaProjection } from './quota-pace';
 /**

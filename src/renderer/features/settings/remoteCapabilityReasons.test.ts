@@ -15,7 +15,6 @@ const CONTROLS: Record<ControlId, string> = {
   'app.editor.custom-command': 'Read only from Mac Mini. Changing this setting remotely is not available yet.',
   'app.editor.html-preview-choices': 'Not available remotely yet. Change this setting directly on Mac Mini.',
   'app.editor.preset': 'Read only from Mac Mini. Changing this setting remotely is not available yet.',
-  'app.helpers.orphaned-helpers': 'Not available remotely yet. Manage deleted helpers directly on Mac Mini.',
   'app.keyboard-shortcuts.app-binding': 'Stored only in this window on Mac Mini, so it can only be changed on that computer.',
   'app.keyboard-shortcuts.clipboard-compat': 'Read only from Mac Mini. Changing this setting remotely is not available yet.',
   'app.logging.log-folder': 'Not available remotely yet. Change this setting directly on Mac Mini.',

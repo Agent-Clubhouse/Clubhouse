@@ -2,7 +2,6 @@ import { compatibilityReceipt } from './compatibility';
 import { beginClubhouseDelivery, type ClubhouseDelivery } from '../clubhouse-owned-files';
 import { delivered, failedDeliveries } from './delivery-records';
 import { managedPluginSelections } from '../../../shared/managed-agents-types';
-import { installationDelivery, type InstallationLaunch } from '../mcp-installations/launch-plan';
 import { assertRemoteManagementAuthority } from '../remote-management-authority';
 import { hasExecutionPolicy } from '../../../shared/execution-policy';
 /**
@@ -148,6 +147,10 @@ async function resolveSetup(
   if (opts?.provider && !completeProjectionConventions && plugins.length > 0) {
     throw new ManagedStartRefused('plugin_projection_blocked', 'Managed plugin delivery requires complete provider projection conventions.');
   }
+  // A plugin setup from a newer app may mean something this one can't read, so it is never delivered in part.
+  if (plugins.length > 0 && opts?.projectPath && agent?.managed && agent.managed.version !== 1 && agent.managed.version !== 2) {
+    throw new ManagedError('invalid', 'This managed setup version is unsupported.');
+  }
   const plan = planManagedPluginProjection({
     standaloneBlocks: out.blocks,
     standaloneSkills: out.skills,
@@ -165,8 +168,6 @@ async function resolveSetup(
       }),
     },
     projectId,
-    ...(plugins.length && opts?.projectPath && agent && service.hookExecutionBinding
-      ? { admissionBinding: await service.hookExecutionBinding(opts.projectPath, agent.id) } : {}),
     ...(renderInstructions && { renderInstructions }),
   });
   out.blocks = plan.blocks;
@@ -274,9 +275,9 @@ export async function managedSettingsRows(service: ManagedAgentsService, agent: 
 }
 
 /** The MCP servers a managed agent gets, as the providers' launch code takes them. The Clubhouse bridge is separate. */
-export function mcpServersOf(resolved: Resolved, installation?: InstallationLaunch): Record<string, McpServerDef> {
+export function mcpServersOf(resolved: Resolved): Record<string, McpServerDef> {
   const servers: Record<string, McpServerDef> = {};
-  for (const mcp of installation ? installation.ordinary(resolved.mcps) : resolved.mcps) {
+  for (const mcp of resolved.mcps) {
     if (mcp.id === CLUBHOUSE_MCP_PART_ID || mcp.content.serverKey === 'clubhouse') continue;
     const c = mcp.content;
     const def: McpServerDef = c.transport === 'stdio'
@@ -1281,7 +1282,6 @@ export async function deliverManagedSetup(params: {
   provider: OrchestratorProvider;
   /** Where a skill folder Clubhouse didn't write is moved before a managed one replaces it. */
   backupRoot?: string;
-  installation?: InstallationLaunch;
 }): Promise<DeliveryRecord | null> {
   const { service, projectPath, agent, provider } = params;
   if (!agent.managed || !agent.worktreePath) return null;
@@ -1292,8 +1292,7 @@ export async function deliverManagedSetup(params: {
       throw new ManagedStartRefused('plugin_projection_blocked', blockingErrorMessage({ reasons: nonBudget }));
     }
   }
-  installationDelivery.require(agent.id, params.installation);
-  const servers = mcpServersOf(resolved, params.installation);
+  const servers = mcpServersOf(resolved);
   if (resolved.missing.length > 0) {
     appLog('core:managed', 'warn', 'Managed setup lists parts that no longer exist; skipped', { meta: { agentId: agent.id, missing: resolved.missing.length } });
   }
@@ -1314,7 +1313,6 @@ export async function deliverManagedSetup(params: {
   // (Antigravity 24,001-byte overflow, unisolatable ambient input, or Antigravity MCP ownership conflict)
   // leaves the worktree and backup directory 100% untouched (#3792, #6004).
   const agyInstructions = antigravity ? await planAntigravityInstructions(worktree, instructions) : null;
-  params.installation?.check();
   const preflightPreview = await inspectNativeInputs(worktree, provider.id, params.backupRoot, preflightOpts);
   if (preflightPreview.status === 'refused') {
     throw new ManagedStartRefused('native_input_unisolated', preflightPreview.refusalMessage ?? 'Unreviewed ambient native executable inputs could not be isolated.');
@@ -1322,7 +1320,7 @@ export async function deliverManagedSetup(params: {
   if (antigravity) await planAntigravityMcpMerge(worktree, servers);
   // Recorded before the first change to the folder: a start that can't record what it writes
   // changes nothing, and one that fails part way leaves these unverified.
-  const writesMcpFile = !antigravity && !params.installation && provider.conventions.settingsFormat !== 'toml';
+  const writesMcpFile = !antigravity && provider.conventions.settingsFormat !== 'toml';
   const { mcpConfigFile } = provider.conventions;
   const delivery = await beginClubhouseDelivery(worktree, [
     ...(agyInstructions ? [] : [instructionsFileRel(provider)]),
@@ -1357,7 +1355,7 @@ export async function deliverManagedSetup(params: {
       // A built-in skill folder name, never project content.
       appLog('core:managed', 'info', `${projectOwnSkillNote(folder)}; its built-in isn't delivered`, { meta: { agentId: agent.id, folder } });
     }
-    if (!antigravity && !params.installation) await writeMcpFile(worktree, provider, servers, delivery);
+    if (!antigravity) await writeMcpFile(worktree, provider, servers, delivery);
     if (providerDescriptor(provider.id)?.usesClaudeGitExcludes) await writeClaudeExcludes(worktree, provider);
     // Another CLI doesn't read them, so the entries Clubhouse added for Claude Code come out.
     else await removeManagedClaudeExcludes(worktree);
@@ -1382,7 +1380,6 @@ export async function deliverManagedSetup(params: {
     throw new ManagedStartRefused('antigravity_delivery_incomplete',
       `The agent's setup couldn't be written in full (${err instanceof Error ? err.message : String(err)}), so it did not start. Wake it again.`, { cause: err });
   }
-  params.installation?.check();
   const record = setupFingerprint(agent, resolved);
   const deliveredSkillFolders = new Set(resolved.skills.filter((sk) => !projectOwn.includes(sk.content.skillName)).map((sk) => sk.content.skillName));
   return {

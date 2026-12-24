@@ -1232,9 +1232,8 @@ interface ChatStoreState {
 
   /** Record what main said about whether a chat runtime runs the agent. */
   setRuntimeLive: (agentId: string, live: boolean) => void;
-  settleLocalView: (agentId: string, state: 'ended' | 'sleeping' | 'error') => void;
 
-  loadTranscript: (agentId: string, tail?: number, refresh?: 'scoped-remount') => Promise<void>;
+  loadTranscript: (agentId: string, tail?: number) => Promise<void>;
   applyEvent: (event: ChatEvent) => void;
   reset: (agentId: string) => void;
 
@@ -1505,35 +1504,12 @@ export const useChatStore = create<ChatStoreState>((set, get) => {
       set((s) => ({ live: { ...s.live, [agentId]: live } }));
     },
 
-    settleLocalView: (agentId, terminal) => {
-      // Invalidate the stale read, but keep live events already delivered to this
-      // window. Fold them once, with the usual session/seq dedupe, before settling.
-      const buffered = pendingLive.get(agentId) ?? [];
-      pendingLive.delete(agentId);
-      set(s => {
-        const previous = foldChatEvents(s.agents[agentId], agentId, buffered);
-        const settled = settleDeadSession(settleCompaction(previous));
-        const state: ChatSessionState = terminal === 'error' ? 'error' : 'sleeping';
-        return {
-          loading: omitRecordKey(s.loading, agentId), live: { ...s.live, [agentId]: false },
-          agents: { ...s.agents, [agentId]: { ...settled, state, items: stopStreaming(settled.items, undefined) } },
-        };
-      });
-    },
-
-    loadTranscript: async (agentId, tail, refresh) => {
-      if (get().loading[agentId] && !refresh) return;
+    loadTranscript: async (agentId, tail) => {
+      if (get().loading[agentId]) return;
       lastLoadTail.set(agentId, tail);
-      // A read begun before the view left may still report a running turn.
-      // Preserve its deliveries in the cache, then give the new read its own
-      // buffer. Only events after this point can supersede its runtime query.
-      const prior = refresh && pendingLive.get(agentId);
       const pending: ChatEvent[] = [];
       pendingLive.set(agentId, pending);
-      set((s) => ({
-        loading: { ...s.loading, [agentId]: true },
-        ...(prior?.length ? { agents: { ...s.agents, [agentId]: foldChatEvents(s.agents[agentId], agentId, prior) } } : {}),
-      }));
+      set((s) => ({ loading: { ...s.loading, [agentId]: true } }));
       let events: ChatEvent[] | null = null;
       // An agent on another desktop is read from there (#2390), never from this machine's chat runtime.
       const remote = remoteChatTarget(agentId);
@@ -1564,12 +1540,6 @@ export const useChatStore = create<ChatStoreState>((set, get) => {
       const refreshPending = remote !== null && remoteTranscriptRevisions.get(agentId) !== remoteRevision;
       const buffered = pending;
       pendingLive.delete(agentId);
-      // Even if history is unreadable, an authoritative stopped runtime can
-      // settle the scoped cache unless newer live output arrived during the read.
-      if (refresh && events === null && runtimeLive === false && !buffered.length) {
-        get().settleLocalView(agentId, 'sleeping');
-        return;
-      }
       // Live events that arrived during the read are newer than main's answer.
       if (runtimeLive !== undefined && buffered.length === 0) get().setRuntimeLive(agentId, runtimeLive);
       if (events === null) {

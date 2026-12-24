@@ -23,10 +23,6 @@ export const manifest: PluginManifest = {
     tab: { label: 'Canvas', title: 'Canvas', icon: CANVAS_TAB_ICON, layout: 'full' },
     railItem: { label: 'Canvas', title: 'Canvas', icon: CANVAS_RAIL_ICON, position: 'top' },
     commands: [
-      { id: 'add-agent-view', title: 'Add Agent View' },
-      { id: 'add-file-view', title: 'Add File View' },
-      { id: 'add-git-diff-view', title: 'Add Git Diff View' },
-      { id: 'add-terminal-view', title: 'Add Terminal View' },
       { id: 'reset-viewport', title: 'Reset Canvas Viewport', defaultBinding: 'Meta+Shift+0' },
     ],
     storage: { scope: 'project-local' },

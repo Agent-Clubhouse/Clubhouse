@@ -29,43 +29,30 @@ afterEach(async () => {
 });
 
 describe('join ledger', () => {
-  it('preserves closed cell/canonical identities on restart and drops anything else a file carries, such as an old forecast', async () => {
-    const calibration = { revision: '11111111-1111-4111-8111-111111111111', model: 'claude-sonnet-5-5' };
-    const e = { ...entry('calibrated'), calibration };
-    ledger.putDecision({ ...e, calibrationIdentityReason: 'cached_catalog' });
+  it('keeps the join of an entry an older version wrote, and drops what only its quota prediction used', async () => {
+    ledger.putDecision({ ...entry('older'), mappingRevision: 'r1.0', taskProfile: 'review' });
+    ledger.setSpawn('older', 'started');
     await ledger.flushLedger();
     const raw = JSON.parse(fs.readFileSync(file, 'utf8'));
-    raw.entries[0].calibration.prompt = 'never retain content';
-    raw.entries[0].forecast = { key: 'old', weekly: { samples: 0 }, fiveHour: { samples: 0 } };
-    raw.entries[0].burnObservation = { atMs: clock, attribution: 'whole_login_unknown', reason: 'observed' };
+    const current = structuredClone(raw.entries[0]);
+    Object.assign(raw.entries[0], {
+      calibration: { revision: '11111111-1111-4111-8111-111111111111', model: 'claude-sonnet-5-5', prompt: 'never retain content' },
+      calibrationIdentityReason: 'cached_catalog',
+      pressure: { version: 1, policy: 'aggregate-conformal-v1', provider: 'claude-code', key: 'k' },
+      pressureOutcome: { atMs: clock, reason: 'observed' },
+      forecastRun: { startedMs: clock, endedMs: clock, usageSamples: 1, usable: true },
+      forecast: { key: 'old', weekly: { samples: 0 }, fiveHour: { samples: 0 } },
+    });
     fs.writeFileSync(file, JSON.stringify(raw));
     ledger.configureLedger({ file, now: () => clock + 1 });
-    expect(ledger.getEntry('calibrated')).toMatchObject({ calibration, calibrationIdentityReason: 'cached_catalog' });
-    expect(ledger.getEntry('calibrated')?.calibration).toEqual(calibration);
-    expect(ledger.getEntry('calibrated')).not.toHaveProperty('forecast');
-    expect(ledger.getEntry('calibrated')).not.toHaveProperty('burnObservation');
-    expect(JSON.stringify(ledger.forecastHistory())).not.toContain('never retain content');
+    expect(ledger.getEntry('older')).toEqual(current);
   });
 
-  it('ends an interrupted run as unusable after a restart', async () => {
-    const e = { ...entry('shadow'), mappingRevision: 'r1.0' };
-    ledger.putDecision(e);
-    ledger.beginRun('shadow', clock, false);
-    ledger.setForecastRun('shadow', { startedMs: clock, usageSamples: 0, usable: true });
-    await ledger.flushLedger();
-    ledger.configureLedger({ file, now: () => clock + 1 });
-    expect(ledger.getEntry('shadow')).toMatchObject({
-      forecastRun: { usable: false, endedMs: clock + 1 },
-    });
-  });
-
-  it('does not leave an interrupted unresolved start overlapping every future calibration interval', async () => {
+  it('marks a start the previous run never resolved as orphaned after a restart', async () => {
     ledger.putDecision(entry('pending'));
     await ledger.flushLedger();
     ledger.configureLedger({ file, now: () => clock + 1 });
-    expect(ledger.getEntry('pending')).toMatchObject({
-      spawn: 'orphaned', forecastRun: { startedMs: clock, endedMs: clock + 1, usable: false },
-    });
+    expect(ledger.getEntry('pending')).toMatchObject({ spawn: 'orphaned' });
   });
 
   it('joins a helper to the decision that started it, and survives a restart', async () => {

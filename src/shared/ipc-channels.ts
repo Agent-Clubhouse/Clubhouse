@@ -17,10 +17,6 @@ export const IPC = {
     UNREGISTER_AGENT: 'panel-browser:unregister-agent', SET_TAKE_OVER: 'panel-browser:set-take-over',
     LIST_STATE: 'panel-browser:list-state', STATE_CHANGED: 'panel-browser:state-changed',
   },
-  MCP_INSTALL: {
-    LIST: 'mcp-install:list', ANSWER: 'mcp-install:answer',
-    ENTER: 'mcp-install:enter', CHANGED: 'mcp-install:changed',
-  },
   HTML_PREVIEW: {
     OPEN: 'html-preview:open', STATUS: 'html-preview:status', ALLOW_REMOTE: 'html-preview:allow-remote',
     CLOSE: 'html-preview:close', FULL_VIEW: 'html-preview:full-view', PERMISSIONS: 'html-preview:permissions', REVOKE: 'html-preview:revoke',
@@ -83,12 +79,6 @@ export const IPC = {
     /** Content-free restart inspection, shared with the existing managed host transport (#4260). */
     RESTART_STATUS: 'managed:restart-status',
     /** Managed plugins (#6004 Phase 1): list, inspect, discover, preview import, import independent copy, and live projection/budget preview. */
-    LIST_PLUGIN_HOOKS: 'managed:list-plugin-hooks',
-    PLUGIN_HOOK_ACTION: 'managed:plugin-hook-action',
-    LIST_PLUGIN_MCP_GOVERNANCE: 'managed:list-plugin-mcp-governance',
-    PROPOSE_PLUGIN_MCP: 'managed:propose-plugin-mcp',
-    REVIEW_PLUGIN_MCP: 'managed:review-plugin-mcp',
-    REVOKE_PLUGIN_MCP: 'managed:revoke-plugin-mcp',
     LIST_PLUGINS: 'managed:list-plugins',
     INSPECT_PLUGIN: 'managed:inspect-plugin',
     DISCOVER_PLUGINS: 'managed:discover-plugins',
@@ -182,7 +172,6 @@ export const IPC = {
     GET_DISPOSE_CHECKS: 'agent:get-dispose-checks',
     DISPOSE_HELPER: 'agent:dispose-helper',
     REMOVE_DISPOSED: 'agent:remove-disposed',
-    REMOVE_DISPOSED_MANY: 'agent:remove-disposed-many',
     REPORT_DISPOSE_DECISION: 'agent:report-dispose-decision',
     /** Main → renderer: a project's agents.json changed (parent links, creation, disposal, handoff). Payload: the project path. */
     CONFIGS_CHANGED: 'agent:configs-changed',
@@ -278,8 +267,6 @@ export const IPC = {
   },
   CHAT: {
     EVENT: 'chat:event',                                       // Main → Renderer
-    VIEW_MOUNT: 'chat:view-mount',
-    VIEW_TERMINAL: 'chat:view-terminal',
     READ_TRANSCRIPT: 'chat:read-transcript',
     LIST_SESSIONS: 'chat:list-sessions',
     SEND_MESSAGE: 'chat:send-message',
@@ -659,7 +646,6 @@ export const IPC = {
     DELETE_PATCH_READ: 'annex-client:delete-patch-read',
     DELETE_PATCH_SAVE: 'annex-client:delete-patch-save',
     AGENT_PROVIDER_SKILLS: 'annex-client:agent-provider-skills',
-    MANAGED_HOOKS: 'annex-client:managed-hooks',
     MANAGED_SETUP: 'annex-client:managed-setup',
     MANAGED_PARTS: 'annex-client:managed-parts',
     MANAGED_SKILLS: 'annex-client:managed-skills',

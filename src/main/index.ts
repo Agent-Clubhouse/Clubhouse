@@ -466,11 +466,8 @@ app.on('ready', async () => {
   // The app event bus (#2950): fed from here on, then "Clubhouse started" once subscribers listen.
   void import('./services/app-event-sources').then(async ({ startAppEventSources, publishAppStarted }) => {
     await startAppEventSources();
-    // A deleted orchestrator's disposed helpers go with it, and once, those left from before (#3186).
-    await import('./services/disposed-helper-cleanup').then(({ startDisposedHelperCleanup, removeOrphanedDisposedHelpersOnce }) => {
-      startDisposedHelperCleanup();
-      void removeOrphanedDisposedHelpersOnce().catch(logCode('core:agent-config', 'The disposed helper cleanup stopped'));
-    }).catch(logCode('core:agent-config', 'The disposed helper cleanup did not start'));
+    await import('./services/disposed-helper-cleanup').then(({ startDisposedHelperCleanup }) => { startDisposedHelperCleanup(); })
+      .catch(logCode('core:agent-config', 'The disposed helper cleanup did not start'));
     // Actions (#2918) subscribe before "Clubhouse started" goes out.
     await import('./services/actions').then(async ({ startActions, observeActions }) => {
       // Telemetry listens first, so the "Clubhouse started" triggers are counted. It never changes a run.

@@ -1,4 +1,3 @@
-import { HookCallbackChannelGeneration } from './managed-agents/plugin-hook-channel';
 import { terminalPromptState } from './terminal-prompt-state';
 import type * as http from 'http';
 import { answer, createLoopbackHttpServer, readLoopbackBody } from './loopback-http-server';
@@ -16,7 +15,6 @@ import { nonceMatches } from '../util/nonce-match';
 import * as annexEventBus from './annex-event-bus';
 import { clearHookWait, holdHookWait, publishFromHookEvent } from './app-event-bus';
 import { noteAgentToolCall } from './git-command-log';
-import { installationDelivery } from './mcp-installations/launch-plan';
 import * as permissionQueue from './annex-permission-queue';
 import { recordHookEvent, recordPermission } from '../telemetry/agent-signals';
 import { noteHookSessionId } from './hook-session-ids';
@@ -33,9 +31,6 @@ const STUCK_PERMISSION_SCAN_INTERVAL_MS = 30_000;
 const STUCK_PERMISSION_AGE_MS = 30_000;
 
 const readAgentNonce = (agentId: string): string | undefined => typeof agentRegistry?.get === 'function' ? agentRegistry.get(agentId)?.nonce : undefined;
-const managedHookChannels = new HookCallbackChannelGeneration(readAgentNonce);
-/** Non-secret channel generation only. Callback credentials stay in host memory and never enter a plan. */
-export function managedHookChannelGeneration(agentId: string): string { return managedHookChannels.current(agentId); }
 const stuckScan = every(scanForStuckPermissions, STUCK_PERMISSION_SCAN_INTERVAL_MS);
 let enabled = true;
 let unsubscribeAuth: (() => void) | null = null;
@@ -123,7 +118,6 @@ function noteHookForSummary(agentId: string, orchestrator: string | undefined, k
 export function setEnabled(value: boolean): void {
   if (enabled === value) return;
   enabled = value;
-  managedHookChannels.advance();
   appLog('core:hook-server', 'info', `Hook server ${value ? 'enabled' : 'disabled'}`, {
     meta: { enabled: value },
   });
@@ -226,8 +220,6 @@ function handlePermissionRequest(
     normalized.toolInput,
     normalized.message,
   );
-
-  if (!requestId) return refusePermission(res);
 
   // Tell the desktop UI about the pending request. The generic hook event
   // broadcast above carries no requestId, so without this the renderer can
@@ -386,7 +378,6 @@ async function handleRequest(req: http.IncomingMessage, res: http.ServerResponse
 
     const admitted = () => {
       try {
-        installationDelivery.require(agentId);
         return (runtime === 'pty' || runtime === 'headless')
           && registration?.runtime === runtime && registration.projectPath === projectPath
           && !!nonce && registration.nonce === nonce && readAgentNonce(agentId) === nonce && agentRegistry.get(agentId) === registration
@@ -505,14 +496,12 @@ const loopbackServer = createLoopbackHttpServer({
 });
 
 export function start(): Promise<number> {
-  managedHookChannels.advance();
   // A run ends when the agent is untracked or respawned with a new nonce.
   if (!unsubscribeAuth) unsubscribeAuth = agentRegistry.onAuthChange((id) => flushSummary(id, 'run-ended'));
   return loopbackServer.start();
 }
 
 export function stop(): void {
-  managedHookChannels.advance();
   stuckScan.stop();
   reportedStuck.clear();
   if (unsubscribeAuth) {

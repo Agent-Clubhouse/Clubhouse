@@ -26,7 +26,7 @@ it.each([false, true])('keeps held input after a real startup failure (fallback 
   const driver = new FakeChatDriver();
   let serial = 0;
   const make = (fail = false) => new ChatAgentRuntime({ agentId: 'restart-test', provider: 'claude-code', driverId: driver.id,
-    permissionLaunch: { kind: 'ordinary', agentId: 'restart-test' }, cwd: '/made-up-project', level: 'ask', idleTimeoutMs: 0,
+    cwd: '/made-up-project', level: 'ask', idleTimeoutMs: 0,
     newId: () => `restart-${++serial}`, now: () => 1_800_000_000_000,
     startSession: async () => { if (fail) throw new Error('Synthetic driver start failure'); return driver.start({ agentId: 'restart-test', provider: 'claude-code', cwd: '/made-up-project', binaryPath: 'made-up-cli', level: 'ask' }); }, onEnded: () => {} });
   const source = make(); await source.start();
@@ -73,7 +73,7 @@ it('takes the third failed turn queue before afterEvent can drain its next messa
   _resetDispatcherWorkHealthForTesting();
   const driver = new FakeChatDriver(); let serial = 0;
   const make = () => new ChatAgentRuntime({ agentId: 'third-failure', provider: 'claude-code', driverId: driver.id, cwd: '/made-up-project', level: 'ask',
-    permissionLaunch: { kind: 'ordinary', agentId: 'third-failure' }, idleTimeoutMs: 0, newId: () => `third-${++serial}`,
+    idleTimeoutMs: 0, newId: () => `third-${++serial}`,
     startSession: () => driver.start({ agentId: 'third-failure', provider: 'claude-code', cwd: '/made-up-project', binaryPath: 'made-up-cli', level: 'ask' }), onEnded: () => {} });
   const source = make(); await source.start(); const originalSession = driver.last;
   Object.assign(originalSession, { stopForRestart: async () => { await originalSession.close(); return { exitConfirmed: true }; }, hasExited: () => originalSession.closed });
@@ -110,7 +110,7 @@ it('recovers a real stalled ChatAgentRuntime without replaying unacknowledged in
   let clock = 1_800_000_000_000;
   const driver = new FakeChatDriver(); let serial = 0;
   const make = () => new ChatAgentRuntime({ agentId: 'third-failure', provider: 'claude-code', driverId: driver.id, cwd: '/made-up-project', level: 'ask',
-    permissionLaunch: { kind: 'ordinary', agentId: 'third-failure' }, idleTimeoutMs: 0, newId: () => `stall-${++serial}`, now: () => clock,
+    idleTimeoutMs: 0, newId: () => `stall-${++serial}`, now: () => clock,
     startSession: () => driver.start({ agentId: 'third-failure', provider: 'claude-code', cwd: '/made-up-project', binaryPath: 'made-up-cli', level: 'ask' }), onEnded: () => {} });
   const source = make();
   let current: AgentRuntime | undefined = source;

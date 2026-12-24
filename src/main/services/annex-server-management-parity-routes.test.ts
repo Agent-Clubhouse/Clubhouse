@@ -264,7 +264,6 @@ describe('annex-server', () => {
     it('executes all seven write routes through the same host services with person audit surface', async () => {
       const orchPolicy = await import('./orchestration-policy');
       const grantsSvc = await import('./agent-grants-service');
-      const cleanup = await import('./disposed-helper-cleanup');
 
       vi.mocked(projectStore.list).mockResolvedValue([{ id: 'proj_a', name: 'A', path: '/test/a' }] as never);
       vi.mocked(agentConfigModule.getDurableConfig).mockResolvedValue({
@@ -275,7 +274,6 @@ describe('annex-server', () => {
         disposedAt: '2026-01-02',
       } as never);
       vi.mocked(agentConfigModule.deleteUnregister).mockResolvedValue({ ok: true, message: 'Removed from agents list' });
-      vi.mocked(cleanup.removeDisposedHelpersOf).mockResolvedValue(1);
       vi.mocked(orchPolicy.turnOffOrchestration).mockResolvedValueOnce({ ok: true, message: 'Orchestration turned off', helperIds: ['h1'] });
       vi.mocked(agentConfigModule.updateSessionName).mockResolvedValueOnce(undefined);
 

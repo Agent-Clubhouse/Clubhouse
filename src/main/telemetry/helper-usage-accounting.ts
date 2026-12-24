@@ -150,10 +150,6 @@ export class RunUsageTracker {
     private readonly resumed = false,
   ) {}
 
-  get hasOpenTurns(): boolean {
-    return this.open.size > 0;
-  }
-
   turnStarted(turnId: string | undefined, atMs: number): void {
     this.open.set(turnId ?? '', { startMs: atMs });
   }
@@ -192,7 +188,7 @@ export class RunUsageTracker {
   }
 
   /**
-   * One tracker with the errors, open turns and running totals of a run's chat
+   * One tracker with the errors and running totals of a run's chat
    * sessions, given in the order they started: what a single tracker that had
    * followed them one after the other would hold. A later session's total of
    * the same thread replaces the earlier one, and is a reset if it began lower.
@@ -207,7 +203,6 @@ export class RunUsageTracker {
       run.counts.authErrors += session.counts.authErrors;
       run.counts.rateLimitErrors += session.counts.rateLimitErrors;
       for (const window of session.quotaWindowsExceeded) run.quotaWindowsExceeded.add(window);
-      for (const [key, turn] of session.open) run.open.set(key, turn);
       for (const key of session.subagentThreads) run.subagentThreads.add(key);
       for (const id of session.declaredSubagents) run.declaredSubagents.add(id);
       if (session.reset) run.reset = true;

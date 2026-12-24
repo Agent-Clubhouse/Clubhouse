@@ -12,7 +12,3 @@ export const UPDATE_RETRY_CAP_MS = Number.MAX_VALUE;
 export const DELIVERY_RETRY_BASE_MS = 60_000;
 export const DELIVERY_RETRY_MAX_MS = 60 * 60_000;
 export const DELIVERY_RETRY_MAX_ATTEMPT = 6;
-// Seconds: base 30 preserves attempt zero; the first sent attempt waits 60s.
-export const REVOCATION_RETRY_BASE_SECONDS = 30;
-export const REVOCATION_RETRY_CAP_SECONDS = 86400;
-export const REVOCATION_RETRY_MAX_ATTEMPT = 12;

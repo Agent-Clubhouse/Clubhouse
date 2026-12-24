@@ -33,6 +33,7 @@ import * as net from 'net';
 import * as tls from 'tls';
 import { WebSocket, WebSocketServer, type RawData } from 'ws';
 import {
+  ANNEX_CONTRACT_RANGE,
   CONTROL_CHANNEL_PATH,
   CONTROL_CLOSE_BACKLOG,
   CONTROL_CLOSE_PROTOCOL,
@@ -46,7 +47,9 @@ import {
   decodeControlBody,
   encodeControlBody,
   isReadOnlyMethod,
+  negotiateAnnexContractVersion,
   parseControlMessage,
+  type AnnexContractRange,
   type ControlEndCode,
   type ControlErrorCode,
   type ControlFeature,
@@ -55,7 +58,6 @@ import {
   type ControlMessage,
   type ControlMethod,
 } from '../../shared/annex-control-protocol';
-import { ANNEX_CONTRACT_RANGE, negotiateAnnexContractVersion, type AnnexContractRange } from '../../shared/annex-operations-contract';
 import { isRefusal, type AnnexAuthResult, type AnnexCaller, type AnnexPrincipal } from './annex-authorizer';
 import * as annexTls from './annex-tls';
 import { refusedUpgradeCode, refuseUpgrade, WS_DEFLATE_OPTIONS } from './annex-wire';

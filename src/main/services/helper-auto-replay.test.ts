@@ -28,21 +28,6 @@ const base = (over: Partial<SimConfig>): SimConfig => ({
 });
 
 describe('Auto replay', () => {
-  it('is byte-for-byte identical with burn forecasts off across bursts, resets and outside use', () => {
-    const config = base({
-      subscriptions: [
-        { key: A, provider: 'claude-code', capacity: 100, resetsAt: T0 + DAY, outsidePerHour: 1 },
-        { key: B, provider: 'codex-cli', capacity: 300, resetsAt: T0 + 6 * DAY },
-        { key: C, provider: 'copilot-cli', capacity: 100, resetsAt: T0 + 7 * DAY, unreadable: true, unknownReason: 'not_supported' },
-      ],
-      arrivals: (t) => t === T0 ? 6 : 1,
-    });
-    const baseline = JSON.stringify(runReplay(config));
-    const withPredictions = { ...config, subscriptions: config.subscriptions.map((s, i) => ({ ...s, expectedBurnBp: i === 0 ? 9000 : 0 })) };
-    expect(JSON.stringify(runReplay(withPredictions))).toBe(baseline);
-    expect(JSON.stringify(runReplay({ ...withPredictions, options: { useBurnForecasts: false } }))).toBe(baseline);
-  });
-
   it('serial starts from zero on equal plans share evenly, and never settle on the first provider', () => {
     const r = runReplay(base({}));
     // A tie goes by the rotation; the one behind then catches up on lower use.

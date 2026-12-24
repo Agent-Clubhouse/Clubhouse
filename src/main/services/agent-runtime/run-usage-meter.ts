@@ -30,7 +30,6 @@ export interface RunUsageEvent {
 export interface RunUsageReading {
   /** The closing running totals, if the run ended now. */
   finals: readonly UsageSample[];
-  hasOpenTurns: boolean;
   authErrors: number;
   rateLimitErrors: number;
   /** Plan windows reported as exceeded, each once. */
@@ -107,7 +106,6 @@ export function readRunUsage(agentId: string, sessionIds: Iterable<string>, atMs
   const run = RunUsageTracker.across(sessions);
   return {
     finals: run?.finalSamples(atMs) ?? [],
-    hasOpenTurns: run?.hasOpenTurns ?? false,
     authErrors: run?.counts.authErrors ?? 0,
     rateLimitErrors: run?.counts.rateLimitErrors ?? 0,
     quotaErrors: run?.counts.quotaErrors ?? 0,

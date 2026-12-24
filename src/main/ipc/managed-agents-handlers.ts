@@ -1,5 +1,3 @@
-import { isManagedHookRequest } from '../../shared/remote-managed-hooks';
-import type { ManagedHookRequest } from '../../shared/managed-hook-types';
 import { parseRemoteManagedAddress, remoteManaged, remoteManagedStatusBatch } from '../services/remote-managed';
 /**
  * IPC for Clubhouse-managed agents (#2819). Every call returns a
@@ -382,18 +380,6 @@ export function registerManagedAgentsHandlers(): void {
     return project;
   };
 
-  // Governance accepts identity-only arguments; sender identity and execution pins come from the host.
-  call(IPC.MANAGED.LIST_PLUGIN_HOOKS, [stringArg({ maxLength: 4096 }), idArg()], (projectPath, agentId) => s().listPluginHooks(projectPath, agentId));
-  callAs(IPC.MANAGED.PLUGIN_HOOK_ACTION, [stringArg({ maxLength: 4096 }), idArg(), objectArg<ManagedHookRequest>({ validate: isManagedHookRequest })],
-    (actor, projectPath, agentId, request) => s().pluginHookAction(projectPath, agentId, request, actor));
-  callAs(IPC.MANAGED.LIST_PLUGIN_MCP_GOVERNANCE, [stringArg({ maxLength: 4096 }), idArg()], (actor, projectPath, agentId) => s().listPluginMcpGovernance(projectPath, agentId, actor));
-  callAs(IPC.MANAGED.PROPOSE_PLUGIN_MCP, [stringArg({ maxLength: 4096 }), idArg(), idArg(), idArg()],
-    (actor, projectPath, agentId, pluginId, key) => s().proposePluginMcp(projectPath, agentId, pluginId, key, actor));
-  callAs(IPC.MANAGED.REVIEW_PLUGIN_MCP, [stringArg({ maxLength: 4096 }), idArg(), idArg(), idArg(), idArg(), stringArg({ maxLength: 64 })],
-    (actor, projectPath, agentId, pluginId, key, record, digest) => s().reviewPluginMcp(projectPath, agentId, pluginId, key, record, digest, actor));
-  callAs(IPC.MANAGED.REVOKE_PLUGIN_MCP, [stringArg({ maxLength: 4096 }), idArg(), idArg(), idArg(), idArg()],
-    (actor, projectPath, agentId, pluginId, key, record) => s().revokePluginMcp(projectPath, agentId, pluginId, key, record, actor));
-
   call(IPC.MANAGED.LIST_PLUGINS, [], () => s().listInertParts('plugin'));
 
   call(IPC.MANAGED.INSPECT_PLUGIN, [idArg()], async (id): Promise<ManagedPluginInspection> => {
@@ -419,7 +405,7 @@ export function registerManagedAgentsHandlers(): void {
           name,
           serverKey: child.payload.serverKey,
           transport: child.payload.transport,
-          exclusionReason: 'Bundled MCP servers are blocked — installation route disabled. Host-only proposals never activate an MCP. Exclude explicitly to enable this plugin\'s skills and always-on rules.',
+          exclusionReason: 'Bundled MCP servers are blocked — installation route disabled. Exclude explicitly to enable this plugin\'s skills and always-on rules.',
         };
       }
       return {
@@ -427,7 +413,7 @@ export function registerManagedAgentsHandlers(): void {
         name,
         sourceEvent: child.payload.sourceEvent,
         event: child.payload.event,
-        exclusionReason: 'Bundled hooks are not activated in Phase 1 (hook runner and approval review arrive in a later phase). Exclude explicitly to enable this plugin\'s skills and always-on rules.',
+        exclusionReason: 'Bundled hooks are not activated in Phase 1. Exclude explicitly to enable this plugin\'s skills and always-on rules.',
       };
     });
     return {

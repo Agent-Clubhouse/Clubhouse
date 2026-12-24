@@ -1,3 +1,4 @@
+import { isDisposedAgent } from '../../shared/agent-helpers';
 import { isProviderSkillName } from '../../shared/remote-agent-config-parity';
 import { IPC } from '../../shared/ipc-channels';
 import type { ProjectAgentDefaultsPatch } from '../../shared/types';
@@ -20,7 +21,7 @@ async function mcpConventions(worktreePath: string, projectPath?: string, agentI
     if (agentId) throw new Error('A project is required for agent MCP settings.');
     return undefined;
   }
-  const agents = await peekDurableConfigs(projectPath);
+  const agents = (await peekDurableConfigs(projectPath)).filter((a) => !isDisposedAgent(a));
   const matches = agents.filter((a) => path.resolve(a.worktreePath || projectPath) === path.resolve(worktreePath));
   const agent = agentId ? agents.find((a) => a.id === agentId) : matches.length === 1 ? matches[0] : undefined;
   if (agentId && (!agent || !matches.includes(agent))) throw new Error('Agent MCP settings do not match this project and worktree.');

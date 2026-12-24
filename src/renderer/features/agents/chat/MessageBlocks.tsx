@@ -21,6 +21,7 @@ import { findChatSenderAgent, useDispatcherStore } from '../../dispatcher/dispat
 import { AgentAvatar } from '../AgentAvatar';
 import { useOpenState } from './transcript-expansion';
 import { createBlockSplitter } from './streaming-blocks';
+import { tagLeadIns } from './lead-ins';
 import { MessageAttachments } from './MessageAttachments';
 import { enrichMarkdownLinks, useRichLinks, useTokenHandlers } from './rich/RichLinks';
 import { useRichChatContent } from './rich/rich-flag';
@@ -52,12 +53,14 @@ const MarkdownBlock = memo(function MarkdownBlock({ source, rich, links, repo }:
   const el = useRef<HTMLDivElement>(null);
   const enriched = useRef<typeof markup | null>(null);
   useLayoutEffect(() => {
-    if (!el.current || !links) return;
+    if (!el.current) return;
     // Same HTML, new context (the repo resolved): start again from React's markup.
-    if (enriched.current === markup) el.current.innerHTML = markup.__html;
+    if (links && enriched.current === markup) el.current.innerHTML = markup.__html;
+    if (rich) tagLeadIns(el.current);
+    if (!links) return;
     enrichMarkdownLinks(el.current, repo);
     enriched.current = markup;
-  }, [markup, links, repo]);
+  }, [markup, rich, links, repo]);
   return <div ref={el} className="chat-markdown-block" dangerouslySetInnerHTML={markup} />;
 });
 
@@ -109,9 +112,10 @@ export function Markdown({ text, streaming = false, className = '' }: { text: st
       scanMedia(root);
       return;
     }
+    // Same HTML, new context (the repo resolved): start again from React's markup.
+    if (richLinks && enriched.current === html) root.innerHTML = html;
+    if (rich) tagLeadIns(root);
     if (richLinks) {
-      // Same HTML, new context (the repo resolved): start again from React's markup.
-      if (enriched.current === html) root.innerHTML = html;
       enrichMarkdownLinks(root, richLinks.repo, fileAgent ? [fileMatcher] : []);
       if (fileAgent) {
         markCodePaths(root);

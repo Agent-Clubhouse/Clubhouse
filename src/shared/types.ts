@@ -1736,6 +1736,8 @@ export interface ThemeColors {
   overlay: string;
   overlay0: string;
   overlay1: string;
+  /** Bold text and headings in chat. Must not read as a link. Unset means the theme's text color. */
+  emphasis?: string;
   /** Mascot brand tints (#2019). Unset falls back to the defaults in index.css. */
   brandClaude?: string;
   brandClaudeInk?: string;
@@ -2025,7 +2027,7 @@ export interface WorktreeStatus {
   worktreeMissing?: boolean;
 }
 
-/** Settings' Clear all for disposed helpers (#3186): rows already gone count as neither. */
+/** What removing many disposed helpers for a paired computer did (#4666): rows already gone count as neither. */
 export interface RemoveDisposedManyResult {
   removed: number;
   failed: Array<{ agentId: string; message: string }>;
