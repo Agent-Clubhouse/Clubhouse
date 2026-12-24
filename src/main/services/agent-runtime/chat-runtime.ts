@@ -1,6 +1,5 @@
 import { deferred, settleWithin, type Deferred } from '../timing';
 import { isChatAgentMidTurn } from './chat-busy';
-import { PendingChatRequestError } from '../../../shared/chat';
 import { activateLocalCausalInput, withLocalCausalInput } from '../dispatcher-federation-local-work';
 /**
  * AgentRuntime over a chat driver session.
@@ -25,7 +24,7 @@ import { activateLocalCausalInput, withLocalCausalInput } from '../dispatcher-fe
 import { captureFederationInputs, federationTurnInputs, federationAncestryKnown, markFederationInputOwnershipUnknown, prepareFederationInput, prepareFederationInputs, markFederationTurnOwnershipUnknown, confirmFederationTurnInputReceipt, rejectFederationTurnInputReceipt, settleFederationInputOwnership } from '../dispatcher-federation-context';
 import type { FederatedRequest } from '../../../shared/dispatcher-federation-requests';
 import { ACCESS_LEVELS as FIVE_LEVELS } from '../../../shared/agent-access';
-import { createHash, randomUUID } from 'crypto';
+import { randomUUID } from 'crypto';
 import {
   CHAT_CONTRACT_VERSION,
   coalesceUpdateContent,
@@ -57,7 +56,6 @@ import {
   type MessageSource,
   type PermissionLevel,
   type PermissionOption,
-  type PermissionReason,
   type RoutedMessagePart,
   type RuntimeSendOptions,
   type RuntimeSendResult,
@@ -85,23 +83,21 @@ import { ChatDetailsRecorder } from './chat-details-evidence';
 import { currentRequestTraceparent } from '../../telemetry/facade';
 import { captureChatTrace, stampChatTrace, type ChatTraceContext } from '../../telemetry/chat-trace-context';
 import { publishChatEvent } from './chat-event-bus';
-import * as permissionQueue from '../annex-permission-queue';
-import { isCliOwnCheck, permissionDenialReason } from '../../chat/claude/permission-reason';
-import { canonical } from '../../../shared/canonical';
-import { providerDescriptor } from '../../../shared/providers/descriptors';
-import { broadcastToAllWindows } from '../../util/ipc-broadcast';
-import { IPC } from '../../../shared/ipc-channels';
 import { appLog } from '../log-service';
 import { errorText } from '../../../shared/error-text';
+import { definedFields } from '../../../shared/records';
 import { logFailure } from '../log-failure';
+import { ChatAsks, type ChatAskOptions, type PendingPermissionRequest } from './chat-asks';
 import { ChatMediaPolicy } from './chat-media';
 import { withSentFileAttachments } from './chat-sent-files';
 import { isConcealedTool } from './concealed-tools';
 import { installTelemetryExportChatDisplay, TelemetryExportToolDisplay } from './telemetry-export-tool-display';
 import { agentRegistry } from '../agent-registry';
 import { fiveLevelOf, launchAccessForChatLevel } from '../../../shared/orchestration-policy';
-import { agentWorkOpen, assertAgentWorkOpen, runAgentWork, whenAgentWorkOpen } from '../launch-gate';
+import { agentWorkOpen, runAgentWork, whenAgentWorkOpen } from '../launch-gate';
 import { isSlashMessage, takesVoiceTranscript, VoiceCallContextQueue, voiceCallBlocks, type VoiceCallContext } from './voice-call-transcript';
+
+export type { PendingPermissionRequest, QuestionRoute } from './chat-asks';
 
 installTelemetryExportChatDisplay();
 
@@ -117,13 +113,6 @@ export function formatIdle(ms: number): string {
 }
 /** Longest a pre-prompt hook (checkpoint) may delay a prompt. */
 const BEFORE_PROMPT_TIMEOUT_MS = 5000;
-/** Chat permission requests wait for the user; the queue entry only needs to outlive them. */
-const CHAT_PERMISSION_QUEUE_TIMEOUT_MS = 24 * 60 * 60 * 1000;
-type PermissionAsk = Extract<ChatEventDraft, { type: 'permission_request' }>;
-/** Tools whose ask is itself a question to a person, never a safety check. */
-const PERSON_TOOLS: ReadonlySet<string> = new Set(['AskUserQuestion', 'ExitPlanMode']);
-/** The same call denied this many times in a row is left for a person, so an agent can't retry it forever. */
-const MAX_REPEATED_DENIALS = 3;
 const HELD_MESSAGE_WARNING_MS = 10 * 60 * 1000;
 const HELD_TURN_WARNING_MS = 30 * 60 * 1000;
 const HELD_WARNING_INTERVAL_MS = 10 * 60 * 1000;
@@ -137,11 +126,9 @@ const TURN_SCOPED: ReadonlySet<ChatEvent['type']> = new Set([
   'plan', 'plan_document', 'subagent',
 ]);
 
-export interface ChatAgentRuntimeOptions {
+export interface ChatAgentRuntimeOptions extends ChatAskOptions {
   agentId: string;
-  provider: string;
   driverId: ChatDriverId;
-  cwd: string;
   /** Whether rich chat content (inline images) is on; read per event. Off when absent. */
   richMedia?: () => boolean;
   /**
@@ -179,18 +166,6 @@ export interface ChatAgentRuntimeOptions {
    * (e.g. it waits on a group project that is polling).
    */
   shouldIdleSleep?: () => boolean;
-  /**
-   * Offered each question before the user sees it (#2366): a helper under a
-   * hands-off orchestrator sends it to the orchestrator. Returns who it was
-   * delivered to, or null to ask the user. Never throws past the runtime.
-   */
-  routeQuestion?: (question: ChatEventDataMap['question']) => Promise<QuestionRoute | null>;
-  /**
-   * Whether nobody watches this agent's prompts, asked at each one: another
-   * agent started this run and still runs it. At Full access, the CLI's own checks (`asksAtFullAccess`)
-   * are then denied at once, with its reason. Never allows anything.
-   */
-  unattended?: () => boolean;
   /** Called once when the runtime ends for good (stop, idle timeout or process exit). */
   onEnded?: (reason: SessionEndReason, exitCode: number) => void;
   /** Called whenever the CLI reports a native session id (for resume on the next wake). */
@@ -202,9 +177,6 @@ export interface ChatAgentRuntimeOptions {
   now?: () => number;
   newId?: () => string;
 }
-
-/** Who a routed question went to (the helper's parent). */
-export type QuestionRoute = NonNullable<ChatEventDataMap['question']['routedTo']>;
 
 /** A start that stop() or abandon() cancelled before its session was up. */
 export class ChatStartCancelledError extends Error {
@@ -259,25 +231,6 @@ interface QueuedMessage {
 
 type QueueDropReason = 'removed' | 'clearContext' | 'session_close' | 'replace' | 'send_failed' | 'expired' | 'latest_only';
 
-interface PendingPermission {
-  chatRequestId: string;
-  turnId?: string;
-  options: PermissionOption[];
-  queueRequestId?: string;
-  settled: boolean;
-}
-
-/** A pending permission request as the CLI asked it, for read-only callers (voice approvals). */
-export interface PendingPermissionRequest extends Omit<ChatEventDataMap['permission_request'], 'options'> {
-  /** The CLI that asked (the runtime's provider id, e.g. 'claude-code', 'codex-cli'). */
-  provider: string;
-  /** The runtime's working directory, for resolving relative paths. */
-  cwd?: string;
-  options: readonly PermissionOption[];
-  /** When the runtime took the request (runtime clock, ms). */
-  createdAt: number;
-}
-
 export class ChatAgentRuntime implements AgentRuntime {
   readonly kind = 'chat' as const;
   private readonly requestRunId = randomUUID();
@@ -311,18 +264,6 @@ export class ChatAgentRuntime implements AgentRuntime {
   private turnId: string | undefined;
   /** When the running turn started, for status timestamps (Annex). */
   private turnStartedAt: number | null = null;
-  /**
-   * Requests whose answer the runtime itself wrote to the transcript. A driver
-   * that also reports its own answer (Claude, Codex) would otherwise write a
-   * second permission_resolved or question_resolved for one click.
-   */
-  private readonly answeredHere = new Set<string>();
-  /**
-   * A permission resolution the driver reported while the runtime's own answer
-   * to it was in flight, kept until that answer settles: if the driver then
-   * refuses the answer, this is what the provider decided.
-   */
-  private readonly closedInFlight = new Map<string, Extract<ChatEventDraft, { type: 'permission_resolved' }>>();
   private nativeSessionId: string | undefined;
   /** How the last session open went with a requested resume, for chat start telemetry (#2304). */
   private resumeOpen: { honored: boolean; timing?: ChatResumeTiming } | undefined;
@@ -406,27 +347,13 @@ export class ChatAgentRuntime implements AgentRuntime {
   private readonly turnInputs = new Map<string, TurnInput[]>();
   /** Replaced only when clearContext revokes this conversation's reservations. */
   private submissionOwner = Symbol();
-  private readonly permissions = new Map<string, PendingPermission>();
-  /**
-   * What the CLI asked, recorded before the request is published (listeners
-   * may read it at once) and dropped when it settles. Read-only copies go out
-   * through listPendingPermissions.
-   */
-  private readonly permissionRequests = new Map<string, PendingPermissionRequest>();
+  /** The approvals and questions this agent waits on. */
+  private readonly asks: ChatAsks;
   /** The level the session runs at now, as far as is known; never Full access before it is confirmed. */
   private liveLevel: PermissionLevel | undefined;
   /** The session a setLevel took effect on: what its handshake said about the level is out of date. */
   private levelSetOn: ChatDriverSession | undefined;
-  /** The last call denied as unattended (a digest), and how many times in a row. */
-  private lastDenied: { call: string; count: number } | undefined;
   private resumingQueue = false;
-  /** Questions awaiting an answer, so a late or duplicate answer is ignored. */
-  private readonly questions = new Set<string>();
-  private readonly questionRequests = new Map<string, ChatPendingAsksSnapshot['questions'][number]>();
-  /** Turn ownership of open questions so turn_ended retires only turn-owned waits (#5261). */
-  private readonly questionTurns = new Map<string, string | undefined>();
-  /** Open questions that went to the parent orchestrator rather than the user, as asked. */
-  private readonly routedQuestions = new Map<string, ChatEventDataMap['question']>();
   /** Voice call talk the agent never received, for the next person's message. In memory only. */
   private readonly voiceTranscript = new VoiceCallContextQueue();
   private idleTimer: ReturnType<typeof setTimeout> | undefined;
@@ -465,6 +392,18 @@ export class ChatAgentRuntime implements AgentRuntime {
 
   constructor(private readonly opts: ChatAgentRuntimeOptions) {
     this.agentId = opts.agentId;
+    this.asks = new ChatAsks(opts, this.telemetryExportDisplay, {
+      agentId: opts.agentId,
+      now: () => this.now(),
+      session: () => this.session,
+      requireSession: () => this.requireSession(),
+      isSameLiveSession: (session): session is ChatDriverSession => this.isSameLiveSession(session),
+      liveLevel: () => this.liveLevel,
+      state: () => this.state,
+      setState: (state) => this.setState(state),
+      emit: (draft) => this.emit(draft),
+      resumeAfterWait: (session) => this.resumeAfterWait(session),
+    });
     this.sessionId = opts.sessionId ?? opts.newId?.() ?? randomUUID();
     this.seq = opts.lastSeq ?? 0;
     if (this.seq === 0) resetAnnexChatTail(this, this.sessionId);
@@ -514,10 +453,7 @@ export class ChatAgentRuntime implements AgentRuntime {
       if (this.ended || this.session !== expected) throw new Error('The original chat session changed.');
     });
     check?.();
-    // A new driver session never echoes answers given in the old one.
-    this.answeredHere.clear();
-    this.closedInFlight.clear();
-    this.lastDenied = undefined;
+    this.asks.sessionReplaced();
     await this.setState('starting');
     check?.();
     // A new session (start, /clear) runs at the spawn level, whatever the
@@ -677,7 +613,7 @@ export class ChatAgentRuntime implements AgentRuntime {
           await this.applyDriverState(draft.data.state);
           continue;
         }
-        if (this.isEchoedAnswer(draft)) continue;
+        if (this.asks.isEchoedAnswer(draft)) continue;
         const publication = draft.type === 'turn_started' || draft.type === 'turn_ended'
           ? this.beginTurnPublication(session) : undefined;
         try {
@@ -691,11 +627,11 @@ export class ChatAgentRuntime implements AgentRuntime {
           this.noteUncertainTurn(session, draft);
           // Before it is published: a request nobody has to answer alerts nobody.
           if (native.type === 'permission_request' && draft.type === 'permission_request') {
-            if (await this.denyUnattended(native, draft)) continue;
-            this.lastDenied = undefined;
+            if (await this.asks.denyUnattended(native, draft)) continue;
+            this.asks.resetDenials();
           }
           // A person sees it from here, however soon it is answered. One routed to the parent is not theirs.
-          if (draft.type === 'question' && !draft.data.routedTo) this.lastDenied = undefined;
+          if (draft.type === 'question' && !draft.data.routedTo) this.asks.resetDenials();
           await this.emit(draft, session);
           if (this.closingForClear) await this.closingForClear;
           if (this.session !== session) break;
@@ -979,74 +915,6 @@ export class ChatAgentRuntime implements AgentRuntime {
     if (attempt?.state === 'resolved' && this.session === session && !this.isHeld(session)) this.resumeSubmissionQueue(session);
   }
 
-  /**
-   * A driver's own report of an answer the runtime already recorded. Any
-   * decision counts, 'cancelled' included (Codex "Deny and stop the turn"):
-   * the runtime wrote that answer. A driver's cancellation of a request the
-   * runtime never answered (an interrupt) isn't an echo and goes through.
-   */
-  private isEchoedAnswer(draft: ChatEventDraft): boolean {
-    if (draft.type === 'permission_resolved') {
-      if (!this.answeredHere.delete(`p:${draft.data.requestId}`)) return false;
-      if (this.permissions.has(draft.data.requestId)) this.closedInFlight.set(draft.data.requestId, draft);
-      return true;
-    }
-    if (draft.type === 'question_resolved') return this.answeredHere.delete(`q:${draft.data.requestId}`);
-    return false;
-  }
-
-  /**
-   * Note that the runtime records this answer itself, before the driver is
-   * told, so the driver's echo is dropped whichever arrives first. Returns the
-   * undo, for when the driver call fails and nothing was answered.
-   */
-  private answerHere(kind: 'p' | 'q', requestId: string, session?: ChatDriverSession): () => void {
-    const key = `${kind}:${requestId}`;
-    this.answeredHere.add(key);
-    return () => {
-      if (!session || this.isSameLiveSession(session)) this.answeredHere.delete(key);
-    };
-  }
-
-  /**
-   * The driver refused the runtime's answer after reporting that the provider
-   * had already closed the request: write the provider's record, which was
-   * held back as an echo, and close the request instead of reopening it.
-   */
-  private async settleClosedInFlight(requestId: string, session?: ChatDriverSession): Promise<boolean> {
-    if (session && !this.isSameLiveSession(session)) return true;
-    const closed = this.closedInFlight.get(requestId);
-    this.closedInFlight.delete(requestId);
-    if (!closed) return false;
-    const ownerTurn = this.permissions.get(requestId)?.turnId;
-    await this.emitAnswer(ownerTurn && !closed.turnId ? { ...closed, turnId: ownerTurn } : closed);
-    await this.settleProviderClosure(closed.data, session ?? this.session);
-    return true;
-  }
-
-  /** Whether any permission request on this runtime still awaits a decision. */
-  private hasUnsettledPermissions(): boolean {
-    for (const pending of this.permissions.values()) {
-      if (!pending.settled) return true;
-    }
-    return false;
-  }
-
-  /** Whether any open question still awaits a user answer (not routed to a parent). */
-  private hasUnroutedQuestions(): boolean {
-    for (const id of this.questions) {
-      if (!this.routedQuestions.has(id)) return true;
-    }
-    return false;
-  }
-
-  private forgetQuestion(id: string): void {
-    this.questions.delete(id);
-    this.questionRequests.delete(id);
-    this.routedQuestions.delete(id);
-    this.questionTurns.delete(id);
-  }
-
   /** Whether the runtime is still attached to the exact live `session`. */
   private isSameLiveSession(session: ChatDriverSession | undefined): session is ChatDriverSession {
     return !!session && !this.ended && !this.stopping && !this.swapping && this.session === session;
@@ -1113,8 +981,8 @@ export class ChatAgentRuntime implements AgentRuntime {
 
   /** What the session does now, going by what still waits and whether a turn is open. */
   private currentActivity(): ChatSessionState {
-    if (this.hasUnsettledPermissions()) return 'waiting_permission';
-    if (this.hasUnroutedQuestions()) return 'waiting_input';
+    if (this.asks.hasUnsettledPermissions()) return 'waiting_permission';
+    if (this.asks.hasUnroutedQuestions()) return 'waiting_input';
     return this.turnId !== undefined ? 'running' : 'idle';
   }
 
@@ -1123,32 +991,6 @@ export class ChatAgentRuntime implements AgentRuntime {
     await this.setState(next);
     // Refuses a session replaced meanwhile.
     if (next === 'idle' && session) await this.resumeIdleQueueOnce(session);
-  }
-
-  private async resumeAfterQuestionClosed(session: ChatDriverSession | undefined): Promise<void> {
-    if (this.state === 'waiting_input' && !this.hasUnroutedQuestions()) await this.resumeAfterWait(session);
-  }
-
-  /**
-   * Unified post-permission resume across chat respondPermission, mirrored
-   * queue/Annex resolution, and provider closure (#5261).
-   */
-  private async resumeAfterPermissionCleared(session: ChatDriverSession | undefined): Promise<void> {
-    if (this.isSameLiveSession(session) && this.state === 'waiting_permission' && !this.hasUnsettledPermissions()) await this.resumeAfterWait(session);
-  }
-
-  /** A request the provider closed itself: nothing in Clubhouse waits on it any more. */
-  private async settleProviderClosure(data: ChatEventDataMap['permission_resolved'], session: ChatDriverSession | undefined = this.session): Promise<void> {
-    if (!this.isSameLiveSession(session)) return;
-    const pending = this.permissions.get(data.requestId);
-    if (!pending) return;
-    this.settlePermission(data.requestId, data.decision === 'allow' || data.decision === 'deny' ? data.decision : 'ask', 'closed by provider');
-    await this.resumeAfterPermissionCleared(session);
-  }
-
-  /** The runtime's own record of an answer, preserving only the request's proven turn ownership (#5261). */
-  private async emitAnswer(draft: Extract<ChatEventDraft, { type: 'permission_resolved' | 'question_resolved' }>): Promise<void> {
-    await this.emit(draft);
   }
 
   private toolCallKey(toolCallId: string, subagentId?: string): string {
@@ -1252,18 +1094,10 @@ export class ChatAgentRuntime implements AgentRuntime {
         break;
       }
       case 'turn_ended': {
-        if (draft.data.stopReason === 'end_turn') this.lastDenied = undefined;
+        if (draft.data.stopReason === 'end_turn') this.asks.resetDenials();
         // Match the existing turn inference before retiring its asks for publication.
         if (!draft.turnId && this.turnId) draft.turnId = this.turnId;
-        // Only retire permissions and questions explicitly proven to belong to this ended turn; preserve all other active prompts (#5261).
-        if (draft.turnId !== undefined) {
-          for (const [id, pending] of [...this.permissions]) {
-            if (pending.turnId === draft.turnId) this.settlePermission(id, 'ask', 'turn ended');
-          }
-          for (const id of new Set([...this.questions, ...this.questionRequests.keys()])) {
-            if (this.questionTurns.get(id) === draft.turnId) this.forgetQuestion(id);
-          }
-        }
+        if (draft.turnId !== undefined) this.asks.endTurn(draft.turnId);
         // A native start ends only with its own turn: an end naming another turn ends none.
         const submissions = this.session?.sendWithReceipt ? this.recordOf(this.session).submissions : undefined;
         const ending = draft.turnId ?? this.turnId;
@@ -1298,21 +1132,22 @@ export class ChatAgentRuntime implements AgentRuntime {
       case 'question':
         // Preserve provable in-turn identity via explicit draft.turnId or live-turn source-scoped toolCallId; leave unrelated/out-of-turn waits untagged (#5261).
         draft.turnId ??= this.correlatedToolTurn(draft.data.toolCallId, draft.data.subagentId);
-        this.questionTurns.set(draft.data.requestId, draft.turnId);
-        await this.offerQuestion(draft.data);
+        await this.asks.offerQuestion(draft.data, draft.turnId);
         break;
       case 'permission_request':
         draft.turnId ??= this.correlatedToolTurn(draft.data.toolCallId, draft.data.subagentId);
-        this.recordPermissionRequest(draft.data, draft.turnId);
+        this.asks.recordPermission(draft.data, draft.turnId);
         break;
-      case 'permission_resolved':
-        this.permissionRequests.delete(draft.data.requestId);
-        draft.turnId ||= this.permissions.get(draft.data.requestId)?.turnId;
+      case 'permission_resolved': {
+        const askedIn = this.asks.permissionClosed(draft.data.requestId);
+        draft.turnId ||= askedIn;
         break;
-      case 'question_resolved':
-        this.questionRequests.delete(draft.data.requestId);
-        draft.turnId ||= this.questionTurns.get(draft.data.requestId);
+      }
+      case 'question_resolved': {
+        const askedIn = this.asks.questionClosed(draft.data.requestId);
+        draft.turnId ||= askedIn;
         break;
+      }
       case 'session_info':
         if (draft.data.capabilities && this.capabilities) {
           this.capabilities = { ...this.capabilities, ...draft.data.capabilities };
@@ -1392,50 +1227,24 @@ export class ChatAgentRuntime implements AgentRuntime {
       }
       case 'permission_request':
         // Answered (or the session reset) between being published and here: nothing waits any more.
-        if (!this.permissionRequests.has(draft.data.requestId)) break;
+        if (!this.asks.hasPermissionRequest(draft.data.requestId)) break;
         await this.setState('waiting_permission');
-        this.mirrorPermission(draft.data.requestId, draft.data.toolName ?? draft.data.title, draft.data.rawInput, draft.data.title, draft.data.options, draft.data.reason);
+        this.asks.mirrorPermission(draft.data);
         break;
       case 'question':
         // A routed question waits on the parent, not the user: the turn stays running.
-        if (this.questions.has(draft.data.requestId) && !this.routedQuestions.has(draft.data.requestId)) {
+        if (this.asks.isQuestionForUser(draft.data.requestId)) {
           await this.setState('waiting_input');
         }
         break;
-      case 'question_resolved': {
-        const session = this.session;
-        this.forgetQuestion(draft.data.requestId);
-        await this.resumeAfterQuestionClosed(session);
+      case 'question_resolved':
+        await this.asks.settleQuestionClosure(draft.data.requestId, this.session);
         break;
-      }
       case 'permission_resolved':
         // Echoes of the runtime's own answers never get here: this is the provider closing it.
-        if (!this.permissions.get(draft.data.requestId)?.settled) await this.settleProviderClosure(draft.data);
+        if (!this.asks.isPermissionSettled(draft.data.requestId)) await this.asks.settleProviderClosure(draft.data);
         break;
     }
-  }
-
-  /**
-   * Give a new question to routeQuestion, if any, before it is written. It is
-   * marked open first, so an answer that comes back at once is taken.
-   */
-  private async offerQuestion(question: ChatEventDataMap['question']): Promise<void> {
-    this.questions.add(question.requestId);
-    let route: QuestionRoute | null = null;
-    if (this.opts.routeQuestion) {
-      try {
-        route = await this.opts.routeQuestion(question);
-      } catch (err) {
-        // telemetry-exempt: logged; the question falls back to the user
-        logFailure('core:chat', 'Question routing failed; asking the user', err, { agentId: this.agentId });
-      }
-    }
-    // Gone while routing (answered, or the session ended or was cleared).
-    if (!this.questions.has(question.requestId)) return;
-    this.questionRequests.set(question.requestId, structuredClone({ ...question, ts: this.now(), turnId: this.questionTurns.get(question.requestId) }));
-    if (!route) return;
-    this.routedQuestions.set(question.requestId, { ...question });
-    question.routedTo = route;
   }
 
   private retireRuntime(): void {
@@ -1461,7 +1270,7 @@ export class ChatAgentRuntime implements AgentRuntime {
     // Nothing can start after the end: no reservation or open turn outlives it.
     this.forgetTurns();
     this.clearIdleTimer();
-    this.settleAllPermissions();
+    this.asks.settleAll();
     // An uncertain item's settlement is durable, and its warning written, before the end is.
     await this.uncertainSettled();
     await this.emit({ type: 'session_ended', data: { reason, ...(processExitConfirmed && { processExitConfirmed: true as const }), ...(exitCode !== undefined && { exitCode }), ...(message ? { message } : {}) } });
@@ -1685,12 +1494,10 @@ export class ChatAgentRuntime implements AgentRuntime {
       && Buffer.byteLength(JSON.stringify({ version: 1, messages: queuedMessages }), 'utf8') > MAX_SNAPSHOT_BYTES) {
       queuedMessages.shift();
     }
-    const pendingPermissionIds = [...this.permissions.values()]
-      .filter((p) => !p.settled)
-      .map((p) => p.chatRequestId);
+    const asks = this.asks.pendingIds();
     return {
-      pendingPermissionIds,
-      pendingQuestionIds: [...this.questions],
+      pendingPermissionIds: asks.permissions,
+      pendingQuestionIds: asks.questions,
       queuedMessages,
       hasActiveTurn: this.turnId !== undefined || this.draining || this.pendingTurns.size > 0 || this.unsettledCurrent(),
       inFlightToolCount: this.inFlightTools.size,
@@ -2835,7 +2642,7 @@ export class ChatAgentRuntime implements AgentRuntime {
     this.inFlightTools.clear();
     this.toolCallTurns.clear();
     this.clearIdleTimer();
-    this.settleAllPermissions();
+    this.asks.settleAll();
     this.session = undefined;
     if (session) {
       await this.uncertainSettled();
@@ -2917,7 +2724,7 @@ export class ChatAgentRuntime implements AgentRuntime {
    */
   private takeVoiceContext(messageSource: MessageSource, blocks: readonly ContentBlock[]): VoiceCallContext[] {
     if (!this.voiceTranscript.size || !takesVoiceTranscript(messageSource) || isSlashMessage(blocks)) return [];
-    if (this.questions.size > 0 || this.hasUnsettledPermissions()) return [];
+    if (this.asks.hasOpenQuestions() || this.asks.hasUnsettledPermissions()) return [];
     return this.voiceTranscript.take();
   }
 
@@ -2952,7 +2759,7 @@ export class ChatAgentRuntime implements AgentRuntime {
     const check = (afterPublication = false) => {
       options.assertAuthorized?.();
       if (this.ended || this.swapping || this.stopping || this.failing) throw new Error('The original chat session changed.');
-      if (options.automatic && (this.hasUnsettledPermissions() || this.questions.size > 0
+      if (options.automatic && (this.asks.hasUnsettledPermissions() || this.asks.hasOpenQuestions()
         || afterPublication && (this.turnId !== undefined || this.inFlightTools.size > 0
           || !options.allowStalledPending && (this.pendingDispatch || this.dispatchInFlight || this.pendingTurns.size > 0 || this.draining
             || this.session && (this.recordOf(this.session).accepted.inputs.size > 0
@@ -3101,7 +2908,7 @@ export class ChatAgentRuntime implements AgentRuntime {
       turnLive: this.turnId !== undefined,
       lastRealProgressAt: this.lastRealProgressAt,
       toolOrHelperRunning: this.inFlightTools.size > 0 || !!evidence?.values.subagents?.some(agent => agent.status === 'running') || (evidence?.omitted.subagents ?? 0) > 0,
-      personVisibleRequestWaiting: this.hasUnroutedQuestions() || [...this.permissions.values()].some(permission => !permission.settled),
+      personVisibleRequestWaiting: this.asks.hasUnroutedQuestions() || this.asks.hasUnsettledPermissions(),
       messagesWaiting: waiting.size,
     };
   }
@@ -3217,7 +3024,8 @@ export class ChatAgentRuntime implements AgentRuntime {
   }
 
   private pendingRestartWithdrawals(): number {
-    return [...this.permissions.values()].filter(permission => !permission.settled).length + this.questions.size;
+    const { permissions, questions } = this.asks.pendingIds();
+    return permissions.length + questions.length;
   }
 
   private releaseDirectRestartWaiters(session: ChatDriverSession | undefined): void {
@@ -3288,7 +3096,7 @@ export class ChatAgentRuntime implements AgentRuntime {
       oldClosed = true;
       // The old session is gone for good: waiters on its boundary now fail as a changed session.
       this.turnPublication?.release();
-      this.settleAllPermissions();
+      this.asks.settleAll();
       this.discardQueue('clearContext');
       // A new conversation starts without the old call's talk, including any a dropped queued message gave back.
       this.voiceTranscript.clear();
@@ -3351,201 +3159,41 @@ export class ChatAgentRuntime implements AgentRuntime {
     });
   }
 
+  // Approvals and questions: chat-asks.ts.
+
   /** Copies of live pending cards only, bound to the live runtime session. */
   getPendingAsks(): ChatPendingAsksSnapshot | undefined {
     if (this.ended || !this.session) return undefined;
-    return structuredClone({
-      runId: this.requestRunId,
-      sessionId: this.sessionId,
-      permissions: [...this.permissionRequests.values()].filter((p) => this.permissions.has(p.requestId)).map((p) => ({ requestId: p.requestId, title: p.title, description: p.description, content: p.content, contentUnavailable: p.contentUnavailable, toolKind: p.toolKind, toolCallReported: p.toolCallReported, locations: p.locations, toolName: p.toolName, rawInput: p.rawInput, options: [...p.options], reason: p.reason, toolCallId: p.toolCallId, subagentId: p.subagentId, ts: p.createdAt, turnId: this.permissions.get(p.requestId)?.turnId })),
-      questions: [...this.questionRequests.values()].filter((q) => !this.routedQuestions.has(q.requestId)),
-    });
+    return structuredClone({ runId: this.requestRunId, sessionId: this.sessionId, ...this.asks.pendingCards() });
   }
 
-  /** Unsettled permission requests, oldest first, as the CLI asked them. Read-only copies. */
   listPendingPermissions(): PendingPermissionRequest[] {
-    // Only a request with a live, unsettled permission entry is pending.
-    return [...this.permissionRequests.values()]
-      .filter((r) => {
-        const live = this.permissions.get(r.requestId);
-        return !!live && !live.settled;
-      })
-      .map((r) => ({ ...r, options: r.options.map((o) => ({ ...o })) }));
-  }
-
-  private recordPermissionRequest(data: ChatEventDataMap['permission_request'], turnId?: string): void {
-    // IDs and option kinds survive projection, so native settlement is unchanged.
-    const display = this.telemetryExportDisplay.project({ type: 'permission_request', data });
-    if (display.type === 'permission_request') data = display.data;
-    if (!this.permissions.has(data.requestId)) {
-      this.permissions.set(data.requestId, {
-        chatRequestId: data.requestId,
-        ...(turnId !== undefined && { turnId }),
-        options: data.options,
-        settled: false,
-      });
-    }
-    const { requestId, title, description, content, contentUnavailable, toolKind, toolCallReported, locations, toolName, rawInput, subagentId, reason, toolCallId } = data;
-    this.permissionRequests.set(requestId, {
-      provider: this.opts.provider,
-      cwd: this.opts.cwd,
-      requestId,
-      title,
-      ...definedFields({ description, content, contentUnavailable, toolKind, toolCallReported, locations, toolName, rawInput, subagentId, reason, toolCallId }),
-      options: data.options.map((o) => ({ ...o })),
-      createdAt: this.now(),
-    });
+    return this.asks.listPendingPermissions();
   }
 
   getPendingPermissionOptions(requestId: string): readonly PermissionOption[] | undefined {
-    const pending = this.permissions.get(requestId);
-    return pending && !pending.settled ? pending.options : undefined;
+    return this.asks.getPendingPermissionOptions(requestId);
   }
 
-  /**
-   * Answer a pending permission. Answer once: a second answer (a tap after a
-   * voice approval, or the reverse) is refused with PendingChatRequestError.
-   * `answeredBy` is 'voice' only from voice-approval-gate.ts, and 'mode' only from denyUnattended.
-   */
-  async respondPermission(requestId: string, optionId: string, extras?: PermissionResponseExtras, answeredBy: 'user' | 'voice' | 'mode' = 'user'): Promise<void> {
-    assertAgentWorkOpen();
-    const session = this.requireSession();
-    const pending = this.permissions.get(requestId);
-    // A competing answer must be reported as refused, never as a successful response.
-    if (!pending || pending.settled) throw new PendingChatRequestError();
-    const claim = pending.queueRequestId ? permissionQueue.claimPermission(pending.queueRequestId, this.agentId) : undefined;
-    if (claim === 'busy') throw new PendingChatRequestError();
-    // The queue dropped it (cleared or expired) while the provider still waits: answer from chat.
-    if (claim === 'gone') this.detachMirror(pending, 'queue entry gone');
-    const release = typeof claim === 'object' ? claim.release : undefined;
-    pending.settled = true;
-    const undo = this.answerHere('p', requestId, session);
-    try {
-      await session.respondPermission(requestId, optionId, extras);
-    } catch (err) {
-      const failure = this.telemetryExportDisplay.permissionError(requestId, err);
-      if (!this.isSameLiveSession(session)) {
-        if (this.permissions.get(requestId) === pending) this.settlePermission(requestId, 'ask', 'session changed');
-        throw failure;
-      }
-      undo();
-      release?.();
-      // Reopen for another answer, unless the provider closed it meanwhile or the session was retired/replaced.
-      if (!(await this.settleClosedInFlight(requestId, session)) && this.isSameLiveSession(session)) pending.settled = false;
-      throw failure;
-    }
-    if (!this.isSameLiveSession(session)) {
-      if (this.permissions.get(requestId) === pending) this.settlePermission(requestId, 'ask', 'session changed');
-      return;
-    }
-    this.closedInFlight.delete(requestId);
-    const ownerTurn = pending?.turnId;
-    const option = pending?.options.find((o) => o.optionId === optionId);
-    const decision = decisionFor(option);
-    this.settlePermission(requestId, decision === 'allow' ? 'allow' : 'deny');
-    await this.emitAnswer({
-      type: 'permission_resolved',
-      ...(ownerTurn && { turnId: ownerTurn }),
-      data: { requestId, optionId, decision, by: answeredBy, ...(answeredBy === 'mode' && { unattendedAutoDeny: true as const }) },
-    });
-    await this.resumeAfterPermissionCleared(session);
+  /** `answeredBy` is 'voice' only from voice-approval-gate.ts, and 'mode' only from ChatAsks.denyUnattended. */
+  respondPermission(requestId: string, optionId: string, extras?: PermissionResponseExtras, answeredBy: 'user' | 'voice' | 'mode' = 'user'): Promise<void> {
+    return this.asks.respondPermission(requestId, optionId, extras, answeredBy);
   }
 
-  /** Why the CLI asked, uncut, while the request is open. For the answer to the CLI only: never published or logged. */
   getPermissionReasonText(requestId: string): string | undefined {
-    return this.session?.permissionReasonText?.(requestId);
+    return this.asks.getPermissionReasonText(requestId);
   }
 
-  /**
-   * Deny an ask nobody is there to answer (see `unattended`), so the agent
-   * reads why and goes on. Even at Full access the CLI keeps some checks
-   * (#4791), and a helper would wait on one for good. False: ask as usual.
-   * Decides from the `native` request; `shown` is the copy fit to publish,
-   * which can lack the reason (telemetry-export-tool-display.ts).
-   */
-  private async denyUnattended(native: PermissionAsk, shown: PermissionAsk): Promise<boolean> {
-    const { requestId, toolName, rawInput, reason, options } = native.data;
-    if (!providerDescriptor(this.opts.provider)?.asksAtFullAccess || this.liveLevel !== 'full_access' || !this.opts.unattended?.()) return false;
-    if (!isCliOwnCheck(reason) || (toolName && PERSON_TOOLS.has(toolName))) return false;
-    // Only a plain refusal: "always" would save a rule, and stopping the turn would stop the work.
-    const option = options.find((o) => o.kind === 'reject_once');
-    if (!option) return false;
-    const session = this.session;
-    // Hashed: the input can hold secrets, and only sameness matters.
-    const call = createHash('sha256').update(canonical([toolName ?? null, rawInput ?? null])).digest('hex');
-    const count = this.lastDenied?.call === call ? this.lastDenied.count + 1 : 1;
-    if (count > MAX_REPEATED_DENIALS) return false;
-    const why = this.getPermissionReasonText(requestId) ?? permissionDenialReason(native.data);
-    try {
-      await this.respondPermission(requestId, option.optionId, {
-        message: `Denied automatically (unattended): ${why}\nRewrite the command safely and retry.`,
-      }, 'mode');
-    } catch (err) {
-      // telemetry-exempt: logged; a request still open is asked as usual, a closed one needs no answer
-      const failure = this.telemetryExportDisplay.permissionError(requestId, err);
-      logFailure('core:chat', 'Could not deny an unattended permission request', failure, { agentId: this.agentId, requestId });
-      return !this.permissionRequests.has(requestId);
-    }
-    // The session ended or was replaced meanwhile: nothing more to say in it.
-    if (!this.isSameLiveSession(session)) return true;
-    this.lastDenied = { call, count };
-    appLog('core:chat', 'info', 'Denied a permission request: nobody is attending this agent', {
-      meta: { agentId: this.agentId, requestId, toolName, reasonType: shown.data.reason?.type, count },
-    });
-    const shownWhy = shown.data.reason ? permissionDenialReason(shown.data) : 'the CLI asks for approval';
-    await this.emit({
-      type: 'notice', ...(shown.turnId && { turnId: shown.turnId }),
-      data: { level: 'info', code: 'permission_denied', message: `Denied automatically (unattended): ${shownWhy}` },
-    });
-    return true;
-  }
-
-  async answerQuestion(requestId: string, answers: ChatQuestionAnswers): Promise<void> {
-    assertAgentWorkOpen();
-    const session = this.requireSession();
-    // A competing answer must be reported as refused.
-    if (!this.questions.delete(requestId)) throw new PendingChatRequestError();
-    const request = this.questionRequests.get(requestId);
-    const undo = this.answerHere('q', requestId, session);
-    try {
-      await session.answerQuestion(requestId, answers);
-    } catch (err) {
-      if (this.isSameLiveSession(session) && (request ? this.questionRequests.get(requestId) === request : this.questionTurns.has(requestId))) {
-        this.questions.add(requestId);
-        undo();
-      }
-      throw err;
-    }
-    if (!this.isSameLiveSession(session)) return;
-    this.questionRequests.delete(requestId);
-    const ownerTurn = this.questionTurns.get(requestId);
-    this.routedQuestions.delete(requestId);
-    this.questionTurns.delete(requestId);
-    await this.emitAnswer({
-      type: 'question_resolved',
-      ...(ownerTurn && { turnId: ownerTurn }),
-      data: { requestId, answers },
-    });
-    if (this.isSameLiveSession(session)) await this.resumeAfterQuestionClosed(session);
+  answerQuestion(requestId: string, answers: ChatQuestionAnswers): Promise<void> {
+    return this.asks.answerQuestion(requestId, answers);
   }
 
   hasPendingQuestion(requestId: string): boolean {
-    return this.questions.has(requestId);
+    return this.asks.hasPendingQuestion(requestId);
   }
 
-  async escalateQuestion(requestId: string, notice: string): Promise<boolean> {
-    const question = this.routedQuestions.get(requestId);
-    if (!question || !this.questions.has(requestId)) return false;
-    this.routedQuestions.delete(requestId);
-    await this.emit({ type: 'notice', data: { level: 'info', code: 'question_escalated', message: notice } });
-    // The user may have answered it in the helper's chat meanwhile.
-    if (!this.questions.has(requestId)) return true;
-    // Again without routedTo, preserving original explicit turn ownership so runtime and UI agree (#5261).
-    const ownerTurn = this.questionTurns.get(requestId);
-    this.lastDenied = undefined;
-    await this.emit({ type: 'question', ...(ownerTurn && { turnId: ownerTurn }), data: question });
-    await this.setState('waiting_input');
-    return true;
+  escalateQuestion(requestId: string, notice: string): Promise<boolean> {
+    return this.asks.escalateQuestion(requestId, notice);
   }
 
   async setLevel(level: PermissionLevel): Promise<void> {
@@ -3655,7 +3303,7 @@ export class ChatAgentRuntime implements AgentRuntime {
    */
   private async applyDriverState(state: ChatSessionState): Promise<void> {
     const session = this.session;
-    if (state === 'idle' && (this.turnId !== undefined || this.hasUnsettledPermissions() || this.hasUnroutedQuestions())) return;
+    if (state === 'idle' && (this.turnId !== undefined || this.asks.hasUnsettledPermissions() || this.asks.hasUnroutedQuestions())) return;
     const changed = this.state !== state;
     await this.setState(state);
     // Idle outside a turn (recovered from an error, say): count from now.
@@ -3803,123 +3451,6 @@ export class ChatAgentRuntime implements AgentRuntime {
     await this.end('idle_timeout', 0, undefined, session?.hasExited?.() === true);
   }
 
-  /** Mirror into the shared queue so the desktop prompt, badges and Annex see it. */
-  private mirrorPermission(
-    chatRequestId: string,
-    toolName: string,
-    rawInput: unknown,
-    title: string,
-    options: PermissionOption[],
-    reason?: PermissionReason,
-  ): void {
-    // The live entry is made as the request is recorded (before it is published); reuse it.
-    const originSession = this.session;
-    if (!originSession) return;
-    const pending = this.permissions.get(chatRequestId);
-    if (!pending || pending.settled || !this.permissionRequests.has(chatRequestId)) return;
-    const input = rawInput && typeof rawInput === 'object' ? (rawInput as Record<string, unknown>) : undefined;
-    const { requestId, decision } = permissionQueue.createPermission(
-      this.agentId, toolName, input, title, CHAT_PERMISSION_QUEUE_TIMEOUT_MS, reason, chatRequestId,
-    );
-    pending.queueRequestId = requestId;
-    // The desktop prompt is driven by these broadcasts, as for hook-driven requests.
-    broadcastToAllWindows(IPC.AGENT.PERMISSION_PENDING, this.agentId, {
-      requestId,
-      chatRequestId,
-      agentId: this.agentId,
-      toolName,
-      toolInput: input,
-      message: title,
-      ...(reason && { reason }),
-      createdAt: this.now(),
-      timeoutMs: CHAT_PERMISSION_QUEUE_TIMEOUT_MS,
-    });
-    void decision.then(async (d) => {
-      if (pending.settled) return;
-      // Cleared or expired without a decision: chat can still answer it.
-      if (d === 'timeout') {
-        this.detachMirror(pending, 'no decision from the queue');
-        return;
-      }
-      if (!this.isSameLiveSession(originSession)) return;
-      const option = d === 'allow'
-        ? options.find((o) => o.kind === 'allow_once') ?? options.find((o) => o.kind === 'allow_session')
-        : options.find((o) => o.kind === 'reject_once') ?? options.find((o) => o.kind === 'reject_always') ?? options.find((o) => o.kind === 'cancel_turn');
-      if (!option) {
-        appLog('core:chat', 'warn', 'No permission option matches the queued decision', {
-          meta: { agentId: this.agentId, requestId: chatRequestId, decision: d, optionKinds: options.map((o) => o.kind) },
-        });
-        this.detachMirror(pending, 'no option matches the decision');
-        return;
-      }
-      pending.settled = true;
-      broadcastToAllWindows(IPC.AGENT.PERMISSION_SETTLED, this.agentId, { requestId, agentId: this.agentId, decision: d });
-      const undo = this.answerHere('p', chatRequestId, originSession);
-      try {
-        await originSession.respondPermission(chatRequestId, option.optionId);
-        if (!this.isSameLiveSession(originSession)) return;
-        this.closedInFlight.delete(chatRequestId);
-        const ownerTurn = pending.turnId;
-        if (this.permissions.get(chatRequestId) === pending) {
-          this.permissions.delete(chatRequestId);
-          this.permissionRequests.delete(chatRequestId);
-        }
-        await this.emitAnswer({
-          type: 'permission_resolved',
-          ...(ownerTurn && { turnId: ownerTurn }),
-          data: { requestId: chatRequestId, optionId: option.optionId, decision: d, by: 'annex' },
-        });
-        await this.resumeAfterPermissionCleared(originSession);
-      } catch (err) { /* telemetry-exempt: preserve the existing runtime failure fallback and caller-visible state; no new suppression in this timing refactor */
-        if (this.isSameLiveSession(originSession)) {
-          undo();
-          // Reopen it for chat, unless the provider closed it meanwhile. The decision used up the queue entry.
-          if (!(await this.settleClosedInFlight(chatRequestId, originSession)) && this.isSameLiveSession(originSession)) {
-            pending.queueRequestId = undefined;
-            pending.settled = false;
-          }
-        }
-        const failure = this.telemetryExportDisplay.permissionError(chatRequestId, err);
-        logFailure('core:chat', 'Applying queued permission decision failed', failure, { agentId: this.agentId, requestId: chatRequestId });
-      }
-    });
-  }
-
-  /**
-   * The queue can no longer answer this request, though the provider still
-   * waits: leave it to chat and dismiss the desktop prompt for the dead entry.
-   */
-  private detachMirror(pending: PendingPermission, reason: string, decision: 'allow' | 'deny' | 'ask' = 'ask'): void {
-    const { queueRequestId } = pending;
-    if (!queueRequestId) return;
-    pending.queueRequestId = undefined;
-    permissionQueue.cancelPermission(queueRequestId, reason, this.agentId);
-    broadcastToAllWindows(IPC.AGENT.PERMISSION_SETTLED, this.agentId, {
-      requestId: queueRequestId, agentId: this.agentId, decision,
-    });
-  }
-
-  /** Withdraw the mirrored queue entry after the request was answered in chat (or the session ended). */
-  private settlePermission(chatRequestId: string, decision: 'allow' | 'deny' | 'ask' = 'ask', reason = 'answered in chat'): void {
-    this.permissionRequests.delete(chatRequestId);
-    const pending = this.permissions.get(chatRequestId);
-    if (!pending) return;
-    pending.settled = true;
-    this.permissions.delete(chatRequestId);
-    this.detachMirror(pending, reason, decision);
-  }
-
-  private settleAllPermissions(): void {
-    for (const id of [...this.permissions.keys()]) this.settlePermission(id);
-    this.permissionRequests.clear();
-    this.questions.clear();
-    this.questionRequests.clear();
-    this.questionTurns.clear();
-    this.routedQuestions.clear();
-    // Drivers that never echo leave their keys behind; nothing can echo once the session is gone.
-    this.answeredHere.clear();
-    this.closedInFlight.clear();
-  }
 }
 
 /** Events that set what the composer offers: see getSessionControlEvents. */
@@ -4014,11 +3545,6 @@ function taskIdsOf(item: QueuedMessage): string[] {
   return item.parts.flatMap(part => part.taskId ? [part.taskId] : []);
 }
 
-/** `obj` without its undefined-valued keys. */
-function definedFields<T extends object>(obj: T): Partial<T> {
-  return Object.fromEntries(Object.entries(obj).filter(([, v]) => v !== undefined)) as Partial<T>;
-}
-
 /**
  * A driver's session_started, as the session_info the runtime writes for it
  * (#4357): one session_started per run, and the driver's handshake facts
@@ -4041,12 +3567,6 @@ function withoutLevel(draft: Extract<ChatEventDraft, { type: 'session_info' }>):
   if (draft.data.level === undefined) return draft;
   const { level: _stale, ...data } = draft.data;
   return Object.values(data).some((v) => v !== undefined) ? { ...draft, data } : undefined;
-}
-
-function decisionFor(option: PermissionOption | undefined): 'allow' | 'deny' | 'cancelled' {
-  if (!option) return 'deny';
-  if (option.kind === 'cancel_turn') return 'cancelled';
-  return option.kind.startsWith('allow') ? 'allow' : 'deny';
 }
 
 /** Process-local opaque custody; no prompts or provenance are serialized for host recovery. */

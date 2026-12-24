@@ -5420,6 +5420,8 @@ describe('ChatAgentRuntime', () => {
       agentRegistry.setLaunchCap('agent-1', { freeAgentMode: true, permissionMode: 'skip-all', access: 'full_access' });
     }
     const recorded = () => agentRegistry.get('agent-1')?.launchAccess?.access;
+    /** How many requests were answered with nobody asked. */
+    const denied = () => transcript.filter((e) => e.type === 'permission_resolved' && e.data.by === 'mode').length;
     afterEach(() => agentRegistry.untrack('agent-1'));
     const question = (requestId: string): ChatEventDraft => ({
       type: 'question', data: { requestId, questions: [{ id: 'a', prompt: 'Which?', multiSelect: false, allowFreeText: true }] },
@@ -5775,8 +5777,6 @@ describe('ChatAgentRuntime', () => {
       }],
     ])('starts the count over after %s', async (_label, between) => {
       const test = await started();
-      const deny = vi.spyOn(test.runtime, 'respondPermission');
-      const denied = () => deny.mock.calls.filter((c) => c[3] === 'mode').length;
       for (const requestId of ['r1', 'r2', 'r3']) test.driver.last.emit(ask({ requestId }));
       await flush();
       expect(denied()).toBe(3);
@@ -5791,8 +5791,6 @@ describe('ChatAgentRuntime', () => {
 
     it('keeps counting across a question its parent gets, until that one is passed to a person', async () => {
       const { driver, runtime } = await started({ routeQuestion: async () => ({ agentId: 'orch', name: 'Orch' }) });
-      const deny = vi.spyOn(runtime, 'respondPermission');
-      const denied = () => deny.mock.calls.filter((c) => c[3] === 'mode').length;
       for (const requestId of ['r1', 'r2']) driver.last.emit(ask({ requestId }));
       driver.last.emit(question('q'));
       driver.last.emit(ask({ requestId: 'r3' }));
