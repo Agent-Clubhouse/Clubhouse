@@ -271,11 +271,11 @@ describe('search-service', () => {
       expect(matches.map(shown)).toEqual(['hello', 'hello']);
     });
 
-    it('measures a match that itself holds accents in characters', async () => {
-      await ripgrepPrints(matchLine('uni.ts', { text: 'un café\n' }, [[3, 8]]));
-      const { results: [{ matches: [match] }] } = await searchFiles(tmpDir, 'café');
-      expect(match).toMatchObject({ column: 4, length: 4 });
-      expect(shown(match)).toBe('café');
+    it('measures matches that themselves hold accents in characters', async () => {
+      await ripgrepPrints(matchLine('uni.ts', { text: 'un café, deux cafés\n' }, [[3, 8], [15, 20]]));
+      const { results: [{ matches }] } = await searchFiles(tmpDir, 'café');
+      expect(matches.map(({ column, length }) => ({ column, length }))).toEqual([{ column: 4, length: 4 }, { column: 15, length: 4 }]);
+      expect(matches.map(shown)).toEqual(['café', 'café']);
     });
 
     it('shows a line that is not UTF-8', async () => {
@@ -288,6 +288,12 @@ describe('search-service', () => {
     it('keeps the matches it found when a folder could not be read', async () => {
       await ripgrepPrints(matchLine('hello.ts', { text: 'hello\n' }, [[0, 5]]) + summary, 2);
       await expect(searchFiles(tmpDir, 'hello')).resolves.toMatchObject({ totalMatches: 1, truncated: false });
+    });
+
+    it('fails when the searched folder is missing, though ripgrep then prints its summary too', async () => {
+      await ripgrepPrints(summary, 2);
+      await expect(searchFiles(path.join(tmpDir, 'gone'), 'hello')).rejects.toMatchObject({ code: 2 });
+      await expect(searchFiles(tmpDir, 'hello')).resolves.toEqual({ results: [], totalMatches: 0, truncated: false });
     });
 
     it('finds nothing when no file matches', async () => {
@@ -305,6 +311,18 @@ describe('search-service', () => {
       const result = await searchFiles(tmpDir, 'x', { maxResults: 2 });
       expect(result).toMatchObject({ totalMatches: 2, truncated: true });
       expect(result.results.map((file) => file.filePath)).toEqual(['a.ts']);
+    });
+
+    it('leaves out a file whose matches all fall past maxResults', async () => {
+      await ripgrepPrints(matchLine('a.ts', { text: 'x x\n' }, [[0, 1], [2, 3]]) + matchLine('b.ts', { text: 'x\n' }, [[0, 1]]));
+      const result = await searchFiles(tmpDir, 'x', { maxResults: 2 });
+      expect(result).toMatchObject({ totalMatches: 2, truncated: true });
+      expect(result.results.map((file) => file.filePath)).toEqual(['a.ts']);
+    });
+
+    it('fails when a single line is more than it can hold', async () => {
+      await ripgrepPrints(matchLine('min.js', { text: 'hello'.repeat(2.2 * 1024 * 1024) }, [[0, 5]]));
+      await expect(searchFiles(tmpDir, 'hello')).rejects.toMatchObject({ code: 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER' });
     });
 
     it('returns what arrived when ripgrep prints more than it can hold', async () => {

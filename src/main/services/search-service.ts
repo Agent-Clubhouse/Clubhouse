@@ -130,24 +130,39 @@ async function searchWithRipgrep(
   try {
     ({ stdout } = await execFileAsync(rgPath, buildRgArgs(query, rootPath, options), { maxBuffer: 10 * 1024 * 1024, timeout: 30_000 }));
   } catch (error) {
-    // telemetry-exempt: ripgrep exits with code 1 when no matches found; anything that left no results is thrown on.
+    // telemetry-exempt: ripgrep exits with code 1 when no matches found; a search that failed is thrown on.
     const { code, stdout: printed } = error as { code?: unknown; stdout?: string };
     if (code === 1) return { results: [], totalMatches: 0, truncated: false };
-    // One unreadable file makes ripgrep exit with code 2, after printing every match it found. A pattern it refuses prints nothing.
-    if (code === 2 && printed) return parseRipgrepOutput(printed, rootPath, maxResults);
+    const cutShort = code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER';
+    if (!printed || (code !== 2 && !cutShort)) throw error;
+    const found = parseRipgrepOutput(printed, rootPath, maxResults);
     // More output than the buffer holds: what arrived is still results, with its last line cut off.
-    if (code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER' && printed) return { ...parseRipgrepOutput(printed, rootPath, maxResults), truncated: true };
+    if (cutShort && found.totalMatches > 0) return { ...found, truncated: true };
+    // One unreadable file makes ripgrep exit with code 2, after printing every match it found.
+    // It prints just as much when the searched folder itself can't be read, and that is a failure.
+    if (!cutShort && (found.totalMatches > 0 || await canList(rootPath))) return found;
     throw error;
   }
   return parseRipgrepOutput(stdout, rootPath, maxResults);
 }
 
-/** A matched line, and how to turn ripgrep's byte offsets in it into string positions. */
+function canList(folder: string): Promise<boolean> {
+  return fs.readdir(folder).then(() => true, () => false);
+}
+
+/** A matched line, and how to turn ripgrep's byte offsets in it into string positions. Ask in ascending order: each starts from the last. */
 function readRgLine(line: RgJsonText | undefined): { text: string; at: (byte: number) => number } {
   // Bytes, in base64, are what ripgrep prints for a line that isn't UTF-8.
   const bytes = Buffer.from(line?.text ?? line?.bytes ?? '', line?.text === undefined ? 'base64' : 'utf8');
   const text = line?.text ?? bytes.toString('utf8');
-  return { text, at: (byte) => (bytes.length === text.length ? byte : bytes.toString('utf8', 0, byte).length) };
+  let lastByte = 0;
+  let lastAt = 0;
+  return { text, at: (byte) => {
+    if (bytes.length === text.length) return byte;
+    lastAt += bytes.toString('utf8', lastByte, byte).length;
+    lastByte = byte;
+    return lastAt;
+  } };
 }
 
 function parseRipgrepOutput(
@@ -176,14 +191,15 @@ function parseRipgrepOutput(
     const lineContent = truncateLineContent(text.replace(/\n$/, ''));
     const relPath = relativeTo(rootPath, filePath);
     const matches = fileMap.get(relPath) ?? [];
-    fileMap.set(relPath, matches);
 
     for (const { start, end } of submatches) {
       if (totalMatches >= maxResults) {
         truncated = true;
         break;
       }
-      matches.push({ line: lineNumber, column: at(start) + 1, length: at(end) - at(start), lineContent });
+      const from = at(start);
+      matches.push({ line: lineNumber, column: from + 1, length: at(end) - from, lineContent });
+      fileMap.set(relPath, matches);
       totalMatches++;
     }
   }
