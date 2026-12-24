@@ -32,6 +32,7 @@ import { isDisposedAgent } from '../../../shared/agent-helpers';
 import * as agentConfig from '../agent-config';
 import { agentRegistry } from '../agent-registry';
 import { getAgentRuntime } from '../agent-runtime';
+import { isAgentStoppingError } from '../agent-runtime/agent-stopping';
 import { isAgentWaitingError, MAY_REPEAT, mayHaveLanded, onWaitOver } from '../agent-runtime/terminal-input-guard';
 import { onAppEvent } from '../app-event-bus';
 import { knownAgent } from '../app-event-sources';
@@ -215,7 +216,7 @@ export async function deliverToOwner(ownerId: string, message: OwnerMessage): Pr
     if (isDispatcherAgentId(ownerId) && await deliverToTheDispatcher(ownerId, message)) return 'delivered';
   } catch (err) {
     // telemetry-exempt: logged; the message waits for the owner instead
-    kept = mayHaveLanded(err) ? 'unconfirmed' : isAgentWaitingError(err) ? 'queued' : 'failed';
+    kept = mayHaveLanded(err) ? 'unconfirmed' : isAgentWaitingError(err) || isAgentStoppingError(err) ? 'queued' : 'failed';
     appLog('core:orchestration', 'warn', 'Could not deliver to a helper owner; keeping it for its next wake', {
       meta: { ownerId, kind: message.kind, error: errorText(err) },
     });

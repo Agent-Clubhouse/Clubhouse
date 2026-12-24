@@ -54,6 +54,7 @@ import { terminalPromptState } from '../terminal-prompt-state';
 import { appLog } from '../log-service';
 import { deliverHelperUpdate } from '../clubhouse-mcp/tools/helper-delivery';
 import { deliverToDispatcher } from '../clubhouse-mcp/tools/dispatcher-delivery';
+import { AgentStoppingError } from '../agent-runtime/agent-stopping';
 import { SubmitUnconfirmedError } from '../agent-runtime/submit-unconfirmed';
 import { AgentWaitingError, TypedNotSubmittedError } from '../agent-runtime/terminal-input-guard';
 import {
@@ -220,9 +221,11 @@ describe('an item its owner may already have', () => {
     expect(await report()).toBe('queued');
     vi.mocked(deliverHelperUpdate).mockRejectedValueOnce(new AgentWaitingError('orch'));
     expect(await report()).toBe('queued');
+    vi.mocked(deliverHelperUpdate).mockRejectedValueOnce(new AgentStoppingError('orch'));
+    expect(await report()).toBe('queued');
     vi.mocked(deliverHelperUpdate).mockRejectedValueOnce(new Error('write failed'));
     expect(await report()).toBe('failed');
-    expect(listPending()).toHaveLength(3);
+    expect(listPending()).toHaveLength(4);
     expect(listPending().some((item) => item.unconfirmed)).toBe(false);
   });
 

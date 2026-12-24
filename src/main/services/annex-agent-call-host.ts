@@ -172,7 +172,7 @@ export async function reportAnnexDeliveryFailure(notice: AnnexDeliveryFailure): 
   const outcome = await deliverToAgent(runtime, `[Clubhouse] ${detail} delivery_id=${notice.callId}. ${notice.state === 'indeterminate' ? 'Inspect the target before sending new work under a new key.' : 'Use get_delivery for the retained state.'}`, {
     asleep: 'refuse', busy: 'send', options: { source: 'mcp', taskId: id, clientCommandId: id,
     routed: [{ fromClubhouse: true, text: detail }],
-  } }, { getRuntime: () => runtime, isStoppingError: () => false }).catch((err: unknown) => {
+  } }, { getRuntime: () => runtime, isStoppingError: () => false }).catch((err: unknown): null => {
     // telemetry-exempt: nothing was typed; tried again later, and other senders still get theirs now
     if (isAgentWaitingError(err)) return null;
     throw err;
