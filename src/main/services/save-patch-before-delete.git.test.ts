@@ -323,7 +323,7 @@ describe('worktrees that a patch could not hold', () => {
     expect(refused.message).toContain('filter changes “filtered.txt” before git stores it');
   });
 
-  it('refuses what a filter dropped before it was taken out of .gitattributes', async () => {
+  it('holds what a filter dropped before it was taken out of .gitattributes', async () => {
     git('config', 'filter.example.clean', 'sed /output/d');
     commitFiltered('filtered.txt', 'code\noutput\n');
     // Older than the index, so git doesn't read the file again and calls it unchanged.
@@ -332,7 +332,8 @@ describe('worktrees that a patch could not hold', () => {
     git('add', '-A');
     write('.gitattributes', '');
     expect(git('status', '--short')).toBe('MM .gitattributes');
-    expect((await snapshotRefusal()).message).toContain('“filtered.txt”');
+    const tree = await snapshotWorktree(wt, base);
+    expect(git('show', `${tree}:filtered.txt`)).toBe('code\noutput');
   });
 
   it('names a file whose filter fails', async () => {

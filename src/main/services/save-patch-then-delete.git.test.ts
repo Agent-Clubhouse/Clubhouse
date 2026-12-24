@@ -244,6 +244,20 @@ describe('a worktree that changes between saving and deleting', () => {
     await expectKept(await deleteFromDialog(), 'Removal was attempted; the original worktree disposition is unknown. Any saved patch was kept.');
   });
 
+  it('is kept when a file is written while the last check is still reading', async () => {
+    const written = path.join(m.root, 'write-now');
+    // The check asks for a checkout of this file, and the filter writes another one meanwhile.
+    fs.writeFileSync(path.join(m.root, 'smudge.sh'), `if [ -f "${written.replaceAll('\\', '/')}" ]; then echo late > late.txt; fi; cat; echo output\n`);
+    git(project, 'config', 'filter.example.clean', 'sed /output/d');
+    git(project, 'config', 'filter.example.smudge', `sh "${path.join(m.root, 'smudge.sh').replaceAll('\\', '/')}"`);
+    write('.gitattributes', 'tracked.txt filter=example\n');
+    write('tracked.txt', 'base\noutput\n');
+    const prepared = await prepareSaveAsPatch(project, 'agent', patch);
+    fs.writeFileSync(written, '');
+    await expectKept(await prepared.run(() => deleteSaveAsPatch(project, 'agent', patch)), 'The worktree changed after it was checked');
+    expect(read(path.join(wt, 'late.txt'))).toBe('late\n');
+  });
+
   it('is kept when another folder took its place', async () => {
     write('tracked.txt', 'saved\n');
     const prepared = await prepareSaveAsPatch(project, 'agent', patch);

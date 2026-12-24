@@ -51,7 +51,7 @@ import { dropGrantRequestsFor } from './grant-requests';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { assertDeleteReview, hasDeleteReview, noteDeleteReviewEffect } from './delete-review-guard';
 import { providerDescriptor } from '../../shared/providers/descriptors';
-import { SavePatchError, listIgnored, patchBase, savePatchRefusal, sharedGitDir, snapshotWorktree, worktreeHead, writeProvenPatch } from './save-patch-before-delete';
+import { SavePatchError, listIgnored, patchBase, savePatchRefusal, sharedGitDir, snapshotWorktree, worktreeHead, worktreeTree, writeProvenPatch } from './save-patch-before-delete';
 import { isWithin } from './managed-agents/worktree-paths';
 import { peekProjectsChecked } from './project-store';
 import { agentRegistry } from './agent-registry';
@@ -3945,7 +3945,8 @@ export async function prepareSaveAsPatch(projectPath: string, agentId: string, s
       }
     },
     async beforeRemoval() {
-      if ((await source.snapshot()).tree !== tree) throw new SavePatchError('worktree_changed');
+      // A snapshot's own checks can take a while, so the tree is taken once more after them.
+      if ((await source.snapshot()).tree !== tree || await worktreeTree(source.root) !== tree) throw new SavePatchError('worktree_changed');
       scope.check(projectPath, agentId);
       if (!scope.removalAttempted) preview?.admit();
     },

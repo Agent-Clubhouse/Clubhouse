@@ -56,6 +56,8 @@ export const PENDING_REF_PREFIX = 'refs/clubhouse/pending';
 export const MAX_UNTRACKED_BYTES = 10 * 1024 * 1024;
 /** Upper bound for one git command, so a hung process can't block a repository's queue forever. */
 export const GIT_TIMEOUT_MS = 120_000;
+/** Before any file's last change, and not 0, which git takes for "unknown". */
+const LONG_AGO = new Date('1980-01-02T00:00:00Z');
 const SKIPPED_PREFIX = 'Skipped-large: ';
 const SKIPPED_REPO_PREFIX = 'Skipped-repo: ';
 
@@ -344,16 +346,17 @@ async function lstatOrNull(file: string): Promise<Stats | null> {
   }
 }
 
-/** Seed a temporary index from a copy of the user's, so `add -A` only rehashes what changed. */
-async function seedIndex(root: string, indexFile: string): Promise<void> {
+/** Seed a temporary index from a copy of the user's, so `add -A` only rehashes what changed or, with `rereadAll`, every tracked file. */
+async function seedIndex(root: string, indexFile: string, rereadAll: boolean): Promise<void> {
   try {
     const userIndex = path.resolve(root, (await git(root, ['rev-parse', '--git-path', 'index'])).trim());
     const st = await fsp.stat(userIndex);
     await fsp.copyFile(userIndex, indexFile);
     // Keep the index's mtime: git re-hashes entries modified at or after it
     // ("racily clean"), and a fresh mtime would hide same-size edits made in
-    // the same second as the user's last index write.
-    await fsp.utimes(indexFile, st.atime, st.mtime);
+    // the same second as the user's last index write. A time before every
+    // entry makes git re-hash them all.
+    await fsp.utimes(indexFile, st.atime, rereadAll ? LONG_AGO : st.mtime);
     return;
   } catch {
     // No index yet: fall back to HEAD.
@@ -383,13 +386,15 @@ async function largeUntracked(root: string, env: Record<string, string>): Promis
   return large;
 }
 
-async function addOnce(root: string, env: Record<string, string>, excluded: string[]): Promise<void> {
+async function addOnce(root: string, env: Record<string, string>, excluded: string[], rereadAll: boolean): Promise<void> {
   const specs = [
     '.',
     ...SESSION_CONFIG_EXCLUDE_SPECS,
     ...excluded.map((p) => `:(exclude,literal)${p}`),
   ];
-  await git(root, ['add', '-A', '--pathspec-from-file=-', '--pathspec-file-nul'], { env, input: specs.join('\0') });
+  // Git's file watcher would vouch for files without a look at them.
+  const config = rereadAll ? ['-c', 'core.fsmonitor=false'] : [];
+  await git(root, [...config, 'add', '-A', '--pathspec-from-file=-', '--pathspec-file-nul'], { env, input: specs.join('\0') });
 }
 
 /** Nested repositories `git add` refused because they have no commit yet. */
@@ -398,11 +403,11 @@ function reposWithoutCommits(message: string): string[] {
 }
 
 /** `git add -A`, leaving out large files, filtered session configs and any nested repository with no commits. Returns those repositories. */
-async function addAll(root: string, env: Record<string, string>, excludedBase: string[]): Promise<string[]> {
+async function addAll(root: string, env: Record<string, string>, excludedBase: string[], rereadAll: boolean): Promise<string[]> {
   const repos: string[] = [];
   for (;;) {
     try {
-      await addOnce(root, env, [...excludedBase, ...repos]);
+      await addOnce(root, env, [...excludedBase, ...repos], rereadAll);
       return repos;
     } catch (err) {
       const found = reposWithoutCommits(errorText(err)).filter((p) => !repos.includes(p));
@@ -421,13 +426,13 @@ export interface CheckpointTreeWitness {
 }
 
 /** Tree of the current working tree (tracked + untracked, minus ignored, large untracked files and app-managed session config). */
-function snapshotTree(root: string): Promise<CheckpointTreeWitness> {
+function snapshotTree(root: string, rereadAll = false): Promise<CheckpointTreeWitness> {
   return withTempIndex(async (env) => {
     const add = async () => {
       const skipped = await largeUntracked(root, env);
-      return { skipped, repos: await addAll(root, env, skipped) };
+      return { skipped, repos: await addAll(root, env, skipped, rereadAll) };
     };
-    await seedIndex(root, env.GIT_INDEX_FILE);
+    await seedIndex(root, env.GIT_INDEX_FILE, rereadAll);
     let left: Awaited<ReturnType<typeof add>>;
     try {
       left = await add();
@@ -439,6 +444,15 @@ function snapshotTree(root: string): Promise<CheckpointTreeWitness> {
     await stageSessionConfigPaths(root, env);
     return { tree: (await git(root, ['write-tree'], { env })).trim(), ...left };
   });
+}
+
+/**
+ * The tree a checkpoint would have now, with every tracked file read again.
+ * Git may call a file unchanged although what it stored for it is not what it
+ * would store today, for example after a filter was taken out of use.
+ */
+export function rereadTree(root: string): Promise<CheckpointTreeWitness> {
+  return inRepo(root, () => snapshotTree(root, true));
 }
 
 /** Inspect a tree and associated refs in the same queue used by restore operations. */
