@@ -23,7 +23,6 @@ import { MOBILE_GROUP_CREATE_CAPABILITY } from '../../shared/mobile-group-create
 import { listMobileHandoffs, mobileHandoffTargets } from './mobile-handoff-reads';
 import { MOBILE_HANDOFF_CAPABILITY, MOBILE_HANDOFF_COMMANDS } from '../../shared/mobile-handoffs';
 import { MOBILE_PAIRED_CONTROLS } from '../../shared/mobile-paired-controls';
-import { AgentSessionResumeError, listAgentResumeSessions, resumeSelectedAgentSession, validSelectedSessionId } from './agent-session-resume';
 import { summarizeUpdateRecoveryAgents, type UpdateRecovery } from '../../shared/annex-update-recovery';
 import { OperationReceipts } from './operation-receipts';
 import { PROJECT_MANAGEMENT_CAPABILITY } from '../../shared/remote-project-management';
@@ -115,34 +114,30 @@ import { ZIP_LISTING_CAPS, RECEIVED_ARTIFACT_PREVIEW_LIMITS, RECEIVED_ARTIFACT_P
 import { FILE_ATTACHMENTS_CAPABILITY } from '../../shared/chat';
 import { MOBILE_LINK_MAX_ENTRIES } from './annex-chat-links';
 import { agentFolders } from './agent-runtime/chat-files';
-import { buildAgentDetails, buildAgentSettings, buildAgentSettingsOptions, buildCreateOptions, mobileOrchestration } from './mobile-agents';
+import { buildCreateOptions, mobileOrchestration } from './mobile-agents';
 import { mobileExecutionPolicies, namesExecutionPolicy } from './mobile-execution-policy';
 import {
   DISPATCHER_CHANGED_EVENT,
   DISPATCHER_PRESENCE_EVENT,
   DISPATCHER_PROJECT_ID,
   activeDispatcher,
-  assertDispatcherCommand,
   dispatcherCapability,
   dispatcherChange,
-  dispatcherFolderProject,
   dispatcherProject,
   dispatcherOffFields,
   dispatcherRecord,
   dispatcherShellProject,
   dispatcherSnapshotFlags,
-  isDisabledDispatcherId,
   isDispatcherProjectId,
   phoneChatEvent,
   phoneChatEvents,
 } from './mobile-dispatcher';
-import { buildDispatcherSettings, buildForgetConfirmation } from './mobile-dispatcher-settings';
 import { getDispatcherState, onDispatcherChanged } from './dispatcher/dispatcher-service';
 import { grantRequestPlaces } from './grant-request-places';
 import { helperRoutingRevision, onHelperRoutingChanged } from './helper-routing';
-import { HELPER_ROUTING_CHANGED_EVENT, helperRoutingCapability, mobileHelperRouting } from './mobile-helper-routing';
-import { minimalRouting, type HelperRoutingSettings, type QuotaView } from '../../shared/helper-routing';
-import { HELPER_ROUTING_CACHE, clearMobileSettingsCaches, helperRoutingCache } from './mobile-settings-cache';
+import { HELPER_ROUTING_CHANGED_EVENT, helperRoutingCapability } from './mobile-helper-routing';
+import { minimalRouting } from '../../shared/helper-routing';
+import { clearMobileSettingsCaches } from './mobile-settings-cache';
 import { resolveOrchestrationPolicies } from './orchestration-policy';
 import { MOBILE_SLASH_COMMANDS_MAX, latestSlashCommands, remoteChatEvent } from './annex-chat-echo';
 import { buildMobileHelperRequests } from './mobile-helper-requests';
@@ -225,8 +220,7 @@ import { isValidRemoteWorktreeId } from '../../shared/remote-worktree';
 import { MobileAgentStarts } from './mobile-agent-starts';
 import { createUploadRoutes } from './annex-upload-routes';
 import { app } from 'electron';
-import { normalizeSessionEvents, buildSessionSummary, paginateEvents, SUMMARY_TRANSCRIPT_MAX_BYTES } from './session-reader';
-import { isSessionCapable, getProvider } from '../orchestrators';
+import { getProvider } from '../orchestrators';
 import { getAgentRuntime, isChatAgent, onChatEvent } from './agent-runtime';
 import { heldAgentIdentityKey } from './held-agent-identity';
 import { localMemberObservation } from './group-project-member-status';
@@ -236,7 +230,7 @@ import { deliverWithRuntime } from './deliver-with-runtime';
 import { injectPtyText } from './agent-runtime/pty-input';
 import { AgentStoppingError } from './agent-runtime/agent-stopping';
 import { isAgentWaitingError } from './agent-runtime/terminal-input-guard';
-import { spawnAgent, killAgent, getAvailableOrchestrators, isHeadlessAgent, resolveOrchestrator } from './agent-system';
+import { spawnAgent, killAgent, getAvailableOrchestrators, isHeadlessAgent } from './agent-system';
 import { appLog } from './log-service';
 import { logFailure } from './log-failure';
 import { every, pendingCall, socketLiveness } from './timing';
@@ -361,6 +355,8 @@ import {
   type SnapshotIconStats,
 } from './annex-frame-limits';
 import { createPhoneCommands } from './annex-phone-commands';
+import { createPhoneSettingsRoutes } from './annex-phone-settings-routes';
+import { createSessionRoutes } from './annex-session-routes';
 
 // ---------------------------------------------------------------------------
 // Server state
@@ -4420,102 +4416,9 @@ const {
   readJsonBody,
 });
 
-function sessionRequestAuthority(ctx: AnnexRouteContext, startAgentId?: string): () => void {
-  const version = projectStore.projectRegistryMutationState();
-  return () => {
-    if (!stillAuthorized(ctx.principal, authorizerDeps) || ctx.principal?.via === 'reverse' && !reverseRequestLive(ctx.req)) throw new AgentSessionResumeError('authorization_revoked', 'Control access changed. Reconnect before trying again.', 403);
-    if (startAgentId) assertDispatcherCommand('agent.start', startAgentId);
-    const now = projectStore.projectRegistryMutationState();
-    if (now.pending || now.generation !== version.generation) throw new AgentSessionResumeError('stale_state', 'The project changed. Refresh before trying again.');
-  };
-}
-function sessionRequestFailure(ctx: AnnexRouteContext, error: unknown): void {
-  if (isBodyTooLarge(error)) { sendJsonAndDrain(ctx.req, ctx.res, 413, { error: { code: 'too_large', message: 'The session request is too large.' } }); return; }
-  if (error instanceof MobileControlError) { sendJson(ctx.res, error.statusCode, { error: { code: error.code, message: error.detail || error.message } }); return; }
-  if (error instanceof AgentSessionResumeError) { sendJson(ctx.res, error.status, { error: { code: error.code, message: error.message } }); return; }
-  if (error instanceof SyntaxError || error instanceof URIError) { sendJson(ctx.res, 400, { error: { code: 'invalid_session', message: 'Invalid session request.' } }); return; }
-  sendJson(ctx.res, 409, { error: { code: 'session_request_failed', message: 'The session request failed. Check the agent before trying again.' } });
-}
-async function handleSessionListRoute(ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> {
-  if (ctx.requireMtls()) return;
-  ctx.res.setHeader('Cache-Control', 'no-store');
-  try {
-    const agentId = decodeURIComponent(match[1]);
-    const query = queryOf(ctx);
-    const projectId = query.get('projectId');
-    if (!projectId) throw new AgentSessionResumeError('projectId_required', 'A project is required.', 400);
-    const current = sessionRequestAuthority(ctx);
-    current();
-    const target = await findMobileAgent(agentId);
-    current();
-    if (!target || target.project.id !== projectId) throw new AgentSessionResumeError('agent_not_found', 'This agent is not available in the selected project.', 404);
-    const rows = await listAgentResumeSessions(target.project, agentId, current, query.get('orchestrator') || undefined);
-    current();
-    sendJson(ctx.res, 200, rows);
-  } catch (error) { sessionRequestFailure(ctx, error); }
-}
-async function handleSessionResumeRoute(ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> {
-  if (ctx.requireMtls()) { ctx.req.resume(); return; }
-  ctx.res.setHeader('Cache-Control', 'no-store');
-  try {
-    const agentId = decodeURIComponent(match[1]);
-    const sessionId = decodeURIComponent(match[2]);
-    if (!agentId || agentId.length > 240 || !validSelectedSessionId(sessionId)) throw new AgentSessionResumeError('invalid_session', 'Choose a session from this agent’s history.', 400);
-    const raw: unknown = JSON.parse((await readCappedBody(ctx.req, 128 * 1024)).toString('utf8'));
-    if (!raw || typeof raw !== 'object' || Array.isArray(raw) || Object.keys(raw).some((key) => key !== 'message')
-      || 'message' in raw && raw.message !== undefined && typeof raw.message !== 'string') throw new AgentSessionResumeError('invalid_message', 'The session request accepts only an optional task message.', 400);
-    const current = sessionRequestAuthority(ctx, agentId);
-    current();
-    const target = await findMobileAgent(agentId);
-    current();
-    if (!target) throw new AgentSessionResumeError('agent_not_found', 'This durable agent is no longer available.', 404);
-    const result = await resumeSelectedAgentSession(target.project, agentId, sessionId, (raw as { message?: string }).message, current);
-    current();
-    broadcastAgentChange(target.project.id, agentId);
-    sendJson(ctx.res, 200, result);
-  } catch (error) { sessionRequestFailure(ctx, error); }
-}
-
-/** A route that reads one of an agent's sessions: null when its CLI keeps none, or there is nothing to read. */
-function sessionReadRoute(
-  fallback: string, limits: [] | [{ maxBytes: number }],
-  answer: (ctx: AnnexRouteContext, events: ReturnType<typeof normalizeSessionEvents>, query: URLSearchParams, providerId: string) => void,
-) {
-  return async (ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> => {
-    const agentId = decodeURIComponent(match[1]);
-    const sessionId = decodeURIComponent(match[2]);
-    if (await refusedAsDispatcherHelper(ctx.res, agentId, { sessionId }, ctx)) return;
-    if (refuseIfAccessEnded(ctx)) return;
-    const query = queryOf(ctx);
-    const projectId = query.get('projectId');
-    if (!projectId) { sendJson(ctx.res, 400, { error: 'projectId_required' }); return; }
-    let project: Project | undefined;
-    try {
-      project = dispatcherFolderProject(projectId) ?? await findProjectById(projectId);
-      if (refuseIfAccessEnded(ctx)) return;
-      if (!project) { sendJson(ctx.res, 404, { error: 'project_not_found' }); return; }
-      const config = await agentConfig.getDurableConfig(project.path, agentId);
-      if (refuseIfAccessEnded(ctx)) return;
-      const provider = await resolveOrchestrator(project.path, query.get('orchestrator') || config?.orchestrator);
-      if (refuseIfAccessEnded(ctx)) return;
-      if (!isSessionCapable(provider)) { sendJson(ctx.res, 200, null); return; }
-      const rawEvents = await provider.readSessionTranscript(sessionId, config?.worktreePath || project.path, ...limits);
-      if (refuseIfAccessEnded(ctx)) return;
-      if (!rawEvents) { sendJson(ctx.res, 200, null); return; }
-      answer(ctx, normalizeSessionEvents(rawEvents), query, provider.id);
-    } catch (err) {
-      if (refuseIfAccessEnded(ctx)) return;
-      if (!project) throw err;
-      sendJson(ctx.res, 500, { error: err instanceof Error ? err.message : fallback });
-    }
-  };
-}
-const handleSessionTranscriptRoute = sessionReadRoute('read_transcript_failed', [], (ctx, events, query) => {
-  const [offset, limit] = [query.get('offset') || '0', query.get('limit') || '100'].map((value) => parseInt(value, 10));
-  sendJson(ctx.res, 200, paginateEvents(events, offset, limit), ctx.req);
-});
-const handleSessionSummaryRoute = sessionReadRoute('get_summary_failed', [{ maxBytes: SUMMARY_TRANSCRIPT_MAX_BYTES }], (ctx, events, _query, providerId) => {
-  sendJson(ctx.res, 200, buildSessionSummary(events, providerId));
+const { handleSessionListRoute, handleSessionResumeRoute, handleSessionTranscriptRoute, handleSessionSummaryRoute } = createSessionRoutes({
+  controls: (principal) => stillAuthorized(principal, authorizerDeps),
+  findMobileAgent, findProjectById, refusedAsDispatcherHelper, refuseIfAccessEnded, broadcastAgentChange,
 });
 
 /** Whole queued request, fetched over the same authenticated pinned route as its answer. */
@@ -5817,150 +5720,14 @@ async function handleMobileCreateOptionsRoute(ctx: AnnexRouteContext, match: Reg
   }
 }
 
-/** A durable agent's editable settings and what each can be set to (#2452). */
 /** Main-only scope: never serialized or derived into the opaque read handle. */
 function executionPolicyOwner(fingerprint: string, epoch: string): string {
   return JSON.stringify([fingerprint.toLowerCase(), epoch, humanPairings.capture(fingerprint).key]);
 }
-async function handleMobileAgentSettingsRoute(ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> {
-  ctx.res.setHeader('Cache-Control', 'no-store');
-  const principal = ctx.mobilePrincipal, epoch = mobileCommands.epoch, caller = readCallerOf(ctx), revoked = () => new MobileControlError('authorization_revoked', 403);
-  const current = caller.whileTrusted(revoked), readCurrent = caller.whileWaiting(revoked);
-  try {
-    readCurrent();
-    const refresh = readRefreshParam(ctx.url);
-    if (refresh === null) { sendJson(ctx.res, 400, { error: 'invalid_query' }); return; }
-    const info = await findMobileAgent(decodeURIComponent(match[1]));
-    readCurrent();
-    if (!info || isDisposedAgent(info.config)) { sendJson(ctx.res, 404, { error: 'agent_not_found' }); return; }
-    const selected = structuredClone(info.config), project = { id: info.project.id, path: info.project.path };
-    const dispatcher = project.id === DISPATCHER_PROJECT_ID;
-    const [settings, options, details] = await Promise.all([
-      buildAgentSettings(project, selected, mobileLiveState(selected.id), { dispatcher, policyRead: true }),
-      buildAgentSettingsOptions(project.path, { refresh: refresh === true }),
-      buildAgentDetails(project, selected, { dispatcher }),
-    ]);
-    readCurrent();
-    const { executionPolicy: policyFacts, ...baseSettings } = settings;
-    let expectedState: string | undefined;
-    if (policyFacts) {
-      try {
-        expectedState = await mobileExecutionPolicies.issue(project, selected, policyFacts,
-          executionPolicyOwner(principal!, epoch), current, principal!.toLowerCase());
-      } catch (error) {
-        // Optional edit-handle admission must not disable the existing settings read.
-        // telemetry-exempt: expose neither a private handle nor admission internals.
-        if (error instanceof MobileControlError && error.code === 'authorization_revoked') throw error;
-      }
-    }
-    readCurrent();
-    const body = { version: 1, epoch, ...baseSettings, options, details };
-    if (policyFacts && expectedState) {
-      // A one-use handle is never kept, versioned or compressed: a whole answer each time, under the `no-store` set above.
-      sendJson(ctx.res, 200, { ...body, executionPolicy: { ...policyFacts, expectedState } });
-      return;
-    }
-    sendConditionalJson(ctx, caller.waiting, body);
-  } catch (error) {
-    // telemetry-exempt: config/authority failures expose neither private handles nor raw settings.
-    if (!(error instanceof MobileControlError)) {
-      appLog('core:annex', 'warn', 'Mobile agent settings read failed', { meta: boundedErrorMeta(error) });
-    }
-    sendJson(ctx.res, error instanceof MobileControlError ? error.statusCode : 500, { error: error instanceof MobileControlError ? error.code : 'agent_settings_failed' });
-  }
-}
 
-/**
- * Settings > Dispatcher (#3206): Behavior, models, identity, personality, usage and the confirmations.
- * 404 while it is off, with Forget everything's confirmation once it exists, as the desktop offers it then (#4663).
- */
-async function handleMobileDispatcherSettingsRoute(ctx: AnnexRouteContext): Promise<void> {
-  const authorized = readCallerOf(ctx).waiting;
-  try {
-    const settings = await buildDispatcherSettings(ctx.mobilePrincipal);
-    if (!settings) {
-      const forget = await buildForgetConfirmation(ctx.mobilePrincipal);
-      // The confirmation is this phone's own, so it's checked again after the read, as the whole answer is.
-      if (!authorized()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
-      sendJson(ctx.res, 404, { error: 'dispatcher_off', ...(forget && { forgetEverything: forget }) });
-      return;
-    }
-    sendConditionalJson(ctx, authorized, { version: 1, epoch: mobileCommands.epoch, ...settings });
-  } catch (err) {
-    // telemetry-exempt: read errors are bounded in the API response, and logged here.
-    logFailure('core:annex', 'Dispatcher settings read failed', err);
-    sendJson(ctx.res, 500, { error: 'dispatcher_settings_failed' });
-  }
-}
-
-/** `refresh=true` or `refresh=false`, undefined when it isn't there, null when it's anything else or repeated. */
-function readRefreshParam(url: string | undefined): boolean | undefined | null {
-  const values = new URL(url ?? '', 'http://annex').searchParams.getAll('refresh');
-  if (values.length === 0) return undefined;
-  if (values.length > 1 || (values[0] !== 'true' && values[0] !== 'false')) return null;
-  return values[0] === 'true';
-}
-
-/** Whether a reading is due again while a warm copy could still be served. */
-function quotaDueSoon(quota: QuotaView | undefined): boolean {
-  return quota?.refreshAfterSeconds !== undefined && quota.refreshAfterSeconds * 1000 <= HELPER_ROUTING_CACHE.staleMs;
-}
-
-/** A countdown must not be served late, so an answer with one about to end isn't kept. */
-function helperRoutingDueSoon(settings: HelperRoutingSettings): boolean {
-  return Object.values(settings.providers).some(({ quota }) => quotaDueSoon(quota));
-}
-
-/**
- * What a helper-routing version covers: all of it but the clock. A quota's
- * countdown counts only when it's due, or every read would be a new version.
- */
-function helperRoutingVersion(body: { providers: HelperRoutingSettings['providers']; serverTime: string }): unknown {
-  const settled = (quota: QuotaView): QuotaView => (quotaDueSoon(quota) ? quota : { ...quota, refreshAfterSeconds: undefined });
-  return {
-    ...body,
-    serverTime: undefined,
-    providers: Object.fromEntries(Object.entries(body.providers).map(([id, entry]) => [id, {
-      ...entry,
-      quota: settled(entry.quota),
-      ...('pools' in entry && entry.pools && { pools: entry.pools.map((pool) => ({ ...pool, quota: settled(pool.quota) })) }),
-    }])),
-  };
-}
-
-/** Helper presets, app-wide or for an agent's or project's Auto setting (#2671). No filter returns every label family too. */
-async function handleMobileHelperRoutingRoute(ctx: AnnexRouteContext): Promise<void> {
-  const authorized = readCallerOf(ctx).waiting;
-  try {
-    const query = new URL(ctx.req.url ?? '', 'http://annex').searchParams;
-    const refresh = readRefreshParam(ctx.req.url);
-    if (refresh === null) { sendJson(ctx.res, 400, { error: 'invalid_query' }); return; }
-    const agentId = query.get('agentId') ?? undefined;
-    const projectId = query.get('projectId') ?? undefined;
-    const agent = agentId ? await findMobileAgent(agentId) : undefined;
-    if (agentId && !agent && !isDisabledDispatcherId(agentId)) { sendJson(ctx.res, 404, { error: 'agent_not_found' }); return; }
-    const project = projectId && !isDispatcherProjectId(projectId) ? await findProjectById(projectId) : undefined;
-    if (projectId && !project) { sendJson(ctx.res, 404, { error: 'project_not_found' }); return; }
-    // The Dispatcher's folder has no project of its own, and it can't use presets.
-    const routingProject = project ?? (agentId && activeDispatcher(agentId) ? undefined : agent?.project);
-    const revision = helperRoutingRevision();
-    const key = JSON.stringify([revision, routingProject?.path ?? null, agentId ?? null, agent?.project.path ?? null, agent?.config ?? null,
-      !!agentId && (!!activeDispatcher(agentId) || isDisabledDispatcherId(agentId))]);
-    const settings = await helperRoutingCache.get(key, () => mobileHelperRouting({ projectPath: routingProject?.path, agentId, agent, refresh }),
-      { refresh: refresh === true, keep: (value) => helperRoutingRevision() === revision && !helperRoutingDueSoon(value) });
-    const body = { version: 1, epoch: mobileCommands.epoch, ...settings, serverTime: new Date(Date.now()).toISOString() };
-    sendConditionalJson(ctx, authorized, body, helperRoutingVersion(body));
-  } catch (err) {
-    // telemetry-exempt: read errors are bounded in the API response, and logged here.
-    logFailure('core:annex', 'Helper presets read failed', err);
-    sendJson(ctx.res, 500, { error: 'helper_routing_failed' });
-  }
-}
-
-/**
- * Where a device's grant requests can come from (#3205): the registered projects, and the Dispatcher's folders when
- * desktop Needs you shows it (on, or still running), on the agent you talk to, as the sidebar shows them.
- */
+const { handleMobileAgentSettingsRoute, handleMobileDispatcherSettingsRoute, handleMobileHelperRoutingRoute } = createPhoneSettingsRoutes({
+  mobileCommands, readCallerOf, findMobileAgent, findProjectById, mobileLiveState, executionPolicyOwner,
+});
 
 /** This machine, as snapshots and addresses name it (#3063). */
 function thisMachine(): { machine?: { fingerprint: string; name: string } } {
