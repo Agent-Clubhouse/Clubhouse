@@ -2,6 +2,7 @@ import { useUIStore } from '../../stores/uiStore';
 import { usePluginStore } from '../../plugins/plugin-store';
 import { createPluginAPI } from '../../plugins/plugin-api-factory';
 import { getActiveContext } from '../../plugins/plugin-loader';
+import { getContextManifest } from '../../plugins/context-manifests';
 import { useProjectStore } from '../../stores/projectStore';
 import { PluginSettingsRenderer } from '../../plugins/plugin-settings-renderer';
 import { PluginErrorBoundary } from '../../panels/PluginContentView';
@@ -171,7 +172,7 @@ export function PluginDetailSettings() {
               </p>
             );
           }
-          const api = createPluginAPI(ctx, undefined, entry.manifest);
+          const api = createPluginAPI(ctx, undefined, getContextManifest(ctx) ?? entry.manifest);
           const SettingsPanel = mod.SettingsPanel!;
           return (
             <PluginErrorBoundary pluginId={pluginSettingsId}>

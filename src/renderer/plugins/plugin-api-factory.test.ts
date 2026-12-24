@@ -364,6 +364,20 @@ describe('plugin-api-factory', () => {
       expect(handler).toHaveBeenCalledWith(42);
     });
 
+    it('adds each command to the subscriptions of its context', () => {
+      const ctx = makeCtx();
+      const { commands } = createPluginAPI(ctx, undefined, allPermsManifest);
+      // Creating the API already subscribed to the plugin's settings.
+      const before = [...ctx.subscriptions];
+      const added = [commands.register('one', vi.fn()), commands.registerWithHotkey('two', 'Two', vi.fn(), 'Meta+Shift+8')];
+      expect(before).toHaveLength(1);
+      expect(ctx.subscriptions).toEqual([...before, ...added]);
+
+      for (const each of added) each.dispose();
+      expect(pluginCommandRegistry.has('test-plugin:one')).toBe(false);
+      expect(pluginCommandRegistry.has('test-plugin:two')).toBe(false);
+    });
+
     it('register returns a disposable', () => {
       const d = api.commands.register('temp', vi.fn());
       expect(typeof d.dispose).toBe('function');

@@ -5,7 +5,7 @@ vi.mock('fs', () => ({
   mkdirSync: vi.fn(),
   writeFileSync: vi.fn(),
   readFileSync: vi.fn(),
-  readdirSync: vi.fn(),
+  readdirSync: vi.fn((): string[] => []),
   statSync: vi.fn(),
   rmSync: vi.fn(),
   rmdirSync: vi.fn(),
@@ -34,6 +34,8 @@ vi.mock('adm-zip', () => ({
   }),
 }));
 
+vi.mock('./custom-marketplace-service', () => ({ listCustomMarketplaces: vi.fn(async (): Promise<unknown[]> => []) }));
+
 import * as fs from 'fs';
 import * as fsp from 'fs/promises';
 import AdmZip from 'adm-zip';
@@ -44,6 +46,7 @@ import {
   installPlugin,
   _resetCache,
 } from './marketplace-service';
+import { installListed } from './__fixtures__/listed-plugin-release';
 
 // Mock global fetch
 const mockFetch = vi.fn();
@@ -198,6 +201,32 @@ describe('marketplace-service', () => {
       // Only 2 calls total (registry + featured from first call)
       expect(mockFetch).toHaveBeenCalledTimes(2);
       expect(second).toEqual(first);
+    });
+  });
+
+  describe('a registry without a valid list of plugins', () => {
+    const store = { id: 'cm-1', name: 'Store', url: 'https://store.example.com/registry.json', enabled: true };
+    const other = { id: 'cm-2', name: 'Other', url: 'https://other.example.com/registry.json', enabled: true };
+
+    it.each([['no list', { version: 1 }], ['a list that is not one', { version: 1, plugins: {} }], ['an entry that is not one', { version: 1, plugins: [null] }], ['nothing at all', null]])('is refused each time and leaves the other marketplaces listed, with %s', async (_label, bad) => {
+      mockFetch.mockImplementation(async (url: string) => {
+        if (url === store.url) return { ok: true, status: 200, json: async () => bad };
+        if (url === other.url) return { ok: true, status: 200, json: async () => sampleCustomRegistry };
+        if (url.endsWith('/registry/registry.json')) return { ok: true, status: 200, json: async () => sampleRegistry };
+        return { ok: false, status: 404 };
+      });
+      for (let load = 0; load < 2; load++) {
+        const { custom, allPlugins } = await fetchAllRegistries([store, other]);
+        expect(custom[0].error).toContain('no valid list of plugins');
+        expect(custom[1].error).toBeUndefined();
+        expect(allPlugins.map((p) => p.id)).toEqual(['test-plugin', 'custom-plugin']);
+      }
+    });
+
+    it('is not kept for the official one either', async () => {
+      mockFetch.mockResolvedValue({ ok: true, status: 200, json: async () => ({ version: 1 }) });
+      await expect(fetchRegistry()).rejects.toThrow('no valid list of plugins');
+      await expect(fetchRegistry()).rejects.toThrow('no valid list of plugins');
     });
   });
 
@@ -510,7 +539,7 @@ describe('marketplace-service', () => {
         statusText: 'Not Found',
       });
 
-      await installPlugin({
+      await installListed({
         pluginId: 'test-plugin',
         version: '1.0.0',
         assetUrl: 'https://example.com/test.zip',
@@ -530,7 +559,7 @@ describe('marketplace-service', () => {
         statusText: 'Not Found',
       });
 
-      const result = await installPlugin({
+      const result = await installListed({
         pluginId: 'test-plugin',
         version: '1.0.0',
         assetUrl: 'https://example.com/test.zip',
@@ -548,7 +577,7 @@ describe('marketplace-service', () => {
         arrayBuffer: async () => buffer.buffer.slice(buffer.byteOffset, buffer.byteOffset + buffer.byteLength),
       });
 
-      const result = await installPlugin({
+      const result = await installListed({
         pluginId: 'test-plugin',
         version: '1.0.0',
         assetUrl: 'https://example.com/test.zip',
@@ -573,7 +602,7 @@ describe('marketplace-service', () => {
       vi.mocked(fsp.access).mockRejectedValue(new Error('ENOENT'));
       vi.mocked(fsp.readdir).mockResolvedValue([] as any);
 
-      const result = await installPlugin({
+      const result = await installListed({
         pluginId: 'test-plugin',
         version: '1.0.0',
         assetUrl: 'https://example.com/test.zip',
@@ -601,12 +630,12 @@ describe('marketplace-service', () => {
       }));
       vi.mocked(fsp.readdir).mockResolvedValue([] as any);
 
-      const result = await installPlugin({
+      const result = await installListed({
         pluginId: 'test-plugin',
         version: '1.0.0',
         assetUrl: 'https://example.com/test.zip',
         sha256: hash,
-      });
+      }, { permissions: [] });
 
       expect(result.success).toBe(true);
       // Verify .marketplace marker was written
@@ -634,12 +663,12 @@ describe('marketplace-service', () => {
       }));
       vi.mocked(fsp.readdir).mockResolvedValue([] as any);
 
-      const result = await installPlugin({
+      const result = await installListed({
         pluginId: 'test-plugin',
         version: '1.0.0',
         assetUrl: 'https://example.com/test.zip',
         sha256: hash,
-      });
+      }, { permissions: [] });
 
       expect(result.success).toBe(true);
       expect(AdmZip).toHaveBeenCalledWith(expect.stringContaining('test-plugin.tmp.zip'));
@@ -666,7 +695,7 @@ describe('marketplace-service', () => {
         throw new Error('Invalid or unsupported zip format');
       });
 
-      const result = await installPlugin({
+      const result = await installListed({
         pluginId: 'test-plugin',
         version: '1.0.0',
         assetUrl: 'https://example.com/test.zip',

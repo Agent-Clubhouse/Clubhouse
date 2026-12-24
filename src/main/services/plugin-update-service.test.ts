@@ -152,6 +152,7 @@ describe('plugin-update-service', () => {
       expect(result.updates[0].currentVersion).toBe('1.0.0');
       expect(result.updates[0].latestVersion).toBe('2.0.0');
       expect(result.updates[0].assetUrl).toBe('https://example.com/my-plugin-2.0.0.zip');
+      expect(result.updates[0].permissions).toEqual(['storage']);
     });
 
     it('returns no updates when plugins are up to date', async () => {

@@ -723,6 +723,8 @@ describe('project-handlers', () => {
       'WRITE_MCP_CATALOG',
       'READ_DEFAULT_MCPS',
       'WRITE_DEFAULT_MCPS',
+      'READ_WRAPPER_CATALOG_SNAPSHOT',
+      'WRITE_WRAPPER_CATALOG_SNAPSHOT',
     ] as const;
 
     it.each(projectPathHandlers)('%s calls assertAllowedPath with projectPath', async (name) => {
@@ -758,6 +760,17 @@ describe('project-handlers', () => {
       const handler = handlers.get(IPC.PROJECT.LIST_CLUBHOUSE_FILES)!;
       await expect(handler({}, '/etc')).rejects.toThrow('Access denied');
       expect(fsp.readdir).not.toHaveBeenCalled();
+    });
+
+    it('the wrapper catalog snapshot calls reject paths outside allowed directories', async () => {
+      vi.mocked(assertAllowedPath).mockRejectedValueOnce(new Error('Access denied')).mockRejectedValueOnce(new Error('Access denied'));
+      vi.mocked(settingsService.readWrapperCatalogSnapshot).mockClear();
+      vi.mocked(settingsService.writeWrapperCatalogSnapshot).mockClear();
+
+      await expect(handlers.get(IPC.PROJECT.READ_WRAPPER_CATALOG_SNAPSHOT)!({}, '/etc')).rejects.toThrow('Access denied');
+      await expect(handlers.get(IPC.PROJECT.WRITE_WRAPPER_CATALOG_SNAPSHOT)!({}, '/etc', undefined)).rejects.toThrow('Access denied');
+      expect(settingsService.readWrapperCatalogSnapshot).not.toHaveBeenCalled();
+      expect(settingsService.writeWrapperCatalogSnapshot).not.toHaveBeenCalled();
     });
   });
 });

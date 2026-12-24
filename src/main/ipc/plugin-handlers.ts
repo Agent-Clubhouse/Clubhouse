@@ -10,6 +10,7 @@ import type {
   PluginStorageReadRequest,
   PluginStorageWriteRequest,
 } from '../../shared/plugin-types';
+import { ACCEPTED_PERMISSIONS_KEY, ACCEPTED_PERMISSIONS_STARTED_KEY } from '../../shared/plugin-types';
 import * as pluginStorage from '../services/plugin-storage';
 import * as pluginDiscovery from '../services/plugin-discovery';
 import * as safeMode from '../services/safe-mode';
@@ -43,6 +44,7 @@ const storageKeyArg = <T extends PluginStorageReadRequest>() => objectArg<T>({
 function isHostStorageKey(key: string | undefined): boolean {
   if (!key || /[/\\\0]/.test(key) || key === '.' || key === '..') return false;
   return key === 'external-plugins-enabled' || key === 'app-enabled' || key === DISABLED_BUILTINS_KEY ||
+    key === ACCEPTED_PERMISSIONS_KEY || key === ACCEPTED_PERMISSIONS_STARTED_KEY ||
     !!key && (key.startsWith('project-enabled-') || key.startsWith('settings-'));
 }
 
@@ -96,7 +98,7 @@ export function registerPluginHandlers(): void {
   const manifestsReady = pluginManifestRegistry.initializeTrustedManifests();
 
   // ── Discovery ────────────────────────────────────────────────────────
-  handleNoArgs(IPC.PLUGIN.DISCOVER_COMMUNITY, async () => pluginDiscovery.discoverCommunityPlugins());
+  handleNoArgs(IPC.PLUGIN.DISCOVER_COMMUNITY, async () => pluginDiscovery.discoverCommunityPlugins({ failOnUnreadable: true }));
 
   // ── KV Storage ───────────────────────────────────────────────────────
   handle(IPC.PLUGIN.STORAGE_READ, [storageKeyArg<PluginStorageReadRequest>()], async (req) => {

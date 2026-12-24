@@ -376,3 +376,9 @@ function withoutRemovedFeatures(m: Record<string, unknown>, warnings: string[]):
   if (removed.length > 0) warnings.push(removedFeaturesWarning(removed));
   return out as unknown as PluginManifest;
 }
+
+/** Whether a manifest read again is still the one that was checked before. */
+export function isSameManifest(readAgain: unknown, checked: PluginManifest): boolean {
+  const { valid, manifest } = validateManifest(readAgain);
+  return valid && JSON.stringify(manifest) === JSON.stringify(checked);
+}

@@ -1,4 +1,5 @@
 import type { Disposable } from '../../shared/plugin-types';
+import { LayeredRegistry } from './layered-registry';
 
 export interface PluginShortcut {
   /** Full command ID: pluginId:commandId */
@@ -31,7 +32,7 @@ function savePluginOverrides(overrides: PluginOverrides): void {
 }
 
 class PluginHotkeyRegistry {
-  private shortcuts = new Map<string, PluginShortcut>();
+  private shortcuts = new LayeredRegistry<PluginShortcut>();
   private overrides: PluginOverrides;
   private listeners = new Set<() => void>();
   /** Cached snapshot for useSyncExternalStore — must return the same reference until data changes. */
@@ -45,6 +46,7 @@ class PluginHotkeyRegistry {
    * Register a plugin command with a hotkey binding.
    * First-claimer wins: if the binding is already taken (by system or another plugin),
    * the new registration proceeds but with an empty binding (unbound).
+   * Disposing it brings back an earlier registration of the same command.
    */
   register(
     pluginId: string,
@@ -55,34 +57,26 @@ class PluginHotkeyRegistry {
     options?: { global?: boolean },
   ): Disposable {
     const fullCommandId = `${pluginId}:${commandId}`;
-
-    // Determine effective binding: user override > default
-    let effectiveBinding = this.overrides[fullCommandId] ?? defaultBinding;
-
-    const taken = effectiveBinding && (this.isSystemBinding(effectiveBinding) ? 'a system shortcut'
-      : this.isPluginBinding(effectiveBinding, fullCommandId) && 'another plugin shortcut');
-    if (taken) {
-      console.warn(`[PluginHotkeys] Binding "${effectiveBinding}" for ${fullCommandId} collides with ${taken} — unbound`);
-      effectiveBinding = '';
-    }
-
     const shortcut: PluginShortcut = {
       fullCommandId,
       pluginId,
       commandId,
       title,
       defaultBinding,
-      currentBinding: effectiveBinding,
+      currentBinding: this.effectiveBinding(fullCommandId, defaultBinding),
       global: options?.global ?? false,
       handler,
     };
 
-    this.shortcuts.set(fullCommandId, shortcut);
+    const remove = this.shortcuts.add(fullCommandId, shortcut);
     this.notifyListeners();
 
     return {
       dispose: () => {
-        this.shortcuts.delete(fullCommandId);
+        if (!remove()) return;
+        // The person may have changed the binding since the earlier one was registered.
+        const earlier = this.shortcuts.get(fullCommandId);
+        if (earlier) earlier.currentBinding = this.effectiveBinding(fullCommandId, earlier.defaultBinding);
         this.notifyListeners();
       },
     };
@@ -111,7 +105,7 @@ class PluginHotkeyRegistry {
 
   /** Find a shortcut matching the given binding string. */
   findByBinding(binding: string): PluginShortcut | undefined {
-    return [...this.shortcuts.values()].find((shortcut) => shortcut.currentBinding === binding);
+    return this.shortcuts.values().find((shortcut) => shortcut.currentBinding === binding);
   }
 
   /** Get all registered plugin shortcuts (returns cached snapshot for useSyncExternalStore). */
@@ -121,19 +115,14 @@ class PluginHotkeyRegistry {
 
   /** Get all shortcuts for a specific plugin. */
   getByPlugin(pluginId: string): PluginShortcut[] {
-    return Array.from(this.shortcuts.values()).filter((s) => s.pluginId === pluginId);
+    return this.shortcuts.values().filter((s) => s.pluginId === pluginId);
   }
 
   /** Remove all shortcuts for a specific plugin (used on deactivation). */
   clearPlugin(pluginId: string): void {
-    let changed = false;
-    for (const [key, shortcut] of this.shortcuts) {
-      if (shortcut.pluginId === pluginId) {
-        this.shortcuts.delete(key);
-        changed = true;
-      }
-    }
-    if (changed) this.notifyListeners();
+    const ofPlugin = this.getByPlugin(pluginId);
+    for (const { fullCommandId } of ofPlugin) this.shortcuts.delete(fullCommandId);
+    if (ofPlugin.length > 0) this.notifyListeners();
   }
 
   /** Subscribe to changes. */
@@ -159,6 +148,16 @@ class PluginHotkeyRegistry {
     this.notifyListeners();
   }
 
+  /** The person's own binding, or else the default. None when something else has it. */
+  private effectiveBinding(fullCommandId: string, defaultBinding: string): string {
+    const binding = this.overrides[fullCommandId] ?? defaultBinding;
+    const taken = binding && (this.isSystemBinding(binding) ? 'a system shortcut'
+      : this.isPluginBinding(binding, fullCommandId) && 'another plugin shortcut');
+    if (!taken) return binding;
+    console.warn(`[PluginHotkeys] Binding "${binding}" for ${fullCommandId} collides with ${taken} — unbound`);
+    return '';
+  }
+
   private isSystemBinding(binding: string): boolean {
     // Lazy import to avoid circular deps
     try {
@@ -173,11 +172,11 @@ class PluginHotkeyRegistry {
   }
 
   private isPluginBinding(binding: string, excludeFullId: string): boolean {
-    return [...this.shortcuts].some(([key, shortcut]) => key !== excludeFullId && shortcut.currentBinding === binding);
+    return this.shortcuts.values().some((shortcut) => shortcut.fullCommandId !== excludeFullId && shortcut.currentBinding === binding);
   }
 
   private notifyListeners(): void {
-    this.cachedSnapshot = Array.from(this.shortcuts.values());
+    this.cachedSnapshot = this.shortcuts.values();
     for (const listener of this.listeners) {
       try { listener(); } catch { /* ignore */ }
     }

@@ -9,6 +9,7 @@ import type {
   ProjectInfo,
 } from '../../shared/plugin-types';
 import type { Agent, GitInfo } from '../../shared/types';
+import { resolvePath } from './plugin-api-files';
 import { useProjectStore } from '../stores/projectStore';
 import { useAgentStore } from '../stores/agentStore';
 import { useChromeStore } from '../chrome/chromeStore';
@@ -21,7 +22,8 @@ export function createProjectAPI(ctx: PluginContext): ProjectAPI {
     throw new Error('ProjectAPI requires projectPath and projectId');
   }
 
-  const inProject = (relativePath: string) => `${projectPath}/${relativePath}`;
+  // As api.files: a path that leaves the project is refused.
+  const inProject = (relativePath: string) => resolvePath(projectPath, relativePath);
 
   return {
     projectPath,
@@ -36,8 +38,9 @@ export function createProjectAPI(ctx: PluginContext): ProjectAPI {
       await window.clubhouse.file.delete(inProject(relativePath));
     },
     async fileExists(relativePath: string): Promise<boolean> {
+      const fullPath = inProject(relativePath);
       try {
-        await window.clubhouse.file.read(inProject(relativePath));
+        await window.clubhouse.file.read(fullPath);
         return true;
       } catch {
         return false;

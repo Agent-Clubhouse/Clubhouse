@@ -101,6 +101,8 @@ async function registerNavigationPanels() {
   const plugins = usePluginStore.getState();
   plugins.registerPlugin(canvasManifest, 'builtin', '/builtin/canvas', 'activated');
   plugins.setPluginModule('canvas', { MainPanel });
+  plugins.enableApp('canvas');
+  plugins.enableForProject('nav-two', 'canvas');
   await activatePlugin('canvas');
   await activatePlugin('canvas', 'nav-two', '/nav/two');
   useChromeStore.setState({ sidebarCollapsed: true, projectScopeId: null, newAgent: null });

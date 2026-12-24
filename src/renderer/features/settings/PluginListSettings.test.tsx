@@ -2,17 +2,31 @@ import React from 'react';
 import { act, render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { PluginListSettings } from './PluginListSettings';
 import { usePluginStore } from '../../plugins/plugin-store';
+import { showConfirmDialog } from '../../plugins/PluginDialog';
 import { DEPRECATED_PLUGIN_API_VERSIONS } from '../../../shared/marketplace-types';
 import { useUIStore } from '../../stores/uiStore';
 import { useProjectStore } from '../../stores/projectStore';
 import { usePluginUpdateStore } from '../../stores/pluginUpdateStore';
+import { activatePlugin, deactivatePlugin, startPlugin, stopPlugin } from '../../plugins/plugin-loader';
 
 // Mock plugin-loader to avoid side effects
+const mockAnswerByTurningOn = vi.fn(async (..._args: unknown[]) => {});
+const mockApprove = vi.fn(async (..._args: unknown[]) => {});
 const mockRefreshCommunityPlugins = vi.fn(async () => ({ discovered: [] as string[], refreshed: [] as string[], activated: [] as string[], incompatible: [] as string[] }));
 vi.mock('../../plugins/plugin-loader', () => ({
   activatePlugin: vi.fn(async () => {}),
+  answerByTurningOn: (...args: unknown[]) => mockAnswerByTurningOn(...args),
+  approvePluginPermissions: (...args: unknown[]) => mockApprove(...args),
+  rejectPluginPermissions: vi.fn(),
   deactivatePlugin: vi.fn(async () => {}),
+  startPlugin: vi.fn(async () => {}),
+  stopPlugin: vi.fn(async () => {}),
   refreshCommunityPlugins: (...args: unknown[]) => mockRefreshCommunityPlugins(...args),
+}));
+
+vi.mock('../../plugins/PluginDialog', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../plugins/PluginDialog')>()),
+  showConfirmDialog: vi.fn(),
 }));
 
 // Mock the marketplace dialog to avoid nested async fetching
@@ -85,6 +99,128 @@ describe('PluginListSettings', () => {
     fireEvent.click(screen.getByRole('switch', { name: 'Files' }));
     await waitFor(() => expect(saved('app-disabled-builtins')).toEqual([]));
     expect(saved('app-enabled')).toEqual(['my-plugin', 'files']);
+  });
+
+  it.each(['app', 'proj-1'])('marks a plugin off before stopping it (%s)', async (settingsContext) => {
+    vi.spyOn(window.clubhouse.plugin, 'storageWrite').mockResolvedValue(undefined);
+    useUIStore.setState({ settingsContext });
+    useProjectStore.setState({ projects: [{ id: 'proj-1', name: 'One', path: '/p1' }] } as any);
+    usePluginStore.setState({ projectEnabled: { 'proj-1': ['test-builtin'] } });
+    const isOn = () => {
+      const { appEnabled, projectEnabled } = usePluginStore.getState();
+      return (settingsContext === 'app' ? appEnabled : projectEnabled['proj-1']).includes('test-builtin');
+    };
+    let onWhenStopped: boolean | undefined;
+    // The app's switch stops it everywhere, a project's switch only there.
+    const [stop, other] = settingsContext === 'app' ? [stopPlugin, deactivatePlugin] : [deactivatePlugin, stopPlugin];
+    vi.mocked(stop).mockImplementation(async () => { onWhenStopped = isOn(); });
+    render(<PluginListSettings />);
+    expect(isOn()).toBe(true);
+
+    fireEvent.click(screen.getByRole('switch', { name: 'Test Builtin' }));
+
+    await waitFor(() => expect(onWhenStopped).toBe(false));
+    expect(stop).toHaveBeenCalledWith(...(settingsContext === 'app' ? ['test-builtin'] : ['test-builtin', 'proj-1']));
+    expect(other).not.toHaveBeenCalled();
+  });
+
+  it('saves that a plugin is off while it still stops', async () => {
+    const storageWrite = vi.spyOn(window.clubhouse.plugin, 'storageWrite').mockResolvedValue(undefined);
+    let release!: () => void;
+    vi.mocked(stopPlugin).mockReturnValueOnce(new Promise<void>((resolve) => { release = resolve; }));
+    render(<PluginListSettings />);
+
+    fireEvent.click(screen.getByRole('switch', { name: 'Test Builtin' }));
+
+    await waitFor(() => expect(storageWrite).toHaveBeenCalledWith(expect.objectContaining({ key: 'app-enabled', value: [] })));
+    expect(stopPlugin).toHaveBeenCalledWith('test-builtin');
+    release();
+  });
+
+  describe('in a project, while a plugin starts slowly', () => {
+    const saves = () => vi.mocked(window.clubhouse.plugin.storageWrite).mock.calls
+      .map(([req]) => req).filter((req) => req.key === 'project-enabled-proj-1').map((req) => req.value);
+    let finish: Array<() => void>;
+
+    beforeEach(() => {
+      finish = [];
+      vi.spyOn(window.clubhouse.plugin, 'storageWrite').mockResolvedValue(undefined);
+      vi.mocked(activatePlugin).mockImplementation(() => new Promise<void>((resolve) => { finish.push(resolve); }));
+      const builtin = usePluginStore.getState().plugins['test-builtin'];
+      const other = { ...builtin, manifest: { ...builtin.manifest, id: 'other', name: 'Other' } };
+      useUIStore.setState({ settingsContext: 'proj-1' });
+      useProjectStore.setState({ projects: [{ id: 'proj-1', name: 'One', path: '/p1' }] } as any);
+      usePluginStore.setState({ plugins: { 'test-builtin': builtin, other }, appEnabled: ['test-builtin', 'other'] });
+      render(<PluginListSettings />);
+    });
+
+    it('saves that it is off when it was turned off meanwhile', async () => {
+      fireEvent.click(screen.getByRole('switch', { name: 'Test Builtin' }));
+      await waitFor(() => expect(finish).toHaveLength(1));
+      await waitFor(() => expect(screen.getByRole('switch', { name: 'Test Builtin' })).toBeChecked());
+      fireEvent.click(screen.getByRole('switch', { name: 'Test Builtin' }));
+      await waitFor(() => expect(saves()).toEqual([[]]));
+
+      await act(async () => { finish[0](); });
+
+      await waitFor(() => expect(saves()).toEqual([[], []]));
+    });
+
+    it('saves both of two plugins turned on together', async () => {
+      fireEvent.click(screen.getByRole('switch', { name: 'Test Builtin' }));
+      fireEvent.click(screen.getByRole('switch', { name: 'Other' }));
+      await waitFor(() => expect(finish).toHaveLength(2));
+
+      await act(async () => { for (const each of finish) each(); });
+
+      await waitFor(() => expect(saves()).toHaveLength(2));
+      expect([...saves()[1] as string[]].sort()).toEqual(['other', 'test-builtin']);
+    });
+  });
+
+  it('reloads local plugins for the open project on a paired computer', async () => {
+    mockRefreshCommunityPlugins.mockResolvedValue({ discovered: [], refreshed: [], activated: [], incompatible: [] });
+    useProjectStore.setState({ activeProjectId: 'remote||host||proj-1' } as any);
+    usePluginStore.setState({ externalPluginsEnabled: true });
+    render(<PluginListSettings />);
+
+    fireEvent.click(screen.getByTestId('scan-plugins-button'));
+
+    await waitFor(() => expect(mockRefreshCommunityPlugins).toHaveBeenCalledWith({
+      activeProjectId: 'remote||host||proj-1', activeProjectPath: '__remote__', reloadActive: true,
+    }));
+  });
+
+  it.each([
+    ['this computer', 'proj-1', '/p1'],
+    ['a paired computer', 'remote||host||proj-1', '__remote__'],
+  ])('starts a plugin turned on for the app in the open project on %s too', async (_where, activeProjectId, activeProjectPath) => {
+    vi.spyOn(window.clubhouse.plugin, 'storageWrite').mockResolvedValue(undefined);
+    useProjectStore.setState({ activeProjectId, projects: [{ id: 'proj-1', name: 'One', path: '/p1' }] } as any);
+    usePluginStore.setState({ appEnabled: [] });
+    render(<PluginListSettings />);
+
+    fireEvent.click(screen.getByRole('switch', { name: 'Test Builtin' }));
+
+    await waitFor(() => expect(startPlugin).toHaveBeenCalledExactlyOnceWith('test-builtin', { activeProjectId, activeProjectPath }));
+    expect(usePluginStore.getState().appEnabled).toContain('test-builtin');
+  });
+
+  it('turns a plugin off and stops it everywhere before deleting it', async () => {
+    const steps: string[] = [];
+    const isOn = () => usePluginStore.getState().appEnabled.includes('mine');
+    vi.mocked(showConfirmDialog).mockReturnValue({ promise: Promise.resolve(true) } as ReturnType<typeof showConfirmDialog>);
+    vi.mocked(stopPlugin).mockImplementation(async (id) => { steps.push(`stop ${id}, ${isOn() ? 'on' : 'off'}`); });
+    window.clubhouse.plugin.uninstall = vi.fn(async () => { steps.push('delete'); });
+    vi.spyOn(window.clubhouse.plugin, 'storageWrite').mockResolvedValue(undefined);
+    const mine = { manifest: { id: 'mine', name: 'Mine', version: '1.0.0', engine: { api: 0.9 }, scope: 'project' as const }, status: 'activated' as const, source: 'community' as const, pluginPath: '/plugins/mine' };
+    usePluginStore.setState({ plugins: { mine }, appEnabled: ['mine'], projectEnabled: { 'proj-1': ['mine'] }, externalPluginsEnabled: true });
+    render(<PluginListSettings />);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Uninstall Mine' }));
+
+    await waitFor(() => expect(usePluginStore.getState().plugins.mine).toBeUndefined());
+    expect(steps).toEqual(['stop mine, off', 'delete']);
   });
 
   it('renders the marketplace button in app context', () => {
@@ -493,6 +629,42 @@ describe('PluginListSettings', () => {
       expect(screen.getByText('Version 2.0.0 is available.')).toBeInTheDocument();
     });
 
+    it('says when an update asks for permissions that need approval', () => {
+      usePluginStore.setState({
+        plugins: {
+          'updatable': {
+            manifest: { id: 'updatable', name: 'Updatable Plugin', version: '1.0.0', engine: { api: 0.9 }, scope: 'app', permissions: ['storage'] },
+            status: 'activated', source: 'marketplace', pluginPath: '/plugins/updatable',
+          },
+        },
+        appEnabled: ['updatable'],
+        externalPluginsEnabled: true,
+      } as any);
+      const update = { pluginId: 'updatable', pluginName: 'Updatable Plugin', currentVersion: '1.0.0', latestVersion: '2.0.0', assetUrl: '', sha256: '', size: 0, api: 0.9 };
+      usePluginUpdateStore.setState({ updates: [{ ...update, permissions: ['storage', 'commands', 'process'] }] });
+      render(<PluginListSettings />);
+      expect(screen.getByTestId('update-badge-updatable')).toHaveTextContent('Version 2.0.0 is available. It asks for more permissions: process.');
+    });
+
+    it.each(['app', 'proj-1'])('settles permissions before a plugin is turned on in %s settings', async (settingsContext) => {
+      mockAnswerByTurningOn.mockClear();
+      useUIStore.setState({ settingsContext } as any);
+      usePluginStore.setState({
+        plugins: {
+          'local-plug': {
+            manifest: { id: 'local-plug', name: 'Local Plugin', version: '1.0.0', engine: { api: 0.9 }, scope: 'dual', permissions: ['storage'] },
+            status: 'registered', source: 'community', pluginPath: '/plugins/local-plug',
+          },
+        },
+        appEnabled: settingsContext === 'app' ? [] : ['local-plug'],
+        projectEnabled: {},
+        externalPluginsEnabled: true,
+      } as any);
+      render(<PluginListSettings />);
+      await act(async () => { fireEvent.click(screen.getByRole('switch', { name: 'Local Plugin' })); });
+      expect(mockAnswerByTurningOn).toHaveBeenCalledExactlyOnceWith('local-plug');
+    });
+
     it('shows update phase line when plugin is being updated', () => {
       usePluginStore.setState({
         plugins: {
@@ -537,6 +709,33 @@ describe('PluginListSettings', () => {
   });
 
   describe('permission approval UI', () => {
+    it.each([
+      ['app', true, false, 'Approve and turn on'],
+      ['app', false, false, 'Approve'],
+      ['project', true, true, 'Approve and turn on'],
+      ['project', true, false, 'Approve'],
+      ['project', false, true, 'Approve'],
+    ])('labels approval of a plugin with scope %s (on in the app: %s, in the open project: %s) "%s"', (scope, onInApp, onInProject, label) => {
+      mockApprove.mockClear();
+      useProjectStore.setState({ activeProjectId: 'proj-1', projects: [{ id: 'proj-1', name: 'One', path: '/p1' } as any] } as any);
+      usePluginStore.setState({
+        plugins: {
+          'pending-plug': {
+            manifest: { id: 'pending-plug', name: 'Pending Plugin', version: '2.0.0', engine: { api: 0.9 }, scope, permissions: ['storage', 'process'] },
+            status: 'pending-approval', source: 'community', pluginPath: '/plugins/pending-plug', pendingPermissions: ['process'],
+          },
+        },
+        appEnabled: onInApp ? ['pending-plug'] : [],
+        projectEnabled: { 'proj-1': onInProject ? ['pending-plug'] : [] },
+        externalPluginsEnabled: true,
+      } as any);
+      render(<PluginListSettings />);
+      const button = screen.getByTestId('approve-btn-pending-plug');
+      expect(button.textContent).toBe(label);
+      fireEvent.click(button);
+      expect(mockApprove).toHaveBeenCalledExactlyOnceWith('pending-plug', { listed: ['process'], activeProjectId: 'proj-1', activeProjectPath: '/p1' });
+    });
+
     it('shows a pending-approval line with approve/reject buttons', () => {
       usePluginStore.setState({
         plugins: {
@@ -553,7 +752,7 @@ describe('PluginListSettings', () => {
       } as any);
       render(<PluginListSettings />);
       expect(screen.getByTestId('pending-approval-pending-plug')).toBeInTheDocument();
-      expect(screen.getByTestId('pending-approval-pending-plug')).toHaveTextContent('This update needs more permissions');
+      expect(screen.getByTestId('pending-approval-pending-plug')).toHaveTextContent('It needs your approval for: process');
       expect(screen.getByTestId('approve-btn-pending-plug')).toBeInTheDocument();
       expect(screen.getByTestId('reject-btn-pending-plug')).toBeInTheDocument();
       expect(screen.getByText('process')).toBeInTheDocument();

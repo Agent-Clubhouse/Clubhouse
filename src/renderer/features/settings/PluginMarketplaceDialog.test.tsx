@@ -1,7 +1,8 @@
 import React from 'react';
-import { act, render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { act, render, screen, fireEvent, waitFor, within } from '@testing-library/react';
 import { PluginMarketplaceDialog } from './PluginMarketplaceDialog';
 import { usePluginStore } from '../../plugins/plugin-store';
+import { _resetAcceptedPermissions, acceptPermissions } from '../../plugins/accepted-permissions';
 import { DEPRECATED_PLUGIN_API_VERSIONS, type MarketplaceFetchResult } from '../../../shared/marketplace-types';
 
 // Isolate marketplace flows from unrelated widget/chat activation imports; real refreshCommunityPlugins still runs.
@@ -332,6 +333,8 @@ describe('PluginMarketplaceDialog', () => {
         version: '0.1.0',
         assetUrl: 'https://example.com/hello-0.1.0.zip',
         sha256: 'abc123',
+        api: 0.9,
+        permissions: ['logging', 'storage'],
       });
     });
 
@@ -382,6 +385,120 @@ describe('PluginMarketplaceDialog', () => {
     } finally {
       delete DEPRECATED_PLUGIN_API_VERSIONS[0.9];
     }
+  });
+
+  it.each([['permissions', { permissions: undefined }], ['names for its permissions', { permissions: [{}] }], ['text for its permissions', { permissions: [1] }], ['its API version', { api: undefined }]])('shows a plugin whose listing leaves out %s as not installable, beside the others', async (_label, change) => {
+    const plugins = sampleResult.registry.plugins.map((p) => (p.id === 'code-review'
+      ? { ...p, releases: { '1.0.0': { ...p.releases['1.0.0'], ...change } } } : p));
+    window.clubhouse.marketplace.fetchRegistry = vi.fn(async () => ({ ...sampleResult, registry: { ...sampleResult.registry, plugins } }) as MarketplaceFetchResult);
+    render(<PluginMarketplaceDialog onClose={vi.fn()} />);
+    await waitFor(() => expect(screen.getByText('Hello World')).toBeInTheDocument());
+
+    const row = screen.getByTestId('marketplace-plugin-code-review');
+    expect(row).toHaveTextContent("Can't be installed, because its marketplace listing is incomplete.");
+    expect(row).not.toHaveTextContent('Uses plugin API');
+    expect(within(row).getByRole('button', { name: 'Install' })).toBeDisabled();
+    const complete = screen.getByTestId('marketplace-plugin-community-tool');
+    expect(complete).not.toHaveTextContent('incomplete');
+    expect(within(complete).getByRole('button', { name: 'Install' })).toBeEnabled();
+  });
+
+  it.each([['tags', { tags: undefined }, true], ['releases', { releases: undefined }, false], ['its latest release', { latest: '9.9.9' }, false]])('lists and searches the other plugins when an entry leaves out %s', async (_label, change, installable) => {
+    const plugins = sampleResult.registry.plugins.map((p) => (p.id === 'code-review' ? { ...p, ...change } : p));
+    window.clubhouse.marketplace.fetchRegistry = vi.fn(async () => ({ ...sampleResult, registry: { ...sampleResult.registry, plugins } }) as MarketplaceFetchResult);
+    render(<PluginMarketplaceDialog onClose={vi.fn()} />);
+    await waitFor(() => expect(screen.getByText('Hello World')).toBeInTheDocument());
+
+    const row = screen.getByTestId('marketplace-plugin-code-review');
+    const button = within(row).getByRole('button', { name: 'Install' });
+    if (installable) expect(button).toBeEnabled();
+    else {
+      expect(button).toBeDisabled();
+      expect(row).toHaveTextContent("Can't be installed, because its marketplace listing is incomplete.");
+    }
+    fireEvent.change(screen.getByTestId('marketplace-search'), { target: { value: 'starter' } });
+    expect(screen.getByText('Hello World')).toBeInTheDocument();
+    expect(screen.queryByText('Code Review')).toBeNull();
+  });
+
+  describe('preview of a listed plugin', () => {
+    const preview = { api: 0.9, asset: 'https://example.com/hello-0.2.0.zip', sha256: 'fed987', permissions: ['storage', 'terminal'], size: 4096 };
+    async function openWithPreview(change: Record<string, unknown> = {}) {
+      window.clubhouse.marketplace.fetchRegistry = vi.fn(async () => sampleResult);
+      window.clubhouse.marketplace.installPlugin = vi.fn(async () => ({ success: true }));
+      window.clubhouse.marketplace.fetchCustomRegistries = vi.fn(async () => [{
+        marketplace: { id: '_preview', name: 'Preview plugins', url: 'https://example.com/preview.json', enabled: true },
+        registry: { version: 1, updated: '', plugins: [{ ...sampleResult.registry.plugins[0], latest: '0.2.0', releases: { '0.2.0': { ...preview, ...change } } }] },
+        featured: null,
+      }]) as unknown as typeof window.clubhouse.marketplace.fetchCustomRegistries;
+      render(<PluginMarketplaceDialog onClose={vi.fn()} />);
+      return screen.findByRole('button', { name: 'Install preview' });
+    }
+
+    it('sends the API version and permissions its listing gave', async () => {
+      fireEvent.click(await openWithPreview());
+      await waitFor(() => expect(window.clubhouse.marketplace.installPlugin).toHaveBeenCalledWith({
+        pluginId: 'hello-world', version: '0.2.0', assetUrl: preview.asset, sha256: preview.sha256, api: 0.9, permissions: ['storage', 'terminal'],
+      }));
+    });
+
+    it('accepts the permissions the preview listed, and keeps those of the version still in use', async () => {
+      _resetAcceptedPermissions();
+      await acceptPermissions('hello-world', ['agents']);
+      const storageWrite = vi.spyOn(window.clubhouse.plugin, 'storageWrite').mockResolvedValue(undefined);
+      fireEvent.click(await openWithPreview());
+      await waitFor(() => expect(storageWrite).toHaveBeenCalledWith(expect.objectContaining({
+        key: 'accepted-plugin-permissions',
+        value: expect.objectContaining({ plugins: expect.objectContaining({ 'hello-world': { accepted: ['agents', 'storage', 'terminal'] } }) }),
+      })));
+    });
+
+    it('accepts nothing when the preview could not be installed', async () => {
+      const storageWrite = vi.spyOn(window.clubhouse.plugin, 'storageWrite').mockResolvedValue(undefined);
+      const button = await openWithPreview();
+      window.clubhouse.marketplace.installPlugin = vi.fn(async () => ({ success: false, error: 'Download failed' }));
+      fireEvent.click(button);
+      expect(await screen.findByText(/Download failed/)).toBeInTheDocument();
+      expect(storageWrite).not.toHaveBeenCalled();
+    });
+
+    it('shows the permissions of the preview itself without a click, and which ones the listed release does not ask for', async () => {
+      await openWithPreview();
+      const rows = [...screen.getByTestId('preview-permissions-hello-world').children].map((row) => row.textContent);
+      expect(rows).toHaveLength(2);
+      expect(rows.find((text) => text?.startsWith('terminal'))).toContain('Not in 0.1.0');
+      expect(rows.find((text) => text?.startsWith('storage'))).not.toContain('Not in');
+      // The listed release's own permissions stay behind its button.
+      expect(screen.queryByText('logging')).toBeNull();
+      expect(screen.getByRole('button', { name: /View permissions \(2\)/ })).toBeInTheDocument();
+    });
+
+    it('says when a preview asks for no permissions', async () => {
+      expect(await openWithPreview({ permissions: [] })).toBeEnabled();
+      expect(screen.getByTestId('marketplace-plugin-hello-world')).toHaveTextContent('It asks for no permissions.');
+      expect(screen.queryByTestId('preview-permissions-hello-world')).toBeNull();
+    });
+
+    it.each([['permissions', { permissions: undefined }], ['API version', { api: undefined }]])('cannot be installed when its listing leaves out its %s', async (_label, change) => {
+      expect(await openWithPreview(change)).toBeDisabled();
+      const row = screen.getByTestId('marketplace-plugin-hello-world');
+      expect(row).toHaveTextContent("Can't be installed, because its marketplace listing is incomplete.");
+      expect(row).not.toHaveTextContent('Uses plugin API');
+      expect(within(row).getByRole('button', { name: 'Install' })).toBeEnabled();
+    });
+  });
+
+  it('says a plugin was installed when only the list could not be refreshed', async () => {
+    usePluginStore.setState({ externalPluginsEnabled: true });
+    window.clubhouse.marketplace.fetchRegistry = vi.fn(async () => sampleResult);
+    window.clubhouse.marketplace.installPlugin = vi.fn(async () => ({ success: true }));
+    window.clubhouse.plugin.discoverCommunity = vi.fn(async () => { throw new Error('EACCES'); });
+    render(<PluginMarketplaceDialog onClose={vi.fn()} />);
+    await waitFor(() => expect(screen.getByText('Hello World')).toBeInTheDocument());
+
+    fireEvent.click(screen.getAllByRole('button', { name: 'Install' })[0]);
+
+    expect(await screen.findByText('Installed, but the list of plugins could not be refreshed: EACCES. Restart Clubhouse to see the plugin.')).toBeInTheDocument();
   });
 
   it('shows error when install fails', async () => {

@@ -140,6 +140,16 @@ export const PERMISSION_RISK_LEVELS: Readonly<Record<PluginPermission, Permissio
   'workspace.cross-project': 'dangerous',
 };
 
+/** The permissions in `wanted` that need the person's approval and aren't in `accepted`. */
+export function permissionsNeedingApproval(wanted: readonly string[] | undefined, accepted: readonly string[] | undefined): PluginPermission[] {
+  return ((wanted ?? []) as PluginPermission[]).filter((p) => !accepted?.includes(p)
+    && (PERMISSION_RISK_LEVELS[p] === 'elevated' || PERMISSION_RISK_LEVELS[p] === 'dangerous'));
+}
+
+/** Host storage keys: the accepted permissions per plugin, and whether that record was ever started. */
+export const ACCEPTED_PERMISSIONS_KEY = 'accepted-plugin-permissions';
+export const ACCEPTED_PERMISSIONS_STARTED_KEY = 'accepted-plugin-permissions-started';
+
 export interface PluginExternalRoot {
   settingKey: string;
   root: string;
@@ -444,6 +454,11 @@ export interface StorageAPI {
   global: ScopedStorage;
 }
 
+/**
+ * Files of the plugin's project. Paths are relative to the project folder. A full path is taken too when it is inside
+ * that folder, so `/src/a.ts` is a path on the disk and not one in the project. A path outside the folder is refused:
+ * the call rejects, and so does `fileExists` rather than answering false.
+ */
 export interface ProjectAPI {
   readFile(relativePath: string): Promise<string>;
   writeFile(relativePath: string, content: string): Promise<void>;

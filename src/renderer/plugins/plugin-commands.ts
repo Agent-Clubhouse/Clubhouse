@@ -1,21 +1,17 @@
 import type { Disposable } from '../../shared/plugin-types';
+import { LayeredRegistry } from './layered-registry';
 
 type CommandHandler = (...args: unknown[]) => void | Promise<void>;
 
 class PluginCommandRegistry {
-  private commands = new Map<string, CommandHandler>();
+  private commands = new LayeredRegistry<CommandHandler>();
 
   register(commandId: string, handler: CommandHandler): Disposable {
     if (this.commands.has(commandId)) {
       console.warn(`[PluginCommands] Overwriting existing command: ${commandId}`);
     }
-    this.commands.set(commandId, handler);
-    return {
-      dispose: () => {
-        // A later registration under the same id belongs to someone else.
-        if (this.commands.get(commandId) === handler) this.commands.delete(commandId);
-      },
-    };
+    const remove = this.commands.add(commandId, handler);
+    return { dispose: () => { remove(); } };
   }
 
   async execute(commandId: string, ...args: unknown[]): Promise<void> {

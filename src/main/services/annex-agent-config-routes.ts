@@ -49,6 +49,10 @@ const pluginAgentConfigHostDeps = {
     await pluginManifestRegistry.initializeTrustedManifests();
     return pluginManifestRegistry.getManifest(pluginId);
   },
+  listPluginManifests: async () => {
+    await pluginManifestRegistry.initializeTrustedManifests();
+    return pluginManifestRegistry.listAllManifests();
+  },
   ...lazyFunctions(() => agentSettingsService, 'updateProjectAgentDefaults', 'writeSourceSkillContent', 'deleteSourceSkill',
     'writeSourceAgentTemplateContent', 'deleteSourceAgentTemplate'),
   ...lazyFunctions(() => import('./plugin-parts'), 'setPluginManagedParts', 'readPluginManagedParts'),

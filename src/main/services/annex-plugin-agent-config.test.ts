@@ -37,6 +37,8 @@ import {
   writeSourceSkillContent,
 } from './agent-settings-service';
 
+const demoPlugin = async () => [{ id: 'demo', permissions: ['agent-config' as const] }];
+
 describe('annex plugin agentConfig host service (#4667 PR 3)', () => {
   it('updates plugin agent defaults with host validation and refuses invalid pluginId or parts', async () => {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), 'annex-plugin-defaults-'));
@@ -103,6 +105,7 @@ describe('annex plugin agentConfig host service (#4667 PR 3)', () => {
     await fs.symlink(outsideDir, path.join(skillsDir, 'plugin-demo-link'));
 
     const deps: Partial<PluginAgentConfigHostDeps> = {
+      listPluginManifests: demoPlugin,
       writeSourceSkillContent,
       deleteSourceSkill,
     };
@@ -142,6 +145,7 @@ describe('annex plugin agentConfig host service (#4667 PR 3)', () => {
     await fs.symlink(outsideDir, path.join(templatesDir, 'plugin-demo-link'));
 
     const deps: Partial<PluginAgentConfigHostDeps> = {
+      listPluginManifests: demoPlugin,
       writeSourceAgentTemplateContent,
       deleteSourceAgentTemplate,
     };
@@ -210,6 +214,54 @@ describe('annex plugin agentConfig host service (#4667 PR 3)', () => {
     expect(updateProjectAgentDefaultsMock).not.toHaveBeenCalled();
     expect(setPluginManagedPartsMock).not.toHaveBeenCalled();
     expect(readPluginManagedPartsMock).not.toHaveBeenCalled();
+  });
+
+  it('checks the plugin a source skill or template belongs to, as the other plugin routes do', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'annex-source-plugin-'));
+    const change = vi.fn(async () => undefined);
+    const deps = {
+      listPluginManifests: async () => [
+        { id: 'basic-plugin', permissions: ['agent-config'] }, { id: 'no-perm', permissions: ['storage'] }, { id: 'old' },
+      ],
+      writeSourceSkillContent: change, deleteSourceSkill: change, writeSourceAgentTemplateContent: change, deleteSourceAgentTemplate: change,
+    } as unknown as PluginAgentConfigHostDeps;
+    const project = { id: 'p1', path: root };
+    const calls = [
+      (name: string) => writeSourceSkillForRemote(deps, project, name, '# text'),
+      (name: string) => deleteSourceSkillForRemote(deps, project, name),
+      (name: string) => writeSourceAgentTemplateForRemote(deps, project, name, '# text'),
+      (name: string) => deleteSourceAgentTemplateForRemote(deps, project, name),
+    ];
+    try {
+      for (const call of calls) {
+        // Not installed, no agent-config permission, no permissions at all, no name after the plugin, and no plugin.
+        for (const name of ['plugin-missing-lint', 'plugin-no-perm-lint', 'plugin-old-lint', 'plugin-basic-plugin', 'basic-plugin-lint', 'lint', 'plugin']) {
+          await expect(call(name)).rejects.toMatchObject({ code: 'plugin_not_authorized', statusCode: 403 });
+        }
+      }
+      expect(change).not.toHaveBeenCalled();
+
+      // Dashes in the plugin id, in the name, or in both.
+      for (const call of calls) for (const name of ['plugin-basic-plugin-lint', 'plugin-basic-plugin-lint-all-files']) await call(name);
+      expect(change).toHaveBeenCalledTimes(8);
+    } finally {
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it.each([['a', 'a-b'], ['a-b', 'a']])('allows a source skill name that fits two plugins when only %s may change it', async (allowed, other) => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'annex-source-two-plugins-'));
+    const write = vi.fn(async () => undefined);
+    const deps = {
+      listPluginManifests: async () => [{ id: other, permissions: ['storage'] }, { id: allowed, permissions: ['agent-config'] }],
+      writeSourceSkillContent: write,
+    } as unknown as PluginAgentConfigHostDeps;
+    try {
+      await writeSourceSkillForRemote(deps, { id: 'p1', path: root }, 'plugin-a-b-lint', '# text');
+      expect(write).toHaveBeenCalledTimes(1);
+    } finally {
+      await fs.rm(root, { recursive: true, force: true });
+    }
   });
 
   it('follows settings.json.bak fallback when resolving project skill subdir for symlink checks (#4862 finding 4)', async () => {

@@ -5,6 +5,10 @@ vi.mock('../plugins/plugin-loader', () => ({
   hotReloadPlugin: vi.fn().mockResolvedValue(undefined),
 }));
 
+const projectState = vi.hoisted(() => ({ activeProjectId: 'proj-1' as string | null, projects: [{ id: 'proj-1', path: '/p1' }] }));
+vi.mock('./remoteProjectStore', () => ({ isRemoteProjectId: () => false }));
+vi.mock('./projectStore', () => ({ useProjectStore: { getState: () => projectState } }));
+
 const mockCheckPluginUpdates = vi.fn();
 const mockUpdatePlugin = vi.fn();
 const mockOnPluginUpdatesChanged = vi.fn();
@@ -115,7 +119,7 @@ describe('pluginUpdateStore', () => {
       const result = await usePluginUpdateStore.getState().updatePlugin('my-plugin');
 
       expect(result.success).toBe(true);
-      expect(hotReloadPlugin).toHaveBeenCalledWith('my-plugin');
+      expect(hotReloadPlugin).toHaveBeenCalledWith('my-plugin', undefined, { activeProjectId: 'proj-1', activeProjectPath: '/p1' });
 
       // Plugin should be removed from updates
       expect(usePluginUpdateStore.getState().updates).toHaveLength(0);
