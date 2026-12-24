@@ -122,8 +122,8 @@ describe('answering another computer’s request (#3354)', () => {
     const senders = sources.filter((f) => /\banswerRemoteGrantRequest\(/.test(fs.readFileSync(f, 'utf8'))).map(rel).sort();
     expect(senders).toEqual(['services/annex-command-client.ts', 'services/dispatcher-lead-approvals.ts']);
     // Grant answers keep the dedicated human UI path and its reviewed digest.
-    // Where one is built, with its other fields; elsewhere it is only named as a type.
-    const answering = sources.filter((f) => /type: 'grant\.answer',/.test(fs.readFileSync(f, 'utf8'))).map(rel).sort();
+    // Elsewhere it is only named as a type.
+    const answering = sources.filter((f) => /type: 'grant\.answer'(?! }>)/.test(fs.readFileSync(f, 'utf8'))).map(rel).sort();
     expect(answering).toEqual(['services/annex-command-client.ts']);
     const client = fs.readFileSync(path.join(root, 'services', 'annex-command-client.ts'), 'utf8').replace(/\r\n/g, '\n');
     // Update recovery is a second dedicated human IPC, restricted to the current app-update row.

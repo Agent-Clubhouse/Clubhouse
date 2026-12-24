@@ -248,13 +248,13 @@ export function commandCalls({ send, sendJson, captureConnection, helperRoutingR
       }
       throw new Error('The host has not confirmed this settings command. Read settings before another explicit edit.');
     }
-    const send = async (fresh: boolean) => {
+    const attempt = async (fresh: boolean) => {
       const epoch = await currentEpoch(fingerprint, fresh);
       return sendJson(fingerprint, 'POST', '/api/v1/mobile/commands', { ...command, version: 1, epoch, commandId: commandId ?? randomUUID() });
     };
-    let res = await send(false);
+    let res = await attempt(false);
     const code = (res.body as { error?: { code?: unknown } } | null)?.error?.code;
-    if (code === 'epoch_mismatch') res = await send(true);
+    if (code === 'epoch_mismatch') res = await attempt(true);
     return res.body;
   }
 
