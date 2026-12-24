@@ -8,7 +8,6 @@ import { boardCalls } from './annex-board-client';
 import { gitCalls } from './annex-git-client';
 import { answerIf, answerOfStatus, detailsAnswer, detailsParams } from './annex-details-answer';
 import { RECONNECT_BASE_MS, RECONNECT_MAX_MS, RECONNECT_JITTER } from './backoff-constants';
-import { canvasesAfterChange, type CanvasChange } from '../../shared/canvas-change';
 import type { VoiceBrokerHeartbeat } from '../../shared/voice-broker';
 import { MANAGED_MCPS_PREFIX, isManagedMcpHeader, isLocalManagedMcpChange, isManagedMcpAdmission, isManagedMcpReceipt } from '../../shared/remote-managed-mcps';
 import { encodeManagedMcpDraft, parseManagedMcpDraft } from './managed-mcp-payload';
@@ -107,6 +106,7 @@ import { logFailure } from './log-failure';
 import { backoff, pendingCall } from './timing';
 import { SatelliteLink, type LinkHalt } from './annex-satellite-link';
 import { pairingCalls, type PairingClient } from './annex-pairing-client';
+import { StreamCanvases, type CanvasStateEvent } from './annex-stream-canvases';
 import { listenerSet } from '../util/listener-set';
 
 import { parseRemoteAgentState, REMOTE_AGENT_OBSERVATION_VERSION, publishRemoteAgentEvent } from './remote-agent-event-feed';
@@ -1260,8 +1260,7 @@ function handleSatelliteMessage(sat: SatelliteConnectionInternal, msg: Record<st
           incoming.canvasState ??= sat.snapshot?.canvasState;
           incoming.appCanvasState ??= sat.snapshot?.appCanvasState;
         } else {
-          // It has every canvas, from after any fetch still running began.
-          canvasRefetches.get(stream)?.forEach((refetch) => { refetch.superseded = true; });
+          streamCanvases.get(stream)?.complete();
         }
         sat.iconState ??= newRemoteIconState();
         applyFetchedIcons(sat.iconState, incoming);
@@ -1290,7 +1289,7 @@ function handleSatelliteMessage(sat: SatelliteConnectionInternal, msg: Record<st
         broadcastSatelliteEvent(sat.id, 'snapshot', incoming);
         publishRemoteAgentEvent(sat.fingerprint, 'snapshot');
         snapshotListeners.emitToCurrent(sat.fingerprint.toLowerCase());
-        if (omitted) void fetchOmittedCanvases(sat);
+        if (omitted && satelliteStreamCurrent(sat, stream)) void canvasesOf(sat, stream).fetchLeftOut();
         fetchSatelliteLeftOutIcons(sat);
       }
       break;
@@ -1422,15 +1421,7 @@ function handleSatelliteMessage(sat: SatelliteConnectionInternal, msg: Record<st
       break;
 
     case 'canvas:state':
-      // Kept too: a snapshot that leaves canvases out is refilled from here, and would otherwise put old ones back.
-      canvasEventsDuringFetch.get(stream)?.push(msg.payload as CanvasStateEvent);
-      canvasRefetches.get(stream)?.get(canvasKey(msg.payload as CanvasStateEvent))?.changes.push(msg.payload as CanvasStateEvent);
-      if ((msg.payload as CanvasStateEvent).stateOmitted) {
-        void refetchOmittedCanvas(sat, msg.payload as CanvasStateEvent);
-        break;
-      }
-      if (sat.snapshot) sat.snapshot = withCanvasEvent(sat.snapshot, msg.payload as CanvasStateEvent);
-      broadcastSatelliteEvent(sat.id, type, msg.payload);
+      if (canvasesOf(sat, stream).changed(msg.payload as CanvasStateEvent)) broadcastSatelliteEvent(sat.id, type, msg.payload);
       break;
 
     default:
@@ -1440,171 +1431,28 @@ function handleSatelliteMessage(sat: SatelliteConnectionInternal, msg: Record<st
   }
 }
 
-/** Connections that have fetched their canvases. Later changes come as `canvas:state`. */
-const streamsWithCanvases = new WeakSet<SatelliteStream>();
-/** Changes that arrive while a connection's fetch is running: they go on top of what it returns. */
-const canvasEventsDuringFetch = new WeakMap<SatelliteStream, CanvasStateEvent[]>();
-/** The projects a connection has asked for canvases, once it's done its first fetch. */
-const canvasProjectsAsked = new WeakMap<SatelliteStream, Set<string>>();
+const streamCanvases = new WeakMap<SatelliteStream, StreamCanvases>();
 
-interface CanvasStateEvent {
-  projectId?: string | null;
-  scope?: string;
-  /** The change was too large for a frame, so this only says what changed. */
-  stateOmitted?: { version: number; bytes: number };
-  state?: CanvasChange;
-}
-interface CanvasStateRecord { canvases: Array<{ id: string }>; activeCanvasId: string; wireDefinitions?: unknown[]; zoneWireDefinitions?: unknown[] }
-
-/**
- * One canvas's change on top of everything known, as the renderer merges it, without
- * its id namespacing. With nothing known it's left out: it holds one canvas of perhaps
- * several, so it can't stand for the whole set, and absent keeps what a renderer has.
- */
-function mergeCanvasEvent(known: CanvasStateRecord | null | undefined, cs: CanvasChange): CanvasStateRecord | null | undefined {
-  if (!known) return known;
-  return {
-    ...known,
-    canvases: canvasesAfterChange(known.canvases, cs),
-    activeCanvasId: cs.activeCanvasId ?? known.activeCanvasId,
-    ...(cs.wireDefinitions && { wireDefinitions: cs.wireDefinitions }),
-    ...(cs.zoneWireDefinitions && { zoneWireDefinitions: cs.zoneWireDefinitions }),
-  };
-}
-
-function withCanvasEvent(snapshot: SatelliteSnapshot, { projectId, scope, state }: CanvasStateEvent): SatelliteSnapshot {
-  if (!state) return snapshot;
-  if (scope === 'global') return { ...snapshot, appCanvasState: mergeCanvasEvent(snapshot.appCanvasState as CanvasStateRecord | null | undefined, state) };
-  if (!projectId) return snapshot;
-  const merged = mergeCanvasEvent(snapshot.canvasState?.[projectId] as CanvasStateRecord | undefined, state);
-  return merged ? { ...snapshot, canvasState: { ...snapshot.canvasState, [projectId]: merged } } : snapshot;
-}
-
-/** One canvas change too large to send: a fetch running, and what's come since. */
-interface CanvasRefetch { changes: CanvasStateEvent[]; again: boolean; superseded: boolean }
-const canvasRefetches = new WeakMap<SatelliteStream, Map<string, CanvasRefetch>>();
-const canvasKey = ({ projectId, scope }: CanvasStateEvent): string => (scope === 'global' ? '' : projectId ?? '');
-
-/**
- * Fetch one project's canvases, or the app's, after a marker said they changed. One at
- * a time for each: a marker during a fetch means one more after it. Changes meanwhile go
- * on top, and a failure keeps what's known until the next marker.
- */
-async function refetchOmittedCanvas(sat: SatelliteConnectionInternal, marker: CanvasStateEvent): Promise<void> {
-  const stream = sat.stream;
-  const key = canvasKey(marker);
-  if (!stream || (!key && marker.scope !== 'global')) return;
-  const running = canvasRefetches.get(stream) ?? new Map<string, CanvasRefetch>();
-  canvasRefetches.set(stream, running);
-  const current = running.get(key);
-  if (current) {
-    current.again = true;
-    return;
+/** The canvases that come separately over one connection. */
+function canvasesOf(sat: SatelliteConnectionInternal, stream: SatelliteStream): StreamCanvases {
+  let canvases = streamCanvases.get(stream);
+  if (!canvases) {
+    canvases = new StreamCanvases({
+      get snapshot() { return sat.snapshot; },
+      set snapshot(next) { sat.snapshot = next; },
+      current: () => satelliteStreamCurrent(sat, stream),
+      fetch: async (projectId) => {
+        const path = projectId === undefined ? '/api/v1/mobile/canvas' : `/api/v1/mobile/canvas/${encodeURIComponent(projectId)}`;
+        return (await satelliteHttpsRequest(sat.fingerprint, 'GET', path) as { state: unknown }).state;
+      },
+      show: () => {
+        broadcastSatellitesChanged();
+        broadcastSatelliteEvent(sat.id, 'snapshot', sat.snapshot);
+      },
+    });
+    streamCanvases.set(stream, canvases);
   }
-  const refetch: CanvasRefetch = { changes: [], again: false, superseded: false };
-  running.set(key, refetch);
-  let state: unknown;
-  try {
-    ({ state } = await satelliteHttpsRequest(sat.fingerprint, 'GET', key ? `/api/v1/mobile/canvas/${encodeURIComponent(key)}` : '/api/v1/mobile/canvas') as { state: unknown });
-  } catch (err) {
-    running.delete(key);
-    logFailure('core:annex', 'Could not fetch a canvas too large for a frame', err);
-    return;
-  }
-  running.delete(key);
-  if (satelliteStreamCurrent(sat, stream) && sat.snapshot && !refetch.superseded && state) {
-    const fetched: SatelliteSnapshot = key
-      ? { ...sat.snapshot, canvasState: { ...sat.snapshot.canvasState, [key]: state } }
-      : { ...sat.snapshot, appCanvasState: state };
-    sat.snapshot = refetch.changes.reduce(withCanvasEvent, fetched);
-    broadcastSatellitesChanged();
-    broadcastSatelliteEvent(sat.id, 'snapshot', sat.snapshot);
-  }
-  if (refetch.again && satelliteStreamCurrent(sat, stream)) void refetchOmittedCanvas(sat, marker);
-}
-
-/** Puts fetched canvases on the snapshot, then the changes that arrived meanwhile. */
-function addFetchedCanvases(sat: SatelliteConnectionInternal, fetched: Record<string, unknown>, changes: CanvasStateEvent[]): void {
-  sat.snapshot = changes.reduce(withCanvasEvent, { ...sat.snapshot, ...fetched } as SatelliteSnapshot);
-  broadcastSatellitesChanged();
-  broadcastSatelliteEvent(sat.id, 'snapshot', sat.snapshot);
-  // A marker while this ran: what came back may be from before that change.
-  for (const change of changes) {
-    if (change.stateOmitted) void refetchOmittedCanvas(sat, change);
-  }
-}
-
-/**
- * Fetch the canvases a satellite's snapshot left out for size, once per connection,
- * one project at a time, then send them on as a snapshot the renderer already reads.
- */
-async function fetchOmittedCanvases(sat: SatelliteConnectionInternal): Promise<void> {
-  const stream = sat.stream;
-  if (!stream) return;
-  if (streamsWithCanvases.has(stream)) {
-    void fetchNewProjectCanvases(sat, stream);
-    return;
-  }
-  streamsWithCanvases.add(stream);
-  const changes: CanvasStateEvent[] = [];
-  canvasEventsDuringFetch.set(stream, changes);
-  const canvasState: Record<string, unknown> = {};
-  let appCanvasState: unknown = null;
-  const projects = (sat.snapshot?.projects ?? []) as Array<{ id: string }>;
-  try {
-    for (const project of projects) {
-      const { state } = await satelliteHttpsRequest(sat.fingerprint, 'GET', `/api/v1/mobile/canvas/${encodeURIComponent(project.id)}`) as { state: unknown };
-      if (state) canvasState[project.id] = state;
-    }
-    ({ state: appCanvasState } = await satelliteHttpsRequest(sat.fingerprint, 'GET', '/api/v1/mobile/canvas') as { state: unknown });
-  } catch (err) {
-    // Try again on the next snapshot that leaves them out. Until then it keeps what it has.
-    streamsWithCanvases.delete(stream);
-    canvasEventsDuringFetch.delete(stream);
-    logFailure('core:annex', 'Could not fetch canvases a satellite left out of its snapshot', err);
-    return;
-  }
-  canvasEventsDuringFetch.delete(stream);
-  canvasProjectsAsked.set(stream, new Set(projects.map((project) => project.id)));
-  // Only onto a snapshot still missing them: a full one that arrived meanwhile is newer.
-  if (!satelliteStreamCurrent(sat, stream) || !sat.snapshot?.snapshotTruncated?.omitted?.includes('canvasState')) return;
-  addFetchedCanvases(sat, { canvasState, ...(appCanvasState ? { appCanvasState } : {}) }, changes);
-  void fetchNewProjectCanvases(sat, stream);
-}
-
-/**
- * Canvases for projects that appeared since a connection's first fetch and aren't known.
- * Each is asked for once, one at a time, however many snapshots name it. One that fails
- * waits for the next snapshot that leaves canvases out, as a first fetch does.
- */
-async function fetchNewProjectCanvases(sat: SatelliteConnectionInternal, stream: SatelliteStream): Promise<void> {
-  const asked = canvasProjectsAsked.get(stream);
-  if (!asked || canvasEventsDuringFetch.has(stream)) return;
-  const changes: CanvasStateEvent[] = [];
-  canvasEventsDuringFetch.set(stream, changes);
-  try {
-    while (satelliteStreamCurrent(sat, stream) && sat.snapshot?.snapshotTruncated?.omitted?.includes('canvasState')) {
-      const projects = sat.snapshot.projects as Array<{ id: string }>;
-      const projectId = projects.find((project) => !asked.has(project.id))?.id;
-      if (!projectId) return;
-      asked.add(projectId);
-      if (sat.snapshot.canvasState?.[projectId]) continue;
-      changes.length = 0;
-      let state: unknown;
-      try {
-        ({ state } = await satelliteHttpsRequest(sat.fingerprint, 'GET', `/api/v1/mobile/canvas/${encodeURIComponent(projectId)}`) as { state: unknown });
-      } catch (err) {
-        asked.delete(projectId);
-        logFailure('core:annex', 'Could not fetch canvases for a new project on a satellite', err);
-        return;
-      }
-      // Only onto a snapshot still missing them, as the first fetch does.
-      if (!state || !satelliteStreamCurrent(sat, stream) || !sat.snapshot?.snapshotTruncated?.omitted?.includes('canvasState')) continue;
-      addFetchedCanvases(sat, { canvasState: { ...sat.snapshot.canvasState, [projectId]: state } }, changes.filter((change) => change.projectId === projectId));
-    }
-  } finally {
-    canvasEventsDuringFetch.delete(stream);
-  }
+  return canvases;
 }
 
 function startHeartbeat(sat: SatelliteConnectionInternal): void {
