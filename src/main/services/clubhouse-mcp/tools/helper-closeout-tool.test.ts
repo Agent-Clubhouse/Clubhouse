@@ -240,7 +240,7 @@ describe('write_helper_closeout MCP tool (#5937 Phase 2)', () => {
     });
     expect(body.redactionCount).toBeGreaterThan(0);
 
-    const md = await store.readCloseout(body.evalId);
+    const md = await fsp.readFile(path.join(store.closeoutsRoot, body.file), 'utf8');
     expect(md).toContain('https://github.com/org/repo/pull/5937');
     expect(md).not.toContain(secret);
     expect(md).not.toContain('/Users/alice');
@@ -329,6 +329,6 @@ describe('write_helper_closeout MCP tool (#5937 Phase 2)', () => {
     const survivedRecord = await reopened.read('helper-1');
     expect(survivedRecord?.evalId).toBe(evalId);
     expect(survivedRecord?.outcome.closeout?.present).toBe(true);
-    expect(await reopened.readCloseout(evalId)).toContain('Completed and ready for cleanup survival check.');
+    expect(await fsp.readFile(path.join(reopened.closeoutsRoot, `${evalId}.md`), 'utf8')).toContain('Completed and ready for cleanup survival check.');
   });
 });
