@@ -1347,7 +1347,7 @@ export async function flushAllAgentConfigs(): Promise<void> {
 /** Recovery of interrupted creations, run once per project per launch (not on every cache reload). */
 const creationRecoveries = new Map<string, Promise<void>>();
 
-let recoverCreations: (projectPath: string) => Promise<unknown> = () => Promise.resolve();
+let recoverCreations: (projectPath: string) => Promise<unknown> = () => Promise.reject(new Error('Creation recovery is not registered'));
 /** `agent-config.ts` creates agents, so it says how to recover a creation that was interrupted. */
 export function setCreationRecovery(recover: (projectPath: string) => Promise<unknown>): void {
   recoverCreations = recover;
