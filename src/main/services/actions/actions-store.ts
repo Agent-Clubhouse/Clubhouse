@@ -20,7 +20,7 @@ import { captureRemoteManagementAuthority } from '../remote-management-authority
 import { validateActionInput } from '../../../shared/actions/validate';
 import { appLog } from '../log-service';
 import { backupUnreadableSettings, createSettingsStore } from '../settings-store';
-import type { EngineState, EngineStorage, PersistedWait, RunHistory } from './engine';
+import type { EngineState, EngineStorage, PersistedWait, RunHistory } from './engine-ports';
 import { isRecord } from '../../../shared/records';
 
 /** A saved time or duration, in milliseconds. */

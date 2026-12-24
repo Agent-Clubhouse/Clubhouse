@@ -23,7 +23,7 @@
 import { performance } from 'perf_hooks';
 import { ATTR, type EventName, type TelAttr } from '../../shared/telemetry/attributes';
 import type { ActionOwner } from '../../shared/actions/types';
-import type { EngineObservation } from '../services/actions/engine';
+import type { EngineObservation } from '../services/actions/engine-ports';
 import { appLog } from '../services/log-service';
 import { isTelemetryActive, tel, telemetryLevel } from './facade';
 
