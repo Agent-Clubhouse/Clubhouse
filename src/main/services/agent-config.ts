@@ -3584,6 +3584,7 @@ async function removeAgentWorktreeFiles(
   await assertSameWorktree(witness, worktreePath, { goneIsFine: true });
   if (hasGit) {
     noteDeleteReviewEffect();
+    if (patch) patch.removalAttempted = true;
     try {
       await stepUnderFlow('clubhouse.git.worktree_remove', () => execGitFileAsync(['worktree', 'remove', '--force', '--', worktreePath], gitRoot));
     } catch (err) {
@@ -3600,6 +3601,7 @@ async function removeAgentWorktreeFiles(
     await assertSameWorktree(witness, worktreePath, { goneIsFine: true, folderOnly: true });
     noteDeleteReviewEffect();
     assertRemoteManagementAuthority();
+    if (patch) patch.removalAttempted = true;
     await fsp.rm(worktreePath, { recursive: true, force: true });
   }
   if (patch) patch.worktreeRemoved = !await orIfMissing(fsp.lstat(worktreePath), null);
@@ -3815,6 +3817,8 @@ interface SavePatchScope {
    * read, null when it's gone.
    */
   check(projectPath: string, agentId: string, row?: DurableAgentConfig | null): void;
+  /** Whether the patch on disk is still the proven one. */
+  patchIntact(): boolean;
   /** Runs right before each removal: also throws when anything in the worktree changed since the patch. */
   beforeRemoval(): Promise<void>;
 }
@@ -3828,6 +3832,13 @@ function assertNotReviewed(): void {
 function savePatchFailure(error: unknown, scope?: SavePatchScope): DeleteResult {
   const refused = savePatchRefusal(error);
   appLog('core:agent-config', 'info', 'Plain patch deletion refused', { meta: { reason: refused.code } });
+  if (scope?.removalAttempted && !scope.worktreeRemoved && scope.patchIntact()) {
+    return {
+      ok: false,
+      message: `The patch at ${scope.savePath} is complete: it holds everything that was in the worktree when the removal started, except ignored files. The worktree was not removed completely; a file in it may still be open in another program. `
+        + 'Anything written there since then is not in the patch.',
+    };
+  }
   const disposition = scope?.recordRemoved ? 'The worktree was removed and its agent record changed; later cleanup did not finish.'
     : scope?.worktreeRemoved ? 'Worktree removal was observed; agent membership cleanup remains pending.'
       : scope?.removalAttempted ? 'Removal was attempted; the original worktree disposition is unknown.' : 'Nothing was stopped or deleted.';
@@ -3924,11 +3935,19 @@ export async function prepareSaveAsPatch(projectPath: string, agentId: string, s
       source.check(row);
       assertSaved();
     },
+    patchIntact() {
+      try {
+        assertSaved();
+        return true;
+      } catch {
+        // telemetry-exempt: a patch that was changed or removed is an answer here; the delete's own failure is logged.
+        return false;
+      }
+    },
     async beforeRemoval() {
       if ((await source.snapshot()).tree !== tree) throw new SavePatchError('worktree_changed');
       scope.check(projectPath, agentId);
       if (!scope.removalAttempted) preview?.admit();
-      scope.removalAttempted = true;
     },
   };
   let used = false;

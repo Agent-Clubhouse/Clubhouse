@@ -227,13 +227,21 @@ describe('a worktree that changes between saving and deleting', () => {
 
   it.each([
     ['removed only some of it', () => fs.rmSync(path.join(wt, 'other.txt'))],
+    ['removed its .git and could not go on', () => fs.rmSync(path.join(wt, '.git'))],
     ['failed and something was written', () => write('later.txt', 'later\n')],
   ])('is kept when git %s', async (_what, change) => {
     write('tracked.txt', 'saved\n');
     m.removal = async () => { change(); throw new Error('git stopped'); };
-    await expectKept(await deleteFromDialog(), 'Removal was attempted');
+    await expectKept(await deleteFromDialog(), `The patch at ${patch} is complete: it holds everything that was in the worktree when the removal started, except ignored files. `
+      + 'The worktree was not removed completely; a file in it may still be open in another program. Anything written there since then is not in the patch.');
     expect(read(patch)).toContain('+saved');
     expect(read(path.join(wt, 'tracked.txt'))).toBe('saved\n');
+  });
+
+  it('does not call the patch complete when that was changed as well', async () => {
+    write('tracked.txt', 'saved\n');
+    m.removal = async () => { fs.appendFileSync(patch, 'edited'); throw new Error('git stopped'); };
+    await expectKept(await deleteFromDialog(), 'Removal was attempted; the original worktree disposition is unknown. Any saved patch was kept.');
   });
 
   it('is kept when another folder took its place', async () => {
@@ -242,7 +250,7 @@ describe('a worktree that changes between saving and deleting', () => {
     fs.renameSync(wt, `${wt}-original`);
     fs.cpSync(`${wt}-original`, wt, { recursive: true });
     const result = await prepared.run(() => deleteSaveAsPatch(project, 'agent', patch));
-    await expectKept(result, 'Any saved patch was kept.');
+    await expectKept(result, 'Nothing was stopped or deleted. Any saved patch was kept.');
     expect(read(path.join(`${wt}-original`, 'tracked.txt'))).toBe('saved\n');
   });
 
