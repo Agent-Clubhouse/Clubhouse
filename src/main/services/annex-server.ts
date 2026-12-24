@@ -7286,6 +7286,175 @@ function runWsFrame(ws: WebSocket, data: string): void {
   }
 }
 
+/** What a paired computer or phone may ask over its socket. All of it needs a pinned certificate, so nothing here is reached without one. */
+const controlMessages: Record<string, (ws: WebSocket, payload: Record<string, unknown>, traceparent: string | undefined) => void> = {
+  'pty:input': (ws, payload) => {
+    const agentId = payload.agentId as string;
+    // `binary` is one byte per character (xterm's onBinary, e.g. legacy mouse reports). It stands in for
+    // `data`, so a desktop that doesn't know it ignores the message instead of UTF-8 encoding the bytes (#4669).
+    const binary = payload.data === undefined && payload.binary !== undefined;
+    const inputData = (binary ? payload.binary : payload.data) as string;
+    if (!agentId || typeof inputData !== 'string') return;
+    // eslint-disable-next-line no-control-regex -- Binary PTY input must contain only single-byte code points before it is forwarded.
+    if (binary && !/^[\x00-\xff]*$/.test(inputData)) return;
+    if (inputData.length > MAX_PTY_INPUT_SIZE) {
+      sendPtyError(ws, 'pty:input', 'pty:input data exceeds 64KB limit', { agentId });
+      return;
+    }
+    if (shells.isAnothers(ws, agentId)) {
+      sendPtyError(ws, 'pty:input', 'session_not_found', { agentId });
+      return;
+    }
+    // Paced per socket (#3681): written now if within budget, else in order as it refills.
+    ptyInputPacerFor(ws).submit({ agentId, data: inputData, binary, identity: ptyManager.processIdentity(agentId) });
+  },
+
+  'pty:resize': (ws, payload) => {
+    const agentId = payload.agentId as string;
+    const cols = payload.cols as number;
+    const rows = payload.rows as number;
+    if (!agentId || typeof cols !== 'number' || typeof rows !== 'number') return;
+    if (shells.isAnothers(ws, agentId)) {
+      sendPtyError(ws, 'pty:resize', 'session_not_found', { agentId });
+      return;
+    }
+    // Whole cells within the remote limits; otherwise the terminal keeps its size.
+    if (!isSupportedRemotePtySize({ cols, rows })) {
+      sendPtyError(ws, 'pty:resize', 'invalid_size', { agentId });
+      return;
+    }
+    ptyManager.resize(agentId, cols, rows);
+  },
+
+  'clipboard:image': (ws, payload) => {
+    const agentId = payload.agentId as string;
+    const base64 = payload.base64 as string;
+    const mimeType = payload.mimeType as string;
+    if (typeof agentId !== 'string' || !agentId || typeof base64 !== 'string' || !base64 || typeof mimeType !== 'string' || !mimeType) return;
+    // Limit to 10MB of base64 data (~7.5MB raw image)
+    if (base64.length > CLIPBOARD_IMAGE_MAX_BASE64) {
+      sendWsError(ws, 'clipboard:image data exceeds 10MB limit');
+      return;
+    }
+    // Pasting writes into the PTY: another controller's shell is private, as for pty:input (#3613).
+    if (shells.isAnothers(ws, agentId)) {
+      sendPtyError(ws, 'clipboard:image', 'session_not_found', { agentId });
+      return;
+    }
+    const refused = handleClipboardImage(agentId, base64, mimeType);
+    if (refused) safeSend(ws, JSON.stringify({ type: 'error', payload: refused }));
+  },
+
+  'pty:spawn-shell': (ws, payload) => {
+    withLifecycleSlot(ws, 'pty:spawn-shell', () => handleSpawnShellWs(ws, payload).catch((err) => {
+      logFailure('core:annex', 'pty:spawn-shell failed', err, { projectId: payload.projectId }, 'error');
+      sendPtyError(ws, 'pty:spawn-shell', 'internal_error', typeof payload.sessionId === 'string' ? { sessionId: payload.sessionId } : {});
+    }));
+  },
+
+  'pty:close': (ws, payload) => {
+    handleCloseShellWs(ws, payload);
+  },
+
+  'pty:reattach-shell': (ws, payload) => {
+    withLifecycleSlot(ws, 'pty:reattach-shell', () => shells.reattach(ws, payload).catch((err) => {
+      logFailure('core:annex', 'pty:reattach-shell failed', err, {}, 'error');
+      shells.refuseReattach(ws, 'internal_error', typeof payload.sessionId === 'string' ? payload.sessionId : undefined);
+    }), { code: 'busy', ...(typeof payload.sessionId === 'string' && { sessionId: payload.sessionId }) });
+  },
+
+  'pty:attach': (ws, payload) => {
+    handleAttachWs(ws, payload).catch((err) => {
+      logFailure('core:annex', 'pty:attach failed', err, { agentId: payload.agentId }, 'error');
+      sendPtyError(ws, 'pty:attach', 'internal_error', typeof payload.agentId === 'string' ? { agentId: payload.agentId } : {});
+    });
+  },
+
+  'agent:spawn': (ws, payload, traceparent) => {
+    const projectId = payload.projectId as string;
+    const prompt = payload.prompt as string;
+    if (!projectId || !prompt) return;
+    // Reuse the quick agent spawn logic
+    withLifecycleSlot(ws, 'agent:spawn', () => findProjectById(projectId).then((project) => {
+      if (!project) return sendWsError(ws, 'project_not_found');
+      // The lookup awaited: nothing starts for a controller that lost its access meanwhile (#3613).
+      if (!controlStillAllowed(ws)) return sendWsError(ws, 'authorization_revoked');
+      return annexCommandFlow(traceparent, () => handleSpawnQuickAgentWs(ws, project, payload));
+    }).catch((err) => {
+      logFailure('core:annex', 'agent:spawn lookup failed', err, { projectId }, 'error');
+      sendWsError(ws, 'internal_error');
+    }));
+  },
+
+  'agent:wake': (ws, payload, traceparent) => {
+    const agentId = payload.agentId as string;
+    if (!agentId) return;
+    withLifecycleSlot(ws, 'agent:wake', () => annexCommandFlow(traceparent, () => handleWakeAgentWs(ws, agentId, {
+      resume: !!payload.resume,
+      mission: payload.mission as string | undefined,
+      model: payload.model as string | undefined,
+    })));
+  },
+
+  'agent:kill': (ws, payload, traceparent) => {
+    const agentId = payload.agentId as string;
+    if (!agentId) return;
+    withLifecycleSlot(ws, 'agent:kill', () => annexCommandFlow(traceparent, () => handleKillAgentWs(ws, agentId)));
+  },
+
+  'canvas:mutation': (ws, payload) => {
+    // Apply canvas mutation server-side and broadcast the result directly
+    // to controller clients.  Also forward to the local renderer so its
+    // in-memory store stays in sync (this is the path that previously was
+    // the *only* path, but it fails when the renderer's canvas store for
+    // the target project isn't loaded).
+    const projectId = payload.projectId as string;
+    const canvasId = payload.canvasId as string;
+    const scope = (payload.scope as string) || 'project';
+    const mutation = payload.mutation as CanvasMutation;
+    if (!canvasId || !mutation) return;
+
+    // Server-side: read → apply → write → broadcast. The local renderer is synced only once the
+    // mutation is accepted: committed here, or (nothing written here, e.g. an app canvas) still
+    // allowed now, after the awaits. A refused mutation never reaches the renderer.
+    applyCanvasMutationServerSide(projectId, canvasId, mutation, controlFence(ws)).then((outcome) => {
+      if (outcome === 'not_written' && !controlStillAllowed(ws)) throw new Error('authorization_revoked');
+      broadcastToAllWindows(IPC.WINDOW.REQUEST_CANVAS_MUTATION, canvasId, scope, mutation, projectId);
+      broadcastSnapshotRefresh();
+    }).catch((err) => {
+      const message = err instanceof Error ? err.message : 'canvas_mutation_failed';
+      appLog('core:annex', 'error', 'Canvas mutation failed server-side', {
+        meta: { projectId, canvasId, mutationType: mutation.type, error: message },
+      });
+      safeSend(ws, JSON.stringify({
+        type: 'canvas:mutation:error',
+        payload: { projectId, canvasId, mutationType: mutation.type, message },
+      }));
+    });
+  },
+
+  'agent:reorder': (ws, payload) => {
+    const projectId = payload.projectId as string;
+    const orderedIds = payload.orderedIds as string[];
+    if (!projectId || !Array.isArray(orderedIds)) return;
+    findProjectById(projectId).then((project) => {
+      if (!project) return sendWsError(ws, 'project_not_found');
+      // Access is checked again inside the reorder, after its read and right before the new
+      // order is accepted: nothing is reordered for a controller that lost its access meanwhile.
+      agentConfig.reorderDurable(project.path, orderedIds, controlFence(ws)).then(() => {
+        broadcastSnapshotRefresh();
+        safeSend(ws, JSON.stringify({ type: 'agent:reorder:ack', payload: { projectId } }));
+      }).catch((err) => {
+        const revoked = err instanceof Error && err.message === 'authorization_revoked';
+        sendWsError(ws, revoked ? 'authorization_revoked' : 'reorder_failed');
+      });
+    }).catch((err) => {
+      logFailure('core:annex', 'agent:reorder lookup failed', err, { projectId }, 'error');
+      sendWsError(ws, 'internal_error');
+    });
+  },
+};
+
 function handleWsMessage(ws: WebSocket, data: string, frame: WsFrameContext = {}): void {
   if (!socketStillPaired(ws)) {
     if (wsAuthTypes.get(ws) === 'mtls' && ws.readyState === WebSocket.OPEN) {
@@ -7401,7 +7570,8 @@ function handleWsMessage(ws: WebSocket, data: string, frame: WsFrameContext = {}
   const authType = wsAuthTypes.get(ws);
   const isMtls = authType === 'mtls';
 
-  if (!isMtls && (type === 'pty:input' || type === 'pty:resize' || type === 'pty:spawn-shell' || type === 'pty:reattach-shell' || type === 'pty:close' || type === 'pty:attach' || type === 'agent:spawn' || type === 'agent:wake' || type === 'agent:kill' || type === 'agent:reorder' || type === 'clipboard:image' || type === 'canvas:mutation')) {
+  const control = typeof type === 'string' && Object.hasOwn(controlMessages, type) ? controlMessages[type] : undefined;
+  if (!isMtls && control) {
     recordControlDenied('ws');
     sendWsError(ws, 'Control messages require mTLS authentication');
     return;
@@ -7416,185 +7586,7 @@ function handleWsMessage(ws: WebSocket, data: string, frame: WsFrameContext = {}
   const handshake = isMtls ? wsTelemetryHandshakes.get(ws) : undefined;
   if (handshake && traceparent) rememberAnnexIncidentPhone(wsTelemetryPeerServices.get(ws) ?? '', handshake.peerServiceInstanceId, handshake.connectionId);
 
-  switch (type) {
-    case 'pty:input': {
-      const agentId = payload.agentId as string;
-      // `binary` is one byte per character (xterm's onBinary, e.g. legacy mouse reports). It stands in for
-      // `data`, so a desktop that doesn't know it ignores the message instead of UTF-8 encoding the bytes (#4669).
-      const binary = payload.data === undefined && payload.binary !== undefined;
-      const inputData = (binary ? payload.binary : payload.data) as string;
-      if (!agentId || typeof inputData !== 'string') break;
-      // eslint-disable-next-line no-control-regex -- Binary PTY input must contain only single-byte code points before it is forwarded.
-      if (binary && !/^[\x00-\xff]*$/.test(inputData)) break;
-      if (inputData.length > MAX_PTY_INPUT_SIZE) {
-        sendPtyError(ws, 'pty:input', 'pty:input data exceeds 64KB limit', { agentId });
-        break;
-      }
-      if (shells.isAnothers(ws, agentId)) {
-        sendPtyError(ws, 'pty:input', 'session_not_found', { agentId });
-        break;
-      }
-      // Paced per socket (#3681): written now if within budget, else in order as it refills.
-      ptyInputPacerFor(ws).submit({ agentId, data: inputData, binary, identity: ptyManager.processIdentity(agentId) });
-      break;
-    }
-
-    case 'pty:resize': {
-      const agentId = payload.agentId as string;
-      const cols = payload.cols as number;
-      const rows = payload.rows as number;
-      if (!agentId || typeof cols !== 'number' || typeof rows !== 'number') break;
-      if (shells.isAnothers(ws, agentId)) {
-        sendPtyError(ws, 'pty:resize', 'session_not_found', { agentId });
-        break;
-      }
-      // Whole cells within the remote limits; otherwise the terminal keeps its size.
-      if (!isSupportedRemotePtySize({ cols, rows })) {
-        sendPtyError(ws, 'pty:resize', 'invalid_size', { agentId });
-        break;
-      }
-      ptyManager.resize(agentId, cols, rows);
-      break;
-    }
-
-    case 'clipboard:image': {
-      const agentId = payload.agentId as string;
-      const base64 = payload.base64 as string;
-      const mimeType = payload.mimeType as string;
-      if (typeof agentId !== 'string' || !agentId || typeof base64 !== 'string' || !base64 || typeof mimeType !== 'string' || !mimeType) break;
-      // Limit to 10MB of base64 data (~7.5MB raw image)
-      if (base64.length > CLIPBOARD_IMAGE_MAX_BASE64) {
-        sendWsError(ws, 'clipboard:image data exceeds 10MB limit');
-        break;
-      }
-      // Pasting writes into the PTY: another controller's shell is private, as for pty:input (#3613).
-      if (shells.isAnothers(ws, agentId)) {
-        sendPtyError(ws, 'clipboard:image', 'session_not_found', { agentId });
-        break;
-      }
-      const refused = handleClipboardImage(agentId, base64, mimeType);
-      if (refused) safeSend(ws, JSON.stringify({ type: 'error', payload: refused }));
-      break;
-    }
-
-    case 'pty:spawn-shell': {
-      withLifecycleSlot(ws, 'pty:spawn-shell', () => handleSpawnShellWs(ws, payload).catch((err) => {
-        logFailure('core:annex', 'pty:spawn-shell failed', err, { projectId: payload.projectId }, 'error');
-        sendPtyError(ws, 'pty:spawn-shell', 'internal_error', typeof payload.sessionId === 'string' ? { sessionId: payload.sessionId } : {});
-      }));
-      break;
-    }
-
-    case 'pty:close': {
-      handleCloseShellWs(ws, payload);
-      break;
-    }
-
-    case 'pty:reattach-shell': {
-      withLifecycleSlot(ws, 'pty:reattach-shell', () => shells.reattach(ws, payload).catch((err) => {
-        logFailure('core:annex', 'pty:reattach-shell failed', err, {}, 'error');
-        shells.refuseReattach(ws, 'internal_error', typeof payload.sessionId === 'string' ? payload.sessionId : undefined);
-      }), { code: 'busy', ...(typeof payload.sessionId === 'string' && { sessionId: payload.sessionId }) });
-      break;
-    }
-
-    case 'pty:attach': {
-      handleAttachWs(ws, payload).catch((err) => {
-        logFailure('core:annex', 'pty:attach failed', err, { agentId: payload.agentId }, 'error');
-        sendPtyError(ws, 'pty:attach', 'internal_error', typeof payload.agentId === 'string' ? { agentId: payload.agentId } : {});
-      });
-      break;
-    }
-
-    case 'agent:spawn': {
-      const projectId = payload.projectId as string;
-      const prompt = payload.prompt as string;
-      if (!projectId || !prompt) break;
-      // Reuse the quick agent spawn logic
-      withLifecycleSlot(ws, 'agent:spawn', () => findProjectById(projectId).then((project) => {
-        if (!project) return sendWsError(ws, 'project_not_found');
-        // The lookup awaited: nothing starts for a controller that lost its access meanwhile (#3613).
-        if (!controlStillAllowed(ws)) return sendWsError(ws, 'authorization_revoked');
-        return annexCommandFlow(traceparent, () => handleSpawnQuickAgentWs(ws, project, payload));
-      }).catch((err) => {
-        logFailure('core:annex', 'agent:spawn lookup failed', err, { projectId }, 'error');
-        sendWsError(ws, 'internal_error');
-      }));
-      break;
-    }
-
-    case 'agent:wake': {
-      const agentId = payload.agentId as string;
-      if (!agentId) break;
-      withLifecycleSlot(ws, 'agent:wake', () => annexCommandFlow(traceparent, () => handleWakeAgentWs(ws, agentId, {
-        resume: !!payload.resume,
-        mission: payload.mission as string | undefined,
-        model: payload.model as string | undefined,
-      })));
-      break;
-    }
-
-    case 'agent:kill': {
-      const agentId = payload.agentId as string;
-      if (!agentId) break;
-      withLifecycleSlot(ws, 'agent:kill', () => annexCommandFlow(traceparent, () => handleKillAgentWs(ws, agentId)));
-      break;
-    }
-
-    case 'canvas:mutation': {
-      // Apply canvas mutation server-side and broadcast the result directly
-      // to controller clients.  Also forward to the local renderer so its
-      // in-memory store stays in sync (this is the path that previously was
-      // the *only* path, but it fails when the renderer's canvas store for
-      // the target project isn't loaded).
-      const projectId = payload.projectId as string;
-      const canvasId = payload.canvasId as string;
-      const scope = (payload.scope as string) || 'project';
-      const mutation = payload.mutation as CanvasMutation;
-      if (!canvasId || !mutation) break;
-
-      // Server-side: read → apply → write → broadcast. The local renderer is synced only once the
-      // mutation is accepted: committed here, or (nothing written here, e.g. an app canvas) still
-      // allowed now, after the awaits. A refused mutation never reaches the renderer.
-      applyCanvasMutationServerSide(projectId, canvasId, mutation, controlFence(ws)).then((outcome) => {
-        if (outcome === 'not_written' && !controlStillAllowed(ws)) throw new Error('authorization_revoked');
-        broadcastToAllWindows(IPC.WINDOW.REQUEST_CANVAS_MUTATION, canvasId, scope, mutation, projectId);
-        broadcastSnapshotRefresh();
-      }).catch((err) => {
-        const message = err instanceof Error ? err.message : 'canvas_mutation_failed';
-        appLog('core:annex', 'error', 'Canvas mutation failed server-side', {
-          meta: { projectId, canvasId, mutationType: mutation.type, error: message },
-        });
-        safeSend(ws, JSON.stringify({
-          type: 'canvas:mutation:error',
-          payload: { projectId, canvasId, mutationType: mutation.type, message },
-        }));
-      });
-      break;
-    }
-
-    case 'agent:reorder': {
-      const projectId = payload.projectId as string;
-      const orderedIds = payload.orderedIds as string[];
-      if (!projectId || !Array.isArray(orderedIds)) break;
-      findProjectById(projectId).then((project) => {
-        if (!project) return sendWsError(ws, 'project_not_found');
-        // Access is checked again inside the reorder, after its read and right before the new
-        // order is accepted: nothing is reordered for a controller that lost its access meanwhile.
-        agentConfig.reorderDurable(project.path, orderedIds, controlFence(ws)).then(() => {
-          broadcastSnapshotRefresh();
-          safeSend(ws, JSON.stringify({ type: 'agent:reorder:ack', payload: { projectId } }));
-        }).catch((err) => {
-          const revoked = err instanceof Error && err.message === 'authorization_revoked';
-          sendWsError(ws, revoked ? 'authorization_revoked' : 'reorder_failed');
-        });
-      }).catch((err) => {
-        logFailure('core:annex', 'agent:reorder lookup failed', err, { projectId }, 'error');
-        sendWsError(ws, 'internal_error');
-      });
-      break;
-    }
-  }
+  control?.(ws, payload, traceparent);
 }
 
 // WS-based quick agent spawn (mirrors HTTP handler)

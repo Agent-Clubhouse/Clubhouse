@@ -1127,14 +1127,24 @@ describe('annex-server', () => {
       ]);
     });
 
-    it('requires mTLS for every terminal message', async () => {
+    it('requires mTLS for every control message', async () => {
       await startAndPair();
       const ws = await connect('bearer');
-      for (const type of ['pty:spawn-shell', 'pty:close', 'pty:attach']) {
-        ws.emit('message', JSON.stringify({ type, payload: { sessionId: 's1', projectId: 'p', agentId: 'agent-1' } }));
+      const types = ['pty:input', 'pty:resize', 'pty:spawn-shell', 'pty:reattach-shell', 'pty:close', 'pty:attach',
+        'agent:spawn', 'agent:wake', 'agent:kill', 'agent:reorder', 'clipboard:image', 'canvas:mutation'];
+      for (const type of types) {
+        ws.emit('message', JSON.stringify({ type, payload: { sessionId: 's1', projectId: 'p', agentId: 'agent-1', data: 'x' } }));
       }
-      expect(sent(ws).map((m) => m.payload.message)).toEqual(Array(3).fill('Control messages require mTLS authentication'));
+      expect(sent(ws).map((m) => m.payload.message)).toEqual(types.map(() => 'Control messages require mTLS authentication'));
       expect(ptyManagerModule.spawnShell).not.toHaveBeenCalled();
+      expect(ptyManagerModule.write).not.toHaveBeenCalled();
+    });
+
+    it.each(['bearer', 'mtls'] as const)('ignores a message it does not know (%s)', async (auth) => {
+      await startAndPair();
+      const ws = await connect(auth);
+      for (const type of ['pty:unknown', 'constructor', 'toString', '__proto__', 7, null]) ws.emit('message', JSON.stringify({ type, payload: {} }));
+      expect(sent(ws)).toEqual([]);
     });
 
     it('advertises rich content unless the flag is saved off', async () => {

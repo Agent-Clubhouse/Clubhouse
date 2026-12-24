@@ -16,7 +16,9 @@ function lint(code: string) {
   }], { filename: 'handler.ts' }).map(message => message.messageId ?? message.message);
 }
 
-const handler = (body: string) => `function handleWsMessage(ws: WebSocket, data: string): void {
+const TABLE = "const controlMessages = { 'pty:close': (ws: WebSocket) => { close(ws); } };";
+const handler = (body: string) => `${TABLE}
+function handleWsMessage(ws: WebSocket, data: string): void {
   safeSend(ws, data);
   ${body}
 }`;
@@ -41,7 +43,19 @@ describe('ws-handler-safe-send', () => {
   });
 
   it('checks an exported handler too', () => {
-    expect(lint(`export ${handler('ws.send(data);')}`)).toEqual(['rawSend']);
+    expect(lint(handler('ws.send(data);').replace('function handleWsMessage', 'export function handleWsMessage'))).toEqual(['rawSend']);
+  });
+
+  it.each(['ws.send("x");', 'void work().then(() => ws.send("x"));'])('rejects a raw socket send in the table of control messages (%s)', body => {
+    expect(lint(handler('').replace('close(ws);', body))).toEqual(['rawSend']);
+  });
+
+  it.each([
+    ['gone', ''],
+    ['not an object here', 'const controlMessages = loadMessages();'],
+    ['inside a function', `function outer() { ${TABLE} }`],
+  ])('fails when the table of control messages is %s', (_case, table) => {
+    expect(lint(handler('').replace(TABLE, table))).toEqual(['missingHandler']);
   });
 
   it.each([
@@ -64,9 +78,9 @@ describe('ws-handler-safe-send', () => {
   });
 
   it.each([
-    'function handleWsMessage(ws: WebSocket) { dispatch(ws); }',
-    'function handleWsMessage(ws: WebSocket) { safeSend(other, "x"); }',
-    'function handleWsMessage(ws: WebSocket) {}\nfunction after(ws: WebSocket) { safeSend(ws, "x"); }',
+    `${TABLE} function handleWsMessage(ws: WebSocket) { dispatch(ws); }`,
+    `${TABLE} function handleWsMessage(ws: WebSocket) { safeSend(other, "x"); }`,
+    `${TABLE} function handleWsMessage(ws: WebSocket) {}\nfunction after(ws: WebSocket) { safeSend(ws, "x"); }`,
   ])('fails when the handler no longer replies through safeSend (%s)', code => {
     expect(lint(code)).toEqual(['noSafeSend']);
   });

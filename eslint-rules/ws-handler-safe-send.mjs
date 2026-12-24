@@ -1,7 +1,8 @@
-// handleWsMessage replies through safeSend, never by calling send on the socket
-// itself (#4519). eslint.config.mjs applies this to annex-server.ts only. It reads
+// handleWsMessage and the functions in its controlMessages table reply through safeSend,
+// never by calling send on the socket itself (#4519). eslint.config.mjs applies this to annex-server.ts only. It reads
 // direct calls on `ws`; it does not follow aliases or helpers called from the handler.
 const HANDLER = 'handleWsMessage';
+const TABLE = 'controlMessages';
 const WRAPPERS = new Set(['ChainExpression', 'TSAsExpression', 'TSInstantiationExpression', 'TSNonNullExpression', 'TSSatisfiesExpression', 'TSTypeAssertion']);
 
 const unwrap = node => (node && WRAPPERS.has(node.type) ? unwrap(node.expression) : node);
@@ -19,16 +20,18 @@ export const wsHandlerSafeSend = {
     type: 'problem',
     schema: [],
     messages: {
-      rawSend: `${HANDLER} must send through safeSend(ws, …), which skips a socket that is no longer open.`,
-      missingHandler: `No top-level function ${HANDLER} here, so the raw-send check covers nothing. Point this rule at the handler.`,
+      rawSend: `${HANDLER} and ${TABLE} must send through safeSend(ws, …), which skips a socket that is no longer open.`,
+      missingHandler: `No top-level {{ name }} here, so the raw-send check covers nothing. Point this rule at the handler.`,
       noSafeSend: `${HANDLER} makes no safeSend(ws, …) call, so the raw-send check no longer covers its replies. Update this rule with the handler.`,
     },
   },
   create(context) {
     let handler;
+    let table;
     let inside = false;
     let usesSafeSend = false;
-    const isHandler = node => node.id?.name === HANDLER && ['Program', 'ExportNamedDeclaration'].includes(node.parent.type);
+    const atTopLevel = statement => ['Program', 'ExportNamedDeclaration'].includes(statement.parent.type);
+    const isHandler = node => node.id?.name === HANDLER && atTopLevel(node);
     return {
       FunctionDeclaration(node) {
         if (!isHandler(node)) return;
@@ -37,6 +40,14 @@ export const wsHandlerSafeSend = {
       },
       'FunctionDeclaration:exit'(node) {
         if (node === handler) inside = false;
+      },
+      VariableDeclarator(node) {
+        if (node.id.name !== TABLE || unwrap(node.init)?.type !== 'ObjectExpression' || !atTopLevel(node.parent)) return;
+        table = node;
+        inside = true;
+      },
+      'VariableDeclarator:exit'(node) {
+        if (node === table) inside = false;
       },
       CallExpression(node) {
         if (!inside) return;
@@ -49,7 +60,8 @@ export const wsHandlerSafeSend = {
         }
       },
       'Program:exit'(node) {
-        if (!handler) context.report({ node, messageId: 'missingHandler' });
+        if (!handler) context.report({ node, messageId: 'missingHandler', data: { name: `function ${HANDLER}` } });
+        else if (!table) context.report({ node, messageId: 'missingHandler', data: { name: `object ${TABLE}` } });
         else if (!usesSafeSend) context.report({ node: handler.id, messageId: 'noSafeSend' });
       },
     };
