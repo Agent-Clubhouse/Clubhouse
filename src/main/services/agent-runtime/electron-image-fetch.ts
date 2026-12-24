@@ -1,5 +1,8 @@
 import { net } from 'electron';
 
+/** Statuses a Response refuses a body for. */
+const NO_BODY = new Set([204, 205, 304]);
+
 /**
  * A fetch for click-to-load images over Electron's net (system proxy, no
  * cookies), with redirects handed back as 3xx responses so fetchRemoteImage
@@ -24,18 +27,23 @@ export function electronImageFetch(url: string, init: RequestInit): Promise<Resp
       // Only the size is read. The rest stays behind: a value that isn't Latin-1, such as a file name, makes Headers throw here.
       const size = Number(response.headers['content-length']);
       const headers = Number.isFinite(size) ? { 'content-length': String(size) } : undefined;
+      let open = true;
       const body = new ReadableStream<Uint8Array>({
         start(controller) {
-          fail = (err) => controller.error(err);
-          response.on('data', (chunk: Buffer) => controller.enqueue(new Uint8Array(chunk)));
-          response.on('end', () => { signal?.removeEventListener('abort', onAbort); controller.close(); });
+          fail = (err) => { open = false; controller.error(err); };
+          response.on('data', (chunk: Buffer) => { if (open) controller.enqueue(new Uint8Array(chunk)); });
+          response.on('end', () => {
+            signal?.removeEventListener('abort', onAbort);
+            if (open) controller.close();
+            open = false;
+          });
           response.on('error', fail);
           response.on('aborted', () => fail(new Error('The image could not be loaded')));
         },
-        cancel() { request.abort(); },
+        cancel() { open = false; request.abort(); },
       });
       const status = response.statusCode >= 200 && response.statusCode <= 599 ? response.statusCode : 502;
-      resolve(new Response(status === 204 || status === 304 ? null : body, { status, headers }));
+      resolve(new Response(NO_BODY.has(status) ? null : body, { status, headers }));
     });
     request.on('error', (err) => { signal?.removeEventListener('abort', onAbort); fail(err); });
     request.end();

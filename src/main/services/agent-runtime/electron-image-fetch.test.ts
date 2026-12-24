@@ -69,7 +69,7 @@ describe('electronImageFetch', () => {
     expect(requests[0].abort).toHaveBeenCalledOnce();
   });
 
-  it.each([{ status: 204, seen: 204 }, { status: 304, seen: 304 }, { status: 999, seen: 502 }])('turns a $status answer into $seen', async ({ status, seen }) => {
+  it.each([{ status: 204, seen: 204 }, { status: 205, seen: 205 }, { status: 304, seen: 304 }, { status: 999, seen: 502 }])('turns a $status answer into $seen', async ({ status, seen }) => {
     const fetched = electronImageFetch(URL_, {});
     answer(new FakeResponse(status));
     expect((await fetched).status).toBe(seen);
@@ -119,6 +119,15 @@ describe('electronImageFetch', () => {
     expect(requests[0].abort).toHaveBeenCalledOnce();
   });
 
+  it('ignores what still arrives after the read was cancelled', async () => {
+    const fetched = electronImageFetch(URL_, {});
+    const response = new FakeResponse(200);
+    requests[0].emit('response', response);
+    await (await fetched).body!.cancel();
+    expect(requests[0].abort).toHaveBeenCalledOnce();
+    expect(() => { response.emit('data', PNG); response.emit('end'); response.emit('error', new Error('late')); }).not.toThrow();
+  });
+
   it('leaves a finished request alone when its time runs out afterwards', async () => {
     const timer = new AbortController();
     const fetched = electronImageFetch(URL_, { signal: timer.signal });
@@ -146,14 +155,18 @@ describe('fetchRemoteImage over Electron', () => {
     const loading = fetchRemoteImage(URL_, electronImageFetch, publicDns);
     await vi.waitFor(() => expect(requests).toHaveLength(1));
     requests[0].emit('redirect', 302, 'GET', 'http://127.0.0.1/a.png', {});
-    await expect(loading).rejects.toThrow();
+    await expect(loading).rejects.toThrow('Images from this address are not loaded');
     expect(requests).toHaveLength(1);
   });
 
-  it('refuses an image that says it is too large before reading it', async () => {
+  it.each([
+    { name: 'says it is too large', status: 200, headers: { 'content-length': String(64 * 1024 * 1024) }, message: 'too large' },
+    { name: 'is not there', status: 404, headers: {}, message: 'could not be loaded' },
+  ])('refuses an image that $name before reading it, and ends the request', async ({ status, headers, message }) => {
     const loading = fetchRemoteImage(URL_, electronImageFetch, publicDns);
     await vi.waitFor(() => expect(requests).toHaveLength(1));
-    requests[0].emit('response', new FakeResponse(200, { 'content-length': String(64 * 1024 * 1024) }));
-    await expect(loading).rejects.toThrow('too large');
+    requests[0].emit('response', new FakeResponse(status, headers));
+    await expect(loading).rejects.toThrow(message);
+    expect(requests[0].abort).toHaveBeenCalledOnce();
   });
 });
