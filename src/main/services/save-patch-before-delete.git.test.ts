@@ -1,5 +1,6 @@
 import { removeTestTempDirSync } from '../../../test/temp-dir';
 import { execFileSync } from 'child_process';
+import { createHash } from 'crypto';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -272,22 +273,94 @@ describe('worktrees that a patch could not hold', () => {
     expect(contents(applied())).toMatchObject({ 'kept.txt': Buffer.from('kept\n').toString('base64') });
   });
 
-  it('refuses a changed file whose filter keeps its contents elsewhere, and accepts an unchanged one', async () => {
-    // Like Git LFS: git stores a reference to the file instead of the file.
-    git('config', 'filter.pointer.clean', 'git hash-object --stdin');
-    write('.gitattributes', '*.psd filter=pointer\n');
-    write('art.psd', 'pixels\n');
+  /** A committed file that a filter handles, as the base of the patch. */
+  function commitFiltered(pattern: string, content: string): void {
+    write('.gitattributes', `${pattern} filter=example\n`);
+    write('filtered.txt', content);
     git('add', '-A');
-    git('commit', '-q', '-m', 'art');
+    git('commit', '-q', '-m', 'filtered');
     base = git('rev-parse', 'HEAD');
+  }
+
+  it('refuses a changed file whose filter keeps its contents elsewhere, and accepts an unchanged one', async () => {
+    // Like Git LFS: git stores a reference to the file, and a checkout follows it.
+    git('config', 'filter.example.clean', 'git hash-object -w --stdin');
+    git('config', 'filter.example.smudge', 'git cat-file blob "$(cat)"');
+    commitFiltered('filtered.txt', 'pixels\n');
     write('changed.txt', 'work\n');
     await save();
-    expect(fs.readFileSync(patch, 'utf-8')).not.toContain('art.psd');
+    expect(fs.readFileSync(patch, 'utf-8')).not.toContain('filtered.txt');
 
-    write('art.psd', 'new pixels\n');
+    write('filtered.txt', 'new pixels\n');
     const refused = await snapshotRefusal();
     expect(refused.code).toBe('would_be_incomplete');
-    expect(refused.message).toBe('Git\'s “pointer” filter keeps the contents of “art.psd” elsewhere, so the patch would hold only a reference to them. Use Commit & push instead.');
+    expect(refused.message).toBe('Git\'s “example” filter changes “filtered.txt” before git stores it, so the patch would not hold the file as it is on disk. '
+      + 'Save a copy elsewhere and discard the change here, or use Commit & push if what the filter stores is enough.');
+  });
+
+  it('knows an unchanged Git LFS file by its reference, without fetching it', async () => {
+    const reference = `version https://git-lfs.github.com/spec/v1\noid sha256:${createHash('sha256').update('pixels\n').digest('hex')}\nsize 7\n`;
+    const file = path.join(root, 'reference');
+    fs.writeFileSync(file, reference);
+    git('config', 'filter.example.clean', `cat "${file.replaceAll('\\', '/')}"`);
+    git('config', 'filter.example.smudge', 'false');
+    git('config', 'filter.example.required', 'true');
+    commitFiltered('filtered.txt', 'pixels\n');
+    write('changed.txt', 'work\n');
+    await save();
+    expect(fs.readFileSync(patch, 'utf-8')).not.toContain('filtered.txt');
+  });
+
+  it.each([false, true])('refuses when a filter drops the only change to a file (with another change next to it: %s)', async (another) => {
+    // Like a filter that strips the outputs from notebooks.
+    git('config', 'filter.example.clean', 'sed /output/d');
+    commitFiltered('filtered.txt', 'code\n');
+    expect(await snapshotWorktree(wt, base)).toBe(git('rev-parse', `${base}^{tree}`));
+    write('filtered.txt', 'code\noutput\n');
+    if (another) write('changed.txt', 'work\n');
+    const refused = await snapshotRefusal();
+    expect(refused.code).toBe('would_be_incomplete');
+    expect(refused.message).toContain('filter changes “filtered.txt” before git stores it');
+  });
+
+  it('refuses what a filter dropped before it was taken out of .gitattributes', async () => {
+    git('config', 'filter.example.clean', 'sed /output/d');
+    commitFiltered('filtered.txt', 'code\noutput\n');
+    // Older than the index, so git doesn't read the file again and calls it unchanged.
+    fs.utimesSync(path.join(wt, 'filtered.txt'), new Date('2026-01-01'), new Date('2026-01-01'));
+    write('.gitattributes', '*.txt filter=example\n');
+    git('add', '-A');
+    write('.gitattributes', '');
+    expect(git('status', '--short')).toBe('MM .gitattributes');
+    expect((await snapshotRefusal()).message).toContain('“filtered.txt”');
+  });
+
+  it('names a file whose filter fails', async () => {
+    git('config', 'filter.example.clean', 'sed /output/d');
+    git('config', 'filter.example.smudge', 'false');
+    git('config', 'filter.example.required', 'true');
+    commitFiltered('filtered.txt', 'code\noutput\n');
+    expect(await snapshotRefusal()).toEqual({
+      code: 'would_be_incomplete',
+      message: 'Git\'s “example” filter failed for “filtered.txt”, so the patch could miss a change to it. Make sure the filter works, then try again.',
+    });
+  });
+
+  it('accepts a filter that is named but not set up, whatever the line endings', async () => {
+    commitFiltered('*.txt', 'one\n');
+    git('config', 'core.autocrlf', 'true');
+    write('filtered.txt', 'one\r\n');
+    write('changed.txt', 'work\r\n');
+    await save();
+    expect(fs.readFileSync(path.join(applied(), 'changed.txt'), 'utf-8')).toBe('work\r\n');
+  });
+
+  it('names a settings file that cannot be read', async () => {
+    write('.mcp.json', '{ "mcpServers": broken');
+    expect(await snapshotRefusal()).toEqual({
+      code: 'would_be_incomplete',
+      message: 'Clubhouse can\'t tell its own entries in “.mcp.json” from yours, because the file or its last committed version is damaged or too large. Fix it or move it out of the worktree first.',
+    });
   });
 
   it('refuses when git fails', async () => {

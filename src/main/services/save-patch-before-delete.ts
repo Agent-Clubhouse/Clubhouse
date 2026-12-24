@@ -10,14 +10,16 @@
  */
 import { spawn } from 'child_process';
 import { createHash, randomUUID } from 'crypto';
-import { lstatSync, type BigIntStats } from 'fs';
+import { createReadStream, lstatSync, type BigIntStats } from 'fs';
 import * as fsp from 'fs/promises';
 import * as path from 'path';
 import { LEGACY_IGNORED_LIST_LIMITS as IGNORED_LIMITS, LEGACY_IGNORED_LIST_REFUSAL, type LegacyIgnoredSummary } from '../../shared/legacy-patch-export';
 import { renameWithRetry, syncRecoveryDirectory, tempPrefix } from '../util/atomic-file';
 import { isMissingFileError, orIfMissing } from '../util/missing-file';
 import {
+  GIT_TIMEOUT_MS,
   MAX_UNTRACKED_BYTES,
+  SessionConfigRefusal,
   git as checkpointGit,
   gitEnv,
   inspectCheckpointTree,
@@ -26,6 +28,7 @@ import {
   withTempIndex,
   type GitOptions,
 } from './agent-runtime/checkpoints';
+import { isSessionConfigPath } from './clubhouse-session-config';
 import { appLog } from './log-service';
 import { isWithin } from './managed-agents/worktree-paths';
 import { readOnlyRepositoryRoot } from './read-only-repository-changes';
@@ -147,6 +150,16 @@ function incomplete(file: string, why: (name: string) => string): SavePatchError
 }
 const isOwnRepository = (name: string) => `${name} is a git repository of its own, so the patch can't hold its files. Move it out of the worktree first.`;
 
+type TreeFiles = ReadonlyMap<string, { mode: string; oid: string }>;
+
+async function treeFiles(root: string, tree: string): Promise<TreeFiles> {
+  const rows = splitZ(await git(root, ['ls-tree', '-r', '-z', '--full-tree', tree]));
+  return new Map(rows.map((row) => {
+    const [, mode, oid, file] = /^(\d+) \w+ ([0-9a-f]+)\t([\s\S]+)$/.exec(row)!;
+    return [file, { mode, oid }];
+  }));
+}
+
 /**
  * The tree of everything in the worktree that git doesn't ignore. Refuses,
  * naming the first file, when the tree lacks something that isn't Clubhouse's.
@@ -158,6 +171,10 @@ export async function snapshotWorktree(root: string, base: string): Promise<stri
   try {
     snapshot = await inspectCheckpointTree(root, async (taken) => taken);
   } catch (error) {
+    if (error instanceof SessionConfigRefusal) {
+      throw incomplete(error.file, (name) =>
+        `Clubhouse can't tell its own entries in ${name} from yours, because the file or its last committed version is damaged or too large. Fix it or move it out of the worktree first.`);
+    }
     throw gitFailed(error);
   }
   const { tree, skipped, repos } = snapshot;
@@ -167,10 +184,8 @@ export async function snapshotWorktree(root: string, base: string): Promise<stri
   }
   if (repos.length > 0) throw incomplete(repos[0], isOwnRepository);
 
-  const saved = new Map<string, { mode: string; oid: string }>();
-  for (const row of splitZ(await git(root, ['ls-tree', '-r', '-z', '--full-tree', tree]))) {
-    const [, mode, oid, file] = /^(\d+) \w+ ([0-9a-f]+)\t([\s\S]+)$/.exec(row)!;
-    saved.set(file, { mode, oid });
+  const saved = await treeFiles(root, tree);
+  for (const [file, { mode }] of saved) {
     // For a repository inside this one the tree names only a commit. A submodule that isn't checked out has nothing to lose.
     if (mode === '160000' && (await orIfMissing(fsp.readdir(path.join(root, file)), [])).length > 0) throw incomplete(file, isOwnRepository);
   }
@@ -179,10 +194,8 @@ export async function snapshotWorktree(root: string, base: string): Promise<stri
   return tree;
 }
 
-type SavedFiles = ReadonlyMap<string, { mode: string; oid: string }>;
-
 /** Every file git tracks or could add is in the snapshot, or isn't on disk. */
-async function assertNothingLeftOut(root: string, saved: SavedFiles): Promise<void> {
+async function assertNothingLeftOut(root: string, saved: TreeFiles): Promise<void> {
   const typeOnDisk = async (file: string): Promise<'none' | 'folder' | 'file'> => {
     // git's bytes for this name weren't UTF-8, so it can't be looked up.
     if (file.includes('\ufffd')) return 'file';
@@ -214,21 +227,97 @@ async function assertNothingLeftOut(root: string, saved: SavedFiles): Promise<vo
   }
 }
 
-/**
- * A filter such as Git LFS keeps a file's contents elsewhere and gives git a
- * reference to them, which is all the patch would hold. Line endings are git's
- * to convert, so they don't count.
- */
-async function assertContentsHeld(root: string, base: string, tree: string, saved: SavedFiles): Promise<void> {
-  const changed = splitZ(await git(root, ['diff-tree', '-r', '-z', '--name-only', '--no-renames', base, tree]))
-    .filter((file) => saved.get(file)?.mode.startsWith('100'));
+/** The filter that the `.gitattributes` on disk name for each file or, given an index, those in that index. */
+async function filtersFor(root: string, files: string[], index?: { GIT_INDEX_FILE: string }): Promise<Map<string, string>> {
+  const args = ['check-attr', ...(index ? ['--cached'] : []), '-z', '--stdin', 'filter'];
+  const rows = (await git(root, args, { input: files.join('\0'), env: index })).split('\0');
+  const filters = new Map<string, string>();
   // Three entries for each file: its name, "filter" and the filter's name.
-  const filters = splitZ(await git(root, ['check-attr', '-z', '--stdin', 'filter'], { input: changed.join('\0') }));
-  for (let i = 0; i < filters.length; i += 3) {
-    const [file, , filter] = filters.slice(i, i + 3);
-    if (filter === 'unspecified' || filter === 'unset') continue;
-    if ((await git(root, ['hash-object', '--no-filters', '--', file])).trim() === saved.get(file)?.oid) continue;
-    throw incomplete(file, (name) => `Git's “${visible(filter)}” filter keeps the contents of ${name} elsewhere, so the patch would hold only a reference to them. Use Commit & push instead.`);
+  for (let i = 0; i + 2 < rows.length; i += 3) {
+    if (rows[i + 2] !== 'unspecified' && rows[i + 2] !== 'unset') filters.set(rows[i], rows[i + 2]);
+  }
+  return filters;
+}
+
+/** The filters with a command that changes what git stores. Git stores a file as it is when its filter is only named. */
+async function configuredFilters(root: string): Promise<Set<string>> {
+  const settings = splitZ(await git(root, ['config', '--list', '-z']));
+  return new Set(settings.flatMap((setting) => /^filter\.([^\n]*)\.(?:clean|process)\n./.exec(setting)?.[1] ?? []));
+}
+
+/** The git ids that a file's bytes on disk, or a Git LFS reference to them, would have, and a digest of the bytes. */
+async function idsOnDisk(full: string, algorithm: 'sha1' | 'sha256'): Promise<{ blob: string; lfsReference: string; digest: string }> {
+  const { size } = await fsp.lstat(full);
+  const blob = createHash(algorithm).update(`blob ${size}\0`);
+  const content = createHash('sha256');
+  for await (const chunk of createReadStream(full)) {
+    blob.update(chunk);
+    content.update(chunk);
+  }
+  const digest = content.digest('hex');
+  const reference = `version https://git-lfs.github.com/spec/v1\noid sha256:${digest}\nsize ${size}\n`;
+  return { blob: blob.digest('hex'), lfsReference: createHash(algorithm).update(`blob ${reference.length}\0${reference}`).digest('hex'), digest };
+}
+
+/** A digest of what a checkout of `tree` would put on disk for `file`, after its filter. */
+function checkoutDigest(root: string, tree: string, file: string): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const child = spawn('git', ['cat-file', '--filters', `${tree}:${file}`], {
+      cwd: root, env: gitEnv({ GIT_NO_REPLACE_OBJECTS: '1' }), stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true, timeout: GIT_TIMEOUT_MS,
+    });
+    const digest = createHash('sha256');
+    child.stdout.on('data', (chunk: Buffer) => digest.update(chunk));
+    child.once('error', (error) => reject(gitFailed(error)));
+    // Not left to 'close': after a timeout the filter's own process may keep the output open.
+    child.once('exit', (code) => { if (code !== 0) reject(gitFailed(new Error(`git cat-file ended with ${code}`))); });
+    child.once('close', () => resolve(digest.digest('hex')));
+  });
+}
+
+/**
+ * A filter can keep a file's contents elsewhere and give git a reference (Git
+ * LFS) or drop some of them (a notebook's outputs). Then git may even call a
+ * file unchanged that isn't, so every file with a filter is read, changed or
+ * not. A file git stores differently is fine only if the base has it already
+ * and checking it out gives the bytes on disk.
+ *
+ * Line endings are git's to convert, so they don't count. `ident` drops only
+ * the id git itself writes, and `working-tree-encoding` keeps the text or fails.
+ */
+async function assertContentsHeld(root: string, base: string, tree: string, saved: TreeFiles): Promise<void> {
+  // Session config is stored from its text, without a filter, and lacks Clubhouse's own entries on purpose.
+  const files = [...saved.keys()].filter((file) => saved.get(file)!.mode.startsWith('100') && !isSessionConfigPath(file));
+  const configured = await configuredFilters(root);
+  const filters = await filtersFor(root, files);
+  // A filter taken out of .gitattributes may have changed a file that git still calls unchanged.
+  const earlierFilters = new Map<string, string>();
+  for (const commit of [base, 'HEAD']) {
+    await withTempIndex(async (env) => {
+      await git(root, ['read-tree', commit], { env });
+      for (const [file, filter] of await filtersFor(root, files, env)) earlierFilters.set(file, filter);
+    });
+  }
+  const inBase = new Set([...(await treeFiles(root, base)).values()].map(({ oid }) => oid));
+  for (const file of files) {
+    const filter = filters.get(file) ?? earlierFilters.get(file);
+    if (filter === undefined) continue;
+    if (file.includes('\ufffd')) throw incomplete(file, (name) => `The name of ${name} isn't UTF-8, so the patch could miss a change to it.`);
+    const { oid } = saved.get(file)!;
+    // A sparse checkout leaves files off the disk.
+    const disk = await orIfMissing(idsOnDisk(path.join(root, file), oid.length === 64 ? 'sha256' : 'sha1'), null);
+    if (!disk || disk.blob === oid) continue;
+    if (!filters.has(file) || !configured.has(filter)) {
+      if ((await git(root, ['hash-object', '--', file])).trim() === oid) continue;
+    } else if (inBase.has(oid)) {
+      // An unchanged LFS file is known by its reference, without LFS having to fetch it.
+      if (disk.lfsReference === oid) continue;
+      const checkedOut = await checkoutDigest(root, tree, file).catch(() => {
+        throw incomplete(file, (name) => `Git's “${visible(filter)}” filter failed for ${name}, so the patch could miss a change to it. Make sure the filter works, then try again.`);
+      });
+      if (checkedOut === disk.digest) continue;
+    }
+    throw incomplete(file, (name) => `Git's “${visible(filter)}” filter changes ${name} before git stores it, so the patch would not hold the file as it is on disk. `
+      + 'Save a copy elsewhere and discard the change here, or use Commit & push if what the filter stores is enough.');
   }
 }
 

@@ -55,7 +55,7 @@ export const PENDING_REF_PREFIX = 'refs/clubhouse/pending';
 /** Untracked files larger than this aren't checkpointed, so a revert never touches them. */
 export const MAX_UNTRACKED_BYTES = 10 * 1024 * 1024;
 /** Upper bound for one git command, so a hung process can't block a repository's queue forever. */
-const GIT_TIMEOUT_MS = 120_000;
+export const GIT_TIMEOUT_MS = 120_000;
 const SKIPPED_PREFIX = 'Skipped-large: ';
 const SKIPPED_REPO_PREFIX = 'Skipped-repo: ';
 
@@ -103,17 +103,24 @@ function gitBuffer(cwd: string, args: string[], opts: GitOptions = {}): Promise<
   });
 }
 
+/** Session config that can't be told apart into Clubhouse's part and the user's. */
+export class SessionConfigRefusal extends Error {
+  constructor(readonly file: string, reason: string) {
+    super(`Refusing session config ${file}: ${reason}`);
+  }
+}
+
 function decodeStrictUtf8(raw: Buffer, rel: string): string {
   if (raw.byteLength > MAX_SESSION_CONFIG_BYTES) {
-    throw new Error(`Refusing session config ${rel}: exceeds size limit`);
+    throw new SessionConfigRefusal(rel, 'exceeds size limit');
   }
   if (raw.includes(0)) {
-    throw new Error(`Refusing session config ${rel}: binary content`);
+    throw new SessionConfigRefusal(rel, 'binary content');
   }
   try {
     return new TextDecoder('utf-8', { fatal: true }).decode(raw);
   } catch {
-    throw new Error(`Refusing session config ${rel}: invalid UTF-8`);
+    throw new SessionConfigRefusal(rel, 'invalid UTF-8');
   }
 }
 
@@ -131,7 +138,7 @@ async function headFileEntry(root: string, rel: string): Promise<{ mode: string;
   const match = /^(100644|100755) blob ([0-9a-f]{40,64})\s+(\d+)\t([\s\S]+)$/.exec(entry);
   if (!match) return null;
   if (Number(match[3]) > MAX_SESSION_CONFIG_BYTES) {
-    throw new Error(`Refusing session config ${rel}: HEAD blob exceeds size limit`);
+    throw new SessionConfigRefusal(rel, 'HEAD blob exceeds size limit');
   }
   const blob = await gitBuffer(root, ['cat-file', 'blob', match[2]]);
   const text = decodeStrictUtf8(blob, rel);
@@ -143,7 +150,7 @@ async function reconcileOmitWithHead(root: string, rel: string): Promise<Sanitiz
   if (!head) return { kind: 'remove', path: rel };
   const headFiltered = sanitizeSessionConfig(rel, head.text);
   if (headFiltered.kind === 'refuse') {
-    throw new Error(`Refusing session config ${rel}: HEAD ${headFiltered.reason}`);
+    throw new SessionConfigRefusal(rel, `HEAD ${headFiltered.reason}`);
   }
   if (headFiltered.kind === 'unchanged' && isEmptySessionConfigSkeleton(rel, head.text)) {
     return { kind: 'replace-oid', path: rel, mode: head.mode, oid: head.oid };
@@ -172,13 +179,13 @@ async function stageSessionConfigPaths(root: string, env: Record<string, string>
     }
     if (!st.isFile()) continue;
     if (st.size > MAX_SESSION_CONFIG_BYTES) {
-      throw new Error(`Refusing to checkpoint ${rel}: exceeds session config size limit`);
+      throw new SessionConfigRefusal(rel, 'exceeds session config size limit');
     }
     const raw = await fsp.readFile(full);
     const decoded = decodeStrictUtf8(raw, rel);
     const filtered = sanitizeSessionConfig(rel, decoded);
     if (filtered.kind === 'refuse') {
-      throw new Error(`Refusing to checkpoint ${rel}: ${filtered.reason}`);
+      throw new SessionConfigRefusal(rel, filtered.reason);
     }
     if (filtered.kind === 'omit') {
       ops.push(await reconcileOmitWithHead(root, rel));
@@ -239,13 +246,13 @@ async function sanitizeTree(root: string, commitOrTree: string): Promise<string>
     if (!match || !isSessionConfigPath(match[4])) continue;
     const rel = match[4];
     if (Number(match[3]) > MAX_SESSION_CONFIG_BYTES) {
-      throw new Error(`Refusing session config ${rel}: exceeds size limit`);
+      throw new SessionConfigRefusal(rel, 'exceeds size limit');
     }
     const raw = await gitBuffer(root, ['cat-file', 'blob', match[2]]);
     const decoded = decodeStrictUtf8(raw, rel);
     const filtered = sanitizeSessionConfig(rel, decoded);
     if (filtered.kind === 'refuse') {
-      throw new Error(`Refusing session config ${rel}: ${filtered.reason}`);
+      throw new SessionConfigRefusal(rel, filtered.reason);
     }
     if (filtered.kind === 'unchanged') continue;
     if (filtered.kind === 'omit') ops.push(await reconcileOmitWithHead(root, rel));

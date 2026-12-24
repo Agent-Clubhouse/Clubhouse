@@ -187,7 +187,7 @@ describe('worktree exports exclude app-managed session config', { timeout: 30_00
     // Unstage and corrupt .mcp.json -> fails closed.
     git('reset', '-q', 'HEAD', '--', '.mcp.json');
     write('.mcp.json', '{ "mcpServers": broken');
-    await expect(snapshotWorktree(repo, base)).rejects.toMatchObject({ code: 'git_failed' });
+    await expect(snapshotWorktree(repo, base)).rejects.toMatchObject({ code: 'would_be_incomplete', reason: expect.stringContaining('“.mcp.json”') });
   });
 
   it('reconciles handoff snapshots with HEAD, omits app-only files before bounds, and refuses malformed or oversized session config', async () => {
