@@ -6,11 +6,12 @@ import * as path from 'node:path';
 import * as os from 'node:os';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { generateDeletePatch } from './delete-patch-generator';
+import { generateLegacyNonignoredPatch } from './delete-patch-generator';
+import { captureLegacyIgnoredSource } from './legacy-ignored-source';
 import { prepareLegacyPlainPatch } from './legacy-plain-patch';
 const temp = vi.hoisted(() => ({ root: '' }));
 vi.mock('node:os', async original => { const actual = await original<typeof import('node:os')>(); return { ...actual, tmpdir: () => temp.root ? path.join(temp.root, 'scratch') : actual.tmpdir() }; });
-vi.mock('./delete-patch-generator', async original => { const actual = await original<typeof import('./delete-patch-generator')>(); return { ...actual, generateDeletePatch: vi.fn(actual.generateDeletePatch) }; });
+vi.mock('./delete-patch-generator', async original => { const actual = await original<typeof import('./delete-patch-generator')>(); return { ...actual, generateLegacyNonignoredPatch: vi.fn(actual.generateLegacyNonignoredPatch) }; });
 const exec = promisify(execFile), nativeIt = it.skipIf(process.platform === 'win32');
 let source: string, restored: string, base: string;
 async function git(root: string, ...args: string[]) {
@@ -30,9 +31,10 @@ beforeEach(async () => {
   base = (await git(source, 'rev-parse', 'HEAD')).toString().trim();
 });
 afterEach(async () => { if (temp.root) { const root = temp.root; temp.root = ''; await removeTestTempDir(root); } });
+const prepare = async (current: () => void = () => {}) => prepareLegacyPlainPatch(source, base, current, [], await captureLegacyIgnoredSource(source, () => {}));
 async function consume() {
   const index = await fs.readFile(path.join(source, '.git', 'index'));
-  const generated = await generateDeletePatch(source, () => {}, base);
+  const generated = await generateLegacyNonignoredPatch(source, () => {}, base, await captureLegacyIgnoredSource(source, () => {}));
   expect(await fs.readFile(path.join(source, '.git', 'index'))).toEqual(index);
   const chosen = path.join(temp.root, 'chosen.patch'); await fs.writeFile(chosen, generated.plainPatch.bytes);
   await git(temp.root, 'clone', '--no-hardlinks', '--no-checkout', source, restored);
@@ -66,7 +68,7 @@ nativeIt('a net plain patch cannot restore the distinct original staged bytes or
   expect(await git(restored, 'show', ':tracked')).not.toEqual(await git(source, 'show', ':tracked'));
   expect(await git(restored, 'rev-parse', 'HEAD')).not.toEqual(await git(source, 'rev-parse', 'HEAD'));
   expect(await fs.readFile(path.join(restored, 'tracked'))).toEqual(Buffer.from('working\n'));
-  const prepared = await prepareLegacyPlainPatch(source, base, () => {});
+  const prepared = await prepare();
   expect(prepared.bytes).toBeGreaterThan(0);
   const chosen = path.join(temp.root, 'actual-chosen.patch'), saved = await prepared.save(chosen); saved.assertBeforeEffectSync();
   const actual = path.join(temp.root, 'actual-plain-consumer');
@@ -77,7 +79,7 @@ nativeIt('saves staged and working content as one net plain patch without changi
   await fs.writeFile(path.join(source, 'tracked'), 'staged\n'); await git(source, 'add', 'tracked'); await fs.writeFile(path.join(source, 'tracked'), 'working\n');
   const before = await fs.readFile(path.join(source, '.git/index'));
   const chosen = path.join(temp.root, 'chosen.patch');
-  const prepared = await prepareLegacyPlainPatch(source, base, () => {}), saved = await prepared.save(chosen); saved.assertBeforeEffectSync();
+  const prepared = await prepare(), saved = await prepared.save(chosen); saved.assertBeforeEffectSync();
   expect(await fs.readFile(path.join(source, '.git/index'))).toEqual(before);
   await git(temp.root, 'clone', '--no-hardlinks', source, restored); await git(restored, 'apply', '--binary', chosen);
   expect(await fs.readFile(path.join(restored, 'tracked'), 'utf8')).toBe('working\n');
@@ -85,10 +87,10 @@ nativeIt('saves staged and working content as one net plain patch without changi
 });
 nativeIt('saves and verifies only the chosen plain output before authorizing an inert effect', async () => {
   await fs.writeFile(path.join(source, 'tracked'), 'working\n'); let active = true;
-  const prepared = await prepareLegacyPlainPatch(source, base, () => { if (!active) throw new Error('original authority retired'); });
+  const prepared = await prepare(() => { if (!active) throw new Error('original authority retired'); });
   const chosen = path.join(temp.root, 'chosen.patch'), saved = await prepared.save(chosen);
   saved.assertBeforeEffectSync();
-  const verified = await vi.mocked(generateDeletePatch).mock.results.at(-1)!.value;
+  const verified = await vi.mocked(generateLegacyNonignoredPatch).mock.results.at(-1)!.value;
   expect(await fs.readFile(chosen)).toEqual(verified.plainPatch.bytes);
   expect(await fs.readFile(chosen, 'utf8')).toContain('# Scope: working-file contents are preserved; commit history and staging are not preserved\n');
   expect(await fs.readFile(chosen, 'utf8')).not.toContain('companion JSON');
@@ -97,33 +99,23 @@ nativeIt('saves and verifies only the chosen plain output before authorizing an 
   active = false; expect(saved.assertBeforeEffectSync).toThrow('original authority retired');
   expect((await fs.stat(chosen)).size).toBe(prepared.bytes);
 });
-nativeIt('keeps the default paired-output header byte-identical and constructs the working-only header before its replay', async () => {
-  await fs.writeFile(path.join(source, 'tracked'), 'working\n');
-  const paired = await generateDeletePatch(source, () => {}, base), working = await generateDeletePatch(source, () => {}, base, 'working-only');
-  const pairedHeader = Buffer.from(`# Clubhouse patch: apply to ${base}\n# Scope: net raw working bytes; exact commits and staged state require the companion JSON.\n`);
-  const workingHeader = Buffer.from(`# Clubhouse patch: apply to ${base}\n# Scope: working-file contents are preserved; commit history and staging are not preserved\n`);
-  expect(paired.plainPatch.bytes.subarray(0, pairedHeader.length)).toEqual(pairedHeader);
-  expect(working.plainPatch.bytes.subarray(0, workingHeader.length)).toEqual(workingHeader);
-  expect(paired.plainPatch.bytes).toEqual(Buffer.concat([pairedHeader, working.plainPatch.bytes.subarray(workingHeader.length)]));
-  expect(working.roundTrip).toMatchObject({ head: paired.head, base });
-});
 nativeIt('refuses an empty net working patch even when staged-only state exists', async () => {
   await fs.writeFile(path.join(source, 'tracked'), 'staged\n'); await git(source, 'add', 'tracked'); await fs.writeFile(path.join(source, 'tracked'), 'base\n');
   const index = await fs.readFile(path.join(source, '.git/index'));
-  await expect(prepareLegacyPlainPatch(source, base, () => {})).rejects.toThrow('patch_no_net_working_patch');
+  await expect(prepare()).rejects.toThrow('patch_no_net_working_patch');
   expect(await fs.readFile(path.join(source, '.git/index'))).toEqual(index);
   await expect(fs.stat(path.join(temp.root, 'chosen.patch'))).rejects.toMatchObject({ code: 'ENOENT' });
 });
 nativeIt('refuses an unsupported symlink instead of omitting it from the chosen patch', async () => {
   await fs.writeFile(path.join(source, 'tracked'), 'working\n'); await fs.symlink('tracked', path.join(source, 'unsupported-link'));
   const index = await fs.readFile(path.join(source, '.git/index'));
-  await expect(prepareLegacyPlainPatch(source, base, () => {})).rejects.toThrow();
+  await expect(prepare()).rejects.toThrow();
   expect(await fs.readFile(path.join(source, '.git/index'))).toEqual(index);
   await expect(fs.stat(path.join(temp.root, 'chosen.patch'))).rejects.toMatchObject({ code: 'ENOENT' });
 });
 nativeIt.each(['source', 'destination', 'invalid-parent', 'in-source', 'retired'] as const)('refuses %s drift/failure without consuming the saved output or source', async kind => {
   await fs.writeFile(path.join(source, 'tracked'), 'working\n'); let active = true;
-  const prepared = await prepareLegacyPlainPatch(source, base, () => { if (!active) throw new Error('original authority retired'); });
+  const prepared = await prepare(() => { if (!active) throw new Error('original authority retired'); });
   const chosen = path.join(temp.root, 'chosen.patch');
   if (kind === 'invalid-parent') { await expect(prepared.save(path.join(temp.root, 'missing', 'chosen.patch'))).rejects.toThrow(); return; }
   if (kind === 'in-source') { await expect(prepared.save(path.join(source, 'chosen.patch'))).rejects.toThrow('legacy_patch_destination_inside_source'); return; }

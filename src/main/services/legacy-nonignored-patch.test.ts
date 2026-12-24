@@ -7,7 +7,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { captureLegacyIgnoredSource } from './legacy-ignored-source';
-import { generateLegacyNonignoredPatch, generateDeletePatch } from './delete-patch-generator';
+import { generateLegacyNonignoredPatch } from './delete-patch-generator';
 import { prepareLegacyPlainPatch } from './legacy-plain-patch';
 const execute = promisify(execFile), nativeIt = it.skipIf(process.platform === 'win32');
 let temporary: string, root: string, base: string;
@@ -50,10 +50,8 @@ nativeIt.each([false, true])('ordinary Git reconstructs every nonignored file wi
   const restored = path.join(temporary, 'restored'); await git(temporary, 'clone', '--no-hardlinks', '--no-checkout', root, restored); await git(restored, 'checkout', '--detach', base); await git(restored, 'apply', '--binary', chosen);
   expect(await inventory(restored, ignored.excludes)).toEqual(await inventory(root, ignored.excludes)); expect(await fs.readFile(path.join(root, '.git/index'))).toEqual(index);
 });
-nativeIt('refuses .gitignore drift after preparation and keeps the paired-output default unchanged', async () => {
+nativeIt('refuses .gitignore drift after preparation', async () => {
   await fs.writeFile(path.join(root, 'tracked'), 'working\n');
-  const paired = await generateDeletePatch(root, () => {}, base), defaultHeader = Buffer.from(`# Clubhouse patch: apply to ${base}\n# Scope: net raw working bytes; exact commits and staged state require the companion JSON.\n`);
-  expect(paired.plainPatch.bytes.subarray(0, defaultHeader.length)).toEqual(defaultHeader);
   const ignored = await captureLegacyIgnoredSource(root, () => {}), generated = await generateLegacyNonignoredPatch(root, () => {}, base, ignored);
   await fs.writeFile(path.join(root, '.gitignore'), 'new-ignore\n'); expect(generated.assertCurrentSync).toThrow();
 });

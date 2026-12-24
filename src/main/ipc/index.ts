@@ -44,9 +44,7 @@ import { logFailure } from '../services/log-failure';
 import { runStartupRetention } from '../telemetry/local-control';
 import { registerDefaultBroadcastPolicies } from '../util/ipc-broadcast-policies';
 import { registerAnnexStatusHandlers } from './annex-status-handlers';
-import { registerDeletePatchHandlers } from './delete-patch-handlers';
 import { registerHandoffPolicyHandlers } from './handoff-policy-handlers';
-import { registerDeletePatchControllerHandlers } from './delete-patch-controller-handlers';
 import { registerLegacyPatchPreviewHandlers } from './legacy-patch-preview-handlers';
 
 export function registerAllHandlers(): void {
@@ -88,8 +86,6 @@ export function registerAllHandlers(): void {
   registerAgentArtifactHandlers();
   registerGitHandlers();
   registerAgentHandlers();
-  registerDeletePatchHandlers();
-  registerDeletePatchControllerHandlers();
   registerLegacyPatchPreviewHandlers();
   registerChatHandlers();
   registerAgentSettingsHandlers();

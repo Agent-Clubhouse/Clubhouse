@@ -1,26 +1,12 @@
-/** Opt-in native adapter; final original-target checks run at the actual effect call. */
+/** The git writes of a delete that saves a patch first: the caller's last checks run right before each one. */
 import { execFile } from 'node:child_process';
-import * as fs from 'node:fs/promises';
 import * as os from 'node:os';
 import { cleanInheritedEnv, cleanSpawnEnv } from '../util/shell';
 import { stepUnderFlow } from '../telemetry/workspace';
-import { assertDeleteReview, noteDeleteReviewEffect } from './delete-review-guard';
-import type { PatchRemovalEffects } from './delete-patch-removal';
+import { noteDeleteReviewEffect } from './delete-review-guard';
 
-export function patchRemovalEffects(hasGit: boolean): PatchRemovalEffects {
-  return {
-    exists: async target => {
-      try { await fs.lstat(target.path); return true; }
-      catch (error) { if (['ENOENT', 'ENOTDIR'].includes((error as NodeJS.ErrnoException).code ?? '')) return false; throw error; }
-    },
-    ...(hasGit && { gitRemove: (target, beforeEffect) => stepUnderFlow('clubhouse.git.worktree_remove', () => runPatchGit(target.projectPath, ['worktree', 'remove', '--force', '--', target.path], beforeEffect)) }),
-    removeFolder: async (target, beforeEffect) => {
-      await assertDeleteReview(target.projectPath, target.agentId);
-      noteDeleteReviewEffect();
-      beforeEffect();
-      await fs.rm(target.path, { recursive: true, force: true });
-    },
-  };
+export function removePatchWorktree(target: Readonly<{ projectPath: string; path: string }>, beforeEffect: () => void): Promise<void> {
+  return stepUnderFlow('clubhouse.git.worktree_remove', () => runPatchGit(target.projectPath, ['worktree', 'remove', '--force', '--', target.path], beforeEffect));
 }
 
 /** Used only by the opt-in local #2226 branch disposition, after its recorded-tip check. */

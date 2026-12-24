@@ -1,8 +1,8 @@
 import { subscribe as subscribeRemoteAgentEvents, type RemoteAgentFeedEvent } from './remote-agent-event-feed';
 import { canonicalHash } from './asset-catalog/canonical-hash';
 import { createHash } from 'node:crypto';
-import { DESKTOP_HUMAN_ANSWER_COMMANDS, DESKTOP_REVIEWED_MUTATION_COMMANDS } from '../../shared/desktop-mobile-commands';
-import { copySavedPairing, freshSavedPairing, savedPairingIncarnation } from './annex-pairing-incarnation';
+import { DESKTOP_HUMAN_ANSWER_COMMANDS } from '../../shared/desktop-mobile-commands';
+import { freshSavedPairing, savedPairingIncarnation } from './annex-pairing-incarnation';
 import { MOBILE_COMMAND_TYPES } from '../../shared/mobile-control';
 import { localAnnexClientInfo } from './annex-client-info';
 import { serializeAnnexClientHeader } from '../../shared/annex-client-info';
@@ -1554,50 +1554,6 @@ describe('annex-client', () => {
     });
 
     describe('reverse Details admission', () => {
-      describe('pinned delete-patch original lifetime', () => {
-        const capability = { epoch: 'patch-epoch', controlAvailable: true, commands: ['agent.deleteWithPatch'],
-          deleteSavePatch: { version: 1, feature: 'delete-save-patch', reviewPath: '/api/v1/delete-with-patch/reviews', outcomePath: '/api/v1/delete-with-patch/operations', submitPath: '/api/v1/delete-with-patch/commands?receiptVersion=1', command: 'agent.deleteWithPatch' } };
-        it('allows bounded encoded artifact GETs while ordinary JSON retains its 512 KiB cap', async () => {
-          const raw = Buffer.alloc(4 * 1024 * 1024, 37);
-          const reference = { id: '22222222-2222-4222-8222-222222222222', bytes: raw.length, sha256: 'a'.repeat(64), expiresAt: Date.now() + 60000 };
-          vi.mocked(annexControl.request).mockResolvedValueOnce({ status: 200, headers: {}, body: Buffer.from(JSON.stringify({ version: 1, state: 'available', artifact: reference, data: raw.toString('base64'), offset: 0, eof: true })) });
-          const original = annexClient.captureDeletePatchControllerClient(fingerprint, () => {});
-          expect((await original.client.readArtifact(reference, 0, raw.length)).data).toBe(raw.toString('base64'));
-          expect(annexControl.request).toHaveBeenLastCalledWith(fingerprint, expect.objectContaining({ method: 'GET', path: `/api/v1/delete-patch-artifacts/${reference.id}?offset=0&length=${raw.length}` }), expect.objectContaining({ maxResponseBytes: 4 * Math.ceil(raw.length / 3) + 4096 }));
-          vi.mocked(annexControl.request).mockResolvedValueOnce({ status: 200, headers: {}, body: Buffer.from(JSON.stringify(capability)) });
-          await original.client.support();
-          expect(annexControl.request).toHaveBeenLastCalledWith(fingerprint, expect.anything(), expect.objectContaining({ maxResponseBytes: 512 * 1024 }));
-        });
-        it('uses only the selected pinned direct endpoint and withholds late output after the original human retires', async () => {
-          annexClient._addConnectedSatelliteForTesting(fingerprint); let humanLive = true;
-          const original = annexClient.captureDeletePatchControllerClient(fingerprint, () => { if (!humanLive) throw new Error('retired'); });
-          const requests: Array<{ url: string; options: https.RequestOptions }> = [];
-          vi.mocked(https.request).mockImplementation(((url: string, options: https.RequestOptions, callback: (res: unknown) => void) => {
-            requests.push({ url, options }); return Object.assign(new EventEmitter(), { setTimeout: vi.fn(), destroy: vi.fn(),
-              end: () => { const response = Object.assign(new EventEmitter(), { statusCode: 200, headers: {} }); callback(response); response.emit('data', Buffer.from(JSON.stringify(capability))); response.emit('end'); } });
-          }) as never);
-          expect(await original.client.support()).toEqual({ epoch: 'patch-epoch' }); expect(requests).toHaveLength(1); expect(requests[0]).toMatchObject({ options: { pinned: true, method: 'GET' } });
-          expect(requests[0].url).toContain('/api/v1/mobile/capabilities'); humanLive = false;
-          await expect(original.client.support()).rejects.toThrow('original_host_retired'); expect(requests).toHaveLength(1); expect(annexControl.request).not.toHaveBeenCalled();
-        });
-        it.each(['saved-repair', 'session-replacement', 'link-epoch'] as const)('rejects late reverse bytes after %s and admits no automatic retry', async kind => {
-          if (kind === 'saved-repair') peer = freshSavedPairing(peer);
-          const original = annexClient.captureDeletePatchControllerClient(fingerprint, () => {});
-          vi.mocked(annexControl.request).mockImplementationOnce(async () => {
-            if (kind === 'link-epoch') epoch++; else peer = kind === 'saved-repair' ? freshSavedPairing(peer) : { ...peer };
-            return { status: 200, headers: {}, body: Buffer.from(JSON.stringify(capability)) };
-          });
-          await expect(original.client.support()).rejects.toThrow(); await expect(original.client.support()).rejects.toThrow();
-          expect(annexControl.request).toHaveBeenCalledOnce(); expect(https.request).not.toHaveBeenCalled();
-        });
-        it('keeps cosmetic saved copies current but never resurrects an old capture after equal-scalar re-PIN', async () => {
-          peer = freshSavedPairing(peer); const original = annexClient.captureDeletePatchControllerClient(fingerprint, () => {});
-          peer = copySavedPairing(peer, { ...peer, alias: 'Cosmetic', lastSeen: 'later' }); original.client.assertCurrent();
-          const first = original.pairing; peer = freshSavedPairing(peer); expect(original.client.assertCurrent.bind(original.client)).toThrow('retired');
-          const replacement = annexClient.captureDeletePatchControllerClient(fingerprint, () => {}); expect(replacement.pairing).not.toBe(first); replacement.client.assertCurrent();
-          expect(annexControl.request).not.toHaveBeenCalled(); expect(https.request).not.toHaveBeenCalled();
-        });
-      });
       describe('pinned human artifact transport', () => {
         const offers = '/api/v1/network/handoffs/artifacts/offers', transfer = '/api/v1/network/handoffs/artifacts/transfer';
         it('posts only to the two exact selected pinned direct endpoints', async () => {
@@ -9524,7 +9480,7 @@ describe('annex-client', () => {
     });
 
     it.each(MOBILE_COMMAND_TYPES)('forwards the existing phone command %s and retains host rejection', async (type) => {
-      if (DESKTOP_HUMAN_ANSWER_COMMANDS.has(type) || DESKTOP_REVIEWED_MUTATION_COMMANDS.has(type)) {
+      if (DESKTOP_HUMAN_ANSWER_COMMANDS.has(type)) {
         await expect(annexClient.sendChatCommand(FP, { type })).rejects.toThrow('Unsupported remote command');
         expect(requests).toHaveLength(0);
         return;
@@ -9537,13 +9493,6 @@ describe('annex-client', () => {
       expect(new URL(requests[1].url).search).toBe(type === 'agent.restart' || type === 'dispatcher.restart' ? '?receiptVersion=1' : '');
       answers.push({ status: 403, body: { status: 'rejected', error: { code: 'authorization_revoked', message: 'No longer permitted' } } });
       expect(await annexClient.sendChatCommand(FP, { type })).toMatchObject({ status: 'rejected', error: { message: 'No longer permitted' } });
-    });
-
-    it('refuses a literal well-formed reviewed deleteWithPatch on generic sendChatCommand with zero requests', async () => {
-      const reverse = vi.spyOn(annexControl, 'request');
-      await expect(annexClient.sendChatCommand(FP, { version: 1, type: 'agent.deleteWithPatch', epoch: 'original-host-epoch', commandId: 'original-intent',
-        projectId: 'registered-project', agentId: 'registered-agent', helpers: 'dispose', force: true, reviewId: 'host-issued-review', reviewedDigest: 'a'.repeat(64) })).rejects.toThrow('Unsupported remote command');
-      expect(requests).toEqual([]); expect(reverse).not.toHaveBeenCalled();
     });
 
     it.each(['chat.permission', 'chat.question'])('routes a human %s answer through its dedicated path preserving fields', async (type) => {
