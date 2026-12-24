@@ -7,7 +7,6 @@ const context = vi.hoisted(() => ({ root: '' }));
 vi.mock('./base-dir', () => ({ getBaseDirPath: () => context.root }));
 vi.mock('./log-service', () => ({ appLog: vi.fn() }));
 vi.mock('./plugin-storage', () => ({ getGlobalPluginDataDir: () => path.join(context.root, 'plugins') }));
-vi.mock('./badge-settings', () => ({ getSettings: () => ({}), saveSettings: vi.fn() }));
 vi.mock('./sound-service', () => ({ getSettings: () => ({}), saveSettings: vi.fn() }));
 vi.mock('./finished-quick-agents-store', () => ({ moveFinishedQuickAgents: vi.fn() }));
 vi.mock('./agent-config', () => ({ projectKey: async (p: string) => p, agentConfigGeneration: () => 0,

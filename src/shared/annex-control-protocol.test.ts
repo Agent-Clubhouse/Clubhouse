@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import { CONTROL_FEATURES, decodeControlBody, encodeControlBody, parseControlMessage } from './annex-control-protocol';
+import {
+  ANNEX_CONTRACT_MIN_VERSION, ANNEX_CONTRACT_RANGE, ANNEX_CONTRACT_VERSION, CONTROL_FEATURES,
+  decodeControlBody, encodeControlBody, negotiateAnnexContractVersion, parseAnnexContractRange, parseControlMessage,
+} from './annex-control-protocol';
 
 describe('Annex control protocol (#3613 P3)', () => {
   it('parses each message type exactly', () => {
@@ -133,5 +136,41 @@ describe('unified Annex contract range on control hello (#5475)', () => {
   it('rejects a non-JSON NaN literal before checking the hello shape', () => {
     const text = '{"v":1,"type":"hello","features":["request"],"contractRange":{"min":NaN,"max":1}}';
     expect(parseControlMessage(text)).toEqual({ ok: false, reason: 'json', detail: 'not JSON' });
+  });
+});
+
+describe('one Annex contract range (#4012)', () => {
+  it('starts at contract 1 without changing transport protocol versions', () => {
+    expect(ANNEX_CONTRACT_VERSION).toBe(1);
+    expect(ANNEX_CONTRACT_MIN_VERSION).toBe(1);
+    expect(ANNEX_CONTRACT_RANGE).toEqual({ min: 1, max: 1 });
+  });
+  it.each([
+    [{ min: 1, max: 1 }, { min: 1, max: 1 }, 1],
+    [{ min: 1, max: 2 }, { min: 1, max: 1 }, 1],
+    [{ min: 1, max: 1 }, { min: 1, max: 2 }, 1],
+    [{ min: 2, max: 3 }, { min: 1, max: 2 }, 2],
+    [{ min: 1, max: 2 }, { min: 2, max: 3 }, 2],
+    [{ min: 1, max: 6 }, { min: 3, max: 8 }, 6],
+    [{ min: 1, max: 1 }, { min: 3, max: 3 }, null],
+    [{ min: 3, max: 3 }, { min: 1, max: 1 }, null],
+  ] as const)('negotiates %j with %j as %s', (local, remote, expected) => {
+    expect(negotiateAnnexContractVersion(local, remote)).toBe(expected);
+  });
+  it('falls back to feature/probe negotiation for a legacy peer', () => {
+    expect(negotiateAnnexContractVersion(ANNEX_CONTRACT_RANGE, undefined)).toBeNull();
+  });
+  it.each([undefined, null, [], '1', {}, { min: 0, max: 1 }, { min: 1.5, max: 2 }, { min: 1, max: 2.5 }, { min: 2, max: 1 }, { min: 1, max: 10001 }, { min: '1', max: 1 }].map(raw => ({ raw })))('rejects invalid range $raw', ({ raw }) => {
+    expect(parseAnnexContractRange(raw)).toBeNull();
+  });
+  it('accepts the full bounded range', () => {
+    expect(parseAnnexContractRange({ min: 1, max: 10000 })).toEqual({ min: 1, max: 10000 });
+  });
+  it.each([
+    { min: 1, max: 1, future: true },
+    { min: Number.NaN, max: 1 },
+    { min: 1, max: Number.POSITIVE_INFINITY },
+  ])('rejects extra keys and non-finite bounds %j', raw => {
+    expect(parseAnnexContractRange(raw)).toBeNull();
   });
 });

@@ -11,7 +11,7 @@
 import type { OrchestratorId } from './types';
 import type { OrchestrationPolicyConfig } from './orchestration-policy';
 import type { BuiltinProviderId } from './providers/descriptors';
-import type { MANAGED_HOOK_CAPABILITIES, ManagedHookStatus } from './managed-hook-types';
+import type { ManagedHookStatus } from './managed-hook-types';
 
 /** A single admission identity, computed by main from the complete canonical plan. */
 export interface ExecutionPlanDigest { version: 1; algorithm: 'sha256'; sha256: string }
@@ -159,7 +159,6 @@ export interface ManagedPluginRemoteCapability {
   metadataRead: 'available';
   mutation: 'unavailable';
   executionReview: 'unavailable';
-  hookGovernance?: typeof MANAGED_HOOK_CAPABILITIES;
   implicitMutationFallback: false;
 }
 
@@ -257,24 +256,6 @@ export interface ManagedPluginProjectionSummary {
     reason: ManagedPluginProjectionReasonCode;
     message: string;
   }>;
-}
-
-/** Redacted host-only review projection. No command, URL, environment value, slot or approval handle. */
-export interface ManagedPluginMcpGovernanceStatus {
-  pluginId: string;
-  constituentKey: string;
-  digest: string;
-  proposalDigest: string | null;
-  recordId: string | null;
-  state: 'unapproved' | 'proposed' | 'review_required' | 'retired';
-  review: 'not_requested' | 'route_unavailable' | 'stale' | 'revoked';
-  enabled: boolean;
-  excluded: boolean;
-  route: 'installation_route_disabled';
-  verification: 'unavailable';
-  admission: 'blocked';
-  consent: 'needs_you';
-  routeContractVersion: number;
 }
 
 /** One projection contract for configuration, activation, library and move evidence. */
@@ -540,60 +521,6 @@ export interface ManagedTemplatePushTarget {
   note?: string;
 }
 
-/** What an agent used before Clubhouse switched it to managed on its own (D59). */
-export type ManagedMigrationFrom = 'clubhouse-mode' | 'persona';
-
-/**
- * Kept on the agent once Clubhouse has switched it to managed on its own
- * (D59). It stays after the notice is dismissed, so the agent is never
- * switched automatically again, for example after Stop managing.
- */
-export interface ManagedMigration {
-  /** When it was switched (ISO time). */
-  at: string;
-  from: ManagedMigrationFrom;
-  /** Where its earlier instructions file is kept, shortened to start at `~` when under the home folder. */
-  backup: string;
-  /** The person dismissed the notice. */
-  dismissed?: true;
-}
-
-/** The last automatic switch to managed failed (D59). Cleared by any switch. */
-export interface ManagedMigrationFailure {
-  at: string;
-  /** An error code only, as the log has it. */
-  code: string;
-  /** The reason, in words, for the switch offer. */
-  message: string;
-}
-
-/**
- * A block in an agent's setup that repeats a built-in persona's whole text
- * (#3579), left by the retired Save to Clubhouse loop. Offered for removal,
- * never removed on its own.
- */
-export interface ManagedPersonaCopies {
-  blockId: string;
-  blockName: string;
-  /** The block revision this was read from: removal is refused when the block changed since. */
-  revision: number;
-  /** Each persona repeated in it, with how many copies it has and whether removal keeps one. */
-  personas: Array<{ name: string; copies: number; keep: 'one' | 'none' }>;
-  /** Copies removal takes out. */
-  removed: number;
-  /** Bytes (UTF-8) the block gets smaller by. */
-  bytesSaved: number;
-}
-
-/** A removal of duplicate persona copies, saved as a new revision. `fromRevision` holds the text before, for Undo. */
-export interface ManagedPersonaCopiesRemoval {
-  blockId: string;
-  fromRevision: number;
-  revision: number;
-  removed: number;
-  bytesSaved: number;
-}
-
 /** What a running managed agent is waiting on. */
 export interface ManagedAgentStatus {
   managed: boolean;
@@ -611,10 +538,6 @@ export interface ManagedAgentStatus {
   cliChanged: boolean;
   /** Set when this session's setup couldn't be written: the reason. The session runs on whatever files were there. */
   deliveryFailed?: string;
-  /** A managed agent Clubhouse switched on its own, until the notice is dismissed (D59). */
-  migrated?: { from: ManagedMigrationFrom; backup: string };
-  /** An unmanaged agent whose automatic switch failed: the reason (D59). */
-  migrationFailed?: string;
   /**
    * A running agent's MCP servers that can't start because variables they
    * need aren't set in the environment its session started with. Names only,

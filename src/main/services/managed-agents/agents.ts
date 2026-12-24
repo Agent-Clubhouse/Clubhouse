@@ -12,10 +12,9 @@ import { accessForNewAgent, getDefaultAccess, getPermissionMode } from '../free-
 import * as fsp from 'fs/promises';
 import * as path from 'path';
 import * as agentConfig from '../agent-config';
-import { carryPersonaOrchestration, setOrchestrationPolicy } from '../orchestration-policy';
+import { setOrchestrationPolicy } from '../orchestration-policy';
 import { resolveOrchestrator } from '../agent-system';
 import { contextWindowCheck } from '../context-window';
-import { legacyClubhouseModeEnabled, materializedDefaults, materializedInstructions, type MaterializedDefaults } from './legacy-migration';
 import type { DurableAgentConfig } from '../../../shared/types';
 import { MANAGED_WILDCARDS } from '../../../shared/wildcard-replacer';
 import { antigravityInstructionsTooLargeMessage, evaluateAntigravityInstructionsBudget } from './antigravity-instructions';
@@ -27,7 +26,7 @@ import type {
   ManagedSkillContent,
   ManagedTemplateSettings,
 } from '../../../shared/managed-agents-types';
-import type { ValidationIssue } from '../../../shared/asset-catalog-types';
+import type { McpAssetPayload, ValidationIssue } from '../../../shared/asset-catalog-types';
 import type { OrchestratorProvider } from '../../orchestrators/types';
 import { readLocalMcpJson } from '../agent-settings-service';
 import { adoptNativeMcpServer, MAX_SKILL_BUNDLE_BYTES, MAX_SKILL_FILES, validatePayload } from '../asset-catalog/validation';
@@ -312,20 +311,15 @@ async function createPlainAgent(projectPath: string, input: CreateManagedAgentIn
 
 // ── Switching an existing agent to managed ─────────────────────────────
 
-type PartSource = 'folder' | 'project';
-
 interface ConvertPlan {
-  /** What the block holds: the instructions file, or for a Clubhouse Mode agent what Clubhouse Mode would write. Empty when there is none. */
+  /** The instructions file in the agent's folder: what the block holds and the backup keeps. Empty when there is none. */
   instructions: string;
-  /** The instructions file in the agent's folder as it is now, for the backup. */
-  onDisk: string;
   /** Whether the instructions become a block. False when there are none, or the catalog would refuse them. */
   keepInstructions: boolean;
   /** The block the instructions become. */
   blockName: string;
-  /** `from` is `project` for a project default Clubhouse Mode would deliver, else the agent's folder. */
-  skills: Array<{ folder: string; from: PartSource; content: ManagedSkillContent }>;
-  mcps: Array<{ serverKey: string; from: PartSource; content: ManagedMcpContent }>;
+  skills: Array<{ folder: string; content: ManagedSkillContent }>;
+  mcps: Array<{ serverKey: string; content: ManagedMcpContent }>;
   notes: string[];
 }
 
@@ -395,11 +389,6 @@ async function readInstructionsOf(provider: OrchestratorProvider, worktreePath: 
   }
 }
 
-/** Whether the agent used Clubhouse Mode, which wrote its files at each wake until it was retired (#2901). */
-function usesClubhouseMode(projectPath: string, agent: DurableAgentConfig): boolean {
-  return !agent.managed && !agent.clubhouseModeOverride && legacyClubhouseModeEnabled(projectPath);
-}
-
 /** The wildcards a managed start fills in; any other `@@` token stays as written (#2901, #2902). */
 const FILLED_WILDCARDS = new Set<string>(MANAGED_WILDCARDS);
 
@@ -410,27 +399,10 @@ export function leftoverWildcards(text: string): string[] {
   return [...found];
 }
 
-/**
- * The instructions the block keeps. For a Clubhouse Mode agent, what Clubhouse
- * Mode would write at its next wake, wildcards and @@If resolved, so one that
- * never woke doesn't bring over the raw project template. Else the file.
- */
-async function instructionsToKeep(projectPath: string, agent: DurableAgentConfig, onDisk: string): Promise<string> {
-  if (!usesClubhouseMode(projectPath, agent)) return onDisk;
-  try {
-    return (await materializedInstructions(projectPath, agent)) ?? onDisk;
-  } catch (err) {
-    // telemetry-exempt: falls back to the file in its folder, and the preview lists any wildcards left in it.
-    appLog('core:managed', 'warn', 'Could not resolve the Clubhouse Mode instructions for the switch to managed', { meta: { agentId: agent.id, error: errorText(err) } });
-    return onDisk;
-  }
-}
-
 async function planConvert(projectPath: string, agent: DurableAgentConfig, worktreePath: string, provider: OrchestratorProvider): Promise<ConvertPlan> {
   const conv = provider.conventions;
   const notes: string[] = [];
-  const onDisk = await readInstructionsOf(provider, worktreePath);
-  const instructions = await instructionsToKeep(projectPath, agent, onDisk);
+  const instructions = await readInstructionsOf(provider, worktreePath);
   // Antigravity (#3793): MCP servers stay merged in `.agents/mcp_config.json`, while managed AGENTS.md is owned outright by Clubhouse (#5893).
   const antigravity = providerDescriptor(provider.id)?.managedMcpMergeModel === 'shared_user_file';
   // The same checks createPart runs, so the preview and Keep agree.
@@ -447,14 +419,11 @@ async function planConvert(projectPath: string, agent: DurableAgentConfig, workt
     notes.push(`Its instructions still have ${joinNames(leftover)}, which a managed agent doesn't fill in. Edit the block after the switch.`);
   }
 
-  // What Clubhouse Mode would deliver at the next wake, merged with the folder's own; the folder's copy wins.
-  const fromMode = await defaultsToKeep(projectPath, agent);
-
   const skills: ConvertPlan['skills'] = [];
-  const addSkill = async (folder: string, files: ManagedSkillContent['files'], from: PartSource) => {
+  const addSkill = async (folder: string, files: ManagedSkillContent['files']) => {
     const checked = validatePayload('skill', { skillName: folder, files });
     if (checked.ok === false) { notes.push(`The ${folder} skill isn't brought over because ${refusal(checked.issues)}.`); return; }
-    skills.push({ folder, from, content: { kind: 'skill', skillName: checked.payload.skillName, files: checked.payload.files.map((f) => ({ ...f })) } });
+    skills.push({ folder, content: { kind: 'skill', skillName: checked.payload.skillName, files: checked.payload.files.map((f) => ({ ...f })) } });
   };
   // The skills folder, then any the CLI used before (Codex's .codex/skills); the current one wins a clash.
   const found = new Map<string, string>();
@@ -467,48 +436,20 @@ async function planConvert(projectPath: string, agent: DurableAgentConfig, workt
     } catch { /* telemetry-exempt: no skills folder there, so no skills to bring over from it */ }
   }
   const folders = [...found.keys()].sort((a, b) => a.localeCompare(b));
-  const inFolder = new Map<string, ManagedSkillContent['files'] | null>();
   for (const folder of folders) {
     const read = await readSkillFolder(found.get(folder)!);
-    inFolder.set(folder, 'problem' in read ? null : read.files);
     if ('problem' in read) { notes.push(`The ${folder} skill isn't brought over because ${read.problem}.`); continue; }
-    await addSkill(folder, read.files, 'folder');
-  }
-  for (const source of fromMode?.skills ?? []) {
-    if (source.name.startsWith('.')) continue;
-    const read = await readSkillFolder(source.path);
-    // As Clubhouse Mode copies them: wildcards resolved in text files.
-    const files = 'problem' in read ? null : read.files.map((f) => (f.encoding ? f : { ...f, content: fromMode!.resolveText(f.content) }));
-    if (inFolder.has(source.name)) {
-      const own = inFolder.get(source.name);
-      if (!own || !files || !sameSkillFiles(own, files)) notes.push(`The ${source.name} skill in its folder is kept over the project's default of the same name.`);
-      continue;
-    }
-    if (!files) { notes.push(`The ${source.name} skill isn't brought over because ${(read as { problem: string }).problem}.`); continue; }
-    await addSkill(source.name, files, 'project');
+    await addSkill(folder, read.files);
   }
 
   const mcps: ConvertPlan['mcps'] = [];
-  const addMcp = (serverKey: string, rawDef: unknown, from: PartSource) => {
+  const addMcp = (serverKey: string, rawDef: unknown) => {
     // Managed MCP parts keep env names only (D46): literal values are dropped here, and said so.
     const { def, dropped } = envAsNames(rawDef);
     if (dropped.length > 0) notes.push(`${serverKey}: values for ${dropped.join(', ')} aren't kept. Set them in your environment.`);
     const adopted = adoptNativeMcpServer(serverKey, def);
     if (adopted.ok === false) { notes.push(`The ${serverKey} MCP server isn't brought over because ${refusal(adopted.issues)}.`); return; }
-    const p = adopted.payload;
-    mcps.push({
-      serverKey,
-      from,
-      content: {
-        kind: 'mcp',
-        serverKey: p.serverKey,
-        transport: p.transport,
-        ...(p.command !== undefined && { command: p.command }),
-        ...(p.args && { args: [...p.args] }),
-        ...(p.url !== undefined && { url: p.url }),
-        ...(p.envVars && { envVars: [...p.envVars] }),
-      },
-    });
+    mcps.push({ serverKey, content: adoptedMcpContent(adopted.payload) });
   };
   let raw: string | null = null;
   try {
@@ -533,43 +474,12 @@ async function planConvert(projectPath: string, agent: DurableAgentConfig, workt
   for (const [serverKey, rawDef] of ownToBring) {
     // Clubhouse's own bridge is the built-in Clubhouse part, added in convertToManaged.
     if (serverKey === 'clubhouse') continue;
-    addMcp(serverKey, rawDef, 'folder');
-  }
-  if (fromMode?.mcpJson) {
-    const parsed = mcpServersIn(fromMode.mcpJson);
-    if (parsed === 'invalid') notes.push('The project\'s default MCP servers aren\'t brought over because they aren\'t valid JSON.');
-    else if (parsed === 'no_list') notes.push('The project\'s default MCP servers aren\'t brought over because they have no mcpServers list.');
-    else {
-      for (const [serverKey, rawDef] of Object.entries(parsed)) {
-        if (serverKey === 'clubhouse') continue;
-        if (Object.prototype.hasOwnProperty.call(ownServers, serverKey)) {
-          if (canonicalJson(ownServers[serverKey]) !== canonicalJson(rawDef)) notes.push(`The ${serverKey} MCP server in its ${conv.mcpConfigFile} is kept over the project's default of the same name.`);
-          continue;
-        }
-        addMcp(serverKey, rawDef, 'project');
-      }
-    }
+    addMcp(serverKey, rawDef);
   }
   if (!antigravity && await hasMcpFileToKeep(worktreePath, conv)) {
     notes.push(`Its ${conv.mcpConfigFile} is copied to ${mcpBackupPath(conv)} in its folder before Clubhouse writes its own. The copy stays out of commits.`);
   }
-  return { instructions, onDisk, keepInstructions, blockName: `${agent.name} notes`, skills, mcps, notes };
-}
-
-/**
- * The skills and MCP servers Clubhouse Mode would deliver at the next wake, for
- * a Clubhouse Mode agent only. Null for any other agent, or when they can't be
- * resolved (the switch then keeps only what is in its folder).
- */
-async function defaultsToKeep(projectPath: string, agent: DurableAgentConfig): Promise<MaterializedDefaults | null> {
-  if (!usesClubhouseMode(projectPath, agent)) return null;
-  try {
-    return await materializedDefaults(projectPath, agent);
-  } catch (err) {
-    // telemetry-exempt: the switch keeps what is in its folder.
-    appLog('core:managed', 'warn', 'Could not resolve the Clubhouse Mode skills and MCP servers for the switch to managed', { meta: { agentId: agent.id, error: errorText(err) } });
-    return null;
-  }
+  return { instructions, keepInstructions, blockName: `${agent.name} notes`, skills, mcps, notes };
 }
 
 /** The mcpServers map in an MCP JSON file, or why there is none. */
@@ -583,12 +493,6 @@ function mcpServersIn(raw: string): Record<string, unknown> | 'invalid' | 'no_li
   }
   if (parsed && typeof parsed.mcpServers === 'object' && parsed.mcpServers && !Array.isArray(parsed.mcpServers)) return parsed.mcpServers as Record<string, unknown>;
   return 'no_list';
-}
-
-/** Whether two skill folders hold the same files with the same content. The executable bit is left out: Clubhouse Mode's copy doesn't keep it. */
-function sameSkillFiles(a: ManagedSkillContent['files'], b: ManagedSkillContent['files']): boolean {
-  const key = (files: ManagedSkillContent['files']) => canonicalJson([...files].map((f) => [f.path, f.encoding ?? 'utf8', f.content]).sort());
-  return key(a) === key(b);
 }
 
 /** JSON with object keys sorted, to compare two values. */
@@ -614,6 +518,12 @@ export function envAsNames(raw: unknown): { def: unknown; dropped: string[] } {
   const existing = Array.isArray(def.env_vars) ? def.env_vars.filter((x): x is string => typeof x === 'string') : [];
   const { env: _values, ...rest } = def;
   return { def: { ...rest, env_vars: [...new Set([...existing, ...names])] }, dropped };
+}
+
+/** A server adopted from a native definition, as MCP part content: never with env values (D46). */
+export function adoptedMcpContent(adopted: McpAssetPayload): ManagedMcpContent {
+  const { env: _values, ...payload } = adopted;
+  return { kind: 'mcp', ...payload };
 }
 
 async function agentForConvert(projectPath: string, agentId: string): Promise<DurableAgentConfig & { worktreePath: string }> {
@@ -655,17 +565,12 @@ async function createAgentPart(name: string, description: string, content: Manag
 /**
  * Switch an existing agent to managed (#2893). Keep turns its current
  * instructions file into a block, and its skill folders and MCP servers into
- * custom parts, all for this agent only. For a Clubhouse Mode agent the block
- * is what Clubhouse Mode would write, and the project's default skills and MCP
- * servers it would deliver are added, the folder's own copy winning on a name
- * clash. What can't be brought over is listed
+ * custom parts, all for this agent only. What can't be brought over is listed
  * by previewConvert first. Nothing on disk is deleted: the next start
  * overwrites the instructions file it manages, and skill folders it replaces
  * are moved to app data (D15).
  *
- * The persona layer is retired, so what an agent's persona gave its
- * orchestration policy becomes its own first (#2901), and stays even when the
- * switch fails. The setup is checked before any part is made, and a switch
+ * The setup is checked before any part is made, and a switch
  * that fails after that removes the parts it made.
  */
 export async function convertToManaged(
@@ -718,22 +623,18 @@ export async function convertToManaged(
   if (typeof service.checkSetup === 'function') {
     await service.checkSetup({ blocks: [], skills: [], mcps: bridge }, { skillFolders: plan.skills.map((s) => s.content.skillName) });
   }
-  return switchWith(projectPath, agent, provider, plan.onDisk, async (make) => {
+  return switchWith(projectPath, agent, provider, plan.instructions, async (make) => {
     const blocks: string[] = [];
     if (plan.keepInstructions) {
       blocks.push(await make(plan.blockName, `What ${agent.name} had before it was managed.`, { kind: 'block', content: plan.instructions }));
     }
     const skills: string[] = [];
     for (const skill of plan.skills) {
-      skills.push(await make(`${skill.folder}, ${agent.name}`, skill.from === 'project'
-        ? `The ${skill.folder} skill Clubhouse Mode gave ${agent.name} from the project's defaults before it was managed.`
-        : `The ${skill.folder} skill ${agent.name} had before it was managed.`, skill.content));
+      skills.push(await make(`${skill.folder}, ${agent.name}`, `The ${skill.folder} skill ${agent.name} had before it was managed.`, skill.content));
     }
     const mcps: string[] = [...bridge];
     for (const mcp of plan.mcps) {
-      mcps.push(await make(`${mcp.serverKey}, ${agent.name}`, mcp.from === 'project'
-        ? `The ${mcp.serverKey} MCP server Clubhouse Mode gave ${agent.name} from the project's defaults before it was managed.`
-        : `The ${mcp.serverKey} MCP server ${agent.name} had before it was managed.`, mcp.content));
+      mcps.push(await make(`${mcp.serverKey}, ${agent.name}`, `The ${mcp.serverKey} MCP server ${agent.name} had before it was managed.`, mcp.content));
     }
     return save({ blocks, skills, mcps });
   });
@@ -784,13 +685,11 @@ async function removeLeftoverParts(agent: DurableAgentConfig): Promise<void> {
 }
 
 /**
- * The switch itself: back up its files, keep the persona's orchestration
- * defaults on the agent, then make its parts and save the setup (`build`).
+ * The switch itself: back up its files, then make its parts and save the setup (`build`).
  * The parts are listed in a pending file in its before-managed folder as they
  * are made, so a switch cut short can be cleaned up by the next one. On a
  * failure before the setup is saved, the parts it made and its backup are
- * removed. The orchestration fields it kept stay, so the policy resolves as
- * the persona layer did.
+ * removed.
  */
 async function switchWith(
   projectPath: string,
@@ -809,7 +708,6 @@ async function switchWith(
     await writePendingSwitch(agent.id, pending);
     backup = await backupInstructions(agent.id, provider.conventions.legacyInstructionsFile, onDisk);
     await keepMcpFile(projectPath, agent.worktreePath, provider);
-    await carryPersonaOrchestration(projectPath, agent.id);
     saved = await build(async (name, description, content) => {
       const id = await createAgentPart(name, description, content);
       made.push(id);

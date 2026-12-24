@@ -3,7 +3,6 @@ import { describe, expect, it } from 'vitest';
 import { AppUpdateError } from '../../shared/app-update';
 import { AntigravityAccessError } from '../orchestrators/antigravity/access';
 import { ManagedError } from '../services/managed-agents/service';
-import { PatchRemovalError } from '../services/delete-patch-removal';
 import { RemoteManagementAuthorityError } from '../services/remote-management-authority';
 import { UnsupportedPermissionRulesError } from '../services/permission-rules-error';
 import { errorTypeName } from './types';
@@ -68,7 +67,6 @@ describe('errorTypeName in a renamed class', () => {
     ['ManagedError', ManagedError, () => new ManagedError('not_found')],
     ['AppUpdateError', AppUpdateError, () => new AppUpdateError('check')],
     ['AntigravityAccessError', AntigravityAccessError, () => new AntigravityAccessError('x')],
-    ['PatchRemovalError', PatchRemovalError, () => new PatchRemovalError({ state: 'unknown' } as never)],
     ['RemoteManagementAuthorityError', RemoteManagementAuthorityError, () => new RemoteManagementAuthorityError()],
     ['UnsupportedPermissionRulesError', UnsupportedPermissionRulesError, () => new UnsupportedPermissionRulesError('x')],
   ] as const)('names %s once its class is renamed', (expected, cls, make) => {

@@ -4,16 +4,18 @@ import { RemotePluginMarketplaceDialog } from './RemotePluginMarketplaceDialog';
 import { useState, useEffect, useMemo } from 'react';
 import type {
   MarketplacePlugin,
+  MarketplaceRelease,
   MarketplaceFeaturedEntry,
   MarketplaceFetchResult,
   CustomMarketplace,
   MarketplacePluginWithSource,
 } from '../../../shared/marketplace-types';
-import { SUPPORTED_REGISTRY_VERSION } from '../../../shared/marketplace-types';
+import { isPermissionList, SUPPORTED_REGISTRY_VERSION } from '../../../shared/marketplace-types';
 import { SUPPORTED_PLUGIN_API_VERSIONS, DEPRECATED_PLUGIN_API_VERSIONS } from '../../../shared/marketplace-types';
 import { usePluginStore } from '../../plugins/plugin-store';
-import { useProjectStore } from '../../stores/projectStore';
 import { refreshCommunityPlugins } from '../../plugins/plugin-loader';
+import { openProjectForPlugins } from '../../plugins/open-project';
+import { acceptMorePermissions, acceptPermissions } from '../../plugins/accepted-permissions';
 import { PERMISSION_DESCRIPTIONS, PERMISSION_RISK_LEVELS } from '../../../shared/plugin-types';
 import type { PluginPermission, PermissionRiskLevel } from '../../../shared/plugin-types';
 import { Spinner } from '../../components/Spinner';
@@ -50,6 +52,14 @@ function sortPermissionsByRisk(perms: string[]): string[] {
   });
 }
 
+// A registry is unchecked JSON, so an entry can leave out what its type says it has.
+const latestRelease = (plugin: MarketplacePlugin): MarketplaceRelease | undefined => plugin.releases?.[plugin.latest];
+const tagsOf = (plugin: MarketplacePlugin): string[] => (Array.isArray(plugin.tags) ? plugin.tags : []);
+/** Whether a listing says what an install needs to know. An install refuses one that doesn't. */
+const isComplete = (release: MarketplaceRelease | undefined): release is MarketplaceRelease =>
+  typeof release?.api === 'number' && isPermissionList(release.permissions);
+const INCOMPLETE_LISTING = "Can't be installed, because its marketplace listing is incomplete. It needs its latest release, with a plugin API version and a list of permissions.";
+
 type FilterTab = 'all' | 'featured' | 'official';
 
 interface PluginCardProps {
@@ -63,14 +73,32 @@ interface PluginCardProps {
   onInstallBeta?: () => void;
 }
 
+/** One line per permission, riskiest first. `notIn` names the release that doesn't ask for the ones in `added`. */
+function PermissionRows({ permissions, added = [], notIn }: { permissions: string[]; added?: string[]; notIn?: string }) {
+  return sortPermissionsByRisk(permissions).map((perm) => {
+    const level = PERMISSION_RISK_LEVELS[perm as PluginPermission] ?? 'safe';
+    return (
+      <div key={perm} className="flex items-center gap-3 h-[30px] border-t border-surface-0">
+        <span className="w-[190px] flex-none truncate font-mono text-xs text-ctp-text">{perm}</span>
+        <span className="flex-1 min-w-0 truncate text-xs text-ctp-overlay1">
+          {(PERMISSION_DESCRIPTIONS[perm as PluginPermission] || 'Unknown permission').replace(/ \([^)]*\)$/, '')}
+        </span>
+        {added.includes(perm) && <span className="flex-none text-xs text-ctp-warning">Not in {notIn}</span>}
+        <span className={`flex-none text-xs ${RISK_TEXT[level]}`}>{RISK_WORDS[level]}</span>
+      </div>
+    );
+  });
+}
+
 function PluginCard({ plugin, featured, installed, installing, onInstall, betaPlugin, installingBeta, onInstallBeta }: PluginCardProps) {
   const [showPerms, setShowPerms] = useState(false);
-  const release = plugin.releases[plugin.latest];
-  if (!release) return null;
-
-  const compatible = SUPPORTED_PLUGIN_API_VERSIONS.includes(release.api);
-  const deprecatedRemoval = DEPRECATED_PLUGIN_API_VERSIONS[release.api];
-  const maxRisk = release.permissions.reduce<PermissionRiskLevel>((max, p) => {
+  const release = latestRelease(plugin);
+  const complete = isComplete(release);
+  const tags = tagsOf(plugin);
+  const permissions = complete ? release.permissions : [];
+  const compatible = complete && SUPPORTED_PLUGIN_API_VERSIONS.includes(release.api);
+  const deprecatedRemoval = complete ? DEPRECATED_PLUGIN_API_VERSIONS[release.api] : undefined;
+  const maxRisk = permissions.reduce<PermissionRiskLevel>((max, p) => {
     const r = PERMISSION_RISK_LEVELS[p as PluginPermission] ?? 'safe';
     return RISK_ORDER[r] > RISK_ORDER[max] ? r : max;
   }, 'safe');
@@ -79,8 +107,8 @@ function PluginCard({ plugin, featured, installed, installing, onInstall, betaPl
     plugin.official ? 'Official' : null,
     plugin.marketplaceName ?? null,
     plugin.latest,
-    `by ${plugin.author}`,
-    formatBytes(release.size),
+    plugin.author ? `by ${plugin.author}` : null,
+    typeof release?.size === 'number' ? formatBytes(release.size) : null,
   ].filter(Boolean).join(' · ');
 
   return (
@@ -92,13 +120,16 @@ function PluginCard({ plugin, featured, installed, installing, onInstall, betaPl
             <span className="text-xs text-ctp-overlay1">{meta}</span>
           </div>
           <p className="text-xs text-ctp-overlay1 mt-px">{plugin.description}</p>
-          {plugin.tags.length > 0 && (
-            <p className="text-xs text-ctp-overlay0 mt-px">{plugin.tags.join(', ')}</p>
+          {tags.length > 0 && (
+            <p className="text-xs text-ctp-overlay0 mt-px">{tags.join(', ')}</p>
           )}
           {featured && (
             <p className="text-xs text-ctp-subtext1 mt-0.5">{featured.reason}</p>
           )}
-          {!compatible && (
+          {!complete && (
+            <p className="text-xs text-ctp-error mt-0.5">{INCOMPLETE_LISTING}</p>
+          )}
+          {complete && !compatible && (
             <p className="text-xs text-ctp-error mt-0.5">
               Uses plugin API {release.api}, which this version of Clubhouse can&apos;t load.
             </p>
@@ -117,44 +148,37 @@ function PluginCard({ plugin, featured, installed, installing, onInstall, betaPl
           >
             {installed ? 'Installed' : installing ? 'Installing…' : 'Install'}
           </Button>
-          {release.permissions.length > 0 && (
+          {permissions.length > 0 && (
             <button
               onClick={() => setShowPerms(!showPerms)}
               className={`text-xs cursor-pointer hover:text-ctp-text ${RISK_TEXT[maxRisk]}`}
               aria-expanded={showPerms}
             >
-              {maxRisk !== 'safe' ? `${RISK_WORDS[maxRisk]} · ` : ''}{showPerms ? 'Hide' : 'View'} permissions ({release.permissions.length})
+              {maxRisk !== 'safe' ? `${RISK_WORDS[maxRisk]} · ` : ''}{showPerms ? 'Hide' : 'View'} permissions ({permissions.length})
             </button>
           )}
         </div>
       </div>
-      {showPerms && release.permissions.length > 0 && (
+      {showPerms && permissions.length > 0 && (
         <div className="mt-2">
-          {sortPermissionsByRisk(release.permissions).map((perm) => {
-            const level = PERMISSION_RISK_LEVELS[perm as PluginPermission] ?? 'safe';
-            return (
-              <div key={perm} className="flex items-center gap-3 h-[30px] border-t border-surface-0">
-                <span className="w-[190px] flex-none truncate font-mono text-xs text-ctp-text">{perm}</span>
-                <span className="flex-1 min-w-0 truncate text-xs text-ctp-overlay1">
-                  {(PERMISSION_DESCRIPTIONS[perm as PluginPermission] || 'Unknown permission').replace(/ \([^)]*\)$/, '')}
-                </span>
-                <span className={`flex-none text-xs ${RISK_TEXT[level]}`}>{RISK_WORDS[level]}</span>
-              </div>
-            );
-          })}
+          <PermissionRows permissions={permissions} />
         </div>
       )}
       {betaPlugin && (() => {
-        const betaRelease = betaPlugin.releases[betaPlugin.latest];
-        const betaCompatible = betaRelease ? SUPPORTED_PLUGIN_API_VERSIONS.includes(betaRelease.api) : false;
-        return (
+        const betaRelease = latestRelease(betaPlugin);
+        const betaComplete = isComplete(betaRelease);
+        const betaCompatible = betaComplete && SUPPORTED_PLUGIN_API_VERSIONS.includes(betaRelease.api);
+        const betaPermissions = betaComplete ? betaRelease.permissions : [];
+        return (<>
           <div className="mt-1.5 flex items-center gap-3">
             <p className="flex-1 min-w-0 text-xs text-ctp-subtext1">
               Preview {betaPlugin.latest} is available
               {betaPlugin.marketplaceName ? ` from ${betaPlugin.marketplaceName}` : ''}.
-              {!betaCompatible && betaRelease && (
+              {!betaComplete && <span className="text-ctp-error"> {INCOMPLETE_LISTING}</span>}
+              {betaComplete && !betaCompatible && (
                 <span className="text-ctp-error"> Uses plugin API {betaRelease.api}, which this version can&apos;t load.</span>
               )}
+              {betaComplete && (betaPermissions.length > 0 ? ' It asks for these permissions:' : ' It asks for no permissions.')}
             </p>
             <Button
               onClick={onInstallBeta}
@@ -164,17 +188,23 @@ function PluginCard({ plugin, featured, installed, installing, onInstall, betaPl
               {installingBeta ? 'Installing…' : 'Install preview'}
             </Button>
           </div>
-        );
+          {betaPermissions.length > 0 && (
+            <div className="mt-1" data-testid={`preview-permissions-${plugin.id}`}>
+              <PermissionRows permissions={betaPermissions} notIn={plugin.latest}
+                added={complete ? betaPermissions.filter((perm) => !permissions.includes(perm)) : []} />
+            </div>
+          )}
+        </>);
       })()}
     </div>
   );
 }
 
 /** Installs of a plugin's latest release: which are running, and why the last one of each failed. */
-function useInstalls(onInstalled: () => unknown) {
+function useInstalls(accept: typeof acceptPermissions, onInstalled: () => unknown) {
   const [installs, setInstalls] = useState<Record<string, { busy?: boolean; error?: string }>>({});
   const install = async (plugin: MarketplacePluginWithSource) => {
-    const release = plugin.releases[plugin.latest];
+    const release = latestRelease(plugin);
     if (!release) return;
     const show = (state: { busy?: boolean; error?: string }) => setInstalls((prev) => ({ ...prev, [plugin.id]: state }));
     show({ busy: true });
@@ -184,8 +214,21 @@ function useInstalls(onInstalled: () => unknown) {
         version: plugin.latest,
         assetUrl: release.asset,
         sha256: release.sha256,
+        api: release.api,
+        permissions: release.permissions,
       });
-      if (result.success) await onInstalled();
+      if (result.success) {
+        // The card or preview row listed these, so installing it accepts them.
+        await accept(plugin.id, release.permissions);
+        try {
+          await onInstalled();
+        } catch (err: unknown) {
+          // telemetry-exempt: shown on the plugin's card
+          const reason = err instanceof Error ? err.message : String(err);
+          show({ error: `Installed, but the list of plugins could not be refreshed: ${reason}. Restart Clubhouse to see the plugin.` });
+          return;
+        }
+      }
       show(result.success ? {} : { error: result.error || 'Install failed' });
     } catch (err: unknown) {
       show({ error: err instanceof Error ? err.message : 'Install failed' });
@@ -218,17 +261,13 @@ function LocalPluginMarketplaceDialog({ onClose, hostSelector }: { onClose: () =
   const [showRestartPrompt, setShowRestartPrompt] = useState(false);
 
   const plugins = usePluginStore((s) => s.plugins);
-  const activeProjectId = useProjectStore((s) => s.activeProjectId);
-  const projects = useProjectStore((s) => s.projects);
 
   // Full re-discovery + activation so plugin list updates immediately.
   // Pass active project context so project-scope plugins activate
   // for the current project (Mission 69).
-  const latest = useInstalls(() => refreshCommunityPlugins({
-    activeProjectId: activeProjectId ?? undefined,
-    activeProjectPath: projects.find((p) => p.id === activeProjectId)?.path,
-  }));
-  const beta = useInstalls(() => setShowRestartPrompt(true));
+  const latest = useInstalls(acceptPermissions, () => refreshCommunityPlugins(openProjectForPlugins()));
+  // The version in use keeps running until the restart, so its permissions stay accepted.
+  const beta = useInstalls(acceptMorePermissions, () => setShowRestartPrompt(true));
 
   useEffect(() => {
     let cancelled = false;
@@ -309,12 +348,8 @@ function LocalPluginMarketplaceDialog({ onClose, hostSelector }: { onClose: () =
     if (search.trim()) {
       const q = search.toLowerCase();
       plugins = plugins.filter(
-        (p) =>
-          p.name.toLowerCase().includes(q) ||
-          p.description.toLowerCase().includes(q) ||
-          p.author.toLowerCase().includes(q) ||
-          p.tags.some((t) => t.toLowerCase().includes(q)) ||
-          (p.marketplaceName && p.marketplaceName.toLowerCase().includes(q)),
+        (p) => [p.name, p.description, p.author, p.marketplaceName, ...tagsOf(p)]
+          .some((text) => typeof text === 'string' && text.toLowerCase().includes(q)),
       );
     }
 

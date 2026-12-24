@@ -32,9 +32,6 @@ export const THIRD_PERSON_WORDS = /\bdispatcher\b|\bcontroller\b/i;
  * it, is left out. It delegates everything but small talk and must never act
  * as if it can approve anything.
  *
- * A group call leg (#5189) passes greeting and hangUp false: it says only its
- * name on its first turn (group-instructions.ts), and can't end the call.
- *
  * spokenApprovals is true only for a desktop call that has a consent arbiter
  * (Spoken approvals on, and a backend that supports it). Otherwise every
  * approval is tap-only and the voice is told so.
@@ -42,7 +39,7 @@ export const THIRD_PERSON_WORDS = /\bdispatcher\b|\bcontroller\b/i;
 export function voiceInstructions(
   info: VoiceBackendInfo,
   dispatcherName = '',
-  options: { greeting?: boolean; hangUp?: boolean; spokenApprovals?: boolean } = {},
+  options: { greeting?: boolean; spokenApprovals?: boolean } = {},
 ): string {
   const cleaned = dispatcherName.replace(/\s+/g, ' ').trim().slice(0, 64);
   const name = THIRD_PERSON_WORDS.test(cleaned) ? '' : cleaned;
@@ -76,8 +73,7 @@ export function voiceInstructions(
     'That includes a question an agent or helper asked: never pass on an answer to one. Say it needs them in Clubhouse.',
     'Never pass on a slash command; those are typed.',
     'Keep replies short and plain. Never read out code, file paths or option lists.',
-    // A group call is ended on screen only: no leg hangs it up by voice.
-    ...(options.hangUp === false ? [] : [END_CALL_INSTRUCTION]),
+    END_CALL_INSTRUCTION,
     ...(options.greeting === false ? [] : [CALL_GREETING_INSTRUCTION]),
   ].join(' ');
 }

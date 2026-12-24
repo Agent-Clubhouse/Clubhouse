@@ -120,12 +120,15 @@ describe('answering another computer’s request (#3354)', () => {
     const callers = sources.filter((f) => /\banswerFollowerApproval\(/.test(fs.readFileSync(f, 'utf8'))).map(rel).sort();
     expect(callers).toEqual(['ipc/dispatcher-handlers.ts', 'services/dispatcher-lead-approvals.ts']);
     const senders = sources.filter((f) => /\banswerRemoteGrantRequest\(/.test(fs.readFileSync(f, 'utf8'))).map(rel).sort();
-    expect(senders).toEqual(['services/annex-client.ts', 'services/dispatcher-lead-approvals.ts']);
+    expect(senders).toEqual(['services/annex-command-client.ts', 'services/dispatcher-lead-approvals.ts']);
     // Grant answers keep the dedicated human UI path and its reviewed digest.
-    const client = fs.readFileSync(path.join(root, 'services', 'annex-client.ts'), 'utf8').replace(/\r\n/g, '\n');
+    // Elsewhere it is only named as a type.
+    const answering = sources.filter((f) => /type: 'grant\.answer'(?! }>)/.test(fs.readFileSync(f, 'utf8'))).map(rel).sort();
+    expect(answering).toEqual(['services/annex-command-client.ts']);
+    const client = fs.readFileSync(path.join(root, 'services', 'annex-command-client.ts'), 'utf8').replace(/\r\n/g, '\n');
     // Update recovery is a second dedicated human IPC, restricted to the current app-update row.
-    const recoveryStart = client.indexOf('export async function requestUpdateRecovery(');
-    const recoveryEnd = client.indexOf('\n}\n', recoveryStart) + 3;
+    const recoveryStart = client.indexOf('  async function requestUpdateRecovery(');
+    const recoveryEnd = client.indexOf('\n  }\n', recoveryStart) + 5;
     const recovery = client.slice(recoveryStart, recoveryEnd);
     const ordinary = client.slice(0, recoveryStart) + client.slice(recoveryEnd);
     expect(ordinary.match(/type: 'grant\.answer'/g)).toHaveLength(1);
@@ -135,8 +138,8 @@ describe('answering another computer’s request (#3354)', () => {
     expect(recoveryIpc).toMatch(/handleWithEvent\(IPC\.ANNEX_CLIENT\.UPDATE_RECOVERY, .*\n\s+whileWindowIsOpen\(event, /);
     // The window check comes before anything the caller asked to run.
     expect(recoveryIpc).toMatch(/async function whileWindowIsOpen<T>\((?:(?!\n}\n|await run\()[\s\S])*\n {2}assertHumanWindow\(event, refusal\);/);
-    const sender = client.slice(client.indexOf('export function answerRemoteGrantRequest('));
-    expect(sender.slice(0, sender.indexOf('\n}\n')).includes("'grant.answer'")).toBe(true);
+    const sender = client.slice(client.indexOf('  function answerRemoteGrantRequest('));
+    expect(sender.slice(0, sender.indexOf('\n  }\n')).includes("'grant.answer'")).toBe(true);
     expect(DESKTOP_REMOTE_COMMANDS).not.toContain('grant.answer');
     expect(DESKTOP_REMOTE_COMMANDS).not.toContain('chat.permission');
     expect(DESKTOP_REMOTE_COMMANDS).not.toContain('chat.question');

@@ -67,6 +67,16 @@ describe('plugin-discovery', () => {
       expect(await discoverCommunityPlugins()).toEqual([]);
     });
 
+    it('reports a folder it cannot read when asked, and takes a missing one as empty', async () => {
+      vi.mocked(pathExists).mockResolvedValue(true);
+      vi.mocked(fsp.readdir).mockRejectedValue(Object.assign(new Error('denied'), { code: 'EACCES' }));
+      expect(await discoverCommunityPlugins()).toEqual([]);
+      await expect(discoverCommunityPlugins({ failOnUnreadable: true })).rejects.toThrow('denied');
+
+      vi.mocked(fsp.readdir).mockRejectedValue(Object.assign(new Error('gone'), { code: 'ENOENT' }));
+      expect(await discoverCommunityPlugins({ failOnUnreadable: true })).toEqual([]);
+    });
+
     it('discovers plugins with valid manifest.json', async () => {
       vi.mocked(pathExists).mockImplementation(async (p: any) => {
         const s = String(p);

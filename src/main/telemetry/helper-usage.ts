@@ -1,6 +1,5 @@
 import { peekQuotaCalibrationPlan } from '../services/provider-quota';
 import { observeQuotaPacingSample } from '../services/helper-quota-pacing';
-import { observePressure } from '../services/helper-burn-pressure';
 import { quotaWindowDelta, type QuotaReading, type QuotaWindowDelta } from '../services/quota-reading-series';
 /**
  * Helper decision, outcome and usage telemetry (#2747, epic #2886).
@@ -43,7 +42,6 @@ import { isTelemetryActive, tel, telemetryLevel } from './facade';
 import { modelFamily, orchestratorAttr } from './spawn-telemetry';
 import * as ledger from './helper-decision-ledger';
 import type { RunUsageCounts, UsageSample } from './helper-usage-accounting';
-import { observeHelperBurn, predictHelperBurn, readBurnCalibrationIdentity, summarizeHelperBurn, type BurnCalibration, type BurnForecast } from '../services/helper-auto-forecast';
 
 // --- Gate and budget -------------------------------------------------------------
 
@@ -161,7 +159,7 @@ function candidateAttrs(decisionId: string, c: DecisionCandidate): Array<TelAttr
       c.autoBudget.ceilingBp !== undefined && ATTR.helperBudgetCeilingBp(c.autoBudget.ceilingBp),
       c.autoBudget.usableBp !== undefined && ATTR.helperBudgetUsableBp(c.autoBudget.usableBp),
       c.autoBudget.resetsAtMs !== undefined && ATTR.helperBudgetResetsAtMs(c.autoBudget.resetsAtMs),
-      ATTR.helperBudgetUrgency(c.autoBudget.urgency), ATTR.helperBudgetForecast(c.autoBudget.forecast),
+      ATTR.helperBudgetUrgency(c.autoBudget.urgency),
       ATTR.helperBudgetBlock(c.autoBudget.block ?? 'none'),
     ] : []),
     ...(c.quota ? quotaAttrs(c.quota) : []),
@@ -184,8 +182,6 @@ function bind(decisionId: string, helperId: string): void {
 /** One routing decision, accepted or refused: the receipt, then one event per provider it considered. */
 export function recordHelperDecision(rec: HelperDecisionRecord): void {
   guarded(() => {
-    let forecast: BurnForecast | undefined;
-    const calibration = readBurnCalibrationIdentity(rec.calibration);
     const burnPacing = readAutoBurnPacingReceipt(rec.burnPacing);
     if (rec.outcome === 'chosen') {
       const decision: PendingDecision = {
@@ -198,18 +194,10 @@ export function recordHelperDecision(rec: HelperDecisionRecord): void {
         effort: rec.resolved.effort,
         difficulty: rec.resolved.difficulty,
         mappingRevision: rec.mappingRevision,
-        ...(rec.pressure && { pressure: structuredClone(rec.pressure) }),
         ...(burnPacing && { burnPacing: structuredClone(burnPacing) }),
-        ...(calibration && { calibration }),
-        ...(rec.calibrationIdentityReason && { calibrationIdentityReason: rec.calibrationIdentityReason }),
         mappingFingerprint: rec.mappingFingerprint,
         ...(rec.taskProfile && { taskProfile: rec.taskProfile }),
       };
-      if (rec.mode === 'auto') {
-        const baseline = rec.candidates.find((c) => c.provider === rec.resolved.provider && c.chosen)?.quota;
-        forecast = predictHelperBurn(decision, ledger.forecastHistory(), rec.decidedAtMs, baseline);
-        decision.forecast = forecast;
-      }
       pendingDecisions.set(rec.decisionId, decision);
       while (pendingDecisions.size > MAX_PENDING_DECISIONS) pendingDecisions.delete(pendingDecisions.keys().next().value as string);
       if (rec.helperId) bind(rec.decisionId, rec.helperId);
@@ -243,7 +231,6 @@ export function recordHelperDecision(rec: HelperDecisionRecord): void {
       rec.mappingRevision ? ATTR.helperMappingRevisionHash(rec.mappingRevision) : undefined,
       rec.mappingFingerprint ? ATTR.helperMappingFingerprintHash(rec.mappingFingerprint) : undefined,
       rec.mappingKind ? ATTR.helperMappingKind(rec.mappingKind) : undefined,
-      ...calibrationAttrs(calibration, rec.calibrationIdentityReason),
       ATTR.helperCandidateCount(rec.candidates.length),
       ATTR.helperEligibleCount(rec.candidates.filter((c) => c.eligible).length),
       rec.settings && ATTR.helperAutoEnabled(rec.settings.autoEnabled),
@@ -265,120 +252,12 @@ export function recordHelperDecision(rec: HelperDecisionRecord): void {
       tie?.cursorKey ? ATTR.helperTieCursorKeyHash(tie.cursorKey) : undefined,
       tie?.cursorBefore !== undefined && ATTR.helperTieCursorBefore(tie.cursorBefore),
       tie?.cursorAfter !== undefined && ATTR.helperTieCursorAfter(tie.cursorAfter),
-      ...(forecast ? forecastAttrs(forecast) : []),
     ]);
     for (const c of candidates) {
       if (!admit()) break;
       emit('clubhouse.helper.decision.candidate', candidateAttrs(rec.decisionId, c));
     }
   });
-}
-
-function forecastAttrs(forecast: BurnForecast): Array<TelAttr | undefined> {
-  const weekly = forecast.weekly, five = forecast.fiveHour;
-  return [
-    ATTR.helperForecastWeeklySamples(forecast.weekly.samples),
-    ATTR.helperForecastFiveHourSamples(forecast.fiveHour.samples),
-    forecast.weekly.expectedBp !== undefined ? ATTR.helperForecastWeeklyBp(forecast.weekly.expectedBp) : undefined,
-    forecast.fiveHour.expectedBp !== undefined ? ATTR.helperForecastFiveHourBp(forecast.fiveHour.expectedBp) : undefined,
-    weekly.unavailableReason ? ATTR.helperForecastWeeklyUnavailable(weekly.unavailableReason) : undefined,
-    five.unavailableReason ? ATTR.helperForecastFiveHourUnavailable(five.unavailableReason) : undefined,
-    forecast.baselineUnavailableReason ? ATTR.helperForecastBaselineUnavailable(forecast.baselineUnavailableReason) : undefined,
-    weekly.effectiveSamples !== undefined ? ATTR.helperForecastWeeklyEffectiveMilli(Math.round(1000 * weekly.effectiveSamples)) : undefined,
-    five.effectiveSamples !== undefined ? ATTR.helperForecastFiveHourEffectiveMilli(Math.round(1000 * five.effectiveSamples)) : undefined,
-    weekly.interval || five.interval ? ATTR.helperForecastIntervalMethod('weighted_empirical') : undefined,
-    weekly.interval || five.interval ? ATTR.helperForecastNominalCoverageBp(8000) : undefined,
-    weekly.interval ? ATTR.helperForecastWeeklyLowerBp(weekly.interval.lowerBp) : undefined,
-    weekly.interval ? ATTR.helperForecastWeeklyUpperBp(weekly.interval.upperBp) : undefined,
-    five.interval ? ATTR.helperForecastFiveHourLowerBp(five.interval.lowerBp) : undefined,
-    five.interval ? ATTR.helperForecastFiveHourUpperBp(five.interval.upperBp) : undefined,
-  ];
-}
-
-function calibrationAttrs(calibration: HelperDecisionRecord['calibration'], reason: HelperDecisionRecord['calibrationIdentityReason']): Array<TelAttr | undefined> {
-  return [
-    calibration ? ATTR.helperCalibrationRevisionHash(calibration.revision) : undefined,
-    calibration ? ATTR.helperCalibrationModelHash(calibration.model) : undefined,
-    reason ? ATTR.helperCalibrationIdentityReason(reason) : undefined,
-  ];
-}
-
-function calibrationReportAttrs(weekly: BurnCalibration, five: BurnCalibration): Array<TelAttr | undefined> {
-  const rounded = (value: number | undefined, attr: (n: number) => TelAttr): TelAttr | undefined => value === undefined ? undefined : attr(Math.round(value));
-  return [
-    ATTR.helperForecastQualification('shadow_proxy_only'),
-    ATTR.helperForecastWeeklyDecisions(weekly.decisions),
-    ATTR.helperForecastWeeklyUnknown(weekly.unknown),
-    ATTR.helperForecastWeeklyEvaluated(weekly.evaluated),
-    ATTR.helperForecastWeeklyPending(weekly.pending),
-    ATTR.helperForecastWeeklyExcluded(weekly.excluded),
-    ATTR.helperForecastWeeklyMissingWindow(weekly.missingWindow),
-    rounded(weekly.maeBp, ATTR.helperForecastWeeklyMaeBp),
-    rounded(weekly.biasBp, ATTR.helperForecastWeeklyBiasBp),
-    ATTR.helperForecastWeeklyIntervals(weekly.intervalsEvaluated),
-    rounded(weekly.intervalCoverageBp, ATTR.helperForecastWeeklyCoverageBp),
-    rounded(weekly.meanIntervalWidthBp, ATTR.helperForecastWeeklyWidthBp),
-    rounded(weekly.meanIntervalScoreBp, ATTR.helperForecastWeeklyIntervalScoreBp),
-    ATTR.helperForecastFiveHourEvaluated(five.evaluated),
-    ATTR.helperForecastFiveHourDecisions(five.decisions),
-    ATTR.helperForecastFiveHourUnknown(five.unknown),
-    ATTR.helperForecastFiveHourPending(five.pending),
-    ATTR.helperForecastFiveHourExcluded(five.excluded),
-    ATTR.helperForecastFiveHourMissingWindow(five.missingWindow),
-    rounded(five.maeBp, ATTR.helperForecastFiveHourMaeBp),
-    rounded(five.biasBp, ATTR.helperForecastFiveHourBiasBp),
-    ATTR.helperForecastFiveHourIntervals(five.intervalsEvaluated),
-    rounded(five.intervalCoverageBp, ATTR.helperForecastFiveHourCoverageBp),
-    rounded(five.meanIntervalWidthBp, ATTR.helperForecastFiveHourWidthBp),
-    rounded(five.meanIntervalScoreBp, ATTR.helperForecastFiveHourIntervalScoreBp),
-  ];
-}
-
-function evaluateForecasts(provider: string, quota: QuotaView): void {
-  const history = ledger.forecastHistory();
-  for (const entry of history) {
-    if (entry.provider !== provider) continue;
-    if (entry.pressure && !entry.pressureOutcome) {
-      const outcome = observePressure(entry.pressure, history, quota, clock(), peekQuotaCalibrationPlan(provider, clock()));
-      if (outcome) ledger.setPressureOutcome(entry.helperId, outcome);
-    }
-    const observation = observeHelperBurn(entry, history, quota, clock());
-    if (!observation) continue;
-    ledger.setBurnObservation(entry.helperId, observation);
-    if (!admit()) continue;
-    const key = entry.forecast?.key ?? null;
-    const covered = (window: 'weekly' | 'fiveHour'): boolean | undefined => {
-      const interval = entry.forecast?.[window].interval;
-      const measured = observation[window]?.observedBp;
-      return interval && measured !== undefined ? measured >= interval.lowerBp && measured <= interval.upperBp : undefined;
-    };
-    const weeklyCovered = covered('weekly'), fiveCovered = covered('fiveHour');
-    emit('clubhouse.helper.forecast', [
-      ATTR.helperDecisionIdHash(entry.decisionId),
-      observation.runId ? ATTR.helperRunIdHash(observation.runId) : undefined,
-      ATTR.orchestrator(cli(provider)),
-      entry.model ? ATTR.helperModelHash(entry.model) : undefined,
-      effortAttr(entry.effort),
-      ATTR.helperRoutingDifficulty(entry.difficulty ?? 'none'),
-      ATTR.helperTaskProfile(entry.taskProfile ?? 'unspecified'),
-      entry.mappingRevision ? ATTR.helperMappingRevisionHash(entry.mappingRevision) : undefined,
-      ...calibrationAttrs(entry.calibration, entry.calibrationIdentityReason),
-      ...(entry.forecast ? forecastAttrs(entry.forecast) : []),
-      ...calibrationReportAttrs(
-        summarizeHelperBurn(history, key, 'weekly', clock()),
-        summarizeHelperBurn(history, key, 'fiveHour', clock()),
-      ),
-      weeklyCovered !== undefined ? ATTR.helperForecastWeeklyIntervalCovered(weeklyCovered) : undefined,
-      fiveCovered !== undefined ? ATTR.helperForecastFiveHourIntervalCovered(fiveCovered) : undefined,
-      ATTR.helperForecastReason(observation.reason),
-      ATTR.helperForecastAttribution(observation.attribution),
-      ATTR.helperForecastUsageSamples(entry.forecastRun?.usageSamples ?? 0),
-      observation.weekly ? ATTR.helperForecastWeeklyObservedBp(observation.weekly.observedBp) : undefined,
-      observation.fiveHour ? ATTR.helperForecastFiveHourObservedBp(observation.fiveHour.observedBp) : undefined,
-      observation.weekly?.errorBp !== undefined ? ATTR.helperForecastWeeklyErrorBp(observation.weekly.errorBp) : undefined,
-      observation.fiveHour?.errorBp !== undefined ? ATTR.helperForecastFiveHourErrorBp(observation.fiveHour.errorBp) : undefined,
-    ]);
-  }
 }
 
 // --- What became of it -------------------------------------------------------------
@@ -415,14 +294,9 @@ export function recordHelperSpawnResult(rec: HelperSpawnResultRecord): void {
 export function recordHelperReuse(rec: HelperReuseRecord): void {
   guarded(() => {
     const entry = ledger.getEntry(rec.helperId);
-    const ctx = runs.get(rec.helperId);
-    if (ctx) {
-      ctx.forecastUsable = false;
-    } else if (entry) {
-      const run = ledger.getRun(rec.helperId) ?? ledger.beginRun(rec.helperId, clock(), rec.kind === 'resume');
-      ledger.setForecastRun(rec.helperId, {
-        runId: run.runId, startedMs: run.startedMs, usageSamples: 0, usable: false,
-      });
+    if (entry && !runs.has(rec.helperId)) {
+      if (!ledger.getRun(rec.helperId)) ledger.beginRun(rec.helperId, clock(), rec.kind === 'resume');
+      ledger.setOutcomeSent(rec.helperId, false);
     }
     if (!admit()) return;
     emit('clubhouse.helper.reuse', [
@@ -538,7 +412,6 @@ export function recordQuotaSample(provider: string, quota: QuotaView): void {
   guarded(() => {
     const t = clock();
     observeQuotaPacingSample(provider, quota, peekQuotaCalibrationPlan(provider, t)?.plan, t);
-    evaluateForecasts(provider, quota);
     if (providerDescriptor(provider)?.helperRouting.quotaPools && quota.buckets?.length) {
       const groups = [...new Set(quota.buckets.map((b) => b.group))];
       for (const group of groups) {
@@ -568,8 +441,6 @@ interface RunContext {
   samplesDropped: number;
   actualModel?: string;
   disposeRequested: boolean;
-  forecastUsageSamples: number;
-  forecastUsable: boolean;
 }
 
 /** The open run of each helper, by agent id. */
@@ -628,13 +499,7 @@ function emitUsage(ctx: RunContext, sample: UsageSample): void {
   ctx.samplesTaken++;
   if (!admit()) {
     ctx.samplesDropped++;
-    ctx.forecastUsable = false;
     return;
-  }
-  if (sample.reset) ctx.forecastUsable = false;
-  if (sample.kind === 'turn') {
-    ctx.forecastUsageSamples++;
-    if (sample.completeness !== 'complete' || sample.scope === 'unscoped' || sample.dedup === 'none') ctx.forecastUsable = false;
   }
   emit('clubhouse.helper.usage.sample', usageAttrs(ctx, ledger.getEntry(ctx.helperId), sample));
 }
@@ -683,12 +548,7 @@ function finishRun(helperId: string, endedMs: number, outcome: HelperRunOutcome)
     // Only read: when the process exits first, the session's own end still reaches the meter's other listeners.
     const usage = readRunUsage(helperId, ctx.sessionIds, endedMs);
     for (const sample of usage.finals) emitUsage(ctx, sample);
-    ledger.setForecastRun(helperId, {
-      runId: ctx.run.runId, startedMs: ctx.run.startedMs, endedMs, usageSamples: ctx.forecastUsageSamples,
-      outcomeHandled: true,
-      usable: ctx.forecastUsable && outcome === 'completed' && !ctx.disposeRequested
-        && !usage.hasOpenTurns && ctx.turnsMissing === 0 && ctx.samplesDropped === 0,
-    });
+    ledger.setOutcomeSent(helperId, true);
     emitOutcome(helperId, { ctx, counts: runCounts(ctx, usage) }, endedMs, ctx.disposeRequested ? 'disposed' : outcome);
   } finally {
     // The closed run is forgotten only now, after its final events went out.
@@ -721,13 +581,10 @@ function handleRunUsage({ event, samples }: RunUsageEvent): void {
       if (existing) {
         // A context clear starts a new chat session on the same run.
         existing.sessionIds.add(event.sessionId);
-        existing.forecastUsable = false;
         return;
       }
-      // The runtime's start may not know the model yet; a session_info that names another one clears this (#4357).
-      const forecastUsable = !d.resumed && !entry.forecastRun && d.provider === entry.provider && (d.model === undefined || d.model === entry.model);
       const run = ledger.beginRun(agentId, event.ts, d.resumed === true);
-      ledger.setForecastRun(agentId, { runId: run.runId, startedMs: event.ts, usageSamples: 0, usable: forecastUsable });
+      ledger.setOutcomeSent(agentId, false);
       runs.set(agentId, {
         helperId: agentId,
         driver: d.driver,
@@ -741,8 +598,6 @@ function handleRunUsage({ event, samples }: RunUsageEvent): void {
         samplesDropped: 0,
         actualModel: d.model,
         disposeRequested: false,
-        forecastUsageSamples: 0,
-        forecastUsable,
       });
       return;
     }
@@ -750,17 +605,12 @@ function handleRunUsage({ event, samples }: RunUsageEvent): void {
     if (!ctx || !ctx.sessionIds.has(event.sessionId)) return;
     switch (event.type) {
       case 'session_info':
-        if (event.data.model) {
-          ctx.actualModel = event.data.model;
-          if (event.data.model !== ledger.getEntry(agentId)?.model) ctx.forecastUsable = false;
-        }
+        if (event.data.model) ctx.actualModel = event.data.model;
         return;
       case 'model_changed':
         ctx.actualModel = event.data.modelId;
-        ctx.forecastUsable = false;
         return;
       case 'turn_ended': {
-        if (event.data.stopReason !== 'end_turn') ctx.forecastUsable = false;
         const [measured] = samples;
         const sample = measured && countTurn(ctx, event.turnId, measured);
         if (sample) emitUsage(ctx, sample);
@@ -770,7 +620,6 @@ function handleRunUsage({ event, samples }: RunUsageEvent): void {
         if (event.data.reason === 'fallback') {
           // Not a chat run: the helper dropped to the terminal.
           runs.delete(agentId);
-          ledger.setForecastRun(agentId, { runId: ctx.run.runId, startedMs: ctx.run.startedMs, usageSamples: 0, usable: false });
           return;
         }
         finishRun(agentId, event.ts, outcomeOf(event.data.reason, event.data.exitCode));
@@ -794,13 +643,10 @@ function handleAgentExit(agentId: string, exitCode: number): void {
     // A helper that ran in the terminal: an outcome without usage.
     const entry = ledger.getEntry(agentId);
     if (entry) {
-      // Chat end already emitted its outcome and closed the same process's evidence.
-      if (entry.forecastRun?.outcomeHandled) return;
+      // Chat end already emitted this run's outcome.
+      if (entry.outcomeSent) return;
       ledger.endRun(agentId, t);
-      ledger.setForecastRun(agentId, {
-        ...(entry.forecastRun?.runId && { runId: entry.forecastRun.runId }),
-        startedMs: entry.forecastRun?.startedMs ?? entry.decidedAtMs, endedMs: t, usageSamples: 0, usable: false, outcomeHandled: true,
-      });
+      ledger.setOutcomeSent(agentId, true);
       emitOutcome(agentId, undefined, undefined, exitCode === 0 ? 'completed' : 'failed');
       ledger.forgetRun(agentId);
     }

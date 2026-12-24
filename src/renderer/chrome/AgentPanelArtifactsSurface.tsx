@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState, type KeyboardEvent, type MouseEvent } from 'react';
-import { AGENT_ARTIFACT_REMOTE_DISCLOSURE, type AgentArtifactConfirmation, type AgentArtifactFrame, type AgentArtifactInput, type AgentArtifactMetadata, type AgentArtifactObservation, type AgentArtifactPin } from '../../shared/agent-artifact-types';
+import { AGENT_ARTIFACT_AGENT_WAITING, AGENT_ARTIFACT_REMOTE_DISCLOSURE, type AgentArtifactConfirmation, type AgentArtifactFrame, type AgentArtifactInput, type AgentArtifactMetadata, type AgentArtifactObservation, type AgentArtifactPin } from '../../shared/agent-artifact-types';
 import { DEFAULT_PANEL, panelScopeKey, useAgentPanelStore, type AgentPanelScope, type SurfaceTabs } from './agentPanelStore';
 import { tel } from '../telemetry';
 import { panelButton, panelField } from './agentPanelStyles';
 import { EmptyState } from '../components/EmptyState';
+import { ipcErrorMessage } from '../utils/ipc-error';
 
 const report = (error: unknown) => tel.exception(error, { handled: true });
 
@@ -121,9 +122,11 @@ export function AgentPanelArtifactsSurface({ scope, active = true }: { scope: Ag
     if (!view || busy || consentPending) return;
     const id = view; setBusy(true); setError('');
     try { await action(id); }
-    catch {
-      // telemetry-exempt: confirmation can fail closed on stale data or stopped runtime.
-      if (currentView.current === id) { setPreview(null); setError('This action could not complete. Review again; the artifact may have changed or its agent may be unavailable.'); }
+    catch (failure) {
+      // telemetry-exempt: confirmation can fail closed on stale data or stopped runtime. The error's own text is never shown.
+      if (currentView.current === id) { setPreview(null); setError(ipcErrorMessage(failure) === AGENT_ARTIFACT_AGENT_WAITING
+        ? 'The agent is waiting for an answer in its terminal, so nothing was sent. Answer it there first, then send again.'
+        : 'This action could not complete. Review again; the artifact may have changed or its agent may be unavailable.'); }
     } finally { if (currentView.current === id) setBusy(false); }
   };
   // Revocation bypasses the general action lock and supersedes any pending enable.

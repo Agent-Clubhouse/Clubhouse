@@ -5,7 +5,6 @@
 
 import { isMachineFingerprint } from './agent-address';
 import { hasAsciiControl } from './ascii-control';
-import { QUOTA_CALIBRATION_PLANS } from './helper-burn-pressure';
 import { isRecord } from './records';
 import { closedRecord, copyFields, isBoolean, listOf, nullable, oneOf, optional, whole, type Check, type Checked } from './shapes';
 
@@ -23,6 +22,10 @@ export const DEFAULT_FIVE_HOUR_WINDOWS_PER_WEEK = 3;
 export const MIN_LEARNED_FIVE_HOUR_DELTA_BP = 5_000;
 export const PACING_END_OF_WEEK_MS = 48 * 60 * 60_000;
 export const PACING_URGENT_END_OF_WEEK_MS = 24 * 60 * 60_000;
+
+/** Closed plan classes, without login/account identifiers. A plan outside the list is unknown. */
+export const QUOTA_CALIBRATION_PLANS = ['max', 'free', 'go', 'plus', 'pro', 'prolite', 'promax', 'team', 'self_serve_business_prolite', 'self_serve_business_usage_based', 'business', 'ent26', 'enterprise_cbp_automation', 'enterprise_cbp_usage_based', 'enterprise', 'edu', 'edu_plus', 'edu_pro', 'sci', 'sci_plus'] as const;
+export type QuotaCalibrationPlan = (typeof QUOTA_CALIBRATION_PLANS)[number];
 
 export type AutoPacingUrgency = 'none' | 'medium' | 'high';
 export type AutoPacingRatioSource = 'learned' | 'default' | 'none';

@@ -33,13 +33,7 @@ vi.mock('./fs-utils', () => ({
   pathExists: vi.fn(),
 }));
 
-const mockBadgeSettings = { enabled: true, pluginBadges: true, projectRailBadges: true };
 const mockSoundSettings = { activePack: null, eventSettings: {} };
-
-vi.mock('./badge-settings', () => ({
-  getSettings: vi.fn(() => ({ ...mockBadgeSettings })),
-  saveSettings: vi.fn(),
-}));
 
 vi.mock('./sound-service', () => ({
   getSettings: vi.fn(() => ({ ...mockSoundSettings })),
@@ -55,7 +49,6 @@ import * as fsp from 'fs/promises';
 import { appLog } from './log-service';
 import { pathExists } from './fs-utils';
 import { list, add, peekProjectsChecked, remove, update, reorder, readIconData, saveCroppedIcon, writeIconFile, onProjectsChanged, projectRegistryMutationState } from './project-store';
-import { getSettings as getBadgeSettings, saveSettings as saveBadgeSettings } from './badge-settings';
 import { getSettings as getSoundSettings, saveSettings as saveSoundSettings } from './sound-service';
 import { moveFinishedQuickAgents } from './finished-quick-agents-store';
 
@@ -416,13 +409,13 @@ describe('add', () => {
         { id: 'proj_b', name: 'legacy', path: dir, color: 'rose', displayName: 'Legacy', emoji: '🛒', orchestrator: 'codex-cli' },
       ],
     });
-    vi.mocked(getBadgeSettings).mockReturnValueOnce({ ...mockBadgeSettings, projectOverrides: { proj_b: { enabled: false } } } as any);
+    vi.mocked(getSoundSettings).mockReturnValueOnce({ ...mockSoundSettings, projectOverrides: { proj_b: { activePack: 'retro' } } } as any);
 
     const projects = await list();
 
     expect(projects).toEqual([{ id: 'proj_a', name: 'legacy', path: dir, color: 'indigo', displayName: 'Legacy', emoji: '🛒', orchestrator: 'codex-cli' }]);
     expect(store.projects().map((p: { id: string }) => p.id)).toEqual(['proj_a']);
-    expect(saveBadgeSettings).toHaveBeenCalledWith(expect.objectContaining({ projectOverrides: { proj_a: { enabled: false } } }));
+    expect(saveSoundSettings).toHaveBeenCalledWith(expect.objectContaining({ projectOverrides: { proj_a: { activePack: 'retro' } } }));
     expect(moveFinishedQuickAgents).toHaveBeenCalledWith('proj_b', 'proj_a');
     expect(appLog).toHaveBeenCalledWith('core:project-store', 'warn', expect.stringContaining('Merged 1 duplicate'), expect.anything());
   });
@@ -745,47 +738,6 @@ describe('settings preservation across close/reopen', () => {
     expect(hashA).not.toBe(hashB);
   });
 
-  it('migrates badge overrides from old project ID to new ID on re-add', async () => {
-    const crypto = require('crypto');
-    const hash = crypto.createHash('sha256').update('/my-project').digest('hex').slice(0, 16);
-    const sidecarPath = path.join(BASE_DIR, `_preserved_${hash}.json`);
-
-    vi.mocked(pathExists).mockImplementation(async (p: any) => {
-      const s = String(p);
-      if (s === sidecarPath) return true;
-      if (s.includes('project-icons')) return true;
-      return false;
-    });
-    vi.mocked(fsp.readFile).mockImplementation(async (p: any) => {
-      if (String(p) === sidecarPath) return JSON.stringify({ _previousId: 'proj_old_123' });
-      return '';
-    });
-    vi.mocked(fsp.readdir).mockResolvedValue([]);
-    vi.mocked(fsp.writeFile).mockResolvedValue(undefined);
-
-    // Badge settings have an override for the old project ID
-    const badgeOverrides = { enabled: false, pluginBadges: false };
-    vi.mocked(getBadgeSettings).mockReturnValue({
-      enabled: true, pluginBadges: true, projectRailBadges: true,
-      projectOverrides: { proj_old_123: badgeOverrides },
-    });
-    vi.mocked(getSoundSettings).mockReturnValue({ activePack: null, eventSettings: {} as any });
-
-    const project = await add('/my-project');
-
-    // Badge settings should be saved with the override migrated to the new ID
-    expect(saveBadgeSettings).toHaveBeenCalledWith(
-      expect.objectContaining({
-        projectOverrides: expect.objectContaining({
-          [project.id]: badgeOverrides,
-        }),
-      }),
-    );
-    // Old key should be removed
-    const savedBadge = vi.mocked(saveBadgeSettings).mock.calls[0][0];
-    expect(savedBadge.projectOverrides).not.toHaveProperty('proj_old_123');
-  });
-
   it('migrates sound overrides from old project ID to new ID on re-add', async () => {
     const crypto = require('crypto');
     const hash = crypto.createHash('sha256').update('/my-project').digest('hex').slice(0, 16);
@@ -804,7 +756,6 @@ describe('settings preservation across close/reopen', () => {
     vi.mocked(fsp.readdir).mockResolvedValue([]);
     vi.mocked(fsp.writeFile).mockResolvedValue(undefined);
 
-    vi.mocked(getBadgeSettings).mockReturnValue({ enabled: true, pluginBadges: true, projectRailBadges: true });
     const soundOverride = { activePack: 'retro-sounds' };
     vi.mocked(getSoundSettings).mockReturnValue({
       activePack: null, eventSettings: {} as any,
@@ -830,7 +781,6 @@ describe('settings preservation across close/reopen', () => {
 
     await add('/brand-new-project');
 
-    expect(saveBadgeSettings).not.toHaveBeenCalled();
     expect(saveSoundSettings).not.toHaveBeenCalled();
   });
 });
@@ -1692,51 +1642,17 @@ describe('readIconData — path traversal protection', () => {
 
 // ── LB-SP-005: migrateProjectOverrides is awaited before add() returns ────
 
-describe('LB-SP-005: add() awaits badge/sound saves before returning', () => {
+describe('LB-SP-005: add() awaits the sound save before returning', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     vi.mocked(fsp.writeFile).mockResolvedValue(undefined);
     vi.mocked(fsp.mkdir).mockResolvedValue(undefined);
   });
 
-  it('add() resolves only after saveBadgeSettings completes', async () => {
-    // Verify ordering: add() must not resolve before saveBadgeSettings finishes.
+  it('add() resolves only after saveSoundSettings completes', async () => {
+    // Verify ordering: add() must not resolve before saveSoundSettings finishes.
     // We use setImmediate (macrotask boundary) inside the mock so that any code NOT
     // awaiting the save promise would resolve add() before 'save-completed' is recorded.
-    const crypto = require('crypto');
-    const hash = crypto.createHash('sha256').update('/lb-sp-005').digest('hex').slice(0, 16);
-    const sidecarPath = path.join(BASE_DIR, `_preserved_${hash}.json`);
-
-    vi.mocked(pathExists).mockImplementation(async (p: any) => {
-      const s = String(p);
-      if (s === sidecarPath) return true;
-      if (s.includes('project-icons')) return true;
-      return false;
-    });
-    vi.mocked(fsp.readFile).mockImplementation(async (p: any) => {
-      if (String(p) === sidecarPath) return JSON.stringify({ _previousId: 'proj_old_sp005' });
-      return '';
-    });
-    vi.mocked(fsp.readdir).mockResolvedValue([]);
-
-    vi.mocked(getBadgeSettings).mockReturnValue({
-      enabled: true, pluginBadges: true, projectRailBadges: true,
-      projectOverrides: { proj_old_sp005: { enabled: false, pluginBadges: false } },
-    });
-
-    const events: string[] = [];
-    vi.mocked(saveBadgeSettings).mockImplementation(async () => {
-      events.push('save-started');
-      await new Promise<void>((resolve) => setImmediate(resolve));
-      events.push('save-completed');
-    });
-
-    await add('/lb-sp-005');
-
-    expect(events).toEqual(['save-started', 'save-completed']);
-  });
-
-  it('add() resolves only after saveSoundSettings completes', async () => {
     const crypto = require('crypto');
     const hash = crypto.createHash('sha256').update('/lb-sp-005-sound').digest('hex').slice(0, 16);
     const sidecarPath = path.join(BASE_DIR, `_preserved_${hash}.json`);
@@ -1753,7 +1669,6 @@ describe('LB-SP-005: add() awaits badge/sound saves before returning', () => {
     });
     vi.mocked(fsp.readdir).mockResolvedValue([]);
 
-    vi.mocked(getBadgeSettings).mockReturnValue({ enabled: true, pluginBadges: true, projectRailBadges: true });
     vi.mocked(getSoundSettings).mockReturnValue({
       activePack: null, eventSettings: {} as any,
       projectOverrides: { proj_old_sp005s: { activePack: 'retro' } },
@@ -2434,7 +2349,6 @@ describe('a read that fails is not a damaged file (#4474)', () => {
     vi.resetAllMocks();
     files = new Map();
     failing = new Map();
-    vi.mocked(getBadgeSettings).mockReturnValue({ ...mockBadgeSettings } as any);
     vi.mocked(getSoundSettings).mockReturnValue({ ...mockSoundSettings } as any);
     vi.mocked(pathExists).mockImplementation(async (p: any) => files.has(String(p)));
     vi.mocked(fsp.mkdir).mockResolvedValue(undefined);

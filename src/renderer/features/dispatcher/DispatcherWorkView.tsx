@@ -1,9 +1,7 @@
 import { ControllerAskView } from './ControllerAskView';
 import { useDispatcherStore } from './dispatcherStore';
 import { useControllerWaiting } from '../../chrome/sidebar/useNeedsAttention';
-import { useEffect, useMemo, useState } from 'react';
-import { readThen } from '../../hooks/useRead';
-import type { InspectorScribeDetail } from '../../../shared/dispatcher-inspector';
+import { useMemo } from 'react';
 import { createChatViewState, useAnswering } from '../../stores/chatStore';
 import { QueuePermissionCard } from '../agents/QueuePermissionCard';
 import { ChatStream } from '../agents/chat/ChatStream';
@@ -16,9 +14,8 @@ import { requestPreview } from '../agents/chat/view-model';
 import { useDispatcherHelpers } from './dispatcherHelpers';
 import { helperStatusLine } from '../../../shared/helper-ownership';
 import { activeRunSince, startedFreshNotice } from './work-conversation';
-import { useDispatcherDebugHelpers, useDispatcherDebugScribes, useProviderName } from './dispatcherDebug';
-import { formatExpiryCountdown, formatHelperStatus, formatModelBadge, formatScribeCounts, formatScribeSpend, formatScribeStatus } from './debug-format';
-import { requestErrorText } from './inspector/inspector-text';
+import { useDispatcherDebugHelpers, useProviderName } from './dispatcherDebug';
+import { formatHelperStatus, formatModelBadge } from './debug-format';
 import { DISPATCHER_CONTROLLER_NAME } from '../../../shared/dispatcher-name';
 
 /** An agent's transcript and live events, as these read-only views show them. */
@@ -128,150 +125,6 @@ export function DispatcherHelperDebugView({ agentId }: { agentId: string }) {
       <div className="flex-1 min-h-0 flex flex-col">
         <TranscriptStream chat={chat} agentName={title} />
       </div>
-    </div>
-  );
-}
-
-function ScribeTranscriptStream({ agentId, agentName }: { agentId: string; agentName: string }) {
-  const chat = useTranscript(agentId);
-  return (
-    <div className="flex-1 min-h-0 flex flex-col" data-testid="scribe-debug-stream" data-agent-id={agentId}>
-      {chat.state.sessionId && (
-        <div className="flex-shrink-0 px-7 py-1.5 text-xs text-ctp-overlay1 border-b border-surface-0">
-          <SessionLine chat={chat} />
-        </div>
-      )}
-      <div className="flex-1 min-h-0 flex flex-col">
-        <TranscriptStream chat={chat} agentName={agentName} />
-      </div>
-    </div>
-  );
-}
-
-/**
- * Read-only scribe debug panel and live pass transcript stream (#4757).
- * Shows active brief, cursor, working notes, raw event count, recent episodes and spend,
- * plus the active or latest pass helper's read-only stream. No composer, approvals or controls.
- */
-export function DispatcherScribeDebugView({ scribeId, fallbackAgentId }: { scribeId: string; fallbackAgentId: string | null }) {
-  const cached = useDispatcherDebugScribes().find((s) => s.scribeId === scribeId) ?? null;
-  const providerName = useProviderName();
-  const [detail, setDetail] = useState<InspectorScribeDetail | null>(null);
-  const [detailError, setDetailError] = useState<string | null>(null);
-  const [loadingDetail, setLoadingDetail] = useState(true);
-  const cachedUpdatedAt = cached?.updatedAt ?? 0;
-
-  useEffect(() => {
-    setLoadingDetail(true);
-    setDetailError(null);
-    return readThen(() => window.clubhouse.dispatcher.inspector.scribeDetail(scribeId), (result) => {
-      setDetail(result);
-      setLoadingDetail(false);
-    }, (err) => {
-      setDetailError(requestErrorText(err));
-      setLoadingDetail(false);
-    });
-  }, [scribeId, cachedUpdatedAt]);
-
-  const scribe = detail?.scribe ?? cached;
-  const streamAgentId = scribe?.latestHelperAgentId ?? fallbackAgentId;
-  const title = scribe?.title ?? scribeId;
-  const modelBadge = scribe ? formatModelBadge(scribe.provider, scribe.model, scribe.effort, providerName) : null;
-  const expiryText = scribe ? formatExpiryCountdown(scribe.expiresAt) : null;
-  const episodes = detail?.recentEpisodes ?? [];
-
-  return (
-    <div
-      className="h-full flex flex-col bg-ctp-base"
-      data-testid="dispatcher-scribe-debug-view"
-      data-scribe-id={scribeId}
-      data-agent-id={streamAgentId ?? undefined}
-    >
-      <div
-        className="flex-shrink-0 max-h-[45%] overflow-y-auto px-7 py-2.5 flex flex-col gap-2 text-xs text-ctp-overlay1 border-b border-surface-0"
-        data-testid="scribe-debug-panel"
-      >
-        <div className="flex flex-col gap-0.5">
-          <h2 className="font-medium text-ctp-subtext0">{title}</h2>
-          <p data-testid="dispatcher-scribe-debug-note">Debug view of a Dispatcher scribe. Read only.</p>
-          {scribe && (
-            <>
-              <p data-testid="scribe-debug-meta">
-                {[
-                  'Scribe',
-                  formatScribeStatus(scribe.status, scribe.running),
-                  modelBadge,
-                  expiryText,
-                  scribe.lastPass > 0 ? `Pass ${scribe.lastPass}` : null,
-                ].filter((p): p is string => !!p).join(', ')}
-              </p>
-              <p data-testid="scribe-debug-counts">{formatScribeCounts(scribe)}</p>
-              <p data-testid="scribe-debug-spend">Spend {formatScribeSpend(scribe.spend)}</p>
-            </>
-          )}
-        </div>
-
-        {detailError && (
-          <p className="text-ctp-error" role="alert" data-testid="scribe-debug-error">{detailError}</p>
-        )}
-
-        {scribe && (
-          <>
-            <div data-testid="scribe-debug-brief">
-              <p className="font-medium text-ctp-subtext0 mb-0.5">Active brief</p>
-              <p className="whitespace-pre-wrap break-words text-ctp-text select-text">
-                {scribe.brief ?? 'No brief recorded.'}
-              </p>
-              {scribe.goals.length > 0 && (
-                <ul className="mt-1 list-disc pl-4 text-ctp-subtext0" data-testid="scribe-debug-goals">
-                  {scribe.goals.map((goal, idx) => <li key={idx}>{goal}</li>)}
-                </ul>
-              )}
-            </div>
-
-            <div data-testid="scribe-debug-working-notes">
-              <p className="font-medium text-ctp-subtext0 mb-0.5">Working notes</p>
-              {scribe.workingNotes ? (
-                <pre className="whitespace-pre-wrap break-words font-mono text-xs text-ctp-text bg-surface-0 rounded p-2 select-text">
-                  {scribe.workingNotes}
-                </pre>
-              ) : (
-                <p>No working notes yet.</p>
-              )}
-            </div>
-          </>
-        )}
-
-        <div data-testid="scribe-debug-episodes">
-          <p className="font-medium text-ctp-subtext0 mb-0.5">Recent episodes</p>
-          {loadingDetail && episodes.length === 0 ? (
-            <p role="status">Loading recent episodes</p>
-          ) : episodes.length === 0 ? (
-            <p>No episodes recorded yet.</p>
-          ) : (
-            <ul className="border-t border-surface-0">
-              {episodes.map((ep) => (
-                <li key={ep.id} className="border-b border-surface-0 py-1.5 flex flex-col gap-0.5" data-testid={`scribe-debug-episode-${ep.id}`}>
-                  <p className="text-ctp-subtext0">
-                    Pass {ep.pass}, {formatWhen(ep.ts)}, cursor {ep.cursorFrom} to {ep.cursorTo}
-                    {ep.findingIds.length > 0 ? `, ${ep.findingIds.length} ${ep.findingIds.length === 1 ? 'finding' : 'findings'}` : ''}
-                    {ep.openThreads.length > 0 ? `, ${ep.openThreads.length} open ${ep.openThreads.length === 1 ? 'thread' : 'threads'}` : ''}
-                  </p>
-                  <p className="text-ctp-text whitespace-pre-wrap break-words select-text">{ep.summary}</p>
-                </li>
-              ))}
-            </ul>
-          )}
-        </div>
-      </div>
-
-      {streamAgentId ? (
-        <ScribeTranscriptStream agentId={streamAgentId} agentName={title} />
-      ) : (
-        <div className="flex-1 min-h-0 flex items-center justify-center text-xs text-ctp-overlay1" data-testid="scribe-debug-empty-stream">
-          No scribe pass has run yet.
-        </div>
-      )}
     </div>
   );
 }

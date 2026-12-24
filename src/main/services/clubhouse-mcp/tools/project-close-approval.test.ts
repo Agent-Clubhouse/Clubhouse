@@ -9,7 +9,6 @@ const fixture = vi.hoisted(() => {
 });
 vi.mock('../../base-dir', () => ({ getBaseDirPath: () => fixture.base }));
 vi.mock('../../log-service', () => ({ appLog: vi.fn() }));
-vi.mock('../../badge-settings', () => ({ getSettings: () => ({}), saveSettings: vi.fn() }));
 vi.mock('../../sound-service', () => ({ getSettings: () => ({}), saveSettings: vi.fn() }));
 vi.mock('../../agent-config', () => ({ initializeDurableProjects: vi.fn(), listDurable: async () => [], getDurableConfig: async () => ({ name: 'Dispatcher' }), isSameProject: async (a: string, b: string) => a === b }));
 vi.mock('../../dispatcher/dispatcher-settings', async original => ({ ...await original<typeof import('../../dispatcher/dispatcher-settings')>(), isDispatcherEnabled: () => true }));

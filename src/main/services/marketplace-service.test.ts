@@ -5,7 +5,7 @@ vi.mock('fs', () => ({
   mkdirSync: vi.fn(),
   writeFileSync: vi.fn(),
   readFileSync: vi.fn(),
-  readdirSync: vi.fn(),
+  readdirSync: vi.fn((): string[] => []),
   statSync: vi.fn(),
   rmSync: vi.fn(),
   rmdirSync: vi.fn(),
@@ -34,6 +34,8 @@ vi.mock('adm-zip', () => ({
   }),
 }));
 
+vi.mock('./custom-marketplace-service', () => ({ listCustomMarketplaces: vi.fn(async (): Promise<unknown[]> => []) }));
+
 import * as fs from 'fs';
 import * as fsp from 'fs/promises';
 import AdmZip from 'adm-zip';
@@ -44,6 +46,7 @@ import {
   installPlugin,
   _resetCache,
 } from './marketplace-service';
+import { installListed } from './__fixtures__/listed-plugin-release';
 
 // Mock global fetch
 const mockFetch = vi.fn();
@@ -201,16 +204,38 @@ describe('marketplace-service', () => {
     });
   });
 
+  describe('a registry without a valid list of plugins', () => {
+    const store = { id: 'cm-1', name: 'Store', url: 'https://store.example.com/registry.json', enabled: true };
+    const other = { id: 'cm-2', name: 'Other', url: 'https://other.example.com/registry.json', enabled: true };
+
+    it.each([['no list', { version: 1 }], ['a list that is not one', { version: 1, plugins: {} }], ['an entry that is not one', { version: 1, plugins: [null] }], ['nothing at all', null]])('is refused each time and leaves the other marketplaces listed, with %s', async (_label, bad) => {
+      mockFetch.mockImplementation(async (url: string) => {
+        if (url === store.url) return { ok: true, status: 200, json: async () => bad };
+        if (url === other.url) return { ok: true, status: 200, json: async () => sampleCustomRegistry };
+        if (url.endsWith('/registry/registry.json')) return { ok: true, status: 200, json: async () => sampleRegistry };
+        return { ok: false, status: 404 };
+      });
+      for (let load = 0; load < 2; load++) {
+        const { custom, allPlugins } = await fetchAllRegistries([store, other]);
+        expect(custom[0].error).toContain('no valid list of plugins');
+        expect(custom[1].error).toBeUndefined();
+        expect(allPlugins.map((p) => p.id)).toEqual(['test-plugin', 'custom-plugin']);
+      }
+    });
+
+    it('is not kept for the official one either', async () => {
+      mockFetch.mockResolvedValue({ ok: true, status: 200, json: async () => ({ version: 1 }) });
+      await expect(fetchRegistry()).rejects.toThrow('no valid list of plugins');
+      await expect(fetchRegistry()).rejects.toThrow('no valid list of plugins');
+    });
+  });
+
   describe('fetchCustomRegistry', () => {
     it('fetches a custom registry from URL', async () => {
-      mockFetch
-        .mockResolvedValueOnce({
-          ok: true,
-          json: async () => sampleCustomRegistry,
-        })
-        .mockResolvedValueOnce({
-          ok: false, // featured not available
-        });
+      mockFetch.mockResolvedValueOnce({
+        ok: true,
+        json: async () => sampleCustomRegistry,
+      });
 
       const result = await fetchCustomRegistry({
         id: 'cm-1',
@@ -221,17 +246,15 @@ describe('marketplace-service', () => {
 
       expect(result.registry.plugins).toHaveLength(1);
       expect(result.registry.plugins[0].id).toBe('custom-plugin');
+      expect(result.featured).toBeNull();
+      expect(mockFetch.mock.calls.map(([url]) => url)).toEqual(['https://internal.example.com/registry/registry.json']);
     });
 
     it('passes AbortSignal.timeout to custom registry fetch calls', async () => {
-      mockFetch
-        .mockResolvedValueOnce({
-          ok: true,
-          json: async () => sampleCustomRegistry,
-        })
-        .mockResolvedValueOnce({
-          ok: false, // featured not available
-        });
+      mockFetch.mockResolvedValueOnce({
+        ok: true,
+        json: async () => sampleCustomRegistry,
+      });
 
       await fetchCustomRegistry({
         id: 'cm-1',
@@ -240,7 +263,6 @@ describe('marketplace-service', () => {
         enabled: true,
       });
 
-      // Both fetch calls should include a signal option
       expect(mockFetch).toHaveBeenCalledWith(
         expect.any(String),
         expect.objectContaining({ signal: expect.any(AbortSignal) }),
@@ -265,9 +287,7 @@ describe('marketplace-service', () => {
     });
 
     it('fetches a registry served from a loopback address', async () => {
-      mockFetch
-        .mockResolvedValueOnce({ ok: true, json: async () => sampleCustomRegistry })
-        .mockResolvedValueOnce({ ok: false });
+      mockFetch.mockResolvedValueOnce({ ok: true, json: async () => sampleCustomRegistry });
 
       const result = await fetchCustomRegistry({ id: 'cm-1', name: 'Local', url: 'http://127.0.0.1:8080/registry.json', enabled: true });
       expect(result.registry.plugins).toHaveLength(1);
@@ -300,7 +320,7 @@ describe('marketplace-service', () => {
         const { registry } = await fetchCustomRegistry(marketplace);
 
         expect(registry.plugins.map((p) => p.id)).toEqual(['custom-plugin']);
-        expect(requested().slice(0, 2)).toEqual([marketplace.url, 'https://example.com/v2/registry.json']);
+        expect(requested()).toEqual([marketplace.url, 'https://example.com/v2/registry.json']);
         for (const [, init] of mockFetch.mock.calls) expect(init).toMatchObject({ redirect: 'manual' });
       });
 
@@ -336,41 +356,13 @@ describe('marketplace-service', () => {
         serveUrls({ [marketplace.url]: redirect() });
         await expect(fetchCustomRegistry(marketplace)).rejects.toThrow('redirected without saying where');
       });
-
-      it('checks featured.json redirects too, and loads the registry without it', async () => {
-        const featuredUrl = 'https://example.com/store/featured.json';
-        serveUrls({
-          [marketplace.url]: file(sampleCustomRegistry),
-          [featuredUrl]: redirect('http://cdn.example.com/featured.json'),
-          'http://cdn.example.com/featured.json': file(sampleFeatured),
-        });
-
-        const { registry, featured } = await fetchCustomRegistry(marketplace);
-
-        expect(registry.plugins).toHaveLength(1);
-        expect(featured).toBeNull();
-        expect(requested()).toEqual([marketplace.url, featuredUrl]);
-      });
-
-      it('follows an https redirect for featured.json', async () => {
-        serveUrls({
-          [marketplace.url]: file(sampleCustomRegistry),
-          'https://example.com/store/featured.json': redirect('/featured.json'),
-          'https://example.com/featured.json': file(sampleFeatured),
-        });
-        expect((await fetchCustomRegistry(marketplace)).featured).toEqual(sampleFeatured);
-      });
     });
 
     it('caches custom registry results', async () => {
-      mockFetch
-        .mockResolvedValueOnce({
-          ok: true,
-          json: async () => sampleCustomRegistry,
-        })
-        .mockResolvedValueOnce({
-          ok: false,
-        });
+      mockFetch.mockResolvedValueOnce({
+        ok: true,
+        json: async () => sampleCustomRegistry,
+      });
 
       const marketplace = {
         id: 'cm-1',
@@ -382,8 +374,7 @@ describe('marketplace-service', () => {
       const first = await fetchCustomRegistry(marketplace);
       const second = await fetchCustomRegistry(marketplace);
 
-      // Only 2 fetch calls total (registry + featured attempt from first call)
-      expect(mockFetch).toHaveBeenCalledTimes(2);
+      expect(mockFetch).toHaveBeenCalledTimes(1);
       expect(second.registry.plugins).toEqual(first.registry.plugins);
     });
   });
@@ -400,13 +391,10 @@ describe('marketplace-service', () => {
           ok: true,
           json: async () => sampleFeatured,
         })
-        // Custom registry fetch (registry + featured attempt)
+        // Custom registry fetch
         .mockResolvedValueOnce({
           ok: true,
           json: async () => sampleCustomRegistry,
-        })
-        .mockResolvedValueOnce({
-          ok: false,
         });
 
       const result = await fetchAllRegistries([
@@ -426,8 +414,7 @@ describe('marketplace-service', () => {
       mockFetch
         .mockResolvedValueOnce({ ok: true, json: async () => ({ ...sampleRegistry, plugins: [...sampleRegistry.plugins, retired('lounge'), retired('kanboss')] }) })
         .mockResolvedValueOnce({ ok: true, json: async () => sampleFeatured })
-        .mockResolvedValueOnce({ ok: true, json: async () => ({ ...sampleCustomRegistry, plugins: [...sampleCustomRegistry.plugins, retired('bug-report')] }) })
-        .mockResolvedValueOnce({ ok: false });
+        .mockResolvedValueOnce({ ok: true, json: async () => ({ ...sampleCustomRegistry, plugins: [...sampleCustomRegistry.plugins, retired('bug-report')] }) });
 
       const result = await fetchAllRegistries([
         { id: 'cm-1', name: 'Private Store', url: 'https://private.example.com/registry.json', enabled: true },
@@ -476,9 +463,6 @@ describe('marketplace-service', () => {
         .mockResolvedValueOnce({
           ok: true,
           json: async () => duplicateCustomRegistry,
-        })
-        .mockResolvedValueOnce({
-          ok: false,
         });
 
       const result = await fetchAllRegistries([
@@ -555,7 +539,7 @@ describe('marketplace-service', () => {
         statusText: 'Not Found',
       });
 
-      await installPlugin({
+      await installListed({
         pluginId: 'test-plugin',
         version: '1.0.0',
         assetUrl: 'https://example.com/test.zip',
@@ -575,7 +559,7 @@ describe('marketplace-service', () => {
         statusText: 'Not Found',
       });
 
-      const result = await installPlugin({
+      const result = await installListed({
         pluginId: 'test-plugin',
         version: '1.0.0',
         assetUrl: 'https://example.com/test.zip',
@@ -593,7 +577,7 @@ describe('marketplace-service', () => {
         arrayBuffer: async () => buffer.buffer.slice(buffer.byteOffset, buffer.byteOffset + buffer.byteLength),
       });
 
-      const result = await installPlugin({
+      const result = await installListed({
         pluginId: 'test-plugin',
         version: '1.0.0',
         assetUrl: 'https://example.com/test.zip',
@@ -618,7 +602,7 @@ describe('marketplace-service', () => {
       vi.mocked(fsp.access).mockRejectedValue(new Error('ENOENT'));
       vi.mocked(fsp.readdir).mockResolvedValue([] as any);
 
-      const result = await installPlugin({
+      const result = await installListed({
         pluginId: 'test-plugin',
         version: '1.0.0',
         assetUrl: 'https://example.com/test.zip',
@@ -646,12 +630,12 @@ describe('marketplace-service', () => {
       }));
       vi.mocked(fsp.readdir).mockResolvedValue([] as any);
 
-      const result = await installPlugin({
+      const result = await installListed({
         pluginId: 'test-plugin',
         version: '1.0.0',
         assetUrl: 'https://example.com/test.zip',
         sha256: hash,
-      });
+      }, { permissions: [] });
 
       expect(result.success).toBe(true);
       // Verify .marketplace marker was written
@@ -679,12 +663,12 @@ describe('marketplace-service', () => {
       }));
       vi.mocked(fsp.readdir).mockResolvedValue([] as any);
 
-      const result = await installPlugin({
+      const result = await installListed({
         pluginId: 'test-plugin',
         version: '1.0.0',
         assetUrl: 'https://example.com/test.zip',
         sha256: hash,
-      });
+      }, { permissions: [] });
 
       expect(result.success).toBe(true);
       expect(AdmZip).toHaveBeenCalledWith(expect.stringContaining('test-plugin.tmp.zip'));
@@ -711,7 +695,7 @@ describe('marketplace-service', () => {
         throw new Error('Invalid or unsupported zip format');
       });
 
-      const result = await installPlugin({
+      const result = await installListed({
         pluginId: 'test-plugin',
         version: '1.0.0',
         assetUrl: 'https://example.com/test.zip',

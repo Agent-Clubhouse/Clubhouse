@@ -1,4 +1,3 @@
-import { MANAGED_HOOK_CAPABILITIES } from '../../../shared/managed-hook-types';
 import type { DisplayReceipt } from '../display-settings';
 import type { SettingsCommitPrecondition } from '../settings-store';
 import { validateExecutionPolicy } from '../../../shared/execution-policy';
@@ -15,11 +14,8 @@ import { validateExecutionPolicy } from '../../../shared/execution-policy';
 import { managedPluginSelections, supportedManagedSetupVersion } from '../../../shared/managed-agents-types';
 import type { PluginSnapshot } from './plugin-import';
 import { createPluginLifecycle } from './plugin-lifecycle';
-import { createPluginMcpHost } from './plugin-mcp-host';
-import { createPluginHookHost } from './plugin-hook-host';
 import type { ExecutionFence } from './execution-plan';
 import { withCodexHelperNote } from './codex-helper-note';
-import { resolveManagedRuntimePreference } from './runtime-preference';
 import { nameIssues } from '../asset-catalog/validation';
 import { ACCESS_LEVELS, accessLabel, isAccessLevel, withAccess } from '../../../shared/agent-access';
 import { agentAccess, getDefaultAccess, getPermissionMode } from '../free-agent-settings';
@@ -65,8 +61,6 @@ import {
   type ManagedPartKind,
   type ManagedPartSummary,
   type InertManagedPartSummary,
-  type ManagedPersonaCopies,
-  type ManagedPersonaCopiesRemoval,
   type ManagedTemplate,
   type ManagedTemplateChange,
   type ManagedTemplatePushTarget,
@@ -76,7 +70,6 @@ import {
 import { builtinParts, builtinTemplates, DEFAULT_HELPER_TEMPLATE_ID, type BuiltinPart } from './builtins';
 import type { ManagedState, ManagedStateStore } from './state-store';
 import { forgetTemplateMisses, replaceMissed, type MissedChange, type MissedPush, type PushedAgent } from './missed-pushes';
-import { copiesRemoved, findPersonaCopies, PERSONA_BUILTIN_BLOCK, removePersonaCopies, type PersonaCopiesKeep } from './persona-copies';
 import type { ManagedRestartReceipt } from './activation-receipts';
 import { replaceAsciiControl } from '../../../shared/ascii-control';
 import { pickTruthy } from '../../../shared/records';
@@ -145,7 +138,6 @@ export interface ManagedAgentsDeps {
   isRunning(agentId: string): boolean;
   /** Synchronous host-only witness over complete consumer, registry, library and policy sources. */
   pluginConsumerFence?(): ExecutionFence | Promise<ExecutionFence>;
-  pluginHookCallbackGeneration?(agentId: string): string;
   pluginGrantedSkillIds?(agent: DurableAgentConfig): readonly string[];
   /** Called after anything that may change what an agent gets, so the UI can refresh. */
   onChanged?(): void;
@@ -355,13 +347,7 @@ async function auditManagedSetting(key: string, before: unknown, after: unknown)
 
 export function createManagedAgentsService(deps: ManagedAgentsDeps) {
   const { catalog, state } = deps;
-  const pluginMcps = createPluginMcpHost(deps, readPluginBundle);
-  const pluginHooks = createPluginHookHost(deps, readPluginBundle, async (agent, provider, projectId, admissionBinding, projectPath) =>
-    planManagedPluginProjection({ ...await loadProjectionInputs(withClubhouseSetup(agent.managed!), await liveEntries()),
-      selections: managedPluginSelections(agent.managed!.plugins), target: { provider, runtime: resolveManagedRuntimePreference(provider, agent.runtimeMode).mode },
-      projectId, admissionBinding,
-      renderInstructions: text => withCodexHelperNote(replaceManagedWildcards(text, buildWildcardContext(agent, projectPath)), agent, provider) }));
-  const changed = () => { pluginMcps.invalidatePluginMcps(); try { deps.onChanged?.(); } catch { /* telemetry-exempt: a refresh listener never fails a write */ } };
+  const changed = () => { try { deps.onChanged?.(); } catch { /* telemetry-exempt: a refresh listener never fails a write */ } };
 
   async function liveEntries(): Promise<Record<string, CatalogEntry>> {
     const index = await catalog.read();
@@ -411,7 +397,6 @@ export function createManagedAgentsService(deps: ManagedAgentsDeps) {
         metadataRead: 'available' as const,
         mutation: 'unavailable' as const,
         executionReview: 'unavailable' as const,
-        hookGovernance: MANAGED_HOOK_CAPABILITIES,
         implicitMutationFallback: false as const,
       },
     };
@@ -557,65 +542,6 @@ export function createManagedAgentsService(deps: ManagedAgentsDeps) {
     return all
       .filter(({ agent }) => KINDS.some((k) => listOf(agent.managed!, k).includes(id)))
       .map(consumerOf);
-  }
-
-  /**
-   * Whether removing a block's persona copies may keep none (#3579): only when
-   * the persona's built-in block is installed, every agent that uses this block
-   * also has that built-in, and no template lists this block. A project
-   * Clubhouse can't read, or anything else it can't tell, keeps one copy.
-   */
-  async function personaCopiesKeep(blockId: string, personaIds: string[]): Promise<Map<string, PersonaCopiesKeep>> {
-    const keep = new Map<string, PersonaCopiesKeep>(personaIds.map((p) => [p, 'one']));
-    try {
-      const live = await liveEntries();
-      if ((await allTemplates()).some((t) => t.setup.blocks.includes(blockId))) return keep;
-      // "No agents" and "couldn't read them" differ here (as in D99): without the checked reads, or with
-      // any project list or agent list unreadable, a copy stays.
-      if (!deps.listProjectsChecked || !deps.listAgentsChecked) return keep;
-      const registered = await deps.listProjectsChecked();
-      if (!registered.readable) return keep;
-      const users: DurableAgentConfig[] = [];
-      for (const project of registered.projects) {
-        const read = await deps.listAgentsChecked(project.path);
-        if (!read.readable) return keep;
-        users.push(...read.agents.filter((a) => a.managed && !a.disposedAt && a.managed.blocks.includes(blockId)));
-      }
-      if (users.length === 0) return keep;
-      for (const personaId of personaIds) {
-        const builtinId = PERSONA_BUILTIN_BLOCK[personaId];
-        if (!builtinId || !live[builtinId] || BUILTINS.get(builtinId)?.retired) continue;
-        if (users.every((a) => a.managed!.blocks.includes(builtinId))) keep.set(personaId, 'none');
-      }
-    } catch (err) {
-      // telemetry-exempt: logged; removal keeps one copy of each persona.
-      appLog('core:managed', 'warn', 'Could not tell where a block with persona copies is used; removal keeps one copy', { meta: { partId: blockId, error: errorText(err) } });
-      return new Map(personaIds.map((p) => [p, 'one']));
-    }
-    return keep;
-  }
-
-  /** A custom block's persona copies and the text without its duplicates, or null when it has none. */
-  async function personaCopiesPlan(entry: CatalogEntry | undefined): Promise<{ summary: ManagedPersonaCopies; next: string } | null> {
-    if (!entry || entry.kind !== 'block' || entry.source.kind === 'builtin') return null;
-    const content = await contentOf(entry);
-    if (content.kind !== 'block') return null;
-    const found = findPersonaCopies(content.content);
-    if (found.length === 0) return null;
-    const keep = await personaCopiesKeep(entry.id, found.map((p) => p.personaId));
-    const keepOf = (personaId: string) => keep.get(personaId) ?? 'one';
-    const next = removePersonaCopies(content.content, found, keepOf);
-    return {
-      next,
-      summary: {
-        blockId: entry.id,
-        blockName: entry.name,
-        revision: entry.headRevision,
-        personas: found.map((p) => ({ name: p.personaName, copies: p.copies.length, keep: keepOf(p.personaId) })),
-        removed: copiesRemoved(found, keepOf),
-        bytesSaved: Buffer.byteLength(content.content, 'utf8') - Buffer.byteLength(next, 'utf8'),
-      },
-    };
   }
 
   /** Setting values as the push dialog shows them, with helper templates by name. */
@@ -924,7 +850,7 @@ export function createManagedAgentsService(deps: ManagedAgentsDeps) {
     }
   }
 
-  const lifecycle = createPluginLifecycle({ deps, retirePluginHooks: pluginHooks.retirePluginHooks, retireHookTarget: pluginHooks.retireHookTarget, invalidatePluginMcp: pluginMcps.invalidatePluginMcp, retirePluginMcp: pluginMcps.retirePluginMcp, retirePluginMcpTarget: pluginMcps.retirePluginMcpTarget, templates: allTemplates, readBundle: readPluginBundle,
+  const lifecycle = createPluginLifecycle({ deps, templates: allTemplates, readBundle: readPluginBundle,
     inputs: async (setup, agent) => {
       const live = await liveEntries(), inputs = await loadProjectionInputs(setup, live);
       for (const id of agent ? deps.pluginGrantedSkillIds?.(agent) ?? [] : []) {
@@ -943,17 +869,6 @@ export function createManagedAgentsService(deps: ManagedAgentsDeps) {
 
   const api = {
     ...lifecycle,
-    hookStatuses: pluginHooks.hookStatuses,
-    listPluginHooks: pluginHooks.listPluginHooks,
-    pluginHookAction: pluginHooks.pluginHookAction,
-    async hookExecutionBinding(projectPath: string, agentId: string) {
-      if (!deps.pluginConsumerFence || !(await deps.pluginConsumerFence()).executionGeneration) return undefined;
-      return (await pluginHooks.resolveHookBinding(projectPath, agentId)).binding;
-    },
-    listPluginMcpGovernance: pluginMcps.listPluginMcpGovernance,
-    proposePluginMcp: pluginMcps.proposePluginMcp,
-    reviewPluginMcp: pluginMcps.reviewPluginMcp,
-    revokePluginMcp: pluginMcps.revokePluginMcp,
     isRunning: deps.isRunning,
     /** Selected committed head metadata, without payload reads or ordinary content/global settings paths. */
     openSetupMetadataForDisplay: () => catalog.openMetadataForDisplay(),
@@ -1433,9 +1348,6 @@ export function createManagedAgentsService(deps: ManagedAgentsDeps) {
         ...(providerId && { providerId }),
         ...measuredInstructions(providerId, agent, projectPath),
       });
-      if (canonicalHash(agent.managed?.plugins ?? []) !== canonicalHash(next.plugins ?? []) || providerIdOverride) {
-        pluginMcps.retirePluginMcpTarget(projectPath, agentId); pluginHooks.retireHookTarget(projectPath, agentId);
-      }
       const written = await writeAgentSetup(projectPath, agentId, next, { before: agent, ...writeOpts });
       changed();
       return written;
@@ -1450,8 +1362,6 @@ export function createManagedAgentsService(deps: ManagedAgentsDeps) {
     async unmanage(projectPath: string, agentId: string): Promise<void> {
       const agent = await deps.getAgent(projectPath, agentId);
       const wasManaged = !!agent?.managed;
-      pluginMcps.retirePluginMcpTarget(projectPath, agentId);
-      pluginHooks.retireHookTarget(projectPath, agentId);
       await deps.setManagedSetup(projectPath, agentId, null);
       if (agent && wasManaged) await deps.onUnmanaged?.(projectPath, agent);
       changed();
@@ -1805,56 +1715,6 @@ export function createManagedAgentsService(deps: ManagedAgentsDeps) {
         setup: { version: plugins.length ? 2 : 1, plugins, blocks: keep(t.setup.blocks), skills: keep(t.setup.skills), mcps: withClubhousePart(keep(t.setup.mcps)), templateId: t.id },
         settings: { ...t.settings },
       };
-    },
-
-    /**
-     * The agent's custom blocks that repeat a built-in persona's whole text
-     * (#3579). Reads only: removal is the person's choice, one click each.
-     */
-    async personaCopies(projectPath: string, agentId: string): Promise<ManagedPersonaCopies[]> {
-      const agent = await deps.getAgent(projectPath, agentId);
-      if (!agent?.managed) return [];
-      const live = await liveEntries();
-      const out: ManagedPersonaCopies[] = [];
-      for (const id of agent.managed.blocks) {
-        const plan = await personaCopiesPlan(live[id]);
-        if (plan) out.push(plan.summary);
-      }
-      return out;
-    },
-
-    /**
-     * Remove a block's duplicate persona copies, as a new revision of the block,
-     * so the text before stays in its history (fromRevision) for Undo. Refused
-     * as stale when the block changed since the person saw the offer, or the
-     * removal would now take out a different number of copies than it said
-     * (`expectedRemoved`), for example because where the block is used changed.
-     */
-    async removePersonaCopies(input: { projectPath: string; agentId: string; id: string; expectedRevision: number; expectedRemoved: number }): Promise<ManagedPersonaCopiesRemoval> {
-      const agent = await deps.getAgent(input.projectPath, input.agentId);
-      if (!agent?.managed?.blocks.includes(input.id)) throw new ManagedError('not_found');
-      const entry = await entryOf(input.id);
-      if (entry.headRevision !== input.expectedRevision) throw new ManagedError('stale', 'It changed since you opened it.');
-      const plan = await personaCopiesPlan(entry);
-      if (!plan) throw new ManagedError('invalid', 'This block has no duplicate persona copies now.');
-      if (plan.summary.removed !== input.expectedRemoved) throw new ManagedError('stale', 'What this would remove changed since it was offered. Check the offer again.');
-      const next = { id: entry.id, expectedRevision: entry.headRevision, content: { kind: 'block' as const, content: plan.next } };
-      const saved = await api.updatePart(next);
-      appLog('core:managed', 'info', 'Removed duplicate persona copies from a block', { meta: { partId: entry.id, removed: plan.summary.removed, bytesSaved: plan.summary.bytesSaved, fromRevision: entry.headRevision, revision: saved.revision } });
-      return { blockId: entry.id, fromRevision: entry.headRevision, revision: saved.revision, removed: plan.summary.removed, bytesSaved: plan.summary.bytesSaved };
-    },
-
-    /**
-     * Save an earlier revision's content as a new revision of a custom part:
-     * Undo for Remove duplicate copies. Revisions are never deleted, so the
-     * one undone stays in the history too.
-     */
-    async restorePartRevision(input: { id: string; revision: number; expectedRevision: number }): Promise<ManagedPartSummary> {
-      const entry = await entryOf(input.id);
-      if (!entry.revisions.some((r) => r.revision === input.revision)) throw new ManagedError('not_found');
-      const payload = await catalog.readRevision(entry.id, input.revision).catch(mapCatalogError);
-      const next = { id: entry.id, expectedRevision: input.expectedRevision, content: payloadToContent(entry.kind as ManagedPartKind, payload).content };
-      return api.updatePart(next);
     },
 
     /** Read a part's head content, for delivery. */

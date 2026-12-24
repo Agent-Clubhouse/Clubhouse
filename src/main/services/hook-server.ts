@@ -1,4 +1,3 @@
-import { HookCallbackChannelGeneration } from './managed-agents/plugin-hook-channel';
 import { terminalPromptState } from './terminal-prompt-state';
 import type * as http from 'http';
 import { answer, createLoopbackHttpServer, readLoopbackBody } from './loopback-http-server';
@@ -14,10 +13,10 @@ import { CLI_ROUTE_PREFIX, handleCliRequest } from './cli-endpoint';
 import { broadcastToAllWindows } from '../util/ipc-broadcast';
 import { nonceMatches } from '../util/nonce-match';
 import * as annexEventBus from './annex-event-bus';
-import { clearHookWait, holdHookWait, publishFromHookEvent } from './app-event-bus';
+import { clearHookWait, holdHookWait, hookMovedOnSince, hookWaitsElsewhere, onHookTurnChange, publishFromHookEvent } from './app-event-bus';
 import { noteAgentToolCall } from './git-command-log';
-import { installationDelivery } from './mcp-installations/launch-plan';
 import * as permissionQueue from './annex-permission-queue';
+import { waitsForAnswer } from './agent-runtime/terminal-input-guard';
 import { recordHookEvent, recordPermission } from '../telemetry/agent-signals';
 import { noteHookSessionId } from './hook-session-ids';
 
@@ -33,9 +32,6 @@ const STUCK_PERMISSION_SCAN_INTERVAL_MS = 30_000;
 const STUCK_PERMISSION_AGE_MS = 30_000;
 
 const readAgentNonce = (agentId: string): string | undefined => typeof agentRegistry?.get === 'function' ? agentRegistry.get(agentId)?.nonce : undefined;
-const managedHookChannels = new HookCallbackChannelGeneration(readAgentNonce);
-/** Non-secret channel generation only. Callback credentials stay in host memory and never enter a plan. */
-export function managedHookChannelGeneration(agentId: string): string { return managedHookChannels.current(agentId); }
 const stuckScan = every(scanForStuckPermissions, STUCK_PERMISSION_SCAN_INTERVAL_MS);
 let enabled = true;
 let unsubscribeAuth: (() => void) | null = null;
@@ -123,7 +119,6 @@ function noteHookForSummary(agentId: string, orchestrator: string | undefined, k
 export function setEnabled(value: boolean): void {
   if (enabled === value) return;
   enabled = value;
-  managedHookChannels.advance();
   appLog('core:hook-server', 'info', `Hook server ${value ? 'enabled' : 'disabled'}`, {
     meta: { enabled: value },
   });
@@ -215,9 +210,11 @@ function handlePermissionRequest(
   res: http.ServerResponse,
   admitted: () => boolean,
   orchestratorId?: string,
+  subagentId?: string,
 ): void {
   const toolName = normalized.toolName || 'unknown';
   const startedAt = Date.now();
+  const tool = { toolName: normalized.toolName, subagentId };
   const registration = agentRegistry.get(agentId);
   if (!admitted()) return refusePermission(res);
   const { requestId, decision } = permissionQueue.createPermission(
@@ -226,8 +223,6 @@ function handlePermissionRequest(
     normalized.toolInput,
     normalized.message,
   );
-
-  if (!requestId) return refusePermission(res);
 
   // Tell the desktop UI about the pending request. The generic hook event
   // broadcast above carries no requestId, so without this the renderer can
@@ -242,7 +237,23 @@ function handlePermissionRequest(
     timeoutMs: permissionQueue.PERMISSION_QUEUE_TIMEOUT_MS,
   });
 
+  // Once the turn that asked is over, no answer is wanted. A subagent's request can outlast that turn.
+  const stopFollowing = subagentId ? undefined : onHookTurnChange((changedId) => {
+    if (changedId === agentId && hookMovedOnSince(agentId, startedAt)) permissionQueue.cancelPermission(requestId, 'turn_moved_on', agentId);
+  });
+
+  // The CLI stopped waiting for the hook, so an answer from here would reach nobody. Its own prompt may still be open.
+  let hookClosed = false;
+  const onClose = () => {
+    if (res.writableEnded) return;
+    hookClosed = true;
+    permissionQueue.cancelPermission(requestId, 'hook_closed', agentId);
+  };
+  if (res.destroyed) onClose();
+  else res.once('close', onClose);
+
   decision.then((result) => {
+    stopFollowing?.();
     const permissionDecision = result === 'timeout' ? 'ask' : result;
     recordPermission({
       startMs: startedAt,
@@ -255,14 +266,16 @@ function handlePermissionRequest(
       hookSpecificOutput: { permissionDecision },
     });
     const elapsedMs = Date.now() - startedAt;
-    // A true deadline hands the question to the CLI's own prompt; withdrawal or agent stop before it does not.
-    const handedToCli = result === 'timeout' && elapsedMs >= permissionQueue.PERMISSION_QUEUE_TIMEOUT_MS
-      && registration?.runtime === 'pty' && agentRegistry.get(agentId) === registration;
+    // A true deadline, or the CLI closing the hook, leaves the question to the CLI's own prompt until its screen
+    // shows otherwise. Withdrawal, agent stop or the turn moving on does not.
+    const handedToCli = result === 'timeout' && (hookClosed || elapsedMs >= permissionQueue.PERMISSION_QUEUE_TIMEOUT_MS)
+      && registration?.runtime === 'pty' && agentRegistry.get(agentId) === registration
+      && (!!subagentId || !hookMovedOnSince(agentId, startedAt));
     // On 'ask' the CLI puts the question to the person itself, so the wait goes on. A handoff
     // restores it, in case another request was answered from Clubhouse meanwhile.
-    if (permissionDecision !== 'ask') clearHookWait(agentId);
-    else if (handedToCli) holdHookWait(agentId, startedAt);
-    try {
+    if (permissionDecision !== 'ask') clearHookWait(agentId, tool);
+    else if (handedToCli) holdHookWait(agentId, startedAt, tool);
+    if (!hookClosed) try {
       res.writeHead(200, {
         'Content-Type': 'application/json',
         'Content-Length': Buffer.byteLength(responseBody),
@@ -300,7 +313,7 @@ function handlePermissionRequest(
 
     // Remove the hook card for every settlement.
     const terminalPrompt = handedToCli
-      ? terminalPromptState.hookTimedOut(agentId).terminalPrompt : terminalPromptState.get(agentId)?.terminalPrompt;
+      ? terminalPromptState.hookTimedOut(agentId, hookClosed).terminalPrompt : terminalPromptState.get(agentId)?.terminalPrompt;
     const resolvedEvent = {
       ...(terminalPrompt && { terminalPrompt }),
       kind: 'permission_resolved' as const,
@@ -386,7 +399,6 @@ async function handleRequest(req: http.IncomingMessage, res: http.ServerResponse
 
     const admitted = () => {
       try {
-        installationDelivery.require(agentId);
         return (runtime === 'pty' || runtime === 'headless')
           && registration?.runtime === runtime && registration.projectPath === projectPath
           && !!nonce && registration.nonce === nonce && readAgentNonce(agentId) === nonce && agentRegistry.get(agentId) === registration
@@ -410,7 +422,10 @@ async function handleRequest(req: http.IncomingMessage, res: http.ServerResponse
     });
 
     recordHookEvent(provider.id, normalized.kind, normalized.toolName, agentId);
-    if (normalized.sessionId) noteHookSessionId(agentId, provider.id, normalized.sessionId);
+    if (normalized.sessionId) noteHookSessionId(agentId, provider.id, normalized.sessionId, undefined, normalized.keepsFirstSessionId && nonce ? {
+      id: nonce,
+      turn: normalized.kind === 'stop' ? 'ended' : raw?.hook_event_name === 'UserPromptSubmit' ? 'started' : normalized.kind === 'notification' ? undefined : 'running',
+    } : undefined);
     // A terminal agent's live level, for its helpers' ceiling (#2228). The
     // agent's own shell holds this endpoint's id and nonce, so a report is
     // only trusted up to the spawn cap: it can lower the record or restore
@@ -419,23 +434,32 @@ async function handleRequest(req: http.IncomingMessage, res: http.ServerResponse
       agentRegistry.reportLaunchAccess(agentId, launchAccessForChatLevel(normalized.permissionLevel));
     }
 
-    if (normalized.kind === 'pre_tool' || normalized.kind === 'permission_request') terminalPromptState.clear(agentId);
+    // Claude names the subagent whose tool it is. A prompt that waits for another one stays open.
+    const subagentId = typeof raw?.agent_id === 'string' ? raw.agent_id : undefined;
+    const toolUseId = typeof raw?.tool_use_id === 'string' ? raw.tool_use_id : undefined;
+    // Tools run side by side too, so where the screen is read, only the screen says that a prompt is gone.
+    if ((normalized.kind === 'pre_tool' || normalized.kind === 'permission_request')
+      && !terminalPromptState.watches(agentId, provider.id) && !hookWaitsElsewhere(agentId, subagentId)) {
+      terminalPromptState.clear(agentId);
+    }
+    const promptOpen = waitsForAnswer(agentId);
     const terminalPrompt = terminalPromptState.get(agentId)?.terminalPrompt;
     const hookEvent = { ...buildHookEvent(provider, normalized), ...(terminalPrompt && { terminalPrompt }) };
     broadcastToAllWindows(IPC.AGENT.HOOK_EVENT, agentId, hookEvent);
     annexEventBus.emitHookEvent(agentId, hookEvent as any);
-    publishFromHookEvent(agentId, { ...normalized, rawName: typeof raw?.hook_event_name === 'string' ? raw.hook_event_name : undefined });
+    publishFromHookEvent(agentId, { ...normalized, subagentId, toolUseId, promptOpen, rawName: typeof raw?.hook_event_name === 'string' ? raw.hook_event_name : undefined });
+    terminalPromptState.noteAnswered(agentId);
     // A shell git command, for the git watcher's attribution (#2955). The
     // hook payload's top-level cwd is where the shell ran (Claude sends it).
     if (normalized.kind === 'pre_tool' || normalized.kind === 'post_tool') {
       noteAgentToolCall(agentId, normalized.toolInput, {
         cwd: typeof raw?.cwd === 'string' ? raw.cwd : undefined,
-        callId: typeof raw?.tool_use_id === 'string' ? raw.tool_use_id : undefined,
+        callId: toolUseId,
       });
     }
 
     if (normalized.kind === 'permission_request') {
-      handlePermissionRequest(agentId, normalized, res, admitted, provider.id);
+      handlePermissionRequest(agentId, normalized, res, admitted, provider.id, subagentId);
       return; // Don't respond yet — the promise will handle it
     }
   } catch (err) {
@@ -505,14 +529,12 @@ const loopbackServer = createLoopbackHttpServer({
 });
 
 export function start(): Promise<number> {
-  managedHookChannels.advance();
   // A run ends when the agent is untracked or respawned with a new nonce.
   if (!unsubscribeAuth) unsubscribeAuth = agentRegistry.onAuthChange((id) => flushSummary(id, 'run-ended'));
   return loopbackServer.start();
 }
 
 export function stop(): void {
-  managedHookChannels.advance();
   stuckScan.stop();
   reportedStuck.clear();
   if (unsubscribeAuth) {

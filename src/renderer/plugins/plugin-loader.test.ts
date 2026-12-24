@@ -3,6 +3,7 @@ import path from 'node:path';
 import { ESLint } from 'eslint';
 import { createPluginAPI } from './plugin-api-factory';
 import { usePluginStore } from './plugin-store';
+import { useProjectStore } from '../stores/projectStore';
 import type { PluginManifest, PluginModule } from '../../shared/plugin-types';
 
 // We need to mock window.clubhouse before importing plugin-loader
@@ -72,6 +73,8 @@ import {
   initializePluginSystem,
   activatePlugin,
   deactivatePlugin,
+  startPlugin,
+  stopPlugin,
   handleProjectSwitch,
   getActiveContext,
   getBuiltinProjectPluginIds,
@@ -80,6 +83,7 @@ import {
   hotReloadPlugin,
   approvePluginPermissions,
   rejectPluginPermissions,
+  answerByTurningOn,
   _resetActiveContexts,
   _resetPluginSystemReady,
   withTimeout,
@@ -88,12 +92,18 @@ import {
   PluginActivationTimeoutError,
   PLUGIN_IPC_TIMEOUT_MS,
   PLUGIN_ACTIVATE_TIMEOUT_MS,
+  PLUGIN_DEACTIVATE_TIMEOUT_MS,
   MAX_ACTIVATION_ATTEMPTS,
   ACTIVATION_RETRY_BASE_MS,
   ACTIVATION_RETRY_MAX_MS,
 } from './plugin-loader';
+import { acceptPermissions, forgetPlugin } from './accepted-permissions';
+import { getContextManifest } from './context-manifests';
+import { _resetEnforcedViolations, handlePermissionViolation } from './plugin-api-shared';
+import { pluginHotkeyRegistry } from './plugin-hotkeys';
 import { dynamicImportModule } from './dynamic-import';
 import { getBuiltinPlugins, getDefaultEnabledIds } from './builtin';
+import { saveAppEnabled } from './system-storage';
 import { registerTheme, unregisterTheme } from '../themes';
 import { rendererLog } from './renderer-logger';
 
@@ -122,6 +132,13 @@ function resetPluginStore(): void {
     pluginSettings: {},
     externalPluginsEnabled: false,
   });
+}
+
+/** Turns a plugin on in the app, and in these projects. */
+function switchOn(id: string, ...projectIds: string[]): void {
+  const store = usePluginStore.getState();
+  store.enableApp(id);
+  for (const projectId of projectIds) store.enableForProject(projectId, id);
 }
 
 describe('plugin-loader', () => {
@@ -282,7 +299,7 @@ describe('plugin-loader', () => {
       const store = usePluginStore.getState();
       expect(store.plugins[id]).toBeUndefined();
       expect(store.modules[id]).toBeUndefined();
-      expect(mockPlugin.storageWrite).not.toHaveBeenCalled();
+      expect(mockPlugin.storageWrite.mock.calls.map(([req]) => req.key).filter((key) => !key.startsWith('accepted-plugin-permissions'))).toEqual([]);
       expect(mockPlugin.storageDelete).not.toHaveBeenCalled();
       expect(logLines().filter((l) => l.level === 'error' || l.level === 'warn')).toEqual([]);
     });
@@ -638,16 +655,19 @@ describe('plugin-loader', () => {
         await initializePluginSystem();
 
         // Directly activate hub (dual-scoped) at app level
+        switchOn('hub');
         await activatePlugin('hub');
         expect(usePluginStore.getState().plugins['hub'].status).toBe('activated');
         expect(hubModule.activate).toHaveBeenCalledTimes(1);
 
         // Directly activate terminal (project-scoped) with project context
+        switchOn('terminal', 'proj-1');
         await activatePlugin('terminal', 'proj-1', '/path/to/proj-1');
         expect(usePluginStore.getState().plugins['terminal'].status).toBe('activated');
         expect(terminalModule.activate).toHaveBeenCalledTimes(1);
 
         // Directly activate files (project-scoped) with project context
+        switchOn('files', 'proj-1');
         await activatePlugin('files', 'proj-1', '/path/to/proj-1');
         expect(usePluginStore.getState().plugins['files'].status).toBe('activated');
         expect(filesModule.activate).toHaveBeenCalledTimes(1);
@@ -701,70 +721,19 @@ describe('plugin-loader', () => {
     });
   });
 
-  // ── canvas experimental flag migration ─────────────────────────────
+  // ── stale experimental flags ───────────────────────────────────────
 
-  describe('canvas experimental flag migration', () => {
-    const canvasManifest = makeManifest({ id: 'canvas', name: 'Canvas', scope: 'dual' });
-    const gpManifest = makeManifest({ id: 'group-project', name: 'Group Project', scope: 'dual' });
-    const aqManifest = makeManifest({ id: 'agent-queue', name: 'Agent Queue', scope: 'dual' });
-    const canvasModule: PluginModule = { activate: vi.fn(), deactivate: vi.fn() };
-    const gpModule: PluginModule = { activate: vi.fn(), deactivate: vi.fn() };
-    const aqModule: PluginModule = { activate: vi.fn(), deactivate: vi.fn() };
-
-    function setupCanvasBuiltins(): void {
-      (getBuiltinPlugins as ReturnType<typeof vi.fn>).mockReturnValue([
-        { manifest: makeManifest({ id: 'hub', scope: 'dual' }), module: { activate: vi.fn(), deactivate: vi.fn() } },
-        { manifest: canvasManifest, module: canvasModule },
-        { manifest: gpManifest, module: gpModule },
-        { manifest: aqManifest, module: aqModule },
-      ]);
-      (getDefaultEnabledIds as ReturnType<typeof vi.fn>).mockReturnValue(
-        new Set(['hub']),
-      );
-    }
-
+  describe('stale experimental flags', () => {
     beforeEach(() => {
-      vi.mocked(canvasModule.activate!).mockReset();
-      vi.mocked(gpModule.activate!).mockReset();
-      vi.mocked(aqModule.activate!).mockReset();
+      (getBuiltinPlugins as ReturnType<typeof vi.fn>).mockReturnValue(
+        ['hub', 'canvas'].map((id) => ({ manifest: makeManifest({ id, scope: 'dual' }), module: { activate: vi.fn(), deactivate: vi.fn() } })),
+      );
+      (getDefaultEnabledIds as ReturnType<typeof vi.fn>).mockReturnValue(new Set(['hub']));
       mockApp.getExperimentalSettings.mockResolvedValue({});
       mockApp.saveExperimentalSettings.mockResolvedValue(undefined);
     });
 
-    it('migrates only canvas to appEnabled when experimentalFlags.canvas is true', async () => {
-      setupCanvasBuiltins();
-      mockApp.getExperimentalSettings.mockResolvedValue({ canvas: true });
-
-      await initializePluginSystem();
-
-      const { appEnabled } = usePluginStore.getState();
-      expect(appEnabled).toContain('canvas');
-      // The canvas-flag migration only enables canvas. Sub-plugin defaults are
-      // owned by BASE_DEFAULT_IDS in builtin/index.ts (group-project + sticky-note
-      // are now default-enabled there for fresh installs); the migration path
-      // itself does not add them.
-      expect(appEnabled).not.toContain('group-project');
-      expect(appEnabled).not.toContain('agent-queue');
-    });
-
-    it('persists migrated appEnabled list to storage', async () => {
-      setupCanvasBuiltins();
-      mockApp.getExperimentalSettings.mockResolvedValue({ canvas: true });
-
-      await initializePluginSystem();
-
-      expect(mockPlugin.storageWrite).toHaveBeenCalledWith(
-        expect.objectContaining({
-          pluginId: '_system',
-          scope: 'global',
-          key: 'app-enabled',
-          value: expect.arrayContaining(['canvas']),
-        }),
-      );
-    });
-
     it('clears stale canvas and mcp experimental flags in one pass', async () => {
-      setupCanvasBuiltins();
       mockApp.getExperimentalSettings.mockResolvedValue({ canvas: true, mcp: true });
 
       await initializePluginSystem();
@@ -773,7 +742,6 @@ describe('plugin-loader', () => {
     });
 
     it('clears the stale annex, clubhouseMcp and review flags, keeping the rest', async () => {
-      setupCanvasBuiltins();
       mockApp.getExperimentalSettings.mockResolvedValue({ annex: true, clubhouseMcp: true, review: false, chat: false });
 
       await initializePluginSystem();
@@ -782,7 +750,6 @@ describe('plugin-loader', () => {
     });
 
     it('clears stale mcp flag even when canvas is not present', async () => {
-      setupCanvasBuiltins();
       mockApp.getExperimentalSettings.mockResolvedValue({ mcp: true });
 
       await initializePluginSystem();
@@ -793,7 +760,6 @@ describe('plugin-loader', () => {
     });
 
     it('clears flags for removed features (assistant, agentQueue, sessions)', async () => {
-      setupCanvasBuiltins();
       mockApp.getExperimentalSettings.mockResolvedValue({
         assistant: true, agentQueue: true, sessions: false, otherFeature: true,
       });
@@ -803,8 +769,7 @@ describe('plugin-loader', () => {
       expect(mockApp.saveExperimentalSettings).toHaveBeenCalledWith({ otherFeature: true });
     });
 
-    it('does not migrate canvas when experimentalFlags.canvas is falsy', async () => {
-      setupCanvasBuiltins();
+    it('saves nothing when no stale flag is present', async () => {
       mockApp.getExperimentalSettings.mockResolvedValue({ otherFeature: true });
 
       await initializePluginSystem();
@@ -812,33 +777,6 @@ describe('plugin-loader', () => {
       const { appEnabled } = usePluginStore.getState();
       expect(appEnabled).not.toContain('canvas');
       expect(mockApp.saveExperimentalSettings).not.toHaveBeenCalled();
-    });
-
-    it('does not double-add canvas if already in appEnabled', async () => {
-      setupCanvasBuiltins();
-      mockApp.getExperimentalSettings.mockResolvedValue({ canvas: true });
-      mockPlugin.storageRead.mockImplementation(async (req: { key: string }) => {
-        if (req.key === 'app-enabled') return ['hub', 'canvas'];
-        return undefined;
-      });
-
-      await initializePluginSystem();
-
-      const { appEnabled } = usePluginStore.getState();
-      const canvasCount = appEnabled.filter((id: string) => id === 'canvas').length;
-      expect(canvasCount).toBe(1);
-    });
-
-    it('activates migrated canvas at app level', async () => {
-      setupCanvasBuiltins();
-      mockApp.getExperimentalSettings.mockResolvedValue({ canvas: true });
-
-      await initializePluginSystem();
-
-      expect(canvasModule.activate).toHaveBeenCalledTimes(1);
-      // Sub-plugins should NOT be activated by migration
-      expect(gpModule.activate).not.toHaveBeenCalled();
-      expect(aqModule.activate).not.toHaveBeenCalled();
     });
   });
 
@@ -857,6 +795,7 @@ describe('plugin-loader', () => {
         makeManifest({ id: 'bad' }), 'community', '/path', 'incompatible', 'bad engine'
       );
 
+      switchOn('bad');
       await activatePlugin('bad');
 
       expect(logLines()).toContainEqual(expect.objectContaining({ ns: 'core:plugins', level: 'warn', msg: expect.stringContaining('Skipping activation') }));
@@ -872,6 +811,7 @@ describe('plugin-loader', () => {
       );
       usePluginStore.getState().setPluginModule('err', mod);
 
+      switchOn('err');
       await activatePlugin('err');
 
       expect(mod.activate).toHaveBeenCalled();
@@ -884,6 +824,7 @@ describe('plugin-loader', () => {
         makeManifest({ id: 'dis' }), 'community', '/path', 'disabled', 'permission violation'
       );
 
+      switchOn('dis');
       await activatePlugin('dis');
 
       expect(logLines()).toContainEqual(expect.objectContaining({ ns: 'core:plugins', level: 'warn', msg: expect.stringContaining('Skipping activation') }));
@@ -895,6 +836,7 @@ describe('plugin-loader', () => {
       usePluginStore.getState().registerPlugin(makeManifest({ id: 'p1', scope: 'app' }), 'builtin', '', 'registered');
       usePluginStore.getState().setPluginModule('p1', mod);
 
+      switchOn('p1');
       await activatePlugin('p1');
       await activatePlugin('p1');
 
@@ -906,6 +848,7 @@ describe('plugin-loader', () => {
       usePluginStore.getState().registerPlugin(makeManifest({ id: 'builtin-p', scope: 'app' }), 'builtin', '', 'registered');
       usePluginStore.getState().setPluginModule('builtin-p', mod);
 
+      switchOn('builtin-p');
       await activatePlugin('builtin-p');
 
       expect(mod.activate).toHaveBeenCalledTimes(1);
@@ -917,6 +860,7 @@ describe('plugin-loader', () => {
       usePluginStore.getState().registerPlugin(makeManifest({ id: 'bp', scope: 'app' }), 'builtin', '', 'registered');
       usePluginStore.getState().setPluginModule('bp', mod);
 
+      switchOn('bp');
       await activatePlugin('bp');
 
       expect(createPluginAPI).toHaveBeenCalledWith(expect.objectContaining({ pluginId: 'bp', scope: 'app' }), undefined, usePluginStore.getState().plugins.bp.manifest);
@@ -931,6 +875,7 @@ describe('plugin-loader', () => {
       usePluginStore.getState().registerPlugin(makeManifest({ id: 'p2', scope: 'app' }), 'builtin', '', 'registered');
       usePluginStore.getState().setPluginModule('p2', {});
 
+      switchOn('p2');
       await activatePlugin('p2');
 
       expect(usePluginStore.getState().plugins['p2'].status).toBe('activated');
@@ -944,6 +889,7 @@ describe('plugin-loader', () => {
       usePluginStore.getState().registerPlugin(makeManifest({ id: 'fail', scope: 'app' }), 'builtin', '', 'registered');
       usePluginStore.getState().setPluginModule('fail', mod);
 
+      switchOn('fail');
       await activatePlugin('fail');
 
       expect(usePluginStore.getState().plugins['fail'].status).toBe('errored');
@@ -958,6 +904,7 @@ describe('plugin-loader', () => {
       usePluginStore.getState().registerPlugin(makeManifest({ id: 'settings-p', scope: 'app' }), 'builtin', '', 'registered');
       usePluginStore.getState().setPluginModule('settings-p', mod);
 
+      switchOn('settings-p');
       await activatePlugin('settings-p');
 
       const call = (mod.activate as ReturnType<typeof vi.fn>).mock.calls[0];
@@ -975,6 +922,7 @@ describe('plugin-loader', () => {
       usePluginStore.getState().registerPlugin(makeManifest({ id: 'storage-p', scope: 'project' }), 'builtin', '', 'registered');
       usePluginStore.getState().setPluginModule('storage-p', mod);
 
+      switchOn('storage-p', 'proj-1');
       await activatePlugin('storage-p', 'proj-1', '/p1');
 
       // Settings should have been loaded from storage and passed to context
@@ -991,6 +939,7 @@ describe('plugin-loader', () => {
       usePluginStore.getState().registerPlugin(makeManifest({ id: 'no-storage', scope: 'app' }), 'builtin', '', 'registered');
       usePluginStore.getState().setPluginModule('no-storage', mod);
 
+      switchOn('no-storage');
       await activatePlugin('no-storage');
 
       // Should still activate, just with empty settings
@@ -1003,6 +952,7 @@ describe('plugin-loader', () => {
       usePluginStore.getState().registerPlugin(makeManifest({ id: 'pp', scope: 'project' }), 'builtin', '', 'registered');
       usePluginStore.getState().setPluginModule('pp', {});
 
+      switchOn('pp', 'proj-1', 'proj-2');
       await activatePlugin('pp', 'proj-1', '/p1');
       await activatePlugin('pp', 'proj-2', '/p2');
 
@@ -1016,6 +966,7 @@ describe('plugin-loader', () => {
       usePluginStore.getState().registerPlugin(makeManifest({ id: 'dp', scope: 'dual' }), 'builtin', '', 'registered');
       usePluginStore.getState().setPluginModule('dp', {});
 
+      switchOn('dp', 'proj-1');
       await activatePlugin('dp', 'proj-1', '/p1');
 
       const ctx = getActiveContext('dp', 'proj-1');
@@ -1036,6 +987,7 @@ describe('plugin-loader', () => {
       const mod: PluginModule = { deactivate: vi.fn() };
       usePluginStore.getState().registerPlugin(makeManifest({ id: 'deact', scope: 'app' }), 'builtin', '', 'registered');
       usePluginStore.getState().setPluginModule('deact', mod);
+      switchOn('deact');
       await activatePlugin('deact');
 
       await deactivatePlugin('deact');
@@ -1055,6 +1007,7 @@ describe('plugin-loader', () => {
       };
       usePluginStore.getState().registerPlugin(makeManifest({ id: 'subs', scope: 'app' }), 'builtin', '', 'registered');
       usePluginStore.getState().setPluginModule('subs', mod);
+      switchOn('subs');
       await activatePlugin('subs');
 
       await deactivatePlugin('subs');
@@ -1065,6 +1018,7 @@ describe('plugin-loader', () => {
     it('removes context after deactivation', async () => {
       usePluginStore.getState().registerPlugin(makeManifest({ id: 'ctx-rm', scope: 'app' }), 'builtin', '', 'registered');
       usePluginStore.getState().setPluginModule('ctx-rm', {});
+      switchOn('ctx-rm');
       await activatePlugin('ctx-rm');
       expect(getActiveContext('ctx-rm')).toBeDefined();
 
@@ -1080,6 +1034,7 @@ describe('plugin-loader', () => {
       };
       usePluginStore.getState().registerPlugin(makeManifest({ id: 'err-d', scope: 'app' }), 'builtin', '', 'registered');
       usePluginStore.getState().setPluginModule('err-d', mod);
+      switchOn('err-d');
       await activatePlugin('err-d');
 
       await expect(deactivatePlugin('err-d')).resolves.toBeUndefined();
@@ -1098,6 +1053,7 @@ describe('plugin-loader', () => {
         };
         usePluginStore.getState().registerPlugin(makeManifest({ id: 'sub-throw', scope: 'app' }), 'builtin', '', 'registered');
         usePluginStore.getState().setPluginModule('sub-throw', mod);
+        switchOn('sub-throw');
         await activatePlugin('sub-throw');
 
         // Should not throw even though the middle subscription's dispose() throws
@@ -1119,6 +1075,7 @@ describe('plugin-loader', () => {
         };
         usePluginStore.getState().registerPlugin(makeManifest({ id: 'subs-clear', scope: 'app' }), 'builtin', '', 'registered');
         usePluginStore.getState().setPluginModule('subs-clear', mod);
+        switchOn('subs-clear');
         await activatePlugin('subs-clear');
 
         expect(capturedCtx.subscriptions.length).toBeGreaterThanOrEqual(2);
@@ -1126,6 +1083,549 @@ describe('plugin-loader', () => {
         // Subscriptions array cleared — no stale references retained
         expect(capturedCtx.subscriptions).toHaveLength(0);
       });
+    });
+  });
+
+  // ── stopPlugin ───────────────────────────────────────────────────────
+
+  describe('stopPlugin()', () => {
+    const mockDynamicImport = vi.mocked(dynamicImportModule);
+    const entryStatus = () => usePluginStore.getState().plugins.many.status;
+
+    /** Registers a local plugin that is on in the app and in two projects. */
+    function register(scope: PluginManifest['scope'] = 'dual', source: 'community' | 'builtin' = 'community'): void {
+      const store = usePluginStore.getState();
+      store.registerPlugin(makeManifest({ id: 'many', scope }), source, '/plugins/many', 'registered');
+      store.enableApp('many');
+      for (const project of ['proj-1', 'proj-2']) store.enableForProject(project, 'many');
+    }
+
+    /** Runs the plugin in one more context, from a module of its own. */
+    async function run(projectId?: string) {
+      const mod = { activate: vi.fn(), deactivate: vi.fn() };
+      mockDynamicImport.mockResolvedValueOnce(mod);
+      await activatePlugin('many', projectId, projectId && `/${projectId}`);
+      expect(getActiveContext('many', projectId)).toBeDefined();
+      return mod;
+    }
+
+    /** Begins a start whose activate() runs until `finish`. */
+    async function begin(projectId?: string) {
+      let finish!: () => void;
+      const dispose = vi.fn();
+      const mod = {
+        activate: vi.fn((ctx: { subscriptions: Array<{ dispose(): void }> }) => {
+          ctx.subscriptions.push({ dispose });
+          return new Promise<void>((resolve) => { finish = resolve; });
+        }),
+        deactivate: vi.fn(),
+      };
+      mockDynamicImport.mockResolvedValueOnce(mod as unknown as PluginModule);
+      const starting = activatePlugin('many', projectId, projectId && `/${projectId}`);
+      await vi.waitFor(() => expect(mod.activate).toHaveBeenCalled());
+      return { mod, dispose, end: async () => { finish(); await starting; } };
+    }
+
+    afterEach(() => {
+      pluginHotkeyRegistry.clear();
+      _resetEnforcedViolations();
+      useProjectStore.setState({ activeProjectId: null });
+    });
+
+    /** A built-in that is on, with an activate() that runs until `finish` when `slow`. */
+    function builtin(id: string, scope: PluginManifest['scope'], slow = false) {
+      let finish: () => void = () => {};
+      const module = {
+        activate: vi.fn(() => slow ? new Promise<void>((resolve) => { finish = resolve; }) : undefined),
+        deactivate: vi.fn(),
+      };
+      const manifest = makeManifest({ id, scope });
+      usePluginStore.getState().registerPlugin(manifest, 'builtin', '', 'registered');
+      usePluginStore.getState().setPluginModule(id, module);
+      return { manifest, module, finish: () => finish() };
+    }
+
+    it.each(['throws', 'makes a call it did not declare'])('cleans up after an activate() that subscribes and then %s', async (how) => {
+      register('app');
+      const dispose = vi.fn();
+      const mod = {
+        activate: vi.fn((ctx: { subscriptions: Array<{ dispose(): void }> }) => {
+          ctx.subscriptions.push({ dispose });
+          if (how !== 'throws') handlePermissionViolation('many', 'git', 'git.status');
+          throw new Error('no');
+        }),
+        deactivate: vi.fn(),
+      };
+      mockDynamicImport.mockResolvedValueOnce(mod as unknown as PluginModule);
+
+      await activatePlugin('many');
+
+      expect(dispose).toHaveBeenCalledOnce();
+      expect(mod.deactivate).toHaveBeenCalledOnce();
+      expect(getActiveContext('many')).toBeUndefined();
+      expect(usePluginStore.getState().modules.many).toBeUndefined();
+      await vi.waitFor(() => expect(entryStatus()).toBe(how === 'throws' ? 'errored' : 'disabled'));
+      await stopPlugin('many');
+      expect(mod.deactivate).toHaveBeenCalledOnce();
+    });
+
+    it('cleans up after an activate() that times out, and again when it ends', async () => {
+      vi.useFakeTimers();
+      try {
+        register('app');
+        const [early, late] = [vi.fn(), vi.fn()];
+        let finish!: () => void;
+        const mod = {
+          activate: vi.fn(async (ctx: { subscriptions: Array<{ dispose(): void }> }) => {
+            ctx.subscriptions.push({ dispose: early });
+            await new Promise<void>((resolve) => { finish = resolve; });
+            ctx.subscriptions.push({ dispose: late });
+          }),
+          deactivate: vi.fn(),
+        };
+        mockDynamicImport.mockResolvedValueOnce(mod as unknown as PluginModule);
+
+        const starting = activatePlugin('many');
+        await vi.advanceTimersByTimeAsync(PLUGIN_ACTIVATE_TIMEOUT_MS + 1);
+        await starting;
+        expect(entryStatus()).toBe('errored');
+        expect(early).toHaveBeenCalledOnce();
+        expect(mod.deactivate).toHaveBeenCalledOnce();
+
+        finish();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(late).toHaveBeenCalledOnce();
+        expect(early).toHaveBeenCalledOnce();
+        expect(mod.deactivate).toHaveBeenCalledOnce();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('shows no error for a failed start that is stopped while it is cleaned up', async () => {
+      register('app');
+      let release!: () => void;
+      const mod = {
+        activate: vi.fn(() => { throw new Error('no'); }),
+        deactivate: vi.fn(() => new Promise<void>((resolve) => { release = resolve; })),
+      };
+      mockDynamicImport.mockResolvedValueOnce(mod);
+      const starting = activatePlugin('many');
+      await vi.waitFor(() => expect(mod.deactivate).toHaveBeenCalled());
+      usePluginStore.getState().disableApp('many');
+      await stopPlugin('many');
+
+      release();
+      await starting;
+
+      expect(entryStatus()).toBe('registered');
+    });
+
+    it('cleans up a reviewed start whose permission to go on ends after activate()', async () => {
+      register('app');
+      let allowed = true;
+      const dispose = vi.fn();
+      const mod = {
+        activate: vi.fn((ctx: { subscriptions: Array<{ dispose(): void }> }) => { ctx.subscriptions.push({ dispose }); allowed = false; }),
+        deactivate: vi.fn(),
+      };
+      mockDynamicImport.mockResolvedValueOnce(mod as unknown as PluginModule);
+
+      await expect(activatePlugin('many', undefined, undefined, async () => { if (!allowed) throw new Error('ended'); })).rejects.toThrow('Reviewed plugin authority or artifact changed');
+
+      expect(dispose).toHaveBeenCalledOnce();
+      expect(mod.deactivate).toHaveBeenCalledOnce();
+      expect(getActiveContext('many')).toBeUndefined();
+      expect(usePluginStore.getState().modules.many).toBeUndefined();
+      expect(entryStatus()).toBe('registered');
+    });
+
+    it('does not start a plugin that is off', async () => {
+      const { module } = builtin('inside', 'dual');
+      await activatePlugin('inside');
+      switchOn('inside');
+      await activatePlugin('inside', 'proj-1', '/proj-1');
+      expect(module.activate).not.toHaveBeenCalled();
+
+      switchOn('inside', 'proj-1');
+      await activatePlugin('inside', 'proj-1', '/proj-1');
+      expect(module.activate).toHaveBeenCalledOnce();
+    });
+
+    it('does not start a plugin turned off while a project switch starts another one', async () => {
+      const slow = builtin('slow', 'project', true);
+      const other = builtin('other', 'project');
+      switchOn('slow', 'proj-1');
+      switchOn('other', 'proj-1');
+      const switching = handleProjectSwitch(null, 'proj-1', '/proj-1');
+      await vi.waitFor(() => expect(slow.module.activate).toHaveBeenCalled());
+      usePluginStore.getState().disableApp('other');
+
+      slow.finish();
+      await switching;
+
+      expect(getActiveContext('slow', 'proj-1')).toBeDefined();
+      expect(other.module.activate).not.toHaveBeenCalled();
+    });
+
+    it('does not start a plugin turned off while another one starts at startup', async () => {
+      const slow = builtin('slow', 'app', true);
+      const other = builtin('other', 'app');
+      vi.mocked(getBuiltinPlugins).mockReturnValue([slow, other]);
+      vi.mocked(getDefaultEnabledIds).mockReturnValue(new Set(['slow', 'other']));
+      const initializing = initializePluginSystem();
+      await vi.waitFor(() => expect(slow.module.activate).toHaveBeenCalled());
+      usePluginStore.getState().disableApp('other');
+
+      slow.finish();
+      await initializing;
+
+      expect(getActiveContext('slow')).toBeDefined();
+      expect(other.module.activate).not.toHaveBeenCalled();
+    });
+
+    it('does not start a plugin again where it is turned off while local plugins reload', async () => {
+      register();
+      await run();
+      await run('proj-1');
+      usePluginStore.setState({ externalPluginsEnabled: true });
+      mockPlugin.discoverCommunity.mockResolvedValue([{ manifest: makeManifest({ id: 'many', scope: 'dual' }), pluginPath: '/plugins/many', fromMarketplace: false }]);
+      let finish!: () => void;
+      const slow = { activate: vi.fn(() => new Promise<void>((resolve) => { finish = resolve; })), deactivate: vi.fn() };
+      mockDynamicImport.mockResolvedValueOnce(slow);
+      const reloading = refreshCommunityPlugins({ reloadActive: true });
+      await vi.waitFor(() => expect(slow.activate).toHaveBeenCalled());
+      usePluginStore.getState().disableForProject('proj-1', 'many');
+
+      finish();
+      await reloading;
+
+      expect(getActiveContext('many')).toBeDefined();
+      expect(getActiveContext('many', 'proj-1')).toBeUndefined();
+    });
+
+    it.each([
+      ['another project is opened', 'proj-2', false],
+      ['Home is opened', null, true],
+    ])('starts in the project that was open unless %s meanwhile: %s', async (_what, next, starts) => {
+      const { module, finish } = builtin('inside', 'dual', true);
+      switchOn('inside', 'proj-1');
+      useProjectStore.setState({ activeProjectId: 'proj-1' });
+      const starting = startPlugin('inside', { activeProjectId: 'proj-1', activeProjectPath: '/proj-1' });
+      await vi.waitFor(() => expect(module.activate).toHaveBeenCalledOnce());
+      useProjectStore.setState({ activeProjectId: next });
+      module.activate.mockReturnValue(undefined);
+
+      finish();
+      await starting;
+
+      expect(getActiveContext('inside')).toBeDefined();
+      expect(!!getActiveContext('inside', 'proj-1')).toBe(starts);
+    });
+
+    it('keeps running when it is started again just as it becomes active', async () => {
+      register('app');
+      const dispose = vi.fn();
+      const mod = {
+        activate: vi.fn((ctx: { subscriptions: Array<{ dispose(): void }> }) => { ctx.subscriptions.push({ dispose }); }),
+        deactivate: vi.fn(),
+      };
+      mockDynamicImport.mockResolvedValue(mod as unknown as PluginModule);
+      let again: Promise<void> | undefined;
+      const unsubscribe = usePluginStore.subscribe(() => {
+        if (!again && getActiveContext('many')) again = activatePlugin('many');
+      });
+
+      await activatePlugin('many');
+      unsubscribe();
+      expect(again).toBeDefined();
+      await again;
+
+      expect(mod.activate).toHaveBeenCalledOnce();
+      expect(dispose).not.toHaveBeenCalled();
+      expect(mod.deactivate).not.toHaveBeenCalled();
+      expect(getActiveContext('many')).toBeDefined();
+    });
+
+    it('stops a start that has only just begun', async () => {
+      register('app');
+      const mod = { activate: vi.fn() };
+      mockDynamicImport.mockResolvedValue(mod);
+
+      const starting = activatePlugin('many');
+      await stopPlugin('many');
+      await starting;
+
+      expect(mod.activate).not.toHaveBeenCalled();
+      expect(getActiveContext('many')).toBeUndefined();
+    });
+
+    it('runs when it is turned on again while it still stops', async () => {
+      const { module } = builtin('inside', 'app');
+      switchOn('inside');
+      await activatePlugin('inside');
+      let release!: () => void;
+      module.deactivate.mockReturnValueOnce(new Promise<void>((resolve) => { release = resolve; }));
+      usePluginStore.getState().disableApp('inside');
+      const stopping = stopPlugin('inside');
+
+      switchOn('inside');
+      await activatePlugin('inside');
+      release();
+      await stopping;
+
+      expect(getActiveContext('inside')).toBeDefined();
+      expect(module.activate).toHaveBeenCalledTimes(2);
+      expect(usePluginStore.getState().plugins.inside.status).toBe('activated');
+    });
+
+    it('turns a plugin off again for the same undeclared call once it was turned on again', async () => {
+      register('app');
+      handlePermissionViolation('many', 'git', 'git.status');
+      await vi.waitFor(() => expect(entryStatus()).toBe('disabled'));
+
+      usePluginStore.getState().setPluginStatus('many', 'registered');
+      await answerByTurningOn('many');
+      usePluginStore.getState().enableApp('many');
+      await run();
+      handlePermissionViolation('many', 'git', 'git.status');
+
+      await vi.waitFor(() => expect(entryStatus()).toBe('disabled'));
+      expect(usePluginStore.getState().appEnabled).not.toContain('many');
+      expect(getActiveContext('many')).toBeUndefined();
+    });
+
+    it('saves that a plugin is off while it still stops', async () => {
+      register('app');
+      const mod = await run();
+      let release!: () => void;
+      mod.deactivate.mockReturnValue(new Promise<void>((resolve) => { release = resolve; }));
+
+      handlePermissionViolation('many', 'git', 'git.status');
+
+      await vi.waitFor(() => expect(mod.deactivate).toHaveBeenCalled());
+      expect(mockPlugin.storageWrite).toHaveBeenCalledWith(expect.objectContaining({ key: 'app-enabled', value: [] }));
+      release();
+    });
+
+    it('stops a plugin whose off state cannot be saved', async () => {
+      register('app');
+      const mod = await run();
+      mockPlugin.storageWrite.mockRejectedValue(new Error('ENOSPC'));
+      try {
+        handlePermissionViolation('many', 'git', 'git.status');
+        await vi.waitFor(() => expect(mod.deactivate).toHaveBeenCalledOnce());
+        expect(getActiveContext('many')).toBeUndefined();
+      } finally {
+        mockPlugin.storageWrite.mockReset();
+      }
+    });
+
+    it('stops the plugin app-wide and in every project', async () => {
+      register();
+      const mods = [await run(), await run('proj-1'), await run('proj-2')];
+      usePluginStore.getState().disableApp('many');
+
+      await stopPlugin('many');
+
+      for (const project of [undefined, 'proj-1', 'proj-2']) expect(getActiveContext('many', project)).toBeUndefined();
+      for (const mod of mods) expect(mod.deactivate).toHaveBeenCalledOnce();
+      expect(entryStatus()).toBe('deactivated');
+      expect(usePluginStore.getState().modules.many).toBeUndefined();
+    });
+
+    it.each(['community', 'builtin'] as const)('starts a %s plugin app-wide and in the open project once it is turned on again, and elsewhere when opened', async (source) => {
+      register('dual', source);
+      const mod = { activate: vi.fn(), deactivate: vi.fn() };
+      usePluginStore.getState().setPluginModule('many', mod);
+      mockDynamicImport.mockResolvedValue(mod);
+      await activatePlugin('many');
+      for (const project of ['proj-1', 'proj-2']) await activatePlugin('many', project, `/${project}`);
+      usePluginStore.getState().disableApp('many');
+      await stopPlugin('many');
+
+      usePluginStore.getState().enableApp('many');
+      await startPlugin('many', { activeProjectId: 'proj-1', activeProjectPath: '/open' });
+
+      expect(getActiveContext('many')).toBeDefined();
+      expect(getActiveContext('many', 'proj-1')?.projectPath).toBe('/open');
+      expect(getActiveContext('many', 'proj-2')).toBeUndefined();
+      await handleProjectSwitch('proj-1', 'proj-2', '/proj-2');
+      expect(getActiveContext('many', 'proj-2')?.projectPath).toBe('/proj-2');
+    });
+
+    it('does not start in the open project when it is off there', async () => {
+      register('project');
+      usePluginStore.getState().disableForProject('proj-1', 'many');
+
+      await startPlugin('many', { activeProjectId: 'proj-1', activeProjectPath: '/proj-1' });
+
+      expect(getActiveContext('many', 'proj-1')).toBeUndefined();
+    });
+
+    it.each(['before', 'after'] as const)('runs once when a slow start ends %s the switch away and back does', async (when) => {
+      register('project');
+      const slow = await begin('proj-1');
+      const again = { activate: vi.fn(), deactivate: vi.fn() };
+      const elsewhere = { activate: vi.fn(), deactivate: vi.fn() };
+      mockDynamicImport.mockResolvedValueOnce(elsewhere).mockResolvedValueOnce(again);
+
+      await handleProjectSwitch('proj-1', 'proj-2', '/proj-2');
+      if (when === 'before') await slow.end();
+      await handleProjectSwitch('proj-2', 'proj-1', '/proj-1');
+      if (when === 'after') await slow.end();
+
+      expect(getActiveContext('many', 'proj-1')).toBeDefined();
+      expect(getActiveContext('many', 'proj-2')).toBeUndefined();
+      expect(slow.dispose).toHaveBeenCalledOnce();
+      expect(slow.mod.deactivate).toHaveBeenCalledOnce();
+      expect(again.activate).toHaveBeenCalledOnce();
+      expect(again.deactivate).not.toHaveBeenCalled();
+      expect(usePluginStore.getState().modules.many).toBe(again);
+      expect(entryStatus()).toBe('activated');
+    });
+
+    it('stops the other contexts when one deactivate() throws and another hangs', async () => {
+      vi.useFakeTimers();
+      try {
+        register();
+        const [appWide, first, second] = [await run(), await run('proj-1'), await run('proj-2')];
+        appWide.deactivate.mockImplementation(() => { throw new Error('stuck'); });
+        first.deactivate.mockReturnValue(new Promise(() => { /* never settles */ }));
+
+        const stopping = stopPlugin('many');
+        await vi.advanceTimersByTimeAsync(0);
+        for (const project of [undefined, 'proj-1', 'proj-2']) expect(getActiveContext('many', project)).toBeUndefined();
+        expect(second.deactivate).toHaveBeenCalledOnce();
+
+        await vi.advanceTimersByTimeAsync(PLUGIN_DEACTIVATE_TIMEOUT_MS + 1);
+        await expect(stopping).resolves.toBeUndefined();
+        expect(entryStatus()).toBe('deactivated');
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('cancels a retry that waits in a project', async () => {
+      vi.useFakeTimers();
+      try {
+        register('project');
+        mockDynamicImport.mockRejectedValue(new Error('no module'));
+        await activatePlugin('many', 'proj-1', '/proj-1');
+        expect(mockDynamicImport).toHaveBeenCalledTimes(1);
+
+        await stopPlugin('many');
+        await vi.advanceTimersByTimeAsync(60_000);
+
+        expect(mockDynamicImport).toHaveBeenCalledTimes(1);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('cancels a start under way, also when the plugin is turned on again before it ends', async () => {
+      register('project');
+      const start = await begin('proj-1');
+      usePluginStore.getState().disableApp('many');
+      await stopPlugin('many');
+      expect(start.dispose).toHaveBeenCalledOnce();
+      usePluginStore.getState().enableApp('many');
+
+      await start.end();
+
+      expect(getActiveContext('many', 'proj-1')).toBeUndefined();
+      expect(start.dispose).toHaveBeenCalledOnce();
+      expect(start.mod.deactivate).toHaveBeenCalledOnce();
+    });
+
+    it('stops a project plugin that makes a call it did not declare, and keeps the reason', async () => {
+      _resetEnforcedViolations();
+      register('project');
+      const mods = [await run('proj-1'), await run('proj-2')];
+
+      handlePermissionViolation('many', 'git', 'git.status');
+
+      await vi.waitFor(() => { for (const mod of mods) expect(mod.deactivate).toHaveBeenCalledOnce(); });
+      for (const project of ['proj-1', 'proj-2']) expect(getActiveContext('many', project)).toBeUndefined();
+      expect(usePluginStore.getState().appEnabled).not.toContain('many');
+      expect(usePluginStore.getState().plugins.many).toMatchObject({ status: 'disabled', error: expect.stringContaining('api.git.status') });
+      _resetEnforcedViolations();
+    });
+
+    it('stops only one project when it is turned off there, and goes back to a running module', async () => {
+      register();
+      const appWide = await run();
+      const inProject = await run('proj-1');
+
+      await deactivatePlugin('many', 'proj-1');
+
+      expect(getActiveContext('many', 'proj-1')).toBeUndefined();
+      expect(inProject.deactivate).toHaveBeenCalledOnce();
+      expect(getActiveContext('many')).toBeDefined();
+      expect(appWide.deactivate).not.toHaveBeenCalled();
+      expect(entryStatus()).toBe('activated');
+      expect(usePluginStore.getState().modules.many).toBe(appWide);
+    });
+
+    it.each([
+      ['app-wide', 'first', undefined, 'proj-1'],
+      ['app-wide', 'last', undefined, 'proj-1'],
+      ['project', 'first', 'proj-1', undefined],
+      ['project', 'last', 'proj-1', undefined],
+    ] as const)('leaves the other start alone when the %s one, which began %s, is stopped', async (_which, order, stopped, kept) => {
+      register();
+      const older = await begin(order === 'first' ? stopped : kept);
+      const newer = await begin(order === 'first' ? kept : stopped);
+      const [stop, keep] = order === 'first' ? [older, newer] : [newer, older];
+      pluginHotkeyRegistry.register('many', 'run', 'Run', vi.fn(), 'Meta+Shift+9');
+
+      await deactivatePlugin('many', stopped);
+      await stop.end();
+
+      expect(stop.mod.deactivate).toHaveBeenCalledOnce();
+      expect(pluginHotkeyRegistry.getByPlugin('many')).toHaveLength(1);
+      expect(usePluginStore.getState().modules.many).toBe(keep.mod);
+
+      await keep.end();
+      expect(getActiveContext('many', kept)).toBeDefined();
+      expect(getActiveContext('many', stopped)).toBeUndefined();
+      expect(keep.mod.deactivate).not.toHaveBeenCalled();
+    });
+
+    it('does not deactivate a built-in while another of its starts is under way', async () => {
+      register('dual', 'builtin');
+      const finish: Array<() => void> = [];
+      const mod: PluginModule = { activate: vi.fn(() => new Promise<void>((resolve) => { finish.push(resolve); })), deactivate: vi.fn() };
+      usePluginStore.getState().setPluginModule('many', mod);
+      const starts = [activatePlugin('many'), activatePlugin('many', 'proj-1', '/proj-1')];
+      await vi.waitFor(() => expect(finish).toHaveLength(2));
+
+      await deactivatePlugin('many', 'proj-1');
+      finish[1]();
+      await starts[1];
+      expect(mod.deactivate).not.toHaveBeenCalled();
+      finish[0]();
+      await starts[0];
+
+      expect(getActiveContext('many')).toBeDefined();
+      expect(getActiveContext('many', 'proj-1')).toBeUndefined();
+      expect(usePluginStore.getState().modules.many).toBe(mod);
+    });
+
+    it.each(['older', 'newer'] as const)('keeps only the newer of two starts of one context when the %s ends first', async (first) => {
+      register('app');
+      const older = await begin();
+      const newer = await begin();
+
+      for (const start of first === 'older' ? [older, newer] : [newer, older]) await start.end();
+
+      expect(older.dispose).toHaveBeenCalledOnce();
+      expect(older.mod.deactivate).toHaveBeenCalledOnce();
+      expect(newer.dispose).not.toHaveBeenCalled();
+      expect(newer.mod.deactivate).not.toHaveBeenCalled();
+      expect(getActiveContext('many')).toBeDefined();
+      expect(usePluginStore.getState().modules.many).toBe(newer.mod);
+      expect(entryStatus()).toBe('activated');
     });
   });
 
@@ -1259,6 +1759,7 @@ describe('plugin-loader', () => {
         makeManifest({ id: 'comm-1' }), 'community', '/home/user/.clubhouse/plugins/comm-1', 'registered'
       );
 
+      switchOn('comm-1', 'proj-1');
       await activatePlugin('comm-1', 'proj-1', '/p1');
 
       expect(mockDynamicImport).toHaveBeenCalledTimes(1);
@@ -1276,6 +1777,7 @@ describe('plugin-loader', () => {
         makeManifest({ id: 'comm-main', main: 'dist/index.js' }), 'community', '/plugins/comm-main', 'registered'
       );
 
+      switchOn('comm-main', 'proj-1');
       await activatePlugin('comm-main', 'proj-1', '/p1');
 
       const importedUrl = mockDynamicImport.mock.calls[0][0] as string;
@@ -1295,6 +1797,7 @@ describe('plugin-loader', () => {
         'registered',
       );
 
+      switchOn('comm-dotslash', 'proj-1');
       await activatePlugin('comm-dotslash', 'proj-1', '/p1');
 
       const importedUrl = mockDynamicImport.mock.calls[0][0] as string;
@@ -1316,6 +1819,7 @@ describe('plugin-loader', () => {
         'registered',
       );
 
+      switchOn('comm-nested', 'proj-1');
       await activatePlugin('comm-nested', 'proj-1', '/p1');
 
       const importedUrl = mockDynamicImport.mock.calls[0][0] as string;
@@ -1330,6 +1834,7 @@ describe('plugin-loader', () => {
         makeManifest({ id: 'comm-fail' }), 'community', '/plugins/comm-fail', 'registered'
       );
 
+      switchOn('comm-fail', 'proj-1');
       await activatePlugin('comm-fail', 'proj-1', '/p1');
 
       const entry = usePluginStore.getState().plugins['comm-fail'];
@@ -1345,6 +1850,7 @@ describe('plugin-loader', () => {
         makeManifest({ id: 'comm-invalid' }), 'community', '/plugins/comm-invalid', 'registered'
       );
 
+      switchOn('comm-invalid', 'proj-1');
       await activatePlugin('comm-invalid', 'proj-1', '/p1');
 
       const entry = usePluginStore.getState().plugins['comm-invalid'];
@@ -1360,6 +1866,7 @@ describe('plugin-loader', () => {
         makeManifest({ id: 'comm-ok' }), 'community', '/plugins/comm-ok', 'registered'
       );
 
+      switchOn('comm-ok', 'proj-1');
       await activatePlugin('comm-ok', 'proj-1', '/p1');
 
       expect(usePluginStore.getState().modules['comm-ok']).toBe(mod);
@@ -1376,6 +1883,7 @@ describe('plugin-loader', () => {
         makeManifest({ id: 'comm-stack' }), 'community', '/plugins/comm-stack', 'registered'
       );
 
+      switchOn('comm-stack', 'proj-1');
       await activatePlugin('comm-stack', 'proj-1', '/p1');
 
       const entry = usePluginStore.getState().plugins['comm-stack'];
@@ -1393,6 +1901,7 @@ describe('plugin-loader', () => {
         makeManifest({ id: 'comm-cache' }), 'community', '/plugins/comm-cache', 'registered'
       );
 
+      switchOn('comm-cache', 'proj-1');
       await activatePlugin('comm-cache', 'proj-1', '/p1');
 
       const importedUrl = mockDynamicImport.mock.calls[0][0] as string;
@@ -1416,6 +1925,7 @@ describe('plugin-loader', () => {
     it('returns context for active app-scoped plugin', async () => {
       usePluginStore.getState().registerPlugin(makeManifest({ id: 'ap', scope: 'app' }), 'builtin', '', 'registered');
       usePluginStore.getState().setPluginModule('ap', {});
+      switchOn('ap');
       await activatePlugin('ap');
 
       const ctx = getActiveContext('ap');
@@ -1426,6 +1936,7 @@ describe('plugin-loader', () => {
     it('returns context keyed by projectId for project-scoped plugin', async () => {
       usePluginStore.getState().registerPlugin(makeManifest({ id: 'pp', scope: 'project' }), 'builtin', '', 'registered');
       usePluginStore.getState().setPluginModule('pp', {});
+      switchOn('pp', 'proj-1');
       await activatePlugin('pp', 'proj-1', '/p1');
 
       expect(getActiveContext('pp', 'proj-1')).toBeDefined();
@@ -1473,6 +1984,7 @@ describe('plugin-loader', () => {
     it('activates pack plugin without dynamic import', async () => {
       usePluginStore.getState().registerPlugin(packManifest, 'community', '/plugins/spring-themes', 'registered');
 
+      switchOn('spring-themes');
       await activatePlugin('spring-themes');
 
       expect(mockDynamicImport).not.toHaveBeenCalled();
@@ -1482,6 +1994,7 @@ describe('plugin-loader', () => {
     it('registers contributed themes on activation', async () => {
       usePluginStore.getState().registerPlugin(packManifest, 'community', '/plugins/spring-themes', 'registered');
 
+      switchOn('spring-themes');
       await activatePlugin('spring-themes');
 
       expect(mockRegisterTheme).toHaveBeenCalledTimes(2);
@@ -1503,6 +2016,7 @@ describe('plugin-loader', () => {
 
     it('unregisters themes on deactivation', async () => {
       usePluginStore.getState().registerPlugin(packManifest, 'community', '/plugins/spring-themes', 'registered');
+      switchOn('spring-themes');
       await activatePlugin('spring-themes');
 
       await deactivatePlugin('spring-themes');
@@ -1516,6 +2030,7 @@ describe('plugin-loader', () => {
     it('stores a synthetic empty module for pack plugins', async () => {
       usePluginStore.getState().registerPlugin(packManifest, 'community', '/plugins/spring-themes', 'registered');
 
+      switchOn('spring-themes');
       await activatePlugin('spring-themes');
 
       const mod = usePluginStore.getState().modules['spring-themes'];
@@ -1528,6 +2043,7 @@ describe('plugin-loader', () => {
 
       // Pack activation should not throw even though createPluginAPI
       // might fail without proper window.clubhouse setup for all APIs
+      switchOn('spring-themes');
       await activatePlugin('spring-themes');
 
       expect(usePluginStore.getState().plugins['spring-themes'].status).toBe('activated');
@@ -1545,6 +2061,7 @@ describe('plugin-loader', () => {
       });
       usePluginStore.getState().registerPlugin(noThemesManifest, 'community', '/plugins/agent-config-pack', 'registered');
 
+      switchOn('agent-config-pack');
       await activatePlugin('agent-config-pack');
 
       expect(mockRegisterTheme).not.toHaveBeenCalled();
@@ -1577,6 +2094,7 @@ describe('plugin-loader', () => {
       const module: PluginModule = { activate: vi.fn(), deactivate: vi.fn(async () => { allowed = false; }) };
       mockDynamicImport.mockResolvedValue(module);
       usePluginStore.getState().registerPlugin(manifest, 'community', '/inert/reviewed', 'registered');
+      switchOn('reviewed-deactivate');
       await activatePlugin('reviewed-deactivate'); mockPlugin.discoverCommunity.mockClear();
       await expect(hotReloadPlugin('reviewed-deactivate', async () => { if (!allowed) throw new Error('retired'); })).rejects.toThrow('Reviewed plugin authority or artifact changed');
       expect(module.deactivate).toHaveBeenCalledOnce(); expect(mockPlugin.discoverCommunity).not.toHaveBeenCalled();
@@ -1587,6 +2105,7 @@ describe('plugin-loader', () => {
       const module: PluginModule = { activate: vi.fn() };
       mockDynamicImport.mockImplementation(async () => { allowed = false; return module; });
       usePluginStore.getState().registerPlugin(manifest, 'community', '/inert/reviewed', 'registered');
+      switchOn('reviewed-import');
       await expect(activatePlugin('reviewed-import', undefined, undefined, async () => { if (!allowed) throw new Error('retired'); })).rejects.toThrow('Reviewed plugin authority or artifact changed');
       expect(module.activate).not.toHaveBeenCalled(); expect(getActiveContext('reviewed-import')).toBeUndefined();
       expect(usePluginStore.getState().plugins['reviewed-import'].status).not.toBe('errored');
@@ -1693,6 +2212,7 @@ describe('plugin-loader', () => {
 
       const manifest = makeManifest({ id: 'vanished', scope: 'app' });
       usePluginStore.getState().registerPlugin(manifest, 'community', '/plugins/vanished', 'registered');
+      switchOn('vanished');
       await activatePlugin('vanished');
 
       // Discovery returns nothing
@@ -1707,6 +2227,7 @@ describe('plugin-loader', () => {
     it('an update on a removed API is refused, and the entry names the refused version (#2757)', async () => {
       const manifest = makeManifest({ id: 'downgraded', scope: 'app', engine: { api: 0.8 } });
       usePluginStore.getState().registerPlugin(manifest, 'community', '/plugins/downgraded', 'registered');
+      switchOn('downgraded');
       await activatePlugin('downgraded');
 
       mockPlugin.discoverCommunity.mockResolvedValue([
@@ -1742,7 +2263,7 @@ describe('plugin-loader', () => {
       expect(usePluginStore.getState().plugins['app-reactivate'].status).toBe('activated');
     });
 
-    it('restores project-enabled contexts from store state, not just active contexts', async () => {
+    it('restores the app-wide context and the projects that were running', async () => {
       const mod: PluginModule = { activate: vi.fn(), deactivate: vi.fn() };
       mockDynamicImport.mockResolvedValue(mod);
 
@@ -1769,6 +2290,108 @@ describe('plugin-loader', () => {
       expect(getActiveContext('dual-reload')).toBeDefined();
       expect(getActiveContext('dual-reload', 'proj-1')).toBeDefined();
       expect(usePluginStore.getState().plugins['dual-reload'].manifest.version).toBe('2.0.0');
+    });
+
+    it('starts in the projects that were running and in the open one, each with its own path', async () => {
+      mockDynamicImport.mockResolvedValue({ activate: vi.fn(), deactivate: vi.fn() });
+      const store = usePluginStore.getState();
+      store.registerPlugin(makeManifest({ id: 'projects', scope: 'project' }), 'community', '/plugins/projects', 'registered');
+      store.enableApp('projects');
+      for (const project of ['running', 'loaded', 'open']) store.enableForProject(project, 'projects');
+      await activatePlugin('projects', 'running', '/running');
+      mockPlugin.discoverCommunity.mockResolvedValue([
+        { manifest: makeManifest({ id: 'projects', scope: 'project', version: '2.0.0' }), pluginPath: '/plugins/projects', fromMarketplace: false },
+      ]);
+
+      await hotReloadPlugin('projects', undefined, { activeProjectId: 'open', activeProjectPath: '/open' });
+
+      expect(getActiveContext('projects', 'running')?.projectPath).toBe('/running');
+      expect(getActiveContext('projects', 'open')?.projectPath).toBe('/open');
+      expect(getActiveContext('projects', 'loaded')).toBeUndefined();
+
+      await handleProjectSwitch('open', 'loaded', '/loaded');
+      expect(getActiveContext('projects', 'loaded')?.projectPath).toBe('/loaded');
+    });
+
+    it.each([
+      ['the folder cannot be read', 'unreadable', 'errored', 'EACCES'],
+      ['its files are gone', undefined, 'errored', 'not found'],
+      ['its manifest is refused', { engine: { api: 0.1 } }, 'incompatible', ''],
+      ['its id changed', { id: 'someone-else' }, 'incompatible', 'someone-else'],
+    ] as const)('stops a start that came while the folder was read, and says why, when %s', async (_what, change, status, reason) => {
+      const mod = { activate: vi.fn(), deactivate: vi.fn() };
+      const manifest = makeManifest({ id: 'slipped', scope: 'app' });
+      usePluginStore.getState().registerPlugin(manifest, 'community', '/plugins/slipped', 'registered');
+      switchOn('slipped');
+      mockDynamicImport.mockResolvedValue(mod);
+      mockPlugin.discoverCommunity.mockImplementation(async () => {
+        await activatePlugin('slipped');
+        if (change === 'unreadable') throw new Error('EACCES');
+        return change ? [{ manifest: { ...manifest, ...change }, pluginPath: '/plugins/slipped', fromMarketplace: false }] : [];
+      });
+
+      const reloading = hotReloadPlugin('slipped');
+      if (change === 'unreadable') await expect(reloading).rejects.toThrow('EACCES');
+      else await reloading;
+
+      expect(mod.activate).toHaveBeenCalledOnce();
+      expect(mod.deactivate).toHaveBeenCalledOnce();
+      expect(getActiveContext('slipped')).toBeUndefined();
+      const entry = usePluginStore.getState().plugins.slipped;
+      expect(entry.status).toBe(status);
+      expect(entry.error).toBeTruthy();
+      expect(entry.error).toContain(reason);
+    });
+
+    it.each([false, true])('starts the new version where a start came while the folder was read (only what was running: %s)', async (restoreActiveOnly) => {
+      const [old, updated] = [{ activate: vi.fn(), deactivate: vi.fn() }, { activate: vi.fn(), deactivate: vi.fn() }];
+      const manifest = makeManifest({ id: 'slipped', scope: 'dual' });
+      usePluginStore.getState().registerPlugin(manifest, 'community', '/plugins/slipped', 'registered');
+      switchOn('slipped', 'opened');
+      mockDynamicImport.mockResolvedValue(old);
+      mockPlugin.discoverCommunity.mockImplementation(async () => {
+        await activatePlugin('slipped', 'opened', '/opened');
+        mockDynamicImport.mockResolvedValue(updated);
+        return [{ manifest: { ...manifest, version: '2.0.0' }, pluginPath: '/plugins/slipped', fromMarketplace: false }];
+      });
+
+      await hotReloadPlugin('slipped', undefined, { restoreActiveOnly });
+
+      expect(old.activate).toHaveBeenCalledOnce();
+      expect(old.deactivate).toHaveBeenCalledOnce();
+      expect(updated.deactivate).not.toHaveBeenCalled();
+      const ctx = getActiveContext('slipped', 'opened')!;
+      expect(ctx.projectPath).toBe('/opened');
+      expect(getContextManifest(ctx)?.version).toBe('2.0.0');
+      expect(usePluginStore.getState().modules.slipped).toBe(updated);
+    });
+
+    it('does not start in the open project when the plugin is off there', async () => {
+      mockDynamicImport.mockResolvedValue({ activate: vi.fn() });
+      usePluginStore.getState().registerPlugin(makeManifest({ id: 'projects', scope: 'project' }), 'community', '/plugins/projects', 'registered');
+      usePluginStore.getState().enableApp('projects');
+      mockPlugin.discoverCommunity.mockResolvedValue([
+        { manifest: makeManifest({ id: 'projects', scope: 'project', version: '2.0.0' }), pluginPath: '/plugins/projects', fromMarketplace: false },
+      ]);
+
+      await hotReloadPlugin('projects', undefined, { activeProjectId: 'open', activeProjectPath: '/open' });
+
+      expect(getActiveContext('projects', 'open')).toBeUndefined();
+    });
+
+    it('says why a plugin is stopped when the plugins folder cannot be read', async () => {
+      mockDynamicImport.mockResolvedValue({ activate: vi.fn() });
+      usePluginStore.getState().registerPlugin(makeManifest({ id: 'unread', scope: 'app' }), 'community', '/plugins/unread', 'registered');
+      usePluginStore.getState().enableApp('unread');
+      await activatePlugin('unread');
+      mockPlugin.discoverCommunity.mockRejectedValue(new Error('EACCES'));
+
+      await expect(hotReloadPlugin('unread')).rejects.toThrow('Could not read the plugins folder: EACCES');
+
+      expect(usePluginStore.getState().plugins.unread).toMatchObject({
+        status: 'errored', error: 'Could not read the plugins folder: EACCES. Restart Clubhouse to try again.',
+      });
+      expect(getActiveContext('unread')).toBeUndefined();
     });
 
     it('preserves plugin settings across hot-reload', async () => {
@@ -1865,7 +2488,9 @@ describe('plugin-loader', () => {
       const manifest = makeManifest({ id: 'perm-escalate', scope: 'app', permissions: ['storage', 'commands'] });
       usePluginStore.getState().registerPlugin(manifest, 'community', '/plugins/perm-escalate', 'registered');
       usePluginStore.getState().enableApp('perm-escalate');
+      await acceptPermissions('perm-escalate', manifest.permissions!);
       await activatePlugin('perm-escalate');
+      expect(usePluginStore.getState().plugins['perm-escalate'].status).toBe('activated');
 
       // Update adds 'process' (elevated) and 'terminal' (elevated)
       mockPlugin.discoverCommunity.mockResolvedValue([
@@ -1924,7 +2549,9 @@ describe('plugin-loader', () => {
       const manifest = makeManifest({ id: 'storage-existing', scope: 'app', permissions: ['commands', 'storage'] });
       usePluginStore.getState().registerPlugin(manifest, 'community', '/plugins/storage-existing', 'registered');
       usePluginStore.getState().enableApp('storage-existing');
+      await acceptPermissions('storage-existing', manifest.permissions!);
       await activatePlugin('storage-existing');
+      expect(usePluginStore.getState().plugins['storage-existing'].status).toBe('activated');
 
       mockPlugin.discoverCommunity.mockResolvedValue([
         {
@@ -1952,7 +2579,9 @@ describe('plugin-loader', () => {
       const manifest = makeManifest({ id: 'annex-escalate', scope: 'app', engine: { api: 0.8 }, permissions: ['storage'] });
       usePluginStore.getState().registerPlugin(manifest, 'community', '/plugins/annex-escalate', 'registered');
       usePluginStore.getState().enableApp('annex-escalate');
+      await acceptPermissions('annex-escalate', manifest.permissions!);
       await activatePlugin('annex-escalate');
+      expect(usePluginStore.getState().plugins['annex-escalate'].status).toBe('activated');
 
       mockPlugin.discoverCommunity.mockResolvedValue([
         {
@@ -1980,7 +2609,9 @@ describe('plugin-loader', () => {
       const manifest = makeManifest({ id: 'safe-update', scope: 'app', permissions: ['storage'] });
       usePluginStore.getState().registerPlugin(manifest, 'community', '/plugins/safe-update', 'registered');
       usePluginStore.getState().enableApp('safe-update');
+      await acceptPermissions('safe-update', manifest.permissions!);
       await activatePlugin('safe-update');
+      expect(usePluginStore.getState().plugins['safe-update'].status).toBe('activated');
 
       // Update adds only safe permissions
       mockPlugin.discoverCommunity.mockResolvedValue([
@@ -2009,7 +2640,9 @@ describe('plugin-loader', () => {
       const manifest = makeManifest({ id: 'danger-update', scope: 'app', permissions: ['agents'] });
       usePluginStore.getState().registerPlugin(manifest, 'community', '/plugins/danger-update', 'registered');
       usePluginStore.getState().enableApp('danger-update');
+      await acceptPermissions('danger-update', manifest.permissions!);
       await activatePlugin('danger-update');
+      expect(usePluginStore.getState().plugins['danger-update'].status).toBe('activated');
 
       // Update adds 'agents.free-agent-mode' (dangerous)
       mockPlugin.discoverCommunity.mockResolvedValue([
@@ -2843,6 +3476,45 @@ describe('plugin-loader', () => {
       expect(getActiveContext('ext-proj-plug', 'proj-1')).toBeDefined();
     });
 
+    describe('built-in plugins turned off for the app (#6414)', () => {
+      const start = async (ids: string[]) => {
+        (getBuiltinPlugins as ReturnType<typeof vi.fn>).mockReturnValue(
+          ids.map((id) => ({ manifest: makeManifest({ id, scope: 'app' }), module: { activate: vi.fn() } })));
+        (getDefaultEnabledIds as ReturnType<typeof vi.fn>).mockReturnValue(new Set(ids));
+        _resetActiveContexts();
+        resetPluginStore();
+        await initializePluginSystem();
+        return usePluginStore.getState();
+      };
+
+      it('stay off after a restart, and come back on when turned on again', async () => {
+        (await start(['files', 'git'])).disableApp('files');
+        await saveAppEnabled();
+        let store = await start(['files', 'git']);
+        expect(store.appEnabled).toEqual(['git']);
+        expect(store.plugins['files'].status).toBe('registered');
+
+        store.enableApp('files');
+        await saveAppEnabled();
+        store = await start(['files', 'git']);
+        expect(store.appEnabled).toEqual(expect.arrayContaining(['files', 'git']));
+      });
+
+      it('do not keep off a built-in that is new in a later version', async () => {
+        (await start(['files', 'git'])).disableApp('files');
+        await saveAppEnabled();
+        const store = await start(['files', 'git', 'browser']);
+        expect([...store.appEnabled].sort()).toEqual(['browser', 'git']);
+      });
+
+      it.each([['nothing', undefined], ['something unreadable', 'files']])('are all on for a list saved by an earlier version, with %s saved about the ones turned off', async (_label, saved) => {
+        fakeStorage.set('app-enabled', ['git', 'my-plugin']);
+        if (saved !== undefined) fakeStorage.set('app-disabled-builtins', saved);
+        const store = await start(['files', 'git']);
+        expect([...store.appEnabled].sort()).toEqual(['files', 'git', 'my-plugin']);
+      });
+    });
+
     it('preserves per-project disabled state for built-in plugins across restart', async () => {
       // User explicitly disabled `terminal` at project level for proj-1.
       // After restart, terminal should remain disabled at proj-1 — the
@@ -2866,6 +3538,693 @@ describe('plugin-loader', () => {
       expect(store.projectEnabled['proj-1']).not.toContain('terminal');
       // Terminal should NOT be activated for proj-1
       expect(getActiveContext('terminal', 'proj-1')).toBeUndefined();
+    });
+
+    describe('accepted permissions', () => {
+      const RECORD = 'accepted-plugin-permissions';
+      const accepted = () => (fakeStorage.get(RECORD) as { plugins: Record<string, { accepted: string[]; declined?: string[] }> }).plugins;
+      const status = (id = 'ext') => usePluginStore.getState().plugins[id]?.status;
+      const pending = (id = 'ext') => usePluginStore.getState().plugins[id]?.pendingPermissions;
+
+      /** What discovery finds on disk: one app-wide plugin asking for these permissions. */
+      function onDisk(permissions: string[], overrides: Partial<PluginManifest> = {}, fromMarketplace = false): void {
+        mockPlugin.discoverCommunity.mockResolvedValue([{
+          manifest: makeManifest({
+            id: 'ext', scope: 'app', permissions: permissions as PluginManifest['permissions'],
+            ...(permissions.includes('process') && { allowedCommands: ['node'] }), ...overrides,
+          }),
+          pluginPath: '/plugins/ext',
+          fromMarketplace,
+        }]);
+      }
+
+      async function restart(): Promise<void> {
+        resetPluginStore();
+        _resetActiveContexts();
+        await initializePluginSystem();
+      }
+
+      beforeEach(() => {
+        mockDynamicImport.mockResolvedValue({ activate: vi.fn(), deactivate: vi.fn() });
+        fakeStorage.set('external-plugins-enabled', true);
+        fakeStorage.set('app-enabled', ['ext']);
+      });
+
+      it('starts the plugins that were already on at the first start, without asking', async () => {
+        onDisk(['storage', 'process']);
+
+        await restart();
+
+        expect(status()).toBe('activated');
+        expect(accepted().ext.accepted).toEqual(['storage', 'process']);
+      });
+
+      it('records them at the first start even while external plugins are off', async () => {
+        onDisk(['storage']);
+        fakeStorage.set('external-plugins-enabled', false);
+        await restart();
+        expect(status()).toBeUndefined();
+
+        fakeStorage.set('external-plugins-enabled', true);
+        await restart();
+
+        expect(status()).toBe('activated');
+      });
+
+      it('does not record a plugin that is off', async () => {
+        onDisk(['storage']);
+        fakeStorage.set('app-enabled', []);
+
+        await restart();
+
+        expect(accepted()).toEqual({});
+        expect(status()).toBe('registered');
+      });
+
+      it.each([
+        ['at startup', () => restart()],
+        ['on a refresh', () => refreshCommunityPlugins()],
+        ['on a reload of local plugins', () => refreshCommunityPlugins({ reloadActive: true })],
+        ['on a hot reload', () => hotReloadPlugin('ext')],
+      ])('waits for approval when a plugin asks for more %s, and starts once it is approved', async (_when, run) => {
+        onDisk(['storage']);
+        await restart();
+        mockDynamicImport.mockClear();
+        onDisk(['storage', 'process']);
+
+        await run();
+
+        expect(status()).toBe('pending-approval');
+        expect(pending()).toEqual(['process']);
+        expect(getActiveContext('ext')).toBeUndefined();
+        expect(mockDynamicImport).not.toHaveBeenCalled();
+
+        // Another refresh and a restart keep asking.
+        await refreshCommunityPlugins();
+        expect(status()).toBe('pending-approval');
+        await restart();
+        expect(status()).toBe('pending-approval');
+
+        await approvePluginPermissions('ext');
+        expect(status()).toBe('activated');
+        await restart();
+        expect(status()).toBe('activated');
+      });
+
+      it('starts without asking when a plugin asks for less, or only for more low-risk permissions', async () => {
+        onDisk(['storage', 'process']);
+        await restart();
+
+        onDisk(['storage', 'commands']);
+        await restart();
+        expect(status()).toBe('activated');
+
+        // It had this one before, so having it back doesn't ask either.
+        onDisk(['storage', 'process']);
+        await refreshCommunityPlugins();
+        expect(status()).toBe('activated');
+      });
+
+      it('remembers a rejection, and asks again for something else or once the plugin is turned on again', async () => {
+        onDisk(['storage']);
+        await restart();
+        onDisk(['storage', 'process']);
+        await restart();
+        rejectPluginPermissions('ext');
+        await vi.waitFor(() => expect(accepted().ext).toEqual({ accepted: ['storage'], declined: ['process'] }));
+
+        await restart();
+        expect(status()).toBe('disabled');
+        expect(usePluginStore.getState().plugins.ext.error).toContain('turn the plugin off and then on');
+        await refreshCommunityPlugins();
+        expect(status()).toBe('disabled');
+
+        await answerByTurningOn('ext');
+        expect(status()).toBe('pending-approval');
+        expect(accepted().ext).toEqual({ accepted: ['storage'] });
+
+        rejectPluginPermissions('ext');
+        await vi.waitFor(() => expect(accepted().ext.declined).toEqual(['process']));
+        onDisk(['storage', 'process', 'terminal']);
+        await restart();
+        expect(status()).toBe('pending-approval');
+        expect(pending()).toEqual(['process', 'terminal']);
+      });
+
+      it('accepts what a local plugin asks for when it is turned on for the first time', async () => {
+        onDisk(['storage']);
+        fakeStorage.set('app-enabled', []);
+        await restart();
+
+        await answerByTurningOn('ext');
+        usePluginStore.getState().enableApp('ext');
+        await activatePlugin('ext');
+
+        expect(status()).toBe('activated');
+        expect(accepted().ext.accepted).toEqual(['storage']);
+      });
+
+      it('asks when a marketplace plugin nobody accepted here is turned on', async () => {
+        onDisk(['storage'], {}, true);
+        fakeStorage.set('app-enabled', []);
+        await restart();
+
+        await answerByTurningOn('ext');
+        usePluginStore.getState().enableApp('ext');
+        await activatePlugin('ext');
+
+        expect(status()).toBe('pending-approval');
+        expect(accepted()).toEqual({ ext: { accepted: [] } });
+      });
+
+      it('still asks after a later first start when a plugin was turned on and not approved yet', async () => {
+        onDisk(['storage'], {}, true);
+        // This start can't read which plugins are on, so it records nothing.
+        mockPlugin.storageRead.mockImplementation(async (req: { key: string }) => {
+          if (req.key === 'app-enabled') throw new Error('EIO');
+          return fakeStorage.get(req.key);
+        });
+        await restart();
+        await answerByTurningOn('ext');
+        expect(status()).toBe('pending-approval');
+        mockPlugin.storageRead.mockImplementation(async (req: { key: string }) => fakeStorage.get(req.key));
+
+        await restart();
+
+        expect(status()).toBe('pending-approval');
+        expect(accepted()).toEqual({ ext: { accepted: [] } });
+      });
+
+      it('holds a plugin turned on per project until its added permissions are approved', async () => {
+        onDisk(['storage'], { scope: 'project' });
+        fakeStorage.set('project-enabled-proj-1', ['ext']);
+        await restart();
+        onDisk(['storage', 'process'], { scope: 'project' });
+        await restart();
+
+        await simulateProjectSwitch(null, 'proj-1', '/p1');
+        usePluginStore.getState().loadProjectPluginConfig('proj-2', ['ext']);
+        expect(status()).toBe('pending-approval');
+        expect(getActiveContext('ext', 'proj-1')).toBeUndefined();
+
+        await approvePluginPermissions('ext', { listed: ['process'], activeProjectId: 'proj-1', activeProjectPath: '/p1' });
+
+        expect(getActiveContext('ext', 'proj-1')?.projectPath).toBe('/p1');
+        // Another project starts it when it is opened, with its own path.
+        expect(getActiveContext('ext', 'proj-2')).toBeUndefined();
+        await handleProjectSwitch('proj-1', 'proj-2', '/p2');
+        expect(getActiveContext('ext', 'proj-2')?.projectPath).toBe('/p2');
+      });
+
+      it('stops a plugin that runs app-wide and in several projects when a refresh finds it asks for more', async () => {
+        onDisk(['storage'], { scope: 'dual' });
+        await restart();
+        for (const project of ['proj-1', 'proj-2']) {
+          usePluginStore.getState().enableForProject(project, 'ext');
+          await activatePlugin('ext', project, `/${project}`);
+          expect(getActiveContext('ext', project)).toBeDefined();
+        }
+        onDisk(['storage', 'process'], { scope: 'dual' });
+
+        await refreshCommunityPlugins({ activeProjectId: 'proj-1', activeProjectPath: '/proj-1' });
+
+        expect(status()).toBe('pending-approval');
+        for (const project of [undefined, 'proj-1', 'proj-2']) expect(getActiveContext('ext', project)).toBeUndefined();
+      });
+
+      describe('while the plugin is still starting', () => {
+        /** Starts version 1, app-wide or in a project, and leaves its activate() running until `finish` or `fail`. */
+        async function startSlowly(scope: PluginManifest['scope'] = 'app', projectId?: string) {
+          onDisk(['storage'], { scope });
+          fakeStorage.set('app-enabled', []);
+          await restart();
+          await acceptPermissions('ext', ['storage']);
+          usePluginStore.getState().enableApp('ext');
+          if (projectId) {
+            usePluginStore.getState().enableForProject(projectId, 'ext');
+            if (scope === 'dual') await activatePlugin('ext');
+          }
+          let finish!: () => void;
+          let fail!: (err: Error) => void;
+          const activate = vi.fn(() => new Promise<void>((resolve, reject) => { finish = resolve; fail = reject; }));
+          const deactivate = vi.fn();
+          mockDynamicImport.mockResolvedValueOnce({ activate, deactivate });
+          const starting = activatePlugin('ext', projectId, projectId && `/${projectId}`);
+          await vi.waitFor(() => expect(activate).toHaveBeenCalled());
+          const dispose = vi.fn();
+          (activate.mock.calls as unknown as Array<[{ subscriptions: Array<{ dispose(): void }> }]>)[0][0].subscriptions.push({ dispose });
+          return { starting, dispose, deactivate, finish: () => finish(), fail: () => fail(new Error('stopped')) };
+        }
+
+        it.each([
+          ['a refresh', 'finishes', () => refreshCommunityPlugins()],
+          ['a refresh', 'fails', () => refreshCommunityPlugins()],
+          ['a hot reload', 'finishes', () => hotReloadPlugin('ext')],
+          ['a hot reload', 'fails', () => hotReloadPlugin('ext')],
+        ] as const)('keeps waiting for approval when %s finds it asks for more and the start then %s', async (_what, end, run) => {
+          const start = await startSlowly();
+          onDisk(['storage', 'process'], { version: '2.0.0' });
+
+          await run();
+          expect(status()).toBe('pending-approval');
+          if (end === 'finishes') start.finish();
+          else start.fail();
+          await start.starting;
+
+          expect(status()).toBe('pending-approval');
+          expect(pending()).toEqual(['process']);
+          expect(getActiveContext('ext')).toBeUndefined();
+          expect(start.dispose).toHaveBeenCalledOnce();
+          expect(start.deactivate).toHaveBeenCalledOnce();
+          expect(usePluginStore.getState().modules.ext).toBeUndefined();
+        });
+
+        it('keeps running when it is approved while an older check still stops it', async () => {
+          // App-wide it takes long to stop; in the project it starts meanwhile.
+          onDisk(['storage'], { scope: 'dual' });
+          fakeStorage.set('app-enabled', []);
+          await restart();
+          await acceptPermissions('ext', ['storage']);
+          switchOn('ext', 'proj-1');
+          let release!: () => void;
+          mockDynamicImport.mockResolvedValueOnce({
+            activate: vi.fn(), deactivate: vi.fn(() => new Promise<void>((resolve) => { release = resolve; })),
+          });
+          await activatePlugin('ext');
+          const store = usePluginStore.getState();
+          store.registerPlugin(
+            { ...store.plugins.ext.manifest, version: '2.0.0', permissions: ['storage', 'process'], allowedCommands: ['node'] },
+            'community', '/plugins/ext', 'registered',
+          );
+          const slow = activatePlugin('ext', 'proj-1', '/proj-1');
+          await vi.waitFor(() => expect(release).toBeDefined());
+          await activatePlugin('ext', 'proj-1', '/proj-1');
+          expect(status()).toBe('pending-approval');
+          await approvePluginPermissions('ext', { activeProjectId: 'proj-1', activeProjectPath: '/proj-1' });
+          expect(status()).toBe('activated');
+
+          release();
+          await slow;
+
+          expect(status()).toBe('activated');
+          expect(pending()).toBeUndefined();
+          expect(getActiveContext('ext')).toBeDefined();
+          expect(getActiveContext('ext', 'proj-1')).toBeDefined();
+        });
+
+        it('starts again what its own check stopped when the permissions are accepted meanwhile', async () => {
+          onDisk(['storage'], { scope: 'dual' });
+          fakeStorage.set('app-enabled', []);
+          await restart();
+          await acceptPermissions('ext', ['storage']);
+          switchOn('ext', 'proj-1');
+          let release!: () => void;
+          mockDynamicImport.mockResolvedValueOnce({
+            activate: vi.fn(), deactivate: vi.fn(() => new Promise<void>((resolve) => { release = resolve; })),
+          });
+          await activatePlugin('ext');
+          const store = usePluginStore.getState();
+          store.registerPlugin(
+            { ...store.plugins.ext.manifest, version: '2.0.0', permissions: ['storage', 'process'], allowedCommands: ['node'] },
+            'community', '/plugins/ext', 'registered',
+          );
+          const starting = activatePlugin('ext', 'proj-1', '/proj-1');
+          await vi.waitFor(() => expect(release).toBeDefined());
+          await acceptPermissions('ext', ['storage', 'process']);
+
+          release();
+          await starting;
+
+          expect(status()).toBe('activated');
+          expect(getActiveContext('ext')).toBeDefined();
+          expect(getActiveContext('ext', 'proj-1')?.projectPath).toBe('/proj-1');
+        });
+
+        it('stops only the old version when a hot reload already started the new one', async () => {
+          const start = await startSlowly();
+          const updated = { activate: vi.fn(), deactivate: vi.fn() };
+          mockDynamicImport.mockResolvedValue(updated);
+          onDisk(['storage'], { version: '2.0.0' });
+          await hotReloadPlugin('ext');
+
+          start.finish();
+          await start.starting;
+
+          expect(start.deactivate).toHaveBeenCalledOnce();
+          expect(updated.deactivate).not.toHaveBeenCalled();
+          expect(status()).toBe('activated');
+          expect(usePluginStore.getState().modules.ext).toBe(updated);
+          expect(getContextManifest(getActiveContext('ext')!)?.version).toBe('2.0.0');
+        });
+
+        it('drops everything of an overtaken start when its deactivate() fails', async () => {
+          const start = await startSlowly();
+          start.deactivate.mockImplementation(() => { throw new Error('stuck'); });
+          pluginHotkeyRegistry.register('ext', 'run', 'Run', vi.fn(), 'Meta+Shift+9');
+          onDisk(['storage', 'process'], { version: '2.0.0' });
+          await refreshCommunityPlugins();
+
+          start.finish();
+          await start.starting;
+
+          expect(status()).toBe('pending-approval');
+          expect(start.dispose).toHaveBeenCalledOnce();
+          expect(usePluginStore.getState().modules.ext).toBeUndefined();
+          expect(pluginHotkeyRegistry.getByPlugin('ext')).toEqual([]);
+        });
+
+        it.each([
+          ['the app', 'app', undefined],
+          ['the project it starts in', 'project', 'proj-1'],
+          ['the app while it starts in a project', 'project', 'proj-1'],
+        ] as const)('stays off when it is turned off in %s', async (where, scope, projectId) => {
+          const start = await startSlowly(scope, projectId);
+          if (where === 'the project it starts in') usePluginStore.getState().disableForProject('proj-1', 'ext');
+          else usePluginStore.getState().disableApp('ext');
+
+          start.finish();
+          await start.starting;
+
+          expect(status()).toBe('registered');
+          expect(getActiveContext('ext', projectId)).toBeUndefined();
+          expect(start.dispose).toHaveBeenCalledOnce();
+          expect(start.deactivate).toHaveBeenCalledOnce();
+          expect(usePluginStore.getState().modules.ext).toBeUndefined();
+        });
+
+        it('keeps running app-wide when it is turned off in a project it is starting in', async () => {
+          const appWide = { activate: vi.fn(), deactivate: vi.fn() };
+          mockDynamicImport.mockResolvedValueOnce(appWide);
+          const start = await startSlowly('dual', 'proj-1');
+          usePluginStore.getState().disableForProject('proj-1', 'ext');
+
+          start.finish();
+          await start.starting;
+
+          expect(getActiveContext('ext', 'proj-1')).toBeUndefined();
+          expect(start.deactivate).toHaveBeenCalledOnce();
+          expect(getActiveContext('ext')).toBeDefined();
+          expect(status()).toBe('activated');
+          expect(appWide.deactivate).not.toHaveBeenCalled();
+          expect(usePluginStore.getState().modules.ext).toBe(appWide);
+        });
+
+        it('stays off when a built-in is turned off, and keeps its module for the next start', async () => {
+          let finish!: () => void;
+          const mod: PluginModule = { activate: vi.fn(() => new Promise<void>((resolve) => { finish = resolve; })), deactivate: vi.fn() };
+          usePluginStore.getState().registerPlugin(makeManifest({ id: 'inside', scope: 'app' }), 'builtin', '', 'registered');
+          usePluginStore.getState().setPluginModule('inside', mod);
+          usePluginStore.getState().enableApp('inside');
+          const starting = activatePlugin('inside');
+          await vi.waitFor(() => expect(mod.activate).toHaveBeenCalled());
+          usePluginStore.getState().disableApp('inside');
+
+          finish();
+          await starting;
+
+          expect(status('inside')).toBe('registered');
+          expect(getActiveContext('inside')).toBeUndefined();
+          expect(mod.deactivate).toHaveBeenCalledOnce();
+          expect(usePluginStore.getState().modules.inside).toBe(mod);
+        });
+
+        it.each([
+          ['its files are gone', 'errored', () => mockPlugin.discoverCommunity.mockResolvedValue([])],
+          ['the new version cannot run here', 'incompatible', () => onDisk(['storage'], { version: '2.0.0', engine: { api: 0.6 } })],
+        ] as const)('stays stopped when a hot reload finds that %s', async (_what, expected, change) => {
+          const start = await startSlowly();
+          change();
+          await hotReloadPlugin('ext');
+          expect(status()).toBe(expected);
+
+          start.finish();
+          await start.starting;
+
+          expect(status()).toBe(expected);
+          expect(getActiveContext('ext')).toBeUndefined();
+          expect(start.deactivate).toHaveBeenCalledOnce();
+        });
+
+        it('finishes the start when only its start in a project failed meanwhile', async () => {
+          const start = await startSlowly('dual');
+          usePluginStore.getState().enableForProject('proj-1', 'ext');
+          mockDynamicImport.mockRejectedValueOnce(new Error('no module'));
+          await activatePlugin('ext', 'proj-1', '/p1');
+          expect(status()).toBe('errored');
+
+          start.finish();
+          await start.starting;
+
+          expect(status()).toBe('activated');
+          expect(getActiveContext('ext')).toBeDefined();
+          expect(start.deactivate).not.toHaveBeenCalled();
+        });
+
+        it('registers no themes for a pack that is turned off first', async () => {
+          onDisk([], { kind: 'pack', contributes: { themes: [{ id: 'night', name: 'Night', type: 'dark', colors: {}, hljs: {}, terminal: {} }] } } as unknown as Partial<PluginManifest>);
+          fakeStorage.set('app-enabled', []);
+          await restart();
+          usePluginStore.getState().enableApp('ext');
+          let release!: () => void;
+          const held = new Promise<void>((resolve) => { release = resolve; });
+          mockPlugin.storageRead.mockImplementation(async (req: { key: string }) => {
+            if (req.key === 'settings-app-ext') await held;
+            return fakeStorage.get(req.key);
+          });
+          vi.mocked(registerTheme).mockClear();
+          const starting = activatePlugin('ext');
+          await vi.waitFor(() => expect(mockPlugin.storageRead).toHaveBeenCalledWith(expect.objectContaining({ key: 'settings-app-ext' })));
+
+          usePluginStore.getState().disableApp('ext');
+          release();
+          await starting;
+
+          expect(registerTheme).not.toHaveBeenCalled();
+          expect(status()).toBe('registered');
+          expect(usePluginStore.getState().modules.ext).toBeUndefined();
+        });
+
+        it('finishes the start when a refresh finds the same manifest', async () => {
+          const start = await startSlowly();
+          usePluginStore.getState().registerPlugin(makeManifest({ id: 'ext', scope: 'app', permissions: ['storage'] }), 'community', '/plugins/ext', 'registered');
+
+          start.finish();
+          await start.starting;
+
+          expect(status()).toBe('activated');
+          expect(start.dispose).not.toHaveBeenCalled();
+        });
+      });
+
+      it('keeps the manifest a running plugin started with after a refresh registers a newer one', async () => {
+        onDisk(['storage']);
+        await restart();
+        onDisk(['storage', 'commands'], { version: '2.0.0' });
+
+        await refreshCommunityPlugins();
+
+        expect(usePluginStore.getState().plugins.ext.manifest.version).toBe('2.0.0');
+        expect(getContextManifest(getActiveContext('ext')!)?.permissions).toEqual(['storage']);
+      });
+
+      it('approves only the permissions the row listed', async () => {
+        onDisk(['storage']);
+        await restart();
+        onDisk(['storage', 'process', 'terminal']);
+        await refreshCommunityPlugins();
+
+        await approvePluginPermissions('ext', { listed: ['process'] });
+        expect(status()).toBe('pending-approval');
+        expect(accepted().ext.accepted).toEqual(['storage']);
+
+        await approvePluginPermissions('ext', { listed: ['process', 'terminal'] });
+        expect(status()).toBe('activated');
+      });
+
+      it('keeps a plugin that is off as it is once approved', async () => {
+        onDisk(['storage']);
+        await restart();
+        await deactivatePlugin('ext');
+        usePluginStore.getState().disableApp('ext');
+        onDisk(['storage', 'process']);
+        await hotReloadPlugin('ext');
+        expect(status()).toBe('pending-approval');
+
+        await approvePluginPermissions('ext');
+
+        expect(status()).toBe('registered');
+        expect(getActiveContext('ext')).toBeUndefined();
+        expect(usePluginStore.getState().appEnabled).not.toContain('ext');
+        expect(accepted().ext.accepted).toEqual(['storage', 'process']);
+      });
+
+      it('takes a local plugin that a marketplace update replaced as a marketplace one', async () => {
+        onDisk(['storage']);
+        await restart();
+        expect(usePluginStore.getState().plugins.ext.source).toBe('community');
+        onDisk(['storage'], { version: '2.0.0' }, true);
+
+        await hotReloadPlugin('ext');
+
+        expect(usePluginStore.getState().plugins.ext.source).toBe('marketplace');
+      });
+
+      it('takes the next start as the first one when the record could not be saved', async () => {
+        onDisk(['storage']);
+        mockPlugin.storageWrite.mockImplementation(async (req: { key: string; value: unknown }) => {
+          if (req.key === RECORD) throw new Error('ENOSPC');
+          fakeStorage.set(req.key, req.value);
+        });
+        await restart();
+        expect(status()).toBe('activated');
+        expect(fakeStorage.has(`${RECORD}-started`)).toBe(false);
+
+        mockPlugin.storageWrite.mockImplementation(async (req: { key: string; value: unknown }) => { fakeStorage.set(req.key, req.value); });
+        await restart();
+
+        expect(status()).toBe('activated');
+        expect(accepted().ext.accepted).toEqual(['storage']);
+        expect(fakeStorage.get(`${RECORD}-started`)).toBe(true);
+      });
+
+      it.each(['the list of plugins that are on', 'the plugins folder'])('records nothing at a first start that cannot read %s', async (what) => {
+        onDisk(['storage']);
+        if (what === 'the plugins folder') mockPlugin.discoverCommunity.mockRejectedValue(new Error('EACCES'));
+        else {
+          mockPlugin.storageRead.mockImplementation(async (req: { key: string }) => {
+            if (req.key === 'app-enabled') throw new Error('EIO');
+            return fakeStorage.get(req.key);
+          });
+        }
+        await restart();
+        expect(fakeStorage.has(RECORD)).toBe(false);
+        expect(fakeStorage.has(`${RECORD}-started`)).toBe(false);
+
+        mockPlugin.storageRead.mockImplementation(async (req: { key: string }) => fakeStorage.get(req.key));
+        onDisk(['storage']);
+        await restart();
+        expect(status()).toBe('activated');
+      });
+
+      it('finishes the first start when a plugin that is on is no longer installed', async () => {
+        mockPlugin.discoverCommunity.mockResolvedValue([]);
+        await restart();
+        expect(fakeStorage.get(`${RECORD}-started`)).toBe(true);
+      });
+
+      it('changes only the answered plugin in the saved record', async () => {
+        onDisk(['storage']);
+        await restart();
+        fakeStorage.set(RECORD, { started: true, plugins: { ...accepted(), other: { accepted: ['files'] } } });
+
+        await acceptPermissions('ext', ['storage', 'terminal']);
+
+        expect(accepted()).toEqual({ ext: { accepted: ['storage', 'terminal'] }, other: { accepted: ['files'] } });
+      });
+
+      it('still forgets a plugin that was uninstalled while the record could not be read', async () => {
+        onDisk(['storage']);
+        await restart();
+        fakeStorage.set(RECORD, { started: true, plugins: { ...accepted(), other: { accepted: ['files'] } } });
+        let broken = true;
+        mockPlugin.storageRead.mockImplementation(async (req: { key: string }) => {
+          if (broken && req.key === RECORD) throw new Error('EIO');
+          return fakeStorage.get(req.key);
+        });
+        await restart();
+        await forgetPlugin('ext');
+        broken = false;
+
+        await acceptPermissions('third', ['git']);
+
+        expect(accepted()).toEqual({ other: { accepted: ['files'] }, third: { accepted: ['git'] } });
+      });
+
+      it('never accepts added permissions from a paired computer', async () => {
+        onDisk(['storage'], {}, true);
+        await restart();
+        onDisk(['storage', 'process'], { version: '2.0.0' }, true);
+        const fence = Object.assign(async () => {}, { refreshManifest: async () => {} });
+
+        await hotReloadPlugin('ext', fence);
+
+        expect(status()).toBe('pending-approval');
+        expect(accepted().ext.accepted).toEqual(['storage']);
+      });
+
+      it('holds a plugin a paired computer installed again after it was uninstalled', async () => {
+        onDisk(['storage'], {}, true);
+        await restart();
+        await deactivatePlugin('ext');
+        await forgetPlugin('ext');
+        expect(accepted()).toEqual({});
+        usePluginStore.getState().registerPlugin(makeManifest({ id: 'ext', scope: 'app', permissions: ['storage'] }), 'marketplace', '/plugins/ext', 'registered');
+
+        await activatePlugin('ext', undefined, undefined, Object.assign(async () => {}, { refreshManifest: async () => {} }));
+
+        expect(status()).toBe('pending-approval');
+      });
+
+      it('starts a pack without asking', async () => {
+        onDisk([], { kind: 'pack', contributes: { sounds: { name: 'Sounds', sounds: { 'agent-done': 'done.mp3' } } } });
+        await restart();
+        fakeStorage.delete(RECORD);
+        await restart();
+        expect(status()).toBe('activated');
+      });
+
+      it('leaves the record alone in safe mode', async () => {
+        onDisk(['storage']);
+        mockPlugin.isSafeModeActive.mockResolvedValue(true);
+
+        await restart();
+
+        expect(fakeStorage.has(RECORD)).toBe(false);
+        expect(status()).toBeUndefined();
+      });
+
+      it.each([
+        ['is missing', () => fakeStorage.delete(RECORD)],
+        ['has another shape', () => fakeStorage.set(RECORD, ['ext'])],
+        ['has an entry of another shape', () => fakeStorage.set(RECORD, { started: true, plugins: { ext: { accepted: 'storage' } } })],
+      ])('asks again, one plugin at a time, when a record that was started %s', async (_how, lose) => {
+        const plain = { manifest: makeManifest({ id: 'plain', scope: 'app', permissions: ['commands'] }), pluginPath: '/plugins/plain', fromMarketplace: false };
+        const risky = { manifest: makeManifest({ id: 'ext', scope: 'app', permissions: ['storage'] }), pluginPath: '/plugins/ext', fromMarketplace: false };
+        mockPlugin.discoverCommunity.mockResolvedValue([plain, risky]);
+        fakeStorage.set('app-enabled', ['ext', 'plain']);
+        await restart();
+        lose();
+
+        await restart();
+
+        expect(status()).toBe('pending-approval');
+        expect(status('plain')).toBe('activated');
+        await approvePluginPermissions('ext');
+        await restart();
+        expect(status()).toBe('activated');
+      });
+
+      it('asks without writing over a record it cannot read, and keeps the other answers once it can', async () => {
+        onDisk(['storage']);
+        await restart();
+        const saved = { started: true, plugins: { ext: { accepted: ['storage'] }, other: { accepted: ['files'] } } };
+        fakeStorage.set(RECORD, saved);
+        let broken = true;
+        mockPlugin.storageRead.mockImplementation(async (req: { key: string }) => {
+          if (broken && req.key === RECORD) throw new Error('EIO');
+          return fakeStorage.get(req.key);
+        });
+
+        await restart();
+        expect(status()).toBe('pending-approval');
+        await approvePluginPermissions('ext');
+        expect(status()).toBe('activated');
+        expect(fakeStorage.get(RECORD)).toBe(saved);
+
+        broken = false;
+        await acceptPermissions('third', ['git']);
+        expect(accepted()).toEqual({ ...saved.plugins, third: { accepted: ['git'] } });
+      });
     });
   });
 
@@ -2891,6 +4250,7 @@ describe('plugin-loader', () => {
       const mod: PluginModule = { activate: vi.fn().mockReturnValue(never) };
       registerBuiltin('hang', mod);
 
+      switchOn('hang');
       const pending = activatePlugin('hang');
       await vi.advanceTimersByTimeAsync(PLUGIN_ACTIVATE_TIMEOUT_MS + 1);
       await pending;
@@ -2907,6 +4267,7 @@ describe('plugin-loader', () => {
       const mod: PluginModule = { activate: vi.fn() };
       registerBuiltin('slow-settings', mod);
 
+      switchOn('slow-settings');
       const pending = activatePlugin('slow-settings');
       await vi.advanceTimersByTimeAsync(PLUGIN_IPC_TIMEOUT_MS + 1);
       await pending;
@@ -2958,6 +4319,7 @@ describe('plugin-loader', () => {
         .mockResolvedValueOnce(undefined);
       registerBuiltin('flaky', { activate });
 
+      switchOn('flaky');
       await activatePlugin('flaky');
       expect(usePluginStore.getState().plugins['flaky'].status).toBe('errored');
       expect(activate).toHaveBeenCalledTimes(1);
@@ -2977,6 +4339,7 @@ describe('plugin-loader', () => {
       const activate = vi.fn().mockRejectedValue(new Error('still broken'));
       registerBuiltin('broken', { activate });
 
+      switchOn('broken');
       await activatePlugin('broken');
       expect(activate).toHaveBeenCalledTimes(1);
 
@@ -3004,6 +4367,7 @@ describe('plugin-loader', () => {
       const activate = vi.fn().mockRejectedValue(new Error('boom'));
       registerBuiltin('deferred', { activate });
 
+      switchOn('deferred');
       await activatePlugin('deferred');
       expect(activate).toHaveBeenCalledTimes(1);
 
@@ -3023,6 +4387,7 @@ describe('plugin-loader', () => {
       const activate = vi.fn().mockRejectedValue(new Error('boom'));
       registerBuiltin('revive', { activate });
 
+      switchOn('revive');
       await activatePlugin('revive');
       await vi.advanceTimersByTimeAsync(60_000);
       expect(usePluginStore.getState().plugins['revive'].status).toBe('errored');
@@ -3040,7 +4405,7 @@ describe('plugin-loader', () => {
         makeManifest({ id: 'proj-plugin', scope: 'project' }), 'builtin', '', 'registered'
       );
       usePluginStore.getState().setPluginModule('proj-plugin', { activate });
-
+      switchOn('proj-plugin', 'proj-1');
       await activatePlugin('proj-plugin', 'proj-1', '/p1');
       expect(usePluginStore.getState().plugins['proj-plugin'].status).toBe('errored');
 
@@ -3054,6 +4419,32 @@ describe('plugin-loader', () => {
       expect(ctx?.projectPath).toBe('/p1');
     });
 
+    it('retryPluginActivation leaves a plugin alone that was turned off in its project', async () => {
+      const activate = vi.fn().mockRejectedValue(new Error('boom'));
+      usePluginStore.getState().registerPlugin(makeManifest({ id: 'proj-off', scope: 'project' }), 'builtin', '', 'registered');
+      usePluginStore.getState().setPluginModule('proj-off', { activate });
+      usePluginStore.getState().enableForProject('proj-1', 'proj-off');
+      switchOn('proj-off');
+      await activatePlugin('proj-off', 'proj-1', '/p1');
+      usePluginStore.getState().disableForProject('proj-1', 'proj-off');
+      await deactivatePlugin('proj-off', 'proj-1');
+
+      expect(retryPluginActivation('proj-off')).toBe(false);
+      await vi.advanceTimersByTimeAsync(60_000);
+
+      expect(activate).toHaveBeenCalledTimes(1);
+    });
+
+    it('retryPluginActivation returns false for a plugin that is off in the app', async () => {
+      const activate = vi.fn();
+      registerBuiltin('app-off', { activate });
+
+      expect(retryPluginActivation('app-off')).toBe(false);
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(activate).not.toHaveBeenCalled();
+    });
+
     it('retryPluginActivation returns false for an unknown plugin', () => {
       expect(retryPluginActivation('nope')).toBe(false);
     });
@@ -3062,6 +4453,7 @@ describe('plugin-loader', () => {
       const activate = vi.fn().mockRejectedValue(new Error('boom'));
       registerBuiltin('cancelled', { activate });
 
+      switchOn('cancelled');
       await activatePlugin('cancelled');
       expect(activate).toHaveBeenCalledTimes(1);
 
@@ -3075,6 +4467,7 @@ describe('plugin-loader', () => {
       const activate = vi.fn().mockRejectedValueOnce(new Error('boom')).mockResolvedValue(undefined);
       registerBuiltin('recovered', { activate });
 
+      switchOn('recovered');
       await activatePlugin('recovered');
       await vi.advanceTimersByTimeAsync(ACTIVATION_RETRY_BASE_MS);
       expect(usePluginStore.getState().plugins['recovered'].status).toBe('activated');

@@ -15,7 +15,6 @@ vi.mock('../../base-dir', () => ({ getBaseDirPath: () => tmp.base }));
 vi.mock('../../agent-config', () => ({ initializeDurableProjects: vi.fn(), isSameProject: async (a: string, b: string) => require('node:fs').realpathSync(a) === require('node:fs').realpathSync(b), listDurable: async (projectPath: string) => JSON.parse(require('node:fs').readFileSync(require('node:path').join(projectPath, '.clubhouse', 'agents.json'), 'utf8')) }));
 vi.mock('../../agent-registry', () => ({ agentRegistry: { getAllRegistrations: () => state.running } }));
 vi.mock('../../log-service', () => ({ appLog: vi.fn() }));
-vi.mock('../../badge-settings', () => ({ getSettings: () => ({}), saveSettings: vi.fn() }));
 vi.mock('../../sound-service', () => ({ getSettings: () => ({}), saveSettings: vi.fn() }));
 import * as store from '../../project-store';
 import { closePolicy, closeRefusesAwake, closeRefusesRisk, previewCloseProject, registerProjectCloseTools } from './project-close-tools';
@@ -56,6 +55,11 @@ it('preview and close preserve folder bytes, agents and settings through re-add'
   expect(await store.readIconData(restored.icon!)).toContain(Buffer.from('fixture-icon').toString('base64'));
   expect(restored.displayName).toBe('Keep me'); expect(restored.color).toBe('#123456');
   expect((await previewCloseProject(restored.id)).agents).toHaveLength(1);
+});
+it('leaves deleted helpers out of the preview', async () => {
+  const project = await fixture();
+  fs.writeFileSync(path.join(project.path, '.clubhouse', 'agents.json'), JSON.stringify([...state.agents, { id: 'gone', name: 'Gone', disposedAt: '2026-12-20T00:00:00.000Z' }]));
+  expect((await previewCloseProject(project.id)).agents.map(a => a.id)).toEqual(['sleeping']);
 });
 it('refuses running agents even with force', async () => {
   const project = await fixture(); state.running.set('sleeping', { projectPath: project.path });

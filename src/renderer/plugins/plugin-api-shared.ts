@@ -1,4 +1,4 @@
-import type { PluginContext, PluginManifest, PluginPermission } from '../../shared/plugin-types';
+import type { Disposable, PluginContext, PluginManifest, PluginPermission } from '../../shared/plugin-types';
 import { rendererLog } from './renderer-logger';
 import { usePluginStore } from './plugin-store';
 import { saveAppEnabled } from './system-storage';
@@ -15,6 +15,19 @@ export function bindPluginContext(ctx: PluginContext): PluginContext {
   }
   return bound;
 }
+
+/** The subscriptions of contexts that were stopped. A context and its bound copy share them. */
+const endedSubscriptions = new WeakSet<Disposable[]>();
+
+/** Marks a context as stopped for good, so a call that comes late registers nothing over a newer start. */
+export function endContext(ctx: PluginContext): void {
+  endedSubscriptions.add(ctx.subscriptions);
+}
+
+export const hasContextEnded = (ctx: PluginContext): boolean => endedSubscriptions.has(ctx.subscriptions);
+
+/** What registering returns once the context has ended. */
+export const NOTHING_TO_DISPOSE: Disposable = { dispose: () => {} };
 
 /**
  * Creates a Proxy that defers scope-violation errors to invocation time.
@@ -41,12 +54,17 @@ export function unavailableAPIProxy<T>(apiName: string, scope: string): T {
   }) as T;
 }
 
-/** One-shot guard: tracks `pluginId:permission` pairs already enforced this session. */
+/** One-shot guard: tracks `pluginId:permission` pairs already enforced since the plugin was turned on. */
 const enforcedViolations = new Set<string>();
 
 /** Reset enforced violations — only for tests. */
 export function _resetEnforcedViolations(): void {
   enforcedViolations.clear();
+}
+
+/** Lets a plugin that is turned on again be turned off again for the same call. */
+export function forgetPermissionViolations(pluginId: string): void {
+  for (const key of enforcedViolations) if (key.startsWith(`${pluginId}:`)) enforcedViolations.delete(key);
 }
 
 export function handlePermissionViolation(pluginId: string, permission: PluginPermission, apiName: string): void {
@@ -71,11 +89,12 @@ export function handlePermissionViolation(pluginId: string, permission: PluginPe
   setTimeout(async () => {
     try {
       const loader = await import('./plugin-loader');
-      await loader.deactivatePlugin(pluginId);
       const s = usePluginStore.getState();
+      // Off first, so nothing starts it again while it stops.
       s.disableApp(pluginId);
       s.setPluginStatus(pluginId, 'disabled', `Disabled: used api.${apiName} without '${permission}' permission`);
-      await saveAppEnabled();
+      // Saved first, without waiting for it: a failed save still stops the plugin, and a slow stop is already saved.
+      await Promise.all([saveAppEnabled(), loader.stopPlugin(pluginId)]);
     } catch (err) {
       rendererLog('core:plugins', 'error', `Failed to disable plugin '${pluginId}' after permission violation`, {
         meta: { error: err instanceof Error ? err.message : String(err) },

@@ -1,6 +1,6 @@
 /**
  * End-to-end delivery ledger, pre-send reservation, per-postId fence,
- * settlement, restart recovery, and explicit retry tests.
+ * settlement, and restart recovery tests.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as fs from 'fs';
@@ -99,7 +99,6 @@ import {
   _whenDeliveryIdleForTesting,
   COALESCE_MS,
   getGroupProjectDeliveryHold,
-  retryUncertainDeliveryAttempt,
   WAKE_SUMMARY_DELAY_MS,
   watchGroupProjectDelivery,
 } from './group-project-delivery';
@@ -397,7 +396,7 @@ describe('pre-send durable reservation', () => {
   }), TEST_TIMEOUT_MS);
 });
 
-describe('settlement, stale callbacks, restart recovery, per-postId fences, and explicit retry', () => {
+describe('settlement, stale callbacks, restart recovery, and per-postId fences', () => {
   it('rejects late callbacks after terminal uncertain and rejects stale runtimeGeneration callbacks', tracked(async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     const setTimeoutSpy = vi.spyOn(globalThis, 'setTimeout');
@@ -756,46 +755,6 @@ describe('settlement, stale callbacks, restart recovery, per-postId fences, and 
     const allConfirmedIds = (await listDeliveryAttempts({ groupProjectId: gp.id, state: 'confirmed' })).flatMap((a) => a.postIds);
     expect(allConfirmedIds.filter((id) => id === p1.id)).toHaveLength(1);
     expect(allConfirmedIds.filter((id) => id === p2.id)).toHaveLength(1);
-  }), TEST_TIMEOUT_MS);
-
-  it('supports explicit person retry via retryOfAttemptId with grant/membership checks and immutable original', tracked(async () => {
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
-    const setTimeoutSpy = vi.spyOn(globalThis, 'setTimeout');
-    const gp = await createGroupWithDev();
-    watchGroupProjectDelivery();
-    const dev = makeRuntime('dev', 'idle', 1);
-
-    dev.sendMessage.mockRejectedValueOnce(new Error('socket dropped mid-write'));
-    const before = setTimeoutSpy.mock.calls.filter((c) => c[1] === COALESCE_MS).length;
-    const p1 = await groupProjectHost.post(gp.id, 'qa', 'general', 'ambiguous post');
-    await waitForScheduledDelay(setTimeoutSpy, COALESCE_MS, before);
-    await vi.advanceTimersByTimeAsync(COALESCE_MS);
-    await settled(async () => {
-      expect((await listDeliveryAttempts({ groupProjectId: gp.id, state: 'uncertain' })).length).toBe(1);
-    });
-    const original = (await listDeliveryAttempts({ groupProjectId: gp.id, state: 'uncertain' }))[0];
-
-    // Refused without duplicate-risk confirmation.
-    expect(await retryUncertainDeliveryAttempt(gp.id, original.attemptId, { confirmedDuplicateRisk: false }))
-      .toEqual({ ok: false, reason: 'duplicate_risk_confirmation_required' });
-
-    // Refused when deliver grant is turned off.
-    await groupProjectHost.update(gp.id, { metadata: { grants: { deliver: 'off' } } });
-    expect(await retryUncertainDeliveryAttempt(gp.id, original.attemptId, { confirmedDuplicateRisk: true }))
-      .toEqual({ ok: false, reason: 'delivery_not_permitted' });
-
-    // Permitted retry creates linked attempt while keeping original immutable.
-    await groupProjectHost.update(gp.id, { metadata: { grants: { deliver: 'allow' } } });
-    const retryRes = await retryUncertainDeliveryAttempt(gp.id, original.attemptId, { confirmedDuplicateRisk: true });
-    expect(retryRes.ok).toBe(true);
-    expect(retryRes.attemptId).not.toBe(original.attemptId);
-
-    const attempts = await listDeliveryAttempts({ groupProjectId: gp.id });
-    expect(attempts.find((a) => a.attemptId === original.attemptId)?.state).toBe('uncertain');
-    const linked = attempts.find((a) => a.attemptId === retryRes.attemptId);
-    expect(linked?.retryOfAttemptId).toBe(original.attemptId);
-    expect(linked?.postIds).toEqual([p1.id]);
-    expect(linked?.state).toBe('confirmed');
   }), TEST_TIMEOUT_MS);
 
   it('P1-a: settles ambiguous runtime dropped outcome as terminal uncertain and never auto-replays', tracked(async () => {
@@ -1157,19 +1116,10 @@ describe('settlement, stale callbacks, restart recovery, per-postId fences, and 
     await chatRuntime.stop();
     rejectDrainedSend(new Error('transport closed'));
 
-    // Without restarting the process, the orphaned reservation MUST settle to 'uncertain' so explicit retry works!
+    // Without restarting the process, the orphaned reservation MUST settle to 'uncertain'.
     await settled(async () => {
       const rec = (await listDeliveryAttempts({ groupProjectId: gp.id })).find((a) => a.attemptId === reservedAttempt.attemptId);
       expect(rec?.state).toBe('uncertain');
     });
-
-    // Explicit person retry against a fresh running runtime MUST succeed (never rejected with attempt_not_uncertain).
-    const freshRuntime = makeRuntime('dev', 'idle', 2);
-    const retry = await retryUncertainDeliveryAttempt(gp.id, reservedAttempt.attemptId, { confirmedDuplicateRisk: true });
-    expect(retry.ok).toBe(true);
-    expect(freshRuntime.sendMessage).toHaveBeenCalledTimes(1);
-    const linked = (await listDeliveryAttempts({ groupProjectId: gp.id })).find((a) => a.attemptId === retry.attemptId);
-    expect(linked?.retryOfAttemptId).toBe(reservedAttempt.attemptId);
-    expect(linked?.state).toBe('confirmed');
   }), TEST_TIMEOUT_MS);
 });

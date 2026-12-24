@@ -11,6 +11,7 @@ import type {
   PluginCanvasWidgetDeclaration,
   PluginAPI,
 } from '../../shared/plugin-types';
+import { LayeredRegistry } from './layered-registry';
 
 // ── Registered widget entry (manifest metadata + runtime descriptor) ──
 
@@ -30,7 +31,9 @@ type RegistryListener = () => void;
 
 // ── Registry singleton ────────────────────────────────────────────────
 
-const registry = new Map<string, RegisteredCanvasWidget>();
+const registry = new LayeredRegistry<RegisteredCanvasWidget>();
+/** Removes the placeholder of a type that has one. */
+const placeholders = new Map<string, () => boolean>();
 const listeners = new Set<RegistryListener>();
 
 function notifyListeners(): void {
@@ -60,7 +63,7 @@ export function parsePluginWidgetType(qualifiedType: string): { pluginId: string
  * @param pluginId The plugin's ID.
  * @param declaration Manifest-declared widget metadata.
  * @param descriptor Runtime descriptor with React component.
- * @returns Disposable that unregisters the widget type.
+ * @returns Disposable that unregisters it, which brings back an earlier registration of the same type.
  */
 export function registerCanvasWidgetType(
   pluginId: string,
@@ -70,21 +73,17 @@ export function registerCanvasWidgetType(
 ): Disposable {
   const key = qualifyWidgetType(pluginId, descriptor.id);
   const entry: RegisteredCanvasWidget = { qualifiedType: key, pluginId, declaration, descriptor, pluginApi };
-  registry.set(key, entry);
+  const remove = registry.add(key, entry);
+  // A placeholder only stands in until now. Removed second, so the type keeps its place in the menu.
+  placeholders.get(key)?.();
+  placeholders.delete(key);
   notifyListeners();
-  return {
-    dispose: () => {
-      // A later registration under the same key belongs to someone else.
-      if (registry.get(key) !== entry) return;
-      registry.delete(key);
-      notifyListeners();
-    },
-  };
+  return { dispose: () => { if (remove()) notifyListeners(); } };
 }
 
 /** Get all registered plugin canvas widget types. */
 export function getRegisteredWidgetTypes(): RegisteredCanvasWidget[] {
-  return Array.from(registry.values());
+  return registry.values();
 }
 
 /** Get a single registered widget type by its qualified key. */
@@ -141,7 +140,7 @@ export function preRegisterFromManifest(
       _pending: true,
     } as CanvasWidgetDescriptor & { _pending?: boolean },
   };
-  registry.set(key, placeholder);
+  placeholders.set(key, registry.add(key, placeholder));
   notifyListeners();
 }
 
@@ -155,5 +154,6 @@ export function isWidgetPending(qualifiedType: string): boolean {
 /** Reset the registry (for testing). */
 export function _resetRegistryForTesting(): void {
   registry.clear();
+  placeholders.clear();
   listeners.clear();
 }

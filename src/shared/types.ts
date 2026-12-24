@@ -263,12 +263,11 @@ export interface ProjectAgentDefaults {
   helperAuto?: 'off';
   /** Shell command prefix prepended before the CLI binary (e.g. ". ./init.ps1 &&") */
   commandPrefix?: string;
-  /** Default mission ID. Only Clubhouse Mode filled @@Mission with it; retired (#2901), read only by the switch to managed. */
+  /** Default mission ID. Only Clubhouse Mode filled @@Mission with it; retired (#2901), and nothing reads it. */
   mission?: string;
   /**
    * @deprecated Personas were retired (#2901). A project default persona id
-   * saved before then. Only the switch to managed reads it (managed-agents/
-   * legacy-migration); nothing writes or applies it.
+   * saved before then. Nothing writes or applies it.
    */
   persona?: string;
 }
@@ -368,8 +367,6 @@ export interface DurableAgentConfig extends ExecutionPolicy {
   freeAgentMode?: boolean;
   /** Access (#2761): the level its CLI starts at. `freeAgentMode` is still written beside it, derived, for older phones and a rollback. */
   access?: import('./agent-access').AccessLevel;
-  /** Clubhouse Mode turned off for this agent. Clubhouse Mode was retired (#2901); read only by the switch to managed. */
-  clubhouseModeOverride?: boolean;
   /** Last CLI session ID, used to resume previous session on wake */
   lastSessionId?: string;
   /**
@@ -398,15 +395,13 @@ export interface DurableAgentConfig extends ExecutionPolicy {
   mcpConfigs?: Record<string, Record<string, string>>;
   /**
    * @deprecated Personas were retired (#2901). The persona id an agent had
-   * before then, kept as a legacy field: the switch to managed reads it
-   * (managed-agents/legacy-migration) and drops it. Nothing writes it, and an
-   * old Dispatcher's `persona: 'dispatcher'` means nothing.
+   * before then, kept as a legacy field: settings name it where they offer the
+   * switch to managed. Nothing writes or applies it, and an old Dispatcher's `persona: 'dispatcher'` means nothing.
    */
   persona?: string;
   /**
    * @deprecated Clubhouse Mode was retired (#2901). The mission id overriding
-   * the project default; only the switch to managed (managed-agents/legacy-migration)
-   * reads it, with `.clubhouse/missions/<id>.md`, to fill @@Mission.
+   * the project default. Nothing reads it.
    */
   mission?: string;
   /** Per-agent override for @@BuildCommand (falls back to project default when unset). */
@@ -440,10 +435,8 @@ export interface DurableAgentConfig extends ExecutionPolicy {
   targetProjectPath?: string;
   /** Scribe helper (#4750): observe-only helper owned by the Dispatcher controller. */
   scribe?: boolean;
-  /** Scribe Tier 2 judge/shadow helper (#4758): read-only judge with zero Scribe tool surface. */
-  scribeJudge?: boolean;
-  /** Optional target scopes for a Scribe helper's `agent.observe` and `agent.read` grants (#4750). */
-  scribeTargets?: import('./agent-grants').GrantTarget[];
+  /** With `scribe`: what it watches, and until when. */
+  scribeRun?: import('./scribe').ScribeRun;
   /**
    * Helpers (#2224): ISO time the agent was disposed. A disposed agent keeps
    * its row and session history but has no worktree and never spawns.
@@ -513,26 +506,11 @@ export interface DurableAgentConfig extends ExecutionPolicy {
    */
   clubhouseFeatures?: false;
   /**
-   * Set when Clubhouse switched this agent to managed on its own (D59). Kept
-   * after the notice is dismissed, so it is never switched automatically
-   * again. Written only through services/managed-agents.
-   */
-  managedMigration?: import('./managed-agents-types').ManagedMigration;
-  /**
-   * When this agent first went from unmanaged to managed, by hand or on its
-   * own (D59). Written in the same save as its first setup, and kept after
-   * Stop managing, so Clubhouse never switches it on its own again.
+   * When this agent first went from unmanaged to managed. Written in the same
+   * save as its first setup, so a switch that was cut short can be told from a
+   * saved one. Kept after Switch to plain.
    */
   switchedToManagedAt?: string;
-  /** The last automatic switch to managed failed (D59). Cleared when it switches. */
-  managedMigrationFailure?: import('./managed-agents-types').ManagedMigrationFailure;
-  /**
-   * When the orchestration fields the retired persona layer (a project or
-   * user `orchestrator.md`, or its persona) decided for this unmanaged agent
-   * were kept as its own (D62). Set once, so it isn't done again. A new
-   * agent gets it at creation: it never had that layer.
-   */
-  personaLayerCarriedAt?: string;
 }
 
 /** How an orchestrator took a helper's work (#2229). */
@@ -699,6 +677,8 @@ export interface HelperStartArgs {
   addParts?: string[];
   /** Agent part ids to leave out for this helper only (#2899). */
   removeParts?: string[];
+  /** Makes the helper a Scribe. Only start_scribe sets it; start_helper has no such argument. */
+  scribe?: import('./scribe').ScribeStart;
 }
 
 /**
@@ -847,10 +827,8 @@ export interface StartDurableCreationParams extends DurableWorktreeOptions {
   targetProjectPath?: string;
   /** Observe-only Scribe helper (#4750, #4755): enforces `facts.scribe` minimal grant profile. */
   scribe?: true;
-  /** Scribe Tier 2 judge/shadow helper (#4758): read-only judge with zero Scribe tool surface. */
-  scribeJudge?: true;
-  /** Scoped target grants for an observe-only Scribe helper (#4750, #4755). */
-  scribeTargets?: import('./agent-grants').GrantTarget[];
+  /** With `scribe`: what it watches, and until when. */
+  scribeRun?: import('./scribe').ScribeRun;
 }
 
 /** Maps an orchestrator ID to its wrapper subcommand */
@@ -1080,7 +1058,6 @@ export interface BadgeSettings {
   enabled: boolean;
   pluginBadges: boolean;
   projectRailBadges: boolean;
-  projectOverrides?: Record<string, Partial<Pick<BadgeSettings, 'enabled' | 'pluginBadges' | 'projectRailBadges'>>>;
 }
 
 export interface NotificationSettings {
@@ -1209,7 +1186,7 @@ export const PREVIEW_ONLY_EXPERIMENTAL_FLAGS: readonly string[] = [
   'goobers', // The removed Goobers view (#4720). Read by nothing; older apps and the phone still list its row.
   DISPATCHER_DEBUG_FLAG,
   'copilotSdk', // Legacy preference retained for downgrade compatibility only.
-  'voiceGroupCalls', // VOICE_GROUP_CALLS_FLAG (shared/voice-group): one call with two Dispatchers (#5189).
+  'voiceGroupCalls', // Removed group voice calls (#5189). Read by nothing; older apps and the phone still list its row.
 ];
 
 // --- Security settings ---
@@ -1413,7 +1390,7 @@ export interface AnnexPeerListing extends AnnexPeer {
  * - `connecting`: this machine is connecting to it, or looking for it on the network.
  * - `offline`: paired, with no connection now.
  * - `needs-pairing`: refused until it's paired again.
- * - `removing`: removed from the network, and some members haven't heard yet (#3061).
+ * - `removing`: removed here, and some members haven't heard yet or still list it (#3061).
  */
 export type AnnexDeviceState = 'connected' | 'connecting' | 'offline' | 'needs-pairing' | 'removing';
 
@@ -1453,10 +1430,10 @@ export interface AnnexDevice {
   heldTypedHost?: string;
   /**
    * For a network member: where its join, or its removal, is confirmed (#3061).
-   * Names of members whose view shows it, and of those it hasn't reached yet.
-   * Absent once every member has it.
+   * Names of members whose view shows it, of those it hasn't reached yet, and, for a
+   * removal, of those that still list the device. Absent once every member has it.
    */
-  confirmation?: { kind: 'join' | 'removal'; confirmedBy: string[]; waitingOn: string[] };
+  confirmation?: { kind: 'join' | 'removal'; confirmedBy: string[]; waitingOn: string[]; stillOn?: string[] };
 }
 
 /**
@@ -1759,6 +1736,8 @@ export interface ThemeColors {
   overlay: string;
   overlay0: string;
   overlay1: string;
+  /** Bold text and headings in chat. Must not read as a link. Unset means the theme's text color. */
+  emphasis?: string;
   /** Mascot brand tints (#2019). Unset falls back to the defaults in index.css. */
   brandClaude?: string;
   brandClaudeInk?: string;
@@ -2048,7 +2027,7 @@ export interface WorktreeStatus {
   worktreeMissing?: boolean;
 }
 
-/** Settings' Clear all for disposed helpers (#3186): rows already gone count as neither. */
+/** What removing many disposed helpers for a paired computer did (#4666): rows already gone count as neither. */
 export interface RemoveDisposedManyResult {
   removed: number;
   failed: Array<{ agentId: string; message: string }>;

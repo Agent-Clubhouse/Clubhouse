@@ -162,7 +162,6 @@ describe('gap: Copilot permission settled elsewhere (current behavior)', () => {
     const harness = await subject.create();
     const runtime = new ChatAgentRuntime({
       agentId: 'copilot-gap', provider: harness.driver.provider, driverId: harness.driver.id, cwd: 'workspace', level: 'ask', idleTimeoutMs: 0,
-      permissionLaunch: { kind: 'ordinary', agentId: 'copilot-gap' },
       startSession: (resumeNativeSessionId) => harness.driver.start({ agentId: 'copilot-gap', provider: harness.driver.provider, cwd: 'workspace', binaryPath: 'x', level: 'ask', resumeNativeSessionId }),
     });
     const events: ChatEvent[] = [];
@@ -192,7 +191,6 @@ describe('Copilot interrupt with an open permission request', () => {
     const harness = await subject.create();
     const runtime = new ChatAgentRuntime({
       agentId: 'copilot-interrupt', provider: harness.driver.provider, driverId: harness.driver.id, cwd: 'workspace', level: 'ask', idleTimeoutMs: 0,
-      permissionLaunch: { kind: 'ordinary', agentId: 'copilot-interrupt' },
       startSession: (resumeNativeSessionId) => harness.driver.start({ agentId: 'copilot-interrupt', provider: harness.driver.provider, cwd: 'workspace', binaryPath: 'x', level: 'ask', resumeNativeSessionId }),
     });
     const events: ChatEvent[] = [];

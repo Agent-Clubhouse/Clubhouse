@@ -1,7 +1,7 @@
 import { useCallback } from 'react';
 import { create } from 'zustand';
 import { DISPATCHER_DEBUG_FLAG } from '../../../shared/types';
-import type { InspectorControllerHelper, InspectorScribeSummary } from '../../../shared/dispatcher-inspector';
+import type { InspectorControllerHelper } from '../../../shared/dispatcher-inspector';
 import { useOrchestratorStore } from '../../stores/orchestratorStore';
 import { useHelperRefresh } from './dispatcherHelpers';
 
@@ -12,7 +12,7 @@ import { useHelperRefresh } from './dispatcherHelpers';
  * - its controller (the one that holds its connections, `state.agentId`) gets
  *   a row under the Dispatcher's, which opens that agent's chat read-only
  *   (DispatcherWorkView);
- * - controller generic helpers and scribes appear nested under the controller
+ * - controller helpers, Scribes included, appear nested under the controller
  *   row and in the Inspect tab, opening read-only stream views (#4757);
  * - the Dispatcher's chat shows what it normally hides (tool calls, Clubhouse
  *   updates, agents' raw news, uncleaned replies), each marked as debug
@@ -24,30 +24,28 @@ import { useHelperRefresh } from './dispatcherHelpers';
 
 export { DISPATCHER_DEBUG_FLAG };
 
-export type DispatcherDebugTarget =
-  | { kind: 'helper'; agentId: string }
-  | { kind: 'scribe'; scribeId: string; agentId: string | null };
+export interface DispatcherDebugTarget {
+  kind: 'helper';
+  agentId: string;
+}
 
 const EMPTY_HELPERS: InspectorControllerHelper[] = [];
-const EMPTY_SCRIBES: InspectorScribeSummary[] = [];
 
-/** How often the debug sidebar refreshes controller helpers and scribes while debug is on. */
+/** How often the debug sidebar refreshes controller helpers while debug is on. */
 const DEBUG_HELPERS_POLL_MS = 5_000;
 
 interface DispatcherDebugState {
   on: boolean;
   /** The Dispatcher's view shows the controller's chat rather than its own. Only read while `on`. */
   workOpen: boolean;
-  /** Selected controller helper or scribe in debug view (#4757). Only read while `on`. */
+  /** Selected controller helper in debug view (#4757). Only read while `on`. */
   debugTarget: DispatcherDebugTarget | null;
   /** Latest controller generic helpers snapshot while debug is on. Never written into agentStore. */
   helpers: InspectorControllerHelper[];
-  /** Latest scribes snapshot while debug is on. Never written into agentStore. */
-  scribes: InspectorScribeSummary[];
   setOn: (on: boolean) => void;
   setWorkOpen: (open: boolean) => void;
   setDebugTarget: (target: DispatcherDebugTarget | null) => void;
-  setHelpersAndScribes: (data: { helpers: InspectorControllerHelper[]; scribes: InspectorScribeSummary[] }) => void;
+  setHelpers: (helpers: InspectorControllerHelper[]) => void;
 }
 
 function sameJson<T>(a: T, b: T): boolean {
@@ -61,11 +59,10 @@ export const useDispatcherDebugStore = create<DispatcherDebugState>((set, get) =
   workOpen: false,
   debugTarget: null,
   helpers: EMPTY_HELPERS,
-  scribes: EMPTY_SCRIBES,
   setOn: (on) => {
     if (get().on === on) return;
     if (!on) {
-      set({ on: false, debugTarget: null, helpers: EMPTY_HELPERS, scribes: EMPTY_SCRIBES });
+      set({ on: false, debugTarget: null, helpers: EMPTY_HELPERS });
     } else {
       set({ on: true });
     }
@@ -84,14 +81,14 @@ export const useDispatcherDebugStore = create<DispatcherDebugState>((set, get) =
     if (state.debugTarget === debugTarget && state.workOpen === nextWorkOpen) return;
     set({ debugTarget, workOpen: nextWorkOpen });
   },
-  setHelpersAndScribes: ({ helpers, scribes }) => {
+  setHelpers: (helpers) => {
     const state = get();
     if (!state.on) return;
     // This snapshot feeds the sidebar and preview. The inspector keeps its
     // separate history query, including disposed rows.
     helpers = helpers.filter((helper) => !helper.disposedAt && helper.status !== 'disposed');
-    if (sameJson(state.helpers, helpers) && sameJson(state.scribes, scribes)) return;
-    set({ helpers, scribes });
+    if (sameJson(state.helpers, helpers)) return;
+    set({ helpers });
   },
 }));
 
@@ -105,22 +102,19 @@ export async function loadDispatcherDebug(): Promise<void> {
   }
 }
 
-/** Fetch controller helpers and scribes from main only when Dispatcher debug is on (#4757). */
+/** Fetch controller helpers from main only when Dispatcher debug is on (#4757). */
 export async function refreshDispatcherDebugHelpers(): Promise<void> {
   if (!useDispatcherDebugStore.getState().on) return;
   try {
     const data = await window.clubhouse.dispatcher.inspector.helpers();
     if (!useDispatcherDebugStore.getState().on) return;
-    useDispatcherDebugStore.getState().setHelpersAndScribes({
-      helpers: data.helpers ?? EMPTY_HELPERS,
-      scribes: data.scribes ?? EMPTY_SCRIBES,
-    });
+    useDispatcherDebugStore.getState().setHelpers(data.helpers ?? EMPTY_HELPERS);
   } catch {
     // telemetry-exempt: debug-only sidebar refresh fails closed silently when off or unavailable.
   }
 }
 
-/** Keep debug-only controller helpers and scribes fresh while Dispatcher debug is on. */
+/** Keep debug-only controller helpers fresh while Dispatcher debug is on. */
 export function useDispatcherDebugHelpersSync(enabled: boolean): void {
   useHelperRefresh(enabled, refreshDispatcherDebugHelpers, DEBUG_HELPERS_POLL_MS);
 }
@@ -134,17 +128,13 @@ export function useDispatcherWorkOpen(): boolean {
   return useDispatcherDebugStore((s) => s.on && s.workOpen);
 }
 
-/** Selected controller helper or scribe in debug view, or null while debug is off. */
+/** Selected controller helper in debug view, or null while debug is off. */
 export function useDispatcherDebugTarget(): DispatcherDebugTarget | null {
   return useDispatcherDebugStore((s) => (s.on ? s.debugTarget : null));
 }
 
 export function useDispatcherDebugHelpers(): InspectorControllerHelper[] {
   return useDispatcherDebugStore((s) => (s.on ? s.helpers : EMPTY_HELPERS));
-}
-
-export function useDispatcherDebugScribes(): InspectorScribeSummary[] {
-  return useDispatcherDebugStore((s) => (s.on ? s.scribes : EMPTY_SCRIBES));
 }
 
 /** A CLI's display name by id; an id nothing names reads as itself. */

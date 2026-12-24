@@ -264,15 +264,13 @@ describe('agent.observe UI rows and facts.scribe exemption (#4750)', () => {
     expect(rows.find((r) => r.target.kind === 'connected')?.coveredBy).toBe('agent.observe@any');
   });
 
-  it('exempts facts.scribe from fixed agent.message on parent and never activates non-scribe saved grants', () => {
-    const parentMsg = { action: 'agent.message' as const, target: { kind: 'parent' as const } };
-    expect(isFixedGrant(parentMsg)).toBe(true);
-    expect(isFixedGrant(parentMsg, { scribe: true })).toBe(false);
-
+  it('never activates a saved grant to act for a Scribe, whose message to its parent is fixed as for any helper', () => {
+    expect(isFixedGrant({ action: 'agent.message', target: { kind: 'parent' } })).toBe(true);
     const scribeDefaults = defaultGrants({ dispatcher: false, helper: true, orchestrates: false, crossProject: false, scribe: true });
     const saved = {
       changes: [
-        { action: 'agent.message' as const, target: { kind: 'parent' as const }, mode: 'allow' as const, by: 'user' as const },
+        { action: 'agent.message' as const, target: { kind: 'parent' as const }, mode: 'off' as const, by: 'user' as const },
+        { action: 'agent.message' as const, target: { kind: 'connected' as const }, mode: 'allow' as const, by: 'user' as const },
         { action: 'agent.wake' as const, target: { kind: 'any' as const }, mode: 'allow' as const, by: 'user' as const },
         { action: 'action.write' as const, target: { kind: 'app' as const }, mode: 'allow' as const, by: 'user' as const },
         { action: 'agent.observe' as const, target: { kind: 'app' as const }, mode: 'off' as const, by: 'user' as const },
@@ -283,8 +281,8 @@ describe('agent.observe UI rows and facts.scribe exemption (#4750)', () => {
     };
     const original = JSON.stringify(saved);
     const effective = applyGrantChanges(scribeDefaults, saved, { scribe: true });
-    expect(effective.every((g) => g.action === 'agent.observe' || g.action === 'agent.read')).toBe(true);
-    expect(effective.some((g) => g.action === 'agent.observe' && g.target.kind === 'app')).toBe(false);
+    expect(effective.map((g) => `${g.action}@${g.target.kind}`).sort()).toEqual(['agent.message@parent', 'agent.observe@connected', 'agent.read@connected']);
+    expect(grantRows(scribeDefaults, saved, { scribe: true }).find((r) => r.action === 'agent.message')).toMatchObject({ target: { kind: 'parent' }, mode: 'allow', fixed: true });
     // Saved legacy values are never mutated or deleted in place.
     expect(JSON.stringify(saved)).toBe(original);
   });

@@ -6,7 +6,6 @@
 import { describe, it, expect, beforeAll, beforeEach, afterEach, vi } from 'vitest';
 // Keep first: registers the shared mocks before any other import loads.
 import {
-  deletePatchCommandFixture,
   mobileHandoffReadFixture,
   mockBonjour,
   mockBroadcastToAllWindows,
@@ -43,6 +42,12 @@ import * as ptyManagerModule from './pty-manager';
 import * as agentSystem from './agent-system';
 import * as permissionQueue from './annex-permission-queue';
 import * as gitService from './git-service';
+import * as mobileAgents from './mobile-agents';
+import * as mobileDispatcherHelpers from './mobile-dispatcher-helpers';
+import * as pluginStorage from './plugin-storage';
+import * as chatTranscript from './agent-runtime/chat-transcript';
+import { groupProjectHost } from './group-project-host';
+import { groupProjectRegistry } from './group-project-registry';
 import { readRemoteAgentDetails } from './remote-agent-details';
 import { runMobileHandoff } from './mobile-handoffs';
 import * as relationshipSources from './connection-sources';
@@ -104,10 +109,6 @@ describe('annex-server', () => {
   // The app always has userData. The electron mock's folder is never created: in
   // annex-server.test.ts, these cases ran after ones that made it.
   beforeAll(() => { fs.mkdirSync(app.getPath('userData'), { recursive: true }); });
-
-  beforeEach(() => {
-    deletePatchCommandFixture.enabled = false;
-  });
 
   afterEach(() => {
     annexServer.stop();
@@ -834,6 +835,29 @@ describe('annex-server', () => {
         expect((await call('GET', '/api/v1/mobile/capabilities', computer)).body.controlAvailable).toBe(true);
       });
 
+      it('takes no new member while this computer was removed, saving nothing and keeping the code; one-to-one still pairs', async () => {
+        await startServer();
+        const membershipMod = await import('./annex-network-membership');
+        vi.mocked(membershipMod.refusesNewMember).mockReturnValue(true);
+        try {
+          for (const [who, body] of [[device(), {}], [device(), { pairingMode: 'persistent', icon: 'iphone' }]] as const) {
+            const refused = await pair(who, { network: 1, ...body });
+            expect(refused).toMatchObject({ status: 409, body: {
+              error: 'removed_from_network', message: 'That computer was removed from its network. On it, choose Leave network in Settings > Annex Network, then pair again.',
+            } });
+            expect(membershipMod.refusesNewMember).toHaveBeenLastCalledWith(who.fingerprint);
+            expect(peers.has(who.fingerprint)).toBe(false);
+          }
+          expect(membershipMod.ensureOwnPairing).not.toHaveBeenCalled();
+          expect(membershipMod.noteLocalJoin).not.toHaveBeenCalled();
+          const oneToOne = device();
+          expect((await pair(oneToOne, {})).status).toBe(200);
+          expect(peers.get(oneToOne.fingerprint)?.role).toBe('controller');
+        } finally {
+          vi.mocked(membershipMod.refusesNewMember).mockReturnValue(false);
+        }
+      });
+
       it("leaves phones, and desktops that don't ask, as controllers with the same answer", async () => {
         await startServer();
         const phone = device();
@@ -967,6 +991,8 @@ describe('annex-server', () => {
         expect(await call('POST', '/api/v1/mobile/network/members', member, { members: [listed] })).toEqual({ status: 200, body: { added: [AA_FP], skipped: [] } });
         expect(membershipMod.vouchFromPhone).toHaveBeenCalledWith(member.fingerprint, [memberRecord(AA_FP)]);
         expect((await call('POST', '/api/v1/mobile/network/members', member, { members: [{ ...memberRecord(AA_FP), command: 'agent:spawn' }] })).body.error).toBe('invalid_members');
+        vi.mocked(membershipMod.vouchFromPhone).mockReturnValueOnce({ added: [], skipped: [], refused: true });
+        expect(await call('POST', '/api/v1/mobile/network/members', member, { members: [memberRecord(AA_FP)] })).toMatchObject({ status: 409, body: { error: 'removed_from_network', message: expect.stringContaining('choose Leave network') } });
         const oneToOne = device();
         await pair(oneToOne, { pairingMode: 'persistent' });
         expect((await call('POST', '/api/v1/mobile/network/members', oneToOne, { members: [memberRecord(AA_FP)] })).body.error).toBe('not_a_member');
@@ -1525,6 +1551,72 @@ describe('annex-server', () => {
       expect((await pair(computer)).status).toBe(200);
       expect(peers.get(computer.fingerprint)).toMatchObject({ role: 'controller', tlsCertificateFingerprint: computer.certFingerprint });
       expect((await call('GET', '/api/v1/identity', computer)).status).toBe(200);
+    });
+
+    describe('reads that ask again before they answer', () => {
+      const project = { id: 'p', name: 'P', path: '/test/project', icon: 'p.png' };
+      const agent = { id: 'a', name: 'A', createdAt: '2026-01-01', icon: 'a.png' };
+      const reads: Array<[string, string, (read: <T>(value: T) => () => Promise<T>) => void]> = [
+        ['mobile agent states', '/api/v1/mobile/agents/state', (read) => { vi.spyOn(mobileDispatcherHelpers, 'runningDispatcherHelpers').mockImplementation(read([])); }],
+        ['the chat session list', '/api/v1/mobile/agents/a/chat/sessions', (read) => { vi.spyOn(chatTranscript, 'listChatSessions').mockImplementation(read([])); }],
+        ['create options', '/api/v1/mobile/projects/p/create-options', (read) => { vi.mocked(mobileAgents.buildCreateOptions).mockImplementationOnce(read({ projectId: 'p' }) as never); }],
+        ['a project canvas', '/api/v1/mobile/canvas/p', (read) => { vi.mocked(pluginStorage.readKey).mockImplementation(read(null)); }],
+        ['the app canvas', '/api/v1/mobile/canvas', (read) => { vi.mocked(pluginStorage.readKey).mockImplementation(read(null)); }],
+        ['worktree status', '/api/v1/projects/p/agents/a/worktree-status', (read) => { vi.mocked(agentConfigModule.getWorktreeStatus).mockImplementationOnce(read({ isValid: true }) as never); }],
+        ['a group digest', '/api/v1/group-projects/gp_1/bulletin/digest', (read) => { vi.spyOn(groupProjectHost, 'readDigest').mockImplementation(read([])); }],
+        ['all group messages', '/api/v1/group-projects/gp_1/bulletin/messages', (read) => { vi.spyOn(groupProjectHost, 'readAll').mockImplementation(read([])); }],
+        ['one group topic', '/api/v1/group-projects/gp_1/bulletin/topics/topic-1', (read) => { vi.spyOn(groupProjectHost, 'readTopic').mockImplementation(read([])); }],
+        ['an agent icon', '/api/v1/icons/agent/a', (read) => { vi.mocked(agentConfigModule.agentIconFilePath).mockImplementation(read(iconFile)); }],
+        ['a project icon', '/api/v1/icons/project/p', (read) => { vi.mocked(projectStore.iconFilePath).mockImplementation(read(iconFile)); }],
+      ];
+      let folder: string, iconFile: string;
+
+      beforeEach(async () => {
+        folder = await fsp.mkdtemp(path.join(os.tmpdir(), 'annex-read-again-'));
+        iconFile = path.join(folder, 'icon.png');
+        await fsp.writeFile(iconFile, Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8/5+hHgAHggJ/PchI7wAAAABJRU5ErkJggg==', 'base64'));
+        vi.mocked(projectStore.list).mockResolvedValue([project]);
+        vi.mocked(agentConfigModule.listDurable).mockResolvedValue([agent] as never);
+        vi.mocked(groupProjectRegistry.get).mockResolvedValue({ id: 'gp_1', name: 'Group' } as never);
+      });
+      afterEach(async () => {
+        vi.mocked(projectStore.list).mockResolvedValue([]);
+        vi.mocked(projectStore.iconFilePath).mockReset();
+        vi.mocked(agentConfigModule.listDurable).mockResolvedValue([]);
+        vi.mocked(agentConfigModule.agentIconFilePath).mockReset();
+        vi.mocked(groupProjectRegistry.get).mockResolvedValue(null);
+        vi.mocked(pluginStorage.readKey).mockImplementation(async () => null);
+        await fsp.rm(folder, { recursive: true, force: true });
+      });
+
+      it.each(reads)('%s: answered while paired, refused when the pairing ends during the read', async (_name, route, hold) => {
+        await startServer();
+        const phone = device();
+        expect((await pair(phone)).status).toBe(200);
+
+        hold((value) => async () => value);
+        expect((await call('GET', route, phone)).status).toBe(200);
+
+        let reading = 0;
+        hold((value) => async () => { reading++; peers.delete(phone.fingerprint); return value; });
+        expect(await call('GET', route, phone)).toEqual({ status: 403, body: { error: 'authorization_revoked' } });
+        expect(reading).toBeGreaterThan(0);
+      });
+
+      it.each([
+        ['paired for this session only', { pairingMode: 'session' }, undefined],
+        ['that joined the network', { pairingMode: 'persistent', network: 1, icon: 'iphone' }, { role: 'member', kind: 'phone' }],
+      ] as const)('answers each of them for a phone %s', async (_name, how, saved) => {
+        await startServer();
+        const phone = device();
+        expect((await pair(phone, how)).status).toBe(200);
+        if (saved) expect(peers.get(phone.fingerprint)).toMatchObject(saved);
+        else expect(peers.has(phone.fingerprint)).toBe(false);
+        for (const [name, route, hold] of reads) {
+          hold((value) => async () => value);
+          expect((await call('GET', route, phone)).status, name).toBe(200);
+        }
+      });
     });
 
     it('the harness switch keeps one PIN usable for many devices', async () => {

@@ -220,7 +220,6 @@ describe('App.tsx – global dialog presence', () => {
   });
 
   const globalComponents = [
-    'QuickAgentDialog',
     'CommandPalette',
     'WhatsNewDialog',
     'ToastContainer',

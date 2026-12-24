@@ -31,3 +31,9 @@ it('carries original authority to the scoped reload and activation boundaries', 
   vi.mocked(deps.reload).mockImplementation(async (_id, fence) => { allowed = false; await fence(); });
   await expect(refreshReviewedMarketplacePlugin('reviewed', '2.0.0', async () => { if (!allowed) throw new Error('retired'); }, deps)).rejects.toThrow('retired'); expect(deps.activate).not.toHaveBeenCalled();
 });
+it('starts nothing when the main process reads another manifest than the one checked', async () => {
+  const { state, deps } = fixture(); state.appEnabled.push('reviewed');
+  vi.mocked(deps.refreshManifest).mockResolvedValue({ ...manifest, permissions: ['storage'] });
+  await expect(refreshReviewedMarketplacePlugin('reviewed', '2.0.0', async () => {}, deps)).rejects.toThrow('reviewed_plugin_artifact_changed');
+  expect(deps.activate).not.toHaveBeenCalled();
+});

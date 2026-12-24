@@ -2,6 +2,7 @@ import { useMemo } from 'react';
 import { PluginContentView, PluginErrorBoundary } from '../panels/PluginContentView';
 import { usePluginStore } from '../plugins/plugin-store';
 import { getActiveContext } from '../plugins/plugin-loader';
+import { getContextManifest } from '../plugins/context-manifests';
 import { createPluginAPI } from '../plugins/plugin-api-factory';
 import { useProjectStore } from '../stores/projectStore';
 import type { LegacyPluginTab } from './pluginTabSurfaces';
@@ -12,7 +13,7 @@ function LegacySidebar({ tab }: { tab: LegacyPluginTab }) {
   const revision = usePluginStore(s => s.contextRevision);
   const projectId = useProjectStore(s => s.activeProjectId);
   const ctx = getActiveContext(tab.id, tab.mode === 'app' ? undefined : projectId ?? undefined);
-  const api = useMemo(() => ctx ? createPluginAPI(ctx, tab.mode, entry?.manifest) : null, [ctx, tab.mode, entry?.manifest, revision]);
+  const api = useMemo(() => ctx ? createPluginAPI(ctx, tab.mode, getContextManifest(ctx) ?? entry?.manifest) : null, [ctx, tab.mode, entry?.manifest, revision]);
   const Sidebar = mod?.SidebarPanel;
   return Sidebar && api ? <div className="max-h-[40%] overflow-auto border-b border-surface-0">
     <PluginErrorBoundary pluginId={tab.id}><Sidebar api={api} /></PluginErrorBoundary>

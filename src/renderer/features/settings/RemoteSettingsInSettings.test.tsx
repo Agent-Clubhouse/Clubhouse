@@ -1049,7 +1049,6 @@ describe('Remote Updates, App catalog pages, Repository imports, and read-only i
     const view = render(<MainContentView />);
     await screen.findByTestId('remote-helpers-page');
     expect(screen.queryByLabelText('Helpers computer')).not.toBeInTheDocument();
-    expect(screen.getByText(/Manage deleted helpers directly on Mac Mini/)).toBeInTheDocument();
 
     act(() => useUIStore.getState().setSettingsSubPage('actions'));
     await screen.findByTestId('settings-host-bar');

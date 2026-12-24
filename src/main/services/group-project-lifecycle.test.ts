@@ -121,6 +121,22 @@ describe('GroupProjectLifecycle', () => {
     }
   });
 
+  it('does not type a group-project message, or press Enter after it, while the CLI shows its own prompt', async () => {
+    const { terminalPromptState } = await import('./terminal-prompt-state');
+    try {
+      terminalPromptState.hookTimedOut('agent-1');
+      injectPtyMessage('agent-1', 'Read a new post');
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(mockPtyWrite).not.toHaveBeenCalled();
+
+      terminalPromptState.clear('agent-1');
+      injectPtyMessage('agent-1', 'Read a new post');
+      terminalPromptState.hookTimedOut('agent-1');
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(mockPtyWrite.mock.calls.map((call) => call[1])).toEqual([expect.stringContaining('Read a new post')]);
+    } finally { terminalPromptState.clear('agent-1'); }
+  });
+
   it('posts join event when agent binds to group project', async () => {
     initGroupProjectLifecycle();
 

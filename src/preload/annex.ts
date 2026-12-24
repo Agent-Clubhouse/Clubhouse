@@ -2,6 +2,7 @@ import { ipcRenderer } from 'electron';
 import { IPC } from '../shared/ipc-channels';
 import { subscription } from './subscription';
 import type { AnnexAgentUpdate } from '../shared/mobile-control';
+import type { AnnexLeaveRequest } from '../shared/annex-leave-request';
 import type { AnnexDevice, AnnexNetworkMemberListing, AnnexPeerListing, AnnexStatus } from '../shared/types';
 
 export const annex = {
@@ -38,6 +39,12 @@ export const annex = {
   /** Devices heard from on the Annex Network channel (#3060). */
   listNetworkMembers: (): Promise<AnnexNetworkMemberListing[]> =>
     ipcRenderer.invoke(IPC.ANNEX.LIST_NETWORK_MEMBERS),
+  /** A removal of this computer, heard from another device and waiting for an answer here. */
+  getLeaveRequest: (): Promise<AnnexLeaveRequest | null> =>
+    ipcRenderer.invoke(IPC.ANNEX.GET_LEAVE_REQUEST),
+  /** Leaves the network, or keeps this computer in it; false when that request is no longer waiting. */
+  answerLeaveRequest: (id: string, leave: boolean): Promise<boolean> =>
+    ipcRenderer.invoke(IPC.ANNEX.ANSWER_LEAVE_REQUEST, id, leave),
   /** Removes a device and ends its connections, whichever way it's paired. */
   removeDevice: (fingerprint: string): Promise<boolean> =>
     ipcRenderer.invoke(IPC.ANNEX.REMOVE_DEVICE, fingerprint),

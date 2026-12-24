@@ -76,8 +76,3 @@ export { ChatAgentRuntime } from './chat-runtime';
 export { onChatEvent, publishChatEvent } from './chat-event-bus';
 export { readChatTranscript, listChatSessions } from './chat-transcript';
 export { registerChatDriver, resolveChatDriver } from './chat-drivers';
-export { runChatOneShot, startChatOneShot } from './chat-one-shot';
-export type {
-  ChatOneShotHandle, ChatOneShotOptions, ChatOneShotPermission, ChatOneShotResult, ChatOneShotStatus, ChatOneShotUsage,
-} from './chat-one-shot';
-export { HEADLESS_TO_CHAT_PROVIDER_GAPS } from '../../../shared/providers/headless-to-chat-gaps';

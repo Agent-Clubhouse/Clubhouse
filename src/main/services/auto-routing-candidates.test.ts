@@ -137,9 +137,7 @@ vi.mock('../orchestrators', () => ({
 }));
 vi.mock('./orchestrator-settings', () => ({ getSettings: () => ({ enabled: R.enabled }) }));
 vi.mock('./orchestration-settings', () => ({
-  ensurePresetCellGenerations: async () => undefined,
   getPresets: () => ({ 'claude-code': { medium: { model: 'mapped', effort: null } } }),
-  getPresetCellGeneration: () => undefined,
   getPresetsRevision: () => 0,
   getCopilotAuto: () => false,
   getAutoBudgetRules: () => undefined,
@@ -173,12 +171,9 @@ vi.mock('./free-agent-settings', () => ({ agentAccess: () => 'auto' }));
 vi.mock('./chat-runtime-settings', () => ({ isChatEnabled: () => true, getSettings: () => ({}) }));
 vi.mock('./agent-runtime/chat-drivers', () => ({ resolveChatDriver: (): object | undefined => (R.runtime ? {} : undefined) }));
 vi.mock('./dispatcher/dispatcher-paths', () => ({ getDispatcherHelpersPath: () => '/project' }));
-vi.mock('../telemetry/helper-decision-ledger', () => ({ forecastHistory: () => [] }));
-vi.mock('./helper-burn-pressure', () => ({ preparePressure: () => undefined }));
 vi.mock('./quota-history', () => ({ quotaHistoryV2: () => ({}) }));
 vi.mock('./quota-burn-forecast', () => ({ triggerSharedPeerForecastRefresh: () => undefined }));
 vi.mock('./helper-model-catalog', () => ({
-  peekHelperCalibrationModel: () => ({ reason: 'missing_generation' }),
   peekHelperRoutingModel: () => ({}),
 }));
 vi.mock('./helper-quota-pacing', () => ({

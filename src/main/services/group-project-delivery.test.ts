@@ -47,7 +47,7 @@ const ledgerState = vi.hoisted(() => ({
     recipient: { machineId: string; agentId: string; kind: 'durable' | 'helper' | 'quick' };
     postIds: string[]; postSeqs?: Record<string, number>;
     state: 'reserved' | 'confirmed' | 'uncertain' | 'replaced_unsent';
-    runtimeGeneration?: number; queuedMessageId?: string; retryOfAttemptId?: string;
+    runtimeGeneration?: number; queuedMessageId?: string;
     createdAt: string; settledAt?: string; reason?: string;
   }>,
   seq: 0,
@@ -71,10 +71,10 @@ vi.mock('./group-project-delivery-ledger', () => {
       }
       return min;
     },
-    reserveDeliveryAttempt: async (i: { groupProjectId: string; boardIncarnation: string; recipient: { machineId: string; agentId: string; kind: 'durable' | 'helper' | 'quick' }; postIds: string[]; postSeqs?: Record<string, number>; runtimeGeneration?: number; supersedeAttemptId?: string; retryOfAttemptId?: string }) => {
-      const selected = [...new Set(i.postIds)].sort().filter((p) => i.retryOfAttemptId || !isFenced(i.boardIncarnation, i.recipient.machineId, i.recipient.agentId, p, i.supersedeAttemptId));
+    reserveDeliveryAttempt: async (i: { groupProjectId: string; boardIncarnation: string; recipient: { machineId: string; agentId: string; kind: 'durable' | 'helper' | 'quick' }; postIds: string[]; postSeqs?: Record<string, number>; runtimeGeneration?: number; supersedeAttemptId?: string }) => {
+      const selected = [...new Set(i.postIds)].sort().filter((p) => !isFenced(i.boardIncarnation, i.recipient.machineId, i.recipient.agentId, p, i.supersedeAttemptId));
       if (!selected.length) return null;
-      const rec = { version: 1 as const, attemptId: `dlv_${++ledgerState.seq}`, groupProjectId: i.groupProjectId, boardIncarnation: i.boardIncarnation, recipient: i.recipient, postIds: selected, ...(i.postSeqs ? { postSeqs: i.postSeqs } : {}), state: 'reserved' as const, ...(i.runtimeGeneration !== undefined ? { runtimeGeneration: i.runtimeGeneration } : {}), ...(i.retryOfAttemptId ? { retryOfAttemptId: i.retryOfAttemptId } : {}), createdAt: new Date().toISOString() };
+      const rec = { version: 1 as const, attemptId: `dlv_${++ledgerState.seq}`, groupProjectId: i.groupProjectId, boardIncarnation: i.boardIncarnation, recipient: i.recipient, postIds: selected, ...(i.postSeqs ? { postSeqs: i.postSeqs } : {}), state: 'reserved' as const, ...(i.runtimeGeneration !== undefined ? { runtimeGeneration: i.runtimeGeneration } : {}), createdAt: new Date().toISOString() };
       ledgerState.attempts.push(rec);
       return structuredClone(rec);
     },
@@ -147,6 +147,9 @@ vi.mock('./clubhouse-mcp/connection-events', () => ({
   onAgentMcpConnected: (fn: (agentId: string) => void) => { fx.connected.add(fn); return () => fx.connected.delete(fn); },
 }));
 
+import { publishFromHookEvent } from './app-event-bus';
+import { AgentWaitingError, TypedNotSubmittedError } from './agent-runtime/terminal-input-guard';
+import { terminalPromptState } from './terminal-prompt-state';
 import { _resetAllBoardsForTesting, ensureProjectChannels, ensureInboxChannel, getBulletinBoard } from './group-project-bulletin';
 import { resolveMentions } from '../../shared/group-project-mentions';
 import { readWriteRequest } from '../../shared/group-project-network';
@@ -326,6 +329,34 @@ describe('sleeping and busy members', () => {
     await post('qa@Release', 'general');
     await vi.advanceTimersByTimeAsync(COALESCE_MS);
     expect(dev.sendMessage).toHaveBeenCalledWith(expect.stringContaining('group__release__read_topic'), expect.objectContaining({ source: 'group_project' }));
+  });
+
+  it.each([
+    ['its next turn starts', () => publishFromHookEvent('dev', { kind: 'notification', rawName: 'UserPromptSubmit' })],
+    ['its prompt is dismissed', () => { terminalPromptState.hookTimedOut('dev'); terminalPromptState.clear('dev'); }],
+  ])('a notice a waiting terminal agent refused goes once when %s', async (_name, over) => {
+    const dev = runtime('dev', 'pty');
+    dev.sendMessage.mockRejectedValueOnce(new AgentWaitingError('dev'));
+    await post('qa@Release', 'general');
+    await vi.advanceTimersByTimeAsync(COALESCE_MS);
+    expect(dev.sendMessage).toHaveBeenCalledTimes(1);
+    over();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(dev.sendMessage).toHaveBeenCalledTimes(2);
+    expect(sentTexts(dev)[1]).toBe(sentTexts(dev)[0]);
+    over();
+    await vi.advanceTimersByTimeAsync(COALESCE_MS);
+    expect(dev.sendMessage).toHaveBeenCalledTimes(2);
+  });
+
+  it('a notice typed but not submitted is not sent again', async () => {
+    const dev = runtime('dev', 'pty');
+    dev.sendMessage.mockRejectedValueOnce(new TypedNotSubmittedError('dev'));
+    await post('qa@Release', 'general');
+    await vi.advanceTimersByTimeAsync(COALESCE_MS);
+    publishFromHookEvent('dev', { kind: 'notification', rawName: 'UserPromptSubmit' });
+    await vi.advanceTimersByTimeAsync(COALESCE_MS);
+    expect(dev.sendMessage).toHaveBeenCalledTimes(1);
   });
 
   it('directs an agent that prefers call_wire_tool to call_wire_tool instead of group__* (#5887)', async () => {

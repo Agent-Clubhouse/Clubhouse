@@ -5,6 +5,7 @@
 
 import { deliverToAgent } from './deliver-to-agent';
 import { AgentStoppingError } from './agent-runtime/agent-stopping';
+import { guardTerminalInput, isAgentWaitingError } from './agent-runtime/terminal-input-guard';
 import { bindingManager } from './clubhouse-mcp/binding-manager';
 import { consumeRestoredBinding } from './persisted-bindings';
 import { groupProjectRegistry } from './group-project-registry';
@@ -60,12 +61,20 @@ export function injectPtyMessage(agentId: string, message: string): void {
     appLog('core:group-project', 'info', 'PTY injection skipped: the agent is shutting down', { meta: { agentId } });
     return;
   }
-  try {
-    ptyManager.write(agentId, `\x1b[200~${message}\x1b[201~`);
-    setTimeout(() => ptyManager.write(agentId, '\r'), getPasteDelayMs(agentId));
-  } catch (err) {
-    logFailure('core:group-project', 'PTY injection failed', err, { agentId });
-  }
+  const check = guardTerminalInput(agentId);
+  const type = (text: string): boolean => {
+    try {
+      check();
+      ptyManager.write(agentId, text);
+      return true;
+    } catch (err) {
+      // telemetry-exempt: a refusal is expected and logged; anything else is reported by logFailure
+      if (isAgentWaitingError(err)) appLog('core:group-project', 'info', 'PTY injection skipped: the agent is waiting for an answer in its terminal', { meta: { agentId } });
+      else logFailure('core:group-project', 'PTY injection failed', err, { agentId });
+      return false;
+    }
+  };
+  if (type(`\x1b[200~${message}\x1b[201~`)) setTimeout(() => type('\r'), getPasteDelayMs(agentId));
 }
 
 let recordDecidesMembers: (groupProjectId: string) => boolean = () => false;

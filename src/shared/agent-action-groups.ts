@@ -1,5 +1,6 @@
 /** Shared selected-agent action relationships; no stores or UI hooks. */
 import type { Action, ActionView } from './actions';
+import { closedRecord, isBoolean, oneOf, optional, text, type Checked } from './shapes';
 
 export interface AgentActionGroups<T extends Action = ActionView> {
   /** Actions with a step that wakes, messages or otherwise acts on this agent. */
@@ -24,12 +25,9 @@ export function agentActionGroups<T extends Action>(list: T[], agentId: string, 
 
 export const ACTION_RELATIONSHIPS = ['owned', 'targeting', 'triggered-by', 'dispatcher'] as const;
 export const ACTION_OUTCOMES = ['running', 'done', 'failed', 'cancelled', 'skipped', 'throttled', 'expired', 'uncertain'] as const;
-export interface RemoteActionRow {
-  group: typeof ACTION_RELATIONSHIPS[number];
-  enabled: boolean;
-  description: string;
-  lastRun?: { outcome: typeof ACTION_OUTCOMES[number]; startedAt?: number };
-}
 
 /** JS Date supports a smaller domain than nonnegative safe integers. */
 export const isActionRunTime = (value: unknown): value is number => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 && Number.isFinite(new Date(value).getTime());
+export const isActionLastRun = closedRecord({ outcome: oneOf(...ACTION_OUTCOMES), startedAt: optional(isActionRunTime) });
+export const isRemoteActionRow = closedRecord({ group: oneOf(...ACTION_RELATIONSHIPS), enabled: isBoolean, description: text(2048), lastRun: optional(isActionLastRun) });
+export type RemoteActionRow = Checked<typeof isRemoteActionRow>;

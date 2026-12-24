@@ -32,7 +32,7 @@ beforeEach(() => {
   useAgentDetailsStore.setState({ settingsOpen: true, focus: null });
   read.mockResolvedValue({ status: 'ok', value: fixture() });
   changes.mockImplementation(async (_host, id, query) => ({ status: 'ok', value: { version: 1, readOnly: true, agentId: id, observedAt: 1, scope: query.scope, state: 'ok', branch: 'host-branch', base: 'host-main', sessionId: null, turnId: null, live: true, shared: false, files: [], totalFiles: 0, offset: query.offset ?? 0, nextOffset: null, uncompared: 0, skippedLarge: [], skippedRepos: [], skippedOmitted: 0 } }));
-  Object.assign(window.clubhouse.annexClient, { agentDetails: read, chatPage, agentChanges: changes, agentSettings: vi.fn(async () => ({ status: 'unavailable' })) });
+  Object.assign(window.clubhouse.annexClient, { agentDetails: read, chatPage, agentChanges: changes });
   for (const [object, method] of [[window.clubhouse.actions, 'list'], [window.clubhouse.git, 'branchChanges'], [window.clubhouse.agent, 'getDurableConfig'], [window.clubhouse.managed, 'getSetup'], [window.clubhouse.mcpBinding, 'getAgentConnection'], [window.clubhouse.canvas, 'getAgentCanvases']] as const) Object.assign(object, { [method]: vi.fn() });
 });
 /**
@@ -420,7 +420,6 @@ describe('remote full Details host evidence', () => {
     expect(settings.queryByText('Instructions')).not.toBeInTheDocument();
     expect(screen.queryByTestId('details-card-orchestrate')).not.toBeInTheDocument();
     expect(screen.queryByTestId('details-card-dispatcher')).not.toBeInTheDocument();
-    expect(window.clubhouse.annexClient.agentSettings).not.toHaveBeenCalled();
     expect(window.clubhouse.agent.getDurableConfig).not.toHaveBeenCalled();
     expect(window.clubhouse.actions.list).not.toHaveBeenCalled();
   });
@@ -428,18 +427,14 @@ describe('remote full Details host evidence', () => {
     read.mockResolvedValue({ status: 'unavailable' });
     render(<AgentDetails agent={{ ...agent, kind: 'quick' }} />);
     await waitFor(() => expect(screen.getByTestId('details-card-settings')).toHaveTextContent('This host does not share these details'));
-    expect(window.clubhouse.annexClient.agentSettings).not.toHaveBeenCalled();
     expect(window.clubhouse.agent.getDurableConfig).not.toHaveBeenCalled();
     expect(window.clubhouse.actions.list).not.toHaveBeenCalled();
   });
   it.each(['a1', 'remote||sat||'])('withholds malformed selected identity %s before any host or local fallback read', async (id) => {
-    const settings = vi.fn();
-    Object.assign(window.clubhouse.annexClient, { agentSettings: settings });
     render(<AgentDetails agent={{ ...agent, id }} />);
     expect(screen.getByTestId('remote-details-freshness')).toHaveTextContent('remote agent identity is unavailable');
     await act(async () => { await Promise.resolve(); });
     expect(read).not.toHaveBeenCalled();
-    expect(settings).not.toHaveBeenCalled();
     expect(changes).not.toHaveBeenCalled();
     expect(chatPage).not.toHaveBeenCalled();
     expect(window.clubhouse.git.branchChanges).not.toHaveBeenCalled();
@@ -579,15 +574,6 @@ describe('remote full Details host evidence', () => {
     expect(screen.queryByText('STALE_MCP')).not.toBeInTheDocument();
     expect(screen.queryByText(/STALE_VERSION/)).not.toBeInTheDocument();
     expect(screen.queryByText(/STALE_EFFORT/)).not.toBeInTheDocument();
-  });
-  it('keeps the old host’s supported Settings endpoint while marking new cards unavailable', async () => {
-    read.mockResolvedValue({ status: 'unavailable' });
-    const settings = vi.fn(async () => ({ status: 'ok', value: fixture().settings }));
-    Object.assign(window.clubhouse.annexClient, { agentSettings: settings });
-    render(<AgentDetails agent={agent} />);
-    await waitFor(() => expect(screen.getByTestId('details-setting-cli')).toHaveTextContent('Host CLI'));
-    expect(settings).toHaveBeenCalledWith('sat', 'a1');
-    expect(screen.getByTestId('details-card-connections-summary')).toHaveTextContent('does not share these details');
   });
   it('withholds same-session retained evidence until reconnect hydration succeeds, even with the same snapshot object', async () => {
     const snapshot = {};
@@ -744,7 +730,7 @@ it('shows independently known host Settings fields alongside explicit unavailabl
   const card = screen.getByTestId('details-card-settings');
   await waitFor(() => expect(card).toHaveTextContent('HOST_SAVED_MODEL'));
   expect(card).toHaveTextContent('Unavailable from host settings'); expect(card).toHaveTextContent('Unavailable settings are not inferred from this machine.');
-  expect(window.clubhouse.annexClient.agentSettings).not.toHaveBeenCalled(); expect(window.clubhouse.agent.getDurableConfig).not.toHaveBeenCalled();
+  expect(window.clubhouse.agent.getDurableConfig).not.toHaveBeenCalled();
 });
 
 it('keeps withheld request text out of visible, title and accessibility paths and never falls back to cached raw tasks', async () => {

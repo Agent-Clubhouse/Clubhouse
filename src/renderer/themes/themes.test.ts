@@ -1,9 +1,10 @@
 import { describe, it, expect, afterEach } from 'vitest';
 import { aurora, canyon, daybreak, mist } from './gradient-themes';
 import { THEMES, PACK_THEMES, registerTheme, unregisterTheme, getTheme, getAllThemeIds, onRegistryChange } from './index';
-import { contrastRatio as floorRatio, onAccentColor } from './theme-contrast';
+import { CALLOUT_FILL_ALPHA, contrastRatio as floorRatio, onAccentColor } from './theme-contrast';
 import { ThemeId, ThemeDefinition } from '../../shared/types';
 import { NEON_CYBERPUNK_THEME } from '../../shared/__fixtures__/neon-cyberpunk-theme';
+import { mixColors } from '../../shared/theme-colors';
 
 const THEME_IDS = Object.keys(THEMES) as ThemeId[];
 const GRADIENT_THEMES = [aurora, canyon, daybreak, mist];
@@ -23,6 +24,8 @@ const GRADIENT_THEMES = [aurora, canyon, daybreak, mist];
  * lowest values are Solarized Dark's link and accent (4.08), subtext0 (3.37),
  * and Catppuccin Latte's syntax colors (string 2.96, type 2.31).
  *
+ * Every theme also keeps `emphasis`, chat's bold text, at 4.5:1 on base, mantle and every gradient stop.
+ *
  * Every theme also keeps `error`, the danger button's text (#5826), at 3:1 on base, mantle,
  * every gradient stop and `surface0`, the button's hover fill (checked below).
  *
@@ -41,6 +44,7 @@ const UI_FLOORS = {
   success: 4.5,
   subtext1: 4.5,
   link: 4.5,
+  emphasis: 4.5,
   subtext0: 3,
   accent: 3,
   accent2: 3,
@@ -358,7 +362,7 @@ describe('Workshop pack themes (#2753)', () => {
       it('meets the UI floors against base and every background gradient stop', () => {
         for (const [key, floor] of Object.entries(UI_FLOORS)) {
           for (const bg of backdrops) {
-            expect(floorRatio(t.colors[key as keyof typeof UI_FLOORS], bg), `${key} on ${bg}`).toBeGreaterThanOrEqual(floor);
+            expect(floorRatio(t.colors[key as keyof typeof UI_FLOORS]!, bg), `${key} on ${bg}`).toBeGreaterThanOrEqual(floor);
           }
         }
       });
@@ -384,6 +388,29 @@ describe('Workshop pack themes (#2753)', () => {
       });
     });
   }
+});
+
+describe('chat emphasis', () => {
+  for (const id of THEME_IDS) {
+    const { colors, gradients } = THEMES[id];
+
+    it(`${id}: emphasis is its own color and reads at 4.5:1 on base, mantle and every gradient stop`, () => {
+      // Text is what a theme without an emphasis gets, so this also catches a built-in that forgot to name one.
+      expect([colors.text, colors.accent, colors.link, colors.warning, colors.error]).not.toContain(colors.emphasis);
+      for (const bg of [colors.base, colors.mantle, ...gradientStops(gradients?.background)]) {
+        expect(floorRatio(colors.emphasis!, bg), `on ${bg}`).toBeGreaterThanOrEqual(UI_FLOORS.emphasis);
+      }
+    });
+  }
+
+  it('keeps body text at 4.5:1 on the "Needs you" fill in every theme', () => {
+    for (const id of THEME_IDS) {
+      const { colors, gradients } = THEMES[id];
+      for (const bg of [colors.base, ...gradientStops(gradients?.background)]) {
+        expect(floorRatio(colors.text, mixColors(bg, colors.warning, CALLOUT_FILL_ALPHA)), `${id} on ${bg}`).toBeGreaterThanOrEqual(4.5);
+      }
+    }
+  });
 });
 
 describe('danger button contrast (#5826)', () => {
@@ -463,6 +490,7 @@ describe('registerTheme color fallbacks (#2472)', () => {
       overlay: '#5d5d83',
       overlay0: '#434365',
       overlay1: '#5d5d83',
+      emphasis: NEON_CYBERPUNK_THEME.colors.text,
     });
   });
 

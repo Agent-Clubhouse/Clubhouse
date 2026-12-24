@@ -54,7 +54,7 @@ vi.mock('../../log-service', () => ({ appLog: vi.fn() }));
 import type { HelperDecisionRecord } from '../../../../shared/telemetry/helper-usage-contract';
 import type { DurableAgentConfig } from '../../../../shared/types';
 import { HelperEvalsStore, _setHelperEvalsStoreForTesting } from '../../helper-evals-store';
-import { removeDisposedHelpersOf } from '../../disposed-helper-cleanup';
+import { archiveOldDisposedHelpers } from '../../disposed-helper-cleanup';
 import {
   callTool,
   getScopedToolList,
@@ -240,7 +240,7 @@ describe('write_helper_closeout MCP tool (#5937 Phase 2)', () => {
     });
     expect(body.redactionCount).toBeGreaterThan(0);
 
-    const md = await store.readCloseout(body.evalId);
+    const md = await fsp.readFile(path.join(store.closeoutsRoot, body.file), 'utf8');
     expect(md).toContain('https://github.com/org/repo/pull/5937');
     expect(md).not.toContain(secret);
     expect(md).not.toContain('/Users/alice');
@@ -301,7 +301,7 @@ describe('write_helper_closeout MCP tool (#5937 Phase 2)', () => {
     expect(extraArg.isError).toBe(true);
   });
 
-  it('survives disposed-helper-cleanup.ts when the parent orchestrator is deleted', async () => {
+  it('survives disposed-helper-cleanup.ts archiving the helper a week after the disposal', async () => {
     const writeRes = await callTool('helper-1', 'write_helper_closeout', {
       summary: 'Completed and ready for cleanup survival check.',
       artifacts: [{ kind: 'commit', ref: 'abcdef1234567' }],
@@ -312,7 +312,6 @@ describe('write_helper_closeout MCP tool (#5937 Phase 2)', () => {
     await store.handoff('helper-1', { how: 'pushed', at: new Date(NOW).toISOString(), note: 'Pushed commit abcdef1234567' });
     await store.dispose('helper-1', false, { dirty: 0, unpushed: 0, unmerged: 0 });
 
-    // Simulate orchestrator deletion + disposed-helper-cleanup archiving the disposed helper row
     const disposedRow: DurableAgentConfig = { ...helperConfig, disposedAt: new Date(NOW).toISOString() };
     mocks.projectList.mockResolvedValue([{ id: 'proj-1', name: 'Test', path: '/proj' }]);
     mocks.projectKey.mockResolvedValue('/proj');
@@ -322,8 +321,7 @@ describe('write_helper_closeout MCP tool (#5937 Phase 2)', () => {
     });
     mocks.takeDisposedRows.mockResolvedValue(['helper-1']);
 
-    const removed = await removeDisposedHelpersOf('/proj', 'orch-1');
-    expect(removed).toBe(1);
+    expect(await archiveOldDisposedHelpers(NOW + 7 * 24 * 60 * 60_000)).toBe(1);
     expect(mocks.takeDisposedRows).toHaveBeenCalledWith('/proj', new Set(['helper-1']), expect.any(Function));
 
     // Both the eval record and the closeout Markdown survive in <baseDir>/helper-evals/
@@ -331,6 +329,6 @@ describe('write_helper_closeout MCP tool (#5937 Phase 2)', () => {
     const survivedRecord = await reopened.read('helper-1');
     expect(survivedRecord?.evalId).toBe(evalId);
     expect(survivedRecord?.outcome.closeout?.present).toBe(true);
-    expect(await reopened.readCloseout(evalId)).toContain('Completed and ready for cleanup survival check.');
+    expect(await fsp.readFile(path.join(reopened.closeoutsRoot, `${evalId}.md`), 'utf8')).toContain('Completed and ready for cleanup survival check.');
   });
 });

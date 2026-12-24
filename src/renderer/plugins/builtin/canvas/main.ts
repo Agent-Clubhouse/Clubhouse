@@ -3,7 +3,7 @@ import React, { useEffect, useCallback, useMemo, useRef, useState } from 'react'
 import type { PluginContext, PluginAPI, PluginModule, CanvasWidgetFilter } from '../../../../shared/plugin-types';
 import type { CanvasMutation } from '../../../../shared/types';
 import type { CanvasView, CanvasViewType, AgentCanvasView, Position, Size } from './canvas-types';
-import { createCanvasStore, type CanvasSaveToken, type CanvasState, type DeletedCanvas } from './canvas-store';
+import { createCanvasStore, type CanvasSaveToken, type DeletedCanvas } from './canvas-store';
 import { withCanvasPersistenceTimeout } from './canvas-persistence-timeout';
 import { canPlaceAgentCard, queueAgentCard, takeAgentCards, subscribeAgentCards, placeAgentCard, canvasOfView, type PendingAgentCard } from './agent-card-queue';
 import { agentCardFields, findAgentCard } from './canvas-operations';
@@ -128,11 +128,10 @@ export function activate(ctx: PluginContext, api: PluginAPI): void {
     api.context.mode === 'app' ? useAppCanvasStore : getProjectCanvasStore(api.context.projectId ?? null);
 
   // Wire up the canvas query provider so other plugins can query widgets via api.canvas.queryWidgets()
-  setCanvasQueryProvider((filter?: CanvasWidgetFilter) => {
+  ctx.subscriptions.push(setCanvasQueryProvider((filter?: CanvasWidgetFilter) => {
     const store = getStore();
     return store.getState().queryViews(filter);
-  });
-  ctx.subscriptions.push({ dispose: () => setCanvasQueryProvider(null) });
+  }));
   // A wire's saved tools changed in the connection store: update this window's canvas copies (D129).
   const offGrants = window.clubhouse.mcpBinding.onConnectionGrantsChanged?.((from, to, disabledTools) => {
     syncWireTools([useAppCanvasStore, ...getKnownProjectIds().map((id) => getProjectCanvasStore(id))], from, to, disabledTools);
@@ -145,17 +144,7 @@ export function activate(ctx: PluginContext, api: PluginAPI): void {
   // race where one scope's teardown deletes commands the other scope still needs.
   if (api.context.mode !== 'app') return;
 
-  const commands: Record<string, (canvas: CanvasState) => void> = {
-    'add-agent-view': (canvas) => { canvas.addView('agent', { x: 200, y: 200 }); },
-    'add-file-view': (canvas) => { canvas.addPluginView('files', 'plugin:files:file-viewer', 'File Viewer', { x: 300, y: 300 }, undefined, { width: 560, height: 480 }); },
-    'add-git-diff-view': (canvas) => { canvas.addPluginView('git', 'plugin:git:git-status', 'Git Status', { x: 250, y: 250 }); },
-    'add-terminal-view': (canvas) => { canvas.addPluginView('terminal', 'plugin:terminal:shell', 'Terminal', { x: 300, y: 200 }, undefined, { width: 480, height: 360 }); },
-    'add-anchor-view': (canvas) => { canvas.addView('anchor', { x: 250, y: 250 }); },
-    'reset-viewport': (canvas) => canvas.setViewport({ panX: 0, panY: 0, zoom: 1 }),
-  };
-  for (const [id, run] of Object.entries(commands)) {
-    ctx.subscriptions.push(api.commands.register(id, () => run(getStore().getState())));
-  }
+  api.commands.register('reset-viewport', () => getStore().getState().setViewport({ panX: 0, panY: 0, zoom: 1 }));
 }
 
 export function deactivate(): void {

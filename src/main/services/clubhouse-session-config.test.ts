@@ -9,6 +9,7 @@ import {
   normalizeSessionConfigPath,
   reconcileSessionConfigDiff,
   sanitizeSessionConfig,
+  sessionConfigRefusalMessage,
 } from './clubhouse-session-config';
 import {
   CLUBHOUSE_FALLBACK_AGENT_ID_ENV,
@@ -28,6 +29,19 @@ const SYNTHETIC_VALUE = 'fixture-unit-0001-aaaa-bbbb';
 const SYNTHETIC_BRIDGE = '/Applications/Clubhouse.app/Contents/Resources/app.asar.unpacked/.webpack/main/bridge/clubhouse-mcp-bridge.js';
 
 describe('clubhouse-session-config', () => {
+  it.each([['skip-worktree', 'session_config_skip_worktree_edit'], ['assume-unchanged', 'session_config_assume_unchanged_edit']])('names the command that clears the %s mark from the file', (mark, reason) => {
+    const command = (rel?: string) => /`git update-index (.*)` in the worktree’s top folder/.exec(sessionConfigRefusalMessage(reason, rel))?.[1];
+    expect(command('packages/app/.mcp.json')).toBe(`--no-${mark} -- packages/app/.mcp.json`);
+    expect(command('my app/.mcp.json')).toBe(`--no-${mark} -- "my app/.mcp.json"`);
+    expect(command('it’s & more/.mcp.json')).toBe(`--no-${mark} -- "it’s & more/.mcp.json"`);
+    expect(command("it's $&/.mcp.json")).toBe(`--no-${mark} -- 'it'\\''s $&/.mcp.json'`);
+    expect(command()).toBe(`--no-${mark} -- <file>`);
+  });
+
+  it('says how to resolve a merge conflict in the file', () => {
+    expect(sessionConfigRefusalMessage('session_config_conflicted', 'my app/.mcp.json')).toBe('Cannot process session config "my app/.mcp.json". Resolve its merge conflict: keep a side that isn’t only Clubhouse’s entries with `git checkout --ours -- "my app/.mcp.json"` (or `--theirs`) in the worktree’s top folder, or delete the file, then use Stage on that file.');
+  });
+
   it('covers every provider MCP and hooks config file', () => {
     const providers = [
       new ClaudeCodeProvider(),

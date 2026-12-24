@@ -14,10 +14,6 @@ const h = vi.hoisted(() => ({
     settleTemplatePush: vi.fn(),
     projectIdForPath: vi.fn(async () => 'proj-1'),
     projectSetup: vi.fn(),
-    listPluginMcpGovernance: vi.fn<(...args: unknown[]) => Promise<unknown>>(),
-    proposePluginMcp: vi.fn<(...args: unknown[]) => Promise<unknown>>(),
-    reviewPluginMcp: vi.fn<(...args: unknown[]) => Promise<unknown>>(),
-    revokePluginMcp: vi.fn<(...args: unknown[]) => Promise<unknown>>(),
   },
 }));
 
@@ -28,10 +24,10 @@ vi.mock('electron', () => ({
   ipcMain: { handle: (channel: string, fn: (...args: unknown[]) => Promise<unknown>) => { h.handlers.set(channel, fn); } },
 }));
 vi.mock('../services/managed-agents', () => ({
-  managedAgents: () => h.service, dismissMigrationNotice: vi.fn(), restartManagedAgent: vi.fn(), statusFor: vi.fn(), isAgentWorking: vi.fn(),
+  managedAgents: () => h.service, restartManagedAgent: vi.fn(), statusFor: vi.fn(), isAgentWorking: vi.fn(),
 }));
 vi.mock('../services/managed-agents/agents', () => ({ applyManagedSettings: vi.fn(), convertToManaged: vi.fn(), createManagedAgent: vi.fn(), previewConvert: vi.fn() }));
-vi.mock('../services/managed-agents/auto-migrate', () => ({ withSwitchLock: vi.fn() }));
+vi.mock('../services/managed-agents/switch-lock', () => ({ withSwitchLock: vi.fn() }));
 vi.mock('../services/managed-agents/delivery', () => ({ previewManagedSetup: vi.fn() }));
 vi.mock('../services/agent-config', () => ({ getDurableConfig: h.getDurableConfig }));
 vi.mock('../services/agent-system', () => ({ resolveOrchestrator: vi.fn(async () => undefined) }));
@@ -151,30 +147,5 @@ describe('PREVIEW_SETUP exact wildcard expansion (#6004 Phase 1B-2)', () => {
     expect(tplRes.value.antigravityBudget.estimated).toBe(true);
     expect(tplRes.value.antigravityBudget.bytes).toBeLessThanOrEqual(24000);
     expect(tplRes.value.antigravityBudget.fits).toBe(true);
-  });
-});
-
-
-describe('host-only bundled MCP governance IPC', () => {
-  it('derives the review session from the authenticated sender and forwards identity-only inputs', async () => {
-    h.service.listPluginMcpGovernance.mockResolvedValue([]);
-    expect(await call(IPC.MANAGED.LIST_PLUGIN_MCP_GOVERNANCE, '/fixture', 'agent')).toEqual({ ok: true, value: [] });
-    expect(h.service.listPluginMcpGovernance).toHaveBeenCalledWith('/fixture', 'agent', 'renderer:1');
-    await call(IPC.MANAGED.PROPOSE_PLUGIN_MCP, '/fixture', 'agent', 'plugin', 'child');
-    expect(h.service.proposePluginMcp).toHaveBeenCalledWith('/fixture', 'agent', 'plugin', 'child', 'renderer:1');
-    await call(IPC.MANAGED.REVIEW_PLUGIN_MCP, '/fixture', 'agent', 'plugin', 'child', 'record', 'a'.repeat(64));
-    expect(h.service.reviewPluginMcp).toHaveBeenCalledWith('/fixture', 'agent', 'plugin', 'child', 'record', 'a'.repeat(64), 'renderer:1');
-    await call(IPC.MANAGED.REVOKE_PLUGIN_MCP, '/fixture', 'agent', 'plugin', 'child', 'record');
-    expect(h.service.revokePluginMcp).toHaveBeenCalledWith('/fixture', 'agent', 'plugin', 'child', 'record', 'renderer:1');
-  });
-
-  it('rejects malformed execution inputs and guest/subframe senders before the host service', () => {
-    expect(() => call(IPC.MANAGED.PROPOSE_PLUGIN_MCP, '/fixture', 'agent', 'plugin', { command: 'node', allow: true })).toThrow();
-    expect(() => call(IPC.MANAGED.REVIEW_PLUGIN_MCP, '/fixture', 'agent', 'plugin', 'child', 'record', 'x'.repeat(65))).toThrow();
-    const handler = h.handlers.get(IPC.MANAGED.PROPOSE_PLUGIN_MCP)!;
-    expect(() => handler(createMockHostEvent({ type: 'webview' }), '/fixture', 'agent', 'plugin', 'child')).toThrow();
-    expect(() => handler(createMockHostEvent({ subframeUrl: 'https://example.com' }), '/fixture', 'agent', 'plugin', 'child')).toThrow();
-    expect(h.service.proposePluginMcp).not.toHaveBeenCalled();
-    expect(h.service.reviewPluginMcp).not.toHaveBeenCalled();
   });
 });

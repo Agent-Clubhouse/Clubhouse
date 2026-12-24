@@ -1,7 +1,5 @@
 import { replaceFile } from '../util/atomic-file';
-import type { PressureDecision, PressureOutcome } from '../../shared/helper-burn-pressure';
 import { readAutoBurnPacingReceipt, type AutoBurnPacingReceipt } from '../../shared/helper-quota-pacing';
-import { readPressure, readPressureOutcome } from '../services/helper-burn-pressure';
 /**
  * The join between a helper and the routing decision that started it (#2747).
  *
@@ -10,8 +8,7 @@ import { readPressure, readPressureOutcome } from '../services/helper-burn-press
  * wake, a session or a failure belongs to. This ledger can: helper id to
  * decision id, the run now open, and what actually started. It holds ids,
  * enum codes and the model/effort the decision resolved (kept raw here, on this
- * device, so calibration can tell mapped models apart; telemetry events only
- * ever carry its hash). No prompt, task, path or account detail.
+ * device; telemetry events only ever carry the model's hash). No prompt, task, path or account detail.
  *
  * Bounds: while the app runs, an entry whose helper has a run open, or whose
  * start has not resolved, is never evicted. A start that has not resolved is
@@ -33,9 +30,8 @@ import { randomUUID } from 'crypto';
 import * as fs from 'fs';
 import * as fsp from 'fs/promises';
 import * as path from 'path';
-import { HELPER_CALIBRATION_IDENTITY_REASONS, HELPER_SPAWN_RESULTS, HELPER_TASK_PROFILES, HELPER_TELEMETRY_LIMITS, type HelperCalibrationIdentity, type HelperCalibrationIdentityReason, type HelperSpawnResult, type HelperTaskProfile } from '../../shared/telemetry/helper-usage-contract';
+import { HELPER_SPAWN_RESULTS, HELPER_TASK_PROFILES, HELPER_TELEMETRY_LIMITS, type HelperSpawnResult, type HelperTaskProfile } from '../../shared/telemetry/helper-usage-contract';
 import { HELPER_DIFFICULTIES, HELPER_ROUTING_MODES, type HelperDifficulty } from '../../shared/helper-routing';
-import { readBurnCalibrationIdentity, readBurnForecast, readBurnObservation, readForecastRun, type BurnForecast, type BurnObservation, type ForecastRun } from '../services/helper-auto-forecast';
 
 export const LEDGER_FORMAT_VERSION = 1;
 
@@ -57,16 +53,11 @@ export interface LedgerEntry {
   effort: string | null;
   difficulty: HelperDifficulty | null;
   mappingRevision?: string;
-  calibration?: HelperCalibrationIdentity;
-  calibrationIdentityReason?: HelperCalibrationIdentityReason;
   mappingFingerprint?: string;
   taskProfile?: HelperTaskProfile;
-  pressure?: PressureDecision;
-  pressureOutcome?: PressureOutcome;
   burnPacing?: AutoBurnPacingReceipt;
-  forecast?: BurnForecast;
-  forecastRun?: ForecastRun;
-  burnObservation?: BurnObservation;
+  /** The helper's last run has had its outcome event, so its process exiting must not send another. */
+  outcomeSent?: boolean;
   /** What the start came to, once known. Absent while the start is unresolved. */
   spawn?: LedgerSpawn;
   /** `spawn` was taken from a run that began, not reported by routing. */
@@ -116,33 +107,22 @@ function readEntry(v: unknown): LedgerEntry | undefined {
   if (e.difficulty !== null && e.difficulty !== undefined && !(HELPER_DIFFICULTIES as readonly unknown[]).includes(e.difficulty)) return undefined;
   if (e.spawn !== undefined && !SPAWNS.includes(e.spawn as string)) return undefined;
   if (!textOrNull(e.mappingRevision) || !textOrNull(e.mappingFingerprint)) return undefined;
-  const pressure = readPressure(e.pressure);
-  const pressureOutcome = readPressureOutcome(e.pressureOutcome);
   const burnPacing = readAutoBurnPacingReceipt(e.burnPacing);
-  const forecast = readBurnForecast(e.forecast);
-  const calibration = readBurnCalibrationIdentity(e.calibration);
-  const identityReason = HELPER_CALIBRATION_IDENTITY_REASONS.find((reason) => reason === e.calibrationIdentityReason);
-  const observation = readBurnObservation(e.burnObservation);
-  const forecastRun = readForecastRun(e.forecastRun);
+  // Files written before this field kept the mark inside `forecastRun`.
+  const legacyRun = (v as { forecastRun?: { outcomeHandled?: unknown } | null }).forecastRun;
+  const outcomeSent = e.outcomeSent === true || legacyRun?.outcomeHandled === true;
   return {
     helperId: e.helperId, decisionId: e.decisionId, decidedAtMs: e.decidedAtMs, touchedMs: e.touchedMs,
     mode: e.mode as LedgerEntry['mode'], policyVersion: e.policyVersion,
     provider: (e.provider as string | null | undefined) ?? null, model: (e.model as string | null | undefined) ?? null, effort: (e.effort as string | null | undefined) ?? null,
     difficulty: (e.difficulty as HelperDifficulty | null | undefined) ?? null,
     ...(typeof e.mappingRevision === 'string' && { mappingRevision: e.mappingRevision }),
-    ...(calibration && { calibration }),
-    ...(identityReason && { calibrationIdentityReason: identityReason }),
     ...(typeof e.mappingFingerprint === 'string' && { mappingFingerprint: e.mappingFingerprint }),
     ...(e.spawn !== undefined && { spawn: e.spawn as LedgerSpawn }),
     ...(e.spawnInferred === true && { spawnInferred: true }),
     ...(HELPER_TASK_PROFILES.includes(e.taskProfile as never) && { taskProfile: e.taskProfile as HelperTaskProfile }),
-    ...(pressure && { pressure, pressureOutcome: pressureOutcome ?? { atMs: now(), availableAtMs: now(), attribution: 'subscription_group_with_unknown_residual' as const, reason: 'restart' as const, windows: [] } }),
     ...(burnPacing && { burnPacing }),
-    ...(forecast && { forecast, burnObservation: observation ?? { atMs: now(), attribution: 'whole_login_unknown' as const, reason: 'restart' as const } }),
-    ...(forecastRun?.endedMs !== undefined ? { forecastRun }
-      : (forecastRun || e.spawn === undefined || e.spawn === 'started' || e.spawn === 'orphaned') ? {
-        forecastRun: { startedMs: e.decidedAtMs, endedMs: Math.max(e.decidedAtMs, now()), usageSamples: 0, usable: false },
-      } : {}),
+    ...(outcomeSent && { outcomeSent }),
   };
 }
 
@@ -245,29 +225,12 @@ export function getEntry(helperId: string): LedgerEntry | undefined {
   return entries.get(helperId);
 }
 
-export function forecastHistory(): readonly LedgerEntry[] {
-  return [...entries.values()];
-}
-
-export function setPressureOutcome(helperId: string, outcome: PressureOutcome): void {
-  const entry = entries.get(helperId);
-  if (!entry?.pressure || entry.pressureOutcome) return;
-  entry.pressureOutcome = outcome;
-  entry.touchedMs = now();
-  persist();
-}
-
-export function setForecastRun(helperId: string, evidence: ForecastRun): void {
+/** Record whether the helper's run has had its outcome event. A new run clears the mark. */
+export function setOutcomeSent(helperId: string, sent: boolean): void {
   const entry = entries.get(helperId);
   if (!entry) return;
-  entry.forecastRun = { ...evidence };
-  persist();
-}
-
-export function setBurnObservation(helperId: string, observation: BurnObservation): void {
-  const entry = entries.get(helperId);
-  if (!entry?.forecast || entry.burnObservation) return;
-  entry.burnObservation = observation;
+  if (sent) entry.outcomeSent = true;
+  else delete entry.outcomeSent;
   persist();
 }
 
@@ -329,13 +292,6 @@ export function forgetRun(helperId: string): void {
 
 /** Forget every run, for telemetry going off: nothing is open any more as far as the ledger can say. */
 export function clearRuns(): void {
-  for (const helperId of runs.keys()) {
-    const entry = entries.get(helperId);
-    if (entry?.forecastRun) {
-      entry.forecastRun = { ...entry.forecastRun, endedMs: Math.max(entry.forecastRun.startedMs, now()), usable: false };
-    }
-  }
-  // In memory only: turning recording off must not write forecast state.
   runs.clear();
 }
 

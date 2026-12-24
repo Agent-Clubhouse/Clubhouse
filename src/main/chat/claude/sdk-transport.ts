@@ -1,5 +1,4 @@
 import { withTimeout, settleWithin } from '../../services/timing';
-import { installationOf } from '../../services/mcp-installations/launch-plan';
 import { StringDecoder } from 'string_decoder';
 import { refusedBeforeWrite } from '../../../shared/chat/runtime';
 import { LogRedactor } from '../../../shared/log-redaction';
@@ -62,7 +61,6 @@ export class ClaudeSdkTransport extends ClaudeTransportBase implements ClaudeTra
   private child: ChildProcess | null = null;
   private processExitObserved = false;
   private pump: Promise<void> | null = null;
-  private installationClosed = false;
 
   constructor(
     opts: ClaudeTransportOptions,
@@ -95,13 +93,10 @@ export class ClaudeSdkTransport extends ClaudeTransportBase implements ClaudeTra
       mcpServers: opts.mcpServers as Options['mcpServers'],
       mcpServersDelivery: 'argv',
       resume: opts.resume,
-      ...(opts.continueLatest === true && !opts.resume && { continue: true }),
       includePartialMessages: opts.includePartialMessages ?? true,
       // Keep Claude Code's own prompt, as the TUI does; omitting it gives an empty prompt.
       systemPrompt: { type: 'preset', preset: 'claude_code', append: opts.appendSystemPrompt },
       allowedTools: opts.allowedTools,
-      disallowedTools: opts.disallowedTools,
-      ...(opts.persistSession === false && { persistSession: false }),
       canUseTool: async (toolName, input, o) => {
         const requestId = this.chatRequestId();
         // The SDK passes these at run time but leaves them out of its public types.
@@ -134,19 +129,10 @@ export class ClaudeSdkTransport extends ClaudeTransportBase implements ClaudeTra
     this.log('info', 'Starting Claude SDK session', {
       binary: opts.binary, cwd: opts.cwd, permissionMode: opts.permissionMode, resume: opts.resume,
     });
-    const installation = installationOf(opts);
-    const query = installation ? installation.open(sdk, this.input, options) : sdk.query({ prompt: this.input, options });
+    const query = sdk.query({ prompt: this.input, options });
     this.query = query;
     this.pump = this.drain(query);
-    let init: Awaited<ReturnType<Query['initializationResult']>>;
-    try {
-      init = await untilStartAborted(this.initialized(query), opts.signal, () => this.abandonStartup(query));
-      installation?.check();
-    } catch (error) {
-      if (!installation) throw error;
-      if (!this.installationClosed) this.abandonStartup(query);
-      throw new Error('MCP installation unavailable for this launch');
-    }
+    const init = await untilStartAborted(this.initialized(query), opts.signal, () => this.abandonStartup(query));
     this.pushEvent(initializedFromWire(init as unknown as Record<string, unknown>));
   }
 
@@ -169,9 +155,7 @@ export class ClaudeSdkTransport extends ClaudeTransportBase implements ClaudeTra
    * tree directly first.
    */
   private abandonStartup(query: Query): void {
-    this.closeInstallation();
     if (this.child) void stopStructuredChild(this.child, { endStdin: false });
-    if (installationOf(this.opts)) return;
     try {
       query.close();
     } catch (err) {
@@ -180,37 +164,18 @@ export class ClaudeSdkTransport extends ClaudeTransportBase implements ClaudeTra
     }
   }
 
-  private closeInstallation(): void {
-    const plan = installationOf(this.opts);
-    if (!plan || this.installationClosed) return;
-    this.installationClosed = true;
-    try { plan.close(); } finally {
-      try { this.query?.close(); } catch {
-        // telemetry-exempt: retired session, suppress provider diagnostics.
-      }
-    }
-  }
-
   private async drain(query: Query): Promise<void> {
     let reason: string | undefined;
     try {
-      const installation = installationOf(this.opts);
       for await (const msg of query) {
-        try { installation?.check(); } catch {
-          // telemetry-exempt: retire before iterator cleanup can suspend.
-          this.closeInstallation();
-          return;
-        }
         this.pushWire(msg as unknown as ClaudeWireMessage);
       }
     } catch (err) {
-      // telemetry-exempt: installation-backed runs suppress stream-failure diagnostics; other runs log and emit a fatal error event below.
-      if (installationOf(this.opts)) return;
+      // telemetry-exempt: logged and pushed as a fatal error event below.
       reason = err instanceof Error ? err.message : String(err);
       this.log('error', 'Claude SDK stream failed', { error: reason });
       this.pushEvent({ kind: 'error', message: reason, fatal: true });
     } finally {
-      this.closeInstallation();
       const status = await this.childExit();
       this.end(status.code, status.signal, reason);
     }
@@ -233,7 +198,6 @@ export class ClaudeSdkTransport extends ClaudeTransportBase implements ClaudeTra
     }
     const wire = toWireUserMessage(input, this.sessionId) as unknown as SDKUserMessage;
     onBeforeWrite?.();
-    installationOf(this.opts)?.check();
     this.input.push(wire);
   }
 
@@ -285,7 +249,6 @@ export class ClaudeSdkTransport extends ClaudeTransportBase implements ClaudeTra
   }
 
   async close(): Promise<void> {
-    this.closeInstallation();
     try {
       if (!this.query) return;
       this.input.finish();
@@ -296,7 +259,7 @@ export class ClaudeSdkTransport extends ClaudeTransportBase implements ClaudeTra
         this.log('warn', 'Claude did not exit after stdin closed; closing query');
         // query.close() kills only its direct child, which on Windows is a .cmd shim's cmd.exe.
         const stopped = child && stopStructuredChild(child, { endStdin: false });
-        if (!this.installationClosed) this.query.close();
+        this.query.close();
         if (stopped && !await stopped) {
           this.log('error', 'Claude is still running after a forced kill', { pid: child?.pid });
         }

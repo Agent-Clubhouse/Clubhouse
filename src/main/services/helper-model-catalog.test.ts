@@ -39,36 +39,44 @@ describe('model catalog notices', () => {
   it.each(['default', 'best', 'opus', 'sonnet', 'haiku', 'fable', 'opusplan'].flatMap((alias) => [
     alias, `${alias}[1m]`, alias.toUpperCase(),
   ]))('keeps the supported Claude alias %s unknown unless its cached entry resolves canonically', async (alias) => {
-    const { peekHelperCalibrationModel: peek } = await import('./helper-model-catalog');
+    const { peekHelperRoutingModel: peek } = await import('./helper-model-catalog');
     const claude = { ...provider, id: 'claude-code' as const };
+    const wall = vi.spyOn(Date, 'now').mockReturnValue(100);
     await observe(claude, catalog([alias], 100));
     expect(peek(claude.id, alias, 100)).toEqual({ reason: 'unresolved_model' });
+    wall.mockReturnValue(101);
     await observe(claude, catalog([], 101, { models: [{ id: alias, label: alias, resolvedId: 'claude-opus-5-5' }] }));
     expect(peek(claude.id, alias, 101)).toEqual({ model: 'claude-opus-5-5', reason: 'cached_catalog' });
+    wall.mockReturnValue(102);
     await observe(claude, catalog([], 102, { models: [{ id: alias, label: alias, resolvedId: 'fable[1m]' }] }));
     expect(peek(claude.id, alias, 102)).toEqual({ reason: 'unresolved_model' });
   });
 
   it('peeks existing fresh canonical evidence only, with explicit missing, fallback, stale and alias provenance', async () => {
-    const { peekHelperCalibrationModel: peek, HELPER_CALIBRATION_CATALOG_MAX_AGE_MS: maxAge } = await import('./helper-model-catalog');
+    const { peekHelperRoutingModel: peek, HELPER_ROUTING_CATALOG_MAX_AGE_MS: maxAge } = await import('./helper-model-catalog');
+    const wall = vi.spyOn(Date, 'now');
+    const observeAt = (at: number, ids: string[], extra: Partial<ModelList> = {}) => {
+      wall.mockReturnValue(at);
+      return observe(provider, catalog(ids, at, extra));
+    };
     expect(peek(provider.id, 'gpt-6.1-sol', 100)).toEqual({ reason: 'missing_catalog' });
-    await observe(provider, catalog(['gpt-6.1-sol'], 100));
+    await observeAt(100, ['gpt-6.1-sol']);
     expect(peek(provider.id, 'gpt-6.1-sol', 100)).toEqual({ model: 'gpt-6.1-sol', reason: 'cached_catalog' });
-    expect(peek(provider.id, 'gpt-6.1-sol', 99)).toEqual({ reason: 'stale_catalog' });
     expect(peek(provider.id, 'gpt-6.1-sol', 101 + maxAge)).toEqual({ reason: 'stale_catalog' });
     expect(peek(provider.id, 'unlisted', 100)).toEqual({ reason: 'unresolved_model' });
-    await observe(provider, catalog(['gpt-6.1-sol'], 101, { source: 'fallback' }));
+    await observeAt(101, ['gpt-6.1-sol'], { source: 'fallback' });
     expect(peek(provider.id, 'gpt-6.1-sol', 101)).toEqual({ reason: 'fallback_catalog' });
-    await observe(provider, catalog(['opus'], 102));
+    await observeAt(102, ['opus']);
     expect(peek(provider.id, 'opus', 102)).toEqual({ reason: 'unresolved_model' });
-    await observe(provider, catalog([], 103, { models: [{ id: 'opus', resolvedId: 'claude-opus-5-5', label: 'Opus' }] }));
+    await observeAt(103, [], { models: [{ id: 'opus', resolvedId: 'claude-opus-5-5', label: 'Opus' }] });
     expect(peek(provider.id, 'opus', 103)).toEqual({ model: 'claude-opus-5-5', reason: 'cached_catalog' });
+    wall.mockReturnValue(104);
     await observe(provider, catalog(['gpt-6.1-sol'], 102));
     expect(peek(provider.id, 'gpt-6.1-sol', 104)).toEqual({ reason: 'stale_catalog' });
   });
 
   it('keeps routing model identity valid across backward clock jumps while preserving stale, future and out-of-order rejection (#5763)', async () => {
-    const { peekHelperRoutingModel: peekRouting, HELPER_CALIBRATION_CATALOG_MAX_AGE_MS: maxAge } = await import('./helper-model-catalog');
+    const { peekHelperRoutingModel: peekRouting, HELPER_ROUTING_CATALOG_MAX_AGE_MS: maxAge } = await import('./helper-model-catalog');
     const agy = { ...provider, id: 'antigravity-cli' as const };
     let wall = 10_000_000;
     let mono = 1_000;

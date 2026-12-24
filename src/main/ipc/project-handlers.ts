@@ -196,10 +196,12 @@ export function registerProjectHandlers(): void {
   });
 
   handle(IPC.PROJECT.READ_WRAPPER_CATALOG_SNAPSHOT, [stringArg()], async (projectPath) => {
+    await assertAllowedPath(projectPath);
     return loggingFailure('Failed to read wrapper catalog snapshot', projectPath, () => readWrapperCatalogSnapshot(projectPath)).catch((): undefined => undefined);
   });
 
   handle(IPC.PROJECT.WRITE_WRAPPER_CATALOG_SNAPSHOT, [stringArg(), objectArg({ optional: true })], async (projectPath, snapshot: unknown) => {
+    await assertAllowedPath(projectPath);
     await loggingFailure('Failed to write wrapper catalog snapshot', projectPath, () => writeWrapperCatalogSnapshot(projectPath, (snapshot as any) || undefined));
   });
   registerHandoffArtifactHandlers();

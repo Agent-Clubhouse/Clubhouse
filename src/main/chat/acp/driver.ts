@@ -715,14 +715,6 @@ class AcpDriverSession implements ChatDriverSession {
     pending.resolve({ action: 'accept', content });
   }
 
-  /** ACP's decline carries no reason. As for an answer, the runtime writes the resolution. */
-  async declineQuestion(requestId: string): Promise<void> {
-    const pending = this.questions.get(requestId);
-    if (!pending) throw new Error(`No open question ${requestId}`);
-    this.questions.delete(requestId);
-    pending.resolve({ action: 'decline' });
-  }
-
   async setLevel(level: PermissionLevel): Promise<void> {
     this.assertModelReady();
     if (!this.spec.levels) throw new Error(`This ACP agent has no live permission levels (asked for ${level})`);

@@ -187,6 +187,9 @@ exports[`entire registered Clubhouse MCP schema inventory (#4537) > checks every
   "global:list_remote_requests": [
     "$.properties: empty object",
   ],
+  "global:list_scribes": [
+    "$.properties: empty object",
+  ],
   "global:list_settings": [
     "$.schema_version.enum: needs nonempty strings",
   ],
@@ -318,6 +321,9 @@ exports[`entire registered Clubhouse MCP schema inventory (#4537) > checks every
   "global:start_adding_device": [
     "$.properties: empty object",
   ],
+  "global:start_scribe": [
+    "$.wakeMinutes.enum: needs nonempty strings",
+  ],
   "global:subscribe": [
     "$.afterLocalTime.pattern: unsupported keyword",
   ],
@@ -338,6 +344,9 @@ exports[`entire registered Clubhouse MCP schema inventory (#4537) > checks every
   "global:update_group_project": [
     "$.additionalProperties: unsupported keyword",
   ],
+  "global:update_scribe": [
+    "$.wakeMinutes.enum: needs nonempty strings",
+  ],
   "global:update_telemetry_export": [
     "$.additionalProperties: unsupported keyword",
     "$.headers.items.additionalProperties: unsupported keyword",
@@ -347,10 +356,6 @@ exports[`entire registered Clubhouse MCP schema inventory (#4537) > checks every
   ],
   "global:voice_call_context": [
     "$.additionalProperties: unsupported keyword",
-  ],
-  "global:voice_offer_floor": [
-    "$.additionalProperties: unsupported keyword",
-    "$.properties: empty object",
   ],
   "group-project:list_members": [
     "$.properties: empty object",

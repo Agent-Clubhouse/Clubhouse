@@ -9,12 +9,15 @@ import {
   SessionConfigRefusalError,
   filterSessionConfigSide,
   filterSessionConfigSideOrThrow,
+  isEmptySessionConfigSkeleton,
   isSessionConfigPath,
   reconcileSessionConfigDiffOrThrow,
 } from './clubhouse-session-config';
 import {
   CONFLICT_CODES,
   assertRegularTreeEntry,
+  indexMarkOptions,
+  isGoneFromWorktree,
   parseStatusZ,
   parseTreeEntry,
   readSessionConfigDiskFile,
@@ -51,6 +54,8 @@ export interface SavedBeforeDelete {
   committed: boolean;
   /** The branch was pushed; false only when there is no remote to push to. */
   pushed: boolean;
+  /** Config files without entries of the user's on disk, so the user's version in git was kept. */
+  kept?: string[];
 }
 
 /** Runs git, with `input` on its stdin if there is any. */
@@ -105,6 +110,61 @@ const sessionGit = (wt: string): SessionConfigGit => ({
   hasCommit: (ref) => hasCommit(wt, ref),
 });
 
+async function readWorktreeStagedSessionFile(wt: string, entry: { mode: string; oid: string }, rel: string): Promise<{ mode: string; raw: Buffer }> {
+  if (entry.mode !== '100644' && entry.mode !== '100755') {
+    throw new SessionConfigRefusalError('session_config_unsupported_mode', rel);
+  }
+  const sizeText = (await execGitFileAsync(['cat-file', '-s', entry.oid], wt)).trim();
+  if (!/^\d+$/.test(sizeText) || Number(sizeText) > MAX_SESSION_CONFIG_BYTES) {
+    throw new SessionConfigRefusalError('session_config_too_large', rel);
+  }
+  return { mode: entry.mode, raw: await readBlobAsync(entry.oid, wt) };
+}
+
+/** Whether a config file has nothing of the user's: only generated entries, or none, as when Clubhouse took its own out. */
+function hasNoOwnEntries(rel: string, raw: Buffer): boolean {
+  const side = filterSessionConfigSideOrThrow(rel, raw);
+  return side.kind === 'omit' || (side.kind === 'unchanged' && isEmptySessionConfigSkeleton(rel, side.content));
+}
+
+/**
+ * Refuses when a marked file has content of the person's own on disk that the
+ * index doesn't: git reports no change, so the delete would take it along.
+ * Committing it isn't an option either, as the mark may be there to keep it local.
+ */
+async function assertNoUnreportedEdit(wt: string, entry: { mode: string; oid: string }, rel: string, mark: string): Promise<void> {
+  const disk = await readSessionConfigDiskFile(wt, rel);
+  if (!disk) return;
+  const { original, modified, changed } = reconcileSessionConfigDiffOrThrow(rel, (await readWorktreeStagedSessionFile(wt, entry, rel)).raw, disk.raw);
+  if (!changed || hasNoOwnEntries(rel, disk.raw)) return;
+  // Git may keep other line endings on disk than in the index, so compare what it would store.
+  const stored = (content: string) => runGit(['hash-object', '--stdin', '--path', rel], wt, { input: content });
+  let same: boolean;
+  try {
+    same = await stored(original) === await stored(modified);
+  } catch {
+    throw new SessionConfigRefusalError('session_config_git_read_failed', rel);
+  }
+  if (!same) throw new SessionConfigRefusalError(mark === '--skip-worktree' ? 'session_config_skip_worktree_edit' : 'session_config_assume_unchanged_edit', rel);
+}
+
+/**
+ * Refuses when a file git reports deleted still shows generated entries through
+ * a linked folder in the worktree: `git add` would save them under the name they
+ * have there. Behind a link that leads outside, git adds only the link.
+ */
+async function assertNoGeneratedCopyBehindLink(wt: string, rel: string): Promise<void> {
+  let copy: { raw: Buffer } | null;
+  try {
+    copy = await readSessionConfigDiskFile(wt, rel);
+  } catch (err) {
+    if (err instanceof SessionConfigRefusalError && err.reason === 'session_config_outside_worktree') return;
+    throw err;
+  }
+  const { kind } = filterSessionConfigSideOrThrow(rel, copy?.raw ?? null);
+  if (kind === 'omit' || kind === 'replace') throw new SessionConfigRefusalError('session_config_renamed', rel);
+}
+
 type SaveSessionConfigOp =
   | { kind: 'remove'; path: string }
   | { kind: 'restore-head'; path: string; mode: string; oid: string }
@@ -116,25 +176,33 @@ type SaveSessionConfigOp =
  * Fails closed (`SessionConfigRefusalError`) on any malformed, over-bound,
  * binary, symlinked, conflicted, or unclassifiable session config file.
  */
-export async function planWorktreeSessionConfigSave(wt: string): Promise<{ ops: SaveSessionConfigOp[] }> {
-  const [statusRaw, stagedListRaw] = await Promise.all([
+export async function planWorktreeSessionConfigSave(wt: string): Promise<{ ops: SaveSessionConfigOp[]; kept: string[] }> {
+  const [statusRaw, stagedListRaw, markedListRaw] = await Promise.all([
     execGitFileAsync(['status', '--porcelain', '-z', '--untracked-files=all', '--ignore-submodules=none'], wt, SAVE_MAX_BUFFER),
     execGitFileAsync(['ls-files', '--stage', '-z', '--', ...SESSION_CONFIG_LIST_SPECS], wt, SAVE_MAX_BUFFER),
+    execGitFileAsync(['ls-files', '-v', '-z', '--', ...SESSION_CONFIG_LIST_SPECS], wt, SAVE_MAX_BUFFER),
   ]);
 
   const git = sessionGit(wt);
   const statusEntries = parseStatusZ(statusRaw);
   const candidatePaths = new Set<string>();
   const statusByPath = new Map<string, StatusZEntry>();
+  const renamedAway = new Set<string>();
 
   for (const entry of statusEntries) {
     statusByPath.set(entry.path, entry);
     if (isSessionConfigPath(entry.path)) candidatePaths.add(entry.path);
     if (entry.origPath && isSessionConfigPath(entry.origPath)) {
       candidatePaths.add(entry.origPath);
+      if (entry.y === 'R') renamedAway.add(entry.origPath);
       if (!isSessionConfigPath(entry.path)) {
         // Guard against renaming a session config file to a non-session-config name.
-        const destDisk = await readSessionConfigDiskFile(wt, entry.path);
+        let destDisk = isGoneFromWorktree(entry.x, entry.y) ? null : await readSessionConfigDiskFile(wt, entry.path);
+        if (destDisk === null && entry.y === ' ') {
+          // Left out of the worktree, so what would be committed is what the index has.
+          const [destStaged] = await readSessionConfigIndexEntries(git, entry.path);
+          if (destStaged) destDisk = await readWorktreeStagedSessionFile(wt, destStaged, entry.path);
+        }
         const destChecked = filterSessionConfigSideOrThrow(entry.origPath, destDisk?.raw ?? null, entry.path);
         if (destChecked.kind === 'omit' || destChecked.kind === 'replace') {
           throw new SessionConfigRefusalError('session_config_renamed', entry.path);
@@ -148,7 +216,10 @@ export async function planWorktreeSessionConfigSave(wt: string): Promise<{ ops: 
     if (match && isSessionConfigPath(match[4])) candidatePaths.add(match[4]);
   }
 
+  const markByPath = new Map(markedListRaw.split('\0').filter(Boolean).map((row) => [row.slice(2), indexMarkOptions(row)[0]]));
+
   const ops: SaveSessionConfigOp[] = [];
+  const kept: string[] = [];
   for (const rel of candidatePaths) {
     const statusRow = statusByPath.get(rel);
     if (statusRow && isConflicted(statusRow)) {
@@ -163,22 +234,46 @@ export async function planWorktreeSessionConfigSave(wt: string): Promise<{ ops: 
     const headEntry = await readSessionConfigTreeBlob(git, 'HEAD', rel);
     filterSessionConfigSideOrThrow(rel, headEntry?.raw ?? null);
 
-    if (stagedEntries.length === 1 && stagedEntries[0].oid !== headEntry?.oid) {
-      if (stagedEntries[0].mode !== '100644' && stagedEntries[0].mode !== '100755') {
-        throw new SessionConfigRefusalError('session_config_unsupported_mode', rel);
-      }
-      const sizeText = (await execGitFileAsync(['cat-file', '-s', stagedEntries[0].oid], wt)).trim();
-      if (!/^\d+$/.test(sizeText) || Number(sizeText) > MAX_SESSION_CONFIG_BYTES) {
-        throw new SessionConfigRefusalError('session_config_too_large', rel);
-      }
-      filterSessionConfigSideOrThrow(rel, await git.blob(stagedEntries[0].oid));
+    // `git add --intent-to-add` stages a name without content.
+    const nameOnly = statusRow?.y === 'A';
+    let staged: { mode: string; raw: Buffer } | null = null;
+    if (stagedEntries.length === 1 && !nameOnly && stagedEntries[0].oid !== headEntry?.oid) {
+      const stagedFile = await readWorktreeStagedSessionFile(wt, stagedEntries[0], rel);
+      if (filterSessionConfigSideOrThrow(rel, stagedFile.raw).kind !== 'unchanged') staged = stagedFile;
     }
 
-    const disk = await readSessionConfigDiskFile(wt, rel);
+    // Git's status decides what the worktree changed, never the disk alone: a sparse checkout or
+    // skip-worktree leaves files out, or their edits unreported. Then only generated entries
+    // that are already staged need to come out.
+    const worktreeStatus = statusRow?.y ?? (renamedAway.has(rel) ? 'D' : ' ');
+    const mark = markByPath.get(rel);
+    if (worktreeStatus === ' ' && mark && stagedEntries.length === 1) await assertNoUnreportedEdit(wt, stagedEntries[0], rel, mark);
+    if (worktreeStatus === ' ' && !staged) continue;
+    const gone = isGoneFromWorktree(statusRow?.x ?? ' ', worktreeStatus);
+    if (gone) await assertNoGeneratedCopyBehindLink(wt, rel);
+    let disk = gone || worktreeStatus === ' ' ? null : await readSessionConfigDiskFile(wt, rel);
+    // Not on disk without a reported deletion: what would be committed is what the index has.
+    if (disk === null && !gone) disk = staged;
+    // Clubhouse can write its file over the user's, so one without entries of theirs doesn't say they were removed. Save what git has.
+    if (disk && stagedEntries.length === 1 && !nameOnly && hasNoOwnEntries(rel, disk.raw)) {
+      const indexFile = await readWorktreeStagedSessionFile(wt, stagedEntries[0], rel);
+      const { kind } = filterSessionConfigSideOrThrow(rel, indexFile.raw);
+      if (!hasNoOwnEntries(rel, indexFile.raw)) {
+        kept.push(rel);
+        if (kind === 'unchanged') continue;
+        disk = indexFile;
+      } else if (kind === 'unchanged') {
+        // Staged without any entries: that is what the user chose.
+        if (filterSessionConfigSideOrThrow(rel, disk.raw).kind === 'omit') continue;
+      } else if (headEntry && !hasNoOwnEntries(rel, headEntry.raw)) {
+        disk = indexFile;
+      }
+    }
     const reconciled = reconcileSessionConfigDiffOrThrow(rel, headEntry?.raw ?? null, disk?.raw ?? null);
 
     if (disk === null || (!reconciled.changed && headEntry === null)) {
-      if (headEntry !== null || stagedEntries.length > 0) ops.push({ kind: 'remove', path: rel });
+      // Still null without a reported deletion: the file went after git looked, and what is staged is all the user's own.
+      if (stagedEntries.length > 0 && (disk !== null || gone)) ops.push({ kind: 'remove', path: rel });
       continue;
     }
 
@@ -190,7 +285,12 @@ export async function planWorktreeSessionConfigSave(wt: string): Promise<{ ops: 
     }
 
     if (!reconciled.afterPresent) {
-      ops.push({ kind: 'remove', path: rel });
+      if (stagedEntries.length === 0 || nameOnly) {
+        ops.push({ kind: 'remove', path: rel });
+      } else {
+        ops.push({ kind: 'restore-head', path: rel, mode: headEntry.mode, oid: headEntry.oid });
+        kept.push(rel);
+      }
       continue;
     }
 
@@ -198,7 +298,7 @@ export async function planWorktreeSessionConfigSave(wt: string): Promise<{ ops: 
     ops.push({ kind: 'stage-sanitized', path: rel, mode, content: reconciled.modified });
   }
 
-  return { ops };
+  return { ops, kept };
 }
 
 /**
@@ -271,6 +371,41 @@ export async function assertNoUnpushedSessionConfigCommits(
   }
 }
 
+/** Whether git reads `branch` as one source to push: not an option, a src:dst refspec or a pattern. */
+function isPushableBranchName(branch: string | undefined): branch is string {
+  return Boolean(branch) && !branch.startsWith('-') && !/[:*]/.test(branch);
+}
+
+/** The commit `git push origin <branch>` would send, or null when git has nothing by that name and the push itself will say so. */
+async function commitToPush(wt: string, branch: string): Promise<string | null> {
+  // A leading + asks for a forced push of the name after it.
+  const name = branch.replace(/^\+/, '');
+  if (!name || name.startsWith('-')) return null;
+  for (const ref of [`refs/heads/${name}`, name]) {
+    try {
+      const oid = (await execGitFileAsync(['rev-parse', '--verify', '--quiet', `${ref}^{commit}`], wt)).trim();
+      if (/^[0-9a-f]{40,64}$/i.test(oid)) return oid;
+    } catch (err) {
+      // telemetry-exempt: git exits with a status when the name is missing; without one it never answered.
+      if (typeof (err as { code?: unknown } | null)?.code !== 'number') throw new SessionConfigRefusalError('session_config_git_read_failed');
+    }
+  }
+  return null;
+}
+
+/** Checks the commits the push would send when the worktree is on another branch, or on none. HEAD's own are checked separately. */
+async function assertPushedBranchSessionConfig(wt: string, branch: string): Promise<void> {
+  const tip = await commitToPush(wt, branch);
+  if (!tip || tip === await commitToPush(wt, 'HEAD')) return;
+  try {
+    await assertNoUnpushedSessionConfigCommits(wt, tip);
+  } catch (err) {
+    // The file may not be in the worktree at all, so say where it is.
+    if (err instanceof SessionConfigRefusalError) err.message = `On the branch ${branch}: ${err.message}`;
+    throw err;
+  }
+}
+
 /**
  * Commits everything in the worktree and pushes it, before a delete that
  * removes the worktree (#4348). Throws, leaving the worktree alone, unless the
@@ -303,17 +438,22 @@ export async function saveWorktreeBeforeDelete(
   const plan = await planWorktreeSessionConfigSave(wt);
   if (hasRemote) {
     await assertNoUnpushedSessionConfigCommits(wt, 'HEAD');
+    if (isPushableBranchName(branch)) await assertPushedBranchSessionConfig(wt, branch);
   }
 
   await stage(['add', '-A', '--', '.', ...SESSION_CONFIG_EXCLUDE_SPECS], stageFailure);
+  const stageLiteral = (args: string[]) => explained(stageFailure, () => execGitLiteralAsync(args, wt));
   for (const op of plan.ops) {
     if (op.kind === 'remove') {
-      await explained(stageFailure, () => execGitLiteralAsync(['update-index', '--force-remove', '--', op.path], wt));
+      await stageLiteral(['update-index', '--force-remove', '--', op.path]);
     } else {
       const oid = op.kind === 'restore-head'
         ? op.oid
         : (await explained(stageFailure, () => runGit(['hash-object', '-w', '--stdin'], wt, { input: op.content }))).trim();
-      await stage(['update-index', '--add', '--cacheinfo', `${op.mode},${oid},${op.path}`], stageFailure);
+      // A new entry loses its marks, and a file left out of the worktree would then look deleted.
+      const marks = indexMarkOptions(await stageLiteral(['ls-files', '-v', '-z', '--', op.path]));
+      await stageLiteral(['update-index', '--add', '--cacheinfo', `${op.mode},${oid},${op.path}`]);
+      for (const mark of marks) await stageLiteral(['update-index', mark, '--', op.path]);
     }
   }
 
@@ -353,7 +493,9 @@ export async function saveWorktreeBeforeDelete(
         continue;
       }
       const newHead = await readSessionConfigTreeBlob(sessionGit(wt), 'HEAD', entry.path);
-      const newDisk = await readSessionConfigDiskFile(wt, entry.path);
+      const newDisk = isGoneFromWorktree(entry.x, entry.y) ? null : await readSessionConfigDiskFile(wt, entry.path);
+      // Nothing of the user's is on disk, and their version was kept.
+      if (newDisk && plan.kept.includes(entry.path) && hasNoOwnEntries(entry.path, newDisk.raw)) continue;
       if (reconcileSessionConfigDiffOrThrow(entry.path, newHead?.raw ?? null, newDisk?.raw ?? null).changed) {
         uncommittedCount++;
       }
@@ -363,10 +505,11 @@ export async function saveWorktreeBeforeDelete(
     }
   }
 
-  if (!hasRemote) return { committed, pushed: false };
+  const kept = plan.kept.length > 0 ? { kept: plan.kept } : {};
+  if (!hasRemote) return { committed, pushed: false, ...kept };
   // A branch read back from agents.json predates strict names; never let
-  // one be read as an option or a src:dst refspec.
-  if (!branch || branch.startsWith('-') || branch.includes(':')) {
+  // one be read as an option, a src:dst refspec or a pattern.
+  if (!isPushableBranchName(branch)) {
     throw new Error(`The work is committed locally, but ${branch ? `the branch name "${branch}"` : 'the agent has no branch name that'} can't be pushed`);
   }
   try {
@@ -382,11 +525,16 @@ export async function saveWorktreeBeforeDelete(
     });
     throw new Error(`${committed ? `Committed to ${branch} locally, but the push failed` : `Pushing ${branch} failed`}: ${gitFailureText(pushErr)}`);
   }
-  return { committed, pushed: true };
+  return { committed, pushed: true, ...kept };
 }
 
 /** "Committed, pushed, and deleted" and its variants for what actually happened. */
 export function savedDeleteMessage(saved: SavedBeforeDelete, cleanupBranch?: string): string {
+  const kept = saved.kept?.length ? `. Kept your version of ${saved.kept.join(', ')} from git` : '';
+  return `${savedOutcome(saved, cleanupBranch)}${kept}`;
+}
+
+function savedOutcome(saved: SavedBeforeDelete, cleanupBranch?: string): string {
   if (cleanupBranch) {
     if (!saved.committed) return `Nothing new to commit; ${cleanupBranch} kept${saved.pushed ? ' and pushed' : ''}, agent deleted`;
     return `Saved to ${cleanupBranch}${saved.pushed ? '' : ' locally (no remote to push to)'} and deleted`;

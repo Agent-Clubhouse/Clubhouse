@@ -36,11 +36,6 @@ const actionsHostFixture = vi.hoisted(() => ({ catalog: vi.fn(), admission: vi.f
 vi.mock('../annex-actions-host', () => ({ annexActions: actionsHostFixture }));
 const helperSettingsHostFixture = vi.hoisted(() => ({ read: vi.fn(), admission: vi.fn(), submit: vi.fn(), status: vi.fn() }));
 vi.mock('../annex-helper-settings-host', () => ({ annexHelperSettings: helperSettingsHostFixture }));
-const deletePatchHostFixture = vi.hoisted(() => ({ read: vi.fn(), assertAvailable: vi.fn() }));
-vi.mock('../delete-patch-artifact-host', () => ({ hostDeletePatchArtifacts: () => deletePatchHostFixture }));
-const deletePatchCommandFixture = vi.hoisted(() => ({ prepare: vi.fn(), status: vi.fn(), submit: vi.fn(), enabled: false }));
-vi.mock('../delete-patch-command-host', () => ({ hostDeletePatchCommands: vi.fn(() => deletePatchCommandFixture) }));
-vi.mock('../delete-patch-receipt', async original => ({ ...await original<typeof import('../delete-patch-receipt')>(), deletePatchExecutorEnabled: () => deletePatchCommandFixture.enabled }));
 const terminalDropHostFixture = vi.hoisted(() => ({
   operations: { begin: vi.fn(), chunk: vi.fn(), commit: vi.fn(), status: vi.fn(), abandon: vi.fn(async () => {}) }, startExisting: vi.fn(async () => {}), dispose: vi.fn(),
 }));
@@ -138,6 +133,7 @@ vi.mock('../annex-network-membership', () => ({
   pairingForJoiner: vi.fn((_fp: string, offered?: { id: string; joinedAt: string }) => offered ?? { id: '6f1c2a3e-0000-4000-8000-00000000a001', joinedAt: '2026-11-08T10:00:00.000Z' }),
   ensureOwnPairing: vi.fn(() => ({ id: '6f1c2a3e-0000-4000-8000-00000000aaaa', joinedAt: '2026-11-01T09:00:00.000Z' })),
   adoptOwnPairing: vi.fn(),
+  refusesNewMember: vi.fn(() => false),
   noteLocalRemoval: vi.fn(),
   renameMember: vi.fn(() => true),
   currentView: vi.fn(() => ({ members: [], removals: [] })),
@@ -208,10 +204,6 @@ vi.mock('../agent-config', () => {
   restoreFromBackup: vi.fn().mockResolvedValue({ restoredCount: 0, agents: [] }),
   updateSessionName: vi.fn().mockResolvedValue(undefined),
 };
-});
-vi.mock('../disposed-helper-cleanup', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../disposed-helper-cleanup')>();
-  return { ...actual, removeDisposedHelpersOf: vi.fn(async () => 0) };
 });
 vi.mock('../helper-index', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../helper-index')>();
@@ -496,8 +488,6 @@ export {
   launchCatalogFixture,
   actionsHostFixture,
   helperSettingsHostFixture,
-  deletePatchHostFixture,
-  deletePatchCommandFixture,
   terminalDropHostFixture,
   humanArtifactFixture,
   snapshotLinks,

@@ -3,13 +3,11 @@ import { AGENT_INSTRUCTIONS } from '../../shared/remote-agent-instructions';
 import { AGENT_PERMISSIONS } from '../../shared/remote-agent-permissions';
 import { AGENT_PROVIDER_MCP } from '../../shared/remote-agent-provider-mcp';
 import { AGENT_PROVIDER_SKILLS } from '../../shared/remote-agent-provider-skills';
-import { bindOperationIpc } from '../../shared/annex-operation-binding';
-import { isRemoteHookRequest, type RemoteHookRequest } from '../../shared/remote-managed-hooks';
 import { isLocalManagedMcpChange } from '../../shared/remote-managed-mcps';
 import { isLocalManagedSkillChange } from '../../shared/remote-managed-payloads';
 import { isManagedPartTarget, isManagedPartChange } from '../../shared/remote-managed-parts';
 import { isTemplateTarget, isTemplateChange } from '../../shared/remote-managed-templates';
-import { isManagedSetupTarget, isManagedSetupChange, type ManagedSetupTarget } from '../../shared/remote-managed-setup';
+import { isManagedSetupTarget, isManagedSetupChange } from '../../shared/remote-managed-setup';
 import { humanRoleWindow, humanWindowScopes } from '../services/human-role-window';
 import { isAgentLaunchCatalogTarget } from '../../shared/remote-agent-launch-catalog';
 import { isCheckpointTarget, type CheckpointChange } from '../../shared/remote-checkpoint-operation';
@@ -35,7 +33,6 @@ import { assertDesktopChatAnswer } from '../../shared/desktop-mobile-commands';
 import { stringArg, numberArg, objectArg, arrayArg, booleanArg, nullableArg, digestSinceArg, withHostSender } from './validation';
 import { assertHumanWindow, handle, handleNoArgs, handleWithEvent, personOnly } from './handle';
 import { agentFileRules, reviewedOperationHandler, withReadProof } from './reviewed-operation-handler';
-import type { GroupProjectCreateOptions } from '../../shared/group-project-types';
 import { parseHostAvailabilityTarget, parseHostAvailabilityChange } from '../../shared/host-availability';
 import { withSettingsSurface } from '../services/settings-audit';
 import type { RemoteActionIntent } from '../../shared/remote-actions';
@@ -83,7 +80,6 @@ const person = {
   grants: personOnly('agent_grants_human_window_required'),
   app: personOnly('app_parity_human_window_required'),
   projects: personOnly('project_parity_human_window_required'),
-  groups: personOnly('group_parity_human_window_required'),
 };
 
 /**
@@ -220,7 +216,6 @@ export function registerAnnexClientHandlers(): void {
   });
 
   // Chat across desktops (#2390): a satellite's chat agents through its phone routes and commands
-  handle(IPC.ANNEX_CLIENT.AGENT_SETTINGS, [host, id], annexClient.requestAgentSettings);
   handle(IPC.ANNEX_CLIENT.DISPATCHER_DETAILS,
     [id, objectArg({ optional: true }), stringArg({ maxLength: 2048, optional: true })],
     (machine, query, expectedAgentId) => query === undefined ? annexClient.requestDispatcherDetails(machine)
@@ -554,15 +549,6 @@ export function registerAnnexClientHandlers(): void {
       return annexClient.requestProjectReset(satelliteId, projectId, confirmName);
     });
 
-  person.projects(IPC.ANNEX_CLIENT.PROJECT_IMPORT_RETIRE_REVIEW,
-    [host, stringArg({ maxLength: 200 }), stringArg({ maxLength: 200 }), stringArg({ maxLength: 4096 })],
-    annexClient.requestProjectImportRetireReview);
-
-  person.projects(IPC.ANNEX_CLIENT.PROJECT_IMPORT_RETIRE, [host, stringArg({ maxLength: 200 })], (satelliteId, reviewId) => {
-    if (!reviewId) throw new Error('project_import_retire_review_id_required');
-    return annexClient.requestProjectImportRetire(satelliteId, reviewId);
-  });
-
   handle(IPC.ANNEX_CLIENT.AGENT_REORDER,
     [host, stringArg(), arrayArg(stringArg())],
     (satelliteId, projectId, orderedIds) => requestRemoteReorder(satelliteId, projectId, orderedIds, annexClient.sendToSatellite));
@@ -608,53 +594,7 @@ export function registerAnnexClientHandlers(): void {
       if (mode !== 'allow' && mode !== 'ask' && mode !== 'off') throw new Error('Mode must be allow, ask or off.');
       return annexClient.requestGroupProjectSetRole(satelliteId, groupProjectId, agentId, role, mode, revision, humanRoleWindow(event));
     });
-  // Group Project parity: membership writes and cross-host creation (#4677)
-  person.groups(IPC.ANNEX_CLIENT.GP_ADD_MEMBER,
-    [host, stringArg({ maxLength: 200 }), stringArg({ maxLength: 300 })],
-    async (satelliteId, groupProjectId, agentId) => (await annexClient.requestGroupParityAddMember(satelliteId, groupProjectId, agentId)).membership);
-  person.groups(IPC.ANNEX_CLIENT.GP_EXCLUDE_MEMBER,
-    [host, stringArg({ maxLength: 200 }), stringArg({ maxLength: 300 })],
-    async (satelliteId, groupProjectId, agentId) => (await annexClient.requestGroupParityExcludeMember(satelliteId, groupProjectId, agentId)).membership);
-  person.groups(IPC.ANNEX_CLIENT.GP_CONFIRM_UNLINKED_MEMBERS,
-    [host, stringArg({ maxLength: 200 }), objectArg<{ confirmLeaving: string[] }>({
-      validate: (v) => {
-        if (Object.keys(v).some((k) => k !== 'confirmLeaving')) {
-          throw new Error('Unexpected fields in confirmUnlinkedMembers options.');
-        }
-        const confirmed = (v as { confirmLeaving?: unknown }).confirmLeaving;
-        if (!Array.isArray(confirmed) || confirmed.some((address) => typeof address !== 'string')) {
-          throw new Error('confirmLeaving must be a list of member addresses.');
-        }
-      },
-    })],
-    async (satelliteId, groupProjectId, options) => (await annexClient.requestGroupParityConfirmUnlinkedMembers(satelliteId, groupProjectId, options.confirmLeaving)).membership);
-  person.groups(IPC.ANNEX_CLIENT.GP_SET_AUTOMATIC_MEMBERSHIP,
-    [host, stringArg({ maxLength: 200 }), objectArg<{ autoJoin: boolean; includeLinkedComputers: boolean }>({
-      validate: (v) => {
-        if (Object.keys(v).some((k) => k !== 'autoJoin' && k !== 'includeLinkedComputers')
-          || typeof v.autoJoin !== 'boolean'
-          || typeof v.includeLinkedComputers !== 'boolean') {
-          throw new Error('Invalid automatic membership options.');
-        }
-      },
-    })],
-    async (satelliteId, groupProjectId, options) => (await annexClient.requestGroupParitySetAutomaticMembership(satelliteId, groupProjectId, options)).membership);
-  person.groups(IPC.ANNEX_CLIENT.GP_CREATE_HOSTS, [host], async (satelliteId) => (await annexClient.requestGroupParityCreateHosts(satelliteId)).hosts);
-  person.groups(IPC.ANNEX_CLIENT.GP_CREATE_ON_HOST, [
-    host,
-    stringArg({ maxLength: 256 }),
-    stringArg({ maxLength: 200 }),
-    objectArg<GroupProjectCreateOptions>({ optional: true }),
-    stringArg({ optional: true, maxLength: 128 }),
-  ], async (satelliteId, host, name, options, retryOf) => {
-    const res = retryOf !== undefined
-      ? await annexClient.requestGroupParityCreateOnHost(satelliteId, host, name, options, retryOf)
-      : options !== undefined
-        ? await annexClient.requestGroupParityCreateOnHost(satelliteId, host, name, options)
-        : await annexClient.requestGroupParityCreateOnHost(satelliteId, host, name);
-    return res.outcome;
-  });
-  bindOperationIpc<Parameters<typeof ipcMain.handle>[1]>('host-availability', (channel, handler) => ipcMain.handle(channel, handler), withHostSender((event, rawTarget: unknown, rawChange?: unknown) =>
+  ipcMain.handle(IPC.ANNEX_CLIENT.HOST_AVAILABILITY, withHostSender((event, rawTarget: unknown, rawChange?: unknown) =>
     whileWindowIsOpen(event as Electron.IpcMainInvokeEvent, 'availability_human_window_required', async (signal, current) => {
       const target = parseHostAvailabilityTarget(rawTarget);
       const change = rawChange === undefined ? undefined : parseHostAvailabilityChange(rawChange);
@@ -665,7 +605,7 @@ export function registerAnnexClientHandlers(): void {
       current();
       if (change) return withSettingsSurface('ui', undefined, () => host.changeHostAvailability(change, current));
       const result = host.hostAvailability.read(); current(); return result;
-    }), IPC.ANNEX_CLIENT.HOST_AVAILABILITY), IPC.ANNEX_CLIENT.HOST_AVAILABILITY);
+    }), IPC.ANNEX_CLIENT.HOST_AVAILABILITY));
 
   ipcMain.handle(IPC.ANNEX_CLIENT.STARTUP_STATUS, withHostSender(async (event, fingerprint: unknown) => {
     if (typeof fingerprint !== 'string' || !fingerprint || fingerprint.length > 256) throw new Error('invalid_startup_target');
@@ -692,10 +632,10 @@ export function registerAnnexClientHandlers(): void {
     if (action === 'read' && isAgentHelperTemplateTarget(raw)) return annexClient.requestAgentHelperTemplate(host, raw);
     if (action === 'admit') return annexClient.admitAgentHelperTemplate(host, parseAgentHelperTemplateChange(raw));
     if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
-      const input = raw as Record<string, unknown>;
-      if (isAgentHelperTemplateTarget(input.target) && Object.keys(input).every(k => ['target', 'operation', 'admission'].includes(k))) {
-        if (action === 'submit' && isAgentHelperTemplateAdmission(input)) return annexClient.submitAgentHelperTemplate(host, input.target, input);
-        if (action === 'status' && typeof input.operation === 'string' && /^[a-f0-9-]{36}$/.test(input.operation) && input.admission === undefined) return annexClient.requestAgentHelperTemplateOutcome(host, input.target, input.operation);
+      const input = raw as Record<string, unknown>, { target } = input;
+      if (isAgentHelperTemplateTarget(target) && Object.keys(input).every(k => ['target', 'operation', 'admission'].includes(k))) {
+        if (action === 'submit' && isAgentHelperTemplateAdmission(input)) return annexClient.submitAgentHelperTemplate(host, target, input);
+        if (action === 'status' && typeof input.operation === 'string' && /^[a-f0-9-]{36}$/.test(input.operation) && input.admission === undefined) return annexClient.requestAgentHelperTemplateOutcome(host, target, input.operation);
       }
     }
     throw new Error('agent_helper_template_invalid');
@@ -815,13 +755,6 @@ export function registerAnnexClientHandlers(): void {
     otherRead: (action, raw, host, document) => action === 'inventory' && isAgentFileTarget(raw) ? annexClient.requestAgentProviderSkillsInventory(host, raw, document) : undefined,
     read: annexClient.requestAgentProviderSkills, review: annexClient.reviewAgentProviderSkills, submit: annexClient.submitAgentProviderSkills, outcome: annexClient.requestAgentProviderSkillsOutcome,
   }));
-  handleWithEvent(IPC.ANNEX_CLIENT.MANAGED_HOOKS,
-    [stringArg({ maxLength: 256 }), objectArg<ManagedSetupTarget>({ validate: isManagedSetupTarget }), objectArg<RemoteHookRequest>({ validate: isRemoteHookRequest })],
-    async (event, host, target, request) => {
-      const document = instructionDocument(event);
-      const result = await annexClient.requestManagedHooks(host, target, request, document);
-      document.current(); return result;
-    });
   ipcMain.handle(IPC.ANNEX_CLIENT.MANAGED_SETUP, reviewedOperationHandler(IPC.ANNEX_CLIENT.MANAGED_SETUP, openDocument, {
     prefix: 'managed_setup', isTarget: isManagedSetupTarget, changeKeys: ['target', 'revision', 'setup', 'readProof'], isChange: withReadProof(isManagedSetupChange),
     read: annexClient.requestManagedSetup, review: annexClient.reviewManagedSetup, submit: annexClient.submitManagedSetup, outcome: annexClient.requestManagedSetupOutcome,

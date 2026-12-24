@@ -12,6 +12,7 @@ import { LogRedactor } from '../../../../shared/log-redaction';
  */
 
 import { listDurable, peekDurableConfigs, getDurableConfig, updateDurableConfig } from '../../agent-config';
+import { isDisposedAgent } from '../../../../shared/agent-helpers';
 import { agentRegistry } from '../../agent-registry';
 import { currentRemoteCaller } from '../../annex-agent-calls';
 import { prepareDirectRemoteWireInput } from '../../remote-turn-provenance';
@@ -63,6 +64,12 @@ export async function findDurableAgentConfig(targetAgentId: string): Promise<Dur
     }
   }
   return null;
+}
+
+/** The same for one agent whose folder is known, such as a helper of the Dispatcher's, which is in no project. */
+export async function durableAgentIn(projectPath: string, agentId: string): Promise<DurableAgentLocation | null> {
+  const found = await getDurableConfig(projectPath, agentId, { forLaunch: true });
+  return found && !isDisposedAgent(found) ? { agentConfig: found, projectPath } : null;
 }
 
 /** Live, or registered and still starting. */

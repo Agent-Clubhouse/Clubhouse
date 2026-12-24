@@ -12,7 +12,7 @@ export interface RemoteConnection {
 }
 
 /** The same recorded target in both directions is one two-way relationship. */
-export const mergeConnectionDirection = (current: 'two-way' | 'to' | 'from' | undefined, next: 'to' | 'from'): 'two-way' | 'to' | 'from' => current && current !== next ? 'two-way' : next;
+const mergeConnectionDirection = (current: 'two-way' | 'to' | 'from' | undefined, next: 'to' | 'from'): 'two-way' | 'to' | 'from' => current && current !== next ? 'two-way' : next;
 
 /** The agent's links with agents on other machines, one row per other agent. */
 export function remoteConnections(grants: readonly SavedDirection[], agentId: string): RemoteConnection[] {

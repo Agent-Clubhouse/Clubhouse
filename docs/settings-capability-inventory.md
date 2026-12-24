@@ -299,12 +299,6 @@ This review lists every component in `HelpersSettingsView.tsx` and
   `/api/v1/helper-settings` operation, which carries the expected value.
 - No MCP tool writes these fields. The template choice is read as a gate on
   helper starts.
-- Deleted helpers without an orchestrator lists deleted helpers whose
-  orchestrator is gone. Remove and Clear all ask first, then remove those
-  records. They are local only. A helper deleted a week ago, or whose
-  orchestrator is deleted, is archived without asking: its record moves from
-  `agents.json` to `.clubhouse/.local/deleted-helpers.jsonl`. Its chat is
-  compressed 30 days after the deletion and removed after 90.
 - The Orchestration section (`OrchestrationIntro.tsx`, rendered at the top of
   both `HelpersSettingsView` and `RemoteHelpersSettingsView`) explains that
   orchestration is turned on in each agent's own Helpers page (with its
@@ -381,8 +375,9 @@ presence list, is not part of it.
   arbiter, the approval gate refuses, and the disclosure keeps "Voice never
   answers approvals". It is host-only and has no paired-computer row. A paired computer sees
   Voice (writable), Allow calls from paired devices (read-only, a permission
-  changed only on the host) and Group voice calls (preview-only) through
-  `/api/v1/app/settings` (#5643).
+  changed only on the host) and Group voice calls (preview-only, does
+  nothing since group calls were removed) through `/api/v1/app/settings`
+  (#5643).
 - MCP can read `dispatcher_enabled` through `read_settings`. The Dispatcher
   can change its own color, emoji or image with `update_agent`, but can't
   rename itself. No MCP tool writes the other fields.

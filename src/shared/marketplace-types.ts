@@ -9,6 +9,11 @@ export interface MarketplaceRelease {
   size: number;
 }
 
+/** Whether a listing's permissions are a list of names. A registry is unchecked JSON, so it can hold anything. */
+export function isPermissionList(value: unknown): value is string[] {
+  return Array.isArray(value) && value.every((permission) => typeof permission === 'string');
+}
+
 export interface MarketplacePlugin {
   id: string;
   name: string;
@@ -51,6 +56,9 @@ export interface MarketplaceInstallRequest {
   version: string;
   assetUrl: string;
   sha256: string;
+  /** The API version and permissions the person was shown. An install is refused when the listing says otherwise. */
+  api?: number;
+  permissions?: string[];
 }
 
 export interface MarketplaceInstallResult {
@@ -71,6 +79,8 @@ export interface PluginUpdateInfo {
   sha256: string;
   size: number;
   api: number;
+  /** What the new version's listing says it asks for, when it says so. */
+  permissions?: string[];
 }
 
 /** An update exists but requires an API version the host app doesn't support. */

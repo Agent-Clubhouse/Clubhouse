@@ -429,7 +429,6 @@ import { BrowserWindow, ipcMain } from 'electron';
 import { IPC } from '../../shared/ipc-channels';
 import { registerAllHandlers } from './index';
 import { HOST_SENDER_REFUSED_ERROR, isHostGuardedHandler } from './validation';
-import { HOST_SENDER_GUARD_EXEMPTIONS, isHostSenderGuardExempt } from '../../shared/plugin-ipc-classification';
 import { createMockHostEvent, installTestHostEntryUrl } from './__test-utils__/mock-host-event';
 import { execFile } from 'child_process';
 import { registerBuiltinProviders } from '../orchestrators';
@@ -760,8 +759,7 @@ describe('preload ↔ main composition', () => {
 // ════════════════════════════════════════════════════════════════════════
 // Host-sender guard enumeration: EVERY ipcMain.handle and ipcMain.on
 // registration from registerAllHandlers() (plus telemetry renderer startup
-// handlers) must be structurally wrapped by assertHostSender / isHostSender
-// unless explicitly listed in HOST_SENDER_GUARD_EXEMPTIONS (#4939).
+// handlers) must be structurally wrapped by assertHostSender / isHostSender.
 // ════════════════════════════════════════════════════════════════════════
 
 describe('host-sender guard coverage across all registered IPC channels (#4939)', () => {
@@ -784,39 +782,27 @@ describe('host-sender guard coverage across all registered IPC channels (#4939)'
     return entries.sort((a, b) => `${a.kind}:${a.channel}`.localeCompare(`${b.kind}:${b.channel}`));
   }
 
-  it('guards every registered ipcMain.handle and ipcMain.on channel unless explicitly exempted', () => {
+  it('guards every registered ipcMain.handle and ipcMain.on channel', () => {
     const entries = collectAllRegistrations();
     // Non-vacuous check: registerAllHandlers() registers hundreds of invoke handlers plus .on listeners.
-    expect(entries.filter((e) => e.kind === 'handle').length).toBeGreaterThan(700);
+    expect(entries.filter((e) => e.kind === 'handle').length).toBeGreaterThan(600);
     expect(entries.filter((e) => e.kind === 'on').length).toBeGreaterThan(10);
 
     const unguarded = entries
-      .filter((e) => !isHostGuardedHandler(e.handler) && !isHostSenderGuardExempt(e.kind, e.channel))
+      .filter((e) => !isHostGuardedHandler(e.handler))
       .map((e) => `${e.kind}:${e.channel}`);
     expect(
       unguarded,
-      'Every registered ipcMain.handle / ipcMain.on channel must use withHostSender, withHostValidatedArgs, withHostListener, or withHostValidatedListener (or be explicitly justified in HOST_SENDER_GUARD_EXEMPTIONS)',
+      'Every registered ipcMain.handle / ipcMain.on channel must use withHostSender, withHostValidatedArgs, withHostListener, or withHostValidatedListener',
     ).toEqual([]);
-
-    // Keep the exemption list exact: fail if any exemption is unregistered, already guarded, or lacks a reason.
-    const registeredMap = new Map(entries.map((e) => [`${e.kind}:${e.channel}`, e]));
-    for (const exemption of HOST_SENDER_GUARD_EXEMPTIONS) {
-      expect(exemption.reason.trim().length, `exemption ${exemption.kind}:${exemption.channel} must have a reason`).toBeGreaterThan(0);
-      const found = registeredMap.get(`${exemption.kind}:${exemption.channel}`);
-      expect(found, `stale exemption: ${exemption.kind}:${exemption.channel} is not registered`).toBeDefined();
-      expect(
-        isHostGuardedHandler(found!.handler),
-        `stale exemption: ${exemption.kind}:${exemption.channel} is already host-guarded`,
-      ).toBe(false);
-    }
   });
 
   it('refuses subframe, webview guest, destroyed, and null-senderFrame senders on every guarded channel and logs meta.channel', () => {
-    const guardedEntries = collectAllRegistrations().filter((e) => !isHostSenderGuardExempt(e.kind, e.channel));
-    expect(guardedEntries.length).toBeGreaterThan(700);
+    const guardedEntries = collectAllRegistrations();
+    expect(guardedEntries.length).toBeGreaterThan(600);
 
     const badEvents = [
-      ['subframe_sender', createMockHostEvent({ subframeUrl: 'clubhouse-plugin-sandbox://probe-plugin-a/runtime.html' })],
+      ['subframe_sender', createMockHostEvent({ subframeUrl: 'https://frame.example/page.html' })],
       ['non_window_sender', createMockHostEvent({ type: 'webview', url: 'https://example.com/' })],
       ['destroyed_or_missing_sender', createMockHostEvent({ destroyed: true })],
       ['null_sender_frame', createMockHostEvent({ nullSenderFrame: true })],

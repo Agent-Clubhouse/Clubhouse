@@ -149,9 +149,9 @@ A pure function, one decision per start. Inputs that need a CLI are read before 
 
 Under that lock, enabled CLIs, the Copilot opt-out and current cooldowns are checked again. Quota is reclassified from the latest cached windows at the decision timestamp, including session updates, stale readings and expired reset windows; this pass never probes or waits on a provider. A provider disabled while preparation was waiting cannot receive the start. Only already-prepared candidates can become eligible: enabling another provider takes effect on the next preparation.
 
-A changed model/effort cell is skipped as `mapping_changed`, rather than launching its old value with the latest revision. Its persisted cell generation is checked too, so changing a cell away and back while a start waits cannot reuse the prepared cohort. If none remain, the refusal invites one fresh Auto request to read the current mappings. Unrelated setting edits do not invalidate an unchanged prepared cell.
+A changed model/effort cell is skipped as `mapping_changed`, rather than launching its old value with the latest revision. A cell changed away and back while a start waits equals the prepared one, so the start runs it. If none remain, the refusal invites one fresh Auto request to read the current mappings. Unrelated setting edits do not invalidate an unchanged prepared cell.
 
-All orchestration-settings writers are serialized, and mapping identities use committed snapshots, not models, generations or revisions temporarily visible in the store's attempted-write cache before rename. While an ordinary edit is pending, a start can still use the previous durable mapping; a failed write never becomes a routing identity. Pending Auto/Copilot opt-outs and lower global caps apply immediately, including while queued behind metadata or mapping writes; those writes cannot briefly re-enable or raise a pending restriction. Loosening waits for commit, and a failed restrictive write releases its own pending gate. Concurrent generation initialization waits for the same durable write outcome. A failed initialization, or generation metadata appearing or disappearing while an unchanged cell waits, leaves calibration cold without refusing that valid start. Different known generations still prove a changed prepared cell and are refused.
+All orchestration-settings writers are serialized, and mapping identities use committed snapshots, not models or revisions temporarily visible in the store's attempted-write cache before rename. While an ordinary edit is pending, a start can still use the previous durable mapping; a failed write never becomes a routing identity. Pending Auto/Copilot opt-outs and lower global caps apply immediately, including while queued behind mapping writes; those writes cannot briefly re-enable or raise a pending restriction. Loosening waits for commit, and a failed restrictive write releases its own pending gate.
 
 Policy 3 (#3279) preserves policy 2's plan-consumption balancing (#2887) and adds an unreadable-quota last resort. Nothing in it knows who asked, which provider was chosen last, or the order providers were registered in.
 
@@ -172,28 +172,6 @@ Policy 3 (#3279) preserves policy 2's plan-consumption balancing (#2887) and add
 A burst on equal readings spreads by load; a burst on unequal readings goes to the lower one until a newer reading says otherwise, since running sessions report their limits as they go.
 
 **No candidate:** an immediate refusal naming each provider's reason. Nothing is queued. Explicit starts are never blocked by quota or a cooldown, only warned: `start_helper` returns `quotaWarning`, from what is already known, without asking a CLI. A person sees the same words in Needs you, on the Helpers card and in the helper header, and a phone in `startWarning`, `warning` and `routing.warning`.
-
-### Stage 3 groundwork: recorded, not used
-
-Production stage 3 now uses separately qualified **aggregate remaining subscription pressure**, with stage-1 fallback, only for fresh Auto helpers. See [qualification gates, risk policy and simulated chronological results](https://github.com/Agent-Clubhouse/Clubhouse/blob/3d00d9edfef89e709eadb9aa3f1a0583b05fffa6/docs/helper-auto-stage3.md). The following per-helper interval proxy remains diagnostic only; its empirical bands are never admission inputs.
-
-The local decision ledger records an immutable shadow prediction for each fresh Auto decision (part of #2888). `helper-auto-forecast.ts` uses an exact provider, mapped model id, canonical cached-catalog model id, effort, difficulty, **cell generation** and task-profile key. App-wide `mappingRevision` keeps its existing public meaning, but no longer invalidates unrelated calibration cohorts. Each provider/level has a random generation, persisted atomically with mapping edits in `orchestration-settings.json`. Changing a cell, including changing it back, starts cold; unchanged cells survive unrelated edits and restarts. Unset minimum/maximum follow the easy/hard cell's changes; explicit bounds remain independent. Missing or legacy calibration identities stay explicitly cold (`missing_calibration_identity`), never reinterpreted from an old global revision. Historical records remain queryable.
-
-Canonical identity is **cached-catalog evidence, not proof of actual provider execution**. Calibration synchronously peeks only model lists already read by mapping validation: no extra CLI query or refresh. Live catalog evidence must be no more than 24 hours old, not from the future or superseded by a newer observed list. Aliases require a resolved canonical id. Missing, stale, fallback or unresolved identities remain unknown with a closed `calibrationIdentityReason`; unverified mappings and failed generation persistence cannot qualify a cohort. This conservative freshness default bounds alias drift without introducing a background probe or blocking a valid start.
-
-The ledger and existing local-only events record per-window effective sample size and a closed missing-estimate reason (`missing_identity`, `missing_calibration_identity`, `insufficient_samples`, `insufficient_effective_samples`). An unusable baseline has its own reason: `missing`, `not_fresh`, `missing_timestamp`, `future_timestamp`, `stale` or `missing_windows`. Unknown estimates have no expected value, never a zero substitute. Effective size is a finite count (milli-samples in event attributes), not calibrated confidence.
-
-Each window's estimate is a recency-weighted median of at most the latest 32 eligible observations from the preceding 30 days, with a seven-day weight half-life. These bounded defaults retain a recent week-scale signal without allowing old or unlimited samples to dominate. It requires five samples and an effective sample size of at least three. Otherwise the expected burn is unknown, not zero. Qualified estimates also carry weighted 10th/90th empirical quantiles, labeled `weighted_empirical` and nominal 80% (`8000` bp). This is an empirical band, **not calibrated prediction coverage or a confidence interval**. Weekly and five-hour windows are separate, in basis points of that provider's own plan. Tokens and dollars are never converted to quota.
-
-**Measurement limit.** These estimates predict a **whole-login subscription interval proxy**, not measured per-helper consumption. They require a fresh, reset-qualified decision baseline, a successfully completed first run with complete scoped and deduplicated turn usage, an exact observed model/provider match, and a later successful quota timestamp after completion. Known overlapping helpers or pending starts, reuse, model changes, failed or cancelled runs, unfinished turns or turns stopped for anything other than normal completion, incomplete usage, reset crossings and decreasing readings are excluded. A restart invalidates unfinished measurement intervals, not recorded predictions or completed history. Outside and parent activity still cannot be separated, so every observation explicitly carries `attribution: whole_login_unknown`. An outside burst may increase proxy error; it is never assigned to the helper as measured burn.
-
-Later demand-driven quota reads append one observation and signed error (observed minus predicted) to the same ledger entry. They do not update a prediction, start a probe, poll, spend tokens or affect eligibility, reserves, load, rotation or routing. Observations retain both the provider timestamp and local `availableAtMs`: training requires availability **strictly before** the next decision, so delayed or ambiguous equal-time observations cannot leak into its prediction.
-
-The existing bounded local-only `clubhouse.helper.forecast` event includes a usable chronological report per exact cohort/window, over at most the latest 500 decisions within 30 days: unknown predictions, pending outcomes, excluded intervals, missing windows, evaluated point/band counts, held-out MAE, signed bias, empirical coverage, mean band width and mean interval score. Numeric error/coverage metrics are absent until an applicable qualified prediction has an observed outcome. Reports score immutable earlier predictions, never refit on their outcomes. Interval score is width plus ten times the distance outside a nominal 80% band (the standard interval-scoring penalty, not a burn coefficient). Every report says `qualification: shadow_proxy_only`. Counts and errors keep the same consent gate, event budget, local-only destinations and ledger retention. No prompt content is read or recorded; nothing new is exported or added to the phone contract.
-
-Chat completion keeps its existing usage and outcome record; a later process-exit notification does not emit another outcome. A chat-to-terminal fallback remains a live ledger join until the terminal exits. Terminal wakes reopen unusable interval evidence, never reuse a previous chat run's completed measurement, and recording-off clears these live pins without writing.
-
-The chronological replay harness exercises the production reporting and availability rules. Stationary simulated cohorts require zero held-out error after five cold starts; a simulated outside burst reports its full 600 bp proxy error and missed band. These are fixture tolerances, not live accuracy claims. **Legacy per-helper interval-proxy activation remains off**: there is no switch for those proxies, `AUTO_USE_BURN_FORECASTS` keeps their default off, and their replay checks byte-for-byte unchanged decisions. Production separately supplies qualified aggregate remaining-pressure inputs under the existing Auto setting; its coverage, admission/reserve policy and rollout/rollback gates are documented in [stage 3](https://github.com/Agent-Clubhouse/Clubhouse/blob/3d00d9edfef89e709eadb9aa3f1a0583b05fffa6/docs/helper-auto-stage3.md). No live qualification data or synthetic paid probes were collected. Do not enable the internal experiment on interval proxies.
 
 **One decision.** Routing never runs again for that helper. A wake reuses its saved CLI, model and effort and resumes its session. A quota change, rate limit or failure after the task is delivered never moves it. If a saved model has gone, the wake fails or falls to the CLI default as any agent does, and is reported.
 
@@ -276,7 +254,7 @@ Stage 2 lists only `explicit` and `preset`, its three reasons and its fallbacks.
 
 ### Decision, outcome and usage records (#2747)
 
-Eight events, all `localOnly`: they go to the local recording (`~/.clubhouse/logs/telemetry-*.jsonl`) at the default level and are never handed to an export destination, whatever its level or preset. Exporting any of it later is a separate decision. `clubhouse.helper.routed` stays the one exportable summary. Nothing here reads a prompt, task text, path, account name or credential, changes routing, probes a provider or spends tokens.
+Seven events, all `localOnly`: they go to the local recording (`~/.clubhouse/logs/telemetry-*.jsonl`) at the default level and are never handed to an export destination, whatever its level or preset. Exporting any of it later is a separate decision. `clubhouse.helper.routed` stays the one exportable summary. Nothing here reads a prompt, task text, path, account name or credential, changes routing, probes a provider or spends tokens.
 
 | Event | Written when | Carries |
 | --- | --- | --- |
@@ -285,9 +263,8 @@ Eight events, all `localOnly`: they go to the local recording (`~/.clubhouse/log
 | `clubhouse.helper.spawn_result` | The decision became a helper or didn't | `started`, `left_asleep`, `spawn_failed` (with cooldown kind), `creation_refused`, `cancelled`; whether the provider and model that launched differ from the decision; decision age |
 | `clubhouse.helper.reuse` | A wake or resume | The earlier decision's id and age. It is never a new decision; `decision_known=false` when the ledger has none |
 | `clubhouse.helper.usage.sample` | After each finished turn of a helper run, and once or twice at its end | Token figures with source, scope, dedup rule and completeness |
-| `clubhouse.helper.outcome` | The run ended, or the helper was disposed | Outcome, duration, turns, turns with no usage, auth, rate limit and exceeded-quota errors seen, samples dropped |
+| `clubhouse.helper.outcome` | The run ended, or the helper was disposed. One per run: the process exiting later sends no second one | Outcome, duration, turns, turns with no usage, auth, rate limit and exceeded-quota errors seen, samples dropped |
 | `clubhouse.helper_quota.sample` | A token-free plan-limit read finished | See below |
-| `clubhouse.helper.forecast` | A completed shadow prediction can be evaluated against a later quota read | Exact decision join, usage sample count, whole-login interval attribution, exclusion reason, observed interval delta and signed prediction error when available |
 
 Conventions that hold for every field:
 
@@ -299,13 +276,13 @@ Conventions that hold for every field:
 
 #### Local and export policy, per field
 
-Today every field of these eight events is local-only: written when local recording is on at the standard level or above (the default), never exported, and not tied to any destination's level or preset. They follow the same consent gate as every other signal: local recording off, nothing is produced (and the ledger is not written). The `localOnly` option on `tel.event` is what enforces it; it is tested against both the live and the start-up-buffered export paths.
+Today every field of these seven events is local-only: written when local recording is on at the standard level or above (the default), never exported, and not tied to any destination's level or preset. They follow the same consent gate as every other signal: local recording off, nothing is produced (and the ledger is not written). The `localOnly` option on `tel.event` is what enforces it; it is tested against both the live and the start-up-buffered export paths.
 
 If a field is ever exported, it is a deliberate per-field change, not a default. Closed-enum fields (mode, outcome, reason, exclusion code, spawn result, outcome class, completeness, dedup rule, scope) are the only candidates. These stay local: used percentages and reset times, the model hash, mapping revision and fingerprint, token counts, ids and their hashes, anything with a time, and every number a quota reading carries.
 
 #### Joining
 
-The base folder (`~/.clubhouse`, or `~/.clubhouse-dev` in development) keeps `helper-decisions.json`, a small ledger that maps a helper id to the decision that started it. It holds ids, resolved mapping inputs and additive shadow predictions, run evidence and interval observations, never content. While the app runs, an entry whose helper has a run open, or whose start has no result yet, is never evicted. A start with no result is kept until routing reports one or a run begins (which proves it started); past 200 such starts the oldest are marked `orphaned`, which is an explicit unknown that still joins. Entries of helpers that are not running are kept 30 days, at most 500, oldest first. After a restart no run survives, so every entry is inactive and a start the previous run never resolved is `orphaned`. A helper missing from the ledger (evicted, started while telemetry was off, or the file lost) is an explicit unknown: its events say `helper_decision.known=false`. Writes are atomic, coalesced and serialized, and a failed write is reported once without affecting anything. Invalid core join fields drop a persisted entry; malformed additive calibration or forecast fields are omitted, keeping the historical join readable without inventing a usable cohort.
+The base folder (`~/.clubhouse`, or `~/.clubhouse-dev` in development) keeps `helper-decisions.json`, a small ledger that maps a helper id to the decision that started it. It holds ids, resolved mapping inputs, and whether its run's outcome was sent, never content. While the app runs, an entry whose helper has a run open, or whose start has no result yet, is never evicted. A start with no result is kept until routing reports one or a run begins (which proves it started); past 200 such starts the oldest are marked `orphaned`, which is an explicit unknown that still joins. Entries of helpers that are not running are kept 30 days, at most 500, oldest first. After a restart no run survives, so every entry is inactive and a start the previous run never resolved is `orphaned`. A helper missing from the ledger (evicted, started while telemetry was off, or the file lost) is an explicit unknown: its events say `helper_decision.known=false`. Writes are atomic, coalesced and serialized, and a failed write is reported once without affecting anything. Invalid core join fields drop a persisted entry; fields of older versions that are no longer used are left out the next time the file is written.
 
 Join on the hashes:
 
@@ -369,19 +346,6 @@ jq -r 'select(.name=="clubhouse.helper.decision.candidate" and .attrs["clubhouse
 
 # Whether the anchor held (tie reason)
 jq -r 'select(.name=="clubhouse.helper.decision") | .attrs["clubhouse.helper_routing.reason"]' telemetry-*.jsonl | sort | uniq -c
-
-# Local chronological proxy reports (null is unavailable, not zero).
-# The five-hour report uses the same keys with five_hour_ instead of weekly_.
-jq -c 'select(.name=="clubhouse.helper.forecast") | .attrs as $a
-  | {decision:$a["clubhouse.helper_decision.id_hash"], provider:$a["clubhouse.orchestrator"],
-     generation:$a["clubhouse.helper_forecast.calibration_revision_hash"], canonicalModel:$a["clubhouse.helper_forecast.calibration_model_hash"],
-     identity:$a["clubhouse.helper_forecast.identity_reason"], qualification:$a["clubhouse.helper_forecast.qualification"],
-     weekly:{decisions:$a["clubhouse.helper_forecast.weekly_decisions"], unknown:$a["clubhouse.helper_forecast.weekly_unknown"],
-       evaluated:$a["clubhouse.helper_forecast.weekly_evaluated"], pending:$a["clubhouse.helper_forecast.weekly_pending"],
-       excluded:$a["clubhouse.helper_forecast.weekly_excluded"], missingWindow:$a["clubhouse.helper_forecast.weekly_missing_window"],
-       maeBp:$a["clubhouse.helper_forecast.weekly_mae_bp"], biasBp:$a["clubhouse.helper_forecast.weekly_bias_bp"],
-       bands:$a["clubhouse.helper_forecast.weekly_intervals"], empiricalCoverageBp:$a["clubhouse.helper_forecast.weekly_coverage_bp"],
-       meanWidthBp:$a["clubhouse.helper_forecast.weekly_width_bp"], intervalScoreBp:$a["clubhouse.helper_forecast.weekly_interval_score_bp"]}}' telemetry-*.jsonl
 
 # Failure rate by chosen provider and model: join spawn results to decisions
 jq -s 'map(select(.t=="event")) as $e
@@ -568,8 +532,8 @@ Settings > Smart routing presents these under **Routing rules**, with time-windo
 `[startMs, endMs)`. The saved IANA `zone` is display metadata only. Among active
 rules, greatest `createdAtMs` wins, then lexicographically greatest stable `id`.
 If that rule's provider is not admitted, ordinary Auto selection continues;
-older rules do not become fallbacks. Admission includes quotas, reserves and
-qualified pressure guards. The rule changes only provider preference and leaves
+older rules do not become fallbacks. Admission includes quotas and
+reserves. The rule changes only provider preference and leaves
 the difficulty's model mapping intact. Explicit provider and model requests use
 their existing path and never apply these rules.
 

@@ -110,7 +110,6 @@ export const PERMISSION_RISK_LEVELS: Readonly<Record<PluginPermission, Permissio
   git: 'safe',
 
   // elevated — write access, persistent storage, or system integration
-  // storage writes persistent plugin data on disk and is not yet isolated by caller identity (#1682, #4939).
   storage: 'elevated',
   files: 'elevated',
   'files.external': 'elevated',
@@ -141,25 +140,15 @@ export const PERMISSION_RISK_LEVELS: Readonly<Record<PluginPermission, Permissio
   'workspace.cross-project': 'dangerous',
 };
 
-/**
- * Return the parent permission required for a given permission, or null if it is a root permission.
- */
-export function getParentPermission(permission: PluginPermission): PluginPermission | null {
-  return PERMISSION_HIERARCHY[permission] ?? null;
+/** The permissions in `wanted` that need the person's approval and aren't in `accepted`. */
+export function permissionsNeedingApproval(wanted: readonly string[] | undefined, accepted: readonly string[] | undefined): PluginPermission[] {
+  return ((wanted ?? []) as PluginPermission[]).filter((p) => !accepted?.includes(p)
+    && (PERMISSION_RISK_LEVELS[p] === 'elevated' || PERMISSION_RISK_LEVELS[p] === 'dangerous'));
 }
 
-/**
- * Return all ancestor permissions required for a given permission (parent, grandparent, etc.).
- */
-export function getRequiredParentPermissions(permission: PluginPermission): PluginPermission[] {
-  const parents: PluginPermission[] = [];
-  let current: PluginPermission | null = getParentPermission(permission);
-  while (current !== null) {
-    parents.push(current);
-    current = getParentPermission(current);
-  }
-  return parents;
-}
+/** Host storage keys: the accepted permissions per plugin, and whether that record was ever started. */
+export const ACCEPTED_PERMISSIONS_KEY = 'accepted-plugin-permissions';
+export const ACCEPTED_PERMISSIONS_STARTED_KEY = 'accepted-plugin-permissions-started';
 
 export interface PluginExternalRoot {
   settingKey: string;
@@ -206,7 +195,7 @@ export interface PluginThemeDeclaration {
   gradients?: ThemeGradients;
 }
 
-/** Declare agent configuration that is auto-injected on plugin registration (v0.7+). */
+/** @deprecated Never reaches an agent: accepted for compatibility and ignored; will be removed in the next plugin API major. */
 export interface PluginAgentConfigDeclaration {
   /** Skills to inject — mapping of skill name to markdown content. */
   skills?: Record<string, string>;
@@ -216,7 +205,7 @@ export interface PluginAgentConfigDeclaration {
   agentTemplates?: Record<string, string>;
 }
 
-/** Declare a global dialog action (v0.7+). */
+/** @deprecated The dialog is never opened: accepted for compatibility and ignored; will be removed in the next plugin API major. */
 export interface PluginGlobalDialogDeclaration {
   /** Display label for the dialog in command palette / menus. */
   label: string;
@@ -267,9 +256,9 @@ export interface PluginContributes {
   sounds?: PluginSoundPackDeclaration;
   /** Declare color themes that ship with this plugin (v0.7+). */
   themes?: PluginThemeDeclaration[];
-  /** Declare agent configuration to auto-inject (v0.7+). */
+  /** @deprecated Never reaches an agent: accepted for compatibility and ignored; will be removed in the next plugin API major. */
   agentConfig?: PluginAgentConfigDeclaration;
-  /** Declare a global dialog action (v0.7+). */
+  /** @deprecated The dialog is never opened: accepted for compatibility and ignored; will be removed in the next plugin API major. */
   globalDialog?: PluginGlobalDialogDeclaration;
   /** Declare canvas widget types that this plugin provides (v0.7+, requires 'canvas' permission). */
   canvasWidgets?: PluginCanvasWidgetDeclaration[];
@@ -308,7 +297,7 @@ export interface PluginManifest {
   permissions?: PluginPermission[];         // required for plugins (optional for packs)
   externalRoots?: PluginExternalRoot[];     // requires 'files.external' permission
   allowedCommands?: string[];              // requires 'process' permission
-  /** When true, this plugin requires MCP to be enabled and will be hidden from settings and canvas when MCP is off. */
+  /** Older manifests may set this. Nothing reads it: the Clubhouse MCP is always on. */
   requiresMcp?: boolean;
 }
 
@@ -356,7 +345,7 @@ export interface PluginModule {
   MainPanel?: React.ComponentType<{ api: PluginAPI }>;
   SidebarPanel?: React.ComponentType<{ api: PluginAPI }>;
   SettingsPanel?: React.ComponentType<{ api: PluginAPI }>;
-  /** Global dialog panel rendered as a modal overlay (v0.7+). */
+  /** @deprecated Never rendered: accepted for compatibility and ignored; will be removed in the next plugin API major. */
   DialogPanel?: React.ComponentType<{ api: PluginAPI; onClose: () => void }>;
 }
 
@@ -465,6 +454,11 @@ export interface StorageAPI {
   global: ScopedStorage;
 }
 
+/**
+ * Files of the plugin's project. Paths are relative to the project folder. A full path is taken too when it is inside
+ * that folder, so `/src/a.ts` is a path on the disk and not one in the project. A path outside the folder is refused:
+ * the call rejects, and so does `fileExists` rather than answering false.
+ */
 export interface ProjectAPI {
   readFile(relativePath: string): Promise<string>;
   writeFile(relativePath: string, content: string): Promise<void>;
@@ -1023,6 +1017,7 @@ export interface BadgesAPI {
   /** Set or update a badge. Key is unique within this plugin + target combo. */
   set(options: {
     key: string;
+    /** Use `'count'`. `'dot'` is deprecated and shows nothing: accepted for compatibility and ignored; will be removed in the next plugin API major. */
     type: 'count' | 'dot';
     value?: number;
     target:

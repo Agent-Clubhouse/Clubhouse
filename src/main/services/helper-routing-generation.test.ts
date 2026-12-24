@@ -1,5 +1,3 @@
-import { applyEdits, findNodeAtLocation, modify, parseTree } from 'jsonc-parser';
-import { AUTO_LEVELS } from '../../shared/helper-routing';
 import { removeTestTempDirSync } from '../../../test/temp-dir';
 import * as fs from 'fs';
 import * as os from 'os';
@@ -31,7 +29,6 @@ vi.mock('../telemetry/feature-events', () => ({ helperPresetsChanged: () => unde
 vi.mock('../telemetry/persist', () => ({ persist: { timed: (_key: string, fn: () => unknown) => fn(), recovery: () => undefined } }));
 vi.mock('./helper-model-catalog', () => ({
   observeHelperModelCatalog: async () => undefined,
-  peekHelperCalibrationModel: (_provider: string, model: string) => ({ model, reason: 'cached_catalog' }),
   peekHelperRoutingModel: (_provider: string, model: string) => ({ model, reason: 'cached_catalog' }),
 }));
 vi.mock('./provider-quota', () => {
@@ -55,7 +52,7 @@ vi.mock('./provider-quota', () => {
 
 import { decideAutoPlan, planHelperStart, readHelperAuto, updateHelperPresets, helperRoutingRevision, type StartPlanRequest } from './helper-routing';
 import { _resetHelperAutoStateForTesting, reservedLoad, settleAutoDecision } from './helper-auto-state';
-import { ensurePresetCellGenerations, getAutoHelpers, getCopilotAuto, getGlobalHelperCap, getPresetCellGeneration, getPresets, getPresetsRevision, saveAutoHelpers, saveCopilotAuto, savePresets, saveSettings, saveAutoBudgetPolicy, getAutoBudgetRules, getAutoBudgetSetting } from './orchestration-settings';
+import { getAutoHelpers, getCopilotAuto, getGlobalHelperCap, getPresets, getPresetsRevision, saveAutoHelpers, saveCopilotAuto, savePresets, saveSettings, saveAutoBudgetPolicy, getAutoBudgetRules, getAutoBudgetSetting } from './orchestration-settings';
 import { resetAllSettingsStoresForTests } from './settings-store';
 import { defaultAutoBudgetPolicy } from '../../shared/helper-auto-budget';
 import * as modelCheck from './model-check';
@@ -104,7 +101,6 @@ describe('reset-aware reserves with real persistence and prepared starts', () =>
     W.budgetTest = true;
     await saveCopilotAuto(false);
     if (reserve !== undefined) await saveAutoBudgetPolicy(policy(reserve));
-    await ensurePresetCellGenerations();
     const result = await planHelperStart(request);
     if (!result.ok || !result.plan) throw new Error('Expected prepared start');
     return result.plan;
@@ -126,9 +122,8 @@ describe('reset-aware reserves with real persistence and prepared starts', () =>
     expect(allowed(plan, sampledAt - 1)).toBe(false);
   });
 
-  it.each(['committed', 'failed'])('applies a queued higher reserve throughout metadata/mapping writes, then settles its own %s result', async (outcome) => {
+  it.each(['committed', 'failed'])('applies a queued higher reserve throughout mapping writes, then settles its own %s result', async (outcome) => {
     const plan = await prepared(10);
-    const generation = getPresetCellGeneration('claude-code', 'hard');
     expect(allowed(plan)).toBe(true);
     const firstEntered = barrier(), releaseFirst = barrier(), budgetEntered = barrier(), releaseBudget = barrier();
     const rename = fs.promises.rename;
@@ -154,7 +149,6 @@ describe('reset-aware reserves with real persistence and prepared starts', () =>
     } finally { releaseFirst.release(); releaseBudget.release(); await Promise.allSettled([preceding, saving]); }
     expect(getAutoBudgetSetting()).toEqual(policy(outcome === 'failed' ? 10 : 20));
     expect(allowed(plan)).toBe(outcome === 'failed');
-    expect(getPresetCellGeneration('claude-code', 'hard')).toBe(generation);
   });
 
   it.each([false, true])('does not loosen admission before a durable commit (disable=%s)', async (disable) => {
@@ -196,10 +190,8 @@ describe('reset-aware reserves with real persistence and prepared starts', () =>
   });
 });
 
-describe('Auto with real generation persistence', () => {
+describe('Auto with real settings persistence', () => {
   it('releases failed pending restrictions without publishing attempted settings or leaving starts blocked', async () => {
-    await ensurePresetCellGenerations();
-    const generation = getPresetCellGeneration('copilot-cli', 'hard');
     const failure = vi.spyOn(fs.promises, 'rename').mockRejectedValue(new Error('synthetic restrictive write failure'));
     const writes = [saveCopilotAuto(false), saveAutoHelpers(false), saveSettings({ globalHelperCap: 1 })];
     expect([getCopilotAuto(), getAutoHelpers(), getGlobalHelperCap()]).toEqual([false, false, 1]);
@@ -207,7 +199,6 @@ describe('Auto with real generation persistence', () => {
     failure.mockRestore();
     expect(results.map((result) => result.status)).toEqual(['rejected', 'rejected', 'rejected']);
     expect([getCopilotAuto(), getAutoHelpers(), getGlobalHelperCap()]).toEqual([true, true, 20]);
-    expect(getPresetCellGeneration('copilot-cli', 'hard')).toBe(generation);
     const prepared = await planHelperStart(request);
     if (!prepared.ok || !prepared.plan) throw new Error('Expected a prepared Auto start');
     const result = decideAutoPlan(prepared.plan, {});
@@ -217,20 +208,11 @@ describe('Auto with real generation persistence', () => {
     expect(load()).toEqual({});
   });
 
-  it.each(['metadata', 'mapping'].flatMap((write) => ['copilot', 'auto', 'cap'].flatMap((restriction) =>
-    ['committed', 'failed'].map((outcome) => ({ write, restriction, outcome })))))(
-    'honors pending $restriction restrictions at start gates throughout a paused $write write ($outcome)',
-    async ({ write, restriction, outcome }) => {
-      let prepared: Awaited<ReturnType<typeof planHelperStart>>;
-      if (write === 'metadata') {
-        const failed = vi.spyOn(fs.promises, 'rename').mockRejectedValueOnce(new Error('synthetic initialization failure'));
-        prepared = await planHelperStart(request);
-        failed.mockRestore();
-        if (!prepared.ok || !prepared.plan) throw new Error('Expected a cold prepared Auto start');
-      } else {
-        await ensurePresetCellGenerations();
-        prepared = await planHelperStart(request);
-      }
+  it.each(['copilot', 'auto', 'cap'].flatMap((restriction) =>
+    ['committed', 'failed'].map((outcome) => ({ restriction, outcome }))))(
+    'honors pending $restriction restrictions at start gates throughout a paused mapping write ($outcome)',
+    async ({ restriction, outcome }) => {
+      const prepared = await planHelperStart(request);
       const entered = barrier(), release = barrier(), restricted = barrier(), releaseRestriction = barrier();
       const rename = fs.promises.rename;
       let writes = 0;
@@ -245,8 +227,7 @@ describe('Auto with real generation persistence', () => {
         }
         return rename(from, to);
       });
-      const writing = (write === 'metadata' ? ensurePresetCellGenerations()
-        : savePresets({ 'copilot-cli': { hard: { model: 'gpt-6.1-terra', effort: 'high' } } }))
+      const writing = savePresets({ 'copilot-cli': { hard: { model: 'gpt-6.1-terra', effort: 'high' } } })
         .then(() => 'committed', (error: unknown) => error);
       await entered.promise;
       const restricting = restriction === 'copilot' ? saveCopilotAuto(false)
@@ -283,9 +264,7 @@ describe('Auto with real generation persistence', () => {
       if (outcome === 'failed') expect(await writing).toBeInstanceOf(Error);
       else expect(await writing).toBe('committed');
       const saved = JSON.parse(fs.readFileSync(file, 'utf8'));
-      expect(saved.helperPresets['copilot-cli'].hard.model).toBe(write === 'mapping' && outcome === 'committed' ? 'gpt-6.1-terra' : 'gpt-6.1-sol');
-      if (write === 'metadata' && outcome === 'failed') expect(saved.helperPresetCellGenerations?.['copilot-cli']?.hard).toBeUndefined();
-      else expect(saved.helperPresetCellGenerations['copilot-cli'].hard).toBeDefined();
+      expect(saved.helperPresets['copilot-cli'].hard.model).toBe(outcome === 'committed' ? 'gpt-6.1-terra' : 'gpt-6.1-sol');
       if (restriction === 'copilot') expect(saved.copilotAuto).toBe(false);
       else if (restriction === 'auto') expect(saved.autoHelpers).toBe(false);
       else expect(saved.globalHelperCap).toBe(1);
@@ -293,8 +272,6 @@ describe('Auto with real generation persistence', () => {
   );
 
   it.each(['committed', 'failed'])('never exposes an ordinary mapping write before its rename is %s', async (outcome) => {
-    await ensurePresetCellGenerations();
-    const generation = getPresetCellGeneration('copilot-cli', 'hard');
     const entered = barrier(), release = barrier();
     const rename = fs.promises.rename;
     vi.spyOn(fs.promises, 'rename').mockImplementation(async (from, to) => {
@@ -309,7 +286,6 @@ describe('Auto with real generation persistence', () => {
       .then(() => 'committed', (error: unknown) => error);
     await entered.promise;
     const pendingCell = getPresets()['copilot-cli']?.hard;
-    const pendingGeneration = getPresetCellGeneration('copilot-cli', 'hard');
     const pendingRevision = getPresetsRevision();
     let result: ReturnType<typeof decideAutoPlan>;
     try {
@@ -323,13 +299,9 @@ describe('Auto with real generation persistence', () => {
     }
     expect(load()).toEqual({});
     expect(pendingCell).toEqual({ model: 'gpt-6.1-sol', effort: 'xhigh' });
-    expect(pendingGeneration).toBe(generation);
     expect(pendingRevision).toBe(0);
     expect(result).toMatchObject({
-      ok: true, plan: {
-        provider: 'copilot-cli', model: 'gpt-6.1-sol', effort: 'xhigh',
-        decision: { calibration: { revision: generation, model: 'gpt-6.1-sol' } },
-      },
+      ok: true, plan: { provider: 'copilot-cli', model: 'gpt-6.1-sol', effort: 'xhigh' },
     });
     const saved = JSON.parse(fs.readFileSync(file, 'utf8'));
     const prepared = await planHelperStart(request);
@@ -338,7 +310,6 @@ describe('Auto with real generation persistence', () => {
     expect(fresh).toMatchObject({ ok: true, plan: {
       model: saved.helperPresets['copilot-cli'].hard.model,
       effort: saved.helperPresets['copilot-cli'].hard.effort,
-      decision: { calibration: { revision: saved.helperPresetCellGenerations['copilot-cli'].hard } },
     } });
     if (!fresh.ok) throw new Error(fresh.message);
     settleAutoDecision(fresh.plan!.decision!.decisionId);
@@ -347,128 +318,54 @@ describe('Auto with real generation persistence', () => {
     else expect(await writing).toBe('committed');
   });
 
-  it('keeps concurrent Copilot-only starts usable and cold when their shared initialization rename fails', async () => {
-    const entered = barrier(), release = barrier();
-    const rename = fs.promises.rename;
-    vi.spyOn(fs.promises, 'rename').mockImplementation(async (from, to) => {
-      if (to === file) {
-        entered.release();
-        await release.promise;
-        throw new Error('synthetic generation rename failure');
-      }
-      return rename(from, to);
-    });
-    const first = planHelperStart(request);
-    await entered.promise;
-    let secondPrepared = false;
-    const second = planHelperStart(request).then((result) => { secondPrepared = true; return result; });
-    let pendingBeforeFailure: boolean;
-    try {
-      await new Promise<void>((resolve) => setImmediate(resolve));
-      pendingBeforeFailure = !secondPrepared;
-    } finally {
-      release.release();
-    }
-    const prepared = await Promise.all([first, second]);
-    expect(load()).toEqual({});
-    const decisions = prepared.map((result) => {
-      if (!result.ok || !result.plan) throw new Error('Expected a prepared Auto start');
-      return decideAutoPlan(result.plan, {});
-    });
-    expect(decisions).toEqual([
-      expect.objectContaining({ ok: true, plan: expect.objectContaining({ provider: 'copilot-cli', model: 'gpt-6.1-sol', effort: 'xhigh' }) }),
-      expect.objectContaining({ ok: true, plan: expect.objectContaining({ provider: 'copilot-cli', model: 'gpt-6.1-sol', effort: 'xhigh' }) }),
-    ]);
-    expect(pendingBeforeFailure).toBe(true);
-    expect(load()).toEqual({ 'copilot-cli': 2 });
-    for (const result of decisions) {
-      if (!result.ok) throw new Error('Expected a chosen Auto start');
-      expect(result.plan?.decision?.calibrationIdentityReason).toBe('missing_generation');
-      expect(result.plan?.decision).not.toHaveProperty('calibration');
-      settleAutoDecision(result.plan!.decision!.decisionId);
-    }
-    expect(load()).toEqual({});
-    expect(getPresetCellGeneration('copilot-cli', 'hard')).toBeUndefined();
-    expect(JSON.parse(fs.readFileSync(file, 'utf8'))).not.toHaveProperty('helperPresetCellGenerations');
-  });
-
-  it('keeps an unchanged cold preparation usable if a later metadata-only retry succeeds', async () => {
-    const failure = vi.spyOn(fs.promises, 'rename').mockRejectedValueOnce(new Error('synthetic generation rename failure'));
+  it('refuses a mapping changed while the start waited, and runs one changed back', async () => {
+    const original = getPresets();
     const prepared = await planHelperStart(request);
-    failure.mockRestore();
-    expect(getPresetCellGeneration('copilot-cli', 'hard')).toBeUndefined();
-    await ensurePresetCellGenerations();
-    expect(getPresetCellGeneration('copilot-cli', 'hard')).toBeDefined();
     if (!prepared.ok || !prepared.plan) throw new Error('Expected a prepared Auto start');
+    await savePresets({ 'copilot-cli': { hard: { model: 'gpt-6.1-terra', effort: 'high' } } });
+    expect(decideAutoPlan(prepared.plan, {})).toMatchObject({ ok: false });
+    expect(load()).toEqual({});
+    await savePresets(original);
     const result = decideAutoPlan(prepared.plan, {});
     expect(result).toMatchObject({ ok: true, plan: { provider: 'copilot-cli', model: 'gpt-6.1-sol', effort: 'xhigh' } });
     if (!result.ok) throw new Error('Expected a chosen Auto start');
-    expect(result.plan?.decision).not.toHaveProperty('calibration');
-    expect(load()).toEqual({ 'copilot-cli': 1 });
     settleAutoDecision(result.plan!.decision!.decisionId);
-    expect(load()).toEqual({});
   });
-});
 
-describe('Antigravity calibration initialization preserves the saved file', () => {
-  const id = '11111111-1111-4111-8111-111111111111';
-  function completeLegacyFixture(includeAgy = false): string {
-    const rows = ['claude-code', 'codex-cli', 'copilot-cli'].map((provider) =>
-      JSON.stringify(provider) + ':' + JSON.stringify(Object.fromEntries(AUTO_LEVELS.map((level) => [level, id]))));
-    return `{
+  it.each([false, true])('never runs a mapping replaced during preparation (changed back=%s)', async (changedBack) => {
+    const original = getPresets();
+    const entered = barrier(), release = barrier();
+    const check = modelCheck.checkHelperModel;
+    vi.spyOn(modelCheck, 'checkHelperModel').mockImplementationOnce(async (...args) => {
+      entered.release(); await release.promise; return check(...args);
+    });
+    const preparing = planHelperStart(request);
+    try {
+      await entered.promise;
+      await savePresets({ 'copilot-cli': { hard: { model: 'gpt-6.1-terra', effort: 'high' } } });
+      if (changedBack) await savePresets(original);
+    } finally { release.release(); }
+    const prepared = await preparing;
+    if (!prepared.ok || !prepared.plan) throw new Error('Expected a prepared Auto start');
+    const result = decideAutoPlan(prepared.plan, {});
+    if (result.ok) settleAutoDecision(result.plan!.decision!.decisionId);
+    if (changedBack) expect(result).toMatchObject({ ok: true, plan: { provider: 'copilot-cli', model: 'gpt-6.1-sol', effort: 'xhigh' } });
+    else expect(result).toMatchObject({ ok: false });
+  });
+
+  it.each([undefined, '{"claude-code": {"hard": "11111111-1111-4111-8111-111111111111"}, "legacy-cli": { "opaque" : true }}'])(
+    'leaves the settings file untouched when it plans a start (retired cell IDs=%s)', async (cellIds) => {
+      W.agyRegistered = true;
+      W.agyEnabled = true;
+      const original = `{
   "globalHelperCap" : 20,
   "autoHelpers": true,
-  "futureOption" : { "large": 9007199254740993, "kept" : [ 1,  2 ] },
-  "helperPresets" : { "legacy-cli": { "hard": { "model": "legacy", "extra": true } } },
-  "helperAutoRules" : [ { "legacyRule": "untouched" } ],
-  "helperPresetCellGenerations" : {${rows.join(',')},"legacy-cli":{"opaque":true}${includeAgy ? ',"antigravity-cli": { "legacy" : [ 1,  2 ] }' : ''}}
+  "helperPresets": { "copilot-cli": { "hard": { "model": "gpt-6.1-sol", "effort": "xhigh" } } },
+  "futureOption" : { "large": 9007199254740993, "kept" : [ 1,  2 ] }${cellIds ? `,\n  "helperPresetCellGenerations" : ${cellIds}` : ''}
 }
 `;
-  }
-
-  it.each([[false, false], [true, false], [false, true]])('leaves a complete three-CLI file byte-identical (registered=%s, enabled=%s)', async (registered, enabled) => {
-    W.agyRegistered = registered;
-    W.agyEnabled = enabled;
-    const original = completeLegacyFixture();
-    fs.writeFileSync(file, original);
-    await planHelperStart(request);
-    expect(fs.readFileSync(file, 'utf8')).toBe(original);
-    expect(getPresetCellGeneration('antigravity-cli', 'hard')).toBeUndefined();
-  });
-
-  it.each([false, true])('adds only enabled Antigravity IDs, preserving all other bytes (existing row=%s)', async (existingRow) => {
-    W.agyRegistered = true;
-    W.agyEnabled = true;
-    const original = completeLegacyFixture(existingRow);
-    fs.writeFileSync(file, original);
-    await planHelperStart(request);
-    const updated = fs.readFileSync(file, 'utf8');
-    const address = ['helperPresetCellGenerations', 'antigravity-cli'];
-    const before = findNodeAtLocation(parseTree(original)!, address);
-    const after = findNodeAtLocation(parseTree(updated)!, address)!;
-    const restored = before
-      ? updated.slice(0, after.offset) + original.slice(before.offset, before.offset + before.length) + updated.slice(after.offset + after.length)
-      : applyEdits(updated, modify(updated, address, undefined, {}));
-    expect(restored).toBe(original);
-    if (existingRow) expect(updated.slice(after.offset, after.offset + after.length)).toContain('"legacy" : [ 1,  2 ]');
-    for (const level of AUTO_LEVELS) {
-      expect(getPresetCellGeneration('antigravity-cli', level)).toMatch(/^[a-f0-9-]{36}$/);
-      expect(getPresetCellGeneration('claude-code', level)).toBe(id);
-    }
-    await planHelperStart(request);
-    expect(fs.readFileSync(file, 'utf8')).toBe(updated);
-  });
-  it('keeps the original disk bytes and cache when the Antigravity-only write fails, then retries', async () => {
-    W.agyRegistered = true;
-    W.agyEnabled = true;
-    const original = completeLegacyFixture(true);
-    fs.writeFileSync(file, original);
-    vi.spyOn(fs.promises, 'rename').mockRejectedValueOnce(new Error('synthetic metadata failure'));
-    await planHelperStart(request);
-    expect(fs.readFileSync(file, 'utf8')).toBe(original);
-    expect(getPresetCellGeneration('antigravity-cli', 'hard')).toBeUndefined();
-    await planHelperStart(request);
-    expect(getPresetCellGeneration('antigravity-cli', 'hard')).toMatch(/^[a-f0-9-]{36}$/);
-  });
-
+      fs.writeFileSync(file, original);
+      expect(await planHelperStart(request)).toMatchObject({ ok: true });
+      expect(fs.readFileSync(file, 'utf8')).toBe(original);
+    });
 });

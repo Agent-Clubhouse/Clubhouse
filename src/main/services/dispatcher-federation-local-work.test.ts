@@ -275,7 +275,7 @@ describe('durable local delegation through real chat-runtime/ALS input', () => {
       expect(federationTurnInputs('terminal-worker')[0].cause.depth).toBe(5);
     });
     await withLocalCausalCall('controller', { task_id: 'terminal-job' }, () => worker.sendMessage('Task\nWith details', { source: 'mcp', taskId: 'terminal-job' }));
-    expect(terminal.paste).toHaveBeenCalledWith('terminal-worker', 'Task\nWith details', expect.any(Number), expect.any(Number), expect.any(Number));
+    expect(terminal.paste).toHaveBeenCalledWith('terminal-worker', 'Task\nWith details', expect.any(Number), expect.any(Number), expect.any(Number), expect.any(Function));
     await controller.end(); publishFromHookEvent('terminal-worker', { kind: 'stop', rawName: 'Stop' });
     await withLocalCausalCall('terminal-worker', { task_id: 'terminal-job' }, () => controller.runtime.sendMessage('Terminal result', { source: 'mcp', taskId: 'terminal-job' })); await controller.turn();
     expect((await federation().offer('controller', 'other-desktop', 'remote-controller', 'terminal-followup', 'Continue')).cause.depth).toBe(6);

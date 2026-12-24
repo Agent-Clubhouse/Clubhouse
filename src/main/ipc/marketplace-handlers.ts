@@ -12,6 +12,7 @@ import type {
   CustomMarketplaceRemoveRequest,
   CustomMarketplaceToggleRequest,
 } from '../../shared/marketplace-types';
+import { isPermissionList } from '../../shared/marketplace-types';
 import type { MarketplaceSettings } from '../../shared/types';
 import { isValidPluginId, reservedPluginIdError } from '../../shared/manifest-validator';
 import { withHostSender, objectArg } from './validation';
@@ -33,6 +34,8 @@ export function registerMarketplaceHandlers(): void {
       if (typeof v.version !== 'string' || !v.version) throw new Error(`${name}.version must be a non-empty string`);
       if (typeof v.assetUrl !== 'string' || !v.assetUrl) throw new Error(`${name}.assetUrl must be a non-empty string`);
       if (typeof v.sha256 !== 'string' || !v.sha256) throw new Error(`${name}.sha256 must be a non-empty string`);
+      if (v.api !== undefined && typeof v.api !== 'number') throw new Error(`${name}.api must be a number`);
+      if (v.permissions !== undefined && !isPermissionList(v.permissions)) throw new Error(`${name}.permissions must be a list of strings`);
     },
   })], marketplaceService.installPlugin);
 
@@ -71,12 +74,7 @@ export function registerMarketplaceHandlers(): void {
   })], customMarketplaceService.toggleCustomMarketplace);
 
   handleNoArgs(IPC.MARKETPLACE.FETCH_CUSTOM_REGISTRIES, async () => {
-    const customs = await customMarketplaceService.listCustomMarketplaces();
-    const { showBetaPlugins } = marketplaceService.getMarketplaceSettings();
-    const allCustoms = showBetaPlugins
-      ? [...customs, { id: '_preview', name: 'Preview plugins', url: marketplaceService.PREVIEW_REGISTRY_URL, enabled: true }]
-      : customs;
-    const result = await marketplaceService.fetchAllRegistries(allCustoms);
+    const result = await marketplaceService.fetchAllRegistries(await marketplaceService.additionalMarketplaces());
     return result.custom;
   });
 

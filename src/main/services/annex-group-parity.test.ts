@@ -307,6 +307,15 @@ describe('annex-group-parity (PR 2: guarded write routes)', () => {
     await expect(host.injectMessage({ agentId: 'a2', message: 'hello' }, () => true)).rejects.toBe(error);
   });
 
+  it('says why a terminal took nothing, and that text already typed may still be there', async () => {
+    const { AgentWaitingError, TypedNotSubmittedError } = await import('./agent-runtime/terminal-input-guard');
+    const send = (error: Error) => makeDeps({ injectPtyText: vi.fn(async () => { throw error; }) }).host
+      .injectMessage({ agentId: 'a1', message: 'hello' }, () => true);
+    const waiting = await send(new AgentWaitingError('a1'));
+    expect(waiting).toEqual({ status: 409, body: { error: 'agent_waiting_for_answer', message: expect.stringContaining('waiting for an answer in its terminal') } });
+    expect(await send(new TypedNotSubmittedError('a1'))).toEqual({ status: 409, body: { error: 'group_write_outcome_unknown', committed: true }, committed: true });
+  });
+
   it('injects messages with provider PTY paste timing or hardcoded group_project source and rejects empty/spoofed inputs', async () => {
     const sendMessage = vi.fn(async (_msg: string | ContentBlock[], opts?: RuntimeSendOptions) => {
       opts?.beforeInput?.();

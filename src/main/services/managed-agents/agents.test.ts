@@ -19,15 +19,7 @@ const h = vi.hoisted(() => ({
   /** Read the instructions file from the worktree, as a real provider does. */
   instructionsFromDisk: false,
   conventions: { configDir: '.claude', skillsDir: 'skills', mcpConfigFile: '.mcp.json', legacyInstructionsFile: 'CLAUDE.md', settingsFormat: 'json' } as Record<string, string>,
-  /** Clubhouse Mode on for the project. */
-  clubhouseMode: false,
-  /** What Clubhouse Mode would write at the next wake; null when nothing. */
-  materialized: null as string | null,
-  /** The skills and MCP servers Clubhouse Mode would deliver at the next wake. */
-  modeDefaults: { skills: [] as Array<{ name: string; path: string }>, mcpJson: null as string | null, resolveText: (t: string) => t },
-  /** The orchestration fields each persona decides, as the persona layer resolves them. */
-  personaPolicy: {} as Record<string, Record<string, unknown>>,
-  /** Calls into orchestration-policy, in order. */
+  /** Setup saves, in order. */
   policyCalls: [] as string[],
   context: { configurable: true, kind: 'tier', label: 'Context', description: '', defaultLabel: 'CLI default', choices: [{ id: 'long_context', label: 'Long context' }], defaultTokens: null, maxTokens: null, costNote: '', applies: ['launch', 'resume'] } as import('../../../shared/context-window').ContextWindowOptions,
   availability: { available: true } as { available: boolean; error?: string },
@@ -42,26 +34,7 @@ vi.mock('../agent-config', () => ({
   peekDurableConfigsChecked: vi.fn(async () => ({ readable: true, agents: [...h.agents.values()] })),
   deleteDurable: vi.fn(async () => {}),
 }));
-/** A stand-in for the retired persona layer's carry; orchestration-policy.test and legacy-migration.test cover the real one. */
-vi.mock('../orchestration-policy', () => ({
-  setOrchestrationPolicy: vi.fn(async () => ({ ok: true })),
-  carryPersonaOrchestration: vi.fn(async (_p: string, id: string) => {
-    h.policyCalls.push('carry');
-    const a = h.agents.get(id)!;
-    const layer = (a.persona && h.personaPolicy[a.persona]) || {};
-    const carried = Object.fromEntries(Object.entries(layer).filter(([k]) => (a.orchestration as Record<string, unknown> | undefined)?.[k] === undefined));
-    if (Object.keys(carried).length === 0) return undefined;
-    a.orchestration = { ...a.orchestration, ...carried };
-    return carried;
-  }),
-}));
-// Clubhouse Mode's old settings and what it would write (legacy-migration.test covers the real ones).
-vi.mock('./legacy-migration', async (importOriginal) => ({
-  ...await importOriginal<typeof import('./legacy-migration')>(),
-  legacyClubhouseModeEnabled: () => h.clubhouseMode,
-  materializedInstructions: vi.fn(async () => h.materialized),
-  materializedDefaults: vi.fn(async () => h.modeDefaults),
-}));
+vi.mock('../orchestration-policy', () => ({ setOrchestrationPolicy: vi.fn(async () => ({ ok: true })) }));
 vi.mock('../agent-system', () => ({
   resolveOrchestrator: async (_projectPath: string, cli?: string) => ({
     id: cli ?? 'claude-code',
@@ -85,7 +58,6 @@ import { createManagedStateStore } from './state-store';
 import { createManagedAgentsService, type ManagedAgentsService } from './service';
 import * as agentConfig from '../agent-config';
 import * as orchestrationPolicy from '../orchestration-policy';
-import * as materialization from './legacy-migration';
 import { applyManagedSettings, convertToManaged, createManagedAgent, leftoverWildcards, previewConvert, settingsForConvert } from './agents';
 import { keepInstructionsAtFirstStart } from './before-managed';
 
@@ -140,11 +112,6 @@ beforeEach(async () => {
   h.stateDir = path.join(root, 'managed');
   h.instructions = '';
   h.instructionsFromDisk = false;
-  h.clubhouseMode = false;
-  h.materialized = null;
-  h.modeDefaults = { skills: [], mcpJson: null, resolveText: (t) => t };
-  vi.mocked(materialization.materializedDefaults).mockClear();
-  h.personaPolicy = {};
   h.policyCalls = [];
   h.availability = { available: true };
   h.conventions = { configDir: '.claude', skillsDir: 'skills', mcpConfigFile: '.mcp.json', legacyInstructionsFile: 'CLAUDE.md', settingsFormat: 'json' };
@@ -405,8 +372,8 @@ describe('a switch cut short (#2901)', () => {
   });
 });
 
-describe('convertToManaged for an agent with a persona or Clubhouse Mode (#2901)', () => {
-  it('keeps the instructions in its folder when Clubhouse Mode is off, and keeps the saved persona as setManagedSetup does', async () => {
+describe('convertToManaged for an agent with a persona (#2901)', () => {
+  it('brings over what is in its folder, and keeps the saved persona as setManagedSetup does', async () => {
     h.instructionsFromDisk = true;
     write('CLAUDE.md', 'You are ada. Build with npm run build.');
     write('.claude/skills/ship/SKILL.md', '# Ship\nOpen a PR.');
@@ -422,55 +389,6 @@ describe('convertToManaged for an agent with a persona or Clubhouse Mode (#2901)
     // Nothing on disk changes until its next start.
     expect(fs.readFileSync(path.join(wt, 'CLAUDE.md'), 'utf-8')).toBe('You are ada. Build with npm run build.');
     expect(h.agents.get('ada')!.persona).toBe('qa');
-    expect(vi.mocked(agentConfig.updateDurableConfig)).not.toHaveBeenCalledWith('/p', 'ada', expect.objectContaining({ clubhouseModeOverride: expect.anything() }));
-  });
-
-  it('an Orchestrator-persona agent with no own orchestration keeps orchestrate: true, carried before the save', async () => {
-    h.personaPolicy = { orchestrator: { orchestrate: true } };
-    h.agents.set('ada', { ...h.agents.get('ada')!, persona: 'orchestrator' });
-    await user(() => convertToManaged('/p', 'ada', { keep: true }));
-    expect(h.agents.get('ada')!.persona).toBe('orchestrator');
-    expect(h.agents.get('ada')!.orchestration).toEqual({ orchestrate: true });
-    expect(h.policyCalls).toEqual(['carry', 'save']);
-    expect(orchestrationPolicy.carryPersonaOrchestration).toHaveBeenCalledWith('/p', 'ada');
-  });
-
-  it('does the same with a template', async () => {
-    h.personaPolicy = { orchestrator: { orchestrate: true } };
-    h.agents.set('ada', { ...h.agents.get('ada')!, persona: 'orchestrator' });
-    const t = await user(() => service.saveTemplate({ name: 'Plain', description: '', setup: { blocks: [], skills: [], mcps: [] }, settings: {} }));
-    await user(() => convertToManaged('/p', 'ada', { keep: false, templateId: t.id }));
-    expect(h.agents.get('ada')!.orchestration).toEqual({ orchestrate: true });
-    expect(h.policyCalls).toEqual(['carry', 'save']);
-  });
-
-  it('builds the block from what Clubhouse Mode would write, for one that never woke, and backs up the raw file', async () => {
-    h.clubhouseMode = true;
-    h.instructionsFromDisk = true;
-    // Never woke: its folder still has the project template.
-    write('CLAUDE.md', 'You are @@AgentName.\n@@If(github)\nOpen a PR.\n@@EndIf\n@@Persona');
-    h.materialized = 'You are ada.\nOpen a PR.\n# QA\nTest everything.';
-    const preview = await user(() => previewConvert('/p', 'ada'));
-    expect(preview.notes).toEqual([]);
-    const setup = await user(() => convertToManaged('/p', 'ada', { keep: true }));
-    const block = await user(() => service.getPart(setup.blocks[0]));
-    expect(block.content).toEqual({ kind: 'block', content: 'You are ada.\nOpen a PR.\n# QA\nTest everything.' });
-    expect(fs.readFileSync(path.join(h.stateDir, 'before-managed', 'ada', 'CLAUDE.md'), 'utf-8')).toContain('@@If(github)');
-  });
-
-  it('uses the file for an agent with Clubhouse Mode off for it, or when Clubhouse Mode writes none', async () => {
-    h.clubhouseMode = true;
-    h.instructions = 'Mine.';
-    h.materialized = 'From the project.';
-    h.agents.set('ada', { ...h.agents.get('ada')!, clubhouseModeOverride: true });
-    expect((await user(() => previewConvert('/p', 'ada'))).blocks).toEqual(['ada notes']);
-    let setup = await user(() => convertToManaged('/p', 'ada', { keep: true }));
-    expect((await user(() => service.getPart(setup.blocks[0]))).content).toEqual({ kind: 'block', content: 'Mine.' });
-
-    h.agents.set('bo', { id: 'bo', name: 'bo', color: 'indigo', createdAt: '2026-11-07T00:00:00.000Z', worktreePath: wt });
-    h.materialized = null;
-    setup = await user(() => convertToManaged('/p', 'bo', { keep: true }));
-    expect((await user(() => service.getPart(setup.blocks[0]))).content).toEqual({ kind: 'block', content: 'Mine.' });
   });
 
   it('lists @@ tokens a managed agent leaves as written', async () => {
@@ -482,119 +400,6 @@ describe('convertToManaged for an agent with a persona or Clubhouse Mode (#2901)
     expect(leftoverWildcards('@@BuildCommand @@TestCommand @@LintCommand @@SourceControlProvider')).toEqual([
       '@@BuildCommand', '@@TestCommand', '@@LintCommand', '@@SourceControlProvider',
     ]);
-  });
-});
-
-describe('convertToManaged brings over what Clubhouse Mode would deliver', () => {
-  /** A project source skill, as Clubhouse Mode copies from .clubhouse/skills. */
-  function projectSkill(name: string, files: Record<string, string>) {
-    const dir = path.join(root, 'project', '.clubhouse', 'skills', name);
-    for (const [rel, content] of Object.entries(files)) {
-      fs.mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true });
-      fs.writeFileSync(path.join(dir, rel), content);
-    }
-    return { name, path: dir };
-  }
-
-  function projectDefaults() {
-    h.modeDefaults = {
-      skills: [projectSkill('review', { 'SKILL.md': '# Review\nReview as @@AgentName.' })],
-      mcpJson: JSON.stringify({ mcpServers: { clubhouse: { command: 'clubhouse-bridge' }, linear: { command: 'npx', args: ['-y', 'linear-mcp'], env: { LINEAR_KEY: '${LINEAR_KEY}' } } } }),
-      resolveText: (t) => t.replace(/@@AgentName/g, 'ada'),
-    };
-  }
-
-  it('a Clubhouse Mode agent that never woke converts with the project default skill and MCP server, and the preview lists them', async () => {
-    h.clubhouseMode = true;
-    projectDefaults();
-    const preview = await user(() => previewConvert('/p', 'ada'));
-    expect(preview.skills).toEqual(['review']);
-    expect(preview.mcps).toEqual(['linear']);
-    expect(preview.notes).toEqual([]);
-
-    const setup = await user(() => convertToManaged('/p', 'ada', { keep: true }));
-    expect(setup.skills).toHaveLength(1);
-    expect(setup.mcps).toHaveLength(2);
-    expect(setup.mcps[0]).toBe(CLUBHOUSE_MCP_PART_ID);
-    const skill = await user(() => service.getPart(setup.skills[0]));
-    expect(skill.content).toEqual({ kind: 'skill', skillName: 'review', files: [{ path: 'SKILL.md', content: '# Review\nReview as ada.' }] });
-    expect(skill.description).toContain("from the project's defaults");
-    const mcp = await user(() => service.getPart(setup.mcps[1]));
-    expect(mcp.content).toEqual({ kind: 'mcp', serverKey: 'linear', transport: 'stdio', command: 'npx', args: ['-y', 'linear-mcp'], envVars: ['LINEAR_KEY'] });
-  });
-
-  it('runs the defaults through the same checks and notes as the folder', async () => {
-    h.clubhouseMode = true;
-    h.modeDefaults = {
-      skills: [projectSkill('no-entry', { 'README.md': 'No SKILL.md.' })],
-      mcpJson: JSON.stringify({ mcpServers: { leaky: { command: 'leaky', env: { API_TOKEN: 'sk-live-1234567890abcdef' } } } }),
-      resolveText: (t) => t,
-    };
-    const preview = await user(() => previewConvert('/p', 'ada'));
-    expect(preview.skills).toEqual([]);
-    expect(preview.mcps).toEqual(['leaky']);
-    expect(preview.notes).toEqual([
-      "The no-entry skill isn't brought over because it has no SKILL.md.",
-      "leaky: values for API_TOKEN aren't kept. Set them in your environment.",
-    ]);
-    const setup = await user(() => convertToManaged('/p', 'ada', { keep: true }));
-    expect((await user(() => service.getPart(setup.mcps[1]))).content).toEqual({ kind: 'mcp', serverKey: 'leaky', transport: 'stdio', command: 'leaky', envVars: ['API_TOKEN'] });
-
-    h.agents.set('bo', { id: 'bo', name: 'bo', color: 'indigo', createdAt: '2026-11-07T00:00:00.000Z', worktreePath: wt });
-    h.modeDefaults = { skills: [], mcpJson: '{ not json', resolveText: (t) => t };
-    expect((await user(() => previewConvert('/p', 'bo'))).notes).toEqual(["The project's default MCP servers aren't brought over because they aren't valid JSON."]);
-  });
-
-  it("the folder's copy of a skill or MCP server wins, and the preview says so", async () => {
-    h.clubhouseMode = true;
-    projectDefaults();
-    write('.claude/skills/review/SKILL.md', '# Review\nMy own way.');
-    write('.mcp.json', JSON.stringify({ mcpServers: { linear: { command: 'linear-local' } } }));
-    const preview = await user(() => previewConvert('/p', 'ada'));
-    expect(preview.skills).toEqual(['review']);
-    expect(preview.mcps).toEqual(['linear']);
-    expect(preview.notes).toEqual([
-      "The review skill in its folder is kept over the project's default of the same name.",
-      "The linear MCP server in its .mcp.json is kept over the project's default of the same name.",
-      'Its .mcp.json is copied to .clubhouse-before-managed/.mcp.json in its folder before Clubhouse writes its own. The copy stays out of commits.',
-    ]);
-    const setup = await user(() => convertToManaged('/p', 'ada', { keep: true }));
-    expect(setup.skills).toHaveLength(1);
-    expect((await user(() => service.getPart(setup.skills[0]))).content).toMatchObject({ files: [{ path: 'SKILL.md', content: '# Review\nMy own way.' }] });
-    expect(setup.mcps).toHaveLength(2);
-    expect((await user(() => service.getPart(setup.mcps[1]))).content).toMatchObject({ serverKey: 'linear', command: 'linear-local' });
-  });
-
-  it('says nothing when the folder holds what Clubhouse Mode last delivered', async () => {
-    h.clubhouseMode = true;
-    projectDefaults();
-    // Woke: its folder has the resolved copies.
-    write('.claude/skills/review/SKILL.md', '# Review\nReview as ada.');
-    write('.mcp.json', h.modeDefaults.mcpJson!);
-    const preview = await user(() => previewConvert('/p', 'ada'));
-    expect(preview.skills).toEqual(['review']);
-    expect(preview.mcps).toEqual(['linear']);
-    expect(preview.notes).toEqual(['Its .mcp.json is copied to .clubhouse-before-managed/.mcp.json in its folder before Clubhouse writes its own. The copy stays out of commits.']);
-  });
-
-  it('a plain unmanaged agent, or one with Clubhouse Mode off for it, gets only what is in its folder', async () => {
-    projectDefaults();
-    write('.claude/skills/ship/SKILL.md', '# Ship\nOpen a PR.');
-    let preview = await user(() => previewConvert('/p', 'ada'));
-    expect(preview.skills).toEqual(['ship']);
-    expect(preview.mcps).toEqual([]);
-    expect(preview.notes).toEqual([]);
-    expect(materialization.materializedDefaults).not.toHaveBeenCalled();
-    const setup = await user(() => convertToManaged('/p', 'ada', { keep: true }));
-    expect(setup.skills).toHaveLength(1);
-    expect(setup.mcps).toEqual([CLUBHOUSE_MCP_PART_ID]);
-
-    h.clubhouseMode = true;
-    h.agents.set('bo', { id: 'bo', name: 'bo', color: 'indigo', createdAt: '2026-11-07T00:00:00.000Z', worktreePath: wt, clubhouseModeOverride: true });
-    preview = await user(() => previewConvert('/p', 'bo'));
-    expect(preview.skills).toEqual(['ship']);
-    expect(preview.mcps).toEqual([]);
-    expect(materialization.materializedDefaults).not.toHaveBeenCalled();
   });
 });
 
@@ -616,10 +421,8 @@ describe('a switch that fails (#2901)', () => {
     await expect(user(() => service.checkSetup({ blocks: [], skills: [], mcps: [CLUBHOUSE_MCP_PART_ID] }, { skillFolders: ['ship', 'review'] }))).resolves.toMatchObject({ mcps: [CLUBHOUSE_MCP_PART_ID] });
   });
 
-  it('removes the parts it made when the save fails, and keeps the carried fields: no persona layer would give them back', async () => {
+  it('removes the parts it made when the save fails', async () => {
     seedAgentFiles();
-    h.personaPolicy = { orchestrator: { orchestrate: true } };
-    h.agents.set('ada', { ...h.agents.get('ada')!, persona: 'orchestrator' });
     const saveSetup = service.saveSetup;
     service.saveSetup = vi.fn(async () => { throw new Error('disk full'); });
     try {
@@ -630,9 +433,8 @@ describe('a switch that fails (#2901)', () => {
     for (const kind of ['block', 'skill', 'mcp'] as const) {
       expect((await user(() => service.listParts(kind))).filter((p) => !p.builtin)).toEqual([]);
     }
-    expect(h.agents.get('ada')!.orchestration).toEqual({ orchestrate: true });
     expect(h.agents.get('ada')!.managed).toBeUndefined();
-    expect(h.policyCalls).toEqual(['carry']);
+    expect(h.policyCalls).toEqual([]);
     expect(fs.existsSync(path.join(h.stateDir, 'before-managed', 'ada', '.awaiting-first-start'))).toBe(false);
   });
 });

@@ -11,7 +11,6 @@ import { registerAgentHandlers } from './agent-handlers';
 import { registerChatHandlers } from './chat-handlers';
 import { registerAgentSettingsHandlers } from './agent-settings-handlers';
 import { registerManagedAgentsHandlers } from './managed-agents-handlers';
-import { registerMcpInstallEntryHandlers } from './mcp-install-entry-handlers';
 import { registerAppHandlers } from './app-handlers';
 import { registerPluginHandlers } from './plugin-handlers';
 import { registerProcessHandlers } from './process-handlers';
@@ -28,8 +27,6 @@ import { registerMarketplaceHandlers } from './marketplace-handlers';
 import { registerSettingsHandlers } from './settings-handlers';
 import { registerVoiceHandlers } from './voice-handlers';
 import { registerVoiceRemoteHandlers } from './voice-remote-handlers';
-import { registerVoiceGroupHandlers } from './voice-group-handlers';
-import { watchDispatcherForGroupCalls } from './voice-group-dispatcher-watch';
 import { registerTelemetrySettingsHandlers } from './telemetry-settings-handlers';
 import { registerFeedbackHandlers } from './feedback-handlers';
 import { registerDispatcherHandlers } from './dispatcher-handlers';
@@ -47,9 +44,7 @@ import { logFailure } from '../services/log-failure';
 import { runStartupRetention } from '../telemetry/local-control';
 import { registerDefaultBroadcastPolicies } from '../util/ipc-broadcast-policies';
 import { registerAnnexStatusHandlers } from './annex-status-handlers';
-import { registerDeletePatchHandlers } from './delete-patch-handlers';
 import { registerHandoffPolicyHandlers } from './handoff-policy-handlers';
-import { registerDeletePatchControllerHandlers } from './delete-patch-controller-handlers';
 import { registerLegacyPatchPreviewHandlers } from './legacy-patch-preview-handlers';
 
 export function registerAllHandlers(): void {
@@ -91,14 +86,11 @@ export function registerAllHandlers(): void {
   registerAgentArtifactHandlers();
   registerGitHandlers();
   registerAgentHandlers();
-  registerDeletePatchHandlers();
-  registerDeletePatchControllerHandlers();
   registerLegacyPatchPreviewHandlers();
   registerChatHandlers();
   registerAgentSettingsHandlers();
   registerCliConfigScopesHandlers();
   registerManagedAgentsHandlers();
-  registerMcpInstallEntryHandlers();
   registerAppHandlers();
   registerContentContextMenu();
   registerPluginHandlers();
@@ -124,9 +116,6 @@ export function registerAllHandlers(): void {
   restorePersistedBindings();
   registerVoiceHandlers();
   registerVoiceRemoteHandlers();
-  registerVoiceGroupHandlers();
-  // A group call with this computer's leg ends when its Dispatcher is turned off or stops.
-  watchDispatcherForGroupCalls();
   registerTelemetrySettingsHandlers();
   registerFeedbackHandlers();
 

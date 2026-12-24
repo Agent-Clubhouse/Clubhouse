@@ -1,10 +1,11 @@
 import { useState, useEffect, useCallback } from 'react';
 import { usePluginStore } from '../../plugins/plugin-store';
-import { writeSystemValue } from '../../plugins/system-storage';
+import { saveAppEnabled, writeSystemValue } from '../../plugins/system-storage';
 import { useUIStore } from '../../stores/uiStore';
 import { useProjectStore } from '../../stores/projectStore';
 import { usePluginUpdateStore } from '../../stores/pluginUpdateStore';
-import { activatePlugin, deactivatePlugin, refreshCommunityPlugins } from '../../plugins/plugin-loader';
+import { activatePlugin, answerByTurningOn, deactivatePlugin, refreshCommunityPlugins, startPlugin, stopPlugin } from '../../plugins/plugin-loader';
+import { forgetPlugin } from '../../plugins/accepted-permissions';
 import { CANVAS_SUB_PLUGIN_IDS } from '../../plugins/builtin';
 import type { ProjectPluginInjections } from '../../../shared/types';
 import type { PluginRegistryEntry } from '../../../shared/plugin-types';
@@ -12,6 +13,7 @@ import type { CustomMarketplace } from '../../../shared/marketplace-types';
 import { PluginMarketplaceDialog } from './PluginMarketplaceDialog';
 import { PluginStatusLines } from './PluginStatusLines';
 import { showConfirmDialog } from '../../plugins/PluginDialog';
+import { openProjectForPlugins } from '../../plugins/open-project';
 import { Toggle } from '../../components/Toggle';
 import { SettingsPage, SettingsSection, SettingsField, SettingsBlock, SettingsToggleField, settingsInput, settingsHelp } from './SettingsLayout';
 import { useLeftoverCleanup } from './useLeftoverCleanup';
@@ -39,16 +41,26 @@ async function saveSystemValue(key: string, value: unknown): Promise<void> {
   } catch { /* telemetry-exempt: the choice isn't remembered, and works until restart */ }
 }
 
+/** Saves which plugins are on for the whole app, best effort as above. */
+async function rememberAppEnabled(): Promise<void> {
+  try {
+    await saveAppEnabled();
+  } catch { /* telemetry-exempt: the choice isn't remembered, and works until restart */ }
+}
+
 /** Turns a plugin off, cleans up what it added to every known project, and deletes it from disk. */
 async function uninstallPlugin(pluginId: string): Promise<void> {
-  await deactivatePlugin(pluginId);
   usePluginStore.getState().disableApp(pluginId);
+  // Saved first, without the stop waiting for it.
+  await Promise.all([rememberAppEnabled(), stopPlugin(pluginId)]);
   for (const project of useProjectStore.getState().projects) {
     if (!project.path) continue;
     try {
       await window.clubhouse.plugin.cleanupProjectInjections(pluginId, project.path);
     } catch { /* telemetry-exempt: best effort; the plugin is removed either way */ }
   }
+  // First, so a plugin that couldn't be deleted asks again.
+  await forgetPlugin(pluginId);
   await window.clubhouse.plugin.uninstall(pluginId);
   usePluginStore.getState().removePlugin(pluginId);
 }
@@ -57,7 +69,6 @@ async function uninstallPlugin(pluginId: string): Promise<void> {
 async function uninstallAfter(question: string, entries: PluginRegistryEntry[]): Promise<void> {
   if (!await showConfirmDialog(question).promise) return;
   for (const entry of entries) await uninstallPlugin(entry.manifest.id);
-  await saveSystemValue('app-enabled', usePluginStore.getState().appEnabled);
 }
 
 /**
@@ -86,7 +97,9 @@ export function usePluginEnableToggle() {
     return projectId ? (projectEnabled[projectId] || []).includes(pluginId) : false;
   };
 
-  const enabledKey = isAppContext ? 'app-enabled' : `project-enabled-${projectId}`;
+  /** Saves the project's list as it is now: it may have changed while a plugin started. */
+  const saveProjectEnabled = () =>
+    saveSystemValue(`project-enabled-${projectId}`, usePluginStore.getState().projectEnabled[projectId!] ?? []);
 
   const toggle = async (pluginId: string) => {
     const enabled = isEnabled(pluginId);
@@ -95,18 +108,17 @@ export function usePluginEnableToggle() {
       const idsToDisable = pluginId === 'canvas'
         ? [pluginId, ...Array.from(CANVAS_SUB_PLUGIN_IDS).filter((id) => isEnabled(id))]
         : [pluginId];
-      for (const id of idsToDisable) {
-        if (isAppContext) {
-          await deactivatePlugin(id);
-          disableApp(id);
-        } else if (projectId) {
-          await deactivatePlugin(id, projectId);
-          disableForProject(projectId, id);
-        }
+      // Off first, so a start that is still under way sees it. Then saved, without the stop waiting for it.
+      if (isAppContext) {
+        for (const id of idsToDisable) disableApp(id);
+        await Promise.all([rememberAppEnabled(), ...idsToDisable.map((id) => stopPlugin(id))]);
+      } else if (projectId) {
+        for (const id of idsToDisable) disableForProject(projectId, id);
+        await Promise.all([
+          saveProjectEnabled(),
+          ...idsToDisable.map((id) => deactivatePlugin(id, projectId)),
+        ]);
       }
-      await saveSystemValue(enabledKey, isAppContext
-        ? appEnabled.filter((id) => !idsToDisable.includes(id))
-        : (projectEnabled[projectId!] || []).filter((id) => !idsToDisable.includes(id)));
     } else {
       if (isAppContext) {
         // Turning canvas on also turns on its sub-plugins (symmetric with
@@ -119,26 +131,23 @@ export function usePluginEnableToggle() {
           if (entry?.status === 'disabled' || (entry?.status === 'errored' && id === pluginId)) {
             usePluginStore.getState().setPluginStatus(id, 'registered');
           }
+          await answerByTurningOn(id);
           enableApp(id);
-          // Only activate app/dual plugins immediately — project-scoped plugins
-          // need a project context and will be activated by handleProjectSwitch.
-          if (entry && entry.manifest.scope !== 'project') {
-            await activatePlugin(id);
-          }
+          await startPlugin(id, openProjectForPlugins());
         }
       } else if (projectId) {
         const entry = usePluginStore.getState().plugins[pluginId];
         if (entry?.status === 'errored') {
           usePluginStore.getState().setPluginStatus(pluginId, 'registered');
         }
+        await answerByTurningOn(pluginId);
         enableForProject(projectId, pluginId);
         const projectPath = project?.path;
         await activatePlugin(pluginId, projectId, projectPath);
       }
-      // Read current state to capture any cascade-enabled sub-plugins
-      await saveSystemValue(enabledKey, isAppContext
-        ? usePluginStore.getState().appEnabled
-        : [...(projectEnabled[projectId!] || []), pluginId]);
+      // Saves the current state, with any cascade-enabled sub-plugins
+      if (isAppContext) await rememberAppEnabled();
+      else await saveProjectEnabled();
     }
   };
 
@@ -524,7 +533,6 @@ export function PluginListSettings() {
   const setExternalPluginsEnabled = usePluginStore((s) => s.setExternalPluginsEnabled);
   const openPluginSettings = useUIStore((s) => s.openPluginSettings);
   const settingsContext = useUIStore((s) => s.settingsContext);
-  const activeProjectId = useProjectStore((s) => s.activeProjectId);
   const projects = useProjectStore((s) => s.projects);
   const { isEnabled, toggle: handleToggle } = usePluginEnableToggle();
 
@@ -542,19 +550,13 @@ export function PluginListSettings() {
   const [scanning, setScanning] = useState(false);
   const [scanResult, setScanResult] = useState<string | null>(null);
 
-  /** The project whose plugins activate again on a refresh. */
-  const activeProject = () => ({
-    activeProjectId: activeProjectId ?? undefined,
-    activeProjectPath: projects.find((p) => p.id === activeProjectId)?.path,
-  });
-
   // Auto-refresh community plugins on mount so the list is always current.
   // Pass active project context so project-scoped plugins re-activate
   // for the current project (Mission 69). Mount-only effect — capturing
   // initial activeProjectId is intentional.
   useEffect(() => {
     if (externalPluginsEnabled) {
-      refreshCommunityPlugins(activeProject()).catch(() => {});
+      refreshCommunityPlugins(openProjectForPlugins()).catch(() => {});
     }
   }, []);
 
@@ -594,7 +596,7 @@ export function PluginListSettings() {
     // navigate away/back to a project to see their plugins return.
     if (newValue) {
       try {
-        await refreshCommunityPlugins(activeProject());
+        await refreshCommunityPlugins(openProjectForPlugins());
       } catch { /* best effort */ }
     }
   };
@@ -622,7 +624,7 @@ export function PluginListSettings() {
     setScanning(true);
     setScanResult(null);
     try {
-      const result = await refreshCommunityPlugins({ ...activeProject(), reloadActive: true });
+      const result = await refreshCommunityPlugins({ ...openProjectForPlugins(), reloadActive: true });
       const parts: string[] = [];
       if (result.discovered.length > 0) {
         parts.push(`${result.discovered.length} new plugin(s) found`);

@@ -20,7 +20,6 @@ const CONTROL_REASONS = {
   'app.editor.custom-command': readOnly,
   'app.editor.html-preview-choices': changeThere,
   'app.editor.preset': readOnly,
-  'app.helpers.orphaned-helpers': (hostName) => `Not available remotely yet. Manage deleted helpers directly on ${hostName}.`,
   'app.keyboard-shortcuts.app-binding': windowOnly,
   'app.keyboard-shortcuts.clipboard-compat': readOnly,
   'app.logging.log-folder': changeThere,
@@ -45,7 +44,6 @@ const SURFACE_NAMES = {
   'app.group-projects': 'group projects',
   'app.notifications': 'notifications & alerts',
   'app.plugins': 'plugins',
-  'project.notifications': 'notifications & alerts',
   'project.orchestrators': 'agents & clis',
   'project.plugins': 'plugins',
 };

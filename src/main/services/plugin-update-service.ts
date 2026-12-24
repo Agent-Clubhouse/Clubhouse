@@ -8,8 +8,6 @@ import { IPC } from '../../shared/ipc-channels';
 import { appLog } from './log-service';
 import { broadcastToAllWindows } from '../util/ipc-broadcast';
 import { fetchAllRegistries, installPlugin } from './marketplace-service';
-import { pluginBroker } from './plugin-broker';
-import { deactivateIsolatedPluginByPluginId } from './plugin-isolation-runtime';
 import { listCustomMarketplaces } from './custom-marketplace-service';
 import { isNewerVersion } from './auto-update-service';
 import type {
@@ -19,7 +17,7 @@ import type {
   PluginUpdatesStatus,
   PluginUpdateResult,
 } from '../../shared/marketplace-types';
-import { SUPPORTED_PLUGIN_API_VERSIONS } from '../../shared/marketplace-types';
+import { isPermissionList, SUPPORTED_PLUGIN_API_VERSIONS } from '../../shared/marketplace-types';
 import { isValidPluginId } from '../../shared/manifest-validator';
 import { tel } from '../telemetry/facade';
 import { classifyFetchError } from '../telemetry/workspace';
@@ -162,7 +160,8 @@ async function checkForPluginUpdatesNow(): Promise<CheckAttempt> {
         continue;
       }
 
-      updates.push({ ...update, assetUrl: release.asset, sha256: release.sha256, size: release.size, api: release.api });
+      updates.push({ ...update, assetUrl: release.asset, sha256: release.sha256, size: release.size, api: release.api,
+        ...(isPermissionList(release.permissions) && { permissions: release.permissions }) });
     }
 
     const checkedAt = new Date().toISOString();
@@ -234,10 +233,6 @@ async function updatePluginNow(pluginId: string): Promise<PluginUpdateResult> {
       clearUpdating(pluginId);
       return { success: false, pluginId, error: result.error };
     }
-
-    // Revoke any active broker ports and isolated runtimes for the old version
-    pluginBroker.onPluginUpdated(pluginId);
-    deactivateIsolatedPluginByPluginId(pluginId, 'updated');
 
     // Remove from the updates list since it's now installed.
     // The renderer handles the hot-reload

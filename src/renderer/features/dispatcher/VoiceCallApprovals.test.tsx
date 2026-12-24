@@ -23,7 +23,7 @@ import { voiceCall } from './voice/voiceCallStore';
 import { CosmicIndicatorV3 } from './voice/indicator/CallIndicator';
 import { VoiceCallPill } from './voice/VoiceCallPill';
 import { VoiceCallApprovals } from './VoiceCallApprovals';
-import { fakeMain, type FakeMain } from './voice/__tests__/voice-fakes';
+import { fakeDisclosurePrompt, fakeMain, type FakeMain } from './voice/__tests__/voice-fakes';
 import { useGrantRequestStore } from '../../stores/grantRequestStore';
 import type { GrantRequest } from '../../../shared/grant-requests';
 import { GrantRequestDialog } from '../agents/GrantRequestDialog';
@@ -131,7 +131,7 @@ function install() {
   setPending([permission('req_1')]);
 }
 
-const disclosure = { isAccepted: async () => true, accept: async () => undefined };
+const disclosure = { getPrompt: async () => fakeDisclosurePrompt(true), accept: async () => undefined };
 
 function renderCall() {
   return render(

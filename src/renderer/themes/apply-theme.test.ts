@@ -105,6 +105,20 @@ describe('themeToStyleVars', () => {
     expect(result!['--ctp-accent2']).toBeUndefined();
     expect(result!['--ctp-base']).toBe('30 30 46');
   });
+
+  it('gives a zone its theme\'s emphasis, else its own text color rather than the app theme\'s emphasis', () => {
+    const theme = makeTheme();
+    expect(themeToStyleVars(theme)['--ctp-emphasis']).toBe('205 214 244');
+    theme.colors.emphasis = '#fab387';
+    expect(themeToStyleVars(theme)['--ctp-emphasis']).toBe('250 179 135');
+  });
+
+  it('gives a zone its theme\'s Codex tint, else its own text color', () => {
+    const theme = makeTheme();
+    expect(themeToStyleVars(theme)['--brand-codex']).toBe('205 214 244');
+    theme.colors.brandCodex = '#010203';
+    expect(themeToStyleVars(theme)['--brand-codex']).toBe('1 2 3');
+  });
 });
 
 describe('applyTheme', () => {
@@ -278,6 +292,23 @@ describe('applyTheme', () => {
       expect(cached['--shadow-depth']).toBe('0 4px 24px rgba(0, 0, 0, 0.1)');
       expect(cached['--shadow-elevation']).toBe('0 12px 40px rgba(0, 0, 0, 0.08)');
       expect(cached['--grid-dot-color']).toBe('rgba(0, 0, 0, 0.08)');
+    });
+  });
+
+  describe('chat emphasis', () => {
+    it('sets and caches the theme\'s emphasis', () => {
+      const theme = makeTheme();
+      theme.colors.emphasis = '#fab387';
+      applyTheme(theme);
+      expect(mockSetProperty).toHaveBeenCalledWith('--ctp-emphasis', '250 179 135');
+      expect(JSON.parse(mockLocalStorage.get('clubhouse-theme-vars')!)['--ctp-emphasis']).toBe('250 179 135');
+    });
+
+    it('clears it for a theme without one, so the index.css default applies and not the last theme\'s color', () => {
+      applyTheme(makeTheme());
+      expect(mockRemoveProperty).toHaveBeenCalledWith('--ctp-emphasis');
+      expect(mockSetProperty).not.toHaveBeenCalledWith('--ctp-emphasis', expect.anything());
+      expect(JSON.parse(mockLocalStorage.get('clubhouse-theme-vars')!)).not.toHaveProperty('--ctp-emphasis');
     });
   });
 

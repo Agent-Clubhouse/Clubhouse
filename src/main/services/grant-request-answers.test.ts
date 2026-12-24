@@ -23,6 +23,9 @@ import { answerGrantRequest } from './grant-request-answers';
 import { emitAgentMcpConnected } from './clubhouse-mcp/connection-events';
 import { dropGrantRequestsFor, listGrantRequests, recordGrantRequest, _resetGrantRequestsForTesting } from './grant-requests';
 import { withSettingsSurface } from './settings-audit';
+import { publishFromHookEvent, resetAppEventBus } from './app-event-bus';
+import { AgentWaitingError, MAY_REPEAT, TypedNotSubmittedError } from './agent-runtime/terminal-input-guard';
+import { terminalPromptState } from './terminal-prompt-state';
 
 const DEFAULT_SELF_GRANTS = [
   { action: 'grant.request', target: { kind: 'self' }, mode: 'allow' },
@@ -292,6 +295,60 @@ describe('an answer for an agent that isn\'t running (#4442)', () => {
     expect(kept).toHaveLength(MAX_QUEUED_ANSWERS_PER_AGENT);
     expect(kept.at(-1)).toBe(`n${MAX_QUEUED_ANSWERS_PER_AGENT + 2}`);
     expect(takeQueuedAnswers('a1')).toEqual([]);
+  });
+
+  describe('and for one that waits for an answer in its terminal', () => {
+    beforeEach(() => { resetAppEventBus(); });
+    const turnEnds = async () => {
+      publishFromHookEvent('a1', { kind: 'notification', rawName: 'UserPromptSubmit' });
+      await settle();
+      publishFromHookEvent('a1', { kind: 'stop', rawName: 'Stop' });
+      await settle();
+    };
+
+    it('is kept while it waits, then given once with its next turn', async () => {
+      mocks.deliver.mockRejectedValueOnce(new AgentWaitingError('a1')).mockRejectedValueOnce(new AgentWaitingError('a1'));
+      expect(await asUi(() => answerGrantRequest(ask(), true))).toEqual({ ok: true });
+      await settle();
+      expect(mocks.deliver).toHaveBeenCalledTimes(1);
+
+      publishFromHookEvent('other', { kind: 'stop', rawName: 'Stop' });
+      await settle();
+      expect(mocks.deliver).toHaveBeenCalledTimes(1);
+
+      // Refused again at the turn's start, so it stays kept; the turn's end takes it.
+      await turnEnds();
+      expect(mocks.deliver).toHaveBeenCalledTimes(3);
+      expect(texts()[2]).toMatch(/^\[Clubhouse\] While you were waiting for an answer in your terminal, the user answered .* The user allowed/);
+
+      await turnEnds();
+      emitAgentMcpConnected('a1');
+      await settle();
+      expect(mocks.deliver).toHaveBeenCalledTimes(3);
+    });
+
+    it('is given again as a possible repeat when it was typed but not submitted', async () => {
+      mocks.deliver.mockRejectedValueOnce(new TypedNotSubmittedError('a1')).mockRejectedValueOnce(new TypedNotSubmittedError('a1'));
+      await asUi(() => answerGrantRequest(ask(), false));
+      await settle();
+      await turnEnds();
+      expect(mocks.deliver).toHaveBeenCalledTimes(3);
+      expect(texts()[2]).toContain('The user declined');
+      expect(texts()[2].split(MAY_REPEAT)).toHaveLength(2);
+      await turnEnds();
+      expect(mocks.deliver).toHaveBeenCalledTimes(3);
+    });
+
+    it('is given when its prompt is dismissed, with no turn', async () => {
+      terminalPromptState.hookTimedOut('a1');
+      mocks.deliver.mockRejectedValueOnce(new AgentWaitingError('a1'));
+      await asUi(() => answerGrantRequest(ask(), false));
+      await settle();
+      terminalPromptState.clear('a1');
+      await settle();
+      expect(mocks.deliver).toHaveBeenCalledTimes(2);
+      expect(texts()[1]).not.toContain(MAY_REPEAT);
+    });
   });
 
   it('a running agent is told at once and nothing is kept', async () => {

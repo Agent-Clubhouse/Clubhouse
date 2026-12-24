@@ -11,7 +11,6 @@ import { passThroughSink } from '../telemetry/__test-utils__/producing-runtime';
 import { abortPending, setLocalSink } from '../telemetry/facade';
 import * as ledger from '../telemetry/helper-decision-ledger';
 import { _resetHelperUsageForTests, recordQuotaSample } from '../telemetry/helper-usage';
-import { observeHelperBurn, predictHelperBurn, type ForecastEntry } from './helper-auto-forecast';
 import { QuotaPacingTracker, _resetQuotaPacingForTesting } from './helper-quota-pacing';
 import { quotaHistory, recordQuotaHistory } from './quota-history';
 import { QuotaReadingSeries, quotaWindowDelta, type QuotaReading } from './quota-reading-series';
@@ -205,18 +204,6 @@ describe('replay across quota consumers', () => {
       pairs: [{ atMs: time(10), delta5hBp: 100, deltaWeeklyBp: 300 }, { atMs: time(20), delta5hBp: 100, deltaWeeklyBp: 100 }],
     }]);
     expect(tracker.ratioFor('claude-code', undefined, undefined, time(30))).toMatchObject({ source: 'default', observedFiveHourBp: 200, pairs: 2 });
-  });
-
-  it('attributes forecast burn only to a reading naming the baseline resets exactly', () => {
-    const entry: ForecastEntry = { decisionId: 'd', decidedAtMs: NOW, provider: 'claude-code', model: 'opus', effort: 'high', difficulty: 'hard', spawn: 'started' };
-    entry.forecast = predictHelperBurn(entry, [], NOW, {
-      state: 'known', source: 'cli_query', quality: 'fresh', asOfMs: NOW,
-      windows: [{ name: 'weekly', usedBp: 1000, resetsAtMs: WEEK_RESET }, { name: 'fiveHour', usedBp: 9600, resetsAtMs: FIVE_RESET }],
-    });
-    entry.forecastRun = { startedMs: NOW, endedMs: time(1), usageSamples: 1, usable: true };
-    const outcomes = steps.map((s) => observeHelperBurn(entry, [entry], view(s)));
-    expect(outcomes.map((o) => o?.reason)).toEqual([undefined, 'observed', 'reset', 'reset', 'reset']);
-    expect(outcomes[1]).toMatchObject({ weekly: { observedBp: 300 }, fiveHour: { observedBp: 100 } });
   });
 
   it('emits the same telemetry samples', () => {

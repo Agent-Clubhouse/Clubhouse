@@ -43,27 +43,10 @@ import { runAppShutdown, setShutdownBegin } from './services/app-shutdown';
 import { suspendAnnexVoice } from './services/annex-voice-lifecycle';
 import { initProtocolHandler } from './services/protocol-service';
 import { resolvePluginModulePath, pluginModuleResponseHeaders } from './plugin-protocol';
-import {
-  PLUGIN_ISOLATED_RUNTIME_ARG,
-  PLUGIN_ISOLATION_PROBE_ARG,
-  PLUGIN_PROTOCOL_SCHEME,
-  PLUGIN_SANDBOX_PROTOCOL_SCHEME,
-} from '../shared/plugin-protocol-url';
-import {
-  beginPluginIsolationProbeIpcTap,
-  installPluginIsolationProbe,
-  isPluginIsolationProbeEnabled,
-} from './plugin-isolation-probe';
-import {
-  installPluginIsolatedRuntime,
-  isPluginIsolatedRuntimeEnabled,
-  shutdownPluginIsolatedRuntime,
-} from './services/plugin-isolation-runtime';
-import { pluginBroker } from './services/plugin-broker';
+import { PLUGIN_PROTOCOL_SCHEME } from '../shared/plugin-protocol-url';
 import { getCommunityPluginsDir } from './services/plugin-discovery';
 import { getGlobalPluginDataDir } from './services/plugin-storage';
 import { cleanupRetiredPluginData } from './services/retired-plugin-cleanup';
-import { cleanupRemovedBlueprintData } from './services/removed-blueprints-cleanup';
 import { removeSavedChatCliDenylist } from './services/retired-chat-cli-denylist';
 import { archiveSavedDispatcherLead } from './services/retired-dispatcher-lead';
 import * as projectStore from './services/project-store';
@@ -187,11 +170,7 @@ const privileges: Electron.Privileges = {
   corsEnabled: true,
   stream: true,
 };
-const privilegedSchemes: Electron.CustomScheme[] = [{ scheme: PLUGIN_PROTOCOL_SCHEME, privileges }];
-if (isPluginIsolationProbeEnabled() || isPluginIsolatedRuntimeEnabled()) {
-  privilegedSchemes.push({ scheme: PLUGIN_SANDBOX_PROTOCOL_SCHEME, privileges });
-}
-protocol.registerSchemesAsPrivileged(privilegedSchemes);
+protocol.registerSchemesAsPrivileged([{ scheme: PLUGIN_PROTOCOL_SCHEME, privileges }]);
 
 // Catch-all handlers for truly unexpected errors. Lines logged before the
 // recorder is ready are held and written once it is (#2301).
@@ -247,8 +226,6 @@ const createWindow = (): void => {
       additionalArguments: [
         ...(newChromeEnabled() ? [NEW_CHROME_ARG] : []),
         ...windowsPtyLaunchArgs(),
-        ...(isPluginIsolationProbeEnabled() ? [PLUGIN_ISOLATION_PROBE_ARG] : []),
-        ...(isPluginIsolatedRuntimeEnabled() ? [PLUGIN_ISOLATED_RUNTIME_ARG] : []),
       ],
     },
   });
@@ -338,17 +315,11 @@ app.on('ready', async () => {
 
   setChatFileExpiryCheck(isExpiredMessageFile);
   setHostEntryUrl(MAIN_WINDOW_WEBPACK_ENTRY);
-  const untapProbeIpc = beginPluginIsolationProbeIpcTap();
   markStartup('register_ipc_start');
   registerAllHandlers();
   markStartup('register_ipc_end');
-  untapProbeIpc();
   // E2E only: a no-op unless unpackaged and asked for (#2490).
   installHelperDeliverySeam();
-  // E2E only: dormant isolation container spike probe (#4939).
-  installPluginIsolationProbe();
-  // Dormant in production: isolated plugin runtime host (#4939 step 4).
-  installPluginIsolatedRuntime();
   buildMenu();
 
   // A paired device's voice call can't outlive this host going to sleep (voice broker contract).
@@ -369,11 +340,6 @@ app.on('ready', async () => {
     } catch { /* annex client may not be loaded */ }
     // The network may have changed while asleep: advertise again on it (#1921).
     try { annexServer.republishAdvertisement(); } catch { /* telemetry-exempt: Annex may not be running */ }
-    // Reconcile persisted Scribe inactivity waits against live awake targets (#4753).
-    try {
-      const { notifyScribeInactivityResume } = require('./services/scribe/inactivity-alerts');
-      notifyScribeInactivityResume();
-    } catch { /* telemetry-exempt: Scribe inactivity engine may not be loaded */ }
   });
 
   appLog('core:startup', 'info', `Clubhouse v${app.getVersion()} starting`, {
@@ -462,14 +428,10 @@ app.on('ready', async () => {
   // This replaces the <meta> CSP tag that was removed from index.html.
   session.defaultSession.webRequest.onHeadersReceived((details, callback) => {
     if (details.resourceType === 'mainFrame' && details.url.startsWith('file://')) {
-      const baseCsp = buildProductionCsp(getCspNonce());
-      const csp = (isPluginIsolationProbeEnabled() || isPluginIsolatedRuntimeEnabled())
-        ? `${baseCsp}; frame-src 'self' ${PLUGIN_SANDBOX_PROTOCOL_SCHEME}:`
-        : baseCsp;
       callback({
         responseHeaders: {
           ...details.responseHeaders,
-          'Content-Security-Policy': [csp],
+          'Content-Security-Policy': [buildProductionCsp(getCspNonce())],
         },
       });
     } else {
@@ -494,19 +456,18 @@ app.on('ready', async () => {
 
   // Everything below starts after the window does, so the window isn't created late (#4460).
 
-  // In the background, never blocking startup: the settings migration (D61), and the built-in
-  // agent parts (#2902) install or update, then sleeping legacy-configured agents switch to managed once (D59).
-  void import('./services/managed-agents/auto-migrate').then(({ startManagedAtAppStart }) => startManagedAtAppStart(
-    () => import('./services/managed-agents').then(({ ensureBuiltinsOnce }) => ensureBuiltinsOnce()),
-  )).catch(logCode('core:managed', 'The managed agents startup work stopped'));
+  // In the background, never blocking startup: the built-in agent parts (#2902) install or update,
+  // and a CLI's root files leave the git excludes once no managed agent in the project runs it (D97).
+  void import('./services/managed-agents').then(({ ensureBuiltinsOnce }) => ensureBuiltinsOnce()).catch((err) => {
+    appLog('core:managed', 'warn', 'Could not install built-in agent parts', { meta: { error: errorText(err) } });
+  });
+  void import('./services/managed-agents/git-excludes').then(({ watchManagedExcludes }) => { watchManagedExcludes(); })
+    .catch(logCode('core:managed', 'Could not watch agents for git excludes'));
   // The app event bus (#2950): fed from here on, then "Clubhouse started" once subscribers listen.
   void import('./services/app-event-sources').then(async ({ startAppEventSources, publishAppStarted }) => {
     await startAppEventSources();
-    // A deleted orchestrator's disposed helpers go with it, and once, those left from before (#3186).
-    await import('./services/disposed-helper-cleanup').then(({ startDisposedHelperCleanup, removeOrphanedDisposedHelpersOnce }) => {
-      startDisposedHelperCleanup();
-      void removeOrphanedDisposedHelpersOnce().catch(logCode('core:agent-config', 'The disposed helper cleanup stopped'));
-    }).catch(logCode('core:agent-config', 'The disposed helper cleanup did not start'));
+    await import('./services/disposed-helper-cleanup').then(({ startDisposedHelperCleanup }) => { startDisposedHelperCleanup(); })
+      .catch(logCode('core:agent-config', 'The disposed helper cleanup did not start'));
     // Actions (#2918) subscribe before "Clubhouse started" goes out.
     await import('./services/actions').then(async ({ startActions, observeActions }) => {
       // Telemetry listens first, so the "Clubhouse started" triggers are counted. It never changes a run.
@@ -525,18 +486,14 @@ app.on('ready', async () => {
     await import('./services/quota-stall-monitor').then(({ startQuotaStallMonitor }) => {
       if (!startupLifetime.signal.aborted) stopFirst.push(startQuotaStallMonitor());
     }).catch(logCode('core:dispatcher', 'The quota stall monitor did not start'));
-    // Deterministic host-owned Scribe inactivity alerts (#4753, part of #4748).
-    await import('./services/scribe/inactivity-alerts').then(({ startScribeInactivityEngine }) => {
-      if (!startupLifetime.signal.aborted) stopFirst.push(startScribeInactivityEngine());
-    }).catch(logCode('core:scribe', 'The Scribe inactivity engine did not start'));
     // Opt-in durable-agent safe-point Auto failover (#4766, Stage 3 of #4763).
     await import('./services/durable-agent-auto-failover').then(({ startDurableAgentAutoFailover }) => {
       if (!startupLifetime.signal.aborted) stopFirst.push(startDurableAgentAutoFailover());
     }).catch(logCode('core:agent', 'The durable-agent Auto failover monitor did not start'));
-    // Time-bounded Scribe runtime loop (#4755, part of #4748).
-    await import('./services/scribe/scribe-runtime').then(({ startScribeRuntime }) => {
-      if (!startupLifetime.signal.aborted) stopFirst.push(startScribeRuntime());
-    }).catch(logCode('core:scribe', 'The Scribe runtime did not start'));
+    // Scribes (#4748) are woken by Actions, so they start after them.
+    await import('./services/scribe/scribe-service').then(({ startScribes }) => {
+      if (!startupLifetime.signal.aborted) stopFirst.push(startScribes());
+    }).catch(logCode('core:scribe', 'The Scribes did not start'));
     startDevicePresence();
     publishAppStarted();
   }).catch(logCode('core:app-events', 'The app event bus did not start'));
@@ -575,17 +532,6 @@ app.on('ready', async () => {
     }))
     .catch((err) => {
       appLog('core:plugins', 'warn', `Retired plugin cleanup failed: ${errorText(err)}`);
-    });
-
-  // Blueprints were removed: delete each project's saved `.clubhouse/blueprints/`
-  // once. Never throws; logs what it removed.
-  projectStore.list()
-    .then((projects) => cleanupRemovedBlueprintData({
-      projects,
-      markerFile: path.join(app.getPath('home'), '.clubhouse', 'removed-feature-cleanup', 'blueprints.json'),
-    }))
-    .catch((err) => {
-      appLog('core:startup', 'warn', `Blueprint data cleanup failed: ${errorText(err)}`);
     });
 
   // The remote chat CLI kill switch is gone (#3515): drop the list older builds saved.
@@ -645,8 +591,6 @@ setShutdownBegin(() => {
 
   stopPtyStaleSweep();
   stopHeadlessStaleSweep();
-  shutdownPluginIsolatedRuntime('shutdown');
-  pluginBroker.revokeAll('shutdown');
   stopPeerNetworks();
   annexServer.stop();
   mcpBridgeServer.stop();

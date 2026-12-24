@@ -11,7 +11,6 @@ export const manifest: PluginManifest = {
   engine: { api: 0.9 },
   scope: 'dual',
   permissions: ['canvas', 'widgets', 'storage', 'annex'],
-  requiresMcp: true,
   contributes: {
     help: {},
     canvasWidgets: [

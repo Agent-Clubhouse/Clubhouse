@@ -37,11 +37,10 @@ import { pickImageDataUrl } from './pick-image';
 import { isAccessLevel, type AccessLevel } from '../../shared/agent-access';
 import { withSavedAccess } from '../services/free-agent-settings';
 import { ATTR } from '../../shared/telemetry/attributes';
-import type { AgentDeleteResult, DeleteResult, HelperDeleteChoice, HelperDisposeChecks, Project, RemoveDisposedManyResult } from '../../shared/types';
-import { removeDisposedHelpersOf } from '../services/disposed-helper-cleanup';
+import type { AgentDeleteResult, DeleteResult, HelperDeleteChoice, HelperDisposeChecks, Project } from '../../shared/types';
 import { deleteAgent, isAgentDeleteMode } from '../services/agent-delete';
 import { saveLegacyPatchFromPreview } from './legacy-patch-preview-handlers';
-import { legacyPlainPatchRefusal } from '../services/legacy-plain-patch';
+import { savePatchRefusal } from '../services/save-patch-before-delete';
 import { disposeHelperForUser, reportDisposeDecision } from '../services/helper-dispose-decisions';
 import { listStartRequests } from '../services/helper-start-requests';
 import { approveHelperStart, declineHelperStart } from '../services/clubhouse-mcp/tools/helper-tools';
@@ -231,10 +230,7 @@ async function removeDisposed(projectPath: string, agentId: string): Promise<Del
   const config = await agentConfig.getDurableConfig(projectPath, agentId);
   if (!config) return null;
   if (!isDisposedAgent(config)) return { ok: false, message: `${config.name} isn't deleted` };
-  const result = await agentConfig.deleteUnregister(projectPath, agentId);
-  // Its own disposed helpers (a helper that orchestrated) have no card left either (#3186).
-  if (result.ok) await removeDisposedHelpersOf(projectPath, agentId);
-  return result;
+  return agentConfig.deleteUnregister(projectPath, agentId);
 }
 
 type RemoteRuns = typeof import('../services/annex-client')['remoteRunTranscript'];
@@ -378,7 +374,7 @@ export function registerAgentHandlers(): void {
             dispatched = true; return deleteAgent(projectPath, agentId, { mode, savePath, helpers: helperChoice as HelperDeleteChoice | undefined }); });
           if (result?.ok || (result?.helpers?.helperIds?.length ?? 0) > 0) broadcastSnapshotRefresh();
           return result ?? { ok: false, message: 'cancelled' };
-        } catch (error) { return { ok: false, message: `${legacyPlainPatchRefusal(error).message} ${dispatched ? 'Deletion did not finish; its effects must be reconciled.' : 'Nothing was stopped or deleted.'}` }; }
+        } catch (error) { return { ok: false, message: `${savePatchRefusal(error).message} ${dispatched ? 'Deletion did not finish; its effects must be reconciled.' : 'Nothing was stopped or deleted.'}` }; }
       }
       if (mode === 'save-patch') return { ok: false, message: 'Refresh the original export preview before saving. Nothing was stopped or deleted.' };
       // The service records the clubhouse.agent.delete flow, as for a delete over MCP.
@@ -455,24 +451,6 @@ export function registerAgentHandlers(): void {
     if (!result) return { ok: true, message: 'Already removed' };
     if (result.ok) broadcastSnapshotRefresh();
     return result;
-  });
-
-  handle(IPC.AGENT.REMOVE_DISPOSED_MANY, [arrayArg(objectArg<{ projectPath: string; agentId: string }>({
-    validate: (v, name) => {
-      if (typeof v.projectPath !== 'string' || typeof v.agentId !== 'string' || !v.projectPath || !v.agentId) {
-        throw new Error(`${name} needs a projectPath and an agentId`);
-      }
-    },
-  }), { maxLength: 5000 })], async (entries) => {
-    let removed = 0;
-    const failed: RemoveDisposedManyResult['failed'] = [];
-    for (const { projectPath, agentId } of entries) {
-      const result = await removeDisposed(projectPath, agentId);
-      if (result?.ok) removed++;
-      else if (result) failed.push({ agentId, message: result.message });
-    }
-    if (removed > 0) broadcastSnapshotRefresh();
-    return { removed, failed };
   });
 
   // --- Orchestration policy (#2228) ---

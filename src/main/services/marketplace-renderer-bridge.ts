@@ -35,6 +35,7 @@ export class MarketplaceRendererBridge {
     if (task.action === 'inspect' || !task.pluginId) throw new Error('marketplace_host_task_not_owned');
     await pluginManifestRegistry.refreshManifest(task.pluginId, () => this.claim(sender, id, operation));
     this.claim(sender, id, operation);
+    return pluginManifestRegistry.getManifest(task.pluginId) ?? null;
   }
   reply(sender: WebContents, raw: unknown) {
     const reply = raw as MarketplaceHostReply; const pending = reply && this.pending.get(reply.id);

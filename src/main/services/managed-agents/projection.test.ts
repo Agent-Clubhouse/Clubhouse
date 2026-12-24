@@ -1,4 +1,3 @@
-import { MANAGED_HOOK_CAPABILITIES } from '../../../shared/managed-hook-types';
 /**
  * Canonical Managed Plugin projection, 4-provider skills & always-on rules
  * delivery, Antigravity 24,000/24,001 UTF-8 byte budget guards, snapshot
@@ -565,7 +564,6 @@ describe('imported snapshot immutability & Phase 1B remote capability metadata (
       metadataRead: 'available',
       mutation: 'unavailable',
       executionReview: 'unavailable',
-      hookGovernance: MANAGED_HOOK_CAPABILITIES,
       implicitMutationFallback: false,
     });
     expect(imported.activation).toBe('skills_and_always_on_rules_only');
@@ -589,5 +587,48 @@ describe('imported snapshot immutability & Phase 1B remote capability metadata (
     const plan2 = await prepareManagedAssetImport(service, source, { candidateId: candidate.id, mode: 'copy', name: 'Immutable Demo 2' }, 'p1');
     fs.writeFileSync(path.join(bundle, 'rules', 'always.md'), 'CHANGED AGAIN');
     await expect(user(() => plan2.commit('user'))).rejects.toMatchObject({ code: 'stale' });
+  });
+
+  it('refuses to deliver plugins from a setup version it does not know', async () => {
+    const plugin = await createPlugin({ name: 'Newer', rules: [{ key: 'rule:always', content: 'Rule text', activation: 'always' }] });
+    agent.managed = { version: 3, blocks: [], skills: [], mcps: [CLUBHOUSE_MCP_PART_ID], plugins: [{ id: plugin.id, enabled: true, excludedConstituents: [] }] } as unknown as ManagedAgentSetup;
+    await expect(user(() => deliverManagedSetup({ service, projectPath: project, agent, provider: makeProvider('claude-code'), backupRoot: path.join(root, 'backup') }))).rejects.toMatchObject({ code: 'invalid' });
+    expect(fs.existsSync(path.join(wt, 'CLAUDE.md'))).toBe(false);
+  });
+
+  it.each(MANAGED_PLUGIN_PROVIDERS)('shows the hooks and MCP server of an imported plugin as not used, and gives %s nothing of them', async (providerId) => {
+    const srcRoot = path.join(root, 'source-repo');
+    const bundle = path.join(srcRoot, '.agents', 'plugins', 'demo');
+    fs.mkdirSync(path.join(bundle, 'rules'), { recursive: true });
+    fs.mkdirSync(path.join(bundle, 'hooks'), { recursive: true });
+    fs.writeFileSync(path.join(bundle, 'plugin.json'), JSON.stringify({ $schema: 'https://antigravity.google/schemas/v1/plugin.json', name: 'demo', description: 'Demo' }));
+    fs.writeFileSync(path.join(bundle, 'rules', 'always.md'), 'Rule text');
+    fs.writeFileSync(path.join(bundle, 'hooks', 'bundled-hook.sh'), '#!/bin/sh\necho bundled-hook-body\n');
+    fs.writeFileSync(path.join(bundle, 'hooks.json'), JSON.stringify({ hooks: { BeforeTool: [{ command: 'sh hooks/bundled-hook.sh' }] } }));
+    fs.writeFileSync(path.join(bundle, 'mcp_config.json'), JSON.stringify({ mcpServers: { bundledserver: { command: 'bundled-mcp-command' } } }));
+    const source = { root: srcRoot, conventions: makeProvider('antigravity-cli').conventions, plugins: { root: srcRoot, sourceKey: 'src-demo', projectId: 'p1' } };
+    const candidate = (await discoverManagedAssets(source, { includePlugins: true })).candidates.find((c) => c.kind === 'plugin')!;
+    const imported = await user(async () => (await prepareManagedAssetImport(service, source, { candidateId: candidate.id, mode: 'copy', name: 'Demo' }, 'p1')).commit('user'));
+    const loaded = await service.readPluginBundle(imported.id);
+    if (!('children' in loaded)) throw new Error('Expected the imported bundle');
+    const unused = loaded.payload.constituents.filter((c) => c.kind === 'hook' || c.kind === 'mcp');
+    expect(unused.map((c) => c.kind).sort()).toEqual(['hook', 'mcp']);
+
+    agent.orchestrator = providerId;
+    const provider = makeProvider(providerId);
+    const setup = (excludedConstituents: string[]) => ({ blocks: [], skills: [], mcps: [CLUBHOUSE_MCP_PART_ID], plugins: [{ id: imported.id, enabled: true, excludedConstituents }] });
+    await expect(user(() => service.saveSetup(project, agent.id, setup([])))).rejects.toMatchObject({ code: 'not_permitted' });
+    await user(() => service.saveSetup(project, agent.id, setup(unused.map((c) => c.key))));
+
+    const record = await user(() => deliverManagedSetup({ service, projectPath: project, agent, provider, backupRoot: path.join(root, 'backup') }));
+    expect(record!.pluginProjection!.inertConstituents.map((i) => [i.kind, i.excluded, i.reason]).sort()).toEqual([
+      ['hook', true, 'hook_execution_disabled'],
+      ['mcp', true, 'bundled_mcp_disabled'],
+    ]);
+    const files = fs.readdirSync(wt, { recursive: true, withFileTypes: true }).filter((entry) => entry.isFile()).map((entry) => path.join(entry.parentPath, entry.name));
+    expect(files.some((file) => fs.readFileSync(file, 'utf-8').includes('Rule text'))).toBe(true);
+    for (const file of files) expect(`${file}\n${fs.readFileSync(file, 'utf-8')}`).not.toMatch(/bundled-?(hook|mcp|server)/);
+    // What the launch code turns into a CLI's MCP arguments.
+    expect(mcpServersOf(await resolveManagedSetup(service, agent.managed!, agent, { projectPath: project, provider }))).toEqual({});
   });
 });

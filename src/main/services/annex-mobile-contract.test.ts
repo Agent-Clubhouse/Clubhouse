@@ -410,6 +410,7 @@ vi.mock('./annex-network-membership', () => ({
   pairingForJoiner: vi.fn((_fp: string, offered?: { id: string; joinedAt: string }) => offered ?? { id: '6f1c2a3e-0000-4000-8000-00000000a001', joinedAt: '2026-11-08T10:00:00.000Z' }),
   ensureOwnPairing: vi.fn(() => ({ id: '6f1c2a3e-0000-4000-8000-00000000aaaa', joinedAt: '2026-11-01T09:00:00.000Z' })),
   adoptOwnPairing: vi.fn(),
+  refusesNewMember: vi.fn(() => false),
   noteLocalRemoval: vi.fn(),
   currentView: (to?: string) => (to === undefined ? NET.network : { members: [NET.self], removals: [] }),
   vouchFromPhone: vi.fn(() => NET.vouched),
@@ -1274,7 +1275,7 @@ function helperDispose(checks: Record<string, unknown> = { dirty: 2, unpushed: 1
 /** The Dispatcher's Remove device call held by Ask first (#3068), as ask-first.ts records it. `id` is the device's fingerprint. */
 function grantCall(at = NOW - 120_000, id = 'aa:bb:cc:dd:ee:ff:00:11:22:33:44:55:66:77:88:99'): string {
   const args = { id };
-  const detail = 'Remove Phone (phone, in this network). A device in the network goes from every device in it, and comes back only when a person pairs it again.';
+  const detail = 'Remove Phone (phone, in this network). A device in the network goes from this computer and from the computers paired directly with this one. Another computer may keep it until it is removed there too. It comes back here only when a person pairs it again.';
   const argumentsText = JSON.stringify(args, null, 2);
   const result = recordGrantRequest(callKey('durable_dispatcher', 'remove_device', args), {
     kind: 'call', agentId: 'durable_dispatcher', agentName: 'Dispatcher', projectPath: DISPATCHER_PATH, actions: ['device.manage'], where: 'the app',
@@ -4844,25 +4845,6 @@ describe('Annex mobile contract fixtures', { timeout: TEST_TIMEOUT_MS }, () => {
     expect(dispatcher.body).toMatchObject({ status: 'completed', result: { work: 'next_start' } });
   });
 
-  it('records the production-dark retained-patch refusal without a generic deletion fallback', async () => {
-    const fields = { type: 'agent.deleteWithPatch', projectId: 'proj_app', agentId: 'durable_term', helpers: 'keep', force: false,
-      reviewId: 'host-reviewed-patch-intent', reviewedDigest: 'a'.repeat(64) };
-    const generic = await command('invalid_command (dedicated reviewed mutation cannot use generic API)', fields, { commandId: 'dark-delete-patch' });
-    expect(generic).toEqual({ status: 400, body: { version: 1, epoch, status: 'rejected', error: { code: 'invalid_command', message: 'invalid_command' } } });
-    const request = { version: 1, epoch, commandId: 'dark-delete-patch', ...fields };
-    const dedicatedReply = await send('POST', '/api/v1/delete-with-patch/commands?receiptVersion=1', request, { headers: { 'x-clubhouse-approval-features': 'delete-review-mode' } });
-    const dedicated = { status: dedicatedReply.status, body: dedicatedReply.body };
-    expect(dedicatedReply.headers?.['cache-control']).toBe('no-store');
-    expect(dedicated).toMatchObject({ status: 409, body: { status: 'rejected', error: { code: 'delete_patch_executor_unavailable' } } });
-    const reviewReply = await send('POST', '/api/v1/delete-with-patch/reviews', { epoch, commandId: request.commandId, selection: { projectId: 'proj_app', agentId: 'durable_term', helpers: 'keep', force: false } }, { headers: { 'x-clubhouse-approval-features': 'delete-review-mode' } });
-    const review = { status: reviewReply.status, body: reviewReply.body };
-    expect(reviewReply.headers?.['cache-control']).toBe('no-store');
-    expect(review).toEqual({ status: 409, body: { error: 'delete_patch_executor_unavailable' } });
-    fixtures.set('delete-with-patch-dark.json', { note: 'Typed DTO only. Production executor is disabled and negotiation omits delete-save-patch. No accepted deletion receipt is fabricated. Activation is a separate reviewed change.',
-      dedicated: { path: '/api/v1/delete-with-patch/commands?receiptVersion=1', request, response: dedicated },
-      review: { path: '/api/v1/delete-with-patch/reviews', response: review }, generic });
-  });
-
   it('records handoff offer/respond/cancel DTOs without claiming native transfer or phone runtime acceptance', async () => {
     const actor = { agentId: 'durable_sleepy' }, id = '17551191-93a4-4c8b-82d2-22629701d891';
     const offer = { type: 'handoff.offer', ...actor, to: 'receiver', task: 'Continue the task', brief: 'Goal, remaining work and verification.', mode: 'worktree' };
@@ -5059,10 +5041,7 @@ describe('Annex mobile contract fixtures', { timeout: TEST_TIMEOUT_MS }, () => {
     for (const type of MOBILE_COMMAND_TYPES) {
       if (ROUTING_PROFILE && type !== 'helperRouting.update') continue;
       const list = commandFixtures.get(type) ?? [];
-      if (type === 'agent.deleteWithPatch') {
-        expect(list).toHaveLength(1);
-        expect(list[0].response).toMatchObject({ status: 400, body: { status: 'rejected', error: { code: 'invalid_command' } } });
-      } else if (type === 'group.create') {
+      if (type === 'group.create') {
         expect(list).toHaveLength(1); expect(list[0].response).toMatchObject({ status: 202, body: { status: 'pending' } });
         expect(list[0].response.body).not.toHaveProperty('result');
         expect(fixtures.get('group-create-v1.json')).toMatchObject({ recovery: { response: { status: 200, body: { status: 'completed', result: { version: 1 } } } } });

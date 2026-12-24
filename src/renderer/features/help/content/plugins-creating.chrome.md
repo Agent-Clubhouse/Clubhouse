@@ -52,7 +52,7 @@ Community plugins use `manifest.json`. Built-in plugins use TypeScript (`manifes
 | Export | Purpose |
 |--------|---------|
 | `activate(ctx, api)` | Setup: register commands, event listeners, initialize state |
-| `deactivate()` | Cleanup: dispose resources |
+| `deactivate()` | Cleanup: dispose resources. Called for each place the plugin runs |
 | `MainPanel` | React component for the main content area |
 | `SidebarPanel` | React component for the sidebar list (with the `"sidebar-content"` layout) |
 | `SettingsPanel` | Custom settings UI (when `settingsPanel: 'custom'`) |

@@ -4,15 +4,8 @@ import * as path from 'path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { removeTestTempDirSync } from '../../../../test/temp-dir';
 import {
-  assertSafeScribeDeletePath,
   ensureContainedPrivateDir,
-  getScribeEpisodesDir,
-  getScribeFindingsDir,
-  getScribeFindingsIndexPath,
-  getScribeRawDir,
-  getScribeRegistryPath,
   getScribeRootPath,
-  getScribeWorkDir,
   isPathContainedIn,
   validateScribeId,
 } from './scribe-paths';
@@ -28,18 +21,11 @@ describe('scribe-paths containment and Windows safety (#4754)', () => {
     removeTestTempDirSync(tmpBase);
   });
 
-  it('builds store layout paths as sibling to dispatcher under baseDir without POSIX literals', () => {
-    const root = getScribeRootPath(tmpBase);
-    expect(root).toBe(path.join(tmpBase, 'scribe'));
-    expect(getScribeRegistryPath(root)).toBe(path.join(root, 'scribes.json'));
-    expect(getScribeRawDir(root, 'scribe-1')).toBe(path.join(root, 'raw', 'scribe-1'));
-    expect(getScribeEpisodesDir(root, 'scribe-1')).toBe(path.join(root, 'episodes', 'scribe-1'));
-    expect(getScribeFindingsDir(root)).toBe(path.join(root, 'findings'));
-    expect(getScribeFindingsIndexPath(root)).toBe(path.join(root, 'findings', 'index.json'));
-    expect(getScribeWorkDir(root, 'scribe-1')).toBe(path.join(root, 'work', 'scribe-1'));
+  it('keeps the folder beside the Dispatcher one, under the base folder', () => {
+    expect(getScribeRootPath(tmpBase)).toBe(path.join(tmpBase, 'scribe'));
   });
 
-  it('validates scribe/finding IDs and rejects traversal, separators, and Windows reserved names', () => {
+  it('validates ids and rejects traversal, separators, and Windows reserved names', () => {
     expect(validateScribeId('scribe_1-alpha.v2')).toBe('scribe_1-alpha.v2');
     for (const bad of [
       '',
@@ -86,7 +72,7 @@ describe('scribe-paths containment and Windows safety (#4754)', () => {
 
   it('creates 0o700 directories and rejects symlinked roots or subdirectories', async () => {
     const root = getScribeRootPath(tmpBase);
-    const rawDir = getScribeRawDir(root, 'scribe-1');
+    const rawDir = path.join(root, 'raw', 'scribe-1');
     const identity = await ensureContainedPrivateDir(root, rawDir);
     expect(identity.ino).toBeGreaterThan(0n);
     if (process.platform !== 'win32') {
@@ -101,38 +87,5 @@ describe('scribe-paths containment and Windows safety (#4754)', () => {
     fs.symlinkSync(outsideDir, symlinkedScribeDir, 'dir');
 
     await expect(ensureContainedPrivateDir(root, symlinkedScribeDir)).rejects.toThrow(/symlink|contained|private/i);
-  });
-
-  it('refuses to authorize deletion of files outside managed raw/episodes segments or in findings/', async () => {
-    const root = getScribeRootPath(tmpBase);
-    const rawDir = getScribeRawDir(root, 'scribe-1');
-    const findingsDir = getScribeFindingsDir(root);
-    await ensureContainedPrivateDir(root, rawDir);
-    await ensureContainedPrivateDir(root, findingsDir);
-
-    const validSegment = path.join(rawDir, 'events-000001765000000000-000001.jsonl');
-    fs.writeFileSync(validSegment, '{"kind":"event"}\n');
-    await expect(assertSafeScribeDeletePath(root, validSegment, 'raw')).resolves.toBeUndefined();
-
-    // Finding files are never eligible for FIFO deletion
-    const findingFile = path.join(findingsDir, 'fnd_1.json');
-    fs.writeFileSync(findingFile, '{}');
-    await expect(assertSafeScribeDeletePath(root, findingFile, 'raw')).rejects.toThrow();
-    await expect(assertSafeScribeDeletePath(root, findingFile, 'episodes')).rejects.toThrow();
-
-    // User file outside scribe store
-    const outsideFile = path.join(tmpBase, 'user-notes.txt');
-    fs.writeFileSync(outsideFile, 'precious data');
-    await expect(assertSafeScribeDeletePath(root, outsideFile, 'raw')).rejects.toThrow();
-
-    // Arbitrary non-segment file inside raw/
-    const strayFile = path.join(rawDir, 'notes.txt');
-    fs.writeFileSync(strayFile, 'keep me');
-    await expect(assertSafeScribeDeletePath(root, strayFile, 'raw')).rejects.toThrow();
-
-    // Symlink inside raw/ pretending to be a segment pointing outside
-    const linkSeg = path.join(rawDir, 'events-000001765000000001-000002.jsonl');
-    fs.symlinkSync(outsideFile, linkSeg);
-    await expect(assertSafeScribeDeletePath(root, linkSeg, 'raw')).rejects.toThrow();
   });
 });

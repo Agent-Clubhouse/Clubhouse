@@ -571,7 +571,6 @@ describe('optional sanitized closeout Markdown writer (#5937 Phase 2)', () => {
       { kind: 'pr', ref: 'https://github.com/org/repo/pull/99' },
       { kind: 'artifact', ref: 'docs/notes.md' },
     ]));
-    expect(await store.readCloseout(res.evalId)).toBe(md);
   });
 
   it('accepts exact 16,384 UTF-8 bytes and rejects exact 16,385 UTF-8 bytes with multi-byte UTF-8 text', async () => {
@@ -594,15 +593,13 @@ describe('optional sanitized closeout Markdown writer (#5937 Phase 2)', () => {
     // Exact 16,384 UTF-8 bytes MUST be accepted.
     const exact = await store.writeCloseout('helper-exact', makePayload(1 + delta));
     expect(exact.bytes).toBe(16 * 1024);
-    const exactMd = await store.readCloseout(exact.evalId);
-    expect(exactMd).toBeDefined();
-    expect(Buffer.byteLength(exactMd!, 'utf8')).toBe(16 * 1024);
+    expect((await fsp.stat(path.join(store.closeoutsRoot, exact.file))).size).toBe(16 * 1024);
 
     // Exact 16,385 UTF-8 bytes MUST be rejected before writing any closeout file.
     await expect(store.writeCloseout('helper-over', makePayload(1 + delta + 1))).rejects.toThrow('16 KiB UTF-8 size cap');
     const overRecord = await store.read('helper-over');
     expect(overRecord?.outcome.closeout).toBeUndefined();
-    expect(await store.readCloseout(overRecord!.evalId)).toBeUndefined();
+    expect(await fsp.readdir(store.closeoutsRoot)).toEqual([exact.file]);
   });
 
   it.each(['file', 'directory'])('rejects preexisting closeouts/.git %s before writing', async (kind) => {
@@ -617,7 +614,7 @@ describe('optional sanitized closeout Markdown writer (#5937 Phase 2)', () => {
     expect((await store.read('helper'))?.outcome.closeout).toBeUndefined();
   });
 
-  it.each(['file', 'directory'])('rejects newly introduced closeouts/.git %s on subsequent writes and reads', async (kind) => {
+  it.each(['file', 'directory'])('rejects newly introduced closeouts/.git %s on subsequent writes', async (kind) => {
     await start('helper', 'Newly introduced closeouts git marker');
     const first = await store.writeCloseout('helper', { summary: 'Initial closeout before git marker' });
     const filePath = path.join(store.closeoutsRoot, first.file);
@@ -628,12 +625,10 @@ describe('optional sanitized closeout Markdown writer (#5937 Phase 2)', () => {
 
     await expect(store.writeCloseout('helper', { summary: 'Must refuse after git marker added' }))
       .rejects.toThrow('Helper eval storage must be outside every git worktree');
-    await expect(store.readCloseout(first.evalId))
-      .rejects.toThrow('Helper eval storage must be outside every git worktree');
     expect(await fsp.readFile(filePath, 'utf8')).toBe(original);
   });
 
-  it('rejects symlinks at closeouts root, symlinks at closeout target file, and path traversal IDs', async () => {
+  it('rejects symlinks at closeouts root, and symlinks at closeout target file', async () => {
     await start('helper', 'Symlink defense');
     const record = (await store.read('helper'))!;
     const outside = path.join(baseDir, 'outside-closeouts');
@@ -652,11 +647,6 @@ describe('optional sanitized closeout Markdown writer (#5937 Phase 2)', () => {
     await fsp.symlink(outsideFile, path.join(store.closeoutsRoot, `${record.evalId}.md`));
     await expect(store.writeCloseout('helper', { summary: 'Should not follow file symlink' })).rejects.toThrow();
     expect(await fsp.readFile(outsideFile, 'utf8')).toBe('original');
-
-    // Path traversal IDs refused on readCloseout
-    for (const badId of ['../index', '../../etc/passwd', 'not-a-uuid', `${record.evalId}.md`]) {
-      await expect(store.readCloseout(badId)).rejects.toThrow();
-    }
   });
 
   it('allows clean disposal when no closeout was written and rejects closeout after disposal', async () => {
@@ -667,11 +657,5 @@ describe('optional sanitized closeout Markdown writer (#5937 Phase 2)', () => {
     expect(record?.outcome.runOutcome).toBe('completed');
     expect(record?.outcome.closeout).toBeUndefined();
     await expect(store.writeCloseout('helper', { summary: 'Too late' })).rejects.toThrow('disposed');
-  });
-
-  it('listAll returns empty array without creating directories when store root does not exist', async () => {
-    expect(await store.listAll()).toEqual([]);
-    const exists = await fsp.lstat(store.root).then(() => true, () => false);
-    expect(exists).toBe(false);
   });
 });

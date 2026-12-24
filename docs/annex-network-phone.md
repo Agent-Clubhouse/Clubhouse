@@ -111,7 +111,7 @@ An introduced desktop starts pending on the receiving computer. Its pin permits 
 
 A pending desktop cannot introduce or update other identities, including phones. If an existing desktop retained a removal of the joining computer's old pairing, joining through the phone makes a new pairing there; its authenticated confirmation can teach the joining computer that later pairing, so both sides converge. Probe retries continue independently of which membership socket closes last.
 
-Pending senders also cannot rename or remove other devices, or remove this computer from the network. Removal traffic is kept locally and applied only after reciprocal confirmation, while the sender still has the same pinned certificate and pairing. A new pin or pairing discards that sender's older deferred traffic.
+Pending senders also cannot rename or remove other devices, or remove this computer from the network. Removal traffic is kept locally and considered only after reciprocal confirmation (D262 in `annex-network.md` says whose removals then count), while the sender still has the same pinned certificate and pairing. A new pin or pairing discards that sender's older deferred traffic.
 
 Refusals:
 
@@ -119,6 +119,7 @@ Refusals:
 |---|---|---|
 | 403 | `client_certificate_required` | No pinned client certificate. |
 | 403 | `not_a_member` | This phone isn't a member of this desktop's network. Pair again with `network: 1`. |
+| 409 | `removed_from_network` | This desktop was removed from its network, so it takes no new members until the person there chooses Leave network or pairs it again. Nothing was added. `message` is a sentence to show. |
 | 400 | `invalid_json` | The body isn't JSON. |
 | 400 | `invalid_members` | A record isn't well formed, or there are more than 64. Nothing was added. |
 | 413 | `too_large` | Over 512 KB (`maxBytes` says the limit). |

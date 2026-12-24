@@ -8,6 +8,7 @@ import { CONTROL_FEATURES, CONTROL_PROTOCOL_VERSION } from '../../shared/annex-c
 import type { AnnexPeer } from '../../shared/types';
 import * as peers from './annex-peers';
 import * as client from './annex-client';
+import type { DiscoveredService } from './annex-discovery';
 import * as server from './annex-server';
 import * as control from './annex-control';
 import { peekStatusFingerprint } from './annex-identity';
@@ -47,7 +48,7 @@ export interface AnnexStatusSources {
   health: AnnexLinkHealth[];
   /** What the mDNS sockets reported (HOST-07). Missing means nothing was observed. */
   mdns?: { advertise: MdnsObservation; discover: MdnsObservation };
-  discovered: Pick<client.DiscoveredService, 'fingerprint' | 'alias'>[];
+  discovered: Pick<DiscoveredService, 'fingerprint' | 'alias'>[];
 }
 
 /** Names are permitted; embedded credential/address material is never useful in this view. */

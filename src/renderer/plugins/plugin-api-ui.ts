@@ -15,6 +15,7 @@ import type {
 import { pluginEventBus } from './plugin-events';
 import { pluginCommandRegistry } from './plugin-commands';
 import { pluginHotkeyRegistry } from './plugin-hotkeys';
+import { hasContextEnded, NOTHING_TO_DISPOSE } from './plugin-api-shared';
 import { useAgentStore } from '../stores/agentStore';
 import { useProjectStore } from '../stores/projectStore';
 import { useRemoteProjectStore } from '../stores/remoteProjectStore';
@@ -24,7 +25,7 @@ import { isDispatcherAgent } from '../features/dispatcher/dispatcherStore';
 import { closeDispatcher, openDispatcher } from '../features/dispatcher/dispatcherNav';
 
 /** Plugin input is untrusted: keep only well-typed fields, and a short single-line label. */
-export function confirmOptions(options: unknown): ConfirmDialogOptions | undefined {
+function confirmOptions(options: unknown): ConfirmDialogOptions | undefined {
   if (!options || typeof options !== 'object') return undefined;
   const { destructive, confirmLabel } = options as Record<string, unknown>;
   const label = typeof confirmLabel === 'string' ? confirmLabel.replace(/\s+/g, ' ').trim().slice(0, 40) : '';
@@ -71,8 +72,11 @@ export function createUIAPI(ctx: PluginContext): UIAPI {
 export function createCommandsAPI(ctx: PluginContext): CommandsAPI {
   return {
     register(commandId: string, handler: (...args: unknown[]) => void | Promise<void>): Disposable {
+      if (hasContextEnded(ctx)) return NOTHING_TO_DISPOSE;
       const fullId = `${ctx.pluginId}:${commandId}`;
-      return pluginCommandRegistry.register(fullId, handler);
+      const disposable = pluginCommandRegistry.register(fullId, handler);
+      ctx.subscriptions.push(disposable);
+      return disposable;
     },
     async execute(commandId: string, ...args: unknown[]): Promise<void> {
       // Try with plugin prefix first, then raw
@@ -90,6 +94,7 @@ export function createCommandsAPI(ctx: PluginContext): CommandsAPI {
       defaultBinding: string,
       options?: { global?: boolean },
     ): Disposable {
+      if (hasContextEnded(ctx)) return NOTHING_TO_DISPOSE;
       const fullId = `${ctx.pluginId}:${commandId}`;
       const cmdDisposable = pluginCommandRegistry.register(fullId, handler);
       const hotkeyDisposable = pluginHotkeyRegistry.register(
@@ -100,12 +105,14 @@ export function createCommandsAPI(ctx: PluginContext): CommandsAPI {
         defaultBinding,
         options,
       );
-      return {
+      const disposable = {
         dispose: () => {
           cmdDisposable.dispose();
           hotkeyDisposable.dispose();
         },
       };
+      ctx.subscriptions.push(disposable);
+      return disposable;
     },
     getBinding(commandId: string): string | null {
       return pluginHotkeyRegistry.getBinding(ctx.pluginId, commandId);

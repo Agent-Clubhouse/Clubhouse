@@ -1,12 +1,5 @@
-import { deriveOperationPreload, type HostAvailabilityPreload } from '../shared/annex-operation-binding';
+import type { HostAvailability, HostAvailabilityChange, HostAvailabilityResult, HostAvailabilityTarget } from '../shared/host-availability';
 import type { HumanGroupRolesView } from '../shared/human-group-roles';
-import type {
-  GroupProjectCreateHost,
-  GroupProjectCreateOptions,
-  GroupProjectMembershipOptions,
-  GroupProjectMembershipView,
-  RemoteCreateOutcome,
-} from '../shared/group-project-types';
 import type { RemoteFileWatchIntent, RemoteFileWatchUpdate } from '../shared/remote-file-watch';
 import type { CheckpointTarget, CheckpointView, CheckpointChange, CheckpointAdmission, CheckpointReceipt } from '../shared/remote-checkpoint-operation';
 import type { AgentSessionResumeResult } from '../shared/agent-session-resume';
@@ -22,7 +15,6 @@ import type { RemoteAppSettings, RemoteAppSettingsPatch } from '../shared/remote
 import type { SelectedDispatcherDetails, SelectedDispatcherPageQuery } from '../shared/selected-dispatcher-details';
 import type { RemoteDetailsQuery } from '../shared/remote-details-query';
 import { ipcRenderer } from 'electron';
-import type { RemoteAgentSettings } from '../shared/remote-agent-settings';
 import type { RemoteAgentDetails } from '../shared/remote-agent-details';
 import type { RemoteAgentChanges, RemoteChangesQuery } from '../shared/remote-agent-changes';
 import { IPC } from '../shared/ipc-channels';
@@ -140,8 +132,6 @@ export const annexClient = {
   clipboardImage: (satelliteId: string, agentId: string, base64: string, mimeType: string): Promise<void> =>
     ipcRenderer.invoke(IPC.ANNEX_CLIENT.CLIPBOARD_IMAGE, satelliteId, agentId, base64, mimeType),
   /** A page of a satellite chat agent's transcript and state (#2390). */
-  agentSettings: (machine: string, agentId: string): Promise<ControllerReadResult<RemoteAgentSettings>> =>
-    ipcRenderer.invoke(IPC.ANNEX_CLIENT.AGENT_SETTINGS, machine, agentId),
   dispatcherDetails: (machine: string, query?: SelectedDispatcherPageQuery, expectedAgentId?: string): Promise<ControllerReadResult<SelectedDispatcherDetails>> =>
     query === undefined ? ipcRenderer.invoke(IPC.ANNEX_CLIENT.DISPATCHER_DETAILS, machine) : ipcRenderer.invoke(IPC.ANNEX_CLIENT.DISPATCHER_DETAILS, machine, query, expectedAgentId),
   agentDetails: (machine: string, agentId: string, query?: RemoteDetailsQuery): Promise<ControllerReadResult<RemoteAgentDetails>> =>
@@ -253,22 +243,6 @@ export const annexClient = {
     ipcRenderer.invoke(IPC.ANNEX_CLIENT.GP_GET_ROLES, satelliteId, groupProjectId),
   gpSetRole: (satelliteId: string, groupProjectId: string, agentId: string, role: 'lead' | 'admin', mode: 'allow' | 'ask' | 'off', revision: string): Promise<HumanGroupRolesView> =>
     ipcRenderer.invoke(IPC.ANNEX_CLIENT.GP_SET_ROLE, satelliteId, groupProjectId, agentId, role, mode, revision),
-  gpAddMember: (satelliteId: string, groupProjectId: string, agentId: string): Promise<GroupProjectMembershipView> =>
-    ipcRenderer.invoke(IPC.ANNEX_CLIENT.GP_ADD_MEMBER, satelliteId, groupProjectId, agentId),
-  gpExcludeMember: (satelliteId: string, groupProjectId: string, agentId: string): Promise<GroupProjectMembershipView> =>
-    ipcRenderer.invoke(IPC.ANNEX_CLIENT.GP_EXCLUDE_MEMBER, satelliteId, groupProjectId, agentId),
-  gpConfirmUnlinkedMembers: (satelliteId: string, groupProjectId: string, confirmLeaving: string[]): Promise<GroupProjectMembershipView> =>
-    ipcRenderer.invoke(IPC.ANNEX_CLIENT.GP_CONFIRM_UNLINKED_MEMBERS, satelliteId, groupProjectId, { confirmLeaving }),
-  gpSetAutomaticMembership: (satelliteId: string, groupProjectId: string, options: Pick<GroupProjectMembershipOptions, 'autoJoin' | 'includeLinkedComputers'>): Promise<GroupProjectMembershipView> =>
-    ipcRenderer.invoke(IPC.ANNEX_CLIENT.GP_SET_AUTOMATIC_MEMBERSHIP, satelliteId, groupProjectId, options),
-  gpCreateHosts: (satelliteId: string): Promise<GroupProjectCreateHost[]> =>
-    ipcRenderer.invoke(IPC.ANNEX_CLIENT.GP_CREATE_HOSTS, satelliteId),
-  gpCreateOnHost: (satelliteId: string, host: string, name: string, options?: GroupProjectCreateOptions, retryOf?: string): Promise<RemoteCreateOutcome> =>
-    retryOf !== undefined
-      ? ipcRenderer.invoke(IPC.ANNEX_CLIENT.GP_CREATE_ON_HOST, satelliteId, host, name, options, retryOf)
-      : options !== undefined
-        ? ipcRenderer.invoke(IPC.ANNEX_CLIENT.GP_CREATE_ON_HOST, satelliteId, host, name, options)
-        : ipcRenderer.invoke(IPC.ANNEX_CLIENT.GP_CREATE_ON_HOST, satelliteId, host, name),
   forgetSatellite: (fingerprint: string) =>
     ipcRenderer.invoke(IPC.ANNEX_CLIENT.FORGET_SATELLITE, fingerprint),
   /** A host name or address to reach a satellite at, such as its tailnet name; empty clears it (#3058). */
@@ -291,8 +265,8 @@ export const annexClient = {
   onSatellitesChanged: subscription<[satellites: unknown[]]>(IPC.ANNEX_CLIENT.SATELLITES_CHANGED),
   onDiscoveredChanged: subscription<[services: unknown[]]>(IPC.ANNEX_CLIENT.DISCOVERED_CHANGED),
   onSatelliteEvent: subscription<[event: { satelliteId: string; type: string; payload: unknown }]>(IPC.ANNEX_CLIENT.SATELLITE_EVENT),
-  ...deriveOperationPreload<HostAvailabilityPreload>('host-availability',
-    (channel, ...args) => ipcRenderer.invoke(channel, ...args), IPC.ANNEX_CLIENT.HOST_AVAILABILITY),
+  hostAvailability: (target: HostAvailabilityTarget): Promise<HostAvailability> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.HOST_AVAILABILITY, target),
+  changeHostAvailability: (target: HostAvailabilityTarget, change: HostAvailabilityChange): Promise<HostAvailabilityResult> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.HOST_AVAILABILITY, target, change),
 
   startupStatus: (fingerprint: string): Promise<import('../shared/startup-status').StartupStatus> =>
     ipcRenderer.invoke(IPC.ANNEX_CLIENT.STARTUP_STATUS, fingerprint),
@@ -323,17 +297,9 @@ export const annexClient = {
   fileWatchStop: (watch: string): Promise<void> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.FILE_WATCH_STOP, watch),
   onFileWatchEvent: subscription<[update: RemoteFileWatchUpdate]>(IPC.ANNEX_CLIENT.FILE_WATCH_EVENT),
   ...reviewed<'agentInstructions', import('../shared/remote-agent-instructions').AgentInstructionsTarget, import('../shared/remote-agent-instructions').LocalAgentInstructionsView, import('../shared/remote-agent-instructions').LocalAgentInstructionsChange, import('../shared/remote-agent-instructions').AgentInstructionsAdmission, import('../shared/remote-agent-instructions').AgentInstructionsReceipt>('agentInstructions', IPC.ANNEX_CLIENT.AGENT_INSTRUCTIONS),
-  deletePatchSupport: (host: string): ReturnType<import('../shared/delete-patch-controller').DeletePatchControllerBridge['deletePatchSupport']> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.DELETE_PATCH_SUPPORT, host),
-  deletePatchPrepare: (host: string, selection: import('../shared/delete-patch-command').DeletePatchSelection, commandId: string): ReturnType<import('../shared/delete-patch-controller').DeletePatchControllerBridge['deletePatchPrepare']> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.DELETE_PATCH_PREPARE, host, selection, commandId),
-  deletePatchSubmit: (host: string, commandId: string): ReturnType<import('../shared/delete-patch-controller').DeletePatchControllerBridge['deletePatchSubmit']> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.DELETE_PATCH_SUBMIT, host, commandId),
-  deletePatchStatus: (host: string, commandId: string): ReturnType<import('../shared/delete-patch-controller').DeletePatchControllerBridge['deletePatchStatus']> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.DELETE_PATCH_STATUS, host, commandId),
-  deletePatchRead: (host: string, commandId: string, reference: import('../shared/delete-patch-command').DeletePatchArtifactRef, offset: number, length: number): ReturnType<import('../shared/delete-patch-controller').DeletePatchControllerBridge['deletePatchRead']> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.DELETE_PATCH_READ, host, commandId, reference, offset, length),
-  deletePatchSave: (host: string, commandId: string, reference: import('../shared/delete-patch-command').DeletePatchArtifactRef): ReturnType<import('../shared/delete-patch-controller').DeletePatchControllerBridge['deletePatchSave']> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.DELETE_PATCH_SAVE, host, commandId, reference),
   agentProviderSkillsInventory: (host: string, target: import('../shared/remote-agent-provider-skills').AgentProviderSkillsAgent): Promise<import('../shared/remote-agent-provider-skills').AgentProviderSkillsInventory> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.AGENT_PROVIDER_SKILLS, host, 'inventory', target),
   ...reviewed<'agentProviderSkills', import('../shared/remote-agent-provider-skills').AgentProviderSkillsTarget, import('../shared/remote-agent-provider-skills').LocalAgentProviderSkillsView, import('../shared/remote-agent-provider-skills').LocalAgentProviderSkillsChange, import('../shared/remote-agent-provider-skills').AgentProviderSkillsAdmission, import('../shared/remote-agent-provider-skills').AgentProviderSkillsReceipt>('agentProviderSkills', IPC.ANNEX_CLIENT.AGENT_PROVIDER_SKILLS),
   ...reviewed<'managedTemplates', import('../shared/remote-managed-templates').TemplateTarget, import('../shared/remote-managed-templates').LocalTemplateView, import('../shared/remote-managed-templates').LocalTemplateChange, import('../shared/remote-managed-templates').TemplateAdmission, import('../shared/remote-managed-templates').TemplateReceipt>('managedTemplates', IPC.ANNEX_CLIENT.MANAGED_TEMPLATES),
-  managedHooks: (host: string, target: import('../shared/remote-managed-setup').ManagedSetupTarget, request: import('../shared/remote-managed-hooks').RemoteHookRequest): Promise<import('../shared/remote-managed-hooks').RemoteHookReply> =>
-    ipcRenderer.invoke(IPC.ANNEX_CLIENT.MANAGED_HOOKS, host, target, request),
   ...reviewed<'managedSetup', import('../shared/remote-managed-setup').ManagedSetupTarget, import('../shared/remote-managed-setup').LocalManagedSetupView, import('../shared/remote-managed-setup').LocalManagedSetupChange, import('../shared/remote-managed-setup').ManagedSetupAdmission, import('../shared/remote-managed-setup').ManagedSetupReceipt>('managedSetup', IPC.ANNEX_CLIENT.MANAGED_SETUP),
   ...reviewed<'managedParts', import('../shared/remote-managed-parts').ManagedPartTarget, import('../shared/remote-managed-parts').LocalManagedPartView, import('../shared/remote-managed-parts').LocalManagedPartChange, import('../shared/remote-managed-parts').ManagedPartAdmission, import('../shared/remote-managed-parts').ManagedPartReceipt>('managedParts', IPC.ANNEX_CLIENT.MANAGED_PARTS),
   ...reviewed<'managedSkills', import('../shared/remote-managed-parts').ManagedPartTarget, import('../shared/remote-managed-payloads').LocalManagedSkillView, import('../shared/remote-managed-payloads').LocalManagedSkillChange, import('../shared/remote-managed-payloads').ManagedSkillAdmission, import('../shared/remote-managed-payloads').ManagedSkillReceipt>('managedSkills', IPC.ANNEX_CLIENT.MANAGED_SKILLS),
@@ -349,7 +315,5 @@ export const annexClient = {
   projectWriteMcpCatalog: forward<Projects['requestProjectWriteMcpCatalog']>(IPC.ANNEX_CLIENT.PROJECT_WRITE_MCP_CATALOG),
   projectWriteDefaultMcps: forward<Projects['requestProjectWriteDefaultMcps']>(IPC.ANNEX_CLIENT.PROJECT_WRITE_DEFAULT_MCPS),
   projectReset: forward<Projects['requestProjectReset']>(IPC.ANNEX_CLIENT.PROJECT_RESET),
-  projectImportRetireReview: forward<Projects['requestProjectImportRetireReview']>(IPC.ANNEX_CLIENT.PROJECT_IMPORT_RETIRE_REVIEW),
-  projectImportRetire: forward<Projects['requestProjectImportRetire']>(IPC.ANNEX_CLIENT.PROJECT_IMPORT_RETIRE),
   },
 };

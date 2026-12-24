@@ -78,35 +78,7 @@ describe('DispatcherView debug view (#3188)', () => {
     expect(screen.getByTestId('runtime-pane').textContent).toBe('disp');
   });
 
-  it('shows a read-only helper or scribe stream when selected in debug mode, and returns to chat when debug turns off (#4757)', async () => {
-    vi.spyOn(window.clubhouse.dispatcher.inspector, 'scribeDetail').mockResolvedValue({
-      scribe: {
-        scribeId: 'sc-1',
-        title: 'Wave watch',
-        status: 'active',
-        running: false,
-        activeHelperAgentId: null,
-        latestHelperAgentId: null,
-        provider: 'codex-cli',
-        model: 'gpt-5-mini',
-        effort: null,
-        expiresAt: null,
-        createdAt: 1,
-        updatedAt: 1,
-        lastPass: 0,
-        lastPassAt: null,
-        cursor: 0,
-        brief: 'Watch agents.',
-        goals: [],
-        workingNotes: null,
-        rawEventCount: 0,
-        episodeCount: 0,
-        openFindingsCount: 0,
-        spend: { inputTokens: null, cachedInputTokens: null, cacheWriteTokens: null, outputTokens: null, reasoningTokens: null, turns: 0 },
-      },
-      recentEpisodes: [],
-      passHelpers: [],
-    });
+  it('shows a read-only helper stream when selected in debug mode, and returns to chat when debug turns off (#4757)', async () => {
     await act(async () => { useAgentStore.setState({ agents: { disp: dispatcher({ status: 'running' }) } }); });
     await act(async () => {
       useDispatcherDebugStore.setState({ on: true, debugTarget: { kind: 'helper', agentId: 'ctrl_h1' } });
@@ -115,15 +87,9 @@ describe('DispatcherView debug view (#3188)', () => {
     expect(screen.getByTestId('dispatcher-helper-debug-view').getAttribute('data-agent-id')).toBe('ctrl_h1');
     expect(screen.queryByTestId('runtime-pane')).toBeNull();
 
-    await act(async () => {
-      useDispatcherDebugStore.setState({ debugTarget: { kind: 'scribe', scribeId: 'sc-1', agentId: null } });
-    });
-    expect(await screen.findByTestId('dispatcher-scribe-debug-view')).toBeInTheDocument();
-
     await act(async () => { useDispatcherDebugStore.getState().setOn(false); });
-    expect(screen.queryByTestId('dispatcher-scribe-debug-view')).toBeNull();
+    expect(screen.queryByTestId('dispatcher-helper-debug-view')).toBeNull();
     expect(screen.getByTestId('runtime-pane').textContent).toBe('disp');
-    vi.restoreAllMocks();
   });
 });
 
@@ -139,7 +105,7 @@ describe('DispatcherView Inspect tab (#3912)', () => {
   afterEach(() => {
     cleanup();
     vi.restoreAllMocks();
-    useDispatcherDebugStore.setState({ on: false, workOpen: false, debugTarget: null, helpers: [], scribes: [] });
+    useDispatcherDebugStore.setState({ on: false, workOpen: false, debugTarget: null, helpers: [] });
   });
 
   it('has no tabs and fetches nothing with debug off', async () => {

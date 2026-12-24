@@ -1,5 +1,3 @@
-import { isManagedHookRequest } from '../../shared/remote-managed-hooks';
-import type { ManagedHookRequest } from '../../shared/managed-hook-types';
 import { parseRemoteManagedAddress, remoteManaged, remoteManagedStatusBatch } from '../services/remote-managed';
 /**
  * IPC for Clubhouse-managed agents (#2819). Every call returns a
@@ -30,9 +28,9 @@ import { BUILTIN_PROVIDER_IDS, providerDescriptor } from '../../shared/providers
 import { onlyKeys } from '../../shared/records';
 import { replaceManagedWildcards } from '../../shared/wildcard-replacer';
 import { buildWildcardContext } from '../services/agent-wildcards';
-import { dismissMigrationNotice, managedAgents, previewPlain, switchPlain, restartManagedAgent, runningSnapshotFor, statusFor, statusBatchHeads, isAgentWorking } from '../services/managed-agents';
+import { managedAgents, previewPlain, switchPlain, restartManagedAgent, runningSnapshotFor, statusFor, statusBatchHeads, isAgentWorking } from '../services/managed-agents';
 import { applyManagedSettings, convertToManaged, createManagedAgent, previewConvert } from '../services/managed-agents/agents';
-import { withSwitchLock } from '../services/managed-agents/auto-migrate';
+import { withSwitchLock } from '../services/managed-agents/switch-lock';
 import { previewManagedSetup } from '../services/managed-agents/delivery';
 import { discoverManagedAssets, type NativeAssetSource } from '../services/managed-agents/discovery';
 import { prepareManagedAssetImport } from '../services/managed-agents/imports';
@@ -174,13 +172,6 @@ export function registerManagedAgentsHandlers(): void {
     (id, agent, name) => s().forkPart({ id, ...(agent && { agent }), ...(name && { name }) }));
   call(IPC.MANAGED.BACK_TO_SHARED, [stringArg(), idArg(), idArg()], (projectPath, agentId, id) => s().backToShared({ projectPath, agentId, id }));
   call(IPC.MANAGED.DELETE_PART, [idArg(), numberArg(), modeArg()], (id, expectedRevision, mode) => s().deletePart({ id, expectedRevision, mode }));
-  call(IPC.MANAGED.PERSONA_COPIES, [stringArg(), idArg()], (projectPath, agentId) => s().personaCopies(projectPath, agentId));
-  call(IPC.MANAGED.REMOVE_PERSONA_COPIES,
-    [stringArg(), idArg(), idArg(), numberArg({ integer: true, min: 1 }), numberArg({ integer: true, min: 1 })],
-    (projectPath, agentId, id, expectedRevision, expectedRemoved) => s().removePersonaCopies({ projectPath, agentId, id, expectedRevision, expectedRemoved }));
-  call(IPC.MANAGED.RESTORE_PART_REVISION,
-    [idArg(), numberArg({ integer: true, min: 1 }), numberArg({ integer: true, min: 1 })],
-    (id, revision, expectedRevision) => s().restorePartRevision({ id, revision, expectedRevision }));
   call(IPC.MANAGED.CONSUMERS, [idArg()], (id) => s().consumers(id));
   call(IPC.MANAGED.GET_SETUP, [stringArg(), idArg()], (projectPath, agentId) => s().getSetup(projectPath, agentId));
   call(IPC.MANAGED.SAVE_SETUP, [stringArg(), idArg(), setupArg()], (projectPath, agentId, setup) => s().saveSetup(projectPath, agentId, setup));
@@ -277,7 +268,7 @@ export function registerManagedAgentsHandlers(): void {
       if (v.creationRequestId !== undefined) stringArg({ maxLength: 128 })(v.creationRequestId, 'creationRequestId');
     } })],
     (projectPath, input) => createManagedAgent(projectPath, input));
-  // One switch of an agent at a time, with the automatic one (D59): the second finds it managed.
+  // One switch of an agent at a time: the second finds it managed.
   call(IPC.MANAGED.CONVERT_AGENT,
     [stringArg(), idArg(), booleanArg(), stringArg({ optional: true, maxLength: 128 })],
     (projectPath, agentId, keep, templateId) => withSwitchLock(agentId, () => convertToManaged(projectPath, agentId, { keep, ...(templateId && { templateId }) })));
@@ -318,7 +309,6 @@ export function registerManagedAgentsHandlers(): void {
       remoteIdArg()(v.agentId, 'agentId');
     } }), { maxLength: 2000 })],
     (agents) => statusBatch(agents));
-  call(IPC.MANAGED.DISMISS_MIGRATION_NOTICE, [stringArg(), idArg()], (projectPath, agentId) => dismissMigrationNotice(projectPath, agentId));
   call(IPC.MANAGED.PROJECT_GIT_EXCLUDES,
     [stringArg()],
     async (projectPath) => (await import('../services/managed-agents/git-excludes')).managedRootExcludesInEffect(projectPath));
@@ -390,18 +380,6 @@ export function registerManagedAgentsHandlers(): void {
     return project;
   };
 
-  // Governance accepts identity-only arguments; sender identity and execution pins come from the host.
-  call(IPC.MANAGED.LIST_PLUGIN_HOOKS, [stringArg({ maxLength: 4096 }), idArg()], (projectPath, agentId) => s().listPluginHooks(projectPath, agentId));
-  callAs(IPC.MANAGED.PLUGIN_HOOK_ACTION, [stringArg({ maxLength: 4096 }), idArg(), objectArg<ManagedHookRequest>({ validate: isManagedHookRequest })],
-    (actor, projectPath, agentId, request) => s().pluginHookAction(projectPath, agentId, request, actor));
-  callAs(IPC.MANAGED.LIST_PLUGIN_MCP_GOVERNANCE, [stringArg({ maxLength: 4096 }), idArg()], (actor, projectPath, agentId) => s().listPluginMcpGovernance(projectPath, agentId, actor));
-  callAs(IPC.MANAGED.PROPOSE_PLUGIN_MCP, [stringArg({ maxLength: 4096 }), idArg(), idArg(), idArg()],
-    (actor, projectPath, agentId, pluginId, key) => s().proposePluginMcp(projectPath, agentId, pluginId, key, actor));
-  callAs(IPC.MANAGED.REVIEW_PLUGIN_MCP, [stringArg({ maxLength: 4096 }), idArg(), idArg(), idArg(), idArg(), stringArg({ maxLength: 64 })],
-    (actor, projectPath, agentId, pluginId, key, record, digest) => s().reviewPluginMcp(projectPath, agentId, pluginId, key, record, digest, actor));
-  callAs(IPC.MANAGED.REVOKE_PLUGIN_MCP, [stringArg({ maxLength: 4096 }), idArg(), idArg(), idArg(), idArg()],
-    (actor, projectPath, agentId, pluginId, key, record) => s().revokePluginMcp(projectPath, agentId, pluginId, key, record, actor));
-
   call(IPC.MANAGED.LIST_PLUGINS, [], () => s().listInertParts('plugin'));
 
   call(IPC.MANAGED.INSPECT_PLUGIN, [idArg()], async (id): Promise<ManagedPluginInspection> => {
@@ -427,7 +405,7 @@ export function registerManagedAgentsHandlers(): void {
           name,
           serverKey: child.payload.serverKey,
           transport: child.payload.transport,
-          exclusionReason: 'Bundled MCP servers are blocked — installation route disabled. Host-only proposals never activate an MCP. Exclude explicitly to enable this plugin\'s skills and always-on rules.',
+          exclusionReason: 'Bundled MCP servers are blocked — installation route disabled. Exclude explicitly to enable this plugin\'s skills and always-on rules.',
         };
       }
       return {
@@ -435,7 +413,7 @@ export function registerManagedAgentsHandlers(): void {
         name,
         sourceEvent: child.payload.sourceEvent,
         event: child.payload.event,
-        exclusionReason: 'Bundled hooks are not activated in Phase 1 (hook runner and approval review arrive in a later phase). Exclude explicitly to enable this plugin\'s skills and always-on rules.',
+        exclusionReason: 'Bundled hooks are not activated in Phase 1. Exclude explicitly to enable this plugin\'s skills and always-on rules.',
       };
     });
     return {

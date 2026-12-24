@@ -13,12 +13,16 @@ const evalStore = {
   handoff: vi.fn(async (..._args: unknown[]) => {}),
   dispose: vi.fn(async (..._args: unknown[]) => {}),
 };
-import { flushOwnerInbox, listPending, _setOwnerInboxDepsForTesting } from '../../helper-ownership/owner-inbox';
+import { flushOwnerInbox, listPending, _reloadOwnerInboxForTesting, _setOwnerInboxDepsForTesting } from '../../helper-ownership/owner-inbox';
+import { startOwnerDelivery, stopOwnerDelivery } from '../../helper-ownership/owner-delivery';
+import { SubmitUnconfirmedError } from '../../agent-runtime/submit-unconfirmed';
+import { guardTerminalInput } from '../../agent-runtime/terminal-input-guard';
+import { terminalPromptState } from '../../terminal-prompt-state';
 import { rerouteOnWake } from '../../helper-ownership/reroute-wake-notes';
 
 // What the gate decides is covered in mcp-call-gate.test.ts and test/mcp-off.
 vi.mock('../mcp-call-gate', async (original) => ({ ...await original<typeof import('../mcp-call-gate')>(), mcpCallAccess: () => 'open' }));
-import type { DurableAgentConfig } from '../../../../shared/types';
+import type { DurableAgentConfig, HelperStartArgs } from '../../../../shared/types';
 import type { ModelList } from '../../../orchestrators/types';
 import type { McpToolResult } from '../types';
 import { IPC } from '../../../../shared/ipc-channels';
@@ -233,6 +237,10 @@ function beginStop(id: string, onExit?: () => void) {
 const sent = new Map<string, string[]>();
 /** Terminal agents whose runtime refuses input because they are shutting down. */
 const refusing = new Set<string>();
+/** Terminal agents whose CLI doesn't confirm what it is sent. */
+const unconfirmed = new Set<string>();
+/** Agents whose send fails before anything reaches them. */
+const failing = new Set<string>();
 vi.mock('../../agent-runtime', () => ({
   getAgentRuntime: (id: string) => (running.has(id)
     ? {
@@ -242,6 +250,9 @@ vi.mock('../../agent-runtime', () => ({
       getState: () => 'idle',
       sendMessage: async (text: string) => {
         if (refusing.has(id)) throw new AgentStoppingError(id);
+        guardTerminalInput(id)();
+        if (failing.has(id)) throw new Error('write failed');
+        if (unconfirmed.has(id)) throw new SubmitUnconfirmedError(id);
         sent.set(id, [...(sent.get(id) ?? []), text]);
         return { delivered: true };
       },
@@ -289,6 +300,14 @@ vi.mock('../../../orchestrators', () => ({
   getAllProviders: () => [{ id: 'claude-code' }, { id: 'codex-cli' }, { id: 'copilot-cli' }],
 }));
 
+// What makes a started helper a Scribe is covered in scribe-service.test.ts.
+const mockArmScribe = vi.fn(async (_id: string): Promise<string[]> => []);
+const mockAbandonScribe = vi.fn(async (_id: string) => {});
+vi.mock('../../scribe/scribe-service', () => ({
+  armScribe: (id: string) => mockArmScribe(id),
+  abandonScribe: (id: string) => mockAbandonScribe(id),
+}));
+
 const mockBroadcast = vi.fn();
 vi.mock('../../../util/ipc-broadcast', () => ({ onWindowBroadcast: () => () => {}, broadcastToAllWindows: (...args: unknown[]) => mockBroadcast(...args) }));
 vi.mock('../../log-service', () => ({ appLog: vi.fn() }));
@@ -308,6 +327,7 @@ import {
   HELPER_PERSONA_IGNORED,
   registerHelperTools,
   rerouteAutoHelperOnWake,
+  startHelperWith,
   watchHelperStartRequests,
   _resetHelperToolsForTesting,
   _settleHelperStartsForTesting,
@@ -316,7 +336,7 @@ import { listStartRequests, START_REQUEST_TTL_MS, _resetStartRequestsForTesting 
 import { callTool, getScopedToolList, refusalReasonOf, _resetForTesting } from '../tool-registry';
 import { agentRegistry } from '../../agent-registry';
 import { hasActiveHelpers } from '../../helper-activity';
-import { setHelperStartFields as agentConfigSetStartFields } from '../../agent-config';
+import { setHelperStartFields as agentConfigSetStartFields, updateDurableConfig as agentConfigUpdate } from '../../agent-config';
 import { _resetProviderQuotaForTesting, noteProviderFailure } from '../../provider-quota';
 import { _resetHelperRoutingForTesting } from '../../helper-routing';
 import { commitAutoDecision, reservationSummary, reserveAutoDecision, settleAutoDecision } from '../../helper-auto-state';
@@ -436,6 +456,8 @@ beforeEach(() => {
   running.clear();
   stopping.clear();
   refusing.clear();
+  unconfirmed.clear();
+  failing.clear();
   sent.clear();
   for (const id of [...agentRegistry.getAllRegistrations().keys()]) agentRegistry.untrack(id);
   _resetForTesting();
@@ -2972,6 +2994,70 @@ describe('start approvals', () => {
     expect(mockStartDurableCreation).not.toHaveBeenCalled();
   });
 
+  it('a notice for an orchestrator that waits for an answer is kept through a restart, then given once', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'owner-inbox-'));
+    _setOwnerInboxDepsForTesting({ file: () => path.join(dir, 'inbox.json'), now: () => Date.now() });
+    const turnEnds = () => {
+      publishFromHookEvent('orch', { kind: 'notification', rawName: 'UserPromptSubmit' });
+      publishFromHookEvent('orch', { kind: 'stop', rawName: 'Stop' });
+    };
+    try {
+      startOwnerDelivery();
+      const id = await ask();
+      terminalPromptState.hookTimedOut('orch');
+      expect(await declineHelperStart(PROJECT, id)).toEqual({ ok: true, message: 'Declined' });
+      await vi.waitFor(() => expect(listPending()).toEqual([expect.objectContaining({ ownerId: 'orch', text: expect.stringContaining('The user declined your request') })]));
+      expect(sent.get('orch')).toBeUndefined();
+
+      await flushOwnerInbox();
+      _reloadOwnerInboxForTesting();
+      expect(listPending()).toHaveLength(1);
+
+      terminalPromptState.clear('orch');
+      turnEnds();
+      await vi.waitFor(() => expect(listPending()).toEqual([]));
+      turnEnds();
+      await flushOwnerInbox();
+      expect(sent.get('orch')).toEqual([expect.stringContaining('The user declined your request')]);
+    } finally {
+      terminalPromptState.clear('orch');
+      stopOwnerDelivery();
+      forgetHookTurn('orch');
+      await flushOwnerInbox();
+      _setOwnerInboxDepsForTesting(null);
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('a notice the orchestrator may already have is kept and sent again once, saying so', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'owner-inbox-'));
+    _setOwnerInboxDepsForTesting({ file: () => path.join(dir, 'inbox.json'), now: () => Date.now() });
+    const turnEnds = () => {
+      publishFromHookEvent('orch', { kind: 'notification', rawName: 'UserPromptSubmit' });
+      publishFromHookEvent('orch', { kind: 'stop', rawName: 'Stop' });
+    };
+    try {
+      startOwnerDelivery();
+      const id = await ask();
+      unconfirmed.add('orch');
+      await declineHelperStart(PROJECT, id);
+      await vi.waitFor(() => expect(listPending()).toEqual([expect.objectContaining({ ownerId: 'orch', unconfirmed: 1 })]));
+
+      unconfirmed.delete('orch');
+      turnEnds();
+      await vi.waitFor(() => expect(listPending()).toEqual([]));
+      turnEnds();
+      await flushOwnerInbox();
+      expect(sent.get('orch')).toEqual([expect.stringContaining('This may repeat a message you already have.\n[Clubhouse] The user declined your request')]);
+    } finally {
+      stopOwnerDelivery();
+      forgetHookTurn('orch');
+      await flushOwnerInbox();
+      _setOwnerInboxDepsForTesting(null);
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it('refuses an unknown request and one from another project', async () => {
     expect((await approveHelperStart(PROJECT, 'hstart_nope')).ok).toBe(false);
     expect((await declineHelperStart(PROJECT, 'hstart_nope')).ok).toBe(false);
@@ -3365,6 +3451,40 @@ describe('message_parent', () => {
       expect(result.isError).toBeFalsy();
       expect(result.content[0].text).toBe('Orch is asleep. Your message waits and reaches it when it wakes.');
       expect(listPending()).toEqual([expect.objectContaining({ ownerId: 'orch', kind: 'message', helperId: 'mine' })]);
+    });
+
+    it('keeps the message for a parent that waits for an answer, and says so', async () => {
+      addAgent({ id: 'mine', name: 'Mine', parentAgentId: 'orch' });
+      runAgent('mine', false);
+      terminalPromptState.hookTimedOut('orch');
+      try {
+        const result = await callTool('mine', 'message_parent', { text: 'hi' });
+        expect(result.isError).toBeFalsy();
+        expect(result.content[0].text).toContain('Orch is waiting for an answer in its terminal. Your message is kept');
+        expect(result.content[0].text).not.toContain('asleep');
+        expect(sent.get('orch')).toBeUndefined();
+        expect(listPending()).toEqual([expect.objectContaining({ ownerId: 'orch', text: '[FROM HELPER:Mine (mine)] hi' })]);
+      } finally { terminalPromptState.clear('orch'); }
+    });
+
+    it('says a running parent did not confirm the message, not that it is asleep', async () => {
+      addAgent({ id: 'mine', name: 'Mine', parentAgentId: 'orch' });
+      runAgent('mine', false);
+      unconfirmed.add('orch');
+      const result = await callTool('mine', 'message_parent', { text: 'hi' });
+      expect(result.content[0].text).toContain('Orch is running, but Clubhouse couldn\'t confirm that your message arrived. It is kept');
+      expect(result.content[0].text).not.toContain('asleep');
+      expect(listPending()).toEqual([expect.objectContaining({ ownerId: 'orch', unconfirmed: 1 })]);
+    });
+
+    it('says a message that failed for a running parent was not delivered, rather than unconfirmed', async () => {
+      addAgent({ id: 'mine', name: 'Mine', parentAgentId: 'orch' });
+      runAgent('mine', false);
+      failing.add('orch');
+      const result = await callTool('mine', 'message_parent', { text: 'hi' });
+      expect(result.content[0].text).toContain('Orch is running, but your message wasn\'t delivered. It is kept');
+      expect(result.content[0].text).not.toContain('confirm');
+      expect(listPending()).toEqual([expect.not.objectContaining({ unconfirmed: 1 })]);
     });
 
     it('keeps the message for a sleeping parent instead of dropping it', async () => {
@@ -4429,5 +4549,170 @@ describe('device-local lifecycle eval hooks (#5937)', () => {
     const result = await callTool('plain', 'start_helper', { name: 'eval', task: 'fix' });
     expect(result.isError).toBe(true);
     expect(evalStore.start).not.toHaveBeenCalled();
+  });
+});
+
+describe('starting a Scribe', () => {
+  const ID = 'helper_scribe-night';
+  const args = (over: Partial<HelperStartArgs> = {}): HelperStartArgs => ({
+    name: 'scribe-night', task: 'Watch them', difficulty: 'easy',
+    scribe: { title: 'Night', brief: 'Look for stalls', agentIds: ['a1'], projectIds: [], remoteAgents: [], wakeMinutes: 30, stallMinutes: 20, durationMinutes: 60 },
+    ...over,
+  });
+  /** The creation parameters, once the start has reached the creation. */
+  const created = () => vi.waitFor(() => {
+    expect(mockStartDurableCreation).toHaveBeenCalledTimes(1);
+    return mockStartDurableCreation.mock.calls[0] as [string, Record<string, unknown>, { inject: (row: { id: string }) => Promise<void> }];
+  });
+
+  beforeEach(() => {
+    mockArmScribe.mockReset().mockResolvedValue([]);
+    mockAbandonScribe.mockReset().mockResolvedValue(undefined);
+    const live = (id: string, label: string): ModelList => ({ source: 'live', via: 'handshake', fetchedAt: 0, models: [{ id, label, efforts: ['low'] }] });
+    modelLists.set('claude-code', live('haiku', 'Haiku'));
+    modelLists.set('codex-cli', live('gpt-6-luna', 'Luna'));
+  });
+
+  it('goes through the helper start, saves what it watches and its end, and is armed before its agent runs', async () => {
+    mockArmScribe.mockImplementation(async () => { expect(mockSpawnAgent).not.toHaveBeenCalled(); return ['No stall alert for a1: gone']; });
+    const creation = controllableCreation();
+    const before = Date.now();
+    const starting = startHelperWith('orch', args());
+    const [project, params] = await created();
+    expect(project).toBe(PROJECT);
+    expect(mockCheckLimit).toHaveBeenCalledWith(PROJECT, 'orch');
+    expect(params).toMatchObject({ parentAgentId: 'orch', scribe: true, scribeRun: { title: 'Night', agentIds: ['a1'], stallMinutes: 20 } });
+    expect(params.scribeRun).not.toHaveProperty('durationMinutes');
+    const { startedAt, endsAt } = params.scribeRun as { startedAt: number; endsAt: number };
+    expect(startedAt).toBeGreaterThanOrEqual(before);
+    expect(endsAt - startedAt).toBe(60 * 60_000);
+    expect(mockArmScribe).not.toHaveBeenCalled();
+    creation.ready(ID);
+    expect(parse(await starting)).toMatchObject({ state: 'starting', helperId: ID, notes: ['No stall alert for a1: gone'] });
+    expect(mockArmScribe).toHaveBeenCalledWith(ID);
+    await _settleHelperStartsForTesting();
+    expect(mockSpawnAgent).toHaveBeenCalledWith(expect.objectContaining({ agentId: ID }));
+    // It has no work of its own to evaluate.
+    expect(evalStore.start).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['codex-cli', { sandbox: 'read-only', approvalPolicy: 'never' }],
+    ['claude-code', undefined],
+  ])('on %s gets no template, and the read-only sandbox only where the CLI has one', async (cli, policy) => {
+    const creation = controllableCreation();
+    const starting = startHelperWith('orch', args({ cli }));
+    const [, , options] = await created();
+    await options.inject({ id: ID });
+    if (policy) expect(agentConfigUpdate).toHaveBeenCalledWith(PROJECT, ID, policy);
+    else expect(agentConfigUpdate).not.toHaveBeenCalled();
+    expect(agents.get(ID)).not.toHaveProperty('managed');
+    creation.ready(ID);
+    await starting;
+    await _settleHelperStartsForTesting();
+  });
+
+  it('is refused over the helper limit, like any helper', async () => {
+    mockCheckLimit.mockResolvedValue({ ok: false, reason: 'agent-limit', message: 'This agent already has 5 of 5 helpers.', helperCount: 5, totalHelperCount: 5, maxHelpers: 5, globalCap: 20 });
+    const result = await startHelperWith('orch', args());
+    expect(result.isError).toBe(true);
+    expect(result.content[0].text).toContain('5 of 5 helpers');
+    expect(mockStartDurableCreation).not.toHaveBeenCalled();
+    expect(mockArmScribe).not.toHaveBeenCalled();
+  });
+
+  it('is refused for an agent that may not start helpers', async () => {
+    setOrchestrationEnabled('orch', false);
+    expect((await startHelperWith('orch', args())).isError).toBe(true);
+    expect(mockStartDurableCreation).not.toHaveBeenCalled();
+  });
+
+  it('waits for approval where helpers do, and its time runs from the approval', async () => {
+    mockGetPolicy.mockResolvedValue({ orchestrate: true, access: 'same', control: 'ask-before-start', maxHelpers: 5 });
+    const first = parse(await startHelperWith('orch', args()));
+    expect(first).toMatchObject({ state: 'needs_approval' });
+    expect(mockStartDurableCreation).not.toHaveBeenCalled();
+    // The same start is the same request; another watch list is another one.
+    expect(parse(await startHelperWith('orch', args()))).toMatchObject({ requestId: first.requestId, reused: true });
+    const other = parse(await startHelperWith('orch', args({ scribe: { ...args().scribe!, agentIds: ['a2'] } })));
+    expect(other.requestId).not.toBe(first.requestId);
+
+    mockArmScribe.mockResolvedValue(['No stall alert for a1: gone']);
+    const approvedAt = Date.now() + 3 * 60 * 60_000;
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(approvedAt);
+    try {
+      const creation = controllableCreation();
+      const approving = approveHelperStart(PROJECT, first.requestId as string);
+      const [, params] = await created();
+      expect(params.scribeRun).toMatchObject({ startedAt: approvedAt, endsAt: approvedAt + 60 * 60_000 });
+      creation.ready(ID);
+      expect(await approving).toMatchObject({ ok: true, helperId: ID });
+      expect(mockArmScribe).toHaveBeenCalledWith(ID);
+      expect(sent.get('orch')?.[0]).toContain('No stall alert for a1: gone');
+      await _settleHelperStartsForTesting();
+    } finally { clock.mockRestore(); }
+  });
+
+  it('never runs its agent when it could not be scheduled', async () => {
+    mockArmScribe.mockRejectedValue(new Error('it could not be woken on a schedule. Too many actions.'));
+    const creation = controllableCreation();
+    const starting = startHelperWith('orch', args());
+    await created();
+    creation.ready(ID);
+    const result = await starting;
+    expect(result.isError).toBe(true);
+    expect(result.content[0].text).toBe('Could not start scribe-night: it could not be woken on a schedule. Too many actions.');
+    expect(mockAbandonScribe).toHaveBeenCalledWith(ID);
+    await _settleHelperStartsForTesting();
+    expect(mockSpawnAgent).not.toHaveBeenCalled();
+  });
+
+  it('is removed when its task could not be saved, once its creation is over', async () => {
+    vi.mocked(agentConfigSetStartFields).mockRejectedValueOnce(new Error('disk full'));
+    const creation = controllableCreation();
+    const starting = startHelperWith('orch', args());
+    await created();
+    expect(mockAbandonScribe).not.toHaveBeenCalled();
+    creation.ready(ID);
+    const result = await starting;
+    expect(result.content[0].text).toBe("Could not save scribe-night's task: disk full");
+    expect(mockAbandonScribe).toHaveBeenCalledWith(ID);
+    expect(mockArmScribe).not.toHaveBeenCalled();
+    expect(mockSpawnAgent).not.toHaveBeenCalled();
+  });
+
+  it('is removed when its creation or its agent\'s start fails, and nobody is told to wake it', async () => {
+    mockAbandonScribe.mockImplementation(async (id) => { expect(hasActiveHelpers('orch')).toBe(false); expect(id).toBe(ID); });
+    const creation = controllableCreation();
+    const starting = startHelperWith('orch', args());
+    await created();
+    creation.fail(ID, 'no space');
+    await starting;
+    await _settleHelperStartsForTesting();
+    expect(mockArmScribe).not.toHaveBeenCalled();
+    expect(mockAbandonScribe).toHaveBeenCalledTimes(1);
+
+    agents.delete(ID);
+    mockStartDurableCreation.mockClear();
+    mockSpawnAgent.mockRejectedValueOnce(new Error('no login.'));
+    const second = controllableCreation();
+    const again = startHelperWith('orch', args());
+    await created();
+    second.ready(ID);
+    await again;
+    await _settleHelperStartsForTesting();
+    expect(mockArmScribe).toHaveBeenCalledTimes(1);
+    expect(mockAbandonScribe).toHaveBeenCalledTimes(2);
+    const told = sent.get('orch')?.join('\n') ?? '';
+    expect(told).toContain('failed to start: no login. It was removed. Start another with start_scribe.');
+    expect(told).not.toContain('wake_helper');
+  });
+
+  it('stays on its CLI when it is woken: another one may have no read-only sandbox', async () => {
+    const helper = addAgent({
+      id: ID, parentAgentId: 'orch', scribe: true, orchestrator: 'codex-cli',
+      routing: { mode: 'auto' } as DurableAgentConfig['routing'],
+    });
+    expect(await rerouteAutoHelperOnWake({ helperPath: PROJECT, helper, parentProjectPath: PROJECT, parent: agents.get('orch')! })).toEqual({ rerouted: false });
   });
 });

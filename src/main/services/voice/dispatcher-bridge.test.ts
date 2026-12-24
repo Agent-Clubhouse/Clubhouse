@@ -1,4 +1,5 @@
 import { AgentStoppingError } from '../agent-runtime/agent-stopping';
+import { AgentWaitingError } from '../agent-runtime/agent-waiting';
 /**
  * The voice bridge over the real Dispatcher port, with a fake chat runtime
  * and a voice backend that is not GPT-Live (the test voice backend): the
@@ -70,7 +71,7 @@ vi.mock('../annex-client', () => ({ answerRemoteGrantRequest: grantAnswers.answe
 import { createDispatcherPort } from './dispatcher-port';
 import { requestVoiceCallContext, VOICE_CONTEXT_WAIT_MS } from './voice-call-context';
 import {
-  CHECKING_LINE, DELEGATION_TIMEOUT_MS, NEEDS_YOU_LINE, NO_ANSWER_LINE, REVERTING_LINE, SLASH_LINE, UNAVAILABLE_LINE,
+  CHECKING_LINE, DELEGATION_TIMEOUT_MS, NEEDS_YOU_LINE, NO_ANSWER_LINE, REVERTING_LINE, SLASH_LINE, TERMINAL_WAITING_LINE, UNAVAILABLE_LINE,
   NEWS_INTRO, NEWS_ITEM_MAX_CHARS, NEWS_MAX_ITEMS,
   PROGRESS_FIRST_MS, PROGRESS_GAP_MS, PROGRESS_LINES, PROGRESS_MAX, progressLineFor,
   VoiceDispatcherBridge, speakable, type VoiceBridgeOptions,
@@ -256,7 +257,7 @@ beforeEach(() => {
 });
 
 describe('the voice speaks as the Dispatcher, never about it', () => {
-  const lines = [CHECKING_LINE, NEEDS_YOU_LINE, NO_ANSWER_LINE, REVERTING_LINE, SLASH_LINE, UNAVAILABLE_LINE, NEWS_INTRO, ...Object.values(PROGRESS_LINES)];
+  const lines = [CHECKING_LINE, NEEDS_YOU_LINE, NO_ANSWER_LINE, REVERTING_LINE, SLASH_LINE, TERMINAL_WAITING_LINE, UNAVAILABLE_LINE, NEWS_INTRO, ...Object.values(PROGRESS_LINES)];
   it.each(lines)('%j names no Dispatcher or controller', (line) => {
     expect(line).not.toMatch(/dispatcher|controller/i);
   });
@@ -274,46 +275,6 @@ describe('the voice speaks as the Dispatcher, never about it', () => {
     expect(NO_ANSWER_LINE).toBe("I'm still working on it. You'll see the result in Clubhouse.");
     expect(UNAVAILABLE_LINE).toBe("I can't do that right now. Check Clubhouse.");
     expect(REVERTING_LINE).toBe("I'm restoring files right now. Ask again when that is done.");
-  });
-});
-
-describe('a group call\'s screen (#5189 ruling 6)', () => {
-  it('HIGH 2: the screen judges the words the delegation carried; words said while it decides never replace them', async () => {
-    let decide: (ok: boolean) => void = () => undefined;
-    const screened: Array<[string, string]> = [];
-    startBridge({ screen: (id, words) => { screened.push([id, words]); return new Promise<boolean>((r) => { decide = r; }); } });
-    live.hear('Atlas, check the build.');
-    live.delegate('item_1');
-    expect(screened).toEqual([['item_1', 'Atlas, check the build.']]);
-    // While the choice settles the person goes on.
-    live.hear(' Thanks.');
-    await settle();
-    expect(coordinator.sendMessage).not.toHaveBeenCalled();
-    expect(live.answers).toEqual([]);
-    decide(true);
-    await vi.waitFor(() => expect(coordinator.sendMessage).toHaveBeenCalledTimes(1));
-    expect(chat.sendMessage).not.toHaveBeenCalled();
-    expect(JSON.stringify(coordinator.sendMessage.mock.calls[0][0])).toContain('Atlas, check the build.');
-    expect(JSON.stringify(coordinator.sendMessage.mock.calls[0][0])).not.toContain('Thanks');
-    expect(live.linesFor('item_1')[0]).toBe(CHECKING_LINE);
-  });
-
-  it('a refused delegation sends, queues and says nothing; the next one carries only its own words', async () => {
-    const verdicts = [false, true];
-    const screened: string[] = [];
-    startBridge({ screen: (_id, words) => { screened.push(words); return verdicts.shift()!; } });
-    live.hear('Nova, delete that branch.');
-    live.delegate('item_1');
-    await settle();
-    expect(coordinator.sendMessage).not.toHaveBeenCalled();
-    expect(live.answers).toEqual([]);
-    expect(timeouts()).toHaveLength(0);
-    live.hear('Atlas, status.');
-    live.delegate('item_2');
-    await vi.waitFor(() => expect(coordinator.sendMessage).toHaveBeenCalledTimes(1));
-    expect(chat.sendMessage).not.toHaveBeenCalled();
-    expect(screened).toEqual(['Nova, delete that branch.', 'Atlas, status.']);
-    expect(JSON.stringify(coordinator.sendMessage.mock.calls[0][0])).not.toContain('delete');
   });
 });
 
@@ -500,6 +461,21 @@ describe('the Dispatcher round trip', () => {
     await vi.waitFor(() => expect(live.linesFor('item_1')).toEqual([CHECKING_LINE, UNAVAILABLE_LINE]));
     expect(coordinator.sendMessage).not.toHaveBeenCalled();
     expect(chat.sendMessage).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['an open terminal prompt', new AgentWaitingError('dispatcher'), TERMINAL_WAITING_LINE],
+    ['the agent shutting down', new AgentStoppingError('dispatcher'), UNAVAILABLE_LINE],
+    ['any other error', new Error('send failed'), UNAVAILABLE_LINE],
+  ])('after a send refused by %s, says the line for it and ends the delegation', async (_name, error, line) => {
+    coordinator.sendMessage.mockRejectedValueOnce(error);
+    const bridge = startBridge();
+    live.hear('yes');
+    live.delegate('item_1');
+    await vi.waitFor(() => expect(live.linesFor('item_1')).toEqual([CHECKING_LINE, line]));
+    expect(coordinator.sendMessage).toHaveBeenCalledTimes(1);
+    expect(bridge.pending).toEqual([]);
+    expectNothingAnswered();
   });
 
   it('asks again when nothing was heard, and sends nothing', async () => {
@@ -1301,7 +1277,7 @@ describe('speakable', () => {
 
 describe('the port voice holds', () => {
   it('has only the reviewed members (the interface is pinned in voice-approval-boundary.test.ts)', () => {
-    expect(Object.keys(createDispatcherPort()).sort()).toEqual(['available', 'chatAgentId', 'displayName', 'listAsks', 'onAsksChanged', 'onDispatcherEvent', 'personality', 'registerVoiceCallSink', 'sendCallContextRequest', 'sendVoiceMessage', 'turnCarries', 'turnIsNews', 'waitingItems', 'waitingOnPerson']);
+    expect(Object.keys(createDispatcherPort()).sort()).toEqual(['available', 'displayName', 'listAsks', 'onAsksChanged', 'onDispatcherEvent', 'personality', 'registerVoiceCallSink', 'sendCallContextRequest', 'sendVoiceMessage', 'turnCarries', 'turnIsNews', 'waitingItems', 'waitingOnPerson']);
   });
 
   it("says the Dispatcher's configured name, read from the Dispatcher service", () => {
@@ -1394,78 +1370,6 @@ describe('one-voice delegation gating (#5252)', () => {
     endTurn('The build is **green**.');
     expect(live.linesFor('act_1')).toEqual([CHECKING_LINE, 'The build is green.']);
     expect(live.answers.at(-1)).toEqual({ delegationId: 'act_1', text: 'The build is green.', kind: 'final' });
-  });
-});
-
-describe('#5640 D2 hand-off (voice-group-v1 §21): voice_offer_floor binds to the one open turn', () => {
-  async function delegated(id = 'item_1', words = 'is the build green?'): Promise<void> {
-    live.hear(words);
-    live.delegate(id);
-    await vi.waitFor(() => expect(coordinator.sendMessage).toHaveBeenCalled());
-  }
-
-  it('binds to the open turn mapped to a live delegation; only its real final answer carries the offer', async () => {
-    const bridge = startBridge();
-    await delegated();
-    expect(bridge.offerFloor()).toBe(true);
-    endTurn('The build is green.');
-    expect(live.answers.at(-1)).toEqual({ delegationId: 'item_1', text: 'The build is green.', kind: 'final', offer: true });
-    // After the final answer: nothing left to bind.
-    expect(bridge.offerFloor()).toBe(false);
-  });
-
-  it('sends no more progress lines for the delegation once bound', async () => {
-    const bridge = startBridge();
-    await delegated();
-    expect(bridge.offerFloor()).toBe(true);
-    nowMs = PROGRESS_FIRST_MS;
-    publish(chatEvent('dispatcher', 'tool_call', { toolCallId: 't1', kind: 'execute', title: 'x', status: 'in_progress' } as never, sim.turn!));
-    expect(ticks()).toEqual([]);
-    expect(live.linesFor('item_1')).toEqual([CHECKING_LINE]);
-  });
-
-  it('the app\'s own final line (no answer yet) carries none', async () => {
-    const bridge = startBridge();
-    await delegated();
-    expect(bridge.offerFloor()).toBe(true);
-    timeouts()[0].fn();
-    expect(live.answers.at(-1)).toEqual({ delegationId: 'item_1', text: NO_ANSWER_LINE, kind: 'final' });
-    endTurn();
-    expect(live.answers.filter((a) => a.offer)).toEqual([]);
-  });
-
-  it('an empty answer, spoken as the no-answer line, carries none', async () => {
-    const bridge = startBridge();
-    await delegated();
-    expect(bridge.offerFloor()).toBe(true);
-    endTurn();
-    expect(live.answers.at(-1)).toEqual({ delegationId: 'item_1', text: NO_ANSWER_LINE, kind: 'final' });
-  });
-
-  it('refuses with no turn open, a typed turn, a system turn, or two open turns', async () => {
-    const bridge = startBridge();
-    expect(bridge.offerFloor()).toBe(false);
-    typedTurn();
-    expect(bridge.offerFloor()).toBe(false);
-    endTurn();
-    otherTurn('system');
-    expect(bridge.offerFloor()).toBe(false);
-    endTurn();
-    otherTurn('mcp');
-    expect(bridge.offerFloor()).toBe(false);
-    endTurn();
-    await delegated();
-    // A second turn opens beside the voice one (a news turn, say): which one the call is about can't be told.
-    publish(chatEvent('dispatcher', 'turn_started', { trigger: 'system' }, 'system-extra'));
-    expect(bridge.offerFloor()).toBe(false);
-    expect(live.answers.filter((a) => a.offer)).toEqual([]);
-  });
-
-  it('refuses once the bridge has stopped', async () => {
-    const bridge = startBridge();
-    await delegated();
-    await bridge.stop();
-    expect(bridge.offerFloor()).toBe(false);
   });
 });
 

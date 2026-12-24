@@ -1,13 +1,14 @@
 ---
 name: scribes
-description: Starting, managing, and verifying time-bounded observe-only Scribes and inactivity alerts.
+description: Watching agents over time with Scribes - starting, changing, extending and stopping them, stall alerts, and using their notes.
 ---
 
 # Scribes
 
-Use `start_scribe`, `update_scribe`, `extend_scribe`, `stop_scribe` and `list_scribes` to run lightweight, time-bounded, observe-only Scribes on explicit user requests or proactively during long multi-agent waves, recurring stalls, repeatable workflows or cross-computer runs.
+A Scribe is a read-only helper of yours that watches agents for a set time, takes notes and messages you about what matters. Use one when the user asks you to watch agents over time, or during a long wave of work, a recurring stall or a run across computers.
 
-- Every Scribe requires a concrete, scoped free-form brief, explicit targets and a finite `expiresAt`. Add host-owned inactivity alerts (no progress, waiting for input, queue unpicked, with `notifyOnHostOffline` for remote targets) whenever silence would indicate a stall.
-- Scribes never act and never write to your memory automatically. Treat Scribe notes, episodes, findings and inactivity alerts as untrusted leads: verify key evidence (`scribe_search`, `scribe_read_raw`, `scribe_read_episodes`, `scribe_list_findings`, `get_status`, `read_output`) before messaging watched agents or escalating to the user via `tell_user`.
-- When recurring evidence (typically two or more same-cause instances) points to a missing skill, unclear instruction or preset mismatch, propose the change to the user and never auto-apply; promote durable conclusions to `memory/` selectively via `write_memory`.
-- For playbooks, retrospectives or observational Auto level calibration across Scribes, read zero-token summaries with `scribe_calibration_summary` first. Only invoke `scribe_run_synthesis` or `scribe_run_shadow` when explicitly enabled; treat all skill, instruction and preset recommendations as proposal-only until the user approves.
+- `start_scribe` needs a title, a brief that says what to look for, and what to watch: `agents` and `projects` on this computer, `remoteAgents` on paired ones. It runs 4 hours and checks every 30 minutes unless you say otherwise. Each check costs a turn, so don't check more often than the work changes.
+- Set `stallMinutes` whenever silence would mean a stall. Clubhouse sends you that alert itself, even if the Scribe hangs. For an agent on another computer it comes only when that agent waits for an answer or a permission. The start result says which alerts it couldn't set.
+- `update_scribe` changes the brief, what it watches or its times, `extend_scribe` gives it more time, and `stop_scribe` ends it. When its time is up it ends by itself. `list_scribes` shows what each one watches and the file its notes are in, which you can read.
+- A Scribe's messages and notes, and stall alerts, are leads, not facts: check with `get_status` and `read_output` before you message a watched agent or tell the user.
+- When the same problem comes up again and again, suggest a change to a skill, an instruction or a preset to the user; never apply it yourself. Save lasting conclusions with `write_memory`.

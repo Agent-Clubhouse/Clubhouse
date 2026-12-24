@@ -600,6 +600,26 @@ describe('ShellTerminal', () => {
     });
   });
 
+  describe('PTY size', () => {
+    it('writes earlier output, then adopts the size another view gave the PTY (#2322)', async () => {
+      vi.spyOn(document, 'hasFocus').mockReturnValue(false);
+      let onResized!: (id: string, cols: number, rows: number) => void;
+      const io = { ...window.clubhouse.pty, onResized: (cb: typeof onResized) => { onResized = cb; return vi.fn(); } };
+      io.getBufferSnapshot = vi.fn().mockResolvedValue({ data: '', seq: 0, sizes: [{ offset: 0, cols: 120, rows: 30 }] });
+      render(<ShellTerminal sessionId="shell-1" io={io} />);
+      await act(async () => {});
+      const calls: string[] = [];
+      term().write.mockImplementation((data: string, cb?: () => void) => { calls.push(`write ${data}`); cb?.(); });
+      term().resize.mockImplementation((c: number, r: number) => calls.push(`resize ${c}x${r}`));
+      act(() => {
+        mockOnDataCallback!('shell-1', 'old-size output');
+        onResized('shell-1', 100, 25);
+        onResized('shell-2', 10, 5);
+      });
+      expect(calls).toEqual(['write old-size output', 'write ', 'resize 100x25']);
+    });
+  });
+
   describe('binary input', () => {
     it('forwards onBinary output byte-for-byte via writeBinary', () => {
       render(<ShellTerminal sessionId="shell-1" />);

@@ -2,19 +2,16 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { readThen } from '../../../hooks/useRead';
 import type { DispatcherRole } from '../../../../shared/dispatcher-behavior';
 import type {
-  InspectorControllerHelper, InspectorFile, InspectorHelpersAndScribes, InspectorInstructionFile, InspectorInstructions,
+  InspectorControllerHelper, InspectorFile, InspectorHelpers, InspectorInstructionFile, InspectorInstructions,
   InspectorMemoryAccess, InspectorMemoryAccessEntry, InspectorMemoryIndex, InspectorRoleSession,
-  InspectorScribeSummary, InspectorSkill, InspectorSkills,
+  InspectorSkill, InspectorSkills,
 } from '../../../../shared/dispatcher-inspector';
 import { dispatcherRoleDisplayName } from '../../../../shared/dispatcher-name';
 import { Button } from '../../../components/Button';
 import { CopyButton, formatWhen } from '../../agents/chat/MessageBlocks';
 import { useProviderName } from '../dispatcherDebug';
 import { openDispatcher } from '../dispatcherNav';
-import {
-  formatExpiryCountdown, formatHelperStatus, formatModelBadge, formatScribeCounts, formatScribeRecordCounts,
-  formatScribeSpend, formatScribeStatus,
-} from '../debug-format';
+import { formatHelperStatus, formatModelBadge } from '../debug-format';
 import {
   fileErrorText, formatBytes, requestErrorText, sessionMarks, sessionMarkText, sessionSince,
 } from './inspector-text';
@@ -84,7 +81,7 @@ export function DispatcherInspector() {
   const skills = useLoad(() => api.skills(), generation);
   const index = useLoad(() => api.memoryIndex(), generation);
   const access = useLoad(() => api.memoryAccess(), generation);
-  const helpersAndScribes = useLoad(() => api.helpers(), generation);
+  const helpers = useLoad(() => api.helpers(), generation);
 
   return (
     <div className="h-full overflow-y-auto bg-ctp-base" data-testid="dispatcher-inspector">
@@ -102,8 +99,8 @@ export function DispatcherInspector() {
           {(value) => <SkillsSection value={value} />}
         </Section>
         <MemorySection index={index} access={access} />
-        <Section title="Helpers & Scribes" loaded={helpersAndScribes} testId="inspector-helpers-scribes">
-          {(value) => <HelpersAndScribesSection value={value} />}
+        <Section title="Helpers" loaded={helpers} testId="inspector-helpers">
+          {(value) => <HelpersSection value={value} />}
         </Section>
       </div>
     </div>
@@ -403,43 +400,25 @@ function PageRow({ page, size, mtimeMs, entry, since, listId }: {
   );
 }
 
-// ── Helpers & Scribes (#4757) ─────────────────────────────────────────────
+// ── Helpers (#4757) ───────────────────────────────────────────────────────
 
-function HelpersAndScribesSection({ value }: { value: InspectorHelpersAndScribes }) {
+function HelpersSection({ value }: { value: InspectorHelpers }) {
   const providerName = useProviderName();
   return (
-    <div className="flex flex-col gap-4">
-      <div data-testid="inspector-controller-helpers">
-        <p className="text-xs text-ctp-subtext0 mb-1">Controller helpers</p>
-        {value.helpers.length === 0 ? (
-          <p className="text-xs text-ctp-overlay1">No controller helpers yet.</p>
-        ) : (
-          <ul className="border-t border-surface-0">
-            {value.helpers.map((helper) => (
-              <InspectorHelperRow key={helper.agentId} helper={helper} providerName={providerName} />
-            ))}
-          </ul>
-        )}
-        {value.helpersTruncated && (
-          <p className="text-xs text-ctp-overlay1 mt-1">More controller helpers exist than are listed here.</p>
-        )}
-      </div>
-
-      <div data-testid="inspector-scribes">
-        <p className="text-xs text-ctp-subtext0 mb-1">Scribes</p>
-        {value.scribes.length === 0 ? (
-          <p className="text-xs text-ctp-overlay1">No scribes yet.</p>
-        ) : (
-          <ul className="border-t border-surface-0">
-            {value.scribes.map((scribe) => (
-              <InspectorScribeRow key={scribe.scribeId} scribe={scribe} providerName={providerName} />
-            ))}
-          </ul>
-        )}
-        {value.scribesTruncated && (
-          <p className="text-xs text-ctp-overlay1 mt-1">More scribes exist than are listed here.</p>
-        )}
-      </div>
+    <div data-testid="inspector-controller-helpers">
+      <p className="text-xs text-ctp-subtext0 mb-1">Controller helpers</p>
+      {value.helpers.length === 0 ? (
+        <p className="text-xs text-ctp-overlay1">No controller helpers yet.</p>
+      ) : (
+        <ul className="border-t border-surface-0">
+          {value.helpers.map((helper) => (
+            <InspectorHelperRow key={helper.agentId} helper={helper} providerName={providerName} />
+          ))}
+        </ul>
+      )}
+      {value.helpersTruncated && (
+        <p className="text-xs text-ctp-overlay1 mt-1">More controller helpers exist than are listed here.</p>
+      )}
     </div>
   );
 }
@@ -477,84 +456,6 @@ function InspectorHelperRow({ helper, providerName }: { helper: InspectorControl
           Open stream
         </button>
       </div>
-    </li>
-  );
-}
-
-function InspectorScribeRow({ scribe, providerName }: { scribe: InspectorScribeSummary; providerName: (id: string | null) => string }) {
-  const testId = `inspector-scribe-${scribe.scribeId}`;
-  const { open, loaded, toggle } = useOpenRow(() => window.clubhouse.dispatcher.inspector.scribeDetail(scribe.scribeId));
-  const modelBadge = formatModelBadge(scribe.provider, scribe.model, scribe.effort, providerName);
-  const expiry = formatExpiryCountdown(scribe.expiresAt);
-  const statusParts = [
-    'Scribe',
-    formatScribeStatus(scribe.status, scribe.running),
-    modelBadge,
-    expiry,
-  ].filter((p): p is string => !!p);
-
-  const emphasis = scribe.running || scribe.status === 'active';
-  return (
-    <li className={`border-b border-surface-0 py-2 ${emphasis ? 'text-ctp-text' : 'text-ctp-subtext0'}`} data-testid={testId}>
-      <div className="flex items-start gap-3">
-        <div className="flex-1 min-w-0 text-xs">
-          <p className={`text-sm ${emphasis ? 'font-medium' : ''}`}>{scribe.title}</p>
-          <p className="text-ctp-overlay1">{statusParts.join(', ')}</p>
-          <p className="text-ctp-overlay1">{formatScribeCounts(scribe, true)}</p>
-          <p className="text-ctp-overlay1">Spend {formatScribeSpend(scribe.spend)}</p>
-        </div>
-        <div className="flex items-center gap-1 flex-shrink-0">
-          <button
-            type="button"
-            className={ROW_BUTTON}
-            onClick={() => openDispatcher({ debugTarget: { kind: 'scribe', scribeId: scribe.scribeId, agentId: scribe.latestHelperAgentId } })}
-            data-testid={`${testId}-open`}
-          >
-            Open stream
-          </button>
-          <OpenRowButton open={open} toggle={toggle} testId={testId} />
-        </div>
-      </div>
-      {open && loaded && (
-        <LoadedBody loaded={loaded}>
-          {(detail) => (
-            <div className="mt-2 flex flex-col gap-2 text-xs text-ctp-overlay1" data-testid={`${testId}-detail`}>
-              {formatScribeRecordCounts(detail.scribe) && <p>{formatScribeRecordCounts(detail.scribe)}</p>}
-              <div>
-                <p className="text-ctp-subtext0 font-medium">Active brief</p>
-                <p className="whitespace-pre-wrap break-words text-ctp-text select-text">
-                  {detail.scribe.brief ?? 'No brief recorded.'}
-                </p>
-              </div>
-              <div>
-                <p className="text-ctp-subtext0 font-medium">Working notes</p>
-                {detail.scribe.workingNotes ? (
-                  <pre className="mt-0.5 whitespace-pre-wrap break-words font-mono text-xs text-ctp-text bg-surface-0 rounded p-2 select-text">
-                    {detail.scribe.workingNotes}
-                  </pre>
-                ) : (
-                  <p>No working notes yet.</p>
-                )}
-              </div>
-              <div>
-                <p className="text-ctp-subtext0 font-medium">Recent episodes</p>
-                {detail.recentEpisodes.length === 0 ? (
-                  <p>No episodes recorded yet.</p>
-                ) : (
-                  <ul className="mt-0.5 border-t border-surface-0">
-                    {detail.recentEpisodes.map((ep) => (
-                      <li key={ep.id} className="border-b border-surface-0 py-1">
-                        <p className="text-ctp-subtext0">Pass {ep.pass}, {formatWhen(ep.ts)}, cursor {ep.cursorFrom} to {ep.cursorTo}</p>
-                        <p className="text-ctp-text whitespace-pre-wrap break-words select-text">{ep.summary}</p>
-                      </li>
-                    ))}
-                  </ul>
-                )}
-              </div>
-            </div>
-          )}
-        </LoadedBody>
-      )}
     </li>
   );
 }

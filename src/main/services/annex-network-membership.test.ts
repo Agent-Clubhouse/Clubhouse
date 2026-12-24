@@ -14,11 +14,13 @@ let stored: Record<string, unknown> = {};
 let listener: ((from: string, message: NetworkMessage) => void) | null = null;
 const broadcasts: Array<{ message: NetworkMessage; to: string[] }> = [];
 let open: string[] = [];
+/** Set to make a save reach memory but not the disk. */
+let diskFails = false;
 
 vi.mock('./settings-store', () => ({
   createSettingsStore: (_file: string, defaults: Record<string, unknown>) => ({
     get: () => (Object.keys(stored).length ? stored : defaults),
-    save: (v: Record<string, unknown>) => { stored = JSON.parse(JSON.stringify(v)); },
+    save: (v: Record<string, unknown>) => { stored = JSON.parse(JSON.stringify(v)); return diskFails ? Promise.reject(new Error('disk full')) : Promise.resolve(); },
   }),
 }));
 vi.mock('./log-service', () => ({ appLog: vi.fn() }));
@@ -59,6 +61,7 @@ vi.mock('./annex-network-channel', () => ({
 }));
 
 import * as membership from './annex-network-membership';
+import * as annexIdentity from './annex-identity';
 import * as annexSettings from './annex-settings';
 import * as networkChannel from './annex-network-channel';
 import { appLog } from './log-service';
@@ -75,7 +78,7 @@ function memberPeer(f: string, c: string, name: string, extra: Partial<AnnexPeer
   const m = member(f, c, name);
   return {
     fingerprint: f, publicKey: m.publicKey, alias: name, icon: 'computer', color: 'indigo', pairedAt: m.joinedAt, lastSeen: '',
-    role: 'member', kind: 'desktop', tlsCertificateFingerprint: m.certFingerprint, tlsCertificatePem: m.certPem, knownHosts: ['10.0.0.2'], mainPort: 9443, ...extra,
+    role: 'member', kind: 'desktop', tlsCertificateFingerprint: m.certFingerprint, tlsCertificatePem: m.certPem, knownHosts: ['10.0.0.2'], mainPort: 9443, addedBy: SELF, ...extra,
   };
 }
 
@@ -90,6 +93,7 @@ describe('Annex Network membership (#3061)', () => {
     stored = {};
     broadcasts.length = 0;
     open = [];
+    diskFails = false;
     vi.clearAllMocks();
     vi.mocked(annexSettings.networkEnabled).mockReturnValue(true);
     vi.mocked(annexSettings.getSettings).mockReturnValue({ enableClient: true } as never);
@@ -482,7 +486,8 @@ describe('Annex Network membership (#3061)', () => {
       listener!(A, { v: 1, type: 'member-removed', removal: { fingerprint: SELF, removedAt: '2026-11-08T12:00:00.000Z', pairingId: OLD, joinedAt: '2026-11-01T09:00:00.000Z' } });
       expect(hooks.endDevice).not.toHaveBeenCalled();
       listener!(A, { v: 1, type: 'member-removed', removal: { fingerprint: SELF, removedAt: '2026-11-08T12:00:00.000Z', pairingId: NEW, joinedAt: '2026-11-08T10:00:00.000Z' } });
-      expect(hooks.endDevice).toHaveBeenCalled();
+      expect(hooks.endDevice).not.toHaveBeenCalled();
+      expect(membership.leaveRequest()).toMatchObject({ from: 'Studio' });
     });
 
     it('keeps the removal of the later pairing over one of an earlier pairing', () => {
@@ -523,6 +528,34 @@ describe('Annex Network membership (#3061)', () => {
       expect(membership.ownPairing()).toEqual({ id: 'pairing-later-03', joinedAt: '2030-01-01T00:00:00.000Z' });
     });
 
+    it.each([
+      ['that names the pairing', OLD],
+      ['that names no pairing', undefined],
+    ])('a new pairing made on a slow clock is just later than what the removal %s ends, and no further', (_what, pairingId) => {
+      const PHONE = fp('0c');
+      peers.set(PHONE, memberPeer(PHONE, '0c', 'Phone', { kind: 'phone' }));
+      vi.useFakeTimers({ toFake: ['Date'] });
+      try {
+        const old = '2026-11-20T12:00:00.000Z';
+        const after = '2026-11-20T12:00:00.001Z';
+        vi.setSystemTime(old);
+        peers.set(N.toLowerCase(), memberPeer(N, '0e', 'New Mac', { pairedAt: old, pairingId }));
+        membership.noteLocalRemoval(N);
+        peers.delete(N.toLowerCase());
+        vi.setSystemTime('2026-11-20T09:00:00.000Z');
+        expect(membership.pairingForJoiner(N, { id: OLD, joinedAt: old }).joinedAt).toBe(after);
+        // With the clock past it, it's the time now.
+        vi.setSystemTime('2026-11-20T13:00:00.000Z');
+        expect(membership.pairingForJoiner(N, { id: OLD, joinedAt: old }).joinedAt).toBe('2026-11-20T13:00:00.000Z');
+        vi.setSystemTime('2026-11-20T09:00:00.000Z');
+        membership.vouchFromPhone(PHONE, [member(N, '0e', 'New Mac', { joinedAt: old, pairingId: OLD })]);
+        expect(peers.get(N.toLowerCase())?.pairedAt).toBe(after);
+        expect(peers.get(N.toLowerCase())?.pairingId).not.toBe(OLD);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
     it('rejects a pairing record that doesn\'t hold together', () => {
       expect(membership.readPairing({ id: OLD, joinedAt: '2026-11-01T09:00:00.000Z' })).toEqual({ id: OLD, joinedAt: '2026-11-01T09:00:00.000Z' });
       for (const bad of [null, {}, { id: 'x', joinedAt: '2026-11-01T09:00:00.000Z' }, { id: OLD, joinedAt: 'soon' }, { id: 'has spaces in it', joinedAt: '2026-11-01T09:00:00.000Z' }]) {
@@ -530,9 +563,11 @@ describe('Annex Network membership (#3061)', () => {
       }
     });
 
-    it('leaving clears this machine\'s own pairing', () => {
+    it('leaving clears this machine\'s own pairing', async () => {
       membership.adoptOwnPairing({ id: NEW, joinedAt: '2026-11-08T10:00:00.000Z' });
       listener!(A, { v: 1, type: 'member-removed', removal: { fingerprint: SELF, removedAt: '2026-11-08T12:00:00.000Z', pairingId: NEW, joinedAt: '2026-11-08T10:00:00.000Z' } });
+      expect(membership.ownPairing()).toEqual({ id: NEW, joinedAt: '2026-11-08T10:00:00.000Z' });
+      expect(await membership.answerLeaveRequest(membership.leaveRequest()!.id, true)).toBe(true);
       expect(membership.ownPairing()).toBeUndefined();
     });
   });
@@ -554,17 +589,328 @@ describe('Annex Network membership (#3061)', () => {
     expect(sent.removals.map((r) => r.fingerprint)).toContain(fp('0f'));
   });
 
-  it('leaves the network when told this machine was removed', () => {
-    listener!(A, { v: 1, type: 'member-removed', removal: { fingerprint: SELF, removedAt: '2026-11-08T12:00:00.000Z' } });
-    expect(hooks.endDevice).toHaveBeenCalledWith(A);
-    expect(hooks.endDevice).toHaveBeenCalledWith(B);
+  describe('whose removal counts', () => {
+    const PHONE = fp('0c');
+    const removal = { fingerprint: N, removedAt: '2026-11-08T12:00:00.000Z' };
+    const both: Array<[string, NetworkMessage]> = [
+      ['a removal message', { v: 1, type: 'member-removed', removal }],
+      ['a full view', view([], [removal])],
+    ];
+
+    it.each([
+      ['introduced through a phone', PHONE],
+      ['introduced by another computer', B],
+      ['with no record of who added it', undefined],
+      ['with an empty record of who added it', ''],
+    ])('ignores one from a member %s, keeps nothing to pass on, and takes it from a member paired here', (_who, addedBy) => {
+      peers.set(N, memberPeer(N, '0e', 'New Mac'));
+      peers.set(A, memberPeer(A, '0a', 'Studio', { addedBy }));
+      for (const [, message] of both) listener!(A, message);
+      expect(hooks.endDevice).not.toHaveBeenCalled();
+      expect(peers.has(N)).toBe(true);
+      expect(membership.currentView().removals).toEqual([]);
+      listener!(B, both[0][1]);
+      expect(hooks.endDevice).toHaveBeenCalledWith(N);
+      expect(membership.currentView().removals).toEqual([removal]);
+    });
+
+    it('ignores one for a device not saved here, so it can still join', () => {
+      peers.set(A, memberPeer(A, '0a', 'Studio', { addedBy: PHONE }));
+      listener!(A, both[0][1]);
+      listener!(B, view([member(N, '0e', 'New Mac', { joinedAt: '2026-11-01T10:00:00.000Z' })]));
+      expect(peers.has(N)).toBe(true);
+    });
+
+    it('takes one from a member paired here whatever case its fingerprint was saved in', () => {
+      const lettered = fp('ab');
+      peers.set(N, memberPeer(N, '0e', 'New Mac'));
+      peers.set(A, memberPeer(A, '0a', 'Studio', { addedBy: lettered.toUpperCase() }));
+      vi.mocked(annexIdentity.getIdentity).mockReturnValue({ fingerprint: lettered } as never);
+      try {
+        listener!(A, both[0][1]);
+        expect(hooks.endDevice).toHaveBeenCalledWith(N);
+      } finally {
+        vi.mocked(annexIdentity.getIdentity).mockReturnValue({ fingerprint: SELF } as never);
+      }
+    });
+
+    it.each(['a removal message', 'a full view'])('a member removing itself, in %s, goes; this computer stays and takes nothing else from it', (how) => {
+      peers.set(A, memberPeer(A, '0a', 'Studio', { addedBy: PHONE }));
+      membership.adoptOwnPairing({ id: 'pairing-self-0001', joinedAt: '2026-11-08T10:00:00.000Z' });
+      const own = { fingerprint: A, removedAt: '2026-11-08T12:00:00.000Z' };
+      listener!(A, how === 'a full view' ? view([member(A, '0a', 'Studio'), member(N, '0e', 'Introduced')], [own]) : { v: 1, type: 'member-removed', removal: own });
+      expect(hooks.endDevice).toHaveBeenCalledExactlyOnceWith(A);
+      expect(peers.has(B)).toBe(true);
+      expect(peers.has(N)).toBe(false);
+      expect(membership.ownPairing()?.id).toBe('pairing-self-0001');
+      expect(membership.leaveRequest()).toBeNull();
+    });
   });
 
-  it('leaving announces no removals: no member is told to remove another, or itself', () => {
+  describe('a removal of this computer waits for the person here', () => {
+    const PAIRING = { id: 'pairing-self-0001', joinedAt: '2026-11-08T10:00:00.000Z' };
+    const own = (extra: object = {}) => ({ fingerprint: SELF, removedAt: '2026-11-08T12:00:00.000Z', pairingId: PAIRING.id, joinedAt: PAIRING.joinedAt, ...extra });
+    const say = (from: string, extra: object = {}) => listener!(from, { v: 1, type: 'member-removed', removal: own(extra) });
+    /** Memory is gone; the membership file keeps `saved`, or what it held. */
+    const restart = (saved: Record<string, unknown> = stored) => {
+      const kept = JSON.parse(JSON.stringify(saved)) as Record<string, unknown>;
+      membership.resetMembershipForTests();
+      stored = kept;
+      membership.initNetworkMembership(hooks);
+    };
+    const stays = () => {
+      expect(hooks.endDevice).not.toHaveBeenCalled();
+      expect(peers.has(A) && peers.has(B)).toBe(true);
+    };
+
+    beforeEach(() => { membership.adoptOwnPairing(PAIRING); });
+
+    it('asks once however often and from whomever it is heard, and never passes it on while it waits', () => {
+      say(A);
+      const asked = membership.leaveRequest();
+      expect(asked).toEqual({ id: expect.any(String), from: 'Studio' });
+      say(A);
+      listener!(B, view([member(B, '0b', 'Laptop')], [own()]));
+      expect(membership.leaveRequest()).toEqual(asked);
+      expect(membership.currentView().removals).toEqual([]);
+      expect(membership.ownPairing()).toEqual(PAIRING);
+      stays();
+    });
+
+    it('asks, and does no more, when the member was introduced through a phone', () => {
+      peers.set(A, memberPeer(A, '0a', 'Studio', { addedBy: fp('0c') }));
+      say(A);
+      expect(membership.leaveRequest()).toMatchObject({ from: 'Studio' });
+      stays();
+    });
+
+    it('leaving ends every pairing', async () => {
+      say(A);
+      expect(await membership.answerLeaveRequest(membership.leaveRequest()!.id, true)).toBe(true);
+      expect(hooks.endDevice).toHaveBeenCalledWith(A);
+      expect(hooks.endDevice).toHaveBeenCalledWith(B);
+      expect(membership.ownPairing()).toBeUndefined();
+      expect(membership.leaveRequest()).toBeNull();
+    });
+
+    it('keeping stays, also across a restart, and no later time for the same pairing asks again', async () => {
+      say(A);
+      expect(await membership.answerLeaveRequest(membership.leaveRequest()!.id, false)).toBe(true);
+      const kept = { id: expect.any(String), from: 'Studio', kept: true };
+      for (const again of [() => {}, restart]) {
+        again();
+        say(A);
+        listener!(B, view([], [own()]));
+        expect(membership.leaveRequest()).toEqual(kept);
+        expect(membership.currentView().removals).toEqual([]);
+      }
+      say(A, { removedAt: '2026-11-09T12:00:00.000Z' });
+      say(B, { removedAt: '2030-01-01T00:00:00.000Z' });
+      expect(membership.leaveRequest()).toEqual(kept);
+      // A removal of a later pairing of this computer is another question.
+      const later = { id: 'pairing-self-0002', joinedAt: '2026-11-10T10:00:00.000Z' };
+      membership.adoptOwnPairing(later);
+      expect(membership.leaveRequest()).toBeNull();
+      say(A, { removedAt: '2026-11-11T12:00:00.000Z', pairingId: later.id, joinedAt: later.joinedAt });
+      expect(membership.leaveRequest()).toEqual({ id: expect.any(String), from: 'Studio' });
+      stays();
+    });
+
+    it('after Keep, the person can still leave', async () => {
+      say(A);
+      const { id } = membership.leaveRequest()!;
+      expect(await membership.answerLeaveRequest(id, false)).toBe(true);
+      restart();
+      stays();
+      expect(await membership.answerLeaveRequest(id, true)).toBe(true);
+      expect(peers.size).toBe(0);
+      expect(membership.leaveRequest()).toBeNull();
+      say(A);
+      expect(membership.leaveRequest()).toBeNull();
+    });
+
+    it('after Keep, a removal that names no pairing asks again only when it is newer', async () => {
+      const unnamed = { pairingId: undefined, joinedAt: undefined };
+      say(A, unnamed);
+      expect(await membership.answerLeaveRequest(membership.leaveRequest()!.id, false)).toBe(true);
+      say(A, unnamed);
+      expect(membership.leaveRequest()).toMatchObject({ kept: true });
+      say(A, { ...unnamed, removedAt: '2026-11-09T12:00:00.000Z' });
+      expect(membership.leaveRequest()).toEqual({ id: expect.any(String), from: 'Studio' });
+    });
+
+    describe.each([
+      ['that names the pairing', {}],
+      ['that names no pairing', { pairingId: undefined, joinedAt: undefined }],
+    ])('while a removal %s stands', (_what, extra) => {
+      const PHONE = fp('0c');
+      const NEW = member(N, '0e', 'New Mac', { pairingId: 'pairing-new-00001' });
+      const refusesNew = () => {
+        expect(membership.refusesNewMember(N)).toBe(true);
+        expect(membership.vouchFromPhone(PHONE, [NEW, member(B, '0b', 'Laptop')])).toEqual({ added: [], skipped: [], refused: true });
+        listener!(A, { v: 1, type: 'member-joined', member: NEW });
+        listener!(A, view([member(A, '0a', 'Studio', { hosts: ['10.0.0.2'] }), NEW]));
+        expect(peers.has(N.toLowerCase())).toBe(false);
+        expect(hooks.connect).not.toHaveBeenCalledWith(N.toLowerCase());
+      };
+
+      beforeEach(() => {
+        peers.set(PHONE, memberPeer(PHONE, '0c', 'Phone', { kind: 'phone' }));
+        say(A, extra);
+      });
+
+      it.each([false, true])('no new member is taken, by any way in (kept: %s)', async (keeps) => {
+        if (keeps) await membership.answerLeaveRequest(membership.leaveRequest()!.id, false);
+        const asked = membership.leaveRequest();
+        expect(asked).not.toBeNull();
+        refusesNew();
+        restart();
+        refusesNew();
+        expect(membership.leaveRequest()).toEqual(asked);
+        expect(membership.ownPairing()).toEqual(PAIRING);
+        // A device paired one-to-one isn't a member yet.
+        peers.set(N.toLowerCase(), memberPeer(N, '0e', 'New Mac', { role: 'controller' }));
+        expect(membership.refusesNewMember(N)).toBe(true);
+        // The phone hears why it's skipped, unless there's a new one beside it.
+        expect(membership.vouchFromPhone(PHONE, [NEW])).toEqual({ added: [], skipped: [{ fingerprint: N, reason: 'one-to-one' }] });
+        expect(membership.vouchFromPhone(PHONE, [NEW, member(fp('0d'), '0d', 'Another Mac')])).toEqual({ added: [], skipped: [], refused: true });
+        expect(peers.get(N.toLowerCase())?.role).toBe('controller');
+        stays();
+      });
+
+      it('members it has stay as they are and still change, and can pair again', () => {
+        for (const known of [A, B, PHONE, B.toUpperCase()]) expect(membership.refusesNewMember(known)).toBe(false);
+        expect(membership.vouchFromPhone(PHONE, [member(B, '0b', 'Laptop')])).toEqual({ added: [], skipped: [{ fingerprint: B, reason: 'member' }] });
+        listener!(B, { v: 1, type: 'hello', member: member(B, '0b', 'Renamed', { hosts: ['10.0.0.77'] }) });
+        expect(peers.get(B)).toMatchObject({ alias: 'Renamed', knownHosts: expect.arrayContaining(['10.0.0.77']) });
+        // Pairing again with one that has no removal of it keeps the pairing, so the removal stands.
+        membership.noteLocalJoin(B);
+        membership.noteLocalJoin(A);
+        expect(membership.leaveRequest()).toMatchObject({ from: 'Studio' });
+        refusesNew();
+      });
+
+      it('a device it removed counts as new, and the removal is kept', () => {
+        membership.noteLocalRemoval(A);
+        peers.delete(A);
+        expect(membership.refusesNewMember(A)).toBe(true);
+        expect(membership.vouchFromPhone(PHONE, [member(A, '0a', 'Studio')])).toEqual({ added: [], skipped: [], refused: true });
+        // Not even with a later pairing, which would otherwise end the removal.
+        listener!(B, view([member(A, '0a', 'Studio', { pairingId: 'pairing-later-001', joinedAt: '2030-01-01T00:00:00.000Z' })]));
+        expect(peers.has(A)).toBe(false);
+        expect(membership.currentView().removals).toEqual([expect.objectContaining({ fingerprint: A })]);
+      });
+
+      it('a later pairing of it from a member ends that, for the new members beside it too, whatever the order', () => {
+        listener!(B, view([NEW, member(SELF, '01', 'This Mac', { pairingId: 'pairing-self-0002', joinedAt: '2026-11-20T10:00:00.000Z' })]));
+        expect(membership.leaveRequest()).toBeNull();
+        expect(membership.ownPairing()?.id).toBe('pairing-self-0002');
+        expect(peers.has(N.toLowerCase())).toBe(true);
+        expect(membership.refusesNewMember(fp('0d'))).toBe(false);
+      });
+    });
+
+    it('with no pairing of its own known, the one the removal ended is used, not a later one', () => {
+      stored = {};
+      say(A);
+      expect(membership.ownPairing()).toEqual(PAIRING);
+      expect(membership.ensureOwnPairing()).toEqual(PAIRING);
+      expect(membership.leaveRequest()).not.toBeNull();
+    });
+
+    it('after leaving, its new pairing is later than the removal, also on a slow clock', async () => {
+      const joinedAt = '2030-01-01T00:00:00.000Z';
+      membership.adoptOwnPairing({ id: 'pairing-self-0002', joinedAt });
+      say(A, { pairingId: 'pairing-self-0002', joinedAt });
+      await membership.answerLeaveRequest(membership.leaveRequest()!.id, true);
+      expect(membership.ensureOwnPairing().joinedAt).toBe('2030-01-01T00:00:00.001Z');
+    });
+
+    it.each([['Keep', false], ['Leave', true]])('%s that cannot be saved fails and asks again, and answering again saves it', async (_name, leave) => {
+      say(A);
+      const asked = membership.leaveRequest()!;
+      diskFails = true;
+      await expect(membership.answerLeaveRequest(asked.id, leave)).rejects.toThrow('Could not save the answer');
+      // After Leave the pairings have ended, so only saving that is left.
+      expect(membership.leaveRequest()).toEqual(leave ? { ...asked, ended: true } : asked);
+      expect(peers.size).toBe(leave ? 0 : 2);
+      diskFails = false;
+      expect(await membership.answerLeaveRequest(asked.id, false)).toBe(true);
+      expect(membership.leaveRequest()).toEqual(leave ? null : { ...asked, kept: true });
+      expect(peers.size).toBe(leave ? 0 : 2);
+    });
+
+    it('still waits after a restart, and leaves only once answered', async () => {
+      say(A);
+      const asked = membership.leaveRequest();
+      restart();
+      expect(membership.leaveRequest()).toEqual(asked);
+      stays();
+      expect(await membership.answerLeaveRequest(asked!.id, true)).toBe(true);
+      expect(peers.size).toBe(0);
+    });
+
+    it.each([
+      ['a file that could not be read, so it loads empty', {}],
+      ['a request that is not one', { leaveRequest: 'yes' }],
+      ['a request with no removal', { leaveRequest: { id: 'x', from: A, fromName: 'Studio' } }],
+      ['a request about another device', { leaveRequest: { id: 'x', from: A, fromName: 'Studio', removal: { fingerprint: N, removedAt: '2026-11-08T12:00:00.000Z' } } }],
+      ['a request with no time', { leaveRequest: { id: 'x', from: A, fromName: 'Studio', removal: { fingerprint: SELF, removedAt: 'soon' } } }],
+      ['a turned-down request with no time', { leaveRequest: { id: 'x', from: A, fromName: 'Studio', kept: true, removal: { fingerprint: SELF } } }],
+    ])('never leaves after a restart with %s: the next removal heard asks', async (_what, saved) => {
+      restart(saved);
+      expect(membership.leaveRequest()).toBeNull();
+      expect(await membership.answerLeaveRequest('x', true)).toBe(false);
+      say(A);
+      expect(membership.leaveRequest()).toMatchObject({ from: 'Studio' });
+      stays();
+    });
+
+    it('does not ask about a removal of an earlier pairing, and stops asking once this computer is paired again', async () => {
+      say(A, { pairingId: 'pairing-self-0000', joinedAt: '2026-11-01T10:00:00.000Z' });
+      expect(membership.leaveRequest()).toBeNull();
+      say(A);
+      const asked = membership.leaveRequest()!;
+      membership.adoptOwnPairing({ id: 'pairing-self-0002', joinedAt: '2026-11-08T13:00:00.000Z' });
+      expect(membership.leaveRequest()).toBeNull();
+      expect(await membership.answerLeaveRequest(asked.id, true)).toBe(false);
+      membership.noteLocalJoin(A);
+      say(B);
+      expect(membership.leaveRequest()).toBeNull();
+      stays();
+    });
+
+    it('an answer never applies to a request that replaced the one shown', async () => {
+      say(A);
+      const shown = membership.leaveRequest()!;
+      say(B, { removedAt: '2026-11-09T12:00:00.000Z', pairingId: undefined, joinedAt: undefined });
+      expect(membership.leaveRequest()).toMatchObject({ from: 'Laptop' });
+      expect(await membership.answerLeaveRequest(shown.id, true)).toBe(false);
+      expect(await membership.answerLeaveRequest(shown.id, false)).toBe(false);
+      expect(membership.leaveRequest()).toMatchObject({ from: 'Laptop' });
+      stays();
+    });
+
+    it('still offers to leave with no members left, also after a restart', async () => {
+      say(A);
+      const asked = membership.leaveRequest();
+      peers.clear();
+      expect(membership.leaveRequest()).toEqual(asked);
+      restart();
+      expect(membership.leaveRequest()).toEqual(asked);
+      expect(membership.refusesNewMember(A)).toBe(true);
+      expect(await membership.answerLeaveRequest(asked!.id, true)).toBe(true);
+      expect(membership.leaveRequest()).toBeNull();
+      expect(membership.refusesNewMember(A)).toBe(false);
+    });
+  });
+
+  it('leaving announces no removals: no member is told to remove another, or itself', async () => {
     // As the app ends a device: removing its pairing records a removal (revokePeer → noteLocalRemoval), unless leaving.
     hooks.endDevice.mockImplementation((f: string) => { membership.noteLocalRemoval(f); peers.delete(f.toLowerCase()); });
     open = [A, B];
     listener!(A, { v: 1, type: 'member-removed', removal: { fingerprint: SELF, removedAt: '2026-11-08T12:00:00.000Z' } });
+    await membership.answerLeaveRequest(membership.leaveRequest()!.id, true);
     expect(hooks.endDevice).toHaveBeenCalledWith(B);
     expect(broadcasts.filter((b) => (b.message as { type: string }).type === 'member-removed')).toEqual([]);
     expect(membership.currentView().removals.map((r) => r.fingerprint.toLowerCase())).not.toContain(B.toLowerCase());
@@ -587,6 +933,70 @@ describe('Annex Network membership (#3061)', () => {
     expect(membership.pendingRemovals()[0]).toMatchObject({ confirmedBy: [A], waitingOn: [B] });
     listener!(B, view([member(B, '0b', 'Laptop')], [removal]));
     expect(membership.pendingRemovals()).toEqual([]);
+  });
+
+  it('leaves a device it removed out of the view that says so, and lists it again once it is paired again', () => {
+    const OLD = { pairingId: 'pairing-new-0001', pairedAt: '2026-11-08T10:00:00.000Z' };
+    peers.set(N, memberPeer(N, '0e', 'New Mac', OLD));
+    open = [A, B, N];
+    const names = () => membership.currentView(A).members.map((m) => m.name);
+    expect(names()).toContain('New Mac');
+    membership.noteLocalRemoval(N);
+    // The row is still here: the caller removes it after this.
+    expect(peers.has(N)).toBe(true);
+    const sent = broadcasts.at(-1)!;
+    expect(sent.to).toEqual([A, B, N]);
+    expect(sent.message).toMatchObject({ type: 'members', removals: [{ fingerprint: N, pairingId: OLD.pairingId }] });
+    expect((sent.message as Extract<NetworkMessage, { type: 'members' }>).members.map((m) => m.name)).toEqual(['This Mac', 'Studio', 'Laptop']);
+    expect(names()).not.toContain('New Mac');
+    peers.set(N, memberPeer(N, '0e', 'New Mac', { pairingId: 'pairing-new-0002', pairedAt: '2026-11-09T10:00:00.000Z' }));
+    expect(names()).toContain('New Mac');
+    // Paired with here just now, before its pairing id is known.
+    peers.set(N, memberPeer(N, '0e', 'New Mac', { pairedAt: '2026-11-09T10:00:00.000Z' }));
+    membership.noteLocalJoin(N);
+    expect(names()).toContain('New Mac');
+  });
+
+  describe('where a removal made here stands on a member that records nothing about it', () => {
+    const PAIR = { pairingId: 'pairing-new-0001', joinedAt: '2026-11-08T10:00:00.000Z' };
+    const me = member(SELF, '01', 'This Mac');
+    beforeEach(() => {
+      peers.delete(B);
+      peers.set(N, memberPeer(N, '0e', 'New Mac', { pairingId: PAIR.pairingId, pairedAt: PAIR.joinedAt }));
+      membership.noteLocalRemoval(N);
+      peers.delete(N);
+    });
+
+    it.each([
+      ['the removed pairing', PAIR],
+      ['an older pairing', { pairingId: 'pairing-new-0000', joinedAt: '2026-11-01T10:00:00.000Z' }],
+    ])('is still on it while its view lists the device under %s, and done once it does not', (_what, pairing) => {
+      listener!(A, view([me, member(N, '0e', 'New Mac', pairing)]));
+      expect(membership.pendingRemovals()).toEqual([expect.objectContaining({ fingerprint: N, confirmedBy: [], waitingOn: [], stillOn: [A] })]);
+      listener!(A, view([me]));
+      expect(membership.pendingRemovals()).toEqual([]);
+      // Listed there again under that pairing: said again, never claimed done.
+      listener!(A, view([me, member(N, '0e', 'New Mac', pairing)]));
+      expect(membership.pendingRemovals()[0]).toMatchObject({ confirmedBy: [], stillOn: [A] });
+    });
+
+    it('still waits after a view that does not list this computer', () => {
+      listener!(A, view([member(A, '0a', 'Studio')]));
+      expect(membership.pendingRemovals()[0]).toMatchObject({ confirmedBy: [], waitingOn: [A] });
+      expect(membership.pendingRemovals()[0]).not.toHaveProperty('stillOn');
+    });
+  });
+
+  it('answers a removal it does not take with its view, to that member only', () => {
+    open = [A, B];
+    peers.set(N, memberPeer(N, '0e', 'New Mac'));
+    peers.set(A, memberPeer(A, '0a', 'Studio', { addedBy: fp('0c') }));
+    broadcasts.length = 0;
+    listener!(A, { v: 1, type: 'member-removed', removal: { fingerprint: N, removedAt: '2026-11-08T12:00:00.000Z' } });
+    expect(broadcasts).toEqual([{ message: expect.objectContaining({ type: 'members' }), to: [A] }]);
+    // A view is never answered with one, so two members that ignore each other don't go on for ever.
+    listener!(A, view([], [{ fingerprint: N, removedAt: '2026-11-08T12:00:00.000Z' }]));
+    expect(broadcasts).toHaveLength(1);
   });
 
   it('lists a removed device with its removal time once its pairing is gone (#3484)', () => {
@@ -769,19 +1179,21 @@ describe('Annex Network membership (#3061)', () => {
       expect(membership.ownPairing()?.id).toBe(self.pairingId);
       expect(hooks.endDevice).not.toHaveBeenCalled();
 
-      // Confirmation grants authority; queued removals then converge, while an
-      // ignored rename is never replayed as if it had come from a trusted sender.
+      // A desktop introduced through a phone never paired with this computer, so confirming it
+      // grants no say over other devices, and a removal of this computer asks the person here.
+      // An ignored rename is never replayed either.
       hooks.connect.mockClear();
       listener!(N, view([self]));
       if (kind === 'self-removal') {
-        expect(membership.ownPairing()).toBeUndefined();
-        expect(hooks.connect).not.toHaveBeenCalled();
-      } else if (kind === 'member-renamed') {
-        expect(peers.get(PHONE)?.alias).toBe('Trusted phone');
+        expect(membership.leaveRequest()).toMatchObject({ from: 'Pending Mac' });
       } else {
-        expect(peers.has(PHONE)).toBe(false);
-        expect(hooks.endDevice).toHaveBeenCalledWith(PHONE);
+        expect(membership.leaveRequest()).toBeNull();
       }
+      expect(membership.ownPairing()?.id).toBe(self.pairingId);
+      expect(peers.get(PHONE)?.alias).toBe('Trusted phone');
+      expect(membership.currentView().removals).toEqual([]);
+      expect(hooks.endDevice).not.toHaveBeenCalled();
+      expect(hooks.connect).toHaveBeenCalledWith(N);
     });
 
     it.each(['pairing', 'pin'])('never replays a pending removal after the sender changes %s', (change) => {

@@ -1146,7 +1146,7 @@ describe('own connection lookup without the default ask (#5859)', () => {
     it.each(['chat', 'scribe'] as const)('refuses an own lookup by the Dispatcher %s or Scribe', async (kind) => {
       const id = `own-lookup-${kind}`;
       agentRegistry.register(id, { projectPath, orchestrator: 'claude-code', runtime: 'chat' });
-      setMcpCaller(id, projectPath, kind === 'scribe' ? { parentAgentId: 'durable_lead', scribe: true, scribeTargets: [{ kind: 'any' }] } : {});
+      setMcpCaller(id, projectPath, kind === 'scribe' ? { parentAgentId: 'durable_lead', scribe: true } : {});
       if (kind === 'chat') dispatcherGate.setDispatcherChatAgent(id, true);
       try {
         await blocked({}, 'group_off', id);

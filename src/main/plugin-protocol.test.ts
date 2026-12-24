@@ -4,10 +4,6 @@ import {
   isPathWithinRoot,
   resolvePluginModulePath,
   pluginModuleResponseHeaders,
-  PLUGIN_SANDBOX_CSP,
-  pluginSandboxDocumentResponseHeaders,
-  pluginSandboxRuntimeDocumentResponseHeaders,
-  pluginSandboxScriptResponseHeaders,
 } from './plugin-protocol';
 import { buildPluginModuleUrl } from '../shared/plugin-protocol-url';
 
@@ -25,30 +21,6 @@ describe('pluginModuleResponseHeaders', () => {
 
   it('serves the module as JavaScript', () => {
     expect(pluginModuleResponseHeaders()['content-type']).toMatch(/text\/javascript/);
-  });
-});
-
-describe('pluginSandboxDocumentResponseHeaders / pluginSandboxScriptResponseHeaders', () => {
-  it('sets a strict CSP response header denying inline script, eval, network, and nested frames', () => {
-    const docHeaders = pluginSandboxDocumentResponseHeaders();
-    const scriptHeaders = pluginSandboxScriptResponseHeaders();
-    expect(docHeaders['content-type']).toMatch(/text\/html/);
-    expect(scriptHeaders['content-type']).toMatch(/text\/javascript/);
-    expect(docHeaders['content-security-policy']).toBe(PLUGIN_SANDBOX_CSP);
-    expect(scriptHeaders['content-security-policy']).toBe(PLUGIN_SANDBOX_CSP);
-    expect(PLUGIN_SANDBOX_CSP).toContain("default-src 'self'");
-    expect(PLUGIN_SANDBOX_CSP).toContain("connect-src 'none'");
-    expect(PLUGIN_SANDBOX_CSP).toContain("frame-src 'none'");
-    expect(PLUGIN_SANDBOX_CSP).toContain("object-src 'none'");
-    expect(PLUGIN_SANDBOX_CSP).not.toContain('unsafe-inline');
-    expect(PLUGIN_SANDBOX_CSP).not.toContain('unsafe-eval');
-
-    const runtimeHeaders = pluginSandboxRuntimeDocumentResponseHeaders('abc123base64hash=');
-    expect(runtimeHeaders['content-type']).toMatch(/text\/html/);
-    expect(runtimeHeaders['content-security-policy']).toContain("script-src 'self' 'sha256-abc123base64hash='");
-    expect(runtimeHeaders['content-security-policy']).not.toContain('nonce-');
-    expect(runtimeHeaders['content-security-policy']).not.toContain('unsafe-inline');
-    expect(runtimeHeaders['content-security-policy']).not.toContain('unsafe-eval');
   });
 });
 

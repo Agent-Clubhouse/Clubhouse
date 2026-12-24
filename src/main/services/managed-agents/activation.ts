@@ -1,5 +1,4 @@
 import { compatibilityReceipt } from './compatibility';
-import { installationDelivery } from '../mcp-installations/launch-plan';
 import type { DurableAgentConfig } from '../../../shared/types';
 import type { ManagedMcpProblem, ManagedSkillContent } from '../../../shared/managed-agents-types';
 import { claudeMcpToolPrefix, driverReports, type ProviderSessionReport } from '../../../shared/chat/provider-inventory';
@@ -68,9 +67,6 @@ export async function managedActivationFor(input: {
   const { agent, service, running, materialized, report } = input;
   const configured = agent.managed ? withClubhouseSetup(agent.managed) : null;
   const desired = configured ? await resolveManagedSetup(service, configured, { ...agent, orchestrator: input.effectiveProvider ?? agent.orchestrator }, { projectPath: input.projectPath }) : null;
-  if (desired?.pluginProjection?.hooks?.length && input.projectPath && service.hookStatuses) {
-    desired.pluginProjection = { ...desired.pluginProjection, hooks: await service.hookStatuses(input.projectPath, agent.id) };
-  }
   const fingerprint = desired ? setupFingerprint(agent, desired).fingerprint : null;
   const provider = input.effectiveProvider ?? agent.orchestrator;
   const partsMatch = materialized && fingerprint ? materialized.fingerprint === fingerprint && !materialized.missing && !desired?.missing.length : null;
@@ -86,7 +82,7 @@ export async function managedActivationFor(input: {
     ...(running && input.mcpProblems?.length ? ['missing_mcp_environment'] : []),
     ...(!running && lastRestart?.outcome === 'failed' ? ['restart_failed'] : []),
   ];
-  const runningMatches = running && !input.deliveryFailed ? matchesDesired && installationDelivery.current(agent.id, report) : null;
+  const runningMatches = running && !input.deliveryFailed ? matchesDesired : null;
 
   // Provider evidence counts only for a running session that started with the current setup.
   const checkable = diagnostics.length === 0 && runningMatches === true;

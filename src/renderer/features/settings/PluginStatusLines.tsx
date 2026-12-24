@@ -1,7 +1,10 @@
 import { usePluginUpdateStore } from '../../stores/pluginUpdateStore';
 import { approvePluginPermissions, rejectPluginPermissions } from '../../plugins/plugin-loader';
+import { openProjectForPlugins } from '../../plugins/open-project';
+import { usePluginStore } from '../../plugins/plugin-store';
+import { useProjectStore } from '../../stores/projectStore';
 import type { PluginRegistryEntry } from '../../../shared/plugin-types';
-import { PERMISSION_RISK_LEVELS } from '../../../shared/plugin-types';
+import { PERMISSION_RISK_LEVELS, permissionsNeedingApproval } from '../../../shared/plugin-types';
 import { DEPRECATED_PLUGIN_API_VERSIONS } from '../../../shared/marketplace-types';
 import { Button } from '../../components/Button';
 
@@ -24,11 +27,18 @@ export function PluginStatusLines({ entry }: { entry: PluginRegistryEntry }) {
   const updateError = usePluginUpdateStore((s) => s.updateErrors[id]);
   const updatePlugin = usePluginUpdateStore((s) => s.updatePlugin);
 
+  const activeProjectId = useProjectStore((s) => openProjectForPlugins(s).activeProjectId);
+  const activeProjectPath = useProjectStore((s) => openProjectForPlugins(s).activeProjectPath);
+  // Whether approving starts the plugin now: it is on, and runs in the app or in the open project.
+  const startsOnApproval = usePluginStore((s) => s.appEnabled.includes(id)
+    && (entry.manifest.scope !== 'project' || (!!activeProjectId && !!activeProjectPath && !!s.projectEnabled[activeProjectId]?.includes(id))));
+
   const isIncompatible = entry.status === 'incompatible';
   const isErrored = entry.status === 'errored';
   const isPendingApproval = entry.status === 'pending-approval';
   const isUpdating = !!updatePhase;
   const updateVersion = updateInfo?.latestVersion;
+  const updateAsksFor = permissionsNeedingApproval(updateInfo?.permissions, entry.manifest.permissions);
   const api = entry.manifest.engine?.api;
   const deprecatedRemoval = api !== undefined ? DEPRECATED_PLUGIN_API_VERSIONS[api] : undefined;
 
@@ -63,7 +73,7 @@ export function PluginStatusLines({ entry }: { entry: PluginRegistryEntry }) {
       {isPendingApproval && entry.pendingPermissions && (
         <div className="mt-1 flex items-center gap-3" data-testid={`pending-approval-${id}`}>
           <p className="flex-1 min-w-0 text-xs text-ctp-warning">
-            This update needs more permissions:{' '}
+            This plugin isn&apos;t running. It needs your approval for:{' '}
             {entry.pendingPermissions.map((perm, i) => (
               <span key={perm}>
                 {i > 0 && ', '}
@@ -79,17 +89,19 @@ export function PluginStatusLines({ entry }: { entry: PluginRegistryEntry }) {
             Reject
           </Button>
           <Button
-            onClick={() => approvePluginPermissions(id)}
+            onClick={() => approvePluginPermissions(id, {
+              listed: entry.pendingPermissions, activeProjectId, activeProjectPath,
+            })}
             kind="ghost"
             data-testid={`approve-btn-${id}`}
           >
-            Approve and turn on
+            {startsOnApproval ? 'Approve and turn on' : 'Approve'}
           </Button>
         </div>
       )}
       {updateVersion && !isUpdating && (
         <div className="mt-1 flex items-center gap-3" data-testid={`update-badge-${id}`}>
-          <p className="flex-1 min-w-0 text-xs text-ctp-success">Version {updateVersion} is available.</p>
+          <p className="flex-1 min-w-0 text-xs text-ctp-success">Version {updateVersion} is available.{updateAsksFor.length > 0 && ` It asks for more permissions: ${updateAsksFor.join(', ')}.`}</p>
           <Button
             onClick={() => updatePlugin(id)}
             kind="ghost"

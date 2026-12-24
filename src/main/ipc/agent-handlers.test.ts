@@ -22,7 +22,6 @@ const configChange = vi.hoisted(() => ({ listener: null as ((projectPath: string
 
 vi.mock('../services/free-agent-settings');
 vi.mock('../services/agent-runtime-switch', () => ({ switchDurableAgentRuntime: vi.fn() }));
-vi.mock('../services/disposed-helper-cleanup', () => ({ removeDisposedHelpersOf: vi.fn(async () => 0) }));
 vi.mock('./legacy-patch-preview-handlers', () => ({ saveLegacyPatchFromPreview: vi.fn(async (_event, _project, _agent, _reference, save) => save('/tmp/agent.patch')) }));
 
 vi.mock('../services/agent-config', () => ({
@@ -114,6 +113,11 @@ vi.mock('../services/orchestration-policy', () => ({
   withAgentLock: vi.fn(async (_p: string, _id: string, fn: () => Promise<unknown>) => fn()),
 }));
 
+vi.mock('../services/helper-ownership/owner-delivery', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../services/helper-ownership/owner-delivery')>(),
+  keepForOwner: vi.fn(),
+}));
+
 vi.mock('../services/helper-index', () => ({
   listHelpersEverywhere: vi.fn(async () => []),
 }));
@@ -148,7 +152,6 @@ import { IPC } from '../../shared/ipc-channels';
 import { CONFIG_CHANGE_DEBOUNCE_MS, registerAgentHandlers } from './agent-handlers';
 import { installTestHostEntryUrl, wrapTestHostHandler } from './__test-utils__/mock-host-event';
 import { recordStartRequest, _resetStartRequestsForTesting } from '../services/helper-start-requests';
-import { removeDisposedHelpersOf } from '../services/disposed-helper-cleanup';
 import * as agentConfig from '../services/agent-config';
 import * as agentDelete from '../services/agent-delete';
 import * as agentSystem from '../services/agent-system';
@@ -164,6 +167,7 @@ import { agentRegistry } from '../services/agent-registry';
 import * as permissionQueue from '../services/annex-permission-queue';
 import * as finishedQuickStore from '../services/finished-quick-agents-store';
 import * as helperIndex from '../services/helper-index';
+import { keepForOwner } from '../services/helper-ownership/owner-delivery';
 import * as projectStore from '../services/project-store';
 import { switchDurableAgentRuntime } from '../services/agent-runtime-switch';
 import * as dispatcherService from '../services/dispatcher/dispatcher-service';
@@ -665,29 +669,6 @@ describe('agent-handlers', () => {
       expect(agentConfig.deleteUnregister).not.toHaveBeenCalled();
     });
 
-    it('removes a deleted row\'s own deleted helpers too (#3186)', async () => {
-      vi.mocked(agentConfig.getDurableConfig).mockResolvedValueOnce({ ...helper, disposedAt: '2026-10-18T10:00:00Z' } as never);
-      vi.mocked(removeDisposedHelpersOf).mockClear();
-      await handlers.get(IPC.AGENT.REMOVE_DISPOSED)!({}, '/project', 'h1');
-      expect(removeDisposedHelpersOf).toHaveBeenCalledWith('/project', 'h1');
-    });
-
-    it('clears many deleted rows, skipping gone ones and refusing live ones (#3186)', async () => {
-      const disposed = { ...helper, disposedAt: '2026-10-18T10:00:00Z' };
-      vi.mocked(agentConfig.getDurableConfig).mockImplementation(async (_p: string, id: string) => (
-        id === 'live' ? helper : id === 'gone' ? undefined : { ...disposed, id }
-      ) as never);
-      vi.mocked(agentConfig.deleteUnregister).mockClear();
-      vi.mocked(removeDisposedHelpersOf).mockClear();
-      const result = await handlers.get(IPC.AGENT.REMOVE_DISPOSED_MANY)!({}, [
-        { projectPath: '/a', agentId: 'd1' }, { projectPath: '/b', agentId: 'gone' }, { projectPath: '/b', agentId: 'live' }, { projectPath: '/b', agentId: 'd2' },
-      ]);
-      expect(result).toEqual({ removed: 2, failed: [{ agentId: 'live', message: 'impl-ipc isn\'t deleted' }] });
-      expect(vi.mocked(agentConfig.deleteUnregister).mock.calls).toEqual([['/a', 'd1'], ['/b', 'd2']]);
-      expect(vi.mocked(removeDisposedHelpersOf).mock.calls).toEqual([['/a', 'd1'], ['/b', 'd2']]);
-      await expect(Promise.resolve().then(() => handlers.get(IPC.AGENT.REMOVE_DISPOSED_MANY)!({}, [{ projectPath: '/a' }]))).rejects.toThrow('needs a projectPath and an agentId');
-    });
-
     describe('answering a held helper start (#2234)', () => {
       const approve = (...args: unknown[]) => handlers.get(IPC.AGENT.APPROVE_HELPER_START)!({}, ...args);
       const decline = (...args: unknown[]) => handlers.get(IPC.AGENT.DECLINE_HELPER_START)!({}, ...args);
@@ -777,15 +758,18 @@ describe('agent-handlers', () => {
         vi.mocked(getAgentRuntime).mockReturnValue(undefined);
         recordDisposeRequest('/project', 'h1', 'agent-1');
         expect(await report('/project', 'h1', 'disposed')).toMatchObject({ ok: true, delivered: false });
+        expect(keepForOwner).toHaveBeenCalledTimes(1);
         expect(await report('/project', 'h1', 'disposed')).toMatchObject({ ok: false });
+        expect(keepForOwner).toHaveBeenCalledTimes(1);
       });
 
-      it('reports no delivery when the orchestrator is shutting down', async () => {
+      it('keeps the decision for later when the orchestrator is shutting down', async () => {
         sendMessage.mockRejectedValue(new AgentStoppingError('agent-1'));
         recordDisposeRequest('/project', 'h1', 'agent-1');
         expect(await report('/project', 'h1', 'disposed')).toEqual({
-          ok: true, delivered: false, message: 'The orchestrator is shutting down, so it was not told.',
+          ok: true, delivered: false, message: 'The orchestrator is shutting down. It is told when it next wakes.',
         });
+        expect(keepForOwner).toHaveBeenCalledWith('agent-1', expect.objectContaining({ helperId: 'h1' }), false);
       });
 
       it('rejects an unknown decision', async () => {

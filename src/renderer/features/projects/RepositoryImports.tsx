@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import type { ImportStatus, ImportRetirementReview } from '../../../shared/project-import';
+import type { ImportStatus } from '../../../shared/project-import';
 import { NoticeCard } from '../../components/NoticeCard';
 import { Button } from '../../components/Button';
 import { Modal } from '../../components/Modal';
@@ -77,7 +77,6 @@ function useRepositoryImportsState(
   const [receipts, setReceipts] = useState<ImportStatus[]>([]);
   const [readError, setReadError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
-  const [retirementReview, setRetirementReview] = useState<ImportRetirementReview | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
 
   useEffect(() => {
@@ -90,7 +89,6 @@ function useRepositoryImportsState(
     let seen: string | undefined;
     let unchangedSince = 0;
     let unchangedLogged = false;
-    setRetirementReview(null);
     setReceipts([]);
     setPendingCancels({});
     setActionNotice(null);
@@ -222,46 +220,14 @@ function useRepositoryImportsState(
     }
   };
 
-  const retirement = async (receipt?: ImportStatus) => {
-    setBusy(receipt?.id ?? retirementReview?.importId ?? 'retirement');
-    setActionError(null);
-    setActionNotice(null);
-    try {
-      if (receipt) {
-        const result = machine
-          ? await window.clubhouse.annexClient.projectImportRetireReview(machine, receipt.plan.agentId, receipt.id, receipt.plan.destination)
-          : await window.clubhouse.project.reviewImportRetirement(receipt.plan.agentId, receipt.id, receipt.plan.destination);
-        if (currentMachine.current !== machine) return;
-        if (result.ok === true) setRetirementReview(result.value);
-        else setActionError(result.message);
-      } else if (retirementReview) {
-        const result = machine
-          ? await window.clubhouse.annexClient.projectImportRetire(machine, retirementReview.id)
-          : await window.clubhouse.project.retireImport(retirementReview.id);
-        if (currentMachine.current !== machine) return;
-        setRetirementReview(null);
-        if (result.ok === true) {
-          setReceipts(current => current.map(r => r.id === result.value.id ? result.value : r));
-          setActionNotice('Import claim retired. Original history is retained. Reuse or register the independent checkout separately.');
-        } else setActionError(result.message);
-      }
-    } catch {
-      // telemetry-exempt: visible recovery advice keeps raw IPC diagnostics private.
-      if (currentMachine.current === machine) setActionError('Retirement could not complete. Review its recorded outcome before reconciling again.');
-    } finally { if (currentMachine.current === machine) setBusy(null); }
-  };
-
   return {
     pendingCancels,
     actionNotice,
     receipts,
     readError,
     actionError,
-    retirementReview,
-    setRetirementReview,
     busy,
     cancel,
-    retirement,
     onOpen,
   };
 }
@@ -290,20 +256,6 @@ function RepositoryImportsContent({
           {machine ? `No imports recorded on ${hostLabel}.` : 'No repository imports recorded on this computer.'}
         </p>
       )}
-      {state.retirementReview && (
-        <div className="flex flex-col gap-2 border p-3" data-testid="import-retirement-review">
-          <strong>Retire this failed pre-clone import claim?</strong>
-          <p>Caller: {state.retirementReview.agentId}; import: {state.retirementReview.importId}</p>
-          <p>{state.retirementReview.destination}</p>
-          <p>Original outcome: {state.retirementReview.outcome.phase}; stage: {state.retirementReview.outcome.failedAt}; reason: {state.retirementReview.outcome.reason}</p>
-          <p>{state.retirementReview.project ? `Independent registered project: ${state.retirementReview.project.id}` : 'No registered project. Registration remains a separate action.'}</p>
-          <p>Confirm that any checkout here was acquired independently. Release only this stale import claim and retain its history. Files, Git, settings, permissions, agents and connections are preserved. This grants no registration, creation, connection or wake approval.</p>
-          <div className="flex gap-2">
-            <Button disabled={state.busy !== null} onClick={() => void state.retirement()}>Confirm retirement</Button>
-            <Button disabled={state.busy !== null} onClick={() => state.setRetirementReview(null)}>Keep claim</Button>
-          </div>
-        </div>
-      )}
       {state.receipts.map((r) => (
         <div key={r.id} className="flex flex-col gap-2 break-words" data-testid={`repository-import-${r.id}`}>
           <strong>{r.plan.url}</strong>
@@ -319,11 +271,6 @@ function RepositoryImportsContent({
             {!r.retirement && ACTIVE.has(r.phase) && (
               <Button disabled={state.busy !== null} onClick={() => void state.cancel(r)}>
                 {state.pendingCancels[r.id] ? 'Retry cancellation after approval' : 'Cancel this import'}
-              </Button>
-            )}
-            {!r.cloneCompleted && !r.projectId && !r.agentCreation && (!ACTIVE.has(r.phase) || r.retirement) && (
-              <Button disabled={state.busy !== null} onClick={() => void state.retirement(r)}>
-                {r.retirement ? 'Review retirement outcome' : 'Review retirement'}
               </Button>
             )}
             {r.projectId && (
@@ -360,11 +307,9 @@ export function RepositoryImports({ variant = 'card' }: { variant?: 'card' | 'ba
   const state = useRepositoryImportsState(null, null, machine === null, open);
   const error = state.actionError ?? state.readError;
   if (machine !== null) return null;
-  const needsAttention = state.receipts.some((r) => r.retirement
-    ? r.retirement.phase === 'pending'
-    : ['failed', 'partial', 'interrupted'].includes(r.phase)
-      || r.agentCreation?.phase === 'failed' || r.agentCreation?.phase === 'reserved'
-      || r.agentCreation?.receiptSaved === false);
+  const needsAttention = state.receipts.some((r) => !r.retirement && (['failed', 'partial', 'interrupted'].includes(r.phase)
+    || r.agentCreation?.phase === 'failed' || r.agentCreation?.phase === 'reserved'
+    || r.agentCreation?.receiptSaved === false));
   const running = state.receipts.filter((r) => !r.retirement && ACTIVE.has(r.phase)).length;
   const action = <Button kind="quiet" onClick={() => { setOpen(true); state.onOpen(); }} data-testid="repository-imports-open">
     Repository imports{running ? ` (${running} running)` : ''}

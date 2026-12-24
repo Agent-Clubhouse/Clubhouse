@@ -100,6 +100,19 @@ describe('canvas-widget-registry', () => {
       expect(listener).toHaveBeenCalledTimes(1);
     });
 
+    it('goes back to an earlier registration when a later one is disposed', () => {
+      const descriptor = makeDescriptor('chart');
+      registerCanvasWidgetType('my-plugin', makeDeclaration('chart'), descriptor);
+      const later = registerCanvasWidgetType('my-plugin', makeDeclaration('chart'), makeDescriptor('chart'));
+      const listener = vi.fn();
+      onRegistryChange(listener);
+
+      later.dispose();
+
+      expect(getRegisteredWidgetTypes().map((widget) => widget.descriptor)).toEqual([descriptor]);
+      expect(listener).toHaveBeenCalledOnce();
+    });
+
     it('can register multiple widget types from different plugins', () => {
       registerCanvasWidgetType('plugin-a', makeDeclaration('chart'), makeDescriptor('chart'));
       registerCanvasWidgetType('plugin-b', makeDeclaration('table'), makeDescriptor('table'));
@@ -201,6 +214,22 @@ describe('canvas-widget-registry', () => {
       const entry = getRegisteredWidgetType('plugin:group-project:group-project');
       expect(entry!.descriptor.component).not.toBeNull();
     });
+  });
+
+  it('keeps the place of a placeholder when the real widget replaces it', () => {
+    for (const id of ['first', 'second', 'third']) preRegisterFromManifest('my-plugin', makeDeclaration(id));
+
+    registerCanvasWidgetType('my-plugin', makeDeclaration('first'), makeDescriptor('first'));
+
+    expect(getRegisteredWidgetTypes().map((widget) => widget.declaration.id)).toEqual(['first', 'second', 'third']);
+    expect(isWidgetPending('plugin:my-plugin:first')).toBe(false);
+  });
+
+  it('does not go back to a placeholder', () => {
+    preRegisterFromManifest('my-plugin', makeDeclaration('chart'));
+    registerCanvasWidgetType('my-plugin', makeDeclaration('chart'), makeDescriptor('chart')).dispose();
+
+    expect(getRegisteredWidgetType('plugin:my-plugin:chart')).toBeUndefined();
   });
 
   describe('isWidgetPending', () => {

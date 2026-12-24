@@ -12,10 +12,10 @@ vi.mock('./ready-chime', () => ({
   setReadyChimeEnabled: (on: boolean) => { chime.enabled = on; },
 }));
 
-import { fakeMain, FAKE_ANSWER } from './__tests__/voice-fakes';
+import { fakeDisclosurePrompt, fakeMain, FAKE_ANSWER } from './__tests__/voice-fakes';
 import { READY_FALLBACK_MS, attachVoiceCall, resetVoiceCallStoreForTests, useVoiceCallStore, voiceCall } from './voiceCallStore';
 
-const disclosure = { isAccepted: async () => true, accept: async () => undefined };
+const disclosure = { getPrompt: async () => fakeDisclosurePrompt(true), accept: async () => undefined };
 const turns = (speaker: 'person' | 'voice', text: string) => [{ seq: 1, speaker, at: 1, text }];
 
 async function live() {

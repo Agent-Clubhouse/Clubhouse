@@ -84,7 +84,7 @@ import {
 import { resetAppEventBus, onAppEvent, publishAppEvent, type AppEvent } from '../app-event-bus';
 import {
   knownAgent,
-  settleAgentDiffsForTests,
+  settleAgentDiffs,
   startAppEventSources,
   stopAppEventSources,
 } from '../app-event-sources';
@@ -366,7 +366,7 @@ describe('app-event-sources, core:usage, and dispatcher-usage for controller hel
       controllerHelper: true,
       targetProjectPath: repoDir,
     })).done;
-    await settleAgentDiffsForTests();
+    await settleAgentDiffs();
 
     expect(knownAgent(helper.id)).toMatchObject({
       projectPath: storePath,
@@ -419,7 +419,7 @@ describe('app-event-sources, core:usage, and dispatcher-usage for controller hel
 
     // Disposing publishes agent.deleted
     await disposeHelper(storePath, helper.id, { expectedParentId: CONTROLLER_ID });
-    await settleAgentDiffsForTests();
+    await settleAgentDiffs();
     expect(events.some((e) => e.type === 'agent.deleted' && e.agentId === helper.id)).toBe(true);
   });
 });

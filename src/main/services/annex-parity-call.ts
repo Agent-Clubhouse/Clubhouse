@@ -12,6 +12,8 @@ export interface ParityRequest {
   maxResponseBytes: number;
 }
 export type ParityTransport = (machine: string, input: ParityRequest) => Promise<{ status: number; body: Buffer }>;
+/** Any bounded request to another computer, which its caller may cancel. */
+export type AnnexSend = (machine: string, input: ParityRequest & { signal?: AbortSignal }) => ReturnType<ParityTransport>;
 /** The parts of a refusal that may be looked at. */
 interface ParityRefusal { status: number; error?: unknown; committed?: unknown; message?: unknown }
 

@@ -11,9 +11,8 @@ vi.mock('electron', () => ({
 }));
 
 import { parseTree, findNodeAtLocation } from 'jsonc-parser';
-import { GlobalHelperCapChangedError, getHelperAutoRules, saveHelperAutoRules, bumpPresetsRevision, ensurePresetCellGenerations, getCopilotAuto, getGlobalHelperCap, getPresetCellGeneration, getPresets, getPresetsRevision, getSettings, saveAutoHelpers, saveCopilotAuto, savePresets, saveSettings, getAutoBudgetSetting, getAutoBudgetRules, saveAutoBudgetPolicy, stageAutoBudgetRestriction } from './orchestration-settings';
+import { GlobalHelperCapChangedError, getHelperAutoRules, saveHelperAutoRules, bumpPresetsRevision, getCopilotAuto, getGlobalHelperCap, getPresets, getPresetsRevision, getSettings, saveAutoHelpers, saveCopilotAuto, savePresets, saveSettings, getAutoBudgetSetting, getAutoBudgetRules, saveAutoBudgetPolicy, stageAutoBudgetRestriction } from './orchestration-settings';
 import { defaultAutoBudgetPolicy } from '../../shared/helper-auto-budget';
-import { AUTO_LEVELS, PRESET_PROVIDERS } from '../../shared/helper-routing';
 import { resetAllSettingsStoresForTests } from './settings-store';
 
 const file = path.join(userData, 'orchestration-settings.json');
@@ -63,8 +62,6 @@ describe('orchestration settings', () => {
   it('preserves legacy absence and explicitly selected budgets through old-client cap, preset and Copilot writes', async () => {
     expect(getAutoBudgetSetting()).toBeUndefined();
     expect(getAutoBudgetRules()).toBeUndefined();
-    await ensurePresetCellGenerations();
-    const generation = getPresetCellGeneration('claude-code', 'hard');
     await saveAutoBudgetPolicy(defaultAutoBudgetPolicy());
     expect(getPresetsRevision()).toBe(1);
     await saveSettings({ globalHelperCap: 8 });
@@ -72,7 +69,6 @@ describe('orchestration settings', () => {
     await savePresets({});
     resetAllSettingsStoresForTests();
     expect(getAutoBudgetSetting()).toEqual(defaultAutoBudgetPolicy());
-    expect(getPresetCellGeneration('claude-code', 'hard')).toBe(generation);
     expect(getCopilotAuto()).toBe(false);
     expect(getAutoBudgetRules()).toEqual({ mode: 'reset_aware', reserves: defaultAutoBudgetPolicy().reserves });
     await saveAutoBudgetPolicy({ ...defaultAutoBudgetPolicy(), enabled: false });
@@ -159,89 +155,22 @@ describe('helper presets (#2671)', () => {
     expect(getPresetsRevision()).toBe(0);
   });
 
-  describe('Auto calibration cell generations', () => {
-    it('initializes bounded cell identities durably without changing mappings or the public revision', async () => {
-      expect(getPresetCellGeneration('copilot-cli', 'hard')).toBeUndefined();
-      await ensurePresetCellGenerations();
-      const generation = getPresetCellGeneration('copilot-cli', 'hard');
-      expect(generation).toMatch(/^[a-f0-9-]{36}$/);
+  it('does not publish a changed cell after an atomic disk replacement fails', async () => {
+    await saveSettings({ globalHelperCap: 8 });
+    const previous = fs.readFileSync(file, 'utf8');
+    const failure = vi.spyOn(fs.promises, 'rename').mockRejectedValueOnce(new Error('synthetic disk failure'));
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    try {
+      await expect(savePresets({ 'copilot-cli': { hard: { model: 'gpt-6.1-sol', effort: 'high' } } }))
+        .rejects.toThrow('synthetic disk failure');
       expect(getPresets()).toEqual({});
       expect(getPresetsRevision()).toBe(0);
-      resetAllSettingsStoresForTests();
-      expect(getPresetCellGeneration('copilot-cli', 'hard')).toBe(generation);
-    });
-
-    it('invalidates only changed effective cells and bounds that follow them, including changing back', async () => {
-      await ensurePresetCellGenerations();
-      const easy = getPresetCellGeneration('copilot-cli', 'easy');
-      const minimum = getPresetCellGeneration('copilot-cli', 'minimum');
-      const medium = getPresetCellGeneration('copilot-cli', 'medium');
-      const other = getPresetCellGeneration('codex-cli', 'easy');
-      await savePresets({ 'copilot-cli': { easy: { model: 'gpt-6.1-sol', effort: 'low' } } });
-      const changed = getPresetCellGeneration('copilot-cli', 'easy');
-      expect(changed).not.toBe(easy);
-      expect(getPresetCellGeneration('copilot-cli', 'minimum')).not.toBe(minimum);
-      expect(getPresetCellGeneration('copilot-cli', 'medium')).toBe(medium);
-      expect(getPresetCellGeneration('codex-cli', 'easy')).toBe(other);
-      await savePresets({});
-      expect(getPresetCellGeneration('copilot-cli', 'easy')).not.toBe(easy);
-      expect(getPresetCellGeneration('copilot-cli', 'easy')).not.toBe(changed);
-      resetAllSettingsStoresForTests();
-      expect(getPresetCellGeneration('copilot-cli', 'medium')).toBe(medium);
-      expect(getPresetCellGeneration('codex-cli', 'easy')).toBe(other);
-    });
-
-    it('partitions same-model effort changes while unrelated switches and explicit bounds preserve their cohorts', async () => {
-      const before = { 'copilot-cli': {
-        hard: { model: 'gpt-6.1-sol', effort: 'high' },
-        maximum: { model: 'gpt-6.1-sol', effort: 'max' },
-      } };
-      await savePresets(before);
-      const hard = getPresetCellGeneration('copilot-cli', 'hard');
-      const maximum = getPresetCellGeneration('copilot-cli', 'maximum');
-      await saveAutoHelpers(true);
-      await saveCopilotAuto(false);
-      await saveSettings({ globalHelperCap: 8 });
-      expect(getPresetCellGeneration('copilot-cli', 'hard')).toBe(hard);
-      await savePresets({ 'copilot-cli': { ...before['copilot-cli'], hard: { model: 'gpt-6.1-sol', effort: 'xhigh' } } });
-      expect(getPresetCellGeneration('copilot-cli', 'hard')).not.toBe(hard);
-      expect(getPresetCellGeneration('copilot-cli', 'maximum')).toBe(maximum);
-    });
-
-    it('replaces missing or malformed metadata without importing arbitrary fields or requalifying legacy cohorts', async () => {
-      await ensurePresetCellGenerations();
-      const valid = getPresetCellGeneration('copilot-cli', 'easy');
-      const raw = JSON.parse(fs.readFileSync(file, 'utf8'));
-      raw.helperPresetCellGenerations['copilot-cli'].hard = '/arbitrary/private/path';
-      raw.helperPresetCellGenerations['other-provider'] = { hard: 'secret' };
-      fs.writeFileSync(file, JSON.stringify(raw));
-      resetAllSettingsStoresForTests();
-      expect(getPresetCellGeneration('copilot-cli', 'hard')).toBeUndefined();
-      await ensurePresetCellGenerations();
-      expect(getPresetCellGeneration('copilot-cli', 'easy')).toBe(valid);
-      expect(getPresetCellGeneration('copilot-cli', 'hard')).toMatch(/^[a-f0-9-]{36}$/);
-      expect(JSON.stringify(getSettings().helperPresetCellGenerations)).not.toMatch(/arbitrary|secret|other-provider/);
-    });
-
-    it('does not publish a changed cell or generation after an atomic disk replacement fails', async () => {
-      await ensurePresetCellGenerations();
-      const generation = getPresetCellGeneration('copilot-cli', 'hard');
-      const previous = fs.readFileSync(file, 'utf8');
-      const failure = vi.spyOn(fs.promises, 'rename').mockRejectedValueOnce(new Error('synthetic disk failure'));
-      const logged = vi.spyOn(console, 'error').mockImplementation(() => undefined);
-      try {
-        await expect(savePresets({ 'copilot-cli': { hard: { model: 'gpt-6.1-sol', effort: 'high' } } }))
-          .rejects.toThrow('synthetic disk failure');
-        expect(getPresetCellGeneration('copilot-cli', 'hard')).toBe(generation);
-        expect(getPresets()).toEqual({});
-        expect(getPresetsRevision()).toBe(0);
-        expect(fs.readFileSync(file, 'utf8')).toBe(previous);
-        expect(logged).toHaveBeenCalled();
-      } finally {
-        failure.mockRestore();
-        logged.mockRestore();
-      }
-    });
+      expect(fs.readFileSync(file, 'utf8')).toBe(previous);
+      expect(logged).toHaveBeenCalled();
+    } finally {
+      failure.mockRestore();
+      logged.mockRestore();
+    }
   });
 
   it('moves the revision on each write, and keeps them on disk', async () => {
@@ -253,17 +182,15 @@ describe('helper presets (#2671)', () => {
     expect(JSON.parse(fs.readFileSync(file, 'utf8')).helperPresetsRevision).toBe(2);
   });
 
-  it('serializes concurrent writers without dropping committed mappings, generations or switches', async () => {
+  it('serializes concurrent writers without dropping committed mappings or switches', async () => {
     await Promise.all([savePresets(presets), saveAutoHelpers(true), saveCopilotAuto(false), saveSettings({ globalHelperCap: 8 })]);
     expect(getSettings()).toMatchObject({
       helperPresets: presets, autoHelpers: true, copilotAuto: false, globalHelperCap: 8, helperPresetsRevision: 3,
     });
-    const generation = getPresetCellGeneration('codex-cli', 'easy');
     resetAllSettingsStoresForTests();
     expect(getSettings()).toMatchObject({
       helperPresets: presets, autoHelpers: true, copilotAuto: false, globalHelperCap: 8, helperPresetsRevision: 3,
     });
-    expect(getPresetCellGeneration('codex-cli', 'easy')).toBe(generation);
   });
 
   it('saving the cap leaves them alone', async () => {
@@ -314,11 +241,8 @@ it('persists provider rules and returns detached snapshots', async () => {
 });
 
 describe('writes keep every other stored field exactly as it was (#4642)', () => {
-  const uuid = (n: number) => `0000000${n}-0000-4000-8000-000000000000`;
-  const legacyGenerations = Object.fromEntries(PRESET_PROVIDERS.filter((p) => p !== 'antigravity-cli')
-    .map((p, i) => [p, Object.fromEntries(AUTO_LEVELS.map((level) => [level, uuid(i)]))]));
   // Legacy, unknown and exact-number literals the reader normalizes away or never reads.
-  const fixture = (generations: string) => `{
+  const fixture = `{
   "globalHelperCap": 4.0,
   "legacyHelperMode": "parallel",
   "futureField": {"nested": [1, 2.50, 1e3, -0], "flag": null},
@@ -329,13 +253,11 @@ describe('writes keep every other stored field exactly as it was (#4642)', () =>
     "claude-code": {"easy": {"model": "sonnet", "effort": "low", "legacyNote": "kept"}, "hard": "legacy-string"},
     "retired-provider": {"easy": {"model": "old"}}
   },
-  "helperPresetCellGenerations": ${generations},
+  "helperPresetCellGenerations": {"claude-code": {"hard": "00000001-0000-4000-8000-000000000000"}, "other-provider": {"hard": "legacy-secret"}},
   "helperAutoRules": [{"id": "legacy-rule", "provider": "retired-cli", "startMs": 1.0e3}],
   "helperAutoBudget": {"version": 99, "enabled": true, "futureReserve": 1.50}
 }
 `;
-  const coldFixture = fixture('{"other-provider": {"hard": "legacy-secret"}}');
-  const warmFixture = fixture(JSON.stringify({ ...legacyGenerations, 'other-provider': { hard: 'legacy-secret' } }));
 
   function load(text: string): void {
     fs.writeFileSync(file, text);
@@ -351,31 +273,28 @@ describe('writes keep every other stored field exactly as it was (#4642)', () =>
     return spans.reduce((text, span) => text.slice(0, span.offset) + span.text + text.slice(span.offset + span.length), after);
   }
 
-  const writes: Array<{ name: string; start: string; keys: string[]; run: () => Promise<void> }> = [
-    { name: 'global helper cap', start: coldFixture, keys: ['globalHelperCap'], run: () => saveSettings({ globalHelperCap: 6 }) },
-    { name: 'saveAutoHelpers', start: coldFixture, keys: ['autoHelpers', 'helperPresetsRevision'], run: () => saveAutoHelpers(true) },
-    { name: 'saveCopilotAuto', start: coldFixture, keys: ['copilotAuto', 'helperPresetsRevision'], run: () => saveCopilotAuto(false) },
-    { name: 'saveAutoBudgetPolicy', start: coldFixture, keys: ['helperAutoBudget', 'helperPresetsRevision'], run: () => saveAutoBudgetPolicy(defaultAutoBudgetPolicy()) },
-    { name: 'bumpPresetsRevision', start: coldFixture, keys: ['helperPresetsRevision'], run: () => bumpPresetsRevision() },
-    { name: 'legacy generation metadata', start: coldFixture, keys: ['helperPresetCellGenerations'], run: () => ensurePresetCellGenerations() },
-    { name: 'Antigravity generation metadata', start: warmFixture, keys: ['helperPresetCellGenerations'], run: () => ensurePresetCellGenerations({ antigravityEnabled: true }) },
-    { name: 'savePresets', start: coldFixture, keys: ['helperPresets', 'helperPresetsRevision', 'helperPresetCellGenerations'],
+  const writes: Array<{ name: string; keys: string[]; run: () => Promise<void> }> = [
+    { name: 'global helper cap', keys: ['globalHelperCap'], run: () => saveSettings({ globalHelperCap: 6 }) },
+    { name: 'saveAutoHelpers', keys: ['autoHelpers', 'helperPresetsRevision'], run: () => saveAutoHelpers(true) },
+    { name: 'saveCopilotAuto', keys: ['copilotAuto', 'helperPresetsRevision'], run: () => saveCopilotAuto(false) },
+    { name: 'saveAutoBudgetPolicy', keys: ['helperAutoBudget', 'helperPresetsRevision'], run: () => saveAutoBudgetPolicy(defaultAutoBudgetPolicy()) },
+    { name: 'bumpPresetsRevision', keys: ['helperPresetsRevision'], run: () => bumpPresetsRevision() },
+    { name: 'savePresets', keys: ['helperPresets', 'helperPresetsRevision'],
       run: () => savePresets({ ...getPresets(), 'codex-cli': { easy: { model: 'gpt-6.1-terra', effort: null } } }) },
-    { name: 'saveHelperAutoRules', start: coldFixture, keys: ['helperAutoRules', 'helperPresetsRevision'],
+    { name: 'saveHelperAutoRules', keys: ['helperAutoRules', 'helperPresetsRevision'],
       run: () => saveHelperAutoRules([{ id: 'r1', provider: 'codex-cli', startMs: 1000, endMs: 2000, createdAtMs: 0, zone: 'UTC' }]) },
   ];
 
-  it.each(writes)('$name changes only its own fields', async ({ start, keys, run }) => {
-    load(start);
+  it.each(writes)('$name changes only its own fields', async ({ keys, run }) => {
+    load(fixture);
     await run();
     const after = fs.readFileSync(file, 'utf8');
-    expect(after).not.toBe(start);
-    expect(restoreFields(after, start, keys)).toBe(start);
+    expect(after).not.toBe(fixture);
+    expect(restoreFields(after, fixture, keys)).toBe(fixture);
   });
 
   it('keeps legacy and unread entries inside the fields a write does change', async () => {
-    load(coldFixture);
-    await ensurePresetCellGenerations({ antigravityEnabled: true });
+    load(fixture);
     await savePresets({ ...getPresets(), 'codex-cli': { easy: { model: 'gpt-6.1-terra', effort: null } } });
     await saveAutoBudgetPolicy(defaultAutoBudgetPolicy());
     await saveHelperAutoRules([{ id: 'r1', provider: 'codex-cli', startMs: 1000, endMs: 2000, createdAtMs: 0, zone: 'UTC' }]);
@@ -383,14 +302,13 @@ describe('writes keep every other stored field exactly as it was (#4642)', () =>
     const saved = JSON.parse(after);
     expect(after).toContain('"claude-code": {"easy": {"model": "sonnet", "effort": "low", "legacyNote": "kept"}, "hard": "legacy-string"}');
     expect(after).toContain('"retired-provider": {"easy": {"model": "old"}}');
-    expect(after).toContain('"other-provider": {"hard": "legacy-secret"}');
+    expect(after).toContain('"helperPresetCellGenerations": {"claude-code": {"hard": "00000001-0000-4000-8000-000000000000"}, "other-provider": {"hard": "legacy-secret"}}');
     expect(saved.helperPresets['codex-cli']).toEqual({ easy: { model: 'gpt-6.1-terra', effort: null } });
     expect(saved.helperAutoRules).toEqual([{ id: 'legacy-rule', provider: 'retired-cli', startMs: 1000 }, { id: 'r1', provider: 'codex-cli', startMs: 1000, endMs: 2000, createdAtMs: 0, zone: 'UTC' }]);
     expect(after).toContain('{"id": "legacy-rule", "provider": "retired-cli", "startMs": 1.0e3}');
     expect(saved.helperAutoBudget).toMatchObject(defaultAutoBudgetPolicy());
     expect(after).toContain('"globalHelperCap": 4.0');
     expect(after).toContain('"futureField": {"nested": [1, 2.50, 1e3, -0], "flag": null}');
-    for (const provider of PRESET_PROVIDERS) for (const level of AUTO_LEVELS) expect(getPresetCellGeneration(provider, level)).toMatch(/^[a-f0-9-]{36}$/);
     resetAllSettingsStoresForTests();
     expect(getPresets()['codex-cli']).toEqual({ easy: { model: 'gpt-6.1-terra', effort: null } });
     expect(getHelperAutoRules().map((r) => r.id)).toEqual(['r1']);
@@ -436,10 +354,10 @@ describe('writes keep every other stored field exactly as it was (#4642)', () =>
   });
 
   it('writes nothing when a save changes no stored value', async () => {
-    load(coldFixture);
+    load(fixture);
     const { mtimeMs } = fs.statSync(file);
     await saveSettings({ globalHelperCap: 4 });
-    expect(fs.readFileSync(file, 'utf8')).toBe(coldFixture);
+    expect(fs.readFileSync(file, 'utf8')).toBe(fixture);
     expect(fs.statSync(file).mtimeMs).toBe(mtimeMs);
   });
 

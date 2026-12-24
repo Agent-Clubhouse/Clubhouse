@@ -51,7 +51,7 @@ describe('projectStore', () => {
       projectIcons: {},
     });
     useBadgeStore.setState({ badges: {} });
-    useBadgeSettingsStore.setState({ enabled: true, pluginBadges: true, projectRailBadges: true, projectOverrides: {} });
+    useBadgeSettingsStore.setState({ enabled: true, pluginBadges: true, projectRailBadges: true });
   });
 
   // ---- defaults ----

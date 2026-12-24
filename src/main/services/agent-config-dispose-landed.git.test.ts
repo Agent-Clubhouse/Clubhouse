@@ -35,10 +35,17 @@ vi.mock('./clubhouse-delivered-files', async (importOriginal) => {
   };
 });
 
-vi.mock('./scribe/event-collector', async (importOriginal) => ({
-  ...await importOriginal<typeof import('./scribe/event-collector')>(),
-  captureHelperSnapshotBeforeDispose: async () => { hoisted.afterChecks?.(); },
-}));
+// The removal asks this first, right after the checks.
+vi.mock('./delete-review-guard', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./delete-review-guard')>();
+  return {
+    ...actual,
+    assertDeleteReview: async (...args: Parameters<typeof actual.assertDeleteReview>) => {
+      hoisted.afterChecks?.();
+      return actual.assertDeleteReview(...args);
+    },
+  };
+});
 
 vi.mock('./base-dir', () => ({ getBaseDirPath: () => hoisted.baseDir }));
 vi.mock('./log-service', () => ({ appLog: vi.fn() }));

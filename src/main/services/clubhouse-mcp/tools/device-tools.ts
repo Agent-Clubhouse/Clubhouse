@@ -82,7 +82,7 @@ export function registerDeviceTools(): void {
   describeCallsForAsk('reconnect_device', describeDevice('Reconnect to'));
   describeCallsForAsk('remove_device', (args) => {
     const line = describeDevice('Remove')(args);
-    return `${line} A device in the network goes from every device in it, and comes back only when a person pairs it again.`;
+    return `${line} A device in the network goes from this computer and from the computers paired directly with this one. Another computer may keep it until it is removed there too. It comes back here only when a person pairs it again.`;
   });
 
   registerGlobalTool(
@@ -150,14 +150,17 @@ export function registerDeviceTools(): void {
   registerGlobalTool(
     'remove_device',
     {
-      description: 'Remove a device. One in the network is removed from every device in it, and the ones that are off hear when they next connect. It has to be paired again to come back.',
+      description: 'Remove a device from this computer. One in the network is also removed from the computers paired directly with this one; the ones that are off hear when they next connect. Another computer may keep it until it is removed there too. It has to be paired again to come back here.',
       inputSchema: objectSchema({ id: { type: 'string', description: 'The device id from list_devices.' } }, ['id']),
     },
     async (agentId, args) => {
       const id = requireString(args, 'id');
       const device = id ? find(id) : undefined;
       if (!host || !device) return textResult(NOT_FOUND, true);
-      if (device.state === 'removing') return textResult('It is already being removed.');
+      if (device.state === 'removing') {
+        const still = device.confirmation?.stillOn;
+        return textResult(still ? `It is already removed here, but still on ${still.join(', ')}. It has to be removed there too.` : 'It is already being removed.');
+      }
       const removed = host.remove(device.fingerprint);
       appLog('core:annex', 'info', 'An agent removed a device', { meta: { agentId, removed } });
       return removed ? textResult(`Removed ${device.alias || 'it'}.`) : textResult('It could not be removed.', true);

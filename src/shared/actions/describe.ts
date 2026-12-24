@@ -168,7 +168,7 @@ export const EVENT_LABELS = {
   'project.removed': 'A project is removed',
 };
 
-export function formatMinutes(minutes: number): string {
+function formatMinutes(minutes: number): string {
   if (minutes % (24 * 60) === 0) {
     const d = minutes / (24 * 60);
     return d === 1 ? '1 day' : `${d} days`;

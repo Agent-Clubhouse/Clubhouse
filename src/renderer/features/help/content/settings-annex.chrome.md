@@ -33,7 +33,9 @@ After pairing, devices reconnect on their own.
 - **Reconnect** tries again now.
 - **Pair again** pairs a device whose pairing no longer works.
 - **Rename** renames a computer everywhere in the network.
-- **Remove**, then **Confirm**, takes a device out of every device in the network. Devices that are off hear about it when they next connect.
+- **Remove**, then **Confirm**, takes a device out of the network here and on every computer that paired with this one directly. Computers that are off hear about it when they next connect. A computer that joined another way, such as through your phone, keeps the device until you remove it there too. Until then, this page says which computer it's still on.
+
+If another device says this computer was removed, this page asks **Leave this Annex Network?** **Leave network** ends this computer's pairing with every device in the network. **Keep** keeps the devices it has now, but computers that already removed it stay disconnected. Whether you answer or not, this computer can't add new devices until you choose **Leave network**, which stays on this page, or pair it again with a computer that removed it. If this computer no longer lists that one, leave first. If it still can't add devices after the two are paired, choose **Leave network**.
 
 ## In the sidebar
 

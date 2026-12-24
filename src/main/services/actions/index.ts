@@ -26,6 +26,7 @@ import {
   subscriptionStep,
   summarizeActionUsage,
   type Action,
+  type ActionInput,
   type ActionNames,
   type ActionNotice,
   type ActionOwner,
@@ -55,13 +56,12 @@ import { canonicalActionReference, remoteActionAgent, remoteActionState, remoteS
 import { localConnectionWakeOn } from '../connection-grants-store';
 import { isCrossProjectEnabled, isOrchestrationEnabled, orchestrationControl } from '../clubhouse-mcp/orchestration-gate';
 import { isDispatcherEnabled } from '../dispatcher/dispatcher-settings';
-import { agentInputReadiness, sleepAgent, wakeWiredAgent } from '../clubhouse-mcp/tools/agent-lifecycle';
+import { agentInputReadiness, durableAgentIn, sleepAgent, wakeWiredAgent } from '../clubhouse-mcp/tools/agent-lifecycle';
 import { deliverToDispatcher, dispatcherInboxId } from '../clubhouse-mcp/tools/dispatcher-delivery';
 import { clearDispatcherBackgroundWork, noteDispatcherBackgroundWork } from '../dispatcher/dispatcher-usage';
 import { dispatcherDisplayName, getDispatcherAgentId, isDispatcherAgentId, isDispatcherIdentityAgentId, isDispatcherPath } from '../dispatcher/dispatcher-service';
 import { isDispatcherHelpersPath } from '../dispatcher/dispatcher-paths';
 import { isMcpCallerScribe } from '../clubhouse-mcp/mcp-call-gate';
-import { isTrackedScribePassHelper } from '../scribe/scribe-helper-tracker';
 import { appLog } from '../log-service';
 import * as notificationService from '../notification-service';
 import * as projectStore from '../project-store';
@@ -249,7 +249,7 @@ const facts: EngineFacts & { parentOf(id: string): string | undefined; agentWork
   agentWorktree: (id) => knownAgent(id)?.worktreePath,
   dispatcherAgentId: () => getDispatcherAgentId() ?? undefined,
   isDispatcherOwnedAgent: (id) => {
-    if (isTrackedScribePassHelper(id) || isMcpCallerScribe(id)) return true;
+    if (isMcpCallerScribe(id)) return true;
     const seen = new Set<string>();
     let current: string | undefined = id;
     while (current && !seen.has(current)) {
@@ -288,6 +288,9 @@ export type AppActionGate = (ctx: { actionId: string; name: string }) => Promise
 
 const appGates = new Map<string, AppActionGate>();
 
+/** How the first version of Scribe named its hidden wake actions. scribe-upgrade.ts removes them. */
+export const OLD_SCRIBE_WAKE = 'scribe-wake:';
+
 /** Set (or clear, with null) the gate for Clubhouse's own action with this name. */
 export function setAppActionGate(name: string, gate: AppActionGate | null): void {
   if (gate) appGates.set(name, gate);
@@ -303,6 +306,8 @@ async function deliverActionToDispatcher(req: DispatcherStepDelivery): Promise<{
   let { text, routed } = req;
   let admission = req.stallAdmission;
   const gate = req.owner.kind === 'app' ? appGates.get(req.actionName) : undefined;
+  // One that was due before it could be removed: nothing is left for it to wake.
+  if (req.owner.kind === 'app' && req.actionName.startsWith(OLD_SCRIBE_WAKE)) return { delivered: false, skipped: true, text: 'Scribes of an earlier version have ended.' };
   if (gate) {
     let decision: Awaited<ReturnType<AppActionGate>>;
     try {
@@ -488,7 +493,11 @@ function createEngine(): ActionsEngine {
       const p = projectById(id);
       return p ? { id: p.id, path: p.path, ...(p.orchestrator && { orchestrator: p.orchestrator }), name: projectLabel(p) } : undefined;
     },
-    wake: async (req) => parseToolResult(await wakeWiredAgent(req)),
+    wake: async (req) => {
+      // The Dispatcher's own helpers are in no project, so the usual search doesn't find them.
+      const known = knownAgent(req.targetId);
+      return parseToolResult(await wakeWiredAgent({ ...req, ...(known?.controllerHelper && { locate: (id: string) => durableAgentIn(known.projectPath, id) }) }));
+    },
     wakeRefusal: (owner, agentId) => rights.checkStep(owner, { kind: 'wake', agentId }),
     groupPost: async (id, topic, text, chain) => { await groupProjectHost.post(id, 'Group project action', topic, text, { chain }); },
     // Compatibility for saved Actions: direct group messages now live on the board.
@@ -817,6 +826,44 @@ export function projectIdOfAgent(agentId: string): string | undefined {
 export function findProjectId(ref: string, usable: (projectId: string) => boolean = () => true): string | undefined {
   return matchProjectRef(projects.filter((p) => usable(p.id)), ref, samePath);
 }
+
+/**
+ * Make the Dispatcher's actions whose names start with `prefix` match
+ * `wanted`: missing ones are created, changed ones updated, the rest removed.
+ * One that already matches keeps its waits and next time, and one a person
+ * turned off stays off. Each has its rights checked like any action of the
+ * Dispatcher's; returns why any was refused, by name.
+ */
+export function setDispatcherActions(prefix: string, wanted: ReadonlyArray<ActionInput & { name: string }>): Map<string, string> {
+  const e = requireEngine();
+  const existing = new Map(e.list().filter((a) => a.owner.kind === 'dispatcher' && a.name.startsWith(prefix)).map((a) => [a.name, a]));
+  const names = new Set(wanted.map((input) => input.name));
+  for (const [name, action] of existing) if (!names.has(name)) e.remove(action.id);
+  const refused = new Map<string, string>();
+  for (const input of wanted) {
+    const current = existing.get(input.name);
+    try {
+      if (!current) { e.create(input, { kind: 'dispatcher' }); continue; }
+      const next = { ...input, enabled: current.enabled };
+      if (!sameDefinition(current, assertActionInput(next))) e.update(current.id, next);
+    } catch (err) {
+      // telemetry-exempt: returned, and the caller says so
+      if (!(err instanceof ActionError)) throw err;
+      refused.set(input.name, err.message);
+    }
+  }
+  return refused;
+}
+
+function actionNamesOf(owner: ActionOwner['kind'], prefix: string): string[] {
+  return requireEngine().list().filter((a) => a.owner.kind === owner && a.name.startsWith(prefix)).map((a) => a.name);
+}
+
+/** The names of the Dispatcher's actions that start with `prefix`. */
+export const dispatcherActionNames = (prefix: string): string[] => actionNamesOf('dispatcher', prefix);
+
+/** The same for Clubhouse's own actions. */
+export const appActionNames = (prefix: string): string[] => actionNamesOf('app', prefix);
 
 // ── Clubhouse's own actions ─────────────────────────────────────────────────
 

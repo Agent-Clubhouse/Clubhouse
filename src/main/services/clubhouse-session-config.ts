@@ -96,20 +96,29 @@ const SESSION_CONFIG_REFUSAL_INSTRUCTIONS: Readonly<Record<string, string>> = {
   session_config_unsupported_mode: 'Replace this session config path with a regular file or remove it before retrying.',
   session_config_unsupported_type: 'Replace this session config path with a regular file or remove it before retrying.',
   session_config_outside_worktree: 'Move or replace the session config file so it resides inside the worktree.',
-  session_config_conflicted: 'Resolve the merge conflict in the session config file before retrying.',
+  session_config_conflicted: 'Resolve its merge conflict: keep a side that isn’t only Clubhouse’s entries with `git checkout --ours -- <file>` (or `--theirs`) in the worktree’s top folder, or delete the file, then use Stage on that file.',
   session_config_renamed: 'Remove generated Clubhouse entries from the renamed config file before saving.',
   session_config_in_unpushed_commit: 'Amend or drop the unpushed commit containing generated Clubhouse session config before pushing.',
+  session_config_skip_worktree_edit: 'It has edits git leaves out because the file is marked skip-worktree. To save them, run `git update-index --no-skip-worktree -- <file>` in the worktree’s top folder, or copy them somewhere else and undo them, then retry.',
+  session_config_assume_unchanged_edit: 'It has edits git leaves out because the file is marked assume-unchanged. To save them, run `git update-index --no-assume-unchanged -- <file>` in the worktree’s top folder, or copy them somewhere else and undo them, then retry.',
   session_config_diff_too_large: 'Reduce the size of changes in the session config file before retrying.',
   session_config_unreadable: 'Check permissions for the session config file and retry.',
   session_config_git_read_failed: 'Check the git repository state for the session config file and retry.',
 };
 
+/** `relPath` as one argument of a command, in double quotes where they work because Windows shells take those too. */
+function quoteCommandPath(relPath: string): string {
+  if (/^[\w./-]+$/.test(relPath)) return relPath;
+  return /["$`\\!]/.test(relPath) ? `'${relPath.replace(/'/g, "'\\''")}'` : `"${relPath}"`;
+}
+
 /** Plain-English guidance for a session config refusal reason (never leaks content or raw codes). */
 export function sessionConfigRefusalMessage(reason: string, relPath?: string): string {
   const instruction = SESSION_CONFIG_REFUSAL_INSTRUCTIONS[reason]
     ?? 'Inspect, fix, or remove the session config file before retrying.';
-  const target = relPath ? ` "${normalizeSessionConfigPath(relPath)}"` : '';
-  return `Cannot process session config${target}. ${instruction}`;
+  if (!relPath) return `Cannot process session config. ${instruction}`;
+  const target = normalizeSessionConfigPath(relPath);
+  return `Cannot process session config "${target}". ${instruction.replace('<file>', () => quoteCommandPath(target))}`;
 }
 
 /**
@@ -295,51 +304,38 @@ function isStrictExecHook(exec: string, args: unknown): boolean {
   return hasPost || hasHeader;
 }
 
+/** The field a hook runs, the fields Clubhouse may write beside it, and what makes it Clubhouse's own. The first field present decides. */
+const HOOK_FORMS: ReadonlyArray<[field: string, beside: string[], isStrict: (run: string, args: unknown) => boolean]> = [
+  ['bash', ['timeoutSec'], isStrictHookCommand],
+  ['powershell', ['timeoutSec'], isStrictPowerShellHookCommand],
+  ['exec', ['args', 'timeoutSec'], isStrictExecHook],
+  ['command', ['async', 'timeout'], isStrictHookCommand],
+];
+
 function isStrictClubhouseHookEntry(entry: unknown): boolean {
   if (!isRecord(entry)) return false;
   if (isCopilotClubhouseHookEntry(entry)) return true;
   const kind = entry.type ?? 'command';
   if (kind !== 'command') return false;
 
-  if ('bash' in entry) {
-    return onlyKeys(entry, ['type', 'bash', 'timeoutSec'])
-      && typeof entry.bash === 'string'
-      && isStrictHookCommand(entry.bash);
-  }
-  if ('powershell' in entry) {
-    return onlyKeys(entry, ['type', 'powershell', 'timeoutSec'])
-      && typeof entry.powershell === 'string'
-      && isStrictPowerShellHookCommand(entry.powershell);
-  }
-  if ('exec' in entry) {
-    return onlyKeys(entry, ['type', 'exec', 'args', 'timeoutSec'])
-      && typeof entry.exec === 'string'
-      && isStrictExecHook(entry.exec, entry.args);
-  }
-  return onlyKeys(entry, ['type', 'command', 'async', 'timeout'])
-    && typeof entry.command === 'string'
-    && isStrictHookCommand(entry.command);
+  const form = HOOK_FORMS.find(([field]) => field in entry);
+  if (!form) return false;
+  const [field, beside, isStrict] = form;
+  const run = entry[field];
+  return onlyKeys(entry, ['type', field, ...beside]) && typeof run === 'string' && isStrict(run, entry.args);
 }
 
 function stringHasUnrecognizedCallback(text: string): boolean {
   if (LITERAL_HEADER_RE.test(text) || LITERAL_ENV_ASSIGN_RE.test(text)) return true;
-  if (LOOPBACK_HOOK_SUBSTRING_RE.test(text) && /X-Clubhouse-Nonce|CLUBHOUSE_HOOK_NONCE/i.test(text)) return true;
-  return false;
+  return LOOPBACK_HOOK_SUBSTRING_RE.test(text) && /X-Clubhouse-Nonce|CLUBHOUSE_HOOK_NONCE/i.test(text);
 }
 
 function hookHasUnrecognizedCallback(entry: unknown): boolean {
   if (!isRecord(entry)) return false;
   const texts: unknown[] = [entry.command, entry.bash, entry.powershell, entry.exec, ...(Array.isArray(entry.args) ? entry.args : [])];
   if (texts.some((text) => typeof text === 'string' && stringHasUnrecognizedCallback(text))) return true;
-  if (isRecord(entry.headers)) {
-    for (const [k, v] of Object.entries(entry.headers)) {
-      if (k.toLowerCase() === SESSION_HEADER_KEY && isLiteralEnvValue(v)) return true;
-    }
-  }
-  if (isRecord(entry.env) && CLUBHOUSE_NONCE_ENV in entry.env && isLiteralEnvValue(entry.env[CLUBHOUSE_NONCE_ENV])) {
-    return true;
-  }
-  return false;
+  if (isRecord(entry.headers) && Object.entries(entry.headers).some(([k, v]) => k.toLowerCase() === SESSION_HEADER_KEY && isLiteralEnvValue(v))) return true;
+  return isRecord(entry.env) && CLUBHOUSE_NONCE_ENV in entry.env && isLiteralEnvValue(entry.env[CLUBHOUSE_NONCE_ENV]);
 }
 
 type HookStripOutcome =
@@ -403,49 +399,17 @@ function hasAnyDuplicateKey(node: JsoncNode): boolean {
     }
     return false;
   }
-  if (node.kind === 'array') {
-    return node.items.some(hasAnyDuplicateKey);
-  }
-  return false;
+  return node.kind === 'array' && node.items.some(hasAnyDuplicateKey);
 }
 
+/** Strings go first, so what looks like a comment inside one doesn't count. */
 function hasJsoncComments(text: string): boolean {
-  let i = text.charCodeAt(0) === 0xfeff ? 1 : 0;
-  let inString = false;
-  while (i < text.length) {
-    const ch = text[i];
-    if (inString) {
-      if (ch === '\\') { i += 2; continue; }
-      if (ch === '"') inString = false;
-      i++;
-      continue;
-    }
-    if (ch === '"') { inString = true; i++; continue; }
-    if (ch === '/' && (text[i + 1] === '/' || text[i + 1] === '*')) return true;
-    i++;
-  }
-  return false;
+  return /\/[/*]/.test(text.replace(/"[^"\\]*(?:\\[\s\S][^"\\]*)*"?/g, '""'));
 }
 
 /** Advance past whitespace and JSONC comments starting at `pos`. */
 function skipJsoncTrivia(text: string, pos: number, limit: number): number {
-  let i = pos;
-  while (i < limit) {
-    const c = text[i];
-    if (c === ' ' || c === '\t' || c === '\r' || c === '\n') { i++; continue; }
-    if (c === '/' && text[i + 1] === '/') {
-      while (i < limit && text[i] !== '\n') i++;
-      continue;
-    }
-    if (c === '/' && text[i + 1] === '*') {
-      const close = text.indexOf('*/', i + 2);
-      if (close < 0 || close + 2 > limit) return limit;
-      i = close + 2;
-      continue;
-    }
-    break;
-  }
-  return i;
+  return pos + /^(?:[ \t\r\n]+|\/\/[^\n]*|\/\*[\s\S]*?\*\/)*/.exec(text.slice(pos, limit))![0].length;
 }
 
 /** CRLF-safe span removal for one member of a JSONC object, preserving surrounding comments. */
@@ -764,11 +728,7 @@ function rewriteInlineTable(
 }
 
 function hasAnyRemainingSessionMaterialToml(doc: TomlTable): boolean {
-  if ('mcp_servers' in doc && isPlainTable(doc.mcp_servers)) {
-    for (const val of Object.values(doc.mcp_servers)) {
-      if (isAppManagedMcpEntry(val)) return true;
-    }
-  }
+  if (isPlainTable(doc.mcp_servers) && Object.values(doc.mcp_servers).some(isAppManagedMcpEntry)) return true;
   const walk = (obj: unknown, parentKey: string): boolean => {
     if (Array.isArray(obj)) return obj.some((item) => walk(item, parentKey));
     if (!isPlainTable(obj)) return false;
@@ -800,9 +760,7 @@ function sanitizeTomlSessionConfig(content: string): SessionConfigFilterResult {
   if ('mcp_servers' in nativeDoc) {
     if (!isPlainTable(nativeDoc.mcp_servers)) return { kind: 'refuse', reason: 'invalid_mcp_servers' };
     for (const [name, serverVal] of Object.entries(nativeDoc.mcp_servers)) {
-      if (isPlainTable(serverVal) && isAppManagedMcpEntry(serverVal)) {
-        bridgeNames.add(name);
-      }
+      if (isAppManagedMcpEntry(serverVal)) bridgeNames.add(name);
     }
   }
 
@@ -838,17 +796,9 @@ function sanitizeTomlSessionConfig(content: string): SessionConfigFilterResult {
         cutLines(entry.range);
         continue;
       }
-      let removedCount = 0;
-      for (const child of entry.body) {
-        if (handleKeyValue(child, entry.resolvedKey)) removedCount++;
-      }
+      const removed = entry.body.filter((child) => handleKeyValue(child, entry.resolvedKey));
       // If we emptied a `[mcp_servers]` container table by removing bridge keys, drop the empty header too.
-      if (
-        removedCount > 0
-        && removedCount === entry.body.length
-        && entry.resolvedKey.length === 1
-        && entry.resolvedKey[0] === 'mcp_servers'
-      ) {
+      if (removed.length > 0 && removed.length === entry.body.length && entry.resolvedKey.length === 1 && entry.resolvedKey[0] === 'mcp_servers') {
         // Replace individual child edits with removing the whole table range.
         while (edits.length && edits[edits.length - 1].start >= entry.range[0]) edits.pop();
         cutLines(entry.range);

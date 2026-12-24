@@ -27,9 +27,9 @@ vi.mock('./dispatcher-service', () => ({ getDispatcherAgentId: () => 'controller
 vi.mock('../clubhouse-mcp/grant-check', () => ({
   callerGrants: () => [{ action: 'agent.create', target: { kind: 'my_helpers' }, mode: state.grantMode }],
 }));
-vi.mock('../scribe/scribe-judge', () => ({
-  VERIFIED_READ_ONLY_SANDBOX_PROVIDERS: new Set(['codex-cli']),
-  defaultCheckJudgeExecutionPolicy: vi.fn(() => (state.policyOk ? { ok: true } : { ok: false, message: 'ceiling' })),
+vi.mock('./read-only-helper-policy', async (importOriginal) => ({
+  ...await importOriginal<typeof import('./read-only-helper-policy')>(),
+  checkReadOnlyHelperPolicy: vi.fn(() => (state.policyOk ? { ok: true } : { ok: false, message: 'ceiling' })),
 }));
 vi.mock('../orchestration-policy', () => ({
   checkControllerHelperLimitFor: vi.fn(async () => {

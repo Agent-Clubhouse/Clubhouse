@@ -48,29 +48,26 @@ with no eligible desktop audience, observation-only store reads and replay-gap
 allocation are skipped. Device kind comes from trusted pairing metadata, never
 query parameters or telemetry hints.
 
-Scribe requires a fresh main-process snapshot receipt for the current owned,
-pinned stream, the complete schema and a connected, unpaused peer. It applies
-these states directly, with no periodic 30-second status timer or status reads
-for that peer. Its existing turn/waiting normalizer is shared with the poll path. Annex-client
-retains each accepted observation for already-cataloged identities, so a later
-observer and a restored fallback see the latest accepted lifecycle state.
+The receiver requires a fresh main-process snapshot receipt for the current
+owned, pinned stream before it accepts an observation. Annex-client retains each
+accepted observation for already-cataloged identities, so its cached snapshot
+holds the latest accepted lifecycle state.
 Observation revisions after live snapshot assembly count as snapshot races even
 though replay carries only a gap; accepted observation sequence numbers prevent an older snapshot from
 overwriting that newer state. The observation baseline cursor also prevents
 held/redundant older observations from replaying over the initial sampled state.
-When another peer needs fallback, the shared poll timer skips complete peers.
-Adding registrations while active seeds only newly covered catalog identities
-from the accepted safe cache, without a new snapshot, lifecycle bursts or reads.
 
-A missing/invalid snapshot contract or malformed advertised state restores the
-full bounded, fair 30-second read cycle and the Part 1 invalidation refresh.
+Actions are the feed's only subscriber. They compare accepted snapshots and
+ignore the observation frames themselves. The first Scribe read the frames too
+and polled computers that didn't send them; Scribes now use the ordinary read
+tools and stall alerts are Actions ([Scribe](../scribe.md)). Hosts still send the
+contract, for older desktops.
+
 Every actual stream retirement, including reverse end and authorization loss,
-publishes a connection invalidation. Connection/admission changes invalidate
-push completeness; cached snapshots do
+publishes a connection invalidation; cached snapshots do
 not re-admit a current peer. Reconnect requires a newly accepted snapshot and
 baselines without synthetic lifecycle bursts. Catalog removal prevents later
-frames from recreating an observation target. Legacy peer connection behavior
-and polling remain unchanged.
+frames from recreating an observation target.
 
 ## Producer coverage
 
@@ -99,12 +96,11 @@ Each enriched publication captures a `LiveAudience` before any transcript await.
 It rechecks pairing incarnation, control authority, exact socket/connection,
 server generation and command epoch, project registry generation, durable
 identity/disposal, registration and nonce, runtime/session/native/display ids,
-and PTY process identity. Installation publications retain and intersect the
-original `captureInstallationChat` audience and its installation freshness check.
+and PTY process identity.
 Chat summaries obtain a trusted `captureObservationWitness()` directly from the
-runtime, binding the private live driver session, generation and installation
-ownership callback. This works when Annex starts after the runtime. Missing or
-stale witnesses withhold completeness; they never imply ordinary/fresh ownership.
+runtime, binding the private live driver session and generation. This works when
+Annex starts after the runtime. Missing or stale witnesses withhold completeness;
+they never imply fresh ownership.
 Revoked, replaced, retired and newly connected viewers cannot inherit an older
 read. Every eligible desktop socket's snapshot is encoded against its own captured lease,
 including reverse virtual sockets; no enriched state is shared between viewers.
@@ -122,10 +118,10 @@ chat/PTY awake/asleep/turn/waiting transitions, zero periodic current-peer statu
 requests across time advances, the older-peer 30-second poll, changed pending
 cards, disconnect/reconnect, lost admission and audience/catalog removal, frozen
 sanitization, PTY subscriptions and expiry, per-socket snapshots, and asynchronous
-revocation/identity/installation fences. The two-desktop mixed-version harness
+revocation/identity fences. The two-desktop mixed-version harness
 also checks a nonce-less older-shaped producer cannot claim complete coverage
 while the existing v2 status read remains usable. Stacked review regressions cover
-Annex starting after a pending installation question, ownership lost mid-read,
+Annex starting after a pending question, the driver session lost mid-read,
 new target registration without a snapshot, invalid sequence/cursor rejection,
 reverse end/auth-loss followed by a fresh lifecycle baseline, and desktop-only
 observation isolation from phone/bearer snapshots and replay cursors. Pause

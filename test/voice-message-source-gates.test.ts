@@ -39,6 +39,8 @@ const REVIEWED: Record<string, number> = {
   'src/main/services/agent-runtime/chat-sent-files.ts === user': 1,
   'src/main/services/agent-runtime/chat-sent-files.ts === annex': 1,
   'src/main/services/app-event-bus.ts === user': 1,
+  // Refuses: only what a person typed may answer a terminal agent's own prompt; 'voice' and every other source is refused until it is answered.
+  'src/main/services/agent-runtime/pty-runtime.ts === user': 1,
   // Refuses: a turn only voice started can't answer a helper's question.
   'src/main/services/clubhouse-mcp/tools/helper-question-tools.ts === voice': 1,
   // The bridge finds the chat event for the message it just sent; it grants nothing.
@@ -71,8 +73,6 @@ const REVIEWED: Record<string, number> = {
   'src/shared/chat/message-routing.ts === mission': 1,
   // Display only: the voice call screen lists this call's spoken messages in its transcript. Grants nothing.
   'src/renderer/features/dispatcher/voice/voice-transcript.ts === voice': 1,
-  // A one-shot run notes how its own mission was delivered; nothing about the person.
-  'src/main/services/agent-runtime/chat-one-shot.ts !== mission': 1,
   // MCP notices batch together; nothing about the person.
   'src/main/services/agent-runtime/chat-runtime.ts === mcp': 2,
   // Restart queue settlement marks group_project notices expired instead of dropped; nothing about voice.

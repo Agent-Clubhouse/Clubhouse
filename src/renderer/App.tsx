@@ -14,7 +14,6 @@ import { readSystemValue, writeSystemValue } from './plugins/system-storage';
 import { WhatsNewDialog } from './features/app/WhatsNewDialog';
 import { CommandPalette } from './features/command-palette/CommandPalette';
 import { FeedbackDialogHost } from './features/feedback/FeedbackDialogHost';
-import { QuickAgentDialog } from './features/agents/QuickAgentDialog';
 import { QuickPrompt } from './chrome/QuickPrompt';
 import { CollapsedSidebarNotices } from './features/app/AppNotices';
 import { initApp } from './app-initializer';
@@ -24,6 +23,7 @@ import { useToastStore } from './stores/toastStore';
 import { SatelliteLockOverlay } from './features/annex/SatelliteLockOverlay';
 import { useLockStore } from './stores/lockStore';
 import { useRemoteProjectStore, isRemoteProjectId, parseNamespacedId } from './stores/remoteProjectStore';
+import { REMOTE_PROJECT_PATH } from './plugins/open-project';
 import { useChromeStore } from './chrome/chromeStore';
 import { ChromeTitleBar } from './chrome/ChromeTitleBar';
 import { ChromeBody } from './chrome/ChromeBody';
@@ -198,7 +198,7 @@ export function App() {
 
     pluginSwitch.request({
       projectId: activeProjectId,
-      projectPath: isRemote ? '__remote__' : project!.path,
+      projectPath: isRemote ? REMOTE_PROJECT_PATH : project!.path,
       // Wait for the plugin system to finish initializing before attempting
       // to load project-scoped plugins. Without this gate, a project switch
       // that fires before init completes would see an empty plugin registry
@@ -266,7 +266,6 @@ export function App() {
       <CommandPalette />
       <RemoteProjectCloseHost />
       <QuickPrompt />
-      <QuickAgentDialog />
       <WhatsNewDialog />
       <FeedbackDialogHost />
       <FilePreviewHost />

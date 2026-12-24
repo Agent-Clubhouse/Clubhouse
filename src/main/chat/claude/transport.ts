@@ -30,14 +30,9 @@ export interface ClaudeTransportOptions {
   mcpServers?: Record<string, Record<string, unknown>>;
   /** Resume this native session id. */
   resume?: string;
-  /** Continue the most recent session in `cwd`. Ignored with `resume`. */
-  continueLatest?: boolean;
   /** Appended to Claude Code's own system prompt (the TUI's default prompt is kept). */
   appendSystemPrompt?: string;
   allowedTools?: string[];
-  disallowedTools?: string[];
-  /** False: the CLI saves no session to disk, so it can't be resumed. Default true. */
-  persistSession?: boolean;
   /** Extra env layered over the shell environment. */
   env?: Record<string, string>;
   /** Validated command prefix, as for PTY agents (e.g. `source ~/.nvm/nvm.sh`). */

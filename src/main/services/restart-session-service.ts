@@ -5,6 +5,7 @@ import * as fsp from 'fs/promises';
 import * as path from 'path';
 import { appLog } from './log-service';
 import { agentRegistry, type AgentRegistration } from './agent-registry';
+import { peekHookSessionId } from './hook-session-ids';
 import * as ptyManager from './pty-manager';
 import * as headlessManager from './headless-manager';
 import { getAgentRuntime } from './agent-runtime';
@@ -87,11 +88,14 @@ export async function captureSessionState(
       // resume degrades to "most recent session here", which picks the wrong
       // conversation whenever two agents share a working directory (any agent
       // with worktrees disabled). The newest recorded session for this cwd is
-      // this agent's, because it is the one that was just running in it.
+      // this agent's, because it is the one that was just running in it. An id
+      // this run's hooks reported comes first, once it is on disk.
       if (!sessionId) {
         try {
-          const [newest] = await provider.listSessions(cwd, { fresh: true });
-          if (newest) sessionId = newest.sessionId;
+          const hooked = peekHookSessionId(agentId, provider.id, reg.nonce);
+          const recorded = await provider.listSessions(cwd, { fresh: true });
+          const own = recorded.find((session) => session.sessionId === hooked) ?? recorded[0];
+          if (own) sessionId = own.sessionId;
           // Nothing on disk for this directory while it was running: it never started one
           else sessionStarted = false;
         } catch (err) {

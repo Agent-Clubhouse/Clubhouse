@@ -62,7 +62,7 @@ async function prepare(caller: string, values: unknown[]): Promise<PlanItem[]> {
     rows.push(row);
     try {
       if (!review.requestedProject || !review.requestedAgent) throw new Error('Each item needs a project and agent.');
-      if (item.mode !== undefined && (item.mode !== 'delete' || item.worktree !== 'delete')) throw new Error('invalid_review: save-patch requires agent.deleteWithPatch; mode is invalid for this legacy deletion.');
+      if (item.mode !== undefined && (item.mode !== 'delete' || item.worktree !== 'delete')) throw new Error('invalid_review: mode can only be delete, together with worktree delete.');
       if (item.worktree !== 'delete' && item.worktree !== 'keep') throw new Error('Choose worktree delete or keep.');
       if (item.helpers !== 'dispose' && item.helpers !== 'keep') throw new Error('Choose helpers dispose or keep.');
       if (item.force !== undefined && typeof item.force !== 'boolean') throw new Error('force must be a boolean.');
@@ -73,7 +73,7 @@ async function prepare(caller: string, values: unknown[]): Promise<PlanItem[]> {
       const project = matches[0];
       const agents = await agentConfig.peekDurableConfigs(project.path);
       const byId = agents.filter((a) => a.id === review.requestedAgent);
-      const found = byId.length ? byId : agents.filter((a) => a.name.toLowerCase() === review.requestedAgent.toLowerCase());
+      const found = byId.length ? byId : agents.filter((a) => !isDisposedAgent(a) && a.name.toLowerCase() === review.requestedAgent.toLowerCase());
       if (found.length !== 1) throw new Error('The agent must resolve to exactly one agent in that project.');
       const target = await snapshot(caller, project.path, found[0]);
       review.target = target.review;

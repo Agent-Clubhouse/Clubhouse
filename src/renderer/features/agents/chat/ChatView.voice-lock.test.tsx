@@ -99,7 +99,6 @@ beforeEach(() => {
     screen: 'closed',
     hosted: false,
     flag: null,
-    grouped: false,
   });
   useRemoteVoiceCallStore.setState({
     call: IDLE_REMOTE_CALL,

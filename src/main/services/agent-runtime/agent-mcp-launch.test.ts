@@ -554,8 +554,7 @@ describe('#2849 effective-provider file → chat prepare (no provider/server)', 
       expect(fixture.starts[fixture.starts.length - 1].resumeNativeSessionId).toBeUndefined();
     });
   });
-  it('uses an agent\'s own MCP file whatever the old Clubhouse Mode setting says (#2901)', async () => {
-    agent.clubhouseModeOverride = undefined;
+  it('uses an agent\'s own MCP file', async () => {
     await save(raw({ local: { command: 'never' } }));
     expect(await start()).toEqual({ local: { command: 'never' }, clubhouse: { command: 'synthetic-live-bridge' } });
   });

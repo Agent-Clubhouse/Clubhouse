@@ -57,9 +57,6 @@ interface UIState {
   /** Deep link: app settings › Agents & providers, scrolled to a provider's runtime setting. */
   openRuntimeSettings: (providerId: string) => void;
   openPluginSettings: (pluginId: string) => void;
-  quickAgentDialogOpen: boolean;
-  openQuickAgentDialog: () => void;
-  closeQuickAgentDialog: () => void;
 }
 
 
@@ -230,7 +227,4 @@ export const useUIStore = create<UIState>((set, get) => ({
   openPluginSettings: (pluginId) => {
     set({ pluginSettingsId: pluginId, settingsSubPage: 'plugin-detail' });
   },
-  quickAgentDialogOpen: false,
-  openQuickAgentDialog: () => set({ quickAgentDialogOpen: true }),
-  closeQuickAgentDialog: () => set({ quickAgentDialogOpen: false }),
 }));
