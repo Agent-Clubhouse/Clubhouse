@@ -41,7 +41,7 @@ function visit(node: ts.Node) {
   ts.forEachChild(node, visit);
 }
 visit(server);
-/** Message types handled by the /ws switch, and the fields of the /ws snapshot payload (spread helpers included). */
+/** Message types in the /ws table of control messages, and the fields of the /ws snapshot payload (spread helpers included). */
 const socketTypes = new Set<string>();
 const snapshotFields = new Set<string>();
 const serverFunctions = new Map(server.statements.filter(ts.isFunctionDeclaration).map(node => [node.name?.getText(server), node]));
@@ -57,9 +57,9 @@ function fields(literal: ts.ObjectLiteralExpression) {
     if (helper) each(helper, child => { if (ts.isReturnStatement(child) && child.expression && ts.isObjectLiteralExpression(child.expression)) fields(child.expression); });
   }
 }
-each(serverFunctions.get('handleWsMessage')!, node => {
-  if (ts.isSwitchStatement(node) && node.expression.getText(server) === 'type') {
-    for (const clause of node.caseBlock.clauses) if (ts.isCaseClause(clause) && ts.isStringLiteral(clause.expression)) socketTypes.add(clause.expression.text);
+each(server, node => {
+  if (ts.isVariableDeclaration(node) && node.name.getText(server) === 'controlMessages' && node.initializer && ts.isObjectLiteralExpression(node.initializer)) {
+    for (const property of node.initializer.properties) if (property.name && ts.isStringLiteral(property.name)) socketTypes.add(property.name.text);
   }
 });
 each(serverFunctions.get('assembleSnapshot')!, node => {
