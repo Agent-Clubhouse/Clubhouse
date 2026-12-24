@@ -335,6 +335,7 @@ import {
   rebuildPersistedBindings,
   registerPersistedBindingSource,
 } from '../../persisted-bindings';
+import * as projectStore from '../../project-store';
 import { bindingManager } from '../binding-manager';
 import {
   _resetDispatcherGateForTesting,
@@ -693,6 +694,31 @@ describe('idle and running helper transfers', () => {
     expect(second.json?.crossProject).toBe(false);
     expect(mocks.agents.get('helper_1')!.config.parentAgentId).toBe('orch_b');
     expect(mocks.agents.get('helper_1')!.config.parentProjectPath).toBeUndefined();
+  });
+
+  it.each([
+    ['its id', 'proj_b'],
+    ['its name, in any case', ' project b '],
+    ['the name shown for it', 'Beta'],
+    ['its path', `${PROJECT_B}${path.sep}`],
+  ])('finds the new manager in a project given by %s', async (_how, project) => {
+    vi.mocked(projectStore.list).mockResolvedValue([PROJECTS[0], { ...PROJECTS[1], displayName: 'Beta' }]);
+    // A manager with the same name elsewhere is not the one asked for.
+    addAgent(PROJECT_A, makeAgent('twin_a', { name: 'Twin', orchestration: { orchestrate: true } }));
+    mocks.agents.get('orch_other')!.config.name = 'Twin';
+    await transferHelper({ callerId: 'orch_a', helper: 'helper_1', to: 'Twin', project });
+    expect(mocks.agents.get('helper_1')!.config).toMatchObject({ parentAgentId: 'orch_other', parentProjectPath: PROJECT_B });
+  });
+
+  it('moves nothing when the project is unknown or two projects share the name', async () => {
+    vi.mocked(projectStore.list).mockResolvedValue([PROJECTS[0], { ...PROJECTS[1], displayName: 'Project A' }]);
+    for (const [project, pattern] of [
+      ['Project A', /More than one project is named "Project A".*path/],
+      ['Project Z', /"Project Z" is not a registered project/],
+    ] as const) {
+      await expect(transferHelper({ callerId: 'orch_a', helper: 'helper_1', to: 'orch_other', project })).rejects.toThrow(pattern);
+    }
+    expect(mocks.agents.get('helper_1')!.config.parentAgentId).toBe('orch_a');
   });
 
   it('allows the Dispatcher to transfer a helper between orchestrators and notifies both old and new managers', async () => {
