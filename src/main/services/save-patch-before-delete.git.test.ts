@@ -326,8 +326,8 @@ describe('worktrees that a patch could not hold', () => {
   it('holds what a filter dropped before it was taken out of .gitattributes', async () => {
     git('config', 'filter.example.clean', 'sed /output/d');
     commitFiltered('filtered.txt', 'code\noutput\n');
-    // Older than the index, so git doesn't read the file again and calls it unchanged.
-    fs.utimesSync(path.join(wt, 'filtered.txt'), new Date('2026-01-01'), new Date('2026-01-01'));
+    // Older than the index, so git doesn't read the file again and calls it unchanged. Files from an archive often have this date.
+    fs.utimesSync(path.join(wt, 'filtered.txt'), new Date('1980-01-01'), new Date('1980-01-01'));
     write('.gitattributes', '*.txt filter=example\n');
     git('add', '-A');
     write('.gitattributes', '');

@@ -57,7 +57,7 @@ export const MAX_UNTRACKED_BYTES = 10 * 1024 * 1024;
 /** Upper bound for one git command, so a hung process can't block a repository's queue forever. */
 export const GIT_TIMEOUT_MS = 120_000;
 /** Before any file's last change, and not 0, which git takes for "unknown". */
-const LONG_AGO = new Date('1980-01-02T00:00:00Z');
+const LONG_AGO = new Date(1000);
 const SKIPPED_PREFIX = 'Skipped-large: ';
 const SKIPPED_REPO_PREFIX = 'Skipped-repo: ';
 

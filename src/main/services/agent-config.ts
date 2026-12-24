@@ -3945,8 +3945,9 @@ export async function prepareSaveAsPatch(projectPath: string, agentId: string, s
       }
     },
     async beforeRemoval() {
-      // A snapshot's own checks can take a while, so the tree is taken once more after them.
-      if ((await source.snapshot()).tree !== tree || await worktreeTree(source.root) !== tree) throw new SavePatchError('worktree_changed');
+      // A snapshot's own checks can take a while, so the files are looked at once more after them.
+      if ((await source.snapshot()).tree !== tree || await worktreeTree(source.root) !== tree
+        || (await listIgnored(source.root)).digest !== source.ignored.digest) throw new SavePatchError('worktree_changed');
       scope.check(projectPath, agentId);
       if (!scope.removalAttempted) preview?.admit();
     },
