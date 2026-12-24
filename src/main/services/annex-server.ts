@@ -79,8 +79,6 @@ import { withAgentTransition } from './agent-transition';
 import * as http from 'http';
 import * as https from 'https';
 import * as tls from 'tls';
-import { EventEmitter } from 'events';
-import { Readable } from 'stream';
 import * as fs from 'fs';
 import * as path from 'path';
 import * as os from 'os';
@@ -151,7 +149,7 @@ import * as networkChannel from './annex-network-channel';
 import * as annexControl from './annex-control';
 import { createPtyInputPacer, type PtyInputFrame, type PtyInputPacer } from './annex-pty-input-pacer';
 import { CLIPBOARD_IMAGE_MAX_BASE64 } from '../../shared/annex-binary-limits';
-import { CONTROL_FRAME_MAX_BYTES, CONTROL_REQUEST_HEADERS, decodeControlBody, type ControlHttpRequest } from '../../shared/annex-control-protocol';
+import { decodeControlBody, type ControlHttpRequest } from '../../shared/annex-control-protocol';
 import * as membership from './annex-network-membership';
 import * as agentCalls from './annex-agent-calls';
 import { notePairingRenewed } from './annex-pairing-renewal';
@@ -335,6 +333,7 @@ import { artifactFailure } from './handoff-artifact-errors';
 import { type AnnexHttpRoute, type AnnexRouteContext, failRouteRequest, isBodyTooLarge, MAX_BODY_SIZE, parseJsonBody, privateRequestRefused, queryOf, readBody, refuseOversizedBody } from './annex-route';
 import { createHostOperationRoutes } from './annex-host-operation-routes';
 import { agentCallRoutePattern, CONNECTION_DIRECTIONS_ROUTE, createNetworkRoutes, FEDERATION_CONTROLLER_ROUTE, LINKED_PROJECT_STATE_ROUTE, PROJECT_LINKS_ROUTE } from './annex-network-routes';
+import { PEER_REVOKED_CLOSE_CODE, reverseIncomingMessage, reverseLinkLiveness, reverseRequestLive, ReverseResponse, ReverseSubscriber } from './annex-reverse-io';
 
 // ---------------------------------------------------------------------------
 // Server state
@@ -1006,6 +1005,7 @@ export function getAgentExecutionMode(agentId: string): AgentExecutionMode {
 // ---------------------------------------------------------------------------
 
 export { CLIPBOARD_IMAGE_MAX_BASE64 } from '../../shared/annex-binary-limits';
+export { PEER_REVOKED_CLOSE_CODE };
 
 const CLIPBOARD_IMAGE_CLEANUP_MS = 30 * 60 * 1000; // 30 minutes
 
@@ -7652,118 +7652,6 @@ const REVERSE_EXCLUDED_ROUTES: ReadonlyArray<{ method: string; pattern: RegExp }
   { method: 'DELETE', pattern: /^\/api\/v1\/mobile\/pairing(\?.*)?$/ },
 ];
 
-/** Response headers that describe the HTTP connection, not the answer: not carried. */
-const REVERSE_DROPPED_RESPONSE_HEADERS = new Set(['connection', 'content-length', 'transfer-encoding', 'keep-alive']);
-
-/**
- * What a route handler writes its answer to, for a reverse request: the parts
- * of `http.ServerResponse` the handlers use. Keeps at most one byte more than a
- * transport budget can carry, so a bounded response is refused without
- * holding all of it. Bulk file reads retain the existing uncapped body.
- */
-class ReverseResponse extends EventEmitter {
-  statusCode = 200;
-  headersSent = false;
-  writableEnded = false;
-  writableFinished = false;
-  destroyed = false;
-  private readonly headers = new Map<string, string>();
-  private readonly chunks: Buffer[] = [];
-  private bytes = 0;
-
-  constructor(private readonly limit = CONTROL_FRAME_MAX_BYTES) { super(); }
-
-  setHeader(name: string, value: string | number | readonly string[]): this {
-    this.headers.set(name.toLowerCase(), Array.isArray(value) ? value.join(', ') : String(value));
-    return this;
-  }
-  getHeader(name: string): string | undefined { return this.headers.get(name.toLowerCase()); }
-  hasHeader(name: string): boolean { return this.headers.has(name.toLowerCase()); }
-  removeHeader(name: string): void { this.headers.delete(name.toLowerCase()); }
-  flushHeaders(): void { this.headersSent = true; }
-
-  writeHead(status: number, reasonOrHeaders?: string | http.OutgoingHttpHeaders, maybeHeaders?: http.OutgoingHttpHeaders): this {
-    this.statusCode = status;
-    const headers = typeof reasonOrHeaders === 'object' ? reasonOrHeaders : maybeHeaders;
-    for (const [name, value] of Object.entries(headers ?? {})) if (value !== undefined) this.setHeader(name, value as string | number | string[]);
-    this.headersSent = true;
-    return this;
-  }
-
-  write(chunk: string | Buffer | Uint8Array, encodingOrCb?: BufferEncoding | (() => void), cb?: () => void): boolean {
-    if (this.writableEnded || this.destroyed) return false;
-    this.headersSent = true;
-    const buf = typeof chunk === 'string' ? Buffer.from(chunk, typeof encodingOrCb === 'string' ? encodingOrCb : 'utf8') : Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-    const room = this.limit + 1 - this.bytes;
-    if (room > 0) this.chunks.push(buf.length > room ? buf.subarray(0, room) : buf);
-    this.bytes += Math.min(buf.length, Math.max(room, 0));
-    const done = typeof encodingOrCb === 'function' ? encodingOrCb : cb;
-    done?.();
-    return true;
-  }
-
-  end(chunk?: string | Buffer | Uint8Array | (() => void), encodingOrCb?: BufferEncoding | (() => void), cb?: () => void): this {
-    // Cut off (its time ran out): a late end() doesn't make the response complete.
-    if (this.writableEnded || this.destroyed) return this;
-    if (typeof chunk === 'function') { cb = chunk; chunk = undefined; }
-    if (chunk !== undefined) this.write(chunk as string | Buffer | Uint8Array, encodingOrCb);
-    this.headersSent = true;
-    this.writableEnded = true;
-    this.writableFinished = true;
-    (typeof encodingOrCb === 'function' ? encodingOrCb : cb)?.();
-    this.emit('finish');
-    this.emit('close');
-    return this;
-  }
-
-  destroy(): this {
-    if (this.destroyed) return this;
-    this.destroyed = true;
-    this.emit('close');
-    return this;
-  }
-
-  /** The answer, and whether the handler completed it with end(). Only a complete one is sent or remembered. */
-  result(): annexControl.DispatchResult {
-    const headers: Record<string, string> = {};
-    for (const [name, value] of this.headers) if (!REVERSE_DROPPED_RESPONSE_HEADERS.has(name)) headers[name] = value;
-    return { status: this.statusCode, headers, body: this.chunks.length === 1 ? this.chunks[0] : Buffer.concat(this.chunks), complete: this.writableEnded };
-  }
-}
-
-/**
- * The request a route handler reads, for a reverse request: the method, URL,
- * the allowed headers and the body, from no TLS socket. Anything that reads the
- * socket for a certificate finds none and refuses.
- */
-const reverseRequestLiveness = new WeakMap<http.IncomingMessage, () => boolean>();
-const reverseLinkLiveness = new WeakMap<http.IncomingMessage, () => boolean>();
-function reverseRequestLive(req: http.IncomingMessage): boolean { return reverseRequestLiveness.get(req)?.() ?? true; }
-
-function reverseIncomingMessage(request: ControlHttpRequest, body: Buffer, ctx: annexControl.DispatchContext): http.IncomingMessage {
-  const headers: http.IncomingHttpHeaders = {};
-  for (const name of CONTROL_REQUEST_HEADERS) {
-    const value = request.headers?.[name];
-    if (value !== undefined) headers[name] = value;
-  }
-  if (request.method !== 'GET' || body.length) headers['content-length'] = String(body.length);
-  const socket = { remoteAddress: ctx.remoteAddress, encrypted: false };
-  const req = Object.assign(new Readable({ read() { /* the body is pushed whole */ } }), {
-    method: request.method, url: request.path, headers, httpVersion: '1.1', socket, connection: socket,
-    // The control frame already contains the whole request, even after Readable auto-destroys on end.
-    complete: true, aborted: false,
-  });
-  if (body.length) req.push(body);
-  req.push(null);
-  // The requester stopped waiting (cancelled, or the connection went): the handler sees its request close, as a direct one would.
-  const onAbort = () => { req.aborted = true; req.emit('aborted'); req.destroy(); };
-  if (ctx.signal.aborted) onAbort();
-  else ctx.signal.addEventListener('abort', onAbort, { once: true });
-  reverseRequestLiveness.set(req as unknown as http.IncomingMessage, () => ctx.linkOpen() && !ctx.signal.aborted && !ctx.deadline.aborted);
-  reverseLinkLiveness.set(req as unknown as http.IncomingMessage, ctx.linkOpen);
-  return req as unknown as http.IncomingMessage;
-}
-
 /**
  * Runs a reverse request already authorized as `principal` (via reverse)
  * through the route table, exactly as a direct request from the same peer.
@@ -7845,60 +7733,6 @@ const controlInboundAuthority: annexControl.InboundAuthority = {
   stillAllowed: (fingerprint, pin) => !!tlsServer && authorizeControlLink({ fingerprint, pin, via: 'direct' }, authorizerDeps).ok,
 };
 
-/**
- * A reverse subscription served as a /ws client (#3613 P4). It has the surface
- * the server uses on a /ws socket and sits in `wss.clients`, registered as the
- * subscriber's own mTLS socket would be (its identity, the certificate the
- * control connection verified), so the snapshot, held frames, broadcasts,
- * grant filtering, member no-lock, heartbeat and revocation all apply to it
- * unchanged. It has no `message` listener: the only way in is the control
- * connection's `client` frames (P5), handed to handleWsMessage directly. Its
- * shells are its own, and on its end they detach for the same reattach grace a
- * direct socket's do (#3843), fenced as reverse.
- */
-class ReverseSubscriber extends EventEmitter {
-  readyState: number = WebSocket.OPEN;
-
-  constructor(private readonly sink: annexControl.SubscriptionSink) { super(); }
-
-  send(data: string | Buffer): void {
-    if (this.readyState !== WebSocket.OPEN) return;
-    // Refused (the subscriber lost access, the frame can't fit, or the connection went): it's over.
-    if (!this.sink.send(typeof data === 'string' ? data : data.toString())) this.finish(1000, 'subscription_ended', false);
-  }
-
-  /** Stop and resume reading this subscription's connection while its terminal input is paced (#3681). */
-  pause(): void {
-    if (this.readyState === WebSocket.OPEN) this.sink.pauseReading?.();
-  }
-
-  resume(): void {
-    this.sink.resumeReading?.();
-  }
-
-  /** The heartbeat's ping: the control connection has its own, so this one answers for it. */
-  ping(): void {
-    if (this.readyState === WebSocket.OPEN) queueMicrotask(() => this.emit('pong'));
-  }
-
-  close(code?: number, reason?: string): void {
-    this.finish(code ?? 1000, reason ?? '', true);
-  }
-
-  terminate(): void {
-    this.finish(1006, '', true);
-  }
-
-  /** `tell`: let the subscriber hear why (it didn't end on its side). */
-  finish(code: number, reason: string, tell: boolean): void {
-    if (this.readyState !== WebSocket.OPEN) return;
-    this.readyState = WebSocket.CLOSED;
-    wss?.clients.delete(this as unknown as WebSocket);
-    if (tell) this.sink.end(code === PEER_REVOKED_CLOSE_CODE ? 'authorization_revoked' : 'closed');
-    this.emit('close', code, Buffer.from(reason));
-  }
-}
-
 /** Starts serving `principal` this machine's /ws stream as a virtual client. Null if there's no stream to serve. */
 function subscribeReverse(principal: AnnexPrincipal, sink: annexControl.SubscriptionSink, snapshotVersions?: SnapshotVersions, features: readonly string[] = []): annexControl.SubscriptionHandle | null {
   const server = wss;
@@ -7908,7 +7742,7 @@ function subscribeReverse(principal: AnnexPrincipal, sink: annexControl.Subscrip
     sink.send(JSON.stringify({ type: 'snapshot:incompatible', payload: SNAPSHOT_VERSIONS }));
     return null;
   }
-  const subscriber = new ReverseSubscriber(sink);
+  const subscriber = new ReverseSubscriber(sink, () => { wss?.clients.delete(ws); });
   const ws = subscriber as unknown as WebSocket;
   // As the subscriber's own mTLS socket would be registered on upgrade: never a phone, never a locking client.
   wsAuthTypes.set(ws, 'mtls');
@@ -9936,9 +9770,6 @@ export function disconnectPeer(fingerprint: string): void {
   closePeerSockets(fingerprint, 1000, 'disconnected_by_satellite');
   networkChannel.closeFor(fingerprint, 'in');
 }
-
-/** Close code for a peer whose pairing was removed; reconnecting gets 401 peer_not_paired. */
-export const PEER_REVOKED_CLOSE_CODE = 4401;
 
 /** Ends the voice calls, shells and connections of a device no longer paired. */
 function cutOffPeer(fingerprint: string): void {
