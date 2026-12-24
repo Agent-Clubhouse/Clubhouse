@@ -5955,8 +5955,8 @@ describe('annex-client', () => {
       }
       // Requests start only in the transport module (#4406; the lint rule bans http(s).get/request here):
       // no file that asks another computer imports http or https except for types, or turns the certificate check off.
-      const askers = fs.readdirSync(__dirname).filter((f) => /^annex-(client.*|.+-client|(host|parity)-call)\.ts$/.test(f) && !/\.(test|qa)\.ts$/.test(f));
-      expect(askers).toEqual(expect.arrayContaining(['annex-client.ts', 'annex-host-call.ts', 'annex-parity-call.ts']));
+      const askers = fs.readdirSync(__dirname).filter((f) => /^annex-(client.*|.+-client|(host|parity)-call|discovery|remote-terminals|satellite-link|stream-canvases)\.ts$/.test(f) && !/\.(test|qa)\.ts$/.test(f));
+      expect(askers).toEqual(expect.arrayContaining(['annex-client.ts', 'annex-discovery.ts', 'annex-host-call.ts', 'annex-parity-call.ts']));
       for (const name of askers) {
         const text = fs.readFileSync(path.join(__dirname, name), 'utf8');
         expect(text, name).not.toMatch(/^import (?!type )[^;]*from ['"](node:)?https?['"]/m);
