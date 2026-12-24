@@ -325,7 +325,6 @@ export default tseslint.config(
       'src/main/services/framebriar/**/*.ts',
       'src/main/services/group-project-notice-ledger/**/*.ts',
       'src/main/services/helper-ownership/**/*.ts',
-      'src/main/services/mcp-installations/**/*.ts',
       'src/main/services/project-import/**/*.ts',
       'src/main/services/scribe/**/*.ts',
       'src/main/services/voice/**/*.ts',
