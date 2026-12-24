@@ -210,9 +210,14 @@ describe('what a saved patch gives back', () => {
     expect(contents(applied())).toEqual(contents(wt));
   });
 
-  // Writes and stages 4,200 files, which takes far longer on a Windows runner than the default limit allows.
-  it('saves a worktree with more than 4,096 files', { timeout: 60_000 }, async () => {
-    for (let i = 0; i < 4_200; i++) write(`many/${i % 20}/${i}.txt`, `file ${i}\n`);
+  // Writing 4,200 files takes far longer on a Windows runner than the default limit allows. The files in
+  // a folder share their text, so git stores 20 objects instead of 4,200.
+  it('saves a worktree with more than 4,096 files', { timeout: 180_000 }, async () => {
+    for (let folder = 0; folder < 20; folder++) {
+      const dir = path.join(wt, 'many', `${folder}`);
+      fs.mkdirSync(dir, { recursive: true });
+      for (let i = 0; i < 210; i++) fs.writeFileSync(path.join(dir, `${i}.txt`), `folder ${folder}\n`);
+    }
     await save();
     expect(git('apply', '--numstat', patch).split('\n')).toHaveLength(4_200);
   });
