@@ -141,10 +141,11 @@ describe('archiveOldDisposedHelpers', () => {
       await vi.advanceTimersByTimeAsync(119_000);
       expect(ids(A)).toEqual(['a']);
       await vi.advanceTimersByTimeAsync(1_000);
-      await vi.waitFor(() => expect(ids(A)).toEqual([]));
+      // A pass ends with the chats: one still running would reach into the next test.
+      await vi.waitFor(() => expect([ids(A), W.retained.length]).toEqual([[], 1]));
       add();
       await vi.advanceTimersByTimeAsync(24 * 60 * 60_000);
-      await vi.waitFor(() => expect(ids(A)).toEqual([]));
+      await vi.waitFor(() => expect([ids(A), W.retained.length]).toEqual([[], 2]));
       stop();
       add();
       await vi.advanceTimersByTimeAsync(3 * 24 * 60 * 60_000);
