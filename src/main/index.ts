@@ -6,7 +6,6 @@ import * as path from 'path';
 import * as fs from 'fs';
 import { app, BrowserWindow, ipcMain, powerMonitor, session, net, protocol } from 'electron';
 import { cleanupTranscriptStaging } from './services/agent-runtime/chat-transcript';
-import { sweepHandoffQuarantines } from './services/handoff-quarantine';
 import { scheduleChatMediaPrune } from './services/agent-runtime/chat-media-retention';
 import { scheduleOrphanTranscriptSweep } from './services/agent-runtime/chat-transcript-orphans';
 import { registerAllHandlers } from './ipc';
@@ -24,7 +23,6 @@ import { removeCompanionState } from './services/companion-state-cleanup';
 import { startMainStallMonitor } from './services/main-stall-monitor';
 import { installProcessErrorHandlers } from './process-error-handlers';
 import { startPeriodicChecks as startUpdateChecks, stopPeriodicChecks as stopUpdateChecks, applyUpdateOnQuit, shouldAutoCheckOnStartup } from './services/auto-update-service';
-import { startPeriodicPluginUpdateChecks, stopPeriodicPluginUpdateChecks } from './services/plugin-update-service';
 import * as annexServer from './services/annex-server';
 import { startDevicePresence, stopDevicePresence } from './services/annex-device-presence';
 import { bridgeServer as mcpBridgeServer } from './services/clubhouse-mcp';
@@ -274,7 +272,9 @@ function logCode(namespace: string, message: string, level: LogLevel = 'warn'): 
 
 app.on('ready', async () => {
   void cleanupTranscriptStaging();
-  void sweepHandoffQuarantines();
+  void import(/* webpackChunkName: "handoff" */ './services/handoff-quarantine')
+    .then(({ sweepHandoffQuarantines }) => sweepHandoffQuarantines())
+    .catch(logCode('core:handoff', 'Handoff quarantine sweep did not start'));
   // Crash-orphaned terminal file drops are reclaimed here, not only when Annex starts (#4107).
   annexServer.reclaimTerminalDropStorage();
   // Chat media is capped across agents (#2828); check once a few minutes after startup.
@@ -469,7 +469,7 @@ app.on('ready', async () => {
     await import('./services/disposed-helper-cleanup').then(({ startDisposedHelperCleanup }) => { startDisposedHelperCleanup(); })
       .catch(logCode('core:agent-config', 'The disposed helper cleanup did not start'));
     // Actions (#2918) subscribe before "Clubhouse started" goes out.
-    await import('./services/actions').then(async ({ startActions, observeActions }) => {
+    await import(/* webpackChunkName: "actions" */ './services/actions').then(async ({ startActions, observeActions }) => {
       // Telemetry listens first, so the "Clubhouse started" triggers are counted. It never changes a run.
       installActionsTelemetry(observeActions);
       await startActions();
@@ -491,7 +491,7 @@ app.on('ready', async () => {
       if (!startupLifetime.signal.aborted) stopFirst.push(startDurableAgentAutoFailover());
     }).catch(logCode('core:agent', 'The durable-agent Auto failover monitor did not start'));
     // Scribes (#4748) are woken by Actions, so they start after them.
-    await import('./services/scribe/scribe-service').then(({ startScribes }) => {
+    await import(/* webpackChunkName: "scribe" */ './services/scribe/scribe-service').then(({ startScribes }) => {
       if (!startupLifetime.signal.aborted) stopFirst.push(startScribes());
     }).catch(logCode('core:scribe', 'The Scribes did not start'));
     startDevicePresence();
@@ -517,7 +517,13 @@ app.on('ready', async () => {
   }
 
   // Start periodic plugin update checks
-  startPeriodicPluginUpdateChecks();
+  void import(/* webpackChunkName: "marketplace" */ './services/plugin-update-service')
+    .then(({ startPeriodicPluginUpdateChecks, stopPeriodicPluginUpdateChecks }) => {
+      if (startupLifetime.signal.aborted) return;
+      stopFirst.push(stopPeriodicPluginUpdateChecks);
+      startPeriodicPluginUpdateChecks();
+    })
+    .catch(logCode('core:plugins', 'Plugin update checks did not start'));
 
   // Plugin companion agents were removed in Clubhouse 1.0: delete their workspaces.
   void removeCompanionState(app.getPath('home'));
@@ -584,7 +590,6 @@ setShutdownBegin(() => {
   for (const stop of stopFirst.splice(0)) stop();
   stopDevicePresence();
   stopUpdateChecks();
-  stopPeriodicPluginUpdateChecks();
 
   // Flush any pending throttled IPC broadcasts before tearing down
   flushPendingBroadcasts();

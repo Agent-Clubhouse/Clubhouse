@@ -23,8 +23,6 @@ import { captureFederationControllerReplicaCurrent, federationControllerCapabili
 import * as groupProjectNetwork from './group-project-network';
 import type { GroupWriteAuthority } from './group-project-write-authority';
 import { artifactFailure } from './handoff-artifact-errors';
-import { artifactHost, artifactPeerOwner } from './handoff-artifact-host';
-import { receiveNetworkHandoff, receiveHandoffTransfer } from './handoff-host';
 import { linkedProjectStateCapabilities, receiveLinkedProjectState } from './linked-project-state-network';
 import { logFailure } from './log-failure';
 import { appLog } from './log-service';
@@ -292,6 +290,8 @@ export function createNetworkRoutes(deps: NetworkRouteDeps) {
     if (body === undefined) return;
     if (!currentRequest && !stillCalling(ctx, machine)) return;
     try {
+      const { receiveNetworkHandoff } = await import(/* webpackChunkName: "handoff" */ './handoff-host');
+      if (!currentRequest && !stillCalling(ctx, machine)) return;
       const record = await receiveNetworkHandoff(machine, body, ...(currentRequest ? [currentRequest] as const : []));
       if (currentRequest || stillCalling(ctx, machine)) sendJson(ctx.res, 200, record);
     } catch { // telemetry-exempt: never return peer content, task text or storage diagnostics
@@ -361,6 +361,8 @@ export function createNetworkRoutes(deps: NetworkRouteDeps) {
       const beforeRead = () => {
         if (ctx.principal?.via === 'reverse' && !deps.requestLive(ctx.req) || !deps.controls(ctx.principal) || agentCallPeer(ctx) !== machine) throw tagHandoffTransferError(new Error('authorization_revoked'), 'peer_or_link');
       };
+      const { receiveHandoffTransfer } = await import(/* webpackChunkName: "handoff" */ './handoff-host');
+      if (!stillCalling(ctx, machine)) return;
       const reply = await receiveHandoffTransfer(machine, body, beforeRead);
       if (stillCalling(ctx, machine)) sendJson(ctx.res, 200, reply);
     } catch (error) {
@@ -372,6 +374,8 @@ export function createNetworkRoutes(deps: NetworkRouteDeps) {
 
   /** Human file offers have separate storage/DTOs and never enter agent/code-handoff admission. */
   async function handleNetworkArtifactRoute(ctx: AnnexRouteContext, transfer: boolean): Promise<void> {
+    if (privateRequestRefused(ctx)) return;
+    const { artifactHost, artifactPeerOwner } = await import(/* webpackChunkName: "handoff" */ './handoff-artifact-host');
     if (privateRequestRefused(ctx)) return;
     const machine = agentCallPeer(ctx);
     const owner = machine && artifactPeerOwner(deps.findPeer(machine));

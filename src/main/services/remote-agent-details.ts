@@ -6,7 +6,6 @@ import { createHash } from 'crypto';
 import { readSelectedManagedPartsPage } from './selected-managed-parts-page';
 import { REMOTE_MANAGED_INVENTORY_SOURCES } from '../../shared/remote-inventory-page';
 import { REMOTE_ACTION_PAGE_SOURCE } from '../../shared/remote-action-page';
-import { readSelectedActionDetailsPageForAgent, peekActionProjectName } from './actions';
 import { actionDetailsNames } from './actions/details-names';
 import { readSelectedHelperPage } from './selected-helper-page';
 import { isRemoteDetailsQuery, type RemoteDetailsQuery } from '../../shared/remote-details-query';
@@ -100,10 +99,13 @@ export async function readRemoteAgentDetails(agentId: string, authorized: () => 
       const board = query.card === 'canvases' && query.source === REMOTE_CANVAS_BOARD_SOURCE;
       if (board ? !boardSourceAdmitted(result.inventorySources) : !(result.inventorySources as string[]).includes(query.source)) return { status: 400, body: { error: 'unsupported_inventory_page' } };
       const receipts: Array<{ current(): boolean }> = [];
-      result.inventoryPage = query.card === 'actions' ? await readSelectedActionDetailsPageForAgent(agentId, project.id, dispatcher, {
-        offset: query.offset ?? 0, selection: query.selection, authorized, target: targetWitness, receipts,
-        names: () => actionDetailsNames(peekActionProjectName, { agentId, projectId: project.id, agentName: agent.name, projectName: project.displayName || project.name }).names,
-      }) : query.card === 'canvases' ? (query.source === REMOTE_CANVAS_BOARD_SOURCE ? await readSelectedCanvasBoardPage(target, query, { authorized, target: targetWitness, receipts })
+      result.inventoryPage = query.card === 'actions' ? await (async () => {
+        const { readSelectedActionDetailsPageForAgent, peekActionProjectName } = await import(/* webpackChunkName: "actions" */ './actions');
+        return readSelectedActionDetailsPageForAgent(agentId, project.id, dispatcher, {
+          offset: query.offset ?? 0, selection: query.selection, authorized, target: targetWitness, receipts,
+          names: () => actionDetailsNames(peekActionProjectName, { agentId, projectId: project.id, agentName: agent.name, projectName: project.displayName || project.name }).names,
+        });
+      })() : query.card === 'canvases' ? (query.source === REMOTE_CANVAS_BOARD_SOURCE ? await readSelectedCanvasBoardPage(target, query, { authorized, target: targetWitness, receipts })
         : await readSelectedCanvasMembershipPage(target, query, { authorized, target: targetWitness, receipts })) : await readSelectedManagedPartsPage(target, query, { authorized, target: targetWitness, receipts });
       if (!authorized()) return refused();
       if (!targetWitness.current()) return { status: 409, body: { error: 'agent_inventory_changed' } };

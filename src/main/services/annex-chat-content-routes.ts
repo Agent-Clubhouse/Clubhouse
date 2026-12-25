@@ -30,7 +30,6 @@ import * as annexSettings from './annex-settings';
 import { ArtifactPreviewNotReadyError } from './artifact-preview-content';
 import { isGraduatedFeatureOn } from './experimental-settings';
 import { artifactFailure } from './handoff-artifact-errors';
-import { artifactHost } from './handoff-artifact-host';
 import { appLog } from './log-service';
 import { phoneChatEvent } from './mobile-dispatcher';
 import { knownQuickAgents } from './quick-agent-events';
@@ -190,6 +189,8 @@ export function createChatContentRoutes(deps: ChatContentRouteDeps) {
         try { id = decodeURIComponent(match[1]); } catch { /* telemetry-exempt: caller strings never enter errors. */ }
         if (!isArtifactId(id)) { sendPrivateJson(ctx.res, 400, { error: 'invalid_query' }, current); return; }
       }
+      const { artifactHost } = await import(/* webpackChunkName: "handoff" */ './handoff-artifact-host');
+      current();
       const host = artifactHost();
       if (content) {
         contentCurrent = combinePrivateReadAssertions(current, host.previewPublicationCurrent(id!, current, false));
