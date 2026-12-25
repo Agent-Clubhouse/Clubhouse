@@ -93,8 +93,8 @@ async function openDispatcherCard(w: Page): Promise<void> {
     if (await fold.isVisible().catch(() => false)) await fold.click();
   }
   await agent.click();
-  const details = w.locator('[data-testid="agent-details"]');
-  if (!(await details.isVisible().catch(() => false))) await w.locator('[data-testid="agent-details-toggle"]').first().click();
+  const toggle = w.locator('[data-testid="agent-details-toggle"]').first();
+  if ((await toggle.getAttribute('aria-pressed')) !== 'true') await toggle.click();
   const head = w.locator('[data-testid="details-card-dispatcher-toggle"]');
   await expect(head).toBeVisible({ timeout: 10_000 });
   if ((await head.getAttribute('aria-expanded')) !== 'true') await head.click();

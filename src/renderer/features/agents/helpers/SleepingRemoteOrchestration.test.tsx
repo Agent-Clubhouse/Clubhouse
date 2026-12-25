@@ -1,10 +1,10 @@
 import { act, cleanup, render, screen, waitFor } from '@testing-library/react';
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest';
 import type { Agent } from '../../../../shared/types';
 import type { RemoteAgentDetails } from '../../../../shared/remote-agent-details';
 import { REMOTE_DETAILS_CARD_IDS } from '../../../../shared/remote-agent-details';
 import { SleepingAgent } from '../SleepingAgent';
-import { RemoteAgentDetailsView } from '../details/RemoteAgentDetailsView';
+import { RemoteAgentDetailsView } from '../details/LazyAgentDetails';
 import { useAgentDetailsStore } from '../details/detailsStore';
 import { useAnnexClientStore } from '../../../stores/annexClientStore';
 import { useProjectStore } from '../../../stores/projectStore';
@@ -21,6 +21,7 @@ const fixture = (): RemoteAgentDetails => ({ version: 1, agentId: 'a1', readOnly
     rows: [{ key: 'helper', name: 'Host helper', projectName: 'Host project', status: 'not-running', statusSource: 'unknown', branch: 'work', failure: 'unknown', disposedAt: null, work: { state: 'recorded', text: '2 uncommitted' } }],
     pending: [{ key: 'request', name: 'Pending helper', task: 'Read-only pending task', warning: null, createdAt: '2026-11-20T00:00:00Z', expiresAt: '2027-01-01T00:00:00Z' }], notes: [] } });
 function satellite(state = 'connected', snapshot = {}) { useAnnexClientStore.setState({ satellites: [{ id: 'sat', alias: 'Host', state, snapshot }] as never }); }
+beforeAll(() => RemoteAgentDetailsView.preload());
 beforeEach(() => {
   useAgentDetailsStore.setState({ open: false, focus: null }); useProjectStore.setState({ projects: [], activeProjectId: null }); useAgentStore.setState({ agents: { [agent.id]: agent }, agentIcons: {} });
   satellite(); read.mockReset().mockResolvedValue({ status: 'ok', value: fixture() }); transcript.mockReset().mockResolvedValue({ events: [], readOnly: true });

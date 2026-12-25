@@ -1,7 +1,8 @@
 import { useToastStore } from '../../stores/toastStore';
 import { useAnnexClientStore } from '../../stores/annexClientStore';
 import { cleanup, render, screen, fireEvent, waitFor, within, act } from '@testing-library/react';
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, vi, beforeAll, beforeEach, afterEach } from 'vitest';
+import { AgentDetails, RemoteAgentDetailsView } from './details/LazyAgentDetails';
 import { isRemoteAgentId, parseNamespacedId } from '../../stores/remoteProjectStore';
 import { SleepingAgent } from './SleepingAgent';
 import { useAgentStore } from '../../stores/agentStore';
@@ -13,6 +14,8 @@ import { useDispatcherStore } from '../dispatcher/dispatcherStore';
 import { rendererLog } from '../../plugins/renderer-logger';
 import { useAgentSettingsPages } from './agentSettingsPages';
 import { useChatDraftStore } from './chat/useChatSession';
+
+beforeAll(() => Promise.all([AgentDetails.preload(), RemoteAgentDetailsView.preload()]));
 
 vi.mock('../../plugins/renderer-logger', async (orig) => {
   const actual = await orig<typeof import('../../plugins/renderer-logger')>();

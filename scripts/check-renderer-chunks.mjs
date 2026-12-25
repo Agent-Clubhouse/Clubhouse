@@ -40,6 +40,8 @@ const features = {
   'Built-in canvas plugin': /\/plugins\/builtin\/canvas\/main\.ts$/,
   'Built-in group-project plugin': /\/plugins\/builtin\/group-project\/main\.ts$/,
   'Built-in sticky-note plugin': /\/plugins\/builtin\/sticky-note\/main\.ts$/,
+  'Agent details': /\/features\/agents\/details\/(?:AgentDetails|RemoteAgentDetailsView)\.tsx$/,
+  'Changes review': /\/features\/agents\/review\/ChangesReview\.tsx$/,
 };
 const lazy = [];
 async function walk(dir) {

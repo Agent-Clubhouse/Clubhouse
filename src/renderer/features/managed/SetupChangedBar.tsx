@@ -12,7 +12,7 @@ import type { Agent } from '../../../shared/types';
 import type { ManagedAgentStatus } from '../../../shared/managed-agents-types';
 import { Button } from '../../components/Button';
 import { isRemoteProjectId } from '../../stores/remoteProjectStore';
-import { useProjectPath } from '../agents/details/AgentDetails';
+import { useProjectPath } from '../agents/details/agentDetailsHelpers';
 import { openAgentSettingsOn } from '../agents/agentSettingsPages';
 import { XIcon } from '../agents/chat/icons';
 import { useManagedStatus } from './managedApi';

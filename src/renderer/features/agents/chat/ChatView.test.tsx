@@ -1,5 +1,7 @@
 import { typePrompt, promptSource } from './prompt-editor.testing';
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, vi, beforeAll, beforeEach, afterEach } from 'vitest';
+import { AgentDetails } from '../details/LazyAgentDetails';
+import { ChangesReview } from '../review/LazyChangesReview';
 import { act, fireEvent, render, renderHook, screen, waitFor, within, cleanup } from '@testing-library/react';
 import type { Agent } from '../../../../shared/types';
 import type { ChatEvent } from '../../../../shared/chat';
@@ -15,6 +17,8 @@ import { useDispatcherStore } from '../../dispatcher/dispatcherStore';
 import { useGrantRequestStore } from '../../../stores/grantRequestStore';
 import type { GrantRequest } from '../../../../shared/grant-requests';
 import { GrantRequestDialog } from '../GrantRequestDialog';
+
+beforeAll(() => Promise.all([AgentDetails.preload(), ChangesReview.preload()]));
 
 const agent: Agent = {
   id: FIXTURE_AGENT_ID,

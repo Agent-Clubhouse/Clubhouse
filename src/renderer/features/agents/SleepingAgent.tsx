@@ -1,7 +1,7 @@
 import { isAgentRuntimeInfo } from '../../../shared/agent-runtime-switch';
 import { useAnnexClientStore } from '../../stores/annexClientStore';
 import { useRemoteComputerName } from './useRemoteComputerName';
-import { RemoteAgentDetailsView } from './details/RemoteAgentDetailsView';
+import { AgentDetails, RemoteAgentDetailsView } from './details/LazyAgentDetails';
 import { CardNote } from './details/DetailsCard';
 import { DISPATCHER_PROJECT_ID } from '../../../shared/dispatcher-types';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
@@ -29,7 +29,6 @@ import { useLastSession, type LastSessionInfo } from './states/useLastSession';
 import { describeSleep, formatAgo, formatShortDuration, formatUsd, plural, relativeTo } from './states/format';
 import { HelperHeader } from './helpers/HelperHeader';
 import { SleepingOrchestration } from './helpers/OrchestrationCards';
-import { AgentDetails } from './details/AgentDetails';
 import { DetailsToggle } from './details/DetailsToggle';
 import { useAgentDetailsStore } from './details/detailsStore';
 import { useNarrow } from './pane/useNarrow';

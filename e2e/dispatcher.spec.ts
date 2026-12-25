@@ -186,8 +186,8 @@ async function openOrchestrateCard(w: Page): Promise<void> {
 /** Show Agent details for the orchestrator and expand its Dispatcher card (#3049). */
 async function openDispatcherCard(w: Page): Promise<void> {
   await openOrchestrateCard(w);
-  const details = w.locator('[data-testid="agent-details"]');
-  if (!(await details.isVisible().catch(() => false))) await w.locator('[data-testid="agent-details-toggle"]').first().click();
+  const toggle = w.locator('[data-testid="agent-details-toggle"]').first();
+  if ((await toggle.getAttribute('aria-pressed')) !== 'true') await toggle.click();
   const head = w.locator('[data-testid="details-card-dispatcher-toggle"]');
   await expect(head).toBeVisible({ timeout: 10_000 });
   if ((await head.getAttribute('aria-expanded')) !== 'true') await head.click();
@@ -219,8 +219,9 @@ test('a saved experimental false: no row or Connect switch, and its page says it
   await addProject(electronApp, w, projectDir);
   await openOrchestrateCard(w);
   const details = w.locator('[data-testid="agent-details"]');
-  if (!(await details.isVisible().catch(() => false))) await w.locator('[data-testid="agent-details-toggle"]').first().click();
-  await expect(details.locator('[data-testid="details-card-orchestrate"]')).toBeVisible();
+  const toggle = w.locator('[data-testid="agent-details-toggle"]').first();
+  if ((await toggle.getAttribute('aria-pressed')) !== 'true') await toggle.click();
+  await expect(details.locator('[data-testid="details-card-orchestrate"]')).toBeVisible({ timeout: 10_000 });
   await expect(details.getByTestId('details-card-actions')).toBeVisible();
   await expect(w.locator('[data-testid="details-card-dispatcher"]')).toHaveCount(0);
   await expect(row(w)).toHaveCount(0);

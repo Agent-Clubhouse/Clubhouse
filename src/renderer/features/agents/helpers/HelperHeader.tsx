@@ -10,7 +10,7 @@
 import type { Agent } from '../../../../shared/types';
 import { describeRouting } from '../../../../shared/helper-routing';
 import { useAgentStore } from '../../../stores/agentStore';
-import { useProjectPath } from '../details/AgentDetails';
+import { useProjectPath } from '../details/agentDetailsHelpers';
 import { AgentAvatar } from '../AgentAvatar';
 import { openAgent, useHelperLink } from './orchestration-hooks';
 import { useParentProjectName } from './cross-project';

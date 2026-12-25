@@ -3,7 +3,8 @@
  * 100 agent_message_chunk events leave the header, composer and details
  * panel as they were.
  */
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, vi, beforeAll, beforeEach, afterEach } from 'vitest';
+import { AgentDetails } from '../details/LazyAgentDetails';
 import { act, render, screen, waitFor } from '@testing-library/react';
 import type { Agent } from '../../../../shared/types';
 import type { ChatEvent } from '../../../../shared/chat';
@@ -36,6 +37,8 @@ vi.mock('../pane/useNarrow', async (importOriginal) => ({
 const agent: Agent = { id: FIXTURE_AGENT_ID, projectId: 'proj-1', name: 'gallant-swift', kind: 'durable', status: 'running', color: 'emerald' };
 
 const readTranscript = window.clubhouse.chat.readTranscript;
+
+beforeAll(() => AgentDetails.preload());
 
 beforeEach(() => {
   useChatStore.setState({ agents: {}, loading: {}, loaded: {}, partial: {}, live: {}, remoteReadReceipts: {} });
