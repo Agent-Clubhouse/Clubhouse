@@ -304,7 +304,7 @@ describe('a private file per agent', () => {
       const target = String(p);
       if (target.endsWith('.tmp') && !swappedTmp) {
         swappedTmp = target;
-        fs.unlinkSync(target);
+        fs.renameSync(target, `${target}.moved`);
         fs.writeFileSync(target, 'attacker-payload');
       }
       return realLstat(p, opts);
@@ -312,6 +312,7 @@ describe('a private file per agent', () => {
     await expect(file.write('agent-1', 'updated')).rejects.toThrow('changed during the check');
     expect(fs.readFileSync(at(), 'utf8')).toBe('original');
     if (swappedTmp && fs.existsSync(swappedTmp)) fs.unlinkSync(swappedTmp);
+    if (swappedTmp && fs.existsSync(`${swappedTmp}.moved`)) fs.unlinkSync(`${swappedTmp}.moved`);
   });
 
   it('refuses unexpected temp file descriptors and closes handles on mid-write failure', async () => {

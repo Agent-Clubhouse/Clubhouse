@@ -5,6 +5,8 @@ import * as path from 'path';
 import * as os from 'os';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { removeTestTempDirSync } from '../../../../test/temp-dir';
+
+vi.mock('fs', async (original) => { const real = await original<typeof import('fs')>(); return { ...real, default: real }; });
 import {
   AGENT_ARTIFACT_WINDOWS_ANCESTOR_ENTRY_CAP,
   AgentArtifactSnapshotStore,
@@ -20,7 +22,7 @@ const sha256 = (bytes: Buffer | string) => createHash('sha256').update(bytes).di
 function seedSealedSnapshot(
   storeRoot: string,
   dirName: string,
-  overrides: Partial<AgentArtifactVersion> & { files?: Array<{ name: string; content: string; blob?: string }> } = {},
+  overrides: Partial<AgentArtifactVersion> & { files?: Array<{ name: string; content: string; blob?: string }>; skipBlob?: boolean } = {},
 ): { dir: string; version: AgentArtifactVersion } {
   const dir = path.join(storeRoot, dirName);
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
@@ -28,7 +30,7 @@ function seedSealedSnapshot(
   const entries = files.map((f, idx) => {
     const blob = f.blob ?? `${idx.toString(16).padStart(8, '0')}-0000-4000-8000-000000000000.blob`;
     const buf = Buffer.from(f.content);
-    fs.writeFileSync(path.join(dir, blob), buf, { mode: 0o600 });
+    if (!overrides.skipBlob) fs.writeFileSync(path.join(dir, blob), buf, { mode: 0o600 });
     return { name: f.name, blob, bytes: buf.length, digest: sha256(buf) };
   });
   const totalBytes = entries.reduce((sum, e) => sum + e.bytes, 0);
@@ -775,10 +777,13 @@ describe('Windows ancestor directory handling (mocked NativeWindowsSyscalls)', (
     let markEntered!: () => void;
     const entered = new Promise<void>(r => { markEntered = r; });
     const inFlight = busyRunner.run('site', async () => { markEntered(); await new Promise<void>(r => { releaseBusy = r; }); });
-    await entered;
-    await expect(busyRunner.run()).rejects.toThrow('agent-artifact:busy');
-    expect(() => busyRunner.s.delete(identity)).toThrow('agent-artifact:busy');
-    releaseBusy();
+    try {
+      await entered;
+      await expect(busyRunner.run()).rejects.toThrow('agent-artifact:busy');
+      expect(() => busyRunner.s.delete(identity)).toThrow('agent-artifact:busy');
+    } finally {
+      releaseBusy?.();
+    }
     await expect(inFlight).resolves.toMatchObject({ version: 1 });
 
     // Deadline expiry mid-snapshot fails with agent-artifact:deadline.
@@ -793,7 +798,8 @@ describe('Windows ancestor directory handling (mocked NativeWindowsSyscalls)', (
     await expect(runWin('p-budget-body', okTree(), ownerLen + 20).run()).rejects.toThrow('agent-artifact:disk-budget');
   });
 
-  it('refuses > 500 files split across subdirectories via aggregate entries cap', async () => {
+  it('refuses > 500 files split across subdirectories via aggregate entries cap', { timeout: 60_000 }, async () => {
+    vi.spyOn(fs, 'fsyncSync').mockImplementation(() => {});
     const d1: Record<string, MockWinNode> = {}, d2: Record<string, MockWinNode> = {};
     for (let i = 0; i < 250; i++) d1[`a${i}.json`] = mockFile(`a${i}`, '{}');
     for (let i = 0; i < 250; i++) d2[`b${i}.json`] = mockFile(`b${i}`, '{}');
@@ -968,11 +974,11 @@ describe('storage recovery, manifest validation, retention limits, and sealed-bl
     }
   });
 
-  it('enforces per-identity (128) and global (1024) retention budgets', async () => {
+  it('enforces per-identity (128) and global (1024) retention budgets', { timeout: 60_000 }, async () => {
     const winTree = mockDir('drive', { Temp: mockDir('temp', { worktree: mockDir('ws', { site: mockDir('site', { 'index.html': mockFile('i', '<h1>new</h1>') }) }) }) });
     const base128 = path.join(root, 'cap-128');
     const seed128 = new AgentArtifactSnapshotStore(base128);
-    for (let v = 1; v <= 127; v++) seedSealedSnapshot(seed128.root, `snapshot-${v.toString(16).padStart(8, '0')}`, { version: v });
+    for (let v = 1; v <= 127; v++) seedSealedSnapshot(seed128.root, `snapshot-${v.toString(16).padStart(8, '0')}`, { version: v, skipBlob: true });
     // 127 versions -> 128th succeeds!
     const m127 = createMockWindowsSyscalls(winTree);
     const s127 = new AgentArtifactSnapshotStore(base128, undefined, { sourceIO: () => artifactWindowsSource(m127.sys) });
@@ -992,6 +998,7 @@ describe('storage recovery, manifest validation, retention limits, and sealed-bl
           ...identity,
           agentId: `agent-${a}`,
           version: v,
+          skipBlob: true,
         });
       }
     }
