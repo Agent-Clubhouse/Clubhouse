@@ -15,7 +15,7 @@ vi.mock('fs', async original => {
 });
 vi.mock('fs/promises', async (importActual) => {
   const actual = await importActual<typeof import('fs/promises')>();
-  return { ...actual, rename: vi.fn(actual.rename), readFile: vi.fn(actual.readFile), open: vi.fn(actual.open), stat: vi.fn(actual.stat), writeFile: vi.fn(actual.writeFile) };
+  return { ...actual, rename: vi.fn(actual.rename), readFile: vi.fn(actual.readFile), open: vi.fn(actual.open), stat: vi.fn(actual.stat), writeFile: vi.fn(actual.writeFile), appendFile: vi.fn(actual.appendFile) };
 });
 
 import { appendChatEvent, chatTranscriptHead, flushAllTranscripts, readChatTranscript, transcriptPath, listChatSessions, resetTranscriptCache, flushTranscript, transcriptExists, cleanupTranscriptStaging } from './chat-transcript';
@@ -650,22 +650,97 @@ describe('transcript hardening (#2198)', () => {
     expect(indexOnDisk().sessions).toEqual([expect.objectContaining({ sessionId: 's1', lastSeq: 2 })]);
   });
 
+  const delta = (seq: number, sessionId = 's1', text = 'chunk'): ChatEvent => ({
+    v: CHAT_CONTRACT_VERSION,
+    agentId: 'agent-1',
+    sessionId,
+    seq,
+    ts: seq,
+    type: 'agent_message_chunk',
+    data: { text },
+  });
+
   it('buffers streaming delta appends and flushes immediately before reads and structural events', async () => {
     await appendChatEvent(start(1, 's1', 1));
-    await appendChatEvent(ev(2, 's1'));
-    await appendChatEvent(ev(3, 's1'));
-    await appendChatEvent(ev(4, 's1'));
+    await appendChatEvent(delta(2, 's1'));
+    await appendChatEvent(delta(3, 's1'));
+    await appendChatEvent(delta(4, 's1'));
 
     // Reading drains buffered deltas transparently so readers never observe stale disk state.
     const read = await readChatTranscript('agent-1', { sessionId: 's1' });
     expect(read.map((e) => e.seq)).toEqual([1, 2, 3, 4]);
 
     // A structural event flushes preceding deltas before writing itself.
-    await appendChatEvent(ev(5, 's1'));
+    await appendChatEvent(delta(5, 's1'));
     await appendChatEvent({ ...ev(6, 's1'), turnId: 't1', type: 'turn_ended', data: { stopReason: 'end_turn' } });
     const raw = fs.readFileSync(transcriptPath('agent-1', 's1'), 'utf-8').trim().split('\n');
     expect(raw).toHaveLength(6);
     expect(JSON.parse(raw[4]).seq).toBe(5);
     expect(JSON.parse(raw[5]).type).toBe('turn_ended');
+  });
+
+  it('flushes buffered deltas after the 50ms delay timer', async () => {
+    await appendChatEvent(start(1, 's1', 1));
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    await appendChatEvent(delta(2, 's1'));
+    await appendChatEvent(delta(3, 's1'));
+    // Still buffered in memory before 50ms elapses.
+    expect(fs.readFileSync(transcriptPath('agent-1', 's1'), 'utf-8').trim().split('\n')).toHaveLength(1);
+    vi.advanceTimersByTime(50);
+    await vi.waitFor(() => {
+      const lines = fs.readFileSync(transcriptPath('agent-1', 's1'), 'utf-8').trim().split('\n');
+      expect(lines).toHaveLength(3);
+    });
+  });
+
+  it('flushes buffered deltas immediately once the 64 KiB threshold is reached', async () => {
+    await appendChatEvent(start(1, 's1', 1));
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    await appendChatEvent(delta(2, 's1', 'x'.repeat(70 * 1024)));
+    const lines = fs.readFileSync(transcriptPath('agent-1', 's1'), 'utf-8').trim().split('\n');
+    expect(lines).toHaveLength(2);
+    expect(JSON.parse(lines[1]).seq).toBe(2);
+  });
+
+  it('flushes prior session deltas when switching sessions', async () => {
+    await appendChatEvent(start(1, 's1', 1));
+    await appendChatEvent(delta(2, 's1'));
+    // Delta for s2 flushes s1's buffered delta before buffering s2.
+    await appendChatEvent(delta(1, 's2'));
+    const s1Lines = fs.readFileSync(transcriptPath('agent-1', 's1'), 'utf-8').trim().split('\n');
+    expect(s1Lines.map((l) => JSON.parse(l).seq)).toEqual([1, 2]);
+    await flushAllTranscripts();
+    const s2Lines = fs.readFileSync(transcriptPath('agent-1', 's2'), 'utf-8').trim().split('\n');
+    expect(s2Lines.map((l) => JSON.parse(l).seq)).toEqual([1]);
+  });
+
+  it('drops buffered deltas on crash reset and preserves them after flush', async () => {
+    await appendChatEvent(start(1, 's1', 1));
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    await appendChatEvent(delta(2, 's1'));
+    resetTranscriptCache({ crash: true });
+    expect((await readChatTranscript('agent-1', { sessionId: 's1' })).map((e) => e.seq)).toEqual([1]);
+
+    await appendChatEvent(delta(2, 's1'));
+    await flushTranscript('agent-1');
+    resetTranscriptCache();
+    expect((await readChatTranscript('agent-1', { sessionId: 's1' })).map((e) => e.seq)).toEqual([1, 2]);
+  });
+
+  it('discards cached state without poisoning index.json or rejecting flushAllTranscripts when delta append fails', async () => {
+    await appendChatEvent(start(1, 's1', 1));
+    await flushAllTranscripts();
+    const savedBefore = indexOnDisk();
+
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    await appendChatEvent(delta(2, 's1'));
+    // Fail the batched appendFile write during flushAllTranscripts.
+    vi.mocked(fsp.appendFile).mockRejectedValueOnce(Object.assign(new Error('ENOSPC'), { code: 'ENOSPC' }));
+    await expect(flushAllTranscripts()).resolves.toBeUndefined();
+
+    // Index on disk must NOT have been poisoned with seq 2.
+    expect(indexOnDisk()).toEqual(savedBefore);
+    // Next load repairs cleanly from disk (still seq 1).
+    expect(await lastSeqFor('agent-1', 's1')).toBe(1);
   });
 });

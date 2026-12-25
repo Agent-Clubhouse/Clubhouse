@@ -153,13 +153,13 @@ let recentlyViewed: string[] = [];
 /** Live events each recently viewed agent got since a view last held it. */
 const unviewedEvents = new Map<string, number>();
 
-/** Counts a live event for an agent no view holds; after KEPT_UNVIEWED_EVENTS it's no longer recently viewed. */
-function noteUnviewedEvent(agentId: string): void {
+/** Counts live events for an agent no view holds; after KEPT_UNVIEWED_EVENTS it's no longer recently viewed. */
+function noteUnviewedEvent(agentId: string, delta = 1): void {
   if (itemHolders.has(agentId) || !recentlyViewed.includes(agentId)) {
     unviewedEvents.delete(agentId);
     return;
   }
-  const count = (unviewedEvents.get(agentId) ?? 0) + 1;
+  const count = (unviewedEvents.get(agentId) ?? 0) + delta;
   if (count <= KEPT_UNVIEWED_EVENTS) {
     unviewedEvents.set(agentId, count);
     return;
@@ -448,7 +448,7 @@ export const useChatStore = create<ChatStoreState>((set, get) => {
           buffer.push(...group);
           continue;
         }
-        noteUnviewedEvent(agentId);
+        noteUnviewedEvent(agentId, group.length);
         const prev = get().agents[agentId];
         let next = group.length === 1
           ? reduceChatEvent(prev, group[0])

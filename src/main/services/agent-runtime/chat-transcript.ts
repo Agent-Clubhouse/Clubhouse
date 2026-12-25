@@ -125,7 +125,8 @@ export async function flushTranscript(agentId: string): Promise<void> {
   await serialized(dir, async () => {
     const current = states.get(dir);
     if (current?.pendingWrites) await flushPendingWrites(current);
-    if (current) await saveDirtyIndex(current);
+    const latest = states.get(dir);
+    if (latest) await saveDirtyIndex(latest);
   });
 }
 function parseEvent(line: string): ChatEvent | undefined {
@@ -346,7 +347,14 @@ async function flushPendingWrites(state: AgentState): Promise<void> {
   state.pendingWrites = undefined;
   if (!pending.chunks.length) return;
   const dir = sessionDir(state.agentId);
-  const size = await appendLines(pending.file, pending.chunks.join(''), state.sizes);
+  let size: number | undefined;
+  try {
+    size = await appendLines(pending.file, pending.chunks.join(''), state.sizes);
+  } catch (error) {
+    // Discard cached state so advanced in-memory lastSeq cannot be persisted to index.json without the failed chunk bytes on disk.
+    discardState(dir);
+    throw error;
+  }
   const entry = state.index.sessions.find((s) => s.sessionId === pending.sessionId);
   if (!entry) return;
   try {
@@ -473,36 +481,43 @@ export function appendChatEvent(event: ChatEvent): Promise<void> {
       const file = transcriptPath(event.agentId, event.sessionId);
       if (state.pendingWrites && state.pendingWrites.file !== file) {
         await flushPendingWrites(state);
+        if (states.get(dir) !== state) state = undefined;
       }
-      const line = JSON.stringify(event) + '\n';
-      record(state.index, event);
-      const pending = state.pendingWrites ?? (state.pendingWrites = {
-        file,
-        sessionId: event.sessionId,
-        chunks: [],
-        bytes: 0,
-      });
-      pending.chunks.push(line);
-      pending.bytes += Buffer.byteLength(line);
-      if (pending.bytes >= DELTA_FLUSH_MAX_BYTES) {
-        await flushPendingWrites(state);
-      } else if (!pending.timer) {
-        pending.timer = setTimeout(() => {
-          pending.timer = undefined;
-          void serialized(dir, async () => {
-            const current = states.get(dir);
-            if (current?.pendingWrites === pending) await flushPendingWrites(current);
-          }).catch((err: unknown) => {
-            // telemetry-exempt: logged locally; retry/repair runs on next load.
-            appLog('core:chat', 'warn', 'Deferred chat delta flush failed', { meta: { agentId: event.agentId, error: String(err) } });
-          });
-        }, DELTA_FLUSH_DELAY_MS);
-        pending.timer.unref?.();
+      if (state) {
+        const line = JSON.stringify(event) + '\n';
+        record(state.index, event);
+        const pending = state.pendingWrites ?? (state.pendingWrites = {
+          file,
+          sessionId: event.sessionId,
+          chunks: [],
+          bytes: 0,
+        });
+        pending.chunks.push(line);
+        pending.bytes += Buffer.byteLength(line);
+        if (pending.bytes >= DELTA_FLUSH_MAX_BYTES) {
+          await flushPendingWrites(state);
+          if (states.get(dir) !== state) return;
+        } else if (!pending.timer) {
+          pending.timer = setTimeout(() => {
+            pending.timer = undefined;
+            void serialized(dir, async () => {
+              const current = states.get(dir);
+              if (current?.pendingWrites === pending) await flushPendingWrites(current);
+            }).catch((err: unknown) => {
+              // telemetry-exempt: logged locally; retry/repair runs on next load.
+              appLog('core:chat', 'warn', 'Deferred chat delta flush failed', { meta: { agentId: event.agentId, error: String(err) } });
+            });
+          }, DELTA_FLUSH_DELAY_MS);
+          pending.timer.unref?.();
+        }
+        scheduleIndexSave(state);
+        return;
       }
-      scheduleIndexSave(state);
-      return;
     }
-    if (state?.pendingWrites) await flushPendingWrites(state);
+    if (state?.pendingWrites) {
+      await flushPendingWrites(state);
+      if (states.get(dir) !== state) state = undefined;
+    }
     // Until the split is published, the legacy log remains authoritative.
     // Append there on migration failure so a later attempt includes new events.
     // Once published, each session file is authoritative even without an index.
@@ -532,9 +547,11 @@ export function appendChatEvent(event: ChatEvent): Promise<void> {
  */
 export async function flushAllTranscripts(): Promise<void> {
   do {
+    const flushes: Promise<void>[] = [];
     for (const state of states.values()) {
-      if (state.dirty || state.timer || state.pendingWrites) void flushTranscript(state.agentId);
+      if (state.dirty || state.timer || state.pendingWrites) flushes.push(flushTranscript(state.agentId));
     }
+    if (flushes.length) await Promise.allSettled(flushes);
     while (chains.size) await Promise.allSettled([...chains.values()]);
   } while ([...states.values()].some((state) => state.timer || state.pendingWrites));
 }
