@@ -12,7 +12,10 @@ import {
   appDocumentScope,
   installAppPermissionHandlers,
   isAppDocumentUrl,
+  isAppMicAllowed,
+  isAppPermissionAllowed,
 } from './app-permissions';
+import { appLog } from './log-service';
 import { MIC_TOKEN_TTL_MS, _resetMicTokensForTesting, grantMicToken, lastMicDecision } from './voice/mic-token';
 
 const PROD_ENTRY = 'file:///Applications/Clubhouse.app/Contents/Resources/app/.webpack/renderer/main_window/index.html';
@@ -44,8 +47,8 @@ function fakeSession() {
   return s;
 }
 
-const appWindow = { getType: () => 'window' };
-const webview = { getType: () => 'webview' };
+const appWindow = { getType: () => 'window' as const };
+const webview = { getType: () => 'webview' as const };
 
 function originOf(url: string): string {
   try {
@@ -210,12 +213,71 @@ describe('app permission handlers', () => {
     expect(cb).toHaveBeenCalledWith(null);
   });
 
-  it('denies everything when the entry URL is not recognized', () => {
+  it('denies everything when the entry URL is not recognized and logs a security warning only for invalid entries', () => {
+    setup(PROD_ENTRY);
+    expect(appLog).not.toHaveBeenCalled();
+
     for (const entry of ['', 'not a url', 'file:///index.html', 'clubhouse-plugin://x/']) {
+      vi.mocked(appLog).mockClear();
       const { app, request } = setup(entry);
+      expect(appLog).toHaveBeenCalledWith(
+        'core:security',
+        'warn',
+        'App entry URL not recognized; all permission requests will be denied',
+      );
       expect(request(app, appWindow, 'clipboard-read', { requestingUrl: 'file:///index.html', isMainFrame: true })).toBe(false);
       expect(request(app, appWindow, 'clipboard-read', { requestingUrl: 'clubhouse-plugin://x/', isMainFrame: true })).toBe(false);
     }
+  });
+
+  it('logs denied permission requests with session and permission metadata, and stays quiet on grants', () => {
+    const { app, browser, request } = setup();
+    expect(request(app, appWindow, 'clipboard-read', { requestingUrl: PROD_DOC, isMainFrame: true })).toBe(true);
+    expect(appLog).not.toHaveBeenCalled();
+
+    expect(request(app, appWindow, 'geolocation', { requestingUrl: PROD_DOC, isMainFrame: true })).toBe(false);
+    expect(appLog).toHaveBeenCalledWith('core:security', 'info', 'Permission request denied', {
+      meta: { session: 'app', permission: 'geolocation' },
+    });
+
+    vi.mocked(appLog).mockClear();
+    expect(request(browser, webview, 'clipboard-read', { requestingUrl: PROD_DOC, isMainFrame: true })).toBe(false);
+    expect(appLog).toHaveBeenCalledWith('core:security', 'info', 'Permission request denied', {
+      meta: { session: 'browser', permission: 'clipboard-read' },
+    });
+  });
+
+  it('allows https entries strictly by origin and rejects http downgrade or other hosts', () => {
+    const httpsEntry = 'https://app.example:8443/main_window/index.html';
+    expect(appDocumentScope(httpsEntry)).toEqual({ protocol: 'https:', origin: 'https://app.example:8443' });
+    const { app, request, check } = setup(httpsEntry);
+    expect(request(app, appWindow, 'clipboard-read', { requestingUrl: 'https://app.example:8443/other#/x', isMainFrame: true })).toBe(true);
+    expect(check(app, appWindow, 'clipboard-read', { requestingUrl: 'http://app.example:8443/main_window/index.html', isMainFrame: true })).toBe(false);
+    expect(request(app, appWindow, 'clipboard-read', { requestingUrl: 'https://other.example:8443/main_window/index.html', isMainFrame: true })).toBe(false);
+  });
+
+  it('preserves lowercase POSIX file paths without uppercasing the first directory letter', () => {
+    const posixEntry = 'file:///opt/clubhouse/main_window/index.html';
+    const scope = appDocumentScope(posixEntry);
+    expect(scope).toEqual({ protocol: 'file:', origin: 'file://', folder: '/opt/clubhouse/main_window/' });
+    expect(isAppDocumentUrl(scope, 'file:///opt/clubhouse/main_window/index.html#/a')).toBe(true);
+    expect(isAppDocumentUrl(scope, 'file:///Opt/clubhouse/main_window/index.html')).toBe(false);
+  });
+
+  it('fails closed in direct helper calls on null scope, empty folder, scheme mismatch, and null details', () => {
+    const fileScope = appDocumentScope(PROD_ENTRY);
+    expect(isAppDocumentUrl(null, PROD_DOC)).toBe(false);
+    expect(isAppDocumentUrl(fileScope, '')).toBe(false);
+    // Same empty host and exact folder pathname, but wrong scheme must still be denied.
+    expect(isAppDocumentUrl(fileScope, PROD_ENTRY.replace('file://', 'other-app://'))).toBe(false);
+    expect(isAppDocumentUrl({ protocol: 'file:', origin: 'file://', folder: '' }, PROD_DOC)).toBe(false);
+    expect(isAppDocumentUrl({ protocol: 'file:', origin: 'file://' }, PROD_DOC)).toBe(false);
+    expect(isAppPermissionAllowed(fileScope, appWindow, 'clipboard-read', null)).toBe(false);
+    expect(isAppPermissionAllowed(fileScope, appWindow, 'clipboard-read', undefined)).toBe(false);
+    expect(isAppMicAllowed(fileScope, { getType: () => 'window', id: 5 }, null, 'check', {
+      voiceEnabled: () => true,
+      hasToken: () => true,
+    })).toBe(false);
   });
 
   it('installs every handler on both sessions', () => {
@@ -338,6 +400,7 @@ describe('the microphone, for experimental voice', () => {
     ['no media type', { mediaTypes: [] }],
     ['a missing media type', { mediaTypes: undefined }],
     ['a media type that is not a list', { mediaTypes: 'audio' }],
+    ['an array-like object mimicking audio', { mediaTypes: { length: 1, 0: 'audio' } }],
   ])('refuses %s, and keeps the token', (_name, media) => {
     const { app, request } = setup();
     grantMicToken(5);
