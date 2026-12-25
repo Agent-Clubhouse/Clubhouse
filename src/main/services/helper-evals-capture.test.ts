@@ -752,11 +752,16 @@ describe('capture coalescing, caps, and failure recovery', () => {
       return realRead(files, each);
     });
     try {
-      // Batch 1 scans 'active-h' (inserted 1st) and 'third' (inserted 2nd, with a stalled overlapping read).
-      // Mid-scan, 'active-h' receives a turn so it re-queues into pending/activeBatch WITHOUT moving in requestSeq,
-      // while 'third' finishes cleanly with satisfiedSeq set right behind 'active-h' in requestSeq!
+      // Batch 1 scans 'active-h' (1st) and 'third' (3rd, with a stalled overlapping read), while 'pending-h' (2nd)
+      // has its first store.read gated so requestSeq order is [active-h, pending-h, third].
+      // Mid-scan, 'active-h' receives a turn so it enters scan 2 (activeBatch) without moving in requestSeq,
+      // 'third' finishes cleanly with satisfiedSeq set, and then 'pending-h' resolves into pending (still ahead of 'third').
       const flushGateBatch = fake.gateFlush();
       captureHelperUsage('active-h');
+      const gatePendingFirst = fake.gateRead('pending-h');
+      captureHelperUsage('pending-h');
+      const stalledPending = fake.gateRead('pending-h');
+      captureHelperUsage('pending-h');
       captureHelperUsage('third');
       const stalledThird = fake.gateRead('third');
       captureHelperUsage('third');
@@ -767,25 +772,22 @@ describe('capture coalescing, caps, and failure recovery', () => {
       releaseScan1.resolve();
       await scan2Entered.promise;
 
-      // Now requestSeq order is [active-h (in activeBatch), third (idle with satisfiedSeq)].
-      // Also keep 'pending-h' in pending with a stalled overlapping read.
-      captureHelperUsage('pending-h');
+      // Resolve pending-h's first read while scan 2 is in flight so pending-h sits in `pending` ahead of idle 'third'.
+      // requestSeq order is now [active-h (in activeBatch), pending-h (in pending), third (idle with satisfiedSeq)].
+      gatePendingFirst.resolve();
       await flushMicrotasks();
-      const stalledPending = fake.gateRead('pending-h');
-      captureHelperUsage('pending-h');
-      const stalledActive = fake.gateRead('active-h');
-      // Overflow with 254 new unknown helpers (active-h + third + pending-h + 254 = 257).
-      // Eviction must skip active-h (continue!) and evict 'third' (the idle entry behind it).
+
+      // Overflow with 254 new unknown helpers (active-h + pending-h + third + 254 = 257).
+      // Eviction must skip both active-h (activeBatch) and pending-h (pending) via `continue`, and evict 'third'.
       for (let i = 0; i < 254; i++) captureHelperUsage(`ovf-${i}`);
       await flushMicrotasks();
 
       releaseScan2.resolve();
-      // Readings so far: batch 1 (active-h, third) + scan 2 (active-h) + pending-h = 4.
+      // Readings so far: batch 1 (active-h, third) + scan 2 (active-h) + scan 3 (pending-h) = 4.
       await fake.waitForReadings(4);
-      stalledActive.resolve();
       stalledPending.resolve();
       stalledThird.resolve();
-      // 'third' was evicted -> its stalled read triggers a 5th reading.
+      // 'third' was evicted -> its stalled read triggers a 5th reading; 'pending-h' kept its seq/satisfiedSeq -> stays at 1.
       await fake.waitForReadings(5);
       await flushMicrotasks();
       expect(fake.readings.filter((r) => r.helperId === 'pending-h')).toHaveLength(1);
@@ -802,30 +804,43 @@ describe('capture coalescing, caps, and failure recovery', () => {
       for (let i = 0; i < 258; i++) fake.add(`bulk-${i}`);
       const bulkFlush2 = fake.gateFlush();
       captureHelperUsage('bulk-0');
-      const b0Stall = fake.gateRead('bulk-0');
+      const b0PreStall = fake.gateRead('bulk-0');
+      captureHelperUsage('bulk-0');
+      const b0PostStall = fake.gateRead('bulk-0');
       captureHelperUsage('bulk-0');
       captureHelperUsage('bulk-1');
       const b1Stall = fake.gateRead('bulk-1');
       captureHelperUsage('bulk-1');
-      for (let i = 2; i < 256; i++) captureHelperUsage(`bulk-${i}`);
+      captureHelperUsage('bulk-2');
+      captureHelperUsage('bulk-3');
+      const b3Stall = fake.gateRead('bulk-3');
+      captureHelperUsage('bulk-3');
+      for (let i = 4; i < 256; i++) captureHelperUsage(`bulk-${i}`);
       await flushMicrotasks();
       // All 256 are now in pending (protected); adding 256 and 257 grows requestSeq to 258 without evicting any.
       captureHelperUsage('bulk-256');
       captureHelperUsage('bulk-257');
       await flushMicrotasks();
-      // Scan completes so all 258 become idle with size === 258.
+      // Scan completes so all 258 become idle with size === 258 and satisfiedSeq intact.
       bulkFlush2.resolve();
       await fake.waitForReadings(258);
-      // One new bump (size 259 -> must evict 3 oldest idle entries: bulk-0, bulk-1, bulk-2, not stop after 1!).
+      // Verify bulk-0 was NOT evicted while in pending (its pre-trigger stalled read is still coalesced).
+      b0PreStall.resolve();
+      await flushMicrotasks();
+      expect(fake.readings.filter((r) => r.helperId === 'bulk-0')).toHaveLength(1);
+
+      // One new bump (size 259 -> must evict 3 oldest idle entries: bulk-0, bulk-1, bulk-2, and keep bulk-3).
       captureHelperUsage('bulk-trigger');
       await flushMicrotasks();
-      b0Stall.resolve();
+      b0PostStall.resolve();
       b1Stall.resolve();
+      b3Stall.resolve();
       await fake.waitForReadings(260);
       await flushMicrotasks();
-      // Both bulk-0 AND bulk-1 lost their satisfiedSeq, so both stalled reads triggered a 2nd scan.
+      // Both bulk-0 AND bulk-1 lost their satisfiedSeq (2 scans each), while bulk-3 survived eviction (1 scan).
       expect(fake.readings.filter((r) => r.helperId === 'bulk-0')).toHaveLength(2);
       expect(fake.readings.filter((r) => r.helperId === 'bulk-1')).toHaveLength(2);
+      expect(fake.readings.filter((r) => r.helperId === 'bulk-3')).toHaveLength(1);
     } finally {
       bulkSpy.mockRestore();
     }

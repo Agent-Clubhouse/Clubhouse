@@ -362,7 +362,7 @@ describe('usage store', () => {
       expect([dir, file, path.join(dir, 'tracking.json')].map((p) => fs.statSync(p).mode & 0o777)).toEqual([0o700, 0o600, 0o600]);
     });
 
-    it('treats an unreadable folder (non-ENOENT readdir error) as broken coverage', () => {
+    it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('treats an unreadable folder (non-ENOENT readdir error) as broken coverage', () => {
       fs.mkdirSync(dir, { mode: 0o700 });
       fs.chmodSync(dir, 0o100);
       try {
