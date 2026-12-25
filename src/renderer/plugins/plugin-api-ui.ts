@@ -39,30 +39,21 @@ function confirmOptions(options: unknown): ConfirmDialogOptions | undefined {
 
 const MAX_TOAST_LABEL_LENGTH = 60;
 const MAX_TOAST_MESSAGE_LENGTH = 500;
+const INVISIBLE_OR_LONE_SURROGATE_RE = /\p{Cs}|\p{Bidi_Control}|\p{Cf}|\u{180E}/gu;
+const CONTROL_OR_SPACE_RE = /[\p{Cc}\p{Zl}\p{Zp}\s]+/gu;
 
-/** Plugin input is untrusted: accept strings only, collapse control chars/whitespace, and bound length. */
+/** Plugin input is untrusted: accept strings only, drop invisible/unpaired chars, collapse whitespace, and bound length. */
 function normalizeToastText(value: unknown, maxLength: number): string {
   if (typeof value !== 'string') return '';
-  let out = '';
-  let pendingSpace = false;
-  for (let i = 0; i < value.length; i++) {
-    const code = value.charCodeAt(i);
-    const ch = value[i];
-    if (code <= 0x20 || (code >= 0x7f && code <= 0x9f) || /\s/.test(ch)) {
-      if (out.length > 0) pendingSpace = true;
-      continue;
-    }
-    if (out.length >= maxLength) {
-      return `${out.slice(0, maxLength - 1).trimEnd()}…`;
-    }
-    if (pendingSpace) {
-      if (out.length + 1 >= maxLength) return `${out.slice(0, maxLength - 1).trimEnd()}…`;
-      out += ' ';
-      pendingSpace = false;
-    }
-    out += ch;
-  }
-  return out;
+  const normalized = value
+    // Strip unpaired surrogates, BiDi controls, and invisible format characters before collapsing whitespace
+    // so mid-word \uFEFF is removed without inserting a space and invisible-only strings become ''.
+    .replace(INVISIBLE_OR_LONE_SURROGATE_RE, '')
+    .replace(CONTROL_OR_SPACE_RE, ' ')
+    .trim();
+  if (normalized.length <= maxLength) return normalized;
+  // Never cut between a UTF-16 surrogate pair.
+  return `${normalized.slice(0, maxLength - 1).replace(/[\uD800-\uDBFF]$/, '').trimEnd()}…`;
 }
 
 export function createUIAPI(ctx: PluginContext, manifest?: PluginManifest): UIAPI {

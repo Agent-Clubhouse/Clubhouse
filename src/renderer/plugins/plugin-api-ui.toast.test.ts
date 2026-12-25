@@ -4,6 +4,8 @@ import { endContext } from './plugin-api-shared';
 import { useToastStore } from '../stores/toastStore';
 import type { PluginContext, PluginManifest } from '../../shared/plugin-types';
 
+const isWellFormed = (value: string): boolean => !/\p{Cs}/u.test(value);
+
 const makeCtx = (overrides?: Partial<PluginContext>): PluginContext => ({
   pluginId: 'my-plugin',
   pluginPath: '',
@@ -101,5 +103,40 @@ describe('api.ui toast notifications (#6413)', () => {
     expect(console.log).toHaveBeenCalledWith('[Plugin Notice] late notice');
     expect(console.error).toHaveBeenCalledWith('[Plugin Error] late error');
     expect(useToastStore.getState().toasts).toEqual([]);
+  });
+
+  it('never splits UTF-16 surrogate pairs at the label or message truncation boundary', () => {
+    createUIAPI(makeCtx(), makeManifest({ name: `${'a'.repeat(58)}😀x` })).showError(`${'a'.repeat(498)}😀x`);
+    const toast = useToastStore.getState().toasts[0];
+    const [label, body] = toast.message.split(': ');
+    expect(label).toBe(`${'a'.repeat(58)}…`);
+    expect(isWellFormed(label)).toBe(true);
+    expect(label.length).toBeLessThanOrEqual(60);
+    expect(body).toBe(`${'a'.repeat(498)}…`);
+    expect(isWellFormed(body)).toBe(true);
+    expect(body.length).toBeLessThanOrEqual(500);
+  });
+
+  it('strips lone surrogates, BiDi controls, and invisible format characters cleanly', () => {
+    createUIAPI(
+      makeCtx(),
+      makeManifest({ name: 'Plu\u202E\uFEFFgin\uD800' }),
+    ).showError('a\uD800b\uDC00c \u061C\u200E\u200F\u202A\u202B\u202C\u202D\u202E\u2066\u2067\u2068\u2069ok wo\uFEFFrd');
+    const toast = useToastStore.getState().toasts[0];
+    expect(toast.message).toBe('Plugin: abc ok word');
+    expect(isWellFormed(toast.message)).toBe(true);
+  });
+
+  it('skips invisible-only messages and falls back to ctx.pluginId for invisible-only manifest names', () => {
+    const invisibleOnly = '\u200B\u200C\u200D\u2060\u180E\uFEFF\u202E';
+    const ui = createUIAPI(makeCtx({ pluginId: 'fallback-id' }), makeManifest({ name: invisibleOnly }));
+    ui.showNotice(invisibleOnly);
+    ui.showError(invisibleOnly);
+    expect(useToastStore.getState().toasts).toEqual([]);
+
+    ui.showError('real error');
+    expect(useToastStore.getState().toasts).toEqual([
+      expect.objectContaining({ type: 'error', message: 'fallback-id: real error' }),
+    ]);
   });
 });
