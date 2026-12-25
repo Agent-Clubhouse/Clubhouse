@@ -537,6 +537,22 @@ describe('Windows unit shard selection and inventory fixture (#4526)', () => {
     const defaultKeys = selectProjectFiles(projectsOf(defaultConfig), repoTestFiles);
     const reporterKeys = repoTestFiles.map((file) => `${classifyVitestProject(file)}:${file}`).sort();
     expect(reporterKeys).toEqual(defaultKeys);
+
+    const testComponents = pkg.scripts?.['test:components'] ?? '';
+    const componentProjects = [...testComponents.matchAll(/--project\s+([a-z0-9_-]+)/g)].map((m) => m[1]);
+    expect(componentProjects).toEqual(['renderer', 'renderer-node']);
+  });
+
+  it('keeps renderer-node-suites.json sorted, duplicate-free, existing, and disjoint from jsdom renderer suites', () => {
+    expect(rendererNodeFiles.length).toBeGreaterThan(0);
+    expect([...rendererNodeFiles].sort()).toEqual(rendererNodeFiles);
+    expect(new Set(rendererNodeFiles).size).toBe(rendererNodeFiles.length);
+    for (const file of rendererNodeFiles) {
+      expect(file, `${file} must be a renderer .test.ts suite`).toMatch(/^src\/renderer\/.*\.test\.ts$/);
+      expect(file).not.toContain('plugin-api-version-contracts');
+      expect(existsSync(path.join(ROOT, file)), `${file} must exist on disk`).toBe(true);
+      expect(classifyVitestProject(file), file).toBe('renderer-node');
+    }
   });
 
   it('assertPartition accepts an exact partition and rejects overlaps or omissions', () => {
