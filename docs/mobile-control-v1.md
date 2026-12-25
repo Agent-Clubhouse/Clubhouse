@@ -960,7 +960,7 @@ For a native queue this is best evidence, not proof. The CLI's queue dies with i
 
 **Matching is by id only, never by text.** Two sends with the same words are two messages, so a `user_message` with the same text as a row leaves the row alone. If a `user_message` with another `delivery` arrives with the same `messageId` as a row, it replaces the row. The runtime doesn't send one today.
 
-The desktop's chat follows this section too (`foldChatEvents` in `src/renderer/stores/chatStore.ts`). It acts on `transition` alone and doesn't compare `queuedMessageIds`, because it reads every event in order and has no replay gap to recover from.
+The desktop's chat follows this section too (`foldChatEvents` in `src/renderer/stores/chatFold.ts`). It acts on `transition` alone and doesn't compare `queuedMessageIds`, because it reads every event in order and has no replay gap to recover from.
 
 ## Review clarifications
 
