@@ -72,13 +72,11 @@ import { getProjectState, isProjectStateReady, onProjectStateChange } from './pr
 import { onFinishedQuickAgentsChange } from './finished-quick-agents-store';
 import type { CanvasMutation, HelperDeleteChoice, Project } from '../../shared/types';
 import { HelperSettingsError } from './annex-helper-settings';
-import { ANNEX_FRAME_MAX_BYTES, MOBILE_WS_FRAME_MAX_BYTES, SNAPSHOT_ICONS_MAX_BYTES } from '../../shared/icon-limits';
+import { MOBILE_WS_FRAME_MAX_BYTES, SNAPSHOT_ICONS_MAX_BYTES } from '../../shared/icon-limits';
 import { onAppEvent } from './app-event-bus';
 import { REMOTE_AGENT_OBSERVATION_VERSION, parseRemoteAgentState, type RemoteAgentState } from './remote-agent-event-feed';
 import { summarizePendingQuestions, summarizePendingPermissions } from './agent-runtime/pending-interaction-summary';
-import {
-  MobileCommandService, MobileControlError, chatControls, chatControlsOf, pendingInteractions, MOBILE_COMMAND_MAX_ENTRIES, MOBILE_COMMAND_TTL_MS,
-} from './mobile-control';
+import { MobileControlError, chatControls, chatControlsOf, pendingInteractions, MOBILE_COMMAND_MAX_ENTRIES, MOBILE_COMMAND_TTL_MS } from './mobile-control';
 import { FULL_EVENT_MAX_BYTES, forgetReviewedBy, fullEventDigest, queuedPermissionReview, rememberReviewed, wasReviewed } from './annex-full-events';
 import { agentMediaDir, readChatTranscriptPage, listChatSessions } from './agent-runtime/chat-transcript';
 import { chatSessionFold, pendingOf, readRuntimeSessionFold, type PendingFold } from '../../shared/chat/session-folds';
@@ -144,8 +142,7 @@ import { devicesChanged, onDevicePresenceChanged } from './annex-device-signal';
 import { annexStatusChanged } from './annex-status-signal';
 import { onBoardChanged, onRosterChanged } from './group-change-signal';
 import { onImportsChanged } from './project-import/change-signal';
-import { IMPORT_CHANGE_EVENTS_FEATURE, PROJECT_IMPORTS_CHANGED_EVENT } from '../../shared/import-change-events';
-import { BULLETIN_CHANGED_EVENT, GROUP_CHANGE_EVENTS_FEATURE, ROSTER_CHANGED_EVENT, type ChangedGroupIds } from '../../shared/group-change-events';
+import { BULLETIN_CHANGED_EVENT } from '../../shared/group-change-events';
 import * as projectStore from './project-store';
 import * as agentConfig from './agent-config';
 import { deleteAgent, isAgentDeleteMode } from './agent-delete';
@@ -192,7 +189,7 @@ import { every, pendingCall, socketLiveness } from './timing';
 import { buildChatPage } from './annex-chat-pages';
 import { annexChatTail, configureAnnexChatTailProjection } from './annex-chat-tail';
 import { readControllerChat, resetControllerChatReads } from './annex-controller-chat';
-import { forgetAppendedNotes, MOBILE_PERSISTENT_APPROVALS, OUTER_TOOL_INPUT_MAX_BYTES, PERMISSION_INPUT_MAX_BYTES, boundChatEvent, boundToolInput, toolInputSizeBucket } from './annex-chat-bounds';
+import { forgetAppendedNotes, MOBILE_PERSISTENT_APPROVALS, boundToolInput } from './annex-chat-bounds';
 import { ICON_TEMPORARILY_UNAVAILABLE, TEMPORARY_FAILURE_RETRY_MS as ICON_RETRY_MS, readIconImage, type IconImage } from './icon-images';
 import { broadcastToAllWindows } from '../util/ipc-broadcast';
 import { IPC } from '../../shared/ipc-channels';
@@ -206,21 +203,20 @@ import { captureReadOnlyProjectWitness, captureReadOnlyAgentTargetWitness } from
 import { ANNEX_PROTOCOL_VERSION } from '../../shared/types';
 import { handshakeAttributes, parseTelemetryHello, telemetryHelloAck } from '../telemetry/annex-handshake';
 import { rememberAnnexIncidentPhone, rememberAnnexIncidentTrace } from '../telemetry/feedback-incident';
-import { currentRequestTraceparent, tel, withRemoteParent } from '../telemetry/facade';
+import { tel, withRemoteParent } from '../telemetry/facade';
 import { annexCommandFlow } from '../telemetry/annex-telemetry';
 import { traceHttpResponse } from '../telemetry/annex-request';
 import { validatedTraceparent } from '../telemetry/trace-context';
 import { chatEventTraceparent } from '../telemetry/chat-trace-context';
 import {
-  annexRestFlow, pairResultFor, recordBroadcast, recordClients, recordControlDenied, recordChatPageOverflow, recordFrameOverLimit,
-  recordToolInputSize, recordPairServed, recordReplay, recordServerStarted, recordSnapshotBuild, recordSnapshotFailure, recordTlsFallback,
-  restTraceparent, setAnnexRoutes, type SnapshotTrigger, wsTraceparent,
+  annexRestFlow, pairResultFor, recordClients, recordControlDenied, recordChatPageOverflow, recordPairServed, recordReplay, recordServerStarted,
+  recordSnapshotBuild, recordSnapshotFailure, recordTlsFallback, restTraceparent, setAnnexRoutes, type SnapshotTrigger, wsTraceparent,
 } from '../telemetry/annex-telemetry';
 import { validateAgentGitName } from '../../shared/agent-name';
 import { ANNEX_BUFFER_HEADERS, annexPtyHost } from '../../shared/annex-pty';
 import { detectWindowsPty } from '../util/windows-pty';
 import { readStartupStatus } from './startup-status';
-import type { AnnexStatus, AnnexPeer, AgentHookEvent, AgentDetailedStatus } from '../../shared/types';
+import type { AnnexStatus, AnnexPeer, AgentDetailedStatus } from '../../shared/types';
 import { assertAllowedPath } from './path-sandbox';
 import { projectFileOperation, RemoteFileError } from './annex-project-files';
 import { MOBILE_PROJECT_FILES_CAPABILITY, type RemoteFileRequest } from '../../shared/annex-files';
@@ -245,11 +241,11 @@ import { createAnnexOtherAppPreferencesRead } from './annex-other-app-preference
 import { combinePrivateReadAssertions, sendPrivateJson } from './annex-private-read';
 import {
   AGENT_UPDATED_EVENT, NETWORK_UPDATED_EVENT, PROGRESSIVE_SNAPSHOT_CAPABILITY, PROJECT_UPDATED_EVENT, TIER1_FRAME, TIER2_FRAME, agentPatch,
-  buildTier1, buildTier2, diffProjects, isEntityPatch, networkPatch, projectBaseline, projectPatch, projectWire, type ProjectBaseline,
+  buildTier1, buildTier2, diffProjects, isEntityPatch, projectBaseline, projectPatch, projectWire, type ProjectBaseline,
 } from './annex-progressive-snapshot';
 import { COMPRESSION_CAPABILITY, CONDITIONAL_GET_CAPABILITY, WS_DEFLATE_OPTIONS, etagMatches, refuseUpgrade, weakEtag, withVary } from './annex-wire';
 import { AnnexStreamScopeError } from './annex-stream-scope';
-import { ANNEX_STREAM_SCOPE_FRAME, ANNEX_STREAM_SCOPE_FEATURE } from '../../shared/annex-stream-scope';
+import { ANNEX_STREAM_SCOPE_FEATURE } from '../../shared/annex-stream-scope';
 import { createTerminalDropHost } from './annex-terminal-file-drops';
 import { TerminalDropError, type TerminalDropTarget } from './terminal-file-drop';
 import { TERMINAL_FILE_DROP_LIMITS } from '../../shared/terminal-file-drop';
@@ -264,7 +260,7 @@ import { PEER_REVOKED_CLOSE_CODE, reverseIncomingMessage, reverseLinkLiveness, r
 import { createChatContentRoutes, receivedArtifactPreviewsEnabled } from './annex-chat-content-routes';
 import { createGitOperationRoutes, operationOwner, sendOperationRefusal } from './annex-git-operation-routes';
 import {
-  enforceFrameLimit, fitSnapshotFrame, noteFrameSize, readBoundedPtyBuffer, reportFrameOverLimit, reportSnapshot, resetFrameLogs, type SnapshotForm,
+  fitSnapshotFrame, noteFrameSize, readBoundedPtyBuffer, reportFrameOverLimit, reportSnapshot, resetFrameLogs, type SnapshotForm,
   type SnapshotIconStats,
 } from './annex-frame-limits';
 import { createPhoneCommands } from './annex-phone-commands';
@@ -272,10 +268,10 @@ import { createPhoneSettingsRoutes } from './annex-phone-settings-routes';
 import { createSessionRoutes } from './annex-session-routes';
 import {
   authorizerDeps, captureSocket, clientKindOf, connectedPeerFingerprints, controlFence, controllerSurface, controlStillAllowed, deviceOf,
-  deviceStillAllowed, findPairedPeer, humanPairings, isPhoneSocket, mobileSessionPeers, nextServerGeneration, pairingIncarnationNow, PHONE_ICON,
-  privateStreamScopes, reverseSockets, serverGeneration, setTlsServer, setWebSocketServer, socketStillPaired, statusConnections, streamScopeOwner,
-  streamScopeRequested, tlsServer, type WsAuthType, wsAuthTypes, wsClientKinds, wsPeerFingerprints, wsPeerIncarnations, wsPeerPins, wss,
-  wsTelemetryPeerServices,
+  deviceStillAllowed, findPairedPeer, humanPairings, isPhoneSocket, mobileCommands, mobileSessionPeers, nextServerGeneration, pairingIncarnationNow,
+  PHONE_ICON, privateStreamScopes, reverseSockets, serverGeneration, setTlsServer, setWebSocketServer, socketStillPaired, statusConnections,
+  streamScopeOwner, streamScopeRequested, tlsServer, type WsAuthType, wsAuthTypes, wsClientKinds, wsPeerFingerprints, wsPeerIncarnations, wsPeerPins,
+  wss, wsTelemetryPeerServices,
 } from './annex-sockets';
 import {
   agentLastActivity, detailedStatusCache, getAgentExecutionMode, getDetailedStatus, hookEventToDetailedStatus, isAgentRunning, lastActivityAt,
@@ -287,8 +283,20 @@ import {
 } from './annex-quick-agents';
 import {
   catalogOrchestration, dispatcherAgentView, type DurableConfigs, finishedQuickAgentList, finishedQuickAgentsSnapshot, getOrchestratorsMap,
-  getTerminalColors, getThemeColors, mapDurableAgent, projectStateEntry, projectStateSnapshot, snapshotProjectLinks,
+  getTerminalColors, getThemeColors, mapDurableAgent, projectStateEntry, projectStateSnapshot, snapshotProjectLinks, thisMachine,
 } from './annex-snapshot-fields';
+import { isPhoneMember, NETWORK_CAPABILITY, networkForPhone } from './annex-phone-network';
+import {
+  agentKey, broadcastAndBuffer, broadcastFrame, broadcastWs, canObserveAgentState, firstSnapshotWaiters, FRAME_ENVELOPE_BYTES, handOffEntityPatch,
+  hasObservationAudience, HELD_FRAMES_MAX, heldFrames, type HeldFrames, holdFirstFrames, holdFrame, issuePrivateStreamScope, type LiveAudience,
+  parkedSockets, patchedAgents, phoneVisibleAgents, progressiveSeen, releaseFrames, safeSend, sendGroupChange, sendImportsChanged, sendRosterChange,
+  sendWithCursor, SEQ_SKIPPED_EVENT, type SnapshotCursor, snapshotFormOf, withdrawnAgents, wsIconRefs, wsProgressive, wsSnapshotCursor, setProgressiveSeen } from './annex-live-frames';
+import {
+  backgroundLeases, DEFAULT_LEASE_MS, endBackgroundLease, endUnauthorizedBackgroundLeases, forgetBackgroundLease, lockingSockets, MAX_LEASE_MS,
+  noteTier2Owed, owesTier2, parkMobileSocket, reattachBackgroundLease, releaseMtlsLockIfLastClient, releaseSocketLock, sessionKey, sessionPaused,
+  sessionPauseOwner, type Tier1Sent, tier2Owed, tier2Receipts, tier2Waiters, validSessionId, wsLiveness, wsSessionIds, forgetAllTier2,
+  setSessionPaused, setSessionPauseOwner,
+} from './annex-parked-sockets';
 
 export { connectedPeerFingerprints, getLiveStatusLinks, sessionOnlyPeers } from './annex-sockets';
 export { getAgentExecutionMode } from './annex-agent-status';
@@ -310,7 +318,6 @@ function isAllowedCorsOrigin(origin: string): boolean {
 }
 
 // Pairing port (plain HTTP): POST /pair, GET /api/v1/identity, OPTIONS
-const mobileCommands = new MobileCommandService();
 const operationReceipts = new OperationReceipts();
 const mobileAttachments = new MobileAttachmentService();
 const relationshipOperations = new RemoteRelationships(new HostRelationshipDependencies());
@@ -592,28 +599,12 @@ export function reclaimTerminalDropStorage(): void {
   void Promise.resolve().then(() => getTerminalDropHost().startExisting()).catch(() => { appLog('core:annex', 'warn', 'Terminal drop storage cleanup unavailable', { meta: { code: 'terminal_drop_cleanup_unavailable' } }); });
 }
 
-function issuePrivateStreamScope(ws: WebSocket): void {
-  // Presence changes can run synchronously during connection setup. Both a
-  // first snapshot and a delta resume hold frames until the peer has a baseline.
-  if (heldFrames.has(ws) || !wsDeliveredSeq.has(ws)) return;
-  if (wsAuthTypes.get(ws) !== 'mtls' || !streamScopeRequested.has(ws) || privateStreamScopes.tokenFor(ws)) return;
-  const fingerprint = wsPeerFingerprints.get(ws); if (!fingerprint) return;
-  const server = tlsServer, generation = serverGeneration, pairing = humanPairings.capture(fingerprint);
-  const current = () => { if (!server || tlsServer !== server || serverGeneration !== generation || !pairing.current() || ws.readyState !== WebSocket.OPEN || !controlStillAllowed(ws)) throw new Error('annex_stream_scope_retired'); };
-  try {
-    const token = privateStreamScopes.issue(ws, streamScopeOwner(fingerprint, wsPeerPins.get(ws), reverseSockets.has(ws) ? 'reverse' : 'direct'), current);
-    // Direct to this socket only: no replay, renderer broadcast or payload diagnostic.
-    current(); ws.send(JSON.stringify({ type: ANNEX_STREAM_SCOPE_FRAME, payload: { version: 1, token } }));
-  } catch { privateStreamScopes.revalidate(); }
-}
-
 /** Ends each subscription this run made, so none pile up when Annex is switched off and on. */
 const eventSubscriptions: Array<(() => void) | undefined> = [];
 let staleEvictionInterval: ReturnType<typeof setInterval> | null = null;
 
 // Server-side WebSocket heartbeat: detect dead controller connections (e.g. mobile app killed)
-const SERVER_HEARTBEAT_INTERVAL_MS = 30_000; // 30s ping interval
-const wsLiveness = new Map<WebSocket, ReturnType<typeof socketLiveness>>();
+const SERVER_HEARTBEAT_INTERVAL_MS = 30_000;
 const heartbeatSweep = every(() => {
   if (!wss) return;
   endUnauthorizedBackgroundLeases();
@@ -622,121 +613,7 @@ const heartbeatSweep = every(() => {
     tel.exception(Object.assign(new Error('annex_detached_shell_sweep_failed'), { stack: undefined }), { origin: 'main', handled: true });
   }
 }, SERVER_HEARTBEAT_INTERVAL_MS, { unref: false });
-/** Sockets that locked this screen ("Controlled by"): mTLS from anything but a fellow network member. */
-const lockingSockets = new WeakSet<WebSocket>();
-
-/** Whether the satellite session is currently paused (tracks across reconnects). */
-let sessionPaused = false;
-/** Fingerprint of the controller that owns the current session pause (lock). */
-let sessionPauseOwner: string | null = null;
-
-/**
- * Release the mTLS session-pause lock only when no mTLS clients remain.
- * Returns true if the lock was released, false if other clients are still
- * connected and the lock is kept (LB-OA-2026-05-01).
- *
- * The lock must NOT be released just because the "owner" fingerprint
- * disconnects — other controllers may still be connected, so the satellite
- * should remain locked until ALL mTLS clients are gone.
- */
-function releaseMtlsLockIfLastClient(hasMtlsClient: boolean): boolean {
-  if (hasMtlsClient) return false;
-  sessionPaused = false;
-  sessionPauseOwner = null;
-  return true;
-}
-
-interface BackgroundLease {
-  key: string;
-  fingerprint: string;
-  incarnation: string;
-  ws: WebSocket;
-  timer: ReturnType<typeof setTimeout>;
-  expiresAt: number;
-  parkedAtSeq: number;
-  needsSnapshot: boolean;
-  snapshot?: SnapshotCursor;
-}
-
-interface SnapshotCursor { seq: number; revision: number }
-
-const wsSnapshotCursor = new WeakMap<WebSocket, SnapshotCursor>();
-const wsSessionIds = new WeakMap<WebSocket, string>();
-/** The last contiguous cursor handed to this socket, including its snapshot baseline. */
-const wsDeliveredSeq = new WeakMap<WebSocket, number>();
 const wsResumeOffers = new WeakMap<WebSocket, ResumeOffer>();
-const parkedSockets = new WeakMap<WebSocket, BackgroundLease>();
-const backgroundLeases = new Map<string, BackgroundLease>();
-
-function leaseIdentity(ws: WebSocket, sessionId: string) {
-  const fingerprint = wsPeerFingerprints.get(ws), incarnation = wsPeerIncarnations.get(ws);
-  if (!fingerprint || !incarnation || reverseSockets.has(ws) || !socketStillPaired(ws)) return;
-  return { key: JSON.stringify([fingerprint, incarnation, sessionId]), fingerprint, incarnation };
-}
-
-function forgetBackgroundLease(lease: BackgroundLease): void {
-  clearTimeout(lease.timer);
-  backgroundLeases.delete(lease.key);
-  parkedSockets.delete(lease.ws);
-}
-
-function releaseSocketLock(ws: WebSocket): void {
-  if (!lockingSockets.delete(ws)) return;
-  const otherSocket = [...(wss?.clients ?? [])].find(client => client.readyState === WebSocket.OPEN && lockingSockets.has(client));
-  const otherLease = [...backgroundLeases.values()].find(lease => lockingSockets.has(lease.ws));
-  if (releaseMtlsLockIfLastClient(!!(otherSocket || otherLease))) {
-    broadcastToAllWindows(IPC.ANNEX.LOCK_STATE_CHANGED, { locked: false, remainingMs: 0 });
-  } else if (sessionPauseOwner === wsPeerFingerprints.get(ws)) {
-    sessionPauseOwner = otherSocket ? wsPeerFingerprints.get(otherSocket) ?? null : otherLease?.fingerprint ?? null;
-  }
-}
-
-function endBackgroundLease(lease: BackgroundLease): void {
-  forgetBackgroundLease(lease);
-  releaseSocketLock(lease.ws);
-  lease.ws.terminate();
-}
-
-function endUnauthorizedBackgroundLeases(fingerprint?: string): void {
-  for (const lease of backgroundLeases.values()) {
-    if ((fingerprint === undefined || lease.fingerprint === fingerprint) && !controlStillAllowed(lease.ws)) endBackgroundLease(lease);
-  }
-}
-
-function parkMobileSocket(ws: WebSocket, payload?: Record<string, unknown>): void {
-  const sessionId = payload?.sessionId;
-  const bound = wsSessionIds.get(ws);
-  if (!validSessionId(sessionId) || (bound !== undefined && bound !== sessionId)) return;
-  const identity = leaseIdentity(ws, sessionId);
-  if (!identity) return;
-  const previous = backgroundLeases.get(identity.key);
-  if (previous && previous.ws !== ws) return;
-  if (previous && previous.expiresAt <= Date.now()) { endBackgroundLease(previous); return; }
-  if (previous) forgetBackgroundLease(previous);
-  const requested = payload?.leaseMs ?? payload?.graceMs;
-  const leaseMs = typeof requested === 'number' && Number.isFinite(requested)
-    ? Math.min(MAX_LEASE_MS, Math.max(10_000, requested)) : DEFAULT_LEASE_MS;
-  const expiresAt = Date.now() + leaseMs;
-  const delivered = wsDeliveredSeq.get(ws);
-  const parkedAtSeq = previous?.parkedAtSeq ?? delivered ?? 0;
-  // Still owed its Tier 2: only a cold snapshot completes what it has.
-  const needsSnapshot = previous?.needsSnapshot ?? (delivered === undefined || tier2Waiters.has(ws));
-  const snapshot = previous ? previous.snapshot : wsSnapshotCursor.get(ws);
-  const lease: BackgroundLease = {
-    ...identity, ws, expiresAt, parkedAtSeq, needsSnapshot, snapshot, timer: setTimeout(() => endBackgroundLease(lease), leaseMs),
-  };
-  lease.timer.unref();
-  wsSessionIds.set(ws, sessionId);
-  // One that connected without a session has it from here on.
-  noteTier2Owed(ws);
-  backgroundLeases.set(lease.key, lease);
-  parkedSockets.set(ws, lease);
-  wsLiveness.get(ws)?.stop();
-  heldFrames.delete(ws);
-  firstSnapshotWaiters.delete(ws);
-  tier2Waiters.delete(ws);
-  safeSend(ws, JSON.stringify({ type: 'lease:ack', payload: { version: 1, sessionId, leaseMs, expiresAt: new Date(expiresAt).toISOString(), lastSeq: parkedAtSeq } }));
-}
 
 function foregroundMobileSocket(ws: WebSocket, payload?: Record<string, unknown>): void {
   const lease = parkedSockets.get(ws);
@@ -746,26 +623,6 @@ function foregroundMobileSocket(ws: WebSocket, payload?: Record<string, unknown>
   wsLiveness.get(ws)?.start();
   resumeMobileSocket(ws, mobileCommands.epoch, payload?.sinceSeq ?? lease.parkedAtSeq, { needsSnapshot: lease.needsSnapshot, snapshot: lease.snapshot });
   shells.resume(ws);
-}
-
-function reattachBackgroundLease(ws: WebSocket): BackgroundLease | undefined {
-  const sessionId = wsSessionIds.get(ws);
-  const identity = sessionId && leaseIdentity(ws, sessionId);
-  const lease = identity ? backgroundLeases.get(identity.key) : undefined;
-  if (!lease) return;
-  if (lease.expiresAt <= Date.now() || !controlStillAllowed(lease.ws)) {
-    endBackgroundLease(lease);
-    return;
-  }
-  forgetBackgroundLease(lease);
-  if (lockingSockets.delete(lease.ws)) {
-    lockingSockets.add(ws);
-    sessionPauseOwner = lease.fingerprint;
-  }
-  // Patches brought the old connection up to date, and this one doesn't take them.
-  if (wsProgressive.has(lease.ws) && !wsProgressive.has(ws)) lease.needsSnapshot = true;
-  lease.ws.terminate();
-  return lease;
 }
 
 function unsubscribeEventBus(): void {
@@ -1364,14 +1221,6 @@ function visibleDurables(agents: readonly DurableConfigs[number][]): DurableConf
   return agents.filter((d) => !isDisposedAgent(d) && !d.controllerHelper);
 }
 
-const agentKey = (projectId: string, agentId: string): string => JSON.stringify([projectId, agentId]);
-/** Every agent in a frame handed to a phone since the server started. Only these may be named as removed. */
-const phoneVisibleAgents = new Set<string>();
-/** Agents some patch lists, and the newest one's seq, whether or not a phone has been sent it: it may be held, or wait in the replay buffer. */
-const patchedAgents = new Map<string, number>();
-/** Of those, the ones removed before any phone was sent one. Their patches up to that seq say nothing. */
-const withdrawnAgents = new Map<string, number>();
-
 /** Forgets agents whose patches are all gone, both from the replay buffer and from what sockets hold. */
 function prunePatchedAgents(): void {
   if (patchedAgents.size === 0 && withdrawnAgents.size === 0) return;
@@ -1585,11 +1434,8 @@ function reportClientCounts(): void {
 
 /** Writes to the project list come in bursts, as saving an image takes more than one. */
 const PROJECTS_CHANGED_DEBOUNCE_MS = 150;
-
-const wsIconRefs = new WeakSet<WebSocket>();
 const wsSnapshotVersions = new WeakMap<WebSocket, number>();
 const wsApprovalFeatures = new WeakMap<WebSocket, readonly string[]>();
-const snapshotFormOf = (ws: WebSocket): SnapshotForm => (wsIconRefs.has(ws) ? 'refs' : 'inline');
 
 /** What only a desktop draws. A phone gets a canvas from its own route, and has no terminal theme. */
 const DESKTOP_ONLY_SNAPSHOT_FIELDS = ['canvasState', 'appCanvasState', 'terminalColors'] as const;
@@ -1632,106 +1478,6 @@ function snapshotGrantRows(payload: BuiltSnapshot['payload']): MobileGrantReques
 /** Every authenticated paired socket gets its own approval projection, including phone relays. */
 function grantViewerOf(_built: BuiltSnapshot, ws: WebSocket): string | undefined {
   return wsPeerFingerprints.get(ws)?.toLowerCase();
-}
-
-/** Most frames held for one socket: as many as the replay buffer keeps. */
-const HELD_FRAMES_MAX = 10_000;
-const HELD_BYTES_MAX = 32 * 1024 * 1024;
-
-type LiveAudience = ReadonlyMap<WebSocket, () => boolean>;
-
-interface RenderedPatch {
-  frame: string;
-  /** The agent it lists, or says was removed. */
-  agent?: { key: string; deleted: boolean };
-}
-
-interface HeldFrames {
-  /** `render` makes the frame as it's sent, for what depends on who may have it by then. */
-  frames: { data: string; current?: () => boolean; seq?: number; render?: () => RenderedPatch }[];
-  bytes: number;
-  /** A try at the snapshot failed and another is due: replies go out so commands work, events stay back. */
-  retrying: boolean;
-  /** The snapshot's `lastSeq`: every event after it is held. */
-  cursor: number;
-  /** A resume gap needs a snapshot built after the mutation that made it a gap. */
-  requireFreshSnapshot?: boolean;
-}
-
-/**
- * Frames for a socket still waiting on its first snapshot. It's in `wss.clients`
- * from the start and the build awaits disk, so without this it gets live events
- * before it has a cursor to read them against. The strings are shared with every
- * other socket, so holding them costs little.
- */
-const heldFrames = new WeakMap<WebSocket, HeldFrames>();
-/** Every socket with frames held: what the next build serves. */
-const firstSnapshotWaiters = new Set<WebSocket>();
-
-function holdFirstFrames(ws: WebSocket): void {
-  heldFrames.set(ws, { frames: [], bytes: 0, retrying: false, cursor: eventReplay.getLastSeq() });
-}
-
-/**
- * Hold a frame for later. Past the limits, what's held is dropped, and the cursor
- * stays where it was. The phone then sees a jump in seq after its snapshot, and
- * replay fills that in, or says it can't. Moving the cursor would lose those events
- * for good: a phone doesn't replay what's behind its cursor. Closing would not help
- * either. iOS can't see a close code, and a phone reconnects within a second into
- * another build.
- */
-function holdFrame(held: HeldFrames, data: string, current?: () => boolean, seq?: number, render?: () => RenderedPatch): void {
-  held.frames.push({ data, current, seq, render });
-  held.bytes += Buffer.byteLength(data);
-  if (held.frames.length <= HELD_FRAMES_MAX && held.bytes <= HELD_BYTES_MAX) return;
-  appLog('core:annex', 'warn', 'Dropping held frames for a socket with no snapshot yet', {
-    meta: { frames: held.frames.length, bytes: held.bytes },
-  });
-  held.frames = [];
-  held.bytes = 0;
-}
-
-/** Send what was held, in order and in one tick, so nothing live can land between them. */
-function releaseFrames(ws: WebSocket): void {
-  const held = heldFrames.get(ws);
-  heldFrames.delete(ws);
-  firstSnapshotWaiters.delete(ws);
-  if (!held || ws.readyState !== WebSocket.OPEN) return;
-  for (const frame of held.frames) {
-    if (frame.render) {
-      if (!socketStillPaired(ws)) { ws.terminate(); return; }
-      sendRendered(ws, frame.render, frame.seq);
-    } else if (!frame.current) sendWithCursor(ws, frame.data, frame.seq);
-    else {
-      // Check and hand off in one main-loop turn. Bytes handed to the network cannot be recalled.
-      try { if (frame.current()) sendWithCursor(ws, frame.data, frame.seq); } catch { /* telemetry-exempt: a transport error may include the private frame. */ }
-    }
-  }
-}
-
-/** One that can't be made leaves a hole in the seqs, which a phone fills by replay. False then. */
-function sendRendered(ws: WebSocket, render: () => RenderedPatch, seq?: number): boolean {
-  try {
-    const { frame, agent } = render();
-    sendWithCursor(ws, frame, seq);
-    if (agent?.deleted) phoneVisibleAgents.delete(agent.key);
-    else if (agent) phoneVisibleAgents.add(agent.key);
-    return true;
-  } catch (err) { // telemetry-exempt: logged, and a live one is counted as a failed send
-    logFailure('core:annex', 'Could not send a patch to a client', err);
-    return false;
-  }
-}
-
-function sendWithCursor(ws: WebSocket, data: string, seq?: number, snapshotRevision?: number, done?: (err?: Error) => void): void {
-  if (done) ws.send(data, done);
-  else ws.send(data);
-  if (seq === undefined) return;
-  const previous = wsDeliveredSeq.get(ws);
-  if (snapshotRevision !== undefined) {
-    wsSnapshotCursor.set(ws, { seq, revision: snapshotRevision });
-    wsDeliveredSeq.set(ws, seq);
-  } else if (previous !== undefined && seq === previous + 1) wsDeliveredSeq.set(ws, seq);
 }
 
 /** After a failed build, how long until the next. Past the end, the last one repeats. */
@@ -1834,72 +1580,6 @@ function deliverFirstSnapshot(ws: WebSocket, held: HeldFrames, built: BuiltSnaps
   return true;
 }
 
-/** Phones that connected with `?progressive=1`: cold snapshots in two tiers, and patches for changes to one entity. */
-const wsProgressive = new WeakSet<WebSocket>();
-/** One has connected since the server started. Until then no patch takes a seq, and every change is a snapshot's. */
-let progressiveSeen = false;
-
-interface Tier1Sent {
-  snapshotId: string;
-  lastSeq: number;
-  /** The changes its Tier 1 has. A build from before them can't complete it. */
-  revision: number;
-  activeIds: ReadonlySet<string>;
-  /** Its agents' policies, which are only as new as the last build: Tier 2's build corrects them. */
-  policies: ReadonlyMap<string, string>;
-  /** The icons' versions weren't known when it went out. */
-  missingIconRefs: boolean;
-}
-
-/** Sockets with their Tier 1 and not their Tier 2: the next build completes them. */
-const tier2Waiters = new Map<WebSocket, Tier1Sent>();
-/** What says a phone has its Tier 2: it was written out, and the phone's cursor is past an event sent after it. */
-interface Tier2Receipt {
-  /** The last seq when it was sent. TCP keeps order, so a later one arrived after it. */
-  sentAtSeq?: number;
-  written: boolean;
-  closed?: boolean;
-}
-const tier2Receipts = new WeakMap<WebSocket, Tier2Receipt>();
-/** By session, those not yet known to have it. Resuming could leave them without it for good. */
-const tier2Owed = new Map<string, Tier2Receipt>();
-const TIER2_OWED_MAX = 1_000;
-/** A session dropped from there whose cursor is past this has its Tier 2. Any other session not in there may not. */
-let tier2ForgottenThroughSeq = -1;
-
-/**
- * Drops the oldest that a seq can stand for. Once Tier 2 is written that is the last seq
- * before it, and once its socket has closed, the last seq so far: its cursor can't pass
- * it. A socket still open without its Tier 2 can pass any seq, so it's kept. There are
- * only as many of those as there are open sockets.
- */
-function forgetOldestTier2(): void {
-  for (const [key, receipt] of tier2Owed) {
-    if (!receipt.closed && !(receipt.written && receipt.sentAtSeq !== undefined)) continue;
-    const through = receipt.written && receipt.sentAtSeq !== undefined ? receipt.sentAtSeq : eventReplay.getLastSeq();
-    tier2ForgottenThroughSeq = Math.max(tier2ForgottenThroughSeq, through);
-    tier2Owed.delete(key);
-    return;
-  }
-}
-
-function noteTier2Owed(ws: WebSocket): void {
-  const key = sessionKey(ws), receipt = tier2Receipts.get(ws);
-  if (!key || !receipt) return;
-  tier2Owed.delete(key);
-  if (tier2Owed.size >= TIER2_OWED_MAX) forgetOldestTier2();
-  tier2Owed.set(key, receipt);
-}
-
-/** Whether a session resuming from `since` may not have its Tier 2, and so needs both tiers again. */
-function owesTier2(ws: WebSocket, since: number | undefined): boolean {
-  const key = sessionKey(ws);
-  if (!key) return false;
-  const receipt = tier2Owed.get(key);
-  if (!receipt) return tier2ForgottenThroughSeq >= 0 && (since === undefined || since <= tier2ForgottenThroughSeq);
-  return !receipt.written || receipt.sentAtSeq === undefined || since === undefined || since <= receipt.sentAtSeq;
-}
-
 /** An agent's policy in a snapshot row, to tell one that has changed. */
 function agentPolicies(agents: BuiltSnapshot['payload']['agents'], ids: ReadonlySet<string>): Map<string, string> {
   const rows = Object.values(agents).flat() as Array<{ id: string; orchestration?: unknown }>;
@@ -1908,11 +1588,6 @@ function agentPolicies(agents: BuiltSnapshot['payload']['agents'], ids: Readonly
 
 /** Phones whose last standard snapshot raced a change, so the follow-up is for them too. */
 const refreshOwed = new WeakSet<WebSocket>();
-
-function sessionKey(ws: WebSocket): string | undefined {
-  const sessionId = wsSessionIds.get(ws);
-  return sessionId && leaseIdentity(ws, sessionId)?.key;
-}
 
 /** Whether a refresh has anything for this socket: always, unless patches keep it current. */
 function wantsRefresh(ws: WebSocket, unpatchedRevision: number): boolean {
@@ -2041,75 +1716,6 @@ function sendFirstSnapshot(ws: WebSocket): void {
   else startSnapshotBuild();
 }
 
-function broadcastWs(message: object): void {
-  broadcastFrame((message as { type?: string }).type ?? 'other', JSON.stringify(message));
-}
-
-/** A desktop whose control connection agreed to these change events (#5470). Never a phone or an older desktop: they'd get a frame they don't know. */
-function follows(client: WebSocket, feature: typeof GROUP_CHANGE_EVENTS_FEATURE | typeof IMPORT_CHANGE_EVENTS_FEATURE): boolean {
-  const fingerprint = wsPeerFingerprints.get(client);
-  return !!fingerprint && annexControl.peerAgreedFeature(fingerprint, feature);
-}
-const followsGroupChanges = (client: WebSocket): boolean => follows(client, GROUP_CHANGE_EVENTS_FEATURE);
-const followsImportChanges = (client: WebSocket): boolean => follows(client, IMPORT_CHANGE_EVENTS_FEATURE);
-
-function sendImportsChanged(): void {
-  if (![...(wss?.clients ?? [])].some(followsImportChanges)) return;
-  broadcastFrame(PROJECT_IMPORTS_CHANGED_EVENT, JSON.stringify({ type: PROJECT_IMPORTS_CHANGED_EVENT, payload: {} }), undefined, followsImportChanges);
-}
-
-function sendGroupChange(type: string, projectIds: ChangedGroupIds): void {
-  if (![...(wss?.clients ?? [])].some(followsGroupChanges)) return;
-  broadcastFrame(type, JSON.stringify({ type, payload: { projectIds } }), undefined, followsGroupChanges);
-}
-
-/** Rosters are compared with what was last sent, so other computers fetch pages only when one shows something new. */
-async function sendRosterChange(ids: ChangedGroupIds): Promise<void> {
-  if (![...(wss?.clients ?? [])].some(followsGroupChanges)) return;
-  try {
-    const { groupProjectRoster } = await import('./group-project-roster');
-    const changed = await groupProjectRoster.changedForReaders(ids);
-    if (changed.length > 0) sendGroupChange(ROSTER_CHANGED_EVENT, changed);
-  } catch (err) {
-    // telemetry-exempt: readers are told to look rather than left with an old roster; logged
-    logFailure('core:annex', 'Could not compare group project rosters', err);
-    sendGroupChange(ROSTER_CHANGED_EVENT, ids);
-  }
-}
-
-function broadcastFrame(type: string, frame: string, form?: SnapshotForm, only?: (client: WebSocket) => boolean, audience?: LiveAudience, seq?: number, snapshotRevision?: number, sent?: (client: WebSocket) => void): number {
-  if (!wss) return 0;
-  const data = enforceFrameLimit(frame, type);
-  noteFrameSize(data, type);
-  let sendFailures = 0;
-  for (const client of wss.clients) {
-    if (client.readyState === WebSocket.OPEN && (!form || snapshotFormOf(client) === form) && (!only || only(client))) {
-      try {
-        // Keep sequenced traffic in replay while parked. Sending later seqs
-        // would make a reconnect cursor skip the chat or PTY traffic it missed.
-        if (parkedSockets.has(client) && suppressedWhileParked(data, type)) continue;
-        const held = heldFrames.get(client);
-        // A socket waiting on its first snapshot gets it from the same build, with its own cursor.
-        if (held && type === 'snapshot') continue;
-        const current = audience?.get(client);
-        // Synchronous with revocation and retirement, including when a previous send retired another viewer.
-        if (audience && !current?.()) continue;
-        if (held) holdFrame(held, data, current, seq);
-        else {
-          sendWithCursor(client, data, seq, snapshotRevision);
-          sent?.(client);
-        }
-      } catch (err) {
-        sendFailures++;
-        if (audience) continue;
-        logFailure('core:annex', 'broadcastWs: failed to send to client', err);
-      }
-    }
-  }
-  recordBroadcast(type, Buffer.byteLength(data), sendFailures);
-  return sendFailures;
-}
-
 /** Observation summaries never enter the shared replay or another socket's snapshot. */
 const observationProjectPaths = new Map<string, string>();
 const observationRevisions = new Map<string, number>();
@@ -2139,22 +1745,6 @@ function readObservationRequests(runtime: AgentRuntime, current: () => boolean):
   });
   observationReads.set(runtime, { read });
   return read;
-}
-
-/** Observation is a desktop read surface. Client query/telemetry hints are never authority. */
-function canObserveAgentState(ws: WebSocket): boolean {
-  const fingerprint = wsPeerFingerprints.get(ws);
-  const peer = fingerprint ? findPairedPeer(fingerprint) : undefined;
-  return ws.readyState === WebSocket.OPEN && wsAuthTypes.get(ws) === 'mtls' && !!fingerprint
-    && !!peer && peer.kind === 'desktop' && !peer.networkPending && !mobileSessionPeers.has(fingerprint)
-    && annexPeers.controlsThisMachine(peer) && controlStillAllowed(ws);
-}
-
-function hasObservationAudience(supplied?: LiveAudience): boolean {
-  for (const ws of wss?.clients ?? []) {
-    if (canObserveAgentState(ws) && (!supplied || supplied.get(ws)?.() === true)) return true;
-  }
-  return false;
 }
 
 function observationDurablePath(agentId: string): string | undefined {
@@ -2278,104 +1868,6 @@ function publishAnnexChat(event: ChatEvent, audience?: LiveAudience): void {
   pushChatStatus(event, audience);
 }
 
-/** Takes the place of an event a phone doesn't get, with its seq and nothing else, so its cursor has no hole. */
-const SEQ_SKIPPED_EVENT = 'seq:skipped';
-
-/** Broadcast a message and push it to the replay buffer. */
-function broadcastAndBuffer(type: string, payload: unknown, context?: string, audience?: LiveAudience): void {
-  if (type === 'agent:observation' && (!audience || !hasObservationAudience(audience))) return;
-  if (audience && ![...audience.values()].some(current => current())) {
-    if (wss) pushWithheldEvent('controllers');
-    return;
-  }
-  const tc = validatedTraceparent(type === 'chat:event' ? context : context ?? currentRequestTraceparent());
-  // Serialized once, here, because a frame's size decides what's kept for replay as well as what's sent.
-  const { payload: bounded, json: boundedJson } = boundEventPayload(type, payload);
-  const omitted = omittedFrame(type, bounded, boundedJson);
-  const frameType = omitted ? 'frame:omitted' : type;
-  const kept = omitted ?? bounded;
-  const json = omitted ? JSON.stringify(omitted) : boundedJson;
-  const observation = type === 'agent:observation';
-  // Shared replay carries only a gap. Catch-up reads the transcript under current read authority.
-  const seq = audience ? pushWithheldEvent(observation ? 'observers' : 'controllers') : eventReplay.pushEvent(frameType, kept, tc, Buffer.byteLength(json));
-  if (isEntityPatch(type)) { sendEntityPatch(type, bounded, seq, tc); return; }
-  broadcastFrame(frameType, `{"type":${JSON.stringify(frameType)},"payload":${json},"seq":${seq}${tc ? `,"tc":${JSON.stringify(tc)}` : ''}}`, undefined, undefined, audience, seq);
-  // A phone never observes agents' state, and would otherwise see a jump at the next event it does get.
-  if (observation) {
-    broadcastFrame(SEQ_SKIPPED_EVENT, `{"type":"${SEQ_SKIPPED_EVENT}","seq":${seq}}`, undefined,
-      (client) => isPhoneSocket(client) && !audience?.get(client)?.(), undefined, seq);
-  }
-}
-
-/**
- * A buffered patch as this socket may have it, or null when it's not for it: only a
- * phone that asked for patches and is still paired. The network differs by device, so
- * it's made here, for the one asking, and only members get it.
- */
-function entityPatchFor(ws: WebSocket, type: string, payload: unknown, seq: number): unknown {
-  if (!wsProgressive.has(ws) || !socketStillPaired(ws)) return null;
-  const agent = patchedAgent(type, payload);
-  // It was removed since, and no phone will be told so.
-  if (agent && !agent.deleted && seq <= (withdrawnAgents.get(agent.key) ?? -1)) return null;
-  if (type !== NETWORK_UPDATED_EVENT) return payload;
-  const fingerprint = wsPeerFingerprints.get(ws);
-  return annexSettings.networkEnabled() && isPhoneMember(fingerprint) ? networkPatch(networkForPhone(fingerprint)) : null;
-}
-
-function patchedAgent(type: string, payload: unknown): RenderedPatch['agent'] {
-  if (type !== AGENT_UPDATED_EVENT) return undefined;
-  const { projectId, agentId, deleted } = payload as ReturnType<typeof agentPatch>;
-  return { key: agentKey(projectId, agentId), deleted };
-}
-
-/** The patch, or its seq alone when it isn't for this socket, so its cursor has no hole. Made only as it's sent. */
-function renderEntityPatch(ws: WebSocket, type: string, payload: unknown, seq: number, more: { tc?: string; replayed?: true }): RenderedPatch {
-  const own = entityPatchFor(ws, type, payload, seq);
-  const frame = enforceFrameLimit(JSON.stringify(own === null ? { type: SEQ_SKIPPED_EVENT, seq, ...(more.replayed && { replayed: true }) } : { type, payload: own, seq, ...more }), type);
-  noteFrameSize(frame, type);
-  return { frame, agent: own === null ? undefined : patchedAgent(type, payload) };
-}
-
-/**
- * Hands a patch to one socket, or holds what it was made from until the socket can have
- * it. What a held one says, and whether this device may have it, is decided on release.
- */
-function handOffEntityPatch(ws: WebSocket, type: string, payload: unknown, seq: number, more: { tc?: string; replayed?: true }, hold: boolean): boolean {
-  if (ws.readyState !== WebSocket.OPEN || parkedSockets.has(ws)) return false;
-  const render = () => renderEntityPatch(ws, type, payload, seq, more);
-  const held = heldFrames.get(ws);
-  if (held && hold) { holdFrame(held, JSON.stringify({ type, payload, seq }), undefined, seq, render); return true; }
-  if (!socketStillPaired(ws)) { ws.terminate(); return false; }
-  return sendRendered(ws, render, seq);
-}
-
-/** A patch to each phone it's for. Other phones get its seq alone. */
-function sendEntityPatch(type: string, payload: unknown, seq: number, tc?: string): void {
-  let sendFailures = 0;
-  for (const ws of wss?.clients ?? []) {
-    if (!isPhoneSocket(ws) || ws.readyState !== WebSocket.OPEN || parkedSockets.has(ws)) continue;
-    if (!handOffEntityPatch(ws, type, payload, seq, { ...(tc && { tc }) }, true)) sendFailures++;
-  }
-  recordBroadcast(type, Buffer.byteLength(JSON.stringify(payload)), sendFailures);
-}
-
-/** Takes a seq for an event the shared buffer must not hold, keeping only whom it was for. */
-function pushWithheldEvent(audience: eventReplay.ReplayAudience): number {
-  return eventReplay.pushEvent('chat:event', null, undefined, undefined, audience);
-}
-
-/**
- * What can be left out of the stream as the last resort: an event carrying no state.
- * An allowlist, so a new type isn't one until someone decides that. Anything with an
- * approval, a question, a queue or a status has its own path, or goes as it is and
- * is reported. A phone advances its cursor past this and doesn't fetch, so the text
- * shows on the next read of `/chat`, and stays on the desktop.
- */
-const OMITTABLE_CHAT_EVENT_TYPES: ReadonlySet<string> = new Set(['agent_message', 'agent_message_chunk', 'agent_thought', 'agent_thought_chunk']);
-
-/** Room in a frame for its type, seq and trace context around the payload. */
-const FRAME_ENVELOPE_BYTES = 1024;
-
 /**
  * An event no phone can receive: the transport closes the socket on it. Sent once live,
  * that costs a reconnect, and the new connection's first snapshot is past it. Sent on replay
@@ -2417,15 +1909,11 @@ function parseCursor(value: string | null): number | undefined {
   return value !== null && /^\d+$/.test(value) ? Number(value) : undefined;
 }
 
-function validSessionId(value: unknown): value is string {
-  return typeof value === 'string' && value.length <= 128 && /^[A-Za-z0-9._:-]+$/.test(value);
-}
-
 function configureMobileResume(ws: WebSocket, params: URLSearchParams): void {
   // Its frames leave out what a desktop draws, so only a phone gets them.
   if (params.get('progressive') === '1' && isPhoneSocket(ws)) {
     wsProgressive.add(ws);
-    progressiveSeen = true;
+    setProgressiveSeen(true);
   }
   const sessionId = params.get('sessionId');
   if (validSessionId(sessionId)) wsSessionIds.set(ws, sessionId);
@@ -2518,52 +2006,6 @@ function resumeMobileSocket(ws: WebSocket, epoch: unknown, since: unknown, conte
   } else {
     ws.terminate();
   }
-}
-
-/** The frame:omitted payload for an event over the limit, in place of it, or null if it stays as it is. */
-function omittedFrame(type: string, payload: unknown, json: string): Record<string, unknown> | null {
-  if (type !== 'chat:event' || (json.length * 3 + FRAME_ENVELOPE_BYTES) < ANNEX_FRAME_MAX_BYTES) return null;
-  const bytes = Buffer.byteLength(json);
-  if (bytes + FRAME_ENVELOPE_BYTES <= ANNEX_FRAME_MAX_BYTES) return null;
-  const { agentId, event } = payload as { agentId: string; event: ChatEvent };
-  if (!OMITTABLE_CHAT_EVENT_TYPES.has(event.type)) return null;
-  const omitted = { version: 1, originalType: type, eventType: event.type, agentId, sessionId: event.sessionId, eventSeq: event.seq, bytes };
-  reportFrameOverLimit(type, 'fallback', bytes, Buffer.byteLength(JSON.stringify(omitted)));
-  return omitted;
-}
-
-/** An event's payload as Annex keeps and sends it, and that as JSON. Most pass through unchanged. */
-function boundEventPayload(type: string, payload: unknown): { payload: unknown; json: string } {
-  const json = JSON.stringify(payload) ?? 'null';
-  if (type === 'chat:event' && (payload as { event?: ChatEvent }).event?.type === 'permission_request') {
-    recordToolInputSize(toolInputSizeBucket(Buffer.byteLength(json)));
-  }
-  // A character is at most three UTF-8 bytes, so most events skip the count.
-  if (json.length * 3 <= OUTER_TOOL_INPUT_MAX_BYTES) return { payload, json };
-  if (type === 'hook:event') {
-    const hook = payload as { event: AgentHookEvent };
-    const input = boundToolInput(hook.event.toolInput);
-    if (!input.toolInputTruncated) return { payload, json };
-    recordFrameOverLimit(type, 'fallback');
-    const next = { ...hook, event: { ...hook.event, ...input } };
-    return { payload: next, json: JSON.stringify(next) };
-  }
-  if (type === 'permission:request') {
-    const request = payload as { toolInput?: Record<string, unknown> };
-    const input = boundToolInput(request.toolInput);
-    if (!input.toolInputTruncated) return { payload, json };
-    recordFrameOverLimit(type, 'fallback');
-    const next = { ...request, ...input };
-    return { payload: next, json: JSON.stringify(next) };
-  }
-  if (type !== 'chat:event' || json.length * 3 <= PERMISSION_INPUT_MAX_BYTES) return { payload, json };
-  const bytes = Buffer.byteLength(json);
-  const { agentId, event } = payload as { agentId: string; event: ChatEvent };
-  const bounded = boundChatEvent(event, bytes);
-  if (bounded === event) return { payload, json };
-  recordFrameOverLimit(type, 'fallback');
-  const next = { agentId, event: bounded };
-  return { payload: next, json: JSON.stringify(next) };
 }
 
 // ---------------------------------------------------------------------------
@@ -4365,78 +3807,6 @@ async function handleMobileCanvasRoute(ctx: AnnexRouteContext, match: RegExpMatc
   sendJson(ctx.res, 200, { ...(projectId !== undefined && { projectId }), state }, ctx.req);
 }
 
-// ---------------------------------------------------------------------------
-// Annex Network for phones (#3062). Contract: docs/annex-network-phone.md.
-// ---------------------------------------------------------------------------
-
-const NETWORK_CAPABILITY = {
-  version: 1,
-  path: '/api/v1/mobile/network',
-  membersPath: '/api/v1/mobile/network/members',
-  event: 'network:changed',
-  pairField: 'network',
-} as const;
-
-/** A machine in the network as a phone sees it. */
-interface PhoneNetworkMember {
-  fingerprint: string;
-  /** Base64 Ed25519 public key; its hash is the fingerprint. */
-  publicKey: string;
-  name: string;
-  icon: string;
-  color: string;
-  kind: 'desktop' | 'phone';
-  /** Where to reach it (desktops). The pinned certificate decides whether an address is it. */
-  hosts: string[];
-  port?: number;
-  /** SHA-256 of its TLS certificate, colon-separated: pin it. */
-  certFingerprint: string;
-  /** Its certificate (PEM), so it can be vouched for to another member. Desktops only. */
-  certPem?: string;
-  /** Connected to this desktop now (this desktop itself is always online). */
-  online: boolean;
-  /** The pairing that put it in the network (#3107); a removal names the pairing it ends. */
-  pairingId?: string;
-  /** This is the desktop answering. */
-  self?: true;
-  joinedAt: string;
-  client?: AnnexClientInfo;
-}
-
-function isPhoneMember(fingerprint: string | undefined): boolean {
-  const peer = fingerprint ? findPairedPeer(fingerprint) : undefined;
-  return peer?.role === 'member' && peer.kind === 'phone';
-}
-
-/**
- * The network as `principal` may see it. A phone that isn't a member (paired
- * one-to-one, or Annex Network off) sees only this desktop, with `joined: false`.
- */
-function networkForPhone(principal: string | undefined): { version: 1; joined: boolean; members: PhoneNetworkMember[]; removals: Array<{ fingerprint: string; removedAt: string; pairingId?: string; joinedAt?: string }> } {
-  const joined = annexSettings.networkEnabled() && isPhoneMember(principal);
-  // Given who it's for, the view of a device that isn't a member is just this machine.
-  const view = membership.currentView(joined ? undefined : principal ?? '');
-  const selfFp = annexIdentity.getIdentity()?.fingerprint.toLowerCase();
-  const connected = new Set([...connectedPeerFingerprints(), ...networkChannel.connectedMembers()].map((f) => f.toLowerCase()));
-  const members = view.members.map((m): PhoneNetworkMember => {
-    const self = m.fingerprint.toLowerCase() === selfFp;
-    const memberPeer = findPairedPeer(m.fingerprint);
-    const client = self ? localAnnexClientInfo() : memberPeer ? annexPeers.readClientInfo(memberPeer) ?? parseAnnexClientInfo(mobileSessionPeers.get(m.fingerprint)?.client) : null;
-    return {
-      fingerprint: m.fingerprint, publicKey: m.publicKey, name: m.name, icon: m.icon, color: m.color, kind: m.kind,
-      hosts: m.kind === 'desktop' ? m.hosts : [], ...(m.kind === 'desktop' && m.port && { port: m.port }),
-      certFingerprint: m.certFingerprint,
-      ...(m.kind === 'desktop' && m.certPem && { certPem: m.certPem }),
-      online: self || connected.has(m.fingerprint.toLowerCase()),
-      ...(client && { client }),
-      ...(self && { self: true as const }),
-      joinedAt: m.joinedAt,
-      ...(m.pairingId && { pairingId: m.pairingId }),
-    };
-  });
-  return { version: 1, joined, members, removals: joined ? view.removals : [] };
-}
-
 async function handleMobileNetworkRoute(ctx: AnnexRouteContext): Promise<void> {
   if (!ctx.mobilePrincipal) { sendJson(ctx.res, 403, { error: 'client_certificate_required' }); return; }
   sendConditionalJson(ctx, readCallerOf(ctx).waiting, networkForPhone(ctx.mobilePrincipal));
@@ -4503,9 +3873,6 @@ const networkPush = pendingCall(() => {
 });
 
 function pushNetworkToPhones(): void { networkPush.start(100); }
-
-const DEFAULT_LEASE_MS = 180_000;
-const MAX_LEASE_MS = 300_000;
 
 function mobileCapabilities(mobilePrincipal: string | undefined) {
   return {
@@ -5187,14 +4554,6 @@ function executionPolicyOwner(fingerprint: string, epoch: string): string {
 const { handleMobileAgentSettingsRoute, handleMobileDispatcherSettingsRoute, handleMobileHelperRoutingRoute } = createPhoneSettingsRoutes({
   mobileCommands, readCallerOf, findMobileAgent, findProjectById, mobileLiveState, executionPolicyOwner,
 });
-
-/** This machine, as snapshots and addresses name it (#3063). */
-function thisMachine(): { machine?: { fingerprint: string; name: string } } {
-  const identity = annexIdentity.getIdentity();
-  if (!identity) return {};
-  const settings = annexSettings.getSettings();
-  return { machine: { fingerprint: identity.fingerprint.toLowerCase(), name: settings.alias || settings.deviceName || 'Clubhouse' } };
-}
 
 const runMobileCommand = createPhoneCommands({
   mobileCommands, mobileStarts, mobileAttachments, humanPairings,
@@ -6208,37 +5567,6 @@ const MAX_PTY_INPUT_SIZE = 64 * 1024; // 64KB
  */
 export const WS_MAX_PAYLOAD = 11 * 1024 * 1024;
 
-function suppressedWhileParked(data: string, type = (JSON.parse(data) as { type?: string }).type): boolean {
-  return type === 'snapshot' || type === 'chat:event' || type === 'pty:data' || isReplayFrame(data);
-}
-
-function isReplayFrame(data: string): boolean {
-  const { type, seq } = JSON.parse(data) as { type?: string; seq?: unknown };
-  return seq !== undefined || type === 'replay:start' || type === 'replay:end';
-}
-
-/** Send data over a WebSocket only if the connection is still open. */
-function safeSend(ws: WebSocket, data: string, { duringResume = false, seq, snapshotRevision }: { duringResume?: boolean; seq?: number; snapshotRevision?: number } = {}): boolean {
-  if (ws.readyState === WebSocket.OPEN) {
-    if (parkedSockets.has(ws) && suppressedWhileParked(data)) return false;
-    const tc = currentRequestTraceparent();
-    if (tc) {
-      const message = JSON.parse(data);
-      // Replay carries the original event context, never this request's context.
-      if (!message.replayed) data = JSON.stringify({ ...message, tc });
-    }
-    data = enforceFrameLimit(data);
-    noteFrameSize(data);
-    const held = heldFrames.get(ws);
-    // A reply can go ahead of the snapshot: a phone has no cursor yet, and takes the snapshot after it.
-    // Replay can't, because it carries seqs: it waits with the events it might repeat.
-    if (held && !duringResume && !held.retrying && isReplayFrame(data)) holdFrame(held, data, undefined, seq);
-    else sendWithCursor(ws, data, seq, snapshotRevision);
-    return true;
-  }
-  return false;
-}
-
 const wsTelemetryHandshakes = new WeakMap<WebSocket, ReturnType<typeof telemetryHelloAck>>();
 
 /** What a frame named, for the reply and log when its handler throws. */
@@ -6985,7 +6313,7 @@ function serveSocket(ws: WebSocket): void {
     const fingerprint = wsPeerFingerprints.get(ws);
     const peer = lockPeer;
     // Track the latest connecting controller as lock owner.
-    sessionPauseOwner = fingerprint || null;
+    setSessionPauseOwner(fingerprint || null);
     broadcastToAllWindows(IPC.ANNEX.LOCK_STATE_CHANGED, {
       locked: true,
       // The same rule as at pairing, for a pairing saved before it or after this machine was renamed (#2442).
@@ -7532,10 +6860,8 @@ export function stop(): void {
   snapshotDirtyThroughSeq = -1;
   snapshotUnpatchedRevision = 0;
   snapshotUnpatchedThroughSeq = -1;
-  progressiveSeen = false;
-  tier2Waiters.clear();
-  tier2Owed.clear();
-  tier2ForgottenThroughSeq = -1;
+  setProgressiveSeen(false);
+  forgetAllTier2();
   phoneVisibleAgents.clear();
   patchedAgents.clear();
   withdrawnAgents.clear();
@@ -8102,8 +7428,8 @@ export function broadcastAppCanvasStateToClients(state: unknown): void {
 
 /** Broadcast session pause/resume to all connected WS clients. */
 export function notifySessionPause(paused: boolean): void {
-  sessionPaused = paused;
-  if (!paused) sessionPauseOwner = null;
+  setSessionPaused(paused);
+  if (!paused) setSessionPauseOwner(null);
   broadcastWs({ type: paused ? 'session:paused' : 'session:resumed', payload: { paused } });
 }
 
@@ -8318,8 +7644,8 @@ export const _testing = {
   quickAgentCleanupTimers,
   releaseMtlsLockIfLastClient,
   get sessionPauseOwner() { return sessionPauseOwner; },
-  setSessionPauseOwner(fp: string | null) { sessionPauseOwner = fp; },
-  resetSessionPauseOwner() { sessionPauseOwner = null; sessionPaused = false; },
+  setSessionPauseOwner,
+  resetSessionPauseOwner() { setSessionPauseOwner(null); setSessionPaused(false); },
   detailedStatusCache,
   getDetailedStatus,
   pushChatStatus,

@@ -513,6 +513,7 @@ describe('the voice ESLint block, through the real flat config', () => {
   it.each([
     "import { answerGrantRequest } from './grant-request-answers';\nexport const f = () => answerGrantRequest;",
     "import { x } from './annex-server';\nexport const y = x;",
+    "import { x } from './annex-sockets';\nexport const y = x;",
     "import { x } from './clubhouse-mcp/ask-first';\nexport const y = x;",
     'export function f(rt: { respondPermission(a: string): void }) { rt.respondPermission("a"); }',
     'export function f(rt: Record<string, () => void>, name: string) { rt[name](); }',

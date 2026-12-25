@@ -15,6 +15,7 @@ import { savedPairingIncarnation } from './annex-pairing-incarnation';
 import * as annexPeers from './annex-peers';
 import * as annexSettings from './annex-settings';
 import { AnnexStreamScopes } from './annex-stream-scope';
+import { MobileCommandService } from './mobile-control';
 
 /** Explicit session-only mobile pairing never writes the peer store. */
 export const mobileSessionPeers = new Map<string, AnnexPeer>();
@@ -32,6 +33,8 @@ export const humanPairings = new HumanPairingLifetimes((fingerprint) => {
 export let tlsServer: https.Server | null = null;
 export let wss: WebSocketServer | null = null;
 export let serverGeneration = 0;
+/** Phones' commands to this run: its epoch names the run to them. */
+export const mobileCommands = new MobileCommandService();
 export function setTlsServer(server: https.Server | null): void { tlsServer = server; }
 export function setWebSocketServer(server: WebSocketServer | null): void { wss = server; }
 export function nextServerGeneration(): void { serverGeneration++; }

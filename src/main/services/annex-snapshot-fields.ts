@@ -8,6 +8,8 @@ import { type AnnexTheme, getActiveTheme, resolveAnnexTheme } from './active-the
 import * as agentConfig from './agent-config';
 import { agentDisplayState } from './agent-display-state';
 import { getAvailableOrchestrators } from './agent-system';
+import * as annexIdentity from './annex-identity';
+import * as annexSettings from './annex-settings';
 import { getAgentExecutionMode, getDetailedStatus, isAgentRunning, lastActivityAt } from './annex-agent-status';
 import { getFinishedQuickAgents, isFinishedQuickAgentsReady } from './finished-quick-agents-store';
 import { agentAccess } from './free-agent-settings';
@@ -175,4 +177,12 @@ export function snapshotProjectLinks(): ReturnType<typeof mobileProjectLinks> {
     logFailure('core:annex', 'Project links could not be published', error);
     return { projectLinks: [] };
   }
+}
+
+/** This machine, as snapshots and addresses name it (#3063). */
+export function thisMachine(): { machine?: { fingerprint: string; name: string } } {
+  const identity = annexIdentity.getIdentity();
+  if (!identity) return {};
+  const settings = annexSettings.getSettings();
+  return { machine: { fingerprint: identity.fingerprint.toLowerCase(), name: settings.alias || settings.deviceName || 'Clubhouse' } };
 }
