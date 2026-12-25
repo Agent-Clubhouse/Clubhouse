@@ -5,6 +5,7 @@ import type {
   ApprovalDialogOptions,
   ConfirmDialogOptions,
   PluginContext,
+  PluginManifest,
   UIAPI,
   CommandsAPI,
   EventsAPI,
@@ -19,6 +20,7 @@ import { hasContextEnded, NOTHING_TO_DISPOSE } from './plugin-api-shared';
 import { useAgentStore } from '../stores/agentStore';
 import { useProjectStore } from '../stores/projectStore';
 import { useRemoteProjectStore } from '../stores/remoteProjectStore';
+import { useToastStore } from '../stores/toastStore';
 import { useUIStore } from '../stores/uiStore';
 import { EmptyState } from '../components/EmptyState';
 import { isDispatcherAgent } from '../features/dispatcher/dispatcherStore';
@@ -35,15 +37,48 @@ function confirmOptions(options: unknown): ConfirmDialogOptions | undefined {
   };
 }
 
-export function createUIAPI(ctx: PluginContext): UIAPI {
+const MAX_TOAST_LABEL_LENGTH = 60;
+const MAX_TOAST_MESSAGE_LENGTH = 500;
+const INVISIBLE_OR_LONE_SURROGATE_RE = /\p{Cs}|\p{Bidi_Control}|\p{Cf}|\u{180E}/gu;
+const CONTROL_OR_SPACE_RE = /[\p{Cc}\p{Zl}\p{Zp}\s]+/gu;
+
+/** Plugin input is untrusted: accept strings only, drop invisible/unpaired chars, collapse whitespace, and bound length. */
+function normalizeToastText(value: unknown, maxLength: number): string {
+  if (typeof value !== 'string') return '';
+  const normalized = value
+    // Strip unpaired surrogates, BiDi controls, and invisible format characters before collapsing whitespace
+    // so mid-word \uFEFF is removed without inserting a space and invisible-only strings become ''.
+    .replace(INVISIBLE_OR_LONE_SURROGATE_RE, '')
+    .replace(CONTROL_OR_SPACE_RE, ' ')
+    .trim();
+  if (normalized.length <= maxLength) return normalized;
+  // Never cut between a UTF-16 surrogate pair.
+  return `${normalized.slice(0, maxLength - 1).replace(/[\uD800-\uDBFF]$/, '').trimEnd()}…`;
+}
+
+export function createUIAPI(ctx: PluginContext, manifest?: PluginManifest): UIAPI {
+  const pluginLabel = normalizeToastText(manifest?.name, MAX_TOAST_LABEL_LENGTH)
+    || normalizeToastText(ctx.pluginId, MAX_TOAST_LABEL_LENGTH)
+    || 'Plugin';
+
+  const emitToast = (message: unknown, type: 'info' | 'error'): void => {
+    const prefix = type === 'error' ? '[Plugin Error]' : '[Plugin Notice]';
+    const log = type === 'error' ? console.error : console.log;
+    if (typeof message === 'string') log(`${prefix} ${message}`);
+    else log(prefix, message);
+    if (hasContextEnded(ctx)) return;
+    const cleanMessage = normalizeToastText(message, MAX_TOAST_MESSAGE_LENGTH);
+    if (!cleanMessage) return;
+    useToastStore.getState().addToast(`${pluginLabel}: ${cleanMessage}`, type);
+  };
+
   return {
     EmptyState,
     showNotice(message: string): void {
-      // Simple notification using existing notification system
-      console.log(`[Plugin Notice] ${message}`);
+      emitToast(message, 'info');
     },
     showError(message: string): void {
-      console.error(`[Plugin Error] ${message}`);
+      emitToast(message, 'error');
     },
     async showConfirm(message: string, options?: ConfirmDialogOptions): Promise<boolean> {
       const { promise, cleanup } = showConfirmDialog(message, confirmOptions(options));

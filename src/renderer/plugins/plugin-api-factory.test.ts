@@ -23,6 +23,7 @@ import { pluginCommandRegistry } from './plugin-commands';
 import { pluginHotkeyRegistry } from './plugin-hotkeys';
 import { usePluginStore } from './plugin-store';
 import { useAgentStore } from '../stores/agentStore';
+import { useToastStore } from '../stores/toastStore';
 import { useUIStore } from '../stores/uiStore';
 import { useQuickAgentStore } from '../stores/quickAgentStore';
 import type { PluginContext, PluginAPI, PluginManifest } from '../../shared/plugin-types';
@@ -68,6 +69,7 @@ describe('plugin-api-factory', () => {
     pluginCommandRegistry.clear();
     pluginHotkeyRegistry.clear();
     pluginEventBus.clear();
+    useToastStore.setState({ toasts: [] });
     usePluginStore.setState({
       plugins: {},
       projectEnabled: {},
@@ -616,17 +618,23 @@ describe('plugin-api-factory', () => {
       api = createPluginAPI(makeCtx(), undefined, allPermsManifest);
     });
 
-    it('showNotice logs to console', () => {
+    it('showNotice logs to console and adds an info toast with the plugin name', () => {
       const spy = vi.spyOn(console, 'log').mockImplementation(() => {});
       api.ui.showNotice('Hello');
       expect(spy).toHaveBeenCalledWith('[Plugin Notice] Hello');
+      expect(useToastStore.getState().toasts).toEqual([
+        expect.objectContaining({ type: 'info', message: 'Test Plugin: Hello' }),
+      ]);
       spy.mockRestore();
     });
 
-    it('showError logs to console.error', () => {
+    it('showError logs to console.error and adds an error toast with the plugin name', () => {
       const spy = vi.spyOn(console, 'error').mockImplementation(() => {});
       api.ui.showError('Oops');
       expect(spy).toHaveBeenCalledWith('[Plugin Error] Oops');
+      expect(useToastStore.getState().toasts).toEqual([
+        expect.objectContaining({ type: 'error', message: 'Test Plugin: Oops' }),
+      ]);
       spy.mockRestore();
     });
 
