@@ -4,7 +4,6 @@ import { codexTerminalSettings } from '../../shared/codex-policy-settings';
 import { PassiveSessionLookup } from './passive-session-lookup';
 import { assertExecutionPolicy, hasExecutionPolicy } from '../../shared/execution-policy';
 import type { PlanQuotaReading } from '../../shared/helper-routing';
-import { probeCodexQuota } from './quota-probes';
 import * as path from 'path';
 import * as fsp from 'fs/promises';
 import {
@@ -26,7 +25,7 @@ import type { StreamJsonEvent } from '../services/jsonl-parser';
 import type { ListModelsOptions } from './types';
 import { BaseProvider, knownHookEvent, nodeManagerPaths, packageManagerPaths, runForStdout } from './base-provider';
 import { codexContextWindowOptions, parseCodexContextCatalog, type ContextWindowOptions } from '../../shared/context-window';
-import { probeCodexModels, type ModelProbeContext } from './model-probes';
+import type { ModelProbeContext } from './model-probes';
 import { joinedPrompt, modelArgs, openAiEnv } from './cli-args';
 import { cwdKey } from './copilot-session-store';
 import { createCodexHeadlessNormalizer } from './codex-headless-events';
@@ -303,11 +302,11 @@ export class CodexCliProvider extends BaseProvider implements HeadlessCapable, H
   /** app-server `model/list`: the catalog for this login, with effort levels. */
   /** `account/rateLimits/read`: no prompt, and only the limit fields are kept. */
   readPlanQuota(opts: ListModelsOptions = {}): Promise<PlanQuotaReading> {
-    return this.runQuotaProbe(opts, probeCodexQuota);
+    return this.runQuotaProbe(opts, async (ctx) => (await import('./quota-probes')).probeCodexQuota(ctx));
   }
 
-  protected probeLiveModels(ctx: ModelProbeContext) {
-    return probeCodexModels(ctx);
+  protected async probeLiveModels(ctx: ModelProbeContext) {
+    return (await import('./model-probes')).probeCodexModels(ctx);
   }
 
   /** app-server's model/list has no context fields; `codex debug models` does, and sends no prompt. */
