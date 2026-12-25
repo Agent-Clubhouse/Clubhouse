@@ -1,4 +1,5 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeAll, beforeEach } from 'vitest';
+import { AgentDetails } from '../details/LazyAgentDetails';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import type { Agent } from '../../../../shared/types';
 import type { ChatEvent } from '../../../../shared/chat';
@@ -9,6 +10,8 @@ import { chatFixture, FEWER_CAPABILITIES, FIXTURE_AGENT_ID, type FixtureProvider
 import { buildAgentMap } from './view-model';
 import { FINISHED_SHOWN, subagentSummary } from './AgentMapPanel';
 import { useAgentDetailsStore } from '../details/detailsStore';
+
+beforeAll(() => AgentDetails.preload());
 
 const agent: Agent = { id: FIXTURE_AGENT_ID, projectId: 'p', name: 'gallant-swift', kind: 'durable', status: 'running', color: 'emerald' };
 
