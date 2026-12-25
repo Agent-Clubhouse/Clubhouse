@@ -22,6 +22,8 @@ const STORE_FILES = new Set([
   'services/group-project-remote-create.ts',
   // #3548: a copy's saved roster from its host, in the copy's own folder; never a group's record.
   'services/group-project-roster.ts',
+  // Each group's sequence number and board identity, saved for the host.
+  'services/group-project-host-state.ts',
   // The host's saved answers to other computers' writes; never a group's record.
   'services/group-project-write-receipts.ts',
   // Changes this computer sends to other hosts, and tools kept off on its copies; never a group's record.
@@ -36,10 +38,16 @@ const ALLOWED = new Map([
     'this.host.deleteMessage(', 'this.host.deleteTopic(', 'this.host.setTopicProtected(',
     'getBulletinBoard(item.groupProjectId).flush()', 'groupProjectRegistry.flush()', "from './group-project-write-receipts'",
   ]],
+  // Stores what a host sends as this computer's copy, and drops a copy the host no longer shares.
+  ['services/group-project-copies.ts', [
+    'getBulletinBoard(id).applyReplica(', 'groupProjectRegistry.delete(id, current)', 'groupProjectRegistry.flush()',
+    'import { destroyBulletinBoard, getBulletinBoard }', 'destroyBulletinBoard(id, { current })',
+    ...['host-state', 'json-file', 'membership-file', 'outbox', 'paths', 'sending'].map((store) => `from './group-project-${store}'`),
+  ]],
   // Sends what waits in the outbox, and reads a copy's board and members to tell what became of it.
   ['services/group-project-sending.ts', [
     'getBulletinBoard(item.groupProjectId).getMessageById(',
-    ...['json-file', 'kept-tools', 'membership-file', 'outbox', 'paths'].map((store) => `from './group-project-${store}'`),
+    ...['copies', 'json-file', 'kept-tools', 'membership-file', 'outbox', 'paths'].map((store) => `from './group-project-${store}'`),
   ]],
 ]);
 
@@ -76,7 +84,7 @@ const RULES: Array<{ name: string; applies: (text: string) => boolean; pattern: 
   {
     name: 'store module import',
     applies: () => true,
-    pattern: /from\s+['"][./]*(?:services\/)?group-project-(membership-file|json-file|paths|write-receipts|remote-writes|outbox|kept-tools|sending)['"]/,
+    pattern: /from\s+['"][./]*(?:services\/)?group-project-(membership-file|json-file|paths|host-state|write-receipts|remote-writes|outbox|kept-tools|sending|copies)['"]/,
   },
   {
     name: 'file write under group-projects/',

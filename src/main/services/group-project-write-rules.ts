@@ -157,3 +157,14 @@ export function sentTogether(items: readonly QueuedWrite[]): number {
 export function sameJson(a: unknown, b: unknown): boolean {
   return JSON.stringify(a) === JSON.stringify(b);
 }
+
+/** A scope/cache omission is not a departure. Explicit removals and exclusions are. */
+export function confirmedDepartures(before: GroupProjectMembership, after: GroupProjectMembership): string[] {
+  const remaining = new Set(after.explicit.map((m) => m.address));
+  const excluded = new Set(before.excluded.map((m) => m.address));
+  const scopeOnly = new Set(after.excluded.filter((m) => m.reason === 'scope').map((m) => m.address));
+  return [...new Set([
+    ...before.explicit.filter((m) => !m.autoProject && !remaining.has(m.address) && !scopeOnly.has(m.address)).map((m) => m.address),
+    ...after.excluded.filter((m) => !excluded.has(m.address) && m.reason !== 'scope').map((m) => m.address),
+  ])];
+}

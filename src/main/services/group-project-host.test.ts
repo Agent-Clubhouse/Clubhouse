@@ -17,7 +17,7 @@ vi.mock('./annex-identity', () => ({
 }));
 vi.mock('fs/promises', async (importOriginal) => {
   const actual = await importOriginal<typeof import('fs/promises')>();
-  return { ...actual, rm: vi.fn(actual.rm) };
+  return { ...actual, rm: vi.fn(actual.rm), readFile: vi.fn(actual.readFile) };
 });
 vi.mock('./project-store', () => ({
   list: vi.fn(async () => [{ id: 'proj_a', name: 'A', path: '/projects/a' }, { id: 'proj_b', name: 'B', path: '/projects/b' }]),
@@ -508,6 +508,22 @@ describe('group project host: review fixes', () => {
     groupProjectHost.onChange((c) => changes.push(c));
     await groupProjectHost.delete(project.id);
     expect(changes[0]).toMatchObject({ part: 'deleted', project: { id: project.id, name: 'Announced' } });
+  });
+
+  it('keeps a delete that finished while another first read of the tombstones was still under way', async () => {
+    const { id } = await groupProjectHost.create('Gone');
+    await restart();
+    const { readFile } = await vi.importActual<typeof import('fs/promises')>('fs/promises');
+    let finish!: () => void;
+    const held = new Promise<void>((resolve) => { finish = resolve; });
+    vi.mocked(fsp.readFile).mockImplementationOnce((async (...args: Parameters<typeof readFile>) => {
+      try { return await readFile(...args); } finally { await held; }
+    }) as typeof readFile);
+    const slow = groupProjectHost.removedGroupProjectIds();
+    await groupProjectHost.delete(id);
+    finish();
+    expect(await slow).toEqual([id]);
+    expect(await groupProjectHost.removedGroupProjectIds()).toEqual([id]);
   });
 
   it('fails closed when the tombstones file is corrupt: lookups hide, listings refuse rather than answer empty', async () => {

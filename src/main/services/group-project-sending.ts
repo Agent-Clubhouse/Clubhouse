@@ -29,7 +29,8 @@ import {
 import { keyedSerialQueue } from '../util/serial-queue';
 import { ControlRequestError } from './annex-control';
 import { getBulletinBoard, normalizeChannelName } from './group-project-bulletin';
-import type { groupProjectHost, GroupProjectNetworkLink, ReplicaState } from './group-project-host';
+import type { ReplicaState } from './group-project-copies';
+import type { groupProjectHost, GroupProjectNetworkLink } from './group-project-host';
 import { GroupProjectHostError, outcomeUnknown } from './group-project-host-error';
 import { StaleAnswerError, staleUnless } from './group-project-json-file';
 import { KeptTools } from './group-project-kept-tools';
