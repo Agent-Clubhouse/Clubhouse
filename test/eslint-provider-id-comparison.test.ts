@@ -183,7 +183,7 @@ describe('provider id comparison guard through the actual flat config', () => {
   it('finds no comparison left in migrated files', async () => {
     for (const file of [
       'src/main/services/agent-config.ts',
-      'src/main/services/agent-system.ts',
+      'src/main/services/agent-launch.ts',
       'src/shared/chat/usage-limits.ts',
     ]) {
       const [result] = await eslint.lintFiles([path.join(repoRoot, file)]);
