@@ -10,7 +10,7 @@ import { useOrchestratorStore } from '../../stores/orchestratorStore';
 import { PopoutAgentView } from './PopoutAgentView';
 import { PopoutCanvasView } from './PopoutCanvasView';
 import { PopoutAgentActions } from './PopoutAgentActions';
-import { FilePreviewHost } from '../../components/FilePreviewHost';
+import { FilePreviewHost } from '../../components/LazyFilePreviewHost';
 import { ToastContainer } from '../../components/ToastContainer';
 import { PopoutTitleBar } from '../../chrome/titlebar/PopoutTitleBar';
 import { useDispatcherStateMirror } from '../dispatcher/useDispatcherSync';

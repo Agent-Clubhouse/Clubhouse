@@ -11,7 +11,7 @@ import { runDetail } from './states/RunMonitor';
 import { DiffStat, FileRow, ModelLabel, SectionHead, StateToolbar, ToolbarSeparator } from './states/parts';
 import { Button } from '../../components/Button';
 import { formatDuration, relativeTo } from './states/format';
-import { Markdown } from './chat/MessageBlocks';
+import { Markdown } from './chat/ChatMarkdown';
 import { joinNames } from '../../../shared/join-names';
 
 interface Props {

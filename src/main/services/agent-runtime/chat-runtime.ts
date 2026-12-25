@@ -173,6 +173,10 @@ export interface ChatAgentRuntimeOptions extends ChatAskOptions {
   shouldIdleSleep?: () => boolean;
   /** Called once when the runtime ends for good (stop, idle timeout or process exit). */
   onEnded?: (reason: SessionEndReason, exitCode: number) => void;
+  /** Called when an open chat turn is cut off without finishing (sleep, quit, disposal, clearContext, or crash). */
+  onTurnCutOff?: () => void;
+  /** Called after clearContext() opens a fresh session with a new Clubhouse session id. */
+  onContextCleared?: () => void;
   /** Called whenever the CLI reports a native session id (for resume on the next wake). */
   onNativeSessionId?: (nativeSessionId: string) => void;
   /** The CLI's output folder for a native session, by name only (#2422). */
@@ -977,6 +981,7 @@ export class ChatAgentRuntime implements AgentRuntime {
     this.returnRestoredRestartQueue();
     this.queue.discard('session_close', reason);
     // Nothing can start after the end: no reservation or open turn outlives it.
+    if (this.turnId !== undefined || isChatAgentMidTurn(this.state)) this.opts.onTurnCutOff?.();
     this.forgetTurns();
     this.clearIdleTimer();
     this.asks.settleAll();
@@ -2376,6 +2381,7 @@ export class ChatAgentRuntime implements AgentRuntime {
       this.voiceTranscript.clear();
       this.pendingTrace = undefined;
       this.submissionOwner = Symbol();
+      if (this.turnId !== undefined || isChatAgentMidTurn(this.state)) this.opts.onTurnCutOff?.();
       this.forgetTurns();
       this.inputs.forgetHistory();
       this.turnTrace = undefined;
@@ -2400,6 +2406,7 @@ export class ChatAgentRuntime implements AgentRuntime {
       check?.();
       if (assertAuthorized && this.session !== undefined) throw new Error('The original chat session changed.');
       await this.openSession(undefined, check);
+      this.opts.onContextCleared?.();
     } catch (err) {
       // The old session is closed and the clear failed: end, so the agent sleeps with a reason (#4414).
       // A stop in flight ends the runtime itself, and a later clear owns its own replacement.

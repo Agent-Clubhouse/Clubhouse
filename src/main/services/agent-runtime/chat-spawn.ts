@@ -58,6 +58,8 @@ import { chatResumeResult, recordResumeOutcome, recordSessionCapture } from '../
 import { chatSleepInfo, recordSleep, takeKillRequest } from './sleep-reason';
 import { sessionOutputDir } from './session-output';
 import { hasActiveHelpers, isRunByAnotherAgent } from '../helper-activity';
+import { captureHelperContextCleared, captureHelperTurnCutOff } from '../helper-evals-capture';
+import { flushHelperEvals } from '../helper-evals-store';
 import { chatIdleTimeoutMs, onAgentIdleSleepChange, setAgentIdleSleep } from '../chat-idle-settings';
 import { codePart, recordBreadcrumb } from '../breadcrumbs';
 import { routeHelperQuestion } from '../clubhouse-mcp/tools/helper-question-tools';
@@ -357,6 +359,7 @@ export async function cancelChatStart(agentId: string, opts: { throwOnFailure?: 
 export async function stopAllChatAgents(): Promise<void> {
   await cancelAllChatStarts();
   await Promise.allSettled(listChatRuntimes().map((runtime) => runtime.stop()));
+  await flushHelperEvals();
 }
 
 /** Cancel every chat start in progress, as kills. Settles when each cancel has. */
@@ -789,6 +792,10 @@ async function runChatStart(
       // only a running parent (#4356). Asked again each period, so it sleeps one
       // period after its last helper stops.
       shouldIdleSleep: () => !hasActiveHelpers(params.agentId),
+      ...(durableConfig?.parentAgentId && {
+        onTurnCutOff: () => captureHelperTurnCutOff(params.agentId),
+        onContextCleared: () => captureHelperContextCleared(params.agentId),
+      }),
       startSession: async (resumeId, startSignal, assertAuthorized) => {
         if (guardPending && (params.beforeCreate || params.prepareRestartCandidate)) {
           try {

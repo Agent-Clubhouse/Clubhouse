@@ -2269,6 +2269,42 @@ describe('provider rule edits through the settings writer', () => {
     await expect(updateHelperPresets({ revision: helperRoutingRevision(), autoRule: change } as never, { surface: 'mobile', projectPath: '/p' })).rejects.toMatchObject({ code: 'invalid_helper_routing' });
     expect(W.rules).toEqual([]);
   });
+  it('saves a priority, changes it and clears it without moving the rule\'s identity or creation time', async () => {
+    const plain = await updateHelperPresets({ revision: helperRoutingRevision(), autoRule: { operation: 'create', ...fields } }, { surface: 'ui' });
+    expect(plain.autoRules!.rules[0]).not.toHaveProperty('priority');
+    const zero = await updateHelperPresets({ revision: plain.revision, autoRule: { operation: 'create', ...fields, provider: 'claude-code', priority: 0 } }, { surface: 'mcp' });
+    expect(zero.autoRules!.rules[1]).not.toHaveProperty('priority');
+    const created = await updateHelperPresets({ revision: zero.revision, autoRule: { operation: 'create', ...fields, provider: 'antigravity-cli', priority: -100 } }, { surface: 'mcp' });
+    const [first, second, rule] = created.autoRules!.rules;
+    expect(rule).toMatchObject({ ...fields, provider: 'antigravity-cli', priority: -100 });
+
+    const raised = await updateHelperPresets({ revision: created.revision, autoRule: { operation: 'update', id: rule.id, ...fields, provider: 'antigravity-cli', priority: 100 } }, { surface: 'ui' });
+    expect(raised.autoRules!.rules).toEqual([first, second, { ...rule, priority: 100 }]);
+    for (const cleared of [{ priority: 0 }, {}]) {
+      const again = await updateHelperPresets({ revision: helperRoutingRevision(), autoRule: { operation: 'update', id: rule.id, ...fields, provider: 'antigravity-cli', priority: 7 } }, { surface: 'ui' });
+      expect(again.autoRules!.rules[2]).toEqual({ ...rule, priority: 7 });
+      const reset = await updateHelperPresets({ revision: again.revision, autoRule: { operation: 'update', id: rule.id, ...fields, provider: 'antigravity-cli', ...cleared } }, { surface: 'ui' });
+      expect(reset.autoRules!.rules[2]).not.toHaveProperty('priority');
+      expect(reset.autoRules!.rules[2]).toEqual({ id: rule.id, createdAtMs: rule.createdAtMs, ...fields, provider: 'antigravity-cli' });
+      // The rules beside it are the same objects' worth of data throughout.
+      expect(reset.autoRules!.rules.slice(0, 2)).toEqual([first, second]);
+    }
+    // A rule that already carries a priority keeps it when another rule is deleted.
+    const kept = await updateHelperPresets({ revision: helperRoutingRevision(), autoRule: { operation: 'update', id: first.id, ...fields, priority: 3 } }, { surface: 'ui' });
+    const removed = await updateHelperPresets({ revision: kept.revision, autoRule: { operation: 'delete', id: second.id } }, { surface: 'ui' });
+    expect(removed.autoRules!.rules).toEqual([{ id: rule.id, createdAtMs: rule.createdAtMs, ...fields, provider: 'antigravity-cli' }, { ...first, priority: 3 }]);
+  });
+  it('refuses a priority that is not a whole number from -100 to 100, and any priority on delete', async () => {
+    const created = await updateHelperPresets({ revision: helperRoutingRevision(), autoRule: { operation: 'create', ...fields, priority: 4 } }, { surface: 'ui' });
+    const [rule] = created.autoRules!.rules;
+    for (const priority of [1.5, 101, -101, NaN, Infinity, null, '5', true]) {
+      for (const autoRule of [{ operation: 'create', ...fields, priority }, { operation: 'update', id: rule.id, ...fields, priority }]) {
+        await expect(updateHelperPresets({ revision: helperRoutingRevision(), autoRule } as never, { surface: 'mcp' })).rejects.toMatchObject({ code: 'invalid_helper_routing', message: expect.stringContaining('-100 to 100') });
+      }
+    }
+    await expect(updateHelperPresets({ revision: helperRoutingRevision(), autoRule: { operation: 'delete', id: rule.id, priority: 1 } } as never, { surface: 'mcp' })).rejects.toMatchObject({ code: 'invalid_helper_routing' });
+    expect(W.rules).toEqual([rule]);
+  });
 });
 
 describe('evaluateAutoHelperWake', () => {

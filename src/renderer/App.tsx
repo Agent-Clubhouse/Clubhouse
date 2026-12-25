@@ -1,4 +1,4 @@
-import { FilePreviewHost } from './components/FilePreviewHost';
+import { FilePreviewHost } from './components/LazyFilePreviewHost';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { GitBanner } from './features/projects/GitBanner';
 import { useProjectStore } from './stores/projectStore';

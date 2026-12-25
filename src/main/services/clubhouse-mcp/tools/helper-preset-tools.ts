@@ -1,4 +1,6 @@
-import { HELPER_AUTO_RULE_PROVIDERS, helperAutoRuleStatus, isHelperAutoRuleChange } from '../../../../shared/helper-auto-rules';
+import {
+  HELPER_AUTO_RULE_PRIORITY_MAX, HELPER_AUTO_RULE_PRIORITY_MIN, HELPER_AUTO_RULE_PROVIDERS, helperAutoRulePriority, helperAutoRuleStatus, isHelperAutoRuleChange, type HelperAutoRule,
+} from '../../../../shared/helper-auto-rules';
 /**
  * Helper presets over the Clubhouse MCP (#2785): read them, and change or
  * reset them, through the same service as Settings > Smart selection and the phone
@@ -19,6 +21,11 @@ import { PRESET_PROVIDERS, type HelperRoutingUpdate } from '../../../../shared/h
 import { compactResult } from '../tool-result';
 import { objectSchema } from '../input-schema';
 
+/** Every listing states the priority, so a caller never has to know that an absent one means 0. */
+function listedRules(rules: readonly HelperAutoRule[] | undefined): Array<HelperAutoRule & { priority: number }> {
+  return (rules ?? []).map((rule) => ({ ...rule, priority: helperAutoRulePriority(rule) }));
+}
+
 /** Presets and provider-rule CRUD share this existing app-settings write tool. */
 function parseUpdate(args: Record<string, unknown>): HelperRoutingUpdate | string {
   if (typeof args.revision !== 'string' || !args.revision) return 'revision is required: send the revision read_helper_presets returned.';
@@ -32,7 +39,7 @@ function parseUpdate(args: Record<string, unknown>): HelperRoutingUpdate | strin
     update.reset = args.reset as HelperRoutingUpdate['reset'];
   }
   if (args.autoRule !== undefined) {
-    if (!isHelperAutoRuleChange(args.autoRule)) return 'autoRule needs a valid create, update or delete operation, with no model override or caller-owned creation metadata.';
+    if (!isHelperAutoRuleChange(args.autoRule)) return `autoRule needs a valid create, update or delete operation, with no model override or caller-owned creation metadata. priority, on create or update only, is a whole number from ${HELPER_AUTO_RULE_PRIORITY_MIN} to ${HELPER_AUTO_RULE_PRIORITY_MAX}.`;
     update.autoRule = args.autoRule;
   }
   if (!update.cells?.length && !update.reset && !update.autoRule) return 'Send cells to set, reset, or autoRule.';
@@ -67,18 +74,24 @@ export function registerHelperPresetTools(): void {
         + ': minimum, easy, medium, hard or maximum, '
         + 'and effort is one of the model\'s efforts, or null when it lists none; '
         + 'reset: {} for all, { provider } or { provider, difficulty }. A reset minimum or maximum uses easy or hard again. '
-        + 'For helper Auto provider preferences, send autoRule: { operation: create, provider, startMs, endMs, zone }, '
-        + '{ operation: update, id, provider, startMs, endMs, zone }, or { operation: delete, id }. '
+        + 'For helper Auto provider preferences, send autoRule: { operation: create, provider, startMs, endMs, zone, priority? }, '
+        + '{ operation: update, id, provider, startMs, endMs, zone, priority? }, or { operation: delete, id }. '
         + 'Read IDs and revision from read_helper_auto_rules. UTC [startMs, endMs) bounds, IANA display zone only. '
+        + `priority is an optional whole number from ${HELPER_AUTO_RULE_PRIORITY_MIN} to ${HELPER_AUTO_RULE_PRIORITY_MAX}, default 0; an update that leaves it out sets it back to 0. `
+        + 'Active rules are tried in order: higher priority, then the shorter window, then the newest creation, then the greatest ID, '
+        + 'so at the same priority a short override comes before a longer rule it overlaps. The first rule whose provider is eligible applies; '
+        + 'the rest are its fallbacks, and ordinary Auto selection runs only when none is eligible. '
         + 'Server assigns ID/creation time; edits preserve them. No model override. All eligibility, quota, reserve and pressure guards and explicit choices still apply.',
       inputSchema: objectSchema({
         revision: { type: 'string' },
         cells: { type: 'array', items: { type: 'object' } },
         reset: { type: 'object' },
-        autoRule: { type: 'object', description: 'Create: operation, provider, startMs, endMs, zone. Update: same plus id. Delete: operation and id only.',
+        autoRule: { type: 'object', description: 'Create: operation, provider, startMs, endMs, zone, and optionally priority. Update: same plus id. Delete: operation and id only.',
           properties: { operation: { type: 'string', enum: ['create', 'update', 'delete'] }, id: { type: 'string' },
             provider: { type: 'string', enum: [...HELPER_AUTO_RULE_PROVIDERS] },
-            startMs: { type: 'number' }, endMs: { type: 'number' }, zone: { type: 'string' } },
+            startMs: { type: 'number' }, endMs: { type: 'number' }, zone: { type: 'string' },
+            priority: { type: 'integer', minimum: HELPER_AUTO_RULE_PRIORITY_MIN, maximum: HELPER_AUTO_RULE_PRIORITY_MAX,
+              description: 'Optional, default 0. Higher wins among active rules. Not for delete.' } },
           required: ['operation'], additionalProperties: false },
       }, ['revision']),
     },
@@ -87,10 +100,10 @@ export function registerHelperPresetTools(): void {
       if (typeof update === 'string') return compactResult({ ok: false, code: 'invalid_helper_routing', message: update }, true);
       try {
         const settings = await updateHelperPresets(update, { surface: 'mcp' });
-        return compactResult({ ok: true, revision: settings.revision, providers: settings.providers, ...(update.autoRule && { rules: settings.autoRules?.rules ?? [] }) });
+        return compactResult({ ok: true, revision: settings.revision, providers: settings.providers, ...(update.autoRule && { rules: listedRules(settings.autoRules?.rules) }) });
       } catch (err) {
         if (err instanceof HelperRoutingError) {
-          return compactResult({ ok: false, code: err.code, message: err.message, ...(err.settings && { revision: err.settings.revision, providers: err.settings.providers, ...(update.autoRule && { rules: err.settings.autoRules?.rules ?? [] }) }) }, true);
+          return compactResult({ ok: false, code: err.code, message: err.message, ...(err.settings && { revision: err.settings.revision, providers: err.settings.providers, ...(update.autoRule && { rules: listedRules(err.settings.autoRules?.rules) }) }) }, true);
         }
         throw err;
       }
@@ -102,12 +115,14 @@ export function registerHelperPresetTools(): void {
 /** Shares settings.app.read/write and the UI's revision-checked writer. */
 function registerHelperAutoRuleTools(): void {
   registerGlobalTool('read_helper_auto_rules', {
-    description: 'Read helper Auto provider preference rules, revision, UTC windows, IANA display zones and Scheduled/Active/Expired status. Newest active creation wins, then greatest stable ID. An ineligible preferred provider is ignored. Does not change settings.',
+    description: 'Read helper Auto provider preference rules, revision, UTC windows, IANA display zones, priority (0 unless set) and Scheduled/Active/Expired status. '
+      + 'Active rules are tried in order: higher priority, then the shorter window, then the newest creation, then the greatest stable ID. '
+      + 'The first rule whose provider is eligible applies; the rest are its fallbacks, and ordinary Auto selection runs only when none is eligible. Does not change settings.',
     inputSchema: objectSchema({}),
   }, async () => {
     const settings = await readHelperRouting();
     return compactResult({ revision: settings.revision, serverTime: settings.serverTime,
-      rules: (settings.autoRules?.rules ?? []).map((rule) => ({ ...rule, status: helperAutoRuleStatus(rule, Date.parse(settings.serverTime)) })) });
+      rules: listedRules(settings.autoRules?.rules).map((rule) => ({ ...rule, status: helperAutoRuleStatus(rule, Date.parse(settings.serverTime)) })) });
   }, { grant: { actions: ['settings.app.read'], target: 'app' } });
 
 }

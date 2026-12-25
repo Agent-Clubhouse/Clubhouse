@@ -54,8 +54,26 @@ describe('usage store', () => {
 
   it('keeps only its own fields', () => {
     start();
-    record({ recordId: 'r1', model: 'claude-opus-5[1m]', prompt: 'hello', cwd: '/Users/someone', input: { text: 'hello' }, output: -1, cacheWrite: 2 });
-    expect(lines('2026-12-22')[0].meta).toEqual({ recordId: 'r1', model: 'claude-opus-5[1m]', cacheWrite: 2 });
+    record({ recordId: 'r1', model: 'claude-opus-5[1m]', stopReason: 'end_turn', prompt: 'hello', cwd: '/Users/someone', input: { text: 'hello' }, output: -1, cacheWrite: 2 });
+    expect(lines('2026-12-22')[0].meta).toEqual({ recordId: 'r1', model: 'claude-opus-5[1m]', stopReason: 'end_turn', cacheWrite: 2 });
+  });
+
+  it('keeps abnormal turn and run stopReason values while rejecting unsafe text', () => {
+    start();
+    for (const stopReason of ['error', 'cancelled', 'timeout', 'failed', 'interrupted', 'exited', 'exited_with_error']) {
+      record({ recordId: `r-${stopReason}`, stopReason });
+    }
+    record({ recordId: 'r-bad', stopReason: '/Users/me/error' });
+    expect(lines('2026-12-22').map((l) => l.meta)).toEqual([
+      { recordId: 'r-error', stopReason: 'error' },
+      { recordId: 'r-cancelled', stopReason: 'cancelled' },
+      { recordId: 'r-timeout', stopReason: 'timeout' },
+      { recordId: 'r-failed', stopReason: 'failed' },
+      { recordId: 'r-interrupted', stopReason: 'interrupted' },
+      { recordId: 'r-exited', stopReason: 'exited' },
+      { recordId: 'r-exited_with_error', stopReason: 'exited_with_error' },
+      { recordId: 'r-bad' },
+    ]);
   });
 
   it('keeps a model id that names its provider, but no other text with a slash', () => {

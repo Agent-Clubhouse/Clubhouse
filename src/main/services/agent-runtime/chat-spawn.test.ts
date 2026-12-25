@@ -72,6 +72,9 @@ vi.mock('./chat-version-policy', async (importActual) => {
 });
 
 import { levelForFreeAgent, findChatSessionFor, tryStartChatAgent, isLoginRequiredError, cancelChatStart, hasChatStartInFlight, stopAllChatAgents, untilCancelled, type ChatStartFacts } from './chat-spawn';
+import { HelperEvalsStore, _setHelperEvalsStoreForTesting } from '../helper-evals-store';
+import { _resetHelperEvalsCaptureForTesting } from '../helper-evals-capture';
+import type { HelperDecisionRecord } from '../../../shared/telemetry/helper-usage-contract';
 import { whenSessionCapturesSettled, sessionCaptureFor } from '../session-capture-barrier';
 import { takeChatStartFailure } from './stale-session';
 import { getSettings } from '../chat-runtime-settings';
@@ -1959,5 +1962,114 @@ describe('stopAllChatAgents (#2053)', () => {
     vi.spyOn(driver.last, 'close').mockRejectedValue(new Error('EPIPE'));
     await expect(stopAllChatAgents()).resolves.toBeUndefined();
     expect(getAgentRuntime('agent-1')).toBeUndefined();
+  });
+});
+
+describe('helper eval coverage hooks on sleep, app quit, crash, and clearContext (#6290)', () => {
+  const evalDecision: HelperDecisionRecord = {
+    decisionId: 'd1', decidedAtMs: 0, policyVersion: 9, mode: 'auto', outcome: 'chosen',
+    requested: { provider: 'auto', model: null, effort: null, difficulty: 'medium' },
+    resolved: { provider: 'claude-code', model: 'model-a', effort: null, difficulty: 'medium' },
+    settings: { autoEnabled: true, enabledProviders: 1 },
+    candidates: [{ provider: 'claude-code', eligible: true, chosen: true, load: { live: 0, reserved: 0 } }],
+  };
+  const helperConfig: DurableAgentConfig = {
+    id: 'helper-1', name: 'helper', color: 'blue', createdAt: '2026-12-10T00:00:00.000Z', parentAgentId: 'orch-1',
+  };
+
+  let evalBase: string;
+  let evalStore: HelperEvalsStore;
+
+  beforeEach(async () => {
+    evalBase = fs.mkdtempSync(path.join(os.tmpdir(), 'chat-spawn-evals-'));
+    evalStore = new HelperEvalsStore({ baseDir: evalBase });
+    _setHelperEvalsStoreForTesting(evalStore);
+    await evalStore.start({
+      helperId: 'helper-1', parentAgentId: 'orch-1', projectId: 'proj-1', crossProject: false, task: 'Fix bug', decision: evalDecision,
+    });
+    await evalStore.spawn('helper-1', 'started');
+  });
+
+  afterEach(async () => {
+    await evalStore.flush();
+    _resetHelperEvalsCaptureForTesting();
+    _setHelperEvalsStoreForTesting();
+    fs.rmSync(evalBase, { recursive: true, force: true });
+  });
+
+  it('records turnCutOff when a helper is put to sleep partway through a turn', async () => {
+    const driver = new FakeChatDriver();
+    registerChatDriver(driver);
+    expect(await tryStartChatAgent({ ...params, agentId: 'helper-1' }, provider, undefined, helperConfig)).toBe('chat');
+    driver.last.emit({ type: 'turn_started', turnId: 't-1', data: { trigger: 'prompt' } });
+    await vi.waitFor(() => expect(getAgentRuntime('helper-1')?.getState()).toBe('running'));
+    await getAgentRuntime('helper-1')!.stop();
+    await evalStore.flush();
+    expect((await evalStore.read('helper-1'))?.execution.turnCutOff).toBe(true);
+  });
+
+  it('records and flushes turnCutOff when a helper is stopped mid-turn on app quit (stopAllChatAgents)', async () => {
+    const driver = new FakeChatDriver();
+    registerChatDriver(driver);
+    expect(await tryStartChatAgent({ ...params, agentId: 'helper-1' }, provider, undefined, helperConfig)).toBe('chat');
+    driver.last.emit({ type: 'turn_started', turnId: 't-1', data: { trigger: 'prompt' } });
+    await vi.waitFor(() => expect(getAgentRuntime('helper-1')?.getState()).toBe('running'));
+    await stopAllChatAgents();
+    // stopAllChatAgents flushes helper evals before resolving, so the record on disk already has turnCutOff.
+    const reopened = new HelperEvalsStore({ baseDir: evalBase });
+    expect((await reopened.read('helper-1'))?.execution.turnCutOff).toBe(true);
+  });
+
+  it('does not record turnCutOff when an idle helper sleeps or quits between turns', async () => {
+    const driver = new FakeChatDriver();
+    registerChatDriver(driver);
+    expect(await tryStartChatAgent({ ...params, agentId: 'helper-1' }, provider, undefined, helperConfig)).toBe('chat');
+    await stopAllChatAgents();
+    expect((await evalStore.read('helper-1'))?.execution.turnCutOff).toBeUndefined();
+  });
+
+  it('records turnCutOff when a helper CLI exits mid-turn without emitting turn_ended', async () => {
+    const driver = new FakeChatDriver();
+    registerChatDriver(driver);
+    expect(await tryStartChatAgent({ ...params, agentId: 'helper-1' }, provider, undefined, helperConfig)).toBe('chat');
+    driver.last.emit({ type: 'turn_started', turnId: 't-1', data: { trigger: 'prompt' } });
+    await vi.waitFor(() => expect(getAgentRuntime('helper-1')?.getState()).toBe('running'));
+    driver.last.exit();
+    await vi.waitFor(() => expect(getAgentRuntime('helper-1')).toBeUndefined());
+    await evalStore.flush();
+    expect((await evalStore.read('helper-1'))?.execution.turnCutOff).toBe(true);
+  });
+
+  it('counts clearContext as a new session start and marks turnCutOff if cleared mid-turn', async () => {
+    const driver = new FakeChatDriver();
+    registerChatDriver(driver);
+    expect(await tryStartChatAgent({ ...params, agentId: 'helper-1' }, provider, undefined, helperConfig)).toBe('chat');
+    await getAgentRuntime('helper-1')!.clearContext();
+    await evalStore.flush();
+    expect((await evalStore.read('helper-1'))?.execution).toMatchObject({ runCount: 2 });
+    expect((await evalStore.read('helper-1'))?.execution.turnCutOff).toBeUndefined();
+
+    // Clearing while a turn is open also marks turnCutOff and counts the new session.
+    driver.last.emit({ type: 'turn_started', turnId: 't-2', data: { trigger: 'prompt' } });
+    await vi.waitFor(() => expect(getAgentRuntime('helper-1')?.getState()).toBe('running'));
+    await getAgentRuntime('helper-1')!.clearContext();
+    await evalStore.flush();
+    expect((await evalStore.read('helper-1'))?.execution).toMatchObject({ runCount: 3, turnCutOff: true });
+  });
+
+  it('does not touch helper evals for a non-helper agent sleeping or clearing context', async () => {
+    const spyTurn = vi.spyOn(evalStore, 'turnCutOff');
+    const spyClear = vi.spyOn(evalStore, 'contextCleared');
+    const driver = new FakeChatDriver();
+    registerChatDriver(driver);
+    expect(await tryStartChatAgent({ ...params, agentId: 'agent-1' }, provider, undefined, {
+      id: 'agent-1', name: 'plain', color: 'blue', createdAt: '2026-12-10T00:00:00.000Z',
+    })).toBe('chat');
+    driver.last.emit({ type: 'turn_started', turnId: 't-1', data: { trigger: 'prompt' } });
+    await vi.waitFor(() => expect(getAgentRuntime('agent-1')?.getState()).toBe('running'));
+    await getAgentRuntime('agent-1')!.clearContext();
+    await stopAllChatAgents();
+    expect(spyTurn).not.toHaveBeenCalled();
+    expect(spyClear).not.toHaveBeenCalled();
   });
 });

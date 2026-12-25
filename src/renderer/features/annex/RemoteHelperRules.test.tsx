@@ -52,14 +52,58 @@ describe('remote routing rules', () => {
   it('uses creation time and stable ID precedence, without promising that the preference runs', () => {
     show(payload([rule({ id: 'older', createdAtMs: now - 3000 }), rule({ id: 'r1' }), rule({ id: 'r9', provider: 'claude-code' })]));
     expect(screen.getByText(/Active rule r9 prefers/)).toHaveTextContent('when eligible');
-    expect(screen.getAllByText('Another active rule takes precedence.')).toHaveLength(2);
+    expect(screen.getByText('Fallback 1 when the rules ahead of it are not eligible')).toBeInTheDocument();
+    expect(screen.getByText('Fallback 2 when the rules ahead of it are not eligible')).toBeInTheDocument();
     expect(screen.getByText('Preferred when eligible')).toBeInTheDocument();
+  });
+
+  describe('priority', () => {
+    const HOUR = 3_600_000;
+    const broad = rule({ id: 'broad', provider: 'antigravity-cli', startMs: now - 10 * HOUR, endMs: now + 26 * HOUR, createdAtMs: now - HOUR });
+    const burn = rule({ id: 'burn', provider: 'claude-code', startMs: now - HOUR, endMs: now + 3 * HOUR, createdAtMs: now - 20 * HOUR });
+    const cells = (id: string) => within(screen.getByRole('row', { name: new RegExp(`^${id} `) })).getAllByRole('cell').map((cell) => cell.textContent);
+    const headers = () => screen.getAllByRole('columnheader').map((header) => header.textContent);
+
+    it('has a Priority column that reads 0 for a rule from a host that saved none', () => {
+      show(payload([rule(), rule({ id: 'r2', priority: 0 }), rule({ id: 'r3', priority: 42 }), rule({ id: 'r4', priority: -100 })]));
+      expect(headers()).toEqual(['Rule', 'Type', 'Provider', 'State', 'Priority', 'UTC window', 'Display zone', 'Precedence']);
+      expect(['r1', 'r2', 'r3', 'r4'].map((id) => cells(id)[3])).toEqual(['0', '0', '42', '-100']);
+      expect(screen.getByText("When active rules overlap, the higher priority is tried first. At the same priority the shorter window comes first, then the newest rule. If a rule's provider is not eligible, the next active rule is tried.")).toBeInTheDocument();
+    });
+
+    it('marks the shorter override as preferred over a broader rule created later', () => {
+      show(payload([broad, burn]));
+      expect(screen.getByText('Active rule burn prefers Claude Code when eligible. If it is not, the next active rule is tried in order.')).toBeInTheDocument();
+      expect(cells('burn').at(-1)).toBe('Preferred when eligible');
+      expect(cells('broad').at(-1)).toBe('Fallback 1 when the rules ahead of it are not eligible');
+    });
+
+    it('marks the broader rule as preferred once the override has ended at the host read time', () => {
+      show({ ...payload([broad, burn]), serverTime: new Date(burn.endMs).toISOString() });
+      expect(screen.getByText('Active rule broad prefers Antigravity when eligible.')).toBeInTheDocument();
+      expect(cells('broad').at(-1)).toBe('Preferred when eligible');
+      expect(cells('burn').at(-1)).toBe('Not active at read time');
+    });
+
+    it('marks the higher priority as preferred over a shorter window', () => {
+      show(payload([{ ...broad, priority: 1 }, burn]));
+      expect(screen.getByText(/^Active rule broad prefers Antigravity when eligible\./)).toBeInTheDocument();
+      expect(cells('broad')[3]).toBe('1');
+      expect(cells('burn').at(-1)).toBe('Fallback 1 when the rules ahead of it are not eligible');
+    });
+
+    it.each([1.5, 101, -101, '5', null, NaN])('withholds a snapshot whose rule has priority %j', (priority) => {
+      show(payload([rule(), { ...rule({ id: 'r2' }), priority }]));
+      expect(screen.getByText(/Routing rules are unavailable/)).toBeInTheDocument();
+      expect(screen.queryByRole('table')).not.toBeInTheDocument();
+    });
   });
 
   it('shows a valid empty list distinctly from unsupported or failed reads', () => {
     show(payload([]));
     expect(screen.getByText('No routing rules were saved on this host at read time.')).toBeInTheDocument();
     expect(screen.getByText('No active rule, so Smart routing uses its usual selection.')).toBeInTheDocument();
+    expect(screen.queryByText(/higher priority is tried first/)).not.toBeInTheDocument();
   });
 
   it.each([undefined, null, {}, [], { serverTime: time }, payload(null), payload([{}]), payload([rule(), rule()]),

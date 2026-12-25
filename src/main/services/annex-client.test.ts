@@ -5942,8 +5942,9 @@ describe('annex-client', () => {
     it('builds every outbound connection from pinned options (source check)', async () => {
       const fs = await import('fs');
       const path = await import('path');
-      const clientFiles = fs.readdirSync(__dirname).filter((f) => /^annex-client(-[a-z]+)?\.ts$/.test(f));
-      const source = clientFiles.map((f) => fs.readFileSync(path.join(__dirname, f), 'utf8')).join('\n');
+      const clientFiles = fs.readdirSync(__dirname).filter((f) => /^annex-client(-[a-z-]+)?\.ts$/.test(f));
+      // Far enough apart that a call near the top of one file isn't checked against the end of the one before.
+      const source = clientFiles.map((f) => fs.readFileSync(path.join(__dirname, f), 'utf8')).join('\n'.repeat(1000));
       const pairing = fs.readFileSync(path.join(__dirname, 'annex-pairing-client.ts'), 'utf8');
       // The client's transport (#4406): its direct request spreads the route's options, which the client pins.
       const transport = fs.readFileSync(path.join(__dirname, 'annex-request.ts'), 'utf8');

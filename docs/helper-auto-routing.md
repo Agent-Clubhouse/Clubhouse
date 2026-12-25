@@ -529,34 +529,63 @@ Per-provider reserves ("Keep for me (%)") apply to each CLI's shared local login
 ### Routing rules (time-window preferences, #4090)
 
 Settings > Smart routing presents these under **Routing rules**, with time-window preferences as the first rule kind (`Time window`). Helper Auto accepts persisted provider rules with UTC epoch millisecond bounds
-`[startMs, endMs)`. The saved IANA `zone` is display metadata only. Among active
-rules, greatest `createdAtMs` wins, then lexicographically greatest stable `id`.
-If that rule's provider is not admitted, ordinary Auto selection continues;
-older rules do not become fallbacks. Admission includes quotas and
-reserves. The rule changes only provider preference and leaves
-the difficulty's model mapping intact. Explicit provider and model requests use
-their existing path and never apply these rules.
+`[startMs, endMs)`. The saved IANA `zone` is display metadata only. A rule may
+carry an optional `priority`, a whole number from -100 to 100; a rule saved
+without one has priority 0, and 0 is never written to the file.
+
+Active rules are tried in this order:
+
+1. higher `priority`;
+2. the shorter window (`endMs - startMs`);
+3. greatest `createdAtMs`;
+4. lexicographically greatest stable `id`.
+
+The first rule in that order whose provider is admitted applies. The rules after
+it are ordered fallbacks: if a rule's provider is not admitted, the next active
+rule is tried at once, and ordinary Auto selection continues only when no active
+rule has an admitted provider. Admission includes quotas, reserves and
+cooldowns, and for a provider with several quota pools one admitted pool is
+enough. A rule changes only provider preference and leaves the difficulty's
+model mapping intact. Explicit provider and model requests use their existing
+path and never apply these rules.
+
+So a short override needs no priority to come before a broad rule it overlaps.
+With "prefer `antigravity-cli` through Saturday afternoon" (36 hours) and "use
+`claude-code` until its 6:00 AM reset" (4 hours) both active, new Auto helpers
+go to Claude Code, whichever rule was written first. If Claude Code reaches its
+limit or reserve before 6:00 AM they go to Antigravity under the broad rule, not
+to whichever provider ordinary selection would pick. At 6:00 AM the override
+expires and the broad rule is first. Set `priority` only to put a longer rule
+ahead of a shorter one.
 
 A routing snapshot includes `appliedRule` and the `scheduled_provider` reason,
-including when Auto would already have selected that provider. Expiry needs no
-cleanup write. Rule editing is exposed under Routing rules in Settings > Smart routing and via MCP under the existing Auto
+including when Auto would already have selected that provider. `appliedRule` is
+the rule that applied, which is a fallback rule when the rules ahead of it were
+passed over. Expiry needs no cleanup write. Rule editing is exposed under Routing rules in Settings > Smart routing and via MCP under the existing Auto
 settings grant.
 
 ### Editing routing rules
 
 Smart routing's Routing rules section displays each saved time-window rule with its rule kind (`Time window`) and live Scheduled,
-Active and Expired status. Add or edit a provider and explicit UTC start/end
-instants; the saved IANA zone controls the displayed window only. Edits preserve
-creation time and stable ID, so changing a window does not silently promote an
-older rule. The page shows the winning active rule and notes that it applies
-only when its provider is eligible.
+Active and Expired status. Add or edit a provider, explicit UTC start/end
+instants and a priority (0 unless changed); the saved IANA zone controls the
+displayed window only. Edits preserve creation time and stable ID, including an
+edit that changes or clears the priority. Changing a window's length can move a
+rule in the order, since the shorter window comes first. A row shows its
+priority when it is not 0. The page names the active rule tried first, notes
+that it applies only when its provider is eligible, and numbers each other
+active rule as a fallback in the order it is tried. Remote host settings show
+the same order read-only, with a Priority column that reads 0 for a rule saved
+without one.
 
 MCP uses `read_helper_auto_rules` for a read-only listing with revision and
 status. Rule CRUD uses the existing `set_helper_presets` tool: send that
 revision and `autoRule` with `operation` set to `create`, `update` or `delete`.
-Mutations use the same writer, audit and change
+`create` and `update` take an optional `priority`; an `update` that leaves it
+out sets it back to 0, and `delete` takes none. Every listing states each
+rule's `priority`, 0 included. Mutations use the same writer, audit and change
 notification as the desktop. The existing `settings.app.read` and
 `settings.app.write` app grants apply, including the existing Ask first review.
 No new grant is introduced. IDs and creation times are server-owned. Unknown
-fields, model overrides, invalid windows/zones, project writes and stale edits
-are refused. These tools do not enable Smart routing itself.
+fields, model overrides, invalid windows/zones, a priority that is not a whole
+number from -100 to 100, project writes and stale edits are refused. These tools do not enable Smart routing itself.

@@ -29,8 +29,8 @@ import {
   QuestionRow,
   ThoughtRow,
   TurnFooter,
-  UserMessage,
 } from './MessageBlocks';
+import { UserMessage } from './UserMessageBlock';
 import { InlineApproval } from './InlineApproval';
 import { ChevronDown, ChevronUp } from './icons';
 import {

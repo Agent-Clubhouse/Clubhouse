@@ -121,11 +121,12 @@ function forwardedPtyEvents(): Array<{ data: string; seq?: number }> {
 }
 
 describe('annex-client remote PTY buffer cache', () => {
-  beforeEach(() => {
+  beforeEach(async () => {
     vi.mocked(https.request).mockReset();
     vi.mocked(broadcastToAllWindows).mockClear();
     vi.mocked(Terminal).mockClear();
     headlessTerminal.disposeAll();
+    await headlessTerminal.preloadHeadlessXterm();
     // Reset client state
     stopClient();
     AGENT = `agent-${++agentCounter}`;
