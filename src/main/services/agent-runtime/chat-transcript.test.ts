@@ -657,7 +657,7 @@ describe('transcript hardening (#2198)', () => {
     seq,
     ts: seq,
     type: 'agent_message_chunk',
-    data: { text },
+    data: { messageId: 'm1', text },
   });
 
   it('buffers streaming delta appends and flushes immediately before reads and structural events', async () => {
