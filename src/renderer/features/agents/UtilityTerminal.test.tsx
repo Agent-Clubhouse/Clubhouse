@@ -1,5 +1,6 @@
 import { render, act } from '@testing-library/react';
 import { UtilityTerminal } from './UtilityTerminal';
+import { preloadXterm } from '../terminal/useXtermHost';
 import { useThemeStore } from '../../stores/themeStore';
 
 // Mock xterm Terminal and FitAddon — use inline implementations instead of vi.fn()
@@ -48,6 +49,7 @@ function resetStores() {
 }
 
 describe('UtilityTerminal', () => {
+  beforeAll(() => preloadXterm());
   beforeEach(() => {
     vi.clearAllMocks();
     resetStores();
