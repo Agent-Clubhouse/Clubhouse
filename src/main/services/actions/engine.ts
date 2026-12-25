@@ -25,7 +25,6 @@ import {
   MAX_CHAIN_DEPTH,
   MAX_MISSED_RUNS,
   MAX_RUNS_PER_HOUR,
-  assertActionInput,
   cronTimesBetween,
   nextCronTime,
   parseCron,
@@ -43,7 +42,6 @@ import {
   type ActionRunTrigger,
   type ActionStep,
   type ActionStepResult,
-  type ActionTrigger,
   type EventTrigger,
 } from '../../../shared/actions';
 import { parseAgentAddress } from '../../../shared/agent-address';
@@ -54,6 +52,7 @@ import type { EngineDeps, EngineObservation, EngineState, ObservationBody, Persi
 import { agentSubject, delayMsOf, matchesSource, occurrenceDetail, occurrencesFor, recheckFields, type Occurrence } from './event-occurrences';
 import { ReadRights } from './read-rights';
 import { RunRecord } from './run-record';
+import { SaveChecks } from './save-checks';
 
 export type * from './engine-ports';
 
@@ -78,13 +77,6 @@ const SOURCE_UNREADABLE = 'The source permission or read access is no longer ava
 
 /** State kept per action, dropped with the action. */
 const PER_ACTION_STATE = ['lastFiredDate', 'throttleStarts', 'hourlyStarts', 'idleFiredAt'] as const;
-
-/** Whether two owners are the same person, Dispatcher, agent or Clubhouse. */
-function sameOwner(a: ActionOwner, b: ActionOwner): boolean {
-  if (a.kind === 'agent' || b.kind === 'agent') return a.kind === 'agent' && b.kind === 'agent' && a.agentId === b.agentId;
-  if (a.kind === 'group_project' || b.kind === 'group_project') return a.kind === 'group_project' && b.kind === 'group_project' && a.groupProjectId === b.groupProjectId;
-  return a.kind === b.kind;
-}
 
 function hasStepTarget(step: ActionStep, agentId: string): boolean {
   if (step.kind === 'quick') return step.worktreeAgentId === agentId;
@@ -151,10 +143,12 @@ export class ActionsEngine {
   /** Writes of actions and state together, so a tick can tell that one already happened. */
   private fullWrites = 0;
 
+  private readonly checks: SaveChecks;
   private readonly reads: ReadRights;
   private readonly activity: AgentActivity;
 
   constructor(private readonly deps: EngineDeps) {
+    this.checks = new SaveChecks({ facts: deps.facts, rights: deps.rights, now: () => this.now(), list: () => this.list() });
     this.reads = new ReadRights({
       facts: deps.facts, rights: deps.rights, action: (id) => this.actions.get(id), subscriberOf: (owner) => this.subscriberOf(owner),
     });
@@ -378,74 +372,12 @@ export class ActionsEngine {
 
   // ── Writes ──
 
-  /** The agents and projects an action names must exist when it is saved. */
-  private checkTargets(trigger: Action['trigger'], steps: ActionStep[]): void {
-    const f = this.deps.facts;
-    const agent = (id: string) => {
-      if (!f.agentExists(id)) throw new ActionError('invalid_input', 'One of the agents it names isn’t in Clubhouse.');
-    };
-    const project = (id: string) => {
-      if (!f.projectName(id)) throw new ActionError('invalid_input', 'One of the projects it names isn’t in Clubhouse.');
-    };
-    if (trigger.kind === 'event') {
-      // A "when X is deleted" trigger may name an agent that is about to go.
-      if (trigger.source.kind === 'agent' && trigger.event !== 'agent.deleted') agent(trigger.source.agentId);
-      if (trigger.source.kind === 'project') project(trigger.source.projectId);
-    }
-    for (const s of steps) {
-      if (s.kind === 'quick') {
-        project(s.projectId);
-        if (s.worktreeAgentId) agent(s.worktreeAgentId);
-      } else if (s.kind === 'message' && parseAgentAddress(s.agentId).machine) {
-        if (!f.remoteMessageTarget?.(s.agentId)) throw new ActionError('invalid_input', 'The remote message target is offline, unknown, or unsupported.');
-      } else if (s.kind !== 'notify' && s.kind !== 'group_post') agent(s.agentId);
-    }
-  }
-
-  /** Why the owner may not have this trigger and these steps, or null. */
-  private refusal(owner: ActionOwner, trigger: ActionTrigger, steps: ActionStep[]): string | null {
-    const source = this.deps.rights.checkSource(owner, trigger);
-    if (source) return source;
-    for (const step of steps) {
-      const reason = this.deps.rights.checkStep(owner, step);
-      if (reason) return reason;
-    }
-    return null;
-  }
-
-  /** Checked before the targets exist, so a refusal reads the same either way. */
-  private checkRights(owner: ActionOwner, trigger: ActionTrigger, steps: ActionStep[]): void {
-    const reason = this.refusal(owner, trigger, steps);
-    if (reason) throw new ActionError('not_allowed', reason);
-  }
-
-  private checkCount(owner: ActionOwner): void {
-    const max = this.deps.rights.maxActions(owner);
-    if (max === null) return;
-    const count = this.list().filter((a) => sameOwner(a.owner, owner)).length;
-    if (count >= max) throw new ActionError('not_allowed', `That’s ${max} actions already, the most this owner can have. Delete one first.`);
-  }
-
-  /** The checked input, with every agent reference in its canonical form. */
-  private validInput(input: unknown) {
-    const valid = assertActionInput(input, this.now());
-    const canonical = this.deps.facts.canonicalAgentReference;
-    if (canonical) {
-      if (valid.trigger.kind === 'event' && valid.trigger.source.kind === 'agent') valid.trigger.source.agentId = canonical(valid.trigger.source.agentId);
-      for (const step of valid.steps) {
-        if ('agentId' in step) step.agentId = canonical(step.agentId);
-        if (step.kind === 'quick' && step.worktreeAgentId) step.worktreeAgentId = canonical(step.worktreeAgentId);
-      }
-    }
-    return valid;
-  }
-
   create(input: unknown, owner: ActionOwner, opts: { subscription?: boolean; author?: ActionOwner } = {}): Action {
-    const valid = this.validInput(input);
-    this.checkRights(owner, valid.trigger, valid.steps);
-    const quickAccess = owner.kind === 'group_project' ? this.checkGroupAuthor(opts.author ?? { kind: 'user' }, valid.steps) : undefined;
-    this.checkTargets(valid.trigger, valid.steps);
-    this.checkCount(owner);
+    const valid = this.checks.validInput(input);
+    this.checks.checkRights(owner, valid.trigger, valid.steps);
+    const quickAccess = owner.kind === 'group_project' ? this.checks.checkGroupAuthor(opts.author ?? { kind: 'user' }, valid.steps) : undefined;
+    this.checks.checkTargets(valid.trigger, valid.steps);
+    this.checks.checkCount(owner);
     if (opts.subscription && !isSubscriptionShape(valid, this.subscriberOf(owner))) {
       throw new ActionError('invalid_input', 'A subscription waits for an event and messages its owner.');
     }
@@ -528,12 +460,12 @@ export class ActionsEngine {
   /** Replace an action's definition. The owner stays; rights are checked against it. */
   update(id: string, input: unknown, author: ActionOwner = { kind: 'user' }): Action {
     const current = this.require(id);
-    const valid = this.validInput(input);
-    this.checkRights(current.owner, valid.trigger, valid.steps);
-    this.checkPersonBoardAuthor(current.owner, [current.trigger, valid.trigger], author);
-    const authorCeiling = current.owner.kind === 'group_project' ? this.checkGroupAuthor(author, valid.steps) : undefined;
+    const valid = this.checks.validInput(input);
+    this.checks.checkRights(current.owner, valid.trigger, valid.steps);
+    this.checks.checkPersonBoardAuthor(current.owner, [current.trigger, valid.trigger], author);
+    const authorCeiling = current.owner.kind === 'group_project' ? this.checks.checkGroupAuthor(author, valid.steps) : undefined;
     if (current.owner.kind === 'group_project' && current.quickAccess !== 'full_access' && valid.steps.some((step) => step.kind === 'quick')) throw new ActionError('not_allowed', 'This Action was not authorized to start quick agents.');
-    this.checkTargets(valid.trigger, valid.steps);
+    this.checks.checkTargets(valid.trigger, valid.steps);
     // An edit that doesn't say keeps the on/off state: it never quietly turns back on.
     const saysEnabled = typeof input === 'object' && input !== null && typeof (input as { enabled?: unknown }).enabled === 'boolean';
     const next: Action = {
@@ -568,10 +500,10 @@ export class ActionsEngine {
   setEnabled(id: string, enabled: boolean, author: ActionOwner = { kind: 'user' }): Action {
     const current = this.require(id);
     // Turning it on checks rights again: what was allowed may not be now.
-    if (enabled) this.checkRights(current.owner, current.trigger, current.steps);
-    if (enabled) this.checkPersonBoardAuthor(current.owner, [current.trigger], author);
+    if (enabled) this.checks.checkRights(current.owner, current.trigger, current.steps);
+    if (enabled) this.checks.checkPersonBoardAuthor(current.owner, [current.trigger], author);
     if (enabled && current.owner.kind === 'group_project') {
-      this.checkGroupAuthor(author, current.steps);
+      this.checks.checkGroupAuthor(author, current.steps);
       if (current.quickAccess !== 'full_access' && current.steps.some((step) => step.kind === 'quick')) throw new ActionError('not_allowed', 'This Action was not authorized to start quick agents.');
     }
     const next: Action = { ...current, enabled, updatedAt: this.now() };
@@ -593,28 +525,6 @@ export class ActionsEngine {
     if (enabled && !current.enabled) this.armHeldState(next);
     this.persist();
     return next;
-  }
-
-  /**
-   * A person's watcher on a group board is made, edited and turned on only by a person
-   * (#3672). An agent or the Dispatcher passes itself as the author, so it can't use a
-   * person's reach to watch a board it can't read. Turning one off needs no one.
-   */
-  private checkPersonBoardAuthor(owner: ActionOwner, triggers: ActionTrigger[], author: ActionOwner): void {
-    if (owner.kind !== 'user' || author.kind === 'user') return;
-    if (triggers.some((t) => t.kind === 'event' && t.source.kind === 'group_project')) {
-      throw new ActionError('not_allowed', 'Only a person can change a watcher a person set up on a group board.');
-    }
-  }
-
-  private checkGroupAuthor(author: ActionOwner, steps: ActionStep[]): 'full_access' | 'none' {
-    const ceiling = this.deps.rights.quickCeiling?.(author) ?? 'none';
-    for (const step of steps) if (step.kind === 'quick') {
-      const reason = this.deps.rights.checkStep(author, step);
-      if (reason) throw new ActionError('not_allowed', reason);
-      if (ceiling !== 'full_access') throw new ActionError('not_allowed', 'The author cannot authorize Full access quick agents.');
-    }
-    return ceiling;
   }
 
   remove(id: string): void {
@@ -654,7 +564,7 @@ export class ActionsEngine {
   /** Run now, as a normal run. Works on an action that is off. Returns the run id. */
   runNow(id: string, author?: ActionOwner): string {
     const action = this.require(id);
-    if (author && action.owner.kind === 'group_project') this.checkGroupAuthor(author, action.steps);
+    if (author && action.owner.kind === 'group_project') this.checks.checkGroupAuthor(author, action.steps);
     this.observe(action, { type: 'trigger', trigger: 'manual' });
     return this.fire(action, { kind: 'manual', at: this.now(), detail: 'Run now' }, []);
   }
