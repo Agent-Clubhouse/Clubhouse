@@ -3,9 +3,14 @@ import { antigravityAutoQuota, classifyQuota, type QuotaView } from '../../share
 import { AUTO_FIVE_HOUR_MS, DEFAULT_FIVE_HOUR_WINDOWS_PER_WEEK, MIN_LEARNED_FIVE_HOUR_DELTA_BP } from '../../shared/helper-quota-pacing';
 import {
   QuotaPacingTracker,
+  _resetQuotaPacingForTesting,
   computePacingAssessment,
   hasUnusableAntigravityFiveHourBucket,
+  observeQuotaPacingSample,
+  peekQuotaPacingRatio,
   primaryPacingModelGroup,
+  setQuotaPacingPersistence,
+  toBp,
 } from './helper-quota-pacing';
 
 const T0 = Date.parse('2027-01-15T08:00:00.000Z');
@@ -149,6 +154,206 @@ describe('QuotaPacingTracker (#4770)', () => {
       pairs: 1,
     });
   });
+
+  it('validates toBp boundaries and normalizes blank plan/group names while filtering invalid readings', () => {
+    expect(toBp(0)).toBe(0);
+    expect(toBp(100)).toBe(10_000);
+    expect(toBp(12.345)).toBe(1235);
+    for (const bad of [-0.01, 100.01, Number.NaN, Number.POSITIVE_INFINITY, null, undefined]) {
+      expect(toBp(bad)).toBeUndefined();
+    }
+
+    const tracker = new QuotaPacingTracker();
+    const weekReset = T0 + 5 * DAY;
+    const fiveReset = T0 + 5 * HOUR;
+
+    // Unknown quota state, invalid asOf, missing window, and expired resets (<= asOf) are ignored even across pairs.
+    const observePair = (v1: QuotaView, v2: QuotaView, plan: string, provider = 'claude-code') => {
+      const t = new QuotaPacingTracker();
+      t.observe(provider, v1, plan, T0);
+      t.observe(provider, v2, plan, T0 + HOUR);
+      return t.exportCohorts(T0 + HOUR);
+    };
+    expect(observePair(
+      { ...standardView(T0, 10, weekReset, 10, fiveReset), state: 'unknown' },
+      { ...standardView(T0 + HOUR, 20, weekReset, 60, fiveReset), state: 'unknown' },
+      'pro',
+    )).toEqual([]);
+    expect(observePair(
+      { ...standardView(T0, 10, weekReset, 10, fiveReset), asOf: 'not-a-date' },
+      { ...standardView(T0 + HOUR, 20, weekReset, 60, fiveReset), asOf: 'not-a-date' },
+      'pro',
+    )).toEqual([]);
+    expect(observePair(standardView(T0, 10, weekReset), standardView(T0 + HOUR, 20, weekReset), 'pro')).toEqual([]);
+    expect(observePair(
+      { ...standardView(T0, 10, weekReset, 10, fiveReset), weekly: null },
+      { ...standardView(T0 + HOUR, 20, weekReset, 60, fiveReset), weekly: null },
+      'pro',
+    )).toEqual([]);
+    // Same expired resetsAt across two readings (so QuotaReadingSeries sees same window) must still be rejected by L151:
+    expect(observePair(standardView(T0, 10, T0, 10, fiveReset), standardView(T0 + 1000, 20, T0, 60, fiveReset), 'pro')).toEqual([]);
+    expect(observePair(standardView(T0, 10, weekReset, 10, T0), standardView(T0 + 1000, 20, weekReset, 60, T0), 'pro')).toEqual([]);
+
+    // Whitespace plan/group normalize to 'unknown'/'default', while padded names trim cleanly.
+    tracker.observe('claude-code', standardView(T0, 10, weekReset, 10, fiveReset), '   ', T0);
+    tracker.observe('claude-code', standardView(T0 + HOUR, 20, weekReset, 60, fiveReset), undefined, T0 + HOUR);
+    expect(tracker.ratioFor('claude-code', '  ', '  ', T0 + HOUR)).toMatchObject({
+      source: 'learned',
+      ratio: 5,
+      plan: 'unknown',
+      modelGroup: 'default',
+    });
+
+    // Antigravity bucket extraction skips non-week/5h windows, expired buckets (<= asOf), invalid usedPercent,
+    // incomplete groups, and picks the tightest (then latest-resetting) duplicate bucket EVEN WHEN THE WINNER APPEARS FIRST.
+    const dupView: QuotaView = {
+      state: 'known',
+      source: 'cli_query',
+      asOf: new Date(T0).toISOString(),
+      weekly: { usedPercent: 10, resetsAt: new Date(weekReset).toISOString() },
+      fiveHour: { usedPercent: 10, resetsAt: new Date(fiveReset).toISOString() },
+      buckets: [
+        { group: 'Gemini Models', bucket: 'Noise', window: 'daily', usedPercent: 99, resetsAt: new Date(fiveReset).toISOString() },
+        { group: 'Gemini Models', bucket: 'Expired', window: 'weekly', usedPercent: 99, resetsAt: new Date(T0).toISOString() },
+        { group: 'Gemini Models', bucket: 'Null', window: 'weekly', usedPercent: null, resetsAt: new Date(weekReset).toISOString() },
+        { group: 'WeeklyOnly', bucket: 'Weekly', window: 'weekly', usedPercent: 20, resetsAt: new Date(weekReset).toISOString() },
+        // Lower (5%) first, then Winner (10%, weekReset), then equal-used earlier reset so both > and >= tie paths are exercised:
+        { group: 'Gemini Models', bucket: 'Weekly Lower', window: 'weekly', usedPercent: 5, resetsAt: new Date(weekReset + HOUR).toISOString() },
+        { group: 'Gemini Models', bucket: 'Weekly Winner', window: 'weekly', usedPercent: 10, resetsAt: new Date(weekReset).toISOString() },
+        { group: 'Gemini Models', bucket: 'Weekly Earlier', window: 'weekly', usedPercent: 10, resetsAt: new Date(weekReset - HOUR).toISOString() },
+        { group: 'Gemini Models', bucket: '5h Winner', window: '5h', usedPercent: 10, resetsAt: new Date(fiveReset).toISOString() },
+        { group: 'Gemini Models', bucket: '5h Lower', window: '5h', usedPercent: 2, resetsAt: new Date(fiveReset).toISOString() },
+      ],
+    };
+    tracker.observe('antigravity-cli', dupView, 'pro', T0);
+    // Pre-seed FirstGroup at T0 + HOUR so the multi-group observation at T0 + HOUR yields deltas=null for FirstGroup
+    // (must continue to Gemini Models rather than break!):
+    tracker.observe('antigravity-cli', agyView(T0 + HOUR, [
+      { group: 'FirstGroup', weeklyUsed: 5, weeklyReset: weekReset, fiveUsed: 5, fiveReset },
+    ]), 'pro', T0 + HOUR);
+    tracker.observe('antigravity-cli', agyView(T0 + HOUR, [
+      { group: 'FirstGroup', weeklyUsed: 5, weeklyReset: weekReset, fiveUsed: 5, fiveReset },
+      { group: 'Gemini Models', weeklyUsed: 20, weeklyReset: weekReset, fiveUsed: 60, fiveReset },
+    ]), 'pro', T0 + HOUR);
+    expect(tracker.ratioFor('antigravity-cli', 'pro', 'Gemini Models', T0 + HOUR)).toMatchObject({
+      source: 'learned',
+      ratio: 5,
+      observedFiveHourBp: 5000,
+    });
+
+    // Antigravity with empty buckets falls back to top-level weekly/fiveHour (default group):
+    const emptyBucketTracker = new QuotaPacingTracker();
+    emptyBucketTracker.observe('antigravity-cli', { ...standardView(T0, 10, weekReset, 10, fiveReset), buckets: [] }, 'pro', T0);
+    emptyBucketTracker.observe('antigravity-cli', { ...standardView(T0 + HOUR, 20, weekReset, 60, fiveReset), buckets: [] }, 'pro', T0 + HOUR);
+    expect(emptyBucketTracker.ratioFor('antigravity-cli', 'pro', 'default', T0 + HOUR)).toMatchObject({ source: 'learned', ratio: 5 });
+  });
+
+  it('applies 14-day recency weighting, clamps extreme ratios, rejects negative/zero/cross-reset pairs, and enforces live cohort/pair caps', () => {
+    const tracker = new QuotaPacingTracker();
+    const weekReset1 = T0 + 5 * DAY;
+    const fiveReset1 = T0 + 5 * HOUR;
+
+    // Pair 1 at T0: Δ5h=3000, Δw=1500 (ratio 2.0)
+    tracker.observe('claude-code', standardView(T0, 10, weekReset1, 10, fiveReset1), 'pro', T0);
+    tracker.observe('claude-code', standardView(T0 + HOUR, 25, weekReset1, 40, fiveReset1), 'pro', T0 + HOUR);
+    // Zero-zero pair & decreasing pair must NOT be recorded:
+    tracker.observe('claude-code', standardView(T0 + 2 * HOUR, 25, weekReset1, 40, fiveReset1), 'pro', T0 + 2 * HOUR);
+    tracker.observe('claude-code', standardView(T0 + 3 * HOUR, 20, weekReset1, 35, fiveReset1), 'pro', T0 + 3 * HOUR);
+    // Weekly reset changed while 5h stayed same -> cross-window pair rejected:
+    tracker.observe('claude-code', standardView(T0 + 4 * HOUR, 30, weekReset1 + 7 * DAY, 55, fiveReset1), 'pro', T0 + 4 * HOUR);
+    expect(tracker.ratioFor('claude-code', 'pro', 'default', T0 + 4 * HOUR).pairs).toBe(1);
+
+    // Pair 2 exactly 14 days later: Δ5h=3000, Δw=500 (ratio 6.0).
+    // At T0 + 14d + 1h: pair 1 weight = 0.5, pair 2 weight = 1.0 => weighted5h=4500, weightedWeekly=1250 => ratio=3.6.
+    const tLater = T0 + 14 * DAY;
+    const weekReset2 = tLater + 5 * DAY;
+    const fiveReset2 = tLater + 5 * HOUR;
+    tracker.observe('claude-code', standardView(tLater, 10, weekReset2, 10, fiveReset2), 'pro', tLater);
+    tracker.observe('claude-code', standardView(tLater + HOUR, 15, weekReset2, 40, fiveReset2), 'pro', tLater + HOUR);
+    expect(tracker.ratioFor('claude-code', 'pro', 'default', tLater + HOUR)).toMatchObject({
+      source: 'learned',
+      ratio: 3.6,
+      observedFiveHourBp: 6000,
+      pairs: 2,
+    });
+
+    // Exact 30-day retention boundary: pair & cohort retained at exact 30d, pruned at 30d + 1ms;
+    // future pairs (atMs > now) are excluded on prune/export.
+    expect(tracker.ratioFor('claude-code', 'pro', 'default', T0 + HOUR + 30 * DAY).pairs).toBe(2);
+    expect(tracker.ratioFor('claude-code', 'pro', 'default', T0 + HOUR + 30 * DAY + 1).pairs).toBe(1);
+    const pruneBoundary = new QuotaPacingTracker([{
+      provider: 'claude-code', plan: 'pro', modelGroup: 'default', touchedAtMs: T0,
+      pairs: [{ atMs: T0, delta5hBp: 5000, deltaWeeklyBp: 1000 }],
+    }], T0);
+    expect(pruneBoundary.exportCohorts(T0 + 30 * DAY)).toHaveLength(1);
+    expect(pruneBoundary.exportCohorts(T0 + 30 * DAY + 1)).toEqual([]);
+    // Zero 5h delta with positive weekly delta (delta5hBp === 0, deltaWeeklyBp > 0) IS recorded:
+    const zeroFiveDelta = new QuotaPacingTracker();
+    zeroFiveDelta.observe('claude-code', standardView(T0, 10, weekReset1, 20, fiveReset1), 'pro', T0);
+    zeroFiveDelta.observe('claude-code', standardView(T0 + HOUR, 15, weekReset1, 20, fiveReset1), 'pro', T0 + HOUR);
+    expect(zeroFiveDelta.ratioFor('claude-code', 'pro', 'default', T0 + HOUR).pairs).toBe(1);
+
+    // Zero weekly delta with >= 5000 bp 5h movement stays on default ratio (never divides by zero).
+    tracker.observe('codex-cli', standardView(T0, 10, weekReset1, 10, fiveReset1), 'plus', T0);
+    tracker.observe('codex-cli', standardView(T0 + HOUR, 10, weekReset1, 65, fiveReset1), 'plus', T0 + HOUR);
+    expect(tracker.ratioFor('codex-cli', 'plus', 'default', T0 + HOUR)).toMatchObject({
+      source: 'default',
+      ratio: 3,
+      observedFiveHourBp: 5500,
+    });
+
+    // Clamp MIN_RATIO (0.5): Δ5h=5000, Δw=15000 across 2 pairs -> raw 0.33 -> clamped to 0.5.
+    const lowClamp = new QuotaPacingTracker([{
+      provider: 'claude-code', plan: 'pro', modelGroup: 'default', touchedAtMs: T0,
+      pairs: [
+        { atMs: T0 - HOUR, delta5hBp: 2500, deltaWeeklyBp: 7500 },
+        { atMs: T0, delta5hBp: 2500, deltaWeeklyBp: 7500 },
+      ],
+    }], T0);
+    expect(lowClamp.ratioFor('claude-code', 'pro', 'default', T0).ratio).toBe(0.5);
+
+    // Clamp MAX_RATIO (33.6): Δ5h=5000, Δw=100 -> raw 50 -> clamped to 33.6.
+    const highClamp = new QuotaPacingTracker([{
+      provider: 'claude-code', plan: 'pro', modelGroup: 'default', touchedAtMs: T0,
+      pairs: [{ atMs: T0, delta5hBp: 5000, deltaWeeklyBp: 100 }],
+    }], T0);
+    expect(highClamp.ratioFor('claude-code', 'pro', 'default', T0).ratio).toBe(33.6);
+
+    // Live cohort cap (32) evicts the oldest touchedAtMs cohort when observing a 33rd cohort,
+    // and refreshing cohort 0 updates its touchedAtMs so cohort 1 becomes oldest instead.
+    const capTracker = new QuotaPacingTracker();
+    for (let i = 0; i < 32; i++) {
+      const at = T0 + i * 1000;
+      capTracker.observe(`p${i}`, standardView(at, 10, weekReset1, 10, fiveReset1), 'pro', at);
+      capTracker.observe(`p${i}`, standardView(at + 100, 20, weekReset1, 60, fiveReset1), 'pro', at + 100);
+    }
+    // Refresh p0 so p1 is now the oldest touched cohort.
+    capTracker.observe('p0', standardView(T0 + 50_000, 25, weekReset1, 65, fiveReset1), 'pro', T0 + 50_000);
+    // Add 33rd cohort -> p1 must be evicted while p0 survives.
+    capTracker.observe('p32', standardView(T0 + 60_000, 10, weekReset1, 10, fiveReset1), 'pro', T0 + 60_000);
+    capTracker.observe('p32', standardView(T0 + 60_100, 20, weekReset1, 60, fiveReset1), 'pro', T0 + 60_100);
+    expect(capTracker.ratioFor('p0', 'pro', 'default', T0 + 60_100).source).toBe('learned');
+    expect(capTracker.ratioFor('p1', 'pro', 'default', T0 + 60_100).source).toBe('default');
+    expect(capTracker.ratioFor('p32', 'pro', 'default', T0 + 60_100).source).toBe('learned');
+
+    // Live pair cap (128) trims oldest pairs during observe:
+    const pairCap = new QuotaPacingTracker();
+    pairCap.observe('claude-code', standardView(T0, 0, weekReset1, 0, fiveReset1), 'pro', T0);
+    for (let i = 1; i <= 135; i++) {
+      const at = T0 + i * 1000;
+      // Pairs 1..7 have ratio 1, pairs 8..135 have ratio 2 -> after trimming oldest 7, ratio is exact 2!
+      const w = i <= 7 ? i * 0.5 : 3.5 + (i - 7) * 0.25;
+      const f = i * 0.5;
+      pairCap.observe('claude-code', standardView(at, w, weekReset1, f, fiveReset1), 'pro', at);
+    }
+    const capped = pairCap.ratioFor('claude-code', 'pro', 'default', T0 + 200_000);
+    expect(capped.pairs).toBe(128);
+    expect(capped.ratio).toBe(2);
+
+    // clear() resets cohorts and reading history completely:
+    pairCap.clear();
+    expect(pairCap.exportCohorts(T0 + 200_000)).toEqual([]);
+  });
 });
 
 describe('computePacingAssessment (#4770)', () => {
@@ -284,6 +489,177 @@ describe('computePacingAssessment (#4770)', () => {
     ], T0);
     const weeklyOnlyProjected = antigravityAutoQuota('antigravity-cli', { ...classifiedWeeklyOnly, source: 'cli_query' }, T0, { model: 'gemini-3-pro' });
     expect(hasUnusableAntigravityFiveHourBucket('antigravity-cli', weeklyOnlyProjected, 'gemini-3-pro')).toBe(false);
+
+    // Non-pool providers always return 'default' and false, and tie-breaking by later resetsAtMs works when 5h usedPercent ties.
+    expect(primaryPacingModelGroup('claude-code', multiGroup, 'gemini-3-pro')).toBe('default');
+    expect(hasUnusableAntigravityFiveHourBucket('claude-code', droppedFiveHour, 'gemini-3-pro')).toBe(false);
+    expect(primaryPacingModelGroup('antigravity-cli', { ...multiGroup, buckets: [] })).toBe('default');
+    expect(hasUnusableAntigravityFiveHourBucket('antigravity-cli', { ...trueWeeklyOnly, buckets: [] }, 'gemini-3-pro')).toBe(false);
+    const tied5h: QuotaView = {
+      state: 'known',
+      source: 'cli_query',
+      asOf: new Date(T0).toISOString(),
+      weekly: { usedPercent: 10, resetsAt: new Date(weekReset).toISOString() },
+      fiveHour: { usedPercent: 50, resetsAt: new Date(fiveReset).toISOString() },
+      buckets: [
+        { group: 'NullGroup', bucket: '5h', window: '5h', usedPercent: null, resetsAt: new Date(fiveReset).toISOString() },
+        { group: 'WeeklyHigh', bucket: 'Weekly', window: 'weekly', usedPercent: 99, resetsAt: new Date(weekReset).toISOString() },
+        // Earlier appears BEFORE Later (tests resetsAtMs tie-break), and Lower appears AFTER Later (tests last-wins fails):
+        { group: 'Earlier', bucket: '5h', window: '5h', usedPercent: 50, resetsAt: new Date(fiveReset - HOUR).toISOString() },
+        { group: 'Later', bucket: '5h', window: '5h', usedPercent: 50, resetsAt: new Date(fiveReset + HOUR).toISOString() },
+        { group: 'Lower', bucket: '5h', window: '5h', usedPercent: 20, resetsAt: new Date(fiveReset + 2 * HOUR).toISOString() },
+      ],
+    };
+    expect(primaryPacingModelGroup('antigravity-cli', tied5h)).toBe('Later');
+    expect(hasUnusableAntigravityFiveHourBucket('antigravity-cli', tied5h)).toBe(false);
+    expect(hasUnusableAntigravityFiveHourBucket('antigravity-cli', trueWeeklyOnly)).toBe(false);
+  });
+
+  it('enforces input guards, utilization urgency thresholds, fallback 5h reset math, and weekly-only boundaries', () => {
+    const ratio = { ratio: 3, source: 'default' as const, observedFiveHourBp: 0, pairs: 0, plan: 'pro', modelGroup: 'default' };
+    // Invalid weekly/fiveHour inputs return undefined:
+    expect(computePacingAssessment({ now: T0, ceilingBp: 9000 })).toBeUndefined();
+    expect(computePacingAssessment({ now: T0, ceilingBp: 9000, weekly: { usedBp: Number.NaN, resetsAtMs: T0 + HOUR } })).toBeUndefined();
+    expect(computePacingAssessment({ now: T0, ceilingBp: 9000, weekly: { usedBp: 1000, resetsAtMs: Number.NaN } })).toBeUndefined();
+    expect(computePacingAssessment({ now: T0, ceilingBp: 9000, weekly: { usedBp: 1000, resetsAtMs: T0 } })).toBeUndefined();
+    expect(computePacingAssessment({ now: T0, ceilingBp: 9000, weekly: { usedBp: 1000, resetsAtMs: T0 + 7 * DAY + 1 } })).toBeUndefined();
+    expect(computePacingAssessment({ now: T0, ceilingBp: 9000, weekly: { usedBp: 1000, resetsAtMs: T0 + HOUR }, fiveHour: { usedBp: Number.NaN } })).toBeUndefined();
+    // Exact 7-day boundary IS valid:
+    expect(computePacingAssessment({ now: T0, ceilingBp: 9000, weekly: { usedBp: 1000, resetsAtMs: T0 + 7 * DAY } })).toBeDefined();
+
+    // Missing or expired fiveHour.resetsAtMs falls back to Math.max(0, leftMs - 5h):
+    // leftMs=10h -> futureMs=5h -> 1.0 future window + (4500/9000)=0.5 current window = 1.5 remaining windows.
+    const noFiveReset = computePacingAssessment({
+      now: T0,
+      ceilingBp: 9000,
+      weekly: { usedBp: 6000, resetsAtMs: T0 + 10 * HOUR },
+      fiveHour: { usedBp: 4500 },
+      ratio,
+    });
+    expect(noFiveReset?.remainingFiveHourWindows).toBe(1.5);
+    expect(noFiveReset?.neededFiveHourWindows).toBe(1);
+    const expiredFiveReset = computePacingAssessment({
+      now: T0,
+      ceilingBp: 9000,
+      weekly: { usedBp: 6000, resetsAtMs: T0 + 10 * HOUR },
+      fiveHour: { usedBp: 4500, resetsAtMs: T0 },
+      ratio,
+    });
+    expect(expiredFiveReset?.remainingFiveHourWindows).toBe(1.5);
+
+    // Exact 80% 5-hour low boundary: 7999 promotes, 8000 does not.
+    expect(computePacingAssessment({
+      now: T0, ceilingBp: 9500, weekly: { usedBp: 2500, resetsAtMs: T0 + 10 * HOUR },
+      fiveHour: { usedBp: 7999, resetsAtMs: T0 + 4 * HOUR }, ratio,
+    })?.urgency).toBe('high');
+    expect(computePacingAssessment({
+      now: T0, ceilingBp: 9500, weekly: { usedBp: 2500, resetsAtMs: T0 + 10 * HOUR },
+      fiveHour: { usedBp: 8000, resetsAtMs: T0 + 4 * HOUR }, ratio,
+    })?.urgency).toBe('none');
+
+    // Utilization thresholds with atRiskWeeklyBp === 0:
+    // At leftMs=24h, fiveReset=4h -> futureMs=20h (4 windows) + current (1 window at 5h=0%) = 5.0 remaining windows.
+    // ratio=3, ceilingBp=9000: neededWindows = usable*3/9000.
+    // For utilization = 0.75 (needed=3.75): usable = 11250 -> too big, use ratio=10:
+    // neededWindows = usable*10/9000; 3.75 => usable=3375 (used=5625), 3.70 => usable=3330 (used=5670).
+    const r10 = { ...ratio, ratio: 10, source: 'learned' as const };
+    expect(computePacingAssessment({
+      now: T0, ceilingBp: 9000, weekly: { usedBp: 5625, resetsAtMs: T0 + 24 * HOUR },
+      fiveHour: { usedBp: 0, resetsAtMs: T0 + 4 * HOUR }, ratio: r10,
+    })).toMatchObject({ atRiskWeeklyBp: 0, urgency: 'high' });
+    // Just below 0.75 utilization (0.74) at 24h -> medium:
+    expect(computePacingAssessment({
+      now: T0, ceilingBp: 9000, weekly: { usedBp: 5670, resetsAtMs: T0 + 24 * HOUR },
+      fiveHour: { usedBp: 0, resetsAtMs: T0 + 4 * HOUR }, ratio: r10,
+    })).toMatchObject({ atRiskWeeklyBp: 0, urgency: 'medium' });
+    // At 24h + 1ms with utilization >= 0.75 -> medium (past 24h urgent cutoff):
+    expect(computePacingAssessment({
+      now: T0, ceilingBp: 9000, weekly: { usedBp: 5625, resetsAtMs: T0 + 24 * HOUR + 1 },
+      fiveHour: { usedBp: 0, resetsAtMs: T0 + 4 * HOUR }, ratio: r10,
+    })).toMatchObject({ atRiskWeeklyBp: 0, urgency: 'medium' });
+    // At exact 48h, fiveReset=3h -> futureMs=45h (9 windows) + current 1 = 10.0 remaining windows.
+    // utilization = 0.50 (needed=5.0) => usable=4500 (used=4500) -> medium; usable=4410 (util=0.49) -> none; 48h+1ms -> none.
+    expect(computePacingAssessment({
+      now: T0, ceilingBp: 9000, weekly: { usedBp: 4500, resetsAtMs: T0 + 48 * HOUR },
+      fiveHour: { usedBp: 0, resetsAtMs: T0 + 3 * HOUR }, ratio: r10,
+    })).toMatchObject({ atRiskWeeklyBp: 0, urgency: 'medium' });
+    expect(computePacingAssessment({
+      now: T0, ceilingBp: 9000, weekly: { usedBp: 4590, resetsAtMs: T0 + 48 * HOUR },
+      fiveHour: { usedBp: 0, resetsAtMs: T0 + 3 * HOUR }, ratio: r10,
+    })).toMatchObject({ atRiskWeeklyBp: 0, urgency: 'none' });
+    expect(computePacingAssessment({
+      now: T0, ceilingBp: 9000, weekly: { usedBp: 4500, resetsAtMs: T0 + 48 * HOUR + 1 },
+      fiveHour: { usedBp: 0, resetsAtMs: T0 + 3 * HOUR }, ratio: r10,
+    })).toMatchObject({ atRiskWeeklyBp: 0, urgency: 'none' });
+
+    // ceilingBp = 0 and remainingWindows = 0 edge cases:
+    expect(computePacingAssessment({
+      now: T0, ceilingBp: 0, weekly: { usedBp: 0, resetsAtMs: T0 + 10 * HOUR },
+      fiveHour: { usedBp: 0, resetsAtMs: T0 + 4 * HOUR }, ratio,
+    })).toMatchObject({ usableWeeklyBp: 0, remainingFiveHourWindows: 1.2, neededFiveHourWindows: 0, urgency: 'none' });
+    // remainingWindows = 0 (5h at ceiling 7000 < 80% so not fiveHourLow, leftMs=4h <= 5h) with usableWeeklyBp > 0 -> high urgency!
+    expect(computePacingAssessment({
+      now: T0, ceilingBp: 7000, weekly: { usedBp: 2000, resetsAtMs: T0 + 4 * HOUR },
+      fiveHour: { usedBp: 7000, resetsAtMs: T0 + 4 * HOUR }, ratio,
+    })).toMatchObject({ remainingFiveHourWindows: 0, atRiskWeeklyBp: 5000, urgency: 'high' });
+
+    // Weekly-only exact boundaries (48h, 24h, usableWeeklyBp <= remainingWeekShareBp):
+    // At 48h: remainingWeekShareBp = Math.round(10000 * 48 / 168) = 2857.
+    expect(computePacingAssessment({
+      now: T0, ceilingBp: 9000, weekly: { usedBp: 6000, resetsAtMs: T0 + 48 * HOUR },
+    })).toMatchObject({ mode: 'weekly_only', usableWeeklyBp: 3000, atRiskWeeklyBp: 143, urgency: 'medium' });
+    expect(computePacingAssessment({
+      now: T0, ceilingBp: 9000, weekly: { usedBp: 6000, resetsAtMs: T0 + 48 * HOUR + 1 },
+    })).toMatchObject({ mode: 'weekly_only', atRiskWeeklyBp: 0, urgency: 'none' });
+    expect(computePacingAssessment({
+      now: T0, ceilingBp: 9000, weekly: { usedBp: 6143, resetsAtMs: T0 + 48 * HOUR },
+    })).toMatchObject({ mode: 'weekly_only', usableWeeklyBp: 2857, atRiskWeeklyBp: 0, urgency: 'none' });
+    // At 24h + 1ms -> medium; at exact 24h -> high:
+    expect(computePacingAssessment({
+      now: T0, ceilingBp: 9000, weekly: { usedBp: 6000, resetsAtMs: T0 + 24 * HOUR + 1 },
+    })).toMatchObject({ mode: 'weekly_only', urgency: 'medium' });
+    expect(computePacingAssessment({
+      now: T0, ceilingBp: 9000, weekly: { usedBp: 6000, resetsAtMs: T0 + 24 * HOUR },
+    })).toMatchObject({ mode: 'weekly_only', urgency: 'high' });
+  });
+});
+
+describe('module-level pacing persistence lifecycle', () => {
+  it('loads persisted cohorts, merges pre-existing samples, saves only on change, and detaches cleanly', () => {
+    const weekReset = T0 + 5 * DAY;
+    const fiveReset = T0 + 5 * HOUR;
+    const saved: Array<ReturnType<QuotaPacingTracker['exportCohorts']>> = [];
+    const persisted = [{
+      provider: 'codex-cli', plan: 'plus', modelGroup: 'default', touchedAtMs: T0,
+      pairs: [{ atMs: T0, delta5hBp: 6000, deltaWeeklyBp: 1000 }],
+    }];
+    try {
+      _resetQuotaPacingForTesting();
+      // Observe before persistence is installed; installing persistence merges both.
+      observeQuotaPacingSample('claude-code', standardView(T0, 10, weekReset, 10, fiveReset), 'pro', T0);
+      observeQuotaPacingSample('claude-code', standardView(T0 + HOUR, 20, weekReset, 60, fiveReset), 'pro', T0 + HOUR);
+
+      setQuotaPacingPersistence({
+        load: () => persisted,
+        save: (cohorts) => { saved.push([...cohorts]); },
+      }, T0 + HOUR);
+      expect(peekQuotaPacingRatio('codex-cli', 'plus', 'default', T0 + HOUR)).toMatchObject({ source: 'learned', ratio: 6 });
+      expect(peekQuotaPacingRatio('claude-code', 'pro', 'default', T0 + HOUR)).toMatchObject({ source: 'learned', ratio: 5 });
+
+      // Observing a new sample persists once; repeating the exact same observation does NOT trigger a redundant save.
+      observeQuotaPacingSample('claude-code', standardView(T0 + 2 * HOUR, 25, weekReset, 85, fiveReset), 'pro', T0 + 2 * HOUR);
+      expect(saved).toHaveLength(1);
+      observeQuotaPacingSample('claude-code', standardView(T0 + 2 * HOUR, 25, weekReset, 85, fiveReset), 'pro', T0 + 2 * HOUR);
+      expect(saved).toHaveLength(1);
+
+      // Lazy tracker initialization loads from installed persistence when defaultTracker is reset:
+      _resetQuotaPacingForTesting();
+      expect(peekQuotaPacingRatio('codex-cli', 'plus', 'default', T0 + HOUR)).toMatchObject({ source: 'learned', ratio: 6 });
+    } finally {
+      setQuotaPacingPersistence(undefined);
+      _resetQuotaPacingForTesting();
+    }
+    expect(peekQuotaPacingRatio('codex-cli', 'plus', 'default', T0).source).toBe('default');
   });
 });
 

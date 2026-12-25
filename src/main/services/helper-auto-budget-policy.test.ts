@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { defaultAutoBudgetPolicy, type AutoBudgetRules } from '../../shared/helper-auto-budget';
 import { classifyQuota, QUOTA_STALE_MS } from '../../shared/helper-routing';
-import { decideAutoProvider, tieSetKey, type AutoCandidate, type AutoPolicyInput } from './helper-auto-policy';
+import { AUTO_WEEK_MS, decideAutoProvider, tieSetKey, type AutoCandidate, type AutoPolicyInput } from './helper-auto-policy';
 
 const NOW = 1_800_000_000_000, HOUR = 3_600_000;
 const A = 'claude-code', B = 'codex-cli';
@@ -104,9 +104,172 @@ describe('opt-in reset-aware Auto admission and selection', () => {
     expect(fallback.evaluations[1]).toMatchObject({ score: { basis: 'unmeasured' } });
     expect(fallback.evaluations[1].budget).toBeUndefined();
     expect(decide([candidate(A, 90)]).ok).toBe(false);
-    expect(decide([candidate(), copilot()], { budget: { mode: 'invalid' } }).ok).toBe(false);
+    const invalidAll = decide([candidate(), copilot()], { budget: { mode: 'invalid' } });
+    expect(invalidAll.ok).toBe(false);
+    expect(invalidAll.evaluations.map((e) => e.excluded)).toEqual(['auto_budget_invalid', 'auto_budget_invalid']);
+    // Ordering independence: copilot or incomplete candidate before a valid candidate must NOT stop admission of later candidates.
+    expect(decide([copilot(), candidate(A, 50, 144)])).toMatchObject({ ok: true, key: A });
+    const badFirst = candidate(A, 50, 144);
+    badFirst.budgetQuota!.complete = false;
+    expect(decide([badFirst, candidate(B, 50, 144)])).toMatchObject({ ok: true, key: B });
     expect(decide([candidate(), candidate(B, 20, 144)], { budget: { mode: 'reserve_only', reserves: defaultAutoBudgetPolicy().reserves } }))
       .toMatchObject({ ok: true, key: B });
+  });
+
+  it('admits untried pools as unmeasured, enforces exact validation boundaries, and picks the tightest blocking window', () => {
+    // Untried pool is admitted as unmeasured (behind headroom, ahead of low/last_resort) without budgetQuota.
+    const untried: AutoCandidate = {
+      key: 'antigravity-cli:untried',
+      provider: 'antigravity-cli',
+      verified: true,
+      load: 0,
+      quotaState: 'known',
+      weekly: { usedPercent: 0, resetsAtMs: NOW + 72 * HOUR },
+      untried: true,
+    };
+    const behindHeadroom = decide([untried, candidate(B, 30, 144)]);
+    expect(behindHeadroom).toMatchObject({ ok: true, key: B });
+    expect(behindHeadroom.evaluations[0]).toMatchObject({ tier: 'unmeasured', score: { basis: 'unmeasured' } });
+    const aheadOfLow = decide([untried, candidate(B, 85, 144)]);
+    expect(aheadOfLow).toMatchObject({ ok: true, key: 'antigravity-cli:untried', tier: 'unmeasured' });
+
+    // Unknown provider and non-not_supported copilot are rejected as quota_incomplete:
+    const unknownProvider = candidate('mystery-cli', 20, 144);
+    expect(decide([unknownProvider]).evaluations[0].excluded).toBe('quota_incomplete');
+    const copilotReadFailed: AutoCandidate = {
+      key: 'copilot-cli', provider: 'copilot-cli', verified: true, load: 0,
+      quotaState: 'unknown', quotaUnknownReason: 'read_failed',
+    };
+    expect(decide([copilotReadFailed]).evaluations[0].excluded).toBe('quota_incomplete');
+
+    // Validation boundaries: usedBp = 0 (valid), fractional/negative/>10000 (invalid), exact staleness boundary (valid),
+    // resetsAtMs === NOW (invalid), resetsAtMs === NOW + AUTO_WEEK_MS (valid) vs +1 (omits resetsAtMs & urgency).
+    expect(decide([candidate(A, 0, 144)]).ok).toBe(true);
+    for (const badBp of [-1, 10_001, 500.5]) {
+      const bad = candidate(A, 20, 144);
+      bad.budgetQuota!.windows[0].usedBp = badBp;
+      expect(decide([bad]).evaluations[0].excluded).toBe('quota_incomplete');
+    }
+    const exactStale = candidate(A, 20, 144);
+    exactStale.budgetQuota!.asOfMs = NOW - QUOTA_STALE_MS;
+    expect(decide([exactStale]).ok).toBe(true);
+    const expiredWin = candidate(A, 20, 144);
+    expiredWin.budgetQuota!.windows[0].resetsAtMs = NOW;
+    expect(decide([expiredWin]).evaluations[0].excluded).toBe('quota_incomplete');
+    const exactWeek = candidate(A, 20, 168);
+    expect(decide([exactWeek]).evaluations[0].budget?.resetsAtMs).toBe(NOW + AUTO_WEEK_MS);
+    const overWeek = candidate(A, 20, 168);
+    overWeek.weekly!.resetsAtMs = NOW + AUTO_WEEK_MS + 1;
+    overWeek.budgetQuota!.windows[0].resetsAtMs = NOW + AUTO_WEEK_MS + 1;
+    expect(decide([overWeek]).evaluations[0].budget?.resetsAtMs).toBeUndefined();
+
+    // Exact 80% low boundary (7999 -> headroom, 8000 -> low) and tieBandBp in budget mode:
+    expect(decide([candidate(A, 79.99, 144)]).evaluations[0].tier).toBe('headroom');
+    expect(decide([candidate(A, 80, 144)]).evaluations[0].tier).toBe('low');
+    expect(decide([candidate(A, 30, 144), candidate(B, 33, 144)], { tieBandBp: 500 }))
+      .toMatchObject({ ok: true, reason: 'fair_rotation', tie: { bandBp: 500 } });
+    expect(decide([candidate(A, 30, 144), candidate(B, 30, 144)], { tieBandBp: -100 }))
+      .toMatchObject({ ok: true, tie: { bandBp: 0 } });
+
+    // Tightest blocking window selection: higher pressure wins; equal pressure prefers later resetsAtMs;
+    // model window preserves 'model:*' quotaLimitingWindow or falls back to 'other'.
+    const multiBlock = candidate(A, 92, 120);
+    multiBlock.budgetQuota!.windows.push({ name: 'fiveHour', usedBp: 9500, resetsAtMs: NOW + 2 * HOUR });
+    expect(decide([multiBlock]).evaluations[0]).toMatchObject({ excluded: 'auto_reserve', blockingWindow: 'fiveHour' });
+
+    const equalPressureBlock = candidate(A, 92, 120);
+    equalPressureBlock.budgetQuota!.windows = [
+      { name: 'fiveHour', usedBp: 9200, resetsAtMs: NOW + 2 * HOUR },
+      { name: 'weekly', usedBp: 9200, resetsAtMs: NOW + 120 * HOUR },
+    ];
+    expect(decide([equalPressureBlock]).evaluations[0]).toMatchObject({ excluded: 'auto_reserve', blockingWindow: 'weekly' });
+    const equalPressureReverse = candidate(A, 92, 120);
+    equalPressureReverse.budgetQuota!.windows = [
+      { name: 'weekly', usedBp: 9200, resetsAtMs: NOW + 120 * HOUR },
+      { name: 'fiveHour', usedBp: 9200, resetsAtMs: undefined },
+    ];
+    expect(decide([equalPressureReverse]).evaluations[0]).toMatchObject({ excluded: 'auto_reserve', blockingWindow: 'weekly' });
+
+    // quotaState='exhausted' with no limitReached window falls back to quotaLimitingWindow as blockingWindow:
+    const exhaustedFallback: AutoCandidate = {
+      ...candidate(A, 50, 120),
+      quotaState: 'exhausted',
+      quotaLimitingWindow: 'fiveHour',
+    };
+    expect(decide([exhaustedFallback]).evaluations[0]).toMatchObject({ excluded: 'quota_exhausted', blockingWindow: 'fiveHour' });
+
+    // Multiple limitReached windows pick the higher usedBp (with missing usedBp treated as 0):
+    const multiLimit = candidate(A, 50, 120);
+    multiLimit.budgetQuota!.windows = [
+      { name: 'fiveHour', usedBp: undefined, limitReached: true },
+      { name: 'weekly', usedBp: 5000, limitReached: true },
+    ];
+    expect(decide([multiLimit]).evaluations[0]).toMatchObject({ excluded: 'quota_exhausted', blockingWindow: 'weekly' });
+
+    // Budget candidate with only a fiveHour window (no weekly window) is unmeasured, with undefined usableBp & no burnPacing:
+    const noWeeklyBudget = candidate(A, 20, 120);
+    noWeeklyBudget.budgetQuota!.windows = [{ name: 'fiveHour', usedBp: 1000, resetsAtMs: NOW + 4 * HOUR }];
+    noWeeklyBudget.burnForecast = {
+      pool: 'default', confidence: 'qualified', effectiveUsedBp: 2000, effectiveFiveHourUsedBp: 1000,
+      localFixedRateBpPerHr: 0, localHelperRateBpPerHr: 50, localResidualRateBpPerHr: null, localTotalRateBpPerHr: 50,
+      combinedFixedRateBpPerHr: 0, combinedTotalRateBpPerHr: 50, combinedActiveHelperLoad: 0, peerCoverage: 'local_only', matchedPeerCount: 0,
+    };
+    const noWeeklyRes = decide([noWeeklyBudget]);
+    expect(noWeeklyRes.evaluations[0]).toMatchObject({ tier: 'unmeasured' });
+    expect(noWeeklyRes.evaluations[0].budget?.usableBp).toBeUndefined();
+    expect(noWeeklyRes.evaluations[0].burnPacing).toBeUndefined();
+
+    const modelNamed = { ...candidate(A, 20, 120), quotaLimitingWindow: 'model:opus' as const };
+    modelNamed.budgetQuota!.windows.push({ name: 'model', usedBp: 9100, limitReached: true });
+    expect(decide([modelNamed]).evaluations[0]).toMatchObject({ excluded: 'quota_exhausted', blockingWindow: 'model:opus' });
+
+    const modelOther = { ...candidate(A, 20, 120), quotaLimitingWindow: 'weekly' as const };
+    modelOther.budgetQuota!.windows.push({ name: 'model', usedBp: 9100 });
+    expect(decide([modelOther]).evaluations[0]).toMatchObject({ excluded: 'auto_reserve', blockingWindow: 'other' });
+
+    // Peer-merged effectiveFiveHourUsedBp triggers reserve exclusion even when local budgetQuota omits fiveHour:
+    const weeklyOnlyPeer5h = candidate(A, 20, 120);
+    weeklyOnlyPeer5h.budgetQuota!.windows = [{ name: 'weekly', usedBp: 2000, resetsAtMs: NOW + 120 * HOUR }];
+    weeklyOnlyPeer5h.burnForecast = {
+      pool: 'default', confidence: 'insufficient', effectiveUsedBp: 2000, effectiveFiveHourUsedBp: 9100,
+      localFixedRateBpPerHr: null, localHelperRateBpPerHr: null, localResidualRateBpPerHr: null, localTotalRateBpPerHr: null,
+      combinedFixedRateBpPerHr: null, combinedTotalRateBpPerHr: null, combinedActiveHelperLoad: 0, peerCoverage: 'complete', matchedPeerCount: 1,
+    };
+    expect(decide([weeklyOnlyPeer5h]).evaluations[0]).toMatchObject({ excluded: 'auto_reserve', blockingWindow: 'fiveHour' });
+
+    // peerLimitReached excludes candidate as quota_exhausted even when local quota is low:
+    const peerLimited = candidate(A, 20, 120);
+    peerLimited.burnForecast = { ...weeklyOnlyPeer5h.burnForecast, effectiveFiveHourUsedBp: 1000, peerLimitReached: true };
+    expect(decide([peerLimited]).evaluations[0]).toMatchObject({ excluded: 'quota_exhausted' });
+  });
+
+  it('breaks reset_urgency ties by earliest weekly reset, marks pacing.promoted when pacing narrows, and disables pacing in reserve_only mode', () => {
+    // Two within_24h candidates (10h vs 20h): earlier reset (10h) wins even with higher usage, and high pacing urgency sets pacing.promoted=true.
+    const a10 = candidate(A, 20, 10);
+    const b20 = candidate(B, 10, 20);
+    const urgentPick = decide([a10, b20], { usePacing: true });
+    expect(urgentPick).toMatchObject({
+      ok: true,
+      key: A,
+      reason: 'reset_urgency',
+      pacing: { promoted: true },
+    });
+    expect(urgentPick.evaluations.find((e) => e.key === A)?.rank).toBe(0);
+    expect(urgentPick.evaluations.find((e) => e.key === A)?.pacing?.promoted).toBe(true);
+
+    // When all urgent candidates share the exact same reset, narrowedByUrgency is false (pacing.promoted is NOT set):
+    const sameResetUrgent = decide([candidate(A, 20, 10), candidate(B, 10, 10)], { usePacing: true });
+    expect(sameResetUrgent).toMatchObject({ ok: true, key: B, reason: 'reset_urgency' });
+    expect(sameResetUrgent.ok && sameResetUrgent.pacing?.promoted).toBeUndefined();
+    expect(sameResetUrgent.ok && sameResetUrgent.burnPacing).toBeUndefined();
+
+    // reserve_only mode with usePacing: true must NOT attach pacing or reset_urgency.
+    const reserveOnly = decide([a10, b20], {
+      budget: { mode: 'reserve_only', reserves: defaultAutoBudgetPolicy().reserves },
+      usePacing: true,
+    });
+    expect(reserveOnly).toMatchObject({ ok: true, key: B, reason: 'lower_pressure' });
+    expect(reserveOnly.evaluations[0].pacing).toBeUndefined();
   });
 });
 
@@ -328,6 +491,182 @@ describe('burn-rate-aware coast-to-reset pacing (#5935 Phase 2)', () => {
       projectedFixedToResetBp: 0,
       steerableHeadroomBp: 7000,
     });
+  });
+
+  it('orders burn-rate sub-tiers (verified > unverified, normal > fiveHourLow > demoted) and scores time urgency, 5h saturation, rotation, and pressure', () => {
+    // 1. Sub-tier ordering: normal (0) > fiveHourLow at exact 8000 bp (1) > demoted (2) > unverified (3+).
+    const normal = withBurn(candidate(A, 60, 120), {
+      effectiveFiveHourUsedBp: 7999,
+      localTotalRateBpPerHr: 50,
+      combinedTotalRateBpPerHr: 50,
+    });
+    const fiveLow = withBurn(candidate(B, 20, 24), {
+      effectiveFiveHourUsedBp: 8000,
+      localTotalRateBpPerHr: 10,
+      combinedTotalRateBpPerHr: 10,
+    });
+    const demoted = withBurn(candidate('antigravity-cli', 50, 20), {
+      effectiveFiveHourUsedBp: 1000,
+      localFixedRateBpPerHr: 250,
+      combinedFixedRateBpPerHr: 250,
+      localTotalRateBpPerHr: 250,
+      combinedTotalRateBpPerHr: 250,
+    });
+    // Normal beats fiveLow even though fiveLow has much more surplus and sooner reset:
+    const normalVsFiveLow = decide([fiveLow, normal], { usePacing: true });
+    expect(normalVsFiveLow).toMatchObject({ ok: true, key: A, reason: 'better_quota_tier', pacing: { promoted: true } });
+    expect(normalVsFiveLow.evaluations.find((e) => e.key === A)?.pacing?.promoted).toBe(true);
+    expect(normalVsFiveLow.evaluations.find((e) => e.key === A)?.score.cyclePhaseBp).toBe(Math.round(10_000 * (1 - 120 / 168)));
+
+    // Merged effectiveWeeklyUsedBp & effectiveFiveHourUsedBp in assessCandidatePacing (higher peer value overrides local):
+    const peerMergedPacing = withBurn(candidate(A, 30, 10), {
+      effectiveUsedBp: 6000, // higher than local 30% -> usableWeeklyBp = 9000 - 6000 = 3000
+      effectiveFiveHourUsedBp: 5000, // higher than local 20% -> current 5h usable = 4000/9000
+      localTotalRateBpPerHr: 10,
+      combinedTotalRateBpPerHr: 10,
+    });
+    peerMergedPacing.fiveHour = { usedPercent: 20, resetsAtMs: NOW + 4 * HOUR };
+    const peerMergedRes = decide([peerMergedPacing], { usePacing: true });
+    expect(peerMergedRes.evaluations[0].pacing).toMatchObject({
+      usableWeeklyBp: 3000,
+      remainingFiveHourWindows: 1.64, // 4000/9000 + 6/5 = 1.644 -> 1.64
+    });
+
+    // Local fiveHour > peer effectiveFiveHourUsedBp keeps local (60% > 20%):
+    const localFiveHigher = withBurn(candidate(A, 30, 10), {
+      effectiveUsedBp: 3000,
+      effectiveFiveHourUsedBp: 2000,
+      localTotalRateBpPerHr: 10,
+      combinedTotalRateBpPerHr: 10,
+    });
+    localFiveHigher.fiveHour = { usedPercent: 60, resetsAtMs: NOW + 4 * HOUR };
+    expect(decide([localFiveHigher], { usePacing: true }).evaluations[0].pacing?.remainingFiveHourWindows).toBe(1.53); // 3000/9000 + 6/5
+
+    // Candidate with no fiveHour in budgetQuota still picks up burnForecast.effectiveFiveHourUsedBp (>= 8000 -> fiveHourLow):
+    const peerOnly5hLow = withBurn(candidate(B, 20, 24), {
+      effectiveFiveHourUsedBp: 8200,
+      localTotalRateBpPerHr: 10,
+      combinedTotalRateBpPerHr: 10,
+    });
+    peerOnly5hLow.budgetQuota!.windows = [{ name: 'weekly', usedBp: 2000, resetsAtMs: NOW + 24 * HOUR }];
+    expect(decide([peerOnly5hLow, normal], { usePacing: true })).toMatchObject({ ok: true, key: A, reason: 'better_quota_tier' });
+    // fiveLow beats demoted, and fiveLow uses coastScoreBp = projectedOvershootBp + effectiveWeeklyUsedBp (0 + 2000 = 2000):
+    const fiveLowVsDemoted = decide([demoted, fiveLow], { usePacing: true });
+    expect(fiveLowVsDemoted).toMatchObject({ ok: true, key: B, reason: 'better_quota_tier' });
+    expect(fiveLowVsDemoted.evaluations.find((e) => e.key === B)?.burnPacing?.coastScoreBp).toBe(2000);
+    // Verified demoted beats unverified normal (subTier 2 < subTier 3):
+    const unverifiedNormal = { ...normal, verified: false };
+    expect(decide([unverifiedNormal, demoted], { usePacing: true })).toMatchObject({ ok: true, key: 'antigravity-cli', reason: 'better_quota_tier' });
+
+    // 2. Exact coastScoreBp math: timeUrgency, fiveHourSaturation boost, atRiskWeeklyBp, and lower_pressure vs pacing_end_of_week.
+    // A: 50% used, 42h left (1/4 of week -> timeUrgency = 1.75), totalRate=20 -> projectedUsed=5840, surplus=3160.
+    // fiveHour=10% (resets in 4h): remaining5h = 8000/9000 + 38/5 = 8.49; needed5h = 4000*3/9000 = 1.33 -> sat = 1.33/8.49 = 0.15665
+    // B: 60% used, 126h left (3/4 of week -> timeUrgency = 1.25), totalRate=10 -> projectedUsed=7260, surplus=1740.
+    // A has lower effectiveUsedBp AND better coastScoreBp -> reason is 'lower_pressure' (NOT 'pacing_end_of_week').
+    const aSooner = withBurn(candidate(A, 50, 42), {
+      effectiveFiveHourUsedBp: 1000,
+      localTotalRateBpPerHr: 20,
+      combinedTotalRateBpPerHr: 20,
+      mismatchedPeerCount: 1,
+    });
+    aSooner.fiveHour = { usedPercent: 10, resetsAtMs: NOW + 4 * HOUR };
+    const bLater = withBurn(candidate(B, 60, 126), {
+      effectiveFiveHourUsedBp: 1000,
+      localTotalRateBpPerHr: 10,
+      combinedTotalRateBpPerHr: 10,
+    });
+    bLater.fiveHour = { usedPercent: 10, resetsAtMs: NOW + 4 * HOUR };
+    const soonerRes = decide([aSooner, bLater], { usePacing: true });
+    expect(soonerRes).toMatchObject({
+      ok: true,
+      key: A,
+      reason: 'lower_pressure',
+      burnPacing: { mismatchedPeerCount: 1, projectedSurplusBp: 3160 },
+      pacing: { promoted: true },
+    });
+    // Exact coastScoreBp check: surplusCredit=round(3160*1.75)=5530; fiveHourBoost=round(3160*(1.33/8.49)*0.5)=248 -> -5778.
+    expect(soonerRes.evaluations[0].burnPacing?.coastScoreBp).toBe(-5778);
+    expect(soonerRes.evaluations[1].burnPacing?.mismatchedPeerCount).toBeUndefined();
+
+    // High 5-hour saturation (remaining5h rounds to 0 -> saturation clamped to 2, min(1, sat)=1, plus atRiskWeeklyBp)
+    // boosts candidate A even at identical weekly usage and identical projected surplus:
+    const highSatA = withBurn(candidate(A, 25, 4), {
+      effectiveFiveHourUsedBp: 6999,
+      localTotalRateBpPerHr: 0,
+      combinedTotalRateBpPerHr: 0,
+    });
+    highSatA.budgetQuota!.windows[1] = { name: 'fiveHour', usedBp: 6999, resetsAtMs: NOW + 4 * HOUR };
+    highSatA.fiveHour = { usedPercent: 69.99, resetsAtMs: NOW + 4 * HOUR };
+    const lowSatB = withBurn(candidate(B, 25, 4), {
+      effectiveFiveHourUsedBp: 0,
+      localTotalRateBpPerHr: 0,
+      combinedTotalRateBpPerHr: 0,
+    });
+    lowSatB.budgetQuota!.windows[1] = { name: 'fiveHour', usedBp: 0, resetsAtMs: NOW + 4 * HOUR };
+    lowSatB.fiveHour = { usedPercent: 0, resetsAtMs: NOW + 4 * HOUR };
+    const satRes = decide([highSatA, lowSatB], {
+      budget: { mode: 'reset_aware', reserves: { [A]: 30, [B]: 30 } }, // ceiling 7000 -> A has remaining5h=0.00, B has remaining5h=1
+      usePacing: true,
+    });
+    expect(satRes).toMatchObject({ ok: true, key: A });
+    expect(satRes.evaluations[0].burnPacing!.coastScoreBp!).toBeLessThan(satRes.evaluations[1].burnPacing!.coastScoreBp!);
+
+    // Equal coastScoreBp and equal combinedActiveHelperLoad -> fair_rotation (and pacing.promoted is NOT set),
+    // and passing [B, A] still ranks A=0, B=1 by key tie-breaker:
+    const tieA = withBurn(candidate(A, 40, 72), { localTotalRateBpPerHr: 50, combinedTotalRateBpPerHr: 50 });
+    const tieB = withBurn(candidate(B, 40, 72), { localTotalRateBpPerHr: 50, combinedTotalRateBpPerHr: 50 });
+    const rot1 = decide([tieB, tieA], { usePacing: true });
+    expect(rot1).toMatchObject({ ok: true, key: A, reason: 'fair_rotation' });
+    expect(rot1.evaluations.find((e) => e.key === A)?.rank).toBe(0);
+    expect(rot1.evaluations.find((e) => e.key === B)?.rank).toBe(1);
+    expect(rot1.ok && rot1.pacing?.promoted).toBeUndefined();
+    const rot2 = decide([tieA, tieB], { usePacing: true }, { [tieSetKey([A, B])]: A });
+    expect(rot2).toMatchObject({ ok: true, key: B, reason: 'fair_rotation' });
+    expect(rot2.evaluations.find((e) => e.key === A)?.rank).toBe(0);
+    expect(rot2.evaluations.find((e) => e.key === B)?.rank).toBe(1);
+
+    // tieBandBp widens ties in qualified burn-rate mode (negative clamps to 0):
+    const closeA = withBurn(candidate(A, 40, 72), { localTotalRateBpPerHr: 50, combinedTotalRateBpPerHr: 50 });
+    const closeB = withBurn(candidate(B, 41, 72), { localTotalRateBpPerHr: 50, combinedTotalRateBpPerHr: 50 });
+    expect(decide([closeA, closeB], { usePacing: true, tieBandBp: 500 }))
+      .toMatchObject({ ok: true, reason: 'fair_rotation', tie: { bandBp: 500 } });
+    expect(decide([closeA, closeB], { usePacing: true, tieBandBp: -50 }))
+      .toMatchObject({ ok: true, key: A, reason: 'lower_pressure', tie: { bandBp: 0 } });
+
+    // Equal effectiveUsedBp with different resets (A wins on surplus, NOT beating a strictly lower usedBp) -> lower_pressure:
+    const eqUsedA = withBurn(candidate(A, 50, 24), { localTotalRateBpPerHr: 10, combinedTotalRateBpPerHr: 10 });
+    const eqUsedB = withBurn(candidate(B, 50, 120), { localTotalRateBpPerHr: 10, combinedTotalRateBpPerHr: 10 });
+    expect(decide([eqUsedA, eqUsedB], { usePacing: true })).toMatchObject({ ok: true, key: A, reason: 'lower_pressure' });
+
+    // Both overshooting (projectedSurplusBp === 0) where higher-used A has smaller overshoot -> lower_pressure (not pacing_end_of_week):
+    const overA = withBurn(candidate(A, 60, 24), { localTotalRateBpPerHr: 200, combinedTotalRateBpPerHr: 200 }); // proj=10800, over=1800
+    const overB = withBurn(candidate(B, 40, 100), { localTotalRateBpPerHr: 100, combinedTotalRateBpPerHr: 100 }); // proj=14000, over=5000
+    expect(decide([overA, overB], { usePacing: true })).toMatchObject({ ok: true, key: A, reason: 'lower_pressure' });
+
+    // Exact AUTO_WEEK_MS window qualifies for burn pacing; <= 0 or > AUTO_WEEK_MS falls back to insufficient;
+    // activeFixedCount > 0 with null fixedRate (even without explicit unknownFixedBaseline) or NaN fixedRate -> insufficient:
+    const exactWeekBurn = withBurn(candidate(A, 40, 168), { localTotalRateBpPerHr: 20, combinedTotalRateBpPerHr: 20 });
+    expect(decide([exactWeekBurn], { usePacing: true }).evaluations[0].burnPacing?.confidence).toBe('qualified');
+    const overWeekBurn = withBurn(candidate(A, 40, 168), { localTotalRateBpPerHr: 20, combinedTotalRateBpPerHr: 20 });
+    overWeekBurn.weekly!.resetsAtMs = NOW + AUTO_WEEK_MS + 1;
+    expect(decide([overWeekBurn], { usePacing: true }).evaluations[0].burnPacing?.confidence).toBe('insufficient');
+    const zeroLeftBurn = withBurn(candidate(A, 40, 10), { localTotalRateBpPerHr: 20, combinedTotalRateBpPerHr: 20 });
+    zeroLeftBurn.weekly!.resetsAtMs = NOW;
+    expect(decide([zeroLeftBurn], { usePacing: true }).evaluations[0].burnPacing?.confidence).toBe('insufficient');
+    const implicitUnknownFixed = withBurn(candidate(A, 40, 48), {
+      activeFixedCount: 1,
+      combinedFixedRateBpPerHr: null,
+      localTotalRateBpPerHr: 50,
+      combinedTotalRateBpPerHr: 50,
+    });
+    expect(decide([implicitUnknownFixed], { usePacing: true }).evaluations[0].burnPacing?.confidence).toBe('insufficient');
+    const nanFixedRate = withBurn(candidate(A, 40, 48), {
+      activeFixedCount: 1,
+      combinedFixedRateBpPerHr: Number.NaN,
+      localTotalRateBpPerHr: 50,
+      combinedTotalRateBpPerHr: 50,
+    });
+    expect(decide([nanFixedRate], { usePacing: true }).evaluations[0].burnPacing?.confidence).toBe('insufficient');
   });
 });
 
