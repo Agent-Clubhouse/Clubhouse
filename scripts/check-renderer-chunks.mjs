@@ -28,6 +28,13 @@ const features = {
   Dispatcher: /\/features\/dispatcher\/DispatcherView\.tsx$/,
   'Command palette': /\/features\/command-palette\/CommandPalette\.tsx$/,
   'Pop-out window': /\/features\/popout\/PopoutWindow\.tsx$/,
+  'Built-in terminal plugin': /\/plugins\/builtin\/terminal\/main\.ts$/,
+  'Built-in files plugin': /\/plugins\/builtin\/files\/main\.ts$/,
+  'Built-in browser plugin': /\/plugins\/builtin\/browser\/main\.ts$/,
+  'Built-in git plugin': /\/plugins\/builtin\/git\/main\.ts$/,
+  'Built-in canvas plugin': /\/plugins\/builtin\/canvas\/main\.ts$/,
+  'Built-in group-project plugin': /\/plugins\/builtin\/group-project\/main\.ts$/,
+  'Built-in sticky-note plugin': /\/plugins\/builtin\/sticky-note\/main\.ts$/,
 };
 const lazy = [];
 async function walk(dir) {

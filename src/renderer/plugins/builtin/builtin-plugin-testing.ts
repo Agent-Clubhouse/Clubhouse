@@ -20,6 +20,10 @@ export function validateBuiltinPlugin(plugin: BuiltinPlugin): ValidationResult {
 
   // Check that module exports activate() or at least one Panel component
   const mod = plugin.module;
+  if (!mod) {
+    errors.push('Plugin module is missing');
+    return { valid: false, errors };
+  }
   const hasActivate = typeof mod.activate === 'function';
   const hasPanel =
     mod.MainPanel !== undefined ||

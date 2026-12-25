@@ -1,7 +1,7 @@
 import { unstable_batchedUpdates } from 'react-dom';
 import type { CanvasNavigationSnapshot, CanvasTargetIndex, CanvasTargetStore, GroupProjectNavigationIndex } from '../../../../shared/canvas-index-types';
 import { findTargetCanvasHits, isCanvasTargetView, type NavigableCanvasTargetKind, type TargetCanvasHit } from '../../../../shared/canvas-persistence';
-import { getProjectCanvasStore, useAppCanvasStore } from '../../../plugins/builtin/canvas/main';
+import { getProjectCanvasStore, useAppCanvasStore } from '../../../plugins/builtin/canvas/canvas-stores';
 import type { CanvasState } from '../../../plugins/builtin/canvas/canvas-store';
 import type { PopoutEntry } from '../../../../shared/plugin-types';
 import { completeCanvasNavigationReveal, consumeCanvasNavigationHandoff, prepareCanvasNavigation, type CanvasNavigationHandoff } from '../../../plugins/builtin/canvas/canvas-navigation-handoff';

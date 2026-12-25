@@ -4542,4 +4542,56 @@ describe('plugin-loader', () => {
       expect(activate).toHaveBeenCalledTimes(4);
     });
   });
+
+  describe('lazy built-in plugin loading', () => {
+    it('loads a built-in plugin module on first activation and deduplicates concurrent loads', async () => {
+      const activate = vi.fn();
+      let resolveLoad!: (mod: PluginModule) => void;
+      const loadModule = vi.fn(
+        () => new Promise<PluginModule>((resolve) => { resolveLoad = resolve; }),
+      );
+      const manifest = makeManifest({ id: 'lazy-builtin', scope: 'dual' });
+      vi.mocked(getBuiltinPlugins).mockReturnValue([{ manifest, loadModule }]);
+
+      usePluginStore.getState().registerPlugin(manifest, 'builtin', '', 'registered');
+      usePluginStore.getState().enableApp('lazy-builtin');
+      usePluginStore.getState().enableForProject('proj-1', 'lazy-builtin');
+
+      // Module is not in the store before activation.
+      expect(usePluginStore.getState().modules['lazy-builtin']).toBeUndefined();
+
+      const appStart = activatePlugin('lazy-builtin');
+      const projStart = activatePlugin('lazy-builtin', 'proj-1', '/proj-1');
+      await vi.waitFor(() => expect(loadModule).toHaveBeenCalledTimes(1));
+
+      resolveLoad({ activate });
+      await Promise.all([appStart, projStart]);
+
+      expect(loadModule).toHaveBeenCalledTimes(1);
+      expect(usePluginStore.getState().modules['lazy-builtin']).toEqual({ activate });
+      expect(activate).toHaveBeenCalledTimes(2);
+    });
+
+    it('records a retryable error when a built-in chunk load fails and retries cleanly', async () => {
+      const activate = vi.fn();
+      const loadModule = vi.fn<() => Promise<PluginModule>>()
+        .mockRejectedValueOnce(new Error('chunk load failed'))
+        .mockResolvedValueOnce({ activate });
+      const manifest = makeManifest({ id: 'flaky-builtin', scope: 'app' });
+      vi.mocked(getBuiltinPlugins).mockReturnValue([{ manifest, loadModule }]);
+
+      usePluginStore.getState().registerPlugin(manifest, 'builtin', '', 'registered');
+      usePluginStore.getState().enableApp('flaky-builtin');
+
+      await activatePlugin('flaky-builtin');
+      expect(usePluginStore.getState().plugins['flaky-builtin'].status).toBe('errored');
+      expect(usePluginStore.getState().plugins['flaky-builtin'].error).toContain('Failed to load module');
+      expect(loadModule).toHaveBeenCalledTimes(1);
+
+      expect(retryPluginActivation('flaky-builtin')).toBe(true);
+      await vi.waitFor(() => expect(usePluginStore.getState().plugins['flaky-builtin'].status).toBe('activated'));
+      expect(loadModule).toHaveBeenCalledTimes(2);
+      expect(activate).toHaveBeenCalledTimes(1);
+    });
+  });
 });

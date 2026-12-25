@@ -3,6 +3,7 @@ import { buildPluginModuleUrl } from '../../shared/plugin-protocol-url';
 import type { PluginContext, PluginModule, PluginRegistryEntry } from '../../shared/plugin-types';
 import { ATTR, isTelemetryEnabled, tel } from '../telemetry';
 import type { Classification } from '../telemetry/facade';
+import { getBuiltinPlugins } from './builtin';
 import { setContextManifest } from './context-manifests';
 import { dynamicImportModule } from './dynamic-import';
 import { computeWorkspaceRoot, createPluginAPI } from './plugin-api-factory';
@@ -40,6 +41,25 @@ const lastActivationAttempt = new Map<string, ActivationAttempt>();
  * recovers the project context of the attempt that failed.
  */
 const lastAttemptByPlugin = new Map<string, ActivationAttempt>();
+
+/** In-flight lazy chunk imports for built-in plugins, keyed by plugin id. */
+const inFlightBuiltinLoads = new Map<string, Promise<PluginModule | undefined>>();
+
+function loadBuiltinModule(pluginId: string): Promise<PluginModule | undefined> {
+  const existing = inFlightBuiltinLoads.get(pluginId);
+  if (existing) return existing;
+  const builtin = getBuiltinPlugins().find((p) => p.manifest.id === pluginId);
+  if (!builtin) return Promise.resolve(undefined);
+  if (builtin.module) return Promise.resolve(builtin.module);
+  if (!builtin.loadModule) return Promise.resolve(undefined);
+  const load = Promise.resolve()
+    .then(() => builtin.loadModule!())
+    .finally(() => {
+      if (inFlightBuiltinLoads.get(pluginId) === load) inFlightBuiltinLoads.delete(pluginId);
+    });
+  inFlightBuiltinLoads.set(pluginId, load);
+  return load;
+}
 
 /** Backoff delay for the Nth attempt (1-based), capped. */
 export function activationRetryDelay(attempts: number): number {
@@ -359,13 +379,31 @@ async function runStart(start: PluginStart, projectPath?: string, fence?: Plugin
         meta: { pluginId, themes: entry.manifest.contributes?.themes?.length ?? 0 },
       });
     } else if (entry.source === 'builtin') {
-      // Built-in plugins already have their module set during registration
       mod = store.modules[pluginId];
       if (!mod) {
-        rendererLog('core:plugins', 'error', `Built-in plugin ${pluginId} has no module`);
-        return;
+        try {
+          await checkPluginEffect(fence);
+          mod = await loadBuiltinModule(pluginId);
+          await checkPluginEffect(fence);
+          if (wasOvertaken(start)) return;
+        } catch (err) {
+          if (err instanceof PluginEffectFenceError) throw err;
+          if (wasOvertaken(start)) return;
+          const errMsg = err instanceof Error ? err.message : String(err);
+          const errStack = err instanceof Error ? err.stack : undefined;
+          rendererLog('core:plugins', 'error', `Failed to load module for built-in plugin "${pluginId}"`, {
+            meta: { pluginId, error: errMsg, stack: errStack },
+          });
+          return { error: `Failed to load module for built-in plugin "${pluginId}": ${errMsg}` };
+        }
+        if (!mod) {
+          rendererLog('core:plugins', 'error', `Built-in plugin ${pluginId} has no module`);
+          return;
+        }
+        registerModule(mod);
+      } else {
+        start.mod = mod;
       }
-      start.mod = mod;
     } else {
       // Dynamic import for community plugins.
       // Strip leading "./" from manifest.main so joining doesn't create an
@@ -497,4 +535,5 @@ export function _resetActivationRetries(): void {
   activationFailures.clear();
   lastActivationAttempt.clear();
   lastAttemptByPlugin.clear();
+  inFlightBuiltinLoads.clear();
 }
