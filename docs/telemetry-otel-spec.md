@@ -462,7 +462,7 @@ Failures here often come back as return values (`false`, `[]`) rather than excep
 
 **As implemented (Phase 5a).** `c.project.add` does not set `c.project.has_git` (it would cost an extra git call) or `c.project.source` (which surface added the project is renderer knowledge, owned by the refresh, §9.1). Store recovery is sent as `c.persist.recovery` with `c.persist.store=projects` (Phase 3c), not a separate project event. A failed `git init` is `error.type=git_init_failed`.
 
-### 4.8 Git and worktrees (`git-service.ts`, `agent-config.ts`)
+### 4.8 Git and worktrees (`git-exec.ts`, `agent-config.ts`)
 
 - **User-initiated operations** get spans (`c.git.op`, S). The operations are checkout, stage/unstage (all), discard, commit, push, pull, stash/pop, diff, show commit, worktree list.
   - Span name: `c.git.<op>`.
