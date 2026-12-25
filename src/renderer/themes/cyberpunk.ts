@@ -22,7 +22,7 @@ export const cyberpunk = completeTheme({
     info: '#00e5ff',
     success: '#39ff14',
     accent2: '#00ffff',
-    emphasis: '#c792ff',
+    emphasis: '#ff9442',
     overlay0: '#574a7a',
     overlay1: '#6b5b95',
   },

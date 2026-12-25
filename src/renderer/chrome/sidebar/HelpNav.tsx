@@ -132,7 +132,7 @@ export function HelpNav() {
   return (
     <div data-testid="help-nav" className="flex-1 min-h-0 flex flex-col">
       <div className="flex-shrink-0 px-2 pb-2">
-        <div className="h-7 px-2 rounded-md bg-surface-0 flex items-center gap-2 text-ctp-overlay1 focus-within:ring-1 focus-within:ring-ctp-accent">
+        <div className="h-7 px-2 rounded-md border border-surface-1 bg-surface-0 flex items-center gap-2 text-ctp-overlay1 focus-ring-within">
           <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7" /><path d="M20 20l-4-4" /></svg>
           <input
             ref={inputRef}

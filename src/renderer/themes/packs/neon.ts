@@ -35,7 +35,7 @@ export const NEON_THEMES = completeThemes('Neon', [
       info: '#00d8ff',
       success: '#00e870',
       accent2: '#00d8ff',
-      emphasis: '#c050ff',
+      emphasis: '#ff9436',
       overlay: '#505074',
     },
     hljs: {
@@ -131,7 +131,7 @@ export const NEON_THEMES = completeThemes('Neon', [
       info: '#38a8e0',
       success: '#38d8a0',
       accent2: '#38d8a0',
-      emphasis: '#d070f0',
+      emphasis: '#f0a848',
       overlay: '#595171',
     },
     hljs: {
@@ -222,7 +222,7 @@ export const NEON_THEMES = completeThemes('Neon', [
       info: '#3664b2',
       success: '#077449',
       accent2: '#5080d0',
-      emphasis: '#7a3fb0',
+      emphasis: '#0b6a6c',
       overlay: '#9987b4',
     },
     hljs: {

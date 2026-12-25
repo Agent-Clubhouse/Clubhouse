@@ -21,9 +21,9 @@ export const terminalTheme = completeTheme({
     info: '#00aaff',
     success: '#00ff00',
     accent2: '#00ffff',
-    emphasis: '#66ffff',
-    overlay0: '#333333',
-    overlay1: '#444444',
+    emphasis: '#b8ffb8',
+    overlay0: '#3c543c',
+    overlay1: '#4d6e4d',
   },
   hljs: {
     string: '#00cc00',

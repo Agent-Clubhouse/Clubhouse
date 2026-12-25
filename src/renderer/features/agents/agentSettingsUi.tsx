@@ -10,10 +10,10 @@ export const selectClass =
   'h-7 w-[200px] rounded-md border border-surface-1 bg-ctp-base px-2 text-xs text-ctp-text focus-ring disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer';
 
 export const inputClass =
-  'h-7 rounded-md border border-surface-1 bg-ctp-crust px-2.5 text-xs text-ctp-text placeholder:text-ctp-overlay0 focus-ring disabled:opacity-50 disabled:cursor-not-allowed';
+  'h-7 rounded-md border border-surface-1 bg-ctp-crust px-2.5 text-xs text-ctp-text placeholder:text-ctp-overlay1 focus-ring disabled:opacity-50 disabled:cursor-not-allowed';
 
 export const textareaClass =
-  'w-full rounded-md border border-surface-1 bg-ctp-crust px-2.5 py-2 font-mono text-xs leading-[1.65] text-ctp-text placeholder:text-ctp-overlay0 resize-y focus-ring disabled:text-ctp-overlay0 disabled:cursor-not-allowed';
+  'w-full rounded-md border border-surface-1 bg-ctp-crust px-2.5 py-2 font-mono text-xs leading-[1.65] text-ctp-text placeholder:text-ctp-overlay1 resize-y focus-ring disabled:text-ctp-overlay0 disabled:cursor-not-allowed';
 
 /** 13px semibold heading with an optional secondary note beside it. */
 export function SectionHeading({ title, sub }: { title: string; sub?: ReactNode }) {

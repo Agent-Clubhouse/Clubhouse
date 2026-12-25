@@ -68,13 +68,13 @@ export function SkillBundleEditor({ value, onChange, readOnly = false, disabled 
             onChange={(event) => edit({ executable: event.target.checked })} />Executable metadata</label>
           {selected.encoding === 'base64' ? <label className="block text-xs text-ctp-subtext0">Binary bytes (base64)
             <textarea aria-label="Binary bytes (base64)" value={selected.content} readOnly={locked} spellCheck={false}
-              className="w-full h-48 mt-1 rounded-md border border-surface-1 bg-ctp-base text-ctp-text font-mono p-2"
+              className="w-full h-48 mt-1 rounded-md border border-surface-1 bg-ctp-base text-ctp-text font-mono p-2 focus-ring"
               onChange={(event) => edit({ content: event.target.value })} />
           </label> : <SettingsMonacoEditor value={selected.content} language={language(selected.path)} readOnly={locked}
             editorKey={selected.path} onChange={(content) => edit({ content })} />}
           {!readOnly && selected.path !== 'SKILL.md' && <div className="flex gap-2 items-end flex-wrap">
             <label className="text-xs text-ctp-subtext0">New relative path<input aria-label="New relative path" value={renamePath}
-              disabled={disabled} onChange={(event) => setRenamePath(event.target.value)} className="block rounded-md border border-surface-1 bg-ctp-base text-ctp-text px-2 py-1" /></label>
+              disabled={disabled} onChange={(event) => setRenamePath(event.target.value)} className="block rounded-md border border-surface-1 bg-ctp-base text-ctp-text px-2 py-1 focus-ring" /></label>
             <Button disabled={disabled} onClick={() => {
               const target = renamePath;
               const issue = pathError(target, value.files, selected.path);
@@ -90,7 +90,7 @@ export function SkillBundleEditor({ value, onChange, readOnly = false, disabled 
     </div>
     {!readOnly && <div className="flex items-end flex-wrap gap-2">
       <label className="text-xs text-ctp-subtext0">Relative path<input aria-label="Relative path" value={newPath} disabled={disabled}
-        onChange={(event) => setNewPath(event.target.value)} className="block rounded-md border border-surface-1 bg-ctp-base text-ctp-text px-2 py-1" /></label>
+        onChange={(event) => setNewPath(event.target.value)} className="block rounded-md border border-surface-1 bg-ctp-base text-ctp-text px-2 py-1 focus-ring" /></label>
       <label className="text-xs text-ctp-subtext0 flex gap-2 items-center"><input type="checkbox" checked={newBinary} disabled={disabled}
         onChange={(event) => setNewBinary(event.target.checked)} />Binary file</label>
       <Button disabled={disabled || value.files.length >= 500} onClick={() => {

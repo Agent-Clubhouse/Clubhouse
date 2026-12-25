@@ -81,4 +81,37 @@ describe('the chat emphasis and callout styles', () => {
   it('spaces every block alike', () => {
     for (const block of ['p', 'ol', 'pre', 'blockquote', 'table']) expect(rule(`.chat-markdown ${block}`), block).toMatch(/margin: 0 0 0\.625rem;/);
   });
+
+  it('wires markdown and rich chat links to the theme link token', () => {
+    expect(rule('.chat-markdown a')).toContain('color: rgb(var(--ctp-link));');
+    expect(rule('.chat-rich-link')).toContain('color: rgb(var(--ctp-link));');
+    expect(rule('.chat-gh-token')).toContain('color: rgb(var(--ctp-link));');
+    expect(rule('.sticky-note-prose a')).toContain('color: rgb(var(--ctp-link));');
+    expect(rule('.help-content a')).toContain('color: rgb(var(--ctp-link));');
+  });
+});
+
+describe('the shared form-control, focus, caret and selection styles', () => {
+  it('wires color-scheme, accent-color and emphasis token in index.css', () => {
+    expect(css).toContain('--color-ctp-emphasis: rgb(var(--ctp-emphasis));');
+    expect(css).toMatch(/:root\s*\{[^}]*color-scheme:\s*dark;/);
+    expect(css).toMatch(/:root\s*\{[^}]*accent-color:\s*rgb\(var\(--ctp-accent\)\);/);
+  });
+
+  it('defines canonical focus-ring utilities using the accent token', () => {
+    expect(css).toMatch(/\.focus-ring:focus,\n\s*\.focus-ring:focus-visible\s*\{[^}]*border-color:\s*rgb\(var\(--ctp-accent\)\);/);
+    expect(css).toMatch(/\.focus-ring-dim:focus,\n\s*\.focus-ring-dim:focus-visible\s*\{[^}]*border-color:\s*rgb\(var\(--ctp-accent\) \/ 0\.5\);/);
+    expect(css).toMatch(/\.focus-ring-inset:focus,\n\s*\.focus-ring-inset:focus-visible\s*\{[^}]*border-color:\s*rgb\(var\(--ctp-accent\)\);/);
+    expect(css).toMatch(/\.focus-ring-within:focus-within\s*\{[^}]*border-color:\s*rgb\(var\(--ctp-accent\)\);[^}]*box-shadow:\s*0 0 0 1px rgb\(var\(--ctp-accent\) \/ 0\.3\);/);
+  });
+
+  it('wires caret-color to accent for editable controls while keeping xterm helper textarea transparent', () => {
+    expect(css).toMatch(/input,\n\s*textarea,\n\s*\[contenteditable="true"\],\n\s*\[contenteditable=""\]\s*\{[^}]*caret-color:\s*rgb\(var\(--ctp-accent\)\);/);
+    expect(css).toMatch(/\.xterm \.xterm-helper-textarea\s*\{[^}]*caret-color:\s*transparent !important;/);
+  });
+
+  it('wires placeholder color to overlay1 with full opacity and selection highlight to accent', () => {
+    expect(css).toMatch(/input::placeholder,\n\s*textarea::placeholder\s*\{[^}]*color:\s*rgb\(var\(--ctp-overlay1\)\);[^}]*opacity:\s*1;/);
+    expect(css).toMatch(/::selection\s*\{[^}]*background-color:\s*rgb\(var\(--ctp-accent\) \/ 0\.28\);[^}]*color:\s*rgb\(var\(--ctp-text\)\);/);
+  });
 });

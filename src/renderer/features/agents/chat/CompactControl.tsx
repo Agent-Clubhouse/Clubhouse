@@ -13,7 +13,7 @@ export function CompactControlTrigger({ icon, children, className = '', ...props
     {icon}<span className="truncate min-w-0">{children}</span><ChevronDown className="text-ctp-overlay1" />
   </button>;
 }
-export const controlFieldClass = 'h-7 w-full rounded-md border border-surface-1 bg-ctp-base px-2 focus-visible:outline focus-visible:outline-2 focus-visible:outline-ctp-overlay1 disabled:opacity-50';
+export const controlFieldClass = 'h-7 w-full rounded-md border border-surface-1 bg-ctp-base px-2 text-ctp-text focus-ring disabled:opacity-50';
 export const controlOptionClass = (selected: boolean) => `w-full flex items-center gap-2.5 px-2 py-1.5 rounded-md text-left text-[12.5px] text-ctp-text disabled:opacity-50 ${selected ? 'bg-surface-0' : 'hover:bg-surface-0'}`;
 export function ControlSelection({ selected }: { selected: boolean }) {
   return <span className="w-3 flex-shrink-0" aria-hidden="true">{selected && <CheckIcon size={12} />}</span>;

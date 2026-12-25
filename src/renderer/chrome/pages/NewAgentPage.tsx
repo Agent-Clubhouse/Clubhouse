@@ -669,7 +669,7 @@ function LocalNewAgentPage({ request }: { request: NewAgentRequest }) {
                 value={mission}
                 onChange={(e) => setMission(e.target.value)}
                 placeholder={`What should the agent do in ${projectName}?`}
-                className="flex-1 h-24 px-2.5 py-2 rounded-md border border-surface-1 bg-ctp-crust text-[13px] leading-normal text-ctp-text placeholder:text-ctp-overlay0 focus-ring resize-none"
+                className="flex-1 h-24 px-2.5 py-2 rounded-md border border-surface-1 bg-ctp-crust text-[13px] leading-normal text-ctp-text placeholder:text-ctp-overlay1 focus-ring resize-none"
               />
             </Row>
             <QuickTemplateRow

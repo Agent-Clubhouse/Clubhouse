@@ -79,6 +79,7 @@ export function applyTheme(theme: ThemeDefinition, options?: ApplyThemeOptions):
   // The theme's own fonts and gradients apply only while the feature is on.
   const extras = options?.experimentalGradients ? theme : undefined;
   const vars: Record<string, string | undefined> = {
+    'color-scheme': theme.type === 'light' ? 'light' : 'dark',
     ...colorVars(theme),
     ...Object.fromEntries(HLJS_KEYS.map((key) => [`--hljs-${key}`, theme.hljs[key]])),
     ...SHADOW_VARS[theme.type],
@@ -112,6 +113,11 @@ export function applyTheme(theme: ThemeDefinition, options?: ApplyThemeOptions):
 export function themeToStyleVars(theme: ThemeDefinition): Record<string, string> {
   const { text, brandCodex, emphasis } = theme.colors;
   // The defaults that follow the text color use the zone's own, not the app theme's.
-  const vars = { ...colorVars(theme), '--brand-codex': hexToRgbChannels(brandCodex ?? text), '--ctp-emphasis': hexToRgbChannels(emphasis ?? text) };
+  const vars = {
+    'color-scheme': theme.type === 'light' ? 'light' : 'dark',
+    ...colorVars(theme),
+    '--brand-codex': hexToRgbChannels(brandCodex ?? text),
+    '--ctp-emphasis': hexToRgbChannels(emphasis ?? text),
+  };
   return Object.fromEntries(Object.entries(vars).filter((entry): entry is [string, string] => entry[1] !== undefined));
 }

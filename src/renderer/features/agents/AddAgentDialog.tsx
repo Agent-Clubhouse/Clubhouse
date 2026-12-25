@@ -145,7 +145,7 @@ export function AddAgentDialog({ onClose, onCreate, projectPath, error }: Props)
               type="checkbox"
               checked={useWorktree}
               onChange={(e) => setUseWorktree(e.target.checked)}
-              className="w-4 h-4 rounded border-surface-2 bg-surface-0 text-ctp-accent focus:ring-ctp-accent"
+              className="w-4 h-4 rounded border-surface-2 bg-surface-0 accent-ctp-accent focus-ring"
             />
             <span className="text-xs text-ctp-subtext0 uppercase tracking-wider">Use git worktree</span>
             <span className="text-xs text-ctp-subtext0/70 ml-1">
@@ -179,7 +179,7 @@ export function AddAgentDialog({ onClose, onCreate, projectPath, error }: Props)
                       type="checkbox"
                       checked={mcps.selected.includes(entry.id)}
                       onChange={() => mcps.toggle(entry.id)}
-                      className="w-3.5 h-3.5 rounded border-surface-2 bg-surface-0 text-ctp-accent focus:ring-ctp-accent"
+                      className="w-3.5 h-3.5 rounded border-surface-2 bg-surface-0 accent-ctp-accent focus-ring"
                     />
                     <span className="text-xs text-ctp-text truncate" title={entry.description}>
                       {entry.name}

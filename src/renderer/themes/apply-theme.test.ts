@@ -113,6 +113,11 @@ describe('themeToStyleVars', () => {
     expect(themeToStyleVars(theme)['--ctp-emphasis']).toBe('250 179 135');
   });
 
+  it('sets color-scheme for the zone theme type', () => {
+    expect(themeToStyleVars(makeTheme({ type: 'dark' }))['color-scheme']).toBe('dark');
+    expect(themeToStyleVars(makeTheme({ type: 'light' }))['color-scheme']).toBe('light');
+  });
+
   it('gives a zone its theme\'s Codex tint, else its own text color', () => {
     const theme = makeTheme();
     expect(themeToStyleVars(theme)['--brand-codex']).toBe('205 214 244');
@@ -312,10 +317,23 @@ describe('applyTheme', () => {
     });
   });
 
+  describe('color-scheme (native form controls and scrollbars)', () => {
+    it('sets color-scheme to dark for dark themes and light for light themes, and caches it', () => {
+      applyTheme(makeTheme({ type: 'dark' }));
+      expect(mockSetProperty).toHaveBeenCalledWith('color-scheme', 'dark');
+      expect(JSON.parse(mockLocalStorage.get('clubhouse-theme-vars')!)['color-scheme']).toBe('dark');
+
+      vi.clearAllMocks();
+      applyTheme(makeTheme({ type: 'light' }));
+      expect(mockSetProperty).toHaveBeenCalledWith('color-scheme', 'light');
+      expect(JSON.parse(mockLocalStorage.get('clubhouse-theme-vars')!)['color-scheme']).toBe('light');
+    });
+  });
+
   describe('total variable count', () => {
-    it('sets exactly 40 CSS variables for a plain theme (19 colors + on-accent + select chevron + 16 hljs + 3 shadows)', () => {
+    it('sets exactly 41 CSS properties for a plain theme (color-scheme + 19 colors + on-accent + select chevron + 16 hljs + 3 shadows)', () => {
       applyTheme(makeTheme());
-      expect(mockSetProperty).toHaveBeenCalledTimes(40);
+      expect(mockSetProperty).toHaveBeenCalledTimes(41);
     });
   });
 

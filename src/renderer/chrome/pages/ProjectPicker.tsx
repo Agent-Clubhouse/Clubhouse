@@ -115,7 +115,7 @@ export function ProjectPicker({ projects, projectIcons, activity, value, onChang
               placeholder="Find a project"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              className="w-full h-7 px-2 rounded-md border border-ctp-accent bg-ctp-crust text-[13px] text-ctp-text placeholder:text-ctp-overlay0 focus-ring"
+              className="w-full h-7 px-2 rounded-md border border-surface-1 bg-ctp-crust text-[13px] text-ctp-text placeholder:text-ctp-overlay1 focus-ring"
             />
           </div>
           <div id="project-picker-list" role="listbox" aria-label="Project">

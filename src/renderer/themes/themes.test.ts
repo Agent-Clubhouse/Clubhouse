@@ -391,14 +391,24 @@ describe('Workshop pack themes (#2753)', () => {
 });
 
 describe('chat emphasis', () => {
+  const rgbDistance = (a: string, b: string) => {
+    const ch = (hex: string) => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16));
+    const [r1, g1, b1] = ch(a);
+    const [r2, g2, b2] = ch(b);
+    return Math.hypot(r1 - r2, g1 - g2, b1 - b2);
+  };
+
   for (const id of THEME_IDS) {
     const { colors, gradients } = THEMES[id];
+    const backdrops = [colors.base, colors.mantle, ...gradientStops(gradients?.background)];
 
-    it(`${id}: emphasis is its own color and reads at 4.5:1 on base, mantle and every gradient stop`, () => {
+    it(`${id}: emphasis is distinct from text/accent/link/status and reads at 4.5:1 on base, mantle, gradient stops and "Needs you" callouts`, () => {
       // Text is what a theme without an emphasis gets, so this also catches a built-in that forgot to name one.
       expect([colors.text, colors.accent, colors.link, colors.warning, colors.error]).not.toContain(colors.emphasis);
-      for (const bg of [colors.base, colors.mantle, ...gradientStops(gradients?.background)]) {
+      expect(rgbDistance(colors.emphasis!, colors.text), `${id} emphasis vs text separation`).toBeGreaterThanOrEqual(40);
+      for (const bg of backdrops) {
         expect(floorRatio(colors.emphasis!, bg), `on ${bg}`).toBeGreaterThanOrEqual(UI_FLOORS.emphasis);
+        expect(floorRatio(colors.emphasis!, mixColors(bg, colors.warning, CALLOUT_FILL_ALPHA)), `on callout(${bg})`).toBeGreaterThanOrEqual(UI_FLOORS.emphasis);
       }
     });
   }
@@ -406,11 +416,43 @@ describe('chat emphasis', () => {
   it('keeps body text at 4.5:1 on the "Needs you" fill in every theme', () => {
     for (const id of THEME_IDS) {
       const { colors, gradients } = THEMES[id];
-      for (const bg of [colors.base, ...gradientStops(gradients?.background)]) {
+      for (const bg of [colors.base, colors.mantle, ...gradientStops(gradients?.background)]) {
         expect(floorRatio(colors.text, mixColors(bg, colors.warning, CALLOUT_FILL_ALPHA)), `${id} on ${bg}`).toBeGreaterThanOrEqual(4.5);
       }
     }
   });
+});
+
+describe('cross-theme input, link, accent and selection invariants (all 48 themes)', () => {
+  const SELECTION_ALPHA = 0.28;
+
+  for (const id of THEME_IDS) {
+    const { colors, gradients } = THEMES[id];
+    const stops = gradientStops(gradients?.background);
+
+    it(`${id}: keeps input text, placeholders, links, accents and selection readable`, () => {
+      // Primary text stays >= 4.5:1 on every input/surface backdrop (base, mantle, crust, surface0, gradient stops).
+      for (const bg of [colors.base, colors.mantle, colors.crust, colors.surface0, ...stops]) {
+        expect(floorRatio(colors.text, bg), `text on ${bg}`).toBeGreaterThanOrEqual(4.5);
+      }
+      // Link reads at WCAG AA (>= 4.5:1) and accents read at >= 3:1 on base and gradient stops.
+      for (const bg of [colors.base, ...stops]) {
+        expect(floorRatio(colors.link, bg), `link on ${bg}`).toBeGreaterThanOrEqual(4.5);
+        expect(floorRatio(colors.accent, bg), `accent on ${bg}`).toBeGreaterThanOrEqual(3);
+        expect(floorRatio(colors.accent2, bg), `accent2 on ${bg}`).toBeGreaterThanOrEqual(3);
+      }
+      // Canonical placeholder color (overlay1) stays legible on base and crust and ordered between overlay0 and subtext0.
+      const ov0 = floorRatio(colors.overlay0, colors.base);
+      const ov1 = floorRatio(colors.overlay1, colors.base);
+      const sub0 = floorRatio(colors.subtext0, colors.base);
+      expect(ov1, 'overlay1 on base').toBeGreaterThanOrEqual(2.5);
+      expect(floorRatio(colors.overlay1, colors.crust), 'overlay1 on crust').toBeGreaterThanOrEqual(2);
+      expect(ov0, 'overlay0 <= overlay1').toBeLessThanOrEqual(ov1 + 0.01);
+      expect(ov1, 'overlay1 <= subtext0').toBeLessThanOrEqual(sub0 + 0.01);
+      // Selected text stays readable over the theme's ::selection highlight tint.
+      expect(floorRatio(colors.text, mixColors(colors.base, colors.accent, SELECTION_ALPHA)), 'text on ::selection').toBeGreaterThanOrEqual(3);
+    });
+  }
 });
 
 describe('danger button contrast (#5826)', () => {

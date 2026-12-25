@@ -148,7 +148,7 @@ function QuickPromptPanel() {
           aria-modal="true"
           aria-label="New quick agent"
           data-testid="quick-prompt"
-          className="pointer-events-auto w-[560px] max-w-full bg-ctp-mantle border border-surface-1 rounded-lg shadow-xl overflow-hidden focus-within:border-ctp-accent focus-within:ring-1 focus-within:ring-ctp-accent/30"
+          className="pointer-events-auto w-[560px] max-w-full bg-ctp-mantle border border-surface-1 rounded-lg shadow-xl overflow-hidden focus-ring-within"
         >
           <form
             className="flex items-center gap-2 px-3 h-11"
@@ -164,7 +164,7 @@ function QuickPromptPanel() {
               disabled={busy}
               onChange={(e) => setMission(e.target.value)}
               placeholder={project ? `What should this quick agent do in ${project.displayName || project.name}?` : 'What should this quick agent do?'}
-              className="flex-1 min-w-0 bg-transparent text-sm text-ctp-text placeholder:text-ctp-overlay0 outline-none"
+              className="flex-1 min-w-0 bg-transparent text-sm text-ctp-text placeholder:text-ctp-overlay1 outline-none"
             />
             <button
               type="button"

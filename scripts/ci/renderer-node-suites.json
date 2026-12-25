@@ -7,6 +7,7 @@
     "src/renderer/chrome/sidebar/treeModel.test.ts",
     "src/renderer/chrome/startPage.test.ts",
     "src/renderer/components/AppLayout.structural.test.ts",
+    "src/renderer/components/ThemeTokens.structural.test.ts",
     "src/renderer/components/UiDesignRules.structural.test.ts",
     "src/renderer/features/actions/action-draft.test.ts",
     "src/renderer/features/agents/chat/rich/file-paths.test.ts",
