@@ -84,6 +84,7 @@ import { errorText } from '../../../shared/error-text';
 import { definedFields } from '../../../shared/records';
 import { logFailure } from '../log-failure';
 import { ChatAsks, type ChatAskOptions, type PendingPermissionRequest } from './chat-asks';
+import { chooseDelivery } from './chat-delivery';
 import { HeldQueue } from './chat-held-queue';
 import { ChatMediaPolicy } from './chat-media';
 import { withSentFileAttachments } from './chat-sent-files';
@@ -1326,28 +1327,17 @@ export class ChatAgentRuntime implements AgentRuntime {
       && !this.turnId
       && (this.inputs.awaitingTurnStart(session) || this.draining);
 
-    let wanted: MessageDelivery;
-    const requested = opts.delivery ?? (opts.actionQueue ? 'queued' : 'auto');
-    if (requested === 'auto') {
-      wanted = clientQueueBusyWithoutTurn ? 'queued' : !running ? 'prompt' : caps.steer ? 'steer' : 'queued';
-    } else if (requested === 'steer' && !caps.steer) {
-      wanted = running || clientQueueBusyWithoutTurn ? 'queued' : 'prompt';
-    } else if (requested === 'steer' && clientQueueBusyWithoutTurn) {
-      wanted = 'queued';
-    } else if (requested === 'steer' && !running && !this.turnId) {
-      wanted = this.queue.items.length === 0 ? 'prompt' : 'queued';
-    } else if (requested === 'prompt' && running) {
-      wanted = clientQueueBusyWithoutTurn ? 'queued' : caps.steer ? 'steer' : 'queued';
-    } else if (requested === 'queued' && !running && clientQueue && this.queue.items.length === 0
-      && !clientQueueBusyWithoutTurn
-      && !(opts.restartQueue === true && this.inputs.awaitingTurnStart(session))) {
-      // Nothing is running to end and drain the queue (the turn ended first): send it now (#3102).
-      // With items still queued, a drain is coming (the turn just ended), so it waits its turn.
-      wanted = 'prompt';
-    } else {
-      wanted = requested;
-    }
-    if (causalPending || held) wanted = 'queued';
+    let wanted = chooseDelivery({
+      requested: opts.delivery ?? (opts.actionQueue ? 'queued' : 'auto'),
+      canSteer: caps.steer,
+      running,
+      turnOpen: !!this.turnId,
+      busyWithoutTurn: clientQueueBusyWithoutTurn,
+      queuedHere: clientQueue,
+      queueEmpty: this.queue.items.length === 0,
+      waitsForStart: opts.restartQueue === true && this.inputs.awaitingTurnStart(session),
+      mustWait: causalPending || held,
+    });
     // The voice call talk the agent never received goes in front of the person's message, once.
     const voiceContext = this.takeVoiceContext(opts.source, blocks);
 
