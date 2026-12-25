@@ -232,5 +232,27 @@ describe('useXtermHost', () => {
       expect(terminals()).toHaveLength(0);
       expect(state.log).toEqual([]);
     });
+
+    it('disposes the terminal and clears refs if onAttach throws during async mount', async () => {
+      _resetXtermLoaderForTesting();
+      function ThrowingView() {
+        host = useXtermHost({
+          onAttach: () => { throw new Error('attach boom'); },
+        }, ['err']);
+        return createElement(
+          'div',
+          { ref: host.containerRef },
+          createElement('div', { ref: host.xtermHostRef }),
+        );
+      }
+
+      render(createElement(ThrowingView));
+      await act(async () => { await preloadXterm(); });
+
+      expect(terminals()).toHaveLength(1);
+      expect(terminals()[0].disposed).toBe(true);
+      expect(host.terminalRef.current).toBeNull();
+      expect(host.fitAddonRef.current).toBeNull();
+    });
   });
 });

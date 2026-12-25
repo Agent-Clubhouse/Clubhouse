@@ -15,7 +15,7 @@ const features = {
   Monaco: /node_modules\/monaco-editor\//,
   Mermaid: /node_modules\/mermaid\//,
   PDF: /(?:node_modules\/pdfjs-dist\/|\/pdf-document\.ts$)/,
-  Xterm: /node_modules\/@xterm\/xterm\//,
+  Xterm: /node_modules\/@xterm\/xterm\/lib\//,
   // Pages that load on first open (#4515).
   Settings: /\/features\/settings\/(?:SettingsRoutes|OrchestratorSettingsView|HelpersSettingsView)\.tsx$/,
   Help: /\/features\/help\/(?:help-content\.ts|HelpView\.tsx|content\/.*\.md)$/,

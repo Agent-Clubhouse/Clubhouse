@@ -367,7 +367,7 @@ export function usePtyTerminal({
     dropFiles,
   );
 
-  return { containerRef, xtermHostRef: host.xtermHostRef, terminalRef, fitControlsRef, drop };
+  return { containerRef, xtermHostRef: host.xtermHostRef, terminalRef, fitControlsRef, drop, hostVersion: host.hostVersion };
 }
 
 /** The padded box the terminal is drawn in, which also takes dropped files. `children` lie over it. */
