@@ -240,6 +240,23 @@ it('persists provider rules and returns detached snapshots', async () => {
   expect(getHelperAutoRules()).toEqual([]);
 });
 
+it('persists a rule priority, leaves an unset one out of the file, and refuses an invalid one', async () => {
+  const plain = { id: 'r1', provider: 'codex-cli' as const, startMs: 1000, endMs: 2000, createdAtMs: 0, zone: 'UTC' };
+  const high = { ...plain, id: 'r2', priority: 100 }, low = { ...plain, id: 'r3', priority: -100 }, zero = { ...plain, id: 'r4', priority: 0 };
+  await saveHelperAutoRules([plain, high, low, zero]);
+  const stored = JSON.parse(fs.readFileSync(file, 'utf8')).helperAutoRules;
+  expect(stored).toEqual([plain, high, low, zero]);
+  expect(Object.keys(stored[0])).not.toContain('priority');
+  expect(Object.keys(stored[1])).toEqual(['id', 'provider', 'startMs', 'endMs', 'createdAtMs', 'zone', 'priority']);
+  resetAllSettingsStoresForTests();
+  expect(getHelperAutoRules()).toEqual([plain, high, low, zero]);
+  expect(getHelperAutoRules()[0]).not.toHaveProperty('priority');
+  for (const priority of [1.5, 101, -101, NaN, null, '5']) {
+    await expect(saveHelperAutoRules([{ ...plain, priority } as never])).rejects.toThrow('Invalid');
+  }
+  expect(getHelperAutoRules()).toEqual([plain, high, low, zero]);
+});
+
 describe('writes keep every other stored field exactly as it was (#4642)', () => {
   // Legacy, unknown and exact-number literals the reader normalizes away or never reads.
   const fixture = `{
@@ -340,6 +357,41 @@ describe('writes keep every other stored field exactly as it was (#4642)', () =>
     expect(JSON.parse(text).helperAutoRules.map((r: { id: string }) => r.id)).toEqual(['legacy', 'r1']);
     resetAllSettingsStoresForTests();
     expect(getHelperAutoRules()).toEqual([r1]);
+  });
+
+  it('adding, changing or removing a priority leaves every other saved rule byte-for-byte', async () => {
+    // Saved before priorities existed, with an explicit default, with one set, and one the reader refuses.
+    const legacy = '{"id": "r0", "provider": "claude-code", "startMs": 1.0e3, "endMs": 2000, "createdAtMs": -0, "zone": "UTC", "futureNote": 9007199254740993}';
+    const explicitZero = '{"id": "r1", "priority": 0, "provider": "codex-cli", "startMs": 1000, "endMs": 2.0e3, "createdAtMs": 1, "zone": "UTC"}';
+    const ranked = '{"id": "r2", "provider": "codex-cli", "startMs": 1000, "endMs": 2000, "createdAtMs": 2, "zone": "UTC", "priority": 5.0}';
+    const refused = '{"id": "r3", "provider": "codex-cli", "startMs": 1000, "endMs": 2000, "createdAtMs": 3, "zone": "UTC", "priority": 1.5}';
+    const untouched = `${legacy}, ${explicitZero}, ${ranked}, ${refused}`;
+    load(`{\n  "helperAutoRules": [${untouched}, {"id":"r4","provider":"codex-cli","startMs":1000,"endMs":2000,"createdAtMs":4,"zone":"UTC"}],\n  "helperPresetsRevision": 1\n}\n`);
+    const [r0, r1, r2, r4] = getHelperAutoRules();
+    expect([r0, r1, r2, r4].map((r) => [r.id, r.priority])).toEqual([['r0', undefined], ['r1', 0], ['r2', 5], ['r4', undefined]]);
+    const read = () => fs.readFileSync(file, 'utf8');
+    const savedR4 = () => JSON.parse(read()).helperAutoRules.find((r: { id: string }) => r.id === 'r4');
+
+    // Give r4 a priority, change it, then clear it: the four rules before it never move.
+    for (const priority of [9, -9]) {
+      await saveHelperAutoRules([r0, r1, r2, { ...r4, priority }]);
+      expect(read()).toContain(`[${untouched}`);
+      expect(savedR4()).toEqual({ ...r4, priority });
+    }
+    await saveHelperAutoRules([r0, r1, r2, r4]);
+    expect(read()).toContain(`[${untouched}`);
+    expect(savedR4()).toEqual(r4);
+    expect(savedR4()).not.toHaveProperty('priority');
+
+    // A new rule and a removed one leave the rest alone too, the refused entry included.
+    await saveHelperAutoRules([r0, r1, r2, { id: 'r5', provider: 'antigravity-cli', startMs: 1, endMs: 2, createdAtMs: 5, zone: 'UTC', priority: 1 }]);
+    expect(read()).toContain(`[${untouched}`);
+    expect(read()).not.toContain('"r4"');
+    await saveHelperAutoRules([r0, r2]);
+    for (const text of [legacy, ranked, refused]) expect(read()).toContain(text);
+    expect(JSON.parse(read()).helperAutoRules.map((r: { id: string }) => r.id)).toEqual(['r0', 'r2', 'r3']);
+    resetAllSettingsStoresForTests();
+    expect(getHelperAutoRules()).toEqual([r0, r2]);
   });
 
   it('copies a file corrupted under a warm cache aside before replacing it', async () => {

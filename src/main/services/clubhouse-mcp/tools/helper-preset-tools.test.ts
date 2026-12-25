@@ -34,6 +34,7 @@ import { callTool, getScopedToolList, _resetForTesting } from '../tool-registry'
 import { setDispatcherAgent, _resetDispatcherGateForTesting } from '../dispatcher-gate';
 import { registerHelperPresetTools } from './helper-preset-tools';
 import { HELPER_AUTO_RULE_PROVIDERS } from '../../../../shared/helper-auto-rules';
+import { sanitizeGeminiToolSchema } from '../gemini-tool-schema';
 import { listGrantRequests, takeGrantRequest, _resetGrantRequestsForTesting } from '../../grant-requests';
 
 const parse = (r: { content: Array<{ text?: string }> }) => JSON.parse(r.content[0].text ?? '{}');
@@ -222,6 +223,60 @@ describe('helper Auto rule CRUD uses the existing settings write tool', () => {
       expect(parse(invalid)).toMatchObject({ ok: false, code: 'invalid_helper_routing' });
     }
     expect(mocks.update).not.toHaveBeenCalled();
+  });
+});
+
+describe('helper Auto rule priority over MCP', () => {
+  const fields = { provider: 'claude-code', startMs: 1000, endMs: 2000, zone: 'UTC' };
+  const set = (autoRule: Record<string, unknown>) => callTool('dispatcher', 'set_helper_presets', { revision: 'r1', autoRule });
+  beforeEach(() => { mocks.granted = true; });
+
+  it('declares an optional whole-number priority that Gemini clients are shown unchanged', () => {
+    const tools = getScopedToolList('dispatcher');
+    const setTool = tools.find((tool) => tool.name === 'set_helper_presets')!;
+    const autoRule = (setTool.inputSchema.properties as Record<string, { properties: Record<string, unknown>; required: string[] }>).autoRule;
+    expect(autoRule.properties.priority).toEqual({ type: 'integer', minimum: -100, maximum: 100, description: expect.stringContaining('default 0') });
+    expect(autoRule.required).toEqual(['operation']);
+    const shown = (sanitizeGeminiToolSchema(setTool.inputSchema).properties as Record<string, { properties: Record<string, unknown> }>).autoRule;
+    expect(shown.properties.priority).toEqual(autoRule.properties.priority);
+    for (const description of [setTool.description, tools.find((tool) => tool.name === 'read_helper_auto_rules')!.description]) {
+      expect(description).toContain('Active rules are tried in order: higher priority, then the shorter window, then the newest creation, then the greatest');
+      expect(description).toContain('The first rule whose provider is eligible applies; the rest are its fallbacks, and ordinary Auto selection runs only when none is eligible.');
+    }
+    expect(setTool.description).toContain('whole number from -100 to 100');
+  });
+
+  it('passes a priority on create and update through to the shared writer', async () => {
+    for (const priority of [-100, 0, 100]) {
+      for (const autoRule of [{ operation: 'create', ...fields, priority }, { operation: 'update', id: 'r', ...fields, priority }]) {
+        expect((await set(autoRule)).isError).toBeFalsy();
+        expect(mocks.update).toHaveBeenLastCalledWith({ revision: 'r1', autoRule }, { surface: 'mcp' });
+      }
+    }
+  });
+
+  it('refuses a float, an out-of-range or non-number priority, and any priority on delete', async () => {
+    for (const priority of [1.5, 101, -101, '5', null, true]) {
+      for (const autoRule of [{ operation: 'create', ...fields, priority }, { operation: 'update', id: 'r', ...fields, priority }]) {
+        const result = await set(autoRule);
+        expect(result.isError).toBe(true);
+        expect(parse(result)).toMatchObject({ ok: false, code: 'invalid_helper_routing', message: expect.stringContaining('whole number from -100 to 100') });
+      }
+    }
+    expect((await set({ operation: 'delete', id: 'r', priority: 1 })).isError).toBe(true);
+    expect(mocks.update).not.toHaveBeenCalled();
+  });
+
+  it('lists every rule with its priority, 0 for one saved without it', async () => {
+    const legacy = { id: 'r1', provider: 'antigravity-cli', startMs: 1000, endMs: 9000, createdAtMs: 5, zone: 'UTC' };
+    const override = { id: 'r2', provider: 'claude-code', startMs: 1000, endMs: 2000, createdAtMs: 0, zone: 'UTC', priority: 10 };
+    const settings = { revision: 'r1', providers: {}, serverTime: new Date(1000).toISOString(), autoRules: { rules: [legacy, override], editable: true } };
+    mocks.read.mockResolvedValueOnce(settings as never);
+    expect(parse(await callTool('plain', 'read_helper_auto_rules', {})).rules).toEqual([{ ...legacy, priority: 0, status: 'Active' }, { ...override, status: 'Active' }]);
+    mocks.update.mockResolvedValueOnce({ ...settings, revision: 'r2' } as never);
+    expect(parse(await set({ operation: 'update', id: 'r2', ...fields, priority: 10 }))).toMatchObject({ ok: true, revision: 'r2', rules: [{ ...legacy, priority: 0 }, override] });
+    mocks.update.mockRejectedValueOnce(new HelperRoutingError('helper_routing_stale', 'Changed.', { ...settings, revision: 'r3' } as never));
+    expect(parse(await set({ operation: 'delete', id: 'r2' }))).toMatchObject({ ok: false, revision: 'r3', rules: [{ ...legacy, priority: 0 }, override] });
   });
 });
 
