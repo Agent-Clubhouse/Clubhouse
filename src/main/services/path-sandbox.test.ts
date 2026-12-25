@@ -1,5 +1,5 @@
 import { removeTestTempDirSync } from '../../../test/temp-dir';
-import { describe, it, expect, beforeEach, afterAll, vi } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, afterAll, vi } from 'vitest';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -22,10 +22,11 @@ vi.mock('./log-service', () => ({
   appLog: vi.fn(),
 }));
 
-import { isPathAllowed, getAllowedRoots, assertAllowedPath } from './path-sandbox';
+import { isPathAllowed, getAllowedRoots, assertAllowedPath, resolveRealPath, resolveLocation } from './path-sandbox';
 import * as projectStore from './project-store';
 import { app } from 'electron';
 import { appLog } from './log-service';
+import { tel } from '../telemetry/facade';
 
 describe('path-sandbox', () => {
   beforeEach(() => {
@@ -36,6 +37,10 @@ describe('path-sandbox', () => {
     vi.mocked(app.getPath).mockReturnValue('/Users/testuser');
   });
 
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
   describe('isPathAllowed', () => {
     const roots = ['/Users/testuser/projects/my-app', '/Users/testuser/.clubhouse-dev'];
 
@@ -43,27 +48,15 @@ describe('path-sandbox', () => {
       expect(isPathAllowed('/Users/testuser/projects/my-app', roots)).toBe(true);
     });
 
-    it('allows paths under a root', () => {
+    it('allows direct, nested, and app-data paths under allowed roots', () => {
       expect(isPathAllowed('/Users/testuser/projects/my-app/src/index.ts', roots)).toBe(true);
-    });
-
-    it('allows nested subdirectories', () => {
       expect(isPathAllowed('/Users/testuser/projects/my-app/src/deep/nested/file.ts', roots)).toBe(true);
-    });
-
-    it('allows app data directory paths', () => {
       expect(isPathAllowed('/Users/testuser/.clubhouse-dev/projects.json', roots)).toBe(true);
     });
 
-    it('rejects paths outside all roots', () => {
+    it('rejects paths outside all roots (system and sensitive home paths)', () => {
       expect(isPathAllowed('/etc/passwd', roots)).toBe(false);
-    });
-
-    it('rejects home directory SSH keys', () => {
       expect(isPathAllowed('/Users/testuser/.ssh/id_rsa', roots)).toBe(false);
-    });
-
-    it('rejects AWS credentials', () => {
       expect(isPathAllowed('/Users/testuser/.aws/credentials', roots)).toBe(false);
     });
 
@@ -75,11 +68,8 @@ describe('path-sandbox', () => {
       expect(isPathAllowed('/Users/testuser/projects/my-app-evil/file.ts', roots)).toBe(false);
     });
 
-    it('rejects the parent of a root', () => {
+    it('rejects the parent of a root and filesystem root', () => {
       expect(isPathAllowed('/Users/testuser/projects', roots)).toBe(false);
-    });
-
-    it('rejects root path', () => {
       expect(isPathAllowed('/', roots)).toBe(false);
     });
 
@@ -119,26 +109,25 @@ describe('path-sandbox', () => {
   });
 
   describe('assertAllowedPath', () => {
-    it('does not throw for paths within a project directory', async () => {
+    it('does not throw for paths within project or app data directories and emits no denial metric', async () => {
+      const countSpy = vi.spyOn(tel, 'count');
       await expect(assertAllowedPath('/Users/testuser/projects/my-app/src/file.ts')).resolves.toBeUndefined();
-    });
-
-    it('does not throw for paths within the app data directory', async () => {
       await expect(assertAllowedPath('/Users/testuser/.clubhouse-dev/projects.json')).resolves.toBeUndefined();
+      expect(countSpy).not.toHaveBeenCalled();
     });
 
-    it('throws for paths outside allowed directories', async () => {
+    it('throws for paths outside allowed directories and records denial telemetry', async () => {
+      const countSpy = vi.spyOn(tel, 'count');
       await expect(assertAllowedPath('/etc/passwd')).rejects.toThrow('Access denied');
-    });
-
-    it('throws for home directory sensitive files', async () => {
       await expect(assertAllowedPath('/Users/testuser/.ssh/id_rsa')).rejects.toThrow('Access denied');
+      expect(countSpy).toHaveBeenCalledTimes(2);
+      expect(countSpy).toHaveBeenCalledWith('clubhouse.file.path_denied');
     });
 
-    it('throws for path traversal attempts', async () => {
+    it('throws for path traversal attempts and includes resolved path in error message', async () => {
       await expect(
         assertAllowedPath('/Users/testuser/projects/my-app/../../.ssh/id_rsa'),
-      ).rejects.toThrow('Access denied');
+      ).rejects.toThrow(path.resolve('/Users/testuser/.ssh/id_rsa'));
     });
 
     it('logs blocked attempts', async () => {
@@ -154,12 +143,6 @@ describe('path-sandbox', () => {
         expect.objectContaining({
           meta: expect.objectContaining({ targetPath: '/etc/passwd' }),
         }),
-      );
-    });
-
-    it('includes resolved path in error message', async () => {
-      await expect(assertAllowedPath('/Users/testuser/projects/my-app/../../.ssh/id_rsa')).rejects.toThrow(
-        path.resolve('/Users/testuser/.ssh/id_rsa'),
       );
     });
   });
@@ -190,14 +173,28 @@ describe('a write can\'t escape through a symlink (#3177)', () => {
   // Relative links, as a repository would carry them.
   const relative = link('../../..', path.join(project, 'a', 'b', 'c', 's'));
   link('../escaped.txt', path.join(project, 'x'));
+  // Relative link pointing strictly inside the project.
+  link(path.join('..', 'src', 'later.ts'), path.join(project, 'a', 'rel-inward.ts'));
   // The target as written, not normalised: L/.. must be left for the OS to follow.
   link(`L${path.sep}..${path.sep}b.txt`, path.join(project, 'B'));
+  // Exact 32-hop chain (allowed) and 33-hop chain (refused) on POSIX.
+  if (fileLinks && process.platform !== 'win32') {
+    fs.mkdirSync(path.join(project, 'hops'), { recursive: true });
+    link(path.join(project, 'src', 'later.ts'), path.join(project, 'hops', 'h1'));
+    for (let i = 2; i <= 33; i++) {
+      link(`h${i - 1}`, path.join(project, 'hops', `h${i}`));
+    }
+  }
 
   afterAll(() => { removeTestTempDirSync(tmp); });
 
   beforeEach(() => {
     vi.mocked(projectStore.list).mockResolvedValue([{ id: 'p', name: 'project', path: project }] as Awaited<ReturnType<typeof projectStore.list>>);
     vi.mocked(app.getPath).mockReturnValue(path.join(tmp, 'home'));
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
   });
 
   const refused = (p: string, options?: { linkItself?: boolean }) => expect(assertAllowedPath(p, options)).rejects.toThrow(/outside allowed project directories/);
@@ -214,20 +211,50 @@ describe('a write can\'t escape through a symlink (#3177)', () => {
     await refused(path.join(project, 'docs', 'a', 'b', 'c.txt'));
   });
 
-  it.skipIf(!dirLink || process.platform === 'win32')('follows a link before the `..` after it, as the OS does', async () => {
+  it.skipIf(!dirLink || process.platform === 'win32')('follows a link before the `..` after it, as the OS does (both writes and linkItself)', async () => {
     // project/L is outside/deep, so L/.. is outside, not the project.
     await refused(`${project}/L/../a.txt`);
+    await refused(`${project}/L/../a.txt`, { linkItself: true });
   });
 
-  it.skipIf(!fileLinks || !relative)('takes a link\'s relative target from where the link really is, and a `..` inside one after a link', async () => {
+  it.skipIf(!fileLinks || !relative)('takes a link\'s relative target from where the link really is, allowing inward links and refusing escapes', async () => {
     // a/b/c/s is the project itself, so s/x is project/x, whose target ../escaped.txt is beside the project.
     await refused(path.join(project, 'a', 'b', 'c', 's', 'x'));
     // B points at L/../b.txt: L is outside/deep, so that is outside/b.txt.
     await refused(path.join(project, 'B'));
+    // Relative symlink staying inside the project resolves relative to its own folder, not filesystem root.
+    await expect(resolveRealPath(path.join(project, 'a', 'rel-inward.ts'))).resolves.toBe(path.join(project, 'src', 'later.ts'));
+    await allowed(path.join(project, 'a', 'rel-inward.ts'));
   });
 
   it.skipIf(!fileLinks)('refuses a loop of links rather than guessing', async () => {
     await refused(path.join(project, 'loop-a'));
+  });
+
+  it.skipIf(!fileLinks || process.platform === 'win32')('allows exactly 32 symlink hops and refuses the 33rd hop', async () => {
+    await expect(resolveRealPath(path.join(project, 'hops', 'h32'))).resolves.toBe(path.join(project, 'src', 'later.ts'));
+    await allowed(path.join(project, 'hops', 'h32'));
+    await expect(resolveRealPath(path.join(project, 'hops', 'h33'))).rejects.toThrow(/too many symbolic links/);
+    await refused(path.join(project, 'hops', 'h33'));
+  });
+
+  it.skipIf(process.platform === 'win32')('refuses `..` stepping back out of a missing directory segment instead of guessing', async () => {
+    const missingTraversal = `${project}/does-not-exist/../src/new.ts`;
+    await expect(resolveRealPath(missingTraversal)).rejects.toThrow(/steps back out of a folder that doesn't exist/);
+    await refused(missingTraversal);
+  });
+
+  it('resolves relative paths against cwd for both resolveRealPath and resolveLocation', async () => {
+    const relInside = path.relative(process.cwd(), path.join(project, 'src', 'new.ts'));
+    const relOutside = path.relative(process.cwd(), path.join(outside, 'secret.txt'));
+    await expect(resolveRealPath(relInside)).resolves.toBe(path.join(project, 'src', 'new.ts'));
+    await allowed(relInside);
+    await refused(relOutside);
+    if (fileLinks) {
+      const relLink = path.relative(process.cwd(), path.join(project, 'innocent.txt'));
+      await expect(resolveLocation(relLink)).resolves.toBe(path.join(project, 'innocent.txt'));
+      await allowed(relLink, { linkItself: true });
+    }
   });
 
   it.skipIf(!fileLinks)('a delete or rename acts on the link itself, so a dangling one inside the project may go', async () => {
@@ -248,6 +275,10 @@ describe('a write can\'t escape through a symlink (#3177)', () => {
 });
 
 describe('native separator confinement', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
   it.skipIf(process.platform === 'win32')('does not reinterpret a POSIX sibling with literal backslashes as an allowed root', async () => {
     const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'sandbox-backslash-')));
     try {
@@ -256,7 +287,7 @@ describe('native separator confinement', () => {
       const source = path.join(sibling, 'notes.txt'); fs.writeFileSync(source, 'Outside allowed');
       vi.mocked(projectStore.list).mockResolvedValue([{ id: 'safe', name: 'Safe', path: allowed }] as any);
       await expect(assertAllowedPath(source)).rejects.toThrow('Access denied');
-    } finally { fs.rmSync(root, { recursive: true, force: true }); }
+    } finally { removeTestTempDirSync(root); }
   });
   it('redacts caller paths from denial diagnostics when requested', async () => {
     const token = 'glpat-' + 'SyntheticDiagnosticToken123456'; vi.mocked(appLog).mockClear();
