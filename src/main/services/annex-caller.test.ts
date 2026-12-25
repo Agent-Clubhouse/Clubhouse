@@ -7,7 +7,8 @@ import { createAnnexCallers, type AnnexCaller, type AnnexCallerContext } from '.
 const live = { run: 7 as number | null, pairing: true, controls: true, link: true, reauthorized: true, also: true };
 const principal: AnnexPrincipal = { fingerprint: 'aa:bb', pin: 'pin', role: 'controller', via: 'direct' };
 const controls = vi.fn((_principal: AnnexPrincipal) => live.controls), pairing = vi.fn((_fingerprint: string) => ({ key: 'pairing-1' as string | undefined, current: () => live.pairing }));
-const callerOf = createAnnexCallers({ serverRun: () => live.run, pairing, controls, requestLive: () => live.link });
+const requestLive = vi.fn((_req: unknown) => live.link);
+const callerOf = createAnnexCallers({ serverRun: () => live.run, pairing, controls, requestLive });
 
 function request(over: Partial<AnnexCallerContext> = {}) {
   const req = { aborted: false, socket: { destroyed: false } }, res = Object.assign(new EventEmitter(), { destroyed: false });
@@ -40,8 +41,11 @@ describe('the caller of an Annex request', () => {
     const sent = request(); end(sent); expect(both(sent.caller)).toEqual({ trusted: true, waiting: false });
   });
 
-  it('is never trusted by a server that was off when it asked', () => {
+  it('is never trusted by a server that was off when it asked, but trusts numeric server run 0', () => {
     live.run = null; const { caller } = request(); expect(both(caller)).toEqual({ trusted: false, waiting: false });
+    live.run = 0; const zero = request(); expect(both(zero.caller)).toEqual({ trusted: true, waiting: true });
+    expect(zero.caller.pairingKey).toBe('pairing-1');
+    expect(requestLive).toHaveBeenLastCalledWith(zero.req);
   });
 
   it('needs no extra condition, and no socket on a control connection', () => {
