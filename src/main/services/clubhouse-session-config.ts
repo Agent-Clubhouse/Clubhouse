@@ -26,7 +26,6 @@ import {
 import { isCopilotClubhouseHookEntry } from '../orchestrators/copilot-hooks-document';
 import { isClubhouseHookCommand } from './clubhouse-owned-files';
 import { ANTIGRAVITY_STATUS_HOOK_NAME } from '../../shared/providers/antigravity';
-import { canonical } from '../../shared/canonical';
 import { isPlainRecord, isRecord, onlyKeys } from '../../shared/records';
 
 /**
@@ -84,6 +83,7 @@ const SESSION_CONFIG_REFUSAL_INSTRUCTIONS: Readonly<Record<string, string>> = {
   invalid_container_shape: 'Fix the malformed config section or remove the file before retrying.',
   invalid_mcp_servers: 'Fix the [mcp_servers] table in the TOML config or remove the file before retrying.',
   unrecognized_hook_callback: 'Remove the custom Clubhouse callback entry or replace literal values with environment variable references.',
+  json_edit_failed: 'Simplify or remove the generated session entries in this config file before retrying.',
   jsonc_edit_failed: 'Simplify or remove the generated session entries in this config file before retrying.',
   toml_unsupported_session_shape: 'Remove the inline Clubhouse session entry from the TOML config before retrying.',
   toml_edit_overlap: 'Remove the generated Clubhouse entries from the TOML config before retrying.',
@@ -180,6 +180,7 @@ const LITERAL_ENV_ASSIGN_RE = /CLUBHOUSE_HOOK_NONCE\s*=\s*(?!(?:\$\{[^}]+\}|\$(?
 const LOOPBACK_HOOK_SUBSTRING_RE = new RegExp(`http://${HOOK_HOST}:${HOOK_PORT}/hook/`, 'i');
 
 type ObjectNode = JsoncNode & { kind: 'object' };
+type ArrayNode = JsoncNode & { kind: 'array' };
 
 /** Normalize POSIX/Windows relative paths (collapsing `.`, `..`, `//`, and `\`). */
 export function normalizeSessionConfigPath(relPath: string): string {
@@ -412,25 +413,111 @@ function skipJsoncTrivia(text: string, pos: number, limit: number): number {
   return pos + /^(?:[ \t\r\n]+|\/\/[^\n]*|\/\*[\s\S]*?\*\/)*/.exec(text.slice(pos, limit))![0].length;
 }
 
-/** CRLF-safe span removal for one member of a JSONC object, preserving surrounding comments. */
-function jsoncMemberRemoval(text: string, obj: ObjectNode, index: number): Array<[number, number]> {
-  const m = obj.members[index];
-  let a = m.keyStart;
+function parseJsoncObject(text: string): ObjectNode | null {
+  try {
+    const root = parseJsonc(text);
+    return root.kind === 'object' ? root : null;
+  } catch {
+    // telemetry-exempt: parse failure is surfaced to callers as a fail-closed refusal.
+    return null;
+  }
+}
+
+/**
+ * Exact semantic equality for JSON/JSONC values parsed into JS values.
+ * Uses `Object.is` so `Infinity` (e.g. `1e400`) does not collapse into `null`
+ * and `-0` does not collapse into `0`.
+ */
+function deepJsonEqual(a: unknown, b: unknown): boolean {
+  if (Object.is(a, b)) return true;
+  if (typeof a !== 'object' || typeof b !== 'object' || a === null || b === null) return false;
+  if (Array.isArray(a) || Array.isArray(b)) {
+    if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
+    return a.every((item, idx) => deepJsonEqual(item, b[idx]));
+  }
+  const keysA = Object.keys(a);
+  const keysB = Object.keys(b);
+  if (keysA.length !== keysB.length) return false;
+  const recA = a as Record<string, unknown>;
+  const recB = b as Record<string, unknown>;
+  return keysA.every((key) => Object.prototype.hasOwnProperty.call(recB, key) && deepJsonEqual(recA[key], recB[key]));
+}
+
+/**
+ * CRLF-safe span removal for one item (object member or array element) in a
+ * JSON/JSONC container, preserving surrounding comments and formatting.
+ */
+function jsoncItemRemoval(
+  text: string,
+  containerStart: number,
+  containerEnd: number,
+  itemStart: number,
+  itemEnd: number,
+  prevEnd: number | null,
+  nextStart: number | null,
+): Array<[number, number]> {
+  let a = itemStart;
   let j = a;
-  while (j > obj.start + 1 && (text[j - 1] === ' ' || text[j - 1] === '\t')) j--;
+  while (j > containerStart + 1 && (text[j - 1] === ' ' || text[j - 1] === '\t')) j--;
   if (j >= 2 && text[j - 2] === '\r' && text[j - 1] === '\n') a = j - 2;
   else if (j >= 1 && text[j - 1] === '\n') a = j - 1;
 
-  const b = m.value.end;
+  const b = itemEnd;
   let k = b;
   while (text[k] === ' ' || text[k] === '\t') k++;
-  if (text[k] === ',') return [[a, k + 1]];
+  if (text[k] === ',') {
+    let end = k + 1;
+    if (a === itemStart) {
+      while (text[end] === ' ' || text[end] === '\t') end++;
+      if (text[end] === '\r' || text[end] === '\n') end = k + 1;
+    }
+    return [[a, end]];
+  }
 
-  if (index > 0) {
-    const commaPos = skipJsoncTrivia(text, obj.members[index - 1].value.end, a);
-    if (text[commaPos] === ',') return [[commaPos, commaPos + 1], [a, b]];
+  const nextLimit = nextStart ?? (containerEnd - 1);
+  const afterComma = skipJsoncTrivia(text, b, nextLimit);
+  if (afterComma < nextLimit && text[afterComma] === ',') {
+    return [[a, b], [afterComma, afterComma + 1]];
+  }
+
+  if (prevEnd !== null) {
+    const commaPos = skipJsoncTrivia(text, prevEnd, a);
+    if (commaPos < a && text[commaPos] === ',') {
+      if (a === itemStart && commaPos + 1 === j) {
+        return [[commaPos, b]];
+      }
+      return [[commaPos, commaPos + 1], [a, b]];
+    }
   }
   return [[a, b]];
+}
+
+/** CRLF-safe span removal for one member of a JSON/JSONC object, preserving surrounding comments. */
+function jsoncMemberRemoval(text: string, obj: ObjectNode, index: number): Array<[number, number]> {
+  const m = obj.members[index];
+  return jsoncItemRemoval(
+    text,
+    obj.start,
+    obj.end,
+    m.keyStart,
+    m.value.end,
+    index > 0 ? obj.members[index - 1].value.end : null,
+    index + 1 < obj.members.length ? obj.members[index + 1].keyStart : null,
+  );
+}
+
+/** CRLF-safe span removal for one element of a JSON/JSONC array, preserving surrounding comments. */
+function jsoncArrayElementRemoval(text: string, arr: ArrayNode, index: number): Array<[number, number]> {
+  const item = arr.items[index];
+  return jsoncItemRemoval(
+    text,
+    arr.start,
+    arr.end,
+    item.start,
+    item.end,
+    index > 0 ? arr.items[index - 1].end : null,
+    index + 1 < arr.items.length ? arr.items[index + 1].start : null,
+  );
 }
 
 function findMember(obj: ObjectNode, key: string): { member: JsoncMember; index: number } | undefined {
@@ -439,38 +526,110 @@ function findMember(obj: ObjectNode, key: string): { member: JsoncMember; index:
 }
 
 /** The text without this object's literal nonce in `env`, or null when it has none. */
-function scrubJsoncEnv(text: string, owner: ObjectNode): string | null {
-  const env = findMember(owner, 'env')?.member.value;
-  if (env?.kind !== 'object') return null;
+function scrubJsoncEnv(text: string, owner: ObjectNode, removeEmptyContainer: boolean): string | null {
+  const found = findMember(owner, 'env');
+  if (!found || found.member.value.kind !== 'object') return null;
+  const env = found.member.value;
   const idx = env.members.findIndex((m) => m.key === CLUBHOUSE_NONCE_ENV && isLiteralEnvValue(toPlain(m.value)));
-  return idx < 0 ? null : cutRanges(text, jsoncMemberRemoval(text, env, idx));
+  if (idx < 0) return null;
+  if (removeEmptyContainer && env.members.length === 1) {
+    return cutRanges(text, jsoncMemberRemoval(text, owner, found.index));
+  }
+  return cutRanges(text, jsoncMemberRemoval(text, env, idx));
 }
 
 /** The text without the first literal session header this server carries, or null when it has none. */
-function scrubJsoncHeader(text: string, server: ObjectNode): string | null {
+function scrubJsoncHeader(text: string, server: ObjectNode, removeEmptyContainer: boolean): string | null {
   for (const [headerKey, isLiteral] of HEADER_MAPS) {
-    const headers = findMember(server, headerKey)?.member.value;
-    if (headers?.kind !== 'object') continue;
+    const found = findMember(server, headerKey);
+    if (!found || found.member.value.kind !== 'object') continue;
+    const headers = found.member.value;
     const idx = headers.members.findIndex((m) => m.key.toLowerCase() === SESSION_HEADER_KEY && isLiteral(toPlain(m.value)));
-    if (idx >= 0) return cutRanges(text, jsoncMemberRemoval(text, headers, idx));
+    if (idx >= 0) {
+      if (removeEmptyContainer && headers.members.length === 1) {
+        return cutRanges(text, jsoncMemberRemoval(text, server, found.index));
+      }
+      return cutRanges(text, jsoncMemberRemoval(text, headers, idx));
+    }
   }
   return null;
 }
 
 /** The text without the first app-managed server entry or literal runtime field, or null when there is none left. */
-function removeFirstRuntimeField(text: string, root: ObjectNode): string | null {
+function removeFirstRuntimeField(text: string, root: ObjectNode, removeEmptyContainers: boolean): string | null {
   for (const containerKey of ['mcpServers', 'mcp_servers']) {
-    const servers = findMember(root, containerKey)?.member.value;
-    if (servers?.kind !== 'object') continue;
+    const found = findMember(root, containerKey);
+    if (!found || found.member.value.kind !== 'object') continue;
+    const servers = found.member.value;
     for (let i = 0; i < servers.members.length; i++) {
       const server = servers.members[i].value;
-      if (isAppManagedMcpEntry(toPlain(server))) return cutRanges(text, jsoncMemberRemoval(text, servers, i));
+      if (isAppManagedMcpEntry(toPlain(server))) {
+        if (removeEmptyContainers && servers.members.length === 1) {
+          return cutRanges(text, jsoncMemberRemoval(text, root, found.index));
+        }
+        return cutRanges(text, jsoncMemberRemoval(text, servers, i));
+      }
       if (server.kind !== 'object') continue;
-      const scrubbed = scrubJsoncEnv(text, server) ?? scrubJsoncHeader(text, server);
+      const scrubbed = scrubJsoncEnv(text, server, removeEmptyContainers)
+        ?? scrubJsoncHeader(text, server, removeEmptyContainers);
       if (scrubbed !== null) return scrubbed;
     }
   }
-  return scrubJsoncEnv(text, root);
+  return scrubJsoncEnv(text, root, removeEmptyContainers);
+}
+
+/**
+ * Remove the first strict Clubhouse hook entry under `root[hookKey]` by source
+ * span, cascading removal to now-empty matcher groups, event arrays, and the
+ * `hookKey` container itself following the exact rules of `stripHooksMapStrict`.
+ */
+function removeFirstClubhouseHook(text: string, root: ObjectNode, hookKey: string): string | null {
+  const hookMember = findMember(root, hookKey);
+  if (!hookMember || hookMember.member.value.kind !== 'object') return null;
+  const hooksObj = hookMember.member.value;
+
+  const removeEventEntry = (eventIdx: number, entriesArr: ArrayNode, entryIdx: number): string => {
+    if (entriesArr.items.length === 1) {
+      if (hooksObj.members.length === 1) {
+        return cutRanges(text, jsoncMemberRemoval(text, root, hookMember.index));
+      }
+      return cutRanges(text, jsoncMemberRemoval(text, hooksObj, eventIdx));
+    }
+    return cutRanges(text, jsoncArrayElementRemoval(text, entriesArr, entryIdx));
+  };
+
+  for (let eventIdx = 0; eventIdx < hooksObj.members.length; eventIdx++) {
+    const eventMember = hooksObj.members[eventIdx];
+    if (eventMember.value.kind !== 'array') continue;
+    const entriesArr = eventMember.value;
+
+    for (let entryIdx = 0; entryIdx < entriesArr.items.length; entryIdx++) {
+      const entryNode = entriesArr.items[entryIdx];
+      const innerHooksMember = entryNode.kind === 'object' ? findMember(entryNode, 'hooks') : undefined;
+      if (entryNode.kind === 'object' && innerHooksMember?.member.value.kind === 'array') {
+        const innerHooksArr = innerHooksMember.member.value;
+        const hIdx = innerHooksArr.items.findIndex((item) => isStrictClubhouseHookEntry(toPlain(item)));
+        if (hIdx < 0) continue;
+
+        if (innerHooksArr.items.length === 1) {
+          const plainGroup = toPlain(entryNode);
+          const onlyAppGroup = isRecord(plainGroup)
+            && onlyKeys(plainGroup, ['hooks', 'matcher'])
+            && (plainGroup.matcher === undefined || plainGroup.matcher === '' || plainGroup.matcher === '*');
+          if (onlyAppGroup) {
+            return removeEventEntry(eventIdx, entriesArr, entryIdx);
+          }
+        }
+        return cutRanges(text, jsoncArrayElementRemoval(text, innerHooksArr, hIdx));
+      }
+
+      if (isStrictClubhouseHookEntry(toPlain(entryNode))) {
+        return removeEventEntry(eventIdx, entriesArr, entryIdx);
+      }
+    }
+  }
+
+  return null;
 }
 
 function sanitizeJsoncSessionConfig(relPath: string, content: string): SessionConfigFilterResult {
@@ -479,14 +638,7 @@ function sanitizeJsoncSessionConfig(relPath: string, content: string): SessionCo
   let current = content;
   let changed = false;
 
-  const parseRoot = (text: string): ObjectNode | null => {
-    let root: JsoncNode;
-    try { root = parseJsonc(text); }
-    catch { return null; }
-    return root.kind === 'object' ? root : null;
-  };
-
-  const initialRoot = parseRoot(current);
+  const initialRoot = parseJsoncObject(current);
   if (!initialRoot) return { kind: 'refuse', reason: 'invalid_jsonc' };
   if (hasAnyDuplicateKey(initialRoot)) return { kind: 'refuse', reason: 'duplicate_key' };
 
@@ -499,18 +651,19 @@ function sanitizeJsoncSessionConfig(relPath: string, content: string): SessionCo
 
   // Iteratively strip app-managed MCP server entries and literal runtime fields by span.
   for (;;) {
-    const root = parseRoot(current);
+    const root = parseJsoncObject(current);
     if (!root) return { kind: 'refuse', reason: 'jsonc_edit_failed' };
 
-    const next = removeFirstRuntimeField(current, root);
+    const next = removeFirstRuntimeField(current, root, false);
     if (next === null) break;
+    if (next.length >= current.length) return { kind: 'refuse', reason: 'jsonc_edit_failed' };
     current = next;
     changed = true;
   }
 
-  // Handle hooks in `.agents/hooks.json` (and any top-level `hooks` object).
+  // Handle hooks in `.agents/hooks.json` (and any top-level `hooks` object) by span.
   for (const hookKey of matchesSuffix(relPath, '.agents/hooks.json') ? [ANTIGRAVITY_STATUS_HOOK_NAME, 'hooks'] : ['hooks']) {
-    const root = parseRoot(current);
+    const root = parseJsoncObject(current);
     if (!root) return { kind: 'refuse', reason: 'jsonc_edit_failed' };
     const found = findMember(root, hookKey);
     if (!found || found.member.value.kind !== 'object') continue;
@@ -521,18 +674,29 @@ function sanitizeJsoncSessionConfig(relPath: string, content: string): SessionCo
     if (!stripped.removedAny) continue;
 
     changed = true;
+    for (;;) {
+      const iterRoot = parseJsoncObject(current);
+      if (!iterRoot) return { kind: 'refuse', reason: 'jsonc_edit_failed' };
+      const next = removeFirstClubhouseHook(current, iterRoot, hookKey);
+      if (next === null) break;
+      if (next.length >= current.length) return { kind: 'refuse', reason: 'jsonc_edit_failed' };
+      current = next;
+    }
+
+    const verifiedRoot = parseJsoncObject(current);
+    if (!verifiedRoot || hasAnyDuplicateKey(verifiedRoot)) return { kind: 'refuse', reason: 'jsonc_edit_failed' };
+    const afterHook = findMember(verifiedRoot, hookKey);
     if (Object.keys(stripped.hooks).length === 0) {
-      current = cutRanges(current, jsoncMemberRemoval(current, root, found.index));
-    } else {
-      const replacement = JSON.stringify(stripped.hooks, null, 2);
-      current = current.slice(0, found.member.value.start) + replacement + current.slice(found.member.value.end);
+      if (afterHook) return { kind: 'refuse', reason: 'jsonc_edit_failed' };
+    } else if (!afterHook || afterHook.member.value.kind !== 'object' || !deepJsonEqual(toPlain(afterHook.member.value), stripped.hooks)) {
+      return { kind: 'refuse', reason: 'jsonc_edit_failed' };
     }
   }
 
   if (!changed) return { kind: 'unchanged' };
 
-  const finalRoot = parseRoot(current);
-  if (!finalRoot) return { kind: 'refuse', reason: 'jsonc_edit_failed' };
+  const finalRoot = parseJsoncObject(current);
+  if (!finalRoot || hasAnyDuplicateKey(finalRoot)) return { kind: 'refuse', reason: 'jsonc_edit_failed' };
 
   if (!hasJsoncComments(current) && isEmptySessionConfigSkeleton(relPath, current)) {
     return { kind: 'omit' };
@@ -651,7 +815,31 @@ function sanitizeStrictJsonSessionConfig(relPath: string, content: string): Sess
     return { kind: 'omit' };
   }
 
-  return { kind: 'replace', content: `${JSON.stringify(current, null, 2)}\n` };
+  let edited = content;
+  for (;;) {
+    const root = parseJsoncObject(edited);
+    if (!root) return { kind: 'refuse', reason: 'json_edit_failed' };
+    const next = removeFirstRuntimeField(edited, root, true)
+      ?? removeFirstClubhouseHook(edited, root, 'hooks');
+    if (next === null) break;
+    if (next.length >= edited.length) return { kind: 'refuse', reason: 'json_edit_failed' };
+    edited = next;
+  }
+
+  // Fail closed: re-parse strict JSON and verify exact semantic equivalence against the reference filter.
+  let reparsed: unknown;
+  try {
+    reparsed = JSON.parse(edited);
+  } catch {
+    // telemetry-exempt: parse failure triggers fail-closed refusal without leaking config contents.
+    return { kind: 'refuse', reason: 'json_edit_failed' };
+  }
+  const verifiedAst = parseJsoncObject(edited);
+  if (!verifiedAst || hasAnyDuplicateKey(verifiedAst) || !deepJsonEqual(reparsed, current)) {
+    return { kind: 'refuse', reason: 'json_edit_failed' };
+  }
+
+  return { kind: 'replace', content: edited };
 }
 
 // ── Structural TOML sanitization (Codex) ──────────────────────────────────
@@ -903,13 +1091,27 @@ export function isEmptySessionConfigSkeleton(relPath: string, content: string): 
   return keys.length === 1 && (only === 'mcpServers' || only === 'mcp_servers' || only === 'hooks') && isEmptyRecord(parsed[only]);
 }
 
+function canonicalJsonNode(text: string, node: JsoncNode): string {
+  if (node.kind === 'array') {
+    return `[${node.items.map((item) => canonicalJsonNode(text, item)).join(',')}]`;
+  }
+  if (node.kind === 'object') {
+    const sorted = [...node.members].sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
+    return `{${sorted.map((m) => `${JSON.stringify(m.key)}:${canonicalJsonNode(text, m.value)}`).join(',')}}`;
+  }
+  if (typeof node.value === 'number') {
+    return text.slice(node.start, node.end);
+  }
+  return JSON.stringify(node.value);
+}
+
 /** Canonical sorted-key JSON representation, or null if invalid, commented, or has duplicate keys. */
 export function canonicalJsonText(text: string): string | null {
   if (hasJsoncComments(text)) return null;
   try {
     const node = parseJsonc(text);
     if (hasAnyDuplicateKey(node)) return null;
-    return canonical(toPlain(node));
+    return canonicalJsonNode(text, node);
   } catch {
     return null;
   }
