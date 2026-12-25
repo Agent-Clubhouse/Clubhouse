@@ -1,7 +1,9 @@
+import { createHash } from 'crypto';
 import { expect, it, vi } from 'vitest';
 vi.mock('electron', () => ({ app: { getPath: () => '/inert/pairing-fixture', isPackaged: false } }));
 import { trustOf } from './annex-peers';
 import { HumanPairingLifetimes } from './annex-human-pairing';
+import { copySavedPairing, freshSavedPairing, savedPairingIncarnation } from './annex-pairing-incarnation';
 import { AnnexActions, AnnexActionsError } from './annex-actions';
 import type { AnnexPeer } from '../../shared/types';
 
@@ -46,4 +48,64 @@ it.each(['same-pin-session', 'session-to-saved', 'saved-to-session'] as const)('
   const fresh = { ...service.admission(freshOwner, freshCurrent), change: intent.change }, accepted = service.submit(freshOwner, fresh, freshCurrent);
   await Promise.resolve(); release(); expect(await accepted).toMatchObject({ state: 'completed' });
   await service.submit(freshOwner, fresh, freshCurrent); expect(effect).toHaveBeenCalledTimes(1);
+});
+
+it('derives a deterministic v1 saved owner key across instances while keeping session keys process-local', () => {
+  const saved = freshSavedPairing({ ...peer(), kind: 'phone' });
+  const incarnation = savedPairingIncarnation(saved)!;
+  expect(incarnation).toMatch(/^[a-f0-9]{32}$/);
+
+  let selected: AnnexPeer = saved;
+  const first = new HumanPairingLifetimes(() => ({ peer: selected, session: false }), trustOf);
+  const reloaded = new HumanPairingLifetimes(() => ({ peer: selected, session: false }), trustOf);
+  const expectedKey = createHash('sha256')
+    .update('saved-pairing-v1\0')
+    .update(JSON.stringify(['saved', trustOf(saved), saved.kind, incarnation]))
+    .digest('hex');
+
+  const captured = first.capture('paired-person');
+  expect(captured.key).toBe(expectedKey);
+  expect(reloaded.capture('paired-person').key).toBe(expectedKey);
+
+  // Display edit preserving the saved incarnation keeps the lifetime current.
+  selected = copySavedPairing(saved, { ...saved, alias: 'Display Edit' });
+  first.observe();
+  expect(captured.current()).toBe(true);
+
+  // Changing peer kind retires the saved lifetime and changes the derived owner key.
+  selected = copySavedPairing(saved, { ...saved, kind: 'desktop' });
+  first.observe();
+  expect(captured.current()).toBe(false);
+  expect(first.capture('paired-person').key).not.toBe(expectedKey);
+
+  // A session pairing never derives the deterministic saved hash, even on a peer carrying an incarnation.
+  const sessionA = new HumanPairingLifetimes(() => ({ peer: saved, session: true }), trustOf).capture('paired-person').key;
+  const sessionB = new HumanPairingLifetimes(() => ({ peer: saved, session: true }), trustOf).capture('paired-person').key;
+  expect(sessionA).toBeDefined();
+  expect(sessionA).not.toBe(expectedKey);
+  expect(sessionA).not.toBe(sessionB);
+  expect(sessionA).not.toMatch(/^[a-f0-9]{64}$/);
+});
+
+it('fails closed when the peer reader throws during capture or observation', () => {
+  let failRead = true;
+  const target = peer();
+  const lifetimes = new HumanPairingLifetimes(() => {
+    if (failRead) throw new Error('store unreadable');
+    return { peer: target, session: false };
+  }, trustOf);
+
+  const failed = lifetimes.capture('paired-person');
+  expect(failed.key).toBeUndefined();
+  expect(failed.current()).toBe(false);
+
+  failRead = false;
+  const valid = lifetimes.capture('paired-person');
+  expect(valid.key).toBeDefined();
+  expect(valid.current()).toBe(true);
+
+  failRead = true;
+  lifetimes.observe();
+  failRead = false;
+  expect(valid.current()).toBe(false);
 });
