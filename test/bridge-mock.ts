@@ -1171,6 +1171,7 @@ export function createBridgeMock() {
       revertTurn: async () => ({ reverted: [], conflicts: [], skipped: [] }),
       undoRevert: async () => ({ reverted: [], conflicts: [], skipped: [] }),
       onEvent: () => noop,
+      onEventBatch: () => noop,
       readFilePreview: async () => undefined,
       fileAction: async () => undefined,
       // Absent, so a click falls straight back to the renderer's own file view (synchronously,

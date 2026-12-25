@@ -649,4 +649,23 @@ describe('transcript hardening (#2198)', () => {
     await flushAllTranscripts();
     expect(indexOnDisk().sessions).toEqual([expect.objectContaining({ sessionId: 's1', lastSeq: 2 })]);
   });
+
+  it('buffers streaming delta appends and flushes immediately before reads and structural events', async () => {
+    await appendChatEvent(start(1, 's1', 1));
+    await appendChatEvent(ev(2, 's1'));
+    await appendChatEvent(ev(3, 's1'));
+    await appendChatEvent(ev(4, 's1'));
+
+    // Reading drains buffered deltas transparently so readers never observe stale disk state.
+    const read = await readChatTranscript('agent-1', { sessionId: 's1' });
+    expect(read.map((e) => e.seq)).toEqual([1, 2, 3, 4]);
+
+    // A structural event flushes preceding deltas before writing itself.
+    await appendChatEvent(ev(5, 's1'));
+    await appendChatEvent({ ...ev(6, 's1'), turnId: 't1', type: 'turn_ended', data: { stopReason: 'end_turn' } });
+    const raw = fs.readFileSync(transcriptPath('agent-1', 's1'), 'utf-8').trim().split('\n');
+    expect(raw).toHaveLength(6);
+    expect(JSON.parse(raw[4]).seq).toBe(5);
+    expect(JSON.parse(raw[5]).type).toBe('turn_ended');
+  });
 });
