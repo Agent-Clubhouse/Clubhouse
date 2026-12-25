@@ -172,15 +172,19 @@ describe('deleteAgentBranch', () => {
   });
 
   it('deletes an unmoved branch with -D using case-insensitive SHA comparison', async () => {
-    mocks.execGitFileAsync.mockImplementation(async (args) => {
-      if (args[0] === 'rev-parse') return `${SHA_A.toUpperCase()}\n`;
+    mocks.execGitFileAsync.mockImplementation(async (args, cwd) => {
+      if (args[0] === 'rev-parse') {
+        if (cwd === PROJECT && args[3] === 'refs/heads/helper-1/standby') return `${SHA_A.toUpperCase()}\n`;
+        return `${SHA_B}\n`;
+      }
       return '';
     });
     const report = vi.fn();
     const deleted = await deleteAgentBranch(PROJECT, makeAgent({ branchStartSha: SHA_A }), report);
     expect(deleted).toBe(true);
     expect(report).toHaveBeenCalledWith({ status: 'removed' });
-    expect(mocks.execGitFileAsync).toHaveBeenCalledWith(['branch', '-D', '--', 'helper-1/standby'], PROJECT);
+    expect(mocks.execGitFileAsync).toHaveBeenNthCalledWith(1, ['rev-parse', '--verify', '--quiet', 'refs/heads/helper-1/standby'], PROJECT);
+    expect(mocks.execGitFileAsync).toHaveBeenNthCalledWith(2, ['branch', '-D', '--', 'helper-1/standby'], PROJECT);
     // Must not check upstream when tip matches recorded start commit.
     expect(mocks.execGitFileAsync).toHaveBeenCalledTimes(2);
   });
@@ -260,13 +264,23 @@ describe('deleteAgentBranch', () => {
   });
 
   it('deletes a moved branch when tip is an ancestor of a refs/remotes/ upstream and unchanged on recheck', async () => {
-    const seenArgs: string[][] = [];
-    mocks.execGitFileAsync.mockImplementation(async (args) => {
-      seenArgs.push(args);
-      if (args[0] === 'rev-parse') return `${SHA_B}\n`;
-      if (args[0] === '--no-replace-objects' && args[2] === '--symbolic-full-name') return 'refs/remotes/origin/helper-1/standby\n';
+    const seenCalls: Array<{ args: string[]; cwd: string }> = [];
+    mocks.execGitFileAsync.mockImplementation(async (args, cwd) => {
+      seenCalls.push({ args, cwd });
+      if (args[0] === 'rev-parse') {
+        if (args[3] === 'refs/heads/helper-1/standby') return `${SHA_B}\n`;
+        return `${SHA_A}\n`;
+      }
+      if (args[0] === '--no-replace-objects' && args[2] === '--symbolic-full-name') {
+        if (args[6] === 'helper-1/standby@{upstream}') return 'refs/remotes/origin/helper-1/standby\n';
+        return 'refs/remotes/origin/main\n';
+      }
       if (args[0] === '--no-replace-objects' && args[4] === 'refs/remotes/origin/helper-1/standby^{commit}') return `${SHA_C}\n`;
-      if (args[0] === '--no-replace-objects' && args[1] === 'merge-base') return '';
+      if (args[0] === '--no-replace-objects' && args[4] === 'refs/remotes/origin/main^{commit}') return `${SHA_A}\n`;
+      if (args[0] === '--no-replace-objects' && args[1] === 'merge-base') {
+        if (args[3] === SHA_B && args[4] === SHA_C) return '';
+        throw new Error('not ancestor');
+      }
       if (args[0] === '--no-replace-objects' && args[4] === 'refs/heads/helper-1/standby') return `${SHA_B}\n`;
       if (args[0] === 'branch') return '';
       throw new Error(`unexpected git args: ${args.join(' ')}`);
@@ -278,12 +292,15 @@ describe('deleteAgentBranch', () => {
 
     expect(deleted).toBe(true);
     expect(report).toHaveBeenCalledWith({ status: 'removed' });
-    // Every verification read must pass --no-replace-objects and check fence in finally.
-    expect(seenArgs[1][0]).toBe('--no-replace-objects');
-    expect(seenArgs[2][0]).toBe('--no-replace-objects');
-    expect(seenArgs[3]).toEqual(['--no-replace-objects', 'merge-base', '--is-ancestor', SHA_B, SHA_C]);
-    expect(seenArgs[4]).toEqual(['--no-replace-objects', 'rev-parse', '--verify', '--quiet', 'refs/heads/helper-1/standby']);
-    expect(seenArgs[5]).toEqual(['branch', '-D', '--', 'helper-1/standby']);
+    // Assert exact arguments (including --no-replace-objects, --end-of-options, actual helper ref) and cwd.
+    expect(seenCalls).toEqual([
+      { args: ['rev-parse', '--verify', '--quiet', 'refs/heads/helper-1/standby'], cwd: PROJECT },
+      { args: ['--no-replace-objects', 'rev-parse', '--symbolic-full-name', '--verify', '--quiet', '--end-of-options', 'helper-1/standby@{upstream}'], cwd: PROJECT },
+      { args: ['--no-replace-objects', 'rev-parse', '--verify', '--quiet', 'refs/remotes/origin/helper-1/standby^{commit}'], cwd: PROJECT },
+      { args: ['--no-replace-objects', 'merge-base', '--is-ancestor', SHA_B, SHA_C], cwd: PROJECT },
+      { args: ['--no-replace-objects', 'rev-parse', '--verify', '--quiet', 'refs/heads/helper-1/standby'], cwd: PROJECT },
+      { args: ['branch', '-D', '--', 'helper-1/standby'], cwd: PROJECT },
+    ]);
     // 1 after initial rev-parse + 4 in read() finally + 1 before branch -D = 6
     expect(stillCurrent).toHaveBeenCalledTimes(6);
   });
@@ -437,8 +454,8 @@ describe('removeAgentWorktree', () => {
 
     it('removes scratch dir inside dispatcher-helpers after delete-review, authority, and witness checks in order', async () => {
       const order: string[] = [];
-      mocks.isInsideDispatcherHelpersDir.mockReturnValue(true);
-      mocks.pathExists.mockResolvedValue(true);
+      mocks.isInsideDispatcherHelpersDir.mockImplementation((dir) => dir === SCRATCH_DIR);
+      mocks.pathExists.mockImplementation(async (p) => p === SCRATCH_DIR);
       mocks.assertDeleteReview.mockImplementation(async () => { order.push('assertDeleteReview'); });
       mocks.noteDeleteReviewEffect.mockImplementation(() => { order.push('noteDeleteReviewEffect'); });
       mocks.assertRemoteManagementAuthority.mockImplementation(() => { order.push('assertRemoteManagementAuthority'); });
@@ -456,6 +473,7 @@ describe('removeAgentWorktree', () => {
         'assertSameWorktree',
         'fsp.rm',
       ]);
+      expect(mocks.isInsideDispatcherHelpersDir).toHaveBeenCalledWith(SCRATCH_DIR);
       expect(mocks.assertDeleteReview).toHaveBeenCalledWith(PROJECT, 'agent-1');
       expect(mocks.assertSameWorktree).toHaveBeenCalledWith(witness, SCRATCH_DIR, { goneIsFine: true });
       expect(fspMocks.rm).toHaveBeenCalledWith(SCRATCH_DIR, { recursive: true, force: true });
@@ -464,11 +482,20 @@ describe('removeAgentWorktree', () => {
     });
 
     it('refuses to remove scratch dir outside dispatcher-helpers dir', async () => {
-      mocks.isInsideDispatcherHelpersDir.mockReturnValue(false);
+      const outsideDir = path.resolve('/outside/not-a-dispatcher-helper');
+      // Return true for PROJECT to prove containment checks worktreePath, never projectPath.
+      mocks.isInsideDispatcherHelpersDir.mockImplementation((dir) => dir === PROJECT);
       mocks.pathExists.mockResolvedValue(true);
 
-      const result = await removeAgentWorktree(PROJECT, scratchAgent(), makeWitness('/outside'));
+      const outsideAgent = makeAgent({
+        controllerHelper: true,
+        targetProjectPath: undefined,
+        branch: '',
+        worktreePath: outsideDir,
+      });
+      const result = await removeAgentWorktree(PROJECT, outsideAgent, makeWitness(outsideDir));
       expect(result).toBeUndefined();
+      expect(mocks.isInsideDispatcherHelpersDir).toHaveBeenCalledWith(outsideDir);
       expect(fspMocks.rm).not.toHaveBeenCalled();
       expect(mocks.assertDeleteReview).not.toHaveBeenCalled();
       expect(mocks.isInsideGitRepo).not.toHaveBeenCalled();
@@ -566,6 +593,8 @@ describe('removeAgentWorktree', () => {
         'assertRemoteManagementAuthority',
         'fsp.rm',
       ]);
+      expect(mocks.assertSameWorktree).toHaveBeenNthCalledWith(1, witness, WORKTREE, { goneIsFine: true });
+      expect(mocks.assertSameWorktree).toHaveBeenNthCalledWith(2, witness, WORKTREE, { goneIsFine: true, folderOnly: true });
       expect(fspMocks.rm).toHaveBeenCalledWith(WORKTREE, { recursive: true, force: true });
     });
 
@@ -719,8 +748,16 @@ describe('removeAgentWorktree', () => {
       expect(order.indexOf('patch.beforeRemoval')).toBeLessThan(order.indexOf('git.worktree'));
     });
 
-    it('re-runs patch.beforeRemoval before manual fallback fsp.rm when git worktree remove leaves folder behind', async () => {
-      const patch = makePatchScope();
+    it('awaits second patch.beforeRemoval before manual fallback fsp.rm when git worktree remove leaves folder behind', async () => {
+      let resolveSecond!: () => void;
+      const secondGate = new Promise<void>((resolve) => { resolveSecond = resolve; });
+      let beforeRemovalCalls = 0;
+      const patch = makePatchScope({
+        beforeRemoval: vi.fn(() => {
+          beforeRemovalCalls++;
+          return beforeRemovalCalls === 2 ? secondGate : Promise.resolve();
+        }),
+      });
       mocks.isInsideGitRepo.mockResolvedValue(true);
       mocks.pathExists.mockResolvedValue(true);
       mocks.execGitFileAsync.mockImplementation(async (args) => {
@@ -728,9 +765,32 @@ describe('removeAgentWorktree', () => {
         return '';
       });
 
-      await savePatchScope.run(patch, () => removeAgentWorktree(PROJECT, makeAgent(), makeWitness()));
-      expect(patch.beforeRemoval).toHaveBeenCalledTimes(2);
+      const pending = savePatchScope.run(patch, () => removeAgentWorktree(PROJECT, makeAgent(), makeWitness()));
+      await vi.waitFor(() => { expect(patch.beforeRemoval).toHaveBeenCalledTimes(2); });
+      expect(fspMocks.rm).not.toHaveBeenCalled();
+      resolveSecond();
+      await pending;
       expect(fspMocks.rm).toHaveBeenCalledWith(WORKTREE, { recursive: true, force: true });
+    });
+
+    it('aborts before manual fallback fsp.rm and skips branch deletion when second patch.beforeRemoval rejects', async () => {
+      let beforeRemovalCalls = 0;
+      const patch = makePatchScope({
+        beforeRemoval: vi.fn(async () => {
+          beforeRemovalCalls++;
+          if (beforeRemovalCalls === 2) throw new Error('worktree_changed_during_fallback');
+        }),
+      });
+      mocks.isInsideGitRepo.mockResolvedValue(true);
+      mocks.pathExists.mockResolvedValue(true);
+      mocks.execGitFileAsync.mockResolvedValue('');
+
+      await expect(
+        savePatchScope.run(patch, () => removeAgentWorktree(PROJECT, makeAgent(), makeWitness())),
+      ).rejects.toThrow('worktree_changed_during_fallback');
+      expect(patch.beforeRemoval).toHaveBeenCalledTimes(2);
+      expect(fspMocks.rm).not.toHaveBeenCalled();
+      expect(mocks.execGitFileAsync).not.toHaveBeenCalledWith(expect.arrayContaining(['branch']), expect.anything());
     });
 
     it('records worktreeRemoved=false when lstat still sees the worktree path', async () => {

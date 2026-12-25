@@ -13,6 +13,7 @@ vi.setConfig({ testTimeout: 30_000, hookTimeout: 30_000 });
 const fsHooks = vi.hoisted(() => ({
   lstatOverride: null as null | ((...args: unknown[]) => Promise<unknown>),
   syncCount: 0,
+  onStagedClose: null as null | ((filePath: string) => void),
 }));
 const atomicHooks = vi.hoisted(() => ({
   syncDirCalls: [] as string[],
@@ -31,6 +32,11 @@ vi.mock('fs/promises', async (original) => {
       handle.sync = async () => {
         fsHooks.syncCount++;
         return realSync();
+      };
+      const realClose = handle.close.bind(handle);
+      handle.close = async () => {
+        await realClose();
+        if (typeof args[0] === 'string') fsHooks.onStagedClose?.(args[0]);
       };
       return handle;
     },
@@ -86,6 +92,11 @@ let patch: string;
 
 function gitIn(cwd: string, ...args: string[]): string {
   return execFileSync('git', args, { cwd, encoding: 'utf-8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+}
+function configureGitRepo(dir: string): void {
+  for (const [key, value] of [['core.autocrlf', 'false'], ['commit.gpgsign', 'false'], ['user.name', 'Dev'], ['user.email', 'dev@example.com']]) {
+    gitIn(dir, 'config', key, value);
+  }
 }
 const git = (...args: string[]) => gitIn(wt, ...args);
 
@@ -145,9 +156,7 @@ beforeEach(() => {
   patch = path.join(root, 'saved.patch');
   fs.mkdirSync(project);
   gitIn(project, 'init', '-q', '-b', 'main');
-  for (const [key, value] of [['core.autocrlf', 'false'], ['commit.gpgsign', 'false'], ['user.name', 'Dev'], ['user.email', 'dev@example.com']]) {
-    gitIn(project, 'config', key, value);
-  }
+  configureGitRepo(project);
   write('changed.txt', 'one\ntwo\nthree\n', project);
   write('kept.txt', 'kept\n', project);
   write('deleted.txt', 'deleted\n', project);
@@ -162,6 +171,7 @@ beforeEach(() => {
 afterEach(() => {
   fsHooks.lstatOverride = null;
   fsHooks.syncCount = 0;
+  fsHooks.onStagedClose = null;
   atomicHooks.syncDirCalls = [];
   atomicHooks.onSyncDir = null;
   vi.unstubAllEnvs();
@@ -256,6 +266,7 @@ describe('what a saved patch gives back', () => {
     const other = path.join(root, 'other');
     fs.mkdirSync(other);
     gitIn(other, 'init', '-q');
+    configureGitRepo(other);
     write('changed.txt', 'work\n');
     vi.stubEnv('GIT_DIR', path.join(other, '.git'));
     vi.stubEnv('GIT_WORK_TREE', other);
@@ -310,9 +321,10 @@ describe('worktrees that a patch could not hold', () => {
     const nested = path.join(wt, 'nested');
     write('nested/file.txt', 'work\n');
     gitIn(nested, 'init', '-q');
+    configureGitRepo(nested);
     if (withCommits) {
       gitIn(nested, 'add', '-A');
-      gitIn(nested, '-c', 'user.name=Dev', '-c', 'user.email=dev@example.com', 'commit', '-q', '-m', 'nested');
+      gitIn(nested, 'commit', '-q', '-m', 'nested');
     }
     const refused = await snapshotRefusal();
     expect(refused.code).toBe('would_be_incomplete');
@@ -458,9 +470,7 @@ describe('worktrees that a patch could not hold', () => {
     const sub = path.join(root, 'sub-origin');
     fs.mkdirSync(sub);
     gitIn(sub, 'init', '-q', '-b', 'main');
-    for (const [k, v] of [['core.autocrlf', 'false'], ['commit.gpgsign', 'false'], ['user.name', 'Dev'], ['user.email', 'dev@example.com']]) {
-      gitIn(sub, 'config', k, v);
-    }
+    configureGitRepo(sub);
     write('inner.txt', 'hello\n', sub);
     gitIn(sub, 'add', '-A');
     gitIn(sub, 'commit', '-q', '-m', 'sub base');
@@ -694,9 +704,7 @@ describe('worktrees that a patch could not hold', () => {
     const sha256Repo = path.join(root, 'sha256-repo');
     fs.mkdirSync(sha256Repo);
     gitIn(sha256Repo, 'init', '-q', '--object-format=sha256', '-b', 'main');
-    for (const [k, v] of [['core.autocrlf', 'false'], ['commit.gpgsign', 'false'], ['user.name', 'Dev'], ['user.email', 'dev@example.com']]) {
-      gitIn(sha256Repo, 'config', k, v);
-    }
+    configureGitRepo(sha256Repo);
     gitIn(sha256Repo, 'config', 'filter.passthrough.clean', 'cat');
     write('.gitattributes', 'data.txt filter=passthrough\n', sha256Repo);
     write('data.txt', 'hello sha256\n', sha256Repo);
@@ -713,21 +721,50 @@ describe('worktrees that a patch could not hold', () => {
 describe('writing the patch', () => {
   const leftovers = () => fs.readdirSync(root).filter((name) => name.includes('saved.patch'));
 
-  it('replaces the chosen file only with a proven patch, fsyncs file and parent dir, and notices tampering immediately or later', async () => {
+  it('replaces the chosen file only with a proven patch, fsyncs file and parent dir, and notices size, mtime, inode, or immediate post-rename tampering', async () => {
     fs.writeFileSync(patch, 'an earlier patch\n');
     write('changed.txt', 'work\n');
+    // Pin the staged file's mtime to an exact whole second so restoring mtime on replacement matches to the nanosecond.
+    const exactSecond = new Date('2026-01-01T00:00:00.000Z');
+    fsHooks.onStagedClose = (stagedPath) => { fs.utimesSync(stagedPath, exactSecond, exactSecond); };
     const assertSaved = await save();
-    expect(fs.readFileSync(patch, 'utf-8')).toContain('diff --git');
+    fsHooks.onStagedClose = null;
+    const savedBytes = fs.readFileSync(patch);
+    const savedStat = fs.lstatSync(patch, { bigint: true });
+    expect(savedBytes.toString('utf-8')).toContain('diff --git');
     expect(leftovers()).toEqual(['saved.patch']);
     expect(fsHooks.syncCount).toBe(1);
     expect(atomicHooks.syncDirCalls).toContain(path.dirname(patch));
     expect(assertSaved).not.toThrow();
+
+    // 1. Equal-size overwrite in place (same inode, same size) with a different mtime -> detected via mtimeNs.
+    const equalSizeEdited = Buffer.from(savedBytes);
+    equalSizeEdited[0] = equalSizeEdited[0] === 0x23 ? 0x21 : 0x23;
+    fs.writeFileSync(patch, equalSizeEdited);
+    const shiftedTime = new Date(exactSecond.getTime() + 5_000);
+    fs.utimesSync(patch, shiftedTime, shiftedTime);
+    expect(assertSaved).toThrow('patch_changed');
+
+    // 2. Equal-size replacement with a distinct inode AND exact same mtimeNs restored -> detected via ino.
+    // Keep the original file alive under another name so Linux ext4 cannot reuse its inode number.
+    const preservedOrig = `${patch}.orig`;
+    fs.renameSync(patch, preservedOrig);
+    fs.writeFileSync(patch, equalSizeEdited);
+    fs.utimesSync(patch, exactSecond, exactSecond);
+    const replacedStat = fs.lstatSync(patch, { bigint: true });
+    expect(replacedStat.size).toBe(savedStat.size);
+    expect(replacedStat.mtimeNs).toBe(savedStat.mtimeNs);
+    expect(replacedStat.ino).not.toBe(savedStat.ino);
+    expect(assertSaved).toThrow('patch_changed');
+    fs.rmSync(preservedOrig);
+
+    // 3. Size change and deletion are also detected.
     fs.appendFileSync(patch, 'edited\n');
     expect(assertSaved).toThrow('patch_changed');
     fs.rmSync(patch);
     expect(assertSaved).toThrow();
 
-    // If the file is modified after rename before writeProvenPatch returns, writeProvenPatch itself rejects with patch_changed.
+    // 4. If the file is modified after rename before writeProvenPatch returns, writeProvenPatch itself rejects with patch_changed.
     atomicHooks.onSyncDir = () => { fs.appendFileSync(patch, 'tampered\n'); };
     expect(await refusal(save)).toMatchObject({ code: 'patch_changed' });
   });

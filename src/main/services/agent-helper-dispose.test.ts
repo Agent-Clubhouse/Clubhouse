@@ -208,7 +208,7 @@ describe('takeDisposedRows', () => {
     expect(mocks.writeAgents).not.toHaveBeenCalled();
   });
 
-  it('removes unchanged saved disposed rows, keeps modified/live/unrequested rows, and flushes config', async () => {
+  it('awaits save and flushAgentConfig in order, removes unchanged saved disposed rows, and keeps modified/live/unrequested rows', async () => {
     const d1 = makeAgent({ id: 'd1', name: 'Disposed 1', disposedAt: '2026-01-02T00:00:00Z' });
     const d2 = makeAgent({ id: 'd2', name: 'Disposed 2', disposedAt: '2026-01-02T00:00:00Z' });
     const dOther = makeAgent({ id: 'd-other', disposedAt: '2026-01-02T00:00:00Z' });
@@ -219,20 +219,59 @@ describe('takeDisposedRows', () => {
       .mockResolvedValueOnce([d1, d2, dOther, live])
       .mockResolvedValueOnce([d1, d2Changed, dOther, live]);
 
+    let resolveSave!: () => void;
+    const saveGate = new Promise<void>((resolve) => { resolveSave = resolve; });
+    let resolveFlush!: () => void;
+    const flushGate = new Promise<void>((resolve) => { resolveFlush = resolve; });
+
     const order: string[] = [];
     const save = vi.fn(async (rows: DurableAgentConfig[]) => {
-      order.push('save');
+      order.push('save:start');
       expect(rows.map((r) => r.id)).toEqual(['d1', 'd2']);
+      await saveGate;
+      order.push('save:done');
     });
     mocks.writeAgents.mockImplementation(async () => { order.push('writeAgents'); });
-    mocks.flushAgentConfig.mockImplementation(async () => { order.push('flushAgentConfig'); });
+    mocks.flushAgentConfig.mockImplementation(async () => {
+      order.push('flush:start');
+      await flushGate;
+      order.push('flush:done');
+    });
 
-    const taken = await takeDisposedRows(PROJECT, new Set(['d1', 'd2', 'live-1']), save);
+    let settled = false;
+    const pending = takeDisposedRows(PROJECT, new Set(['d1', 'd2', 'live-1']), save).then((res) => {
+      settled = true;
+      return res;
+    });
+
+    // Must not re-read or write agents.json until save finishes.
+    await vi.waitFor(() => { expect(save).toHaveBeenCalledTimes(1); });
+    expect(mocks.writeAgents).not.toHaveBeenCalled();
+    expect(settled).toBe(false);
+
+    resolveSave();
+    await vi.waitFor(() => { expect(mocks.flushAgentConfig).toHaveBeenCalledTimes(1); });
+    // Must not resolve takeDisposedRows until flushAgentConfig settles.
+    await Promise.resolve();
+    expect(settled).toBe(false);
+
+    resolveFlush();
+    const taken = await pending;
 
     expect(taken).toEqual(['d1']);
-    expect(order).toEqual(['save', 'writeAgents', 'flushAgentConfig']);
+    expect(order).toEqual(['save:start', 'save:done', 'writeAgents', 'flush:start', 'flush:done']);
     expect(mocks.writeAgents).toHaveBeenCalledWith(PROJECT, [d2Changed, dOther, live]);
     expect(mocks.flushAgentConfig).toHaveBeenCalledWith(PROJECT);
+  });
+
+  it('aborts without writing or flushing when archive save rejects', async () => {
+    const d1 = makeAgent({ id: 'd1', disposedAt: '2026-01-02T00:00:00Z' });
+    mocks.readAgents.mockResolvedValue([d1]);
+    const save = vi.fn(async () => { throw new Error('archive disk full'); });
+
+    await expect(takeDisposedRows(PROJECT, new Set(['d1']), save)).rejects.toThrow('archive disk full');
+    expect(mocks.writeAgents).not.toHaveBeenCalled();
+    expect(mocks.flushAgentConfig).not.toHaveBeenCalled();
   });
 
   it('skips writeAgents and flushAgentConfig when every saved row changed during save', async () => {
@@ -505,7 +544,7 @@ describe('disposeHelper', () => {
     expect(mocks.evalStoreDispose).toHaveBeenCalledWith('h1', true, dirtyChecks);
   });
 
-  it('skips witnessWorktree and removeAgentWorktree when agent has no worktreePath or is locally creating', async () => {
+  it('skips witnessWorktree when agent has no worktreePath or is locally creating, and skips removeAgentWorktree only when worktreePath is absent', async () => {
     const noWt = makeAgent({ id: 'h-nowt', worktreePath: undefined });
     mocks.readAgents.mockImplementation(async () => [noWt]);
     mocks.peekDurableConfigs.mockResolvedValue([noWt]);
@@ -683,17 +722,22 @@ describe('resolveHelpersForDelete', () => {
       expect(mocks.writeAgents).not.toHaveBeenCalled();
     });
 
-    it('releases local and foreign helpers in order and notifies review effect and helpersEnded', async () => {
+    it('releases local and foreign helpers in order, persists unlinked helper rows while preserving others, and notifies review effect and helpersEnded', async () => {
       const order: string[] = [];
-      mocks.peekDurableConfigs.mockResolvedValue([parent, h1]);
+      const unrelated = makeAgent({ id: 'other-h', parentAgentId: 'other-parent' });
+      mocks.peekDurableConfigs.mockResolvedValue([parent, h1, unrelated]);
       mocks.listHelpersEverywhere.mockResolvedValue([
         { projectPath: PROJECT, config: h1 },
         { projectPath: OTHER_PROJECT, config: h2 },
       ]);
       mocks.getDurableConfig.mockResolvedValue(parent);
-      mocks.readAgents.mockResolvedValue([parent, h1]);
+      mocks.readAgents.mockResolvedValue([parent, h1, unrelated]);
       mocks.noteDeleteReviewEffect.mockImplementation(() => { order.push('noteDeleteReviewEffect'); });
-      mocks.writeAgents.mockImplementation(async () => { order.push('writeAgents'); });
+      let writtenAgents: DurableAgentConfig[] | undefined;
+      mocks.writeAgents.mockImplementation(async (_p, list) => {
+        order.push('writeAgents');
+        writtenAgents = list;
+      });
       mocks.helpersEnded.mockImplementation(() => { order.push('helpersEnded'); });
       mocks.releaseForeignHelpersOf.mockImplementation(async () => { order.push('releaseForeignHelpersOf'); });
 
@@ -701,6 +745,11 @@ describe('resolveHelpersForDelete', () => {
 
       expect(res).toEqual({ ok: true, message: 'Kept 2 helper(s)', helperIds: ['h1', 'h2'] });
       expect(order).toEqual(['noteDeleteReviewEffect', 'writeAgents', 'helpersEnded', 'releaseForeignHelpersOf']);
+      expect(writtenAgents).toHaveLength(3);
+      expect(writtenAgents![0]).toEqual(parent);
+      expect(writtenAgents![1].id).toBe('h1');
+      expect(writtenAgents![1].parentAgentId).toBeUndefined();
+      expect(writtenAgents![2]).toEqual(unrelated);
       expect(mocks.helpersEnded).toHaveBeenCalledWith(['h1']);
       expect(mocks.releaseForeignHelpersOf).toHaveBeenCalledWith(PROJECT, 'orch');
     });

@@ -53,14 +53,14 @@ afterEach(async () => {
 });
 
 describe('deleteReviewFingerprint', () => {
-  it('detects new work and further edits to an already dirty file even when mtime is unchanged', async () => {
+  it('detects new work and further equal-length edits to an already dirty file even when mtime is unchanged', async () => {
     const target = path.join(dir, 'file');
     const clean = await deleteReviewFingerprint(config, work);
     const fixedTime = new Date('2026-01-01T00:00:00.000Z');
-    await fs.writeFile(target, 'first');
+    await fs.writeFile(target, 'edit-1');
     await fs.utimes(target, fixedTime, fixedTime);
     const first = await deleteReviewFingerprint(config, work);
-    await fs.writeFile(target, 'second');
+    await fs.writeFile(target, 'edit-2');
     await fs.utimes(target, fixedTime, fixedTime);
     const second = await deleteReviewFingerprint(config, work);
     expect(first).not.toBe(clean);
@@ -68,19 +68,19 @@ describe('deleteReviewFingerprint', () => {
     expect(second).toMatch(/^[a-f0-9]{64}$/);
   });
 
-  it('detects further untracked edits in folders, filenames with spaces, multiple files, untracked renames, and unchanged mtime', async () => {
+  it('detects further equal-length untracked edits in folders, filenames with spaces, multiple files, untracked renames, and unchanged mtime', async () => {
     await fs.mkdir(path.join(dir, 'new folder'));
     const firstFile = path.join(dir, 'new folder', 'a file');
     const secondFile = path.join(dir, 'new folder', 'z file');
     const renamedFile = path.join(dir, 'new folder', 'z renamed');
     const fixedTime = new Date('2026-01-01T00:00:00.000Z');
     await fs.writeFile(firstFile, 'alpha');
-    await fs.writeFile(secondFile, 'first');
+    await fs.writeFile(secondFile, 'byte-1');
     await fs.utimes(secondFile, fixedTime, fixedTime);
     const first = await deleteReviewFingerprint(config, work);
 
-    // Edit the second untracked file while preserving its mtime (git diff HEAD is empty for untracked files).
-    await fs.writeFile(secondFile, 'second');
+    // Edit the second untracked file with equal byte length and identical mtime (git diff HEAD is empty for untracked files).
+    await fs.writeFile(secondFile, 'byte-2');
     await fs.utimes(secondFile, fixedTime, fixedTime);
     const second = await deleteReviewFingerprint(config, work);
     expect(second).not.toBe(first);
@@ -159,18 +159,23 @@ describe('deleteReviewFingerprint', () => {
     expect(await deleteReviewFingerprint(config, work)).toBe(clean);
   });
 
-  it.each(['--skip-worktree', '--assume-unchanged'])('pins %s flags and later file edits hidden from Git status even alongside other dirty files', async (flag) => {
+  it.each(['--skip-worktree', '--assume-unchanged'])('pins %s flags and equal-length same-mtime file edits hidden from Git status even alongside other dirty files', async (flag) => {
     // Another dirty file ensures deduplication checks exact path equality rather than non-empty changed list.
+    const target = path.join(dir, 'file');
+    const fixedTime = new Date('2026-01-01T00:00:00.000Z');
     await fs.writeFile(path.join(dir, 'other.txt'), 'untracked');
     const original = await deleteReviewFingerprint(config, work);
     git('update-index', flag, 'file');
     const flagged = await deleteReviewFingerprint(config, work);
     expect(flagged).not.toBe(original);
-    await fs.writeFile(path.join(dir, 'file'), 'hidden edit');
+    await fs.writeFile(target, 'hidden-edit-1');
+    await fs.utimes(target, fixedTime, fixedTime);
     expect(git('status', '--porcelain')).not.toContain('file');
     const edited = await deleteReviewFingerprint(config, work);
     expect(edited).not.toBe(flagged);
-    await fs.writeFile(path.join(dir, 'file'), 'another hidden edit');
+    // Equal byte length and identical mtime prove actual contents (not size/mtime) are hashed.
+    await fs.writeFile(target, 'hidden-edit-2');
+    await fs.utimes(target, fixedTime, fixedTime);
     expect(await deleteReviewFingerprint(config, work)).not.toBe(edited);
   });
 
