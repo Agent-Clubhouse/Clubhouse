@@ -29,7 +29,7 @@ vi.mock('./feedback-service', () => ({
 }));
 
 import { IPC } from '../../../shared/ipc-channels';
-import { getFeedbackService, isFeedbackEnabled, resetFeedbackService, shutdownFeedback, startFeedback } from './index';
+import { getFeedbackService, getLoadedFeedbackService, isFeedbackEnabled, resetFeedbackService, shutdownFeedback, startFeedback } from './index';
 import { getFramebriarTelemetrySource, onFramebriarConnectionChanged, setFramebriarTelemetrySource } from '../../telemetry/destinations/framebriar-source';
 
 beforeEach(() => {
@@ -46,10 +46,25 @@ describe('feedback wiring', () => {
   });
 
   it('starts with the app', async () => {
+    expect(getLoadedFeedbackService()).toBeNull();
     startFeedback();
-    await getFeedbackService();
-    expect(created).toHaveLength(1);
-    expect((created[0] as unknown as { start: ReturnType<typeof vi.fn> }).start).toHaveBeenCalledTimes(1);
+    await vi.waitFor(() => {
+      expect(created).toHaveLength(1);
+      expect((created[0] as unknown as { start: ReturnType<typeof vi.fn> }).start).toHaveBeenCalledTimes(1);
+    });
+    expect(getLoadedFeedbackService()).toBe(created[0]);
+  });
+
+  it('does not call start() if shutdownFeedback runs before the start continuation fires', async () => {
+    startFeedback();
+    await shutdownFeedback();
+    // Flush any queued microtasks from startFeedback's .then continuation.
+    await Promise.resolve();
+    await Promise.resolve();
+    for (const inst of created) {
+      expect((inst as unknown as { start: ReturnType<typeof vi.fn> }).start).not.toHaveBeenCalled();
+    }
+    expect(getLoadedFeedbackService()).toBeNull();
   });
 
   it('deduplicates concurrent getFeedbackService() calls to a single instance', async () => {

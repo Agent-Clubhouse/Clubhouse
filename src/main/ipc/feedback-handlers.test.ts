@@ -49,7 +49,8 @@ const svc = vi.hoisted(() => ({
 }));
 vi.mock('../services/framebriar', () => ({
   isFeedbackEnabled: () => svc.enabled,
-  getFeedbackService: () => svc.service,
+  getFeedbackService: () => Promise.resolve(svc.service),
+  getLoadedFeedbackService: () => (svc.enabled ? svc.service : null),
 }));
 
 import { ipcMain } from 'electron';

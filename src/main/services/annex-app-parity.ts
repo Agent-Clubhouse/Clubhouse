@@ -586,7 +586,15 @@ export function createAnnexAppParityHost(deps: AnnexAppParityDeps = getDefaultDe
   }));
 
   const readFeedbackStatus = read(async (step) => (
-    ok(sanitizeFeedbackStatus(await step(() => (deps.isFeedbackEnabled() ? deps.getFeedbackStatus() : deps.getStoppedFeedbackStatus()))))
+    ok(sanitizeFeedbackStatus(await step(async () => {
+      if (!deps.isFeedbackEnabled()) return deps.getStoppedFeedbackStatus();
+      try {
+        return await deps.getFeedbackStatus();
+      } catch (err) {
+        if (!deps.isFeedbackEnabled()) return deps.getStoppedFeedbackStatus();
+        throw err;
+      }
+    })))
   ));
 
   /**
@@ -608,7 +616,9 @@ export function createAnnexAppParityHost(deps: AnnexAppParityDeps = getDefaultDe
       return changing(access, {
         made: () => made,
         ended: madeBut('feedback_committed_connection_changed'),
-        refusal: (error) => refuse(409, failed, (error instanceof Error && scrub(error.message, input)) || undefined),
+        refusal: (error) => (!made && !deps.isFeedbackEnabled()
+          ? refuse(409, 'feedback_stopped', 'Clubhouse is quitting.')
+          : refuse(409, failed, (error instanceof Error && scrub(error.message, input)) || undefined)),
       }, async (check) => {
         let checked = false;
         try {

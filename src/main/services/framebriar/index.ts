@@ -78,11 +78,25 @@ export async function getFeedbackService(): Promise<FeedbackService> {
   }
 }
 
+/** Returns the already-loaded service without triggering a chunk load, or null if unloaded or quitting. */
+export function getLoadedFeedbackService(): FeedbackService | null {
+  return quitting ? null : service;
+}
+
 /** Called after the main window exists (app ready: Linux safeStorage backends load late). */
 export function startFeedback(): void {
   if (!isFeedbackEnabled()) return;
-  // telemetry-exempt: the service logs its own start failure; status shows it to the user.
-  void getFeedbackService().then((s) => s.start()).catch(() => {});
+  void getFeedbackService().then(
+    // telemetry-exempt: the service logs its own start failure; status shows it to the user.
+    (s) => (service === s && !quitting ? s.start().catch(() => {}) : undefined),
+    (err) => {
+      if (!quitting) {
+        appLog('core:feedback', 'error', 'Failed to load feedback service', {
+          meta: { error: err instanceof Error ? err.message : String(err) },
+        });
+      }
+    },
+  );
 }
 
 /** Stop the running service (one bounded flush; the outbox and enrollment stay on disk). */
