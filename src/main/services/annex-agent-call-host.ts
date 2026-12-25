@@ -18,7 +18,6 @@ import { peekProjects, peekProjectsChecked, projectRegistryMutationState } from 
 import type { AnnexDeliveryFailure } from '../../shared/annex-delivery';
 import { getAgentRuntime } from './agent-runtime';
 import { isAgentWaitingError } from './agent-runtime/terminal-input-guard';
-import { actionsReady, recordExternalRun } from './actions';
 import { federationMessageDirection } from './dispatcher-federation-policy';
 import { remoteDispatcherPermissionHash } from './dispatcher-remote-permissions';
 import { federatedRequests } from './dispatcher-federation-runtime';
@@ -141,6 +140,7 @@ const FAILURE_REASONS: Record<string, string> = {
 
 /** Repeated callbacks replace one history row and reuse one native-chat correlation. */
 export async function reportAnnexDeliveryFailure(notice: AnnexDeliveryFailure): Promise<boolean> {
+  const { actionsReady, recordExternalRun } = await import(/* webpackChunkName: "actions" */ './actions');
   if (!actionsReady()) return false;
   const reason = FAILURE_REASONS[notice.reason ?? ''] ?? (notice.state === 'indeterminate'
     ? 'Input may have been accepted; automatic redelivery is disabled.'

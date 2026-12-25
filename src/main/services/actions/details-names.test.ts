@@ -47,7 +47,7 @@ it.each(['cold-federation', 'cold-membership', 'warm'] as const)('preserves real
   for (const store of ['dispatcher-federation.json', 'annex-network.json']) {
     const file = path.join(root, `.${store}.tmp-${process.pid + 100000}-1`); await fs.writeFile(file, 'PRIVATE_STALE_TEMP'); const old = new Date(Date.now() - 3 * 86400000); await fs.utimes(file, old, old);
   }
-  const before = await snapshot(); const c = card('actions', 'Actions'); readActionCard(c, 'selected', 'p');
+  const before = await snapshot(); const c = card('actions', 'Actions'); await readActionCard(c, 'selected', 'p');
   expect.soft(c.summary).toBe('1 related'); expect.soft(c.rows[0].action?.description).toContain('Retained Remote on Desk');
   expect.soft(c.notes.join(' ')).toContain('retained host snapshots'); expect.soft(JSON.stringify(c)).not.toContain('PRIVATE_');
   expect.soft(await snapshot()).toEqual(before);

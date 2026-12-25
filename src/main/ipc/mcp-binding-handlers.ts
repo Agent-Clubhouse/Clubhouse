@@ -71,7 +71,6 @@ import { listConnectionDirectionsForInspection, reenableRemoteConnection } from 
 import { humanRoleWindow } from '../services/human-role-window';
 import { isNetworkComputer, startAgentCalls, syncLegacyFederationController } from '../services/annex-agent-calls';
 import { savedPairingIncarnation } from '../services/annex-pairing-incarnation';
-import { startHandoffs } from '../services/handoff-host';
 import { addCardConnection, listConnectionPickerTargets, startCardConnections } from '../services/connection-card';
 import type { AddCardConnection } from '../../shared/remote-connections-parity';
 import { startGroupProjectNetwork } from '../services/group-project-network';
@@ -497,7 +496,15 @@ export function restorePersistedBindings(): Promise<void> {
     watches.push(watchFederation(() => {
       void restorePersistedBindings();
     }, (machine) => annexClient.canReachMachine(machine)));
-    startHandoffs();
+    let handoffsCancelled = false;
+    watches.push(() => { handoffsCancelled = true; });
+    void import(/* webpackChunkName: "handoff" */ '../services/handoff-host')
+      .then(({ startHandoffs }) => {
+        if (!handoffsCancelled) startHandoffs();
+      })
+      .catch((err) => {
+        logFailure('core:handoff', 'Failed to start handoffs', err, {}, 'error');
+      });
     // Other computers' Dispatchers (#3349): one read-only snapshot, recomputed when its sources change.
     watches.push(watchDispatcherPresence((machine) => annexClient.canReachMachine(machine), (machine) => annexClient.lastConfirmedConnectivity(machine)));
     // And its memory pages for them, keyed by machine-qualified address.

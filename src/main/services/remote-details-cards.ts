@@ -1,12 +1,12 @@
 import { actionDetailsNames } from './actions/details-names';
 import type { RemoteDetailsCard } from '../../shared/remote-agent-details';
-import { readActionDetailsForAgent, peekActionProjectName } from './actions';
 import { getAgentCanvasMemberships } from './canvas-store-reader';
 import { row } from './remote-details-presentation';
 
 export { readConnectionCard } from './remote-connection-card';
 
-export function readActionCard(c: RemoteDetailsCard, agentId: string, projectId: string, dispatcher = false, selectedNames?: { agentName?: string; projectName?: string }) {
+export async function readActionCard(c: RemoteDetailsCard, agentId: string, projectId: string, dispatcher = false, selectedNames?: { agentName?: string; projectName?: string }) {
+  const { readActionDetailsForAgent, peekActionProjectName } = await import(/* webpackChunkName: "actions" */ './actions');
   const resolver = actionDetailsNames(peekActionProjectName, { agentId, projectId, ...selectedNames });
   const fields = readActionDetailsForAgent(agentId, projectId, dispatcher, resolver.names);
   c.summary = fields.summary; c.rows = fields.rows; c.notes.push(...fields.notes, ...resolver.notices()); c.omitted += fields.omitted;

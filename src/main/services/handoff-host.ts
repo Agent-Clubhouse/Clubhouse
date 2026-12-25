@@ -1,4 +1,5 @@
 import { deliverToAgent } from './deliver-to-agent';
+import { registerHandoffHostBindings } from './handoff-route-registry';
 import { AgentStoppingError } from './agent-runtime/agent-stopping';
 import { every } from './timing';
 import { assertHandoffControlAuthority } from './handoff-control-authority';
@@ -1154,3 +1155,11 @@ export async function prepareNewHandoffHelper(agentId: string, id: string, proje
   }
   return result;
 }
+
+registerHandoffHostBindings({
+  receiveNetworkHandoff,
+  receiveHandoffTransfer,
+  readHandoffState,
+  localHandoffAgent,
+  readHandoffTargets,
+});

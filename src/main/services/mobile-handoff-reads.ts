@@ -3,10 +3,10 @@ import { sameHandoffAgent, type HandoffTarget } from '../../shared/handoffs';
 import type { MobileHandoffView } from '../../shared/mobile-handoffs';
 import { MOBILE_HANDOFF_CAPABILITY } from '../../shared/mobile-handoffs';
 import { scanHandoffSecrets } from '../../shared/handoff-secrets';
-import { readHandoffState, localHandoffAgent, readHandoffTargets } from './handoff-host';
 import { inspectHandoffTransferBounds } from './handoff-transfer-settings';
 import { inspectHandoffSecretExceptionCount } from './handoff-secret-settings';
 import { MobileControlError } from './mobile-control';
+import { loadHandoffHost } from './handoff-route-registry';
 
 const address = (a: HandoffTarget): HandoffTarget => 'agentId' in a ? { agentId: a.agentId, machine: a.machine } : { machine: a.machine, via: 'dispatcher' };
 const safeText = (text: string) => scanHandoffSecrets('handoff-metadata.txt', new TextEncoder().encode(text)).length ? '[redacted]' : text;
@@ -25,6 +25,8 @@ async function review(projectId: string | undefined) {
 export async function listMobileHandoffs(agentId: string, projectId: string | undefined, query: URLSearchParams, current: () => void) {
   current();
   if ([...query.keys()].some(key => key !== 'cursor') || query.getAll('cursor').length > 1) invalid();
+  const { readHandoffState, localHandoffAgent } = await loadHandoffHost();
+  current();
   const actor = localHandoffAgent(agentId), host = readHandoffState();
   const policy = await review(projectId); current();
   const pending = new Set(host.commands.list().map(c => c.id));
@@ -59,6 +61,8 @@ export async function mobileHandoffTargets(agentId: string, query: URLSearchPara
   if ([...query.keys()].some(key => key !== 'id') || query.getAll('id').length > 1) invalid();
   const id = query.get('id') ?? undefined;
   if (id !== undefined && !/^[a-f0-9]{8}-[a-f0-9]{4}-[1-8][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(id)) invalid();
+  current();
+  const { readHandoffState, localHandoffAgent, readHandoffTargets } = await loadHandoffHost();
   current(); const host = readHandoffState();
   // Participant lookup happens before any target inventory or remote manifest read.
   if (id !== undefined) {
