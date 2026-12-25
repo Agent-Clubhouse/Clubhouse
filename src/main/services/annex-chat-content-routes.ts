@@ -6,6 +6,7 @@
 import { app } from 'electron';
 import { isDisposedAgent } from '../../shared/agent-helpers';
 import { RICH_CHAT_CONTENT_FLAG } from '../../shared/chat';
+import { loadHandoffArtifactHost } from './handoff-route-registry';
 import { isArtifactId } from '../../shared/handoff-artifacts';
 import { RECEIVED_ARTIFACT_PREVIEW_LIMITS } from '../../shared/received-artifact-previews';
 import { isRunTranscriptAgentId } from '../../shared/remote-run-transcript';
@@ -189,7 +190,7 @@ export function createChatContentRoutes(deps: ChatContentRouteDeps) {
         try { id = decodeURIComponent(match[1]); } catch { /* telemetry-exempt: caller strings never enter errors. */ }
         if (!isArtifactId(id)) { sendPrivateJson(ctx.res, 400, { error: 'invalid_query' }, current); return; }
       }
-      const { artifactHost } = await import(/* webpackChunkName: "handoff" */ './handoff-artifact-host');
+      const { artifactHost } = await loadHandoffArtifactHost();
       current();
       const host = artifactHost();
       if (content) {

@@ -24,6 +24,7 @@ import * as groupProjectNetwork from './group-project-network';
 import type { GroupWriteAuthority } from './group-project-write-authority';
 import { artifactFailure } from './handoff-artifact-errors';
 import { artifactPeerOwner } from './handoff-artifact-owner';
+import { loadHandoffArtifactHost, loadHandoffHost } from './handoff-route-registry';
 import { linkedProjectStateCapabilities, receiveLinkedProjectState } from './linked-project-state-network';
 import { logFailure } from './log-failure';
 import { appLog } from './log-service';
@@ -291,7 +292,7 @@ export function createNetworkRoutes(deps: NetworkRouteDeps) {
     if (body === undefined) return;
     if (!currentRequest && !stillCalling(ctx, machine)) return;
     try {
-      const { receiveNetworkHandoff } = await import(/* webpackChunkName: "handoff" */ './handoff-host');
+      const { receiveNetworkHandoff } = await loadHandoffHost();
       if (currentRequest && !currentRequest()) { sendJson(ctx.res, 400, { error: 'handoff_refused' }); return; }
       if (!currentRequest && !stillCalling(ctx, machine)) return;
       const record = await receiveNetworkHandoff(machine, body, ...(currentRequest ? [currentRequest] as const : []));
@@ -363,7 +364,7 @@ export function createNetworkRoutes(deps: NetworkRouteDeps) {
       const beforeRead = () => {
         if (ctx.principal?.via === 'reverse' && !deps.requestLive(ctx.req) || !deps.controls(ctx.principal) || agentCallPeer(ctx) !== machine) throw tagHandoffTransferError(new Error('authorization_revoked'), 'peer_or_link');
       };
-      const { receiveHandoffTransfer } = await import(/* webpackChunkName: "handoff" */ './handoff-host');
+      const { receiveHandoffTransfer } = await loadHandoffHost();
       if (!stillCalling(ctx, machine)) return;
       const reply = await receiveHandoffTransfer(machine, body, beforeRead);
       if (stillCalling(ctx, machine)) sendJson(ctx.res, 200, reply);
@@ -393,7 +394,7 @@ export function createNetworkRoutes(deps: NetworkRouteDeps) {
       ctx.req.resume(); return;
     }
     try {
-      const { artifactHost } = await import(/* webpackChunkName: "handoff" */ './handoff-artifact-host');
+      const { artifactHost } = await loadHandoffArtifactHost();
       current();
       const authority = { machine, owner, current };
       if (transfer) {

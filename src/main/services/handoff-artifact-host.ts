@@ -10,6 +10,7 @@ import { verifyWindowsQuarantineRoot } from './handoff-quarantine-windows';
 import { HumanArtifactService } from './handoff-artifact-service';
 import { HandoffArtifactError } from './handoff-artifact-errors';
 import { artifactPeerOwner } from './handoff-artifact-owner';
+import { registerHandoffArtifactHostBindings } from './handoff-route-registry';
 import { attachFileOfferRequests } from './file-offer-requests';
 import { makePrivateFolder } from './handoff-private-folder';
 
@@ -78,3 +79,5 @@ export function restorePendingFileOffers(): void {
     || ('acceptHandoffs' in settings && settings.acceptHandoffs === false)) return;
   artifactHost();
 }
+
+registerHandoffArtifactHostBindings({ artifactHost });
