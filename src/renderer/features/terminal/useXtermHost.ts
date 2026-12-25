@@ -183,7 +183,7 @@ export function useXtermHost(
         .then((mods) => mount(mods, true))
         .catch((err) => {
           if (disposed) return;
-          rendererLog('core:terminal', 'error', 'Failed to load xterm chunk', {
+          rendererLog('ui:terminal:render', 'error', 'Failed to load xterm chunk', {
             meta: { error: err instanceof Error ? err.message : String(err) },
           });
         });
