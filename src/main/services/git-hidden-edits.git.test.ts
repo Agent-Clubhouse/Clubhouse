@@ -37,7 +37,8 @@ import type { DurableAgentConfig } from '../../shared/types';
 
 const ORCH_ID = 'durable_1_orch';
 const HELPER_ID = 'durable_2_helper';
-const SAVED_ENV_KEYS = ['GIT_CONFIG_GLOBAL', 'GIT_CONFIG_NOSYSTEM', 'XDG_CONFIG_HOME'] as const;
+const IDENTITY_ENV_KEYS = ['GIT_AUTHOR_NAME', 'GIT_AUTHOR_EMAIL', 'GIT_COMMITTER_NAME', 'GIT_COMMITTER_EMAIL', 'EMAIL'] as const;
+const SAVED_ENV_KEYS = ['GIT_CONFIG_GLOBAL', 'GIT_CONFIG_NOSYSTEM', 'XDG_CONFIG_HOME', ...IDENTITY_ENV_KEYS] as const;
 
 let root: string;
 let project: string;
@@ -81,16 +82,21 @@ beforeEach(() => {
   root = fs.mkdtempSync(path.join(os.tmpdir(), 'clubhouse-hidden-git-'));
   base.dir = path.join(root, 'base');
   const emptyConfig = path.join(root, 'empty.gitconfig');
-  fs.writeFileSync(emptyConfig, '[core]\n\tautocrlf = false\n[commit]\n\tgpgsign = false\n');
+  fs.writeFileSync(emptyConfig, '[core]\n\tautocrlf = false\n[commit]\n\tgpgsign = false\n[user]\n\tuseConfigOnly = true\n');
   savedEnv = Object.fromEntries(SAVED_ENV_KEYS.map((k) => [k, process.env[k]]));
   process.env.GIT_CONFIG_GLOBAL = emptyConfig;
   process.env.GIT_CONFIG_NOSYSTEM = '1';
   process.env.XDG_CONFIG_HOME = root;
+  for (const key of IDENTITY_ENV_KEYS) delete process.env[key];
 
   project = path.join(root, 'project');
   fs.mkdirSync(project);
   git(['init', '-q']);
   git(['checkout', '-q', '-b', 'main']);
+  git(['config', 'core.autocrlf', 'false']);
+  git(['config', 'commit.gpgsign', 'false']);
+  git(['config', 'user.name', 'Clubhouse Test']);
+  git(['config', 'user.email', 'test@example.com']);
   writeFile(project, '.gitignore', '.clubhouse/\n');
   writeFile(project, 'README.md', 'readme\n');
   writeFile(project, 'src/config.ts', 'export const env = "prod";\n');
@@ -404,7 +410,7 @@ describe('helper disposal & scratch worktree loss checks (#6412)', () => {
     expect(fs.existsSync(path.join(wt, 'sparse', 'only.txt'))).toBe(false);
 
     const disposed = await disposeHelper(project, HELPER_ID);
-    expect(disposed.ok).toBe(true);
+    expect(disposed).toMatchObject({ ok: true });
     expect(fs.existsSync(wt)).toBe(false);
   });
 });
@@ -505,7 +511,7 @@ describe('save-before-delete refuses hidden edits without committing or deleting
     const result = await deleteCommitAndPush(project, HELPER_ID);
     await flushAllAgentConfigs();
 
-    expect(result.ok).toBe(true);
+    expect(result).toMatchObject({ ok: true });
     expect(fs.existsSync(wt)).toBe(false);
     expect(agentRow()).toBeUndefined();
     const tip = revOrNull('refs/remotes/origin/helper/standby');
