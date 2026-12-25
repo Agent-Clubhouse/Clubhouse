@@ -31,7 +31,7 @@ import { useQuickAgentStore } from './stores/quickAgentStore';
 import { handleShortcutKeydown } from './shortcut-dispatch';
 import { pluginEventBus } from './plugins/plugin-events';
 import { wasFoundRunning } from './stores/agent/agentUtils';
-import { useAppCanvasStore, getProjectCanvasStore, hasProjectCanvasStore, getKnownProjectIds } from './plugins/builtin/canvas/main';
+import { useAppCanvasStore, getProjectCanvasStore, hasProjectCanvasStore, getKnownProjectIds } from './plugins/builtin/canvas/canvas-stores';
 import { applyCanvasMutation } from './plugins/builtin/canvas/canvas-sync';
 import type { AgentHookEvent, AgentStatus, CanvasMutation, CompletedQuickAgent, HelperDisposeRequest, ResolvedProtocolAction } from '../shared/types';
 import { summarizeHeadlessTranscript, type HeadlessTranscriptSummary } from '../shared/headless-transcript';

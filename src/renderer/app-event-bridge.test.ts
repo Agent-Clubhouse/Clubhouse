@@ -295,7 +295,7 @@ vi.mock('./plugins/plugin-events', () => ({
 }));
 
 const mockRemoveDeletedGroup = vi.hoisted(() => vi.fn());
-vi.mock('./plugins/builtin/canvas/main', () => ({
+vi.mock('./plugins/builtin/canvas/canvas-stores', () => ({
   useAppCanvasStore: { getState: () => ({ canvases: [], removeDeletedGroupProject: mockRemoveDeletedGroup }) },
   getProjectCanvasStore: vi.fn(() => ({ getState: () => ({ canvases: [] }) })),
   hasProjectCanvasStore: vi.fn(() => false),
@@ -322,7 +322,7 @@ import { pluginEventBus } from './plugins/plugin-events';
 import { usePendingPermissionStore } from './stores/pendingPermissionStore';
 import { useAgentDetailsStore } from './features/agents/details/detailsStore';
 import { useBulletinReadStore } from './stores/bulletinReadStore';
-import { getKnownProjectIds, getProjectCanvasStore } from './plugins/builtin/canvas/main';
+import { getKnownProjectIds, getProjectCanvasStore } from './plugins/builtin/canvas/canvas-stores';
 
 import { createChatViewState, useChatStore } from './stores/chatStore';
 import { useDispatcherStore } from './features/dispatcher/dispatcherStore';

@@ -14,7 +14,7 @@ import { useProjectStore } from '../../../stores/projectStore';
 import { useUIStore } from '../../../stores/uiStore';
 import { isRemoteProjectId, parseNamespacedId, useRemoteProjectStore } from '../../../stores/remoteProjectStore';
 import { useAnnexClientStore } from '../../../stores/annexClientStore';
-import { getProjectCanvasStore, useAppCanvasStore } from '../../../plugins/builtin/canvas/main';
+import { getProjectCanvasStore, useAppCanvasStore } from '../../../plugins/builtin/canvas/canvas-stores';
 import type { CanvasInstance } from '../../../plugins/builtin/canvas/canvas-types';
 
 const CANVAS_TAB = 'plugin:canvas';

@@ -6,9 +6,8 @@ import { CanvasHubView, CanvasSwitcher } from './CanvasHubView';
 import { useProjectStore } from '../stores/projectStore';
 import { useUIStore } from '../stores/uiStore';
 import { applyCanvasSelection, cancelPendingCanvasHubSelection } from '../plugins/builtin/canvas/canvas-hub-selection';
-import { getProjectCanvasStore, useAppCanvasStore } from '../plugins/builtin/canvas/main';
-
-vi.mock('../plugins/builtin/canvas/main', async () => {
+import { getProjectCanvasStore, useAppCanvasStore } from '../plugins/builtin/canvas/canvas-stores';
+vi.mock('../plugins/builtin/canvas/canvas-stores', async () => {
   const { createCanvasStore } = await import('../plugins/builtin/canvas/canvas-store');
   return { useAppCanvasStore: createCanvasStore(), getProjectCanvasStore: vi.fn() };
 });

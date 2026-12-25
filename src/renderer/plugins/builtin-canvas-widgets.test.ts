@@ -545,12 +545,13 @@ describe('built-in plugin activate() canvas widget registration', () => {
     (p) => p.manifest.contributes?.canvasWidgets && p.manifest.contributes.canvasWidgets.length > 0,
   );
 
-  for (const { manifest, module: mod } of pluginsWithWidgets) {
-    // Skip plugins that don't have an activate function (pack-only)
-    if (typeof mod.activate !== 'function') continue;
+  for (const plugin of pluginsWithWidgets) {
+    const { manifest } = plugin;
 
     describe(`${manifest.id} plugin activate()`, () => {
-      it('calls api.canvas.registerWidgetType for each declared canvas widget', () => {
+      it('calls api.canvas.registerWidgetType for each declared canvas widget', async () => {
+        const mod = plugin.module ?? (await plugin.loadModule?.());
+        if (typeof mod?.activate !== 'function') return;
         const registerWidgetTypeSpy = vi.fn(() => ({ dispose: vi.fn() }));
         const ctx = createMockContext({ pluginId: manifest.id });
         const api = createMockAPI({
@@ -560,7 +561,7 @@ describe('built-in plugin activate() canvas widget registration', () => {
           },
         });
 
-        mod.activate!(ctx, api);
+        mod.activate(ctx, api);
 
         const declaredWidgetIds = manifest.contributes!.canvasWidgets!.map((w) => w.id);
         for (const widgetId of declaredWidgetIds) {
@@ -573,7 +574,9 @@ describe('built-in plugin activate() canvas widget registration', () => {
         }
       });
 
-      it('provides a React component for each registered widget', () => {
+      it('provides a React component for each registered widget', async () => {
+        const mod = plugin.module ?? (await plugin.loadModule?.());
+        if (typeof mod?.activate !== 'function') return;
         const registeredDescriptors: any[] = [];
         const registerWidgetTypeSpy = vi.fn((desc: any) => {
           registeredDescriptors.push(desc);
@@ -587,7 +590,7 @@ describe('built-in plugin activate() canvas widget registration', () => {
           },
         });
 
-        mod.activate!(ctx, api);
+        mod.activate(ctx, api);
 
         for (const desc of registeredDescriptors) {
           expect(

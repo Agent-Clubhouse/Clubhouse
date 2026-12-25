@@ -128,7 +128,7 @@ const mockProjectCanvasStore = Object.assign(
   { getState: () => projectCanvasState, subscribe: () => () => {}, destroy: () => {} },
 );
 
-vi.mock('../../plugins/builtin/canvas/main', () => ({
+vi.mock('../../plugins/builtin/canvas/canvas-stores', () => ({
   getProjectCanvasStore: () => mockProjectCanvasStore,
   getKnownProjectIds: () => [] as string[],
   useAppCanvasStore: Object.assign(

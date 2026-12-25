@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { useProjectStore } from '../stores/projectStore';
 import { useUIStore } from '../stores/uiStore';
 import { createScopedStorage } from '../plugins/plugin-api-storage';
-import { getProjectCanvasStore, useAppCanvasStore } from '../plugins/builtin/canvas/main';
+import { getProjectCanvasStore, useAppCanvasStore } from '../plugins/builtin/canvas/canvas-stores';
 import { moveListFocus } from '../components/layers';
 import { requestCanvasHubSelection } from './canvasHubNavigation';
 import { CANVAS_HUB_VIEW_ID } from './coreAppItems';

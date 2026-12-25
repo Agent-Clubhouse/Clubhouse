@@ -85,8 +85,13 @@ describe('validateAllBuiltinPlugins', () => {
 });
 
 describe('getBuiltinPlugins catch-all', () => {
-  it('all registered built-in plugins pass validation', () => {
-    const plugins = getBuiltinPlugins();
+  it('all registered built-in plugins pass validation', async () => {
+    const plugins = await Promise.all(
+      getBuiltinPlugins().map(async (p) => ({
+        ...p,
+        module: p.module ?? (await p.loadModule?.()),
+      })),
+    );
     const result = validateAllBuiltinPlugins(plugins);
     expect(result.errors).toEqual([]);
     expect(result.valid).toBe(true);
