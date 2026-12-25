@@ -17,11 +17,16 @@ vi.mock('./chat-idle-settings', () => ({ setAgentIdleSleep: vi.fn() }));
 
 import {
   clearAgentConfigCache,
+  deleteForce,
+  deleteUnregister,
   flushAllAgentConfigs,
   getDisposeChecks,
   getWorktreeStatus,
   resolveHelpersForDelete,
 } from './agent-config';
+import { HelperEvalsStore, _setHelperEvalsStoreForTesting } from './helper-evals-store';
+import { _resetHelperEvalsCaptureForTesting } from './helper-evals-capture';
+import type { HelperDecisionRecord } from '../../shared/telemetry/helper-usage-contract';
 import { findGitCommonDir } from './git-service';
 import { buildClubhouseMcpDef } from './clubhouse-mcp/injection';
 import type { DurableAgentConfig } from '../../shared/types';
@@ -242,4 +247,56 @@ it('checks the main-only batch guard at actual helper disposal and preserves its
   expect(result).toMatchObject({ ok: false, failed: [{ agentId: 'durable_2_a', reason: 'Helper work changed after review' }], helperIds: ['durable_3_b'] });
   expect(fs.existsSync(worktree('helper-a'))).toBe(true);
   expect(branchExists('helper-a/standby')).toBe(true);
+});
+
+describe('helper eval closing across disposal and deletion paths (#6290)', () => {
+  const evalDecision: HelperDecisionRecord = {
+    decisionId: 'd1', decidedAtMs: 0, policyVersion: 9, mode: 'auto', outcome: 'chosen',
+    requested: { provider: 'auto', model: null, effort: null, difficulty: 'medium' },
+    resolved: { provider: 'copilot-cli', model: 'model-a', effort: null, difficulty: 'medium' },
+    settings: { autoEnabled: true, enabledProviders: 1 },
+    candidates: [{ provider: 'copilot-cli', eligible: true, chosen: true, load: { live: 0, reserved: 0 } }],
+  };
+
+  let evalBase: string;
+  let evalStore: HelperEvalsStore;
+
+  beforeEach(async () => {
+    evalBase = fs.mkdtempSync(path.join(os.tmpdir(), 'clubhouse-helper-evals-'));
+    evalStore = new HelperEvalsStore({ baseDir: evalBase });
+    _setHelperEvalsStoreForTesting(evalStore);
+    for (const helperId of ['durable_2_a', 'durable_3_b']) {
+      await evalStore.start({
+        helperId, parentAgentId: 'durable_1_orch', projectId: 'proj-1', crossProject: false, task: 'Work', decision: evalDecision,
+      });
+      await evalStore.spawn(helperId, 'started');
+    }
+  });
+
+  afterEach(async () => {
+    await evalStore.flush();
+    _resetHelperEvalsCaptureForTesting();
+    _setHelperEvalsStoreForTesting();
+    removeTestTempDirSync(evalBase);
+  });
+
+  it('closes every disposed helper eval when deleting an orchestrator together with its helpers', async () => {
+    const result = await resolveHelpersForDelete(project, 'durable_1_orch', 'dispose');
+    expect(result.ok).toBe(true);
+    await evalStore.flush();
+    expect((await evalStore.read('durable_2_a'))?.execution.disposedAtMs).not.toBeNull();
+    expect((await evalStore.read('durable_3_b'))?.execution.disposedAtMs).not.toBeNull();
+    expect((await evalStore.read('durable_2_a'))?.outcome.dispose).toMatchObject({ status: 'disposed', forced: false });
+    expect((await evalStore.read('durable_3_b'))?.outcome.dispose).toMatchObject({ status: 'disposed', forced: false });
+  });
+
+  it('closes a helper eval when the helper is deleted directly (force or unregister)', async () => {
+    expect((await deleteForce(project, 'durable_2_a')).ok).toBe(true);
+    expect((await deleteUnregister(project, 'durable_3_b')).ok).toBe(true);
+    await evalStore.flush();
+    expect((await evalStore.read('durable_2_a'))?.execution.disposedAtMs).not.toBeNull();
+    expect((await evalStore.read('durable_3_b'))?.execution.disposedAtMs).not.toBeNull();
+    expect((await evalStore.read('durable_2_a'))?.outcome.dispose).toMatchObject({ status: 'forced', forced: true });
+    expect((await evalStore.read('durable_3_b'))?.outcome.dispose).toMatchObject({ status: 'disposed', forced: false });
+  });
 });

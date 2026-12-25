@@ -22,6 +22,7 @@ export type HelperVerdict = (typeof HELPER_VERDICTS)[number];
 export const HELPER_USAGE_GAPS = [
   'no_store', 'not_recorded', 'damaged_day', 'read_failed', 'history_lost', 'not_disposed', 'run_missing', 'no_turns',
   'turns_without_usage', 'figures_incomplete', 'subagents_excluded', 'subagents_unknown', 'repeats_unknown', 'turn_cut_off',
+  'turn_incomplete', 'turn_outcome_unknown',
 ] as const;
 export type HelperUsageGap = (typeof HELPER_USAGE_GAPS)[number];
 
@@ -40,6 +41,8 @@ export interface HelperUsageCapture {
   startedAtMs?: number;
   /** Recorded turns and runs added up. */
   lines: number;
+  /** Short digests of the recorded turns and runs counted in `lines`, when bounded and identifiable. */
+  lineDigests?: string[];
   gaps: HelperUsageGap[];
   /** Left out when nothing was reported, or for more than 16 models. */
   byModel?: HelperModelUsage[];
@@ -126,7 +129,7 @@ export interface HelperLifecycleEvalRecord {
     };
     tokenCoverage: 'complete' | 'partial' | 'none' | 'not_supported';
     usage?: HelperUsageCapture;
-    /** Clubhouse stopped the helper for a disposal while a chat turn was open. That turn's use may never be recorded. */
+    /** A chat turn was open when the helper stopped, slept, cleared context, or exited without finishing it. That turn's use may never be recorded. */
     turnCutOff?: true;
     quotaBurnBp?: { weekly?: number; fiveHour?: number; attribution: 'whole_login_unknown' | 'interval_isolated' };
   };

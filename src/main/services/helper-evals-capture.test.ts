@@ -11,8 +11,11 @@ vi.mock('./base-dir', () => ({ getBaseDirPath: () => '/nonexistent-base-dir' }))
 vi.mock('./git-service', () => ({ getGithubRepo: async () => 'acme/app' }));
 vi.mock('./agent-runtime', () => ({ getAgentRuntime: (id: string) => runtimes[id] }));
 
-import { captureHelperPullRequests, captureHelperTurnCutOff, captureHelperUsage, isHelperMidTurn, _resetHelperEvalsCaptureForTesting } from './helper-evals-capture';
+import {
+  captureHelperContextCleared, captureHelperPullRequests, captureHelperTurnCutOff, captureHelperUsage, isHelperMidTurn, _resetHelperEvalsCaptureForTesting,
+} from './helper-evals-capture';
 import { HelperEvalsStore, _setHelperEvalsStoreForTesting } from './helper-evals-store';
+import * as usageStore from './usage-attribution-store';
 import { recordUsageTurn, startUsageStore, _resetUsageStoreForTesting } from './usage-attribution-store';
 
 const runtimes: Record<string, { kind: string; getState(): string }> = {};
@@ -76,7 +79,7 @@ function turn(extra: Record<string, unknown> = {}): void {
   turnNumber++;
   recordUsageTurn({
     recordId: `record-${turnNumber}`, agentId: 'helper', sessionId: 's', turnId: `turn-${turnNumber}`, kind: 'turn', driver: 'copilot_sdk',
-    provider: 'copilot-cli', model: 'model-a', source: 'summed_calls', scope: 'inclusive', completeness: 'complete',
+    provider: 'copilot-cli', model: 'model-a', source: 'summed_calls', scope: 'inclusive', completeness: 'complete', stopReason: 'end_turn',
     input: 100, cachedInput: 60, output: 10, ...extra,
   }, clock);
 }
@@ -306,25 +309,223 @@ describe('helper usage capture', () => {
 
   it('says not_supported for a CLI that reports no figures', async () => {
     await startHelper();
-    const unreported = { kind: 'run', driver: 'terminal', input: undefined, cachedInput: undefined, output: undefined, completeness: 'none', scope: 'unscoped' };
+    const unreported = { kind: 'run', driver: 'terminal', stopReason: 'exited', input: undefined, cachedInput: undefined, output: undefined, completeness: 'none', scope: 'unscoped' };
     turn({ ...unreported, coverage: 'not_supported' });
     expect(await dispose()).toMatchObject({ turns: null, tokens: NOTHING, tokenCoverage: 'not_supported' });
   });
 
   it('says none for a readable CLI whose figures weren\'t found', async () => {
     await startHelper();
-    turn({ kind: 'run', driver: 'terminal', input: undefined, cachedInput: undefined, output: undefined, completeness: 'none', scope: 'unscoped', coverage: 'no_session' });
+    turn({ kind: 'run', driver: 'terminal', stopReason: 'exited', input: undefined, cachedInput: undefined, output: undefined, completeness: 'none', scope: 'unscoped', coverage: 'no_session' });
     expect(await dispose()).toMatchObject({ tokens: NOTHING, tokenCoverage: 'none' });
   });
 
   it('doesn\'t count a terminal run as a turn, and notices a run whose line is missing', async () => {
     await startHelper();
-    turn({ kind: 'run', driver: 'terminal' });
+    turn({ kind: 'run', driver: 'terminal', stopReason: 'exited' });
     await store.wake('helper');
     await store.spawn('helper', 'started');
     const used = await dispose();
     expect(used).toMatchObject({ turns: null, turnsWithoutUsage: null, tokens: { input: 100 }, tokenCoverage: 'partial' });
     expect(used.usage?.gaps).toEqual(['run_missing']);
+  });
+
+  it.each([
+    ['chat crash (error)', { kind: 'turn', stopReason: 'error' }],
+    ['chat cancelled', { kind: 'turn', stopReason: 'cancelled' }],
+    ['chat timeout', { kind: 'turn', stopReason: 'timeout' }],
+    ['chat max_tokens', { kind: 'turn', stopReason: 'max_tokens' }],
+    ['chat max_turns', { kind: 'turn', stopReason: 'max_turns' }],
+    ['chat refusal', { kind: 'turn', stopReason: 'refusal' }],
+    ['headless failed run', { kind: 'run', driver: 'headless', stopReason: 'failed' }],
+    ['headless interrupted run', { kind: 'run', driver: 'headless', stopReason: 'interrupted' }],
+    ['terminal non-zero exit', { kind: 'run', driver: 'terminal', stopReason: 'exited_with_error' }],
+  ])('never reads %s as complete', async (_label, extra) => {
+    await startHelper();
+    turn(extra);
+    const used = await dispose();
+    expect(used.tokenCoverage).toBe('partial');
+    expect(used.usage?.gaps).toContain('turn_incomplete');
+  });
+
+  it('keeps older on-disk lines without stopReason readable while marking outcome unknown', async () => {
+    await startHelper();
+    turn({ stopReason: undefined });
+    const used = await dispose();
+    expect(used).toMatchObject({ turns: 1, tokens: { input: 100, output: 10 }, tokenCoverage: 'partial' });
+    expect(used.usage?.gaps).toEqual(['turn_outcome_unknown']);
+  });
+
+  it('detects a lost older turn even when another turn was written while the earlier reading was under way', async () => {
+    await startHelper();
+    // T1 recorded before the first reading begins.
+    const t1At = clock + 60_000;
+    const t1 = {
+      ts: new Date(t1At).toISOString(), ns: 'core:usage', msg: 'Usage turn',
+      meta: {
+        recordId: 'r-1', agentId: 'helper', sessionId: 's', turnId: 't-1', kind: 'turn', driver: 'copilot_sdk',
+        provider: 'copilot-cli', model: 'model-a', source: 'summed_calls', scope: 'inclusive', completeness: 'complete',
+        stopReason: 'end_turn', input: 100, cachedInput: 60, output: 10,
+      },
+    };
+    // Reading R1 starts at t1At + 10s, sees only [T1], and finishes at t1At + 20s.
+    // T2 is written at t1At + 15s (DURING R1, so R1 missed it, yet t2At <= R1.capturedAtMs!).
+    const r1Start = t1At + 10_000;
+    const t2At = t1At + 15_000;
+    const r1Finish = t1At + 20_000;
+    const t2 = {
+      ts: new Date(t2At).toISOString(), ns: 'core:usage', msg: 'Usage turn',
+      meta: {
+        recordId: 'r-2', agentId: 'helper', sessionId: 's', turnId: 't-2', kind: 'turn', driver: 'copilot_sdk',
+        provider: 'copilot-cli', model: 'model-a', source: 'summed_calls', scope: 'inclusive', completeness: 'complete',
+        stopReason: 'end_turn', input: 200, cachedInput: 0, output: 20,
+      },
+    };
+    await store.recordUsage('helper', { startedAtMs: r1Start, finishedAtMs: r1Finish, records: [t1], gaps: [] });
+    expect((await store.read('helper'))!.execution).toMatchObject({ turns: 1, tokens: { input: 100, output: 10 } });
+
+    // Now the store loses T1 (e.g. older day pruned/truncated), leaving only [T2].
+    // The count in store (1) matches earlier.lines (1) and t2At <= earlier.capturedAtMs.
+    clock = r1Finish + 5_000;
+    await store.dispose('helper', false, CHECKS);
+    await store.recordUsage('helper', { startedAtMs: clock + 1_000, finishedAtMs: clock + 2_000, records: [t2], gaps: [] });
+    const afterLoss = (await store.read('helper'))!.execution;
+    expect(afterLoss).toMatchObject({
+      turns: 2,
+      tokens: { input: 300, cachedInput: 60, output: 30 },
+      tokenCoverage: 'partial',
+      usage: { lines: 2 },
+    });
+    expect(afterLoss.usage?.gaps).toEqual(['history_lost']);
+
+    // Repeating the reading with still only [T2] in the store neither double-counts T2 nor drops T1.
+    await store.recordUsage('helper', { startedAtMs: clock + 3_000, finishedAtMs: clock + 4_000, records: [t2], gaps: [] });
+    expect((await store.read('helper'))!.execution).toMatchObject({
+      turns: 2,
+      tokens: { input: 300, cachedInput: 60, output: 30 },
+      tokenCoverage: 'partial',
+      usage: { lines: 2 },
+    });
+  });
+
+  it('coalesces overlapping hand-off and disposal readings into one day-file scan when no turn arrives mid-scan', async () => {
+    await startHelper();
+    turn();
+    const realRead = usageStore.readStoredUsage;
+    let releaseScan!: () => void;
+    let scanEntered!: () => void;
+    const entered = new Promise<void>((resolve) => { scanEntered = resolve; });
+    const spy = vi.spyOn(usageStore, 'readStoredUsage').mockImplementation(async (files, each) => {
+      scanEntered();
+      await new Promise<void>((resolve) => { releaseScan = resolve; });
+      return realRead(files, each);
+    });
+    try {
+      const before = recorded;
+      clock += 1_000;
+      captureHelperUsage('helper');
+      await entered;
+      // Disposal arrives while the hand-off scan is still in flight.
+      clock += 1_000;
+      await store.dispose('helper', false, CHECKS);
+      captureHelperUsage('helper', { final: true });
+      releaseScan();
+      const used = await settled(before + 1);
+      await store.flush();
+      expect(spy).toHaveBeenCalledTimes(1);
+      expect(used).toMatchObject({ turns: 1, tokens: { input: 100, output: 10 }, tokenCoverage: 'complete' });
+      expect(used.usage?.gaps).toEqual([]);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it('runs a trailing scan when a turn is written while an overlapping scan is in flight', async () => {
+    await startHelper();
+    turn();
+    const realRead = usageStore.readStoredUsage;
+    let releaseFirst!: () => void;
+    let firstEntered!: () => void;
+    const entered = new Promise<void>((resolve) => { firstEntered = resolve; });
+    let calls = 0;
+    const spy = vi.spyOn(usageStore, 'readStoredUsage').mockImplementation(async (files, each) => {
+      calls++;
+      if (calls === 1) {
+        // Snapshot files before the concurrent turn arrives, then pause before returning.
+        const result = await realRead(files, each);
+        firstEntered();
+        await new Promise<void>((resolve) => { releaseFirst = resolve; });
+        return result;
+      }
+      return realRead(files, each);
+    });
+    try {
+      const before = recorded;
+      clock += 1_000;
+      captureHelperUsage('helper');
+      await entered;
+      // A turn is written and the helper is disposed while the first scan is still in flight.
+      turn({ input: 250, cachedInput: 0, output: 25 });
+      clock += 1_000;
+      await store.dispose('helper', false, CHECKS);
+      captureHelperUsage('helper', { final: true });
+      releaseFirst();
+      const used = await settled(before + 2);
+      expect(spy).toHaveBeenCalledTimes(2);
+      expect(used).toMatchObject({ turns: 2, tokens: { input: 350, output: 35 }, tokenCoverage: 'complete' });
+      expect(used.usage?.gaps).toEqual([]);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it('shares one day-file scan across multiple helpers captured together without cross-polluting damaged days', async () => {
+    await startHelper('helper-old');
+    turn({ agentId: 'helper-old' });
+    fs.appendFileSync(path.join(usageDir, 'usage-2026-12-10.jsonl'), '{"ts":"2026-\n');
+    clock += DAY;
+    await startHelper('helper-new');
+    turn({ agentId: 'helper-new', input: 50, cachedInput: 0, output: 5 });
+    clock += 1_000;
+    await store.dispose('helper-old', false, CHECKS);
+    await store.dispose('helper-new', false, CHECKS);
+
+    const spy = vi.spyOn(usageStore, 'readStoredUsage');
+    try {
+      const before = recorded;
+      captureHelperUsage('helper-old', { final: true });
+      captureHelperUsage('helper-new', { final: true });
+      while (recorded < before + 2) await new Promise((resolve) => setImmediate(resolve));
+      expect(spy).toHaveBeenCalledTimes(1);
+      expect((await store.read('helper-old'))!.execution).toMatchObject({ tokenCoverage: 'partial', usage: { gaps: ['damaged_day'] } });
+      expect((await store.read('helper-new'))!.execution).toMatchObject({ turns: 1, tokens: { input: 50, output: 5 }, tokenCoverage: 'complete', usage: { gaps: [] } });
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it('counts clearing a chat context as a new start so an unlogged earlier run is not hidden as complete', async () => {
+    await startHelper();
+    // First session left no usage line; context is cleared and the second session logs a turn.
+    captureHelperContextCleared('helper');
+    await store.flush();
+    turn({ sessionId: 's2' });
+    const unlogged = await dispose();
+    expect(unlogged).toMatchObject({ runCount: 2, turns: 1, tokenCoverage: 'partial' });
+    expect(unlogged.usage?.gaps).toEqual(['run_missing']);
+
+    // When both sessions leave turns, coverage is still complete.
+    await startHelper('helper-both');
+    turn({ agentId: 'helper-both', sessionId: 's1' });
+    captureHelperContextCleared('helper-both');
+    await store.flush();
+    turn({ agentId: 'helper-both', sessionId: 's2' });
+    clock += 1_000;
+    await store.dispose('helper-both', false, CHECKS);
+    const before = recorded;
+    captureHelperUsage('helper-both', { final: true });
+    while (recorded < before + 1) await new Promise((resolve) => setImmediate(resolve));
+    expect((await store.read('helper-both'))!.execution).toMatchObject({ runCount: 2, turns: 2, tokenCoverage: 'complete', usage: { gaps: [] } });
   });
 
   it('does nothing for a helper without a record', async () => {
