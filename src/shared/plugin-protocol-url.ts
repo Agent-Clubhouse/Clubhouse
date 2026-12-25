@@ -2,7 +2,7 @@
  * Shared URL format for the custom `clubhouse-plugin:` module protocol (Part B).
  *
  * This is the single source of truth for the URL shape so the renderer (which
- * BUILDS the URL in plugin-loader) and the main process (which PARSES it in the
+ * BUILDS the URL in plugin-activation) and the main process (which PARSES it in the
  * protocol handler) can never drift. Pure — no Electron, no fs — so it unit-tests
  * trivially and can be imported from either layer.
  *
