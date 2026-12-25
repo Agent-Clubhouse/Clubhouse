@@ -19,13 +19,12 @@ import { nameIssues } from '../asset-catalog/validation';
 import { withAccess } from '../../../shared/agent-access';
 import { getPermissionMode } from '../free-agent-settings';
 import { canonicalHash } from '../asset-catalog/canonical-hash';
-import { AssetCatalogError, installBuiltinAsset, removeBuiltinAsset, type AssetCatalogStore, type AssetCatalogWritePrecondition } from '../asset-catalog/store';
-import { auditChanged, auditChanges, currentSettingsOrigin, withSettingsSurface } from '../settings-audit';
+import { AssetCatalogError, installBuiltinAsset, type AssetCatalogStore, type AssetCatalogWritePrecondition } from '../asset-catalog/store';
+import { currentSettingsOrigin, withSettingsSurface } from '../settings-audit';
 import { appLog } from '../log-service';
 import type {
   HookAssetPayload,
   ManagedPluginPayload,
-  AssetPayload,
   AssetSource,
   CatalogEntry,
   McpAssetPayload,
@@ -65,12 +64,15 @@ import {
   type ManagedTemplatePushTarget,
   type ManagedTemplateSettings,
 } from '../../../shared/managed-agents-types';
-import { builtinParts, builtinTemplates, DEFAULT_HELPER_TEMPLATE_ID, type BuiltinPart } from './builtins';
-import type { ManagedState, ManagedStateStore } from './state-store';
+import { DEFAULT_HELPER_TEMPLATE_ID } from './builtins';
+import type { ManagedStateStore } from './state-store';
 import { forgetTemplateMisses, replaceMissed, type MissedPush, type PushedAgent } from './missed-pushes';
 import type { ManagedRestartReceipt } from './activation-receipts';
 import { replaceAsciiControl } from '../../../shared/ascii-control';
 import { errorText } from '../../../shared/error-text';
+import { BUILTIN_TEMPLATES, BUILTINS, defaultHelperTemplateIn, isRetiredBuiltin } from './builtin-index';
+import { auditManaged, auditManagedSetting } from './managed-audit';
+import { adoptRetiredBuiltins } from './retired-builtins';
 import { ManagedError, ManagedPartCreationError, ManagedPartDeletionError, type ManagedPartCreationReceipt } from './managed-errors';
 import { contentToPayload, freeName, payloadToContent, previewOf, refuseEnvValues, refuseSkillFolderClash } from './part-content';
 import {
@@ -88,6 +90,7 @@ import {
 import { changeKey, describeSkipped, diffTemplates, planAgentPush, withEffortFollowingModel, withPushed, type AgentPush } from './template-push';
 import { checkTemplateSettings, labelerFor, settingsOf, templateSettingsToKeep, type SettingLabeler } from './template-settings';
 
+export { builtinPart } from './builtin-index';
 export { ManagedError, ManagedPartCreationError } from './managed-errors';
 export { freeName, payloadToContent } from './part-content';
 export { withClubhousePart, withClubhouseSetup } from './setup-lists';
@@ -133,16 +136,6 @@ export interface ManagedAgentsDeps {
   onSetupRemapped?(projectPath: string, agent: DurableAgentConfig, before: ManagedAgentSetup, after: ManagedAgentSetup): Promise<void>;
 }
 
-const BUILTINS = new Map(builtinParts().map((p) => [p.id, p]));
-const BUILTIN_TEMPLATES = new Map(builtinTemplates().map((t) => [t.id, t]));
-
-/** The saved default while that template is still offered, else Clubhouse's own. */
-function defaultHelperTemplateIn(s: ManagedState): string {
-  const id = s.defaultHelperTemplateId;
-  if (id && ((BUILTIN_TEMPLATES.has(id) && isListed(BUILTIN_TEMPLATES.get(id)!)) || s.templates[id])) return id;
-  return DEFAULT_HELPER_TEMPLATE_ID;
-}
-
 /** For a CLI with a size limit on instructions, how to fill them in for this agent before they are measured. */
 export function measuredInstructions(providerId: string | undefined, agent: DurableAgentConfig, projectPath: string): { renderInstructions?: (raw: string) => string } {
   if (!providerDescriptor(providerId)?.hasManagedInstructionsByteBudget) return {};
@@ -170,31 +163,6 @@ function mapCatalogError(err: unknown): never {
     if (code === 'agent_not_permitted') throw new ManagedError('not_permitted');
   }
   throw err;
-}
-
-/**
- * A settings-audit row for a library write (#2671, D13). Only the key and the
- * id: never a name, description, instruction text or MCP value. Who asked comes
- * from the surface the call runs under. The write has happened by now, so a
- * record that can't be written is logged and never fails it.
- */
-async function auditManaged(key: string, targetId?: string): Promise<void> {
-  try {
-    await auditChanged('app', key, targetId);
-  } catch (err) {
-    // telemetry-exempt: the change it describes has happened, and the log says the record is missing
-    appLog('core:managed', 'warn', 'Could not record a managed agents write', { meta: { key, error: errorText(err) } });
-  }
-}
-
-/** An app-wide managed setting, with its old and new value when the value is one to keep. */
-async function auditManagedSetting(key: string, before: unknown, after: unknown): Promise<void> {
-  try {
-    await auditChanges('app', 'managed', undefined, { [key]: before }, { [key]: after }, { [key]: 'value' });
-  } catch (err) {
-    // telemetry-exempt: the change it describes has happened, and the log says the record is missing
-    appLog('core:managed', 'warn', 'Could not record a managed setting change', { meta: { key, error: errorText(err) } });
-  }
 }
 
 export function createManagedAgentsService(deps: ManagedAgentsDeps) {
@@ -546,162 +514,6 @@ export function createManagedAgentsService(deps: ManagedAgentsDeps) {
     return written;
   }
 
-  /**
-   * Write an agent's setup with a retired built-in swapped for its copy. What
-   * start_helper changed (D91) follows the swap, so the line in Details stays.
-   */
-  async function rewriteSetup(projectPath: string, agent: DurableAgentConfig, next: ManagedAgentSetup, from: string, to: string): Promise<void> {
-    const before = agent.managed!;
-    const swap = (ids: string[]) => ids.map((x) => (x === from ? to : x));
-    const helperChanges = before.helperChanges && { added: swap(before.helperChanges.added), removed: swap(before.helperChanges.removed) };
-    const written = await writeAgentSetup(projectPath, agent.id, next, { before: agent, ...(helperChanges && { helperChanges }) });
-    await deps.onSetupRemapped?.(projectPath, agent, before, written);
-  }
-
-  /**
-   * Built-ins an app update retired become the person's own copies (D99,
-   * revising D71). Every agent and custom template that uses a retired
-   * built-in part or template switches to a custom copy with the same name
-   * and content, marked as coming from a retired built-in, visible and
-   * editable in the library. A retired built-in part nothing uses is
-   * removed, and a retired built-in template is no longer listed. Runs with
-   * every built-in install, so a later update's retirements are handled the
-   * same way; once a retired built-in is gone there is nothing left to do.
-   * The copy holds the same text, so what an agent is delivered doesn't
-   * change. While a project's agents can't be read, the retired parts stay
-   * installed, so none of its agents loses one; a later start tries again.
-   */
-  async function adoptRetiredBuiltins(): Promise<void> {
-    const retiredParts = [...BUILTINS.values()].filter((p) => p.retired);
-    const retiredTemplates = [...BUILTIN_TEMPLATES.values()].filter((t) => t.retired);
-    if (retiredParts.length === 0 && retiredTemplates.length === 0) return;
-
-    // "No agents" and "couldn't read them" differ here: a project that couldn't be read keeps the retired parts.
-    const registered = deps.listProjectsChecked ? await deps.listProjectsChecked() : { projects: await deps.listProjects(), readable: true };
-    let incomplete = !registered.readable;
-    const agents: Array<{ projectPath: string; agent: DurableAgentConfig }> = [];
-    for (const project of registered.projects) {
-      try {
-        const read = deps.listAgentsChecked ? await deps.listAgentsChecked(project.path) : { agents: await deps.listAgents(project.path), readable: true };
-        if (!read.readable) incomplete = true;
-        for (const agent of read.agents) agents.push({ projectPath: project.path, agent });
-      } catch (err) {
-        // telemetry-exempt: logged below with the other unreadable projects; the retired parts stay installed.
-        incomplete = true;
-        appLog('core:managed', 'warn', 'Could not read a project\'s agents while adopting retired built-ins', { meta: { error: errorText(err) } });
-      }
-    }
-    if (incomplete) appLog('core:managed', 'warn', 'Some projects or their agents could not be read; retired built-ins stay installed until they can', { meta: { projects: registered.projects.length } });
-    const current = new Map(agents.map(({ projectPath, agent }) => [`${projectPath}\0${agent.id}`, { projectPath, agent }]));
-    const s0 = await state.read();
-    const copies: Record<string, string> = { ...(s0.retiredCopies ?? {}) };
-
-    // ── Templates first, so a template copy's parts are switched with the rest below ──
-    for (const t of retiredTemplates) {
-      const madeFrom = agents.filter(({ agent }) => agent.managed?.templateId === t.id);
-      const helperOf = agents.filter(({ agent }) => agent.helperTemplateId === t.id);
-      const s = await state.read();
-      const inTemplates = Object.values(s.templates).some((x) => x.settings.helperTemplateId === t.id);
-      const isDefault = s.defaultHelperTemplateId === t.id;
-      if (madeFrom.length === 0 && helperOf.length === 0 && !inTemplates && !isDefault) continue;
-      let copyId = copies[t.id] && s.templates[copies[t.id]] ? copies[t.id] : null;
-      if (!copyId) {
-        const id = `template-${Math.random().toString(36).slice(2, 10)}${Date.now().toString(36)}`;
-        await state.update((st) => {
-          const taken = new Set([...BUILTIN_TEMPLATES.values(), ...Object.values(st.templates)].filter((x) => isListed(x)).map((x) => x.name.toLowerCase()));
-          st.templates[id] = {
-            id, name: freeName(t.name, taken), description: t.description, builtin: false,
-            setup: structuredClone(t.setup), settings: structuredClone(t.settings),
-            updatedAt: new Date().toISOString(), fromRetiredBuiltin: t.id,
-          };
-          st.retiredCopies = { ...(st.retiredCopies ?? {}), [t.id]: id };
-        });
-        await auditManaged('managed.template.saved', id);
-        copyId = id;
-        copies[t.id] = id;
-      }
-      await state.update((st) => {
-        for (const x of Object.values(st.templates)) if (x.settings.helperTemplateId === t.id) x.settings.helperTemplateId = copyId!;
-        if (st.defaultHelperTemplateId === t.id) st.defaultHelperTemplateId = copyId!;
-      });
-      for (const { projectPath, agent } of madeFrom) {
-        const fresh = await deps.getAgent(projectPath, agent.id);
-        if (!fresh?.managed || fresh.managed.templateId !== t.id) continue;
-        await rewriteSetup(projectPath, fresh, { ...fresh.managed, templateId: copyId! }, t.id, copyId!);
-      }
-      for (const { projectPath, agent } of helperOf) await deps.setHelperTemplate?.(projectPath, agent.id, copyId);
-      appLog('core:managed', 'info', 'A retired built-in template became a custom copy', { meta: { builtinId: t.id, copyId, agents: madeFrom.length + helperOf.length } });
-    }
-
-    // ── Parts ──
-    const live = await liveEntries();
-    const listed = [...BUILTIN_TEMPLATES.values()].filter((t) => isListed(t));
-    for (const part of retiredParts) {
-      // A built-in template still offered can't change, so the part it lists stays installed.
-      if (listed.some((t) => listOf(t.setup, part.kind).includes(part.id))) {
-        appLog('core:managed', 'warn', 'A retired built-in part is still in a built-in template; it stays', { meta: { id: part.id } });
-        continue;
-      }
-      const entry = live[part.id];
-      const users = [...current.values()].filter(({ agent }) => agent.managed && listOf(agent.managed, part.kind).includes(part.id));
-      const s = await state.read();
-      const inTemplates = Object.values(s.templates).some((t) => listOf(t.setup, part.kind).includes(part.id));
-      if (users.length > 0 || inTemplates) {
-        // What agents get now: the installed text, or the shipped text when it was never installed here.
-        const payload = entry ? await catalog.readRevision(entry.id, entry.headRevision) : part.payload;
-        let copyId = copies[part.id] && live[copies[part.id]] ? copies[part.id] : null;
-        // An older build installed the built-in again and something uses it (D100): the earlier copy is
-        // the one only while it still has that text, so an edited copy never changes another agent's text.
-        if (copyId) {
-          const copied = await catalog.readRevision(copyId, live[copyId].headRevision).catch((): null => null);
-          if (!copied || canonicalHash(copied) !== canonicalHash(payload)) copyId = null;
-        }
-        if (!copyId) {
-          // A copy made before the app stopped, and never recorded: it is this one, so it isn't made twice.
-          const cutShort = (await state.read()).retiredPending?.[part.id];
-          const orphan = cutShort && Object.values(live).find((e) => e.kind === part.kind && e.source.kind !== 'builtin'
-            && e.name === cutShort.name && e.createdAt >= cutShort.at && !s.parts[e.id]);
-          let made = false;
-          if (orphan) {
-            copyId = orphan.id;
-          } else {
-            const name = freeName(part.name, await takenNames(part.kind));
-            // The intent first: the catalog commits the copy before managed state can say what it is.
-            await state.update((st) => { st.retiredPending = { ...(st.retiredPending ?? {}), [part.id]: { name, at: new Date().toISOString() } }; });
-            copyId = (await catalog.createAsset({ kind: part.kind, name, payload: payload as AssetPayload })).id;
-            made = true;
-          }
-          const id = copyId;
-          await state.update((st) => {
-            st.parts[id] = { ...(part.description && { description: part.description }), fromRetiredBuiltin: part.id };
-            st.retiredCopies = { ...(st.retiredCopies ?? {}), [part.id]: id };
-            if (st.retiredPending) delete st.retiredPending[part.id];
-          });
-          if (made) await auditManaged('managed.part.created', id);
-          copies[part.id] = id;
-        }
-        for (const { projectPath, agent } of users) {
-          const fresh = await deps.getAgent(projectPath, agent.id);
-          if (!fresh?.managed || !listOf(fresh.managed, part.kind).includes(part.id)) continue;
-          await rewriteSetup(projectPath, fresh, replaceIn(fresh.managed, part.id, copyId), part.id, copyId!);
-        }
-        await state.update((st) => {
-          for (const t of Object.values(st.templates)) t.setup = replaceIn(t.setup, part.id, copyId);
-        });
-        appLog('core:managed', 'info', 'A retired built-in part became a custom copy', { meta: { builtinId: part.id, copyId, agents: users.length } });
-      }
-      if (entry && !incomplete) {
-        try {
-          await removeBuiltinAsset(catalog, { assetId: part.id, expectedRevision: entry.headRevision });
-          await auditManaged('managed.part.deleted', part.id);
-        } catch (err) {
-          // telemetry-exempt: logged with the catalog's code; it stays installed and hidden, and a later start tries again.
-          appLog('core:managed', 'warn', 'A retired built-in part could not be removed; it stays hidden', { meta: { id: part.id, code: err instanceof AssetCatalogError ? err.code : 'unknown' } });
-        }
-      }
-    }
-  }
-
   const lifecycle = createPluginLifecycle({ deps, templates: allTemplates, readBundle: readPluginBundle,
     inputs: async (setup, agent) => {
       const live = await liveEntries(), inputs = await loadProjectionInputs(setup, live);
@@ -766,7 +578,7 @@ export function createManagedAgentsService(deps: ManagedAgentsDeps) {
           }
         }
         try {
-          await adoptRetiredBuiltins();
+          await adoptRetiredBuiltins({ deps, liveEntries, takenNames, writeAgentSetup });
         } catch (err) {
           // telemetry-exempt: logged with the catalog's code; the call throws so a later start tries again.
           failed.push('retired built-ins');
@@ -1664,15 +1476,6 @@ export async function applyPushedSettings(results: readonly TemplatePushResult[]
     }
   }
   return { failed, settled, applied };
-}
-
-/** A retired built-in part (D71): its name is free for new parts, since nothing lists it. */
-function isRetiredBuiltin(entry: CatalogEntry): boolean {
-  return entry.source.kind === 'builtin' && BUILTINS.get(entry.id)?.retired === true;
-}
-
-export function builtinPart(id: string): BuiltinPart | undefined {
-  return BUILTINS.get(id);
 }
 
 export { CLUBHOUSE_MCP_PART_ID };
