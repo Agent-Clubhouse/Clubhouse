@@ -32,6 +32,7 @@ beforeEach(async () => {
   live = true;
 });
 afterEach(() => {
+  vi.restoreAllMocks();
   removeTestTempDirSync(root);
   expect(leaves.deny).not.toHaveBeenCalled();
 });
@@ -187,7 +188,7 @@ it('validates read offset/length bounds, detects hardlinked or tampered payload/
   expect(() => snapParent.assertCurrent()).toThrow();
   await expect(snapParent.cleanup()).rejects.toThrow();
   removeTestTempDirSync(movedStaging);
-  fs.rmSync(staging, { recursive: true, force: true });
+  removeTestTempDirSync(staging);
   fs.mkdirSync(staging, { mode: 0o700 });
 
   // Idempotent second cleanup when root is already gone and parent is intact

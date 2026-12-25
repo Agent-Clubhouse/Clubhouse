@@ -127,7 +127,7 @@ describe('real-I/O handoff transport', { timeout: 30_000 }, () => {
       const exact2MiB = rawJson + ' '.repeat(2 * 1024 ** 2 - Buffer.byteLength(rawJson));
       fs.writeFileSync(path.join(stageDir, 'manifest.json'), exact2MiB);
       await expect(receiveHandoffSnapshot(f.options)).resolves.toMatchObject({ manifest: f.manifest });
-      fs.rmSync(stageDir, { recursive: true, force: true });
+      removeTestTempDirSync(stageDir);
 
       fs.mkdirSync(stageDir, { recursive: true });
       fs.writeFileSync(path.join(stageDir, 'manifest.json'), Buffer.alloc(2 * 1024 ** 2 + 1, 0x20));
@@ -352,40 +352,42 @@ describe('real-I/O handoff transport', { timeout: 30_000 }, () => {
       fs.unlinkSync(extraLink);
       expect(fs.readdirSync(incoming)).toEqual([]);
 
-      // Compromising the pinned staging root during transfer prevents unsafe recursive removal and sets cleanupFailed on HandoffSnapshotError only.
+      // Compromising the pinned staging root after chunk handle close (authorize call 6) prevents unsafe recursive removal
+      // and sets cleanupFailed on HandoffSnapshotError only. Running after handle.close() keeps rename portable on Windows NTFS.
       const f2 = fixture(Buffer.from('plain work'));
-      const movedRoot = path.join(root, 'incoming-moved');
-      const err = await receiveHandoffSnapshot({
-        ...f2.options,
-        request: async (req) => {
-          const reply = await f2.sender.receive(peer, req);
-          if (req.op === 'read') {
-            fs.renameSync(incoming, movedRoot);
-            fs.mkdirSync(incoming);
-          }
-          return reply;
-        },
-      }).catch(e => e);
-      expect(err).toMatchObject({ name: 'HandoffSnapshotError', code: 'unsafe_entry', cleanupFailed: true });
-      await f2.sender.close();
+      try {
+        const movedRoot = path.join(root, 'incoming-moved');
+        let authCalls = 0;
+        const err = await receiveHandoffSnapshot({
+          ...f2.options,
+          authorize: async () => {
+            if (++authCalls === 6) {
+              fs.renameSync(incoming, movedRoot);
+              fs.mkdirSync(incoming);
+            }
+          },
+        }).catch(e => e);
+        expect(err).toMatchObject({ name: 'HandoffSnapshotError', code: 'unsafe_entry', cleanupFailed: true });
+      } finally { await f2.sender.close(); }
 
       // Same compromised staging cleanup on a HandoffTransferRefused must NOT attach cleanupFailed.
       const f3 = fixture(Buffer.from('plain work'));
-      const movedRoot2 = path.join(root, 'incoming-moved-2');
-      const refusedErr = await receiveHandoffSnapshot({
-        ...f3.options,
-        request: async (req) => {
-          if (req.op === 'read') {
-            fs.renameSync(incoming, movedRoot2);
-            fs.mkdirSync(incoming);
-            throw new HandoffTransferRefused('peer_or_link');
-          }
-          return f3.sender.receive(peer, req);
-        },
-      }).catch(e => e);
-      expect(refusedErr).toBeInstanceOf(HandoffTransferRefused);
-      expect('cleanupFailed' in refusedErr).toBe(false);
-      await f3.sender.close();
+      try {
+        const movedRoot2 = path.join(root, 'incoming-moved-2');
+        let authCalls = 0;
+        const refusedErr = await receiveHandoffSnapshot({
+          ...f3.options,
+          authorize: async () => {
+            if (++authCalls === 6) {
+              fs.renameSync(incoming, movedRoot2);
+              fs.mkdirSync(incoming);
+              throw new HandoffTransferRefused('peer_or_link');
+            }
+          },
+        }).catch(e => e);
+        expect(refusedErr).toBeInstanceOf(HandoffTransferRefused);
+        expect('cleanupFailed' in refusedErr).toBe(false);
+      } finally { await f3.sender.close(); }
     } finally { await f.sender.close(); }
   });
 

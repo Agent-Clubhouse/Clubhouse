@@ -365,17 +365,13 @@ it('rejects entry closed mid-verify or mid-open and detects entry_expired', asyn
   expect(handoffTransferDiagnostic(err3)).toBe('entry_expired');
   expect(f3.descriptor.close).toHaveBeenCalledTimes(1);
 
-  // Entry closed while cached before reading: next read fails with entry_expired before read() runs
+  // Entry closed after cache lookup (during assertCurrent's authorize) rejects with entry_expired
   const f4 = fixture();
-  await f4.service.receive(peer, { op: 'read', id: f4.record.id, file: 0, offset: 0 });
-  vi.mocked(f4.options.authorize).mockImplementationOnce(async () => { await f4.service.close(f4.record.id); });
-  // The closed entry is re-created after authorize, so instead close it on the 2nd authorize (inside assertCurrent after entry was fetched)
-  const f5 = fixture();
-  await f5.service.receive(peer, { op: 'manifest', id: f5.record.id });
+  await f4.service.receive(peer, { op: 'manifest', id: f4.record.id });
   let authN = 0;
-  vi.mocked(f5.options.authorize).mockImplementation(async () => { if (++authN === 2) await f5.service.close(f5.record.id); });
-  const err5 = await f5.service.receive(peer, { op: 'manifest', id: f5.record.id }).catch(e => e);
-  expect(handoffTransferDiagnostic(err5)).toBe('entry_expired');
+  vi.mocked(f4.options.authorize).mockImplementation(async () => { if (++authN === 2) await f4.service.close(f4.record.id); });
+  const err4 = await f4.service.receive(peer, { op: 'manifest', id: f4.record.id }).catch(e => e);
+  expect(handoffTransferDiagnostic(err4)).toBe('entry_expired');
 });
 
 it('evicts entries strictly after 5 minutes of idle time and enforces the 8-entry and 8-global-request caps', async () => {

@@ -97,6 +97,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.restoreAllMocks();
   removeTestTempDirSync(tempRoot);
 });
 
@@ -325,11 +326,14 @@ it('rechecks currentApp() at every async step of roots() before proceeding to su
     state.identity = { fingerprint: nextIdentity() };
     return result;
   });
-  artifactHost();
-  await expect(state.hostConfigs.at(-1)!.roots()).rejects.toMatchObject({ code: 'refused' });
-  expect(mkdirProbe).not.toHaveBeenCalled();
-  realpathSpy.mockRestore();
-  mkdirProbe.mockRestore();
+  try {
+    artifactHost();
+    await expect(state.hostConfigs.at(-1)!.roots()).rejects.toMatchObject({ code: 'refused' });
+    expect(mkdirProbe).not.toHaveBeenCalled();
+  } finally {
+    realpathSpy.mockRestore();
+    mkdirProbe.mockRestore();
+  }
 
   // 2. Identity changes during mkdir of root (1), sent (2), or received (3) -> must stop before creating the next folder
   for (const triggerCall of [1, 2, 3]) {
