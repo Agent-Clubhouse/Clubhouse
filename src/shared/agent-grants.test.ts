@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  GRANT_ACTIONS, GRANT_REFUSAL_MESSAGES, evaluateGrant, isGrantAction, targetCovers, widerOrSame,
+  GRANT_ACTIONS, GRANT_REFUSAL_MESSAGES, SCRIBE_ALLOWED_ACTIONS, evaluateGrant, isGrantAction, targetCovers, widerOrSame,
   type Grant, type GrantCall, type GrantCallTarget, type GrantCaller,
 } from './agent-grants';
 
@@ -56,9 +56,30 @@ describe('agent grants (#2966)', () => {
       [{ kind: 'action', id: 'a1' }, { kind: 'action', actionId: 'a2' }, false],
       [{ kind: 'self' }, { kind: 'action', actionId: 'a1', relations: ['self'] }, true],
       [{ kind: 'app' }, { kind: 'action', actionId: 'a1' }, false],
+      // Remote dispatcher targets (#remote_dispatcher) and project isolation.
+      [{ kind: 'remote_dispatcher' }, { kind: 'agent', remoteDispatcher: true }, true],
+      [{ kind: 'remote_dispatcher' }, { kind: 'agent', remoteDispatcher: false }, false],
+      [{ kind: 'remote_dispatcher' }, { kind: 'agent' }, false],
+      [{ kind: 'remote_dispatcher' }, { kind: 'project', remoteDispatcher: true }, false],
+      [{ kind: 'project', project: 'any' }, { kind: 'agent', remoteDispatcher: true, projectPath: '/p' }, false],
+      [{ kind: 'project', project: 'own' }, { kind: 'agent', remoteDispatcher: true, projectPath: '/p' }, false],
+      // Project targets without a projectPath never match own or explicit path.
+      [{ kind: 'project', project: 'own' }, { kind: 'project' }, false],
+      [{ kind: 'project', project: { path: '/p' } }, { kind: 'project' }, false],
+      // Windows trailing backslash normalization in samePath.
+      [{ kind: 'project', project: { path: 'C:\\repo\\' } }, { kind: 'project', projectPath: 'C:\\repo' }, true],
+      // group_project target requires target.kind === 'group_project' and non-empty id.
+      [{ kind: 'group_project', role: 'member' }, { kind: 'agent', groupRole: 'member' }, false],
+      [{ kind: 'group_project', id: 'gp1' }, { kind: 'agent', groupProjectId: 'gp1' }, false],
+      [{ kind: 'group_project', id: 'gp1' }, { kind: 'group_project' }, false],
     ];
     it.each(cases)('%j covers %j: %s', (grant, target, covered) => {
       expect(targetCovers(grant, agent, target)).toBe(covered);
+    });
+
+    it('refuses project own target when caller has no projectPath', () => {
+      const noProjectCaller: GrantCaller = { kind: 'agent', agentId: 'orphan' };
+      expect(targetCovers({ kind: 'project', project: 'own' }, noProjectCaller, { kind: 'project', projectPath: '/p' })).toBe(false);
     });
   });
 
@@ -129,8 +150,19 @@ describe('agent grants (#2966)', () => {
       expect(evaluateGrant(call('agent.grant', target, { change: { access: 'full_access' } }), grants))
         .toEqual({ outcome: 'refuse', reason: 'exceeds_caller' });
       expect(evaluateGrant(call('agent.grant', target, { change: { access: 'auto' } }), grants).outcome).toBe('allow');
-      // An unknown caller level reads as Ask first.
-      expect(evaluateGrant({ caller: { kind: 'agent', agentId: 'x' }, action: 'agent.grant', target, change: { access: 'auto_edit' } }, grants).outcome).toBe('refuse');
+      expect(evaluateGrant(call('agent.grant', target, { change: { access: 'plan' } }), grants).outcome).toBe('allow');
+      // An unknown caller level reads as Ask first (can grant plan/ask, refused for auto_edit+).
+      const unknownCaller: GrantCaller = { kind: 'agent', agentId: 'x' };
+      expect(evaluateGrant({ caller: unknownCaller, action: 'agent.grant', target, change: { access: 'plan' } }, grants).outcome).toBe('allow');
+      expect(evaluateGrant({ caller: unknownCaller, action: 'agent.grant', target, change: { access: 'ask' } }, grants).outcome).toBe('allow');
+      expect(evaluateGrant({ caller: unknownCaller, action: 'agent.grant', target, change: { access: 'auto_edit' } }, grants))
+        .toEqual({ outcome: 'refuse', reason: 'exceeds_caller' });
+    });
+
+    it('2: agent.grant without change and non-agent.grant with change are handled without false refusal', () => {
+      const target: GrantCallTarget = { kind: 'agent', relations: ['connected'] };
+      expect(evaluateGrant(call('agent.grant', target), [allow('agent.grant', { kind: 'connected' })]).outcome).toBe('allow');
+      expect(evaluateGrant(call('agent.read', target, { change: { access: 'full_access' } }), [allow('agent.read', { kind: 'connected' })]).outcome).toBe('allow');
     });
 
     it('2: no grant you don\'t hold yourself', () => {
@@ -139,6 +171,17 @@ describe('agent grants (#2966)', () => {
       const give = (g: Grant) => evaluateGrant(call('agent.grant', target, { change: { grants: [g] } }), held);
       expect(give(allow('agent.read', { kind: 'connected' })).outcome).toBe('allow');
       expect(give(allow('agent.reset', { kind: 'connected' })).outcome).toBe('refuse');
+      // Mixed batch: a single unheld grant alongside a held grant must refuse the entire call.
+      expect(evaluateGrant(call('agent.grant', target, {
+        change: { grants: [allow('agent.read', { kind: 'connected' }), allow('agent.reset', { kind: 'connected' })] },
+      }), held)).toEqual({ outcome: 'refuse', reason: 'exceeds_caller' });
+      expect(evaluateGrant(call('agent.grant', target, {
+        change: { grants: [allow('agent.reset', { kind: 'connected' }), allow('agent.read', { kind: 'connected' })] },
+      }), held)).toEqual({ outcome: 'refuse', reason: 'exceeds_caller' });
+      // Separate `held` argument constrains Rule 2 independently from `grants`.
+      expect(evaluateGrant(call('agent.grant', target, {
+        change: { grants: [allow('agent.read', { kind: 'connected' })] },
+      }), [allow('agent.grant', { kind: 'connected' })], [])).toEqual({ outcome: 'refuse', reason: 'exceeds_caller' });
       // Ask first held can't be given as Allow, only as Ask first.
       expect(give(allow('agent.wake', { kind: 'my_helpers' })).outcome).toBe('refuse');
       expect(give(ask('agent.wake', { kind: 'my_helpers' })).outcome).toBe('allow');
@@ -191,10 +234,24 @@ describe('grants on one group project (#3360)', () => {
     expect(evaluateGrant({ caller, action: 'group_project.admin', target: target('gp1') }, [admin]).outcome).toBe('refuse');
   });
 
-  it('one group project\'s grant is only as wide as itself', () => {
+  it('one group project\'s grant is only as wide as itself, and role/action/connected widening follows exact partial order', () => {
     expect(widerOrSame({ kind: 'group_project', id: 'gp1' }, { kind: 'group_project', id: 'gp1' })).toBe(true);
     expect(widerOrSame({ kind: 'group_project', id: 'gp1' }, { kind: 'group_project', id: 'gp2' })).toBe(false);
     expect(widerOrSame({ kind: 'group_project', role: 'member' }, { kind: 'group_project', id: 'gp1' })).toBe(false);
+    expect(widerOrSame({ kind: 'group_project', id: 'gp1' }, { kind: 'group_project', role: 'member' })).toBe(false);
+    expect(widerOrSame({ kind: 'group_project', role: 'member' }, { kind: 'group_project', role: 'member' })).toBe(true);
+    expect(widerOrSame({ kind: 'group_project', role: 'member' }, { kind: 'group_project', role: 'admin' })).toBe(true);
+    expect(widerOrSame({ kind: 'group_project', role: 'admin' }, { kind: 'group_project', role: 'admin' })).toBe(true);
+    expect(widerOrSame({ kind: 'group_project', role: 'admin' }, { kind: 'group_project', role: 'member' })).toBe(false);
+    expect(widerOrSame({ kind: 'action', id: 'act-1' }, { kind: 'action', id: 'act-1' })).toBe(true);
+    expect(widerOrSame({ kind: 'action', id: 'act-1' }, { kind: 'action', id: 'act-2' })).toBe(false);
+    expect(widerOrSame({ kind: 'connected', onlyDispatcher: true }, { kind: 'connected', onlyDispatcher: true })).toBe(true);
+    expect(widerOrSame({ kind: 'connected', onlyDispatcher: true }, { kind: 'connected', excludeDispatcher: true })).toBe(false);
+    expect(widerOrSame({ kind: 'connected', wakeOn: true }, { kind: 'connected', wakeOn: true })).toBe(true);
+    expect(widerOrSame({ kind: 'project', project: { path: '/p' } }, { kind: 'project', project: { path: '/p' } })).toBe(true);
+    expect(widerOrSame({ kind: 'project', project: { path: '/p' } }, { kind: 'project', project: { path: '/q' } })).toBe(false);
+    expect(widerOrSame({ kind: 'remote_dispatcher' }, { kind: 'remote_dispatcher' })).toBe(true);
+    expect(SCRIBE_ALLOWED_ACTIONS).toEqual(new Set(['agent.observe', 'agent.read']));
   });
 });
 
