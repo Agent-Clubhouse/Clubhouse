@@ -24,14 +24,22 @@ const STORE_FILES = new Set([
   'services/group-project-roster.ts',
   // The host's saved answers to other computers' writes; never a group's record.
   'services/group-project-write-receipts.ts',
+  // Changes this computer sends to other hosts, and tools kept off on its copies; never a group's record.
+  'services/group-project-outbox.ts',
+  'services/group-project-kept-tools.ts',
 ]);
 
-/** The only store access one file outside them has. Anything else there fails like in any other file. */
+/** The only store access these files outside them have. Anything else there fails like in any other file. */
 const ALLOWED = new Map([
   // Makes its changes through the host, saves the group's stores before it records a write's answer, and keeps those answers.
   ['services/group-project-remote-writes.ts', [
     'this.host.deleteMessage(', 'this.host.deleteTopic(', 'this.host.setTopicProtected(',
     'getBulletinBoard(item.groupProjectId).flush()', 'groupProjectRegistry.flush()', "from './group-project-write-receipts'",
+  ]],
+  // Sends what waits in the outbox, and reads a copy's board and members to tell what became of it.
+  ['services/group-project-sending.ts', [
+    'getBulletinBoard(item.groupProjectId).getMessageById(',
+    ...['json-file', 'kept-tools', 'membership-file', 'outbox', 'paths'].map((store) => `from './group-project-${store}'`),
   ]],
 ]);
 
@@ -68,7 +76,7 @@ const RULES: Array<{ name: string; applies: (text: string) => boolean; pattern: 
   {
     name: 'store module import',
     applies: () => true,
-    pattern: /from\s+['"][./]*(?:services\/)?group-project-(membership-file|json-file|paths|write-receipts|remote-writes)['"]/,
+    pattern: /from\s+['"][./]*(?:services\/)?group-project-(membership-file|json-file|paths|write-receipts|remote-writes|outbox|kept-tools|sending)['"]/,
   },
   {
     name: 'file write under group-projects/',

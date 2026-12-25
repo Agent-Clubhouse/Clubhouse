@@ -324,14 +324,14 @@ describe('a member connected under a default the host has since allowed', () => 
     const [on, off] = await queued();
     await fsp.writeFile(await queueFile(), JSON.stringify({ version: 1, items: arrange(on, off) }));
     await c.restart();
-    type Internals = { releaseHeld(...args: unknown[]): Promise<void>; saveOutbox(...args: unknown[]): Promise<void>; loadOutbox(): Promise<unknown[]> };
-    const host = B.host!.groupProjectHost as unknown as Internals;
-    const save = vi.spyOn(host, 'saveOutbox');
-    const release = host.releaseHeld.bind(host);
+    type Sender = { releaseHeld(...args: unknown[]): Promise<void>; outbox: { save(...args: unknown[]): Promise<void>; load(): Promise<unknown[]> } };
+    const { sender } = B.host!.groupProjectHost as unknown as { sender: Sender };
+    const save = vi.spyOn(sender.outbox, 'save');
+    const release = sender.releaseHeld.bind(sender);
     const made: number[] = [];
-    const spy = vi.spyOn(host, 'releaseHeld').mockImplementation(async (...args) => {
+    const spy = vi.spyOn(sender, 'releaseHeld').mockImplementation(async (...args) => {
       // The first read sees a change that the read under the lock doesn't.
-      if (seenBefore) vi.spyOn(host, 'loadOutbox').mockResolvedValueOnce([...await host.loadOutbox(), off]);
+      if (seenBefore) vi.spyOn(sender.outbox, 'load').mockResolvedValueOnce([...await sender.outbox.load(), off]);
       const before = save.mock.calls.length;
       await release(...args);
       made.push(save.mock.calls.length - before);
