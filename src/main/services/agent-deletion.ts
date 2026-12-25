@@ -1,0 +1,255 @@
+/** Deleting an agent, by what happens to the work in its worktree. */
+import { validateAgentGitName } from '../../shared/agent-name';
+import { DeleteResult, DurableAgentConfig } from '../../shared/types';
+import { getDurableConfig } from './agent-config-queries';
+import { readAgents, readAgentsEntry, writeAgents } from './agent-config-store';
+import { activeCreations, creationInProgressResult, isCreationOwnedElsewhere, isDurableCreationActive, stopDurableCreation } from './agent-durable-creation';
+import { afterDeletion, helpersEnded, releaseForeignHelpersOf, releaseHelpersOf } from './agent-ending';
+import { execGitFileAsync } from './agent-git';
+import { assertNotReviewed, prepareSaveAsPatch, savePatchFailure } from './agent-patch-delete';
+import { removeAgentChatMedia } from './agent-runtime/chat-media-retention';
+import { removeAgentTranscripts } from './agent-runtime/chat-transcript';
+import { asAgentActivity } from './agent-transition';
+import { removeAgentWorktree, savePatchScope } from './agent-worktree-removal';
+import { assertDeleteReview, noteDeleteReviewEffect } from './delete-review-guard';
+import { dropGrantRequestsFor } from './grant-requests';
+import { appLog } from './log-service';
+import { forgetDelivery } from './managed-agents/delivery-records';
+import { assertRemoteManagementAuthority } from './remote-management-authority';
+import { SavePatchError } from './save-patch-before-delete';
+import {
+  assertNoUnpushedSessionConfigCommits, assertTreeSessionConfigClassifiable, gitFailureText, planWorktreeSessionConfigSave, SAVE_MAX_BUFFER,
+  type SavedBeforeDelete, savedDeleteMessage, saveRefusedMessage, saveWorktreeBeforeDelete,
+} from './save-worktree-before-delete';
+
+/**
+ * Cancel a creation in progress: stops git, removes the partial worktree and
+ * any branch Clubhouse made, and removes the agent's record. If the creation
+ * finished (ready or failed) just before the cancel took effect, the agent is
+ * deleted the normal way instead. Resolves false when the agent is not being
+ * created.
+ */
+export async function cancelDurableCreation(projectPath: string, agentId: string): Promise<boolean> {
+  const active = activeCreations.get(agentId);
+  if (!(await stopDurableCreation(projectPath, agentId))) return false;
+  if ((await readAgentsEntry(active!.projectPath)).agentsById.has(agentId)) {
+    await deleteDurable(active!.projectPath, agentId);
+  }
+  return true;
+}
+
+async function deleteDurableGuardedInner(projectPath: string, agentId: string, report?: (outcome: NonNullable<DeleteResult['branch']>) => void): Promise<void> {
+  await assertDeleteReview(projectPath, agentId);
+  const patch = savePatchScope.getStore();
+  patch?.check(projectPath, agentId);
+  // Deleting an agent that is still being created stops the creation, which
+  // cleans up after itself. If it finished just before the stop took effect,
+  // the record is still there and is deleted below like any other (#2226).
+  await stopDurableCreation(projectPath, agentId);
+  const { agentsById } = await readAgentsEntry(projectPath);
+  const agent = agentsById.get(agentId);
+  patch?.check(projectPath, agentId, agent ?? null);
+  if (!agent) return;
+
+  if (agent.creation?.state === 'creating' && !activeCreations.has(agentId) && isCreationOwnedElsewhere(agent.creation)) {
+    throw new Error(`${agent.name} can't be deleted because it is still being created in another Clubhouse window`);
+  }
+
+  await assertDeleteReview(projectPath, agentId);
+  const branch = agent.worktreePath ? await removeAgentWorktree(projectPath, agent, patch?.witness) : undefined;
+
+  // Re-read: the cache may have been replaced while git ran.
+  const agents = await readAgents(projectPath);
+  patch?.check(projectPath, agentId, agents.find((row) => row.id === agentId) ?? null);
+  if (patch && !patch.worktreeRemoved) throw new SavePatchError('removal_not_observed');
+  const released: string[] = [];
+  noteDeleteReviewEffect();
+  await writeAgents(projectPath, releaseHelpersOf(agents.filter((a) => a.id !== agentId), agentId, released));
+  if (patch) patch.recordRemoved = true;
+  dropGrantRequestsFor(agentId);
+  helpersEnded([agentId, ...released]);
+  forgetDelivery(agentId);
+  await releaseForeignHelpersOf(projectPath, agentId);
+  // Its chat can't be opened any more, so nothing can show its images (#2828)
+  // or its conversations (#4485).
+  assertRemoteManagementAuthority();
+  await removeAgentChatMedia(agentId);
+  await removeAgentTranscripts(agentId);
+  await afterDeletion(agentId);
+  if (branch) report?.(branch);
+}
+
+/** The worktree a delete has to save first. With nothing to save, the agent is deleted here and the result comes back instead. */
+async function worktreeToSave(projectPath: string, agentId: string): Promise<DeleteResult | { agent: DurableAgentConfig; wt: string }> {
+  // Mid-create there is no finished worktree to save; deleting cancels the creation (#2226).
+  if (isDurableCreationActive(agentId)) {
+    await deleteDurable(projectPath, agentId);
+    return { ok: true, message: 'Creation cancelled' };
+  }
+  const { agentsById } = await readAgentsEntry(projectPath);
+  const agent = agentsById.get(agentId);
+  if (!agent) return { ok: false, message: 'Agent not found' };
+
+  const wt = agent.worktreePath;
+  if (!wt) {
+    await deleteDurable(projectPath, agentId);
+    return { ok: true, message: 'Deleted (no worktree)' };
+  }
+  return { agent, wt };
+}
+
+async function deleteCommitAndPushGuardedInner(projectPath: string, agentId: string): Promise<DeleteResult> {
+  const target = await worktreeToSave(projectPath, agentId);
+  if ('ok' in target) return target;
+  const { agent, wt } = target;
+
+  let saved: SavedBeforeDelete;
+  try {
+    saved = await saveWorktreeBeforeDelete(wt, agent, { commitMessage: 'Save work before deletion' });
+  } catch (err: any) {
+    appLog('core:agent-config', 'error', 'Failed to commit during agent deletion', {
+      meta: { agentId, error: err.message },
+    });
+    return { ok: false, message: saveRefusedMessage(err.message || 'Failed to commit') };
+  }
+
+  await deleteDurable(projectPath, agentId);
+  return { ok: true, message: savedDeleteMessage(saved) };
+}
+
+/**
+ * The branch an agent's work is saved to before deletion: `<name>/cleanup`.
+ * Names can be renamed freely after creation, so when that is not a valid
+ * branch name this falls back to the standby branch's prefix, then the id.
+ */
+export function cleanupBranchFor(agent: Pick<DurableAgentConfig, 'id' | 'name' | 'branch'>): string {
+  const standbyPrefix = agent.branch?.endsWith('/standby') ? agent.branch.slice(0, -'/standby'.length) : undefined;
+  for (const prefix of [agent.name, standbyPrefix, agent.id]) {
+    if (!prefix) continue;
+    const candidate = `${prefix}/cleanup`;
+    if (!validateAgentGitName(candidate, 'branch')) return candidate;
+  }
+  return 'clubhouse-agent/cleanup';
+}
+
+async function deleteWithCleanupBranchGuardedInner(projectPath: string, agentId: string): Promise<DeleteResult> {
+  const target = await worktreeToSave(projectPath, agentId);
+  if ('ok' in target) return target;
+  const { agent, wt } = target;
+
+  const cleanupBranch = cleanupBranchFor(agent);
+
+  let onCleanupBranch = false;
+  let saved: SavedBeforeDelete;
+  try {
+    // Preflight session config classification before creating or switching branches.
+    await planWorktreeSessionConfigSave(wt);
+    let existingCleanupBranch = false;
+    try {
+      const tip = (await execGitFileAsync(['rev-parse', '--verify', '--quiet', `refs/heads/${cleanupBranch}^{commit}`], wt)).trim();
+      existingCleanupBranch = /^[0-9a-f]{40,64}$/i.test(tip);
+    } catch {
+      // telemetry-exempt: cleanup branch does not exist yet.
+    }
+    const preflightRemote = (await execGitFileAsync(['remote'], wt, SAVE_MAX_BUFFER)).trim();
+    if (existingCleanupBranch) {
+      await assertTreeSessionConfigClassifiable(wt, `refs/heads/${cleanupBranch}`);
+      if (preflightRemote) {
+        await assertNoUnpushedSessionConfigCommits(wt, `refs/heads/${cleanupBranch}`);
+      }
+    } else if (preflightRemote) {
+      await assertNoUnpushedSessionConfigCommits(wt, 'HEAD');
+    }
+
+    // Create and checkout cleanup branch
+    try {
+      await execGitFileAsync(['checkout', '-b', cleanupBranch], wt);
+    } catch {
+      // Branch may exist, try just checking out
+      try {
+        await execGitFileAsync(['checkout', cleanupBranch], wt);
+      } catch (err) {
+        throw new Error(`Couldn't switch to ${cleanupBranch}: ${gitFailureText(err)}`);
+      }
+    }
+    onCleanupBranch = true;
+
+    saved = await saveWorktreeBeforeDelete(wt, agent, {
+      commitMessage: 'Cleanup: save work before agent deletion',
+      branch: cleanupBranch,
+    });
+  } catch (err: any) {
+    appLog('core:agent-config', 'error', 'Failed to create cleanup branch during agent deletion', {
+      meta: { agentId, error: err.message },
+    });
+    // Left on the cleanup branch: its files are intact there, and switching back could fail too.
+    const where = onCleanupBranch ? ` The worktree is now on ${cleanupBranch}.` : '';
+    return { ok: false, message: saveRefusedMessage(err.message || 'Failed to create cleanup branch', where) };
+  }
+
+  await deleteDurable(projectPath, agentId);
+  return { ok: true, message: savedDeleteMessage(saved, cleanupBranch) };
+}
+
+async function deleteSaveAsPatchGuardedInner(projectPath: string, agentId: string, savePath: string): Promise<DeleteResult> {
+  const scope = savePatchScope.getStore();
+  try {
+    if (!scope) {
+      const prepared = await prepareSaveAsPatch(projectPath, agentId, savePath);
+      return await prepared.run(() => deleteSaveAsPatchGuardedInner(projectPath, agentId, savePath));
+    }
+    assertNotReviewed();
+    if (scope.savePath !== savePath) throw new SavePatchError('patch_changed');
+    let branch: DeleteResult['branch'];
+    await deleteDurable(projectPath, agentId, (value) => { branch = value; });
+    if (!scope.worktreeRemoved || !scope.recordRemoved) throw new SavePatchError('removal_not_observed');
+    return { ok: true, message: `Patch saved to ${savePath}`, ...(branch && { branch }) };
+  } catch (error) {
+    return savePatchFailure(error, scope);
+  }
+}
+
+async function deleteForceGuardedInner(projectPath: string, agentId: string): Promise<DeleteResult> {
+  try {
+    const agent = await getDurableConfig(projectPath, agentId);
+    let branch: DeleteResult['branch'];
+    await deleteDurable(projectPath, agentId, (value) => { branch = value; });
+    return { ok: true, message: agent?.worktreePath ? 'Deleted the agent and its worktree' : 'Deleted the agent', ...(branch && { branch }) };
+  } catch (err: any) {
+    return { ok: false, message: err.message || 'Failed to force delete' };
+  }
+}
+
+async function deleteUnregisterGuardedInner(projectPath: string, agentId: string): Promise<DeleteResult> {
+  // "Remove from list" keeps the files, which a creation in progress cannot promise (#2226).
+  const creating = creationInProgressResult(agentId);
+  if (creating) return creating;
+  const agents = await readAgents(projectPath);
+  const creatingElsewhere = agents.find((a) => a.id === agentId);
+  if (creatingElsewhere?.creation?.state === 'creating' && isCreationOwnedElsewhere(creatingElsewhere.creation)) {
+    return { ok: false, message: 'The agent is still being created in another Clubhouse window' };
+  }
+  const filtered = agents.filter((a) => a.id !== agentId);
+  const released: string[] = [];
+  await assertDeleteReview(projectPath, agentId);
+  noteDeleteReviewEffect();
+  await writeAgents(projectPath, releaseHelpersOf(filtered, agentId, released));
+  if (filtered.length < agents.length) dropGrantRequestsFor(agentId);
+  helpersEnded([agentId, ...released]);
+  forgetDelivery(agentId);
+  await releaseForeignHelpersOf(projectPath, agentId);
+  // Only when it was in this project: chat files are keyed by agent id alone (#2828, #4485).
+  if (filtered.length < agents.length) {
+    await removeAgentChatMedia(agentId);
+    await removeAgentTranscripts(agentId);
+    await afterDeletion(agentId);
+  }
+  const agent = agents.find((a) => a.id === agentId);
+  return { ok: true, message: 'Removed from agents list (files left on disk)', ...(agent?.branch && { branch: { status: 'kept' as const, reason: 'worktree kept' } }) };
+}
+export const deleteDurable = asAgentActivity(deleteDurableGuardedInner);
+export const deleteCommitAndPush = asAgentActivity(deleteCommitAndPushGuardedInner);
+export const deleteWithCleanupBranch = asAgentActivity(deleteWithCleanupBranchGuardedInner);
+export const deleteSaveAsPatch = asAgentActivity(deleteSaveAsPatchGuardedInner);
+export const deleteForce = asAgentActivity(deleteForceGuardedInner);
+export const deleteUnregister = asAgentActivity(deleteUnregisterGuardedInner);
