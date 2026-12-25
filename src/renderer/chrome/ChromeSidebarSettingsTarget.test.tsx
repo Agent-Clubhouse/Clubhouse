@@ -1,8 +1,9 @@
 import { useDisplayedHost } from './useDisplayedHost';
 import { RepositoryImports } from '../features/projects/RepositoryImports';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, fireEvent, render, renderHook, screen, cleanup } from '@testing-library/react';
 import { ChromeBody } from './ChromeBody';
+import { DispatcherView } from '../features/dispatcher/LazyDispatcherView';
 import { useChromeStore, SIDEBAR_DEFAULT } from './chromeStore';
 import { useUIStore } from '../stores/uiStore';
 import { useProjectStore } from '../stores/projectStore';
@@ -27,6 +28,8 @@ vi.mock('./sidebar/ChromeAgentDialogs', () => ({ ChromeAgentDialogs: () => null 
 const rp = namespacedProjectId('studio', 'p'), ra = namespacedAgentId('studio', 'a');
 const lp = namespacedProjectId('lab', 'p'), la = namespacedAgentId('lab', 'a');
 const agent = (id: string, projectId: string): Agent => ({ id, projectId, name: id, kind: 'durable', status: 'running', color: 'blue' }) as Agent;
+
+beforeAll(async () => { await DispatcherView.preload(); });
 
 beforeEach(() => {
   localStorage.clear();

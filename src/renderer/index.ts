@@ -4,10 +4,12 @@ import * as jsxRuntime from 'react/jsx-runtime';
 import * as ReactDOMClient from 'react-dom/client';
 import { createElement } from 'react';
 import { App } from './App';
-import { PopoutWindow } from './features/popout/PopoutWindow';
+import { lazyView } from './components/lazy-view';
 import { AppErrorBoundary } from './components/AppErrorBoundary';
 import { initRendererTelemetry, installRendererErrorHandlers, startLongFrameCollection, startUiPerf } from './telemetry';
 import './index.css';
+
+const PopoutWindow = lazyView('pop-out window', async () => (await import('./features/popout/PopoutWindow')).PopoutWindow);
 
 // Expose React on globalThis so community plugins loaded via native ESM
 // dynamic import can access React without going through webpack's module system.

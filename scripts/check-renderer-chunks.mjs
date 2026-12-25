@@ -25,6 +25,9 @@ const features = {
   'New agent page': /\/chrome\/pages\/NewAgentPage\.tsx$/,
   'Group Projects': /\/features\/group-projects\/GroupProjectsPane\.tsx$/,
   'Call indicator': /\/voice\/indicator-v3\/CosmicIndicatorV3\.tsx$/,
+  Dispatcher: /\/features\/dispatcher\/DispatcherView\.tsx$/,
+  'Command palette': /\/features\/command-palette\/CommandPalette\.tsx$/,
+  'Pop-out window': /\/features\/popout\/PopoutWindow\.tsx$/,
 };
 const lazy = [];
 async function walk(dir) {

@@ -31,7 +31,7 @@ import { useAgentStore } from '../stores/agentStore';
 import { useQuickAgentStore } from '../stores/quickAgentStore';
 import { ChromeAgentDialogs } from './sidebar/ChromeAgentDialogs';
 import { reportChromePage, reportChromeSurface, reportChromeView, type ChromeSurface } from './telemetry';
-import { DispatcherView } from '../features/dispatcher/DispatcherView';
+import { DispatcherView } from '../features/dispatcher/LazyDispatcherView';
 import { useDispatcherAgentId } from '../features/dispatcher/dispatcherStore';
 import { useDispatcherSync } from '../features/dispatcher/useDispatcherSync';
 import { WelcomeTour } from '../features/welcome-tour/LazyWelcomeTour';

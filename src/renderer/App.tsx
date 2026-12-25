@@ -12,7 +12,7 @@ import { createProjectPluginSwitchCoordinator } from './plugins/project-switch-c
 import { stripRetiredPluginIds } from './plugins/retired-plugins';
 import { readSystemValue, writeSystemValue } from './plugins/system-storage';
 import { WhatsNewDialog } from './features/app/WhatsNewDialog';
-import { CommandPalette } from './features/command-palette/CommandPalette';
+import { CommandPalette } from './features/command-palette/LazyCommandPalette';
 import { FeedbackDialogHost } from './features/feedback/FeedbackDialogHost';
 import { QuickPrompt } from './chrome/QuickPrompt';
 import { CollapsedSidebarNotices } from './features/app/AppNotices';
