@@ -1,8 +1,8 @@
 /**
  * The two-tier cold snapshot (`?progressive=1`) and the small entity patches a
  * phone that asked for it gets in place of whole snapshots. Everything here is
- * pure: annex-server.ts builds the snapshot payload, decides who may have it and
- * sends it. Both tiers are cut from that one payload, so an agent's row looks the
+ * pure: annex-snapshot-assemble.ts builds the snapshot payload, and annex-snapshot.ts
+ * decides who may have it and sends it. Both tiers are cut from that one payload, so an agent's row looks the
  * same in a tier, a patch and a standard snapshot.
  */
 import { createHash } from 'crypto';

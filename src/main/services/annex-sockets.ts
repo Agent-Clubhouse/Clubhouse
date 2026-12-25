@@ -43,6 +43,7 @@ export function nextServerGeneration(): void { serverGeneration++; }
 export type WsAuthType = 'bearer' | 'mtls';
 export const wsAuthTypes = new WeakMap<WebSocket, WsAuthType>();
 export const statusConnections = new WeakMap<WebSocket, { epoch: number; connectedAt: string; transport: AnnexLiveLink['transport']; host?: string; port?: number }>();
+/** The peer behind each mTLS connection. */
 export const wsPeerFingerprints = new WeakMap<WebSocket, string>();
 /** The certificate each WebSocket authenticated with; its messages count only while the peer still pins it. */
 export const wsPeerPins = new WeakMap<WebSocket, string>();
