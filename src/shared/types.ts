@@ -1827,6 +1827,8 @@ export interface GitStatusFile {
   origPath?: string;  // For renames/copies: the original path
   status: string;
   staged: boolean;
+  /** Set when Git is configured to hide local edits to this tracked file. */
+  hiddenByGit?: 'skip-worktree' | 'assume-unchanged';
 }
 
 export interface GitLogEntry {

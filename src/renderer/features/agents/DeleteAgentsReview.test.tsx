@@ -32,3 +32,26 @@ it('does not guess a new deadline or fall back to legacy expiry if the prepared 
   const { container } = render(<DeleteAgentsReview review={review} preparedPatch={{ expiresAt: Number.NaN }} />);
   expect(screen.getByText(/host deadline is unavailable/)).toBeInTheDocument(); expect(container.querySelector('time')).toBeNull(); expect(screen.queryByText(/This approval expires after 24 hours/)).toBeNull();
 });
+it('labels uncommitted files hidden by Git skip-worktree or assume-unchanged in the work review list', () => {
+  const withHidden: Review = {
+    items: [{
+      ...review.items[0],
+      target: {
+        ...review.items[0].target!,
+        work: {
+          isValid: true,
+          branch: 'original',
+          hasRemote: true,
+          unpushedCommits: [],
+          uncommittedFiles: [
+            { path: 'local.env', status: 'M', staged: false, hiddenByGit: 'skip-worktree' },
+            { path: 'dev.cfg', status: 'M', staged: false, hiddenByGit: 'assume-unchanged' },
+          ],
+        },
+      },
+    }],
+  };
+  render(<DeleteAgentsReview review={withHidden} />);
+  expect(screen.getByText('local.env (M, hidden by Git: skip-worktree)')).toBeInTheDocument();
+  expect(screen.getByText('dev.cfg (M, hidden by Git: assume-unchanged)')).toBeInTheDocument();
+});

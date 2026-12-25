@@ -10,7 +10,7 @@ function Target({ target, remove }: { target: DeleteAgentReviewTarget; remove: b
     {work && (work.uncommittedFiles.length > 0 || work.unpushedCommits.length > 0) && <details>
       <summary className="cursor-pointer">Review work</summary>
       <ul className="pl-4 list-disc">
-        {work.uncommittedFiles.map((file, index) => <li key={`file-${index}`}>{file.path} ({file.status})</li>)}
+        {work.uncommittedFiles.map((file, index) => <li key={`file-${index}`}>{file.path} ({file.status}{file.hiddenByGit ? `, hidden by Git: ${file.hiddenByGit}` : ''})</li>)}
         {work.unpushedCommits.map((commit) => <li key={commit.hash}>{commit.shortHash} {commit.subject}</li>)}
       </ul>
     </details>}
