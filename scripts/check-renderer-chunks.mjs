@@ -15,6 +15,7 @@ const features = {
   Monaco: /node_modules\/monaco-editor\//,
   Mermaid: /node_modules\/mermaid\//,
   PDF: /(?:node_modules\/pdfjs-dist\/|\/pdf-document\.ts$)/,
+  Xterm: /node_modules\/@xterm\/xterm\/lib\//,
   ProseMirror: /node_modules\/prosemirror-/,
   'Highlight.js': /node_modules\/highlight\.js\//,
   // Pages that load on first open (#4515).
