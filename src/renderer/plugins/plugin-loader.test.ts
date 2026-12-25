@@ -4,6 +4,7 @@ import { ESLint } from 'eslint';
 import { createPluginAPI } from './plugin-api-factory';
 import { usePluginStore } from './plugin-store';
 import { useBadgeStore } from '../stores/badgeStore';
+import { createBadgesAPI } from './plugin-api-badges';
 import { useProjectStore } from '../stores/projectStore';
 import type { PluginManifest, PluginModule } from '../../shared/plugin-types';
 
@@ -1162,6 +1163,32 @@ describe('plugin-loader', () => {
 
       it('go when it is stopped', async () => {
         await stopPlugin('many');
+        expect(sources()).toEqual(['plugin:many-more:app']);
+      });
+
+      it("aren't put back by a call that comes after it stopped", async () => {
+        const late = createBadgesAPI(getActiveContext('many')!);
+        await stopPlugin('many');
+        late.set({ key: 'app', type: 'count', value: 2, target: { appPlugin: true } });
+        expect(sources()).toEqual(['plugin:many-more:app']);
+      });
+
+      it('that a new start sets stay while the old one still stops', async () => {
+        await stopPlugin('many');
+        let stopped!: () => void;
+        const old = await run();
+        old.deactivate.mockReturnValue(new Promise<void>((resolve) => { stopped = resolve; }));
+
+        const stopping = stopPlugin('many');
+        await run();
+        createBadgesAPI(getActiveContext('many')!).set({ key: 'new', type: 'count', target: { appPlugin: true } });
+        stopped();
+        await stopping;
+        expect(sources()).toEqual(['plugin:many-more:app', 'plugin:many:new']);
+      });
+
+      it('go when a reviewed change stops it', async () => {
+        await stopPlugin('many', async () => {});
         expect(sources()).toEqual(['plugin:many-more:app']);
       });
 

@@ -1,11 +1,14 @@
 import type { PluginContext, BadgesAPI } from '../../shared/plugin-types';
 import { type BadgeTarget, useBadgeStore } from '../stores/badgeStore';
+import { hasContextEnded } from './plugin-api-shared';
 
 export function createBadgesAPI(ctx: PluginContext): BadgesAPI {
   const source = `plugin:${ctx.pluginId}`;
 
   return {
     set(options) {
+      // A result that comes in after the plugin stopped would put its count back.
+      if (hasContextEnded(ctx)) return;
       let target: BadgeTarget;
 
       if ('tab' in options.target) {

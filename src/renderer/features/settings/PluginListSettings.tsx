@@ -115,11 +115,10 @@ export function usePluginEnableToggle() {
         await Promise.all([rememberAppEnabled(), ...idsToDisable.map((id) => stopPlugin(id))]);
       } else if (projectId) {
         for (const id of idsToDisable) disableForProject(projectId, id);
-        await Promise.all([
-          saveProjectEnabled(),
-          ...idsToDisable.map((id) => deactivatePlugin(id, projectId)),
-        ]);
+        const stopping = idsToDisable.map((id) => deactivatePlugin(id, projectId));
+        // Now, as its contexts have ended: once they are done stopping, a new start's badges would go too.
         for (const id of idsToDisable) useBadgeStore.getState().clearPluginBadges(id, projectId);
+        await Promise.all([saveProjectEnabled(), ...stopping]);
       }
     } else {
       if (isAppContext) {
