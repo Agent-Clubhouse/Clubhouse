@@ -4249,11 +4249,10 @@ describe('held message diagnostics (#3297)', () => {
     const { runtime, driver, onEnded } = await running();
     const old = driver.last;
     await runtime.sendMessage('synthetic queued input', { source: 'action', delivery: 'queued' });
-    type Internals = { emitQueueState: (ids: string[], status: string) => Promise<void> };
-    const internals = runtime as unknown as Internals;
-    const original = internals.emitQueueState.bind(runtime);
-    vi.spyOn(internals, 'emitQueueState').mockImplementation((ids, status) =>
-      status === 'delivered' ? Promise.reject(new Error('synthetic write failure')) : original(ids, status));
+    const internals = runtime as unknown as { emit: (draft: ChatEventDraft) => Promise<void> };
+    const original = internals.emit.bind(runtime);
+    vi.spyOn(internals, 'emit').mockImplementation((draft) =>
+      draft.type === 'queue_state' && draft.data.transition.status === 'delivered' ? Promise.reject(new Error('synthetic write failure')) : original(draft));
     let duringClose: { running: boolean; reported: boolean; replacement: string } | undefined;
     vi.spyOn(old, 'close').mockImplementationOnce(async () => {
       const replacement = await runtime.clearContext().then(() => 'opened', (error: unknown) => (error as Error).message);
