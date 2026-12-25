@@ -1,10 +1,9 @@
-import { assertRemoteManagementAuthority, captureRemoteManagementAuthority, outsideRemoteManagementCall, RemoteManagementAuthorityError } from './remote-management-authority';
+import { assertRemoteManagementAuthority, captureRemoteManagementAuthority, outsideRemoteManagementCall } from './remote-management-authority';
 import { publishAgentInputReady } from './agent-input-ready';
 import { AgentStart } from './agent-start';
 import { getProviderRecovery, noteProviderRecovery, retireProviderAttempt } from './provider-recovery';
 import { assertManagedProviderPlatform, managedProviderPlatformCapability } from './managed-provider-platform';
-import { takeHookSessionId } from './hook-session-ids';
-import { assertExecutionPolicy, validateStoredExecutionPolicy, helperExecutionPolicy, type ExecutionPolicy } from '../../shared/execution-policy';
+import { assertExecutionPolicy, validateStoredExecutionPolicy, helperExecutionPolicy } from '../../shared/execution-policy';
 import { formatAutoSwitchNotice, type DurableAgentAutoSelectionResult } from '../../shared/agent-auto-routing';
 import { noteDurableAgentAutoSwitch, resolveDurableAgentWakeProvider } from './durable-agent-auto-routing';
 import { durableAgentAutoSwitched } from '../telemetry/feature-events';
@@ -18,7 +17,7 @@ import { MobileControlError } from './mobile-control';
 import { isChatEnabled, type ResolvedRuntimeMode } from './chat-runtime-settings';
 import * as path from 'path';
 import { randomUUID } from 'crypto';
-import { getProvider, getAllProviders, OrchestratorId, OrchestratorProvider, isHookCapable, isHeadlessCapable, isSessionCapable } from '../orchestrators';
+import { getProvider, getAllProviders, OrchestratorId, OrchestratorProvider, isHookCapable, isHeadlessCapable } from '../orchestrators';
 import { waitReady as waitHookServerReady, portEnv as hookPortEnv } from './hook-server';
 import * as ptyManager from './pty-manager';
 import { isManagedStartRefused } from './managed-agents/start-refused';
@@ -26,20 +25,19 @@ import { appLog } from './log-service';
 import { logFailure } from './log-failure';
 import { recordBreadcrumb } from './breadcrumbs';
 import * as headlessManager from './headless-manager';
-import { recordTerminalRunUsage } from './terminal-usage';
 import * as headlessSettings from './headless-settings';
 import * as freeAgentSettings from './free-agent-settings';
 import * as orchestratorSettings from './orchestrator-settings';
 import * as configPipeline from './config-pipeline';
-import { getDurableConfig, initializeDurableProject, addSessionEntry, updateDurableConfig } from './agent-config';
+import { getDurableConfig, initializeDurableProject, updateDurableConfig } from './agent-config';
 import type { QuickManagedLaunch } from './managed-agents/delivery';
 import { isDisposedAgent, isEffortValue } from '../../shared/agent-helpers';
 import { cleanupStaleJsonInTomlConfigs, stripLegacyClubhouseBridgeToml } from './toml-config-cleanup';
 import { readProjectAgentDefaults, readLaunchWrapper, readDefaultMcps, readMcpConfigs } from './agent-settings-service';
 import { applyLaunchWrapper, wrapperProblem } from '../orchestrators/shared';
-import type { DurableAgentConfig, LaunchWrapperConfig, FreeAgentPermissionMode, QuickTemplateChoice } from '../../shared/types';
+import type { DurableAgentConfig, LaunchWrapperConfig } from '../../shared/types';
 import { resolveLaunchRuntimePreference } from './agent-runtime/launch-runtime-preference';
-import type { AgentRuntime, AgentRuntimeMode, RoutedMessagePart } from '../../shared/chat';
+import type { AgentRuntime, AgentRuntimeMode } from '../../shared/chat';
 import { claudeMcpToolPrefix } from '../../shared/chat/provider-inventory';
 import { agentRegistry, resolveOrchestrator, untrackAgent, readProjectOrchestrator, DEFAULT_ORCHESTRATOR, type LaunchAccess } from './agent-registry';
 import { assertGroupWakeRegistrationFence, registerGroupWake } from './group-wake-registration';
@@ -59,47 +57,42 @@ import { resolveHelperLaunchSettings, syncOrchestrationGate } from './orchestrat
 import { findParent } from './helper-index';
 import { isHelperSpawning } from './helper-activity';
 import {
-  effectiveHelperRequestedAccess,
-  isLowerAccess,
-  launchAccessFor,
-  lowerFiveLevel,
-  providerAccessLevel,
-  rankHelperLaunch,
-  type AgentAccessLevel,
-  type AgentLaunchAccess,
-  type HelperLaunch,
+  effectiveHelperRequestedAccess, isLowerAccess, launchAccessFor, lowerFiveLevel, providerAccessLevel, rankHelperLaunch, type AgentAccessLevel,
+  type AgentLaunchAccess, type HelperLaunch,
 } from '../../shared/orchestration-policy';
-import {
-  ACCESS_LEVELS, accessForLegacyToggle, accessFromLegacy, accessLabel, isAccessLevel, legacyLaunchFor, quickToolsForAccess, savedAccess, startableAccess, type AccessLevel,
-} from '../../shared/agent-access';
+import { ACCESS_LEVELS, accessFromLegacy, accessLabel, legacyLaunchFor, quickToolsForAccess, startableAccess, type AccessLevel } from '../../shared/agent-access';
 import { broadcastToAllWindows } from '../util/ipc-broadcast';
 import { waitForShellEnvironment } from '../util/shell';
 import { publishAppEvent } from './app-event-bus';
-import { beginQuickAgentRun, finishQuickAgentRun, noteQuickAgentStop, noteQuickAgentRuntime, type QuickAgentRun } from './quick-agent-events';
-import type { QuickAgentOwner } from '../../shared/types';
+import { beginQuickAgentRun, finishQuickAgentRun, noteQuickAgentRuntime, type QuickAgentRun } from './quick-agent-events';
 import { IPC } from '../../shared/ipc-channels';
 import { pickFields } from '../../shared/records';
 import * as os from 'os';
-import { getAgentRuntime, isChatAgent } from './agent-runtime';
-import { isShellSession } from './pty-shell-sessions';
-import { announceChatStartFailure, cancelChatStart, tryStartChatAgent, type ChatRuntimeNotice, type ChatStartFacts, type ChatStartResult } from './agent-runtime/chat-spawn';
-import { clearStaleResume, isSessionNotFound, noteNextStartNotice, takeChatStartFailure, takeNextStartNotices, type StaleResumeReason } from './agent-runtime/stale-session';
-import { removedProfileStateDirs } from './provider-profiles-removed';
-import { noteKillRequest, recordSleep, sleepInfoForExit, takeKillRequest, terminalStartFailure } from './agent-runtime/sleep-reason';
-import { broadcastAgentExit, onAgentExit } from './agent-exit-broadcast';
+import { getAgentRuntime } from './agent-runtime';
+import { announceChatStartFailure, tryStartChatAgent, type ChatStartFacts, type ChatStartResult } from './agent-runtime/chat-spawn';
+import { isSessionNotFound, noteNextStartNotice, takeChatStartFailure, takeNextStartNotices } from './agent-runtime/stale-session';
+import { recordSleep, sleepInfoForExit, takeKillRequest, terminalStartFailure } from './agent-runtime/sleep-reason';
+import { broadcastAgentExit } from './agent-exit-broadcast';
 import { noteAgentStarting, noteAgentAwake, noteAgentWakeFailed } from './agent-display-state';
 import { forgetLastSleepReason } from './agent-runtime/last-sleep-reason';
-import { sessionCaptureFor, trackSessionCapture, noteSessionCaptureFailure, noteSessionCaptureOutcome } from './session-capture-barrier';
+import { trackSessionCapture } from './session-capture-barrier';
 import { assertLaunchesOpen } from './launch-gate';
 import { ATTR } from '../../shared/telemetry/attributes';
 import { tel, tagError, withErrorType } from '../telemetry/facade';
 import { contextWindowForLaunch } from './context-window';
-import { agentKillRequested, clearSpawnKind, noteSpawnKind } from '../telemetry/agent-telemetry';
+import { clearSpawnKind, noteSpawnKind } from '../telemetry/agent-telemetry';
 import { recordChatStart, recordSpawn, spawnAttrs, type SpawnFacts } from '../telemetry/spawn-telemetry';
-import {
-  recordResumeOutcome, recordSessionCapture, recordStaleSessionCleared,
-  type SessionCaptureResult, type SessionCaptureSource, type SessionResumeResult, type SessionStaleReason,
-} from '../telemetry/session-telemetry';
+import { recordResumeOutcome } from '../telemetry/session-telemetry';
+import { type FreshStartReason, spawnAccess, type SpawnAgentParams, type SpawnOutcome, withAutoWakeReroute, withDispatcherStartModel } from './agent-spawn-request';
+import { inflightSpawns, isAgentRunning, isAgentStarting } from './agent-running';
+import { captureSession, clearResume, inRemovedProfileStore, inSessionStore } from './agent-sessions';
+
+export { spawnAccess, withAutoWakeReroute, withDispatcherStartModel } from './agent-spawn-request';
+export type { FreshStartReason, SpawnAgentParams, SpawnOutcome } from './agent-spawn-request';
+export { getRunningAgentIds, isAgentRunning, isAgentStarting, isAgentStopping, isHeadlessAgent, whenSpawnsSettled } from './agent-running';
+export { killAgent, waitForAgentStopped } from './agent-stop';
+export type { KillAgentOptions } from './agent-stop';
+export { listSessions } from './agent-sessions';
 
 /** Expand leading `~` or `~/` to the user's home directory. */
 export function expandHome(p: string): string {
@@ -111,172 +104,6 @@ export function expandHome(p: string): string {
 // Re-export registry functions for backward compatibility
 export { getAgentProjectPath, getAgentOrchestrator, getAgentNonce, untrackAgent, resolveOrchestrator } from './agent-registry';
 
-export interface SpawnAgentParams extends ExecutionPolicy {
-  /** Branded main-only capability, absent from IPC/MCP/Annex DTOs. */
-  groupWakeRegistration?: import('./group-wake-registration').GroupWakeRegistrationFence;
-  agentId: string;
-  projectPath: string;
-  cwd: string;
-  kind: 'durable' | 'quick';
-  name?: string;
-  parentAgentId?: string;
-  /** Set by spawnAgent for a helper or the Dispatcher: start without the CLI's own sub-agents (#3781). */
-  nativeSubagentsOff?: boolean;
-  /** Main-process launch provenance, set before a process can emit events. */
-  quickOwner?: QuickAgentOwner;
-  chain?: string[];
-  model?: string;
-  /** Filled in from a durable agent's config, once checked for this launch (#2660). */
-  contextWindow?: string;
-  /** Why the saved choice wasn't used for this launch. */
-  contextWindowNotice?: ChatRuntimeNotice;
-  /** Read from a durable agent's config here, so every start and wake gets it (#2671). */
-  effort?: string;
-  mission?: string;
-  /** Main-only correlation of the local delegated work carried by this mission. */
-  causalTaskId?: string;
-  /** Who sent the mission, for chat to show. The mission text itself is what the agent gets. */
-  missionRouted?: RoutedMessagePart[];
-  systemPrompt?: string;
-  allowedTools?: string[];
-  orchestrator?: OrchestratorId;
-  freeAgentMode?: boolean;
-  /** Access (#2761): the level to start at. Wins over `freeAgentMode` and `permissionMode`, which are derived from it. */
-  access?: AccessLevel;
-  /** When true, attempt to resume the previous CLI session instead of starting fresh */
-  resume?: boolean;
-  /** Guided resume must fail rather than substitute a fresh conversation. */
-  strictResume?: boolean;
-  /** Opt-in phone v2 never falls through to legacy mutating managed delivery. */
-  strictManagedDelivery?: boolean;
-  /** Main-only immutable observation for an explicit guided start attempt. */
-  onRuntimeCreated?: (identity: string) => void;
-  /** Specific session ID to resume (provider-specific format) */
-  sessionId?: string;
-  /** Permission mode override for resume (preserves pre-restart mode) */
-  permissionMode?: FreeAgentPermissionMode;
-  /**
-   * Started for a person to talk to, e.g. from a phone. A quick agent then
-   * follows the provider's Chat / CLI setting like a durable one,
-   * instead of the project's headless spawn mode.
-   */
-  interactive?: boolean;
-  /**
-   * A quick agent no one is watching (an Action's step, #3033): it runs
-   * headless whatever the project's spawn mode, and fails to start rather
-   * than open a terminal where it could stop at a prompt.
-   */
-  headless?: boolean;
-  /** Main-owned declaration for independent quick work; a helper's parent always requires Clubhouse tools. */
-  requiresClubhouseTools?: boolean;
-  /** CLI agent name to load (e.g. --agent k8s-assistant) */
-  agentFile?: string;
-  /** Source directory for agent file (e.g. --source ~/.copilot/agents/) */
-  agentSource?: string;
-  /**
-   * Clubhouse-managed quick agents (#2893, D25): build a quick agent from this
-   * template. Its instructions go in the system prompt and its MCP servers in
-   * the launch flags; nothing is written into the folder it runs in.
-   */
-  managedTemplate?: QuickTemplateChoice;
-  /** Main-only, synchronous authorization fence immediately before runtime creation. */
-  beforeCreate?: (runtime?: AgentRuntime) => void;
-  /** Main-only Restart queue installation before a candidate driver opens. */
-  prepareRestartCandidate?: (runtime: AgentRuntime) => Promise<void>;
-  /** Main-only scoped remote wake: authority for its first message, after creation. */
-  beforeInput?: () => void;
-  /** Told where the start ended up and whether it resumed, once the runtime has started (#4619). */
-  onOutcome?: (outcome: SpawnOutcome) => void;
-  /** Main-only: receives this exact launch attempt's resolved access, independent of SpawnOutcome (#5260). */
-  onLaunchAccess?: (launchAccess: LaunchAccess) => void;
-  /** Main-only: marks a safe-point Auto failover wake so saved CLI model/effort/context are not bled across providers (#4766). */
-  autoFailoverSwitch?: boolean;
-  /** Main-only: marks that helper Auto wake re-routing already ran for this launch (e.g. from start_helper or wake_helper). */
-  helperRoutingResolved?: boolean;
-  /**
-   * Main-only: an agent, an Action or a group started this run, not a person.
-   * On a helper, the CLI's own safety checks are then denied at once instead
-   * of waiting for someone. Unset is a person's start, whose prompts wait.
-   */
-  unattended?: boolean;
-}
-
-/** Why a start that asked to resume began a new session instead (#4619). */
-export type FreshStartReason = 'session_not_found' | 'session_quarantined' | 'session_in_removed_profile';
-
-/** Where a start ended up, for a caller (wake_agent) to report. */
-export interface SpawnOutcome {
-  /**
-   * `not_started`: spawnAgent returned without a running agent: its chat
-   * start failed with no terminal fallback (`failure` says why), or the start
-   * was cancelled by a stop or a newer start (#4619 review).
-   */
-  runtime: 'chat' | 'terminal' | 'headless' | 'not_started';
-  /** Whether it continued the saved session. */
-  resumed: boolean;
-  /** Set when a resume was asked for and a new session started instead. */
-  freshReason?: FreshStartReason;
-  /** Set when the agent's runtime is chat but it opened in the terminal: why. */
-  terminalFallback?: string;
-  /** With `not_started`: why. */
-  notStarted?: 'start_failed' | 'cancelled';
-  /** With `start_failed`: the reason the agent shows, in the user's words. */
-  failure?: string;
-}
-
-export function isHeadlessAgent(agentId: string): boolean {
-  return headlessManager.isHeadless(agentId);
-}
-
-/**
- * Whether an agent currently has a live session in the main process — a PTY or
- * a headless run. Live sessions outlive the renderer window, so this is the
- * source of truth when a reopened window reconciles status (see
- * `getRunningAgentIds`).
- */
-export function isAgentRunning(agentId: string): boolean {
-  // A plain shell under the id is someone's terminal, not the agent running: the app never shows it as the agent's.
-  return (ptyManager.isRunning(agentId) && !isShellSession(agentId)) || isHeadlessAgent(agentId) || isChatAgent(agentId);
-}
-
-/**
- * Whether an agent was told to stop and its PTY has not exited yet. Such an
- * agent still counts as running, but anything written to it is lost.
- */
-export function isAgentStopping(agentId: string): boolean {
-  return ptyManager.isStopping(agentId);
-}
-
-/**
- * Wait for an agent that is stopping to exit, and for the session id its exit
- * captures, so a wake right after resumes the right session. Resolves true
- * once the agent has no live session, false if it is still alive after the
- * kill timeout.
- */
-export async function waitForAgentStopped(agentId: string): Promise<boolean> {
-  if (ptyManager.isRunning(agentId)) {
-    // Registered before the check below can yield, so the exit can't slip past.
-    const exited = waitForAgentExit(agentId);
-    await settleKill(agentId, exited);
-  } else {
-    // Exited already; its session capture may still be in flight.
-    while (sessionCaptureFor(agentId)) await sessionCaptureFor(agentId);
-  }
-  return !isAgentRunning(agentId);
-}
-
-/**
- * Given a set of candidate agent IDs, return those with a live session. Used by
- * the renderer to reconcile durable-agent status on window reopen so genuinely
- * running agents don't briefly show as 'sleeping' until the next poll tick.
- */
-export function getRunningAgentIds(agentIds: string[]): string[] {
-  return agentIds.filter(isAgentRunning);
-}
-
-/** Spawns in progress; shutdown lets them settle before stopping runtimes (#2053). */
-const inflightSpawns = new Map<Promise<void>, string>();
-
 /** One start per agent (#3879): what a second start for it while this one runs shares. */
 const startsByAgent = new Map<string, AgentStart>();
 
@@ -287,16 +114,6 @@ const startsByAgent = new Map<string, AgentStart>();
 function needsOwnStart(params: SpawnAgentParams): boolean {
   return !!(params.mission || params.strictResume || params.beforeCreate || params.prepareRestartCandidate || params.beforeInput
     || params.onRuntimeCreated || params.onOutcome || params.onLaunchAccess || params.groupWakeRegistration);
-}
-
-/** Includes launch preflights and PTY shells whose CLI launch command is still pending. */
-export function isAgentStarting(agentId: string): boolean {
-  return [...inflightSpawns.values()].includes(agentId) || ptyManager.hasPendingCommand?.(agentId) === true;
-}
-
-/** Resolves once every spawn in progress, including ones started meanwhile, has settled. */
-export async function whenSpawnsSettled(): Promise<void> {
-  while (inflightSpawns.size) await Promise.allSettled(inflightSpawns.keys());
 }
 
 const UNVERIFIED_POLICY = 'Cannot verify the saved execution policy. Open this agent’s Settings and choose Restore saved backup, or repair .clubhouse/agents.json before starting it.';
@@ -369,26 +186,6 @@ async function capHelperLaunch(
     meta: { agentId, orchestratorId: helper.parentAgentId, asked: askedLevel, level: cap.level },
   });
   return { freeAgentMode: cap.freeAgentMode, permissionMode: cap.permissionMode, ceiling: cap.level, ceilingAccess };
-}
-
-/**
- * The Access a start uses (#2761). An explicit level wins. A legacy on/off
- * (the plugin API, an older phone, a restart entry from before #2761) keeps
- * the agent's saved level when it agrees, else maps with the old mode. A
- * durable agent otherwise starts at its saved level, and a quick agent at
- * Ask first, as with Free Agent Mode off.
- */
-export function spawnAccess(
-  params: Pick<SpawnAgentParams, 'access' | 'freeAgentMode' | 'permissionMode'>,
-  config: { access?: unknown; freeAgentMode?: boolean } | null | undefined,
-  legacyMode: FreeAgentPermissionMode,
-): AccessLevel {
-  if (isAccessLevel(params.access)) return params.access;
-  const saved = config ? savedAccess(config, legacyMode) : 'ask';
-  if (params.freeAgentMode === undefined) return saved;
-  // A restart entry's mode is what the agent ran with; it wins over the saved level.
-  if (params.freeAgentMode && params.permissionMode !== undefined) return accessFromLegacy(true, params.permissionMode);
-  return accessForLegacyToggle(saved, params.freeAgentMode, legacyMode);
 }
 
 /** The agent is up: tell windows, and the app event bus (#2950). */
@@ -502,45 +299,6 @@ async function spawnAgentTracked(start: AgentStart, quickRun?: QuickAgentRun): P
     },
     { classify: () => (facts.noPid ? { error: 'headless_no_pid' } : 'ok') },
   );
-}
-
-/**
- * A Dispatcher start with the model prepareDispatcherSessionStart gave it:
- * Behavior's (#3045), or the user's pick (#3191), which names its provider
- * too. A start on another CLI than its record or its caller had drops the
- * session it would resume, which that CLI can't read (#2593); the record
- * already dropped it.
- */
-export function withDispatcherStartModel(
-  params: SpawnAgentParams,
-  applied: { model: string; orchestrator?: OrchestratorId; providerChanged?: boolean } | null,
-): SpawnAgentParams {
-  if (!applied) return params;
-  const next = { ...params, model: applied.model };
-  if (!applied.orchestrator) return next;
-  const otherCli = applied.providerChanged === true || (params.orchestrator !== undefined && params.orchestrator !== applied.orchestrator);
-  return { ...next, orchestrator: applied.orchestrator, ...(otherCli && { resume: false, sessionId: undefined }) };
-}
-
-/**
- * Apply an Auto choice made at a wake (#4766) to spawn params. The previous
- * model and effort never carry over. Clears any previous CLI's resume session
- * id when switching CLIs, while preserving the wake's mission so the task is
- * delivered on the new CLI.
- */
-export function withAutoWakeReroute(
-  params: SpawnAgentParams,
-  reroute: { provider: OrchestratorId; model?: string | null; effort?: string | null; cliChanged?: boolean },
-): SpawnAgentParams {
-  const model = reroute.model && reroute.model !== 'default' ? reroute.model : undefined;
-  const effort = reroute.effort || undefined;
-  return {
-    ...params,
-    orchestrator: reroute.provider,
-    model,
-    effort,
-    ...(reroute.cliChanged && { resume: false, sessionId: undefined }),
-  };
 }
 
 /**
@@ -1706,318 +1464,6 @@ async function spawnPtyAgent(
   }
 }
 
-/** A resume that exits non-zero this soon on its own, without printing a session id, never got going. */
-const RESUME_EARLY_EXIT_MS = 10_000;
-/** How much of the exit buffer to search for the CLI's "no such session" error. */
-const RESUME_ERROR_TAIL = 2_000;
-
-/**
- * Record the CLI session a durable agent's terminal run ended on, so the next
- * wake can resume it. Only an id the CLI actually reported is saved (#2086):
- * the one it printed, the one its own store recorded for this run (Codex
- * prints none, #2132), or the one it was resumed with when it exited cleanly.
- * A resume that failed (the CLI said the session is gone, or it quit right
- * away on its own) clears the resume id instead, so the next wake starts fresh.
- * Resolves once the config write, if any, is done.
- */
-async function captureSession(
-  params: SpawnAgentParams,
-  provider: OrchestratorProvider,
-  agentId: string,
-  { exitCode, buffer, killed, runMs, assignedId }: { exitCode: number; buffer?: string; killed: boolean; runMs: number; assignedId?: string },
-): Promise<void> {
-  noteSessionCaptureOutcome(agentId, null);
-  const resumedId = params.resume ? params.sessionId : undefined;
-  // Only a resume that quit on its own with an error can have failed to resume.
-  const failedResume = !!resumedId && exitCode !== 0 && !killed;
-  // Telemetry (#2305): the run's capture outcome, and its resume outcome if it resumed.
-  let resumeResult: SessionResumeResult = 'resumed';
-  let rejected: SessionCaptureResult | undefined;
-  let source: SessionCaptureSource = 'none';
-  const record = (result: SessionCaptureResult) =>
-    recordSessionCapture({ orchestrator: provider.id, agentId, runtime: 'pty', result, source, exitCode });
-  // The run's own session and bounds, for its usage line (terminal-usage.ts).
-  let usageSessionId: string | undefined;
-  const exitedAt = Date.now();
-  try {
-    // The tail only: a long session's own conversation may mention such errors.
-    if (failedResume && isSessionNotFound(buffer?.slice(-RESUME_ERROR_TAIL))) {
-      appLog('core:agent', 'warn', 'Resume failed: the CLI has no such session', {
-        meta: { agentId, sessionId: resumedId, exitCode },
-      });
-      resumeResult = 'failed_not_found';
-      record('resume_failed_no_session');
-      return await clearResume(params.projectPath, provider.id, agentId, resumedId, 'exit_not_found');
-    }
-    // Never save an id the CLI's own store doesn't have (#2156): a scraped UUID
-    // can come from the conversation text, and a clean exit doesn't prove the
-    // resumed id existed. undefined (can't tell) keeps the id.
-    // `assigned`: the run's own id, which the CLI may simply not have created yet; not a bad id.
-    const exists = async (id: string | null, assigned = false): Promise<string | null> => {
-      if (id && await inSessionStore(provider, id) === false) {
-        appLog('core:agent', 'warn', 'Ignoring a session id the CLI store does not have', { meta: { agentId, sessionId: id } });
-        if (!assigned) rejected = 'ignored_not_in_store';
-        return null;
-      }
-      return id;
-    };
-    // A scraped UUID must also be this agent's session, where the CLI can say
-    // so: the conversation can mention a real session from another cwd.
-    const scraped = async (id: string | null): Promise<string | null> => {
-      if (!id || !isSessionCapable(provider) || !provider.hasSessionForCwd) return exists(id);
-      const ours = await provider.hasSessionForCwd(id, params.cwd).catch((): undefined => undefined);
-      if (ours === false) {
-        appLog('core:agent', 'warn', 'Ignoring a scraped session id that is not this agent\'s', { meta: { agentId, sessionId: id } });
-        rejected = 'ignored_foreign';
-        return null;
-      }
-      return id;
-    };
-    // The id Clubhouse gave a fresh session (Copilot's --session-id) is the
-    // run's own; it's checked too, as the CLI may have quit before creating it.
-    let sessionId: string | null = assignedId ? await exists(assignedId, true) : null;
-    if (sessionId) source = 'assigned';
-    const hooked = takeHookSessionId(agentId, provider.id, Date.now() - runMs);
-    if (!sessionId && buffer && isSessionCapable(provider)) {
-      sessionId = await scraped(provider.extractSessionId(buffer));
-      if (sessionId) source = 'output_scrape';
-    }
-    // An id the CLI's own hooks reported during this run (Antigravity, #3795; Claude, when it was stopped before
-    // it printed one). After the printed one, which is newer when the person started a new conversation in the run.
-    if (!sessionId && hooked) {
-      sessionId = await exists(hooked);
-      if (sessionId) source = 'provider_reported';
-    }
-    // A resume that failed wrote no session of its own, so there's nothing to look up.
-    if (!sessionId && !failedResume && isSessionCapable(provider) && provider.findRunSession) {
-      const endedAt = Date.now();
-      sessionId = await provider.findRunSession({ cwd: params.cwd, startedAt: endedAt - runMs, endedAt, resumedId });
-      if (sessionId) source = 'run_store';
-    }
-    if (!sessionId && resumedId && exitCode === 0) {
-      sessionId = await exists(resumedId);
-      if (sessionId) source = 'resumed_id';
-    }
-    if (!sessionId) {
-      if (failedResume && runMs < RESUME_EARLY_EXIT_MS) {
-        appLog('core:agent', 'warn', 'Resume failed: the CLI exited right away', {
-          meta: { agentId, sessionId: resumedId, exitCode, runMs },
-        });
-        resumeResult = 'failed_early_exit';
-        record('resume_failed_early_exit');
-        return await clearResume(params.projectPath, provider.id, agentId, resumedId, 'exit_early');
-      }
-      appLog('core:agent', 'info', 'No session ID on exit; keeping the previous one', {
-        meta: { agentId, exitCode, resumedSessionId: resumedId ?? null },
-      });
-      // A rejected id is still the previous one kept, but it's the signal of a made-up id (#2086).
-      record(rejected ?? 'kept_previous');
-      return undefined;
-    }
-    const capturedId = sessionId;
-    usageSessionId = capturedId;
-    const now = new Date().toISOString();
-    return await addSessionEntry(params.projectPath, agentId, {
-      sessionId: capturedId,
-      startedAt: now,
-      lastActiveAt: now,
-      orchestrator: provider.id,
-    }).then(() => {
-      appLog('core:agent', 'info', 'Captured session ID on exit', {
-        meta: { agentId, sessionId: capturedId, exitCode },
-      });
-      noteSessionCaptureOutcome(agentId, capturedId);
-      record('captured');
-    }).catch((entryErr) => {
-      logFailure('core:agent', 'Failed to persist session entry', entryErr, { agentId, sessionId: capturedId });
-      noteSessionCaptureFailure(agentId);
-      record('persist_failed');
-    });
-  } catch (err) {
-    // telemetry-exempt: best-effort bookkeeping on exit; logged and recorded as capture_failed.
-    logFailure('core:agent', 'Failed to capture session ID', err, { agentId });
-    noteSessionCaptureFailure(agentId);
-    record('capture_failed');
-    return undefined;
-  } finally {
-    if (resumedId) recordResumeOutcome(provider.id, agentId, resumeResult, 'pty');
-    // Not awaited: reading the CLI's session file never holds up the exit.
-    void recordTerminalRunUsage({ agentId, provider, cwd: params.cwd, nativeSessionId: usageSessionId, captureSource: source, startedAt: exitedAt - runMs, endedAt: exitedAt, exitCode });
-  }
-}
-
-/** Whether the CLI's store has this session; undefined when the CLI can't say. */
-async function inSessionStore(provider: OrchestratorProvider, sessionId: string): Promise<boolean | undefined> {
-  if (!isSessionCapable(provider) || !provider.hasSession) return undefined;
-  return provider.hasSession(sessionId).catch((): undefined => undefined);
-}
-
-/**
- * Whether `sessionId` may be in a removed provider profile's store (#2749): the
- * CLAUDE_CONFIG_DIR, CODEX_HOME or COPILOT_HOME a saved profile gave this
- * provider, read-only. "Can't tell" counts as yes, so nothing is erased on a guess.
- */
-async function inRemovedProfileStore(provider: OrchestratorProvider, sessionId: string): Promise<boolean> {
-  if (!isSessionCapable(provider) || !provider.hasSessionInStore) return false;
-  for (const dir of await removedProfileStateDirs(provider.id)) {
-    if (await provider.hasSessionInStore(sessionId, dir).catch((): undefined => undefined) !== false) return true;
-  }
-  return false;
-}
-
-/**
- * Clear a dead resume id (#2113). `reason` is where it was found dead; only a
- * resume that quit right away is `exited_early` to the user.
- */
-async function clearResume(projectPath: string, orchestrator: string, agentId: string, sessionId: string, reason: SessionStaleReason): Promise<void> {
-  const userReason: StaleResumeReason = reason === 'exit_early' ? 'exited_early' : 'not_found';
-  try {
-    if (await clearStaleResume(projectPath, agentId, sessionId, userReason)) recordStaleSessionCleared(orchestrator, agentId, reason);
-  } catch (err) {
-    // telemetry-exempt: best-effort bookkeeping on exit; logged, and the next wake still works.
-    logFailure('core:agent', 'Failed to clear stale resume id', err, { agentId, sessionId });
-  }
-}
-
-/** Past gracefulKill's SIGKILL step (9s), so a timeout means the exit was lost. */
-const KILL_WAIT_TIMEOUT_MS = 12_000;
-
-export interface KillAgentOptions {
-  /** Restart-only: retain the current runtime unless its provider confirms process exit. */
-  confirmRestartExit?: boolean;
-  /**
-   * Resolve only once the PTY has exited and its session id is persisted.
-   * For restarts that resume (runtime switch): without it the respawn reads
-   * a stale lastSessionId, and replacing the live PTY drops its exit capture.
-   */
-  waitForExit?: boolean;
-  /** Surface stop failures to callers that must not acknowledge or delete yet. */
-  throwOnFailure?: boolean;
-  /** Main-process override for a known plain shell, which uses exit, not /exit. */
-  exitCommand?: string;
-  /** For an agent_tool kill: the name of the agent that asked, shown as the sleep reason. */
-  by?: string;
-  /** The exit sent to a terminal quick agent after its turn finished: the run ended, nobody stopped it (#4447). */
-  quickAutoExit?: boolean;
-  /** Main-only, synchronous authorization fence before any stop and after asynchronous preparation. */
-  beforeStop?: () => void;
-}
-
-export async function killAgent(
-  agentId: string,
-  projectPath: string,
-  orchestrator?: OrchestratorId,
-  trigger: 'user' | 'agent_tool' = 'user',
-  opts: KillAgentOptions = {},
-): Promise<void> {
-  // Asked again after every wait, right before the agent is touched.
-  const assertMayStop = () => {
-    assertRemoteManagementAuthority();
-    opts.beforeStop?.();
-  };
-  assertMayStop();
-  appLog('core:agent', 'info', 'Killing agent', { meta: { agentId, trigger, waitForExit: opts.waitForExit === true } });
-  agentKillRequested(agentId, trigger);
-  noteKillRequest(agentId, { trigger, ...(opts.by ? { by: opts.by } : {}) });
-  // Headless finalization knows whether the process had already exited when
-  // stop was requested. Do not turn a completed run with held pipes into a cancellation.
-  // Nor is the exit sent after a finished turn a person's stop (#4447).
-  if (!opts.quickAutoExit && agentRegistry.get(agentId)?.runtime !== 'headless' && !headlessManager.isHeadless(agentId)) noteQuickAgentStop(agentId);
-  try {
-    // A chat start in progress is cancelled (and its runtime stopped) here.
-    if (await cancelChatStart(agentId, { throwOnFailure: opts.throwOnFailure, confirmRestartExit: opts.confirmRestartExit })) {
-      // Cancellation has already broadcast the exit. A restart still needs its writes.
-      if (opts.waitForExit) await sessionCaptureFor(agentId);
-      return;
-    }
-    assertMayStop();
-    const tracked = agentRegistry.get(agentId);
-
-    if (tracked?.runtime === 'chat' || isChatAgent(agentId)) {
-      const runtime = getAgentRuntime(agentId);
-      assertMayStop();
-      // Subscribe to this runtime before stop: an already-ending chat can
-      // resolve stop before its onEnded cleanup registers sleep/history writes.
-      const exit = opts.waitForExit && runtime ? originalChatExit(runtime) : undefined;
-      try {
-        if (opts.confirmRestartExit) {
-          const result = await runtime?.stopForRestart?.();
-          if (!result?.exitConfirmed) throw new Error('The agent process has not exited. Its queued messages are still held. Try Restart again.');
-        } else if (opts.throwOnFailure) await runtime?.stop({ throwOnFailure: true });
-        else await runtime?.stop();
-        if (exit) {
-          const didExit = await settleKill(agentId, exit.exited);
-          if (!didExit && opts.throwOnFailure) throw new Error('Timed out waiting for agent exit');
-        }
-      } finally { exit?.cancel(); }
-      return;
-    }
-    if (opts.confirmRestartExit) throw new Error('This provider cannot confirm process exit for Restart. Its queued messages are still held.');
-    if (tracked?.runtime === 'headless' || (!tracked && headlessManager.isHeadless(agentId))) {
-      assertMayStop();
-      const exited = opts.waitForExit && headlessManager.isHeadless(agentId) ? waitForAgentExit(agentId) : undefined;
-      if (!exited) untrackAgent(agentId);
-      headlessManager.kill(agentId);
-      if (exited) {
-        const didExit = await exited;
-        if (didExit) untrackAgent(agentId);
-        else if (opts.throwOnFailure) throw new Error('Timed out waiting for agent exit');
-      }
-      return;
-    }
-    const exitCmd = opts.exitCommand ?? (await resolveOrchestrator(projectPath, tracked?.orchestrator || orchestrator)).getExitCommand();
-    assertMayStop();
-    const exited = opts.waitForExit && ptyManager.isRunning(agentId) ? waitForAgentExit(agentId) : undefined;
-    ptyManager.gracefulKill(agentId, exitCmd);
-    if (exited) {
-      const didExit = await settleKill(agentId, exited);
-      if (!didExit && opts.throwOnFailure) throw new Error('Timed out waiting for agent exit');
-    }
-  } catch (err) {
-    logFailure('core:agent', 'killAgent failed (process may already be dead)', err, { agentId });
-    if (opts.confirmRestartExit || opts.throwOnFailure || opts.beforeStop || err instanceof RemoteManagementAuthorityError) throw err;
-  }
-}
-
-/** Original-instance chat notification; global broadcasts do not identify a runtime. */
-function originalChatExit(runtime: AgentRuntime): { exited: Promise<boolean>; cancel(): void } {
-  return waitForExit((exited) => runtime.onExit(exited));
-}
-
-function waitForAgentExit(agentId: string): Promise<boolean> {
-  return waitForExit((exited) => onAgentExit((id) => { if (id === agentId) exited(); })).exited;
-}
-
-/** True once `subscribe` reports the exit, false after KILL_WAIT_TIMEOUT_MS or `cancel`. */
-function waitForExit(subscribe: (exited: () => void) => () => void): { exited: Promise<boolean>; cancel(): void } {
-  let resolve!: (exited: boolean) => void;
-  const exited = new Promise<boolean>(done => { resolve = done; });
-  let settled = false, off = () => {};
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const finish = (didExit: boolean) => {
-    if (settled) return; settled = true;
-    if (timer) clearTimeout(timer); off(); resolve(didExit);
-  };
-  off = subscribe(() => finish(true));
-  if (settled) off(); else timer = setTimeout(() => finish(false), KILL_WAIT_TIMEOUT_MS);
-  return { exited, cancel: () => finish(false) };
-}
-
-/** Await the PTY exit, then the session id it captured. */
-async function settleKill(agentId: string, exited: Promise<boolean>): Promise<boolean> {
-  const startedAt = Date.now();
-  const didExit = await exited;
-  // The exit callback runs in the same tick as the exit broadcast, so the
-  // capture is registered by now.
-  // A restart that resumes must wait for it, or it reads the previous lastSessionId.
-  const capture = sessionCaptureFor(agentId);
-  if (capture) await capture;
-  appLog('core:agent', didExit ? 'info' : 'warn', didExit ? 'Agent exited after kill' : 'Timed out waiting for agent exit after kill', {
-    meta: { agentId, waitedMs: Date.now() - startedAt, sessionCaptured: capture !== undefined },
-  });
-  return didExit;
-}
-
 export async function checkAvailability(
   projectPath?: string,
   orchestrator?: OrchestratorId
@@ -2033,68 +1479,6 @@ export async function checkAvailability(
 /** Shared by actual launch and an explicit handshake check. */
 export async function resolveCommandPrefix(projectPath: string): Promise<string | undefined> {
   return (await readProjectAgentDefaults(projectPath))?.commandPrefix || undefined;
-}
-
-/**
- * List available sessions for a durable agent.
- * Merges provider-discovered sessions with Clubhouse-tracked history.
- */
-export async function listSessions(
-  projectPath: string,
-  agentId: string,
-  orchestratorId?: OrchestratorId,
-): Promise<Array<{ sessionId: string; startedAt: string; lastActiveAt: string; friendlyName?: string; blocked?: boolean }>> {
-  const { getDurableConfig, getSessionHistory } = await import('./agent-config');
-  const config = await getDurableConfig(projectPath, agentId);
-  if (!config) return [];
-
-  const provider = await resolveOrchestrator(projectPath, orchestratorId || config.orchestrator);
-  const cwd = config.worktreePath || projectPath;
-
-  // Get Clubhouse-tracked session history (includes friendly names)
-  const clubhouseHistory = await getSessionHistory(projectPath, agentId);
-  const nameMap = new Map(
-    clubhouseHistory
-      .filter((s: { friendlyName?: string }) => s.friendlyName)
-      .map((s: { sessionId: string; friendlyName?: string }) => [s.sessionId, s.friendlyName!])
-  );
-
-  // Try to get provider-discovered sessions
-  let providerSessions: Array<{ sessionId: string; startedAt: string; lastActiveAt: string }> = [];
-  if (isSessionCapable(provider)) {
-    try {
-      providerSessions = await provider.listSessions(cwd);
-    } catch (err) {
-      logFailure('core:agent', 'Failed to list provider sessions', err, { agentId });
-    }
-  }
-
-  // Merge: provider sessions take priority for timestamps, Clubhouse adds names
-  const merged = new Map<string, { sessionId: string; startedAt: string; lastActiveAt: string; friendlyName?: string }>();
-
-  // Add provider sessions first
-  for (const s of providerSessions) {
-    merged.set(s.sessionId, { ...s, friendlyName: nameMap.get(s.sessionId) });
-  }
-
-  // Add Clubhouse-only sessions (not found by provider), except ones the
-  // CLI's store says don't exist: those were saved by earlier builds that
-  // recorded made-up or wrong ids (#2086, #2156), or are in the store of a
-  // removed provider profile (#2749). They stay in the saved history: listing
-  // a sleeping agent's sessions never rewrites it.
-  for (const s of clubhouseHistory) {
-    if (merged.has(s.sessionId)) continue;
-    // Another CLI's session: not this one's to offer (#2593).
-    if (s.orchestrator && s.orchestrator !== provider.id) continue;
-    if (await inSessionStore(provider, s.sessionId) === false) continue;
-    merged.set(s.sessionId, s);
-  }
-
-  // Sort by most recently active. A quarantined session (#3240) is listed, marked: choosing it starts fresh.
-  const quarantined = new Set(config.quarantinedSessionIds ?? []);
-  const result = Array.from(merged.values(), (s) => (quarantined.has(s.sessionId) ? { ...s, blocked: true } : s));
-  result.sort((a, b) => new Date(b.lastActiveAt).getTime() - new Date(a.lastActiveAt).getTime());
-  return result;
 }
 
 export function getAvailableOrchestrators() {
