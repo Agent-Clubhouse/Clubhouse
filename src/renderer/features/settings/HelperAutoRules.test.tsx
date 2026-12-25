@@ -1,7 +1,7 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import { HelperAutoRules } from './HelperAutoRules';
-import { HELPER_AUTO_RULE_PROVIDERS, type HelperAutoRule } from '../../../shared/helper-auto-rules';
+import { HELPER_AUTO_RULE_PROVIDERS, type HelperAutoRule, type HelperAutoRuleChange } from '../../../shared/helper-auto-rules';
 import { providerName } from './helper-auto-pick';
 
 const now = Date.parse('2026-11-01T09:00:00Z');
@@ -75,7 +75,7 @@ describe('Helper Auto provider rule rows', () => {
     });
 
     it('sends a chosen priority on create and leaves the default out', async () => {
-      const save = vi.fn(async () => true);
+      const save = vi.fn<(change: HelperAutoRuleChange) => Promise<boolean>>(async () => true);
       render(<HelperAutoRules {...props} rules={[]} onSave={save} />);
       for (const [typed, sent] of [['25', { priority: 25 }], ['-100', { priority: -100 }], ['0', {}]] as const) {
         fireEvent.click(screen.getByText('Add rule'));
@@ -92,7 +92,7 @@ describe('Helper Auto provider rule rows', () => {
     });
 
     it('loads a saved priority for editing, changes it, and clears it by saving 0', async () => {
-      const save = vi.fn(async () => true);
+      const save = vi.fn<(change: HelperAutoRuleChange) => Promise<boolean>>(async () => true);
       const ranked = { ...burn, priority: -3 };
       render(<HelperAutoRules {...props} rules={[ranked]} onSave={save} />);
       const base = { operation: 'update', id: 'burn', provider: 'claude-code', startMs: burn.startMs, endMs: burn.endMs, zone: 'UTC' };

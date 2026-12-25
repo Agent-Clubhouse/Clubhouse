@@ -91,18 +91,37 @@ class UnusableSettingsText extends Error {}
  * rules the write drops are removed; new or changed rules are appended.
  */
 function patchRules(text: string, disk: unknown, after: readonly HelperAutoRule[]): string {
-  if (!Array.isArray(disk)) return applyEdits(text, modify(text, ['helperAutoRules'], after, {}));
+  const node = Array.isArray(disk) ? findNodeAtLocation(parseTree(text)!, ['helperAutoRules']) : undefined;
+  const children = node?.type === 'array' ? (node.children ?? []) : undefined;
+  if (!Array.isArray(disk) || !node || !children || children.length !== disk.length) {
+    return applyEdits(text, modify(text, ['helperAutoRules'], after, {}));
+  }
   const unmatched = [...after];
-  const removals: number[] = [];
+  const kept: number[] = [];
   disk.forEach((stored, index) => {
-    if (!isHelperAutoRule(stored)) return;
+    if (!isHelperAutoRule(stored)) { kept.push(index); return; }
     const match = unmatched.findIndex((rule) => RULE_FIELDS.every((field) => stored[field] === rule[field]));
-    if (match >= 0) unmatched.splice(match, 1);
-    else removals.push(index);
+    if (match >= 0) { unmatched.splice(match, 1); kept.push(index); }
   });
-  for (const index of removals.reverse()) text = applyEdits(text, modify(text, ['helperAutoRules', index], undefined, {}));
-  for (const rule of unmatched) text = applyEdits(text, modify(text, ['helperAutoRules', -1], rule, { isArrayInsertion: true }));
-  return text;
+  // Splice kept slices directly from the AST offsets: jsonc-parser's array element deletion
+  // can truncate the closing brace of the last element on single-line arrays.
+  const parts: string[] = [];
+  kept.forEach((index, pos) => {
+    const child = children[index];
+    const slice = text.slice(child.offset, child.offset + child.length);
+    if (pos === 0) {
+      parts.push(slice);
+    } else if (kept[pos - 1] === index - 1) {
+      const prev = children[index - 1];
+      parts.push(text.slice(prev.offset + prev.length, child.offset) + slice);
+    } else {
+      parts.push(`, ${slice}`);
+    }
+  });
+  for (const rule of unmatched) {
+    parts.push((parts.length ? ', ' : '') + JSON.stringify(rule));
+  }
+  return `${text.slice(0, node.offset)}[${parts.join('')}]${text.slice(node.offset + node.length)}`;
 }
 
 /**

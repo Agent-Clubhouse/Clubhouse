@@ -122,7 +122,7 @@ export function HelperAutoRules({ rules, editable, busy, serverTime, onSave }: {
   }, [serverTime]);
 
   const order = activeHelperAutoRules(rules, now);
-  const winner = order.at(0);
+  const winner = order[0];
 
   return (
     <div className="mt-3" data-testid="helper-auto-rules">

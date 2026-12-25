@@ -17,7 +17,7 @@ function snapshot(value: unknown): { serverTime: string; now: number; rules: Hel
 export function RemoteHelperRules({ host, connected, loading, value }: { host: string; connected: boolean; loading: boolean; value?: unknown }) {
   const read = snapshot(value);
   const order = read ? activeHelperAutoRules(read.rules, read.now) : [];
-  const winner = order.at(0);
+  const winner = order[0];
   /** 0 is tried first; -1 is not active at the read time. */
   const place = (rule: HelperAutoRule) => order.findIndex((active) => active.id === rule.id);
   return <section aria-label="Host routing rules" className="space-y-2 text-xs">
