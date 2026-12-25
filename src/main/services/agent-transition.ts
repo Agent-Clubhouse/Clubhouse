@@ -46,3 +46,10 @@ export function assertProviderSelection(id: string, provider: string | undefined
 export class AgentResumeError extends Error {
   constructor(readonly code: 'resume_unverified' | 'resume_failed') { super(code); }
 }
+
+/** The same change, run as an activity of the agent it is for. */
+export function asAgentActivity<Args extends [projectPath: string, agentId: string, ...rest: unknown[]], Result>(
+  change: (...args: Args) => Promise<Result>,
+): (...args: Args) => Promise<Result> {
+  return (...args) => withAgentActivity(args[1], () => change(...args));
+}

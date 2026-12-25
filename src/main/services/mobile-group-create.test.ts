@@ -5,7 +5,7 @@ import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 const fx = vi.hoisted(() => ({ dir: '', generation: 0, pending: false, join: vi.fn(async (_id: string) => {}), release: vi.fn() }));
 vi.mock('electron', () => ({ app: { getPath: () => fx.dir, isPackaged: false } }));
-vi.mock('./agent-transition', () => ({ AgentResumeError: class extends Error {}, AgentTransitionError: class extends Error {} }));
+vi.mock('./agent-transition', async original => ({ ...await original<typeof import('./agent-transition')>(), AgentResumeError: class extends Error {}, AgentTransitionError: class extends Error {} }));
 vi.mock('./log-service', () => ({ appLog: vi.fn() }));
 vi.mock('./annex-identity', () => ({ getIdentity: () => ({ fingerprint: 'aa' }) }));
 vi.mock('./annex-settings', () => ({ networkEnabled: () => true }));
