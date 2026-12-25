@@ -3,6 +3,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { removeTestTempDirSync } from '../../../test/temp-dir';
+import { _setRenameSleepForTesting } from '../util/atomic-file';
 import * as files from './agents-file';
 import { dropCacheEntry, droppedBaselines, inFlightColdWrites } from './agent-config-cache';
 import {
@@ -18,6 +19,9 @@ vi.mock('./agent-config-watch', async (original) => ({
   ...await original<typeof import('./agent-config-watch')>(), ensureConfigWatcher: vi.fn(),
 }));
 
+// Windows can temporarily lock a real file while the debounce clock is frozen.
+const realSetTimeout = globalThis.setTimeout;
+let restoreRenameSleep: () => void;
 const row = { id: 'a', name: 'Alpha', color: 'blue', createdAt: 'day-one' };
 const other = { ...row, id: 'b', name: 'Bravo' };
 let project: string;
@@ -33,6 +37,7 @@ function gate() {
 
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  restoreRenameSleep = _setRenameSleepForTesting(ms => new Promise(resolve => { realSetTimeout(resolve, ms); }));
   project = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'config-store-')));
   primary = files.agentsConfigPath(project);
   backup = files.agentsBackupPath(project);
@@ -42,8 +47,10 @@ beforeEach(() => {
 afterEach(() => {
   clearAgentConfigCache();
   chatTipUncertainProjects.clear();
+  projectInitializations.clear();
   setCreationRecovery(async () => {});
   vi.useRealTimers();
+  restoreRenameSleep();
   vi.restoreAllMocks();
   removeTestTempDirSync(project);
 });

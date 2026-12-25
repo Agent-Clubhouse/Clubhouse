@@ -20,6 +20,9 @@ vi.mock('./agent-config-watch', async (original) => ({
   ...await original<typeof import('./agent-config-watch')>(), ensureConfigWatcher: vi.fn(),
 }));
 
+// Windows can temporarily lock a real file while the debounce clock is frozen.
+const realSetTimeout = globalThis.setTimeout;
+let restoreRenameSleep: () => void;
 const row = { id: 'a', name: 'Alpha', color: 'blue', createdAt: 'first' };
 const other = { ...row, id: 'b', name: 'Bravo' };
 const ioError = Object.assign(new Error('disk full'), { code: 'ENOSPC' });
@@ -53,6 +56,7 @@ function creation() {
 
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  restoreRenameSleep = atomic._setRenameSleepForTesting(ms => new Promise(resolve => { realSetTimeout(resolve, ms); }));
   project = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'config-flush-')));
   primary = files.agentsConfigPath(project);
   backup = files.agentsBackupPath(project);
@@ -64,6 +68,7 @@ afterEach(() => {
   configCache.clear();
   vi.restoreAllMocks();
   vi.useRealTimers();
+  restoreRenameSleep();
   removeTestTempDirSync(project);
 });
 
