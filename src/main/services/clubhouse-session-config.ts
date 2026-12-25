@@ -446,6 +446,9 @@ function deepJsonEqual(a: unknown, b: unknown): boolean {
 /**
  * CRLF-safe span removal for one item (object member or array element) in a
  * JSON/JSONC container, preserving surrounding comments and formatting.
+ * Only absorbs a preceding line break when nothing non-whitespace follows the
+ * removed item on its line, so a `//` comment on the previous line can never
+ * swallow a remaining same-line sibling or closing delimiter.
  */
 function jsoncItemRemoval(
   text: string,
@@ -456,16 +459,23 @@ function jsoncItemRemoval(
   prevEnd: number | null,
   nextStart: number | null,
 ): Array<[number, number]> {
-  let a = itemStart;
-  let j = a;
+  let j = itemStart;
   while (j > containerStart + 1 && (text[j - 1] === ' ' || text[j - 1] === '\t')) j--;
-  if (j >= 2 && text[j - 2] === '\r' && text[j - 1] === '\n') a = j - 2;
-  else if (j >= 1 && text[j - 1] === '\n') a = j - 1;
+
+  const leadingStartIfLineEmpty = (afterCutPos: number): number => {
+    let tail = afterCutPos;
+    while (text[tail] === ' ' || text[tail] === '\t') tail++;
+    if (tail < text.length && text[tail] !== '\r' && text[tail] !== '\n') return itemStart;
+    if (j >= 2 && text[j - 2] === '\r' && text[j - 1] === '\n') return j - 2;
+    if (j >= 1 && text[j - 1] === '\n') return j - 1;
+    return itemStart;
+  };
 
   const b = itemEnd;
   let k = b;
   while (text[k] === ' ' || text[k] === '\t') k++;
   if (text[k] === ',') {
+    const a = leadingStartIfLineEmpty(k + 1);
     let end = k + 1;
     if (a === itemStart) {
       while (text[end] === ' ' || text[end] === '\t') end++;
@@ -474,6 +484,7 @@ function jsoncItemRemoval(
     return [[a, end]];
   }
 
+  const a = leadingStartIfLineEmpty(b);
   const nextLimit = nextStart ?? (containerEnd - 1);
   const afterComma = skipJsoncTrivia(text, b, nextLimit);
   if (afterComma < nextLimit && text[afterComma] === ',') {
@@ -632,93 +643,22 @@ function removeFirstClubhouseHook(text: string, root: ObjectNode, hookKey: strin
   return null;
 }
 
-function sanitizeJsoncSessionConfig(relPath: string, content: string): SessionConfigFilterResult {
-  if (content.replace(/^\uFEFF/, '').trim() === '') return { kind: 'unchanged' };
-
-  let current = content;
-  let changed = false;
-
-  const initialRoot = parseJsoncObject(current);
-  if (!initialRoot) return { kind: 'refuse', reason: 'invalid_jsonc' };
-  if (hasAnyDuplicateKey(initialRoot)) return { kind: 'refuse', reason: 'duplicate_key' };
-
-  // Validate managed container shapes up front (fail closed on malformed containers).
-  for (const key of ['mcpServers', 'mcp_servers', 'env', 'hooks', ANTIGRAVITY_STATUS_HOOK_NAME] as const) {
-    const found = findMember(initialRoot, key);
-    if (!found) continue;
-    if (found.member.value.kind !== 'object') return { kind: 'refuse', reason: 'invalid_container_shape' };
-  }
-
-  // Iteratively strip app-managed MCP server entries and literal runtime fields by span.
-  for (;;) {
-    const root = parseJsoncObject(current);
-    if (!root) return { kind: 'refuse', reason: 'jsonc_edit_failed' };
-
-    const next = removeFirstRuntimeField(current, root, false);
-    if (next === null) break;
-    if (next.length >= current.length) return { kind: 'refuse', reason: 'jsonc_edit_failed' };
-    current = next;
-    changed = true;
-  }
-
-  // Handle hooks in `.agents/hooks.json` (and any top-level `hooks` object) by span.
-  for (const hookKey of matchesSuffix(relPath, '.agents/hooks.json') ? [ANTIGRAVITY_STATUS_HOOK_NAME, 'hooks'] : ['hooks']) {
-    const root = parseJsoncObject(current);
-    if (!root) return { kind: 'refuse', reason: 'jsonc_edit_failed' };
-    const found = findMember(root, hookKey);
-    if (!found || found.member.value.kind !== 'object') continue;
-    const plain = toPlain(found.member.value);
-    if (!isRecord(plain)) return { kind: 'refuse', reason: 'invalid_container_shape' };
-    const stripped = stripHooksMapStrict(plain);
-    if (stripped.kind === 'refuse') return stripped;
-    if (!stripped.removedAny) continue;
-
-    changed = true;
-    for (;;) {
-      const iterRoot = parseJsoncObject(current);
-      if (!iterRoot) return { kind: 'refuse', reason: 'jsonc_edit_failed' };
-      const next = removeFirstClubhouseHook(current, iterRoot, hookKey);
-      if (next === null) break;
-      if (next.length >= current.length) return { kind: 'refuse', reason: 'jsonc_edit_failed' };
-      current = next;
-    }
-
-    const verifiedRoot = parseJsoncObject(current);
-    if (!verifiedRoot || hasAnyDuplicateKey(verifiedRoot)) return { kind: 'refuse', reason: 'jsonc_edit_failed' };
-    const afterHook = findMember(verifiedRoot, hookKey);
-    if (Object.keys(stripped.hooks).length === 0) {
-      if (afterHook) return { kind: 'refuse', reason: 'jsonc_edit_failed' };
-    } else if (!afterHook || afterHook.member.value.kind !== 'object' || !deepJsonEqual(toPlain(afterHook.member.value), stripped.hooks)) {
-      return { kind: 'refuse', reason: 'jsonc_edit_failed' };
-    }
-  }
-
-  if (!changed) return { kind: 'unchanged' };
-
-  const finalRoot = parseJsoncObject(current);
-  if (!finalRoot || hasAnyDuplicateKey(finalRoot)) return { kind: 'refuse', reason: 'jsonc_edit_failed' };
-
-  if (!hasJsoncComments(current) && isEmptySessionConfigSkeleton(relPath, current)) {
-    return { kind: 'omit' };
-  }
-  return { kind: 'replace', content: current };
-}
-
-// ── Strict JSON sanitization ──────────────────────────────────────────────
-
-/** Takes this object's literal nonce out of `env`, and `env` with it when nothing else is there. */
-function scrubPlainEnv(owner: Record<string, unknown>): boolean {
+/** Takes this object's literal nonce out of `env`, optionally removing `env` when nothing else is there. */
+function scrubPlainEnv(owner: Record<string, unknown>, removeEmptyContainer: boolean): boolean {
   if (!isRecord(owner.env) || !(CLUBHOUSE_NONCE_ENV in owner.env) || !isLiteralEnvValue(owner.env[CLUBHOUSE_NONCE_ENV])) return false;
   const envCopy = { ...owner.env };
   delete envCopy[CLUBHOUSE_NONCE_ENV];
-  if (Object.keys(envCopy).length > 0) owner.env = envCopy;
+  if (Object.keys(envCopy).length > 0 || !removeEmptyContainer) owner.env = envCopy;
   else delete owner.env;
   return true;
 }
 
-function scrubPlainRuntimeFields(entry: Record<string, unknown>): { entry: Record<string, unknown>; changed: boolean } {
+function scrubPlainRuntimeFields(
+  entry: Record<string, unknown>,
+  removeEmptyContainers: boolean,
+): { entry: Record<string, unknown>; changed: boolean } {
   const copy: Record<string, unknown> = { ...entry };
-  let changed = scrubPlainEnv(copy);
+  let changed = scrubPlainEnv(copy, removeEmptyContainers);
 
   for (const [headerKey, isLiteral] of HEADER_MAPS) {
     const headerVal = copy[headerKey];
@@ -733,13 +673,131 @@ function scrubPlainRuntimeFields(entry: Record<string, unknown>): { entry: Recor
     }
     if (fieldChanged) {
       changed = true;
-      if (Object.keys(headerCopy).length > 0) copy[headerKey] = headerCopy;
+      if (Object.keys(headerCopy).length > 0 || !removeEmptyContainers) copy[headerKey] = headerCopy;
       else delete copy[headerKey];
     }
   }
 
   return { entry: changed ? copy : entry, changed };
 }
+
+type PlainFilterOutcome =
+  | { kind: 'ok'; expected: Record<string, unknown>; changed: boolean }
+  | { kind: 'refuse'; reason: string };
+
+/** Reference semantic filter used to validate span-edited JSON/JSONC output fail-closed. */
+function filterPlainSessionConfig(
+  parsed: Record<string, unknown>,
+  hookKeys: readonly string[],
+  removeEmptyContainers: boolean,
+): PlainFilterOutcome {
+  const expected: Record<string, unknown> = { ...parsed };
+  let changed = false;
+
+  // Validate and filter MCP server containers
+  for (const containerKey of ['mcpServers', 'mcp_servers'] as const) {
+    if (!(containerKey in expected)) continue;
+    const servers = expected[containerKey];
+    if (!isRecord(servers)) return { kind: 'refuse', reason: 'invalid_container_shape' };
+
+    let containerChanged = false;
+    const kept: Record<string, unknown> = {};
+    for (const [name, rawEntry] of Object.entries(servers)) {
+      if (isAppManagedMcpEntry(rawEntry)) {
+        containerChanged = true;
+        continue;
+      }
+      if (isRecord(rawEntry)) {
+        const scrubbed = scrubPlainRuntimeFields(rawEntry, removeEmptyContainers);
+        if (scrubbed.changed) containerChanged = true;
+        kept[name] = scrubbed.entry;
+      } else {
+        kept[name] = rawEntry;
+      }
+    }
+    if (containerChanged) {
+      changed = true;
+      if (Object.keys(kept).length > 0 || !removeEmptyContainers) expected[containerKey] = kept;
+      else delete expected[containerKey];
+    }
+  }
+
+  // Scrub top-level `env` in settings files
+  if ('env' in expected) {
+    if (!isRecord(expected.env)) return { kind: 'refuse', reason: 'invalid_container_shape' };
+    if (scrubPlainEnv(expected, removeEmptyContainers)) changed = true;
+  }
+
+  // Strict hook filtering (never drop non-array keys or empty containers)
+  for (const hookKey of hookKeys) {
+    if (!(hookKey in expected)) continue;
+    const hooksVal = expected[hookKey];
+    if (!isRecord(hooksVal)) return { kind: 'refuse', reason: 'invalid_container_shape' };
+    const stripped = stripHooksMapStrict(hooksVal);
+    if (stripped.kind === 'refuse') return stripped;
+    if (stripped.removedAny) {
+      changed = true;
+      if (Object.keys(stripped.hooks).length > 0) expected[hookKey] = stripped.hooks;
+      else delete expected[hookKey];
+    }
+  }
+
+  return { kind: 'ok', expected, changed };
+}
+
+function sanitizeJsoncSessionConfig(relPath: string, content: string): SessionConfigFilterResult {
+  if (content.replace(/^\uFEFF/, '').trim() === '') return { kind: 'unchanged' };
+
+  const initialRoot = parseJsoncObject(content);
+  if (!initialRoot) return { kind: 'refuse', reason: 'invalid_jsonc' };
+  if (hasAnyDuplicateKey(initialRoot)) return { kind: 'refuse', reason: 'duplicate_key' };
+
+  // Validate managed container shapes up front (fail closed on malformed containers).
+  for (const key of ['mcpServers', 'mcp_servers', 'env', 'hooks', ANTIGRAVITY_STATUS_HOOK_NAME] as const) {
+    const found = findMember(initialRoot, key);
+    if (!found) continue;
+    if (found.member.value.kind !== 'object') return { kind: 'refuse', reason: 'invalid_container_shape' };
+  }
+
+  const initialPlain = toPlain(initialRoot);
+  if (!isRecord(initialPlain)) return { kind: 'refuse', reason: 'invalid_jsonc' };
+
+  const hookKeys = matchesSuffix(relPath, '.agents/hooks.json') ? [ANTIGRAVITY_STATUS_HOOK_NAME, 'hooks'] : ['hooks'];
+  const reference = filterPlainSessionConfig(initialPlain, hookKeys, false);
+  if (reference.kind === 'refuse') return reference;
+  if (!reference.changed) return { kind: 'unchanged' };
+
+  // Iteratively strip app-managed MCP server entries, literal runtime fields, and hooks by span.
+  let current = content;
+  for (;;) {
+    const root = parseJsoncObject(current);
+    if (!root) return { kind: 'refuse', reason: 'jsonc_edit_failed' };
+
+    let next = removeFirstRuntimeField(current, root, false);
+    if (next === null) {
+      for (const hookKey of hookKeys) {
+        next = removeFirstClubhouseHook(current, root, hookKey);
+        if (next !== null) break;
+      }
+    }
+    if (next === null) break;
+    if (next.length >= current.length) return { kind: 'refuse', reason: 'jsonc_edit_failed' };
+    current = next;
+  }
+
+  // Fail closed: re-parse JSONC and verify exact semantic equivalence across MCP, env/headers, and hooks.
+  const finalRoot = parseJsoncObject(current);
+  if (!finalRoot || hasAnyDuplicateKey(finalRoot) || !deepJsonEqual(toPlain(finalRoot), reference.expected)) {
+    return { kind: 'refuse', reason: 'jsonc_edit_failed' };
+  }
+
+  if (!hasJsoncComments(current) && isEmptySessionConfigSkeleton(relPath, current)) {
+    return { kind: 'omit' };
+  }
+  return { kind: 'replace', content: current };
+}
+
+// ── Strict JSON sanitization ──────────────────────────────────────────────
 
 function sanitizeStrictJsonSessionConfig(relPath: string, content: string): SessionConfigFilterResult {
   let parsed: unknown;
@@ -758,60 +816,14 @@ function sanitizeStrictJsonSessionConfig(relPath: string, content: string): Sess
   if (astRoot.kind !== 'object') return { kind: 'refuse', reason: 'unsupported_json_root' };
   if (hasAnyDuplicateKey(astRoot)) return { kind: 'refuse', reason: 'duplicate_key' };
 
-  const current: Record<string, unknown> = { ...parsed };
-  let changed = false;
+  const reference = filterPlainSessionConfig(parsed, ['hooks'], true);
+  if (reference.kind === 'refuse') return reference;
+  if (!reference.changed) return { kind: 'unchanged' };
 
-  // Validate and filter MCP server containers
-  for (const containerKey of ['mcpServers', 'mcp_servers'] as const) {
-    if (!(containerKey in current)) continue;
-    const servers = current[containerKey];
-    if (!isRecord(servers)) return { kind: 'refuse', reason: 'invalid_container_shape' };
-
-    let containerChanged = false;
-    const kept: Record<string, unknown> = {};
-    for (const [name, rawEntry] of Object.entries(servers)) {
-      if (isAppManagedMcpEntry(rawEntry)) {
-        containerChanged = true;
-        continue;
-      }
-      if (isRecord(rawEntry)) {
-        const scrubbed = scrubPlainRuntimeFields(rawEntry);
-        if (scrubbed.changed) containerChanged = true;
-        kept[name] = scrubbed.entry;
-      } else {
-        kept[name] = rawEntry;
-      }
-    }
-    if (containerChanged) {
-      changed = true;
-      if (Object.keys(kept).length > 0) current[containerKey] = kept;
-      else delete current[containerKey];
-    }
-  }
-
-  // Scrub top-level `env` in settings files
-  if ('env' in current) {
-    if (!isRecord(current.env)) return { kind: 'refuse', reason: 'invalid_container_shape' };
-    if (scrubPlainEnv(current)) changed = true;
-  }
-
-  // Strict hook filtering (never drop non-array keys or empty containers)
-  if ('hooks' in current) {
-    if (!isRecord(current.hooks)) return { kind: 'refuse', reason: 'invalid_container_shape' };
-    const stripped = stripHooksMapStrict(current.hooks);
-    if (stripped.kind === 'refuse') return stripped;
-    if (stripped.removedAny) {
-      changed = true;
-      if (Object.keys(stripped.hooks).length > 0) current.hooks = stripped.hooks;
-      else delete current.hooks;
-    }
-  }
-
-  if (!changed) return { kind: 'unchanged' };
-
-  const keys = Object.keys(current);
+  const { expected } = reference;
+  const keys = Object.keys(expected);
   if (keys.length === 0) return { kind: 'omit' };
-  if (matchesSuffix(relPath, '.github/hooks/hooks.json') && keys.length === 1 && keys[0] === 'version' && current.version === 1) {
+  if (matchesSuffix(relPath, '.github/hooks/hooks.json') && keys.length === 1 && keys[0] === 'version' && expected.version === 1) {
     return { kind: 'omit' };
   }
 
@@ -835,7 +847,7 @@ function sanitizeStrictJsonSessionConfig(relPath: string, content: string): Sess
     return { kind: 'refuse', reason: 'json_edit_failed' };
   }
   const verifiedAst = parseJsoncObject(edited);
-  if (!verifiedAst || hasAnyDuplicateKey(verifiedAst) || !deepJsonEqual(reparsed, current)) {
+  if (!verifiedAst || hasAnyDuplicateKey(verifiedAst) || !deepJsonEqual(reparsed, expected)) {
     return { kind: 'refuse', reason: 'json_edit_failed' };
   }
 

@@ -930,4 +930,124 @@ describe('clubhouse-session-config', () => {
       changed: true,
     });
   });
+
+  it('never pulls same-line siblings or closing delimiters into a preceding // comment or previous line (#6310)', () => {
+    const hookCmd = buildHookCurlCommand('http://127.0.0.1:49152/hook');
+
+    // JSONC MCP: preceding line ends with // comment, same-line user sibling follows clubhouse.
+    const mcpSameLineAfterComment = [
+      '{',
+      '  "mcpServers": { // servers',
+      `    "clubhouse": { "command": "node", "args": [${JSON.stringify(SYNTHETIC_BRIDGE)}] }, "user": { "command": "npx", "args": ["u"] }`,
+      '  }',
+      '}',
+      '',
+    ].join('\n');
+    expect(sanitizeSessionConfig('.agents/mcp_config.json', mcpSameLineAfterComment)).toEqual({
+      kind: 'replace',
+      content: [
+        '{',
+        '  "mcpServers": { // servers',
+        '    "user": { "command": "npx", "args": ["u"] }',
+        '  }',
+        '}',
+        '',
+      ].join('\n'),
+    });
+
+    // JSONC hooks: preceding line ends with // comment, same-line user hook follows Clubhouse hook.
+    const hooksSameLineAfterComment = [
+      '{',
+      '  "hooks": {',
+      '    "Stop": [ // stop hooks',
+      `      { "type": "command", "command": ${JSON.stringify(hookCmd)}, "timeout": 5 }, { "type": "command", "command": "echo keep" }`,
+      '    ]',
+      '  }',
+      '}',
+      '',
+    ].join('\n');
+    expect(sanitizeSessionConfig('.agents/hooks.json', hooksSameLineAfterComment)).toEqual({
+      kind: 'replace',
+      content: [
+        '{',
+        '  "hooks": {',
+        '    "Stop": [ // stop hooks',
+        '      { "type": "command", "command": "echo keep" }',
+        '    ]',
+        '  }',
+        '}',
+        '',
+      ].join('\n'),
+    });
+
+    // JSONC closing } / ] on the same line as a removed entry after a // comment line.
+    const closingBraceAfterComment = [
+      '{',
+      '  "mcpServers": {',
+      '    "user": { "command": "npx", "args": ["u"] },',
+      '    // generated',
+      `    "clubhouse": { "command": "node", "args": [${JSON.stringify(SYNTHETIC_BRIDGE)}] } }`,
+      '}',
+      '',
+    ].join('\n');
+    expect(sanitizeSessionConfig('.agents/mcp_config.json', closingBraceAfterComment)).toEqual({
+      kind: 'replace',
+      content: [
+        '{',
+        '  "mcpServers": {',
+        '    "user": { "command": "npx", "args": ["u"] }',
+        '    // generated',
+        '     }',
+        '}',
+        '',
+      ].join('\n'),
+    });
+
+    const closingBracketAfterComment = [
+      '{',
+      '  "hooks": {',
+      '    "Stop": [',
+      '      { "type": "command", "command": "echo keep" },',
+      '      // generated',
+      `      { "type": "command", "command": ${JSON.stringify(hookCmd)}, "timeout": 5 } ]`,
+      '  }',
+      '}',
+      '',
+    ].join('\n');
+    expect(sanitizeSessionConfig('.agents/hooks.json', closingBracketAfterComment)).toEqual({
+      kind: 'replace',
+      content: [
+        '{',
+        '  "hooks": {',
+        '    "Stop": [',
+        '      { "type": "command", "command": "echo keep" }',
+        '      // generated',
+        '       ]',
+        '  }',
+        '}',
+        '',
+      ].join('\n'),
+    });
+
+    // Strict JSON: same-line sibling stays on its own line rather than being pulled onto the previous line.
+    const strictSameLine = [
+      '{',
+      '  "mcpServers": {',
+      `    "clubhouse": { "command": "node", "args": [${JSON.stringify(SYNTHETIC_BRIDGE)}] }, "user": { "command": "npx", "args": ["u"], "id": 12345678901234567890 }`,
+      '  }',
+      '}',
+      '',
+    ].join('\n');
+    expect(sanitizeSessionConfig('.mcp.json', strictSameLine)).toEqual({
+      kind: 'replace',
+      content: [
+        '{',
+        '  "mcpServers": {',
+        '    "user": { "command": "npx", "args": ["u"], "id": 12345678901234567890 }',
+        '  }',
+        '}',
+        '',
+      ].join('\n'),
+    });
+  });
 });
