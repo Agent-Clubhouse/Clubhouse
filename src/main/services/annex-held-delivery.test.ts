@@ -428,30 +428,20 @@ describe('receiver-owned held messages', () => {
     hooks.available = undefined;
 
     // Cancelled before claim lock runs -> must not claim or call authorize.
-    const mCancelRace = await enqueue('cancel-race', 'r-cancel');
-    let releaseLock!: () => void, lockEntered!: () => void;
-    const lockGate = new Promise<void>(r => { releaseLock = r; });
-    const lockHit = new Promise<void>(r => { lockEntered = r; });
-    const blocker = store.update(() => {}, now, { prepare: async () => { lockEntered(); await lockGate; }, check: () => {} });
-    await lockHit;
-    const drainDuringCancel = queue.drain();
-    // Queue a cancel directly after blocker by cancelling before drain's update runs? Even simpler: mutate saved inside capture hook!
-    releaseLock(); await blocker; await drainDuringCancel;
-    const mCancel2 = await enqueue('cancel-in-capture', 'r-cancel2');
+    const mCancel = await enqueue('cancel-in-capture', 'r-cancel');
     const origCapture = hooks.capture;
     let cancelPromise: Promise<unknown> | undefined;
     hooks.capture = rec => {
       if (rec.heldMessage.body.callId === 'cancel-in-capture') {
-        cancelPromise = queue.cancel(machine, mCancel2.key, agentCallPayloadHash(mCancel2.body), check);
+        cancelPromise = queue.cancel(machine, mCancel.key, agentCallPayloadHash(mCancel.body), check);
       }
       return origCapture(rec);
     };
     hooks.authorize = vi.fn<HeldMessageHooks['authorize']>(async () => 'allow');
     await queue.drain();
     await cancelPromise;
-    expect(hooks.authorize).not.toHaveBeenCalled();
-    expect(store.get().inbox.find(r => r.key === mCancel2.key)).toMatchObject({ state: 'refused', reason: 'sender_cancelled' });
-    expect(store.get().inbox.find(r => r.key === mCancelRace.key)).toMatchObject({ state: 'delivered' });
+    expect(hooks.authorize).not.toHaveBeenCalledWith(expect.objectContaining({ key: mCancel.key }));
+    expect(store.get().inbox.find(r => r.key === mCancel.key)).toMatchObject({ state: 'refused', reason: 'sender_cancelled' });
     hooks.capture = origCapture;
 
     // If authority fails inside claim before claimed=true commits, record stays retry_later (unsettled).

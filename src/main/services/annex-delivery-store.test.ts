@@ -60,9 +60,13 @@ function validHeldOutbox(at: number, overrides: Partial<DeliveryOutboxItem> = {}
 function expectUnreadable(filePath: string, filename: string, raw: unknown) {
   const text = typeof raw === 'string' ? raw : JSON.stringify(raw);
   fs.writeFileSync(filePath, text);
-  const store = createAnnexDeliveryStore(filename);
-  expect(() => store.get()).toThrow('durable delivery store is unreadable');
-  expect(fs.readFileSync(filePath, 'utf8')).toBe(text);
+  try {
+    const store = createAnnexDeliveryStore(filename);
+    expect(() => store.get()).toThrow('durable delivery store is unreadable');
+    expect(fs.readFileSync(filePath, 'utf8')).toBe(text);
+  } finally {
+    fs.rmSync(`${filePath}.unreadable`, { force: true });
+  }
 }
 
 describe('durable Annex delivery store', () => {
@@ -287,79 +291,102 @@ describe('durable Annex delivery store', () => {
       for (const fn of badHeldCallMutators) expectUnreadable(filePath, filename, mutateHeld(fn, false));
     } finally {
       fs.rmSync(filePath, { force: true });
+      fs.rmSync(`${filePath}.unreadable`, { force: true });
     }
 
     // Non-ENOENT filesystem error on load fails closed.
     const dirName = 'unreadable-dir.json';
-    fs.mkdirSync(path.join(state.base, dirName), { recursive: true });
-    expect(() => createAnnexDeliveryStore(dirName).get()).toThrow('durable delivery store is unreadable');
-    fs.rmSync(path.join(state.base, dirName), { recursive: true, force: true });
+    const dirPath = path.join(state.base, dirName);
+    fs.mkdirSync(dirPath, { recursive: true });
+    try {
+      expect(() => createAnnexDeliveryStore(dirName).get()).toThrow('durable delivery store is unreadable');
+    } finally {
+      fs.rmSync(dirPath, { recursive: true, force: true });
+    }
   });
 
   it('prunes deliveries and heldCall identities on exact retention/expiry boundaries and supports clearForTesting', async () => {
     const now = Date.parse('2026-06-01T12:00:00.000Z');
     const filename = 'retention-and-clear.json';
-    const store = createAnnexDeliveryStore(filename);
-    const makeDelivery = (callId: string, updatedAt: number, extra: Partial<SenderDelivery> = {}): SenderDelivery => ({
-      callId, callerId: 's', targetId: 't@m', tool: 'send_message', state: 'delivered',
-      queuedAt: new Date(updatedAt).toISOString(), updatedAt: new Date(updatedAt).toISOString(), attempts: 1, payloadHash: 'h', ...extra,
-    });
-    const oldAt = now - DELIVERY_RETENTION_MS;
-    const held1 = validHeldInbox(now, { state: 'delivered', heldMessage: undefined, heldCall: { callerId: 's', targetId: 't', expiresAt: new Date(now + 1000).toISOString() } });
-    const held2 = { ...receipt(99, now), heldCall: { callerId: 's', targetId: 't2', expiresAt: new Date(now + 2000).toISOString() } };
-    await store.update(file => {
-      file.outbox.push(validHeldOutbox(oldAt, { id: 'waiting-old', body: { ...validHeldOutbox(oldAt).body, callId: 'waiting-old' } }));
-      file.deliveries.push(
-        makeDelivery('waiting-old', oldAt),
-        makeDelivery('unnotified-old', oldAt, { state: 'refused', failureNotified: false }),
-        makeDelivery('notified-old', oldAt, { state: 'refused', failureNotified: true }),
-        makeDelivery('exact-boundary', oldAt),
-        makeDelivery('just-unexpired', oldAt + 1),
-      );
-      file.inbox.push(held1, held2);
-    }, now);
+    const filePath = path.join(state.base, filename);
+    const reservePath = path.join(state.base, 'reserve-budget.json');
+    const badPath = path.join(state.base, 'clear-load-error.json');
+    try {
+      const store = createAnnexDeliveryStore(filename);
+      const makeDelivery = (callId: string, updatedAt: number, extra: Partial<SenderDelivery> = {}): SenderDelivery => ({
+        callId, callerId: 's', targetId: 't@m', tool: 'send_message', state: 'delivered',
+        queuedAt: new Date(updatedAt).toISOString(), updatedAt: new Date(updatedAt).toISOString(), attempts: 1, payloadHash: 'h', ...extra,
+      });
+      const oldAt = now - DELIVERY_RETENTION_MS;
+      const held1 = validHeldInbox(now, { state: 'delivered', heldMessage: undefined, heldCall: { callerId: 's', targetId: 't', expiresAt: new Date(now + 1000).toISOString() } });
+      const held2 = { ...receipt(99, now), heldCall: { callerId: 's', targetId: 't2', expiresAt: new Date(now + 2000).toISOString() } };
+      await store.update(file => {
+        file.outbox.push(validHeldOutbox(oldAt, { id: 'waiting-old', body: { ...validHeldOutbox(oldAt).body, callId: 'waiting-old' } }));
+        file.deliveries.push(
+          makeDelivery('waiting-old', oldAt),
+          makeDelivery('unnotified-old', oldAt, { state: 'refused', failureNotified: false }),
+          makeDelivery('notified-old', oldAt, { state: 'refused', failureNotified: true }),
+          makeDelivery('exact-boundary', oldAt),
+          makeDelivery('just-unexpired', oldAt + 1),
+        );
+        file.inbox.push(held1, held2);
+      }, now);
 
-    // At now: waiting-old, unnotified-old, and just-unexpired survive; notified-old and exact-boundary are pruned.
-    await store.update(() => {}, now);
-    expect(store.get().deliveries.map(d => d.callId)).toEqual(['waiting-old', 'unnotified-old', 'just-unexpired']);
-    // 1ms before held1 expiry: both heldCall identities remain.
-    await store.update(() => {}, now + 999);
-    expect(store.get().inbox.map(r => !!r.heldCall)).toEqual([true, true]);
-    // At exact held1 expiry: only held1's heldCall is deleted.
-    await store.update(() => {}, now + 1000);
-    expect(store.get().inbox.map(r => !!r.heldCall)).toEqual([false, true]);
+      // At now: waiting-old, unnotified-old, and just-unexpired survive; notified-old and exact-boundary are pruned.
+      await store.update(() => {}, now);
+      expect(store.get().deliveries.map(d => d.callId)).toEqual(['waiting-old', 'unnotified-old', 'just-unexpired']);
+      // 1ms before held1 expiry: both heldCall identities remain.
+      await store.update(() => {}, now + 999);
+      expect(store.get().inbox.map(r => !!r.heldCall)).toEqual([true, true]);
+      // At exact held1 expiry: only held1's heldCall is deleted.
+      await store.update(() => {}, now + 1000);
+      expect(store.get().inbox.map(r => !!r.heldCall)).toEqual([false, true]);
 
-    // Reserved budget: 1024 * 64 KiB === 64 MiB, so 1025 tiny in-flight records (claimed or held retry_later)
-    // overflow DELIVERY_MAX_BYTES via outcome reserves without needing a 64 MiB payload, while 1025 non-held retry_later fit.
-    const reserveStore = createAnnexDeliveryStore('reserve-budget.json');
-    const tinyClaimed = Array.from({ length: 1025 }, (_, i): ReceiverDelivery => ({ ...receipt(i, now), state: 'claimed', result: undefined }));
-    const tinyHeld = Array.from({ length: 1025 }, (_, i): ReceiverDelivery => validHeldInbox(now, { key: `${machine}/h/${i}`, state: 'retry_later' }));
-    const tinyPlainRetry = Array.from({ length: 1025 }, (_, i): ReceiverDelivery => ({ ...receipt(i, now), state: 'retry_later', result: undefined }));
-    await expect(reserveStore.update(file => { file.inbox = tinyClaimed; }, now)).rejects.toMatchObject({ code: 'delivery_store_full' });
-    await expect(reserveStore.update(file => { file.inbox = tinyHeld; }, now)).rejects.toMatchObject({ code: 'delivery_store_full' });
-    await reserveStore.update(file => { file.inbox = tinyPlainRetry; }, now);
-    expect(reserveStore.get().inbox).toHaveLength(1025);
-    fs.rmSync(path.join(state.base, 'reserve-budget.json'), { force: true });
+      // Reserved budget: 1024 * 64 KiB === 64 MiB, so 1025 tiny in-flight records (claimed or held retry_later)
+      // overflow DELIVERY_MAX_BYTES via outcome reserves without needing a 64 MiB payload, while 1025 non-held retry_later fit.
+      const reserveStore = createAnnexDeliveryStore('reserve-budget.json');
+      const tinyClaimed = Array.from({ length: 1025 }, (_, i): ReceiverDelivery => ({ ...receipt(i, now), state: 'claimed', result: undefined }));
+      const tinyHeld = Array.from({ length: 1025 }, (_, i): ReceiverDelivery => validHeldInbox(now, { key: `${machine}/h/${i}`, state: 'retry_later' }));
+      const tinyPlainRetry = Array.from({ length: 1025 }, (_, i): ReceiverDelivery => ({ ...receipt(i, now), state: 'retry_later', result: undefined }));
+      await expect(reserveStore.update(file => { file.inbox = tinyClaimed; }, now)).rejects.toMatchObject({ code: 'delivery_store_full' });
+      await expect(reserveStore.update(file => { file.inbox = tinyHeld; }, now)).rejects.toMatchObject({ code: 'delivery_store_full' });
+      await reserveStore.update(file => { file.inbox = tinyPlainRetry; }, now);
+      expect(reserveStore.get().inbox).toHaveLength(1025);
 
-    // clearForTesting waits for an in-flight update (including one that rejects), resets persisted disk, and clears loadError.
-    let releasePending!: () => void, hitPending!: () => void;
-    const gatePending = new Promise<void>(r => { releasePending = r; });
-    const enteredPending = new Promise<void>(r => { hitPending = r; });
-    const pending = store.update(file => { file.inbox.push(receipt(555, now)); }, now, {
-      prepare: async () => { hitPending(); await gatePending; },
-      check: () => {},
-    });
-    await enteredPending;
-    let cleared = false;
-    const clearing = store.clearForTesting().then(() => { cleared = true; });
-    await Promise.resolve();
-    expect(cleared).toBe(false);
-    releasePending();
-    await pending;
-    await clearing;
-    expect(store.get()).toEqual({ version: 1, outbox: [], inbox: [], deliveries: [] });
-    expect(createAnnexDeliveryStore(filename).get()).toEqual({ version: 1, outbox: [], inbox: [], deliveries: [] });
-    fs.rmSync(path.join(state.base, filename), { force: true });
+      // clearForTesting waits for an in-flight update, recovers after a rejected update, resets persisted disk, and clears loadError.
+      let releasePending!: () => void, hitPending!: () => void;
+      const gatePending = new Promise<void>(r => { releasePending = r; });
+      const enteredPending = new Promise<void>(r => { hitPending = r; });
+      const pending = store.update(file => { file.inbox.push(receipt(555, now)); }, now, {
+        prepare: async () => { hitPending(); await gatePending; },
+        check: () => {},
+      });
+      await enteredPending;
+      let cleared = false;
+      const clearing = store.clearForTesting().then(() => { cleared = true; });
+      await Promise.resolve();
+      expect(cleared).toBe(false);
+      releasePending();
+      await pending;
+      await clearing;
+      expect(store.get()).toEqual({ version: 1, outbox: [], inbox: [], deliveries: [] });
+      expect(createAnnexDeliveryStore(filename).get()).toEqual({ version: 1, outbox: [], inbox: [], deliveries: [] });
+
+      await expect(store.update(() => { throw new Error('boom'); }, now)).rejects.toThrow('boom');
+      await store.clearForTesting();
+      expect(store.get()).toEqual({ version: 1, outbox: [], inbox: [], deliveries: [] });
+
+      fs.writeFileSync(badPath, '{');
+      const broken = createAnnexDeliveryStore('clear-load-error.json');
+      expect(() => broken.get()).toThrow('durable delivery store is unreadable');
+      await broken.clearForTesting();
+      expect(broken.get()).toEqual({ version: 1, outbox: [], inbox: [], deliveries: [] });
+    } finally {
+      fs.rmSync(filePath, { force: true });
+      fs.rmSync(reservePath, { force: true });
+      fs.rmSync(badPath, { force: true });
+      fs.rmSync(`${badPath}.unreadable`, { force: true });
+    }
   });
 
   it('checks sender approval at the atomic admission barrier and rolls back a revoked write', async () => {
@@ -377,14 +404,18 @@ describe('durable Annex delivery store', () => {
     const filePath = path.join(state.base, filename);
     const original = JSON.stringify(raw);
     fs.writeFileSync(filePath, original);
-    const store = createAnnexDeliveryStore(filename);
-    expect(() => store.get()).toThrow('durable delivery store is unreadable');
-    await expect(store.update(() => {})).rejects.toMatchObject({ code: 'delivery_store_unreadable' });
-    expect(fs.readFileSync(filePath, 'utf8')).toBe(original);
-    fs.writeFileSync(filePath, JSON.stringify({ version: 1, outbox: [], inbox: [], deliveries: [] }));
-    expect(() => store.get()).toThrow('durable delivery store is unreadable');
-    expect(createAnnexDeliveryStore(filename).get().inbox).toEqual([]);
-    fs.rmSync(filePath);
+    try {
+      const store = createAnnexDeliveryStore(filename);
+      expect(() => store.get()).toThrow('durable delivery store is unreadable');
+      await expect(store.update(() => {})).rejects.toMatchObject({ code: 'delivery_store_unreadable' });
+      expect(fs.readFileSync(filePath, 'utf8')).toBe(original);
+      fs.writeFileSync(filePath, JSON.stringify({ version: 1, outbox: [], inbox: [], deliveries: [] }));
+      expect(() => store.get()).toThrow('durable delivery store is unreadable');
+      expect(createAnnexDeliveryStore(filename).get().inbox).toEqual([]);
+    } finally {
+      fs.rmSync(filePath, { force: true });
+      fs.rmSync(`${filePath}.unreadable`, { force: true });
+    }
   });
 
   it('fails closed on unreadable or incomplete state instead of losing receiver dedupe', async () => {
@@ -449,6 +480,7 @@ describe('durable Annex delivery store', () => {
     expect(restarted.get().inbox[0].key).toBe('peer/0');
     await restarted.update((file) => { file.inbox.push(receipt(DELIVERY_MAX_RECORDS, now + DELIVERY_RETENTION_MS)); }, now + DELIVERY_RETENTION_MS);
     expect(restarted.get().inbox.map((r) => r.key)).toEqual([`peer/${DELIVERY_MAX_RECORDS}`]);
+    expect(restarted.get().deliveries).toEqual([]);
   });
 
   it('admits only the actual persisted byte budget including in-flight outcome reserves and rejects oversized files on load', async () => {
