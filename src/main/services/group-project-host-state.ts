@@ -52,16 +52,19 @@ function validateHostState(value: unknown): HostState {
 
 export class GroupHostStates {
   private states = new Map<string, HostState>();
+  private forgotten = 0;
   readonly rollbackHolds = new Map<string, GroupProjectDeliveryHold>();
   readonly integrityHolds = new Map<string, GroupProjectDeliveryHold>();
 
   async read(id: string): Promise<HostState> {
-    let state = this.states.get(id);
-    if (state === undefined) {
-      state = await readJsonFile(hostStatePath(id), (): HostState => ({ version: 1, seq: 0 }), validateHostState);
-      this.states.set(id, state);
+    for (;;) {
+      const known = this.states.get(id);
+      if (known) return known;
+      const { forgotten } = this;
+      const saved = await readJsonFile(hostStatePath(id), (): HostState => ({ version: 1, seq: 0 }), validateHostState);
+      // Saved during the read, it is newer than what the read found; forgotten during the read, what it found is gone.
+      if (!this.states.has(id) && forgotten === this.forgotten) this.states.set(id, saved);
     }
-    return state;
   }
 
   async save(id: string, state: HostState, precondition?: SettingsCommitPrecondition): Promise<void> {
@@ -72,6 +75,7 @@ export class GroupHostStates {
   /** What is only in memory for a group project that is going away. */
   forget(id: string): void {
     this.states.delete(id);
+    this.forgotten++;
     this.rollbackHolds.delete(id);
     this.integrityHolds.delete(id);
   }

@@ -44,6 +44,30 @@ describe('GroupHostStates', () => {
     expect((await new GroupHostStates().read('g1')).seq).toBe(4);
   });
 
+  it('never goes back to an older number when a first read finishes after a save', async () => {
+    write({ version: 1, seq: 4 });
+    const states = new GroupHostStates();
+    let finish!: () => void;
+    h.holdNextRead = new Promise((resolve) => { finish = resolve; });
+    const slow = states.read('g1');
+    await states.save('g1', { version: 1, seq: 5 });
+    finish();
+    expect((await slow).seq).toBe(5);
+    expect((await states.read('g1')).seq).toBe(5);
+  });
+
+  it('does not bring back what was forgotten during a read', async () => {
+    write({ version: 1, seq: 4 });
+    const states = new GroupHostStates();
+    let finish!: () => void;
+    h.holdNextRead = new Promise((resolve) => { finish = resolve; });
+    const slow = states.read('g1');
+    states.forget('g1');
+    fs.rmSync(path.join(h.dir, 'g1.json'));
+    finish();
+    expect((await slow).seq).toBe(0);
+  });
+
   it.each([
     ['another version', { version: 2, seq: 1 }],
     ['a negative number', { version: 1, seq: -1 }],
