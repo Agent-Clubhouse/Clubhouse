@@ -13,7 +13,7 @@ import { AnnexPeerStore, annexPeerStore } from './annex-peer-store';
 import { appLog } from './log-service';
 import { HumanPairingLifetimes } from './annex-human-pairing';
 import { MobileCommandService } from './mobile-control';
-import { copySavedPairing, freshSavedPairing, savedPairingIncarnation } from './annex-pairing-incarnation';
+import { copySavedPairing, decodeSavedPairing, encodeSavedPairings, freshSavedPairing, rowsByIdentity, savedPairingIncarnation } from './annex-pairing-incarnation';
 import type { AnnexPeer } from '../../shared/types';
 const row = (): AnnexPeer => ({ fingerprint: 'saved-human', publicKey: 'inert-key', role: 'controller', kind: 'phone',
   alias: 'Person', icon: 'phone', color: 'blue', pairedAt: 'same-date', lastSeen: '', tlsCertificateFingerprint: 'same-pin' });
@@ -126,4 +126,32 @@ it('rejects malformed private metadata without logging or replacing the blocked 
   expect(peers.listPeers()).toEqual([]); expect(annexPeerStore().readOnly).toBe(true);
   expect(fs.readFileSync(filename(), 'utf8')).toBe(malformed); expect(fs.readFileSync(filename() + '.bak', 'utf8')).toBe(malformed);
   expect(inspect(vi.mocked(appLog).mock.calls, { depth: 8 })).not.toContain('PRIVATE_INVALID_VALUE');
+});
+
+it('rejects prefix-injected, suffix-injected, uppercase, and non-string incarnations on decode', () => {
+  const validHex = 'a'.repeat(32);
+  for (const bad of [`evil${validHex}`, `${validHex}evil`, validHex.toUpperCase(), 12345, null]) {
+    const raw = { ...row(), savedPairingIncarnation: bad } as unknown as AnnexPeer;
+    expect(() => decodeSavedPairing(raw)).toThrow('annex_peer_incarnation_invalid');
+  }
+});
+
+it('strips forged enumerable savedPairingIncarnation fields in freshSavedPairing and encodeSavedPairings', () => {
+  const forged = { ...row(), savedPairingIncarnation: 'f'.repeat(32) } as AnnexPeer & Record<string, unknown>;
+  const fresh = freshSavedPairing(forged);
+  expect('savedPairingIncarnation' in fresh).toBe(false);
+  expect(savedPairingIncarnation(fresh)).toMatch(/^[a-f0-9]{32}$/);
+  expect(savedPairingIncarnation(fresh)).not.toBe('f'.repeat(32));
+
+  const encodedUnregistered = JSON.parse(encodeSavedPairings([forged])) as Array<Record<string, unknown>>;
+  expect('savedPairingIncarnation' in encodedUnregistered[0]).toBe(false);
+});
+
+it('rowsByIdentity skips non-string fingerprints and groups mixed-case identities together', () => {
+  const invalid = { ...row(), fingerprint: undefined as unknown as string };
+  const upper = { ...row(), fingerprint: 'AA:BB' };
+  const lower = { ...row(), fingerprint: 'aa:bb' };
+  const grouped = rowsByIdentity([invalid, upper, lower]);
+  expect([...grouped.keys()]).toEqual(['aa:bb']);
+  expect(grouped.get('aa:bb')).toEqual([upper, lower]);
 });

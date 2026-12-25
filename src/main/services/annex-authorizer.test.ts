@@ -11,7 +11,7 @@ import forge from 'node-forge';
 vi.mock('electron', () => ({ app: { getPath: () => '/tmp/annex-authorizer-test' } }));
 vi.mock('./log-service', () => ({ appLog: vi.fn() }));
 
-import { authorize, authorizeControlLink, reauthorize, stillAuthorized, type AnnexAuthorizerDeps, type AnnexVia } from './annex-authorizer';
+import { authorize, authorizeControlLink, isRefusal, reauthorize, refuse, stillAuthorized, type AnnexAuthorizerDeps, type AnnexVia } from './annex-authorizer';
 import type { AnnexPeer } from '../../shared/types';
 
 const PIN = 'AB:CD:EF:01';
@@ -52,8 +52,7 @@ const ROLE_REFUSED: Outcome = [403, 'peer_role_not_allowed'];
 const MATRIX: Row[] = [
   { name: 'active desktop member', world: { peer: peer() }, direct: 'allow', reverse: 'allow' },
   { name: 'no identity', fingerprint: '', world: { peer: peer() }, direct: [401, 'unauthorized'], reverse: [401, 'unauthorized'] },
-  { name: 'unknown peer', world: {}, direct: [401, 'peer_not_paired'], reverse: [401, 'peer_not_paired'] },
-  { name: 'removed peer', world: { peer: undefined }, direct: [401, 'peer_not_paired'], reverse: [401, 'peer_not_paired'] },
+  { name: 'unknown or removed peer', world: {}, direct: [401, 'peer_not_paired'], reverse: [401, 'peer_not_paired'] },
   { name: 'older pairing with no role', world: { peer: peer({ role: undefined }) }, direct: [401, 'needs_pairing'], reverse: [401, 'needs_pairing'] },
   { name: 'older pairing with no pin', world: { peer: peer({ tlsCertificateFingerprint: undefined }) }, direct: [401, 'needs_pairing'], reverse: [401, 'needs_pairing'] },
   { name: 'pin mismatch', pin: 'AB:CD:EF:02', world: { peer: peer() }, direct: [401, 'peer_not_paired'], reverse: [401, 'peer_not_paired'] },
@@ -113,8 +112,18 @@ describe('annex authorizer refusal matrix', () => {
     expect(authorize({ fingerprint: FP, pin: 'other', via: 'direct' }, deps({ peer: pendingWrongPin }))).toMatchObject({ status: 403, error: 'peer_role_not_allowed' });
   });
 
-  it('refusals carry the same messages as before', () => {
-    expect(authorize({ fingerprint: FP, pin: PIN, via: 'direct' }, deps({}))).toEqual({
+  it('refusals carry the same messages as before and are identified by isRefusal', () => {
+    const allowed = authorize({ fingerprint: FP, pin: PIN, via: 'direct' }, deps({ peer: peer() }));
+    expect(isRefusal(allowed)).toBe(false);
+
+    const noIdentity = authorize({ fingerprint: '', pin: PIN, via: 'direct' }, deps({ peer: peer() }));
+    expect(isRefusal(noIdentity)).toBe(true);
+    expect(noIdentity).toEqual(refuse(401, 'unauthorized'));
+    expect('fingerprint' in noIdentity).toBe(false);
+
+    const unpaired = authorize({ fingerprint: FP, pin: PIN, via: 'direct' }, deps({}));
+    expect(isRefusal(unpaired)).toBe(true);
+    expect(unpaired).toEqual({
       ok: false, status: 401, error: 'peer_not_paired', fingerprint: FP,
       message: 'This device is not paired with this computer. Pair it again.',
     });
@@ -201,7 +210,7 @@ describe('annex authorizer mid-session revocation', () => {
  * certificates by renegotiating; that is not established here.
  */
 describe('annex direct transport: negotiated TLS protocol', () => {
-  async function negotiate(clientMax?: tls.SecureVersion): Promise<string | null> {
+  function selfSignedCredentials() {
     const keys = forge.pki.rsa.generateKeyPair(2048);
     const cert = forge.pki.createCertificate();
     cert.publicKey = keys.publicKey;
@@ -211,7 +220,10 @@ describe('annex direct transport: negotiated TLS protocol', () => {
     cert.setSubject([{ name: 'commonName', value: 'annex-authorizer-test' }]);
     cert.setIssuer(cert.subject.attributes);
     cert.sign(keys.privateKey, forge.md.sha256.create());
-    const credentials = { cert: forge.pki.certificateToPem(cert), key: forge.pki.privateKeyToPem(keys.privateKey) };
+    return { cert: forge.pki.certificateToPem(cert), key: forge.pki.privateKeyToPem(keys.privateKey) };
+  }
+
+  async function negotiate(credentials: { cert: string; key: string }, clientMax?: tls.SecureVersion): Promise<string | null> {
     // The same shape as annex-tls's createTlsServerOptions.
     const server = tls.createServer({ ...credentials, requestCert: true, rejectUnauthorized: false }, (socket) => socket.end());
     await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
@@ -230,7 +242,8 @@ describe('annex direct transport: negotiated TLS protocol', () => {
   }
 
   it('negotiates TLS 1.3 by default, and still accepts a client that offers only TLS 1.2', async () => {
-    expect(await negotiate()).toBe('TLSv1.3');
-    expect(await negotiate('TLSv1.2')).toBe('TLSv1.2');
+    const credentials = selfSignedCredentials();
+    expect(await negotiate(credentials)).toBe('TLSv1.3');
+    expect(await negotiate(credentials, 'TLSv1.2')).toBe('TLSv1.2');
   }, 30_000);
 });
