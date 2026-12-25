@@ -1,7 +1,6 @@
 /** Every call this computer makes to a paired one, set up with the client's one way of sending a request. */
 import { randomBytes } from 'crypto';
 import { WebSocket } from 'ws';
-import { DESKTOP_REMOTE_COMMANDS } from '../../shared/desktop-mobile-commands';
 import { HANDOFF_ARTIFACT_LIMITS, HANDOFF_ARTIFACT_ROUTES } from '../../shared/handoff-artifacts';
 import { OPERATION_REFUSAL_HEADER } from '../../shared/operation-receipt';
 import type { RemoteFileWatchUpdate } from '../../shared/remote-file-watch';
@@ -230,9 +229,6 @@ export async function requestProjectManagement(machine: string, operation: impor
     return { status: 'indeterminate', computer, message: `Could not confirm the operation on ${computer}. Reconnect and refresh before retrying.` };
   }
 }
-
-/** Existing phone commands, except answers which keep dedicated human UI paths. */
-export const REMOTE_CHAT_COMMANDS = DESKTOP_REMOTE_COMMANDS;
 
 /** Explicit peer report fetch only; local/cache status readers never call this. */
 export async function requestAnnexPeerStatus(machine: string, debug = false): Promise<unknown> {
