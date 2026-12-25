@@ -65,7 +65,7 @@ import { broadcastToAllWindows } from '../util/ipc-broadcast';
 import * as autoUpdateService from './auto-update-service';
 import * as experimentalSettings from './experimental-settings';
 import * as framebriar from './framebriar';
-import { stoppedFeedbackStatus } from './framebriar/feedback-service';
+import { stoppedFeedbackStatus } from './framebriar/feedback-status';
 import * as freeAgentSettings from './free-agent-settings';
 import * as headlessSettings from './headless-settings';
 import { onOrchestratorHookServerChanged } from './hook-server-toggle';
@@ -132,15 +132,15 @@ function getDefaultDeps() {
     getSelfUpdateUnsupportedReason: () => autoUpdateService.getSelfUpdateUnsupportedReason(),
     isFeedbackEnabled: () => framebriar.isFeedbackEnabled(),
     getStoppedFeedbackStatus: () => stoppedFeedbackStatus(),
-    getFeedbackStatus: () => framebriar.getFeedbackService().currentStatus(),
+    getFeedbackStatus: async () => (await framebriar.getFeedbackService()).currentStatus(),
     connectFeedback: async (invitation: string, assertAuthorized?: () => void) =>
-      framebriar.getFeedbackService().connect(invitation, assertAuthorized),
+      (await framebriar.getFeedbackService()).connect(invitation, assertAuthorized),
     disconnectFeedback: async (assertAuthorized?: () => void) =>
-      framebriar.getFeedbackService().disconnect(assertAuthorized),
-    releaseHeldFeedback: (releaseToken: string, assertAuthorized?: () => void) =>
-      framebriar.getFeedbackService().releaseHeldReports(releaseToken, assertAuthorized),
-    clearHeldFeedback: (clearToken: string, assertAuthorized?: () => void) =>
-      framebriar.getFeedbackService().clearHeldReports(clearToken, assertAuthorized),
+      (await framebriar.getFeedbackService()).disconnect(assertAuthorized),
+    releaseHeldFeedback: async (releaseToken: string, assertAuthorized?: () => void) =>
+      (await framebriar.getFeedbackService()).releaseHeldReports(releaseToken, assertAuthorized),
+    clearHeldFeedback: async (clearToken: string, assertAuthorized?: () => void) =>
+      (await framebriar.getFeedbackService()).clearHeldReports(clearToken, assertAuthorized),
     recordSettingsChanged: (section: Parameters<typeof settingsChanged>[0]) => settingsChanged(section),
     broadcastSnapshotRefresh: () => {},
   };
@@ -586,7 +586,15 @@ export function createAnnexAppParityHost(deps: AnnexAppParityDeps = getDefaultDe
   }));
 
   const readFeedbackStatus = read(async (step) => (
-    ok(sanitizeFeedbackStatus(await step(() => (deps.isFeedbackEnabled() ? deps.getFeedbackStatus() : deps.getStoppedFeedbackStatus()))))
+    ok(sanitizeFeedbackStatus(await step(async () => {
+      if (!deps.isFeedbackEnabled()) return deps.getStoppedFeedbackStatus();
+      try {
+        return await deps.getFeedbackStatus();
+      } catch (err) {
+        if (!deps.isFeedbackEnabled()) return deps.getStoppedFeedbackStatus();
+        throw err;
+      }
+    })))
   ));
 
   /**
@@ -608,7 +616,9 @@ export function createAnnexAppParityHost(deps: AnnexAppParityDeps = getDefaultDe
       return changing(access, {
         made: () => made,
         ended: madeBut('feedback_committed_connection_changed'),
-        refusal: (error) => refuse(409, failed, (error instanceof Error && scrub(error.message, input)) || undefined),
+        refusal: (error) => (!made && !deps.isFeedbackEnabled()
+          ? refuse(409, 'feedback_stopped', 'Clubhouse is quitting.')
+          : refuse(409, failed, (error instanceof Error && scrub(error.message, input)) || undefined)),
       }, async (check) => {
         let checked = false;
         try {

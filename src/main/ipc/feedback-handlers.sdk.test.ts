@@ -18,7 +18,11 @@ vi.mock('electron', () => ({
 }));
 vi.mock('./window-handlers', () => ({ findMainWindow: () => undefined, listPopoutWindows: () => [] }));
 vi.mock('../services/log-service', () => ({ appLog: vi.fn() }));
-vi.mock('../services/framebriar', () => ({ isFeedbackEnabled: () => true, getFeedbackService: () => fakes.service }));
+vi.mock('../services/framebriar', () => ({
+  isFeedbackEnabled: () => true,
+  getFeedbackService: () => Promise.resolve(fakes.service),
+  getLoadedFeedbackService: () => fakes.service,
+}));
 
 import { IPC } from '../../shared/ipc-channels';
 import { createFramebriar, type Framebriar } from '../vendor/framebriar/adapters/node/index.mjs';
