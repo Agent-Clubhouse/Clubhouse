@@ -4,8 +4,19 @@ import * as os from 'os';
 import * as path from 'path';
 import type { GroupProjectNetworkRefusal, GroupProjectOperation } from '../../shared/group-project-types';
 
-const h = vi.hoisted(() => ({ dir: '', active: true }));
+const h = vi.hoisted(() => ({ dir: '', active: true, holdNextRead: null as Promise<void> | null }));
 const file = (name: string) => path.join(h.dir, `${name}.json`);
+vi.mock('fs/promises', async (importOriginal) => {
+  const real = await importOriginal<typeof import('fs/promises')>();
+  return {
+    ...real,
+    readFile: async (name: string, encoding: 'utf-8') => {
+      const hold = h.holdNextRead;
+      h.holdNextRead = null;
+      try { return await real.readFile(name, encoding); } finally { await hold; }
+    },
+  };
+});
 vi.mock('./group-project-paths', () => ({
   networkOutboxPath: () => file('outbox'),
   networkRefusalsPath: () => file('refusals'),
@@ -47,6 +58,18 @@ describe('waiting changes', () => {
     const outbox = open();
     await Promise.all([add(outbox, item('a')), add(outbox, item('b'))]);
     expect(ids(await open().load())).toEqual(['a', 'b']);
+  });
+
+  it('keeps a change saved while someone else’s first read was still under way', async () => {
+    const outbox = open();
+    let finish!: () => void;
+    h.holdNextRead = new Promise((resolve) => { finish = resolve; });
+    const slow = outbox.load();
+    await add(outbox, item('a'));
+    finish();
+    expect(ids(await slow)).toEqual(['a']);
+    await add(outbox, item('b'));
+    expect(ids(saved('outbox'))).toEqual(['a', 'b']);
   });
 
   it('saves nothing when an edit changes nothing', async () => {

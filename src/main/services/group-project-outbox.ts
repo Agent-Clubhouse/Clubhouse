@@ -108,6 +108,8 @@ export async function underPairing<T>(host: string, fn: (pairing: () => boolean,
 export class GroupWriteOutbox {
   private items: OutboxItem[] | null = null;
   private readRequired = false;
+  /** Counts what a read under way can't know about: saves, and saves that failed. */
+  private changes = 0;
 
   readonly refusals = storedList<GroupProjectNetworkRefusal>(networkRefusalsPath, NETWORK_STATE, {
     // Saved by an earlier version, a reason may not be bounded.
@@ -134,11 +136,15 @@ export class GroupWriteOutbox {
   ) {}
 
   async load(): Promise<OutboxItem[]> {
-    if (!this.items) {
-      this.items = await readJsonFile(networkOutboxPath(), (): OutboxItem[] => {
+    while (!this.items) {
+      const { changes } = this;
+      const saved = await readJsonFile(networkOutboxPath(), (): OutboxItem[] => {
         if (this.readRequired) throw outcomeUnknown();
         return [];
       }, (value) => listFileRows<OutboxItem>(value, NETWORK_STATE));
+      // A save during the read, or one that failed, is newer than what the read found.
+      if (changes !== this.changes) continue;
+      this.items ??= saved;
       this.readRequired = false;
     }
     return this.items;
@@ -147,6 +153,7 @@ export class GroupWriteOutbox {
   private async save(items: OutboxItem[], current?: () => void): Promise<void> {
     await writeJsonFile(networkOutboxPath(), { version: 1, items }, { precondition: checkedWrite(current) });
     this.items = items;
+    this.changes++;
   }
 
   /** Change the outbox under one lock, so two writes at once both stay queued. `unchanged`: nothing is saved. */
@@ -163,6 +170,7 @@ export class GroupWriteOutbox {
         // under the edit lock; no later flush/edit may trust the old unsent cache.
         this.readRequired ||= (this.items?.length ?? 0) > 0;
         this.items = null;
+        this.changes++;
         throw error;
       }
       return result;
