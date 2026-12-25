@@ -9,11 +9,10 @@ import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vites
 const state = vi.hoisted(() => ({
   base: '', running: false, enabled: true, busy: false, inputState: undefined as string | undefined,
   runtime: 'chat' as 'chat' | 'pty', pendingWork: false, pairing: 'peer-pairing',
-  peerAlias: 'Laptop', controllerNonce: 'nonce-1',
+  peerAlias: 'Laptop',
   controllerEntry: { runtime: 'chat', projectPath: '', nonce: 'nonce-1' },
   localAgents: new Map<string, { runtime: string; projectPath: string; nonce: string }>(),
   onAuthChangeListeners: new Set<(id: string) => void>(),
-  onGetDispatcherState: undefined as (() => void) | undefined,
   config: vi.fn(), spawn: vi.fn(), send: vi.fn(), grant: vi.fn(), wake: vi.fn(),
 }));
 const SELF = Array(16).fill('aa').join(':');
@@ -34,7 +33,7 @@ vi.mock('./dispatcher/dispatcher-service', () => ({
   getDispatcherAgentId: () => 'controller', getDispatcherPath: () => state.base,
   isDispatcherAgentId: (id: string) => id === 'controller', isDispatcherIdentityAgentId: (id: string) => id === 'controller' || id === 'chat',
   isDispatcherEnabled: () => state.enabled, dispatcherDisplayName: () => 'Dispatcher controller',
-  getDispatcherState: () => { state.onGetDispatcherState?.(); return { enabled: state.enabled, agentId: 'controller', config: { id: 'controller' }, path: state.base }; },
+  getDispatcherState: () => ({ enabled: state.enabled, agentId: 'controller', config: { id: 'controller' }, path: state.base }),
   onDispatcherChanged: () => () => {}, wakeDispatcherController: () => state.wake(),
 }));
 vi.mock('./dispatcher/dispatcher-settings', () => ({ isDispatcherEnabled: () => state.enabled }));
@@ -95,7 +94,7 @@ import { createFederationRequestStore } from './dispatcher-federation-requests';
 import { startFederatedRequests, federatedRequests } from './dispatcher-federation-runtime';
 import { beginRequest, getRequests, _resetDispatcherRequestsForTesting } from './dispatcher/dispatcher-requests';
 import { checkToolGrant } from './clubhouse-mcp/grant-check';
-import { updateAgentGrantChanges } from './agent-grants-store';
+import { getAgentGrantRevision, updateAgentGrantChanges } from './agent-grants-store';
 import { setMcpCaller } from './clubhouse-mcp/mcp-call-gate';
 import { setDispatcherAgent } from './clubhouse-mcp/dispatcher-gate';
 import { deliverToChat } from './dispatcher/dispatcher-channel';
@@ -124,7 +123,7 @@ beforeEach(async () => {
   });
   state.runtime = 'chat';
   state.running = false; state.enabled = true; state.busy = false; state.inputState = undefined; state.pendingWork = false; state.pairing = 'peer-pairing';
-  state.peerAlias = 'Laptop'; state.controllerNonce = 'nonce-1'; state.onAuthChangeListeners.clear(); state.onGetDispatcherState = undefined;
+  state.peerAlias = 'Laptop'; state.onAuthChangeListeners.clear();
   state.controllerEntry = { runtime: 'chat', projectPath: state.base, nonce: 'nonce-1' };
   state.localAgents = new Map([
     ['local-agent-1', { runtime: 'chat', projectPath: state.base, nonce: 'nonce-local-agent-1' }],
@@ -611,11 +610,6 @@ describe('receiver authorization, wake preflight, news cleanup, and Ask classifi
     expect(state.wake).not.toHaveBeenCalled();
 
     // 3. Grant revision changing during preflight retires read before wake.
-    state.onGetDispatcherState = () => {
-      state.onGetDispatcherState = undefined;
-      void updateAgentGrantChanges('controller', () => ({ changes: [{ action: 'agent.read', target: { kind: 'app' }, mode: 'allow' }] }));
-    };
-    // Ensure synchronous grant revision bump during preflight via tool-registry's preflight async step:
     const toolReg = await import('./clubhouse-mcp/tool-registry');
     toolReg.setMcpToolsLoader(async () => {
       toolReg.setMcpToolsLoader(null);
@@ -625,11 +619,13 @@ describe('receiver authorization, wake preflight, news cleanup, and Ask classifi
     expect(state.wake).not.toHaveBeenCalled();
 
     // 4. Admission failing (disabled) during preflight while revision unchanged retires read before wake.
+    const revBefore = getAgentGrantRevision('controller');
     toolReg.setMcpToolsLoader(async () => {
       toolReg.setMcpToolsLoader(null);
       state.enabled = false;
     });
     await expect(readForController(req, () => {})).rejects.toThrow('dispatcher_read_retired');
+    expect(getAgentGrantRevision('controller')).toBe(revBefore);
     expect(state.wake).not.toHaveBeenCalled();
     state.enabled = true;
 
