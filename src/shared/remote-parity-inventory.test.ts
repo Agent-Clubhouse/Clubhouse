@@ -17,10 +17,10 @@ const parse = (file: string) => ts.createSourceFile(file, readFileSync(path.reso
 const server = parse('../main/services/annex-server.ts');
 const routes: Array<{ method: string; pattern: RegExp }> = [];
 function visit(node: ts.Node) {
-  if (ts.isVariableDeclaration(node) && node.name.getText(server) === 'ANNEX_HTTP_ROUTE_TABLE' && node.initializer && ts.isArrayLiteralExpression(node.initializer)) {
+  if (ts.isVariableDeclaration(node) && node.name.getText() === 'ANNEX_HTTP_ROUTE_TABLE' && node.initializer && ts.isArrayLiteralExpression(node.initializer)) {
     for (const row of node.initializer.elements) {
       if (ts.isSpreadElement(row) && ts.isCallExpression(row.expression)
-        && row.expression.expression.getText(server) === 'hostOperationRows') {
+        && row.expression.expression.getText() === 'hostOperationRows') {
         const [kind, views] = row.expression.arguments;
         if (!kind || !ts.isStringLiteral(kind) || !views || !ts.isArrayLiteralExpression(views) || !views.elements.every(ts.isStringLiteral)) {
           throw new Error('Invalid host operation route registration');
@@ -30,10 +30,10 @@ function visit(node: ts.Node) {
       }
       if (!ts.isObjectLiteralExpression(row)) continue;
       const properties = row.properties.filter(ts.isPropertyAssignment);
-      const method = properties.find(p => p.name.getText(server) === 'method')?.initializer;
-      const pattern = properties.find(p => p.name.getText(server) === 'pattern')?.initializer;
+      const method = properties.find(p => p.name.getText() === 'method')?.initializer;
+      const pattern = properties.find(p => p.name.getText() === 'pattern')?.initializer;
       if (method && ts.isStringLiteral(method) && pattern && ts.isRegularExpressionLiteral(pattern)) {
-        const literal = pattern.getText(server), end = literal.lastIndexOf('/');
+        const literal = pattern.getText(), end = literal.lastIndexOf('/');
         routes.push({ method: method.text, pattern: new RegExp(literal.slice(1, end), literal.slice(end + 1)) });
       }
     }
@@ -44,26 +44,28 @@ visit(server);
 /** Message types in the /ws table of control messages, and the fields of the /ws snapshot payload (spread helpers included). */
 const socketTypes = new Set<string>();
 const snapshotFields = new Set<string>();
-const serverFunctions = new Map(server.statements.filter(ts.isFunctionDeclaration).map(node => [node.name?.getText(server), node]));
+/** The files that put a snapshot together: its payload, and the fields it spreads in. */
+const snapshotFiles = ['annex-server', 'annex-snapshot-fields'].map(file => parse(`../main/services/${file}.ts`));
+const snapshotFunctions = new Map(snapshotFiles.flatMap(file => file.statements.filter(ts.isFunctionDeclaration).map(node => [node.name?.getText(), node] as const)));
 function each(node: ts.Node, visitor: (child: ts.Node) => void) {
   visitor(node);
   ts.forEachChild(node, child => each(child, visitor));
 }
 function fields(literal: ts.ObjectLiteralExpression) {
   for (const property of literal.properties) {
-    if (!ts.isSpreadAssignment(property)) { if (property.name) snapshotFields.add(property.name.getText(server)); continue; }
+    if (!ts.isSpreadAssignment(property)) { if (property.name) snapshotFields.add(property.name.getText()); continue; }
     if (!ts.isCallExpression(property.expression)) continue;
-    const helper = serverFunctions.get(property.expression.expression.getText(server));
+    const helper = snapshotFunctions.get(property.expression.expression.getText());
     if (helper) each(helper, child => { if (ts.isReturnStatement(child) && child.expression && ts.isObjectLiteralExpression(child.expression)) fields(child.expression); });
   }
 }
 each(server, node => {
-  if (ts.isVariableDeclaration(node) && node.name.getText(server) === 'controlMessages' && node.initializer && ts.isObjectLiteralExpression(node.initializer)) {
+  if (ts.isVariableDeclaration(node) && node.name.getText() === 'controlMessages' && node.initializer && ts.isObjectLiteralExpression(node.initializer)) {
     for (const property of node.initializer.properties) if (property.name && ts.isStringLiteral(property.name)) socketTypes.add(property.name.text);
   }
 });
-each(serverFunctions.get('assembleSnapshot')!, node => {
-  if (ts.isPropertyAssignment(node) && node.name.getText(server) === 'payload' && ts.isObjectLiteralExpression(node.initializer)) fields(node.initializer);
+each(snapshotFunctions.get('assembleSnapshot')!, node => {
+  if (ts.isPropertyAssignment(node) && node.name.getText() === 'payload' && ts.isObjectLiteralExpression(node.initializer)) fields(node.initializer);
 });
 function problems(inventory: Readonly<Record<string, ParityEntry>>) {
   const issues: string[] = [];
