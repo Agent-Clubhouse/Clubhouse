@@ -235,7 +235,7 @@ export function PermissionCard({ request, plan, queueSize, agentName, extras, on
       }}
       placeholder={plan ? `${reject!.label}, and tell ${agentName} what to change…` : `${reject!.label}, and tell ${agentName} what to do instead…`}
       aria-label={`${reject!.label} with a message`}
-      className="ml-5 min-w-0 h-[30px] rounded-md border border-surface-1 bg-transparent px-2.5 text-[12.5px] text-ctp-text placeholder:text-ctp-overlay1 focus-ring-dim disabled:opacity-50"
+      className="ml-5 min-w-0 h-[30px] rounded-md border border-dashed border-surface-1 bg-transparent px-2.5 text-[12.5px] text-ctp-text placeholder:text-ctp-placeholder focus-ring-dim disabled:opacity-50"
       data-testid="chat-permission-feedback"
     />
   );
@@ -473,7 +473,7 @@ export function QuestionCard({ request, onAnswer, busy, draft, onDraftChange }: 
             onKeyDown={(e) => { if (e.key === 'Enter' && complete) { e.preventDefault(); submit(); } }}
             placeholder={q.options?.length ? 'Or type an answer…' : 'Type an answer…'}
             aria-label={`Answer: ${shortName(q.prompt)}`}
-            className="ml-5 min-w-0 h-[30px] rounded-md border border-surface-1 bg-transparent px-2.5 text-[12.5px] text-ctp-text placeholder:text-ctp-overlay1 focus-ring-dim"
+            className="ml-5 min-w-0 h-[30px] rounded-md border border-surface-1 bg-transparent px-2.5 text-[12.5px] text-ctp-text placeholder:text-ctp-placeholder focus-ring-dim"
           />
         )}
       </div>

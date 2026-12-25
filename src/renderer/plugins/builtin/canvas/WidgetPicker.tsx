@@ -120,7 +120,7 @@ export function WidgetPicker({
     <div className="flex flex-col h-full p-2 gap-0.5" data-testid="canvas-widget-picker">
       {onBack && <PickerBack onBack={onBack} label={backLabel} />}
       {total > 0 && (
-        <label className="mb-1.5 h-7 px-2 rounded-md border border-surface-1 bg-ctp-base flex items-center gap-1.5 text-ctp-overlay1 focus-within:border-ctp-accent focus-within:ring-1 focus-within:ring-ctp-accent/30">
+        <label className="mb-1.5 h-7 px-2 rounded-md border border-surface-1 bg-ctp-base flex items-center gap-1.5 text-ctp-overlay1 focus-ring-within">
           {SearchIcon}
           <input
             type="text"
@@ -129,7 +129,7 @@ export function WidgetPicker({
             onKeyDown={onKeyDown}
             placeholder={searchPlaceholder}
             aria-label={searchPlaceholder}
-            className="flex-1 min-w-0 bg-transparent outline-none text-xs text-ctp-text placeholder:text-ctp-overlay1"
+            className="flex-1 min-w-0 bg-transparent outline-none text-xs text-ctp-text placeholder:text-ctp-placeholder"
             data-testid="canvas-picker-search"
           />
         </label>

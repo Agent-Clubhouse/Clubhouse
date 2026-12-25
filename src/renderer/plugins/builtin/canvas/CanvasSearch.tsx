@@ -169,7 +169,7 @@ export function CanvasSearch({ views, onSelectView }: CanvasSearchProps) {
             onChange={(e) => setQuery(e.target.value)}
             onKeyDown={handleKeyDown}
             placeholder="Search cards…"
-            className="w-48 h-7 pl-6 pr-2 text-xs bg-ctp-base border border-surface-1 rounded-md text-ctp-text placeholder:text-ctp-overlay1 focus-ring-dim"
+            className="w-48 h-7 pl-6 pr-2 text-xs bg-ctp-base border border-surface-1 rounded-md text-ctp-text placeholder:text-ctp-placeholder focus-ring-dim"
             data-testid="canvas-search-input"
           />
           <svg

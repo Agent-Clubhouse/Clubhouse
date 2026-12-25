@@ -164,7 +164,7 @@ function QuickPromptPanel() {
               disabled={busy}
               onChange={(e) => setMission(e.target.value)}
               placeholder={project ? `What should this quick agent do in ${project.displayName || project.name}?` : 'What should this quick agent do?'}
-              className="flex-1 min-w-0 bg-transparent text-sm text-ctp-text placeholder:text-ctp-overlay1 outline-none"
+              className="flex-1 min-w-0 bg-transparent text-sm text-ctp-text placeholder:text-ctp-placeholder outline-none"
             />
             <button
               type="button"

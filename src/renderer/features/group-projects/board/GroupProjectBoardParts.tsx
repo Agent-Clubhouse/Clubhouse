@@ -83,7 +83,7 @@ export function FieldLabel({ htmlFor, children }: { htmlFor?: string; children: 
   return <label htmlFor={htmlFor} className="block text-xs text-ctp-overlay1 mb-1">{children}</label>;
 }
 
-export const FIELD = 'w-full px-2 text-xs bg-ctp-base border border-surface-1 rounded-md text-ctp-text placeholder:text-ctp-overlay1 focus-ring';
+export const FIELD = 'w-full px-2 text-xs bg-ctp-base border border-surface-1 rounded-md text-ctp-text placeholder:text-ctp-placeholder focus-ring';
 
 /* ---------- Reviewed board changes on another computer (#3999) ---------- */
 

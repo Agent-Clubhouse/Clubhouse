@@ -220,7 +220,7 @@ export function FeedbackReviewDialog({ draft, reopened = null, onClose }: Props)
               maxLength={2000}
               rows={4}
               placeholder="What you were doing, what you expected, what went wrong"
-              className="w-full px-3 py-2 text-sm rounded-md bg-ctp-base border border-surface-1 text-ctp-text placeholder:text-ctp-overlay1 focus-ring resize-none"
+              className="w-full px-3 py-2 text-sm rounded-md bg-ctp-base border border-surface-1 text-ctp-text placeholder:text-ctp-placeholder focus-ring resize-none"
             />
             <p className="text-xs text-ctp-subtext0">
               Only Clubhouse windows are captured, and only the one you choose is sent. Links, email addresses and file paths in notes are removed before sending.

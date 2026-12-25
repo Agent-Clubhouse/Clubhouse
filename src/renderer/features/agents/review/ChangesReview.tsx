@@ -362,7 +362,7 @@ function ScopedChangesReview({ agentName, cwd, branch, onChanged, onAskAgent, re
                   placeholder="Commit message"
                   aria-label="Commit message"
                   rows={2}
-                  className="resize-none rounded-md border border-surface-1 bg-ctp-crust px-2.5 py-1.5 text-xs text-ctp-text placeholder:text-ctp-overlay1 focus-ring-dim"
+                  className="resize-none rounded-md border border-surface-1 bg-ctp-crust px-2.5 py-1.5 text-xs text-ctp-text placeholder:text-ctp-placeholder focus-ring-dim"
                   data-testid="review-commit-message"
                 />
                 <div className="flex gap-1.5">

@@ -96,7 +96,7 @@ export function SidebarFilter({ value, onChange }: { value: string; onChange: (v
         onKeyDown={onKeyDown}
         spellCheck={false}
         autoComplete="off"
-        className={`w-full h-7 pl-[26px] ${value ? 'pr-7' : 'pr-2'} rounded-md border border-surface-1 bg-ctp-crust text-[12.5px] text-ctp-text placeholder:text-ctp-overlay1 focus-ring`}
+        className={`w-full h-7 pl-[26px] ${value ? 'pr-7' : 'pr-2'} rounded-md border border-surface-1 bg-ctp-crust text-[12.5px] text-ctp-text placeholder:text-ctp-placeholder focus-ring`}
       />
       {value && (
         <button

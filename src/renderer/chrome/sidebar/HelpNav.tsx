@@ -151,7 +151,7 @@ export function HelpNav() {
             data-testid="help-search"
             spellCheck={false}
             autoComplete="off"
-            className="flex-1 min-w-0 bg-transparent text-xs text-ctp-text placeholder:text-ctp-overlay1 outline-none"
+            className="flex-1 min-w-0 bg-transparent text-xs text-ctp-text placeholder:text-ctp-placeholder outline-none"
           />
           {query && (
             <button type="button" onClick={() => setQuery('')} aria-label="Clear search" className="flex-shrink-0 hover:text-ctp-text cursor-pointer">

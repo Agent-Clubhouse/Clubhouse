@@ -10,11 +10,11 @@ import { Toggle } from '../../components/Toggle';
 
 /** 28px text input, select or similar single-line control. */
 export const settingsInput =
-  'h-7 px-2.5 rounded-md border border-surface-1 bg-ctp-crust text-xs text-ctp-text placeholder:text-ctp-overlay1 focus-ring disabled:opacity-50';
+  'h-7 px-2.5 rounded-md border border-surface-1 bg-ctp-crust text-xs text-ctp-text placeholder:text-ctp-placeholder focus-ring disabled:opacity-50';
 
 /** Multi-line text area. */
 export const settingsTextArea =
-  'w-full px-2.5 py-2 rounded-md border border-surface-1 bg-ctp-crust text-xs text-ctp-text font-mono leading-relaxed placeholder:text-ctp-overlay1 focus-ring resize-y disabled:opacity-50';
+  'w-full px-2.5 py-2 rounded-md border border-surface-1 bg-ctp-crust text-xs text-ctp-text font-mono leading-relaxed placeholder:text-ctp-placeholder focus-ring resize-y disabled:opacity-50';
 
 /** The small label above a stacked control (not a field row). */
 export const settingsLabel = 'block text-xs text-ctp-overlay1 mb-1';

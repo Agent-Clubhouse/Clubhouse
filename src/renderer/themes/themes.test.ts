@@ -1,7 +1,7 @@
 import { describe, it, expect, afterEach } from 'vitest';
 import { aurora, canyon, daybreak, mist } from './gradient-themes';
 import { THEMES, PACK_THEMES, registerTheme, unregisterTheme, getTheme, getAllThemeIds, onRegistryChange } from './index';
-import { CALLOUT_FILL_ALPHA, contrastRatio as floorRatio, onAccentColor } from './theme-contrast';
+import { CALLOUT_FILL_ALPHA, caretColor, contrastRatio as floorRatio, onAccentColor, placeholderColor, selectionColors } from './theme-contrast';
 import { ThemeId, ThemeDefinition } from '../../shared/types';
 import { NEON_CYBERPUNK_THEME } from '../../shared/__fixtures__/neon-cyberpunk-theme';
 import { mixColors } from '../../shared/theme-colors';
@@ -423,34 +423,45 @@ describe('chat emphasis', () => {
   });
 });
 
-describe('cross-theme input, link, accent and selection invariants (all 48 themes)', () => {
-  const SELECTION_ALPHA = 0.28;
-
+describe('cross-theme input, link, accent, caret, placeholder and selection invariants (all 48 themes)', () => {
   for (const id of THEME_IDS) {
-    const { colors, gradients } = THEMES[id];
+    const theme = THEMES[id];
+    const { colors, gradients, type } = theme;
     const stops = gradientStops(gradients?.background);
+    const inputSurfaces = [colors.base, colors.mantle, colors.crust, colors.surface0, ...stops];
+    const chromeSurfaces = [colors.base, colors.mantle, ...stops];
 
-    it(`${id}: keeps input text, placeholders, links, accents and selection readable`, () => {
+    it(`${id}: keeps input text, derived placeholder, derived caret, links, accents and selection readable on every surface`, () => {
       // Primary text stays >= 4.5:1 on every input/surface backdrop (base, mantle, crust, surface0, gradient stops).
-      for (const bg of [colors.base, colors.mantle, colors.crust, colors.surface0, ...stops]) {
+      for (const bg of inputSurfaces) {
         expect(floorRatio(colors.text, bg), `text on ${bg}`).toBeGreaterThanOrEqual(4.5);
       }
-      // Link reads at WCAG AA (>= 4.5:1) and accents read at >= 3:1 on base and gradient stops.
-      for (const bg of [colors.base, ...stops]) {
+      // Link reads at WCAG AA (>= 4.5:1) and accents read at >= 3:1 on base, mantle and every gradient stop.
+      for (const bg of chromeSurfaces) {
         expect(floorRatio(colors.link, bg), `link on ${bg}`).toBeGreaterThanOrEqual(4.5);
         expect(floorRatio(colors.accent, bg), `accent on ${bg}`).toBeGreaterThanOrEqual(3);
         expect(floorRatio(colors.accent2, bg), `accent2 on ${bg}`).toBeGreaterThanOrEqual(3);
       }
-      // Canonical placeholder color (overlay1) stays legible on base and crust and ordered between overlay0 and subtext0.
+      // Dimmer overlay hierarchy stays ordered on base.
       const ov0 = floorRatio(colors.overlay0, colors.base);
       const ov1 = floorRatio(colors.overlay1, colors.base);
       const sub0 = floorRatio(colors.subtext0, colors.base);
       expect(ov1, 'overlay1 on base').toBeGreaterThanOrEqual(2.5);
-      expect(floorRatio(colors.overlay1, colors.crust), 'overlay1 on crust').toBeGreaterThanOrEqual(2);
       expect(ov0, 'overlay0 <= overlay1').toBeLessThanOrEqual(ov1 + 0.01);
       expect(ov1, 'overlay1 <= subtext0').toBeLessThanOrEqual(sub0 + 0.01);
-      // Selected text stays readable over the theme's ::selection highlight tint.
-      expect(floorRatio(colors.text, mixColors(colors.base, colors.accent, SELECTION_ALPHA)), 'text on ::selection').toBeGreaterThanOrEqual(3);
+      // Derived --ctp-placeholder meets WCAG AA (>= 4.5:1) on base, mantle, crust, surface0 and every gradient stop.
+      const ph = placeholderColor(colors, stops);
+      for (const bg of inputSurfaces) {
+        expect(floorRatio(ph, bg), `placeholder ${ph} on ${bg}`).toBeGreaterThanOrEqual(4.5);
+      }
+      // Derived --ctp-caret / focus-ring meets WCAG AA non-text (>= 3:1) on base, mantle, crust, surface0 and gradient stops.
+      const caret = caretColor(colors, type, stops);
+      for (const bg of inputSurfaces) {
+        expect(floorRatio(caret, bg), `caret ${caret} on ${bg}`).toBeGreaterThanOrEqual(3);
+      }
+      // Derived opaque ::selection foreground on background meets WCAG AA (>= 4.5:1) on every theme.
+      const sel = selectionColors(colors);
+      expect(floorRatio(sel.fg, sel.bg), `selection ${sel.fg} on ${sel.bg}`).toBeGreaterThanOrEqual(4.5);
     });
   }
 });

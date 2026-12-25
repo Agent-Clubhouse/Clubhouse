@@ -1,5 +1,5 @@
 import type { HljsColors, ThemeColors, ThemeDefinition } from '../../shared/types';
-import { onAccentColor } from './theme-contrast';
+import { caretColor, gradientStops, onAccentColor, placeholderColor, selectionColors } from './theme-contrast';
 
 export function hexToRgbChannels(hex: string): string {
   if (!hex) return '0 0 0';
@@ -31,11 +31,19 @@ const HLJS_KEYS = [
 ] as const satisfies readonly (keyof HljsColors)[];
 
 /** The color variables a theme sets, as space-separated RGB channels. Chat emphasis and the mascot brand tints (#2019) are optional. */
-function colorVars({ colors }: ThemeDefinition): Record<string, string | undefined> {
+function colorVars(theme: ThemeDefinition): Record<string, string | undefined> {
+  const { colors, type, gradients } = theme;
+  const stops = gradientStops(gradients?.background);
+  const selection = selectionColors(colors);
   const hexes: Record<string, string | undefined> = {
     ...Object.fromEntries(COLOR_KEYS.map((key) => [`--ctp-${key}`, colors[key]])),
     // Text on accent-filled buttons and tiles (#3086).
     '--ctp-on-accent': onAccentColor(colors),
+    // Derived renderer-only tokens guaranteed to clear WCAG contrast floors on every input backdrop.
+    '--ctp-placeholder': placeholderColor(colors, stops),
+    '--ctp-caret': caretColor(colors, type, stops),
+    '--ctp-selection-bg': selection.bg,
+    '--ctp-selection-fg': selection.fg,
     '--ctp-emphasis': colors.emphasis,
     '--brand-claude': colors.brandClaude,
     '--brand-claude-ink': colors.brandClaudeInk,
@@ -109,12 +117,16 @@ export function applyTheme(theme: ThemeDefinition, options?: ApplyThemeOptions):
   localStorage.setItem('clubhouse-theme-vars', JSON.stringify(cache));
 }
 
-/** Generate CSS variable overrides as a style object for scoped theme application (zones). */
+/** Generate CSS variable overrides as a React style object for scoped theme application (zones). */
 export function themeToStyleVars(theme: ThemeDefinition): Record<string, string> {
   const { text, brandCodex, emphasis } = theme.colors;
-  // The defaults that follow the text color use the zone's own, not the app theme's.
+  const stops = gradientStops(theme.gradients?.background);
+  // React expects camelCase style properties (`colorScheme`, `accentColor`), whereas
+  // custom properties (`--*`) keep their hyphenated names. Defaults that follow text
+  // use the zone's own text color rather than inheriting the app theme's.
   const vars = {
-    'color-scheme': theme.type === 'light' ? 'light' : 'dark',
+    colorScheme: theme.type === 'light' ? 'light' : 'dark',
+    accentColor: caretColor(theme.colors, theme.type, stops),
     ...colorVars(theme),
     '--brand-codex': hexToRgbChannels(brandCodex ?? text),
     '--ctp-emphasis': hexToRgbChannels(emphasis ?? text),

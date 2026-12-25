@@ -163,7 +163,7 @@ function CreationForm({
         onKeyDown={handleKeyDown}
         placeholder="Group project name"
         aria-label="Group project name"
-        className="w-full h-7 px-2 text-xs bg-ctp-base border border-surface-1 rounded-md text-ctp-text placeholder:text-ctp-overlay1 focus-ring"
+        className="w-full h-7 px-2 text-xs bg-ctp-base border border-surface-1 rounded-md text-ctp-text placeholder:text-ctp-placeholder focus-ring"
         autoFocus
       />
       <Button kind="primary" onClick={handleCreate} disabled={!name.trim() || creating} className="self-start">
