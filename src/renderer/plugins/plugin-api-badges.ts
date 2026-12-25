@@ -1,31 +1,15 @@
 import type { PluginContext, BadgesAPI } from '../../shared/plugin-types';
-
-let _badgeStoreCache: any = null;
-
-function getBadgeStore() {
-  if (_badgeStoreCache) return _badgeStoreCache;
-  try {
-    _badgeStoreCache = require('../stores/badgeStore').useBadgeStore;
-  } catch {
-    // Test environment — return a no-op store
-    _badgeStoreCache = {
-      getState: () => ({
-        setBadge: () => {},
-        clearBadge: () => {},
-        clearBySource: () => {},
-        badges: {},
-      }),
-    };
-  }
-  return _badgeStoreCache;
-}
+import { type BadgeTarget, useBadgeStore } from '../stores/badgeStore';
+import { hasContextEnded } from './plugin-api-shared';
 
 export function createBadgesAPI(ctx: PluginContext): BadgesAPI {
   const source = `plugin:${ctx.pluginId}`;
 
   return {
     set(options) {
-      let target: { kind: 'explorer-tab'; projectId: string; tabId: string } | { kind: 'app-plugin'; pluginId: string };
+      // A result that comes in after the plugin stopped would put its count back.
+      if (hasContextEnded(ctx)) return;
+      let target: BadgeTarget;
 
       if ('tab' in options.target) {
         const projectId = ctx.projectId;
@@ -37,20 +21,15 @@ export function createBadgesAPI(ctx: PluginContext): BadgesAPI {
         target = { kind: 'app-plugin', pluginId: ctx.pluginId };
       }
 
-      getBadgeStore().getState().setBadge(`${source}:${options.key}`, options.type, options.value ?? 1, target);
+      useBadgeStore.getState().setBadge(`${source}:${options.key}`, options.type, options.value ?? 1, target);
     },
 
     clear(key) {
-      getBadgeStore().getState().clearBySource(`${source}:${key}`);
+      useBadgeStore.getState().clearBySource(`${source}:${key}`);
     },
 
     clearAll() {
-      const store = getBadgeStore();
-      store.getState().clearBySource(source);
-      // Also clear any keyed badges (source:key pattern)
-      for (const [id, badge] of Object.entries(store.getState().badges) as [string, { source: string }][]) {
-        if (badge.source.startsWith(`${source}:`)) store.getState().clearBadge(id);
-      }
+      useBadgeStore.getState().clearPluginBadges(ctx.pluginId);
     },
   };
 }

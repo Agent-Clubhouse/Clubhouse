@@ -211,7 +211,7 @@ describe('badgeStore', () => {
   });
 
   describe('dock badge sync reacts to badge settings changes', () => {
-    // initBadgeSideEffects subscribes to both useBadgeStore and
+    // initDockBadgeSync subscribes to both useBadgeStore and
     // useBadgeSettingsStore so the dock badge updates when either changes.
     // These tests verify that useBadgeSettingsStore subscriptions fire and
     // getDockCount returns the correct value, mirroring the sync logic.

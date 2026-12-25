@@ -1,9 +1,10 @@
 /** Stopping a plugin, and forgetting the retries of a start that failed. */
 import { checkPluginEffect, type PluginEffectFence, PluginEffectFenceError } from './plugin-effect-fence';
 import {
-  activationContextKey, activeContextKeys, activeContexts, cancelStarts, contextStarts, disposeSubscriptions, releaseStart, startsUnderWay,
+  activationContextKey, activeContextKeys, activeContexts, cancelStarts, contextStarts, disposeSubscriptions, liveStarts, releaseStart, startsUnderWay,
 } from './plugin-starts';
 import { usePluginStore } from './plugin-store';
+import { useBadgeStore } from '../stores/badgeStore';
 
 export interface ActivationAttempt {
   projectId?: string;
@@ -55,7 +56,7 @@ export async function deactivatePlugin(pluginId: string, projectId?: string, fen
 
 /**
  * Stops a plugin everywhere: app-wide and in every project, with the retries
- * and starts under way. It doesn't turn the plugin off; do that first, so
+ * and starts under way, and takes its counts off the Dock. It doesn't turn the plugin off; do that first, so
  * nothing starts it again meanwhile. The contexts stop side by side, so one
  * that hangs doesn't keep the others running. With a `fence`, throws when it fails.
  */
@@ -65,6 +66,10 @@ export async function stopPlugin(pluginId: string, fence?: PluginEffectFence): P
   for (const key of activeContextKeys(pluginId)) projectIds.add(activeContexts.get(key)?.projectId);
   for (const [key, { projectId }] of activationFailures) if (ofPlugin(key)) projectIds.add(projectId);
   for (const start of startsUnderWay) if (start.entry.manifest.id === pluginId) projectIds.add(start.projectId);
-  const stopped = await Promise.allSettled([...projectIds].map((projectId) => deactivatePlugin(pluginId, projectId, fence)));
+  const stopping = [...projectIds].map((projectId) => deactivatePlugin(pluginId, projectId, fence));
+  // Without a fence every context has ended by now. Later, a new start's badges would go too.
+  if (!fence) useBadgeStore.getState().clearPluginBadges(pluginId);
+  const stopped = await Promise.allSettled(stopping);
   for (const each of stopped) if (each.status === 'rejected' && each.reason instanceof PluginEffectFenceError) throw each.reason;
+  if (fence && liveStarts(pluginId).length === 0) useBadgeStore.getState().clearPluginBadges(pluginId);
 }

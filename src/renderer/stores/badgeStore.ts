@@ -49,6 +49,8 @@ interface BadgeState {
   clearBySource(source: string): void;
   clearByTarget(target: BadgeTarget): void;
   clearProjectBadges(projectId: string): void;
+  /** Every badge a plugin set, or only those on one project's tabs. */
+  clearPluginBadges(pluginId: string, projectId?: string): void;
   clearAll(): void;
 
   // Selectors
@@ -90,6 +92,13 @@ export const useBadgeStore = create<BadgeState>((set, get) => ({
     set((s) => ({ badges: withoutBadges(s.badges, ({ target }) => target.kind === 'explorer-tab' && target.projectId === projectId) }));
   },
 
+  clearPluginBadges(pluginId, projectId) {
+    set((s) => ({
+      badges: withoutBadges(s.badges, ({ source, target }) => source.startsWith(`plugin:${pluginId}:`)
+        && (projectId === undefined || (target.kind === 'explorer-tab' && target.projectId === projectId))),
+    }));
+  },
+
   clearAll() {
     set({ badges: {} });
   },
@@ -105,10 +114,6 @@ export const useBadgeStore = create<BadgeState>((set, get) => ({
     return total;
   },
 }));
-
-// ── Side effects (auto-clear on navigate, dock sync) ───────────────────
-// These are initialized lazily to avoid circular imports.
-// Tracks unsubscribe functions so re-initialization (e.g. HMR) is safe.
 
 /**
  * Subscribe to badge and badge-settings stores and sync the native dock badge
@@ -134,50 +139,4 @@ export function initDockBadgeSync(): () => void {
     unsubBadges();
     unsubSettings();
   };
-}
-
-let sideEffectUnsubs: Array<() => void> = [];
-
-export function initBadgeSideEffects(): void {
-  // Tear down previous subscriptions (idempotency for HMR)
-  for (const unsub of sideEffectUnsubs) unsub();
-  sideEffectUnsubs = [];
-
-  // Lazy imports to avoid circular dependencies
-  const { useUIStore } = require('./uiStore');
-  const { useProjectStore } = require('./projectStore');
-
-  // Auto-clear on project switch
-  let prevProjectId: string | null = useProjectStore.getState().activeProjectId;
-  sideEffectUnsubs.push(useProjectStore.subscribe((state: { activeProjectId: string | null }) => {
-    const nextProjectId = state.activeProjectId;
-    if (nextProjectId && nextProjectId !== prevProjectId) {
-      useBadgeStore.getState().clearProjectBadges(nextProjectId);
-    }
-    prevProjectId = nextProjectId;
-  }));
-
-  // Auto-clear on explorer tab switch
-  let prevTab: string = useUIStore.getState().explorerTab;
-  sideEffectUnsubs.push(useUIStore.subscribe((state: { explorerTab: string }) => {
-    const nextTab = state.explorerTab;
-    if (nextTab !== prevTab) {
-      const projectId = useProjectStore.getState().activeProjectId;
-
-      // Clear explorer-tab badges when switching to that tab
-      if (projectId && nextTab !== 'settings' && nextTab !== 'help' && !nextTab.startsWith('plugin:app:')) {
-        useBadgeStore.getState().clearByTarget({ kind: 'explorer-tab', projectId, tabId: nextTab });
-      }
-
-      // Clear app-plugin badges when switching to that plugin
-      if (nextTab.startsWith('plugin:app:')) {
-        const pluginId = nextTab.replace('plugin:app:', '');
-        useBadgeStore.getState().clearByTarget({ kind: 'app-plugin', pluginId });
-      }
-    }
-    prevTab = nextTab;
-  }));
-
-  // Dock badge sync — recalculate when badges OR badge settings change
-  sideEffectUnsubs.push(initDockBadgeSync());
 }

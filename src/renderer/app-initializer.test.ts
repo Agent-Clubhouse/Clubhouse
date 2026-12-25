@@ -99,7 +99,7 @@ vi.mock('./stores/badgeSettingsStore', () => ({
   }),
 }));
 
-vi.mock('./stores/badgeStore', () => ({
+vi.mock('./stores/badgeSideEffects', () => ({
   initBadgeSideEffects: mockInitBadgeSideEffects,
 }));
 
