@@ -3,7 +3,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 
-const h = vi.hoisted(() => ({ dir: '', holdNextRead: null as Promise<void> | null }));
+const h = vi.hoisted(() => ({ dir: '', holdNextRead: null as Promise<void> | null, onRead: () => {} }));
 vi.mock('fs/promises', async (importOriginal) => {
   const real = await importOriginal<typeof import('fs/promises')>();
   return {
@@ -11,7 +11,7 @@ vi.mock('fs/promises', async (importOriginal) => {
     readFile: async (name: string, encoding: 'utf-8') => {
       const hold = h.holdNextRead;
       h.holdNextRead = null;
-      try { return await real.readFile(name, encoding); } finally { await hold; }
+      try { return await real.readFile(name, encoding); } finally { h.onRead(); await hold; }
     },
   };
 });
@@ -23,7 +23,7 @@ import { GroupHostStates, mintBoardIncarnation } from './group-project-host-stat
 const BOARD = 'a'.repeat(32);
 const write = (value: unknown) => fs.writeFileSync(path.join(h.dir, 'g1.json'), JSON.stringify(value));
 
-beforeEach(() => { h.dir = fs.mkdtempSync(path.join(os.tmpdir(), 'group-host-state-')); });
+beforeEach(() => { h.onRead = () => {}; h.dir = fs.mkdtempSync(path.join(os.tmpdir(), 'group-host-state-')); });
 afterEach(() => { fs.rmSync(h.dir, { recursive: true, force: true }); });
 
 describe('GroupHostStates', () => {
@@ -61,7 +61,9 @@ describe('GroupHostStates', () => {
     const states = new GroupHostStates();
     let finish!: () => void;
     h.holdNextRead = new Promise((resolve) => { finish = resolve; });
+    const found = new Promise<void>((resolve) => { h.onRead = resolve; });
     const slow = states.read('g1');
+    await found;
     states.forget('g1');
     fs.rmSync(path.join(h.dir, 'g1.json'));
     finish();

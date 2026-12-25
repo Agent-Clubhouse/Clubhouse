@@ -398,7 +398,11 @@ class GroupProjectHostService {
   // ── Tombstones and crash recovery ────────────────────────────────────────
 
   private async loadTombstones(): Promise<GroupProjectTombstone[]> {
-    if (!this.tombstones) this.tombstones = await readJsonFile(tombstonesPath(), (): GroupProjectTombstone[] => [], validateTombstones);
+    if (!this.tombstones) {
+      const saved = await readJsonFile(tombstonesPath(), (): GroupProjectTombstone[] => [], validateTombstones);
+      // A delete saved during the read is newer than what the read found.
+      this.tombstones ??= saved;
+    }
     return this.tombstones;
   }
 
@@ -639,6 +643,8 @@ class GroupProjectHostService {
       }
       this.forgetHeldState(id);
       await destroyBulletinBoard(id, { strict: true });
+      // Read again before its folder went, it would come back.
+      this.forgetHeldState(id);
       return { ...done, host: { ...done.host } };
     }, options.withinExclusive);
   }

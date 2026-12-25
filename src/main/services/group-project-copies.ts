@@ -372,6 +372,8 @@ export class GroupProjectCopies {
       fence();
       // And again inside, after its own wait, right before the folder is removed.
       await destroyBulletinBoard(id, { current });
+      // Read again before its folder went, it would come back.
+      this.inner.forgetHeldState(id);
       appLog('core:group-project', 'info', 'Removed a copy of a network group project', { meta: { id, reason } });
       this.inner.emit({ groupProjectId: id, seq: last.seq ?? 0, part: 'deleted', project: last });
     });
