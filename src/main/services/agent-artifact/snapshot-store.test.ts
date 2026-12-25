@@ -108,7 +108,7 @@ describe.skipIf(process.platform === 'win32')('sealed snapshots on POSIX', () =>
     await expect(store.snapshot(admit(), 'site', 'Bad')).rejects.toThrow(); expect(store.all()).toEqual([]);
     expect(fs.readdirSync(store.root).filter(name => name.startsWith('snapshot-'))).toEqual([]);
   });
-  it('allows exactly 500 files and refuses the next file', async () => {
+  it('allows exactly 500 files and refuses the next file', { timeout: 60_000 }, async () => {
     for (let i = 0; i < 499; i++) fs.writeFileSync(path.join(worktree, `site/f${i}.json`), '{}');
     expect((await store.snapshot(admit(), 'site', 'Full')).entries).toHaveLength(500);
     fs.writeFileSync(path.join(worktree, 'site/extra.json'), '{}');

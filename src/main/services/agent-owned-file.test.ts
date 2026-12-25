@@ -388,7 +388,7 @@ describe('a private file per agent', () => {
     let swappedTmp = '';
     vi.spyOn(fsp, 'rename').mockImplementationOnce(async (src) => {
       swappedTmp = String(src);
-      fs.unlinkSync(swappedTmp);
+      fs.renameSync(swappedTmp, `${swappedTmp}.orig`);
       fs.writeFileSync(swappedTmp, 'innocent-replacement');
       throw new Error('rename-failed');
     });
@@ -396,6 +396,7 @@ describe('a private file per agent', () => {
     expect(fs.existsSync(swappedTmp)).toBe(true);
     expect(fs.readFileSync(swappedTmp, 'utf8')).toBe('innocent-replacement');
     fs.unlinkSync(swappedTmp);
+    fs.unlinkSync(`${swappedTmp}.orig`);
 
     // If the temp file gained an extra hard link before cleanup, do NOT unlink it.
     let linkedTmp = '';
