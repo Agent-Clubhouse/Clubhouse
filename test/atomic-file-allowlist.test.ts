@@ -36,7 +36,7 @@ const ALLOWLIST: Record<string, { calls: number; reason: string }> = {
   'src/main/services/handoff-git-bundle.ts': { calls: 1, reason: 'Git bundle transaction publishes its manifest after bundle verification.' },
   'src/main/services/helper-evals-store.ts': { calls: 2, reason: 'Ledger/closeout writes verify directory and file witnesses before publication and cleanup.' },
   'src/main/services/managed-agents/antigravity-instructions.ts': { calls: 1, reason: 'External instruction bytes (Buffer) compare-and-replace under a file lock; preserves exact prior bytes/mode.' },
-  'src/main/services/managed-agents/delivery.ts': { calls: 1, reason: 'Skills-manifest publication validates descriptor, staging inode, ancestor chain and unchanged target.' },
+  'src/main/services/managed-agents/deliver-skills.ts': { calls: 1, reason: 'Skills-manifest publication validates descriptor, staging inode, ancestor chain and unchanged target.' },
   'src/main/services/marketplace-service.ts': { calls: 7, reason: 'Moves extracted plugin directories and retains/restores prior plugin directories during installation.' },
   'src/main/services/orchestrator-connections.ts': { calls: 1, reason: 'Sets unreadable connection state aside without overwriting its recovery copy.' },
   'src/main/services/project-import/store.ts': { calls: 1, reason: 'Witnessed import journal transaction preserves exclusive locking and publication disposition.' },
