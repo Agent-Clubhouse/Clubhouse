@@ -5,7 +5,7 @@ import { useReadFor } from '../../../hooks/useRead';
 import { isRemoteProjectId } from '../../../stores/remoteProjectStore';
 import { createReviewGit } from './review-git';
 import { useProjectStore } from '../../../stores/projectStore';
-import { agentCwd, useBranchChanges } from '../details/AgentDetails';
+import { agentCwd, useBranchChanges } from '../details/agentDetailsHelpers';
 import { useAgentDetailsStore } from '../details/detailsStore';
 import type { ReviewView } from '../pane/AgentPaneToolbar';
 

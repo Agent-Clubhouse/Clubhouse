@@ -16,8 +16,8 @@ import { AgentAvatar } from '../../features/agents/AgentAvatar';
 import { agentDot, isMidTurn, StatusDot } from '../../features/agents/agent-status';
 import { useAgentStatuses } from '../../features/agents/agent-status-store';
 import { useAgentDetailsStore } from '../../features/agents/details/detailsStore';
-import { ChangesReview } from '../../features/agents/review/ChangesReview';
-import { useBranchChanges } from '../../features/agents/details/AgentDetails';
+import { ChangesReview } from '../../features/agents/review/LazyChangesReview';
+import { useBranchChanges } from '../../features/agents/details/agentDetailsHelpers';
 
 /** Agents with their own worktree: the ones that have a branch to compare. */
 function useBranchAgents(projectId: string): Agent[] {

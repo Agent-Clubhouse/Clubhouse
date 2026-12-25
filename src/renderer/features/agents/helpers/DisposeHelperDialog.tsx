@@ -20,7 +20,7 @@ import { Button } from '../../../components/Button';
 import { useAgentStore } from '../../../stores/agentStore';
 import { checkLines, checksFailed, hasWorkAtRisk, plainFailure } from './helper-model';
 import { CheckList } from './CheckList';
-import { relativeFolder } from '../details/AgentDetails';
+import { relativeFolder } from '../details/agentDetailsHelpers';
 
 export interface DisposeHelperTarget {
   id: string;

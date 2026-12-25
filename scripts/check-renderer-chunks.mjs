@@ -32,6 +32,8 @@ const features = {
   'Pop-out window': /\/features\/popout\/PopoutWindow\.tsx$/,
   'Chat view': /\/features\/agents\/chat\/ChatView\.tsx$/,
   'File preview': /\/components\/FilePreviewHost\.tsx$/,
+  'Agent details': /\/features\/agents\/details\/AgentDetails\.tsx$/,
+  'Changes review': /\/features\/agents\/review\/ChangesReview\.tsx$/,
 };
 const lazy = [];
 async function walk(dir) {
