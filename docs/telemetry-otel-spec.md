@@ -491,7 +491,7 @@ Failures here often come back as return values (`false`, `[]`) rather than excep
 
 **As implemented (Phase 5a).** `c.file.ops` carries `c.file.result` (`ok`/`error`) and, on error, `error.type` as the errno code (`ENOENT`, `EACCES`, ...) or `path_denied`. `c.tree.node_count_bucket` and `c.search.match_count_bucket` use the shared count buckets (see §4.8). Search flags are `c.search.regex`, `c.search.case_sensitive` and `c.search.whole_word`.
 
-### 4.10 Plugins: built-in and community (`renderer/plugins/plugin-loader.ts`)
+### 4.10 Plugins: built-in and community (`renderer/plugins/plugin-loader.ts`, `plugin-activation.ts`)
 
 **Plugin identity attribute.** `c.plugin.ref` is the raw plugin ID **only** when the plugin is built-in, or listed in the cached official registry with `official:true` and no `marketplaceId`. Otherwise it is `hmac(id)`. `c.plugin.origin ∈ {builtin, official_registry, custom_marketplace, preview, sideloaded}` always accompanies it. The built-ins are `terminal`, `files`, `browser`, `git`, `canvas`, `review`, `group-project`, `sticky-note`.
 
