@@ -53,7 +53,7 @@ import { AgentActivity } from './agent-activity';
 import type { EngineDeps, EngineObservation, EngineState, ObservationBody, PersistedWait, RunReasonCode } from './engine-ports';
 import { agentSubject, delayMsOf, matchesSource, occurrenceDetail, occurrencesFor, recheckFields, type Occurrence } from './event-occurrences';
 import { ReadRights } from './read-rights';
-import type { ActionQueueSettlement, ActionQueueSettlementMeta } from '../../../shared/chat';
+import { RunRecord } from './run-record';
 
 export type * from './engine-ports';
 
@@ -78,18 +78,6 @@ const SOURCE_UNREADABLE = 'The source permission or read access is no longer ava
 
 /** State kept per action, dropped with the action. */
 const PER_ACTION_STATE = ['lastFiredDate', 'throttleStarts', 'hourlyStarts', 'idleFiredAt'] as const;
-
-/** How a message that didn't arrive ends its run. Of several, the one with the highest rank does. */
-interface DeliveryLoss { outcome: 'uncertain' | 'expired' | 'cancelled'; code: RunReasonCode; rank: number }
-
-/** What a queued message's settlement says on its step, and for one that didn't arrive, what it does to the run. */
-const SETTLED_DELIVERY: Record<ActionQueueSettlement, { detail: string; loss?: DeliveryLoss }> = {
-  delivered: { detail: 'Delivered the queued message' },
-  uncertain: { detail: 'Delivery could not be confirmed', loss: { outcome: 'uncertain', code: 'delivery_uncertain', rank: 3 } },
-  expired: { detail: 'Queued message expired before delivery', loss: { outcome: 'expired', code: 'delivery_expired', rank: 2 } },
-  replaced: { detail: 'Queued message replaced by a newer message from this action', loss: { outcome: 'cancelled', code: 'delivery_replaced', rank: 1 } },
-  dropped: { detail: 'Queued message dropped before delivery', loss: { outcome: 'cancelled', code: 'delivery_dropped', rank: 1 } },
-};
 
 /** Whether two owners are the same person, Dispatcher, agent or Clubhouse. */
 function sameOwner(a: ActionOwner, b: ActionOwner): boolean {
@@ -1440,76 +1428,41 @@ export class ActionsEngine {
       this.saveState();
     }
     const hidden = action.owner.kind === 'app';
-    const run: ActionRun = { id: runId, actionId, owner: action.owner, trigger, chain, startedAt: this.now(), outcome: 'running', steps: [] };
-    if (!hidden) this.deps.history.put(run);
-    this.deps.hooks?.changed?.();
-
-    let failure: string | undefined;
-    let failureCode: RunReasonCode | undefined;
-    let deliveryLoss: DeliveryLoss & { reason: string } | undefined;
-    const observeRun = (endedAt: number, why: { reason?: string; reasonCode?: RunReasonCode }) => this.observe(action, {
-      type: 'run', outcome: run.outcome, trigger: trigger.kind, steps: run.steps.length,
-      stepResults: run.steps.map((s) => ({ kind: s.kind, outcome: s.outcome })),
-      chainDepth: chain.length, durationMs: endedAt - run.startedAt, ...why,
+    const record = new RunRecord({ id: runId, actionId, owner: action.owner, trigger, chain, startedAt: this.now(), outcome: 'running', steps: [] }, {
+      now: () => this.now(),
+      save: (run) => { if (!hidden) this.deps.history.put(run); },
+      changed: () => this.deps.hooks?.changed?.(),
+      observe: (body) => this.observe(action, body),
     });
-    const refuse = (reason: string) => {
-      failure = reason;
-      failureCode = 'rights_refused';
-    };
     // What it watches is checked again on every run too: a mechanical failure, like a step.
     const sourceRefused = this.deps.rights.checkSource(action.owner, action.trigger, this.reads.deletionWitnessFor(trigger));
-    if (sourceRefused) refuse(`Couldn’t run: ${sourceRefused}`);
+    if (sourceRefused) record.refuse(`Couldn’t run: ${sourceRefused}`);
     for (const step of sourceRefused ? [] : action.steps) {
       const currentTrigger = this.reads.readableTurnTrigger(action, trigger);
       if (!currentTrigger) {
-        run.trigger = this.reads.redactedTrigger(trigger);
-        refuse(SOURCE_UNREADABLE);
+        record.run.trigger = this.reads.redactedTrigger(trigger);
+        record.refuse(SOURCE_UNREADABLE);
         break;
       }
       trigger = currentTrigger;
-      run.trigger = trigger;
+      record.run.trigger = trigger;
       // Rights are checked again on every run: what was allowed may not be now.
       const refused = this.deps.rights.checkStep(action.owner, step);
       if (step.kind === 'quick' && action.owner.kind === 'group_project' && action.quickAccess !== 'full_access') {
-        refuse('Couldn’t run: This Action was not authorized to start quick agents.');
-        run.steps.push({ kind: step.kind, outcome: 'failed', detail: failure, refusal: 'rights_refused' });
+        const reason = 'Couldn’t run: This Action was not authorized to start quick agents.';
+        record.refuseStep(step.kind, reason, reason);
         break;
       }
       if (refused) {
-        refuse(`Couldn’t run: ${refused}`);
-        run.steps.push({ kind: step.kind, outcome: 'failed', detail: refused, refusal: 'rights_refused' });
+        record.refuseStep(step.kind, `Couldn’t run: ${refused}`, refused);
         break;
       }
+      const receipt = record.nextStep();
       let result: ActionStepResult;
       let threw = false;
-      const stepIndex = run.steps.length;
-      let settlement: { delivery: ActionQueueSettlement; meta?: ActionQueueSettlementMeta } | undefined;
-      const deliveryChanged = (delivery: ActionQueueSettlement, meta?: ActionQueueSettlementMeta) => {
-        const receipt = run.steps[stepIndex];
-        // Terminal 'uncertain' is immutable: ignore any later delivery callback for this step.
-        if (receipt?.delivery === 'uncertain') return;
-        if (settlement?.delivery === 'uncertain' && delivery !== 'uncertain') return;
-        settlement = { delivery, ...(meta && { meta }) };
-        if (!receipt) return;
-        receipt.delivery = delivery;
-        if (meta?.attemptId && !receipt.attemptId) receipt.attemptId = meta.attemptId;
-        const { detail, loss } = SETTLED_DELIVERY[delivery];
-        receipt.detail = detail;
-        run.deliveryUpdatedAt = this.now();
-        if (loss) {
-          if (!deliveryLoss || loss.rank > deliveryLoss.rank) deliveryLoss = { ...loss, reason: detail };
-          if (run.outcome !== 'running' && run.outcome !== 'failed') {
-            run.outcome = deliveryLoss.outcome;
-            run.reason = deliveryLoss.reason;
-            observeRun(this.now(), { reasonCode: deliveryLoss.code });
-          }
-        }
-        if (!hidden) this.deps.history.put({ ...run, steps: [...run.steps] });
-        this.deps.hooks?.changed?.();
-      };
       try {
         const stall = this.stallDeliveries.get(trigger);
-        result = await this.deps.steps.run(step, { action, runId, stepIndex, dispatcherAgentId: this.deps.facts.dispatcherAgentId?.(), chain: [...chain, actionId], trigger, deliveryChanged,
+        result = await this.deps.steps.run(step, { action, runId, stepIndex: receipt.stepIndex, dispatcherAgentId: this.deps.facts.dispatcherAgentId?.(), chain: [...chain, actionId], trigger, deliveryChanged: receipt.deliveryChanged,
           ...(stall && {
             stallSummary: () => this.activity.stallSummary(action.owner, stall.agentId, stall.summary),
             stallGenericSummary: stall.summary,
@@ -1520,27 +1473,11 @@ export class ActionsEngine {
         threw = true;
         result = { kind: step.kind, outcome: 'failed', detail: err instanceof Error ? err.message : String(err) };
       }
-      run.steps.push(result);
-      if (settlement) deliveryChanged(settlement.delivery, settlement.meta);
-      if (!hidden) this.deps.history.put({ ...run, steps: [...run.steps] });
-      if (result.outcome === 'failed') {
-        failure = result.detail;
-        failureCode = result.refusal === 'rights_refused' ? 'rights_refused' : threw ? 'step_threw' : 'step_failed';
-        break;
-      }
+      if (!receipt.finish(result, threw)) break;
     }
+    record.end();
 
-    run.endedAt = this.now();
-    run.outcome = failure ? 'failed' : deliveryLoss?.outcome ?? 'done';
-    if (failureCode === 'rights_refused') run.refusal = 'rights_refused';
-    if (failure) run.reason = failure;
-    else if (deliveryLoss) run.reason = deliveryLoss.reason;
-    if (!hidden) this.deps.history.put({ ...run, steps: [...run.steps] });
-    observeRun(run.endedAt, {
-      ...(failure && { reason: failure }),
-      ...((failureCode ?? deliveryLoss?.code) && { reasonCode: failureCode ?? deliveryLoss?.code }),
-    });
-
+    const { failure } = record;
     const current = this.actions.get(actionId);
     if (!current) {
       // A one-time action, or one deleted during the run.
