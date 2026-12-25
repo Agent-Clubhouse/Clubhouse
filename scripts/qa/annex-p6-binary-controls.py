@@ -16,6 +16,10 @@ root = Path(__file__).resolve().parents[2]
 logs = Path(args.logs); logs.mkdir(parents=True, exist_ok=True)
 bulk = 'src/main/services/annex-control-bulk.ts'
 control = 'src/main/services/annex-control.ts'
+frames = 'src/main/services/annex-control-frames.ts'
+serve = 'src/main/services/annex-control-serve.ts'
+requester = 'src/main/services/annex-control-request.ts'
+uploads = 'src/main/services/annex-upload-routes.ts'
 stage = 'src/main/services/agent-runtime/chat-attachments.ts'
 snapshot = 'src/main/services/handoff-snapshot.ts'
 source = 'src/main/services/handoff-transfer-source.ts'
@@ -39,19 +43,19 @@ mutants = [
  ('send-authority', bulk, '!this.hooks.allowed() || !t.credit', 'false || !t.credit', unit, 'sends nothing until|actual send authority'),
  ('credit-accumulation', bulk, 'if (sending.credit)', 'if (false)', unit, 'cannot accumulate credits'),
  ('credit-writing', bulk, 't.pumping || t.writing || !t.credit', 't.pumping || !t.credit', unit, 'written callback'),
- ('subscription-owner', control, 'link.subscription?.id === id', 'true', transport, 'forged bulk clipboard-owner'),
- ('clipboard-cap', control, 'size <= CLIPBOARD_IMAGE_MAX_BASE64', 'true', transport, 'forged bulk clipboard-size'),
- ('request-cap', control, 'size <= requestBodyLimit(message.path)', 'true', transport, 'forged bulk request-size|attachment cap'),
- ('direction', control, "link.direction === 'out' && !!link.features?.has('request')", "!!link.features?.has('request')", transport, 'forged bulk direction'),
- ('capability', control, "if (!link.features?.has('bulk'))", 'if (false)', transport, 'forged bulk feature'),
- ('deferred-owner', control, '!stillOwned() || !bulkAllowed(link)', '!bulkAllowed(link)', transport, 'cancels a bulk response'),
- ('deferred-authority', control, '!stillOwned() || !bulkAllowed(link)', '!stillOwned()', transport, 'revocation at a pending binary write'),
+ ('subscription-owner', frames, 'link.subscription?.id === id', 'true', transport, 'forged bulk clipboard-owner'),
+ ('clipboard-cap', frames, 'size <= CLIPBOARD_IMAGE_MAX_BASE64', 'true', transport, 'forged bulk clipboard-size'),
+ ('request-cap', frames, 'size <= requestBodyLimit(message.path)', 'true', transport, 'forged bulk request-size|attachment cap'),
+ ('direction', frames, "link.direction === 'out' && !!link.features?.has('request')", "!!link.features?.has('request')", transport, 'forged bulk direction'),
+ ('capability', frames, "if (!link.features?.has('bulk'))", 'if (false)', transport, 'forged bulk feature'),
+ ('deferred-owner', frames, '!stillOwned() || !bulkAllowed(link)', '!bulkAllowed(link)', transport, 'cancels a bulk response'),
+ ('deferred-authority', frames, '!stillOwned() || !bulkAllowed(link)', '!stillOwned()', transport, 'revocation at a pending binary write'),
  ('staging-before-write', stage, '  await pruneSaved(dir, beforeWrite);\n  beforeWrite();', '  await pruneSaved(dir, beforeWrite);', staging, 'real readdir finishes'),
  ('staging-publication', stage, '    beforeWrite();\n    return remember', '    return remember', staging, 'real realpath finishes'),
- ('clipboard-digest-required', control, "!fromBulk && link.features?.has('bulk') && message.frame.type === 'clipboard:image'", 'false', transport, 'bypass the digest with a legacy JSON client'),
- ('request-digest-required', control, "!fromBulk && link.features?.has('bulk') && binaryPath(message.path) && message.body !== undefined", 'false', transport, 'bypass the digest with a legacy JSON request'),
- ('response-digest-required', control, "message.type === 'response' && message.status >= 200 && message.status < 300 && link.features?.has('bulk') && binaryPath(pending.path)", 'false', transport, 'bypass the digest with a legacy successful JSON answer'),
- ('inactivity-progress', control, 'progress: (id) => link.pending.get(id)?.progress()', 'progress: () => {}', transport, 'bulk progress refreshes request inactivity'),
+ ('clipboard-digest-required', serve, "!fromBulk && link.features?.has('bulk') && message.frame.type === 'clipboard:image'", 'false', transport, 'bypass the digest with a legacy JSON client'),
+ ('request-digest-required', serve, "!fromBulk && link.features?.has('bulk') && binaryPath(message.path) && message.body !== undefined", 'false', transport, 'bypass the digest with a legacy JSON request'),
+ ('response-digest-required', requester, "message.type === 'response' && message.status >= 200 && message.status < 300 && link.features?.has('bulk') && binaryPath(pending.path)", 'false', transport, 'bypass the digest with a legacy successful JSON answer'),
+ ('inactivity-progress', frames, 'progress: (id) => link.pending.get(id)?.progress()', 'progress: () => {}', transport, 'bulk progress refreshes request inactivity'),
  ('actual-work-slot', source, 'if (work) void work.then(release, release); else release();', 'release();', 'src/main/services/handoff-transfer-source.test.ts', 'retains a timed-out request slot'),
  ('handoff-inner-open', snapshot, '  beforeRead();\n  const handle = await fs.promises.open', '  const handle = await fs.promises.open', fences, 'real handoff path stat await'),
  ('handoff-inner-read', snapshot, '          beforeRead();', '', fences, 'real handoff descriptor stat await: peer-revoked'),
@@ -71,13 +75,18 @@ mutants = [
  ('outgoing-history', bulk, '    if (!this.reserve(token, id)) return false;', '', transport, 'used UUIDs from the opposite direction'),
  ('late-cancel-owner', bulk, 'owner !== undefined && owner !== frame.id', 'false', transport, 'P6 late cancel wrong-operation'),
  ('unknown-cancel', bulk, 'if (owner === undefined) { this.hooks.fail(); return; }', 'if (owner === undefined) return;', transport, 'P6 late cancel unknown'),
- ('attachment-project', 'src/main/services/annex-server.ts', 'projects.pending || projects.generation !== projectGeneration', 'false', 'src/main/services/annex-server.test.ts', 'P6 attachment project-removed'),
+ ('attachment-project', uploads, 'projects.pending || projects.generation !== projectGeneration', 'false', 'src/main/services/annex-server.test.ts', 'P6 attachment project-removed'),
  ('history-bound', bulk, 'this.used.size >= this.maxUsedTokens', 'false', transport, 'lifetime tombstone capacity'),
- ('attachment-runtime', 'src/main/services/annex-server.ts', 'getAgentRuntime(agentId) !== runtime || !runtime.isRunning()', 'false', 'src/main/services/annex-server.test.ts', 'P6 attachment stopped|P6 attachment replaced'),
- ('attachment-registration', 'src/main/services/annex-server.ts', '!current || isDisposedAgent(current) || current.createdAt !== registration.createdAt', 'false', 'src/main/services/annex-server.test.ts', 'P6 attachment disposed|P6 attachment removed'),
+ ('attachment-runtime', uploads, 'getAgentRuntime(agentId) !== runtime || !runtime.isRunning()', 'false', 'src/main/services/annex-server.test.ts', 'P6 attachment stopped|P6 attachment replaced'),
+ ('attachment-registration', uploads, '!!lease?.isCurrent()', 'true', 'src/main/services/annex-server.test.ts', 'P6 attachment disposed|P6 attachment removed'),
 ]
-paths = [bulk, control, stage, snapshot, source, 'src/main/services/annex-server.ts', 'src/main/services/mobile-attachments.ts', 'src/main/services/handoff-host.ts', 'src/main/services/annex-chat-content.ts', 'src/shared/annex-control-protocol.ts']
+paths = [bulk, control, frames, serve, requester, uploads, stage, snapshot, source, 'src/main/services/annex-server.ts', 'src/main/services/mobile-attachments.ts', 'src/main/services/handoff-host.ts', 'src/main/services/annex-chat-content.ts', 'src/shared/annex-control-protocol.ts']
 original = {p: (root / p).read_bytes() for p in paths}
+
+def use_old(commit, p):
+    # A commit from before a file was split off doesn't have it, and nothing in that commit uses it, so it can stay as it is.
+    old = subprocess.run(['git', 'show', f'{commit}:{p}'], cwd=root, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    if old.returncode == 0: (root / p).write_bytes(old.stdout)
 
 def run(label, files, pattern):
     projects = sorted({'io' if f.endswith('.git.test.ts') else 'main' for f in files})
@@ -95,22 +104,22 @@ try:
     if args.only in (None, 'main'):
         for p in paths:
             if p == bulk: continue
-            (root / p).write_bytes(subprocess.check_output(['git', 'show', 'origin/main:' + p], cwd=root))
+            use_old('origin/main', p)
         ok = run('negative-main', [transport, fences, staging], 'P6|binary bulk lane') and ok
         for p, content in original.items(): (root / p).write_bytes(content)
     if args.only in (None, 'qa-baseline'):
         for p in paths:
-            (root / p).write_bytes(subprocess.check_output(['git', 'show', 'c35580c5f:' + p], cwd=root))
+            use_old('c35580c5f', p)
         ok = run('negative-qa-c35580c5f', [transport, 'src/main/services/annex-binary-qa-regressions.test.ts'], 'QA adversarial') and ok
         for p, content in original.items(): (root / p).write_bytes(content)
     if args.only in (None, 'ci-baseline'):
         for p in paths:
-            (root / p).write_bytes(subprocess.check_output(['git', 'show', '0283ecb14:' + p], cwd=root))
+            use_old('0283ecb14', p)
         ok = run('negative-ci-0283ecb14', ['src/main/services/handoff-host-transfer.git.test.ts'], 'P6 accepted handoff synchronizes') and ok
         for p, content in original.items(): (root / p).write_bytes(content)
     if args.only in (None, 'binding-baseline'):
         for p in paths:
-            (root / p).write_bytes(subprocess.check_output(['git', 'show', '775d35add:' + p], cwd=root))
+            use_old('775d35add', p)
         ok = run('negative-binding-775d35add', ['src/main/services/handoff-host-transfer.git.test.ts'], 'P6 binding authority (unchanged|metadata|unrelated_agent|other_target)|P6 accepted handoff synchronizes') and ok
         for p, content in original.items(): (root / p).write_bytes(content)
     for label, p, old, new, test, pattern in mutants:
