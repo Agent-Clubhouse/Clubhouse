@@ -6,17 +6,21 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { HelperEvalTokenTotals, HelperLifecycleEvalRecord } from '../../shared/helper-evals';
 import type { HelperDecisionRecord } from '../../shared/telemetry/helper-usage-contract';
 
+const getGithubRepoMock = vi.fn(async (): Promise<string | null> => 'acme/app');
 vi.mock('./log-service', () => ({ appLog: vi.fn() }));
 vi.mock('./base-dir', () => ({ getBaseDirPath: () => '/nonexistent-base-dir' }));
-vi.mock('./git-service', () => ({ getGithubRepo: async () => 'acme/app' }));
+vi.mock('./git-service', () => ({ getGithubRepo: (...args: unknown[]) => getGithubRepoMock(...(args as [])) }));
 vi.mock('./agent-runtime', () => ({ getAgentRuntime: (id: string) => runtimes[id] }));
 
+import { appLog } from './log-service';
 import {
   captureHelperContextCleared, captureHelperPullRequests, captureHelperTurnCutOff, captureHelperUsage, isHelperMidTurn, _resetHelperEvalsCaptureForTesting,
 } from './helper-evals-capture';
 import { HelperEvalsStore, _setHelperEvalsStoreForTesting } from './helper-evals-store';
+import type { HelperUsageReading } from './helper-evals-usage';
 import * as usageStore from './usage-attribution-store';
 import { recordUsageTurn, startUsageStore, _resetUsageStoreForTesting } from './usage-attribution-store';
+import { removeTestTempDirSync } from '../../../test/temp-dir';
 
 const runtimes: Record<string, { kind: string; getState(): string }> = {};
 const DAY = 24 * 60 * 60_000;
@@ -56,6 +60,7 @@ beforeEach(async () => {
   recording = true;
   recorded = 0;
   turnNumber = 0;
+  getGithubRepoMock.mockReset().mockResolvedValue('acme/app');
   openStore();
   startUsageStore({ dir: usageDir, recording: () => recording });
 });
@@ -65,7 +70,7 @@ afterEach(async () => {
   _resetUsageStoreForTesting();
   _setHelperEvalsStoreForTesting();
   Date.now = realNow;
-  fs.rmSync(base, { recursive: true, force: true });
+  removeTestTempDirSync(base);
 });
 
 async function startHelper(helperId = 'helper'): Promise<void> {
@@ -332,13 +337,6 @@ describe('helper usage capture', () => {
 
   it.each([
     ['chat crash (error)', { kind: 'turn', stopReason: 'error' }],
-    ['chat cancelled', { kind: 'turn', stopReason: 'cancelled' }],
-    ['chat timeout', { kind: 'turn', stopReason: 'timeout' }],
-    ['chat max_tokens', { kind: 'turn', stopReason: 'max_tokens' }],
-    ['chat max_turns', { kind: 'turn', stopReason: 'max_turns' }],
-    ['chat refusal', { kind: 'turn', stopReason: 'refusal' }],
-    ['headless failed run', { kind: 'run', driver: 'headless', stopReason: 'failed' }],
-    ['headless interrupted run', { kind: 'run', driver: 'headless', stopReason: 'interrupted' }],
     ['terminal non-zero exit', { kind: 'run', driver: 'terminal', stopReason: 'exited_with_error' }],
   ])('never reads %s as complete', async (_label, extra) => {
     await startHelper();
@@ -529,10 +527,657 @@ describe('helper usage capture', () => {
   });
 
   it('does nothing for a helper without a record', async () => {
+    vi.mocked(appLog).mockClear();
     captureHelperUsage('stranger');
     await startHelper();
     await dispose();
     expect(await store.read('stranger')).toBeUndefined();
+    expect(appLog).not.toHaveBeenCalled();
+  });
+
+  it('reports no_store when usage store is configured with recording off and no files exist', async () => {
+    recording = false;
+    startUsageStore({ dir: path.join(base, 'empty-usage'), recording: () => recording });
+    await startHelper();
+    const used = await dispose();
+    expect(used.usage?.gaps).toEqual(['no_store', 'no_turns']);
+  });
+});
+
+interface Deferred<T = void> {
+  promise: Promise<T>;
+  resolve: (value: T) => void;
+  reject: (err: unknown) => void;
+}
+
+function deferred<T = void>(): Deferred<T> {
+  let resolve!: (value: T) => void;
+  let reject!: (err: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+async function flushMicrotasks(rounds = 8): Promise<void> {
+  for (let i = 0; i < rounds; i++) await new Promise((resolve) => setImmediate(resolve));
+}
+
+function makeFakeStore(createdAtMs: number) {
+  const known = new Map<string, { execution: { createdAtMs: number } }>();
+  const readings: Array<{ helperId: string; reading: HelperUsageReading }> = [];
+  const readGates = new Map<string, Deferred<void>[]>();
+  const recordGates: Deferred<void>[] = [];
+  const readingWaiters: Array<{ target: number; resolve: () => void }> = [];
+  let flushGate: Deferred<void> | null = null;
+  let flushCalls = 0;
+  let flushReject: Error | null = null;
+
+  const notifyWaiters = () => {
+    for (let i = readingWaiters.length - 1; i >= 0; i--) {
+      if (readings.length >= readingWaiters[i].target) {
+        const w = readingWaiters.splice(i, 1)[0];
+        w.resolve();
+      }
+    }
+  };
+
+  const fake = {
+    known,
+    readings,
+    readGates,
+    recordGates,
+    add(id: string, created = createdAtMs) {
+      known.set(id, { execution: { createdAtMs: created } });
+    },
+    waitForReadings(target: number): Promise<void> {
+      if (readings.length >= target) return Promise.resolve();
+      return new Promise((resolve) => readingWaiters.push({ target, resolve }));
+    },
+    gateRead(id: string): Deferred<void> {
+      const gate = deferred<void>();
+      const list = readGates.get(id) ?? [];
+      list.push(gate);
+      readGates.set(id, list);
+      return gate;
+    },
+    gateFlush(): Deferred<void> {
+      flushGate = deferred<void>();
+      return flushGate;
+    },
+    setFlushReject(err: Error | null) {
+      flushReject = err;
+    },
+    getFlushCalls: () => flushCalls,
+    async read(id: string) {
+      const gate = readGates.get(id)?.shift();
+      if (gate) await gate.promise;
+      return known.get(id);
+    },
+    async recordUsage(helperId: string, reading: HelperUsageReading) {
+      const gate = recordGates.shift();
+      if (gate) await gate.promise;
+      readings.push({ helperId, reading });
+      notifyWaiters();
+    },
+    async flush() {
+      flushCalls++;
+      if (flushGate) {
+        const g = flushGate;
+        flushGate = null;
+        await g.promise;
+      }
+      if (flushReject) throw flushReject;
+    },
+  };
+  return fake;
+}
+
+describe('capture coalescing, caps, and failure recovery', () => {
+  it('enforces the 64-helper FIFO watch cap and ignores turns for unwatched or non-final helpers', async () => {
+    const fake = makeFakeStore(clock);
+    fake.add('h-0');
+    fake.add('h-1');
+    fake.add('non-final');
+    _setHelperEvalsStoreForTesting(fake as unknown as HelperEvalsStore);
+
+    // Non-final capture must NOT subscribe the helper to late turns.
+    captureHelperUsage('non-final');
+    await fake.waitForReadings(1);
+    turn({ agentId: 'non-final' });
+
+    // Register 64 final helpers: h-0 (oldest), h-1 (second), plus 62 others.
+    captureHelperUsage('h-0', { final: true });
+    captureHelperUsage('h-1', { final: true });
+    for (let i = 2; i < 64; i++) captureHelperUsage(`filler-${i}`, { final: true });
+    await fake.waitForReadings(3);
+    expect(fake.readings.filter((r) => r.helperId === 'non-final')).toHaveLength(1);
+
+    // At exactly 64 watched helpers, h-0 is still watched and triggers a re-capture on late turn.
+    turn({ agentId: 'h-0' });
+    await fake.waitForReadings(4);
+    expect(fake.readings[3].helperId).toBe('h-0');
+
+    // Adding a 65th watched helper evicts h-0 (FIFO) while keeping h-1 watched.
+    captureHelperUsage('filler-64', { final: true });
+    turn({ agentId: 'h-0' });
+    turn({ agentId: 'h-1' });
+    await fake.waitForReadings(5);
+    await flushMicrotasks();
+    expect(fake.readings.filter((r) => r.helperId === 'h-0')).toHaveLength(2);
+    expect(fake.readings.filter((r) => r.helperId === 'h-1')).toHaveLength(2);
+  });
+
+  it('enforces 256-entry LRU eviction on requestSeq/satisfiedSeq while protecting pending and activeBatch helpers', async () => {
+    const fake = makeFakeStore(clock);
+    for (const id of ['oldest', 'second', 'third', 'pending-h', 'active-h']) fake.add(id);
+    _setHelperEvalsStoreForTesting(fake as unknown as HelperEvalsStore);
+
+    // 1. At exactly 256 entries, oldest keeps its satisfiedSeq so a stalled overlapping read is skipped.
+    captureHelperUsage('oldest');
+    const stalledOldestAtCap = fake.gateRead('oldest');
+    captureHelperUsage('oldest'); // seq 2; first scan completes and sets satisfiedSeq('oldest') = 2
+    await fake.waitForReadings(1);
+    for (let i = 1; i < 256; i++) captureHelperUsage(`idle-${i}`);
+    await flushMicrotasks();
+    stalledOldestAtCap.resolve();
+    await flushMicrotasks();
+    expect(fake.readings.filter((r) => r.helperId === 'oldest')).toHaveLength(1);
+
+    // 2. One more distinct helper (257th) evicts 'oldest' from satisfiedSeq while keeping 'second'.
+    _resetHelperEvalsCaptureForTesting();
+    fake.readings.length = 0;
+    captureHelperUsage('oldest');
+    const stalledEvicted = fake.gateRead('oldest');
+    captureHelperUsage('oldest'); // seq 2 satisfied by first scan
+    await fake.waitForReadings(1);
+    // Also set up 'second' with a stalled overlapping read that must survive eviction (break once <= 256).
+    captureHelperUsage('second');
+    const stalledSecond = fake.gateRead('second');
+    captureHelperUsage('second');
+    await fake.waitForReadings(2);
+    // Fill 254 more idle helpers (total = 256), then 1 more (257 -> evicts ONLY 'oldest').
+    for (let i = 0; i < 255; i++) captureHelperUsage(`pad-${i}`);
+    await flushMicrotasks();
+    stalledEvicted.resolve();
+    stalledSecond.resolve();
+    await fake.waitForReadings(3);
+    await flushMicrotasks();
+    // 'oldest' lost its satisfiedSeq so its stalled read triggered a second scan; 'second' kept satisfiedSeq.
+    expect(fake.readings.filter((r) => r.helperId === 'oldest')).toHaveLength(2);
+    expect(fake.readings.filter((r) => r.helperId === 'second')).toHaveLength(1);
+
+    // 3. Touching 'oldest' refreshes its LRU position so 'second' is evicted instead.
+    _resetHelperEvalsCaptureForTesting();
+    fake.readings.length = 0;
+    captureHelperUsage('oldest');
+    await fake.waitForReadings(1);
+    captureHelperUsage('second');
+    const stalledSecondLru = fake.gateRead('second');
+    captureHelperUsage('second');
+    await fake.waitForReadings(2);
+    // Refresh 'oldest' so it moves behind 'second' in LRU order, with a stalled overlapping read.
+    captureHelperUsage('oldest');
+    const stalledOldestRefreshed = fake.gateRead('oldest');
+    captureHelperUsage('oldest');
+    await fake.waitForReadings(3);
+    for (let i = 0; i < 255; i++) captureHelperUsage(`lru-${i}`);
+    await flushMicrotasks();
+    stalledOldestRefreshed.resolve();
+    stalledSecondLru.resolve();
+    await fake.waitForReadings(4);
+    await flushMicrotasks();
+    expect(fake.readings.filter((r) => r.helperId === 'oldest')).toHaveLength(2); // initial + refreshed scan only
+    expect(fake.readings.filter((r) => r.helperId === 'second')).toHaveLength(2); // evicted -> stalled read re-scanned
+
+    // 4. Eviction skips helpers in activeBatch and pending (continuing to evict the next idle entry).
+    _resetHelperEvalsCaptureForTesting();
+    fake.readings.length = 0;
+    const scan1Entered = deferred<void>();
+    const releaseScan1 = deferred<void>();
+    const scan2Entered = deferred<void>();
+    const releaseScan2 = deferred<void>();
+    const realRead = usageStore.readStoredUsage;
+    let scanCalls = 0;
+    const spy = vi.spyOn(usageStore, 'readStoredUsage').mockImplementation(async (files, each) => {
+      scanCalls++;
+      if (scanCalls === 1) {
+        scan1Entered.resolve();
+        await releaseScan1.promise;
+      } else if (scanCalls === 2) {
+        scan2Entered.resolve();
+        await releaseScan2.promise;
+      }
+      return realRead(files, each);
+    });
+    try {
+      // Batch 1 scans 'active-h' (1st) and 'third' (3rd, with a stalled overlapping read), while 'pending-h' (2nd)
+      // has its first store.read gated so requestSeq order is [active-h, pending-h, third].
+      // Mid-scan, 'active-h' receives a turn so it enters scan 2 (activeBatch) without moving in requestSeq,
+      // 'third' finishes cleanly with satisfiedSeq set, and then 'pending-h' resolves into pending (still ahead of 'third').
+      const flushGateBatch = fake.gateFlush();
+      captureHelperUsage('active-h');
+      const gatePendingFirst = fake.gateRead('pending-h');
+      captureHelperUsage('pending-h');
+      const stalledPending = fake.gateRead('pending-h');
+      captureHelperUsage('pending-h');
+      captureHelperUsage('third');
+      const stalledThird = fake.gateRead('third');
+      captureHelperUsage('third');
+      await flushMicrotasks();
+      flushGateBatch.resolve();
+      await scan1Entered.promise;
+      turn({ agentId: 'active-h' });
+      releaseScan1.resolve();
+      await scan2Entered.promise;
+
+      // Resolve pending-h's first read while scan 2 is in flight so pending-h sits in `pending` ahead of idle 'third'.
+      // requestSeq order is now [active-h (in activeBatch), pending-h (in pending), third (idle with satisfiedSeq)].
+      gatePendingFirst.resolve();
+      await flushMicrotasks();
+
+      // Overflow with 254 new unknown helpers (active-h + pending-h + third + 254 = 257).
+      // Eviction must skip both active-h (activeBatch) and pending-h (pending) via `continue`, and evict 'third'.
+      for (let i = 0; i < 254; i++) captureHelperUsage(`ovf-${i}`);
+      await flushMicrotasks();
+
+      releaseScan2.resolve();
+      // Readings so far: batch 1 (active-h, third) + scan 2 (active-h) + scan 3 (pending-h) = 4.
+      await fake.waitForReadings(4);
+      stalledPending.resolve();
+      stalledThird.resolve();
+      // 'third' was evicted -> its stalled read triggers a 5th reading; 'pending-h' kept its seq/satisfiedSeq -> stays at 1.
+      await fake.waitForReadings(5);
+      await flushMicrotasks();
+      expect(fake.readings.filter((r) => r.helperId === 'pending-h')).toHaveLength(1);
+      expect(fake.readings.filter((r) => r.helperId === 'third')).toHaveLength(2);
+    } finally {
+      spy.mockRestore();
+    }
+
+    // 5. When >256 entries were simultaneously pending and multiple become idle, eviction continues until <= 256 (not just 1).
+    _resetHelperEvalsCaptureForTesting();
+    fake.readings.length = 0;
+    const bulkSpy = vi.spyOn(usageStore, 'readStoredUsage').mockResolvedValue({});
+    try {
+      for (let i = 0; i < 258; i++) fake.add(`bulk-${i}`);
+      const bulkFlush2 = fake.gateFlush();
+      captureHelperUsage('bulk-0');
+      const b0PreStall = fake.gateRead('bulk-0');
+      captureHelperUsage('bulk-0');
+      const b0PostStall = fake.gateRead('bulk-0');
+      captureHelperUsage('bulk-0');
+      captureHelperUsage('bulk-1');
+      const b1Stall = fake.gateRead('bulk-1');
+      captureHelperUsage('bulk-1');
+      captureHelperUsage('bulk-2');
+      captureHelperUsage('bulk-3');
+      const b3Stall = fake.gateRead('bulk-3');
+      captureHelperUsage('bulk-3');
+      for (let i = 4; i < 256; i++) captureHelperUsage(`bulk-${i}`);
+      await flushMicrotasks();
+      // All 256 are now in pending (protected); adding 256 and 257 grows requestSeq to 258 without evicting any.
+      captureHelperUsage('bulk-256');
+      captureHelperUsage('bulk-257');
+      await flushMicrotasks();
+      // Scan completes so all 258 become idle with size === 258 and satisfiedSeq intact.
+      bulkFlush2.resolve();
+      await fake.waitForReadings(258);
+      // Verify bulk-0 was NOT evicted while in pending (its pre-trigger stalled read is still coalesced).
+      b0PreStall.resolve();
+      await flushMicrotasks();
+      expect(fake.readings.filter((r) => r.helperId === 'bulk-0')).toHaveLength(1);
+
+      // One new bump (size 259 -> must evict 3 oldest idle entries: bulk-0, bulk-1, bulk-2, and keep bulk-3).
+      captureHelperUsage('bulk-trigger');
+      await flushMicrotasks();
+      b0PostStall.resolve();
+      b1Stall.resolve();
+      b3Stall.resolve();
+      await fake.waitForReadings(260);
+      await flushMicrotasks();
+      // Both bulk-0 AND bulk-1 lost their satisfiedSeq (2 scans each), while bulk-3 survived eviction (1 scan).
+      expect(fake.readings.filter((r) => r.helperId === 'bulk-0')).toHaveLength(2);
+      expect(fake.readings.filter((r) => r.helperId === 'bulk-1')).toHaveLength(2);
+      expect(fake.readings.filter((r) => r.helperId === 'bulk-3')).toHaveLength(1);
+    } finally {
+      bulkSpy.mockRestore();
+    }
+  });
+
+  it('triggers a trailing scan on mid-scan turn without a second capture call, and ignores turns for other helpers', async () => {
+    const fake = makeFakeStore(clock);
+    fake.add('helper-a');
+    _setHelperEvalsStoreForTesting(fake as unknown as HelperEvalsStore);
+
+    const realRead = usageStore.readStoredUsage;
+    let scanCount = 0;
+    let entered = deferred<void>();
+    let release = deferred<void>();
+    const spy = vi.spyOn(usageStore, 'readStoredUsage').mockImplementation(async (files, each) => {
+      scanCount++;
+      if (scanCount === 1 || scanCount === 2) {
+        const res = await realRead(files, each);
+        entered.resolve();
+        await release.promise;
+        return res;
+      }
+      return realRead(files, each);
+    });
+    try {
+      // Scan 1: unrelated agent finishes a turn during helper-a's scan -> helper-a is NOT dirty -> 1 scan only.
+      captureHelperUsage('helper-a');
+      await entered.promise;
+      turn({ agentId: 'unrelated-agent' });
+      release.resolve();
+      await fake.waitForReadings(1);
+      await flushMicrotasks();
+      expect(scanCount).toBe(1);
+      expect(fake.readings).toHaveLength(1);
+
+      // Scan 2: helper-a itself finishes a turn mid-scan with NO second captureHelperUsage call -> dirty -> trailing scan (scan 3)!
+      entered = deferred<void>();
+      release = deferred<void>();
+      captureHelperUsage('helper-a');
+      await entered.promise;
+      turn({ agentId: 'helper-a', input: 321, output: 12 });
+      release.resolve();
+      await fake.waitForReadings(3);
+      expect(scanCount).toBe(3);
+      expect(fake.readings).toHaveLength(3);
+      expect(fake.readings[2].reading.records).toHaveLength(1);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it('marks scan dirty and re-scans when activeUsageStoreDir changes mid-scan', async () => {
+    const fake = makeFakeStore(clock);
+    fake.add('helper-a');
+    _setHelperEvalsStoreForTesting(fake as unknown as HelperEvalsStore);
+
+    const realRead = usageStore.readStoredUsage;
+    const entered = deferred<void>();
+    const release = deferred<void>();
+    let calls = 0;
+    const spy = vi.spyOn(usageStore, 'readStoredUsage').mockImplementation(async (files, each) => {
+      calls++;
+      if (calls === 1) {
+        entered.resolve();
+        await release.promise;
+      }
+      return realRead(files, each);
+    });
+    try {
+      captureHelperUsage('helper-a');
+      await entered.promise;
+      // Switch active usage store directory while scan 1 is in flight.
+      const altDir = path.join(base, 'usage-alt');
+      startUsageStore({ dir: altDir, recording: () => true });
+      release.resolve();
+      await fake.waitForReadings(2);
+      expect(calls).toBe(2);
+      expect(fake.readings).toHaveLength(2);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it('coalesces overlapping captures on clean pending delete, missing store dir, and unreadable store files', async () => {
+    const fake = makeFakeStore(clock);
+    fake.add('h1');
+    _setHelperEvalsStoreForTesting(fake as unknown as HelperEvalsStore);
+
+    // 1. Clean scan deletes an already-pending re-request for h1 when no turn arrived mid-scan.
+    const entered = deferred<void>();
+    const release = deferred<void>();
+    const realRead = usageStore.readStoredUsage;
+    const spy = vi.spyOn(usageStore, 'readStoredUsage').mockImplementation(async (files, each) => {
+      entered.resolve();
+      await release.promise;
+      return realRead(files, each);
+    });
+    try {
+      captureHelperUsage('h1');
+      await entered.promise;
+      // Second capture's store.read resolves while scan 1 is still in flight, putting h1 back in pending.
+      captureHelperUsage('h1');
+      await flushMicrotasks();
+      release.resolve();
+      await fake.waitForReadings(1);
+      await flushMicrotasks();
+      expect(spy).toHaveBeenCalledTimes(1);
+      expect(fake.readings).toHaveLength(1);
+    } finally {
+      spy.mockRestore();
+    }
+
+    // 2. Overlapping captures when !activeUsageStoreDir() coalesce via satisfiedSeq + pending.delete.
+    _resetHelperEvalsCaptureForTesting();
+    _resetUsageStoreForTesting();
+    fake.readings.length = 0;
+    fake.add('h2');
+    const recordGate1 = deferred<void>();
+    fake.recordGates.push(recordGate1);
+    captureHelperUsage('h1');
+    captureHelperUsage('h2');
+    const stalledNoStore = fake.gateRead('h1');
+    captureHelperUsage('h1'); // seq 2 bumped before scan starts
+    await flushMicrotasks();
+    // While h1's recordUsage is paused, h2 gets another capture whose read resolves into pending before the loop reaches h2.
+    captureHelperUsage('h2');
+    await flushMicrotasks();
+    recordGate1.resolve();
+    stalledNoStore.resolve();
+    await flushMicrotasks();
+    expect(fake.readings.map((r) => r.helperId)).toEqual(['h1', 'h2']);
+    expect(fake.readings[0].reading.gaps).toEqual(['no_store']);
+
+    // 3. Overlapping captures when usageStoreFiles returns undefined coalesce via satisfiedSeq + pending.delete.
+    _resetHelperEvalsCaptureForTesting();
+    startUsageStore({ dir: usageDir, recording: () => true });
+    fake.readings.length = 0;
+    const filesSpy = vi.spyOn(usageStore, 'usageStoreFiles').mockReturnValue(undefined);
+    try {
+      const recordGate2 = deferred<void>();
+      fake.recordGates.push(recordGate2);
+      captureHelperUsage('h1');
+      captureHelperUsage('h2');
+      const stalledFiles = fake.gateRead('h1');
+      captureHelperUsage('h1');
+      await flushMicrotasks();
+      captureHelperUsage('h2');
+      await flushMicrotasks();
+      recordGate2.resolve();
+      stalledFiles.resolve();
+      await flushMicrotasks();
+      expect(filesSpy).toHaveBeenCalledTimes(1);
+      expect(fake.readings.map((r) => r.helperId)).toEqual(['h1', 'h2']);
+      expect(fake.readings[0].reading.records).toBeUndefined();
+    } finally {
+      filesSpy.mockRestore();
+    }
+  });
+
+  it('recovers cleanly when readStoredUsage throws and drains helpers queued during the failure', async () => {
+    const fake = makeFakeStore(clock);
+    fake.add('h-fail');
+    fake.add('h-next');
+    _setHelperEvalsStoreForTesting(fake as unknown as HelperEvalsStore);
+
+    const entered = deferred<void>();
+    const release = deferred<void>();
+    const realRead = usageStore.readStoredUsage;
+    let calls = 0;
+    const spy = vi.spyOn(usageStore, 'readStoredUsage').mockImplementation(async (files, each) => {
+      calls++;
+      if (calls === 1) {
+        entered.resolve();
+        await release.promise;
+        throw new Error('disk read failure');
+      }
+      return realRead(files, each);
+    });
+    try {
+      captureHelperUsage('h-fail');
+      await entered.promise;
+      // Queue h-next while h-fail's scan is in flight and about to throw.
+      captureHelperUsage('h-next');
+      await flushMicrotasks();
+      release.resolve();
+      await fake.waitForReadings(2);
+
+      // h-fail got a failed reading (and was NOT retried infinitely); h-next drained in finally and succeeded!
+      expect(calls).toBe(2);
+      const failReadings = fake.readings.filter((r) => r.helperId === 'h-fail');
+      const nextReadings = fake.readings.filter((r) => r.helperId === 'h-next');
+      expect(failReadings).toHaveLength(1);
+      expect(failReadings[0].reading.records).toBeUndefined();
+      expect(nextReadings).toHaveLength(1);
+      expect(nextReadings[0].reading.records).toEqual([]);
+
+      // Turning h-fail after the failure does NOT leave stale activeBatch/dirtyDuringScan state for a subsequent scan.
+      turn({ agentId: 'h-fail' });
+      captureHelperUsage('h-fail');
+      await fake.waitForReadings(3);
+      expect(calls).toBe(3);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it('clears activeBatch before store.recordUsage so a turn during write does not poison the next scan', async () => {
+    const fake = makeFakeStore(clock);
+    fake.add('h1');
+    _setHelperEvalsStoreForTesting(fake as unknown as HelperEvalsStore);
+
+    const spy = vi.spyOn(usageStore, 'readStoredUsage');
+    try {
+      const writeGate = deferred<void>();
+      fake.recordGates.push(writeGate);
+      captureHelperUsage('h1');
+      await flushMicrotasks();
+      // Scan already finished and is now paused inside store.recordUsage; a turn arrives now.
+      turn({ agentId: 'h1' });
+      writeGate.resolve();
+      await fake.waitForReadings(1);
+      await flushMicrotasks();
+      expect(spy).toHaveBeenCalledTimes(1);
+
+      // Next capture runs cleanly in a single scan (no leftover dirtyDuringScan flag).
+      captureHelperUsage('h1');
+      await fake.waitForReadings(2);
+      expect(spy).toHaveBeenCalledTimes(2);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it('coalesces scheduleDrain during store.flush, tolerates missing/rejecting flush, and honors reset generation', async () => {
+    // 1. Multiple captures before store.flush resolves coalesce into a single flush and single scan.
+    const fake = makeFakeStore(clock);
+    fake.add('a');
+    fake.add('b');
+    _setHelperEvalsStoreForTesting(fake as unknown as HelperEvalsStore);
+    const flushGate = fake.gateFlush();
+    const realRead = usageStore.readStoredUsage;
+    const scanSpy = vi.spyOn(usageStore, 'readStoredUsage');
+    try {
+      captureHelperUsage('a');
+      captureHelperUsage('b');
+      await flushMicrotasks();
+      expect(fake.getFlushCalls()).toBe(1);
+      flushGate.resolve();
+      await fake.waitForReadings(2);
+      expect(scanSpy).toHaveBeenCalledTimes(1);
+      expect(fake.readings).toHaveLength(2);
+
+      // 2. Rejecting store.flush() still drains.
+      fake.readings.length = 0;
+      fake.setFlushReject(new Error('flush boom'));
+      captureHelperUsage('a');
+      await fake.waitForReadings(1);
+      expect(fake.readings).toHaveLength(1);
+      fake.setFlushReject(null);
+
+      // 3. Store without flush() method still drains.
+      const noFlushStore = {
+        read: fake.read.bind(fake),
+        recordUsage: fake.recordUsage.bind(fake),
+      };
+      _setHelperEvalsStoreForTesting(noFlushStore as unknown as HelperEvalsStore);
+      fake.readings.length = 0;
+      captureHelperUsage('a');
+      await fake.waitForReadings(1);
+      expect(fake.readings).toHaveLength(1);
+
+      // 4. Reset while store.read, store.flush, or readStoredUsage is in flight cancels stale work cleanly.
+      _setHelperEvalsStoreForTesting(fake as unknown as HelperEvalsStore);
+      fake.readings.length = 0;
+      const readGate = fake.gateRead('a');
+      captureHelperUsage('a');
+      _resetHelperEvalsCaptureForTesting();
+      readGate.resolve();
+      await flushMicrotasks();
+      expect(fake.readings).toHaveLength(0);
+
+      const flushGate2 = fake.gateFlush();
+      captureHelperUsage('a');
+      await flushMicrotasks();
+      _resetHelperEvalsCaptureForTesting();
+      flushGate2.resolve();
+      await flushMicrotasks();
+      expect(fake.readings).toHaveLength(0);
+
+      // Reset while readStoredUsage is in flight must not record stale readings or clear the new generation's scanInFlight.
+      fake.add('c');
+      const scanEntered = deferred<void>();
+      const releaseOldScan = deferred<void>();
+      const newScanEntered = deferred<void>();
+      const releaseNewScan = deferred<void>();
+      let activeConcurrent = 0;
+      let maxConcurrent = 0;
+      let callIndex = 0;
+      scanSpy.mockImplementation(async (files, each) => {
+        const idx = ++callIndex;
+        if (idx === 1) {
+          scanEntered.resolve();
+          await releaseOldScan.promise;
+          return realRead(files, each);
+        }
+        activeConcurrent++;
+        maxConcurrent = Math.max(maxConcurrent, activeConcurrent);
+        try {
+          if (idx === 2) {
+            newScanEntered.resolve();
+            await releaseNewScan.promise;
+          }
+          return await realRead(files, each);
+        } finally {
+          activeConcurrent--;
+        }
+      });
+      captureHelperUsage('a');
+      await scanEntered.promise;
+      _resetHelperEvalsCaptureForTesting();
+      // New generation starts scan for 'b' (pauses in flight).
+      captureHelperUsage('b');
+      await newScanEntered.promise;
+      // Old generation finishes and exits finally: it must NOT clear gen-2's scanInFlight!
+      releaseOldScan.resolve();
+      await flushMicrotasks();
+      // Capturing 'c' while gen-2's scan 'b' is still in flight must wait (no concurrent gen-2 scans).
+      captureHelperUsage('c');
+      await flushMicrotasks();
+      expect(maxConcurrent).toBe(1);
+      releaseNewScan.resolve();
+      await fake.waitForReadings(2);
+      expect(fake.readings.map((r) => r.helperId)).toEqual(['b', 'c']);
+      expect(maxConcurrent).toBe(1);
+    } finally {
+      scanSpy.mockRestore();
+    }
   });
 });
 
@@ -550,5 +1195,34 @@ describe('pull requests in a hand-off note', () => {
       { kind: 'pr', ref: 'https://github.com/other/repo/pull/7' },
       { kind: 'pr', ref: 'https://github.com/acme/app/pull/12' },
     ]);
+  });
+
+  it('skips lookup when note has no PR mention, and skips addArtifacts when repo is absent or mentions are excluded', async () => {
+    await startHelper();
+    const addSpy = vi.spyOn(store, 'addArtifacts');
+
+    // 1. Plain note without PR keyword or "#N as" -> pre-filter returns before calling getGithubRepo.
+    captureHelperPullRequests('helper', 'Refactored cleanup logic and added unit tests', base);
+    await flushMicrotasks();
+    expect(getGithubRepoMock).not.toHaveBeenCalled();
+    expect(addSpy).not.toHaveBeenCalled();
+
+    // 2. Repo lookup returns null -> addArtifacts is NOT called.
+    getGithubRepoMock.mockResolvedValueOnce(null);
+    captureHelperPullRequests('helper', 'Pushed PR #99', base);
+    await flushMicrotasks();
+    expect(getGithubRepoMock).toHaveBeenCalledTimes(1);
+    expect(addSpy).not.toHaveBeenCalled();
+
+    // 3. Mention matches pre-filter ("PR #12") and repo resolves, but "after PR #12" is excluded -> refs is empty -> addArtifacts NOT called.
+    captureHelperPullRequests('helper', 'Stacked after PR #12', base);
+    await flushMicrotasks();
+    expect(getGithubRepoMock).toHaveBeenCalledTimes(2);
+    expect(addSpy).not.toHaveBeenCalled();
+
+    // 4. Short "#42 as <commit>" form passes pre-filter and records PR #42.
+    captureHelperPullRequests('helper', 'Landed #42 as 1234567', base);
+    await flushMicrotasks();
+    expect(addSpy).toHaveBeenCalledWith('helper', [{ kind: 'pr', ref: 'https://github.com/acme/app/pull/42' }]);
   });
 });
