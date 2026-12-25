@@ -1,7 +1,8 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
+import type { FileHandle } from 'fs/promises';
 import { parseCompleteLines, readTranscriptChunk } from './transcript-cursor';
 
 let dir: string;
@@ -87,5 +88,38 @@ describe('readTranscriptChunk', () => {
   it('starts over when the file is shorter than the cursor', async () => {
     fs.writeFileSync(file, line({ n: 1 }));
     expect(await readTranscriptChunk(file, 9999)).toMatchObject({ events: [{ n: 1 }], reset: true });
+  });
+
+  /** A transcript whose first line is `x` this many times over, read without writing it to disk. */
+  function longFirstLine(length: number, rest: string) {
+    const tail = Buffer.from(rest);
+    const size = length + tail.length;
+    const close = vi.fn(async () => {});
+    // Not a mock: one would keep every 64 MB buffer it was given.
+    const read = async (buf: Buffer, offset: number, wanted: number, at: number) => {
+      const bytesRead = Math.max(0, Math.min(wanted, size - at));
+      buf.fill('x', offset, offset + bytesRead);
+      const from = Math.max(at, length);
+      if (from < at + bytesRead) tail.copy(buf, offset + from - at, from - length, at + bytesRead - length);
+      return { bytesRead, buffer: buf };
+    };
+    return { close, open: async () => ({ stat: async () => ({ size }), read, close }) as unknown as FileHandle };
+  }
+  const PAGE = 64 * 1024 * 1024;
+
+  it('skips a line too long to hold, wherever it ends, and goes on with the next', async () => {
+    for (const length of [PAGE, PAGE + 1, PAGE + 200 * 1024]) {
+      const { open, close } = longFirstLine(length, `\n${line({ n: 2 })}`);
+      const first = await readTranscriptChunk(file, 0, { open, maxBytes: PAGE });
+      expect(first).toEqual({ events: [], cursor: length + 1, skipped: 1, more: true, reset: false });
+      expect(await readTranscriptChunk(file, first!.cursor, { open })).toMatchObject({ events: [{ n: 2 }], skipped: 0, more: false });
+      expect(close).toHaveBeenCalledTimes(2);
+    }
+  });
+
+  it('waits for the end of a line too long to hold', async () => {
+    const { open, close } = longFirstLine(PAGE + 10, '');
+    expect(await readTranscriptChunk(file, 0, { open, maxBytes: PAGE })).toEqual({ events: [], cursor: 0, skipped: 0, more: false, reset: false });
+    expect(close).toHaveBeenCalledOnce();
   });
 });
