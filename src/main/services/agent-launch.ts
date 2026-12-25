@@ -108,7 +108,7 @@ export class AgentLaunch {
   private freshReason?: FreshStartReason;
   private spawnMode: ReturnType<typeof headlessSettings.getSpawnMode>;
   private readonly chatFacts: ChatStartFacts = { attempts: [] };
-  private chatContext: { orchestrator?: string; resume: boolean };
+  private chatContext: { orchestrator: string; resume: boolean };
   private nativeSubagentsOff: boolean;
   private launchExtraArgs: string[];
   private preapprovedClubhouseTools: ReturnType<typeof preapprovedClubhouseToolsFor>;
