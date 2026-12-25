@@ -26,7 +26,7 @@ import { IPC } from '../../shared/ipc-channels';
 import { watchMcpCallers } from '../services/orchestration-policy';
 import { bindingManager, bridgeServer } from '../services/clubhouse-mcp';
 import type { BindingTargetKind } from '../services/clubhouse-mcp';
-import { registerClubhouseMcpTools } from '../services/clubhouse-mcp/tools/register-all';
+import { ensureMcpToolsRegistered, resetMcpToolsLoadedForTesting } from '../services/clubhouse-mcp/tools/loader';
 import { registerWebview, unregisterWebview } from '../services/clubhouse-mcp/tools/browser-tools';
 import { findMainWindow } from './window-handlers';
 import { watchHelperStartRequests } from '../services/clubhouse-mcp/tools/helper-tools';
@@ -88,7 +88,7 @@ import * as annexPeers from '../services/annex-peers';
 import * as annexClient from '../services/annex-client';
 import * as annexControl from '../services/annex-control';
 import type { ControlFeature } from '../../shared/annex-control-protocol';
-import { runAgentToolForRemoteCaller } from '../services/clubhouse-mcp/tool-registry';
+import { runAgentToolForRemoteCaller, setMcpToolsLoader } from '../services/clubhouse-mcp/tool-registry';
 import { mcpCallerKind } from '../services/clubhouse-mcp/mcp-call-gate';
 import * as projectStore from '../services/project-store';
 import * as agentConfig from '../services/agent-config';
@@ -183,8 +183,9 @@ export function registerMcpBindingHandlers(): void {
   if (handlersRegistered) return; // Already registered — idempotent
   handlersRegistered = true;
 
-  // Register every Clubhouse MCP tool
-  registerClubhouseMcpTools();
+  // Tools are loaded lazily in startMcpBridge() before the bridge listens;
+  // direct tool-registry callers await the same loader if invoked earlier.
+  setMcpToolsLoader(ensureMcpToolsRegistered);
   startConnectionGuidance();
   // Running chat sessions report plan limits between reads (#2671).
   watchSessionQuota({ backgroundSampling: true });
@@ -414,7 +415,7 @@ export function startMcpBridge(): void {
   if (bridgeState !== 'idle') return; // Already started or in progress
   bridgeState = 'starting';
 
-  bridgeServer.start().then(() => {
+  bridgeServer.start(ensureMcpToolsRegistered).then(() => {
     bridgeState = 'started';
   }).catch((err) => {
     // Close the dead server and drop its subscriptions, so the retry starts clean.
@@ -633,4 +634,6 @@ export function _resetHandlersForTesting(): void {
   stopPeerNetworks();
   for (const stop of watches.splice(0)) stop();
   bridgeState = 'idle';
+  setMcpToolsLoader(null);
+  resetMcpToolsLoadedForTesting();
 }

@@ -474,8 +474,24 @@ const globalTools = new Map<string, {
   preGrantRefusal?: ToolRegistrationOptions['preGrantRefusal'];
 }>();
 
+let mcpToolsLoader: (() => Promise<void>) | null = null;
+
+/**
+ * Installs the lazy MCP tool-module loader so async entry points (`callTool`,
+ * `preflightDispatcherTool`, `runAgentToolForRemoteCaller`) wait for the
+ * tool chunk if called before `startMcpBridge()` finishes loading it.
+ */
+export function setMcpToolsLoader(loader: (() => Promise<void>) | null): void {
+  mcpToolsLoader = loader;
+}
+
+async function ensureToolsLoaded(): Promise<void> {
+  if (mcpToolsLoader) await mcpToolsLoader();
+}
+
 /** Passive admission only. Never runs a handler, creates an Ask, or consumes an approval. */
 export async function preflightDispatcherTool(agentId: string, name: string, args: Record<string, unknown>, wire?: McpBinding): Promise<boolean> {
+  await ensureToolsLoaded();
   const { getDispatcherState } = await import('../dispatcher/dispatcher-service');
   const state = getDispatcherState();
   if (!state.enabled || state.config?.id !== agentId || !state.path) return false;
@@ -885,6 +901,7 @@ export async function callTool(
   toolName: string,
   args: Record<string, unknown>,
 ): Promise<McpToolResult> {
+  await ensureToolsLoaded();
   // Before everything else: a caller the gate doesn't know reaches no tool, whatever list the client holds.
   const originalCaller = agentRegistry.get(agentId);
   const originalNonce = originalCaller?.nonce;
@@ -1186,6 +1203,7 @@ export async function callTool(
  * caller has no binding here; the tool reads who it is from the call context.
  */
 export async function runAgentToolForRemoteCaller(tool: string, targetId: string, callerId: string, args: Record<string, unknown>): Promise<McpToolResult> {
+  await ensureToolsLoaded();
   const template = toolTemplates.get('agent')?.find((t) => t.nameSuffix === tool);
   if (!template) return refuse('unknown_tool', `Unknown tool action: ${tool}`);
   const problem = argumentProblem(template.definition.inputSchema, args);

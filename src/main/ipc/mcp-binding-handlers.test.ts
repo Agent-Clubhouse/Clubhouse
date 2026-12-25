@@ -981,7 +981,11 @@ describe('restorePersistedBindings (#1544)', () => {
     expect(migrateAutomaticConnectionTools).toHaveBeenCalledWith(['helper-wires', 'dispatcher-wires', 'orchestrator-connections'], ['canvas-wires']);
   });
 
-  it('registers the connection tools with the other tool templates (#2230)', () => {
+  it('registers the connection tools with the other tool templates (#2230)', async () => {
+    startMcpBridge();
+    const beforeStart = vi.mocked(bridgeServer.start).mock.lastCall?.[0];
+    expect(typeof beforeStart).toBe('function');
+    await beforeStart!();
     expect(registerConnectionTools).toHaveBeenCalled();
   });
 
