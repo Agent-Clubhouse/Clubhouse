@@ -1,4 +1,4 @@
-import { assertRemoteManagementAuthority, captureRemoteManagementAuthority, outsideRemoteManagementCall } from './remote-management-authority';
+import { captureRemoteManagementAuthority, outsideRemoteManagementCall } from './remote-management-authority';
 import { publishAgentInputReady } from './agent-input-ready';
 import { AgentStart } from './agent-start';
 import { getProviderRecovery, noteProviderRecovery, retireProviderAttempt } from './provider-recovery';
@@ -7,23 +7,18 @@ import { assertExecutionPolicy, validateStoredExecutionPolicy, helperExecutionPo
 import { formatAutoSwitchNotice, type DurableAgentAutoSelectionResult } from '../../shared/agent-auto-routing';
 import { noteDurableAgentAutoSwitch, resolveDurableAgentWakeProvider } from './durable-agent-auto-routing';
 import { durableAgentAutoSwitched } from '../telemetry/feature-events';
-import { activateLocalCausalInput, withLocalCausalInput } from './dispatcher-federation-local-work';
-import { captureFederationInputs, prepareFederationInputs } from './dispatcher-federation-context';
-import { redactSpawnArgs } from '../../shared/log-redaction';
+import { withLocalCausalInput } from './dispatcher-federation-local-work';
 import { readCopilotHooksConfig } from '../orchestrators/copilot-hooks-config';
 import { AgentResumeError, assertProviderSelection, withAgentActivity } from './agent-transition';
 import { managedProviderStartGuard, usesReadOnlyManagedLane } from './managed-provider-transition';
 import { MobileControlError } from './mobile-control';
-import { isChatEnabled, type ResolvedRuntimeMode } from './chat-runtime-settings';
 import * as path from 'path';
 import { randomUUID } from 'crypto';
 import { getProvider, getAllProviders, OrchestratorId, OrchestratorProvider, isHookCapable, isHeadlessCapable } from '../orchestrators';
-import { waitReady as waitHookServerReady, portEnv as hookPortEnv } from './hook-server';
 import * as ptyManager from './pty-manager';
 import { isManagedStartRefused } from './managed-agents/start-refused';
 import { appLog } from './log-service';
 import { logFailure } from './log-failure';
-import { recordBreadcrumb } from './breadcrumbs';
 import * as headlessManager from './headless-manager';
 import * as headlessSettings from './headless-settings';
 import * as freeAgentSettings from './free-agent-settings';
@@ -33,49 +28,37 @@ import { getDurableConfig, initializeDurableProject, updateDurableConfig } from 
 import type { QuickManagedLaunch } from './managed-agents/delivery';
 import { isDisposedAgent, isEffortValue } from '../../shared/agent-helpers';
 import { cleanupStaleJsonInTomlConfigs, stripLegacyClubhouseBridgeToml } from './toml-config-cleanup';
-import { readProjectAgentDefaults, readLaunchWrapper, readDefaultMcps, readMcpConfigs } from './agent-settings-service';
-import { applyLaunchWrapper, wrapperProblem } from '../orchestrators/shared';
-import type { DurableAgentConfig, LaunchWrapperConfig } from '../../shared/types';
-import { resolveLaunchRuntimePreference } from './agent-runtime/launch-runtime-preference';
-import type { AgentRuntime, AgentRuntimeMode } from '../../shared/chat';
+import { readLaunchWrapper, readDefaultMcps, readMcpConfigs } from './agent-settings-service';
+import type { DurableAgentConfig } from '../../shared/types';
+import type { AgentRuntime } from '../../shared/chat';
 import { claudeMcpToolPrefix } from '../../shared/chat/provider-inventory';
 import { agentRegistry, resolveOrchestrator, untrackAgent, readProjectOrchestrator, DEFAULT_ORCHESTRATOR, type LaunchAccess } from './agent-registry';
 import { assertGroupWakeRegistrationFence, registerGroupWake } from './group-wake-registration';
-import { waitReady as waitMcpBridgeReady, getCurrentAgentConnection } from './clubhouse-mcp/bridge-server';
-import { onAgentMcpConnected } from './clubhouse-mcp/connection-events';
-import { ANTIGRAVITY_BRIDGE_AUTH_DEADLINE_MS, AntigravityMcpConfigError, awaitAuthenticatedBridge, checkClubhouseCollisions, FENCE_REASONS } from '../orchestrators/antigravity/mcp-config';
+import { waitReady as waitMcpBridgeReady } from './clubhouse-mcp/bridge-server';
+import { AntigravityMcpConfigError } from '../orchestrators/antigravity/mcp-config';
 import { providerDescriptor } from '../../shared/providers/descriptors';
-import { buildClubhouseMcpDef, injectClubhouseMcp } from './clubhouse-mcp/injection';
+import { injectClubhouseMcp } from './clubhouse-mcp/injection';
 import { isDispatcherAgent, isTrackedDispatcherChat, syncDispatcherGate } from './clubhouse-mcp/dispatcher-gate';
 import { setMcpCaller, setMcpCallerQuick } from './clubhouse-mcp/mcp-call-gate';
 import { isDispatcherChatPath, isDispatcherCoordinatorPath, isDispatcherPath } from './dispatcher/dispatcher-paths';
 import { loadsAllToolsUpFront, preapprovedClubhouseToolsFor } from './dispatcher/dispatcher-internal-tools';
-import { dispatcherEnablement } from './dispatcher/dispatcher-settings';
 import { bindingManager } from './clubhouse-mcp/binding-manager';
-import { ensureMcpBridge } from './mcp-bridge-starter';
-import { resolveHelperLaunchSettings, syncOrchestrationGate } from './orchestration-policy';
+import { syncOrchestrationGate } from './orchestration-policy';
 import { findParent } from './helper-index';
 import { isHelperSpawning } from './helper-activity';
-import {
-  effectiveHelperRequestedAccess, isLowerAccess, launchAccessFor, lowerFiveLevel, providerAccessLevel, rankHelperLaunch, type AgentAccessLevel,
-  type AgentLaunchAccess, type HelperLaunch,
-} from '../../shared/orchestration-policy';
+import { lowerFiveLevel } from '../../shared/orchestration-policy';
 import { ACCESS_LEVELS, accessFromLegacy, accessLabel, legacyLaunchFor, quickToolsForAccess, startableAccess, type AccessLevel } from '../../shared/agent-access';
 import { broadcastToAllWindows } from '../util/ipc-broadcast';
 import { waitForShellEnvironment } from '../util/shell';
-import { publishAppEvent } from './app-event-bus';
 import { beginQuickAgentRun, finishQuickAgentRun, noteQuickAgentRuntime, type QuickAgentRun } from './quick-agent-events';
 import { IPC } from '../../shared/ipc-channels';
 import { pickFields } from '../../shared/records';
-import * as os from 'os';
 import { getAgentRuntime } from './agent-runtime';
 import { announceChatStartFailure, tryStartChatAgent, type ChatStartFacts, type ChatStartResult } from './agent-runtime/chat-spawn';
-import { isSessionNotFound, noteNextStartNotice, takeChatStartFailure, takeNextStartNotices } from './agent-runtime/stale-session';
-import { recordSleep, sleepInfoForExit, takeKillRequest, terminalStartFailure } from './agent-runtime/sleep-reason';
+import { isSessionNotFound, noteNextStartNotice, takeChatStartFailure } from './agent-runtime/stale-session';
+import { takeKillRequest } from './agent-runtime/sleep-reason';
 import { broadcastAgentExit } from './agent-exit-broadcast';
-import { noteAgentStarting, noteAgentAwake, noteAgentWakeFailed } from './agent-display-state';
-import { forgetLastSleepReason } from './agent-runtime/last-sleep-reason';
-import { trackSessionCapture } from './session-capture-barrier';
+import { noteAgentStarting, noteAgentWakeFailed } from './agent-display-state';
 import { assertLaunchesOpen } from './launch-gate';
 import { ATTR } from '../../shared/telemetry/attributes';
 import { tel, tagError, withErrorType } from '../telemetry/facade';
@@ -85,7 +68,14 @@ import { recordChatStart, recordSpawn, spawnAttrs, type SpawnFacts } from '../te
 import { recordResumeOutcome } from '../telemetry/session-telemetry';
 import { type FreshStartReason, spawnAccess, type SpawnAgentParams, type SpawnOutcome, withAutoWakeReroute, withDispatcherStartModel } from './agent-spawn-request';
 import { inflightSpawns, isAgentRunning, isAgentStarting } from './agent-running';
-import { captureSession, clearResume, inRemovedProfileStore, inSessionStore } from './agent-sessions';
+import { clearResume, inRemovedProfileStore, inSessionStore } from './agent-sessions';
+import {
+  announceAwake, assertDispatcherCanStart, capHelperLaunch, prepareMcpBridge, runtimePreference, UNVERIFIED_POLICY, unverifiedPolicyError,
+} from './agent-launch-checks';
+import { agentSpawnEnv, mcpLaunchArgs, refuseAntigravityMcpCollisions, resolveCommandPrefix, wrapLaunch } from './agent-launch-command';
+import { spawnPtyAgent } from './agent-terminal-start';
+
+export { expandHome, resolveCommandPrefix } from './agent-launch-command';
 
 export { spawnAccess, withAutoWakeReroute, withDispatcherStartModel } from './agent-spawn-request';
 export type { FreshStartReason, SpawnAgentParams, SpawnOutcome } from './agent-spawn-request';
@@ -93,13 +83,6 @@ export { getRunningAgentIds, isAgentRunning, isAgentStarting, isAgentStopping, i
 export { killAgent, waitForAgentStopped } from './agent-stop';
 export type { KillAgentOptions } from './agent-stop';
 export { listSessions } from './agent-sessions';
-
-/** Expand leading `~` or `~/` to the user's home directory. */
-export function expandHome(p: string): string {
-  if (p === '~') return os.homedir();
-  if (p.startsWith('~/') || p.startsWith('~\\')) return path.join(os.homedir(), p.slice(2));
-  return p;
-}
 
 // Re-export registry functions for backward compatibility
 export { getAgentProjectPath, getAgentOrchestrator, getAgentNonce, untrackAgent, resolveOrchestrator } from './agent-registry';
@@ -114,87 +97,6 @@ const startsByAgent = new Map<string, AgentStart>();
 function needsOwnStart(params: SpawnAgentParams): boolean {
   return !!(params.mission || params.strictResume || params.beforeCreate || params.prepareRestartCandidate || params.beforeInput
     || params.onRuntimeCreated || params.onOutcome || params.onLaunchAccess || params.groupWakeRegistration);
-}
-
-const UNVERIFIED_POLICY = 'Cannot verify the saved execution policy. Open this agent’s Settings and choose Restore saved backup, or repair .clubhouse/agents.json before starting it.';
-
-/** Logs why the saved execution settings couldn't be trusted, and returns the refusal to throw. */
-function unverifiedPolicyError(agentId: string, what: string, err: unknown): Error {
-  logFailure('core:agent', what, err, { agentId }, 'error');
-  return tagError(new Error(UNVERIFIED_POLICY), 'preflight_failed');
-}
-
-/** Why a helper didn't start: without the bridge it couldn't report to its parent (#2610). */
-function helperMcpError(err: unknown): Error {
-  const detail = err instanceof Error ? err.message : String(err);
-  return tagError(new Error(`This helper needs Clubhouse MCP to report to its orchestrator, and it couldn't be set up: ${detail}`), 'preflight_failed');
-}
-
-/**
- * The bridge always runs; this retries one that failed to start at app start.
- * A helper can't start without it (#2610).
- */
-async function prepareMcpBridge(config: DurableAgentConfig | null | undefined): Promise<void> {
-  ensureMcpBridge();
-  if (!config?.parentAgentId) return;
-  await waitMcpBridgeReady().catch((err: unknown) => { throw helperMcpError(err); });
-}
-
-/**
- * The launch access a helper may start with: `asked` (what the caller passed,
- * or the project's free-agent setting filled in for it), lowered to its
- * orchestrator's ceiling and the access start_helper asked for, ranked for
- * the CLI it really runs. Only ever lowers: a caller asking for less keeps it.
- *
- * Every wake goes through here, not only wake_helper: the sidebar, the
- * sleeping-agent view, the Helpers card, review, the plugin API and resume
- * pass no permission mode, so without this a helper started at Auto would
- * come back at the project's setting (possibly skip-all).
- *
- * The ceiling is the orchestrator's live level, read from the orchestrator's
- * own project, which may not be the helper's (#2513). An orchestrator that
- * isn't running (or can't be found or read) counts as standard, so a helper the user wakes
- * while its orchestrator sleeps starts at standard. That is deliberate. A
- * user can raise a chat helper afterwards from the chat level menu
- * (setUserLaunchAccess); a terminal (PTY) helper has no such path and stays
- * at its cap until it is restarted.
- */
-async function capHelperLaunch(
-  projectPath: string,
-  agentId: string,
-  helper: DurableAgentConfig & { parentAgentId: string },
-  providerId: string,
-  asked: AgentLaunchAccess,
-): Promise<AgentLaunchAccess & { ceiling: AgentAccessLevel; ceilingAccess: AccessLevel }> {
-  let cap: Pick<HelperLaunch, 'freeAgentMode' | 'permissionMode' | 'level' | 'access'>;
-  let ceilingAccess: AccessLevel = 'ask';
-  try {
-    const parent = await findParent(projectPath, helper);
-    if (!parent) throw new Error('Orchestrator not found');
-    const resolved = await resolveHelperLaunchSettings(parent.projectPath, helper.parentAgentId, { helperProvider: providerId });
-    cap = rankHelperLaunch(resolved, effectiveHelperRequestedAccess(helper), providerId);
-    // The five-level ceiling (#3000): the orchestrator's live level, lowered to the helper's effective access ceiling (#5260).
-    ceilingAccess = cap.access;
-  } catch (err) {
-    // telemetry-exempt: fails safe to standard and is logged; the spawn goes on.
-    logFailure('core:orchestration', 'Could not resolve a helper\'s ceiling; starting it at standard', err, { agentId, orchestratorId: helper.parentAgentId });
-    cap = { ...launchAccessFor('standard'), level: 'standard', access: 'ask' };
-  }
-  const askedLevel = providerAccessLevel(providerId, asked);
-  if (!isLowerAccess(cap.level, askedLevel)) return { ...asked, ceiling: cap.level, ceilingAccess };
-  appLog('core:orchestration', 'info', 'Lowered a helper\'s launch access to its orchestrator\'s ceiling', {
-    meta: { agentId, orchestratorId: helper.parentAgentId, asked: askedLevel, level: cap.level },
-  });
-  return { freeAgentMode: cap.freeAgentMode, permissionMode: cap.permissionMode, ceiling: cap.level, ceilingAccess };
-}
-
-/** The agent is up: tell windows, and the app event bus (#2950). */
-function announceAwake(agentId: string): void {
-  noteAgentAwake(agentId);
-  // Awake: an earlier sleep's reason no longer says why it isn't running (#5506).
-  forgetLastSleepReason(agentId);
-  broadcastToAllWindows(IPC.AGENT.AGENT_AWOKE, agentId);
-  publishAppEvent({ type: 'agent.awake', agentId });
 }
 
 /** Shown when a wake asks to resume a quarantined session (#3240). */
@@ -299,24 +201,6 @@ async function spawnAgentTracked(start: AgentStart, quickRun?: QuickAgentRun): P
     },
     { classify: () => (facts.noPid ? { error: 'headless_no_pid' } : 'ok') },
   );
-}
-
-/**
- * The Dispatcher starts only while it is on. Every way of starting one comes
- * through here, so a wake from a view, a phone, a tool or an update resume is
- * refused alike.
- */
-function assertDispatcherCanStart({ kind, projectPath }: SpawnAgentParams): void {
-  if (kind !== 'durable' || !isDispatcherPath(projectPath)) return;
-  if (dispatcherEnablement().enabled) return;
-  throw tagError(new Error('The Dispatcher is turned off.'), 'preflight_failed');
-}
-
-/** The launch plan's Chat / CLI preference for a start on this CLI (#5462). */
-function runtimePreference(providerId: string, agentOverride: AgentRuntimeMode | undefined): ResolvedRuntimeMode {
-  // With no CLI named yet, the plan would take the app default's saved mode and driver.
-  if (!providerId) return { mode: isChatEnabled() ? agentOverride ?? 'chat' : 'terminal' };
-  return resolveLaunchRuntimePreference(providerId, agentOverride);
 }
 
 async function spawnAgentInner(start: AgentStart, facts: SpawnFacts, quickRun?: QuickAgentRun): Promise<void> {
@@ -1116,354 +1000,6 @@ async function spawnAgentInner(start: AgentStart, facts: SpawnFacts, quickRun?: 
   }
 }
 
-/**
- * A managed agent starting in the terminal: its MCP servers whose variables
- * aren't set in the environment the CLI gets (the shell's plus Clubhouse's)
- * won't start. Say which by name in the terminal's setup notice, and keep them
- * for Details (D95). Never fails the start.
- */
-async function noteTerminalMcpProblems(projectPath: string, agentId: string, config: DurableAgentConfig, spawnEnv: Record<string, string>, commandPrefix?: string): Promise<void> {
-  try {
-    // A command prefix (such as `source .env`) runs before the CLI and can set them: nothing to say then.
-    if (commandPrefix) { (await import('./managed-agents')).recordMcpStartProblems(agentId, []); return; }
-    const { resolveProjectMcpServers } = await import('./agent-mcp-servers');
-    const { missingEnvNotice, missingMcpEnv } = await import('../../shared/mcp-start-problems');
-    const { getShellEnvironment } = await import('../util/shell');
-    const problems = missingMcpEnv(await resolveProjectMcpServers(projectPath, config), { ...getShellEnvironment(), ...spawnEnv });
-    (await import('./managed-agents')).recordMcpStartProblems(agentId, problems);
-    for (const problem of problems) broadcastToAllWindows(IPC.AGENT.AGENT_MATERIALIZATION_FAILED, agentId, missingEnvNotice(problem));
-  } catch (err) {
-    // telemetry-exempt: a hint only; the CLI reports the server's own failure
-    logFailure('core:agent', 'Could not check managed MCP server variables', err, { agentId });
-  }
-}
-
-/**
- * Antigravity runs whichever server already holds a name, so a `clubhouse`
- * server in the project's list or the person's global config refuses the
- * start before anything is written (#3793).
- */
-async function refuseAntigravityMcpCollisions(
-  projectPath: string,
-  durableConfig: DurableAgentConfig | null | undefined,
-  quickManaged: QuickManagedLaunch | null,
-): Promise<void> {
-  const { resolveProjectMcpServers } = await import('./agent-mcp-servers');
-  const projectServers = quickManaged ? quickManaged.servers : await resolveProjectMcpServers(projectPath, durableConfig ?? undefined);
-  const check = await checkClubhouseCollisions({ projectServers });
-  if (check.ok === false) throw new AntigravityMcpConfigError(check.code, check.reason);
-}
-
-/**
- * An Antigravity terminal counts as having the Clubhouse MCP only once the
- * bridge authenticated with this launch's nonce (#3793). If it doesn't in
- * time, the run is stopped with the reason; a newer run (new nonce) is left alone.
- */
-async function enforceAntigravityBridgeIdentity(agentId: string, nonce: string, launchedAt: number): Promise<void> {
-  const result = await awaitAuthenticatedBridge({ agentId, expectedNonce: nonce, launchedAt, deadlineMs: ANTIGRAVITY_BRIDGE_AUTH_DEADLINE_MS }, {
-    getAgentNonce: (id) => agentRegistry.get(id)?.nonce,
-    getCurrentAgentConnection,
-    onAgentMcpConnected,
-    onAuthChange: (listener) => agentRegistry.onAuthChange(listener),
-  });
-  if (result.ok === true || result.reason === 'nonce_changed' || agentRegistry.get(agentId)?.nonce !== nonce) return;
-  appLog('core:mcp', 'warn', 'Antigravity bridge did not authenticate; stopping the run', { meta: { agentId, reason: result.reason } });
-  broadcastToAllWindows(IPC.AGENT.AGENT_MATERIALIZATION_FAILED, agentId, FENCE_REASONS[result.reason]);
-  ptyManager.kill(agentId);
-}
-
-/** The command as the project's launch wrapper runs it, or unchanged when none is configured or it isn't valid. */
-function wrapLaunch(
-  wrapperConfig: LaunchWrapperConfig | undefined,
-  provider: OrchestratorProvider,
-  agentId: string,
-  binary: string,
-  args: string[],
-  mcpIds: string[],
-  mcpConfigs?: Record<string, Record<string, string>>,
-): { binary: string; args: string[]; env?: Record<string, string>; applied: boolean } {
-  if (!wrapperConfig) return { binary, args, applied: false };
-  const problem = wrapperProblem(wrapperConfig, provider.id);
-  if (problem !== undefined) {
-    appLog('core:agent', 'warn', `Skipping wrapper: ${problem}`, { meta: { agentId } });
-    return { binary, args, applied: false };
-  }
-  const wrapped = applyLaunchWrapper(wrapperConfig, provider.id, args, mcpIds, mcpConfigs);
-  return { binary: wrapped.binary, args: wrapped.args, env: wrapperConfig.env, applied: true };
-}
-
-/** The launch flags that hand a CLI its MCP servers, for one that takes them that way. With `strict`, a server that can't be passed refuses the start. */
-function mcpLaunchArgs(
-  provider: OrchestratorProvider, agentId: string, mcpPort: number, servers: QuickManagedLaunch['servers'] | undefined, strict = false,
-): string[] {
-  const all = {
-    ...servers,
-    // The bridge is last so a configured server of the same name can't shadow it.
-    ...(mcpPort > 0 ? { clubhouse: buildClubhouseMcpDef(mcpPort, agentId) } : {}),
-  };
-  if (!provider.buildMcpArgs || Object.keys(all).length === 0) return [];
-  return provider.buildMcpArgs(all, (message) => {
-    if (strict) throw new MobileControlError('managed_mcp_unavailable');
-    broadcastToAllWindows(IPC.AGENT.AGENT_MATERIALIZATION_FAILED, agentId, message);
-  });
-}
-
-/** `base` with what hooks and the MCP bridge read. The nonce goes only here, never into the worktree's config files (#2222). */
-function agentSpawnEnv(base: Record<string, string>, agentId: string, nonce: string, mcpPort: number): Record<string, string> {
-  const env: Record<string, string> = {
-    ...base,
-    CLUBHOUSE_AGENT_ID: agentId,
-    CLUBHOUSE_HOOK_NONCE: nonce,
-    ...hookPortEnv(),
-    ...(mcpPort > 0 ? { CLUBHOUSE_MCP_PORT: String(mcpPort) } : {}),
-  };
-  // No bridge here: never point the agent at a port from its base env (#2620).
-  if (mcpPort <= 0) delete env.CLUBHOUSE_MCP_PORT;
-  return env;
-}
-
-async function spawnPtyAgent(
-  params: SpawnAgentParams,
-  provider: OrchestratorProvider,
-  allowedTools: string[] | undefined,
-  commandPrefix?: string,
-  wrapperConfig?: LaunchWrapperConfig,
-  mcpIds?: string[],
-  mcpConfigs?: Record<string, Record<string, string>>,
-  facts: SpawnFacts = {},
-  quickManaged: QuickManagedLaunch | null = null,
-  observeCreated?: (identity: string) => void,
-  recoveryAttempt?: string,
-): Promise<void> {
-  const recoveryRegistration = agentRegistry.get(params.agentId);
-  const reportRecovery = (state: import('../../shared/provider-recovery').ProviderRecovery['state']) => {
-    if (recoveryAttempt && agentRegistry.get(params.agentId) === recoveryRegistration) noteProviderRecovery(params.agentId, recoveryAttempt, state);
-  };
-  const nonce = randomUUID();
-  agentRegistry.setNonce(params.agentId, nonce);
-
-  // Snapshot hooks config before writing so we can restore on exit
-  const hookConfigPath = configPipeline.getHooksConfigPath(provider, params.cwd);
-  // Hooks that go in as launch flags (Codex) leave no file to restore, and a
-  // snapshot would put back the old entries writeHooksConfig strips.
-  if (hookConfigPath && !(isHookCapable(provider) && provider.buildHookArgs)) {
-    await configPipeline.snapshotFile(params.agentId, hookConfigPath);
-  }
-
-  // Snapshot MCP config before injection so we can restore on exit.
-  // The Clubhouse MCP always runs, so every agent gets the bridge.
-  const mcpJsonPath = path.join(params.cwd, provider.conventions.mcpConfigFile || '.mcp.json');
-  // Reused below to resolve the project's MCP servers with agent-scoped
-  // wildcards applied — fetch it once.
-  let durableConfig: Awaited<ReturnType<typeof getDurableConfig>> | undefined;
-  if (params.kind === 'durable') {
-    try {
-      durableConfig = await getDurableConfig(params.projectPath, params.agentId, { forLaunch: true });
-    } catch (err) {
-      throw unverifiedPolicyError(params.agentId, 'Could not verify saved execution settings during terminal preparation', err);
-    }
-  }
-  // A TOML CLI (Codex) takes the bridge only as launch flags (buildMcpArgs),
-  // as in chat. Writing it into .codex/config.toml too only made a folder
-  // Codex asks the user to trust (#1728).
-  const injectMcpFile = provider.conventions.settingsFormat !== 'toml';
-  if (providerDescriptor(provider.id)?.managedMcpMergeModel === 'shared_user_file') {
-    await refuseAntigravityMcpCollisions(params.projectPath, durableConfig, quickManaged).catch(async (err) => {
-      // Release the hooks snapshot taken above without a cleanup write: nothing was written yet.
-      if (hookConfigPath) await configPipeline.preserveUnchangedSnapshot(hookConfigPath);
-      await configPipeline.restoreForAgent(params.agentId);
-      throw err;
-    });
-  }
-  if (injectMcpFile) {
-    await configPipeline.snapshotFile(params.agentId, mcpJsonPath);
-  }
-
-  // Resolve the free-agent permission mode (auto vs skip-all) from settings,
-  // but honour an explicit override (e.g. from session resume)
-  const permissionMode = params.permissionMode ?? freeAgentSettings.getPermissionMode(params.projectPath);
-
-  // Run hook server setup, MCP bridge setup, and command building in parallel.
-  let mcpPort = 0;
-  // Whether this run was given the Clubhouse MCP: a CLI that was, and never
-  // connected before exiting with an error, never started (#4619).
-  let bridgeOffered = false;
-  let hookArgs: string[] = [];
-  const [, , spawnCmd] = await tel.step('clubhouse.agent.prepare_pty', () => Promise.all([
-    waitHookServerReady().then((port) => tel.step('clubhouse.hooks.configure', async () => {
-      // Inject Clubhouse hooks only when the provider supports them AND the
-      // user has opted this orchestrator into the hook server (app-level).
-      // Default: on for Claude Code, off for every other orchestrator.
-      facts.hooksEnabled = false;
-      // An unmanaged agent with Clubhouse features off (#2893) is a plain CLI: no Clubhouse hooks.
-      if (durableConfig?.clubhouseFeatures !== false && isHookCapable(provider) && orchestratorSettings.isHookServerEnabled(provider.id)) {
-        facts.hooksEnabled = true;
-        const hookUrl = `http://127.0.0.1:${port}/hook`;
-        await provider.writeHooksConfig(params.cwd, hookUrl);
-        hookArgs = provider.buildHookArgs?.(hookUrl) ?? [];
-      }
-    })),
-    waitMcpBridgeReady().then((port) => tel.step('clubhouse.mcp.inject', async () => {
-      mcpPort = port;
-      if (injectMcpFile) await injectClubhouseMcp(params.cwd, params.agentId, port, provider.conventions);
-      bridgeOffered = port > 0;
-    })).catch((err) => {
-      // Antigravity refused its config (#3793): launching would run an unintended MCP setup.
-      if (err instanceof AntigravityMcpConfigError) throw err;
-      // A helper without the bridge couldn't report to its parent, so it doesn't start (#2610).
-      if (durableConfig?.parentAgentId) throw helperMcpError(err);
-      logFailure('core:mcp', 'MCP bridge injection skipped', err, { agentId: params.agentId });
-    }),
-    tel.step('clubhouse.provider.build_command', () => provider.buildSpawnCommand({
-      ...pickFields(params, ['agentId', 'cwd', 'model', 'contextWindow', 'effort', 'mission', 'systemPrompt', 'freeAgentMode',
-        'access', 'sandbox', 'approvalPolicy', 'resume', 'sessionId', 'agentFile']),
-      allowedTools,
-      permissionMode,
-      agentSource: params.agentSource ? expandHome(params.agentSource) : undefined,
-      // A quick agent someone follows (a phone start, an action below Auto) runs as a session it can ask in, not one-shot.
-      interactive: params.kind === 'durable' || !!params.interactive,
-      ...(isDispatcherPath(params.projectPath) && { noDesktopControl: true }),
-      ...(params.nativeSubagentsOff && { noNativeSubagents: true }),
-    })),
-  ]));
-
-  // Inject MCP args for providers that need CLI-based MCP config (e.g. Copilot CLI)
-  let { binary, args } = spawnCmd;
-  const { env } = spawnCmd;
-  // Every agent gets the bridge (the Clubhouse MCP always runs) and its MCP
-  // servers: the project's, a managed agent's setup (#2896), or a quick agent's
-  // template servers in place of the project's (D25).
-  const strictManagedMcp = !!(durableConfig?.providerTransition || (params.strictManagedDelivery && durableConfig?.managed));
-  if (strictManagedMcp && mcpPort <= 0) throw new MobileControlError('managed_mcp_unavailable');
-  if (provider.buildMcpArgs) {
-    const { resolveProjectMcpServers } = await import('./agent-mcp-servers');
-
-    // Codex and Copilot read MCP only from their own user-level config, so the
-    // project MCP file materialised into the worktree never reaches them.
-    // Launch flags are the only path — hand over the project's servers here
-    // alongside the Clubhouse bridge.
-    const projectServers = quickManaged
-      ? quickManaged.servers
-      : await resolveProjectMcpServers(params.projectPath, durableConfig ?? undefined, (message) => {
-        broadcastToAllWindows(IPC.AGENT.AGENT_MATERIALIZATION_FAILED, params.agentId, message);
-      });
-    args = [...args, ...mcpLaunchArgs(provider, params.agentId, mcpPort, projectServers, strictManagedMcp)];
-  }
-  if (hookArgs.length > 0) args = [...args, ...hookArgs];
-  // trailingArgs (e.g. Codex's bare mission prompt) must come after any
-  // dynamically-injected flags above, not before — see SpawnCommandResult.
-  if (spawnCmd.trailingArgs && spawnCmd.trailingArgs.length > 0) {
-    args = [...args, ...spawnCmd.trailingArgs];
-  }
-
-  const wrapped = wrapLaunch(wrapperConfig, provider, params.agentId, binary, args, mcpIds || [], mcpConfigs);
-  ({ binary, args } = wrapped);
-  facts.wrapperApplied = wrapped.applied;
-
-  appLog('core:agent', 'info', `Spawning ${params.kind} agent`, {
-    meta: {
-      agentId: params.agentId,
-      orchestrator: provider.id,
-      binary,
-      args: redactSpawnArgs(args),
-      cwd: params.cwd,
-      model: params.model,
-      hookConfigPath: hookConfigPath || 'none',
-      allowedTools: allowedTools?.join(',') || 'none',
-      hasCommandPrefix: !!commandPrefix,
-    },
-  });
-
-  // A terminal has no chat to carry the notice; the desktop shows it as other runtime notices.
-  if (params.contextWindowNotice) broadcastToAllWindows(IPC.CHAT.RUNTIME_NOTICE, params.agentId, params.contextWindowNotice);
-  // Notices a chat start would have written into its session, such as a blocked resume (#3240).
-  for (const notice of takeNextStartNotices(params.agentId)) broadcastToAllWindows(IPC.CHAT.RUNTIME_NOTICE, params.agentId, notice);
-
-  const spawnEnv = agentSpawnEnv({ ...env, ...wrapped.env }, params.agentId, nonce, mcpPort);
-
-  // A managed agent's MCP server whose variables aren't set won't start: say which, by name (D95).
-  if (params.kind === 'durable' && durableConfig?.managed) await noteTerminalMcpProblems(params.projectPath, params.agentId, durableConfig, spawnEnv, commandPrefix);
-
-  noteSpawnKind(params.agentId, params.kind);
-  const spawnedAt = Date.now();
-  let createdIdentity: string | undefined;
-  // This run's CLI reached Clubhouse (its MCP handshake with this run's nonce).
-  let connected = false;
-  const stopWatchingConnect = params.kind === 'durable' && bridgeOffered
-    ? onAgentMcpConnected((id) => { if (id === params.agentId && agentRegistry.get(id)?.nonce === nonce) connected = true; })
-    : undefined;
-  const spawnArgs: Parameters<typeof ptyManager.spawn> = [params.agentId, params.cwd, binary, args, spawnEnv, (exitAgentId, exitCode, buffer, killed, replaced) => outsideRemoteManagementCall(() => {
-    stopWatchingConnect?.();
-    reportRecovery('terminal_closed');
-    // Replaced by a second start (#4354): the registration, bindings, config
-    // files, kill request and sleep state under this id are that start's now.
-    // Only this run's session id is still this run's to save.
-    if (!replaced) {
-      configPipeline.restoreForAgent(exitAgentId);
-      if (params.kind !== 'durable') bindingManager.unbindAgent(exitAgentId);
-      untrackAgent(exitAgentId);
-    }
-    // A terminal agent's run ended: a non-zero exit nobody asked for is an error (#2098).
-    recordBreadcrumb(exitCode !== 0 && killed !== true ? 'error' : 'event', exitCode !== 0 && killed !== true ? 'pty.exit_error' : 'pty.exit', exitCode);
-
-    const kill = replaced ? undefined : takeKillRequest(exitAgentId);
-    if (params.kind === 'durable') {
-      // A kill nobody asked for through killAgent is Clubhouse's own (quitting): no reason to show.
-      // A CLI that quit before it ever started is a failed start, not a sleep (#4619).
-      const startFailure = kill ? undefined : terminalStartFailure({ provider: provider.id, exitCode, killed: killed === true, connected, bridgeOffered, buffer });
-      if (startFailure) {
-        appLog('core:agent', 'warn', 'The CLI exited before it started', { meta: { agentId: exitAgentId, exitCode, startFailure, runMs: Date.now() - spawnedAt } });
-      }
-      if (!replaced && (kill || !killed)) trackSessionCapture(exitAgentId, recordSleep(params.projectPath, exitAgentId, sleepInfoForExit(kill, exitCode, undefined, startFailure)));
-      const capture = captureSession(params, provider, exitAgentId, {
-        exitCode, buffer, killed: killed === true, runMs: Date.now() - spawnedAt, assignedId: spawnCmd.sessionId,
-      });
-      if (capture) trackSessionCapture(exitAgentId, capture);
-    }
-  }), commandPrefix];
-  if (params.beforeCreate || params.beforeInput || params.onRuntimeCreated) spawnArgs.push({
-    beforeCreate: () => { assertRemoteManagementAuthority(); assertLaunchesOpen(); params.beforeCreate?.(); if (params.mission) params.beforeInput?.(); },
-    onCreated: (identity: string) => { createdIdentity = identity; params.onRuntimeCreated?.(identity); },
-  });
-  if (observeCreated) {
-    // Keep the managed lifecycle option absent for a plain quick run: an
-    // observation must not opt it into managed exit/creation behavior.
-    if (spawnArgs.length === 7) spawnArgs.push(undefined);
-    spawnArgs.push(observeCreated);
-  }
-  let federation: ReturnType<typeof prepareFederationInputs> = [];
-  let rollbackAssignment: (() => Promise<void>) | undefined;
-  try {
-    assertLaunchesOpen();
-    assertDispatcherCanStart(params);
-    const inputs = captureFederationInputs();
-    rollbackAssignment = await activateLocalCausalInput(params.agentId, inputs);
-    federation = prepareFederationInputs(params.agentId, inputs);
-    await tel.step('clubhouse.pty.spawn', () => withErrorType('pty_spawn_failed', () => outsideRemoteManagementCall(() => ptyManager.spawn(...spawnArgs))));
-    reportRecovery(ptyManager.isRunning(params.agentId) ? 'terminal_ready' : 'terminal_closed');
-    if (providerDescriptor(provider.id)?.managedMcpMergeModel === 'shared_user_file') {
-      void outsideRemoteManagementCall(() => enforceAntigravityBridgeIdentity(params.agentId, nonce, spawnedAt)).catch((err: unknown) => {
-        // The check itself failed: fail closed, as if the bridge never authenticated,
-        // unless a newer run (new nonce) has replaced this one.
-        logFailure('core:mcp', 'Antigravity bridge identity check failed; stopping the run', err, { agentId: params.agentId }, 'error');
-        if (agentRegistry.get(params.agentId)?.nonce !== nonce) return;
-        broadcastToAllWindows(IPC.AGENT.AGENT_MATERIALIZATION_FAILED, params.agentId, 'Clubhouse could not check this agent\'s Clubhouse MCP connection, so it was stopped.');
-        ptyManager.kill(params.agentId);
-      });
-    }
-    for (const context of federation) context?.accepted('prompt');
-  } catch (err) {
-    reportRecovery('terminal_failed');
-    for (const context of federation) context?.refused();
-    // No process, so no exit will stop the watch.
-    if (!createdIdentity && !ptyManager.isRunning(params.agentId)) stopWatchingConnect?.();
-    if (!createdIdentity) await rollbackAssignment?.();
-    // Refused before a process existed (the Dispatcher turned off, #3110): no exit will restore the files injected above.
-    if (!createdIdentity && !isAgentRunning(params.agentId)) void configPipeline.restoreForAgent(params.agentId);
-    throw err;
-  }
-}
-
 export async function checkAvailability(
   projectPath?: string,
   orchestrator?: OrchestratorId
@@ -1474,11 +1010,6 @@ export async function checkAvailability(
     return { available: false, error: `Unknown orchestrator: ${id}` };
   }
   return provider.checkAvailability();
-}
-
-/** Shared by actual launch and an explicit handshake check. */
-export async function resolveCommandPrefix(projectPath: string): Promise<string | undefined> {
-  return (await readProjectAgentDefaults(projectPath))?.commandPrefix || undefined;
 }
 
 export function getAvailableOrchestrators() {

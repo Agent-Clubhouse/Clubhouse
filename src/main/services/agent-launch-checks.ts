@@ -1,0 +1,124 @@
+/** What a start checks or prepares whichever runtime it ends in: the Dispatcher's switch, saved settings that can't be trusted, the Clubhouse MCP bridge, and a helper's access ceiling. */
+import type { AccessLevel } from '../../shared/agent-access';
+import type { AgentRuntimeMode } from '../../shared/chat';
+import { IPC } from '../../shared/ipc-channels';
+import {
+  type AgentAccessLevel, type AgentLaunchAccess, effectiveHelperRequestedAccess, type HelperLaunch, isLowerAccess, launchAccessFor,
+  providerAccessLevel, rankHelperLaunch,
+} from '../../shared/orchestration-policy';
+import type { DurableAgentConfig } from '../../shared/types';
+import { tagError } from '../telemetry/facade';
+import { broadcastToAllWindows } from '../util/ipc-broadcast';
+import { noteAgentAwake } from './agent-display-state';
+import { forgetLastSleepReason } from './agent-runtime/last-sleep-reason';
+import { resolveLaunchRuntimePreference } from './agent-runtime/launch-runtime-preference';
+import type { SpawnAgentParams } from './agent-spawn-request';
+import { publishAppEvent } from './app-event-bus';
+import { isChatEnabled, type ResolvedRuntimeMode } from './chat-runtime-settings';
+import { waitReady as waitMcpBridgeReady } from './clubhouse-mcp/bridge-server';
+import { isDispatcherPath } from './dispatcher/dispatcher-paths';
+import { dispatcherEnablement } from './dispatcher/dispatcher-settings';
+import { findParent } from './helper-index';
+import { logFailure } from './log-failure';
+import { appLog } from './log-service';
+import { ensureMcpBridge } from './mcp-bridge-starter';
+import { resolveHelperLaunchSettings } from './orchestration-policy';
+
+export const UNVERIFIED_POLICY = 'Cannot verify the saved execution policy. Open this agent’s Settings and choose Restore saved backup, or repair .clubhouse/agents.json before starting it.';
+
+/** Logs why the saved execution settings couldn't be trusted, and returns the refusal to throw. */
+export function unverifiedPolicyError(agentId: string, what: string, err: unknown): Error {
+  logFailure('core:agent', what, err, { agentId }, 'error');
+  return tagError(new Error(UNVERIFIED_POLICY), 'preflight_failed');
+}
+
+/** Why a helper didn't start: without the bridge it couldn't report to its parent (#2610). */
+export function helperMcpError(err: unknown): Error {
+  const detail = err instanceof Error ? err.message : String(err);
+  return tagError(new Error(`This helper needs Clubhouse MCP to report to its orchestrator, and it couldn't be set up: ${detail}`), 'preflight_failed');
+}
+
+/**
+ * The bridge always runs; this retries one that failed to start at app start.
+ * A helper can't start without it (#2610).
+ */
+export async function prepareMcpBridge(config: DurableAgentConfig | null | undefined): Promise<void> {
+  ensureMcpBridge();
+  if (!config?.parentAgentId) return;
+  await waitMcpBridgeReady().catch((err: unknown) => { throw helperMcpError(err); });
+}
+
+/**
+ * The launch access a helper may start with: `asked` (what the caller passed,
+ * or the project's free-agent setting filled in for it), lowered to its
+ * orchestrator's ceiling and the access start_helper asked for, ranked for
+ * the CLI it really runs. Only ever lowers: a caller asking for less keeps it.
+ *
+ * Every wake goes through here, not only wake_helper: the sidebar, the
+ * sleeping-agent view, the Helpers card, review, the plugin API and resume
+ * pass no permission mode, so without this a helper started at Auto would
+ * come back at the project's setting (possibly skip-all).
+ *
+ * The ceiling is the orchestrator's live level, read from the orchestrator's
+ * own project, which may not be the helper's (#2513). An orchestrator that
+ * isn't running (or can't be found or read) counts as standard, so a helper the user wakes
+ * while its orchestrator sleeps starts at standard. That is deliberate. A
+ * user can raise a chat helper afterwards from the chat level menu
+ * (setUserLaunchAccess); a terminal (PTY) helper has no such path and stays
+ * at its cap until it is restarted.
+ */
+export async function capHelperLaunch(
+  projectPath: string,
+  agentId: string,
+  helper: DurableAgentConfig & { parentAgentId: string },
+  providerId: string,
+  asked: AgentLaunchAccess,
+): Promise<AgentLaunchAccess & { ceiling: AgentAccessLevel; ceilingAccess: AccessLevel }> {
+  let cap: Pick<HelperLaunch, 'freeAgentMode' | 'permissionMode' | 'level' | 'access'>;
+  let ceilingAccess: AccessLevel = 'ask';
+  try {
+    const parent = await findParent(projectPath, helper);
+    if (!parent) throw new Error('Orchestrator not found');
+    const resolved = await resolveHelperLaunchSettings(parent.projectPath, helper.parentAgentId, { helperProvider: providerId });
+    cap = rankHelperLaunch(resolved, effectiveHelperRequestedAccess(helper), providerId);
+    // The five-level ceiling (#3000): the orchestrator's live level, lowered to the helper's effective access ceiling (#5260).
+    ceilingAccess = cap.access;
+  } catch (err) {
+    // telemetry-exempt: fails safe to standard and is logged; the spawn goes on.
+    logFailure('core:orchestration', 'Could not resolve a helper\'s ceiling; starting it at standard', err, { agentId, orchestratorId: helper.parentAgentId });
+    cap = { ...launchAccessFor('standard'), level: 'standard', access: 'ask' };
+  }
+  const askedLevel = providerAccessLevel(providerId, asked);
+  if (!isLowerAccess(cap.level, askedLevel)) return { ...asked, ceiling: cap.level, ceilingAccess };
+  appLog('core:orchestration', 'info', 'Lowered a helper\'s launch access to its orchestrator\'s ceiling', {
+    meta: { agentId, orchestratorId: helper.parentAgentId, asked: askedLevel, level: cap.level },
+  });
+  return { freeAgentMode: cap.freeAgentMode, permissionMode: cap.permissionMode, ceiling: cap.level, ceilingAccess };
+}
+
+/** The agent is up: tell windows, and the app event bus (#2950). */
+export function announceAwake(agentId: string): void {
+  noteAgentAwake(agentId);
+  // Awake: an earlier sleep's reason no longer says why it isn't running (#5506).
+  forgetLastSleepReason(agentId);
+  broadcastToAllWindows(IPC.AGENT.AGENT_AWOKE, agentId);
+  publishAppEvent({ type: 'agent.awake', agentId });
+}
+
+/**
+ * The Dispatcher starts only while it is on. Every way of starting one comes
+ * through here, so a wake from a view, a phone, a tool or an update resume is
+ * refused alike.
+ */
+export function assertDispatcherCanStart({ kind, projectPath }: SpawnAgentParams): void {
+  if (kind !== 'durable' || !isDispatcherPath(projectPath)) return;
+  if (dispatcherEnablement().enabled) return;
+  throw tagError(new Error('The Dispatcher is turned off.'), 'preflight_failed');
+}
+
+/** The launch plan's Chat / CLI preference for a start on this CLI (#5462). */
+export function runtimePreference(providerId: string, agentOverride: AgentRuntimeMode | undefined): ResolvedRuntimeMode {
+  // With no CLI named yet, the plan would take the app default's saved mode and driver.
+  if (!providerId) return { mode: isChatEnabled() ? agentOverride ?? 'chat' : 'terminal' };
+  return resolveLaunchRuntimePreference(providerId, agentOverride);
+}

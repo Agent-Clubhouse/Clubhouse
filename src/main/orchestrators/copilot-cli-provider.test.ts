@@ -487,7 +487,7 @@ describe('CopilotCliProvider', () => {
     });
 
     it('does not perform tilde expansion (caller is responsible for path normalization)', () => {
-      // Tilde expansion lives in agent-system.ts; the provider must pass through
+      // Tilde expansion lives in agent-launch-command.ts; the provider must pass through
       // its input verbatim so the test layer can detect missing expansion upstream.
       expect(provider.buildAgentFileArgs({ agentSource: '~/.copilot/agents' }))
         .toEqual(['--source', '~/.copilot/agents']);

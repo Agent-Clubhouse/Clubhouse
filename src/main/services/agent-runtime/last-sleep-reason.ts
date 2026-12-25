@@ -3,7 +3,7 @@ import type { AgentSleepInfo } from '../../../shared/types';
 /**
  * Why each agent last went to sleep in this app session, in memory only: set
  * where the reason is recorded (sleep-reason.ts), cleared when it wakes
- * (agent-system.ts), and read by Actions to tell
+ * (agent-launch-checks.ts), and read by Actions to tell
  * an automatic idle sleep from a Stop, a crash or an exit (#5506). No imports
  * with side effects, so any module can read it.
  */
