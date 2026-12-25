@@ -1,4 +1,5 @@
 import { removeTestTempDirSync } from '../../../test/temp-dir';
+import { createHash } from 'crypto';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -19,23 +20,51 @@ beforeEach(async () => {
 });
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllEnvs(); removeTestTempDirSync(fixture); });
 const create = (roots = [short]) => createHandoffQuarantine(staging, { roots, windows: true });
+const noVerify = async () => undefined;
+const createNoAcl = (roots = [short]) => {
+  vi.spyOn(windowsQuarantine, 'verifyWindowsQuarantineRoot').mockResolvedValue(undefined);
+  return createHandoffQuarantine(staging, { roots, windows: true, verify: noVerify, inspect: async () => true, retryDelay: 1 });
+};
+const unlinkDirLink = (linkPath: string) => {
+  if (process.platform === 'win32') fs.rmdirSync(linkPath);
+  else fs.unlinkSync(linkPath);
+};
 const old = (directory: string) => {
   const date = new Date(Date.now() - HANDOFF_QUARANTINE_MAX_AGE - 10_000);
   fs.utimesSync(directory, date, date);
 };
 
 it('keeps short staging local and relocates Windows directories exceeding the init limit', async () => {
+  expect(HANDOFF_QUARANTINE_MAX_AGE).toBe(86_400_000);
   expect(handoffQuarantineFits(staging, false)).toBe(true);
+  expect(handoffQuarantineFits('x'.repeat(253), true)).toBe(true);
   expect(handoffQuarantineFits('x'.repeat(254), true)).toBe(false);
+  expect(handoffQuarantineFits('x'.repeat(254))).toBe(process.platform !== 'win32');
+  const localStale = path.join(fixture, `q-${'2'.repeat(32)}`);
+  fs.mkdirSync(localStale, { mode: 0o700 });
+  old(localStale);
   const local = await createHandoffQuarantine(fixture, { roots: [short], windows: true });
   expect(path.dirname(local.directory)).toBe(fixture);
+  // Creating a local quarantine must not sweep sibling directories in staging.
+  expect(fs.existsSync(localStale)).toBe(true);
   await local.cleanup();
+
   const external = await create();
   expect(path.dirname(external.directory)).toBe(short);
   expect(path.basename(external.directory)).toMatch(/^q-[a-f0-9]{32}$/);
   expect(handoffQuarantineFits(external.directory, true)).toBe(true);
   await external.cleanup();
   expect(fs.existsSync(external.directory)).toBe(false);
+
+  // Creating an external quarantine sweeps stale siblings under that root (isolate Windows ACL so win32 does not reject a pre-created root or spawn extra PowerShell).
+  const sweepRoot = path.join(fixture, 'sweep-root');
+  fs.mkdirSync(sweepRoot, { mode: 0o700 });
+  const rootStale = path.join(sweepRoot, `q-${'3'.repeat(32)}`);
+  fs.mkdirSync(rootStale, { mode: 0o700 });
+  old(rootStale);
+  const externalWithSweep = await createNoAcl([sweepRoot]);
+  expect(fs.existsSync(rootStale)).toBe(false);
+  await externalWithSweep.cleanup();
 });
 
 it('selects the shortest usable canonical root regardless of candidate order', async () => {
@@ -48,10 +77,17 @@ it('selects the shortest usable canonical root regardless of candidate order', a
 
 it('uses only profile-local LOCALAPPDATA on Windows, ignoring shared or custom temp', () => {
   expect(windowsHandoffQuarantineRoots('C:\\Users\\me\\AppData\\Local', 'C:\\Users\\me')).toEqual(['C:\\Users\\me\\AppData\\Local\\ch-q']);
-  for (const candidate of [undefined, 'relative', 'C:\\Temp', 'D:\\Shared', 'C:\\Users\\me-other', 'C:\\Users\\me\\..\\other']) {
+  for (const candidate of [undefined, 'relative', 'C:\\Temp', 'D:\\Shared', 'C:\\Users\\me', 'C:\\Users\\me-other', 'C:\\Users\\me\\..\\other']) {
     expect(windowsHandoffQuarantineRoots(candidate, 'C:\\Users\\me')).toEqual([]);
   }
-  expect(handoffQuarantineRoots().every(path.isAbsolute)).toBe(true);
+  expect(windowsHandoffQuarantineRoots('C:\\Users\\me\\AppData\\Local', 'Users\\me')).toEqual([]);
+  expect(windowsHandoffQuarantineRoots(path.win32.resolve('.', 'sub'), '.')).toEqual([]);
+  const roots = handoffQuarantineRoots();
+  expect(roots.every(path.isAbsolute)).toBe(true);
+  if (process.platform !== 'win32') {
+    const expectedHash = createHash('sha256').update(os.homedir()).digest('hex').slice(0, 12);
+    expect(roots).toEqual([path.join(os.tmpdir(), `ch-q-${expectedHash}`)]);
+  }
 });
 
 it('creates unique private directories and rejects a symlink root', async () => {
@@ -66,9 +102,13 @@ it('creates unique private directories and rejects a symlink root', async () => 
   await first.cleanup(); await second.cleanup();
 });
 
-it.skipIf(process.platform === 'win32')('rejects an app root accessible by other users', async () => {
-  fs.mkdirSync(short, { mode: 0o755 });
-  await expect(create()).rejects.toMatchObject({ code: 'git_failed', message: expect.stringContaining('stderr=path_too_long.') });
+it.skipIf(process.platform === 'win32')('rejects an app root accessible by group or other users', async () => {
+  for (const mode of [0o755, 0o750, 0o705]) {
+    const dir = path.join(fixture, `mode-${mode.toString(8)}`);
+    fs.mkdirSync(dir, { mode });
+    fs.chmodSync(dir, mode);
+    await expect(create([dir])).rejects.toMatchObject({ code: 'git_failed', message: expect.stringContaining('stderr=path_too_long.') });
+  }
 });
 
 it('cleans only the owned directory and refuses a replacement symlink', async () => {
@@ -85,24 +125,31 @@ it('cleans only the owned directory and refuses a replacement symlink', async ()
 it('sweeps stale exact names on restart, preserving fresh/active dirs, links, files and near matches', async () => {
   const active = await create(); old(active.directory);
   const stale = path.join(short, `q-${'a'.repeat(32)}`);
+  const staleAfterInvalid = path.join(short, `q-${'f'.repeat(31)}9`);
   const fresh = path.join(short, `q-${'b'.repeat(32)}`);
-  const names = ['quarantine-old', `q-${'a'.repeat(31)}`, `q-${'D'.repeat(32)}`, `q-${'c'.repeat(32)}-backup`, `prefix-q-${'d'.repeat(32)}`];
+  const names = ['quarantine-old', `q-${'a'.repeat(31)}`, `q-${'D'.repeat(32)}`, `q-${'g'.repeat(32)}`, `q-${'c'.repeat(32)}-backup`, `prefix-q-${'d'.repeat(32)}`];
   if (process.platform !== 'win32') names.push(`q-${'9'.repeat(32)}\n`);
-  for (const directory of [stale, fresh, ...names.map((name) => path.join(short, name))]) fs.mkdirSync(directory, { mode: 0o700 });
-  old(stale);
+  for (const directory of [stale, staleAfterInvalid, fresh, ...names.map((name) => path.join(short, name))]) fs.mkdirSync(directory, { mode: 0o700 });
+  old(stale); old(staleAfterInvalid);
   for (const name of names) old(path.join(short, name));
   const outside = path.join(fixture, 'outside'); fs.mkdirSync(outside); old(outside);
   const link = path.join(short, `q-${'e'.repeat(32)}`);
   fs.symlinkSync(outside, link, process.platform === 'win32' ? 'junction' : 'dir');
-  const file = path.join(short, `q-${'f'.repeat(32)}`); fs.writeFileSync(file, 'keep'); old(file);
-  await sweepHandoffQuarantines({ roots: [short] });
+  const file = path.join(short, `q-${'f'.repeat(31)}0`); fs.writeFileSync(file, 'keep'); old(file);
+  await sweepHandoffQuarantines({ roots: [path.join(fixture, 'missing-root'), short] });
   expect(fs.existsSync(stale)).toBe(false);
+  expect(fs.existsSync(staleAfterInvalid)).toBe(false);
   for (const directory of [active.directory, fresh, link, outside, file, ...names.map((name) => path.join(short, name))]) expect(fs.existsSync(directory)).toBe(true);
   await active.cleanup();
   // Simulate a crashed process: a stale directory is discovered without an in-memory handle.
   old(fresh);
   await sweepHandoffQuarantines({ roots: [short] });
   expect(fs.existsSync(fresh)).toBe(false);
+  // Default roots option runs cleanly without throwing (avoid real %LOCALAPPDATA% / PowerShell on win32).
+  if (process.platform === 'win32') {
+    vi.stubEnv('LOCALAPPDATA', path.join(os.homedir(), 'ch-nonexistent-quarantine-test'));
+  }
+  await expect(sweepHandoffQuarantines()).resolves.toBeUndefined();
 });
 
 it('cleans partial contents before Git has initialized', async () => {
@@ -411,4 +458,458 @@ it.each([
   fs.utimesSync(entry, modified / 1000, modified / 1000);
   await sweepHandoffQuarantines({ roots: [short], now: modified + HANDOFF_QUARANTINE_MAX_AGE + offset });
   expect(fs.existsSync(entry)).toBe(!removed);
+});
+
+it('recursively cleans nested subdirectories (including 0o755) while unlinking directory symlinks without following them', async () => {
+  const owned = await createNoAcl();
+  const sub = path.join(owned.directory, 'sub');
+  const deep = path.join(sub, 'deep');
+  fs.mkdirSync(deep, { recursive: true, mode: 0o755 });
+  if (process.platform !== 'win32') {
+    fs.chmodSync(sub, 0o755);
+    fs.chmodSync(deep, 0o755);
+  }
+  fs.writeFileSync(path.join(deep, 'file.txt'), 'nested');
+
+  const outside = path.join(fixture, 'outside-target');
+  fs.mkdirSync(outside, { mode: 0o700 });
+  fs.writeFileSync(path.join(outside, 'keep'), 'keep');
+  fs.symlinkSync(outside, path.join(owned.directory, 'ext-link'), process.platform === 'win32' ? 'junction' : 'dir');
+
+  await owned.cleanup();
+  expect(fs.existsSync(owned.directory)).toBe(false);
+  expect(fs.readFileSync(path.join(outside, 'keep'), 'utf8')).toBe('keep');
+});
+
+it.skipIf(process.platform === 'win32')('rejects assertCurrent and cleanup if quarantine permissions are broadened after creation', async () => {
+  const owned = await create();
+  fs.writeFileSync(path.join(owned.directory, 'keep'), 'keep');
+  try {
+    fs.chmodSync(owned.directory, 0o755);
+    await expect(owned.assertCurrent()).rejects.toThrow('Unsafe handoff quarantine directory.');
+    await expect(owned.cleanup()).rejects.toThrow('Unsafe handoff quarantine directory.');
+    expect(fs.readFileSync(path.join(owned.directory, 'keep'), 'utf8')).toBe('keep');
+  } finally {
+    fs.chmodSync(owned.directory, 0o700);
+  }
+});
+
+it('detects root ancestor symlink swaps via realpath in assertCurrent, prepareRoot, and cleanup', async () => {
+  const parent = path.join(fixture, 'anc-parent');
+  const movedParent = path.join(fixture, 'anc-parent-moved');
+  const root = path.join(parent, 'short');
+  fs.mkdirSync(parent, { mode: 0o700 });
+  const restoreParent = () => {
+    if (fs.existsSync(movedParent)) {
+      if (fs.existsSync(parent) && fs.lstatSync(parent).isSymbolicLink()) unlinkDirLink(parent);
+      if (!fs.existsSync(parent)) fs.renameSync(movedParent, parent);
+    }
+  };
+
+  try {
+    // 1. Ancestor swap after allocation caught by assertCurrent (same root dev/ino, changed realpath).
+    const owned = await createNoAcl([root]);
+    fs.writeFileSync(path.join(owned.directory, 'keep'), 'keep');
+    fs.renameSync(parent, movedParent);
+    fs.symlinkSync(movedParent, parent, process.platform === 'win32' ? 'junction' : 'dir');
+    await expect(owned.assertCurrent()).rejects.toThrow('Handoff quarantine root changed.');
+    restoreParent();
+
+    // 2. Ancestor swap mid-cleanup caught by removeTree's guard() -> assertRoot().
+    const readdir = fs.promises.readdir;
+    let swapped = false;
+    const readdirSpy = vi.spyOn(fs.promises, 'readdir').mockImplementation(async (...args: Parameters<typeof readdir>) => {
+      const res = await readdir(...args);
+      if (args[0] === owned.directory && !swapped) {
+        swapped = true;
+        fs.renameSync(parent, movedParent);
+        fs.symlinkSync(movedParent, parent, process.platform === 'win32' ? 'junction' : 'dir');
+      }
+      return res;
+    });
+    await expect(owned.cleanup()).rejects.toThrow('Handoff quarantine root changed.');
+    readdirSpy.mockRestore();
+    expect(swapped).toBe(true);
+    restoreParent();
+    expect(fs.readFileSync(path.join(owned.directory, 'keep'), 'utf8')).toBe('keep');
+
+    // 3. Ancestor swap during verify() caught immediately by prepareRoot's post-verify assertRoot() before creating a child.
+    const captureVerifySwap = quarantineFailureCapture();
+    vi.spyOn(logging, 'appLog').mockImplementation((namespace, _level, message, opts) => captureVerifySwap.record(namespace, message, opts?.meta));
+    const origMkdir = fs.promises.mkdir;
+    let childMkdirAttempted = false;
+    const mkdirSpy = vi.spyOn(fs.promises, 'mkdir').mockImplementation(async (...args: Parameters<typeof origMkdir>) => {
+      if (/^q-[a-f0-9]{32}$/.test(path.basename(args[0].toString()))) childMkdirAttempted = true;
+      return origMkdir(...args);
+    });
+    const verify = vi.fn(async () => {
+      if (!fs.existsSync(movedParent)) {
+        fs.renameSync(parent, movedParent);
+        fs.symlinkSync(movedParent, parent, process.platform === 'win32' ? 'junction' : 'dir');
+      }
+    });
+    await expect(createHandoffQuarantine(staging, { roots: [root], windows: true, verify, inspect: async () => false, retryDelay: 1 })).rejects.toMatchObject(failClosed);
+    mkdirSpy.mockRestore();
+    expect(childMkdirAttempted).toBe(false);
+    expect(captureVerifySwap.snapshot().events).toContainEqual(expect.objectContaining({ event: 'root_rejected', failure: 'verify:other' }));
+  } finally {
+    restoreParent();
+  }
+});
+
+it.each([
+  'before-sub-readdir-symlink',
+  'before-sub-readdir-file',
+  'before-entry-lstat',
+  'before-file-recheck',
+  'before-unlink',
+  'before-rmdir',
+] as const)('aborts removeTree when a nested directory is replaced at checkpoint %s', async (checkpoint) => {
+  const owned = await createNoAcl();
+  const sub = path.join(owned.directory, 'sub');
+  const file = path.join(sub, 'item.txt');
+  fs.mkdirSync(sub, { mode: 0o700 });
+  fs.writeFileSync(file, 'original');
+  const moved = path.join(fixture, `moved-${checkpoint}`);
+
+  let swapped = false;
+  const swapSub = (kind: 'symlink' | 'file' | 'dir' = 'dir') => {
+    if (swapped) return;
+    swapped = true;
+    fs.renameSync(sub, moved);
+    if (kind === 'symlink') {
+      fs.symlinkSync(moved, sub, process.platform === 'win32' ? 'junction' : 'dir');
+    } else if (kind === 'file') {
+      fs.writeFileSync(sub, 'not-a-dir');
+    } else {
+      fs.mkdirSync(sub, { mode: 0o700 });
+      fs.writeFileSync(path.join(sub, 'item.txt'), 'victim');
+    }
+  };
+
+  const origLstat = fs.promises.lstat;
+  const origReaddir = fs.promises.readdir;
+  const origUnlink = fs.promises.unlink;
+  let subEntryLstatCount = 0;
+  let sawSubFirstLstat = false;
+  let subReaddirCalled = false;
+  let fileLstatCalledAfterSwap = false;
+
+  vi.spyOn(fs.promises, 'lstat').mockImplementation((async (p: fs.PathLike, opts?: fs.StatOptions) => {
+    if (checkpoint === 'before-entry-lstat' && swapped && p.toString() === file) {
+      fileLstatCalledAfterSwap = true;
+    }
+    const res = await origLstat(p, opts);
+    if ((checkpoint === 'before-sub-readdir-symlink' || checkpoint === 'before-sub-readdir-file') && p.toString() === sub && !sawSubFirstLstat) {
+      sawSubFirstLstat = true;
+      swapSub(checkpoint === 'before-sub-readdir-symlink' ? 'symlink' : 'file');
+    } else if (checkpoint === 'before-file-recheck' && p.toString() === file) {
+      subEntryLstatCount++;
+      if (subEntryLstatCount === 1) swapSub('dir');
+    } else if (checkpoint === 'before-unlink' && p.toString() === file) {
+      subEntryLstatCount++;
+      if (subEntryLstatCount === 2) swapSub('dir');
+    }
+    return res;
+  }) as typeof fs.promises.lstat);
+
+  vi.spyOn(fs.promises, 'readdir').mockImplementation(async (...args: Parameters<typeof origReaddir>) => {
+    if (args[0].toString() === sub) subReaddirCalled = true;
+    const res = await origReaddir(...args);
+    if (checkpoint === 'before-entry-lstat' && args[0].toString() === sub) {
+      swapSub('dir');
+    }
+    return res;
+  });
+
+  vi.spyOn(fs.promises, 'unlink').mockImplementation(async (...args: Parameters<typeof origUnlink>) => {
+    const res = await origUnlink(...args);
+    if (checkpoint === 'before-rmdir' && args[0].toString() === file) {
+      swapSub('dir');
+    }
+    return res;
+  });
+
+  const expectedError = checkpoint.startsWith('before-sub-readdir')
+    ? 'Unsafe handoff quarantine directory.'
+    : 'Handoff quarantine directory changed.';
+  await expect(owned.cleanup()).rejects.toThrow(expectedError);
+  expect(swapped).toBe(true);
+  if (checkpoint.startsWith('before-sub-readdir')) {
+    expect(subReaddirCalled).toBe(false);
+    expect(fs.readFileSync(path.join(moved, 'item.txt'), 'utf8')).toBe('original');
+  } else {
+    if (checkpoint === 'before-entry-lstat') expect(fileLstatCalledAfterSwap).toBe(false);
+    expect(fs.readFileSync(path.join(sub, 'item.txt'), 'utf8')).toBe('victim');
+  }
+});
+
+it('classifies failure causes (permission, busy, non-object) and logs mkdir, child, and recover stages', async () => {
+  // Verify causes: non-object, null, EACCES, EPERM, EBUSY (fresh capture per case so null cannot mask behind prior logs)
+  for (const [cause, expected] of [
+    ['raw-string', 'verify:other'],
+    [null, 'verify:other'],
+    [Object.assign(new Error('denied'), { code: 'EACCES' }), 'verify:permission'],
+    [Object.assign(new Error('perm'), { code: 'EPERM' }), 'verify:permission'],
+    [Object.assign(new Error('busy'), { code: 'EBUSY' }), 'verify:busy'],
+  ] as const) {
+    const capture = quarantineFailureCapture();
+    const logSpy = vi.spyOn(logging, 'appLog').mockImplementation((namespace, _level, message, opts) => capture.record(namespace, message, opts?.meta));
+    const verify = vi.fn().mockRejectedValue(cause);
+    await expect(createHandoffQuarantine(staging, options(verify, vi.fn().mockResolvedValue(false)))).rejects.toMatchObject(failClosed);
+    logSpy.mockRestore();
+    const { events } = capture.snapshot();
+    expect(events.some((e) => e.event === 'root_rejected' && e.failure === expected)).toBe(true);
+  }
+
+  // mkdir failure (non-EEXIST) logs mkdir:permission
+  const origMkdir = fs.promises.mkdir;
+  const mkdirSpy = vi.spyOn(fs.promises, 'mkdir').mockImplementationOnce(async () => {
+    throw Object.assign(new Error('denied'), { code: 'EACCES' });
+  });
+  const captureMkdir = quarantineFailureCapture();
+  vi.spyOn(logging, 'appLog').mockImplementation((namespace, _level, message, opts) => captureMkdir.record(namespace, message, opts?.meta));
+  await expect(createHandoffQuarantine(staging, options(vi.fn().mockResolvedValue(undefined)))).rejects.toMatchObject(failClosed);
+  mkdirSpy.mockRestore();
+  expect(captureMkdir.snapshot().events).toContainEqual(expect.objectContaining({ event: 'root_rejected', failure: 'mkdir:permission' }));
+
+  // child mkdir failure logs child:permission
+  const captureChild = quarantineFailureCapture();
+  vi.spyOn(logging, 'appLog').mockImplementation((namespace, _level, message, opts) => captureChild.record(namespace, message, opts?.meta));
+  const childMkdirSpy = vi.spyOn(fs.promises, 'mkdir').mockImplementation(async (...args: Parameters<typeof origMkdir>) => {
+    if (/^q-[a-f0-9]{32}$/.test(path.basename(args[0].toString()))) {
+      throw Object.assign(new Error('denied'), { code: 'EACCES' });
+    }
+    return origMkdir(...args);
+  });
+  await expect(createHandoffQuarantine(staging, options(vi.fn().mockResolvedValue(undefined)))).rejects.toMatchObject(failClosed);
+  childMkdirSpy.mockRestore();
+  expect(captureChild.snapshot().events).toContainEqual(expect.objectContaining({ event: 'root_rejected', failure: 'child:permission' }));
+
+  // recovery failure unwraps RootFailure cause (recover:permission) and preserves raw inspect error (recover:busy)
+  const captureRecover = quarantineFailureCapture();
+  vi.spyOn(logging, 'appLog').mockImplementation((namespace, _level, message, opts) => captureRecover.record(namespace, message, opts?.meta));
+  if (!fs.existsSync(short)) fs.mkdirSync(short, { mode: 0o700 });
+  const verifyPermOnRecover = vi.fn(async (_dir: string, created: boolean) => {
+    throw created ? Object.assign(new Error('denied'), { code: 'EACCES' }) : deny();
+  });
+  await expect(createHandoffQuarantine(staging, options(verifyPermOnRecover, vi.fn().mockResolvedValue(true)))).rejects.toMatchObject(failClosed);
+  expect(captureRecover.snapshot().events).toContainEqual(expect.objectContaining({ event: 'root_rejected', failure: 'recover:permission', recovery: true }));
+
+  const captureRecoverBusy = quarantineFailureCapture();
+  vi.spyOn(logging, 'appLog').mockImplementation((namespace, _level, message, opts) => captureRecoverBusy.record(namespace, message, opts?.meta));
+  if (!fs.existsSync(short)) fs.mkdirSync(short, { mode: 0o700 });
+  const inspectBusy = vi.fn().mockRejectedValue(Object.assign(new Error('busy'), { code: 'EBUSY' }));
+  await expect(createHandoffQuarantine(staging, options(vi.fn().mockRejectedValue(deny()), inspectBusy))).rejects.toMatchObject(failClosed);
+  expect(captureRecoverBusy.snapshot().events).toContainEqual(expect.objectContaining({ event: 'root_rejected', failure: 'recover:busy', recovery: true }));
+});
+
+it('backs off 250ms then 500ms only on existing-root verify retries, and skips retry/recovery for fresh or identity failures', async () => {
+  const delays: number[] = [];
+  const origSetTimeout = globalThis.setTimeout;
+  vi.spyOn(globalThis, 'setTimeout').mockImplementation(((fn: (...args: unknown[]) => void, ms?: number, ...args: unknown[]) => {
+    delays.push(ms ?? 0);
+    fn(...args);
+    return origSetTimeout(() => {}, 0);
+  }) as typeof setTimeout);
+
+  // Existing root failing verify 3 times sleeps [250, 500] (default retryDelay = 250, attempt 1 & 2 only).
+  fs.mkdirSync(short, { mode: 0o700 });
+  const inspect = vi.fn().mockResolvedValue(false);
+  await expect(createHandoffQuarantine(staging, { roots: [short], windows: true, verify: vi.fn().mockRejectedValue(deny()), inspect })).rejects.toMatchObject(failClosed);
+  expect(delays).toEqual([250, 500]);
+  expect(inspect).toHaveBeenCalledTimes(1);
+
+  // Explicit retryDelay overrides the 250ms default.
+  delays.length = 0;
+  await expect(createHandoffQuarantine(staging, { roots: [short], windows: true, verify: vi.fn().mockRejectedValue(deny()), inspect, retryDelay: 17 })).rejects.toMatchObject(failClosed);
+  expect(delays).toEqual([17, 34]);
+
+  // Fresh root failing verify 3 times does NOT sleep, does NOT call inspect, and never enters recovery (lastCreated === true).
+  const captureFresh = quarantineFailureCapture();
+  const logFreshSpy = vi.spyOn(logging, 'appLog').mockImplementation((namespace, _level, message, opts) => captureFresh.record(namespace, message, opts?.meta));
+  delays.length = 0;
+  fs.rmdirSync(short);
+  inspect.mockClear();
+  await expect(createHandoffQuarantine(staging, { roots: [short], windows: true, verify: vi.fn().mockRejectedValue(deny()), inspect })).rejects.toMatchObject(failClosed);
+  logFreshSpy.mockRestore();
+  expect(delays).toEqual([]);
+  expect(inspect).not.toHaveBeenCalled();
+  expect(captureFresh.snapshot().events.some((e) => 'recovery' in e && e.recovery === true)).toBe(false);
+
+  // Existing non-directory failing identity stops on attempt 1 with no sleep, no inspect, and no recovery attempt.
+  const captureIdentity = quarantineFailureCapture();
+  const logIdSpy = vi.spyOn(logging, 'appLog').mockImplementation((namespace, _level, message, opts) => captureIdentity.record(namespace, message, opts?.meta));
+  fs.writeFileSync(short, 'not-a-dir');
+  inspect.mockClear();
+  const verify = vi.fn().mockResolvedValue(undefined);
+  await expect(createHandoffQuarantine(staging, { roots: [short], windows: true, verify, inspect })).rejects.toMatchObject(failClosed);
+  logIdSpy.mockRestore();
+  expect(delays).toEqual([]);
+  expect(verify).not.toHaveBeenCalled();
+  expect(inspect).not.toHaveBeenCalled();
+  expect(captureIdentity.snapshot().events.some((e) => 'recovery' in e && e.recovery === true)).toBe(false);
+});
+
+it('guards removeEmptyRoot, concurrent recovery recreation, late root tampering, and child rmdir failures', async () => {
+  // 1. Fresh root replaced during verify: removeEmptyRoot refuses to delete the replacement.
+  const verifySwapFresh = vi.fn(async () => {
+    if (!fs.existsSync(`${short}-orig`)) {
+      fs.renameSync(short, `${short}-orig`);
+      fs.mkdirSync(short, { mode: 0o700 });
+    }
+    throw deny();
+  });
+  await expect(createHandoffQuarantine(staging, options(verifySwapFresh, vi.fn().mockResolvedValue(false)))).rejects.toMatchObject(failClosed);
+  expect(fs.existsSync(short)).toBe(true);
+  fs.rmdirSync(short);
+  fs.rmdirSync(`${short}-orig`);
+
+  // 2. POSIX: fresh root broadened to 0o755 during failed verify is still removed (requirePrivate=false in removeEmptyRoot).
+  if (process.platform !== 'win32') {
+    const verifyBroaden = vi.fn(async () => {
+      fs.chmodSync(short, 0o755);
+      throw deny();
+    });
+    await expect(createHandoffQuarantine(staging, options(verifyBroaden))).rejects.toMatchObject(failClosed);
+    expect(fs.existsSync(short)).toBe(false);
+  }
+
+  // 3. removeEmptyRoot swallows rmdir errors during fresh cleanup (still completes all 3 attempts) and fails recovery without calling createRoot/mkdir.
+  const origRmdir = fs.promises.rmdir;
+  const origMkdir = fs.promises.mkdir;
+  const verifyAll3 = vi.fn().mockRejectedValue(deny());
+  const rmdirBusySpy = vi.spyOn(fs.promises, 'rmdir').mockRejectedValueOnce(Object.assign(new Error('busy'), { code: 'EBUSY' }));
+  await expect(createHandoffQuarantine(staging, options(verifyAll3, vi.fn().mockResolvedValue(false)))).rejects.toMatchObject(failClosed);
+  rmdirBusySpy.mockRestore();
+  expect(verifyAll3).toHaveBeenCalledTimes(3);
+  expect(fs.existsSync(short)).toBe(true);
+
+  const verifyFailOnly = vi.fn().mockRejectedValue(deny());
+  let mkdirAfterRecoverRmdir = false;
+  let recoverRmdirFired = false;
+  const rmdirBusyRecover = vi.spyOn(fs.promises, 'rmdir').mockImplementationOnce(async () => {
+    recoverRmdirFired = true;
+    throw Object.assign(new Error('busy'), { code: 'EBUSY' });
+  });
+  const mkdirAfterRecoverSpy = vi.spyOn(fs.promises, 'mkdir').mockImplementation(async (...args: Parameters<typeof origMkdir>) => {
+    if (recoverRmdirFired) mkdirAfterRecoverRmdir = true;
+    return origMkdir(...args);
+  });
+  await expect(createHandoffQuarantine(staging, options(verifyFailOnly, vi.fn().mockResolvedValue(true)))).rejects.toMatchObject(failClosed);
+  rmdirBusyRecover.mockRestore();
+  mkdirAfterRecoverSpy.mockRestore();
+  expect(recoverRmdirFired).toBe(true);
+  expect(mkdirAfterRecoverRmdir).toBe(false);
+  expect(verifyFailOnly.mock.calls.every((c) => c[1] === false)).toBe(true);
+
+  // 4. Recovery refuses if root is concurrently recreated right after removeEmptyRoot.
+  let recreated = false;
+  const rmdirRace = vi.spyOn(fs.promises, 'rmdir').mockImplementation(async (...args: Parameters<typeof origRmdir>) => {
+    const res = await origRmdir(...args);
+    if (!recreated && args[0].toString() === short) {
+      recreated = true;
+      fs.mkdirSync(short, { mode: 0o700 });
+    }
+    return res;
+  });
+  const verifyConcurrent = vi.fn().mockRejectedValue(deny());
+  await expect(createHandoffQuarantine(staging, options(verifyConcurrent, vi.fn().mockResolvedValue(true)))).rejects.toMatchObject(failClosed);
+  rmdirRace.mockRestore();
+  expect(recreated).toBe(true);
+  expect(verifyConcurrent.mock.calls.every((c) => c[1] === false)).toBe(true);
+
+  // 5. Recovery refuses (without calling inspect) if root becomes a file, symlink, or non-private dir (POSIX) after attempt 3.
+  const tamperModes = process.platform === 'win32'
+    ? (['file', 'symlink'] as const)
+    : (['file', 'symlink', 'chmod'] as const);
+  for (const mode of tamperModes) {
+    if (fs.existsSync(short)) fs.rmSync(short, { recursive: true, force: true });
+    fs.mkdirSync(short, { mode: 0o700 });
+    let calls = 0;
+    const inspect = vi.fn().mockResolvedValue(true);
+    const verifyTamper = vi.fn(async () => {
+      calls++;
+      if (calls === 3) {
+        if (mode === 'chmod') {
+          fs.chmodSync(short, 0o755);
+        } else {
+          fs.rmdirSync(short);
+          if (mode === 'file') fs.writeFileSync(short, 'keep');
+          else {
+            const target = path.join(fixture, `t-${mode}`);
+            fs.mkdirSync(target, { mode: 0o700 });
+            fs.symlinkSync(target, short, process.platform === 'win32' ? 'junction' : 'dir');
+          }
+        }
+      }
+      throw deny();
+    });
+    await expect(createHandoffQuarantine(staging, options(verifyTamper, inspect))).rejects.toMatchObject(failClosed);
+    expect(inspect).not.toHaveBeenCalled();
+    fs.rmSync(short, { recursive: true, force: true });
+  }
+
+  // 6. Child cleanup rmdir failure after root swap is swallowed so the original assertRoot error (child:other, not child:busy) is preserved.
+  const captureChildRmdir = quarantineFailureCapture();
+  const logChildSpy = vi.spyOn(logging, 'appLog').mockImplementation((namespace, _level, message, opts) => captureChildRmdir.record(namespace, message, opts?.meta));
+  let swappedForChild = false;
+  const mkdirSpy = vi.spyOn(fs.promises, 'mkdir').mockImplementation(async (...args: Parameters<typeof origMkdir>) => {
+    const res = await origMkdir(...args);
+    if (!swappedForChild && /^q-[a-f0-9]{32}$/.test(path.basename(args[0].toString()))) {
+      swappedForChild = true;
+      fs.renameSync(short, `${short}-child-swap`);
+      fs.mkdirSync(short, { mode: 0o700 });
+    }
+    return res;
+  });
+  const rmdirFailChild = vi.spyOn(fs.promises, 'rmdir').mockRejectedValueOnce(Object.assign(new Error('busy'), { code: 'EBUSY' }));
+  await expect(createHandoffQuarantine(staging, options(vi.fn().mockResolvedValue(undefined)))).rejects.toMatchObject(failClosed);
+  mkdirSpy.mockRestore();
+  rmdirFailChild.mockRestore();
+  logChildSpy.mockRestore();
+  expect(swappedForChild).toBe(true);
+  expect(captureChildRmdir.snapshot().events).toContainEqual(expect.objectContaining({ event: 'root_rejected', failure: 'child:other' }));
+});
+
+it('enforces exact candidate root length boundary, default roots fallback, and releases active tracking in cleanup finally', async () => {
+  // Exact candidate root length boundary: path.join(cand, 'q-' + '0'.repeat(32), 'repo').length + 2 === 260 fits; +1 does not.
+  // path.join(cand, q34, 'repo').length = cand.length + 1 + 34 + 1 + 4 = cand.length + 40; + 2 <= 260 => cand.length <= 218.
+  const needExact = 218 - fixture.length - 1;
+  if (needExact > 2 && needExact < 200) {
+    const exactCand = path.join(fixture, 'a'.repeat(needExact));
+    const overCand = path.join(fixture, 'b'.repeat(needExact + 1));
+    expect(handoffQuarantineFits(path.join(exactCand, `q-${'0'.repeat(32)}`), true)).toBe(true);
+    expect(handoffQuarantineFits(path.join(overCand, `q-${'0'.repeat(32)}`), true)).toBe(false);
+
+    await expect(createHandoffQuarantine(staging, { roots: [overCand], windows: true, verify: noVerify })).rejects.toMatchObject(failClosed);
+    const ownedExact = await createNoAcl([exactCand]);
+    expect(path.dirname(ownedExact.directory)).toBe(exactCand);
+    await ownedExact.cleanup();
+  }
+
+  // active.delete(directory) runs even when cleanup throws so subsequent sweeps reclaim the stale dir.
+  const owned = await createNoAcl();
+  old(owned.directory);
+  const rmdirFail = vi.spyOn(fs.promises, 'rmdir').mockRejectedValueOnce(new Error('transient rmdir failure'));
+  await expect(owned.cleanup()).rejects.toThrow('transient rmdir failure');
+  rmdirFail.mockRestore();
+  expect(fs.existsSync(owned.directory)).toBe(true);
+  await sweepHandoffQuarantines({ roots: [short] });
+  expect(fs.existsSync(owned.directory)).toBe(false);
+
+  // Default roots fallback allocates under handoffQuarantineRoots()[0] when options.roots is omitted (POSIX).
+  if (process.platform !== 'win32') {
+    const defaultRoot = handoffQuarantineRoots()[0];
+    const existedBefore = fs.existsSync(defaultRoot);
+    const ownedDefault = await createHandoffQuarantine(staging, { windows: true });
+    try {
+      expect(path.dirname(ownedDefault.directory)).toBe(await fs.promises.realpath(defaultRoot));
+    } finally {
+      await ownedDefault.cleanup();
+      if (!existedBefore && fs.existsSync(defaultRoot) && fs.readdirSync(defaultRoot).length === 0) {
+        fs.rmdirSync(defaultRoot);
+      }
+    }
+  }
 });

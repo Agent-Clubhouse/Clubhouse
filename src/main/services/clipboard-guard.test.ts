@@ -51,30 +51,32 @@ describe('clipboard-guard', () => {
     expect(jpeg.getType).toHaveBeenCalledWith('image/jpeg');
   });
 
-  it('returns null on asynchronous pasteboard or payload rejection', async () => {
-    mockRead.mockRejectedValue(new Error('pasteboard unavailable'));
-    expect(await readImageSafe()).toBeNull();
-    mockRead.mockResolvedValue([{ types: ['image/png'], getType: async () => { throw new Error('unavailable'); } }]);
-    expect(await readImageSafe()).toBeNull();
-  });
-
-  it('returns null when native image decoding throws', async () => {
-    mockReadImage.mockImplementation(() => {
-      throw new Error('pasteboard error');
-    });
+  it('returns null without encoding when nativeImage is empty', async () => {
+    const toPNG = vi.fn(() => Buffer.from('should-not-encode'));
+    mockReadImage.mockReturnValue({ isEmpty: () => true, toPNG });
 
     const result = await readImageSafe();
     expect(result).toBeNull();
+    expect(mockReadImage).toHaveBeenCalledOnce();
+    expect(toPNG).not.toHaveBeenCalled();
   });
 
-  it('returns null when image object is malformed', async () => {
-    mockReadImage.mockReturnValue({
-      isEmpty: () => false,
-      toPNG: () => { throw new Error('encode failed'); },
-    });
+  it('returns null without decoding when clipboard payload lacks arrayBuffer', async () => {
+    mockRead.mockResolvedValue([{ types: ['image/png'], getType: async () => ({ notArrayBuffer: true }) }]);
 
     const result = await readImageSafe();
     expect(result).toBeNull();
+    expect(mockReadImage).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['clipboard.read rejects', () => { mockRead.mockRejectedValue(new Error('pasteboard unavailable')); }],
+    ['item.getType rejects', () => { mockRead.mockResolvedValue([{ types: ['image/png'], getType: async () => { throw new Error('unavailable'); } }]); }],
+    ['nativeImage.createFromBuffer throws', () => { mockReadImage.mockImplementation(() => { throw new Error('pasteboard error'); }); }],
+    ['image.toPNG throws', () => { mockReadImage.mockReturnValue({ isEmpty: () => false, toPNG: () => { throw new Error('encode failed'); } }); }],
+  ])('returns null when %s', async (_case, arrange) => {
+    arrange();
+    expect(await readImageSafe()).toBeNull();
   });
 
   describe('wake cooldown', () => {
@@ -95,7 +97,8 @@ describe('clipboard-guard', () => {
       expect(mockRead).not.toHaveBeenCalled();
     });
 
-    it('resumes normal operation after cooldown expires', async () => {
+    it('enforces the exact 5000ms wake cooldown boundary', async () => {
+      expect(WAKE_COOLDOWN_MS).toBe(5_000);
       const fakePng = Buffer.from('after-wake');
       mockReadImage.mockReturnValue({
         isEmpty: () => false,
@@ -103,23 +106,16 @@ describe('clipboard-guard', () => {
       });
 
       notifyResume();
-      vi.advanceTimersByTime(WAKE_COOLDOWN_MS + 1);
+      vi.advanceTimersByTime(4_999);
+      expect(await readImageSafe()).toBeNull();
+      expect(mockRead).not.toHaveBeenCalled();
 
-      const result = await readImageSafe();
-      expect(result).toEqual({
+      vi.advanceTimersByTime(1);
+      expect(await readImageSafe()).toEqual({
         base64: fakePng.toString('base64'),
         mimeType: 'image/png',
       });
       expect(mockReadImage).toHaveBeenCalledOnce();
-    });
-
-    it('still in cooldown before window expires', async () => {
-      notifyResume();
-      vi.advanceTimersByTime(WAKE_COOLDOWN_MS - 1);
-
-      const result = await readImageSafe();
-      expect(result).toBeNull();
-      expect(mockRead).not.toHaveBeenCalled();
     });
 
     it('second wake resets the cooldown timer', async () => {
@@ -136,12 +132,18 @@ describe('clipboard-guard', () => {
       expect(mockRead).not.toHaveBeenCalled();
     });
 
-    it('works normally when no wake has occurred', async () => {
-      mockReadImage.mockReturnValue({ isEmpty: () => true });
+    it('does not block reads before any wake even when system time is below the cooldown window', async () => {
+      vi.setSystemTime(1_000);
+      const fakePng = Buffer.from('early-clock');
+      mockReadImage.mockReturnValue({ isEmpty: () => false, toPNG: () => fakePng });
 
       const result = await readImageSafe();
-      expect(result).toBeNull();
-      expect(mockReadImage).toHaveBeenCalledOnce();
+      expect(result).toEqual({ base64: fakePng.toString('base64'), mimeType: 'image/png' });
+
+      // Fresh module initialization also starts outside wake cooldown at low timestamps.
+      vi.resetModules();
+      const fresh = await import('./clipboard-guard');
+      expect(await fresh.readImageSafe()).toEqual({ base64: fakePng.toString('base64'), mimeType: 'image/png' });
     });
   });
 });
