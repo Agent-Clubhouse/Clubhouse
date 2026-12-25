@@ -1373,9 +1373,37 @@ describe('useChatStore', () => {
     expect(window.clubhouse.chat.setLevel).toHaveBeenCalledWith(AGENT, 'auto', 'original-session');
   });
 
-  it('initChatEventListener applies bridged events and returns the unsubscribe', () => {
+  it('initChatEventListener applies bridged event batches and returns the unsubscribe', () => {
+    let listener: ((events: ChatEvent[]) => void) | undefined;
+    const unsubscribe = vi.fn();
+    window.clubhouse.chat.onEventBatch = vi.fn((cb: (events: ChatEvent[]) => void) => { listener = cb; return unsubscribe; });
+
+    const stop = initChatEventListener();
+    const notifications = vi.fn();
+    const unsubStore = useChatStore.subscribe(notifications);
+    try {
+      listener!([
+        sessionStarted(ev),
+        ev('agent_message_chunk', { messageId: 'm1', text: 'hello ' }),
+        ev('agent_message_chunk', { messageId: 'm1', text: 'world' }),
+      ]);
+      expect(useChatStore.getState().agents[AGENT].sessionId).toBe('s1');
+      const items = useChatStore.getState().agents[AGENT].items;
+      expect(items).toHaveLength(1);
+      expect(items[0].kind === 'agent_message' && items[0].text).toBe('hello world');
+      // Folded in a single Zustand set() (setRuntimeLive + applyEvents batch).
+      expect(notifications.mock.calls.length).toBeLessThanOrEqual(2);
+    } finally {
+      unsubStore();
+    }
+    stop();
+    expect(unsubscribe).toHaveBeenCalled();
+  });
+
+  it('initChatEventListener falls back to single-event onEvent when onEventBatch is absent', () => {
     let listener: ((e: ChatEvent) => void) | undefined;
     const unsubscribe = vi.fn();
+    (window.clubhouse.chat as { onEventBatch?: unknown }).onEventBatch = undefined;
     window.clubhouse.chat.onEvent = vi.fn((cb: (e: ChatEvent) => void) => { listener = cb; return unsubscribe; });
 
     const stop = initChatEventListener();

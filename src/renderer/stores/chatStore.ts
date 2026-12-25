@@ -64,6 +64,7 @@ export interface ChatStoreState {
 
   loadTranscript: (agentId: string, tail?: number) => Promise<void>;
   applyEvent: (event: ChatEvent) => void;
+  applyEvents: (events: ChatEvent[]) => void;
   reset: (agentId: string) => void;
 
   /** `attachmentIds` are staged ids from window.clubhouse.chat.stageAttachment. */
@@ -152,13 +153,13 @@ let recentlyViewed: string[] = [];
 /** Live events each recently viewed agent got since a view last held it. */
 const unviewedEvents = new Map<string, number>();
 
-/** Counts a live event for an agent no view holds; after KEPT_UNVIEWED_EVENTS it's no longer recently viewed. */
-function noteUnviewedEvent(agentId: string): void {
+/** Counts live events for an agent no view holds; after KEPT_UNVIEWED_EVENTS it's no longer recently viewed. */
+function noteUnviewedEvent(agentId: string, delta = 1): void {
   if (itemHolders.has(agentId) || !recentlyViewed.includes(agentId)) {
     unviewedEvents.delete(agentId);
     return;
   }
-  const count = (unviewedEvents.get(agentId) ?? 0) + 1;
+  const count = (unviewedEvents.get(agentId) ?? 0) + delta;
   if (count <= KEPT_UNVIEWED_EVENTS) {
     unviewedEvents.set(agentId, count);
     return;
@@ -424,35 +425,66 @@ export const useChatStore = create<ChatStoreState>((set, get) => {
     },
 
     applyEvent: (event) => {
-      liveEventCounts.set(event.agentId, chatEventCount(event.agentId) + 1);
-      get().setRuntimeLive(event.agentId, event.type !== 'session_ended');
-      const buffer = pendingLive.get(event.agentId);
-      if (buffer) {
-        buffer.push(event);
-        return;
+      get().applyEvents([event]);
+    },
+
+    applyEvents: (events) => {
+      if (events.length === 0) return;
+      // Group consecutive events by agentId (IPC batches are already per-agent) so
+      // a whole frame folds in one pass with one Zustand `set()` per agent.
+      let start = 0;
+      while (start < events.length) {
+        const agentId = events[start].agentId;
+        let end = start + 1;
+        while (end < events.length && events[end].agentId === agentId) end++;
+        const group = start === 0 && end === events.length ? events : events.slice(start, end);
+        start = end;
+
+        liveEventCounts.set(agentId, chatEventCount(agentId) + group.length);
+        const last = group[group.length - 1];
+        get().setRuntimeLive(agentId, last.type !== 'session_ended');
+        const buffer = pendingLive.get(agentId);
+        if (buffer) {
+          buffer.push(...group);
+          continue;
+        }
+        noteUnviewedEvent(agentId, group.length);
+        const prev = get().agents[agentId];
+        let next = group.length === 1
+          ? reduceChatEvent(prev, group[0])
+          : foldChatEvents(prev, agentId, group);
+        if (next === prev) continue;
+        const changedSession = prev?.sessionId !== next.sessionId;
+        // An agent no view shows keeps its session only; its next view reads the transcript.
+        const released = itemReleaseOn && next.items.length > 0 && !keepsItems(agentId, next, false);
+        if (released) next = { ...next, items: NO_ITEMS };
+        const hasSessionStarted = group.some((e) => e.type === 'session_started');
+        const firstForSession = group.find((e) => e.sessionId === next.sessionId);
+        let startedCurrent: Extract<ChatEvent, { type: 'session_started' }> | undefined;
+        for (let i = group.length - 1; i >= 0; i--) {
+          const ev = group[i];
+          if (ev.type === 'session_started' && ev.sessionId === next.sessionId) {
+            startedCurrent = ev;
+            break;
+          }
+        }
+        set((s) => ({
+          agents: { ...s.agents, [agentId]: next },
+          ...(released ? {
+            loaded: omitRecordKey(s.loaded, agentId),
+            partial: omitRecordKey(s.partial, agentId),
+            remoteReadReceipts: omitRecordKey(s.remoteReadReceipts, agentId),
+          } : {}),
+          ...(remoteChatTarget(agentId) && hasSessionStarted ? { remoteReadReceipts: omitRecordKey(s.remoteReadReceipts, agentId) } : {}),
+          ...(changedSession && prev ? {
+            partial: { ...s.partial, [agentId]: false },
+            loaded: { ...s.loaded, [agentId]: !released && firstForSession?.seq === 1 },
+          } : {}),
+        }));
+        if (changedSession && startedCurrent?.type === 'session_started' && startedCurrent.data.resumed) {
+          void get().loadTranscript(agentId, resumeReloadTail(agentId));
+        }
       }
-      noteUnviewedEvent(event.agentId);
-      const prev = get().agents[event.agentId];
-      let next = reduceChatEvent(prev, event);
-      if (next === prev) return;
-      const changedSession = prev?.sessionId !== next.sessionId;
-      // An agent no view shows keeps its session only; its next view reads the transcript.
-      const released = itemReleaseOn && next.items.length > 0 && !keepsItems(event.agentId, next, false);
-      if (released) next = { ...next, items: NO_ITEMS };
-      set((s) => ({
-        agents: { ...s.agents, [event.agentId]: next },
-        ...(released ? {
-          loaded: omitRecordKey(s.loaded, event.agentId),
-          partial: omitRecordKey(s.partial, event.agentId),
-          remoteReadReceipts: omitRecordKey(s.remoteReadReceipts, event.agentId),
-        } : {}),
-        ...(remoteChatTarget(event.agentId) && event.type === 'session_started' ? { remoteReadReceipts: omitRecordKey(s.remoteReadReceipts, event.agentId) } : {}),
-        ...(changedSession && prev ? {
-          partial: { ...s.partial, [event.agentId]: false },
-          loaded: { ...s.loaded, [event.agentId]: !released && event.seq === 1 },
-        } : {}),
-      }));
-      if (changedSession && event.type === 'session_started' && event.data.resumed) void get().loadTranscript(event.agentId, resumeReloadTail(event.agentId));
     },
 
     reset: (agentId) => {
@@ -509,9 +541,13 @@ export const useChatStore = create<ChatStoreState>((set, get) => {
 
 /** Subscribe the store to live chat events from the main process. Returns the unsubscribe. */
 export function initChatEventListener(): () => void {
-  const offLocal = window.clubhouse.chat.onEvent((event) => {
-    useChatStore.getState().applyEvent(event);
-  });
+  const offLocal = typeof window.clubhouse.chat.onEventBatch === 'function'
+    ? window.clubhouse.chat.onEventBatch((events) => {
+      useChatStore.getState().applyEvents(events);
+    })
+    : window.clubhouse.chat.onEvent((event) => {
+      useChatStore.getState().applyEvent(event);
+    });
   // A connected desktop's chat agents, keyed by their namespaced ids (#2390).
   const offRemote = onRemoteChatEvent((satelliteId, event) => {
     const localized = localizeRemoteEvent(satelliteId, event);
