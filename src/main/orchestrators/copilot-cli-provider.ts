@@ -24,7 +24,7 @@ import {
 import type { McpServerDef } from '../../shared/types';
 import { BaseProvider, knownHookEvent, packageManagerPaths, runForStdout } from './base-provider';
 import { QUIESCENT_PASTE_TIMING } from './paste-timing';
-import { probeCopilotModels, type ModelProbeContext } from './model-probes';
+import type { ModelProbeContext } from './model-probes';
 import { cliStateDir, homePath, parseModelChoicesFromHelp, validateHookUrl, buildHookCurlCommand, mergeHookEntries, parseJsonlFile, firstSessionId } from './shared';
 import { isCopilotClubhouseHookEntry } from './copilot-hooks-document';
 import { joinedPrompt, modelArgs, resumeArgs, toolArgs } from './cli-args';
@@ -104,8 +104,8 @@ export class CopilotCliProvider extends BaseProvider implements HookCapable, Hea
   protected readonly fallbackModelOptions = FALLBACK_MODEL_OPTIONS;
 
   /** The SDK's models.list: the models this login can use, with cost multipliers. No session, no prompt. */
-  protected probeLiveModels(ctx: ModelProbeContext) {
-    return probeCopilotModels(ctx);
+  protected async probeLiveModels(ctx: ModelProbeContext) {
+    return (await import('./model-probes')).probeCopilotModels(ctx);
   }
 
   /** Tiers are only in the SDK's models.list, which needs a login and sends no prompt. */

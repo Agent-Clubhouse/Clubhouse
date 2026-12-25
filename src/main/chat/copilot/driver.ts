@@ -1540,8 +1540,3 @@ export async function readCopilotTierCatalog(binary: string, env: Record<string,
   const models = await listCopilotSdkModels(binary, env);
   return models.map((m) => copilotTierEntry(m as unknown as Record<string, unknown>)).filter((e): e is CopilotTierEntry => e !== null);
 }
-
-/** Register the standard Copilot driver. Returns the unregister function. */
-export function registerCopilotSdkChatDriver(register: (driver: ChatDriver) => () => void, log?: Log): () => void {
-  return register(new CopilotSdkChatDriver({ log }));
-}

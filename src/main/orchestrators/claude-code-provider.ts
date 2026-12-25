@@ -5,7 +5,6 @@ import { PassiveSessionLookup } from './passive-session-lookup';
 import type { ListModelsOptions } from './types';
 import type { SDKAssistantMessageError } from '@anthropic-ai/claude-agent-sdk';
 import type { PlanQuotaReading } from '../../shared/helper-routing';
-import { probeClaudeQuota } from './quota-probes';
 import { claudeContextWindowOptions, type ContextWindowOptions } from '../../shared/context-window';
 import * as fs from 'fs';
 import { levelFromClaudeMode } from '../chat/claude/permission-mode';
@@ -27,7 +26,7 @@ import {
   TranscriptReadOptions,
 } from './types';
 import { BaseProvider, knownHookEvent, nodeManagerPaths, packageManagerPaths } from './base-provider';
-import { probeClaudeModels, type ModelProbeContext } from './model-probes';
+import type { ModelProbeContext } from './model-probes';
 import { cliStateDir, homePath, validateHookUrl, buildHookCurlCommand, writeTerminalHooksConfig, resolveEncodedPathDir } from './shared';
 import { isClubhouseHookEntry, preserveUnchangedSnapshot } from '../services/config-pipeline';
 import { logFailure } from '../services/log-failure';
@@ -140,11 +139,11 @@ export class ClaudeCodeProvider extends BaseProvider implements HookCapable, Hea
   /** The stream-json `initialize` reply lists the models this login can use, with their aliases. */
   /** `get_usage`: no prompt, and only the limit fields are kept. */
   readPlanQuota(opts: ListModelsOptions = {}): Promise<PlanQuotaReading> {
-    return this.runQuotaProbe(opts, probeClaudeQuota);
+    return this.runQuotaProbe(opts, async (ctx) => (await import('./quota-probes')).probeClaudeQuota(ctx));
   }
 
-  protected probeLiveModels(ctx: ModelProbeContext) {
-    return probeClaudeModels(ctx);
+  protected async probeLiveModels(ctx: ModelProbeContext) {
+    return (await import('./model-probes')).probeClaudeModels(ctx);
   }
 
   /** Built without a process: Claude's handshake lists no sizes, and it caps a size itself. */

@@ -7,7 +7,6 @@
  * never sets credentials or API keys for the CLI; the CLI signs in on its own.
  */
 
-import { probeAgyQuota } from './quota-probes';
 import type { ListModelsOptions } from './types';
 import * as path from 'path';
 import { execFile } from 'child_process';
@@ -125,7 +124,7 @@ export class AntigravityCliProvider extends BaseProvider implements HookCapable,
   }
 
   readPlanQuota(opts: ListModelsOptions = {}) {
-    return this.runQuotaProbe(opts, probeAgyQuota);
+    return this.runQuotaProbe(opts, async (ctx) => (await import('./quota-probes')).probeAgyQuota(ctx));
   }
 
   /**
