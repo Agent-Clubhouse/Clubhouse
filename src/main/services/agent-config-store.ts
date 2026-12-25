@@ -11,236 +11,36 @@ import type { SettingsCommitPrecondition } from './settings-store';
 import { validateStoredExecutionPolicy } from '../../shared/execution-policy';
 import * as fs from 'fs';
 import * as fsp from 'fs/promises';
-import * as path from 'path';
-import { createHash } from 'crypto';
-import { DurableAgentConfig, HelperHandoff, HelperHandoffHow, HELPER_HANDOFF_HOWS } from '../../shared/types';
-import { DURABLE_CONFIG_LOCK_CODES, type DurableConfigFailureStage, type DurableConfigUpdateFailure } from '../../shared/durable-config-result';
-import { isDisposedAgent, parentLinkErrorIn } from '../../shared/agent-helpers';
+import { DurableAgentConfig } from '../../shared/types';
 import { appLog } from './log-service';
 import { logFailure } from './log-failure';
 import { pathExists } from './fs-utils';
 import { persist } from '../telemetry/persist';
-import { helperAccessRequest } from '../../shared/orchestration-policy';
-import { LANDING_COMMIT_PATTERN, SHA_PATTERN } from './agent-loss-checks';
 import { trackOperation } from './main-stall-monitor';
 import { watchWithBackstop, type BackstopWatch } from './watch-with-backstop';
 import { currentCreationGit, ensureCreationDirectory, assertAgentMutationAuthority } from './agent-git';
 import { projectIdentity, reassignForeignAgentIds, syncAgentIdClaims, copyIconsForReassignedAgents, agentIdOwners } from './agent-ids';
 import { clubhouseDir } from './agent-worktree-plan';
-import { listenerSet } from '../util/listener-set';
-import { isMissingFileError } from '../util/missing-file';
+import {
+  AgentConfigBackupGuardError, agentsBackupPath, agentsConfigPath, agentsFileSignature, agentsFileText, deduplicateAgents, hashAgentsFile,
+  ImportedBackupGuardError, isAgentRecord, mergeExternalAgents, normalizeHelperFields, readConfigFileIfPresent, readTextFile, validateAgentConfigs,
+} from './agents-file';
+import { noteFailureStage } from './agent-config-failures';
+import {
+  type AgentPersistenceMutation, baselineOf, buildAgentsById, bumpConfigGeneration, type CacheEntry, cancelFlushTimer, cloneAgents, configCache,
+  dropCacheEntry, droppedBaselines, inFlightColdWrites, invalidateColdWrites, newCacheEntry, notifyAgentConfigChanged, type PendingAgentPersistence,
+  recordAgentFieldWriters, retireRefusedAgentChanges, retireUnpersistedAgentConfig,
+} from './agent-config-cache';
 
-export function agentsConfigPath(projectPath: string): string {
-  return path.join(clubhouseDir(projectPath), 'agents.json');
-}
-
-export function agentsBackupPath(projectPath: string): string {
-  return path.join(clubhouseDir(projectPath), 'agents.json.bak');
-}
-
-// --- Write-back cache with dirty tracking and debounced flush ---
-
-const AGENT_PRESENCE = '\0presence';
-
-interface AgentFieldWriter {
-  revision: number; before: unknown; previous?: AgentFieldWriter; committed: boolean; retired: boolean;
-}
-export interface PendingAgentPersistence {
-  revision: number; precondition: SettingsCommitPrecondition; agentId: string; createdAt?: string;
-  fields: Map<string, AgentFieldWriter>; refused?: Error; membershipConflict?: boolean;
-}
-interface AgentPersistenceMutation { precondition: SettingsCommitPrecondition; before: DurableAgentConfig; after: DurableAgentConfig }
-interface AgentFieldOwnership { snapshot: Map<string, DurableAgentConfig>; fields: Map<string, Map<string, AgentFieldWriter>> }
-
-export interface CacheEntry {
-  agents: DurableAgentConfig[];
-  /** The records as last read from or written to disk, as text. Parse it ({@link baselineOf}) only when the records themselves are needed. */
-  diskSnapshot: string;
-  agentsById: Map<string, DurableAgentConfig>;
-  dirty: boolean;
-  /** Bumped on every mutation so a flush can tell whether it covered the latest state. */
-  revision: number;
-  flushTimer: ReturnType<typeof setTimeout> | null;
-  /** `refused`: a change this attempt covers was refused or retired before its primary commit, so it will not be written. */
-  pendingFlush: { promise: Promise<void>; creation: boolean; readonly refused?: boolean } | null;
-  flushFailures: number;
-  flushBarriers: number;
-  /** Commit fences travel with accepted dirty revisions, including unscoped debounce/shutdown drains. */
-  persistence?: PendingAgentPersistence[];
-  /** Allocated only while commit/rollback receipts need per-field writer provenance. */
-  fieldOwnership?: AgentFieldOwnership;
-  /** Allocated on the first remote read, before its caller can mutate shared rows.
-   * Updated for every accepted writer thereafter; contains no authority token. */
-  acceptedSnapshot?: Map<string, DurableAgentConfig>;
-  /** Filesystem identity of the project directory (see projectIdentity). */
-  identity?: string;
-  /** Loaded when neither agents.json nor its backup was there; until a write, its empty list proves nothing (#4350). */
-  unfiled?: boolean;
-  /** Loaded from a read that couldn't vouch for every row (rows dropped); cleared when a flush commits the primary. */
-  partial?: boolean;
-}
-
-function newCacheEntry(agents: DurableAgentConfig[], diskSnapshot: string, dirty: boolean): CacheEntry {
-  return {
-    agents, diskSnapshot, agentsById: buildAgentsById(agents), dirty,
-    revision: 0, flushTimer: null, pendingFlush: null, flushFailures: 0, flushBarriers: 0,
-  };
-}
-
-/** Track acceptance, including explicit same-value local saves. Retirement never infers ownership from values. */
-function recordAgentFieldWriters(entry: CacheEntry, mutation?: AgentPersistenceMutation, written?: { agentId: string; fields: readonly string[] }, remote?: SettingsCommitPrecondition): void {
-  if (!entry.fieldOwnership && !mutation && !remote) {
-    if (entry.acceptedSnapshot) entry.acceptedSnapshot = new Map(cloneAgents(entry.agents).map(agent => [agent.id, agent]));
-    return;
-  }
-  if (!entry.fieldOwnership) {
-    const snapshot = entry.acceptedSnapshot ?? new Map(cloneAgents(entry.agents).map(agent => [agent.id, agent]));
-    if (mutation) snapshot.set(mutation.before.id, structuredClone(mutation.before));
-    entry.fieldOwnership = { snapshot, fields: new Map() };
-  }
-  const state = entry.fieldOwnership;
-  const current = new Map(entry.agents.map(agent => [agent.id, agent]));
-  for (const id of new Set([...state.snapshot.keys(), ...current.keys()])) {
-    const before = state.snapshot.get(id), agent = current.get(id);
-    const identityChanged = before?.createdAt !== agent?.createdAt || !!before !== !!agent;
-    const names = new Set([...Object.keys(before ?? {}), ...Object.keys(agent ?? {}), ...(written?.agentId === id ? written.fields : [])]);
-    const named = new Set(written?.agentId === id ? written.fields : []);
-    let fields = state.fields.get(id);
-    if (!fields) { fields = new Map(); state.fields.set(id, fields); }
-    if (identityChanged) names.add(AGENT_PRESENCE);
-    const ordinaryOwned = new Map<string, AgentFieldWriter>(), remoteOwned = new Map<string, AgentFieldWriter>();
-    for (const name of names) {
-      const key = name as keyof DurableAgentConfig;
-      if (name !== AGENT_PRESENCE && !identityChanged && !named.has(name) && JSON.stringify(before?.[key]) === JSON.stringify(agent?.[key])) continue;
-      const guarded = mutation?.after.id === id && (named.has(name)
-        || JSON.stringify(mutation.before[key]) !== JSON.stringify(mutation.after[key]));
-      const writer: AgentFieldWriter = { revision: entry.revision,
-        before: structuredClone(name === AGENT_PRESENCE ? before && { agent: before, index: [...state.snapshot.keys()].indexOf(id) } : before?.[key]),
-        previous: (guarded || remote) && !identityChanged ? fields.get(name) : undefined, committed: false, retired: false };
-      fields.set(name, writer);
-      if (guarded) ordinaryOwned.set(name, writer);
-      if (remote) remoteOwned.set(name, writer);
-    }
-    const add = (precondition: SettingsCommitPrecondition, owned: Map<string, AgentFieldWriter>) => {
-      if (owned.size || precondition === mutation?.precondition) (entry.persistence ??= []).push({ revision: entry.revision, precondition,
-        agentId: id, createdAt: (agent ?? before)?.createdAt, fields: owned });
-    };
-    if (mutation?.after.id === id) add(mutation.precondition, ordinaryOwned);
-    if (remote) add(remote, remoteOwned);
-  }
-  state.snapshot = new Map(cloneAgents(entry.agents).map(agent => [agent.id, agent]));
-  if (entry.acceptedSnapshot) entry.acceptedSnapshot = state.snapshot;
-}
-
-/** Discard only fields whose last-writer receipt is still this refused operation's. */
-export function retireRefusedAgentChanges(projectPath: string, entry: CacheEntry): void {
-  const refused = (entry.persistence ?? []).filter(row => row.refused), state = entry.fieldOwnership;
-  if (!refused.length || !state) return;
-  entry.persistence = entry.persistence!.filter(row => !row.refused);
-  for (const row of refused) for (const writer of row.fields.values()) if (!writer.committed) writer.retired = true;
-  let changed = false;
-  for (const row of refused.reverse()) {
-    let agent = entry.agentsById.get(row.agentId);
-    const fields = state.fields.get(row.agentId);
-    if (!fields || (agent && agent.createdAt !== row.createdAt)) continue;
-    const presence = row.fields.get(AGENT_PRESENCE);
-    if (presence && !presence.committed && fields.get(AGENT_PRESENCE) === presence) {
-      const original = presence.before as { agent: DurableAgentConfig; index: number } | undefined;
-      if (!original) {
-        const locallyEdited = agent && [...Object.keys(agent)].some(name => fields.get(name) !== row.fields.get(name));
-        if (locallyEdited) {
-          // Never publish an unauthorized creation or discard another writer's
-          // edits to it. Keep this conflict fenced until local disposal removes
-          // the uncommitted record; unrelated records remain intact.
-          row.membershipConflict = true;
-          row.refused = new Error('Remote creation authority ended while another writer edited its uncommitted record. Its local edits remain pending; inspect the record locally before disposing it. No record was published.');
-          entry.persistence!.push(row);
-          continue;
-        }
-        entry.agents = entry.agents.filter(value => value !== agent);
-        entry.agentsById.delete(row.agentId);
-        changed = true;
-        continue;
-      }
-      if (!agent) {
-        agent = structuredClone(original.agent);
-        entry.agents.splice(Math.min(original.index, entry.agents.length), 0, agent);
-        entry.agentsById.set(agent.id, agent);
-        changed = true;
-      }
-    }
-    if (!agent) continue;
-    let retiredFields = false;
-    for (const [name, writer] of row.fields) {
-      if (name === AGENT_PRESENCE) continue;
-      if (writer.committed || fields.get(name) !== writer) continue;
-      retiredFields = true;
-      let value = writer.before, previous = writer.previous;
-      // An overwritten, refused ancestor must not resurrect when its later guarded writer retires.
-      while (previous?.retired) { value = previous.before; previous = previous.previous; }
-      if (previous) fields.set(name, previous); else fields.delete(name);
-      const key = name as keyof DurableAgentConfig;
-      if (JSON.stringify(agent[key]) !== JSON.stringify(value)) changed = true;
-      if (value === undefined) Reflect.deleteProperty(agent, name);
-      else Reflect.set(agent, name, structuredClone(value));
-    }
-    if (retiredFields) {
-      // Display receipts pin the cached object identity. Retiring a write must
-      // invalidate that observation, while retaining every later writer's fields.
-      const restored = cloneAgent(agent);
-      entry.agents[entry.agents.indexOf(agent)] = restored;
-      entry.agentsById.set(agent.id, restored);
-      changed = true;
-    }
-  }
-  state.snapshot = new Map(cloneAgents(entry.agents).map(agent => [agent.id, agent]));
-  if (entry.acceptedSnapshot) entry.acceptedSnapshot = state.snapshot;
-  if (!entry.persistence.length) delete entry.fieldOwnership;
-  entry.dirty = JSON.stringify(entry.agents) !== entry.diskSnapshot;
-  if (changed) { entry.revision++; notifyAgentConfigChanged(projectPath); }
-}
-/** Main-only explicit disposal. Already committed revisions have no pending rows and are untouched. */
-export function retireUnpersistedAgentConfig(precondition: SettingsCommitPrecondition, reason = new Error('Agent config persistence authority retired')): void {
-  for (const [projectPath, entry] of configCache) {
-    for (const row of entry.persistence ?? []) if (row.precondition === precondition) {
-      row.refused = reason;
-      for (const writer of row.fields.values()) if (!writer.committed) writer.retired = true;
-    }
-    // An in-flight atomic write must first report whether it committed. Its own failure handler retires only pre-commit rows.
-    if (!entry.pendingFlush) retireRefusedAgentChanges(projectPath, entry);
-  }
-}
-
-/** The caller's own copy of the records last acknowledged on disk. */
-export function baselineOf(entry: Pick<CacheEntry, 'diskSnapshot'>): DurableAgentConfig[] {
-  return JSON.parse(entry.diskSnapshot) as DurableAgentConfig[];
-}
-
-function buildAgentsById(agents: DurableAgentConfig[]): Map<string, DurableAgentConfig> {
-  return new Map(agents.map((a) => [a.id, a]));
-}
+export { AgentConfigBackupGuardError, agentsBackupPath, agentsConfigPath, clearHelperLink, isAgentRecord, normalizeHelperFields, readConfigFileIfPresent, readTextFile, validateAgentConfigs } from './agents-file';
+export { DurableConfigValidationError, durableConfigFailure, noteFailureStage, validatingField } from './agent-config-failures';
+export { agentConfigGeneration, baselineOf, cloneAgent, cloneAgents, configCache, configGeneration, notifyAgentConfigChanged, onAgentConfigChanged, retireRefusedAgentChanges, retireUnpersistedAgentConfig } from './agent-config-cache';
+export type { AgentConfigChangeListener, CacheEntry, PendingAgentPersistence } from './agent-config-cache';
 
 /** Populate cache if needed, then return both the agents array and the O(1) ID index. */
 export async function readAgentsEntry(projectPath: string): Promise<{ agents: DurableAgentConfig[]; agentsById: Map<string, DurableAgentConfig> }> {
   const agents = await readAgents(projectPath);
   return { agents, agentsById: configCache.get(projectPath)!.agentsById };
-}
-
-export const configCache = new Map<string, CacheEntry>();
-// A caller can still hold mutable rows after a watcher drops their clean entry.
-// Keep the disk baseline separately until the next read/write, bounded even if
-// projects are never read again. Evicted entries use the guarded cold read.
-const MAX_DROPPED_BASELINES = 128;
-const droppedBaselines = new Map<string, Pick<CacheEntry, 'diskSnapshot'>>();
-// Cold writes await readAgentsFromDisk before installing or updating a cache entry.
-// Track active per-project cold writes so an intervening write, watcher change, or
-// cache drop/clear invalidates the stale caller list instead of overwriting edits.
-const inFlightColdWrites = new Set<{ projectPath: string; invalidated: boolean }>();
-
-function invalidateColdWrites(projectPath?: string): void {
-  for (const op of inFlightColdWrites) {
-    if (!projectPath || op.projectPath === projectPath) op.invalidated = true;
-  }
 }
 
 /**
@@ -288,115 +88,6 @@ function shouldLogFlushError(entry: CacheEntry, site: 'write' | 'debounced'): bo
   times[site] = now;
   flushErrorLogs.set(entry, times);
   return true;
-}
-
-// ---------------------------------------------------------------------------
-// Agent config validation — catches ghost agents and corruption early
-// ---------------------------------------------------------------------------
-
-/** Pattern for auto-generated durable IDs: durable_<timestamp>_<random> */
-const DURABLE_ID_PATTERN = /^durable_\d+_[a-z0-9]+$/;
-
-interface ValidationIssue {
-  agentId: string;
-  issue: string;
-  severity: 'warn' | 'error';
-}
-
-/**
- * Validate an array of agent configs and return any issues found.
- * Does NOT modify the configs — callers decide how to handle issues.
- */
-export function validateAgentConfigs(agents: DurableAgentConfig[]): ValidationIssue[] {
-  const issues: ValidationIssue[] = [];
-  const seenIds = new Map<string, number>();
-
-  for (let i = 0; i < agents.length; i++) {
-    const agent = agents[i];
-
-    // Check for missing required fields
-    if (!agent.id) {
-      issues.push({ agentId: `index_${i}`, issue: 'Missing agent ID', severity: 'error' });
-      continue;
-    }
-
-    if (!agent.name) {
-      issues.push({ agentId: agent.id, issue: 'Missing agent name — will display as raw ID', severity: 'error' });
-    } else if (agent.name === agent.id || DURABLE_ID_PATTERN.test(agent.name)) {
-      // Name looks like a raw ID — likely a ghost agent
-      issues.push({ agentId: agent.id, issue: `Agent name "${agent.name}" matches ID pattern — possible ghost agent`, severity: 'warn' });
-    }
-
-    if (!agent.color) {
-      issues.push({ agentId: agent.id, issue: 'Missing agent color', severity: 'warn' });
-    }
-
-    // Check for duplicate IDs
-    const prevIndex = seenIds.get(agent.id);
-    if (prevIndex !== undefined) {
-      issues.push({ agentId: agent.id, issue: `Duplicate agent ID at indices ${prevIndex} and ${i}`, severity: 'error' });
-    } else {
-      seenIds.set(agent.id, i);
-    }
-
-    // Check worktree path exists if specified
-    if (agent.worktreePath && !agent.worktreePath.includes(path.sep)) {
-      issues.push({ agentId: agent.id, issue: `Suspicious worktreePath: "${agent.worktreePath}"`, severity: 'warn' });
-    }
-  }
-
-  return issues;
-}
-
-/**
- * Deduplicate agents by ID, keeping the first occurrence.
- * Returns deduplicated array and list of removed duplicates.
- */
-function deduplicateAgents(agents: DurableAgentConfig[]): { agents: DurableAgentConfig[]; removed: DurableAgentConfig[] } {
-  const seen = new Set<string>();
-  const result: DurableAgentConfig[] = [];
-  const removed: DurableAgentConfig[] = [];
-
-  for (const agent of agents) {
-    if (!agent.id || seen.has(agent.id)) {
-      removed.push(agent);
-    } else {
-      seen.add(agent.id);
-      result.push(agent);
-    }
-  }
-
-  return { agents: result, removed };
-}
-
-/** A persisted record is usable only if it is an object with a non-empty string ID. */
-export function isAgentRecord(value: unknown): value is DurableAgentConfig {
-  return typeof value === 'object' && value !== null && !Array.isArray(value)
-    && typeof (value as { id?: unknown }).id === 'string' && (value as { id: string }).id.length > 0;
-}
-
-export const readTextFile = (file: string): Promise<string> => fsp.readFile(file, 'utf-8');
-
-/**
- * Read a config file, returning null only when it does not exist. Any other
- * read failure (EACCES, EBUSY, EMFILE, ...) is transient from our point of view
- * and is rethrown so it never turns into a cached — and later persisted — empty
- * agent list while the file on disk is still intact.
- */
-export async function readConfigFileIfPresent(filePath: string, uncertain?: () => void): Promise<string | null> {
-  if (!(await pathExists(filePath))) {
-    if (uncertain) {
-      try { await fsp.readFile(filePath, 'utf-8'); uncertain(); }
-      catch (err) { if (!isMissingFileError(err)) uncertain(); } // telemetry-exempt: retained for the tip
-    }
-    return null;
-  }
-  const result = await readStateFile(filePath, { read: readTextFile, parse: raw => raw, isMissing: isMissingFileError });
-  if (result.state === 'good') return result.value;
-  if (result.state === 'missing') { uncertain?.(); return null; }
-  const err = result.error;
-  logFailure('core:agent-config', 'Failed to read agent config file', err, { filePath }, 'error');
-  throw err;
 }
 
 // Retain accepted read uncertainty for this process: the tip may still hold
@@ -511,120 +202,6 @@ async function readAgentsFromDisk(projectPath: string, verified?: VerifiedRecord
   return { agents: deduped, uncertain };
 }
 
-/** A well-formed handoff record (#2229, #5883). */
-function isHelperHandoff(value: unknown): value is HelperHandoff {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
-  const v = value as Record<string, unknown>;
-  if (!HELPER_HANDOFF_HOWS.includes(v.how as HelperHandoffHow)
-    || typeof v.note !== 'string'
-    || typeof v.at !== 'string' || !v.at) return false;
-  if ('headSha' in v && v.headSha !== undefined && (typeof v.headSha !== 'string' || !SHA_PATTERN.test(v.headSha))) return false;
-  if ('landingCommit' in v && v.landingCommit !== undefined && (typeof v.landingCommit !== 'string' || !LANDING_COMMIT_PATTERN.test(v.landingCommit))) return false;
-  return true;
-}
-
-/**
- * Repair helper fields (#2224) in place: drop malformed values, self-parenting
- * and parent cycles, and release a live helper whose parent no longer exists
- * so it loads as an ordinary durable agent instead of an orphan. A disposed
- * helper keeps its link for history. Configs without the fields are untouched.
- * A helper whose parent is in another project (`parentProjectPath`, #2511) is
- * left linked: from this file alone a removed project and a deleted parent
- * look the same. Returns how many records changed.
- */
-export function normalizeHelperFields(agents: DurableAgentConfig[]): number {
-  const changed = new Set<string>();
-  for (const agent of agents) {
-    const record = agent as DurableAgentConfig & Record<string, unknown>;
-    const text = (value: unknown) => typeof value === 'string' && value !== '';
-    const dropUnless = (valid: boolean, field: string) => {
-      if (valid || !(field in record)) return;
-      delete record[field];
-      changed.add(agent.id);
-    };
-    dropUnless(text(record.parentAgentId), 'parentAgentId');
-    dropUnless(record.disposable === true, 'disposable');
-    dropUnless(text(record.disposedAt), 'disposedAt');
-    dropUnless(isHelperHandoff(record.handoff), 'handoff');
-    dropUnless(text(record.pendingTask), 'pendingTask');
-    dropUnless(!!helperAccessRequest(record.requestedAccess), 'requestedAccess');
-    dropUnless(text(record.parentProjectPath) && !!record.parentAgentId, 'parentProjectPath');
-  }
-  // One index for every check: it holds the records themselves, so it sees each link as it's cleared.
-  const byId = new Map(agents.map((a) => [a.id, a]));
-  for (const agent of agents) {
-    const parentId = agent.parentAgentId;
-    if (!parentId) continue;
-    if (agent.parentProjectPath) {
-      if (parentId === agent.id) {
-        clearHelperLink(agent);
-        changed.add(agent.id);
-      }
-      continue;
-    }
-    const dangling = !byId.has(parentId);
-    if (parentId === agent.id || (!dangling && parentLinkErrorIn(byId, agent.id, parentId))
-      || (dangling && !isDisposedAgent(agent))) {
-      clearHelperLink(agent);
-      changed.add(agent.id);
-    }
-  }
-  return changed.size;
-}
-
-export class AgentConfigBackupGuardError extends Error {
-  readonly telemetryName = 'AgentConfigBackupGuardError';
-  constructor(message = 'Primary agent records were committed, but backup refresh was refused after its authority retired.') { super(message); }
-}
-
-class ImportedBackupGuardError extends AgentConfigBackupGuardError {
-  constructor() {
-    super('Imported main agent records were committed, but backup storage changed or the creation scope ended, so backup refresh was refused. The committed main record and existing backup were preserved; inspect storage before any further imported writes.');
-    this.name = 'ImportedBackupGuardError';
-  }
-}
-
-/** A durable-config update refused for one field's value (#5335). Keeps the plain Error name, so messages read as before. */
-export class DurableConfigValidationError extends Error {
-  readonly telemetryName = 'DurableConfigValidationError';
-  constructor(readonly field: string, message: string) { super(message); }
-}
-
-export function validatingField(field: string, check: () => void): void {
-  try { check(); } catch (error) {
-    throw new DurableConfigValidationError(field, error instanceof Error ? error.message : String(error));
-  }
-}
-
-/** Where a write failed, recorded by the write path itself. The first record wins. */
-const failureStages = new WeakMap<object, DurableConfigFailureStage>();
-
-export function noteFailureStage(error: unknown, stage: DurableConfigFailureStage): unknown {
-  if (error !== null && typeof error === 'object' && !failureStages.has(error)) failureStages.set(error, stage);
-  return error;
-}
-
-/**
- * The typed failure for an error from the durable-config write path (#5335).
- * Only the write path's own signals count: a field refusal, a filesystem
- * error code, and the stage the write path recorded. Anything else is
- * `unclassified`, never a guess.
- */
-export function durableConfigFailure(error: unknown): DurableConfigUpdateFailure {
-  const message = error instanceof Error ? error.message : String(error);
-  if (error instanceof DurableConfigValidationError) return { ok: false, kind: 'validation', field: error.field, message };
-  const code = (error as NodeJS.ErrnoException | undefined)?.code;
-  if (typeof code === 'string' && /^E[A-Z0-9]+$/.test(code)) {
-    const stage = (error !== null && typeof error === 'object' && failureStages.get(error)) || 'unknown';
-    return { ok: false, kind: 'operational', cause: DURABLE_CONFIG_LOCK_CODES.has(code) ? 'lock' : 'io', code, stage, message };
-  }
-  return { ok: false, kind: 'unclassified', message };
-}
-
-function agentsFileText(agents: DurableAgentConfig[]): string {
-  return JSON.stringify(agents, null, 2);
-}
-
 export async function writeAgentsToDisk(
   projectPath: string,
   agents: DurableAgentConfig[],
@@ -711,57 +288,6 @@ export async function writeAgentsToDisk(
   });
 }
 
-export function cloneAgent(agent: DurableAgentConfig): DurableAgentConfig {
-  return JSON.parse(JSON.stringify(agent)) as DurableAgentConfig;
-}
-
-export function cloneAgents(agents: DurableAgentConfig[]): DurableAgentConfig[] {
-  return JSON.parse(JSON.stringify(agents)) as DurableAgentConfig[];
-}
-
-function mergeExternalAgents(
-  baseline: DurableAgentConfig[],
-  local: DurableAgentConfig[],
-  external: DurableAgentConfig[],
-): DurableAgentConfig[] {
-  const baselineById = new Map(baseline.map((agent) => [agent.id, agent]));
-  const localById = new Map(local.map((agent) => [agent.id, agent]));
-  const externalById = new Map(external.map((agent) => [agent.id, agent]));
-  const ids = new Set([...baselineById.keys(), ...localById.keys(), ...externalById.keys()]);
-  const merged = [...ids].flatMap((id) => {
-    const baselineAgent = baselineById.get(id);
-    const localAgent = localById.get(id);
-    const externalAgent = externalById.get(id);
-    // A baseline agent missing locally was deliberately deleted in the app.
-    // Do not resurrect it merely because the same agent was edited on disk.
-    if (!localAgent) return baselineAgent ? [] : externalAgent ? [externalAgent] : [];
-    if (!externalAgent) return baselineAgent ? [] : [localAgent];
-    if (!baselineAgent) return [externalAgent];
-
-    const agent = { ...localAgent };
-    const keys = new Set([...Object.keys(baselineAgent), ...Object.keys(localAgent), ...Object.keys(externalAgent)]);
-    for (const key of keys) {
-      const baselineValue = JSON.stringify(baselineAgent[key as keyof DurableAgentConfig]);
-      const localValue = JSON.stringify(localAgent[key as keyof DurableAgentConfig]);
-      const externalValue = JSON.stringify(externalAgent[key as keyof DurableAgentConfig]);
-      if (externalValue !== baselineValue && localValue === baselineValue) {
-        if (externalAgent[key as keyof DurableAgentConfig] === undefined) {
-          delete (agent as Partial<DurableAgentConfig>)[key as keyof DurableAgentConfig];
-        } else {
-          Object.assign(agent, { [key]: externalAgent[key as keyof DurableAgentConfig] });
-        }
-      }
-    }
-    return [agent];
-  });
-
-  const baselineIds = baseline.map((agent) => agent.id).join('\0');
-  const externalIds = external.map((agent) => agent.id).join('\0');
-  const ordered = baselineIds !== externalIds ? external : local;
-  const order = new Map(ordered.map((agent, index) => [agent.id, index]));
-  return merged.sort((a, b) => (order.get(a.id) ?? Number.MAX_SAFE_INTEGER) - (order.get(b.id) ?? Number.MAX_SAFE_INTEGER));
-}
-
 export function ensureConfigWatcher(projectPath: string): void {
   const previous = configWatchers.get(projectPath);
   if (previous) {
@@ -821,10 +347,6 @@ function onConfigWatcherFailed(projectPath: string): void {
   if (entry && !entry.dirty && !entry.pendingFlush) dropCacheEntry(projectPath, entry);
 }
 
-function hashAgentsFile(raw: Buffer | string): string {
-  return createHash('sha256').update(raw).digest('hex');
-}
-
 /** Whether text just read from agents.json is byte for byte what the app wrote last, so it needs no parsing. */
 function isOwnAgentsText(projectPath: string, entry: CacheEntry, text: string): boolean {
   const selfWrite = configWatchers.get(projectPath)?.lastSelfWrite;
@@ -857,17 +379,6 @@ function onAgentsFileChanged(projectPath: string): void {
   }
   invalidateColdWrites(projectPath);
   notifyAgentConfigChanged(projectPath);
-}
-
-/** agents.json's inode, size and mtime; 'missing' if it isn't there; null if that can't be told. */
-async function agentsFileSignature(projectPath: string): Promise<string | null> {
-  try {
-    const stats = await fsp.stat(agentsConfigPath(projectPath));
-    if (!stats) return null;
-    return `${stats.ino}:${stats.size}:${stats.mtimeMs}`;
-  } catch (err) {
-    return isMissingFileError(err) ? 'missing' : null;
-  }
 }
 
 /** Looks at agents.json still in flight, so a test can wait for them rather than guess how long a stat takes. */
@@ -937,11 +448,6 @@ export class AgentConfigFlushError extends Error {
 function flushFailureKind(error: unknown, creation: boolean): AgentConfigFlushFailureKind {
   if (creation) return 'creation';
   return FLUSH_RETRY_CODES.has((error as NodeJS.ErrnoException | undefined)?.code ?? '') ? 'io' : 'policy';
-}
-
-function cancelFlushTimer(entry: CacheEntry): void {
-  if (entry.flushTimer) clearTimeout(entry.flushTimer);
-  entry.flushTimer = null;
 }
 
 async function flushEntry(
@@ -1233,36 +739,6 @@ export interface AgentConfigWritePrecondition {
   committed?(): void;
   origin?: symbol;
 }
-/** Called after a native acceptance or a filesystem observation; opaque origins are optional. */
-export type AgentConfigChangeListener = (projectPath: string, origin?: symbol) => void;
-const agentConfigChangeListeners = listenerSet<Parameters<AgentConfigChangeListener>>((err, projectPath) => {
-  logFailure('core:agent-config', 'Agent config change listener failed', err, { projectPath });
-});
-
-/**
- * Listen for changes to a project's agents: every in-app write, and external
- * edits seen by the agents.json watcher. Listeners run synchronously and may
- * be called for writes that changed nothing they care about. Returns an
- * unsubscribe function.
- */
-export const onAgentConfigChanged = agentConfigChangeListeners.on;
-
-/**
- * Bumped on every agent config change and every cache clear, so a cache built
- * on top of this one (helper-index.ts, #2511) can tell it is out of date.
- */
-export let configGeneration = 0;
-
-/** The current agent config generation (see configGeneration). */
-export function agentConfigGeneration(): number {
-  return configGeneration;
-}
-
-export function notifyAgentConfigChanged(projectPath: string, origin?: symbol): void {
-  configGeneration++;
-  if (origin === undefined) agentConfigChangeListeners.emit(projectPath);
-  else agentConfigChangeListeners.emit(projectPath, origin);
-}
 
 /** Flush any pending writes for a project path immediately */
 export async function flushAgentConfig(projectPath: string): Promise<void> {
@@ -1364,21 +840,6 @@ function scheduleCreationRecovery(projectPath: string, agents: DurableAgentConfi
   }));
 }
 
-/** Drop one project's cache entry and its pending flush timer. Its watcher stays open. */
-function dropCacheEntry(projectPath: string, entry: CacheEntry): void {
-  invalidateColdWrites(projectPath);
-  if (!entry.dirty && !entry.pendingFlush) {
-    droppedBaselines.delete(projectPath);
-    droppedBaselines.set(projectPath, { diskSnapshot: entry.diskSnapshot });
-    if (droppedBaselines.size > MAX_DROPPED_BASELINES) {
-      droppedBaselines.delete(droppedBaselines.keys().next().value!);
-    }
-  }
-  configGeneration++;
-  cancelFlushTimer(entry);
-  configCache.delete(projectPath);
-}
-
 /**
  * Clear the in-memory cache (cancels pending timers without flushing) and close
  * the agents.json watchers. Useful for tests. The watcher's own events use
@@ -1386,7 +847,7 @@ function dropCacheEntry(projectPath: string, entry: CacheEntry): void {
  */
 export function clearAgentConfigCache(projectPath?: string): void {
   invalidateColdWrites(projectPath);
-  configGeneration++;
+  bumpConfigGeneration();
   const entries = projectPath ? [configCache.get(projectPath)].filter((entry): entry is CacheEntry => !!entry) : configCache.values();
   for (const entry of entries) cancelFlushTimer(entry);
   if (projectPath) {
@@ -1481,16 +942,4 @@ export async function initializeDurableProjects(projects: readonly { path: strin
     turn = (turn ?? Promise.resolve()).then(() => settledOrSlow(done, project.path));
     return done;
   }));
-}
-
-/** A released helper is an ordinary agent: drop its link and every start_helper field. */
-export function clearHelperLink(agent: DurableAgentConfig): void {
-  delete agent.parentAgentId;
-  delete agent.parentProjectPath;
-  delete agent.disposable;
-  delete agent.handoff;
-  delete agent.pendingTask;
-  delete agent.requestedAccess;
-  delete agent.effort;
-  delete agent.routing;
 }
