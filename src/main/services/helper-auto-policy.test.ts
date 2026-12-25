@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { defaultAutoBudgetPolicy } from '../../shared/helper-auto-budget';
 import type { HelperAutoRule } from '../../shared/helper-auto-rules';
 import { AUTO_WEEK_MS, decideAutoProvider, tieSetKey, type AutoCandidate, type AutoPolicyInput } from './helper-auto-policy';
 
@@ -165,11 +166,109 @@ describe('scheduled provider preferences', () => {
     const tied = { ...newer, createdAtMs: rule.createdAtMs };
     expect(scheduled(NOW, [rule, tied])).toMatchObject({ key: A, appliedRule: tied });
   });
-  it('ignores an ineligible winner without falling through to older rules', () => {
-    const old = { ...rule, provider: 'claude-code' as const, createdAtMs: NOW - 2000 };
-    const result = scheduled(NOW, [old, rule], [cand(A, 10), cand(B, 99)]);
-    expect(result).toMatchObject({ key: A });
-    expect(result).not.toHaveProperty('appliedRule');
+  it('falls through an ineligible first rule to the next active rule, which is recorded as applied', () => {
+    const old = { ...rule, id: 'r0', provider: 'claude-code' as const, createdAtMs: NOW - 2000 };
+    // Codex is near its limit, so the older Claude rule applies although ordinary selection would take Antigravity.
+    for (const rules of [[old, rule], [rule, old]]) {
+      const result = scheduled(NOW, rules, [cand(A, 40), cand(B, 99), cand('antigravity-cli:default', 5)]);
+      expect(result).toMatchObject({ ok: true, key: A, reason: 'scheduled_provider', appliedRule: old });
+    }
+  });
+  describe('priority and shorter-window precedence', () => {
+    const HOUR = 3_600_000;
+    const AGY = 'antigravity-cli:default';
+    // Antigravity through the weekend, written after the Claude burn before its reset.
+    const broad: HelperAutoRule = { id: 'broad', provider: 'antigravity-cli', startMs: NOW - 10 * HOUR, endMs: NOW + 26 * HOUR, createdAtMs: NOW - HOUR, zone: 'UTC' };
+    const burn: HelperAutoRule = { id: 'burn', provider: 'claude-code', startMs: NOW - HOUR, endMs: NOW + 3 * HOUR, createdAtMs: NOW - 20 * HOUR, zone: 'UTC' };
+    // Ordinary selection would take Codex, so a chosen Claude or Antigravity is the rule's doing.
+    const pools = [cand(A, 60), cand(B, 5), cand(AGY, 40)];
+    const at = (now: number, rules: HelperAutoRule[], cs = pools) => [scheduled(now, rules, cs), scheduled(now, [...rules].reverse(), cs)];
+
+    it('the shorter override wins over a broader rule created later, and the broader rule returns when it ends', () => {
+      for (const d of at(burn.startMs - 1, [broad, burn])) expect(d).toMatchObject({ key: AGY, reason: 'scheduled_provider', appliedRule: broad });
+      for (const d of at(NOW, [broad, burn])) expect(d).toMatchObject({ key: A, reason: 'scheduled_provider', appliedRule: burn });
+      for (const d of at(burn.endMs - 1, [broad, burn])) expect(d).toMatchObject({ key: A, appliedRule: burn });
+      for (const d of at(burn.endMs, [broad, burn])) expect(d).toMatchObject({ key: AGY, reason: 'scheduled_provider', appliedRule: broad });
+      for (const d of at(broad.endMs, [broad, burn])) {
+        expect(d).toMatchObject({ key: B });
+        expect(d).not.toHaveProperty('appliedRule');
+      }
+    });
+
+    it('a higher priority wins over a shorter window, and a lower one loses to an unset priority', () => {
+      const raised = { ...broad, priority: 1 };
+      for (const d of at(NOW, [raised, burn])) expect(d).toMatchObject({ key: AGY, appliedRule: raised });
+      const lowered = { ...burn, priority: -1 };
+      for (const d of at(NOW, [broad, lowered])) expect(d).toMatchObject({ key: AGY, appliedRule: broad });
+      const both = [{ ...broad, priority: 5 }, { ...burn, priority: 5 }];
+      for (const d of at(NOW, both)) expect(d).toMatchObject({ key: A, appliedRule: both[1] });
+    });
+
+    describe('ordered fallback', () => {
+      it('the override applies while Claude is eligible, although Antigravity and Codex both have more headroom', () => {
+        for (const d of at(NOW, [broad, burn])) expect(d).toMatchObject({ ok: true, key: A, provider: 'claude-code', reason: 'scheduled_provider', appliedRule: burn });
+      });
+
+      it.each([
+        ['near its limit', cand(A, 96)],
+        ['exhausted', cand(A, 60, { quotaState: 'exhausted' })],
+      ])('with Claude %s inside the override window, the broad rule applies at once instead of spilling onto Codex', (_name, claude) => {
+        for (const d of at(NOW, [broad, burn], [claude, cand(B, 5), cand(AGY, 40)])) {
+          expect(d).toMatchObject({ ok: true, key: AGY, provider: 'antigravity-cli', reason: 'scheduled_provider', appliedRule: broad });
+          expect(d.evaluations.find((e) => e.key === A)!.excluded).toBeDefined();
+        }
+      });
+
+      it('a reserve-blocked Claude falls through to the broad rule, and a reserve-blocked pool is skipped inside it', () => {
+        const budget = { mode: 'reset_aware' as const, reserves: defaultAutoBudgetPolicy().reserves };
+        const budgeted = (key: string, used: number): AutoCandidate => ({ ...cand(key, used), weekly: { usedPercent: used, resetsAtMs: NOW + 144 * HOUR },
+          budgetQuota: { complete: true, asOfMs: NOW, windows: [{ name: 'weekly', usedBp: used * 100, resetsAtMs: NOW + 144 * HOUR }, { name: 'fiveHour', usedBp: 1000, resetsAtMs: NOW + 5 * HOUR }] } });
+        const GEMINI = 'antigravity-cli:Gemini Models', PARTNER = 'antigravity-cli:Claude and GPT models';
+        const run = (claudeUsed: number, rules = [broad, burn]) => decide([budgeted(A, claudeUsed), budgeted(B, 5), budgeted(GEMINI, 92), budgeted(PARTNER, 40)], { now: NOW, options: { budget, providerRules: rules } });
+
+        expect(run(60)).toMatchObject({ ok: true, key: A, reason: 'scheduled_provider', appliedRule: burn });
+        // The default reserve keeps 10%: Claude at 92% is out, and so is the Gemini pool.
+        const blocked = run(92);
+        expect(blocked.evaluations.filter((e) => e.excluded).map((e) => [e.key, e.excluded])).toEqual([[A, 'auto_reserve'], [GEMINI, 'auto_reserve']]);
+        expect(blocked).toMatchObject({ ok: true, key: PARTNER, provider: 'antigravity-cli', reason: 'scheduled_provider', appliedRule: broad });
+        expect(run(92, [burn, broad])).toMatchObject({ key: PARTNER, appliedRule: broad });
+      });
+
+      it('once the override ends the broad rule is first, with Claude eligible again or not', () => {
+        for (const cs of [pools, [cand(A, 96), cand(B, 5), cand(AGY, 40)]]) {
+          for (const d of at(burn.endMs, [broad, burn], cs)) expect(d).toMatchObject({ ok: true, key: AGY, reason: 'scheduled_provider', appliedRule: broad });
+        }
+      });
+
+      it('with every active rule\'s provider ineligible, ordinary selection runs with no applied rule', () => {
+        for (const d of at(NOW, [broad, burn], [cand(A, 96), cand(B, 5), cand(AGY, 97)])) {
+          expect(d).toMatchObject({ ok: true, key: B, provider: 'codex-cli' });
+          expect(d.ok && d.reason).not.toBe('scheduled_provider');
+          expect(d).not.toHaveProperty('appliedRule');
+        }
+        // A provider with no candidate at all is passed over the same way.
+        for (const d of at(NOW, [broad, burn], [cand(B, 5), cand(C, null, { quotaUnknownReason: 'not_supported' })])) {
+          expect(d).toMatchObject({ ok: true, key: B });
+          expect(d).not.toHaveProperty('appliedRule');
+        }
+      });
+
+      it('walks three rules in order, skipping a scheduled one and one whose provider is ineligible', () => {
+        const top: HelperAutoRule = { id: 'top', provider: 'codex-cli', startMs: NOW - 1, endMs: NOW + 1, createdAtMs: 0, zone: 'UTC', priority: 50 };
+        const later: HelperAutoRule = { ...top, id: 'later', provider: 'copilot-cli', priority: 100, startMs: NOW + 1, endMs: NOW + 2 };
+        const rules = [broad, burn, top, later];
+        const cs = (codex: number, claude: number) => [cand(A, claude), cand(B, codex), cand(AGY, 40), cand(C, null, { quotaUnknownReason: 'not_supported' })];
+        for (const d of at(NOW, rules, cs(70, 60))) expect(d).toMatchObject({ key: B, appliedRule: top });
+        for (const d of at(NOW, rules, cs(97, 60))) expect(d).toMatchObject({ key: A, appliedRule: burn });
+        for (const d of at(NOW, rules, cs(97, 96))) expect(d).toMatchObject({ key: AGY, appliedRule: broad });
+      });
+
+      it('never applies a rule to an explicitly empty or refused decision', () => {
+        const refused = scheduled(NOW, [broad, burn], [cand(A, 96), cand(AGY, 97)]);
+        expect(refused.ok).toBe(false);
+        expect(refused).not.toHaveProperty('appliedRule');
+      });
+    });
   });
   describe('antigravity-cli multi-pool preferences', () => {
     const AGY_GEMINI = 'antigravity-cli:Gemini Models';

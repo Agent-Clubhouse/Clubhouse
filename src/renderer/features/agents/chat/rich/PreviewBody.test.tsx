@@ -1,6 +1,9 @@
 import { fireEvent, render, screen } from '@testing-library/react';
 import { PreviewBody } from './FileChips';
+import { MarkdownPreview } from '../../../files/LazyMarkdownPreview';
 import { useFilePreviewStore } from '../../../../stores/filePreviewStore';
+
+beforeAll(() => MarkdownPreview.preload());
 
 vi.mock('../../../../plugins/builtin/canvas/ReadOnlyMonacoEditor', async (importOriginal) => ({
   ...await importOriginal<typeof import('../../../../plugins/builtin/canvas/ReadOnlyMonacoEditor')>(),

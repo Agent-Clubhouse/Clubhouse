@@ -5942,7 +5942,9 @@ describe('annex-client', () => {
     it('builds every outbound connection from pinned options (source check)', async () => {
       const fs = await import('fs');
       const path = await import('path');
-      const source = fs.readFileSync(path.join(__dirname, 'annex-client.ts'), 'utf8');
+      const clientFiles = fs.readdirSync(__dirname).filter((f) => /^annex-client(-[a-z-]+)?\.ts$/.test(f));
+      // Far enough apart that a call near the top of one file isn't checked against the end of the one before.
+      const source = clientFiles.map((f) => fs.readFileSync(path.join(__dirname, f), 'utf8')).join('\n'.repeat(1000));
       const pairing = fs.readFileSync(path.join(__dirname, 'annex-pairing-client.ts'), 'utf8');
       // The client's transport (#4406): its direct request spreads the route's options, which the client pins.
       const transport = fs.readFileSync(path.join(__dirname, 'annex-request.ts'), 'utf8');
@@ -5975,7 +5977,7 @@ describe('annex-client', () => {
       for (const call of transportCalls) {
         expect(transport.slice(call.index!, call.index! + 200)).toMatch(/\.\.\.(route\.)?tlsOptions,/);
       }
-      // The pins handed to requestOverRoute and pinnedPost are checked in annex-client.ts and annex-pairing-client.ts only. A new caller elsewhere needs this check extended to its file.
+      // The pins handed to requestOverRoute and pinnedPost are checked in the client's own files and annex-pairing-client.ts only. A new caller elsewhere needs this check extended to its file.
       const callers: string[] = [];
       const walk = (dir: string) => {
         for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
@@ -5985,7 +5987,7 @@ describe('annex-client', () => {
         }
       };
       walk(path.join(__dirname, '..'));
-      expect(callers.sort()).toEqual(['annex-client.ts', 'annex-pairing-client.ts', 'annex-request.ts']);
+      expect(callers.sort()).toEqual(['annex-client-streams.ts', 'annex-pairing-client.ts', 'annex-request.ts']);
       const directRoutes = [...source.matchAll(/via: 'direct', host: [^}]*tlsOptions: ([^,}]+)/g)].map((m) => m[1].trim());
       expect(directRoutes.length).toBeGreaterThan(0);
       for (const value of directRoutes) expect(value).toMatch(/^(tlsOptions|pinnedTlsOptionsFor\()/);

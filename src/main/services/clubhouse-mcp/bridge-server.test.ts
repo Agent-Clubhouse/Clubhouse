@@ -1375,4 +1375,50 @@ describe('BridgeServer readiness when a start is replaced', () => {
     await expect(firstStart).rejects.toThrow('synthetic EADDRINUSE');
     await expect(waiter).rejects.toThrow('synthetic EADDRINUSE');
   });
+
+  it('awaits beforeStart before listening while exposing waitReady synchronously', async () => {
+    const srv = await pendingServer(40041);
+    const listenSpy = vi.spyOn(srv.fake, 'listen');
+    createServerOverride.next = srv.fake;
+    let release!: () => void;
+    const gate = new Promise<void>((r) => { release = r; });
+    const startPromise = bridgeServer.start(() => gate);
+    const waiter = bridgeServer.waitReady();
+    expect(await hasSettled(waiter)).toBe(false);
+    expect(listenSpy).not.toHaveBeenCalled();
+
+    release();
+    await vi.waitFor(() => expect(listenSpy).toHaveBeenCalledTimes(1));
+    srv.listened();
+    await expect(startPromise).resolves.toBe(40041);
+    await expect(waiter).resolves.toBe(40041);
+  });
+
+  it('aborts cleanly if stop() is called while beforeStart is pending', async () => {
+    const srv = await pendingServer(40042);
+    const listenSpy = vi.spyOn(srv.fake, 'listen');
+    createServerOverride.next = srv.fake;
+    let release!: () => void;
+    const gate = new Promise<void>((r) => { release = r; });
+    const startPromise = bridgeServer.start(() => gate);
+    bridgeServer.stop();
+    release();
+    await expect(startPromise).rejects.toThrow(/stopped before listening/);
+    expect(listenSpy).not.toHaveBeenCalled();
+  });
+
+  it('clears readyPromise when beforeStart rejects and allows a clean retry', async () => {
+    const firstStart = bridgeServer.start(async () => { throw new Error('chunk load failed'); });
+    const waiter = bridgeServer.waitReady();
+    await expect(firstStart).rejects.toThrow('chunk load failed');
+    await expect(waiter).rejects.toThrow('chunk load failed');
+
+    const srv = await pendingServer(40043);
+    const listenSpy = vi.spyOn(srv.fake, 'listen');
+    createServerOverride.next = srv.fake;
+    const retry = bridgeServer.start(async () => {});
+    await vi.waitFor(() => expect(listenSpy).toHaveBeenCalledTimes(1));
+    srv.listened();
+    await expect(retry).resolves.toBe(40043);
+  });
 });

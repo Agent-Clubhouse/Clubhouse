@@ -14,6 +14,7 @@
  * before and after every await, and redacts any secret values before leaving the host.
  */
 import * as os from 'os';
+import { ensureToolsLoaded } from './clubhouse-mcp/tool-registry';
 import { parseAgentAddress } from '../../shared/agent-address';
 import type { AgentNavigationTarget, GroupProjectNavigationIndex } from '../../shared/canvas-index-types';
 import { IPC } from '../../shared/ipc-channels';
@@ -415,11 +416,13 @@ export function createAnnexConnectionsParityHost(deps: AnnexConnectionsParityDep
     readConnectionGuidance: (agentId: unknown, targetId: unknown, authorized: Authorized) => reading(authorized, () => (
       deps.getConnectionGuidance(agentIdFrom(agentId), targetIdFrom(targetId))
     ), ['connection_guidance_unavailable', 'Connection guidance could not be read.'], maxGuidanceResponseBytes),
-    readConnectionToolCatalog: (agentId: unknown, targetId: unknown, authorized: Authorized) => reading(authorized, () => (
-      deps.getConnectionGuidanceCatalog(agentIdFrom(agentId), targetIdFrom(targetId))
-    ), ['connection_tool_catalog_unavailable', 'Connection tool catalog could not be read.']),
-    previewConnectionGuidanceForRemote: (body: unknown, authorized: Authorized) => reading(authorized, () => {
+    readConnectionToolCatalog: (agentId: unknown, targetId: unknown, authorized: Authorized) => reading(authorized, async () => {
+      await ensureToolsLoaded();
+      return deps.getConnectionGuidanceCatalog(agentIdFrom(agentId), targetIdFrom(targetId));
+    }, ['connection_tool_catalog_unavailable', 'Connection tool catalog could not be read.']),
+    previewConnectionGuidanceForRemote: (body: unknown, authorized: Authorized) => reading(authorized, async () => {
       const { agentId, targetId, instructions } = bodyFields(body, ['agentId', 'targetId', 'instructions']);
+      await ensureToolsLoaded();
       return { descriptions: deps.previewConnectionGuidance(agentIdFrom(agentId), targetIdFrom(targetId), valid(instructions, isValidInstructionsMap, 'invalid_instructions')) };
     }, ['connection_guidance_preview_unavailable', 'Connection guidance preview failed.'], maxGuidanceResponseBytes),
 

@@ -34,10 +34,22 @@ vi.mock('../util/windows-pty', () => ({
   detectWindowsPty: () => mockDetectWindowsPty(),
 }));
 
-import { ensure, feedData, getSize, resize, dispose, disposeAll } from './pty-headless-terminal';
+import {
+  ensure,
+  feedData,
+  feedSnapshot,
+  getSize,
+  resize,
+  reset,
+  snapshot,
+  dispose,
+  disposeAll,
+  preloadHeadlessXterm,
+  _resetXtermLoaderForTesting,
+} from './pty-headless-terminal';
 
 describe('pty-headless-terminal', () => {
-  beforeEach(() => {
+  beforeEach(async () => {
     mockSerialize.mockClear().mockReturnValue('');
     mockTerminalDispose.mockClear();
     mockSerializerDispose.mockClear();
@@ -46,8 +58,9 @@ describe('pty-headless-terminal', () => {
     mockLoadAddon.mockClear();
     mockTerminalCtor.mockClear();
     mockDetectWindowsPty.mockReset();
-    // Clean up any sessions from previous tests
+    // Clean up any sessions from previous tests and ensure the chunk is preloaded
     disposeAll();
+    await preloadHeadlessXterm();
   });
 
   describe('feedData', () => {
@@ -107,6 +120,105 @@ describe('pty-headless-terminal', () => {
     it('does nothing for unknown agent', () => {
       dispose('unknown');
       expect(mockTerminalDispose).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('lazy xterm loading', () => {
+    it('queues writes, resizes, and snapshots in FIFO order while the xterm chunk loads', async () => {
+      _resetXtermLoaderForTesting();
+      mockWrite.mockImplementation((_data: string, cb?: () => void) => { cb?.(); });
+      mockSerialize.mockReturnValue('rendered-screen');
+
+      ensure('agent-lazy', { cols: 90, rows: 25, windowsPty: { backend: 'conpty', buildNumber: 22631 } });
+      expect(getSize('agent-lazy')).toEqual({ cols: 90, rows: 25 });
+      feedData('agent-lazy', 'chunk-1', 1);
+      resize('agent-lazy', 110, 40);
+      expect(getSize('agent-lazy')).toEqual({ cols: 110, rows: 40 });
+      const snapPromise = snapshot('agent-lazy');
+      feedData('agent-lazy', 'chunk-2', 2);
+
+      // Nothing constructed yet before the dynamic import resolves
+      expect(mockTerminalCtor).not.toHaveBeenCalled();
+
+      const snap = await snapPromise;
+      expect(snap).toEqual({ data: 'rendered-screen', seq: 1 });
+      expect(mockTerminalCtor).toHaveBeenCalledWith(expect.objectContaining({
+        cols: 90,
+        rows: 25,
+        windowsPty: { backend: 'conpty', buildNumber: 22631 },
+      }));
+      expect(mockWrite.mock.calls.map((c) => c[0])).toEqual(['chunk-1', '', '', 'chunk-2']);
+      expect(mockResize).toHaveBeenCalledWith(110, 40);
+    });
+
+    it('drops a session disposed before the xterm chunk finishes loading and resolves pending snapshots to null', async () => {
+      _resetXtermLoaderForTesting();
+      ensure('agent-gone', { cols: 80, rows: 24 });
+      feedData('agent-gone', 'hello', 1);
+      const snapPromise = snapshot('agent-gone');
+      dispose('agent-gone');
+
+      await expect(snapPromise).resolves.toBeNull();
+      await preloadHeadlessXterm();
+      expect(mockTerminalCtor).not.toHaveBeenCalled();
+    });
+
+    it('preserves size and windowsPty across reset() before the xterm chunk loads', async () => {
+      _resetXtermLoaderForTesting();
+      mockWrite.mockImplementation((_data: string, cb?: () => void) => { cb?.(); });
+      mockSerialize.mockReturnValue('fresh');
+
+      ensure('agent-reset', { cols: 100, rows: 30, windowsPty: { backend: 'conpty', buildNumber: 22631 } });
+      const snapPromise = snapshot('agent-reset');
+      reset('agent-reset');
+      feedData('agent-reset', 'after-reset', 5);
+
+      const snap = await snapPromise;
+      expect(snap).toEqual({ data: 'fresh', seq: 5 });
+      expect(mockTerminalCtor).toHaveBeenCalledTimes(1);
+      expect(mockTerminalCtor).toHaveBeenCalledWith(expect.objectContaining({
+        cols: 100,
+        rows: 30,
+        windowsPty: { backend: 'conpty', buildNumber: 22631 },
+      }));
+    });
+
+    it('settles pending snapshots to null and cleans up if terminal attachment throws', async () => {
+      _resetXtermLoaderForTesting();
+      mockTerminalDispose.mockClear();
+      mockSerializerDispose.mockClear();
+      mockLoadAddon.mockImplementationOnce(() => { throw new Error('addon boom'); });
+
+      ensure('agent-fail', { cols: 80, rows: 24 });
+      const snapPromise = snapshot('agent-fail');
+
+      await expect(snapPromise).resolves.toBeNull();
+      expect(getSize('agent-fail')).toBeUndefined();
+      expect(mockTerminalDispose).toHaveBeenCalledTimes(1);
+      expect(mockSerializerDispose).toHaveBeenCalledTimes(1);
+
+      // Subsequent session succeeds once the chunk is cached.
+      mockWrite.mockImplementation((_data: string, cb?: () => void) => { cb?.(); });
+      mockSerialize.mockReturnValue('recovered');
+      feedData('agent-ok', 'hello', 1);
+      await expect(snapshot('agent-ok')).resolves.toEqual({ data: 'recovered', seq: 1 });
+    });
+
+    it('queues feedSnapshot segments and suppresses onScreen if disposed before load completes', async () => {
+      _resetXtermLoaderForTesting();
+      const onScreen = vi.fn();
+
+      feedSnapshot(
+        'agent-snap-drop',
+        { seq: 9, data: 'hello' },
+        { cols: 95, rows: 28, onScreen },
+      );
+      expect(getSize('agent-snap-drop')).toEqual({ cols: 95, rows: 28 });
+      dispose('agent-snap-drop');
+
+      await preloadHeadlessXterm();
+      expect(onScreen).not.toHaveBeenCalled();
+      expect(mockTerminalCtor).not.toHaveBeenCalled();
     });
   });
 });

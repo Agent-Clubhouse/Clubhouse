@@ -45,7 +45,7 @@ visit(server);
 const socketTypes = new Set<string>();
 const snapshotFields = new Set<string>();
 /** The files that put a snapshot together: its payload, and the fields it spreads in. */
-const snapshotFiles = ['annex-server', 'annex-snapshot-fields'].map(file => parse(`../main/services/${file}.ts`));
+const snapshotFiles = ['annex-snapshot-assemble', 'annex-snapshot-fields'].map(file => parse(`../main/services/${file}.ts`));
 const snapshotFunctions = new Map(snapshotFiles.flatMap(file => file.statements.filter(ts.isFunctionDeclaration).map(node => [node.name?.getText(), node] as const)));
 function each(node: ts.Node, visitor: (child: ts.Node) => void) {
   visitor(node);

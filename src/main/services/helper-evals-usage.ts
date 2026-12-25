@@ -11,12 +11,14 @@
  * Coverage is `complete` only when nothing speaks against it: any doubt is
  * named in `gaps` and makes it `partial`.
  */
+import { createHash } from 'crypto';
 import type { ChatDriverId } from '../../shared/chat/capabilities';
 import type { HelperEvalTokenTotals, HelperLifecycleEvalRecord, HelperModelUsage, HelperUsageCapture, HelperUsageGap } from '../../shared/helper-evals';
 import { rollupUsage, USAGE_ROLLUP_FIGURES, type UsageRollupTotals } from '../../shared/usage-rollup.mjs';
 import { usageTurnTime } from './usage-attribution-store';
 
 const MAX_MODELS = 16;
+const MAX_TRACKED_LINES = 1_024;
 
 /** Drivers whose protocol has no token figures (docs/usage-attribution.md). */
 const DRIVERS_WITHOUT_USAGE: ReadonlySet<unknown> = new Set<unknown>(['antigravity_acp' satisfies ChatDriverId]);
@@ -48,6 +50,24 @@ function tokensOf(totals: UsageRollupTotals): HelperEvalTokenTotals {
 const hasFigure = (tokens: HelperEvalTokenTotals): boolean => USAGE_ROLLUP_FIGURES.some((k) => tokens[k] !== null);
 const unsupported = (meta: Meta): boolean => meta.coverage === 'not_supported' || DRIVERS_WITHOUT_USAGE.has(meta.driver);
 
+/** Normal end-of-turn / end-of-run outcomes written by usage-attribution-log.ts. */
+function isNormalStopReason(meta: Meta): boolean {
+  if (meta.kind === 'run') return meta.stopReason === 'completed' || meta.stopReason === 'exited';
+  return meta.stopReason === 'end_turn';
+}
+
+/** Deterministic short digest of a turn's dedup key (matching usage-rollup.mjs), or undefined when it has no id. */
+function turnDigest(record: unknown): string | undefined {
+  const r = record as { ts?: unknown; meta: Meta };
+  const m = r.meta;
+  const recordId = typeof m.recordId === 'string' && m.recordId ? m.recordId : '';
+  const turnId = typeof m.turnId === 'string' && m.turnId ? m.turnId : '';
+  if (!recordId && !turnId) return undefined;
+  const ts = typeof m.at === 'string' && /^\d{4}-\d{2}-\d{2}T/.test(m.at) ? m.at : String(r.ts ?? '');
+  const key = recordId || `${String(m.agentId)}\u0000${String(m.sessionId)}\u0000${turnId}\u0000${ts}`;
+  return createHash('sha256').update(key).digest('hex').slice(0, 24);
+}
+
 /** The earlier reading's figures as lines the rollup can add, one per model. */
 function carriedLines(tokens: HelperEvalTokenTotals, usage: HelperUsageCapture): unknown[] {
   const parts: Array<Partial<HelperModelUsage> & { tokens: HelperEvalTokenTotals }> = usage.byModel ?? [{ tokens }];
@@ -70,6 +90,8 @@ function lineGaps(lines: readonly unknown[], totals: UsageRollupTotals): HelperU
   if (totals.turnsWithoutUsage > 0) gaps.push('turns_without_usage');
   if (totals.turnsWithoutId > 0) gaps.push('repeats_unknown');
   for (const meta of lines.map(metaOf)) {
+    if (meta.stopReason === undefined) gaps.push('turn_outcome_unknown');
+    else if (!isNormalStopReason(meta)) gaps.push('turn_incomplete');
     if (!USAGE_ROLLUP_FIGURES.some((k) => typeof meta[k] === 'number')) continue;
     if (meta.completeness !== 'complete' || meta.partial === true || typeof meta.input !== 'number' || typeof meta.output !== 'number') gaps.push('figures_incomplete');
     if (meta.scope === 'main') gaps.push('subagents_excluded');
@@ -96,12 +118,47 @@ export function applyHelperUsage(record: HelperLifecycleEvalRecord, reading: Hel
   const own = reading.records.filter((r) => isOwnTurn(r, record.helperId));
   if (older && rollupUsage(own).totals.turns <= earlier.lines) return;
   const at = (r: unknown): number => usageTurnTime(r) ?? 0;
-  // The store no longer holds all the last reading counted: its folder was cleared, or a day aged out.
-  const lost = !!earlier && rollupUsage(own.filter((r) => at(r) <= earlier.capturedAtMs)).totals.turns < earlier.lines;
-  const lines = lost ? own.filter((r) => at(r) > earlier.capturedAtMs) : own;
+  // Detect history loss by exact counted-turn digests when available, so a turn written
+  // while the earlier reading was in flight can never mask a lost older turn or be skipped.
+  const earlierDigests = earlier?.lineDigests;
+  const earlierDigestSet = earlierDigests ? new Set(earlierDigests) : undefined;
+  const ownDigestSet = new Set<string>();
+  for (const r of own) {
+    const digest = turnDigest(r);
+    if (digest !== undefined) ownDigestSet.add(digest);
+  }
+  const lost = !!earlier && (earlierDigests
+    ? earlierDigests.some((digest) => !ownDigestSet.has(digest))
+    : rollupUsage(own.filter((r) => at(r) <= earlier.capturedAtMs)).totals.turns < earlier.lines);
+  const lines = lost
+    ? own.filter((r) => {
+        if (earlierDigestSet) {
+          const digest = turnDigest(r);
+          return digest !== undefined ? !earlierDigestSet.has(digest) : at(r) > earlier.capturedAtMs;
+        }
+        return at(r) > earlier.capturedAtMs;
+      })
+    : own;
   const { totals } = rollupUsage(lines);
   const added = lost ? [...carriedLines(run.tokens, earlier), ...lines] : lines;
   const count = totals.turns + (lost ? earlier.lines : 0);
+
+  let nextDigests: string[] | undefined;
+  if (totals.turnsWithoutId === 0) {
+    const newUniqueDigests: string[] = [];
+    const seenNew = new Set<string>(lost && earlierDigests ? earlierDigests : undefined);
+    for (const r of lines) {
+      const digest = turnDigest(r);
+      if (digest !== undefined && !seenNew.has(digest)) {
+        seenNew.add(digest);
+        newUniqueDigests.push(digest);
+      }
+    }
+    const merged = lost
+      ? (earlierDigests ? [...earlierDigests, ...newUniqueDigests] : undefined)
+      : newUniqueDigests;
+    if (merged && merged.length <= MAX_TRACKED_LINES) nextDigests = merged;
+  }
 
   const gaps = new Set<HelperUsageGap>([...(reading.gaps ?? []), ...lineGaps(lines, totals)]);
   if (lost) {
@@ -131,6 +188,10 @@ export function applyHelperUsage(record: HelperLifecycleEvalRecord, reading: Hel
   run.usage = {
     // Never before a line it counted, should the clock have been set back.
     capturedAtMs: lines.reduce<number>((latest, r) => Math.max(latest, at(r)), reading.finishedAtMs),
-    startedAtMs: reading.startedAtMs, lines: count, gaps: [...gaps], ...(byModel && { byModel }),
+    startedAtMs: reading.startedAtMs,
+    lines: count,
+    ...(nextDigests !== undefined && { lineDigests: nextDigests }),
+    gaps: [...gaps],
+    ...(byModel && { byModel }),
   };
 }

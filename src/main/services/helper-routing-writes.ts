@@ -2,7 +2,7 @@
 import { randomUUID } from 'crypto';
 import { isEffortValue } from '../../shared/agent-helpers';
 import { AUTO_RESERVE_PROVIDERS, isAutoBudgetPolicy } from '../../shared/helper-auto-budget';
-import { isHelperAutoRuleChange } from '../../shared/helper-auto-rules';
+import { DEFAULT_HELPER_AUTO_RULE_PRIORITY, isHelperAutoRuleChange } from '../../shared/helper-auto-rules';
 import {
   AUTO_LEVELS, type AutoLevel, BUILTIN_PRESETS, type HelperRoutingSettings, type HelperRoutingUpdate, isAutoLevel, isHelperDifficulty, isPresetModel,
   isPresetProvider, PRESET_PROVIDERS, type PresetCell, type PresetProvider, type SavedPresets,
@@ -51,7 +51,7 @@ function checkShape(update: HelperRoutingUpdate): void {
   if (!update.cells?.length && !update.reset && update.auto === undefined && update.copilotAuto === undefined && update.autoBudgetPolicy === undefined && update.autoRule === undefined) throw invalid('Send cells to change, a reset, auto, copilotAuto, autoBudgetPolicy, or autoRule.');
   if (update.copilotAuto !== undefined && typeof update.copilotAuto !== 'boolean') throw invalid('copilotAuto must be true or false.');
   if (update.autoBudgetPolicy !== undefined && !isAutoBudgetPolicy(update.autoBudgetPolicy)) throw invalid('autoBudgetPolicy needs version 1, enabled, and whole retained percentages from 0 to 100 for Claude Code and Codex.');
-  if (update.autoRule !== undefined && !isHelperAutoRuleChange(update.autoRule)) throw invalid('autoRule needs an operation and valid provider, UTC window and IANA display zone; no model override is supported.');
+  if (update.autoRule !== undefined && !isHelperAutoRuleChange(update.autoRule)) throw invalid('autoRule needs an operation and valid provider, UTC window and IANA display zone, with any priority a whole number from -100 to 100; no model override is supported.');
   for (const cell of update.cells ?? []) {
     if (!isPresetProvider(cell?.provider)) throw invalid(`${String(cell?.provider)} has no presets.`);
     if (!isAutoLevel(cell.difficulty)) throw invalid(`difficulty must be one of ${AUTO_LEVELS.join(', ')}.`);
@@ -153,7 +153,9 @@ async function writePresets(update: HelperRoutingUpdate, { surface, projectPath 
     if (change.operation !== 'create' && !existing) return refuse(new HelperRoutingError('invalid_helper_routing', 'That provider rule no longer exists. Refresh before editing.'));
     const next = before.filter((r) => r.id !== existing?.id);
     if (change.operation !== 'delete') next.push({ id: existing?.id ?? randomUUID(), createdAtMs: existing?.createdAtMs ?? Date.now(),
-      provider: change.provider, startMs: change.startMs, endMs: change.endMs, zone: change.zone });
+      provider: change.provider, startMs: change.startMs, endMs: change.endMs, zone: change.zone,
+      // The default is left out, so an older reader sees the rule it always did.
+      ...(change.priority !== undefined && change.priority !== DEFAULT_HELPER_AUTO_RULE_PRIORITY && { priority: change.priority }) });
     await orchestrationSettings.saveHelperAutoRules(next);
     await audit('helper_auto.rules', JSON.stringify(before), JSON.stringify(next));
   }

@@ -3,7 +3,7 @@
   "issue": "#4524",
   "sourceCommit": "20083b2a5fc22ceae441613ee2ea6653d3ca7e9d",
   "files": {
-    "src/main/services/annex-client.ts": 1,
+    "src/main/services/annex-client-streams.ts": 1,
     "src/main/services/annex-held-messages.ts": 1,
     "src/main/services/annex-server.ts": 1,
     "src/main/services/managed-agents/index.ts": 1,

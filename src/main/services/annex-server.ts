@@ -2,7 +2,6 @@ import { MAX_STAT_PATHS } from './agent-runtime/chat-files';
 import { sendConditionalJson, sendEncodedJson, sendJson, sendJsonAndDrain } from './annex-http';
 import { createAgentConfigRoutes } from './annex-agent-config-routes';
 import { createParityRoutes, type StrictQuery } from './annex-parity-routes';
-import { createAnnexCallers } from './annex-caller';
 import { createDefaultAnnexAgentParityHost } from './annex-agent-parity';
 import { createDefaultAnnexAgentReadsParityHost } from './annex-agent-reads-parity';
 import { createDefaultAnnexProjectParityHost, PROJECT_PARITY_WRITE_MAX_BYTES } from './annex-project-parity';
@@ -27,7 +26,7 @@ import { manageRemoteProject } from './remote-project-management';
 import { readAgentRuntimeInfo, switchDurableAgentRuntime, RuntimeSwitchError } from './agent-runtime-switch';
 import type { RuntimeMode } from '../../shared/agent-runtime-switch';
 import { onProviderRecoveryChanged } from './provider-recovery';
-import { peekPeerStoreProblem, flushPeerObservations } from './annex-peer-store';
+import { flushPeerObservations } from './annex-peer-store';
 import { onWindowBroadcast } from '../util/ipc-broadcast';
 import { annexMarketplace } from './annex-marketplace-host';
 import { MarketplaceRefusal } from './annex-marketplace';
@@ -39,7 +38,7 @@ import { terminalPromptState } from './terminal-prompt-state';
 import { APPROVAL_FEATURES, APPROVAL_FEATURES_HEADER, approvalFeatures } from '../../shared/approval-features';
 import { SNAPSHOT_VERSIONS, negotiateSnapshotVersion, snapshotVersionsFromQuery, type SnapshotVersions } from '../../shared/annex-snapshot-protocol';
 import { AnnexActionsError } from './annex-actions';
-import { ANNEX_CLIENT_HEADER, ANNEX_SERVER_HEADER, parseAnnexClientHeader, parseAnnexClientInfo, serializeAnnexClientHeader, type AnnexClientInfo } from '../../shared/annex-client-info';
+import { serializeAnnexClientHeader } from '../../shared/annex-client-info';
 import { localAnnexClientInfo } from './annex-client-info';
 import { annexTransport, observeInboundEventSocket } from './annex-link-status';
 import { AgentWorkClosedError } from './launch-gate';
@@ -56,7 +55,7 @@ import { readRemoteAgentChanges } from './remote-agent-changes';
 import { isRemoteChangesQuery } from '../../shared/remote-agent-changes';
 import { onAgentDisplayState } from './agent-display-state';
 import { MOBILE_PROJECT_LINKS_EVENT } from './mobile-project-links';
-import { hydrateProjectLinks, projectLinksStore } from './project-links-store';
+import { projectLinksStore } from './project-links-store';
 import { captureRemoteSessionHistoryBinding } from './remote-session-history-binding';
 import * as http from 'http';
 import * as https from 'https';
@@ -64,22 +63,20 @@ import * as tls from 'tls';
 import * as fs from 'fs';
 import * as path from 'path';
 import * as os from 'os';
-import { createPublicKey, randomBytes, randomInt, randomUUID, timingSafeEqual } from 'crypto';
+import { randomBytes, randomUUID } from 'crypto';
 import { WebSocketServer, WebSocket } from 'ws';
 import * as annexTls from './annex-tls';
-import { MOBILE_COMMAND_TYPES, MOBILE_GRANT_ANSWERS, type MobileCommand, type MobileGrantRequest, type MobileResponse } from '../../shared/mobile-control';
-import { getProjectState, isProjectStateReady, onProjectStateChange } from './project-state-store';
+import { MOBILE_COMMAND_TYPES, MOBILE_GRANT_ANSWERS, type MobileCommand, type MobileResponse } from '../../shared/mobile-control';
+import { onProjectStateChange } from './project-state-store';
 import { onFinishedQuickAgentsChange } from './finished-quick-agents-store';
-import type { CanvasMutation, HelperDeleteChoice, Project } from '../../shared/types';
+import type { CanvasMutation, HelperDeleteChoice } from '../../shared/types';
 import { HelperSettingsError } from './annex-helper-settings';
-import { MOBILE_WS_FRAME_MAX_BYTES, SNAPSHOT_ICONS_MAX_BYTES } from '../../shared/icon-limits';
+import { MOBILE_WS_FRAME_MAX_BYTES } from '../../shared/icon-limits';
 import { onAppEvent } from './app-event-bus';
-import { REMOTE_AGENT_OBSERVATION_VERSION, parseRemoteAgentState, type RemoteAgentState } from './remote-agent-event-feed';
-import { summarizePendingQuestions, summarizePendingPermissions } from './agent-runtime/pending-interaction-summary';
 import { MobileControlError, chatControls, chatControlsOf, pendingInteractions, MOBILE_COMMAND_MAX_ENTRIES, MOBILE_COMMAND_TTL_MS } from './mobile-control';
 import { FULL_EVENT_MAX_BYTES, forgetReviewedBy, fullEventDigest, queuedPermissionReview, rememberReviewed, wasReviewed } from './annex-full-events';
 import { agentMediaDir, readChatTranscriptPage, listChatSessions } from './agent-runtime/chat-transcript';
-import { chatSessionFold, pendingOf, readRuntimeSessionFold, type PendingFold } from '../../shared/chat/session-folds';
+import { chatSessionFold, pendingOf } from '../../shared/chat/session-folds';
 import { isGraduatedFeatureOn } from './experimental-settings';
 import { RICH_CHAT_CONTENT_FLAG } from '../../shared/chat';
 import { ZIP_LISTING_CAPS, RECEIVED_ARTIFACT_PREVIEW_LIMITS, RECEIVED_ARTIFACT_PREVIEW_ROUTES } from '../../shared/received-artifact-previews';
@@ -90,18 +87,17 @@ import { buildCreateOptions } from './mobile-agents';
 import { mobileExecutionPolicies, namesExecutionPolicy } from './mobile-execution-policy';
 import {
   DISPATCHER_CHANGED_EVENT, DISPATCHER_PRESENCE_EVENT, DISPATCHER_PROJECT_ID, activeDispatcher, dispatcherCapability, dispatcherChange,
-  dispatcherOffFields, dispatcherRecord, dispatcherShellProject, dispatcherSnapshotFlags, isDispatcherProjectId, phoneChatEvent, phoneChatEvents,
+  dispatcherOffFields, dispatcherRecord, phoneChatEvent, phoneChatEvents,
 } from './mobile-dispatcher';
 import { getDispatcherState, onDispatcherChanged } from './dispatcher/dispatcher-service';
 import { grantRequestPlaces } from './grant-request-places';
-import { helperRoutingRevision, onHelperRoutingChanged } from './helper-routing';
+import { onHelperRoutingChanged } from './helper-routing';
 import { HELPER_ROUTING_CHANGED_EVENT, helperRoutingCapability } from './mobile-helper-routing';
 import { clearMobileSettingsCaches } from './mobile-settings-cache';
 import { MOBILE_SLASH_COMMANDS_MAX, latestSlashCommands, remoteChatEvent } from './annex-chat-echo';
-import { buildMobileHelperRequests } from './mobile-helper-requests';
 import { onStartRequestsChanged } from './helper-start-requests';
 import {
-  GRANT_REQUEST_OPENED_EVENT, GRANT_REQUEST_RESOLVED_EVENT, buildMobileGrantRequests, grantOpenedPayload, grantSnapshotForPeer, toMobileGrantRequest,
+  GRANT_REQUEST_OPENED_EVENT, GRANT_REQUEST_RESOLVED_EVENT, buildMobileGrantRequests, grantOpenedPayload, toMobileGrantRequest,
   type GrantRequestPlaces,
 } from './mobile-grant-requests';
 import { onGrantRequestsChanged } from './grant-requests';
@@ -111,33 +107,22 @@ import { onDisposeRequestsChanged } from './helper-dispose-requests';
 import { MOBILE_ATTACHMENTS_CAPABILITY, MobileAttachmentService, readCappedBody } from './mobile-attachments';
 import { sniffImage } from './agent-runtime/chat-attachments';
 
-import type Bonjour from 'bonjour-service';
-import type { Service } from 'bonjour-service';
-import { createBonjour, markMdnsStopped, markMdnsUp, stopMdnsPart } from './annex-mdns';
-import { withReachableAs } from './annex-reach';
 import * as networkChannel from './annex-network-channel';
 import * as annexControl from './annex-control';
-import { createPtyInputPacer, type PtyInputFrame, type PtyInputPacer } from './annex-pty-input-pacer';
 import { CLIPBOARD_IMAGE_MAX_BASE64 } from '../../shared/annex-binary-limits';
 import { decodeControlBody, type ControlHttpRequest } from '../../shared/annex-control-protocol';
 import * as membership from './annex-network-membership';
 import * as agentCalls from './annex-agent-calls';
-import { notePairingRenewed } from './annex-pairing-renewal';
 import { receiveCapacityProbe } from './handoff-capacity-host';
 import { receiveQuotaForecastProbe } from './quota-forecast-host';
-import { cachedRepoKeys } from './project-repo-keys';
 import { NETWORK_MESSAGE_MAX_BYTES, NETWORK_PROTOCOL_VERSION, parseNetworkMessage, phoneMemberRecord } from '../../shared/annex-network-protocol';
 import * as annexEventBus from './annex-event-bus';
 import * as annexSettings from './annex-settings';
 import { annexNetworkProfile } from './annex-network-profile';
 import { listenPreferringPort, type ListenFn } from './annex-listen';
-import { buildPairingUrl, pairingHosts } from './annex-pairing-url';
 import * as annexIdentity from './annex-identity';
 import * as annexPeers from './annex-peers';
-import {
-  authorize, authorizeControlLink, isRefusal, reauthorize, refuse, stillAuthorized, type AnnexAuthRefusal, type AnnexAuthResult, type AnnexCaller,
-  type AnnexPrincipal,
-} from './annex-authorizer';
+import { authorize, authorizeControlLink, isRefusal, reauthorize, refuse, stillAuthorized, type AnnexPrincipal } from './annex-authorizer';
 import { devicesChanged, onDevicePresenceChanged } from './annex-device-signal';
 import { annexStatusChanged } from './annex-status-signal';
 import { onBoardChanged, onRosterChanged } from './group-change-signal';
@@ -151,14 +136,8 @@ import * as ptyManager from './pty-manager';
 import * as eventReplay from './annex-event-replay';
 import * as permissionQueue from './annex-permission-queue';
 import * as mobileDispatcherHelpers from './mobile-dispatcher-helpers';
-import * as controllerShellIdentity from './controller-shell-identity';
 import { registerControllerShells } from './pty-shell-sessions';
-import {
-  ControllerShells, MAX_SHELL_SESSION_ID_LENGTH, MAX_SHELL_TOMBSTONES_PER_DEVICE, MAX_SHELLS_PER_CONNECTION, SHELL_REATTACH_GRACE_MS,
-  TERMINAL_UNAVAILABLE, sameDevice, type ShellDevice,
-} from './annex-controller-shells';
-import * as pluginManifestRegistry from './plugin-manifest-registry';
-import { readKey as readPluginStorageKey } from './plugin-storage';
+import { MAX_SHELL_TOMBSTONES_PER_DEVICE, MAX_SHELLS_PER_CONNECTION, SHELL_REATTACH_GRACE_MS, sameDevice } from './annex-controller-shells';
 import { changeSavedCanvas } from './annex-canvas-mutations';
 import { groupProjectRegistry } from './group-project-registry';
 import { groupProjectHost } from './group-project-host';
@@ -168,21 +147,17 @@ import { HUMAN_GROUP_ROLES_CAPABILITY, HUMAN_GROUP_ROLES_LIMITS, isHumanGroupRol
 import { agentRegistry } from './agent-registry';
 import { bindingManager } from './clubhouse-mcp/binding-manager';
 import * as fileService from './file-service';
-import { resolveConfinedWorktreeById, redactHomePath, GitTargetError } from './annex-git-target';
-import { isValidRemoteWorktreeId } from '../../shared/remote-worktree';
 import { MobileAgentStarts } from './mobile-agent-starts';
 import { createUploadRoutes } from './annex-upload-routes';
 import { app } from 'electron';
 import { getProvider } from '../orchestrators';
 import { getAgentRuntime, isChatAgent, onChatEvent } from './agent-runtime';
-import { heldAgentIdentityKey } from './held-agent-identity';
-import { localMemberObservation } from './group-project-member-status';
-import { type ChatEvent, type ChatSessionState, type AgentRuntime } from '../../shared/chat';
+import { type ChatEvent, type ChatSessionState } from '../../shared/chat';
 import { deliverWithRuntime } from './deliver-with-runtime';
 import { injectPtyText } from './agent-runtime/pty-input';
 import { AgentStoppingError } from './agent-runtime/agent-stopping';
 import { isAgentWaitingError } from './agent-runtime/terminal-input-guard';
-import { spawnAgent, killAgent, getAvailableOrchestrators } from './agent-system';
+import { getAvailableOrchestrators } from './agent-system';
 import { appLog } from './log-service';
 import { logFailure } from './log-failure';
 import { every, pendingCall, socketLiveness } from './timing';
@@ -190,17 +165,16 @@ import { buildChatPage } from './annex-chat-pages';
 import { annexChatTail, configureAnnexChatTailProjection } from './annex-chat-tail';
 import { readControllerChat, resetControllerChatReads } from './annex-controller-chat';
 import { forgetAppendedNotes, MOBILE_PERSISTENT_APPROVALS, boundToolInput } from './annex-chat-bounds';
-import { ICON_TEMPORARILY_UNAVAILABLE, TEMPORARY_FAILURE_RETRY_MS as ICON_RETRY_MS, readIconImage, type IconImage } from './icon-images';
+import { ICON_TEMPORARILY_UNAVAILABLE, readIconImage } from './icon-images';
 import { broadcastToAllWindows } from '../util/ipc-broadcast';
 import { IPC } from '../../shared/ipc-channels';
 import type { DigestSince } from '../../shared/group-project-types';
 import { decodeDigestSince, SINCE_CHANNELS_PARAM } from '../../shared/digest-since';
 import { getDispatcherPresence, onDispatcherPresenceChanged } from './dispatcher-presence';
 import { HostAvailabilityError } from './host-availability';
-import { observeQuickAgents, startQuickAgent } from './quick-agent-service';
+import { observeQuickAgents } from './quick-agent-service';
 import { knownQuickAgents, observeQuickAgentRuntimes, quickAgentExitOutcome } from './quick-agent-events';
 import { captureReadOnlyProjectWitness, captureReadOnlyAgentTargetWitness } from './read-only-agent-target-witness';
-import { ANNEX_PROTOCOL_VERSION } from '../../shared/types';
 import { handshakeAttributes, parseTelemetryHello, telemetryHelloAck } from '../telemetry/annex-handshake';
 import { rememberAnnexIncidentPhone, rememberAnnexIncidentTrace } from '../telemetry/feedback-incident';
 import { tel, withRemoteParent } from '../telemetry/facade';
@@ -209,14 +183,11 @@ import { traceHttpResponse } from '../telemetry/annex-request';
 import { validatedTraceparent } from '../telemetry/trace-context';
 import { chatEventTraceparent } from '../telemetry/chat-trace-context';
 import {
-  annexRestFlow, pairResultFor, recordClients, recordControlDenied, recordChatPageOverflow, recordPairServed, recordReplay, recordServerStarted,
-  recordSnapshotBuild, recordSnapshotFailure, recordTlsFallback, restTraceparent, setAnnexRoutes, type SnapshotTrigger, wsTraceparent,
+  annexRestFlow, recordClients, recordControlDenied, recordChatPageOverflow, recordReplay, recordServerStarted, recordTlsFallback, restTraceparent,
+  setAnnexRoutes, wsTraceparent,
 } from '../telemetry/annex-telemetry';
 import { validateAgentGitName } from '../../shared/agent-name';
-import { ANNEX_BUFFER_HEADERS, annexPtyHost } from '../../shared/annex-pty';
-import { detectWindowsPty } from '../util/windows-pty';
 import { readStartupStatus } from './startup-status';
-import type { AnnexStatus, AnnexPeer, AgentDetailedStatus } from '../../shared/types';
 import { assertAllowedPath } from './path-sandbox';
 import { projectFileOperation, RemoteFileError } from './annex-project-files';
 import { MOBILE_PROJECT_FILES_CAPABILITY, type RemoteFileRequest } from '../../shared/annex-files';
@@ -228,10 +199,7 @@ import { HandoffPolicyError } from './remote-handoff-policy';
 import { dispatchHandoffPolicyRoute } from './remote-handoff-policy-routes';
 import { recoverPairing, removeOwnPairing, SelfPairingReviews, type SelfPairingWitness } from './annex-pairing-recovery';
 import { parsePairingRecoveryRequest } from '../../shared/annex-pairing-recovery';
-import { freshSavedPairing } from './annex-pairing-incarnation';
-import { VOICE_BODY_MAX_BYTES, VOICE_ROUTES, answerVoiceRoute, createVoiceStartAbortController, badRequestAnswer, notPairedAnswer, publishVoiceAnswer, voiceAdmissionAssertion, voiceRouteTakesBody, type VoiceHttpAnswer, type VoiceRouteKind } from './annex-voice-routes';
-import { isVoiceBrokerHeartbeat, type VoiceBrokerCaller, type VoiceBrokerEvent } from '../../shared/voice-broker';
-import { VoiceAdmissions, type VoiceBinding } from './annex-voice-admission';
+import { VOICE_ROUTES, type VoiceRouteKind } from './annex-voice-routes';
 import { EVERY_PAIRING, onPairingRetired } from './pairing-bindings';
 import { createAnnexNotificationSettingsRead } from './annex-notification-settings-host';
 import { createAnnexManagedLibraryRead } from './annex-managed-library-host';
@@ -239,10 +207,7 @@ import { GROUP_PARITY_INJECT_BODY_MAX_BYTES, GROUP_PARITY_MEMBERSHIP_BODY_MAX_BY
 import { createAnnexAgentAppDefaultsRead } from './annex-agent-app-defaults-host';
 import { createAnnexOtherAppPreferencesRead } from './annex-other-app-preferences-host';
 import { combinePrivateReadAssertions, sendPrivateJson } from './annex-private-read';
-import {
-  AGENT_UPDATED_EVENT, NETWORK_UPDATED_EVENT, PROGRESSIVE_SNAPSHOT_CAPABILITY, PROJECT_UPDATED_EVENT, TIER1_FRAME, TIER2_FRAME, agentPatch,
-  buildTier1, buildTier2, diffProjects, isEntityPatch, projectBaseline, projectPatch, projectWire, type ProjectBaseline,
-} from './annex-progressive-snapshot';
+import { PROGRESSIVE_SNAPSHOT_CAPABILITY, isEntityPatch } from './annex-progressive-snapshot';
 import { COMPRESSION_CAPABILITY, CONDITIONAL_GET_CAPABILITY, WS_DEFLATE_OPTIONS, etagMatches, refuseUpgrade, weakEtag, withVary } from './annex-wire';
 import { AnnexStreamScopeError } from './annex-stream-scope';
 import { ANNEX_STREAM_SCOPE_FEATURE } from '../../shared/annex-stream-scope';
@@ -252,86 +217,97 @@ import { TERMINAL_FILE_DROP_LIMITS } from '../../shared/terminal-file-drop';
 import { RemoteFileWatches, RemoteFileWatchError } from './remote-file-watches';
 import { fileWatchTarget } from './annex-file-watch-target';
 import { REMOTE_FILE_WATCH_LIMITS, REMOTE_FILE_WATCH_HEADER, isRemoteWatchUuid, parseRemoteWatchCredential, parseRemoteWatchIntent } from '../../shared/remote-file-watch';
-import { pickFields } from '../../shared/records';
 import { type AnnexHttpRoute, type AnnexRouteContext, boundedErrorMeta, failRouteRequest, isBodyTooLarge, MAX_BODY_SIZE, parseJsonBody, privateRequestRefused, queryOf, readBody, refuseOversizedBody } from './annex-route';
 import { createHostOperationRoutes } from './annex-host-operation-routes';
 import { agentCallRoutePattern, CONNECTION_DIRECTIONS_ROUTE, createNetworkRoutes, FEDERATION_CONTROLLER_ROUTE, LINKED_PROJECT_STATE_ROUTE, PROJECT_LINKS_ROUTE } from './annex-network-routes';
 import { PEER_REVOKED_CLOSE_CODE, reverseIncomingMessage, reverseLinkLiveness, reverseRequestLive, ReverseResponse, ReverseSubscriber } from './annex-reverse-io';
 import { createChatContentRoutes, receivedArtifactPreviewsEnabled } from './annex-chat-content-routes';
 import { createGitOperationRoutes, operationOwner, sendOperationRefusal } from './annex-git-operation-routes';
-import {
-  fitSnapshotFrame, noteFrameSize, readBoundedPtyBuffer, reportFrameOverLimit, reportSnapshot, resetFrameLogs, type SnapshotForm,
-  type SnapshotIconStats,
-} from './annex-frame-limits';
+import { resetFrameLogs } from './annex-frame-limits';
 import { createPhoneCommands } from './annex-phone-commands';
 import { createPhoneSettingsRoutes } from './annex-phone-settings-routes';
 import { createSessionRoutes } from './annex-session-routes';
 import {
-  authorizerDeps, captureSocket, clientKindOf, connectedPeerFingerprints, controlFence, controllerSurface, controlStillAllowed, deviceOf,
-  deviceStillAllowed, findPairedPeer, humanPairings, isPhoneSocket, mobileCommands, mobileSessionPeers, nextServerGeneration, pairingIncarnationNow,
-  PHONE_ICON, privateStreamScopes, reverseSockets, serverGeneration, setTlsServer, setWebSocketServer, socketStillPaired, statusConnections,
-  streamScopeOwner, streamScopeRequested, tlsServer, type WsAuthType, wsAuthTypes, wsClientKinds, wsPeerFingerprints, wsPeerIncarnations, wsPeerPins,
-  wss, wsTelemetryPeerServices,
+  authorizerDeps, clientKindOf, controlFence, controllerSurface, controlStillAllowed, findPairedPeer, humanPairings, isPhoneSocket, mobileCommands,
+  mobileSessionPeers, nextServerGeneration, pairingIncarnationNow, privateStreamScopes, reverseSockets, serverGeneration, setTlsServer,
+  setWebSocketServer, socketStillPaired, statusConnections, streamScopeOwner, streamScopeRequested, tlsServer, type WsAuthType, wsAuthTypes,
+  wsClientKinds, wsPeerFingerprints, wsPeerIncarnations, wsPeerPins, wss, wsTelemetryPeerServices,
 } from './annex-sockets';
 import {
   agentLastActivity, detailedStatusCache, getAgentExecutionMode, getDetailedStatus, hookEventToDetailedStatus, isAgentRunning, lastActivityAt,
   noteAgentActivity,
 } from './annex-agent-status';
 import {
-  cancelQuickAgentCleanup, localQuickRuns, localQuickTargetCheck, QUICK_AGENT_COLOR, quickAgentCleanupTimers, quickAgentWireFields,
-  readLocalQuickProjects, reconcileLocalQuickAgents, setTrackedQuickAgent, trackedQuickAgents, untrackQuickAgent,
+  cancelQuickAgentCleanup, localQuickRuns, localQuickTargetCheck, quickAgentCleanupTimers, quickAgentWireFields, readLocalQuickProjects,
+  reconcileLocalQuickAgents, setTrackedQuickAgent, trackedQuickAgents, untrackQuickAgent,
 } from './annex-quick-agents';
 import {
-  catalogOrchestration, dispatcherAgentView, type DurableConfigs, finishedQuickAgentList, finishedQuickAgentsSnapshot, getOrchestratorsMap,
-  getTerminalColors, getThemeColors, mapDurableAgent, projectStateEntry, projectStateSnapshot, snapshotProjectLinks, thisMachine,
+  catalogOrchestration, dispatcherAgentView, finishedQuickAgentList, getTerminalColors, getThemeColors, mapDurableAgent, projectStateEntry,
+  snapshotProjectLinks, thisMachine,
 } from './annex-snapshot-fields';
 import { isPhoneMember, NETWORK_CAPABILITY, networkForPhone } from './annex-phone-network';
 import {
-  agentKey, broadcastAndBuffer, broadcastFrame, broadcastWs, canObserveAgentState, firstSnapshotWaiters, FRAME_ENVELOPE_BYTES, handOffEntityPatch,
-  hasObservationAudience, HELD_FRAMES_MAX, heldFrames, type HeldFrames, holdFirstFrames, holdFrame, issuePrivateStreamScope, type LiveAudience,
-  parkedSockets, patchedAgents, phoneVisibleAgents, progressiveSeen, releaseFrames, safeSend, sendGroupChange, sendImportsChanged, sendRosterChange,
-  sendWithCursor, SEQ_SKIPPED_EVENT, type SnapshotCursor, snapshotFormOf, withdrawnAgents, wsIconRefs, wsProgressive, wsSnapshotCursor, setProgressiveSeen } from './annex-live-frames';
+  broadcastAndBuffer, broadcastWs, canObserveAgentState, firstSnapshotWaiters, FRAME_ENVELOPE_BYTES, handOffEntityPatch, hasObservationAudience,
+  HELD_FRAMES_MAX, heldFrames, holdFirstFrames, holdFrame, issuePrivateStreamScope, type LiveAudience, parkedSockets, patchedAgents, releaseFrames,
+  safeSend, sendGroupChange, sendImportsChanged, sendRosterChange, SEQ_SKIPPED_EVENT, type SnapshotCursor, withdrawnAgents, wsIconRefs, wsProgressive,
+  setProgressiveSeen,
+} from './annex-live-frames';
 import {
   backgroundLeases, DEFAULT_LEASE_MS, endBackgroundLease, endUnauthorizedBackgroundLeases, forgetBackgroundLease, lockingSockets, MAX_LEASE_MS,
-  noteTier2Owed, owesTier2, parkMobileSocket, reattachBackgroundLease, releaseMtlsLockIfLastClient, releaseSocketLock, sessionKey, sessionPaused,
-  sessionPauseOwner, type Tier1Sent, tier2Owed, tier2Receipts, tier2Waiters, validSessionId, wsLiveness, wsSessionIds, forgetAllTier2,
-  setSessionPaused, setSessionPauseOwner,
+  owesTier2, parkMobileSocket, reattachBackgroundLease, releaseMtlsLockIfLastClient, releaseSocketLock, sessionKey, sessionPauseOwner, tier2Owed,
+  tier2Receipts, tier2Waiters, validSessionId, wsLiveness, wsSessionIds, setSessionPaused, setSessionPauseOwner,
 } from './annex-parked-sockets';
+import { captureAgentObservation, observationDurablePath, observationProjectPaths, observationRevisions, ptyObservationListeners } from './annex-agent-observation';
+import {
+  appUpdateStateKey, broadcastAgentChange, broadcastSnapshotRefresh, deliverFirstSnapshot, fenceRemovedAgents, ICON_RETRY_REFRESH_DELAY_MS,
+  ICON_RETRY_REFRESH_MAX, noteProjectChange, noteSnapshotChange, observePtyAgent, prepareSnapshotObservations, prunePatchedAgents,
+  pushAgentObservation, readSnapshotSources, refreshDebounce, refreshHasReader, refreshSnapshotNow, scheduleSnapshotRefresh, sendFirstSnapshot,
+  SNAPSHOT_BUILD_TIMEOUT_MS, SNAPSHOT_OVERSIZE_RECHECK_MS, SNAPSHOT_OVERSIZE_RETRY_MS, SNAPSHOT_REFRESH_DEBOUNCE_MS, SNAPSHOT_RETRY_DELAYS_MS,
+  snapshotDirtyRevision, snapshotDirtyThroughSeq, snapshotPublishedRevision, snapshotUnpatchedRevision, snapshotUnpatchedThroughSeq,
+  wsApprovalFeatures, wsSnapshotVersions, stopSnapshots,
+} from './annex-snapshot';
+import { readCanvasState } from './annex-snapshot-sources';
+import { assembleSnapshot, snapshotFrame } from './annex-snapshot-assemble';
+import {
+  authenticatePeer, awaitingFirstConnection, callerOf, directCaller, loggedRefusals, logRefusedPeer, pairingRequestFence, type PeerAuthResult,
+  readCallerOf, readJsonBody, reauthorizeDirect, refuseIfAccessEnded, rememberAuthenticatedClient, rememberClientHeader, serverClientHeader,
+} from './annex-peer-auth';
+import {
+  type AgentLookupEntry, answerFailure, clearAgentLookupCache, findAgentAcrossProjects, findMobileAgent, findProjectById, isDispatcherOffForStart,
+  liveChatSessionId, routeGroupProject, routeProject,
+} from './annex-agent-lookup';
+import {
+  closePtyInputPacer, handleAgentBufferRoute, handleAttachWs, handleCloseShellWs, handleShellBusyRoute, handleSpawnShellWs, MAX_PTY_INPUT_SIZE,
+  ptyInputPacerFor, refusedAsDispatcherHelper, resolveShellCwd, sendPtyError, sendWsError, shells, terminalReadableBy, withLifecycleSlot,
+} from './annex-terminals';
+import { handleKillAgentWs, handleSpawnQuickAgentWs, handleWakeAgentWs, stopAgentForAnnex } from './annex-agent-start-stop';
+import { endAllVoiceCalls, voiceDeviceEnded, voiceHeartbeat, voiceRouteHandler, setVoiceDeviceEndedProbe } from './annex-voice-calls';
+import {
+  advertise, advertisedHosts, boundHost, pairingPort, republishLater, serverPort, unpublishBonjour, setBoundHost, setServerPort, setPairingPort,
+  setRepublishBonjour,
+} from './annex-advertise';
+import { pushNetworkToPhones, forgetNetworkTold } from './annex-phone-network-push';
+import { closePeerSockets, endConnectionsOfEndedPairing } from './annex-cut-off';
+import {
+  allowPairingAgain, answeredPreflight, currentPinIssuedAt, dropUnconnectedPeers, getStatus, handlePairingRequest, handleTlsPair, listenerPortsMoved,
+  PAIR_MESSAGES, pairedDeviceAlias, pairingPaused, pairingServer, PIN_TTL_MS, prunePins, regeneratePin, rotatePin, sendIdentity, setPairingServer,
+  setListenerPortsMoved, stopPairing, setPinReusable,
+} from './annex-pairing-server';
+
+export { republishAdvertisement } from './annex-advertise';
+export { closeSocketsUnlessController, disconnectPeer, endConnectionsOfEndedPairing, revokePeer } from './annex-cut-off';
+export { allowPairingAgain, getStatus, pairedDeviceAlias, regeneratePin } from './annex-pairing-server';
+
+export { broadcastSnapshotRefresh } from './annex-snapshot';
+export type { AgentChange } from './annex-snapshot';
 
 export { connectedPeerFingerprints, getLiveStatusLinks, sessionOnlyPeers } from './annex-sockets';
 export { getAgentExecutionMode } from './annex-agent-status';
-
-// ---------------------------------------------------------------------------
-// Server state
-// ---------------------------------------------------------------------------
-
-/** Check if a CORS origin is allowed (file:// or localhost). */
-function isAllowedCorsOrigin(origin: string): boolean {
-  if (!origin) return false;
-  if (origin === 'file://') return true;
-  try {
-    const parsed = new URL(origin);
-    return parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1';
-  } catch {
-    return false;
-  }
-}
 
 // Pairing port (plain HTTP): POST /pair, GET /api/v1/identity, OPTIONS
 const operationReceipts = new OperationReceipts();
 const mobileAttachments = new MobileAttachmentService();
 const relationshipOperations = new RemoteRelationships(new HostRelationshipDependencies());
-const callerOf = createAnnexCallers({
-  serverRun: () => tlsServer ? serverGeneration : null,
-  pairing: (fingerprint) => humanPairings.capture(fingerprint),
-  controls: (principal) => stillAuthorized(principal, authorizerDeps),
-  requestLive: reverseRequestLive,
-});
-/** The caller of a read whose answer carries this run's `epoch`: it stops waiting when that epoch ends too. */
-function readCallerOf(ctx: AnnexRouteContext): ReturnType<typeof callerOf> {
-  const epoch = mobileCommands.epoch;
-  return callerOf(ctx, () => epoch === mobileCommands.epoch);
-}
 
 const mobileStarts = new MobileAgentStarts({
   isRunning: isAgentRunning,
@@ -355,8 +331,6 @@ const mobileStarts = new MobileAgentStarts({
     broadcastAgentChange(projectId, agentId);
   },
 });
-let pairingServer: http.Server | null = null;
-let pairingPort = 0;
 /** Answers 503 to everything when the TLS server couldn't be created. Nothing authenticated is ever served without TLS. */
 let httpServer: http.Server | null = null;
 /** Includes sockets still waiting for a TLS handshake, HTTP headers, or a WebSocket upgrade. */
@@ -382,202 +356,10 @@ onProviderRecoveryChanged(() => { if (wss) broadcastSnapshotRefresh(); });
 onAgentDisplayState((agentId, status) => {
   if (wss) { broadcastAndBuffer('agent:status', { agentId, status }); pushAgentObservation(agentId); }
 });
-let bonjour: InstanceType<typeof Bonjour> | null = null;
-let bonjourService: Service | null = null;
-/** Publishes the advertisement again (after a dead mDNS socket, or on wake); set while the server runs. */
-let republishBonjour: (() => void) | null = null;
-const republishLater = pendingCall(() => republishBonjour?.());
 /** Stops pushing network changes to phones. */
 let unsubMembership: (() => void) | null = null;
-/** How long to wait before replacing an mDNS socket that couldn't start. */
-const MDNS_RESTART_DELAY_MS = 30_000;
-let serverPort = 0; // Main TLS port
-let boundHost = ''; // networkProfile.host while running
-/** Listener ports taken by something else at the last start (#3608), and where Annex listens instead. */
-let listenerPortsMoved: NonNullable<AnnexStatus['listenerPortsMoved']> = {};
 const pendingListens = new Set<() => void>();
-let currentPin = '';
-let currentPinIssuedAt = 0;
-const pinRotation = pendingCall(() => {
-  if (pairingServer || tlsServer) rotatePin('expired');
-});
-/** How long a PIN can be used, and how long after it was used or replaced it is still recognised. */
-const PIN_TTL_MS = 10 * 60 * 1000;
-/** How long a peer paired by PIN has to connect for the first time, counted from when it paired (#4410). */
-const FIRST_CONNECTION_GRACE_MS = 10 * 60 * 1000;
-/**
- * Wrong PINs from any address, across PINs, before pairing is paused for the whole
- * install, on top of the per-address limit. Only a successful pairing or the person
- * reopening pairing in Settings resets it.
- */
-const PIN_FAILURE_LIMIT = 10;
-let pinFailures = 0;
-let pairingPaused = false;
-/** PINs that paired a device, kept for their lifetime so a retry after a lost answer can be told apart from a second device. */
-interface SpentPin { pin: string; expiresAt: number; fingerprint: string; certFingerprint: string; response: Record<string, unknown> }
-const spentPins: SpentPin[] = [];
-/** PINs that ran out or were replaced unused, kept for a while so the answer can say so. */
-const expiredPins: Array<{ pin: string; until: number }> = [];
-/** Test harness only: the PIN stays usable for any number of pairings. */
-let pinReusable = false;
-/** Peers paired by PIN that haven't made a pinned connection yet, with when they're dropped if they never do. */
-const awaitingFirstConnection = new Map<string, number>();
-/** Fingerprints already logged as needing pairing again, so a retrying peer doesn't fill the log. */
-const loggedRefusals = new Set<string>();
-// Track peer fingerprint per WebSocket connection (for mTLS connections)
 let nextStatusConnection = 0;
-
-// --- Voice broker (docs/contracts/voice-broker-v1.md) ---------------------------------------------
-// Callers and their admission are VoiceAdmissions' (annex-voice-admission): this server supplies the
-// facts it alone knows, and delivers events and heartbeats only for a socket admitted as that binding.
-
-/** The host's voice module, once a caller has used a voice route (nothing of voice loads before). */
-let voiceHost: typeof import('./annex-voice-host') | null = null;
-const voiceAdmissions = new VoiceAdmissions({
-  pairingIncarnationNow,
-  stillAllowed: (principal) => !isRefusal(reauthorize(principal, authorizerDeps)),
-  // Annex off (or not yet on): no paired device is authorized, as no request would be (directCaller).
-  serverOn: () => !!tlsServer,
-  serverGeneration: () => serverGeneration,
-});
-
-/** Whether an event socket was admitted as exactly this binding: device, pairing, direction and certificate. */
-function socketIsVoiceBinding(ws: WebSocket, caller: VoiceBrokerCaller, bound: VoiceBinding): boolean {
-  return wsAuthTypes.get(ws) === 'mtls'
-    && wsPeerFingerprints.get(ws) === caller.deviceId
-    && wsPeerIncarnations.get(ws) === bound.incarnation
-    && wsPeerPins.get(ws) === bound.principal.pin
-    && (reverseSockets.has(ws) ? 'reverse' : 'direct') === bound.principal.via;
-}
-
-/**
- * The broker's emit: only to the event sockets admitted as that caller's binding, while it is still
- * authorized, in the stream's {type, payload} envelope. A pairing that ended (an unpair, then a late
- * summary_ready) or Annex turned off reaches no one.
- */
-function emitVoiceEvent(caller: VoiceBrokerCaller, event: VoiceBrokerEvent): void {
-  const bound = voiceAdmissions.bindingOf(caller);
-  if (!wss || !bound || voiceAdmissions.authorize(caller) !== 'ok') return;
-  const frame = JSON.stringify({ type: event.type, payload: event });
-  for (const client of wss.clients) {
-    if (!socketIsVoiceBinding(client, caller, bound) || !socketStillPaired(client)) continue;
-    safeSend(client, frame);
-  }
-}
-
-async function loadVoiceBroker() {
-  voiceHost ??= await (await import('./voice-loaders')).loadAnnexVoiceHost();
-  return voiceHost.annexVoiceBroker({ authorize: (caller) => voiceAdmissions.authorize(caller), emit: emitVoiceEvent });
-}
-
-/** A voice.heartbeat frame on an event socket: the caller is the socket's own binding. Never answered. */
-function voiceHeartbeat(ws: WebSocket, frame: unknown): void {
-  const broker = voiceHost?.existingAnnexVoiceBroker();
-  if (!broker || wsAuthTypes.get(ws) !== 'mtls' || !isVoiceBrokerHeartbeat(frame)) return;
-  const fingerprint = wsPeerFingerprints.get(ws);
-  const admittedUnder = wsPeerIncarnations.get(ws);
-  if (!fingerprint || !admittedUnder) return;
-  const auth = authorize({ fingerprint, pin: wsPeerPins.get(ws), via: reverseSockets.has(ws) ? 'reverse' : 'direct' }, authorizerDeps);
-  if (!auth.ok) return;
-  const caller = voiceAdmissions.callerFor(auth.principal, admittedUnder);
-  if (caller) broker.heartbeat(caller, frame);
-}
-
-/** Tests only: told each time a device's voice calls are ended. */
-let voiceDeviceEndedProbe: ((fingerprint: string) => void) | undefined;
-
-/** A device's pairing ended: its voice calls end and can't be resumed, and its bindings are dropped. */
-function voiceDeviceEnded(fingerprint: string): void {
-  voiceDeviceEndedProbe?.(fingerprint);
-  voiceAdmissions.endDevice(fingerprint);
-  if (voiceHost) void voiceHost.voiceDeviceRevoked(fingerprint);
-}
-
-/** Annex is going off: every device with a voice binding has its calls ended now, and every binding goes. */
-function endAllVoiceCalls(): void {
-  const devices = voiceAdmissions.endAll();
-  if (voiceHost) for (const device of devices) void voiceHost.voiceDeviceRevoked(device);
-}
-
-function sendVoiceAnswer(res: http.ServerResponse, answer: VoiceHttpAnswer): void {
-  if (res.writableEnded || res.destroyed) return;
-  if (answer.retryAfter !== undefined && !res.headersSent) res.setHeader('Retry-After', String(answer.retryAfter));
-  sendJson(res, answer.status, answer.body);
-}
-
-/**
- * Every /api/v1/mobile/voice route. A device with no pairing in effect is refused before its body is
- * read or the broker (or its provider list) is asked anything; a body is capped before it is parsed,
- * and the caller is checked again once it has arrived.
- */
-function voiceRouteHandler(kind: VoiceRouteKind): AnnexHttpRoute['handler'] {
-  const handler = async (ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> => {
-    // A refused start is logged by its code and status only: no device, body or session.
-    const startRefused = (status: number, code: unknown): void => {
-      if (kind === 'start') appLog('core:annex', 'info', 'Voice start refused', { meta: { status, code: typeof code === 'string' ? code : 'unknown' } });
-    };
-    const refusedWith = (answer: VoiceHttpAnswer): VoiceHttpAnswer => {
-      startRefused(answer.status, (answer.body as { code?: unknown } | null)?.code);
-      return answer;
-    };
-    const caller = voiceAdmissions.callerFor(ctx.principal, pairingIncarnationNow(ctx.principal.fingerprint));
-    if (!caller) { ctx.req.resume(); sendVoiceAnswer(ctx.res, refusedWith(notPairedAnswer())); return; }
-    const admitted = voiceAdmissions.fence(caller, () => !isRefusal(ctx.reauthorize()));
-    // The answer is published only while this admission holds, and over a reverse connection only while
-    // its publication witness does too: both are checked in the writer, with nothing awaited before the write.
-    const current = combinePrivateReadAssertions(ctx.assertRecoveryCurrent, voiceAdmissionAssertion(admitted));
-    ctx.assertRecoveryCurrent = current;
-    let body: unknown;
-    if (voiceRouteTakesBody(kind)) {
-      let raw: string;
-      try { raw = (await readCappedBody(ctx.req, VOICE_BODY_MAX_BYTES)).toString(); } catch (err) {
-        if (isBodyTooLarge(err)) {
-          startRefused(413, 'too_large');
-          if (!ctx.res.headersSent && !ctx.res.destroyed && !ctx.res.writableEnded) sendJsonAndDrain(ctx.req, ctx.res, 413, { error: 'too_large', maxBytes: VOICE_BODY_MAX_BYTES });
-          return;
-        }
-        sendVoiceAnswer(ctx.res, refusedWith(badRequestAnswer())); return;
-      }
-      const recheck = ctx.reauthorize();
-      if (isRefusal(recheck)) { startRefused(recheck.status, recheck.error); sendJson(ctx.res, recheck.status, { error: recheck.error, message: recheck.message }); return; }
-      try { body = JSON.parse(raw); } catch {
-        // telemetry-exempt: malformed input receives the fixed bad_request refusal.
-        sendVoiceAnswer(ctx.res, refusedWith(badRequestAnswer())); return;
-      }
-    } else {
-      ctx.req.resume();
-    }
-    const startAbort = kind === 'start' ? createVoiceStartAbortController(ctx.req, ctx.res, ctx.signal) : undefined;
-    try {
-      const broker = await loadVoiceBroker();
-      // The body and the first load can take a while: admission is checked again before the broker starts.
-      if (!admitted()) { sendVoiceAnswer(ctx.res, refusedWith(notPairedAnswer())); return; }
-      const answer = await answerVoiceRoute(() => broker, caller, kind, ctx.url, match, body, admitted, startAbort?.signal, current);
-      if (answer.status !== 200) refusedWith(answer);
-      const onAbandoned = (): void => { appLog('core:annex', 'info', 'Voice start not delivered; call ended', { meta: { kind } }); };
-      const published = await publishVoiceAnswer(ctx.res, answer, current, () => broker, caller, kind,
-        answer.status === 200 ? startRefused : undefined, onAbandoned);
-      if (published.abandoned) onAbandoned();
-    } finally {
-      startAbort?.dispose();
-    }
-  };
-  // Every voice answer (a call's words, an SDP answer) is a private read: over a reverse connection it takes the
-  // publication witness, is checked again at the control send, and is never kept for a replay.
-  return Object.assign(handler, { privateRead: true as const });
-}
-
-/** The shells controllers have open here (#2476). */
-const shells = new ControllerShells({
-  deviceOf,
-  deviceAllowed: deviceStillAllowed,
-  controlAllowed: controlStillAllowed,
-  stillPaired: socketStillPaired,
-  isParked: (ws) => parkedSockets.has(ws),
-  running: () => !!wss,
-  readScreen: readBoundedPtyBuffer,
-  send: (ws, frame) => safeSend(ws, frame),
-});
 // Local terminal input refuses a controller's shell, attached, claimed or waiting for its device; a local
 // terminal that replaces one ends the controller's claim as the shell's exit would.
 registerControllerShells({ has: (id) => shells.has(id), end: (id, exitCode) => { shells.exited(id, exitCode); } });
@@ -785,204 +567,6 @@ observeQuickAgents({
   },
 });
 
-// ---------------------------------------------------------------------------
-// Helpers
-// ---------------------------------------------------------------------------
-
-const PIN_LENGTH = 6;
-const PIN_PATTERN = /^\d{6}$/;
-
-function generatePin(): string {
-  return String(randomInt(0, 1_000_000)).padStart(PIN_LENGTH, '0');
-}
-
-function comparePins(providedPin: string, expectedPin: string): boolean {
-  if (!PIN_PATTERN.test(providedPin) || !PIN_PATTERN.test(expectedPin)) {
-    return false;
-  }
-
-  return timingSafeEqual(
-    Buffer.from(providedPin, 'utf8'),
-    Buffer.from(expectedPin, 'utf8'),
-  );
-}
-
-// ---------------------------------------------------------------------------
-// Peer authentication: every main-port request and WebSocket goes through here
-// ---------------------------------------------------------------------------
-
-type PeerAuthRefusal = AnnexAuthRefusal;
-type PeerAuthResult = AnnexAuthResult;
-
-/**
- * The one check for a connection on the main port: the client certificate names
- * a paired controller, and is exactly the certificate pinned when it paired.
- * Entries from before pinning are refused (and kept, so Settings can show them).
- * The TLS socket supplies only what it verified; the authorizer decides (#3613).
- */
-/** Metadata is accepted only after the caller's identity AND current pin were authorized. */
-function rememberAuthenticatedClient(fingerprint: string, pin: string, info: AnnexClientInfo | null | undefined): void {
-  if (info === undefined) return;
-  const session = mobileSessionPeers.get(fingerprint);
-  if (session?.tlsCertificateFingerprint === pin) {
-    const client = parseAnnexClientInfo(info);
-    if (client) session.client = client;
-    else delete session.client;
-    return;
-  }
-  annexPeers.recordClientInfo(fingerprint, pin, info);
-}
-function rememberClientHeader(req: http.IncomingMessage, fingerprint: string, pin: string): void {
-  if (req.headers[ANNEX_CLIENT_HEADER] !== undefined) rememberAuthenticatedClient(fingerprint, pin, parseAnnexClientHeader(req.headers[ANNEX_CLIENT_HEADER]));
-}
-function serverClientHeader(res: Pick<http.ServerResponse, 'setHeader'>): void {
-  res.setHeader(ANNEX_SERVER_HEADER, serializeAnnexClientHeader(localAnnexClientInfo())!);
-}
-
-function authenticatePeer(socket: unknown): PeerAuthResult {
-  const caller = directCaller(socket);
-  if (!caller) return refuse(401, 'unauthorized');
-  const result = authorize(caller, authorizerDeps);
-  if (result.ok) awaitingFirstConnection.delete(caller.fingerprint);
-  return result;
-}
-
-/** What a TLS socket on the main port verified: its identity and certificate. Null without TLS or an identity. */
-function directCaller(socket: unknown): AnnexCaller | null {
-  if (!tlsServer || !(socket instanceof tls.TLSSocket) || !socket.encrypted) return null;
-  const fingerprint = annexTls.extractPeerFingerprint(socket);
-  if (!fingerprint) return null;
-  return { fingerprint, pin: annexTls.extractPeerCertificateFingerprint(socket), via: 'direct' };
-}
-
-/**
- * Whether a direct request authorized as `principal` still is: the server is up,
- * the socket still presents that identity and certificate, and the authorizer
- * still allows the principal now. Removal, a new pin or a role change while the
- * request was in flight are refused.
- */
-function reauthorizeDirect(socket: unknown, principal: AnnexPrincipal): PeerAuthResult {
-  const caller = directCaller(socket);
-  if (!caller) return refuse(401, 'unauthorized');
-  // Identity is fixed for the request: a renegotiated certificate never switches who is asking.
-  if (caller.fingerprint !== principal.fingerprint || caller.pin !== principal.pin) return refuse(401, 'peer_not_paired', principal.fingerprint);
-  return reauthorize(principal, authorizerDeps);
-}
-
-function logRefusedPeer(surface: 'rest' | 'ws', refusal: PeerAuthRefusal, remoteAddress: string | undefined): void {
-  const peer = refusal.fingerprint ? findPairedPeer(refusal.fingerprint) : undefined;
-  if (refusal.error === 'needs_pairing' && refusal.fingerprint) {
-    if (loggedRefusals.has(refusal.fingerprint)) return;
-    loggedRefusals.add(refusal.fingerprint);
-    appLog('core:annex', 'warn', `Refused ${peer?.alias ?? 'a paired device'}: its pairing is from an older version of Clubhouse and needs to be done again`, {
-      meta: { surface, fingerprint: refusal.fingerprint, remoteAddress },
-    });
-    return;
-  }
-  appLog('core:annex', 'warn', 'Refused a connection that is not a paired controller', {
-    meta: {
-      surface, error: refusal.error, fingerprint: refusal.fingerprint ?? 'none', remoteAddress,
-      reason: !refusal.fingerprint ? 'no-identity' : !peer ? membership.unknownPeerReason(refusal.fingerprint)
-        : peer.networkPending ? 'membership-unconfirmed' : refusal.error === 'peer_not_paired' ? 'certificate-mismatch' : refusal.error,
-    },
-  });
-}
-
-// ---------------------------------------------------------------------------
-// PIN lifecycle: one use, ten minutes
-// ---------------------------------------------------------------------------
-
-function prunePins(now = Date.now()): void {
-  for (let i = spentPins.length - 1; i >= 0; i--) if (spentPins[i].expiresAt <= now) spentPins.splice(i, 1);
-  for (let i = expiredPins.length - 1; i >= 0; i--) if (expiredPins[i].until <= now) expiredPins.splice(i, 1);
-}
-
-/** A new PIN. The old one, unless it was used, is remembered as expired for a while. */
-function rotatePin(reason: 'start' | 'used' | 'expired' | 'regenerated' | 'exposed', broadcast = true): void {
-  const now = Date.now();
-  prunePins(now);
-  // A PIN sent in the clear is simply gone: a later try with it reads as wrong, like any other.
-  if (currentPin && (reason === 'expired' || reason === 'regenerated')) expiredPins.push({ pin: currentPin, until: now + PIN_TTL_MS });
-  currentPin = generatePin();
-  currentPinIssuedAt = now;
-  pinRotation.clear();
-  // The harness switch keeps one printed PIN usable for its whole run.
-  if (!pinReusable) pinRotation.start(PIN_TTL_MS);
-  if (reason === 'exposed') appLog('core:annex', 'warn', 'Pairing PIN replaced after it was sent without TLS');
-  if (broadcast) broadcastToAllWindows(IPC.ANNEX.STATUS_CHANGED, getStatus());
-}
-
-type PinCheck =
-  | { kind: 'current' }
-  | { kind: 'spent'; spent: SpentPin }
-  | { kind: 'expired' }
-  | { kind: 'wrong' };
-
-function checkPin(pin: string, now = Date.now()): PinCheck {
-  prunePins(now);
-  if (comparePins(pin, currentPin)) {
-    if (pinReusable || now - currentPinIssuedAt < PIN_TTL_MS) return { kind: 'current' };
-    return { kind: 'expired' };
-  }
-  const spent = spentPins.find((entry) => comparePins(pin, entry.pin));
-  if (spent) return { kind: 'spent', spent };
-  if (expiredPins.some((entry) => comparePins(pin, entry.pin))) return { kind: 'expired' };
-  return { kind: 'wrong' };
-}
-
-/** Drop peers paired by PIN that never connected within FIRST_CONNECTION_GRACE_MS of pairing: the answer to their pairing was lost. */
-function dropUnconnectedPeers(now = Date.now()): void {
-  for (const [fingerprint, deadline] of awaitingFirstConnection) {
-    if (deadline > now) continue;
-    awaitingFirstConnection.delete(fingerprint);
-    mobileSessionPeers.delete(fingerprint);
-    devicesChanged();
-    // A member's join already went to the network when it paired: its removal goes too, so no member brings it back (#3106).
-    try {
-      membership.noteLocalRemoval(fingerprint);
-    } catch (err) { // telemetry-exempt: logged; the pairing is kept for the person to remove
-      // Its certificate couldn't be recorded: the pairing stays, for the person to remove.
-      logFailure('core:annex', 'Kept a pairing that never connected', err, { fingerprint });
-      continue;
-    }
-    if (annexPeers.removePeer(fingerprint)) {
-      appLog('core:annex', 'info', 'Removed a pairing that never connected', { meta: { fingerprint } });
-      broadcastToAllWindows(IPC.ANNEX.PEERS_CHANGED, annexPeers.listPeersForDisplay());
-    }
-  }
-}
-
-function readJsonBody(
-  ctx: AnnexRouteContext,
-  handler: (body: Record<string, unknown>) => void | Promise<void>,
-  maxBytes = MAX_BODY_SIZE,
-): void {
-  const { req, res } = ctx;
-  const operation = (async () => {
-    let raw: string;
-    try {
-      raw = await readBody(req, maxBytes);
-    } catch (err) {
-      if (isBodyTooLarge(err) && !res.headersSent && !res.destroyed && !res.writableEnded) { refuseOversizedBody(req, res, maxBytes); return; }
-      appLog('core:annex', 'error', 'readBody failed', { meta: { error: err instanceof Error ? err.message : String(err) } });
-      if (res.writableEnded || res.destroyed) return;
-      if (res.headersSent) { res.destroy(); return; }
-      sendJson(res, 400, { error: 'invalid_body' });
-      return;
-    }
-    // The body can arrive long after the headers were checked: act only if the peer is still paired now.
-    if (refuseIfAccessEnded(ctx)) return;
-    const body = parseJsonBody(raw);
-    if (!body) {
-      sendJson(res, 400, { error: 'invalid_json' });
-      return;
-    }
-    await handler(body);
-  })().catch((err) => failRouteRequest(ctx, err));
-  // The handler's work can outlast its response (a response cut off at a deadline): a reverse request's slot waits for it.
-  ctx.trackOperation?.(operation);
-}
-
 // Pins, marks or activity changed on the desktop or from a phone: tell connected phones.
 onProjectStateChange(() => {
   if (!wss) return;
@@ -994,427 +578,6 @@ onProjectStateChange(() => {
 onFinishedQuickAgentsChange(() => {
   noteSnapshotChange();
 });
-
-/** The Dispatcher can't start while it is off, though its history can still be read. */
-function isDispatcherOffForStart(agentId: string): boolean {
-  const state = getDispatcherState();
-  return state.chatAgentId === agentId && !state.enabled;
-}
-
-// ---------------------------------------------------------------------------
-// Snapshot (Issues 1, 3, 6, 8)
-// ---------------------------------------------------------------------------
-
-/** An icon as a phone that fetches them sees it: what to ask for and what will come. */
-type IconRef = Pick<IconImage, 'version' | 'type' | 'bytes' | 'width' | 'height'>;
-
-interface IconRefs {
-  agents: Record<string, IconRef>;
-  projects: Record<string, IconRef>;
-}
-
-interface BuiltSnapshot {
-  payload: { projects: unknown[]; agents: Record<string, unknown[]>; [field: string]: unknown };
-  icons: SnapshotIconStats;
-  iconRefs: IconRefs;
-  observations?: Map<WebSocket, { states: Record<string, RemoteAgentState>; current: () => boolean }>;
-}
-
-/**
- * A snapshot's reads get this long, then count as a failure. Everyone waiting on a
- * build waits on all of it. `snapshot_failed` is what starts a phone's 30 second grace,
- * after which it reconnects, so a phone waiting on a hung build has about 45 seconds
- * from connecting. The reads can't be cancelled: whatever they return later is ignored.
- */
-const SNAPSHOT_BUILD_TIMEOUT_MS = 15_000;
-/** Reads given up on and still running. While there's one, no more start, so retries can't pile up behind a hung disk. */
-const abandonedSnapshotReads = new Set<Promise<unknown>>();
-
-/** A snapshot's disk reads. */
-async function readSnapshotSources(): Promise<SnapshotSources> {
-  const startMs = Date.now();
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  try {
-    if (abandonedSnapshotReads.size > 0) throw new Error('snapshot_build_stuck');
-    const generation = refreshGeneration;
-    const read = readSnapshotSourcesData();
-    const timeout = new Promise<never>((_, reject) => {
-      timer = setTimeout(() => {
-        // The server stopped since this began, so it says nothing about the one running now.
-        if (generation === refreshGeneration) abandonedSnapshotReads.add(read);
-        const done = () => { abandonedSnapshotReads.delete(read); };
-        read.then(done, done);
-        reject(new Error('snapshot_build_timeout'));
-      }, SNAPSHOT_BUILD_TIMEOUT_MS);
-      timer.unref?.();
-    });
-    return await Promise.race([read, timeout]);
-  } catch (err) {
-    recordSnapshotFailure('build_failed');
-    throw err;
-  } finally {
-    clearTimeout(timer);
-    recordSnapshotBuild(startMs);
-  }
-}
-
-let lastIconBudgetWarning = '';
-
-/**
- * The snapshot's icons, as thumbnails, up to SNAPSHOT_ICONS_MAX_BYTES. Past that
- * an icon is left out and a phone uses the icon routes or initials. The Dispatcher
- * comes first, then projects, then agents, in a set order, so the same icons stay
- * from one snapshot to the next.
- */
-async function buildSnapshotIcons(
-  projects: Project[],
-  durablesByProject: Record<string, DurableConfigs>,
-  dispatcher?: DurableConfigs[number],
-): Promise<{ projectIcons: Record<string, string>; agentIcons: Record<string, string>; stats: SnapshotIconStats; iconRefs?: IconRefs }> {
-  const projectIcons: Record<string, string> = {};
-  const agentIcons: Record<string, string> = {};
-  const iconRefs: IconRefs = { agents: {}, projects: {} };
-  const agentIcon = (d: DurableConfigs[number]) => ({ into: agentIcons, refs: iconRefs.agents, id: d.id, locate: () => agentConfig.agentIconFilePath(d.icon!) });
-  const wanted = [
-    ...(dispatcher?.icon ? [agentIcon(dispatcher)] : []),
-    ...projects.filter((p) => p.icon).map((p) => ({ into: projectIcons, refs: iconRefs.projects, id: p.id, locate: () => projectStore.iconFilePath(p.icon!) })),
-    ...projects.flatMap((p) => durablesByProject[p.id] ?? []).filter((d) => d.icon).map(agentIcon),
-  ];
-  const images = await Promise.all(wanted.map(async ({ locate }) => {
-    const filePath = await locate();
-    return filePath ? readIconImage(filePath) : null;
-  }));
-
-  let includedBytes = 0;
-  let leftOutCount = 0;
-  let leftOutBytes = 0;
-  images.forEach((image, i) => {
-    if (!image || image === ICON_TEMPORARILY_UNAVAILABLE) return;
-    const { dataUrl, ...ref } = image;
-    // A ref has no budget: it's a few fields, and the phone decides when to fetch.
-    wanted[i].refs[wanted[i].id] = ref;
-    if (includedBytes + dataUrl.length > SNAPSHOT_ICONS_MAX_BYTES) {
-      leftOutCount++;
-      leftOutBytes += dataUrl.length;
-      return;
-    }
-    includedBytes += dataUrl.length;
-    wanted[i].into[wanted[i].id] = dataUrl;
-  });
-
-  // Snapshots rebuild often: say it once, and again only when it changes.
-  const warning = leftOutCount > 0 ? `${leftOutCount}:${leftOutBytes}:${includedBytes}` : '';
-  if (warning && warning !== lastIconBudgetWarning) {
-    appLog('core:annex', 'warn', 'Snapshot left out icons to stay within its budget', {
-      meta: { leftOutCount, leftOutBytes, includedBytes, budgetBytes: SNAPSHOT_ICONS_MAX_BYTES },
-    });
-  }
-  lastIconBudgetWarning = warning;
-  const iconsUnknown = images.includes(ICON_TEMPORARILY_UNAVAILABLE);
-  noteSnapshotIconsUnknown(iconsUnknown);
-  return {
-    projectIcons,
-    agentIcons,
-    // Present means complete, and no entry means removed. So with an icon whose answer isn't known, say nothing.
-    ...(iconsUnknown ? {} : { iconRefs }),
-    stats: { iconCount: Object.keys(projectIcons).length + Object.keys(agentIcons).length, iconBytes: includedBytes, iconsLeftOut: leftOutCount },
-  };
-}
-
-type CanvasStateWire = { canvases: unknown[]; activeCanvasId: string; wireDefinitions?: unknown[]; zoneWireDefinitions?: unknown[] };
-
-/** A project's canvases and wires, or the app's with no path. Null when there are none or they can't be read. */
-async function readCanvasState(projectPath?: string): Promise<CanvasStateWire | null> {
-  const where = projectPath ? { scope: 'project-local' as const, projectPath } : { scope: 'global' as const };
-  try {
-    // Every snapshot asks, and canvases seldom change: the callers only send these, never edit them.
-    const read = (key: string) => readPluginStorageKey({ pluginId: 'canvas', key, ...where }, { reuseUnchanged: true });
-    const [canvases, activeId, wires = [], zoneWires = []] = await Promise.all([
-      read('canvas-instances'),
-      read('canvas-active-id'),
-      // telemetry-exempt: plugin storage reports it. The canvases are still sent, without these.
-      ...['canvas-wires', 'canvas-zone-wires'].map((key) => read(key).catch((): null => null)),
-    ]);
-    if (!canvases || !Array.isArray(canvases) || canvases.length === 0) return null;
-    return {
-      canvases,
-      activeCanvasId: (activeId as string) || (canvases[0] as any)?.id || '',
-      // Nothing saved means there are none, and that is said: absent would mean unknown.
-      ...(Array.isArray(wires) && { wireDefinitions: wires }),
-      ...(Array.isArray(zoneWires) && { zoneWireDefinitions: zoneWires }),
-    };
-  } catch {
-    // Canvas data not available — skip
-    return null;
-  }
-}
-
-type SnapshotSources = Awaited<ReturnType<typeof readSnapshotSourcesData>>;
-
-/** Everything that needs awaiting. Live state comes after, in assembleSnapshot. */
-async function readSnapshotSourcesData() {
-  const revision = snapshotDirtyRevision;
-  // Sample before list(), which may recover a corrupt primary from a backup.
-  const localRead = readLocalQuickProjects();
-  const localQuickProjects = localRead ? await localRead : [];
-  const projects = await projectStore.list();
-  try { await hydrateProjectLinks(); }
-  catch (error) { // telemetry-exempt: optional link state must not prevent the phone catalog from loading
-    logFailure('core:annex', 'Project links could not be hydrated for a snapshot', error);
-  }
-  const durablesByProject: Record<string, DurableConfigs> = {};
-  const policiesByProject: Record<string, Awaited<ReturnType<typeof catalogOrchestration>>> = {};
-
-  // Fetch agents per project in parallel
-  await Promise.all(projects.map(async (proj) => {
-    const durables = visibleDurables(await agentConfig.listDurable(proj.path));
-    durablesByProject[proj.id] = durables;
-    policiesByProject[proj.id] = await catalogOrchestration(proj.path, durables);
-  }));
-
-  const iconSet = await buildSnapshotIcons(projects, durablesByProject, dispatcherRecord() ?? undefined);
-  // Each project's git remote as a key, so another machine can suggest linking the same project (#3066).
-  // Never wait on git. Changed keys request a later snapshot through the coalesced refresh path.
-  const repoKeys = cachedRepoKeys(projects, Date.now(), broadcastSnapshotRefresh);
-
-  // Read per-project canvas state in parallel (including wires)
-  const canvasState: Record<string, CanvasStateWire> = {};
-  await Promise.all(projects.map(async (proj) => {
-    const state = await readCanvasState(proj.path);
-    if (state) canvasState[proj.id] = state;
-  }));
-
-  // Read app-level (global scope) canvas state (including wires)
-  const appCanvasState = await readCanvasState();
-
-  // Read group project data
-  const groupProjects = await groupProjectRegistry.list();
-  let groupProjectActions: import('../../shared/actions/view').RemoteGroupAction[] = [];
-  const networkGroups = groupProjects.filter((gp) => gp.scope?.reach === 'network' && groupProjectHost.isThisMachine(gp.host));
-  if (networkGroups.length) {
-    const actionService = await import('./actions');
-    if (actionService.actionsReady()) {
-      const { groupActionSummaries } = await import('./actions/group-snapshot');
-      groupProjectActions = groupActionSummaries(networkGroups, actionService.listActions(), (gp) => groupProjectHost.isThisMachine(gp.host));
-    }
-  }
-  const bulletinDigests: Record<string, unknown[]> = {};
-  await Promise.all(groupProjects.map(async (gp) => {
-    try {
-      bulletinDigests[gp.id] = await groupProjectHost.readDigest(gp.id);
-    } catch {
-      // Bulletin not available — skip
-    }
-  }));
-
-  return { projects, localQuickProjects, durablesByProject, policiesByProject, iconSet, canvasState, appCanvasState, groupProjects, groupProjectActions, bulletinDigests, repoKeys, revision };
-}
-
-/** Agents of a project as already loaded, without its hidden ones. Undefined when they aren't loaded. */
-function loadedDurables(projectPath: string): DurableConfigs | undefined {
-  const cached = agentConfig.peekCachedDurableConfigs(projectPath);
-  return cached.state === 'loaded' ? visibleDurables(cached.agents) : undefined;
-}
-
-/** Disposed helpers (#2224) and controller helpers (#4749) are never exposed in regular Annex project lists. */
-function visibleDurables(agents: readonly DurableConfigs[number][]): DurableConfigs {
-  return agents.filter((d) => !isDisposedAgent(d) && !d.controllerHelper);
-}
-
-/** Forgets agents whose patches are all gone, both from the replay buffer and from what sockets hold. */
-function prunePatchedAgents(): void {
-  if (patchedAgents.size === 0 && withdrawnAgents.size === 0) return;
-  // An empty buffer has no oldest seq.
-  let oldest = eventReplay.getOldestSeq() || eventReplay.getLastSeq() + 1;
-  for (const ws of wss?.clients ?? []) {
-    for (const { render, seq } of heldFrames.get(ws)?.frames ?? []) if (render && seq !== undefined && seq < oldest) oldest = seq;
-  }
-  for (const agents of [patchedAgents, withdrawnAgents]) {
-    for (const [key, seq] of agents) if (seq < oldest) agents.delete(key);
-  }
-}
-/** Agents removed during the running build, told or not: it may have read them before. */
-const removedDuringBuild = new Set<string>();
-
-/** Snapshot rows were handed to a phone. */
-function noteAgentsSent(ws: WebSocket, agents: unknown): void {
-  if (!isPhoneSocket(ws)) return;
-  for (const [projectId, rows] of Object.entries((agents ?? {}) as Record<string, Array<{ id: string }>>)) {
-    for (const row of rows) phoneVisibleAgents.add(agentKey(projectId, row.id));
-  }
-}
-
-/** Takes out agents removed while this was being built, and all that is kept under their ids. */
-function dropRemovedAgents({ payload, iconRefs }: BuiltSnapshot): void {
-  if (removedDuringBuild.size === 0) return;
-  const left = new Set<string>();
-  for (const [projectId, rows] of Object.entries(payload.agents as Record<string, Array<{ id: string }>>)) {
-    payload.agents[projectId] = rows.filter((row) => !removedDuringBuild.has(agentKey(projectId, row.id)));
-    for (const { id } of payload.agents[projectId] as Array<{ id: string }>) left.add(id);
-  }
-  for (const key of removedDuringBuild) {
-    const [, id] = JSON.parse(key) as [string, string];
-    // Its icon can be there without its row, when the rows are newer than the icons.
-    if (!left.has(id)) for (const byId of [payload.agentsMeta, payload.agentIcons, iconRefs?.agents]) if (byId) delete (byId as Record<string, unknown>)[id];
-  }
-}
-
-/** The last build's icons are what the next Tier 1 lists, so a removed agent's goes from there too. */
-function forgetAgentIcon(agentId: string): void {
-  const refs = lastSnapshotReads?.iconSet.iconRefs?.agents;
-  if (!refs?.[agentId]) return;
-  const elsewhere = projectStore.peekListedProjects()?.some((project) => loadedDurables(project.path)?.some((durable) => durable.id === agentId));
-  if (!elsewhere) delete refs[agentId];
-}
-
-/** What the last build read that isn't kept in memory anywhere else, for a Tier 1 built without reading. */
-let lastSnapshotReads: Pick<SnapshotSources, 'policiesByProject' | 'iconSet' | 'groupProjects' | 'groupProjectActions' | 'bulletinDigests' | 'revision'> | null = null;
-
-/** A snapshot's sources from memory alone, or null when a project or its agents haven't been read yet. */
-function peekSnapshotSources(): AssembledSources | null {
-  const projects = projectStore.peekListedProjects();
-  if (!projects) return null;
-  const durablesByProject: Record<string, DurableConfigs> = {};
-  const listed = new Set([dispatcherRecord()?.id]);
-  for (const project of projects) {
-    const durables = loadedDurables(project.path);
-    if (!durables) return null;
-    durablesByProject[project.id] = durables;
-    for (const { id } of durables) listed.add(id);
-  }
-  // The rows are newer than the last build's icons.
-  const refs = lastSnapshotReads?.iconSet.iconRefs;
-  const iconRefs = refs && { ...refs, agents: Object.fromEntries(Object.entries(refs.agents).filter(([id]) => listed.has(id))) };
-  return {
-    projects, durablesByProject,
-    policiesByProject: lastSnapshotReads?.policiesByProject ?? {},
-    // Replacing an image changes nothing in memory, so versions from before any such change aren't known.
-    iconSet: { projectIcons: {}, agentIcons: {}, stats: { iconCount: 0, iconBytes: 0, iconsLeftOut: 0 },
-      ...(lastSnapshotReads && lastSnapshotReads.revision >= snapshotUnpatchedRevision && { iconRefs }) },
-    canvasState: {}, appCanvasState: null,
-    groupProjects: lastSnapshotReads?.groupProjects ?? [], groupProjectActions: lastSnapshotReads?.groupProjectActions ?? [],
-    bulletinDigests: lastSnapshotReads?.bulletinDigests ?? {},
-    repoKeys: cachedRepoKeys(projects, Date.now(), broadcastUnscopedRefresh),
-  };
-}
-
-/** assembleSnapshot's input. A build has `localQuickProjects`; without it, runs already tracked are left as they are. */
-type AssembledSources = Omit<SnapshotSources, 'localQuickProjects' | 'revision'> & Partial<Pick<SnapshotSources, 'localQuickProjects'>>;
-
-function assembleSnapshot(sources: AssembledSources): BuiltSnapshot {
-  const { projects, durablesByProject, policiesByProject, iconSet, canvasState, appCanvasState, groupProjects, groupProjectActions, bulletinDigests, repoKeys } = sources;
-  if (sources.localQuickProjects) reconcileLocalQuickAgents(sources.localQuickProjects.filter((local) => projects.some((project) => project.id === local.id && project.path === local.path)));
-  const { projectIcons, agentIcons, stats: icons, iconRefs } = iconSet;
-  const agents: Record<string, unknown[]> = {};
-  const quickAgents: Record<string, unknown[]> = {};
-  for (const proj of projects) {
-    for (const durable of durablesByProject[proj.id]) observationProjectPaths.set(durable.id, proj.path);
-    agents[proj.id] = durablesByProject[proj.id].map((d) => mapDurableAgent(d, proj.id, policiesByProject[proj.id], proj.path));
-    quickAgents[proj.id] = [];
-  }
-
-  // Add tracked quick agents to their project buckets
-  for (const qa of trackedQuickAgents.values()) {
-    if (!quickAgents[qa.projectId]) {
-      quickAgents[qa.projectId] = [];
-    }
-    quickAgents[qa.projectId].push({
-      ...quickAgentWireFields(qa),
-      color: QUICK_AGENT_COLOR,
-      detailedStatus: getDetailedStatus(qa.id),
-      lastActivityAt: lastActivityAt(qa.id, qa.spawnedAt),
-    });
-  }
-
-  // The Dispatcher (#2533): in no project, so on its own. Its record stays listed while it is off, so history isn't lost.
-  const record = dispatcherRecord();
-  const dispatcherAgent = record ? dispatcherAgentView(record) : null;
-
-  // Build agents metadata (execution modes, detailed statuses)
-  const agentsMeta: Record<string, { executionMode: string | null; detailedStatus: AgentDetailedStatus | null }> = {};
-  for (const projectAgents of [...Object.values(agents), ...(dispatcherAgent ? [[dispatcherAgent]] : [])]) {
-    for (const agent of projectAgents as Array<{ id: string; status: string; executionMode: string | null }>) {
-      if (agent.status === 'running') {
-        agentsMeta[agent.id] = {
-          executionMode: agent.executionMode,
-          detailedStatus: getDetailedStatus(agent.id),
-        };
-      }
-    }
-  }
-
-  // Collect installed plugin summaries for remote plugin matching
-  const plugins = pluginManifestRegistry.listAllManifests().map((m) => ({
-    ...pickFields(m, ['id', 'name', 'version', 'scope', 'contributes']),
-    annexEnabled: (m.permissions ?? []).includes('annex'),
-  }));
-
-  // Read group project members from binding manager
-  const groupProjectMembers: Record<string, Array<{ agentId: string; agentName: string; status: string; runtimeStatus?: import('../../shared/group-project-roster').RosterStatus; lastSeen?: string }>> = {};
-  try {
-    const allBindings = bindingManager.getAllBindings();
-    for (const gp of groupProjects) {
-      const members = allBindings
-        .filter(b => b.targetKind === 'group-project' && b.targetId === gp.id)
-        .map(b => ({
-          agentId: b.agentId,
-          agentName: b.agentName || b.agentId,
-          runtimeStatus: localMemberObservation(b.agentId).status,
-          lastSeen: new Date().toISOString(),
-          status: isAgentRunning(b.agentId) ? 'connected' : 'sleeping',
-        }));
-      if (members.length > 0) {
-        groupProjectMembers[gp.id] = members;
-      }
-    }
-  } catch {
-    // Binding manager not available — skip
-  }
-
-  return { icons, iconRefs, payload: {
-    protocolVersion: ANNEX_PROTOCOL_VERSION,
-    snapshotVersions: SNAPSHOT_VERSIONS,
-    agentRunStateVersion: 1,
-    // Which machine this is (#3063): its agents' addresses are `<agentId>@<fingerprint>`.
-    ...thisMachine(),
-    projects: projects.map((p) => (repoKeys?.[p.id] ? { ...p, repoKey: repoKeys[p.id] } : p)),
-    agents,
-    quickAgents,
-    agentsMeta,
-    theme: getThemeColors(),
-    terminalColors: getTerminalColors(),
-    orchestrators: getOrchestratorsMap(),
-    pendingPermissions: permissionQueue.listPending().map((pending) => ({ ...pending, remainingMs: Math.max(0, pending.createdAt + pending.timeoutMs - Date.now()), ...boundToolInput(pending.toolInput) })),
-    // Helper starts and disposes waiting on the user (#159); gated by capabilities.helperRequests.
-    helperRequests: buildMobileHelperRequests(projects, durablesByProject),
-    ...snapshotProjectLinks(),
-    // Clubhouse permission requests waiting on the user (#3205); gated by capabilities.grantRequests.
-    grantRequests: buildMobileGrantRequests(grantRequestPlaces(projects)),
-    appUpdate: getAppUpdateStatus(),
-    // Moves when presets or a cell's state change, so an open or cached page knows to refetch (#2671).
-    helperRoutingRevision: helperRoutingRevision(),
-    lastSeq: eventReplay.getLastSeq(),
-    plugins,
-    projectIcons,
-    ...projectStateSnapshot(projects.map((p) => p.id), agents, quickAgents),
-    ...finishedQuickAgentsSnapshot(projects.map((p) => p.id)),
-    agentIcons,
-    canvasState,
-    appCanvasState,
-    sessionPaused,
-    groupProjects,
-    ...(groupProjectActions.length > 0 && { groupProjectActions }),
-    bulletinDigests,
-    groupProjectMembers,
-    ptyHost: annexPtyHost(process.platform, detectWindowsPty()),
-    // Null until the Dispatcher exists; its agent is the agents[projectId][] shape plus isDispatcher.
-    dispatcher: dispatcherAgent
-      ? { ...dispatcherSnapshotFlags(), projectId: DISPATCHER_PROJECT_ID, ...dispatcherOffFields(getDispatcherState(), dispatcherAgentView), agent: dispatcherAgent }
-      : null,
-    // Other computers' Dispatchers (#3349), read-only; `dispatcher:presence` sends it again on a change.
-    dispatcherPresence: getDispatcherPresence(),
-  } };
-}
 
 // ---------------------------------------------------------------------------
 // WebSocket broadcast with replay buffer (Issue 8)
@@ -1434,429 +597,6 @@ function reportClientCounts(): void {
 
 /** Writes to the project list come in bursts, as saving an image takes more than one. */
 const PROJECTS_CHANGED_DEBOUNCE_MS = 150;
-const wsSnapshotVersions = new WeakMap<WebSocket, number>();
-const wsApprovalFeatures = new WeakMap<WebSocket, readonly string[]>();
-
-/** What only a desktop draws. A phone gets a canvas from its own route, and has no terminal theme. */
-const DESKTOP_ONLY_SNAPSHOT_FIELDS = ['canvasState', 'appCanvasState', 'terminalColors'] as const;
-
-/** A snapshot as one frame for one socket: its form, its approvals and what it may observe, fitted to the limit. */
-function snapshotFrame({ payload: built, icons, iconRefs, observations }: BuiltSnapshot, trigger: SnapshotTrigger, form: SnapshotForm = 'inline', viewer?: string, version = ANNEX_PROTOCOL_VERSION, features: readonly string[] = [], socket?: WebSocket): string {
-  // Identity encoder for the only implemented shape. A future bump needs an explicit
-  // down-converter before it can advertise a floor of 2; never just relabel it.
-  if (version !== 2 || built.protocolVersion !== 2) throw new Error('Unsupported snapshot encoder');
-  const payload = { ...built, ...grantsForViewer(built, viewer, features) };
-  const items = payload.projects.length + Object.values(payload.agents).reduce((sum, list) => sum + list.length, 0);
-  // A phone that fetches images has both legacy maps empty, because it clears its inline icons on seeing either.
-  const formPayload: Record<string, unknown> = form === 'refs' ? { ...payload, projectIcons: {}, agentIcons: {}, ...(iconRefs && { iconRefs }) } : { ...payload };
-  // Shape 2 is the only implemented encoder. Widen support only with explicit adapters.
-  formPayload.protocolVersion = version;
-  // Not a truncation: a phone never had these, so `snapshotTruncated` doesn't name them.
-  const phone = !!socket && isPhoneSocket(socket);
-  if (phone) for (const field of DESKTOP_ONLY_SNAPSHOT_FIELDS) delete formPayload[field];
-  const observation = socket && observations?.get(socket);
-  if (socket && canObserveAgentState(socket) && observation?.current()) formPayload.agentObservation = { version: REMOTE_AGENT_OBSERVATION_VERSION, lastSeq: eventReplay.getLastSeq(), states: observation.states };
-  const refCount = iconRefs ? Object.keys(iconRefs.agents).length + Object.keys(iconRefs.projects).length : 0;
-  const sentIcons = form === 'refs' ? { iconCount: refCount, iconBytes: 0, iconsLeftOut: 0 } : icons;
-  return fitSnapshotFrame(formPayload, { form, phone, trigger, items, icons: sentIcons });
-}
-
-/** The approvals this viewer may see and answer, for a snapshot of either form. */
-function grantsForViewer(built: BuiltSnapshot['payload'], viewer: string | undefined, features: readonly string[]): ReturnType<typeof grantSnapshotForPeer> {
-  const peer = viewer ? findPairedPeer(viewer) : undefined;
-  return grantSnapshotForPeer(snapshotGrantRows(built), {
-    fingerprint: viewer ?? '', peer, networkEnabled: annexSettings.networkEnabled(),
-    surface: peer ? controllerSurface(peer) : undefined, features,
-    sessionOnly: !!viewer && mobileSessionPeers.has(viewer), hostLabel: thisMachine().machine?.name ?? 'Clubhouse',
-  });
-}
-
-function snapshotGrantRows(payload: BuiltSnapshot['payload']): MobileGrantRequest[] {
-  return (payload.grantRequests as MobileGrantRequest[] | undefined) ?? [];
-}
-
-/** Every authenticated paired socket gets its own approval projection, including phone relays. */
-function grantViewerOf(_built: BuiltSnapshot, ws: WebSocket): string | undefined {
-  return wsPeerFingerprints.get(ws)?.toLowerCase();
-}
-
-/** After a failed build, how long until the next. Past the end, the last one repeats. */
-const SNAPSHOT_RETRY_DELAYS_MS = [2000, 8000, 30_000, 60_000];
-/**
- * How long a snapshot too large to send is taken at its word. It stays too large
- * until something changes, so this is only a backstop.
- */
-const SNAPSHOT_OVERSIZE_RETRY_MS = 5 * 60_000;
-/** A change is worth a look, but only this often: a busy host could otherwise rebuild a huge snapshot nonstop. */
-const SNAPSHOT_OVERSIZE_RECHECK_MS = 30_000;
-
-/**
- * Snapshots can't be sent right now, and when to try again. This covers the whole
- * host rather than each socket: phones reconnect every few seconds, and each new
- * socket wanting its own build is how a failure turns into constant work. Inside the
- * window nothing builds, and a phone hears `snapshot_failed` at once. When it ends,
- * one refresh runs and serves everyone waiting.
- */
-let snapshotBlock: { kind: 'failed' | 'oversize'; until: number; startedAt: number } | null = null;
-let snapshotFailures = 0;
-const snapshotOversizeRecheck = pendingCall(refreshSnapshotNow);
-const snapshotBlockEnd = pendingCall(() => {
-  // A timer can fire just before the clock reaches `until`, and this retry must not hit its own gate.
-  if (snapshotBlock) snapshotBlock.until = 0;
-  // With no one connected there's no one to build for. The next to connect tries.
-  if (firstSnapshotWaiters.size > 0 || (wss && wss.clients.size > 0)) refreshSnapshotNow();
-});
-
-/**
- * A snapshot built while an icon couldn't be read for a reason that can pass has no
- * `iconRefs`, and nothing else may change for a long time. So once the icon's retry is
- * due, one refresh tries again. Bounded: an icon that keeps failing counts as no image
- * after a few tries (icon-images.ts), and these refreshes stop after a few in a row.
- */
-const ICON_RETRY_REFRESH_MAX = 3;
-/** Past the icon's retry time, so the refresh reads the file again rather than its cached failure. */
-const ICON_RETRY_REFRESH_DELAY_MS = ICON_RETRY_MS + 1_000;
-let iconRetryRefreshes = 0;
-const iconRetryRefresh = pendingCall(() => {
-  // No one to tell: the next socket's own build reads the icons again.
-  if (!wss || wss.clients.size === 0) { iconRetryRefreshes = 0; return; }
-  broadcastSnapshotRefresh();
-});
-
-function noteSnapshotIconsUnknown(unknown: boolean): void {
-  if (!unknown) { iconRetryRefreshes = 0; return; }
-  if (iconRetryRefresh.isPending() || iconRetryRefreshes >= ICON_RETRY_REFRESH_MAX) return;
-  iconRetryRefreshes++;
-  iconRetryRefresh.start(ICON_RETRY_REFRESH_DELAY_MS);
-}
-
-function setSnapshotBlock(kind: 'failed' | 'oversize'): void {
-  // Several builds can fail together: that's one failure, not several steps of backoff.
-  if (kind === 'failed' && snapshotBlock && Date.now() < snapshotBlock.until) return;
-  const delay = kind === 'oversize'
-    ? SNAPSHOT_OVERSIZE_RETRY_MS
-    : SNAPSHOT_RETRY_DELAYS_MS[Math.min(snapshotFailures++, SNAPSHOT_RETRY_DELAYS_MS.length - 1)];
-  snapshotBlock = { kind, until: Date.now() + delay, startedAt: Date.now() };
-  snapshotBlockEnd.clear();
-  snapshotBlockEnd.start(delay);
-}
-
-function snapshotTooLargeForNow(): boolean {
-  return snapshotBlock?.kind === 'oversize' && Date.now() < snapshotBlock.until;
-}
-
-function clearSnapshotBlock(): void {
-  snapshotBlock = null;
-  snapshotFailures = 0;
-  snapshotBlockEnd.clear();
-}
-
-/** Tell the phone once, and keep the socket and its commands. Events stay back until a snapshot goes out. */
-function firstSnapshotFailed(ws: WebSocket): void {
-  const held = heldFrames.get(ws);
-  if (!held || ws.readyState !== WebSocket.OPEN) return;
-  try {
-    if (!held.retrying) ws.send(JSON.stringify({ type: 'error', payload: { message: 'snapshot_failed' } }));
-  } catch (sendErr) {
-    logFailure('core:annex', 'Failed to send error to client (client likely disconnected)', sendErr, {}, 'debug');
-  }
-  held.retrying = true;
-}
-
-/** Send a built snapshot as this socket's first, and what was held after it. False if it's too large to send. */
-function deliverFirstSnapshot(ws: WebSocket, held: HeldFrames, built: BuiltSnapshot, trigger: SnapshotTrigger, revision = snapshotDirtyRevision): boolean {
-  // Its Tier 1 couldn't come from memory, so both come from this build. One too large to send gives way to the standard snapshot.
-  if (wsProgressive.has(ws) && deliverTier1(ws, held, built, trigger, revision)) {
-    deliverTier2(ws, tier2Waiters.get(ws), built, trigger);
-    return true;
-  }
-  const frame = snapshotFrame({ ...built, payload: { ...built.payload, lastSeq: held.cursor } }, trigger, snapshotFormOf(ws), grantViewerOf(built, ws), wsSnapshotVersions.get(ws), wsApprovalFeatures.get(ws), ws);
-  if (Buffer.byteLength(frame) > MOBILE_WS_FRAME_MAX_BYTES) return false;
-  noteFrameSize(frame, 'snapshot');
-  sendWithCursor(ws, frame, held.cursor, revision);
-  noteAgentsSent(ws, built.payload.agents);
-  releaseFrames(ws);
-  issuePrivateStreamScope(ws);
-  return true;
-}
-
-/** An agent's policy in a snapshot row, to tell one that has changed. */
-function agentPolicies(agents: BuiltSnapshot['payload']['agents'], ids: ReadonlySet<string>): Map<string, string> {
-  const rows = Object.values(agents).flat() as Array<{ id: string; orchestration?: unknown }>;
-  return new Map(rows.filter((row) => ids.has(row.id)).map((row) => [row.id, JSON.stringify(row.orchestration) ?? '']));
-}
-
-/** Phones whose last standard snapshot raced a change, so the follow-up is for them too. */
-const refreshOwed = new WeakSet<WebSocket>();
-
-/** Whether a refresh has anything for this socket: always, unless patches keep it current. */
-function wantsRefresh(ws: WebSocket, unpatchedRevision: number): boolean {
-  return !wsProgressive.has(ws) || refreshOwed.has(ws) || (wsSnapshotCursor.get(ws)?.revision ?? -1) < unpatchedRevision;
-}
-
-/** Someone connected learns of changes only from whole snapshots. */
-function snapshotOnlyClientConnected(): boolean {
-  return [...(wss?.clients ?? [])].some((ws) => !wsProgressive.has(ws));
-}
-
-/** Tier 1 now, from memory. When something in it hasn't been read yet, the build sends both tiers. */
-function sendTier1FromMemory(ws: WebSocket): void {
-  const held = heldFrames.get(ws);
-  if (!held || ws.readyState !== WebSocket.OPEN) return;
-  try {
-    const sources = peekSnapshotSources();
-    if (sources) deliverTier1(ws, held, assembleSnapshot(sources), 'connect', snapshotDirtyRevision);
-  } catch (err) { // telemetry-exempt: logged, and the build sends both tiers
-    logFailure('core:annex', 'Could not send a first snapshot from memory; the build sends it', err);
-  }
-}
-
-/** Sends Tier 1 and what was held after it, and leaves the socket waiting on Tier 2. False if it can't be sent. */
-function deliverTier1(ws: WebSocket, held: HeldFrames, built: BuiltSnapshot, trigger: SnapshotTrigger, revision: number): boolean {
-  if (!socketStillPaired(ws)) { ws.terminate(); return true; }
-  const snapshotId = randomUUID();
-  const lastSeq = held.cursor;
-  const source = { ...built.payload, ...grantsForViewer(built.payload, grantViewerOf(built, ws), wsApprovalFeatures.get(ws) ?? []) };
-  const tier1 = buildTier1(source, { snapshotId, epoch: mobileCommands.epoch, lastSeq, iconRefs: built.iconRefs,
-    // Hashes of boards that may have changed since could match what a phone saved.
-    ...(lastSnapshotReads && lastSnapshotReads.revision >= snapshotUnpatchedRevision && { boards: lastSnapshotReads }) });
-  const frame = JSON.stringify({ type: TIER1_FRAME, payload: tier1.payload });
-  const bytes = Buffer.byteLength(frame);
-  if (bytes > MOBILE_WS_FRAME_MAX_BYTES) return false;
-  noteFrameSize(frame, TIER1_FRAME);
-  sendWithCursor(ws, frame, lastSeq, revision);
-  noteAgentsSent(ws, tier1.payload.activeAgents);
-  tier2Waiters.set(ws, { snapshotId, lastSeq, revision, activeIds: tier1.activeIds, policies: agentPolicies(built.payload.agents, tier1.activeIds), missingIconRefs: !built.iconRefs });
-  tier2Receipts.set(ws, { written: false });
-  noteTier2Owed(ws);
-  reportSnapshot('ok', trigger, bytes, built.payload.projects.length + tier1.activeIds.size, { iconCount: 0, iconBytes: 0, iconsLeftOut: 0 });
-  releaseFrames(ws);
-  issuePrivateStreamScope(ws);
-  return true;
-}
-
-/** What Tier 2 gives up to fit in a frame, in order. The agents go last. */
-const TIER2_OPTIONAL_FIELDS = ['bulletinDigests', 'finishedQuickAgents', 'plugins', 'groupProjectActions', 'groupProjectMembers', 'groupProjects',
-  'projectLinks', 'orchestrators', 'iconRefs', 'agentsMeta', 'sleepingAgents'];
-
-/** Completes a Tier 1, if the socket is still open and its device still paired. It always fits: no phone is left at Tier 1. */
-function deliverTier2(ws: WebSocket, sent: Tier1Sent | undefined, built: BuiltSnapshot, trigger: SnapshotTrigger): void {
-  if (!sent) return;
-  if (ws.readyState !== WebSocket.OPEN || !wss?.clients.has(ws)) { tier2Waiters.delete(ws); return; }
-  if (!socketStillPaired(ws)) { tier2Waiters.delete(ws); ws.terminate(); return; }
-  const payload = buildTier2(built.payload, sent, sent.missingIconRefs ? built.iconRefs : undefined);
-  const items = Object.values(payload.sleepingAgents as Record<string, unknown[]>).flat().length;
-  let frame = JSON.stringify({ type: TIER2_FRAME, payload });
-  let bytes = Buffer.byteLength(frame);
-  const fullBytes = bytes, omitted: string[] = [];
-  for (const field of TIER2_OPTIONAL_FIELDS) {
-    if (bytes <= MOBILE_WS_FRAME_MAX_BYTES) break;
-    if (payload[field] === undefined) continue;
-    // Absent, never empty: the phone keeps what it has.
-    delete payload[field];
-    omitted.push(field);
-    frame = JSON.stringify({ type: TIER2_FRAME, payload: { ...payload, snapshotTruncated: { version: 1, reason: 'frame_limit', omitted, bytes: fullBytes } } });
-    bytes = Buffer.byteLength(frame);
-  }
-  if (omitted.length > 0) reportFrameOverLimit(TIER2_FRAME, 'fallback', fullBytes, bytes);
-  noteFrameSize(frame, TIER2_FRAME);
-  // No seq: it is as of Tier 1's, and events after that have already gone out.
-  const receipt = tier2Receipts.get(ws);
-  if (receipt) receipt.sentAtSeq = eventReplay.getLastSeq();
-  sendWithCursor(ws, frame, undefined, undefined, (err) => { if (!err && receipt) receipt.written = true; });
-  noteAgentsSent(ws, payload.sleepingAgents);
-  tier2Waiters.delete(ws);
-  reportSnapshot('ok', trigger, bytes, items, { iconCount: 0, iconBytes: 0, iconsLeftOut: 0 });
-  // Tier 1 counts as having every change so far, so a policy it had wrong is corrected here or never.
-  const policies = agentPolicies(built.payload.agents, sent.activeIds);
-  for (const [projectId, rows] of Object.entries(built.payload.agents)) {
-    const agentIds = (rows as Array<{ id: string }>).map((row) => row.id).filter((id) => policies.has(id) && policies.get(id) !== sent.policies.get(id));
-    if (agentIds.length > 0) queueAgentPatches({ projectId, agentIds });
-  }
-}
-
-/** Every Tier 2 this build can complete, with the agents as they are now rather than as they were read. */
-function serveTier2Waiters(sources: SnapshotSources, dirtyRevision: number): { sendFailed: boolean } {
-  const result = { sendFailed: false };
-  if (tier2Waiters.size === 0) return result;
-  const projects = projectStore.peekListedProjects() ?? sources.projects;
-  const durablesByProject = Object.fromEntries(projects.map((project) => [project.id, loadedDurables(project.path) ?? sources.durablesByProject[project.id] ?? []]));
-  const built = assembleSnapshot({ ...sources, projects, durablesByProject, localQuickProjects: undefined });
-  dropRemovedAgents(built);
-  for (const [ws, sent] of [...tier2Waiters]) {
-    if (dirtyRevision < sent.revision) { refreshAgain = true; continue; }
-    try {
-      deliverTier2(ws, sent, built, 'connect');
-    } catch (err) { // telemetry-exempt: logged, and counted as a failed snapshot
-      result.sendFailed = true;
-      recordSnapshotFailure('send_failed');
-      appLog('core:annex', 'error', 'Failed to complete a first snapshot', { meta: { error: err instanceof Error ? err.message : String(err) } });
-    }
-  }
-  return result;
-}
-
-/**
- * A socket's first snapshot, then what was held for it. Until one is sent the
- * phone has no baseline for events, so they stay back, within the limits in
- * holdFrame, while WebSocket replies still go out. HTTP isn't involved at all.
- * The socket waits on the host's one build, joining it if one is running.
- * If none can be sent it hears `snapshot_failed` once, and the socket stays open: a
- * phone has its own grace period, and closing would only bring it back sooner.
- */
-function sendFirstSnapshot(ws: WebSocket): void {
-  if (wsProgressive.has(ws)) sendTier1FromMemory(ws);
-  // The tiers fit on their own, so a standard snapshot too large for others doesn't hold them up.
-  if (wsProgressive.has(ws) && snapshotTooLargeForNow()) startSnapshotBuild();
-  else if (snapshotBlock && Date.now() < snapshotBlock.until) firstSnapshotFailed(ws);
-  // The window is over but nothing has worked since, so connected phones are owed one too.
-  else if (!refreshInFlight && (snapshotBlock || snapshotDirtyRevision !== snapshotPublishedRevision)) refreshSnapshotNow();
-  // A change already counting down goes with this build, rather than causing a second one just after it.
-  else if (refreshDebounce.isPending()) refreshSnapshotNow();
-  else startSnapshotBuild();
-}
-
-/** Observation summaries never enter the shared replay or another socket's snapshot. */
-const observationProjectPaths = new Map<string, string>();
-const observationRevisions = new Map<string, number>();
-let observationEpoch = 0;
-const ptyObservationListeners = new Map<string, () => void>();
-
-// One outstanding transcript read per runtime, including a timed-out disk read.
-// A stuck summary cannot block snapshots or accumulate additional reads.
-interface ObservationRead { read: Promise<PendingFold | null> }
-const observationReads = new WeakMap<AgentRuntime, ObservationRead>();
-function readObservationRequests(runtime: AgentRuntime, current: () => boolean): Promise<PendingFold | null> {
-  const previous = observationReads.get(runtime);
-  if (previous) {
-    // Never reuse a read captured for another audience or pending-card revision.
-    // A new capture reads afresh after the earlier disk operation completes.
-    return previous.read.then((): Promise<PendingFold | null> | null => !current() || observationReads.get(runtime) === previous
-      ? null : readObservationRequests(runtime, current));
-  }
-  const source = readRuntimeSessionFold(runtime).then((fold): PendingFold => fold.pending, (): null => {
-    appLog('core:annex', 'warn', 'Remote observation transcript unavailable');
-    return null;
-  });
-  const read = new Promise<PendingFold | null>(resolve => {
-    const timer = setTimeout(() => { resolve(null); }, 5000);
-    timer.unref?.();
-    void source.then((requests): void => { clearTimeout(timer); observationReads.delete(runtime); resolve(requests); });
-  });
-  observationReads.set(runtime, { read });
-  return read;
-}
-
-function observationDurablePath(agentId: string): string | undefined {
-  if (trackedQuickAgents.has(agentId)) return undefined;
-  const path = agentRegistry.get(agentId)?.projectPath ?? observationProjectPaths.get(agentId);
-  const durable = path && agentConfig.peekCachedDurableConfig(path, agentId);
-  return durable && !isDisposedAgent(durable) && !durable.controllerHelper ? path : undefined;
-}
-
-type CapturedObservation = { audience: LiveAudience; state: RemoteAgentState; current: () => boolean };
-async function captureAgentObservation(agentId: string, supplied?: LiveAudience, turn?: ChatSessionState): Promise<CapturedObservation | null> {
-  const server = wss, generation = serverGeneration, epoch = mobileCommands.epoch;
-  if (!server || !tlsServer || !hasObservationAudience(supplied) || trackedQuickAgents.has(agentId)) return null;
-  const registration = agentRegistry.get(agentId), runtime = getAgentRuntime(agentId);
-  const projectPath = registration?.projectPath ?? observationProjectPaths.get(agentId);
-  if (!projectPath) return null;
-  const durable = agentConfig.peekCachedDurableConfig(projectPath, agentId);
-  const projects = projectStore.projectRegistryMutationState();
-  if (projects.pending || !durable || isDisposedAgent(durable) || durable.controllerHelper) return null;
-  const identity = heldAgentIdentityKey(durable), nonce = registration?.nonce, kind = registration?.runtime;
-  const session = runtime?.getSessionId?.(), native = runtime?.getNativeSessionId?.(), display = runtime?.getDisplayRunId?.();
-  const terminalProcess = runtime?.kind === 'pty' ? ptyManager.processIdentity(agentId) : undefined;
-  const running = !!registration;
-  const runtimeCurrent = running && kind === 'chat' ? runtime?.captureObservationWitness?.() : undefined;
-  if (running && kind === 'chat' && !runtimeCurrent?.()) return null;
-  if (running && (!nonce || runtime?.kind === 'chat' && !runtime.isRunning())) return null;
-  const revision = observationRevisions.get(agentId);
-  const current = (): boolean => {
-    const now = projectStore.projectRegistryMutationState();
-    const config = agentConfig.peekCachedDurableConfig(projectPath, agentId);
-    return wss === server && !!tlsServer && serverGeneration === generation && mobileCommands.epoch === epoch
-      && !now.pending && now.generation === projects.generation && !!config && !isDisposedAgent(config)
-      && !config.controllerHelper && heldAgentIdentityKey(config) === identity
-      && agentRegistry.get(agentId) === registration && registration?.nonce === nonce && registration?.runtime === kind
-      && (!registration || registration.projectPath === projectPath)
-      && observationRevisions.get(agentId) === revision && (!running || kind !== 'chat' || runtimeCurrent?.() === true)
-      && (runtime?.kind !== 'pty' || ptyManager.processIdentity(agentId) === terminalProcess)
-      && (runtime?.kind !== 'chat' || getAgentRuntime(agentId) === runtime && runtime.getSessionId?.() === session
-        && runtime.getNativeSessionId?.() === native && runtime.getDisplayRunId?.() === display && (!running || runtime.isRunning() && !['sleeping', 'error'].includes(runtime.getState())));
-  };
-  const audience = new Map<WebSocket, () => boolean>();
-  for (const ws of server.clients) {
-    const socket = canObserveAgentState(ws) && (!supplied || supplied.has(ws)) ? captureSocket(server, ws) : undefined;
-    if (!socket) continue;
-    const allowed = (): boolean => current() && socket.same() && canObserveAgentState(ws) && (!supplied || supplied.get(ws)?.() === true);
-    if (allowed()) audience.set(ws, allowed);
-  }
-  if (!audience.size) return null;
-  const state = turn ?? runtime?.getTurnState?.() ?? runtime?.getState() ?? 'unknown';
-  let pendingQuestions: RemoteAgentState['pendingQuestions'] = [], pendingPermissions: RemoteAgentState['pendingPermissions'] = [];
-  if (running && runtime?.kind === 'chat' && (state === 'waiting_input' || state === 'waiting_permission')) {
-    try {
-      const requests = await readObservationRequests(runtime, current);
-      if (!requests) return null;
-      if (!current() || ![...audience.values()].some(allowed => allowed())) return null;
-      const own = (event: ChatEvent) => event.agentId === agentId && event.sessionId === session;
-      const pending = pendingOf(requests);
-      pendingQuestions = summarizePendingQuestions(pending.pendingQuestions.filter(own));
-      pendingPermissions = summarizePendingPermissions(pending.pendingPermissions.filter(own));
-    } catch {
-      // telemetry-exempt: no transcript/error content is exported; missing completeness retains polling.
-      appLog('core:annex', 'warn', 'Remote observation summary unavailable');
-      return null;
-    }
-  }
-  const summary = parseRemoteAgentState({ running, runtime: registration?.runtime ?? null,
-    turnState: !running ? 'idle' : state === 'sleeping' ? 'unknown' : state, pendingQuestions, pendingPermissions,
-    ...(!running ? { sleepReason: durable.lastSleep?.reason ?? null, exitCode: durable.lastSleep?.exitCode ?? null } : {}) });
-  return summary && current() ? { audience, state: summary, current } : null;
-}
-
-function pushAgentObservation(agentId: string, audience?: LiveAudience, turn?: ChatSessionState): void {
-  if (!hasObservationAudience(audience) || !observationDurablePath(agentId)) return;
-  observationEpoch++;
-  observationRevisions.set(agentId, (observationRevisions.get(agentId) ?? 0) + 1);
-  void captureAgentObservation(agentId, audience, turn).then((captured): void => {
-    if (captured?.current() && hasObservationAudience(captured.audience)) broadcastAndBuffer('agent:observation', { agentId, state: captured.state }, undefined, captured.audience);
-    else if (hasObservationAudience()) broadcastSnapshotRefresh(); // Failed completeness must restore the receiver's poll fallback.
-  }).catch((): void => { appLog('core:annex', 'warn', 'Remote observation publication failed'); if (hasObservationAudience()) broadcastSnapshotRefresh(); });
-}
-
-async function prepareSnapshotObservations(built: BuiltSnapshot): Promise<void> {
-  if (!hasObservationAudience()) return; // Phones/bearer sockets do not read observation-only runtime stores.
-  const captures = await Promise.all(Object.values(built.payload.agents).flat().map(async (value): Promise<readonly [string, CapturedObservation | null] | null> => {
-    const agentId = (value as { id?: string }).id;
-    if (agentId) observePtyAgent(agentId);
-    return agentId ? [agentId, await captureAgentObservation(agentId)] as const : null;
-  }));
-  built.observations = new Map();
-  const server = wss, generation = serverGeneration, epoch = mobileCommands.epoch;
-  for (const ws of server?.clients ?? []) {
-    const states: Record<string, RemoteAgentState> = {}, checks: Array<() => boolean> = [];
-    const socket = server && canObserveAgentState(ws) ? captureSocket(server, ws) : undefined;
-    if (!socket) continue;
-    checks.push(() => wss === server && serverGeneration === generation && mobileCommands.epoch === epoch
-      && !!tlsServer && socket.same() && canObserveAgentState(ws));
-    let complete = true;
-    for (const entry of captures) {
-      if (!entry || !entry[1]?.audience.has(ws)) { complete = false; break; }
-      states[entry[0]] = entry[1].state;
-      checks.push(entry[1].audience.get(ws)!);
-    }
-    if (complete) built.observations.set(ws, { states, current: () => checks.every(check => check()) });
-  }
-}
-
-function observePtyAgent(agentId: string): void {
-  if (!hasObservationAudience() || ptyObservationListeners.has(agentId) || !observationDurablePath(agentId)) return;
-  const runtime = getAgentRuntime(agentId);
-  if (runtime?.kind !== 'pty') return;
-  ptyObservationListeners.set(agentId, runtime.onStateChange(() => pushAgentObservation(agentId)));
-}
 
 function publishAnnexChat(event: ChatEvent, audience?: LiveAudience): void {
   noteAgentActivity(event.agentId, event.ts);
@@ -2081,348 +821,6 @@ async function handleIconRequest(req: http.IncomingMessage, res: http.ServerResp
 }
 
 // ---------------------------------------------------------------------------
-// Agent readiness helper
-// ---------------------------------------------------------------------------
-
-/**
- * Poll until the agent is registered as running (PTY or headless).
- * spawnAgent() resolves after the process is launched but before runtime
- * registration completes, so a brief poll avoids the race where
- * broadcastSnapshotRefresh() builds a snapshot showing 'sleeping'.
- */
-async function waitForAgentRunning(agentId: string): Promise<void> {
-  const maxAttempts = 10, intervalMs = 100;
-  for (let i = 0; i < maxAttempts; i++) {
-    if (isAgentRunning(agentId)) {
-      return;
-    }
-    await new Promise((r) => setTimeout(r, intervalMs));
-  }
-  // If the agent never registered, continue anyway — the snapshot will show
-  // 'sleeping' which is better than blocking indefinitely.
-  appLog('core:annex', 'warn', 'Agent did not register as running within timeout', {
-    meta: { agentId, maxAttempts, intervalMs },
-  });
-}
-
-// ---------------------------------------------------------------------------
-// Quick agent helpers (Issue 6)
-// ---------------------------------------------------------------------------
-
-async function findProjectById(projectId: string) {
-  const projects = await projectStore.list();
-  return projects.find((p) => p.id === projectId);
-}
-
-/** The project a route names. When it isn't here the caller is told so, and there is none. */
-async function routeProject(ctx: AnnexRouteContext, projectId: string) {
-  const project = await findProjectById(projectId);
-  if (!project) sendJson(ctx.res, 404, { error: 'project_not_found' });
-  return project;
-}
-
-/** The group project a route names, as `routeProject`. */
-async function routeGroupProject(ctx: AnnexRouteContext, id: string) {
-  const project = await groupProjectRegistry.get(id);
-  if (!project) sendJson(ctx.res, 404, { error: 'group_project_not_found' });
-  return project;
-}
-
-/** Runs a route's work. What it throws is answered with the error's own message, or `fallback` without one. */
-async function answerFailure(ctx: AnnexRouteContext, fallback: string, work: () => Promise<void>, status = 500): Promise<void> {
-  try { await work(); } catch (err) { sendJson(ctx.res, status, { error: err instanceof Error ? err.message : fallback }); }
-}
-
-type AgentLookupEntry = {
-  config: Awaited<ReturnType<typeof agentConfig.listDurable>>[number];
-  project: Awaited<ReturnType<typeof projectStore.list>>[number];
-};
-
-interface AgentLookupCache {
-  generation: number;
-  projectsSignature: string;
-  builtAt: number;
-  byId: Map<string, AgentLookupEntry>;
-}
-
-const AGENT_LOOKUP_CACHE_TTL_MS = 30_000;
-let agentLookupCache: AgentLookupCache | null = null;
-let agentLookupBuild: {
-  generation: number;
-  projectsSignature: string;
-  promise: Promise<Map<string, AgentLookupEntry>>;
-} | null = null;
-
-function clearAgentLookupCache(): void {
-  agentLookupCache = null;
-  agentLookupBuild = null;
-}
-
-function projectListSignature(projects: Awaited<ReturnType<typeof projectStore.list>>): string {
-  return projects.map((p) => `${p.id}\0${p.path}\0${p.name ?? ''}\0${p.displayName ?? ''}\0${p.orchestrator ?? ''}`).join('\x01');
-}
-
-async function findAgentAcrossProjects(agentId: string, projects?: Awaited<ReturnType<typeof projectStore.list>>): Promise<AgentLookupEntry | null> {
-  const projectList = projects ?? await projectStore.list();
-  const generation = agentConfig.agentConfigGeneration();
-  const projectsSignature = projectListSignature(projectList);
-  const now = Date.now();
-  if (
-    agentLookupCache
-    && agentLookupCache.generation === generation
-    && agentLookupCache.projectsSignature === projectsSignature
-    && now - agentLookupCache.builtAt < AGENT_LOOKUP_CACHE_TTL_MS
-  ) {
-    return agentLookupCache.byId.get(agentId) ?? null;
-  }
-  let build = agentLookupBuild;
-  if (!build || build.generation !== generation || build.projectsSignature !== projectsSignature) {
-    const promise = (async () => {
-      const byId = new Map<string, AgentLookupEntry>();
-      for (const proj of projectList) {
-        const durables = await agentConfig.peekDurableConfigs(proj.path);
-        for (const agent of durables) {
-          if (!byId.has(agent.id)) byId.set(agent.id, { config: agent, project: proj });
-        }
-      }
-      if (agentConfig.agentConfigGeneration() === generation) {
-        agentLookupCache = { generation, projectsSignature, builtAt: Date.now(), byId };
-      }
-      return byId;
-    })().finally(() => {
-      if (agentLookupBuild?.promise === promise) agentLookupBuild = null;
-    });
-    build = { generation, projectsSignature, promise };
-    agentLookupBuild = build;
-  }
-  const byId = await build.promise;
-  return byId.get(agentId) ?? null;
-}
-
-/**
- * findAgentAcrossProjects for phone routes and commands: the Dispatcher too
- * while it is on (#2533), with its folder as the project `__dispatcher__`.
- */
-async function findMobileAgent(agentId: string): ReturnType<typeof findAgentAcrossProjects> {
-  // Ordinary durable lookups do not need a second inventory read.
-  const targetRun = knownQuickAgents().get(agentId);
-  const localRead = localQuickRuns.has(agentId) || targetRun ? readLocalQuickProjects() : undefined;
-  if (!localRead) return activeDispatcher(agentId) ?? findAgentAcrossProjects(agentId);
-  const localProjects = await localRead;
-  const projects = await projectStore.list();
-  const durable = activeDispatcher(agentId) ?? await findAgentAcrossProjects(agentId, projects);
-  if (targetRun && knownQuickAgents().get(agentId) !== targetRun) {
-    if (localQuickRuns.delete(agentId)) untrackQuickAgent(agentId);
-    return durable;
-  }
-  reconcileLocalQuickAgents(localProjects.filter((local) => projects.some((project) => project.id === local.id && project.path === local.path)));
-  return durable;
-}
-
-// ---------------------------------------------------------------------------
-// Controller terminals (#2476)
-// ---------------------------------------------------------------------------
-
-/**
- * Where a controller's shell opens: the project root, or an agent's worktree
- * when it has one. A quick agent opens in the folder it runs in. Null for an agent that
- * is not in `project`.
- */
-async function resolveShellCwd(project: { path: string }, agentId?: string): Promise<string | null> {
-  if (!agentId) return project.path;
-  const durable = (await agentConfig.listDurable(project.path)).find((d) => d.id === agentId);
-  if (durable) return durable.worktreePath || project.path;
-  const registration = agentRegistry.get(agentId);
-  if (registration && registration.projectPath === project.path) return registration.cwd || project.path;
-  return null;
-}
-
-function sendWsError(ws: WebSocket, message: string): void {
-  safeSend(ws, JSON.stringify({ type: 'error', payload: { message } }));
-}
-
-function sendPtyError(ws: WebSocket, op: string, message: string, target: { sessionId?: string; agentId?: string }, code?: string): void {
-  safeSend(ws, JSON.stringify({ type: 'error', payload: { message, op, ...(code !== undefined && { code }), ...target } }));
-}
-
-/** Async lifecycle frames (spawn, wake, kill, shell spawn) one socket may have running at once; more are answered `busy`. */
-const MAX_LIFECYCLE_IN_FLIGHT = 16;
-const lifecycleInFlight = new WeakMap<WebSocket, number>();
-
-/** Runs `work` for `ws` if it has a lifecycle slot free, holding it until the work settles. */
-function withLifecycleSlot(ws: WebSocket, op: string, work: () => Promise<unknown>, refusal: Record<string, unknown> = {}): void {
-  const running = lifecycleInFlight.get(ws) ?? 0;
-  if (running >= MAX_LIFECYCLE_IN_FLIGHT) {
-    safeSend(ws, JSON.stringify({ type: 'error', payload: { message: 'busy', op, ...refusal } }));
-    return;
-  }
-  lifecycleInFlight.set(ws, running + 1);
-  let done: Promise<unknown>;
-  try { done = work(); } catch (err) { done = Promise.reject(err); } // telemetry-exempt: settled and logged by the caller's own catch
-  void done.catch((): undefined => undefined).finally(() => {
-    const left = (lifecycleInFlight.get(ws) ?? 1) - 1;
-    if (left > 0) lifecycleInFlight.set(ws, left);
-    else lifecycleInFlight.delete(ws);
-  });
-}
-
-async function handleSpawnShellWs(ws: WebSocket, payload: Record<string, unknown>): Promise<void> {
-  const op = 'pty:spawn-shell';
-  // Capture pairing at entry before any await so one immutable pairing feeds every fence (#4935, #4669).
-  const peerFingerprint = wsPeerFingerprints.get(ws);
-  const pairing = peerFingerprint ? humanPairings.capture(peerFingerprint) : null;
-  const shellAuthorized = () => controlStillAllowed(ws) && (!pairing || pairing.current());
-  const sessionId = payload.sessionId;
-  if (typeof sessionId !== 'string' || !sessionId || sessionId.length > MAX_SHELL_SESSION_ID_LENGTH) {
-    sendPtyError(ws, op, 'invalid_session_id', {});
-    return;
-  }
-  const refuse = (message: string) => sendPtyError(ws, op, message, { sessionId });
-  const refuseIfRevoked = (): boolean => {
-    if (shellAuthorized()) return false;
-    refuse('authorization_revoked');
-    return true;
-  };
-  // A shell can't take an id that is or could be an agent's, a Dispatcher's or a helper's, in any project:
-  // it would answer for that id's terminal and receive what is sent to the agent (#5685). Checked
-  // here, again before the claim, and inside the spawn.
-  const namesAgentNow = () => trackedQuickAgents.has(sessionId) || !!activeDispatcher(sessionId)
-    || controllerShellIdentity.shellIdNamesKnownAgent(sessionId);
-  if (namesAgentNow() || await controllerShellIdentity.shellIdMayNameAgent(sessionId)) { refuse('session_in_use'); return; }
-  const projectId = payload.projectId;
-  const agentId = typeof payload.agentId === 'string' && payload.agentId ? payload.agentId : undefined;
-  const rawWorktreeId = payload.worktreeId;
-  if (rawWorktreeId !== undefined) {
-    if (agentId !== undefined) { refuse('git_target_conflict'); return; }
-    if (!isValidRemoteWorktreeId(rawWorktreeId)) { refuse('invalid_worktree_id'); return; }
-    if (typeof projectId === 'string' && isDispatcherProjectId(projectId)) { refuse('not_git_repo'); return; }
-  }
-  const worktreeId = typeof rawWorktreeId === 'string' ? rawWorktreeId : undefined;
-  // A spawn is never a reattach (#3843): over its own device's detached shell it replaces it, as over its own
-  // attached one, so a phone that doesn't reattach still gets a shell. Another device's stays in use.
-  shells.forgetDetached(ws, sessionId);
-  const owner = shells.owners.get(sessionId);
-  // Spawning over a live session kills it, so only a controller's own shell may be replaced.
-  if (owner ? owner !== ws : ptyManager.isRunning(sessionId)) { refuse('session_in_use'); return; }
-  if (!owner && shells.isFull(ws)) { refuse('too_many_shells'); return; }
-  // The Dispatcher's folder too while it is on (#2533): a shell there, as for any agent's folder.
-  const project = dispatcherShellProject(projectId) ?? (typeof projectId === 'string' ? await findProjectById(projectId) : undefined);
-  if (refuseIfRevoked()) return;
-  if (!project) { refuse('project_not_found'); return; }
-  let cwd: string | null;
-  if (worktreeId) {
-    try {
-      cwd = await resolveConfinedWorktreeById(project.path, worktreeId, { carryPrefix: true, requireExistingPrefix: true });
-    } catch (err) {
-      if (refuseIfRevoked()) return;
-      if (err instanceof GitTargetError) { refuse(err.message); return; }
-      appLog('core:annex', 'warn', 'Remote worktree shell resolution failed', { meta: boundedErrorMeta(err) });
-      refuse('git_worktree_unavailable');
-      return;
-    }
-    if (refuseIfRevoked()) return;
-    if (typeof projectId === 'string') {
-      const currentProject = await findProjectById(projectId);
-      if (refuseIfRevoked()) return;
-      if (!currentProject || currentProject.path !== project.path) { refuse('git_target_changed'); return; }
-    }
-  } else {
-    cwd = await resolveShellCwd(project, agentId);
-    if (!cwd) {
-      if (refuseIfRevoked()) return;
-      refuse('agent_not_found');
-      return;
-    }
-  }
-  // An agent may have taken the id meanwhile, or its inventory stopped being readable.
-  const agentIdTaken = namesAgentNow() || await controllerShellIdentity.shellIdMayNameAgent(sessionId);
-  // The checks above awaited: the controller may have lost its access meanwhile (#3613).
-  if (refuseIfRevoked()) return;
-  if (agentIdTaken) { refuse('session_in_use'); return; }
-  // ...and a second spawn for the same id may have taken it,
-  const current = shells.owners.get(sessionId);
-  // Only this controller's own shell may be running under the id now; anything that starts later isn't its to replace.
-  const wasRunning = ptyManager.isRunning(sessionId);
-  if (current ? current !== ws : wasRunning) { refuse('session_in_use'); return; }
-  // ...or others for other ids may have used up its shells: counted again now, just before it's owned.
-  if (!current && shells.isFull(ws)) { refuse('too_many_shells'); return; }
-  // Owned before it starts, so its first output already goes to this controller only.
-  const claim = shells.claim(sessionId, ws);
-  // Checked again inside the spawn, after its cwd check and just before anything under this id is
-  // replaced or started (#3613). A shell is its controller's own: unlike an agent spawn, it doesn't go on
-  // once the controller has left, and never once its claim is gone (closed, or the id claimed again).
-  const projects = projectStore.projectRegistryMutationState();
-  const beforeSpawn = () => {
-    if (!shellAuthorized()) throw new Error('authorization_revoked');
-    if (ws.readyState !== WebSocket.OPEN || !shells.isHeldUnder(sessionId, ws, claim)) {
-      throw new Error('session_not_owned');
-    }
-    // What's in memory now, and no project added or removed since the full check.
-    const projectsNow = projectStore.projectRegistryMutationState();
-    if (namesAgentNow() || projectsNow.pending || projectsNow.generation !== projects.generation) throw new Error('session_in_use');
-    // A terminal started under the id while this one waited (a local one, say) is left alone, and not claimed.
-    if (!wasRunning && ptyManager.isRunning(sessionId)) {
-      shells.release(sessionId);
-      throw new Error('session_in_use');
-    }
-  };
-  try {
-    await ptyManager.spawnShell(sessionId, cwd, { beforeSpawn });
-  } catch (err) {
-    if (shells.isHeldUnder(sessionId, ws, claim) && !ptyManager.isRunning(sessionId)) {
-      shells.release(sessionId);
-    }
-    refuse(err instanceof Error ? err.message : 'spawn_failed');
-    return;
-  }
-  if (ws.readyState !== WebSocket.OPEN) {
-    // The controller left while the shell started; its close handler ran too early to end it.
-    const current = shells.owners.get(sessionId);
-    if (current === undefined || current === ws) {
-      shells.release(sessionId);
-      // Its close handler may have detached it: never acked, it isn't the phone's to reattach.
-      shells.undetach(sessionId);
-      ptyManager.killShell(sessionId);
-    }
-    return;
-  }
-  const ackPayload = worktreeId
-    ? { sessionId, cwd: redactHomePath(cwd), worktreeId }
-    : { sessionId, cwd };
-  safeSend(ws, JSON.stringify({ type: 'pty:spawn-shell:ack', payload: ackPayload }));
-}
-
-function handleCloseShellWs(ws: WebSocket, payload: Record<string, unknown>): void {
-  const sessionId = typeof payload.sessionId === 'string' ? payload.sessionId : undefined;
-  if (sessionId === undefined || !shells.close(ws, sessionId)) {
-    sendPtyError(ws, 'pty:close', 'session_not_found', sessionId === undefined ? {} : { sessionId });
-  }
-}
-
-/** A terminal-mode agent's own PTY: its screen now; live `pty:data` follows by broadcast. */
-async function handleAttachWs(ws: WebSocket, payload: Record<string, unknown>): Promise<void> {
-  const op = 'pty:attach';
-  const agentId = payload.agentId;
-  if (typeof agentId !== 'string' || !agentId) {
-    sendPtyError(ws, op, 'agent_not_found', {});
-    return;
-  }
-  // Shells are not agents: a desktop terminal or another controller's shell stays private.
-  const refusal = getAgentExecutionMode(agentId) !== 'pty' ? 'agent_not_terminal'
-    : !ptyManager.isRunning(agentId) || ptyManager.getShellCwd(agentId) !== undefined ? 'agent_not_running' : undefined;
-  const snapshot = refusal ? null : await readBoundedPtyBuffer(agentId, 'pty:attach:ack');
-  if (!snapshot) {
-    sendPtyError(ws, op, refusal ?? TERMINAL_UNAVAILABLE, { agentId });
-    return;
-  }
-  const { data, seq, cols, rows, scrollbackLines } = snapshot;
-  safeSend(ws, JSON.stringify({ type: 'pty:attach:ack', payload: {
-    agentId, buffer: data, outputSeq: seq, ...(cols !== undefined && rows !== undefined && { cols, rows }),
-    ...(scrollbackLines !== undefined && { scrollbackLines }),
-  } }));
-}
-
-// ---------------------------------------------------------------------------
 // Permission response (Issue 4)
 // ---------------------------------------------------------------------------
 
@@ -2502,318 +900,6 @@ async function handlePermissionResponse(
   sendJson(res, 200, { ok: true, requestId, decision });
 }
 
-/** Set the CORS headers, for local origins only. True once an OPTIONS request has been answered. */
-function answeredPreflight(req: http.IncomingMessage, res: http.ServerResponse, allowHeaders: string): boolean {
-  const origin = req.headers.origin || '';
-  if (isAllowedCorsOrigin(origin)) {
-    res.setHeader('Access-Control-Allow-Origin', origin);
-    res.setHeader('Vary', 'Origin');
-  }
-  res.setHeader('Access-Control-Allow-Headers', allowHeaders);
-  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
-
-  if (req.method !== 'OPTIONS') return false;
-  const auth = authenticatePeer(req.socket);
-  if (!isRefusal(auth)) { rememberClientHeader(req, auth.fingerprint, auth.principal.pin); serverClientHeader(res); }
-  res.writeHead(204);
-  res.end();
-  return true;
-}
-
-// ---------------------------------------------------------------------------
-// Pairing-port request handler (plain HTTP, unauthenticated)
-// ---------------------------------------------------------------------------
-
-/** This machine's public identity, the same on both ports. */
-function sendIdentity(res: http.ServerResponse): void {
-  const identity = annexIdentity.getPublicIdentity();
-  if (!identity) {
-    sendJson(res, 503, { error: 'identity_not_ready' });
-    return;
-  }
-  const settings = annexSettings.getSettings();
-  sendJson(res, 200, {
-    alias: settings.alias,
-    icon: settings.icon,
-    color: settings.color,
-    fingerprint: identity.fingerprint,
-    publicKey: identity.publicKey,
-  });
-}
-
-async function handlePairingRequest(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
-  const url = req.url || '/';
-  const method = req.method || 'GET';
-  if (answeredPreflight(req, res, 'Content-Type')) return;
-
-  // GET /api/v1/identity — public identity info
-  if (method === 'GET' && url === '/api/v1/identity') {
-    sendIdentity(res);
-    return;
-  }
-
-  // Pairing over plain HTTP is gone: it changes nothing, and says how to pair instead.
-  if (method === 'POST' && url === '/pair') {
-    recordPairServed(Date.now(), 'invalid_request');
-    // An older client sends the PIN here in the clear. That PIN is replaced, so it can't be used on TLS.
-    try {
-      const sent = parseJsonBody((await readCappedBody(req, PLAIN_PAIR_BODY_MAX_BYTES)).toString());
-      if (sent && typeof sent.pin === 'string' && comparePins(sent.pin, currentPin)) rotatePin('exposed');
-    } catch { /* telemetry-exempt: too large or unreadable; the answer is the same */
-      req.resume();
-    }
-    sendJson(res, 410, {
-      error: 'update_required',
-      message: 'This computer only pairs over a secure connection. Update Clubhouse on the other device, then pair using this computer\'s pairing link.',
-    });
-    return;
-  }
-
-  sendJson(res, 404, { error: 'not_found' });
-}
-
-/** An older client's pairing body is a few hundred bytes. */
-const PLAIN_PAIR_BODY_MAX_BYTES = 16 * 1024;
-
-const PAIR_MESSAGES = {
-  invalid_pin: "That code doesn't match. Check the code in this computer's Annex settings and try again.",
-  pin_expired: "That code has expired. Use the current code from this computer's Annex settings.",
-  pin_used: "That code was already used. Show a new code in this computer's Annex settings and try again.",
-  peer_already_paired: 'This device is already paired here with a different certificate. Remove it in Annex settings on this computer, then pair again.',
-  pairing_paused: "Pairing is paused after too many wrong codes. Allow pairing again in this computer's Annex settings.",
-  client_certificate_required: 'Pairing needs the device certificate that matches its identity.',
-  removed_from_network: 'That computer was removed from its network. On it, choose Leave network in Settings > Annex Network, then pair again.',
-} as const;
-
-/** Phones send `pairingMode`, and older ones a phone or tablet icon; Clubhouse desktops send neither. */
-function sentByPhone(body: Record<string, unknown>): boolean {
-  return body.pairingMode !== undefined || (typeof body.icon === 'string' && PHONE_ICON.test(body.icon));
-}
-
-/**
- * The name to store for a device pairing with this machine (#2442). A device
- * that sends this machine's own name (an older Clubhouse Go sent the desktop's
- * name as its own) would show as "Controlled by <this Mac>", so it gets a
- * neutral name instead, as does one that sends none. Phones send `pairingMode`.
- */
-export function pairedDeviceAlias(
-  sent: unknown,
-  own: { alias?: string; deviceName?: string },
-  isPhone: boolean,
-  fingerprint = '',
-  /** False when re-checking a stored name for display, so each connection doesn't log. */
-  log = true,
-): string {
-  const fallback = isPhone ? 'Phone' : 'Computer';
-  const alias = typeof sent === 'string' ? sent.trim() : '';
-  if (!alias) return fallback;
-  const same = (name: string | undefined): boolean => !!name && name.trim().toLocaleLowerCase() === alias.toLocaleLowerCase();
-  if (same(own.alias) || same(own.deviceName)) {
-    if (log) appLog('core:annex', 'warn', "A pairing device sent this machine's own name; storing a neutral name", {
-      meta: { fingerprint, fallback },
-    });
-    return fallback;
-  }
-  return alias;
-}
-
-/**
- * POST /pair on the main TLS port. The client shows its certificate, whose CN is
- * its identity fingerprint; that certificate is pinned. A PIN pairs one identity
- * and is then spent. A retry from the same identity and certificate while the PIN
- * would still have been live gets the same answer again, with no change.
- */
-async function handleTlsPair(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
-  const pairStartMs = Date.now();
-  const pairReply = (status: number, body: Record<string, unknown>): void => {
-    recordPairServed(pairStartMs, status === 200 ? 'ok' : pairResultFor(body.error as string | undefined));
-    sendJson(res, status, body);
-  };
-  const source = req.socket.remoteAddress || 'unknown';
-  if (pairingPaused) {
-    req.resume();
-    pairReply(429, { error: 'pairing_locked', message: PAIR_MESSAGES.pairing_paused });
-    return;
-  }
-  const bruteCheck = annexPeers.checkBruteForce(source);
-
-  if (!bruteCheck.allowed) {
-    req.resume();
-    if (bruteCheck.locked) {
-      pairReply(429, { error: 'pairing_locked', message: 'Too many failed attempts. Pairing is locked.' });
-    } else {
-      pairReply(429, { error: 'rate_limited', retryAfterMs: bruteCheck.delayMs });
-    }
-    return;
-  }
-  // Counted now, before the body is read, so requests held open together can't all pass the check.
-  // A successful pairing clears it; an answer that wasn't a guess (an expired or used PIN,
-  // a device already paired) takes it back, so a real device retrying isn't locked out.
-  annexPeers.recordFailedAttempt(source);
-  const notAGuess = (): void => annexPeers.forgiveFailedAttempt(source);
-
-  let raw: string;
-  try {
-    raw = await readBody(req);
-  } catch (err) {
-    recordPairServed(pairStartMs, 'invalid_request');
-    if (isBodyTooLarge(err) && !res.headersSent) { refuseOversizedBody(req, res); return; }
-    appLog('core:annex', 'error', 'readBody failed', { meta: { error: err instanceof Error ? err.message : String(err) } });
-    res.writeHead(400);
-    res.end();
-    return;
-  }
-  // Checked again now the body is here: requests held open together all passed the first
-  // check. Nothing below awaits before a wrong PIN is counted, so at most PIN_FAILURE_LIMIT
-  // wrong PINs are ever checked.
-  if (pairingPaused) {
-    notAGuess();
-    pairReply(429, { error: 'pairing_locked', message: PAIR_MESSAGES.pairing_paused });
-    return;
-  }
-  const body = parseJsonBody(raw);
-  if (!body) { pairReply(400, { error: 'invalid_json' }); return; }
-  const pin = body.pin;
-  if (typeof pin !== 'string') { pairReply(400, { error: 'invalid_json' }); return; }
-  if (body.pairingMode !== undefined && body.pairingMode !== 'session' && body.pairingMode !== 'persistent') {
-    pairReply(400, { error: 'invalid_pairing_mode' }); return;
-  }
-  const sessionOnly = body.pairingMode === 'session';
-
-  // Identity: an Ed25519 key, and a client certificate named for it.
-  const socket = req.socket as tls.TLSSocket;
-  const clientPublicKey = body.publicKey;
-  if (typeof clientPublicKey !== 'string') {
-    pairReply(400, { error: 'client_certificate_required', message: PAIR_MESSAGES.client_certificate_required }); return;
-  }
-  try {
-    const keyObj = createPublicKey({ key: Buffer.from(clientPublicKey, 'base64'), format: 'der', type: 'spki' });
-    if (keyObj.asymmetricKeyType !== 'ed25519') { pairReply(400, { error: 'invalid_public_key' }); return; }
-  } catch {
-    pairReply(400, { error: 'invalid_public_key' }); return;
-  }
-  const fingerprint = annexIdentity.computeFingerprint(clientPublicKey);
-  const certFingerprint = annexTls.extractPeerCertificateFingerprint(socket);
-  const certDer = annexTls.extractPeerCertificateDer(socket);
-  if (!certFingerprint || !certDer || annexTls.extractPeerFingerprint(socket) !== fingerprint) {
-    pairReply(400, { error: 'client_certificate_required', message: PAIR_MESSAGES.client_certificate_required }); return;
-  }
-
-  dropUnconnectedPeers();
-  const pinCheck = checkPin(pin);
-  if (pinCheck.kind === 'wrong') {
-    pinFailures++;
-    if (pinFailures >= PIN_FAILURE_LIMIT && !pairingPaused) {
-      pairingPaused = true;
-      appLog('core:annex', 'warn', 'Pairing paused after too many wrong PINs; it stays paused until allowed again in Settings');
-      broadcastToAllWindows(IPC.ANNEX.STATUS_CHANGED, getStatus());
-    }
-    pairReply(409, { error: 'invalid_pin', message: PAIR_MESSAGES.invalid_pin }); return;
-  }
-  if (pinCheck.kind === 'expired') { notAGuess(); pairReply(410, { error: 'pin_expired', message: PAIR_MESSAGES.pin_expired }); return; }
-  if (pinCheck.kind === 'spent') {
-    const { spent } = pinCheck;
-    if (spent.fingerprint === fingerprint && spent.certFingerprint === certFingerprint && findPairedPeer(fingerprint)?.tlsCertificateFingerprint === certFingerprint) {
-      annexPeers.recordSuccessfulAttempt(source);
-      rememberClientHeader(req, fingerprint, certFingerprint);
-      serverClientHeader(res);
-      pairReply(200, spent.response); return;
-    }
-    notAGuess();
-    pairReply(410, { error: 'pin_used', message: PAIR_MESSAGES.pin_used }); return;
-  }
-
-  // An established pin is only replaced with proof the identity key holds the new certificate.
-  const previous = findPairedPeer(fingerprint);
-  const replacesPin = !!previous?.tlsCertificateFingerprint && previous.tlsCertificateFingerprint !== certFingerprint;
-  if (replacesPin && !annexTls.verifyCertBinding(clientPublicKey, certDer, body.certBinding)) {
-    notAGuess();
-    pairReply(409, { error: 'peer_already_paired', message: PAIR_MESSAGES.peer_already_paired }); return;
-  }
-
-  annexPeers.recordSuccessfulAttempt(source);
-  pinFailures = 0;
-  const identity = annexIdentity.getOrCreateIdentity();
-  const settings = annexSettings.getSettings();
-  const now = new Date().toISOString();
-  // Pairing again (same identity) stores the name it sends now, like everything else it sends.
-  // A desktop (#3061) or a phone (#3062) with Annex Network on asks to join; with it on here too,
-  // it's a member. A session-only pairing never joins.
-  const joins = body.network === 1 && annexSettings.networkEnabled(settings) && !sessionOnly;
-  if (joins && membership.refusesNewMember(fingerprint)) { pairReply(409, { error: 'removed_from_network', message: PAIR_MESSAGES.removed_from_network }); return; }
-  // Phones send pairingMode (the contract asks them to when joining); Clubhouse desktops never do.
-  const joinsAs: 'desktop' | 'phone' = body.pairingMode !== undefined || sentByPhone(body) ? 'phone' : 'desktop';
-  // Its pairing into the network (#3107): the one it already has, if it says so and no removal here ends it, else
-  // a new one made here; and this machine's own, which the first machine of a network starts now.
-  const joinerPairing = joins ? membership.pairingForJoiner(fingerprint, membership.readPairing(body.selfPairing)) : undefined;
-  const ownPairing = joins ? membership.ensureOwnPairing() : undefined;
-  const pairedPeer: AnnexPeer = {
-    fingerprint,
-    publicKey: clientPublicKey,
-    alias: pairedDeviceAlias(body.alias, settings, sentByPhone(body), fingerprint),
-    icon: typeof body.icon === 'string' && body.icon ? body.icon : 'computer',
-    color: typeof body.color === 'string' && body.color ? body.color : 'indigo',
-    pairedAt: joinerPairing?.joinedAt ?? now,
-    lastSeen: now,
-    tlsCertificateFingerprint: certFingerprint,
-    // It paired with us, so it controls us; as a network member each controls the other.
-    role: joins ? 'member' : 'controller',
-    // A member's pairing gets its id here, once: every member carries it with this join time (#3107).
-    ...(joins && { kind: joinsAs, addedBy: identity.fingerprint, tlsCertificatePem: annexTls.certificatePemFromDer(certDer), pairingId: joinerPairing!.id }),
-  };
-  // The old certificate's sockets stop counting now (the pin no longer matches), and are cut.
-  if (replacesPin) {
-    closePeerSockets(fingerprint, PEER_REVOKED_CLOSE_CODE, 'peer_not_paired', true);
-    networkChannel.closeFor(fingerprint);
-  }
-  // Pairing again ends the device's voice calls now (voice broker contract §11): a new pin, a session-only
-  // re-pair and a saved one alike, not only at the next admission recheck.
-  if (previous) voiceDeviceEnded(fingerprint);
-  humanPairings.renew(fingerprint);
-  notePairingRenewed(fingerprint);
-  if (sessionOnly) { mobileSessionPeers.set(fingerprint, pairedPeer); devicesChanged(); }
-  else {
-    mobileSessionPeers.delete(fingerprint);
-    // This machine's saved routes to it carry over for the same verified peer (#3608): its pinned certificate,
-    // or a new one its identity key signed for (checked above). An entry with no pin holds them back instead.
-    const stored = annexPeers.getPeer(fingerprint);
-    const continuity = !!stored?.tlsCertificateFingerprint
-      && (stored.tlsCertificateFingerprint === certFingerprint || (stored === previous && replacesPin));
-    annexPeers.addPeer(freshSavedPairing(annexPeers.withSavedRoutes(stored, pairedPeer, continuity)));
-  }
-  endUnauthorizedBackgroundLeases(fingerprint);
-  rememberClientHeader(req, fingerprint, certFingerprint);
-  serverClientHeader(res);
-  if (joins && !sessionOnly) membership.noteLocalJoin(fingerprint);
-  loggedRefusals.delete(fingerprint);
-  broadcastToAllWindows(IPC.ANNEX.PEERS_CHANGED, annexPeers.listPeersForDisplay());
-
-  // `token` stays for clients that read it; connections authenticate by the pinned certificate alone.
-  const response = {
-    token: randomUUID(),
-    tlsCertificateFingerprint: annexTls.getCertificateFingerprint(),
-    mobileProtocolVersion: 1,
-    pairingMode: sessionOnly ? 'session' : 'persistent',
-    publicKey: identity.publicKey,
-    alias: settings.alias,
-    icon: settings.icon,
-    color: settings.color,
-    fingerprint: identity.fingerprint,
-    // Only for a device that asked: answers to everyone else are unchanged.
-    ...(joins && { network: 1 }),
-    // Its pairing, to keep as its own, and this machine's, to record it by (#3107).
-    ...(joinerPairing && ownPairing && { pairing: joinerPairing, serverPairing: ownPairing }),
-  };
-  if (!pinReusable) {
-    const pinDeadline = currentPinIssuedAt + PIN_TTL_MS;
-    spentPins.push({ pin: currentPin, expiresAt: pinDeadline, fingerprint, certFingerprint, response });
-    // Only a PIN pairing's new entry is dropped if it never connects, never an older one. Pairing again while it waits restarts the wait.
-    if (!previous || awaitingFirstConnection.has(fingerprint)) awaitingFirstConnection.set(fingerprint, Date.now() + FIRST_CONNECTION_GRACE_MS);
-    rotatePin('used');
-  }
-  pairReply(200, response);
-}
-
 async function dispatchRoute(ctx: AnnexRouteContext, route: AnnexHttpRoute, match: RegExpMatchArray): Promise<void> {
   try {
     await route.handler(ctx, match);
@@ -2865,116 +951,6 @@ async function handleProjectAgentsRoute(ctx: AnnexRouteContext, match: RegExpMat
   const durables = (await agentConfig.listDurable(project.path)).filter((d) => !isDisposedAgent(d) && !d.controllerHelper);
   const policies = await catalogOrchestration(project.path, durables);
   sendConditionalJson(ctx, authorized, durables.map((d) => mapDurableAgent(d, projectId, policies, project.path)));
-}
-
-/** A live chat runtime's session id, for the helper identity check. */
-function liveChatSessionId(agentId: string): string | null {
-  const runtime = getAgentRuntime(agentId);
-  return runtime?.kind === 'chat' ? runtime.getSessionId?.() ?? null : null;
-}
-
-/**
- * Answers 404 for a Dispatcher helper's id or session id and returns true (#5685).
- * Check the device's access again before that response. Only terminal reads
- * (null target) can use the fallback when ownership is unreadable.
- * Helper identity comes from main-side ownership, never the request, and is
- * checked before any lookup or reviewed-state change. Unreadable ownership refuses too.
- */
-async function refusedAsDispatcherHelper(
-  res: http.ServerResponse, agentId: string, target: { sessionId?: string } | null, ctx: AnnexRouteContext,
-): Promise<boolean> {
-  let helper: boolean;
-  try {
-    const identity = await mobileDispatcherHelpers.dispatcherHelperIdentity(liveChatSessionId);
-    helper = identity.ids.has(agentId) || (!!target?.sessionId && identity.sessionIds.has(target.sessionId));
-  } catch (err) {
-    // telemetry-exempt: refused as a helper would be; the phone sees an ordinary not-found.
-    appLog('core:annex', 'warn', 'Dispatcher helper identity unreadable', { meta: boundedErrorMeta(err) });
-    // A terminal route still answers for an id that is provably not a helper.
-    helper = !(target === null && await knownNonHelperTerminal(agentId).catch(() => false));
-  }
-  if (helper && refuseIfAccessEnded(ctx)) return true;
-  if (helper) sendJson(res, 404, { error: 'agent_not_found' });
-  return helper;
-}
-
-/**
- * A project agent, the Dispatcher, a tracked quick agent or a shell: never a Dispatcher
- * helper, whose records live only in the helper store. Used when that store can't be read.
- */
-async function knownNonHelperTerminal(id: string): Promise<boolean> {
-  // A shell's id is the client's choice, so one named after a known helper proves nothing.
-  if (mobileDispatcherHelpers.isKnownHelperId(id)) return false;
-  return shells.has(id) || trackedQuickAgents.has(id) || !!await findMobileAgent(id);
-}
-
-/**
- * Whether `principal` may read terminal `id` over REST. A controller's shell
- * (attached or detached) is private to the device that spawned it, as on the
- * WebSocket, and that device reads its own to redraw it. Agent terminals and
- * desktop terminals stay readable: every controller already gets their output as
- * broadcast `pty:data` and may type into them, and a desktop controller redraws a
- * remote desktop terminal from this route.
- */
-function terminalReadableBy(id: string, principal: AnnexPrincipal | undefined): boolean {
-  if (!shells.has(id)) return true;
-  if (!principal) return false;
-  const incarnation = pairingIncarnationNow(principal.fingerprint);
-  const asker: ShellDevice = { fingerprint: principal.fingerprint, pin: principal.pin, ...(incarnation && { incarnation }) };
-  return sameDevice(shells.deviceFor(id), asker);
-}
-
-function refuseIfAccessEnded(ctx: AnnexRouteContext): boolean {
-  const recheck = ctx.reauthorize();
-  if (!isRefusal(recheck)) return false;
-  logRefusedPeer('rest', recheck, ctx.req.socket.remoteAddress);
-  sendJson(ctx.res, recheck.status, { error: recheck.error, message: recheck.message });
-  return true;
-}
-
-/** Whether a terminal is running something other than its shell, to whoever may read its screen (#4669). */
-async function handleShellBusyRoute(ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> {
-  const id = decodeURIComponent(match[1]);
-  if (await refusedAsDispatcherHelper(ctx.res, id, null, ctx)) return;
-  if (refuseIfAccessEnded(ctx)) return;
-  // Someone else's shell is answered exactly as an id with no terminal.
-  sendJson(ctx.res, 200, { busy: terminalReadableBy(id, ctx.principal) && ptyManager.isShellBusy(id) });
-}
-
-async function handleAgentBufferRoute(ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> {
-  const agentId = decodeURIComponent(match[1]);
-  if (await refusedAsDispatcherHelper(ctx.res, agentId, null, ctx)) return;
-  if (refuseIfAccessEnded(ctx)) return;
-  const isControllerShell = shells.has(agentId);
-  const startIncarnation = ctx.principal ? pairingIncarnationNow(ctx.principal.fingerprint) : '';
-  const readable = terminalReadableBy(agentId, ctx.principal);
-  // Someone else's shell is answered exactly as an id with no terminal: no screen, no sign it exists.
-  let snapshot: Awaited<ReturnType<typeof readBoundedPtyBuffer>> = readable
-    ? await readBoundedPtyBuffer(agentId, 'pty:buffer')
-    : await Promise.resolve(ptyManager.unknownBufferSnapshot());
-  if (refuseIfAccessEnded(ctx)) return;
-  // A retired pairing's screen stays private even if its shell claim ended during the read.
-  if (readable && (isControllerShell || shells.has(agentId))
-    && (!ctx.principal || pairingIncarnationNow(ctx.principal.fingerprint) !== startIncarnation || !terminalReadableBy(agentId, ctx.principal))) {
-    snapshot = ptyManager.unknownBufferSnapshot();
-  }
-  if (!snapshot) {
-    sendJson(ctx.res, 503, { error: TERMINAL_UNAVAILABLE });
-    return;
-  }
-  const { data: buffer, seq, cols, rows, scrollbackLines } = snapshot;
-  ctx.res.writeHead(200, {
-    'Content-Type': 'text/plain; charset=utf-8',
-    'Content-Length': Buffer.byteLength(buffer),
-    // Headers rather than a JSON body, so older controllers still read the buffer.
-    [ANNEX_BUFFER_HEADERS.seq]: String(seq),
-    ...(cols !== undefined && rows !== undefined && {
-      [ANNEX_BUFFER_HEADERS.cols]: String(cols),
-      [ANNEX_BUFFER_HEADERS.rows]: String(rows),
-    }),
-    ...(scrollbackLines !== undefined && { [ANNEX_BUFFER_HEADERS.scrollbackLines]: String(scrollbackLines) }),
-  });
-  ctx.res.end(buffer);
 }
 
 async function handleGroupProjectPatchRoute(ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> {
@@ -3854,26 +1830,6 @@ const {
   isSessionPeer: (fingerprint) => mobileSessionPeers.has(fingerprint),
 });
 
-/** Sends a phone its network view on every connection it has open here, at once. */
-function tellPhoneNow(fingerprint: string): void {
-  const frame = JSON.stringify({ type: 'network:changed', payload: networkForPhone(fingerprint) });
-  for (const client of wss?.clients ?? []) {
-    if (client.readyState === WebSocket.OPEN && wsPeerFingerprints.get(client) === fingerprint) safeSend(client, frame);
-  }
-}
-
-/** Tells each member phone connected here that the network changed, with its new view. */
-const networkPush = pendingCall(() => {
-  for (const client of wss?.clients ?? []) {
-    const fp = wsPeerFingerprints.get(client);
-    if (client.readyState !== WebSocket.OPEN || !socketStillPaired(client) || !isPhoneMember(fp)) continue;
-    safeSend(client, JSON.stringify({ type: 'network:changed', payload: networkForPhone(fp) }));
-  }
-  if (wss) bufferNetworkChange();
-});
-
-function pushNetworkToPhones(): void { networkPush.start(100); }
-
 function mobileCapabilities(mobilePrincipal: string | undefined) {
   return {
     client: localAnnexClientInfo(),
@@ -3971,15 +1927,6 @@ async function handleMobileCapabilitiesRoute(ctx: AnnexRouteContext): Promise<vo
 }
 
 /**
- * The hosts this machine gives out (pairing link and phone routes): its own
- * addresses, then the name the person says it's also reachable as, such as its
- * tailnet name (#3058). A server bound to one address is only reachable there.
- */
-function advertisedHosts(): string[] {
-  return withReachableAs(pairingHosts(os.networkInterfaces(), boundHost), boundHost, annexSettings.getSettings().reachableAs);
-}
-
-/**
  * Every address this desktop answers on (LAN first, then Tailscale), so a
  * paired phone can move between home Wi-Fi and Tailscale, and one paired before
  * Tailscale was set up learns it. Phones only connect over TLS and check the
@@ -4062,12 +2009,6 @@ async function handleMobilePairingDeleteRoute(ctx: AnnexRouteContext): Promise<v
   });
   if (outcome.outcome === 'revoked') sendJson(ctx.res, 200, { version: 1, epoch: mobileCommands.epoch, revoked: true, pairingMode: outcome.pairingMode });
   else sendJson(ctx.res, 409, { version: 1, error: outcome.outcome === 'unconfirmed' ? 'pairing_removal_unconfirmed' : 'pairing_removal_refused', outcome: outcome.outcome });
-}
-
-/** Original principal/process/request lifetime; never substitute a new pairing. */
-function pairingRequestFence(ctx: AnnexRouteContext): () => void {
-  const current = callerOf(ctx).whileWaiting(() => new Error('pairing_request_retired'));
-  return () => { ctx.assertRecoveryCurrent?.(); current(); };
 }
 
 async function handlePairingRecoveryRoute(ctx: AnnexRouteContext): Promise<void> {
@@ -5555,12 +3496,6 @@ const controlTarget: annexControl.ControlTarget = {
   dispatch: dispatchReverseRequest,
   subscribe: subscribeReverse,
 };
-
-// ---------------------------------------------------------------------------
-// WebSocket message handler (Issue 8 — bidirectional)
-// ---------------------------------------------------------------------------
-
-const MAX_PTY_INPUT_SIZE = 64 * 1024; // 64KB
 /**
  * Largest WebSocket frame accepted (the ws default is 100 MiB). The biggest
  * legitimate message is a legacy clipboard:image: 10 MB of base64 plus its envelope.
@@ -5571,68 +3506,6 @@ const wsTelemetryHandshakes = new WeakMap<WebSocket, ReturnType<typeof telemetry
 
 /** What a frame named, for the reply and log when its handler throws. */
 interface WsFrameContext { type?: string; agentId?: string; sessionId?: string }
-
-/**
- * Runs one frame from a paired peer (#4409), for a direct /ws socket and a reverse
- * subscription alike. If its handler throws, the frame is logged by type and a fixed
- * code (never its payload or the error text) and answered with an `error` frame:
- * `host_restarting` while a restart is preparing, `internal_error` otherwise.
- */
-/** One input pacer per socket (#3681), made on its first pty:input and closed with the socket. */
-const ptyInputPacers = new WeakMap<WebSocket, PtyInputPacer>();
-
-/**
- * Writes one paced pty:input frame at its turn, making every check again
- * immediately before the write with no await in between (#4669, #3681): a frame
- * whose socket lost its pairing or control, whose shell became another
- * controller's, or whose terminal is now a different process, while it waited
- * is not written, and is never written later.
- */
-function writePacedPtyInput(ws: WebSocket, frame: PtyInputFrame): void {
-  try {
-    if (ws.readyState !== WebSocket.OPEN) return;
-    if (!socketStillPaired(ws) || !controlStillAllowed(ws)) {
-      // Nothing else it queued is written either, even before its close arrives.
-      closePtyInputPacer(ws);
-      ws.close(PEER_REVOKED_CLOSE_CODE, 'peer_not_paired');
-      return;
-    }
-    if (shells.isAnothers(ws, frame.agentId)) {
-      sendPtyError(ws, 'pty:input', 'session_not_found', { agentId: frame.agentId });
-      return;
-    }
-    // Pinned to the process it was typed for, as terminal drop pins its reads: input queued
-    // before the terminal restarted never reaches the new session. It is dropped quietly,
-    // as input to a terminal that has ended always was.
-    if (ptyManager.processIdentity(frame.agentId) !== frame.identity) return;
-    if (frame.binary) ptyManager.writeBinary(frame.agentId, frame.data);
-    else ptyManager.write(frame.agentId, frame.data);
-  } catch (err) { // telemetry-exempt: logged by type and code, and answered to the peer, as runWsFrame does
-    const code = err instanceof AgentWorkClosedError ? err.code : 'internal_error';
-    appLog('core:annex', 'warn', 'WebSocket frame failed', { meta: { type: 'pty:input', code } });
-    sendPtyError(ws, 'pty:input', code, { agentId: frame.agentId }, 'pty:input_refused');
-  }
-}
-
-function ptyInputPacerFor(ws: WebSocket): PtyInputPacer {
-  let pacer = ptyInputPacers.get(ws);
-  if (pacer && !pacer.closed) return pacer;
-  pacer = createPtyInputPacer({
-    write: (frame) => writePacedPtyInput(ws, frame),
-    refuse: (frame) => sendPtyError(ws, 'pty:input', 'pty:input paced queue is full', { agentId: frame.agentId }, 'pty:input_refused'),
-    pause: () => { (ws as { pause?: () => void }).pause?.(); },
-    resume: () => { (ws as { resume?: () => void }).resume?.(); },
-    paced: (summary) => appLog('core:annex', summary.paused || summary.refused > 0 ? 'info' : 'debug', 'Paced remote terminal input', { meta: summary }),
-  });
-  ptyInputPacers.set(ws, pacer);
-  return pacer;
-}
-
-/** The socket closed: drop its waiting input and timer so nothing is written after. */
-function closePtyInputPacer(ws: WebSocket): void {
-  ptyInputPacers.get(ws)?.close();
-  ptyInputPacers.delete(ws);
-}
 
 function runWsFrame(ws: WebSocket, data: string): void {
   const frame: WsFrameContext = {};
@@ -5952,131 +3825,6 @@ function handleWsMessage(ws: WebSocket, data: string, frame: WsFrameContext = {}
   if (handshake && traceparent) rememberAnnexIncidentPhone(wsTelemetryPeerServices.get(ws) ?? '', handshake.peerServiceInstanceId, handshake.connectionId);
 
   control?.(ws, payload, traceparent);
-}
-
-// WS-based quick agent spawn (mirrors HTTP handler)
-async function handleSpawnQuickAgentWs(
-  ws: WebSocket,
-  project: Awaited<ReturnType<typeof findProjectById>> & {},
-  payload: Record<string, unknown>,
-): Promise<void> {
-  const prompt = payload.prompt as string;
-  const parentAgentId = payload.parentAgentId as string | null;
-  try {
-    const entry = await startQuickAgent({
-      project: { id: project.id, path: project.path },
-      prompt,
-      model: payload.model as string | undefined,
-      orchestrator: (payload.orchestrator as string) || project.orchestrator || 'claude-code',
-      freeAgentMode: (payload.freeAgentMode as boolean) ?? false,
-      parentAgentId,
-      // Checked again inside the spawn, after its own awaits and just before the runtime is created (#3613).
-      beforeCreate: controlFence(ws),
-    });
-    safeSend(ws, JSON.stringify({ type: 'agent:spawn:ack', payload: { id: entry.id, name: entry.name, status: 'starting' } }));
-  } catch (err) {
-    // telemetry-exempt: the controller is told the start failed
-    appLog('core:annex', 'warn', 'Annex quick agent spawn failed', { meta: boundedErrorMeta(err) });
-    sendWsError(ws, 'spawn_failed');
-  }
-}
-
-async function stopAgentForAnnex(agentId: string, projectPath: string, orchestrator?: string, plainShell = false, beforeStop?: () => void): Promise<void> {
-  await killAgent(agentId, projectPath, orchestrator, 'user', {
-    waitForExit: true, throwOnFailure: true, ...(plainShell ? { exitCommand: 'exit\r' } : {}), ...(beforeStop && { beforeStop }),
-  });
-  if (isAgentRunning(agentId)) throw new Error('agent_still_running');
-}
-
-async function handleKillAgentWs(ws: WebSocket, agentId: string): Promise<void> {
-  // Another controller's shell is private: it can't be stopped from here, as it can't be typed into (#3613),
-  // and it's answered after the same lookup, exactly as an unknown id, so the answer doesn't say it exists (#3843).
-  const foreign = shells.isAnothers(ws, agentId);
-  try {
-    const info = await findAgentAcrossProjects(agentId);
-    // Quick agents have no durable config; their running registration carries
-    // the same project/provider identity used by the main-process stop path.
-    const registration = agentRegistry.get(agentId);
-    const shellCwd = ptyManager.getShellCwd(agentId);
-    const projectPath = foreign ? undefined : info?.project.path || registration?.projectPath || shellCwd;
-    if (!projectPath) return sendWsError(ws, 'agent_not_found');
-    // The lookup awaited: the controller may have lost its access, or the shell another controller's, meanwhile.
-    if (!controlStillAllowed(ws) || shells.isAnothers(ws, agentId)) return sendWsError(ws, 'authorization_revoked');
-    // Checked again inside the stop, after its own awaits and just before it acts (#3613).
-    await stopAgentForAnnex(agentId, projectPath, registration?.orchestrator || info?.config.orchestrator, shellCwd !== undefined, controlFence(ws));
-    safeSend(ws, JSON.stringify({ type: 'agent:kill:ack', payload: { agentId } }));
-  } catch (err) {
-    logFailure('core:annex', 'Failed to stop remote agent', err, { agentId });
-    sendWsError(ws, err instanceof Error ? err.message : 'stop_failed');
-  }
-}
-
-// WS-based agent wake (mirrors HTTP handler)
-async function handleWakeAgentWs(
-  ws: WebSocket,
-  agentId: string,
-  options: { resume?: boolean; mission?: string; model?: string },
-): Promise<void> {
-  const agentInfo = await findAgentAcrossProjects(agentId);
-  if (!agentInfo) return sendWsError(ws, 'agent_not_found');
-  // The lookup awaited: nothing wakes for a controller that lost its access meanwhile (#3613).
-  if (!controlStillAllowed(ws)) return sendWsError(ws, 'authorization_revoked');
-  if (isAgentRunning(agentId)) return sendWsError(ws, 'agent_already_running');
-
-  // Guard: clean up stale registry entry from crashed spawn
-  const existingRegistration = agentRegistry.get(agentId);
-  if (existingRegistration) {
-    appLog('core:annex', 'warn', 'Stale agent registration found during WS wake — cleaning up before respawn', {
-      meta: { agentId, existingRegistration: { projectPath: existingRegistration.projectPath, runtime: existingRegistration.runtime } },
-    });
-    agentRegistry.untrack(agentId);
-  }
-
-  const { config, project } = agentInfo;
-  const agentModel = options.model || config.model;
-  const cwd = config.worktreePath || project.path;
-
-  appLog('core:annex', 'info', 'Waking durable agent (WS)', {
-    meta: {
-      agentId,
-      agentName: config.name,
-      projectId: project.id,
-      cwd,
-      model: agentModel || 'default',
-      orchestrator: config.orchestrator || 'default',
-      resume: options.resume,
-    },
-  });
-
-  try {
-    await spawnAgent({
-      agentId: config.id, projectPath: project.path, cwd,
-      kind: 'durable', model: agentModel, mission: options.mission,
-      orchestrator: config.orchestrator, freeAgentMode: config.freeAgentMode,
-      resume: !!options.resume && !!config.lastSessionId,
-      sessionId: options.resume ? config.lastSessionId : undefined,
-      // Checked again inside the spawn, after its own awaits and just before the runtime is created (#3613).
-      beforeCreate: controlFence(ws),
-    });
-
-    appLog('core:annex', 'info', 'Agent spawn completed successfully (WS)', {
-      meta: { agentId, agentName: config.name },
-    });
-
-    noteAgentActivity(config.id);
-    broadcastAndBuffer('agent:woken', { agentId: config.id, source: 'annex-v2' });
-
-    // Wait for the agent to be registered as running before refreshing the
-    // snapshot.  Matches the HTTP handler pattern — without this, the snapshot
-    // arrives before the agent is registered, causing controllers to see
-    // agents stuck in "sleeping" state.
-    await waitForAgentRunning(config.id);
-    broadcastSnapshotRefresh();
-    safeSend(ws, JSON.stringify({ type: 'agent:wake:ack', payload: { agentId: config.id, status: 'starting' } }));
-  } catch (err) {
-    logFailure('core:annex', 'Failed to wake agent (WS)', err, { agentId, agentName: config.name }, 'error');
-    sendWsError(ws, 'wake_failed');
-  }
 }
 
 // ---------------------------------------------------------------------------
@@ -6582,57 +4330,6 @@ function startEvictionSweep(): void {
   }, 60_000);
 }
 
-/** Advertises this machine over mDNS, in place of whatever was advertised before. */
-function advertise(fingerprint: string): void {
-  try {
-    appLog('core:annex', 'info', 'Creating Bonjour instance for mDNS advertisement...');
-    unpublishBonjour();
-    // Socket errors are logged, never thrown (#1921). One that can't start is replaced after a pause.
-    bonjour = createBonjour('advertise', ({ fatal }) => {
-      if (fatal && republishBonjour) republishLater.start(MDNS_RESTART_DELAY_MS);
-    });
-    const settings = annexSettings.getSettings();
-    const serviceConfig = {
-      name: settings.deviceName,
-      type: 'clubhouse-annex',
-      port: serverPort,
-      txt: {
-        v: '2',
-        pairingPort: String(pairingPort),
-        fingerprint,
-      },
-    };
-    appLog('core:annex', 'info', 'Publishing mDNS service', {
-      meta: { name: serviceConfig.name, type: serviceConfig.type, port: serviceConfig.port, pairingPort },
-    });
-    bonjourService = bonjour.publish(serviceConfig);
-
-    if (bonjourService) {
-      bonjourService.on('error', (err: Error) => {
-        appLog('core:annex', 'error', 'Bonjour service error after publish', {
-          meta: { error: err.message, stack: err.stack },
-        });
-      });
-      bonjourService.on('up', () => {
-        markMdnsUp('advertise');
-        appLog('core:annex', 'info', 'Bonjour service confirmed UP by mDNS stack');
-      });
-    }
-
-    appLog('core:annex', 'info', 'mDNS service published (v2)', {
-      meta: { name: settings.deviceName, mainPort: serverPort, pairingPort, fingerprint },
-    });
-
-    // Broadcast updated status to renderer so UI reflects "Advertising" instead of "Starting..."
-    broadcastToAllWindows(IPC.ANNEX.STATUS_CHANGED, getStatus());
-  } catch (err) {
-    appLog('core:annex', 'error', 'Failed to publish mDNS', {
-      meta: { error: err instanceof Error ? err.message : String(err), stack: err instanceof Error ? err.stack : undefined },
-    });
-    annexStatusChanged();
-  }
-}
-
 function startServer(strict = false): Promise<void> {
   reclaimTerminalDropStorage();
   if (tlsServer || httpServer) {
@@ -6645,7 +4342,7 @@ function startServer(strict = false): Promise<void> {
   appLog('core:annex', 'info', 'Annex server starting...');
   const serverStartMs = Date.now();
   const networkProfile = annexNetworkProfile(process.env, annexSettings.getSettings().loopbackOnly);
-  boundHost = networkProfile.host;
+  setBoundHost(networkProfile.host);
 
   // Generate identity on first enable (lazy creation)
   const identity = annexIdentity.getOrCreateIdentity();
@@ -6656,7 +4353,7 @@ function startServer(strict = false): Promise<void> {
   rotatePin('start', false);
 
   // --- Pairing server (plain HTTP): identity hint only; pairing itself is on the TLS port ---
-  pairingServer = http.createServer(handlePairingRequest);
+  setPairingServer(http.createServer(handlePairingRequest));
   trackServer(pairingServer);
 
   // --- Main server (TLS with mTLS) ---
@@ -6697,10 +4394,12 @@ function startServer(strict = false): Promise<void> {
   const publishBonjour = () => {
     if (listening.size < 2) return;
     rememberBoundPorts();
-    if (networkProfile.advertise) advertise(identity.fingerprint);
-    else broadcastToAllWindows(IPC.ANNEX.STATUS_CHANGED, getStatus());
+    // Settings says "Advertising" instead of "Starting..." from here on.
+    const tellWindows = () => broadcastToAllWindows(IPC.ANNEX.STATUS_CHANGED, getStatus());
+    if (networkProfile.advertise) advertise(identity.fingerprint, tellWindows);
+    else tellWindows();
   };
-  republishBonjour = publishBonjour;
+  setRepublishBonjour(publishBonjour);
   unsubMembership?.();
   unsubMembership = membership.onMembershipChanged(pushNetworkToPhones);
   // Where this machine can be reached, for its Annex Network hello.
@@ -6715,11 +4414,11 @@ function startServer(strict = false): Promise<void> {
   const lastPorts = annexSettings.getLastPorts();
   const pairing = pairingServer;
 
-  listenerPortsMoved = {};
+  setListenerPortsMoved({});
   const listen = (which: 'main' | 'pairing', server: http.Server | https.Server, preferredPort: number, failed: string, bound: (port: number) => void) =>
     listenPreferringPort(listenServer(server, networkProfile.host), preferredPort, (moved) => {
       // Diagnosed only (#3608): whatever holds the port is left alone.
-      listenerPortsMoved = { ...listenerPortsMoved, [which]: { preferred: moved.preferred, bound: moved.bound } };
+      setListenerPortsMoved({ ...listenerPortsMoved, [which]: { preferred: moved.preferred, bound: moved.bound } });
       appLog('core:annex', 'warn', `Annex ${which} port ${moved.preferred} was unavailable; listening on ${moved.bound} instead`, { meta: { code: moved.code } });
     }).then((port) => {
       if (!isCurrentServer(server)) {
@@ -6738,8 +4437,8 @@ function startServer(strict = false): Promise<void> {
       }
       if (strict) throw err;
     });
-  const mainListening = listen('main', mainServer, lastPorts.mainPort, 'Annex main server failed to listen', (port) => { serverPort = port; });
-  const pairingListening = listen('pairing', pairing, lastPorts.pairingPort, 'Annex pairing server failed to listen', (port) => { pairingPort = port; });
+  const mainListening = listen('main', mainServer, lastPorts.mainPort, 'Annex main server failed to listen', setServerPort);
+  const pairingListening = listen('pairing', pairing, lastPorts.pairingPort, 'Annex pairing server failed to listen', setPairingPort);
   return Promise.all([mainListening, pairingListening]).then(() => {
     if (!strict) return;
     const currentProfile = annexNetworkProfile(process.env, annexSettings.getSettings().loopbackOnly);
@@ -6748,27 +4447,6 @@ function startServer(strict = false): Promise<void> {
       throw new Error('Annex secure listener readiness or network profile changed before confirmation.');
     }
   });
-}
-
-function unpublishBonjour(): void {
-  markMdnsStopped('advertise');
-  if (bonjourService) {
-    stopMdnsPart('core:annex', 'Failed to stop Bonjour service', () => bonjourService.stop?.());
-    bonjourService = null;
-  }
-  if (bonjour) {
-    stopMdnsPart('core:annex', 'Failed to destroy Bonjour instance', () => bonjour.destroy());
-    bonjour = null;
-  }
-}
-
-/**
- * Publishes the mDNS advertisement again, for example after the machine wakes or
- * changes network. Does nothing while the server isn't running or advertising.
- */
-export function republishAdvertisement(): void {
-  republishLater.clear();
-  republishBonjour?.();
 }
 
 /** A ListenFn for `server`. On error the server is closed, so it can listen again. */
@@ -6848,35 +4526,10 @@ export function stop(): void {
   for (const cancel of pendingListens) cancel();
   // Unsubscribe from event bus
   unsubscribeEventBus();
-  refreshFollowUp.clear();
-  refreshDebounce.clear();
+  stopSnapshots();
   clearMobileSettingsCaches();
-  refreshAgain = false;
-  refreshWanted = false;
-  refreshInFlight = false;
-  firstSnapshotWaiters.clear();
-  refreshGeneration++;
-  snapshotDirtyRevision = snapshotPublishedRevision = 0;
-  snapshotDirtyThroughSeq = -1;
-  snapshotUnpatchedRevision = 0;
-  snapshotUnpatchedThroughSeq = -1;
-  setProgressiveSeen(false);
-  forgetAllTier2();
-  phoneVisibleAgents.clear();
-  patchedAgents.clear();
-  withdrawnAgents.clear();
-  removedDuringBuild.clear();
-  lastSnapshotReads = null;
-  projectsTold = null;
-  projectChange = null;
-  networkTold = null;
-  abandonedSnapshotReads.clear();
-  clearSnapshotBlock();
-  snapshotOversizeRecheck.clear();
-  iconRetryRefresh.clear();
-  iconRetryRefreshes = 0;
+  forgetNetworkTold();
   resetFrameLogs();
-  lastIconBudgetWarning = '';
 
   if (staleEvictionInterval) {
     clearInterval(staleEvictionInterval);
@@ -6914,7 +4567,7 @@ export function stop(): void {
   annexControl.setControlTarget(null);
 
   // Un-publish mDNS
-  republishBonjour = null;
+  setRepublishBonjour(null);
   republishLater.clear();
   unpublishBonjour();
 
@@ -6929,7 +4582,7 @@ export function stop(): void {
   }
   if (pairingServer) {
     pairingServer.close();
-    pairingServer = null;
+    setPairingServer(null);
   }
   // server.close() leaves active and incomplete requests alive, including TLS handshakes.
   for (const socket of incomingSockets) {
@@ -6947,17 +4600,10 @@ export function stop(): void {
   }
   incomingSockets.clear();
 
-  serverPort = 0;
-  pairingPort = 0;
-  boundHost = '';
-  currentPin = '';
-  currentPinIssuedAt = 0;
-  // Turning Annex off and on in Settings also reopens pairing.
-  pinFailures = 0;
-  pairingPaused = false;
-  pinRotation.clear();
-  spentPins.length = 0;
-  expiredPins.length = 0;
+  setServerPort(0);
+  setPairingPort(0);
+  setBoundHost('');
+  stopPairing();
   awaitingFirstConnection.clear();
   loggedRefusals.clear();
   detailedStatusCache.clear();
@@ -6984,422 +4630,6 @@ export function stop(): void {
 /** The ports Annex's listeners are bound to right now (#3608); none while it isn't listening. */
 export function liveListenerPorts(): { mainPort?: number; pairingPort?: number } {
   return { ...(serverPort > 0 && { mainPort: serverPort }), ...(pairingPort > 0 && { pairingPort }) };
-}
-
-export function getStatus(): AnnexStatus & { pairingPort: number; tlsEnabled: boolean; pairingPaused: boolean } {
-  const settings = annexSettings.getSettings();
-  const identity = annexIdentity.getPublicIdentity();
-  const certFingerprint = tlsServer ? annexTls.getCertificateFingerprint() : undefined;
-  return {
-    ...(peekPeerStoreProblem() && { peerStoreProblem: peekPeerStoreProblem() }),
-    advertising: !!bonjourService,
-    port: serverPort,
-    pin: currentPin,
-    connectedCount: wss ? wss.clients.size : 0,
-    fingerprint: identity?.fingerprint || '',
-    alias: settings.alias,
-    icon: settings.icon,
-    color: settings.color,
-    pairingPort,
-    tlsEnabled: !!tlsServer,
-    pairingPaused,
-    ...(certFingerprint ? { tlsCertificateFingerprint: certFingerprint } : {}),
-    ...((listenerPortsMoved.main || listenerPortsMoved.pairing) && { listenerPortsMoved }),
-    ...pairingLink(identity?.fingerprint || '', certFingerprint, settings.alias || settings.deviceName),
-  };
-}
-
-/**
- * The QR pairing link for Annex settings. Phones only pair over TLS, so it is
- * left out until the TLS server is listening; the PIN and ports are read
- * fresh, so each status broadcast carries the current link.
- */
-function pairingLink(fingerprint: string, certFingerprint: string | undefined, name: string): Pick<AnnexStatus, 'pairingUrl' | 'pairingHosts'> {
-  if (!tlsServer || !certFingerprint || !serverPort) return {};
-  const hosts = advertisedHosts();
-  const url = buildPairingUrl({ hosts, port: serverPort, fingerprint, certFingerprint, pin: currentPin, name });
-  return url ? { pairingUrl: url, pairingHosts: hosts } : {};
-}
-
-/**
- * Broadcast a fresh snapshot to all connected WS clients.
- * Call after durable agent config changes (create, delete, rename) so
- * controllers see the update without needing to reconnect.
- */
-let refreshInFlight = false;
-let refreshAgain = false;
-let refreshWanted = false;
-const refreshFollowUp = pendingCall(refreshSnapshotNow);
-/** Counting down to one build for every change asked for since it was set. */
-const refreshDebounce = pendingCall(refreshSnapshotNow);
-/** Bumped by stop(), so a build still running then can't start another afterwards. */
-let refreshGeneration = 0;
-/** Snapshot-only changes have no wire seq. Until a fresh broadcast, a later
- * event cursor can still belong to a client that never got the changed state. */
-let snapshotDirtyRevision = 0;
-let snapshotPublishedRevision = 0;
-let snapshotDirtyThroughSeq = -1;
-/** The same, counting only changes no patch carries: what a phone that takes patches needs a snapshot for. */
-let snapshotUnpatchedRevision = 0;
-let snapshotUnpatchedThroughSeq = -1;
-
-/** After a refresh that raced a change, the next waits this long, so a storm of changes can't mean building nonstop. */
-const RACED_REFRESH_DELAY_MS = 250;
-
-/**
- * How long a change waits for others to join its snapshot. Counted from the first
- * of a burst, not the last, so steady changes can't put a snapshot off for good.
- */
-const SNAPSHOT_REFRESH_DEBOUNCE_MS = 200;
-
-/** Frames that never change a snapshot's fields. They can come many times a build, so they can't count as a race. */
-const OUTPUT_EVENT_TYPES = new Set(['pty:data', 'chat:event', 'frame:omitted']);
-
-/** Everything in appUpdate except download progress, shared by events and snapshot race checks. */
-function appUpdateStateKey(value: ReturnType<typeof getAppUpdateStatus>): string {
-  return JSON.stringify({ ...value, downloadProgress: 0 });
-}
-
-/** Did anything a snapshot shows change since this seq? If the buffer can't say, assume so. */
-function snapshotStateChangedSince(seq: number, updateStateBefore: string): boolean {
-  const events = eventReplay.getEventsSince(seq);
-  return events === null || events.some((event) => {
-    // assembleSnapshot samples appUpdate live after the reads. Progress is already
-    // current and must not create a 250ms refresh loop on a slow disk (#3504).
-    if (event.type === APP_UPDATE_CHANGED_EVENT) {
-      return appUpdateStateKey(event.payload as ReturnType<typeof getAppUpdateStatus>) !== updateStateBefore;
-    }
-    // The network isn't in a snapshot.
-    return event.type !== NETWORK_UPDATED_EVENT && !OUTPUT_EVENT_TYPES.has(event.type);
-  });
-}
-
-/**
- * A new snapshot for every socket. One build at a time: changes during it get one
- * more, so a burst costs two builds and an older build can't arrive after a newer
- * one.
- *
- * A phone trusts a snapshot's state up to its `lastSeq`, and replay won't repair
- * what it has already seen. So if something it shows changed during the reads, the
- * snapshot says the seq from before them. A phone that has seen that change drops
- * it as a duplicate, and a follow-up carries everything. With only output in
- * between, nothing is stale, and an older cursor would have every refresh dropped
- * while an agent streams. A refresh changes no state, so it can't cause another
- * on its own: a follow-up needs a real change during the build.
- */
-export function broadcastSnapshotRefresh(change?: AgentChange): void {
-  if (!wss) return;
-  if (change) fenceRemovedAgents(change);
-  const patched = !!change && progressiveSeen;
-  markSnapshotDirty(patched);
-  if (patched) queueAgentPatches(change);
-  if (!patched || snapshotOnlyClientConnected()) scheduleSnapshotRefresh();
-}
-
-/** The same for a callback whose caller may pass arguments of its own. */
-function broadcastUnscopedRefresh(): void { broadcastSnapshotRefresh(); }
-
-/**
- * The only agents a change touched, when an `agent:updated` for each says all of it.
- * Not for a new image, a new order or a change to groups: those are only in a snapshot.
- */
-export interface AgentChange {
-  agentIds: readonly string[];
-  projectId?: string;
-  projectPath?: string;
-  /** They were removed. Without it, that's known only when the project's agents are loaded. */
-  removed?: true;
-}
-
-/**
- * Keeps removed agents out of the build that's running, and out of the icons the last one
- * left. Done as the change is told: its patch waits on reads, and the build may end first.
- */
-function fenceRemovedAgents({ agentIds, projectId, projectPath, removed }: AgentChange): void {
-  const refs = lastSnapshotReads?.iconSet.iconRefs?.agents;
-  if (!refreshInFlight && !agentIds.some((id) => refs?.[id])) return;
-  const project = projectStore.peekListedProjects()?.find((p) => (projectId !== undefined ? p.id === projectId : path.resolve(p.path) === path.resolve(projectPath ?? '')));
-  const id = project?.id ?? projectId;
-  if (id === undefined) return;
-  const durables = removed || !project ? undefined : loadedDurables(project.path);
-  if (!removed && !durables) return;
-  for (const agentId of agentIds) if (!durables?.some((durable) => durable.id === agentId)) noteAgentRemoved(id, agentId);
-}
-
-function noteAgentRemoved(projectId: string, agentId: string): void {
-  forgetAgentIcon(agentId);
-  if (refreshInFlight) removedDuringBuild.add(agentKey(projectId, agentId));
-}
-
-/** A change to one agent in a project. The Dispatcher is in none, and has frames of its own. */
-function broadcastAgentChange(projectId: string, agentId: string): void {
-  broadcastSnapshotRefresh(projectId === DISPATCHER_PROJECT_ID ? undefined : { projectId, agentIds: [agentId] });
-}
-
-function markSnapshotDirty(patched: boolean): void {
-  snapshotDirtyRevision++;
-  if (!patched) snapshotUnpatchedRevision = snapshotDirtyRevision;
-}
-
-/** Patches are read and sent one at a time, so an older state can't arrive after a newer one. */
-let patchQueue: Promise<void> = Promise.resolve();
-
-function queuePatches(run: (current: () => boolean) => Promise<void>): void {
-  const generation = serverGeneration;
-  const current = () => !!wss && generation === serverGeneration;
-  patchQueue = patchQueue.then(async () => { if (current()) await run(current); }).catch((err: unknown) => {
-    logFailure('core:annex', 'Could not send a change as a patch; sending a snapshot', err);
-    if (current()) broadcastSnapshotRefresh();
-  });
-}
-
-function queueAgentPatches({ agentIds, projectId, projectPath }: AgentChange): void {
-  queuePatches(async (current) => {
-    const project = (await projectStore.list()).find((p) => (projectId !== undefined ? p.id === projectId : path.resolve(p.path) === path.resolve(projectPath ?? '')));
-    // A path that matches none may still be one of them, spelled another way. An id that is gone was told as removed.
-    if (!project && projectId === undefined) throw new Error('project_not_listed');
-    if (project) await sendAgentPatches(project, agentIds, current);
-  });
-}
-
-async function sendAgentPatches(project: Project, agentIds: readonly string[] | 'all', current: () => boolean): Promise<void> {
-  const read = visibleDurables(await agentConfig.listDurable(project.path));
-  const policies = await catalogOrchestration(project.path, read);
-  if (!current()) return;
-  // As they are now: a change during the reads may already have gone out in a snapshot.
-  const durables = loadedDurables(project.path) ?? read;
-  for (const agentId of agentIds === 'all' ? durables.map((d) => d.id) : agentIds) {
-    const durable = durables.find((d) => d.id === agentId);
-    const key = agentKey(project.id, agentId);
-    if (durable) removedDuringBuild.delete(key);
-    else noteAgentRemoved(project.id, agentId);
-    if (!durable && !phoneVisibleAgents.delete(key)) {
-      // No phone was ever sent it: a hidden helper, or one gone before that. Its id isn't for phones,
-      // so nothing says it's gone, and a patch that still lists it must not go out either.
-      const patched = patchedAgents.get(key);
-      if (patched !== undefined) withdrawnAgents.set(key, patched);
-      continue;
-    }
-    broadcastAndBuffer(AGENT_UPDATED_EVENT, agentPatch(project.id, agentId, durable ? mapDurableAgent(durable, project.id, policies, project.path) : null));
-    if (durable) patchedAgents.set(key, eventReplay.getLastSeq());
-  }
-  prunePatchedAgents();
-}
-
-/** The projects as phones were last told, once a phone that takes patches has had a snapshot. */
-let projectsTold: ProjectBaseline | null = null;
-/** A look at the projects that is queued: whether the list itself was written, not only pins or activity. */
-let projectChange: { listWritten: boolean } | null = null;
-
-const projectPatchState = (projectId: string): object | undefined => {
-  if (!isProjectStateReady()) return undefined;
-  // `idle` follows from the rest and the time, and running agents: a phone works it out.
-  const { idle: _idle, ...state } = projectStateEntry(projectId, new Set());
-  return state;
-};
-
-function currentProjectBaseline(projects: Project[]): ProjectBaseline {
-  return projectBaseline(projects, projectPatchState, isProjectStateReady() ? getProjectState().idleDays : undefined);
-}
-
-/** A project was added, removed or edited, or its pin, mark or activity changed. The caller refreshes whoever patches don't reach. */
-function noteProjectChange(listWritten: boolean): void {
-  const patched = progressiveSeen && !!projectsTold;
-  markSnapshotDirty(patched);
-  if (!patched) return;
-  if (projectChange) { projectChange.listWritten ||= listWritten; return; }
-  projectChange = { listWritten };
-  queuePatches(sendProjectPatches);
-}
-
-async function sendProjectPatches(current: () => boolean): Promise<void> {
-  const change = projectChange;
-  projectChange = null;
-  const listed = await projectStore.list();
-  if (!current() || !projectsTold) return;
-  const repoKeys = cachedRepoKeys(listed, Date.now(), broadcastUnscopedRefresh);
-  const after = currentProjectBaseline(listed);
-  const diff = diffProjects(projectsTold, after);
-  projectsTold = after;
-  // A write that shows no difference still changed something, such as an image kept under its name.
-  const unseen = change?.listWritten && diff.updated.length + diff.added.length + diff.removed.length === 0;
-  if (diff.needsSnapshot || unseen) { broadcastSnapshotRefresh(); return; }
-  for (const projectId of diff.removed) broadcastAndBuffer(PROJECT_UPDATED_EVENT, projectPatch(projectId, null));
-  const changed = new Set([...diff.updated, ...diff.added]);
-  for (const project of listed) {
-    if (!changed.has(project.id)) continue;
-    const row = repoKeys?.[project.id] ? { ...project, repoKey: repoKeys[project.id] } : project;
-    broadcastAndBuffer(PROJECT_UPDATED_EVENT, projectPatch(project.id, projectWire(row, projectPatchState(project.id))));
-  }
-  // A folder added as a project can already have agents.
-  for (const project of listed) if (diff.added.includes(project.id)) await sendAgentPatches(project, 'all', current);
-}
-
-/** The network as phones that take patches were last told of it. */
-let networkTold: string | null = null;
-
-/** Buffers that the network changed. What it is now is added for each member phone as it's sent. */
-function bufferNetworkChange(): void {
-  if (!progressiveSeen || !annexSettings.networkEnabled()) return;
-  const online = [...connectedPeerFingerprints(), ...networkChannel.connectedMembers()].map((f) => f.toLowerCase());
-  const now = JSON.stringify([membership.currentView(), [...new Set(online)].sort()]);
-  if (now === networkTold) return;
-  networkTold = now;
-  broadcastAndBuffer(NETWORK_UPDATED_EVENT, { patchVersion: 1 });
-}
-
-/** Remember catalog changes even when no socket is around to receive a refresh. */
-function noteSnapshotChange(): void {
-  if (!wss) return;
-  markSnapshotDirty(false);
-  if (wss.clients.size) scheduleSnapshotRefresh();
-}
-
-function scheduleSnapshotRefresh(): void {
-  // A socket still without its first snapshot is waiting on this build, so it isn't put off.
-  // One already running takes the change as its follow-up.
-  if (firstSnapshotWaiters.size > 0 || tier2Waiters.size > 0 || refreshInFlight) { refreshSnapshotNow(); return; }
-  refreshDebounce.start(SNAPSHOT_REFRESH_DEBOUNCE_MS);
-}
-
-/** The refresh itself, with nothing to wait for: a retry or a follow-up that has already had its delay. */
-function refreshSnapshotNow(): void {
-  refreshDebounce.clear();
-  // An explicit refresh covers the state a raced build scheduled for later.
-  // Leaving that timer armed can request a redundant build during these reads.
-  refreshFollowUp.clear();
-  if (snapshotBlock && Date.now() < snapshotBlock.until) {
-    // A failure's retry covers any change. A snapshot too large might fit now, so look, but not often.
-    if (snapshotBlock.kind === 'failed') return;
-    const wait = snapshotBlock.startedAt + SNAPSHOT_OVERSIZE_RECHECK_MS - Date.now();
-    if (wait > 0) {
-      if (refreshInFlight) refreshAgain ||= tier2Waiters.size > 0;
-      else if (tier2Waiters.size > 0) startSnapshotBuild();
-      snapshotOversizeRecheck.start(wait);
-      return;
-    }
-  }
-  refreshWanted = true;
-  if (refreshInFlight) {
-    refreshAgain = true;
-    return;
-  }
-  startSnapshotBuild();
-}
-
-/**
- * The host's one snapshot build: reads never run side by side, however many sockets
- * connect, so what a host does is bounded by itself and not by its phones. It serves
- * every socket waiting on a first snapshot, joined at any point, each with its own
- * cursor, and connected phones too if a refresh asked. A socket that joined partway
- * may have missed a change made before it connected and after these reads, as an
- * event it won't be sent. That counts as a race, and the follow-up covers it.
- */
-function startSnapshotBuild(): void {
-  if (refreshInFlight) return;
-  refreshInFlight = true;
-  removedDuringBuild.clear(); // Every read is still to come.
-  const broadcast = refreshWanted;
-  refreshWanted = false;
-  // Only for phones getting tiers: what it finds doesn't lift, or lengthen, the wait of the rest.
-  const tiersOnly = !broadcast && snapshotTooLargeForNow();
-  const cursor = eventReplay.getLastSeq();
-  const updateStateBefore = appUpdateStateKey(getAppUpdateStatus());
-  const generation = refreshGeneration;
-  const dirtyRevision = snapshotDirtyRevision;
-  const unpatchedRevision = snapshotUnpatchedRevision;
-  let raced = false;
-  readSnapshotSources().then(async (sources) => {
-    if (generation !== refreshGeneration) return;
-    lastSnapshotReads = sources;
-    if (progressiveSeen) projectsTold ??= currentProjectBaseline(sources.projects);
-    const built = assembleSnapshot(sources);
-    dropRemovedAgents(built); // Before anything can take a Tier 1 from these reads.
-    const observationBefore = observationEpoch; // Live state above already includes changes during disk reads.
-    if (hasObservationAudience()) await prepareSnapshotObservations(built);
-    if (generation !== refreshGeneration) return;
-    dropRemovedAgents(built);
-    raced = observationEpoch !== observationBefore || snapshotStateChangedSince(cursor, updateStateBefore);
-    if (raced) built.payload.lastSeq = cursor;
-    // Built once and encoded per form, so a phone that fetches images never gets one here.
-    let oversize = false;
-    let sendFailed = false;
-    const publishedThrough = eventReplay.getLastSeq();
-    // Before any refresh, which carries what changed since their Tier 1.
-    const completed = serveTier2Waiters(sources, dirtyRevision);
-    if (completed.sendFailed) sendFailed = true;
-    if (broadcast) {
-      // Observation leases belong to one exact socket, including reverse virtual sockets.
-      for (const client of wss?.clients ?? []) {
-        if (!wantsRefresh(client, unpatchedRevision)) continue;
-        const form = snapshotFormOf(client), viewer = grantViewerOf(built, client);
-        const version = wsSnapshotVersions.get(client) ?? ANNEX_PROTOCOL_VERSION;
-        const features = wsApprovalFeatures.get(client) ?? [];
-        const frame = snapshotFrame(built, 'refresh', form, viewer, version, features, client);
-        if (Buffer.byteLength(frame) > MOBILE_WS_FRAME_MAX_BYTES) oversize = true;
-        else if (broadcastFrame('snapshot', frame, form, socket => socket === client, undefined, built.payload.lastSeq as number, dirtyRevision,
-          (socket) => noteAgentsSent(socket, built.payload.agents)) > 0) {
-          sendFailed = true;
-          refreshOwed.add(client);
-          recordSnapshotFailure('send_failed');
-        } else if (raced) refreshOwed.add(client);
-        else refreshOwed.delete(client);
-      }
-    }
-    for (const ws of [...firstSnapshotWaiters]) {
-      const held = heldFrames.get(ws);
-      if (!held || ws.readyState !== WebSocket.OPEN) continue;
-      if (held.requireFreshSnapshot && dirtyRevision !== snapshotDirtyRevision) {
-        refreshAgain = true;
-        continue;
-      }
-      if (held.requireFreshSnapshot && !socketStillPaired(ws)) { ws.terminate(); continue; }
-      try {
-        if (!deliverFirstSnapshot(ws, held, built, 'connect', dirtyRevision)) oversize = true;
-        else if (raced) refreshOwed.add(ws);
-      } catch (err) {
-        sendFailed = true;
-        recordSnapshotFailure('send_failed');
-        logFailure('core:annex', 'Failed to send snapshot on connect', err, {}, 'error');
-      }
-    }
-    if (oversize) {
-      if (!tiersOnly) setSnapshotBlock('oversize');
-      for (const ws of firstSnapshotWaiters) firstSnapshotFailed(ws);
-    } else if (!tiersOnly) {
-      clearSnapshotBlock();
-      // Cursors from before this handoff may have advanced on live events
-      // without receiving the new catalog. Require a fresh baseline for them.
-      if (broadcast && !sendFailed && dirtyRevision === snapshotDirtyRevision && dirtyRevision !== snapshotPublishedRevision) {
-        if (unpatchedRevision > snapshotPublishedRevision) snapshotUnpatchedThroughSeq = publishedThrough;
-        snapshotPublishedRevision = dirtyRevision;
-        snapshotDirtyThroughSeq = publishedThrough;
-      }
-    }
-  }).catch((err) => {
-    if (generation !== refreshGeneration) return;
-    const meta = { error: err instanceof Error ? err.message : String(err) };
-    if (broadcast) appLog('core:annex', 'error', 'broadcastSnapshotRefresh failed', { meta });
-    if (firstSnapshotWaiters.size > 0) appLog('core:annex', 'error', 'Failed to send snapshot on connect', { meta });
-    setSnapshotBlock('failed');
-    for (const ws of firstSnapshotWaiters) firstSnapshotFailed(ws);
-  }).finally(() => {
-    // The server stopped during the build: nothing left to tell, even if it has started again.
-    if (generation !== refreshGeneration) return;
-    refreshInFlight = false;
-    if (refreshAgain) {
-      refreshAgain = false;
-      // Waits like any other change, unless a socket is still owed its first: changes during builds can't mean building nonstop.
-      scheduleSnapshotRefresh();
-    } else if (raced && (!wss?.clients.size || refreshHasReader())) {
-      refreshFollowUp.start(RACED_REFRESH_DELAY_MS);
-    }
-  });
-}
-
-/** Whether a refresh would tell anyone something. Phones kept current by patches need none, however busy the host is. */
-function refreshHasReader(): boolean {
-  return [...(wss?.clients ?? [])].some((ws) => wantsRefresh(ws, snapshotUnpatchedRevision));
 }
 
 /** Broadcast theme change to all connected WS clients. */
@@ -7433,144 +4663,15 @@ export function notifySessionPause(paused: boolean): void {
   broadcastWs({ type: paused ? 'session:paused' : 'session:resumed', payload: { paused } });
 }
 
-/** Reopens pairing after it was paused for wrong PINs (Settings), with a fresh PIN. */
-export function allowPairingAgain(): void {
-  pairingPaused = false;
-  pinFailures = 0;
-  annexPeers.unlockPairing();
-  if (currentPin) rotatePin('regenerated', false);
-}
-
-/** A new PIN from Settings. Paired devices stay connected: they authenticate by certificate, not PIN. */
-export function regeneratePin(): void {
-  rotatePin('regenerated', false);
-}
-
-/** Grace for a close frame to reach a well-behaved client before the socket is cut. */
-const REVOKED_SOCKET_GRACE_MS = 250;
-
-/** With `incarnation`: only `/ws` sockets admitted under that saved pairing, and control links are left to the caller. */
-function closePeerSockets(fingerprint: string, code: number, reason: string, hard = false, incarnation?: string): void {
-  for (const lease of backgroundLeases.values()) {
-    if (lease.fingerprint === fingerprint && (incarnation === undefined || lease.incarnation === incarnation)) endBackgroundLease(lease);
-  }
-  // Its control connections too: a revoked peer loses both directions, and pending requests fail as revoked.
-  if (incarnation === undefined) annexControl.closeFor(fingerprint, hard ? 'both' : 'in', hard);
-  if (!wss) return;
-  for (const client of wss.clients) {
-    if (wsPeerFingerprints.get(client) !== fingerprint) continue;
-    if (incarnation !== undefined && (wsPeerIncarnations.get(client) ?? '') !== incarnation) continue;
-    try { client.close(code, reason); } catch (err) {
-      logFailure('core:annex', 'Failed to close peer WebSocket connection', err, { fingerprint }, 'debug');
-    }
-    // Revoked: cut the socket rather than wait for the other end to finish the close.
-    if (hard) {
-      const timer = setTimeout(() => {
-        try { client.terminate(); } catch { /* telemetry-exempt: the socket is already gone */ }
-      }, REVOKED_SOCKET_GRACE_MS);
-      timer.unref?.();
-    }
-  }
-}
-
-/**
- * Disconnect a peer's WebSockets. A paired peer stays paired and may reconnect.
- * A phone's session-only pairing ends here: it lasts until a desktop disconnect
- * or Annex stops (docs/mobile-control-v1.md), so it's removed like any pairing,
- * refreshing the device list and closing with the revoked code (#3105).
- */
-export function disconnectPeer(fingerprint: string): void {
-  appLog('core:annex', 'info', `disconnectPeer called`, { meta: { fingerprint } });
-  if (mobileSessionPeers.has(fingerprint)) {
-    // Only the session ends: a lasting pairing the same phone also holds stays, as removing one never ends the other.
-    if (!annexPeers.getPeer(fingerprint)) {
-      revokePeer(fingerprint);
-      return;
-    }
-    mobileSessionPeers.delete(fingerprint);
-    devicesChanged();
-  }
-  // Cut from the desktop on purpose: its shells end rather than wait for it (#3843).
-  shells.endForDevice(fingerprint);
-  closePeerSockets(fingerprint, 1000, 'disconnected_by_satellite');
-  networkChannel.closeFor(fingerprint, 'in');
-}
-
-/** Ends the voice calls, shells and connections of a device no longer paired. */
-function cutOffPeer(fingerprint: string): void {
-  voiceDeviceEnded(fingerprint);
-  shells.endForDevice(fingerprint);
-  closePeerSockets(fingerprint, PEER_REVOKED_CLOSE_CODE, 'peer_not_paired', true);
-  networkChannel.closeFor(fingerprint);
-}
-
-/**
- * Remove a pairing. The entry goes first, so any reconnect (REST or WebSocket)
- * is refused with 401 peer_not_paired, then its open sockets close.
- */
-export function revokePeer(fingerprint: string): boolean {
-  // Every member is told of a network member's removal before it's cut off (#3061); each decides whether it takes it.
-  membership.noteLocalRemoval(fingerprint);
-  // A removed phone hears it on its open connections now, before they're cut: its own fingerprint in removals (#3062).
-  if (isPhoneMember(fingerprint)) tellPhoneNow(fingerprint);
-  const wasSession = mobileSessionPeers.delete(fingerprint);
-  if (wasSession) devicesChanged();
-  const removed = annexPeers.removePeer(fingerprint) || wasSession;
-  awaitingFirstConnection.delete(fingerprint);
-  loggedRefusals.delete(fingerprint);
-  // What it fetched whole was for this pairing: pairing again starts over (#2731).
-  forgetReviewedBy(fingerprint);
-  cutOffPeer(fingerprint);
-  appLog('core:annex', 'info', 'Peer pairing removed', { meta: { fingerprint, removed } });
-  return removed;
-}
-
-/**
- * A saved pairing ended, by any path: a removal here or by another member,
- * Forget, Retry, Reset Annex, a never-connected pairing dropped, or the same
- * computer paired again. Runs after the peer file changed. With no pairing
- * left, everything admitted under the old one is cut, as a revoke does. Paired
- * again, only connections it opened to this computer under the ended pairing
- * close: the new pairing's own connections come after and are left alone. A
- * phone's session-only pairing is its own lifetime and is not touched here.
- */
-export function endConnectionsOfEndedPairing(fingerprint: string, incarnation: string): void {
-  if (annexPeers.getPeer(fingerprint)) {
-    // Paired again: end what was admitted under the old pairing only. The new pairing's sockets and shells stay.
-    // A row that had no saved pairing gaining one ends nothing that was admitted.
-    if (!incarnation) return;
-    annexControl.closeFor(fingerprint, 'in', true);
-    voiceDeviceEnded(fingerprint);
-    shells.endForDevice(fingerprint, incarnation);
-    closePeerSockets(fingerprint, PEER_REVOKED_CLOSE_CODE, 'peer_not_paired', true, incarnation);
-    return;
-  }
-  if (mobileSessionPeers.has(fingerprint)) return;
-  awaitingFirstConnection.delete(fingerprint);
-  cutOffPeer(fingerprint);
-}
 onPairingRetired((ended) => {
   // Only Reset Annex says every pairing ended, and it stops this server first: no connection is left to end.
   if (ended === EVERY_PAIRING) return;
   endConnectionsOfEndedPairing(ended.fingerprint, ended.incarnation);
 });
 
-/**
- * Cuts a peer's open sockets if it is no longer a paired controller here, for
- * example after this machine paired with it as a satellite, or forgot it.
- */
-export function closeSocketsUnlessController(fingerprint: string): void {
-  const peer = findPairedPeer(fingerprint);
-  if (annexPeers.controlsThisMachine(peer) && peer!.tlsCertificateFingerprint) return;
-  awaitingFirstConnection.delete(fingerprint);
-  voiceDeviceEnded(fingerprint);
-  shells.endForDevice(fingerprint);
-  closePeerSockets(fingerprint, PEER_REVOKED_CLOSE_CODE, 'peer_not_paired', true);
-}
-
 /** @internal Exposed for testing only. */
 export const _testing = {
-  setVoiceDeviceEndedProbe: (probe?: (fingerprint: string) => void) => { voiceDeviceEndedProbe = probe; },
+  setVoiceDeviceEndedProbe,
   handleAgentRuntimeRoute,
   handleSessionResumeRoute,
   handleManagedRemoteRoute,
@@ -7612,7 +4713,7 @@ export const _testing = {
   authenticatePeer,
   PIN_TTL_MS,
   /** Harness only: the PIN stays usable after pairing, so many clients can pair with one printed PIN. */
-  setPinReusable(reusable: boolean) { pinReusable = reusable; },
+  setPinReusable,
   get awaitingFirstConnection() { return awaitingFirstConnection; },
   dropUnconnectedPeers,
   SERVER_HEARTBEAT_INTERVAL_MS,

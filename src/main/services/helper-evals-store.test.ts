@@ -7,7 +7,7 @@ import type { HelperLifecycleEvalRecord } from '../../shared/helper-evals';
 import type { HelperDecisionRecord } from '../../shared/telemetry/helper-usage-contract';
 import { appLog } from './log-service';
 import {
-  captureHelperEval, HelperEvalsStore, helperArtifactRefs, helperRoutingSnapshot, _setHelperEvalsStoreForTesting,
+  captureHelperEval, flushHelperEvals, HelperEvalsStore, helperArtifactRefs, helperRoutingSnapshot, _setHelperEvalsStoreForTesting,
   HELPER_EVAL_MAX_REROUTES, HELPER_EVAL_MAX_REDUNDANT_SNAPSHOTS,
   HELPER_EVAL_MAX_RECORD_BYTES, HELPER_EVAL_MAX_SEGMENT_BYTES, HELPER_EVAL_MAX_SEGMENT_LINES,
 } from './helper-evals-store';
@@ -113,6 +113,26 @@ describe('device-local helper eval lifecycle', () => {
   it('serializes concurrent capture without losing wake increments', async () => {
     await Promise.all([start(), store.spawn('helper', 'started'), store.wake('helper'), store.wake('helper'), store.transfer('helper', 'next-parent', false)]);
     expect(await store.read('helper')).toMatchObject({ transferredCount: 1, execution: { wakeCount: 2, runCount: 1 } });
+  });
+
+  it('counts contextCleared as a new session start only while the helper is active', async () => {
+    await start();
+    await store.spawn('helper', 'started');
+    await store.contextCleared('helper');
+    expect((await store.read('helper'))?.execution.runCount).toBe(2);
+    await store.dispose('helper', false, { dirty: 0, unpushed: 0, unmerged: 0 });
+    await store.contextCleared('helper');
+    expect((await store.read('helper'))?.execution.runCount).toBe(2);
+  });
+
+  it('flushHelperEvals waits for queued default-store writes and is a no-op when uninitialized', async () => {
+    _setHelperEvalsStoreForTesting(undefined);
+    await expect(flushHelperEvals()).resolves.toBeUndefined();
+    _setHelperEvalsStoreForTesting(store);
+    await start();
+    captureHelperEval((s) => s.turnCutOff('helper'));
+    await flushHelperEvals();
+    expect((await store.read('helper'))?.execution.turnCutOff).toBe(true);
   });
 });
 

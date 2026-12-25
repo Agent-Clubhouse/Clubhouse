@@ -1,4 +1,4 @@
-import { activeHelperAutoRule, type HelperAutoRule } from '../../shared/helper-auto-rules';
+import { activeHelperAutoRules, type HelperAutoRule } from '../../shared/helper-auto-rules';
 /**
  * How Auto picks a provider for a fresh helper (#2887, epic #2886,
  * docs/helper-auto-routing.md). Pure and deterministic, with the clock and the
@@ -210,27 +210,30 @@ function scoreOf(c: AutoCandidate, now: number, basis: AutoScoreBasis): AutoScor
 export function decideAutoProvider(input: AutoPolicyInput): AutoDecision {
   const decision = input.options?.budget ? decideBudgetAutoProvider(input, input.options.budget) : decideLegacyAutoProvider(input);
   if (!decision.ok) return decision;
-  const rule = activeHelperAutoRule(input.options?.providerRules ?? [], input.now);
-  if (!rule) return decision;
-  const eligible = decision.evaluations.filter((e) => !e.excluded && e.provider === rule.provider);
-  if (!eligible.length) return decision;
-  // Reuse the ordinary comparison only within admitted candidates of the preferred provider.
-  const keys = new Set(eligible.map((e) => e.key));
-  const preferred = decideLegacyAutoProvider({ ...input, candidates: input.candidates.filter((c) => keys.has(c.key)).map((c) => ({ ...c,
-    quotaState: eligible.find((e) => e.key === c.key)!.tier === 'low' ? 'low' : c.quotaState === 'near_limit' ? 'known' : c.quotaState })),
-    options: { ...input.options, usePacing: false } });
-  if (!preferred.ok) return decision;
-  const preferredEval = decision.evaluations.find((e) => e.key === preferred.key);
-  const preferredPacing = preferredEval?.pacing;
-  const preferredBurnPacing = preferredEval?.burnPacing;
-  return {
-    ...preferred,
-    evaluations: decision.evaluations,
-    reason: 'scheduled_provider',
-    appliedRule: { ...rule },
-    ...(preferredPacing && { pacing: { ...preferredPacing, promoted: false } }),
-    ...(preferredBurnPacing && { burnPacing: { ...preferredBurnPacing, usedForRanking: false } }),
-  };
+  // Active rules are ordered fallbacks: the first whose provider has an admitted
+  // candidate applies. With none admitted, the ordinary decision above stands.
+  for (const rule of activeHelperAutoRules(input.options?.providerRules ?? [], input.now)) {
+    const eligible = decision.evaluations.filter((e) => !e.excluded && e.provider === rule.provider);
+    if (!eligible.length) continue;
+    // Reuse the ordinary comparison only within admitted candidates of the preferred provider.
+    const keys = new Set(eligible.map((e) => e.key));
+    const preferred = decideLegacyAutoProvider({ ...input, candidates: input.candidates.filter((c) => keys.has(c.key)).map((c) => ({ ...c,
+      quotaState: eligible.find((e) => e.key === c.key)!.tier === 'low' ? 'low' : c.quotaState === 'near_limit' ? 'known' : c.quotaState })),
+      options: { ...input.options, usePacing: false } });
+    if (!preferred.ok) continue;
+    const preferredEval = decision.evaluations.find((e) => e.key === preferred.key);
+    const preferredPacing = preferredEval?.pacing;
+    const preferredBurnPacing = preferredEval?.burnPacing;
+    return {
+      ...preferred,
+      evaluations: decision.evaluations,
+      reason: 'scheduled_provider',
+      appliedRule: { ...rule },
+      ...(preferredPacing && { pacing: { ...preferredPacing, promoted: false } }),
+      ...(preferredBurnPacing && { burnPacing: { ...preferredBurnPacing, usedForRanking: false } }),
+    };
+  }
+  return decision;
 }
 
 function budgetWindowToQuotaName(

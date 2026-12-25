@@ -3,7 +3,7 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import type { ReactNode } from 'react';
 import type { ChatFileInfo, ChatFilePreview, ContentBlock } from '../../../../shared/chat';
 import type { UserMessageItem } from '../../../stores/chatStore';
-import { UserMessage } from './MessageBlocks';
+import { UserMessage } from './UserMessageBlock';
 import { attachmentName } from './attachments';
 import { ChatMediaContext } from './rich/ChatImages';
 import { FileChipProvider, clearFileChipCache } from './rich/FileChips';

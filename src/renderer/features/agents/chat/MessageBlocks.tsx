@@ -1,9 +1,5 @@
-import { useRemoteChat } from './remote-chat';
-import { PromptMarkdown } from './PromptMarkdown';
-import { memo, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { renderMarkdownSafe } from '../../../utils/safe-markdown';
-import { isRemoteAgentId, isRemoteProjectId } from '../../../stores/remoteProjectStore';
-import { useSafeMarkdownLinks } from '../../../utils/safe-markdown-links';
+import { Markdown } from './ChatMarkdown';
+import { useEffect, useRef, useState } from 'react';
 import type {
   AgentMessageItem,
   ErrorItem,
@@ -12,23 +8,8 @@ import type {
   QuestionItem,
   ThoughtItem,
   TurnEndItem,
-  UserMessageItem,
 } from '../../../stores/chatStore';
-import { messageDisplay, sentPartName, stripTaskMarker, type ChatCapabilities, type MessageSender, type RoutedMessagePart } from '../../../../shared/chat';
-import type { Agent } from '../../../../shared/types';
-import { useAgentStore } from '../../../stores/agentStore';
-import { findChatSenderAgent, useDispatcherStore } from '../../dispatcher/dispatcherStore';
-import { AgentAvatar } from '../AgentAvatar';
-import { useOpenState } from './transcript-expansion';
-import { createBlockSplitter } from './streaming-blocks';
-import { tagLeadIns } from './lead-ins';
-import { MessageAttachments } from './MessageAttachments';
-import { enrichMarkdownLinks, useRichLinks, useTokenHandlers } from './rich/RichLinks';
-import { useRichChatContent } from './rich/rich-flag';
-import { handleRemoteImageClick, hydrateLocalImages, mediaTargetOf, renderChatMarkdown } from './rich/markdown-images';
-import { ChatMediaContext, ImageLightbox } from './rich/ChatImages';
-import { fileMatcher, hydrateFileChips, markCodePaths, useFileChips } from './rich/FileChips';
-import { useMediaCards } from './rich/MediaCards';
+import { stripTaskMarker, type ChatCapabilities } from '../../../../shared/chat';
 import { AlertIcon, BrainIcon, ChevronDown, ChevronRight, MicIcon, PlanIcon, QuestionIcon } from './icons';
 import { formatCost, formatDuration, formatTokens } from './view-model';
 import { rendererLog } from '../../../plugins/renderer-logger';
@@ -37,142 +18,7 @@ import { ActionSummaryCard } from '../../actions/ActionSummaryCard';
 import { VoiceCallCard } from './VoiceCallCard';
 import { VOICE_CALL_CARD_CODE } from '../../../../shared/chat/events';
 
-/** Markdown re-renders at most this often while a message streams. */
-const STREAMING_RENDER_MS = 80;
-
-// Rich chat content (#2350): web images wait for a click and local ones go through main (#2422); off, the HTML is as before.
-const renderHtml = (text: string, rich: boolean): string => (rich ? renderChatMarkdown(text) : renderMarkdownSafe(text));
-
-/**
- * One top-level block of a streaming message (#4512). Memoized on its own
- * source, so a block that is complete keeps its DOM while later ones arrive.
- */
-const MarkdownBlock = memo(function MarkdownBlock({ source, rich, links, repo }: { source: string; rich: boolean; links: boolean; repo: string | null }) {
-  // The object is kept too: React may write the HTML again for a new one.
-  const markup = useMemo(() => ({ __html: renderHtml(source, rich) }), [source, rich]);
-  const el = useRef<HTMLDivElement>(null);
-  const enriched = useRef<typeof markup | null>(null);
-  useLayoutEffect(() => {
-    if (!el.current) return;
-    // Same HTML, new context (the repo resolved): start again from React's markup.
-    if (links && enriched.current === markup) el.current.innerHTML = markup.__html;
-    if (rich) tagLeadIns(el.current);
-    if (!links) return;
-    enrichMarkdownLinks(el.current, repo);
-    enriched.current = markup;
-  }, [markup, rich, links, repo]);
-  return <div ref={el} className="chat-markdown-block" dangerouslySetInnerHTML={markup} />;
-});
-
-export function Markdown({ text, streaming = false, className = '' }: { text: string; streaming?: boolean; className?: string }) {
-  const [shown, setShown] = useState(text);
-  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const latest = useRef(text);
-  latest.current = text;
-
-  useEffect(() => {
-    if (!streaming) {
-      if (timer.current) clearTimeout(timer.current);
-      timer.current = null;
-      setShown(text);
-      return;
-    }
-    if (timer.current) return;
-    timer.current = setTimeout(() => {
-      timer.current = null;
-      setShown(latest.current);
-    }, STREAMING_RENDER_MS);
-  }, [text, streaming]);
-  useEffect(() => () => { if (timer.current) clearTimeout(timer.current); }, []);
-
-  const rich = useRichChatContent();
-  // While streaming, each block renders on its own; the finished message renders whole, so links defined in another block resolve.
-  const [splitBlocks] = useState(createBlockSplitter);
-  const blocks = useMemo(() => (streaming ? splitBlocks(shown) : null), [streaming, shown, splitBlocks]);
-  const html = useMemo(() => (streaming ? '' : renderHtml(shown, rich)), [streaming, shown, rich]);
-  const mediaAgent = useContext(ChatMediaContext);
-  const [viewing, setViewing] = useState<{ mediaRef: string; mimeType: string } | null>(null);
-  // Rich links (#2351) rework the rendered, sanitized DOM; off, the element is exactly as before.
-  const richLinks = useRichLinks();
-  const richHandlers = useTokenHandlers(richLinks);
-  const fileAgent = useFileChips();
-  // Keep host provenance even when rich content is off and its contexts are null.
-  const remote = !!useRemoteChat() || isRemoteAgentId(richLinks?.agentId || mediaAgent || fileAgent || '');
-  const onClick = useSafeMarkdownLinks(!remote && !isRemoteProjectId(richLinks?.projectId || ''));
-  // Returned audio and video become inline cards (#2425), placed once their chips are confirmed.
-  const mediaCards = useMediaCards(fileAgent);
-  const { scan: scanMedia } = mediaCards;
-  const el = useRef<HTMLDivElement>(null);
-  const enriched = useRef<string | null>(null);
-  useLayoutEffect(() => {
-    if (!el.current) return;
-    const root = el.current;
-    if (streaming) {
-      // Each block enriches its own links. Chips, cards and local images wait for the message to finish.
-      scanMedia(root);
-      return;
-    }
-    // Same HTML, new context (the repo resolved): start again from React's markup.
-    if (richLinks && enriched.current === html) root.innerHTML = html;
-    if (rich) tagLeadIns(root);
-    if (richLinks) {
-      enrichMarkdownLinks(root, richLinks.repo, fileAgent ? [fileMatcher] : []);
-      if (fileAgent) {
-        markCodePaths(root);
-        void hydrateFileChips(root, fileAgent).then(() => { if (root.isConnected) scanMedia(root, true); });
-      }
-      enriched.current = html;
-    }
-    // The rebuilt DOM has no card hosts yet: drop the old cards (pausing them).
-    scanMedia(root);
-    // Local images load as they near the viewport. A remote chat imports on its host through its namespaced id (#4668).
-    const localImageAgent = mediaAgent && (isRemoteAgentId(mediaAgent) || !remote) ? mediaAgent : null;
-    if (rich) return hydrateLocalImages(root, localImageAgent);
-    return undefined;
-  }, [html, rich, richLinks, fileAgent, streaming, mediaAgent, remote, scanMedia]);
-  // The key gives the finished message its own element, so React never mixes block children with HTML it set.
-  const bodyKey = blocks ? 'blocks' : 'whole';
-  const body = blocks
-    ? { children: blocks.map((source, i) => <MarkdownBlock key={i} source={source} rich={rich} links={!!richLinks} repo={richLinks?.repo ?? null} />) }
-    : { dangerouslySetInnerHTML: { __html: html } };
-  if (rich || richLinks) {
-    const linkClick = richHandlers.onClick ?? onClick;
-    const onRichClick = (e: React.MouseEvent<HTMLDivElement>) => {
-      const media = mediaAgent ? mediaTargetOf(e) : null;
-      if (media) { e.preventDefault(); setViewing(media); return; }
-      if (!handleRemoteImageClick(e)) linkClick(e);
-    };
-    return (
-      <>
-        <div key={bodyKey} ref={el} className={`chat-markdown ${className}`} {...richHandlers} onClick={onRichClick} {...body} />
-        {viewing && mediaAgent && <ImageLightbox agentId={mediaAgent} target={{ kind: 'stored', ...viewing }} onClose={() => setViewing(null)} />}
-        {mediaCards.portals}
-      </>
-    );
-  }
-  return <div key={bodyKey} className={`chat-markdown ${className}`} onClick={onClick} {...body} />;
-}
-
-/** Source labels beside a sender. `mcp`, `system` and `group_project` messages say who sent them by name instead. */
-const SOURCE_LABELS: Partial<Record<UserMessageItem['source'], string>> = {
-  mission: 'Task',
-  shoulder_tap: 'Urgent message',
-  annex: 'From another device',
-  voice: 'Spoken',
-};
-
-/** A message from another agent starts folded to a short preview, under its sender and above "Show more", unless it's a single short line (#2664, #3614). */
-export const LONG_MESSAGE_CHARS = 120;
-
-export function isLongMessage(text: string): boolean {
-  const trimmed = text.trim();
-  return trimmed.length > LONG_MESSAGE_CHARS || trimmed.includes('\n');
-}
-
-/** The start of a long message, which the folded bubble shows three lines of. */
-function previewOf(text: string): string {
-  return Array.from(text.trim()).slice(0, LONG_MESSAGE_CHARS * 2).join('');
-}
+export { Markdown };
 
 /** How long "Copied" shows after a copy. */
 const COPIED_MS = 1500;
@@ -195,93 +41,6 @@ export function CopyButton({ text, label }: { text: () => string; label: string 
     <button type="button" onClick={copy} aria-label={label} className="flex-shrink-0 h-6 px-1.5 text-[11.5px] text-ctp-overlay1 hover:text-ctp-text rounded" data-testid="chat-copy">
       {copied ? 'Copied' : 'Copy'}
     </button>
-  );
-}
-
-function metaLabels(item: UserMessageItem): string[] {
-  const label = SOURCE_LABELS[item.source];
-  const sendLabel = item.sendState === 'not_delivered' ? 'Not delivered'
-    : item.sendState === 'delivery_unknown' ? (item.sendDurable === false ? 'Delivery unknown (record not saved)' : 'Delivery unknown') : null;
-  return [label, item.delivery === 'steer' ? 'Steered into the running turn' : null, sendLabel].filter((l): l is string => !!l);
-}
-
-/**
- * The sender's agent record: by id, or for an old message that only has a
- * name, by a name just one agent has. Its name, color and picture stay current
- * after a rename. Absent for an agent that is gone or in a project not loaded.
- * Either Dispatcher agent shows as the Dispatcher (its chat agent).
- */
-function useSenderAgent(sender: MessageSender | undefined): Agent | undefined {
-  const dispatcher = useDispatcherStore((s) => s.state);
-  return useAgentStore((s) => findChatSenderAgent(sender, s.agents, dispatcher));
-}
-
-/** One message from another agent or from Clubhouse, on the left. */
-function SentPart({ part, item, expansionKey }: { part: RoutedMessagePart; item: UserMessageItem; expansionKey?: string }) {
-  const { sender } = part;
-  const agent = useSenderAgent(sender);
-  const name = sentPartName(part, item.source, agent);
-  const [open, toggle] = useOpenState(!isLongMessage(part.text), expansionKey);
-  const collapsible = isLongMessage(part.text);
-  const labels = metaLabels(item);
-  // An agent that is gone keeps its name and initials, on the default color.
-  const avatarAgent = agent ?? (sender && { id: sender.agentId ?? sender.name, name: sender.name, kind: 'durable', color: '' } as Agent);
-  return (
-    <div className="max-w-full min-w-0 flex items-start gap-2" data-testid="chat-sent-part" data-sender={name}>
-      {avatarAgent && <div className="flex-shrink-0 mt-px" data-testid="chat-sent-avatar"><AgentAvatar agent={avatarAgent} size="2xs" /></div>}
-      <div className="min-w-0 max-w-full flex flex-col items-start gap-1">
-        <div className="min-h-[18px] flex flex-wrap items-baseline gap-x-1.5 text-[12px]">
-          <span className="font-medium text-ctp-subtext1 wrap-anywhere" data-testid="chat-sent-name">{name}</span>
-          {labels.length > 0 && <span className="text-[11px] text-ctp-overlay0">· {labels.join(' · ')}</span>}
-        </div>
-        {part.text && (
-          <div className="max-w-full min-w-0 border border-surface-1 text-ctp-text rounded-xl rounded-tl px-3 py-2 text-[13px] wrap-anywhere" data-testid={open ? 'chat-sent-body' : 'chat-sent-preview'}>
-            {!open ? <span className="line-clamp-3 whitespace-pre-wrap">{previewOf(part.text)}</span>
-              : sender ? <Markdown text={part.text} /> : <span className="whitespace-pre-wrap">{part.text}</span>}
-          </div>
-        )}
-        {collapsible && (
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              className="h-6 text-[12px] text-ctp-overlay1 hover:text-ctp-text rounded focus-visible:outline focus-visible:outline-1 focus-visible:outline-ctp-accent"
-              onClick={toggle}
-              aria-expanded={open}
-              aria-label={`${open ? 'Show less' : 'Show more'} of the message from ${name}`}
-              data-testid="chat-sent-toggle"
-            >
-              {open ? 'Show less' : 'Show more'}
-            </button>
-            {open && <CopyButton text={() => part.text} label={`Copy message from ${name}`} />}
-          </div>
-        )}
-      </div>
-    </div>
-  );
-}
-
-export function UserMessage({ item, expansionKey }: { item: UserMessageItem; expansionKey?: string }) {
-  const display = messageDisplay(item);
-  if (display.from === 'others') {
-    return (
-      <div className="mr-auto max-w-[82%] min-w-0 flex flex-col items-start gap-2" data-testid="chat-user-message" data-source={item.source} data-delivery={item.delivery} data-send-state={item.sendState} data-send-durable={item.sendDurable === false ? 'false' : undefined} data-from="others">
-        {display.parts.map((part, i) => (
-          <SentPart key={i} part={part} item={item} expansionKey={expansionKey && `${expansionKey}:sent:${i}`} />
-        ))}
-        <MessageAttachments content={item.content} align="start" />
-      </div>
-    );
-  }
-  return (
-    <div className="ml-auto max-w-[82%] min-w-0 flex flex-col items-end gap-1" data-testid="chat-user-message" data-source={item.source} data-delivery={item.delivery} data-send-state={item.sendState} data-send-durable={item.sendDurable === false ? 'false' : undefined} data-from="you">
-      <span className="text-[11px] text-ctp-overlay0" data-testid="chat-you-label">{['You', ...metaLabels(item)].join(' · ')}</span>
-      <MessageAttachments content={item.content} align="end" />
-      {display.text && (
-        <div className="max-w-full bg-surface-0 text-ctp-text rounded-xl rounded-br px-3 py-2 text-[13px] wrap-anywhere" data-testid="chat-you-body">
-          <PromptMarkdown text={display.text} />
-        </div>
-      )}
-    </div>
   );
 }
 

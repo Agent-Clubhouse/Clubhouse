@@ -163,13 +163,6 @@ export function mapDurableAgent(d: DurableConfigs[number], projectId: string, po
   };
 }
 
-/**
- * The snapshot, from its disk reads and today's live state. All in one tick, and a
- * caller sends it in that tick too, so `lastSeq` and every live field describe the
- * same moment. An agent that starts during the reads shows as running, rather than
- * a refresh overwriting that with a newer cursor. What came from disk can lag, but
- * what changes it asks for another refresh, which follows this one.
- */
 /** Optional display preferences cannot take down a phone's whole snapshot. */
 export function snapshotProjectLinks(): ReturnType<typeof mobileProjectLinks> {
   try { return mobileProjectLinks(); }

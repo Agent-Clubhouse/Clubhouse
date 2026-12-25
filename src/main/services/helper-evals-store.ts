@@ -759,6 +759,11 @@ export class HelperEvalsStore {
     return this.update(helperId, (record) => { record.execution.turnCutOff = true; });
   }
 
+  /** Clearing a chat's context starts a fresh session id, so count it as another start. */
+  contextCleared(helperId: string): Promise<void> {
+    return this.update(helperId, (record) => { record.execution.runCount++; });
+  }
+
   handoff(helperId: string, handoff: HelperHandoff, branch?: string, review: HelperHandoffReview = {}): Promise<void> {
     return this.update(helperId, (record) => {
       if (review.reviewRounds !== undefined) {
@@ -962,6 +967,16 @@ export function captureHelperEval(operation: (store: HelperEvalsStore) => Promis
   } catch {
     // telemetry-exempt: content-free structured diagnostic, never export local eval content
     report();
+  }
+}
+
+/** Wait for already-queued helper eval writes to reach disk. No-op when the store wasn't used. */
+export async function flushHelperEvals(): Promise<void> {
+  if (!defaultStore) return;
+  try {
+    await defaultStore.flush();
+  } catch {
+    // telemetry-exempt: shutdown must never fail over device-local helper evals
   }
 }
 

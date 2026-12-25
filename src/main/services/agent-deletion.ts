@@ -1,6 +1,7 @@
 /** Deleting an agent, by what happens to the work in its worktree. */
+import { isDisposedAgent } from '../../shared/agent-helpers';
 import { validateAgentGitName } from '../../shared/agent-name';
-import { DeleteResult, DurableAgentConfig } from '../../shared/types';
+import { DeleteResult, DurableAgentConfig, HelperDisposeChecks } from '../../shared/types';
 import { getDurableConfig } from './agent-config-queries';
 import { readAgents, readAgentsEntry, writeAgents } from './agent-config-store';
 import { activeCreations, creationInProgressResult, isCreationOwnedElsewhere, isDurableCreationActive, stopDurableCreation } from './agent-durable-creation';
@@ -13,6 +14,8 @@ import { asAgentActivity } from './agent-transition';
 import { removeAgentWorktree, savePatchScope } from './agent-worktree-removal';
 import { assertDeleteReview, noteDeleteReviewEffect } from './delete-review-guard';
 import { dropGrantRequestsFor } from './grant-requests';
+import { captureHelperUsage } from './helper-evals-capture';
+import { captureHelperEval } from './helper-evals-store';
 import { appLog } from './log-service';
 import { forgetDelivery } from './managed-agents/delivery-records';
 import { assertRemoteManagementAuthority } from './remote-management-authority';
@@ -38,7 +41,7 @@ export async function cancelDurableCreation(projectPath: string, agentId: string
   return true;
 }
 
-async function deleteDurableGuardedInner(projectPath: string, agentId: string, report?: (outcome: NonNullable<DeleteResult['branch']>) => void): Promise<void> {
+async function deleteDurableGuardedInner(projectPath: string, agentId: string, report?: (outcome: NonNullable<DeleteResult['branch']>) => void, forced = false): Promise<void> {
   await assertDeleteReview(projectPath, agentId);
   const patch = savePatchScope.getStore();
   patch?.check(projectPath, agentId);
@@ -66,6 +69,11 @@ async function deleteDurableGuardedInner(projectPath: string, agentId: string, r
   noteDeleteReviewEffect();
   await writeAgents(projectPath, releaseHelpersOf(agents.filter((a) => a.id !== agentId), agentId, released));
   if (patch) patch.recordRemoved = true;
+  if (agent.parentAgentId && !isDisposedAgent(agent)) {
+    const checks: HelperDisposeChecks = { dirty: 0, unpushed: 0, unmerged: null };
+    captureHelperEval((store) => store.dispose(agentId, forced, checks));
+    captureHelperUsage(agentId, { final: true });
+  }
   dropGrantRequestsFor(agentId);
   helpersEnded([agentId, ...released]);
   forgetDelivery(agentId);
@@ -213,7 +221,7 @@ async function deleteForceGuardedInner(projectPath: string, agentId: string): Pr
   try {
     const agent = await getDurableConfig(projectPath, agentId);
     let branch: DeleteResult['branch'];
-    await deleteDurable(projectPath, agentId, (value) => { branch = value; });
+    await deleteDurable(projectPath, agentId, (value) => { branch = value; }, true);
     return { ok: true, message: agent?.worktreePath ? 'Deleted the agent and its worktree' : 'Deleted the agent', ...(branch && { branch }) };
   } catch (err: any) {
     return { ok: false, message: err.message || 'Failed to force delete' };
@@ -238,13 +246,18 @@ async function deleteUnregisterGuardedInner(projectPath: string, agentId: string
   helpersEnded([agentId, ...released]);
   forgetDelivery(agentId);
   await releaseForeignHelpersOf(projectPath, agentId);
+  const agent = agents.find((a) => a.id === agentId);
   // Only when it was in this project: chat files are keyed by agent id alone (#2828, #4485).
   if (filtered.length < agents.length) {
+    if (agent?.parentAgentId && !isDisposedAgent(agent)) {
+      const checks: HelperDisposeChecks = { dirty: 0, unpushed: 0, unmerged: null };
+      captureHelperEval((store) => store.dispose(agentId, false, checks));
+      captureHelperUsage(agentId, { final: true });
+    }
     await removeAgentChatMedia(agentId);
     await removeAgentTranscripts(agentId);
     await afterDeletion(agentId);
   }
-  const agent = agents.find((a) => a.id === agentId);
   return { ok: true, message: 'Removed from agents list (files left on disk)', ...(agent?.branch && { branch: { status: 'kept' as const, reason: 'worktree kept' } }) };
 }
 export const deleteDurable = asAgentActivity(deleteDurableGuardedInner);

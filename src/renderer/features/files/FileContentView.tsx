@@ -9,7 +9,7 @@ import type { ChatFilePreview } from '../../../shared/chat';
 import type { HtmlPreviewTarget } from '../../../shared/html-preview';
 import { HtmlPreview } from '../../components/HtmlPreview';
 import { ZipListingPreview } from '../../components/ZipListingPreview';
-import { MarkdownPreview } from '../../plugins/builtin/files/MarkdownPreview';
+import { MarkdownPreview } from './LazyMarkdownPreview';
 import { PdfPreview } from '../agents/chat/rich/PdfPreview';
 import { svgDataUrl, type FileType } from './file-kind';
 

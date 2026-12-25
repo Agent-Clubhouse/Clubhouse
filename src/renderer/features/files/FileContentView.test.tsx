@@ -1,6 +1,7 @@
 import { render, screen } from '@testing-library/react';
-import { describe, expect, it, vi } from 'vitest';
+import { beforeAll, describe, expect, it, vi } from 'vitest';
 import { FileContentView, renderedFileView, type FileViewHost } from './FileContentView';
+import { MarkdownPreview } from './LazyMarkdownPreview';
 import { classifyFile, loadFileContent, svgDataUrl, type FileIO } from './file-kind';
 
 vi.mock('../../plugins/builtin/files/MarkdownPreview', () => ({
@@ -59,6 +60,7 @@ describe('loadFileContent', () => {
 });
 
 describe('FileContentView across hosts', () => {
+  beforeAll(() => MarkdownPreview.preload());
   it.each(HOSTS)('renders Markdown and HTML previews in the %s host', (host) => {
     const markdown = renderedFileView({ fileType: 'markdown', content: '# md', binaryData: '' }, 'preview', options)!;
     const html = renderedFileView({ fileType: 'html', content: '<p/>', binaryData: '' }, 'preview', options)!;

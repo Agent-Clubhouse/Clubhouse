@@ -63,7 +63,7 @@ describe('who can reach Forget everything (#4663)', () => {
     // caller that passes a command it didn't build. remote-managed sends only agent.restart.
     expect(matching(/\b(sendChatCommand|answerRemoteChatInteraction)\b/)).toEqual([
       'main/ipc/annex-client-handlers.ts',
-      'main/services/annex-client.ts',
+      'main/services/annex-client-calls.ts',
       'main/services/annex-command-client.ts',
       'main/services/remote-managed.ts',
     ]);

@@ -16,14 +16,74 @@
  * written after it (#2381). Resizing at once would reflow output that xterm
  * hasn't parsed yet at the new size.
  */
-import { Terminal } from '@xterm/headless';
-import { SerializeAddon } from '@xterm/addon-serialize';
+import type { Terminal as HeadlessTerminal } from '@xterm/headless';
+import type { SerializeAddon as HeadlessSerializeAddon } from '@xterm/addon-serialize';
 import type { WindowsPtyInfo } from '../../shared/windows-pty';
 import { snapshotSegments, type PtyBufferSnapshot } from '../../shared/pty-snapshot';
+import { appLog } from './log-service';
+
+interface XtermModules {
+  Terminal: typeof HeadlessTerminal;
+  SerializeAddon: typeof HeadlessSerializeAddon;
+}
+
+let loadedXterm: XtermModules | null = null;
+let loadingXterm: Promise<XtermModules> | null = null;
+
+function resolveExport<T>(mod: Record<string, unknown>, key: string): T {
+  const direct = mod[key];
+  if (direct) return direct as T;
+  const fallback = (mod.default as Record<string, unknown> | undefined)?.[key];
+  if (fallback) return fallback as T;
+  throw new Error(`Missing export ${key} from xterm module`);
+}
+
+function loadXterm(): Promise<XtermModules> {
+  if (loadedXterm) return Promise.resolve(loadedXterm);
+  if (!loadingXterm) {
+    const pending = Promise.all([
+      import(/* webpackChunkName: "xterm-headless" */ '@xterm/headless'),
+      import(/* webpackChunkName: "xterm-headless" */ '@xterm/addon-serialize'),
+    ]).then(([headless, serialize]) => {
+      const mods: XtermModules = {
+        Terminal: resolveExport<typeof HeadlessTerminal>(headless as unknown as Record<string, unknown>, 'Terminal'),
+        SerializeAddon: resolveExport<typeof HeadlessSerializeAddon>(serialize as unknown as Record<string, unknown>, 'SerializeAddon'),
+      };
+      loadedXterm = mods;
+      return mods;
+    }).finally(() => {
+      if (loadingXterm === pending) loadingXterm = null;
+    });
+    loadingXterm = pending;
+  }
+  return loadingXterm;
+}
+
+/** Preload the headless xterm chunk so subsequent sessions start synchronously. */
+export async function preloadHeadlessXterm(): Promise<void> {
+  await loadXterm();
+}
+
+type PendingOp =
+  | { kind: 'write'; data: string; onScreen?: (screen: string) => void }
+  | { kind: 'resize'; cols: number; rows: number }
+  | {
+      kind: 'snapshot';
+      seq: number | undefined;
+      limit: SnapshotLimit | undefined;
+      resolve: (snap: TerminalSnapshot | null) => void;
+      abandon: () => void;
+    };
 
 interface HeadlessSession {
-  terminal: Terminal;
-  serializer: SerializeAddon;
+  terminal: HeadlessTerminal | null;
+  serializer: HeadlessSerializeAddon | null;
+  /** Initial dimensions and Windows PTY hint used once the xterm chunk loads. */
+  initialCols: number;
+  initialRows: number;
+  windowsPty: WindowsPtyInfo | undefined;
+  /** Operations queued while the xterm chunk is loading on first use. */
+  pendingOps: PendingOp[];
   /** Output seq at the end of the last chunk fed, if the caller tracks one. */
   seq: number | undefined;
   /** Pending `snapshot` calls, settled if the terminal is disposed first. */
@@ -31,6 +91,7 @@ interface HeadlessSession {
   /** The size once everything queued is parsed: the last resize asked for. */
   cols: number;
   rows: number;
+  disposed: boolean;
 }
 
 export interface HeadlessOptions {
@@ -48,8 +109,8 @@ const DEFAULT_ROWS = 30;
 /** Max scrollback lines kept by headless terminals. */
 const SCROLLBACK_LINES = 10_000;
 
-function createTerminal(options: HeadlessOptions): { terminal: Terminal; serializer: SerializeAddon } {
-  const terminal = new Terminal({
+function createTerminal(mods: XtermModules, options: HeadlessOptions): { terminal: HeadlessTerminal; serializer: HeadlessSerializeAddon } {
+  const terminal = new mods.Terminal({
     cols: options.cols ?? DEFAULT_COLS,
     rows: options.rows ?? DEFAULT_ROWS,
     scrollback: SCROLLBACK_LINES,
@@ -57,15 +118,100 @@ function createTerminal(options: HeadlessOptions): { terminal: Terminal; seriali
     ...(options.windowsPty && { windowsPty: { ...options.windowsPty } }),
   });
 
-  const serializer = new SerializeAddon();
-  terminal.loadAddon(serializer);
+  const serializer = new mods.SerializeAddon();
+  try {
+    terminal.loadAddon(serializer);
+  } catch (err) {
+    serializer.dispose();
+    terminal.dispose();
+    throw err;
+  }
   return { terminal, serializer };
 }
 
+function writeLive(agentId: string, session: HeadlessSession, terminal: HeadlessTerminal, data: string, onScreen?: (screen: string) => void): void {
+  if (!onScreen) terminal.write(data);
+  else terminal.write(data, () => {
+    if (session.disposed || sessions.get(agentId) !== session) return;
+    const buffer = terminal.buffer.active;
+    const lines: string[] = [];
+    for (let y = Math.max(0, terminal.rows - 80); y < terminal.rows; y++) {
+      lines.push(buffer.getLine(buffer.baseY + y)?.translateToString(true).slice(0, 512) ?? '');
+    }
+    onScreen(lines.join('\n').slice(-16_384));
+  });
+}
+
+function attachTerminal(agentId: string, session: HeadlessSession, mods: XtermModules): void {
+  if (session.disposed || sessions.get(agentId) !== session || session.terminal) return;
+  const { terminal, serializer } = createTerminal(mods, {
+    cols: session.initialCols,
+    rows: session.initialRows,
+    windowsPty: session.windowsPty,
+  });
+  session.terminal = terminal;
+  session.serializer = serializer;
+  const ops = session.pendingOps.splice(0);
+  if (!ops.some((op) => op.kind === 'resize')) {
+    session.cols = terminal.cols;
+    session.rows = terminal.rows;
+  }
+  for (const op of ops) {
+    if (session.disposed || sessions.get(agentId) !== session) break;
+    if (op.kind === 'write') {
+      writeLive(agentId, session, terminal, op.data, op.onScreen);
+    } else if (op.kind === 'resize') {
+      terminal.write('', () => {
+        if (!session.disposed && sessions.get(agentId) === session) terminal.resize(op.cols, op.rows);
+      });
+    } else {
+      terminal.write('', () => {
+        if (session.disposed || sessions.get(agentId) !== session) return;
+        session.waiters.delete(op.abandon);
+        op.resolve({ ...serializeWithin(serializer, op.limit?.maxEncodedBytes), seq: op.seq });
+      });
+    }
+  }
+}
+
+function failSessionLoad(agentId: string, session: HeadlessSession, err: unknown): void {
+  if (session.disposed || sessions.get(agentId) !== session) return;
+  appLog('core:pty', 'error', 'Failed to load headless xterm chunk', {
+    meta: { agentId, error: err instanceof Error ? err.message : String(err) },
+  });
+  session.disposed = true;
+  session.pendingOps.length = 0;
+  session.serializer?.dispose();
+  session.terminal?.dispose();
+  sessions.delete(agentId);
+  for (const abandon of session.waiters) abandon();
+  session.waiters.clear();
+}
+
 function create(agentId: string, options: HeadlessOptions): HeadlessSession {
-  const { terminal, serializer } = createTerminal(options);
-  const session: HeadlessSession = { terminal, serializer, seq: undefined, waiters: new Set(), cols: terminal.cols, rows: terminal.rows };
+  const initialCols = options.cols ?? DEFAULT_COLS;
+  const initialRows = options.rows ?? DEFAULT_ROWS;
+  const windowsPty = options.windowsPty ? { ...options.windowsPty } : undefined;
+  const live = loadedXterm ? createTerminal(loadedXterm, { cols: initialCols, rows: initialRows, windowsPty }) : null;
+  const session: HeadlessSession = {
+    terminal: live?.terminal ?? null,
+    serializer: live?.serializer ?? null,
+    initialCols,
+    initialRows,
+    windowsPty,
+    pendingOps: [],
+    seq: undefined,
+    waiters: new Set(),
+    cols: live?.terminal.cols ?? initialCols,
+    rows: live?.terminal.rows ?? initialRows,
+    disposed: false,
+  };
   sessions.set(agentId, session);
+  if (!live) {
+    void loadXterm()
+      .then((mods) => attachTerminal(agentId, session, mods))
+      .catch((err) => failSessionLoad(agentId, session, err));
+  }
   return session;
 }
 
@@ -90,9 +236,7 @@ export function reset(agentId: string, options: HeadlessOptions = {}): void {
   const merged: HeadlessOptions = {
     cols: options.cols ?? old?.cols,
     rows: options.rows ?? old?.rows,
-    windowsPty: options.windowsPty ?? (old?.terminal.options.windowsPty?.backend
-      ? old.terminal.options.windowsPty as WindowsPtyInfo
-      : undefined),
+    windowsPty: options.windowsPty ?? old?.windowsPty,
   };
   dispose(agentId);
   create(agentId, merged);
@@ -110,16 +254,11 @@ export function feedData(agentId: string, data: string, seq?: number, onScreen?:
 }
 
 function write(agentId: string, session: HeadlessSession, data: string, onScreen?: (screen: string) => void): void {
-  if (!onScreen) session.terminal.write(data);
-  else session.terminal.write(data, () => {
-    if (sessions.get(agentId) !== session) return;
-    const buffer = session.terminal.buffer.active;
-    const lines: string[] = [];
-    for (let y = Math.max(0, session.terminal.rows - 80); y < session.terminal.rows; y++) {
-      lines.push(buffer.getLine(buffer.baseY + y)?.translateToString(true).slice(0, 512) ?? '');
-    }
-    onScreen(lines.join('\n').slice(-16_384));
-  });
+  if (!session.terminal) {
+    session.pendingOps.push({ kind: 'write', data, onScreen });
+    return;
+  }
+  writeLive(agentId, session, session.terminal, data, onScreen);
 }
 
 /** Queue a resize behind everything written so far (see the top of this file). */
@@ -127,8 +266,13 @@ function queueResize(session: HeadlessSession, cols: number, rows: number): void
   if (session.cols === cols && session.rows === rows) return;
   session.cols = cols;
   session.rows = rows;
+  if (!session.terminal) {
+    session.pendingOps.push({ kind: 'resize', cols, rows });
+    return;
+  }
+  const terminal = session.terminal;
   // A disposed terminal never runs it, and nothing written later is parsed before it.
-  session.terminal.write('', () => { session.terminal.resize(cols, rows); });
+  terminal.write('', () => { terminal.resize(cols, rows); });
 }
 
 /**
@@ -190,7 +334,7 @@ export interface TerminalSnapshot {
  * aims a little under what the last one's size suggests, so this takes few of them,
  * and it only runs at all for a terminal over the limit.
  */
-function serializeWithin(serializer: SerializeAddon, maxEncodedBytes?: number): { data: string; scrollbackLines?: number } {
+function serializeWithin(serializer: HeadlessSerializeAddon, maxEncodedBytes?: number): { data: string; scrollbackLines?: number } {
   let lines = SCROLLBACK_LINES;
   let data = serializer.serialize({ scrollback: lines });
   if (maxEncodedBytes === undefined) return { data };
@@ -220,11 +364,17 @@ export function snapshot(agentId: string, limit?: SnapshotLimit): Promise<Termin
     // reset (if that is what disposed it) has created the replacement.
     const abandon = () => resolve(Promise.resolve().then(() => snapshot(agentId, limit)));
     session.waiters.add(abandon);
+    if (!session.terminal || !session.serializer) {
+      session.pendingOps.push({ kind: 'snapshot', seq, limit, resolve, abandon });
+      return;
+    }
+    const serializer = session.serializer;
     // The callback runs right after everything written before it is parsed
     // and before anything written after it, so the buffer matches `seq`.
     session.terminal.write('', () => {
+      if (session.disposed || sessions.get(agentId) !== session) return;
       session.waiters.delete(abandon);
-      resolve({ ...serializeWithin(session.serializer, limit?.maxEncodedBytes), seq });
+      resolve({ ...serializeWithin(serializer, limit?.maxEncodedBytes), seq });
     });
   });
 }
@@ -238,7 +388,16 @@ export async function serializeRawWithin(
   raw: string,
   options: { cols?: number; rows?: number; maxEncodedBytes: number },
 ): Promise<{ data: string; scrollbackLines?: number } | null> {
-  const { terminal, serializer } = createTerminal({ cols: options.cols, rows: options.rows });
+  let mods: XtermModules;
+  try {
+    mods = await loadXterm();
+  } catch (err) {
+    appLog('core:pty', 'error', 'Failed to load headless xterm chunk for raw snapshot', {
+      meta: { error: err instanceof Error ? err.message : String(err) },
+    });
+    return null;
+  }
+  const { terminal, serializer } = createTerminal(mods, { cols: options.cols, rows: options.rows });
   try {
     await new Promise<void>((resolve) => terminal.write(raw, resolve));
     const fitted = serializeWithin(serializer, options.maxEncodedBytes);
@@ -255,8 +414,10 @@ export async function serializeRawWithin(
 export function dispose(agentId: string): void {
   const session = sessions.get(agentId);
   if (session) {
-    session.serializer.dispose();
-    session.terminal.dispose();
+    session.disposed = true;
+    session.pendingOps.length = 0;
+    session.serializer?.dispose();
+    session.terminal?.dispose();
     sessions.delete(agentId);
     for (const abandon of session.waiters) abandon();
     session.waiters.clear();
@@ -270,4 +431,11 @@ export function disposeAll(): void {
   for (const [id] of sessions) {
     dispose(id);
   }
+}
+
+/** Reset cached xterm modules (tests only). */
+export function _resetXtermLoaderForTesting(): void {
+  disposeAll();
+  loadedXterm = null;
+  loadingXterm = null;
 }
