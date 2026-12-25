@@ -1,20 +1,8 @@
 import { MAX_STAT_PATHS } from './agent-runtime/chat-files';
 import { sendConditionalJson, sendEncodedJson, sendJson, sendJsonAndDrain } from './annex-http';
-import { createAgentConfigRoutes } from './annex-agent-config-routes';
-import { type StrictQuery } from './annex-parity-routes';
-import { createDefaultAnnexAgentParityHost } from './annex-agent-parity';
-import { createDefaultAnnexAgentReadsParityHost } from './annex-agent-reads-parity';
-import { createDefaultAnnexProjectParityHost, PROJECT_PARITY_WRITE_MAX_BYTES } from './annex-project-parity';
-import { createDefaultAnnexAppParityHost } from './annex-app-parity';
-import { createDefaultAnnexSettingsParityHost } from './annex-settings-parity';
-import {
-  createDefaultAnnexTelemetryParityHost, TELEMETRY_PARITY_SAVE_AZURE_MAX_BYTES, TELEMETRY_PARITY_SAVE_OTLP_MAX_BYTES,
-  TELEMETRY_PARITY_WRITE_MAX_BYTES,
-} from './annex-telemetry-parity';
-import { createDefaultAnnexDispatcherParityHost } from './annex-dispatcher-parity';
-import { createDefaultAnnexConnectionsParityHost } from './annex-connections-parity';
+import { TELEMETRY_PARITY_SAVE_AZURE_MAX_BYTES, TELEMETRY_PARITY_SAVE_OTLP_MAX_BYTES } from './annex-telemetry-parity';
 import { CONNECTIONS_PARITY_LIMITS } from '../../shared/remote-connections-parity';
-import { DISPATCHER_PARITY_LIMITS, isSafeRemoteDispatcherId } from '../../shared/remote-dispatcher-parity';
+import { DISPATCHER_PARITY_LIMITS } from '../../shared/remote-dispatcher-parity';
 import { MOBILE_GROUP_CREATE_CAPABILITY } from '../../shared/mobile-group-create';
 import { MOBILE_HANDOFF_CAPABILITY } from '../../shared/mobile-handoffs';
 import { MOBILE_PAIRED_CONTROLS } from '../../shared/mobile-paired-controls';
@@ -23,30 +11,17 @@ import { PROJECT_MANAGEMENT_CAPABILITY } from '../../shared/remote-project-manag
 import { manageRemoteProject } from './remote-project-management';
 import { onProviderRecoveryChanged } from './provider-recovery';
 import { flushPeerObservations } from './annex-peer-store';
-import { annexMarketplace } from './annex-marketplace-host';
-import { MarketplaceRefusal } from './annex-marketplace';
-import type { RemoteMarketplaceIntent } from '../../shared/annex-marketplace';
-import { withSettingsSurface } from './settings-audit';
 import { REMOTE_APP_SETTING_DEFINITIONS } from '../../shared/remote-app-settings';
-import { readRemoteAppSettings, patchRemoteAppSettings, remoteAppSettingsReply, remoteAppSettingsFence, RemoteAppSettingsError } from './remote-app-settings';
 import { APPROVAL_FEATURES, APPROVAL_FEATURES_HEADER, approvalFeatures } from '../../shared/approval-features';
 import { SNAPSHOT_VERSIONS, negotiateSnapshotVersion, snapshotVersionsFromQuery, type SnapshotVersions } from '../../shared/annex-snapshot-protocol';
-import { AnnexActionsError } from './annex-actions';
 import { serializeAnnexClientHeader } from '../../shared/annex-client-info';
 import { localAnnexClientInfo } from './annex-client-info';
 import { annexTransport, observeInboundEventSocket } from './annex-link-status';
 import { AgentWorkClosedError } from './launch-gate';
 import { classifyConnectionError } from '../../shared/annex-problems';
 import { isSupportedRemotePtySize } from '../../shared/terminal-geometry';
-import { readSelectedDispatcherDetails } from './selected-dispatcher-details';
-import { isSelectedDispatcherActionsQuery, isSelectedDispatcherConnectionsQuery } from '../../shared/selected-dispatcher-details';
-import { isRemoteDetailsQuery } from '../../shared/remote-details-query';
 import { managedProviderPlatformCapability } from './managed-provider-platform';
-import { readRemoteAgentSettings } from './remote-agent-settings';
 import { resolveReadOnlyQuickChatTarget } from './read-only-quick-target';
-import { readRemoteAgentDetails } from './remote-agent-details';
-import { readRemoteAgentChanges } from './remote-agent-changes';
-import { isRemoteChangesQuery } from '../../shared/remote-agent-changes';
 import { onAgentDisplayState } from './agent-display-state';
 import { MOBILE_PROJECT_LINKS_EVENT } from './mobile-project-links';
 import { captureRemoteSessionHistoryBinding } from './remote-session-history-binding';
@@ -63,7 +38,6 @@ import { MOBILE_COMMAND_TYPES, MOBILE_GRANT_ANSWERS, type MobileCommand, type Mo
 import { onProjectStateChange } from './project-state-store';
 import { onFinishedQuickAgentsChange } from './finished-quick-agents-store';
 import type { CanvasMutation } from '../../shared/types';
-import { HelperSettingsError } from './annex-helper-settings';
 import { MOBILE_WS_FRAME_MAX_BYTES } from '../../shared/icon-limits';
 import { MobileControlError, chatControls, chatControlsOf, pendingInteractions, MOBILE_COMMAND_MAX_ENTRIES, MOBILE_COMMAND_TTL_MS } from './mobile-control';
 import { FULL_EVENT_MAX_BYTES, forgetReviewedBy } from './annex-full-events';
@@ -114,19 +88,11 @@ import * as permissionQueue from './annex-permission-queue';
 import * as mobileDispatcherHelpers from './mobile-dispatcher-helpers';
 import { registerControllerShells } from './pty-shell-sessions';
 import { MAX_SHELL_TOMBSTONES_PER_DEVICE, MAX_SHELLS_PER_CONNECTION, SHELL_REATTACH_GRACE_MS, sameDevice } from './annex-controller-shells';
-import { groupProjectHost } from './group-project-host';
-import { postLegacyGroupMessage } from './group-project-legacy-message';
-import { humanGroupRoles, HumanGroupRolesError } from './human-group-roles';
-import { HUMAN_GROUP_ROLES_CAPABILITY, HUMAN_GROUP_ROLES_LIMITS, isHumanGroupRoleChange } from '../../shared/human-group-roles';
+import { HUMAN_GROUP_ROLES_CAPABILITY } from '../../shared/human-group-roles';
 import { agentRegistry } from './agent-registry';
-import { bindingManager } from './clubhouse-mcp/binding-manager';
-import { getProvider } from '../orchestrators';
 import { getAgentRuntime, isChatAgent } from './agent-runtime';
 import { type ChatEvent } from '../../shared/chat';
-import { deliverWithRuntime } from './deliver-with-runtime';
-import { injectPtyText } from './agent-runtime/pty-input';
 import { AgentStoppingError } from './agent-runtime/agent-stopping';
-import { isAgentWaitingError } from './agent-runtime/terminal-input-guard';
 import { appLog } from './log-service';
 import { logFailure } from './log-failure';
 import { every, socketLiveness } from './timing';
@@ -136,9 +102,6 @@ import { readControllerChat, resetControllerChatReads } from './annex-controller
 import { MOBILE_PERSISTENT_APPROVALS } from './annex-chat-bounds';
 import { broadcastToAllWindows } from '../util/ipc-broadcast';
 import { IPC } from '../../shared/ipc-channels';
-import type { DigestSince } from '../../shared/group-project-types';
-import { decodeDigestSince, SINCE_CHANNELS_PARAM } from '../../shared/digest-since';
-import { HostAvailabilityError } from './host-availability';
 import { observeQuickAgents } from './quick-agent-service';
 import { knownQuickAgents, observeQuickAgentRuntimes } from './quick-agent-events';
 import { handshakeAttributes, parseTelemetryHello, telemetryHelloAck } from '../telemetry/annex-handshake';
@@ -151,30 +114,22 @@ import {
   annexRestFlow, recordClients, recordControlDenied, recordChatPageOverflow, recordReplay, recordServerStarted, recordTlsFallback, restTraceparent,
   setAnnexRoutes, wsTraceparent,
 } from '../telemetry/annex-telemetry';
-import { readStartupStatus } from './startup-status';
 import { MOBILE_PROJECT_FILES_CAPABILITY } from '../../shared/annex-files';
-import { HostRelationshipDependencies } from './remote-relationships-host';
-import { RemoteRelationships, RelationshipError } from './remote-relationships';
-import { dispatchRelationshipRoute, type RelationshipRouteRequest } from './remote-relationships-routes';
-import { remoteHandoffPolicy } from './remote-handoff-policy-host';
-import { HandoffPolicyError } from './remote-handoff-policy';
-import { dispatchHandoffPolicyRoute } from './remote-handoff-policy-routes';
 import { recoverPairing, removeOwnPairing, SelfPairingReviews, type SelfPairingWitness } from './annex-pairing-recovery';
 import { parsePairingRecoveryRequest } from '../../shared/annex-pairing-recovery';
 import { VOICE_ROUTES, type VoiceRouteKind } from './annex-voice-routes';
 import { EVERY_PAIRING, onPairingRetired } from './pairing-bindings';
-import { createAnnexNotificationSettingsRead } from './annex-notification-settings-host';
-import { createAnnexManagedLibraryRead } from './annex-managed-library-host';
 import { GROUP_PARITY_INJECT_BODY_MAX_BYTES, GROUP_PARITY_MEMBERSHIP_BODY_MAX_BYTES } from '../../shared/remote-group-parity';
-import { createAnnexAgentAppDefaultsRead } from './annex-agent-app-defaults-host';
-import { createAnnexOtherAppPreferencesRead } from './annex-other-app-preferences-host';
-import { combinePrivateReadAssertions, sendPrivateJson } from './annex-private-read';
+import { sendPrivateJson } from './annex-private-read';
 import { PROGRESSIVE_SNAPSHOT_CAPABILITY, isEntityPatch } from './annex-progressive-snapshot';
 import { COMPRESSION_CAPABILITY, CONDITIONAL_GET_CAPABILITY, WS_DEFLATE_OPTIONS, etagMatches, refuseUpgrade, weakEtag, withVary } from './annex-wire';
 import { ANNEX_STREAM_SCOPE_FEATURE } from '../../shared/annex-stream-scope';
-import { type AnnexHttpRoute, type AnnexRouteContext, boundedErrorMeta, failRouteRequest, isBodyTooLarge, MAX_BODY_SIZE, parseJsonBody, privateRequestRefused, queryOf, readBody, refuseOversizedBody } from './annex-route';
+import {
+  type AnnexHttpRoute, type AnnexRouteContext, boundedErrorMeta, failRouteRequest, isBodyTooLarge, MAX_BODY_SIZE, parseJsonBody,
+  privateRequestRefused, readBody, refuseOversizedBody,
+} from './annex-route';
 import { agentCallRoutePattern, CONNECTION_DIRECTIONS_ROUTE, FEDERATION_CONTROLLER_ROUTE, LINKED_PROJECT_STATE_ROUTE, PROJECT_LINKS_ROUTE } from './annex-network-routes';
-import { PEER_REVOKED_CLOSE_CODE, reverseIncomingMessage, reverseRequestLive, ReverseResponse, ReverseSubscriber } from './annex-reverse-io';
+import { PEER_REVOKED_CLOSE_CODE, reverseIncomingMessage, ReverseResponse, ReverseSubscriber } from './annex-reverse-io';
 import { receivedArtifactPreviewsEnabled } from './annex-chat-content-routes';
 import { resetFrameLogs } from './annex-frame-limits';
 import { createPhoneCommands } from './annex-phone-commands';
@@ -217,8 +172,7 @@ import {
   readCallerOf, readJsonBody, reauthorizeDirect, rememberAuthenticatedClient, rememberClientHeader, serverClientHeader,
 } from './annex-peer-auth';
 import {
-  type AgentLookupEntry, answerFailure, clearAgentLookupCache, findAgentAcrossProjects, findMobileAgent, findProjectById, isDispatcherOffForStart,
-  routeGroupProject, routeProject,
+  type AgentLookupEntry, clearAgentLookupCache, findAgentAcrossProjects, findMobileAgent, findProjectById, isDispatcherOffForStart, routeProject,
 } from './annex-agent-lookup';
 import {
   closePtyInputPacer, handleAgentBufferRoute, handleAttachWs, handleCloseShellWs, handleShellBusyRoute, handleSpawnShellWs, MAX_PTY_INPUT_SIZE,
@@ -238,18 +192,17 @@ import {
   setListenerPortsMoved, stopPairing, setPinReusable,
 } from './annex-pairing-server';
 import {
-  agentCallPeer, handleGitListWorktreesRoute, handleGitOperationRoute, handleGitReadRoute, handleGroupProjectNetworkRoute, handleHeldMessageRoute,
+  handleGitListWorktreesRoute, handleGitOperationRoute, handleGitReadRoute, handleGroupProjectNetworkRoute, handleHeldMessageRoute,
   handleMobileArtifactContentRoute, handleMobileArtifactInboxRoute, handleMobileContentRoute, handleMobileFullEventRoute,
   handleMobileImportLocalImageRoute, handleMobileLinkRoute, handleMobileRetryHandshakeRoute, handleMobileStatRoute, handleNetworkAgentCallRoute,
   handleNetworkAgentDeliveryCapabilitiesRoute, handleNetworkAgentReceiptRoute, handleNetworkArtifactRoute, handleNetworkConnectionsRoute,
   handleNetworkHandoffsRoute, handleNetworkHandoffTransferRoute, handleOperationCapabilitiesRoute, handleOperationReceiptRoute,
   handleReplicaNetworkRoute, handleRunTranscriptRoute, handleSentFileRoute, handleSessionListRoute, handleSessionResumeRoute,
   handleSessionSummaryRoute, handleSessionTranscriptRoute, hostOperationRoute, hostOperationRows, managedMcpStageRoute, managedSkillStageRoute,
-  mobileAttachments, mobileStarts, networkProbeRoute, operationReceipts, parityRoutes, uploadRoutes,
+  mobileAttachments, mobileStarts, networkProbeRoute, operationReceipts, uploadRoutes,
 } from './annex-route-sets';
 import {
-  applyCanvasMutationServerSide, broadcastThemeChanged, forwardAppEvents, lastChatStatusPush, PROJECTS_CHANGED_DEBOUNCE_MS, pushChatStatus,
-  unsubscribeEventBus,
+  applyCanvasMutationServerSide, forwardAppEvents, lastChatStatusPush, PROJECTS_CHANGED_DEBOUNCE_MS, pushChatStatus, unsubscribeEventBus,
 } from './annex-app-events';
 import {
   handleAgentArtifactsRoute, handleFileWatchRoute, handleIconRoute, handleProjectFileOperationRoute, handleProjectFilesReadRoute,
@@ -260,6 +213,25 @@ import {
   handleProjectAgentsRoute, handleProjectsRoute, handleStatusRoute, handleWorktreeStatusRoute,
 } from './annex-agent-routes';
 import { handleMobileHandoffsRoute, handleMobileHandoffTargetsRoute, handoffControlAvailable } from './annex-phone-handoff-routes';
+import {
+  appSettingsShutdownGraceSockets, handleAnnexStatusRoute, handleAppSettingsRoute, handleHandoffPolicyRoute, handleHostAvailabilityRoute,
+  handleHumanActionsRoute, handleHumanHelperSettingsRoute, handleMarketplaceRoute, handleRelationshipsRoute, handleStartupStatusRoute,
+  incomingSockets,
+} from './annex-app-routes';
+import {
+  agentConfigRoutes, agentParityReadRoute, agentParityWriteRoute, agentReadsParityRoute, annexSettingsReadRoute, annexSettingsWriteRoute,
+  appParityReadRoute, appParityWriteRoute, connectionsParityPreviewRoute, connectionsParityReadRoute, connectionsParityWriteRoute,
+  desktopDetailsAuthorized, dispatcherParityReadRoute, dispatcherParityWriteRoute, groupParityPreviewRoute, groupParityReadRoute,
+  groupParityWriteRoute, handleAgentActionsCatalogRoute, handleAgentAppDefaultsRoute, handleAgentProjectCatalogRoute, handleAgentSettingsDetailsRoute,
+  handleDispatcherAgentCardGetRoute, handleDispatcherAgentCardSaveRoute, handleDispatcherReadRoute, handleGroupProjectOwnGrantRoute,
+  handleManagedLibraryRoute, handleNotificationSettingsRoute, handleOtherAppPreferencesRoute, handleSelectedDispatcherDetailsRoute,
+  isDesktopNetworkMember, NO_QUERY, projectParityReadRoute, projectParityWriteRoute, telemetryParityReadRoute, telemetryParityWriteRoute,
+} from './annex-details-routes';
+import {
+  captureRestartSender, handleGroupProjectBulletinProtectionRoute, handleGroupProjectDeleteRoute, handleGroupProjectDigestRoute,
+  handleGroupProjectGetRoute, handleGroupProjectInjectRoute, handleGroupProjectMessagesRoute, handleGroupProjectPatchRoute,
+  handleGroupProjectPollingRoute, handleGroupProjectPostMessageRoute, handleGroupProjectRolesRoute, handleGroupProjectShoulderTapRoute,
+} from './annex-group-project-routes';
 
 export { broadcastAppCanvasStateToClients, broadcastCanvasStateToClients, broadcastThemeChanged, notifySessionPause } from './annex-app-events';
 export { reclaimTerminalDropStorage } from './annex-file-routes';
@@ -273,25 +245,9 @@ export type { AgentChange } from './annex-snapshot';
 
 export { connectedPeerFingerprints, getLiveStatusLinks, sessionOnlyPeers } from './annex-sockets';
 export { getAgentExecutionMode } from './annex-agent-status';
-const relationshipOperations = new RemoteRelationships(new HostRelationshipDependencies());
 /** Answers 503 to everything when the TLS server couldn't be created. Nothing authenticated is ever served without TLS. */
 let httpServer: http.Server | null = null;
-/** Includes sockets still waiting for a TLS handshake, HTTP headers, or a WebSocket upgrade. */
-const incomingSockets = new Set<import('stream').Duplex>();
-/**
- * Underlying sockets executing a PATCH /api/v1/app/settings request (e.g., annex.on=false
- * or annex.reset) that may call stop() before the 409 committed reply is written.
- */
-const appSettingsShutdownGraceSockets = new Map<import('stream').Duplex, { count: number; deferred: boolean }>();
 const APP_SETTINGS_SHUTDOWN_GRACE_MS = 2_000;
-
-function resolveTrackedSocket(socket: import('stream').Duplex | null | undefined): import('stream').Duplex | null {
-  if (!socket) return null;
-  if (incomingSockets.has(socket)) return socket;
-  const parent = (socket as { _parent?: import('stream').Duplex })._parent;
-  if (parent && incomingSockets.has(parent)) return parent;
-  return null;
-}
 
 // Existing lifecycle observations, forwarded on the existing status transport. No starts or writes.
 configureAnnexChatTailProjection(phoneChatEvent);
@@ -593,597 +549,6 @@ async function dispatchRoute(ctx: AnnexRouteContext, route: AnnexHttpRoute, matc
   } catch (error) {
     failRouteRequest(ctx, error);
   }
-}
-
-async function handleAnnexStatusRoute(ctx: AnnexRouteContext): Promise<void> {
-  if (ctx.requireMtls()) return;
-  if (!agentCallPeer(ctx)) { sendJson(ctx.res, 403, { error: 'not_a_computer' }); return; }
-  const query = new URL(ctx.url, 'http://annex').searchParams;
-  if ([...query.keys()].some((key) => key !== 'debug') || (query.has('debug') && query.get('debug') !== '1')) {
-    sendJson(ctx.res, 400, { error: 'invalid_arguments' }); return;
-  }
-  const { getAnnexStatus } = await import('./annex-status');
-  if (ctx.requireMtls()) return;
-  if (!agentCallPeer(ctx)) { sendJson(ctx.res, 403, { error: 'not_a_computer' }); return; }
-  sendJson(ctx.res, 200, getAnnexStatus({ debug: query.get('debug') === '1' }));
-}
-
-async function handleGroupProjectPatchRoute(ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> {
-  if (ctx.requireMtls()) return;
-  const gpId = decodeURIComponent(match[1]);
-  if (!await routeGroupProject(ctx, gpId)) return;
-  readJsonBody(ctx, async ({ name, description, instructions, metadata }) => {
-    const fields = Object.fromEntries(Object.entries({ name, description, instructions, metadata }).filter(([, value]) => value !== undefined));
-    if (Object.keys(fields).length === 0) { sendJson(ctx.res, 400, { error: 'no_fields_to_update' }); return; }
-    await answerFailure(ctx, 'update_failed', async () => {
-      const updated = await groupProjectHost.update(gpId, fields, { author: { label: 'user' } });
-      if (!updated) { sendJson(ctx.res, 404, { error: 'group_project_not_found' }); return; }
-      annexEventBus.emitGroupProjectChanged('updated', updated);
-      sendJson(ctx.res, 200, updated);
-    });
-  });
-}
-
-async function handleGroupProjectBulletinProtectionRoute(ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> {
-  if (ctx.requireMtls()) return;
-  const gpId = decodeURIComponent(match[1]);
-  const topic = decodeURIComponent(match[2]);
-  readJsonBody(ctx, async ({ isProtected }) => {
-    if (typeof isProtected !== 'boolean') { sendJson(ctx.res, 400, { error: 'isProtected (boolean) is required' }); return; }
-    await answerFailure(ctx, 'protection_failed', async () => {
-      await groupProjectHost.setTopicProtected(gpId, topic, isProtected, { author: { label: 'user' } });
-      sendJson(ctx.res, 200, { ok: true });
-    }, 400);
-  });
-}
-
-/** Dedicated human Actions surface, independent of cross-host Action targets and the mobile command allowlist. */
-async function handleHumanActionsRoute(ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> {
-  if (privateRequestRefused(ctx)) return;
-  const caller = callerOf(ctx), { owner } = caller, current = caller.whileTrusted(() => new AnnexActionsError('action_authorization_revoked'));
-  try {
-    current();
-    const { annexActions } = await import('./annex-actions-host');
-    let result: unknown;
-    if (ctx.method === 'POST') {
-      let raw: unknown;
-      try { raw = JSON.parse((await readCappedBody(ctx.req, 512 * 1024)).toString('utf8')); }
-      catch (err) { sendJson(ctx.res, isBodyTooLarge(err) ? 413 : 400, { error: 'invalid_action_intent' }); return; }
-      current(); result = await annexActions.submit(owner, raw, current);
-    } else if (ctx.url === '/api/v1/actions/admission') result = annexActions.admission(owner, current);
-    else if (ctx.url.startsWith('/api/v1/actions/history/')) result = annexActions.history(decodeURIComponent(match[1]), current);
-    else if (match[1]) result = annexActions.status(owner, decodeURIComponent(match[1]), current);
-    else result = await annexActions.catalog(current);
-    current();
-    if (Buffer.byteLength(JSON.stringify(result)) > 3 * 1024 * 1024) throw new AnnexActionsError('actions_response_too_large');
-    sendJson(ctx.res, 200, result);
-  } catch (err) {
-    const code = err instanceof AnnexActionsError ? err.code : 'actions_unavailable';
-    sendJson(ctx.res, code === 'action_authorization_revoked' ? 403 : code === 'action_outcome_unknown' ? 404 : code === 'action_intent_conflict' ? 409 : 400, { error: code });
-  }
-}
-
-/** Marketplace operations are accepted once under the original paired human-surface authority.
- * Ending the submission HTTP response is not cancellation; callers query the accepted outcome. */
-async function handleMarketplaceRoute(ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> {
-  if (ctx.requireMtls()) { ctx.req.resume(); return; }
-  const caller = callerOf(ctx), { owner } = caller, current = caller.whileTrusted(() => new MarketplaceRefusal('marketplace_authorization_revoked'));
-  try {
-    current();
-    if (ctx.method === 'GET') {
-      const result = match[1] ? annexMarketplace.status(owner, decodeURIComponent(match[1])) : await annexMarketplace.catalog(owner, current);
-      current(); sendJson(ctx.res, 200, result); return;
-    }
-    let body: unknown;
-    try { body = JSON.parse((await readCappedBody(ctx.req, 4096)).toString('utf8')); }
-    catch { sendJson(ctx.res, 400, { error: 'invalid_marketplace_intent' }); return; }
-    if (ctx.requireMtls()) return;
-    current();
-    if (!body || typeof body !== 'object' || Array.isArray(body) || Object.keys(body).some(k => k !== 'operation' && k !== 'review')) throw new MarketplaceRefusal('invalid_marketplace_intent');
-    const result = await annexMarketplace.submit(owner, body as RemoteMarketplaceIntent, current);
-    current(); sendJson(ctx.res, 202, result);
-  } catch (error) {
-    const code = error instanceof MarketplaceRefusal ? error.code : 'marketplace_host_unavailable';
-    sendJson(ctx.res, code === 'marketplace_authorization_revoked' ? 403 : code === 'marketplace_outcome_unknown' ? 404 : code.includes('stale') || code.includes('expired') || code.includes('conflict') ? 409 : 400, { error: code });
-  }
-}
-
-async function handleAppSettingsRoute(ctx: AnnexRouteContext): Promise<void> {
-  if (privateRequestRefused(ctx)) return;
-  const trust = () => { const peer = findPairedPeer(ctx.principal.fingerprint); return peer ? JSON.stringify(annexPeers.trustOf(peer)) : null; };
-  const check = remoteAppSettingsFence(trust, callerOf(ctx).waiting);
-  if (ctx.method === 'GET') { check(); sendJson(ctx.res, 200, readRemoteAppSettings()); return; }
-  readJsonBody(ctx, async (body) => {
-    const reqSocket = ctx.req.socket;
-    const trackedSocket = resolveTrackedSocket(reqSocket);
-    if (trackedSocket) {
-      const existing = appSettingsShutdownGraceSockets.get(trackedSocket);
-      if (existing) existing.count++;
-      else appSettingsShutdownGraceSockets.set(trackedSocket, { count: 1, deferred: false });
-    }
-    const answer = (status: number, reply: unknown): void => {
-      if (ctx.res.headersSent || ctx.res.destroyed) return;
-      if (trackedSocket && appSettingsShutdownGraceSockets.get(trackedSocket)?.deferred) ctx.res.setHeader('Connection', 'close');
-      if (!ctx.res.writableEnded) sendJson(ctx.res, status, reply);
-    };
-    try {
-      const peer = findPairedPeer(ctx.principal.fingerprint);
-      const result = await withSettingsSurface(peer ? controllerSurface(peer) : 'annex_desktop', ctx.principal.fingerprint,
-        () => patchRemoteAppSettings(body, check));
-      const reply = remoteAppSettingsReply(result, check);
-      answer(reply.status, reply.body);
-    } catch (error) {
-      const code = error instanceof RemoteAppSettingsError ? error.code : 'settings_write_failed';
-      answer(code === 'authorization_changed' ? 403 : code === 'settings_changed' || code === 'settings_unreadable' || code === 'setting_unavailable' ? 409 : code === 'invalid_settings' ? 400 : 500, { error: code });
-    } finally {
-      if (trackedSocket) {
-        const grace = appSettingsShutdownGraceSockets.get(trackedSocket);
-        if (grace) {
-          grace.count--;
-          const last = grace.count <= 0;
-          if (last) appSettingsShutdownGraceSockets.delete(trackedSocket);
-          if (grace.deferred && last) {
-            const finishClose = () => {
-              if (reqSocket && !reqSocket.destroyed) reqSocket.end();
-              else if (!trackedSocket.destroyed) trackedSocket.end();
-            };
-            if (ctx.res.destroyed || ctx.res.writableFinished) finishClose();
-            else ctx.res.once('finish', finishClose);
-          }
-        }
-      }
-    }
-  });
-}
-
-/** Only the selected host's three existing helper defaults; no generic app/orchestration writer. */
-async function handleHumanHelperSettingsRoute(ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> {
-  if (privateRequestRefused(ctx)) return;
-  const caller = callerOf(ctx), { principal, owner } = caller, current = caller.whileTrusted(() => new HelperSettingsError('helper_settings_authorization_revoked'));
-  try {
-    current(); const { annexHelperSettings } = await import('./annex-helper-settings-host');
-    let result: unknown;
-    if (ctx.method === 'POST') {
-      let raw: unknown;
-      try { raw = JSON.parse((await readCappedBody(ctx.req, 4096)).toString('utf8')); }
-      catch (err) { sendJson(ctx.res, isBodyTooLarge(err) ? 413 : 400, { error: 'invalid_helper_settings_intent' }); return; }
-      current();
-      const peer = findPairedPeer(principal.fingerprint)!;
-      result = await withSettingsSurface(controllerSurface(peer), undefined, () => annexHelperSettings.submit(owner, raw, current));
-    } else if (ctx.url === '/api/v1/helper-settings/admission') result = annexHelperSettings.admission(owner, current);
-    else if (match[1]) result = annexHelperSettings.status(owner, decodeURIComponent(match[1]), current);
-    else result = await annexHelperSettings.read(current);
-    current();
-    if (Buffer.byteLength(JSON.stringify(result)) > 256 * 1024) throw new HelperSettingsError('helper_settings_response_too_large');
-    sendJson(ctx.res, 200, result);
-  } catch (err) {
-    const code = err instanceof HelperSettingsError ? err.code : 'helper_settings_unavailable';
-    sendJson(ctx.res, code === 'helper_settings_authorization_revoked' ? 403 : code === 'helper_settings_outcome_unknown' ? 404 : code === 'helper_settings_intent_conflict' ? 409 : 400, { error: code });
-  }
-}
-
-const HOST_AVAILABILITY_STATUS: Record<HostAvailabilityError['code'], number> = {
-  invalid_availability_change: 400,
-  availability_authorization_changed: 403,
-  availability_changed: 409,
-  availability_unreadable: 409,
-  availability_outcome_unknown: 409,
-  availability_unsupported: 422,
-};
-async function handleHostAvailabilityRoute(ctx: AnnexRouteContext): Promise<void> {
-  if (privateRequestRefused(ctx)) return;
-  const caller = callerOf(ctx), { principal } = caller, current = caller.whileWaiting(() => new HostAvailabilityError('availability_authorization_changed'));
-  const refuse = (error: unknown) => {
-    if (ctx.res.destroyed || ctx.res.writableEnded) return;
-    if (error instanceof HostAvailabilityError) sendJson(ctx.res, HOST_AVAILABILITY_STATUS[error.code], { error: error.code });
-    else sendJson(ctx.res, 500, { error: 'availability_unconfirmed' });
-  };
-  try {
-    current();
-    const host = await import('./host-availability-host');
-    current();
-    if (ctx.method === 'GET') { const view = host.hostAvailability.read(); current(); sendJson(ctx.res, 200, view); return; }
-    readJsonBody(ctx, async body => {
-      try {
-        current();
-        const peer = findPairedPeer(principal.fingerprint)!;
-        const result = await withSettingsSurface(controllerSurface(peer), principal.fingerprint, () => host.changeHostAvailability(body, current));
-        current();
-        sendJson(ctx.res, 200, result);
-      } catch (error) { refuse(error); }
-    });
-  } catch (error) { refuse(error); }
-}
-
-/** The person's selected-host controls, using the original effective pairing through the actual writer. */
-async function handleRelationshipsRoute(ctx: AnnexRouteContext, operation: RelationshipRouteRequest['operation'], match: RegExpMatchArray): Promise<void> {
-  if (privateRequestRefused(ctx)) return;
-  const caller = callerOf(ctx), { owner } = caller, current = caller.whileWaiting(() => new RelationshipError('relationship_authorization_revoked', 403));
-  try {
-    current();
-    const result = await dispatchRelationshipRoute(relationshipOperations, {
-      operation, query: new URL(ctx.url, 'https://annex.invalid').searchParams,
-      ...(operation === 'status' && { id: decodeURIComponent(match[1]) }),
-      readBody: limit => readCappedBody(ctx.req, limit),
-    }, () => ({ owner, current }));
-    current();
-    if (Buffer.byteLength(JSON.stringify(result.body)) > 2 * 1024 * 1024) throw new RelationshipError('relationship_response_too_large', 413);
-    sendJson(ctx.res, result.status, result.body);
-  } catch (error) {
-    // telemetry-exempt: explicit bounded public refusal; retired pairing never receives private results.
-    if (ctx.res.destroyed || ctx.res.writableEnded) return;
-    const code = error instanceof RelationshipError ? error.code : 'invalid_relationship_request';
-    sendJson(ctx.res, error instanceof RelationshipError ? error.status : 400, { error: code });
-  }
-}
-
-async function handleHandoffPolicyRoute(ctx: AnnexRouteContext, kind: 'read' | 'submit' | 'status', match: RegExpMatchArray): Promise<void> {
-  if (privateRequestRefused(ctx)) return;
-  const caller = callerOf(ctx), { owner } = caller, current = caller.whileWaiting(() => new HandoffPolicyError('handoff_policy_authorization_changed', 403));
-  const result = await dispatchHandoffPolicyRoute(remoteHandoffPolicy, {
-    kind, ...(kind === 'read' && { projectId: decodeURIComponent(match[1]) }),
-    ...(kind === 'status' && { intent: { epoch: match[1], id: match[2] } }),
-    readBody: limit => readCappedBody(ctx.req, limit),
-  }, () => ({ owner, current }));
-  try {
-    current();
-    if (Buffer.byteLength(JSON.stringify(result.body)) > 128 * 1024) throw new HandoffPolicyError('handoff_policy_response_too_large', 413);
-    sendJson(ctx.res, result.status, result.body);
-  } catch (error) {
-    // telemetry-exempt: retired original authority withholds private results.
-    if (!ctx.res.destroyed && !ctx.res.writableEnded) sendJson(ctx.res, error instanceof HandoffPolicyError ? error.status : 400, { error: error instanceof HandoffPolicyError ? error.code : 'invalid_handoff_policy' });
-  }
-}
-
-async function handleStartupStatusRoute(ctx: AnnexRouteContext): Promise<void> {
-  ctx.res.setHeader('Cache-Control', 'no-store');
-  ctx.req.resume();
-  if (ctx.requireMtls()) return;
-  const current = callerOf(ctx).waiting;
-  const encoded = JSON.stringify(readStartupStatus());
-  if (!current()) { sendJson(ctx.res, 403, { error: 'startup_status_unauthorized' }); return; }
-  ctx.res.writeHead(200, { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(encoded) });
-  ctx.res.end(encoded);
-}
-
-const agentConfigRoutes = createAgentConfigRoutes(parityRoutes, {
-  findProject: findProjectById,
-  findAgentProject: async (projectId, agentId) => projectId === DISPATCHER_PROJECT_ID ? activeDispatcher(agentId)?.project : findProjectById(projectId),
-  agentChanged(project, agentId) {
-    if (project.id !== DISPATCHER_PROJECT_ID) broadcastToAllWindows(IPC.WINDOW.REQUEST_DURABLE_RELOAD, project.id);
-    broadcastAgentChange(project.id, agentId);
-  },
-});
-
-/** Makes a host when it is first asked for. */
-function onFirstUse<T>(make: () => T): () => T {
-  let made: T | undefined;
-  return () => (made ??= make());
-}
-
-/** A read that takes no query. */
-const NO_QUERY: StrictQuery = { required: [] };
-
-const annexAgentParity = createDefaultAnnexAgentParityHost(() => broadcastSnapshotRefresh());
-const agentParityReadRoute = parityRoutes.hostReads(() => annexAgentParity, { name: 'agent parity read' });
-const agentParityWriteRoute = parityRoutes.hostWrites(() => annexAgentParity, { name: 'agent parity write', maxBytes: 256 * 1024 });
-
-const getAnnexProjectParity = onFirstUse(() => createDefaultAnnexProjectParityHost(() => broadcastSnapshotRefresh()));
-const projectParityReadRoute = parityRoutes.hostReads(getAnnexProjectParity, { name: 'project parity read', asCaller: true });
-const projectParityWriteRoute = parityRoutes.hostWrites(getAnnexProjectParity, { name: 'project parity write', maxBytes: PROJECT_PARITY_WRITE_MAX_BYTES, afterCommit: 'authorization_revoked_after_commit' });
-
-/**
- * Paired-controller credential-free agent parity reads (#4013): pinned mTLS,
- * `controlsThisMachine`, `withSettingsSurface`, strict empty query, live
- * authorization checks, home/env/token redaction and UTF-8 response caps.
- */
-const agentReadsParityRoute = parityRoutes.hostReads(onFirstUse(() => createDefaultAnnexAgentReadsParityHost()), { name: 'agent reads parity', asCaller: true, noQuery: true });
-
-const APP_PARITY_READ = { name: 'app parity read' };
-const APP_PARITY_WRITE = { name: 'app parity write', maxBytes: 128 * 1024, afterCommit: 'authorization_revoked_after_commit' };
-const getAnnexAppParity = onFirstUse(() => createDefaultAnnexAppParityHost({
-  broadcastSnapshotRefresh: () => broadcastSnapshotRefresh(),
-  broadcastThemeChanged: () => broadcastThemeChanged(),
-}));
-const appParityReadRoute = parityRoutes.hostReads(getAnnexAppParity, APP_PARITY_READ);
-const appParityWriteRoute = parityRoutes.hostWrites(getAnnexAppParity, APP_PARITY_WRITE);
-const getAnnexSettingsParity = onFirstUse(() => createDefaultAnnexSettingsParityHost());
-const annexSettingsReadRoute = parityRoutes.hostReads(getAnnexSettingsParity, APP_PARITY_READ);
-const annexSettingsWriteRoute = parityRoutes.hostWrites(getAnnexSettingsParity, APP_PARITY_WRITE);
-
-const CONNECTIONS_BODY = { maxBytes: CONNECTIONS_PARITY_LIMITS.maxBodyBytes, tooLarge: 'body_too_large', body: 'required' } as const;
-const getAnnexConnectionsParity = onFirstUse(() => createDefaultAnnexConnectionsParityHost());
-const connectionsParityReadRoute = parityRoutes.hostReads(getAnnexConnectionsParity, { name: 'connections parity read' });
-const connectionsParityPreviewRoute = parityRoutes.hostWrites(getAnnexConnectionsParity, { ...CONNECTIONS_BODY, name: 'connections parity preview', asCaller: false });
-const connectionsParityWriteRoute = parityRoutes.hostWrites(getAnnexConnectionsParity, { ...CONNECTIONS_BODY, name: 'connections parity write' });
-
-function decodeSafeDispatcherId(raw: string): string | null {
-  try {
-    const decoded = decodeURIComponent(raw);
-    return isSafeRemoteDispatcherId(decoded) ? decoded : null;
-  } catch {
-    return null;
-  }
-}
-
-const getAnnexDispatcherParity = onFirstUse(() => createDefaultAnnexDispatcherParityHost());
-const dispatcherParityReadRoute = parityRoutes.hostReads(getAnnexDispatcherParity, { name: 'dispatcher parity read' });
-const dispatcherParityWriteRoute = parityRoutes.hostWrites(getAnnexDispatcherParity, { name: 'dispatcher parity write', maxBytes: DISPATCHER_PARITY_LIMITS.maxSmallBodyBytes, tooLarge: 'body_too_large' });
-
-const handleDispatcherAgentCardGetRoute = dispatcherParityReadRoute(async (host, authorized, match, query) => {
-  const agentId = decodeSafeDispatcherId(match[1]);
-  if (!agentId) return { status: 400, body: { error: 'invalid_id' } };
-  if (query.size > 0) return { status: 400, body: { error: 'invalid_query' } };
-  return host.readAgentCardForRemote(agentId, authorized);
-}, 'dispatcher_agent_card_read_failed');
-
-const handleDispatcherAgentCardSaveRoute = dispatcherParityWriteRoute(async (host, body, authorized, match) => {
-  const agentId = decodeSafeDispatcherId(match[1]);
-  if (!agentId) return { status: 400, body: { error: 'invalid_id' } };
-  return host.saveAgentCardForRemote(agentId, body, authorized);
-}, 'dispatcher_agent_card_save_failed', DISPATCHER_PARITY_LIMITS.maxCardBodyBytes);
-
-const getAnnexTelemetryParity = onFirstUse(() => createDefaultAnnexTelemetryParityHost(() => broadcastSnapshotRefresh()));
-const telemetryParityReadRoute = parityRoutes.hostReads(getAnnexTelemetryParity, { name: 'telemetry parity read', asCaller: true });
-const telemetryParityWriteRoute = parityRoutes.hostWrites(getAnnexTelemetryParity, { name: 'telemetry parity write', maxBytes: TELEMETRY_PARITY_WRITE_MAX_BYTES, afterCommit: 'authorization_revoked_after_commit' });
-
-let annexGroupParityHost: ReturnType<typeof import('./annex-group-parity').createDefaultAnnexGroupParityHost> | null = null;
-async function getAnnexGroupParity() {
-  if (!annexGroupParityHost) {
-    const mod = await import('./annex-group-parity');
-    annexGroupParityHost = mod.createDefaultAnnexGroupParityHost();
-  }
-  return annexGroupParityHost;
-}
-
-const groupParityReadRoute = parityRoutes.hostReads(getAnnexGroupParity, { name: 'group parity read' });
-const groupParityPreviewRoute = parityRoutes.hostWrites(getAnnexGroupParity, { name: 'group parity preview', asCaller: false, maxBytes: GROUP_PARITY_MEMBERSHIP_BODY_MAX_BYTES, body: 'undefined-when-empty' });
-const groupParityWriteRoute = parityRoutes.hostWrites(getAnnexGroupParity, { name: 'group parity write', maxBytes: 128 * 1024, body: 'undefined-when-empty', afterCommit: 'group_write_outcome_unknown' });
-
-const handleGroupProjectOwnGrantRoute = groupParityWriteRoute(
-  async (host, body, authorized, match) => (await host).setOwnGrant(match[1], body, { label: 'user' }, authorized),
-  'group_own_grant_failed',
-);
-
-async function handleGroupProjectGetRoute(ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> {
-  const gpId = decodeURIComponent(match[1]);
-  const project = await routeGroupProject(ctx, gpId);
-  if (!project) return;
-  let members: Array<{ agentId: string; agentName: string; status: string }> = [];
-  try {
-    const allBindings = bindingManager.getAllBindings();
-    members = allBindings
-      .filter(b => b.targetKind === 'group-project' && b.targetId === gpId)
-      .map(b => ({
-        agentId: b.agentId,
-        agentName: b.agentName || b.agentId,
-        status: isAgentRunning(b.agentId) ? 'connected' : 'sleeping',
-      }));
-  } catch { /* ignore */ }
-  sendJson(ctx.res, 200, { ...project, members });
-}
-
-async function handleGroupProjectDigestRoute(ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> {
-  const authorized = readCallerOf(ctx).waiting;
-  const gpId = decodeURIComponent(match[1]);
-  if (!await routeGroupProject(ctx, gpId)) return;
-  const query = queryOf(ctx);
-  let since: DigestSince | undefined;
-  try {
-    since = decodeDigestSince(query.get('since'), query.get(SINCE_CHANNELS_PARAM));
-  } catch (err) {
-    logFailure('core:annex-server', 'Rejected bulletin digest request with invalid since', err, { gpId });
-    sendJson(ctx.res, 400, { error: 'invalid_since' });
-    return;
-  }
-  const digest = await groupProjectHost.readDigest(gpId, since);
-  if (!authorized()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
-  sendJson(ctx.res, 200, digest, ctx.req);
-}
-
-/** Messages of one topic, or of all of them when the route names none. */
-async function handleGroupProjectMessagesRoute(ctx: AnnexRouteContext, match: RegExpMatchArray, allTopics: boolean): Promise<void> {
-  const authorized = readCallerOf(ctx).waiting;
-  const gpId = decodeURIComponent(match[1]);
-  const topic = allTopics ? undefined : decodeURIComponent(match[2]);
-  if (!await routeGroupProject(ctx, gpId)) return;
-  const query = queryOf(ctx);
-  const since = query.get('since') || undefined;
-  const limit = query.get('limit') ? parseInt(query.get('limit')!, 10) : undefined;
-  const messages = topic === undefined
-    ? await groupProjectHost.readAll(gpId, since, limit) : await groupProjectHost.readTopic(gpId, topic, since, limit);
-  if (!authorized()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
-  sendJson(ctx.res, 200, messages, ctx.req);
-}
-
-async function handleGroupProjectPostMessageRoute(ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> {
-  if (ctx.requireMtls()) return;
-  const gpId = decodeURIComponent(match[1]);
-  if (!await routeGroupProject(ctx, gpId)) return;
-  readJsonBody(ctx, async (body) => {
-    const sender = body.sender as string;
-    const topic = body.topic as string;
-    const msgBody = body.body as string;
-    if (!sender || !topic || !msgBody) { sendJson(ctx.res, 400, { error: 'sender, topic, and body are required' }); return; }
-    if (topic === 'system') { sendJson(ctx.res, 400, { error: 'system topic is reserved' }); return; }
-    await answerFailure(ctx, 'post_failed', async () => {
-      // A phone or controller posts for the person (#3363's author).
-      const message = await groupProjectHost.post(gpId, sender, topic, msgBody, { author: { label: 'user' } });
-      if (!message.pending) annexEventBus.emitBulletinMessage(gpId, message);
-      sendJson(ctx.res, 201, message);
-    }, 400);
-  });
-}
-
-/** A desktop in this machine's Annex Network: not a phone, and not a session-only pairing (#3360). */
-function isDesktopNetworkMember(fingerprint: string | undefined): boolean {
-  if (!fingerprint || mobileSessionPeers.has(fingerprint) || !annexSettings.networkEnabled()) return false;
-  const peer = annexPeers.getPeer(fingerprint);
-  return peer?.role === 'member' && peer.kind === 'desktop';
-}
-
-/** Saved settings read without loading their store. The answer is checked against its files again as it leaves. */
-function savedSettingsRoute(name: string, read: (current: () => void, query: URLSearchParams) => { data: unknown; assertRecoveryCurrent(): void } | 'invalid') {
-  return Object.assign(async (ctx: AnnexRouteContext): Promise<void> => {
-    if (privateRequestRefused(ctx)) return;
-    const current = combinePrivateReadAssertions(ctx.assertRecoveryCurrent, callerOf(ctx).whileWaiting(() => new Error(`${name}_authorization_revoked`)));
-    ctx.assertRecoveryCurrent = current;
-    try {
-      current(); const answer = read(current, new URL(ctx.url, 'https://localhost').searchParams);
-      if (answer === 'invalid') { sendPrivateJson(ctx.res, 400, { error: `${name}_invalid` }, current); return; }
-      ctx.assertRecoveryCurrent = combinePrivateReadAssertions(current, answer.assertRecoveryCurrent);
-      sendPrivateJson(ctx.res, 200, answer.data, ctx.assertRecoveryCurrent);
-    } catch {
-      // telemetry-exempt: no saved preference, file path or native error enters refusal/replay diagnostics.
-      sendPrivateJson(ctx.res, 403, { error: `${name}_unavailable` }, current);
-    }
-  }, { privateRead: true as const });
-}
-const managedLibraryRead = createAnnexManagedLibraryRead();
-const handleNotificationSettingsRoute = savedSettingsRoute('notification_settings', createAnnexNotificationSettingsRead());
-const handleAgentAppDefaultsRoute = savedSettingsRoute('agent_app_defaults', createAnnexAgentAppDefaultsRead());
-const handleOtherAppPreferencesRoute = savedSettingsRoute('other_app_preferences', createAnnexOtherAppPreferencesRead());
-const handleManagedLibraryRoute = savedSettingsRoute('managed_library', (current, params) => {
-  if ([...params.keys()].some(k => !['kind', 'offset', 'selection'].includes(k) || params.getAll(k).length !== 1)
-    || params.has('offset') && !/^(0|[1-9][0-9]{0,3})$/.test(params.get('offset')!)) return 'invalid';
-  return managedLibraryRead({ kind: params.get('kind'), ...(params.has('offset') && { offset: Number(params.get('offset')) }), ...(params.has('selection') && { selection: params.get('selection') }) }, current);
-});
-
-/** A computer in the network reads from an agent here. Kept out of mutation replay. */
-type NetworkRead = { result: unknown; assertCurrent(): void } | { status: number; error: string; message: string };
-type NetworkReader = (machine: string, params: URLSearchParams, current: () => void, operationCurrent: () => void) => Promise<NetworkRead> | null;
-/** `outlivesRequest`: what the read leaves behind may be used after this request has ended. */
-function networkReadHandler(run: NetworkReader, outlivesRequest = false) {
-  return async (ctx: AnnexRouteContext): Promise<void> => {
-    if (privateRequestRefused(ctx)) return;
-    const machine = agentCallPeer(ctx);
-    if (!machine) { sendJson(ctx.res, 403, { error: 'not_a_computer' }); return; }
-    const publication = agentCalls.captureControllerPublication(machine);
-    const caller = callerOf(ctx, () => publication.current() && (outlivesRequest || ctx.reauthorize().ok) && agentCallPeer(ctx) === machine);
-    const retired = () => new Error('network_read_retired');
-    const current = combinePrivateReadAssertions(ctx.assertRecoveryCurrent, caller.whileWaiting(retired));
-    ctx.assertRecoveryCurrent = current;
-    try {
-      const reading = run(machine, new URL(ctx.url, 'https://localhost').searchParams, current, caller.whileTrusted(retired));
-      if (!reading) { sendJson(ctx.res, 400, { error: 'invalid_read' }); return; }
-      const read = await reading;
-      ctx.assertRecoveryCurrent = () => { current(); if ('result' in read) read.assertCurrent(); };
-      ctx.assertRecoveryCurrent();
-      const body = 'result' in read ? { result: read.result } : { error: read.error, message: read.message };
-      if (Buffer.byteLength(JSON.stringify(body)) > agentCalls.AGENT_CALL_MAX_BYTES) { sendJson(ctx.res, 503, { error: 'read_too_large' }); return; }
-      sendPrivateJson(ctx.res, 'result' in read ? 200 : read.status, body, ctx.assertRecoveryCurrent);
-    } catch {
-      // telemetry-exempt: retirement emits no private result or native error.
-      sendJson(ctx.res, 403, { error: 'authorization_revoked' });
-    }
-  };
-}
-const networkReadRoute = (run: NetworkReader) => Object.assign(networkReadHandler(run), { privateRead: true as const });
-const exactly = (params: URLSearchParams, fields: string[]): boolean => params.size === fields.length && fields.every(key => params.getAll(key).length === 1);
-/** A catalog on this computer, read for one of the controller's agents. */
-const catalogReader = (receive: 'receiveProjectCatalog' | 'receiveActionsCatalog'): NetworkReader => (machine, params, current, operationCurrent) => {
-  const followUp = params.has('operationId') || params.has('requestId');
-  if (!exactly(params, ['callerId', 'sender', 'receiver', ...(followUp ? ['operationId', 'requestId'] : [])])) return null;
-  current();
-  return agentCalls[receive](machine, { callerId: params.get('callerId'), epoch: { sender: params.get('sender'), receiver: params.get('receiver') },
-    ...(followUp && { followUp: { operationId: params.get('operationId'), requestId: params.get('requestId') } }) }, current, operationCurrent);
-};
-/** What this agent may do on the controller's behalf. */
-const handleAgentActionsCatalogRoute = networkReadRoute(catalogReader('receiveActionsCatalog'));
-/** Foreign MCP catalog reads use GET so cancellation cannot create a mutation replay receipt. */
-const handleAgentProjectCatalogRoute = networkReadHandler(catalogReader('receiveProjectCatalog'), true);
-/** A controller's read-only tool on this computer's Dispatcher (#4011). */
-const handleDispatcherReadRoute = networkReadRoute((machine, params, current, operationCurrent) => {
-  if (!exactly(params, ['callerId', 'targetId', 'tool', 'args', 'sender', 'receiver'])) return null;
-  const raw = params.get('args')!;
-  let args: unknown;
-  // telemetry-exempt: malformed arguments are refused without echoing them.
-  try { args = Buffer.byteLength(raw, 'utf8') <= agentCalls.DISPATCHER_READ_ARGS_MAX_BYTES ? JSON.parse(raw) : undefined; } catch { return null; }
-  if (args === undefined) return null;
-  current();
-  return agentCalls.receiveDispatcherRead(machine, { callerId: params.get('callerId'), targetId: params.get('targetId'), tool: params.get('tool'), args,
-    epoch: { sender: params.get('sender'), receiver: params.get('receiver') } }, current, operationCurrent);
-});
-
-/** Human role changes on this desktop only. Network desktops retain their existing gate;
- * a directly paired phone uses its original human pairing, never an agent or peer-selected host.
- */
-async function handleGroupProjectRolesRoute(ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> {
-  if (privateRequestRefused(ctx)) return;
-  const peer = findPairedPeer(ctx.principal.fingerprint);
-  const phone = peer?.kind === 'phone' && ctx.principal.via === 'direct';
-  const caller = callerOf(ctx, () => ctx.reauthorize().ok && reverseRequestLive(ctx.req) && (phone || isDesktopNetworkMember(principal.fingerprint)));
-  const { principal, owner } = caller, current = caller.whileTrusted(() => new HumanGroupRolesError('group_roles_authorization_revoked'));
-  ctx.assertRecoveryCurrent = current;
-  const id = decodeURIComponent(match[1]);
-  try {
-    current(); let data: unknown;
-    if (ctx.method === 'GET') data = match[2] ? humanGroupRoles.outcome(owner, id, decodeURIComponent(match[2]), current) : await humanGroupRoles.read(owner, id, current);
-    else {
-      let raw: unknown;
-      try { raw = JSON.parse((await readCappedBody(ctx.req, HUMAN_GROUP_ROLES_LIMITS.bodyBytes)).toString('utf8')); }
-      catch (error) { current(); sendJson(ctx.res, isBodyTooLarge(error) ? 413 : 400, { error: 'group_roles_invalid' }); return; }
-      current();
-      if (!isHumanGroupRoleChange(raw) || raw.groupProjectId !== id) throw new HumanGroupRolesError('group_roles_invalid');
-      data = await withSettingsSurface(controllerSurface(peer!), principal.fingerprint, () => humanGroupRoles.submit(owner, raw, current, ctx.trackOperation));
-    }
-    current();
-    sendPrivateJson(ctx.res, ctx.method === 'POST' ? 202 : 200, data, current);
-  } catch (error) {
-    let code = error instanceof HumanGroupRolesError ? error.code : 'group_roles_unavailable';
-    try { current(); } catch { code = 'group_roles_authorization_revoked'; }
-    sendJson(ctx.res, code === 'group_roles_authorization_revoked' ? 403 : code === 'group_roles_invalid' ? 400
-      : code === 'group_roles_outcome_unknown' || code === 'group_roles_target_unavailable' ? 404 : code === 'group_roles_busy' ? 429 : 409, { error: code });
-  }
-}
-
-/** Restart release uses the accepted device's pin and pairing, not a live request or socket. */
-function captureRestartSender(principal: AnnexPrincipal): () => void {
-  const original = { ...principal };
-  const pairing = humanPairings.capture(original.fingerprint);
-  return () => {
-    if (!pairing.key || !pairing.current() || !stillAuthorized(original, authorizerDeps)) throw new MobileControlError('authorization_revoked', 403);
-  };
-}
-
-async function handleGroupProjectInjectRoute(ctx: AnnexRouteContext): Promise<void> {
-  if (ctx.requireMtls()) return;
-  const stillAllowed = captureRestartSender(ctx.principal);
-  readJsonBody(ctx, async (body) => {
-    const agentId = body.agentId as string;
-    const message = body.message as string;
-    if (!agentId || !message) { sendJson(ctx.res, 400, { error: 'agentId and message are required' }); return; }
-    const reg = agentRegistry.get(agentId);
-    if (!reg) { sendJson(ctx.res, 404, { error: 'agent_not_found' }); return; }
-    await answerFailure(ctx, 'inject_failed', async () => {
-      const runtime = getAgentRuntime(agentId);
-      if (runtime?.kind === 'pty') {
-        const timing = getProvider(reg.orchestrator)?.getPasteSubmitTiming() ?? { initialDelayMs: 350, retryDelayMs: 300, finalCheckDelayMs: 250, chunkSize: 512, chunkDelayMs: 30 };
-        try { await injectPtyText(agentId, message, timing); }
-        catch (err) {
-          // telemetry-exempt: an expected refusal, answered with its reason; anything else goes to answerFailure
-          if (!isAgentWaitingError(err)) throw err;
-          sendJson(ctx.res, 409, { error: err.code, message: err.message });
-          return;
-        }
-      } else if (runtime) {
-        await deliverWithRuntime(runtime, message, {
-          asleep: 'refuse', busy: 'send', options: { source: 'annex', stillAllowed },
-        }, () => new Error(`Chat session for ${agentId} is not running`));
-      }
-      sendJson(ctx.res, 200, { ok: true });
-    });
-  });
-}
-
-/** Deletes one message, or the whole topic when the route names no message. */
-async function handleGroupProjectDeleteRoute(ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> {
-  if (ctx.requireMtls()) return;
-  const [gpId, topic, msgId] = match.slice(1).map((part) => decodeURIComponent(part));
-  const by = { author: { label: 'user' } } as const;
-  await answerFailure(ctx, 'delete_failed', async () => sendJson(ctx.res, 200, {
-    deleted: msgId === undefined ? await groupProjectHost.deleteTopic(gpId, topic, by) : await groupProjectHost.deleteMessage(gpId, topic, msgId, by),
-  }));
 }
 
 /** What a snapshot left out for size: one project's canvases, or the app's. Sent one at a time, so each stays small. */
@@ -1511,82 +876,6 @@ async function handleMobileAgentStateRoute(ctx: AnnexRouteContext): Promise<void
     appLog('core:annex', 'warn', 'Mobile agent state read failed', { meta: boundedErrorMeta(err) });
     sendJson(ctx.res, 500, { error: 'agent_state_failed' });
   }
-}
-
-const desktopDetailsAuthorized = (ctx: AnnexRouteContext) => {
-  const peer = annexPeers.getPeer(ctx.principal.fingerprint);
-  return !isRefusal(ctx.reauthorize()) && !!peer && peer.kind === 'desktop'
-    && !peer.networkPending && !mobileSessionPeers.has(ctx.principal.fingerprint);
-};
-
-/** Only ordinary expanded Details has phone admission; sibling desktop reads keep their gate. */
-const phoneExpandedDetailsAuthorized = (ctx: AnnexRouteContext) => {
-  const peer = findPairedPeer(ctx.principal.fingerprint);
-  return ctx.principal.via === 'direct' && !isRefusal(ctx.reauthorize()) && !!peer && controllerSurface(peer) === 'mobile' && !peer.networkPending;
-};
-
-/** Paired-controller display metadata; phones may read expanded Details only. */
-async function handleAgentSettingsDetailsRoute(ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> {
-  if (ctx.requireMtls()) return;
-  // Same paired-controller read authority as existing agent settings; recheck after disk reads.
-  const peer = findPairedPeer(ctx.principal.fingerprint);
-  const phone = !!peer && controllerSurface(peer) === 'mobile';
-  const caller = callerOf(ctx);
-  const authorized = () => phone ? match[2] === 'details' && caller.waiting() && phoneExpandedDetailsAuthorized(ctx) : desktopDetailsAuthorized(ctx);
-  if (!authorized()) { sendJson(ctx.res, 403, { error: 'desktop_controller_required' }); return; }
-  let agentId: string;
-  try { agentId = decodeURIComponent(match[1]); }
-  catch { sendJson(ctx.res, 400, { error: 'invalid_agent_id' }); return; }
-  if (!agentId || agentId.length > 240) { sendJson(ctx.res, 400, { error: 'invalid_agent_id' }); return; }
-  const params = new URL(ctx.url, 'http://localhost').searchParams;
-  // The selected board takes exactly card, source, member and selection; member is never accepted for any other source.
-  const boardQuery = params.get('source') === 'selected-canvas-board';
-  const detailsQuery = !params.size ? undefined : boardQuery ? { card: params.get('card'), source: params.get('source'), ...(params.has('member') && { member: params.get('member') }), ...(params.has('selection') && { selection: params.get('selection') }) }
-    : { card: params.get('card'), source: params.get('source'), ...(params.has('offset') && { offset: Number(params.get('offset')) }), ...(params.has('projectOffset') && { projectOffset: Number(params.get('projectOffset')) }), ...(params.has('selection') && { selection: params.get('selection') }) };
-  if (match[2] === 'details' && detailsQuery !== undefined && ([...params.keys()].some((key) => !(boardQuery ? ['card', 'source', 'member', 'selection'] : ['card', 'source', 'offset', 'projectOffset', 'selection']).includes(key))
-    || [...params.keys()].some((key) => params.getAll(key).length !== 1) || ['offset', 'projectOffset'].some((key) => params.has(key) && !/^(0|[1-9]\d{0,3})$/.test(params.get(key)!)) || !isRemoteDetailsQuery(detailsQuery))) {
-    sendJson(ctx.res, 400, { error: 'invalid_details_query' }); return;
-  }
-  const changesQuery = { scope: params.get('scope'), ...(params.has('offset') && { offset: Number(params.get('offset')) }), ...(params.has('fileKey') && { fileKey: params.get('fileKey') }) };
-  if (match[2] === 'changes' && ([...params.keys()].some((key) => !['scope', 'offset', 'fileKey'].includes(key))
-    || [...params.keys()].some((key) => params.getAll(key).length !== 1) || params.has('offset') && !/^(0|[1-9]\d{0,4})$/.test(params.get('offset')!) || !isRemoteChangesQuery(changesQuery))) {
-    sendJson(ctx.res, 400, { error: 'invalid_changes_query' }); return;
-  }
-  const result = match[2] === 'changes' && isRemoteChangesQuery(changesQuery) ? await readRemoteAgentChanges(agentId, changesQuery, authorized) : match[2] === 'details'
-    ? await readRemoteAgentDetails(agentId, authorized, detailsQuery && isRemoteDetailsQuery(detailsQuery) ? detailsQuery : undefined)
-    : await readRemoteAgentSettings(agentId, authorized);
-  if (!authorized()) { sendJson(ctx.res, 403, { error: 'settings_read_refused' }); return; }
-  ctx.res.setHeader('Cache-Control', 'no-store');
-  if (result.status === 429) ctx.res.setHeader('Retry-After', '1');
-  sendJson(ctx.res, result.status, result.body);
-}
-
-/** Selected role metadata only: the exact ordinary Details desktop gate, not controller-history authority. */
-async function handleSelectedDispatcherDetailsRoute(ctx: AnnexRouteContext): Promise<void> {
-  if (privateRequestRefused(ctx)) return;
-  const authorized = () => desktopDetailsAuthorized(ctx);
-  if (!authorized()) { sendJson(ctx.res, 403, { error: 'desktop_controller_required' }); return; }
-  // Selection belongs to this pinned host. No caller id, address, role or path is accepted; only a Connections
-  // source page or Actions relationship page of the host-selected role, parsed as strictly as ordinary Details pages.
-  const params = new URL(ctx.url, 'http://localhost').searchParams;
-  const actions = params.get('card') === 'actions', allowedKeys = actions ? ['card', 'source', 'offset', 'selection'] : ['card', 'source', 'offset', 'projectOffset'];
-  const query = !params.size ? undefined : actions
-    ? { card: params.get('card'), source: params.get('source'), ...(params.has('offset') && { offset: Number(params.get('offset')) }), ...(params.has('selection') && { selection: params.get('selection') }) }
-    : { card: params.get('card'), source: params.get('source'), ...(params.has('offset') && { offset: Number(params.get('offset')) }), ...(params.has('projectOffset') && { projectOffset: Number(params.get('projectOffset')) }) };
-  const valid = query === undefined || ![...params.keys()].some((key) => !allowedKeys.includes(key) || params.getAll(key).length !== 1)
-    && !['offset', 'projectOffset'].some((key) => params.has(key) && !/^(0|[1-9]\d{0,3})$/.test(params.get(key)!))
-    && (actions ? isSelectedDispatcherActionsQuery(query) : isSelectedDispatcherConnectionsQuery(query));
-  if (!valid) { sendJson(ctx.res, 400, { error: 'invalid_dispatcher_details_query' }); return; }
-  const result = await readSelectedDispatcherDetails(authorized, query && (isSelectedDispatcherActionsQuery(query) || isSelectedDispatcherConnectionsQuery(query)) ? query : undefined);
-  if (!authorized()) { sendJson(ctx.res, 403, { error: 'details_read_refused' }); return; }
-  if (result.status === 200) {
-    let current = false;
-    try { current = result.receipt?.current() === true; }
-    catch { /* telemetry-exempt: a final admission failure withholds all private evidence. */ }
-    if (!current) { sendJson(ctx.res, 409, { error: 'dispatcher_role_changed' }); return; }
-  }
-  if (result.status === 429) ctx.res.setHeader('Retry-After', '1');
-  sendJson(ctx.res, result.status, result.body);
 }
 
 /** A separate read surface: controller history never enters phone routes or event replay. */
@@ -3655,38 +2944,3 @@ export const _testing = {
   agentLastActivity,
   noteAgentActivity,
 };
-
-async function handleGroupProjectShoulderTapRoute(ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> {
-  if (ctx.requireMtls()) return;
-  const gpId = decodeURIComponent(match[1]);
-  const project = await routeGroupProject(ctx, gpId);
-  if (!project) return;
-  readJsonBody(ctx, async (body) => {
-    const sender = (body.sender as string) || 'remote';
-    const targetAgentId = (body.targetAgentId as string) || null;
-    const message = body.message as string;
-    if (!message) { sendJson(ctx.res, 400, { error: 'message is required' }); return; }
-    await answerFailure(ctx, 'shoulder_tap_failed', async () => {
-      // Deprecated route retained for older phones and supported plugin APIs.
-      // Direct messages are durable inbox posts; announcements live in general.
-      // Same person author as bulletin posts; OTHER_DESKTOP also rejects agent-driven plugin calls.
-      const posted = await postLegacyGroupMessage(groupProjectHost, project, sender, targetAgentId, message, { label: 'user' });
-      if (!posted) { sendJson(ctx.res, 404, { error: 'group_project_member_not_found' }); return; }
-      if (!posted.pending) annexEventBus.emitBulletinMessage(gpId, posted);
-      sendJson(ctx.res, 200, { taskId: posted.id, delivered: [], failed: [], message: posted, deprecated: true });
-    });
-  });
-}
-
-async function handleGroupProjectPollingRoute(ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> {
-  if (ctx.requireMtls()) return;
-  const gpId = decodeURIComponent(match[1]);
-  readJsonBody(ctx, async (body) => {
-    if (typeof body.enabled !== 'boolean') { sendJson(ctx.res, 400, { error: 'enabled (boolean) is required' }); return; }
-    await answerFailure(ctx, 'set_polling_failed', async () => {
-      // Deprecated compatibility route: no caller can restart a polling loop.
-      if (!await groupProjectHost.get(gpId)) { sendJson(ctx.res, 404, { error: 'group_project_not_found' }); return; }
-      sendJson(ctx.res, 200, { pollingEnabled: false, mode: 'notices', members: await groupProjectHost.resolveMembers(gpId), deprecated: true });
-    });
-  });
-}

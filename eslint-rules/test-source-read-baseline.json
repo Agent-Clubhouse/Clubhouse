@@ -65,7 +65,7 @@
     "src/main/services/group-project-person-author-boundary.test.ts": {
       "reason": "Existing static source-contract assertions; bounded exception tracked in #4530/#4524.",
       "targets": {
-        "src/main/services/annex-server.ts": 1
+        "src/main/services/annex-group-project-routes.ts": 1
       }
     },
     "src/main/services/managed-agents/group-projects-text.test.ts": {
