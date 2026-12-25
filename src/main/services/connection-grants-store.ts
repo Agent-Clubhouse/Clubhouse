@@ -363,11 +363,12 @@ export async function setConnectionDirections(
 export async function rollBackConnectionDirections(written: readonly ConnectionDirection[]): Promise<void> {
   if (written.length === 0) return;
   if (!connectionGrantsWritable()) throw new Error('This connection file was saved by a newer Clubhouse, so this one won’t change it.');
+  const targets = new Set(written.map(normalizeConnectionDirection).filter((d): d is ConnectionDirection => d !== null).map((d) => JSON.stringify(d)));
   await update((file) => ({
     ...file,
     directions: (Array.isArray(file.directions) ? file.directions : []).filter((raw) => {
       const current = normalizeConnectionDirection(raw);
-      return !current || !written.some((d) => JSON.stringify(d) === JSON.stringify(current));
+      return !current || !targets.has(JSON.stringify(current));
     }),
   }));
   tellListeners(written);
