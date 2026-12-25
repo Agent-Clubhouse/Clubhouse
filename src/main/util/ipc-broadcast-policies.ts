@@ -2,10 +2,12 @@ import { IPC } from '../../shared/ipc-channels';
 import { setChannelPolicy } from './ipc-broadcast';
 
 /**
- * Frame interval (~60 fps). PTY data chunks are concatenated within this
- * window so the renderer receives at most one IPC message per agent per frame.
+ * Frame interval (~60 fps). PTY data chunks and live chat events are batched
+ * within this window so the renderer receives at most one IPC message per agent
+ * per frame.
  */
 const PTY_DATA_INTERVAL_MS = 16;
+const CHAT_EVENT_INTERVAL_MS = 16;
 
 /**
  * Hook events are semantically distinct and cannot be merged into one, but
@@ -30,6 +32,20 @@ export function registerDefaultBroadcastPolicies(): void {
       (existing[1] as string) + (incoming[1] as string), // concatenate data
       incoming[2], // seq at the end of the merged chunk (latest wins)
     ],
+  });
+
+  // Chat events: batch per agent into an array within a single animation frame (~60 fps)
+  // Call shape: broadcastToAllWindows(IPC.CHAT.EVENT, event)
+  // Flush shape: sendToAllWindows(IPC.CHAT.EVENT, event | event[])
+  setChannelPolicy(IPC.CHAT.EVENT, {
+    intervalMs: CHAT_EVENT_INTERVAL_MS,
+    merge: true,
+    keyFn: (event) => String((event as { agentId?: string } | undefined)?.agentId ?? ''),
+    mergeFn: (existing, incoming) => {
+      const batch = Array.isArray(existing[0]) ? existing[0] : [existing[0]];
+      batch.push(incoming[0]);
+      return [batch];
+    },
   });
 
   // Hook events: batch per agent into an array and flush as a single IPC message

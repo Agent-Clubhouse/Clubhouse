@@ -27,6 +27,8 @@ import {
   type StatusZEntry,
 } from './session-config-git';
 import { assertAgentMutationAuthority, ownsAgentBranch, execGitFileAsync } from './agent-git';
+import { withoutClubhouseOwnedChanges } from './clubhouse-owned-files';
+import { findHiddenGitEdits, type HiddenGitEdit } from './git-hidden-edits';
 
 /**
  * Takes credentials out of git or hook output before it reaches a dialog, a
@@ -406,6 +408,42 @@ async function assertPushedBranchSessionConfig(wt: string, branch: string): Prom
   }
 }
 
+function quoteCommandPath(relPath: string): string {
+  if (/^[\w./-]+$/.test(relPath)) return relPath;
+  return /["$`\\!]/.test(relPath) ? `'${relPath.replace(/'/g, "'\\''")}'` : `"${relPath}"`;
+}
+
+/**
+ * Refuses when tracked files marked `--skip-worktree` or `--assume-unchanged`
+ * have local edits on disk that Git skips during `git add -A`, so committing
+ * and deleting the worktree would silently destroy them.
+ * Session config files are skipped here because `planWorktreeSessionConfigSave`
+ * inspects them first with its own Clubhouse-entry rules.
+ */
+export async function assertNoHiddenGitEdits(wt: string): Promise<void> {
+  const raw = (await findHiddenGitEdits(wt)).filter((edit) => !isSessionConfigPath(edit.path));
+  if (raw.length === 0) return;
+  const kept = (await withoutClubhouseOwnedChanges(wt, raw))
+    .filter((entry): entry is HiddenGitEdit => entry.hiddenByGit !== undefined);
+  if (kept.length === 0) return;
+  if (kept.length === 1) {
+    const [edit] = kept;
+    const quoted = quoteCommandPath(edit.path);
+    const flags = edit.marks.join(', ');
+    const cmds = edit.marks.map((mark) => `\`git update-index --no-${mark} -- ${quoted}\``).join(' and ');
+    throw new Error(
+      `Cannot save because "${edit.path}" has changes that Git is set to hide (${flags}), so committing would leave them out and deleting the agent would lose them. Clear the ${edit.marks.length === 1 ? 'flag' : 'flags'} with ${cmds} in the worktree's top folder (or copy your edits elsewhere and revert them), then retry`,
+    );
+  }
+  const shown = kept.slice(0, 5).map((edit) => `"${edit.path}" (${edit.marks.join(', ')})`).join(', ');
+  const extra = kept.length > 5 ? `, and ${kept.length - 5} more` : '';
+  const uniqueMarks = [...new Set(kept.flatMap((edit) => edit.marks))];
+  const flagHint = uniqueMarks.map((mark) => `\`--no-${mark}\``).join(' / ');
+  throw new Error(
+    `Cannot save because ${kept.length} files have changes that Git is set to hide (${shown}${extra}), so committing would leave them out and deleting the agent would lose them. Clear those flags with \`git update-index\` (${flagHint}) in the worktree's top folder (or copy your edits elsewhere and revert them), then retry`,
+  );
+}
+
 /**
  * Commits everything in the worktree and pushes it, before a delete that
  * removes the worktree (#4348). Throws, leaving the worktree alone, unless the
@@ -436,6 +474,7 @@ export async function saveWorktreeBeforeDelete(
 
   // Fail closed BEFORE creating any git object, modifying the index, or pushing.
   const plan = await planWorktreeSessionConfigSave(wt);
+  await assertNoHiddenGitEdits(wt);
   if (hasRemote) {
     await assertNoUnpushedSessionConfigCommits(wt, 'HEAD');
     if (isPushableBranchName(branch)) await assertPushedBranchSessionConfig(wt, branch);
@@ -504,6 +543,7 @@ export async function saveWorktreeBeforeDelete(
       throw new Error(`${uncommittedCount === 1 ? '1 change was' : `${uncommittedCount} changes were`} still uncommitted after the commit`);
     }
   }
+  await assertNoHiddenGitEdits(wt);
 
   const kept = plan.kept.length > 0 ? { kept: plan.kept } : {};
   if (!hasRemote) return { committed, pushed: false, ...kept };

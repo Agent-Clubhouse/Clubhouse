@@ -1,5 +1,6 @@
 import { render, act, fireEvent, screen } from '@testing-library/react';
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, vi, beforeAll, beforeEach, afterEach } from 'vitest';
+import { preloadXterm, _resetXtermLoaderForTesting } from '../terminal/useXtermHost';
 import { webcrypto } from 'node:crypto';
 import { useThemeStore } from '../../stores/themeStore';
 import { useAgentStore } from '../../stores/agentStore';
@@ -138,6 +139,7 @@ const mockRemoveExitListener = vi.fn();
 const mockDisconnect = vi.fn();
 
 describe('AgentTerminal', () => {
+  beforeAll(() => preloadXterm());
   // jsdom lays nothing out; give containers a size so mount fits run.
   // Tests that need a hidden container override these spies.
   let widthSpy: ReturnType<typeof vi.spyOn>;
@@ -1208,4 +1210,23 @@ describe('AgentTerminal', () => {
 
   // Write batching tests are in AgentTerminal.batching.test.tsx
   // (isolated to avoid rAF mock lifecycle conflicts with resume overlay tests)
+
+  describe('lazy xterm async first mount', () => {
+    it('attaches scroll-to-bottom tracking after the xterm chunk finishes loading', async () => {
+      _resetXtermLoaderForTesting();
+      g.__testTerminal = null;
+      try {
+        render(<AgentTerminal agentId="agent-lazy-scroll" />);
+        expect(term()).toBeNull();
+
+        await act(async () => { await preloadXterm(); });
+
+        expect(term()).not.toBeNull();
+        expect(term().onScroll).toHaveBeenCalledTimes(1);
+        expect(term().buffer.onBufferChange).toHaveBeenCalled();
+      } finally {
+        await preloadXterm();
+      }
+    });
+  });
 });

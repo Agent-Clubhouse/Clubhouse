@@ -133,12 +133,12 @@ describe('PopoutWindow', () => {
 
   it('listens for chat events while open and stops on close, and loads provider names', async () => {
     const unsubscribe = vi.fn();
-    window.clubhouse.chat.onEvent = vi.fn(() => unsubscribe);
+    window.clubhouse.chat.onEventBatch = vi.fn(() => unsubscribe);
     const getOrchestrators = vi.fn(async () => []);
     window.clubhouse.agent.getOrchestrators = getOrchestrators as typeof window.clubhouse.agent.getOrchestrators;
     const view = render(<PopoutWindow />);
     await screen.findByTestId('popout-agent-view');
-    expect(window.clubhouse.chat.onEvent).toHaveBeenCalledTimes(1);
+    expect(window.clubhouse.chat.onEventBatch).toHaveBeenCalledTimes(1);
     expect(getOrchestrators).toHaveBeenCalled();
     view.unmount();
     expect(unsubscribe).toHaveBeenCalledTimes(1);

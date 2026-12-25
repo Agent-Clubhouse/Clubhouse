@@ -6,6 +6,8 @@ import {
   useXtermHost,
   useXtermAppearance,
   DEFAULT_TERMINAL_FONT_FAMILY,
+  preloadXterm,
+  _resetXtermLoaderForTesting,
   type XtermHost,
 } from './useXtermHost';
 import { useThemeStore } from '../../stores/themeStore';
@@ -81,10 +83,11 @@ function View({ id = 'a', zoneThemeId, terminalOptions, onApplied, reapplyFontKe
 }
 
 describe('useXtermHost', () => {
-  beforeEach(() => {
+  beforeEach(async () => {
     state.terminals.length = 0;
     state.log.length = 0;
     setTheme();
+    await preloadXterm();
   });
 
   it('creates a terminal with the shared options and opens it on the unpadded host', () => {
@@ -197,5 +200,59 @@ describe('useXtermHost', () => {
     rerender(createElement(View, { onApplied, reapplyFontKey: 2 }));
     expect(terminals()[0].options.fontFamily).toBe('Test Mono');
     expect(onApplied).toHaveBeenCalledTimes(applied + 1);
+  });
+
+  describe('lazy xterm loading', () => {
+    it('loads xterm asynchronously on first mount and applies theme + monoFont via hostVersion', async () => {
+      _resetXtermLoaderForTesting();
+      setTheme({ fonts: { mono: 'Lazy Mono' } }, true);
+      const onApplied = vi.fn();
+
+      const { getByTestId } = render(createElement(View, { onApplied }));
+      expect(terminals()).toHaveLength(0);
+
+      await act(async () => { await preloadXterm(); });
+
+      expect(terminals()).toHaveLength(1);
+      expect(terminals()[0].openedOn).toBe(getByTestId('xterm-host'));
+      expect(terminals()[0].options.fontFamily).toBe('Lazy Mono');
+      expect(host.hostVersion).toBe(1);
+      expect(onApplied).toHaveBeenCalledWith(terminals()[0]);
+      expect(state.log).toEqual(['loadAddon', 'open', 'attach a']);
+    });
+
+    it('skips creating a terminal if unmounted before the xterm chunk finishes loading', async () => {
+      _resetXtermLoaderForTesting();
+
+      const { unmount } = render(createElement(View));
+      expect(terminals()).toHaveLength(0);
+      unmount();
+
+      await act(async () => { await preloadXterm(); });
+      expect(terminals()).toHaveLength(0);
+      expect(state.log).toEqual([]);
+    });
+
+    it('disposes the terminal and clears refs if onAttach throws during async mount', async () => {
+      _resetXtermLoaderForTesting();
+      function ThrowingView() {
+        host = useXtermHost({
+          onAttach: () => { throw new Error('attach boom'); },
+        }, ['err']);
+        return createElement(
+          'div',
+          { ref: host.containerRef },
+          createElement('div', { ref: host.xtermHostRef }),
+        );
+      }
+
+      render(createElement(ThrowingView));
+      await act(async () => { await preloadXterm(); });
+
+      expect(terminals()).toHaveLength(1);
+      expect(terminals()[0].disposed).toBe(true);
+      expect(host.terminalRef.current).toBeNull();
+      expect(host.fitAddonRef.current).toBeNull();
+    });
   });
 });

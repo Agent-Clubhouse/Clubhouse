@@ -8,14 +8,63 @@
  * `useXtermHost` before the effects that need the terminal, and
  * `useXtermAppearance` after them.
  */
-import { useEffect, useMemo, useRef, type DependencyList, type RefObject } from 'react';
-import { Terminal, type ITerminalOptions } from '@xterm/xterm';
-import { FitAddon } from '@xterm/addon-fit';
+import { useEffect, useMemo, useRef, useState, type DependencyList, type RefObject } from 'react';
+import type { Terminal, ITerminalOptions } from '@xterm/xterm';
+import type { FitAddon } from '@xterm/addon-fit';
 import { useThemeStore } from '../../stores/themeStore';
 import { getTheme } from '../../themes';
+import { rendererLog } from '../../plugins/renderer-logger';
 
 /** Font of a new terminal; the experimental mono font is applied over it. */
 export const DEFAULT_TERMINAL_FONT_FAMILY = '"SF Mono", "Cascadia Code", "Fira Code", Menlo, monospace';
+
+interface XtermModules {
+  Terminal: typeof Terminal;
+  FitAddon: typeof FitAddon;
+}
+
+let cachedXterm: XtermModules | null = null;
+let inFlightXterm: Promise<XtermModules> | null = null;
+
+function resolveExport<T>(mod: Record<string, unknown>, key: string): T {
+  const direct = mod[key];
+  if (direct) return direct as T;
+  const fallback = (mod.default as Record<string, unknown> | undefined)?.[key];
+  if (fallback) return fallback as T;
+  throw new Error(`Missing export ${key} from xterm module`);
+}
+
+function loadXterm(): Promise<XtermModules> {
+  if (cachedXterm) return Promise.resolve(cachedXterm);
+  if (!inFlightXterm) {
+    const pending = Promise.all([
+      import(/* webpackChunkName: "xterm" */ '@xterm/xterm'),
+      import(/* webpackChunkName: "xterm" */ '@xterm/addon-fit'),
+    ]).then(([xtermMod, fitMod]) => {
+      const mods: XtermModules = {
+        Terminal: resolveExport<typeof Terminal>(xtermMod as unknown as Record<string, unknown>, 'Terminal'),
+        FitAddon: resolveExport<typeof FitAddon>(fitMod as unknown as Record<string, unknown>, 'FitAddon'),
+      };
+      cachedXterm = mods;
+      return mods;
+    }).finally(() => {
+      if (inFlightXterm === pending) inFlightXterm = null;
+    });
+    inFlightXterm = pending;
+  }
+  return inFlightXterm;
+}
+
+/** Preload the renderer xterm chunk so subsequent terminal mounts attach synchronously. */
+export async function preloadXterm(): Promise<void> {
+  await loadXterm();
+}
+
+/** @internal — reset cached xterm modules between unit tests. */
+export function _resetXtermLoaderForTesting(): void {
+  cachedXterm = null;
+  inFlightXterm = null;
+}
 
 export interface XtermHostOptions {
   /** Zone theme ID: use this theme's terminal colors instead of the global ones. */
@@ -43,6 +92,8 @@ export interface XtermHost {
   theme: NonNullable<ITerminalOptions['theme']>;
   /** Set only while the experimental mono font applies. */
   monoFont: string | undefined;
+  /** Increments when an asynchronously loaded terminal finishes attaching. */
+  hostVersion: number;
 }
 
 /**
@@ -58,6 +109,7 @@ export function useXtermHost(
   const xtermHostRef = useRef<HTMLDivElement>(null);
   const terminalRef = useRef<Terminal | null>(null);
   const fitAddonRef = useRef<FitAddon | null>(null);
+  const [hostVersion, setHostVersion] = useState(0);
 
   const globalTerminalColors = useThemeStore((s) => s.theme.terminal);
   const hasGradientBg = useThemeStore((s) => s.experimentalGradients && !!s.theme.gradients?.background);
@@ -77,38 +129,76 @@ export function useXtermHost(
     (s) => s.experimentalGradients ? (s.theme.fonts?.mono ?? s.theme.fontOverride) : undefined,
   );
 
+  // Refs keep async first-mount attachment aligned with the latest render values.
+  const themeRef = useRef(theme);
+  themeRef.current = theme;
+  const terminalOptionsRef = useRef(terminalOptions);
+  terminalOptionsRef.current = terminalOptions;
+  const onAttachRef = useRef(onAttach);
+  onAttachRef.current = onAttach;
+
   useEffect(() => {
     if (!containerRef.current || !xtermHostRef.current) return;
 
-    const term = new Terminal({
-      theme,
-      fontFamily: DEFAULT_TERMINAL_FONT_FAMILY,
-      fontSize: 13,
-      lineHeight: 1.3,
-      cursorBlink: true,
-      cursorStyle: 'bar',
-      allowProposedApi: true,
-      allowTransparency: true,
-      ...terminalOptions?.(),
-    });
+    let disposed = false;
+    let term: Terminal | null = null;
+    let detach: (() => void) | null = null;
 
-    const fitAddon = new FitAddon();
-    term.loadAddon(fitAddon);
-    term.open(xtermHostRef.current);
-    terminalRef.current = term;
-    fitAddonRef.current = fitAddon;
+    const mount = (mods: XtermModules, notifyAsync: boolean) => {
+      if (disposed || !containerRef.current || !xtermHostRef.current) return;
 
-    const detach = onAttach(term, fitAddon);
+      const created = new mods.Terminal({
+        theme: themeRef.current,
+        fontFamily: DEFAULT_TERMINAL_FONT_FAMILY,
+        fontSize: 13,
+        lineHeight: 1.3,
+        cursorBlink: true,
+        cursorStyle: 'bar',
+        allowProposedApi: true,
+        allowTransparency: true,
+        ...terminalOptionsRef.current?.(),
+      });
+
+      const fitAddon = new mods.FitAddon();
+      try {
+        created.loadAddon(fitAddon);
+        created.open(xtermHostRef.current);
+        terminalRef.current = created;
+        fitAddonRef.current = fitAddon;
+        detach = onAttachRef.current(created, fitAddon);
+      } catch (err) {
+        created.dispose();
+        terminalRef.current = null;
+        fitAddonRef.current = null;
+        throw err;
+      }
+      term = created;
+      if (notifyAsync) setHostVersion((v) => v + 1);
+    };
+
+    if (cachedXterm) {
+      mount(cachedXterm, false);
+    } else {
+      void loadXterm()
+        .then((mods) => mount(mods, true))
+        .catch((err) => {
+          if (disposed) return;
+          rendererLog('ui:terminal:render', 'error', 'Failed to load xterm chunk', {
+            meta: { error: err instanceof Error ? err.message : String(err) },
+          });
+        });
+    }
 
     return () => {
-      detach();
-      term.dispose();
+      disposed = true;
+      detach?.();
+      term?.dispose();
       terminalRef.current = null;
       fitAddonRef.current = null;
     };
   }, identity);
 
-  return { containerRef, xtermHostRef, terminalRef, fitAddonRef, theme, monoFont };
+  return { containerRef, xtermHostRef, terminalRef, fitAddonRef, theme, monoFont, hostVersion };
 }
 
 export interface XtermAppearanceOptions {
@@ -120,7 +210,7 @@ export interface XtermAppearanceOptions {
 
 /** Applies theme and font changes to the live terminal without recreating it. */
 export function useXtermAppearance(
-  { terminalRef, theme, monoFont }: XtermHost,
+  { terminalRef, theme, monoFont, hostVersion }: XtermHost,
   { onApplied, reapplyFontKey }: XtermAppearanceOptions = {},
 ): void {
   useEffect(() => {
@@ -128,12 +218,12 @@ export function useXtermAppearance(
     if (!term) return;
     term.options.theme = theme;
     onApplied?.(term);
-  }, [theme]);
+  }, [theme, hostVersion]);
 
   useEffect(() => {
     const term = terminalRef.current;
     if (!term || !monoFont) return;
     term.options.fontFamily = monoFont;
     onApplied?.(term);
-  }, [monoFont, reapplyFontKey]);
+  }, [monoFont, reapplyFontKey, hostVersion]);
 }

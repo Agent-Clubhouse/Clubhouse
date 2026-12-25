@@ -1,5 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-const mocks = vi.hoisted(() => ({ invoke: vi.fn(), path: vi.fn(() => '/controller/private.png') }));
+const mocks = vi.hoisted(() => ({
+  invoke: vi.fn(),
+  on: vi.fn(),
+  removeListener: vi.fn(),
+  path: vi.fn(() => '/controller/private.png'),
+}));
 vi.mock('electron', () => ({ ipcRenderer: mocks, webUtils: { getPathForFile: mocks.path } }));
 import { chat } from './chat';
 import { IPC } from '../shared/ipc-channels';
@@ -99,4 +104,34 @@ it('forwards both optional controller witnesses without altering legacy calls', 
   expect(mocks.invoke).toHaveBeenLastCalledWith(IPC.CHAT.RESPOND_PERMISSION, 'controller', 'perm-1', 'allow', undefined, 'session', 'fixture-run');
   await chat.chat.answerQuestion('controller', 'question-1', { choice: 'yes' }, 'session', 'fixture-run');
   expect(mocks.invoke).toHaveBeenLastCalledWith(IPC.CHAT.ANSWER_QUESTION, 'controller', 'question-1', { choice: 'yes' }, 'session', 'fixture-run');
+});
+
+describe('chat event batch listeners', () => {
+  it('onEvent unwraps batched event arrays and forwards single events in order', () => {
+    const received: unknown[] = [];
+    const unsubscribe = chat.chat.onEvent((event) => received.push(event));
+    const [, handler] = mocks.on.mock.calls.find(([channel]) => channel === IPC.CHAT.EVENT)!;
+    const e1 = { agentId: 'a1', seq: 1 };
+    const e2 = { agentId: 'a1', seq: 2 };
+    const e3 = { agentId: 'a1', seq: 3 };
+    handler({}, e1);
+    handler({}, [e2, e3]);
+    expect(received).toEqual([e1, e2, e3]);
+    unsubscribe();
+    expect(mocks.removeListener).toHaveBeenCalledWith(IPC.CHAT.EVENT, handler);
+  });
+
+  it('onEventBatch wraps single events and passes batched arrays through', () => {
+    const batches: unknown[][] = [];
+    const unsubscribe = chat.chat.onEventBatch((events) => batches.push(events));
+    const [, handler] = mocks.on.mock.calls.find(([channel]) => channel === IPC.CHAT.EVENT)!;
+    const e1 = { agentId: 'a1', seq: 1 };
+    const e2 = { agentId: 'a1', seq: 2 };
+    const e3 = { agentId: 'a1', seq: 3 };
+    handler({}, e1);
+    handler({}, [e2, e3]);
+    expect(batches).toEqual([[e1], [e2, e3]]);
+    unsubscribe();
+    expect(mocks.removeListener).toHaveBeenCalledWith(IPC.CHAT.EVENT, handler);
+  });
 });

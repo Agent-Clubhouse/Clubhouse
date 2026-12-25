@@ -338,7 +338,7 @@ export function usePtyTerminal({
     const hint = windowsPty ?? {};
     const current = term.options.windowsPty;
     if (hint.backend !== current?.backend || hint.buildNumber !== current?.buildNumber) term.options.windowsPty = hint;
-  }, [...identity, windowsPty?.backend, windowsPty?.buildNumber]);
+  }, [...identity, host.hostVersion, windowsPty?.backend, windowsPty?.buildNumber]);
 
   // Focus-aware resize: ResizeObserver, visibilitychange, window focus, pane focus
   const resizeThroughIO = useCallback((id: string, cols: number, rows: number) => ioRef.current.resize(id, cols, rows), []);
@@ -355,7 +355,7 @@ export function usePtyTerminal({
   useEffect(() => {
     if (!clipboardCompat || !terminalRef.current || !containerRef.current) return;
     return attachClipboardHandlers(terminalRef.current, containerRef.current, write, onPasteImage);
-  }, [clipboardCompat, ...identity]);
+  }, [clipboardCompat, host.hostVersion, ...identity]);
 
   useXtermAppearance(host, { onApplied: onAppearanceApplied, reapplyFontKey });
 
@@ -367,7 +367,7 @@ export function usePtyTerminal({
     dropFiles,
   );
 
-  return { containerRef, xtermHostRef: host.xtermHostRef, terminalRef, fitControlsRef, drop };
+  return { containerRef, xtermHostRef: host.xtermHostRef, terminalRef, fitControlsRef, drop, hostVersion: host.hostVersion };
 }
 
 /** The padded box the terminal is drawn in, which also takes dropped files. `children` lie over it. */

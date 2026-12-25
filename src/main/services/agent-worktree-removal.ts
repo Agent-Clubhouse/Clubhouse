@@ -12,7 +12,7 @@ import { logFailure } from './log-failure';
 import { pathExists } from './fs-utils';
 import { isInsideGitRepo } from './git-service';
 import { stepUnderFlow } from '../telemetry/workspace';
-import { uncommittedPorcelain } from './clubhouse-owned-files';
+import { uncommittedChanges, type UncommittedChange } from './clubhouse-owned-files';
 import { assertSameWorktree, forgetDeliveredFiles, witnessWorktree, type WorktreeWitness } from './clubhouse-delivered-files';
 import { commitsLostWith, probeGitWorkTree, SHA_PATTERN } from './agent-loss-checks';
 import { AsyncLocalStorage } from 'node:async_hooks';
@@ -188,11 +188,13 @@ async function removeAgentWorktreeFiles(
   }
 }
 
-function parseStatusLine(line: string): GitStatusFile {
-  const xy = line.substring(0, 2);
-  const filePath = line.substring(3);
-  const staged = xy[0] !== ' ' && xy[0] !== '?';
-  return { path: filePath, status: xy.trim(), staged };
+function toGitStatusFile(change: UncommittedChange): GitStatusFile {
+  return {
+    path: change.path,
+    status: change.status,
+    staged: change.staged,
+    ...(change.hiddenByGit && { hiddenByGit: change.hiddenByGit }),
+  };
 }
 
 export async function getWorktreeStatus(projectPath: string, agentId: string, alsoDeletedBranches: string[] = []): Promise<WorktreeStatus> {
@@ -233,7 +235,7 @@ export async function getWorktreeStatus(projectPath: string, agentId: string, al
 
   // Clubhouse's own config in the worktree is not the agent's work.
   const [statusResult, commitsResult] = await Promise.allSettled([
-    wtExists ? uncommittedPorcelain(wt) : Promise.resolve([] as string[]),
+    wtExists ? uncommittedChanges(wt) : Promise.resolve([] as UncommittedChange[]),
     commitsLostWith(agent, cwd, wtExists, alsoDeletedBranches),
   ]);
   if (statusResult.status === 'rejected') return couldNotCheck("couldn't read its uncommitted files", statusResult.reason);
@@ -244,7 +246,7 @@ export async function getWorktreeStatus(projectPath: string, agentId: string, al
   return {
     isValid: true,
     branch,
-    uncommittedFiles: statusResult.value.map(parseStatusLine),
+    uncommittedFiles: statusResult.value.map(toGitStatusFile),
     unpushedCommits: commitsResult.value.commits,
     hasRemote: commitsResult.value.hasRemote,
     ...(!wtExists && { worktreeMissing: true }),

@@ -21,8 +21,8 @@ import { forgetDelivery } from './managed-agents/delivery-records';
 import { assertRemoteManagementAuthority } from './remote-management-authority';
 import { SavePatchError } from './save-patch-before-delete';
 import {
-  assertNoUnpushedSessionConfigCommits, assertTreeSessionConfigClassifiable, gitFailureText, planWorktreeSessionConfigSave, SAVE_MAX_BUFFER,
-  type SavedBeforeDelete, savedDeleteMessage, saveRefusedMessage, saveWorktreeBeforeDelete,
+  assertNoHiddenGitEdits, assertNoUnpushedSessionConfigCommits, assertTreeSessionConfigClassifiable, gitFailureText, planWorktreeSessionConfigSave,
+  SAVE_MAX_BUFFER, type SavedBeforeDelete, savedDeleteMessage, saveRefusedMessage, saveWorktreeBeforeDelete,
 } from './save-worktree-before-delete';
 
 /**
@@ -150,8 +150,9 @@ async function deleteWithCleanupBranchGuardedInner(projectPath: string, agentId:
   let onCleanupBranch = false;
   let saved: SavedBeforeDelete;
   try {
-    // Preflight session config classification before creating or switching branches.
+    // Preflight session config classification and hidden-edit detection before creating or switching branches.
     await planWorktreeSessionConfigSave(wt);
+    await assertNoHiddenGitEdits(wt);
     let existingCleanupBranch = false;
     try {
       const tip = (await execGitFileAsync(['rev-parse', '--verify', '--quiet', `refs/heads/${cleanupBranch}^{commit}`], wt)).trim();

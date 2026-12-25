@@ -227,7 +227,7 @@ export function AgentTerminal({ agentId, focused, zoneThemeId }: Props) {
       scrollDisposable.dispose();
       bufferDisposable.dispose();
     };
-  }, [agentId, isRemote, remoteConnected]);
+  }, [agentId, isRemote, remoteConnected, terminal.hostVersion]);
 
   const handleScrollToBottom = useCallback(() => {
     const term = terminalRef.current;

@@ -230,6 +230,47 @@ describe('DeleteAgentDialog', () => {
     await waitFor(() => {
       expect(screen.getByText('src/index.ts')).toBeInTheDocument();
     });
+    expect(screen.queryByTestId('delete-hidden-git-note')).not.toBeInTheDocument();
+  });
+
+  it('names files hidden by Git skip-worktree or assume-unchanged and explains why Git hides them (#6412)', async () => {
+    window.clubhouse.agent.getWorktreeStatus = vi.fn().mockResolvedValue({
+      isValid: true,
+      uncommittedFiles: [
+        { path: 'config/local.json', status: 'M', staged: false, hiddenByGit: 'skip-worktree' },
+        { path: 'scripts/dev.sh', status: 'M', staged: false, hiddenByGit: 'assume-unchanged' },
+      ],
+      unpushedCommits: [],
+      hasRemote: true,
+    });
+
+    render(<DeleteAgentDialog />);
+    await waitFor(() => {
+      expect(screen.getByText('config/local.json')).toBeInTheDocument();
+    });
+    expect(screen.queryByText(/No uncommitted changes detected/)).not.toBeInTheDocument();
+    expect(screen.getByText('scripts/dev.sh')).toBeInTheDocument();
+    expect(screen.getByText('skip-worktree')).toBeInTheDocument();
+    expect(screen.getByText('assume-unchanged')).toBeInTheDocument();
+    const note = screen.getByTestId('delete-hidden-git-note');
+    expect(note).toHaveTextContent('Git is set to hide changes to 2 files (skip-worktree / assume-unchanged)');
+    expect(note).toHaveTextContent('Clear the flags with git update-index');
+  });
+
+  it('uses singular wording when a single hidden Git flag is present (#6412)', async () => {
+    window.clubhouse.agent.getWorktreeStatus = vi.fn().mockResolvedValue({
+      isValid: true,
+      uncommittedFiles: [
+        { path: 'config/local.json', status: 'D', staged: false, hiddenByGit: 'assume-unchanged' },
+      ],
+      unpushedCommits: [],
+      hasRemote: true,
+    });
+
+    render(<DeleteAgentDialog />);
+    const note = await screen.findByTestId('delete-hidden-git-note');
+    expect(note).toHaveTextContent('Git is set to hide changes to 1 file (assume-unchanged)');
+    expect(note).toHaveTextContent('Clear the flag with git update-index');
   });
 
   it('shows unpushed commits list', async () => {

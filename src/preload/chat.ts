@@ -125,6 +125,17 @@ export const chat = {
       ipcRenderer.invoke(IPC.CHAT.UNDO_REVERT, agentId, turnId),
     /** An agent didn't get the chat it asked for: it fell back to another driver or the terminal. */
     onRuntimeNotice: subscription<[agentId: string, notice: { level: 'info' | 'warn'; code: string; message: string }]>(IPC.CHAT.RUNTIME_NOTICE),
-    onEvent: subscription<[event: ChatEvent]>(IPC.CHAT.EVENT),
+    onEvent: (callback: (event: ChatEvent) => void) =>
+      subscription<[payload: ChatEvent | ChatEvent[]]>(IPC.CHAT.EVENT)((payload) => {
+        if (Array.isArray(payload)) {
+          for (const event of payload) callback(event);
+        } else {
+          callback(payload);
+        }
+      }),
+    onEventBatch: (callback: (events: ChatEvent[]) => void) =>
+      subscription<[payload: ChatEvent | ChatEvent[]]>(IPC.CHAT.EVENT)((payload) => {
+        callback(Array.isArray(payload) ? payload : [payload]);
+      }),
   },
 };

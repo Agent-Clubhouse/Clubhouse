@@ -58,6 +58,7 @@ import {
 } from './clubhouse-mcp/injection';
 import { canonical } from '../../shared/canonical';
 import { isRecord, onlyKeys } from '../../shared/records';
+import { findHiddenGitEdits, type HiddenByGit } from './git-hidden-edits';
 
 /**
  * Worktree-relative paths (git's `/` separators) of every config file a
@@ -78,6 +79,17 @@ export const CLUBHOUSE_WRITTEN_FILES: readonly string[] = [
 export interface ChangedPath {
   path: string;
   status: string;
+  staged?: boolean;
+  hiddenByGit?: HiddenByGit;
+}
+
+/** An uncommitted worktree entry, including edits Git hides via index flags. */
+export interface UncommittedChange {
+  path: string;
+  status: string;
+  staged: boolean;
+  hiddenByGit?: HiddenByGit;
+  line?: string;
 }
 
 /** Larger than any config or instructions file Clubhouse writes; a bigger one stays counted. */
@@ -523,17 +535,56 @@ function holdsClubhouseFile(line: string): boolean {
   return CLUBHOUSE_WRITTEN_FILES.some((file) => file.startsWith(dir));
 }
 
+/** Decode a Git C-quoted porcelain path (e.g. `"a \"b\" \346\227\245.txt"`) for deduplication. */
+function unquotePorcelainPath(raw: string): string {
+  if (raw.length < 2 || !raw.startsWith('"') || !raw.endsWith('"')) return raw;
+  const bytes: number[] = [];
+  for (let i = 1; i < raw.length - 1; i++) {
+    const ch = raw[i];
+    if (ch !== '\\') {
+      bytes.push(...Buffer.from(ch, 'utf-8'));
+      continue;
+    }
+    const next = raw[++i];
+    if (next === undefined) break;
+    if (next >= '0' && next <= '7') {
+      const oct = raw.slice(i, i + 3);
+      if (/^[0-7]{3}$/.test(oct)) {
+        bytes.push(Number.parseInt(oct, 8));
+        i += 2;
+        continue;
+      }
+    }
+    const escapes: Record<string, number> = { a: 7, b: 8, t: 9, n: 10, v: 11, f: 12, r: 13, '"': 34, '\\': 92 };
+    if (next in escapes) bytes.push(escapes[next]);
+    else bytes.push(...Buffer.from(next, 'utf-8'));
+  }
+  return Buffer.from(bytes).toString('utf-8');
+}
+
+function matchesPorcelainPath(porcelainPath: string, target: string): boolean {
+  if (porcelainPath === target) return true;
+  if (unquotePorcelainPath(porcelainPath) === target) return true;
+  const arrow = porcelainPath.indexOf(' -> ');
+  if (arrow >= 0) {
+    const dest = porcelainPath.slice(arrow + 4);
+    if (dest === target || unquotePorcelainPath(dest) === target) return true;
+  }
+  return false;
+}
+
 /**
- * `git status --porcelain` lines for the worktree at `cwd`, without the ones
- * that are only Clubhouse's config. Untracked folders are listed as git
- * normally does (one line each); only a folder that may hold one of
- * Clubhouse's files (.claude/, .codex/, .github/) is listed file by file, so
- * Clubhouse's file can be told apart from the user's next to it. Throws when
- * git fails: callers must not read that as a clean worktree.
+ * Uncommitted changes in the worktree at `cwd`, without the ones that are only
+ * Clubhouse's config, and including tracked files whose edits Git hides via
+ * `--skip-worktree` or `--assume-unchanged`. Throws when git fails: callers
+ * must not read that as a clean worktree.
  */
-export async function uncommittedPorcelain(cwd: string): Promise<string[]> {
+export async function uncommittedChanges(cwd: string): Promise<UncommittedChange[]> {
   // Explicit, so a `status.showUntrackedFiles=no` setting can't hide files and read as clean.
-  const lines = porcelainLines(await git(['status', '--porcelain', '--untracked-files=normal'], cwd));
+  // Run sequentially so `git status` refreshing `.git/index` cannot race `git ls-files` on Windows.
+  const statusOut = await git(['status', '--porcelain', '--untracked-files=normal'], cwd);
+  const hiddenEdits = await findHiddenGitEdits(cwd);
+  const lines = porcelainLines(statusOut);
   const expanded: string[] = [];
   for (const line of lines) {
     if (holdsClubhouseFile(line)) {
@@ -543,8 +594,32 @@ export async function uncommittedPorcelain(cwd: string): Promise<string[]> {
       expanded.push(line);
     }
   }
-  const changes: Array<ChangedPath & { line?: string }> = expanded.map((line) => ({ line, path: line.slice(3), status: line.slice(0, 2).trim() }));
-  return (await withoutClubhouseOwnedChanges(cwd, changes))
-    // A row added for a delivered file git doesn't list.
+  const changes: UncommittedChange[] = expanded.map((line) => {
+    const xy = line.slice(0, 2);
+    return { line, path: line.slice(3), status: xy.trim(), staged: xy[0] !== ' ' && xy[0] !== '?' };
+  });
+  for (const edit of hiddenEdits) {
+    const existing = changes.find((c) => matchesPorcelainPath(c.path, edit.path));
+    if (existing) {
+      existing.hiddenByGit = edit.hiddenByGit;
+    } else {
+      changes.push({ path: edit.path, status: edit.status, staged: false, hiddenByGit: edit.hiddenByGit });
+    }
+  }
+  return withoutClubhouseOwnedChanges(cwd, changes);
+}
+
+/**
+ * `git status --porcelain` lines for the worktree at `cwd`, without the ones
+ * that are only Clubhouse's config, and including hidden edits on files marked
+ * `--skip-worktree` or `--assume-unchanged`. Untracked folders are listed as
+ * git normally does (one line each); only a folder that may hold one of
+ * Clubhouse's files (.claude/, .codex/, .github/) is listed file by file, so
+ * Clubhouse's file can be told apart from the user's next to it. Throws when
+ * git fails: callers must not read that as a clean worktree.
+ */
+export async function uncommittedPorcelain(cwd: string): Promise<string[]> {
+  return (await uncommittedChanges(cwd))
+    // A row added for a delivered or hidden-edit file git status doesn't list.
     .map((c) => c.line ?? `${c.status.padStart(2)} ${c.path}`);
 }

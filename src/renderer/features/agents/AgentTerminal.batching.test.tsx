@@ -6,7 +6,8 @@
  * vi.useFakeTimers, which corrupts vi.stubGlobal rAF state via restoreMocks).
  */
 import { render, act } from '@testing-library/react';
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, vi, beforeAll, beforeEach, afterEach } from 'vitest';
+import { preloadXterm } from '../terminal/useXtermHost';
 import { Terminal as HeadlessTerminal } from '@xterm/headless';
 import { useThemeStore } from '../../stores/themeStore';
 import { useAgentStore } from '../../stores/agentStore';
@@ -125,6 +126,7 @@ const mockRemoveExitListener = vi.fn();
 const mockDisconnect = vi.fn();
 
 describe('AgentTerminal write batching', () => {
+  beforeAll(() => preloadXterm());
   let rafQueue: Array<() => void>;
 
   // jsdom lays nothing out; give containers a size so mount fits run.
