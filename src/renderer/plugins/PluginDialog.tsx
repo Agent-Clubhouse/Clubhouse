@@ -93,7 +93,7 @@ function InputDialog({ prompt, defaultValue, ...answer }: DialogProps<string | n
         onChange={(e) => setValue(e.target.value)}
         data-testid="plugin-dialog-input"
         className="w-full bg-ctp-base border border-surface-1 rounded-lg px-3 py-2 text-sm text-ctp-text
-          placeholder:text-ctp-subtext0 focus-ring"
+          placeholder:text-ctp-placeholder focus-ring"
         onKeyDown={(e) => {
           if (e.key === 'Enter') resolveFrom(value);
           if (e.key === 'Escape') resolveFrom(null);

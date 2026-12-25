@@ -18,7 +18,7 @@ export function RemoteSaveReconciliation({ files, filePath }: { files?: object; 
     {error && <p role="alert">{error}</p>}
     {review && review.session === pending.session && <div role="dialog" aria-label="Review host before a new save" className="p-3 border border-surface-1">
       <p>This is a fresh host read. Your current draft has not changed. You can use this host version as the base for a distinct save intent, then press Save to send your draft. The old save will not be repeated.</p>
-      <textarea aria-label="Current host file" readOnly value={review.text} className="w-full h-48 font-mono" />
+      <textarea aria-label="Current host file" readOnly value={review.text} className="w-full h-48 rounded-md border border-surface-1 bg-ctp-crust px-2.5 py-2 font-mono text-xs text-ctp-text focus-ring" />
       <button type="button" onClick={() => {
         try { review.confirmNewIntent(); setReview(null); setError(''); }
         catch (err) { setError(err instanceof Error ? err.message : 'Review changed'); }

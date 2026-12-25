@@ -108,7 +108,7 @@ function Composer({ project }: { project: Project }) {
         }}
         placeholder={`What should an agent do in ${project.displayName || project.name}?`}
         rows={4}
-        className="w-full bg-ctp-mantle border border-surface-1 rounded-lg px-3 py-2.5 text-sm text-ctp-text placeholder:text-ctp-overlay0 focus-ring resize-none"
+        className="w-full bg-ctp-mantle border border-surface-1 rounded-lg px-3 py-2.5 text-sm text-ctp-text placeholder:text-ctp-placeholder focus-ring resize-none"
       />
       {failed && (
         <p role="alert" data-testid="start-page-error" className="text-xs text-ctp-error">

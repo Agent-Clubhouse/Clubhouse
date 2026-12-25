@@ -380,7 +380,7 @@ export function SleepingAgent({ agent, details = false }: {
 
             {isDurable && (
               <div
-                className={`relative w-full ${hasOwnIcon && !compact && !isDispatcher ? 'mt-[46px]' : 'mt-[22px]'} rounded-lg border border-surface-1 bg-ctp-mantle text-left focus-within:border-surface-2`}
+                className={`relative w-full ${hasOwnIcon && !compact && !isDispatcher ? 'mt-[46px]' : 'mt-[22px]'} rounded-lg border border-surface-1 bg-ctp-mantle text-left focus-ring-within`}
                 data-testid="wake-composer"
               >
                 {hasOwnIcon && !compact && !isDispatcher && (
@@ -396,7 +396,7 @@ export function SleepingAgent({ agent, details = false }: {
                   aria-label={`Task for ${agent.name}`}
                   placeholder={explicitFailure ? 'Your message stays here, unsent, until you send it from chat' : failed ? 'Retry with a task, or leave this empty to retry the last session' : isDispatcher ? `Ask ${agent.name} something` : `Describe a task for ${agent.name}`}
                   data-testid="wake-task-input"
-                  className="block w-full min-h-[58px] max-h-48 resize-none bg-transparent px-3.5 pt-3 text-[13px] leading-normal text-ctp-text placeholder:text-ctp-overlay0 outline-none"
+                  className="block w-full min-h-[58px] max-h-48 resize-none bg-transparent px-3.5 pt-3 text-[13px] leading-normal text-ctp-text placeholder:text-ctp-placeholder outline-none"
                 />
                 <div className="h-[42px] flex items-center gap-1.5 pl-3.5 pr-2">
                   <ModelLabel orchestrator={cli} model={agent.model} />

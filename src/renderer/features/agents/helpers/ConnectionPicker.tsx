@@ -114,7 +114,7 @@ export function ConnectionPicker({ agentId, agentName, bindings, grants, onClose
   return <Modal open onClose={onClose} busy={busy} title="Add connection" width="w-[620px]" testId="connection-picker" initialFocusRef={searchRef}
     footer={<><Button onClick={onClose} disabled={busy}>Cancel</Button><Button kind="primary" disabled={!selected || busy} onClick={() => void save()}>Add connection</Button></>}>
     <label className="flex flex-col gap-1 text-xs text-ctp-subtext1">Search targets
-      <input ref={searchRef} value={query} onChange={(event) => setQuery(event.target.value)} className="h-8 rounded border border-surface-1 bg-ctp-base px-2 text-ctp-text" />
+      <input ref={searchRef} value={query} onChange={(event) => setQuery(event.target.value)} className="h-8 rounded border border-surface-1 bg-ctp-base px-2 text-ctp-text focus-ring" />
     </label>
     {!directory && !error && <p className="text-xs text-ctp-subtext1 mt-3">Loading targets...</p>}
     <div className="grid grid-cols-2 gap-4 mt-3">
@@ -144,7 +144,7 @@ export function ConnectionPicker({ agentId, agentName, bindings, grants, onClose
         <section aria-label="Typed address">
           <h3 className="text-xs font-medium text-ctp-text mb-1">Typed address</h3>
           <label className="flex flex-col gap-1 text-xs text-ctp-subtext1">Agent address
-            <input value={address} onChange={(event) => setAddress(event.target.value)} className="h-8 rounded border border-surface-1 bg-ctp-base px-2 text-ctp-text" />
+            <input value={address} onChange={(event) => setAddress(event.target.value)} className="h-8 rounded border border-surface-1 bg-ctp-base px-2 text-ctp-text focus-ring" />
           </label>
           <Button className="mt-1" disabled={!address.trim() || !directory} onClick={chooseAddress}>Use address</Button>
         </section>

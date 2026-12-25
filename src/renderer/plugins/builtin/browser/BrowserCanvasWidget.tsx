@@ -91,7 +91,7 @@ export function BrowserCanvasWidget({ widgetId, api, metadata, onUpdateMetadata,
           onChange={(e) => setAddressBar(e.target.value)}
           onKeyDown={handleKeyDown}
           aria-label="Address"
-          className="flex-1 min-w-0 h-7 px-2 rounded-md bg-ctp-base text-xs text-ctp-text border border-surface-1 placeholder:text-ctp-overlay1 focus-ring"
+          className="flex-1 min-w-0 h-7 px-2 rounded-md bg-ctp-base text-xs text-ctp-text border border-surface-1 placeholder:text-ctp-placeholder focus-ring"
           placeholder="Enter a URL"
           data-testid="canvas-browser-address"
         />

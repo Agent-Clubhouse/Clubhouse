@@ -113,6 +113,25 @@ describe('themeToStyleVars', () => {
     expect(themeToStyleVars(theme)['--ctp-emphasis']).toBe('250 179 135');
   });
 
+  it('sets camelCase colorScheme and accentColor for scoped React zones (avoiding hyphenated style warnings)', () => {
+    const darkVars = themeToStyleVars(makeTheme({ type: 'dark' }));
+    expect(darkVars.colorScheme).toBe('dark');
+    expect(darkVars['color-scheme']).toBeUndefined();
+    expect(darkVars.accentColor).toBe('#cba6f7');
+
+    const lightVars = themeToStyleVars(makeTheme({ type: 'light' }));
+    expect(lightVars.colorScheme).toBe('light');
+    expect(lightVars['color-scheme']).toBeUndefined();
+  });
+
+  it('derives contrast-safe placeholder, caret, and selection vars for scoped zones', () => {
+    const vars = themeToStyleVars(makeTheme());
+    expect(vars['--ctp-placeholder']).toMatch(/^\d+ \d+ \d+$/);
+    expect(vars['--ctp-caret']).toMatch(/^\d+ \d+ \d+$/);
+    expect(vars['--ctp-selection-bg']).toMatch(/^\d+ \d+ \d+$/);
+    expect(vars['--ctp-selection-fg']).toMatch(/^\d+ \d+ \d+$/);
+  });
+
   it('gives a zone its theme\'s Codex tint, else its own text color', () => {
     const theme = makeTheme();
     expect(themeToStyleVars(theme)['--brand-codex']).toBe('205 214 244');
@@ -312,10 +331,38 @@ describe('applyTheme', () => {
     });
   });
 
+  describe('color-scheme (native form controls and scrollbars)', () => {
+    it('sets color-scheme to dark for dark themes and light for light themes, and caches it', () => {
+      applyTheme(makeTheme({ type: 'dark' }));
+      expect(mockSetProperty).toHaveBeenCalledWith('color-scheme', 'dark');
+      expect(JSON.parse(mockLocalStorage.get('clubhouse-theme-vars')!)['color-scheme']).toBe('dark');
+
+      vi.clearAllMocks();
+      applyTheme(makeTheme({ type: 'light' }));
+      expect(mockSetProperty).toHaveBeenCalledWith('color-scheme', 'light');
+      expect(JSON.parse(mockLocalStorage.get('clubhouse-theme-vars')!)['color-scheme']).toBe('light');
+    });
+  });
+
+  describe('derived contrast-safe input tokens', () => {
+    it('sets and caches --ctp-placeholder, --ctp-caret, --ctp-selection-bg and --ctp-selection-fg', () => {
+      applyTheme(catppuccinMocha);
+      expect(mockSetProperty).toHaveBeenCalledWith('--ctp-placeholder', '148 155 180');
+      expect(mockSetProperty).toHaveBeenCalledWith('--ctp-caret', '137 180 250');
+      expect(mockSetProperty).toHaveBeenCalledWith('--ctp-selection-bg', '62 75 107');
+      expect(mockSetProperty).toHaveBeenCalledWith('--ctp-selection-fg', '205 214 244');
+      const cached = JSON.parse(mockLocalStorage.get('clubhouse-theme-vars')!);
+      expect(cached['--ctp-placeholder']).toBe('148 155 180');
+      expect(cached['--ctp-caret']).toBe('137 180 250');
+      expect(cached['--ctp-selection-bg']).toBe('62 75 107');
+      expect(cached['--ctp-selection-fg']).toBe('205 214 244');
+    });
+  });
+
   describe('total variable count', () => {
-    it('sets exactly 40 CSS variables for a plain theme (19 colors + on-accent + select chevron + 16 hljs + 3 shadows)', () => {
+    it('sets exactly 45 CSS properties for a plain theme (color-scheme + 19 colors + on-accent + 4 derived input tokens + select chevron + 16 hljs + 3 shadows)', () => {
       applyTheme(makeTheme());
-      expect(mockSetProperty).toHaveBeenCalledTimes(40);
+      expect(mockSetProperty).toHaveBeenCalledTimes(45);
     });
   });
 
