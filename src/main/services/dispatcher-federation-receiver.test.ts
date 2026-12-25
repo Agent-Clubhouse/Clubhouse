@@ -6,22 +6,49 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-const state = vi.hoisted(() => ({ base: '', running: false, enabled: true, busy: false, inputState: undefined as string | undefined, runtime: 'chat' as 'chat' | 'pty', pendingWork: false, pairing: 'peer-pairing', config: vi.fn(), spawn: vi.fn(), send: vi.fn(), grant: vi.fn() }));
+const state = vi.hoisted(() => ({
+  base: '', running: false, enabled: true, busy: false, inputState: undefined as string | undefined,
+  runtime: 'chat' as 'chat' | 'pty', pendingWork: false, pairing: 'peer-pairing',
+  peerAlias: 'Laptop',
+  controllerEntry: { runtime: 'chat', projectPath: '', nonce: 'nonce-1' },
+  localAgents: new Map<string, { runtime: string; projectPath: string; nonce: string }>(),
+  onAuthChangeListeners: new Set<(id: string) => void>(),
+  config: vi.fn(), spawn: vi.fn(), send: vi.fn(), grant: vi.fn(), wake: vi.fn(),
+}));
 const SELF = Array(16).fill('aa').join(':');
 const PEER = Array(16).fill('bb').join(':');
+const OTHER_PEER = Array(16).fill('cc').join(':');
 vi.mock('electron', async () => { const os = await import('os'); return { app: { isPackaged: false, getPath: (name: string) => name === 'temp' ? os.tmpdir() : state.base }, BrowserWindow: { getAllWindows: () => [] } }; });
 vi.mock('./log-service', () => ({ appLog: vi.fn() }));
 vi.mock('./annex-identity', () => ({ getIdentity: () => ({ fingerprint: SELF }) }));
 vi.mock('./annex-network-membership', () => ({ ownPairing: () => ({ id: 'self-pairing' }) }));
 vi.mock('./annex-peers', async original => ({
-  ...await original<typeof import('./annex-peers')>(), listPeers: () => [{ fingerprint: PEER, alias: 'Laptop', role: 'member', kind: 'desktop', pairingId: state.pairing }] }));
+  ...await original<typeof import('./annex-peers')>(),
+  listPeers: () => [
+    { fingerprint: OTHER_PEER, alias: 'UnrelatedPeer', role: 'member', kind: 'desktop', pairingId: 'other-pairing' },
+    { fingerprint: PEER, alias: state.peerAlias, role: 'member', kind: 'desktop', pairingId: state.pairing },
+  ],
+}));
 vi.mock('./dispatcher/dispatcher-service', () => ({
   getDispatcherAgentId: () => 'controller', getDispatcherPath: () => state.base,
   isDispatcherAgentId: (id: string) => id === 'controller', isDispatcherIdentityAgentId: (id: string) => id === 'controller' || id === 'chat',
-  isDispatcherEnabled: () => state.enabled, dispatcherDisplayName: () => 'Dispatcher controller', onDispatcherChanged: () => () => {},
+  isDispatcherEnabled: () => state.enabled, dispatcherDisplayName: () => 'Dispatcher controller',
+  getDispatcherState: () => ({ enabled: state.enabled, agentId: 'controller', config: { id: 'controller' }, path: state.base }),
+  onDispatcherChanged: () => () => {}, wakeDispatcherController: () => state.wake(),
 }));
 vi.mock('./dispatcher/dispatcher-settings', () => ({ isDispatcherEnabled: () => state.enabled }));
-vi.mock('./agent-registry', () => ({ agentRegistry: { get: (id: string) => id === 'controller' && state.running ? { runtime: 'chat', projectPath: state.base } : undefined } }));
+vi.mock('./agent-registry', () => ({
+  agentRegistry: {
+    get: (id: string) => {
+      if (id === 'controller' && state.running) return state.controllerEntry;
+      return state.localAgents.get(id);
+    },
+    onAuthChange: (listener: (id: string) => void) => {
+      state.onAuthChangeListeners.add(listener);
+      return () => { state.onAuthChangeListeners.delete(listener); };
+    },
+  },
+}));
 vi.mock('./agent-runtime', async () => {
   const { prepareFederationInput } = await import('./dispatcher-federation-context');
   return { getAgentRuntime: () => state.running ? {
@@ -50,10 +77,14 @@ import { publishChatEvent } from './agent-runtime/chat-event-bus';
 import { forgetHookTurn, HOOK_TURN_STALE_MS, publishAppEvent, publishFromHookEvent } from './app-event-bus';
 import { federationRequestRouter } from './dispatcher-federation-policy';
 import type { ChatEvent } from '../../shared/chat';
-import { federationReceiver } from './dispatcher-federation-receiver';
+import { federationReceiver, readForController } from './dispatcher-federation-receiver';
 import { learnFederationController, watchFederation } from './dispatcher-federation';
 import { registerAgentTools } from './clubhouse-mcp/tools/agent-tools';
-import { callTool, _resetForTesting as resetRegistry } from './clubhouse-mcp/tool-registry';
+import { callTool, registerGlobalTool, registerToolTemplate, _resetForTesting as resetRegistry } from './clubhouse-mcp/tool-registry';
+import { bindingManager } from './clubhouse-mcp/binding-manager';
+import { remoteAskOrigin } from './clubhouse-mcp/ask-origin';
+import { noteAskOutcome } from './clubhouse-mcp/ask-outcome-observer';
+import { assertRemoteManagementAuthority } from './remote-management-authority';
 import { registerNotifyTools } from './clubhouse-mcp/tools/notify-tools';
 import { _resetGrantRequestsForTesting, listGrantRequests } from './grant-requests';
 import { broadcastToAllWindows } from '../util/ipc-broadcast';
@@ -63,7 +94,7 @@ import { createFederationRequestStore } from './dispatcher-federation-requests';
 import { startFederatedRequests, federatedRequests } from './dispatcher-federation-runtime';
 import { beginRequest, getRequests, _resetDispatcherRequestsForTesting } from './dispatcher/dispatcher-requests';
 import { checkToolGrant } from './clubhouse-mcp/grant-check';
-import { updateAgentGrantChanges } from './agent-grants-store';
+import { getAgentGrantRevision, updateAgentGrantChanges } from './agent-grants-store';
 import { setMcpCaller } from './clubhouse-mcp/mcp-call-gate';
 import { setDispatcherAgent } from './clubhouse-mcp/dispatcher-gate';
 import { deliverToChat } from './dispatcher/dispatcher-channel';
@@ -92,8 +123,15 @@ beforeEach(async () => {
   });
   state.runtime = 'chat';
   state.running = false; state.enabled = true; state.busy = false; state.inputState = undefined; state.pendingWork = false; state.pairing = 'peer-pairing';
+  state.peerAlias = 'Laptop'; state.onAuthChangeListeners.clear();
+  state.controllerEntry = { runtime: 'chat', projectPath: state.base, nonce: 'nonce-1' };
+  state.localAgents = new Map([
+    ['local-agent-1', { runtime: 'chat', projectPath: state.base, nonce: 'nonce-local-agent-1' }],
+    ['local-agent-2', { runtime: 'chat', projectPath: state.base, nonce: 'nonce-local-agent-2' }],
+  ]);
   state.config.mockResolvedValue({ id: 'controller', name: 'Dispatcher', orchestrator: 'claude-code', model: 'fake' });
   state.spawn.mockImplementation(async () => { const input = prepareFederationInput('controller'); state.running = true; input?.accepted('prompt'); });
+  state.wake.mockImplementation(async () => { state.running = true; });
   state.send.mockResolvedValue({ delivery: 'prompt' });
   // Remote callers have no local grant. The receiver's own subscription may wake itself.
   state.grant.mockReturnValue({ outcome: 'refuse' });
@@ -107,7 +145,10 @@ beforeEach(async () => {
     authorizeQueuedCall: async () => ({ allowed: true }),
   });
 });
-afterEach(() => { stopRequests(); stop(); stopSource(); vi.clearAllMocks(); _resetPairingBindingsForTesting(); });
+afterEach(() => {
+  for (const b of bindingManager.getBindingsForAgent('controller')) bindingManager.unbind('controller', b.targetId);
+  stopRequests(); stop(); stopSource(); vi.clearAllMocks(); vi.restoreAllMocks(); _resetPairingBindingsForTesting();
+});
 afterAll(() => { removeTestTempDirSync(state.base); });
 describe('production sleeping-controller delivery (#3345)', () => {
   it.each(['send_message', 'send_file'])('admits a network member project agent directly through %s with its true origin', async (tool) => {
@@ -190,7 +231,7 @@ describe('production sleeping-controller delivery (#3345)', () => {
   it('asks a member whose controller it has not learned yet to retry, never refusing for good (#3829)', async () => {
     await learnFederationController(PEER, { agentId: null, name: 'Laptop controller', enabled: false });
     const early = await receiveAgentCall(PEER, { ...call('early-handoff', 'hand_off_request'), args: {} });
-    expect(early).toMatchObject({ delivery: { state: 'retry_later', reason: 'target_not_ready' } });
+    expect(early).toMatchObject({ delivery: { state: 'retry_later', reason: 'target_not_ready' }, result: { isError: true } });
     expect(state.spawn).not.toHaveBeenCalled();
     // A project agent, or a call to someone other than this controller, is still refused.
     expect(await receiveAgentCall(PEER, { ...call('early-project', 'hand_off_request'), to: 'someone-else', args: {} })).not.toMatchObject({ delivery: { state: 'retry_later' } });
@@ -526,5 +567,273 @@ describe('production remote request admission and triage (#3346)', () => {
     expect(await receiveAgentCall(PEER, request)).toMatchObject({ error: 'tool_not_allowed' });
     expect(state.spawn).not.toHaveBeenCalled();
     expect(state.send).not.toHaveBeenCalled();
+  });
+});
+
+describe('receiver authorization, wake preflight, news cleanup, and Ask classification', () => {
+  const origin = { machineId: PEER, machineName: 'Laptop', agentId: 'peer-controller', agentName: 'Laptop controller' };
+  const directReceive = (tool: string, args: Record<string, unknown>, deliveryId = 'direct-1', cause = { rootId: deliveryId, depth: 0 }) =>
+    federationReceiver.receive({ origin, targetId: 'controller', deliveryId, cause, tool, args });
+
+  it('sanitizes control characters and collapses whitespace in originOf/cardName and matches the right peer alias', async () => {
+    state.running = true;
+    state.peerAlias = 'Laptop\u0007\n   Desk';
+    await learnFederationController(PEER, { agentId: 'peer-controller', name: 'Ctrl', displayName: 'Alpha\u0000\u2028   Beta', enabled: true });
+    setMcpCaller('controller', state.base, {}); setDispatcherAgent('controller', true);
+    await updateAgentGrantChanges('controller', () => ({ changes: [{ action: 'agent.read', target: { kind: 'app' }, mode: 'allow' }] }));
+    let seenOrigin: ReturnType<typeof remoteAskOrigin>;
+    registerGlobalTool('list_agents', { description: 'test', inputSchema: { type: 'object', properties: {} } }, async () => {
+      seenOrigin = remoteAskOrigin();
+      return { content: [{ type: 'text', text: '{"agents":[]}' }] };
+    }, { grant: { actions: ['agent.read'], target: 'app' } });
+
+    const res = await readForController({ machine: PEER, callerId: 'peer-controller', targetId: 'controller', tool: 'list_agents', args: {} }, () => {});
+    expect('result' in res).toBe(true);
+    expect(seenOrigin).toEqual({ name: 'Alpha Beta (peer-controller)', machineName: 'Laptop Desk' });
+  });
+
+  it('enforces readForController authorization checkpoints, wake rejection, grant revision changes, and late sleep', async () => {
+    setMcpCaller('controller', state.base, {}); setDispatcherAgent('controller', true);
+    await updateAgentGrantChanges('controller', () => ({ changes: [{ action: 'agent.read', target: { kind: 'app' }, mode: 'allow' }] }));
+    const handler = vi.fn(async () => ({ content: [{ type: 'text' as const, text: '{"ok":true}' }] }));
+    registerGlobalTool('list_agents', { description: 'test', inputSchema: { type: 'object', properties: {} } }, handler, { grant: { actions: ['agent.read'], target: 'app' } });
+    const req = { machine: PEER, callerId: 'peer-controller', targetId: 'controller', tool: 'list_agents', args: {} };
+
+    // 1. Entry assertAuthorized throws before preflight or wake.
+    state.running = false;
+    await expect(readForController(req, () => { throw new Error('entry-auth'); })).rejects.toThrow('entry-auth');
+    expect(state.wake).not.toHaveBeenCalled();
+
+    // 2. Post-preflight assertAuthorized throws before wake.
+    let authCalls = 0;
+    await expect(readForController(req, () => { if (++authCalls === 2) throw new Error('post-preflight-auth'); })).rejects.toThrow('post-preflight-auth');
+    expect(state.wake).not.toHaveBeenCalled();
+
+    // 3. Grant revision changing during preflight retires read before wake.
+    const toolReg = await import('./clubhouse-mcp/tool-registry');
+    toolReg.setMcpToolsLoader(async () => {
+      toolReg.setMcpToolsLoader(null);
+      await updateAgentGrantChanges('controller', () => ({ changes: [{ action: 'agent.read', target: { kind: 'app' }, mode: 'allow' }] }));
+    });
+    await expect(readForController(req, () => {})).rejects.toThrow('dispatcher_read_retired');
+    expect(state.wake).not.toHaveBeenCalled();
+
+    // 4. Admission failing (disabled) during preflight while revision unchanged retires read before wake.
+    const revBefore = getAgentGrantRevision('controller');
+    toolReg.setMcpToolsLoader(async () => {
+      toolReg.setMcpToolsLoader(null);
+      state.enabled = false;
+    });
+    await expect(readForController(req, () => {})).rejects.toThrow('dispatcher_read_retired');
+    expect(getAgentGrantRevision('controller')).toBe(revBefore);
+    expect(state.wake).not.toHaveBeenCalled();
+    state.enabled = true;
+
+    // 5. wakeForDemand throwing returns dispatcher_asleep even if registry flips running.
+    state.wake.mockImplementationOnce(async () => { state.running = true; throw new Error('wake-failed'); });
+    expect(await readForController(req, () => {})).toMatchObject({ status: 503, error: 'dispatcher_asleep' });
+    expect(handler).not.toHaveBeenCalled();
+
+    // 6. Post-wake assertAuthorized runs before post-wake admission check.
+    state.running = false;
+    let postWakeCalls = 0;
+    state.wake.mockImplementationOnce(async () => {
+      state.running = true;
+      await updateAgentGrantChanges('controller', () => ({ changes: [{ action: 'agent.read', target: { kind: 'app' }, mode: 'allow' }] }));
+    });
+    await expect(readForController(req, () => { if (++postWakeCalls === 3) throw new Error('post-wake-auth'); })).rejects.toThrow('post-wake-auth');
+
+    // 7. Current() before callTool runs assertAuthorized before late-sleep check, and late sleep returns 503 without calling tool.
+    state.running = true;
+    let awakeAuthCalls = 0;
+    await expect(readForController(req, () => {
+      awakeAuthCalls++;
+      if (awakeAuthCalls === 1) state.running = false;
+      if (awakeAuthCalls === 2) throw new Error('pre-call-auth');
+    })).rejects.toThrow('pre-call-auth');
+
+    state.running = true;
+    let sleepAuthCalls = 0;
+    expect(await readForController(req, () => {
+      if (++sleepAuthCalls === 2) state.running = false;
+    })).toMatchObject({ status: 503, error: 'dispatcher_asleep' });
+    expect(handler).not.toHaveBeenCalled();
+
+    // 8. Post-callTool assertAuthorized throws instead of returning result.
+    state.running = true;
+    let afterToolCalls = 0;
+    await expect(readForController(req, () => {
+      if (++afterToolCalls === 3) throw new Error('post-call-auth');
+    })).rejects.toThrow('post-call-auth');
+    expect(handler).toHaveBeenCalledTimes(1);
+  });
+
+  it('tracks news only for send_message/send_file, maps non-FederationRefusal errors to controller_limit, and finishes news only when not retry_later', async () => {
+    stopRequests = startFederatedRequests();
+    state.running = true;
+
+    // Non-news tool (get_status) must not record news crossings or pendingNews.
+    const statusRes = await directReceive('get_status', {}, 'status-1');
+    expect(statusRes.annexDelivery?.state).not.toBe('refused');
+    expect(createFederationRequestStore().get().crossings[PEER] ?? []).toHaveLength(0);
+
+    // send_file when busy (no open federation turn yet) admits news then returns retry_later -> keeps pendingNews intact (does not call finishNews).
+    state.busy = true;
+    const retryCall = { ...call('news-retry-1', 'send_file'), context: { rootId: 'r-retry', depth: 1 }, args: { content: 'wait-file', filename: 'wait.txt' } };
+    const retryRes = await receiveAgentCall(PEER, retryCall);
+    expect(retryRes).toMatchObject({ delivery: { state: 'retry_later' } });
+    expect(Object.keys(createFederationRequestStore().get().pendingNews ?? {})).toHaveLength(1);
+
+    // Replaying the same deliveryId with a mismatched cause throws a plain Error -> mapped to controller_limit.
+    const mismatch = await directReceive('send_file', { content: 'wait-file', filename: 'wait.txt' }, 'news-retry-1', { rootId: 'different-root', depth: 1 });
+    expect(mismatch).toMatchObject({ isError: true, annexDelivery: { state: 'refused', reason: 'controller_limit' } });
+
+    // Successful send_message clears its own pendingNews via finishNews (leaving only the retry_later entry).
+    state.busy = false;
+    const delivered = await directReceive('send_message', { message: 'hello' }, 'news-clear-1');
+    expect(delivered.annexDelivery?.state).not.toBe('retry_later');
+    expect(Object.values(createFederationRequestStore().get().pendingNews ?? {}).map((r) => r.id)).toEqual(['news-retry-1']);
+
+    // Rate-limited send_file is refused with rate_limited.
+    publishAppEvent({ type: 'turn.started', agentId: 'controller', via: 'hook', prompt: true });
+    publishAppEvent({ type: 'turn.ended', agentId: 'controller', via: 'hook', outcome: 'completed' });
+    for (let i = 0; i < 18; i++) await federatedRequests()!.outgoingNews(PEER, 'peer-controller', { rootId: `f-${i}`, depth: 0 }, { message: 'x' });
+    const fileLimited = await directReceive('send_file', { content: 'abc', filename: 'a.txt' }, 'file-limit-1');
+    expect(fileLimited).toMatchObject({ isError: true, annexDelivery: { state: 'refused', reason: 'rate_limited' } });
+  });
+
+  it('enforces sleeping OWN_CONTROLS preflight guards and post-wake/router/auth-change revocation', async () => {
+    stopRequests = startFederatedRequests();
+    resetRegistry();
+    setMcpCaller('controller', state.base, {}); setDispatcherAgent('controller', true);
+    await updateAgentGrantChanges('controller', () => ({
+      changes: [
+        { action: 'agent.sleep', target: { kind: 'connected' }, mode: 'allow' },
+        { action: 'user.notify', target: { kind: 'app' }, mode: 'allow' },
+      ],
+    }));
+    const sleepHandler = vi.fn(async () => ({ content: [{ type: 'text' as const, text: '{"sleeping":true}' }] }));
+    registerToolTemplate('agent', 'sleep_agent', { description: 'sleep', inputSchema: { type: 'object', properties: { force: { type: 'boolean' } } } }, sleepHandler, {
+      grant: { actions: ['agent.sleep'], target: 'bound' },
+    });
+    bindingManager.bind('controller', { targetId: 'local-agent-1', targetKind: 'agent', label: 'Builder' });
+
+    // While asleep, invalid/missing agent, unmatched agent, disabled sleep_agent, or invalid args must NOT wake.
+    state.running = false;
+    for (const badArgs of [{ agent: 123 }, { agent: '   ' }, { agent: 'Unknown' }, { agent: 'Builder', force: 'yes' }]) {
+      expect(await directReceive('sleep_remote_agent', badArgs)).toMatchObject({ isError: true, annexDelivery: { state: 'refused', reason: 'dispatcher_asleep' } });
+    }
+    bindingManager.setDisabledTools('controller', 'local-agent-1', ['sleep_agent']);
+    expect(await directReceive('sleep_remote_agent', { agent: 'Builder' })).toMatchObject({ isError: true, annexDelivery: { state: 'refused', reason: 'dispatcher_asleep' } });
+    bindingManager.setDisabledTools('controller', 'local-agent-1', []);
+    expect(state.wake).not.toHaveBeenCalled();
+
+    // Ambiguous name while asleep must NOT wake.
+    bindingManager.bind('controller', { targetId: 'local-agent-2', targetKind: 'agent', label: 'Builder' });
+    expect(await directReceive('sleep_remote_agent', { agent: 'Builder' })).toMatchObject({ isError: true, annexDelivery: { state: 'refused', reason: 'dispatcher_asleep' } });
+    expect(state.wake).not.toHaveBeenCalled();
+    bindingManager.unbind('controller', 'local-agent-2');
+
+    // Valid call while asleep wakes and runs sleep_agent.
+    expect(await directReceive('sleep_remote_agent', { agent: 'Builder', force: true })).toMatchObject({ content: [{ text: '{"sleeping":true}' }] });
+    expect(state.wake).toHaveBeenCalledTimes(1);
+    expect(sleepHandler).toHaveBeenCalledTimes(1);
+
+    // If remote management authority is latched revoked (auth change + reconnect) during own control, the token's current() guard returns false.
+    const { takeOwnDispatcherControl } = await import('./federation-own-control');
+    let ownControlCurrentAfterRevoke: boolean | undefined;
+    sleepHandler.mockImplementationOnce(async () => {
+      state.running = false;
+      for (const fn of state.onAuthChangeListeners) fn('controller');
+      state.running = true;
+      const token = takeOwnDispatcherControl('controller', 'local-agent-1', 'sleep_agent');
+      ownControlCurrentAfterRevoke = token?.current();
+      return { content: [{ type: 'text' as const, text: '{"sleeping":true}' }] };
+    });
+    await directReceive('sleep_remote_agent', { agent: 'Builder', force: true });
+    expect(ownControlCurrentAfterRevoke).toBe(false);
+
+    // Invalid args while awake returns invalid_args listing argNames.
+    const invalidAwake = await directReceive('sleep_remote_agent', { agent: 'Builder', force: 'bad' });
+    expect(invalidAwake).toMatchObject({ isError: true, annexDelivery: { state: 'refused', reason: 'invalid_args' } });
+    expect(invalidAwake.content[0].text).toContain('and force only.');
+
+    // If wake succeeds but controller is no longer ready right after, or peer controller changed, refuses accurately.
+    state.running = false;
+    state.wake.mockImplementationOnce(async () => { state.running = false; });
+    expect(await directReceive('sleep_remote_agent', { agent: 'Builder' })).toMatchObject({ annexDelivery: { state: 'refused', reason: 'dispatcher_asleep' } });
+
+    // During a management call, unrelated onAuthChange does NOT revoke, target onAuthChange latches revocation even across reconnect, and router restart revokes.
+    state.running = true;
+    let unrelatedOk = false;
+    let targetRevoked = false;
+    let routerRevoked = false;
+    registerGlobalTool('update_project', { description: 'upd', inputSchema: { type: 'object', properties: { mode: { type: 'string' } } } }, async (_agent, args) => {
+      if (args.mode === 'unrelated-auth') {
+        state.running = false;
+        for (const fn of state.onAuthChangeListeners) fn('other-agent');
+        state.running = true;
+        assertRemoteManagementAuthority();
+        unrelatedOk = true;
+      } else if (args.mode === 'target-auth') {
+        state.running = false;
+        for (const fn of state.onAuthChangeListeners) fn('controller');
+        state.running = true; // Reconnect must never un-latch revocation.
+        try { assertRemoteManagementAuthority(); } catch { targetRevoked = true; }
+      } else if (args.mode === 'router-swap') {
+        stopRequests();
+        stopRequests = startFederatedRequests();
+        try { assertRemoteManagementAuthority(); } catch { routerRevoked = true; }
+      }
+      return { content: [{ type: 'text', text: '{"ok":true}' }] };
+    }, { grant: { actions: ['user.notify'], target: 'app' } });
+
+    await directReceive('update_project', { mode: 'unrelated-auth' });
+    await directReceive('update_project', { mode: 'target-auth' });
+    await directReceive('update_project', { mode: 'router-swap' });
+    expect(unrelatedOk).toBe(true);
+    expect(targetRevoked).toBe(true);
+    expect(routerRevoked).toBe(true);
+  });
+
+  it('classifies stoppedAtAsk accurately for non-text, malformed JSON, error vs needs_approval, and approved outcomes', async () => {
+    state.running = true;
+    setMcpCaller('controller', state.base, {}); setDispatcherAgent('controller', true);
+    await updateAgentGrantChanges('controller', () => ({ changes: [{ action: 'agent.create', target: { kind: 'app' }, mode: 'allow' }] }));
+    let nextResult: { content: Array<{ type: 'text'; text: string } | { type: 'image'; data: string; mimeType: string }>; isError?: boolean } = {
+      content: [{ type: 'text', text: '{}' }],
+    };
+    let nextOutcomes: Array<'asked' | 'approved'> = [];
+    registerGlobalTool('create_managed_agent', { description: 'create', inputSchema: { type: 'object', properties: {} } }, async () => {
+      for (const o of nextOutcomes) noteAskOutcome(o);
+      return nextResult;
+    }, { grant: { actions: ['agent.create'], target: 'app' } });
+
+    // Without any 'asked' outcome, needs_approval payload must NOT be classified as ask_first.
+    nextOutcomes = [];
+    nextResult = { content: [{ type: 'text', text: '{"agentCreated":false,"status":"needs_approval"}' }], isError: true };
+    expect((await directReceive('create_managed_agent', {})).annexDelivery).toBeUndefined();
+
+    // Non-text content stays unknown (not ask_first).
+    nextOutcomes = ['asked'];
+    nextResult = { content: [{ type: 'image', data: 'x', mimeType: 'image/png' }], isError: true };
+    expect((await directReceive('create_managed_agent', {})).annexDelivery).toBeUndefined();
+
+    // Unparseable JSON stays unknown.
+    nextResult = { content: [{ type: 'text', text: 'not-json' }], isError: true };
+    expect((await directReceive('create_managed_agent', {})).annexDelivery).toBeUndefined();
+
+    // Parsed JSON with agentCreated !== true and isError: true (status != needs_approval) IS ask_first.
+    nextResult = { content: [{ type: 'text', text: '{"agentCreated":false,"status":"pending"}' }], isError: true };
+    expect((await directReceive('create_managed_agent', {})).annexDelivery).toEqual({ state: 'refused', reason: 'ask_first' });
+
+    // Same payload with isError: false and status != needs_approval stays unknown.
+    nextResult = { content: [{ type: 'text', text: '{"agentCreated":false,"status":"pending"}' }], isError: false };
+    expect((await directReceive('create_managed_agent', {})).annexDelivery).toBeUndefined();
+
+    // If approved also occurred, stays unknown even with isError: true.
+    nextOutcomes = ['asked', 'approved'];
+    nextResult = { content: [{ type: 'text', text: '{"agentCreated":false,"status":"needs_approval"}' }], isError: true };
+    expect((await directReceive('create_managed_agent', {})).annexDelivery).toBeUndefined();
   });
 });

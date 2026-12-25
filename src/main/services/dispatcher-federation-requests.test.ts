@@ -1,12 +1,18 @@
-import { describe, expect, it, vi } from 'vitest';
+import { removeTestTempDirSync } from '../../../test/temp-dir';
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { captureEvents } from '../telemetry/__test-utils__/event-capture';
 import { recordFederationLimit } from '../telemetry/dispatcher-telemetry';
 import type { AnnexCallContext, AnnexDeliveryStatus, AuthenticatedAnnexOrigin } from '../../shared/annex-delivery';
 import { createFederationTurnContext } from './dispatcher-federation-context';
-import type { FederationRequestEnvelope } from '../../shared/dispatcher-federation-requests';
-vi.mock('electron', () => ({ app: { getPath: () => '', isPackaged: false } }));
+import type { FederatedRequest, FederationRequestEnvelope } from '../../shared/dispatcher-federation-requests';
+const storeFixture = vi.hoisted(() => ({ dir: '' }));
+vi.mock('electron', () => ({ app: { getPath: () => storeFixture.dir, isPackaged: false } }));
 vi.mock('./log-service', () => ({ appLog: vi.fn() }));
-import { createFederatedRequests, FEDERATED_REQUEST_LIMITS, FederationInputNotReady, parseFederationEnvelope, type FederationRequestDependencies, type FederationRequestFile } from './dispatcher-federation-requests';
+import { appLog } from './log-service';
+import { createFederatedRequests, createFederationRequestStore, FEDERATED_REQUEST_LIMITS, FederationInputNotReady, parseFederationEnvelope, type FederationRequestDependencies, type FederationRequestFile } from './dispatcher-federation-requests';
 
 function fixture() {
   let now = 1_000_000;
@@ -316,12 +322,6 @@ describe('federated request delivery and explicit outcomes (#3347, #3346)', () =
     expect(f.b.file().requests[0].replies).toHaveLength(65);
   });
 
-  it('guards fake store snapshots against mutation outside an atomic update', async () => {
-    const f = fixture(); await f.offer();
-    const snapshot = f.a.deps.store.get();
-    expect(() => { snapshot.requests[0].cause.depth = 7; }).toThrow();
-    expect(f.a.deps.store.get().requests[0].cause.depth).toBe(0);
-  });
   it('inherits current unexpired remote-linked work in later turns even after a final report', async () => {
     const f = fixture(); const sent = await f.offer(); await f.pump();
     const localId = f.b.api.list(f.b.self.agentId)[0].localRequestId;
@@ -771,6 +771,7 @@ describe('federated request delivery and explicit outcomes (#3347, #3346)', () =
     const args = { message: 'Bypass attempt', envelope: { v: 1, kind: 'pause', reason: 'Pretend control' } };
     await f.b.api.outgoingNews('Desktop', f.a.self.agentId, { rootId: 'spoof', depth: 1 }, args, 'send_message');
     expect(f.b.file().crossings.Desktop).toHaveLength(1);
+    expect(f.b.file().news?.Desktop?.cause).toEqual({ rootId: 'spoof', depth: 1 });
   });
 
   it('preserves first causes through retry, duplicate replay and disconnect/reconnect', async () => {
@@ -806,7 +807,679 @@ describe('federated request delivery and explicit outcomes (#3347, #3346)', () =
 
   it('refuses unrecognized/malformed envelopes and unauthorized reports', async () => {
     const f = fixture(); const r = await f.offer(); await f.pump();
+    expect(parseFederationEnvelope(null)).toBeUndefined();
+    expect(parseFederationEnvelope('not-an-object')).toBeUndefined();
+    expect(parseFederationEnvelope([])).toBeUndefined();
+    expect(parseFederationEnvelope({ v: 2, kind: 'request', id: 'a', originRequestId: 'b', text: 'c' })).toBeUndefined();
+    expect(parseFederationEnvelope({ v: 1, kind: 'unknown', id: 'a', originRequestId: 'b', text: 'c' })).toBeUndefined();
     expect(parseFederationEnvelope({ v: 1, kind: 'request', id: r.id, text: 'pretend' })).toBeUndefined();
+    expect(parseFederationEnvelope({ v: 1, kind: 'request', id: 'x'.repeat(201), originRequestId: 'b', text: 'c' })).toBeUndefined();
+    expect(parseFederationEnvelope({ v: 1, kind: 'request', id: 'x'.repeat(200), originRequestId: 'b', text: 't'.repeat(8000) })).toMatchObject({ kind: 'request' });
+    expect(parseFederationEnvelope({ v: 1, kind: 'request', id: 'a', originRequestId: 'b', text: 't'.repeat(8001) })).toBeUndefined();
+    expect(parseFederationEnvelope({ v: 1, kind: 'request', id: 'a', originRequestId: 'b', text: '   ' })).toBeUndefined();
+    expect(parseFederationEnvelope({ v: 1, kind: 'reply', id: 'a', originRequestId: 'b', text: 'ok', revision: 0, outcome: 'answered' })).toBeUndefined();
+    expect(parseFederationEnvelope({ v: 1, kind: 'reply', id: 'a', originRequestId: 'b', text: 'ok', revision: 1.5, outcome: 'answered' })).toBeUndefined();
+    expect(parseFederationEnvelope({ v: 1, kind: 'reply', id: 'a', originRequestId: 'b', text: 'ok', revision: 1, outcome: 'bogus' })).toBeUndefined();
+    expect(parseFederationEnvelope({ v: 1, kind: 'reply', id: 'a', originRequestId: 'b', text: 'ok', revision: 1, outcome: 'answered' })).toMatchObject({ kind: 'reply', revision: 1 });
     await expect(f.b.api.report('remote-agent', r.id, 'answered', 'yes')).rejects.toThrow('Only this receiving controller');
+    await expect(f.b.api.report(f.b.self.agentId, 'missing-id', 'answered', 'yes')).rejects.toThrow('Only this receiving controller');
+    await expect(f.a.api.report(f.a.self.agentId, r.id, 'answered', 'yes')).rejects.toThrow('Only this receiving controller');
+    await expect(f.b.api.report(f.b.self.agentId, r.id, 'answered', '   ')).rejects.toThrow('explicit outcome');
+    await expect(f.b.api.triage(f.b.self.agentId, r.id, 'bogus' as never, 'why')).rejects.toThrow('Choose now');
+    await expect(f.b.api.triage('wrong-caller', r.id, 'now', 'why')).rejects.toThrow('Only the receiving controller');
+    await expect(f.b.api.triage(f.b.self.agentId, 'missing-id', 'now', 'why')).rejects.toThrow('Only the receiving controller');
+    await expect(f.a.api.triage(f.a.self.agentId, r.id, 'now', 'why')).rejects.toThrow('Only the receiving controller');
+    await expect(f.b.api.triage(f.b.self.agentId, r.id, 'now', '   ')).rejects.toThrow('Give the reason');
+    f.revoke();
+    await expect(f.b.api.report(f.b.self.agentId, r.id, 'answered', 'yes')).rejects.toThrow('Only this receiving controller');
+    await expect(f.b.api.triage(f.b.self.agentId, r.id, 'now', 'why')).rejects.toThrow('Only the receiving controller');
+  });
+
+  it('validates offer/cause inputs, retry max depth, list/namesController scoping, and exact cause expiry boundaries', async () => {
+    const f = fixture();
+    await expect(f.a.api.offer(f.a.self.agentId, 'Laptop', f.b.self.agentId, '', 'work')).rejects.toThrow('origin request id');
+    await expect(f.a.api.offer(f.a.self.agentId, 'Laptop', f.b.self.agentId, 'ok', '   ')).rejects.toThrow('origin request id');
+    await expect(f.a.api.offer(f.a.self.agentId, 'Laptop', f.b.self.agentId, 'ok', 'work', undefined, { of: '', intentId: 'i1' })).rejects.toThrow('retry_of');
+    await expect(f.a.api.offer(f.a.self.agentId, 'Laptop', f.b.self.agentId, 'ok', 'work', undefined, { of: 'r1', intentId: '' })).rejects.toThrow('retry_of');
+    expect(() => f.a.api.cause(f.a.self.agentId, undefined, 123)).toThrow('caused_by must identify');
+    expect(() => f.a.api.cause(f.a.self.agentId, undefined, '')).toThrow('caused_by must identify');
+
+    // Exact expiry boundary on active and linked causes (expiresAt === now is expired).
+    const first = await f.offer();
+    await f.pump();
+    const incoming = f.b.api.list(f.b.self.agentId)[0];
+    expect(f.b.api.namesController('Desktop', f.a.self.agentId)).toBe(true);
+    expect(f.b.api.namesController('Desktop', 'other-agent')).toBe(false);
+    expect(f.b.api.list('unrelated-caller')).toEqual([]);
+    await f.b.deps.store.update((file) => {
+      file.requests.push({ ...structuredClone(incoming), id: 'other-caller-req', callerId: 'specific-caller', machineId: 'OtherHost' });
+    });
+    expect(f.b.api.list('specific-caller').map((r) => r.id)).toEqual(['other-caller-req']);
+    expect(f.b.api.list(f.b.self.agentId)).toHaveLength(2);
+    expect(f.b.api.namesController('DESKTOP', f.a.self.agentId)).toBe(true);
+
+    // Exact expiry boundary on active context inputs (expiresAt === now is expired).
+    const activeInput = await f.b.api.news(f.a.self, f.b.self.agentId, { rootId: 'exact-act', depth: 2 }, {});
+    f.b.context.end();
+    f.b.context.prepare({ ...activeInput, expiresAt: f.b.deps.now() + 50 }).accepted('prompt');
+    f.b.context.start();
+    f.advance(49);
+    expect(f.b.api.cause(f.b.self.agentId)?.id).toBe(activeInput.id);
+    f.advance(1);
+    expect(f.b.api.cause(f.b.self.agentId)).toBeUndefined();
+    f.b.context.end();
+
+    // At exact expiresAt - 1, linked cause is live; at exact expiresAt, cause is expired.
+    f.advance(FEDERATED_REQUEST_LIMITS.ttl - 51);
+    expect(f.b.api.cause(f.b.self.agentId, incoming.localRequestId)).toBeDefined();
+    f.advance(1);
+    expect(f.b.api.cause(f.b.self.agentId, incoming.localRequestId)).toBeUndefined();
+    expect(f.b.api.cause(f.b.self.agentId)).toBeUndefined();
+
+    // Retry from a deeper turn inherits Math.max(previous.depth, parent.depth).
+    const g = fixture();
+    vi.mocked(g.a.deps.send).mockResolvedValueOnce({ deliveryId: '', error: 'Refused' });
+    const refused = await g.offer();
+    const deepNews = await g.a.api.news(g.b.self, g.a.self.agentId, { rootId: 'deep-root', depth: 5 }, { message: 'deep' });
+    g.a.context.prepare(deepNews).accepted('prompt');
+    g.a.context.start();
+    const retried = await g.a.api.offer(g.a.self.agentId, 'Laptop', g.b.self.agentId, refused.originRequestId, refused.text, undefined, { of: refused.id, intentId: 'deep-retry' });
+    expect(retried.cause.depth).toBe(6);
+    // Replaying same intentId with mismatched originRequestId, targetId, or retryOf throws.
+    await expect(g.a.api.offer(g.a.self.agentId, 'Laptop', g.b.self.agentId, 'other-origin', refused.text, undefined, { of: refused.id, intentId: 'deep-retry' })).rejects.toThrow('different');
+    await expect(g.a.api.offer(g.a.self.agentId, 'Laptop', 'other-target', refused.originRequestId, refused.text, undefined, { of: refused.id, intentId: 'deep-retry' })).rejects.toThrow('different');
+    await expect(g.a.api.offer(g.a.self.agentId, 'Laptop', g.b.self.agentId, refused.originRequestId, refused.text, undefined, { of: 'other-retry-of', intentId: 'deep-retry' })).rejects.toThrow('different');
+
+    // Replaying an existing outgoing offer with mismatched fields or revoked pairing throws.
+    g.revoke();
+    await expect(g.a.api.offer(g.a.self.agentId, 'Laptop', g.b.self.agentId, refused.originRequestId, refused.text)).rejects.toThrow('former pairing');
+    expect(first.id).toBeTruthy();
+  });
+
+  it('counts transport duplicates only for matching machine, peer agent, envelope kind, and active authorization', async () => {
+    const f = fixture();
+    const sent = await f.offer();
+    await f.pump();
+    const reqEnv = { v: 1, kind: 'request', id: sent.id, originRequestId: sent.originRequestId, text: sent.text };
+
+    // Non-matching cases are no-ops.
+    await f.b.api.duplicate('Desktop', f.a.self.agentId, { envelope: { v: 99 } });
+    await f.b.api.duplicate('Desktop', f.a.self.agentId, { envelope: { v: 1, kind: 'pause', reason: 'old' } });
+    await f.b.api.duplicate('Desktop', f.a.self.agentId, { envelope: { ...reqEnv, id: 'unknown-id' } });
+    await f.b.api.duplicate('WrongMachine', f.a.self.agentId, { envelope: reqEnv });
+    await f.b.api.duplicate('Desktop', 'wrong-agent', { envelope: reqEnv });
+    expect(f.b.file().requests[0].duplicates).toBe(0);
+
+    // Matching incoming duplicate increments counter and records duplicate.
+    await f.b.api.duplicate('Desktop', f.a.self.agentId, { envelope: reqEnv });
+    expect(f.b.file().requests[0].duplicates).toBe(1);
+    expect(f.b.deps.record).toHaveBeenCalledWith(expect.objectContaining({ id: sent.id, duplicates: 1 }), 'duplicate');
+
+    // Matching outgoing duplicate (e.g. reply duplicate checked against targetId) increments counter; wrong target is ignored.
+    const replyEnv = { v: 1, kind: 'reply', id: sent.id, originRequestId: sent.originRequestId, revision: 1, outcome: 'answered', text: 'done' };
+    await f.a.api.duplicate('Laptop', 'wrong-target', { envelope: replyEnv });
+    expect(f.a.file().requests[0].duplicates).toBe(0);
+    await f.a.api.duplicate('Laptop', f.b.self.agentId, { envelope: replyEnv });
+    expect(f.a.file().requests[0].duplicates).toBe(1);
+
+    // Revoked request does not count duplicates.
+    f.revoke();
+    await f.b.api.duplicate('Desktop', f.a.self.agentId, { envelope: reqEnv });
+    expect(f.b.file().requests[0].duplicates).toBe(1);
+  });
+
+  it('enforces crossing, outgoingNews, news conflict/concurrency/expiry, finishNews, and authorizedNews vs authorized routing', async () => {
+    const f = fixture();
+    // crossing() checks depth, skips valid hand_off_request envelopes, and allows undefined cause.
+    await expect(f.a.api.crossing('Laptop', { rootId: 'r', depth: Number.MAX_SAFE_INTEGER + 1 }, {}, 'send_message')).rejects.toMatchObject({ code: 'depth_unrepresentable' });
+    await f.a.api.crossing('Laptop', undefined, { message: 'no cause' }, 'send_message');
+    expect(f.a.file().crossings.Laptop).toHaveLength(1);
+    await f.a.api.crossing('Laptop', { rootId: 'r', depth: 0 }, { envelope: { v: 1, kind: 'pause', reason: 'old' } }, 'hand_off_request');
+    expect(f.a.file().crossings.Laptop).toHaveLength(1);
+    await f.a.api.crossing('Laptop', { rootId: 'r', depth: 0 }, { envelope: { v: 99 } }, 'hand_off_request');
+    expect(f.a.file().crossings.Laptop).toHaveLength(2);
+
+    // outgoingNews delegates valid hand_off_request envelopes without writing file.news, sets agentName for non-self callers, and sets positive TTL.
+    await f.a.api.outgoingNews('Laptop', f.b.self.agentId, { rootId: 'ho', depth: 0 }, { envelope: { v: 1, kind: 'pause', reason: 'old' } }, 'hand_off_request');
+    expect(f.a.file().news).toBeUndefined();
+    await f.a.api.outgoingNews('Laptop', f.b.self.agentId, { rootId: 'n1', depth: 0 }, { message: 'from project' }, 'send_message', 'project-agent-1');
+    expect(f.a.file().news?.Laptop).toMatchObject({
+      callerId: 'project-agent-1',
+      origin: expect.objectContaining({ agentId: 'project-agent-1', agentName: 'project-agent-1' }),
+    });
+    expect(f.a.file().news!.Laptop.expiresAt).toBe(f.a.deps.now() + FEDERATED_REQUEST_LIMITS.ttl);
+    await f.a.api.outgoingNews('Laptop', f.b.self.agentId, { rootId: 'n2', depth: 0 }, { message: 'from self' }, 'send_message');
+    expect(f.a.file().news?.Laptop.origin.agentName).toBe(f.a.self.agentName);
+
+    // authorizedNews applies to news (localRequestId === '') while authorized applies to requests (localRequestId !== '').
+    const authNews = vi.fn(() => true);
+    const authReq = vi.fn((_m: string, agent: string) => agent === f.a.self.agentId || agent === f.b.self.agentId);
+    f.b.deps.authorizedNews = authNews;
+    f.b.deps.authorized = authReq;
+    const cause = { rootId: 'news-c', depth: 1 };
+    await f.b.api.news(f.a.self, f.b.self.agentId, cause, { message: 'm' }, 'send_message', 'del-1');
+    expect(authNews).toHaveBeenCalled();
+
+    // Fast-path pending news retry rejects every mismatched field and revoked authorization.
+    await expect(f.b.api.news({ ...f.a.self, agentId: 'spoof' }, f.b.self.agentId, cause, {}, 'send_message', 'del-1')).rejects.toThrow('does not match');
+    await expect(f.b.api.news(f.a.self, 'other-target', cause, {}, 'send_message', 'del-1')).rejects.toThrow('does not match');
+    await expect(f.b.api.news(f.a.self, f.b.self.agentId, { rootId: 'other', depth: 1 }, {}, 'send_message', 'del-1')).rejects.toThrow('does not match');
+    authNews.mockReturnValueOnce(false);
+    await expect(f.b.api.news(f.a.self, f.b.self.agentId, cause, {}, 'send_message', 'del-1')).rejects.toThrow('does not match');
+
+    // Concurrent news admission with same deliveryId records crossing only once and validates mismatched concurrent retry.
+    const updateOrig = f.b.deps.store.update;
+    let releaseFirst!: () => void;
+    let pausedOnce = false;
+    f.b.deps.store.update = async (change, cur) => {
+      if (!pausedOnce) {
+        pausedOnce = true;
+        await new Promise<void>((resolve) => { releaseFirst = resolve; });
+      }
+      return updateOrig(change, cur);
+    };
+    vi.mocked(f.b.deps.record).mockClear();
+    const p1 = f.b.api.news(f.a.self, f.b.self.agentId, { rootId: 'conc', depth: 0 }, {}, 'send_message', 'del-conc');
+    const p2 = f.b.api.news(f.a.self, f.b.self.agentId, { rootId: 'conc', depth: 0 }, {}, 'send_message', 'del-conc');
+    const pBad = f.b.api.news({ ...f.a.self, agentId: 'evil' }, f.b.self.agentId, { rootId: 'conc', depth: 0 }, {}, 'send_message', 'del-conc');
+    const pBadTarget = f.b.api.news(f.a.self, 'wrong-target', { rootId: 'conc', depth: 0 }, {}, 'send_message', 'del-conc');
+    const pBadCause = f.b.api.news(f.a.self, f.b.self.agentId, { rootId: 'wrong-cause', depth: 0 }, {}, 'send_message', 'del-conc');
+    // Let p2 commit first while p1 is queued, then release p1 so p1 hits in-lock `if (saved)`.
+    await p2;
+    releaseFirst();
+    const [r1, bad1, bad2, bad3] = await Promise.allSettled([p1, pBad, pBadTarget, pBadCause]);
+    f.b.deps.store.update = updateOrig;
+    expect(r1.status).toBe('fulfilled');
+    expect(bad1.status).toBe('rejected');
+    expect(bad2.status).toBe('rejected');
+    expect(bad3.status).toBe('rejected');
+    expect(vi.mocked(f.b.deps.record).mock.calls.filter((c) => c[1] === 'crossing')).toHaveLength(1);
+
+    // Exact expiry sweeps active pendingNews at saved.expiresAt === now, keeping unexpired ones.
+    f.advance(FEDERATED_REQUEST_LIMITS.ttl);
+    await f.b.api.news(f.a.self, f.b.self.agentId, { rootId: 'fresh-sweep', depth: 0 }, {}, 'send_message', 'del-fresh');
+    expect(Object.values(f.b.file().pendingNews ?? {}).map((r) => r.id)).toEqual(['del-fresh']);
+
+    // finishNews on an unknown deliveryId does not invoke store.update.
+    const updateSpy = vi.spyOn(f.b.deps.store, 'update');
+    await f.b.api.finishNews('Desktop', 'nonexistent-delivery');
+    expect(updateSpy).not.toHaveBeenCalled();
+  });
+
+  it('rejects every reply/request conflict field, non-terminal timeout replacement, and concurrent duplicate reply', async () => {
+    const f = fixture();
+    const sent = await f.offer();
+    await f.pump();
+    const validCause = { rootId: sent.cause.rootId, depth: 1, parentId: sent.id };
+    const validReply: FederationRequestEnvelope = { v: 1, kind: 'reply', id: sent.id, originRequestId: sent.originRequestId, revision: 1, outcome: 'answered', text: 'done' };
+
+    // Unsafe depth in receive() fails before any state change.
+    await expect(f.a.api.receive(f.b.self, f.a.self.agentId, { rootId: sent.id, depth: Number.MAX_SAFE_INTEGER + 1 }, validReply)).rejects.toMatchObject({ code: 'depth_unrepresentable' });
+
+    // Reply mismatch checks on every field.
+    await expect(f.a.api.receive(f.b.self, f.a.self.agentId, validCause, { ...validReply, id: 'missing' })).rejects.toThrow('does not match');
+    await expect(f.b.api.receive(f.a.self, f.b.self.agentId, validCause, validReply)).rejects.toThrow('does not match'); // incoming, not outgoing
+    await expect(f.a.api.receive({ ...f.b.self, machineId: 'Other' }, f.a.self.agentId, validCause, validReply)).rejects.toThrow('does not match');
+    await expect(f.a.api.receive(f.b.self, f.a.self.agentId, validCause, { ...validReply, originRequestId: 'wrong-origin' })).rejects.toThrow('does not match');
+    await expect(f.a.api.receive(f.b.self, f.a.self.agentId, { ...validCause, rootId: 'wrong-root' }, validReply)).rejects.toThrow('does not match');
+    await expect(f.a.api.receive(f.b.self, f.a.self.agentId, { ...validCause, parentId: 'wrong-parent' }, validReply)).rejects.toThrow('does not match');
+
+    // Non-terminal reply cannot replace a localFinalReportTimeoutAt timeout.
+    await f.a.deps.store.update((file) => {
+      file.requests[0].outcome = 'failed';
+      file.requests[0].localFinalReportTimeoutAt = f.a.deps.now();
+    });
+    await expect(f.a.api.receive(f.b.self, f.a.self.agentId, validCause, { ...validReply, outcome: 'under_way' })).rejects.toThrow('already reported a final outcome');
+
+    // Concurrent duplicate reply hits in-lock replay branch and records duplicate without double-presenting.
+    const updateOrig = f.a.deps.store.update;
+    let releaseFirst!: () => void;
+    let held = false;
+    f.a.deps.store.update = async (change, cur) => {
+      if (!held) {
+        held = true;
+        await new Promise<void>((resolve) => { releaseFirst = resolve; });
+      }
+      return updateOrig(change, cur);
+    };
+    vi.mocked(f.a.deps.present).mockClear();
+    const r1 = f.a.api.receive(f.b.self, f.a.self.agentId, validCause, validReply);
+    const r2 = f.a.api.receive(f.b.self, f.a.self.agentId, validCause, validReply);
+    await r2;
+    releaseFirst();
+    await r1;
+    f.a.deps.store.update = updateOrig;
+    expect(f.a.file().requests[0].duplicates).toBe(1);
+    expect(f.a.deps.present).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(f.a.deps.record).mock.calls.filter((c) => c[1] === 'duplicate')).toHaveLength(1);
+    expect(vi.mocked(f.a.deps.record).mock.calls.filter((c) => c[1] === 'crossing')).toHaveLength(2); // initial offer + 1st reply only
+
+    // Duplicate incoming request conflict checks on every field.
+    const origEnv: FederationRequestEnvelope = { v: 1, kind: 'request', id: sent.id, originRequestId: sent.originRequestId, text: sent.text };
+    await expect(f.a.api.receive(f.b.self, f.a.self.agentId, { rootId: sent.id, depth: 0 }, origEnv)).rejects.toThrow('conflicts'); // existing is outgoing
+    await expect(f.b.api.receive({ ...f.a.self, machineId: 'Other' }, f.b.self.agentId, sent.cause, origEnv)).rejects.toThrow('conflicts');
+    await expect(f.b.api.receive({ ...f.a.self, agentId: 'other' }, f.b.self.agentId, sent.cause, origEnv)).rejects.toThrow('conflicts');
+    await expect(f.b.api.receive(f.a.self, f.b.self.agentId, sent.cause, { ...origEnv, text: 'tampered' })).rejects.toThrow('conflicts');
+    await expect(f.b.api.receive(f.a.self, f.b.self.agentId, sent.cause, { ...origEnv, originRequestId: 'tampered' })).rejects.toThrow('conflicts');
+    f.b.deps.epoch = () => ({ sender: 'new-epoch', receiver: 'new-epoch' });
+    await expect(f.b.api.receive(f.a.self, f.b.self.agentId, sent.cause, origEnv)).rejects.toThrow('conflicts');
+
+    // Duplicate incoming request while promptState is pending retries presentIncoming, whereas accepted does not.
+    const g = fixture();
+    await g.offer();
+    const env2 = g.queue[0];
+    vi.mocked(g.b.deps.present).mockRejectedValueOnce(new FederationInputNotReady('busy'));
+    await g.pump();
+    expect(g.b.file().requests[0]).toMatchObject({ promptState: 'pending', reason: 'Waiting for this controller to be ready.' });
+    await g.b.api.receive(g.a.self, g.b.self.agentId, env2.cause, env2.envelope);
+    expect(g.b.file().requests[0].promptState).toBe('accepted');
+    expect(g.b.deps.present).toHaveBeenCalledTimes(2);
+    // Once accepted, another duplicate does not re-present.
+    await g.b.api.receive(g.a.self, g.b.self.agentId, env2.cause, env2.envelope);
+    expect(g.b.deps.present).toHaveBeenCalledTimes(2);
+  });
+
+  it('covers presentIncoming rollback/faults, showNotice multi-prompt/revocation, sendPending reply states, and reconcile delivery transitions', async () => {
+    // 1. createLocal failure rolls promptState back to pending; FederationInputNotReady skips fault(); generic error invokes fault().
+    const f = fixture();
+    const fault = f.b.deps.fault = vi.fn();
+    const s = await f.offer();
+    vi.mocked(f.b.deps.createLocal).mockRejectedValueOnce(new Error('local-db-down'));
+    await f.pump();
+    expect(f.b.file().requests[0].promptState).toBe('pending');
+    fault.mockClear();
+
+    vi.mocked(f.b.deps.present).mockRejectedValueOnce(new FederationInputNotReady('busy'));
+    await f.b.api.reconcile();
+    expect(f.b.file().requests[0]).toMatchObject({ promptState: 'pending', reason: 'Waiting for this controller to be ready.' });
+    expect(fault).not.toHaveBeenCalled();
+
+    vi.mocked(f.b.deps.present).mockRejectedValueOnce(new Error('unknown-crash'));
+    await f.b.api.reconcile();
+    expect(f.b.file().requests[0]).toMatchObject({ promptState: 'claimed', reason: 'Controller input acceptance is unconfirmed. Inspect this request before continuing.' });
+    expect(fault).toHaveBeenCalledTimes(1);
+
+    // 2. showNotice with multiple replyPrompts (1 accepted, 1 pending -> FederationInputNotReady keeps noticePending).
+    const g = fixture();
+    const gs = await g.offer();
+    await g.pump();
+    await g.b.api.report(g.b.self.agentId, gs.id, 'under_way', 'Step 1');
+    await g.pump();
+    vi.mocked(g.a.deps.present).mockRejectedValueOnce(new FederationInputNotReady('busy-on-step-2'));
+    await g.b.api.report(g.b.self.agentId, gs.id, 'answered', 'Step 2');
+    await g.pump();
+    expect(g.a.file().requests[0].noticePending).toBe('reply');
+    expect(g.a.file().requests[0].replyPrompts?.map((p) => p.state)).toEqual(['accepted', 'pending']);
+    // While unauthorized, showNotice skips presenting the pending reply prompt.
+    g.revoke();
+    const presentCallsBefore = vi.mocked(g.a.deps.present).mock.calls.length;
+    await g.a.api.reconcile();
+    expect(vi.mocked(g.a.deps.present).mock.calls.filter((c) => c[1] === 'reply')).toHaveLength(
+      vi.mocked(g.a.deps.present).mock.calls.slice(0, presentCallsBefore).filter((c) => c[1] === 'reply').length,
+    );
+
+    // 3. sendPending: indeterminate on initial send sets deliveryUncertain; reply refused/delivered/unadmitted-expired/fallback error.
+    const h = fixture();
+    vi.mocked(h.a.deps.send).mockImplementationOnce(async (_c, _m, _t, _e, _ca, key) => {
+      h.statuses.set(key, { callId: key, callerId: h.a.self.agentId, targetId: h.b.self.agentId, tool: 'hand_off_request', state: 'indeterminate', queuedAt: '', updatedAt: '', attempts: 1 });
+      return { deliveryId: key, error: 'Uncertain transport' };
+    });
+    const unc = await h.offer();
+    expect(unc).toMatchObject({ delivery: 'refused', deliveryUncertain: true });
+
+    // Non-indeterminate refusal does NOT set deliveryUncertain.
+    vi.mocked(h.a.deps.send).mockResolvedValueOnce({ deliveryId: 'clean-refusal', error: 'Clean refusal' });
+    const cleanRef = await h.a.api.offer(h.a.self.agentId, 'Laptop', h.b.self.agentId, 'local-clean-ref', 'Work');
+    expect(cleanRef).toMatchObject({ delivery: 'refused' });
+    expect(cleanRef.deliveryUncertain).toBeUndefined();
+
+    // Exact expiry boundary prevents sendPending from sending an unsent outgoing request.
+    const h2 = fixture();
+    vi.mocked(h2.a.deps.send).mockRejectedValueOnce(new Error('offline-first'));
+    const unsent = await h2.offer();
+    expect(unsent.deliveryId).toBeUndefined();
+    h2.advance(FEDERATED_REQUEST_LIMITS.ttl);
+    vi.mocked(h2.a.deps.send).mockClear();
+    await h2.a.api.reconcile();
+    expect(h2.a.deps.send).not.toHaveBeenCalled();
+    expect(h2.a.file().requests[0].delivery).toBe('expired');
+
+    // Reply delivery states: unadmitted fallback error, unadmitted exact-expiry, refused status, delivered status.
+    const r = fixture();
+    const rs = await r.offer();
+    await r.pump();
+    vi.mocked(r.b.deps.send).mockResolvedValueOnce({ deliveryId: '' });
+    await r.b.api.report(r.b.self.agentId, rs.id, 'under_way', 'Step 1');
+    expect(r.b.file().requests[0].replies![0].error).toContain('retry pending');
+    // Unadmitted reply expires at exact reply.expiresAt.
+    r.advance(FEDERATED_REQUEST_LIMITS.ttl);
+    // Keep request alive by extending request.expiresAt so we isolate unadmitted reply expiry.
+    await r.b.deps.store.update((file) => { file.requests[0].expiresAt = r.b.deps.now() + 10_000; });
+    await r.b.api.reconcile();
+    expect(r.b.file().requests[0].replies![0]).toMatchObject({ delivery: 'expired', error: expect.stringContaining('expired while waiting for durable admission') });
+
+    // Reply with refused delivery status marks reply 'refused' (not 'expired') and shows failure notice.
+    await r.b.api.report(r.b.self.agentId, rs.id, 'answered', 'Final');
+    const finalReplyId = r.b.file().requests[0].replies![1].deliveryId!;
+    r.statuses.get(finalReplyId)!.state = 'refused';
+    r.statuses.get(finalReplyId)!.reason = 'Peer rejected';
+    await r.b.api.reconcile();
+    expect(r.b.file().requests[0].replies![1]).toMatchObject({ delivery: 'refused', error: expect.stringContaining('Peer rejected') });
+
+    // Reply with delivered status marks reply 'delivered' (and does not mark while still 'queued').
+    const r2 = fixture();
+    const rs2 = await r2.offer();
+    await r2.pump();
+    await r2.b.api.report(r2.b.self.agentId, rs2.id, 'answered', 'Done');
+    await r2.b.api.reconcile();
+    expect(r2.b.file().requests[0].replies![0].delivery).toBe('accepted');
+    await r2.pump();
+    await r2.b.api.reconcile();
+    expect(r2.b.file().requests[0].replies![0].delivery).toBe('delivered');
+
+    // Non-backpressure error in reportOutcome (report limit) does NOT call recordLimit.
+    const rl = fixture();
+    const rls = await rl.offer();
+    await rl.pump();
+    await rl.b.deps.store.update((file) => {
+      file.requests[0].replies = Array.from({ length: 64 }, (_, i) => ({ revision: i + 1, outcome: 'under_way', text: 'p', delivery: 'delivered', rateAdmitted: true }));
+    });
+    await expect(rl.b.api.report(rl.b.self.agentId, rls.id, 'under_way', '65th')).rejects.toThrow('report limit');
+    expect(rl.b.deps.recordLimit).not.toHaveBeenCalled();
+
+    // Reconcile outgoing status transitions: refused, expired, indeterminate, awaitingController+expired, and preserving final report reason on late delivered confirmation.
+    for (const statusState of ['refused', 'expired', 'indeterminate'] as const) {
+      const k = fixture();
+      const ks = await k.offer();
+      k.statuses.get(ks.id)!.state = statusState;
+      k.statuses.get(ks.id)!.reason = `outbox-${statusState}`;
+      await k.a.api.reconcile();
+      expect(k.a.file().requests[0]).toMatchObject({
+        delivery: statusState === 'expired' ? 'expired' : 'refused',
+        reason: `outbox-${statusState}`,
+        ...(statusState === 'indeterminate' ? { deliveryUncertain: true } : {}),
+      });
+      if (statusState !== 'indeterminate') expect(k.a.file().requests[0].deliveryUncertain).toBeUndefined();
+      expect(k.a.deps.present).toHaveBeenCalledWith(expect.objectContaining({ id: ks.id }), 'failure');
+    }
+
+    // awaitingController + outbox expired -> delivery: 'expired' (not 'refused').
+    const aw = fixture();
+    const aws = await aw.offer();
+    aw.revoke();
+    aw.a.deps.awaitingController = () => true;
+    aw.statuses.get(aws.id)!.state = 'expired';
+    aw.statuses.get(aws.id)!.reason = 'Outbox TTL elapsed';
+    await aw.a.api.reconcile();
+    expect(aw.a.file().requests[0]).toMatchObject({ delivery: 'expired', reason: 'Outbox TTL elapsed' });
+
+    // Confirming delivered after a final report arrived must preserve the final report reason and NOT trigger a failure notice.
+    const lateDel = fixture();
+    const lds = await lateDel.offer();
+    await lateDel.pump();
+    await lateDel.b.api.report(lateDel.b.self.agentId, lds.id, 'answered', 'Preserved answer explanation');
+    // Keep outgoing request in delivery: 'accepted' while delivering the reply first.
+    lateDel.statuses.get(lds.id)!.state = 'queued';
+    await lateDel.pump();
+    vi.mocked(lateDel.a.deps.present).mockClear();
+    lateDel.statuses.get(lds.id)!.state = 'delivered';
+    lateDel.statuses.get(lds.id)!.reason = 'Transport detail';
+    await lateDel.a.api.reconcile();
+    expect(lateDel.a.file().requests[0]).toMatchObject({ delivery: 'delivered', outcome: 'answered', reason: 'Preserved answer explanation' });
+    expect(lateDel.a.deps.present).not.toHaveBeenCalledWith(expect.anything(), 'failure');
+
+    // Reconcile rethrows non-backpressure errors during incoming expiry when still non-terminal.
+    const errRec = fixture();
+    await errRec.offer();
+    await errRec.pump();
+    errRec.advance(FEDERATED_REQUEST_LIMITS.ttl);
+    errRec.b.deps.store.update = async () => { throw new Error('disk-io-failed'); };
+    await expect(errRec.b.api.reconcile()).rejects.toThrow('disk-io-failed');
+    expect(s.id).toBeTruthy();
+  });
+
+  it('verifies rate-limit exact 60s window, retryAfterMs min timestamp, strict authorized agent checks, report/triage notice boundaries, and rate-limited expiry reply flushes', async () => {
+    // 1. Exact 60_000ms crossing expiry boundary & Math.min retryAfterMs across staggered timestamps.
+    const f = fixture();
+    const t0 = f.a.deps.now();
+    await f.a.api.crossing('Laptop', undefined, { message: 'first' }, 'send_message');
+    f.advance(10_000);
+    for (let i = 1; i < FEDERATED_REQUEST_LIMITS.perMinute; i++) {
+      await f.a.api.crossing('Laptop', undefined, { message: `m-${i}` }, 'send_message');
+    }
+    // At t0 + 10_000, oldest crossing is t0 -> retryAfterMs must be 50_000 (not 60_000 from Math.max).
+    await expect(f.a.api.crossing('Laptop', undefined, { message: 'over' }, 'send_message')).rejects.toMatchObject({ code: 'rate_limited', retryAfterMs: 50_000 });
+    // At exact t0 + 60_000 (now - t0 === 60_000), the t0 crossing expires and a new crossing is admitted.
+    f.advance(50_000);
+    expect(f.a.deps.now()).toBe(t0 + 60_000);
+    await f.a.api.crossing('Laptop', undefined, { message: 'at-exact-60s' }, 'send_message');
+
+    // 2. Strict authorized() agent argument check: incoming uses origin.agentId, outgoing uses targetId.
+    const a2 = fixture();
+    a2.a.deps.authorized = vi.fn((_m, agent) => agent === a2.b.self.agentId);
+    a2.b.deps.authorized = vi.fn((_m, agent) => agent === a2.a.self.agentId);
+    const req2 = await a2.offer();
+    await a2.pump();
+    // Non-triage, non-expiry report must NOT set triage, record 'triage', set noticePending, or present needs_user/failure.
+    vi.mocked(a2.b.deps.record).mockClear();
+    vi.mocked(a2.b.deps.present).mockClear();
+    await a2.b.api.report(a2.b.self.agentId, req2.id, 'under_way', 'Progress only');
+    expect(a2.b.file().requests[0].triage).toBeUndefined();
+    expect(a2.b.file().requests[0].noticePending).toBeUndefined();
+    expect(vi.mocked(a2.b.deps.record).mock.calls.filter((c) => c[1] === 'triage')).toHaveLength(0);
+    expect(a2.b.deps.present).not.toHaveBeenCalled();
+
+    // Non-needs_user triage ('now') records 'triage' but does NOT set noticePending or present needs_user.
+    await a2.b.api.triage(a2.b.self.agentId, req2.id, 'now', 'Working now');
+    expect(a2.b.file().requests[0].noticePending).toBeUndefined();
+    expect(a2.b.deps.present).not.toHaveBeenCalled();
+
+    // 3. Reconciling an already refused/expired reply skips re-sending and re-presenting failure.
+    await a2.b.deps.store.update((file) => {
+      file.requests[0].replies = [
+        { revision: 1, outcome: 'under_way', text: 'r1', deliveryId: 'ref-id', delivery: 'refused', rateAdmitted: true },
+        { revision: 2, outcome: 'under_way', text: 'r2', deliveryId: 'exp-id', delivery: 'expired', rateAdmitted: true },
+      ];
+    });
+    a2.statuses.set('ref-id', { callId: 'ref-id', callerId: a2.b.self.agentId, targetId: a2.a.self.agentId, tool: 'hand_off_request', state: 'refused', queuedAt: '', updatedAt: '', attempts: 1 });
+    a2.statuses.set('exp-id', { callId: 'exp-id', callerId: a2.b.self.agentId, targetId: a2.a.self.agentId, tool: 'hand_off_request', state: 'expired', queuedAt: '', updatedAt: '', attempts: 1 });
+    vi.mocked(a2.b.deps.send).mockClear();
+    vi.mocked(a2.b.deps.present).mockClear();
+    await a2.b.api.reconcile();
+    expect(a2.b.deps.send).not.toHaveBeenCalled();
+    expect(a2.b.deps.present).not.toHaveBeenCalled();
+
+    // 4. Rate-limited incoming expiry records limit ONCE per machine, skips repeated expiry attempts for same machine, and flushes existing unsent replies.
+    const rlExp = fixture();
+    const e1 = await rlExp.a.api.offer(rlExp.a.self.agentId, 'Laptop', rlExp.b.self.agentId, 'e1', 'Work 1');
+    const e2 = await rlExp.a.api.offer(rlExp.a.self.agentId, 'Laptop', rlExp.b.self.agentId, 'e2', 'Work 2');
+    await rlExp.pump();
+    await rlExp.b.deps.store.update((file) => {
+      for (const req of file.requests) {
+        req.replies = [{ revision: 1, outcome: 'under_way', text: 'pending-reply', rateAdmitted: true, expiresAt: rlExp.b.deps.now() + FEDERATED_REQUEST_LIMITS.ttl * 2 }];
+      }
+      file.crossings.Desktop = Array(FEDERATED_REQUEST_LIMITS.perMinute).fill(rlExp.b.deps.now() + FEDERATED_REQUEST_LIMITS.ttl);
+    });
+    rlExp.advance(FEDERATED_REQUEST_LIMITS.ttl);
+    vi.mocked(rlExp.b.deps.recordLimit).mockClear();
+    vi.mocked(rlExp.b.deps.send).mockClear();
+    await rlExp.b.api.reconcile();
+    // recordLimit called only once for the machine (second expired request skipped reportOutcome via rateLimitedExpiries),
+    // and BOTH requests still flushed their already-rate-admitted pending replies!
+    expect(rlExp.b.deps.recordLimit).toHaveBeenCalledTimes(1);
+    expect(rlExp.b.deps.send).toHaveBeenCalledTimes(2);
+    expect(e1.id).not.toBe(e2.id);
+
+    // 5. Expiry report sets noticePending: 'failure' and presents failure notice; rate-limited report calls recordLimit.
+    const expNotice = fixture();
+    const en = await expNotice.offer();
+    await expNotice.pump();
+    vi.mocked(expNotice.b.deps.present).mockClear();
+    expNotice.advance(FEDERATED_REQUEST_LIMITS.ttl);
+    await expNotice.b.api.reconcile();
+    expect(expNotice.b.deps.present).toHaveBeenCalledWith(expect.objectContaining({ id: en.id, outcome: 'failed' }), 'failure');
+
+    // 6. showNotice for non-reply preserves noticePending if receivedRevision or noticePending changed while present() ran.
+    const race = fixture();
+    const rs = await race.offer();
+    await race.pump();
+    let mutated = false;
+    vi.mocked(race.b.deps.present).mockImplementationOnce(async () => {
+      if (!mutated) {
+        mutated = true;
+        await race.b.deps.store.update((file) => { file.requests[0].receivedRevision = 99; });
+      }
+    });
+    await race.b.api.triage(race.b.self.agentId, rs.id, 'needs_user', 'Ask user');
+    expect(race.b.file().requests[0].noticePending).toBe('needs_user');
+
+    // Also if noticePending changed to 'failure' while 'needs_user' was presenting, keep 'failure'.
+    const race2 = fixture();
+    const rs2 = await race2.offer();
+    await race2.pump();
+    vi.mocked(race2.b.deps.present).mockImplementationOnce(async () => {
+      await race2.b.deps.store.update((file) => { file.requests[0].noticePending = 'failure'; });
+    });
+    await race2.b.api.triage(race2.b.self.agentId, rs2.id, 'needs_user', 'Ask user');
+    expect(race2.b.file().requests[0].noticePending).toBe('failure');
+  });
+
+  it('retains non-terminal claimed prompts, pending/claimed replyPrompts, and unsent replies across admission sweeps', async () => {
+    const f = fixture();
+    const base = await f.offer();
+    await f.pump();
+    const oldTime = f.a.deps.now() - FEDERATED_REQUEST_LIMITS.ttl - 2 * 24 * 60 * 60_000;
+    const cause = { rootId: 'r', depth: 1, parentId: 'p' };
+    await f.a.deps.store.update((file) => {
+      const seed = file.requests[0];
+      file.requests = [
+        { ...structuredClone(seed), id: 'keep-claimed-live', direction: 'incoming', outcome: 'under_way', promptState: 'claimed', createdAt: oldTime, expiresAt: oldTime },
+        { ...structuredClone(seed), id: 'drop-claimed-done', direction: 'incoming', outcome: 'answered', promptState: 'claimed', createdAt: oldTime, expiresAt: oldTime },
+        { ...structuredClone(seed), id: 'keep-reply-prompt-claimed', outcome: 'under_way', delivery: 'refused', createdAt: oldTime, expiresAt: oldTime,
+          replyPrompts: [{ revision: 1, outcome: 'under_way', text: 'x', cause, state: 'accepted' }, { revision: 2, outcome: 'under_way', text: 'y', cause, state: 'claimed' }] },
+        { ...structuredClone(seed), id: 'keep-unsent-reply', outcome: 'answered', delivery: 'refused', createdAt: oldTime, expiresAt: oldTime,
+          replies: [{ revision: 1, outcome: 'under_way', text: 'sent', delivery: 'delivered' }, { revision: 2, outcome: 'answered', text: 'pending' }] },
+        { ...structuredClone(seed), id: 'keep-live-delivered', outcome: 'under_way', delivery: 'delivered', createdAt: oldTime, expiresAt: oldTime },
+      ];
+    });
+    await f.a.api.offer(f.a.self.agentId, 'Laptop', f.b.self.agentId, 'sweep-trigger', 'Fresh');
+    const keptIds = f.a.file().requests.map((r) => r.id);
+    expect(keptIds).toContain('keep-claimed-live');
+    expect(keptIds).not.toContain('drop-claimed-done');
+    expect(keptIds).toContain('keep-reply-prompt-claimed');
+    expect(keptIds).toContain('keep-unsent-reply');
+    expect(keptIds).toContain('keep-live-delivered');
+    expect(base.id).toBeTruthy();
+  });
+});
+
+describe('createFederationRequestStore schema validation, caps, and depth repair boundaries', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    if (storeFixture.dir) {
+      removeTestTempDirSync(storeFixture.dir);
+      storeFixture.dir = '';
+    }
+  });
+
+  const validRecord = (id = 'req-1'): FederatedRequest => ({
+    id,
+    direction: 'incoming',
+    machineId: 'laptop',
+    callerId: 'controller',
+    targetId: 'controller',
+    origin: { machineId: 'laptop', machineName: 'Laptop', agentId: 'peer', agentName: 'Dispatcher' },
+    originRequestId: 'orig-1',
+    localRequestId: 'local-1',
+    text: 'Check build',
+    cause: { rootId: 'root-1', depth: 0 },
+    epoch: { sender: 's1', receiver: 'r1' },
+    createdAt: 1000,
+    expiresAt: 2000,
+    delivery: 'delivered',
+    outcome: 'under_way',
+    revision: 0,
+    receivedRevision: 0,
+    duplicates: 0,
+  });
+
+  it('does not treat MAX_SAFE_INTEGER depth as overflow and skips unnecessary rewrite in ready()', async () => {
+    storeFixture.dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fed-req-store-bounds-'));
+    const file = path.join(storeFixture.dir, 'dispatcher-federation-requests.json');
+    const rec = validRecord();
+    rec.cause.depth = Number.MAX_SAFE_INTEGER;
+    const raw = JSON.stringify({ version: 1, requests: [rec], paused: {}, crossings: {} });
+    fs.writeFileSync(file, raw);
+
+    vi.mocked(appLog).mockClear();
+    const store = createFederationRequestStore();
+    expect(store.get().requests[0].cause.depth).toBe(Number.MAX_SAFE_INTEGER);
+    await store.ready?.();
+    // File bytes stay untouched (no unnecessary rewrite) and no repair log is emitted.
+    expect(fs.readFileSync(file, 'utf8')).toBe(raw);
+    expect(vi.mocked(appLog).mock.calls.filter((c) => c[2] === 'Dispatcher tracing depth metadata repaired')).toEqual([]);
+  });
+
+  it('rejects every invalid top-level and per-record field across requests, news, and pendingNews', () => {
+    storeFixture.dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fed-req-store-valid-'));
+    const file = path.join(storeFixture.dir, 'dispatcher-federation-requests.json');
+    const writeAndExpectFail = (payload: unknown) => {
+      fs.writeFileSync(file, JSON.stringify(payload));
+      expect(() => createFederationRequestStore().get()).toThrow('unreadable');
+    };
+
+    // Top-level structural fields.
+    writeAndExpectFail({ version: 2, requests: [], paused: {}, crossings: {} });
+    writeAndExpectFail({ version: 1, requests: 'bad', paused: {}, crossings: {} });
+    writeAndExpectFail({ version: 1, requests: [], paused: null, crossings: {} });
+    writeAndExpectFail({ version: 1, requests: [], paused: {}, crossings: null });
+
+    // Per-field corruption alongside a valid record (proves .every, not .some).
+    const base = validRecord('good');
+    const badMutations: Array<(r: Record<string, unknown>) => void> = [
+      (r) => { r.id = 123; },
+      (r) => { r.machineId = 123; },
+      (r) => { r.callerId = 123; },
+      (r) => { r.targetId = 123; },
+      (r) => { r.text = 123; },
+      (r) => { r.originRequestId = 123; },
+      (r) => { r.origin = null; },
+      (r) => { r.origin = { agentId: 123, machineId: 'laptop' }; },
+      (r) => { r.origin = { agentId: 'a', machineId: 123 }; },
+      (r) => { r.epoch = null; },
+      (r) => { r.epoch = { sender: 123, receiver: 'r1' }; },
+      (r) => { r.epoch = { sender: 's1', receiver: 123 }; },
+      (r) => { r.cause = null; },
+      (r) => { r.cause = { rootId: 123, depth: 0 }; },
+      (r) => { r.cause = { rootId: 'r', depth: -1 }; },
+      (r) => { r.cause = { rootId: 'r', depth: 1.5 }; },
+      (r) => { r.createdAt = 'bad'; },
+      (r) => { r.expiresAt = 'bad'; },
+      (r) => { r.direction = 'sideways'; },
+      (r) => { r.delivery = 'mystery'; },
+      (r) => { r.outcome = 'mystery'; },
+    ];
+    for (const mutate of badMutations) {
+      const bad = structuredClone(validRecord('bad')) as unknown as Record<string, unknown>;
+      mutate(bad);
+      writeAndExpectFail({ version: 1, requests: [base, bad], paused: {}, crossings: {} });
+    }
+    const badNews = structuredClone(validRecord('bad-news')) as unknown as Record<string, unknown>;
+    badNews.outcome = 'invalid';
+    writeAndExpectFail({ version: 1, requests: [base], paused: {}, crossings: {}, news: { good: base, bad: badNews } });
+    writeAndExpectFail({ version: 1, requests: [base], paused: {}, crossings: {}, pendingNews: { good: base, bad: badNews } });
+  });
+
+  it('enforces the exact record-count cap on store updates', async () => {
+    storeFixture.dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fed-req-store-cap-'));
+    const store = createFederationRequestStore();
+    await store.update((f) => {
+      f.requests = Array.from({ length: FEDERATED_REQUEST_LIMITS.records }, (_, i) => validRecord(`r-${i}`));
+    });
+    expect(store.get().requests).toHaveLength(FEDERATED_REQUEST_LIMITS.records);
+    await expect(store.update((f) => {
+      f.requests.push(validRecord('overflow'));
+    })).rejects.toThrow('Federated request records are full.');
+    expect(store.get().requests).toHaveLength(FEDERATED_REQUEST_LIMITS.records);
   });
 });
