@@ -25,7 +25,8 @@ const hash = (value: Uint8Array | string) => createHash('sha256').update(value).
 // Each chunk crosses real file descriptors and fsync boundaries on both endpoints.
 describe('real-I/O handoff transport', { timeout: 30_000 }, () => {
   beforeEach(() => {
-    root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'handoff-receive-')));
+    // Use native realpath so Windows 8.3 short paths (e.g. RUNNER~1) match realFolder()'s fs.promises.realpath().
+    root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'handoff-receive-')));
     incoming = path.join(root, 'incoming'); outgoing = path.join(root, 'outgoing');
     fs.mkdirSync(incoming); fs.mkdirSync(outgoing); fs.mkdirSync(path.join(outgoing, 'files'));
   });

@@ -80,7 +80,8 @@ const peer = () => ({
 } as AnnexPeer);
 
 beforeEach(() => {
-  tempRoot = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'artifact-host-')));
+  // Use native realpath so Windows 8.3 short paths (e.g. RUNNER~1) match fs.promises.realpath().
+  tempRoot = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'artifact-host-')));
   state.userData = path.join(tempRoot, 'userdata');
   state.downloads = path.join(tempRoot, 'downloads');
   fs.mkdirSync(state.userData, { mode: 0o700 });
