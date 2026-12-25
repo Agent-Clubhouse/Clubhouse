@@ -86,7 +86,8 @@ test('the connection view: both directions with their own tools, saved in the st
   await conductor.click();
   // The Connections card is in the agent's details panel.
   const head = w.locator('[data-testid="details-card-connections-toggle"]').first();
-  if (!(await head.isVisible().catch(() => false))) await w.getByRole('button', { name: 'Agent details' }).first().click();
+  const toggle = w.getByRole('button', { name: 'Agent details' }).first();
+  if ((await toggle.getAttribute('aria-pressed')) !== 'true') await toggle.click();
   await expect(head).toBeVisible({ timeout: 15_000 });
   const details = w.getByTestId('agent-details');
   await expect(details.getByTestId('details-card-settings')).toHaveAccessibleName('Settings');
@@ -148,7 +149,8 @@ test('the Connections card creates and restores a two-way connection', async () 
     }
     await conductor.click();
     const head = w.getByTestId('details-card-connections-toggle').first();
-    if (!(await head.isVisible().catch(() => false))) await w.getByRole('button', { name: 'Agent details' }).first().click();
+    const toggle = w.getByRole('button', { name: 'Agent details' }).first();
+    if ((await toggle.getAttribute('aria-pressed')) !== 'true') await toggle.click();
     await expect(head).toBeVisible({ timeout: 15_000 });
     if ((await head.getAttribute('aria-expanded')) !== 'true') await head.click();
   };
