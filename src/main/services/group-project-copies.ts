@@ -51,6 +51,24 @@ function validateReplicaState(value: unknown): ReplicaState {
   return { version: 1, ...(typeof v.syncedAt === 'string' && { syncedAt: v.syncedAt }), ...(v.hostRemoved === true && { hostRemoved: true }) };
 }
 
+/**
+ * What a host's snapshot is to the copy held here, going by the board's identity and sequence number:
+ * - `next`: the same board, no older than the copy. The only one to store, with `cleared`.
+ * - `cleared`: the host gave the board a new identity with a newer number, as when it clears the board.
+ * - `older`: a number below the copy's, as after the host restored a backup.
+ * - `other_board`: a new identity without a newer number. Never taken for a clear.
+ * - `no_identity`: the copy knows the board's identity and the snapshot names none.
+ */
+export function judgeSnapshot(
+  held: Pick<HostState, 'seq' | 'boardIncarnation'>, snapshot: Pick<ReplicaSnapshot, 'seq' | 'boardIncarnation'>,
+): 'next' | 'cleared' | 'older' | 'other_board' | 'no_identity' {
+  if (held.boardIncarnation !== undefined && snapshot.boardIncarnation === undefined) return 'no_identity';
+  const differs = held.boardIncarnation !== undefined && snapshot.boardIncarnation !== held.boardIncarnation;
+  if (differs && snapshot.seq > held.seq) return 'cleared';
+  if (held.seq > 0 && snapshot.seq < held.seq) return 'older';
+  return differs ? 'other_board' : 'next';
+}
+
 /** What only the host service knows. Functions, because each has to be read when it is used. */
 interface HostInternals {
   link(): GroupProjectNetworkLink | null;
@@ -247,16 +265,14 @@ export class GroupProjectCopies {
       const existingIncarnation = existingState.boardIncarnation;
       const incomingIncarnation = snapshot.boardIncarnation;
       const fromWrongHost = !!existingRecord?.host?.machine && existingRecord.host.machine !== host;
-      if (fromWrongHost || (existingIncarnation !== undefined && incomingIncarnation === undefined)) {
+      const verdict = judgeSnapshot(existingState, snapshot);
+      if (fromWrongHost || verdict === 'no_identity') {
         await this.holdMismatch(id, existingState, fromWrongHost ? `host:${host}` : 'missing', current,
           'Held replica group project delivery due to mismatched or missing board incarnation', { host, fromWrongHost });
         return;
       }
-      // The board's authoritative host rotated boardIncarnation with a strictly newer seq (e.g. clearAll): adopt it as a clear instead of wedging.
-      // A different incarnation with snapshot.seq <= previous (e.g. a host backup restore) must hold fail-closed rather than be adopted as a clear.
-      const incarnationDiffers = existingIncarnation !== undefined && incomingIncarnation !== undefined && incomingIncarnation !== existingIncarnation;
-      const hostCleared = incarnationDiffers && snapshot.seq > previous;
-      if (!hostCleared && previous > 0 && snapshot.seq < previous) {
+      const hostCleared = verdict === 'cleared';
+      if (verdict === 'older') {
         this.states.rollbackHolds.set(id, deliveryHold('board_rollback', 'Automatic delivery is held because the host sent an older board sequence than this copy already recorded.'));
         appLog('core:group-project', 'warn', 'Held replica group project delivery due to board sequence rollback', {
           meta: { groupProjectId: id, host, previous, received: snapshot.seq },
@@ -265,8 +281,8 @@ export class GroupProjectCopies {
         this.inner.emit({ groupProjectId: id, seq: previous, part: 'record' });
         return;
       }
-      if (incarnationDiffers && !hostCleared) {
-        await this.holdMismatch(id, existingState, incomingIncarnation, current,
+      if (verdict === 'other_board') {
+        await this.holdMismatch(id, existingState, incomingIncarnation!, current,
           'Held replica group project delivery due to non-advancing board incarnation change', { host, previous, received: snapshot.seq });
         return;
       }
