@@ -88,7 +88,7 @@ import * as annexPeers from '../services/annex-peers';
 import * as annexClient from '../services/annex-client';
 import * as annexControl from '../services/annex-control';
 import type { ControlFeature } from '../../shared/annex-control-protocol';
-import { runAgentToolForRemoteCaller, setMcpToolsLoader } from '../services/clubhouse-mcp/tool-registry';
+import { ensureToolsLoaded, runAgentToolForRemoteCaller, setMcpToolsLoader } from '../services/clubhouse-mcp/tool-registry';
 import { mcpCallerKind } from '../services/clubhouse-mcp/mcp-call-gate';
 import * as projectStore from '../services/project-store';
 import * as agentConfig from '../services/agent-config';
@@ -370,9 +370,15 @@ export function registerMcpBindingHandlers(): void {
 
   fromWindow(IPC.MCP_BINDING.PREVIEW_CONNECTION_GUIDANCE,
     [stringArg(), stringArg(), objectArg<Record<string, string>>()],
-    (agentId, targetId, instructions) => previewConnectionGuidance(agentId, targetId, instructions));
+    async (agentId, targetId, instructions) => {
+      await ensureToolsLoaded();
+      return previewConnectionGuidance(agentId, targetId, instructions);
+    });
 
-  fromWindow(IPC.MCP_BINDING.GET_CONNECTION_TOOL_CATALOG, [stringArg(), stringArg()], (agentId, targetId) => getConnectionGuidanceCatalog(agentId, targetId));
+  fromWindow(IPC.MCP_BINDING.GET_CONNECTION_TOOL_CATALOG, [stringArg(), stringArg()], async (agentId, targetId) => {
+    await ensureToolsLoaded();
+    return getConnectionGuidanceCatalog(agentId, targetId);
+  });
 
   fromWindow(IPC.MCP_BINDING.SET_DISABLED_TOOLS,
     [stringArg(), stringArg(), arrayArg(stringArg()), objectArg<{ restore?: boolean; start?: boolean; turnOn?: string[] }>({ optional: true })],

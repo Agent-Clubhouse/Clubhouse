@@ -33,7 +33,7 @@ import { bodyFields, emptyBody, idFrom, invalidBody, invalidId, invalidQuery, qu
 import type { ParityReply } from './annex-parity-routes';
 import { AgentNotFoundError, OrchestratorNotFoundError } from './agent-errors';
 import * as agentGrants from './agent-grants-service';
-import { grantToolMap } from './clubhouse-mcp/tool-registry';
+import { ensureToolsLoaded, grantToolMap } from './clubhouse-mcp/tool-registry';
 import { isDispatcherIdentityAgentId, isDispatcherPath } from './dispatcher/dispatcher-service';
 import { listHelpersEverywhere } from './helper-index';
 import { dispatcherFolderProject } from './mobile-dispatcher';
@@ -205,7 +205,13 @@ export function createAnnexAgentParityHost(deps: AnnexAgentParityDeps) {
     step(() => deps.readAgentGrants(projectPath, agentId), agentMissing));
 
   const readGrantTools = (authorized: () => boolean): Promise<ParityReply> =>
-    whileAuthorized(authorized, async ({ step }) => ({ status: 200, body: await step(() => deps.grantToolMap()) }));
+    whileAuthorized(authorized, async ({ step }) => ({
+      status: 200,
+      body: await step(async () => {
+        await ensureToolsLoaded();
+        return deps.grantToolMap();
+      }),
+    }));
 
   const readBackupInfo = (projectIdRaw: string, authorized: () => boolean): Promise<ParityReply> =>
     whileAuthorized(authorized, async (access) => {

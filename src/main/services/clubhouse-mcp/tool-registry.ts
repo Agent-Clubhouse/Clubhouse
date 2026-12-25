@@ -485,7 +485,7 @@ export function setMcpToolsLoader(loader: (() => Promise<void>) | null): void {
   mcpToolsLoader = loader;
 }
 
-async function ensureToolsLoaded(): Promise<void> {
+export async function ensureToolsLoaded(): Promise<void> {
   if (mcpToolsLoader) await mcpToolsLoader();
 }
 
@@ -1275,4 +1275,5 @@ export function _resetForTesting(): void {
   toolTemplates.clear();
   globalTools.clear();
   toolListCache.clear();
+  mcpToolsLoader = null;
 }

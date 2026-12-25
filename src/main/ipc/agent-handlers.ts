@@ -5,7 +5,7 @@ import { DISPATCHER_PROJECT_ID } from '../../shared/dispatcher-types';
 import { LogRedactor } from '../../shared/log-redaction';
 import { contextWindowOptionsFor } from '../services/context-window';
 import { readAgentGrants, resetAgentGrants, setAgentGrant, undoAgentGrantChange } from '../services/agent-grants-service';
-import { grantToolMap } from '../services/clubhouse-mcp/tool-registry';
+import { ensureToolsLoaded, grantToolMap } from '../services/clubhouse-mcp/tool-registry';
 import { listGrantRequests } from '../services/grant-requests';
 import { answerGrantRequest } from '../services/grant-request-answers';
 import * as path from 'path';
@@ -306,7 +306,10 @@ export function registerAgentHandlers(): void {
   handle(IPC.AGENT.REMOVE_ICON, [stringArg(), stringArg()], agentConfig.removeAgentIcon);
 
   // Clubhouse permissions (#2971): the user's own surface, so no grant check applies.
-  handleNoArgs(IPC.AGENT.GET_GRANT_TOOLS, () => grantToolMap());
+  handleNoArgs(IPC.AGENT.GET_GRANT_TOOLS, async () => {
+    await ensureToolsLoaded();
+    return grantToolMap();
+  });
   handle(IPC.AGENT.GET_GRANTS, [stringArg(), stringArg()], readAgentGrants);
   handle(IPC.AGENT.SET_GRANT, [stringArg(), stringArg(), objectArg()], setAgentGrant);
   handle(IPC.AGENT.RESET_GRANTS, [stringArg(), stringArg()], resetAgentGrants);
