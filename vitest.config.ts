@@ -63,6 +63,9 @@ export const ioSocketFiles: string[] = JSON.parse(
   fs.readFileSync(path.resolve(__dirname, 'scripts/ci/io-socket-suites.json'), 'utf-8'),
 ).files;
 export const ioProjectInclude = ['src/main/**/*.git.test.ts', ...ioSocketFiles];
+export const rendererNodeFiles: string[] = JSON.parse(
+  fs.readFileSync(path.resolve(__dirname, 'scripts/ci/renderer-node-suites.json'), 'utf-8'),
+).files;
 
 const heavyTransferMainFiles = [
   'src/main/services/annex-agent-calls.test.ts',
@@ -157,8 +160,21 @@ export const createUnitTestConfig = (mode = 'test') => defineConfig({
           name: 'renderer',
           ...sharedTestConfig,
           include: ['src/renderer/**/*.test.{ts,tsx}'],
+          exclude: [...configDefaults.exclude, ...rendererNodeFiles],
           environment: 'jsdom',
           setupFiles: ['./test/setup-renderer.ts'],
+        },
+        resolve: { alias: aliases },
+      },
+      {
+        extends: false as const,
+        plugins: [rawMarkdown()],
+        test: {
+          name: 'renderer-node',
+          ...sharedTestConfig,
+          include: rendererNodeFiles,
+          environment: 'node',
+          setupFiles: ['./test/setup-renderer-node.ts'],
         },
         resolve: { alias: aliases },
       },

@@ -90,16 +90,13 @@ function escapeRegex(value) {
   return value.replace(/[.+^$|()[\]\\]/g, '\\$&');
 }
 
-/**
- * Deterministic POSIX glob matcher for Vitest project include/exclude patterns.
- * Supports literal paths, `**`, `*`, `?`, and single-level `{a,b}` alternation.
- * @param {string} file
- * @param {string} pattern
- * @returns {boolean}
- */
-export function matchesProjectPattern(file, pattern) {
-  const normalizedFile = file.replaceAll('\\', '/').replace(/^\.\//, '');
-  const normalizedPattern = pattern.replaceAll('\\', '/').replace(/^\.\//, '');
+/** @type {Map<string, RegExp>} */
+const patternRegexCache = new Map();
+
+/** @param {string} normalizedPattern */
+function compileProjectPattern(normalizedPattern) {
+  let compiled = patternRegexCache.get(normalizedPattern);
+  if (compiled) return compiled;
   let re = '^';
   for (let i = 0; i < normalizedPattern.length; i += 1) {
     if (normalizedPattern.startsWith('**/', i)) {
@@ -126,7 +123,38 @@ export function matchesProjectPattern(file, pattern) {
     }
   }
   re += '$';
-  return new RegExp(re).test(normalizedFile);
+  compiled = new RegExp(re);
+  patternRegexCache.set(normalizedPattern, compiled);
+  return compiled;
+}
+
+/**
+ * Deterministic POSIX glob matcher for Vitest project include/exclude patterns.
+ * Supports literal paths, `**`, `*`, `?`, and single-level `{a,b}` alternation.
+ * @param {string} file
+ * @param {string} pattern
+ * @returns {boolean}
+ */
+export function matchesProjectPattern(file, pattern) {
+  const normalizedFile = file.replaceAll('\\', '/').replace(/^\.\//, '');
+  const normalizedPattern = pattern.replaceAll('\\', '/').replace(/^\.\//, '');
+  if (!/[*?{]/.test(normalizedPattern)) return normalizedFile === normalizedPattern;
+  return compileProjectPattern(normalizedPattern).test(normalizedFile);
+}
+
+/** @param {string[]} patterns */
+function compilePatternSet(patterns) {
+  /** @type {Set<string>} */
+  const literals = new Set();
+  /** @type {RegExp[]} */
+  const globs = [];
+  for (const pattern of patterns) {
+    const normalized = pattern.replaceAll('\\', '/').replace(/^\.\//, '');
+    if (!/[*?{]/.test(normalized)) literals.add(normalized);
+    else globs.push(compileProjectPattern(normalized));
+  }
+  return (/** @type {string} */ normalizedFile) =>
+    literals.has(normalizedFile) || globs.some((re) => re.test(normalizedFile));
 }
 
 /**
@@ -138,14 +166,12 @@ export function matchesProjectPattern(file, pattern) {
 export function selectProjectFiles(projects, allFiles) {
   /** @type {string[]} */
   const selected = [];
+  const normalizedFiles = allFiles.map((file) => [file, file.replaceAll('\\', '/').replace(/^\.\//, '')]);
   for (const project of projects) {
-    const includes = project.test.include ?? [];
-    const excludes = project.test.exclude ?? [];
-    for (const file of allFiles) {
-      if (
-        includes.some((pattern) => matchesProjectPattern(file, pattern))
-        && !excludes.some((pattern) => matchesProjectPattern(file, pattern))
-      ) {
+    const isIncluded = compilePatternSet(project.test.include ?? []);
+    const isExcluded = compilePatternSet(project.test.exclude ?? []);
+    for (const [file, normalizedFile] of normalizedFiles) {
+      if (isIncluded(normalizedFile) && !isExcluded(normalizedFile)) {
         selected.push(`${project.test.name}:${file}`);
       }
     }

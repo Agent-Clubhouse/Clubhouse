@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { existsSync, readFileSync } from 'node:fs';
 import * as path from 'node:path';
-import defaultConfig, { createUnitTestConfig, ioProjectInclude, ioSocketFiles } from '../../vitest.config';
+import defaultConfig, { createUnitTestConfig, ioProjectInclude, ioSocketFiles, rendererNodeFiles } from '../../vitest.config';
 import windowsUnitConfig from '../../vitest.windows-unit.config';
 import {
   assertIoFamilyInventory,
@@ -70,7 +70,11 @@ function matchesProjectDefault(projectName: string, file: string): boolean {
     return file.startsWith('test/') && file.endsWith('.test.ts');
   }
   if (projectName === 'renderer') {
-    return file.startsWith('src/renderer/') && (file.endsWith('.test.ts') || file.endsWith('.test.tsx'));
+    return file.startsWith('src/renderer/') && (file.endsWith('.test.ts') || file.endsWith('.test.tsx'))
+      && !rendererNodeFiles.includes(file);
+  }
+  if (projectName === 'renderer-node') {
+    return rendererNodeFiles.includes(file);
   }
   if (projectName === 'shared') {
     return file.startsWith('src/shared/') && file.endsWith('.test.ts');
@@ -90,10 +94,10 @@ function workflowJob(id: string): string {
 }
 
 describe('Windows unit shard selection and inventory fixture (#4526)', () => {
-  it('keeps the static default export identical to test mode with all six projects including io', () => {
+  it('keeps the static default export identical to test mode with all projects including io and renderer-node', () => {
     const defProjects = projectMap(defaultConfig);
     const testProjects = projectMap(createUnitTestConfig('test'));
-    expect([...defProjects.keys()]).toEqual(['main', 'io', 'renderer', 'shared', 'preload', 'integration']);
+    expect([...defProjects.keys()]).toEqual(['main', 'io', 'renderer', 'renderer-node', 'shared', 'preload', 'integration']);
     expect([...testProjects.keys()]).toEqual([...defProjects.keys()]);
     for (const [name, proj] of defProjects) {
       expect(testProjects.get(name)?.test).toEqual(proj.test);
@@ -533,6 +537,22 @@ describe('Windows unit shard selection and inventory fixture (#4526)', () => {
     const defaultKeys = selectProjectFiles(projectsOf(defaultConfig), repoTestFiles);
     const reporterKeys = repoTestFiles.map((file) => `${classifyVitestProject(file)}:${file}`).sort();
     expect(reporterKeys).toEqual(defaultKeys);
+
+    const testComponents = pkg.scripts?.['test:components'] ?? '';
+    const componentProjects = [...testComponents.matchAll(/--project\s+([a-z0-9_-]+)/g)].map((m) => m[1]);
+    expect(componentProjects).toEqual(['renderer', 'renderer-node']);
+  });
+
+  it('keeps renderer-node-suites.json sorted, duplicate-free, existing, and disjoint from jsdom renderer suites', () => {
+    expect(rendererNodeFiles.length).toBeGreaterThan(0);
+    expect([...rendererNodeFiles].sort()).toEqual(rendererNodeFiles);
+    expect(new Set(rendererNodeFiles).size).toBe(rendererNodeFiles.length);
+    for (const file of rendererNodeFiles) {
+      expect(file, `${file} must be a renderer .test.ts suite`).toMatch(/^src\/renderer\/.*\.test\.ts$/);
+      expect(file).not.toContain('plugin-api-version-contracts');
+      expect(existsSync(path.join(ROOT, file)), `${file} must exist on disk`).toBe(true);
+      expect(classifyVitestProject(file), file).toBe('renderer-node');
+    }
   });
 
   it('assertPartition accepts an exact partition and rejects overlaps or omissions', () => {
