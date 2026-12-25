@@ -340,3 +340,35 @@ it('provider rules cannot bypass reserves', () => {
     expect(result).not.toHaveProperty('appliedRule');
   }
 });
+
+it('handles multi-pool antigravity-cli rules with per-pool reserve exclusion and fallback', () => {
+  const agyPool = (pool: string, used: number, hours = 144): AutoCandidate => ({
+    ...candidate('antigravity-cli', used, hours),
+    key: `antigravity-cli:${pool}`,
+  });
+  const agyRule = { id: 'agy-pref', provider: 'antigravity-cli' as const, startMs: NOW, endMs: NOW + HOUR, createdAtMs: NOW, zone: 'UTC' };
+
+  // Reserve is 10% (ceiling 90%): Gemini pool at 92% is reserve-blocked, Partner pool at 60% is eligible.
+  const partial = decide([
+    candidate(B, 20, 24),
+    agyPool('Gemini Models', 92),
+    agyPool('Claude and GPT models', 60),
+  ], { providerRules: [agyRule] });
+  expect(partial).toMatchObject({
+    ok: true,
+    key: 'antigravity-cli:Claude and GPT models',
+    provider: 'antigravity-cli',
+    reason: 'scheduled_provider',
+    appliedRule: agyRule,
+  });
+  expect(partial.evaluations.find((e) => e.key === 'antigravity-cli:Gemini Models')?.excluded).toBe('auto_reserve');
+
+  // When every antigravity-cli pool is reserve-blocked, fall back to the ordinary winner without appliedRule.
+  const fallback = decide([
+    candidate(B, 20, 24),
+    agyPool('Gemini Models', 92),
+    agyPool('Claude and GPT models', 90),
+  ], { providerRules: [agyRule] });
+  expect(fallback).toMatchObject({ ok: true, key: B, provider: B });
+  expect(fallback).not.toHaveProperty('appliedRule');
+});

@@ -33,6 +33,7 @@ import { HelperRoutingError } from '../../helper-routing';
 import { callTool, getScopedToolList, _resetForTesting } from '../tool-registry';
 import { setDispatcherAgent, _resetDispatcherGateForTesting } from '../dispatcher-gate';
 import { registerHelperPresetTools } from './helper-preset-tools';
+import { HELPER_AUTO_RULE_PROVIDERS } from '../../../../shared/helper-auto-rules';
 import { listGrantRequests, takeGrantRequest, _resetGrantRequestsForTesting } from '../../grant-requests';
 
 const parse = (r: { content: Array<{ text?: string }> }) => JSON.parse(r.content[0].text ?? '{}');
@@ -195,6 +196,31 @@ describe('helper Auto rule CRUD uses the existing settings write tool', () => {
     }
     mocks.update.mockClear();
     expect((await callTool('dispatcher', 'set_helper_presets', { revision: 'r1', autoRule: { operation: 'create', ...fields, model: 'override' } })).isError).toBe(true);
+    expect(mocks.update).not.toHaveBeenCalled();
+  });
+  it('exposes antigravity-cli in the autoRule provider schema and supports create, update and delete', async () => {
+    const setTool = getScopedToolList('dispatcher').find((tool) => tool.name === 'set_helper_presets')!;
+    const providerSchema = ((setTool.inputSchema.properties as Record<string, { properties?: Record<string, { enum?: string[] }> }>).autoRule.properties?.provider);
+    expect(providerSchema?.enum).toEqual([...HELPER_AUTO_RULE_PROVIDERS]);
+    expect(providerSchema?.enum).toContain('antigravity-cli');
+
+    mocks.granted = true;
+    const agyFields = { provider: 'antigravity-cli', startMs: 1000, endMs: 2000, zone: 'UTC' };
+    for (const autoRule of [
+      { operation: 'create', ...agyFields },
+      { operation: 'update', id: 'r-agy', ...agyFields },
+      { operation: 'delete', id: 'r-agy' },
+    ]) {
+      const result = await callTool('dispatcher', 'set_helper_presets', { revision: 'r1', autoRule });
+      expect(result.isError).toBeFalsy();
+      expect(mocks.update).toHaveBeenLastCalledWith({ revision: 'r1', autoRule }, { surface: 'mcp' });
+    }
+    mocks.update.mockClear();
+    for (const provider of ['auto', 'unknown-cli']) {
+      const invalid = await callTool('dispatcher', 'set_helper_presets', { revision: 'r1', autoRule: { operation: 'create', ...agyFields, provider } });
+      expect(invalid.isError).toBe(true);
+      expect(parse(invalid)).toMatchObject({ ok: false, code: 'invalid_helper_routing' });
+    }
     expect(mocks.update).not.toHaveBeenCalled();
   });
 });

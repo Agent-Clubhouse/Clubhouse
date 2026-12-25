@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { activeHelperAutoRule, helperAutoRuleStatus, isHelperAutoRuleChange, type HelperAutoRule, type HelperAutoRuleChange } from '../../../shared/helper-auto-rules';
+import { HELPER_AUTO_RULE_PROVIDERS, activeHelperAutoRule, helperAutoRuleStatus, isHelperAutoRuleChange, type HelperAutoRule, type HelperAutoRuleChange } from '../../../shared/helper-auto-rules';
 import { Button } from '../../components/Button';
 import { settingsHelp, settingsInput } from './SettingsLayout';
 import { providerName } from './helper-auto-pick';
@@ -48,7 +48,7 @@ function TimeWindowRuleForm({ editing, now, editable, busy, onSave, onCancel }: 
   onSave: (change: HelperAutoRuleChange) => Promise<boolean>;
   onCancel: () => void;
 }) {
-  const [provider, setProvider] = useState<HelperAutoRule['provider']>(editing === 'new' ? 'claude-code' : editing.provider);
+  const [provider, setProvider] = useState<HelperAutoRule['provider']>(editing === 'new' ? HELPER_AUTO_RULE_PROVIDERS[0] : editing.provider);
   const [start, setStart] = useState(utcInput(editing === 'new' ? now : editing.startMs));
   const [end, setEnd] = useState(utcInput(editing === 'new' ? now + 3600000 : editing.endMs));
   const [zone, setZone] = useState(editing === 'new' ? Intl.DateTimeFormat().resolvedOptions().timeZone : editing.zone);
@@ -75,7 +75,7 @@ function TimeWindowRuleForm({ editing, now, editable, busy, onSave, onCancel }: 
       <p className={settingsHelp}>{RULE_KIND}</p>
       <label className={settingsHelp}>Provider
         <select className={settingsInput} aria-label="Rule provider" disabled={busy} value={provider} onChange={(event) => setProvider(event.target.value as HelperAutoRule['provider'])}>
-          {(['claude-code', 'codex-cli', 'copilot-cli'] as const).map((p) => <option key={p} value={p}>{providerName(p)}</option>)}
+          {HELPER_AUTO_RULE_PROVIDERS.map((p) => <option key={p} value={p}>{providerName(p)}</option>)}
         </select>
       </label>
       <label className={settingsHelp}>Start (UTC, inclusive)<input className={settingsInput} aria-label="Rule start UTC" type="datetime-local" step="0.001" required disabled={busy} value={start} onChange={(e) => setStart(e.target.value)} /></label>

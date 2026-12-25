@@ -1,4 +1,4 @@
-import { helperAutoRuleStatus, isHelperAutoRuleChange } from '../../../../shared/helper-auto-rules';
+import { HELPER_AUTO_RULE_PROVIDERS, helperAutoRuleStatus, isHelperAutoRuleChange } from '../../../../shared/helper-auto-rules';
 /**
  * Helper presets over the Clubhouse MCP (#2785): read them, and change or
  * reset them, through the same service as Settings > Smart selection and the phone
@@ -77,7 +77,7 @@ export function registerHelperPresetTools(): void {
         reset: { type: 'object' },
         autoRule: { type: 'object', description: 'Create: operation, provider, startMs, endMs, zone. Update: same plus id. Delete: operation and id only.',
           properties: { operation: { type: 'string', enum: ['create', 'update', 'delete'] }, id: { type: 'string' },
-            provider: { type: 'string', enum: ['claude-code', 'codex-cli', 'copilot-cli'] },
+            provider: { type: 'string', enum: [...HELPER_AUTO_RULE_PROVIDERS] },
             startMs: { type: 'number' }, endMs: { type: 'number' }, zone: { type: 'string' } },
           required: ['operation'], additionalProperties: false },
       }, ['revision']),

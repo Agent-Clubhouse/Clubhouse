@@ -1,7 +1,12 @@
+import { providerIdsWhere, type PresetProviderId } from './providers/descriptors';
+
+export const HELPER_AUTO_RULE_PROVIDERS: readonly PresetProviderId[] = providerIdsWhere<PresetProviderId>((d) => d.helperRouting.presets !== undefined);
+export type HelperAutoRuleProvider = PresetProviderId;
+
 /** Provider preferences for helper Auto. All instants are UTC epoch milliseconds. */
 export interface HelperAutoRule {
   id: string;
-  provider: 'claude-code' | 'codex-cli' | 'copilot-cli';
+  provider: HelperAutoRuleProvider;
   startMs: number;
   endMs: number;
   createdAtMs: number;
@@ -13,7 +18,7 @@ export function isHelperAutoRule(value: unknown): value is HelperAutoRule {
   if (!value || typeof value !== 'object') return false;
   const r = value as HelperAutoRule;
   if (typeof r.id !== 'string' || !/^[a-zA-Z0-9_-]{1,128}$/.test(r.id)
-    || !['claude-code', 'codex-cli', 'copilot-cli'].includes(r.provider)
+    || !(HELPER_AUTO_RULE_PROVIDERS as readonly unknown[]).includes(r.provider)
     || ![r.startMs, r.endMs, r.createdAtMs].every((n) => Number.isSafeInteger(n) && Math.abs(n) <= 8.64e15)
     || r.startMs >= r.endMs || typeof r.zone !== 'string') return false;
   try { new Intl.DateTimeFormat('en', { timeZone: r.zone }); } catch { return false; }

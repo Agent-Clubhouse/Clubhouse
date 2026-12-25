@@ -170,4 +170,43 @@ describe('scheduled provider preferences', () => {
     expect(result).toMatchObject({ key: A });
     expect(result).not.toHaveProperty('appliedRule');
   });
+  describe('antigravity-cli multi-pool preferences', () => {
+    const AGY_GEMINI = 'antigravity-cli:Gemini Models';
+    const AGY_PARTNER = 'antigravity-cli:Claude and GPT models';
+    const agyRule = { id: 'r-agy', provider: 'antigravity-cli' as const, startMs: NOW, endMs: NOW + 1000, createdAtMs: NOW - 1000, zone: 'UTC' };
+
+    it('prefers antigravity-cli and compares eligible pools by ordinary quota, tier, load and rotation', () => {
+      const lowerPressure = scheduled(NOW, [agyRule], [cand(A, 5), cand(AGY_GEMINI, 60), cand(AGY_PARTNER, 25)]);
+      expect(lowerPressure).toMatchObject({ ok: true, key: AGY_PARTNER, provider: 'antigravity-cli', reason: 'scheduled_provider', appliedRule: agyRule });
+
+      const betterTier = scheduled(NOW, [agyRule], [cand(A, 5), cand(AGY_GEMINI, 20, { quotaState: 'low' }), cand(AGY_PARTNER, 55)]);
+      expect(betterTier).toMatchObject({ ok: true, key: AGY_PARTNER, provider: 'antigravity-cli', reason: 'scheduled_provider', appliedRule: agyRule });
+
+      const lighterLoad = scheduled(NOW, [agyRule], [cand(A, 5), cand(AGY_GEMINI, 30, { load: 2 }), cand(AGY_PARTNER, 30, { load: 1 })]);
+      expect(lighterLoad).toMatchObject({ ok: true, key: AGY_PARTNER, provider: 'antigravity-cli', reason: 'scheduled_provider', appliedRule: agyRule, tie: { byLoad: true } });
+
+      const first = decide([cand(A, 5), cand(AGY_GEMINI, 30), cand(AGY_PARTNER, 30)], { now: NOW, options: { providerRules: [agyRule] } });
+      expect(first).toMatchObject({ ok: true, key: AGY_PARTNER, reason: 'scheduled_provider', appliedRule: agyRule });
+      const second = decide([cand(A, 5), cand(AGY_GEMINI, 30), cand(AGY_PARTNER, 30)], {
+        now: NOW,
+        cursors: { [tieSetKey([AGY_GEMINI, AGY_PARTNER])]: AGY_PARTNER },
+        options: { providerRules: [agyRule] },
+      });
+      expect(second).toMatchObject({ ok: true, key: AGY_GEMINI, reason: 'scheduled_provider', appliedRule: agyRule });
+    });
+
+    it('skips a near-limit or exhausted pool while picking another eligible antigravity-cli pool', () => {
+      const nearLimitSkipped = scheduled(NOW, [agyRule], [cand(A, 5), cand(AGY_GEMINI, 96), cand(AGY_PARTNER, 70)]);
+      expect(nearLimitSkipped).toMatchObject({ ok: true, key: AGY_PARTNER, provider: 'antigravity-cli', reason: 'scheduled_provider', appliedRule: agyRule });
+
+      const exhaustedSkipped = scheduled(NOW, [agyRule], [cand(A, 5), cand(AGY_GEMINI, 20, { quotaState: 'exhausted' }), cand(AGY_PARTNER, 70)]);
+      expect(exhaustedSkipped).toMatchObject({ ok: true, key: AGY_PARTNER, provider: 'antigravity-cli', reason: 'scheduled_provider', appliedRule: agyRule });
+    });
+
+    it('falls back to the ordinary winner when all antigravity-cli pools are excluded', () => {
+      const fallback = scheduled(NOW, [agyRule], [cand(A, 15), cand(AGY_GEMINI, 96), cand(AGY_PARTNER, 20, { quotaState: 'exhausted' })]);
+      expect(fallback).toMatchObject({ ok: true, key: A, provider: 'claude-code' });
+      expect(fallback).not.toHaveProperty('appliedRule');
+    });
+  });
 });
