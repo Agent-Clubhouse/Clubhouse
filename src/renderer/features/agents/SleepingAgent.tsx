@@ -24,7 +24,7 @@ import { AgentAvatar } from './AgentAvatar';
 import { SessionPickerDialog } from './SessionPickerDialog';
 import { AgentContextMenu, OverflowIcon, useAgentRowActions } from './useAgentRowActions';
 import { pickGreeting } from './states/greetings';
-import { Markdown } from './chat/MessageBlocks';
+import { Markdown } from './chat/ChatMarkdown';
 import { useLastSession, type LastSessionInfo } from './states/useLastSession';
 import { describeSleep, formatAgo, formatShortDuration, formatUsd, plural, relativeTo } from './states/format';
 import { HelperHeader } from './helpers/HelperHeader';
@@ -40,7 +40,7 @@ import {
 } from './states/parts';
 
 // Saved conversations stay eager so a chunk failure cannot hide active chat.
-import { DispatcherSavedConversation } from '../dispatcher/DispatcherSavedConversation';
+import { DispatcherSavedConversation } from '../dispatcher/LazyDispatcherSavedConversation';
 
 /** Below either size the view drops the last session and shrinks the mascot (canvas cards, small popouts). */
 const COMPACT_WIDTH = 460;

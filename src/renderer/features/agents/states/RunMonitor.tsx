@@ -15,7 +15,7 @@ import {
 } from './timeline';
 import { DiffStat, FileRow, SectionHead, StateDot, StateToolbar, type StateDotKind } from './parts';
 import { formatAgo, formatDuration, formatRunTokens, formatUsd, plural } from './format';
-import { Markdown } from '../chat/MessageBlocks';
+import { Markdown } from '../chat/ChatMarkdown';
 import { getOrchestratorLabel } from '../orchestrator-colors';
 import { matchStat } from './useDiffStats';
 
