@@ -8,10 +8,11 @@ vi.mock('./log-service', () => ({ appLog: vi.fn() }));
 import { appLog } from './log-service';
 import { createDiagRedactor } from '../telemetry/diag-redaction';
 import {
-  pruneUsageStore, readUsageStoreCoverage, recordUsageTurn, startUsageStore, usageRecordingAllowed, usageStoreDir, usageStoreFiles,
-  _resetUsageStoreForTesting,
+  onUsageTurn, pruneUsageStore, readStoredUsage, readUsageStoreCoverage, recordUsageTurn, startUsageStore, usageRecordingAllowed, usageStoreDir,
+  usageStoreFiles, usageTurnTime, _resetUsageStoreForTesting,
 } from './usage-attribution-store';
 import { openPlainFile, USAGE_STORE_RETENTION_DAYS } from './usage-store-files.mjs';
+import { removeTestTempDirSync } from '../../../test/temp-dir';
 
 const DAY = 24 * 60 * 60_000;
 let root: string;
@@ -29,7 +30,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   _resetUsageStoreForTesting();
-  fs.rmSync(root, { recursive: true, force: true });
+  removeTestTempDirSync(root);
 });
 
 const record = (meta: Record<string, unknown>) => recordUsageTurn(meta, now);
@@ -83,14 +84,32 @@ describe('usage store', () => {
     expect(lines('2026-12-22').map((l) => l.meta)).toEqual([{ recordId: 'r1', model: 'github-copilot/gpt-5' }, { recordId: 'r2', model: 'anthropic/claude-opus-4' }]);
   });
 
-  it.each([
-    '/home/me/secret/model', '/srv/other/model', 'me/project/model', '~/model', '../model', 'src/config', 'foo/bar', 'openai/', 'openai/../x', 'openai/src/config', 'openai//x', 'model/', 'vendor//model', 'vendor/.hidden', 'C:\\models\\x', 'C:model', '..', 'file:///x', 'a\nb', 'a b', 'x'.repeat(129),
-    `sk-ant-api03-${'a'.repeat(40)}`,
-  ])('leaves out a text that is not one plain token: %j', (text) => {
+  it('keeps text at the 128-char boundary and leaves out every unsafe or over-long token', () => {
     // The log's own redaction, which keeps paths.
     start((value) => createDiagRedactor({ homeDir: '/home/me' }).text(value));
-    record({ recordId: 'r1', model: text, effort: text, nativeSessionId: text });
-    expect(lines('2026-12-22')[0].meta).toEqual({ recordId: 'r1' });
+    const exactMax = 'x'.repeat(128);
+    record({ recordId: 'r-ok', model: exactMax, effort: exactMax, nativeSessionId: exactMax, partial: true });
+    record({ recordId: 'r-partial-false', partial: false });
+    record({ recordId: 'r-partial-str', partial: 'true' });
+
+    const invalidTokens = [
+      '/home/me/secret/model', '/srv/other/model', 'me/project/model', '~/model', '../model', 'src/config', 'foo/bar',
+      'openai/', 'openai/../x', 'openai/src/config', 'openai//x', 'model/', 'vendor//model', 'vendor/.hidden',
+      'C:\\models\\x', 'C:model', '..', 'file:///x', 'a\nb', 'a b', 'x'.repeat(129),
+      `sk-ant-api03-${'a'.repeat(40)}`,
+    ];
+    for (let i = 0; i < invalidTokens.length; i++) {
+      const text = invalidTokens[i];
+      record({ recordId: `r-bad-${i}`, model: text, effort: text, nativeSessionId: text });
+    }
+
+    const written = lines('2026-12-22').map((l) => l.meta);
+    expect(written[0]).toEqual({ recordId: 'r-ok', model: exactMax, effort: exactMax, nativeSessionId: exactMax, partial: true });
+    expect(written[1]).toEqual({ recordId: 'r-partial-false' });
+    expect(written[2]).toEqual({ recordId: 'r-partial-str' });
+    for (let i = 0; i < invalidTokens.length; i++) {
+      expect(written[i + 3], `invalid token: ${JSON.stringify(invalidTokens[i])}`).toEqual({ recordId: `r-bad-${i}` });
+    }
   });
 
   it('never adds to a line cut short, by a crash or in the same run', () => {
@@ -137,6 +156,7 @@ describe('usage store', () => {
     record({ recordId: 'r1' });
     expect(fs.readdirSync(root)).toEqual([]);
     expect(readUsageStoreCoverage(dir, now)).toEqual({ joinsLogs: false });
+    expect(appLog).not.toHaveBeenCalled();
   });
 
   it('takes back what the marker says when a turn is missed while recording is off, for readers and restarts', () => {
@@ -206,13 +226,41 @@ describe('usage store', () => {
     ['damaged', '{"version":1,"si'],
     ['from an unknown version', '{"version":2,"since":"2026-12-01T00:00:00.000Z"}'],
     ['without a version', '{"since":"2026-12-01T00:00:00.000Z"}'],
+    ['with non-string since', '{"version":1,"since":12345}'],
+    ['with unparseable since', '{"version":1,"since":"not-a-date"}'],
+    ['with invalid resumed flag (false)', '{"version":1,"since":"2026-12-01T00:00:00.000Z","resumed":false}'],
+    ['with invalid resumed flag (string)', '{"version":1,"since":"2026-12-01T00:00:00.000Z","resumed":"yes"}'],
     ['from the future', '{"version":1,"since":"2027-12-01T00:00:00.000Z"}'],
+    ['oversized (> 4 KiB)', `${' '.repeat(4 * 1024 + 10)}{"version":1,"since":"2026-12-01T00:00:00.000Z"}`],
   ])('starts again after a break when the marker is %s', (_what, text) => {
     fs.mkdirSync(dir);
     fs.writeFileSync(path.join(dir, 'tracking.json'), text);
     expect(readUsageStoreCoverage(dir, now)).toEqual({ joinsLogs: false });
     start();
     expect(tracking()).toEqual({ version: 1, since: '2026-12-22T10:00:00.000Z', resumed: true });
+  });
+
+  it('trusts a marker at exact current time and reports joinsLogs=false for a resumed marker', () => {
+    fs.mkdirSync(dir);
+    const isoNow = new Date(now).toISOString();
+    fs.writeFileSync(path.join(dir, 'tracking.json'), JSON.stringify({ version: 1, since: isoNow }));
+    expect(readUsageStoreCoverage(dir, now)).toEqual({ startMs: now, joinsLogs: true });
+
+    fs.writeFileSync(path.join(dir, 'tracking.json'), JSON.stringify({ version: 1, since: isoNow, resumed: true }));
+    expect(readUsageStoreCoverage(dir, now)).toEqual({ startMs: now, joinsLogs: false });
+  });
+
+  it('treats missing marker as broken when any usage day file exists alongside other files', () => {
+    fs.mkdirSync(dir);
+    fs.writeFileSync(path.join(dir, 'notes.txt'), 'not a usage file');
+    fs.writeFileSync(path.join(dir, 'usage-2026-12-22.jsonl'), '');
+    expect(readUsageStoreCoverage(dir, now)).toEqual({ joinsLogs: false });
+  });
+
+  it('treats unreadable tracking.json as broken even without day files', () => {
+    fs.mkdirSync(dir);
+    fs.mkdirSync(path.join(dir, 'tracking.json'));
+    expect(readUsageStoreCoverage(dir, now)).toEqual({ joinsLogs: false });
   });
 
   it('starts again after a break when turns are there but the marker is gone', () => {
@@ -313,14 +361,163 @@ describe('usage store', () => {
       record({ recordId: 'r1' });
       expect([dir, file, path.join(dir, 'tracking.json')].map((p) => fs.statSync(p).mode & 0o777)).toEqual([0o700, 0o600, 0o600]);
     });
+
+    it('treats an unreadable folder (non-ENOENT readdir error) as broken coverage', () => {
+      fs.mkdirSync(dir, { mode: 0o700 });
+      fs.chmodSync(dir, 0o100);
+      try {
+        expect(readUsageStoreCoverage(dir, now)).toEqual({ joinsLogs: false });
+      } finally {
+        fs.chmodSync(dir, 0o700);
+      }
+    });
   });
 
-  it('never throws when it cannot write, and names no path', () => {
+  it('falls back to removing the marker when saving a break fails, and resets breakSaved after dropMarker', () => {
+    start();
+    // Make day file unwritable so keepTurn calls noteBreak.
+    fs.mkdirSync(path.join(dir, 'usage-2026-12-22.jsonl'));
+    record({ recordId: 'r1' });
+    expect(tracking()).toEqual({ version: 1, broken: true });
+
+    // A second failed write does not rewrite tracking.json while breakSaved is true.
+    fs.writeFileSync(path.join(dir, 'tracking.json'), '{"version":1,"since":"2026-12-22T10:00:00.000Z"}\n');
+    record({ recordId: 'r2' });
+    expect(tracking()).toEqual({ version: 1, since: '2026-12-22T10:00:00.000Z' });
+
+    // Turning recording off removes tracking.json and resets breakSaved so a later write failure persists broken again.
+    recording = false;
+    record({ recordId: 'r3' });
+    expect(fs.existsSync(path.join(dir, 'tracking.json'))).toBe(false);
+    recording = true;
+    record({ recordId: 'r4' });
+    expect(tracking()).toEqual({ version: 1, broken: true });
+
+    // When saving the break marker itself fails (e.g. tracking.json is a directory), noteBreak warns and falls back to dropMarker (which also warns).
+    fs.rmSync(path.join(dir, 'tracking.json'));
+    fs.mkdirSync(path.join(dir, 'tracking.json'));
+    recording = false;
+    record({ recordId: 'r5' });
+    vi.mocked(appLog).mockClear();
+    recording = true;
+    record({ recordId: 'r6' });
+    const warnMsgs = vi.mocked(appLog).mock.calls.map((c) => c[2]);
+    expect(warnMsgs).toContain('Could not note a break in the usage record');
+    expect(warnMsgs).toContain('Could not remove the usage record marker');
+  });
+
+  it('defaults options.now to Date.now when omitted', () => {
+    const before = Date.now();
+    startUsageStore({ dir, recording: () => true });
+    const after = Date.now();
+    const sinceMs = Date.parse(tracking().since);
+    expect(sinceMs).toBeGreaterThanOrEqual(before - 1_000);
+    expect(sinceMs).toBeLessThanOrEqual(after + 1_000);
+  });
+
+  it('emits onUsageTurn only for string agentIds and supports unsubscribe', () => {
+    const seen: string[] = [];
+    const off = onUsageTurn((id) => seen.push(id));
+    try {
+      start();
+      record({ recordId: 'r1', agentId: 'helper-a' });
+      record({ recordId: 'r2' });
+      record({ recordId: 'r3', agentId: 123 });
+      recording = false;
+      record({ recordId: 'r4', agentId: 'helper-b' });
+      off();
+      record({ recordId: 'r5', agentId: 'helper-c' });
+      expect(seen).toEqual(['helper-a', 'helper-b']);
+    } finally {
+      off();
+    }
+  });
+
+  it('returns empty list without warning when folder does not exist, and logs on non-ENOENT prune/list errors', async () => {
+    expect(usageStoreFiles(dir, undefined, now)).toEqual([]);
+    expect(appLog).not.toHaveBeenCalled();
+
+    await pruneUsageStore(dir, now);
+    expect(appLog).not.toHaveBeenCalled();
+
+    // A regular file where the folder should be triggers non-ENOENT warnings for list and prune.
+    fs.writeFileSync(dir, 'not a dir');
+    expect(usageStoreFiles(dir, undefined, now)).toBeUndefined();
+    expect(appLog).toHaveBeenCalledWith('core:usage', 'warn', 'Could not list the usage folder', expect.anything());
+
+    vi.mocked(appLog).mockClear();
+    await pruneUsageStore(dir, now);
+    expect(appLog).toHaveBeenCalledWith('core:usage', 'warn', 'Could not remove old usage files', expect.anything());
+
+    // An expired entry that is a directory (not a plain file) triggers per-file prune warning without stopping other removals.
+    fs.rmSync(dir);
+    fs.mkdirSync(dir);
+    fs.mkdirSync(path.join(dir, 'usage-2020-01-01.jsonl'));
+    fs.writeFileSync(path.join(dir, 'usage-2020-01-02.jsonl'), '');
+    vi.mocked(appLog).mockClear();
+    await pruneUsageStore(dir, now);
+    expect(appLog).toHaveBeenCalledWith('core:usage', 'warn', 'Could not remove an old usage file', expect.anything());
+    expect(fs.existsSync(path.join(dir, 'usage-2020-01-02.jsonl'))).toBe(false);
+  });
+
+  it('parses usageTurnTime strictly and prefers valid ISO meta.at over ts', () => {
+    const tsIso = '2026-12-22T10:00:00.000Z';
+    const metaAtIso = '2026-12-22T09:59:30.000Z';
+    expect(usageTurnTime(null)).toBeUndefined();
+    expect(usageTurnTime('string')).toBeUndefined();
+    expect(usageTurnTime({ ts: tsIso, ns: 'other', msg: 'Usage turn', meta: {} })).toBeUndefined();
+    expect(usageTurnTime({ ts: tsIso, ns: 'core:usage', msg: 'Other', meta: {} })).toBeUndefined();
+    expect(usageTurnTime({ ts: tsIso, ns: 'core:usage', msg: 'Usage turn', meta: null })).toBeUndefined();
+    expect(usageTurnTime({ ts: tsIso, ns: 'core:usage', msg: 'Usage turn', meta: 'nope' })).toBeUndefined();
+    expect(usageTurnTime({ ts: 'not-a-date', ns: 'core:usage', msg: 'Usage turn', meta: {} })).toBeUndefined();
+
+    expect(usageTurnTime({ ts: tsIso, ns: 'core:usage', msg: 'Usage turn', meta: {} })).toBe(Date.parse(tsIso));
+    expect(usageTurnTime({ ts: tsIso, ns: 'core:usage', msg: 'Usage turn', meta: { at: metaAtIso } })).toBe(Date.parse(metaAtIso));
+    expect(usageTurnTime({ ts: tsIso, ns: 'core:usage', msg: 'Usage turn', meta: { at: 'not-iso' } })).toBe(Date.parse(tsIso));
+    expect(usageTurnTime({ ts: tsIso, ns: 'core:usage', msg: 'Usage turn', meta: { at: 12345 } })).toBe(Date.parse(tsIso));
+  });
+
+  it('readStoredUsage skips blank lines, emits null for corrupt/non-turn lines, and reports latest damagedDay', async () => {
+    fs.mkdirSync(dir);
+    const day1 = path.join(dir, 'usage-2026-12-20.jsonl');
+    const day2 = path.join(dir, 'usage-2026-12-21.jsonl');
+    const day3 = path.join(dir, 'usage-2026-12-22.jsonl');
+    const valid1 = JSON.stringify({ ts: '2026-12-20T08:00:00.000Z', ns: 'core:usage', msg: 'Usage turn', meta: { recordId: 'd1-1' } });
+    const valid2 = JSON.stringify({ ts: '2026-12-20T09:00:00.000Z', ns: 'core:usage', msg: 'Usage turn', meta: { recordId: 'd1-2' } });
+    const notATurn = JSON.stringify({ ts: '2026-12-21T08:00:00.000Z', ns: 'core:usage', msg: 'Not a turn', meta: {} });
+    const valid3 = JSON.stringify({ ts: '2026-12-22T08:00:00.000Z', ns: 'core:usage', msg: 'Usage turn', meta: { recordId: 'd3-1' } });
+
+    // Clean day with blank line in the middle: both turns read, no damagedDay key at all.
+    fs.writeFileSync(day1, `${valid1}\n\n${valid2}\n`);
+    const cleanRecords: unknown[] = [];
+    expect(await readStoredUsage([day1], (r) => cleanRecords.push(r))).toStrictEqual({});
+    expect(cleanRecords).toHaveLength(2);
+
+    // Day 2 has both a corrupt JSON line and a valid JSON non-turn line; day 3 is clean.
+    fs.writeFileSync(day2, `{"broken\n${notATurn}\n`);
+    fs.writeFileSync(day3, `${valid3}\n`);
+    const mixedRecords: unknown[] = [];
+    expect(await readStoredUsage([day1, day2, day3], (r) => mixedRecords.push(r))).toEqual({ damagedDay: '2026-12-21' });
+    expect(mixedRecords.map((r) => (r ? (r as { meta: { recordId: string } }).meta.recordId : null))).toEqual(['d1-1', 'd1-2', null, null, 'd3-1']);
+
+    // Unreadable file (directory at day3 path) marks day3 as the latest damagedDay while still reading earlier days.
+    fs.rmSync(day3);
+    fs.mkdirSync(day3);
+    const afterMissing: unknown[] = [];
+    expect(await readStoredUsage([day1, day2, day3], (r) => afterMissing.push(r))).toEqual({ damagedDay: '2026-12-22' });
+    expect(afterMissing).toHaveLength(4);
+  });
+
+  it('never throws when it cannot write, names no path, and falls back to code="error" for non-errno failures', () => {
     fs.writeFileSync(dir, 'a file where the folder should be');
     start();
     expect(() => record({ recordId: 'r1' })).not.toThrow();
     expect(appLog).toHaveBeenCalled();
     expect(JSON.stringify(vi.mocked(appLog).mock.calls)).not.toContain(root);
+
+    vi.mocked(appLog).mockClear();
+    startUsageStore({ dir: path.join(root, 'usage-err'), recording: () => { throw new Error('settings unavailable'); }, now: () => now });
+    expect(appLog).toHaveBeenCalledWith('core:usage', 'warn', 'Could not start the usage record', { meta: { code: 'error' } });
   });
 
   it('follows the logging settings core:usage lines follow, and sits beside the log folder', () => {
