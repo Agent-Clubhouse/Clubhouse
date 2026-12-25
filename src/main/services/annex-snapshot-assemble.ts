@@ -46,6 +46,13 @@ export interface BuiltSnapshot {
 /** assembleSnapshot's input. A build has `localQuickProjects`; without it, runs already tracked are left as they are. */
 export type AssembledSources = Omit<SnapshotSources, 'localQuickProjects' | 'revision'> & Partial<Pick<SnapshotSources, 'localQuickProjects'>>;
 
+/**
+ * The snapshot, from its disk reads and today's live state. All in one tick, and a
+ * caller sends it in that tick too, so `lastSeq` and every live field describe the
+ * same moment. An agent that starts during the reads shows as running, rather than
+ * a refresh overwriting that with a newer cursor. What came from disk can lag, but
+ * what changes it asks for another refresh, which follows this one.
+ */
 export function assembleSnapshot(sources: AssembledSources): BuiltSnapshot {
   const { projects, durablesByProject, policiesByProject, iconSet, canvasState, appCanvasState, groupProjects, groupProjectActions, bulletinDigests, repoKeys } = sources;
   if (sources.localQuickProjects) reconcileLocalQuickAgents(sources.localQuickProjects.filter((local) => projects.some((project) => project.id === local.id && project.path === local.path)));

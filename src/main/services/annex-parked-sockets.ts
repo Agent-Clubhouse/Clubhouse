@@ -10,7 +10,6 @@ import { type BackgroundLease, firstSnapshotWaiters, heldFrames, parkedSockets, 
 import { controlStillAllowed, reverseSockets, socketStillPaired, wsPeerFingerprints, wsPeerIncarnations, wss } from './annex-sockets';
 import { socketLiveness } from './timing';
 
- // 30s ping interval
 export const wsLiveness = new Map<WebSocket, ReturnType<typeof socketLiveness>>();
 /** Sockets that locked this screen ("Controlled by"): mTLS from anything but a fellow network member. */
 export const lockingSockets = new WeakSet<WebSocket>();
