@@ -35,6 +35,8 @@ const state = vi.hoisted(() => ({
   afterRename: null as null | (() => void),
   /** Test-owned gate before a selected removal; ordinary calls delegate unchanged. */
   beforeRemove: null as null | ((file: string) => Promise<void>),
+  /** Optional override for setOrchestrationPolicy outcome or thrown error. */
+  policyOverride: null as null | (() => Promise<Record<string, unknown>>),
   kept: 0,
   dispatcherListeners: new Set<() => void>(),
   agentListeners: new Set<(p: string) => void>(),
@@ -133,6 +135,11 @@ vi.mock('./orchestration-policy', () => {
       state.beforeWrite?.();
       const agent = (state.agents.get(p) as Array<{ id: string }>).find((a) => a.id === id);
       options.precondition?.(agent, resolve(id));
+      if (state.policyOverride) {
+        const override = state.policyOverride;
+        state.policyOverride = null;
+        return override();
+      }
       state.policies.set(id, { ...state.policies.get(id), ...patch });
       return { ok: true, message: 'Saved', policy: resolve(id), ...(state.kept > 0 && { crossProjectHelpersKept: state.kept }) };
     }),
@@ -172,9 +179,15 @@ import {
   MAX_DISPATCHER_LINKS_PER_AGENT,
   _resetDispatcherConnectionsForTesting,
 } from './dispatcher-connections';
-import { setOrchestratorHelpers as actualSetOrchestratorHelpers } from './dispatcher-controls';
+import {
+  connectOrchestrators as actualConnectOrchestrators,
+  disconnectOrchestrators as actualDisconnectOrchestrators,
+  listOrchestratorControls as actualListOrchestratorControls,
+  setConnectionToolsForLink as actualSetConnectionToolsForLink,
+  setOrchestratorHelpers as actualSetOrchestratorHelpers,
+} from './dispatcher-controls';
 import { getConnectionGuidance, previewConnectionGuidance, saveConnectionGuidance, startConnectionGuidance } from './connection-guidance';
-import { getConnectionDirection, removeConnectionDirections, setConnectionTools, connectionMigrationDone, _forgetConnectionMigrationForTesting } from './connection-grants-store';
+import { getConnectionDirection, putConnectionDirection, removeConnectionDirections, setConnectionTools, connectionMigrationDone, _forgetConnectionMigrationForTesting } from './connection-grants-store';
 import { DISPATCHER_LINK_DEFAULTS_MIGRATION, migrateDispatcherLinkTools } from './dispatcher-controls';
 import {
   clearBindingRemovedByUser,
@@ -242,6 +255,10 @@ const clearUserRemoval = ownOperation(actualClearUserRemoval);
 const isRemovalUnsaved = ownOperation(actualIsRemovalUnsaved);
 const listDispatcherLinksForUser = ownOperation(actualListDispatcherLinksForUser);
 const readDispatcherConnections = ownOperation(actualReadDispatcherConnections);
+const connectOrchestrators = ownOperation(actualConnectOrchestrators);
+const disconnectOrchestrators = ownOperation(actualDisconnectOrchestrators);
+const listOrchestratorControls = ownOperation(actualListOrchestratorControls);
+const setConnectionToolsForLink = ownOperation(actualSetConnectionToolsForLink);
 const setOrchestratorHelpers = ownOperation(actualSetOrchestratorHelpers);
 const rebuildPersistedBindings = ownOperation(actualRebuildPersistedBindings);
 
@@ -362,6 +379,7 @@ beforeEach(async () => {
   state.failRead = null;
   state.afterRename = null;
   state.beforeRemove = null;
+  state.policyOverride = null;
   state.kept = 0;
   state.dispatcherListeners.clear();
   state.agentListeners.clear();
@@ -421,13 +439,17 @@ describe('callers', () => {
     await expect(setOrchestratorHelpers('a', { agent_id: 'b', max_helpers: 3 })).rejects.toMatchObject({ code: 'not_dispatcher' });
     expect(state.policies.get('b')).toBeUndefined();
     expect(lastAudit()).toMatchObject({ actorId: 'a', outcome: 'refused', code: 'not_dispatcher' });
+    await expect(listOrchestratorControls('a', {})).rejects.toMatchObject({ code: 'not_dispatcher' });
   });
 });
 
 describe('set_orchestrator_helpers', () => {
   it('sets both fields, reads them back and audits before and after', async () => {
     const result = await call('set_orchestrator_helpers', { agent_id: 'a', cross_project_helpers: true, max_helpers: 7 });
-    expect(JSON.parse(text(result))).toMatchObject({ id: 'a', cross_project_helpers: true, max_helpers: 7, live_helpers: 0, global_cap: 20 });
+    const parsed = JSON.parse(text(result));
+    expect(parsed).toMatchObject({ id: 'a', cross_project_helpers: true, max_helpers: 7, live_helpers: 0, global_cap: 20 });
+    expect(parsed.audit_warning).toBeUndefined();
+    expect(parsed.helpersOverCap).toBeUndefined();
     expect(state.policies.get('a')).toEqual({ crossProjectHelpers: true, maxHelpers: 7 });
     expect(lastAudit()).toMatchObject({
       tool: 'set_orchestrator_helpers', actorId: 'dispatcher', targets: ['a'], outcome: 'ok',
@@ -435,26 +457,32 @@ describe('set_orchestrator_helpers', () => {
     });
   });
 
-  it.each(['orchestrate', 'connectToDispatcher', 'connect_to_dispatcher', 'access', 'control'])('refuses %s by name and changes nothing', async (field) => {
-    const result = await call('set_orchestrator_helpers', { agent_id: 'a', max_helpers: 3, [field]: false });
-    expect(result.isError).toBe(true);
-    expect(text(result)).toContain(field);
-    expect(state.policies.get('a')).toBeUndefined();
-    expect(lastAudit()).toMatchObject({ outcome: 'refused', code: 'unknown_field' });
+  it('refuses forbidden fields by name and changes nothing', async () => {
+    for (const field of ['orchestrate', 'connectToDispatcher', 'connect_to_dispatcher', 'access', 'control']) {
+      const result = await call('set_orchestrator_helpers', { agent_id: 'a', max_helpers: 3, [field]: false });
+      expect(result.isError).toBe(true);
+      expect(text(result)).toContain(field);
+      expect(state.policies.get('a')).toBeUndefined();
+      expect(lastAudit()).toMatchObject({ outcome: 'refused', code: 'unknown_field' });
+    }
   });
 
-  it.each([
-    ['a helper', 'helper', 'helper'],
-    ['a deleted agent', 'gone', 'unknown_agent'],
-    ['an agent not connected to the Dispatcher', 'plain', 'not_connected_to_dispatcher'],
-    ['a connected agent that doesn\'t orchestrate', 'worker', 'not_connected_orchestrator'],
-    ['an unknown id', 'nobody', 'unknown_agent'],
-    ['itself', 'dispatcher', 'dispatcher_wire'],
-  ])('refuses %s', async (_name, id, code) => {
-    const result = await call('set_orchestrator_helpers', { agent_id: id, max_helpers: 3 });
-    expect(result.isError).toBe(true);
-    expect(state.policies.get(id)?.maxHelpers).toBeUndefined();
-    expect(lastAudit()).toMatchObject({ outcome: 'refused', code });
+  it('refuses invalid target kinds with specific refusal codes and messages', async () => {
+    const cases: Array<[string, string, string]> = [
+      ['a helper', 'helper', 'helper'],
+      ['a deleted agent', 'gone', 'unknown_agent'],
+      ['an agent not connected to the Dispatcher', 'plain', 'not_connected_to_dispatcher'],
+      ['a connected agent that doesn\'t orchestrate', 'worker', 'not_connected_orchestrator'],
+      ['an unknown id', 'nobody', 'unknown_agent'],
+      ['itself', 'dispatcher', 'dispatcher_wire'],
+    ];
+    for (const [_name, id, code] of cases) {
+      const result = await call('set_orchestrator_helpers', { agent_id: id, max_helpers: 3 });
+      expect(result.isError).toBe(true);
+      if (id === 'worker') expect(text(result)).toContain("doesn't orchestrate");
+      expect(state.policies.get(id)?.maxHelpers).toBeUndefined();
+      expect(lastAudit()).toMatchObject({ outcome: 'refused', code });
+    }
   });
 
   it('refuses an orchestrator connected in name only: the switch off', async () => {
@@ -478,11 +506,38 @@ describe('set_orchestrator_helpers', () => {
     expect(state.policies.get('a')).toBeUndefined();
   });
 
-  it.each([0, -1, 21, 1.5])('refuses max_helpers %s under an app cap of 20', async (value) => {
-    const result = await call('set_orchestrator_helpers', { agent_id: 'a', max_helpers: value });
-    expect(result.isError).toBe(true);
-    expect(state.policies.get('a')).toBeUndefined();
-    expect(lastAudit()).toMatchObject({ outcome: 'refused', code: 'max_helpers_out_of_range' });
+  it('refuses out-of-range max_helpers values under an app cap of 20', async () => {
+    for (const value of [0, -1, 21, 1.5]) {
+      const result = await call('set_orchestrator_helpers', { agent_id: 'a', max_helpers: value });
+      expect(result.isError).toBe(true);
+      expect(state.policies.get('a')).toBeUndefined();
+      expect(lastAudit()).toMatchObject({ outcome: 'refused', code: 'max_helpers_out_of_range' });
+    }
+  });
+
+  it('validates direct service arguments, policy refusals, and unexpected non-control errors', async () => {
+    // Non-string and blank agent_id directly at service boundary.
+    await expect(setOrchestratorHelpers('dispatcher', { agent_id: 123, max_helpers: 3 })).rejects.toMatchObject({ code: 'invalid_args' });
+    expect(lastAudit()).toMatchObject({ outcome: 'refused', code: 'invalid_args', targets: [] });
+    await expect(setOrchestratorHelpers('dispatcher', { agent_id: '   ', max_helpers: 3 })).rejects.toMatchObject({ code: 'invalid_args' });
+    // Non-boolean flag directly at service boundary must not leak into audit requested values.
+    await expect(setOrchestratorHelpers('dispatcher', { agent_id: 'a', cross_project_helpers: 'yes' })).rejects.toMatchObject({ code: 'invalid_args' });
+    expect(lastAudit().requested?.cross_project_helpers).toBeUndefined();
+
+    // Policy service refusal (ok: false or missing policy).
+    state.policyOverride = async () => ({ ok: false, message: 'Blocked by policy gate', policy: { crossProjectHelpers: false, maxHelpers: 5 } });
+    await expect(setOrchestratorHelpers('dispatcher', { agent_id: 'a', max_helpers: 3 })).rejects.toMatchObject({ code: 'policy_refused' });
+    expect(lastAudit()).toMatchObject({ outcome: 'refused', code: 'policy_refused' });
+
+    state.policyOverride = async () => ({ ok: true, message: 'Policy missing' });
+    await expect(setOrchestratorHelpers('dispatcher', { agent_id: 'a', max_helpers: 3 })).rejects.toMatchObject({ code: 'policy_refused' });
+    expect(lastAudit()).toMatchObject({ outcome: 'refused', code: 'policy_refused' });
+
+    // Unexpected error carrying a `.code` must be audited as outcome: 'error' without treating `.code` as a refusal.
+    state.policyOverride = async () => { throw Object.assign(new Error('disk boom'), { code: 'EIO' }); };
+    await expect(setOrchestratorHelpers('dispatcher', { agent_id: 'a', max_helpers: 3 })).rejects.toThrow('disk boom');
+    expect(lastAudit()).toMatchObject({ outcome: 'error' });
+    expect(lastAudit().code).toBeUndefined();
   });
 
   it('accepts the ceiling itself', async () => {
@@ -559,35 +614,64 @@ describe('connect_orchestrators', () => {
     expect(lastAudit()).toMatchObject({ tool: 'connect_orchestrators', outcome: 'ok', targets: ['a', 'c'], code: 'created' });
   });
 
-  it('is a no-op for a connection it already made', async () => {
+  it('is a no-op for a connection it already made without rewriting saved tools', async () => {
     await call('connect_orchestrators', { from: 'a', to: 'b' });
-    const again = await call('connect_orchestrators', { from: 'a', to: 'b' });
-    expect(again.isError).toBeFalsy();
-    expect(await storedPairs()).toEqual(['a>b']);
+    state.failWrite = (file) => file.includes('connection-grants');
+    try {
+      const again = await call('connect_orchestrators', { from: 'a', to: 'b' });
+      expect(again.isError).toBeFalsy();
+      expect(await storedPairs()).toEqual(['a>b']);
+    } finally {
+      state.failWrite = null;
+    }
   });
 
-  it.each([
-    ['a helper', 'helper', 'helper'],
-    ['a deleted agent', 'gone', 'unknown_agent'],
-    ['an unknown id', 'nobody', 'unknown_agent'],
-    ['an agent with Connect to Dispatcher off', 'plain', 'not_connected_to_dispatcher'],
-    ['the Dispatcher', 'dispatcher', 'dispatcher_wire'],
-  ])('refuses %s as an end, in either position', async (_name, id, code) => {
-    for (const args of [{ from: 'a', to: id }, { from: id, to: 'a' }]) {
-      expect((await call('connect_orchestrators', args)).isError).toBe(true);
-      expect(lastAudit()).toMatchObject({ outcome: 'refused', code });
+  it('refuses invalid ends in either position and validates direct link arguments', async () => {
+    const cases: Array<[string, string, string]> = [
+      ['a helper', 'helper', 'helper'],
+      ['a deleted agent', 'gone', 'unknown_agent'],
+      ['an unknown id', 'nobody', 'unknown_agent'],
+      ['an agent with Connect to Dispatcher off', 'plain', 'not_connected_to_dispatcher'],
+      ['the Dispatcher', 'dispatcher', 'dispatcher_wire'],
+    ];
+    for (const [_name, id, code] of cases) {
+      for (const args of [{ from: 'a', to: id }, { from: id, to: 'a' }]) {
+        expect((await call('connect_orchestrators', args)).isError).toBe(true);
+        expect(lastAudit()).toMatchObject({ outcome: 'refused', code });
+      }
     }
+    await expect(connectOrchestrators('dispatcher', { from: 'a', to: 'a' })).rejects.toMatchObject({ code: 'invalid_args' });
+    await expect(connectOrchestrators('dispatcher', { from: 'a', to: 'b', two_way: 'yes' })).rejects.toMatchObject({ code: 'invalid_args' });
+    expect(lastAudit().requested?.two_way).toBeUndefined();
+    await expect(connectOrchestrators('dispatcher', { from: 'a', to: 'b', allow: 'send_message' })).rejects.toMatchObject({ code: 'invalid_args' });
+    await expect(connectOrchestrators('dispatcher', { from: 'a', to: 'b', allow: ['send_message', 3] })).rejects.toMatchObject({ code: 'invalid_args' });
     expect(fs.existsSync(dispatcherConnectionsPath())).toBe(false);
     expect(bindingManager.getBindingsForAgent('a')).toEqual([]);
   });
 
-  it('refuses a user connection rather than claiming it', async () => {
+  it('refuses a user connection rather than claiming it, even when another link shares the same sender', async () => {
+    await call('connect_orchestrators', { from: 'a', to: 'c' });
     userDraws('a', 'b');
     const result = await call('connect_orchestrators', { from: 'a', to: 'b' });
     expect(result.isError).toBe(true);
     expect(lastAudit()).toMatchObject({ code: 'already_linked' });
-    expect(await storedPairs()).toEqual([]);
+    expect(await storedPairs()).toEqual(['a>c']);
     expect(isBound('a', 'b')).toBe(true);
+    // Disconnect and set_connection_tools must also check both endpoints, never matching a>c for a>b.
+    await expect(disconnectOrchestrators('dispatcher', { from: 'a', to: 'b' })).rejects.toMatchObject({ code: 'not_dispatcher_owned' });
+    await expect(setConnectionToolsForLink('dispatcher', { from: 'a', to: 'b', allow: ['send_message'] })).rejects.toMatchObject({ code: 'not_dispatcher_owned' });
+    expect(isBound('a', 'b')).toBe(true);
+  });
+
+  it('propagates non-refusal store write errors from connectOrchestrators as outcome error', async () => {
+    state.failWrite = (file) => file.includes('dispatcher-connections');
+    try {
+      await expect(connectOrchestrators('dispatcher', { from: 'a', to: 'b' })).rejects.toMatchObject({ code: 'ENOSPC' });
+      expect(lastAudit()).toMatchObject({ outcome: 'error' });
+      expect(lastAudit().code).toBeUndefined();
+    } finally {
+      state.failWrite = null;
+    }
   });
 
   it('refuses the outgoing connection past the per-agent limit', async () => {
@@ -604,8 +688,6 @@ describe('connect_orchestrators', () => {
   });
 
   it('refuses the connection past the total limit', async () => {
-    const many = Array.from({ length: 12 }, (_, i) => agent(`m${i}`));
-    state.agents.set(P2, [agent('c'), ...many]);
     const entries = [];
     for (let i = 0; i < 50; i++) {
       entries.push({ agentId: `s${i}`, targetId: `t${i}`, agentProjectPath: P1, targetProjectPath: P1, createdAt: '', createdBy: 'dispatcher' });
@@ -696,13 +778,21 @@ describe('disconnect_orchestrators', () => {
     expect(isBound('dispatcher', 'a') && isBound('a', 'dispatcher')).toBe(true);
   });
 
-  it('drops its entry but keeps the connection when the user also drew the pair', async () => {
+  it('drops its entry but keeps the connection when the user also drew the pair, and rebuilds non-pruning sources', async () => {
     await call('connect_orchestrators', { from: 'a', to: 'b' });
     userDraws('a', 'b');
     const result = await call('disconnect_orchestrators', { from: 'a', to: 'b' });
     expect(JSON.parse(text(result)).links[0].outcome).toBe('kept');
     expect(await storedPairs()).toEqual([]);
     expect(isBound('a', 'b')).toBe(true);
+
+    // When a non-pruning source (canvas) lists a pair while Dispatcher still owns the binding,
+    // disconnect's rebuildPersistedBindings restores the binding from that source immediately.
+    await call('connect_orchestrators', { from: 'a', to: 'c' });
+    canvasWires.push({ agentId: 'a', targetId: 'c', targetKind: 'agent', label: 'c' });
+    const rebuilt = await call('disconnect_orchestrators', { from: 'a', to: 'c' });
+    expect(rebuilt.isError).toBeFalsy();
+    expect(isBound('a', 'c')).toBe(true);
   });
 
   it('has no way to name a wider disconnect', async () => {
@@ -750,14 +840,17 @@ describe('tools on its connections (#3215)', () => {
     expect(same.map((l) => l.tools.allowed)).toEqual([ONLY, ONLY]);
   });
 
-  it.each([
-    ['sleep, which no connection carries', { from: 'a', to: 'b', allow: ['send_message', 'sleep_agent'] }],
-    ['a list that is not names', { from: 'a', to: 'b', allow: ['send_message', 3] }],
-    ['allow_back without two_way', { from: 'a', to: 'b', allow_back: ['send_message'] }],
-  ])('refuses %s, connecting nothing', async (_name, args) => {
-    const result = await call('connect_orchestrators', args);
-    expect(result.isError).toBe(true);
-    expect(lastAudit()).toMatchObject({ outcome: 'refused', code: 'invalid_args' });
+  it('refuses invalid allow and allow_back arguments, connecting nothing', async () => {
+    const cases: Array<Record<string, unknown>> = [
+      { from: 'a', to: 'b', allow: ['send_message', 'sleep_agent'] },
+      { from: 'a', to: 'b', allow: ['send_message', 3] },
+      { from: 'a', to: 'b', allow_back: ['send_message'] },
+    ];
+    for (const args of cases) {
+      const result = await call('connect_orchestrators', args);
+      expect(result.isError).toBe(true);
+      expect(lastAudit()).toMatchObject({ outcome: 'refused', code: 'invalid_args' });
+    }
     expect(isBound('a', 'b')).toBe(false);
     expect(entry('a', 'b')).toBeUndefined();
   });
@@ -781,17 +874,30 @@ describe('tools on its connections (#3215)', () => {
     expect((await links({ from: 'a', to: 'b', allow: ['get_status'] }))[0].tools.allowed).toEqual(['get_status']);
   });
 
-  it('set_connection_tools changes its own connection and reads it back', async () => {
+  it('set_connection_tools changes its own connection, reads labels back, and falls back to ids when census lacks an agent', async () => {
     await links({ from: 'a', to: 'b', two_way: true });
     const set = await links({ from: 'a', to: 'b', two_way: true, allow: ONLY }, 'set_connection_tools');
     expect(set.map((l) => [l.from, l.to, l.tools.allowed])).toEqual([['a', 'b', ONLY], ['b', 'a', ONLY]]);
+    expect((set[0] as unknown as { label: string }).label).toBe('a-name → b-name');
     expect(lastAudit()).toMatchObject({ tool: 'set_connection_tools', outcome: 'ok', requested: { allow: ONLY } });
     expect(await linkRow('a', 'b')).toMatchObject({ tools: { allowed: ONLY }, tools_yours: true });
+
+    // When a target's project is unreadable in census, label falls back to its id rather than undefined.
+    await links({ from: 'a', to: 'c' });
+    state.unreadable.add(P2);
+    try {
+      const res = await setConnectionToolsForLink('dispatcher', { from: 'a', to: 'c', allow: ['send_message'] }) as { links: Array<{ label: string }> };
+      expect(res.links[0].label).toBe('a-name → c');
+    } finally {
+      state.unreadable.delete(P2);
+    }
   });
 
-  it('set_connection_tools needs allow, and refuses sleep', async () => {
-    await links({ from: 'a', to: 'b' });
+  it('set_connection_tools needs allow (including directly at service), and refuses sleep', async () => {
+    await links({ from: 'a', to: 'b', two_way: true });
     expect((await call('set_connection_tools', { from: 'a', to: 'b' })).isError).toBe(true);
+    await expect(setConnectionToolsForLink('dispatcher', { from: 'a', to: 'b' })).rejects.toMatchObject({ code: 'invalid_args' });
+    await expect(setConnectionToolsForLink('dispatcher', { from: 'a', to: 'b', two_way: true, allow_back: ['send_message'] })).rejects.toMatchObject({ code: 'invalid_args' });
     expect((await call('set_connection_tools', { from: 'a', to: 'b', allow: ['sleep_agent'] })).isError).toBe(true);
     expect(entry('a', 'b')?.disabledTools).toEqual(['clear_agent', 'compact_agent']);
   });
@@ -817,12 +923,35 @@ describe('tools on its connections (#3215)', () => {
     expect(await linkRow('b', 'a')).toMatchObject({ tools_yours: false });
   });
 
-  it('set_connection_tools refuses its own connection when the user also drew the pair', async () => {
+  it('set_connection_tools and connect_orchestrators refuse tools on a shared user wire or user-linked direction, even when another link shares the sender', async () => {
+    await links({ from: 'a', to: 'c' });
     await links({ from: 'a', to: 'b' });
     userDraws('a', 'b');
     expect((await call('set_connection_tools', { from: 'a', to: 'b', allow: ONLY })).isError).toBe(true);
     expect(lastAudit()).toMatchObject({ code: 'user_tools' });
+    // Re-calling connect_orchestrators with explicit allow on a shared user wire must also refuse user_tools.
+    expect((await call('connect_orchestrators', { from: 'a', to: 'b', allow: ONLY })).isError).toBe(true);
+    expect(lastAudit()).toMatchObject({ code: 'user_tools' });
+    expect(await linkRow('a', 'b')).toMatchObject({ also_user_wire: true, tools_yours: false });
     expect(entry('a', 'b')).toMatchObject({ disabledTools: ['clear_agent', 'compact_agent'], enabledTools: ['wake_agent'] });
+
+    // Direction carrying link or cardLink even with setBy: 'dispatcher' counts as user-owned tools.
+    const futureTs = new Date(Date.now() + 60_000).toISOString();
+    for (const extra of [{ link: { createdAt: futureTs } }, { cardLink: { createdAt: futureTs } }]) {
+      await removeConnectionDirections('c');
+      await putConnectionDirection({
+        from: { agentId: 'c' }, to: { agentId: 'b' },
+        disabledTools: ['send_file'], setBy: 'dispatcher', ...extra, updatedAt: futureTs,
+      });
+      expect((await call('connect_orchestrators', { from: 'c', to: 'b', allow: ONLY })).isError).toBe(true);
+      expect(lastAudit()).toMatchObject({ code: 'user_tools' });
+      // Connecting without allow keeps the direction untouched and reports tools_yours: false.
+      const connected = await links({ from: 'c', to: 'b' });
+      expect(connected[0].tools_yours).toBe(false);
+      expect((await call('set_connection_tools', { from: 'c', to: 'b', allow: ONLY })).isError).toBe(true);
+      expect(lastAudit()).toMatchObject({ code: 'user_tools' });
+      await call('disconnect_orchestrators', { from: 'c', to: 'b' });
+    }
   });
 
   it('disconnecting drops the tools it set; while the user\'s connection still holds the pair it goes back to a new connection\'s defaults, the user\'s', async () => {
@@ -863,11 +992,12 @@ describe('wake the Dispatcher set never outlives its connection (#3215 QA)', () 
     expect(wakeOf('a', 'b')).toBe(true);
   });
 
-  it('a switch the user turns between the check and the write refuses the connection, and nothing is saved', async () => {
+  it('a switch or link the user turns between the check and the write refuses the connection, and nothing is saved', async () => {
     // Lands right after the Dispatcher's store takes the link, before its tools are written.
     state.afterRename = () => { void setConnectionTools({ agentId: 'b' }, { agentId: 'a' }, ['send_file']); };
     const result = await call('connect_orchestrators', { from: 'a', to: 'b', two_way: true, allow: ['send_message', 'wake_agent'] });
     expect(result.isError).toBe(true);
+    expect(text(result)).toContain('b-name → a-name');
     expect(lastAudit()).toMatchObject({ outcome: 'refused', code: 'user_tools' });
     expect(entry('b', 'a')).toMatchObject({ disabledTools: ['send_file'] });
     expect(entry('b', 'a')?.setBy).toBeUndefined();
@@ -875,6 +1005,24 @@ describe('wake the Dispatcher set never outlives its connection (#3215 QA)', () 
     expect(entry('a', 'b')).toBeUndefined();
     expect(await storedPairs()).toEqual([]);
     expect(isBound('a', 'b') || isBound('b', 'a')).toBe(false);
+
+    // Same lock-time guard when a direction gains a link or cardLink (even with setBy: 'dispatcher').
+    for (const extra of [{ link: { createdAt: new Date(Date.now() + 60_000).toISOString() } }, { cardLink: { createdAt: new Date(Date.now() + 60_000).toISOString() } }]) {
+      await removeConnectionDirections('a');
+      await removeConnectionDirections('c');
+      state.afterRename = () => {
+        void putConnectionDirection({
+          from: { agentId: 'a' }, to: { agentId: 'c' },
+          disabledTools: ['send_file'], setBy: 'dispatcher', ...extra,
+          updatedAt: new Date(Date.now() + 60_000).toISOString(),
+        });
+      };
+      const raced = await call('connect_orchestrators', { from: 'a', to: 'c', allow: ['send_message'] });
+      expect(raced.isError).toBe(true);
+      expect(lastAudit()).toMatchObject({ outcome: 'refused', code: 'user_tools' });
+      expect(await storedPairs()).toEqual([]);
+      expect(isBound('a', 'c')).toBe(false);
+    }
   });
 });
 
@@ -1065,6 +1213,9 @@ describe('a removal the store can\'t take', () => {
     expect(await storedPairs()).toEqual([]);
     expect(await listDispatcherLinksForUser()).toEqual([]);
     expect((await controls()).unconfirmed_removals).toEqual([{ from: 'a', to: 'b', saved: true }]);
+    expect((await controls({ agent_id: 'a' })).unconfirmed_removals).toEqual([{ from: 'a', to: 'b', saved: true }]);
+    expect((await controls({ agent_id: 'b' })).unconfirmed_removals).toEqual([{ from: 'a', to: 'b', saved: true }]);
+    expect((await controls({ agent_id: 'c' })).unconfirmed_removals).toBeUndefined();
     await expectRefused();
     expect((await call('disconnect_orchestrators', { from: 'a', to: 'b' })).isError).toBe(true);
     expect(lastAudit()).toMatchObject({ code: 'not_dispatcher_owned' });
@@ -1174,10 +1325,17 @@ describe('a removal the store can\'t take', () => {
     await expectRefused();
   });
 
-  it('tombstones only the removed direction when that race hits a two-way connect', async () => {
+  it('tombstones only the removed direction and rolls back bindings and tools immediately when that race hits a two-way connect', async () => {
     await call('disconnect_orchestrators', { from: 'a', to: 'b' });
+    // Stop watcher so connectOrchestrators itself is solely responsible for recording the tombstone.
+    stopWatching?.();
+    stopWatching = null;
     state.afterRename = () => markBindingRemovedByUser('a', 'b');
     expect((await call('connect_orchestrators', { from: 'a', to: 'b', two_way: true })).isError).toBe(true);
+    expect(isBound('a', 'b')).toBe(false);
+    expect(isBound('b', 'a')).toBe(false);
+    expect(getConnectionDirection({ agentId: 'a' }, { agentId: 'b' })).toBeUndefined();
+    expect(getConnectionDirection({ agentId: 'b' }, { agentId: 'a' })).toBeUndefined();
     expect(await storedPairs()).toEqual([]);
     expect(storeFile().removedByUser).toEqual([expect.objectContaining({ agentId: 'a', targetId: 'b' })]);
     await restart();
@@ -1464,6 +1622,9 @@ describe('a removal the store can\'t take', () => {
       expect(isBound('a', 'b')).toBe(true);
       expect(await storedPairs()).toEqual([]);
       expect((await controls()).unconfirmed_removals).toEqual([{ from: 'a', to: 'b', saved: true }]);
+    expect((await controls({ agent_id: 'a' })).unconfirmed_removals).toEqual([{ from: 'a', to: 'b', saved: true }]);
+    expect((await controls({ agent_id: 'b' })).unconfirmed_removals).toEqual([{ from: 'a', to: 'b', saved: true }]);
+    expect((await controls({ agent_id: 'c' })).unconfirmed_removals).toBeUndefined();
     });
   });
 });
@@ -1626,14 +1787,14 @@ describe('suspended connections', () => {
     await waitFor(() => expect(isBound('a', 'c')).toBe(false), SETTLE);
   });
 
-  it('an unreadable project: entry and binding stay, and readback says unverified', async () => {
+  it('an unreadable project: entry and binding stay, and readback says unverified with null endpoint names', async () => {
     state.unreadable.add(P1);
     agentChanged();
     await rebuildPersistedBindings();
     expect(isBound('a', 'b')).toBe(true);
     expect(await storedPairs()).toEqual(['a>b']);
     expect((await readDispatcherConnections())[0].agentProjectPath).toBe(P1);
-    expect(await linkRow('a', 'b')).toMatchObject({ status: 'unverified' });
+    expect(await linkRow('a', 'b')).toMatchObject({ status: 'unverified', from_name: null, to_name: null });
   });
 });
 
@@ -1644,6 +1805,7 @@ describe('readback', () => {
     await call('connect_orchestrators', { from: 'a', to: 'c' });
     const { links } = await controls();
     expect(links.map((l: { from: string; to: string }) => `${l.from}>${l.to}`)).toEqual(['a>c']);
+    expect(links[0]).toMatchObject({ from_name: 'a-name', to_name: 'c-name' });
     expect(await listDispatcherLinksForUser()).toEqual([expect.objectContaining({ agentId: 'a', targetId: 'c', status: 'active' })]);
   });
 
@@ -1671,16 +1833,22 @@ describe('readback', () => {
     expect([global_cap, max_helpers_ceiling]).toEqual([20, 20]);
   });
 
-  it('pages, and refuses a page or audit size past its bound', async () => {
+  it('pages, handles exact boundaries, and refuses a page or audit size past its bound', async () => {
     const first = await controls({ limit: 2 });
     expect(first.orchestrators).toHaveLength(2);
     expect(first.total).toBe(3);
     const second = await controls({ limit: 2, cursor: first.next_cursor });
     expect(second.orchestrators.map((o: { id: string }) => o.id)).toEqual(['c']);
     expect(second.next_cursor).toBeUndefined();
-    for (const bad of [{ limit: 26 }, { limit: 0 }, { audit: 51 }, { cursor: 'x' }, { everything: true }]) {
+    // Exact boundary values for limit (1, 3 === total, 25) and audit (0, 50).
+    expect((await controls({ limit: 3 })).next_cursor).toBeUndefined();
+    expect((await listOrchestratorControls('dispatcher', { limit: 1, audit: 0 })).orchestrators).toHaveLength(1);
+    expect((await listOrchestratorControls('dispatcher', { limit: 25, audit: 50 })).total).toBe(3);
+    for (const bad of [{ limit: 26 }, { limit: 0 }, { limit: 1.5 }, { audit: 51 }, { cursor: 'x' }, { everything: true }]) {
       expect((await call('list_orchestrator_controls', bad)).isError).toBe(true);
     }
+    await expect(listOrchestratorControls('dispatcher', { limit: '5' })).rejects.toMatchObject({ code: 'invalid_args' });
+    await expect(listOrchestratorControls('dispatcher', { limit: 1.5 })).rejects.toMatchObject({ code: 'invalid_args' });
   });
 
   it('refuses a helper as the agent_id', async () => {

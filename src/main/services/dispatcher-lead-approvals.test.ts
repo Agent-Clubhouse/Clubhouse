@@ -2,7 +2,7 @@ import { DESKTOP_REMOTE_COMMANDS } from '../../shared/desktop-mobile-commands';
 /** Human-only cross-computer approvals (#3354, #3654). */
 import * as fs from 'fs';
 import { createHash } from 'node:crypto';
-import { connectionApprovalView } from '../../shared/approval-routing';
+import { connectionApprovalView, reviewApprovalView } from '../../shared/approval-routing';
 import type { MobileGrantRequest } from '../../shared/mobile-control';
 import * as path from 'path';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -153,4 +153,66 @@ it('allows one-to-one paired desktops and forwards update choices', async () => 
   h.peers = [{ fingerprint: 'LAPTOP', role: 'satellite', kind: 'desktop' }];
   await answerFollowerApproval('laptop', 'gr_1', 'allow_once', undefined, 'when_idle');
   expect(annexClient.answerRemoteGrantRequest).toHaveBeenCalledWith('LAPTOP', 'gr_1', 'allow_once', undefined, 'when_idle');
+});
+
+describe('reviewable approvals and remote error mapping', () => {
+  it('verifies reviewedDigest for reviewApprovalView requests and fails closed when review is unavailable', async () => {
+    const grantChangeReview = { targetAgentId: 'a1', changes: [{ action: 'agent.delete', mode: 'allow' }] };
+    h.rows[0] = {
+      ...h.rows[0],
+      actions: ['agent.grants.write'],
+      toolName: 'update_agent_grants',
+      grantChangeReview,
+    };
+    const canonical = reviewApprovalView(h.rows[0] as unknown as MobileGrantRequest)?.canonical;
+    expect(canonical).toBeTruthy();
+    const digest = createHash('sha256').update(canonical!).digest('hex');
+
+    await expect(answerFollowerApproval('laptop', 'gr_1', 'allow_once')).rejects.toThrow('changed or cannot be reviewed');
+    await expect(answerFollowerApproval('laptop', 'gr_1', 'allow_once', '0'.repeat(64))).rejects.toThrow('changed or cannot be reviewed');
+    expect(annexClient.answerRemoteGrantRequest).not.toHaveBeenCalled();
+
+    await answerFollowerApproval('laptop', 'gr_1', 'allow_once', digest);
+    expect(annexClient.answerRemoteGrantRequest).toHaveBeenCalledWith('LAPTOP', 'gr_1', 'allow_once', digest);
+
+    vi.mocked(annexClient.answerRemoteGrantRequest).mockClear();
+    h.rows[0] = {
+      ...h.rows[0],
+      actions: ['connection.manage'],
+      toolName: 'connect_agents',
+      arguments: JSON.stringify({ from: 'a', to: 'b' }),
+      reviewUnavailable: true,
+    };
+    const connDigest = createHash('sha256')
+      .update(connectionApprovalView(h.rows[0] as unknown as MobileGrantRequest)!.canonical!)
+      .digest('hex');
+    await expect(answerFollowerApproval('laptop', 'gr_1', 'allow_once', connDigest)).rejects.toThrow('changed or cannot be reviewed');
+    expect(annexClient.answerRemoteGrantRequest).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['grant_request_changed', 'This request changed or cannot be reviewed safely here. Answer it on its own computer.'],
+    ['grant_answer_not_offered', 'That answer isn’t offered for this request. Answer it on that computer.'],
+    ['grant_answer_failed', 'That computer couldn’t apply the answer. Answer it there.'],
+    ['authorization_revoked', 'This computer is no longer paired with that one.'],
+    ['epoch_mismatch', 'That computer restarted. Try again.'],
+    ['command_capacity', 'That computer is busy. Try again in a moment.'],
+  ])('maps remote refusal code %s to its user-facing explanation', async (code, expectedMessage) => {
+    h.receipt = { status: 'rejected', error: { code, message: code } };
+    await expect(answerFollowerApproval('laptop', 'gr_1', 'allow_once')).rejects.toThrow(expectedMessage);
+  });
+
+  it('uses distinct remote error messages for unmapped codes and falls back safely otherwise', async () => {
+    h.receipt = { status: 'rejected', error: { code: 'host_busy_custom', message: 'Host is updating right now.' } };
+    await expect(answerFollowerApproval('laptop', 'gr_1', 'allow_once')).rejects.toThrow('Host is updating right now.');
+
+    h.receipt = { status: 'rejected', error: { code: 'internal_raw_code', message: 'internal_raw_code' } };
+    await expect(answerFollowerApproval('laptop', 'gr_1', 'allow_once')).rejects.toThrow('That computer refused the answer.');
+
+    h.receipt = { status: 'rejected', error: { code: 'internal_raw_code' } };
+    await expect(answerFollowerApproval('laptop', 'gr_1', 'allow_once')).rejects.toThrow('That computer refused the answer.');
+
+    h.receipt = null;
+    await expect(answerFollowerApproval('laptop', 'gr_1', 'allow_once')).rejects.toThrow('That computer refused the answer.');
+  });
 });
