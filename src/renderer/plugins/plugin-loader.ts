@@ -83,8 +83,9 @@ export async function initializePluginSystem(): Promise<void> {
     for (const { manifest, module: mod } of builtins) {
       store.registerPlugin(manifest, 'builtin', '', 'registered');
       // Built-in manifests are loaded by initializeTrustedManifests in the main
-      // process at startup — no IPC registration needed.
-      store.setPluginModule(manifest.id, mod);
+      // process at startup — no IPC registration needed. Production built-in
+      // modules load lazily on first activation; tests may supply them eagerly.
+      if (mod) store.setPluginModule(manifest.id, mod);
       // Only auto-enable default plugins at app level (app-level acts as availability gate for all scopes),
       // and leave the ones the person turned off as they are
       if (defaults.has(manifest.id) && !turnedOff.has(manifest.id)) {

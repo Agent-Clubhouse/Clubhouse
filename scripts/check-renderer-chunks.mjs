@@ -33,6 +33,13 @@ const features = {
   'Pop-out window': /\/features\/popout\/PopoutWindow\.tsx$/,
   'Chat view': /\/features\/agents\/chat\/ChatView\.tsx$/,
   'File preview': /\/components\/FilePreviewHost\.tsx$/,
+  'Built-in terminal plugin': /\/plugins\/builtin\/terminal\/main\.ts$/,
+  'Built-in files plugin': /\/plugins\/builtin\/files\/main\.ts$/,
+  'Built-in browser plugin': /\/plugins\/builtin\/browser\/main\.ts$/,
+  'Built-in git plugin': /\/plugins\/builtin\/git\/main\.ts$/,
+  'Built-in canvas plugin': /\/plugins\/builtin\/canvas\/main\.ts$/,
+  'Built-in group-project plugin': /\/plugins\/builtin\/group-project\/main\.ts$/,
+  'Built-in sticky-note plugin': /\/plugins\/builtin\/sticky-note\/main\.ts$/,
   'Agent details': /\/features\/agents\/details\/(?:AgentDetails|RemoteAgentDetailsView)\.tsx$/,
   'Changes review': /\/features\/agents\/review\/ChangesReview\.tsx$/,
 };
