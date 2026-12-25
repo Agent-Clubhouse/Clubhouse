@@ -342,9 +342,10 @@ describe('agent-terminal-start (spawnPtyAgent)', () => {
         onError?.('mcp-warn-detail');
         return { fs: { command: 'node' } };
       });
+      const SECRET_SENTINEL = 'TOP_SECRET_MISSION_SENTINEL_999';
       mocks.wrapLaunch.mockReturnValue({
         binary: '/usr/bin/wrapper',
-        args: ['--wrapped', 'claude'],
+        args: ['--wrapped', '--mission', SECRET_SENTINEL],
         env: { WRAP_VAR: 'w' },
         applied: true,
       });
@@ -439,16 +440,25 @@ describe('agent-terminal-start (spawnPtyAgent)', () => {
       // Recovery reported as terminal_ready
       expect(mocks.noteProviderRecovery).toHaveBeenCalledWith('agent-1', 'rec-1', 'terminal_ready');
 
-      // ptyManager.spawn got commandPrefix as 7th arg
+      // ptyManager.spawn got actual unredacted args + commandPrefix as 7th arg
       expect(mocks.ptySpawn).toHaveBeenCalledWith(
         'agent-1',
         '/repo/worktree',
         '/usr/bin/wrapper',
-        ['--wrapped', 'claude'],
+        ['--wrapped', '--mission', SECRET_SENTINEL],
         expect.objectContaining({ BASE_ENV: '1', WRAP_VAR: 'w', CLUBHOUSE_MCP_PORT: '4567' }),
         expect.any(Function),
         'source .env &&',
       );
+
+      // Logged spawn metadata redacts the sentinel secret while preserving safe flag names
+      const spawnLogCall = mocks.appLog.mock.calls.find(
+        (call) => call[0] === 'core:agent' && call[1] === 'info' && call[2] === 'Spawning durable agent',
+      );
+      expect(spawnLogCall).toBeDefined();
+      const spawnLogMeta = (spawnLogCall?.[3] as { meta: { args: string[] } }).meta;
+      expect(JSON.stringify(spawnLogMeta)).not.toContain(SECRET_SENTINEL);
+      expect(spawnLogMeta.args).toEqual(['--wrapped', '--mission', `<redacted: ${SECRET_SENTINEL.length} chars>`]);
     });
 
     it('falls back to .mcp.json when mcpConfigFile is empty and skips recovery reporting when absent or registration replaced', async () => {
@@ -549,23 +559,51 @@ describe('agent-terminal-start (spawnPtyAgent)', () => {
       expect(mocks.ptySpawn).not.toHaveBeenCalled();
     });
 
-    it('preserves unchanged hooks snapshot and restores on Antigravity collision failure', async () => {
+    it('checks Antigravity collisions with exact inputs and preserves unchanged hooks snapshot strictly before restore on failure', async () => {
       mocks.providerDescriptor.mockReturnValue({ managedMcpMergeModel: 'shared_user_file' });
+      const durableCfg = { id: 'agent-1', name: 'A1', managed: true } as unknown as DurableAgentConfig;
+      mocks.getDurableConfig.mockResolvedValueOnce(durableCfg);
+      const order: string[] = [];
+      mocks.snapshotFile.mockImplementationOnce(async () => { order.push('snapshot'); });
+      mocks.preserveUnchangedSnapshot.mockImplementationOnce(async () => { order.push('preserve'); });
+      mocks.restoreForAgent.mockImplementationOnce(async () => { order.push('restore'); });
       mocks.refuseAntigravityMcpCollisions.mockRejectedValueOnce(new AntigravityMcpConfigError('collision', 'conflict'));
 
-      await expect(spawnPtyAgent(makeParams(), makeProvider({ id: 'antigravity' }), undefined))
-        .rejects.toThrow(AntigravityMcpConfigError);
-      expect(mocks.preserveUnchangedSnapshot).toHaveBeenCalledWith(path.join('/repo/worktree', '.claude', 'settings.json'));
+      const provider = makeProvider({ id: 'antigravity' });
+      await expect(
+        spawnPtyAgent(makeParams({ projectPath: '/project-root', cwd: '/project-root/worktree' }), provider, undefined),
+      ).rejects.toThrow(AntigravityMcpConfigError);
+
+      expect(mocks.refuseAntigravityMcpCollisions).toHaveBeenCalledWith('/project-root', durableCfg, null);
+      expect(mocks.preserveUnchangedSnapshot).toHaveBeenCalledWith(path.join('/project-root/worktree', '.claude', 'settings.json'));
       expect(mocks.restoreForAgent).toHaveBeenCalledWith('agent-1');
+      expect(order).toEqual(['snapshot', 'preserve', 'restore']);
+      expect(mocks.snapshotFile).toHaveBeenCalledTimes(1); // MCP file was never snapshotted
+      expect(provider.writeHooksConfig).not.toHaveBeenCalled();
+      expect(mocks.injectClubhouseMcp).not.toHaveBeenCalled();
       expect(mocks.ptySpawn).not.toHaveBeenCalled();
 
-      // When hookConfigPath is null, preserveUnchangedSnapshot is skipped
+      // Quick managed launch passes undefined durableConfig and exact quickManaged into collision check; null hookConfigPath skips preserve
+      const quickManaged = { servers: { docs: { command: 'node' } } } as never;
+      mocks.refuseAntigravityMcpCollisions.mockClear();
       mocks.preserveUnchangedSnapshot.mockClear();
       mocks.restoreForAgent.mockClear();
       mocks.getHooksConfigPath.mockReturnValueOnce(null);
       mocks.refuseAntigravityMcpCollisions.mockRejectedValueOnce(new AntigravityMcpConfigError('collision', 'conflict'));
-      await expect(spawnPtyAgent(makeParams(), makeProvider({ id: 'antigravity' }), undefined))
-        .rejects.toThrow(AntigravityMcpConfigError);
+      await expect(
+        spawnPtyAgent(
+          makeParams({ kind: 'quick', projectPath: '/project-root', cwd: '/project-root/worktree' }),
+          makeProvider({ id: 'antigravity' }),
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          {},
+          quickManaged,
+        ),
+      ).rejects.toThrow(AntigravityMcpConfigError);
+      expect(mocks.refuseAntigravityMcpCollisions).toHaveBeenCalledWith('/project-root', undefined, quickManaged);
       expect(mocks.preserveUnchangedSnapshot).not.toHaveBeenCalled();
       expect(mocks.restoreForAgent).toHaveBeenCalledWith('agent-1');
     });
@@ -600,46 +638,90 @@ describe('agent-terminal-start (spawnPtyAgent)', () => {
       expect(mocks.onAgentMcpConnected).toHaveBeenCalledTimes(1);
     });
 
-    it('throws MobileControlError(managed_mcp_unavailable) when strictManagedMcp is active and mcpPort <= 0', async () => {
+    it('enforces strictManagedMcp refusal with exact managed_mcp_unavailable code and forwards strict=true on live ports', async () => {
       mocks.waitMcpBridgeReady.mockResolvedValue(0);
 
-      // providerTransition triggers strictManagedMcp
+      // providerTransition triggers strictManagedMcp refusal with exact MobileControlError('managed_mcp_unavailable') and zero spawn
       mocks.getDurableConfig.mockResolvedValueOnce({ id: 'agent-1', providerTransition: { from: 'a', to: 'b' } });
-      await expect(spawnPtyAgent(makeParams(), makeProvider(), undefined)).rejects.toThrow(MobileControlError);
+      const transitionErr = await spawnPtyAgent(makeParams(), makeProvider(), undefined).catch((e: unknown) => e);
+      expect(transitionErr).toBeInstanceOf(MobileControlError);
+      expect((transitionErr as MobileControlError).code).toBe('managed_mcp_unavailable');
+      expect(mocks.ptySpawn).not.toHaveBeenCalled();
 
-      // strictManagedDelivery && managed triggers strictManagedMcp
+      // strictManagedDelivery && managed triggers strictManagedMcp refusal with exact MobileControlError('managed_mcp_unavailable') and zero spawn
       mocks.getDurableConfig.mockResolvedValueOnce({ id: 'agent-1', managed: true });
-      await expect(spawnPtyAgent(makeParams({ strictManagedDelivery: true }), makeProvider(), undefined))
-        .rejects.toThrow(MobileControlError);
+      const managedErr = await spawnPtyAgent(makeParams({ strictManagedDelivery: true }), makeProvider(), undefined).catch((e: unknown) => e);
+      expect(managedErr).toBeInstanceOf(MobileControlError);
+      expect((managedErr as MobileControlError).code).toBe('managed_mcp_unavailable');
+      expect(mocks.ptySpawn).not.toHaveBeenCalled();
 
-      // strictManagedDelivery with managed and mcpPort === 1 succeeds (strict boundary > 0)
+      // providerTransition with live port forwards strict=true into mcpLaunchArgs
+      const mcpProvider = makeProvider({ buildMcpArgs: vi.fn(() => ['--mcp']) });
+      mocks.waitMcpBridgeReady.mockResolvedValueOnce(4567);
+      mocks.getDurableConfig.mockResolvedValueOnce({ id: 'agent-1', providerTransition: { from: 'a', to: 'b' } });
+      await expect(spawnPtyAgent(makeParams(), mcpProvider, undefined)).resolves.toBeUndefined();
+      expect(mocks.mcpLaunchArgs).toHaveBeenLastCalledWith(mcpProvider, 'agent-1', 4567, { fs: { command: 'node' } }, true);
+
+      // strictManagedDelivery && managed with live port (boundary = 1) succeeds and forwards strict=true
       mocks.waitMcpBridgeReady.mockResolvedValueOnce(1);
       mocks.getDurableConfig.mockResolvedValueOnce({ id: 'agent-1', managed: true });
-      await expect(spawnPtyAgent(makeParams({ strictManagedDelivery: true }), makeProvider(), undefined))
+      await expect(spawnPtyAgent(makeParams({ strictManagedDelivery: true }), mcpProvider, undefined))
         .resolves.toBeUndefined();
+      expect(mocks.mcpLaunchArgs).toHaveBeenLastCalledWith(mcpProvider, 'agent-1', 1, { fs: { command: 'node' } }, true);
 
-      // strictManagedDelivery without managed does NOT throw even when mcpPort === 0
+      // strictManagedDelivery without managed does NOT throw when mcpPort === 0 and forwards strict=false
       mocks.getDurableConfig.mockResolvedValueOnce({ id: 'agent-1', managed: false });
-      await expect(spawnPtyAgent(makeParams({ strictManagedDelivery: true }), makeProvider(), undefined))
+      await expect(spawnPtyAgent(makeParams({ strictManagedDelivery: true }), mcpProvider, undefined))
         .resolves.toBeUndefined();
+      expect(mocks.mcpLaunchArgs).toHaveBeenLastCalledWith(mcpProvider, 'agent-1', 0, { fs: { command: 'node' } }, false);
     });
 
-    it('enforces Antigravity bridge identity fence: kills on timeout/aborted/rejection when nonce matches, ignores stale nonce or ok', async () => {
+    it('enforces Antigravity bridge identity fence with exact launch nonce: leaves ok/nonce_changed alone and kills on timeout/aborted/rejection', async () => {
       mocks.providerDescriptor.mockReturnValue({ managedMcpMergeModel: 'shared_user_file' });
 
-      // 1. Timeout with matching nonce -> broadcasts reason and kills PTY
-      mocks.awaitAuthenticatedBridge.mockResolvedValueOnce({ ok: false, reason: 'timeout' });
+      // 0. Matching-nonce ok result leaves the run alive with zero failure broadcast and exact launch nonce
+      mocks.awaitAuthenticatedBridge.mockResolvedValueOnce({ ok: true, connectedAt: Date.now() });
       await spawnPtyAgent(makeParams(), makeProvider({ id: 'antigravity' }), undefined);
       await new Promise((r) => setImmediate(r));
-      expect(mocks.awaitAuthenticatedBridge).toHaveBeenCalledWith(
-        expect.objectContaining({ agentId: 'agent-1', deadlineMs: ANTIGRAVITY_BRIDGE_AUTH_DEADLINE_MS }),
+      const okNonce = mocks.setNonce.mock.calls[mocks.setNonce.mock.calls.length - 1][1];
+      expect(typeof okNonce).toBe('string');
+      expect(okNonce.length).toBeGreaterThan(0);
+      expect(mocks.agentSpawnEnv).toHaveBeenLastCalledWith(expect.anything(), 'agent-1', okNonce, 4567);
+      expect(mocks.awaitAuthenticatedBridge).toHaveBeenLastCalledWith(
+        expect.objectContaining({ agentId: 'agent-1', expectedNonce: okNonce, deadlineMs: ANTIGRAVITY_BRIDGE_AUTH_DEADLINE_MS }),
         expect.objectContaining({
           getAgentNonce: expect.any(Function),
           getCurrentAgentConnection: mocks.getCurrentAgentConnection,
           onAgentMcpConnected: mocks.onAgentMcpConnected,
         }),
       );
+      expect(mocks.broadcastToAllWindows).not.toHaveBeenCalled();
+      expect(mocks.ptyKill).not.toHaveBeenCalled();
+
+      // 1. Timeout with matching nonce -> broadcasts timeout reason and kills PTY
+      mocks.awaitAuthenticatedBridge.mockResolvedValueOnce({ ok: false, reason: 'timeout' });
+      await spawnPtyAgent(makeParams(), makeProvider({ id: 'antigravity' }), undefined);
+      await new Promise((r) => setImmediate(r));
+      const timeoutNonce = mocks.setNonce.mock.calls[mocks.setNonce.mock.calls.length - 1][1];
+      expect(mocks.awaitAuthenticatedBridge).toHaveBeenLastCalledWith(
+        expect.objectContaining({ agentId: 'agent-1', expectedNonce: timeoutNonce, deadlineMs: ANTIGRAVITY_BRIDGE_AUTH_DEADLINE_MS }),
+        expect.anything(),
+      );
       expect(mocks.broadcastToAllWindows).toHaveBeenCalledWith(IPC.AGENT.AGENT_MATERIALIZATION_FAILED, 'agent-1', FENCE_REASONS.timeout);
+      expect(mocks.ptyKill).toHaveBeenCalledWith('agent-1');
+
+      // 1b. Aborted with matching nonce -> broadcasts aborted reason and kills PTY
+      mocks.broadcastToAllWindows.mockClear();
+      mocks.ptyKill.mockClear();
+      mocks.awaitAuthenticatedBridge.mockResolvedValueOnce({ ok: false, reason: 'aborted' });
+      await spawnPtyAgent(makeParams(), makeProvider({ id: 'antigravity' }), undefined);
+      await new Promise((r) => setImmediate(r));
+      const abortedNonce = mocks.setNonce.mock.calls[mocks.setNonce.mock.calls.length - 1][1];
+      expect(mocks.awaitAuthenticatedBridge).toHaveBeenLastCalledWith(
+        expect.objectContaining({ agentId: 'agent-1', expectedNonce: abortedNonce }),
+        expect.anything(),
+      );
+      expect(mocks.broadcastToAllWindows).toHaveBeenCalledWith(IPC.AGENT.AGENT_MATERIALIZATION_FAILED, 'agent-1', FENCE_REASONS.aborted);
       expect(mocks.ptyKill).toHaveBeenCalledWith('agent-1');
 
       // 2. Nonce changed before settlement -> leaves newer run alone
@@ -795,9 +877,22 @@ describe('agent-terminal-start (spawnPtyAgent)', () => {
       // Failure BEFORE createdIdentity while ptyManager reports still running -> keeps watcher
       mocks.mcpConnectedListeners.length = 0;
       mocks.ptyIsRunning.mockReturnValue(true);
+      mocks.isAgentRunning.mockReturnValue(false);
       mocks.ptySpawn.mockRejectedValueOnce(new Error('concurrent running'));
       await expect(spawnPtyAgent(makeParams(), makeProvider(), undefined)).rejects.toThrow('concurrent running');
       expect(mocks.mcpConnectedListeners).toHaveLength(1);
+
+      // Failure BEFORE createdIdentity while isAgentRunning is true (another runtime/process active) -> does NOT restore config files
+      mocks.mcpConnectedListeners.length = 0;
+      rollback.mockClear();
+      mocks.restoreForAgent.mockClear();
+      mocks.ptyIsRunning.mockReturnValue(false);
+      mocks.isAgentRunning.mockReturnValue(true);
+      mocks.ptySpawn.mockRejectedValueOnce(new Error('other runtime active'));
+      await expect(spawnPtyAgent(makeParams(), makeProvider(), undefined)).rejects.toThrow('other runtime active');
+      expect(rollback).toHaveBeenCalledTimes(1);
+      expect(mocks.mcpConnectedListeners).toHaveLength(0);
+      expect(mocks.restoreForAgent).not.toHaveBeenCalled();
     });
 
     it('handles PTY exit for durable, quick, killed, replaced, and early-crash startFailure paths', async () => {

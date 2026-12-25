@@ -241,19 +241,50 @@ describe('annex-command-client', () => {
       });
     });
 
-    it('handles agent.update policy commands: direct receipt, plain parse refusal, connection loss, and GET reconciliation', async () => {
+    it('handles agent.update policy commands: direct receipt, null resets, plain parse refusal, connection loss, and GET reconciliation', async () => {
       vi.useFakeTimers();
       const { client, sendJson, setCurrent, setPresent } = makeHosts();
 
-      // Missing epoch or offline connection fails closed
-      await expect(client.sendChatCommand(FP, { type: 'agent.update', sandbox: 'strict' }))
-        .rejects.toThrow('Reload the original host settings before saving.');
+      // Pre-populate epoch cache to prove reviewed policy updates & null resets never silently use cached epoch
+      client.rememberEpoch(FP, { epoch: 'ep-cached' });
+
+      // Missing epoch or offline connection fails closed for both explicit values and null resets
+      for (const cmd of [
+        { type: 'agent.update', sandbox: 'strict' },
+        { type: 'agent.update', sandbox: null },
+        { type: 'agent.update', approvalPolicy: null },
+      ]) {
+        await expect(client.sendChatCommand(FP, cmd))
+          .rejects.toThrow('Reload the original host settings before saving.');
+      }
+      expect(sendJson).not.toHaveBeenCalled();
+
+      // Null resets WITH a reviewed epoch use the reviewed endpoint & reviewed epoch (not cached epoch)
+      for (const [field, cid] of [['sandbox', 'u-null-sb'], ['approvalPolicy', 'u-null-ap']] as const) {
+        sendJson.mockReset();
+        sendJson.mockResolvedValueOnce({
+          status: 200,
+          body: { version: 1, epoch: 'ep-reviewed', commandId: cid, status: 'completed', result: { reset: field } },
+        });
+        await expect(client.sendChatCommand(FP, { type: 'agent.update', [field]: null, epoch: 'ep-reviewed' }, cid))
+          .resolves.toEqual({ version: 1, epoch: 'ep-reviewed', commandId: cid, status: 'completed', result: { reset: field } });
+        expect(sendJson).toHaveBeenCalledTimes(1);
+        expect(sendJson).toHaveBeenCalledWith(FP, 'POST', '/api/v1/mobile/commands?receiptVersion=1', {
+          type: 'agent.update',
+          [field]: null,
+          epoch: 'ep-reviewed',
+          version: 1,
+          commandId: cid,
+        });
+      }
+
       setPresent(false);
       await expect(client.sendChatCommand(FP, { type: 'agent.update', approvalPolicy: 'never', epoch: 'ep-1' }))
         .rejects.toThrow('The original host connection is unavailable. Reload settings.');
       setPresent(true);
 
       // Direct 200 completed receipt (verifies version: 1 in POST body)
+      sendJson.mockReset();
       sendJson.mockResolvedValueOnce({
         status: 200,
         body: { version: 1, epoch: 'ep-1', commandId: 'u-1', status: 'completed', result: { saved: true } },
@@ -267,6 +298,24 @@ describe('annex-command-client', () => {
         version: 1,
         commandId: 'u-1',
       });
+
+      // Mismatching ONLY commandId, ONLY version, or ONLY epoch on a 200 completed POST receipt must NOT return directly; falls through to GET
+      for (const badPostBody of [
+        { version: 1, epoch: 'ep-1', commandId: 'u-wrong-id', status: 'completed' },
+        { version: 2, epoch: 'ep-1', commandId: 'u-bad-post', status: 'completed' },
+        { version: 1, epoch: 'ep-wrong', commandId: 'u-bad-post', status: 'completed' },
+      ]) {
+        sendJson.mockReset();
+        sendJson
+          .mockResolvedValueOnce({ status: 200, body: badPostBody })
+          .mockResolvedValueOnce({ status: 200, body: { version: 1, epoch: 'ep-1', commandId: 'u-bad-post', status: 'completed' } });
+        await expect(client.sendChatCommand(FP, { type: 'agent.update', sandbox: 'strict', epoch: 'ep-1' }, 'u-bad-post'))
+          .resolves.toEqual({ version: 1, epoch: 'ep-1', commandId: 'u-bad-post', status: 'completed' });
+        expect(sendJson.mock.calls.map(([m, method, p]) => [m, method, p])).toEqual([
+          [FP, 'POST', '/api/v1/mobile/commands?receiptVersion=1'],
+          [FP, 'GET', '/api/v1/mobile/command-receipt?epoch=ep-1&commandId=u-bad-post'],
+        ]);
+      }
 
       // Direct 400 rejected and 400 failed receipts return immediately without GET polling
       sendJson.mockReset();
@@ -378,7 +427,12 @@ describe('annex-command-client', () => {
       expect(sendJson).toHaveBeenCalledTimes(3); // attempt 2 hasn't fired at 1999ms
       await vi.advanceTimersByTimeAsync(1);
       await expect(reconciled).resolves.toEqual({ version: 1, epoch: 'ep-1', commandId: 'u-6', status: 'failed', error: { code: 'io' } });
-      expect(sendJson).toHaveBeenNthCalledWith(2, FP, 'GET', '/api/v1/mobile/command-receipt?epoch=ep-1&commandId=u-6');
+      expect(sendJson.mock.calls.map(([m, method, p]) => [m, method, p])).toEqual([
+        [FP, 'POST', '/api/v1/mobile/commands?receiptVersion=1'],
+        [FP, 'GET', '/api/v1/mobile/command-receipt?epoch=ep-1&commandId=u-6'],
+        [FP, 'GET', '/api/v1/mobile/command-receipt?epoch=ep-1&commandId=u-6'],
+        [FP, 'GET', '/api/v1/mobile/command-receipt?epoch=ep-1&commandId=u-6'],
+      ]);
 
       // Connection changed during GET reconciliation throws
       sendJson.mockReset();
@@ -392,10 +446,12 @@ describe('annex-command-client', () => {
         .rejects.toThrow('The connection changed. Settings outcome is unconfirmed; reload before editing.');
       setCurrent(true);
 
-      // Non-200 with valid receipt body OR 200 with invalid receipt body breaks immediately instead of polling
+      // Non-200 with valid body OR 200 with ONLY epoch / commandId / version mismatched breaks immediately instead of polling
       for (const getResp of [
         { status: 404, body: { version: 1, epoch: 'ep-1', commandId: 'u-8', status: 'completed' } },
         { status: 200, body: { version: 1, epoch: 'ep-wrong', commandId: 'u-8', status: 'completed' } },
+        { status: 200, body: { version: 1, epoch: 'ep-1', commandId: 'u-wrong', status: 'completed' } },
+        { status: 200, body: { version: 2, epoch: 'ep-1', commandId: 'u-8', status: 'completed' } },
       ]) {
         sendJson.mockReset();
         sendJson
@@ -403,10 +459,13 @@ describe('annex-command-client', () => {
           .mockResolvedValueOnce(getResp);
         await expect(client.sendChatCommand(FP, { type: 'agent.update', sandbox: 'strict', epoch: 'ep-1' }, 'u-8'))
           .rejects.toThrow('The host has not confirmed this settings command. Read settings before another explicit edit.');
-        expect(sendJson).toHaveBeenCalledTimes(2);
+        expect(sendJson.mock.calls.map(([m, method, p]) => [m, method, p])).toEqual([
+          [FP, 'POST', '/api/v1/mobile/commands?receiptVersion=1'],
+          [FP, 'GET', '/api/v1/mobile/command-receipt?epoch=ep-1&commandId=u-8'],
+        ]);
       }
 
-      // 5 pending GET polls exhaust and throw unconfirmed
+      // 5 pending GET polls exhaust and throw unconfirmed, sending strictly 1 POST followed by 5 GETs
       sendJson.mockReset();
       sendJson
         .mockResolvedValueOnce({ status: 202, body: { version: 1, epoch: 'ep-1', commandId: 'u-9', status: 'pending' } })
@@ -415,7 +474,15 @@ describe('annex-command-client', () => {
       const exhaustExpect = expect(pExhaust).rejects.toThrow('The host has not confirmed this settings command. Read settings before another explicit edit.');
       await vi.advanceTimersByTimeAsync(4_000);
       await exhaustExpect;
-      expect(sendJson).toHaveBeenCalledTimes(6); // 1 POST + 5 GETs
+      const receiptPath9 = '/api/v1/mobile/command-receipt?epoch=ep-1&commandId=u-9';
+      expect(sendJson.mock.calls.map(([m, method, p]) => [m, method, p])).toEqual([
+        [FP, 'POST', '/api/v1/mobile/commands?receiptVersion=1'],
+        [FP, 'GET', receiptPath9],
+        [FP, 'GET', receiptPath9],
+        [FP, 'GET', receiptPath9],
+        [FP, 'GET', receiptPath9],
+        [FP, 'GET', receiptPath9],
+      ]);
 
       // Ordinary agent.update without sandbox/approvalPolicy takes standard path (no reviewed epoch required)
       sendJson.mockReset();
@@ -647,6 +714,27 @@ describe('annex-command-client', () => {
           expect((err as RemoteAppUpdateRefusal).message).toBe('X'.repeat(500));
         }
       }
+
+      // Unlisted rejected error code carrying raw host text must NOT forward raw text; replaces with fixed unconfirmed wording
+      sendJson.mockResolvedValueOnce({
+        status: 409,
+        body: { status: 'rejected', error: { code: 'unlisted_internal_err', message: 'RAW_SENSITIVE_HOST_STACK' } },
+      });
+      await expect(client.requestRemoteAppUpdate(FP)).rejects.toMatchObject({
+        name: 'RemoteAppUpdateRefusal',
+        code: 'unlisted_internal_err',
+        message: 'The target computer did not confirm an update approval request. Check its update status before retrying.',
+      });
+
+      sendJson.mockResolvedValueOnce({
+        status: 409,
+        body: { status: 'rejected', error: { code: 'unlisted_internal_err', message: 'RAW_SENSITIVE_HOST_STACK' } },
+      });
+      await expect(client.checkRemoteAppUpdate(FP)).rejects.toMatchObject({
+        name: 'RemoteAppUpdateRefusal',
+        code: 'unlisted_internal_err',
+        message: 'The target computer did not confirm an update check. Check its update status before retrying.',
+      });
 
       // Message equal to code OR status !== 'rejected' falls back to unconfirmed message
       sendJson.mockResolvedValueOnce({ status: 409, body: { status: 'rejected', error: { code: 'update_not_ready', message: 'update_not_ready' } } });

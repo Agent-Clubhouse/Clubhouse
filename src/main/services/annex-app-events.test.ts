@@ -98,8 +98,8 @@ const mocks = vi.hoisted(() => {
     getThemeColors: vi.fn(() => ({ base: '#111', accent: '#222' })),
     snapshotProjectLinks: vi.fn(() => [{ id: 'link-1' }]),
     thisMachine: vi.fn(() => ({ machineId: 'm-1', machineName: 'Host' })),
-    shellsPublish: vi.fn(() => false),
-    shellsExited: vi.fn(() => false),
+    shellsPublish: vi.fn((_id?: string, _chunk?: unknown) => false),
+    shellsExited: vi.fn((_id?: string, _exitCode?: number) => false),
     getAppUpdateStatus: vi.fn((): AppUpdateStatus => ({
       state: 'none',
       currentVersion: '1.0.0',
@@ -587,15 +587,19 @@ describe('annex-app-events', () => {
       }
     });
 
-    it('keeps private shell PTY data off the broadcast bus and forwards public PTY data with optional outputSeq', () => {
+    it('keeps private shell PTY data off the broadcast bus by shell identity and forwards public PTY data with optional outputSeq', () => {
       forwardAppEvents();
       const emitPty = mocks.subs.ptyData[0].fn;
 
-      mocks.shellsPublish.mockReturnValueOnce(true);
+      // Identity-aware mock: only the owned private shell ID returns true
+      mocks.shellsPublish.mockImplementation((id: string) => id === 'shell-1');
       emitPty('shell-1', 'secret', 7);
+      expect(mocks.shellsPublish).toHaveBeenCalledWith('shell-1', { data: 'secret', outputSeq: 7 });
       expect(mocks.broadcastAndBuffer).not.toHaveBeenCalled();
+      expect(mocks.broadcastWs).not.toHaveBeenCalled();
 
       emitPty('a-1', 'hello', 0);
+      expect(mocks.shellsPublish).toHaveBeenCalledWith('a-1', { data: 'hello', outputSeq: 0 });
       expect(mocks.broadcastAndBuffer).toHaveBeenCalledWith('pty:data', { agentId: 'a-1', data: 'hello', outputSeq: 0 });
 
       mocks.broadcastAndBuffer.mockClear();
@@ -604,20 +608,28 @@ describe('annex-app-events', () => {
       expect('outputSeq' in (mocks.broadcastAndBuffer.mock.calls[0][1] as object)).toBe(false);
     });
 
-    it('redacts chat events via phoneChatEvent/remoteChatEvent, forgets notes on session_ended, and still updates status', () => {
+    it('projects chat events via phoneChatEvent into remoteChatEvent, forgets notes on session_ended, and still updates status', () => {
       forwardAppEvents();
       const emitChat = mocks.subs.chatEvent[0].fn;
       mocks.getAgentRuntime.mockReturnValue({ kind: 'chat', isRunning: () => true });
       mocks.getDetailedStatus.mockReturnValue({ state: 'working', message: 'Busy', timestamp: 9000 });
 
-      const ev = makeChatEvent({ type: 'turn_started', ts: 9000 });
+      // phoneChatEvent returns a distinct projected object (not raw ev); remoteChatEvent must receive that projection
+      const rawEv = makeChatEvent({ type: 'turn_started', ts: 9000, rawDesktopPath: '/Users/secret/file.png' });
+      const phoneProjected = makeChatEvent({ type: 'turn_started', ts: 9000, phoneFiltered: true });
+      const sanitizedOutput = { ...phoneProjected, sanitized: true };
+      mocks.phoneChatEvent.mockImplementationOnce(() => phoneProjected);
+      mocks.remoteChatEvent.mockImplementationOnce((input: ChatEvent) => ({ ...input, sanitized: true }));
+
       const aud: LiveAudience = new Map();
-      emitChat(ev, aud);
+      emitChat(rawEv, aud);
       expect(mocks.noteAgentActivity).toHaveBeenCalledWith('agent-1', 9000);
       expect(mocks.forgetAppendedNotes).not.toHaveBeenCalled();
+      expect(mocks.phoneChatEvent).toHaveBeenCalledWith(rawEv);
+      expect(mocks.remoteChatEvent).toHaveBeenCalledWith(phoneProjected);
       expect(mocks.broadcastAndBuffer).toHaveBeenCalledWith(
         'chat:event',
-        { agentId: 'agent-1', event: { ...ev, sanitized: true } },
+        { agentId: 'agent-1', event: sanitizedOutput },
         '00-trace-span-01',
         aud,
       );
@@ -635,10 +647,12 @@ describe('annex-app-events', () => {
 
       // Filtered by phoneChatEvent -> no chat:event, still forgets notes on session_ended
       mocks.broadcastAndBuffer.mockClear();
+      mocks.remoteChatEvent.mockClear();
       mocks.phoneChatEvent.mockReturnValueOnce(null);
       const endEv = makeChatEvent({ type: 'session_ended', sessionId: 'sess-9', ts: 9500 });
       emitChat(endEv);
       expect(mocks.forgetAppendedNotes).toHaveBeenCalledWith('agent-1', 'sess-9');
+      expect(mocks.remoteChatEvent).not.toHaveBeenCalled();
       expect(mocks.broadcastAndBuffer).not.toHaveBeenCalled();
     });
 
@@ -684,11 +698,13 @@ describe('annex-app-events', () => {
       forwardAppEvents();
       const emitExit = mocks.subs.ptyExit[0].fn;
 
-      // Private shell exit returns early
-      mocks.shellsExited.mockReturnValueOnce(true);
-      emitExit('sh-1', 0);
+      // Private shell exit returns early only for the matching shell ID and emits on neither transport
+      mocks.shellsExited.mockImplementation((id: string) => id === 'sh-1');
+      emitExit('sh-1', 137);
+      expect(mocks.shellsExited).toHaveBeenCalledWith('sh-1', 137);
       expect(mocks.clearPermissionForAgent).not.toHaveBeenCalled();
       expect(mocks.broadcastAndBuffer).not.toHaveBeenCalled();
+      expect(mocks.broadcastWs).not.toHaveBeenCalled();
 
       // Quick agent exit
       const quick = { id: 'q-1', status: 'running', projectId: 'p-1', parentAgentId: 'dur-1' };
