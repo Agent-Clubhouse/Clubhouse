@@ -2,8 +2,10 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { removeTestTempDirSync } from '../../../test/temp-dir';
 import type { DurableAgentConfig } from '../../shared/types';
 import { resolveOrchestrationPolicy } from '../../shared/orchestration-policy';
+import { _setRenameSleepForTesting } from '../util/atomic-file';
 import { ConnectionsAuthorizationRevokedError } from './connection-auth-fence';
 import {
   _resetDispatcherConnectionsForTesting, addDispatcherConnections, clearUserRemoval,
@@ -99,6 +101,8 @@ function seed(value: unknown, file = dispatcherConnectionsPath()) {
 }
 function failWrite() { throw new Error('disk full'); }
 
+const realSetTimeout = globalThis.setTimeout;
+let restoreRenameSleep: (() => void) | undefined;
 let stop: (() => void) | undefined;
 beforeEach(() => {
   env.base = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'dispatcher-links-')));
@@ -116,9 +120,11 @@ afterEach(() => {
   _resetDispatcherConnectionsForTesting();
   env.agents.clear();
   vi.useRealTimers();
+  restoreRenameSleep?.();
+  restoreRenameSleep = undefined;
   vi.restoreAllMocks();
   vi.resetAllMocks();
-  fs.rmSync(env.base, { recursive: true, force: true });
+  removeTestTempDirSync(env.base);
 });
 
 describe('directional Dispatcher provenance', () => {
@@ -403,6 +409,8 @@ describe('reconciling cross-project links', () => {
 
 function watch() {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  // Windows rename retries must progress while the watcher clock is paused.
+  restoreRenameSleep = _setRenameSleepForTesting(ms => new Promise(resolve => { realSetTimeout(resolve, ms); }));
   const changed = vi.fn();
   const unsub = vi.fn();
   for (const hook of [env.config, env.dispatcher, env.project, env.remove, env.draw]) hook.mockReturnValue(unsub);
