@@ -39,7 +39,7 @@ const MAX_TRACKING_BYTES = 4 * 1024;
 
 const TEXT_FIELDS = [
   'recordId', 'agentId', 'role', 'parentAgentId', 'projectId', 'sessionId', 'nativeSessionId', 'turnId',
-  'driver', 'provider', 'model', 'effort', 'kind', 'source', 'scope', 'completeness', 'coverage',
+  'driver', 'provider', 'model', 'effort', 'kind', 'source', 'scope', 'completeness', 'coverage', 'stopReason',
 ] as const;
 const COUNT_FIELDS = ['input', 'cachedInput', 'cacheWrite', 'output', 'reasoning'] as const;
 /** One id or label: no slash, backslash, space, `~` or control character, so no path and no sentence. */

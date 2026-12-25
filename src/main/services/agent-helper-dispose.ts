@@ -12,6 +12,8 @@ import { removeAgentWorktree } from './agent-worktree-removal';
 import { witnessWorktree, type WorktreeWitness } from './clubhouse-delivered-files';
 import { assertDeleteReview, noteDeleteReviewEffect } from './delete-review-guard';
 import { dropGrantRequestsFor } from './grant-requests';
+import { captureHelperUsage } from './helper-evals-capture';
+import { captureHelperEval } from './helper-evals-store';
 import { logFailure } from './log-failure';
 import { forgetDelivery } from './managed-agents/delivery-records';
 
@@ -210,6 +212,9 @@ export async function disposeHelper(
     const worktreeRemoved = (err as { worktreeRemoved?: unknown } | null)?.worktreeRemoved === true;
     return { ok: false, message: errorText(err), checks, ...(worktreeRemoved ? { worktreeRemoved } : {}) };
   }
+  const forced = options.force === true && hasWorkAtRisk(checks);
+  captureHelperEval((store) => store.dispose(agentId, forced, checks));
+  captureHelperUsage(agentId, { final: true });
   return { ok: true, message: 'Deleted', checks };
 }
 
@@ -335,12 +340,16 @@ export async function resolveHelpersForDelete(
   if (options.dryRun) {
     return { ok: true, message: `Would delete ${helpers.length} helper(s)`, helperIds: helpers.map(({ config }) => config.id) };
   }
+  const checksById = new Map(checked.map(({ helper, checks }) => [helper.id, checks]));
   const disposed: string[] = [];
   const disposedAgents: NonNullable<HelperCascadeResult['disposedAgents']> = [];
   const failed: NonNullable<HelperCascadeResult['failed']> = [];
   for (const { projectPath: helperPath, config: helper } of helpers) {
     try {
       await disposeAgent(helperPath, helper.id, { admitted: admitted.get(helper.id) });
+      const checks = checksById.get(helper.id) ?? { dirty: 0, unpushed: 0, unmerged: null };
+      captureHelperEval((store) => store.dispose(helper.id, options.force === true && hasWorkAtRisk(checks), checks));
+      captureHelperUsage(helper.id, { final: true });
       disposed.push(helper.id);
       disposedAgents.push({ projectPath: helperPath, agentId: helper.id });
     } catch (err) {

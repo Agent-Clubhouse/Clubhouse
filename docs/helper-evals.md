@@ -5,12 +5,10 @@ it, what it used and how its work turned out (#5937). Records are written by
 `src/main/services/helper-evals-store.ts` to `~/.clubhouse/helper-evals/`, kept
 for 90 days, and never exported. Nothing in the app reads them back to compare helpers.
 
-Capture runs after `hand_off`, `dispose_helper` or the user's own disposal has
-moved on. It never delays or fails them. A failure is logged as
-`Device-local helper eval persistence failed`, without its message.
-
-A helper deleted along with its orchestrator, or while its changes are kept as a
-patch, doesn't have its record closed: it stays without a disposal time.
+Capture runs after `hand_off`, `dispose_helper`, the user's own disposal, or
+deleting an orchestrator together with its helpers has moved on. It never delays
+or fails them. A failure is logged as `Device-local helper eval persistence failed`,
+without its message.
 
 ## What a helper used
 
@@ -18,13 +16,14 @@ patch, doesn't have its record closed: it stays without a disposal time.
 from the [usage store](usage-attribution.md#the-usage-store), added up by the same
 roll-up as Settings › Usage.
 
-- **When.** Read at hand-off and again at disposal. If a disposed helper's last
-  line arrives later (a terminal run's is written after it exits), it is read once
-  more, while the app is still running.
+- **When.** Read at hand-off and again at disposal. Overlapping readings share an
+  in-flight scan, with a trailing scan if any turn arrived while the first ran. If
+  a disposed helper's last line arrives later (a terminal run's is written after it
+  exits), it is read once more, while the app is still running.
 - **No double counting.** Each reading covers the helper's whole life and replaces
   the last one. Running totals are never added. If the store has since lost turns
-  an earlier reading counted, those figures are kept and only newer turns are
-  added.
+  an earlier reading counted, those figures are kept (tracked by turn digests) and
+  only uncounted turns are added.
 - **Unknown is null, never 0.** Records from before this capture hold `turns: 0`
   with `tokenCoverage: none`. Read that as unknown too.
 - **`turns`** counts finished chat turns. It is null when the helper ran in a
@@ -34,19 +33,10 @@ roll-up as Settings › Usage.
 
 | `tokenCoverage` | Meaning |
 | --- | --- |
-| `complete` | The helper is disposed, the store recorded its whole life without a break, and every turn reported input and output, subagents included |
+| `complete` | The helper is disposed, the store recorded its whole life without a break, every start and context clear is accounted for, no turn was cut off or ended abnormally, and every turn reported input and output, subagents included |
 | `partial` | Some figures. They are a lower bound; `usage.gaps` says why |
 | `none` | No figures. Not zero use |
 | `not_supported` | No figures, because the CLI doesn't report any |
-
-`complete` can still miss use in these cases:
-
-- **A CLI that crashes in the middle of a turn.** The turn is recorded with the
-  figures seen so far, as if it had finished: the store keeps no outcome.
-- **A turn stopped before the disposal**, for example when the helper was put to
-  sleep while working. Only a turn the disposal itself cut off is noted.
-- **A turn recorded while the store was being read**, if the store loses an older
-  one before the next reading.
 
 | `usage.gaps` | Why the figures may not be the whole use |
 | --- | --- |
@@ -56,8 +46,10 @@ roll-up as Settings › Usage.
 | `read_failed` | The last reading failed; the figures are from the one before |
 | `history_lost` | Turns counted earlier are no longer in the store |
 | `not_disposed` | The helper could still use more when this was read |
-| `run_missing` | The runs and chat sessions recorded don't match how often the helper was started. A resumed chat keeps its session, so a woken helper usually has this with nothing missing |
-| `turn_cut_off` | The helper was in the middle of a chat turn when it was stopped to be disposed |
+| `run_missing` | The runs and chat sessions recorded don't match how often the helper was started (including chat context clears). A resumed chat keeps its session, so a woken helper usually has this with nothing missing |
+| `turn_cut_off` | A chat turn was still open when the helper stopped, slept, quit, cleared context, or exited without finishing it |
+| `turn_incomplete` | At least one recorded turn or run ended abnormally (crash, cancel, timeout, max turns/tokens, refusal, or non-zero exit) |
+| `turn_outcome_unknown` | At least one recorded turn or run had no saved `stopReason` (for example, an older usage-store line) |
 | `no_turns` | No finished turn was found |
 | `turns_without_usage` | Some turns reported nothing |
 | `figures_incomplete` | Some turns left out input or output |
