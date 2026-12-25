@@ -106,12 +106,14 @@ function buildRgArgs(query: string, rootPath: string, options?: FileSearchOption
   ];
 }
 
+interface RgJsonText { text?: string; bytes?: string }
+
 /** The fields read from a line of ripgrep's `--json` output. */
 interface RgJsonMatch {
   type: string;
   data: {
     path?: { text: string };
-    lines?: { text: string };
+    lines?: RgJsonText;
     line_number?: number;
     submatches: Array<{ start: number; end: number }>;
   };
@@ -123,15 +125,45 @@ async function searchWithRipgrep(
   query: string,
   options?: FileSearchOptions,
 ): Promise<FileSearchResult> {
+  const maxResults = options?.maxResults ?? DEFAULT_MAX_RESULTS;
   let stdout: string;
   try {
     ({ stdout } = await execFileAsync(rgPath, buildRgArgs(query, rootPath, options), { maxBuffer: 10 * 1024 * 1024, timeout: 30_000 }));
   } catch (error) {
-    // telemetry-exempt: ripgrep exits with code 1 when no matches found; anything else is thrown on.
-    if ((error as { code?: unknown }).code === 1) return { results: [], totalMatches: 0, truncated: false };
+    // telemetry-exempt: ripgrep exits with code 1 when no matches found; a search that failed is thrown on.
+    const { code, stdout: printed } = error as { code?: unknown; stdout?: string };
+    if (code === 1) return { results: [], totalMatches: 0, truncated: false };
+    const cutShort = code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER';
+    if (!printed || (code !== 2 && !cutShort)) throw error;
+    const found = parseRipgrepOutput(printed, rootPath, maxResults);
+    // More output than the buffer holds: what arrived is still results, with its last line cut off.
+    if (cutShort && found.totalMatches > 0) return { ...found, truncated: true };
+    // One unreadable file makes ripgrep exit with code 2, after printing every match it found.
+    // It prints just as much when the searched folder itself can't be read, and that is a failure.
+    if (!cutShort && (found.totalMatches > 0 || await canList(rootPath))) return found;
     throw error;
   }
-  return parseRipgrepOutput(stdout, rootPath, options?.maxResults ?? DEFAULT_MAX_RESULTS);
+  return parseRipgrepOutput(stdout, rootPath, maxResults);
+}
+
+function canList(folder: string): Promise<boolean> {
+  return fs.readdir(folder).then(() => true, () => false);
+}
+
+/** A matched line, and how to turn ripgrep's byte offsets in it into string positions. Ask in ascending order: each starts from the last. */
+function readRgLine(line: RgJsonText | undefined): { text: string; at: (byte: number) => number } {
+  // Bytes, in base64, are what ripgrep prints for a line that isn't UTF-8.
+  const bytes = Buffer.from(line?.text ?? line?.bytes ?? '', line?.text === undefined ? 'base64' : 'utf8');
+  const text = line?.text ?? bytes.toString('utf8');
+  let lastByte = 0;
+  let lastAt = 0;
+  return { text, at: (byte) => {
+    if (bytes.length === text.length) return byte;
+    const here = lastAt + bytes.toString('utf8', lastByte, byte).length;
+    // An empty match can fall inside a character. Only start again from a whole one, or the rest of the line drifts.
+    if ((bytes[byte] & 0xC0) !== 0x80) { lastAt = here; lastByte = byte; }
+    return here;
+  } };
 }
 
 function parseRipgrepOutput(
@@ -156,17 +188,19 @@ function parseRipgrepOutput(
     if (parsed.type !== 'match' || !filePath) continue;
 
     const { lines, line_number: lineNumber = 0, submatches } = parsed.data;
-    const lineContent = truncateLineContent(lines?.text?.replace(/\n$/, '') ?? '');
+    const { text, at } = readRgLine(lines);
+    const lineContent = truncateLineContent(text.replace(/\n$/, ''));
     const relPath = relativeTo(rootPath, filePath);
     const matches = fileMap.get(relPath) ?? [];
-    fileMap.set(relPath, matches);
 
     for (const { start, end } of submatches) {
       if (totalMatches >= maxResults) {
         truncated = true;
         break;
       }
-      matches.push({ line: lineNumber, column: start + 1, length: end - start, lineContent });
+      const from = at(start);
+      matches.push({ line: lineNumber, column: from + 1, length: at(end) - from, lineContent });
+      fileMap.set(relPath, matches);
       totalMatches++;
     }
   }
