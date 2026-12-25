@@ -210,7 +210,7 @@ describe('pty-headless-terminal', () => {
 
       feedSnapshot(
         'agent-snap-drop',
-        { seq: 9, data: 'hello', segments: [{ cols: 95, rows: 28, data: 'hello' }] },
+        { seq: 9, data: 'hello' },
         { cols: 95, rows: 28, onScreen },
       );
       expect(getSize('agent-snap-drop')).toEqual({ cols: 95, rows: 28 });
