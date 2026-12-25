@@ -5,7 +5,6 @@ import * as fsp from 'fs/promises';
 import * as path from 'path';
 import * as crypto from 'crypto';
 import { app } from 'electron';
-import AdmZip from 'adm-zip';
 import { appLog } from './log-service';
 import { createSettingsStore } from './settings-store';
 import { listCustomMarketplaces } from './custom-marketplace-service';
@@ -464,6 +463,7 @@ async function installPluginNow(req: MarketplaceInstallRequest, track: InstallTr
 
     // 4. Extract using adm-zip (cross-platform, no shell dependency)
     await fsp.mkdir(extractDir, { recursive: true });
+    const { default: AdmZip } = await import(/* webpackChunkName: "adm-zip" */ 'adm-zip');
     const zip = new AdmZip(tmpZipPath);
     zip.extractAllTo(extractDir, true);
 
