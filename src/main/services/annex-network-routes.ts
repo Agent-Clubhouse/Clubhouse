@@ -23,6 +23,7 @@ import { captureFederationControllerReplicaCurrent, federationControllerCapabili
 import * as groupProjectNetwork from './group-project-network';
 import type { GroupWriteAuthority } from './group-project-write-authority';
 import { artifactFailure } from './handoff-artifact-errors';
+import { artifactPeerOwner } from './handoff-artifact-owner';
 import { linkedProjectStateCapabilities, receiveLinkedProjectState } from './linked-project-state-network';
 import { logFailure } from './log-failure';
 import { appLog } from './log-service';
@@ -291,6 +292,7 @@ export function createNetworkRoutes(deps: NetworkRouteDeps) {
     if (!currentRequest && !stillCalling(ctx, machine)) return;
     try {
       const { receiveNetworkHandoff } = await import(/* webpackChunkName: "handoff" */ './handoff-host');
+      if (currentRequest && !currentRequest()) { sendJson(ctx.res, 400, { error: 'handoff_refused' }); return; }
       if (!currentRequest && !stillCalling(ctx, machine)) return;
       const record = await receiveNetworkHandoff(machine, body, ...(currentRequest ? [currentRequest] as const : []));
       if (currentRequest || stillCalling(ctx, machine)) sendJson(ctx.res, 200, record);
@@ -375,8 +377,6 @@ export function createNetworkRoutes(deps: NetworkRouteDeps) {
   /** Human file offers have separate storage/DTOs and never enter agent/code-handoff admission. */
   async function handleNetworkArtifactRoute(ctx: AnnexRouteContext, transfer: boolean): Promise<void> {
     if (privateRequestRefused(ctx)) return;
-    const { artifactHost, artifactPeerOwner } = await import(/* webpackChunkName: "handoff" */ './handoff-artifact-host');
-    if (privateRequestRefused(ctx)) return;
     const machine = agentCallPeer(ctx);
     const owner = machine && artifactPeerOwner(deps.findPeer(machine));
     if (!machine || !owner) { ctx.req.resume(); sendJson(ctx.res, 403, { error: 'artifact_refused' }); return; }
@@ -393,6 +393,8 @@ export function createNetworkRoutes(deps: NetworkRouteDeps) {
       ctx.req.resume(); return;
     }
     try {
+      const { artifactHost } = await import(/* webpackChunkName: "handoff" */ './handoff-artifact-host');
+      current();
       const authority = { machine, owner, current };
       if (transfer) {
         const result = await artifactHost().transfer(authority, body);

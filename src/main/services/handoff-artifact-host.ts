@@ -1,32 +1,25 @@
 /** Production adapter: existing saved network computers and actual local human windows only. */
 import * as fs from 'fs';
 import * as path from 'path';
-import { createHash } from 'crypto';
 import { app } from 'electron';
-import type { AnnexPeer } from '../../shared/types';
 import * as annexClient from './annex-client';
 import * as annexIdentity from './annex-identity';
 import * as annexPeers from './annex-peers';
 import * as annexSettings from './annex-settings';
-import { savedPairingIncarnation } from './annex-pairing-incarnation';
 import { verifyWindowsQuarantineRoot } from './handoff-quarantine-windows';
 import { HumanArtifactService } from './handoff-artifact-service';
 import { HandoffArtifactError } from './handoff-artifact-errors';
+import { artifactPeerOwner } from './handoff-artifact-owner';
 import { attachFileOfferRequests } from './file-offer-requests';
 import { makePrivateFolder } from './handoff-private-folder';
+
+export { artifactPeerOwner };
 
 /** Paired devices refetch their snapshot when a file offer's outcome changes (#5167). Loaded lazily: the server imports this module. */
 function refreshDevices(): void {
   void import('./annex-server').then(server => server.broadcastSnapshotRefresh()).catch(() => { /* telemetry-exempt: the next snapshot carries it */ });
 }
 
-/** Private durable owner; neither this value nor the incarnation is part of a projection. */
-export function artifactPeerOwner(peer: AnnexPeer | undefined): string | undefined {
-  if (!peer || peer.role !== 'member' || peer.kind !== 'desktop' || peer.networkPending || annexPeers.peerNeedsPairing(peer)) return undefined;
-  const incarnation = savedPairingIncarnation(peer);
-  if (!incarnation) return undefined; // session-only pairs cannot join the network, and never borrow saved shadows
-  return createHash('sha256').update('artifact-saved-owner-v1\0').update(JSON.stringify([peer.fingerprint, annexPeers.trustOf(peer), incarnation])).digest('hex');
-}
 const directoryIdentity = (value: fs.BigIntStats) => [value.dev, value.ino, value.mode].join(':');
 let active: { identity: string; service: HumanArtifactService } | undefined;
 

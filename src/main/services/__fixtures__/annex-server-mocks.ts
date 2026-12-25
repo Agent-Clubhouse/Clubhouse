@@ -47,13 +47,12 @@ vi.mock('../annex-terminal-file-drops', () => ({
     dispose: vi.fn(),
   }),
 }));
-vi.mock('../handoff-artifact-host', () => {
-  const owner = vi.fn();
-  return {
-    artifactHost: () => ({ network: vi.fn(), transfer: vi.fn(), owner, readPreview: vi.fn(), listPreviews: vi.fn(), previewPublicationCurrent: vi.fn(), inboxPublicationCurrent: vi.fn() }),
-    artifactPeerOwner: owner,
-  };
-});
+const artifactOwnerMock = vi.hoisted(() => vi.fn());
+vi.mock('../handoff-artifact-owner', () => ({ artifactPeerOwner: artifactOwnerMock }));
+vi.mock('../handoff-artifact-host', () => ({
+  artifactHost: () => ({ network: vi.fn(), transfer: vi.fn(), owner: artifactOwnerMock, readPreview: vi.fn(), listPreviews: vi.fn(), previewPublicationCurrent: vi.fn(), inboxPublicationCurrent: vi.fn() }),
+  artifactPeerOwner: artifactOwnerMock,
+}));
 vi.mock('../project-links-store', () => ({ hydrateProjectLinks: vi.fn(async () => ({})), projectLinksStore: () => ({ groups: vi.fn(() => []), onChange: () => () => {} }) }));
 vi.mock('../clubhouse-mcp/tools/annex-network-tools', () => ({ setAnnexNetworkToolHost: vi.fn() }));
 vi.mock('../annex-devices', () => ({ listDevices: (): ReturnType<typeof import('../annex-devices').listDevices> => [], removeDevice: () => false }));

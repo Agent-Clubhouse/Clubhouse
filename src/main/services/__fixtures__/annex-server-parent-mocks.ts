@@ -41,6 +41,7 @@ const terminalDropHostFixture = vi.hoisted(() => ({
 }));
 vi.mock('../annex-terminal-file-drops', () => ({ createTerminalDropHost: () => terminalDropHostFixture }));
 const humanArtifactFixture = vi.hoisted(() => ({ network: vi.fn(), transfer: vi.fn(), owner: vi.fn(), readPreview: vi.fn(), listPreviews: vi.fn(), previewPublicationCurrent: vi.fn(), inboxPublicationCurrent: vi.fn() }));
+vi.mock('../handoff-artifact-owner', () => ({ artifactPeerOwner: humanArtifactFixture.owner }));
 vi.mock('../handoff-artifact-host', () => ({ artifactHost: () => humanArtifactFixture, artifactPeerOwner: humanArtifactFixture.owner }));
 const snapshotLinks = vi.hoisted(() => ({ groups: vi.fn(() => []), onChange: () => () => {} }));
 vi.mock('../project-links-store', () => ({ hydrateProjectLinks: vi.fn(async () => ({})), projectLinksStore: () => snapshotLinks, changeProjectLinksFromController: vi.fn() }));

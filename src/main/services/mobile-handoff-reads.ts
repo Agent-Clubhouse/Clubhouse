@@ -60,6 +60,7 @@ export async function mobileHandoffTargets(agentId: string, query: URLSearchPara
   if ([...query.keys()].some(key => key !== 'id') || query.getAll('id').length > 1) invalid();
   const id = query.get('id') ?? undefined;
   if (id !== undefined && !/^[a-f0-9]{8}-[a-f0-9]{4}-[1-8][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(id)) invalid();
+  current();
   const { readHandoffState, localHandoffAgent, readHandoffTargets } = await import(/* webpackChunkName: "handoff" */ './handoff-host');
   current(); const host = readHandoffState();
   // Participant lookup happens before any target inventory or remote manifest read.
