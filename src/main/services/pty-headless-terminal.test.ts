@@ -37,6 +37,7 @@ vi.mock('../util/windows-pty', () => ({
 import {
   ensure,
   feedData,
+  feedSnapshot,
   getSize,
   resize,
   reset,
@@ -180,6 +181,44 @@ describe('pty-headless-terminal', () => {
         rows: 30,
         windowsPty: { backend: 'conpty', buildNumber: 22631 },
       }));
+    });
+
+    it('settles pending snapshots to null and cleans up if terminal attachment throws', async () => {
+      _resetXtermLoaderForTesting();
+      mockTerminalDispose.mockClear();
+      mockSerializerDispose.mockClear();
+      mockLoadAddon.mockImplementationOnce(() => { throw new Error('addon boom'); });
+
+      ensure('agent-fail', { cols: 80, rows: 24 });
+      const snapPromise = snapshot('agent-fail');
+
+      await expect(snapPromise).resolves.toBeNull();
+      expect(getSize('agent-fail')).toBeUndefined();
+      expect(mockTerminalDispose).toHaveBeenCalledTimes(1);
+      expect(mockSerializerDispose).toHaveBeenCalledTimes(1);
+
+      // Subsequent session succeeds once the chunk is cached.
+      mockWrite.mockImplementation((_data: string, cb?: () => void) => { cb?.(); });
+      mockSerialize.mockReturnValue('recovered');
+      feedData('agent-ok', 'hello', 1);
+      await expect(snapshot('agent-ok')).resolves.toEqual({ data: 'recovered', seq: 1 });
+    });
+
+    it('queues feedSnapshot segments and suppresses onScreen if disposed before load completes', async () => {
+      _resetXtermLoaderForTesting();
+      const onScreen = vi.fn();
+
+      feedSnapshot(
+        'agent-snap-drop',
+        { seq: 9, data: 'hello', segments: [{ cols: 95, rows: 28, data: 'hello' }] },
+        { cols: 95, rows: 28, onScreen },
+      );
+      expect(getSize('agent-snap-drop')).toEqual({ cols: 95, rows: 28 });
+      dispose('agent-snap-drop');
+
+      await preloadHeadlessXterm();
+      expect(onScreen).not.toHaveBeenCalled();
+      expect(mockTerminalCtor).not.toHaveBeenCalled();
     });
   });
 });

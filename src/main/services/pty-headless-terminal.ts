@@ -119,7 +119,13 @@ function createTerminal(mods: XtermModules, options: HeadlessOptions): { termina
   });
 
   const serializer = new mods.SerializeAddon();
-  terminal.loadAddon(serializer);
+  try {
+    terminal.loadAddon(serializer);
+  } catch (err) {
+    serializer.dispose();
+    terminal.dispose();
+    throw err;
+  }
   return { terminal, serializer };
 }
 
@@ -146,6 +152,10 @@ function attachTerminal(agentId: string, session: HeadlessSession, mods: XtermMo
   session.terminal = terminal;
   session.serializer = serializer;
   const ops = session.pendingOps.splice(0);
+  if (!ops.some((op) => op.kind === 'resize')) {
+    session.cols = terminal.cols;
+    session.rows = terminal.rows;
+  }
   for (const op of ops) {
     if (session.disposed || sessions.get(agentId) !== session) break;
     if (op.kind === 'write') {
@@ -171,6 +181,8 @@ function failSessionLoad(agentId: string, session: HeadlessSession, err: unknown
   });
   session.disposed = true;
   session.pendingOps.length = 0;
+  session.serializer?.dispose();
+  session.terminal?.dispose();
   sessions.delete(agentId);
   for (const abandon of session.waiters) abandon();
   session.waiters.clear();
@@ -196,10 +208,9 @@ function create(agentId: string, options: HeadlessOptions): HeadlessSession {
   };
   sessions.set(agentId, session);
   if (!live) {
-    void loadXterm().then(
-      (mods) => attachTerminal(agentId, session, mods),
-      (err) => failSessionLoad(agentId, session, err),
-    );
+    void loadXterm()
+      .then((mods) => attachTerminal(agentId, session, mods))
+      .catch((err) => failSessionLoad(agentId, session, err));
   }
   return session;
 }
@@ -377,7 +388,15 @@ export async function serializeRawWithin(
   raw: string,
   options: { cols?: number; rows?: number; maxEncodedBytes: number },
 ): Promise<{ data: string; scrollbackLines?: number } | null> {
-  const mods = await loadXterm();
+  let mods: XtermModules;
+  try {
+    mods = await loadXterm();
+  } catch (err) {
+    appLog('core:pty', 'error', 'Failed to load headless xterm chunk for raw snapshot', {
+      meta: { error: err instanceof Error ? err.message : String(err) },
+    });
+    return null;
+  }
   const { terminal, serializer } = createTerminal(mods, { cols: options.cols, rows: options.rows });
   try {
     await new Promise<void>((resolve) => terminal.write(raw, resolve));
