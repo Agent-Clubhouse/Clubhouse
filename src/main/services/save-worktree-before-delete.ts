@@ -432,7 +432,7 @@ export async function assertNoHiddenGitEdits(wt: string): Promise<void> {
     const flags = edit.marks.join(', ');
     const cmds = edit.marks.map((mark) => `\`git update-index --no-${mark} -- ${quoted}\``).join(' and ');
     throw new Error(
-      `Cannot save because "${edit.path}" has edits that Git is set to hide (${flags}), so committing would leave them out and deleting the agent would lose them. Clear the ${edit.marks.length === 1 ? 'flag' : 'flags'} with ${cmds} in the worktree's top folder (or copy your edits elsewhere and revert them), then retry`,
+      `Cannot save because "${edit.path}" has changes that Git is set to hide (${flags}), so committing would leave them out and deleting the agent would lose them. Clear the ${edit.marks.length === 1 ? 'flag' : 'flags'} with ${cmds} in the worktree's top folder (or copy your edits elsewhere and revert them), then retry`,
     );
   }
   const shown = kept.slice(0, 5).map((edit) => `"${edit.path}" (${edit.marks.join(', ')})`).join(', ');
@@ -440,7 +440,7 @@ export async function assertNoHiddenGitEdits(wt: string): Promise<void> {
   const uniqueMarks = [...new Set(kept.flatMap((edit) => edit.marks))];
   const flagHint = uniqueMarks.map((mark) => `\`--no-${mark}\``).join(' / ');
   throw new Error(
-    `Cannot save because ${kept.length} files have edits that Git is set to hide (${shown}${extra}), so committing would leave them out and deleting the agent would lose them. Clear those flags with \`git update-index\` (${flagHint}) in the worktree's top folder (or copy your edits elsewhere and revert them), then retry`,
+    `Cannot save because ${kept.length} files have changes that Git is set to hide (${shown}${extra}), so committing would leave them out and deleting the agent would lose them. Clear those flags with \`git update-index\` (${flagHint}) in the worktree's top folder (or copy your edits elsewhere and revert them), then retry`,
   );
 }
 

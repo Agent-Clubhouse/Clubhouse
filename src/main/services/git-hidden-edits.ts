@@ -17,7 +17,7 @@ export type HiddenByGit = 'skip-worktree' | 'assume-unchanged';
 
 export interface HiddenGitEdit {
   path: string;
-  status: 'M';
+  status: 'M' | 'D';
   hiddenByGit: HiddenByGit;
   /** All active index hide marks on this entry (e.g. both when tag is `s`). */
   marks: readonly HiddenByGit[];
@@ -37,7 +37,7 @@ const HASH_OBJECT_TIMEOUT_MS = 30_000;
 
 function gitText(args: string[], cwd: string): Promise<string> {
   return new Promise((resolve, reject) => {
-    execFile('git', args, { cwd, encoding: 'utf-8', maxBuffer: LS_FILES_MAX_BUFFER }, (error, stdout) => {
+    execFile('git', args, { cwd, encoding: 'utf-8', maxBuffer: LS_FILES_MAX_BUFFER, windowsHide: true }, (error, stdout) => {
       if (error) reject(error);
       else resolve(stdout);
     });
@@ -154,64 +154,76 @@ async function rawBlobOidFromHandle(handle: fsp.FileHandle, expectedSize: number
  * letting Git open paths on disk. Returns null on any Git failure.
  */
 async function gitNormalizedBlobOid(cwd: string, rel: string, handle: fsp.FileHandle): Promise<string | null> {
-  return new Promise((resolve) => {
-    const child = spawn('git', ['hash-object', '--stdin', `--path=${rel}`], {
-      cwd,
-      stdio: ['pipe', 'pipe', 'ignore'],
-      windowsHide: true,
-      timeout: HASH_OBJECT_TIMEOUT_MS,
-    });
-    const chunks: Buffer[] = [];
-    let settled = false;
-    const finish = (value: string | null) => {
-      if (settled) return;
-      settled = true;
-      resolve(value);
-    };
-    child.stdout.on('data', (chunk: Buffer) => chunks.push(chunk));
-    child.stdin.on('error', () => {
-      // telemetry-exempt: exit status determines the outcome
-    });
-    child.once('error', () => finish(null));
-    child.once('close', (code) => {
-      if (code !== 0) return finish(null);
-      const oid = Buffer.concat(chunks).toString('utf-8').trim().toLowerCase();
-      finish(/^[0-9a-f]{40,64}$/.test(oid) ? oid : null);
-    });
-
-    void (async () => {
-      const buf = Buffer.allocUnsafe(CHUNK_BYTES);
-      let offset = 0;
-      try {
-        for (;;) {
-          if (settled || child.stdin.destroyed) return;
-          const { bytesRead } = await handle.read(buf, 0, buf.length, offset);
-          if (bytesRead === 0) break;
-          offset += bytesRead;
-          const slice = Buffer.from(buf.subarray(0, bytesRead));
-          if (!child.stdin.write(slice)) {
-            await new Promise<void>((res) => {
-              const onDrain = () => { cleanup(); res(); };
-              const onDone = () => { cleanup(); res(); };
-              const cleanup = () => {
-                child.stdin.off('drain', onDrain);
-                child.stdin.off('close', onDone);
-                child.stdin.off('error', onDone);
-              };
-              child.stdin.once('drain', onDrain);
-              child.stdin.once('close', onDone);
-              child.stdin.once('error', onDone);
-            });
-          }
-        }
-        if (!child.stdin.destroyed) child.stdin.end();
-      } catch {
-        // telemetry-exempt: close handler reports failure via null
-        child.kill();
-        finish(null);
-      }
-    })();
+  const child = spawn('git', ['hash-object', '--stdin', `--path=${rel}`], {
+    cwd,
+    stdio: ['pipe', 'pipe', 'ignore'],
+    windowsHide: true,
+    timeout: HASH_OBJECT_TIMEOUT_MS,
   });
+  const chunks: Buffer[] = [];
+  let done = false;
+  let resolveOutcome!: (value: string | null) => void;
+  const outcome = new Promise<string | null>((resolve) => {
+    resolveOutcome = resolve;
+  });
+  const finish = (value: string | null) => {
+    if (done) return;
+    done = true;
+    resolveOutcome(value);
+  };
+  child.stdout.on('data', (chunk: Buffer) => chunks.push(chunk));
+  child.stdin.on('error', () => {
+    // telemetry-exempt: exit status determines the outcome
+  });
+  child.once('error', () => finish(null));
+  // Handle non-zero or signal exit immediately so a hung filter keeping stdout open cannot leak.
+  child.once('exit', (code, signal) => {
+    if (code !== 0 || signal !== null) finish(null);
+  });
+  child.once('close', (code) => {
+    if (code !== 0) return finish(null);
+    const oid = Buffer.concat(chunks).toString('utf-8').trim().toLowerCase();
+    finish(/^[0-9a-f]{40,64}$/.test(oid) ? oid : null);
+  });
+
+  const writer = (async () => {
+    const buf = Buffer.allocUnsafe(CHUNK_BYTES);
+    let offset = 0;
+    try {
+      for (;;) {
+        if (done || child.stdin.destroyed) return;
+        const { bytesRead } = await handle.read(buf, 0, buf.length, offset);
+        if (bytesRead === 0) break;
+        offset += bytesRead;
+        if (done || child.stdin.destroyed) return;
+        const slice = Buffer.from(buf.subarray(0, bytesRead));
+        if (!child.stdin.write(slice)) {
+          await new Promise<void>((res) => {
+            const onDone = () => {
+              child.stdin.off('drain', onDone);
+              child.stdin.off('close', onDone);
+              child.stdin.off('error', onDone);
+              res();
+            };
+            child.stdin.once('drain', onDone);
+            child.stdin.once('close', onDone);
+            child.stdin.once('error', onDone);
+          });
+        }
+      }
+      if (!child.stdin.destroyed) child.stdin.end();
+    } catch {
+      // telemetry-exempt: close/exit handler reports failure via null
+      child.kill();
+      finish(null);
+    }
+  })();
+
+  const result = await outcome;
+  // Unblock any pending drain wait and finish reading before caller closes `handle`.
+  if (!child.stdin.destroyed) child.stdin.destroy();
+  await writer;
+  return result;
 }
 
 async function isSubmoduleModified(fullPath: string, expectedOid: string): Promise<boolean> {
@@ -228,32 +240,35 @@ async function isSubmoduleModified(fullPath: string, expectedOid: string): Promi
   }
 }
 
-async function isEntryModifiedOnDisk(cwd: string, entry: FlaggedIndexEntry, fileMode: boolean): Promise<boolean> {
-  if (entry.path.includes('\ufffd') || !isSafeRelativePath(entry.path)) return true;
+async function classifyEntryOnDisk(cwd: string, entry: FlaggedIndexEntry, fileMode: boolean): Promise<'M' | 'D' | null> {
+  if (entry.path.includes('\ufffd') || !isSafeRelativePath(entry.path)) return 'M';
+  // Sparse checkout (and manual --skip-worktree) marks omitted files with S/s;
+  // bare --assume-unchanged does not, so a missing bare assume-unchanged file is a local deletion.
+  const missingStatus = entry.marks.includes('skip-worktree') ? null : 'D';
   const lookup = await lstatWorktreeEntry(cwd, entry.path);
-  if (lookup.state === 'missing') return false;
-  if (lookup.state === 'type-changed') return true;
+  if (lookup.state === 'missing') return missingStatus;
+  if (lookup.state === 'type-changed') return 'M';
 
   const { fullPath, stat } = lookup;
   const algo = hashAlgorithmFor(entry.oid);
 
   if (entry.mode === '120000') {
-    if (!stat.isSymbolicLink()) return true;
+    if (!stat.isSymbolicLink()) return 'M';
     const target = await fsp.readlink(fullPath, { encoding: 'buffer' });
-    return blobDigest(target, algo) !== entry.oid;
+    return blobDigest(target, algo) !== entry.oid ? 'M' : null;
   }
 
   if (entry.mode === '160000') {
-    if (!stat.isDirectory()) return true;
-    return isSubmoduleModified(fullPath, entry.oid);
+    if (!stat.isDirectory()) return 'M';
+    return (await isSubmoduleModified(fullPath, entry.oid)) ? 'M' : null;
   }
 
-  if (entry.mode !== '100644' && entry.mode !== '100755') return true;
-  if (stat.isSymbolicLink() || !stat.isFile()) return true;
+  if (entry.mode !== '100644' && entry.mode !== '100755') return 'M';
+  if (stat.isSymbolicLink() || !stat.isFile()) return 'M';
 
   if (fileMode) {
     const diskMode = (stat.mode & 0o111) !== 0 ? '100755' : '100644';
-    if (diskMode !== entry.mode) return true;
+    if (diskMode !== entry.mode) return 'M';
   }
 
   const flags = constants.O_RDONLY | (constants.O_NOFOLLOW || 0);
@@ -262,18 +277,18 @@ async function isEntryModifiedOnDisk(cwd: string, entry: FlaggedIndexEntry, file
     handle = await fsp.open(fullPath, flags);
   } catch (err) {
     const code = (err as NodeJS.ErrnoException).code;
-    if (code === 'ENOENT' || code === 'ENOTDIR') return false;
-    if (code === 'ELOOP') return true;
+    if (code === 'ENOENT' || code === 'ENOTDIR') return missingStatus;
+    if (code === 'ELOOP') return 'M';
     throw err;
   }
 
   try {
     const opened = await handle.stat();
-    if (!opened.isFile()) return true;
+    if (!opened.isFile()) return 'M';
     const rawOid = await rawBlobOidFromHandle(handle, opened.size, algo);
-    if (rawOid === entry.oid) return false;
+    if (rawOid === entry.oid) return null;
     const normalizedOid = await gitNormalizedBlobOid(cwd, entry.path, handle);
-    return normalizedOid !== entry.oid;
+    return normalizedOid !== entry.oid ? 'M' : null;
   } finally {
     await handle.close();
   }
@@ -281,7 +296,8 @@ async function isEntryModifiedOnDisk(cwd: string, entry: FlaggedIndexEntry, file
 
 /**
  * Find tracked files in `cwd` marked `--skip-worktree` or `--assume-unchanged`
- * whose on-disk content, type, or mode differs from the Git index.
+ * whose on-disk content, type, mode, or (for bare `--assume-unchanged`) deletion
+ * differs from the Git index.
  * Throws if Git cannot read the index (callers fail closed).
  */
 export async function findHiddenGitEdits(cwd: string): Promise<HiddenGitEdit[]> {
@@ -294,10 +310,11 @@ export async function findHiddenGitEdits(cwd: string): Promise<HiddenGitEdit[]> 
 
   const edits: HiddenGitEdit[] = [];
   for (const entry of flagged) {
-    if (await isEntryModifiedOnDisk(cwd, entry, fileMode)) {
+    const status = await classifyEntryOnDisk(cwd, entry, fileMode);
+    if (status) {
       edits.push({
         path: entry.path,
-        status: 'M',
+        status,
         hiddenByGit: entry.hiddenByGit,
         marks: entry.marks,
       });

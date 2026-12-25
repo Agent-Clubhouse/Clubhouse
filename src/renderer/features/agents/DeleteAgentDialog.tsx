@@ -454,7 +454,7 @@ function SelectedDeleteAgentDialog({ retainedAgent }: { retainedAgent: import('.
                     className="mt-2 px-2.5 py-2 rounded bg-ctp-warning/10 border border-ctp-warning/30 text-xs text-ctp-subtext0"
                     data-testid="delete-hidden-git-note"
                   >
-                    Git is set to hide changes to {hiddenFiles.length === 1 ? '1 file' : `${hiddenFiles.length} files`} ({hiddenFlags.join(' / ')}), so <code className="font-mono">git status</code> and saving before delete will skip {hiddenFiles.length === 1 ? 'it' : 'them'}. Clear the flag with <code className="font-mono">git update-index</code> first to save {hiddenFiles.length === 1 ? 'it' : 'them'}, or choose Leave files.
+                    Git is set to hide changes to {hiddenFiles.length === 1 ? '1 file' : `${hiddenFiles.length} files`} ({hiddenFlags.join(' / ')}), so <code className="font-mono">git status</code> and saving before delete will skip {hiddenFiles.length === 1 ? 'it' : 'them'}. Clear the {hiddenFlags.length > 1 ? 'flags' : 'flag'} with <code className="font-mono">git update-index</code> first to save {hiddenFiles.length === 1 ? 'it' : 'them'}, or choose Leave files.
                   </div>
                 )}
               </div>

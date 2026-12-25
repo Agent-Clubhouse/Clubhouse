@@ -254,7 +254,23 @@ describe('DeleteAgentDialog', () => {
     expect(screen.getByText('assume-unchanged')).toBeInTheDocument();
     const note = screen.getByTestId('delete-hidden-git-note');
     expect(note).toHaveTextContent('Git is set to hide changes to 2 files (skip-worktree / assume-unchanged)');
-    expect(note).toHaveTextContent('git update-index');
+    expect(note).toHaveTextContent('Clear the flags with git update-index');
+  });
+
+  it('uses singular wording when a single hidden Git flag is present (#6412)', async () => {
+    window.clubhouse.agent.getWorktreeStatus = vi.fn().mockResolvedValue({
+      isValid: true,
+      uncommittedFiles: [
+        { path: 'config/local.json', status: 'D', staged: false, hiddenByGit: 'assume-unchanged' },
+      ],
+      unpushedCommits: [],
+      hasRemote: true,
+    });
+
+    render(<DeleteAgentDialog />);
+    const note = await screen.findByTestId('delete-hidden-git-note');
+    expect(note).toHaveTextContent('Git is set to hide changes to 1 file (assume-unchanged)');
+    expect(note).toHaveTextContent('Clear the flag with git update-index');
   });
 
   it('shows unpushed commits list', async () => {

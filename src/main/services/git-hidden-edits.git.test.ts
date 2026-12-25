@@ -228,15 +228,44 @@ describe('hidden Git edit detection (#6412)', () => {
     ]);
   });
 
-  it('ignores manually marked skip-worktree files missing on disk while catching edited ones', async () => {
-    git(['update-index', '--skip-worktree', 'sparse/only.txt', 'src/config.ts'], wt);
+  it('ignores manually marked skip-worktree (S) and both-marked (s) files missing on disk while catching edited ones', async () => {
+    git(['update-index', '--skip-worktree', 'sparse/only.txt', 'src/other.ts', 'src/config.ts'], wt);
+    git(['update-index', '--assume-unchanged', 'src/other.ts'], wt);
     fs.unlinkSync(path.join(wt, 'sparse', 'only.txt'));
+    fs.unlinkSync(path.join(wt, 'src', 'other.ts'));
     writeFile(wt, 'src/config.ts', 'export const env = "manual-skip";\n');
 
+    expect(git(['ls-files', '-v', '--', 'sparse/only.txt'], wt).trim()).toBe('S sparse/only.txt');
+    expect(git(['ls-files', '-v', '--', 'src/other.ts'], wt).trim()).toBe('s src/other.ts');
     expect(git(['status', '--porcelain'], wt).trim()).toBe('');
     expect((await getWorktreeStatus(project, HELPER_ID)).uncommittedFiles).toEqual([
       { path: 'src/config.ts', status: 'M', staged: false, hiddenByGit: 'skip-worktree' },
     ]);
+  });
+
+  it('detects a deleted bare --assume-unchanged file as D and blocks helper disposal', async () => {
+    git(['update-index', '--assume-unchanged', 'src/config.ts'], wt);
+    fs.unlinkSync(path.join(wt, 'src', 'config.ts'));
+
+    expect(git(['status', '--porcelain'], wt).trim()).toBe('');
+    expect(git(['ls-files', '-v', '--', 'src/config.ts'], wt).trim()).toBe('h src/config.ts');
+
+    expect(await findHiddenGitEdits(wt)).toEqual([
+      { path: 'src/config.ts', status: 'D', hiddenByGit: 'assume-unchanged', marks: ['assume-unchanged'] },
+    ]);
+    expect(await uncommittedPorcelain(wt)).toEqual([' D src/config.ts']);
+    expect((await getWorktreeStatus(project, HELPER_ID)).uncommittedFiles).toEqual([
+      { path: 'src/config.ts', status: 'D', staged: false, hiddenByGit: 'assume-unchanged' },
+    ]);
+
+    expect((await getDisposeChecks(project, HELPER_ID)).dirty).toBe(1);
+    const single = await disposeHelper(project, HELPER_ID);
+    expect(single.ok).toBe(false);
+    expect(fs.existsSync(wt)).toBe(true);
+
+    const cascade = await resolveHelpersForDelete(project, ORCH_ID, 'dispose');
+    expect(cascade.ok).toBe(false);
+    expect(cascade.blocked?.[0]).toMatchObject({ agentId: HELPER_ID, checks: { dirty: 1 } });
   });
 
   it('handles spaces, quotes, Unicode, and leading dashes in filenames cleanly', async () => {
@@ -417,6 +446,34 @@ describe('save-before-delete refuses hidden edits without committing or deleting
     expect(fs.readFileSync(path.join(wt, 'notes.txt'), 'utf-8')).toBe('ordinary change\n');
     expect(git(['rev-parse', '--abbrev-ref', 'HEAD'], wt).trim()).toBe('helper/standby');
     expect(git(['ls-files', '-v', '-z', '--', 'src/config.ts'], wt)).toBe(flagsBefore);
+    expect(agentRow()?.worktreePath).toBe(wt);
+    expect(listObjects(project)).toEqual(objectsBefore);
+    expect(revOrNull('helper/standby')).toBe(mainSha);
+    if (branch !== 'helper/standby') expect(revOrNull(branch)).toBeNull();
+    expect(git(['for-each-ref'], remote).trim()).toBe('');
+  });
+
+  it.each(MODES)('$name refuses a deleted bare --assume-unchanged file without committing or deleting', async ({ run, branch }) => {
+    const remote = path.join(root, 'remote.git');
+    git(['init', '-q', '--bare', remote], root);
+    git(['remote', 'add', 'origin', remote]);
+
+    git(['update-index', '--assume-unchanged', 'src/config.ts'], wt);
+    fs.unlinkSync(path.join(wt, 'src', 'config.ts'));
+
+    const mainSha = revOrNull('main');
+    const objectsBefore = listObjects(project);
+
+    const result = await run(project, HELPER_ID);
+    await flushAllAgentConfigs();
+
+    expect(result.ok).toBe(false);
+    expect(result.message).toContain('"src/config.ts"');
+    expect(result.message).toContain('assume-unchanged');
+    expect(result.message).toContain('git update-index --no-assume-unchanged -- src/config.ts');
+    expect(result.message).toContain('Nothing was deleted');
+    expect(fs.existsSync(wt)).toBe(true);
+    expect(git(['rev-parse', '--abbrev-ref', 'HEAD'], wt).trim()).toBe('helper/standby');
     expect(agentRow()?.worktreePath).toBe(wt);
     expect(listObjects(project)).toEqual(objectsBefore);
     expect(revOrNull('helper/standby')).toBe(mainSha);
