@@ -9,6 +9,7 @@ import * as os from 'os';
 import * as path from 'path';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { clearPairedPeers, seedPairedPeers } from '../../../test/paired-peers-fixture';
+import { removeTestTempDir } from '../../../test/temp-dir';
 
 const state = vi.hoisted(() => ({ base: '', membership: true, onRead: () => {} }));
 const SELF = Array(16).fill('aa').join(':');
@@ -35,7 +36,7 @@ vi.mock('./annex-peers', async (importOriginal) => ({
   trustOf: (peer: Record<string, unknown>) => ({ fingerprint: peer.fingerprint, publicKey: peer.publicKey, role: peer.role, tlsCertificateFingerprint: peer.tlsCertificateFingerprint, pairingId: peer.pairingId, pairedAt: peer.pairedAt, networkPending: peer.networkPending }),
   listPeers: () => [{ fingerprint: OTHER.toUpperCase(), alias: 'Studio', role: 'member', kind: 'desktop', pairingId: 'peer-epoch', tlsCertificateFingerprint: 'peer-pin', publicKey: 'peer-key' }],
 }));
-state.base = fs.mkdtempSync(path.join(os.tmpdir(), 'annex-direction-pause-'));
+state.base = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'annex-direction-pause-')));
 
 import {
   AGENT_CALL_VERSION, captureControllerPublication, currentRemoteCaller, directionSyncPaused, flushOutbox, forwardAgentCall, receiveAgentCall, receiveDirections, shareForAnswer,
@@ -100,7 +101,10 @@ const sentDirections = () => posts.filter((p) => p.path === CONNECTIONS).map((p)
 
 let stop: () => void = () => {};
 beforeAll(async () => { await seedPairedPeers(() => SELF); });
-afterAll(async () => { await clearPairedPeers(); });
+afterAll(async () => {
+  await clearPairedPeers();
+  await removeTestTempDir(state.base);
+});
 beforeEach(async () => {
   for (const id of ['here', 'there', 'there-2', 'receiver', 'sender']) await removeConnectionDirections(id);
   await _clearOutboxForTesting();
