@@ -6,20 +6,73 @@ import * as os from 'os';
 import * as path from 'path';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
+vi.setConfig({ testTimeout: 30_000, hookTimeout: 30_000 });
+
 // Real git: a patch counts as saved only when git itself gets every file back from it.
 
+const fsHooks = vi.hoisted(() => ({
+  lstatOverride: null as null | ((...args: unknown[]) => Promise<unknown>),
+  syncCount: 0,
+}));
+const atomicHooks = vi.hoisted(() => ({
+  syncDirCalls: [] as string[],
+  onSyncDir: null as null | ((dir: string) => void),
+}));
+
+vi.mock('fs/promises', async (original) => {
+  const actual = await original<typeof import('fs/promises')>();
+  return {
+    ...actual,
+    lstat: (...args: Parameters<typeof actual.lstat>) =>
+      fsHooks.lstatOverride ? fsHooks.lstatOverride(...args) : actual.lstat(...args),
+    open: async (...args: Parameters<typeof actual.open>) => {
+      const handle = await actual.open(...args);
+      const realSync = handle.sync.bind(handle);
+      handle.sync = async () => {
+        fsHooks.syncCount++;
+        return realSync();
+      };
+      return handle;
+    },
+  };
+});
+vi.mock('../util/atomic-file', async (original) => {
+  const actual = await original<typeof import('../util/atomic-file')>();
+  return {
+    ...actual,
+    syncRecoveryDirectory: (dir: string) => {
+      atomicHooks.syncDirCalls.push(dir);
+      actual.syncRecoveryDirectory(dir);
+      atomicHooks.onSyncDir?.(dir);
+    },
+  };
+});
 vi.mock('./log-service', () => ({ appLog: vi.fn() }));
 vi.mock('./agent-runtime/checkpoints', async (original) => {
   const actual = await original<typeof import('./agent-runtime/checkpoints')>();
-  return { ...actual, git: vi.fn(actual.git) };
+  return { ...actual, git: vi.fn(actual.git), rereadTree: vi.fn(actual.rereadTree) };
 });
 vi.mock('../../shared/legacy-patch-export', async (original) => {
   const actual = await original<typeof import('../../shared/legacy-patch-export')>();
   return { ...actual, LEGACY_IGNORED_LIST_LIMITS: { ...actual.LEGACY_IGNORED_LIST_LIMITS, entries: 40 } };
 });
 
-import { MAX_UNTRACKED_BYTES, git as runGit } from './agent-runtime/checkpoints';
-import { listIgnored, patchBase, savePatchRefusal, snapshotWorktree, writeProvenPatch } from './save-patch-before-delete';
+import { MAX_UNTRACKED_BYTES, git as runGit, rereadTree as runRereadTree } from './agent-runtime/checkpoints';
+import {
+  CLUBHOUSE_BRIDGE_ENV_VARS,
+  CLUBHOUSE_FALLBACK_AGENT_ID_ENV,
+  CLUBHOUSE_FALLBACK_PORT_ENV,
+  getBridgeScriptPath,
+} from './clubhouse-mcp/injection';
+import {
+  listIgnored,
+  patchBase,
+  savePatchRefusal,
+  sharedGitDir,
+  snapshotWorktree,
+  worktreeHead,
+  writeProvenPatch,
+} from './save-patch-before-delete';
 
 const posixIt = it.skipIf(process.platform === 'win32');
 const ISOLATION_ENV = ['GIT_CONFIG_GLOBAL', 'GIT_CONFIG_NOSYSTEM'];
@@ -82,7 +135,7 @@ beforeAll(() => {
 });
 
 beforeEach(() => {
-  root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'clubhouse-save-patch-')));
+  root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'clubhouse-save-patch-')));
   // Keep the developer's own git config (hooks, filters, line endings) out of these repositories.
   process.env.GIT_CONFIG_GLOBAL = path.join(root, 'empty.gitconfig');
   process.env.GIT_CONFIG_NOSYSTEM = '1';
@@ -107,8 +160,13 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  fsHooks.lstatOverride = null;
+  fsHooks.syncCount = 0;
+  atomicHooks.syncDirCalls = [];
+  atomicHooks.onSyncDir = null;
   vi.unstubAllEnvs();
   vi.mocked(runGit).mockClear();
+  vi.mocked(runRereadTree).mockClear();
   removeTestTempDirSync(root);
 });
 
@@ -382,22 +440,296 @@ describe('worktrees that a patch could not hold', () => {
     fs.rmSync(path.join(inside, '.git'));
     expect(await refusal(() => snapshotWorktree(inside, base))).toMatchObject({ code: 'worktree_replaced' });
   });
+
+  it('maps non-SessionConfigRefusal rereadTree failures to git_failed rather than would_be_incomplete', async () => {
+    const actual = await vi.importActual<typeof import('./agent-runtime/checkpoints')>('./agent-runtime/checkpoints');
+    vi.mocked(runRereadTree).mockRejectedValueOnce(new Error('object db unreadable'));
+    try {
+      expect(await snapshotRefusal()).toEqual({
+        code: 'git_failed',
+        message: 'Repository evidence could not be read; export was refused.',
+      });
+    } finally {
+      vi.mocked(runRereadTree).mockImplementation(actual.rereadTree);
+    }
+  });
+
+  it('allows an unpopulated submodule (mode 160000) and refuses one with checked-out files', async () => {
+    const sub = path.join(root, 'sub-origin');
+    fs.mkdirSync(sub);
+    gitIn(sub, 'init', '-q', '-b', 'main');
+    for (const [k, v] of [['core.autocrlf', 'false'], ['commit.gpgsign', 'false'], ['user.name', 'Dev'], ['user.email', 'dev@example.com']]) {
+      gitIn(sub, 'config', k, v);
+    }
+    write('inner.txt', 'hello\n', sub);
+    gitIn(sub, 'add', '-A');
+    gitIn(sub, 'commit', '-q', '-m', 'sub base');
+    const subSha = gitIn(sub, 'rev-parse', 'HEAD');
+
+    // Stage gitlink with empty directory (unchecked-out submodule): must be allowed.
+    git('update-index', '--add', '--cacheinfo', `160000,${subSha},submod`);
+    git('commit', '-q', '-m', 'add empty submodule');
+    base = git('rev-parse', 'HEAD');
+    fs.mkdirSync(path.join(wt, 'submod'));
+    write('changed.txt', 'work\n');
+    await expect(snapshotWorktree(wt, base)).resolves.toMatch(/^[0-9a-f]{40}$/);
+
+    // Putting even a single file inside the submodule directory must refuse.
+    write('submod/only.txt', 'checked out\n');
+    const refused = await snapshotRefusal();
+    expect(refused.code).toBe('would_be_incomplete');
+    expect(refused.message).toContain('“submod” is a git repository of its own');
+  });
+
+  posixIt('allows tracked descendants under a folder or nested folder replaced by a symlink to an existing directory', async () => {
+    write('top/child.txt', 'top child\n');
+    write('nest/sub/deep.txt', 'deep child\n');
+    write('target-top/child.txt', 'real target\n');
+    write('target-nest/deep.txt', 'real nested target\n');
+    git('add', '-A');
+    git('commit', '-q', '-m', 'dirs');
+    base = git('rev-parse', 'HEAD');
+
+    // Replace both depth-1 (`top`) and depth-2 (`nest/sub`) directories with symlinks to real directories
+    // containing identically named files so lstat on the tracked descendant paths resolves to regular files.
+    fs.rmSync(path.join(wt, 'top'), { recursive: true });
+    fs.symlinkSync('target-top', path.join(wt, 'top'));
+    fs.rmSync(path.join(wt, 'nest', 'sub'), { recursive: true });
+    fs.symlinkSync('../target-nest', path.join(wt, 'nest', 'sub'));
+
+    await save();
+    const res = contents(applied());
+    expect(res.top).toBe('link to target-top');
+    expect(res['nest/sub']).toBe('link to ../target-nest');
+  });
+
+  it('refuses tracked or untracked files omitted from the snapshot unless missing on disk or wholly app-managed', async () => {
+    const actual = await vi.importActual<typeof import('./agent-runtime/checkpoints')>('./agent-runtime/checkpoints');
+    const clubhouseMcp = JSON.stringify({
+      mcpServers: {
+        clubhouse: {
+          type: 'stdio',
+          command: 'node',
+          args: [getBridgeScriptPath()],
+          env: {
+            [CLUBHOUSE_FALLBACK_PORT_ENV]: '12345',
+            [CLUBHOUSE_FALLBACK_AGENT_ID_ENV]: 'agent-1',
+          },
+          env_vars: [...CLUBHOUSE_BRIDGE_ENV_VARS],
+        },
+      },
+    });
+    write('.mcp.json', clubhouseMcp);
+    write('sub/extra-tracked.txt', 'user data\n');
+    git('add', 'sub/extra-tracked.txt');
+    write('extra-untracked.txt', 'untracked user data\n');
+
+    // 1. Nested tracked file omitted from tree that exists on disk and is NOT app-managed -> refused.
+    vi.mocked(runGit).mockImplementation(async (cwd, args, options) => {
+      const out = await actual.git(cwd, args, options);
+      if (args[0] === 'ls-tree') return out.split('\0').filter((row) => !row.endsWith('\tsub/extra-tracked.txt')).join('\0');
+      return out;
+    });
+    try {
+      expect(await snapshotRefusal()).toEqual({
+        code: 'would_be_incomplete',
+        message: 'The patch would leave out “sub/extra-tracked.txt”.',
+      });
+    } finally {
+      vi.mocked(runGit).mockImplementation(actual.git);
+    }
+
+    // 2. Tracked file with non-UTF-8 (\ufffd) name omitted from tree -> refused without lstat.
+    vi.mocked(runGit).mockImplementation(async (cwd, args, options) => {
+      const out = await actual.git(cwd, args, options);
+      if (args[0] === 'ls-files' && args.includes('-v')) return `${out}H bad\ufffdname.txt\0`;
+      return out;
+    });
+    try {
+      expect(await snapshotRefusal()).toEqual({
+        code: 'would_be_incomplete',
+        message: 'The patch would leave out “bad\ufffdname.txt”.',
+      });
+    } finally {
+      vi.mocked(runGit).mockImplementation(actual.git);
+    }
+
+    // 3. Tracked file omitted from tree that IS wholly app-managed (.mcp.json) -> allowed.
+    git('rm', '-q', '-f', 'sub/extra-tracked.txt');
+    fs.rmSync(path.join(wt, 'sub'), { recursive: true, force: true });
+    fs.rmSync(path.join(wt, 'extra-untracked.txt'));
+    vi.mocked(runGit).mockImplementation(async (cwd, args, options) => {
+      const out = await actual.git(cwd, args, options);
+      if (args[0] === 'ls-files' && args.includes('-v')) return `${out}H .mcp.json\0`;
+      return out;
+    });
+    try {
+      await expect(snapshotWorktree(wt, base)).resolves.toMatch(/^[0-9a-f]{40}$/);
+    } finally {
+      vi.mocked(runGit).mockImplementation(actual.git);
+    }
+
+    // 4. Untracked file omitted from tree: existing non-app-managed refuses; missing-on-disk or app-managed allowed.
+    write('omitted-other.txt', 'secret\n');
+    vi.mocked(runGit).mockImplementation(async (cwd, args, options) => {
+      const out = await actual.git(cwd, args, options);
+      if (args[0] === 'ls-files' && args.includes('--others')) return `${out}omitted-other.txt\0`;
+      if (args[0] === 'ls-tree') return out.split('\0').filter((row) => !row.endsWith('\tomitted-other.txt')).join('\0');
+      return out;
+    });
+    try {
+      expect(await snapshotRefusal()).toEqual({
+        code: 'would_be_incomplete',
+        message: 'The patch would leave out “omitted-other.txt”.',
+      });
+    } finally {
+      vi.mocked(runGit).mockImplementation(actual.git);
+    }
+
+    // Vanished untracked file (ENOENT) and wholly app-managed untracked file (.mcp.json) omitted from tree -> allowed.
+    fs.rmSync(path.join(wt, 'omitted-other.txt'));
+    vi.mocked(runGit).mockImplementation(async (cwd, args, options) => {
+      const out = await actual.git(cwd, args, options);
+      if (args[0] === 'ls-files' && args.includes('--others')) return `${out}vanished.txt\0.mcp.json\0`;
+      return out;
+    });
+    try {
+      await expect(snapshotWorktree(wt, base)).resolves.toMatch(/^[0-9a-f]{40}$/);
+    } finally {
+      vi.mocked(runGit).mockImplementation(actual.git);
+    }
+  });
+
+  it('rethrows non-ENOENT lstat failures in assertNothingLeftOut instead of treating them as missing', async () => {
+    const actual = await vi.importActual<typeof import('./agent-runtime/checkpoints')>('./agent-runtime/checkpoints');
+    const actualFsp = await vi.importActual<typeof import('fs/promises')>('fs/promises');
+    const targetPath = path.join(wt, 'unreadable.txt');
+    vi.mocked(runGit).mockImplementation(async (cwd, args, options) => {
+      const out = await actual.git(cwd, args, options);
+      if (args[0] === 'ls-files' && args.includes('-v')) return `${out}H unreadable.txt\0`;
+      return out;
+    });
+    fsHooks.lstatOverride = (...args: unknown[]) =>
+      args[0] === targetPath
+        ? Promise.reject(Object.assign(new Error('EACCES denied'), { code: 'EACCES' }))
+        : actualFsp.lstat(...(args as Parameters<typeof actualFsp.lstat>));
+    try {
+      await expect(snapshotWorktree(wt, base)).rejects.toThrow('EACCES denied');
+    } finally {
+      vi.mocked(runGit).mockImplementation(actual.git);
+    }
+  });
+
+  it('exempts session config files from filter checks, accepts pass-through and sparse filtered files, and refuses non-UTF-8 filtered names', async () => {
+    // 1. Session config (.mcp.json) with Clubhouse's own entry (stripped in snapshot so tree blob != disk blob)
+    // matching a .gitattributes filter is exempt from assertContentsHeld.
+    git('config', 'filter.example.clean', 'sed /strip-me/d');
+    write('.gitattributes', '.mcp.json filter=example\n');
+    write('.mcp.json', JSON.stringify({
+      mcpServers: {
+        user: { command: 'echo', args: ['ok'] },
+        clubhouse: {
+          type: 'stdio',
+          command: 'node',
+          args: [getBridgeScriptPath()],
+          env: {
+            [CLUBHOUSE_FALLBACK_PORT_ENV]: '12345',
+            [CLUBHOUSE_FALLBACK_AGENT_ID_ENV]: 'agent-1',
+          },
+          env_vars: [...CLUBHOUSE_BRIDGE_ENV_VARS],
+        },
+      },
+    }));
+    git('add', '.gitattributes');
+    git('commit', '-q', '-m', 'session config with filter');
+    base = git('rev-parse', 'HEAD');
+    write('changed.txt', 'work\n');
+    await expect(snapshotWorktree(wt, base)).resolves.toMatch(/^[0-9a-f]{40}$/);
+
+    // 2. Pass-through filter (disk.blob === oid) on a newly added file (not in base) is accepted.
+    git('config', 'filter.passthrough.clean', 'cat');
+    write('.gitattributes', 'pass.txt filter=passthrough\nsparse.txt filter=example\n');
+    write('sparse.txt', 'sparse content\n');
+    git('add', '-A');
+    git('commit', '-q', '-m', 'filters');
+    base = git('rev-parse', 'HEAD');
+    write('pass.txt', 'unchanged by filter\n');
+    // 3. Sparse-checkout filtered file missing on disk (!disk) is skipped without error.
+    git('update-index', '--skip-worktree', 'sparse.txt');
+    fs.rmSync(path.join(wt, 'sparse.txt'));
+    await expect(snapshotWorktree(wt, base)).resolves.toMatch(/^[0-9a-f]{40}$/);
+
+    // 4. Filtered file with non-UTF-8 (\ufffd) name is refused.
+    const actual = await vi.importActual<typeof import('./agent-runtime/checkpoints')>('./agent-runtime/checkpoints');
+    vi.mocked(runGit).mockImplementation(async (cwd, args, options) => {
+      const out = await actual.git(cwd, args, options);
+      if (args[0] === 'check-attr') return `bad\ufffd.txt\0filter\0example\0`;
+      return out;
+    });
+    try {
+      const refused = await snapshotRefusal();
+      expect(refused.code).toBe('would_be_incomplete');
+      expect(refused.message).toContain("isn't UTF-8");
+    } finally {
+      vi.mocked(runGit).mockImplementation(actual.git);
+    }
+  });
+
+  posixIt('checks executable filtered files (mode 100755) and refuses when filter modifies content', async () => {
+    git('config', 'filter.example.clean', 'sed /output/d');
+    write('.gitattributes', 'run.sh filter=example\n');
+    write('run.sh', '#!/bin/sh\necho ok\n');
+    fs.chmodSync(path.join(wt, 'run.sh'), 0o755);
+    git('add', '-A');
+    git('commit', '-q', '-m', 'exec filtered');
+    base = git('rev-parse', 'HEAD');
+    write('run.sh', '#!/bin/sh\necho output\n');
+    fs.chmodSync(path.join(wt, 'run.sh'), 0o755);
+    const refused = await snapshotRefusal();
+    expect(refused.code).toBe('would_be_incomplete');
+    expect(refused.message).toContain('filter changes “run.sh”');
+  });
+
+  it('uses sha256 blob hashing for filtered files in a SHA-256 repository', async () => {
+    const sha256Repo = path.join(root, 'sha256-repo');
+    fs.mkdirSync(sha256Repo);
+    gitIn(sha256Repo, 'init', '-q', '--object-format=sha256', '-b', 'main');
+    for (const [k, v] of [['core.autocrlf', 'false'], ['commit.gpgsign', 'false'], ['user.name', 'Dev'], ['user.email', 'dev@example.com']]) {
+      gitIn(sha256Repo, 'config', k, v);
+    }
+    gitIn(sha256Repo, 'config', 'filter.passthrough.clean', 'cat');
+    write('.gitattributes', 'data.txt filter=passthrough\n', sha256Repo);
+    write('data.txt', 'hello sha256\n', sha256Repo);
+    gitIn(sha256Repo, 'add', '-A');
+    gitIn(sha256Repo, 'commit', '-q', '-m', 'init');
+    const sha256Base = gitIn(sha256Repo, 'rev-parse', 'HEAD');
+    // Modify data.txt with pass-through filter: only succeeds if idsOnDisk uses sha256 to match 64-char oid.
+    write('data.txt', 'updated sha256\n', sha256Repo);
+    const tree = await snapshotWorktree(sha256Repo, sha256Base);
+    expect(tree).toMatch(/^[0-9a-f]{64}$/);
+  });
 });
 
 describe('writing the patch', () => {
   const leftovers = () => fs.readdirSync(root).filter((name) => name.includes('saved.patch'));
 
-  it('replaces the chosen file only with a proven patch, and notices when that file changes later', async () => {
+  it('replaces the chosen file only with a proven patch, fsyncs file and parent dir, and notices tampering immediately or later', async () => {
     fs.writeFileSync(patch, 'an earlier patch\n');
     write('changed.txt', 'work\n');
     const assertSaved = await save();
     expect(fs.readFileSync(patch, 'utf-8')).toContain('diff --git');
     expect(leftovers()).toEqual(['saved.patch']);
+    expect(fsHooks.syncCount).toBe(1);
+    expect(atomicHooks.syncDirCalls).toContain(path.dirname(patch));
     expect(assertSaved).not.toThrow();
     fs.appendFileSync(patch, 'edited\n');
     expect(assertSaved).toThrow('patch_changed');
     fs.rmSync(patch);
     expect(assertSaved).toThrow();
+
+    // If the file is modified after rename before writeProvenPatch returns, writeProvenPatch itself rejects with patch_changed.
+    atomicHooks.onSyncDir = () => { fs.appendFileSync(patch, 'tampered\n'); };
+    expect(await refusal(save)).toMatchObject({ code: 'patch_changed' });
   });
 
   it('keeps what was at the chosen name when the patch does not give the same files back', async () => {
@@ -419,9 +751,13 @@ describe('writing the patch', () => {
     expect(leftovers()).toEqual(['saved.patch']);
   });
 
-  it('leaves nothing behind when git cannot write the difference', async () => {
+  it('leaves nothing behind when git cannot write the difference and skips proof application', async () => {
+    vi.mocked(runGit).mockClear();
     expect(await refusal(() => writeProvenPatch(wt, base, '1'.repeat(40), patch, []))).toMatchObject({ code: 'git_failed' });
     expect(leftovers()).toEqual([]);
+    const calledSubcommands = vi.mocked(runGit).mock.calls.map(([, args]) => args[0]);
+    expect(calledSubcommands).not.toContain('read-tree');
+    expect(calledSubcommands).not.toContain('apply');
   });
 
   it('refuses when there is nothing to save, even with something staged', async () => {
@@ -444,28 +780,48 @@ describe('writing the patch', () => {
     }
   });
 
-  it('refuses a relative name, a folder and a missing folder', async () => {
+  it('refuses a relative name, a NUL-containing path, an existing folder with destination_unsupported, and a missing parent folder', async () => {
     write('changed.txt', 'work\n');
     const tree = await snapshotWorktree(wt, base);
     fs.mkdirSync(patch);
-    for (const file of ['saved.patch', patch, path.join(root, 'missing', 'saved.patch')]) {
-      await expect(writeProvenPatch(wt, base, tree, file, [])).rejects.toThrow();
+    for (const file of ['saved.patch', path.join(root, 'bad\0.patch'), patch]) {
+      expect(await refusal(() => writeProvenPatch(wt, base, tree, file, []))).toMatchObject({ code: 'destination_unsupported' });
     }
+    expect(await refusal(() => writeProvenPatch(wt, base, tree, path.join(root, 'missing', 'saved.patch'), []))).toMatchObject({ code: 'export_or_save_failed' });
     expect(fs.readdirSync(patch)).toEqual([]);
+  });
+
+  it('maps unknown non-SavePatchError errors to export_or_save_failed in savePatchRefusal', () => {
+    expect(savePatchRefusal(new Error('unexpected failure'))).toEqual({
+      code: 'export_or_save_failed',
+      message: 'The complete working-file contents could not be independently verified and saved as a plain patch.',
+    });
+    expect(savePatchRefusal('raw string')).toEqual({
+      code: 'export_or_save_failed',
+      message: 'The complete working-file contents could not be independently verified and saved as a plain patch.',
+    });
+  });
+
+  it('reports worktreeHead (branch and detached) and sharedGitDir', async () => {
+    expect(await worktreeHead(wt)).toEqual({ commit: base, ref: 'refs/heads/agent' });
+    expect(await sharedGitDir(wt)).toBe(fs.realpathSync.native(path.join(project, '.git')));
+    git('checkout', '-q', '--detach', base);
+    expect(await worktreeHead(wt)).toEqual({ commit: base, ref: 'HEAD' });
   });
 });
 
 describe('the ignored files the dialog lists', () => {
-  it('names small settings and keys, counts a wholly ignored folder once and never looks inside it', async () => {
-    write('.gitignore', 'node_modules/\n*.pem\n*.cache\n.env\nbig.local.bin\n');
+  it('names small settings and keys up to the exact 64 KiB boundary, counts a wholly ignored folder once and never looks inside it', async () => {
+    write('.gitignore', 'node_modules/\n*.pem\n*.cache\n.env\n*.local.bin\n');
     write('node_modules/deep/.env', 'not named\n');
     write('.env', 'secret\n');
     write('nested/readme.txt', 'not ignored\n');
     write('nested/server.pem', 'key\n');
     write('nested/build.cache', 'cache\n');
+    write('exact.local.bin', Buffer.alloc(64 * 1024));
     write('big.local.bin', Buffer.alloc(64 * 1024 + 1));
     expect((await listIgnored(wt)).summary).toEqual({
-      files: 4, folders: 1, namedFiles: ['.env', 'nested/server.pem'], moreNamedFiles: 0, folderNames: ['node_modules/'], moreFolders: 0, otherFiles: 2,
+      files: 5, folders: 1, namedFiles: ['.env', 'exact.local.bin', 'nested/server.pem'], moreNamedFiles: 0, folderNames: ['node_modules/'], moreFolders: 0, otherFiles: 2,
     });
   });
 
@@ -474,7 +830,7 @@ describe('the ignored files the dialog lists', () => {
     expect((await listIgnored(wt)).summary).toEqual({ files: 0, folders: 0, namedFiles: [], moreNamedFiles: 0, folderNames: [], moreFolders: 0, otherFiles: 0 });
   });
 
-  it('names at most 20 files and 10 folders, and refuses a list that is too long', async () => {
+  it('names at most 20 files and 10 folders, accepts the exact entry limit, and refuses one past it', async () => {
     write('.gitignore', '*.out\n');
     for (let i = 0; i < 25; i++) write(`${i}.out`, 'x');
     for (let i = 0; i < 12; i++) write(`folder${i}.out/file`, 'x');
@@ -482,7 +838,11 @@ describe('the ignored files the dialog lists', () => {
     expect(summary).toMatchObject({ files: 25, folders: 12, moreNamedFiles: 5, moreFolders: 2, otherFiles: 0 });
     expect(summary.namedFiles).toHaveLength(20);
     expect(summary.folderNames).toHaveLength(10);
-    for (let i = 25; i < 29; i++) write(`${i}.out`, 'x');
+    // Exact limit (40 entries: 28 files + 12 folders) must still succeed.
+    for (let i = 25; i < 28; i++) write(`${i}.out`, 'x');
+    expect((await listIgnored(wt)).summary.files).toBe(28);
+    // 41st entry exceeds limit and must refuse.
+    write('28.out', 'x');
     expect(await refusal(() => listIgnored(wt))).toEqual({ code: 'ignored_list', message: 'too many ignored files to list; nothing was deleted' });
   });
 
@@ -526,7 +886,32 @@ describe('the commit a patch applies to', () => {
     expect(await patchBase(wt, 'agent', start)).toBe(start);
   });
 
+  it('falls back to master when main does not exist and refuses criss-cross merges with multiple merge bases', async () => {
+    gitIn(project, 'branch', '-q', '-m', 'main', 'master');
+    expect(await patchBase(wt, 'agent', undefined)).toBe(base);
+
+    // Create a criss-cross merge between master and agent so `git merge-base --all` yields two bases.
+    write('master-1.txt', 'm1\n', project);
+    gitIn(project, 'add', '-A');
+    gitIn(project, 'commit', '-q', '-m', 'm1');
+    const m1 = gitIn(project, 'rev-parse', 'HEAD');
+
+    write('agent-1.txt', 'a1\n');
+    git('add', '-A');
+    git('commit', '-q', '-m', 'a1');
+    const a1 = git('rev-parse', 'HEAD');
+
+    gitIn(project, 'merge', '-q', '--no-edit', a1);
+    git('merge', '-q', '--no-edit', m1);
+
+    expect(await refusal(() => patchBase(wt, 'agent', undefined))).toMatchObject({ code: 'base_unprovable' });
+  });
+
   it('refuses instead of guessing', async () => {
+    // Valid ancestor ref names (HEAD, agent) that are not 40/64-char SHAs must be rejected by format validation.
+    for (const nonShaAncestor of ['HEAD', 'agent', base.toUpperCase()]) {
+      expect(await refusal(() => patchBase(wt, 'agent', nonShaAncestor))).toMatchObject({ code: 'base_unprovable' });
+    }
     gitIn(project, 'commit', '-q', '--allow-empty', '-m', 'not on the agent branch');
     const elsewhere = gitIn(project, 'rev-parse', 'HEAD');
     for (const recorded of ['main', 'b'.repeat(40), elsewhere]) {

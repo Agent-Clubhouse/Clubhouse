@@ -1,85 +1,311 @@
 import { removeTestTempDir } from '../../../test/temp-dir';
 import { execFileSync } from 'node:child_process';
-import * as fs from 'node:fs/promises';
+import { realpathSync } from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { afterEach, beforeEach, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+const lstatOverride = vi.hoisted(() => ({ fn: null as null | ((...args: unknown[]) => Promise<unknown>) }));
+
+vi.mock('node:fs/promises', async (original) => {
+  const actual = await original<typeof import('node:fs/promises')>();
+  return {
+    ...actual,
+    lstat: (...args: Parameters<typeof actual.lstat>) =>
+      lstatOverride.fn ? lstatOverride.fn(...args) : actual.lstat(...args),
+  };
+});
+
+import * as fs from 'node:fs/promises';
 import type { DurableAgentConfig, WorktreeStatus } from '../../shared/types';
+import {
+  CLUBHOUSE_BRIDGE_ENV_VARS,
+  CLUBHOUSE_FALLBACK_AGENT_ID_ENV,
+  CLUBHOUSE_FALLBACK_PORT_ENV,
+  getBridgeScriptPath,
+} from './clubhouse-mcp/injection';
 import { deleteReviewFingerprint } from './delete-review-state';
+
+const posixIt = it.skipIf(process.platform === 'win32');
 
 let dir: string;
 let config: DurableAgentConfig;
 const work: WorktreeStatus = { isValid: true, branch: 'main', uncommittedFiles: [], unpushedCommits: [], hasRemote: false };
 const git = (...args: string[]) => execFileSync('git', args, { cwd: dir, encoding: 'utf8' });
+
 beforeEach(async () => {
-  dir = await fs.mkdtemp(path.join(os.tmpdir(), 'delete-review-'));
+  dir = realpathSync.native(await fs.mkdtemp(path.join(os.tmpdir(), 'delete-review-')));
   git('init', '-b', 'main');
-  git('config', 'user.name', 'Test'); git('config', 'user.email', 'test@example.com');
+  git('config', 'user.name', 'Test');
+  git('config', 'user.email', 'test@example.com');
+  git('config', 'core.autocrlf', 'false');
+  git('config', 'commit.gpgsign', 'false');
   await fs.writeFile(path.join(dir, 'file'), 'original');
-  git('add', '.'); git('commit', '-m', 'initial');
+  git('add', '.');
+  git('commit', '-m', 'initial');
   config = { id: 'one', name: 'One', createdAt: 'original', color: 'blue', branch: 'main', worktreePath: dir };
 });
-afterEach(async () => { await removeTestTempDir(dir); });
 
-it('detects new work and further edits to an already dirty file without storing contents', async () => {
-  const clean = await deleteReviewFingerprint(config, work);
-  await fs.writeFile(path.join(dir, 'file'), 'first');
-  const first = await deleteReviewFingerprint(config, work);
-  await fs.writeFile(path.join(dir, 'file'), 'second');
-  const second = await deleteReviewFingerprint(config, work);
-  expect(first).not.toBe(clean); expect(second).not.toBe(first);
-  expect(second).toMatch(/^[a-f0-9]{64}$/);
+afterEach(async () => {
+  lstatOverride.fn = null;
+  vi.restoreAllMocks();
+  await removeTestTempDir(dir);
 });
 
-it('detects further untracked edits in folders and filenames with spaces', async () => {
-  await fs.mkdir(path.join(dir, 'new folder'));
-  const file = path.join(dir, 'new folder', 'new file');
-  await fs.writeFile(file, 'first');
-  const first = await deleteReviewFingerprint(config, work);
-  await fs.writeFile(file, 'second');
-  expect(await deleteReviewFingerprint(config, work)).not.toBe(first);
-});
+describe('deleteReviewFingerprint', () => {
+  it('detects new work and further edits to an already dirty file even when mtime is unchanged', async () => {
+    const target = path.join(dir, 'file');
+    const clean = await deleteReviewFingerprint(config, work);
+    const fixedTime = new Date('2026-01-01T00:00:00.000Z');
+    await fs.writeFile(target, 'first');
+    await fs.utimes(target, fixedTime, fixedTime);
+    const first = await deleteReviewFingerprint(config, work);
+    await fs.writeFile(target, 'second');
+    await fs.utimes(target, fixedTime, fixedTime);
+    const second = await deleteReviewFingerprint(config, work);
+    expect(first).not.toBe(clean);
+    expect(second).not.toBe(first);
+    expect(second).toMatch(/^[a-f0-9]{64}$/);
+  });
 
-it('detects index changes while working file contents stay unchanged', async () => {
-  await fs.writeFile(path.join(dir, 'file'), 'staged one'); git('add', 'file');
-  await fs.writeFile(path.join(dir, 'file'), 'working contents');
-  const first = await deleteReviewFingerprint(config, work);
-  await fs.writeFile(path.join(dir, 'file'), 'staged two'); git('add', 'file');
-  await fs.writeFile(path.join(dir, 'file'), 'working contents');
-  expect(await deleteReviewFingerprint(config, work)).not.toBe(first);
-});
+  it('detects further untracked edits in folders, filenames with spaces, multiple files, untracked renames, and unchanged mtime', async () => {
+    await fs.mkdir(path.join(dir, 'new folder'));
+    const firstFile = path.join(dir, 'new folder', 'a file');
+    const secondFile = path.join(dir, 'new folder', 'z file');
+    const renamedFile = path.join(dir, 'new folder', 'z renamed');
+    const fixedTime = new Date('2026-01-01T00:00:00.000Z');
+    await fs.writeFile(firstFile, 'alpha');
+    await fs.writeFile(secondFile, 'first');
+    await fs.utimes(secondFile, fixedTime, fixedTime);
+    const first = await deleteReviewFingerprint(config, work);
 
-it('detects new commits, renames and symbolic links', async () => {
-  const original = await deleteReviewFingerprint(config, work);
-  git('commit', '--allow-empty', '-m', 'next');
-  const next = await deleteReviewFingerprint(config, work);
-  expect(next).not.toBe(original);
-  git('mv', 'file', 'renamed');
-  expect(await deleteReviewFingerprint(config, work)).not.toBe(next);
-  await fs.symlink('renamed', path.join(dir, 'link'));
-  const linked = await deleteReviewFingerprint(config, work);
-  await fs.unlink(path.join(dir, 'link')); await fs.symlink('other', path.join(dir, 'link'));
-  expect(await deleteReviewFingerprint(config, work)).not.toBe(linked);
-});
+    // Edit the second untracked file while preserving its mtime (git diff HEAD is empty for untracked files).
+    await fs.writeFile(secondFile, 'second');
+    await fs.utimes(secondFile, fixedTime, fixedTime);
+    const second = await deleteReviewFingerprint(config, work);
+    expect(second).not.toBe(first);
 
-it.each(['--skip-worktree', '--assume-unchanged'])('pins %s flags and later file edits hidden from Git status', async (flag) => {
-  const original = await deleteReviewFingerprint(config, work);
-  git('update-index', flag, 'file');
-  const flagged = await deleteReviewFingerprint(config, work);
-  expect(flagged).not.toBe(original);
-  await fs.writeFile(path.join(dir, 'file'), 'hidden edit');
-  expect(git('status', '--porcelain')).toBe('');
-  const edited = await deleteReviewFingerprint(config, work);
-  expect(edited).not.toBe(flagged);
-  await fs.writeFile(path.join(dir, 'file'), 'another hidden edit');
-  expect(await deleteReviewFingerprint(config, work)).not.toBe(edited);
-});
+    // Rename the untracked file while keeping identical contents, mode, and mtime.
+    await fs.rename(secondFile, renamedFile);
+    await fs.utimes(renamedFile, fixedTime, fixedTime);
+    expect(await deleteReviewFingerprint(config, work)).not.toBe(second);
+  });
 
-it('does not claim to inventory ignored files', async () => {
-  await fs.writeFile(path.join(dir, '.gitignore'), 'ignored/\n');
-  git('add', '.gitignore'); git('commit', '-m', 'ignore generated folder');
-  const original = await deleteReviewFingerprint(config, work);
-  await fs.mkdir(path.join(dir, 'ignored'));
-  await fs.writeFile(path.join(dir, 'ignored', 'draft'), 'not inventoried');
-  expect(await deleteReviewFingerprint(config, work)).toBe(original);
+  it('detects index changes while working file contents stay unchanged', async () => {
+    await fs.writeFile(path.join(dir, 'file'), 'staged one');
+    git('add', 'file');
+    await fs.writeFile(path.join(dir, 'file'), 'working contents');
+    const first = await deleteReviewFingerprint(config, work);
+    await fs.writeFile(path.join(dir, 'file'), 'staged two');
+    git('add', 'file');
+    await fs.writeFile(path.join(dir, 'file'), 'working contents');
+    expect(await deleteReviewFingerprint(config, work)).not.toBe(first);
+  });
+
+  it('detects new commits and renames', async () => {
+    const original = await deleteReviewFingerprint(config, work);
+    git('commit', '--allow-empty', '-m', 'next');
+    const next = await deleteReviewFingerprint(config, work);
+    expect(next).not.toBe(original);
+    git('mv', 'file', 'renamed');
+    expect(await deleteReviewFingerprint(config, work)).not.toBe(next);
+  });
+
+  posixIt('detects symbolic link target changes even when symlink mtime is preserved', async () => {
+    const linkPath = path.join(dir, 'link');
+    const fixedTime = new Date('2026-01-01T00:00:00.000Z');
+    await fs.symlink('target-a', linkPath);
+    await fs.lutimes(linkPath, fixedTime, fixedTime);
+    const first = await deleteReviewFingerprint(config, work);
+
+    await fs.unlink(linkPath);
+    await fs.symlink('target-b', linkPath);
+    await fs.lutimes(linkPath, fixedTime, fixedTime);
+    const second = await deleteReviewFingerprint(config, work);
+    expect(second).not.toBe(first);
+  });
+
+  posixIt('detects file mode changes on untracked files when contents and mtime stay identical', async () => {
+    const target = path.join(dir, 'script.sh');
+    const fixedTime = new Date('2026-01-01T00:00:00.000Z');
+    await fs.writeFile(target, '#!/bin/sh\necho hi\n');
+    await fs.chmod(target, 0o644);
+    await fs.utimes(target, fixedTime, fixedTime);
+    const nonExec = await deleteReviewFingerprint(config, work);
+
+    await fs.chmod(target, 0o755);
+    await fs.utimes(target, fixedTime, fixedTime);
+    const exec = await deleteReviewFingerprint(config, work);
+    expect(exec).not.toBe(nonExec);
+  });
+
+  it('ignores untracked Clubhouse-owned MCP config via full porcelain status parsing', async () => {
+    const clean = await deleteReviewFingerprint(config, work);
+    const clubhouseMcp = {
+      mcpServers: {
+        clubhouse: {
+          type: 'stdio',
+          command: 'node',
+          args: [getBridgeScriptPath()],
+          env: {
+            [CLUBHOUSE_FALLBACK_PORT_ENV]: '12345',
+            [CLUBHOUSE_FALLBACK_AGENT_ID_ENV]: 'one',
+          },
+          env_vars: [...CLUBHOUSE_BRIDGE_ENV_VARS],
+        },
+      },
+    };
+    await fs.writeFile(path.join(dir, '.mcp.json'), JSON.stringify(clubhouseMcp));
+    expect(await deleteReviewFingerprint(config, work)).toBe(clean);
+  });
+
+  it.each(['--skip-worktree', '--assume-unchanged'])('pins %s flags and later file edits hidden from Git status even alongside other dirty files', async (flag) => {
+    // Another dirty file ensures deduplication checks exact path equality rather than non-empty changed list.
+    await fs.writeFile(path.join(dir, 'other.txt'), 'untracked');
+    const original = await deleteReviewFingerprint(config, work);
+    git('update-index', flag, 'file');
+    const flagged = await deleteReviewFingerprint(config, work);
+    expect(flagged).not.toBe(original);
+    await fs.writeFile(path.join(dir, 'file'), 'hidden edit');
+    expect(git('status', '--porcelain')).not.toContain('file');
+    const edited = await deleteReviewFingerprint(config, work);
+    expect(edited).not.toBe(flagged);
+    await fs.writeFile(path.join(dir, 'file'), 'another hidden edit');
+    expect(await deleteReviewFingerprint(config, work)).not.toBe(edited);
+  });
+
+  it('pins index flag changes even when the file is already staged in git status', async () => {
+    await fs.writeFile(path.join(dir, 'file'), 'staged');
+    git('add', 'file');
+    const beforeFlag = await deleteReviewFingerprint(config, work);
+    git('update-index', '--skip-worktree', 'file');
+    const afterFlag = await deleteReviewFingerprint(config, work);
+    expect(afterFlag).not.toBe(beforeFlag);
+  });
+
+  it('handles tracked files deleted from disk (ENOENT) and rethrows non-ENOENT lstat failures', async () => {
+    const clean = await deleteReviewFingerprint(config, work);
+    await fs.unlink(path.join(dir, 'file'));
+    const deleted = await deleteReviewFingerprint(config, work);
+    expect(deleted).not.toBe(clean);
+
+    // Non-ENOENT errors (e.g. EACCES) must fail closed rather than hashing as 'missing'.
+    const eacces = Object.assign(new Error('permission denied'), { code: 'EACCES' });
+    const targetPath = path.join(dir, 'file');
+    const actualFs = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises');
+    lstatOverride.fn = (...args: unknown[]) =>
+      args[0] === targetPath ? Promise.reject(eacces) : actualFs.lstat(...(args as Parameters<typeof actualFs.lstat>));
+    await expect(deleteReviewFingerprint(config, work)).rejects.toThrow('permission denied');
+  });
+
+  it('hashes non-file directory entries (e.g. modified gitlink/submodule) via mtime without throwing EISDIR', async () => {
+    // Stage a gitlink (mode 160000) and create a directory at its path so git status lists it as modified.
+    const subDir = path.join(dir, 'sub');
+    await fs.mkdir(subDir);
+    execFileSync('git', ['init', '-b', 'main'], { cwd: subDir, encoding: 'utf8' });
+    execFileSync('git', ['config', 'user.name', 'Test'], { cwd: subDir, encoding: 'utf8' });
+    execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: subDir, encoding: 'utf8' });
+    execFileSync('git', ['config', 'core.autocrlf', 'false'], { cwd: subDir, encoding: 'utf8' });
+    execFileSync('git', ['config', 'commit.gpgsign', 'false'], { cwd: subDir, encoding: 'utf8' });
+    await fs.writeFile(path.join(subDir, 'a.txt'), 'a');
+    execFileSync('git', ['add', '.'], { cwd: subDir, encoding: 'utf8' });
+    execFileSync('git', ['commit', '-m', 'sub init'], { cwd: subDir, encoding: 'utf8' });
+    const subSha = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: subDir, encoding: 'utf8' }).trim();
+    git('update-index', '--add', '--cacheinfo', `160000,${subSha},sub`);
+    git('commit', '-m', 'add gitlink');
+
+    // Make the gitlink dirty so git status reports ` M sub` while `sub` is a directory on disk.
+    await fs.writeFile(path.join(subDir, 'b.txt'), 'b');
+    const t1 = new Date('2026-01-01T00:00:01.000Z');
+    await fs.utimes(subDir, t1, t1);
+    const first = await deleteReviewFingerprint(config, work);
+
+    const t2 = new Date('2026-01-01T00:00:05.000Z');
+    await fs.utimes(subDir, t2, t2);
+    const second = await deleteReviewFingerprint(config, work);
+    expect(first).toMatch(/^[a-f0-9]{64}$/);
+    expect(second).not.toBe(first);
+
+    // Advancing the submodule commit with preserved directory mtime must still change the fingerprint via `git diff HEAD`.
+    execFileSync('git', ['add', '.'], { cwd: subDir, encoding: 'utf8' });
+    execFileSync('git', ['commit', '-m', 'sub second'], { cwd: subDir, encoding: 'utf8' });
+    await fs.utimes(subDir, t2, t2);
+    const third = await deleteReviewFingerprint(config, work);
+    expect(third).not.toBe(second);
+  });
+
+  it('does not claim to inventory ignored files', async () => {
+    await fs.writeFile(path.join(dir, '.gitignore'), 'ignored/\n');
+    git('add', '.gitignore');
+    git('commit', '-m', 'ignore generated folder');
+    const original = await deleteReviewFingerprint(config, work);
+    await fs.mkdir(path.join(dir, 'ignored'));
+    await fs.writeFile(path.join(dir, 'ignored', 'draft'), 'not inventoried');
+    expect(await deleteReviewFingerprint(config, work)).toBe(original);
+  });
+
+  it('hashes every review-relevant config and work field and ignores unrelated display fields', async () => {
+    const baseConfig: DurableAgentConfig = {
+      id: 'id-1',
+      name: 'Agent 1',
+      createdAt: '2026-01-01T00:00:00Z',
+      color: 'blue',
+      worktreePath: undefined,
+      branch: 'agent/standby',
+      branchOwned: true,
+      branchStartSha: 'a'.repeat(40),
+      disposedAt: undefined,
+      parentAgentId: 'parent-1',
+      parentProjectPath: '/projects/parent',
+      creation: { state: 'failed', startedAt: '2026-01-01T00:00:00Z' },
+    };
+    const invalidWork: WorktreeStatus = { isValid: false, branch: 'agent/standby', uncommittedFiles: [], unpushedCommits: [], hasRemote: false };
+    const baseline = await deleteReviewFingerprint(baseConfig, invalidWork);
+
+    // Unrelated display field does not alter fingerprint.
+    expect(await deleteReviewFingerprint({ ...baseConfig, color: 'red' }, invalidWork)).toBe(baseline);
+
+    const mutations: Array<[string, DurableAgentConfig, WorktreeStatus | undefined]> = [
+      ['id', { ...baseConfig, id: 'id-2' }, invalidWork],
+      ['name', { ...baseConfig, name: 'Agent 2' }, invalidWork],
+      ['createdAt', { ...baseConfig, createdAt: '2026-01-02T00:00:00Z' }, invalidWork],
+      ['worktreePath', { ...baseConfig, worktreePath: '/nonexistent/path' }, invalidWork],
+      ['branch', { ...baseConfig, branch: 'other/standby' }, invalidWork],
+      ['branchOwned', { ...baseConfig, branchOwned: false }, invalidWork],
+      ['branchStartSha', { ...baseConfig, branchStartSha: 'b'.repeat(40) }, invalidWork],
+      ['disposedAt', { ...baseConfig, disposedAt: '2026-01-03T00:00:00Z' }, invalidWork],
+      ['parentAgentId', { ...baseConfig, parentAgentId: 'parent-2' }, invalidWork],
+      ['parentProjectPath', { ...baseConfig, parentProjectPath: '/projects/other' }, invalidWork],
+      ['creation', { ...baseConfig, creation: { state: 'creating' } as DurableAgentConfig['creation'] }, invalidWork],
+      ['work', baseConfig, { ...invalidWork, hasRemote: true }],
+    ];
+
+    for (const [label, mutatedConfig, mutatedWork] of mutations) {
+      const fp = await deleteReviewFingerprint(mutatedConfig, mutatedWork);
+      expect(fp, `changing ${label} must alter fingerprint`).not.toBe(baseline);
+    }
+  });
+
+  it('short-circuits without invoking git when worktreePath is absent or work status indicates missing/invalid/errored worktree', async () => {
+    const missingDir = path.join(dir, 'does-not-exist');
+    const cases: Array<[DurableAgentConfig, WorktreeStatus | undefined]> = [
+      [{ ...config, worktreePath: undefined }, work],
+      [{ ...config, worktreePath: missingDir }, undefined],
+      [{ ...config, worktreePath: missingDir }, { ...work, isValid: false }],
+      [{ ...config, worktreePath: missingDir }, { ...work, worktreeMissing: true }],
+      [{ ...config, worktreePath: missingDir }, { ...work, checkError: 'git failed' }],
+    ];
+    for (const [cfg, st] of cases) {
+      await expect(deleteReviewFingerprint(cfg, st)).resolves.toMatch(/^[a-f0-9]{64}$/);
+    }
+  });
+
+  it('rejects when git fails for an apparently valid worktree', async () => {
+    const notGitDir = realpathSync.native(await fs.mkdtemp(path.join(os.tmpdir(), 'delete-review-nogit-')));
+    try {
+      await expect(deleteReviewFingerprint({ ...config, worktreePath: notGitDir }, work)).rejects.toThrow();
+    } finally {
+      await removeTestTempDir(notGitDir);
+    }
+  });
 });
