@@ -14,7 +14,7 @@ Epic: #2819. Sub-issues: #2893 (New agent), #2894 (parts library), #2895 (builde
 
 ## Delivery
 
-`spawnAgentInner` (`agent-system.ts`) calls `deliverForSpawn` for a managed agent before the start, for both runtimes and every CLI:
+`AgentLaunch` (`agent-launch.ts`) calls `deliverForSpawn` for a managed agent before the start, for both runtimes and every CLI:
 
 - **Instructions:** the blocks are joined in order with a blank line between them, `@@AgentName`, `@@Path` and `@@StandbyBranch` are filled (any other `@@` token stays as written, D72), and the result is written with `provider.writeInstructions`. Clubhouse adds nothing else.
 - **Skills:** each skill folder is written whole into `<worktree>/<configDir>/<skillsDir>/<skillName>`. A manifest file lists the folders Clubhouse wrote, so a later start removes only those. Any other untracked folder there is moved to app data, unless the skills folder is reached through a link or git can't say what it tracks (D48).

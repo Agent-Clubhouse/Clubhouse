@@ -123,7 +123,7 @@ function useRowRead<T>(key: string | null, read: () => Promise<T>): Read<T> {
 /**
  * Configured file entries (not delivered or connected servers), including the user's
  * global ones), plus the launch wrapper's when the project has a wrapper,
- * which are the agent's own pick or else the project defaults (agent-system.ts).
+ * which are the agent's own pick or else the project defaults (agent-launch.ts).
  */
 async function readMcpNames(folder: string, projectPath: string, agentId: string, mcpIds: string[] | undefined): Promise<string[]> {
   const [servers, wrapper] = await Promise.all([
