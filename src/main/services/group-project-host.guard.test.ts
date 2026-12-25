@@ -22,6 +22,8 @@ const STORE_FILES = new Set([
   'services/group-project-remote-create.ts',
   // #3548: a copy's saved roster from its host, in the copy's own folder; never a group's record.
   'services/group-project-roster.ts',
+  // Each group's sequence number and board identity, saved for the host.
+  'services/group-project-host-state.ts',
   // The host's saved answers to other computers' writes; never a group's record.
   'services/group-project-write-receipts.ts',
   // Changes this computer sends to other hosts, and tools kept off on its copies; never a group's record.
@@ -76,7 +78,7 @@ const RULES: Array<{ name: string; applies: (text: string) => boolean; pattern: 
   {
     name: 'store module import',
     applies: () => true,
-    pattern: /from\s+['"][./]*(?:services\/)?group-project-(membership-file|json-file|paths|write-receipts|remote-writes|outbox|kept-tools|sending)['"]/,
+    pattern: /from\s+['"][./]*(?:services\/)?group-project-(membership-file|json-file|paths|host-state|write-receipts|remote-writes|outbox|kept-tools|sending)['"]/,
   },
   {
     name: 'file write under group-projects/',
