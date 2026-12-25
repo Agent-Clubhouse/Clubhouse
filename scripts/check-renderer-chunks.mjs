@@ -15,6 +15,8 @@ const features = {
   Monaco: /node_modules\/monaco-editor\//,
   Mermaid: /node_modules\/mermaid\//,
   PDF: /(?:node_modules\/pdfjs-dist\/|\/pdf-document\.ts$)/,
+  ProseMirror: /node_modules\/prosemirror-/,
+  'Highlight.js': /node_modules\/highlight\.js\//,
   // Pages that load on first open (#4515).
   Settings: /\/features\/settings\/(?:SettingsRoutes|OrchestratorSettingsView|HelpersSettingsView)\.tsx$/,
   Help: /\/features\/help\/(?:help-content\.ts|HelpView\.tsx|content\/.*\.md)$/,
@@ -28,6 +30,8 @@ const features = {
   Dispatcher: /\/features\/dispatcher\/DispatcherView\.tsx$/,
   'Command palette': /\/features\/command-palette\/CommandPalette\.tsx$/,
   'Pop-out window': /\/features\/popout\/PopoutWindow\.tsx$/,
+  'Chat view': /\/features\/agents\/chat\/ChatView\.tsx$/,
+  'File preview': /\/components\/FilePreviewHost\.tsx$/,
 };
 const lazy = [];
 async function walk(dir) {

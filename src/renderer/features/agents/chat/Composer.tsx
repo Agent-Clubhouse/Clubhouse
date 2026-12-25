@@ -19,6 +19,9 @@ import { BrainIcon, AgentsIcon, CheckIcon, ChevronDown, FileIcon, PaperclipIcon,
 import { attachmentFromFile, attachmentName, type ComposerAttachment } from './attachments';
 import type { EditorView } from 'prosemirror-view';
 import { PromptEditor, type PromptEditorHandle, type PromptToken } from './PromptEditor';
+import { effortWord } from './effort-word';
+
+export { effortWord };
 import { editingKey, indentItems, softReturn } from './prompt-editor';
 import { composerModes, modelLabel, type SendAction } from './view-model';
 import { referenceLabel, usePanelChatReferences } from '../../../chrome/agentPanelChatBridge';
@@ -270,12 +273,6 @@ function ModelPill({ models, efforts, model, modelUnknown, effort, effortIsDefau
       )}
     </div>
   );
-}
-
-/** Sentence-case label for an effort id: "xhigh" → "Extra high"; other levels capitalised. */
-export function effortWord(effort: string): string {
-  if (effort === 'xhigh') return 'Extra high';
-  return `${effort.charAt(0).toUpperCase()}${effort.slice(1)}`;
 }
 
 /** Reasoning effort for the current model (#2091); absent when the model has none. */

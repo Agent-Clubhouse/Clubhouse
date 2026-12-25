@@ -8,7 +8,7 @@
 import { isListed } from '../../../shared/managed-agents-types';
 import { AGENT_IDLE_SLEEP_MINUTES, formatIdleMinutes, normalizeIdleSleep, resolveIdleSleep, type AgentIdleSleep } from '../../../shared/idle-sleep';
 import { useReadFor } from '../../hooks/useRead';
-import { effortWord } from '../agents/chat/Composer';
+import { effortWord } from '../agents/chat/effort-word';
 import { useAppIdleMinutes } from '../agents/details/AutoSleepRow';
 import { managed, unwrap, useLive, useManagedTemplates } from './managedApi';
 import { autoPickSentence, useAutoPick } from '../settings/helper-auto-pick';
