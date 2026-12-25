@@ -1,17 +1,43 @@
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { removeTestTempDirSync } from '../../../test/temp-dir';
 
-const state = vi.hoisted(() => ({ base: '' }));
+const state = vi.hoisted(() => ({
+  base: '',
+  dispatcherConfig: null as { id: string; name: string } | null,
+  dispatcherChatConfig: null as { id: string; name: string } | null,
+  durableConfigs: [
+    { id: 'a', name: 'alpha' },
+    { id: 'b', name: 'beta' },
+  ] as Array<{ id: string; name: string; disposedAt?: string }>,
+  agentConfigListeners: new Set<() => void>(),
+  projectListeners: new Set<() => void>(),
+}));
 vi.mock('electron', () => ({ app: { isPackaged: false, getPath: () => state.base } }));
 vi.mock('./log-service', () => ({ appLog: vi.fn() }));
-vi.mock('./dispatcher/dispatcher-service', () => ({ getDispatcherState: () => ({ config: null }), getDispatcherChatConfig: () => null }));
-vi.mock('./project-store', () => ({ peekProjects: async () => [{ path: '/p' }], onProjectsChanged: () => () => {} }));
+vi.mock('./dispatcher/dispatcher-service', () => ({
+  getDispatcherState: () => ({ config: state.dispatcherConfig }),
+  getDispatcherChatConfig: () => state.dispatcherChatConfig,
+}));
+vi.mock('./project-store', () => ({
+  peekProjects: async () => [{ path: '/p' }],
+  onProjectsChanged: (cb: () => void) => {
+    state.projectListeners.add(cb);
+    return () => { state.projectListeners.delete(cb); };
+  },
+}));
 vi.mock('./annex-identity', () => ({ getIdentity: () => ({ fingerprint: Array(16).fill('aa').join(':') }) }));
 vi.mock('./annex-peers', async original => ({
   ...await original<typeof import('./annex-peers')>(), listPeers: () => [{ fingerprint: Array(16).fill('bb').join(':'), alias: 'Far', role: 'member', kind: 'desktop' }] }));
-vi.mock('./agent-config', () => ({ peekDurableConfigs: async () => [{ id: 'a', name: 'alpha' }, { id: 'b', name: 'beta' }], onAgentConfigChanged: () => () => {} }));
+vi.mock('./agent-config', () => ({
+  peekDurableConfigs: async () => state.durableConfigs,
+  onAgentConfigChanged: (cb: () => void) => {
+    state.agentConfigListeners.add(cb);
+    return () => { state.agentConfigListeners.delete(cb); };
+  },
+}));
 state.base = fs.mkdtempSync(path.join(os.tmpdir(), 'connection-grants-'));
 
 import { bindingManager } from './clubhouse-mcp/binding-manager';
@@ -21,14 +47,21 @@ import {
 } from './connection-grants-store';
 import { appLog } from './log-service';
 import {
-  AUTOMATIC_CONNECTION_DEFAULTS_MIGRATION, applyConnectionTools, connectAcrossMachines, forgetConnectionAgent, makeTwoWay,
-  migrateAutomaticConnectionTools, readLocalDirectionTools, removeSourceAcrossMachines, removeUserLink, setLocalWake, setToolsAcrossMachines, startConnectionGrants,
-  _resetConnectionFileWarningForTesting, holdCopyMemberTools,
+  AUTOMATIC_CONNECTION_DEFAULTS_MIGRATION, MemberEnableUnavailableError, NETWORK_AGENT_CONNECTION_SOURCE_ID,
+  applyConnectionTools, bindingTargetOf, connectAcrossMachines, connectionEnd, copyMemberToolState,
+  forgetConnectionAgent, forgetConnectionAgents, forgetDispatcherDirection, holdCopyMemberTools, makeTwoWay,
+  migrateAutomaticConnectionTools, readLocalDirectionTools, removeSourceAcrossMachines, removeUserLink,
+  runConnectionPass, setLocalWake, setToolsAcrossMachines, startConnectionGrants, _resetConnectionFileWarningForTesting,
 } from './connection-grants';
 import {
-  applyPersistedBinding, isBindingRemovedByUser, markBindingRemovedByUser, onBindingDrawnByUser, rebuildPersistedBindings, registerPersistedBindingSource, startingTools, _resetPersistedBindingSourcesForTesting,
+  applyPersistedBinding, clearBindingRemovedByUser, isBindingRemovedByUser, isSourceRemovedByUser, markBindingRemovedByUser, onBindingDrawnByUser,
+  rebuildPersistedBindings, registerPersistedBindingSource, startingTools, _resetPersistedBindingSourcesForTesting,
   type PersistedBinding,
 } from './persisted-bindings';
+import { setFederationLookup } from './dispatcher-federation-policy';
+import * as grantTelemetry from './grant-telemetry';
+import { agentRegistry } from './agent-registry';
+import * as mcpCallGate from './clubhouse-mcp/mcp-call-gate';
 import { AUTOMATIC_CONNECTION_SWITCHES } from '../../shared/connection-grants';
 import type { AnnexPeer } from '../../shared/types';
 import { GROUP_WRITE_UNKNOWN_MESSAGE } from '../../shared/group-project-types';
@@ -46,20 +79,25 @@ const savedGrants = () => fs.readFileSync(grantsPath(), 'utf-8');
 let stop: () => void = () => {};
 
 beforeEach(async () => {
+  state.dispatcherConfig = null;
+  state.dispatcherChatConfig = null;
+  state.durableConfigs = [{ id: 'a', name: 'alpha' }, { id: 'b', name: 'beta' }];
   // These fixtures' peers carry no saved pairing; the ended-pairing case configures its own.
   _resetPairingBindingsForTesting();
   bindingManager._resetForTesting?.();
   _resetPersistedBindingSourcesForTesting();
-  await removeConnectionDirections('a');
-  await removeConnectionDirections('b');
-  await removeConnectionDirections('z');
-  await removeConnectionDirections('h');
-  await removeConnectionDirections('disp');
+  await removeConnectionDirections(['a', 'b', 'z', 'h', 'disp', 'q1', 'disp-ctrl', 'disp-chat', 'disposed-ag']);
   await _forgetConnectionMigrationForTesting(AUTOMATIC_CONNECTION_DEFAULTS_MIGRATION);
   _resetConnectionFileWarningForTesting();
   stop = startConnectionGrants();
 });
-afterEach(() => stop());
+afterEach(() => {
+  stop();
+  vi.restoreAllMocks();
+});
+afterAll(() => {
+  removeTestTempDirSync(state.base);
+});
 
 describe('connection permissions (D129)', () => {
   it('an edit saves one direction in the store, and the live wire follows', async () => {
@@ -997,5 +1035,869 @@ describe('a group project member’s switches follow the save (#5089)', () => {
       holdCopyMemberTools(GP);
       await vi.waitFor(() => expect(toolsOf('a', GP)).toEqual(['post_bulletin']));
     });
+  });
+});
+
+describe('connection endpoints, federation overrides, target-kind isolation, and telemetry', () => {
+  const SELF = Array(16).fill('aa').join(':');
+  const FAR = Array(16).fill('bb').join(':');
+
+  it('normalizes local, self-machine, and remote addresses with connectionEnd and bindingTargetOf', () => {
+    expect(connectionEnd('a')).toEqual({ agentId: 'a' });
+    expect(connectionEnd(`a@${SELF}`)).toEqual({ agentId: 'a' });
+    expect(connectionEnd(`z@${FAR}`)).toEqual({ agentId: 'z', machineId: FAR });
+    expect(bindingTargetOf({ agentId: 'a' })).toBe('a');
+    expect(bindingTargetOf({ agentId: 'z', machineId: FAR })).toBe(`z@${FAR}`);
+  });
+
+  it('isolates non-agent bindings sharing an id from agent store reads, writes, and renderer notifications', async () => {
+    stop();
+    const notify = vi.fn();
+    stop = startConnectionGrants({ notify });
+    await setConnectionTools(A, B, ['send_file']);
+    // Non-agent binding under id 'b' must NOT take agent store disabledTools on bind.
+    bindingManager.bind('a', { targetId: 'b', targetKind: 'browser', label: 'Browser' });
+    expect(toolsOf('a', 'b')).toBeUndefined();
+    notify.mockClear();
+    // Updating agent direction A->B must not clobber the browser binding or notify renderer for it.
+    await setConnectionTools(A, B, ['clear_agent']);
+    expect(toolsOf('a', 'b')).toBeUndefined();
+    expect(notify).not.toHaveBeenCalled();
+
+    // Non-agent restore via applyPersistedBinding keeps legacy list directly on binding without touching store.
+    applyPersistedBinding({ agentId: 'a', targetId: 'br-1', targetKind: 'browser', label: 'Browser', disabledTools: ['browser_click'] });
+    expect(toolsOf('a', 'br-1')).toEqual(['browser_click']);
+    expect(getConnectionDirection(A, { agentId: 'br-1' })).toBeUndefined();
+
+    // Non-agent applyConnectionTools enforces precondition and skips write if target kind changes mid-prepare.
+    const calls: string[] = [];
+    const committed: string[] = [];
+    await applyConnectionTools('a', 'br-1', ['browser_type'], {
+      precondition: {
+        prepare: async () => { calls.push('prepare'); },
+        check: () => { calls.push('check'); },
+        atomicCommitted: (b) => { committed.push(b); },
+      },
+    });
+    expect(calls).toEqual(['prepare', 'check']);
+    expect(committed).toEqual(['']);
+    expect(toolsOf('a', 'br-1')).toEqual(['browser_type']);
+
+    // If binding kind changes to 'agent' during prepare, non-agent update must not overwrite it.
+    await applyConnectionTools('a', 'br-1', ['browser_click'], {
+      precondition: {
+        prepare: async () => {
+          bindingManager.unbind('a', 'br-1');
+          bindingManager.bind('a', { targetId: 'br-1', targetKind: 'agent', label: 'Rebound Agent' });
+        },
+        check: () => {},
+      },
+    });
+    expect(toolsOf('a', 'br-1')).toBeUndefined();
+  });
+
+  it('applies federation controller tools on restore without writing to the store, and enforces newer-file/saved restore preconditions', async () => {
+    // Federation controller overrides disabledTools AND clears enabledTools on restore without writing store.
+    bindingManager.bind('a', { targetId: 'b', targetKind: 'agent', label: 'beta' });
+    bindingManager.setDisabledTools('a', 'b', ['send_file'], ['wake_agent']);
+    const undoFed = setFederationLookup((from, to) =>
+      from.agentId === 'a' && to.agentId === 'b'
+        ? { from, to, disabledTools: ['read_output', 'clear_agent'], updatedAt: '2026-01-01T00:00:00.000Z' }
+        : undefined,
+    );
+    try {
+      // restoreTools path via applyPersistedBinding (startingTools on already-bound pair) clears enabledTools to []
+      applyPersistedBinding({ agentId: 'a', targetId: 'b', targetKind: 'agent', label: 'beta', disabledTools: ['send_file'], enabledTools: ['wake_agent'], startingTools: true });
+      expect(toolsOf('a', 'b')).toEqual(['read_output', 'clear_agent']);
+      expect(bindingManager.getBindingsForAgent('a').find((x) => x.targetId === 'b')?.enabledTools ?? []).toEqual([]);
+
+      // applyConnectionTools restore + precondition path on federation direction returns controller disabledTools without writing store
+      let checked = 0;
+      let committed = 0;
+      const restoredFed = await applyConnectionTools('a', 'b', ['send_message'], {
+        restore: true,
+        precondition: { prepare: async () => { checked++; }, check: () => { checked++; }, atomicCommitted: () => { committed++; } },
+      });
+      expect(checked).toBe(2);
+      expect(committed).toBe(1);
+      expect(restoredFed).toEqual(['read_output', 'clear_agent']);
+      expect(toolsOf('a', 'b')).toEqual(['read_output', 'clear_agent']);
+    } finally {
+      undoFed();
+    }
+    // Federation override never wrote anything to the connection store.
+    expect(getConnectionDirection(A, B)).toBeUndefined();
+
+    // Newer-file restore paths (both direct restoreTools and restore+precondition) keep live list without attempting store write.
+    await _setConnectionGrantsVersionForTesting(99);
+    const storeMod = await import('./connection-grants-store');
+    const setToolsSpy = vi.spyOn(storeMod, 'setConnectionTools');
+    try {
+      bindingManager.unbind('a', 'b');
+      applyPersistedBinding({ agentId: 'a', targetId: 'b', targetKind: 'agent', label: 'beta', disabledTools: ['send_file'] });
+      expect(toolsOf('a', 'b')).toEqual(['send_file']);
+      expect(setToolsSpy).not.toHaveBeenCalled();
+      expect(getConnectionDirection(A, B)).toBeUndefined();
+
+      let preChecked = 0;
+      let preCommitted = 0;
+      await applyConnectionTools('a', 'b', ['compact_agent'], {
+        restore: true,
+        precondition: { prepare: async () => { preChecked++; }, check: () => { preChecked++; }, atomicCommitted: () => { preCommitted++; } },
+      });
+      expect(preChecked).toBe(2);
+      expect(preCommitted).toBe(1);
+      expect(toolsOf('a', 'b')).toEqual(['compact_agent']);
+      expect(setToolsSpy).not.toHaveBeenCalled();
+      expect(getConnectionDirection(A, B)).toBeUndefined();
+    } finally {
+      setToolsSpy.mockRestore();
+      await _setConnectionGrantsVersionForTesting(1);
+    }
+
+    // Saved direction on restore+precondition verifies precondition and restores saved list onto binding.
+    await setConnectionTools(A, B, ['clear_agent']);
+    bindingManager.setDisabledTools('a', 'b', ['send_file']);
+    await expect(applyConnectionTools('a', 'b', ['send_message'], {
+      restore: true,
+      precondition: { prepare: async () => {}, check: () => { throw new Error('denied'); } },
+    })).rejects.toThrow('denied');
+    expect(toolsOf('a', 'b')).toEqual(['send_file']);
+
+    const returned = await applyConnectionTools('a', 'b', ['send_message'], {
+      restore: true,
+      precondition: { prepare: async () => {}, check: () => {} },
+    });
+    expect(returned).toEqual(['clear_agent']);
+    expect(toolsOf('a', 'b')).toEqual(['clear_agent']);
+  });
+
+  it('updates live binding only when starting tools differ and emits exact telemetry for edits, migrations, wake, and links', async () => {
+    const telemetry = vi.spyOn(grantTelemetry, 'recordConnectionChange');
+    const setSpy = vi.spyOn(bindingManager, 'setDisabledTools');
+
+    // Bind an unrelated agent first so liveAgentBinding must match both targetKind and targetId.
+    bindingManager.bind('a', { targetId: 'h', targetKind: 'agent', label: 'helper' });
+    // Starting tools with mismatched enabledTools updates live binding; identical lists skip redundant setDisabledTools.
+    bindingManager.bind('a', { targetId: 'b', targetKind: 'agent', label: 'beta' });
+    bindingManager.setDisabledTools('a', 'b', ['clear_agent', 'compact_agent'], []);
+    setSpy.mockClear();
+    applyPersistedBinding({ agentId: 'a', targetId: 'b', targetKind: 'agent', label: 'beta', disabledTools: ['clear_agent', 'compact_agent'], enabledTools: ['wake_agent'], startingTools: true });
+    expect(setSpy).toHaveBeenCalledTimes(1);
+    expect(bindingManager.getBindingsForAgent('a').find((x) => x.targetId === 'b')?.enabledTools).toEqual(['wake_agent']);
+
+    setSpy.mockClear();
+    applyPersistedBinding({ agentId: 'a', targetId: 'b', targetKind: 'agent', label: 'beta', disabledTools: ['clear_agent', 'compact_agent'], enabledTools: ['wake_agent'], startingTools: true });
+    expect(setSpy).not.toHaveBeenCalled();
+
+    // Same-length but distinct tool names (['clear_agent', 'send_file'] vs ['clear_agent', 'compact_agent']) must update!
+    applyPersistedBinding({ agentId: 'a', targetId: 'b', targetKind: 'agent', label: 'beta', disabledTools: ['clear_agent', 'send_file'], enabledTools: ['wake_agent'], startingTools: true });
+    expect(setSpy).toHaveBeenCalledTimes(1);
+    expect(toolsOf('a', 'b')).toEqual(['clear_agent', 'send_file']);
+
+    // Direct restoreTools migration via applyPersistedBinding emits telemetry with migrated: true.
+    telemetry.mockClear();
+    applyPersistedBinding({ agentId: 'a', targetId: 'disp', targetKind: 'agent', label: 'dispatcher', disabledTools: ['compact_agent'] });
+    await vi.waitFor(() => expect(telemetry).toHaveBeenCalledWith({ fromAgentId: 'a', toAgentId: 'disp', disabledTools: ['compact_agent'], migrated: true }));
+
+    // First edit on an unsaved fresh binding without start: true does NOT turn wake on.
+    bindingManager.setDisabledTools('a', 'b', ['clear_agent'], []);
+    await applyConnectionTools('a', 'b', ['clear_agent', 'compact_agent']);
+    expect(getConnectionDirection(A, B)?.enabledTools).toBeUndefined();
+    await removeConnectionDirections('a');
+
+    // Migration telemetry via restore+precondition includes migrated: true.
+    telemetry.mockClear();
+    await applyConnectionTools('a', 'b', ['clear_agent', 'compact_agent'], { restore: true, precondition: { prepare: async () => {}, check: () => {} } });
+    expect(telemetry).toHaveBeenCalledWith({ fromAgentId: 'a', toAgentId: 'b', disabledTools: ['clear_agent', 'compact_agent'], migrated: true });
+
+    // Saving the exact same disabledTools suppresses duplicate telemetry; partial overlap of same length MUST emit telemetry.
+    telemetry.mockClear();
+    await applyConnectionTools('a', 'b', ['clear_agent', 'compact_agent']);
+    expect(telemetry).not.toHaveBeenCalled();
+    await applyConnectionTools('a', 'b', ['clear_agent', 'send_file']);
+    expect(telemetry).toHaveBeenCalledWith({ fromAgentId: 'a', toAgentId: 'b', disabledTools: ['clear_agent', 'send_file'] });
+
+    // setLocalWake refuses remote targets, uses saved direction over divergent live binding, and reports telemetry accurately.
+    await expect(setLocalWake('a', `z@${FAR}`, true)).rejects.toThrow('another computer');
+    await setConnectionTools(A, B, ['send_file', 'wake_agent'], ['custom_flag']);
+    bindingManager.setDisabledTools('a', 'b', ['clear_agent']);
+    telemetry.mockClear();
+    await setLocalWake('a', 'b', true);
+    expect(getConnectionDirection(A, B)).toMatchObject({ disabledTools: ['send_file'], enabledTools: ['custom_flag', 'wake_agent'] });
+    expect(telemetry).toHaveBeenCalledWith({ fromAgentId: 'a', toAgentId: 'b', disabledTools: ['send_file'] });
+
+    telemetry.mockClear();
+    await setLocalWake('a', 'b', false);
+    expect(getConnectionDirection(A, B)).toMatchObject({ disabledTools: ['send_file'], enabledTools: ['custom_flag'] });
+    expect(telemetry).toHaveBeenCalledWith({ fromAgentId: 'a', toAgentId: 'b', disabledTools: ['send_file', 'wake_agent'] });
+
+    // makeTwoWay and removeUserLink telemetry (removeUserLink emits link: false only when a link existed).
+    telemetry.mockClear();
+    await removeUserLink('a', 'b');
+    expect(telemetry).not.toHaveBeenCalled();
+    await makeTwoWay('a', 'b');
+    expect(telemetry).toHaveBeenCalledWith({ fromAgentId: 'a', toAgentId: 'b', disabledTools: ['send_file'], link: true });
+    telemetry.mockClear();
+    await removeUserLink('a', 'b');
+    expect(telemetry).toHaveBeenCalledWith({ fromAgentId: 'a', toAgentId: 'b', disabledTools: ['send_file'], link: false });
+  });
+
+  it('notifies renderer for both local-sender and remote-sender store changes', async () => {
+    stop();
+    const notify = vi.fn();
+    stop = startConnectionGrants({ notify });
+    const far = { agentId: 'z', machineId: FAR };
+    bindingManager.bind('a', { targetId: 'b', targetKind: 'agent', label: 'beta' });
+    await setConnectionTools(A, B, ['clear_agent']);
+    expect(notify).toHaveBeenCalledWith('a', 'b', ['clear_agent']);
+    notify.mockClear();
+    await setConnectionTools(far, A, ['send_file']);
+    expect(notify).toHaveBeenCalledWith(`z@${FAR}`, 'a', ['send_file']);
+  });
+});
+
+describe('group project copy tool state, refuseUnappliedEnable, and queued host answers (#5096)', () => {
+  let GP = '';
+  let run = 0;
+  beforeEach(() => { GP = `gp-copy-${++run}`; });
+
+  const bindMember = (disabled: string[] = []) => {
+    bindingManager.bind('a', { targetId: GP, targetKind: 'group-project', label: 'Group' });
+    if (disabled.length > 0) bindingManager.setDisabledTools('a', GP, disabled);
+  };
+
+  it('refuses applyConnectionTools when unbound target is a group project', async () => {
+    const membership = await import('./group-project-membership');
+    vi.spyOn(membership, 'isGroupProject').mockResolvedValueOnce(true);
+    await expect(applyConnectionTools('a', GP, ['post_bulletin'])).rejects.toThrow('no connection to the group project');
+  });
+
+  it('copyMemberToolState reports merged switches, waiting/unconfirmed/operationId, and fail-closed fallbacks', async () => {
+    const membership = await import('./group-project-membership');
+    // Unbound or non-group-project binding -> undefined
+    expect(await copyMemberToolState('a', GP)).toBeUndefined();
+    bindingManager.bind('a', { targetId: GP, targetKind: 'agent', label: 'WrongKind' });
+    expect(await copyMemberToolState('a', GP)).toBeUndefined();
+    bindingManager.unbind('a', GP);
+
+    // Bind a second group-project first so memberBindingOf must match both targetKind and targetId.
+    bindingManager.bind('a', { targetId: `${GP}-distractor`, targetKind: 'group-project', label: 'Distractor' });
+    bindingManager.setDisabledTools('a', `${GP}-distractor`, ['delete_message']);
+    bindMember(['read_bulletin']);
+    // Non-copy group project -> undefined
+    vi.spyOn(membership, 'isGroupProjectCopy').mockResolvedValueOnce(false);
+    expect(await copyMemberToolState('a', GP)).toBeUndefined();
+
+    // Unread-held tools are excluded from copyToolsOff (only real live tools remain).
+    vi.spyOn(membership, 'isGroupProjectCopy').mockResolvedValue(true);
+    vi.spyOn(membership, 'recordedMemberToolsOff').mockRejectedValueOnce(new Error('EIO'));
+    holdCopyMemberTools(GP);
+    await vi.waitFor(() => expect(toolsOf('a', GP)?.length).toBe(GROUP_PROJECT_TOOL_SUFFIXES.length));
+    vi.spyOn(membership, 'recordedMemberToolsOff').mockResolvedValue([]);
+    vi.spyOn(membership, 'memberToolsOffHere').mockResolvedValue([]);
+    vi.spyOn(membership, 'unconfirmedMemberSwitches').mockResolvedValueOnce({ waiting: [], unconfirmed: [] });
+    expect(await copyMemberToolState('a', GP)).toEqual({ disabledTools: ['read_bulletin'], keptOff: [] });
+    // Release unread hold for remaining assertions
+    holdCopyMemberTools(GP);
+    await vi.waitFor(() => expect(toolsOf('a', GP)).toEqual(['read_bulletin']));
+
+    // Copy with deduplicated merged switches and waiting-only operations
+    vi.spyOn(membership, 'isGroupProjectCopy').mockResolvedValue(true);
+    vi.spyOn(membership, 'recordedMemberToolsOff').mockResolvedValue(['read_bulletin', 'post_bulletin']);
+    vi.spyOn(membership, 'memberToolsOffHere').mockResolvedValue(['post_bulletin', 'read_topic']);
+    vi.spyOn(membership, 'unconfirmedMemberSwitches').mockResolvedValueOnce({ waiting: ['w1', 'w2'], unconfirmed: [] });
+    expect(await copyMemberToolState('a', GP)).toEqual({
+      disabledTools: ['read_bulletin', 'post_bulletin', 'read_topic'],
+      keptOff: ['post_bulletin', 'read_topic'],
+      waitingForHost: true,
+      operationId: 'w2',
+    });
+
+    // Unconfirmed takes operationId precedence over waiting
+    vi.spyOn(membership, 'unconfirmedMemberSwitches').mockResolvedValueOnce({ waiting: ['w1'], unconfirmed: ['u1', 'u2'] });
+    expect(await copyMemberToolState('a', GP)).toEqual({
+      disabledTools: ['read_bulletin', 'post_bulletin', 'read_topic'],
+      keptOff: ['post_bulletin', 'read_topic'],
+      waitingForHost: true,
+      unconfirmed: true,
+      operationId: 'u2',
+    });
+
+    // Unconfirmed-only (no waiting) omits waitingForHost
+    vi.spyOn(membership, 'unconfirmedMemberSwitches').mockResolvedValueOnce({ waiting: [], unconfirmed: ['u1'] });
+    expect(await copyMemberToolState('a', GP)).toEqual({
+      disabledTools: ['read_bulletin', 'post_bulletin', 'read_topic'],
+      keptOff: ['post_bulletin', 'read_topic'],
+      unconfirmed: true,
+      operationId: 'u1',
+    });
+
+    // Clean state omits waitingForHost, unconfirmed, operationId
+    vi.spyOn(membership, 'unconfirmedMemberSwitches').mockResolvedValueOnce({ waiting: [], unconfirmed: [] });
+    expect(await copyMemberToolState('a', GP)).toEqual({
+      disabledTools: ['read_bulletin', 'post_bulletin', 'read_topic'],
+      keptOff: ['post_bulletin', 'read_topic'],
+    });
+
+    // Unreadable copyToolsOff falls back to liveMemberTools; unreadable unconfirmedMemberSwitches sets unconfirmed: true without operationId
+    vi.spyOn(membership, 'memberToolsOffHere').mockRejectedValueOnce(new Error('EIO'));
+    vi.spyOn(membership, 'unconfirmedMemberSwitches').mockRejectedValueOnce(new Error('EIO'));
+    expect(await copyMemberToolState('a', GP)).toEqual({
+      disabledTools: ['read_bulletin'],
+      keptOff: [],
+      unconfirmed: true,
+    });
+  });
+
+  it('refuseUnappliedEnable enforces turnOn allowlist, host capability, precondition ordering, and unreadable fail-closed', async () => {
+    const membership = await import('./group-project-membership');
+    bindMember(['read_bulletin', 'post_bulletin']);
+    vi.spyOn(membership, 'recordedMemberToolsOff').mockResolvedValue(['read_bulletin', 'post_bulletin']);
+    vi.spyOn(membership, 'memberToolsOffHere').mockResolvedValue([]);
+    vi.spyOn(membership, 'savedMemberDisabledTools').mockResolvedValue(undefined);
+    const record = vi.spyOn(membership, 'recordMemberDisabledTools').mockResolvedValue(undefined);
+    const takes = vi.spyOn(membership, 'copyHostTakesSwitches').mockResolvedValue(false);
+
+    // Turning nothing on (stricter or equal) is allowed even if copyHostTakesSwitches === false.
+    await applyConnectionTools('a', GP, ['read_bulletin', 'post_bulletin', 'read_topic'], { refuseUnappliedEnable: true });
+    expect(record).toHaveBeenCalledTimes(1);
+
+    // Turning on a tool NOT named in turnOn (even alongside one that IS named) is refused!
+    takes.mockResolvedValue(true);
+    record.mockClear();
+    await expect(applyConnectionTools('a', GP, ['read_topic'], {
+      refuseUnappliedEnable: true,
+      turnOn: ['read_bulletin'],
+    })).rejects.toBeInstanceOf(MemberEnableUnavailableError);
+    expect(record).not.toHaveBeenCalled();
+
+    // Turning on named tools when host explicitly refuses switches (false) throws MemberEnableUnavailableError.
+    takes.mockResolvedValue(false);
+    await expect(applyConnectionTools('a', GP, ['post_bulletin', 'read_topic'], {
+      refuseUnappliedEnable: true,
+      turnOn: ['read_bulletin'],
+    })).rejects.toBeInstanceOf(MemberEnableUnavailableError);
+    expect(record).not.toHaveBeenCalled();
+
+    // Turning on named tools when host capability is unknown (null) or true succeeds and forwards options.
+    takes.mockResolvedValue(null);
+    const author = { kind: 'user', machineId: 'm1' } as unknown as Parameters<typeof applyConnectionTools>[3]['author'];
+    await applyConnectionTools('a', GP, ['post_bulletin', 'read_topic'], {
+      refuseUnappliedEnable: true,
+      turnOn: ['read_bulletin'],
+      author,
+    });
+    const opts = record.mock.calls[0]?.[3];
+    expect(opts).toMatchObject({ author, turnOn: ['read_bulletin'], connectionOff: ['read_bulletin', 'post_bulletin', 'read_topic'] });
+    expect(opts?.refuseRemoval?.()).toBeInstanceOf(MemberEnableUnavailableError);
+
+    // Unreadable state fails closed with MemberEnableUnavailableError.
+    vi.spyOn(membership, 'recordedMemberToolsOff').mockRejectedValueOnce(new Error('corrupt'));
+    await expect(applyConnectionTools('a', GP, [], {
+      refuseUnappliedEnable: true,
+      turnOn: ['post_bulletin', 'read_topic'],
+    })).rejects.toBeInstanceOf(MemberEnableUnavailableError);
+
+    // Precondition runs before refuseUnappliedEnable.
+    await expect(applyConnectionTools('a', GP, [], {
+      refuseUnappliedEnable: true,
+      precondition: { prepare: async () => {}, check: () => { throw new Error('auth_failed'); } },
+    })).rejects.toThrow('auth_failed');
+
+    // Plain edit with no disabled tools and no options passes no 4th argument to recordMemberDisabledTools, and ignores savedMemberDisabledTools when restore is false.
+    bindingManager.setDisabledTools('a', GP, []);
+    const savedSpy = vi.spyOn(membership, 'savedMemberDisabledTools').mockResolvedValue(['delete_message']);
+    record.mockClear();
+    const queuedNotCalled = vi.fn();
+    await applyConnectionTools('a', GP, [], { queuedAs: queuedNotCalled });
+    expect(record).toHaveBeenCalledWith(GP, 'a', []);
+    expect(queuedNotCalled).not.toHaveBeenCalled();
+
+    // Restored wire with no saved record forwards { fill: true }.
+    savedSpy.mockResolvedValueOnce(undefined);
+    record.mockClear();
+    await applyConnectionTools('a', GP, ['post_bulletin'], { restore: true });
+    expect(record.mock.calls[0]?.[3]).toMatchObject({ fill: true });
+
+    // Edit with turnOn (without refuseUnappliedEnable) forwards { turnOn }.
+    record.mockClear();
+    await applyConnectionTools('a', GP, [], { turnOn: ['post_bulletin'] });
+    expect(record.mock.calls[0]?.[3]).toMatchObject({ turnOn: ['post_bulletin'] });
+
+    // Remote write (precondition without restore) does NOT eagerly turn off tools on live binding before precondition fails.
+    bindingManager.setDisabledTools('a', GP, []);
+    await expect(applyConnectionTools('a', GP, ['delete_message'], {
+      precondition: { prepare: async () => {}, check: () => { throw new Error('pre_fail'); } },
+      queuedAs: queuedNotCalled,
+    })).rejects.toThrow('pre_fail');
+    expect(toolsOf('a', GP)).toBeUndefined();
+    expect(queuedNotCalled).not.toHaveBeenCalled();
+
+    // Restored wire with saved record + precondition skips recordMemberDisabledTools.
+    savedSpy.mockResolvedValueOnce(['post_bulletin']);
+    record.mockClear();
+    const restoredRemote = await applyConnectionTools('a', GP, [], {
+      restore: true,
+      precondition: { prepare: async () => {}, check: () => {} },
+    });
+    expect(restoredRemote).toEqual(['post_bulletin']);
+    expect(record).not.toHaveBeenCalled();
+  });
+
+  it('tracks queued host answers, settles overtaken writes, guards later edits, and unsubscribes when drained', async () => {
+    const membership = await import('./group-project-membership');
+    bindMember(['read_bulletin', 'post_bulletin', 'read_topic']);
+    vi.spyOn(membership, 'isGroupProjectCopy').mockResolvedValue(true);
+    vi.spyOn(membership, 'recordedMemberToolsOff').mockResolvedValue(['read_bulletin', 'post_bulletin', 'read_topic']);
+    vi.spyOn(membership, 'memberToolsOffHere').mockResolvedValue([]);
+    vi.spyOn(membership, 'unconfirmedMemberSwitches').mockResolvedValue({ waiting: [], unconfirmed: [] });
+
+    let progressCb: (() => void) | null = null;
+    const unwatch = vi.fn();
+    const watchSpy = vi.spyOn(membership, 'onQueuedWriteProgress').mockImplementation((_gp, cb) => {
+      progressCb = cb;
+      return unwatch;
+    });
+    const answerSpy = vi.spyOn(membership, 'queuedMemberToolsAnswer').mockResolvedValue({ status: 'waiting' });
+    const recordSpy = vi.spyOn(membership, 'recordMemberDisabledTools')
+      .mockResolvedValueOnce({ queuedOperationId: 'op-1', turnsOn: ['read_bulletin'] })
+      .mockResolvedValueOnce({ queuedOperationId: 'op-2', turnsOn: ['post_bulletin'] });
+
+    const queuedIds: string[] = [];
+    await applyConnectionTools('a', GP, ['post_bulletin', 'read_topic'], {
+      turnOn: ['read_bulletin'],
+      queuedAs: (id) => queuedIds.push(id),
+    });
+    expect(queuedIds).toEqual(['op-1']);
+    expect(watchSpy).toHaveBeenCalledTimes(1);
+    // Still waiting -> read_bulletin remains off, and copyMemberToolState sees waitingForHost via awaitingHost.
+    expect(toolsOf('a', GP)).toEqual(['read_bulletin', 'post_bulletin', 'read_topic']);
+    expect((await copyMemberToolState('a', GP))?.waitingForHost).toBe(true);
+
+    // Second queued write reuses the existing host watch (still 1 subscription).
+    await applyConnectionTools('a', GP, ['read_topic'], {
+      turnOn: ['post_bulletin'],
+      precondition: { prepare: async () => {}, check: () => {} },
+      queuedAs: (id) => queuedIds.push(id),
+    });
+    expect(queuedIds).toEqual(['op-1', 'op-2']);
+    expect(watchSpy).toHaveBeenCalledTimes(1);
+
+    // Host applies op-1, but recorded still contains read_bulletin -> stays off, keeps watching, and excludes accepted from connectionOff.
+    answerSpy.mockImplementation(async (_gp, _ag, opId) =>
+      opId === 'op-1'
+        ? { status: 'applied', recorded: ['read_bulletin', 'post_bulletin', 'read_topic'] }
+        : { status: 'waiting' },
+    );
+    progressCb?.();
+    await vi.waitFor(() => expect(answerSpy).toHaveBeenCalledWith(GP, 'a', 'op-2'));
+    expect(toolsOf('a', GP)).toEqual(['read_bulletin', 'post_bulletin', 'read_topic']);
+    expect(unwatch).not.toHaveBeenCalled();
+
+    // An unchanged write while op-2 is waiting keeps op-2's wanted tools held off and sees connectionOff without accepted read_bulletin.
+    recordSpy.mockResolvedValueOnce({ unchanged: true, turnsOn: [] });
+    await applyConnectionTools('a', GP, [], {});
+    expect(recordSpy.mock.calls[2]?.[3]?.connectionOff).toEqual(['post_bulletin', 'read_topic']);
+    expect(toolsOf('a', GP)).toContain('read_topic');
+
+    // A non-unchanged direct write (written = undefined) clears op-2's wanted hold when saved directly.
+    // Re-add op-2's tools to live binding first and verify op-2 settling both op-1 (with accepted) and op-2 when recorded is undefined vs caught up.
+    answerSpy.mockImplementation(async (_gp, _ag, opId) =>
+      opId === 'op-2' ? { status: 'applied', recorded: undefined } : { status: 'waiting' },
+    );
+    progressCb?.();
+    await vi.waitFor(() => expect(answerSpy).toHaveBeenCalledWith(GP, 'a', 'op-2'));
+    expect(toolsOf('a', GP)).toContain('post_bulletin');
+    expect(unwatch).not.toHaveBeenCalled();
+
+    // Now op-2 is applied with recorded: ['read_topic'] -> settles BOTH op-1 (overtaken) and op-2, turns on read_bulletin & post_bulletin, unsubscribes!
+    answerSpy.mockImplementation(async (_gp, _ag, opId) =>
+      opId === 'op-2' ? { status: 'applied', recorded: ['read_topic'] } : { status: 'waiting' },
+    );
+    progressCb?.();
+    await vi.waitFor(() => expect(toolsOf('a', GP)).toEqual(['read_topic']));
+    await vi.waitFor(() => expect(unwatch).toHaveBeenCalledTimes(1));
+    expect((await copyMemberToolState('a', GP))?.waitingForHost).toBeUndefined();
+  });
+
+  it('leaves live binding unchanged on refused host answer, respects later queued wanted tools, and applies partial turnsOn accurately', async () => {
+    const membership = await import('./group-project-membership');
+    bindMember(['read_bulletin', 'post_bulletin']);
+    vi.spyOn(membership, 'recordedMemberToolsOff').mockResolvedValue(['read_bulletin', 'post_bulletin']);
+    vi.spyOn(membership, 'memberToolsOffHere').mockResolvedValue([]);
+
+    let progressCb: (() => void) | null = null;
+    const unwatch = vi.fn();
+    vi.spyOn(membership, 'onQueuedWriteProgress').mockImplementation((_gp, cb) => {
+      progressCb = cb;
+      return unwatch;
+    });
+    const answerSpy = vi.spyOn(membership, 'queuedMemberToolsAnswer').mockResolvedValue({ status: 'waiting' });
+    const recordSpy = vi.spyOn(membership, 'recordMemberDisabledTools')
+      .mockResolvedValueOnce({ queuedOperationId: 'op-refuse', turnsOn: ['read_bulletin'] });
+
+    await applyConnectionTools('a', GP, ['post_bulletin'], { turnOn: ['read_bulletin'] });
+    answerSpy.mockResolvedValueOnce({ status: 'dropped' });
+    progressCb?.();
+    await vi.waitFor(() => expect(unwatch).toHaveBeenCalledTimes(1));
+    expect(toolsOf('a', GP)).toEqual(['read_bulletin', 'post_bulletin']);
+
+    // Partial turnsOn via direct write keeps unmentioned live tools AND unmentioned recorded tools off, while non-turnsOn write replaces with exact tools.
+    bindingManager.setDisabledTools('a', GP, ['read_bulletin', 'delete_message']);
+    vi.spyOn(membership, 'recordedMemberToolsOff').mockResolvedValue(['read_bulletin', 'post_bulletin']);
+    recordSpy.mockResolvedValueOnce({ turnsOn: ['read_bulletin'] });
+    await applyConnectionTools('a', GP, [], { turnOn: ['read_bulletin'] });
+    expect([...(toolsOf('a', GP) ?? [])].sort()).toEqual(['delete_message', 'post_bulletin']);
+
+    // Direct write with turnsOn: undefined does NOT keep recorded tools off (only memberToolsOffHere).
+    recordSpy.mockResolvedValueOnce(undefined);
+    await applyConnectionTools('a', GP, ['read_topic']);
+    expect(toolsOf('a', GP)).toEqual(['read_topic']);
+
+    // Unread-held tools are released even on a partial turnsOn write.
+    vi.spyOn(membership, 'recordedMemberToolsOff').mockRejectedValueOnce(new Error('EIO'));
+    holdCopyMemberTools(GP);
+    await vi.waitFor(() => expect(toolsOf('a', GP)?.length).toBe(GROUP_PROJECT_TOOL_SUFFIXES.length));
+    vi.spyOn(membership, 'recordedMemberToolsOff').mockResolvedValue([]);
+    recordSpy.mockResolvedValueOnce({ turnsOn: ['read_topic'] });
+    await applyConnectionTools('a', GP, [], { turnOn: ['read_topic'] });
+    expect(toolsOf('a', GP)).toBeUndefined();
+
+    // Unmanaged remote write (no atomicCommitted) rechecks precondition after async lookup and before applying.
+    let checks = 0;
+    recordSpy.mockResolvedValueOnce(undefined);
+    await expect(applyConnectionTools('a', GP, [], {
+      precondition: {
+        prepare: async () => {},
+        check: () => { if (++checks >= 3) throw new Error('revoked_late'); },
+      },
+    })).rejects.toThrow('revoked_late');
+    expect(checks).toBe(3);
+
+    // holdCopyMemberTools scoped to one GP does not disturb another GP or agent binding.
+    const otherGp = `${GP}-other`;
+    bindingManager.bind('a', { targetId: otherGp, targetKind: 'group-project', label: 'Other' });
+    bindingManager.bind('a', { targetId: 'b', targetKind: 'agent', label: 'beta' });
+    vi.spyOn(membership, 'recordedMemberToolsOff').mockImplementation(async (gp) => (gp === GP ? ['read_topic'] : ['delete_message']));
+    holdCopyMemberTools(GP);
+    await vi.waitFor(() => expect(toolsOf('a', GP)).toContain('read_topic'));
+    expect(toolsOf('a', otherGp)).toBeUndefined();
+    expect(toolsOf('a', 'b')).toBeUndefined();
+  });
+});
+
+describe('Dispatcher direction cleanup, migration edges, cross-machine errors, quick agents, and debounced rebuilds', () => {
+  const SELF = Array(16).fill('aa').join(':');
+  const FAR = Array(16).fill('bb').join(':');
+  const far = { agentId: 'z', machineId: FAR };
+
+  it('forgetDispatcherDirection removes unbound dispatcher entries, resets bound ones to defaults, and leaves user/linked entries alone', async () => {
+    // 1. Dispatcher-set entry with no binding -> removed
+    await setConnectionDirections([{ from: A, to: B, disabledTools: ['send_file'], enabledTools: [] }], () => {});
+    expect(getConnectionDirection(A, B)?.setBy).toBe('dispatcher');
+    await forgetDispatcherDirection('a', 'b');
+    expect(getConnectionDirection(A, B)).toBeUndefined();
+
+    // 2. Dispatcher-set entry with another live binding still present -> reset to NEW_CONNECTION_SWITCHES and user-owned
+    await setConnectionDirections([{ from: A, to: B, disabledTools: ['send_file'], enabledTools: [] }], () => {});
+    bindingManager.bind('a', { targetId: 'b', targetKind: 'agent', label: 'beta' });
+    await forgetDispatcherDirection('a', 'b');
+    expect(getConnectionDirection(A, B)).toMatchObject({
+      disabledTools: ['clear_agent', 'compact_agent'],
+      enabledTools: ['wake_agent'],
+    });
+    expect(getConnectionDirection(A, B)?.setBy).toBeUndefined();
+
+    // 3. User-owned entry, link, or cardLink is untouched
+    await setConnectionTools(A, B, ['send_message']);
+    await forgetDispatcherDirection('a', 'b');
+    expect(getConnectionDirection(A, B)?.disabledTools).toEqual(['send_message']);
+
+    await removeConnectionDirections('a');
+    await putConnectionDirection({
+      from: A, to: B, disabledTools: ['send_file'], setBy: 'dispatcher',
+      link: { createdAt: '2026-01-01T00:00:00.000Z' }, updatedAt: '2026-01-01T00:00:00.000Z',
+    });
+    await forgetDispatcherDirection('a', 'b');
+    expect(getConnectionDirection(A, B)?.disabledTools).toEqual(['send_file']);
+
+    await removeConnectionDirections('a');
+    await putConnectionDirection({
+      from: A, to: B, disabledTools: ['send_file'], setBy: 'dispatcher',
+      cardLink: { createdAt: '2026-01-01T00:00:00.000Z' }, updatedAt: '2026-01-01T00:00:00.000Z',
+    });
+    await forgetDispatcherDirection('a', 'b');
+    expect(getConnectionDirection(A, B)?.disabledTools).toEqual(['send_file']);
+
+    // 4. Wiring: markBindingRemovedByUser triggers forgetDispatcherDirection automatically
+    await removeConnectionDirections('a');
+    bindingManager.unbind('a', 'b');
+    await setConnectionDirections([{ from: A, to: B, disabledTools: ['send_file'], enabledTools: [] }], () => {});
+    markBindingRemovedByUser('a', 'b');
+    await vi.waitFor(() => expect(getConnectionDirection(A, B)).toBeUndefined());
+  });
+
+  it('runConnectionPass logs deferral once per marker and migrateAutomaticConnectionTools deduplicates sources and skips empty/remote entries', async () => {
+    let broken = true;
+    const u1 = registerPersistedBindingSource({
+      id: 'fail-src',
+      collect: async () => { if (broken) throw new Error('EACCES'); return []; },
+    });
+    const u2 = registerPersistedBindingSource({
+      id: 'src-first',
+      collect: async () => [
+        { agentId: 'a', targetId: 'b', targetKind: 'agent', label: 'b', disabledTools: ['send_file'], enabledTools: [], startingTools: true },
+        { agentId: 'a', targetId: 'h', targetKind: 'agent', label: 'h', disabledTools: [], enabledTools: ['wake_agent'], startingTools: true },
+        { agentId: 'a', targetId: `z@${FAR}`, targetKind: 'agent', label: 'z', disabledTools: ['clear_agent'], enabledTools: [], startingTools: true },
+      ],
+    });
+    const u3 = registerPersistedBindingSource({
+      id: 'src-second',
+      collect: async () => [
+        { agentId: 'a', targetId: 'b', targetKind: 'agent', label: 'b', disabledTools: ['clear_agent'], enabledTools: ['wake_agent'], startingTools: true },
+      ],
+    });
+    try {
+      const marker = 'test-pass-defer-once';
+      await _forgetConnectionMigrationForTesting(marker);
+      vi.mocked(appLog).mockClear();
+      expect(await runConnectionPass(marker, { waits: 'Pass waits', done: 'Pass done', counted: 'items' }, () => [])).toBe('deferred');
+      expect(await runConnectionPass(marker, { waits: 'Pass waits', done: 'Pass done', counted: 'items' }, () => [])).toBe('deferred');
+      expect(vi.mocked(appLog).mock.calls.filter(([, level, msg]) => level === 'info' && String(msg).includes('Pass waits'))).toHaveLength(1);
+
+      broken = false;
+      await rebuildPersistedBindings();
+      expect(await migrateAutomaticConnectionTools(['src-first', 'src-second'])).toBe('done');
+      // First source wins on duplicate (a->b) and omits enabledTools when empty; empty disabledTools (a->h) and remote (a->z@FAR) are skipped.
+      expect(getConnectionDirection(A, B)).toMatchObject({ disabledTools: ['send_file'] });
+      expect(getConnectionDirection(A, B)?.enabledTools).toBeUndefined();
+      expect(listConnectionDirections('a')).toHaveLength(1);
+    } finally {
+      u1(); u2(); u3();
+    }
+  });
+
+  it('validates local-address errors, source-removal fencing/recovery, cardLink/agentLinks edits, and batch forgetConnectionAgents', async () => {
+    await expect(setToolsAcrossMachines('a', 'b', true, [])).rejects.toThrow('this computer');
+    await expect(setToolsAcrossMachines('a', `b@${SELF}`, true, [])).rejects.toThrow('this computer');
+    await expect(removeSourceAcrossMachines('a', 'b', 'user_link')).rejects.toThrow('this computer');
+
+    // setToolsAcrossMachines works on cardLink-only and agentLinks-only directions
+    const at = '2026-01-01T00:00:00.000Z';
+    await putConnectionDirection({ from: A, to: far, disabledTools: [], cardLink: { createdAt: at }, updatedAt: at });
+    await setToolsAcrossMachines('a', `z@${FAR}`, true, ['send_file']);
+    expect(deniedConnectionTools(A, far)).toEqual(['send_file']);
+
+    // One-way connectAcrossMachines does not create reverse link, does not overwrite remembered name when omitted, and does not clear reverse tombstones.
+    await connectAcrossMachines('a', `z@${FAR}`, { name: 'Zed' });
+    await putConnectionDirection({
+      from: far, to: A, disabledTools: [],
+      agentLinks: [{ agentId: 'm', machineId: FAR, createdAt: at, removedAt: at, removedByUser: true }], updatedAt: at,
+    });
+    await removeSourceAcrossMachines('a', `z@${FAR}`, 'user_link');
+    await connectAcrossMachines('a', `z@${FAR}`);
+    expect(getConnectionDirection(far, A)?.link).toBeUndefined();
+    expect(getConnectionDirection(far, A)?.agentLinks?.[0].removedByUser).toBe(true);
+    expect(bindingManager.getBindingsForAgent('a').find((b) => b.targetId === `z@${FAR}`)?.targetName).toBe('Zed');
+
+    // tool_link removal marks NETWORK_AGENT_CONNECTION_SOURCE_ID removed by user (user_link does NOT); connectAcrossMachines twoWay clears both directions & reverse tombstones.
+    await removeSourceAcrossMachines('a', `z@${FAR}`, 'user_link');
+    expect(isSourceRemovedByUser(NETWORK_AGENT_CONNECTION_SOURCE_ID, 'a', `z@${FAR}`)).toBe(false);
+    await removeConnectionDirections('a');
+    await putConnectionDirection({ from: A, to: far, disabledTools: [], agentLinks: [{ agentId: 'm', machineId: FAR, createdAt: at }], updatedAt: at });
+    await putConnectionDirection({ from: far, to: A, disabledTools: [], agentLinks: [{ agentId: 'm', machineId: FAR, createdAt: at }], updatedAt: at });
+    await removeSourceAcrossMachines('a', `z@${FAR}`, 'tool_link');
+    expect(isSourceRemovedByUser(NETWORK_AGENT_CONNECTION_SOURCE_ID, 'a', `z@${FAR}`)).toBe(true);
+    expect(isSourceRemovedByUser(NETWORK_AGENT_CONNECTION_SOURCE_ID, `z@${FAR}`, 'a')).toBe(true);
+    await connectAcrossMachines('a', `z@${FAR}`, { twoWay: true });
+    expect(isSourceRemovedByUser(NETWORK_AGENT_CONNECTION_SOURCE_ID, 'a', `z@${FAR}`)).toBe(false);
+    expect(isSourceRemovedByUser(NETWORK_AGENT_CONNECTION_SOURCE_ID, `z@${FAR}`, 'a')).toBe(false);
+    expect(getConnectionDirection(far, A)?.agentLinks?.[0].removedByUser).toBeUndefined();
+
+    // Partial write failure in removeSourceAcrossMachines still rebuilds persisted bindings when wroteAny is true, and not when 1st dir fails.
+    const persistedMod = await import('./persisted-bindings');
+    const rebuildSpy = vi.spyOn(persistedMod, 'rebuildPersistedBindings');
+    await expect(removeSourceAcrossMachines('a', `z@${FAR}`, 'user_link', {
+      prepare: async () => {},
+      check: () => { throw new Error('first_dir_denied'); },
+    })).rejects.toThrow('first_dir_denied');
+    expect(rebuildSpy).not.toHaveBeenCalled();
+
+    let committedDirs = 0;
+    await expect(removeSourceAcrossMachines('a', `z@${FAR}`, 'user_link', {
+      prepare: async () => {},
+      check: () => { if (committedDirs >= 1) throw new Error('second_dir_denied'); },
+      atomicCommitted: () => { committedDirs++; },
+    })).rejects.toThrow('second_dir_denied');
+    expect(rebuildSpy).toHaveBeenCalled();
+    rebuildSpy.mockRestore();
+    expect(getConnectionDirection(A, far)?.link).toBeUndefined();
+    expect(bindingManager.getBindingsForAgent('a').some((b) => b.targetId === `z@${FAR}`)).toBe(false);
+
+    // Clean A<->far and removal fence before testing removedByUser fencing guards (no lingering cardLink/agentLinks).
+    await removeConnectionDirections('a');
+    clearBindingRemovedByUser('a', `z@${FAR}`);
+    await connectAcrossMachines('a', `z@${FAR}`);
+    const unregFail = registerPersistedBindingSource({ id: 'broken-check', collect: async () => { throw new Error('EIO'); } });
+    try {
+      await removeSourceAcrossMachines('a', `z@${FAR}`, 'user_link');
+      expect(getConnectionDirection(A, far)?.removedByUser).toBeUndefined();
+      expect(isBindingRemovedByUser('a', `z@${FAR}`)).toBe(false);
+    } finally {
+      unregFail();
+    }
+
+    // When another persisted source still holds the pair, removeSourceAcrossMachines does not fence it.
+    await connectAcrossMachines('a', `z@${FAR}`);
+    const unregOther = registerPersistedBindingSource({
+      id: 'canvas-hold',
+      collect: async () => [{ agentId: 'a', targetId: `z@${FAR}`, targetKind: 'agent', label: 'Z' }],
+    });
+    try {
+      await removeSourceAcrossMachines('a', `z@${FAR}`, 'user_link');
+      expect(getConnectionDirection(A, far)?.removedByUser).toBeUndefined();
+      expect(isBindingRemovedByUser('a', `z@${FAR}`)).toBe(false);
+    } finally {
+      unregOther();
+    }
+
+    // When no other source holds the pair, removing the last user_link fences it.
+    await connectAcrossMachines('a', `z@${FAR}`);
+    await removeSourceAcrossMachines('a', `z@${FAR}`, 'user_link');
+    expect(getConnectionDirection(A, far)?.removedByUser).toBe(true);
+    expect(isBindingRemovedByUser('a', `z@${FAR}`)).toBe(true);
+
+    // Remote sync writing a new link with to.machineId triggers automatic persisted-binding rebuild via onConnectionGrantsChanged.
+    await removeConnectionDirections('a');
+    clearBindingRemovedByUser('a', `z@${FAR}`);
+    bindingManager._resetForTesting?.();
+    await putConnectionDirection({ from: A, to: far, disabledTools: [], link: { createdAt: at }, updatedAt: at });
+    await vi.waitFor(() => expect(bindingManager.getBindingsForAgent('a').some((b) => b.targetId === `z@${FAR}`)).toBe(true));
+
+    // networkConnectionSource skips unknown/deleted from agents and omits disabledTools on everything-on bindings.
+    await putConnectionDirection({ from: { agentId: 'unknown-from' }, to: far, disabledTools: [], link: { createdAt: at }, updatedAt: at });
+    await rebuildPersistedBindings();
+    expect(bindingManager.getBindingsForAgent('unknown-from')).toEqual([]);
+    expect(bindingManager.getBindingsForAgent('a').find((b) => b.targetId === `z@${FAR}`)?.disabledTools).toBeUndefined();
+
+    // forgetConnectionAgents clears remote cardLink, agentLinks (byUser: false), and link while dropping local directions and leaving remote agents sharing the same bare id untouched.
+    const remoteSameName = { agentId: 'a', machineId: FAR };
+    await putConnectionDirection({
+      from: remoteSameName, to: { agentId: 'h' }, disabledTools: [], link: { createdAt: at }, updatedAt: at,
+    });
+    await putConnectionDirection({
+      from: A, to: far, disabledTools: [],
+      link: { createdAt: at }, cardLink: { createdAt: at },
+      agentLinks: [{ agentId: 'maker', machineId: FAR, createdAt: at }],
+      updatedAt: at,
+    });
+    await setConnectionTools(A, B, ['clear_agent']);
+    await setConnectionTools({ agentId: 'h' }, { agentId: 'disp' }, ['send_file']);
+    await forgetConnectionAgents(['a', 'b']);
+    expect(getConnectionDirection(A, far)?.link).toBeUndefined();
+    expect(getConnectionDirection(A, far)?.cardLink).toBeUndefined();
+    expect(getConnectionDirection(A, far)?.agentLinks?.[0].removedAt).toEqual(expect.any(String));
+    expect(getConnectionDirection(A, far)?.agentLinks?.[0].removedByUser).toBeUndefined();
+    expect(getConnectionDirection(A, B)).toBeUndefined();
+    expect(getConnectionDirection({ agentId: 'h' }, { agentId: 'disp' })?.disabledTools).toEqual(['send_file']);
+    expect(getConnectionDirection(remoteSameName, { agentId: 'h' })?.link).toBeDefined();
+    await removeConnectionDirections('unknown-from');
+  });
+
+  it('resolves dispatcher/chat names, excludes disposed agents, ignores unrelated removals in makeTwoWay, tracks quick endpoints, and debounces config rebuilds', async () => {
+    state.dispatcherConfig = { id: 'disp-ctrl', name: 'Dispatcher' };
+    state.dispatcherChatConfig = { id: 'disp-chat', name: 'Dispatcher Chat' };
+    state.durableConfigs = [
+      { id: 'a', name: 'alpha' },
+      { id: 'b', name: 'beta' },
+      { id: 'disposed-ag', name: 'Old', disposedAt: '2026-01-01T00:00:00.000Z' },
+    ];
+    await makeTwoWay('disp-ctrl', 'disp-chat');
+    await makeTwoWay('a', 'disposed-ag');
+    expect(bindingManager.getBindingsForAgent('disp-ctrl').find((b) => b.targetId === 'disp-chat')).toMatchObject({
+      label: 'Dispatcher Chat',
+      agentName: 'Dispatcher',
+      targetName: 'Dispatcher Chat',
+    });
+    // Disposed agent is never bound by userConnectionSource.
+    expect(bindingManager.getBindingsForAgent('a').some((b) => b.targetId === 'disposed-ag')).toBe(false);
+
+    // Untracking a non-quick agent does not forget its connection directions.
+    await setConnectionTools(A, B, ['clear_agent']);
+    const storeMod = await import('./connection-grants-store');
+    const removeDirsSpy = vi.spyOn(storeMod, 'removeConnectionDirections');
+    agentRegistry.register('a', { projectPath: '/p', runtime: 'pty', orchestrator: 'claude-code' });
+    agentRegistry.untrack('a');
+    expect(removeDirsSpy).not.toHaveBeenCalled();
+    expect(getConnectionDirection(A, B)?.disabledTools).toEqual(['clear_agent']);
+    removeDirsSpy.mockRestore();
+
+    // makeTwoWay ignores an unrelated removal fired during persistence.
+    const promo = makeTwoWay('a', 'b');
+    queueMicrotask(() => markBindingRemovedByUser('a', 'z'));
+    await expect(promo).resolves.toBeUndefined();
+    expect(bindingManager.getBindingsForAgent('a').some((b) => b.targetId === 'b')).toBe(true);
+
+    // Quick agent endpoint bound via networkConnectionSource and forgotten when untracked from agentRegistry.
+    const at = '2026-01-01T00:00:00.000Z';
+    const kindSpy = vi.spyOn(mcpCallGate, 'mcpCallerKind').mockImplementation((id) => (id === 'q1' ? 'quick' : undefined));
+    agentRegistry.register('q1', { projectPath: '/p', runtime: 'pty', orchestrator: 'claude-code' });
+    try {
+      await putConnectionDirection({
+        from: { agentId: 'q1' }, to: far, disabledTools: [],
+        agentLinks: [{ agentId: 'maker', machineId: FAR, createdAt: at }], updatedAt: at,
+      });
+      await rebuildPersistedBindings();
+      expect(bindingManager.getBindingsForAgent('q1').some((b) => b.targetId === `z@${FAR}`)).toBe(true);
+      agentRegistry.untrack('q1');
+      await vi.waitFor(() => expect(getConnectionDirection({ agentId: 'q1' }, far)?.agentLinks?.[0].removedAt).toEqual(expect.any(String)));
+    } finally {
+      agentRegistry.untrack('q1');
+      kindSpy.mockRestore();
+    }
+
+    // Debounced config-change listener rebuilds for link/cardLink/agentLinks (not unlinked entries), coalesces rapid fires, and cancels on stop().
+    await removeConnectionDirections(['a', 'b', 'disp-ctrl', 'disp-chat', 'q1']);
+    await setConnectionTools(A, B, ['clear_agent']); // unlinked direction only
+    bindingManager._resetForTesting?.();
+    const probeCollect = vi.fn(async () => [] as PersistedBinding[]);
+    const unregProbe = registerPersistedBindingSource({ id: 'debounce-probe', collect: probeCollect });
+    vi.useFakeTimers();
+    try {
+      // With only an unlinked direction (no link/cardLink/agentLinks), firing config listeners schedules nothing.
+      for (const cb of state.agentConfigListeners) cb();
+      await vi.advanceTimersByTimeAsync(150);
+      expect(probeCollect).not.toHaveBeenCalled();
+
+      // With a cardLink-only direction, firing config listeners schedules a rebuild.
+      await removeConnectionDirections('a');
+      await putConnectionDirection({ from: A, to: B, disabledTools: [], cardLink: { createdAt: at }, updatedAt: at });
+      for (const cb of state.agentConfigListeners) cb();
+      await vi.advanceTimersByTimeAsync(120);
+      expect(probeCollect).toHaveBeenCalledTimes(1);
+
+      // With an agentLinks-only direction, rapid fires coalesce and rebuild once after 100ms.
+      probeCollect.mockClear();
+      await removeConnectionDirections('a');
+      await putConnectionDirection({ from: A, to: B, disabledTools: [], agentLinks: [{ agentId: 'maker', machineId: FAR, createdAt: at }], updatedAt: at });
+      for (const cb of state.agentConfigListeners) cb();
+      await vi.advanceTimersByTimeAsync(50);
+      for (const cb of state.projectListeners) cb();
+      await vi.advanceTimersByTimeAsync(60);
+      expect(probeCollect).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(50);
+      expect(probeCollect).toHaveBeenCalledTimes(1);
+
+      // Stopping while a debounce timer is pending cancels it so even still-registered sources do not run.
+      probeCollect.mockClear();
+      for (const cb of state.agentConfigListeners) cb();
+      stop();
+      await vi.advanceTimersByTimeAsync(200);
+      expect(probeCollect).not.toHaveBeenCalled();
+    } finally {
+      unregProbe();
+      vi.useRealTimers();
+    }
   });
 });
