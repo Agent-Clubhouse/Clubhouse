@@ -410,5 +410,7 @@ export async function fetchRemoteImage(
     return { mimeType, data };
   } finally {
     clearTimeout(timer);
+    // Ends a request whose answer was refused before it was read. One that is done isn't listening any more.
+    controller.abort();
   }
 }
