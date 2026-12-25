@@ -18,9 +18,18 @@ vi.mock('../plugin-manifest-registry', async (importOriginal) => ({
   ...await importOriginal<typeof import('../plugin-manifest-registry')>(),
   getManifest: vi.fn(() => ({ permissions: ['mcp.tools'] })),
 }));
+const dispatcherSettings = vi.hoisted(() => ({ enabled: true }));
 vi.mock('../dispatcher/dispatcher-settings', async (importOriginal) => ({
   ...await importOriginal<typeof import('../dispatcher/dispatcher-settings')>(),
-  isDispatcherEnabled: () => true,
+  isDispatcherEnabled: () => dispatcherSettings.enabled,
+}));
+const annexIdentityMock = vi.hoisted(() => ({
+  identity: null as { fingerprint: string } | null,
+  getIdentity: vi.fn(() => annexIdentityMock.identity),
+}));
+vi.mock('../annex-identity', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../annex-identity')>(),
+  getIdentity: () => annexIdentityMock.getIdentity(),
 }));
 
 import {
@@ -31,14 +40,16 @@ import { agentRegistry } from '../agent-registry';
 import { registerClubhouseMcpTools } from './tools/register-all';
 import { bindingManager } from './binding-manager';
 import {
-  AGENT_CALL_TOOLS, capToHolder, checkActionsCaller, checkDeleteAgentsTarget, checkGrantRequestCaller, checkHelperTransferCaller,
+  AGENT_CALL_TOOLS, callerGrants, capToHeld, capToHolder, checkActionsCaller, checkDeleteAgentsTarget, checkGrantRequestCaller, checkHelperTransferCaller,
   checkIncomingConfigurationRead, checkIncomingRemoteTool, checkLocalOnlyTool, checkPaneSurface, checkRemoteToolRoute,
-  checkSelfTarget, checkToolGrant, checkToolGrantWithEvidence, connectionToolOff, decideGrant,
-  dispatcherControlOff, groupMemberToolOff, isConfigurationReadTool, isListable, isRemoteDispatcherNewsTool,
-  outgoingRemoteToolRefusal, registerActionOwnerLookup, remoteDirectionPermits, toolGroupAllows, toolGroupRefusal,
-  wireToolEligible, type IncomingRemoteCall, type ToolGroup, type ToolGroups,
+  checkSelfTarget, checkToolGrant, checkToolGrantWithEvidence, checkWireToolGrant, connectionReadEvidence, connectionToolOff, connectionWakeOn, decideGrant,
+  dispatcherControlOff, groupMemberToolOff, groupOffersDispatcherActions, holdsGrant, isConfigurationReadTool, isGroupMember, isListable, isRemoteDispatcherNewsTool,
+  keepsFirstToolList, outgoingRemoteToolRefusal, prefersCallWireTool, registerActionOwnerLookup, remoteDirectionPermits, setDispatcherConnectionCheck, toolGroupAllows, toolGroupRefusal,
+  whereText, wireToolEligible, type IncomingRemoteCall, type ToolGroup, type ToolGroups,
 } from './grant-check';
+import * as agentGrantsStore from '../agent-grants-store';
 import { updateAgentGrantChanges } from '../agent-grants-store';
+import * as connectionGrantsStore from '../connection-grants-store';
 import { setConnectionTools } from '../connection-grants-store';
 import { resetAllSettingsStoresForTests } from '../settings-store';
 import { setMcpCaller, setMcpCallerQuick, _resetMcpCallGateForTesting } from './mcp-call-gate';
@@ -52,8 +63,10 @@ function leadAndAdmin(groupProjectId: string): GrantChange[] {
   return (['group_project.lead', 'group_project.admin'] as const).map((action) => ({ action, target: { kind: 'group_project', id: groupProjectId }, mode: 'allow' }));
 }
 import { toolGrantDeclarations, type ToolGrant, type ToolGrantDeclaration } from './tool-grants';
-import type { Grant, GrantCaller, GrantCallTarget, GrantSource } from '../../../shared/agent-grants';
-import { ORCHESTRATION_OFF_MESSAGE } from '../../../shared/orchestration-policy';
+import { GRANT_REFUSAL_MESSAGES, type Grant, type GrantCaller, type GrantCallTarget, type GrantSource } from '../../../shared/agent-grants';
+import { ORCHESTRATION_OFF_MESSAGE, CROSS_PROJECT_OFF_MESSAGE } from '../../../shared/orchestration-policy';
+import { ANTIGRAVITY_PROVIDER_ID } from '../../../shared/providers/antigravity';
+import * as orchestrators from '../../orchestrators';
 import { registerBuiltinProviders } from '../../orchestrators';
 
 /**
@@ -64,10 +77,15 @@ import { registerBuiltinProviders } from '../../orchestrators';
  */
 
 beforeEach(() => {
+  dispatcherSettings.enabled = true;
+  annexIdentityMock.identity = null;
+  annexIdentityMock.getIdentity.mockClear();
   userData.dir = fs.mkdtempSync(path.join(os.tmpdir(), 'grant-check-'));
   resetAllSettingsStoresForTests();
 });
 afterEach(() => {
+  dispatcherSettings.enabled = true;
+  annexIdentityMock.identity = null;
   resetAllSettingsStoresForTests();
   removeTestTempDirSync(userData.dir);
   userData.dir = '';
@@ -99,6 +117,506 @@ describe('tool group grants', () => {
     expect(toolGroupRefusal(['dispatcher', 'orchestration'])).toEqual({
       reason: 'group_off', message: 'Only the Dispatcher can use this tool.',
     });
+  });
+
+  it('detects keepsFirstToolList and prefersCallWireTool from capabilities or provider descriptor fallback', () => {
+    expect(keepsFirstToolList('unregistered')).toBe(false);
+    expect(prefersCallWireTool('unregistered')).toBe(false);
+
+    const spy = vi.spyOn(orchestrators, 'getProvider');
+    try {
+      agentRegistry.register('agy-agent', { projectPath: PROJECT, orchestrator: ANTIGRAVITY_PROVIDER_ID, runtime: 'chat' });
+      agentRegistry.register('claude-agent', { projectPath: PROJECT, orchestrator: 'claude-code', runtime: 'chat' });
+
+      // Descriptor fallback when provider capabilities do not specify prefersCallWireTool.
+      spy.mockReturnValue(undefined);
+      expect(prefersCallWireTool('agy-agent')).toBe(true);
+      expect(prefersCallWireTool('claude-agent')).toBe(false);
+      expect(toolGroupAllows('agy-agent', 'fixedToolList')).toBe(true);
+      expect(toolGroupAllows('claude-agent', 'fixedToolList')).toBe(false);
+
+      // Explicit capability false overrides descriptor true.
+      spy.mockReturnValue({ getCapabilities: () => ({ prefersCallWireTool: false, ignoresToolListChanged: false }) } as never);
+      expect(prefersCallWireTool('agy-agent')).toBe(false);
+      expect(toolGroupAllows('agy-agent', 'fixedToolList')).toBe(false);
+
+      // Explicit capability true overrides descriptor false and opens fixedToolList without ignoresToolListChanged.
+      spy.mockReturnValue({ getCapabilities: () => ({ prefersCallWireTool: true, ignoresToolListChanged: false }) } as never);
+      expect(prefersCallWireTool('claude-agent')).toBe(true);
+      expect(keepsFirstToolList('claude-agent')).toBe(false);
+      expect(toolGroupAllows('claude-agent', 'fixedToolList')).toBe(true);
+    } finally {
+      spy.mockRestore();
+      agentRegistry.untrack('agy-agent');
+      agentRegistry.untrack('claude-agent');
+    }
+  });
+
+  it('enforces all non-passive toolGroupGates across durable, quick, orchestrator, controller, chat, sleeping Dispatcher, and scribe roles', async () => {
+    _resetMcpCallGateForTesting();
+    _resetOrchestrationGateForTesting();
+    _resetDispatcherGateForTesting();
+    registerBuiltinProviders();
+    try {
+      setMcpCaller('durable', PROJECT, {});
+      setMcpCallerQuick('quick', PROJECT);
+      setMcpCaller('orch', PROJECT, {});
+      setOrchestrationEnabled('orch', true, { crossProject: false });
+      setMcpCaller('cross', PROJECT, {});
+      setOrchestrationEnabled('cross', true, { crossProject: true });
+      setMcpCaller('controller', PROJECT, {});
+      setDispatcherAgent('controller', true);
+      setMcpCaller('chat', PROJECT, {});
+      setDispatcherChatAgent('chat', true);
+      setOrchestrationEnabled('chat', true, { crossProject: true });
+      setMcpCaller('scribe', PROJECT, { parentAgentId: 'controller', scribe: true });
+      setOrchestrationEnabled('scribe', true, { crossProject: true });
+      // Also test a tracked Dispatcher marked scribe (defensive !scribe check on dispatcher/dispatcherChat/etc.).
+      setMcpCaller('scribe-ctrl', PROJECT, { parentAgentId: 'controller', scribe: true });
+      setDispatcherAgent('scribe-ctrl', true);
+      setMcpCaller('scribe-chat', PROJECT, { parentAgentId: 'controller', scribe: true });
+      setDispatcherChatAgent('scribe-chat', true);
+
+      // Default dispatcherConnected and handoffs fail closed before registration.
+      expect(toolGroupAllows('durable', 'dispatcherConnected')).toBe(false);
+      expect(toolGroupAllows('durable', 'handoffs')).toBe(false);
+
+      // agentPanel
+      expect(toolGroupAllows('durable', 'agentPanel')).toBe(true);
+      expect(toolGroupAllows('chat', 'agentPanel')).toBe(true);
+      expect(toolGroupAllows('controller', 'agentPanel')).toBe(false);
+      expect(toolGroupAllows('scribe', 'agentPanel')).toBe(false);
+
+      // agentDelivery
+      expect(toolGroupAllows('durable', 'agentDelivery')).toBe(true);
+      expect(toolGroupAllows('controller', 'agentDelivery')).toBe(true);
+      expect(toolGroupAllows('chat', 'agentDelivery')).toBe(false);
+      expect(toolGroupAllows('scribe', 'agentDelivery')).toBe(false);
+
+      // agentMoveHandoff
+      expect(toolGroupAllows('durable', 'agentMoveHandoff')).toBe(true);
+      expect(toolGroupAllows('controller', 'agentMoveHandoff')).toBe(true);
+      expect(toolGroupAllows('quick', 'agentMoveHandoff')).toBe(false);
+      expect(toolGroupAllows('chat', 'agentMoveHandoff')).toBe(false);
+      expect(toolGroupAllows('scribe', 'agentMoveHandoff')).toBe(false);
+
+      // orchestration & crossProject
+      expect(toolGroupAllows('durable', 'orchestration')).toBe(false);
+      expect(toolGroupAllows('orch', 'orchestration')).toBe(true);
+      expect(toolGroupAllows('controller', 'orchestration')).toBe(true);
+      expect(toolGroupAllows('chat', 'orchestration')).toBe(false);
+      expect(toolGroupAllows('scribe', 'orchestration')).toBe(false);
+
+      expect(toolGroupAllows('durable', 'crossProject')).toBe(false);
+      expect(toolGroupAllows('orch', 'crossProject')).toBe(false);
+      expect(toolGroupAllows('cross', 'crossProject')).toBe(true);
+      expect(toolGroupAllows('controller', 'crossProject')).toBe(true);
+      expect(toolGroupAllows('chat', 'crossProject')).toBe(false);
+      expect(toolGroupAllows('scribe', 'crossProject')).toBe(false);
+
+      // dispatcher & dispatcherChat
+      expect(toolGroupAllows('controller', 'dispatcher')).toBe(true);
+      expect(toolGroupAllows('durable', 'dispatcher')).toBe(false);
+      expect(toolGroupAllows('chat', 'dispatcher')).toBe(false);
+      expect(toolGroupAllows('scribe-ctrl', 'dispatcher')).toBe(false);
+
+      expect(toolGroupAllows('chat', 'dispatcherChat')).toBe(true);
+      expect(toolGroupAllows('controller', 'dispatcherChat')).toBe(false);
+      expect(toolGroupAllows('durable', 'dispatcherChat')).toBe(false);
+      expect(toolGroupAllows('scribe-chat', 'dispatcherChat')).toBe(false);
+
+      // agentConfiguration, annexPeerFetch, groupProjects
+      for (const grp of ['agentConfiguration', 'annexPeerFetch', 'groupProjects'] as const) {
+        expect(toolGroupAllows('durable', grp), `${grp}:durable`).toBe(true);
+        expect(toolGroupAllows('controller', grp), `${grp}:controller`).toBe(true);
+        expect(toolGroupAllows('chat', grp), `${grp}:chat`).toBe(false);
+        expect(toolGroupAllows('scribe', grp), `${grp}:scribe`).toBe(false);
+        expect(toolGroupAllows('scribe-ctrl', grp), `${grp}:scribe-ctrl`).toBe(false);
+      }
+
+      // actions
+      expect(toolGroupAllows('durable', 'actions')).toBe(true);
+      expect(toolGroupAllows('controller', 'actions')).toBe(true);
+      expect(toolGroupAllows('quick', 'actions')).toBe(false);
+      expect(toolGroupAllows('chat', 'actions')).toBe(false);
+      expect(toolGroupAllows('scribe', 'actions')).toBe(false);
+      expect(toolGroupAllows('scribe-ctrl', 'actions')).toBe(false);
+
+      // scribe group
+      expect(toolGroupAllows('scribe', 'scribe')).toBe(true);
+      expect(toolGroupAllows('durable', 'scribe')).toBe(false);
+
+      // handoffs (non-passive)
+      expect(toolGroupAllows('durable', 'handoffs')).toBe(false);
+      expect(toolGroupAllows('controller', 'handoffs')).toBe(true);
+      setHandoffParticipantCheck((id) => id === 'durable' || id === 'scribe');
+      expect(toolGroupAllows('durable', 'handoffs')).toBe(true);
+      expect(toolGroupAllows('scribe', 'handoffs')).toBe(false);
+      setHandoffParticipantCheck(() => false);
+
+      // connections & connectionReads
+      expect(toolGroupAllows('durable', 'connections')).toBe(true);
+      expect(toolGroupAllows('durable', 'connectionReads')).toBe(true);
+      expect(toolGroupAllows('controller', 'connections')).toBe(true);
+      expect(toolGroupAllows('controller', 'connectionReads')).toBe(true);
+      expect(toolGroupAllows('chat', 'connections')).toBe(false);
+      expect(toolGroupAllows('chat', 'connectionReads')).toBe(false);
+      expect(toolGroupAllows('scribe', 'connections')).toBe(false);
+      expect(toolGroupAllows('scribe', 'connectionReads')).toBe(false);
+      await updateAgentGrantChanges('durable', () => ({ changes: [{ action: 'connection.manage', target: { kind: 'self' }, mode: 'off' }] }));
+      expect(toolGroupAllows('durable', 'connections')).toBe(false);
+      expect(toolGroupAllows('durable', 'connectionReads')).toBe(false);
+      await updateAgentGrantChanges('durable', () => ({ changes: [
+        { action: 'connection.manage', target: { kind: 'self' }, mode: 'off' },
+        { action: 'connection.read', target: { kind: 'self' }, mode: 'allow' },
+      ] }));
+      expect(toolGroupAllows('durable', 'connections')).toBe(false);
+      expect(toolGroupAllows('durable', 'connectionReads')).toBe(true);
+      await updateAgentGrantChanges('chat', () => ({ changes: [{ action: 'connection.read', target: { kind: 'any' }, mode: 'allow' }] }));
+      expect(toolGroupAllows('chat', 'connectionReads')).toBe(true);
+      expect(toolGroupAllows('chat', 'connections')).toBe(false);
+      await updateAgentGrantChanges('chat', () => ({ changes: [{ action: 'connection.manage', target: { kind: 'any' }, mode: 'allow' }] }));
+      expect(toolGroupAllows('chat', 'connections')).toBe(true);
+
+      // dispatcherConnected + setDispatcherConnectionCheck(fn / null) + keepsFirstToolList
+      setDispatcherConnectionCheck((id) => id === 'durable' || id === 'controller' || id === 'scribe');
+      expect(toolGroupAllows('durable', 'dispatcherConnected')).toBe(true);
+      expect(toolGroupAllows('controller', 'dispatcherConnected')).toBe(false);
+      expect(toolGroupAllows('scribe', 'dispatcherConnected')).toBe(false);
+      setDispatcherConnectionCheck(null);
+      expect(toolGroupAllows('durable', 'dispatcherConnected')).toBe(false);
+      agentRegistry.register('fixed-list-agent', { projectPath: PROJECT, orchestrator: 'codex-cli', runtime: 'chat' });
+      expect(toolGroupAllows('fixed-list-agent', 'dispatcherConnected')).toBe(true);
+      agentRegistry.untrack('fixed-list-agent');
+
+      // Tracked Dispatcher while turned OFF: blocked from controller/chat/orchestration/config/actions/connections/groupProjects
+      dispatcherSettings.enabled = false;
+      setOrchestrationEnabled('controller', true, { crossProject: true });
+      for (const grp of ['orchestration', 'crossProject', 'dispatcher', 'agentConfiguration', 'annexPeerFetch', 'actions', 'groupProjects', 'connections', 'connectionReads'] as const) {
+        expect(toolGroupAllows('controller', grp), `off:${grp}`).toBe(false);
+      }
+      expect(toolGroupAllows('chat', 'dispatcherChat')).toBe(false);
+      expect(toolGroupAllows('chat', 'connections')).toBe(false);
+      expect(toolGroupAllows('chat', 'connectionReads')).toBe(false);
+    } finally {
+      dispatcherSettings.enabled = true;
+      setDispatcherConnectionCheck(null);
+      setHandoffParticipantCheck(() => false);
+      _resetMcpCallGateForTesting();
+      _resetOrchestrationGateForTesting();
+      _resetDispatcherGateForTesting();
+    }
+  });
+
+  it('classifies which tool groups offer Dispatcher abilities via groupOffersDispatcherActions', () => {
+    expect(groupOffersDispatcherActions(undefined)).toBe(true);
+    const offered: ToolGroup[] = [
+      'agentConfiguration', 'dispatcher', 'dispatcherChat', 'orchestration', 'crossProject',
+      'actions', 'groupProjects', 'connectionReads', 'handoffs', 'annexPeerFetch', 'agentDelivery', 'agentMoveHandoff',
+    ];
+    const excluded: ToolGroup[] = ['agentPanel', 'connections', 'dispatcherConnected', 'scribe', 'fixedToolList'];
+    for (const g of offered) expect(groupOffersDispatcherActions(g), g).toBe(true);
+    for (const g of excluded) expect(groupOffersDispatcherActions(g), g).toBe(false);
+    expect(groupOffersDispatcherActions(['agentPanel', 'dispatcher'])).toBe(true);
+    expect(groupOffersDispatcherActions(['agentPanel', 'scribe'])).toBe(false);
+  });
+
+  it('checks remote and local connectionWakeOn, wire.wakeOn overrides, and non-agent wake wires', async () => {
+    const localFp = Array(16).fill('aa').join(':');
+    const remoteFp = Array(16).fill('dd').join(':');
+    annexIdentityMock.identity = { fingerprint: localFp };
+
+    // Local bare target does not read annex identity.
+    expect(connectionWakeOn('plain', { targetKind: 'agent', targetId: 'peer' })).toBe(false);
+    expect(annexIdentityMock.getIdentity).not.toHaveBeenCalled();
+
+    // Address pointing at this computer's own fingerprint routes locally (ignores binding.disabledTools).
+    await setConnectionTools({ agentId: 'plain' }, { agentId: `peer@${localFp}` }, [], ['wake_agent']);
+    expect(connectionWakeOn('plain', { targetKind: 'agent', targetId: `peer@${localFp}`, disabledTools: ['wake_agent'] })).toBe(true);
+    await setConnectionTools({ agentId: 'plain' }, { agentId: 'peer' }, [], ['wake_agent']);
+
+    // Remote address falls back to binding.disabledTools when no direction authority exists.
+    expect(connectionWakeOn('plain', { targetKind: 'agent', targetId: `peer@${remoteFp}`, disabledTools: ['wake_agent'] })).toBe(false);
+    expect(connectionWakeOn('plain', { targetKind: 'agent', targetId: `peer@${remoteFp}`, disabledTools: [] })).toBe(true);
+
+    // Saved remote direction authority overrides binding.disabledTools in both directions.
+    const authSpy = vi.spyOn(connectionGrantsStore, 'connectionAuthority');
+    try {
+      authSpy.mockReturnValue({ disabledTools: ['wake_agent'] } as never);
+      expect(connectionWakeOn('plain', { targetKind: 'agent', targetId: `peer@${remoteFp}`, disabledTools: [] })).toBe(false);
+      authSpy.mockReturnValue({ disabledTools: [] } as never);
+      expect(connectionWakeOn('plain', { targetKind: 'agent', targetId: `peer@${remoteFp}`, disabledTools: ['wake_agent'] })).toBe(true);
+    } finally {
+      authSpy.mockRestore();
+    }
+
+    // Non-agent wire (group-project) with wake_agent does not trigger agent-wire Wake refusal.
+    expect(checkWireToolGrant('plain', { binding: { targetKind: 'group-project', targetId: 'gp1' }, toolSuffix: 'wake_agent' })).toBeUndefined();
+
+    // Explicit wire.wakeOn overrides saved switch state.
+    expect(checkWireToolGrant('plain', { binding: { targetKind: 'agent', targetId: 'other-peer' }, toolSuffix: 'wake_agent', wakeOn: true })).toBeUndefined();
+    expect(checkWireToolGrant('plain', { binding: { targetKind: 'agent', targetId: 'peer' }, toolSuffix: 'wake_agent', wakeOn: false })).toMatchObject({ ok: false, reason: 'tool_denied', action: 'agent.wake' });
+  });
+
+  it('covers boundTarget, resolveTargets/resolveTarget, isGroupMember, whereText, refusalMessage, and conditional declarations', async () => {
+    setupCallers();
+    bindingManager._resetForTesting();
+    try {
+      // boundTarget: self relation, sleeping Dispatcher coordinator, wakeOn exclusion for Dispatcher, wire.wakeOn for peer, and missing wire.
+      await updateAgentGrantChanges('plain', () => ({ changes: [
+        { action: 'agent.read', target: { kind: 'connected' }, mode: 'off' },
+        { action: 'agent.wake', target: { kind: 'connected', onlyDispatcher: true }, mode: 'off' },
+        { action: 'agent.wake', target: { kind: 'connected', wakeOn: true }, mode: 'allow' },
+      ] }));
+      expect(checkToolGrant('plain', { actions: ['agent.read'], target: 'bound' }, {}, { binding: { targetKind: 'agent', targetId: 'plain' } })).toEqual({ ok: true });
+      expect(checkToolGrant('plain', { actions: ['agent.read'], target: 'bound' }, {})).toEqual({ ok: true });
+      setDispatcherIdLookup((id) => id === 'sleeping-coord');
+      const sleepingReset = checkToolGrant('plain', { actions: ['agent.reset'], target: 'bound' }, {}, { binding: { targetKind: 'agent', targetId: 'sleeping-coord' } });
+      expect(sleepingReset).toMatchObject({ ok: false, reason: 'no_grant' });
+      if (sleepingReset.ok === false) expect(sleepingReset.message).toContain('agent.reset on the Dispatcher');
+      // wire.wakeOn: true must NOT grant Dispatcher wake when Dispatcher-specific wake is Off, but DOES open peer wake.
+      expect(checkToolGrant('plain', { actions: ['agent.wake'], target: 'bound' }, {}, { binding: { targetKind: 'agent', targetId: 'dispatcher' }, wakeOn: true }).ok).toBe(false);
+      expect(checkToolGrant('plain', { actions: ['agent.wake'], target: 'bound' }, {}, { binding: { targetKind: 'agent', targetId: 'peer' }, wakeOn: true })).toEqual({ ok: true });
+      setDispatcherIdLookup(null);
+
+      // isGroupMember checks targetKind, targetId, and agentId independently.
+      bindingManager.bind('alice', { targetKind: 'agent', targetId: 'gp1', label: 'WrongKind' });
+      bindingManager.bind('alice', { targetKind: 'group-project', targetId: 'gp2', label: 'WrongGroup' });
+      bindingManager.bind('bob', { targetKind: 'group-project', targetId: 'gp1', label: 'WrongAgent' });
+      expect(isGroupMember('gp1', 'alice')).toBe(false);
+      bindingManager.unbind('alice', 'gp1');
+      bindingManager.bind('alice', { targetKind: 'group-project', targetId: 'gp1', label: 'Right' });
+      expect(isGroupMember('gp1', 'alice')).toBe(true);
+
+      // group_members without argTargets: 'all', non-string, valid member, and non-member refusal text.
+      const grpSleep: ToolGrantDeclaration = { actions: ['agent.sleep'], target: 'group_members' };
+      const grpWire = { binding: { targetKind: 'group-project' as const, targetId: 'gp1' } };
+      await updateAgentGrantChanges('plain', () => ({ changes: [{ action: 'agent.sleep', target: { kind: 'group_members' }, mode: 'allow' }] }));
+      expect(checkToolGrant('plain', grpSleep, { target_agent_id: 'all' }, grpWire)).toEqual({ ok: true });
+      expect(checkToolGrant('plain', grpSleep, { target_agent_id: 42 }, grpWire)).toEqual({ ok: true });
+      expect(checkToolGrant('plain', grpSleep, { target_agent_id: 'alice' }, grpWire)).toEqual({ ok: true });
+      const outsider = checkToolGrant('plain', grpSleep, { target_agent_id: 'outsider' }, grpWire);
+      expect(outsider).toMatchObject({ ok: false, reason: 'no_grant' });
+      if (outsider.ok === false) expect(outsider.message).toContain('an agent that is not a member of this group project');
+
+      // group_members with argTargets: every (not some) must be valid agent with agentId and group_member relation, even with broad agent.sleep@any.
+      await updateAgentGrantChanges('plain', () => ({ changes: [{ action: 'agent.sleep', target: { kind: 'any' }, mode: 'allow' }] }));
+      const mixedTargets = new Map([[grpSleep, [
+        { kind: 'agent' as const, agentId: 'alice@r', relations: ['group_member' as const] },
+        { kind: 'agent' as const, relations: ['group_member' as const] },
+      ]]]);
+      const mixedRes = checkToolGrant('plain', grpSleep, { target_agent_id: 'alice@r' }, grpWire, mixedTargets);
+      expect(mixedRes).toMatchObject({ ok: false, reason: 'no_grant', message: 'The selected group member is unavailable or is not a current member.' });
+      const wrongKindTargets = new Map([[grpSleep, [{ kind: 'project' as const, agentId: 'alice@r', relations: ['group_member' as const] } as unknown as GrantCallTarget]]]);
+      expect(checkToolGrant('plain', grpSleep, { target_agent_id: 'alice@r' }, grpWire, wrongKindTargets).ok).toBe(false);
+      await updateAgentGrantChanges('plain', () => undefined);
+
+      // project_arg and group_project_arg resolution from argTargets + requiresGroupMembership guard.
+      const projRead: ToolGrantDeclaration = { actions: ['project.read'], target: 'project_arg' };
+      expect(checkToolGrant('plain', projRead, {}, undefined, new Map([[projRead, [{ kind: 'project', projectPath: '/other' }]]])).ok).toBe(false);
+      const gpAdmin: ToolGrantDeclaration = { actions: ['group_project.admin'], target: 'group_project_arg', requiresGroupMembership: true };
+      await updateAgentGrantChanges('plain', () => ({ changes: [{ action: 'group_project.admin', target: { kind: 'any' }, mode: 'allow' }] }));
+      const nonMemberGp = checkToolGrant('plain', gpAdmin, {}, undefined, new Map([[gpAdmin, [{ kind: 'group_project', groupProjectId: 'gp1', groupRole: null }]]]));
+      expect(nonMemberGp).toMatchObject({ ok: false, reason: 'no_grant', action: 'group_project.admin', targetKind: 'group_project' });
+      expect(checkToolGrant('plain', gpAdmin, {}, undefined, new Map([[gpAdmin, [{ kind: 'group_project', groupProjectId: 'gp1', groupRole: 'member' }]]]))).toEqual({ ok: true });
+
+      // created_by_me relation stays distinct from self.
+      await updateAgentGrantChanges('plain', () => ({ changes: [{ action: 'connection.bootstrap', target: { kind: 'self' }, mode: 'allow' }] }));
+      const createdRes = checkToolGrant('plain', { actions: ['connection.bootstrap'], target: 'created_by_me' }, {});
+      expect(createdRes).toMatchObject({ ok: false, reason: 'no_grant' });
+      if (createdRes.ok === false) expect(createdRes.message).toContain('the agent created by this call');
+
+      // action_arg without actionOwnerLookup returns ok; action_arg groupAdmin requires BOTH membership and group_project.admin; action_group_project without groupProjectId returns ok, non-member refuses.
+      registerActionOwnerLookup(null);
+      expect(checkToolGrant('plain', { actions: ['action.run'], target: 'action_arg' }, { id: 'a1' })).toEqual({ ok: true });
+      registerActionOwnerLookup((args) => (args.id === 'ga1' ? { actionId: 'ga1', groupProjectId: 'gp1' } : { actionId: 'plain-a1', ownerAgentId: 'plain' }));
+      expect(checkToolGrant('plain', { actions: ['group_project.admin'], target: 'action_group_project' }, { id: 'plain-a1' })).toEqual({ ok: true });
+      // Plain is NOT a member of gp1, even with group_project.admin@gp1=allow.
+      await updateAgentGrantChanges('plain', () => ({ changes: [{ action: 'group_project.admin', target: { kind: 'group_project', id: 'gp1' }, mode: 'allow' }] }));
+      expect(checkToolGrant('plain', { actions: ['action.write'], target: 'action_arg' }, { id: 'ga1' }).ok).toBe(false);
+      expect(checkToolGrant('plain', { actions: ['group_project.admin'], target: 'action_group_project' }, { id: 'ga1' })).toMatchObject({ ok: false, reason: 'no_grant' });
+      // Bind plain as member of gp1: without group_project.admin, action_arg refuses; with it, allows.
+      bindingManager.bind('plain', { targetKind: 'group-project', targetId: 'gp1', label: 'GP' });
+      await updateAgentGrantChanges('plain', () => undefined);
+      expect(checkToolGrant('plain', { actions: ['action.write'], target: 'action_arg' }, { id: 'ga1' }).ok).toBe(false);
+      await updateAgentGrantChanges('plain', () => ({ changes: [{ action: 'group_project.admin', target: { kind: 'group_project', id: 'gp1' }, mode: 'allow' }] }));
+      expect(checkToolGrant('plain', { actions: ['action.write'], target: 'action_arg' }, { id: 'ga1' })).toEqual({ ok: true });
+      registerActionOwnerLookup(null);
+
+      // whereText & refusalMessage branches (raise_self, remoteDispatcher hint, agent.create on project hint).
+      expect(whereText({ kind: 'agent', remoteDispatcher: true })).toBe("another machine's Dispatcher");
+      expect(whereText({ kind: 'agent', isDispatcher: true, relations: [] })).toBe('that agent');
+      expect(whereText({ kind: 'agent', relations: ['created_by_me'] })).toBe('the agent created by this call');
+      expect(whereText({ kind: 'browser', relations: ['connected'] })).toBe('a canvas browser you are connected to');
+      expect(whereText({ kind: 'agent', relations: ['group_member'] })).toBe('members of this group project');
+      expect(whereText({ kind: 'agent', notGroupMember: true })).toBe('an agent that is not a member of this group project');
+      expect(whereText({ kind: 'action', relations: ['self'] })).toBe('your own Action');
+      expect(whereText({ kind: 'agent', relations: ['self'] })).toBe('yourself');
+
+      const raiseSelf = checkToolGrant('dispatcher', { actions: ['agent.grant'], target: 'self' }, {});
+      expect(raiseSelf).toMatchObject({ ok: false, reason: 'raise_self', message: GRANT_REFUSAL_MESSAGES.raise_self });
+      const remoteRefused = checkToolGrant('plain', { actions: ['agent.message'], target: 'remote_dispatcher' }, {});
+      expect(remoteRefused).toMatchObject({ ok: false, reason: 'no_grant' });
+      if (remoteRefused.ok === false) expect(remoteRefused.message).toContain('request_grant: action="agent.message", target="remote_dispatcher"');
+      const createProjRefused = checkToolGrant('plain', { actions: ['agent.create'], target: 'all_projects' }, {});
+      expect(createProjRefused).toMatchObject({ ok: false, reason: 'no_grant' });
+      if (createProjRefused.ok === false) {
+        expect(createProjRefused.message).toContain(CROSS_PROJECT_OFF_MESSAGE);
+        expect(createProjRefused.message).not.toContain('message_parent');
+      }
+      const createAgentRefused = checkToolGrant('plain', { actions: ['agent.create'], target: 'all_agents' }, {});
+      if (createAgentRefused.ok === false) expect(createAgentRefused.message).not.toContain(CROSS_PROJECT_OFF_MESSAGE);
+      const addProjRefused = checkToolGrant('plain', { actions: ['project.add'], target: 'all_projects' }, {});
+      if (addProjRefused.ok === false) expect(addProjRefused.message).not.toContain(CROSS_PROJECT_OFF_MESSAGE);
+
+      // remoteDispatcher ask includes requestTarget: 'remote_dispatcher'.
+      expect(checkToolGrant('dispatcher', { actions: ['handoff.offer'], target: 'remote_dispatcher' }, {})).toMatchObject({
+        ok: false, reason: 'ask_first', asks: [{ action: 'handoff.offer', where: "another machine's Dispatcher", requestTarget: 'remote_dispatcher' }],
+      });
+
+      // ifArgs, ifTrue, and malformed hasAnyAgentSource inputs.
+      const condDecl: ToolGrantDeclaration = { actions: ['settings.app.write'], target: 'app', ifArgs: ['a', 'b'], ifTrue: ['now', 'force'] };
+      expect(checkToolGrant('plain', condDecl, { a: 'x', now: true }).ok).toBe(false);
+      expect(checkToolGrant('plain', condDecl, { a: null, now: true })).toEqual({ ok: true });
+      expect(checkToolGrant('plain', condDecl, { now: true })).toEqual({ ok: true });
+      expect(checkToolGrant('plain', condDecl, { a: 'x', now: false })).toEqual({ ok: true });
+      expect(checkToolGrant('plain', condDecl, { a: 'x', now: 'true' })).toEqual({ ok: true });
+      const anyWatch: ToolGrantDeclaration = { actions: ['agent.watch'], target: 'app', ifAnyAgentSource: true };
+      for (const badArgs of [{ source: 'any' }, { source: null }, { trigger: null }, { trigger: 'x' }, { trigger: { source: 'any' } }, { trigger: { source: { kind: 'agent' } } }]) {
+        expect(checkToolGrant('plain', anyWatch, badArgs), JSON.stringify(badArgs)).toEqual({ ok: true });
+      }
+    } finally {
+      registerActionOwnerLookup(null);
+      setDispatcherIdLookup(null);
+      bindingManager._resetForTesting();
+    }
+  });
+
+  it('covers project.link listing/call-time checks, handoff_peer listing asks/allows, callerGrants, holdsGrant, decideGrant, and capToHeld', async () => {
+    setupCallers();
+    bindingManager._resetForTesting();
+    try {
+      // project.link listing and call-time validation.
+      const linkDecl: ToolGrantDeclaration = { actions: ['project.link'], target: 'project_arg' };
+      expect(checkToolGrant('plain', linkDecl, {}, undefined, undefined, true)).toMatchObject({ ok: false, reason: 'no_grant', action: 'project.link', targetKind: 'project' });
+      await updateAgentGrantChanges('plain', () => ({ changes: [{ action: 'project.link', target: { kind: 'any' }, mode: 'ask' }] }));
+      expect(checkToolGrant('plain', linkDecl, {}, undefined, undefined, true)).toMatchObject({ ok: false, reason: 'ask_first', asks: [{ action: 'project.link', where: 'projects' }] });
+      await updateAgentGrantChanges('plain', () => ({ changes: [
+        { action: 'project.link', target: { kind: 'project', project: 'own' }, mode: 'ask' },
+        { action: 'project.link', target: { kind: 'any' }, mode: 'allow' },
+      ] }));
+      // Listing succeeds (even if argTargets has an entry without projectLinkId, because continue skips call-time check).
+      const badLinkTargets = new Map([[linkDecl, [{ kind: 'project' as const, projectPath: '/p' }]]]);
+      expect(checkToolGrant('plain', linkDecl, {}, undefined, badLinkTargets, true)).toEqual({ ok: true });
+      // Call-time fails closed if ANY target lacks projectLinkId, succeeds when all have projectLinkId.
+      const mixedLinkTargets = new Map([[linkDecl, [{ kind: 'project' as const, projectLinkId: 'l1' }, { kind: 'project' as const, projectPath: '/p' }]]]);
+      expect(checkToolGrant('plain', linkDecl, {}, undefined, mixedLinkTargets, false)).toMatchObject({ ok: false, reason: 'no_grant', action: 'project.link', targetKind: 'project' });
+      const validLinkTargets = new Map([[linkDecl, [{ kind: 'project' as const, projectLinkId: 'l1' }]]]);
+      expect(checkToolGrant('plain', linkDecl, {}, undefined, validLinkTargets, false)).toEqual({ ok: true });
+
+      // handoff_peer listing: ask returns ask_first with asks, allow + ask returns ok: true.
+      const offerDecl: ToolGrantDeclaration = { actions: ['handoff.offer'], target: 'handoff_peer' };
+      expect(checkToolGrant('dispatcher', offerDecl, {}, undefined, undefined, true)).toMatchObject({
+        ok: false, reason: 'ask_first', asks: [{ action: 'handoff.offer', where: 'a handoff participant' }],
+      });
+      await updateAgentGrantChanges('dispatcher', () => ({ changes: [{ action: 'handoff.offer', target: { kind: 'connected' }, mode: 'allow' }] }));
+      expect(checkToolGrant('dispatcher', offerDecl, {}, undefined, undefined, true)).toEqual({ ok: true });
+
+      // callerGrants: dispatcherConnected binding rules, tracked-off dispatcher, crossProject, authenticatedDispatcherRead, scribe immunity.
+      setMcpCaller('scribe', PROJECT, { parentAgentId: 'dispatcher', scribe: true });
+      setDispatcherChatAgent('disp-chat', true);
+      bindingManager.bind('scribe', { targetKind: 'agent', targetId: 'dispatcher', label: 'D' });
+      expect(callerGrants('scribe').some((g) => g.target.kind === 'remote_dispatcher')).toBe(false);
+      bindingManager.bind('plain', { targetKind: 'group-project', targetId: 'dispatcher', label: 'WrongKind' });
+      bindingManager.bind('plain', { targetKind: 'agent', targetId: 'peer', label: 'NotDisp' });
+      bindingManager.bind('plain', { targetKind: 'agent', targetId: 'disp-chat', label: 'ChatNotCtrl' });
+      expect(callerGrants('plain').some((g) => g.target.kind === 'remote_dispatcher')).toBe(false);
+      bindingManager.unbind('plain', 'dispatcher');
+      bindingManager.bind('plain', { targetKind: 'agent', targetId: 'dispatcher', label: 'Ctrl' });
+      expect(callerGrants('plain').some((g) => g.target.kind === 'remote_dispatcher')).toBe(true);
+      // Tracked sleeping Dispatcher never inherits orchestration/crossProject grants.
+      dispatcherSettings.enabled = false;
+      setOrchestrationEnabled('dispatcher', true, { crossProject: true });
+      expect(callerGrants('dispatcher').some((g) => g.action === 'agent.create')).toBe(false);
+      expect(callerGrants('dispatcher').some((g) => g.action === 'project.read' && g.target.kind === 'project' && g.target.project === 'any')).toBe(false);
+      dispatcherSettings.enabled = true;
+      // Orchestrator with crossProject:false does not get project.read@any.
+      setOrchestrationEnabled('orchestrator', true, { crossProject: false });
+      expect(callerGrants('orchestrator').some((g) => g.action === 'project.read' && g.target.kind === 'project' && g.target.project === 'any')).toBe(false);
+      // Tracked dispatcher marked as scribe still treated as tracked (not scribe).
+      setMcpCaller('dispatcher', PROJECT, { scribe: true });
+      expect(callerGrants('dispatcher').some((g) => g.action === 'agent.create')).toBe(true);
+      setMcpCaller('dispatcher', PROJECT, {});
+      // authenticatedDispatcherRead in callerGrants and decideGrant + holdsGrant.
+      expect(callerGrants('plain', true).some((g) => g.action === 'agent.read' && g.target.kind === 'any' && g.mode === 'allow')).toBe(true);
+      expect(callerGrants('plain', 'agent.observe').some((g) => g.action === 'agent.observe' && g.target.kind === 'any' && g.mode === 'allow')).toBe(true);
+      expect(callerGrants('plain', false).some((g) => g.action === 'agent.read' && g.target.kind === 'any')).toBe(false);
+      expect(callerGrants('plain', false).every((g) => typeof g.action === 'string')).toBe(true);
+      expect(callerGrants('scribe', true).some((g) => g.action === 'agent.read' && g.target.kind === 'any')).toBe(false);
+
+      expect(holdsGrant('plain', 'agent.read', { kind: 'agent', relations: ['connected'] })).toBe(true);
+      expect(holdsGrant('plain', 'settings.app.write', { kind: 'app' })).toBe(false);
+      expect(holdsGrant('dispatcher', 'settings.app.write', { kind: 'app' })).toBe(false);
+      expect(decideGrant('plain', 'agent.read', { kind: 'agent', relations: [] }).outcome).toBe('refuse');
+      expect(decideGrant('plain', 'agent.read', { kind: 'agent', relations: [] }, true).outcome).toBe('allow');
+      expect(decideGrant('plain', 'agent.observe', { kind: 'agent', relations: [] }, true).outcome).toBe('allow');
+      expect(decideGrant('plain', 'agent.message', { kind: 'agent', relations: [] }, true).outcome).toBe('refuse');
+      expect(decideGrant('plain', 'connection.read', { kind: 'agent', agentId: 'plain', relations: ['self'] }).outcome).toBe('ask');
+
+      // callerOf launchAccess (derived via fiveLevelOf) + connectionReadEvidence verified display value vs unavailable fallback to cached store.
+      agentRegistry.register('plain', { projectPath: PROJECT, orchestrator: 'claude-code', runtime: 'chat', launchAccess: { freeAgentMode: true } });
+      expect(connectionReadEvidence('plain').caller.access).toBe('auto');
+      await updateAgentGrantChanges('plain', () => ({ changes: [{ action: 'models.read', target: { kind: 'app' }, mode: 'off' }] }));
+      const displaySpy = vi.spyOn(agentGrantsStore, 'readAgentGrantChangesForDisplay');
+      try {
+        displaySpy.mockReturnValue({ state: 'ok', value: { changes: [{ action: 'settings.app.write', target: { kind: 'app' }, mode: 'ask' }] }, inputs: [] });
+        const fromDisplay = connectionReadEvidence('plain');
+        expect(fromDisplay.verified).toBe(true);
+        expect(fromDisplay.saved?.changes).toEqual([expect.objectContaining({ action: 'settings.app.write', mode: 'ask' })]);
+
+        displaySpy.mockReturnValue({ state: 'unavailable', reason: 'unreadable', inputs: [] });
+        const fromFallback = connectionReadEvidence('plain');
+        expect(fromFallback.verified).toBe(false);
+        expect(fromFallback.saved?.changes).toEqual([expect.objectContaining({ action: 'models.read', mode: 'off' })]);
+      } finally {
+        displaySpy.mockRestore();
+      }
+
+      // capToHeld: grant.self.write never propagates allow, higher-rank-first reduction, elsewhere literal project, and no upward raise of ask manage by allow view.
+      const noView = () => ({ caller: { kind: 'agent' as const, agentId: 'h' }, grants: [], saved: undefined, verified: true });
+      expect(capToHeld(
+        [{ action: 'grant.self.write', target: { kind: 'self' }, mode: 'allow' }],
+        noView,
+        [{ action: 'grant.self.write', target: { kind: 'self' }, mode: 'allow' }],
+      )).toEqual([{ action: 'grant.self.write', target: { kind: 'self' }, mode: 'ask' }]);
+      expect(capToHeld(
+        [],
+        noView,
+        [{ action: 'grant.self.write', target: { kind: 'self' }, mode: 'allow' }],
+      )).toEqual([{ action: 'grant.self.write', target: { kind: 'self' }, mode: 'off' }]);
+      expect(capToHeld(
+        [
+          { action: 'agent.read', target: { kind: 'any' }, mode: 'allow' },
+          { action: 'agent.read', target: { kind: 'connected' }, mode: 'ask' },
+        ],
+        noView,
+        [{ action: 'agent.read', target: { kind: 'connected' }, mode: 'allow' }],
+      )).toEqual([{ action: 'agent.read', target: { kind: 'connected' }, mode: 'allow' }]);
+      // Literal project path is NOT remapped to 'any' under elsewhere: true.
+      const literalProj = { action: 'project.read' as const, target: { kind: 'project' as const, project: { path: '/p' } }, mode: 'allow' as const };
+      expect(capToHeld([literalProj], noView, [literalProj], { elsewhere: true })).toEqual([literalProj]);
+      // Manage=ask stays ask even when view=allow (never raised upward).
+      const manageAsk = { action: 'connection.manage' as const, target: { kind: 'any' as const }, mode: 'ask' as const };
+      expect(capToHeld(
+        [{ action: 'connection.manage', target: { kind: 'any' }, mode: 'allow' }],
+        () => ({ caller: { kind: 'agent', agentId: 'h' }, grants: [{ action: 'connection.manage', target: { kind: 'any' }, mode: 'allow' }], saved: undefined, verified: true }),
+        [manageAsk],
+      )).toEqual([manageAsk]);
+    } finally {
+      dispatcherSettings.enabled = true;
+      agentRegistry.untrack('plain');
+      bindingManager._resetForTesting();
+    }
   });
 
   it('refuses a closed group before Wake, disabledTools, arguments, or action grants', async () => {
@@ -187,6 +705,7 @@ describe('passive Dispatcher tool groups', () => {
 
   it('admits handoffs with either grant or retained participation', () => {
     expect(allows('handoffs')).toBe(false);
+    expect(allows('handoffs', [{ action: 'agent.read', target: { kind: 'any' }, mode: 'allow' }])).toBe(false);
     for (const action of ['handoff.offer', 'handoff.accept'] as const) {
       expect(allows('handoffs', [{ action, target: { kind: 'any' }, mode: 'allow' }])).toBe(true);
     }
@@ -554,10 +1073,12 @@ describe('grant check parity (#2968)', () => {
 });
 
 describe('everyday flows keep working (#2968)', () => {
+  let cachedTools: RegisteredToolGrant[] | undefined;
   beforeEach(() => {
     setupCallers();
+    cachedTools ??= registerAll();
   });
-  const byName = (kind: string, name: string) => registerAll().find((t) => t.kind === kind && t.name === name)!;
+  const byName = (kind: string, name: string) => cachedTools!.find((t) => t.kind === kind && t.name === name)!;
   const ok = (caller: string, kind: string, name: string, args: Record<string, unknown> = {}, targetId?: string, wireKind: 'agent' | 'browser' | 'group-project' = 'agent', groupMetadata?: Record<string, unknown>) => {
     const tool = byName(kind, name);
     const wire = targetId ? { binding: { targetKind: wireKind, targetId }, groupMetadata } : undefined;
@@ -915,46 +1436,54 @@ describe('connection viewing preserves the literal pre-split decisions (#5861)',
   };
   const outcome = (result: ReturnType<typeof connectionReadDecision>): Outcome => result.decision.outcome;
 
-  it.each(cases)('$person.kind / $query.label / $layer / $target.kind / $mode (old=$old)', ({ person, query, layer, target, ti, mode, old }) => {
-    const saved: AgentGrantChanges = { changes: [], [layer]: [{ action: 'connection.manage', target, mode }] };
-    {
+  it('preserves pre-split connection.manage override decisions across callers, queries, layers, targets, and modes', () => {
+    for (const { person, query, layer, target, ti, mode, old } of cases) {
+      const saved: AgentGrantChanges = { changes: [], [layer]: [{ action: 'connection.manage', target, mode }] };
       const grants = applyGrantChanges(defaultGrants(person.facts), saved, person.facts);
       const result = connectionReadDecision({ caller, grants, saved, verified: true, ...person.facts }, query.target, query.args);
       const expected = person.kind === 'dispatcher' && query.key === 'own' && ti >= 2 ? 'allow' : old;
-      expect(outcome(result)).toBe(expected);
+      expect(outcome(result), `${person.kind} / ${query.label} / ${layer} / ${target.kind} / ${mode} (old=${old})`).toBe(expected);
     }
   });
 
-  it.each(callers.flatMap((person) => queries.map((query) => ({ person, query }))))('$person.kind default / $query.label', ({ person, query }) => {
-    {
-      const grants = defaultGrants(person.facts);
-      const result = connectionReadDecision({ caller, grants, saved: undefined, verified: true, ...person.facts }, query.target, query.args);
-      expect(outcome(result)).toBe(person.kind === 'dispatcher' && query.key === 'own' ? 'allow' : person.defaults[query.key]);
+  it('preserves default connection viewing decisions across callers and queries', () => {
+    for (const person of callers) {
+      for (const query of queries) {
+        const grants = defaultGrants(person.facts);
+        const result = connectionReadDecision({ caller, grants, saved: undefined, verified: true, ...person.facts }, query.target, query.args);
+        expect(outcome(result), `${person.kind} default / ${query.label}`).toBe(person.kind === 'dispatcher' && query.key === 'own' ? 'allow' : person.defaults[query.key]);
+      }
     }
   });
 
-  it.each(callers.flatMap((person) => (['changes', 'template'] as const).flatMap((layer) => targets.flatMap((target, ti) => (['ask', 'off'] as const).map((mode) => ({ person, layer, target, ti, mode }))))))('keeps old agent.read restrictions: $person.kind / $layer / $target.kind / $mode', ({ person, layer, target, ti, mode }) => {
-    const saved: AgentGrantChanges = { changes: [], [layer]: [{ action: 'agent.read', target, mode }] };
-    {
-      const grants = applyGrantChanges(defaultGrants(person.facts), saved, person.facts);
-      const result = connectionReadDecision({ caller, grants, saved, verified: true, ...person.facts }, self, {});
-      const old = oldReadRestrictions[person.kind][ti];
-      const expected = person.kind === 'dispatcher' && ti >= 2 ? 'allow' : old;
-      expect(outcome(result)).toBe(expected);
+  it('keeps old agent.read restrictions across callers, layers, targets, and modes', () => {
+    for (const person of callers) {
+      for (const layer of ['changes', 'template'] as const) {
+        for (const [ti, target] of targets.entries()) {
+          for (const mode of ['ask', 'off'] as const) {
+            const saved: AgentGrantChanges = { changes: [], [layer]: [{ action: 'agent.read', target, mode }] };
+            const grants = applyGrantChanges(defaultGrants(person.facts), saved, person.facts);
+            const result = connectionReadDecision({ caller, grants, saved, verified: true, ...person.facts }, self, {});
+            const old = oldReadRestrictions[person.kind][ti];
+            const expected = person.kind === 'dispatcher' && ti >= 2 ? 'allow' : old;
+            expect(outcome(result), `${person.kind} / ${layer} / ${target.kind} / ${mode}`).toBe(expected);
+          }
+        }
+      }
     }
   });
 
-  it.each([
-    { own: 'allow', ownTarget: 'self', template: 'off', templateTarget: 'any', old: 'allow' },
-    { own: 'off', ownTarget: 'self', template: 'ask', templateTarget: 'any', old: 'ask' },
-    { own: 'allow', ownTarget: 'any', template: 'ask', templateTarget: 'self', old: 'allow' },
-    { own: 'off', ownTarget: 'any', template: 'allow', templateTarget: 'self', old: 'allow' },
-    { own: 'ask', ownTarget: 'self', template: 'allow', templateTarget: 'any', old: 'allow' },
-  ] as const)('keeps both old layers: $ownTarget=$own / template $templateTarget=$template (old=$old)', ({ own, ownTarget, template, templateTarget, old }) => {
-    const saved: AgentGrantChanges = { changes: [{ action: 'connection.manage', target: { kind: ownTarget }, mode: own }], template: [{ action: 'connection.manage', target: { kind: templateTarget }, mode: template }] };
-    {
+  it('keeps both old layers when own and template connection.manage rows interact', () => {
+    for (const { own, ownTarget, template, templateTarget, old } of [
+      { own: 'allow', ownTarget: 'self', template: 'off', templateTarget: 'any', old: 'allow' },
+      { own: 'off', ownTarget: 'self', template: 'ask', templateTarget: 'any', old: 'ask' },
+      { own: 'allow', ownTarget: 'any', template: 'ask', templateTarget: 'self', old: 'allow' },
+      { own: 'off', ownTarget: 'any', template: 'allow', templateTarget: 'self', old: 'allow' },
+      { own: 'ask', ownTarget: 'self', template: 'allow', templateTarget: 'any', old: 'allow' },
+    ] as const) {
+      const saved: AgentGrantChanges = { changes: [{ action: 'connection.manage', target: { kind: ownTarget }, mode: own }], template: [{ action: 'connection.manage', target: { kind: templateTarget }, mode: template }] };
       const grants = applyGrantChanges(defaultGrants(callers[0].facts), saved);
-      expect(outcome(connectionReadDecision({ caller, grants, saved, verified: true, ...callers[0].facts }, self, {}))).toBe(old);
+      expect(outcome(connectionReadDecision({ caller, grants, saved, verified: true, ...callers[0].facts }, self, {})), `${ownTarget}=${own} / template ${templateTarget}=${template}`).toBe(old);
     }
   });
 
@@ -981,13 +1510,15 @@ describe('explicit view rows decide independently (#5861)', () => {
   ] as const;
   const modes = ['allow', 'ask', 'off'] as const;
   const cases = (['changes', 'template'] as const).flatMap(layer => rows.flatMap(row => queries.flatMap(query => modes.flatMap((view, vi) => modes.map((manage, mi) => ({ layer, row, query, view, manage, expected: row.expected[query.key][vi][mi] }))))));
-  it.each(cases)('$layer $row.kind=$view / manage=$manage / $query.label => $expected', ({ layer, row, query, view, manage, expected }) => {
-    const management: GrantChange = { action: 'connection.manage', target: { kind: 'any' }, mode: manage };
-    const choice: GrantChange = { action: 'connection.read', target: { kind: row.kind }, mode: view };
-    const saved: AgentGrantChanges = { changes: layer === 'changes' ? [management, choice] : [management], ...(layer === 'template' && { template: [choice] }) };
+  it('applies explicit view choices independently of connection.manage across layers, targets, queries, and modes', () => {
     const facts = { dispatcher: false, helper: false, orchestrates: false, crossProject: false };
-    const grants = applyGrantChanges(defaultGrants(facts), saved);
-    expect(connectionReadDecision({ caller, grants, saved, verified: true }, query.target, query.args).decision.outcome).toBe(expected);
+    for (const { layer, row, query, view, manage, expected } of cases) {
+      const management: GrantChange = { action: 'connection.manage', target: { kind: 'any' }, mode: manage };
+      const choice: GrantChange = { action: 'connection.read', target: { kind: row.kind }, mode: view };
+      const saved: AgentGrantChanges = { changes: layer === 'changes' ? [management, choice] : [management], ...(layer === 'template' && { template: [choice] }) };
+      const grants = applyGrantChanges(defaultGrants(facts), saved);
+      expect(connectionReadDecision({ caller, grants, saved, verified: true }, query.target, query.args).decision.outcome, `${layer} ${row.kind}=${view} / manage=${manage} / ${query.label}`).toBe(expected);
+    }
   });
 
   it('merges by key before deciding, and only explicit view Allows beat view Asks and Offs', () => {

@@ -141,6 +141,22 @@ describe('tool grant declarations (#2967)', () => {
     }]);
   });
 
+  it('classifies pass-through grants and normalizes declarations directly', () => {
+    expect(new Set(TOOL_GRANT_TARGETS).size).toBe(TOOL_GRANT_TARGETS.length);
+    for (const pt of ['called_tool', 'plugin'] as const) {
+      expect(isToolGrantPassThrough(pt)).toBe(true);
+      expect(toolGrantDeclarations(pt)).toEqual([]);
+    }
+    const single = { actions: ['agent.read'] as const, target: 'self' as const };
+    const second = { actions: ['agent.message'] as const, target: 'parent' as const };
+    expect(isToolGrantPassThrough(single)).toBe(false);
+    expect(isToolGrantPassThrough([single, second])).toBe(false);
+    expect(isToolGrantPassThrough([])).toBe(false);
+    expect(toolGrantDeclarations(single)).toEqual([single]);
+    expect(toolGrantDeclarations([single, second])).toEqual([single, second]);
+    expect(toolGrantDeclarations([])).toEqual([]);
+  });
+
   it('no tool finishes a pairing: none pairs, takes a code or confirms a certificate (#3068)', () => {
     const names = registerAll().map((t) => t.name);
     expect(names.filter((n) => !['join_group_project', 'answer_group_project_auto_join_offer'].includes(n) && /pair|pin|certificate|confirm_device|join/i.test(n))).toEqual([]);
