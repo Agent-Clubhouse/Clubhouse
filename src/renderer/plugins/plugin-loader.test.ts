@@ -3,6 +3,7 @@ import path from 'node:path';
 import { ESLint } from 'eslint';
 import { createPluginAPI } from './plugin-api-factory';
 import { usePluginStore } from './plugin-store';
+import { useBadgeStore } from '../stores/badgeStore';
 import { useProjectStore } from '../stores/projectStore';
 import type { PluginManifest, PluginModule } from '../../shared/plugin-types';
 
@@ -1144,6 +1145,37 @@ describe('plugin-loader', () => {
       usePluginStore.getState().setPluginModule(id, module);
       return { manifest, module, finish: () => finish() };
     }
+
+    describe('its badges', () => {
+      const sources = () => Object.values(useBadgeStore.getState().badges).map(({ source }) => source).sort();
+
+      beforeEach(async () => {
+        useBadgeStore.setState({ badges: {} });
+        register();
+        await run();
+        await run('proj-1');
+        const { setBadge } = useBadgeStore.getState();
+        setBadge('plugin:many:app', 'count', 2, { kind: 'app-plugin', pluginId: 'many' });
+        setBadge('plugin:many:tab', 'count', 3, { kind: 'explorer-tab', projectId: 'proj-1', tabId: 'files' });
+        setBadge('plugin:many-more:app', 'count', 4, { kind: 'app-plugin', pluginId: 'many-more' });
+      });
+
+      it('go when it is stopped', async () => {
+        await stopPlugin('many');
+        expect(sources()).toEqual(['plugin:many-more:app']);
+      });
+
+      it('stay when another project is opened', async () => {
+        await handleProjectSwitch('proj-1', 'proj-2', '/proj-2');
+        expect(getActiveContext('many', 'proj-1')).toBeUndefined();
+        expect(sources()).toEqual(['plugin:many-more:app', 'plugin:many:app', 'plugin:many:tab']);
+      });
+
+      it('stay when something newer took over the stop', async () => {
+        await expect(stopPlugin('many', async () => { throw new Error('superseded'); })).rejects.toThrow();
+        expect(sources()).toEqual(['plugin:many-more:app', 'plugin:many:app', 'plugin:many:tab']);
+      });
+    });
 
     it.each(['throws', 'makes a call it did not declare'])('cleans up after an activate() that subscribes and then %s', async (how) => {
       register('app');

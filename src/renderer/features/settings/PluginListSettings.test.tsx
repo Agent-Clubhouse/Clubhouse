@@ -5,6 +5,7 @@ import { usePluginStore } from '../../plugins/plugin-store';
 import { showConfirmDialog } from '../../plugins/PluginDialog';
 import { DEPRECATED_PLUGIN_API_VERSIONS } from '../../../shared/marketplace-types';
 import { useUIStore } from '../../stores/uiStore';
+import { useBadgeStore } from '../../stores/badgeStore';
 import { useProjectStore } from '../../stores/projectStore';
 import { usePluginUpdateStore } from '../../stores/pluginUpdateStore';
 import { activatePlugin, deactivatePlugin, startPlugin, stopPlugin } from '../../plugins/plugin-loader';
@@ -122,6 +123,24 @@ describe('PluginListSettings', () => {
     await waitFor(() => expect(onWhenStopped).toBe(false));
     expect(stop).toHaveBeenCalledWith(...(settingsContext === 'app' ? ['test-builtin'] : ['test-builtin', 'proj-1']));
     expect(other).not.toHaveBeenCalled();
+  });
+
+  it("clears a plugin's badges in the project it is turned off in, and only there", async () => {
+    vi.spyOn(window.clubhouse.plugin, 'storageWrite').mockResolvedValue(undefined);
+    useUIStore.setState({ settingsContext: 'proj-1' });
+    useProjectStore.setState({ projects: [{ id: 'proj-1', name: 'One', path: '/p1' }] } as any);
+    usePluginStore.setState({ projectEnabled: { 'proj-1': ['test-builtin'] } });
+    useBadgeStore.setState({ badges: {} });
+    const { setBadge } = useBadgeStore.getState();
+    for (const projectId of ['proj-1', 'proj-2']) setBadge('plugin:test-builtin:new', 'count', 1, { kind: 'explorer-tab', projectId, tabId: 'files' });
+    setBadge('plugin:test-builtin:new', 'count', 1, { kind: 'app-plugin', pluginId: 'test-builtin' });
+    render(<PluginListSettings />);
+
+    fireEvent.click(screen.getByRole('switch', { name: 'Test Builtin' }));
+
+    await waitFor(() => expect(Object.values(useBadgeStore.getState().badges).map(({ target }) => target)).toEqual([
+      { kind: 'explorer-tab', projectId: 'proj-2', tabId: 'files' }, { kind: 'app-plugin', pluginId: 'test-builtin' },
+    ]));
   });
 
   it('saves that a plugin is off while it still stops', async () => {

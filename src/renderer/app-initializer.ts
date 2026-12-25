@@ -19,7 +19,7 @@ import { useOrchestratorStore } from './stores/orchestratorStore';
 import { useLoggingStore } from './stores/loggingStore';
 import { useHeadlessStore } from './stores/headlessStore';
 import { useBadgeSettingsStore } from './stores/badgeSettingsStore';
-import { initBadgeSideEffects } from './stores/badgeStore';
+import { initBadgeSideEffects } from './stores/badgeSideEffects';
 import { useUpdateStore } from './stores/updateStore';
 import { initUpdateListener } from './stores/updateStore';
 import { initPluginUpdateListener } from './stores/pluginUpdateStore';

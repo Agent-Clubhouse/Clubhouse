@@ -4,6 +4,7 @@ import {
   activationContextKey, activeContextKeys, activeContexts, cancelStarts, contextStarts, disposeSubscriptions, releaseStart, startsUnderWay,
 } from './plugin-starts';
 import { usePluginStore } from './plugin-store';
+import { useBadgeStore } from '../stores/badgeStore';
 
 export interface ActivationAttempt {
   projectId?: string;
@@ -55,7 +56,7 @@ export async function deactivatePlugin(pluginId: string, projectId?: string, fen
 
 /**
  * Stops a plugin everywhere: app-wide and in every project, with the retries
- * and starts under way. It doesn't turn the plugin off; do that first, so
+ * and starts under way, and takes its counts off the Dock. It doesn't turn the plugin off; do that first, so
  * nothing starts it again meanwhile. The contexts stop side by side, so one
  * that hangs doesn't keep the others running. With a `fence`, throws when it fails.
  */
@@ -67,4 +68,5 @@ export async function stopPlugin(pluginId: string, fence?: PluginEffectFence): P
   for (const start of startsUnderWay) if (start.entry.manifest.id === pluginId) projectIds.add(start.projectId);
   const stopped = await Promise.allSettled([...projectIds].map((projectId) => deactivatePlugin(pluginId, projectId, fence)));
   for (const each of stopped) if (each.status === 'rejected' && each.reason instanceof PluginEffectFenceError) throw each.reason;
+  useBadgeStore.getState().clearPluginBadges(pluginId);
 }

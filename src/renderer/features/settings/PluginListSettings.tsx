@@ -2,6 +2,7 @@ import { useState, useEffect, useCallback } from 'react';
 import { usePluginStore } from '../../plugins/plugin-store';
 import { saveAppEnabled, writeSystemValue } from '../../plugins/system-storage';
 import { useUIStore } from '../../stores/uiStore';
+import { useBadgeStore } from '../../stores/badgeStore';
 import { useProjectStore } from '../../stores/projectStore';
 import { usePluginUpdateStore } from '../../stores/pluginUpdateStore';
 import { activatePlugin, answerByTurningOn, deactivatePlugin, refreshCommunityPlugins, startPlugin, stopPlugin } from '../../plugins/plugin-loader';
@@ -118,6 +119,7 @@ export function usePluginEnableToggle() {
           saveProjectEnabled(),
           ...idsToDisable.map((id) => deactivatePlugin(id, projectId)),
         ]);
+        for (const id of idsToDisable) useBadgeStore.getState().clearPluginBadges(id, projectId);
       }
     } else {
       if (isAppContext) {
