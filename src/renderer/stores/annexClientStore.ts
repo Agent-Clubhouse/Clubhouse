@@ -1,136 +1,32 @@
-import { useNotificationStore } from './notificationStore';
-import { IPC } from '../../shared/ipc-channels';
-import { BULLETIN_CHANGED_EVENT, readChangedGroupIds, type ChangedGroupIds } from '../../shared/group-change-events';
-import { PROJECT_IMPORTS_CHANGED_EVENT } from '../../shared/import-change-events';
-import { useToastStore } from './toastStore';
 /**
  * Zustand store for Annex V2 client state (controller side).
  *
  * Manages satellite connection state and snapshots, updated via IPC events
  * from the main process.
  */
+import { useNotificationStore } from './notificationStore';
+import { IPC } from '../../shared/ipc-channels';
+import { BULLETIN_CHANGED_EVENT, readChangedGroupIds } from '../../shared/group-change-events';
+import { PROJECT_IMPORTS_CHANGED_EVENT } from '../../shared/import-change-events';
+import { useToastStore } from './toastStore';
 import { create } from 'zustand';
 import { ALL_CACHED_DOMAINS, CachedDomain, onRemoteProjectionMutation, reconcileCachedValue, sameSnapshotValue } from './snapshot-delta';
 import { namespacedAgentId, namespacedProjectId, parseNamespacedId, satellitePrefix, useRemoteProjectStore } from './remoteProjectStore';
 import type { AgentStatus, HelperDeleteChoice, SatelliteConnection as MainSatelliteConnection, SatelliteConnectionState, SatelliteSnapshot } from '../../shared/types';
 import { isQuestionStatus } from '../../shared/chat-agent-status';
-import type { ChatEvent } from '../../shared/chat';
 import type { PendingPermissionInfo } from '../../shared/permission-types';
 import { usePendingPermissionStore } from './pendingPermissionStore';
 import { isRecord } from '../../shared/records';
 import type { CanvasChange } from '../../shared/canvas-change';
 import { remoteCanvasAfterChange } from './remote-canvas';
+import { boardBus, dropQueuedPtyData, enqueuePtyData, importBus, remoteChatBus, satellitePtyExitBus, snapshotBus } from './satelliteEvents';
+import { forgetClosedShellRefusal, forgetSizeRefusals, routeSizeRefusal, snapshotAgentIds } from './remoteSizeRefusals';
+
+export { onRemoteBoardChanged, onRemoteChatEvent, onRemoteImportsChanged, onSatelliteSnapshot, satellitePtyDataBus, satellitePtyExitBus } from './satelliteEvents';
+export { REMOTE_SIZE_REFUSED_MESSAGE, _resetSizeRefusalsForTests } from './remoteSizeRefusals';
 
 // Retained across reconnects and listener reinstallations, never hydrated from snapshots.
 const seenGrantAttention = new Set<string>();
-
-/** Listeners for one kind of satellite event. One that throws is logged and doesn't stop the others. */
-function listenerSet<Args extends unknown[]>(name: string) {
-  const listeners = new Set<(...args: Args) => void>();
-  return {
-    /** Returns the function that stops listening. */
-    on(listener: (...args: Args) => void): () => void {
-      listeners.add(listener);
-      return () => { listeners.delete(listener); };
-    },
-    emit(...args: Args): void {
-      for (const listener of [...listeners]) {
-        // An earlier listener may have removed this one.
-        if (!listeners.has(listener)) continue;
-        try { listener(...args); } catch (err) {
-          console.warn(`[annex-client] ${name} listener threw:`, err);
-        }
-      }
-    },
-  };
-}
-
-const snapshotBus = listenerSet<[satelliteId: string]>('snapshot');
-const remoteChatBus = listenerSet<[satelliteId: string, event: ChatEvent]>('chat event');
-const boardBus = listenerSet<[satelliteId: string, ids: ChangedGroupIds]>('board change');
-const importBus = listenerSet<[satelliteId: string]>('import change');
-
-/** Shown when a remote computer refuses a terminal size this desktop requested (#4409). */
-export const REMOTE_SIZE_REFUSED_MESSAGE = 'The remote computer refused this terminal size.';
-const SIZE_REFUSALS_MAX = 256;
-/**
- * Refusals already shown, once per remote terminal (null: a refusal naming no valid agent,
- * once per host). Forgotten when the host disconnects, the agent leaves its snapshot or the
- * shell closes; past the bound the oldest goes first, which can only show a notice again.
- */
-const sizeRefusals = new Map<string, { satelliteId: string; agentId: string | null }>();
-
-/**
- * Whether an error event is a host refusing a requested terminal size. If so, its notice
- * shows once for that terminal and nothing else happens: no retry, and the terminal's
- * known size is left as it was.
- */
-function routeSizeRefusal(satelliteId: string, payload: unknown): boolean {
-  if (!payload || typeof payload !== 'object') return false;
-  const p = payload as Record<string, unknown>;
-  if (p.op !== 'pty:resize' || (p.code !== undefined ? p.code : p.message) !== 'invalid_size') return false;
-  const agentId = typeof p.agentId === 'string' && p.agentId.length > 0 && p.agentId.length <= 256 ? p.agentId : null;
-  const key = JSON.stringify([satelliteId, agentId]);
-  if (sizeRefusals.has(key)) return true;
-  sizeRefusals.set(key, { satelliteId, agentId });
-  if (sizeRefusals.size > SIZE_REFUSALS_MAX) sizeRefusals.delete(sizeRefusals.keys().next().value!);
-  useToastStore.getState().addToast(REMOTE_SIZE_REFUSED_MESSAGE, 'error');
-  return true;
-}
-
-/** A Canvas or plugin shell, by the ids this desktop gives them. Snapshots list agents, never shells. */
-const isShellSessionId = (id: string) => id.startsWith('canvas-widget-terminal:') || id.startsWith('plugin:');
-
-/** Forget a shell's shown refusal once the host says it exited or closed. */
-function forgetClosedShellRefusal(satelliteId: string, type: string, payload: unknown): void {
-  if ((type !== 'pty:exit' && type !== 'pty:close:ack') || !payload || typeof payload !== 'object') return;
-  const p = payload as Record<string, unknown>;
-  // An exit names an agent or a shell; a close ack, only a shell.
-  const id = type === 'pty:close:ack' ? p.sessionId : p.agentId;
-  if (typeof id === 'string' && (type === 'pty:close:ack' || isShellSessionId(id))) sizeRefusals.delete(JSON.stringify([satelliteId, id]));
-}
-
-/** Forget a host's shown refusals: all of them, or those of agents not in `present`. */
-function forgetSizeRefusals(satelliteId: string, present?: ReadonlySet<string>): void {
-  for (const [key, entry] of sizeRefusals) {
-    if (entry.satelliteId !== satelliteId) continue;
-    if (!present || (entry.agentId !== null && !isShellSessionId(entry.agentId) && !present.has(entry.agentId))) sizeRefusals.delete(key);
-  }
-}
-
-/** The agent ids a snapshot lists, or null when it doesn't list them. */
-function snapshotAgentIds(snapshot: SatelliteSnapshot): Set<string> | null {
-  if (!isRecord(snapshot.agents)) return null;
-  const ids = new Set<string>();
-  const add = (entry: unknown) => { if (isRecord(entry) && typeof entry.id === 'string') ids.add(entry.id); };
-  for (const list of Object.values(snapshot.agents)) if (Array.isArray(list)) list.forEach(add);
-  if (isRecord(snapshot.quickAgents)) for (const list of Object.values(snapshot.quickAgents)) if (Array.isArray(list)) list.forEach(add);
-  add(snapshot.dispatcher?.agent);
-  return ids;
-}
-
-/** For tests: forget every shown refusal; returns how many there were. */
-export function _resetSizeRefusalsForTests(): number {
-  const count = sizeRefusals.size;
-  sizeRefusals.clear();
-  return count;
-}
-
-/** Hears each snapshot from a connected satellite (it comes on every connect and reconnect), with its id. */
-export const onSatelliteSnapshot = snapshotBus.on;
-
-/** Hears which boards on a satellite changed (#5470). Null: any may have, as after a gap in its events. */
-export const onRemoteBoardChanged = boardBus.on;
-
-/** Hears that a satellite's repository imports changed, or may have in a gap in its events (#5470). */
-export const onRemoteImportsChanged = importBus.on;
-
-/** Hears each chat event from a connected satellite, with its satellite id (#2390). */
-export const onRemoteChatEvent = remoteChatBus.on;
-
-// ---------------------------------------------------------------------------
-// Types
-// ---------------------------------------------------------------------------
 
 export type SatelliteState = SatelliteConnectionState;
 
@@ -762,38 +658,6 @@ export const useAnnexClientStore = create<AnnexClientStoreState>((set) => ({
   },
 }));
 
-/**
- * Each satellite's pty:data. `seq` is the controller's output seq at the end of `data`,
- * matching `requestPtyBufferSnapshot` (see `unseenPtySuffix`).
- */
-export const satellitePtyDataBus = listenerSet<[satelliteId: string, agentId: string, data: string, seq?: number]>('ptyDataBus');
-
-/** Each satellite's pty:exit, for the terminal plugin's listeners. */
-export const satellitePtyExitBus = listenerSet<[satelliteId: string, agentId: string, exitCode: number]>('ptyExitBus');
-
-// ---------------------------------------------------------------------------
-// Event batching — reduces setState frequency from 100+/sec to ~10/sec
-// ---------------------------------------------------------------------------
-
-/** Batch PTY data events into 100ms windows to avoid per-keystroke setState. */
-const ptyDataBuffer: Array<{ satelliteId: string; agentId: string; data: string; seq?: number }> = [];
-let ptyDataFlushTimer: ReturnType<typeof setTimeout> | null = null;
-
-function flushPtyData(): void {
-  ptyDataFlushTimer = null;
-  const batch = ptyDataBuffer.splice(0);
-  for (const { satelliteId, agentId, data, seq } of batch) {
-    satellitePtyDataBus.emit(satelliteId, agentId, data, seq);
-  }
-}
-
-function enqueuePtyData(satelliteId: string, agentId: string, data: string, seq?: number): void {
-  ptyDataBuffer.push({ satelliteId, agentId, data, seq });
-  if (!ptyDataFlushTimer) {
-    ptyDataFlushTimer = setTimeout(flushPtyData, 100);
-  }
-}
-
 /** Throttle hook/structured status events to 50ms per agent. */
 const hookThrottleTimers = new Map<string, ReturnType<typeof setTimeout>>();
 const pendingHookPayloads = new Map<string, { satelliteId: string; agentId: string; detailedStatus: import('../../shared/types').AgentDetailedStatus }>();
@@ -1130,8 +994,7 @@ export function initAnnexClientListener(): () => void {
     unsubEvents();
     unsubMutations();
     // Discard buffered PTY data — do NOT emit into the next session on reconnect.
-    if (ptyDataFlushTimer) { clearTimeout(ptyDataFlushTimer); ptyDataFlushTimer = null; }
-    ptyDataBuffer.splice(0);
+    dropQueuedPtyData();
     for (const timer of hookThrottleTimers.values()) clearTimeout(timer);
     hookThrottleTimers.clear();
     pendingHookPayloads.clear();
