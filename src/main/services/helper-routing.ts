@@ -1,15 +1,10 @@
 import { autoCandidateProviders, collectAutoRoutingCandidate, autoQuotaRefusal, probeAutoAvailability } from './auto-routing-candidates';
-import { providerAvailabilityForDisplay } from './provider-availability-display';
 import { antigravityAutoQuota, antigravityBucketWindowName, antigravityGroupForModel, parseFiniteMs, poolLabel, poolQuota, quotaPools } from '../../shared/helper-routing';
 export { antigravityAutoQuota };
-import { isHelperAutoRuleChange } from '../../shared/helper-auto-rules';
-import { AUTO_RESERVE_PROVIDERS, autoReserve, isAutoBudgetPolicy } from '../../shared/helper-auto-budget';
+import { AUTO_RESERVE_PROVIDERS, autoReserve } from '../../shared/helper-auto-budget';
 import { quotaHistoryV2 } from './quota-history';
 import {
-  aggregateLocalAndPeerForecasts,
-  computeBurnDecomposition,
-  peekCachedPeerForecastsForProvider,
-  peekLocalActivePoolCounts,
+  aggregateLocalAndPeerForecasts, computeBurnDecomposition, peekCachedPeerForecastsForProvider, peekLocalActivePoolCounts,
   triggerSharedPeerForecastRefresh,
 } from './quota-burn-forecast';
 /**
@@ -25,236 +20,44 @@ import {
 
 import { createHash, randomUUID } from 'crypto';
 import {
-  AUTO_LEVEL_FOLLOWS,
-  autoPolicySkip,
-  AUTO_LEVELS,
-  BUILTIN_PRESETS,
-  HELPER_DIFFICULTIES,
-  HELPER_ROUTING_LABELS,
-  HELPER_ROUTING_POLICY_VERSION,
-  QUOTA_LOW_PERCENT,
-  QUOTA_NEAR_LIMIT_PERCENT,
-  QUOTA_STALE_MS,
-  PRESET_PROVIDERS,
-  routingLabel,
-  isAutoBoundLevel,
-  isAutoCandidateProvider,
-  isAutoLevel,
-  isHelperDifficulty,
-  isPresetModel,
-  isPresetProvider,
-  type AutoCandidateProvider,
-  type AutoLevel,
-  type HelperDifficulty,
-  type HelperAutoView,
-  type HelperRouting,
-  type HelperRoutingFallback,
-  type HelperRoutingSkip,
-  type QuotaCooldownClearReason,
-  type QuotaDecisionView,
-  type QuotaView,
-  type QuotaWindowName,
-  type QuotaWindowView,
-  type HelperRoutingFieldSource,
-  type HelperRoutingSettings,
-  type HelperRoutingUpdate,
-  type PresetCell,
-  type PresetCellState,
-  type PresetCellView,
-  type PresetChoice,
-  type PresetProvider,
-  type PresetStaleReason,
-  type ProviderRoutingView,
-  type SavedPresets,
+  AUTO_LEVEL_FOLLOWS, autoPolicySkip, AUTO_LEVELS, BUILTIN_PRESETS, HELPER_DIFFICULTIES, HELPER_ROUTING_POLICY_VERSION, QUOTA_LOW_PERCENT,
+  QUOTA_NEAR_LIMIT_PERCENT, QUOTA_STALE_MS, routingLabel, isAutoBoundLevel, isAutoCandidateProvider, isAutoLevel, isHelperDifficulty, isPresetModel,
+  isPresetProvider, type AutoCandidateProvider, type AutoLevel, type HelperDifficulty, type HelperAutoView, type HelperRouting,
+  type HelperRoutingFallback, type HelperRoutingSkip, type QuotaCooldownClearReason, type QuotaDecisionView, type QuotaView, type QuotaWindowName,
+  type QuotaWindowView, type HelperRoutingFieldSource, type PresetCell,
 } from '../../shared/helper-routing';
 import { bucketKey } from '../../shared/quota-pace';
-import { isEffortValue } from '../../shared/agent-helpers';
 import { getAllProviders, getProvider } from '../orchestrators';
 import type { OrchestratorId } from '../orchestrators';
-import { helperPresetsChanged } from '../telemetry/feature-events';
 import { appLog } from './log-service';
-import { forceProviderQuota, isProviderCoolingDown, isProviderCoolingDownNow, peekProviderQuota, peekQuotaCalibrationPlan, readProviderQuota, recheckProviderQuotaCooldown } from './provider-quota';
-import { setRoutingPolicyListener } from './helper-routing-changes';
-import { mixedPoolSummary } from './provider-quota-summary';
-import { checkHelperEffort, checkHelperModel, modelListFor } from './model-check';
+import {
+  isProviderCoolingDown, isProviderCoolingDownNow, peekProviderQuota, peekQuotaCalibrationPlan, readProviderQuota, recheckProviderQuotaCooldown,
+} from './provider-quota';
+import { modelListFor } from './model-check';
 import { peekHelperRoutingModel } from './helper-model-catalog';
 import * as orchestrationSettings from './orchestration-settings';
-import { appendSettingsAudit, type SettingsAuditSurface, type SettingsAuditValue } from './settings-audit';
 import { AUTO_TIERS, decideAutoProvider, type AutoCandidate, type AutoDecision } from './helper-auto-policy';
 import { _resetQuotaPacingForTesting, hasUnusableAntigravityFiveHourBucket, peekQuotaPacingRatio, primaryPacingModelGroup } from './helper-quota-pacing';
 import { _resetHelperAutoStateForTesting, commitAutoDecision, reserveAutoDecision, rotationCursors, settleAutoDecision } from './helper-auto-state';
 import type { DecisionCandidate, DecisionQuota, DecisionQuotaWindow, HelperDecisionRecord, HelperTaskProfile } from '../../shared/telemetry/helper-usage-contract';
 import { getSettings as getOrchestratorSettings } from './orchestrator-settings';
 import { providerDescriptor } from '../../shared/providers/descriptors';
-import { readProjectAgentDefaults, updateProjectAgentDefaults } from './agent-settings-service';
 import type { DurableAgentConfig } from '../../shared/types';
-import { decideControllerHelperAuto, decideHelperAuto, type ResolvedOrchestrationPolicy } from '../../shared/orchestration-policy';
 import { getDispatcherHelpersPath } from './dispatcher/dispatcher-paths';
-import { listenerSet } from '../util/listener-set';
-import { serialQueue } from '../util/serial-queue';
 import { errorText } from '../../shared/error-text';
+import { type AutoCell, CLI_DEFAULT_MODEL, errorType, normalizeRoutedModel, resolveAutoLevel, resolveCell, type ResolvedCell, sameCell } from './helper-routing-cells';
+import { helperRoutingRevision, readHelperAuto, resetHelperRoutingRevisionForTesting } from './helper-routing-settings';
+import { resetHelperRoutingWritesForTesting } from './helper-routing-writes';
 
-function errorType(err: unknown): string {
-  return err instanceof Error ? err.name : 'unknown';
-}
+export { resolveAutoLevel } from './helper-routing-cells';
+export type { AutoLevelResolution } from './helper-routing-cells';
+export { helperRoutingRevision, onHelperRoutingChanged, readHelperAuto, readHelperRouting } from './helper-routing-settings';
+export { HelperRoutingError, _settleHelperRoutingForTesting, updateHelperPresets } from './helper-routing-writes';
+export type { HelperRoutingErrorCode } from './helper-routing-writes';
 
 // ── Checking a cell ──────────────────────────────────────────────────────
 
-/** The id that means "pass no --model". */
-const CLI_DEFAULT_MODEL = 'default';
-
-/**
- * Ids that leave the model to the CLI, so a preset can't name them: Clubhouse's
- * `default`, and Copilot's own `auto`, where Copilot picks (#3085).
- */
-function leavesModelToCli(provider: string, model: string): boolean {
-  const routing = providerDescriptor(provider)?.helperRouting;
-  return (model === CLI_DEFAULT_MODEL && !routing?.allowsDefaultModelPreset) || model === routing?.cliAutoModelAlias;
-}
-
-interface CellCheck {
-  state: PresetCellState;
-  staleReason?: PresetStaleReason;
-  /** Why it is stale, or what couldn't be checked: a sentence for a person. */
-  message?: string;
-}
-
-/** Check a model and effort against the CLI's list. Never throws. */
-async function checkCell(provider: string, cell: PresetCell): Promise<CellCheck> {
-  // Antigravity's shipped mapping deliberately follows its CLI default (#4629).
-  if (leavesModelToCli(provider, cell.model)) {
-    return { state: 'stale', staleReason: 'model_unavailable', message: 'A preset has to name a model, not leave it to the CLI.' };
-  }
-  const model = await checkHelperModel(provider, cell.model);
-  if (model.ok === false) return { state: 'stale', staleReason: 'model_unavailable', message: model.message };
-  if (!cell.effort) return model.warning ? { state: 'unverified', message: model.warning } : { state: 'valid' };
-  const effort = await checkHelperEffort(provider, cell.model, cell.effort);
-  if (effort.ok === false) return { state: 'stale', staleReason: 'effort_unavailable', message: effort.message };
-  const warning = model.warning ?? effort.warning;
-  return warning ? { state: 'unverified', message: warning } : { state: 'valid' };
-}
-
-interface ResolvedCell {
-  cell: PresetCell;
-  source: 'custom_mapping' | 'builtin_mapping';
-  fallback: HelperRoutingFallback;
-  warning?: string;
-  /** A minimum or maximum that used its difficulty's cell instead of its own. */
-  follows?: HelperDifficulty;
-}
-
-/** An Auto option's cell. `auto`: a model Auto picked for a plan-limit pool the preset's model isn't in, with no effort (#5689). A preset cell never has it. */
-type AutoCell = Omit<ResolvedCell, 'source'> & { source: ResolvedCell['source'] | 'auto' };
-
-/**
- * The cell a start uses: the saved one, else the built-in if the saved one is
- * stale, with a fallback code saying so. Null when neither is valid.
- *
- * A minimum or maximum (#3044) has no built-in. Unset, it uses its difficulty's
- * cell (AUTO_LEVEL_FOLLOWS), resolved the same way. Saved but no longer
- * offered, it does the same, with `builtin_preset` saying the saved choice
- * wasn't used.
- */
-async function resolveCell(
-  provider: PresetProvider,
-  level: AutoLevel,
-): Promise<{ resolved: ResolvedCell | null; problems: string[] }> {
-  const custom = orchestrationSettings.getPresets()[provider]?.[level];
-  const problems: string[] = [];
-  if (custom) {
-    const check = await checkCell(provider, custom);
-    if (check.state !== 'stale') {
-      return {
-        resolved: {
-          cell: custom, source: 'custom_mapping',
-          fallback: check.state === 'unverified' ? 'model_unverified' : 'none',
-          ...(check.message && { warning: check.message }),
-        },
-        problems,
-      };
-    }
-    problems.push(`your saved ${isAutoBoundLevel(level) ? level : 'choice'} (${check.message})`);
-  }
-  if (isAutoBoundLevel(level)) {
-    const follows = AUTO_LEVEL_FOLLOWS[level];
-    const followed = await resolveCell(provider, follows);
-    problems.push(...followed.problems.map((p) => `${follows}: ${p}`));
-    if (!followed.resolved) return { resolved: null, problems };
-    return {
-      resolved: { ...followed.resolved, follows, ...(custom && { fallback: 'builtin_preset' as const }) },
-      problems,
-    };
-  }
-  const builtin = BUILTIN_PRESETS[provider][level];
-  const check = await checkCell(provider, builtin);
-  if (check.state === 'stale') {
-    problems.push(`the default (${check.message})`);
-    return { resolved: null, problems };
-  }
-  return {
-    resolved: {
-      cell: builtin, source: 'builtin_mapping',
-      // A stale saved choice is the bigger thing to say; the warning still carries an unverified one.
-      fallback: custom ? 'builtin_preset' : check.state === 'unverified' ? 'model_unverified' : 'none',
-      ...(check.message && { warning: check.message }),
-    },
-    problems,
-  };
-}
-
 // ── An Auto level, for callers other than start_helper ───────────────────
-
-export type AutoLevelResolution =
-  | {
-    ok: true;
-    provider: PresetProvider;
-    level: AutoLevel;
-    model: string;
-    /** Null passes no level, so the CLI picks. */
-    effort: string | null;
-    source: 'custom_mapping' | 'builtin_mapping';
-    fallback: HelperRoutingFallback;
-    /** Set when a minimum or maximum used this difficulty's cell instead of its own. */
-    follows?: HelperDifficulty;
-    /** The list may be out of date, so the choice couldn't be fully checked. */
-    warning?: string;
-  }
-  | { ok: false; code: 'auto_not_supported' | 'no_valid_mapping'; message: string };
-
-/**
- * The model and effort a provider runs an Auto level on (#3044), checked
- * against its CLI's list like a helper start. For callers that pick a model
- * themselves at a fixed level, such as the minimum. It
- * doesn't depend on the Auto provider switch, which only governs choosing
- * between providers, and it never falls back to a CLI's default model.
- *
- * Copilot has a mapping too (#3085), independent of its Auto opt-out. A
- * provider without presets returns `auto_not_supported`, so the caller picks
- * its own fallback. Never throws for a bad provider or level.
- */
-export async function resolveAutoLevel(provider: string, level: AutoLevel): Promise<AutoLevelResolution> {
-  if (!isAutoLevel(level)) {
-    return { ok: false, code: 'no_valid_mapping', message: `${String(level)} isn't an Auto level. Use one of ${AUTO_LEVELS.join(', ')}.` };
-  }
-  if (!isPresetProvider(provider)) {
-    return { ok: false, code: 'auto_not_supported', message: `${provider} has no Auto mapping.` };
-  }
-  const { resolved, problems } = await resolveCell(provider, level);
-  if (!resolved) {
-    return { ok: false, code: 'no_valid_mapping', message: `No ${level} level for ${provider} is offered now: ${problems.join('; ')}` };
-  }
-  return {
-    ok: true,
-    provider,
-    level,
-    model: resolved.cell.model,
-    effort: resolved.cell.effort,
-    source: resolved.source,
-    fallback: resolved.fallback,
-    ...(resolved.follows && { follows: resolved.follows }),
-    ...(resolved.warning && { warning: resolved.warning }),
-  };
-}
 
 // ── What a start decides ─────────────────────────────────────────────────
 
@@ -1063,10 +866,6 @@ export interface AutoHelperWakeRequest {
   now?: number;
 }
 
-function normalizeRoutedModel(model: string | null | undefined): string | undefined {
-  return model && model !== CLI_DEFAULT_MODEL ? model : undefined;
-}
-
 /**
  * Re-run Smart routing ("auto") when waking a sleeping Auto-routed helper,
  * reusing the exact same planHelperStart + decideAutoPlan policy as start.
@@ -1222,48 +1021,6 @@ export async function planControllerHelperStart(request: ControllerHelperStartPl
   });
 }
 
-/**
- * Whether `cli: "auto"` is allowed, at the scope asked about. A project can
- * turn it off and never on, so a cloned repository can't spend another
- * provider's quota. Then the orchestrator's own choice, then the app's.
- */
-export async function readHelperAuto(context: {
-  projectPath?: string;
-  agent?: { config: DurableAgentConfig; policy: ResolvedOrchestrationPolicy };
-  dispatcher?: boolean;
-  /** Dispatcher controller helpers (#4749): explicit controller Auto policy instead of dispatcher_locked. */
-  dispatcherController?: boolean;
-} = {}): Promise<HelperAutoView> {
-  const app = orchestrationSettings.getAutoHelpers();
-  const { projectPath, agent, dispatcher, dispatcherController } = context;
-  if (dispatcher && !dispatcherController) {
-    // The Dispatcher chat doesn't start helpers, and nothing here is its to change.
-    return { effective: false, source: 'dispatcher_locked', reason: 'dispatcher_locked', scopes: { app: { value: app, editable: false }, agent: { value: null, editable: false } } };
-  }
-  const projectOff = projectPath ? (await readProjectAgentDefaults(projectPath)).helperAuto === 'off' : false;
-  const appAndProject = {
-    app: { value: app, editable: true },
-    ...(projectPath && { project: { value: projectOff ? 'off' as const : null, choices: ['off', null] as ['off', null], editable: true } }),
-  };
-  if (dispatcherController) {
-    return { ...decideControllerHelperAuto({ app, projectOff }), scopes: { ...appAndProject, agent: { value: null, editable: false } } };
-  }
-  const policy = agent?.policy;
-  // Its own switch, MCP or not. A saved value comes back with MCP, and clearing or turning it off still works without.
-  const stored = agent?.config.orchestration?.autoHelpers ?? null;
-  return {
-    ...decideHelperAuto({ app, projectOff, ...(policy && { policy }) }),
-    scopes: {
-      ...appAndProject,
-      ...(agent && {
-        // Personas were retired (#2901): always null, kept for clients that read it.
-        persona: { value: null, editable: false as const },
-        agent: { value: stored, editable: true },
-      }),
-    },
-  };
-}
-
 /** The refusal for `cli: "auto"` while it's off, saying why. */
 export function autoOffRefusal(auto: HelperAutoView | undefined): StartRefusal {
   const why = routingLabel('autoOff', auto?.reason ?? 'not_enabled');
@@ -1272,430 +1029,13 @@ export function autoOffRefusal(auto: HelperAutoView | undefined): StartRefusal {
 
 // ── The settings ─────────────────────────────────────────────────────────
 
-/** Moves when a cell's state changes without a write. In memory: a restart is a new revision anyway. */
-let stateEpoch = 0;
-let lastStateSignature: string | null = null;
-
-const listeners = listenerSet<[revision: string]>((err) => {
-  appLog('core:mcp', 'warn', 'A helper routing listener failed', { meta: { error: errorType(err) } });
-});
-
-export const onHelperRoutingChanged = listeners.on;
-
-let lastEmitted: string | null = null;
-
-function emitChanged(): void {
-  const revision = helperRoutingRevision();
-  if (revision === lastEmitted) return;
-  lastEmitted = revision;
-  listeners.emit(revision);
-}
-
-/** For the snapshot: a saved value or a cell's state changed since a client last looked. Reads nothing from a CLI. */
-export function helperRoutingRevision(): string {
-  return `r${orchestrationSettings.getPresetsRevision()}.${stateEpoch}`;
-}
-
-/** The saved part of a revision. A stale write is about saved values, not a list that changed. */
-function savedPartOf(revision: string): number | null {
-  const match = /^r(\d+)\.\d+$/.exec(revision);
-  return match ? Number(match[1]) : null;
-}
-
-async function viewCell(provider: PresetProvider, level: AutoLevel): Promise<PresetCellView> {
-  if (isAutoBoundLevel(level)) return viewBoundCell(provider, level);
-  const difficulty = level;
-  const custom = orchestrationSettings.getPresets()[provider]?.[difficulty] ?? null;
-  const builtin = BUILTIN_PRESETS[provider][difficulty];
-  const shown = await checkCell(provider, custom ?? builtin);
-  const { resolved } = await resolveCell(provider, difficulty);
-  const fallback = resolved?.fallback;
-  return {
-    effective: resolved?.cell ?? null,
-    source: resolved?.source === 'custom_mapping' || (!resolved && custom) ? 'custom' : 'builtin',
-    state: shown.state,
-    ...(shown.staleReason && { staleReason: shown.staleReason }),
-    ...(fallback && fallback !== 'none' && { fallback }),
-    custom,
-    builtin,
-    editable: true,
-  };
-}
-
-/**
- * A minimum or maximum. Without a usable choice of its own it shows its
- * difficulty's cell, with `follows` naming it; a stale saved one keeps its own
- * state, so Settings can say so and offer Reset.
- */
-async function viewBoundCell(provider: PresetProvider, level: 'minimum' | 'maximum'): Promise<PresetCellView> {
-  const follows = AUTO_LEVEL_FOLLOWS[level];
-  const custom = orchestrationSettings.getPresets()[provider]?.[level] ?? null;
-  const followed = await viewCell(provider, follows);
-  if (!custom) return { ...followed, custom: null, follows };
-  const shown = await checkCell(provider, custom);
-  if (shown.state !== 'stale') {
-    return {
-      effective: custom,
-      source: 'custom',
-      state: shown.state,
-      ...(shown.state === 'unverified' && { fallback: 'model_unverified' as const }),
-      custom,
-      builtin: followed.builtin,
-      editable: true,
-    };
-  }
-  return {
-    effective: followed.effective,
-    source: 'custom',
-    state: 'stale',
-    ...(shown.staleReason && { staleReason: shown.staleReason }),
-    ...(followed.effective && { fallback: 'builtin_preset' as const }),
-    custom,
-    builtin: followed.builtin,
-    editable: true,
-    follows,
-  };
-}
-
-async function viewProvider(provider: PresetProvider, refresh: boolean): Promise<ProviderRoutingView> {
-  const instance = getProvider(provider as OrchestratorId);
-  let choices: Extract<ProviderRoutingView, { autoEligible: true }>['choices'] = { source: 'fallback', asOf: null, models: [] };
-  const forcedQuota = refresh ? forceProviderQuota(provider) : null;
-  // The availability probe may refresh a login shell and run --version.
-  // Start it alongside catalog/quota reads instead of after the model handshake.
-  const availability = instance ? providerAvailabilityForDisplay(instance, { refresh, revision: helperRoutingRevision() }).then(result => result.available).catch((err: unknown) => {
-    // telemetry-exempt: logged; an unreadable CLI is shown as unavailable.
-    appLog('core:mcp', 'warn', 'Helper presets: could not check a provider', { meta: { provider, error: errorType(err) } });
-    return false;
-  }) : Promise.resolve(false);
-  let listSource = 'none';
-  let modelCount = 0;
-  let listFailed = false;
-  if (instance) {
-    try {
-      // App-wide: presets are app-wide, so this is what a write takes.
-      // Forced first, so the cells below read the new list from the cache.
-      const list = await modelListFor(instance, refresh);
-      if (list) {
-        listSource = list.source;
-        modelCount = list.models.length;
-        const models: PresetChoice[] = list.models.filter((m) => !m.hidden && !leavesModelToCli(provider, m.id)).map((m) => ({
-          id: m.id, label: m.label, efforts: m.efforts ?? [], ...(m.resolvedId && { resolvedId: m.resolvedId }),
-        }));
-        choices = { source: list.source, asOf: new Date(list.fetchedAt).toISOString(), models };
-      }
-    } catch (err) {
-      // telemetry-exempt: logged; the page shows the saved choices as unverified
-      listFailed = true;
-      appLog('core:mcp', 'warn', 'Helper presets: could not list models', { meta: { provider, error: errorType(err) } });
-    }
-  }
-  // Reported only: the same two checks `prepareAuto` makes, which this read does not change.
-  const enabledList = getOrchestratorSettings().enabled ?? [];
-  const [cells, quota, available] = await Promise.all([
-    Promise.all(AUTO_LEVELS.map((level) => viewCell(provider, level))),
-    forcedQuota ? forcedQuota.then((forced) => forced.quota) : readProviderQuota(provider),
-    availability,
-  ]);
-  if (forcedQuota) {
-    const quotaOutcome = (await forcedQuota).outcome;
-    const quotaProblem = quotaOutcome === 'failed' || quotaOutcome === 'timed_out' ? `quota_${quotaOutcome}` : null;
-    const outcome = [...(listFailed ? ['list_failed'] : []), ...(quotaProblem ? [quotaProblem] : [])].join('+') || 'ok';
-    appLog('core:mcp', 'info', 'Helper presets: asked a CLI again', { meta: { provider, source: listSource, models: modelCount, outcome } });
-  }
-  const now = Date.now();
-  const pools = quotaPools(provider, quota, now);
-  return {
-    autoEligible: true,
-    autoCandidate: isAutoCandidateProvider(provider),
-    enabled: enabledList.length === 0 || enabledList.includes(provider),
-    available,
-    quota: mixedPoolSummary(provider, quota, now, pools)?.quota ?? antigravityAutoQuota(provider, quota, now),
-    ...(pools.length > 0 && { pools }),
-    choices,
-    cells: Object.fromEntries(AUTO_LEVELS.map((level, i) => [level, cells[i]])) as Record<AutoLevel, PresetCellView>,
-  };
-}
-
-/**
- * The page's data. A CLI's list can take a handshake, cached for about ten
- * minutes. Cells and `choices` are app-wide, since a write is; `projectPath`
- * adds that project's Auto setting. Reads made without one also notice a cell whose state changed, and move the
- * revision. `refresh` asks each preset CLI again first, for its app-wide list and
- * its limits, for someone who just signed in. A project's own list isn't forced.
- */
-export async function readHelperRouting(options: { projectPath?: string; autoContext?: Parameters<typeof readHelperAuto>[0]; refresh?: boolean } = {}): Promise<HelperRoutingSettings> {
-  // Keys go in in PRESET_PROVIDERS order, not the order the reads finish, so the page's sections don't move (#3186).
-  const visibleProviders = PRESET_PROVIDERS.filter((p) => !providerDescriptor(p)?.experimental || !!getProvider(p));
-  const views = await Promise.all(visibleProviders.map((p) => viewProvider(p, options.refresh === true)));
-  const providers: Record<string, ProviderRoutingView> = {};
-  visibleProviders.forEach((p, i) => { providers[p] = views[i]; });
-  for (const other of getAllProviders()) {
-    if (!isPresetProvider(other.id)) {
-      const raw = await readProviderQuota(other.id);
-      const quota = mixedPoolSummary(other.id, raw, Date.now())?.quota ?? raw;
-      providers[other.id] = { autoEligible: false, reason: 'auto_not_supported', quota, cells: null };
-    }
-  }
-  if (!options.projectPath) {
-    const signature = JSON.stringify(visibleProviders.map((p) => {
-      const view = providers[p];
-      return view.autoEligible ? AUTO_LEVELS.map((level) => view.cells[level].state) : null;
-    }));
-    const changed = lastStateSignature !== null && lastStateSignature !== signature;
-    lastStateSignature = signature;
-    if (changed) {
-      stateEpoch++;
-      emitChanged();
-    }
-  }
-  const auto = await readHelperAuto(options.autoContext ?? (options.projectPath ? { projectPath: options.projectPath } : {}));
-  const budget = orchestrationSettings.getAutoBudgetSetting();
-  return { autoRules: { rules: orchestrationSettings.getHelperAutoRules(), editable: !options.projectPath }, autoBudget: { policy: budget === 'invalid' ? null : budget ?? null, invalid: budget === 'invalid', editable: !options.projectPath },
-    revision: helperRoutingRevision(), serverTime: new Date(Date.now()).toISOString(), labels: HELPER_ROUTING_LABELS, providers, auto, copilotAuto: orchestrationSettings.getCopilotAuto() };
-}
-
 // ── Changing them ────────────────────────────────────────────────────────
-
-export type HelperRoutingErrorCode = 'invalid_helper_routing' | 'helper_routing_stale' | 'model_unavailable' | 'effort_unavailable';
-
-export class HelperRoutingError extends Error {
-  constructor(
-    readonly code: HelperRoutingErrorCode,
-    message: string,
-    /** Fresh values, for a stale write. */
-    readonly settings?: HelperRoutingSettings,
-  ) {
-    super(message);
-  }
-}
-
-function sameCell(a: PresetCell | undefined, b: PresetCell | undefined): boolean {
-  return !!a && !!b && a.model === b.model && (a.effort ?? null) === (b.effort ?? null);
-}
-
-function cellText(cell: PresetCell | undefined): string | null {
-  return cell ? `${cell.model}/${cell.effort ?? 'none'}` : null;
-}
-
-/** Writes run one at a time, so two can't both pass the revision check. */
-let writes = serialQueue();
-/** A project write made here, which moves the revision itself. */
-let ownProjectWrites = 0;
-
-interface PresetWriteOrigin {
-  surface: SettingsAuditSurface;
-  /** For a write at project scope: only `auto`. */
-  projectPath?: string;
-}
-
-function checkShape(update: HelperRoutingUpdate): void {
-  const invalid = (message: string) => new HelperRoutingError('invalid_helper_routing', message);
-  if (typeof update?.revision !== 'string' || savedPartOf(update.revision) === null) throw invalid('Send the revision this change was made from.');
-  if (!update.cells?.length && !update.reset && update.auto === undefined && update.copilotAuto === undefined && update.autoBudgetPolicy === undefined && update.autoRule === undefined) throw invalid('Send cells to change, a reset, auto, copilotAuto, autoBudgetPolicy, or autoRule.');
-  if (update.copilotAuto !== undefined && typeof update.copilotAuto !== 'boolean') throw invalid('copilotAuto must be true or false.');
-  if (update.autoBudgetPolicy !== undefined && !isAutoBudgetPolicy(update.autoBudgetPolicy)) throw invalid('autoBudgetPolicy needs version 1, enabled, and whole retained percentages from 0 to 100 for Claude Code and Codex.');
-  if (update.autoRule !== undefined && !isHelperAutoRuleChange(update.autoRule)) throw invalid('autoRule needs an operation and valid provider, UTC window and IANA display zone; no model override is supported.');
-  for (const cell of update.cells ?? []) {
-    if (!isPresetProvider(cell?.provider)) throw invalid(`${String(cell?.provider)} has no presets.`);
-    if (!isAutoLevel(cell.difficulty)) throw invalid(`difficulty must be one of ${AUTO_LEVELS.join(', ')}.`);
-    if (!isPresetModel(cell.model)) throw invalid('That isn\'t a model id.');
-    if (leavesModelToCli(cell.provider, cell.model)) throw invalid('A preset has to name a model, not leave it to the CLI.');
-    if (cell.effort !== null && !isEffortValue(cell.effort)) throw invalid('effort must be a level or null.');
-  }
-  const { reset } = update;
-  if (reset) {
-    if (reset.provider !== undefined && !isPresetProvider(reset.provider)) throw invalid(`${String(reset.provider)} has no presets.`);
-    if (reset.difficulty !== undefined && !isAutoLevel(reset.difficulty)) throw invalid(`difficulty must be one of ${AUTO_LEVELS.join(', ')}.`);
-    if (reset.difficulty !== undefined && reset.provider === undefined) throw invalid('Resetting one difficulty needs its provider.');
-  }
-}
-
-function afterReset(saved: SavedPresets, reset: HelperRoutingUpdate['reset']): SavedPresets {
-  if (!reset) return saved;
-  if (!reset.provider) return {};
-  const provider = reset.provider as PresetProvider;
-  if (!reset.difficulty) {
-    const { [provider]: _dropped, ...rest } = saved;
-    return rest;
-  }
-  const { [reset.difficulty as AutoLevel]: _cell, ...cells } = saved[provider] ?? {};
-  const { [provider]: _old, ...rest } = saved;
-  return Object.keys(cells).length > 0 ? { ...rest, [provider]: cells } : rest;
-}
-
-async function auditPresetChanges(before: SavedPresets, after: SavedPresets, surface: SettingsAuditSurface): Promise<void> {
-  for (const provider of PRESET_PROVIDERS) {
-    for (const level of AUTO_LEVELS) {
-      const was = before[provider]?.[level];
-      const now = after[provider]?.[level];
-      if (cellText(was) === cellText(now)) continue;
-      await appendSettingsAudit({ surface, scope: 'app', key: `helper_presets.${provider}.${level}`, before: cellText(was), after: cellText(now), outcome: 'ok' });
-    }
-  }
-}
-
-/**
- * Change or reset presets, app-wide. A value is checked against the CLI's list
- * first: a live list refuses, and a fallback list accepts it, shown as unverified.
- * A write made from an older revision changes nothing and returns fresh values,
- * so a person sees them and decides. Nothing retries it. Throws HelperRoutingError.
- */
-export function updateHelperPresets(update: HelperRoutingUpdate, origin: PresetWriteOrigin): Promise<HelperRoutingSettings> {
-  const release: () => void = !origin.projectPath && isAutoBudgetPolicy(update?.autoBudgetPolicy)
-    && savedPartOf(update.revision) === orchestrationSettings.getPresetsRevision()
-    ? orchestrationSettings.stageAutoBudgetRestriction(update.autoBudgetPolicy) : () => undefined;
-  return writes(() => writePresets(update, origin).finally(release));
-}
-
-async function writePresets(update: HelperRoutingUpdate, { surface, projectPath }: PresetWriteOrigin): Promise<HelperRoutingSettings> {
-  const action = (update?.auto !== undefined || update?.copilotAuto !== undefined || update?.autoBudgetPolicy !== undefined) && !update.cells?.length && !update.reset ? 'toggle'
-    : update?.reset && !update.cells?.length
-    ? update.reset.difficulty ? 'reset_cell' : update.reset.provider ? 'reset_provider' : 'reset_all'
-    : 'set';
-  const refuse = async (err: HelperRoutingError): Promise<never> => {
-    await appendSettingsAudit({ surface, scope: 'app', key: 'helper_presets', outcome: 'refused', code: err.code });
-    helperPresetsChanged(action, surface, false);
-    throw err;
-  };
-
-  try {
-    checkShape(update);
-    const invalid = (message: string) => new HelperRoutingError('invalid_helper_routing', message);
-    if (projectPath) {
-      if (update.cells?.length || update.reset || update.copilotAuto !== undefined || update.autoBudgetPolicy !== undefined || update.autoRule !== undefined) throw invalid('A project can only turn Auto off.');
-      if (update.auto !== 'off' && update.auto !== null) throw invalid('A project can only set auto to off or null.');
-    } else if (update.auto !== undefined && typeof update.auto !== 'boolean') {
-      throw invalid('App-wide, auto is true or false.');
-    }
-  } catch (err) {
-    // telemetry-exempt: validated input refusals are returned through refuse; unexpected errors propagate.
-    if (err instanceof HelperRoutingError) return refuse(err);
-    throw err;
-  }
-  const audit = (key: string, before: SettingsAuditValue, after: SettingsAuditValue, scope: 'app' | 'project' = 'app') =>
-    appendSettingsAudit({ surface, scope, key, before, after, outcome: 'ok' });
-  const stale = async () => refuse(new HelperRoutingError(
-    'helper_routing_stale',
-    'These presets changed since this page loaded. Check the new values and make your change again.',
-    // Fresh values for what the page was showing: at a project's scope, that project's.
-    await readHelperRouting(projectPath ? { projectPath } : {}),
-  ));
-  if (savedPartOf(update.revision) !== orchestrationSettings.getPresetsRevision()) return stale();
-
-  for (const { provider, model, effort } of update.cells ?? []) {
-    const check = await checkCell(provider, { model, effort });
-    if (check.state === 'stale') {
-      return refuse(new HelperRoutingError(check.staleReason as HelperRoutingErrorCode, check.message ?? 'That choice isn\'t offered.'));
-    }
-  }
-
-  if (update.autoRule !== undefined) {
-    const change = update.autoRule;
-    const before = orchestrationSettings.getHelperAutoRules();
-    const existing = 'id' in change ? before.find((r) => r.id === change.id) : undefined;
-    if (change.operation !== 'create' && !existing) return refuse(new HelperRoutingError('invalid_helper_routing', 'That provider rule no longer exists. Refresh before editing.'));
-    const next = before.filter((r) => r.id !== existing?.id);
-    if (change.operation !== 'delete') next.push({ id: existing?.id ?? randomUUID(), createdAtMs: existing?.createdAtMs ?? Date.now(),
-      provider: change.provider, startMs: change.startMs, endMs: change.endMs, zone: change.zone });
-    await orchestrationSettings.saveHelperAutoRules(next);
-    await audit('helper_auto.rules', JSON.stringify(before), JSON.stringify(next));
-  }
-  if (update.auto !== undefined) {
-    if (projectPath) {
-      let before: 'off' | null = null;
-      // This write moves the revision itself, so what it returns is current.
-      ownProjectWrites++;
-      try {
-        // Only helperAuto changes, on the defaults as they are then (#3262).
-        await updateProjectAgentDefaults(projectPath, (defaults) => {
-          before = defaults.helperAuto ?? null;
-          const { helperAuto: _old, ...rest } = defaults;
-          return { ...rest, ...(update.auto === 'off' && { helperAuto: 'off' as const }) };
-        });
-      } finally {
-        ownProjectWrites--;
-      }
-      await orchestrationSettings.bumpPresetsRevision();
-      await audit('helper_auto', before, update.auto === 'off' ? 'off' : null, 'project');
-    } else {
-      const before = orchestrationSettings.getAutoHelpers();
-      await orchestrationSettings.saveAutoHelpers(update.auto === true);
-      await audit('helper_auto', before, update.auto === true);
-    }
-  }
-  if (update.copilotAuto !== undefined) {
-    const before = orchestrationSettings.getCopilotAuto();
-    await orchestrationSettings.saveCopilotAuto(update.copilotAuto);
-    await audit('helper_auto.copilot-cli', before, update.copilotAuto);
-  }
-  if (update.autoBudgetPolicy !== undefined) {
-    const saved = orchestrationSettings.getAutoBudgetSetting();
-    const before = saved && saved !== 'invalid' ? saved : null;
-    await orchestrationSettings.saveAutoBudgetPolicy(update.autoBudgetPolicy);
-    await audit('helper_auto.budget.enabled', before ? before.enabled : null, update.autoBudgetPolicy.enabled);
-    for (const provider of AUTO_RESERVE_PROVIDERS) {
-      await audit(`helper_auto.budget.${provider}`, before ? before.reserves[provider] : null, update.autoBudgetPolicy.reserves[provider]);
-    }
-  }
-  if (projectPath || (!update.cells?.length && !update.reset)) {
-    helperPresetsChanged(action, surface, true);
-    appLog('core:orchestration', 'info', 'Helper Auto setting changed', { meta: { action, surface, scope: projectPath ? 'project' : 'app' } });
-    emitChanged();
-    return readHelperRouting(projectPath ? { projectPath } : {});
-  }
-
-  const before = orchestrationSettings.getPresets();
-  const next = afterReset(before, update.reset);
-  const result: SavedPresets = Object.fromEntries(Object.entries(next).map(([p, cells]) => [p, { ...cells }]));
-  for (const { provider, difficulty, model, effort } of update.cells ?? []) {
-    const p = provider as PresetProvider;
-    const d = difficulty as AutoLevel;
-    // Only what differs from a built-in is kept, so a built-in that moves on is followed.
-    // Minimum and maximum have none, so a choice there is kept as made.
-    if (isHelperDifficulty(d) && sameCell({ model, effort }, BUILTIN_PRESETS[p][d])) {
-      if (result[p]) delete result[p]![d];
-      if (result[p] && Object.keys(result[p]!).length === 0) delete result[p];
-    } else {
-      (result[p] ??= {})[d] = { model, effort };
-    }
-  }
-  await orchestrationSettings.savePresets(result);
-  await auditPresetChanges(before, result, surface);
-  helperPresetsChanged(action, surface, true);
-  appLog('core:orchestration', 'info', 'Helper presets changed', { meta: { action, surface } });
-  emitChanged();
-  return readHelperRouting();
-}
-
-/**
- * A change elsewhere decided something about Auto: move the revision, in turn with
- * writes, so a page holding the old one is refused with fresh values.
- */
-setRoutingPolicyListener(() => {
-  if (ownProjectWrites > 0) return;
-  void writes(async () => {
-    await orchestrationSettings.bumpPresetsRevision();
-    emitChanged();
-  }).catch((err: unknown) => {
-    // telemetry-exempt: logged; the next read still shows what is true now.
-    appLog('core:orchestration', 'warn', 'Could not move the helper routing revision', { meta: { error: errorType(err) } });
-  });
-});
-
-/** For testing: wait for writes and revision moves to settle. */
-export function _settleHelperRoutingForTesting(): Promise<unknown> {
-  return writes.settled();
-}
 
 /** For testing. */
 export function _resetHelperRoutingForTesting(): void {
-  stateEpoch = 0;
-  lastStateSignature = null;
-  lastEmitted = null;
+  resetHelperRoutingRevisionForTesting();
   _resetHelperAutoStateForTesting();
   _resetQuotaPacingForTesting();
   untriedTrials.clear();
-  writes = serialQueue();
-  listeners.clear();
+  resetHelperRoutingWritesForTesting();
 }

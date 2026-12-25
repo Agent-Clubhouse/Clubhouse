@@ -312,7 +312,7 @@ This review lists every component in `HelpersSettingsView.tsx` and
 review source is `HelperPresetsSection.tsx`. The provider rules
 editor it renders (`HelperAutoRules`) keeps its existing specialized row.
 
-- Every field goes through `helper-routing.ts` `updateHelperPresets`, with
+- Every field goes through `helper-routing-writes.ts` `updateHelperPresets`, with
   the presets revision and one writer at a time. A stale revision changes
   nothing and returns the current values.
 - Smart routing (`autoHelpers`), Prefer useful work before quota resets and
