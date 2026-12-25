@@ -1,13 +1,18 @@
 import React from 'react';
 import { render, screen, act, waitFor, fireEvent } from '@testing-library/react';
 import { createMockAPI } from '../../testing';
-import type { PluginAPI } from '../../../../shared/plugin-types';
+import { createUIAPI } from '../../plugin-api-ui';
+import { useToastStore } from '../../../stores/toastStore';
+import { manifest as filesManifest } from './manifest';
+import type { PluginAPI, PluginContext } from '../../../../shared/plugin-types';
 
-const editorProps = vi.hoisted(() => ({ current: null as null | { value: string; filePath: string; onSave?: (c: string) => unknown } }));
+const editorProps = vi.hoisted(() => ({
+  current: null as null | { value: string; draft?: string; filePath: string; onSave?: (c: string) => unknown; onChange?: (c: string) => void },
+}));
 
 vi.mock('../canvas/ReadOnlyMonacoEditor', async (importOriginal) => ({
   ...await importOriginal<typeof import('../canvas/ReadOnlyMonacoEditor')>(),
-  ReadOnlyMonacoEditor: (props: { value: string; filePath: string; onSave?: (c: string) => unknown }) => {
+  ReadOnlyMonacoEditor: (props: { value: string; draft?: string; filePath: string; onSave?: (c: string) => unknown; onChange?: (c: string) => void }) => {
     editorProps.current = props;
     return React.createElement('div', { 'data-testid': 'editor' }, `${props.filePath}:${props.value}`);
   },
@@ -22,7 +27,7 @@ vi.mock('../../../../renderer/stores/editorSettingsStore', () => ({
     sel({ editorName: 'Editor', loadSettings: () => {} }),
 }));
 
-import { FileViewerCanvasWidget } from './FileViewerCanvasWidget';
+import { FileViewerCanvasWidget, clearCanvasFileDrafts } from './FileViewerCanvasWidget';
 
 function deferred<T>() {
   let resolve!: (v: T) => void;
@@ -31,7 +36,7 @@ function deferred<T>() {
   return { promise, resolve, reject };
 }
 
-function setup() {
+function setup(uiOverride?: PluginAPI['ui']) {
   const reads = new Map<string, ReturnType<typeof deferred<string>>>();
   const writeFile = vi.fn(async () => {});
   const showError = vi.fn();
@@ -48,7 +53,7 @@ function setup() {
       }),
       writeFile,
     },
-    ui: { ...base.ui, showError },
+    ui: uiOverride ?? { ...base.ui, showError },
   });
   const props = (filePath: string) => ({
     widgetId: 'w1',
@@ -61,7 +66,11 @@ function setup() {
 }
 
 describe('FileViewerCanvasWidget — stale reads', () => {
-  beforeEach(() => { editorProps.current = null; });
+  beforeEach(() => {
+    editorProps.current = null;
+    clearCanvasFileDrafts();
+    useToastStore.setState({ toasts: [] });
+  });
 
   it('ignores a late read for a previously selected file and never saves it over the new file', async () => {
     const { reads, writeFile, props } = setup();
@@ -117,6 +126,44 @@ describe('FileViewerCanvasWidget — stale reads', () => {
 
     await act(async () => { await editorProps.current!.onSave!('A edited'); });
     expect(showError).toHaveBeenCalledWith(expect.stringContaining('EACCES'));
+  });
+
+  it('shows an error toast with the plugin name via createUIAPI when saving fails and keeps the draft unsaved (#6413)', async () => {
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const ctx: PluginContext = {
+      pluginId: filesManifest.id,
+      pluginPath: '',
+      scope: 'project',
+      projectId: 'p1',
+      projectPath: '/p',
+      subscriptions: [],
+      settings: {},
+    };
+    const { reads, writeFile, props } = setup(createUIAPI(ctx, filesManifest));
+    writeFile.mockRejectedValueOnce(new Error('EACCES'));
+
+    try {
+      render(<FileViewerCanvasWidget {...props('a.ts')} />);
+      await waitFor(() => expect(reads.has('a.ts')).toBe(true));
+      await act(async () => { reads.get('a.ts')!.resolve('A content'); });
+
+      act(() => { editorProps.current!.onChange!('A edited'); });
+      expect(editorProps.current!.draft).toBe('A edited');
+
+      await act(async () => { await editorProps.current!.onSave!('A edited'); });
+
+      expect(errorSpy).toHaveBeenCalledWith('[Plugin Error] Failed to save: Error: EACCES');
+      expect(useToastStore.getState().toasts).toEqual([
+        expect.objectContaining({
+          type: 'error',
+          message: 'Files: Failed to save: Error: EACCES',
+        }),
+      ]);
+      expect(editorProps.current!.draft).toBe('A edited');
+      expect(editorProps.current!.value).toBe('A content');
+    } finally {
+      errorSpy.mockRestore();
+    }
   });
 });
 

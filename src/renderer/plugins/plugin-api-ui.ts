@@ -5,6 +5,7 @@ import type {
   ApprovalDialogOptions,
   ConfirmDialogOptions,
   PluginContext,
+  PluginManifest,
   UIAPI,
   CommandsAPI,
   EventsAPI,
@@ -19,6 +20,7 @@ import { hasContextEnded, NOTHING_TO_DISPOSE } from './plugin-api-shared';
 import { useAgentStore } from '../stores/agentStore';
 import { useProjectStore } from '../stores/projectStore';
 import { useRemoteProjectStore } from '../stores/remoteProjectStore';
+import { useToastStore } from '../stores/toastStore';
 import { useUIStore } from '../stores/uiStore';
 import { EmptyState } from '../components/EmptyState';
 import { isDispatcherAgent } from '../features/dispatcher/dispatcherStore';
@@ -35,15 +37,57 @@ function confirmOptions(options: unknown): ConfirmDialogOptions | undefined {
   };
 }
 
-export function createUIAPI(ctx: PluginContext): UIAPI {
+const MAX_TOAST_LABEL_LENGTH = 60;
+const MAX_TOAST_MESSAGE_LENGTH = 500;
+
+/** Plugin input is untrusted: accept strings only, collapse control chars/whitespace, and bound length. */
+function normalizeToastText(value: unknown, maxLength: number): string {
+  if (typeof value !== 'string') return '';
+  let out = '';
+  let pendingSpace = false;
+  for (let i = 0; i < value.length; i++) {
+    const code = value.charCodeAt(i);
+    const ch = value[i];
+    if (code <= 0x20 || (code >= 0x7f && code <= 0x9f) || /\s/.test(ch)) {
+      if (out.length > 0) pendingSpace = true;
+      continue;
+    }
+    if (out.length >= maxLength) {
+      return `${out.slice(0, maxLength - 1).trimEnd()}…`;
+    }
+    if (pendingSpace) {
+      if (out.length + 1 >= maxLength) return `${out.slice(0, maxLength - 1).trimEnd()}…`;
+      out += ' ';
+      pendingSpace = false;
+    }
+    out += ch;
+  }
+  return out;
+}
+
+export function createUIAPI(ctx: PluginContext, manifest?: PluginManifest): UIAPI {
+  const pluginLabel = normalizeToastText(manifest?.name, MAX_TOAST_LABEL_LENGTH)
+    || normalizeToastText(ctx.pluginId, MAX_TOAST_LABEL_LENGTH)
+    || 'Plugin';
+
+  const emitToast = (message: unknown, type: 'info' | 'error'): void => {
+    const prefix = type === 'error' ? '[Plugin Error]' : '[Plugin Notice]';
+    const log = type === 'error' ? console.error : console.log;
+    if (typeof message === 'string') log(`${prefix} ${message}`);
+    else log(prefix, message);
+    if (hasContextEnded(ctx)) return;
+    const cleanMessage = normalizeToastText(message, MAX_TOAST_MESSAGE_LENGTH);
+    if (!cleanMessage) return;
+    useToastStore.getState().addToast(`${pluginLabel}: ${cleanMessage}`, type);
+  };
+
   return {
     EmptyState,
     showNotice(message: string): void {
-      // Simple notification using existing notification system
-      console.log(`[Plugin Notice] ${message}`);
+      emitToast(message, 'info');
     },
     showError(message: string): void {
-      console.error(`[Plugin Error] ${message}`);
+      emitToast(message, 'error');
     },
     async showConfirm(message: string, options?: ConfirmDialogOptions): Promise<boolean> {
       const { promise, cleanup } = showConfirmDialog(message, confirmOptions(options));

@@ -67,7 +67,7 @@ export function createPluginAPI(ctx: PluginContext, mode?: PluginRenderMode, man
     projects: gate('projects', 'projects', () => createProjectsAPI(), projectsAvailable, 'project'),
     git: gate('git', 'git', () => createGitAPI(ctx), projectAvailable && !!ctx.projectPath),
     storage: gate('storage', 'storage', () => createStorageAPI(ctx)),
-    ui: gate('ui', 'notifications', () => createUIAPI(ctx)),
+    ui: gate('ui', 'notifications', () => createUIAPI(ctx, manifest)),
     commands: gate('commands', 'commands', () => createCommandsAPI(ctx)),
     events: gate('events', 'events', () => createEventsAPI()),
     settings: createSettingsAPI(ctx), // always available
