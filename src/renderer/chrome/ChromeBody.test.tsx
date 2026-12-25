@@ -14,6 +14,7 @@ vi.mock('./pages/NewAgentPage', () => ({ NewAgentPage: ({ request }: { request: 
 
 import { ChromeBody } from './ChromeBody';
 import { HelpView } from '../features/help/LazyHelp';
+import { DispatcherView } from '../features/dispatcher/LazyDispatcherView';
 import { NewAgentPage } from './pages/LazyNewAgentPage';
 import { DEFAULT_PANEL, panelScopeKey, useAgentPanelStore } from './agentPanelStore';
 import { useChromeStore } from './chromeStore';
@@ -28,7 +29,7 @@ import { openDispatcher } from '../features/dispatcher/dispatcherNav';
 import { DISPATCHER_OFF } from '../../shared/dispatcher-types';
 
 // These views load on first open; have them ready so tests see the page at once.
-beforeAll(async () => { await Promise.all([HelpView.preload(), NewAgentPage.preload(), GroupProjectsPane.preload()]); });
+beforeAll(async () => { await Promise.all([HelpView.preload(), NewAgentPage.preload(), GroupProjectsPane.preload(), DispatcherView.preload()]); });
 
 beforeEach(() => {
   useAgentPanelStore.setState({ panels: {}, activeScope: null });
