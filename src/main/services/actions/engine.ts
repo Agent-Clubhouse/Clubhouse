@@ -25,7 +25,6 @@ import {
   MAX_CHAIN_DEPTH,
   MAX_MISSED_RUNS,
   MAX_RUNS_PER_HOUR,
-  assertActionInput,
   cronTimesBetween,
   nextCronTime,
   parseCron,
@@ -43,7 +42,6 @@ import {
   type ActionRunTrigger,
   type ActionStep,
   type ActionStepResult,
-  type ActionTrigger,
   type EventTrigger,
 } from '../../../shared/actions';
 import { parseAgentAddress } from '../../../shared/agent-address';
@@ -53,7 +51,8 @@ import { AgentActivity } from './agent-activity';
 import type { EngineDeps, EngineObservation, EngineState, ObservationBody, PersistedWait, RunReasonCode } from './engine-ports';
 import { agentSubject, delayMsOf, matchesSource, occurrenceDetail, occurrencesFor, recheckFields, type Occurrence } from './event-occurrences';
 import { ReadRights } from './read-rights';
-import type { ActionQueueSettlement, ActionQueueSettlementMeta } from '../../../shared/chat';
+import { RunRecord } from './run-record';
+import { SaveChecks } from './save-checks';
 
 export type * from './engine-ports';
 
@@ -78,25 +77,6 @@ const SOURCE_UNREADABLE = 'The source permission or read access is no longer ava
 
 /** State kept per action, dropped with the action. */
 const PER_ACTION_STATE = ['lastFiredDate', 'throttleStarts', 'hourlyStarts', 'idleFiredAt'] as const;
-
-/** How a message that didn't arrive ends its run. Of several, the one with the highest rank does. */
-interface DeliveryLoss { outcome: 'uncertain' | 'expired' | 'cancelled'; code: RunReasonCode; rank: number }
-
-/** What a queued message's settlement says on its step, and for one that didn't arrive, what it does to the run. */
-const SETTLED_DELIVERY: Record<ActionQueueSettlement, { detail: string; loss?: DeliveryLoss }> = {
-  delivered: { detail: 'Delivered the queued message' },
-  uncertain: { detail: 'Delivery could not be confirmed', loss: { outcome: 'uncertain', code: 'delivery_uncertain', rank: 3 } },
-  expired: { detail: 'Queued message expired before delivery', loss: { outcome: 'expired', code: 'delivery_expired', rank: 2 } },
-  replaced: { detail: 'Queued message replaced by a newer message from this action', loss: { outcome: 'cancelled', code: 'delivery_replaced', rank: 1 } },
-  dropped: { detail: 'Queued message dropped before delivery', loss: { outcome: 'cancelled', code: 'delivery_dropped', rank: 1 } },
-};
-
-/** Whether two owners are the same person, Dispatcher, agent or Clubhouse. */
-function sameOwner(a: ActionOwner, b: ActionOwner): boolean {
-  if (a.kind === 'agent' || b.kind === 'agent') return a.kind === 'agent' && b.kind === 'agent' && a.agentId === b.agentId;
-  if (a.kind === 'group_project' || b.kind === 'group_project') return a.kind === 'group_project' && b.kind === 'group_project' && a.groupProjectId === b.groupProjectId;
-  return a.kind === b.kind;
-}
 
 function hasStepTarget(step: ActionStep, agentId: string): boolean {
   if (step.kind === 'quick') return step.worktreeAgentId === agentId;
@@ -163,10 +143,12 @@ export class ActionsEngine {
   /** Writes of actions and state together, so a tick can tell that one already happened. */
   private fullWrites = 0;
 
+  private readonly checks: SaveChecks;
   private readonly reads: ReadRights;
   private readonly activity: AgentActivity;
 
   constructor(private readonly deps: EngineDeps) {
+    this.checks = new SaveChecks({ facts: deps.facts, rights: deps.rights, now: () => this.now(), list: () => this.list() });
     this.reads = new ReadRights({
       facts: deps.facts, rights: deps.rights, action: (id) => this.actions.get(id), subscriberOf: (owner) => this.subscriberOf(owner),
     });
@@ -390,74 +372,12 @@ export class ActionsEngine {
 
   // ── Writes ──
 
-  /** The agents and projects an action names must exist when it is saved. */
-  private checkTargets(trigger: Action['trigger'], steps: ActionStep[]): void {
-    const f = this.deps.facts;
-    const agent = (id: string) => {
-      if (!f.agentExists(id)) throw new ActionError('invalid_input', 'One of the agents it names isn’t in Clubhouse.');
-    };
-    const project = (id: string) => {
-      if (!f.projectName(id)) throw new ActionError('invalid_input', 'One of the projects it names isn’t in Clubhouse.');
-    };
-    if (trigger.kind === 'event') {
-      // A "when X is deleted" trigger may name an agent that is about to go.
-      if (trigger.source.kind === 'agent' && trigger.event !== 'agent.deleted') agent(trigger.source.agentId);
-      if (trigger.source.kind === 'project') project(trigger.source.projectId);
-    }
-    for (const s of steps) {
-      if (s.kind === 'quick') {
-        project(s.projectId);
-        if (s.worktreeAgentId) agent(s.worktreeAgentId);
-      } else if (s.kind === 'message' && parseAgentAddress(s.agentId).machine) {
-        if (!f.remoteMessageTarget?.(s.agentId)) throw new ActionError('invalid_input', 'The remote message target is offline, unknown, or unsupported.');
-      } else if (s.kind !== 'notify' && s.kind !== 'group_post') agent(s.agentId);
-    }
-  }
-
-  /** Why the owner may not have this trigger and these steps, or null. */
-  private refusal(owner: ActionOwner, trigger: ActionTrigger, steps: ActionStep[]): string | null {
-    const source = this.deps.rights.checkSource(owner, trigger);
-    if (source) return source;
-    for (const step of steps) {
-      const reason = this.deps.rights.checkStep(owner, step);
-      if (reason) return reason;
-    }
-    return null;
-  }
-
-  /** Checked before the targets exist, so a refusal reads the same either way. */
-  private checkRights(owner: ActionOwner, trigger: ActionTrigger, steps: ActionStep[]): void {
-    const reason = this.refusal(owner, trigger, steps);
-    if (reason) throw new ActionError('not_allowed', reason);
-  }
-
-  private checkCount(owner: ActionOwner): void {
-    const max = this.deps.rights.maxActions(owner);
-    if (max === null) return;
-    const count = this.list().filter((a) => sameOwner(a.owner, owner)).length;
-    if (count >= max) throw new ActionError('not_allowed', `That’s ${max} actions already, the most this owner can have. Delete one first.`);
-  }
-
-  /** The checked input, with every agent reference in its canonical form. */
-  private validInput(input: unknown) {
-    const valid = assertActionInput(input, this.now());
-    const canonical = this.deps.facts.canonicalAgentReference;
-    if (canonical) {
-      if (valid.trigger.kind === 'event' && valid.trigger.source.kind === 'agent') valid.trigger.source.agentId = canonical(valid.trigger.source.agentId);
-      for (const step of valid.steps) {
-        if ('agentId' in step) step.agentId = canonical(step.agentId);
-        if (step.kind === 'quick' && step.worktreeAgentId) step.worktreeAgentId = canonical(step.worktreeAgentId);
-      }
-    }
-    return valid;
-  }
-
   create(input: unknown, owner: ActionOwner, opts: { subscription?: boolean; author?: ActionOwner } = {}): Action {
-    const valid = this.validInput(input);
-    this.checkRights(owner, valid.trigger, valid.steps);
-    const quickAccess = owner.kind === 'group_project' ? this.checkGroupAuthor(opts.author ?? { kind: 'user' }, valid.steps) : undefined;
-    this.checkTargets(valid.trigger, valid.steps);
-    this.checkCount(owner);
+    const valid = this.checks.validInput(input);
+    this.checks.checkRights(owner, valid.trigger, valid.steps);
+    const quickAccess = owner.kind === 'group_project' ? this.checks.checkGroupAuthor(opts.author ?? { kind: 'user' }, valid.steps) : undefined;
+    this.checks.checkTargets(valid.trigger, valid.steps);
+    this.checks.checkCount(owner);
     if (opts.subscription && !isSubscriptionShape(valid, this.subscriberOf(owner))) {
       throw new ActionError('invalid_input', 'A subscription waits for an event and messages its owner.');
     }
@@ -540,12 +460,12 @@ export class ActionsEngine {
   /** Replace an action's definition. The owner stays; rights are checked against it. */
   update(id: string, input: unknown, author: ActionOwner = { kind: 'user' }): Action {
     const current = this.require(id);
-    const valid = this.validInput(input);
-    this.checkRights(current.owner, valid.trigger, valid.steps);
-    this.checkPersonBoardAuthor(current.owner, [current.trigger, valid.trigger], author);
-    const authorCeiling = current.owner.kind === 'group_project' ? this.checkGroupAuthor(author, valid.steps) : undefined;
+    const valid = this.checks.validInput(input);
+    this.checks.checkRights(current.owner, valid.trigger, valid.steps);
+    this.checks.checkPersonBoardAuthor(current.owner, [current.trigger, valid.trigger], author);
+    const authorCeiling = current.owner.kind === 'group_project' ? this.checks.checkGroupAuthor(author, valid.steps) : undefined;
     if (current.owner.kind === 'group_project' && current.quickAccess !== 'full_access' && valid.steps.some((step) => step.kind === 'quick')) throw new ActionError('not_allowed', 'This Action was not authorized to start quick agents.');
-    this.checkTargets(valid.trigger, valid.steps);
+    this.checks.checkTargets(valid.trigger, valid.steps);
     // An edit that doesn't say keeps the on/off state: it never quietly turns back on.
     const saysEnabled = typeof input === 'object' && input !== null && typeof (input as { enabled?: unknown }).enabled === 'boolean';
     const next: Action = {
@@ -580,10 +500,10 @@ export class ActionsEngine {
   setEnabled(id: string, enabled: boolean, author: ActionOwner = { kind: 'user' }): Action {
     const current = this.require(id);
     // Turning it on checks rights again: what was allowed may not be now.
-    if (enabled) this.checkRights(current.owner, current.trigger, current.steps);
-    if (enabled) this.checkPersonBoardAuthor(current.owner, [current.trigger], author);
+    if (enabled) this.checks.checkRights(current.owner, current.trigger, current.steps);
+    if (enabled) this.checks.checkPersonBoardAuthor(current.owner, [current.trigger], author);
     if (enabled && current.owner.kind === 'group_project') {
-      this.checkGroupAuthor(author, current.steps);
+      this.checks.checkGroupAuthor(author, current.steps);
       if (current.quickAccess !== 'full_access' && current.steps.some((step) => step.kind === 'quick')) throw new ActionError('not_allowed', 'This Action was not authorized to start quick agents.');
     }
     const next: Action = { ...current, enabled, updatedAt: this.now() };
@@ -605,28 +525,6 @@ export class ActionsEngine {
     if (enabled && !current.enabled) this.armHeldState(next);
     this.persist();
     return next;
-  }
-
-  /**
-   * A person's watcher on a group board is made, edited and turned on only by a person
-   * (#3672). An agent or the Dispatcher passes itself as the author, so it can't use a
-   * person's reach to watch a board it can't read. Turning one off needs no one.
-   */
-  private checkPersonBoardAuthor(owner: ActionOwner, triggers: ActionTrigger[], author: ActionOwner): void {
-    if (owner.kind !== 'user' || author.kind === 'user') return;
-    if (triggers.some((t) => t.kind === 'event' && t.source.kind === 'group_project')) {
-      throw new ActionError('not_allowed', 'Only a person can change a watcher a person set up on a group board.');
-    }
-  }
-
-  private checkGroupAuthor(author: ActionOwner, steps: ActionStep[]): 'full_access' | 'none' {
-    const ceiling = this.deps.rights.quickCeiling?.(author) ?? 'none';
-    for (const step of steps) if (step.kind === 'quick') {
-      const reason = this.deps.rights.checkStep(author, step);
-      if (reason) throw new ActionError('not_allowed', reason);
-      if (ceiling !== 'full_access') throw new ActionError('not_allowed', 'The author cannot authorize Full access quick agents.');
-    }
-    return ceiling;
   }
 
   remove(id: string): void {
@@ -666,7 +564,7 @@ export class ActionsEngine {
   /** Run now, as a normal run. Works on an action that is off. Returns the run id. */
   runNow(id: string, author?: ActionOwner): string {
     const action = this.require(id);
-    if (author && action.owner.kind === 'group_project') this.checkGroupAuthor(author, action.steps);
+    if (author && action.owner.kind === 'group_project') this.checks.checkGroupAuthor(author, action.steps);
     this.observe(action, { type: 'trigger', trigger: 'manual' });
     return this.fire(action, { kind: 'manual', at: this.now(), detail: 'Run now' }, []);
   }
@@ -1440,76 +1338,41 @@ export class ActionsEngine {
       this.saveState();
     }
     const hidden = action.owner.kind === 'app';
-    const run: ActionRun = { id: runId, actionId, owner: action.owner, trigger, chain, startedAt: this.now(), outcome: 'running', steps: [] };
-    if (!hidden) this.deps.history.put(run);
-    this.deps.hooks?.changed?.();
-
-    let failure: string | undefined;
-    let failureCode: RunReasonCode | undefined;
-    let deliveryLoss: DeliveryLoss & { reason: string } | undefined;
-    const observeRun = (endedAt: number, why: { reason?: string; reasonCode?: RunReasonCode }) => this.observe(action, {
-      type: 'run', outcome: run.outcome, trigger: trigger.kind, steps: run.steps.length,
-      stepResults: run.steps.map((s) => ({ kind: s.kind, outcome: s.outcome })),
-      chainDepth: chain.length, durationMs: endedAt - run.startedAt, ...why,
+    const record = new RunRecord({ id: runId, actionId, owner: action.owner, trigger, chain, startedAt: this.now(), outcome: 'running', steps: [] }, {
+      now: () => this.now(),
+      save: (run) => { if (!hidden) this.deps.history.put(run); },
+      changed: () => this.deps.hooks?.changed?.(),
+      observe: (body) => this.observe(action, body),
     });
-    const refuse = (reason: string) => {
-      failure = reason;
-      failureCode = 'rights_refused';
-    };
     // What it watches is checked again on every run too: a mechanical failure, like a step.
     const sourceRefused = this.deps.rights.checkSource(action.owner, action.trigger, this.reads.deletionWitnessFor(trigger));
-    if (sourceRefused) refuse(`Couldn’t run: ${sourceRefused}`);
+    if (sourceRefused) record.refuse(`Couldn’t run: ${sourceRefused}`);
     for (const step of sourceRefused ? [] : action.steps) {
       const currentTrigger = this.reads.readableTurnTrigger(action, trigger);
       if (!currentTrigger) {
-        run.trigger = this.reads.redactedTrigger(trigger);
-        refuse(SOURCE_UNREADABLE);
+        record.run.trigger = this.reads.redactedTrigger(trigger);
+        record.refuse(SOURCE_UNREADABLE);
         break;
       }
       trigger = currentTrigger;
-      run.trigger = trigger;
+      record.run.trigger = trigger;
       // Rights are checked again on every run: what was allowed may not be now.
       const refused = this.deps.rights.checkStep(action.owner, step);
       if (step.kind === 'quick' && action.owner.kind === 'group_project' && action.quickAccess !== 'full_access') {
-        refuse('Couldn’t run: This Action was not authorized to start quick agents.');
-        run.steps.push({ kind: step.kind, outcome: 'failed', detail: failure, refusal: 'rights_refused' });
+        const reason = 'Couldn’t run: This Action was not authorized to start quick agents.';
+        record.refuseStep(step.kind, reason, reason);
         break;
       }
       if (refused) {
-        refuse(`Couldn’t run: ${refused}`);
-        run.steps.push({ kind: step.kind, outcome: 'failed', detail: refused, refusal: 'rights_refused' });
+        record.refuseStep(step.kind, `Couldn’t run: ${refused}`, refused);
         break;
       }
+      const receipt = record.nextStep();
       let result: ActionStepResult;
       let threw = false;
-      const stepIndex = run.steps.length;
-      let settlement: { delivery: ActionQueueSettlement; meta?: ActionQueueSettlementMeta } | undefined;
-      const deliveryChanged = (delivery: ActionQueueSettlement, meta?: ActionQueueSettlementMeta) => {
-        const receipt = run.steps[stepIndex];
-        // Terminal 'uncertain' is immutable: ignore any later delivery callback for this step.
-        if (receipt?.delivery === 'uncertain') return;
-        if (settlement?.delivery === 'uncertain' && delivery !== 'uncertain') return;
-        settlement = { delivery, ...(meta && { meta }) };
-        if (!receipt) return;
-        receipt.delivery = delivery;
-        if (meta?.attemptId && !receipt.attemptId) receipt.attemptId = meta.attemptId;
-        const { detail, loss } = SETTLED_DELIVERY[delivery];
-        receipt.detail = detail;
-        run.deliveryUpdatedAt = this.now();
-        if (loss) {
-          if (!deliveryLoss || loss.rank > deliveryLoss.rank) deliveryLoss = { ...loss, reason: detail };
-          if (run.outcome !== 'running' && run.outcome !== 'failed') {
-            run.outcome = deliveryLoss.outcome;
-            run.reason = deliveryLoss.reason;
-            observeRun(this.now(), { reasonCode: deliveryLoss.code });
-          }
-        }
-        if (!hidden) this.deps.history.put({ ...run, steps: [...run.steps] });
-        this.deps.hooks?.changed?.();
-      };
       try {
         const stall = this.stallDeliveries.get(trigger);
-        result = await this.deps.steps.run(step, { action, runId, stepIndex, dispatcherAgentId: this.deps.facts.dispatcherAgentId?.(), chain: [...chain, actionId], trigger, deliveryChanged,
+        result = await this.deps.steps.run(step, { action, runId, stepIndex: receipt.stepIndex, dispatcherAgentId: this.deps.facts.dispatcherAgentId?.(), chain: [...chain, actionId], trigger, deliveryChanged: receipt.deliveryChanged,
           ...(stall && {
             stallSummary: () => this.activity.stallSummary(action.owner, stall.agentId, stall.summary),
             stallGenericSummary: stall.summary,
@@ -1520,27 +1383,11 @@ export class ActionsEngine {
         threw = true;
         result = { kind: step.kind, outcome: 'failed', detail: err instanceof Error ? err.message : String(err) };
       }
-      run.steps.push(result);
-      if (settlement) deliveryChanged(settlement.delivery, settlement.meta);
-      if (!hidden) this.deps.history.put({ ...run, steps: [...run.steps] });
-      if (result.outcome === 'failed') {
-        failure = result.detail;
-        failureCode = result.refusal === 'rights_refused' ? 'rights_refused' : threw ? 'step_threw' : 'step_failed';
-        break;
-      }
+      if (!receipt.finish(result, threw)) break;
     }
+    record.end();
 
-    run.endedAt = this.now();
-    run.outcome = failure ? 'failed' : deliveryLoss?.outcome ?? 'done';
-    if (failureCode === 'rights_refused') run.refusal = 'rights_refused';
-    if (failure) run.reason = failure;
-    else if (deliveryLoss) run.reason = deliveryLoss.reason;
-    if (!hidden) this.deps.history.put({ ...run, steps: [...run.steps] });
-    observeRun(run.endedAt, {
-      ...(failure && { reason: failure }),
-      ...((failureCode ?? deliveryLoss?.code) && { reasonCode: failureCode ?? deliveryLoss?.code }),
-    });
-
+    const { failure } = record;
     const current = this.actions.get(actionId);
     if (!current) {
       // A one-time action, or one deleted during the run.
