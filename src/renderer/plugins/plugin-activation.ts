@@ -379,7 +379,7 @@ async function runStart(start: PluginStart, projectPath?: string, fence?: Plugin
         meta: { pluginId, themes: entry.manifest.contributes?.themes?.length ?? 0 },
       });
     } else if (entry.source === 'builtin') {
-      mod = store.modules[pluginId];
+      mod = usePluginStore.getState().modules[pluginId];
       if (!mod) {
         try {
           await checkPluginEffect(fence);
