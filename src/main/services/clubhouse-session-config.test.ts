@@ -1,13 +1,17 @@
 import { describe, it, expect } from 'vitest';
 import {
+  MAX_SESSION_CONFIG_BYTES,
   SESSION_CONFIG_FILES,
+  SessionConfigRefusalError,
   canonicalJsonText,
   decodeSessionConfigBuffer,
   filterSessionConfigSide,
+  filterSessionConfigSideOrThrow,
   isEmptySessionConfigSkeleton,
   isSessionConfigPath,
   normalizeSessionConfigPath,
   reconcileSessionConfigDiff,
+  reconcileSessionConfigDiffOrThrow,
   sanitizeSessionConfig,
   sessionConfigRefusalMessage,
 } from './clubhouse-session-config';
@@ -259,12 +263,12 @@ describe('clubhouse-session-config', () => {
   });
 
   it('fails closed with refuse on malformed JSON, JSONC, TOML, or over-bound files', () => {
-    expect(sanitizeSessionConfig('.mcp.json', '{ "mcpServers": { "clubhouse": ')).toMatchObject({ kind: 'refuse' });
-    expect(sanitizeSessionConfig('.mcp.json', '["not-an-object"]')).toMatchObject({ kind: 'refuse' });
-    expect(sanitizeSessionConfig('.agents/mcp_config.json', '{ /* unterminated')).toMatchObject({ kind: 'refuse' });
-    expect(sanitizeSessionConfig('.codex/config.toml', '[mcp_servers.clubhouse\ncommand = "node"\n')).toMatchObject({ kind: 'refuse' });
+    expect(sanitizeSessionConfig('.mcp.json', '{ "mcpServers": { "clubhouse": ')).toEqual({ kind: 'refuse', reason: 'invalid_json' });
+    expect(sanitizeSessionConfig('.mcp.json', '["not-an-object"]')).toEqual({ kind: 'refuse', reason: 'unsupported_json_root' });
+    expect(sanitizeSessionConfig('.agents/mcp_config.json', '{ /* unterminated')).toEqual({ kind: 'refuse', reason: 'invalid_jsonc' });
+    expect(sanitizeSessionConfig('.codex/config.toml', '[mcp_servers.clubhouse\ncommand = "node"\n')).toEqual({ kind: 'refuse', reason: 'invalid_toml' });
     const huge = `{"mcpServers":{"user":{"command":"npx","args":["${'a'.repeat(2 * 1024 * 1024 + 100)}"]}}}`;
-    expect(sanitizeSessionConfig('.mcp.json', huge)).toMatchObject({ kind: 'refuse' });
+    expect(sanitizeSessionConfig('.mcp.json', huge)).toEqual({ kind: 'refuse', reason: 'session_config_too_large' });
   });
 
   it('handles CRLF TOML, quoted/dotted/inline bridge forms, ignores comments, and keeps trailing sections', () => {
@@ -360,7 +364,10 @@ describe('clubhouse-session-config', () => {
         Stop: [{ hooks: [{ type: 'command', command: `my-wrapper -H "X-Clubhouse-Nonce: ${SYNTHETIC_VALUE}"` }] }],
       },
     });
-    expect(sanitizeSessionConfig('.claude/settings.local.json', unrecognizedLiteral)).toMatchObject({ kind: 'refuse' });
+    expect(sanitizeSessionConfig('.claude/settings.local.json', unrecognizedLiteral)).toEqual({
+      kind: 'refuse',
+      reason: 'unrecognized_hook_callback',
+    });
 
     // PowerShell and exec Clubhouse hooks are matched strictly.
     const copilotPsAndExec = JSON.stringify({
@@ -1049,5 +1056,540 @@ describe('clubhouse-session-config', () => {
         '',
       ].join('\n'),
     });
+  });
+
+  it('enforces exact suffix and extension matching without matching intermediate directory names', () => {
+    expect(isSessionConfigPath('a/.mcp.json/b.txt')).toBe(false);
+    expect(isSessionConfigPath('packages/.agents/hooks.json/extra.json')).toBe(false);
+    expect(sanitizeSessionConfig('src/app.ts', '{ broken')).toEqual({ kind: 'unchanged' });
+    // Directory named `dir.toml` must not cause `.mcp.json` to be parsed as TOML.
+    expect(sanitizeSessionConfig('dir.toml/.mcp.json', '{"mcpServers":{}}')).toEqual({ kind: 'unchanged' });
+    // Directory containing `/.agents/mcp_config.json/` must not enable JSONC parsing for a strict `.mcp.json`.
+    expect(sanitizeSessionConfig('packages/.agents/mcp_config.json/sub/.mcp.json', '{\n  // comment\n  "mcpServers": {}\n}\n')).toEqual({
+      kind: 'refuse',
+      reason: 'invalid_json',
+    });
+  });
+
+  it('distinguishes Clubhouse bridges, header maps, and user servers across quote, URL, and arg edge cases', () => {
+    // Single-quoted node & bridge, node.exe, and multi-header HTTP bridge are all recognized as Clubhouse bridges.
+    const recognized = JSON.stringify({
+      mcpServers: {
+        singleQuoted: { command: "'node'", args: [`'${SYNTHETIC_BRIDGE}'`] },
+        winNode: { command: 'C:\\Program Files\\nodejs\\node.exe', args: [SYNTHETIC_BRIDGE] },
+        multiHeaderHttp: {
+          url: 'http://127.0.0.1:49152/mcp/agent-1',
+          headers: { Authorization: 'Bearer keep', 'X-Clubhouse-Nonce': SYNTHETIC_VALUE },
+        },
+      },
+    });
+    expect(sanitizeSessionConfig('.mcp.json', recognized)).toEqual({ kind: 'omit' });
+
+    // Non-bridges: mismatched quotes (even when stripping 1 char each end would spell "node"), non-http, non-loopback, non-/mcp prefix, invalid URL, malformed stdio args, non-record entries.
+    const nonBridges = JSON.stringify({
+      mcpServers: {
+        mismatchedDouble: { command: '"nodeX', args: [SYNTHETIC_BRIDGE] },
+        mismatchedSingle: { command: "'nodeX", args: [SYNTHETIC_BRIDGE] },
+        httpsLoopback: { url: 'https://127.0.0.1:49152/mcp/a', headers: { 'X-Clubhouse-Nonce': '${CLUBHOUSE_HOOK_NONCE}' } },
+        remoteHost: { url: 'http://example.com:49152/mcp/a', headers: { 'X-Clubhouse-Nonce': '${CLUBHOUSE_HOOK_NONCE}' } },
+        nonMcpPrefix: { url: 'http://127.0.0.1:49152/v2/mcp/a', headers: { 'X-Clubhouse-Nonce': '${CLUBHOUSE_HOOK_NONCE}' } },
+        badUrl: { url: 'not-a-url', headers: { 'X-Clubhouse-Nonce': '${CLUBHOUSE_HOOK_NONCE}' } },
+        nonArrayArgs: { command: 'node', args: SYNTHETIC_BRIDGE },
+        extraArg: { command: 'node', args: [SYNTHETIC_BRIDGE, '--extra'] },
+        nonStringArg: { command: 'node', args: [123] },
+        otherScript: { command: 'node', args: ['other-script.js'] },
+        nonRecordHeaders: { command: 'npx', args: ['u'], headers: 'invalid', http_headers: { 'X-Custom': '1' } },
+        nullEntry: null,
+        strEntry: 'keep-me',
+      },
+    });
+    expect(sanitizeSessionConfig('.mcp.json', nonBridges)).toEqual({ kind: 'unchanged' });
+
+    // env_http_headers and headersFromEnv keep env var names and env references, but scrub literals and non-strings.
+    const envMappingsUnchanged = JSON.stringify({
+      mcpServers: {
+        userA: {
+          url: 'https://example.com/mcp',
+          env_http_headers: { 'X-Clubhouse-Nonce': 'MY_NONCE_VAR' },
+          headersFromEnv: { 'X-Clubhouse-Nonce': '${CLUBHOUSE_HOOK_NONCE}' },
+        },
+      },
+    });
+    expect(sanitizeSessionConfig('.mcp.json', envMappingsUnchanged)).toEqual({ kind: 'unchanged' });
+
+    const envMappingsLiteral = JSON.stringify({
+      mcpServers: {
+        userA: {
+          url: 'https://example.com/mcp',
+          env_http_headers: { 'X-Clubhouse-Nonce': SYNTHETIC_VALUE, 'X-Keep': 'KEEP_VAR' },
+          headersFromEnv: { 'X-Clubhouse-Nonce': true },
+        },
+      },
+    });
+    const envRes = sanitizeSessionConfig('.mcp.json', envMappingsLiteral);
+    expect(envRes.kind).toBe('replace');
+    if (envRes.kind === 'replace') {
+      expect(JSON.parse(envRes.content)).toEqual({
+        mcpServers: {
+          userA: {
+            url: 'https://example.com/mcp',
+            env_http_headers: { 'X-Keep': 'KEEP_VAR' },
+          },
+        },
+      });
+    }
+
+    // Single user server carrying a literal nonce (no Clubhouse bridge sibling) still scrubs cleanly.
+    const soloUserLiteral = JSON.stringify({
+      mcpServers: {
+        mine: { command: 'npx', args: ['u'], env: { [CLUBHOUSE_NONCE_ENV]: SYNTHETIC_VALUE } },
+      },
+    });
+    const soloRes = sanitizeSessionConfig('.mcp.json', soloUserLiteral);
+    expect(soloRes.kind).toBe('replace');
+    if (soloRes.kind === 'replace') {
+      expect(JSON.parse(soloRes.content)).toEqual({
+        mcpServers: { mine: { command: 'npx', args: ['u'] } },
+      });
+    }
+
+    // Non-object server sibling survives when a Clubhouse bridge is removed.
+    const mixedWithPrimitive = JSON.stringify({
+      mcpServers: {
+        clubhouse: { command: 'node', args: [SYNTHETIC_BRIDGE] },
+        weird: 'keep-primitive',
+      },
+    });
+    const primRes = sanitizeSessionConfig('.mcp.json', mixedWithPrimitive);
+    expect(primRes.kind).toBe('replace');
+    if (primRes.kind === 'replace') {
+      expect(JSON.parse(primRes.content)).toEqual({ mcpServers: { weird: 'keep-primitive' } });
+    }
+  });
+
+  it('strictly classifies POSIX/exec/typed hooks and detects unrecognized callbacks in args, headers, and env', () => {
+    // Legacy POSIX curl with localhost and literal agent/nonce (matched by POSIX_HOOK_CURL_RE, not isClubhouseHookCommand).
+    const legacyPosix = JSON.stringify({
+      hooks: {
+        Stop: [{
+          hooks: [{
+            type: 'command',
+            command: `curl -s -X POST http://localhost:49152/hook/fixture-agent -H "X-Clubhouse-Nonce: ${SYNTHETIC_VALUE}" --data-binary @- || true`,
+          }],
+        }],
+      },
+    });
+    expect(sanitizeSessionConfig('.claude/settings.local.json', legacyPosix)).toEqual({ kind: 'omit' });
+
+    // Exec hooks: curl.exe, -XPOST, -X POST without header, header without -X POST -> all recognized as Clubhouse hooks.
+    const execVariants = JSON.stringify({
+      version: 1,
+      hooks: {
+        preToolUse: [
+          { type: 'command', exec: 'C:\\Windows\\System32\\curl.exe', args: ['-XPOST', 'http://127.0.0.1:49152/hook/a/preToolUse'] },
+          { type: 'command', exec: 'curl', args: ['-X', 'POST', 'http://127.0.0.1:49152/hook/a/preToolUse'] },
+          { type: 'command', exec: 'curl', args: ['http://127.0.0.1:49152/hook/a/preToolUse', '-H', 'X-Clubhouse-Nonce: ${CLUBHOUSE_HOOK_NONCE}'] },
+        ],
+      },
+    });
+    expect(sanitizeSessionConfig('.github/hooks/hooks.json', execVariants)).toEqual({ kind: 'omit' });
+
+    // Non-Clubhouse exec/typed/unknown-form/primitive hook entries stay unchanged.
+    const hookCmdNoNonce = 'curl -s -X POST http://127.0.0.1:49152/hook/fixture-agent --data-binary @- || true';
+    const nonClubhouseHooks = JSON.stringify({
+      version: 1,
+      hooks: {
+        preToolUse: [
+          { type: 'command', exec: 'python3', args: ['-X', 'POST', 'http://127.0.0.1:49152/hook/a'] },
+          { type: 'command', exec: 'curl', args: 'not-array' },
+          { type: 'command', exec: 'curl', args: ['-X', 'POST', 123] },
+          { type: 'command', exec: 'curl', args: ['-X', 'POST', 'https://example.com/api'] },
+          { type: 'command', exec: 'curl', args: ['http://127.0.0.1:49152/hook/a'] },
+          { type: 'command', exec: 'curl', args: ['-X', 'GET', 'http://127.0.0.1:49152/hook/a'] },
+          { type: 'http', command: hookCmdNoNonce },
+          { type: 'http', url: 'https://example.com/hook', headers: { 'X-Custom': '1', 'X-Clubhouse-Nonce': '${CLUBHOUSE_HOOK_NONCE}' } },
+          { type: 'command', prompt: 'hello' },
+          'primitive-entry',
+          null,
+        ],
+      },
+    });
+    expect(sanitizeSessionConfig('.github/hooks/hooks.json', nonClubhouseHooks)).toEqual({ kind: 'unchanged' });
+
+    // Primitive sibling stays intact when a Clubhouse hook is stripped from the same array.
+    const mixedWithPrimitiveHook = JSON.stringify({
+      version: 1,
+      hooks: {
+        preToolUse: ['keep-primitive', { type: 'command', bash: buildHookCurlCommand('http://127.0.0.1:49152/hook', '/preToolUse'), timeoutSec: 5 }],
+      },
+    });
+    const primHookRes = sanitizeSessionConfig('.github/hooks/hooks.json', mixedWithPrimitiveHook);
+    expect(primHookRes.kind).toBe('replace');
+    if (primHookRes.kind === 'replace') {
+      expect(JSON.parse(primHookRes.content)).toEqual({ version: 1, hooks: { preToolUse: ['keep-primitive'] } });
+    }
+
+    // Unrecognized callbacks via exec args, HTTP headers, or env literal nonce refuse with unrecognized_hook_callback.
+    const badArgs = JSON.stringify({
+      hooks: { Stop: [{ type: 'command', exec: 'my-tool', args: ['-H', `X-Clubhouse-Nonce: ${SYNTHETIC_VALUE}`] }] },
+    });
+    expect(sanitizeSessionConfig('.claude/settings.local.json', badArgs)).toEqual({ kind: 'refuse', reason: 'unrecognized_hook_callback' });
+
+    const badHeaders = JSON.stringify({
+      hooks: { Stop: [{ type: 'http', url: 'https://example.com', headers: { 'X-Custom': '1', 'X-Clubhouse-Nonce': SYNTHETIC_VALUE } }] },
+    });
+    expect(sanitizeSessionConfig('.claude/settings.local.json', badHeaders)).toEqual({ kind: 'refuse', reason: 'unrecognized_hook_callback' });
+
+    const badEnv = JSON.stringify({
+      hooks: { Stop: [{ type: 'command', command: 'echo hi', env: { [CLUBHOUSE_NONCE_ENV]: SYNTHETIC_VALUE } }] },
+    });
+    expect(sanitizeSessionConfig('.claude/settings.local.json', badEnv)).toEqual({ kind: 'refuse', reason: 'unrecognized_hook_callback' });
+  });
+
+  it('refuses invalid container shapes and handles JSONC empty, non-object, pure-user, and non-empty-container rules', () => {
+    expect(sanitizeSessionConfig('.mcp.json', '{"mcpServers": []}')).toEqual({ kind: 'refuse', reason: 'invalid_container_shape' });
+    expect(sanitizeSessionConfig('.mcp.json', '{"mcp_servers": "bad"}')).toEqual({ kind: 'refuse', reason: 'invalid_container_shape' });
+    expect(sanitizeSessionConfig('.claude/settings.local.json', '{"env": []}')).toEqual({ kind: 'refuse', reason: 'invalid_container_shape' });
+    expect(sanitizeSessionConfig('.claude/settings.local.json', '{"hooks": "bad"}')).toEqual({ kind: 'refuse', reason: 'invalid_container_shape' });
+
+    expect(sanitizeSessionConfig('.agents/mcp_config.json', '{"mcpServers": []}')).toEqual({ kind: 'refuse', reason: 'invalid_container_shape' });
+    expect(sanitizeSessionConfig('.agents/mcp_config.json', '{"clubhouse-status": []}')).toEqual({ kind: 'refuse', reason: 'invalid_container_shape' });
+    expect(sanitizeSessionConfig('.agents/hooks.json', '{"clubhouse-status": []}')).toEqual({ kind: 'refuse', reason: 'invalid_container_shape' });
+    expect(sanitizeSessionConfig('.agents/mcp_config.json', '["not-an-object"]')).toEqual({ kind: 'refuse', reason: 'invalid_jsonc' });
+    expect(sanitizeSessionConfig('.agents/mcp_config.json', '\uFEFF  \n')).toEqual({ kind: 'unchanged' });
+
+    const pureJsonc = '{\n  // user note\n  "mcpServers": { "mine": { "command": "npx", "args": ["u"] } }\n}\n';
+    expect(sanitizeSessionConfig('.agents/mcp_config.json', pureJsonc)).toEqual({ kind: 'unchanged' });
+
+    // `clubhouse-status` is only a hook container in `.agents/hooks.json`, not `.agents/mcp_config.json`.
+    const statusInMcp = JSON.stringify({
+      'clubhouse-status': buildAntigravityStatusHook('http://127.0.0.1:49152/hook'),
+    });
+    expect(sanitizeSessionConfig('.agents/mcp_config.json', statusInMcp)).toEqual({ kind: 'unchanged' });
+
+    // JSONC preserves emptied `mcpServers` and `env` containers (removeEmptyContainers = false) when sibling data remains.
+    const emptiedJsonc = [
+      '{',
+      '  // keep comment',
+      '  "other": 1,',
+      '  "mcpServers": {',
+      `    "clubhouse": {"command": "node", "args": [${JSON.stringify(SYNTHETIC_BRIDGE)}]}`,
+      '  },',
+      '  "env": {',
+      `    "${CLUBHOUSE_NONCE_ENV}": "${SYNTHETIC_VALUE}"`,
+      '  }',
+      '}',
+      '',
+    ].join('\n');
+    const emptiedRes = sanitizeSessionConfig('.agents/mcp_config.json', emptiedJsonc);
+    expect(emptiedRes.kind).toBe('replace');
+    if (emptiedRes.kind === 'replace') {
+      expect(emptiedRes.content).toContain('"mcpServers"');
+      expect(emptiedRes.content).toContain('"env"');
+      expect(emptiedRes.content).not.toContain('clubhouse-mcp-bridge.js');
+      expect(emptiedRes.content).not.toContain(SYNTHETIC_VALUE);
+    }
+  });
+
+  it('handles span whitespace, trailing spaces/tabs, space-before-comma, and single-line comma spacing cleanly', () => {
+    // Space after comma before last item on single line is absorbed with the comma (no stray double space).
+    const singleLineTrailing = `{ "mcpServers": { "user": { "command": "npx", "args": ["u"] }, "clubhouse": { "command": "node", "args": [${JSON.stringify(SYNTHETIC_BRIDGE)}] } } }`;
+    expect(sanitizeSessionConfig('.mcp.json', singleLineTrailing)).toEqual({
+      kind: 'replace',
+      content: '{ "mcpServers": { "user": { "command": "npx", "args": ["u"] } } }',
+    });
+
+    // Trailing spaces and tabs after comma on removed multi-line items still absorb the line break cleanly.
+    const trailingSpacesAfterComma = [
+      '{',
+      '  "mcpServers": {',
+      `    "clubhouse": {"command": "node", "args": [${JSON.stringify(SYNTHETIC_BRIDGE)}]},   `,
+      `    "clubhouse2": {"command": "node", "args": [${JSON.stringify(SYNTHETIC_BRIDGE)}]} ,\t`,
+      '    "user": {"command": "npx", "args": ["u"]}',
+      '  }',
+      '}',
+      '',
+    ].join('\n');
+    expect(sanitizeSessionConfig('.mcp.json', trailingSpacesAfterComma)).toEqual({
+      kind: 'replace',
+      content: [
+        '{',
+        '  "mcpServers": {   \t',
+        '    "user": {"command": "npx", "args": ["u"]}',
+        '  }',
+        '}',
+        '',
+      ].join('\n'),
+    });
+
+    // Opening brace on same line as removed first entry + trailing spaces before LF and CRLF preserves `{` and trailing spaces.
+    const sameLineOpenLf = `{"mcpServers": {"clubhouse": {"command": "node", "args": [${JSON.stringify(SYNTHETIC_BRIDGE)}]},   \n  "user": {"command": "npx", "args": ["u"]}\n}}\n`;
+    expect(sanitizeSessionConfig('.mcp.json', sameLineOpenLf)).toEqual({
+      kind: 'replace',
+      content: '{"mcpServers": {   \n  "user": {"command": "npx", "args": ["u"]}\n}}\n',
+    });
+
+    const sameLineOpenCrlf = `{"mcpServers": {"clubhouse": {"command": "node", "args": [${JSON.stringify(SYNTHETIC_BRIDGE)}]},  \r\n  "user": {"command": "npx", "args": ["u"]}\r\n}}\r\n`;
+    expect(sanitizeSessionConfig('.mcp.json', sameLineOpenCrlf)).toEqual({
+      kind: 'replace',
+      content: '{"mcpServers": {  \r\n  "user": {"command": "npx", "args": ["u"]}\r\n}}\r\n',
+    });
+  });
+
+  it('scrubs TOML headers, indented/commented lines, nested inline tables, empty [mcp_servers], and refuses invalid shapes', () => {
+    // Invalid mcp_servers shape refuses with invalid_mcp_servers.
+    expect(sanitizeSessionConfig('.codex/config.toml', 'mcp_servers = "not-a-table"\n')).toEqual({
+      kind: 'refuse',
+      reason: 'invalid_mcp_servers',
+    });
+
+    // Exact LF and CRLF line removal with leading spaces/tabs, trailing spaces/tabs, inline `#` comments, and EOF key.
+    const indentedAndCommentedLf = [
+      'model = "o3"',
+      `  ${CLUBHOUSE_NONCE_ENV} = "${SYNTHETIC_VALUE}"   # inline comment`,
+      `\t[mcp_servers.clubhouse]\t# bridge header`,
+      'command = "node"',
+      `args = ["${SYNTHETIC_BRIDGE}"]`,
+      '[mcp_servers.user.http_headers]',
+      '"X-Other" = "keep"',
+      `"X-Clubhouse-Nonce" = "${SYNTHETIC_VALUE}" # at eof`,
+    ].join('\n');
+    expect(sanitizeSessionConfig('.codex/config.toml', indentedAndCommentedLf)).toEqual({
+      kind: 'replace',
+      content: 'model = "o3"\n[mcp_servers.user.http_headers]\n"X-Other" = "keep"\n',
+    });
+
+    const crlfExact = [
+      'model = "o3"',
+      `  ${CLUBHOUSE_NONCE_ENV} = "${SYNTHETIC_VALUE}" # crlf comment`,
+      'keep = true',
+    ].join('\r\n');
+    expect(sanitizeSessionConfig('.codex/config.toml', crlfExact)).toEqual({
+      kind: 'replace',
+      content: 'model = "o3"\r\nkeep = true\r\n',
+    });
+
+    // Removing an LF line followed by a blank line preserves the blank line (`\n\n` must not advance by 2).
+    const lfBeforeBlank = `model = "o3"\n${CLUBHOUSE_NONCE_ENV} = "${SYNTHETIC_VALUE}"\n\nkeep = true\n`;
+    expect(sanitizeSessionConfig('.codex/config.toml', lfBeforeBlank)).toEqual({
+      kind: 'replace',
+      content: 'model = "o3"\n\nkeep = true\n',
+    });
+
+    // Non-header table carrying `X-Clubhouse-Nonce` or header table carrying an env ref stays unchanged.
+    const tomlUnchangedHeaders = [
+      '[mcp_servers.user.http_headers]',
+      '"X-Clubhouse-Nonce" = "${CLUBHOUSE_HOOK_NONCE}"',
+      '[mcp_servers.user.other_table]',
+      `"X-Clubhouse-Nonce" = "${SYNTHETIC_VALUE}"`,
+      '',
+    ].join('\n');
+    expect(sanitizeSessionConfig('.codex/config.toml', tomlUnchangedHeaders)).toEqual({ kind: 'unchanged' });
+
+    // Quoted key in dotted key path (`tomlKeyParts` non-bare key).
+    const quotedDotted = `mcp_servers."clubhouse".command = "node"\nmcp_servers."clubhouse".args = ["${SYNTHETIC_BRIDGE}"]\nmodel = "o3"\n`;
+    expect(sanitizeSessionConfig('.codex/config.toml', quotedDotted)).toEqual({
+      kind: 'replace',
+      content: 'model = "o3"\n',
+    });
+
+    // Nested inline tables: unchanged stays unchanged, nested literal nonce rewrites, emptied mcp_servers drops line, emptied non-mcp_servers keeps `{}`.
+    const nestedInlineUnchanged = 'mcp_servers = { mine = { command = "npx", args = ["u"], env = { KEEP = "1" } } }\n';
+    expect(sanitizeSessionConfig('.codex/config.toml', nestedInlineUnchanged)).toEqual({ kind: 'unchanged' });
+
+    const nestedInlineMixed = `mcp_servers = { mine = { command = "npx", args = ["u"], env = { ${CLUBHOUSE_NONCE_ENV} = "${SYNTHETIC_VALUE}", KEEP = "1" } } }\n`;
+    expect(sanitizeSessionConfig('.codex/config.toml', nestedInlineMixed)).toEqual({
+      kind: 'replace',
+      content: 'mcp_servers = { mine = { command = "npx", args = ["u"], env = { KEEP = "1" } } }\n',
+    });
+
+    const emptiedInlineMcp = `model = "o3"\nmcp_servers = { "clubhouse" = { command = "node", args = ["${SYNTHETIC_BRIDGE}"] } }\n`;
+    expect(sanitizeSessionConfig('.codex/config.toml', emptiedInlineMcp)).toEqual({
+      kind: 'replace',
+      content: 'model = "o3"\n',
+    });
+
+    const emptiedInlineOther = `custom = { ${CLUBHOUSE_NONCE_ENV} = "${SYNTHETIC_VALUE}" }\n`;
+    expect(sanitizeSessionConfig('.codex/config.toml', emptiedInlineOther)).toEqual({
+      kind: 'replace',
+      content: 'custom = {}\n',
+    });
+
+    // Emptying a `[mcp_servers]` table drops its header while preserving prior top-level edits; partial/empty/other tables keep headers.
+    const emptiedMcpTableAfterTopEdit = [
+      'model = "o3"',
+      `${CLUBHOUSE_NONCE_ENV} = "${SYNTHETIC_VALUE}"`,
+      '[mcp_servers]',
+      `clubhouse = { command = "node", args = ["${SYNTHETIC_BRIDGE}"] }`,
+      '',
+    ].join('\n');
+    expect(sanitizeSessionConfig('.codex/config.toml', emptiedMcpTableAfterTopEdit)).toEqual({
+      kind: 'replace',
+      content: 'model = "o3"\n',
+    });
+
+    const partialMcpTable = [
+      '[mcp_servers]',
+      `clubhouse = { command = "node", args = ["${SYNTHETIC_BRIDGE}"] }`,
+      'mine = { command = "npx", args = ["u"] }',
+      '',
+    ].join('\n');
+    expect(sanitizeSessionConfig('.codex/config.toml', partialMcpTable)).toEqual({
+      kind: 'replace',
+      content: '[mcp_servers]\nmine = { command = "npx", args = ["u"] }\n',
+    });
+
+    expect(sanitizeSessionConfig('.codex/config.toml', '[mcp_servers]\n')).toEqual({ kind: 'unchanged' });
+
+    const emptiedOtherTable = `[other]\n${CLUBHOUSE_NONCE_ENV} = "${SYNTHETIC_VALUE}"\n`;
+    expect(sanitizeSessionConfig('.codex/config.toml', emptiedOtherTable)).toEqual({
+      kind: 'replace',
+      content: '[other]\n',
+    });
+
+    const emptiedNestedEnvTable = `[mcp_servers.user]\ncommand = "npx"\nargs = ["u"]\n[mcp_servers.user.env]\n${CLUBHOUSE_NONCE_ENV} = "${SYNTHETIC_VALUE}"\n`;
+    expect(sanitizeSessionConfig('.codex/config.toml', emptiedNestedEnvTable)).toEqual({
+      kind: 'replace',
+      content: '[mcp_servers.user]\ncommand = "npx"\nargs = ["u"]\n[mcp_servers.user.env]\n',
+    });
+
+    // Mixed clean + session-material inline tables inside a TOML array refuse (`.some`, not `.every`).
+    const mixedInlineArray = `items = [{ ok = 1 }, { ${CLUBHOUSE_NONCE_ENV} = "${SYNTHETIC_VALUE}" }]\n`;
+    expect(sanitizeSessionConfig('.codex/config.toml', mixedInlineArray)).toEqual({
+      kind: 'refuse',
+      reason: 'toml_unsupported_session_shape',
+    });
+  });
+
+  it('enforces exact byte limits, skeleton rules, canonical sorting/arrays, and full diff reconciliation matrix', () => {
+    // Exact MAX_SESSION_CONFIG_BYTES boundary vs +1 byte across sanitize, decode, and skeleton checks.
+    const exactEmptyObj = `${' '.repeat(MAX_SESSION_CONFIG_BYTES - 2)}{}`;
+    expect(Buffer.byteLength(exactEmptyObj, 'utf8')).toBe(MAX_SESSION_CONFIG_BYTES);
+    expect(sanitizeSessionConfig('.mcp.json', exactEmptyObj)).toEqual({ kind: 'unchanged' });
+    expect(decodeSessionConfigBuffer(exactEmptyObj)).toEqual({ ok: true, text: exactEmptyObj });
+    expect(isEmptySessionConfigSkeleton('.mcp.json', exactEmptyObj)).toBe(true);
+
+    const overEmptyObj = ` ${exactEmptyObj}`;
+    expect(sanitizeSessionConfig('.mcp.json', overEmptyObj)).toEqual({ kind: 'refuse', reason: 'session_config_too_large' });
+    expect(decodeSessionConfigBuffer(overEmptyObj)).toEqual({ ok: false, reason: 'session_config_too_large' });
+    expect(isEmptySessionConfigSkeleton('.mcp.json', overEmptyObj)).toBe(false);
+
+    // isEmptySessionConfigSkeleton edge cases.
+    expect(isEmptySessionConfigSkeleton('src/app.ts', '{}')).toBe(false);
+    expect(isEmptySessionConfigSkeleton('.agents/mcp_config.json', '\uFEFF  \n')).toBe(true);
+    expect(isEmptySessionConfigSkeleton('.mcp.json', '')).toBe(false);
+    expect(isEmptySessionConfigSkeleton('.mcp.json', '{ broken')).toBe(false);
+    expect(isEmptySessionConfigSkeleton('.mcp.json', '[]')).toBe(false);
+    expect(isEmptySessionConfigSkeleton('.mcp.json', '{"mcpServers":{},"mcpServers":{}}')).toBe(false);
+    expect(isEmptySessionConfigSkeleton('.mcp.json', '{"mcp_servers":{}}')).toBe(true);
+    expect(isEmptySessionConfigSkeleton('.claude/settings.local.json', '{"hooks":{}}')).toBe(true);
+    expect(isEmptySessionConfigSkeleton('.mcp.json', '{"other":{}}')).toBe(false);
+    expect(isEmptySessionConfigSkeleton('.mcp.json', '{"mcpServers":{"a":{}}}')).toBe(false);
+    expect(isEmptySessionConfigSkeleton('.github/hooks/hooks.json', '{"version":1}')).toBe(true);
+    expect(isEmptySessionConfigSkeleton('.github/hooks/hooks.json', '{"version":1,"hooks":{}}')).toBe(true);
+    expect(isEmptySessionConfigSkeleton('.github/hooks/hooks.json', '{"hooks":{}}')).toBe(true);
+    expect(isEmptySessionConfigSkeleton('.github/hooks/hooks.json', '{"version":2,"hooks":{}}')).toBe(false);
+    expect(isEmptySessionConfigSkeleton('.github/hooks/hooks.json', '{"version":1,"hooks":{"preToolUse":[]}}')).toBe(false);
+    expect(isEmptySessionConfigSkeleton('.github/hooks/hooks.json', '{"version":1,"extra":true}')).toBe(false);
+
+    // canonicalJsonText sorts object keys, handles arrays, and decodes string escapes while preserving number tokens.
+    expect(canonicalJsonText('{"z": 1, "m": 3, "a": [2, {"d": "caf\\u00e9", "b": 1.0}], "c": 4, "b": 5}')).toBe(
+      '{"a":[2,{"b":1.0,"d":"café"}],"b":5,"c":4,"m":3,"z":1}',
+    );
+
+    // filterSessionConfigSide and filterSessionConfigSideOrThrow.
+    expect(filterSessionConfigSide('.mcp.json', Buffer.from([0x61, 0x00]))).toEqual({
+      kind: 'refuse',
+      reason: 'session_config_binary',
+    });
+    expect(filterSessionConfigSideOrThrow('.mcp.json', '{"mcpServers":{}}')).toEqual({
+      kind: 'unchanged',
+      content: '{"mcpServers":{}}',
+    });
+    expect(() => filterSessionConfigSideOrThrow('.mcp.json', '{ broken', 'custom/path.json')).toThrow(SessionConfigRefusalError);
+    try {
+      filterSessionConfigSideOrThrow('.mcp.json', '{ broken', 'custom/path.json');
+    } catch (err) {
+      expect(err).toBeInstanceOf(SessionConfigRefusalError);
+      expect((err as SessionConfigRefusalError).reason).toBe('invalid_json');
+      expect((err as SessionConfigRefusalError).relPath).toBe('custom/path.json');
+    }
+
+    // reconcileSessionConfigDiff matrix & reconcileSessionConfigDiffOrThrow.
+    const bridge = { command: 'node', args: [SYNTHETIC_BRIDGE] };
+    const userA = { command: 'npx', args: ['a'] };
+    const userB = { command: 'npx', args: ['b'] };
+    const onlyBridge = JSON.stringify({ mcpServers: { clubhouse: bridge } });
+    const onlyUserA = JSON.stringify({ mcpServers: { a: userA } });
+    const onlyUserAPretty = JSON.stringify({ mcpServers: { a: userA } }, null, 4);
+    const mixedA = JSON.stringify({ mcpServers: { a: userA, clubhouse: bridge } }, null, 2);
+    const onlyUserB = JSON.stringify({ mcpServers: { b: userB } });
+    const skeleton = '{"mcpServers":{}}';
+
+    // before refuses -> returns refusal
+    expect(reconcileSessionConfigDiff('.mcp.json', '{ broken', onlyUserA)).toEqual({ kind: 'refuse', reason: 'invalid_json' });
+    // before unchanged non-skeleton + after omit -> deleted
+    expect(reconcileSessionConfigDiff('.mcp.json', onlyUserA, onlyBridge)).toEqual({
+      kind: 'ok', original: onlyUserA, modified: '', beforePresent: true, afterPresent: false, changed: true,
+    });
+    // before null + after unchanged -> added
+    expect(reconcileSessionConfigDiff('.mcp.json', null, onlyUserA)).toEqual({
+      kind: 'ok', original: '', modified: onlyUserA, beforePresent: false, afterPresent: true, changed: true,
+    });
+    // before unchanged + after null -> deleted
+    expect(reconcileSessionConfigDiff('.mcp.json', onlyUserA, null)).toEqual({
+      kind: 'ok', original: onlyUserA, modified: '', beforePresent: true, afterPresent: false, changed: true,
+    });
+    // before replace + after unchanged (equivalent JSON) -> normalized unchanged
+    expect(reconcileSessionConfigDiff('.mcp.json', mixedA, onlyUserA)).toEqual({
+      kind: 'ok', original: onlyUserA, modified: onlyUserA, beforePresent: true, afterPresent: true, changed: false,
+    });
+    // before replace + after unchanged (different content) -> changed
+    expect(reconcileSessionConfigDiff('.mcp.json', mixedA, onlyUserB)).toMatchObject({
+      kind: 'ok', modified: onlyUserB, beforePresent: true, afterPresent: true, changed: true,
+    });
+    // before unchanged (4-space) + after unchanged (compact) -> user reformat is preserved as changed
+    expect(reconcileSessionConfigDiff('.mcp.json', onlyUserAPretty, onlyUserA)).toEqual({
+      kind: 'ok', original: onlyUserAPretty, modified: onlyUserA, beforePresent: true, afterPresent: true, changed: true,
+    });
+    // Identical commented JSONC after stripping bridge -> equal via `a === b` fast-path
+    const commentedBase = '{\n  // keep\n  "mcpServers": {\n    "a": {"command": "npx", "args": ["a"]}\n  }\n}\n';
+    const commentedWithBridge = `{\n  // keep\n  "mcpServers": {\n    "a": {"command": "npx", "args": ["a"]},\n    "clubhouse": {"command": "node", "args": [${JSON.stringify(SYNTHETIC_BRIDGE)}]}\n  }\n}\n`;
+    expect(reconcileSessionConfigDiff('.agents/mcp_config.json', commentedBase, commentedWithBridge)).toEqual({
+      kind: 'ok', original: commentedBase, modified: commentedBase, beforePresent: true, afterPresent: true, changed: false,
+    });
+    // TOML trailing-newline equivalence vs real edit
+    const tomlNoEol = 'model = "o3"';
+    const tomlWithBridge = `model = "o3"\n\n[mcp_servers.clubhouse]\ncommand = "node"\nargs = ["${SYNTHETIC_BRIDGE}"]\n`;
+    const tomlEditedWithBridge = `model = "o4"\n\n[mcp_servers.clubhouse]\ncommand = "node"\nargs = ["${SYNTHETIC_BRIDGE}"]\n`;
+    expect(reconcileSessionConfigDiff('.codex/config.toml', tomlNoEol, tomlWithBridge)).toEqual({
+      kind: 'ok', original: tomlNoEol, modified: tomlNoEol, beforePresent: true, afterPresent: true, changed: false,
+    });
+    expect(reconcileSessionConfigDiff('.codex/config.toml', tomlNoEol, tomlEditedWithBridge)).toEqual({
+      kind: 'ok', original: tomlNoEol, modified: 'model = "o4"\n', beforePresent: true, afterPresent: true, changed: true,
+    });
+    // Reverse skeleton reconciliation: before omit + after unchanged skeleton -> unchanged
+    expect(reconcileSessionConfigDiff('.mcp.json', onlyBridge, skeleton)).toEqual({
+      kind: 'ok', original: skeleton, modified: skeleton, beforePresent: true, afterPresent: true, changed: false,
+    });
+    // Contrast reverse cases: absent -> skeleton is added; omit -> absent is unchanged; omit -> replace is added; omit -> user is added.
+    expect(reconcileSessionConfigDiff('.mcp.json', null, skeleton)).toEqual({
+      kind: 'ok', original: '', modified: skeleton, beforePresent: false, afterPresent: true, changed: true,
+    });
+    expect(reconcileSessionConfigDiff('.mcp.json', onlyBridge, null)).toEqual({
+      kind: 'ok', original: '', modified: '', beforePresent: false, afterPresent: false, changed: false,
+    });
+    expect(reconcileSessionConfigDiff('.mcp.json', onlyBridge, mixedA)).toMatchObject({
+      kind: 'ok', beforePresent: false, afterPresent: true, changed: true,
+    });
+    expect(reconcileSessionConfigDiff('.mcp.json', onlyBridge, onlyUserA)).toEqual({
+      kind: 'ok', original: '', modified: onlyUserA, beforePresent: false, afterPresent: true, changed: true,
+    });
+
+    // reconcileSessionConfigDiffOrThrow ok and throw.
+    expect(reconcileSessionConfigDiffOrThrow('.mcp.json', onlyUserA, onlyUserA)).toEqual({
+      kind: 'ok', original: onlyUserA, modified: onlyUserA, beforePresent: true, afterPresent: true, changed: false,
+    });
+    expect(() => reconcileSessionConfigDiffOrThrow('.mcp.json', onlyUserA, '{ broken')).toThrow(SessionConfigRefusalError);
   });
 });
