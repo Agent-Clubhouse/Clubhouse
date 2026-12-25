@@ -1,26 +1,27 @@
-import { useEffect, useId, useMemo, useRef, useState } from 'react';
+import { useId, useMemo, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
 import {
   AUTO_LEVEL_FOLLOWS, AUTO_LEVELS, isAutoBoundLevel, isLastResortProvider, type AutoLevel, type PresetCell, type PresetCellView, type PresetChoice,
   type ProviderRoutingView,
 } from '../../../shared/helper-routing';
 import {
-  assignableCells, autoOptimizePreview, benchmarkEntryKey, buildBenchmarkLandscape, buildParetoView, BUNDLED_BENCHMARK_CATALOG,
-  computeAutoOptimizeProposal, isPlottableEntry, tierComparisons, type AutoOptimizeChange, type AutoOptimizeIneligibleReason,
-  type AutoOptimizeProposal, type BenchmarkCatalog, type LandscapePoint, type ParetoCellInput, type ParetoPoint, type ParetoProviderInput,
-  type ParetoView, type ProviderLandscape,
+  assignableCells, benchmarkEntryKey, buildBenchmarkLandscape, buildParetoView, BUNDLED_BENCHMARK_CATALOG, isPlottableEntry, tierComparisons,
+  type BenchmarkCatalog, type LandscapePoint, type ParetoCellInput, type ParetoPoint, type ParetoProviderInput, type ParetoView,
 } from '../../../shared/helper-benchmarks';
 import { providerDescriptor } from '../../../shared/providers/descriptors';
 import { Button } from '../../components/Button';
 import { TabList, tabPanelProps } from '../../components/TabList';
-import { orderedProviders, providerName, type Eligible } from './helper-auto-pick';
+import { providerName, type Eligible } from './helper-auto-pick';
 import { suboptimalChoices, type SuboptimalChoice } from './helper-chart-tuning';
 import { settingsHelp, settingsInput } from './SettingsLayout';
 import {
-  availabilityText, choiceName, COST_BASIS, coverageText, entryName, formatCost, formatSuccess, number, pointKey, pointName, type PointReference,
-  pointWarnings, provenance, regressionWarning, standingText, TIERS, UNAVAILABLE,
+  availabilityText, choiceName, COST_BASIS, entryName, formatCost, formatSuccess, number, pointKey, pointName, type PointReference, pointWarnings,
+  provenance, regressionWarning, standingText, TIERS, UNAVAILABLE,
 } from './helper-chart-text';
 import { Plot, ProviderMarker, providerStyle } from './HelperParetoPlot';
+import { ALL_PROVIDERS, BenchmarkTable, type DataRow, LandscapeTable, PointModel, PointWarnings } from './HelperBenchmarkTables';
+
+export { AUTO_OPTIMIZE_PENDING, AutoOptimizeControls, useAutoOptimize } from './HelperAutoOptimize';
 
 interface HelperParetoChartProps {
   providers: ReadonlyArray<[string, ProviderRoutingView]>;
@@ -45,7 +46,7 @@ interface HelperParetoChartProps {
   onPreviewOptimize?: () => void;
 }
 
-type JumpToPreset = NonNullable<HelperParetoChartProps['onJumpToPreset']>;
+export type JumpToPreset = NonNullable<HelperParetoChartProps['onJumpToPreset']>;
 
 const MISSING_BUILTIN: PresetCell = { model: '', effort: null };
 
@@ -110,316 +111,6 @@ function tierUses(view: ParetoView, include: (point: ParetoPoint) => boolean = (
     }
   }
   return uses;
-}
-
-function PointModel({ point, resolvedModel }: { point: ParetoPoint; resolvedModel?: string }) {
-  const show = (model: string | null, effort: string | null) => (model ? choiceName(model, effort) : UNAVAILABLE);
-  return (
-    <div className="break-words">
-      <div>Saved: {point.savedModel ? show(point.savedModel, point.savedEffort) : 'No override'}</div>
-      <div>Effective: {show(resolvedModel ? `${point.effectiveModel} (${resolvedModel})` : point.effectiveModel, point.effectiveEffort)}</div>
-      {point.follows && <div>Follows {TIERS[point.follows]}</div>}
-      {point.pending && <div className="text-ctp-blue">Pending preview</div>}
-      {point.stale && <div className="text-ctp-yellow">Stale fallback</div>}
-    </div>
-  );
-}
-
-function PointWarnings({ warnings }: { warnings: readonly string[] }) {
-  if (!warnings.length) return null;
-  return <ul className="text-ctp-yellow">{warnings.map((warning) => <li key={warning}>{warning}</li>)}</ul>;
-}
-
-type DataRow = {
-  point: ParetoPoint;
-  coverage: ParetoView['providers'][number]['coverage'];
-  provenance: string;
-  warnings: string[];
-  resolvedModel?: string;
-};
-type SortValue = string | number | null;
-const dataColumns = (metricLabel: string): ReadonlyArray<{ label: string; value: (row: DataRow) => SortValue }> => [
-  { label: 'Provider', value: ({ point }) => providerName(point.provider) },
-  { label: 'Tier', value: ({ point }) => AUTO_LEVELS.indexOf(point.tier) },
-  { label: 'Model & Effort', value: ({ point }) => point.effectiveModel === null ? null : `${point.effectiveModel} ${point.effectiveEffort ?? ''}` },
-  { label: metricLabel, value: ({ point }) => point.match.entry?.successRatePct ?? null },
-  { label: 'Approx. Cost/Task', value: ({ point }) => point.match.entry?.costUsdPerTask ?? null },
-  { label: 'Provenance', value: (row) => row.provenance },
-  { label: 'Coverage & Warnings', value: ({ coverage }) => coverage.plottable },
-];
-
-function BenchmarkTable({ id, rows, metricLabel, caption, onInspect, jump }: {
-  id: string;
-  metricLabel: string;
-  rows: DataRow[];
-  caption: string;
-  onInspect: (point: ParetoPoint, trigger: HTMLButtonElement) => void;
-  jump: (point: ParetoPoint) => JumpToPreset | undefined;
-}) {
-  const [sort, setSort] = useState<{ column: number; descending: boolean }>();
-  const columns = dataColumns(metricLabel);
-  const sorted = sort ? [...rows].sort((a, b) => {
-    const value = columns[sort.column].value;
-    const left = value(a);
-    const right = value(b);
-    if (left === null || right === null) return Number(left === null) - Number(right === null);
-    const comparison = typeof left === 'number' && typeof right === 'number' ? left - right : String(left).localeCompare(String(right));
-    return sort.descending ? -comparison : comparison;
-  }) : rows;
-  return (
-    <div className="overflow-x-auto">
-      <table id={id} className="w-full min-w-[720px] border-collapse text-left text-xs">
-        <caption className="py-2 text-left text-ctp-subtext0">{caption}</caption>
-        <thead className="bg-surface-0">
-          <tr>
-            {columns.map(({ label }, column) => (
-              <th key={label} scope="col" aria-sort={sort?.column === column ? sort.descending ? 'descending' : 'ascending' : 'none'}>
-                <button
-                  type="button" className="focus-ring px-2 py-1.5 text-left"
-                  onClick={() => setSort((previous) => ({ column, descending: previous?.column === column && !previous.descending }))}
-                >
-                  {label}{sort?.column === column && <span aria-hidden="true"> {sort.descending ? '↓' : '↑'}</span>}
-                </button>
-              </th>
-            ))}
-            <th scope="col" className="px-2">Actions</th>
-          </tr>
-        </thead>
-        <tbody>
-          {sorted.map(({ point, coverage, provenance: source, warnings, resolvedModel }) => {
-            const goTo = jump(point);
-            return (
-              <tr key={pointKey(point)} data-testid={`helper-pareto-row-${point.provider}-${point.tier}`}
-                className="border-t border-surface-1 align-top [&>td]:px-2 [&>td]:py-1.5 [&>th]:px-2 [&>th]:py-1.5">
-                <td>{providerName(point.provider)}</td>
-                <th scope="row">{TIERS[point.tier]}</th>
-                <td><PointModel point={point} resolvedModel={resolvedModel} /></td>
-                <td>{formatSuccess(point.match.entry)}</td>
-                <td>{formatCost(point.match.entry?.costUsdPerTask)}</td>
-                <td>{source}</td>
-                <td><div>{coverageText(coverage)}</div><PointWarnings warnings={warnings} /></td>
-                <td>
-                  <Button kind="quiet" aria-label={`Inspect ${pointName(point)}`} onClick={(event) => onInspect(point, event.currentTarget)}>Inspect</Button>
-                  {goTo && <Button kind="quiet" aria-label={`Go to preset: ${pointName(point)}`} onClick={() => goTo(point.provider, point.tier)}>Go to preset</Button>}
-                </td>
-              </tr>
-            );
-          })}
-        </tbody>
-      </table>
-    </div>
-  );
-}
-
-const LANDSCAPE_COLUMNS = (metricLabel: string) => ['Provider', 'Model', 'Effort', metricLabel, 'Approx. Cost/Task', 'Standing', 'Presets', 'Availability'];
-const ALL_PROVIDERS = '';
-
-/** Lets each table row be saved for `tier`. It covers results the plot can't place, too. */
-interface RowAssignment {
-  tier: AutoLevel;
-  state: (point: LandscapePoint) => 'assignable' | 'current' | 'unavailable';
-  disabled: boolean;
-  onAssign: (point: LandscapePoint) => void;
-}
-
-/** One button before and after saving, never natively disabled, so keyboard focus stays on the row. */
-function AssignButton({ point, assign: { tier, state, disabled, onAssign } }: {
-  point: LandscapePoint;
-  assign: RowAssignment;
-}) {
-  const status = state(point);
-  if (status === 'unavailable') return <span className="text-ctp-subtext0">Can’t be assigned</span>;
-  const current = status === 'current';
-  const inert = current || disabled;
-  return (
-    <Button aria-disabled={inert || undefined} className={inert ? 'opacity-50' : ''}
-      aria-label={current ? `${TIERS[tier]} uses ${entryName(point.entry)} now` : `Use ${entryName(point.entry)} for ${TIERS[tier]}`}
-      onClick={() => { if (!inert) onAssign(point); }}>
-      {current ? 'In use' : `Use for ${TIERS[tier]}`}
-    </Button>
-  );
-}
-
-/** Every benchmarked model and effort as text, for anyone not using the plot. */
-function LandscapeTable({ id, landscape, metricLabel, benchmarkName, use, assign }: {
-  id: string;
-  landscape: readonly ProviderLandscape[];
-  metricLabel: string;
-  benchmarkName: string;
-  use: (point: LandscapePoint) => string | null;
-  assign?: RowAssignment;
-}) {
-  const [filter, setFilter] = useState(ALL_PROVIDERS);
-  // A filter for a CLI that was hidden since shows every visible one.
-  const chosen = landscape.some(({ provider }) => provider === filter) ? filter : ALL_PROVIDERS;
-  const shown = landscape.filter(({ provider }) => chosen === ALL_PROVIDERS || provider === chosen);
-  const rows = shown.flatMap(({ points }) => points);
-  const missing = shown.filter(({ points }) => !points.length).map(({ provider }) => providerName(provider));
-  return (
-    <div id={id} className="space-y-2">
-      {landscape.length > 1 && <label className="flex items-center gap-2">
-        Show results for
-        <select className={settingsInput} value={chosen} onChange={(event) => setFilter(event.currentTarget.value)}>
-          <option value={ALL_PROVIDERS}>All visible CLIs</option>
-          {landscape.map(({ provider }) => <option key={provider} value={provider}>{providerName(provider)}</option>)}
-        </select>
-      </label>}
-      {missing.length > 0 && <p className={settingsHelp}>No results in this benchmark: {missing.join(', ')}.</p>}
-      {rows.length > 0 && (
-        <div className="overflow-x-auto">
-          <table className="w-full min-w-[720px] border-collapse text-left text-xs">
-            <caption className="py-2 text-left text-ctp-subtext0">All benchmarked models · {benchmarkName} · Cheapest first for each CLI</caption>
-            <thead className="bg-surface-0">
-              <tr>{LANDSCAPE_COLUMNS(metricLabel).map((label) => <th key={label} scope="col" className="px-2 py-1.5">{label}</th>)}
-                {assign && <th scope="col" className="px-2 py-1.5">Assign</th>}
-              </tr>
-            </thead>
-            <tbody>
-              {rows.map((point) => (
-                <tr key={point.key} data-testid="helper-pareto-landscape-row" data-provider={point.provider} data-standing={point.standing}
-                  className="border-t border-surface-1 align-top [&>td]:px-2 [&>td]:py-1.5 [&>th]:px-2 [&>th]:py-1.5">
-                  <td>{providerName(point.provider)}</td>
-                  <th scope="row">{point.entry.canonicalModelId}</th>
-                  <td>{point.entry.effort}</td>
-                  <td>{formatSuccess(point.entry)}</td>
-                  <td>{formatCost(point.entry.costUsdPerTask)}</td>
-                  <td>{standingText(point, metricLabel)}</td>
-                  <td>{use(point) ?? 'Not used'}</td>
-                  <td>{availabilityText(point)}</td>
-                  {assign && <td><AssignButton point={point} assign={assign} /></td>}
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      )}
-    </div>
-  );
-}
-
-const INELIGIBLE_REASON: Record<AutoOptimizeIneligibleReason, string> = {
-  inactive: 'it’s turned off or not available',
-  not_editable: 'its presets can’t be edited here',
-  no_live_models: 'its live model list isn’t available',
-};
-export const AUTO_OPTIMIZE_PENDING = 'Previewing Auto-optimize. Nothing is saved yet.';
-const signed = (value: number, text: string) => `${value > 0 ? '+' : value < 0 ? '−' : '±'}${text}`;
-
-/**
- * Auto-optimize for a page that edits presets. It only computes from what the
- * page already loaded. While `open`, the proposal follows the selected
- * benchmark and the presets, so what is shown is always what would be saved.
- * `scope` limits it to one CLI, while the page tunes only that one.
- */
-export function useAutoOptimize(providers: Readonly<Record<string, ProviderRoutingView>> | undefined, scope?: string) {
-  const { benchmarks } = BUNDLED_BENCHMARK_CATALOG;
-  const [open, setOpen] = useState(false);
-  const [benchmarkId, setBenchmarkId] = useState(benchmarks[0].id);
-  const proposals = useMemo(() => {
-    const all = providers ? orderedProviders(providers) : [];
-    const scoped = all.filter(([provider]) => provider === scope);
-    const entries = scoped.length ? scoped : all;
-    return new Map(benchmarks.map((item): [string, AutoOptimizeProposal] => [item.id, computeAutoOptimizeProposal(item, entries)]));
-  }, [benchmarks, providers, scope]);
-  const benchmark = benchmarks.find(({ id }) => id === benchmarkId) ?? benchmarks[0];
-  const proposal = open ? proposals.get(benchmark.id) : undefined;
-  const preview = useMemo(() => (proposal ? autoOptimizePreview(proposal) : undefined), [proposal]);
-  return {
-    open, setOpen, benchmark, benchmarkId, setBenchmarkId, proposal, preview,
-    canOptimize: [...proposals.values()].some((item) => item.providers.length > 0),
-    /** The selected benchmark suggests at least one change. */
-    hasSuggestion: !!proposals.get(benchmark.id)?.hasChanges,
-  };
-}
-
-function ChangeRow({ provider, change, metricLabel }: { provider: string; change: AutoOptimizeChange; metricLabel: string }) {
-  const { tier, before, after, beforeEntry, afterEntry, costDeltaUsd, scoreDeltaPp, follows, keepsCurrent } = change;
-  return (
-    <li data-testid={`helper-optimize-${provider}-${tier}`} className="border-t border-surface-1 py-1.5">
-      <p className="break-words text-ctp-text">
-        <span className="font-medium">{TIERS[tier]}</span>: {before ? choiceName(before.model, before.effort) : UNAVAILABLE}
-        <span aria-hidden="true"> → </span><span className="sr-only"> changes to </span>
-        {choiceName(after.model, after.effort)}
-      </p>
-      <p className="text-ctp-subtext0">
-        {metricLabel}: {formatSuccess(beforeEntry)} → {formatSuccess(afterEntry)}
-        {scoreDeltaPp !== null && ` (${signed(scoreDeltaPp, `${number.format(Math.abs(scoreDeltaPp))} pp`)})`}
-        {' · Approx. cost/task: '}{formatCost(beforeEntry?.costUsdPerTask)} → {formatCost(afterEntry.costUsdPerTask)}
-        {costDeltaUsd !== null && ` (${signed(costDeltaUsd, formatCost(Math.abs(costDeltaUsd)))})`}
-      </p>
-      {follows && <p className="text-ctp-subtext0">Still follows {TIERS[follows]}.</p>}
-      {keepsCurrent && <p className="text-ctp-subtext0">Keeps this model, saved as its own choice instead of following another tier.</p>}
-    </li>
-  );
-}
-
-/** The Auto-optimize button and its before and after review. Only Apply saves. */
-export function AutoOptimizeControls({ optimize, disabled, busy, error, onApply }: {
-  optimize: ReturnType<typeof useAutoOptimize>;
-  /** Opening is off, because something else is being edited. */
-  disabled?: boolean;
-  busy: boolean;
-  error?: string | null;
-  onApply: () => void;
-}) {
-  const headingId = useId();
-  const heading = useRef<HTMLHeadingElement>(null);
-  const trigger = useRef<HTMLButtonElement>(null);
-  const wasOpen = useRef(false);
-  const { open, setOpen, benchmark, proposal, canOptimize } = optimize;
-  const shown = !!proposal;
-  useEffect(() => {
-    if (shown) heading.current?.focus();
-    else if (wasOpen.current) trigger.current?.focus();
-    wasOpen.current = shown;
-  }, [shown]);
-  const changed = proposal?.providers.filter(({ changes }) => changes.length > 0) ?? [];
-  const names = (ids: readonly string[]) => ids.map(providerName).join(', ');
-  return (
-    <div className="mb-3 space-y-2 text-xs">
-      <div className="flex items-center gap-2.5">
-        <p className={`${settingsHelp} min-w-0 flex-1`}>
-          {canOptimize ? 'Suggests presets from the selected benchmark, using only models your CLIs offer. You review the changes before anything is saved.'
-            : 'Auto-optimize needs a CLI that is turned on, with a live model list that includes benchmarked models.'}
-        </p>
-        <Button ref={trigger} disabled={disabled || busy || open || !canOptimize} aria-expanded={shown} onClick={() => setOpen(true)} data-testid="helper-optimize">
-          Auto-optimize
-        </Button>
-      </div>
-      {proposal && (
-        <section role="region" aria-labelledby={headingId} data-testid="helper-optimize-preview" className="space-y-2 rounded-md border border-surface-1 bg-surface-0 p-2.5"
-          onKeyDown={(event) => { if (event.key === 'Escape' && !busy) setOpen(false); }}>
-          <h4 id={headingId} ref={heading} tabIndex={-1} className="text-[13px] font-semibold text-ctp-text focus:outline-none">Review Auto-optimize changes</h4>
-          <p className={settingsHelp}>
-            {benchmark.name} {benchmark.version}.
-            {proposal.hasChanges ? ' Nothing is saved until you apply. The chart shows the proposed presets over the current ones.'
-              : proposal.providers.length ? ' These presets already match the suggestion, so there is nothing to change.'
-                : ' It has no results for the models your CLIs offer, so there is nothing to suggest. Try another benchmark.'}
-          </p>
-          {changed.map(({ provider, changes }) => (
-            <div key={provider}>
-              <h5 className="font-medium text-ctp-text">{providerName(provider)}</h5>
-              <ul aria-label={`${providerName(provider)} changes`}>
-                {changes.map((change) => <ChangeRow key={change.tier} provider={provider} change={change} metricLabel={benchmark.metricLabel} />)}
-              </ul>
-            </div>
-          ))}
-          <ul className="text-ctp-subtext0" data-testid="helper-optimize-notes">
-            {proposal.unchangedProviders.length > 0 && <li>Already optimal: {names(proposal.unchangedProviders)}.</li>}
-            {proposal.unbenchmarkedProviders.length > 0 && <li>Not benchmarked here, so left unchanged: {names(proposal.unbenchmarkedProviders)}.</li>}
-            {proposal.ineligibleProviders.map(({ provider, reason }) => (
-              <li key={provider}>Left unchanged: {providerName(provider)}, because {INELIGIBLE_REASON[reason]}.</li>
-            ))}
-          </ul>
-          {error && <p className="text-ctp-error" role="alert" data-testid="helper-presets-error">{error}</p>}
-          <div className="flex gap-2">
-            <Button kind="primary" disabled={busy || !proposal.hasChanges} onClick={onApply} data-testid="helper-optimize-apply">Apply</Button>
-            <Button disabled={busy} onClick={() => setOpen(false)} data-testid="helper-optimize-cancel">Cancel</Button>
-          </div>
-        </section>
-      )}
-    </div>
-  );
 }
 
 /** Whether a CLI is on and what Smart routing does with it, in a few words. Empty when there is nothing to add. */
