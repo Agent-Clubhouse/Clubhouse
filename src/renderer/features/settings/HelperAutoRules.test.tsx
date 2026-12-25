@@ -1,7 +1,8 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import { HelperAutoRules } from './HelperAutoRules';
-import type { HelperAutoRule } from '../../../shared/helper-auto-rules';
+import { HELPER_AUTO_RULE_PROVIDERS, type HelperAutoRule } from '../../../shared/helper-auto-rules';
+import { providerName } from './helper-auto-pick';
 
 const now = Date.parse('2026-11-01T09:00:00Z');
 const rule: HelperAutoRule = { id: 'r1', provider: 'codex-cli', startMs: now, endMs: now + 1000, createdAtMs: now - 1000, zone: 'America/Los_Angeles' };
@@ -56,5 +57,30 @@ describe('Helper Auto provider rule rows', () => {
     view.rerender(<HelperAutoRules {...props} editable={false} rules={[rule]} onSave={save} />);
     expect((screen.getByText('Add rule') as HTMLButtonElement).disabled).toBe(true);
     expect((screen.getByLabelText('Edit rule r1') as HTMLButtonElement).disabled).toBe(true);
+  });
+  it('lists Antigravity from HELPER_AUTO_RULE_PROVIDERS and creates, displays and edits an antigravity-cli rule', async () => {
+    const save = vi.fn(async () => true);
+    const agyRule: HelperAutoRule = { id: 'agy1', provider: 'antigravity-cli', startMs: now, endMs: now + 3600000, createdAtMs: now - 1000, zone: 'UTC' };
+    const view = render(<HelperAutoRules {...props} rules={[]} onSave={save} />);
+    fireEvent.click(screen.getByText('Add rule'));
+    const select = screen.getByLabelText('Rule provider') as HTMLSelectElement;
+    expect(Array.from(select.options).map((o) => [o.value, o.text])).toEqual(
+      HELPER_AUTO_RULE_PROVIDERS.map((p) => [p, providerName(p)]),
+    );
+    expect(Array.from(select.options).map((o) => [o.value, o.text])).toContainEqual(['antigravity-cli', 'Antigravity']);
+    fireEvent.change(select, { target: { value: 'antigravity-cli' } });
+    fireEvent.change(screen.getByLabelText('Rule start UTC'), { target: { value: '2026-11-01T09:00' } });
+    fireEvent.change(screen.getByLabelText('Rule end UTC'), { target: { value: '2026-11-01T10:00' } });
+    fireEvent.change(screen.getByLabelText('Rule display zone'), { target: { value: 'UTC' } });
+    fireEvent.submit(screen.getByRole('form'));
+    await waitFor(() => expect(save).toHaveBeenCalledWith({ operation: 'create', provider: 'antigravity-cli', startMs: now, endMs: now + 3600000, zone: 'UTC' }));
+
+    view.rerender(<HelperAutoRules {...props} rules={[agyRule]} onSave={save} />);
+    expect(within(screen.getByTestId('helper-auto-rule-agy1')).getByText('Antigravity')).toBeTruthy();
+    expect(screen.getByTestId('helper-auto-rules-why').textContent).toContain('Active rule agy1 prefers Antigravity when eligible.');
+    fireEvent.click(screen.getByLabelText('Edit rule agy1'));
+    expect((screen.getByLabelText('Rule provider') as HTMLSelectElement).value).toBe('antigravity-cli');
+    fireEvent.submit(screen.getByRole('form'));
+    await waitFor(() => expect(save).toHaveBeenLastCalledWith({ operation: 'update', id: 'agy1', provider: 'antigravity-cli', startMs: agyRule.startMs, endMs: agyRule.endMs, zone: 'UTC' }));
   });
 });

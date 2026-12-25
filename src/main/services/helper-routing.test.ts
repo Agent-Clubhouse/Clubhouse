@@ -2183,6 +2183,52 @@ describe('Auto (#2671)', () => {
         expect(refused.message).toContain(`antigravity-cli (${PARTNER}): `);
       }
     });
+
+    it('honors an active antigravity-cli rule across multiple pools, skips excluded pools and falls back when all are excluded', async () => {
+      const agyRule = { id: 'prefer-agy', provider: 'antigravity-cli' as const, startMs: now - 1000, endMs: now + 3600_000, createdAtMs: now - 1000, zone: 'UTC' };
+      W.rules = [agyRule];
+      W.quota.set('claude-code', claudeAt(10));
+
+      // Both Antigravity pools eligible: rule picks Antigravity's lower-pressure pool over Claude's 10%.
+      W.quota.set('antigravity-cli', agy(pool('Gemini Models', 65), pool(PARTNER, 40)));
+      const betterPool = await decided();
+      expect(betterPool).toMatchObject({
+        provider: 'antigravity-cli',
+        routing: { reason: 'scheduled_provider', pool: PARTNER, appliedRule: agyRule },
+      });
+      settleAutoDecision(betterPool.routing.decisionId!, 'creation_refused');
+
+      // Reserve-blocked Gemini pool (92% with 10% reserve) is skipped while Partner pool (55%) runs.
+      W.budget = defaultAutoBudgetPolicy();
+      W.quota.set('antigravity-cli', agy(pool('Gemini Models', 92), pool(PARTNER, 55)));
+      const reservePartial = await decided();
+      expect(reservePartial).toMatchObject({
+        provider: 'antigravity-cli',
+        routing: { reason: 'scheduled_provider', pool: PARTNER, appliedRule: agyRule },
+      });
+      expect(agyCandidates(reservePartial)).toEqual([
+        { pool: 'Gemini Models', eligible: false, excluded: 'auto_reserve', chosen: undefined },
+        { pool: PARTNER, eligible: true, excluded: undefined, chosen: true },
+      ]);
+      settleAutoDecision(reservePartial.routing.decisionId!, 'creation_refused');
+
+      // Near-limit Gemini pool (96% in legacy mode) is skipped while Partner pool (55%) runs.
+      W.budget = undefined;
+      W.quota.set('antigravity-cli', agy(pool('Gemini Models', 96), pool(PARTNER, 55)));
+      const nearLimitPartial = await decided();
+      expect(nearLimitPartial).toMatchObject({
+        provider: 'antigravity-cli',
+        routing: { reason: 'scheduled_provider', pool: PARTNER, appliedRule: agyRule },
+      });
+      settleAutoDecision(nearLimitPartial.routing.decisionId!, 'creation_refused');
+
+      // All Antigravity pools excluded: falls back to ordinary winner (claude-code) without appliedRule.
+      W.quota.set('antigravity-cli', agy(pool('Gemini Models', 96), pool(PARTNER, 97)));
+      const fallback = await decided();
+      expect(fallback.provider).toBe('claude-code');
+      expect(fallback.routing.appliedRule).toBeUndefined();
+      expect(fallback.routing.reason).not.toBe('scheduled_provider');
+    });
   });
 });
 
@@ -2204,13 +2250,15 @@ describe('provider rule edits through the settings writer', () => {
     expect(rule).toMatchObject(fields);
     expect(rule.id).toMatch(/^[a-f0-9-]{36}$/);
     expect(rule.createdAtMs).toBeTypeOf('number');
-    const edited = await updateHelperPresets({ revision: created.revision, autoRule: { operation: 'update', id: rule.id, ...fields, provider: 'claude-code' } }, { surface: 'mcp' });
-    expect(edited.autoRules!.rules).toEqual([{ ...rule, provider: 'claude-code' }]);
+    const edited = await updateHelperPresets({ revision: created.revision, autoRule: { operation: 'update', id: rule.id, ...fields, provider: 'antigravity-cli' } }, { surface: 'mcp' });
+    expect(edited.autoRules!.rules).toEqual([{ ...rule, provider: 'antigravity-cli' }]);
     await expect(updateHelperPresets({ revision: created.revision, autoRule: { operation: 'delete', id: rule.id } }, { surface: 'mcp' })).rejects.toMatchObject({ code: 'helper_routing_stale' });
     expect(W.rules).toHaveLength(1);
     const removed = await updateHelperPresets({ revision: edited.revision, autoRule: { operation: 'delete', id: rule.id } }, { surface: 'ui' });
     expect(removed.autoRules!.rules).toEqual([]);
-    expect(W.audit.filter((r) => r.key === 'helper_auto.rules')).toHaveLength(3);
+    const agyCreated = await updateHelperPresets({ revision: removed.revision, autoRule: { operation: 'create', ...fields, provider: 'antigravity-cli' } }, { surface: 'mcp' });
+    expect(agyCreated.autoRules!.rules[0]).toMatchObject({ ...fields, provider: 'antigravity-cli' });
+    expect(W.audit.filter((r) => r.key === 'helper_auto.rules')).toHaveLength(4);
     expect(W.telemetry.length).toBeGreaterThan(0);
   });
   it('refuses project writes, nonexistent edits, model overrides and caller-owned creation time', async () => {

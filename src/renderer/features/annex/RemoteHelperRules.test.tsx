@@ -25,6 +25,15 @@ describe('remote routing rules', () => {
     expect(screen.queryByRole('textbox')).not.toBeInTheDocument();
   });
 
+  it('renders an antigravity-cli rule cleanly instead of marking routing rules unavailable', () => {
+    show(payload([rule({ id: 'agy-1', provider: 'antigravity-cli' })]));
+    expect(screen.queryByText(/Routing rules are unavailable/)).not.toBeInTheDocument();
+    const table = screen.getByRole('table', { name: 'Routing rules on Office' });
+    expect(within(table).getByText('Antigravity')).toBeInTheDocument();
+    expect(within(table).getByText('Active')).toBeInTheDocument();
+    expect(screen.getByText('Active rule agy-1 prefers Antigravity when eligible.')).toBeInTheDocument();
+  });
+
   it.each([[now - 1, 'Scheduled'], [now, 'Active'], [now + 1000, 'Expired']])('uses inclusive start/exclusive end at host time %s', (hostNow, state) => {
     show({ ...payload([rule({ startMs: now, endMs: now + 1000 })]), serverTime: new Date(hostNow).toISOString() });
     expect(within(screen.getByRole('table')).getByText(state)).toBeInTheDocument();
