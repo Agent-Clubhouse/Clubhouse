@@ -5,7 +5,17 @@ import ts from 'typescript';
 
 // All seven telemetry sweeps from #5483 now use every(...).
 // Only the separately tracked annex stale-eviction interval remains allowed.
+/** Files that were part of annex-server.ts. */
+const annexServerParts = [
+  'advertise', 'agent-lookup', 'agent-observation', 'agent-routes', 'agent-start-stop', 'agent-status', 'app-events', 'app-routes',
+  'chat-content-routes', 'cut-off', 'details-routes', 'file-routes', 'git-operation-routes', 'group-project-routes',
+  'host-operation-routes', 'live-frames', 'network-routes', 'pairing-server', 'parked-sockets', 'peer-auth', 'phone-chat-routes',
+  'phone-command-routes', 'phone-commands', 'phone-handoff-routes', 'phone-network', 'phone-network-push', 'phone-pairing-routes',
+  'phone-settings-routes', 'phone-sync', 'quick-agents', 'route-sets', 'session-routes', 'snapshot', 'snapshot-assemble', 'snapshot-fields',
+  'snapshot-sources', 'sockets', 'terminals', 'upload-routes', 'voice-calls',
+];
 const files: Record<string, string[]> = {
+  ...Object.fromEntries(annexServerParts.map((name) => [`services/annex-${name}.ts`, [] as string[]])),
   'services/clubhouse-mcp/tools/message-file-store.ts': [],
   'services/handoff-host.ts': [],
   'services/auto-update-service.ts': [],

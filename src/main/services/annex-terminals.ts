@@ -336,12 +336,6 @@ export async function handleAgentBufferRoute(ctx: AnnexRouteContext, match: RegE
 
 export const MAX_PTY_INPUT_SIZE = 64 * 1024; // 64KB
 
-/**
- * Runs one frame from a paired peer (#4409), for a direct /ws socket and a reverse
- * subscription alike. If its handler throws, the frame is logged by type and a fixed
- * code (never its payload or the error text) and answered with an `error` frame:
- * `host_restarting` while a restart is preparing, `internal_error` otherwise.
- */
 /** One input pacer per socket (#3681), made on its first pty:input and closed with the socket. */
 const ptyInputPacers = new WeakMap<WebSocket, PtyInputPacer>();
 

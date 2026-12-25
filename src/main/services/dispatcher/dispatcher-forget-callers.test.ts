@@ -40,7 +40,7 @@ describe('who can reach Forget everything (#4663)', () => {
       'main/services/mobile-dispatcher-settings.ts',
     ]);
     // Those commands are built in one place, for the route that checks the device.
-    expect(matching(/createPhoneCommands/)).toEqual(['main/services/annex-phone-commands.ts', 'main/services/annex-server.ts']);
+    expect(matching(/createPhoneCommands/)).toEqual(['main/services/annex-phone-command-routes.ts', 'main/services/annex-phone-commands.ts']);
   });
 
   it('the desktop IPC is called only from Settings > Dispatcher, behind its confirm dialog', () => {

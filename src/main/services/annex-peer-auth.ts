@@ -37,12 +37,6 @@ export const loggedRefusals = new Set<string>();
 type PeerAuthRefusal = AnnexAuthRefusal;
 export type PeerAuthResult = AnnexAuthResult;
 
-/**
- * The one check for a connection on the main port: the client certificate names
- * a paired controller, and is exactly the certificate pinned when it paired.
- * Entries from before pinning are refused (and kept, so Settings can show them).
- * The TLS socket supplies only what it verified; the authorizer decides (#3613).
- */
 /** Metadata is accepted only after the caller's identity AND current pin were authorized. */
 export function rememberAuthenticatedClient(fingerprint: string, pin: string, info: AnnexClientInfo | null | undefined): void {
   if (info === undefined) return;
@@ -62,6 +56,12 @@ export function serverClientHeader(res: Pick<http.ServerResponse, 'setHeader'>):
   res.setHeader(ANNEX_SERVER_HEADER, serializeAnnexClientHeader(localAnnexClientInfo())!);
 }
 
+/**
+ * The one check for a connection on the main port: the client certificate names
+ * a paired controller, and is exactly the certificate pinned when it paired.
+ * Entries from before pinning are refused (and kept, so Settings can show them).
+ * The TLS socket supplies only what it verified; the authorizer decides (#3613).
+ */
 export function authenticatePeer(socket: unknown): PeerAuthResult {
   const caller = directCaller(socket);
   if (!caller) return refuse(401, 'unauthorized');
