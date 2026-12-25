@@ -12,7 +12,7 @@
  * Built-ins the maintainer cut are retired (D71): they stay in the manifest
  * but are never installed. At startup, every agent and template that uses one
  * switches to a custom copy with the same name and text, and the built-in is
- * removed (D99, `adoptRetiredBuiltins` in service.ts).
+ * removed (D99, `adoptRetiredBuiltins` in retired-builtins.ts).
  *
  * Retired built-ins no released build ever installed are removed from the
  * manifest (#3958, D257, D258): Project manager, Developer full merge,
