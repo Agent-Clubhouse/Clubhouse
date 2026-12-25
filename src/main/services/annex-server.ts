@@ -26,7 +26,7 @@ import { manageRemoteProject } from './remote-project-management';
 import { readAgentRuntimeInfo, switchDurableAgentRuntime, RuntimeSwitchError } from './agent-runtime-switch';
 import type { RuntimeMode } from '../../shared/agent-runtime-switch';
 import { onProviderRecoveryChanged } from './provider-recovery';
-import { peekPeerStoreProblem, flushPeerObservations } from './annex-peer-store';
+import { flushPeerObservations } from './annex-peer-store';
 import { onWindowBroadcast } from '../util/ipc-broadcast';
 import { annexMarketplace } from './annex-marketplace-host';
 import { MarketplaceRefusal } from './annex-marketplace';
@@ -63,7 +63,7 @@ import * as tls from 'tls';
 import * as fs from 'fs';
 import * as path from 'path';
 import * as os from 'os';
-import { createPublicKey, randomBytes, randomInt, randomUUID, timingSafeEqual } from 'crypto';
+import { randomBytes, randomUUID } from 'crypto';
 import { WebSocketServer, WebSocket } from 'ws';
 import * as annexTls from './annex-tls';
 import { MOBILE_COMMAND_TYPES, MOBILE_GRANT_ANSWERS, type MobileCommand, type MobileResponse } from '../../shared/mobile-control';
@@ -107,17 +107,12 @@ import { onDisposeRequestsChanged } from './helper-dispose-requests';
 import { MOBILE_ATTACHMENTS_CAPABILITY, MobileAttachmentService, readCappedBody } from './mobile-attachments';
 import { sniffImage } from './agent-runtime/chat-attachments';
 
-import type Bonjour from 'bonjour-service';
-import type { Service } from 'bonjour-service';
-import { createBonjour, markMdnsStopped, markMdnsUp, stopMdnsPart } from './annex-mdns';
-import { withReachableAs } from './annex-reach';
 import * as networkChannel from './annex-network-channel';
 import * as annexControl from './annex-control';
 import { CLIPBOARD_IMAGE_MAX_BASE64 } from '../../shared/annex-binary-limits';
 import { decodeControlBody, type ControlHttpRequest } from '../../shared/annex-control-protocol';
 import * as membership from './annex-network-membership';
 import * as agentCalls from './annex-agent-calls';
-import { notePairingRenewed } from './annex-pairing-renewal';
 import { receiveCapacityProbe } from './handoff-capacity-host';
 import { receiveQuotaForecastProbe } from './quota-forecast-host';
 import { NETWORK_MESSAGE_MAX_BYTES, NETWORK_PROTOCOL_VERSION, parseNetworkMessage, phoneMemberRecord } from '../../shared/annex-network-protocol';
@@ -125,7 +120,6 @@ import * as annexEventBus from './annex-event-bus';
 import * as annexSettings from './annex-settings';
 import { annexNetworkProfile } from './annex-network-profile';
 import { listenPreferringPort, type ListenFn } from './annex-listen';
-import { buildPairingUrl, pairingHosts } from './annex-pairing-url';
 import * as annexIdentity from './annex-identity';
 import * as annexPeers from './annex-peers';
 import { authorize, authorizeControlLink, isRefusal, reauthorize, refuse, stillAuthorized, type AnnexPrincipal } from './annex-authorizer';
@@ -189,12 +183,11 @@ import { traceHttpResponse } from '../telemetry/annex-request';
 import { validatedTraceparent } from '../telemetry/trace-context';
 import { chatEventTraceparent } from '../telemetry/chat-trace-context';
 import {
-  annexRestFlow, pairResultFor, recordClients, recordControlDenied, recordChatPageOverflow, recordPairServed, recordReplay, recordServerStarted,
-  recordTlsFallback, restTraceparent, setAnnexRoutes, wsTraceparent,
+  annexRestFlow, recordClients, recordControlDenied, recordChatPageOverflow, recordReplay, recordServerStarted, recordTlsFallback, restTraceparent,
+  setAnnexRoutes, wsTraceparent,
 } from '../telemetry/annex-telemetry';
 import { validateAgentGitName } from '../../shared/agent-name';
 import { readStartupStatus } from './startup-status';
-import type { AnnexStatus, AnnexPeer } from '../../shared/types';
 import { assertAllowedPath } from './path-sandbox';
 import { projectFileOperation, RemoteFileError } from './annex-project-files';
 import { MOBILE_PROJECT_FILES_CAPABILITY, type RemoteFileRequest } from '../../shared/annex-files';
@@ -206,10 +199,7 @@ import { HandoffPolicyError } from './remote-handoff-policy';
 import { dispatchHandoffPolicyRoute } from './remote-handoff-policy-routes';
 import { recoverPairing, removeOwnPairing, SelfPairingReviews, type SelfPairingWitness } from './annex-pairing-recovery';
 import { parsePairingRecoveryRequest } from '../../shared/annex-pairing-recovery';
-import { freshSavedPairing } from './annex-pairing-incarnation';
-import { VOICE_BODY_MAX_BYTES, VOICE_ROUTES, answerVoiceRoute, createVoiceStartAbortController, badRequestAnswer, notPairedAnswer, publishVoiceAnswer, voiceAdmissionAssertion, voiceRouteTakesBody, type VoiceHttpAnswer, type VoiceRouteKind } from './annex-voice-routes';
-import { isVoiceBrokerHeartbeat, type VoiceBrokerCaller, type VoiceBrokerEvent } from '../../shared/voice-broker';
-import { VoiceAdmissions, type VoiceBinding } from './annex-voice-admission';
+import { VOICE_ROUTES, type VoiceRouteKind } from './annex-voice-routes';
 import { EVERY_PAIRING, onPairingRetired } from './pairing-bindings';
 import { createAnnexNotificationSettingsRead } from './annex-notification-settings-host';
 import { createAnnexManagedLibraryRead } from './annex-managed-library-host';
@@ -217,7 +207,7 @@ import { GROUP_PARITY_INJECT_BODY_MAX_BYTES, GROUP_PARITY_MEMBERSHIP_BODY_MAX_BY
 import { createAnnexAgentAppDefaultsRead } from './annex-agent-app-defaults-host';
 import { createAnnexOtherAppPreferencesRead } from './annex-other-app-preferences-host';
 import { combinePrivateReadAssertions, sendPrivateJson } from './annex-private-read';
-import { NETWORK_UPDATED_EVENT, PROGRESSIVE_SNAPSHOT_CAPABILITY, isEntityPatch } from './annex-progressive-snapshot';
+import { PROGRESSIVE_SNAPSHOT_CAPABILITY, isEntityPatch } from './annex-progressive-snapshot';
 import { COMPRESSION_CAPABILITY, CONDITIONAL_GET_CAPABILITY, WS_DEFLATE_OPTIONS, etagMatches, refuseUpgrade, weakEtag, withVary } from './annex-wire';
 import { AnnexStreamScopeError } from './annex-stream-scope';
 import { ANNEX_STREAM_SCOPE_FEATURE } from '../../shared/annex-stream-scope';
@@ -238,10 +228,10 @@ import { createPhoneCommands } from './annex-phone-commands';
 import { createPhoneSettingsRoutes } from './annex-phone-settings-routes';
 import { createSessionRoutes } from './annex-session-routes';
 import {
-  authorizerDeps, clientKindOf, connectedPeerFingerprints, controlFence, controllerSurface, controlStillAllowed, findPairedPeer, humanPairings,
-  isPhoneSocket, mobileCommands, mobileSessionPeers, nextServerGeneration, pairingIncarnationNow, PHONE_ICON, privateStreamScopes, reverseSockets,
-  serverGeneration, setTlsServer, setWebSocketServer, socketStillPaired, statusConnections, streamScopeOwner, streamScopeRequested, tlsServer,
-  type WsAuthType, wsAuthTypes, wsClientKinds, wsPeerFingerprints, wsPeerIncarnations, wsPeerPins, wss, wsTelemetryPeerServices,
+  authorizerDeps, clientKindOf, controlFence, controllerSurface, controlStillAllowed, findPairedPeer, humanPairings, isPhoneSocket, mobileCommands,
+  mobileSessionPeers, nextServerGeneration, pairingIncarnationNow, privateStreamScopes, reverseSockets, serverGeneration, setTlsServer,
+  setWebSocketServer, socketStillPaired, statusConnections, streamScopeOwner, streamScopeRequested, tlsServer, type WsAuthType, wsAuthTypes,
+  wsClientKinds, wsPeerFingerprints, wsPeerIncarnations, wsPeerPins, wss, wsTelemetryPeerServices,
 } from './annex-sockets';
 import {
   agentLastActivity, detailedStatusCache, getAgentExecutionMode, getDetailedStatus, hookEventToDetailedStatus, isAgentRunning, lastActivityAt,
@@ -258,9 +248,9 @@ import {
 import { isPhoneMember, NETWORK_CAPABILITY, networkForPhone } from './annex-phone-network';
 import {
   broadcastAndBuffer, broadcastWs, canObserveAgentState, firstSnapshotWaiters, FRAME_ENVELOPE_BYTES, handOffEntityPatch, hasObservationAudience,
-  HELD_FRAMES_MAX, heldFrames, holdFirstFrames, holdFrame, issuePrivateStreamScope, type LiveAudience, parkedSockets, patchedAgents, progressiveSeen,
-  releaseFrames, safeSend, sendGroupChange, sendImportsChanged, sendRosterChange, SEQ_SKIPPED_EVENT, type SnapshotCursor, withdrawnAgents, wsIconRefs,
-  wsProgressive, setProgressiveSeen,
+  HELD_FRAMES_MAX, heldFrames, holdFirstFrames, holdFrame, issuePrivateStreamScope, type LiveAudience, parkedSockets, patchedAgents, releaseFrames,
+  safeSend, sendGroupChange, sendImportsChanged, sendRosterChange, SEQ_SKIPPED_EVENT, type SnapshotCursor, withdrawnAgents, wsIconRefs, wsProgressive,
+  setProgressiveSeen,
 } from './annex-live-frames';
 import {
   backgroundLeases, DEFAULT_LEASE_MS, endBackgroundLease, endUnauthorizedBackgroundLeases, forgetBackgroundLease, lockingSockets, MAX_LEASE_MS,
@@ -291,28 +281,28 @@ import {
   ptyInputPacerFor, refusedAsDispatcherHelper, resolveShellCwd, sendPtyError, sendWsError, shells, terminalReadableBy, withLifecycleSlot,
 } from './annex-terminals';
 import { handleKillAgentWs, handleSpawnQuickAgentWs, handleWakeAgentWs, stopAgentForAnnex } from './annex-agent-start-stop';
+import { endAllVoiceCalls, voiceDeviceEnded, voiceHeartbeat, voiceRouteHandler, setVoiceDeviceEndedProbe } from './annex-voice-calls';
+import {
+  advertise, advertisedHosts, boundHost, pairingPort, republishLater, serverPort, unpublishBonjour, setBoundHost, setServerPort, setPairingPort,
+  setRepublishBonjour,
+} from './annex-advertise';
+import { pushNetworkToPhones, forgetNetworkTold } from './annex-phone-network-push';
+import { closePeerSockets, endConnectionsOfEndedPairing } from './annex-cut-off';
+import {
+  allowPairingAgain, answeredPreflight, currentPinIssuedAt, dropUnconnectedPeers, getStatus, handlePairingRequest, handleTlsPair, listenerPortsMoved,
+  PAIR_MESSAGES, pairedDeviceAlias, pairingPaused, pairingServer, PIN_TTL_MS, prunePins, regeneratePin, rotatePin, sendIdentity, setPairingServer,
+  setListenerPortsMoved, stopPairing, setPinReusable,
+} from './annex-pairing-server';
+
+export { republishAdvertisement } from './annex-advertise';
+export { closeSocketsUnlessController, disconnectPeer, endConnectionsOfEndedPairing, revokePeer } from './annex-cut-off';
+export { allowPairingAgain, getStatus, pairedDeviceAlias, regeneratePin } from './annex-pairing-server';
 
 export { broadcastSnapshotRefresh } from './annex-snapshot';
 export type { AgentChange } from './annex-snapshot';
 
 export { connectedPeerFingerprints, getLiveStatusLinks, sessionOnlyPeers } from './annex-sockets';
 export { getAgentExecutionMode } from './annex-agent-status';
-
-// ---------------------------------------------------------------------------
-// Server state
-// ---------------------------------------------------------------------------
-
-/** Check if a CORS origin is allowed (file:// or localhost). */
-function isAllowedCorsOrigin(origin: string): boolean {
-  if (!origin) return false;
-  if (origin === 'file://') return true;
-  try {
-    const parsed = new URL(origin);
-    return parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1';
-  } catch {
-    return false;
-  }
-}
 
 // Pairing port (plain HTTP): POST /pair, GET /api/v1/identity, OPTIONS
 const operationReceipts = new OperationReceipts();
@@ -341,8 +331,6 @@ const mobileStarts = new MobileAgentStarts({
     broadcastAgentChange(projectId, agentId);
   },
 });
-let pairingServer: http.Server | null = null;
-let pairingPort = 0;
 /** Answers 503 to everything when the TLS server couldn't be created. Nothing authenticated is ever served without TLS. */
 let httpServer: http.Server | null = null;
 /** Includes sockets still waiting for a TLS handshake, HTTP headers, or a WebSocket upgrade. */
@@ -368,186 +356,10 @@ onProviderRecoveryChanged(() => { if (wss) broadcastSnapshotRefresh(); });
 onAgentDisplayState((agentId, status) => {
   if (wss) { broadcastAndBuffer('agent:status', { agentId, status }); pushAgentObservation(agentId); }
 });
-let bonjour: InstanceType<typeof Bonjour> | null = null;
-let bonjourService: Service | null = null;
-/** Publishes the advertisement again (after a dead mDNS socket, or on wake); set while the server runs. */
-let republishBonjour: (() => void) | null = null;
-const republishLater = pendingCall(() => republishBonjour?.());
 /** Stops pushing network changes to phones. */
 let unsubMembership: (() => void) | null = null;
-/** How long to wait before replacing an mDNS socket that couldn't start. */
-const MDNS_RESTART_DELAY_MS = 30_000;
-let serverPort = 0; // Main TLS port
-let boundHost = ''; // networkProfile.host while running
-/** Listener ports taken by something else at the last start (#3608), and where Annex listens instead. */
-let listenerPortsMoved: NonNullable<AnnexStatus['listenerPortsMoved']> = {};
 const pendingListens = new Set<() => void>();
-let currentPin = '';
-let currentPinIssuedAt = 0;
-const pinRotation = pendingCall(() => {
-  if (pairingServer || tlsServer) rotatePin('expired');
-});
-/** How long a PIN can be used, and how long after it was used or replaced it is still recognised. */
-const PIN_TTL_MS = 10 * 60 * 1000;
-/** How long a peer paired by PIN has to connect for the first time, counted from when it paired (#4410). */
-const FIRST_CONNECTION_GRACE_MS = 10 * 60 * 1000;
-/**
- * Wrong PINs from any address, across PINs, before pairing is paused for the whole
- * install, on top of the per-address limit. Only a successful pairing or the person
- * reopening pairing in Settings resets it.
- */
-const PIN_FAILURE_LIMIT = 10;
-let pinFailures = 0;
-let pairingPaused = false;
-/** PINs that paired a device, kept for their lifetime so a retry after a lost answer can be told apart from a second device. */
-interface SpentPin { pin: string; expiresAt: number; fingerprint: string; certFingerprint: string; response: Record<string, unknown> }
-const spentPins: SpentPin[] = [];
-/** PINs that ran out or were replaced unused, kept for a while so the answer can say so. */
-const expiredPins: Array<{ pin: string; until: number }> = [];
-/** Test harness only: the PIN stays usable for any number of pairings. */
-let pinReusable = false;
 let nextStatusConnection = 0;
-
-// --- Voice broker (docs/contracts/voice-broker-v1.md) ---------------------------------------------
-// Callers and their admission are VoiceAdmissions' (annex-voice-admission): this server supplies the
-// facts it alone knows, and delivers events and heartbeats only for a socket admitted as that binding.
-
-/** The host's voice module, once a caller has used a voice route (nothing of voice loads before). */
-let voiceHost: typeof import('./annex-voice-host') | null = null;
-const voiceAdmissions = new VoiceAdmissions({
-  pairingIncarnationNow,
-  stillAllowed: (principal) => !isRefusal(reauthorize(principal, authorizerDeps)),
-  // Annex off (or not yet on): no paired device is authorized, as no request would be (directCaller).
-  serverOn: () => !!tlsServer,
-  serverGeneration: () => serverGeneration,
-});
-
-/** Whether an event socket was admitted as exactly this binding: device, pairing, direction and certificate. */
-function socketIsVoiceBinding(ws: WebSocket, caller: VoiceBrokerCaller, bound: VoiceBinding): boolean {
-  return wsAuthTypes.get(ws) === 'mtls'
-    && wsPeerFingerprints.get(ws) === caller.deviceId
-    && wsPeerIncarnations.get(ws) === bound.incarnation
-    && wsPeerPins.get(ws) === bound.principal.pin
-    && (reverseSockets.has(ws) ? 'reverse' : 'direct') === bound.principal.via;
-}
-
-/**
- * The broker's emit: only to the event sockets admitted as that caller's binding, while it is still
- * authorized, in the stream's {type, payload} envelope. A pairing that ended (an unpair, then a late
- * summary_ready) or Annex turned off reaches no one.
- */
-function emitVoiceEvent(caller: VoiceBrokerCaller, event: VoiceBrokerEvent): void {
-  const bound = voiceAdmissions.bindingOf(caller);
-  if (!wss || !bound || voiceAdmissions.authorize(caller) !== 'ok') return;
-  const frame = JSON.stringify({ type: event.type, payload: event });
-  for (const client of wss.clients) {
-    if (!socketIsVoiceBinding(client, caller, bound) || !socketStillPaired(client)) continue;
-    safeSend(client, frame);
-  }
-}
-
-async function loadVoiceBroker() {
-  voiceHost ??= await (await import('./voice-loaders')).loadAnnexVoiceHost();
-  return voiceHost.annexVoiceBroker({ authorize: (caller) => voiceAdmissions.authorize(caller), emit: emitVoiceEvent });
-}
-
-/** A voice.heartbeat frame on an event socket: the caller is the socket's own binding. Never answered. */
-function voiceHeartbeat(ws: WebSocket, frame: unknown): void {
-  const broker = voiceHost?.existingAnnexVoiceBroker();
-  if (!broker || wsAuthTypes.get(ws) !== 'mtls' || !isVoiceBrokerHeartbeat(frame)) return;
-  const fingerprint = wsPeerFingerprints.get(ws);
-  const admittedUnder = wsPeerIncarnations.get(ws);
-  if (!fingerprint || !admittedUnder) return;
-  const auth = authorize({ fingerprint, pin: wsPeerPins.get(ws), via: reverseSockets.has(ws) ? 'reverse' : 'direct' }, authorizerDeps);
-  if (!auth.ok) return;
-  const caller = voiceAdmissions.callerFor(auth.principal, admittedUnder);
-  if (caller) broker.heartbeat(caller, frame);
-}
-
-/** Tests only: told each time a device's voice calls are ended. */
-let voiceDeviceEndedProbe: ((fingerprint: string) => void) | undefined;
-
-/** A device's pairing ended: its voice calls end and can't be resumed, and its bindings are dropped. */
-function voiceDeviceEnded(fingerprint: string): void {
-  voiceDeviceEndedProbe?.(fingerprint);
-  voiceAdmissions.endDevice(fingerprint);
-  if (voiceHost) void voiceHost.voiceDeviceRevoked(fingerprint);
-}
-
-/** Annex is going off: every device with a voice binding has its calls ended now, and every binding goes. */
-function endAllVoiceCalls(): void {
-  const devices = voiceAdmissions.endAll();
-  if (voiceHost) for (const device of devices) void voiceHost.voiceDeviceRevoked(device);
-}
-
-function sendVoiceAnswer(res: http.ServerResponse, answer: VoiceHttpAnswer): void {
-  if (res.writableEnded || res.destroyed) return;
-  if (answer.retryAfter !== undefined && !res.headersSent) res.setHeader('Retry-After', String(answer.retryAfter));
-  sendJson(res, answer.status, answer.body);
-}
-
-/**
- * Every /api/v1/mobile/voice route. A device with no pairing in effect is refused before its body is
- * read or the broker (or its provider list) is asked anything; a body is capped before it is parsed,
- * and the caller is checked again once it has arrived.
- */
-function voiceRouteHandler(kind: VoiceRouteKind): AnnexHttpRoute['handler'] {
-  const handler = async (ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> => {
-    // A refused start is logged by its code and status only: no device, body or session.
-    const startRefused = (status: number, code: unknown): void => {
-      if (kind === 'start') appLog('core:annex', 'info', 'Voice start refused', { meta: { status, code: typeof code === 'string' ? code : 'unknown' } });
-    };
-    const refusedWith = (answer: VoiceHttpAnswer): VoiceHttpAnswer => {
-      startRefused(answer.status, (answer.body as { code?: unknown } | null)?.code);
-      return answer;
-    };
-    const caller = voiceAdmissions.callerFor(ctx.principal, pairingIncarnationNow(ctx.principal.fingerprint));
-    if (!caller) { ctx.req.resume(); sendVoiceAnswer(ctx.res, refusedWith(notPairedAnswer())); return; }
-    const admitted = voiceAdmissions.fence(caller, () => !isRefusal(ctx.reauthorize()));
-    // The answer is published only while this admission holds, and over a reverse connection only while
-    // its publication witness does too: both are checked in the writer, with nothing awaited before the write.
-    const current = combinePrivateReadAssertions(ctx.assertRecoveryCurrent, voiceAdmissionAssertion(admitted));
-    ctx.assertRecoveryCurrent = current;
-    let body: unknown;
-    if (voiceRouteTakesBody(kind)) {
-      let raw: string;
-      try { raw = (await readCappedBody(ctx.req, VOICE_BODY_MAX_BYTES)).toString(); } catch (err) {
-        if (isBodyTooLarge(err)) {
-          startRefused(413, 'too_large');
-          if (!ctx.res.headersSent && !ctx.res.destroyed && !ctx.res.writableEnded) sendJsonAndDrain(ctx.req, ctx.res, 413, { error: 'too_large', maxBytes: VOICE_BODY_MAX_BYTES });
-          return;
-        }
-        sendVoiceAnswer(ctx.res, refusedWith(badRequestAnswer())); return;
-      }
-      const recheck = ctx.reauthorize();
-      if (isRefusal(recheck)) { startRefused(recheck.status, recheck.error); sendJson(ctx.res, recheck.status, { error: recheck.error, message: recheck.message }); return; }
-      try { body = JSON.parse(raw); } catch {
-        // telemetry-exempt: malformed input receives the fixed bad_request refusal.
-        sendVoiceAnswer(ctx.res, refusedWith(badRequestAnswer())); return;
-      }
-    } else {
-      ctx.req.resume();
-    }
-    const startAbort = kind === 'start' ? createVoiceStartAbortController(ctx.req, ctx.res, ctx.signal) : undefined;
-    try {
-      const broker = await loadVoiceBroker();
-      // The body and the first load can take a while: admission is checked again before the broker starts.
-      if (!admitted()) { sendVoiceAnswer(ctx.res, refusedWith(notPairedAnswer())); return; }
-      const answer = await answerVoiceRoute(() => broker, caller, kind, ctx.url, match, body, admitted, startAbort?.signal, current);
-      if (answer.status !== 200) refusedWith(answer);
-      const onAbandoned = (): void => { appLog('core:annex', 'info', 'Voice start not delivered; call ended', { meta: { kind } }); };
-      const published = await publishVoiceAnswer(ctx.res, answer, current, () => broker, caller, kind,
-        answer.status === 200 ? startRefused : undefined, onAbandoned);
-      if (published.abandoned) onAbandoned();
-    } finally {
-      startAbort?.dispose();
-    }
-  };
-  // Every voice answer (a call's words, an SDP answer) is a private read: over a reverse connection it takes the
-  // publication witness, is checked again at the control send, and is never kept for a replay.
-  return Object.assign(handler, { privateRead: true as const });
-}
-
 // Local terminal input refuses a controller's shell, attached, claimed or waiting for its device; a local
 // terminal that replaces one ends the controller's claim as the shell's exit would.
 registerControllerShells({ has: (id) => shells.has(id), end: (id, exitCode) => { shells.exited(id, exitCode); } });
@@ -754,92 +566,6 @@ observeQuickAgents({
     untrackQuickAgent(entry.id);
   },
 });
-
-// ---------------------------------------------------------------------------
-// Helpers
-// ---------------------------------------------------------------------------
-
-const PIN_LENGTH = 6;
-const PIN_PATTERN = /^\d{6}$/;
-
-function generatePin(): string {
-  return String(randomInt(0, 1_000_000)).padStart(PIN_LENGTH, '0');
-}
-
-function comparePins(providedPin: string, expectedPin: string): boolean {
-  if (!PIN_PATTERN.test(providedPin) || !PIN_PATTERN.test(expectedPin)) {
-    return false;
-  }
-
-  return timingSafeEqual(
-    Buffer.from(providedPin, 'utf8'),
-    Buffer.from(expectedPin, 'utf8'),
-  );
-}
-
-// ---------------------------------------------------------------------------
-// PIN lifecycle: one use, ten minutes
-// ---------------------------------------------------------------------------
-
-function prunePins(now = Date.now()): void {
-  for (let i = spentPins.length - 1; i >= 0; i--) if (spentPins[i].expiresAt <= now) spentPins.splice(i, 1);
-  for (let i = expiredPins.length - 1; i >= 0; i--) if (expiredPins[i].until <= now) expiredPins.splice(i, 1);
-}
-
-/** A new PIN. The old one, unless it was used, is remembered as expired for a while. */
-function rotatePin(reason: 'start' | 'used' | 'expired' | 'regenerated' | 'exposed', broadcast = true): void {
-  const now = Date.now();
-  prunePins(now);
-  // A PIN sent in the clear is simply gone: a later try with it reads as wrong, like any other.
-  if (currentPin && (reason === 'expired' || reason === 'regenerated')) expiredPins.push({ pin: currentPin, until: now + PIN_TTL_MS });
-  currentPin = generatePin();
-  currentPinIssuedAt = now;
-  pinRotation.clear();
-  // The harness switch keeps one printed PIN usable for its whole run.
-  if (!pinReusable) pinRotation.start(PIN_TTL_MS);
-  if (reason === 'exposed') appLog('core:annex', 'warn', 'Pairing PIN replaced after it was sent without TLS');
-  if (broadcast) broadcastToAllWindows(IPC.ANNEX.STATUS_CHANGED, getStatus());
-}
-
-type PinCheck =
-  | { kind: 'current' }
-  | { kind: 'spent'; spent: SpentPin }
-  | { kind: 'expired' }
-  | { kind: 'wrong' };
-
-function checkPin(pin: string, now = Date.now()): PinCheck {
-  prunePins(now);
-  if (comparePins(pin, currentPin)) {
-    if (pinReusable || now - currentPinIssuedAt < PIN_TTL_MS) return { kind: 'current' };
-    return { kind: 'expired' };
-  }
-  const spent = spentPins.find((entry) => comparePins(pin, entry.pin));
-  if (spent) return { kind: 'spent', spent };
-  if (expiredPins.some((entry) => comparePins(pin, entry.pin))) return { kind: 'expired' };
-  return { kind: 'wrong' };
-}
-
-/** Drop peers paired by PIN that never connected within FIRST_CONNECTION_GRACE_MS of pairing: the answer to their pairing was lost. */
-function dropUnconnectedPeers(now = Date.now()): void {
-  for (const [fingerprint, deadline] of awaitingFirstConnection) {
-    if (deadline > now) continue;
-    awaitingFirstConnection.delete(fingerprint);
-    mobileSessionPeers.delete(fingerprint);
-    devicesChanged();
-    // A member's join already went to the network when it paired: its removal goes too, so no member brings it back (#3106).
-    try {
-      membership.noteLocalRemoval(fingerprint);
-    } catch (err) { // telemetry-exempt: logged; the pairing is kept for the person to remove
-      // Its certificate couldn't be recorded: the pairing stays, for the person to remove.
-      logFailure('core:annex', 'Kept a pairing that never connected', err, { fingerprint });
-      continue;
-    }
-    if (annexPeers.removePeer(fingerprint)) {
-      appLog('core:annex', 'info', 'Removed a pairing that never connected', { meta: { fingerprint } });
-      broadcastToAllWindows(IPC.ANNEX.PEERS_CHANGED, annexPeers.listPeersForDisplay());
-    }
-  }
-}
 
 // Pins, marks or activity changed on the desktop or from a phone: tell connected phones.
 onProjectStateChange(() => {
@@ -1172,318 +898,6 @@ async function handlePermissionResponse(
   if (detailedStatusCache.get(agentId)?.state === 'needs_permission') detailedStatusCache.delete(agentId);
 
   sendJson(res, 200, { ok: true, requestId, decision });
-}
-
-/** Set the CORS headers, for local origins only. True once an OPTIONS request has been answered. */
-function answeredPreflight(req: http.IncomingMessage, res: http.ServerResponse, allowHeaders: string): boolean {
-  const origin = req.headers.origin || '';
-  if (isAllowedCorsOrigin(origin)) {
-    res.setHeader('Access-Control-Allow-Origin', origin);
-    res.setHeader('Vary', 'Origin');
-  }
-  res.setHeader('Access-Control-Allow-Headers', allowHeaders);
-  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
-
-  if (req.method !== 'OPTIONS') return false;
-  const auth = authenticatePeer(req.socket);
-  if (!isRefusal(auth)) { rememberClientHeader(req, auth.fingerprint, auth.principal.pin); serverClientHeader(res); }
-  res.writeHead(204);
-  res.end();
-  return true;
-}
-
-// ---------------------------------------------------------------------------
-// Pairing-port request handler (plain HTTP, unauthenticated)
-// ---------------------------------------------------------------------------
-
-/** This machine's public identity, the same on both ports. */
-function sendIdentity(res: http.ServerResponse): void {
-  const identity = annexIdentity.getPublicIdentity();
-  if (!identity) {
-    sendJson(res, 503, { error: 'identity_not_ready' });
-    return;
-  }
-  const settings = annexSettings.getSettings();
-  sendJson(res, 200, {
-    alias: settings.alias,
-    icon: settings.icon,
-    color: settings.color,
-    fingerprint: identity.fingerprint,
-    publicKey: identity.publicKey,
-  });
-}
-
-async function handlePairingRequest(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
-  const url = req.url || '/';
-  const method = req.method || 'GET';
-  if (answeredPreflight(req, res, 'Content-Type')) return;
-
-  // GET /api/v1/identity — public identity info
-  if (method === 'GET' && url === '/api/v1/identity') {
-    sendIdentity(res);
-    return;
-  }
-
-  // Pairing over plain HTTP is gone: it changes nothing, and says how to pair instead.
-  if (method === 'POST' && url === '/pair') {
-    recordPairServed(Date.now(), 'invalid_request');
-    // An older client sends the PIN here in the clear. That PIN is replaced, so it can't be used on TLS.
-    try {
-      const sent = parseJsonBody((await readCappedBody(req, PLAIN_PAIR_BODY_MAX_BYTES)).toString());
-      if (sent && typeof sent.pin === 'string' && comparePins(sent.pin, currentPin)) rotatePin('exposed');
-    } catch { /* telemetry-exempt: too large or unreadable; the answer is the same */
-      req.resume();
-    }
-    sendJson(res, 410, {
-      error: 'update_required',
-      message: 'This computer only pairs over a secure connection. Update Clubhouse on the other device, then pair using this computer\'s pairing link.',
-    });
-    return;
-  }
-
-  sendJson(res, 404, { error: 'not_found' });
-}
-
-/** An older client's pairing body is a few hundred bytes. */
-const PLAIN_PAIR_BODY_MAX_BYTES = 16 * 1024;
-
-const PAIR_MESSAGES = {
-  invalid_pin: "That code doesn't match. Check the code in this computer's Annex settings and try again.",
-  pin_expired: "That code has expired. Use the current code from this computer's Annex settings.",
-  pin_used: "That code was already used. Show a new code in this computer's Annex settings and try again.",
-  peer_already_paired: 'This device is already paired here with a different certificate. Remove it in Annex settings on this computer, then pair again.',
-  pairing_paused: "Pairing is paused after too many wrong codes. Allow pairing again in this computer's Annex settings.",
-  client_certificate_required: 'Pairing needs the device certificate that matches its identity.',
-  removed_from_network: 'That computer was removed from its network. On it, choose Leave network in Settings > Annex Network, then pair again.',
-} as const;
-
-/** Phones send `pairingMode`, and older ones a phone or tablet icon; Clubhouse desktops send neither. */
-function sentByPhone(body: Record<string, unknown>): boolean {
-  return body.pairingMode !== undefined || (typeof body.icon === 'string' && PHONE_ICON.test(body.icon));
-}
-
-/**
- * The name to store for a device pairing with this machine (#2442). A device
- * that sends this machine's own name (an older Clubhouse Go sent the desktop's
- * name as its own) would show as "Controlled by <this Mac>", so it gets a
- * neutral name instead, as does one that sends none. Phones send `pairingMode`.
- */
-export function pairedDeviceAlias(
-  sent: unknown,
-  own: { alias?: string; deviceName?: string },
-  isPhone: boolean,
-  fingerprint = '',
-  /** False when re-checking a stored name for display, so each connection doesn't log. */
-  log = true,
-): string {
-  const fallback = isPhone ? 'Phone' : 'Computer';
-  const alias = typeof sent === 'string' ? sent.trim() : '';
-  if (!alias) return fallback;
-  const same = (name: string | undefined): boolean => !!name && name.trim().toLocaleLowerCase() === alias.toLocaleLowerCase();
-  if (same(own.alias) || same(own.deviceName)) {
-    if (log) appLog('core:annex', 'warn', "A pairing device sent this machine's own name; storing a neutral name", {
-      meta: { fingerprint, fallback },
-    });
-    return fallback;
-  }
-  return alias;
-}
-
-/**
- * POST /pair on the main TLS port. The client shows its certificate, whose CN is
- * its identity fingerprint; that certificate is pinned. A PIN pairs one identity
- * and is then spent. A retry from the same identity and certificate while the PIN
- * would still have been live gets the same answer again, with no change.
- */
-async function handleTlsPair(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
-  const pairStartMs = Date.now();
-  const pairReply = (status: number, body: Record<string, unknown>): void => {
-    recordPairServed(pairStartMs, status === 200 ? 'ok' : pairResultFor(body.error as string | undefined));
-    sendJson(res, status, body);
-  };
-  const source = req.socket.remoteAddress || 'unknown';
-  if (pairingPaused) {
-    req.resume();
-    pairReply(429, { error: 'pairing_locked', message: PAIR_MESSAGES.pairing_paused });
-    return;
-  }
-  const bruteCheck = annexPeers.checkBruteForce(source);
-
-  if (!bruteCheck.allowed) {
-    req.resume();
-    if (bruteCheck.locked) {
-      pairReply(429, { error: 'pairing_locked', message: 'Too many failed attempts. Pairing is locked.' });
-    } else {
-      pairReply(429, { error: 'rate_limited', retryAfterMs: bruteCheck.delayMs });
-    }
-    return;
-  }
-  // Counted now, before the body is read, so requests held open together can't all pass the check.
-  // A successful pairing clears it; an answer that wasn't a guess (an expired or used PIN,
-  // a device already paired) takes it back, so a real device retrying isn't locked out.
-  annexPeers.recordFailedAttempt(source);
-  const notAGuess = (): void => annexPeers.forgiveFailedAttempt(source);
-
-  let raw: string;
-  try {
-    raw = await readBody(req);
-  } catch (err) {
-    recordPairServed(pairStartMs, 'invalid_request');
-    if (isBodyTooLarge(err) && !res.headersSent) { refuseOversizedBody(req, res); return; }
-    appLog('core:annex', 'error', 'readBody failed', { meta: { error: err instanceof Error ? err.message : String(err) } });
-    res.writeHead(400);
-    res.end();
-    return;
-  }
-  // Checked again now the body is here: requests held open together all passed the first
-  // check. Nothing below awaits before a wrong PIN is counted, so at most PIN_FAILURE_LIMIT
-  // wrong PINs are ever checked.
-  if (pairingPaused) {
-    notAGuess();
-    pairReply(429, { error: 'pairing_locked', message: PAIR_MESSAGES.pairing_paused });
-    return;
-  }
-  const body = parseJsonBody(raw);
-  if (!body) { pairReply(400, { error: 'invalid_json' }); return; }
-  const pin = body.pin;
-  if (typeof pin !== 'string') { pairReply(400, { error: 'invalid_json' }); return; }
-  if (body.pairingMode !== undefined && body.pairingMode !== 'session' && body.pairingMode !== 'persistent') {
-    pairReply(400, { error: 'invalid_pairing_mode' }); return;
-  }
-  const sessionOnly = body.pairingMode === 'session';
-
-  // Identity: an Ed25519 key, and a client certificate named for it.
-  const socket = req.socket as tls.TLSSocket;
-  const clientPublicKey = body.publicKey;
-  if (typeof clientPublicKey !== 'string') {
-    pairReply(400, { error: 'client_certificate_required', message: PAIR_MESSAGES.client_certificate_required }); return;
-  }
-  try {
-    const keyObj = createPublicKey({ key: Buffer.from(clientPublicKey, 'base64'), format: 'der', type: 'spki' });
-    if (keyObj.asymmetricKeyType !== 'ed25519') { pairReply(400, { error: 'invalid_public_key' }); return; }
-  } catch {
-    pairReply(400, { error: 'invalid_public_key' }); return;
-  }
-  const fingerprint = annexIdentity.computeFingerprint(clientPublicKey);
-  const certFingerprint = annexTls.extractPeerCertificateFingerprint(socket);
-  const certDer = annexTls.extractPeerCertificateDer(socket);
-  if (!certFingerprint || !certDer || annexTls.extractPeerFingerprint(socket) !== fingerprint) {
-    pairReply(400, { error: 'client_certificate_required', message: PAIR_MESSAGES.client_certificate_required }); return;
-  }
-
-  dropUnconnectedPeers();
-  const pinCheck = checkPin(pin);
-  if (pinCheck.kind === 'wrong') {
-    pinFailures++;
-    if (pinFailures >= PIN_FAILURE_LIMIT && !pairingPaused) {
-      pairingPaused = true;
-      appLog('core:annex', 'warn', 'Pairing paused after too many wrong PINs; it stays paused until allowed again in Settings');
-      broadcastToAllWindows(IPC.ANNEX.STATUS_CHANGED, getStatus());
-    }
-    pairReply(409, { error: 'invalid_pin', message: PAIR_MESSAGES.invalid_pin }); return;
-  }
-  if (pinCheck.kind === 'expired') { notAGuess(); pairReply(410, { error: 'pin_expired', message: PAIR_MESSAGES.pin_expired }); return; }
-  if (pinCheck.kind === 'spent') {
-    const { spent } = pinCheck;
-    if (spent.fingerprint === fingerprint && spent.certFingerprint === certFingerprint && findPairedPeer(fingerprint)?.tlsCertificateFingerprint === certFingerprint) {
-      annexPeers.recordSuccessfulAttempt(source);
-      rememberClientHeader(req, fingerprint, certFingerprint);
-      serverClientHeader(res);
-      pairReply(200, spent.response); return;
-    }
-    notAGuess();
-    pairReply(410, { error: 'pin_used', message: PAIR_MESSAGES.pin_used }); return;
-  }
-
-  // An established pin is only replaced with proof the identity key holds the new certificate.
-  const previous = findPairedPeer(fingerprint);
-  const replacesPin = !!previous?.tlsCertificateFingerprint && previous.tlsCertificateFingerprint !== certFingerprint;
-  if (replacesPin && !annexTls.verifyCertBinding(clientPublicKey, certDer, body.certBinding)) {
-    notAGuess();
-    pairReply(409, { error: 'peer_already_paired', message: PAIR_MESSAGES.peer_already_paired }); return;
-  }
-
-  annexPeers.recordSuccessfulAttempt(source);
-  pinFailures = 0;
-  const identity = annexIdentity.getOrCreateIdentity();
-  const settings = annexSettings.getSettings();
-  const now = new Date().toISOString();
-  // Pairing again (same identity) stores the name it sends now, like everything else it sends.
-  // A desktop (#3061) or a phone (#3062) with Annex Network on asks to join; with it on here too,
-  // it's a member. A session-only pairing never joins.
-  const joins = body.network === 1 && annexSettings.networkEnabled(settings) && !sessionOnly;
-  if (joins && membership.refusesNewMember(fingerprint)) { pairReply(409, { error: 'removed_from_network', message: PAIR_MESSAGES.removed_from_network }); return; }
-  // Phones send pairingMode (the contract asks them to when joining); Clubhouse desktops never do.
-  const joinsAs: 'desktop' | 'phone' = body.pairingMode !== undefined || sentByPhone(body) ? 'phone' : 'desktop';
-  // Its pairing into the network (#3107): the one it already has, if it says so and no removal here ends it, else
-  // a new one made here; and this machine's own, which the first machine of a network starts now.
-  const joinerPairing = joins ? membership.pairingForJoiner(fingerprint, membership.readPairing(body.selfPairing)) : undefined;
-  const ownPairing = joins ? membership.ensureOwnPairing() : undefined;
-  const pairedPeer: AnnexPeer = {
-    fingerprint,
-    publicKey: clientPublicKey,
-    alias: pairedDeviceAlias(body.alias, settings, sentByPhone(body), fingerprint),
-    icon: typeof body.icon === 'string' && body.icon ? body.icon : 'computer',
-    color: typeof body.color === 'string' && body.color ? body.color : 'indigo',
-    pairedAt: joinerPairing?.joinedAt ?? now,
-    lastSeen: now,
-    tlsCertificateFingerprint: certFingerprint,
-    // It paired with us, so it controls us; as a network member each controls the other.
-    role: joins ? 'member' : 'controller',
-    // A member's pairing gets its id here, once: every member carries it with this join time (#3107).
-    ...(joins && { kind: joinsAs, addedBy: identity.fingerprint, tlsCertificatePem: annexTls.certificatePemFromDer(certDer), pairingId: joinerPairing!.id }),
-  };
-  // The old certificate's sockets stop counting now (the pin no longer matches), and are cut.
-  if (replacesPin) {
-    closePeerSockets(fingerprint, PEER_REVOKED_CLOSE_CODE, 'peer_not_paired', true);
-    networkChannel.closeFor(fingerprint);
-  }
-  // Pairing again ends the device's voice calls now (voice broker contract §11): a new pin, a session-only
-  // re-pair and a saved one alike, not only at the next admission recheck.
-  if (previous) voiceDeviceEnded(fingerprint);
-  humanPairings.renew(fingerprint);
-  notePairingRenewed(fingerprint);
-  if (sessionOnly) { mobileSessionPeers.set(fingerprint, pairedPeer); devicesChanged(); }
-  else {
-    mobileSessionPeers.delete(fingerprint);
-    // This machine's saved routes to it carry over for the same verified peer (#3608): its pinned certificate,
-    // or a new one its identity key signed for (checked above). An entry with no pin holds them back instead.
-    const stored = annexPeers.getPeer(fingerprint);
-    const continuity = !!stored?.tlsCertificateFingerprint
-      && (stored.tlsCertificateFingerprint === certFingerprint || (stored === previous && replacesPin));
-    annexPeers.addPeer(freshSavedPairing(annexPeers.withSavedRoutes(stored, pairedPeer, continuity)));
-  }
-  endUnauthorizedBackgroundLeases(fingerprint);
-  rememberClientHeader(req, fingerprint, certFingerprint);
-  serverClientHeader(res);
-  if (joins && !sessionOnly) membership.noteLocalJoin(fingerprint);
-  loggedRefusals.delete(fingerprint);
-  broadcastToAllWindows(IPC.ANNEX.PEERS_CHANGED, annexPeers.listPeersForDisplay());
-
-  // `token` stays for clients that read it; connections authenticate by the pinned certificate alone.
-  const response = {
-    token: randomUUID(),
-    tlsCertificateFingerprint: annexTls.getCertificateFingerprint(),
-    mobileProtocolVersion: 1,
-    pairingMode: sessionOnly ? 'session' : 'persistent',
-    publicKey: identity.publicKey,
-    alias: settings.alias,
-    icon: settings.icon,
-    color: settings.color,
-    fingerprint: identity.fingerprint,
-    // Only for a device that asked: answers to everyone else are unchanged.
-    ...(joins && { network: 1 }),
-    // Its pairing, to keep as its own, and this machine's, to record it by (#3107).
-    ...(joinerPairing && ownPairing && { pairing: joinerPairing, serverPairing: ownPairing }),
-  };
-  if (!pinReusable) {
-    const pinDeadline = currentPinIssuedAt + PIN_TTL_MS;
-    spentPins.push({ pin: currentPin, expiresAt: pinDeadline, fingerprint, certFingerprint, response });
-    // Only a PIN pairing's new entry is dropped if it never connects, never an older one. Pairing again while it waits restarts the wait.
-    if (!previous || awaitingFirstConnection.has(fingerprint)) awaitingFirstConnection.set(fingerprint, Date.now() + FIRST_CONNECTION_GRACE_MS);
-    rotatePin('used');
-  }
-  pairReply(200, response);
 }
 
 async function dispatchRoute(ctx: AnnexRouteContext, route: AnnexHttpRoute, match: RegExpMatchArray): Promise<void> {
@@ -2416,26 +1830,6 @@ const {
   isSessionPeer: (fingerprint) => mobileSessionPeers.has(fingerprint),
 });
 
-/** Sends a phone its network view on every connection it has open here, at once. */
-function tellPhoneNow(fingerprint: string): void {
-  const frame = JSON.stringify({ type: 'network:changed', payload: networkForPhone(fingerprint) });
-  for (const client of wss?.clients ?? []) {
-    if (client.readyState === WebSocket.OPEN && wsPeerFingerprints.get(client) === fingerprint) safeSend(client, frame);
-  }
-}
-
-/** Tells each member phone connected here that the network changed, with its new view. */
-const networkPush = pendingCall(() => {
-  for (const client of wss?.clients ?? []) {
-    const fp = wsPeerFingerprints.get(client);
-    if (client.readyState !== WebSocket.OPEN || !socketStillPaired(client) || !isPhoneMember(fp)) continue;
-    safeSend(client, JSON.stringify({ type: 'network:changed', payload: networkForPhone(fp) }));
-  }
-  if (wss) bufferNetworkChange();
-});
-
-function pushNetworkToPhones(): void { networkPush.start(100); }
-
 function mobileCapabilities(mobilePrincipal: string | undefined) {
   return {
     client: localAnnexClientInfo(),
@@ -2530,15 +1924,6 @@ function mobileCapabilities(mobilePrincipal: string | undefined) {
 
 async function handleMobileCapabilitiesRoute(ctx: AnnexRouteContext): Promise<void> {
   sendConditionalJson(ctx, readCallerOf(ctx).waiting, mobileCapabilities(ctx.mobilePrincipal));
-}
-
-/**
- * The hosts this machine gives out (pairing link and phone routes): its own
- * addresses, then the name the person says it's also reachable as, such as its
- * tailnet name (#3058). A server bound to one address is only reachable there.
- */
-function advertisedHosts(): string[] {
-  return withReachableAs(pairingHosts(os.networkInterfaces(), boundHost), boundHost, annexSettings.getSettings().reachableAs);
 }
 
 /**
@@ -4945,57 +4330,6 @@ function startEvictionSweep(): void {
   }, 60_000);
 }
 
-/** Advertises this machine over mDNS, in place of whatever was advertised before. */
-function advertise(fingerprint: string): void {
-  try {
-    appLog('core:annex', 'info', 'Creating Bonjour instance for mDNS advertisement...');
-    unpublishBonjour();
-    // Socket errors are logged, never thrown (#1921). One that can't start is replaced after a pause.
-    bonjour = createBonjour('advertise', ({ fatal }) => {
-      if (fatal && republishBonjour) republishLater.start(MDNS_RESTART_DELAY_MS);
-    });
-    const settings = annexSettings.getSettings();
-    const serviceConfig = {
-      name: settings.deviceName,
-      type: 'clubhouse-annex',
-      port: serverPort,
-      txt: {
-        v: '2',
-        pairingPort: String(pairingPort),
-        fingerprint,
-      },
-    };
-    appLog('core:annex', 'info', 'Publishing mDNS service', {
-      meta: { name: serviceConfig.name, type: serviceConfig.type, port: serviceConfig.port, pairingPort },
-    });
-    bonjourService = bonjour.publish(serviceConfig);
-
-    if (bonjourService) {
-      bonjourService.on('error', (err: Error) => {
-        appLog('core:annex', 'error', 'Bonjour service error after publish', {
-          meta: { error: err.message, stack: err.stack },
-        });
-      });
-      bonjourService.on('up', () => {
-        markMdnsUp('advertise');
-        appLog('core:annex', 'info', 'Bonjour service confirmed UP by mDNS stack');
-      });
-    }
-
-    appLog('core:annex', 'info', 'mDNS service published (v2)', {
-      meta: { name: settings.deviceName, mainPort: serverPort, pairingPort, fingerprint },
-    });
-
-    // Broadcast updated status to renderer so UI reflects "Advertising" instead of "Starting..."
-    broadcastToAllWindows(IPC.ANNEX.STATUS_CHANGED, getStatus());
-  } catch (err) {
-    appLog('core:annex', 'error', 'Failed to publish mDNS', {
-      meta: { error: err instanceof Error ? err.message : String(err), stack: err instanceof Error ? err.stack : undefined },
-    });
-    annexStatusChanged();
-  }
-}
-
 function startServer(strict = false): Promise<void> {
   reclaimTerminalDropStorage();
   if (tlsServer || httpServer) {
@@ -5008,7 +4342,7 @@ function startServer(strict = false): Promise<void> {
   appLog('core:annex', 'info', 'Annex server starting...');
   const serverStartMs = Date.now();
   const networkProfile = annexNetworkProfile(process.env, annexSettings.getSettings().loopbackOnly);
-  boundHost = networkProfile.host;
+  setBoundHost(networkProfile.host);
 
   // Generate identity on first enable (lazy creation)
   const identity = annexIdentity.getOrCreateIdentity();
@@ -5019,7 +4353,7 @@ function startServer(strict = false): Promise<void> {
   rotatePin('start', false);
 
   // --- Pairing server (plain HTTP): identity hint only; pairing itself is on the TLS port ---
-  pairingServer = http.createServer(handlePairingRequest);
+  setPairingServer(http.createServer(handlePairingRequest));
   trackServer(pairingServer);
 
   // --- Main server (TLS with mTLS) ---
@@ -5060,10 +4394,12 @@ function startServer(strict = false): Promise<void> {
   const publishBonjour = () => {
     if (listening.size < 2) return;
     rememberBoundPorts();
-    if (networkProfile.advertise) advertise(identity.fingerprint);
-    else broadcastToAllWindows(IPC.ANNEX.STATUS_CHANGED, getStatus());
+    // Settings says "Advertising" instead of "Starting..." from here on.
+    const tellWindows = () => broadcastToAllWindows(IPC.ANNEX.STATUS_CHANGED, getStatus());
+    if (networkProfile.advertise) advertise(identity.fingerprint, tellWindows);
+    else tellWindows();
   };
-  republishBonjour = publishBonjour;
+  setRepublishBonjour(publishBonjour);
   unsubMembership?.();
   unsubMembership = membership.onMembershipChanged(pushNetworkToPhones);
   // Where this machine can be reached, for its Annex Network hello.
@@ -5078,11 +4414,11 @@ function startServer(strict = false): Promise<void> {
   const lastPorts = annexSettings.getLastPorts();
   const pairing = pairingServer;
 
-  listenerPortsMoved = {};
+  setListenerPortsMoved({});
   const listen = (which: 'main' | 'pairing', server: http.Server | https.Server, preferredPort: number, failed: string, bound: (port: number) => void) =>
     listenPreferringPort(listenServer(server, networkProfile.host), preferredPort, (moved) => {
       // Diagnosed only (#3608): whatever holds the port is left alone.
-      listenerPortsMoved = { ...listenerPortsMoved, [which]: { preferred: moved.preferred, bound: moved.bound } };
+      setListenerPortsMoved({ ...listenerPortsMoved, [which]: { preferred: moved.preferred, bound: moved.bound } });
       appLog('core:annex', 'warn', `Annex ${which} port ${moved.preferred} was unavailable; listening on ${moved.bound} instead`, { meta: { code: moved.code } });
     }).then((port) => {
       if (!isCurrentServer(server)) {
@@ -5101,8 +4437,8 @@ function startServer(strict = false): Promise<void> {
       }
       if (strict) throw err;
     });
-  const mainListening = listen('main', mainServer, lastPorts.mainPort, 'Annex main server failed to listen', (port) => { serverPort = port; });
-  const pairingListening = listen('pairing', pairing, lastPorts.pairingPort, 'Annex pairing server failed to listen', (port) => { pairingPort = port; });
+  const mainListening = listen('main', mainServer, lastPorts.mainPort, 'Annex main server failed to listen', setServerPort);
+  const pairingListening = listen('pairing', pairing, lastPorts.pairingPort, 'Annex pairing server failed to listen', setPairingPort);
   return Promise.all([mainListening, pairingListening]).then(() => {
     if (!strict) return;
     const currentProfile = annexNetworkProfile(process.env, annexSettings.getSettings().loopbackOnly);
@@ -5111,27 +4447,6 @@ function startServer(strict = false): Promise<void> {
       throw new Error('Annex secure listener readiness or network profile changed before confirmation.');
     }
   });
-}
-
-function unpublishBonjour(): void {
-  markMdnsStopped('advertise');
-  if (bonjourService) {
-    stopMdnsPart('core:annex', 'Failed to stop Bonjour service', () => bonjourService.stop?.());
-    bonjourService = null;
-  }
-  if (bonjour) {
-    stopMdnsPart('core:annex', 'Failed to destroy Bonjour instance', () => bonjour.destroy());
-    bonjour = null;
-  }
-}
-
-/**
- * Publishes the mDNS advertisement again, for example after the machine wakes or
- * changes network. Does nothing while the server isn't running or advertising.
- */
-export function republishAdvertisement(): void {
-  republishLater.clear();
-  republishBonjour?.();
 }
 
 /** A ListenFn for `server`. On error the server is closed, so it can listen again. */
@@ -5213,7 +4528,7 @@ export function stop(): void {
   unsubscribeEventBus();
   stopSnapshots();
   clearMobileSettingsCaches();
-  networkTold = null;
+  forgetNetworkTold();
   resetFrameLogs();
 
   if (staleEvictionInterval) {
@@ -5252,7 +4567,7 @@ export function stop(): void {
   annexControl.setControlTarget(null);
 
   // Un-publish mDNS
-  republishBonjour = null;
+  setRepublishBonjour(null);
   republishLater.clear();
   unpublishBonjour();
 
@@ -5267,7 +4582,7 @@ export function stop(): void {
   }
   if (pairingServer) {
     pairingServer.close();
-    pairingServer = null;
+    setPairingServer(null);
   }
   // server.close() leaves active and incomplete requests alive, including TLS handshakes.
   for (const socket of incomingSockets) {
@@ -5285,17 +4600,10 @@ export function stop(): void {
   }
   incomingSockets.clear();
 
-  serverPort = 0;
-  pairingPort = 0;
-  boundHost = '';
-  currentPin = '';
-  currentPinIssuedAt = 0;
-  // Turning Annex off and on in Settings also reopens pairing.
-  pinFailures = 0;
-  pairingPaused = false;
-  pinRotation.clear();
-  spentPins.length = 0;
-  expiredPins.length = 0;
+  setServerPort(0);
+  setPairingPort(0);
+  setBoundHost('');
+  stopPairing();
   awaitingFirstConnection.clear();
   loggedRefusals.clear();
   detailedStatusCache.clear();
@@ -5322,54 +4630,6 @@ export function stop(): void {
 /** The ports Annex's listeners are bound to right now (#3608); none while it isn't listening. */
 export function liveListenerPorts(): { mainPort?: number; pairingPort?: number } {
   return { ...(serverPort > 0 && { mainPort: serverPort }), ...(pairingPort > 0 && { pairingPort }) };
-}
-
-export function getStatus(): AnnexStatus & { pairingPort: number; tlsEnabled: boolean; pairingPaused: boolean } {
-  const settings = annexSettings.getSettings();
-  const identity = annexIdentity.getPublicIdentity();
-  const certFingerprint = tlsServer ? annexTls.getCertificateFingerprint() : undefined;
-  return {
-    ...(peekPeerStoreProblem() && { peerStoreProblem: peekPeerStoreProblem() }),
-    advertising: !!bonjourService,
-    port: serverPort,
-    pin: currentPin,
-    connectedCount: wss ? wss.clients.size : 0,
-    fingerprint: identity?.fingerprint || '',
-    alias: settings.alias,
-    icon: settings.icon,
-    color: settings.color,
-    pairingPort,
-    tlsEnabled: !!tlsServer,
-    pairingPaused,
-    ...(certFingerprint ? { tlsCertificateFingerprint: certFingerprint } : {}),
-    ...((listenerPortsMoved.main || listenerPortsMoved.pairing) && { listenerPortsMoved }),
-    ...pairingLink(identity?.fingerprint || '', certFingerprint, settings.alias || settings.deviceName),
-  };
-}
-
-/**
- * The QR pairing link for Annex settings. Phones only pair over TLS, so it is
- * left out until the TLS server is listening; the PIN and ports are read
- * fresh, so each status broadcast carries the current link.
- */
-function pairingLink(fingerprint: string, certFingerprint: string | undefined, name: string): Pick<AnnexStatus, 'pairingUrl' | 'pairingHosts'> {
-  if (!tlsServer || !certFingerprint || !serverPort) return {};
-  const hosts = advertisedHosts();
-  const url = buildPairingUrl({ hosts, port: serverPort, fingerprint, certFingerprint, pin: currentPin, name });
-  return url ? { pairingUrl: url, pairingHosts: hosts } : {};
-}
-
-/** The network as phones that take patches were last told of it. */
-let networkTold: string | null = null;
-
-/** Buffers that the network changed. What it is now is added for each member phone as it's sent. */
-function bufferNetworkChange(): void {
-  if (!progressiveSeen || !annexSettings.networkEnabled()) return;
-  const online = [...connectedPeerFingerprints(), ...networkChannel.connectedMembers()].map((f) => f.toLowerCase());
-  const now = JSON.stringify([membership.currentView(), [...new Set(online)].sort()]);
-  if (now === networkTold) return;
-  networkTold = now;
-  broadcastAndBuffer(NETWORK_UPDATED_EVENT, { patchVersion: 1 });
 }
 
 /** Broadcast theme change to all connected WS clients. */
@@ -5403,144 +4663,15 @@ export function notifySessionPause(paused: boolean): void {
   broadcastWs({ type: paused ? 'session:paused' : 'session:resumed', payload: { paused } });
 }
 
-/** Reopens pairing after it was paused for wrong PINs (Settings), with a fresh PIN. */
-export function allowPairingAgain(): void {
-  pairingPaused = false;
-  pinFailures = 0;
-  annexPeers.unlockPairing();
-  if (currentPin) rotatePin('regenerated', false);
-}
-
-/** A new PIN from Settings. Paired devices stay connected: they authenticate by certificate, not PIN. */
-export function regeneratePin(): void {
-  rotatePin('regenerated', false);
-}
-
-/** Grace for a close frame to reach a well-behaved client before the socket is cut. */
-const REVOKED_SOCKET_GRACE_MS = 250;
-
-/** With `incarnation`: only `/ws` sockets admitted under that saved pairing, and control links are left to the caller. */
-function closePeerSockets(fingerprint: string, code: number, reason: string, hard = false, incarnation?: string): void {
-  for (const lease of backgroundLeases.values()) {
-    if (lease.fingerprint === fingerprint && (incarnation === undefined || lease.incarnation === incarnation)) endBackgroundLease(lease);
-  }
-  // Its control connections too: a revoked peer loses both directions, and pending requests fail as revoked.
-  if (incarnation === undefined) annexControl.closeFor(fingerprint, hard ? 'both' : 'in', hard);
-  if (!wss) return;
-  for (const client of wss.clients) {
-    if (wsPeerFingerprints.get(client) !== fingerprint) continue;
-    if (incarnation !== undefined && (wsPeerIncarnations.get(client) ?? '') !== incarnation) continue;
-    try { client.close(code, reason); } catch (err) {
-      logFailure('core:annex', 'Failed to close peer WebSocket connection', err, { fingerprint }, 'debug');
-    }
-    // Revoked: cut the socket rather than wait for the other end to finish the close.
-    if (hard) {
-      const timer = setTimeout(() => {
-        try { client.terminate(); } catch { /* telemetry-exempt: the socket is already gone */ }
-      }, REVOKED_SOCKET_GRACE_MS);
-      timer.unref?.();
-    }
-  }
-}
-
-/**
- * Disconnect a peer's WebSockets. A paired peer stays paired and may reconnect.
- * A phone's session-only pairing ends here: it lasts until a desktop disconnect
- * or Annex stops (docs/mobile-control-v1.md), so it's removed like any pairing,
- * refreshing the device list and closing with the revoked code (#3105).
- */
-export function disconnectPeer(fingerprint: string): void {
-  appLog('core:annex', 'info', `disconnectPeer called`, { meta: { fingerprint } });
-  if (mobileSessionPeers.has(fingerprint)) {
-    // Only the session ends: a lasting pairing the same phone also holds stays, as removing one never ends the other.
-    if (!annexPeers.getPeer(fingerprint)) {
-      revokePeer(fingerprint);
-      return;
-    }
-    mobileSessionPeers.delete(fingerprint);
-    devicesChanged();
-  }
-  // Cut from the desktop on purpose: its shells end rather than wait for it (#3843).
-  shells.endForDevice(fingerprint);
-  closePeerSockets(fingerprint, 1000, 'disconnected_by_satellite');
-  networkChannel.closeFor(fingerprint, 'in');
-}
-
-/** Ends the voice calls, shells and connections of a device no longer paired. */
-function cutOffPeer(fingerprint: string): void {
-  voiceDeviceEnded(fingerprint);
-  shells.endForDevice(fingerprint);
-  closePeerSockets(fingerprint, PEER_REVOKED_CLOSE_CODE, 'peer_not_paired', true);
-  networkChannel.closeFor(fingerprint);
-}
-
-/**
- * Remove a pairing. The entry goes first, so any reconnect (REST or WebSocket)
- * is refused with 401 peer_not_paired, then its open sockets close.
- */
-export function revokePeer(fingerprint: string): boolean {
-  // Every member is told of a network member's removal before it's cut off (#3061); each decides whether it takes it.
-  membership.noteLocalRemoval(fingerprint);
-  // A removed phone hears it on its open connections now, before they're cut: its own fingerprint in removals (#3062).
-  if (isPhoneMember(fingerprint)) tellPhoneNow(fingerprint);
-  const wasSession = mobileSessionPeers.delete(fingerprint);
-  if (wasSession) devicesChanged();
-  const removed = annexPeers.removePeer(fingerprint) || wasSession;
-  awaitingFirstConnection.delete(fingerprint);
-  loggedRefusals.delete(fingerprint);
-  // What it fetched whole was for this pairing: pairing again starts over (#2731).
-  forgetReviewedBy(fingerprint);
-  cutOffPeer(fingerprint);
-  appLog('core:annex', 'info', 'Peer pairing removed', { meta: { fingerprint, removed } });
-  return removed;
-}
-
-/**
- * A saved pairing ended, by any path: a removal here or by another member,
- * Forget, Retry, Reset Annex, a never-connected pairing dropped, or the same
- * computer paired again. Runs after the peer file changed. With no pairing
- * left, everything admitted under the old one is cut, as a revoke does. Paired
- * again, only connections it opened to this computer under the ended pairing
- * close: the new pairing's own connections come after and are left alone. A
- * phone's session-only pairing is its own lifetime and is not touched here.
- */
-export function endConnectionsOfEndedPairing(fingerprint: string, incarnation: string): void {
-  if (annexPeers.getPeer(fingerprint)) {
-    // Paired again: end what was admitted under the old pairing only. The new pairing's sockets and shells stay.
-    // A row that had no saved pairing gaining one ends nothing that was admitted.
-    if (!incarnation) return;
-    annexControl.closeFor(fingerprint, 'in', true);
-    voiceDeviceEnded(fingerprint);
-    shells.endForDevice(fingerprint, incarnation);
-    closePeerSockets(fingerprint, PEER_REVOKED_CLOSE_CODE, 'peer_not_paired', true, incarnation);
-    return;
-  }
-  if (mobileSessionPeers.has(fingerprint)) return;
-  awaitingFirstConnection.delete(fingerprint);
-  cutOffPeer(fingerprint);
-}
 onPairingRetired((ended) => {
   // Only Reset Annex says every pairing ended, and it stops this server first: no connection is left to end.
   if (ended === EVERY_PAIRING) return;
   endConnectionsOfEndedPairing(ended.fingerprint, ended.incarnation);
 });
 
-/**
- * Cuts a peer's open sockets if it is no longer a paired controller here, for
- * example after this machine paired with it as a satellite, or forgot it.
- */
-export function closeSocketsUnlessController(fingerprint: string): void {
-  const peer = findPairedPeer(fingerprint);
-  if (annexPeers.controlsThisMachine(peer) && peer!.tlsCertificateFingerprint) return;
-  awaitingFirstConnection.delete(fingerprint);
-  voiceDeviceEnded(fingerprint);
-  shells.endForDevice(fingerprint);
-  closePeerSockets(fingerprint, PEER_REVOKED_CLOSE_CODE, 'peer_not_paired', true);
-}
-
 /** @internal Exposed for testing only. */
 export const _testing = {
-  setVoiceDeviceEndedProbe: (probe?: (fingerprint: string) => void) => { voiceDeviceEndedProbe = probe; },
+  setVoiceDeviceEndedProbe,
   handleAgentRuntimeRoute,
   handleSessionResumeRoute,
   handleManagedRemoteRoute,
@@ -5582,7 +4713,7 @@ export const _testing = {
   authenticatePeer,
   PIN_TTL_MS,
   /** Harness only: the PIN stays usable after pairing, so many clients can pair with one printed PIN. */
-  setPinReusable(reusable: boolean) { pinReusable = reusable; },
+  setPinReusable,
   get awaitingFirstConnection() { return awaitingFirstConnection; },
   dropUnconnectedPeers,
   SERVER_HEARTBEAT_INTERVAL_MS,
