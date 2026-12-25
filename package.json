@@ -18,7 +18,7 @@
     "test:unit": "vitest run --project main --project io --project shared",
     "qa:copilot-runtime": "vitest run --config vitest.copilot-runtime.config.ts",
     "bench:git-watcher": "vitest run --config vitest.git-watch-bench.config.ts",
-    "test:components": "vitest run --project renderer",
+    "test:components": "vitest run --project renderer --project renderer-node",
     "test:e2e": "npx playwright test",
     "check:test-marker-ratchet": "node scripts/check-test-marker-ratchet.mjs",
     "codex:generate-types": "node scripts/generate-codex-app-server-types.mjs",

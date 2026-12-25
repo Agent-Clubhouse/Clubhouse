@@ -50,6 +50,7 @@ describe('unit-slow-files-report (#4526)', () => {
       expect(classifyVitestProject('src\\main\\services\\managed-agents\\git-excludes.git.test.ts')).toBe('io');
       expect(classifyVitestProject('src/renderer/chrome/ChromeSidebar.test.tsx')).toBe('renderer');
       expect(classifyVitestProject('src/renderer/plugins/builtin/canvas/main.test.ts')).toBe('renderer');
+      expect(classifyVitestProject('src/renderer/features/agents/chat/view-model.test.ts')).toBe('renderer-node');
       expect(classifyVitestProject('src/shared/icon-limits.test.ts')).toBe('shared');
       expect(classifyVitestProject('src/preload/index.test.ts')).toBe('preload');
       expect(classifyVitestProject('test/annex-v2/handoff-producer-admission.test.ts')).toBe('integration');

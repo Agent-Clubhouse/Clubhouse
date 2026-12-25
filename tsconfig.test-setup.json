@@ -9,6 +9,7 @@
   "include": [
     "test/bridge-mock.ts",
     "test/setup-renderer.ts",
+    "test/setup-renderer-node.ts",
     "src/preload/index.ts"
   ],
   "exclude": []

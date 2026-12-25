@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { existsSync, readFileSync } from 'node:fs';
 import * as path from 'node:path';
-import defaultConfig, { createUnitTestConfig, ioProjectInclude, ioSocketFiles } from '../../vitest.config';
+import defaultConfig, { createUnitTestConfig, ioProjectInclude, ioSocketFiles, rendererNodeFiles } from '../../vitest.config';
 import windowsUnitConfig from '../../vitest.windows-unit.config';
 import {
   assertIoFamilyInventory,
@@ -70,7 +70,11 @@ function matchesProjectDefault(projectName: string, file: string): boolean {
     return file.startsWith('test/') && file.endsWith('.test.ts');
   }
   if (projectName === 'renderer') {
-    return file.startsWith('src/renderer/') && (file.endsWith('.test.ts') || file.endsWith('.test.tsx'));
+    return file.startsWith('src/renderer/') && (file.endsWith('.test.ts') || file.endsWith('.test.tsx'))
+      && !rendererNodeFiles.includes(file);
+  }
+  if (projectName === 'renderer-node') {
+    return rendererNodeFiles.includes(file);
   }
   if (projectName === 'shared') {
     return file.startsWith('src/shared/') && file.endsWith('.test.ts');
@@ -90,10 +94,10 @@ function workflowJob(id: string): string {
 }
 
 describe('Windows unit shard selection and inventory fixture (#4526)', () => {
-  it('keeps the static default export identical to test mode with all six projects including io', () => {
+  it('keeps the static default export identical to test mode with all projects including io and renderer-node', () => {
     const defProjects = projectMap(defaultConfig);
     const testProjects = projectMap(createUnitTestConfig('test'));
-    expect([...defProjects.keys()]).toEqual(['main', 'io', 'renderer', 'shared', 'preload', 'integration']);
+    expect([...defProjects.keys()]).toEqual(['main', 'io', 'renderer', 'renderer-node', 'shared', 'preload', 'integration']);
     expect([...testProjects.keys()]).toEqual([...defProjects.keys()]);
     for (const [name, proj] of defProjects) {
       expect(testProjects.get(name)?.test).toEqual(proj.test);

@@ -17,8 +17,9 @@ export const DEFAULT_SLOW_THRESHOLD_SEC = 30;
 export const DEFAULT_FLOOR_THRESHOLD_SEC = 120;
 
 const IO_SOCKET_FILES = new Set(JSON.parse(readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), 'io-socket-suites.json'), 'utf8')).files);
+const RENDERER_NODE_FILES = new Set(JSON.parse(readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), 'renderer-node-suites.json'), 'utf8')).files);
 
-export const PROJECT_ORDER = ['main', 'io', 'renderer', 'shared', 'preload', 'integration', 'unknown'];
+export const PROJECT_ORDER = ['main', 'io', 'renderer', 'renderer-node', 'shared', 'preload', 'integration', 'unknown'];
 export const OS_ORDER = ['ubuntu-latest', 'windows-latest', 'macos-latest'];
 
 const UNIT_ARTIFACT_PATTERN = /^test-results-((?:ubuntu|windows|macos)-[a-z0-9.]+)-(?:heavy-([a-z0-9._-]+)|(\d+)|(.+))$/i;
@@ -68,6 +69,7 @@ export function classifyVitestProject(filePath, explicitProject) {
   const normalized = normalizeTestFilePath(filePath);
   if (/^src\/main\/.*\.git\.test\.ts$/.test(normalized) || IO_SOCKET_FILES.has(normalized)) return 'io';
   if (/^(?:src\/main|scripts)\/.*\.test\.ts$/.test(normalized)) return 'main';
+  if (RENDERER_NODE_FILES.has(normalized)) return 'renderer-node';
   if (/^src\/renderer\/.*\.test\.tsx?$/.test(normalized)) return 'renderer';
   if (/^src\/shared\/.*\.test\.ts$/.test(normalized)) return 'shared';
   if (/^src\/preload\/.*\.test\.ts$/.test(normalized)) return 'preload';
