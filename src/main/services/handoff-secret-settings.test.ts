@@ -99,12 +99,14 @@ describe('person-controlled handoff exceptions', () => {
     }));
   });
   it('caps confirmation historyActionIds at 20 entries, keeping newest first', async () => {
+    const seenIds: string[] = [];
     let last: Awaited<ReturnType<typeof setHandoffSecretSettings>> | undefined;
     for (let i = 0; i < 21; i++) {
       last = await set([`f-${i}.txt`]);
+      seenIds.push(last.historyActionIds[0]);
     }
-    expect(last!.historyActionIds).toHaveLength(20);
-    expect(new Set(last!.historyActionIds).size).toBe(20);
+    expect(last!.historyActionIds).toEqual(seenIds.slice(-20).reverse());
+    expect(last!.historyActionIds).not.toContain(seenIds[0]);
   });
   it('keeps failed audit or failed save from granting an exception', async () => {
     state.ready = false; await expect(set(['fixture.txt'])).rejects.toThrow('Action history'); state.ready = true;
@@ -161,27 +163,40 @@ describe('person-controlled handoff exceptions', () => {
     expect(afterDedup.historyActionIds.filter((id) => id === useActionId)).toHaveLength(1);
     expect(afterDedup.historyActionIds).toHaveLength(3);
 
-    // Recording >20 uses caps historyActionIds at 20 with the newest entry at index 0.
+    // Recording >20 uses caps historyActionIds at 20 with newest-first ordering and oldest entries evicted.
+    const useIds: string[] = [];
     for (let i = 0; i < 20; i++) {
-      await policy.recordUse(randomUUID(), 'sender');
+      const id = randomUUID();
+      useIds.push(id);
+      await policy.recordUse(id, 'sender');
     }
-    expect((await getHandoffSecretSettings('project')).historyActionIds).toHaveLength(20);
+    const cappedHistory = (await getHandoffSecretSettings('project')).historyActionIds;
+    expect(cappedHistory).toHaveLength(20);
+    expect(cappedHistory[0]).toContain(useIds[19]);
+    expect(cappedHistory[19]).toContain(useIds[0]);
+    expect(cappedHistory).not.toContain(useActionId);
 
     // Revoking policy while recordUse is queued behind set([]) on the serial lock is caught inside store().set.
     let releaseRevoke!: () => void;
     let revokeStarted!: () => void;
+    let useReceiptDone!: () => void;
     const revokeInFlight = new Promise<void>((resolve) => { revokeStarted = resolve; });
-    state.receipt.mockImplementationOnce(async () => {
-      revokeStarted();
-      await new Promise<void>((resolve) => { releaseRevoke = resolve; });
-    });
+    const useReceiptFinished = new Promise<void>((resolve) => { useReceiptDone = resolve; });
+    state.receipt
+      .mockImplementationOnce(async () => {
+        revokeStarted();
+        await new Promise<void>((resolve) => { releaseRevoke = resolve; });
+      })
+      .mockImplementationOnce(async () => {
+        useReceiptDone();
+      });
     const revokePromise = set([]);
     await revokeInFlight;
     // recordUse's receipt completes while the old policy is still committed, then queues on store().set.
     const queuedHandoffId = randomUUID();
     const queuedUsePromise = policy.recordUse(queuedHandoffId, 'sender');
-    await Promise.resolve();
-    await Promise.resolve();
+    await useReceiptFinished;
+    await new Promise<void>((resolve) => setImmediate(resolve));
     releaseRevoke();
     await revokePromise;
     await expect(queuedUsePromise).rejects.toThrow('policy changed');
