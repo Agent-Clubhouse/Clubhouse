@@ -6,7 +6,24 @@ import * as path from 'node:path';
 import { removeTestTempDirSync } from '../../../test/temp-dir';
 import type { DurableAgentConfig } from '../../shared/types';
 
+vi.setConfig({ testTimeout: 30_000, hookTimeout: 30_000 });
+
 let testHomeDir = '';
+let realpathHook: ((p: string) => Promise<string> | undefined) | null = null;
+
+vi.mock('fs/promises', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('fs/promises')>();
+  return {
+    ...actual,
+    realpath: async (p: Parameters<typeof actual.realpath>[0], ...rest: unknown[]) => {
+      if (realpathHook) {
+        const overridden = realpathHook(String(p));
+        if (overridden) return overridden;
+      }
+      return (actual.realpath as (...args: unknown[]) => Promise<string>)(p, ...rest);
+    },
+  };
+});
 
 vi.mock('electron', () => ({
   app: {
@@ -128,10 +145,12 @@ describe('agent-loss-checks', () => {
   });
 
   beforeEach(() => {
+    realpathHook = null;
     testHomeDir = mkTempDir('alc-home-');
   });
 
   afterEach(() => {
+    realpathHook = null;
     vi.restoreAllMocks();
     while (tempDirs.length > 0) {
       const dir = tempDirs.pop()!;
@@ -354,7 +373,7 @@ describe('agent-loss-checks', () => {
       expect(noBase).not.toHaveProperty('unmergedBase');
     });
 
-    it('applies createdFromCommit/branchStartSha inclusion-exclusion with surviving vs alsoDisposed shared history', async () => {
+    it('excludes shared history before createdFromCommit when base survives and counts it when base is alsoDisposed', async () => {
       const root = mkTempDir('alc-start-');
       const { repo } = cloneSeedWithOrigin(root);
 
@@ -366,13 +385,6 @@ describe('agent-loss-checks', () => {
 
       const wt = path.join(root, 'wt');
       git(repo, 'worktree', 'add', '-q', '-b', 'agent/sub', wt, 'feature-base');
-
-      // Clean branch identical to origin/main returns unpushed=0 with NO bogus landedProof
-      const pushedWt = path.join(root, 'pushed-wt');
-      git(repo, 'worktree', 'add', '-q', '-b', 'agent/pushed', pushedWt, 'main');
-      const pushedChecks = await workLostWith(repo, makeAgent({ branch: 'agent/pushed', worktreePath: pushedWt }), undefined, []);
-      expect(pushedChecks.unpushed).toBe(0);
-      expect(pushedChecks.landedProof).toBeUndefined();
 
       // Zero commits past createdFromCommit while feature-base survives -> 0 unpushed and no landedProof
       const zeroOwn = await workLostWith(repo, makeAgent({
@@ -393,6 +405,38 @@ describe('agent-loss-checks', () => {
       }), undefined, ['feature-base']);
       expect(zeroOwnDisposedBase.unpushed).toBe(2);
 
+      // 1 commit past createdFromCommit while feature-base survives -> only 1 unpushed (exact inclusion-exclusion)
+      commitFile(wt, 'own.txt', 'own\n', 'own work');
+      const oneOwn = await workLostWith(repo, makeAgent({
+        branch: 'agent/sub',
+        worktreePath: wt,
+        createdFromCommit: sharedTip,
+      }), undefined, []);
+      expect(oneOwn.unpushed).toBe(1);
+      expect(oneOwn.unpushedCommits).toHaveLength(1);
+      expect(oneOwn.unpushedCommits![0].subject).toBe('own work');
+      expect(oneOwn.unpushedCommits![0].ref).toBe('agent/sub');
+
+      // If feature-base is ALSO disposed, shared commits lose their only surviving ref -> all 3 are unpushed!
+      const allLost = await workLostWith(repo, makeAgent({
+        branch: 'agent/sub',
+        worktreePath: wt,
+        createdFromCommit: sharedTip,
+      }), undefined, ['feature-base']);
+      expect(allLost.unpushed).toBe(3);
+    });
+
+    it('supports branchStartSha fallback, rejects non-SHA start refs, and omits landedProof when total is 0', async () => {
+      const root = mkTempDir('alc-start-edge-');
+      const { repo } = cloneSeedWithOrigin(root);
+
+      // Clean branch identical to origin/main returns unpushed=0 with NO bogus landedProof
+      const pushedWt = path.join(root, 'pushed-wt');
+      git(repo, 'worktree', 'add', '-q', '-b', 'agent/pushed', pushedWt, 'main');
+      const pushedChecks = await workLostWith(repo, makeAgent({ branch: 'agent/pushed', worktreePath: pushedWt }), undefined, []);
+      expect(pushedChecks.unpushed).toBe(0);
+      expect(pushedChecks.landedProof).toBeUndefined();
+
       // Zero commits past createdFromCommit whose content also matches origin/main still returns no landedProof
       git(repo, 'checkout', '-q', '-b', 'same-content-base', 'main');
       git(repo, 'commit', '--allow-empty', '-q', '-m', 'empty shared base');
@@ -406,17 +450,14 @@ describe('agent-loss-checks', () => {
       expect(zeroMatching.unpushed).toBe(0);
       expect(zeroMatching.landedProof).toBeUndefined();
 
-      // 1 commit past createdFromCommit while feature-base survives -> only 1 unpushed (exact inclusion-exclusion)
+      // Unpushed local feature-base with 2 commits + 1 own commit
+      git(repo, 'checkout', '-q', '-b', 'feature-base');
+      commitFile(repo, 'f1.txt', '1\n', 'shared 1');
+      const sharedTip = commitFile(repo, 'f2.txt', '2\n', 'shared 2');
+      git(repo, 'checkout', '-q', 'main');
+      const wt = path.join(root, 'wt');
+      git(repo, 'worktree', 'add', '-q', '-b', 'agent/sub', wt, 'feature-base');
       commitFile(wt, 'own.txt', 'own\n', 'own work');
-      const oneOwn = await workLostWith(repo, makeAgent({
-        branch: 'agent/sub',
-        worktreePath: wt,
-        createdFromCommit: sharedTip,
-      }), undefined, []);
-      expect(oneOwn.unpushed).toBe(1);
-      expect(oneOwn.unpushedCommits).toHaveLength(1);
-      expect(oneOwn.unpushedCommits![0].subject).toBe('own work');
-      expect(oneOwn.unpushedCommits![0].ref).toBe('agent/sub');
 
       // Non-SHA createdFromCommit ref is rejected by SHA_PATTERN -> counts all 3 commits
       const nonShaStart = await workLostWith(repo, makeAgent({
@@ -433,14 +474,6 @@ describe('agent-loss-checks', () => {
         branchStartSha: sharedTip,
       }), undefined, []);
       expect(viaBranchStart.unpushed).toBe(1);
-
-      // If feature-base is ALSO disposed, shared commits lose their only surviving ref -> all 3 are unpushed!
-      const allLost = await workLostWith(repo, makeAgent({
-        branch: 'agent/sub',
-        worktreePath: wt,
-        createdFromCommit: sharedTip,
-      }), undefined, ['feature-base']);
-      expect(allLost.unpushed).toBe(3);
     });
 
     it('caps unpushedCommits at 10 and labels distinct detached HEAD and branch targets', async () => {
@@ -522,8 +555,8 @@ describe('agent-loss-checks', () => {
       expect(withHint.landedProof?.commit).toBe(landedSha.toLowerCase());
     });
 
-    it('rejects non-SHA or forged landingCommit hints and handles mixed landed/unlanded multi-target refs', async () => {
-      const root = mkTempDir('alc-landed-edge-');
+    it('rejects non-SHA and forged landingCommit hints and ignores gitRoot HEAD when wtExists is false', async () => {
+      const root = mkTempDir('alc-landed-hints-');
       const { repo } = cloneSeedWithOrigin(root);
 
       const wt = path.join(root, 'wt');
@@ -563,6 +596,17 @@ describe('agent-loss-checks', () => {
       }), undefined, []);
       expect(withForged.unpushed).toBe(1);
       expect(withForged.landedProof).toBeUndefined();
+    });
+
+    it('skips pushed target in multi-target landedProof and counts only unlanded target when mixed', async () => {
+      const root = mkTempDir('alc-landed-multi-');
+      const { repo } = cloneSeedWithOrigin(root);
+
+      const wt = path.join(root, 'wt');
+      git(repo, 'worktree', 'add', '-q', '-b', 'agent/feat', wt);
+      commitFile(wt, 'feat.txt', 'line1\nline2\n', 'feat work');
+      const landedSha = commitFile(repo, 'feat.txt', 'line1\nline2\n', 'feat squash (#1)');
+      git(repo, 'push', '-q', 'origin', 'main');
 
       // Two targets: detached HEAD pushed to another remote branch (0 unsaved, NOT landed on origin/main) + landed branch -> still proves landed!
       git(wt, 'checkout', '-q', '--detach', landedSha);
@@ -829,12 +873,12 @@ describe('agent-loss-checks', () => {
       const outsideWt = path.join(outside, 'victim');
       git(repo, 'worktree', 'add', '-q', '-b', 's/victim', outsideWt);
 
+      // 1. Symlinked scratch folder itself is completely ignored by both workLostWith and removeScratchWorktrees
       const agent = makeAgent({ id: 'helper_sym' });
       const scratchDir = agentScratchDir(agent.id)!;
       fs.mkdirSync(path.dirname(scratchDir), { recursive: true });
       fs.symlinkSync(outside, scratchDir);
 
-      // Symlinked scratch folder is completely ignored by both workLostWith and removeScratchWorktrees
       commitFile(outsideWt, 'x.txt', '1\n', 'commit');
       const checks = await workLostWith(repo, agent, undefined, []);
       expect(checks.scratch).toBeUndefined();
@@ -843,17 +887,35 @@ describe('agent-loss-checks', () => {
       git(outsideWt, 'push', '-q', 'origin', 's/victim');
       await removeScratchWorktrees(repo, agent);
       expect(fs.existsSync(outsideWt)).toBe(true);
+
+      // 2. Child symlink inside a real scratch folder pointing to an outside worktree is excluded via realpath + relative containment
+      const childAgent = makeAgent({ id: 'helper_sym_child' });
+      const realScratchDir = agentScratchDir(childAgent.id)!;
+      fs.mkdirSync(realScratchDir, { recursive: true });
+      const swappedSlot = path.join(realScratchDir, 'swapped-wt');
+      git(repo, 'worktree', 'add', '-q', '-b', 's/swapped', swappedSlot);
+      removeTestTempDirSync(swappedSlot);
+      fs.symlinkSync(outsideWt, swappedSlot);
+
+      commitFile(outsideWt, 'y.txt', '2\n', 'unpushed outside');
+      const childChecks = await workLostWith(repo, childAgent, undefined, []);
+      expect(childChecks.scratch).toBeUndefined();
+      expect(childChecks.unpushed).toBe(0);
+
+      git(outsideWt, 'push', '-q', 'origin', 's/victim');
+      await removeScratchWorktrees(repo, childAgent);
+      expect(fs.existsSync(outsideWt)).toBe(true);
     });
   });
 
   describe('fail-closed git error handling and fallbacks', () => {
-    it('rethrows non-exit-1 git failures, rejects non-numeric rev-list counts, and tolerates courtesy log/abbreviate failures', async () => {
-      const root = mkTempDir('alc-err-');
+    it('rethrows non-exit-1 git failures, rejects non-numeric rev-list counts, and tolerates courtesy log errors', async () => {
+      const root = mkTempDir('alc-err-1-');
       const { repo } = cloneSeedWithOrigin(root);
       const wt = path.join(root, 'wt');
-      git(repo, 'worktree', 'add', '-q', '-b', 'agent/err', wt);
-      const unpushedSha = commitFile(wt, 'e.txt', '1\n', 'unpushed');
-      const agent = makeAgent({ branch: 'agent/err', worktreePath: wt });
+      git(repo, 'worktree', 'add', '-q', '-b', 'agent/err1', wt);
+      commitFile(wt, 'e.txt', '1\n', 'unpushed');
+      const agent = makeAgent({ branch: 'agent/err1', worktreePath: wt });
 
       const realExec = agentGit.execGitFileAsync;
 
@@ -893,12 +955,21 @@ describe('agent-loss-checks', () => {
       const malformedList = await workLostWith(repo, agent, undefined, []);
       expect(malformedList.unpushed).toBe(1);
       expect(malformedList.unpushedCommits).toBeUndefined();
-      vi.restoreAllMocks();
+    });
 
-      // 4. treeSha failure logs and refuses landedProof; merge-tree exit 129 logs and refuses landedProof; non-SHA commitSha rejected
+    it('handles treeSha, merge-tree non-conflict errors, abbreviateSha fallbacks, and malformed commitsLostWith lines', async () => {
+      const root = mkTempDir('alc-err-2-');
+      const { repo } = cloneSeedWithOrigin(root);
+      const wt = path.join(root, 'wt');
+      git(repo, 'worktree', 'add', '-q', '-b', 'agent/err2', wt);
+      const unpushedSha = commitFile(wt, 'e.txt', '1\n', 'unpushed');
       commitFile(repo, 'e.txt', '1\n', 'squash landed');
       git(repo, 'push', '-q', 'origin', 'main');
+      const agent = makeAgent({ branch: 'agent/err2', worktreePath: wt });
 
+      const realExec = agentGit.execGitFileAsync;
+
+      // Non-SHA commitSha rejected
       vi.spyOn(agentGit, 'execGitFileAsync').mockImplementation(async (args, cwd) => {
         if (args[0] === 'rev-parse' && args.some((a) => a.endsWith('^{commit}'))) return 'not-a-sha\n';
         return realExec(args, cwd);
@@ -908,6 +979,7 @@ describe('agent-loss-checks', () => {
       expect(badSha.landedProof).toBeUndefined();
       vi.restoreAllMocks();
 
+      // treeSha failure logs and refuses landedProof
       vi.mocked(logFailure).mockClear();
       vi.spyOn(agentGit, 'execGitFileAsync').mockImplementation(async (args, cwd) => {
         if (args[0] === 'rev-parse' && args.some((a) => a.endsWith('^{tree}'))) throw new Error('corrupt tree');
@@ -919,6 +991,7 @@ describe('agent-loss-checks', () => {
       expect(logFailure).toHaveBeenCalled();
       vi.restoreAllMocks();
 
+      // merge-tree exit 129 logs and refuses landedProof
       vi.mocked(logFailure).mockClear();
       vi.spyOn(agentGit, 'execGitFileAsync').mockImplementation(async (args, cwd) => {
         if (args[0] === 'merge-tree') throw Object.assign(new Error('unknown option --write-tree'), { code: 129 });
@@ -930,7 +1003,7 @@ describe('agent-loss-checks', () => {
       expect(logFailure).toHaveBeenCalled();
       vi.restoreAllMocks();
 
-      // 5. abbreviateSha uses rev-parse --short (lowercased) when valid and falls back to 7-char prefix on error
+      // abbreviateSha uses rev-parse --short (lowercased) when valid and falls back to 7-char prefix on error
       vi.spyOn(agentGit, 'execGitFileAsync').mockImplementation(async (args, cwd) => {
         if (args[0] === 'rev-parse' && args[1] === '--short') return 'ABCDEF01\n';
         return realExec(args, cwd);
@@ -949,7 +1022,7 @@ describe('agent-loss-checks', () => {
       expect(shortFallback.landedProof!.shortCommit).toBe(shortFallback.landedProof!.commit.slice(0, 7));
       vi.restoreAllMocks();
 
-      // 6. commitsLostWith skips malformed log lines (< 5 fields, including exact 4 fields)
+      // commitsLostWith skips malformed log lines (< 5 fields, including exact 4 fields)
       vi.spyOn(agentGit, 'execGitFileAsync').mockImplementation(async (args, cwd) => {
         if (args[0] === 'log') return `malformed-line\na|b|c|d\n${unpushedSha}|abc1234|subj|author|2026-01-01\n`;
         return realExec(args, cwd);
@@ -957,11 +1030,21 @@ describe('agent-loss-checks', () => {
       const parsed = await commitsLostWith(agent, wt, true, []);
       expect(parsed?.commits).toHaveLength(1);
       expect(parsed?.commits[0]).toMatchObject({ subject: 'subj', date: '2026-01-01' });
-      vi.restoreAllMocks();
+    });
 
-      // 7. removeScratchWorktrees logs and exits safely if worktree list fails
+    it('handles worktree list errors, excludes exact parent dir, and rethrows non-ENOENT realpath errors on all platforms', async () => {
+      const root = mkTempDir('alc-err-3-');
+      const { repo } = cloneSeedWithOrigin(root);
+      const wt = path.join(root, 'wt');
+      git(repo, 'worktree', 'add', '-q', '-b', 'agent/err3', wt);
+      const unpushedSha = git(wt, 'rev-parse', 'HEAD');
+      const agent = makeAgent({ id: 'helper_err3', branch: 'agent/err3', worktreePath: wt });
       const scratchRoot = agentScratchDir(agent.id)!;
       fs.mkdirSync(scratchRoot, { recursive: true });
+
+      const realExec = agentGit.execGitFileAsync;
+
+      // removeScratchWorktrees logs and exits safely if worktree list fails
       vi.mocked(appLog).mockClear();
       vi.spyOn(agentGit, 'execGitFileAsync').mockImplementation(async (args, cwd) => {
         if (args[0] === 'worktree' && args[1] === 'list') throw new Error('worktree list broken');
@@ -971,7 +1054,7 @@ describe('agent-loss-checks', () => {
       expect(appLog).toHaveBeenCalled();
       vi.restoreAllMocks();
 
-      // 7b. A worktree listed at exact parent of scratchRoot (relative path === '..') is excluded
+      // A worktree listed at exact parent of scratchRoot (relative path === '..') is excluded
       vi.spyOn(agentGit, 'execGitFileAsync').mockImplementation(async (args, cwd) => {
         if (args[0] === 'worktree' && args[1] === 'list') {
           return `worktree ${path.dirname(scratchRoot)}\nHEAD ${unpushedSha}\n\n`;
@@ -982,12 +1065,32 @@ describe('agent-loss-checks', () => {
       expect(parentExcluded.scratch).toBeUndefined();
       vi.restoreAllMocks();
 
-      // 8. realPathAllowingMissing rethrows non-ENOENT errors (e.g. ENOTDIR when a parent component is a regular file)
-      const regularFile = path.join(scratchRoot, 'not-a-dir');
-      fs.writeFileSync(regularFile, 'x', 'utf-8');
+      // Cross-platform: realPathAllowingMissing rethrows non-ENOENT errors (e.g., EACCES) instead of recursing
+      const blockedPath = path.join(scratchRoot, 'blocked-wt');
       vi.spyOn(agentGit, 'execGitFileAsync').mockImplementation(async (args, cwd) => {
         if (args[0] === 'worktree' && args[1] === 'list') {
-          return `worktree ${path.join(regularFile, 'child')}\nHEAD ${unpushedSha}\n\n`;
+          return `worktree ${blockedPath}\nHEAD ${unpushedSha}\n\n`;
+        }
+        return realExec(args, cwd);
+      });
+      realpathHook = (p) => (p === blockedPath ? Promise.reject(Object.assign(new Error('EACCES: permission denied'), { code: 'EACCES' })) : undefined);
+      await expect(workLostWith(repo, agent, undefined, [])).rejects.toThrow('EACCES');
+    });
+
+    it.skipIf(process.platform === 'win32')('rethrows real filesystem ENOTDIR from realPathAllowingMissing (POSIX)', async () => {
+      const root = mkTempDir('alc-enotdir-');
+      const { repo } = cloneSeedWithOrigin(root);
+      const headSha = git(repo, 'rev-parse', 'HEAD');
+      const agent = makeAgent({ id: 'helper_enotdir' });
+      const scratchRoot = agentScratchDir(agent.id)!;
+      fs.mkdirSync(scratchRoot, { recursive: true });
+      const regularFile = path.join(scratchRoot, 'not-a-dir');
+      fs.writeFileSync(regularFile, 'x', 'utf-8');
+
+      const realExec = agentGit.execGitFileAsync;
+      vi.spyOn(agentGit, 'execGitFileAsync').mockImplementation(async (args, cwd) => {
+        if (args[0] === 'worktree' && args[1] === 'list') {
+          return `worktree ${path.join(regularFile, 'child')}\nHEAD ${headSha}\n\n`;
         }
         return realExec(args, cwd);
       });
