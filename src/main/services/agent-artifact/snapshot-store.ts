@@ -5,6 +5,10 @@ import { AGENT_ARTIFACT_CAPS as CAPS, type AgentArtifactIdentity, type AgentArti
 import { nativeWindowsSyscalls, type NativeWindowsSyscalls } from '../windows-staged-file-io';
 
 const fail = (code: string): never => { throw new Error(`agent-artifact:${code}`); };
+const ARTIFACT_DIRECTORY_ENTRY_CAP = 1024;
+export const AGENT_ARTIFACT_ANCESTOR_ENTRY_CAP = 100_000;
+/** Matches native/large-file-save/src/windows.cc readDirectory(fd, maximum) ceiling (4096). */
+export const AGENT_ARTIFACT_WINDOWS_ANCESTOR_ENTRY_CAP = 4095;
 const digest = (bytes: Buffer | string) => createHash('sha256').update(bytes).digest('hex');
 export const artifactIdentityKey = (identity: AgentArtifactIdentity): string => digest(JSON.stringify([identity.hostId, identity.pairingIncarnation, identity.projectId, identity.agentId, identity.artifactId]));
 /** A conservative portable subset deliberately rejects Unicode, encoded names and device aliases. */
@@ -20,13 +24,48 @@ export function artifactResourceName(input: string): void {
   if (!['html', 'js', 'mjs', 'css', 'json', 'png', 'jpg', 'jpeg', 'gif', 'webp', 'ico', 'woff', 'woff2', 'ttf', 'otf'].includes(extension) || extension === 'html' && input !== 'index.html') fail('mime');
 }
 interface Observation { identity: string; witness: string; kind: 'file' | 'directory' | 'other'; links: number; size: number }
-interface SourceIO {
+export interface SourceIO {
+  readonly win32?: boolean;
   root(name: string): number; child(parent: number, name: string, directory: boolean): number;
   stat(fd: number): Observation; named(parent: number, name: string): Observation;
-  names(fd: number): string[]; read(fd: number, offset: number, maximum: number): Buffer; close(fd: number): void;
+  names(fd: number): string[]; verifyAncestorEntry(fd: number, name: string): void;
+  read(fd: number, offset: number, maximum: number): Buffer; close(fd: number): void;
+}
+function resolveAncestorCap(requested: number | undefined, ceiling: number): number {
+  if (requested === undefined) return ceiling;
+  if (!Number.isSafeInteger(requested) || requested < 1) return fail('ancestor-entries');
+  return Math.min(requested, ceiling);
+}
+function verifyListedEntry(entries: readonly string[], name: string): void {
+  const folded = name.normalize('NFC').toLowerCase();
+  let exact = false, aliases = 0;
+  for (const candidate of entries) {
+    if (candidate.normalize('NFC').toLowerCase() === folded) {
+      if (candidate !== name || ++aliases > 1) return fail('alias');
+      exact = true;
+    }
+  }
+  if (!exact || aliases !== 1) return fail('alias');
+}
+function verifyStreamedAncestorEntry(directory: fs.Dir, name: string, ancestorCap: number, onComplete?: () => void): void {
+  const folded = name.normalize('NFC').toLowerCase();
+  let scanned = 0, exact = false, aliases = 0;
+  try {
+    for (;;) {
+      const entry = directory.readSync();
+      if (!entry) { onComplete?.(); break; }
+      if (++scanned > ancestorCap) return fail('ancestor-entries');
+      if (entry.name.normalize('NFC').toLowerCase() === folded) {
+        if (entry.name !== name || ++aliases > 1) return fail('alias');
+        exact = true;
+      }
+    }
+  } finally { directory.closeSync(); }
+  if (!exact || aliases !== 1) return fail('alias');
 }
 const observePosix = (s: fs.BigIntStats): Observation => ({ identity: `${s.dev}:${s.ino}`, witness: `${s.dev}:${s.ino}:${s.size}:${s.mtimeNs}:${s.ctimeNs}:${s.nlink}`, kind: s.isDirectory() ? 'directory' : s.isFile() ? 'file' : 'other', links: Number(s.nlink), size: Number(s.size) });
-function posixSource(): SourceIO {
+function posixSource(ancestorEntryCap?: number): SourceIO {
+  const ancestorCap = resolveAncestorCap(ancestorEntryCap, AGENT_ARTIFACT_ANCESTOR_ENTRY_CAP);
   // The only followed link is the kernel's descriptor namespace, never an artifact name.
   // Unsupported descriptor-relative lookup fails at open; there is no pathname fallback.
   const relative = (fd: number, name = '') => `/proc/self/fd/${fd}${name ? '/' + name : ''}`;
@@ -37,9 +76,10 @@ function posixSource(): SourceIO {
     names: fd => {
       const directory = fs.opendirSync(relative(fd)), names: string[] = [];
       try {
-        for (;;) { const entry = directory.readSync(); if (!entry) return names; if (names.length >= 1024) return fail('files'); names.push(entry.name); }
+        for (;;) { const entry = directory.readSync(); if (!entry) return names; if (names.length >= ARTIFACT_DIRECTORY_ENTRY_CAP) return fail('files'); names.push(entry.name); }
       } finally { directory.closeSync(); }
     },
+    verifyAncestorEntry: (fd, name) => verifyStreamedAncestorEntry(fs.opendirSync(relative(fd), { bufferSize: 256 }), name, ancestorCap),
     read: (fd, offset, maximum) => { const bytes = Buffer.alloc(maximum); return bytes.subarray(0, fs.readSync(fd, bytes, 0, maximum, offset)); },
     close: fd => fs.closeSync(fd),
   };
@@ -47,7 +87,8 @@ function posixSource(): SourceIO {
 /** Darwin fdescfs cannot traverse directory descriptors. Pin all ancestor descriptors and paths,
  * reject every symlink hop, and check both pathname membership and nanosecond fd witnesses before
  * and after every bounded read/await. No /dev/fd descendant lookup or followed source link. */
-function darwinSource(worktree: string): SourceIO {
+function darwinSource(worktree: string, ancestorEntryCap?: number): SourceIO {
+  const ancestorCap = resolveAncestorCap(ancestorEntryCap, AGENT_ARTIFACT_ANCESTOR_ENTRY_CAP);
   if (fs.realpathSync(worktree) !== worktree) return fail('root-alias');
   const held = new Map<number, { name: string; identity: string }>();
   const checked = (fd: number): string => {
@@ -79,9 +120,10 @@ function darwinSource(worktree: string): SourceIO {
     named: (fd, name) => { const parent = checked(fd), result = observePosix(fs.lstatSync(path.join(parent, name), { bigint: true })); checked(fd); return result; },
     names: fd => {
       const directory = fs.opendirSync(checked(fd)), names: string[] = [];
-      try { for (;;) { const entry = directory.readSync(); if (!entry) { checked(fd); return names; } if (names.length >= 1024) return fail('files'); names.push(entry.name); } }
+      try { for (;;) { const entry = directory.readSync(); if (!entry) { checked(fd); return names; } if (names.length >= ARTIFACT_DIRECTORY_ENTRY_CAP) return fail('files'); names.push(entry.name); } }
       finally { directory.closeSync(); }
     },
+    verifyAncestorEntry: (fd, name) => verifyStreamedAncestorEntry(fs.opendirSync(checked(fd), { bufferSize: 256 }), name, ancestorCap, () => { checked(fd); }),
     read: (fd, offset, maximum) => {
       for (const parent of held.keys()) checked(parent);
       const before = observePosix(fs.fstatSync(fd, { bigint: true })), bytes = Buffer.alloc(maximum);
@@ -94,22 +136,44 @@ function darwinSource(worktree: string): SourceIO {
     close: fd => { held.delete(fd); fs.closeSync(fd); },
   };
 }
-export function artifactWindowsSource(sys: NativeWindowsSyscalls | undefined = nativeWindowsSyscalls()): SourceIO {
+export function artifactWindowsSource(sys: NativeWindowsSyscalls | undefined = nativeWindowsSyscalls(), options: { ancestorEntryCap?: number } = {}): SourceIO {
   if (!sys) return fail('native-no-follow-unavailable');
+  const ancestorCap = resolveAncestorCap(options.ancestorEntryCap, AGENT_ARTIFACT_WINDOWS_ANCESTOR_ENTRY_CAP);
   const observe = (s: ReturnType<NativeWindowsSyscalls['stat']>): Observation => ({ identity: s.identity, witness: s.witness, kind: s.reparseTag || s.attributes & 0x400 ? 'other' : s.kind, links: s.links, size: s.size });
   return {
+    win32: true,
     root: name => sys.openRoot(name, { openReparsePoint: true, backupSemantics: true, access: 'inspect' }),
     child: (fd, name, directory) => {
       const handle = sys.openRelative(fd, name, { openReparsePoint: true, backupSemantics: true, access: directory ? 'inspect' : 'read', directory });
       try {
         const extras = sys.extras(handle);
-        if (!extras.requestedPrimary || extras.shortName || extras.objectId || extras.eaBytes) return fail('alias');
+        if (!extras.requestedPrimary || (typeof extras.primaryName === 'string' && extras.primaryName !== name) || extras.shortName || extras.objectId || extras.eaBytes) return fail('alias');
         if (!directory) { const streams = sys.streams(handle, 2); if (!streams.complete || streams.names.some(stream => stream !== '::$DATA')) return fail('alias'); }
         return handle;
       } catch (error) { sys.close(handle); throw error; }
     },
     stat: fd => observe(sys.stat(fd)), named: (fd, name) => observe(sys.statRelative(fd, name)),
-    names: fd => sys.readDirectory(fd, CAPS.files + 1), read: (fd, offset, maximum) => sys.read(fd, offset, maximum), close: fd => sys.close(fd),
+    names: fd => {
+      try {
+        const entries = sys.readDirectory(fd, CAPS.files + 1);
+        if (entries.length > CAPS.files) return fail('files');
+        return entries;
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException)?.code === 'E2BIG') return fail('files');
+        throw error;
+      }
+    },
+    verifyAncestorEntry: (fd, name) => {
+      let entries: string[];
+      try { entries = sys.readDirectory(fd, ancestorCap + 1); }
+      catch (error) {
+        if ((error as NodeJS.ErrnoException)?.code === 'E2BIG') return fail('ancestor-entries');
+        throw error;
+      }
+      if (entries.length > ancestorCap) return fail('ancestor-entries');
+      verifyListedEntry(entries, name);
+    },
+    read: (fd, offset, maximum) => sys.read(fd, offset, maximum), close: fd => sys.close(fd),
   };
 }
 interface Held { fd: number; parent?: number; name: string; observation: Observation; strictWitness: boolean }
@@ -119,10 +183,11 @@ class SourceLease {
   private readonly directoryNames = new Map<number, { witness: string; names: string[] }>();
   constructor(readonly io: SourceIO, root: string) {
     try {
-      const parsed = path.parse(root);
-      if (!path.isAbsolute(root) || root !== path.normalize(root) || root.includes('\0') || process.platform === 'win32' && !/^[a-z]:\\$/i.test(parsed.root)) fail('root');
+      const ops = io.win32 ? path.win32 : path;
+      const parsed = ops.parse(root);
+      if (!ops.isAbsolute(root) || root !== ops.normalize(root) || root.includes('\0') || (io.win32 || process.platform === 'win32') && !/^[a-z]:\\$/i.test(parsed.root)) fail('root');
       this.remember(io.root(parsed.root), parsed.root, undefined, true);
-      for (const name of root.slice(parsed.root.length).split(path.sep).filter(Boolean)) this.open(name, true);
+      for (const name of root.slice(parsed.root.length).split(ops.sep).filter(Boolean)) this.open(name, true);
     } catch (error) { this.close(); throw error; }
   }
   private remember(fd: number, name: string, parent: number | undefined, directory: boolean): Held {
@@ -132,12 +197,16 @@ class SourceLease {
     return held;
   }
   open(name: string, directory: boolean): Held {
-    const parent = this.held[this.held.length - 1].fd;
-    const witness = this.io.stat(parent).witness;
-    let cached = this.directoryNames.get(parent);
-    if (!cached || cached.witness !== witness) { cached = { witness, names: this.io.names(parent) }; this.directoryNames.set(parent, cached); }
-    const aliases = cached.names.filter(candidate => candidate.normalize('NFC').toLowerCase() === name.normalize('NFC').toLowerCase());
-    if (aliases.length !== 1 || aliases[0] !== name) fail('alias');
+    const parentHeld = this.held[this.held.length - 1];
+    const parent = parentHeld.fd;
+    if (parentHeld.strictWitness) {
+      const witness = this.io.stat(parent).witness;
+      let cached = this.directoryNames.get(parent);
+      if (!cached || cached.witness !== witness) { cached = { witness, names: this.io.names(parent) }; this.directoryNames.set(parent, cached); }
+      verifyListedEntry(cached.names, name);
+    } else {
+      this.io.verifyAncestorEntry(parent, name);
+    }
     const before = this.io.named(parent, name);
     if (before.kind !== (directory ? 'directory' : 'file') || !directory && before.links !== 1) fail('not-regular');
     const held = this.remember(this.io.child(parent, name, directory), name, parent, directory);
@@ -164,7 +233,11 @@ class SourceLease {
   close(): void { while (this.held.length) this.pop(); }
 }
 export interface AgentArtifactSourceAdmission { identity: AgentArtifactIdentity; worktree: string; current(): void }
-export interface AgentArtifactSnapshotStoreOptions { onVerifiedRead?(bytes: number): void }
+export interface AgentArtifactSnapshotStoreOptions {
+  onVerifiedRead?(bytes: number): void;
+  ancestorEntryCap?: number;
+  sourceIO?(worktree: string): SourceIO;
+}
 interface Sealed { directory: string; version: AgentArtifactVersion }
 /** Private verified bytes, owned by exactly one view load or transfer resource. Consumers receive
  * copies of bounded slices and cannot mutate the retained buffer. close releases its memory. */
@@ -246,7 +319,15 @@ export class AgentArtifactSnapshotStore {
     let lease: SourceLease | undefined, published = false;
     const directory = path.join(this.root, 'snapshot-' + randomUUID());
     try {
-      const io = process.platform === 'win32' ? artifactWindowsSource() : process.platform === 'darwin' ? darwinSource(admission.worktree) : process.platform === 'linux' ? posixSource() : fail('platform');
+      const io = this.options.sourceIO
+        ? this.options.sourceIO(admission.worktree)
+        : process.platform === 'win32'
+          ? artifactWindowsSource(undefined, { ancestorEntryCap: this.options.ancestorEntryCap })
+          : process.platform === 'darwin'
+            ? darwinSource(admission.worktree, this.options.ancestorEntryCap)
+            : process.platform === 'linux'
+              ? posixSource(this.options.ancestorEntryCap)
+              : fail('platform');
       lease = new SourceLease(io, admission.worktree);
       const parts = artifactRelativeName(relative);
       if (parts[parts.length - 1] === 'index.html') parts.pop();
