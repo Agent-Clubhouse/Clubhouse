@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { agentParityCalls } from './annex-agent-parity-client';
 import { appParityCalls } from './annex-app-parity-client';
 import {
-  absent, answer, bool, checked, count, either, hostCalls, listOf, nullable, num, oneOf, onlyTrue, optional, record, text,
+  absent, answer, bool, checked, count, either, hostCalls, listOf, need, nullable, num, oneOf, onlyTrue, optional, record, text,
   type HostSend, type Read,
 } from './annex-host-call';
 import { telemetryParityCalls } from './annex-telemetry-parity-client';
@@ -17,7 +17,7 @@ describe('reading an answer', () => {
     ['text', text, ['', 'a'], [1, null, undefined, ['a']]],
     ['bool', bool, [true, false], [1, 'true', null, undefined]],
     ['num', num, [0, -1.5], [Infinity, NaN, '1', null, undefined]],
-    ['count', count, [0, 7], [-1, 1.5, Infinity, '1', undefined]],
+    ['count', count, [0, 7], [-1, 1.5, Infinity, Number.MAX_SAFE_INTEGER + 1, '1', undefined]],
     ['oneOf', oneOf('a', 'b'), ['a', 'b'], ['c', '', undefined, ['a']]],
     ['oneOf(true)', oneOf(true), [true], [false, 'true', 1, undefined]],
     ['optional', optional(text), ['a', undefined], [null, 1]],
@@ -43,11 +43,28 @@ describe('reading an answer', () => {
     const value = { a: 'x', other: { deep: 1 } };
     expect(checked<{ a: string }>({ a: text })(value)).toBe(value);
   });
+
+  it('returns normalized values from onlyTrue, optional, nullable, absent, and either', () => {
+    expect(onlyTrue(true)).toBe(true);
+    expect(onlyTrue(false)).toBeUndefined();
+    expect(onlyTrue(undefined)).toBeUndefined();
+    expect(optional(text)(undefined)).toBeUndefined();
+    expect(optional(text)('ok')).toBe('ok');
+    expect(nullable(text)(null)).toBeNull();
+    expect(nullable(text)('ok')).toBe('ok');
+    expect(absent(undefined)).toBeUndefined();
+    expect(either(text, num)('a')).toBe('a');
+    expect(either(text, num)(42)).toBe(42);
+  });
 });
 
 describe('a plain request to another computer', () => {
   const sending = (reply: unknown) => { const send = vi.fn<HostSend>(async () => reply); return { send, host: hostCalls(send) }; };
 
+  it('refuses invalid preconditions via need before any call is made', () => {
+    expect(() => need(true, 'agentId')).not.toThrow();
+    expect(() => need(false, 'agentId')).toThrow(/^Invalid agentId$/);
+  });
   it('says which answer was wrong, without repeating it', async () => {
     const { host } = sending({ secret: '/private/path' });
     await expect(host.get(HOST, '/thing', answer('thing', record({ a: text })))).rejects.toThrow(/^Invalid thing response$/);
@@ -56,6 +73,17 @@ describe('a plain request to another computer', () => {
     const down = new Error('HTTP 403: no');
     const host = hostCalls(async () => { throw down; });
     await expect(host.get(HOST, '/thing', answer('thing', text))).rejects.toBe(down);
+  });
+  it('routes GET, POST, and PATCH with exact methods, bodies, and optional validation', async () => {
+    const { send, host } = sending({ ok: true, secret: 'dropped' });
+    expect(await host.get(HOST, '/g')).toEqual({ ok: true, secret: 'dropped' });
+    expect(await host.post(HOST, '/p', { a: 1 })).toEqual({ ok: true, secret: 'dropped' });
+    expect(await host.patch(HOST, '/u', { b: 2 }, answer('update', record({ ok: bool })))).toStrictEqual({ ok: true });
+    expect(send.mock.calls).toEqual([
+      [HOST, 'GET', '/g', undefined],
+      [HOST, 'POST', '/p', { a: 1 }],
+      [HOST, 'PATCH', '/u', { b: 2 }],
+    ]);
   });
   it('passes the answer on unread when no shape is given', async () => {
     expect(await sending(null).host.post(HOST, '/thing', {})).toBeNull();
