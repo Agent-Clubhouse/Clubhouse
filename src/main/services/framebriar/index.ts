@@ -9,13 +9,13 @@ import { app, Menu, net, safeStorage } from 'electron';
 import { IPC } from '../../../shared/ipc-channels';
 import { appLog } from '../log-service';
 import { broadcastToAllWindows } from '../../util/ipc-broadcast';
-import { FeedbackService } from './feedback-service';
+import type { FeedbackService } from './feedback-service';
 import { buildSha } from '../../build-info';
 import { recentBreadcrumbs } from '../breadcrumbs';
-import { collectFeedbackDiagnostics, startFeedbackDiagnostics } from './feedback-diagnostics';
 import { notifyFramebriarConnectionChanged, setFramebriarTelemetrySource } from '../../telemetry/destinations/framebriar-source';
 
 let service: FeedbackService | null = null;
+let pending: Promise<FeedbackService> | null = null;
 let quitting = false;
 
 /** The app menu's Capture Feedback Screenshot item (#2101); see menu.ts. */
@@ -32,9 +32,16 @@ export function isFeedbackEnabled(): boolean {
   return !quitting;
 }
 
-export function getFeedbackService(): FeedbackService {
+export async function getFeedbackService(): Promise<FeedbackService> {
   if (quitting) throw new Error('Clubhouse is quitting');
-  if (!service) {
+  if (service) return service;
+  if (pending) return pending;
+  const load = (async () => {
+    const [{ FeedbackService }, { collectFeedbackDiagnostics, startFeedbackDiagnostics }] = await Promise.all([
+      import(/* webpackChunkName: "feedback-service" */ './feedback-service'),
+      import(/* webpackChunkName: "feedback-service" */ './feedback-diagnostics'),
+    ]);
+    if (quitting) throw new Error('Clubhouse is quitting');
     startFeedbackDiagnostics();
     const s = new FeedbackService({
       safeStorage,
@@ -61,15 +68,21 @@ export function getFeedbackService(): FeedbackService {
     // The capture shortcut works exactly when the Feedback button shows.
     s.onChange((status) => setFeedbackCaptureEnabled(status.canCapture));
     service = s;
+    return s;
+  })();
+  pending = load;
+  try {
+    return await load;
+  } finally {
+    if (pending === load) pending = null;
   }
-  return service;
 }
 
 /** Called after the main window exists (app ready: Linux safeStorage backends load late). */
 export function startFeedback(): void {
   if (!isFeedbackEnabled()) return;
   // telemetry-exempt: the service logs its own start failure; status shows it to the user.
-  getFeedbackService().start().catch(() => {});
+  void getFeedbackService().then((s) => s.start()).catch(() => {});
 }
 
 /** Stop the running service (one bounded flush; the outbox and enrollment stay on disk). */
@@ -86,11 +99,13 @@ async function stopService(): Promise<void> {
 export async function shutdownFeedback(): Promise<void> {
   quitting = true;
   setFeedbackCaptureEnabled(false);
+  if (pending) await pending.catch(() => {});
   await stopService();
 }
 
 /** For tests. */
 export function resetFeedbackService(): void {
   service = null;
+  pending = null;
   quitting = false;
 }

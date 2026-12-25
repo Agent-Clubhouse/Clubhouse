@@ -45,14 +45,21 @@ describe('feedback wiring', () => {
     expect(isFeedbackEnabled()).toBe(true);
   });
 
-  it('starts with the app', () => {
+  it('starts with the app', async () => {
     startFeedback();
+    await getFeedbackService();
     expect(created).toHaveLength(1);
     expect((created[0] as unknown as { start: ReturnType<typeof vi.fn> }).start).toHaveBeenCalledTimes(1);
   });
 
-  it('broadcasts status changes to every window', () => {
-    getFeedbackService();
+  it('deduplicates concurrent getFeedbackService() calls to a single instance', async () => {
+    const [a, b] = await Promise.all([getFeedbackService(), getFeedbackService()]);
+    expect(a).toBe(b);
+    expect(created).toHaveLength(1);
+  });
+
+  it('broadcasts status changes to every window', async () => {
+    await getFeedbackService();
     created[0].listeners[0]({ connected: true });
     expect(broadcast).toHaveBeenCalledWith(IPC.FEEDBACK.STATUS_CHANGED, { connected: true });
   });
@@ -61,7 +68,7 @@ describe('feedback wiring', () => {
     const item = { enabled: false };
     menu.current = { getMenuItemById: (id: string) => (id === 'feedback-capture' ? item : null) };
     try {
-      getFeedbackService();
+      await getFeedbackService();
       const notify = (status: unknown) => created[0].listeners.forEach((l) => l(status));
       notify({ canCapture: true });
       expect(item.enabled).toBe(true);
@@ -76,15 +83,23 @@ describe('feedback wiring', () => {
   });
 
   it('cannot be started again after quit', async () => {
-    getFeedbackService();
+    await getFeedbackService();
     await shutdownFeedback();
     expect(created[0].shutdown).toHaveBeenCalledTimes(1);
     expect(isFeedbackEnabled()).toBe(false);
-    expect(() => getFeedbackService()).toThrow(/quitting/);
+    await expect(getFeedbackService()).rejects.toThrow(/quitting/);
   });
 
-  it('gives telemetry a Framebriar source and announces connection changes once each', () => {
-    getFeedbackService();
+  it('cancels an in-flight load if quit begins while the chunk is loading', async () => {
+    const loading = getFeedbackService();
+    const shuttingDown = shutdownFeedback();
+    await expect(loading).rejects.toThrow(/quitting/);
+    await shuttingDown;
+    expect(created).toHaveLength(0);
+  });
+
+  it('gives telemetry a Framebriar source and announces connection changes once each', async () => {
+    await getFeedbackService();
     const source = getFramebriarTelemetrySource()!;
     expect(source()).toBeNull();
     const changed = vi.fn();
@@ -104,7 +119,7 @@ describe('feedback wiring', () => {
   });
 
   it('drops the telemetry source when Feedback stops at quit, and tells telemetry', async () => {
-    getFeedbackService();
+    await getFeedbackService();
     fake.connected = true;
     const changed = vi.fn();
     const off = onFramebriarConnectionChanged(changed);

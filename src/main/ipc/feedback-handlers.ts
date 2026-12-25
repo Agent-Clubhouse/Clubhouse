@@ -9,7 +9,7 @@ import { BrowserWindow, ipcMain } from 'electron';
 import { IPC } from '../../shared/ipc-channels';
 import { FEEDBACK_MAX_PNG_BYTES, type FeedbackSendInput, type RendererBreadcrumb } from '../../shared/feedback-types';
 import { getFeedbackService, isFeedbackEnabled } from '../services/framebriar';
-import { stoppedFeedbackStatus } from '../services/framebriar/feedback-service';
+import { stoppedFeedbackStatus } from '../services/framebriar/feedback-status';
 import { recordRendererBreadcrumb } from '../services/breadcrumbs';
 import { appLog } from '../services/log-service';
 import { recordFeedbackRefused } from '../telemetry/feedback-telemetry';
@@ -52,7 +52,7 @@ export function captureSources(first: BrowserWindow | null): CaptureSource[] {
  */
 export async function captureFromShortcut(from?: BrowserWindow | null): Promise<void> {
   if (!isFeedbackEnabled()) return;
-  const service = getFeedbackService();
+  const service = await getFeedbackService();
   if (!(await service.currentStatus()).canCapture) {
     appLog('core:feedback', 'info', 'Feedback shortcut ignored: feedback is not set up');
     recordFeedbackRefused('not-configured');
@@ -124,14 +124,14 @@ const windowAction = <Args extends unknown[]>(
   handleWithEvent(channel, args, async (event, ...checked) => {
     const win = callerWindow(event);
     if (!isFeedbackEnabled()) throw new Error('Clubhouse is quitting');
-    return run(getFeedbackService(), win, ...checked);
+    return run(await getFeedbackService(), win, ...checked);
   });
 };
 
 export function registerFeedbackHandlers(): void {
   handleWithEvent(IPC.FEEDBACK.GET_STATUS, [], async (event) => {
     callerWindow(event);
-    return isFeedbackEnabled() ? getFeedbackService().currentStatus() : stoppedFeedbackStatus();
+    return isFeedbackEnabled() ? (await getFeedbackService()).currentStatus() : stoppedFeedbackStatus();
   });
   windowAction(IPC.FEEDBACK.CONNECT, [stringArg({ maxLength: 256 })], (service, _win, invitation) => service.connect(invitation));
   windowAction(IPC.FEEDBACK.DISCONNECT, [], (service) => service.disconnect());
@@ -148,8 +148,8 @@ export function registerFeedbackHandlers(): void {
     if (win && !win.isDestroyed()) recordRendererBreadcrumb(crumb);
   }, IPC.FEEDBACK.RECORD_BREADCRUMB));
 
-  handleWithEvent(IPC.FEEDBACK.CANCEL, [stringArg({ maxLength: 64 })], (event, draftId) => {
+  handleWithEvent(IPC.FEEDBACK.CANCEL, [stringArg({ maxLength: 64 })], async (event, draftId) => {
     callerWindow(event);
-    if (isFeedbackEnabled()) getFeedbackService().cancel(draftId);
+    if (isFeedbackEnabled()) (await getFeedbackService()).cancel(draftId);
   });
 }
