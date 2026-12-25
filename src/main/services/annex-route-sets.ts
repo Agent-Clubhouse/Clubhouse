@@ -26,7 +26,6 @@ import { MobileAttachmentService } from './mobile-attachments';
 import { OperationReceipts } from './operation-receipts';
 import { withSettingsSurface } from './settings-audit';
 
-// Pairing port (plain HTTP): POST /pair, GET /api/v1/identity, OPTIONS
 export const operationReceipts = new OperationReceipts();
 export const mobileAttachments = new MobileAttachmentService();
 

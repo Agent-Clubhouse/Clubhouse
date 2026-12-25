@@ -223,7 +223,7 @@ onDevicePresenceChanged(() => {
 let staleEvictionInterval: ReturnType<typeof setInterval> | null = null;
 
 // Server-side WebSocket heartbeat: detect dead controller connections (e.g. mobile app killed)
-const SERVER_HEARTBEAT_INTERVAL_MS = 30_000;
+const SERVER_HEARTBEAT_INTERVAL_MS = 30_000; // 30s ping interval
 const heartbeatSweep = every(() => {
   if (!wss) return;
   endUnauthorizedBackgroundLeases();
@@ -941,6 +941,12 @@ const wsTelemetryHandshakes = new WeakMap<WebSocket, ReturnType<typeof telemetry
 /** What a frame named, for the reply and log when its handler throws. */
 interface WsFrameContext { type?: string; agentId?: string; sessionId?: string }
 
+/**
+ * Runs one frame from a paired peer (#4409), for a direct /ws socket and a reverse
+ * subscription alike. If its handler throws, the frame is logged by type and a fixed
+ * code (never its payload or the error text) and answered with an `error` frame:
+ * `host_restarting` while a restart is preparing, `internal_error` otherwise.
+ */
 function runWsFrame(ws: WebSocket, data: string): void {
   const frame: WsFrameContext = {};
   try {
