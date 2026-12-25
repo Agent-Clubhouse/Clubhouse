@@ -360,6 +360,8 @@ function SelectedDeleteAgentDialog({ retainedAgent }: { retainedAgent: import('.
   // With the folder gone only the branch is left; nothing can be saved from
   // it here, so Leave files (which keeps the branch) is the only way out.
   const worktreeMissing = !!status?.worktreeMissing;
+  const hiddenFiles = status?.uncommittedFiles.filter((f) => f.hiddenByGit) ?? [];
+  const hiddenFlags = [...new Set(hiddenFiles.map((f) => f.hiddenByGit!))];
   const dirtyOptions = DIRTY_OPTIONS.filter((opt) =>
     worktreeMissing ? opt.mode === 'unregister' : !isRemote || opt.mode !== 'save-patch',
   );
@@ -431,14 +433,30 @@ function SelectedDeleteAgentDialog({ retainedAgent }: { retainedAgent: import('.
                     const badge = STATUS_BADGE[f.status] || { label: f.status, cls: 'bg-surface-1 text-ctp-subtext1' };
                     return (
                       <div key={f.path} className="flex items-center gap-2 text-xs">
-                        <span className={`px-1 py-0.5 rounded text-xs font-mono font-bold ${badge.cls}`}>
+                        <span className={`px-1 py-0.5 rounded text-xs font-mono font-bold flex-shrink-0 ${badge.cls}`}>
                           {badge.label}
                         </span>
-                        <span className="text-ctp-subtext1 truncate">{f.path}</span>
+                        <span className="text-ctp-subtext1 truncate" title={f.path}>{f.path}</span>
+                        {f.hiddenByGit && (
+                          <span
+                            className="ml-auto px-1.5 py-0.5 rounded text-[11px] font-mono bg-ctp-warning/15 text-ctp-warning flex-shrink-0"
+                            title={`Git is set to hide changes to this file (${f.hiddenByGit})`}
+                          >
+                            {f.hiddenByGit}
+                          </span>
+                        )}
                       </div>
                     );
                   })}
                 </div>
+                {hiddenFiles.length > 0 && (
+                  <div
+                    className="mt-2 px-2.5 py-2 rounded bg-ctp-warning/10 border border-ctp-warning/30 text-xs text-ctp-subtext0"
+                    data-testid="delete-hidden-git-note"
+                  >
+                    Git is set to hide changes to {hiddenFiles.length === 1 ? '1 file' : `${hiddenFiles.length} files`} ({hiddenFlags.join(' / ')}), so <code className="font-mono">git status</code> and saving before delete will skip {hiddenFiles.length === 1 ? 'it' : 'them'}. Clear the flag with <code className="font-mono">git update-index</code> first to save {hiddenFiles.length === 1 ? 'it' : 'them'}, or choose Leave files.
+                  </div>
+                )}
               </div>
             )}
 
