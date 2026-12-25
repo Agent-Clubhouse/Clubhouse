@@ -1,7 +1,7 @@
 import { describe, it, expect, afterEach } from 'vitest';
 import { aurora, canyon, daybreak, mist } from './gradient-themes';
 import { THEMES, PACK_THEMES, registerTheme, unregisterTheme, getTheme, getAllThemeIds, onRegistryChange } from './index';
-import { CALLOUT_FILL_ALPHA, caretColor, contrastRatio as floorRatio, onAccentColor, placeholderColor, selectionColors } from './theme-contrast';
+import { CALLOUT_FILL_ALPHA, SELECTION_SURFACE_MIN_DISTANCE, caretColor, contrastRatio as floorRatio, onAccentColor, placeholderColor, selectionColors } from './theme-contrast';
 import { ThemeId, ThemeDefinition } from '../../shared/types';
 import { NEON_CYBERPUNK_THEME } from '../../shared/__fixtures__/neon-cyberpunk-theme';
 import { mixColors } from '../../shared/theme-colors';
@@ -459,9 +459,18 @@ describe('cross-theme input, link, accent, caret, placeholder and selection inva
       for (const bg of inputSurfaces) {
         expect(floorRatio(caret, bg), `caret ${caret} on ${bg}`).toBeGreaterThanOrEqual(3);
       }
-      // Derived opaque ::selection foreground on background meets WCAG AA (>= 4.5:1) on every theme.
+      // Derived opaque ::selection foreground on background meets WCAG AA (>= 4.5:1) and stays visibly distinct from input surfaces.
       const sel = selectionColors(colors);
       expect(floorRatio(sel.fg, sel.bg), `selection ${sel.fg} on ${sel.bg}`).toBeGreaterThanOrEqual(4.5);
+      const rgbDist = (a: string, b: string) => {
+        const ch = (hex: string) => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16));
+        const [r1, g1, b1] = ch(a);
+        const [r2, g2, b2] = ch(b);
+        return Math.hypot(r1 - r2, g1 - g2, b1 - b2);
+      };
+      for (const surface of [colors.base, colors.mantle, colors.crust, colors.surface0]) {
+        expect(rgbDist(sel.bg, surface), `selection ${sel.bg} separation from ${surface}`).toBeGreaterThanOrEqual(SELECTION_SURFACE_MIN_DISTANCE);
+      }
     });
   }
 });
@@ -483,17 +492,18 @@ describe('danger button contrast (#5826)', () => {
 });
 
 describe('text on the accent (#3086)', () => {
-  it('picks whichever of crust, text and white reads best on the accent', () => {
+  it('picks whichever of crust, text and white reads best at >= 4.5:1, falling back to black when none reach AA', () => {
     expect(onAccentColor({ accent: '#5ee6a8', crust: '#050e14', text: '#e3f1ef' })).toBe('#050e14');
     expect(onAccentColor({ accent: '#1e66f5', crust: '#dce0e8', text: '#4c4f69' })).toBe('#ffffff');
     expect(onAccentColor({ accent: '#e0a060', crust: '#f2e8dc', text: '#3a2a2a' })).toBe('#3a2a2a');
+    expect(onAccentColor({ accent: '#d86455', crust: '#ece2dc', text: '#2a2022' })).toBe('#000000');
   });
 
-  it('reads at 3:1 or better on every built-in, never worse than the white it replaced', () => {
+  it('reads at WCAG AA (4.5:1) or better on every built-in, never worse than the white it replaced', () => {
     for (const id of THEME_IDS) {
       const { colors } = THEMES[id];
       const onAccent = floorRatio(onAccentColor(colors), colors.accent);
-      expect(onAccent, id).toBeGreaterThanOrEqual(3);
+      expect(onAccent, id).toBeGreaterThanOrEqual(4.5);
       expect(onAccent, id).toBeGreaterThanOrEqual(floorRatio('#ffffff', colors.accent));
     }
   });

@@ -152,7 +152,7 @@ describe('the shared form-control, focus, caret and selection styles', () => {
       expect(match, needle).toBeDefined();
       const [, info] = match!;
       expect(info.unlayered, `${needle} must sit outside @layer to beat Tailwind v4 @layer utilities`).toBe(true);
-      expect(info.decls['border-color'], `${needle} border-color`).toContain('--ctp-caret');
+      expect(info.decls['border-color'], `${needle} opaque caret border-color`).toBe('rgb(var(--ctp-caret))');
       expect(info.decls.outline, `${needle} visible outline (survives forced-colors & preserves shadow-xl)`).toContain('--ctp-caret');
       expect(info.decls.outline, `${needle} must not suppress outline`).not.toBe('none');
       expect(info.decls['box-shadow'], `${needle} must not clobber shadow-xl`).toBeUndefined();

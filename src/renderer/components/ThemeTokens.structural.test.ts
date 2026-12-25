@@ -33,12 +33,51 @@ const RULES: Array<{ name: string; pattern: RegExp }> = [
   },
 ];
 
-/** Strip block and single-line comments while preserving line numbers. */
+/**
+ * Strip block and single-line comments outside string literals while preserving
+ * line numbers, so quoted tokens like "image/*" or "https://..." are never stripped.
+ */
 function stripComments(source: string): string {
-  return source
-    .replace(/\r\n/g, '\n')
-    .replace(/\/\*[\s\S]*?\*\//g, (block) => '\n'.repeat((block.match(/\n/g) ?? []).length))
-    .replace(/(^|[^:\\])\/\/[^\n]*/g, '$1');
+  const text = source.replace(/\r\n/g, '\n');
+  let out = '';
+  let i = 0;
+  let quote: '"' | "'" | '`' | null = null;
+  while (i < text.length) {
+    const ch = text[i];
+    const next = text[i + 1];
+    if (quote) {
+      out += ch;
+      if (ch === '\\' && i + 1 < text.length) {
+        out += next;
+        i += 2;
+        continue;
+      }
+      if (ch === quote) quote = null;
+      i += 1;
+      continue;
+    }
+    if (ch === '"' || ch === "'" || ch === '`') {
+      quote = ch;
+      out += ch;
+      i += 1;
+      continue;
+    }
+    if (ch === '/' && next === '*') {
+      const end = text.indexOf('*/', i + 2);
+      const stop = end === -1 ? text.length : end + 2;
+      out += '\n'.repeat((text.slice(i, stop).match(/\n/g) ?? []).length);
+      i = stop;
+      continue;
+    }
+    if (ch === '/' && next === '/') {
+      const end = text.indexOf('\n', i + 2);
+      i = end === -1 ? text.length : end;
+      continue;
+    }
+    out += ch;
+    i += 1;
+  }
+  return out;
 }
 
 function matchRule(line: string): string | null {
@@ -106,8 +145,15 @@ describe('Theme token consistency structural invariants', () => {
     expect(matchRule(line)).toBeNull();
   });
 
-  it('ignores harmless comments mentioning legacy classes', () => {
-    const cleaned = stripComments('/* avoid text-yellow-400 and focus:border-ctp-accent */\n// placeholder:text-ctp-overlay0\nconst ok = "focus-ring";');
-    expect(cleaned.split('\n').map(matchRule)).toEqual([null, null, null]);
+  it('ignores harmless comments mentioning legacy classes without stripping string literals containing /* or //', () => {
+    const cleaned = stripComments(
+      '/* avoid text-yellow-400 and focus:border-ctp-accent */\n// placeholder:text-ctp-overlay0\nconst accept = "image/*"; const bad = "bg-gray-800"; const url = "https://example.com";',
+    );
+    const lines = cleaned.split('\n');
+    expect(matchRule(lines[0])).toBeNull();
+    expect(matchRule(lines[1])).toBeNull();
+    expect(lines[2]).toContain('"image/*"');
+    expect(lines[2]).toContain('"https://example.com"');
+    expect(matchRule(lines[2])).not.toBeNull();
   });
 });

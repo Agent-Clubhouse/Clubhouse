@@ -164,7 +164,7 @@ select:not([multiple]):not([size]):not(.select-native) {
 }
 .focus-ring-dim:focus,
 .focus-ring-dim:focus-visible {
-  border-color: rgb(var(--ctp-caret) / 0.8);
+  border-color: rgb(var(--ctp-caret));
   outline: 1px solid rgb(var(--ctp-caret) / 0.45);
   outline-offset: 0px;
 }
