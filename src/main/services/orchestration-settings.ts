@@ -80,7 +80,7 @@ export function getSettings(): OrchestrationSettings {
 }
 
 const sameJson = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
-const RULE_FIELDS = ['id', 'provider', 'startMs', 'endMs', 'createdAtMs', 'zone'] as const;
+const RULE_FIELDS = ['id', 'provider', 'startMs', 'endMs', 'createdAtMs', 'zone', 'priority'] as const;
 
 /** The file has no usable object; the store's own load/recovery path owns it. */
 class UnusableSettingsText extends Error {}
@@ -316,7 +316,9 @@ export async function saveHelperAutoRules(rules: readonly HelperAutoRule[]): Pro
     throw new Error('Invalid or duplicate Auto provider rules');
   }
   const saved = rules.map((r) => ({ id: r.id, provider: r.provider, startMs: r.startMs,
-    endMs: r.endMs, createdAtMs: r.createdAtMs, zone: r.zone }));
+    endMs: r.endMs, createdAtMs: r.createdAtMs, zone: r.zone,
+    // A stored priority is kept as stored, even 0, so an untouched rule matches its text on disk.
+    ...(r.priority !== undefined && { priority: r.priority }) }));
   await saveRevised(() => ({ helperAutoRules: saved }));
 }
 

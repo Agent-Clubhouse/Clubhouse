@@ -1,5 +1,8 @@
 import { useEffect, useState } from 'react';
-import { HELPER_AUTO_RULE_PROVIDERS, activeHelperAutoRule, helperAutoRuleStatus, isHelperAutoRuleChange, type HelperAutoRule, type HelperAutoRuleChange } from '../../../shared/helper-auto-rules';
+import {
+  DEFAULT_HELPER_AUTO_RULE_PRIORITY, HELPER_AUTO_RULE_PRIORITY_MAX, HELPER_AUTO_RULE_PRIORITY_MIN, HELPER_AUTO_RULE_PROVIDERS, activeHelperAutoRules, helperAutoRulePriority,
+  helperAutoRuleStatus, isHelperAutoRuleChange, type HelperAutoRule, type HelperAutoRuleChange,
+} from '../../../shared/helper-auto-rules';
 import { Button } from '../../components/Button';
 import { settingsHelp, settingsInput } from './SettingsLayout';
 import { providerName } from './helper-auto-pick';
@@ -14,28 +17,31 @@ function displayWindow(rule: HelperAutoRule): string {
   return `${format.format(rule.startMs)} to ${format.format(rule.endMs)} (${rule.zone})`;
 }
 
-function TimeWindowRuleRow({ rule, now, isWinner, editable, busy, onEdit, onDelete }: {
+function TimeWindowRuleRow({ rule, now, fallback, editable, busy, onEdit, onDelete }: {
   rule: HelperAutoRule;
   now: number;
-  isWinner: boolean;
+  /** How many active rules are tried before this one; 0 for the first, or for a rule that is not active. */
+  fallback: number;
   editable: boolean;
   busy: boolean;
   onEdit: (rule: HelperAutoRule) => void;
   onDelete: (id: string) => void;
 }) {
   const status = helperAutoRuleStatus(rule, now);
+  const priority = helperAutoRulePriority(rule);
   return (
     <li className="mt-2 text-[13px] text-ctp-text" data-testid={`helper-auto-rule-${rule.id}`}>
       <div className="flex items-center gap-2">
         <span>{providerName(rule.provider)}</span>
         <span className="text-xs text-ctp-overlay1" data-testid={`helper-auto-rule-${rule.id}-kind`}>{RULE_KIND}</span>
         <span>{status}</span>
+        {priority !== DEFAULT_HELPER_AUTO_RULE_PRIORITY && <span className="text-xs text-ctp-overlay1" data-testid={`helper-auto-rule-${rule.id}-priority`}>Priority {priority}</span>}
         <Button kind="quiet" disabled={busy || !editable} onClick={() => onEdit(rule)} aria-label={`Edit rule ${rule.id}`}>Edit</Button>
         <Button kind="quiet" disabled={busy || !editable} onClick={() => onDelete(rule.id)} aria-label={`Delete rule ${rule.id}`}>Delete</Button>
       </div>
       <p className={settingsHelp}>{displayWindow(rule)}</p>
       <p className={settingsHelp}>UTC window {new Date(rule.startMs).toISOString()} to {new Date(rule.endMs).toISOString()} (end exclusive).</p>
-      {status === 'Active' && !isWinner && <p className={settingsHelp}>Another active rule takes precedence.</p>}
+      {fallback > 0 && <p className={settingsHelp}>Fallback {fallback}: used when the active rules ahead of it have no eligible provider.</p>}
     </li>
   );
 }
@@ -52,9 +58,12 @@ function TimeWindowRuleForm({ editing, now, editable, busy, onSave, onCancel }: 
   const [start, setStart] = useState(utcInput(editing === 'new' ? now : editing.startMs));
   const [end, setEnd] = useState(utcInput(editing === 'new' ? now + 3600000 : editing.endMs));
   const [zone, setZone] = useState(editing === 'new' ? Intl.DateTimeFormat().resolvedOptions().timeZone : editing.zone);
+  const [priority, setPriority] = useState(String(editing === 'new' ? DEFAULT_HELPER_AUTO_RULE_PRIORITY : helperAutoRulePriority(editing)));
   const [error, setError] = useState<string | null>(null);
 
   const save = async () => {
+    // Number('') is 0, so an emptied field is refused here instead of saved as the default.
+    const priorityValue = /^-?\d+$/.test(priority.trim()) ? Number(priority) : NaN;
     const change = {
       operation: editing === 'new' ? 'create' as const : 'update' as const,
       ...(editing !== 'new' && { id: editing.id }),
@@ -62,9 +71,11 @@ function TimeWindowRuleForm({ editing, now, editable, busy, onSave, onCancel }: 
       startMs: Date.parse(`${start}Z`),
       endMs: Date.parse(`${end}Z`),
       zone,
+      // The default is left out: a rule saved without one stays as it was, and saving 0 clears one.
+      ...(priorityValue !== DEFAULT_HELPER_AUTO_RULE_PRIORITY && { priority: priorityValue }),
     };
     if (!isHelperAutoRuleChange(change)) {
-      setError('Choose a provider, a UTC end later than the start, and a valid IANA display zone.');
+      setError(`Choose a provider, a UTC end later than the start, a valid IANA display zone, and a whole-number priority from ${HELPER_AUTO_RULE_PRIORITY_MIN} to ${HELPER_AUTO_RULE_PRIORITY_MAX}.`);
       return;
     }
     if (await onSave(change)) onCancel();
@@ -82,6 +93,8 @@ function TimeWindowRuleForm({ editing, now, editable, busy, onSave, onCancel }: 
       <label className={settingsHelp}>End (UTC, exclusive)<input className={settingsInput} aria-label="Rule end UTC" type="datetime-local" step="0.001" required disabled={busy} value={end} onChange={(e) => setEnd(e.target.value)} /></label>
       <label className={settingsHelp}>Display zone<input className={settingsInput} aria-label="Rule display zone" required disabled={busy} value={zone} onChange={(e) => setZone(e.target.value)} /></label>
       <p className={settingsHelp}>Display zone changes formatting only and keeps the saved UTC instants and creation order.</p>
+      <label className={settingsHelp}>Priority<input className={settingsInput} aria-label="Rule priority" type="number" min={HELPER_AUTO_RULE_PRIORITY_MIN} max={HELPER_AUTO_RULE_PRIORITY_MAX} step={1} required disabled={busy} value={priority} onChange={(e) => setPriority(e.target.value)} /></label>
+      <p className={settingsHelp}>When active rules overlap, the higher priority is tried first. At the same priority the shorter window comes first, then the newest rule. If a rule&apos;s provider is not eligible, the next active rule is tried.</p>
       {error && <p className="text-xs text-ctp-error" role="alert">{error}</p>}
       <div className="flex gap-2">
         <Button type="submit" disabled={busy || !editable}>Save rule</Button>
@@ -108,7 +121,8 @@ export function HelperAutoRules({ rules, editable, busy, serverTime, onSave }: {
     return () => clearInterval(timer);
   }, [serverTime]);
 
-  const winner = activeHelperAutoRule(rules, now);
+  const order = activeHelperAutoRules(rules, now);
+  const winner = order.at(0);
 
   return (
     <div className="mt-3" data-testid="helper-auto-rules">
@@ -118,7 +132,8 @@ export function HelperAutoRules({ rules, editable, busy, serverTime, onSave }: {
       </div>
       <p className={settingsHelp}>Rules guide new Auto helpers when eligible without overriding explicit provider or model choices.</p>
       <p className={settingsHelp} data-testid="helper-auto-rules-why">
-        {winner ? `Active rule ${winner.id} prefers ${providerName(winner.provider)} when eligible.` : 'No active rule, so Smart routing uses its usual selection.'}
+        {!winner ? 'No active rule, so Smart routing uses its usual selection.'
+          : `Active rule ${winner.id} prefers ${providerName(winner.provider)} when eligible.${order.length > 1 ? ' If it is not, the next active rule is tried in order.' : ''}`}
       </p>
       <ul>
         {rules.map((rule) => (
@@ -126,7 +141,7 @@ export function HelperAutoRules({ rules, editable, busy, serverTime, onSave }: {
             key={rule.id}
             rule={rule}
             now={now}
-            isWinner={winner?.id === rule.id}
+            fallback={Math.max(0, order.findIndex((active) => active.id === rule.id))}
             editable={editable}
             busy={busy}
             onEdit={setEditing}
