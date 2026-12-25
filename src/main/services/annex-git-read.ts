@@ -60,7 +60,7 @@ const posix = (relative: string): string => relative.split(path.sep).join('/');
  * session-config filtering (#4669).
  */
 const MAX_WORKING_BYTES = 32 * 1024 * 1024;
-/** Untracked branch patch size cap, matching git-service.ts. */
+/** Untracked branch patch size cap, matching git-branch-changes.ts. */
 const BRANCH_PATCH_MAX_BYTES = 1024 * 1024;
 /** Explicit item and UTF-8 JSON byte caps for remote diff-numstat replies (#4669). */
 export const MAX_REMOTE_NUMSTAT_ENTRIES = 2_000;
