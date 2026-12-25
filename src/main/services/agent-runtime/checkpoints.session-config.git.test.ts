@@ -366,12 +366,12 @@ describe('checkpoint session config filtering and restore', { timeout: 30_000 },
     }, 'legacy start');
 
     const legacyEnd = createRawCommit({
-      '.mcp.json': JSON.stringify({
+      '.mcp.json': `${JSON.stringify({
         mcpServers: {
           docs: userServer('2.0'),
           clubhouse: legacyBridgeEntry(SYNTHETIC_SESSION_VALUE_2),
         },
-      }, null, 2),
+      }, null, 2)}\n`,
       '.github/mcp.json': null,
       'src/app.ts': 'export const version = 2;\n',
     }, 'legacy end');
@@ -536,7 +536,7 @@ describe('checkpoint session config filtering and restore', { timeout: 30_000 },
       'src/app.ts': 'export const version = 1;\n',
     }, 'legacy start');
     const legacyEnd = createRawCommit({
-      '.mcp.json': JSON.stringify({ mcpServers: { docs: userServer('2.0'), clubhouse: legacyBridgeEntry() } }, null, 2),
+      '.mcp.json': `${JSON.stringify({ mcpServers: { docs: userServer('2.0'), clubhouse: legacyBridgeEntry() } }, null, 2)}\n`,
       'src/app.ts': 'export const version = 2;\n',
     }, 'legacy end');
     write('.mcp.json', { mcpServers: { docs: userServer('2.0'), clubhouse: legacyBridgeEntry() } });

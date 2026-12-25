@@ -621,4 +621,433 @@ describe('clubhouse-session-config', () => {
     expect(reconcileSessionConfigDiff('.mcp.json', base, '{ broken')).toEqual({ kind: 'refuse', reason: 'invalid_json' });
     expect(filterSessionConfigSide('.mcp.json', null)).toEqual({ kind: 'absent' });
   });
+
+  it('preserves user bytes, numeric literals, escapes, and indentation when scrubbing strict JSON MCP configs (#6310)', () => {
+    // 4-space indentation, big integer, 1.0, 1e400, -0, unicode escape, custom key order, CRLF, no trailing newline.
+    const fourSpace = [
+      '{',
+      '    "meta": {',
+      '        "bigInt": 12345678901234567890,',
+      '        "decimal": 1.0,',
+      '        "huge": 1e400,',
+      '        "negZero": -0,',
+      '        "escaped": "caf\\u00e9"',
+      '    },',
+      '    "mcpServers": {',
+      `        "clubhouse": {"command": "node", "args": [${JSON.stringify(SYNTHETIC_BRIDGE)}]},`,
+      '        "z_user": {',
+      '            "command": "npx",',
+      '            "args": ["z-tool"],',
+      '            "env": {',
+      `                "${CLUBHOUSE_NONCE_ENV}": "${SYNTHETIC_VALUE}",`,
+      '                "KEEP": "yes"',
+      '            },',
+      '            "headers": {',
+      `                "X-Clubhouse-Nonce": "${SYNTHETIC_VALUE}"`,
+      '            }',
+      '        },',
+      '        "a_user": {',
+      '            "command": "npx",',
+      '            "args": ["a-tool"],',
+      '            "http_headers": {',
+      '                "X-Custom": "1",',
+      `                "x-clubhouse-nonce": "${SYNTHETIC_VALUE}"`,
+      '            }',
+      '        }',
+      '    }',
+      '}',
+    ].join('\r\n');
+
+    const res4 = sanitizeSessionConfig('.mcp.json', fourSpace);
+    expect(res4).toEqual({
+      kind: 'replace',
+      content: [
+        '{',
+        '    "meta": {',
+        '        "bigInt": 12345678901234567890,',
+        '        "decimal": 1.0,',
+        '        "huge": 1e400,',
+        '        "negZero": -0,',
+        '        "escaped": "caf\\u00e9"',
+        '    },',
+        '    "mcpServers": {',
+        '        "z_user": {',
+        '            "command": "npx",',
+        '            "args": ["z-tool"],',
+        '            "env": {',
+        '                "KEEP": "yes"',
+        '            }',
+        '        },',
+        '        "a_user": {',
+        '            "command": "npx",',
+        '            "args": ["a-tool"],',
+        '            "http_headers": {',
+        '                "X-Custom": "1"',
+        '            }',
+        '        }',
+        '    }',
+        '}',
+      ].join('\r\n'),
+    });
+
+    // Tab indentation + removing sole server drops mcpServers while preserving user settings verbatim.
+    const tabbed = [
+      '{',
+      '\t"id": 12345678901234567890,',
+      '\t"mcpServers": {',
+      `\t\t"clubhouse": {"command": "node", "args": [${JSON.stringify(SYNTHETIC_BRIDGE)}]}`,
+      '\t},',
+      '\t"ratio": 1.0',
+      '}',
+      '',
+    ].join('\n');
+    expect(sanitizeSessionConfig('.github/mcp.json', tabbed)).toEqual({
+      kind: 'replace',
+      content: [
+        '{',
+        '\t"id": 12345678901234567890,',
+        '\t"ratio": 1.0',
+        '}',
+        '',
+      ].join('\n'),
+    });
+
+    // Compact single-line JSON (removing first, middle, last, and sole env container).
+    const compact = `{"id":12345678901234567890,"mcpServers":{"first":{"command":"node","args":[${JSON.stringify(SYNTHETIC_BRIDGE)}]},"keep":{"command":"npx","args":["u"],"env":{"${CLUBHOUSE_NONCE_ENV}":"${SYNTHETIC_VALUE}"}},"last":{"url":"http://127.0.0.1:49152/mcp/a","headers":{"X-Clubhouse-Nonce":"${SYNTHETIC_VALUE}"}}},"huge":1e400}`;
+    expect(sanitizeSessionConfig('.mcp.json', compact)).toEqual({
+      kind: 'replace',
+      content: '{"id":12345678901234567890,"mcpServers":{"keep":{"command":"npx","args":["u"]}},"huge":1e400}',
+    });
+
+    // Top-level env in settings.local.json: removing sole literal nonce removes env container; sibling keys stay verbatim.
+    const topEnv = '{\n    "precision": 1.0,\n    "env": {\n        "CLUBHOUSE_HOOK_NONCE": "' + SYNTHETIC_VALUE + '"\n    },\n    "big": 12345678901234567890\n}\n';
+    expect(sanitizeSessionConfig('.claude/settings.local.json', topEnv)).toEqual({
+      kind: 'replace',
+      content: '{\n    "precision": 1.0,\n    "big": 12345678901234567890\n}\n',
+    });
+
+    // Comma on next line (unusual but valid strict JSON) still removes cleanly without leaving stray commas.
+    const leadingComma = `{\n  "mcpServers": {\n    "clubhouse": {"command": "node", "args": [${JSON.stringify(SYNTHETIC_BRIDGE)}]}\n    , "user": {"command": "npx", "args": ["u"], "timeout": 1.0}\n  }\n}\n`;
+    const leadingRes = sanitizeSessionConfig('.mcp.json', leadingComma);
+    expect(leadingRes.kind).toBe('replace');
+    if (leadingRes.kind === 'replace') {
+      expect(leadingRes.content).toContain('"timeout": 1.0');
+      expect(JSON.parse(leadingRes.content)).toEqual({
+        mcpServers: { user: { command: 'npx', args: ['u'], timeout: 1 } },
+      });
+    }
+  });
+
+  it('scrubs hooks by span in strict JSON and JSONC hook arrays without rewriting sibling user hooks (#6310)', () => {
+    const hookCmd = buildHookCurlCommand('http://127.0.0.1:49152/hook');
+    const copilotCmd = buildHookCurlCommand('http://127.0.0.1:49152/hook', '/preToolUse');
+
+    // Claude / Codex nested matcher groups: first, middle, last hooks, custom matcher preserved, sibling numbers untouched.
+    const claudeHooks = [
+      '{',
+      '    "bigId": 12345678901234567890,',
+      '    "hooks": {',
+      '        "enabled": true,',
+      '        "UserEmpty": [],',
+      '        "PreToolUse": [',
+      '            {',
+      '                "matcher": "*",',
+      '                "hooks": [',
+      `                    { "type": "command", "command": ${JSON.stringify(hookCmd)}, "async": true, "timeout": 5 },`,
+      '                    { "type": "command", "command": "echo first", "timeout": 1.0 },',
+      `                    { "type": "command", "command": ${JSON.stringify(hookCmd)}, "timeout": 5 },`,
+      '                    { "type": "command", "command": "echo last", "limit": 1e400 },',
+      `                    { "type": "command", "command": ${JSON.stringify(hookCmd)} }`,
+      '                ]',
+      '            },',
+      '            {',
+      '                "matcher": "",',
+      '                "hooks": [',
+      `                    { "type": "command", "command": ${JSON.stringify(hookCmd)}, "async": true, "timeout": 5 },`,
+      `                    { "type": "command", "command": ${JSON.stringify(hookCmd)}, "timeout": 5 }`,
+      '                ]',
+      '            },',
+      '            {',
+      '                "matcher": "Bash",',
+      '                "hooks": [',
+      `                    { "type": "command", "command": ${JSON.stringify(hookCmd)}, "timeout": 5 }`,
+      '                ]',
+      '            }',
+      '        ],',
+      '        "Stop": [',
+      '            {',
+      '                "hooks": [',
+      `                    { "type": "command", "command": ${JSON.stringify(hookCmd)}, "timeout": 5 }`,
+      '                ]',
+      '            }',
+      '        ]',
+      '    }',
+      '}',
+      '',
+    ].join('\n');
+
+    const expectedClaude = [
+      '{',
+      '    "bigId": 12345678901234567890,',
+      '    "hooks": {',
+      '        "enabled": true,',
+      '        "UserEmpty": [],',
+      '        "PreToolUse": [',
+      '            {',
+      '                "matcher": "*",',
+      '                "hooks": [',
+      '                    { "type": "command", "command": "echo first", "timeout": 1.0 },',
+      '                    { "type": "command", "command": "echo last", "limit": 1e400 }',
+      '                ]',
+      '            },',
+      '            {',
+      '                "matcher": "Bash",',
+      '                "hooks": [',
+      '                ]',
+      '            }',
+      '        ]',
+      '    }',
+      '}',
+      '',
+    ].join('\n');
+
+    expect(sanitizeSessionConfig('.claude/settings.local.json', claudeHooks)).toEqual({
+      kind: 'replace',
+      content: expectedClaude,
+    });
+    expect(sanitizeSessionConfig('.codex/hooks.json', claudeHooks)).toEqual({
+      kind: 'replace',
+      content: expectedClaude,
+    });
+
+    // Copilot flat hook array (first, middle, last) preserving version, indentation, and exact user literals.
+    const copilotHooks = [
+      '{',
+      '\t"version": 1,',
+      '\t"hooks": {',
+      '\t\t"preToolUse": [',
+      `\t\t\t{ "type": "command", "bash": ${JSON.stringify(copilotCmd)}, "timeoutSec": 5 },`,
+      '\t\t\t{ "type": "command", "bash": "echo one", "timeoutSec": 1.0 },',
+      `\t\t\t{ "type": "command", "bash": ${JSON.stringify(copilotCmd)}, "timeoutSec": 5 },`,
+      '\t\t\t{ "type": "command", "bash": "echo two", "id": 12345678901234567890, "max": 1e400 },',
+      `\t\t\t{ "type": "command", "bash": ${JSON.stringify(copilotCmd)}, "timeoutSec": 5 }`,
+      '\t\t]',
+      '\t}',
+      '}',
+      '',
+    ].join('\n');
+
+    expect(sanitizeSessionConfig('.github/hooks/hooks.json', copilotHooks)).toEqual({
+      kind: 'replace',
+      content: [
+        '{',
+        '\t"version": 1,',
+        '\t"hooks": {',
+        '\t\t"preToolUse": [',
+        '\t\t\t{ "type": "command", "bash": "echo one", "timeoutSec": 1.0 },',
+        '\t\t\t{ "type": "command", "bash": "echo two", "id": 12345678901234567890, "max": 1e400 }',
+        '\t\t]',
+        '\t}',
+        '}',
+        '',
+      ].join('\n'),
+    });
+
+    // Antigravity JSONC hooks array: preserves comments, trailing commas, big int, 1.0, and 1e400 without JSON.stringify rewrite.
+    const agyHooksJsonc = [
+      '{',
+      '    // top comment',
+      '    "hooks": {',
+      '        "Stop": [',
+      '            // keep this note',
+      `            { "type": "command", "command": ${JSON.stringify(hookCmd)}, "timeout": 5 },`,
+      '            { "type": "command", "command": "echo keep", "timeout": 1.0, "big": 12345678901234567890, "huge": 1e400, },',
+      '        ],',
+      '    },',
+      '}',
+      '',
+    ].join('\n');
+
+    expect(sanitizeSessionConfig('.agents/hooks.json', agyHooksJsonc)).toEqual({
+      kind: 'replace',
+      content: [
+        '{',
+        '    // top comment',
+        '    "hooks": {',
+        '        "Stop": [',
+        '            // keep this note',
+        '            { "type": "command", "command": "echo keep", "timeout": 1.0, "big": 12345678901234567890, "huge": 1e400, },',
+        '        ],',
+        '    },',
+        '}',
+        '',
+      ].join('\n'),
+    });
+  });
+
+  it('keeps strict JSON refusals intact and distinguishes exact numeric tokens during diff reconciliation (#6310)', () => {
+    // Strict JSON files must still refuse JSONC comments, trailing commas, and BOM as invalid_json.
+    expect(sanitizeSessionConfig('.mcp.json', '{\n  // comment\n  "mcpServers": {}\n}\n')).toEqual({
+      kind: 'refuse',
+      reason: 'invalid_json',
+    });
+    expect(sanitizeSessionConfig('.mcp.json', '{\n  "mcpServers": {},\n}\n')).toEqual({
+      kind: 'refuse',
+      reason: 'invalid_json',
+    });
+    expect(sanitizeSessionConfig('.mcp.json', '\uFEFF{"mcpServers":{}}')).toEqual({
+      kind: 'refuse',
+      reason: 'invalid_json',
+    });
+    expect(sessionConfigRefusalMessage('json_edit_failed', '.mcp.json')).toContain('Cannot process session config ".mcp.json".');
+
+    // canonicalJsonText preserves exact number lexemes so big ints, 1.0, and 1e400 don't collide.
+    expect(canonicalJsonText('{"n": 12345678901234567890}')).not.toBe(canonicalJsonText('{"n": 12345678901234567891}'));
+    expect(canonicalJsonText('{"n": 1e400}')).not.toBe(canonicalJsonText('{"n": null}'));
+    expect(canonicalJsonText('{"n": 1.0}')).not.toBe(canonicalJsonText('{"n": 1}'));
+
+    // Reconciling a tracked config where the user edited the last digit of a big integer alongside Clubhouse's bridge reports changed=true and preserves exact bytes.
+    const before = '{\n    "id": 12345678901234567890,\n    "mcpServers": {\n        "u": {"command": "npx", "args": ["u"]}\n    }\n}\n';
+    const afterSame = `{\n    "id": 12345678901234567890,\n    "mcpServers": {\n        "u": {"command": "npx", "args": ["u"]},\n        "clubhouse": {"command": "node", "args": [${JSON.stringify(SYNTHETIC_BRIDGE)}]}\n    }\n}\n`;
+    const afterEdited = `{\n    "id": 12345678901234567891,\n    "mcpServers": {\n        "u": {"command": "npx", "args": ["u"]},\n        "clubhouse": {"command": "node", "args": [${JSON.stringify(SYNTHETIC_BRIDGE)}]}\n    }\n}\n`;
+
+    expect(reconcileSessionConfigDiff('.mcp.json', before, afterSame)).toEqual({
+      kind: 'ok',
+      original: before,
+      modified: before,
+      beforePresent: true,
+      afterPresent: true,
+      changed: false,
+    });
+
+    const editedDiff = reconcileSessionConfigDiff('.mcp.json', before, afterEdited);
+    expect(editedDiff).toEqual({
+      kind: 'ok',
+      original: before,
+      modified: before.replace('12345678901234567890', '12345678901234567891'),
+      beforePresent: true,
+      afterPresent: true,
+      changed: true,
+    });
+  });
+
+  it('never pulls same-line siblings or closing delimiters into a preceding // comment or previous line (#6310)', () => {
+    const hookCmd = buildHookCurlCommand('http://127.0.0.1:49152/hook');
+
+    // JSONC MCP: preceding line ends with // comment, same-line user sibling follows clubhouse.
+    const mcpSameLineAfterComment = [
+      '{',
+      '  "mcpServers": { // servers',
+      `    "clubhouse": { "command": "node", "args": [${JSON.stringify(SYNTHETIC_BRIDGE)}] }, "user": { "command": "npx", "args": ["u"] }`,
+      '  }',
+      '}',
+      '',
+    ].join('\n');
+    expect(sanitizeSessionConfig('.agents/mcp_config.json', mcpSameLineAfterComment)).toEqual({
+      kind: 'replace',
+      content: [
+        '{',
+        '  "mcpServers": { // servers',
+        '    "user": { "command": "npx", "args": ["u"] }',
+        '  }',
+        '}',
+        '',
+      ].join('\n'),
+    });
+
+    // JSONC hooks: preceding line ends with // comment, same-line user hook follows Clubhouse hook.
+    const hooksSameLineAfterComment = [
+      '{',
+      '  "hooks": {',
+      '    "Stop": [ // stop hooks',
+      `      { "type": "command", "command": ${JSON.stringify(hookCmd)}, "timeout": 5 }, { "type": "command", "command": "echo keep" }`,
+      '    ]',
+      '  }',
+      '}',
+      '',
+    ].join('\n');
+    expect(sanitizeSessionConfig('.agents/hooks.json', hooksSameLineAfterComment)).toEqual({
+      kind: 'replace',
+      content: [
+        '{',
+        '  "hooks": {',
+        '    "Stop": [ // stop hooks',
+        '      { "type": "command", "command": "echo keep" }',
+        '    ]',
+        '  }',
+        '}',
+        '',
+      ].join('\n'),
+    });
+
+    // JSONC closing } / ] on the same line as a removed entry after a // comment line.
+    const closingBraceAfterComment = [
+      '{',
+      '  "mcpServers": {',
+      '    "user": { "command": "npx", "args": ["u"] },',
+      '    // generated',
+      `    "clubhouse": { "command": "node", "args": [${JSON.stringify(SYNTHETIC_BRIDGE)}] } }`,
+      '}',
+      '',
+    ].join('\n');
+    expect(sanitizeSessionConfig('.agents/mcp_config.json', closingBraceAfterComment)).toEqual({
+      kind: 'replace',
+      content: [
+        '{',
+        '  "mcpServers": {',
+        '    "user": { "command": "npx", "args": ["u"] }',
+        '    // generated',
+        '     }',
+        '}',
+        '',
+      ].join('\n'),
+    });
+
+    const closingBracketAfterComment = [
+      '{',
+      '  "hooks": {',
+      '    "Stop": [',
+      '      { "type": "command", "command": "echo keep" },',
+      '      // generated',
+      `      { "type": "command", "command": ${JSON.stringify(hookCmd)}, "timeout": 5 } ]`,
+      '  }',
+      '}',
+      '',
+    ].join('\n');
+    expect(sanitizeSessionConfig('.agents/hooks.json', closingBracketAfterComment)).toEqual({
+      kind: 'replace',
+      content: [
+        '{',
+        '  "hooks": {',
+        '    "Stop": [',
+        '      { "type": "command", "command": "echo keep" }',
+        '      // generated',
+        '       ]',
+        '  }',
+        '}',
+        '',
+      ].join('\n'),
+    });
+
+    // Strict JSON: same-line sibling stays on its own line rather than being pulled onto the previous line.
+    const strictSameLine = [
+      '{',
+      '  "mcpServers": {',
+      `    "clubhouse": { "command": "node", "args": [${JSON.stringify(SYNTHETIC_BRIDGE)}] }, "user": { "command": "npx", "args": ["u"], "id": 12345678901234567890 }`,
+      '  }',
+      '}',
+      '',
+    ].join('\n');
+    expect(sanitizeSessionConfig('.mcp.json', strictSameLine)).toEqual({
+      kind: 'replace',
+      content: [
+        '{',
+        '  "mcpServers": {',
+        '    "user": { "command": "npx", "args": ["u"], "id": 12345678901234567890 }',
+        '  }',
+        '}',
+        '',
+      ].join('\n'),
+    });
+  });
 });
