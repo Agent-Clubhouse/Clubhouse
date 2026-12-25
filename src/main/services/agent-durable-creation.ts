@@ -2,6 +2,22 @@
  * Creating an agent: claiming its folder and branch, making the worktree, and saving how far it got, so that
  * a creation can be cancelled, or cleaned up when Clubhouse closed before it was done. Import these from
  * `agent-config.ts`.
+ *
+ * beginDurableCreation (#2226) checks the request, reserves the folder and branch,
+ * writes the agent's record in a 'creating' state (flushed to disk before any
+ * git work) and starts the slow part at once: resolving the base commit,
+ * `git branch`, `git worktree add` (which can take a minute on a big repo) and
+ * the instruction/config injection. It returns once the record exists, with a
+ * `done` promise for the rest. createDurable awaits `done`; the asynchronous
+ * API (agent-creation.ts) returns the id straight away.
+ *
+ * Ownership: Clubhouse only ever deletes a folder it made itself (claimed with
+ * a non-recursive mkdir before `worktree add`, recorded as folderOwned), and a
+ * branch it created itself (recorded for good on the agent as branchOwned +
+ * branchStartSha, and deleted only while it still points at that commit and
+ * is not checked out). A creation interrupted by a quit is found on the
+ * next launch (once per project) and cleaned up, unless another live Clubhouse
+ * instance owns it.
  */
 import { sameExactFileIdentity } from '../util/exact-file-identity';
 import { assertRemoteManagementAuthority } from './remote-management-authority';

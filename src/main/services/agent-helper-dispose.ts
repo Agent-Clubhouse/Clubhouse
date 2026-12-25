@@ -1,0 +1,362 @@
+/** Disposing of helpers: what is checked first, and what happens to a deleted agent's helpers. */
+import { isDisposedAgent } from '../../shared/agent-helpers';
+import { errorText } from '../../shared/error-text';
+import { DeleteResult, DurableAgentConfig, HelperCascadeResult, HelperDeleteChoice, HelperDisposeBlock, HelperDisposeChecks } from '../../shared/types';
+import { getDurableConfig, peekDurableConfigs, peekDurableConfigsComplete } from './agent-config-queries';
+import { cloneAgents, flushAgentConfig, readAgents, readAgentsEntry, writeAgents } from './agent-config-store';
+import { isDurableCreationActive, stopDurableCreation } from './agent-durable-creation';
+import { afterDeletion, helpersEnded, isLocalHelperOf, releaseForeignHelpersOf, releaseHelpersOf } from './agent-ending';
+import { AgentNotFoundError } from './agent-errors';
+import { branchesDisposedWith, hasWorkAtRisk, removeScratchWorktrees, workLostWith } from './agent-loss-checks';
+import { removeAgentWorktree } from './agent-worktree-removal';
+import { witnessWorktree, type WorktreeWitness } from './clubhouse-delivered-files';
+import { assertDeleteReview, noteDeleteReviewEffect } from './delete-review-guard';
+import { dropGrantRequestsFor } from './grant-requests';
+import { logFailure } from './log-failure';
+import { forgetDelivery } from './managed-agents/delivery-records';
+
+/**
+ * Take deleted helpers' records out of agents.json, once `save` has kept them
+ * elsewhere. Leaves alone every id that isn't a deleted helper here and every
+ * record that changed while it was saved, and takes nothing from a list that
+ * may be missing records. Returns the ids taken, when agents.json is written.
+ */
+export async function takeDisposedRows(
+  projectPath: string, ids: ReadonlySet<string>, save: (rows: DurableAgentConfig[]) => Promise<void>,
+): Promise<string[]> {
+  if (!(await peekDurableConfigsComplete(projectPath)).complete) return [];
+  const rows = cloneAgents((await readAgents(projectPath)).filter((agent) => ids.has(agent.id) && isDisposedAgent(agent)));
+  if (!rows.length || !(await peekDurableConfigsComplete(projectPath)).complete) return [];
+  await save(rows);
+  const saved = new Map(rows.map((agent) => [agent.id, JSON.stringify(agent)]));
+  const agents = await readAgents(projectPath);
+  const kept = agents.filter((agent) => !saved.has(agent.id) || saved.get(agent.id) !== JSON.stringify(agent));
+  if (kept.length === agents.length) return [];
+  await writeAgents(projectPath, kept);
+  await flushAgentConfig(projectPath);
+  const left = new Set(kept.map((agent) => agent.id));
+  return rows.map((agent) => agent.id).filter((id) => !left.has(id));
+}
+
+// --- Helpers (#2224) ---
+//
+// A helper is a durable agent whose `parentAgentId` names another durable
+// agent, in the same project or, with `parentProjectPath` (#2511), in another
+// one. Disposing a helper removes its worktree and branch but keeps its row
+// and session history with `disposedAt` set. The functions here that take a
+// parent's project only see helpers in that project; helper-index.ts finds
+// them in every project.
+
+/**
+ * The helpers of an agent in sidebar order: direct ones, or every live helper
+ * below it with `recursive`. Disposed ones only when asked (never recursive).
+ */
+export async function listHelpers(
+  projectPath: string,
+  agentId: string,
+  options: { includeDisposed?: boolean; recursive?: boolean } = {},
+): Promise<DurableAgentConfig[]> {
+  const agents = [...await peekDurableConfigs(projectPath)];
+  if (options.recursive) return liveDescendants(agents, agentId);
+  return agents.filter((a) => isLocalHelperOf(a, agentId) && (options.includeDisposed || !isDisposedAgent(a)));
+}
+
+/**
+ * Why a helper's creation stops it being disposed, or null. A creation running
+ * in this process does not block: disposeAgent cancels it and lets it settle
+ * first. One still marked 'creating' that this process is not running (another
+ * Clubhouse instance owns it) blocks, since its worktree is not ours to touch.
+ */
+export function helperCreationBlock(agent: DurableAgentConfig): string | null {
+  return agent.creation?.state === 'creating' && !isDurableCreationActive(agent.id)
+    ? 'it is still being created in another Clubhouse window'
+    : null;
+}
+
+/**
+ * The delete status checks for an agent before its worktree and branch go:
+ * uncommitted files, commits deleting the branch would destroy, and commits
+ * not merged into the base branch. Fails closed: if any check can't run, the
+ * result carries `error` and disposal is blocked.
+ */
+export async function getDisposeChecks(
+  projectPath: string,
+  agentId: string,
+  options: { alsoDisposed?: string[] } = {},
+): Promise<HelperDisposeChecks> {
+  const agentsById = new Map((await peekDurableConfigs(projectPath)).map((agent) => [agent.id, agent]));
+  const agent = agentsById.get(agentId);
+  if (!agent) return { dirty: 0, unpushed: 0, unmerged: null, error: 'agent not found' };
+  const creating = helperCreationBlock(agent);
+  if (creating) return { dirty: 0, unpushed: 0, unmerged: null, error: creating };
+  if (isDisposedAgent(agent)) return { dirty: 0, unpushed: 0, unmerged: 0 };
+  // A creation running here has made nothing anyone worked in; disposing cancels it.
+  if (isDurableCreationActive(agentId)) return { dirty: 0, unpushed: 0, unmerged: 0 };
+  try {
+    // A parent in another project (#2511) has its branch in another repository.
+    const parentBranch = agent.parentAgentId && !agent.parentProjectPath ? agentsById.get(agent.parentAgentId)?.branch : undefined;
+    return await workLostWith(projectPath, agent, parentBranch, options.alsoDisposed ?? []);
+  } catch (err) {
+    // telemetry-exempt: the failure blocks disposal and reaches the user in the result
+    return { dirty: 0, unpushed: 0, unmerged: null, error: `couldn't check, ${errorText(err)}` };
+  }
+}
+
+/**
+ * Remove a helper's worktree and branch and mark it disposed, keeping its row.
+ * With `expectedParentId` (#2229), the helper must still belong to that parent
+ * at both reads, otherwise this throws. At the first read nothing has been
+ * removed yet. At the re-read after git ran, a helper released meanwhile is
+ * not marked disposed: its `worktreePath` is cleared (the folder is gone), it
+ * stays an ordinary agent, and the error carries `worktreeRemoved: true`.
+ */
+async function disposeAgent(projectPath: string, agentId: string, options: { expectedParentId?: string; admitted?: WorktreeWitness | null } = {}): Promise<void> {
+  await assertDeleteReview(projectPath, agentId);
+  const checkParent = (row: DurableAgentConfig) => {
+    if (options.expectedParentId !== undefined && row.parentAgentId !== options.expectedParentId) {
+      throw new Error(`${row.name} is no longer a helper of this agent`);
+    }
+  };
+  // A creation still running is cancelled and settled first (#2226): a
+  // cancelled creation removes its partial worktree, owned branch and row, so
+  // nothing is left to dispose. One that finished just before the cancel took
+  // effect is disposed below like any other.
+  await stopDurableCreation(projectPath, agentId);
+  const { agentsById } = await readAgentsEntry(projectPath);
+  const agent = agentsById.get(agentId);
+  if (!agent || isDisposedAgent(agent)) return;
+  checkParent(agent);
+  const creating = helperCreationBlock(agent);
+  if (creating) throw new Error(`${agent.name} can't be deleted because ${creating}`);
+  await assertDeleteReview(projectPath, agentId);
+  // First, so a branch checked out only in one of them can still be cleaned up.
+  await removeScratchWorktrees(projectPath, agent);
+  if (agent.worktreePath) await removeAgentWorktree(projectPath, agent, options.admitted);
+
+  // Re-read: the cache may have been replaced while git ran.
+  const { agents, agentsById: current } = await readAgentsEntry(projectPath);
+  const row = current.get(agentId);
+  if (!row) return;
+  if (options.expectedParentId !== undefined && row.parentAgentId !== options.expectedParentId) {
+    // The folder is already gone; don't leave the row pointing at it.
+    delete row.worktreePath;
+    await writeAgents(projectPath, agents);
+    throw Object.assign(
+      new Error(`${row.name} stopped being a helper of this agent while it was disposed; its worktree folder was already removed`),
+      { worktreeRemoved: true },
+    );
+  }
+  row.disposedAt = new Date().toISOString();
+  delete row.worktreePath;
+  noteDeleteReviewEffect();
+  await writeAgents(projectPath, agents);
+  dropGrantRequestsFor(agentId);
+  helpersEnded([agentId]);
+  // A disposed helper never starts again, and the next one gets a new id: free what its sessions kept.
+  forgetDelivery(agentId);
+  await afterDeletion(agentId);
+}
+
+/**
+ * The helper's folder as it is before its checks run, so removal can tell that
+ * it is still that one. Throws when that can't be read: looking again later
+ * could take a replacement for the folder that was checked.
+ */
+async function witnessForDispose(agent: DurableAgentConfig): Promise<WorktreeWitness | null | undefined> {
+  // A creation still running is cancelled by the disposal itself; its folder isn't settled yet.
+  if (!agent.worktreePath || agent.creation?.state === 'creating') return undefined;
+  return witnessWorktree(agent.worktreePath);
+}
+
+/**
+ * Dispose one helper after the delete status checks. With work at risk it
+ * changes nothing and returns the checks, unless `force` is set. A check that
+ * couldn't run (or a creation owned by another window) blocks even a forced
+ * dispose (#2229): force overrides known work, never an unknown.
+ */
+export async function disposeHelper(
+  projectPath: string,
+  agentId: string,
+  options: { force?: boolean; expectedParentId?: string } = {},
+): Promise<DeleteResult & { checks?: HelperDisposeChecks; worktreeRemoved?: boolean }> {
+  const { agentsById } = await readAgentsEntry(projectPath);
+  const agent = agentsById.get(agentId);
+  if (!agent) return { ok: false, message: 'Agent not found' };
+  if (options.expectedParentId !== undefined && agent.parentAgentId !== options.expectedParentId) {
+    return { ok: false, message: `${agent.name} is no longer a helper of this agent` };
+  }
+  if (isDisposedAgent(agent)) return { ok: true, message: 'Already deleted' };
+  let admitted: WorktreeWitness | null | undefined;
+  try {
+    admitted = await witnessForDispose(agent);
+  } catch (err) {
+    // telemetry-exempt: returned to the caller as a failed check
+    const error = `couldn't check, ${errorText(err)}`;
+    return { ok: false, message: `${agent.name} wasn't deleted (${error})`, checks: { dirty: 0, unpushed: 0, unmerged: null, error } };
+  }
+  const checks = await getDisposeChecks(projectPath, agentId);
+  if (checks.error || (!options.force && hasWorkAtRisk(checks))) {
+    return {
+      ok: false,
+      message: checks.error ? `${agent.name} wasn't deleted (${checks.error})`
+        : `${agent.name} has work that deleting would lose${checks.scratch ? `, including in ${checks.scratch.map((entry) => entry.path).join(', ')}` : ''}`,
+      checks,
+    };
+  }
+  try {
+    await disposeAgent(projectPath, agentId, { expectedParentId: options.expectedParentId, admitted });
+  } catch (err) {
+    // telemetry-exempt: returned to the caller as a failed result
+    const worktreeRemoved = (err as { worktreeRemoved?: unknown } | null)?.worktreeRemoved === true;
+    return { ok: false, message: errorText(err), checks, ...(worktreeRemoved ? { worktreeRemoved } : {}) };
+  }
+  return { ok: true, message: 'Deleted', checks };
+}
+
+/** Every live helper below an agent, nearest first. */
+function liveDescendants(agents: DurableAgentConfig[], agentId: string): DurableAgentConfig[] {
+  const result: DurableAgentConfig[] = [];
+  const seen = new Set<string>([agentId]);
+  const queue = [agentId];
+  while (queue.length > 0) {
+    const parentId = queue.shift()!;
+    for (const agent of agents) {
+      if (!isLocalHelperOf(agent, parentId) || seen.has(agent.id)) continue;
+      seen.add(agent.id);
+      queue.push(agent.id);
+      if (!isDisposedAgent(agent)) result.push(agent);
+    }
+  }
+  return result;
+}
+
+/**
+ * Settle an orchestrator's helpers before it is deleted, so none is orphaned.
+ * Helpers in other projects (#2511) are settled with the rest.
+ * - 'dispose' disposes every live helper below it, helpers of helpers too.
+ *   It runs the delete status checks first, in every project, before
+ *   anything is disposed; if any helper has uncommitted, unpushed or unmerged
+ *   work it changes nothing and returns `blocked`, unless `force` is set.
+ *   `force` never overrides a check that couldn't run or a helper still being
+ *   created: those always block.
+ * - 'keep' makes its direct helpers ordinary durable agents. Their own
+ *   helpers stay attached to them.
+ * `dryRun` runs the checks and reports what would happen without changing
+ * anything. The caller stops running helpers first and deletes the
+ * orchestrator after.
+ */
+export async function resolveHelpersForDelete(
+  projectPath: string,
+  agentId: string,
+  choice: HelperDeleteChoice,
+  options: { force?: boolean; dryRun?: boolean } = {},
+): Promise<HelperCascadeResult> {
+  const agents = [...await peekDurableConfigs(projectPath)];
+  if (!agents.some((a) => a.id === agentId)) return { ok: false, message: 'Agent not found' };
+  const { listHelpersEverywhere } = await import('./helper-index');
+
+  if (choice === 'keep') {
+    const released = await listHelpersEverywhere(projectPath, agentId);
+    const ids = released.map(({ config }) => config.id);
+    if (released.length === 0) return { ok: true, message: 'No helpers', helperIds: [] };
+    if (options.dryRun) return { ok: true, message: `Would keep ${released.length} helper(s)`, helperIds: ids };
+    const kept: string[] = [];
+    // This is an explicit mutation. Verify first, then load the mutable entry
+    // so its merge baseline still includes the helper links being removed.
+    if (!await getDurableConfig(projectPath, agentId, { forLaunch: true })) throw new AgentNotFoundError();
+    const current = await readAgents(projectPath);
+    noteDeleteReviewEffect();
+    await writeAgents(projectPath, releaseHelpersOf(current, agentId, kept));
+    helpersEnded(kept);
+    await releaseForeignHelpersOf(projectPath, agentId);
+    return { ok: true, message: `Kept ${released.length} helper(s)`, helperIds: ids };
+  }
+
+  const helpers = await listHelpersEverywhere(projectPath, agentId, { recursive: true });
+  if (helpers.length === 0) return { ok: true, message: 'No helpers', helperIds: [] };
+
+  // Every branch this cascade removes, per project, so one helper's work kept
+  // only on a sibling's branch is not counted as safe. Branch names are only
+  // compared within a project: another repository's branch of the same name
+  // keeps nothing safe.
+  const disposedBranches = new Map<string, Set<string>>();
+  const branchErrors = new Map<string, string>();
+  for (const { projectPath: helperPath, config: helper } of helpers) {
+    try {
+      const names = disposedBranches.get(helperPath) ?? new Set<string>();
+      for (const name of await branchesDisposedWith(helper)) names.add(name);
+      disposedBranches.set(helperPath, names);
+    } catch (err) {
+      // telemetry-exempt: blocks this helper below and reaches the user in the result
+      branchErrors.set(helper.id, `couldn't check, ${errorText(err)}`);
+    }
+  }
+  const admitted = new Map<string, WorktreeWitness | null | undefined>();
+  const checked = await Promise.all(helpers.map(async ({ projectPath: helperPath, config: helper }) => {
+    let branchError = branchErrors.get(helper.id);
+    try {
+      admitted.set(helper.id, await witnessForDispose(helper));
+    } catch (err) {
+      // telemetry-exempt: blocks this helper below and reaches the user in the result
+      branchError = `couldn't check, ${errorText(err)}`;
+    }
+    return {
+      helper,
+      checks: branchError
+        ? { dirty: 0, unpushed: 0, unmerged: null, error: branchError }
+        : await getDisposeChecks(helperPath, helper.id, { alsoDisposed: [...(disposedBranches.get(helperPath) ?? [])] }),
+    };
+  }));
+  const blocked: HelperDisposeBlock[] = checked
+    .filter(({ checks }) => hasWorkAtRisk(checks))
+    .map(({ helper, checks }) => ({ agentId: helper.id, name: helper.name, checks }));
+  // `force` overrides work at risk only. A check that couldn't run, or a
+  // creation still in flight, blocks even a forced dispose (#2228).
+  const unchecked = blocked.filter(({ checks }) => !!checks.error);
+  if (unchecked.length > 0 && options.force) {
+    return {
+      ok: false,
+      message: unchecked.length === 1
+        ? `${unchecked[0].name} couldn't be checked (${unchecked[0].checks.error}), so it can't be deleted, even with force`
+        : `${unchecked.length} helpers couldn't be checked, so they can't be deleted, even with force`,
+      blocked: unchecked,
+    };
+  }
+  if (blocked.length > 0 && !options.force) {
+    return {
+      ok: false,
+      message: blocked.length === 1
+        ? `${blocked[0].name} has work that deleting would lose, or couldn't be checked`
+        : `${blocked.length} helpers have work that deleting would lose, or couldn't be checked`,
+      blocked,
+    };
+  }
+
+  if (options.dryRun) {
+    return { ok: true, message: `Would delete ${helpers.length} helper(s)`, helperIds: helpers.map(({ config }) => config.id) };
+  }
+  const disposed: string[] = [];
+  const disposedAgents: NonNullable<HelperCascadeResult['disposedAgents']> = [];
+  const failed: NonNullable<HelperCascadeResult['failed']> = [];
+  for (const { projectPath: helperPath, config: helper } of helpers) {
+    try {
+      await disposeAgent(helperPath, helper.id, { admitted: admitted.get(helper.id) });
+      disposed.push(helper.id);
+      disposedAgents.push({ projectPath: helperPath, agentId: helper.id });
+    } catch (err) {
+      // telemetry-exempt: logged and returned in `failed`; the delete flow reports it
+      failed.push({ agentId: helper.id, name: helper.name, reason: errorText(err) });
+      logFailure('core:agent-config', 'Failed to dispose a helper', err, { agentId: helper.id, parentId: agentId, helperProject: helperPath }, 'error');
+    }
+  }
+  if (failed.length > 0) {
+    return {
+      ok: false,
+      message: `Deleted ${disposed.length} of ${helpers.length} helpers`,
+      helperIds: disposed,
+      disposedAgents,
+      failed,
+    };
+  }
+  return { ok: true, message: `Deleted ${helpers.length} helper(s)`, helperIds: disposed, disposedAgents };
+}
