@@ -56,6 +56,8 @@ const builtinHostImportAllowlist = new Set([
   'src/renderer/plugins/builtin/canvas/canvas-store-state.ts',
   'src/renderer/plugins/builtin/canvas/wire-reconcile.ts',
   'src/renderer/plugins/builtin/canvas/wire-render-contract.ts',
+  // Split out of canvas-store.ts; same mcpBindingStore and remoteProjectStore imports.
+  'src/renderer/plugins/builtin/canvas/canvas-store-editing.ts',
   'src/renderer/plugins/builtin/files/FileViewerCanvasWidget.tsx',
   'src/renderer/plugins/builtin/files/MermaidDiagram.ts',
   'src/renderer/plugins/builtin/files/MonacoEditor.ts',
