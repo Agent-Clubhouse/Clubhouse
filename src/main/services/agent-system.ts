@@ -3,7 +3,8 @@ import { publishAgentInputReady } from './agent-input-ready';
 import { AgentStart } from './agent-start';
 import { retireProviderAttempt } from './provider-recovery';
 import { assertManagedProviderPlatform, managedProviderPlatformCapability } from './managed-provider-platform';
-// Above agent-transition: these files import each other, and this keeps the order they load in.
+// Above agent-transition, so that dispatcher-service loads before agent-grants-service:
+// project-import-tools.test.ts mocks the first and needs that.
 import { AgentLaunch } from './agent-launch';
 import { withLocalCausalInput } from './dispatcher-federation-local-work';
 import { assertProviderSelection, withAgentActivity } from './agent-transition';
