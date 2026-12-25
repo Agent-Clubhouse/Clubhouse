@@ -6,12 +6,19 @@ import * as os from 'os';
 import * as path from 'path';
 import { publishDeliveryUnknown } from '../../../shared/chat';
 
-vi.mock('electron', () => ({ app: { getPath: () => os.tmpdir() } }));
+const paths = vi.hoisted(() => ({ userData: '' }));
+vi.mock('electron', () => ({ app: { getPath: () => paths.userData } }));
 
 import {
   DELIVERY_UNKNOWN_LEDGER_MAX, DeliveryUnknownPersistError, deliveryUnknownReplayFor, persistDeliveryUnknown, readDeliveryUnknown,
   type LedgerIo, type LedgerOptions,
 } from './delivery-unknown-ledger';
+import * as openFile from '../../util/open-file';
+
+vi.mock('../../util/open-file', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../util/open-file')>();
+  return { ...actual, withOpenFile: vi.fn(actual.withOpenFile) };
+});
 
 let root = '';
 let now = 100;
@@ -44,10 +51,12 @@ const mark = (messageIds: string[], extra: Partial<LedgerOptions> = {}, sessionI
 
 
 beforeEach(() => {
-  root = path.join(fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'delivery-unknown-'))), 'ledger');
+  const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'delivery-unknown-')));
+  paths.userData = path.join(base, 'userData');
+  root = path.join(base, 'ledger');
   now = 100;
 });
-afterEach(() => { fs.rmSync(path.dirname(root), { recursive: true, force: true }); });
+afterEach(() => { vi.restoreAllMocks(); fs.rmSync(path.dirname(root), { recursive: true, force: true }); });
 
 describe('persistDeliveryUnknown (#5187)', () => {
   it('resolves only after write, flush, rename and folder flush, with a commit naming every id', async () => {
@@ -61,9 +70,44 @@ describe('persistDeliveryUnknown (#5187)', () => {
     expect(fs.readdirSync(root)).toEqual(['durable_1%2Eagent.json']);
   });
 
-  it('works with the real file operations', async () => {
-    await persistDeliveryUnknown({ agentId: AGENT, sessionId: 's1', messageIds: ['q1'], attemptId: 'att-1' }, { root, now: () => 7 });
-    expect(JSON.parse(fs.readFileSync(ledgerPath(), 'utf-8'))).toEqual({ version: 1, records: [{ messageId: 'q1', sessionId: 's1', at: 7, attemptId: 'att-1' }] });
+  it('works with the real file operations, recursive directory creation, and folder fsync', async () => {
+    const nestedRoot = path.join(root, 'nested', 'dir');
+    const withOpenSpy = vi.mocked(openFile.withOpenFile);
+    withOpenSpy.mockClear();
+    await persistDeliveryUnknown({ agentId: AGENT, sessionId: 's1', messageIds: ['q1'], attemptId: 'att-1' }, { root: nestedRoot, now: () => 7 });
+    await persistDeliveryUnknown({ agentId: AGENT, sessionId: 's1', messageIds: ['q2'], attemptId: '' }, { root: nestedRoot, now: () => 8 });
+    const saved = JSON.parse(fs.readFileSync(path.join(nestedRoot, 'durable_1%2Eagent.json'), 'utf-8'));
+    expect(saved).toEqual({
+      version: 1,
+      records: [
+        { messageId: 'q1', sessionId: 's1', at: 7, attemptId: 'att-1' },
+        { messageId: 'q2', sessionId: 's1', at: 8 },
+      ],
+    });
+    expect('attemptId' in saved.records[1]).toBe(false);
+    const dirSyncCalls = withOpenSpy.mock.calls.filter(([file, flags]) => file === nestedRoot && flags === 'r');
+    if (process.platform !== 'win32') expect(dirSyncCalls).toHaveLength(2);
+    expect(await readDeliveryUnknown(AGENT, { root: nestedRoot })).toEqual(saved.records);
+
+    // On win32, directory fsync is skipped because folders cannot be opened for sync there.
+    withOpenSpy.mockClear();
+    vi.spyOn(process, 'platform', 'get').mockReturnValue('win32');
+    await persistDeliveryUnknown({ agentId: AGENT, sessionId: 's1', messageIds: ['q3'] }, { root: nestedRoot, now: () => 9 });
+    expect(withOpenSpy.mock.calls.filter(([file, flags]) => file === nestedRoot && flags === 'r')).toHaveLength(0);
+  });
+
+  it('uses default userData root, Date.now, and nodeIo when options are omitted', async () => {
+    const before = Date.now();
+    await persistDeliveryUnknown({ agentId: AGENT, sessionId: 's1', messageIds: ['q1'] });
+    const after = Date.now();
+    const expectedPath = path.join(paths.userData, 'agent-logs', 'chat-delivery-unknown', 'durable_1%2Eagent.json');
+    expect(fs.existsSync(expectedPath)).toBe(true);
+    const records = await readDeliveryUnknown(AGENT);
+    expect(records).toHaveLength(1);
+    expect(records[0].messageId).toBe('q1');
+    expect(records[0].at).toBeGreaterThanOrEqual(before);
+    expect(records[0].at).toBeLessThanOrEqual(after);
+    await expect(readDeliveryUnknown(AGENT, { io: io({ readFile: Object.assign(new Error('EACCES'), { code: 'EACCES' }) }) })).rejects.toThrow('EACCES');
   });
 
   it('rejects when the write throws, leaving the ledger as it was and no temp file', async () => {
@@ -107,6 +151,27 @@ describe('persistDeliveryUnknown (#5187)', () => {
     fs.writeFileSync(ledgerPath(), '{"version":1,"rec');
     await expect(mark(['q1'])).rejects.toMatchObject({ step: 'read' });
     expect(fs.readFileSync(ledgerPath(), 'utf-8')).toBe('{"version":1,"rec');
+    for (const bad of ['null', '{"version":2,"records":[]}', '{"version":1,"records":"bad"}']) {
+      fs.writeFileSync(ledgerPath(), bad);
+      await expect(mark(['q1'])).rejects.toMatchObject({ step: 'read', message: expect.stringContaining('Invalid delivery-unknown ledger') });
+      expect(fs.readFileSync(ledgerPath(), 'utf-8')).toBe(bad);
+    }
+  });
+
+  it('drops malformed record entries while preserving valid durable records on read', async () => {
+    fs.mkdirSync(root, { recursive: true });
+    fs.writeFileSync(ledgerPath(), JSON.stringify({
+      version: 1,
+      records: [
+        null,
+        { messageId: 123, sessionId: 's1', at: 10 },
+        { messageId: 'bad-sess', sessionId: 42, at: 10 },
+        { messageId: 'bad-at-null', sessionId: 's1', at: null },
+        { messageId: 'bad-at-str', sessionId: 's1', at: '10' },
+        { messageId: 'ok', sessionId: 's1', at: 100 },
+      ],
+    }));
+    expect(await readDeliveryUnknown(AGENT, opts())).toEqual([{ messageId: 'ok', sessionId: 's1', at: 100 }]);
   });
 
   it('a failed persist publishes nothing durable through publishDeliveryUnknown, and leaves nothing to replay', async () => {

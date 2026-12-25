@@ -16,6 +16,7 @@ describe('chooseDelivery', () => {
     ['anything before an accepted message has its turn', { busyWithoutTurn: true }, 'queued'],
 
     ['a steer into the running turn', { requested: 'steer', ...RUNNING }, 'steer'],
+    ['a steer into a running agent before its turn opens', { requested: 'steer', running: true }, 'steer'],
     ['a steer whose turn has not published its state yet', { requested: 'steer', turnOpen: true }, 'steer'],
     ['a steer with no turn to join', { requested: 'steer' }, 'prompt'],
     ['a steer with no turn to join, behind others', { requested: 'steer', ...behindOthers }, 'queued'],
