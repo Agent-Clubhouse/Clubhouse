@@ -19,22 +19,56 @@ afterEach(() => vi.unstubAllEnvs());
 
 it('keeps hostile path characters in the environment, outside the fixed PowerShell script', async () => {
   execution.exec.mockResolvedValue({ stdout: '{"verified":true}\r\n' });
-  vi.stubEnv('SystemRoot', 'C:\\Windows');
+  vi.stubEnv('SystemRoot', 'D:\\CustomWin');
   const hostile = "C:\\Users\\person\\a';$(Write-Output injected);`echo`";
   await verifyWindowsQuarantineRoot(hostile, true);
   const [executable, args, options] = execution.exec.mock.calls[0];
-  expect(executable).toBe('C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe');
+  expect(executable).toBe('D:\\CustomWin\\System32\\WindowsPowerShell\\v1.0\\powershell.exe');
   expect(args.slice(0, 3)).toEqual(['-NoProfile', '-NonInteractive', '-EncodedCommand']);
   const script = Buffer.from(args[3], 'base64').toString('utf16le');
   expect(script).not.toContain(hostile);
   expect(script).not.toMatch(/(?:Get|Set)-Acl|Get-Item|Write-Output/);
   expect(script).toContain('[System.IO.Directory]::GetAccessControl');
   expect(script).toContain('[System.IO.Directory]::SetAccessControl');
+  expect(script).toContain('ReparsePoint');
+  expect(script).toContain('AreAccessRulesProtected');
+  expect(script).toContain("$rules.Count -ne 1");
+  expect(script).toContain('ContainerInherit,ObjectInherit');
   expect(script).not.toContain('Write-Output injected');
-  expect(options).toMatchObject({ shell: false, windowsHide: true, timeout: 60_000, env: { CLUBHOUSE_QUARANTINE_PATH: hostile, CLUBHOUSE_QUARANTINE_INITIALIZE: '1' } });
+  expect(options).toMatchObject({
+    shell: false,
+    windowsHide: true,
+    timeout: 60_000,
+    maxBuffer: 64 * 1024,
+    env: { CLUBHOUSE_QUARANTINE_PATH: hostile, CLUBHOUSE_QUARANTINE_INITIALIZE: '1' },
+  });
   await verifyWindowsQuarantineRoot('C:\\Users\\other', false);
   expect(execution.exec.mock.calls[1][1]).toEqual(args);
   expect(execution.exec.mock.calls[1][2].env.CLUBHOUSE_QUARANTINE_INITIALIZE).toBe('0');
+});
+
+it('falls back to C:\\Windows when SystemRoot is unset and rejects non-absolute SystemRoot without spawning PowerShell', async () => {
+  const prev = process.env.SystemRoot;
+  try {
+    delete process.env.SystemRoot;
+    execution.exec.mockResolvedValueOnce({ stdout: '{"verified":true}\r\n' });
+    await verifyWindowsQuarantineRoot('C:\\Users\\me\\q', false);
+    expect(execution.exec.mock.calls.at(-1)![0]).toBe('C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe');
+
+    execution.exec.mockResolvedValueOnce({ stdout: '{"recoverable":true}\r\n' });
+    expect(await inspectWindowsQuarantineRoot('C:\\Users\\me\\q')).toBe(true);
+    expect(execution.exec.mock.calls.at(-1)![0]).toBe('C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe');
+  } finally {
+    if (prev !== undefined) process.env.SystemRoot = prev;
+  }
+
+  for (const unsafeRoot of ['', 'Windows', '..\\Windows', 'C:Windows']) {
+    execution.exec.mockClear();
+    vi.stubEnv('SystemRoot', unsafeRoot);
+    await expect(verifyWindowsQuarantineRoot('C:\\Users\\me\\q', false)).rejects.toThrow('Unverified Windows quarantine root.');
+    expect(await inspectWindowsQuarantineRoot('C:\\Users\\me\\q')).toBe(false);
+    expect(execution.exec).not.toHaveBeenCalled();
+  }
 });
 
 it.each(['', 'true', '{"verified":false}', '{"verified":true}\nextra'])('refuses unverified ACL output %j', async (stdout) => {
@@ -74,22 +108,33 @@ it.skipIf(process.platform !== 'win32')('threads the root option into native ver
 });
 
 it('inspects recoverability with a fixed script that checks owner, reparse points and emptiness, and never initializes', async () => {
-  vi.stubEnv('SystemRoot', 'C:\\Windows');
+  vi.stubEnv('SystemRoot', 'D:\\CustomWin');
   execution.exec.mockResolvedValueOnce({ stdout: '{"recoverable":true}\r\n' });
   expect(await inspectWindowsQuarantineRoot("C:\\Users\\me\\q';$(x)")).toBe(true);
-  const [, args, options] = execution.exec.mock.calls.at(-1)!;
+  const [executable, args, options] = execution.exec.mock.calls.at(-1)!;
+  expect(executable).toBe('D:\\CustomWin\\System32\\WindowsPowerShell\\v1.0\\powershell.exe');
+  expect(args.slice(0, 3)).toEqual(['-NoProfile', '-NonInteractive', '-EncodedCommand']);
   const script = Buffer.from(args[3], 'base64').toString('utf16le');
   expect(script).toContain('ReparsePoint');
   expect(script).toContain('GetOwner');
   expect(script).toContain('EnumerateFileSystemEntries');
   expect(script).not.toContain('SetAccessControl');
   expect(script).not.toContain("q';$(x)");
-  expect(options).toMatchObject({ shell: false, env: { CLUBHOUSE_QUARANTINE_PATH: "C:\\Users\\me\\q';$(x)" } });
+  expect(options).toMatchObject({
+    shell: false,
+    windowsHide: true,
+    timeout: 60_000,
+    maxBuffer: 64 * 1024,
+    env: { CLUBHOUSE_QUARANTINE_PATH: "C:\\Users\\me\\q';$(x)" },
+  });
 });
 
-it.each(['', '{"recoverable":false}'])('treats %j or a failing inspection as not recoverable', async (stdout) => {
+it.each(['', '{"recoverable":false}', '{"recoverable":true}\nextra'])('treats unexpected inspection output %j as not recoverable', async (stdout) => {
   execution.exec.mockResolvedValueOnce({ stdout });
   expect(await inspectWindowsQuarantineRoot('C:\\Users\\me\\q')).toBe(false);
+});
+
+it('treats a failing inspection subprocess as not recoverable', async () => {
   execution.exec.mockRejectedValueOnce(Object.assign(new Error('failure'), { code: 1 }));
   expect(await inspectWindowsQuarantineRoot('C:\\Users\\me\\q')).toBe(false);
 });
