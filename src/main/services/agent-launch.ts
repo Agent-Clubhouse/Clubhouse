@@ -241,7 +241,7 @@ export class AgentLaunch {
   private async prepareDispatcher(): Promise<void> {
     if (this.params.kind === 'durable' && isDispatcherPath(this.params.projectPath)) {
       // Either of the Dispatcher's agents starts with its memory as it is now (#3036).
-      // Loaded here: dispatcher-service imports this module.
+      // Loaded here: dispatcher-service imports agent-system, which imports this module.
       try {
         const { prepareDispatcherSessionStart } = await import('./dispatcher/dispatcher-service');
         // Its Behavior's model (#3045), or the model and provider chosen for it (#3191), win over what the caller last saw.

@@ -179,11 +179,12 @@ describe('provider id comparison guard through the actual flat config', () => {
     }
   });
 
-  // `npm run lint` holds every file to zero; this samples three of the last ones migrated.
+  // `npm run lint` holds every file to zero; this samples some of the last ones migrated.
   it('finds no comparison left in migrated files', async () => {
     for (const file of [
       'src/main/services/agent-config.ts',
       'src/main/services/agent-launch.ts',
+      'src/main/services/agent-terminal-start.ts',
       'src/shared/chat/usage-limits.ts',
     ]) {
       const [result] = await eslint.lintFiles([path.join(repoRoot, file)]);

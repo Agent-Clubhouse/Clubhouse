@@ -2,10 +2,10 @@
  * What an agent's next start uses, and where each value comes from (#5462).
  *
  * A pure copy of the rules `spawnAgent` and `tryStartChatAgent` apply today
- * (main/services/agent-system.ts and agent-runtime/chat-spawn.ts). The caller
- * reads the record, the settings and the machine facts; nothing here reads,
- * writes, migrates or probes. Launch, display, phone and validation paths all
- * read their answer from it.
+ * (main/services/agent-launch.ts, agent-launch-checks.ts and
+ * agent-runtime/chat-spawn.ts). The caller reads the record, the settings and
+ * the machine facts; nothing here reads, writes, migrates or probes. Launch,
+ * display, phone and validation paths all read their answer from it.
  */
 
 import {
