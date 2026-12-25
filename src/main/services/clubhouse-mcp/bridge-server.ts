@@ -78,12 +78,15 @@ function setAgentConnection(agentId: string, connection: AgentMcpConnection, adm
   return true;
 }
 
+let startGeneration = 0;
+let readyPromise: Promise<number> | null = null;
+
 export function getPort(): number {
   return loopbackServer.getPort();
 }
 
 export function waitReady(): Promise<number> {
-  return loopbackServer.waitReady();
+  return readyPromise ?? loopbackServer.waitReady();
 }
 
 /** The header carrying the agent's nonce on every request. */
@@ -477,30 +480,44 @@ const loopbackServer = createLoopbackHttpServer({
   },
 });
 
-export function start(): Promise<number> {
+export function start(beforeStart?: () => Promise<void>): Promise<number> {
+  const gen = ++startGeneration;
   // A retry after a failed start: the last attempt's subscriptions go first.
   unsubscribeAll();
-  // Subscribe to binding changes to notify agents
-  subscriptions.push(bindingManager.onChange((agentId) => notifyToolsChanged(agentId)));
-  // Turning orchestration on or off adds or removes the orchestration tools (#2228).
-  subscriptions.push(onOrchestrationGateChange(notifyToolsChanged));
-  // A new nonce or an untracked agent invalidates its sessions, and wakes or
-  // sleeps it as a wire target: the agents wired to it have a new tool list (#2564).
-  subscriptions.push(agentRegistry.onAuthChange((agentId) => {
-    endAgentSessions(agentId);
-    if (!getAgentNonce(agentId)) {
-      const wasConnected = agentConnections.delete(agentId);
-      connectionNonces.delete(agentId);
-      forgetAgentToolList(agentId);
-      if (wasConnected) broadcastToAllWindows(IPC.MCP_BINDING.AGENT_CONNECTION_CHANGED, agentId);
-    }
-    for (const boundAgentId of agentsWiredTo(agentId)) notifyToolsChanged(boundAgentId);
-  }));
+  const run = async (): Promise<number> => {
+    if (beforeStart) await beforeStart();
+    if (gen !== startGeneration) throw new Error('MCP bridge server stopped before listening');
+    // Subscribe to binding changes to notify agents
+    subscriptions.push(bindingManager.onChange((agentId) => notifyToolsChanged(agentId)));
+    // Turning orchestration on or off adds or removes the orchestration tools (#2228).
+    subscriptions.push(onOrchestrationGateChange(notifyToolsChanged));
+    // A new nonce or an untracked agent invalidates its sessions, and wakes or
+    // sleeps it as a wire target: the agents wired to it have a new tool list (#2564).
+    subscriptions.push(agentRegistry.onAuthChange((agentId) => {
+      endAgentSessions(agentId);
+      if (!getAgentNonce(agentId)) {
+        const wasConnected = agentConnections.delete(agentId);
+        connectionNonces.delete(agentId);
+        forgetAgentToolList(agentId);
+        if (wasConnected) broadcastToAllWindows(IPC.MCP_BINDING.AGENT_CONNECTION_CHANGED, agentId);
+      }
+      for (const boundAgentId of agentsWiredTo(agentId)) notifyToolsChanged(boundAgentId);
+    }));
 
-  return loopbackServer.start();
+    return loopbackServer.start();
+  };
+  const promise = run();
+  readyPromise = promise;
+  // Clear readyPromise if this attempt fails before stop() is called.
+  promise.catch(() => {
+    if (readyPromise === promise) readyPromise = null;
+  });
+  return promise;
 }
 
 export function stop(): void {
+  startGeneration += 1;
+  readyPromise = null;
   unsubscribeAll();
 
   // Close all SSE connections
