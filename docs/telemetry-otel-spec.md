@@ -232,7 +232,7 @@ Each subsection lists the **spans** (with boundaries in code), **metrics**, **er
 | Renderer unhandled rejection | `window.addEventListener('unhandledrejection')` | forwarded; this catches the canvas save rejections (§2.2) |
 | React render error (app) | **New `AppErrorBoundary`** around `App`/`PopoutWindow` | forwarded, `c.error.boundary=app` |
 | React render error (plugin) | `PluginErrorBoundary.componentDidCatch` (`PluginContentView.tsx:25`) | forwarded, `c.error.boundary=plugin`, `c.plugin.ref` |
-| Plugin activation failure | `plugin-loader.ts:695` | see §4.10 |
+| Plugin activation failure | `plugin-activation.ts` | see §4.10 |
 
 **Exception record shape.** This applies to every exception in the spec.
 
@@ -452,7 +452,7 @@ These are covered by §4.4 metrics (`hook_events`, `tool_calls`, `permission`). 
 
 | Instrument | Notes | Level |
 |---|---|---|
-| `c.project.switch` (root, renderer-originated) | Effect at `App.tsx:132-221`, ending when `handleProjectSwitch` (`plugin-loader.ts:774`) resolves. Children: `restore_view`, `await_plugin_system`, `load_plugin_config`, `plugins.deactivate`, `plugins.activate` (one child per plugin). Attributes: `c.outcome` (`ok`/`cancelled`/`error`), `c.project.is_remote`, `c.plugins.activated.count`. | S |
+| `c.project.switch` (root, renderer-originated) | Effect at `App.tsx:132-221`, ending when `handleProjectSwitch` (`plugin-scopes.ts`) resolves. Children: `restore_view`, `await_plugin_system`, `load_plugin_config`, `plugins.deactivate`, `plugins.activate` (one child per plugin). Attributes: `c.outcome` (`ok`/`cancelled`/`error`), `c.project.is_remote`, `c.plugins.activated.count`. | S |
 | `c.project.add` / `c.project.remove` | `add()` `:371` with child `ensure_gitignore`; `remove()`. Attributes: `c.project.has_git`, `c.project.source` (`picker`/`dashboard`/`palette`/`assistant`) | S |
 | `c.project.store.recovery` event | corrupt → quarantine / recovered from `.bak` / backup also corrupt (`project-store.ts:262-296`) | E |
 | `c.projects.count` | observable gauge, plus in the config snapshot | S |
@@ -491,7 +491,7 @@ Failures here often come back as return values (`false`, `[]`) rather than excep
 
 **As implemented (Phase 5a).** `c.file.ops` carries `c.file.result` (`ok`/`error`) and, on error, `error.type` as the errno code (`ENOENT`, `EACCES`, ...) or `path_denied`. `c.tree.node_count_bucket` and `c.search.match_count_bucket` use the shared count buckets (see §4.8). Search flags are `c.search.regex`, `c.search.case_sensitive` and `c.search.whole_word`.
 
-### 4.10 Plugins: built-in and community (`renderer/plugins/plugin-loader.ts`)
+### 4.10 Plugins: built-in and community (`renderer/plugins/plugin-loader.ts`, `plugin-activation.ts`)
 
 **Plugin identity attribute.** `c.plugin.ref` is the raw plugin ID **only** when the plugin is built-in, or listed in the cached official registry with `official:true` and no `marketplaceId`. Otherwise it is `hmac(id)`. `c.plugin.origin ∈ {builtin, official_registry, custom_marketplace, preview, sideloaded}` always accompanies it. The built-ins are `terminal`, `files`, `browser`, `git`, `canvas`, `review`, `group-project`, `sticky-note`.
 
