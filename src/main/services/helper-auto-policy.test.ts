@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import type { HelperAutoRule } from '../../shared/helper-auto-rules';
 import { AUTO_WEEK_MS, decideAutoProvider, tieSetKey, type AutoCandidate, type AutoPolicyInput } from './helper-auto-policy';
 
 const NOW = 1_800_000_000_000;
@@ -140,9 +141,9 @@ describe('decideAutoProvider', () => {
 });
 
 describe('scheduled provider preferences', () => {
-  const rule = { id: 'r1', provider: 'codex-cli' as const, startMs: NOW, endMs: NOW + 1000, createdAtMs: NOW - 1000, zone: 'America/Los_Angeles' };
+  const rule: HelperAutoRule = { id: 'r1', provider: 'codex-cli', startMs: NOW, endMs: NOW + 1000, createdAtMs: NOW - 1000, zone: 'America/Los_Angeles' };
   const candidates = [cand(A, 10), cand(B, 40)];
-  const scheduled = (now: number, rules = [rule], cs = candidates) => decide(cs, { now, options: { providerRules: rules } });
+  const scheduled = (now: number, rules: HelperAutoRule[] = [rule], cs = candidates) => decide(cs, { now, options: { providerRules: rules } });
   it('includes the start, excludes the end, and expires without a cleanup write', () => {
     expect(scheduled(NOW - 1)).toMatchObject({ key: A });
     expect(scheduled(NOW)).toMatchObject({ key: B, reason: 'scheduled_provider', appliedRule: rule });
