@@ -15,6 +15,18 @@ vi.mock('electron', () => ({
   app: { getPath: () => state.userData },
 }));
 
+// Keep provider-move-handoff's disk/digest/formatting logic real while avoiding
+// loading unrelated main-process service graphs when writing test handoffs.
+vi.mock('./agent-config', () => ({ getDurableConfig: vi.fn(async () => null), isSameProject: vi.fn(async () => false) }));
+vi.mock('./agent-registry', () => ({ agentRegistry: { get: () => undefined } }));
+vi.mock('./agent-system', () => ({ isAgentRunning: () => false, isAgentStopping: () => false }));
+vi.mock('./agent-runtime', () => ({ getAgentRuntime: () => undefined }));
+vi.mock('./helper-activity', () => ({ isHelperSpawning: () => false }));
+vi.mock('./helper-index', () => ({ listHelpersEverywhere: vi.fn(async () => []) }));
+vi.mock('./project-store', () => ({ list: vi.fn(async () => []) }));
+vi.mock('./git-service', () => ({ getGitInfo: vi.fn(async () => ({ hasGit: false, branch: '', branches: [], status: [], log: [], ahead: 0, behind: 0, remote: '', stashCount: 0, hasConflicts: false })) }));
+vi.mock('./clubhouse-owned-files', () => ({ withoutClubhouseOwnedChanges: vi.fn(async (_dir: string, status: unknown[]) => status) }));
+
 vi.mock('./agent-runtime/chat-transcript', async (original) => ({
   ...await original<typeof import('./agent-runtime/chat-transcript')>(),
   chatTranscriptHead: vi.fn(async () => ({ sessionId: state.headSessionId, lastSeq: state.events.length })),
@@ -24,7 +36,9 @@ vi.mock('./agent-runtime/chat-transcript', async (original) => ({
 import {
   buildProviderMoveBootstrap,
   clearPreservedQueue,
+  DEFAULT_MAX_BOOTSTRAP_CHARS,
   formatPreservedQueueChunk,
+  MAX_PRESERVED_FILE_BYTES,
   readPreservedQueue,
   removePreservedQueueMessages,
   savePreservedQueue,
@@ -34,7 +48,7 @@ import {
   MOVE_HANDOFF_FILENAME,
   writeMoveHandoff,
 } from './provider-move-handoff';
-import { transcriptPath } from './agent-runtime/chat-transcript';
+import { chatTranscriptHead, readChatTranscript, transcriptPath } from './agent-runtime/chat-transcript';
 
 function makeEvent(seq: number, type: string, data: Record<string, unknown>, sessionId = 'sess-1'): ChatEvent {
   return {
@@ -347,6 +361,386 @@ describe('provider-move-bootstrap (#4765)', () => {
       expect(result.handoffIncluded).toBe(true);
       expect(result.truncated).toBe(true);
       expect(result.text).toContain('…[truncated]');
+    });
+  });
+
+  describe('preserved queue sanitization, fail-closed parsing, and chunk boundaries', () => {
+    const queueFile = () => path.join(path.dirname(transcriptPath('agent-1', 'sess-1')), 'preserved-queue.json');
+
+    it('skips empty writes, sanitizes blank IDs/invalid sources/non-finite timestamps, and honors exact byte budget', async () => {
+      expect(await savePreservedQueue('agent-1', [])).toBe(0);
+      expect(await fsp.stat(queueFile()).then(() => true, () => false)).toBe(false);
+
+      expect(await savePreservedQueue('agent-1', [
+        { messageId: 'e1', source: 'user', queuedAt: 1, text: '   \x1b[31m\x07  ' },
+      ])).toBe(0);
+      expect(await fsp.stat(queueFile()).then(() => true, () => false)).toBe(false);
+
+      const before = Date.now();
+      const count = await savePreservedQueue('agent-1', [
+        { messageId: 'empty', source: 'user', queuedAt: 10, text: '   ' },
+        { messageId: undefined as unknown as string, source: 'bogus' as unknown as 'user', queuedAt: Number.NaN, text: 'first' },
+        { messageId: '  ', source: 'mcp', queuedAt: '999' as unknown as number, text: 'second' },
+        { messageId: 'm3', source: 'user', queuedAt: 12345, text: 'third' },
+      ]);
+      const after = Date.now();
+      expect(count).toBe(3);
+
+      // Verify raw persisted JSON normalized the invalid source to 'user' before writing.
+      const rawPersisted = JSON.parse(await fsp.readFile(queueFile(), 'utf8')) as { messages: Array<{ source: string }> };
+      expect(rawPersisted.messages[0].source).toBe('user');
+
+      const loaded = await readPreservedQueue('agent-1');
+      expect(loaded.map((m) => ({ id: m.messageId, source: m.source, text: m.text }))).toEqual([
+        { id: 'q_1', source: 'user', text: 'first' },
+        { id: 'q_2', source: 'mcp', text: 'second' },
+        { id: 'm3', source: 'user', text: 'third' },
+      ]);
+      expect(loaded[0].queuedAt).toBeGreaterThanOrEqual(before);
+      expect(loaded[0].queuedAt).toBeLessThanOrEqual(after);
+      expect(loaded[1].queuedAt).toBeGreaterThanOrEqual(before);
+      expect(loaded[2].queuedAt).toBe(12345);
+
+      // Exact MAX_PRESERVED_FILE_BYTES payload must be kept without dropping any message.
+      const baseMessages = Array.from({ length: 32 }, (_, i) => ({
+        messageId: `b${i}`,
+        source: 'user' as const,
+        queuedAt: 1000,
+        text: 'a'.repeat(950),
+      }));
+      const baseLen = Buffer.byteLength(JSON.stringify({ version: 1, messages: baseMessages }), 'utf8');
+      const padMsg = { messageId: 'pad', source: 'user' as const, queuedAt: 1000, text: '' };
+      const overhead = Buffer.byteLength(JSON.stringify({ version: 1, messages: [...baseMessages, padMsg] }), 'utf8') - baseLen;
+      const exactPad = MAX_PRESERVED_FILE_BYTES - baseLen - overhead;
+      expect(exactPad).toBeGreaterThan(0);
+      expect(exactPad).toBeLessThanOrEqual(1000);
+      const exactList = [...baseMessages, { ...padMsg, text: 'b'.repeat(exactPad) }];
+      expect(Buffer.byteLength(JSON.stringify({ version: 1, messages: exactList }), 'utf8')).toBe(MAX_PRESERVED_FILE_BYTES);
+      expect(await savePreservedQueue('agent-1', exactList)).toBe(exactList.length);
+    });
+
+    it('fails closed on unsupported schema versions and skips malformed rows while normalizing fields on read', async () => {
+      await fsp.mkdir(path.dirname(queueFile()), { recursive: true });
+
+      await fsp.writeFile(queueFile(), JSON.stringify({ version: 2, messages: [{ messageId: 'm1', source: 'user', queuedAt: 1, text: 'hi' }] }), 'utf8');
+      expect(await readPreservedQueue('agent-1')).toEqual([]);
+
+      await fsp.writeFile(queueFile(), JSON.stringify({ version: 1, messages: 'not-an-array' }), 'utf8');
+      expect(await readPreservedQueue('agent-1')).toEqual([]);
+
+      await fsp.writeFile(queueFile(), JSON.stringify({
+        version: 1,
+        messages: [
+          null,
+          'primitive',
+          { text: 123 },
+          { text: '   ' },
+          { messageId: 99, source: 'bogus', queuedAt: Number.POSITIVE_INFINITY, text: 'row one' },
+          { messageId: 'm2', source: 'mcp', queuedAt: 777, text: 'row two' },
+          { messageId: null, source: 42, queuedAt: '10', text: 'row three' },
+        ],
+      }), 'utf8');
+      const loaded = await readPreservedQueue('agent-1');
+      expect(loaded).toEqual([
+        { messageId: 'q_1', source: 'user', queuedAt: 0, text: 'row one' },
+        { messageId: 'm2', source: 'mcp', queuedAt: 777, text: 'row two' },
+        { messageId: 'q_3', source: 'user', queuedAt: 0, text: 'row three' },
+      ]);
+    });
+
+    it('handles no-op removals without rewriting or deleting unrelated queue files', async () => {
+      // Corrupt file on disk -> readPreservedQueue is [], removePreservedQueueMessages must not delete it.
+      await fsp.mkdir(path.dirname(queueFile()), { recursive: true });
+      await fsp.writeFile(queueFile(), '{corrupt', 'utf8');
+      expect(await removePreservedQueueMessages('agent-1', ['m1'])).toBe(0);
+      expect(await fsp.readFile(queueFile(), 'utf8')).toBe('{corrupt');
+      await fsp.unlink(queueFile());
+
+      await savePreservedQueue('agent-1', [{ messageId: 'keep-1', source: 'user', queuedAt: 100, text: 'stay' }]);
+      const beforeStat = await fsp.stat(queueFile());
+      expect(await removePreservedQueueMessages('agent-1', [])).toBe(1);
+      expect(await removePreservedQueueMessages('agent-1', ['non-existent'])).toBe(1);
+      const afterStat = await fsp.stat(queueFile());
+      expect(afterStat.ino).toBe(beforeStat.ino);
+    });
+
+    it('bounds chunks cleanly, skips empty items, marks per-item truncation, and guarantees progress on oversized first items', () => {
+      expect(formatPreservedQueueChunk([
+        { messageId: 'e1', source: 'user', queuedAt: 1, text: '  \x07 ' },
+      ])).toEqual({ text: '', deliveredIds: [], remainingCount: 0, truncated: false });
+
+      const clean = formatPreservedQueueChunk([
+        { messageId: 'm1', source: 'user', queuedAt: 1, text: 'short item' },
+      ]);
+      expect(clean.truncated).toBe(false);
+      expect(clean.remainingCount).toBe(0);
+      expect(clean.deliveredIds).toEqual(['m1']);
+      expect(clean.text).not.toContain('additional preserved queued message');
+
+      // Single item exceeding MAX_PRESERVED_MESSAGE_CHARS (1000) still fits in default chunk budget, but marks truncated=true.
+      const itemTrunc = formatPreservedQueueChunk([
+        { messageId: 'big1', source: 'user', queuedAt: 1, text: 'z'.repeat(1200) },
+      ]);
+      expect(itemTrunc.deliveredIds).toEqual(['big1']);
+      expect(itemTrunc.remainingCount).toBe(0);
+      expect(itemTrunc.truncated).toBe(true);
+      expect(itemTrunc.text).toContain('…[truncated]');
+      expect(itemTrunc.text).not.toContain('additional preserved queued message');
+
+      // Exact budget fit must include the item without clamping.
+      const heading = ['[Q]'];
+      const exactText = `${heading[0]}\n- [user] ${'a'.repeat(243)}`;
+      expect(exactText.length).toBe(256);
+      const exactFit = formatPreservedQueueChunk(
+        [{ messageId: 'exact', source: 'user', queuedAt: 1, text: 'a'.repeat(243) }],
+        256,
+        heading,
+      );
+      expect(exactFit.text).toBe(exactText);
+      expect(exactFit.truncated).toBe(false);
+
+      // Single oversized item exceeding tight budget (256) with no second item still sets truncated=true.
+      const singleClamped = formatPreservedQueueChunk([
+        { messageId: 'solo', source: 'user', queuedAt: 1, text: 'w'.repeat(400) },
+      ], 256, heading);
+      expect(singleClamped.deliveredIds).toEqual(['solo']);
+      expect(singleClamped.remainingCount).toBe(0);
+      expect(singleClamped.truncated).toBe(true);
+      expect(singleClamped.text.length).toBeLessThanOrEqual(256);
+      expect(singleClamped.text).toContain('…[truncated]');
+
+      // Two short items where only the first fits cleanly: first is delivered untruncated, second is deferred, truncated=true.
+      const deferred = formatPreservedQueueChunk([
+        { messageId: 'd1', source: 'user', queuedAt: 1, text: 'a'.repeat(120) },
+        { messageId: 'd2', source: 'mcp', queuedAt: 2, text: `SECOND-DEFERRED-${'b'.repeat(150)}` },
+      ], 256, heading);
+      expect(deferred.deliveredIds).toEqual(['d1']);
+      expect(deferred.remainingCount).toBe(1);
+      expect(deferred.truncated).toBe(true);
+      expect(deferred.text).not.toContain('SECOND-DEFERRED');
+      expect(deferred.text).toContain('(1 additional preserved queued message(s) remain saved on disk for subsequent delivery.)');
+
+      // Single oversized item exceeding tight budget (256) with a second item still makes forward progress.
+      const clamped = formatPreservedQueueChunk([
+        { messageId: 'c1', source: 'user', queuedAt: 1, text: 'w'.repeat(400) },
+        { messageId: 'c2', source: 'mcp', queuedAt: 2, text: 'second' },
+      ], 256, heading);
+      expect(clamped.deliveredIds).toEqual(['c1']);
+      expect(clamped.remainingCount).toBe(1);
+      expect(clamped.truncated).toBe(true);
+      expect(clamped.text.length).toBeLessThanOrEqual(256);
+      expect(clamped.text).toContain('…[truncated]');
+      expect(clamped.text).toContain('(1 additional preserved queued message(s) remain saved on disk for subsequent delivery.)');
+    });
+  });
+
+  describe('transcript folding, option defaults, and bootstrap boundaries', () => {
+    it('folds file blocks, standalone/empty assistant updates, orphan/incremental tool updates, and error events accurately', async () => {
+      state.events = [
+        makeEvent(1, 'user_message', {
+          source: 'user',
+          content: [
+            { type: 'text', text: 'Check files' },
+            { type: 'file', name: 'spec.md', path: '/tmp/spec.md' },
+            { type: 'file', path: '/tmp/raw.ts' },
+            { type: 'image', data: 'ignored' },
+          ],
+        }),
+        makeEvent(2, 'user_message', { source: 'user', content: [{ type: 'text', text: '   ' }] }),
+        makeEvent(3, 'agent_message_chunk', { messageId: 'm-clear', text: 'stale draft' }),
+        makeEvent(4, 'agent_message', { messageId: 'm-clear', text: '   ' }),
+        makeEvent(5, 'agent_message', { messageId: 'm-empty', text: '   ' }),
+        makeEvent(6, 'agent_message_chunk', { messageId: 'm-stream', text: 'hello' }),
+        makeEvent(7, 'agent_message', { messageId: 'm-standalone', text: 'final ' }),
+        makeEvent(8, 'agent_message_chunk', { messageId: 'm-standalone', text: 'answer' }),
+        makeEvent(9, 'tool_call', { toolCallId: 'tc-solo', title: 'Read README.md', status: 'in_progress' }),
+        makeEvent(10, 'tool_call', { toolCallId: 'tc-inherit', title: 'Initial Title', status: 'in_progress' }),
+        makeEvent(11, 'tool_call_update', { toolCallId: 'tc-inherit', status: 'completed' }),
+        makeEvent(12, 'tool_call', { toolCallId: 'tc-rename', title: 'Old Title', status: 'in_progress' }),
+        makeEvent(13, 'tool_call_update', { toolCallId: 'tc-rename', title: 'New Title', status: 'completed' }),
+        makeEvent(14, 'tool_call', { toolCallId: 'tc-notitle', status: 'in_progress' }),
+        makeEvent(15, 'tool_call_update', { toolCallId: 'tc-notitle', status: 'failed', error: 'disk full' }),
+        makeEvent(16, 'tool_call_update', { toolCallId: 'tc-notitle' }),
+        makeEvent(17, 'tool_call_update', { toolCallId: 'tc-orphan' }),
+        makeEvent(18, 'tool_call_update', { toolCallId: 'tc-orphan-titled', title: 'Run tests' }),
+        makeEvent(19, 'error', { message: '   ' }),
+        makeEvent(20, 'error', {}),
+        makeEvent(21, 'error', { message: 'fatal crash' }),
+      ];
+
+      const result = await buildProviderMoveBootstrap('agent-1', provenance);
+      expect(result.text).toContain('- [user] Check files\n[file: spec.md]\n[file: /tmp/raw.ts]');
+      expect(result.text).not.toContain('[file: undefined]');
+      expect(result.text).not.toContain('stale draft');
+      expect(result.text).toContain('- [assistant] hello');
+      expect(result.text).not.toContain('undefinedhello');
+      expect(result.text).toContain('- [assistant] final answer');
+      expect(result.text).toContain('- [tool] Read README.md (in_progress)');
+      expect(result.text).toContain('- [tool] Initial Title (completed)');
+      expect(result.text).toContain('- [tool] New Title (completed)');
+      expect(result.text).toContain('- [tool] tc-notitle (failed: disk full)');
+      expect(result.text).toContain('- [tool] tc-orphan (in_progress)');
+      expect(result.text).toContain('- [tool] Run tests (in_progress)');
+      expect(result.text).toContain('- [error] fatal crash');
+      expect(result.itemCount).toBe(10);
+      expect(result.truncated).toBe(false);
+    });
+
+    it('handles session fallback, directory file pointers, absent resetsAt, direct moveHandoff overrides, and truncation bounds', async () => {
+      // Session fallback via chatTranscriptHead when provenance.transcriptSessionId is absent.
+      state.headSessionId = 'head-sess';
+      state.events = [makeEvent(1, 'user_message', { source: 'user', content: [{ type: 'text', text: 'only one turn' }] }, 'head-sess')];
+      // Make transcriptPath a directory (not a regular file) so filePointer stays null.
+      await fsp.mkdir(transcriptPath('agent-1', 'head-sess'), { recursive: true });
+
+      vi.mocked(chatTranscriptHead).mockClear();
+      vi.mocked(readChatTranscript).mockClear();
+      const single = await buildProviderMoveBootstrap('agent-1', {
+        ...provenance,
+        transcriptSessionId: undefined,
+        resetsAt: undefined,
+      });
+      expect(chatTranscriptHead).toHaveBeenCalledTimes(1);
+      expect(readChatTranscript).toHaveBeenCalledWith('agent-1', { sessionId: 'head-sess', tail: 250 });
+      expect(single.sessionId).toBe('head-sess');
+      expect(single.text).toContain('- Session ID: head-sess');
+      expect(single.text).toContain('- Transcript file: no saved chat transcript found');
+      expect(single.text).not.toContain('quota resets at');
+      expect(single.text).toContain('## Recent Transcript Excerpt (1 recent item, deterministic, bounded, redacted)');
+      expect(single.text).not.toContain(', truncated)');
+      expect(single.text.endsWith('\n\n')).toBe(false);
+      expect(single.routedSummary).not.toContain('saved move handoff');
+
+      // Provided transcriptSessionId skips chatTranscriptHead; null sessionId skips readChatTranscript.
+      vi.mocked(chatTranscriptHead).mockClear();
+      await buildProviderMoveBootstrap('agent-1', provenance);
+      expect(chatTranscriptHead).not.toHaveBeenCalled();
+
+      state.headSessionId = null;
+      vi.mocked(readChatTranscript).mockClear();
+      const missing = await buildProviderMoveBootstrap('agent-1', { ...provenance, transcriptSessionId: undefined });
+      expect(readChatTranscript).not.toHaveBeenCalled();
+      expect(missing.text).toContain('- Session ID: none recorded');
+      expect(missing.text).toContain('- (no recent transcript items available)');
+
+      // Explicit options.moveHandoff: null suppresses disk load; explicit handoff object works even without provenance.handoffId.
+      const written = await writeMoveHandoff('agent-1', '/proj/demo', 'Saved handoff');
+      const suppressed = await buildProviderMoveBootstrap('agent-1', { ...provenance, handoffId: written.handoff.handoffId }, [], { moveHandoff: null });
+      expect(suppressed.handoffIncluded).toBeUndefined();
+
+      const omittedNotice = await buildProviderMoveBootstrap('agent-1', provenance);
+      expect(omittedNotice.handoffIncluded).toBeUndefined();
+
+      const direct = await buildProviderMoveBootstrap('agent-1', provenance, [], { moveHandoff: written.handoff });
+      expect(direct.handoffIncluded).toBe(true);
+      expect(direct.text.match(/\[PROVIDER MOVE CONTINUITY BOOTSTRAP\]/g)).toHaveLength(1);
+
+      // Handoff with omitted helpers (without summary truncation) marks bootstrap truncated=true.
+      const manyHelpers = Array.from({ length: 10 }, (_, i) => ({
+        helperId: `helper-${i}`,
+        name: `long-helper-name-${i}-${'x'.repeat(30)}`,
+        project: 'Main App',
+        status: 'running',
+        branch: 'feat/x',
+        provider: 'codex-cli',
+        model: 'gpt-5.4',
+        dirty: 0,
+        ahead: 0,
+        behind: 0,
+      }));
+      const omittedHandoff = await buildProviderMoveBootstrap(
+        'agent-1',
+        provenance,
+        [],
+        { moveHandoff: { ...written.handoff, summary: 'brief', helpers: manyHelpers }, maxHandoffChars: 600 },
+      );
+      expect(omittedHandoff.text).toContain('omitted for size');
+      expect(omittedHandoff.truncated).toBe(true);
+
+      // Default maxTurns (12) and maxEventChars (800) apply when options are omitted.
+      state.events = Array.from({ length: 14 }, (_, i) =>
+        makeEvent(i + 1, 'user_message', { source: 'user', content: [{ type: 'text', text: `Msg ${i + 1}` }] }),
+      );
+      const defTurns = await buildProviderMoveBootstrap('agent-1', provenance);
+      expect(defTurns.itemCount).toBe(12);
+      expect(defTurns.truncated).toBe(true);
+      expect(defTurns.text).toContain('12 recent items, deterministic, bounded, redacted, truncated)');
+
+      // Exact maxTurns count is NOT truncated.
+      state.events = [
+        makeEvent(1, 'user_message', { source: 'user', content: [{ type: 'text', text: 'one' }] }),
+        makeEvent(2, 'user_message', { source: 'user', content: [{ type: 'text', text: 'two' }] }),
+      ];
+      const exactTurns = await buildProviderMoveBootstrap('agent-1', provenance, [], { maxTurns: 2 });
+      expect(exactTurns.itemCount).toBe(2);
+      expect(exactTurns.truncated).toBe(false);
+      expect(exactTurns.text).toContain('(2 recent items, deterministic, bounded, redacted)');
+
+      // Single event truncated by default maxEventChars (800) AND by explicit maxEventChars (100).
+      state.events = [makeEvent(1, 'user_message', { source: 'user', content: [{ type: 'text', text: 'k'.repeat(900) }] })];
+      const eventTrunc = await buildProviderMoveBootstrap('agent-1', provenance);
+      expect(eventTrunc.truncated).toBe(true);
+      expect(eventTrunc.text).toContain('…[truncated]');
+
+      state.events = [makeEvent(1, 'user_message', { source: 'user', content: [{ type: 'text', text: 'k'.repeat(250) }] })];
+      const explicitEventTrunc = await buildProviderMoveBootstrap('agent-1', provenance, [], { maxEventChars: 100 });
+      expect(explicitEventTrunc.truncated).toBe(true);
+      expect(explicitEventTrunc.text).toContain('…[truncated]');
+
+      // Default maxChars (8000) applies when options.maxChars is omitted.
+      state.events = Array.from({ length: 12 }, (_, i) =>
+        makeEvent(i + 1, 'user_message', { source: 'user', content: [{ type: 'text', text: `D${i}-${'x'.repeat(750)}` }] }),
+      );
+      const defaultMaxCharsRes = await buildProviderMoveBootstrap('agent-1', provenance);
+      expect(defaultMaxCharsRes.text.length).toBeLessThanOrEqual(DEFAULT_MAX_BOOTSTRAP_CHARS);
+      expect(defaultMaxCharsRes.truncated).toBe(true);
+
+      // Exact maxChars match on a 2-item excerpt must NOT shift or hard-truncate.
+      state.events = [
+        makeEvent(1, 'user_message', { source: 'user', content: [{ type: 'text', text: 'first-turn' }] }),
+        makeEvent(2, 'user_message', { source: 'user', content: [{ type: 'text', text: 'second-turn' }] }),
+      ];
+      const baselineTwo = await buildProviderMoveBootstrap('agent-1', provenance);
+      const exactBudgetRes = await buildProviderMoveBootstrap('agent-1', provenance, [], { maxChars: baselineTwo.text.length });
+      expect(exactBudgetRes.truncated).toBe(false);
+      expect(exactBudgetRes.itemCount).toBe(2);
+      expect(exactBudgetRes.text).toBe(baselineTwo.text);
+
+      // Multi-item excerpt exceeding maxChars drops oldest items (leaving >1 or 1), and single huge item hard-clamps to maxChars.
+      state.events = [
+        makeEvent(1, 'user_message', { source: 'user', content: [{ type: 'text', text: `OLD-${'a'.repeat(350)}` }] }),
+        makeEvent(2, 'user_message', { source: 'user', content: [{ type: 'text', text: `MID-${'b'.repeat(350)}` }] }),
+        makeEvent(3, 'user_message', { source: 'user', content: [{ type: 'text', text: `NEW-${'c'.repeat(350)}` }] }),
+      ];
+      const shifted = await buildProviderMoveBootstrap('agent-1', provenance, [], { maxChars: 1300 });
+      expect(shifted.text.length).toBeLessThanOrEqual(1300);
+      expect(shifted.truncated).toBe(true);
+      expect(shifted.itemCount).toBeLessThan(3);
+      expect(shifted.text).not.toContain('OLD-');
+      expect(shifted.text).toContain('NEW-');
+      expect(shifted.text).toContain(', truncated)');
+
+      state.events = [makeEvent(1, 'user_message', { source: 'user', content: [{ type: 'text', text: 'h'.repeat(600) }] })];
+      const hardClamped = await buildProviderMoveBootstrap('agent-1', provenance, [], { maxChars: 512 });
+      expect(hardClamped.text.length).toBe(512);
+      expect(hardClamped.itemCount).toBe(1);
+      expect(hardClamped.truncated).toBe(true);
+      expect(hardClamped.text.endsWith('…[truncated]')).toBe(true);
+
+      // Untruncated excerpt + truncated queue chunk propagates truncated=true and honors maxQueueChars.
+      state.events = [makeEvent(1, 'user_message', { source: 'user', content: [{ type: 'text', text: 'short' }] })];
+      const queueTrunc = await buildProviderMoveBootstrap(
+        'agent-1',
+        provenance,
+        [
+          { messageId: 'q1', source: 'user', queuedAt: 1, text: 'p'.repeat(220) },
+          { messageId: 'q2', source: 'user', queuedAt: 2, text: 'q'.repeat(220) },
+        ],
+        { maxQueueChars: 256 },
+      );
+      expect(queueTrunc.truncated).toBe(true);
+      expect(queueTrunc.deliveredQueuedIds).toEqual(['q1']);
+      expect(queueTrunc.remainingQueuedCount).toBe(1);
     });
   });
 });

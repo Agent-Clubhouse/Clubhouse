@@ -1,20 +1,19 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { AUTO_CANDIDATE_PROVIDERS, type QuotaView } from '../../shared/helper-routing';
-import { providerDescriptor } from '../../shared/providers/descriptors';
+import { type QuotaView } from '../../shared/helper-routing';
 import { autoCandidateProviders, probeAutoAvailability, autoCandidateRefusal, autoQuotaRefusal, collectAutoRoutingCandidate, type AutoCandidateEligibility, type AutoRoutingRefusal } from './auto-routing-candidates';
 import { planHelperStart, decideAutoPlan } from './helper-routing';
 import { resolveDurableAgentWakeProvider } from './durable-agent-auto-routing';
 import type { DurableAgentConfig } from '../../shared/types';
 
 describe('shared Auto candidate collection', () => {
-  it('preserves the routers’ default provider set and experimental lookup count', () => {
-    for (const registered of [false, true]) {
-      const oldLookup = vi.fn((_provider: string) => registered);
-      const lookup = vi.fn((_provider: string) => registered);
-      const expected = AUTO_CANDIDATE_PROVIDERS.filter((p) => !providerDescriptor(p)?.experimental || !!oldLookup(p));
-      expect(autoCandidateProviders(lookup)).toEqual(expected);
-      expect(lookup.mock.calls).toEqual(oldLookup.mock.calls);
-    }
+  it('always includes stable providers and gates experimental providers on registration', () => {
+    const unregistered = vi.fn(() => undefined);
+    expect(autoCandidateProviders(unregistered)).toEqual(['claude-code', 'codex-cli', 'copilot-cli']);
+    expect(unregistered.mock.calls).toEqual([['antigravity-cli']]);
+
+    const registered = vi.fn(() => ({ id: 'antigravity-cli' }));
+    expect(autoCandidateProviders(registered)).toEqual(['claude-code', 'codex-cli', 'copilot-cli', 'antigravity-cli']);
+    expect(registered.mock.calls).toEqual([['antigravity-cli']]);
   });
 
   it.each([true, false])('makes exactly one availability probe for available=%s', async (available) => {
@@ -81,6 +80,33 @@ describe('typed candidate eligibility and lazy quota attachment', () => {
     expect(candidate.refusalReason).toBe(state === 'exhausted' ? 'quota_exhausted' : state === 'near_limit' ? 'quota_near_limit' : null);
     expect(resolve).toHaveBeenCalledTimes(1);
     expect(readQuota).toHaveBeenCalledTimes(1);
+  });
+
+  it('passes available=false and preserves policySkip without overwriting when disabled or policy-skipped', async () => {
+    const availability = vi.fn(async () => true);
+    const inspect = vi.fn((available: boolean) => ({ seenAvailable: available }));
+    const resolve = vi.fn(async () => ({ model: 'mapped' }));
+    const readQuota = vi.fn(async () => ({ quota: unknownQuota(), value: null, refusalReason: null }));
+
+    const skipped = await collectAutoRoutingCandidate({
+      provider: 'copilot-cli', enabled: true, policySkip: 'auto_disabled',
+      availability, inspect, eligibility: () => ({}), resolve, readQuota,
+    });
+    expect(availability).not.toHaveBeenCalled();
+    expect(inspect).toHaveBeenCalledWith(false);
+    expect(skipped.available).toBe(false);
+    expect(skipped.policySkip).toBe('auto_disabled');
+    expect(skipped.refusalReason).toBe('auto_disabled');
+
+    const disabled = await collectAutoRoutingCandidate({
+      provider: 'claude-code', enabled: false,
+      availability, inspect, eligibility: () => ({}), resolve, readQuota,
+    });
+    expect(disabled.available).toBe(false);
+    expect('policySkip' in disabled).toBe(false);
+    expect(disabled.refusalReason).toBe('cli_disabled');
+    expect(resolve).not.toHaveBeenCalled();
+    expect(readQuota).not.toHaveBeenCalled();
   });
 
   it('refuses a stale/missing mapping without a quota probe', async () => {

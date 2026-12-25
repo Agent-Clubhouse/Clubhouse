@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  DEFAULT_HELPER_AUTO_RULE_PRIORITY, HELPER_AUTO_RULE_PRIORITY_MAX, HELPER_AUTO_RULE_PRIORITY_MIN, HELPER_AUTO_RULE_PROVIDERS, activeHelperAutoRule,
+  DEFAULT_HELPER_AUTO_RULE_PRIORITY, HELPER_AUTO_RULE_PRIORITY_MAX, HELPER_AUTO_RULE_PRIORITY_MIN, HELPER_AUTO_RULE_PROVIDERS, activeHelperAutoRule, activeHelperAutoRules,
   compareHelperAutoRulePrecedence, helperAutoRulePriority, helperAutoRuleStatus, isHelperAutoRule, isHelperAutoRuleChange, type HelperAutoRule,
 } from './helper-auto-rules';
 
@@ -14,8 +14,19 @@ describe('Auto rule contract', () => {
   });
   it('validates instants, provider, identity and display zone', () => {
     expect(isHelperAutoRule(rule)).toBe(true);
-    for (const change of [{ startMs: 2000 }, { endMs: Infinity }, { createdAtMs: NaN }, { provider: 'auto' }, { provider: 'gemini-cli' }, { id: '' }, { zone: 'invalid/zone' }]) {
-      expect(isHelperAutoRule({ ...rule, ...change })).toBe(false);
+    expect(isHelperAutoRule({ ...rule, id: 'a'.repeat(128) })).toBe(true);
+    expect(isHelperAutoRule({ ...rule, startMs: -8.64e15, endMs: 8.64e15, createdAtMs: 8.64e15 })).toBe(true);
+    const fnWithRuleProps = Object.assign((): void => undefined, rule);
+    for (const nonObject of [null, undefined, 'rule', 42, true, fnWithRuleProps]) {
+      expect(isHelperAutoRule(nonObject), String(nonObject)).toBe(false);
+    }
+    for (const change of [
+      { startMs: 2000 }, { startMs: -8.64e15 - 1 }, { endMs: 8.64e15 + 1 }, { createdAtMs: 8.64e15 + 1 },
+      { endMs: Infinity }, { createdAtMs: NaN }, { provider: 'auto' }, { provider: 'gemini-cli' },
+      { id: '' }, { id: 123 }, { id: 'bad id' }, { id: 'a'.repeat(129) },
+      { zone: 'invalid/zone' }, { zone: undefined }, { zone: 123 },
+    ]) {
+      expect(isHelperAutoRule({ ...rule, ...change }), JSON.stringify(change)).toBe(false);
     }
   });
   it('reports status using only UTC bounds', () => {
@@ -37,6 +48,23 @@ it('rejects model overrides, caller-supplied creation metadata and unknown mutat
   expect(isHelperAutoRuleChange({ ...change, startMs: 1000.5 })).toBe(false);
   expect(isHelperAutoRuleChange({ operation: 'delete', id: 'r1' })).toBe(true);
   expect(isHelperAutoRuleChange({ operation: 'delete', id: 'r1', provider: rule.provider })).toBe(false);
+
+  // Non-objects, arrays/functions (even with attached properties), unknown operations, and invalid update/delete IDs fail closed.
+  const arrayWithDeleteProps = Object.assign([], { operation: 'delete', id: 'r1' });
+  const fnWithDeleteProps = Object.assign((): void => undefined, { operation: 'delete', id: 'r1' });
+  for (const bad of [
+    null, undefined, 'delete', 42, [], arrayWithDeleteProps, fnWithDeleteProps, {},
+    { operation: 'bogus', id: 'r1' },
+    { operation: 'delete' },
+    { operation: 'delete', id: '' },
+    { operation: 'delete', id: 123 },
+    { operation: 'delete', id: 'bad id!' },
+    { operation: 'update', id: '', provider: rule.provider, startMs: rule.startMs, endMs: rule.endMs, zone: rule.zone },
+    { operation: 'update', id: 123, provider: rule.provider, startMs: rule.startMs, endMs: rule.endMs, zone: rule.zone },
+    { operation: 'update', id: 'bad/id', provider: rule.provider, startMs: rule.startMs, endMs: rule.endMs, zone: rule.zone },
+  ]) {
+    expect(isHelperAutoRuleChange(bad), String(bad)).toBe(false);
+  }
 });
 
 describe('rule priority', () => {
@@ -125,5 +153,11 @@ describe('precedence among active rules', () => {
     expect(compareHelperAutoRulePrecedence(b, a)).toBeLessThan(0);
     expect(compareHelperAutoRulePrecedence(a, b)).toBeGreaterThan(0);
     expect(compareHelperAutoRulePrecedence(a, { ...a })).toBe(0);
+
+    // ID tie-breaker must be strictly antisymmetric at equal priority, window length, and createdAtMs.
+    const sameA = active({ id: 'a' }), sameB = active({ id: 'b' });
+    expect(compareHelperAutoRulePrecedence(sameA, sameB)).toBeGreaterThan(0);
+    expect(compareHelperAutoRulePrecedence(sameB, sameA)).toBeLessThan(0);
+    expect(activeHelperAutoRules([sameA, b, sameB], now).map((r) => r.id)).toEqual(['b', 'b', 'a']);
   });
 });
