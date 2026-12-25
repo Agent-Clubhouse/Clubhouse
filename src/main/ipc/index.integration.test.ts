@@ -478,8 +478,8 @@ describe('registerAllHandlers — integration', () => {
   });
 
   it('starts the real bridge to ready through the intercepted listener, without binding a socket (#4526)', async () => {
-    expect(bridgeListen.attempts).toEqual([{ port: 0, host: '127.0.0.1' }]);
     await expect(bridgeServer.waitReady()).resolves.toBe(bridgeListen.fakePort);
+    expect(bridgeListen.attempts).toEqual([{ port: 0, host: '127.0.0.1' }]);
     // Ready was reached, yet the real server underneath never listened: no socket was bound.
     expect(bridgeListen.servers.length).toBeGreaterThan(0);
     expect(bridgeListen.servers.map((server) => server.listening)).toEqual(bridgeListen.servers.map(() => false));
