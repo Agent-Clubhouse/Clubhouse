@@ -7,6 +7,7 @@
 
 import { app } from 'electron';
 import type { ChatDriver, ChatDriverId } from '../../../shared/chat';
+import { ANTIGRAVITY_PROVIDER_ID } from '../../../shared/providers/antigravity';
 import { getLogDir } from '../../telemetry/local-control';
 import { appLog } from '../log-service';
 import { registerChatDriver } from './chat-drivers';
@@ -37,7 +38,7 @@ export function lazyChatDriver(
   let pending: Promise<ChatDriver> | null = null;
   const resolve = (): Promise<ChatDriver> => {
     if (!pending) {
-      pending = load().catch((err) => {
+      pending = Promise.resolve().then(load).catch((err) => {
         pending = null;
         throw err;
       });
@@ -54,6 +55,7 @@ export function lazyChatDriver(
 
 /** Call once at startup, next to registerBuiltinProviders(). Returns an unregister for tests. */
 export function registerBuiltinChatDrivers(options: BuiltinChatDriverOptions = {}): () => void {
+  const { antigravity, logDir, clientVersion } = options;
   const unregister = [
     // Claude: the Agent SDK driver.
     registerChatDriver(lazyChatDriver('claude_agent_sdk', 'claude-code', async () => {
@@ -77,11 +79,11 @@ export function registerBuiltinChatDrivers(options: BuiltinChatDriverOptions = {
       });
     })),
     // Antigravity: agy acp, only alongside its experimental provider (#3797).
-    ...(options.antigravity ? [registerChatDriver(lazyChatDriver('antigravity_acp', 'antigravity-cli', async () => {
+    ...(antigravity ? [registerChatDriver(lazyChatDriver('antigravity_acp', ANTIGRAVITY_PROVIDER_ID, async () => {
       const { createAntigravityAcpDriver } = await import(/* webpackChunkName: "chat-driver-antigravity" */ '../../chat/antigravity/driver');
       return createAntigravityAcpDriver({
-        logDir: options.logDir ?? getLogDir(),
-        clientVersion: options.clientVersion ?? app.getVersion(),
+        logDir: logDir ?? getLogDir(),
+        clientVersion: clientVersion ?? app.getVersion(),
         log: (level, message, meta) => appLog('core:chat:antigravity', level, message, meta && { meta }),
       });
     }))] : []),
