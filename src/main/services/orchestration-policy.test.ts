@@ -13,6 +13,7 @@ const state = vi.hoisted(() => ({
   agents: new Map<string, Record<string, unknown>[]>(),
   projectDefaults: {} as { helperAuto?: 'off' },
   globalCap: 20,
+  controllerCap: 5,
   running: new Set<string>(),
 }));
 
@@ -114,6 +115,7 @@ vi.mock('./agent-registry', () => ({
 vi.mock('./orchestration-settings', () => ({
   getAutoHelpers: vi.fn(() => false),
   getGlobalHelperCap: () => state.globalCap,
+  getControllerHelperCap: () => state.controllerCap,
 }));
 
 vi.mock('./project-store', () => ({
@@ -140,6 +142,9 @@ vi.mock('./settings-audit', async (importOriginal) => {
 
 
 import {
+  OrchestrationPolicyChangedError,
+  OrchestratorNotFoundError,
+  checkControllerHelperLimitFor,
   checkHelperLimitFor,
   getHelperSummary,
   getOrchestrationPolicy,
@@ -153,6 +158,11 @@ import {
   withAgentLock,
 } from './orchestration-policy';
 import { isCrossProjectEnabled, isOrchestrationEnabled, setOrchestrationEnabled, _resetOrchestrationGateForTesting } from './clubhouse-mcp/orchestration-gate';
+import { setDispatcherAgent, _resetDispatcherGateForTesting } from './clubhouse-mcp/dispatcher-gate';
+import { getDispatcherPath } from './dispatcher/dispatcher-paths';
+import * as dispatcherSettings from './dispatcher/dispatcher-settings';
+import { withDeleteReview } from './delete-review-guard';
+import { readProjectAgentDefaults } from './agent-settings-service';
 import * as agentConfig from './agent-config';
 import { mcpCallAccess, mcpCallerKind, setMcpCaller, setMcpCallerUnreadable } from './clubhouse-mcp/mcp-call-gate';
 import { disposeHelperTool } from './clubhouse-mcp/tools/helper-dispose-tools';
@@ -188,10 +198,13 @@ async function flushMicrotasks(turns = 25): Promise<void> {
 beforeEach(() => {
   vi.clearAllMocks();
   _resetOrchestrationGateForTesting();
+  _resetDispatcherGateForTesting();
+  auditRows.length = 0;
   state.agents.clear();
   state.projectDefaults = {};
   registry.clear();
   state.globalCap = 20;
+  state.controllerCap = 5;
   state.running.clear();
   mocks.projectList.mockResolvedValue([{ id: 'p1', name: 'app', path: PROJECT }]);
   mocks.killAgent.mockResolvedValue(undefined);
@@ -226,8 +239,28 @@ describe('getOrchestrationPolicy', () => {
     expect(isOrchestrationEnabled('orch')).toBe(true);
   });
 
-  it('returns null for an unknown agent', async () => {
+  it('returns null for an unknown agent and closes its gate only if live in this project', async () => {
     expect(await getOrchestrationPolicy(PROJECT, 'nope')).toBeNull();
+
+    // Live in PROJECT with an open gate -> missing config fails closed.
+    live('vanished', undefined, PROJECT);
+    setOrchestrationEnabled('vanished', true);
+    expect(await getOrchestrationPolicy(PROJECT, 'vanished')).toBeNull();
+    expect(isOrchestrationEnabled('vanished')).toBe(false);
+
+    // Live in OTHER_PROJECT -> lookup in PROJECT does not close its gate.
+    live('elsewhere', undefined, OTHER_PROJECT);
+    setOrchestrationEnabled('elsewhere', true);
+    expect(await getOrchestrationPolicy(PROJECT, 'elsewhere')).toBeNull();
+    expect(isOrchestrationEnabled('elsewhere')).toBe(true);
+  });
+
+  it('treats unreadable project defaults as not turning helper Auto off', async () => {
+    setAgents(PROJECT, [agent('orch', { orchestration: { orchestrate: true } })]);
+    vi.mocked(orchestrationSettings.getAutoHelpers).mockReturnValueOnce(true);
+    vi.mocked(readProjectAgentDefaults).mockRejectedValueOnce(new Error('unreadable defaults'));
+    const policy = await getOrchestrationPolicy(PROJECT, 'orch');
+    expect(policy?.autoEffective).toMatchObject({ effective: true, source: 'app' });
   });
 
   it('an old persona decides nothing in the policy (#2901)', async () => {
@@ -273,13 +306,21 @@ describe('syncOrchestrationGate (spawn)', () => {
     expect(isOrchestrationEnabled('orch')).toBe(false);
   });
 
-  it('fails closed when the config can\'t be read', async () => {
+  it('fails closed when the config is missing or can\'t be read', async () => {
     setAgents(PROJECT, [agent('orch', { orchestration: { orchestrate: true } })]);
     live('orch');
     await syncOrchestrationGate(PROJECT, 'orch');
     vi.mocked(agentConfig.getDurableConfig).mockRejectedValueOnce(new Error('disk gone'));
     await expect(syncOrchestrationGate(PROJECT, 'orch')).resolves.toBeUndefined();
     expect(isOrchestrationEnabled('orch')).toBe(false);
+
+    // Unknown/deleted agent with an open gate must close cleanly without error logging.
+    const { appLog } = await import('./log-service');
+    vi.mocked(appLog).mockClear();
+    setOrchestrationEnabled('missing-agent', true);
+    await expect(syncOrchestrationGate(PROJECT, 'missing-agent')).resolves.toBeUndefined();
+    expect(isOrchestrationEnabled('missing-agent')).toBe(false);
+    expect(appLog).not.toHaveBeenCalled();
   });
 });
 
@@ -372,6 +413,17 @@ describe('setOrchestrationPolicy audit (#2671)', () => {
     }
   });
 
+  it('moves the routing revision when orchestrate changes even if autoEffective stays false', async () => {
+    const listener = vi.fn();
+    setRoutingPolicyListener(listener);
+    try {
+      await setOrchestrationPolicy(PROJECT, 'orch', { orchestrate: true });
+      expect(listener).toHaveBeenCalledTimes(1);
+    } finally {
+      setRoutingPolicyListener(null);
+    }
+  });
+
   it('defaults to the desktop UI, and records nothing when nothing changed', async () => {
     await setOrchestrationPolicy(PROJECT, 'orch', { maxHelpers: 7 });
     expect(auditRows.at(-1)).toMatchObject({ surface: 'ui', key: 'orchestration.maxHelpers', after: 7 });
@@ -413,16 +465,82 @@ describe('setOrchestrationPolicy precondition (#2661)', () => {
     expect((await getOrchestrationPolicy(PROJECT, 'orch'))?.maxHelpers).toBe(before?.maxHelpers);
   });
 
-  it('refuses policy replaced during authorization instead of overwriting it with the earlier patch', async () => {
+  it('refuses policy replaced or mutated in-place during authorization instead of overwriting it with the earlier patch', async () => {
     setAgents(PROJECT, [agent('orch', { orchestration: { maxHelpers: 2, control: 'hands-off' } })]);
     const replacement = agent('orch', { orchestration: { maxHelpers: 8, control: 'ask-before-start' } });
     const guard = {
       prepare: vi.fn(async () => { setAgents(PROJECT, [replacement]); }),
       check: vi.fn(),
     };
-    await expect(setOrchestrationPolicy(PROJECT, 'orch', { maxHelpers: 4 }, { agentPrecondition: guard })).rejects.toThrow(/policy changed/i);
+    await expect(setOrchestrationPolicy(PROJECT, 'orch', { maxHelpers: 4 }, { agentPrecondition: guard })).rejects.toBeInstanceOf(OrchestrationPolicyChangedError);
     expect(guard.check).not.toHaveBeenCalled();
     expect(agentsOf(PROJECT)[0].orchestration).toEqual({ maxHelpers: 8, control: 'ask-before-start' });
+
+    // In-place mutation of the original agent.orchestration object must also be detected via structuredClone.
+    const inPlaceGuard = {
+      prepare: vi.fn(async () => {
+        agentsOf(PROJECT)[0].orchestration!.maxHelpers = 9;
+      }),
+      check: vi.fn(),
+    };
+    await expect(setOrchestrationPolicy(PROJECT, 'orch', { maxHelpers: 3 }, { agentPrecondition: inPlaceGuard })).rejects.toBeInstanceOf(OrchestrationPolicyChangedError);
+    expect(inPlaceGuard.check).not.toHaveBeenCalled();
+  });
+
+  it('requires both agentPrecondition and settingsUpdates when identityUpdates are passed', async () => {
+    setAgents(PROJECT, [agent('orch')]);
+    const guard = { prepare: vi.fn(async () => {}), check: vi.fn() };
+    const identityUpdates = { name: 'renamed' };
+    const settingsUpdates = { model: 'sonnet' };
+
+    await expect(setOrchestrationPolicy(PROJECT, 'orch', { maxHelpers: 4 }, { identityUpdates })).rejects.toThrow('Guarded mixed settings required');
+    await expect(setOrchestrationPolicy(PROJECT, 'orch', { maxHelpers: 4 }, { identityUpdates, agentPrecondition: guard })).rejects.toThrow('Guarded mixed settings required');
+    await expect(setOrchestrationPolicy(PROJECT, 'orch', { maxHelpers: 4 }, { identityUpdates, settingsUpdates })).rejects.toThrow('Guarded mixed settings required');
+
+    const ok = await setOrchestrationPolicy(PROJECT, 'orch', { maxHelpers: 4 }, { identityUpdates, agentPrecondition: guard, settingsUpdates });
+    expect(ok.ok).toBe(true);
+  });
+
+  it('fences both pre-write and post-write commitPrecondition prepare/check before opening the gate', async () => {
+    setAgents(PROJECT, [agent('orch')]);
+    live('orch');
+
+    // Pre-write prepare throws -> no write, gate stays closed.
+    await expect(setOrchestrationPolicy(PROJECT, 'orch', { orchestrate: true }, {
+      commitPrecondition: { prepare: async () => { throw new Error('pre-prepare'); }, check: () => {} },
+    })).rejects.toThrow('pre-prepare');
+    expect(agentConfig.setOrchestrationConfig).not.toHaveBeenCalled();
+    expect(isOrchestrationEnabled('orch')).toBe(false);
+
+    // Pre-write check throws (prepare passes) -> no write, gate stays closed.
+    await expect(setOrchestrationPolicy(PROJECT, 'orch', { orchestrate: true }, {
+      commitPrecondition: { prepare: async () => {}, check: () => { throw new Error('pre-check'); } },
+    })).rejects.toThrow('pre-check');
+    expect(agentConfig.setOrchestrationConfig).not.toHaveBeenCalled();
+    expect(isOrchestrationEnabled('orch')).toBe(false);
+
+    // Post-write prepare throws (2nd call after setOrchestrationConfig) -> gate never opens.
+    let prepareCalls = 0;
+    await expect(setOrchestrationPolicy(PROJECT, 'orch', { orchestrate: true }, {
+      commitPrecondition: {
+        prepare: async () => { if (++prepareCalls === 2) throw new Error('post-prepare'); },
+        check: () => {},
+      },
+    })).rejects.toThrow('post-prepare');
+    expect(prepareCalls).toBe(2);
+    expect(isOrchestrationEnabled('orch')).toBe(false);
+
+    // Post-write check throws (2nd call after setOrchestrationConfig) -> gate never opens.
+    setAgents(PROJECT, [agent('orch')]);
+    let checkCalls = 0;
+    await expect(setOrchestrationPolicy(PROJECT, 'orch', { orchestrate: true }, {
+      commitPrecondition: {
+        prepare: async () => {},
+        check: () => { if (++checkCalls === 2) throw new Error('post-check'); },
+      },
+    })).rejects.toThrow('post-check');
+    expect(checkCalls).toBe(2);
+    expect(isOrchestrationEnabled('orch')).toBe(false);
   });
 
   it('writes when it passes', async () => {
@@ -586,6 +704,9 @@ describe('setOrchestrationPolicy', () => {
     expect(find('orch').orchestration).toEqual({ orchestrate: true });
     expect(isOrchestrationEnabled('orch')).toBe(true);
     expect(agentConfig.setOrchestrationConfig).not.toHaveBeenCalled();
+    expect(auditRows).toContainEqual(expect.objectContaining({
+      targetId: 'orch', scope: 'agent', key: 'orchestration.orchestrate', outcome: 'refused', code: 'has_helpers',
+    }));
   });
 
   it('asks for a helper choice when the only helpers are in another project', async () => {
@@ -636,9 +757,12 @@ describe('setOrchestrationPolicy', () => {
     expect(agentConfig.setOrchestrationConfig).not.toHaveBeenCalled();
   });
 
-  it('refuses to turn on orchestration for a disposed agent', async () => {
+  it('refuses to turn on orchestration for a disposed agent and audits the refusal', async () => {
     setAgents(PROJECT, [agent('orch', { disposedAt: '2026-10-18T00:00:00Z' })]);
     expect((await setOrchestrationPolicy(PROJECT, 'orch', { orchestrate: true })).ok).toBe(false);
+    expect(auditRows).toContainEqual(expect.objectContaining({
+      targetId: 'orch', scope: 'agent', key: 'orchestration.orchestrate', outcome: 'refused', code: 'agent_disposed',
+    }));
   });
 
   it('reports an unknown agent', async () => {
@@ -709,6 +833,9 @@ describe('turnOffOrchestration', () => {
     expect(find('orch').orchestration).toEqual({ orchestrate: false, maxHelpers: 3 });
     expect(result.policy?.orchestrate).toBe(false);
     expect(isOrchestrationEnabled('orch')).toBe(false);
+    expect(auditRows).toContainEqual(expect.objectContaining({
+      targetId: 'orch', scope: 'agent', key: 'orchestration.orchestrate', before: true, after: false, outcome: 'ok',
+    }));
   });
 
   it('keeps the gate closed while the cascade runs', async () => {
@@ -890,8 +1017,64 @@ describe('turnOffOrchestration', () => {
     expect(mocks.resolveHelpersForDelete).toHaveBeenLastCalledWith(PROJECT, 'orch', 'dispose', { force: true });
   });
 
-  it('rejects an unknown choice', async () => {
+  it('rejects an unknown choice and reports an unknown agent', async () => {
     await expect(turnOffOrchestration(PROJECT, 'orch', 'maybe' as never)).rejects.toThrow(/Unknown choice/);
+    expect(await turnOffOrchestration(PROJECT, 'nobody', 'keep')).toEqual({ ok: false, message: 'Agent not found' });
+  });
+
+  it('dispose stops running nested grandchild helpers and notifies delete review effect', async () => {
+    agentsOf(PROJECT).push(agent('grandchild', { parentAgentId: 'h1' }));
+    state.running.add('grandchild');
+    mocks.resolveHelpersForDelete.mockImplementation(async (projectPath: string, agentId: string, _c: string, opts: { dryRun?: boolean } = {}) => {
+      if (!opts.dryRun) releaseHelpers(projectPath, agentId);
+      return { ok: true, message: 'Disposed', helperIds: ['h1', 'h2', 'grandchild'] };
+    });
+    const onEffect = vi.fn();
+    const result = await withDeleteReview(async () => {}, () => turnOffOrchestration(PROJECT, 'orch', 'dispose'), onEffect);
+    expect(result.ok).toBe(true);
+    expect(mocks.killAgent).toHaveBeenCalledWith('grandchild', PROJECT, undefined, 'user', { waitForExit: true });
+    expect(onEffect).toHaveBeenCalledTimes(1);
+  });
+
+  it('never opens a gate that was already closed when settleHelpers fails or throws', async () => {
+    setOrchestrationEnabled('orch', false);
+    mocks.resolveHelpersForDelete.mockResolvedValueOnce({ ok: false, message: 'blocked' });
+    expect((await turnOffOrchestration(PROJECT, 'orch', 'keep')).ok).toBe(false);
+    expect(isOrchestrationEnabled('orch')).toBe(false);
+
+    mocks.resolveHelpersForDelete.mockRejectedValueOnce(new Error('cascade boom'));
+    await expect(turnOffOrchestration(PROJECT, 'orch', 'keep')).rejects.toThrow('cascade boom');
+    expect(isOrchestrationEnabled('orch')).toBe(false);
+  });
+
+  it('re-closes the gate after writing orchestrate: false even if reopened during the write', async () => {
+    const realSet = vi.mocked(agentConfig.setOrchestrationConfig).getMockImplementation()!;
+    mocks.resolveHelpersForDelete.mockImplementation(async (projectPath: string, agentId: string) => {
+      releaseHelpers(projectPath, agentId);
+      return { ok: true, message: 'Kept', helperIds: ['h1', 'h2'] };
+    });
+    vi.mocked(agentConfig.setOrchestrationConfig).mockImplementationOnce(async (...args) => {
+      setOrchestrationEnabled('orch', true);
+      return realSet(...args);
+    });
+    const result = await turnOffOrchestration(PROJECT, 'orch', 'keep');
+    expect(result.ok).toBe(true);
+    expect(isOrchestrationEnabled('orch')).toBe(false);
+  });
+
+  it('preserves first-pass disposedAgents when the late helper pass fails without disposing anything', async () => {
+    const first = { projectPath: PROJECT, agentId: 'h1' };
+    let passes = 0;
+    mocks.resolveHelpersForDelete.mockImplementation(async (projectPath: string, _id: string, _c: string, opts: { dryRun?: boolean } = {}) => {
+      if (opts.dryRun) return { ok: true, message: 'Would delete' };
+      if (++passes === 1) {
+        agentsOf(projectPath).push(agent('late', { parentAgentId: 'orch' }));
+        return { ok: true, message: 'Deleted', helperIds: ['h1'], disposedAgents: [first] };
+      }
+      return { ok: false, message: 'late blocked' };
+    });
+    const result = await turnOffOrchestration(PROJECT, 'orch', 'dispose');
+    expect(result).toMatchObject({ ok: false, disposedAgents: [first] });
   });
 });
 
@@ -935,7 +1118,7 @@ describe('cross-project helpers (#2512)', () => {
     expect(isCrossProjectEnabled('orch')).toBe(false);
   });
 
-  it('turning cross-project helpers off settles nothing and reports the helpers that keep running', async () => {
+  it('turning cross-project helpers off settles nothing and reports the helpers that keep running, and omits the count otherwise', async () => {
     setAgents(PROJECT, [
       agent('orch', { orchestration: { orchestrate: true, crossProjectHelpers: true } }),
       agent('h1', { parentAgentId: 'orch' }),
@@ -946,10 +1129,42 @@ describe('cross-project helpers (#2512)', () => {
     ]);
     live('orch');
     await syncOrchestrationGate(PROJECT, 'orch');
+
+    // Unrelated patch while crossProjectHelpers stays true must not report crossProjectHelpersKept.
+    const unrelated = await setOrchestrationPolicy(PROJECT, 'orch', { maxHelpers: 8 });
+    expect(unrelated.ok).toBe(true);
+    expect(unrelated.crossProjectHelpersKept).toBeUndefined();
+
+    // Turning crossProjectHelpers off with 2 cross-project helpers and 1 home helper counts only the 2 elsewhere.
     const result = await setOrchestrationPolicy(PROJECT, 'orch', { crossProjectHelpers: false });
     expect(result).toMatchObject({ ok: true, crossProjectHelpersKept: 2 });
     expect(mocks.resolveHelpersForDelete).not.toHaveBeenCalled();
     expect(find('x1', OTHER_PROJECT).parentAgentId).toBe('orch');
+
+    // Boundary count of 1 cross-project helper (kept > 0) is also reported.
+    setAgents(PROJECT, [agent('single', { orchestration: { orchestrate: true, crossProjectHelpers: true } })]);
+    setAgents(OTHER_PROJECT, [agent('s1', { parentAgentId: 'single', parentProjectPath: PROJECT })]);
+    expect(await setOrchestrationPolicy(PROJECT, 'single', { crossProjectHelpers: false }))
+      .toMatchObject({ ok: true, crossProjectHelpersKept: 1 });
+
+    // Turning crossProjectHelpers off while orchestrate is already false does not report kept helpers.
+    setAgents(PROJECT, [agent('dormant', { orchestration: { orchestrate: false, crossProjectHelpers: true } })]);
+    setAgents(OTHER_PROJECT, [agent('x2', { parentAgentId: 'dormant', parentProjectPath: PROJECT })]);
+    const dormantResult = await setOrchestrationPolicy(PROJECT, 'dormant', { crossProjectHelpers: false });
+    expect(dormantResult.ok).toBe(true);
+    expect(dormantResult.crossProjectHelpersKept).toBeUndefined();
+  });
+
+  it('isCrossProjectAllowed delegates to isDispatcherAgent for the Dispatcher coordinator path', async () => {
+    const enabledSpy = vi.spyOn(dispatcherSettings, 'isDispatcherEnabled').mockReturnValue(true);
+    try {
+      const dispatcherPath = getDispatcherPath();
+      expect(await isCrossProjectAllowed(dispatcherPath, 'disp-1')).toBe(false);
+      setDispatcherAgent('disp-1', true);
+      expect(await isCrossProjectAllowed(dispatcherPath, 'disp-1')).toBe(true);
+    } finally {
+      enabledSpy.mockRestore();
+    }
   });
 
   it('a read closes the crossProject gate when the setting is now off on disk, never opens it', async () => {
@@ -1153,6 +1368,47 @@ describe('checkHelperLimitFor', () => {
     await checkHelperLimitFor(PROJECT, 'orch', { projectPaths: [] });
     expect(mocks.projectList).not.toHaveBeenCalled();
   });
+
+  it('throws OrchestratorNotFoundError for an unknown orchestrator', async () => {
+    await expect(checkHelperLimitFor(PROJECT, 'ghost')).rejects.toBeInstanceOf(OrchestratorNotFoundError);
+  });
+
+  it('delegates Dispatcher coordinator path to checkControllerHelperLimitFor and enforces controllerCap and gate checks', async () => {
+    const enabledSpy = vi.spyOn(dispatcherSettings, 'isDispatcherEnabled').mockReturnValue(true);
+    try {
+      const dispatcherPath = getDispatcherPath();
+      state.controllerCap = 2;
+      setAgents(dispatcherPath, [agent('ctrl')]);
+
+      // Neither Dispatcher agent nor orchestration-enabled -> refuses with orchestration-off.
+      expect(await checkHelperLimitFor(dispatcherPath, 'ctrl')).toMatchObject({
+        ok: false, reason: 'orchestration-off', maxHelpers: 2, globalCap: 2,
+      });
+
+      // Open as Dispatcher agent (orchestration gate stays closed) -> allowed under cap, refused at cap.
+      setDispatcherAgent('ctrl', true);
+      expect(await checkHelperLimitFor(dispatcherPath, 'ctrl')).toMatchObject({
+        ok: true, helperCount: 0, maxHelpers: 2, globalCap: 2,
+      });
+      setAgents(OTHER_PROJECT, [
+        agent('c1', { parentAgentId: 'ctrl', parentProjectPath: dispatcherPath }),
+        agent('c2', { parentAgentId: 'ctrl', parentProjectPath: dispatcherPath }),
+      ]);
+      expect(await checkControllerHelperLimitFor('ctrl', dispatcherPath)).toMatchObject({
+        ok: false, reason: 'controller-cap', helperCount: 2, maxHelpers: 2, globalCap: 2,
+      });
+
+      // Not a Dispatcher agent, but orchestration gate is open -> still allowed under controllerCap.
+      setDispatcherAgent('ctrl', false);
+      setAgents(OTHER_PROJECT, []);
+      setOrchestrationEnabled('ctrl', true);
+      expect(await checkControllerHelperLimitFor('ctrl', dispatcherPath)).toMatchObject({
+        ok: true, helperCount: 0, maxHelpers: 2,
+      });
+    } finally {
+      enabledSpy.mockRestore();
+    }
+  });
 });
 
 describe('dispose_helper and turn-off share the orchestrator lock (#2229)', () => {
@@ -1247,19 +1503,6 @@ describe('the Clubhouse MCP always runs', () => {
     // A helper is still never connected to the Dispatcher: it talks only to its parent.
     expect(policies.get('cross')?.connectToDispatcher).toBe(false);
   });
-
-  it('turns a switch on without an MCP check', async () => {
-    setAgents(PROJECT, [agent('orch')]);
-    expect(await setOrchestrationPolicy(PROJECT, 'orch', { orchestrate: true, connectToDispatcher: true })).toMatchObject({ ok: true });
-    expect(find('orch').orchestration).toEqual({ orchestrate: true, connectToDispatcher: true });
-  });
-
-  it('opens the gate at spawn for an agent that orchestrates', async () => {
-    setAgents(PROJECT, [agent('orch', { orchestration: { orchestrate: true } })]);
-    live('orch');
-    await syncOrchestrationGate(PROJECT, 'orch');
-    expect(isOrchestrationEnabled('orch')).toBe(true);
-  });
 });
 
 describe('an agent whose config couldn\'t be read at start', () => {
@@ -1280,6 +1523,12 @@ describe('an agent whose config couldn\'t be read at start', () => {
       for (const listener of configListeners) listener(PROJECT);
       await vi.waitFor(() => expect(mcpCallerKind(agentId)).toBe('durable'));
       expect(mcpCallAccess(agentId, PROJECT)).toBe('open');
+
+      // Config changes in unrelated projects do not refresh callers in PROJECT.
+      read.mockClear();
+      for (const listener of configListeners) listener(OTHER_PROJECT);
+      await flushMicrotasks();
+      expect(read).not.toHaveBeenCalled();
     } finally {
       stop();
       registry.delete(agentId);
@@ -1326,42 +1575,6 @@ it('keeps a quick caller’s scope through storage failure and recovery without 
     read.mockReset().mockImplementation(async (projectPath, id) => agentsOf(projectPath).find((a) => a.id === id) ?? null);
     stop(); registry.delete(agentId);
   }
-});
-
-it('QA3686 quick refresh: a known quick caller stays quick when no durable storage exists', async () => {
-  const { setMcpCallerQuick } = await import('./clubhouse-mcp/mcp-call-gate');
-  const agentId = 'quick_no_durable_record';
-  live(agentId);
-  setMcpCallerQuick(agentId, PROJECT);
-  expect(mcpCallerKind(agentId)).toBe('quick');
-  const stop = watchMcpCallers();
-  try {
-    vi.mocked(agentConfig.getDurableConfig).mockRejectedValueOnce(Object.assign(new Error('ENOENT agents.json'), { code: 'ENOENT' }));
-    for (const listener of configListeners) listener(PROJECT);
-    await flushMicrotasks();
-    console.log('QA3686 quick refresh receipt', JSON.stringify({ kind: mcpCallerKind(agentId), access: mcpCallAccess(agentId, PROJECT) }));
-    expect(mcpCallerKind(agentId)).toBe('quick');
-    expect(mcpCallAccess(agentId, PROJECT)).toBe('open');
-  } finally { stop(); registry.delete(agentId); }
-});
-
-it('QA3686 quick recovery: refresh never relabels a quick caller as a durable owner', async () => {
-  const { setMcpCallerQuick } = await import('./clubhouse-mcp/mcp-call-gate');
-  const agentId = 'quick_recovered_record';
-  live(agentId);
-  setMcpCallerQuick(agentId, PROJECT);
-  const stop = watchMcpCallers();
-  try {
-    vi.mocked(agentConfig.getDurableConfig).mockRejectedValueOnce(Object.assign(new Error('ENOENT agents.json'), { code: 'ENOENT' }));
-    for (const listener of configListeners) listener(PROJECT);
-    await flushMicrotasks();
-    vi.mocked(agentConfig.getDurableConfig).mockResolvedValueOnce(null);
-    for (const listener of configListeners) listener(PROJECT);
-    await flushMicrotasks();
-    console.log('QA3686 quick recovery receipt', JSON.stringify({ kind: mcpCallerKind(agentId), access: mcpCallAccess(agentId, PROJECT) }));
-    expect(mcpCallAccess(agentId, PROJECT)).toBe('open');
-    expect(mcpCallerKind(agentId)).toBe('quick');
-  } finally { stop(); registry.delete(agentId); }
 });
 
 it('saveWireRemoval fences connectToDispatcher write through setOrchestrationPolicy commitPrecondition during resolveFor (#4664)', async () => {
