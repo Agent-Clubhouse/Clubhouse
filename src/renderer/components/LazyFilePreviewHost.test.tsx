@@ -20,7 +20,7 @@ describe('LazyFilePreviewHost', () => {
 
   it('loads and renders FilePreviewHost once a preview target opens', async () => {
     render(<FilePreviewHost />);
-    act(() => { useFilePreviewStore.getState().open({ path: '/tmp/readme.md' }); });
+    act(() => { useFilePreviewStore.getState().open('/tmp/readme.md'); });
     expect(await screen.findByTestId('real-file-preview-host')).toBeInTheDocument();
   });
 });
