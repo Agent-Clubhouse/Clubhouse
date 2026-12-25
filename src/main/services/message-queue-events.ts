@@ -1,5 +1,5 @@
 /**
- * What happened to messages waiting in this computer's queues: chat-runtime.ts
+ * What happened to messages waiting in this computer's queues: chat-held-queue.ts
  * says it, and Actions listen. Dependency-free, and never carries message text.
  */
 
