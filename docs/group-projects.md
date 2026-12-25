@@ -270,7 +270,13 @@ just-posted message even if older history has timestamps ahead of the clock.
 ## File map
 
 - `src/shared/group-project-types.ts`: registry and bulletin types.
-- `src/main/services/group-project-host.ts`: the one writer; serialization, sequence numbers, membership, tombstones.
+- `src/main/services/group-project-host.ts`: the one writer; serialization, membership, scope, tombstones. Every caller
+  goes through it. The files below are parts of it that only it uses:
+  - `group-project-host-state.ts`: each group's sequence number, board identity and delivery holds.
+  - `group-project-remote-writes.ts`, `group-project-write-receipts.ts`: writes from other computers, and the answers kept so none is made twice.
+  - `group-project-sending.ts`, `group-project-outbox.ts`, `group-project-kept-tools.ts`: changes made here to groups held elsewhere.
+  - `group-project-copies.ts`: this computer's copies of groups held elsewhere.
+  - `group-project-write-rules.ts`: the rules about one write, as plain functions.
 - `src/main/services/group-change-signal.ts`: says a board or roster may have changed (#5470); `gathered-signal.ts` gathers bursts.
 - `src/main/services/group-project-membership.ts`: membership policy and its binding source (#3357).
 - `src/main/services/group-project-delivery.ts`: post notices, coalescing and the rate limit (#3362).

@@ -38,10 +38,16 @@ const ALLOWED = new Map([
     'this.host.deleteMessage(', 'this.host.deleteTopic(', 'this.host.setTopicProtected(',
     'getBulletinBoard(item.groupProjectId).flush()', 'groupProjectRegistry.flush()', "from './group-project-write-receipts'",
   ]],
+  // Stores what a host sends as this computer's copy, and drops a copy the host no longer shares.
+  ['services/group-project-copies.ts', [
+    'getBulletinBoard(id).applyReplica(', 'groupProjectRegistry.delete(id, current)', 'groupProjectRegistry.flush()',
+    'import { destroyBulletinBoard, getBulletinBoard }', 'destroyBulletinBoard(id, { current })',
+    ...['host-state', 'json-file', 'membership-file', 'outbox', 'paths', 'sending'].map((store) => `from './group-project-${store}'`),
+  ]],
   // Sends what waits in the outbox, and reads a copy's board and members to tell what became of it.
   ['services/group-project-sending.ts', [
     'getBulletinBoard(item.groupProjectId).getMessageById(',
-    ...['json-file', 'kept-tools', 'membership-file', 'outbox', 'paths'].map((store) => `from './group-project-${store}'`),
+    ...['copies', 'json-file', 'kept-tools', 'membership-file', 'outbox', 'paths'].map((store) => `from './group-project-${store}'`),
   ]],
 ]);
 
@@ -78,7 +84,7 @@ const RULES: Array<{ name: string; applies: (text: string) => boolean; pattern: 
   {
     name: 'store module import',
     applies: () => true,
-    pattern: /from\s+['"][./]*(?:services\/)?group-project-(membership-file|json-file|paths|host-state|write-receipts|remote-writes|outbox|kept-tools|sending)['"]/,
+    pattern: /from\s+['"][./]*(?:services\/)?group-project-(membership-file|json-file|paths|host-state|write-receipts|remote-writes|outbox|kept-tools|sending|copies)['"]/,
   },
   {
     name: 'file write under group-projects/',
