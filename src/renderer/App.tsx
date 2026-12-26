@@ -262,13 +262,15 @@ export function App() {
         <CollapsedSidebarNotices />
         <GitBanner />
       </div>
-      <ChromeBody />
+      <div className="flex flex-1 min-h-0 min-w-0">
+        <ChromeBody />
+        <FilePreviewHost />
+      </div>
       <CommandPalette />
       <RemoteProjectCloseHost />
       <QuickPrompt />
       <WhatsNewDialog />
       <FeedbackDialogHost />
-      <FilePreviewHost />
       <ToastContainer />
     </div>
   );

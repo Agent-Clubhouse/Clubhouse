@@ -204,22 +204,24 @@ export function PopoutWindow() {
       {/* Title bar: the agent's or canvas's name, and an agent's actions on the right */}
       <PopoutTitleBar title={title} actions={actions} />
       {/* Content */}
-      <div className="flex-1 min-h-0">
-        {!ready ? (
-          <div className="flex items-center justify-center h-full text-ctp-subtext0 text-xs" data-testid="popout-syncing">
-            Syncing agent state...
-          </div>
-        ) : params.type === 'agent' ? (
-          <PopoutAgentView agentId={params.agentId} projectId={params.projectId} />
-        ) : params.type === 'canvas' ? (
-          <PopoutCanvasView canvasId={params.canvasId} projectId={params.projectId} />
-        ) : (
-          <div className="flex items-center justify-center h-full text-ctp-subtext0 text-xs">
-            Unsupported pop-out type
-          </div>
-        )}
+      <div className="flex flex-1 min-h-0 min-w-0">
+        <div className="flex-1 min-h-0 min-w-0">
+          {!ready ? (
+            <div className="flex items-center justify-center h-full text-ctp-subtext0 text-xs" data-testid="popout-syncing">
+              Syncing agent state...
+            </div>
+          ) : params.type === 'agent' ? (
+            <PopoutAgentView agentId={params.agentId} projectId={params.projectId} />
+          ) : params.type === 'canvas' ? (
+            <PopoutCanvasView canvasId={params.canvasId} projectId={params.projectId} />
+          ) : (
+            <div className="flex items-center justify-center h-full text-ctp-subtext0 text-xs">
+              Unsupported pop-out type
+            </div>
+          )}
+        </div>
+        <FilePreviewHost popout />
       </div>
-      <FilePreviewHost />
       {/* The Dispatcher's menu offers Start new chat, which confirms first. */}
       {isAgent && isDispatcherProjectId(params.projectId) && <ClearChatHost />}
       <ToastContainer />

@@ -114,7 +114,7 @@ export function statChatFile(agentId: string, path: string): Promise<ChatFileInf
   return statPaths(agentId, [path]).get(path) ?? Promise.resolve({ path, exists: false });
 }
 
-function formatSize(bytes: number): string {
+export function formatSize(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(bytes < 10 * 1024 ? 1 : 0)} KB`;
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
@@ -259,6 +259,9 @@ function PreviewBodyContent({ preview, target, showOpenHint = true, allowLocalFi
   }, [preview]);
   if (preview.kind === 'zip') return <FileContentView host="chat-preview" view={{ kind: 'zip', preview }} />;
   if (preview.kind === 'text' && preview.text !== undefined) {
+    if (!preview.text && !preview.truncated && !target.line) {
+      return <div role="status" className="m-auto p-4 text-xs text-ctp-subtext0">This file is empty.</div>;
+    }
     const markdown = preview.mimeType ? preview.mimeType === 'text/markdown' : languageFromPath(target.path) === 'markdown';
     const html = allowHtmlPreview && preview.previewUnavailableReason !== 'html_preview_unavailable' && isHtmlFile(target.path);
     const rendered = markdown || html;
@@ -270,8 +273,8 @@ function PreviewBodyContent({ preview, target, showOpenHint = true, allowLocalFi
       : past ? `Line ${target.line} is past the end of this file, which has ${lines} lines.`
         : preview.truncated ? `Showing the first ${formatSize(preview.text.length)}.${showOpenHint ? ' Open it in Files to see the rest.' : ''}` : null;
     return (
-      <div className="flex flex-col min-h-0 flex-1">
-        {rendered && <div className="flex px-3 py-1 border-b border-surface-0">
+      <div className="flex flex-col min-h-0 min-w-0 flex-1">
+        {rendered && <div className="flex shrink-0 px-3 py-1 border-b border-surface-0">
           <div className="flex items-center gap-0.5 p-0.5 rounded-md bg-surface-0 flex-shrink-0" role="group" aria-label={html ? 'HTML view' : 'Markdown view'}>
             {(['preview', 'source'] as const).map((value) => <button
               key={value}
@@ -282,19 +285,19 @@ function PreviewBodyContent({ preview, target, showOpenHint = true, allowLocalFi
             >{value === 'preview' ? 'Preview' : 'Source'}</button>)}
           </div>
         </div>}
-        <div className="flex-1 min-h-[200px] overflow-hidden" data-testid="chat-file-preview-text">
+        <div className="flex-1 min-h-0 overflow-hidden" data-testid="chat-file-preview-text">
           <FileContentView host="chat-preview" view={html && mode === 'preview'
             ? { kind: 'html', partial: !!preview.truncated, content: preview.text, identity: identity ?? target.path, target: htmlTarget ?? { path: target.path, agentId: agentId ?? undefined } }
             : markdown && mode === 'preview'
               ? { kind: 'markdown', content: preview.text, allowLocalFiles, allowLocalImages: false }
               : { kind: 'slot', node: <ReadOnlyMonacoEditor value={preview.text} filePath={target.path} {...(target.line !== undefined && { reveal: { line: target.line, ...(target.col !== undefined && { column: target.col }) } })} /> }} />
         </div>
-        {note && <div className="px-3 py-1 text-[11.5px] text-ctp-overlay1 border-t border-surface-0" data-testid="chat-file-preview-note">{note}</div>}
+        {note && <div className="shrink-0 px-3 py-1 text-[11.5px] text-ctp-subtext0 border-t border-surface-0" data-testid="chat-file-preview-note">{note}</div>}
       </div>
     );
   }
   if (src && (preview.kind === 'image' || preview.kind === 'video' || preview.kind === 'audio')) {
-    return <FileContentView host="chat-preview" view={{ kind: preview.kind, src }} />;
+    return <FileContentView host="chat-preview" view={{ kind: preview.kind, src, alt: preview.name }} />;
   }
   if (preview.kind === 'pdf' && preview.data) return <FileContentView host="chat-preview" view={{ kind: 'pdf', data: preview.data }} />;
   if (preview.data && encodeFailedFor === preview) {
@@ -383,6 +386,7 @@ function FilePreviewPopover({ agentId, target, onClose }: { agentId: string; tar
       tabIndex={-1}
       aria-label={`Preview of ${name}`}
       data-testid="chat-file-preview"
+      data-file-preview=""
       {...{ [LAYER_PORTAL_ATTR]: '' }}
       style={{ left, top, width, height: POPOVER_H }}
       className="fixed z-dropdown flex flex-col rounded-lg border border-surface-1 bg-ctp-mantle shadow-lg overflow-hidden outline-none"

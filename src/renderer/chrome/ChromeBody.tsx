@@ -237,7 +237,7 @@ export function ChromeBody() {
 
 
   return (
-    <div className="flex-1 min-h-0 flex flex-row" data-testid="chrome-body">
+    <div className="flex-1 min-w-0 min-h-0 flex flex-row" data-testid="chrome-body">
       {/* Here, not in the sidebar, so they open with the sidebar hidden (From a template… on the New agent page). */}
       <ChromeAgentDialogs />
       {/* The window's voice call and its pill (#5158): above the routed views, so opening another one never ends it. */}
