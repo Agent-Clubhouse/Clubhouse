@@ -5,6 +5,7 @@ import * as routes from './annex-details-routes';
 
 const api = vi.hoisted(() => ({
   getPeer: vi.fn(), paired: vi.fn(), network: vi.fn(), sessions: new Set<string>(), controls: vi.fn(),
+  agentHostLoads: 0, makeAgentHost: vi.fn(),
   settings: vi.fn(), details: vi.fn(), changes: vi.fn(), selected: vi.fn(),
   library: vi.fn(), defaults: vi.fn(), preferences: vi.fn(), notifications: vi.fn(),
   machine: vi.fn(), published: vi.fn(), actions: vi.fn(), projects: vi.fn(), dispatcher: vi.fn(),
@@ -40,11 +41,12 @@ vi.mock('./annex-other-app-preferences-host', () => ({ createAnnexOtherAppPrefer
 vi.mock('./annex-managed-library-host', () => ({ createAnnexManagedLibraryRead: () => api.library }));
 vi.mock('./annex-agent-config-routes', () => ({ createAgentConfigRoutes: () => ({}) }));
 vi.mock('./annex-agent-lookup', () => ({ findProjectById: vi.fn() }));
-vi.mock('./annex-agent-parity', () => ({ createDefaultAnnexAgentParityHost: () => ({}) }));
+vi.mock('./annex-agent-parity', () => {
+  api.agentHostLoads++;
+  return { createDefaultAnnexAgentParityHost: api.makeAgentHost };
+});
 vi.mock('./annex-dispatcher-parity', () => ({ createDefaultAnnexDispatcherParityHost: () => api }));
 vi.mock('./annex-group-parity', () => ({ createDefaultAnnexGroupParityHost: () => api }));
-vi.mock('./annex-project-parity', () => ({ PROJECT_PARITY_WRITE_MAX_BYTES: 100 }));
-vi.mock('./annex-telemetry-parity', () => ({ TELEMETRY_PARITY_WRITE_MAX_BYTES: 100 }));
 vi.mock('./annex-agent-reads-parity', () => ({}));
 vi.mock('./annex-app-events', () => ({}));
 vi.mock('./annex-app-parity', () => ({}));
@@ -105,6 +107,31 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+it('loads only on an admitted read, shares a failed host attempt and retries once for concurrent callers', async () => {
+  const run = vi.fn(async () => answer);
+  const route = routes.agentParityReadRoute(run, 'agent_read_failed', routes.NO_QUERY);
+  expect(api.agentHostLoads).toBe(0);
+  const invalid = request('?extra=1');
+  await route(invalid.ctx, ['/']);
+  invalid.reply(400, { error: 'invalid_query' });
+  expect(api.agentHostLoads).toBe(0);
+
+  api.makeAgentHost.mockImplementationOnce(() => { throw new Error('/private/path'); }).mockReturnValue({});
+  const pair = async () => {
+    const calls = [request(), request()];
+    await Promise.all(calls.map(r => route(r.ctx, ['/'])));
+    return calls;
+  };
+  for (const r of await pair()) r.reply(500, { error: 'agent_read_failed' });
+  expect(run).not.toHaveBeenCalled();
+  expect(api.makeAgentHost).toHaveBeenCalledTimes(1);
+  for (const r of await pair()) r.reply(200, answer.body);
+  for (const r of await pair()) r.reply(200, answer.body);
+  expect(api.agentHostLoads).toBe(1);
+  expect(api.makeAgentHost).toHaveBeenCalledTimes(2);
+  expect(run).toHaveBeenCalledTimes(4);
+});
+
 describe('desktop network membership', () => {
   it.each(['missing', 'session', 'disabled', 'unpaired', 'mobile', 'controller', 'desktop'])('classifies %s', kind => {
     if (kind === 'session') api.sessions.add('peer');
@@ -150,6 +177,17 @@ describe('agent settings, expanded details and changes', () => {
     const kind = reason === 'settings' || reason === 'changes' ? reason : 'details';
     (await read(kind, '', 'a', r)).reply(403, { error: 'desktop_controller_required' });
     for (const call of [api.settings, api.changes, api.details]) expect(call).not.toHaveBeenCalled();
+  });
+
+  it('does not begin a private read if the desktop is retired during import', async () => {
+    const agent = request(), dispatcher = request();
+    const pending = [routes.handleAgentSettingsDetailsRoute(agent.ctx, ['', 'a', 'details']), routes.handleSelectedDispatcherDetailsRoute(dispatcher.ctx)];
+    api.getPeer.mockReturnValue(undefined);
+    await Promise.all(pending);
+    agent.reply(403, { error: 'settings_read_refused' });
+    dispatcher.reply(403, { error: 'details_read_refused' });
+    expect(api.details).not.toHaveBeenCalled();
+    expect(api.selected).not.toHaveBeenCalled();
   });
 
   it('allows a direct phone only for expanded details and rechecks its surface', async () => {

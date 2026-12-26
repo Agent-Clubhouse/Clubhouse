@@ -7,38 +7,28 @@ import { DISPATCHER_PARITY_LIMITS, isSafeRemoteDispatcherId } from '../../shared
 import { GROUP_PARITY_MEMBERSHIP_BODY_MAX_BYTES } from '../../shared/remote-group-parity';
 import { isSelectedDispatcherActionsQuery, isSelectedDispatcherConnectionsQuery } from '../../shared/selected-dispatcher-details';
 import { broadcastToAllWindows } from '../util/ipc-broadcast';
+import { lazyService } from '../util/lazy-service';
 import { createAnnexAgentAppDefaultsRead } from './annex-agent-app-defaults-host';
 import * as agentCalls from './annex-agent-calls';
 import { createAgentConfigRoutes } from './annex-agent-config-routes';
 import { findProjectById } from './annex-agent-lookup';
-import { createDefaultAnnexAgentParityHost } from './annex-agent-parity';
-import { createDefaultAnnexAgentReadsParityHost } from './annex-agent-reads-parity';
 import { broadcastThemeChanged } from './annex-app-events';
-import { createDefaultAnnexAppParityHost } from './annex-app-parity';
 import { isRefusal } from './annex-authorizer';
-import { createDefaultAnnexConnectionsParityHost } from './annex-connections-parity';
-import { createDefaultAnnexDispatcherParityHost } from './annex-dispatcher-parity';
 import { sendJson } from './annex-http';
 import { createAnnexManagedLibraryRead } from './annex-managed-library-host';
 import { createAnnexNotificationSettingsRead } from './annex-notification-settings-host';
 import { createAnnexOtherAppPreferencesRead } from './annex-other-app-preferences-host';
+import { PROJECT_PARITY_WRITE_MAX_BYTES, TELEMETRY_PARITY_WRITE_MAX_BYTES } from './annex-parity-limits';
 import type { StrictQuery } from './annex-parity-routes';
 import { callerOf } from './annex-peer-auth';
 import * as annexPeers from './annex-peers';
 import { combinePrivateReadAssertions, sendPrivateJson } from './annex-private-read';
-import { createDefaultAnnexProjectParityHost, PROJECT_PARITY_WRITE_MAX_BYTES } from './annex-project-parity';
 import { type AnnexRouteContext, privateRequestRefused } from './annex-route';
 import { agentCallPeer, parityRoutes } from './annex-route-sets';
 import * as annexSettings from './annex-settings';
-import { createDefaultAnnexSettingsParityHost } from './annex-settings-parity';
 import { broadcastAgentChange, broadcastSnapshotRefresh } from './annex-snapshot';
 import { controllerSurface, findPairedPeer, mobileSessionPeers } from './annex-sockets';
-import { createDefaultAnnexTelemetryParityHost, TELEMETRY_PARITY_WRITE_MAX_BYTES } from './annex-telemetry-parity';
 import { activeDispatcher, DISPATCHER_PROJECT_ID } from './mobile-dispatcher';
-import { readRemoteAgentChanges } from './remote-agent-changes';
-import { readRemoteAgentDetails } from './remote-agent-details';
-import { readRemoteAgentSettings } from './remote-agent-settings';
-import { readSelectedDispatcherDetails } from './selected-dispatcher-details';
 
 export const agentConfigRoutes = createAgentConfigRoutes(parityRoutes, {
   findProject: findProjectById,
@@ -49,20 +39,20 @@ export const agentConfigRoutes = createAgentConfigRoutes(parityRoutes, {
   },
 });
 
-/** Makes a host when it is first asked for. */
-function onFirstUse<T>(make: () => T): () => T {
-  let made: T | undefined;
-  return () => (made ??= make());
-}
-
 /** A read that takes no query. */
 export const NO_QUERY: StrictQuery = { required: [] };
 
-const annexAgentParity = createDefaultAnnexAgentParityHost(() => broadcastSnapshotRefresh());
-export const agentParityReadRoute = parityRoutes.hostReads(() => annexAgentParity, { name: 'agent parity read' });
-export const agentParityWriteRoute = parityRoutes.hostWrites(() => annexAgentParity, { name: 'agent parity write', maxBytes: 256 * 1024 });
+const getAnnexAgentParity = lazyService(async () => {
+  const { createDefaultAnnexAgentParityHost } = await import(/* webpackChunkName: "annex-agent-parity" */ './annex-agent-parity');
+  return createDefaultAnnexAgentParityHost(() => broadcastSnapshotRefresh());
+});
+export const agentParityReadRoute = parityRoutes.hostReads(getAnnexAgentParity, { name: 'agent parity read' });
+export const agentParityWriteRoute = parityRoutes.hostWrites(getAnnexAgentParity, { name: 'agent parity write', maxBytes: 256 * 1024 });
 
-const getAnnexProjectParity = onFirstUse(() => createDefaultAnnexProjectParityHost(() => broadcastSnapshotRefresh()));
+const getAnnexProjectParity = lazyService(async () => {
+  const { createDefaultAnnexProjectParityHost } = await import(/* webpackChunkName: "annex-project-parity" */ './annex-project-parity');
+  return createDefaultAnnexProjectParityHost(() => broadcastSnapshotRefresh());
+});
 export const projectParityReadRoute = parityRoutes.hostReads(getAnnexProjectParity, { name: 'project parity read', asCaller: true });
 export const projectParityWriteRoute = parityRoutes.hostWrites(getAnnexProjectParity, { name: 'project parity write', maxBytes: PROJECT_PARITY_WRITE_MAX_BYTES, afterCommit: 'authorization_revoked_after_commit' });
 
@@ -71,22 +61,35 @@ export const projectParityWriteRoute = parityRoutes.hostWrites(getAnnexProjectPa
  * `controlsThisMachine`, `withSettingsSurface`, strict empty query, live
  * authorization checks, home/env/token redaction and UTF-8 response caps.
  */
-export const agentReadsParityRoute = parityRoutes.hostReads(onFirstUse(() => createDefaultAnnexAgentReadsParityHost()), { name: 'agent reads parity', asCaller: true, noQuery: true });
+const getAnnexAgentReadsParity = lazyService(async () => {
+  const { createDefaultAnnexAgentReadsParityHost } = await import(/* webpackChunkName: "annex-agent-reads-parity" */ './annex-agent-reads-parity');
+  return createDefaultAnnexAgentReadsParityHost();
+});
+export const agentReadsParityRoute = parityRoutes.hostReads(getAnnexAgentReadsParity, { name: 'agent reads parity', asCaller: true, noQuery: true });
 
 const APP_PARITY_READ = { name: 'app parity read' };
 const APP_PARITY_WRITE = { name: 'app parity write', maxBytes: 128 * 1024, afterCommit: 'authorization_revoked_after_commit' };
-const getAnnexAppParity = onFirstUse(() => createDefaultAnnexAppParityHost({
-  broadcastSnapshotRefresh: () => broadcastSnapshotRefresh(),
-  broadcastThemeChanged: () => broadcastThemeChanged(),
-}));
+const getAnnexAppParity = lazyService(async () => {
+  const { createDefaultAnnexAppParityHost } = await import(/* webpackChunkName: "annex-app-parity" */ './annex-app-parity');
+  return createDefaultAnnexAppParityHost({
+    broadcastSnapshotRefresh: () => broadcastSnapshotRefresh(),
+    broadcastThemeChanged: () => broadcastThemeChanged(),
+  });
+});
 export const appParityReadRoute = parityRoutes.hostReads(getAnnexAppParity, APP_PARITY_READ);
 export const appParityWriteRoute = parityRoutes.hostWrites(getAnnexAppParity, APP_PARITY_WRITE);
-const getAnnexSettingsParity = onFirstUse(() => createDefaultAnnexSettingsParityHost());
+const getAnnexSettingsParity = lazyService(async () => {
+  const { createDefaultAnnexSettingsParityHost } = await import(/* webpackChunkName: "annex-settings-parity" */ './annex-settings-parity');
+  return createDefaultAnnexSettingsParityHost();
+});
 export const annexSettingsReadRoute = parityRoutes.hostReads(getAnnexSettingsParity, APP_PARITY_READ);
 export const annexSettingsWriteRoute = parityRoutes.hostWrites(getAnnexSettingsParity, APP_PARITY_WRITE);
 
 const CONNECTIONS_BODY = { maxBytes: CONNECTIONS_PARITY_LIMITS.maxBodyBytes, tooLarge: 'body_too_large', body: 'required' } as const;
-const getAnnexConnectionsParity = onFirstUse(() => createDefaultAnnexConnectionsParityHost());
+const getAnnexConnectionsParity = lazyService(async () => {
+  const { createDefaultAnnexConnectionsParityHost } = await import(/* webpackChunkName: "annex-connections-parity" */ './annex-connections-parity');
+  return createDefaultAnnexConnectionsParityHost();
+});
 export const connectionsParityReadRoute = parityRoutes.hostReads(getAnnexConnectionsParity, { name: 'connections parity read' });
 export const connectionsParityPreviewRoute = parityRoutes.hostWrites(getAnnexConnectionsParity, { ...CONNECTIONS_BODY, name: 'connections parity preview', asCaller: false });
 export const connectionsParityWriteRoute = parityRoutes.hostWrites(getAnnexConnectionsParity, { ...CONNECTIONS_BODY, name: 'connections parity write' });
@@ -100,7 +103,10 @@ function decodeSafeDispatcherId(raw: string): string | null {
   }
 }
 
-const getAnnexDispatcherParity = onFirstUse(() => createDefaultAnnexDispatcherParityHost());
+const getAnnexDispatcherParity = lazyService(async () => {
+  const { createDefaultAnnexDispatcherParityHost } = await import(/* webpackChunkName: "annex-dispatcher-parity" */ './annex-dispatcher-parity');
+  return createDefaultAnnexDispatcherParityHost();
+});
 export const dispatcherParityReadRoute = parityRoutes.hostReads(getAnnexDispatcherParity, { name: 'dispatcher parity read' });
 export const dispatcherParityWriteRoute = parityRoutes.hostWrites(getAnnexDispatcherParity, { name: 'dispatcher parity write', maxBytes: DISPATCHER_PARITY_LIMITS.maxSmallBodyBytes, tooLarge: 'body_too_large' });
 
@@ -117,25 +123,23 @@ export const handleDispatcherAgentCardSaveRoute = dispatcherParityWriteRoute(asy
   return host.saveAgentCardForRemote(agentId, body, authorized);
 }, 'dispatcher_agent_card_save_failed', DISPATCHER_PARITY_LIMITS.maxCardBodyBytes);
 
-const getAnnexTelemetryParity = onFirstUse(() => createDefaultAnnexTelemetryParityHost(() => broadcastSnapshotRefresh()));
+const getAnnexTelemetryParity = lazyService(async () => {
+  const { createDefaultAnnexTelemetryParityHost } = await import(/* webpackChunkName: "annex-telemetry-parity" */ './annex-telemetry-parity');
+  return createDefaultAnnexTelemetryParityHost(() => broadcastSnapshotRefresh());
+});
 export const telemetryParityReadRoute = parityRoutes.hostReads(getAnnexTelemetryParity, { name: 'telemetry parity read', asCaller: true });
 export const telemetryParityWriteRoute = parityRoutes.hostWrites(getAnnexTelemetryParity, { name: 'telemetry parity write', maxBytes: TELEMETRY_PARITY_WRITE_MAX_BYTES, afterCommit: 'authorization_revoked_after_commit' });
 
-let annexGroupParityHost: ReturnType<typeof import('./annex-group-parity').createDefaultAnnexGroupParityHost> | null = null;
-async function getAnnexGroupParity() {
-  if (!annexGroupParityHost) {
-    const mod = await import('./annex-group-parity');
-    annexGroupParityHost = mod.createDefaultAnnexGroupParityHost();
-  }
-  return annexGroupParityHost;
-}
-
+const getAnnexGroupParity = lazyService(async () => {
+  const { createDefaultAnnexGroupParityHost } = await import(/* webpackChunkName: "annex-group-parity" */ './annex-group-parity');
+  return createDefaultAnnexGroupParityHost();
+});
 export const groupParityReadRoute = parityRoutes.hostReads(getAnnexGroupParity, { name: 'group parity read' });
 export const groupParityPreviewRoute = parityRoutes.hostWrites(getAnnexGroupParity, { name: 'group parity preview', asCaller: false, maxBytes: GROUP_PARITY_MEMBERSHIP_BODY_MAX_BYTES, body: 'undefined-when-empty' });
 export const groupParityWriteRoute = parityRoutes.hostWrites(getAnnexGroupParity, { name: 'group parity write', maxBytes: 128 * 1024, body: 'undefined-when-empty', afterCommit: 'group_write_outcome_unknown' });
 
 export const handleGroupProjectOwnGrantRoute = groupParityWriteRoute(
-  async (host, body, authorized, match) => (await host).setOwnGrant(match[1], body, { label: 'user' }, authorized),
+  (host, body, authorized, match) => host.setOwnGrant(match[1], body, { label: 'user' }, authorized),
   'group_own_grant_failed',
 );
 
@@ -268,6 +272,8 @@ export async function handleAgentSettingsDetailsRoute(ctx: AnnexRouteContext, ma
     || [...params.keys()].some((key) => params.getAll(key).length !== 1) || params.has('offset') && !/^(0|[1-9]\d{0,4})$/.test(params.get('offset')!) || !isRemoteChangesQuery(changesQuery))) {
     sendJson(ctx.res, 400, { error: 'invalid_changes_query' }); return;
   }
+  const { readRemoteAgentChanges, readRemoteAgentDetails, readRemoteAgentSettings } = await import(/* webpackChunkName: "annex-details-readers" */ './annex-details-readers');
+  if (!authorized()) { sendJson(ctx.res, 403, { error: 'settings_read_refused' }); return; }
   const result = match[2] === 'changes' && isRemoteChangesQuery(changesQuery) ? await readRemoteAgentChanges(agentId, changesQuery, authorized) : match[2] === 'details'
     ? await readRemoteAgentDetails(agentId, authorized, detailsQuery && isRemoteDetailsQuery(detailsQuery) ? detailsQuery : undefined)
     : await readRemoteAgentSettings(agentId, authorized);
@@ -293,6 +299,8 @@ export async function handleSelectedDispatcherDetailsRoute(ctx: AnnexRouteContex
     && !['offset', 'projectOffset'].some((key) => params.has(key) && !/^(0|[1-9]\d{0,3})$/.test(params.get(key)!))
     && (actions ? isSelectedDispatcherActionsQuery(query) : isSelectedDispatcherConnectionsQuery(query));
   if (!valid) { sendJson(ctx.res, 400, { error: 'invalid_dispatcher_details_query' }); return; }
+  const { readSelectedDispatcherDetails } = await import(/* webpackChunkName: "annex-details-readers" */ './annex-details-readers');
+  if (!authorized()) { sendJson(ctx.res, 403, { error: 'details_read_refused' }); return; }
   const result = await readSelectedDispatcherDetails(authorized, query && (isSelectedDispatcherActionsQuery(query) || isSelectedDispatcherConnectionsQuery(query)) ? query : undefined);
   if (!authorized()) { sendJson(ctx.res, 403, { error: 'details_read_refused' }); return; }
   if (result.status === 200) {

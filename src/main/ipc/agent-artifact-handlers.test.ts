@@ -1,45 +1,105 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-const f = vi.hoisted(() => ({ handles: new Map<string, (...args: unknown[]) => unknown>(), calls: { list: vi.fn(), open: vi.fn(), clear: vi.fn(), frame: vi.fn(), input: vi.fn(), consume: vi.fn() }, trusted: false }));
-vi.mock('electron', () => ({ ipcMain: { handle: (name: string, handler: (...args: unknown[]) => unknown) => f.handles.set(name, handler) } }));
-vi.mock('../services/agent-artifact/manager', () => ({ agentArtifactManager: () => ({ ...f.calls, confirmations: { consume: f.calls.consume } }) }));
-// The host-sender wrapper has its own native identity suite. Keep this test focused on closed
-// arguments and on refusing the guest/peer before calling the product manager.
-vi.mock('./host-sender', () => ({ withHostSender: (handler: (...args: unknown[]) => unknown) => (...args: unknown[]) => { if (!f.trusted) throw new Error('host-required'); return handler(...args); } }));
-import { registerAgentArtifactHandlers } from './agent-artifact-handlers';
-beforeEach(() => {
-  f.handles.clear(); f.trusted = true;
-  f.calls.frame.mockResolvedValue({ image: '', width: 640, height: 480, dirty: false }); f.calls.input.mockResolvedValue(undefined);
-  f.calls.list.mockReturnValue([]); f.calls.open.mockResolvedValue({ view: 'v', documentGeneration: 'd' }); f.calls.clear.mockResolvedValue(undefined); f.calls.consume.mockResolvedValue(undefined);
+import { AGENT_ARTIFACT_IPC as channels } from '../../shared/ipc-channels';
+import { HOST_SENDER_REFUSED_ERROR } from '../../shared/durable-config-result';
+import { createMockHostEvent, TEST_HOST_ENTRY_URL } from './__test-utils__/mock-host-event';
+
+const handles = new Map<string, (...args: unknown[]) => unknown>();
+vi.mock('electron', () => ({
+  ipcMain: { handle: (name: string, handler: (...args: unknown[]) => unknown) => handles.set(name, handler) },
+  BrowserWindow: { fromWebContents: () => ({ isDestroyed: () => false }) },
+}));
+vi.mock('../services/log-service', () => ({ appLog: vi.fn() }));
+const calls = {
+  list: vi.fn(() => []), open: vi.fn(async () => ({ view: 'v', documentGeneration: 'd' })),
+  clear: vi.fn(), frame: vi.fn(), input: vi.fn(), confirmations: { consume: vi.fn() },
+  close: vi.fn(), consent: vi.fn(), observe: vi.fn(), preview: vi.fn(), pins: vi.fn(), storage: vi.fn(), deleteSnapshots: vi.fn(),
+};
+const load = vi.fn(() => ({ agentArtifactManager: () => calls }));
+
+beforeEach(async () => {
+  handles.clear();
+  vi.resetModules();
+  vi.doMock('../services/agent-artifact/manager', load);
+  const { registerAgentArtifactHandlers } = await import('./agent-artifact-handlers');
+  const { setHostEntryUrl } = await import('./host-sender');
+  setHostEntryUrl(TEST_HOST_ENTRY_URL);
   registerAgentArtifactHandlers();
 });
+
 describe('artifact human IPC', () => {
-  it('does not register guest data or document channels as human operations', () => {
-    expect(f.handles.has('agent-artifact:data')).toBe(false); expect(f.handles.has('agent-artifact:document')).toBe(false);
+  it('registers every host channel cold, never the guest bridge, and rejects invalid requests before loading', () => {
+    const { DATA: _data, DOCUMENT: _document, DELTA: _delta, ...host } = channels;
+    expect([...handles.keys()].sort()).toEqual(Object.values(host).sort());
+    const event = createMockHostEvent();
+    expect(() => handles.get(channels.OPEN)!(event, '../'.repeat(100), 1)).toThrow();
+    expect(() => handles.get(channels.OPEN)!(event, 'artifact', 0)).toThrow();
+    expect(() => handles.get(channels.CONSENT)!(event, 'view', 'true')).toThrow();
+    expect(() => handles.get(channels.FRAME)!(event, 'view', 8192, 480)).toThrow();
+    expect(() => handles.get(channels.INPUT)!(event, 'view', { type: 'execute', code: 'arbitrary' })).toThrow();
+    const guest = createMockHostEvent({ type: 'webview' });
+    expect(() => handles.get(channels.CLEAR)!(guest, 'artifact')).toThrow(HOST_SENDER_REFUSED_ERROR);
+    expect(() => handles.get(channels.CONFIRM)!(guest, 'token')).toThrow(HOST_SENDER_REFUSED_ERROR);
+    expect(load).not.toHaveBeenCalled();
+    expect(calls.clear).not.toHaveBeenCalled();
+    expect(calls.confirmations.consume).not.toHaveBeenCalled();
   });
-  it('validates closed primitive arguments before calling host operations', async () => {
-    const sender = { id: 7 }, event = { sender };
-    await f.handles.get('agent-artifact:open')!(event, 'artifact', 1);
-    expect(f.calls.open).toHaveBeenCalledWith(sender, 'artifact', 1);
-    expect(() => f.handles.get('agent-artifact:open')!(event, '../'.repeat(100), 1)).toThrow();
-    expect(() => f.handles.get('agent-artifact:open')!(event, 'artifact', 0)).toThrow();
-    expect(() => f.handles.get('agent-artifact:consent')!(event, 'view', 'true')).toThrow();
+
+  it('rejects both callers on a missing chunk and never replays the failed operation on retry', async () => {
+    const event = createMockHostEvent();
+    load.mockImplementationOnce(() => { throw new Error('missing chunk'); });
+    const results = await Promise.allSettled([handles.get(channels.CLEAR)!(event, 'artifact'), handles.get(channels.LIST)!(event)]);
+    expect(results.map(result => result.status)).toEqual(['rejected', 'rejected']);
+    expect(load).toHaveBeenCalledOnce();
+    // Vitest caches a failed module factory. Model the chunk becoming available again.
+    vi.doMock('../services/agent-artifact/manager', load);
+    expect(await handles.get(channels.LIST)!(event)).toEqual([]);
+    expect(load).toHaveBeenCalledTimes(2);
+    expect(calls.clear).not.toHaveBeenCalled();
+    expect(calls.list).toHaveBeenCalledOnce();
   });
-  it('keeps raster and input methods closed, bounded and owned by the trusted sender', async () => {
-    const sender = { id: 7 }, event = { sender };
-    await f.handles.get('agent-artifact:frame')!(event, 'view', 640, 480);
-    expect(f.calls.frame).toHaveBeenCalledWith(sender, 'view', 640, 480);
-    expect(() => f.handles.get('agent-artifact:frame')!(event, 'view', 8192, 480)).toThrow();
-    expect(() => f.handles.get('agent-artifact:input')!(event, 'view', { type: 'execute', code: 'arbitrary' })).toThrow();
-    await f.handles.get('agent-artifact:input')!(event, 'view', { type: 'click', x: 1, y: 2 });
-    expect(f.calls.input).toHaveBeenCalledWith(sender, 'view', { type: 'click', x: 1, y: 2 });
-    f.trusted = false;
-    expect(() => f.handles.get('agent-artifact:frame')!(event, 'view', 640, 480)).toThrow('host-required');
-    expect(() => f.handles.get('agent-artifact:input')!(event, 'view', { type: 'click', x: 1, y: 2 })).toThrow('host-required');
+
+  it('shares the first load, rechecks each window before dispatch and keeps warm frame and input calls synchronous', async () => {
+    const first = createMockHostEvent({ id: 7 }), second = createMockHostEvent({ id: 8 });
+    const pending = handles.get(channels.CLEAR)!(first, 'artifact');
+    const open = handles.get(channels.OPEN)!(second, 'artifact', 1);
+    Object.assign(first.sender, { isDestroyed: () => true });
+    await expect(pending).rejects.toThrow(HOST_SENDER_REFUSED_ERROR);
+    expect(calls.clear).not.toHaveBeenCalled();
+    await expect(open).resolves.toEqual({ view: 'v', documentGeneration: 'd' });
+    expect(calls.open).toHaveBeenCalledWith(second.sender, 'artifact', 1);
+    const click = { type: 'click', x: 1, y: 2 };
+    handles.get(channels.FRAME)!(second, 'view', 640, 480);
+    handles.get(channels.INPUT)!(second, 'view', click);
+    expect(calls.frame).toHaveBeenCalledWith(second.sender, 'view', 640, 480);
+    expect(calls.input).toHaveBeenCalledWith(second.sender, 'view', click);
+    expect(load).toHaveBeenCalledTimes(1);
+    const guest = createMockHostEvent({ subframeUrl: TEST_HOST_ENTRY_URL });
+    expect(() => handles.get(channels.FRAME)!(guest, 'view', 640, 480)).toThrow(HOST_SENDER_REFUSED_ERROR);
+    expect(() => handles.get(channels.INPUT)!(guest, 'view', click)).toThrow(HOST_SENDER_REFUSED_ERROR);
   });
-  it('requires a host app document for Clear and confirmation', () => {
-    f.trusted = false;
-    expect(() => f.handles.get('agent-artifact:clear')!({ sender: { id: 7 } }, 'artifact')).toThrow('host-required');
-    expect(() => f.handles.get('agent-artifact:confirm')!({ sender: { id: 7 } }, 'token')).toThrow('host-required');
-    expect(f.calls.clear).not.toHaveBeenCalled(); expect(f.calls.consume).not.toHaveBeenCalled();
+
+  it('keeps preview, confirmation, storage and view operations bound to the original arguments', async () => {
+    const event = createMockHostEvent({ id: 7 });
+    expect(await handles.get(channels.LIST)!(event)).toEqual([]);
+    await handles.get(channels.CONSENT)!(event, 'view', false);
+    await handles.get(channels.OBSERVE)!(event, 'view', 12, 34);
+    await handles.get(channels.PREVIEW_COMMENT)!(event, 'view', 'token', 'comment');
+    await handles.get(channels.PREVIEW_CHANGES)!(event, 'view');
+    await handles.get(channels.PINS)!(event, 'view');
+    await handles.get(channels.CONFIRM)!(event, 'token');
+    await handles.get(channels.CLOSE)!(event, 'view');
+    await handles.get(channels.STORAGE)!(event);
+    await handles.get(channels.CLEAR)!(event, 'artifact');
+    await handles.get(channels.DELETE_SNAPSHOTS)!(event, 'artifact');
+    expect(calls.consent).toHaveBeenCalledWith(event.sender, 'view', false);
+    expect(calls.observe).toHaveBeenCalledWith(event.sender, 'view', 12, 34);
+    expect(calls.preview).toHaveBeenCalledWith(event.sender, 'view', { observationToken: 'token', comment: 'comment' });
+    expect(calls.preview).toHaveBeenCalledWith(event.sender, 'view');
+    expect(calls.pins).toHaveBeenCalledWith(event.sender, 'view');
+    expect(calls.confirmations.consume).toHaveBeenCalledWith(7, 'token');
+    expect(calls.close).toHaveBeenCalledWith(event.sender, 'view');
+    expect(calls.storage).toHaveBeenCalledWith();
+    expect(calls.clear).toHaveBeenCalledWith('artifact');
+    expect(calls.deleteSnapshots).toHaveBeenCalledWith('artifact');
   });
 });

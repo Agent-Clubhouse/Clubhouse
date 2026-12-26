@@ -38,6 +38,20 @@ beforeEach(() => { vi.clearAllMocks(); for (const key of ends) live[key] = true;
 describe('routes that ask one host', () => {
   const host = { ask: vi.fn(async (...args: unknown[]) => ({ status: 200, body: args.filter(arg => typeof arg !== 'function') })) };
   const getHost = vi.fn(() => host);
+  it.each(['read', 'write'])('rechecks the caller before a cold %s reaches the host', async kind => {
+    const load = vi.fn(async () => {
+      await Promise.resolve();
+      live.pairing = false;
+      return host;
+    });
+    const run = (ready: typeof host) => ready.ask();
+    const route = kind === 'read' ? routes.hostReads(load, { name: 'read' })(run, 'failed')
+      : routes.hostWrites(load, { name: 'write', maxBytes: 16 })(run, 'failed');
+    expect(await send(route, '{}').done).toMatchObject(REVOKED);
+    expect(load).toHaveBeenCalledOnce();
+    expect(host.ask).not.toHaveBeenCalled();
+    expect(failed).not.toHaveBeenCalled();
+  });
   it('reads from the host with the path and query, and makes it only for a query it takes', async () => {
     const route = routes.hostReads(getHost, { name: 'test read' })((asked, authorized, found, query) => asked.ask(found[1], query.get('kind'), query.get('id'), authorized), 'failed', { required: ['kind'], optional: ['id'] });
     expect(route.privateRead).toBe(true); expect(getHost).not.toHaveBeenCalled();
