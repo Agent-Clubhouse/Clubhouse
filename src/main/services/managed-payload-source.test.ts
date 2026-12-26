@@ -711,6 +711,18 @@ describe('validate() and selectionPolicies()', () => {
       }),
     )({ projectId: 'p1', agentId: AGENT_ID, partId: SKILL_ID }, currentFence);
     expect(() => corruptCache.validate('fork')).toThrow('managed_skills_unavailable');
+
+    // 6. Captures a deep clone of warm cache agents so in-place live mutation cannot corrupt validate()
+    // and is detected as stale by publicationCurrent().
+    const warm = makeAgent();
+    const clonedPrepared = await createManagedSkillSource(
+      makeDeps(makeTargetHandle(), {
+        cached: () => loadedSnapshot([warm]),
+      }),
+    )({ projectId: 'p1', agentId: AGENT_ID, partId: SKILL_ID }, currentFence);
+    warm.approvalPolicy = null as unknown as DurableAgentConfig['approvalPolicy'];
+    expect(() => clonedPrepared.validate('fork')).not.toThrow();
+    expect(() => clonedPrepared.publicationCurrent()).toThrow('managed_skills_stale');
   });
 });
 
