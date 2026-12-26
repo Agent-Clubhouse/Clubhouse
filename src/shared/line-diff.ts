@@ -37,24 +37,29 @@ export function lineDiff(theirs: string, yours: string): DiffLine[] {
   const tail = a.slice(endA).map((text): DiffLine => ({ kind: 'same', text }));
   const ma = a.slice(start, endA);
   const mb = b.slice(start, endB);
-  if (ma.length * mb.length > MAX_CELLS) {
-    return [...head, ...ma.map((text): DiffLine => ({ kind: 'theirs', text })), ...mb.map((text): DiffLine => ({ kind: 'yours', text })), ...tail];
-  }
-  // Longest common subsequence, by suffix lengths.
   const n = ma.length;
   const m = mb.length;
-  const lcs: Uint32Array[] = Array.from({ length: n + 1 }, () => new Uint32Array(m + 1));
+  if (!n || !m || n * m > MAX_CELLS) {
+    return [...head, ...ma.map((text): DiffLine => ({ kind: 'theirs', text })), ...mb.map((text): DiffLine => ({ kind: 'yours', text })), ...tail];
+  }
+  // Store suffix lengths contiguously so even a narrow diff uses one allocation.
+  // A match has length at most min(n, m) <= sqrt(MAX_CELLS), well below 65535.
+  const width = m + 1;
+  const lcs = new Uint16Array((n + 1) * width);
   for (let i = n - 1; i >= 0; i--) {
+    const row = i * width;
+    const next = row + width;
     for (let j = m - 1; j >= 0; j--) {
-      lcs[i][j] = ma[i] === mb[j] ? lcs[i + 1][j + 1] + 1 : Math.max(lcs[i + 1][j], lcs[i][j + 1]);
+      lcs[row + j] = ma[i] === mb[j] ? lcs[next + j + 1] + 1 : Math.max(lcs[next + j], lcs[row + j + 1]);
     }
   }
   const middle: DiffLine[] = [];
   let i = 0;
   let j = 0;
   while (i < n && j < m) {
+    const cell = i * width + j;
     if (ma[i] === mb[j]) { middle.push({ kind: 'same', text: ma[i] }); i++; j++; }
-    else if (lcs[i + 1][j] >= lcs[i][j + 1]) { middle.push({ kind: 'theirs', text: ma[i] }); i++; }
+    else if (lcs[cell + width] >= lcs[cell + 1]) { middle.push({ kind: 'theirs', text: ma[i] }); i++; }
     else { middle.push({ kind: 'yours', text: mb[j] }); j++; }
   }
   while (i < n) middle.push({ kind: 'theirs', text: ma[i++] });
