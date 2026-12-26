@@ -1,15 +1,6 @@
 import { describe, it, expect, vi } from 'vitest';
+import { deferredVoid as deferred } from '../../../test/deferred';
 import { createProjectPluginSwitchCoordinator, type ProjectPluginSwitch } from './project-switch-coordinator';
-
-function deferred() {
-  let resolve!: () => void;
-  let reject!: (err: Error) => void;
-  const promise = new Promise<void>((res, rej) => {
-    resolve = res;
-    reject = rej;
-  });
-  return { promise, resolve, reject };
-}
 
 function setup() {
   const coordinator = createProjectPluginSwitchCoordinator();

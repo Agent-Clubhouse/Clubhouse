@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { act, render, screen, waitFor } from '@testing-library/react';
+import { deferredVoid as deferred } from '../../../../test/deferred';
 import { useAgentStore } from '../../stores/agentStore';
 import { AgentBranches, overlaps, runLimited } from './ProjectChanges';
 
@@ -20,12 +21,6 @@ describe('overlaps', () => {
     expect(overlaps({ a: null, b: branch(['x']) }, {})).toEqual({});
   });
 });
-
-function deferred() {
-  let resolve!: () => void;
-  const promise = new Promise<void>((r) => { resolve = r; });
-  return { promise, resolve };
-}
 
 describe('runLimited', () => {
   it('keeps at most the limit in flight and completes all jobs', async () => {

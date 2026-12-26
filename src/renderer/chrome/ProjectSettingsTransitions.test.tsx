@@ -1,5 +1,6 @@
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { deferred } from '../../../test/deferred';
 import { App } from '../App';
 import { useUIStore } from '../stores/uiStore';
 import { useProjectStore } from '../stores/projectStore';
@@ -25,12 +26,6 @@ beforeAll(async () => { await SettingsPage.preload(); });
 
 const projects: Project[] = [{ id: 'p1', name: 'Alpha', path: '/synthetic/alpha' }, { id: 'p2', name: 'Beta', path: '/synthetic/beta' }];
 const snapshot: SatelliteSnapshot = { projects, agents: {}, quickAgents: {}, theme: null, orchestrators: null, pendingPermissions: [], lastSeq: 1 };
-
-function deferred<T>() {
-  let resolve!: (value: T) => void;
-  const promise = new Promise<T>((done) => { resolve = done; });
-  return { promise, resolve };
-}
 
 function openProjectMenu(target: string) {
   fireEvent.contextMenu(screen.getByTestId(`project-${target}`), { clientX: 50, clientY: 50 });
