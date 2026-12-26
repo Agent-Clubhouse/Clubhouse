@@ -1,5 +1,5 @@
 import { useLayoutEffect, useRef, useState, type RefObject } from 'react';
-import type { AgentArtifactFrame, AgentArtifactRect } from '../../shared/agent-artifact-types';
+import { AGENT_ARTIFACT_CAPTURE_INTERVAL_MS, type AgentArtifactFrame, type AgentArtifactRect } from '../../shared/agent-artifact-types';
 
 const overlays = '[data-file-preview], [data-layer-portal], [aria-modal="true"], [role="menu"], [popover]:popover-open';
 
@@ -27,15 +27,33 @@ export function useArtifactViewport(
     let revision = 0;
     let lastScale = 0;
     let retry: number | undefined;
+    let capturing: Promise<AgentArtifactFrame> | undefined;
+    let nextCapture = 0;
     const freeze = async (bounds: AgentArtifactRect, serial: number, retries = 2) => {
+      // Closing one menu and immediately opening another can beat the native
+      // capture budget. Detach now and coalesce only the outstanding capture.
+      if (capturing) {
+        // The originating request handles failure and advances the budget.
+        await capturing.catch(() => {}); // telemetry-exempt: wait for settlement only.
+        if (serial !== revision) return;
+      }
+      const delay = nextCapture - performance.now();
+      if (delay > 0) {
+        retry = window.setTimeout(() => { void freeze(bounds, serial, retries); }, Math.ceil(delay));
+        return;
+      }
       try {
-        const pixels = await api.frame(view, bounds.width, bounds.height);
+        capturing = api.frame(view, bounds.width, bounds.height);
+        const pixels = await capturing;
         if (serial === revision) setFrame(pixels);
       } catch {
-        // telemetry-exempt: a quick menu toggle can overlap the bounded native capture.
+        // telemetry-exempt: transient capture failures expose no document details.
         if (serial !== revision) return;
         if (retries) retry = window.setTimeout(() => { void freeze(bounds, serial, retries - 1); }, 250);
         else if (state.current.active) state.current.unavailable();
+      } finally {
+        capturing = undefined;
+        nextCapture = performance.now() + AGENT_ARTIFACT_CAPTURE_INTERVAL_MS;
       }
     };
     const measure = () => {

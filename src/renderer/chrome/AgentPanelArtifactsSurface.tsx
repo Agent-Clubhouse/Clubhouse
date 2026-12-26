@@ -171,13 +171,14 @@ export function AgentPanelArtifactsSurface({ scope, active = true, overlay = fal
     }
   };
   const point = (event: MouseEvent<HTMLDivElement>) => {
-    // The comment prompt can shorten the viewport. Map against the actual
-    // image, whose aspect ratio and CSS anchor space survive that reflow.
+    // A prompt or docked preview can shrink the viewport after capture.
+    // Match the top-left object-cover transform without distorting anchors.
     const bounds = event.currentTarget.querySelector('img')?.getBoundingClientRect();
     if (!frame || !bounds || !bounds.width || !bounds.height || event.clientY >= bounds.bottom) return null;
+    const scale = Math.max(bounds.width / frame.width, bounds.height / frame.height);
     return {
-      x: Math.max(0, Math.min(frame.width - 1, Math.floor((event.clientX - bounds.left) * frame.width / bounds.width))),
-      y: Math.max(0, Math.min(frame.height - 1, Math.floor((event.clientY - bounds.top) * frame.height / bounds.height))),
+      x: Math.max(0, Math.min(frame.width - 1, Math.floor((event.clientX - bounds.left) / scale))),
+      y: Math.max(0, Math.min(frame.height - 1, Math.floor((event.clientY - bounds.top) / scale))),
     };
   };
   const choose = (id: string, version: number) => {
@@ -212,7 +213,7 @@ export function AgentPanelArtifactsSurface({ scope, active = true, overlay = fal
           if (!coordinates) return;
           void run(async id => { const value = await api.observe(id, coordinates.x, coordinates.y); if (currentView.current === id) { setObservation(value); setComment(''); setPreview(null); } });
         }}>
-        {frame && <img src={frame.image} alt="Artifact rendered in an isolated sandbox" draggable={false} className="w-full max-w-none pointer-events-none" />}
+        {frame && <img src={frame.image} alt="Artifact rendered in an isolated sandbox" draggable={false} className="w-full h-full object-cover object-left-top pointer-events-none" />}
         {!view && !error && <p className="p-4">Opening isolated artifact…</p>}
       </div>
       {(observation || preview) && <div role="dialog" aria-label="Review artifact message" className="p-3 border border-surface-1 max-h-80 overflow-auto">

@@ -4,7 +4,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { randomUUID } from 'crypto';
 import { nativeImage, nativeTheme, type WebContents } from 'electron';
-import { AGENT_ARTIFACT_AGENT_WAITING, AGENT_ARTIFACT_REMOTE_DISCLOSURE, AGENT_ARTIFACT_CAPS as CAPS, type AgentArtifactFrame, type AgentArtifactStatus, type AgentArtifactVersion, type AgentArtifactInput, type AgentArtifactIdentity, type AgentArtifactMetadata, type AgentArtifactFence, type AgentArtifactAnchor, type AgentArtifactObservation, type AgentArtifactConsent, type AgentArtifactStorageRow, type AgentArtifactDataOperation, type AgentArtifactPin } from '../../../shared/agent-artifact-types';
+import { AGENT_ARTIFACT_AGENT_WAITING, AGENT_ARTIFACT_CAPTURE_INTERVAL_MS, AGENT_ARTIFACT_REMOTE_DISCLOSURE, AGENT_ARTIFACT_CAPS as CAPS, type AgentArtifactFrame, type AgentArtifactStatus, type AgentArtifactVersion, type AgentArtifactInput, type AgentArtifactIdentity, type AgentArtifactMetadata, type AgentArtifactFence, type AgentArtifactAnchor, type AgentArtifactObservation, type AgentArtifactConsent, type AgentArtifactStorageRow, type AgentArtifactDataOperation, type AgentArtifactPin } from '../../../shared/agent-artifact-types';
 import { agentRegistry } from '../agent-registry';
 import { getAgentRuntime } from '../agent-runtime';
 import { isAgentWaitingError } from '../agent-runtime/terminal-input-guard';
@@ -239,7 +239,7 @@ export class AgentArtifactManager {
     const limit = view.positioned ? 4096 : 2048;
     if (![width, height].every(n => Number.isSafeInteger(n) && n >= 1 && n <= limit) || width * height > limit * limit / 2 ||
         (view.positioned && (width !== view.width || height !== view.height))) throw new Error('agent-artifact:bounds');
-    if (view.capturing || view.capturedAt !== undefined && Date.now() - view.capturedAt < 200) throw new Error('agent-artifact:busy');
+    if (view.capturing || view.capturedAt !== undefined && Date.now() - view.capturedAt < AGENT_ARTIFACT_CAPTURE_INTERVAL_MS) throw new Error('agent-artifact:busy');
     view.capturing = true;
     try {
       if (view.width !== width || view.height !== height) {

@@ -223,6 +223,41 @@ describe('trusted artifact surface', () => {
       else Reflect.deleteProperty(window, 'ResizeObserver');
     }
   });
+  it('detaches immediately but coalesces rapid menu captures and preserves anchors in a narrowed viewport', async () => {
+    render(<AgentPanelArtifactsSurface scope={scope} />); await settle();
+    const version = screen.getByRole('button', { name: 'Version 2' });
+    fireEvent.click(version); await settle();
+    expect(api.frame).toHaveBeenCalledTimes(1);
+    fireEvent.click(version);
+    fireEvent.click(screen.getByRole('button', { name: 'Pins / Comments' }));
+    expect(api.setBounds).toHaveBeenLastCalledWith('owned-view', null);
+    fireEvent.keyDown(document, { key: 'Escape' });
+    fireEvent.click(screen.getByRole('button', { name: 'Comment' })); await settle();
+    expect(api.frame).toHaveBeenCalledTimes(1);
+    await capture();
+    expect(api.frame).toHaveBeenCalledTimes(2);
+    const image = screen.getByRole('img');
+    expect(image).toHaveClass('object-cover', 'object-left-top');
+    vi.spyOn(image, 'getBoundingClientRect').mockReturnValue(new DOMRect(100, 50, 400, 600));
+    fireEvent.click(screen.getByRole('group', { name: 'Artifact surface' }), { clientX: 200, clientY: 350 }); await settle();
+    expect(api.observe).toHaveBeenCalledWith('owned-view', 100, 300);
+  });
+  it('waits for an outstanding frame before capturing a different overlay', async () => {
+    let release!: (result: AgentArtifactFrame) => void;
+    vi.mocked(api.frame).mockImplementationOnce(() => new Promise(done => { release = done; }));
+    render(<AgentPanelArtifactsSurface scope={scope} />); await settle();
+    const version = screen.getByRole('button', { name: 'Version 2' });
+    fireEvent.click(version);
+    fireEvent.click(version);
+    fireEvent.click(screen.getByRole('button', { name: 'More artifact options' }));
+    await capture();
+    expect(api.frame).toHaveBeenCalledTimes(1);
+    await act(async () => { release({ ...pixels, image: 'stale' }); });
+    expect(screen.queryByRole('img')).toBeNull();
+    await capture();
+    expect(api.frame).toHaveBeenCalledTimes(2);
+    expect(screen.getByRole('img')).toHaveAttribute('src', pixels.image);
+  });
   it('uses native input without forwarding clicks, keys, wheel bursts or polling frames', async () => {
     render(<AgentPanelArtifactsSurface scope={scope} />); await settle(); await capture();
     fireEvent.click(screen.getByRole('group', { name: 'Artifact surface' }), { clientX: 25, clientY: 30 });

@@ -31,6 +31,8 @@ export interface AgentArtifactObservation { token: string; anchor: AgentArtifact
 export interface AgentArtifactPin { id: string; version: number; anchor: AgentArtifactAnchor; detached: boolean; comment: string }
 /** Nothing was sent: the agent waits for an answer in its terminal. An error's message is all that reaches the renderer. */
 export const AGENT_ARTIFACT_AGENT_WAITING = 'agent-artifact:agent-waiting';
+/** Minimum interval after a native capture finishes, enforced independently by main. */
+export const AGENT_ARTIFACT_CAPTURE_INTERVAL_MS = 200;
 export const AGENT_ARTIFACT_REMOTE_DISCLOSURE = 'External scripts can read and change this artifact’s saved clubhouse.data, including data shared across versions. Consent applies only to this artifact and version on this viewing desktop.';
 export interface AgentArtifactFrame { image: string; width: number; height: number; dirty: boolean; dataRevision: number; clearGeneration: number; documentGeneration: string }
 export type AgentArtifactInput = { type: 'click'; x: number; y: number } | { type: 'wheel'; x: number; y: number; deltaX: number; deltaY: number } | { type: 'keyDown' | 'keyUp' | 'char'; keyCode: string; modifiers: Array<'shift' | 'control' | 'alt' | 'meta'> };
