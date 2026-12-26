@@ -80,6 +80,7 @@ describe('telemetry settings IPC', () => {
 
   it.each([
     [channels.SET_ENABLED, control.setEnabled, ['otlp', false, { consent: true }]],
+    [channels.SET_ENABLED, control.setEnabled, ['azure', true, { host: 'azure.example', followHost: 'f'.repeat(300), consent: true }]],
     [channels.SET_FILTER, control.setFilter, ['azure', 'detailed', 'user_activity']],
     [channels.SET_ADVANCED, control.setAdvanced, [{ sampleRate: 0.5 }]],
     [channels.SET_ADVANCED, control.setAdvanced, [{ otlpTemporality: 'delta' }]],
@@ -100,6 +101,9 @@ describe('telemetry settings IPC', () => {
     [channels.SET_ENABLED, 'arg3.weakStorage: must be a boolean', ['otlp', true, { weakStorage: 1 }]],
     [channels.SET_ENABLED, 'arg3.host: must be a host string', ['azure', true, { host: 42 }]],
     [channels.SET_ENABLED, 'arg3.host: must be a host string', ['azure', true, { host: 'h'.repeat(301) }]],
+    [channels.SET_ENABLED, 'arg3.followHost: must be a host string', ['azure', true, { followHost: true }]],
+    [channels.SET_ENABLED, 'arg3.followHost: must be a host string', ['azure', true, { followHost: 'f'.repeat(301) }]],
+    [channels.SET_ENABLED, 'arg3.extra: is not a recognized field', ['azure', true, { followHost: 'feedback.example', extra: true }]],
     [channels.SET_ENABLED, 'arg2 must be a boolean', ['azure', 1]],
     [channels.SEND_TEST, 'arg1: must be one of', ['unknown']],
     [channels.SET_FILTER, 'arg2: must be errors', ['azure', 'verbose', 'all']],

@@ -1,6 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { app } from 'electron';
+import { app, BrowserWindow, ipcMain } from 'electron';
+import { buildTelemetryAcknowledgements } from '../../renderer/features/settings/TelemetryConfirmDialog';
+import { IPC } from '../../shared/ipc-channels';
 import { TELEMETRY_SETTINGS } from '../../shared/settings-definitions';
+import { createMockHostEvent, installTestHostEntryUrl } from '../ipc/__test-utils__/mock-host-event';
+import { setHostEntryUrl } from '../ipc/host-sender';
+import { registerTelemetrySettingsHandlers } from '../ipc/telemetry-settings-handlers';
 
 const state = vi.hoisted(() => ({
   settings: {} as Record<string, unknown>,
@@ -564,6 +569,31 @@ describe('Framebriar destination follows Feedback', () => {
     expect(state.active).toEqual(['azure', 'framebriar']);
     // One start, not a start and a restart.
     expect(state.calls).toEqual(['enable']);
+  });
+
+  it('confirms a changed Framebriar host through the settings IPC only when the dialog names it', async ({ onTestFinished }) => {
+    installTestHostEntryUrl();
+    onTestFinished(() => setHostEntryUrl(null));
+    vi.spyOn(BrowserWindow, 'fromWebContents').mockReturnValue({ isDestroyed: () => false } as BrowserWindow);
+    const handle = vi.spyOn(ipcMain, 'handle');
+    registerTelemetrySettingsHandlers();
+    const setEnabled = handle.mock.calls.find(([channel]) => channel === IPC.TELEMETRY_SETTINGS.SET_ENABLED)![1];
+    const event = createMockHostEvent();
+
+    setEntry('framebriar', { confirmedHost: 'old.example.net' });
+    connect();
+    await control.saveAzureConnectionString(CS);
+    const ask = await setEnabled(event, 'azure', true);
+    expect(ask).toMatchObject({ reason: 'needs_confirmation', host: HOST, hosts: [HOST, FB_HOST], followHost: FB_HOST });
+    const ack = buildTelemetryAcknowledgements(ask);
+    expect(await setEnabled(event, 'azure', true, { ...ack, followHost: 'old.example.net' })).toMatchObject({
+      ok: false, needs: ['destination'], followHost: FB_HOST,
+    });
+    expect(fbEntry()).toMatchObject({ enabled: false, confirmedHost: 'old.example.net' });
+    expect(state.calls).toEqual([]);
+    expect(await setEnabled(event, 'azure', true, ack)).toMatchObject({ ok: true });
+    expect(fbEntry()).toMatchObject({ enabled: true, confirmedHost: FB_HOST });
+    expect(state.active).toEqual(['azure', 'framebriar']);
   });
 
   it('does not confirm a Framebriar host the dialog never showed (it connected while the dialog was open)', async () => {
