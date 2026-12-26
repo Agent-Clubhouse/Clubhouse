@@ -49,6 +49,36 @@ function type(value: string, caret = value.length) {
 const menu = () => screen.queryByTestId('chat-slash-menu');
 
 describe('Composer slash menu (#2090)', () => {
+  it('keeps focus in Message and exposes the highlighted suggestion only while the menu is open', () => {
+    render(<Harness />);
+    const editor = box();
+    editor.focus();
+    type('/');
+    const list = screen.getByRole('listbox', { name: 'Slash commands' });
+    expect(list.id).not.toBe('');
+    expect(editor).toHaveAttribute('aria-controls', list.id);
+    expect(editor).toHaveAttribute('aria-autocomplete', 'list');
+    for (const option of screen.getAllByRole('option')) expect(option.tabIndex).toBe(-1);
+    const active = () => document.getElementById(editor.getAttribute('aria-activedescendant')!);
+    expect(active()).toHaveTextContent('/effort');
+    fireEvent.keyDown(editor, { key: 'ArrowUp' });
+    expect(editor).toHaveFocus();
+    expect(active()).toHaveTextContent('/review');
+    expect(active()).toHaveAttribute('aria-selected', 'true');
+    fireEvent.keyDown(editor, { key: 'Escape' });
+    expect(editor).not.toHaveAttribute('aria-activedescendant');
+    expect(editor).not.toHaveAttribute('aria-controls');
+    expect(editor).not.toHaveAttribute('aria-autocomplete');
+  });
+
+  it('bounds the list to the composer and allows long command names to shrink', () => {
+    const name = 'long-command-'.repeat(8);
+    render(<Harness commands={[{ name }]} />);
+    type('/');
+    expect(menu()).toHaveClass('max-w-full');
+    expect(screen.getByText('/' + name)).toHaveClass('truncate');
+  });
+
   it('opens for a slash after other text and completes in place', () => {
     render(<Harness />);
     type('this is a test message for the screenshot /effor');
@@ -72,6 +102,14 @@ describe('Composer slash menu (#2090)', () => {
     expect(menu()).toHaveTextContent('/review');
     fireEvent.mouseDown(screen.getByRole('option', { name: /review/ }));
     expect(promptSource(box())).toBe('/review ');
+  });
+
+  it('accepts assistive technology activation without a preceding mousedown', () => {
+    render(<Harness />);
+    type('/co');
+    fireEvent.click(screen.getByRole('option', { name: /compact/ }));
+    expect(promptSource(box())).toBe('/compact ');
+    expect(menu()).toBeNull();
   });
 
   it('Esc closes the menu, keeps the text and does not stop the turn', () => {

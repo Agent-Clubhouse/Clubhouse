@@ -91,9 +91,30 @@ describe('CommandPalette', () => {
   });
 
   it('shows no results message for unmatched query', () => {
-    useCommandPaletteStore.setState({ isOpen: true, query: 'xyznonexistent' });
+    useCommandPaletteStore.setState({ isOpen: true });
     render(<CommandPalette />);
-    expect(screen.getByText(/No results for/)).toBeInTheDocument();
+    const status = screen.getByRole('status');
+    const input = screen.getByRole('combobox');
+    fireEvent.change(input, { target: { value: 'xyznonexistent'.repeat(10) } });
+    expect(status).toHaveTextContent(/No results for/);
+    expect(status).toHaveClass('wrap-anywhere');
+    expect(input).not.toHaveAttribute('aria-activedescendant');
+    fireEvent.change(input, { target: { value: '' } });
+    expect(status).toBeEmptyDOMElement();
+  });
+
+  it('leaves candidate selection, confirmation and cancellation to the IME', () => {
+    useCommandPaletteStore.setState({ isOpen: true, query: '@', mode: 'agents' });
+    render(<CommandPalette />);
+    const input = screen.getByRole('combobox');
+    for (const key of ['ArrowDown', 'ArrowUp', 'Escape', 'Enter']) {
+      expect(fireEvent.keyDown(input, { key, isComposing: true })).toBe(true);
+    }
+    expect(fireEvent.keyDown(input, { key: 'Enter', keyCode: 229 })).toBe(true);
+    expect(input).toHaveFocus();
+    expect(useCommandPaletteStore.getState().recentCommands).toEqual([]);
+    fireEvent.keyDown(input, { key: 'Escape' });
+    expect(useCommandPaletteStore.getState().isOpen).toBe(false);
   });
 
   it('closes on backdrop click', () => {

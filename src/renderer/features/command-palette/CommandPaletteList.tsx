@@ -18,14 +18,6 @@ export function CommandPaletteList({ id, items, onExecute, onHover }: Props) {
   const lastInteraction = useCommandPaletteStore((s) => s.lastInteraction);
   const setSelectedIndex = useCommandPaletteStore((s) => s.setSelectedIndex);
 
-  if (items.length === 0) {
-    return (
-      <div id={id} role="listbox" aria-label="Results" className="px-3 py-6 text-[13px] text-ctp-overlay1 text-center">
-        {query ? <>No results for &ldquo;{query}&rdquo;</> : 'Nothing to show'}
-      </div>
-    );
-  }
-
   // Group items by category preserving order
   const grouped: { category: string; items: { item: FuzzyFilterItem<CommandItem>; globalIndex: number }[] }[] = [];
   let currentCategory = '';
@@ -41,8 +33,15 @@ export function CommandPaletteList({ id, items, onExecute, onHover }: Props) {
     globalIndex++;
   }
 
-  return (
-    <div id={id} className="overflow-y-auto max-h-[min(520px,60vh)] pt-1 pb-1.5" role="listbox" aria-label="Results">
+  return <>
+    <div role="status" className="wrap-anywhere text-[13px] text-ctp-overlay1 text-center">
+      {items.length === 0 && (
+        <div className="px-3 py-6 max-h-[60vh] overflow-y-auto">
+          {query ? <>No results for &ldquo;{query}&rdquo;</> : 'Nothing to show'}
+        </div>
+      )}
+    </div>
+    <div id={id} className="overflow-y-auto max-h-[min(520px,60vh)] pt-1 pb-1.5 empty:p-0" role="listbox" aria-label="Results">
       {grouped.map((group, gi) => (
         <div key={`${group.category}-${gi}`} role="group" aria-labelledby={`${id}-group-${gi}`}>
           <div
@@ -72,5 +71,5 @@ export function CommandPaletteList({ id, items, onExecute, onHover }: Props) {
         </div>
       ))}
     </div>
-  );
+  </>;
 }
