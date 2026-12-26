@@ -26,8 +26,8 @@ function ResetIcon() {
 }
 
 /** A binding you click to record a new one, with a reset once it differs from the default. */
-function BindingControl({ label, binding, isModified, isEditing, onEdit, onStop, onRecord, onReset }: {
-  label: string;
+function BindingControl({ actionName, binding, isModified, isEditing, onEdit, onStop, onRecord, onReset }: {
+  actionName: string;
   binding: string;
   isModified: boolean;
   isEditing: boolean;
@@ -61,7 +61,7 @@ function BindingControl({ label, binding, isModified, isEditing, onEdit, onStop,
           iconSize={16}
           onClick={onReset}
           title="Reset to default"
-          aria-label={`Reset ${label} to default`}
+          aria-label={`Reset ${actionName} to default`}
         />
       )}
       {isEditing ? (
@@ -95,7 +95,7 @@ function ShortcutRow({ shortcut }: { shortcut: ShortcutDefinition }) {
         )}
       </span>
       <BindingControl
-        label={shortcut.label}
+        actionName={shortcut.label}
         binding={shortcut.currentBinding}
         // An action left unbound by a conflict is not "modified"; there is nothing of its own to reset.
         isModified={!shortcut.conflictWith && shortcut.currentBinding !== shortcut.defaultBinding}
@@ -115,7 +115,7 @@ function PluginShortcutRow({ shortcut }: { shortcut: PluginShortcut }) {
     <div className={ROW}>
       <span className="flex-1 min-w-0 text-[13px] text-ctp-text">{shortcut.title}</span>
       <BindingControl
-        label={shortcut.title}
+        actionName={shortcut.title}
         binding={shortcut.currentBinding}
         isModified={shortcut.currentBinding !== shortcut.defaultBinding}
         isEditing={isEditing}
