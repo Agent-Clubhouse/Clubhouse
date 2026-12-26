@@ -1,9 +1,10 @@
 import { create } from 'zustand';
 import type { UpdateStatus, UpdateSettings, PendingReleaseNotes } from '../../shared/types';
+import { createUpdateDismissal } from './update-dismissal';
 
-export const DISMISS_DURATION_MS = 4 * 60 * 60 * 1000; // 4 hours
+export { DISMISS_DURATION_MS } from './update-dismissal';
 
-let dismissTimer: ReturnType<typeof setTimeout> | null = null;
+const dismissal = createUpdateDismissal();
 
 interface UpdateStoreState {
   status: UpdateStatus;
@@ -158,15 +159,7 @@ export const useUpdateStore = create<UpdateStoreState>((set, get) => ({
     }
   },
 
-  dismiss: () => {
-    set({ dismissed: true });
-    // Re-show the banner after 4 hours
-    if (dismissTimer) clearTimeout(dismissTimer);
-    dismissTimer = setTimeout(() => {
-      set({ dismissed: false });
-      dismissTimer = null;
-    }, DISMISS_DURATION_MS);
-  },
+  dismiss: () => dismissal.dismiss(set),
 
   checkWhatsNew: async () => {
     try {
