@@ -7,16 +7,17 @@ import {
   isRemoteWatchUuid, parseRemoteWatchCredential, parseRemoteWatchIntent, REMOTE_FILE_WATCH_HEADER, REMOTE_FILE_WATCH_LIMITS,
 } from '../../shared/remote-file-watch';
 import { TERMINAL_FILE_DROP_LIMITS } from '../../shared/terminal-file-drop';
+import { lazyService } from '../util/lazy-service';
 import * as agentConfig from './agent-config';
 import { agentRegistry } from './agent-registry';
 import { answerFailure, findProjectById, routeProject } from './annex-agent-lookup';
 import * as annexControl from './annex-control';
 import { onDevicePresenceChanged } from './annex-device-signal';
+import { RemoteFileError } from './annex-file-identity';
 import { fileWatchTarget } from './annex-file-watch-target';
 import { sendJson } from './annex-http';
 import { callerOf, readCallerOf } from './annex-peer-auth';
 import { combinePrivateReadAssertions, sendPrivateJson } from './annex-private-read';
-import { projectFileOperation, RemoteFileError } from './annex-project-files';
 import { reverseLinkLiveness, reverseRequestLive } from './annex-reverse-io';
 import { type AnnexRouteContext, isBodyTooLarge, MAX_BODY_SIZE, privateRequestRefused, queryOf, refuseOversizedBody } from './annex-route';
 import { findPairedPeer, privateStreamScopes, streamScopeOwner } from './annex-sockets';
@@ -117,6 +118,12 @@ async function handleIconRequest(req: http.IncomingMessage, res: http.ServerResp
   return false;
 }
 
+const loadFiles = lazyService(() => import(/* webpackChunkName: "annex-project-files" */ './annex-project-files')
+  .catch(() => {
+    // telemetry-exempt: the chunk's own filesystem error says nothing about the requested file.
+    throw new RemoteFileError('file_operation_failed');
+  }));
+
 export async function handleProjectFileOperationRoute(ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> {
   if (ctx.requireMtls()) { ctx.req.resume(); return; }
   const caller = callerOf(ctx), authorized = caller.whileWaiting(() => new RemoteFileError('authorization_revoked'));
@@ -140,8 +147,17 @@ export async function handleProjectFileOperationRoute(ctx: AnnexRouteContext, ma
     // The lookups above can yield to disconnect/re-pair. This is the last synchronous fence before the service acts.
     authorized();
   }, { check: authorized });
-  try { sendJson(ctx.res, 200, await projectFileOperation(root, request, current, JSON.stringify([ctx.principal.fingerprint, pairing, projectId, request.agentId ?? null, root, caller.pairingKey]))); }
-  catch (error) {
+  try {
+    authorized();
+    let files = loadFiles();
+    if (files instanceof Promise) {
+      files = await files;
+      // Keep the original pairing and request, including across a shared cold load.
+      authorized();
+    }
+    const owner = JSON.stringify([caller.principal.fingerprint, pairing, projectId, request.agentId ?? null, root, caller.pairingKey]);
+    sendJson(ctx.res, 200, await files.projectFileOperation(root, request, current, owner));
+  } catch (error) {
     const code = error instanceof RemoteFileError ? error.code : (error as NodeJS.ErrnoException).code;
     const safe = ['ENOENT', 'EACCES', 'EPERM', 'EISDIR', 'ENOTDIR'].includes(code ?? '') ? code : error instanceof RemoteFileError ? code : 'file_operation_failed';
     sendJson(ctx.res, code === 'authorization_revoked' || code === 'path_denied' ? 403 : code === 'changed' || code === 'stale_target' ? 409 : code === 'ENOENT' ? 404 : 400, { error: safe });

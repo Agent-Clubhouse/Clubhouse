@@ -1,5 +1,6 @@
 /** Routes about this computer as a whole: its status, settings, Actions a person runs, marketplace, whether it is available, links between projects, and handoff rules. */
 import type { RemoteMarketplaceIntent } from '../../shared/annex-marketplace';
+import { lazyService } from '../util/lazy-service';
 import { AnnexActionsError } from './annex-actions';
 import { HelperSettingsError } from './annex-helper-settings';
 import { sendJson } from './annex-http';
@@ -52,20 +53,29 @@ export async function handleAnnexStatusRoute(ctx: AnnexRouteContext): Promise<vo
   sendJson(ctx.res, 200, getAnnexStatus({ debug: query.get('debug') === '1' }));
 }
 
+const loadActionsHost = lazyService(() => import('./annex-actions-host'));
+
 /** Dedicated human Actions surface, independent of cross-host Action targets and the mobile command allowlist. */
 export async function handleHumanActionsRoute(ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> {
   if (privateRequestRefused(ctx)) return;
   const caller = callerOf(ctx), { owner } = caller, current = caller.whileTrusted(() => new AnnexActionsError('action_authorization_revoked'));
   try {
     current();
-    const { annexActions } = await import('./annex-actions-host');
-    let result: unknown;
+    let raw: unknown;
     if (ctx.method === 'POST') {
-      let raw: unknown;
       try { raw = JSON.parse((await readCappedBody(ctx.req, 512 * 1024)).toString('utf8')); }
       catch (err) { sendJson(ctx.res, isBodyTooLarge(err) ? 413 : 400, { error: 'invalid_action_intent' }); return; }
-      current(); result = await annexActions.submit(owner, raw, current);
-    } else if (ctx.url === '/api/v1/actions/admission') result = annexActions.admission(owner, current);
+      current();
+    }
+    let host = loadActionsHost();
+    if (host instanceof Promise) {
+      host = await host;
+      current();
+    }
+    const { annexActions } = host;
+    let result: unknown;
+    if (ctx.method === 'POST') result = await annexActions.submit(owner, raw, current);
+    else if (ctx.url === '/api/v1/actions/admission') result = annexActions.admission(owner, current);
     else if (ctx.url.startsWith('/api/v1/actions/history/')) result = annexActions.history(decodeURIComponent(match[1]), current);
     else if (match[1]) result = annexActions.status(owner, decodeURIComponent(match[1]), current);
     else result = await annexActions.catalog(current);

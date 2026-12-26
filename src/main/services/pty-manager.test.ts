@@ -2212,6 +2212,31 @@ describe('pty-manager', () => {
   // ── Buffer compaction ────────────────────────────────────────────────
 
   describe('buffer compaction', () => {
+    it('releases evicted text before compaction while carrying a split alt-screen toggle', async () => {
+      const id = 'shell_drop_history';
+      await spawnShell(id, '/project');
+      const data = mockProcess.onData.mock.calls.at(-1)![0];
+      const start = getBufferSnapshot(id).seq;
+      const first = 'x'.repeat(2 * 1024 * 1024 - 7) + '\x1b[?10';
+      data(first);
+      data('49');
+      // Observe the backing array used for the snapshot, without adding a
+      // production accessor for a terminal's private history.
+      const slice = vi.spyOn(Array.prototype, 'slice');
+      let chunks: unknown[] | undefined;
+      try {
+        getBuffer(id);
+        chunks = slice.mock.contexts.find((items): items is unknown[] => Array.isArray(items) && items[0] === first);
+      } finally {
+        slice.mockRestore();
+      }
+      expect(chunks).toBeDefined();
+      data('hvisible');
+      expect(chunks![0]).toBe('');
+      expect(getBuffer(id)).toBe('49hvisible');
+      expect(getBufferSnapshot(id)).toMatchObject({ data: '\x1b[?1049hvisible', seq: start + first.length + 10 });
+    });
+
     it('compacts array after COMPACT_THRESHOLD evictions', async () => {
       await spawnAndActivate('agent_compact');
       const onDataCb = mockProcess.onData.mock.calls[mockProcess.onData.mock.calls.length - 1][0];

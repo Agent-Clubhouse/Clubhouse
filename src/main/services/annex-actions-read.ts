@@ -4,7 +4,7 @@ import { formatAgentAddress, isMachineFingerprint } from '../../shared/agent-add
 import { currentRemoteCaller, type AuthorizedProjectCatalog, type ProjectCatalogReadContext } from './annex-agent-calls';
 import { callerGrants, decideGrant } from './clubhouse-mcp/grant-check';
 import { getAgentGrantRevision } from './agent-grants-store';
-import { readActionCatalogForReader } from './clubhouse-mcp/tools/action-reader';
+import { lazyService } from '../util/lazy-service';
 import { ActionsReadApprovalStore } from './annex-actions-read-approval';
 import { authorizeRemoteGrant } from './remote-grant-approval';
 import { getIdentity } from './annex-identity';
@@ -12,6 +12,8 @@ import type { ProjectReadApprovalHandle } from './annex-project-read-approval';
 import { compactResult, errorResult } from './clubhouse-mcp/tool-result';
 
 const approvals = new ActionsReadApprovalStore(authorizeRemoteGrant);
+// A static reader import pulls the whole Actions engine ahead of startActions.
+const loadReader = lazyService(() => import(/* webpackChunkName: "actions" */ './clubhouse-mcp/tools/action-reader'));
 /** Retains original admission/policy, not an individual response or any catalog data. */
 function approvalAuthority(address: string, identity: string, operationCurrent: () => void): () => void {
   const policy = JSON.stringify(callerGrants(address)), revision = getAgentGrantRevision(address);
@@ -56,13 +58,24 @@ export async function readActionsForRemoteCaller(assertAuthorized: () => void, c
         ...(context?.followUp && { followUp: { ...context.followUp, status: 'needs_approval' } }),
       } })), assertCurrent: () => { current(); approvalCurrent(); },
     };
+    const assertRead = () => {
+      current(); approvalCurrent();
+      if (!approved && decideGrant(address, 'action.read', { kind: 'app' }).outcome !== 'allow') throw new Error('actions_catalog_changed');
+    };
+    let service = loadReader();
+    if (service instanceof Promise) {
+      service = await service;
+      // Only the module is shared. Each request must still own its grant or approval.
+      assertRead();
+    }
+    const { readActionCatalogForReader } = service;
     const reader = { kind: 'agent' as const, agentId: address };
     const catalog = readActionCatalogForReader(reader);
     current(); approvalCurrent();
     const projection = JSON.stringify(catalog);
     const assertCurrent = () => {
-      current(); approvalCurrent();
-      if ((!approved && decideGrant(address, 'action.read', { kind: 'app' }).outcome !== 'allow') || JSON.stringify(readActionCatalogForReader(reader)) !== projection) throw new Error('actions_catalog_changed');
+      assertRead();
+      if (JSON.stringify(readActionCatalogForReader(reader)) !== projection) throw new Error('actions_catalog_changed');
       current();
     };
     assertCurrent();

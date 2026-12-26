@@ -72,3 +72,71 @@ it.each(['operation', 'policy', 'request'] as const)('withholds the pending Acti
   expect(later.result.isError).toBe(true); expect(JSON.stringify(later.result)).not.toContain('PRIVATE-ROW');
   expect(authorizeRemoteGrant).toHaveBeenCalledOnce(); expect(readActionCatalogForReader).not.toHaveBeenCalled();
 });
+
+it.each(['grant', 'policy', 'reader', 'request', 'decision'])('does not project any action after %s changes during cold load', async change => {
+  vi.resetModules();
+  const { readActionsForRemoteCaller: coldRead } = await import('./annex-actions-read');
+  let active = true;
+  const pending = coldRead(() => { if (!active) throw new Error('retired'); });
+  expect(readActionCatalogForReader).not.toHaveBeenCalled();
+  if (change === 'grant') fx.revision = 'replacement';
+  if (change === 'policy') fx.policy = ['changed'];
+  if (change === 'reader') fx.caller = { ...fx.caller! };
+  if (change === 'request') active = false;
+  if (change === 'decision') fx.mode = 'refuse';
+  const read = await pending;
+  expect(read.result.isError).toBe(true);
+  expect(JSON.stringify(read.result)).not.toContain('PRIVATE');
+  expect(readActionCatalogForReader).not.toHaveBeenCalled();
+});
+
+it('rechecks a consumed approval before projecting the catalog on a cold follow-up', async () => {
+  vi.resetModules();
+  const { readActionsForRemoteCaller: coldRead } = await import('./annex-actions-read');
+  fx.mode = 'ask';
+  let original = true;
+  const operation = () => { if (!original) throw new Error('operation retired'); };
+  vi.mocked(authorizeRemoteGrant).mockResolvedValueOnce({ status: 'needs_approval', requestId: 'pending', expiresAt: new Date(Date.now() + 60000).toISOString() }).mockResolvedValueOnce({ status: 'allow' });
+  const first = await coldRead(() => {}, { epoch, assertOperationCurrent: operation });
+  const followUp = JSON.parse(first.result.content[0].text!).access.approvals[0];
+  const load = vi.fn(() => { original = false; return { readActionCatalogForReader }; });
+  vi.doMock('./clubhouse-mcp/tools/action-reader', load);
+  try {
+    const later = await coldRead(() => {}, { epoch, followUp, assertOperationCurrent: () => {} });
+    expect(load).toHaveBeenCalledOnce();
+    expect(later.result.isError).toBe(true);
+    expect(readActionCatalogForReader).not.toHaveBeenCalled();
+  } finally {
+    vi.doMock('./clubhouse-mcp/tools/action-reader', () => ({ readActionCatalogForReader }));
+  }
+});
+
+it('leaves refused reads cold, shares failure, then reads fresh rows on retry and warm access', async () => {
+  vi.resetModules();
+  const load = vi.fn(() => ({ readActionCatalogForReader }));
+  load.mockImplementationOnce(() => { throw new Error('/private/chunk'); });
+  vi.doMock('./clubhouse-mcp/tools/action-reader', load);
+  try {
+    const { readActionsForRemoteCaller: read } = await import('./annex-actions-read');
+    fx.mode = 'refuse';
+    await read(() => {});
+    expect(load).not.toHaveBeenCalled();
+    fx.mode = 'allow';
+    for (const failed of await Promise.all([read(() => {}), read(() => {})])) {
+      expect(failed.result.isError).toBe(true);
+      expect(JSON.stringify(failed.result)).not.toContain('/private');
+    }
+    expect(load).toHaveBeenCalledOnce();
+    expect(readActionCatalogForReader).not.toHaveBeenCalled();
+    vi.doMock('./clubhouse-mcp/tools/action-reader', load);
+    const retry = await read(() => {});
+    expect(retry.result.content[0].text).toContain('PRIVATE-ROW');
+    fx.rows.actions[0].name = 'NEW-ROW';
+    expect(() => retry.assertCurrent()).toThrow();
+    const warm = await read(() => {});
+    expect(warm.result.content[0].text).toContain('NEW-ROW');
+    expect(load).toHaveBeenCalledTimes(2);
+  } finally {
+    vi.doMock('./clubhouse-mcp/tools/action-reader', () => ({ readActionCatalogForReader }));
+  }
+});

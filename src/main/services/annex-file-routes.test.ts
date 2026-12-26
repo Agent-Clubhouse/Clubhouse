@@ -439,3 +439,67 @@ describe('private icons, artifacts and stream leases', () => {
       { version: 1, operation: id, admission: body.admission }, 0, 1, 'YQ==', expect.any(Function));
   });
 });
+
+describe('cold project file operations', () => {
+  const dispatch = vi.fn(async () => ({ saved: true }));
+  const load = vi.fn(() => ({ projectFileOperation: dispatch }));
+
+  beforeEach(() => {
+    vi.resetModules();
+    vi.doMock('./annex-project-files', load);
+  });
+  afterEach(() => {
+    // Restore the original route's real module, including its RemoteFileError identity.
+    vi.doMock('./annex-project-files', () => operations);
+  });
+
+  it('keeps body, target and pairing checks ahead of loading', async () => {
+    const { handleProjectFileOperationRoute: cold } = await import('./annex-file-routes');
+    for (const body of [null, { agentId: 42 }, { root: base }]) {
+      const r = request(body);
+      await cold(r.ctx, match);
+      expect(r.res.statusCode).toBeGreaterThanOrEqual(400);
+    }
+    host.trusted.mockReturnValue(false);
+    const r = request({ op: 'read' });
+    await cold(r.ctx, match);
+    r.answer(403, { error: 'authorization_revoked' });
+    expect(load).not.toHaveBeenCalled();
+  });
+
+  it('checks each original pairing after a shared load, before dispatching even a write', async () => {
+    const { handleProjectFileOperationRoute: cold } = await import('./annex-file-routes');
+    const first = request({ op: 'write', path: 'a', content: 'one' });
+    const second = request({ op: 'read', path: 'b' });
+    const firstPairing = vi.fn(() => true);
+    host.caller.mockImplementationOnce(createAnnexCallers({
+      serverRun: () => 1, pairing: () => ({ key: 'old', current: firstPairing }),
+      controls: () => true, requestLive: reverseRequestLive,
+    }));
+    load.mockImplementationOnce(() => { firstPairing.mockReturnValue(false); return { projectFileOperation: dispatch }; });
+    await Promise.all([cold(first.ctx, match), cold(second.ctx, match)]);
+    first.answer(403, { error: 'authorization_revoked' });
+    second.answer(200, { saved: true });
+    expect(dispatch).toHaveBeenCalledExactlyOnceWith(root, { op: 'read', path: 'b' }, expect.any(Function), expect.stringContaining('key'));
+    const warm = request({ op: 'read', path: 'c' });
+    await cold(warm.ctx, match);
+    warm.answer(200, { saved: true });
+    expect(load).toHaveBeenCalledOnce();
+    expect(dispatch).toHaveBeenCalledTimes(2);
+  });
+
+  it('withholds load errors and retries without repeating a write', async () => {
+    const { handleProjectFileOperationRoute: cold } = await import('./annex-file-routes');
+    load.mockImplementationOnce(() => { throw Object.assign(new Error('/private/path'), { code: 'ENOENT' }); });
+    const failed = request({ op: 'write', path: 'a', content: 'one' });
+    await cold(failed.ctx, match);
+    failed.answer(400, { error: 'file_operation_failed' });
+    expect(dispatch).not.toHaveBeenCalled();
+    vi.doMock('./annex-project-files', load);
+    const retry = request({ op: 'stat', path: 'a' });
+    await cold(retry.ctx, match);
+    retry.answer(200, { saved: true });
+    expect(load).toHaveBeenCalledTimes(2);
+    expect(dispatch).toHaveBeenCalledOnce();
+  });
+});

@@ -2859,10 +2859,12 @@ describe('annex-server', () => {
   });
 
   it('opens and messages Antigravity over the desktop Annex path using Clubhouse-owned chat events', async () => {
+    // Other chat reads can create a transcript folder for the shared 'a' fixture before this test.
+    const agentId = 'annex-antigravity-chat';
     vi.mocked(projectStore.list).mockReturnValue([{ id: 'p', name: 'Project', path: '/test/project' }] as never);
-    vi.mocked(agentConfigModule.listDurable).mockReturnValue([{ id: 'a', name: 'Antigravity fixture', color: 'indigo', createdAt: '2026-01-01', orchestrator: 'antigravity-cli' }] as never);
+    vi.mocked(agentConfigModule.listDurable).mockReturnValue([{ id: agentId, name: 'Antigravity fixture', color: 'indigo', createdAt: '2026-01-01', orchestrator: 'antigravity-cli' }] as never);
     vi.mocked(annexPeers.getPeer).mockReturnValue({ ...TEST_CONTROLLER, kind: 'desktop' });
-    const event = (seq: number, type: string, data: unknown) => ({ v: 2, agentId: 'a', sessionId: 'agy-chat', seq, ts: seq, type, data, ...(seq > 1 && { turnId: 'agy-turn' }) }) as ChatEvent;
+    const event = (seq: number, type: string, data: unknown) => ({ v: 2, agentId, sessionId: 'agy-chat', seq, ts: seq, type, data, ...(seq > 1 && { turnId: 'agy-turn' }) }) as ChatEvent;
     const events = [
       event(1, 'session_started', { driver: 'antigravity_acp', provider: 'antigravity-cli', cwd: '/test/project', resumed: false, model: 'fixture', level: 'ask', capabilities: MINIMAL_CHAT_CAPABILITIES }),
       event(2, 'turn_started', { trigger: 'prompt' }),
@@ -2871,11 +2873,11 @@ describe('annex-server', () => {
         event(5, 'turn_ended', { stopReason: 'end_turn' }),
     ];
     const sendMessage = vi.fn(async () => ({ delivery: 'prompt', messageId: 'sent-agy' }));
-    registerChatRuntime({ kind: 'chat', agentId: 'a', isRunning: () => true, getState: () => 'idle', getSessionId: () => 'agy-chat',
+    registerChatRuntime({ kind: 'chat', agentId, isRunning: () => true, getState: () => 'idle', getSessionId: () => 'agy-chat',
       getCapabilities: () => MINIMAL_CHAT_CAPABILITIES, readTranscript: async () => ({ events }), sendMessage } as never);
     // The saved session the history read takes, as a real transcript (#4449: the route reads part of it).
     const transcripts = await import('./agent-runtime/chat-transcript');
-    const agentDir = path.dirname(transcripts.transcriptPath('a', 'agy-chat'));
+    const agentDir = path.dirname(transcripts.transcriptPath(agentId, 'agy-chat'));
     const keep = fs.existsSync(agentDir);
     expect(keep).toBe(false);
     for (const e of events) await transcripts.appendChatEvent(e);
@@ -2883,27 +2885,27 @@ describe('annex-server', () => {
     let notHelper: ReturnType<typeof vi.spyOn> | undefined;
     try {
       const { port } = await startAndPair();
-      const page = await request(port, 'GET', '/api/v1/mobile/agents/a/chat');
+      const page = await request(port, 'GET', `/api/v1/mobile/agents/${agentId}/chat`);
       expect(page.status).toBe(200);
       expect(JSON.parse(page.body)).toMatchObject({ sessionId: 'agy-chat', readOnly: false, events: expect.arrayContaining([expect.objectContaining({ type: 'agent_message', data: { messageId: 'a1', text: 'Recorded Antigravity reply' } })]) });
       expect(saved).not.toHaveBeenCalled();
       const caps = JSON.parse((await request(port, 'GET', '/api/v1/mobile/capabilities')).body);
-      const input = { version: 1, epoch: caps.epoch, commandId: 'annex-agy-send', type: 'chat.send', agentId: 'a', sessionId: 'agy-chat', text: 'Continue' };
+      const input = { version: 1, epoch: caps.epoch, commandId: 'annex-agy-send', type: 'chat.send', agentId, sessionId: 'agy-chat', text: 'Continue' };
       const sent = await request(port, 'POST', '/api/v1/mobile/commands', input);
       expect(sent.status).toBe(200);
       expect(sent.body).toContain('sent-agy');
       expect(sendMessage).toHaveBeenCalledExactlyOnceWith([{ type: 'text', text: 'Continue' }], { source: 'annex', delivery: 'auto', clientCommandId: 'annex-agy-send', stillAllowed: expect.any(Function) });
 
       clearChatRuntimes();
-      const history = await request(port, 'GET', '/api/v1/mobile/agents/a/chat?sessionId=agy-chat');
+      const history = await request(port, 'GET', `/api/v1/mobile/agents/${agentId}/chat?sessionId=agy-chat`);
       expect(history.status).toBe(200);
       expect(JSON.parse(history.body)).toMatchObject({ sessionId: 'agy-chat', readOnly: true, events: expect.arrayContaining([{ ...events[3] }]) });
-      expect(saved).toHaveBeenCalledWith('a', expect.objectContaining({ sessionId: 'agy-chat' }));
+      expect(saved).toHaveBeenCalledWith(agentId, expect.objectContaining({ sessionId: 'agy-chat' }));
       // The CLI surface already owns a screen buffer; it is not a native session transcript.
       vi.mocked(ptyManagerModule.getSerializedBufferSnapshot).mockResolvedValue({ data: 'Antigravity CLI screen fixture', seq: 4 });
-      // The shared agent-config mock answers every folder with this project's agents; 'a' is not a Dispatcher helper.
+      // The shared agent-config mock answers every folder with this project's agents; this agent is not a Dispatcher helper.
       notHelper = vi.spyOn(mobileDispatcherHelpers, 'dispatcherHelperIdentity').mockResolvedValue({ ids: new Set(), sessionIds: new Set() });
-      const screen = await request(port, 'GET', '/api/v1/agents/a/buffer');
+      const screen = await request(port, 'GET', `/api/v1/agents/${agentId}/buffer`);
       expect(screen.status).toBe(200);
       expect(screen.body).toContain('Antigravity CLI screen fixture');
     } finally {
