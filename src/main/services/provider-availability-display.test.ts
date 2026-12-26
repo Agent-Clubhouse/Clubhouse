@@ -3,13 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 const settings = vi.hoisted(() => ({ enabled: ['claude-code'] }));
 vi.mock('./orchestrator-settings', () => ({ getSettings: () => ({ enabled: settings.enabled }) }));
 import { invalidateProviderAvailabilityDisplay, providerAvailabilityForDisplay } from './provider-availability-display';
-
-function deferred<T>() {
-  let resolve!: (value: T) => void;
-  let reject!: (error: Error) => void;
-  const promise = new Promise<T>((yes, no) => { resolve = yes; reject = no; });
-  return { promise, resolve, reject };
-}
+import { deferred } from '../../../test/deferred';
 
 beforeEach(() => {
   invalidateProviderAvailabilityDisplay();

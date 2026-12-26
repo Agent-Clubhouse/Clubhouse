@@ -1,6 +1,7 @@
 import { AsyncResource } from 'node:async_hooks';
 import { performance } from 'node:perf_hooks';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { deferredVoid as deferred } from './deferred';
 import { startTestPhaseDiagnostic, traceTestPhase, withTestPhaseDiagnostic } from './test-phase-diagnostic';
 
 const hooks = vi.hoisted(() => ({ disables: 0 }));
@@ -28,12 +29,6 @@ function fixture(emit = vi.fn<(line: string) => void>()) {
   }, 'fixture', emit);
   cleanups.push(diagnostic.dispose);
   return { diagnostic, controller, emit, finish: () => finished(), fail: () => failed() };
-}
-
-function deferred() {
-  let resolve!: () => void;
-  const promise = new Promise<void>((done) => { resolve = done; });
-  return { promise, resolve };
 }
 
 describe('test-only stalled-phase observer', () => {

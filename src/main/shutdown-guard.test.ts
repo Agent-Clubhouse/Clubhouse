@@ -2,6 +2,7 @@ import { describe, it, expect, vi, afterEach } from 'vitest';
 import { createBeforeQuitHandler, createShutdownCoordinator, type ShutdownPlan, type ShutdownTask } from './shutdown-guard';
 import { applyUpdateOnQuit } from './services/auto-update-service';
 import { pathExists } from './services/fs-utils';
+import { deferredVoid as deferred } from '../../test/deferred';
 
 const mockSpawn = vi.hoisted(() => vi.fn(() => ({ on: vi.fn(), unref: vi.fn() })));
 
@@ -40,13 +41,6 @@ vi.mock('child_process', () => ({
 afterEach(() => {
   vi.useRealTimers();
 });
-
-/** A promise a fake participant settles by hand. */
-function deferred(): { promise: Promise<void>; resolve: () => void } {
-  let resolve!: () => void;
-  const promise = new Promise<void>((res) => { resolve = res; });
-  return { promise, resolve };
-}
 
 const task = (step: ShutdownTask['step'], run: () => Promise<void>, timeoutMs = 1_000): ShutdownTask => ({ step, label: step, run, timeoutMs });
 
