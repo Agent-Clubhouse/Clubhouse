@@ -31,6 +31,9 @@ export type StartupMark =
   | 'create_window_start'
   | 'window_ready_to_show';
 
+// Set by the packaged entry loader only. Dev and E2E run index.js directly.
+declare const __CLUBHOUSE_V8_CODE_CACHE__: Parameters<typeof ATTR.startupCodeCache>[0];
+
 const marks = new Map<StartupMark, number>();
 let startupRecorded = false;
 let startupKind: 'cold' | 'after_update' | 'safe_mode' = 'cold';
@@ -67,7 +70,10 @@ export function buildStartupTree(
     name: 'clubhouse.app.startup',
     startMs: PROCESS_START_MS,
     endMs,
-    attrs: [ATTR.startupKind(startupKind)],
+    attrs: [
+      ATTR.startupKind(startupKind),
+      ...(typeof __CLUBHOUSE_V8_CODE_CACHE__ === 'undefined' ? [] : [ATTR.startupCodeCache(__CLUBHOUSE_V8_CODE_CACHE__)]),
+    ],
     outcome: failure ? 'error' : 'ok',
     errorType: failure,
   };

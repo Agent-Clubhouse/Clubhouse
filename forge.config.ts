@@ -12,6 +12,7 @@ import path from 'path';
 import fs from 'fs';
 
 import { stageNativeFileSaveArtifact } from './scripts/native-file-save-artifact';
+import { generateMainCodeCache, stageMainCodeCache } from './scripts/package-v8-code-cache';
 import { prepareNativeModules } from './scripts/package-native-modules';
 import { mainConfig } from './webpack.main.config';
 import { rules } from './webpack.rules';
@@ -202,6 +203,8 @@ const config: ForgeConfig = {
         try {
           const projectRoot = path.resolve(__dirname);
           prepareNativeModules(projectRoot, buildPath, platform, arch);
+          // WebpackPlugin has now restored .webpack/main and written package.json.
+          stageMainCodeCache(buildPath, platform, arch);
           callback();
         } catch (err) {
           callback(err as Error);
@@ -250,6 +253,11 @@ const config: ForgeConfig = {
     }),
   ],
   hooks: {
+    // Forge runs this before plugin hooks. The target Electron can still
+    // run as Node, and WebpackPlugin has staged .webpack/<arch>/main.
+    packageAfterCopy: async (_config, buildPath, version, platform, arch) => {
+      generateMainCodeCache(buildPath, version, platform, arch);
+    },
     postPackage: async (_forgeConfig, packageResult) => {
       for (const outputPath of packageResult.outputPaths) {
         const packagedAppPath = findPackagedElectronBinary(outputPath);
