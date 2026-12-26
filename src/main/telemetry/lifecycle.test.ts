@@ -88,6 +88,18 @@ describe('startup tree', () => {
     ]);
   });
 
+  it.each(['accepted', 'rejected', 'invalid', 'mismatch', 'missing'] as const)('records %s on the packaged startup root only', outcome => {
+    vi.stubGlobal('__CLUBHOUSE_V8_CODE_CACHE__', outcome);
+    try {
+      markStartup('ready', PROCESS_START_MS + 50);
+      const tree = buildStartupTree(PROCESS_START_MS + 100, undefined);
+      expect(tree.root.attrs).toContainEqual(ATTR.startupCodeCache(outcome));
+      expect(tree.children[0].attrs).toEqual([]);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('drops children with missing or inverted marks', () => {
     markStartup('register_ipc_start', PROCESS_START_MS + 50);
     const tree = buildStartupTree(PROCESS_START_MS + 100, { initStartMs: PROCESS_START_MS + 90, settingsLoadedMs: PROCESS_START_MS + 80 });

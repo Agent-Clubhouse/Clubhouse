@@ -313,6 +313,7 @@ export const ATTR = {
   process: enumAttr('clubhouse.process', ['main', 'renderer']),
 
   // App lifecycle (§4.1)
+  startupCodeCache: enumAttr('clubhouse.startup.code_cache', ['accepted', 'rejected', 'missing', 'mismatch', 'invalid']),
   startupKind: enumAttr('clubhouse.startup.kind', ['cold', 'after_update', 'safe_mode']),
 
   // Telemetry self-observation (§4.15)
