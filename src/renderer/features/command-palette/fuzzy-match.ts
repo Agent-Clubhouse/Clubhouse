@@ -11,13 +11,22 @@ export interface FuzzyMatchResult {
 export function fuzzyMatch(query: string, target: string): FuzzyMatchResult | null {
   if (!query) return { score: 0, matches: [] };
 
-  const queryLower = query.toLowerCase();
+  return matchTarget(query, query.toLowerCase(), target);
+}
+
+function isWordBoundary(target: string, index: number): boolean {
+  if (index === 0) return true;
+  const prev = target[index - 1];
+  return prev === ' ' || prev === '-' || prev === '_';
+}
+
+function matchTarget(query: string, queryLower: string, target: string): FuzzyMatchResult | null {
   const targetLower = target.toLowerCase();
 
   // --- Fast-path: exact substring match ---
   const substringIndex = targetLower.indexOf(queryLower);
   if (substringIndex !== -1) {
-    const matches = Array.from({ length: query.length }, (_, i) => substringIndex + i);
+    const matches: number[] = [];
     let score = query.length * 15; // high base for full substring
 
     // Prefix bonus
@@ -26,17 +35,13 @@ export function fuzzyMatch(query: string, target: string): FuzzyMatchResult | nu
     }
 
     // Word-boundary bonus for the start of the substring
-    if (
-      substringIndex === 0 ||
-      target[substringIndex - 1] === ' ' ||
-      target[substringIndex - 1] === '-' ||
-      target[substringIndex - 1] === '_'
-    ) {
+    if (isWordBoundary(target, substringIndex)) {
       score += 10;
     }
 
-    // Exact case bonus
+    // Record highlights and the exact case bonus in one pass.
     for (let i = 0; i < query.length; i++) {
+      matches.push(substringIndex + i);
       if (target[substringIndex + i] === query[i]) {
         score += 1;
       }
@@ -65,7 +70,7 @@ export function fuzzyMatch(query: string, target: string): FuzzyMatchResult | nu
       }
 
       // Word-boundary bonus (after space, -, _, or at index 0)
-      if (ti === 0 || target[ti - 1] === ' ' || target[ti - 1] === '-' || target[ti - 1] === '_') {
+      if (isWordBoundary(target, ti)) {
         score += 8;
       }
 
@@ -102,7 +107,7 @@ export interface FuzzyFilterItem<T> {
  * Short queries need proportionally higher scores to avoid matching everything.
  */
 function scoreThreshold(queryLength: number): number {
-  if (queryLength <= 1) return 15; // single char must be a prefix or boundary hit
+  if (queryLength <= 1) return 15; // a one-character substring already earns 15 points
   if (queryLength <= 2) return 12;
   return 8;
 }
@@ -120,12 +125,13 @@ export function fuzzyFilter<T>(
 ): FuzzyFilterItem<T>[] {
   if (!query) return items.map((item) => ({ item, score: 0, matches: [] as number[] }));
 
+  const queryLower = query.toLowerCase();
   const threshold = scoreThreshold(query.length);
   const results: FuzzyFilterItem<T>[] = [];
 
   for (const item of items) {
     const label = getLabel(item);
-    const labelResult = fuzzyMatch(query, label);
+    const labelResult = matchTarget(query, queryLower, label);
     if (labelResult && labelResult.score >= threshold) {
       results.push({ item, score: labelResult.score, matches: labelResult.matches });
       continue;
@@ -136,7 +142,7 @@ export function fuzzyFilter<T>(
       const keywords = getKeywords(item);
       let bestKeywordResult: FuzzyMatchResult | null = null;
       for (const kw of keywords) {
-        const kwResult = fuzzyMatch(query, kw);
+        const kwResult = matchTarget(query, queryLower, kw);
         if (kwResult && (!bestKeywordResult || kwResult.score > bestKeywordResult.score)) {
           bestKeywordResult = kwResult;
         }
