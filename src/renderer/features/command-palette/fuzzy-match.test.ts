@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { fuzzyMatch, fuzzyFilter } from './fuzzy-match';
 
 describe('fuzzyMatch', () => {
@@ -30,6 +30,17 @@ describe('fuzzyMatch', () => {
     const consecutive = fuzzyMatch('abc', 'abcdef')!;
     const spaced = fuzzyMatch('abc', 'aXbXcX')!;
     expect(consecutive.score).toBeGreaterThan(spaced.score);
+    expect(fuzzyMatch('abc', 'abXcXX')!.score).toBeGreaterThan(spaced.score);
+  });
+
+  it('charges for the whole gap once more than one character is skipped', () => {
+    const one = fuzzyMatch('ab', 'axb')!;
+    expect(fuzzyMatch('ab', 'axxb')!.score).toBe(one.score - 4);
+  });
+
+  it.each([' ', '-', '_'])('rewards a %j boundary on both matching paths', (sep) => {
+    expect(fuzzyMatch('ab', `x${sep}ab`)!.score).toBeGreaterThan(fuzzyMatch('ab', 'xxab')!.score);
+    expect(fuzzyMatch('ab', `a${sep}b`)!.score).toBeGreaterThan(fuzzyMatch('ab', 'axb')!.score);
   });
 
   it('gives higher score for word-boundary matches', () => {
@@ -121,8 +132,12 @@ describe('fuzzyFilter', () => {
 
   it('filters to matching items', () => {
     const result = fuzzyFilter(items, 'dis', getLabel);
-    expect(result.length).toBeGreaterThanOrEqual(1);
-    expect(result[0].item.name).toBe('Display Settings');
+    expect(result.map(({ item }) => item.name)).toEqual(['Display Settings']);
+  });
+
+  it('highlights the first occurrence even when a later one matches case exactly', () => {
+    const result = fuzzyFilter(['Open OPEN'], 'OPEN', (label) => label);
+    expect(result.map(({ matches }) => matches)).toEqual([[0, 1, 2, 3]]);
   });
 
   it('returns empty array when nothing matches', () => {
@@ -131,51 +146,65 @@ describe('fuzzyFilter', () => {
   });
 
   it('sorts by score descending', () => {
-    const result = fuzzyFilter(items, 'set', getLabel);
-    for (let i = 1; i < result.length; i++) {
-      expect(result[i - 1].score).toBeGreaterThanOrEqual(result[i].score);
-    }
+    const result = fuzzyFilter([...items].reverse(), 'set', getLabel);
+    expect(result.map(({ item }) => item.name)).toEqual(['Display Settings', 'Notification Settings']);
+    expect(result[0].score).toBeGreaterThan(result[1].score);
   });
 
-  it('falls back to keywords when label does not match', () => {
+  it('uses the best matching keyword without highlighting the label', () => {
     const result = fuzzyFilter(
       items,
       'config',
       getLabel,
-      (item) => item.name === 'Display Settings' ? ['config', 'ui'] : [],
+      (item) => item.name === 'Display Settings' ? ['ui', 'configuration', 'config', 'reconfigure'] : [],
     );
-    expect(result).toHaveLength(1);
-    expect(result[0].item.name).toBe('Display Settings');
+    expect(result).toEqual([
+      { item: items[0], score: fuzzyMatch('config', 'config')!.score - 5, matches: [] },
+    ]);
   });
 
-  it('prioritizes label matches over keyword matches', () => {
+  it('ranks Config above discounted keyword hits and keeps ties in input order', () => {
     const itemsWithKeywords = [
-      { id: 1, name: 'Config' },
       { id: 2, name: 'Display' },
+      { id: 1, name: 'Config' },
+      { id: 3, name: 'About' },
     ];
     const result = fuzzyFilter(
       itemsWithKeywords,
       'config',
       (i) => i.name,
-      (i) => i.name === 'Display' ? ['config'] : [],
+      () => ['config'],
     );
-    expect(result).toHaveLength(2);
-    expect(result[0].item.name).toBe('Config');
+    expect(result.map((r) => r.item.name)).toEqual(['Config', 'Display', 'About']);
   });
 
   // Score threshold tests
-  it('filters out weak single-character matches (not prefix or boundary)', () => {
+  it('includes both prefix and midword single-letter matches', () => {
     const itemsForThreshold = [
-      { id: 1, name: 'About' },           // 'a' at prefix — should match
-      { id: 2, name: 'Display Settings' }, // 'a' mid-word at index 5 — weak
+      { id: 1, name: 'About' },
+      { id: 2, name: 'Display Settings' },
     ];
     const result = fuzzyFilter(itemsForThreshold, 'a', (i) => i.name);
-    // About should match (prefix 'a'), Display Settings may not meet threshold
-    const aboutMatch = result.find((r) => r.item.name === 'About');
-    expect(aboutMatch).toBeDefined();
+    expect(result.map(({ item, matches }) => [item.name, matches])).toEqual([
+      ['About', [0]],
+      ['Display Settings', [5]],
+    ]);
   });
 
-  it('includes strong matches and excludes weak ones with short query', () => {
+  it.each([
+    { query: 'ag', at: 'xA1234G', below: 'xA123456g', cutoff: 12, matches: [1, 6] },
+    { query: 'abc', at: 'xA12345B123456C', below: 'xA123456B1234567c', cutoff: 8, matches: [1, 7, 14] },
+  ])('applies the raw cutoff for "$query" before discounting keywords', ({ query, at, below, cutoff, matches }) => {
+    const keywords = vi.fn((label: string) => label === 'none' ? [below] : [at]);
+    expect(fuzzyMatch(query, below)?.score).toBe(cutoff - 1);
+    expect(fuzzyFilter(['none', below, at], query, (s) => s, keywords)).toEqual([
+      { item: at, score: cutoff, matches },
+      { item: below, score: cutoff - 5, matches: [] },
+    ]);
+    expect(keywords).not.toHaveBeenCalledWith(at);
+  });
+
+  it('keeps a prefix match and excludes a missing subsequence', () => {
     const testItems = [
       { id: 1, name: 'Agents' },    // 'ag' is prefix → strong
       { id: 2, name: 'Logging' },   // 'ag' is not present → no match
