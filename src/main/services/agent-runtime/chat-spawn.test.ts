@@ -5,6 +5,8 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
+import { removeTestTempDirSync } from '../../../../test/temp-dir';
+import { agentScratchDir } from '../agent-scratch';
 import type { ChatDriver, ChatDriverId, ChatDriverSession, ChatDriverStartOptions, ChatEvent } from '../../../shared/chat';
 import { CHAT_CONTRACT_VERSION } from '../../../shared/chat';
 import { HOST_SESSION_ENV_FIXTURE, USER_CLAUDE_CONFIG_FIXTURE } from '../../util/__fixtures__/host-session-env';
@@ -436,7 +438,7 @@ describe('chat spawn', () => {
       expect(await tryStartChatAgent(params, provider, undefined, null)).toBe('chat');
       const expected = { PATH: '/shell/bin', HOME: '/shell/home', SHELL_ONLY: 'preserved', ...launch };
       expect(probe.mock.calls[0][1]).toEqual(expected);
-      expect(driver.last.startOptions?.env).toMatchObject({ ...expected, CLUBHOUSE_AGENT_ID: params.agentId });
+      expect(driver.last.startOptions?.env).toMatchObject({ ...expected, CLUBHOUSE_AGENT_ID: params.agentId, CLUBHOUSE_SCRATCH_DIR: agentScratchDir(params.agentId) });
       expect(driver.last.startOptions?.env).not.toHaveProperty('CLAUDECODE');
       expect(driver.last.startOptions?.env).not.toHaveProperty('CLAUDE_CODE_ENTRYPOINT');
       expect(getShellEnvironment()).toHaveProperty('CLAUDECODE', '1');
@@ -456,7 +458,7 @@ describe('chat spawn', () => {
   });
 
   it.skipIf(process.platform === 'win32')('launches an env-node Codex shim for probe and session with a minimal app PATH', async () => {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'chat-launch-env-'));
+    const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'chat-launch-env-')));
     const bin = path.join(dir, 'bin');
     const report = path.join(dir, 'launches.jsonl');
     fs.mkdirSync(bin);
@@ -464,13 +466,15 @@ describe('chat spawn', () => {
     const shim = path.join(bin, 'codex');
     fs.writeFileSync(shim, `#!/usr/bin/env node
 const fs = require('fs');
-fs.appendFileSync(${JSON.stringify(report)}, JSON.stringify({ path: process.env.PATH, home: process.env.HOME, agent: process.env.CLUBHOUSE_AGENT_ID }) + '\\n');
+fs.appendFileSync(${JSON.stringify(report)}, JSON.stringify({ path: process.env.PATH, home: process.env.HOME, agent: process.env.CLUBHOUSE_AGENT_ID, scratch: process.env.CLUBHOUSE_SCRATCH_DIR }) + '\\n');
 const replies = ${JSON.stringify({ initialize: codexFixture.initializeResult, 'thread/start': codexFixture.threadStartResult })};
 require('readline').createInterface({ input: process.stdin }).on('line', line => {
   const msg = JSON.parse(line);
   if (msg.id !== undefined) process.stdout.write(JSON.stringify({ id: msg.id, result: replies[msg.method] || {} }) + '\\n');
 });
 `, { mode: 0o755 });
+    vi.stubEnv('HOME', dir);
+    vi.stubEnv('USERPROFILE', dir);
     vi.stubEnv('PATH', dir); // No node here: only the login shell PATH can launch the shim.
     vi.mocked(getShellEnvironment).mockReturnValue({ PATH: bin, HOME: dir });
     const codex = { ...provider, id: 'codex-cli', getBinaryPath: () => shim } as unknown as OrchestratorProvider;
@@ -480,12 +484,12 @@ require('readline').createInterface({ input: process.stdin }).on('line', line =>
       const launches = fs.readFileSync(report, 'utf8').trim().split('\n').map((line) => JSON.parse(line));
       expect(launches).toEqual([
         { path: bin, home: dir },
-        { path: bin, home: dir, agent: params.agentId },
+        { path: bin, home: dir, agent: params.agentId, scratch: agentScratchDir(params.agentId) },
       ]);
     } finally {
       await getAgentRuntime(params.agentId)?.stop();
       vi.unstubAllEnvs();
-      fs.rmSync(dir, { recursive: true, force: true });
+      removeTestTempDirSync(dir);
     }
   });
 

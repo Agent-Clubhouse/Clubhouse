@@ -7,6 +7,7 @@ import * as fs from 'fs';
 import { app, BrowserWindow, ipcMain, powerMonitor, session, net, protocol } from 'electron';
 import { cleanupTranscriptStaging } from './services/agent-runtime/chat-transcript';
 import { scheduleChatMediaPrune } from './services/agent-runtime/chat-media-retention';
+import { scheduleOrphanScratchSweep } from './services/agent-scratch-orphans';
 import { scheduleOrphanTranscriptSweep } from './services/agent-runtime/chat-transcript-orphans';
 import { registerAllHandlers } from './ipc';
 import { setHostEntryUrl } from './ipc/host-sender';
@@ -281,6 +282,7 @@ app.on('ready', async () => {
   scheduleChatMediaPrune(5 * 60_000);
   // Once per profile: transcripts left by agents deleted before they were removed with them (#4485).
   scheduleOrphanTranscriptSweep();
+  scheduleOrphanScratchSweep();
   // Pre-warm the shell environment cache in background so the first agent
   // wake doesn't pay the 500ms–2s login shell penalty.
   preWarmShellEnvironment();

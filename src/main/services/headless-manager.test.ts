@@ -1095,6 +1095,7 @@ describe('headless-manager', () => {
       await spawnHeadless('test-agent', '/project', '/usr/local/bin/claude', ['-p', 'test'], {
         ANTHROPIC_API_KEY: 'sk-test',
         CLUBHOUSE_AGENT_ID: 'test-agent',
+        CLUBHOUSE_SCRATCH_DIR: '/test/scratch/test-agent',
       });
 
       // Not a batch shim, so it's spawned directly on every platform.
@@ -1106,6 +1107,7 @@ describe('headless-manager', () => {
           env: expect.objectContaining({
             ANTHROPIC_API_KEY: 'sk-test',
             CLUBHOUSE_AGENT_ID: 'test-agent',
+            CLUBHOUSE_SCRATCH_DIR: '/test/scratch/test-agent',
           }),
         })
       );
@@ -2627,6 +2629,9 @@ describe('headless-manager _internal helpers', () => {
   // ── BUG-04: CWD Validation ──────────────────────────────────────────
 
   describe('spawnHeadless CWD validation', () => {
+    // Otherwise the stale-session sweep in another test reports these runs too.
+    afterEach(() => { mockProcess.emit('close', 0); });
+
     it('beforeSpawn: a run revoked while the cwd is checked never spawns, and the run it would replace is left alone (#3613 P5)', async () => {
       await spawnHeadless('fence-cwd', '/valid/path', '/usr/bin/agent', []);
       mockCpSpawn.mockClear();
@@ -2940,6 +2945,7 @@ describe('headless-manager stopAll (#2053)', () => {
     await vi.advanceTimersByTimeAsync(2_000);
     await expect(stopping).resolves.toBeUndefined();
     expect(appLog).toHaveBeenCalledWith('core:headless', 'warn', 'Headless runs did not all close before shutdown went on', expect.anything());
+    mockProcess.emit('close', 0);
   });
 
   it('returns at once with no runs', async () => {

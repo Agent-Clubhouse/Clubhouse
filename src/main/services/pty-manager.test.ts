@@ -1332,6 +1332,10 @@ describe('pty-manager', () => {
 
     it('killAll() ends a run still alive at its deadline', async () => {
       vi.useFakeTimers();
+      // Drain mock sessions left by other tests before counting this run's exits.
+      const previous = killAll();
+      await vi.advanceTimersByTimeAsync(2000);
+      await previous;
       const { onExit, processExit } = await running('agent_end_all');
       const done = killAll();
       expect(onExit).not.toHaveBeenCalled();
@@ -1488,6 +1492,7 @@ describe('pty-manager', () => {
       await spawn('agent_noenv', '/test', '/usr/local/bin/claude', [], {
         CLAUDECODE: 'should-be-removed',
         CLAUDE_CODE_ENTRYPOINT: 'should-be-removed',
+        CLUBHOUSE_SCRATCH_DIR: '/test/scratch/agent_noenv',
         KEEP_THIS: 'yes',
       });
 
@@ -1495,6 +1500,7 @@ describe('pty-manager', () => {
       const env = callArgs[2].env;
       expect(env.CLAUDECODE).toBeUndefined();
       expect(env.CLAUDE_CODE_ENTRYPOINT).toBeUndefined();
+      expect(env.CLUBHOUSE_SCRATCH_DIR).toBe('/test/scratch/agent_noenv');
       expect(env.KEEP_THIS).toBe('yes');
     });
 

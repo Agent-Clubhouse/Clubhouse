@@ -303,6 +303,7 @@ export function cleanSpawnEnv<T extends Record<string, string | undefined>>(env:
  */
 export const INHERITED_AGENT_ENV_VARS: readonly string[] = [
   'CLUBHOUSE_AGENT_ID',
+  'CLUBHOUSE_SCRATCH_DIR',
   'CLUBHOUSE_HOOK_NONCE',
   'CLUBHOUSE_MCP_PORT',
   'CLUBHOUSE_HOOK_PORT',

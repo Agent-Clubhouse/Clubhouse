@@ -101,13 +101,14 @@ const LAUNCHES: Array<[string, (env: Record<string, string>) => Promise<void>]> 
 
 describe('Copilot child environment', () => {
   it.each(LAUNCHES)('%s: passes the launch env and a fresh token, with nothing from the parent underneath', async (_path, launch) => {
-    const env = { ...launchEnv(), CLUBHOUSE_AGENT_ID: 'own-agent', CLUBHOUSE_HOOK_NONCE: 'own-nonce', CLUBHOUSE_MCP_PORT: '1111' };
+    const env = { ...launchEnv(), CLUBHOUSE_AGENT_ID: 'own-agent', CLUBHOUSE_SCRATCH_DIR: '/own/scratch', CLUBHOUSE_HOOK_NONCE: 'own-nonce', CLUBHOUSE_MCP_PORT: '1111' };
     await launch(env);
     const child = childEnv();
     expectNoParentOnlyMarkers(child);
     expect(child.PATH).toBe('synthetic-path');
     expect(child.SYNTHETIC_PROFILE).toBe('profile');
     expect(child.CLUBHOUSE_AGENT_ID).toBe('own-agent');
+    expect(child.CLUBHOUSE_SCRATCH_DIR).toBe('/own/scratch');
     expect(child.CLUBHOUSE_HOOK_NONCE).toBe('own-nonce');
     expect(child.CLUBHOUSE_MCP_PORT).toBe('1111');
     expect(child.CLUBHOUSE_HOOK_PORT).toBeUndefined();

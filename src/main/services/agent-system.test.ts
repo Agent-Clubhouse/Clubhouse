@@ -6,6 +6,7 @@ import { federationTurnInputs, startFederationTurnTracking, withFederationInput 
 import type { FederatedRequest } from '../../shared/dispatcher-federation-requests';
 import { describe, it, expect, vi, beforeAll, beforeEach, afterEach } from 'vitest';
 import * as path from 'path';
+import { agentScratchDir } from './agent-scratch';
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'fs';
 import { _setLocalWorkStoreForTesting, createLocalWorkStore } from './dispatcher-federation-local-work';
 import { app } from 'electron';
@@ -1304,6 +1305,7 @@ describe('agent-system', () => {
         ['--model', 'opus'],
         expect.objectContaining({
           CLUBHOUSE_AGENT_ID: 'agent-1',
+          CLUBHOUSE_SCRATCH_DIR: agentScratchDir('agent-1'),
           CLUBHOUSE_HOOK_NONCE: nonce,
         }),
         expect.any(Function),
@@ -2232,7 +2234,7 @@ describe('agent-system', () => {
       mockGetSpawnMode.mockReturnValueOnce('headless');
       mockMcpWaitReady.mockResolvedValueOnce(23456);
       const caps = provider.getCapabilities;
-      const hadMcpArgs = 'buildMcpArgs' in provider;
+      const previousMcpArgs = provider.buildMcpArgs;
       const mcpArgs = vi.fn(() => ['--mcp-flag']);
       provider.getCapabilities = vi.fn(() => ({ ...caps(), headless: true }));
       provider.buildHeadlessCommand = vi.fn(() => Promise.resolve({ binary, args: ['-p', 'mission'], env: {}, outputKind: 'stream-json' as const }));
@@ -2242,7 +2244,8 @@ describe('agent-system', () => {
       } finally {
         provider.getCapabilities = caps;
         delete provider.buildHeadlessCommand;
-        if (!hadMcpArgs) delete provider.buildMcpArgs;
+        if (previousMcpArgs === undefined) delete provider.buildMcpArgs;
+        else provider.buildMcpArgs = previousMcpArgs;
         untrackAgent('quick-1');
       }
       return mcpArgs;
@@ -4027,6 +4030,7 @@ describe('agent-system', () => {
         expect.objectContaining({
           CUSTOM_VAR: 'val',
           CLUBHOUSE_AGENT_ID: 'test-headless',
+          CLUBHOUSE_SCRATCH_DIR: agentScratchDir('test-headless'),
         }),
         'stream-json',
         expect.any(Function),

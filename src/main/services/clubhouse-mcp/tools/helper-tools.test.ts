@@ -1,4 +1,5 @@
 import * as path from 'path';
+import { agentScratchDir } from '../../agent-scratch';
 import * as fs from 'fs';
 import * as os from 'os';
 import { describe, it, expect, vi, beforeEach, beforeAll, afterEach } from 'vitest';
@@ -1258,9 +1259,11 @@ describe('start_helper effort (#2671)', () => {
     expect(mockStartDurableCreation).toHaveBeenCalledTimes(1);
   });
 
-  it('warns and starts when the list doesn\'t have a model the CLI accepts', async () => {
+  it('warns and starts when the list doesn\'t have a model the CLI accepts', async ({ onTestFinished }) => {
     controllableCreation();
     modelLists.set('claude-code', claudeLive);
+    const accepts = claudeAcceptsModel;
+    onTestFinished(() => { claudeAcceptsModel = accepts; });
     claudeAcceptsModel = () => true;
     const body = parse(await start({ model: 'opusplan', effort: 'high' }));
     expect(body.state).toBe('starting');
@@ -3162,7 +3165,7 @@ describe('list_helpers', () => {
     const body = parse(await callTool('orch', 'list_helpers', {}));
     const helpers = body.helpers as Array<Record<string, unknown>>;
     expect(helpers.map((h) => h.helperId).sort()).toEqual(['broken', 'making', 'mine']);
-    expect(helpers.find((h) => h.helperId === 'mine')).toMatchObject({ status: 'idle', branch: 'x/standby', ahead: 2, behind: 1, dirty: 1 });
+    expect(helpers.find((h) => h.helperId === 'mine')).toMatchObject({ status: 'idle', scratchDir: agentScratchDir('mine'), branch: 'x/standby', ahead: 2, behind: 1, dirty: 1 });
     expect(helpers.find((h) => h.helperId === 'making')).toMatchObject({ status: 'creating' });
     expect(helpers.find((h) => h.helperId === 'broken')).toMatchObject({ status: 'failed', reason: 'no space' });
     expect(mockGetGitInfo).toHaveBeenCalledTimes(1);

@@ -54,6 +54,7 @@ import { withSavedAccess } from '../free-agent-settings';
 import * as fsp from 'fs/promises';
 import * as path from 'path';
 import * as agentConfig from '../agent-config';
+import { scratchInstructions } from '../agent-scratch';
 import * as agentSystem from '../agent-system';
 import { getAllProviders, getProvider, type OrchestratorId, type OrchestratorProvider } from '../../orchestrators';
 import { getSettings as getOrchestratorSettings, whenDefaultsDetected } from '../orchestrator-settings';
@@ -924,7 +925,10 @@ async function writeInstructions(agent: DurableAgentConfig, dir: string = getDis
   }
   const role = roleOf(dir);
   const skills = await writeSkills(dir, role, provider);
-  await provider.writeInstructions(dir, await withDispatcherMemory(role === 'chat' ? chatInstructions(agent, skills) : appendSection(instructionsWithSkills(DISPATCHER_INSTRUCTIONS, 'work', skills), `Your name is ${cleanDispatcherName(agent.name) || DEFAULT_DISPATCHER_NAME}. The user chose it; use it when you introduce yourself.`)));
+  const instructions = role === 'chat' ? chatInstructions(agent, skills)
+    : appendSection(instructionsWithSkills(DISPATCHER_INSTRUCTIONS, 'work', skills), `Your name is ${cleanDispatcherName(agent.name) || DEFAULT_DISPATCHER_NAME}. The user chose it; use it when you introduce yourself.`);
+  const scratch = scratchInstructions(agent.id);
+  await provider.writeInstructions(dir, await withDispatcherMemory(scratch ? appendSection(instructions, scratch) : instructions));
   instructionsWrittenFor.set(dir, instructionsKey(agent));
 }
 
@@ -962,9 +966,9 @@ export function chatInstructions(agent: Pick<DurableAgentConfig, 'name'>, skills
   return appendSection(instructionsWithSkills(DISPATCHER_CHAT_INSTRUCTIONS, 'chat', skills), personalityInstructions(agent.name, getDispatcherPersonality()));
 }
 
-/** What an instructions file depends on besides memory: the CLI and shared name. */
+/** The CLI, scratch owner and shared name all appear in the instructions. */
 function instructionsKey(agent: DurableAgentConfig): string {
-  return `${agent.orchestrator ?? defaultDispatcherOrchestrator() ?? ''}\n${agent.name}`;
+  return `${agent.orchestrator ?? defaultDispatcherOrchestrator() ?? ''}\n${agent.id}\n${agent.name}`;
 }
 
 /**

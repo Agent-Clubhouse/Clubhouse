@@ -53,6 +53,7 @@ import { waitReady as waitBridgeReady } from '../bridge-server';
 import { ensureMcpBridge } from '../../mcp-bridge-starter';
 import type { McpToolResult } from '../types';
 import * as agentConfig from '../../agent-config';
+import { agentScratchDir } from '../../agent-scratch';
 import { agentRegistry, type LaunchAccess } from '../../agent-registry';
 import { startDurableCreation } from '../../agent-creation';
 import * as agentSystem from '../../agent-system';
@@ -1398,6 +1399,7 @@ export async function describeHelper({ projectPath, config: helper }: HelperEntr
     ...(helper.routing && { routing: helper.routing }),
     branch: helper.branch ?? null,
     worktreePath: helper.worktreePath ?? null,
+    scratchDir: agentScratchDir(helper.id),
     lastActivity: lastActivity(helper) ?? null,
     ...(helper.pendingTask && !isHelperSpawning(helper.id) && {
       taskPending: true,

@@ -8,6 +8,7 @@ import { isDurableCreationActive, stopDurableCreation } from './agent-durable-cr
 import { afterDeletion, helpersEnded, isLocalHelperOf, releaseForeignHelpersOf, releaseHelpersOf } from './agent-ending';
 import { AgentNotFoundError } from './agent-errors';
 import { branchesDisposedWith, hasWorkAtRisk, removeScratchWorktrees, workLostWith } from './agent-loss-checks';
+import { cleanAgentScratch } from './agent-scratch-cleanup';
 import { removeAgentWorktree } from './agent-worktree-removal';
 import { witnessWorktree, type WorktreeWitness } from './clubhouse-delivered-files';
 import { assertDeleteReview, noteDeleteReviewEffect } from './delete-review-guard';
@@ -132,7 +133,7 @@ async function disposeAgent(projectPath: string, agentId: string, options: { exp
   if (creating) throw new Error(`${agent.name} can't be deleted because ${creating}`);
   await assertDeleteReview(projectPath, agentId);
   // First, so a branch checked out only in one of them can still be cleaned up.
-  await removeScratchWorktrees(projectPath, agent);
+  const scratch = await removeScratchWorktrees(projectPath, agent);
   if (agent.worktreePath) await removeAgentWorktree(projectPath, agent, options.admitted);
 
   // Re-read: the cache may have been replaced while git ran.
@@ -152,6 +153,7 @@ async function disposeAgent(projectPath: string, agentId: string, options: { exp
   delete row.worktreePath;
   noteDeleteReviewEffect();
   await writeAgents(projectPath, agents);
+  if (scratch) await cleanAgentScratch(scratch);
   dropGrantRequestsFor(agentId);
   helpersEnded([agentId]);
   // A disposed helper never starts again, and the next one gets a new id: free what its sessions kept.

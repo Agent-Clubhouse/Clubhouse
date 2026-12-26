@@ -10,12 +10,14 @@ import * as path from 'path';
 import { errorText } from '../../shared/error-text';
 import type { DurableAgentConfig, GitLogEntry, HelperDisposeChecks, HelperDisposeCommit, ScratchWorktreeAtRisk } from '../../shared/types';
 import { execGitFileAsync } from './agent-git';
-import { agentScratchDir } from './agent-scratch';
+import { agentScratchDir, existingScratchDirectory, sameScratchDirectory, type ScratchDirectory } from './agent-scratch';
+import { scratchInUse } from './agent-scratch-cleanup';
 import { uncommittedPorcelain } from './clubhouse-owned-files';
 import { assertDeleteReview, noteDeleteReviewEffect } from './delete-review-guard';
 import { pathExists } from './fs-utils';
 import { appLog } from './log-service';
 import { logFailure } from './log-failure';
+import { insideWithoutLinks, isWithin } from './managed-agents/worktree-paths';
 import { assertRemoteManagementAuthority } from './remote-management-authority';
 
 /** A full commit SHA. */
@@ -427,11 +429,9 @@ async function realPathAllowingMissing(target: string): Promise<string> {
  * answer.
  */
 async function listScratchWorktrees(gitRoot: string, agentId: string): Promise<ScratchWorktree[]> {
-  const dir = agentScratchDir(agentId);
-  if (!dir || !(await pathExists(dir))) return [];
-  // A link in place of the folder points somewhere else: nothing there is ours.
-  if ((await fsp.lstat(dir)).isSymbolicLink() || !(await probeGitWorkTree(gitRoot))) return [];
-  const scratchRoot = await fsp.realpath(dir);
+  const scratch = await existingScratchDirectory(agentId);
+  if (!scratch || !(await probeGitWorkTree(gitRoot))) return [];
+  const scratchRoot = await fsp.realpath(scratch.dir);
   const found: ScratchWorktree[] = [];
   const listed = await execGitFileAsync(['worktree', 'list', '--porcelain'], gitRoot);
   for (const block of listed.split(/\r?\n\r?\n/)) {
@@ -485,32 +485,49 @@ async function scratchWorkAtRisk(worktree: ScratchWorktree, gitRoot: string, doo
  * Remove the agent's scratch worktrees that lose nothing, checked again just
  * before each removal. One with work, locked, or that can't be checked or
  * removed stays and is logged. Never `--force`, never `worktree prune` (it
- * would reach worktrees elsewhere), never a branch.
+ * would reach worktrees elsewhere), never a branch. Only return a directory
+ * eligible for further cleanup when nothing was kept or failed.
  */
-export async function removeScratchWorktrees(projectPath: string, agent: DurableAgentConfig): Promise<void> {
+export async function removeScratchWorktrees(
+  projectPath: string, agent: DurableAgentConfig,
+): Promise<ScratchDirectory | undefined> {
   const gitRoot = agentGitRoot(projectPath, agent);
   const dir = agentScratchDir(agent.id);
-  if (!gitRoot || !dir) return;
-  const kept = (worktreePath: string, reason: string) => appLog('core:agent-config', 'warn', 'Kept a temporary worktree', {
-    meta: { agentId: agent.id, worktreePath, reason },
-  });
+  if (!dir) return;
+  let scratch: ScratchDirectory | undefined;
+  const keptPaths: string[] = [];
+  const kept = (worktreePath: string, reason: string) => {
+    keptPaths.push(worktreePath);
+    appLog('core:agent-config', 'warn', 'Kept a temporary worktree', { meta: { agentId: agent.id, worktreePath, reason } });
+  };
   let worktrees: ScratchWorktree[];
   let doomed: string[];
   try {
+    scratch = await existingScratchDirectory(agent.id);
+    if (!scratch || scratchInUse(scratch, projectPath)) return;
+    if (!gitRoot) return scratch;
     worktrees = await listScratchWorktrees(gitRoot, agent.id);
-    if (worktrees.length === 0) return;
+    if (worktrees.length === 0) return scratch;
     doomed = await branchesDisposedWith(agent);
   } catch (err) {
     // telemetry-exempt: logged; nothing is removed
     kept(dir, errorText(err));
     return;
   }
-  for (const worktree of worktrees) {
+  // An ignored nested worktree can be invisible to its parent's cleanliness check.
+  // Check children first so removing the parent cannot erase one we kept.
+  for (const worktree of worktrees.sort((a, b) => b.path.length - a.path.length)) {
+    if (keptPaths.some(child => isWithin(worktree.path, child))) { kept(worktree.path, 'contains a kept worktree'); continue; }
     if (worktree.locked) { kept(worktree.path, 'locked'); continue; }
     try {
       const found = await scratchWorkAtRisk(worktree, gitRoot, doomed);
       if (found.dirty > 0 || found.unpushed > 0) { kept(worktree.path, 'has uncommitted or unpushed work'); continue; }
       await assertDeleteReview(projectPath, agent.id);
+      if (!await sameScratchDirectory(scratch) || scratchInUse(scratch, projectPath)) return;
+      if (!await insideWithoutLinks(await fsp.realpath(dir), worktree.path)) {
+        kept(worktree.path, 'worktree path changed');
+        continue;
+      }
       assertRemoteManagementAuthority();
       noteDeleteReviewEffect();
       // git's own cleanliness check must see untracked files whatever the user's config says.
@@ -520,6 +537,15 @@ export async function removeScratchWorktrees(projectPath: string, agent: Durable
       kept(worktree.path, errorText(err));
     }
   }
-  // Only an empty folder goes.
-  await fsp.rmdir(dir).catch(() => { /* telemetry-exempt: it still holds something */ });
+  // Leave non-worktree contents until the agent has actually been disposed.
+  if (keptPaths.length) return;
+  try {
+    if (!await sameScratchDirectory(scratch) || scratchInUse(scratch, projectPath)) return;
+    if ((await fsp.readdir(dir)).length) return scratch;
+    assertRemoteManagementAuthority();
+    await fsp.rmdir(dir);
+  } catch (err) {
+    // telemetry-exempt: best effort only, nothing more will be removed.
+    kept(dir, errorText(err));
+  }
 }

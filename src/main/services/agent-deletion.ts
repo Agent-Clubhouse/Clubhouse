@@ -7,6 +7,8 @@ import { readAgents, readAgentsEntry, writeAgents } from './agent-config-store';
 import { activeCreations, creationInProgressResult, isCreationOwnedElsewhere, isDurableCreationActive, stopDurableCreation } from './agent-durable-creation';
 import { afterDeletion, helpersEnded, releaseForeignHelpersOf, releaseHelpersOf } from './agent-ending';
 import { execGitFileAsync } from './agent-git';
+import { removeScratchWorktrees } from './agent-loss-checks';
+import { cleanAgentScratch } from './agent-scratch-cleanup';
 import { assertNotReviewed, prepareSaveAsPatch, savePatchFailure } from './agent-patch-delete';
 import { removeAgentChatMedia } from './agent-runtime/chat-media-retention';
 import { removeAgentTranscripts } from './agent-runtime/chat-transcript';
@@ -59,6 +61,7 @@ async function deleteDurableGuardedInner(projectPath: string, agentId: string, r
   }
 
   await assertDeleteReview(projectPath, agentId);
+  const scratch = await removeScratchWorktrees(projectPath, agent);
   const branch = agent.worktreePath ? await removeAgentWorktree(projectPath, agent, patch?.witness) : undefined;
 
   // Re-read: the cache may have been replaced while git ran.
@@ -69,6 +72,7 @@ async function deleteDurableGuardedInner(projectPath: string, agentId: string, r
   noteDeleteReviewEffect();
   await writeAgents(projectPath, releaseHelpersOf(agents.filter((a) => a.id !== agentId), agentId, released));
   if (patch) patch.recordRemoved = true;
+  if (scratch) await cleanAgentScratch(scratch);
   if (agent.parentAgentId && !isDisposedAgent(agent)) {
     const checks: HelperDisposeChecks = { dirty: 0, unpushed: 0, unmerged: null };
     captureHelperEval((store) => store.dispose(agentId, forced, checks));

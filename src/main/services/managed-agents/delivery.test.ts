@@ -853,6 +853,8 @@ describe('quickManagedLaunch (D25)', () => {
       service, projectPath: project, cwd: project, agentId: 'quick_3', agentName: 'brisk-wren', templateId: 'builtin-template-developer-no-merge', branch: 'fix/thing',
     }));
     expect(launch.instructions.startsWith('You are brisk-wren, an agent working in Clubhouse.\nYour workspace is ./ and your branch is fix/thing.\n\n')).toBe(true);
+    expect(launch.instructions).toContain(path.join(clubhouseBase.dir, 'scratch', 'quick_3').split(path.sep).join('/'));
+    expect(launch.instructions).not.toContain('@@ScratchPath');
     // Not the durable Identity's standby-branch wording.
     expect(launch.instructions).not.toContain('standby branch');
     expect(launch).toMatchObject({ skippedSkills: 4, missing: 0 });
