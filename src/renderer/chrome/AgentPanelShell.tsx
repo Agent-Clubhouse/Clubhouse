@@ -141,7 +141,8 @@ export function AgentPanelShell({ scope, children }: { scope: AgentPanelScope | 
     };
   }, [modal, key]);
 
-  const tabs = state.innerTabs[state.surface];
+  const artifacts = state.surface === 'artifacts';
+  const tabs = artifacts ? undefined : state.innerTabs[state.surface];
   const tabSurface = state.surface === 'terminal' || state.surface === 'browser' ? state.surface : null;
   // Remote browser streaming is unavailable, so a remote agent cannot add Browser tabs.
   const canAddTab = tabSurface === 'terminal' || (tabSurface === 'browser' && scope?.hostId === 'local');
@@ -150,13 +151,13 @@ export function AgentPanelShell({ scope, children }: { scope: AgentPanelScope | 
   const resize = (value: number) => patch({ width: Math.round(Math.max(PANEL_MIN, Math.min(max, value))) });
   const showTab = (id: string) => {
     if (state.surface === 'files') useAgentPanelStore.getState().openFile(scope!, id);
-    else patch({ innerTabs: { ...state.innerTabs, [state.surface]: { ...tabs!, activeTab: id, tabs: tabs!.tabs.map(t => t.id === id && state.surface === 'artifacts' ? { ...t, version: t.pendingVersion ?? t.version, pendingVersion: undefined, changed: false } : t) } } });
+    else patch({ innerTabs: { ...state.innerTabs, [state.surface]: { ...tabs!, activeTab: id } } });
   };
   return <div ref={root} className="relative flex h-full min-w-0 min-h-0" data-testid="agent-panel-shell">
     <div className="flex-1 min-w-0 min-h-0" hidden={expanded} inert={modal || expanded ? true : undefined}>{children}</div>
     {visible && !overlay && !expanded && <div role="separator" tabIndex={0} aria-label="Resize agent panel" aria-orientation="vertical"
       aria-valuemin={PANEL_MIN} aria-valuemax={max} aria-valuenow={width}
-      className="w-[6px] flex-shrink-0 cursor-col-resize bg-surface-0 focus-visible:outline focus-visible:outline-2 focus-visible:outline-ctp-blue touch-none"
+      className={`w-[6px] flex-shrink-0 cursor-col-resize ${artifacts ? 'bg-ctp-base' : 'bg-surface-0'} focus-visible:outline focus-visible:outline-2 focus-visible:outline-ctp-blue touch-none`}
       onKeyDown={event => {
         if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
         event.preventDefault();
@@ -177,9 +178,9 @@ export function AgentPanelShell({ scope, children }: { scope: AgentPanelScope | 
     {/* The sheet stays inside the measured body, leaving the 40px rail reachable. */}
     <section ref={panel} id="agent-panel" role={modal ? 'dialog' : 'region'} aria-label={`${label} panel`} aria-modal={modal || undefined}
       hidden={!visible} inert={!visible ? true : undefined} data-testid="agent-panel" data-mode={expanded ? 'expanded' : overlay ? 'sheet' : 'split'}
-      className={`min-w-0 min-h-0 flex-col bg-ctp-base border-l border-surface-1 ${visible ? 'flex' : ''} ${overlay && !expanded ? 'absolute inset-y-0 right-[40px] z-20 shadow-xl' : ''} ${expanded ? 'flex-1' : 'flex-shrink-0'}`}
+      className={`min-w-0 min-h-0 flex-col bg-ctp-base border-l ${artifacts ? 'border-surface-0' : 'border-surface-1'} ${visible ? 'flex' : ''} ${overlay && !expanded ? 'absolute inset-y-0 right-[40px] z-20 shadow-xl' : ''} ${expanded ? 'flex-1' : 'flex-shrink-0'}`}
       style={expanded ? undefined : { width: overlay ? Math.min(width, Math.max(0, available - RAIL_WIDTH)) : width }}>
-      <div className="flex flex-wrap items-center gap-1 px-2 py-1.5 border-b border-surface-0 bg-ctp-mantle text-xs">
+      {!artifacts && <div className="flex flex-wrap items-center gap-1 px-2 py-1.5 border-b border-surface-0 bg-ctp-mantle text-xs">
         <strong className="mr-auto pl-1 truncate">{label}</strong>
         {state.surface !== 'changes' && state.surface !== 'terminal' && <label className="inline-flex items-center gap-1.5 px-1 py-1 text-ctp-subtext0"><Toggle aria-label="Follow" checked={state.surface === 'files' ? fileTab?.follow ?? state.follow : state.follow}
           onChange={follow => state.surface === 'files' ? useAgentPanelStore.getState().setFileFollow(scope!, follow) : patch({ follow })} /> Follow</label>}
@@ -193,7 +194,7 @@ export function AgentPanelShell({ scope, children }: { scope: AgentPanelScope | 
           disabled={!canSplit} title={!canSplit ? 'Widen the chat area to fit a panel beside chat' : overlay ? 'Pin beside chat' : 'Show as sheet'}
           onClick={() => patch({ sheet: !overlay, expanded: false })}>Pin</button>
         <button type="button" className={panelButton} aria-label="Close panel" onClick={close}>Close</button>
-      </div>
+      </div>}
       {!!tabs?.tabs.length && <div role="tablist" aria-label={`${label} tabs`} className="flex items-center gap-1 px-2 py-1 border-b border-surface-0 overflow-x-auto text-xs">
         {tabs.tabs.map(tab => <div key={tab.id} role="presentation" className={`flex flex-shrink-0 items-center rounded border ${tabs?.activeTab === tab.id ? 'bg-surface-0 border-surface-1 text-ctp-text' : 'border-transparent text-ctp-subtext0 hover:bg-surface-0'}`}>
           <button type="button" role="tab" id={`agent-panel-tab-${tab.id}`} aria-controls="agent-panel-inner-content" aria-selected={tabs?.activeTab === tab.id}
@@ -223,7 +224,7 @@ export function AgentPanelShell({ scope, children }: { scope: AgentPanelScope | 
         {scope && <>
           {panelSurfaceAllowed(scope, 'files') && <div hidden={state.surface !== 'files'} inert={state.surface !== 'files' ? true : undefined} className="h-full"><AgentPanelFilesSurface key={`files:${key}`} scope={scope} /></div>}
           {panelSurfaceAllowed(scope, 'changes') && <div hidden={state.surface !== 'changes'} inert={state.surface !== 'changes' ? true : undefined} className="h-full"><AgentPanelChangesSurface key={`changes:${key}`} scope={scope} /></div>}
-          <div hidden={state.surface !== 'artifacts'} inert={state.surface !== 'artifacts' ? true : undefined} className="h-full"><AgentPanelArtifactsSurface key={`artifacts:${key}`} scope={scope} active={visible && state.surface === 'artifacts'} /></div>
+          <div hidden={state.surface !== 'artifacts'} inert={state.surface !== 'artifacts' ? true : undefined} className="h-full"><AgentPanelArtifactsSurface key={`artifacts:${key}`} scope={scope} active={visible && artifacts} overlay={overlay} canSplit={canSplit} /></div>
           {panelSurfaceAllowed(scope, 'terminal') && hasShown('terminal') && <div hidden={state.surface !== 'terminal'} className="h-full"><AgentPanelTerminalSurface key={`terminal:${key}`} scope={scope} /></div>}
           {(hasShown('browser') || !!liveBrowserTabs?.length) && <div hidden={state.surface !== 'browser'} className="h-full"><AgentPanelBrowserSurface key={`browser:${key}`} scope={scope} allowedTabIds={hasShown('browser') ? undefined : liveBrowserTabs} /></div>}
         </>}

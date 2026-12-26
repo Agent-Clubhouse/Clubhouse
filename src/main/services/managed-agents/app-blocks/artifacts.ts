@@ -2,7 +2,7 @@
 export const ARTIFACTS_BLOCK_ID = 'builtin-block-artifacts';
 export const ARTIFACTS_BLOCK_TEXT = `# Artifacts
 
-Create an artifact when an interactive explanation, prototype, chart or document helps the person inspect your work. Build a self-contained folder inside your own worktree: index.html plus relative CSS, scripts and images. No symlinks or external dependencies; remote content is off until the person consents.
+Create an artifact when an interactive explanation, prototype, chart or document helps the person inspect your work. Build a self-contained folder inside your own worktree. A single index.html with static <style> and <script> blocks works, as does a multi-file folder with relative CSS, scripts and images. Inline style="..." is supported. CSP blocks inline on*= event handlers (including those in generated HTML). Use addEventListener or event delegation. Avoid symlinks and external dependencies. Remote content is off until the person consents.
 
 Call artifact_show({ path, title }) to snapshot the folder and open your own panel. Reuse its artifactId with artifact_show to publish another immutable version. artifact_list({}) lists only your artifacts. These tools never target another agent.
 

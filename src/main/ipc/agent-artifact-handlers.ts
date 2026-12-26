@@ -1,4 +1,4 @@
-import type { WebContents } from 'electron';
+import type { Rectangle, WebContents } from 'electron';
 import { IPC } from '../../shared/ipc-channels';
 import { artifactHostInput } from '../services/agent-artifact/host-input';
 import type { AgentArtifactManager } from '../services/agent-artifact/manager';
@@ -9,8 +9,15 @@ import { stringArg, numberArg, booleanArg, type ArgValidator } from './validatio
 
 const id = stringArg({ maxLength: 256 });
 const dimension: ArgValidator<number> = value => {
-  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 1 || value > 2048) throw new Error('agent-artifact:bounds');
+  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 1 || value > 4096) throw new Error('agent-artifact:bounds');
   return value;
+};
+const viewport: ArgValidator<Rectangle | null> = value => {
+  if (value === null) return null;
+  if (!value || typeof value !== 'object' || Array.isArray(value) || Object.keys(value).length !== 4) throw new Error('agent-artifact:bounds');
+  const { x, y, width, height } = value as Rectangle;
+  if (![x, y, width, height].every(n => Number.isSafeInteger(n) && n >= 0 && n <= 16384) || !width || !height) throw new Error('agent-artifact:bounds');
+  return { x, y, width, height };
 };
 const coordinate: ArgValidator<number> = value => {
   if (typeof value !== 'number' || !Number.isFinite(value) || value < 0 || value > 8192) throw new Error('agent-artifact:anchor');
@@ -39,6 +46,8 @@ function handleArtifact<Args extends unknown[]>(
 export function registerAgentArtifactHandlers(): void {
   handleArtifact(IPC.AGENT_ARTIFACT.LIST, [], manager => manager.list());
   handleArtifact(IPC.AGENT_ARTIFACT.OPEN, [id, numberArg({ integer: true, min: 1 })], (manager, owner, artifact, version) => manager.open(owner, artifact, version));
+  handleArtifact(IPC.AGENT_ARTIFACT.SET_BOUNDS, [id, viewport], (manager, owner, view, bounds) => manager.setBounds(owner, view, bounds));
+  handleArtifact(IPC.AGENT_ARTIFACT.STATUS, [id], (manager, owner, view) => manager.status(owner, view));
   handleArtifact(IPC.AGENT_ARTIFACT.FRAME, [id, dimension, dimension], (manager, owner, view, width, height) => manager.frame(owner, view, width, height));
   handleArtifact(IPC.AGENT_ARTIFACT.INPUT, [id, artifactHostInput], (manager, owner, view, input) => manager.input(owner, view, input));
   handleArtifact(IPC.AGENT_ARTIFACT.CLOSE, [id], (manager, owner, view) => manager.close(owner, view));

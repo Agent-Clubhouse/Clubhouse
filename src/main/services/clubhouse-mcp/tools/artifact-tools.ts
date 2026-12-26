@@ -34,7 +34,7 @@ export function registerArtifactTools(): void {
           const published = await manager.publish(agentId, nonce, args.path, args.title, args.artifactId as string | undefined);
           if (agentRegistry.get(agentId) !== registration || registration?.nonce !== nonce) throw new Error('agent-artifact:denied');
           result = published;
-          commandPane(agentId, { surface: 'artifacts', artifactId: published.artifactId, version: published.version });
+          commandPane(agentId, { surface: 'artifacts', artifactId: published.artifactId, title: published.title, version: published.version });
         } else if (name === 'artifact_list') {
           result = manager.list().filter(row => row.agentId === agentId);
         } else {

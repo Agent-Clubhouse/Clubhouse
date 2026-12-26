@@ -4,6 +4,11 @@ import { builtinParts, BUILTIN_MANIFEST } from '../builtins';
 import { composeInstructions } from '../../asset-catalog/composer';
 
 describe('app-owned Artifacts part', () => {
+  it('describes the sealed inline policy for single-file and multi-file artifacts', () => {
+    for (const phrase of ['single index.html', '<style>', '<script>', 'multi-file', 'style="..."', 'on*=', 'addEventListener']) {
+      expect(ARTIFACTS_BLOCK_TEXT).toContain(phrase);
+    }
+  });
   it('registers once, outside builder personas, within the instruction budget', () => {
     const parts = builtinParts().filter(part => part.id === ARTIFACTS_BLOCK_ID);
     expect(parts).toHaveLength(1);

@@ -41,6 +41,19 @@ beforeEach(() => {
 afterEach(() => { cleanup(); vi.restoreAllMocks(); });
 const shell = (child = <textarea aria-label="Chat draft" defaultValue="unsent" />) => <AgentPanelShell scope={scope}>{child}</AgentPanelShell>;
 describe('agent panel shell', () => {
+  it('delegates all artifact chrome to one surface without a duplicate header or UUID tablist', () => {
+    const id = '3beeabae-c842-44db-bbbd-e1fe094cf2fd';
+    useAgentPanelStore.getState().update(scope, { open: true, surface: 'artifacts', innerTabs: {
+      artifacts: { activeTab: id, tabs: [{ id, artifactId: id, title: id }] },
+    } });
+    render(<AgentPanelShell scope={scope}>Chat</AgentPanelShell>);
+    const panel = screen.getByTestId('agent-panel');
+    expect(within(panel).getByTestId('persistent-artifacts')).toBeVisible();
+    expect(within(panel).queryByRole('tablist')).toBeNull();
+    expect(within(panel).queryByRole('tabpanel')).toBeNull();
+    expect(panel.textContent).not.toContain(id);
+    expect(within(panel).queryByText('Artifacts')).toBeNull();
+  });
   it('restricts Dispatcher mounts and rail, clamps saved state, and restores the full helper panel', () => {
     vi.mocked(useLegacyPluginTabs).mockReturnValue([{ id: 'canvas', label: 'Canvas', layout: 'sidebar-content' } as never]);
     const dispatcherScope = { hostId: 'local', projectId: 'dispatcher', agentId: 'chat', allowedSurfaces: DISPATCHER_PANEL_SURFACES };

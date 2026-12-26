@@ -55,8 +55,8 @@ it('carries validated artifact selection and defers an active version change wit
  expect(next.innerTabs.artifacts?.activeTab).toBe('report');
  expect(next.innerTabs.artifacts?.tabs[0]).toMatchObject({ artifactId: 'report', version: 1, pendingVersion: 2, changed: true });
  expect(next.changed.artifacts).toBe(true);
- const following = openPane(first, { surface: 'artifacts', artifactId: 'report', version: 2 });
- expect(following.innerTabs.artifacts?.tabs[0]).toMatchObject({ version: 2, changed: false });
+ const following = openPane(first, { surface: 'artifacts', artifactId: 'report', version: 2, title: 'Weekly progress' });
+ expect(following.innerTabs.artifacts?.tabs[0]).toMatchObject({ version: 2, changed: false, title: 'Weekly progress' });
 });
 it.each([
  { surface: 'files', path: 'index.html', artifactId: 'report' }, { surface: 'terminal', version: 1 },

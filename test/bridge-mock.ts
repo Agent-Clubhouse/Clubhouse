@@ -1213,6 +1213,8 @@ export function createBridgeMock() {
       onCanvasPopoutRevealCanceled: () => noop,
     },
     agentArtifact: {
+      setBounds: async () => undefined,
+      status: async () => ({ dirty: false, hasRemoteUrls: false, blockedRemoteRequests: 0, documentGeneration: 'test' }),
       frame: async () => ({ image: '', width: 800, height: 600, dirty: false, dataRevision: 0, clearGeneration: 0, documentGeneration: 'test' }),
       input: async () => undefined,
       list: async () => [], open: async () => ({ view: 'artifact-test', documentGeneration: 'test' }),

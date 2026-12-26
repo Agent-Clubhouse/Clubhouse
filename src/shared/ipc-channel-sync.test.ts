@@ -197,7 +197,7 @@ describe('IPC Channel Sync', () => {
       expect(trustedSource).not.toContain(IPC.AGENT_ARTIFACT[key]);
     }
     expect(Object.keys(api.agentArtifact).sort()).toEqual([
-      'clear', 'close', 'confirm', 'consent', 'deleteSnapshots', 'frame', 'input', 'list', 'observe', 'open', 'pins', 'previewChanges', 'previewComment', 'storage',
+      'clear', 'close', 'confirm', 'consent', 'deleteSnapshots', 'frame', 'input', 'list', 'observe', 'open', 'pins', 'previewChanges', 'previewComment', 'setBounds', 'status', 'storage',
     ]);
     expect(Object.values(api.agentArtifact).every(method => typeof method === 'function')).toBe(true);
     expect(api).not.toHaveProperty('agentArtifacts');

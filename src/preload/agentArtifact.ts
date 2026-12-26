@@ -5,6 +5,8 @@ import type { AgentArtifactApi } from '../shared/agent-artifact-types';
 export const agentArtifact: AgentArtifactApi = {
   list: () => ipcRenderer.invoke(IPC.AGENT_ARTIFACT.LIST),
   open: (id, version) => ipcRenderer.invoke(IPC.AGENT_ARTIFACT.OPEN, id, version),
+  setBounds: (view, bounds) => ipcRenderer.invoke(IPC.AGENT_ARTIFACT.SET_BOUNDS, view, bounds),
+  status: view => ipcRenderer.invoke(IPC.AGENT_ARTIFACT.STATUS, view),
   frame: (view, width, height) => ipcRenderer.invoke(IPC.AGENT_ARTIFACT.FRAME, view, width, height),
   input: (view, input) => ipcRenderer.invoke(IPC.AGENT_ARTIFACT.INPUT, view, input),
   close: view => ipcRenderer.invoke(IPC.AGENT_ARTIFACT.CLOSE, view),

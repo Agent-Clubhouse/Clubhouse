@@ -4,7 +4,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { randomUUID } from 'crypto';
 import { nativeImage, nativeTheme, type WebContents } from 'electron';
-import { AGENT_ARTIFACT_AGENT_WAITING, AGENT_ARTIFACT_REMOTE_DISCLOSURE, AGENT_ARTIFACT_CAPS as CAPS, type AgentArtifactFrame, type AgentArtifactInput, type AgentArtifactIdentity, type AgentArtifactMetadata, type AgentArtifactFence, type AgentArtifactAnchor, type AgentArtifactObservation, type AgentArtifactConsent, type AgentArtifactStorageRow, type AgentArtifactDataOperation, type AgentArtifactPin } from '../../../shared/agent-artifact-types';
+import { AGENT_ARTIFACT_AGENT_WAITING, AGENT_ARTIFACT_REMOTE_DISCLOSURE, AGENT_ARTIFACT_CAPS as CAPS, type AgentArtifactFrame, type AgentArtifactStatus, type AgentArtifactVersion, type AgentArtifactInput, type AgentArtifactIdentity, type AgentArtifactMetadata, type AgentArtifactFence, type AgentArtifactAnchor, type AgentArtifactObservation, type AgentArtifactConsent, type AgentArtifactStorageRow, type AgentArtifactDataOperation, type AgentArtifactPin } from '../../../shared/agent-artifact-types';
 import { agentRegistry } from '../agent-registry';
 import { getAgentRuntime } from '../agent-runtime';
 import { isAgentWaitingError } from '../agent-runtime/terminal-input-guard';
@@ -27,7 +27,7 @@ interface View {
   id: string; owner: WebContents; ownerFrame: Electron.WebFrameMain; sandbox: AgentArtifactSandbox;
   identity: AgentArtifactIdentity; version: number; data: AgentArtifactDataStore;
   registration: NonNullable<ReturnType<typeof agentRegistry.get>>; nonce: string | undefined; remote: boolean;
-  capturing?: boolean; capturedAt?: number; width?: number; height?: number;
+  positioned?: boolean; capturing?: boolean; capturedAt?: number; width?: number; height?: number;
   ready: boolean; observation?: AgentArtifactObservation;
   stop(): void; css?: string; theme(): void;
 }
@@ -79,18 +79,41 @@ export class AgentArtifactManager {
     await this.snapshots.snapshot({ identity, worktree: registration.cwd, current }, relative, title);
     return this.list().find(row => row.artifactId === artifactId)!;
   }
+  /** Advisory only. Inspect the admitted version, never reopen agent-supplied paths. */
+  private publicationWarnings(manifest: AgentArtifactVersion): { warnings?: string[] } {
+    try {
+      for (const entry of manifest.entries) {
+        if (!/\.(?:html|m?js)$/.test(entry.name)) continue;
+        const resource = this.snapshots.openResource(manifest, manifest.version, entry.name);
+        try {
+          if (/<[a-z][^<>]*[\s/]on[a-z][a-z0-9_-]*\s*=/i.test(resource.read(0, CAPS.snapshotBytes).toString('utf8'))) {
+            return { warnings: ['CSP blocks inline on*= event handlers. Use addEventListener or event delegation instead.'] };
+          }
+        } finally { resource.close(); }
+      }
+    } catch {
+      // telemetry-exempt: advisory scanning cannot invalidate a completed publication or leak source.
+    }
+    return {};
+  }
   /** Publish only after the authenticated snapshot store has admitted the entire version. */
   async publish(agentId: string, nonce: string, relative: string, title: string, artifactId?: string) {
     const metadata = await this.show(agentId, nonce, relative, title, artifactId);
     const manifest = this.snapshots.versions(metadata).find(row => row.version === metadata.latestVersion)!;
-    return { artifactId: metadata.artifactId, version: manifest.version, title: manifest.title, bytes: manifest.bytes, fileCount: manifest.entries.length };
+    return { artifactId: metadata.artifactId, version: manifest.version, title: manifest.title, bytes: manifest.bytes, fileCount: manifest.entries.length, ...this.publicationWarnings(manifest) };
   }
   list(): AgentArtifactMetadata[] {
     const result = new Map<string, AgentArtifactMetadata>();
     for (const row of this.snapshots.all()) {
       const key = artifactIdentityKey(row), previous = result.get(key);
-      if (previous) { previous.versions = [...previous.versions, row.version]; previous.latestVersion = Math.max(previous.latestVersion, row.version); previous.title = row.title; }
-      else result.set(key, { hostId: row.hostId, pairingIncarnation: row.pairingIncarnation, projectId: row.projectId, agentId: row.agentId, artifactId: row.artifactId, title: row.title, versions: [row.version], latestVersion: row.version });
+      const details = { version: row.version, createdAt: row.createdAt, bytes: row.bytes };
+      if (previous) {
+        previous.versionDetails = [...(previous.versionDetails ?? []), details];
+        previous.versions = [...previous.versions, row.version];
+        previous.latestVersion = Math.max(previous.latestVersion, row.version);
+        previous.title = row.title;
+      }
+      else result.set(key, { hostId: row.hostId, pairingIncarnation: row.pairingIncarnation, projectId: row.projectId, agentId: row.agentId, artifactId: row.artifactId, title: row.title, versionDetails: [details], versions: [row.version], latestVersion: row.version });
     }
     for (const identity of this.snapshots.identities()) if (!result.has(artifactIdentityKey(identity))) result.set(artifactIdentityKey(identity), { ...identity, title: 'Unpublished snapshot', versions: [], latestVersion: 0 });
     return [...result.values()];
@@ -195,10 +218,27 @@ export class AgentArtifactManager {
     catch (error) { await this.close(owner, id); throw error; }
     return { view: id, documentGeneration: sandbox.documentGeneration };
   }
+  setBounds(owner: WebContents, id: string, bounds: Electron.Rectangle | null): void {
+    const view = this.view(owner, id);
+    view.sandbox.setBounds(bounds);
+    if (bounds) {
+      view.positioned = true;
+      view.width = bounds.width;
+      view.height = bounds.height;
+    }
+  }
+  status(owner: WebContents, id: string): AgentArtifactStatus {
+    const { sandbox, data } = this.view(owner, id);
+    return { dirty: data.dirty, hasRemoteUrls: sandbox.manifest.hasRemoteUrls, blockedRemoteRequests: sandbox.blockedRemoteRequests, documentGeneration: sandbox.documentGeneration };
+  }
   /** Raster bytes come only from native capture, never from artifact HTML or guest IPC. */
   async frame(owner: WebContents, id: string, width: number, height: number): Promise<AgentArtifactFrame> {
-    if (![width, height].every(n => Number.isSafeInteger(n) && n >= 1 && n <= 2048) || width * height > 2 * 1024 * 1024) throw new Error('agent-artifact:bounds');
     const view = this.view(owner, id), fence = JSON.stringify(this.fence(view));
+    // A full-size native viewport can exceed the standalone raster budget. It
+    // may only be captured at its existing size, never resized by frame IPC.
+    const limit = view.positioned ? 4096 : 2048;
+    if (![width, height].every(n => Number.isSafeInteger(n) && n >= 1 && n <= limit) || width * height > limit * limit / 2 ||
+        (view.positioned && (width !== view.width || height !== view.height))) throw new Error('agent-artifact:bounds');
     if (view.capturing || view.capturedAt !== undefined && Date.now() - view.capturedAt < 200) throw new Error('agent-artifact:busy');
     view.capturing = true;
     try {
@@ -207,23 +247,32 @@ export class AgentArtifactManager {
       }
       const image = await view.sandbox.guest.webContents.capturePage();
       if (JSON.stringify(this.fence(view)) !== fence || image.isEmpty()) throw new Error('agent-artifact:stale');
-      const bytes = image.resize({ width, height }).toPNG();
+      // Keep CSS coordinates for anchors and the full native representation for display.
+      const bytes = image.toPNG({ scaleFactor: Math.max(1, ...image.getScaleFactors()) });
       if (bytes.length > 8 * 1024 * 1024) throw new Error('agent-artifact:capture');
       return { image: 'data:image/png;base64,' + bytes.toString('base64'), width, height, dirty: view.data.dirty, dataRevision: view.data.dataRevision, clearGeneration: view.data.clearGeneration, documentGeneration: view.sandbox.documentGeneration };
     } finally { view.capturing = false; view.capturedAt = Date.now(); }
   }
   input(owner: WebContents, id: string, input: AgentArtifactInput): void {
     const view = this.view(owner, id), guest = view.sandbox.guest.webContents;
+    if ('keyCode' in input && /^(?:Shift|Control|Alt|Meta|CapsLock|AltGraph|Fn|Dead|Unidentified)$/i.test(input.keyCode)) return;
     const release = agentArtifactRateBudget.enter(artifactIdentityKey(view.identity), `input:${owner.id}`);
     try {
-      guest.focus();
       if (input.type === 'click' || input.type === 'wheel') {
-        if (input.x >= (view.width ?? 0) || input.y >= (view.height ?? 0)) throw new Error('agent-artifact:bounds');
+        // Drop stale coordinates from a resize instead of clicking the wrong element.
+        if (input.x >= (view.width ?? 0) || input.y >= (view.height ?? 0)) return;
+        guest.focus();
         if (input.type === 'click') {
           guest.sendInputEvent({ type: 'mouseDown', x: input.x, y: input.y, button: 'left', clickCount: 1 });
           guest.sendInputEvent({ type: 'mouseUp', x: input.x, y: input.y, button: 'left', clickCount: 1 });
         } else guest.sendInputEvent({ type: 'mouseWheel', x: input.x, y: input.y, deltaX: input.deltaX, deltaY: input.deltaY });
-      } else guest.sendInputEvent({ type: input.type, keyCode: input.keyCode, modifiers: input.modifiers });
+      } else {
+        guest.focus();
+        try { guest.sendInputEvent({ type: input.type, keyCode: input.keyCode, modifiers: input.modifiers }); }
+        catch { // telemetry-exempt: Electron rejects unmapped platform keys. Never log key input.
+          this.view(owner, id);
+        }
+      }
     } finally { release(); }
   }
   async close(owner: WebContents, id: string): Promise<void> {

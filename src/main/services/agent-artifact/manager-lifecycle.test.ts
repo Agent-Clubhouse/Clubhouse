@@ -90,6 +90,17 @@ describe.skipIf(process.platform === 'win32')('an artifact from publishing to de
   });
   afterEach(() => { vi.restoreAllMocks(); removeTestTempDirSync(base); });
 
+  it.each(['index.html', 'app.js', 'main.mjs'])('warns without refusing inline handlers in %s', async file => {
+    fs.writeFileSync(path.join(worktree, 'report', file), '<button ONCLICK = "go()">Go</button>');
+    expect(await publish()).toMatchObject({ version: 1, warnings: [expect.stringMatching(/on\*=.*addEventListener/)] });
+    fs.writeFileSync(path.join(worktree, 'report', file), 'const one = 1; button.onclick = go;');
+    expect(await publish()).not.toHaveProperty('warnings');
+  });
+  it('keeps publication successful when advisory inspection fails', async () => {
+    vi.spyOn(manager.snapshots, 'openResource').mockImplementation(() => { throw new Error('unavailable'); });
+    expect(await publish()).toMatchObject({ version: 1, title: 'Report' });
+  });
+
   describe('after a restart', () => {
     it('keeps the host, each version under its latest title, and the saved data', async () => {
       await publish('First draft');
