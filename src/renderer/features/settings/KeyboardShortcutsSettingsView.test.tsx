@@ -1,4 +1,5 @@
 import { render, screen, fireEvent } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { KeyboardShortcutsSettingsView } from './KeyboardShortcutsSettingsView';
 import { buildShortcuts, CHROME_SHORTCUTS, useKeyboardShortcutsStore } from '../../stores/keyboardShortcutsStore';
 import { usePluginStore } from '../../plugins/plugin-store';
@@ -91,6 +92,35 @@ describe('KeyboardShortcutsSettingsView', () => {
     expect(screen.getByText('Command Palette')).toBeInTheDocument();
     expect(screen.getByText('Toggle Settings')).toBeInTheDocument();
     expect(screen.getByText('Focus Chat')).toBeInTheDocument();
+  });
+
+  it('keeps focus on the named binding when recording, cancelling, saving and resetting', async () => {
+    const user = userEvent.setup();
+    useKeyboardShortcutsStore.setState({
+      startEditing: (editingId) => useKeyboardShortcutsStore.setState({ editingId }),
+      stopEditing: () => useKeyboardShortcutsStore.setState({ editingId: null }),
+      setBinding: (id, currentBinding) => useKeyboardShortcutsStore.setState(({ shortcuts }) => ({
+        shortcuts: { ...shortcuts, [id]: { ...shortcuts[id], currentBinding } }, editingId: null,
+      })),
+      resetBinding: (id) => useKeyboardShortcutsStore.getState().setBinding(id, 'Meta+K'),
+    });
+    render(<KeyboardShortcutsSettingsView />);
+    const binding = screen.getByRole('button', { name: /Command Palette/ });
+    binding.focus();
+    await user.keyboard('{Enter}');
+    expect(binding).toHaveFocus();
+    expect(binding).toHaveAccessibleName(/Press a key combo/);
+    await user.keyboard('{Escape}');
+    expect(binding).toHaveFocus();
+    expect(binding).toHaveAccessibleName(/Command Palette.*K/);
+    await user.keyboard(' {Control>}p{/Control}');
+    expect(binding).toHaveFocus();
+    expect(binding).toHaveAccessibleName(/Command Palette.*P/i);
+    await user.tab({ shift: true });
+    expect(screen.getByRole('button', { name: 'Reset Command Palette to default' })).toHaveFocus();
+    await user.keyboard('{Enter}');
+    expect(binding).toHaveFocus();
+    expect(binding).toHaveAccessibleName(/Command Palette.*K/);
   });
 
   it('lists the five Chrome panel slots and toggle without retired tab rows', () => {

@@ -13,6 +13,7 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import type { Agent } from '../../../../shared/types';
 import { IconButton, Tooltip } from '../../../components/Tooltip';
+import { moveRadio } from '../../../components/radioGroup';
 import { holdChromeSurface, reportChromeFeature } from '../../../chrome/telemetry';
 import { OrchestratorGlyph } from '../OrchestratorGlyph';
 import { AgentContextMenu, useAgentRowActions } from '../useAgentRowActions';
@@ -61,7 +62,7 @@ export function RuntimeSwitch({ value, onChange, disabled, compact, review }: {
   const views: RuntimeView[] = onChange ? ['chat', 'terminal'] : [value];
   return (
     <span className="inline-flex items-center gap-1">
-      <span className="inline-flex gap-0.5 p-0.5 rounded-[7px] bg-ctp-crust" role="radiogroup" aria-label="View" data-testid="runtime-switch">
+      <span className="inline-flex gap-0.5 p-0.5 rounded-[7px] bg-ctp-crust" role="radiogroup" aria-label="View" onKeyDown={moveRadio} data-testid="runtime-switch">
         {views.map((v) => {
           const label = v === 'chat' ? 'Chat' : 'Terminal';
           const checked = !review?.active && v === value;
@@ -71,6 +72,7 @@ export function RuntimeSwitch({ value, onChange, disabled, compact, review }: {
                 type="button"
                 role="radio"
                 aria-checked={checked}
+                tabIndex={v === value ? 0 : -1}
                 aria-label={compact ? label : undefined}
                 disabled={disabled}
                 onClick={() => {
@@ -217,25 +219,27 @@ export function AgentPaneToolbar({ agent, orchestrator, dot, activity, model, de
   const narrow = useNarrow(ref);
   const shownModel = model && model !== 'default' ? model : null;
   const agentCli = useEffectiveOrchestrator(agent);
-  const glyphDetails = [...(narrow && shownModel ? [`Model ${shownModel}`] : []), ...(details ?? [])];
+  const glyphDetails = [...(shownModel ? [`Model ${shownModel}`] : []), ...(details ?? [])];
 
   return (
     <div
       ref={ref}
-      className="h-8 flex-shrink-0 flex items-center gap-2 pl-3.5 pr-1.5 border-b border-surface-0 bg-ctp-base text-xs text-ctp-overlay1 min-w-0"
+      className={`h-8 flex-shrink-0 flex items-center border-b border-surface-0 bg-ctp-base text-xs text-ctp-overlay1 min-w-0 ${narrow ? 'gap-1 px-1.5' : 'gap-2 pl-3.5 pr-1.5'}`}
       data-testid="agent-pane-toolbar"
       data-narrow={narrow || undefined}
     >
-      {/* The name keeps its width (up to 40%) and the activity text gives way first. */}
+      {/* The text can shrink. Reserve space for the provider glyph and the entire action row. */}
       {computerName && <span className="truncate" title={computerName} data-testid="pane-computer">On {computerName}</span>}
       <StatusDot dot={dot} />
       <span className="text-ctp-text flex-shrink-0" data-testid="pane-status">{DOT_LABEL[dot]}</span>
       {activity && <span className="min-w-0 truncate" title={activity} data-testid="pane-activity">{activity}</span>}
-      <span className="ml-auto flex-shrink-0 flex items-center gap-1">
+      <span className="ml-auto min-w-3.5 flex items-center gap-2">
         <OrchestratorGlyph orchestrator={orchestrator ?? agentCli} details={glyphDetails} testId="pane-orchestrator" />
-        {shownModel && !narrow && <span className="ml-1 text-ctp-overlay1" data-testid="pane-model">{shownModel}</span>}
+        {shownModel && !narrow && <span className="truncate text-ctp-overlay1" data-testid="pane-model">{shownModel}</span>}
+      </span>
+      <span className="flex-shrink-0 flex items-center gap-1">
         {usage && <UsageMeter usage={usage} compact={narrow} />}
-        {(switchShown || detailsToggle) && <span className="w-px h-4 bg-surface-0 mx-1" aria-hidden="true" />}
+        {(switchShown || detailsToggle) && <span className={`w-px h-4 bg-surface-0 ${narrow ? '' : 'mx-1'}`} aria-hidden="true" />}
         {detailsToggle}
         {runtime && switchShown && (
           <RuntimeSwitch value={runtime.value} onChange={runtime.onChange} disabled={runtime.disabled} compact={narrow} review={review} />

@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { StrictMode, useState } from 'react';
 import { render, screen, fireEvent, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, it, expect, vi } from 'vitest';
@@ -145,6 +145,79 @@ describe('Modal', () => {
   it('keeps an autofocused field focused', () => {
     render(<Modal open onClose={vi.fn()}><button>first</button><input autoFocus data-testid="auto" /></Modal>);
     expect(document.activeElement).toBe(screen.getByTestId('auto'));
+  });
+
+  it('returns to each opener after a child takes autofocus, including on reopen', async () => {
+    const user = userEvent.setup();
+    function Harness() {
+      const [open, setOpen] = useState(false);
+      return <>
+        <button onClick={() => setOpen(true)}>First</button>
+        <button onClick={() => setOpen(true)}>Second</button>
+        <Modal open={open} title="Editor" onClose={() => setOpen(false)}>
+          <button>Other action</button>
+          <input autoFocus aria-label="Name" />
+        </Modal>
+      </>;
+    }
+    render(<StrictMode><Harness /></StrictMode>);
+    for (const name of ['First', 'Second']) {
+      const trigger = screen.getByRole('button', { name });
+      trigger.focus();
+      await user.keyboard('{Enter}');
+      expect(screen.getByRole('textbox')).toHaveFocus();
+      await user.keyboard('{Escape}');
+      expect(trigger).toHaveFocus();
+    }
+  });
+
+  it('leaves Escape to the IME while composing', () => {
+    const onClose = vi.fn();
+    render(<Modal open onClose={onClose}><input /></Modal>);
+    fireEvent.keyDown(screen.getByRole('textbox'), { key: 'Escape', isComposing: true });
+    fireEvent.keyDown(screen.getByRole('textbox'), { key: 'Escape', keyCode: 229 });
+    expect(onClose).not.toHaveBeenCalled();
+    fireEvent.keyDown(screen.getByRole('textbox'), { key: 'Escape' });
+    expect(onClose).toHaveBeenCalledOnce();
+  });
+
+  it('preserves focus that a completed action explicitly moved elsewhere', () => {
+    const view = (open: boolean) => <>
+      <button>Opener</button>
+      <input aria-label="Destination" />
+      <Modal open={open} onClose={vi.fn()}><button>Finish</button></Modal>
+    </>;
+    const { rerender } = render(view(false));
+    screen.getByText('Opener').focus();
+    rerender(view(true));
+    expect(screen.getByText('Finish')).toHaveFocus();
+    const destination = screen.getByLabelText('Destination');
+    destination.focus();
+    rerender(view(false));
+    expect(destination).toHaveFocus();
+  });
+
+  it('wraps between actual Tab stops, skipping hidden and programmatic-only controls', async () => {
+    const user = userEvent.setup();
+    render(<>
+      <button>Outside</button>
+      <Modal open onClose={vi.fn()} aria-label="Picker">
+        <input type="hidden" />
+        <button tabIndex={-1}>Inactive</button>
+        <button>First</button>
+        <button>Last</button>
+        <div hidden><input type="file" /></div>
+        <button tabIndex={-1}>Inactive too</button>
+      </Modal>
+    </>);
+    expect(screen.getByText('First')).toHaveFocus();
+    await user.tab({ shift: true });
+    expect(screen.getByText('Last')).toHaveFocus();
+    await user.tab();
+    expect(screen.getByText('First')).toHaveFocus();
+    screen.getByRole('dialog').focus();
+    await user.tab({ shift: true });
+    expect(screen.getByText('Last')).toHaveFocus();
   });
 
   it('traps Tab inside the dialog', () => {

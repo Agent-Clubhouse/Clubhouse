@@ -80,6 +80,18 @@ describe('GroupProjectsHub states', () => {
 });
 
 describe('GroupProjectsHub list', () => {
+  it('wraps long project names and both header actions in narrow panes', async () => {
+    const displayName = 'long_project_name_'.repeat(5);
+    useProjectStore.setState({ projects: [{ id: 'p-atlas', name: 'atlas', displayName, path: '/a' }] as never });
+    render(<Harness initial={{ kind: 'project', projectId: 'p-atlas' }} />);
+    const title = await screen.findByRole('heading', { name: displayName + ' and app-wide' });
+    expect(title).toHaveClass('wrap-anywhere');
+    const actions = screen.getByRole('button', { name: 'All groups' }).parentElement!;
+    expect(actions).toContainElement(screen.getByRole('button', { name: 'New group project' }));
+    expect(actions).toHaveClass('flex-wrap', 'max-w-full');
+    expect(actions.parentElement).toHaveClass('flex-wrap');
+  });
+
   it('renders compact one-line rows and collapses legacy groups into one review row', async () => {
     render(<Harness />);
     await screen.findByRole('button', { name: 'Daily coordination' });

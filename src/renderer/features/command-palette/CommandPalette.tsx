@@ -214,6 +214,7 @@ function OpenCommandPalette() {
   // are caught during DOM bubbling, avoiding ordering issues with other
   // window-level listeners (e.g. the global shortcut dispatcher in App).
   const handleKeyDown = useCallback((e: React.KeyboardEvent) => {
+    if (e.key !== 'Tab' && (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229)) return;
     if (e.key === 'Escape') {
       // A menu over the palette handled this Esc (layers.ts): one press, one layer.
       if (e.defaultPrevented) return;

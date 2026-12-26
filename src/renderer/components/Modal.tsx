@@ -48,11 +48,17 @@ interface Props {
   children: ReactNode | ((dismiss: () => void) => ReactNode);
 }
 
-export function Modal({
-  open, onClose, onDismiss, busy = false, dirty = false, title, 'aria-label': ariaLabel, 'aria-describedby': ariaDescribedBy, width = 'w-[360px]', height, backdrop = 'default', backdropTestId, testId,
+export function Modal(props: Props) {
+  return props.open ? <OpenModal {...props} /> : null;
+}
+
+function OpenModal({
+  onClose, onDismiss, busy = false, dirty = false, title, 'aria-label': ariaLabel, 'aria-describedby': ariaDescribedBy, width = 'w-[360px]', height, backdrop = 'default', backdropTestId, testId,
   footer, padding = 'default', initialFocusRef, children,
 }: Props) {
   const panelRef = useRef<HTMLDivElement>(null);
+  // A child's autoFocus runs before effects. Capture the opener once per mount.
+  const [opener] = useState(() => document.activeElement as HTMLElement | null);
   const titleId = useId();
   const [confirmDiscard, setConfirmDiscard] = useState(false);
   const requestDismiss = (close: () => void) => {
@@ -65,24 +71,25 @@ export function Modal({
   const dismissRef = useRef(dismiss);
   dismissRef.current = dismiss;
 
-  useEffect(() => { if (!open) setConfirmDiscard(false); }, [open]);
-
   useEffect(() => {
-    if (!open) return;
     const token = Symbol('modal');
     pushModal(token);
-    const previous = document.activeElement as HTMLElement | null;
-
     const panel = panelRef.current;
-    if (panel && !panel.contains(document.activeElement)) {
-      const target = initialFocusRef?.current ?? focusables(panel).find((el) => el.dataset.modalClose === undefined) ?? focusables(panel)[0] ?? panel;
+    const active = document.activeElement as HTMLElement | null;
+    const previous = panel?.contains(active) ? opener : active;
+    if (panel && !panel.contains(active)) {
+      const stops = focusables(panel);
+      const target = initialFocusRef?.current ?? stops.find((el) => el.dataset.modalClose === undefined) ?? stops[0] ?? panel;
       target.focus();
     }
 
     const onKey = (e: KeyboardEvent) => {
       if (!isTopModal(token)) return;
       // A menu or tooltip over the modal handled this Esc (layers.ts).
-      if (e.key === 'Escape') { if (!e.defaultPrevented) dismissRef.current(); return; }
+      if (e.key === 'Escape') {
+        if (!e.defaultPrevented && !e.isComposing && e.keyCode !== 229) dismissRef.current();
+        return;
+      }
       if (e.key !== 'Tab' || !panelRef.current) return;
       // Focus in a menu or tooltip portaled from this modal counts as inside; the popup handles Tab.
       if (isInLayerPortal(document.activeElement)) return;
@@ -92,12 +99,11 @@ export function Modal({
     return () => {
       document.removeEventListener('keydown', onKey);
       removeModal(token);
-      if (previous && previous.isConnected && typeof previous.focus === 'function') previous.focus();
+      // Leave focus alone on StrictMode replay or if the action already moved it elsewhere.
+      if (previous?.isConnected && document.activeElement === document.body) previous.focus?.();
     };
     // initialFocusRef is read once, on open.
-  }, [open]);
-
-  if (!open) return null;
+  }, [opener]);
 
   return createPortal(
     <div

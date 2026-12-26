@@ -44,12 +44,12 @@ export function SettingsPage({
   return (
     <div className="h-full overflow-y-auto bg-ctp-base" data-testid={testId}>
       <div className="px-10 pt-7 pb-20 max-w-[720px]">
-        <div className="flex items-start gap-3 mb-1.5">
-          <div className="flex-1 min-w-0">
-            <h2 className="text-lg font-semibold text-ctp-text">{title}</h2>
+        <div className="flex flex-wrap items-start gap-3 mb-1.5">
+          <div className="flex-auto basis-48 min-w-0">
+            <h2 className="wrap-anywhere text-lg font-semibold text-ctp-text">{title}</h2>
             {description && <div className="text-[12.5px] text-ctp-overlay1 mt-[3px]">{description}</div>}
           </div>
-          {actions && <div className="flex-shrink-0 flex items-center gap-1.5">{actions}</div>}
+          {actions && <div className="flex flex-wrap max-w-full items-center gap-1.5">{actions}</div>}
         </div>
         {children}
       </div>

@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { render, screen, fireEvent, act, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { useAnnexClientStore } from '../../../stores/annexClientStore';
 import { AgentPaneToolbar } from './AgentPaneToolbar';
 import { ChatHeader, chatActivity, chatUsage } from '../chat/ChatHeader';
@@ -71,11 +72,51 @@ describe('AgentPaneToolbar', () => {
     );
     ro.resize(400);
     expect(screen.getByTestId('agent-pane-toolbar')).toHaveAttribute('data-narrow', 'true');
+    expect(screen.getByTestId('agent-pane-toolbar')).toHaveClass('gap-1', 'px-1.5');
     expect(screen.getByRole('radio', { name: 'Terminal' })).toHaveTextContent('');
     expect(screen.queryByTestId('pane-model')).not.toBeInTheDocument();
     expect(screen.getByTestId('pane-orchestrator').getAttribute('aria-label')).toContain('Model opus');
     ro.resize(800);
     expect(screen.getByTestId('pane-model')).toHaveTextContent('opus');
+  });
+
+  it('lets long model names yield to the actions while keeping the full name in the provider tooltip', () => {
+    const model = 'some-provider/' + 'long-model-name-'.repeat(8);
+    render(<AgentPaneToolbar agent={agent} dot="working" activity={'Reading file '.repeat(20)} model={model} showMenu runtime={{ value: 'chat', onChange: vi.fn() }} />);
+    const label = screen.getByTestId('pane-model');
+    expect(label).toHaveClass('truncate');
+    expect(label.parentElement).toHaveClass('min-w-3.5');
+    expect(label.parentElement).not.toHaveClass('flex-shrink-0');
+    const actions = screen.getByTestId('pane-menu-button').parentElement!;
+    expect(actions).toHaveClass('flex-shrink-0');
+    expect(actions).toContainElement(screen.getByTestId('runtime-switch'));
+    expect(actions).not.toContainElement(label);
+    fireEvent.focus(screen.getByTestId('pane-orchestrator'));
+    const tooltip = screen.getByRole('tooltip');
+    expect(within(tooltip).getByText(`Model ${model}`).parentElement).toHaveClass('wrap-anywhere');
+  });
+
+  it('tabs through the runtime once and uses arrows to focus and select the other view', async () => {
+    const user = userEvent.setup();
+    const onChange = vi.fn();
+    const review = { active: false, onOpen: vi.fn(), onClose: vi.fn() };
+    const { rerender } = render(<AgentPaneToolbar agent={agent} dot="idle" runtime={{ value: 'chat', onChange }} review={review} />);
+    const chat = screen.getByRole('radio', { name: 'Chat' });
+    chat.focus();
+    await user.tab();
+    expect(screen.getByRole('button', { name: 'Changes' })).toHaveFocus();
+    await user.tab({ shift: true });
+    expect(chat).toHaveFocus();
+    await user.keyboard('{Alt>}{ArrowRight}{/Alt}');
+    expect(onChange).not.toHaveBeenCalled();
+    await user.keyboard('{ArrowRight}');
+    expect(onChange).toHaveBeenCalledWith('terminal');
+    expect(screen.getByRole('radio', { name: 'Terminal' })).toHaveFocus();
+    rerender(<AgentPaneToolbar agent={agent} dot="idle" runtime={{ value: 'terminal', onChange }} review={{ ...review, active: true }} />);
+    await user.keyboard('{ArrowDown}');
+    expect(chat).toHaveFocus();
+    expect(review.onClose).toHaveBeenCalledOnce();
+    expect(onChange).toHaveBeenLastCalledWith('chat');
   });
 
   it('keeps the toolbar glyph focusable with a provider tooltip', () => {

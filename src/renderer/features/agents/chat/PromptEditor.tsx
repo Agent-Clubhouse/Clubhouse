@@ -23,6 +23,8 @@ interface Props {
   disabled?: boolean;
   placeholder: string;
   description: string;
+  listboxId?: string;
+  activeOptionId?: string;
   line: boolean;
 }
 
@@ -92,6 +94,8 @@ export const PromptEditor = forwardRef<PromptEditorHandle, Props>(function Promp
       editable: () => !latest.current.disabled,
       attributes: () => ({
         role: 'textbox', 'aria-multiline': 'true', 'aria-label': 'Message',
+        ...(latest.current.listboxId && { 'aria-controls': latest.current.listboxId, 'aria-autocomplete': 'list' }),
+        ...(latest.current.activeOptionId && { 'aria-activedescendant': latest.current.activeOptionId }),
         'aria-description': latest.current.description, 'aria-placeholder': latest.current.placeholder,
         'aria-disabled': String(!!latest.current.disabled), 'aria-readonly': String(!!latest.current.disabled),
         'data-placeholder': latest.current.placeholder,
@@ -170,7 +174,7 @@ export const PromptEditor = forwardRef<PromptEditorHandle, Props>(function Promp
       replaceDraft(view, props.text);
     }
     view.setProps({ editable: () => !latest.current.disabled });
-  }, [props.text, props.disabled, props.description, props.placeholder, props.line]);
+  }, [props.text, props.disabled, props.description, props.placeholder, props.line, props.listboxId, props.activeOptionId]);
 
   return <div ref={mount} className={props.line ? 'relative flex-1 min-w-0' : 'relative min-w-0'} />;
 });

@@ -31,7 +31,7 @@ export function OrchestratorGlyph({ orchestrator, details = [], focusable = true
   if (!showTooltip) return glyph;
   return (
     <Tooltip content={
-      <span className="flex flex-col gap-0.5">
+      <span className="flex flex-col gap-0.5 wrap-anywhere">
         <span className="font-medium text-ctp-text">{name}</span>
         {details.map((line) => <span key={line}>{line}</span>)}
       </span>
