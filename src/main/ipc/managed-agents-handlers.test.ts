@@ -149,3 +149,109 @@ describe('PREVIEW_SETUP exact wildcard expansion (#6004 Phase 1B-2)', () => {
     expect(tplRes.value.antigravityBudget.fits).toBe(true);
   });
 });
+
+describe('managed library imports', () => {
+  const tools = {
+    projectPartsInventory: vi.fn(() => ['part']), reviewProjectPart: vi.fn(), addProjectPart: vi.fn(),
+    keepProjectPart: vi.fn(), updateProjectPart: vi.fn(), allProjectTemplates: vi.fn(() => ['template']),
+    reviewProjectTemplate: vi.fn(), addProjectTemplate: vi.fn(), keepProjectTemplate: vi.fn(), updateProjectTemplate: vi.fn(),
+    discoverManagedAssets: vi.fn(), prepareManagedAssetImport: vi.fn(), readPluginCandidate: vi.fn(),
+  };
+  const load = vi.fn(() => tools);
+  const project = { id: 'project', name: 'Project', path: '/project' };
+  const list = vi.fn(async () => [project]);
+  const previewPluginImpact = vi.fn();
+  const service = { ...h.service, previewPluginImpact, listInertParts: async () => [] };
+  const reimport = { operation: 'reimport', pluginId: 'plugin', projectPath: project.path, candidateId: 'candidate' };
+
+  beforeEach(async () => {
+    vi.resetModules();
+    h.handlers.clear();
+    vi.doMock('../services/managed-agents/library-imports', load);
+    vi.doMock('../services/managed-agents', () => ({ managedAgents: () => service }));
+    vi.doMock('../services/project-store', () => ({ list }));
+    vi.doMock('../orchestrators', () => ({ getProvider: () => ({ conventions: {} }) }));
+    const { registerManagedAgentsHandlers: register } = await import('./managed-agents-handlers');
+    const { installTestHostEntryUrl: install } = await import('./__test-utils__/mock-host-event');
+    install();
+    register();
+  });
+
+  it('keeps validation eager and leaves unrelated library and rollback calls cold', async () => {
+    expect(() => call(IPC.MANAGED.REVIEW_PROJECT_PART, project.path, 'x'.repeat(161))).toThrow();
+    expect(() => call(IPC.MANAGED.ADD_PROJECT_TEMPLATE, project.path, 't', 'h', { name: 'bad' })).toThrow();
+    expect(() => call(IPC.MANAGED.IMPORT_PLUGIN, project.path, 'id', '')).toThrow();
+    expect(() => call(IPC.MANAGED.PREVIEW_PLUGIN_IMPACT, { ...reimport, actor: 'other' })).toThrow();
+    expect(() => h.handlers.get(IPC.MANAGED.PROJECT_TEMPLATES)!(createMockHostEvent({ type: 'webview' }))).toThrow();
+    expect(await call(IPC.MANAGED.LIST_PLUGINS)).toEqual({ ok: true, value: [] });
+    await call(IPC.MANAGED.PREVIEW_PLUGIN_IMPACT, { operation: 'rollback', pluginId: 'p', revision: 2 });
+    expect(previewPluginImpact).toHaveBeenCalledOnce();
+    expect(load).not.toHaveBeenCalled();
+  });
+
+  it('refuses closed windows on the same load as a live caller before any project or plugin work', async () => {
+    const event = createMockHostEvent({ id: 4 });
+    const add = h.handlers.get(IPC.MANAGED.ADD_PROJECT_PART)!(event, project.path, 'key', 'hash', { mode: 'copy', name: 'part' });
+    const inspect = h.handlers.get(IPC.MANAGED.PREVIEW_PLUGIN_IMPACT)!(event, reimport);
+    const live = call(IPC.MANAGED.PROJECT_TEMPLATES);
+    Object.assign(event.sender, { isDestroyed: () => true });
+    expect(await add).toMatchObject({ ok: false, code: 'failed' });
+    expect(await inspect).toMatchObject({ ok: false, code: 'failed' });
+    expect(list).not.toHaveBeenCalled();
+    expect(tools.addProjectPart).not.toHaveBeenCalled();
+    expect(previewPluginImpact).not.toHaveBeenCalled();
+    expect(await live).toEqual({ ok: true, value: ['template'] });
+    const warm = call(IPC.MANAGED.PROJECT_PARTS, project.path);
+    expect(tools.projectPartsInventory).toHaveBeenCalledWith(service, project.path);
+    expect(await warm).toEqual({ ok: true, value: ['part'] });
+    expect(load).toHaveBeenCalledOnce();
+  });
+
+  it('returns a bounded failure and never repeats a write on a later retry', async () => {
+    load.mockImplementationOnce(() => { throw new Error('/private/missing-chunk'); });
+    const failed = await call(IPC.MANAGED.KEEP_PROJECT_TEMPLATE, project.path, 't', 'hash');
+    expect(failed).toMatchObject({ ok: false, code: 'failed' });
+    expect(JSON.stringify(failed)).not.toContain('/private');
+    vi.doMock('../services/managed-agents/library-imports', load);
+    expect(await call(IPC.MANAGED.PROJECT_TEMPLATES)).toEqual({ ok: true, value: ['template'] });
+    expect(load).toHaveBeenCalledTimes(2);
+    expect(tools.keepProjectTemplate).not.toHaveBeenCalled();
+  });
+
+  it('preserves part and template arguments, including explicit permission choices', async () => {
+    const choice = { mode: 'reuse', partId: 'p' };
+    const add = { name: 'Template', approvePermissions: false };
+    const update = { approvePermissions: true, targets: [{ projectPath: '/p', agentId: 'a' }] };
+    for (const [channel, fn, ...args] of [
+      [IPC.MANAGED.REVIEW_PROJECT_PART, tools.reviewProjectPart, 'key'],
+      [IPC.MANAGED.ADD_PROJECT_PART, tools.addProjectPart, 'key', 'hash', choice],
+      [IPC.MANAGED.UPDATE_PROJECT_PART, tools.updateProjectPart, 'part', 2, 'hash'],
+      [IPC.MANAGED.KEEP_PROJECT_PART, tools.keepProjectPart, 'part', 'hash'],
+      [IPC.MANAGED.REVIEW_PROJECT_TEMPLATE, tools.reviewProjectTemplate, 'key', false],
+      [IPC.MANAGED.ADD_PROJECT_TEMPLATE, tools.addProjectTemplate, 'key', 'hash', add],
+      [IPC.MANAGED.UPDATE_PROJECT_TEMPLATE, tools.updateProjectTemplate, 'template', 'hash', update],
+      [IPC.MANAGED.KEEP_PROJECT_TEMPLATE, tools.keepProjectTemplate, 'template', 'hash'],
+    ] as const) {
+      expect(await call(channel, project.path, ...args)).toMatchObject({ ok: true });
+      expect(fn).toHaveBeenCalledExactlyOnceWith(service, project.path, ...args);
+    }
+    expect(load).toHaveBeenCalledOnce();
+  });
+
+  it('preserves registered-project discovery, preview, explicit commit and the original reimport actor', async () => {
+    const candidate = { kind: 'plugin', id: 'candidate', nativeName: 'Native' };
+    tools.discoverManagedAssets.mockResolvedValue({ candidates: [candidate], notes: [] });
+    const commit = vi.fn(() => 'imported');
+    tools.prepareManagedAssetImport.mockResolvedValue({ preview: { candidate }, commit });
+    expect(await call(IPC.MANAGED.DISCOVER_PLUGINS, project.path)).toMatchObject({ ok: true, value: [{ projectId: project.id, candidates: [{ id: 'candidate' }] }] });
+    expect(await call(IPC.MANAGED.PREVIEW_PLUGIN_IMPORT, project.path, 'candidate')).toMatchObject({ ok: true, value: { candidate, suggestedName: 'Native' } });
+    expect(commit).not.toHaveBeenCalled();
+    expect(await call(IPC.MANAGED.IMPORT_PLUGIN, project.path, 'candidate', 'Copy')).toEqual({ ok: true, value: 'imported' });
+    expect(commit).toHaveBeenCalledExactlyOnceWith('user');
+    previewPluginImpact.mockImplementation((_id, input) => input.readSnapshot());
+    await h.handlers.get(IPC.MANAGED.PREVIEW_PLUGIN_IMPACT)!(createMockHostEvent({ id: 9 }), reimport);
+    expect(previewPluginImpact).toHaveBeenCalledWith('plugin', expect.objectContaining({ operation: 'reimport' }), 'renderer:9');
+    expect(tools.readPluginCandidate).toHaveBeenCalledWith(expect.objectContaining({ projectId: project.id, root: project.path }), 'candidate');
+    expect(load).toHaveBeenCalledOnce();
+  });
+});

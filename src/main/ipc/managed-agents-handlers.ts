@@ -32,15 +32,11 @@ import { managedAgents, previewPlain, switchPlain, restartManagedAgent, runningS
 import { applyManagedSettings, convertToManaged, createManagedAgent, previewConvert } from '../services/managed-agents/agents';
 import { withSwitchLock } from '../services/managed-agents/switch-lock';
 import { previewManagedSetup } from '../services/managed-agents/delivery';
-import { discoverManagedAssets, type NativeAssetSource } from '../services/managed-agents/discovery';
-import { prepareManagedAssetImport } from '../services/managed-agents/imports';
-import { readPluginCandidate } from '../services/managed-agents/plugin-import';
+import type { NativeAssetSource } from '../services/managed-agents/discovery';
 import { compatibilityReceipt } from '../services/managed-agents/compatibility';
 import { blockingErrorMessage } from '../services/managed-agents/projection';
 import { applyPushedSettings, checkTemplateSettings, ManagedError } from '../services/managed-agents/service';
 import { executableBits } from '../services/managed-agents/file-modes';
-import { addProjectPart, keepProjectPart, projectPartsInventory, reviewProjectPart, updateProjectPart } from '../services/managed-agents/project-parts';
-import { addProjectTemplate, allProjectTemplates, keepProjectTemplate, reviewProjectTemplate, updateProjectTemplate } from '../services/managed-agents/project-templates';
 import * as agentConfig from '../services/agent-config';
 import * as projectStore from '../services/project-store';
 import { resolveOrchestrator } from '../services/agent-system';
@@ -50,7 +46,14 @@ import { getProvider } from '../orchestrators';
 import type { DurableAgentConfig, OrchestratorId } from '../../shared/types';
 import { broadcastToAllWindows } from '../util/ipc-broadcast';
 import { arrayArg, booleanArg, numberArg, objectArg, stringArg, type ArgValidator } from './validation';
-import { handle, handleWithEvent, type Handle } from './handle';
+import { handle, handleWithEvent, lazyHostService, type Handle } from './handle';
+
+type LibraryImports = typeof import('../services/managed-agents/library-imports');
+const withImports = lazyHostService(() => import(/* webpackChunkName: "managed-library-imports" */ '../services/managed-agents/library-imports')
+  .catch(() => {
+    // telemetry-exempt: a missing chunk must not expose its path in the ManagedResult.
+    throw new ManagedError('failed', 'The library import tools could not load. Try again.');
+  }));
 
 const KINDS: ManagedPartKind[] = ['block', 'skill', 'mcp'];
 const idArg = () => stringArg({ maxLength: 128 });
@@ -152,6 +155,13 @@ export function registerManagedAgentsHandlers(): void {
   /** `call`, told which window asks: that identity is the host's to say, never the request's. */
   const callAs = <Args extends unknown[]>(channel: string, args: { [K in keyof Args]: ArgValidator<Args[K]> }, run: (actor: string, ...args: Args) => unknown): void =>
     handleWithEvent(channel, args, (event, ...checked) => result(async () => run(`renderer:${event.sender.id}`, ...checked)));
+
+  const callImport = <Args extends unknown[]>(
+    channel: string,
+    args: { [K in keyof Args]: ArgValidator<Args[K]> },
+    run: (imports: LibraryImports, ...args: Args) => unknown,
+  ): void => handleWithEvent(channel, args, (event, ...checked) =>
+    result(async () => withImports(event, channel, imports => run(imports, ...checked))));
 
   call(IPC.MANAGED.LIST_PARTS, [kindArg()], (kind) => s().listParts(kind));
   call(IPC.MANAGED.GET_PART, [idArg()], (id) => s().getPart(id));
@@ -326,28 +336,28 @@ export function registerManagedAgentsHandlers(): void {
   // webUtils.getPathForFile, so they are files the person dropped or picked.
   // Only each file's mode is read, as true, false or null (D96).
   call(IPC.MANAGED.EXECUTABLE_BITS, [arrayArg(stringArg({ minLength: 0, maxLength: 4096 }), { maxLength: 2000 })], (paths) => executableBits(paths));
-  call(IPC.MANAGED.PROJECT_PARTS, [stringArg()], (projectPath) => projectPartsInventory(s(), projectPath));
-  call(IPC.MANAGED.REVIEW_PROJECT_PART, [stringArg(), keyArg()], (projectPath, key) => reviewProjectPart(s(), projectPath, key));
-  call(IPC.MANAGED.ADD_PROJECT_PART,
+  callImport(IPC.MANAGED.PROJECT_PARTS, [stringArg()], (imports, projectPath) => imports.projectPartsInventory(s(), projectPath));
+  callImport(IPC.MANAGED.REVIEW_PROJECT_PART, [stringArg(), keyArg()], (imports, projectPath, key) => imports.reviewProjectPart(s(), projectPath, key));
+  callImport(IPC.MANAGED.ADD_PROJECT_PART,
     [stringArg(), keyArg(), hashArg(), objectArg<ProjectPartChoice>({ validate: choiceShape })],
-    (projectPath, key, hash, choice) => addProjectPart(s(), projectPath, key, hash, choice));
-  call(IPC.MANAGED.UPDATE_PROJECT_PART,
+    (imports, projectPath, key, hash, choice) => imports.addProjectPart(s(), projectPath, key, hash, choice));
+  callImport(IPC.MANAGED.UPDATE_PROJECT_PART,
     [stringArg(), idArg(), numberArg({ integer: true, min: 0 }), hashArg()],
-    (projectPath, partId, expectedRevision, hash) => updateProjectPart(s(), projectPath, partId, expectedRevision, hash));
-  call(IPC.MANAGED.KEEP_PROJECT_PART, [stringArg(), idArg(), hashArg()], (projectPath, partId, hash) => keepProjectPart(s(), projectPath, partId, hash));
-  call(IPC.MANAGED.PROJECT_TEMPLATES, [], () => allProjectTemplates(s()));
-  call(IPC.MANAGED.REVIEW_PROJECT_TEMPLATE,
+    (imports, projectPath, partId, expectedRevision, hash) => imports.updateProjectPart(s(), projectPath, partId, expectedRevision, hash));
+  callImport(IPC.MANAGED.KEEP_PROJECT_PART, [stringArg(), idArg(), hashArg()], (imports, projectPath, partId, hash) => imports.keepProjectPart(s(), projectPath, partId, hash));
+  callImport(IPC.MANAGED.PROJECT_TEMPLATES, [], (imports) => imports.allProjectTemplates(s()));
+  callImport(IPC.MANAGED.REVIEW_PROJECT_TEMPLATE,
     [stringArg(), keyArg(), booleanArg()],
-    (projectPath, key, approve) => reviewProjectTemplate(s(), projectPath, key, approve));
-  call(IPC.MANAGED.ADD_PROJECT_TEMPLATE,
+    (imports, projectPath, key, approve) => imports.reviewProjectTemplate(s(), projectPath, key, approve));
+  callImport(IPC.MANAGED.ADD_PROJECT_TEMPLATE,
     [stringArg(), keyArg(), hashArg(), objectArg<{ name: string; approvePermissions: boolean }>({ validate: addTemplateShape })],
-    (projectPath, key, hash, choice) => addProjectTemplate(s(), projectPath, key, hash, choice));
-  call(IPC.MANAGED.UPDATE_PROJECT_TEMPLATE,
+    (imports, projectPath, key, hash, choice) => imports.addProjectTemplate(s(), projectPath, key, hash, choice));
+  callImport(IPC.MANAGED.UPDATE_PROJECT_TEMPLATE,
     [stringArg(), idArg(), hashArg(), objectArg<{ approvePermissions: boolean; targets: Array<{ projectPath: string; agentId: string }> }>({ validate: updateTemplateShape })],
-    (projectPath, templateId, hash, choice) => updateProjectTemplate(s(), projectPath, templateId, hash, choice));
-  call(IPC.MANAGED.KEEP_PROJECT_TEMPLATE,
+    (imports, projectPath, templateId, hash, choice) => imports.updateProjectTemplate(s(), projectPath, templateId, hash, choice));
+  callImport(IPC.MANAGED.KEEP_PROJECT_TEMPLATE,
     [stringArg(), idArg(), hashArg()],
-    (projectPath, templateId, hash) => keepProjectTemplate(s(), projectPath, templateId, hash));
+    (imports, projectPath, templateId, hash) => imports.keepProjectTemplate(s(), projectPath, templateId, hash));
   call(IPC.MANAGED.SET_CLUBHOUSE_FEATURES, [stringArg(), idArg(), booleanArg()], async (projectPath, agentId, on) => {
     await agentConfig.setClubhouseFeatures(projectPath, agentId, on);
     // Every open settings page and card shows the switch: tell them, as the service does for its writes.
@@ -438,11 +448,11 @@ export function registerManagedAgentsHandlers(): void {
     };
   });
 
-  call(IPC.MANAGED.DISCOVER_PLUGINS, [stringArg({ optional: true, maxLength: 4096 })], async (projectPath): Promise<ManagedPluginDiscoveryResult[]> => {
+  callImport(IPC.MANAGED.DISCOVER_PLUGINS, [stringArg({ optional: true, maxLength: 4096 })], async (imports, projectPath): Promise<ManagedPluginDiscoveryResult[]> => {
     const projects = projectPath ? [await registeredProjectFor(projectPath)] : await projectStore.list();
     const out: ManagedPluginDiscoveryResult[] = [];
     for (const project of projects) {
-      const discovery = await discoverManagedAssets(pluginSourceForProject(project), { includePlugins: true });
+      const discovery = await imports.discoverManagedAssets(pluginSourceForProject(project), { includePlugins: true });
       const candidates: ManagedPluginDiscoveryCandidate[] = discovery.candidates
         .filter((c): c is Extract<typeof c, { kind: 'plugin' }> => c.kind === 'plugin')
         .map(({ id, nativeName, format, state, problem, diagnostics }) => ({ id, nativeName, format, state, ...(problem && { problem }), diagnostics }));
@@ -451,12 +461,12 @@ export function registerManagedAgentsHandlers(): void {
     return out;
   });
 
-  call(IPC.MANAGED.PREVIEW_PLUGIN_IMPORT,
+  callImport(IPC.MANAGED.PREVIEW_PLUGIN_IMPORT,
     [stringArg({ maxLength: 4096 }), stringArg({ maxLength: 128 }), stringArg({ optional: true, maxLength: 200 })],
-    async (projectPath, candidateId, name): Promise<ManagedPluginImportPreview> => {
+    async (imports, projectPath, candidateId, name): Promise<ManagedPluginImportPreview> => {
       const project = await registeredProjectFor(projectPath);
       const source = pluginSourceForProject(project);
-      const discovery = await discoverManagedAssets(source, { includePlugins: true });
+      const discovery = await imports.discoverManagedAssets(source, { includePlugins: true });
       const candidate = discovery.candidates.find((c): c is Extract<typeof c, { kind: 'plugin' }> => c.kind === 'plugin' && c.id === candidateId);
       if (!candidate) throw new ManagedError('not_found', 'The plugin candidate is no longer discoverable. Discover again.');
       const existing = await s().listInertParts('plugin');
@@ -464,21 +474,21 @@ export function registerManagedAgentsHandlers(): void {
       const wanted = (name?.trim() || candidate.nativeName).slice(0, 120);
       let suggestedName = wanted;
       for (let i = 2; taken.has(suggestedName.toLowerCase()); i++) suggestedName = `${wanted} (${i})`;
-      const prepared = await prepareManagedAssetImport(s(), source, { candidateId, mode: 'copy', name: suggestedName }, project.id);
+      const prepared = await imports.prepareManagedAssetImport(s(), source, { candidateId, mode: 'copy', name: suggestedName }, project.id);
       const { candidate: reviewed, scope, bundleSha256, provenance, constituents, matches, droppedEnvValues, diagnostics, note } =
         prepared.preview as unknown as Omit<ManagedPluginImportPreview, 'suggestedName' | 'sharedReimportDisabled'>;
       return { candidate: reviewed, suggestedName, scope, bundleSha256, provenance, constituents, matches, sharedReimportDisabled: false, droppedEnvValues, diagnostics, note };
     });
 
-  call(IPC.MANAGED.IMPORT_PLUGIN,
+  callImport(IPC.MANAGED.IMPORT_PLUGIN,
     [stringArg({ maxLength: 4096 }), stringArg({ maxLength: 128 }), stringArg({ maxLength: 200 })],
-    async (projectPath, candidateId, name) => {
+    async (imports, projectPath, candidateId, name) => {
       const project = await registeredProjectFor(projectPath);
-      const prepared = await prepareManagedAssetImport(s(), pluginSourceForProject(project), { candidateId, mode: 'copy', name }, project.id);
+      const prepared = await imports.prepareManagedAssetImport(s(), pluginSourceForProject(project), { candidateId, mode: 'copy', name }, project.id);
       return prepared.commit('user');
     });
 
-  callAs(IPC.MANAGED.PREVIEW_PLUGIN_IMPACT, [
+  handleWithEvent(IPC.MANAGED.PREVIEW_PLUGIN_IMPACT, [
     objectArg<ManagedPluginLifecycleRequest>({ validate: value => {
       idArg()(value.pluginId, 'pluginId');
       if (value.operation === 'rollback') {
@@ -490,15 +500,16 @@ export function registerManagedAgentsHandlers(): void {
       } else if (value.operation !== 'remove' || !onlyKeys(value, ['pluginId', 'operation'])) throw new ManagedError('invalid');
       return true;
     } }),
-  ], async (actor, request) => {
-    if (request.operation === 'reimport') {
+  ], (event, request) => result(async () => {
+    const actor = `renderer:${event.sender.id}`;
+    if (request.operation !== 'reimport') return s().previewPluginImpact(request.pluginId, request, actor);
+    return withImports(event, IPC.MANAGED.PREVIEW_PLUGIN_IMPACT, async imports => {
       const project = await registeredProjectFor(request.projectPath);
       const source = pluginSourceForProject(project);
       return s().previewPluginImpact(request.pluginId, { operation: 'reimport',
-        readSnapshot: () => readPluginCandidate(source.plugins!, request.candidateId) }, actor);
-    }
-    return s().previewPluginImpact(request.pluginId, request, actor);
-  });
+        readSnapshot: () => imports.readPluginCandidate(source.plugins!, request.candidateId) }, actor);
+    });
+  }));
 
   callAs(IPC.MANAGED.COMMIT_PLUGIN_IMPACT, [idArg(), idArg(), stringArg({ maxLength: 64 })],
     (actor, pluginId, token, digest) => s().commitPluginImpact(pluginId, token, digest, actor));
