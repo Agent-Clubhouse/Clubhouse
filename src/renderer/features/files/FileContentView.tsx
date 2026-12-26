@@ -7,6 +7,7 @@
 import type { ReactNode } from 'react';
 import type { ChatFilePreview } from '../../../shared/chat';
 import type { HtmlPreviewTarget } from '../../../shared/html-preview';
+import { ZoomableImagePreview } from './ZoomableImagePreview';
 import { HtmlPreview } from '../../components/HtmlPreview';
 import { ZipListingPreview } from '../../components/ZipListingPreview';
 import { MarkdownPreview } from './LazyMarkdownPreview';
@@ -73,12 +74,12 @@ export function FileContentView({ host, view }: { host: FileViewHost; view: File
       return <HtmlPreview partial={view.partial} content={view.content} identity={view.identity} target={view.target} />;
     case 'image':
       return chat
-        ? <div className="flex-1 min-h-0 flex items-center justify-center bg-ctp-crust p-2"><img src={view.src} alt={view.alt ?? ''} className="max-w-full max-h-[340px] object-contain" data-testid="chat-file-preview-image" /></div>
+        ? <ZoomableImagePreview src={view.src} alt={view.alt ?? ''} />
         : <div className="flex items-center justify-center flex-1 p-4 overflow-auto"><img src={view.src} alt={view.alt ?? ''} className="max-w-full max-h-full object-contain" /></div>;
     case 'video':
-      return <div className="flex-1 min-h-0 flex items-center justify-center bg-ctp-crust"><video src={view.src} controls className="max-w-full max-h-[340px]" data-testid="chat-file-preview-video" /></div>;
+      return <div className="flex-1 min-h-0 flex items-center justify-center bg-ctp-crust"><video src={view.src} controls className="max-w-full max-h-full" data-testid="chat-file-preview-video" /></div>;
     case 'audio':
-      return <div className="p-4"><audio src={view.src} controls className="w-full" data-testid="chat-file-preview-audio" /></div>;
+      return <div className="flex flex-1 items-center p-4"><audio src={view.src} controls className="w-full" data-testid="chat-file-preview-audio" /></div>;
     case 'pdf':
       return <PdfPreview data={view.data} />;
     case 'zip':

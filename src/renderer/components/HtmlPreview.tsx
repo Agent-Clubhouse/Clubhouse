@@ -85,11 +85,11 @@ function HtmlPreviewView({ content, target, partial }: Props) {
   };
   return (
     <div
-      className="flex flex-col h-full min-h-0"
+      className="flex flex-col h-full min-h-0 overflow-auto"
       data-testid="html-preview"
       data-html-preview-state={reason ? 'unavailable' : view?.state || 'starting'}
     >
-      <div className="px-3 py-2 text-xs border-b border-surface-0 text-ctp-subtext0 flex flex-wrap items-center gap-2">
+      <div className="shrink-0 px-3 py-2 text-xs border-b border-surface-0 text-ctp-subtext0 flex flex-wrap items-center gap-2">
         <span>
           {view?.remote
             ? 'Remote content is allowed. The preview stays isolated.'
@@ -118,7 +118,7 @@ function HtmlPreviewView({ content, target, partial }: Props) {
         )}
         {view?.remembered && <span>Remembered choice. Revoke it in Settings → External editor → HTML previews.</span>}
       </div>
-      <div className="px-3 py-1 text-xs text-ctp-overlay1">
+      <div className="shrink-0 px-3 py-1 text-xs text-ctp-subtext0">
         Loaded snapshot. Save Source edits to refresh Preview. Local companion files are unavailable.{' '}
         <button type="button" disabled={!api || busy} onClick={() => void fullView()}>
           Open in browser / full view (leaves sandbox)

@@ -111,3 +111,23 @@ it('keeps HTML Source-only unless its caller opts into rendered previews', () =>
   expect(screen.queryByRole('group', { name: 'HTML view' })).toBeNull();
   expect(screen.getByTestId('source')).toHaveTextContent(file.text);
 });
+
+it('renders SVG bytes only as an image, resetting zoom on the next file', async () => {
+  const data = new TextEncoder().encode('<svg xmlns="http://www.w3.org/2000/svg"><script>attack()</script></svg>');
+  const svg = { kind: 'image' as const, name: 'test.svg', size: data.length, mimeType: 'image/svg+xml', data };
+  const { container, rerender } = render(<PreviewBody preview={svg} target={{ path: svg.name }} />);
+  const img = await screen.findByTestId('chat-file-preview-image');
+  expect(img.getAttribute('src')).toMatch(/^data:image\/svg\+xml;base64,/);
+  expect(container.querySelector('script, object, iframe, embed, svg script')).toBeNull();
+  Object.defineProperties(img, { naturalWidth: { value: 80 }, naturalHeight: { value: 40 } });
+  fireEvent.load(img);
+  fireEvent.click(screen.getByRole('button', { name: 'Zoom in' }));
+  expect(screen.getByLabelText('Zoom level')).toHaveTextContent('125%');
+  rerender(<PreviewBody preview={{ ...svg, name: 'next.svg' }} target={{ path: 'next.svg' }} />);
+  expect(await screen.findByLabelText('Zoom level')).toHaveTextContent('Fit');
+});
+
+it('explains empty text instead of presenting a blank editor', () => {
+  render(<PreviewBody preview={{ kind: 'text', name: 'empty', size: 0, text: '' }} target={{ path: 'empty' }} />);
+  expect(screen.getByRole('status')).toHaveTextContent('This file is empty.');
+});
