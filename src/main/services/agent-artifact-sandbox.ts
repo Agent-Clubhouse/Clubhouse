@@ -44,7 +44,7 @@ export function agentArtifactHeaders(remote: boolean, mime: string): Record<stri
     'Vary': 'Origin',
   };
 }
-const mimeTypes: Record<string, string> = Object.freeze({
+export const agentArtifactMimeTypes: Readonly<Record<string, string>> = Object.freeze({
   html: 'text/html; charset=utf-8', js: 'text/javascript; charset=utf-8', mjs: 'text/javascript; charset=utf-8',
   css: 'text/css; charset=utf-8', json: 'application/json', png: 'image/png', jpg: 'image/jpeg',
   jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp', ico: 'image/x-icon',
@@ -68,11 +68,11 @@ export class AgentArtifactManifest {
     for (const entry of entries) {
       const parts = entry.name.split('/');
       const extension = entry.name.split('.').pop() || '';
-      if (entry.name.length > 240 || parts.length > 16 || parts.some((part) => !/^[a-zA-Z0-9_-][a-zA-Z0-9_.-]*$/.test(part) || /[. ]$/.test(part)) || names.has(entry.name.toLowerCase()) || !Object.prototype.hasOwnProperty.call(mimeTypes, extension) || (extension === 'html' && entry.name !== 'index.html')) throw new Error('agent-artifact:manifest');
+      if (entry.name.length > 240 || parts.length > 16 || parts.some((part) => !/^[a-zA-Z0-9_-][a-zA-Z0-9_.-]*$/.test(part) || /[. ]$/.test(part)) || names.has(entry.name.toLowerCase()) || !Object.prototype.hasOwnProperty.call(agentArtifactMimeTypes, extension) || (extension === 'html' && entry.name !== 'index.html')) throw new Error('agent-artifact:manifest');
       names.add(entry.name.toLowerCase());
       total += entry.bytes.byteLength;
       if (total > 32 * 1024 * 1024) throw new Error('agent-artifact:manifest');
-      this.files.set(entry.name, { bytes: Buffer.from(entry.bytes), mime: mimeTypes[extension] });
+      this.files.set(entry.name, { bytes: Buffer.from(entry.bytes), mime: agentArtifactMimeTypes[extension] });
     }
     if (!this.files.has('index.html')) throw new Error('agent-artifact:manifest');
   }

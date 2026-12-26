@@ -14,6 +14,25 @@
         "version": 1,
         "wrongMachineCode": "wrong_machine"
       },
+      "agentArtifacts": {
+        "assetPath": "/api/v1/mobile/agent-artifacts/{artifactId}/versions/{version}/files/{path}",
+        "caps": {
+          "envelopeBytes": 524288,
+          "files": 500,
+          "keyBytes": 256,
+          "keys": 1024,
+          "pathBytes": 240,
+          "snapshotBytes": 33554432,
+          "storeBytes": 5242880,
+          "valueBytes": 262144
+        },
+        "dataPath": "/api/v1/mobile/agent-artifacts/{artifactId}/data",
+        "enabled": true,
+        "listPath": "/api/v1/mobile/agent-artifacts",
+        "manifestPath": "/api/v1/mobile/agent-artifacts/{artifactId}/versions/{version}/manifest",
+        "version": 1,
+        "wsEvent": "agent-artifact:changed"
+      },
       "agentSettings": {
         "path": "/api/v1/mobile/agents/{agentId}/settings",
         "version": 1

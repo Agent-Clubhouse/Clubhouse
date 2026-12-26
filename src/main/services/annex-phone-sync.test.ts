@@ -125,6 +125,13 @@ describe('resume negotiation', () => {
       routes: { hosts: ['lan', 'vpn'], port: 1234 }, handoffs: expect.objectContaining({ enabled: true }),
       idempotency: { scope: 'peer-and-epoch', maxEntries: 10, ttlMs: 5000 },
       richContent: expect.objectContaining({ enabled: true, maximumBytes: 8388608 }),
+      agentArtifacts: {
+        version: 1, enabled: true, listPath: '/api/v1/mobile/agent-artifacts',
+        manifestPath: '/api/v1/mobile/agent-artifacts/{artifactId}/versions/{version}/manifest',
+        assetPath: '/api/v1/mobile/agent-artifacts/{artifactId}/versions/{version}/files/{path}',
+        dataPath: '/api/v1/mobile/agent-artifacts/{artifactId}/data', wsEvent: 'agent-artifact:changed',
+        caps: { snapshotBytes: 33554432, files: 500, pathBytes: 240, keyBytes: 256, valueBytes: 262144, envelopeBytes: 524288, storeBytes: 5242880, keys: 1024 },
+      },
     }));
     host.networkEnabled.mockReturnValue(false);
     for (const [tls, port, hosts] of [[null, 1234, ['lan']], [{}, 0, ['lan']], [{}, 1234, []]] as const) {

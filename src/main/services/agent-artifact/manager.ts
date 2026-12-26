@@ -13,6 +13,8 @@ import * as projectStore from '../project-store';
 import { isTrackedDispatcherChat } from '../clubhouse-mcp/dispatcher-gate';
 import { isDispatcherChatPath } from '../dispatcher/dispatcher-paths';
 import { DISPATCHER_PROJECT_ID } from '../../../shared/dispatcher-types';
+import { sanitizeEmbeddedPaths } from '../annex-config-format';
+import { emitAgentArtifactChange, type AgentArtifactSummary } from './change-signal';
 import { AgentArtifactSnapshotStore, artifactIdentityKey } from './snapshot-store';
 import { AgentArtifactDataStore, agentArtifactRateBudget, type ArtifactDataCheckpoint } from './data-store';
 import { artifactOperation } from './validation';
@@ -61,6 +63,36 @@ export class AgentArtifactManager {
     if (hostId !== this.host) throw new Error('agent-artifact:unavailable');
     return { hostId, pairingIncarnation, projectId, agentId, artifactId };
   }
+  /** Only unambiguous, sealed snapshots owned by this host. Published versions
+   * remain readable when the publishing agent is asleep. */
+  published(artifactId?: string): Array<{ identity: AgentArtifactIdentity; summary: AgentArtifactSummary }> {
+    const owners = new Map<string, AgentArtifactIdentity | undefined>();
+    for (const identity of this.snapshots.identities()) {
+      if (artifactId !== undefined && identity.artifactId !== artifactId) continue;
+      owners.set(identity.artifactId, owners.has(identity.artifactId) ? undefined : identity);
+    }
+    const result = [];
+    for (const identity of owners.values()) {
+      if (!identity || this.clearing.has(identity.artifactId)) continue;
+      const summary = this.publicSummary(identity);
+      if (summary) result.push({ identity, summary });
+    }
+    return result;
+  }
+  private publicSummary(identity: AgentArtifactIdentity): AgentArtifactSummary | undefined {
+    if (identity.hostId !== this.host || ![identity.artifactId, identity.projectId, identity.agentId].every(id => /^[a-zA-Z0-9_-]{1,256}$/.test(id))) return;
+    const summary = this.snapshots.summary(identity);
+    if (!summary || !Number.isSafeInteger(summary.createdAt) || typeof summary.digest !== 'string') return;
+    return { ...summary, title: sanitizeEmbeddedPaths(summary.title) };
+  }
+  private changed(identity: AgentArtifactIdentity, action: 'published' | 'data' | 'cleared' | 'deleted', previous?: AgentArtifactSummary): void {
+    emitAgentArtifactChange(() => {
+      const summary = previous ?? this.publicSummary(identity);
+      if (!summary) return;
+      const { dataRevision, clearGeneration } = this.store(identity);
+      return { action, ...summary, dataRevision, clearGeneration };
+    });
+  }
   /** Called by authenticated agent tools, never a renderer-supplied worktree or guest identity. */
   async show(agentId: string, nonce: string, relative: string, title: string, artifactId: string = randomUUID()): Promise<AgentArtifactMetadata> {
     if (typeof artifactId !== 'string' || !/^[a-zA-Z0-9_-]{1,256}$/.test(artifactId)) throw new Error('agent-artifact:envelope');
@@ -76,7 +108,9 @@ export class AgentArtifactManager {
     if (!project) throw new Error('agent-artifact:denied');
     const identity: AgentArtifactIdentity = { hostId: this.host, pairingIncarnation: 'local', projectId: project.id, agentId, artifactId };
     if (this.snapshots.identities().some(row => row.artifactId === artifactId && artifactIdentityKey(row) !== artifactIdentityKey(identity))) throw new Error('agent-artifact:denied');
-    await this.snapshots.snapshot({ identity, worktree: registration.cwd, current }, relative, title);
+    const previous = this.snapshots.summary(identity);
+    const sealed = await this.snapshots.snapshot({ identity, worktree: registration.cwd, current }, relative, title);
+    if (previous?.version !== sealed.version) this.changed(identity, 'published');
     return this.list().find(row => row.artifactId === artifactId)!;
   }
   /** Publish only after the authenticated snapshot store has admitted the entire version. */
@@ -105,7 +139,7 @@ export class AgentArtifactManager {
       if (!stat.isFile() || stat.isSymbolicLink() || stat.nlink !== 1 || stat.size > CAPS.storeBytes) throw new Error('agent-artifact:private-storage');
       checkpoint = JSON.parse(fs.readFileSync(file, 'utf8')) as ArtifactDataCheckpoint;
     }
-    const store = new AgentArtifactDataStore(value => this.persist(file, value), checkpoint);
+    const store = new AgentArtifactDataStore(value => this.persist(file, value), checkpoint, action => this.changed(identity, action));
     this.data.set(key, store); return store;
   }
   private persist(file: string, value: unknown): void {
@@ -311,7 +345,11 @@ export class AgentArtifactManager {
     } finally { this.clearing.delete(artifactId); }
   }
   async deleteSnapshots(artifactId: string): Promise<void> {
-    const identity = this.identity(artifactId); await this.clear(artifactId); this.snapshots.delete(identity);
+    const identity = this.identity(artifactId);
+    await this.clear(artifactId);
+    const previous = this.publicSummary(identity);
+    this.snapshots.delete(identity);
+    if (previous) this.changed(identity, 'deleted', previous);
     const key = artifactIdentityKey(identity);
     for (const prefix of ['data', 'comments']) { const file = path.join(this.snapshots.root, `${prefix}-${key}.json`); if (fs.existsSync(file)) fs.unlinkSync(file); }
     this.data.delete(key); this.comments.delete(key);
@@ -331,7 +369,14 @@ export class AgentArtifactManager {
   }
 }
 let manager: AgentArtifactManager | undefined;
-export function agentArtifactManager(): AgentArtifactManager {
-  if (!manager) manager = new AgentArtifactManager(getBaseDirPath(), path.join(__dirname, 'agent-artifact-data.js'));
+export function agentArtifactManager(): AgentArtifactManager;
+export function agentArtifactManager(mode: 'existing'): AgentArtifactManager | undefined;
+export function agentArtifactManager(mode?: 'existing'): AgentArtifactManager | undefined {
+  if (!manager) {
+    const base = getBaseDirPath();
+    // Browsing an unused host must not initialize storage or mint a host ID.
+    if (mode === 'existing' && !fs.existsSync(path.join(base, 'agent-artifacts', 'host.json'))) return undefined;
+    manager = new AgentArtifactManager(base, path.join(__dirname, 'agent-artifact-data.js'));
+  }
   return manager;
 }

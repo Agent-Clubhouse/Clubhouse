@@ -6,6 +6,7 @@ import { IPC } from '../../shared/ipc-channels';
 import type { CanvasMutation } from '../../shared/types';
 import { chatEventTraceparent } from '../telemetry/chat-trace-context';
 import { onWindowBroadcast } from '../util/ipc-broadcast';
+import { onAgentArtifactChange } from './agent-artifact/change-signal';
 import { agentRegistry } from './agent-registry';
 import { getAgentRuntime, onChatEvent } from './agent-runtime';
 import { findProjectById } from './annex-agent-lookup';
@@ -16,7 +17,7 @@ import { forgetAppendedNotes } from './annex-chat-bounds';
 import { remoteChatEvent } from './annex-chat-echo';
 import * as annexEventBus from './annex-event-bus';
 import * as eventReplay from './annex-event-replay';
-import { broadcastAndBuffer, broadcastWs, hasObservationAudience, type LiveAudience, sendGroupChange, sendImportsChanged, sendRosterChange } from './annex-live-frames';
+import { broadcastAndBuffer, broadcastWs, hasObservationAudience, type LiveAudience, pairedAudience, sendGroupChange, sendImportsChanged, sendRosterChange } from './annex-live-frames';
 import { setSessionPaused, setSessionPauseOwner } from './annex-parked-sockets';
 import * as permissionQueue from './annex-permission-queue';
 import { cancelQuickAgentCleanup, quickAgentCleanupTimers, trackedQuickAgents, untrackQuickAgent } from './annex-quick-agents';
@@ -141,6 +142,7 @@ export function forwardAppEvents(): void {
   // Subscribe to event bus (clean up any stale listeners first)
   unsubscribeEventBus();
   annexEventBus.setActive(true);
+  eventSubscriptions.push(onAgentArtifactChange(payload => broadcastWs({ type: 'agent-artifact:changed', payload }, pairedAudience())));
   // The same notices reach every connected peer, including phones. No approval
   // is answered here; this is presentation only.
   eventSubscriptions.push(onWindowBroadcast((channel, args) => {

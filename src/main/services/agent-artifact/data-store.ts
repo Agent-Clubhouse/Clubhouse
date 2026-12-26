@@ -44,7 +44,8 @@ export class AgentArtifactDataStore {
   private revision = 0;
   private generation = 0;
   private agentGeneration = 0;
-  constructor(private readonly persist: (checkpoint: ArtifactDataCheckpoint) => void = () => {}, checkpoint?: ArtifactDataCheckpoint) {
+  constructor(private readonly persist: (checkpoint: ArtifactDataCheckpoint) => void = () => {}, checkpoint?: ArtifactDataCheckpoint,
+    private readonly changed?: (action: 'data' | 'cleared') => void) {
     if (checkpoint) this.restore(checkpoint);
   }
   get dataRevision(): number { return this.revision; }
@@ -78,7 +79,11 @@ export class AgentArtifactDataStore {
     const checkpoint = this.checkpoint(cells, watermarks, revision, generation, agentGeneration);
     if (cells.size > CAPS.keys || size(checkpoint) > CAPS.storeBytes) throw new Error('agent-artifact:quota');
     this.persist(clone(checkpoint));
+    const changed = revision !== this.revision, cleared = generation !== this.generation;
     this.cells = cells; this.watermarks = watermarks; this.revision = revision; this.generation = generation; this.agentGeneration = agentGeneration;
+    // Agent read watermarks do not advance the revision. This observer survives Clear,
+    // unlike the per-view subscriptions, and sees only durable changes.
+    if (changed) this.changed?.(cleared ? 'cleared' : 'data');
   }
   get(key: string, agentRead = false): AgentArtifactDataValue {
     artifactKey(key);
