@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { deferred } from '../../../test/deferred';
 import type { SettingsDefinition } from '../../shared/settings-definitions';
 import { createSettingsStore } from './settings-store-factory';
 
@@ -157,13 +158,6 @@ describe('settings-store-factory', () => {
   });
 
   describe('request sequencing', () => {
-    function deferred<T>() {
-      let resolve!: (v: T) => void;
-      let reject!: (e: unknown) => void;
-      const promise = new Promise<T>((res, rej) => { resolve = res; reject = rej; });
-      return { promise, resolve, reject };
-    }
-
     it('a failed save does not roll back a newer save to a different key', async () => {
       const first = deferred<void>();
       mockSave.mockReturnValueOnce(first.promise).mockResolvedValueOnce(undefined);

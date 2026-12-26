@@ -1,5 +1,6 @@
 import { act, fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { deferred } from '../../../../test/deferred';
 import type { GroupProject } from '../../../shared/group-project-types';
 import { createMockAPI } from '../../plugins/testing';
 import { useGroupProjectContext } from '../../plugins/builtin/group-project/useGroupProjectContext';
@@ -14,13 +15,6 @@ const alpha: GroupProject = {
   metadata: { pollingEnabled: true, source: { preserved: true } },
 };
 const beta: GroupProject = { ...alpha, id: 'gp-beta', name: 'Beta', scope: undefined };
-
-function deferred<T>() {
-  let resolve!: (value: T) => void;
-  let reject!: (reason: Error) => void;
-  const promise = new Promise<T>((res, rej) => { resolve = res; reject = rej; });
-  return { promise, resolve, reject };
-}
 
 /** The creation form is behind New group project, in the hub's header. */
 function openCreate() {
