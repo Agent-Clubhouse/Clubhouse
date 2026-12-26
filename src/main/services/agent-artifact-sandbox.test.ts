@@ -2,8 +2,8 @@ import { describe, expect, it, vi } from 'vitest';
 import { EventEmitter, once } from 'node:events';
 import * as net from 'node:net';
 import * as http from 'node:http';
-const native = vi.hoisted(() => ({ window: vi.fn(), partition: vi.fn(), on: vi.fn(), handle: vi.fn(), all: vi.fn(), fromFrame: vi.fn() }));
-vi.mock('electron', () => ({ app: { getAppMetrics: vi.fn(() => []) }, BrowserWindow: native.window,
+const native = vi.hoisted(() => ({ view: vi.fn(), fromOwner: vi.fn(), partition: vi.fn(), on: vi.fn(), handle: vi.fn(), all: vi.fn(), fromFrame: vi.fn() }));
+vi.mock('electron', () => ({ app: { getAppMetrics: vi.fn(() => []) }, WebContentsView: native.view, BrowserWindow: { fromWebContents: native.fromOwner },
   ipcMain: { on: native.on, handle: native.handle }, session: { fromPartition: native.partition },
   webContents: { getAllWebContents: native.all, fromFrame: native.fromFrame } }));
 import { AGENT_ARTIFACT_GUARD, openAgentArtifactSandbox, AgentArtifactManifest, AgentArtifactManifestProxy, agentArtifactRemoteCorsAllowed, agentArtifactCsp, authorizeAgentArtifact, waitForAgentArtifactTermination, type ArtifactAuthorization } from './agent-artifact-sandbox';
@@ -40,7 +40,8 @@ describe('agent artifact sealed opaque profile', () => {
     const csp = response.headers.get('content-security-policy')!;
     expect(csp).toBe(agentArtifactCsp(remote));
     expect(csp).toContain("sandbox allow-scripts");
-    expect(csp).not.toMatch(/allow-same-origin|unsafe-inline|unsafe-eval/);
+    expect(csp.replace("style-src-attr 'unsafe-inline'", '')).not.toMatch(/allow-same-origin|unsafe-inline|unsafe-eval/);
+    expect(csp).toContain("script-src-attr 'none'");
     expect(csp).toContain("connect-src 'self'");
     expect(csp).toContain("frame-ancestors 'none'");
     expect(response.headers.get('access-control-allow-origin')).toBe('null');
@@ -273,18 +274,22 @@ describe('agent artifact HTTPS interception explicit CORS boundary', () => {
 
 function isolatedNativeGuest(id: number) {
   const frame = { url: '', parent: null, framesInSubtree: [], send: vi.fn() };
-  let childDestroyed = false, windowDestroyed = false;
-  const owner = Object.assign(new EventEmitter(), { id: id + 100, mainFrame: { framesInSubtree: [] }, isDestroyed: () => false, getOSProcessId: () => 111 });
+  let childDestroyed = false;
+  const owner = Object.assign(new EventEmitter(), { id: id + 100, mainFrame: { framesInSubtree: [] }, isDestroyed: () => false, getZoomFactor: () => 1.25, getOSProcessId: () => 111 });
   const child = Object.assign(new EventEmitter(), { id, mainFrame: frame, isDestroyed: () => childDestroyed,
-    getOSProcessId: () => 222, setWebRTCIPHandlingPolicy: vi.fn(), setWindowOpenHandler: vi.fn(),
+    getZoomFactor: () => 1, setZoomFactor: vi.fn(), getOSProcessId: () => 222, setWebRTCIPHandlingPolicy: vi.fn(), setWindowOpenHandler: vi.fn(),
     executeJavaScript: vi.fn(async () => undefined) });
   Object.assign(child, { loadURL: vi.fn(async (url: string) => {
     frame.url = url; child.emit('did-start-navigation', {}, url, false, true); child.emit('dom-ready');
   }) });
-  const window = { webContents: child, isDestroyed: () => windowDestroyed, destroy: vi.fn(() => {
-    windowDestroyed = true;
+  const nativeView = { webContents: child, setBounds: vi.fn() };
+  const parent = { webContents: owner, isDestroyed: () => false, getContentBounds: () => ({ width: 900, height: 800 }),
+    contentView: { addChildView: vi.fn(), removeChildView: vi.fn() } };
+  native.fromOwner.mockReturnValue(parent);
+  const close = vi.fn(() => {
     queueMicrotask(() => { childDestroyed = true; child.emit('destroyed'); });
-  }) };
+  });
+  Object.assign(child, { close });
   const session = Object.assign(new EventEmitter(), {
     setProxy: vi.fn(async () => {}), setPermissionRequestHandler: vi.fn(), setPermissionCheckHandler: vi.fn(),
     setDevicePermissionHandler: vi.fn(), allowNTLMCredentialsForDomains: vi.fn(), setCertificateVerifyProc: vi.fn(),
@@ -294,8 +299,8 @@ function isolatedNativeGuest(id: number) {
     clearData: vi.fn(async () => {}), clearStorageData: vi.fn(async () => {}), clearCache: vi.fn(async () => {}),
     clearCodeCaches: vi.fn(async () => {}), clearHostResolverCache: vi.fn(async () => {}), clearAuthCache: vi.fn(async () => {}),
   });
-  native.window.mockImplementation(function () { return window; }); native.partition.mockReturnValue(session); native.all.mockReturnValue([owner, child]);
-  return { owner, child, window, session };
+  native.view.mockImplementation(function () { return nativeView; }); native.partition.mockReturnValue(session); native.all.mockReturnValue([owner, child]);
+  return { owner, child, nativeView, session, parent, close };
 }
 
 describe('agent artifact sandbox shutdown fault containment', () => {
@@ -314,13 +319,28 @@ describe('agent artifact sandbox shutdown fault containment', () => {
         let peer: net.Socket | undefined, socket: net.Socket | undefined, fault: { mockRestore(): void } | undefined;
         try {
           await view.load();
+          view.setBounds({ x: 100, y: 20, width: 800, height: 600 });
+          expect(fixture.nativeView.setBounds).toHaveBeenCalledWith({ x: 125, y: 25, width: 775, height: 750 });
+          expect(fixture.child.setZoomFactor).toHaveBeenCalledWith(1.25);
+          view.setBounds({ x: 80, y: 20, width: 400, height: 600 });
+          expect(fixture.parent.contentView.addChildView).toHaveBeenCalledExactlyOnceWith(fixture.nativeView);
+          view.setBounds(null); view.setBounds(null);
+          expect(fixture.parent.contentView.removeChildView).toHaveBeenCalledExactlyOnceWith(fixture.nativeView);
+          view.setBounds({ x: 80, y: 20, width: 400, height: 600 });
+          const before = fixture.session.webRequest.onBeforeRequest.mock.calls[0][0];
+          const callback = vi.fn();
+          for (const url of [view.manifest.origin + '/missing', 'https://remote.example/image.png']) {
+            before({ url, resourceType: 'image' }, callback);
+            expect(callback).toHaveBeenLastCalledWith({ cancel: true });
+          }
+          expect(view.blockedRemoteRequests).toBe(1);
           const handler = native.handle.mock.calls.find(([channel]) => channel === AGENT_ARTIFACT_IPC.DATA)![1];
           const event = { sender: fixture.child, senderFrame: fixture.child.mainFrame };
           const envelope = { generation: view.documentGeneration, operation: { op: 'get', key: 'proof' } };
           await expect(handler(event, envelope)).resolves.toBe('live');
           const observations: Array<{ alive: boolean; destroyInitiated: boolean; refused: Promise<boolean> }> = [];
           const throwNative = () => {
-            observations.push({ alive: !fixture.child.isDestroyed(), destroyInitiated: fixture.window.destroy.mock.calls.length === 1,
+            observations.push({ alive: !fixture.child.isDestroyed(), destroyInitiated: fixture.close.mock.calls.length === 1,
               refused: handler(event, envelope).then(() => false, () => true) });
             throw new Error('Raw native shutdown failure');
           };
@@ -339,7 +359,9 @@ describe('agent artifact sandbox shutdown fault containment', () => {
           expect(observations).toHaveLength(1);
           expect(observations[0].alive).toBe(true); expect(observations[0].destroyInitiated).toBe(true);
           expect(await observations[0].refused).toBe(true);
-          expect(operate).toHaveBeenCalledOnce(); expect(fixture.window.destroy).toHaveBeenCalledOnce();
+          expect(operate).toHaveBeenCalledOnce(); expect(fixture.close).toHaveBeenCalledOnce();
+          expect(fixture.parent.contentView.removeChildView).toHaveBeenCalledTimes(2);
+          expect(fixture.parent.contentView.removeChildView.mock.invocationCallOrder[1]).toBeLessThan(fixture.close.mock.invocationCallOrder[0]);
           expect(fixture.child.isDestroyed()).toBe(true);
           expect(fixture.session.closeAllConnections).not.toHaveBeenCalled();
           expect(fixture.session.clearData).not.toHaveBeenCalled();

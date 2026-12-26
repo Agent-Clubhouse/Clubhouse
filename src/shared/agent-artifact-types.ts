@@ -12,7 +12,8 @@ export interface AgentArtifactVersion extends AgentArtifactIdentity {
   version: number; title: string; createdAt: number; digest: string; bytes: number;
   entries: readonly AgentArtifactManifestEntry[];
 }
-export interface AgentArtifactMetadata extends AgentArtifactIdentity { title: string; versions: readonly number[]; latestVersion: number }
+export interface AgentArtifactStatus { dirty: boolean; hasRemoteUrls: boolean; blockedRemoteRequests: number; documentGeneration: string }
+export interface AgentArtifactMetadata extends AgentArtifactIdentity { versionDetails?: readonly Pick<AgentArtifactVersion, 'version' | 'createdAt' | 'bytes'>[]; title: string; versions: readonly number[]; latestVersion: number }
 export interface AgentArtifactFence extends AgentArtifactIdentity {
   ownerWindow: number; version: number; documentGeneration: string; clearGeneration: number;
   connectionGeneration: string; agentGeneration: string;
@@ -30,6 +31,8 @@ export interface AgentArtifactObservation { token: string; anchor: AgentArtifact
 export interface AgentArtifactPin { id: string; version: number; anchor: AgentArtifactAnchor; detached: boolean; comment: string }
 /** Nothing was sent: the agent waits for an answer in its terminal. An error's message is all that reaches the renderer. */
 export const AGENT_ARTIFACT_AGENT_WAITING = 'agent-artifact:agent-waiting';
+/** Minimum interval after a native capture finishes, enforced independently by main. */
+export const AGENT_ARTIFACT_CAPTURE_INTERVAL_MS = 200;
 export const AGENT_ARTIFACT_REMOTE_DISCLOSURE = 'External scripts can read and change this artifact’s saved clubhouse.data, including data shared across versions. Consent applies only to this artifact and version on this viewing desktop.';
 export interface AgentArtifactFrame { image: string; width: number; height: number; dirty: boolean; dataRevision: number; clearGeneration: number; documentGeneration: string }
 export type AgentArtifactInput = { type: 'click'; x: number; y: number } | { type: 'wheel'; x: number; y: number; deltaX: number; deltaY: number } | { type: 'keyDown' | 'keyUp' | 'char'; keyCode: string; modifiers: Array<'shift' | 'control' | 'alt' | 'meta'> };
@@ -42,6 +45,8 @@ export interface AgentArtifactApi {
   list(): Promise<AgentArtifactMetadata[]>;
   open(artifactId: string, version: number): Promise<{ view: string; documentGeneration: string }>;
   close(view: string): Promise<void>;
+  setBounds(view: string, bounds: AgentArtifactRect | null): Promise<void>;
+  status(view: string): Promise<AgentArtifactStatus>;
   frame(view: string, width: number, height: number): Promise<AgentArtifactFrame>;
   input(view: string, input: AgentArtifactInput): Promise<void>;
   consent(view: string, enabled: boolean): Promise<AgentArtifactConsent>;

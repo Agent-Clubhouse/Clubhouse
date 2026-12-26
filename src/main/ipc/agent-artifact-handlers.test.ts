@@ -11,7 +11,7 @@ vi.mock('electron', () => ({
 vi.mock('../services/log-service', () => ({ appLog: vi.fn() }));
 const calls = {
   list: vi.fn(() => []), open: vi.fn(async () => ({ view: 'v', documentGeneration: 'd' })),
-  clear: vi.fn(), frame: vi.fn(), input: vi.fn(), confirmations: { consume: vi.fn() },
+  setBounds: vi.fn(), status: vi.fn(), clear: vi.fn(), frame: vi.fn(), input: vi.fn(), confirmations: { consume: vi.fn() },
   close: vi.fn(), consent: vi.fn(), observe: vi.fn(), preview: vi.fn(), pins: vi.fn(), storage: vi.fn(), deleteSnapshots: vi.fn(),
 };
 const load = vi.fn(() => ({ agentArtifactManager: () => calls }));
@@ -36,7 +36,13 @@ describe('artifact human IPC', () => {
     expect(() => handles.get(channels.CONSENT)!(event, 'view', 'true')).toThrow();
     expect(() => handles.get(channels.FRAME)!(event, 'view', 8192, 480)).toThrow();
     expect(() => handles.get(channels.INPUT)!(event, 'view', { type: 'execute', code: 'arbitrary' })).toThrow();
+    for (const bounds of [false, {}, { x: -1, y: 1, width: 4, height: 4 }, { x: 0, y: 0, width: 0, height: 10 },
+      { x: 0, y: 0, width: 64, height: Infinity }, { x: 2, y: 3, width: 40, height: 20, owner: 7 }]) {
+      expect(() => handles.get(channels.SET_BOUNDS)!(event, 'view', bounds)).toThrow();
+    }
     const guest = createMockHostEvent({ type: 'webview' });
+    expect(() => handles.get(channels.SET_BOUNDS)!(guest, 'view', null)).toThrow(HOST_SENDER_REFUSED_ERROR);
+    expect(() => handles.get(channels.STATUS)!(guest, 'view')).toThrow(HOST_SENDER_REFUSED_ERROR);
     expect(() => handles.get(channels.CLEAR)!(guest, 'artifact')).toThrow(HOST_SENDER_REFUSED_ERROR);
     expect(() => handles.get(channels.CONFIRM)!(guest, 'token')).toThrow(HOST_SENDER_REFUSED_ERROR);
     expect(load).not.toHaveBeenCalled();
@@ -67,6 +73,12 @@ describe('artifact human IPC', () => {
     expect(calls.clear).not.toHaveBeenCalled();
     await expect(open).resolves.toEqual({ view: 'v', documentGeneration: 'd' });
     expect(calls.open).toHaveBeenCalledWith(second.sender, 'artifact', 1);
+    const bounds = { x: 2, y: 3, width: 400, height: 240 };
+    handles.get(channels.SET_BOUNDS)!(second, 'view', bounds);
+    handles.get(channels.SET_BOUNDS)!(second, 'view', null);
+    handles.get(channels.STATUS)!(second, 'view');
+    expect(calls.setBounds.mock.calls).toEqual([[second.sender, 'view', bounds], [second.sender, 'view', null]]);
+    expect(calls.status).toHaveBeenCalledWith(second.sender, 'view');
     const click = { type: 'click', x: 1, y: 2 };
     handles.get(channels.FRAME)!(second, 'view', 640, 480);
     handles.get(channels.INPUT)!(second, 'view', click);

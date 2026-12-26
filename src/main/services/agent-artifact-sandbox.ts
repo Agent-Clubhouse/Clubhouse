@@ -1,6 +1,6 @@
 /** #5998 §1.3 Electron 45.6.1 proof profile, shared by the product host manager. */
 import { AGENT_ARTIFACT_IPC } from '../../shared/ipc-channels';
-import { app, BrowserWindow, ipcMain, session, webContents, type IpcMainInvokeEvent, type WebContents, type WebFrameMain } from 'electron';
+import { app, BrowserWindow, WebContentsView, ipcMain, session, webContents, type IpcMainInvokeEvent, type WebContents, type WebFrameMain } from 'electron';
 import { createHash, randomUUID } from 'crypto';
 import { once } from 'node:events';
 import * as http from 'node:http';
@@ -28,14 +28,108 @@ if(globalThis.MediaDevices)for(const key of ['getUserMedia','getDisplayMedia'])l
 for(const object of [Document.prototype,globalThis.HTMLDocument&&HTMLDocument.prototype,document])getter(object,'cookie');
 })();`;
 const guardHash = createHash('sha256').update(AGENT_ARTIFACT_GUARD).digest('base64');
-export function agentArtifactCsp(remote: boolean): string {
-  const web = remote ? ' https: http:' : '';
-  return `default-src 'none'; script-src 'self' 'sha256-${guardHash}'${web}; style-src 'self'${web}; img-src 'self' data: blob:${web}; font-src 'self'${web}; connect-src 'self'${web}; frame-src 'none'; child-src 'none'; worker-src 'none'; frame-ancestors 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; sandbox allow-scripts`;
+interface InlineHashes { scripts: Set<string>; styles: Set<string> }
+const jsType = /^(?:module|(?:text|application)\/(?:x-)?(?:java|ecma)script|text\/(?:javascript1\.[0-5]|jscript|livescript))$/i;
+const rawTextTags = new Set(['script', 'style', 'textarea', 'title', 'noscript', 'iframe', 'noembed', 'noframes', 'xmp']);
+
+// This scanner belongs to the standalone sandbox proof's fixed module graph. Walk
+// forward only, including over quoted '>' and raw text. Never serialize the HTML.
+export function artifactInlineHashes(html: string): InlineHashes {
+  const scripts = new Set<string>(), styles = new Set<string>();
+  const tag = /<(\/?)([a-z][^ \t\n\f\r/>]*)/iy;
+  const attribute = /([^ \t\n\f\r=/>]+)(?:[ \t\n\f\r]*=[ \t\n\f\r]*(?:"([^"]*)"|'([^']*)'|([^ \t\n\f\r>]*)))?/y;
+  const endComment = /--!?>/g;
+  const rawToken = /<!--|-->|<\/?([a-z]+)(?=[ \t\n\f\r/>])/ig;
+  let i = 0;
+  while ((i = html.indexOf('<', i)) !== -1) {
+    if (html.startsWith('<!--', i)) {
+      endComment.lastIndex = i + 4;
+      if (html.startsWith('>', i + 4)) i += 5;
+      else if (html.startsWith('->', i + 4)) i += 6;
+      else if (endComment.exec(html)) i = endComment.lastIndex;
+      else break;
+      continue;
+    }
+    if (html[i + 1] === '!' || html[i + 1] === '?') {
+      i = html.indexOf('>', i + 2);
+      if (i < 0) break;
+      continue;
+    }
+    tag.lastIndex = i;
+    const opening = tag.exec(html);
+    if (!opening) { i++; continue; }
+    i = tag.lastIndex;
+    const name = opening[2].toLowerCase();
+    let type: string | undefined, src = false;
+    while (i < html.length && html[i] !== '>') {
+      attribute.lastIndex = i;
+      const attr = attribute.exec(html);
+      if (!attr) { i++; continue; }
+      i = attribute.lastIndex;
+      if (name !== 'script') continue;
+      const key = attr[1].toLowerCase();
+      if (key === 'src') src = true;
+      if (key === 'type') type ??= (attr[2] ?? attr[3] ?? attr[4] ?? '').trim();
+    }
+    i++;
+    if (opening[1]) continue;
+    if (name === 'plaintext') break;
+    if (!rawTextTags.has(name)) continue;
+    const start = i;
+    rawToken.lastIndex = start;
+    let escaped = false, doubleEscaped = false;
+    for (;;) {
+      const token = rawToken.exec(html);
+      if (!token) return { scripts, styles };
+      // HTML's legacy script escaped/double-escaped states. A literal closing
+      // tag otherwise terminates even inside a JS string or CSS comment.
+      if (name === 'script') {
+        if (token[0] === '<!--') escaped = true;
+        if (token[0] === '-->') escaped = doubleEscaped = false;
+        if (escaped && /^<script$/i.test(token[0])) doubleEscaped = true;
+      }
+      if (token[0][1] !== '/' || token[1]?.toLowerCase() !== name) continue;
+      if (doubleEscaped) { doubleEscaped = false; continue; }
+      i = token.index;
+      break;
+    }
+    const target = name === 'style' ? styles : name === 'script' && !src && (!type || jsType.test(type)) ? scripts : null;
+    if (!target || i === start) continue;
+    // Bound response header growth even for pathological 32 MiB documents.
+    if (scripts.size + styles.size >= 1024) break;
+    const text = html.slice(start, i).replace(/\r\n?/g, '\n').replace(/\0/g, '\uFFFD');
+    target.add(createHash('sha256').update(text).digest('base64'));
+  }
+  return { scripts, styles };
 }
-export function agentArtifactHeaders(remote: boolean, mime: string): Record<string, string> {
+
+/** A disclosure hint only. The network gates enforce consent independently. */
+export function artifactHasRemoteUrls(text: string): boolean {
+  const urls = /https?:\/\/|(?:^|["'=(\x60\s])\/\//gi;
+  let match: RegExpExecArray | null;
+  while ((match = urls.exec(text))) {
+    const host = urls.lastIndex;
+    if (text[host] !== '[' && !/[a-z0-9]/i.test(text[host] ?? '')) continue;
+    // A bare JS line comment like "//TODO" isn't a host reference.
+    if (match[0].trim() === '//' && !/^(?:[\w-]+(?:[./]|:\d)|\[)/.test(text.slice(host, host + 256))) continue;
+    if (/^www\.w3\.org\/(?:2000\/svg|1999\/xlink|1999\/xhtml|XML\/1998\/namespace)(?:["'\x60\s>#)]|$)/i.test(text.slice(host, host + 48))) continue;
+    return true;
+  }
+  return false;
+}
+
+function sources(hashes?: Set<string>): string {
+  return hashes ? [...hashes].map(hash => " 'sha256-" + hash + "'").join('') : '';
+}
+export function agentArtifactCsp(remote: boolean, hashes?: InlineHashes): string {
+  const styles = sources(hashes?.styles);
+  const web = remote ? ' https: http:' : '';
+  return `default-src 'none'; script-src 'self' 'sha256-${guardHash}'${sources(hashes?.scripts)}${web}; script-src-attr 'none'; style-src 'self'${styles}${web}; style-src-elem 'self'${styles}${web}; style-src-attr 'unsafe-inline'; img-src 'self' data: blob:${web}; font-src 'self'${web}; connect-src 'self'${web}; frame-src 'none'; child-src 'none'; worker-src 'none'; frame-ancestors 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; sandbox allow-scripts`;
+}
+export function agentArtifactHeaders(remote: boolean, mime: string, hashes?: InlineHashes): Record<string, string> {
   return {
     'Content-Type': mime,
-    'Content-Security-Policy': agentArtifactCsp(remote),
+    'Content-Security-Policy': agentArtifactCsp(remote, hashes),
     'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer',
     'X-DNS-Prefetch-Control': 'off', 'Cache-Control': 'no-store',
     'Permissions-Policy': 'camera=(), microphone=(), geolocation=(), display-capture=(), usb=(), payment=(), fullscreen=(), storage-access=()',
@@ -60,6 +154,8 @@ export class AgentArtifactManifest {
   private readonly files = new Map<string, { bytes: Buffer; mime: string }>();
   readonly origin = `http://${randomUUID()}.agent-artifact.invalid`;
   readonly binding: Readonly<ArtifactBinding>;
+  readonly hasRemoteUrls: boolean;
+  private readonly hashes: InlineHashes;
   constructor(binding: ArtifactBinding, entries: readonly ArtifactEntry[]) {
     this.binding = Object.freeze({ ...binding });
     if (entries.length < 1 || entries.length > 500) throw new Error('agent-artifact:manifest');
@@ -74,7 +170,10 @@ export class AgentArtifactManifest {
       if (total > 32 * 1024 * 1024) throw new Error('agent-artifact:manifest');
       this.files.set(entry.name, { bytes: Buffer.from(entry.bytes), mime: agentArtifactMimeTypes[extension] });
     }
-    if (!this.files.has('index.html')) throw new Error('agent-artifact:manifest');
+    const entry = this.files.get('index.html');
+    if (!entry) throw new Error('agent-artifact:manifest');
+    this.hashes = artifactInlineHashes(entry.bytes.toString('utf8'));
+    this.hasRemoteUrls = [...this.files.values()].some(file => file.mime.startsWith('text/') && artifactHasRemoteUrls(file.bytes.toString('utf8')));
   }
   has(url: string): boolean {
     return url.startsWith(this.origin + '/') && this.files.has(url.slice(this.origin.length + 1));
@@ -87,9 +186,9 @@ export class AgentArtifactManifest {
   response(request: Request, remote: boolean): Response {
     if (request.method !== 'GET' || !this.has(request.url) || request.headers.has('Cookie') || request.headers.has('Authorization')) return new Response('', { status: 403 });
     const name = request.url.slice(this.origin.length + 1), entry = this.files.get(name)!;
-    const headers = agentArtifactHeaders(remote, entry.mime);
+    const headers = agentArtifactHeaders(remote, entry.mime, name === 'index.html' ? this.hashes : undefined);
     if (name === 'index.html') {
-      // The first parser token is fixed host script. Its exact hash is the sole inline script authority.
+      // The first parser token is fixed host script. Only its hash and sealed inline bodies are authorized.
       const document = '<!doctype html><script>' + AGENT_ARTIFACT_GUARD + '</script>' + entry.bytes.toString('utf8');
       if (Buffer.byteLength(document) > 32 * 1024 * 1024) return new Response('', { status: 413 });
       return new Response(document, { headers });
@@ -276,7 +375,9 @@ export async function waitForAgentArtifactTermination(child: WebContents | undef
 }
 
 export interface AgentArtifactSandbox {
-  readonly guest: BrowserWindow;
+  readonly guest: { webContents: WebContents; isDestroyed(): boolean; setContentSize(width: number, height: number): void };
+  readonly blockedRemoteRequests: number;
+  setBounds(bounds: Electron.Rectangle | null): void;
   readonly manifest: AgentArtifactManifest;
   readonly documentGeneration: string;
   readonly manifestPort: number;
@@ -311,7 +412,13 @@ export async function openAgentArtifactSandbox(options: {
   let closing: Promise<void> | undefined;
   let inertLoaded = false;
   let remote = false, closed = false, credit: string | null = null;
-  let window: BrowserWindow | undefined, timer: ReturnType<typeof setInterval> | undefined;
+  let attached: BrowserWindow | undefined, nativeView: WebContentsView | undefined;
+  let blockedRemoteRequests = 0;
+  const detach = () => {
+    if (attached && !attached.isDestroyed() && nativeView) attached.contentView.removeChildView(nativeView);
+    attached = undefined;
+  };
+  let timer: ReturnType<typeof setInterval> | undefined;
   let registeredGuest: WebContents | undefined, registeredGuestId: number | undefined;
   let controller = new AbortController(), generation = randomUUID();
   let started = Date.now(), probeAt: number | undefined;
@@ -360,7 +467,12 @@ export async function openAgentArtifactSandbox(options: {
     void (async () => {
       let failed = false;
       try {
-        if (window && !window.isDestroyed()) window.destroy();
+        detach();
+      } catch { // telemetry-exempt: native parent teardown must never skip closing the child.
+        failed = true;
+      }
+      try {
+        if (child && !child.isDestroyed()) child.close();
       } catch { // telemetry-exempt: continue transport cleanup while preserving retired state and the bounded termination failure.
         failed = true;
       }
@@ -411,6 +523,7 @@ export async function openAgentArtifactSandbox(options: {
       else if (manifest.has(details.url)) allowed &&= ['script', 'stylesheet', 'image', 'font', 'xhr'].includes(details.resourceType);
       else if (details.url.startsWith('data:') || details.url.startsWith('blob:')) allowed &&= details.resourceType === 'image';
       else allowed &&= remote && !new URL(details.url).hostname.endsWith('.agent-artifact.invalid') && htmlPreviewNetworkUrl(details.url) && ['script', 'stylesheet', 'image', 'font', 'xhr'].includes(details.resourceType);
+      if (!allowed && live() && /^https?:\/\//i.test(details.url) && !details.url.startsWith(manifest.origin + '/')) blockedRemoteRequests++;
       callback({ cancel: !allowed });
     });
     ses.webRequest.onBeforeSendHeaders((details, callback) => {
@@ -427,14 +540,15 @@ export async function openAgentArtifactSandbox(options: {
     // HTTP companions must traverse NetworkService/CorsURLLoader, never protocol.handle.
     ses.protocol.handle('https', serve);
     if (!live()) throw new Error('agent-artifact:owner');
-    window = new BrowserWindow({ show: false, webPreferences: {
+    const view = new WebContentsView({ webPreferences: {
       session: ses, preload: options.preload, sandbox: true, contextIsolation: true, webSecurity: true,
       nodeIntegration: false, nodeIntegrationInSubFrames: false, nodeIntegrationInWorker: false,
       webviewTag: false, plugins: false, disableDialogs: true, spellcheck: false,
       allowRunningInsecureContent: false, navigateOnDragDrop: false,
       additionalArguments: ['--blink-settings=dnsPrefetchingEnabled=false'],
     } });
-    const child = window.webContents;
+    nativeView = view;
+    const child = view.webContents;
     registeredGuest = child; registeredGuestId = child.id;
     child.on('login', (event, _details, authInfo, callback) => {
       event.preventDefault();
@@ -490,7 +604,35 @@ export async function openAgentArtifactSandbox(options: {
     }, 1000);
     timer.unref();
     const result: AgentArtifactSandbox = {
-      guest: window, manifest, manifestPort,
+      guest: {
+        webContents: child, isDestroyed: () => child.isDestroyed(),
+        setContentSize: (width, height) => {
+          if (!attached) view.setBounds({ x: 0, y: 0, width, height });
+        },
+      },
+      manifest, manifestPort,
+      get blockedRemoteRequests() { return blockedRemoteRequests; },
+      setBounds: bounds => {
+        if (!bounds) { detach(); return; }
+        const owner = BrowserWindow.fromWebContents(options.owner);
+        if (!live() || !owner || owner.isDestroyed() || owner.webContents !== options.owner || child.isDestroyed()) {
+          detach();
+          throw new Error('agent-artifact:owner');
+        }
+        // Host layout is CSS pixels. The native view takes window-relative DIP.
+        const zoom = options.owner.getZoomFactor();
+        const { width, height } = owner.getContentBounds();
+        const x = Math.round(bounds.x * zoom), y = Math.round(bounds.y * zoom);
+        const right = Math.min(width, Math.round((bounds.x + bounds.width) * zoom));
+        const bottom = Math.min(height, Math.round((bounds.y + bounds.height) * zoom));
+        if (right <= x || bottom <= y) { detach(); return; }
+        view.setBounds({ x, y, width: right - x, height: bottom - y });
+        if (child.getZoomFactor() !== zoom) child.setZoomFactor(zoom);
+        if (!attached) {
+          owner.contentView.addChildView(view);
+          attached = owner;
+        }
+      },
       get documentGeneration() { return generation; },
       load: async (consent = false) => {
         if (!live()) throw new Error('agent-artifact:retired');
@@ -500,11 +642,12 @@ export async function openAgentArtifactSandbox(options: {
           if (!exclusive() || !live()) { await close(); throw new Error('agent-artifact:isolation'); }
           inertLoaded = true;
         }
+        detach();
         const old = guests.get(child.id);
         if (old) old.authorization.live = false;
         guests.delete(child.id);
         controller.abort(); proxy.abort(); controller = new AbortController();
-        remote = consent; generation = randomUUID(); started = Date.now(); probeAt = undefined; servedBytes = 0; resourceCount = 0;
+        blockedRemoteRequests = 0; remote = consent; generation = randomUUID(); started = Date.now(); probeAt = undefined; servedBytes = 0; resourceCount = 0;
         credit = manifest.origin + '/index.html';
         await child.loadURL(credit);
         if (!exclusive() || !live()) { await close(); throw new Error('agent-artifact:isolation'); }

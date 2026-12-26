@@ -4,6 +4,7 @@ export const AGENT_ARTIFACT_IPC = {
   LIST: 'agent-artifact:list', OPEN: 'agent-artifact:open', CLOSE: 'agent-artifact:close',
   CONSENT: 'agent-artifact:consent', OBSERVE: 'agent-artifact:observe',
   PREVIEW_COMMENT: 'agent-artifact:preview-comment', PREVIEW_CHANGES: 'agent-artifact:preview-changes',
+  SET_BOUNDS: 'agent-artifact:set-bounds', STATUS: 'agent-artifact:status',
   PINS: 'agent-artifact:pins', FRAME: 'agent-artifact:frame', INPUT: 'agent-artifact:input',
   CONFIRM: 'agent-artifact:confirm', STORAGE: 'agent-artifact:storage', CLEAR: 'agent-artifact:clear',
   DELETE_SNAPSHOTS: 'agent-artifact:delete-snapshots',

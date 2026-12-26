@@ -8,7 +8,7 @@ export interface PaneState {
  changesScope?: 'uncommitted' | 'branch' | 'turn';
  selection: { path: string; startLine: number; endLine: number } | null;
 }
-export interface PaneOpen { surface: PaneSurface; path?: string; startLine?: number; endLine?: number; scope?: 'uncommitted' | 'branch' | 'turn'; url?: string; artifactId?: string; version?: number }
+export interface PaneOpen { surface: PaneSurface; title?: string; path?: string; startLine?: number; endLine?: number; scope?: 'uncommitted' | 'branch' | 'turn'; url?: string; artifactId?: string; version?: number }
 export interface PaneCommand { agentId: string; state: PaneState }
 export interface QueuedPaneCommand { seq: number; request: PaneOpen | null }
 export function applyPaneRequest(state: PaneState, request: PaneOpen | null): PaneState {
@@ -41,6 +41,11 @@ export function validatePaneOpen(args: Record<string, unknown>): PaneOpen {
  if (args.version !== undefined && (args.surface !== 'artifacts' || args.artifactId === undefined || !Number.isSafeInteger(args.version) || (args.version as number) < 1)) throw new Error('Invalid artifact version');
  return args as unknown as PaneOpen;
 }
+/** A missing or legacy ID-only title must not become the panel label. */
+export function artifactPanelTitle(title?: string): string {
+ const value = title?.trim();
+ return value && !/^\{?[a-f\d]{8}-?[a-f\d]{4}-?[a-f\d]{4}-?[a-f\d]{4}-?[a-f\d]{12}\}?$/i.test(value) ? value : 'Artifact';
+}
 export function openPane(current: PaneState, request: PaneOpen): PaneState {
  const existing = current.innerTabs[request.surface] ?? { tabs: [], activeTab: null };
  const matchingBrowser = request.surface === 'browser' && request.url
@@ -52,7 +57,7 @@ export function openPane(current: PaneState, request: PaneOpen): PaneState {
   : request.artifactId ?? request.path ?? existing.activeTab ?? request.surface;
  const previous = existing.tabs.find(t => t.id === id);
  const follow = current.follow && previous?.follow !== false;
- const tab: PaneTab = { ...previous, ...(request.artifactId ? { artifactId: request.artifactId, version: follow ? request.version : previous?.version ?? request.version, pendingVersion: follow ? undefined : request.version } : {}), id, title: request.url ?? previous?.title ?? (request.surface === 'browser' ? 'Browser 1' : id), changed: !follow };
+ const tab: PaneTab = { ...previous, ...(request.artifactId ? { artifactId: request.artifactId, version: follow ? request.version : previous?.version ?? request.version, pendingVersion: follow ? undefined : request.version } : {}), id, title: request.surface === 'artifacts' ? artifactPanelTitle(request.title ?? previous?.title) : request.url ?? previous?.title ?? (request.surface === 'browser' ? 'Browser 1' : id), changed: !follow };
  if (request.startLine !== undefined) tab.changedLines = [{ startLine: request.startLine, endLine: request.endLine ?? request.startLine }];
  return { ...current, open: true, backgroundOpen: !follow, surface: follow ? request.surface : current.surface, changesScope: request.scope ?? current.changesScope,
  innerTabs: { ...current.innerTabs, [request.surface]: { tabs: previous ? existing.tabs.map(t => t.id === id ? tab : t) : [...existing.tabs, tab], activeTab: follow ? id : existing.activeTab } },

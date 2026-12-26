@@ -3,6 +3,11 @@ import { DEFAULT_PANEL, PANEL_STORAGE_KEY, loadAgentPanels, panelScopeKey, useAg
 const scope = { hostId: 'host', projectId: 'project', agentId: 'agent' };
 beforeEach(() => { localStorage.clear(); useAgentPanelStore.setState({ panels: {}, activeScope: null }); });
 describe('agent panel preferences', () => {
+  it('never restores a raw artifact UUID as a label', () => {
+    const id = '3beeabae-c842-44db-bbbd-e1fe094cf2fd';
+    useAgentPanelStore.getState().update(scope, { innerTabs: { artifacts: { activeTab: id, tabs: [{ id, title: id, artifactId: id }] } } });
+    expect(loadAgentPanels()[panelScopeKey(scope)].innerTabs.artifacts?.tabs[0]).toMatchObject({ id, title: 'Artifact' });
+  });
   it('opens a fixed surface, changes surfaces, and closes on the active rail toggle', () => {
     const store = useAgentPanelStore.getState();
     store.toggle(scope, 'browser');

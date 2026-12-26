@@ -35,8 +35,16 @@ describe('own-agent artifact tools', () => {
   it('publishes through authenticated admission and opens only that owner at the published version', async () => {
     const result = await handler('artifact_show')('caller', { path: 'report', title: 'Chart', artifactId: 'own' });
     expect(mocks.publish).toHaveBeenCalledWith('caller', 'live', 'report', 'Chart', 'own');
-    expect(mocks.command).toHaveBeenCalledWith('caller', { surface: 'artifacts', artifactId: 'own', version: 2 });
+    expect(mocks.command).toHaveBeenCalledWith('caller', { surface: 'artifacts', artifactId: 'own', title: 'Chart', version: 2 });
     expect(JSON.parse(result.content[0].text!)).toEqual({ artifactId: 'own', version: 2, title: 'Chart', bytes: 200, fileCount: 3 });
+  });
+  it('passes through publish warnings without making them a refusal', async () => {
+    const warnings = ['CSP blocks inline on*= event handlers. Use addEventListener.'];
+    mocks.publish.mockResolvedValueOnce({ artifactId: 'own', version: 1, title: 'Chart', warnings });
+    const result = await handler('artifact_show')('caller', { path: 'report', title: 'Chart' });
+    expect(result.isError).toBeFalsy();
+    expect(JSON.parse(result.content[0].text!)).toMatchObject({ warnings });
+    expect(mocks.command).toHaveBeenCalledOnce();
   });
   it('lists only caller artifacts', async () => {
     const result = await handler('artifact_list')('caller', {});

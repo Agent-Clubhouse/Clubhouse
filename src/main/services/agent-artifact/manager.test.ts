@@ -19,12 +19,12 @@ vi.mock('../agent-artifact-sandbox', () => ({ openAgentArtifactSandbox: vi.fn() 
 import { AgentArtifactManager } from './manager';
 import { AgentWaitingError } from '../agent-runtime/terminal-input-guard';
 import { AGENT_ARTIFACT_AGENT_WAITING } from '../../../shared/agent-artifact-types';
-interface Raster { isEmpty(): boolean; getSize(): { width: number; height: number }; resize(size: { width: number; height: number }): Raster; toPNG(): Buffer }
+interface Raster { getScaleFactors(): number[]; isEmpty(): boolean; getSize(): { width: number; height: number }; resize(size: { width: number; height: number }): Raster; toPNG(): Buffer }
 const anchor = { selector: '#chart', textQuote: 'Chart', offset: 0, rect: { x: 10, y: 20, width: 40, height: 50 } };
 function fixture() {
   const registration = { nonce: 'nonce', cwd: '/agent-worktree', projectPath: '/project' };
   const owner = { id: 7, mainFrame: {}, isDestroyed: () => false } as unknown as WebContents;
-  const raster: Raster = { isEmpty: () => false, getSize: () => ({ width: 100, height: 100 }), resize: vi.fn<(size: { width: number; height: number }) => Raster>(), toPNG: vi.fn<() => Buffer>(() => Buffer.from('re-encoded-raster')) };
+  const raster: Raster = { getScaleFactors: () => [1, 2], isEmpty: () => false, getSize: () => ({ width: 100, height: 100 }), resize: vi.fn<(size: { width: number; height: number }) => Raster>(), toPNG: vi.fn<() => Buffer>(() => Buffer.from('re-encoded-raster')) };
   vi.mocked(raster.resize).mockReturnValue(raster);
   const capture = vi.fn<() => Promise<Raster>>().mockResolvedValue(raster);
   const sendInput = vi.fn<(event: unknown) => void>();
@@ -32,7 +32,7 @@ function fixture() {
   const close = vi.fn<() => Promise<void>>().mockResolvedValue(undefined);
   const data = new AgentArtifactDataStore();
   const comments = new AgentArtifactComments();
-  const view = { id: 'view', owner, ownerFrame: owner.mainFrame, sandbox: { documentGeneration: 'document', guest: { isDestroyed: () => false, setContentSize: size, webContents: { focus: vi.fn<() => void>(), capturePage: capture, sendInputEvent: sendInput, executeJavaScriptInIsolatedWorld: vi.fn<() => Promise<typeof anchor>>().mockResolvedValue(anchor) } }, close },
+  const view = { id: 'view', owner, ownerFrame: owner.mainFrame, sandbox: { documentGeneration: 'document', setBounds: vi.fn(), blockedRemoteRequests: 2, manifest: { hasRemoteUrls: true }, guest: { isDestroyed: () => false, setContentSize: size, webContents: { focus: vi.fn<() => void>(), capturePage: capture, sendInputEvent: sendInput, executeJavaScriptInIsolatedWorld: vi.fn<() => Promise<typeof anchor>>().mockResolvedValue(anchor) } }, close },
     identity: { hostId: 'host', pairingIncarnation: 'local', projectId: 'project', agentId: 'agent', artifactId: 'report' },
     version: 1, data, registration, nonce: 'nonce', ready: true, remote: false, stop: vi.fn<() => void>(), theme: vi.fn<() => void>(), observation: undefined as { token: string; anchor: typeof anchor; documentGeneration: string } | undefined };
   const manager = Object.create(AgentArtifactManager.prototype) as AgentArtifactManager;
@@ -82,10 +82,29 @@ describe('artifact host presentation and confirmation boundary', () => {
     f.data.operate({ op: 'set', key: 'saved', value: true }, false);
     const result = await f.manager.frame(f.owner, 'view', 800, 600);
     expect(result).toMatchObject({ dirty: true, width: 800, height: 600, dataRevision: 1, clearGeneration: 0, image: 'data:image/png;base64,' + Buffer.from('re-encoded-raster').toString('base64') });
-    expect(f.size).toHaveBeenCalledWith(800, 600); expect(f.raster.resize).toHaveBeenCalledWith({ width: 800, height: 600 });
+    expect(f.size).toHaveBeenCalledWith(800, 600); expect(f.raster.resize).not.toHaveBeenCalled();
+    expect(f.raster.toPNG).toHaveBeenCalledWith({ scaleFactor: 2 });
     expect(f.data.dirty).toBe(true);
     f.data.get('saved', true); await vi.advanceTimersByTimeAsync(250);
     expect((await f.manager.frame(f.owner, 'view', 800, 600)).dirty).toBe(false);
+  });
+  it('keeps native bounds and network/dirty status owner-only and independent of frame capture', () => {
+    const bounds = { x: 240, y: 44, width: 640, height: 540 };
+    f.manager.setBounds(f.owner, 'view', bounds);
+    expect(f.manager.status(f.owner, 'view')).toEqual({ dirty: false, hasRemoteUrls: true, blockedRemoteRequests: 2, documentGeneration: 'document' });
+    f.manager.setBounds(f.owner, 'view', null);
+    expect(f.view.sandbox.setBounds.mock.calls).toEqual([[bounds], [null]]);
+    expect(f.capture).not.toHaveBeenCalled();
+    expect(() => f.manager.setBounds({ ...f.owner } as WebContents, 'view', bounds)).toThrow('denied');
+    expect(() => f.manager.status({ ...f.owner } as WebContents, 'view')).toThrow('denied');
+  });
+  it('captures an expanded native viewport at its own size and still caps PNG bytes', async () => {
+    f.manager.setBounds(f.owner, 'view', { x: 0, y: 44, width: 2400, height: 1200 });
+    await expect(f.manager.frame(f.owner, 'view', 640, 480)).rejects.toThrow('bounds');
+    vi.mocked(f.raster.toPNG).mockReturnValueOnce(Buffer.alloc(8 * 1024 * 1024 + 1));
+    await expect(f.manager.frame(f.owner, 'view', 2400, 1200)).rejects.toThrow('capture');
+    expect(f.size).not.toHaveBeenCalled();
+    expect(f.raster.resize).not.toHaveBeenCalled();
   });
   it('refuses foreign owners, oversized frames and overlapping capture before releasing pixels', async () => {
     await expect(f.manager.frame({ ...f.owner } as WebContents, 'view', 800, 600)).rejects.toThrow('denied');
@@ -107,7 +126,11 @@ describe('artifact host presentation and confirmation boundary', () => {
     await f.manager.frame(f.owner, 'view', 800, 600);
     f.manager.input(f.owner, 'view', { type: 'click', x: 1, y: 2 });
     expect(f.sendInput.mock.calls.map(call => call[0])).toEqual([{ type: 'mouseDown', x: 1, y: 2, button: 'left', clickCount: 1 }, { type: 'mouseUp', x: 1, y: 2, button: 'left', clickCount: 1 }]);
-    expect(() => f.manager.input(f.owner, 'view', { type: 'click', x: 801, y: 2 })).toThrow('bounds');
+    f.manager.input(f.owner, 'view', { type: 'click', x: 801, y: 2 });
+    f.manager.input(f.owner, 'view', { type: 'keyDown', keyCode: 'Shift', modifiers: ['shift'] });
+    expect(f.sendInput).toHaveBeenCalledTimes(2);
+    f.sendInput.mockImplementationOnce(() => { throw new Error('unmapped'); });
+    f.manager.input(f.owner, 'view', { type: 'keyDown', keyCode: 'Compose', modifiers: [] });
     expect(f.send).not.toHaveBeenCalled();
   });
   it('captures a host-owned comment crop and sends exactly once through the owner runtime after confirmation', async () => {

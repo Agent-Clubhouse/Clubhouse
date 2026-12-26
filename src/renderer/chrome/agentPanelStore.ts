@@ -1,3 +1,4 @@
+import { artifactPanelTitle } from '../../shared/agent-panel-mcp';
 import { isValidPluginId } from '../../shared/manifest-validator';
 import { create } from 'zustand';
 import { hasOpenModal, isTopModal } from '../components/layers';
@@ -88,7 +89,7 @@ export function loadAgentPanels(): Record<string, AgentPanelState> {
         const saved = p.innerTabs?.[surface];
         if (!saved || !Array.isArray(saved.tabs)) continue;
         const tabs = saved.tabs.filter(t => t && typeof t.id === 'string' && typeof t.title === 'string')
-          .map(t => ({ id: t.id, title: t.title, changed: t.changed === true, follow: t.follow !== false,
+          .map(t => ({ id: t.id, title: surface === 'artifacts' ? artifactPanelTitle(t.title) : t.title, changed: t.changed === true, follow: t.follow !== false,
             ...(surface === 'artifacts' && typeof t.artifactId === 'string' && /^[a-zA-Z0-9_-]{1,256}$/.test(t.artifactId) ? { artifactId: t.artifactId,
               ...(Number.isSafeInteger(t.version) && t.version! > 0 ? { version: t.version } : {}),
               ...(Number.isSafeInteger(t.pendingVersion) && t.pendingVersion! > 0 ? { pendingVersion: t.pendingVersion } : {}) } : {}) }));
