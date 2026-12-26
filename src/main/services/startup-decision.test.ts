@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { coordinateStartupDecision } from './startup-decision';
-const deferred = <T>() => { let resolve!: (value: T) => void, reject!: (error: Error) => void; const promise = new Promise<T>((yes, no) => { resolve = yes; reject = no; }); return { promise, resolve, reject }; };
+import { deferred } from '../../../test/deferred';
 afterEach(() => vi.useRealTimers());
 
 describe('pre-dialog startup coordinator with inert lifecycle callbacks', () => {
