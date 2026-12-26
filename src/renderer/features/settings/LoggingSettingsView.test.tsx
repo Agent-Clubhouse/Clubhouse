@@ -1,4 +1,5 @@
-import { render, screen, fireEvent, act } from '@testing-library/react';
+import { render, screen, fireEvent, act, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import type { TelemetryDestinationStatus, TelemetryStatus } from '../../../shared/telemetry/settings-types';
 import { LoggingSettingsView } from './LoggingSettingsView';
 import { useLoggingStore } from '../../stores/loggingStore';
@@ -80,6 +81,39 @@ describe('LoggingSettingsView', () => {
     expect(mockSaveSettings).toHaveBeenCalledWith({ retention: 'high' });
   });
 
+  it('tabs once through each segmented control and uses arrows, Home and End to save', async () => {
+    const user = userEvent.setup();
+    await renderSettled(<LoggingSettingsView />);
+    const radios = (name: string) => within(screen.getByRole('radiogroup', { name })).getAllByRole('radio');
+    const tiers = radios('Retention');
+    expect(tiers.map((r) => r.tabIndex)).toEqual([-1, 0, -1, -1]);
+    screen.getByRole('switch', { name: 'Record locally' }).focus();
+    await user.tab();
+    expect(tiers[1]).toHaveFocus();
+    await user.keyboard('{Home}{ArrowUp}');
+    expect(tiers[3]).toHaveFocus();
+    expect(mockSaveSettings.mock.calls).toEqual([[{ retention: 'low' }], [{ retention: 'unlimited' }]]);
+    await user.tab();
+    expect(screen.getByRole('radio', { name: 'info' })).toHaveFocus();
+    await user.keyboard('{End}');
+    expect(mockSaveSettings).toHaveBeenLastCalledWith({ minLogLevel: 'fatal' });
+    screen.getByRole('switch', { name: 'Record telemetry signals' }).focus();
+    await user.tab();
+    expect(radios('Telemetry detail')[0]).toHaveFocus();
+    await user.keyboard('{ArrowDown}');
+    expect(radios('Telemetry detail')[1]).toHaveFocus();
+    expect(mockSaveSettings).toHaveBeenLastCalledWith({ telemetryLevel: 'detailed' });
+  });
+
+  it('keeps an entry point for an unknown retention tier without marking it checked', async () => {
+    resetStores({ settings: { ...useLoggingStore.getState().settings!, retention: 'unknown' as never } });
+    await renderSettled(<LoggingSettingsView />);
+    const tiers = within(screen.getByRole('radiogroup', { name: 'Retention' })).getAllByRole('radio');
+    expect(tiers.map((r) => r.tabIndex)).toEqual([0, -1, -1, -1]);
+    expect(tiers[0]).not.toBeChecked();
+    expect(mockSaveSettings).not.toHaveBeenCalled();
+  });
+
   it('shows minimum log level buttons', async () => {
     await renderSettled(<LoggingSettingsView />);
     expect(screen.getByText('info')).toBeInTheDocument();
@@ -122,6 +156,8 @@ describe('LoggingSettingsView', () => {
     await renderSettled(<LoggingSettingsView />);
     expect(screen.getByRole('switch', { name: 'Record telemetry signals' })).toHaveAttribute('aria-checked', 'false');
     expect(screen.getByRole('radio', { name: 'Detailed' })).toBeDisabled();
+    fireEvent.keyDown(screen.getByRole('radio', { name: 'Standard' }), { key: 'ArrowRight' });
+    expect(mockSaveSettings).not.toHaveBeenCalled();
   });
 
   describe('labels and privacy copy (#2312)', () => {

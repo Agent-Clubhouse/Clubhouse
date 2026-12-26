@@ -22,6 +22,7 @@ import { Spinner } from '../../components/Spinner';
 import { Modal } from '../../components/Modal';
 import { settingsInput, settingsHelp } from './SettingsLayout';
 import { Button } from '../../components/Button';
+import { moveTab } from '../../components/radioGroup';
 
 function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
@@ -416,24 +417,26 @@ function LocalPluginMarketplaceDialog({ onClose, hostSelector }: { onClose: () =
             </div>
           )}
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <input
               type="text"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               placeholder="Search plugins…"
               aria-label="Search plugins"
-              className={`${settingsInput} flex-1 min-w-0`}
+              className={`${settingsInput} flex-auto basis-40 min-w-0`}
               data-testid="marketplace-search"
             />
-            <div role="tablist" aria-label="Filter plugins" className="flex h-7 p-0.5 gap-0.5 rounded-md border border-surface-1 shrink-0">
+            <div role="tablist" aria-label="Filter plugins" onKeyDown={moveTab} className="flex flex-wrap max-w-full min-h-7 p-0.5 gap-0.5 rounded-md border border-surface-1">
               {tabs.map((tab) => (
                 <button
                   key={tab.key}
+                  type="button"
                   role="tab"
                   aria-selected={activeTab === tab.key}
+                  tabIndex={activeTab === tab.key ? 0 : -1}
                   onClick={() => setActiveTab(tab.key)}
-                  className={`px-2 rounded text-xs cursor-pointer transition-colors ${
+                  className={`min-h-[22px] px-2 rounded text-xs cursor-pointer transition-colors focus-ring ${
                     activeTab === tab.key ? 'bg-surface-1 text-ctp-text' : 'text-ctp-overlay1 hover:text-ctp-text'
                   }`}
                   data-testid={`marketplace-tab-${tab.key}`}

@@ -290,6 +290,36 @@ describe('DispatcherSettingsView', () => {
       expect(window.clubhouse.agent.removeIcon).not.toHaveBeenCalled();
     });
 
+    it('wraps from an unknown color, then moves the Tab stop when the Dispatcher confirms the change', async () => {
+      await renderOn({ ...ON, config: { ...ON.config!, color: 'retired' } });
+      const colors = within(screen.getByRole('radiogroup', { name: 'Color' })).getAllByRole('radio');
+      expect(colors.filter((c) => c.tabIndex === 0)).toEqual([colors[0]]);
+      expect(colors[0]).not.toBeChecked();
+      colors[0].focus();
+      await act(async () => { fireEvent.keyDown(colors[0], { key: 'ArrowUp' }); });
+      expect(window.clubhouse.agent.updateDurable).toHaveBeenCalledExactlyOnceWith(FOLDER, 'disp', { color: 'teal' });
+      const teal = screen.getByRole('radio', { name: 'Teal' });
+      expect(teal).toHaveFocus();
+      await act(async () => { emit?.({ ...ON, config: { ...ON.config!, color: 'teal' } }); });
+      expect(teal).toBeChecked();
+      expect(colors.filter((c) => c.tabIndex === 0)).toEqual([teal]);
+    });
+
+    it('does not steal focus back when the user leaves Color during a save', async () => {
+      let finish!: () => void;
+      window.clubhouse.agent.updateDurable = vi.fn(() => new Promise<void>((resolve) => { finish = resolve; })) as never;
+      await renderOn();
+      const indigo = screen.getByRole('radio', { name: 'Indigo' });
+      indigo.focus();
+      await act(async () => { fireEvent.keyDown(indigo, { key: 'ArrowRight' }); });
+      expect(indigo).toBeDisabled();
+      const setup = screen.getByTestId('dispatcher-open-setup');
+      setup.focus();
+      await act(async () => { finish(); });
+      expect(indigo).toBeEnabled();
+      expect(setup).toHaveFocus();
+    });
+
     it('shows a failed save as an alert and keeps the saved name', async () => {
       window.clubhouse.agent.updateDurable = vi.fn().mockRejectedValue(new Error('read-only')) as never;
       await renderOn();

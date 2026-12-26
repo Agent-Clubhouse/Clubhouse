@@ -1,5 +1,6 @@
 import React from 'react';
 import { act, render, screen, fireEvent, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { PluginMarketplaceDialog } from './PluginMarketplaceDialog';
 import { usePluginStore } from '../../plugins/plugin-store';
 import { _resetAcceptedPermissions, acceptPermissions } from '../../plugins/accepted-permissions';
@@ -203,6 +204,42 @@ describe('PluginMarketplaceDialog', () => {
 
     expect(screen.getByText('Hello World')).toBeInTheDocument();
     expect(screen.queryByText('Code Review')).not.toBeInTheDocument();
+  });
+
+  it('tabs from search to one filter and changes results with Left, Right, Home and End', async () => {
+    const user = userEvent.setup();
+    window.clubhouse.marketplace.fetchRegistry = vi.fn(async () => sampleResult);
+    render(<PluginMarketplaceDialog onClose={vi.fn()} />);
+    await screen.findByText('Hello World');
+    const search = screen.getByRole('textbox', { name: 'Search plugins' });
+    const list = screen.getByRole('tablist', { name: 'Filter plugins' });
+    const tabs = within(list).getAllByRole('tab');
+    for (const tab of tabs) expect(tab).toHaveAttribute('type', 'button');
+    search.focus();
+    await user.keyboard('{End}');
+    expect(search).toHaveFocus();
+    await user.tab();
+    expect(tabs[0]).toHaveFocus();
+    for (const [key, index] of [['ArrowLeft', 2], ['ArrowRight', 0], ['ArrowRight', 1], ['End', 2], ['Home', 0]] as const) {
+      await user.keyboard(`{${key}}`);
+      expect(tabs[index]).toHaveFocus();
+      expect(within(list).getByRole('tab', { selected: true })).toBe(tabs[index]);
+      expect(tabs.filter((tab) => tab.tabIndex === 0)).toEqual([tabs[index]]);
+      expect(screen.getByTestId('marketplace-list').children).toHaveLength([3, 1, 2][index]);
+    }
+    await user.tab({ shift: true });
+    expect(search).toHaveFocus();
+  });
+
+  it('lets filters wrap below a usable search field and within the available width', () => {
+    window.clubhouse.marketplace.fetchRegistry = vi.fn(() => new Promise(() => {}));
+    render(<PluginMarketplaceDialog onClose={vi.fn()} />);
+    const search = screen.getByRole('textbox', { name: 'Search plugins' });
+    const list = screen.getByRole('tablist', { name: 'Filter plugins' });
+    expect(search.parentElement).toHaveClass('flex-wrap');
+    expect(search).toHaveClass('basis-40', 'min-w-0');
+    expect(list).toHaveClass('flex-wrap', 'max-w-full');
+    expect(list).not.toHaveClass('h-7');
   });
 
   it('filters by featured tab', async () => {

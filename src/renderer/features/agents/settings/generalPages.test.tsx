@@ -1,5 +1,6 @@
 /** The General page and Runtime fields render from their props alone: no stores or bridge to fake (#4352). */
 import { fireEvent, render, screen } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 import { claudeContextWindowOptions } from '../../../../shared/context-window';
 import type { Agent } from '../../../../shared/types';
@@ -55,6 +56,27 @@ describe('GeneralPage', () => {
     expect(screen.queryByRole('button', { name: 'Remove' })).toBeNull();
   });
 
+  it('enters Color at the first swatch for a missing color and follows the saved choice', async () => {
+    const user = userEvent.setup();
+    const model = identity();
+    const { rerender } = render(<GeneralPage agent={{ ...agent, color: 'retired' }} identity={model} disabled={false} />);
+    const radios = screen.getAllByRole('radio');
+    const teal = screen.getByRole('radio', { name: 'Teal' });
+    expect(radios.filter((r) => r.tabIndex === 0)).toEqual([radios[0]]);
+    expect(radios[0]).not.toBeChecked();
+    screen.getByLabelText('Name').focus();
+    await user.tab();
+    expect(radios[0]).toHaveFocus();
+    await user.keyboard('{ArrowLeft}');
+    expect(teal).toHaveFocus();
+    expect(model.chooseColor).toHaveBeenCalledExactlyOnceWith('teal');
+    rerender(<GeneralPage agent={{ ...agent, color: 'teal' }} identity={model} disabled={false} />);
+    expect(teal).toBeChecked();
+    expect(radios.filter((r) => r.tabIndex === 0)).toEqual([teal]);
+    await user.tab();
+    expect(screen.getByRole('button', { name: 'Choose image…' })).toHaveFocus();
+  });
+
   it('removes an emoji, and shows a failed save under its row', () => {
     const model = identity({ colorStatus: { pending: false, failed: true, text: 'Not saved.' } });
     render(<GeneralPage agent={{ ...agent, emoji: '🦉' }} identity={model} disabled={false} />);
@@ -65,8 +87,13 @@ describe('GeneralPage', () => {
   });
 
   it('locks identity while disabled and places what it is given', () => {
-    render(<GeneralPage agent={agent} identity={identity()} disabled runtime={<p>Runtime here</p>} managedSection={<p>Setup here</p>} />);
+    const model = identity();
+    render(<GeneralPage agent={agent} identity={model} disabled runtime={<p>Runtime here</p>} managedSection={<p>Setup here</p>} />);
     expect(screen.getByLabelText('Name')).toBeDisabled();
+    const selected = screen.getByRole('radio', { checked: true });
+    expect(selected).toBeDisabled();
+    fireEvent.keyDown(selected, { key: 'ArrowRight' });
+    expect(model.chooseColor).not.toHaveBeenCalled();
     expect(screen.getByRole('button', { name: 'Choose image…' })).toBeDisabled();
     expect(screen.getByText('Runtime here')).toBeInTheDocument();
     expect(screen.getByText('Setup here')).toBeInTheDocument();
