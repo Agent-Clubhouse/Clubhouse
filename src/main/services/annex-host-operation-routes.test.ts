@@ -111,6 +111,38 @@ async function run(action: Action, kind: Kind = 'agent-instructions', captures =
 }
 
 describe('host operation dispatch and ownership', () => {
+  it('loads the adapters once across simultaneous stage and operation requests, rechecking both callers', async () => {
+    const stage = request('/', 'POST');
+    const sendStage = routes.managedSkillStageRoute('begin');
+    expect(host.iconFactory).not.toHaveBeenCalled();
+    const pending = run('submit');
+    const staged = sendStage(stage.ctx, match);
+    host.waiting.mockReturnValue(false);
+    (await pending).reply(403, { error: 'agent_instructions_authorization_revoked' });
+    await staged;
+    stage.reply(403, { error: 'managed_skills_authorization_revoked' });
+    expect(host.readCappedBody).not.toHaveBeenCalled();
+    expect(operations.submit).not.toHaveBeenCalled();
+    host.waiting.mockReturnValue(true);
+    (await run('view')).reply(200, approved);
+    expect(host.iconFactory).toHaveBeenCalledTimes(1);
+    expect(host.boardFactory).toHaveBeenCalledTimes(1);
+  });
+
+  it('bounds a failed load per route and retries on the next request without replaying submit', async () => {
+    host.iconFactory.mockImplementationOnce(() => { throw new Error('/private/path'); });
+    const pending = run('submit');
+    const stage = request('/', 'POST');
+    await routes.managedMcpStageRoute('begin')(stage.ctx, match);
+    (await pending).reply(503, { error: 'agent_instructions_unavailable' });
+    stage.reply(503, { error: 'managed_mcps_unavailable' });
+    expect(host.readCappedBody).not.toHaveBeenCalled();
+    expect(host.iconFactory).toHaveBeenCalledTimes(1);
+    (await run('view')).reply(200, approved);
+    expect(host.iconFactory).toHaveBeenCalledTimes(2);
+    expect(operations.submit).not.toHaveBeenCalled();
+  });
+
   it('marks only views and reviews private and never interprets a captured operations id as submit', async () => {
     const rows = routes.hostOperationRows('agent-instructions', ['/projects/{project}/agents/{agent}'], { privateRead: true });
     expect(rows.map(row => [row.method, !!row.handler.privateRead])).toEqual([['GET', true], ['POST', true], ['POST', false], ['GET', false]]);
@@ -129,6 +161,7 @@ describe('host operation dispatch and ownership', () => {
     await routes.hostOperationRoute('agent-instructions', action)(r.ctx, match);
     expect(r.req.resume).toHaveBeenCalledOnce();
     expect(host.waiting).not.toHaveBeenCalled();
+    expect(host.iconFactory).not.toHaveBeenCalled();
     expect(host.readCappedBody).not.toHaveBeenCalled();
     expect(r.res.end).not.toHaveBeenCalled();
   });
@@ -325,7 +358,8 @@ describe('feature-specific targets', () => {
     expect(host.outlive).not.toHaveBeenCalled();
   });
 
-  it('refreshes phone snapshots only on applied or indeterminate board changes', () => {
+  it('refreshes phone snapshots only on applied or indeterminate board changes', async () => {
+    await run('view');
     const { onSettled } = host.boardFactory.mock.calls[0][1];
     onSettled({ applied: false });
     expect(host.refreshSnapshot).not.toHaveBeenCalled();
@@ -334,7 +368,8 @@ describe('feature-specific targets', () => {
     expect(host.refreshSnapshot).toHaveBeenCalledTimes(2);
   });
 
-  it('refreshes phones and invalidates the specific icon in local windows', () => {
+  it('refreshes phones and invalidates the specific icon in local windows', async () => {
+    await run('view');
     host.iconFactory.mock.calls[0][0](target);
     expect(host.refreshSnapshot).toHaveBeenCalledOnce();
     expect(host.broadcast).toHaveBeenCalledWith(expect.any(String), 'a2');

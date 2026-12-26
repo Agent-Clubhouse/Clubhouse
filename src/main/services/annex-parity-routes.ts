@@ -7,6 +7,7 @@
  */
 import type { AnnexCaller, AnnexCallerContext } from './annex-caller';
 import { sendJson, sendJsonAndDrain } from './annex-http';
+import { revoked } from './annex-parity-access';
 import { combinePrivateReadAssertions, sendPrivateJson } from './annex-private-read';
 import { MobileUploadError, readCappedBody } from './mobile-attachments';
 
@@ -63,6 +64,13 @@ export interface StrictQuery {
 }
 
 type Handler<Ctx> = ((ctx: Ctx, match: RegExpMatchArray) => Promise<void>) & { privateRead?: true };
+
+// A cold read or write can lose its original pairing while the host loads.
+// Recheck before calling into it, even if another request shared the load.
+function withHost<Host>(host: Host | Promise<Host>, authorized: () => boolean, run: (ready: Host) => Promise<ParityReply>): Promise<ParityReply> {
+  if (!(host instanceof Promise)) return run(host);
+  return host.then(ready => authorized() ? run(ready) : revoked());
+}
 
 export function createParityRoutes<Ctx extends ParityContext>(deps: ParityRouteDeps) {
   async function answer(ctx: Ctx, family: ParityReads & Partial<ParityWrites>, errorCode: string, maxBytes: number | null,
@@ -121,16 +129,17 @@ export function createParityRoutes<Ctx extends ParityContext>(deps: ParityRouteD
   return {
     reads, writes,
     /** `reads` for a family that asks one host, so a row of the route table can say what it asks. */
-    hostReads: <Host>(host: () => Host, family: ParityReads) => (
+    hostReads: <Host>(host: () => Host | Promise<Host>, family: ParityReads) => (
       run: (host: Host, authorized: () => boolean, match: RegExpMatchArray, query: URLSearchParams) => Promise<ParityReply>, errorCode: string, strict?: StrictQuery,
     ) => reads(family)(async (ctx, match, authorized) => {
       const query = new URL(ctx.url, 'http://localhost').searchParams;
-      return strict && !takes(strict, query) ? { status: 400, body: { error: 'invalid_query' } } : run(host(), authorized, match, query);
+      return strict && !takes(strict, query) ? { status: 400, body: { error: 'invalid_query' } }
+        : withHost(host(), authorized, ready => run(ready, authorized, match, query));
     }, errorCode),
     /** `writes` for a family that asks one host. */
-    hostWrites: <Host>(host: () => Host, family: ParityWrites) => (
+    hostWrites: <Host>(host: () => Host | Promise<Host>, family: ParityWrites) => (
       run: (host: Host, body: unknown, authorized: () => boolean, match: RegExpMatchArray, ctx: Ctx) => Promise<ParityReply>, errorCode: string, maxBytes?: number,
-    ) => writes(family)((ctx, match, body, authorized) => run(host(), body, authorized, match, ctx), errorCode, maxBytes),
+    ) => writes(family)((ctx, match, body, authorized) => withHost(host(), authorized, ready => run(ready, body, authorized, match, ctx)), errorCode, maxBytes),
   };
 }
 
