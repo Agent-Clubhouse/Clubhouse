@@ -827,6 +827,31 @@ describe('PluginListSettings', () => {
       expect(openPluginSettings).toHaveBeenCalledWith('test-builtin');
     });
 
+    it('keeps plugin and marketplace icons in square targets without label padding', async () => {
+      const builtin = usePluginStore.getState().plugins['test-builtin'];
+      const notes = { ...builtin, source: 'marketplace' as const, manifest: { ...builtin.manifest, id: 'notes', name: 'Notes' } };
+      usePluginStore.setState({ plugins: { 'test-builtin': builtin, notes } });
+      vi.spyOn(window.clubhouse.marketplace, 'listCustomMarketplaces').mockResolvedValueOnce([
+        { id: 'team', name: 'Team tools', url: 'https://example.org/registry.json', enabled: true },
+      ]);
+      render(<PluginListSettings />);
+      fireEvent.click(screen.getByTestId('custom-marketplace-toggle'));
+      await screen.findByTestId('custom-marketplace-team');
+
+      for (const [name, title] of [
+        ['Test Builtin settings', 'Plugin settings'],
+        ['Notes settings', 'Plugin settings'],
+        ['Uninstall Notes', 'Uninstall plugin'],
+        ['Remove Team tools', 'Remove marketplace'],
+      ]) {
+        const button = screen.getByRole('button', { name });
+        expect(button).toHaveAttribute('title', title);
+        expect(button).toHaveClass('w-7', 'h-7', 'px-0');
+        expect(button).not.toHaveClass('px-2.5');
+        expect(button.querySelector('svg')?.parentElement).toHaveClass('[&>svg]:w-4', '[&>svg]:h-4');
+      }
+    });
+
     it('toggles the plugin stores section from the header button', async () => {
       (window as any).clubhouse.marketplace.listCustomMarketplaces = vi.fn(async () => []);
       render(<PluginListSettings />);

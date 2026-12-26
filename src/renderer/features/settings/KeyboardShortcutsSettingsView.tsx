@@ -18,17 +18,16 @@ const RECORDING = 'inline-flex items-center px-1.5 h-5 rounded border border-ctp
 
 function ResetIcon() {
   return (
-    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
       <path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8" />
       <path d="M3 3v5h5" />
     </svg>
   );
 }
 
-const RESET_BUTTON = 'w-5 h-5 inline-flex items-center justify-center rounded text-ctp-overlay1 hover:text-ctp-text hover:bg-surface-0 cursor-pointer focus-ring';
-
 /** A binding you click to record a new one, with a reset once it differs from the default. */
-function BindingControl({ binding, isModified, isEditing, onEdit, onStop, onRecord, onReset }: {
+function BindingControl({ label, binding, isModified, isEditing, onEdit, onStop, onRecord, onReset }: {
+  label: string;
   binding: string;
   isModified: boolean;
   isEditing: boolean;
@@ -56,15 +55,14 @@ function BindingControl({ binding, isModified, isEditing, onEdit, onStop, onReco
   return (
     <div className="flex-shrink-0 flex items-center gap-1.5">
       {isModified && !isEditing && (
-        <button
-          type="button"
+        <Button
+          kind="quiet"
+          icon={<ResetIcon />}
+          iconSize={16}
           onClick={onReset}
-          className={RESET_BUTTON}
           title="Reset to default"
-          aria-label="Reset to default"
-        >
-          <ResetIcon />
-        </button>
+          aria-label={`Reset ${label} to default`}
+        />
       )}
       {isEditing ? (
         <span className={RECORDING}>Press a key combo…</span>
@@ -97,6 +95,7 @@ function ShortcutRow({ shortcut }: { shortcut: ShortcutDefinition }) {
         )}
       </span>
       <BindingControl
+        label={shortcut.label}
         binding={shortcut.currentBinding}
         // An action left unbound by a conflict is not "modified"; there is nothing of its own to reset.
         isModified={!shortcut.conflictWith && shortcut.currentBinding !== shortcut.defaultBinding}
@@ -116,6 +115,7 @@ function PluginShortcutRow({ shortcut }: { shortcut: PluginShortcut }) {
     <div className={ROW}>
       <span className="flex-1 min-w-0 text-[13px] text-ctp-text">{shortcut.title}</span>
       <BindingControl
+        label={shortcut.title}
         binding={shortcut.currentBinding}
         isModified={shortcut.currentBinding !== shortcut.defaultBinding}
         isEditing={isEditing}
