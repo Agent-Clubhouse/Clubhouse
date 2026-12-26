@@ -218,7 +218,13 @@ describe('annex-snapshot-assemble', () => {
     mocks.localMemberObservation.mockReturnValue({ status: 'online' });
     mocks.helperRoutingRevision.mockReturnValue(9);
     mocks.buildMobileGrantRequests.mockReturnValue([]);
-    mocks.grantSnapshotForPeer.mockImplementation((rows: unknown[]) => ({ grantRequests: rows }));
+    mocks.grantSnapshotForPeer.mockImplementation(
+      (rows: Array<{ requestId: string; restrictedTo?: string; secret?: string }>, opts: { fingerprint: string }) => ({
+        grantRequests: rows
+          .filter((row) => !row.restrictedTo || row.restrictedTo === opts.fingerprint)
+          .map(({ requestId }) => ({ requestId, viewer: opts.fingerprint })),
+      }),
+    );
     mocks.buildMobileHelperRequests.mockReturnValue([]);
     mocks.listAllManifests.mockReturnValue([]);
   });
@@ -380,7 +386,10 @@ describe('annex-snapshot-assemble', () => {
           canvasState: { p1: {} },
           appCanvasState: { active: '1' },
           terminalColors: { bg: '#000' },
-          grantRequests: [{ requestId: 'g1' }],
+          grantRequests: [
+            { requestId: 'g-public' },
+            { requestId: 'g-alice-only', restrictedTo: 'alice', secret: 'alice-secret' },
+          ],
         },
         icons: { iconCount: 2, iconBytes: 40, iconsLeftOut: 1 },
         iconRefs: {
@@ -398,30 +407,97 @@ describe('annex-snapshot-assemble', () => {
       expect(() => snapshotFrame(badBuilt, 'connect', 'inline', undefined, 2)).toThrow('Unsupported snapshot encoder');
     });
 
-    it('redacts desktop-only fields for phone sockets, clears inline icons for refs form, and passes accurate counts to fitSnapshotFrame', () => {
+    it('projects viewer-specific grants per viewer over one built snapshot without leaking denied rows', () => {
+      const built = makeBuilt();
       const ws = {} as WebSocket;
+
+      const aliceFrame = JSON.parse(snapshotFrame(built, 'refresh', 'inline', 'alice', 2, ['review'], ws));
+      const bobFrame = JSON.parse(snapshotFrame(built, 'refresh', 'inline', 'bob', 2, ['review'], ws));
+
+      expect(aliceFrame.payload.grantRequests).toEqual([
+        { requestId: 'g-public', viewer: 'alice' },
+        { requestId: 'g-alice-only', viewer: 'alice' },
+      ]);
+      expect(bobFrame.payload.grantRequests).toEqual([
+        { requestId: 'g-public', viewer: 'bob' },
+      ]);
+      expect(JSON.stringify(bobFrame)).not.toContain('g-alice-only');
+      expect(JSON.stringify(bobFrame)).not.toContain('alice-secret');
+    });
+
+    it('enforces full 2x2 phone/desktop x inline/refs matrix so desktop redaction keys on phone, not refs', () => {
+      const ws = {} as WebSocket;
+
+      // 1. phone + inline: redacts desktop-only fields, keeps inline icons
       mocks.isPhoneSocket.mockReturnValue(true);
+      mocks.fitSnapshotFrame.mockClear();
+      const phoneInline = JSON.parse(snapshotFrame(makeBuilt(), 'refresh', 'inline', 'alice', 2, [], ws));
+      expect(phoneInline.payload.projectIcons).toEqual({ p1: 'inline-p1' });
+      expect(phoneInline.payload.agentIcons).toEqual({ a1: 'inline-a1' });
+      expect(phoneInline.payload).not.toHaveProperty('iconRefs');
+      expect(phoneInline.payload).not.toHaveProperty('canvasState');
+      expect(phoneInline.payload).not.toHaveProperty('appCanvasState');
+      expect(phoneInline.payload).not.toHaveProperty('terminalColors');
+      expect(mocks.fitSnapshotFrame).toHaveBeenCalledWith(expect.any(Object), {
+        form: 'inline',
+        phone: true,
+        trigger: 'refresh',
+        items: 3,
+        icons: { iconCount: 2, iconBytes: 40, iconsLeftOut: 1 },
+      });
 
-      const frame = snapshotFrame(makeBuilt(), 'refresh', 'refs', 'fp-1', 2, ['feat-a'], ws);
-      const parsed = JSON.parse(frame);
+      // 2. phone + refs: redacts desktop-only fields, clears inline icons, includes iconRefs
+      mocks.isPhoneSocket.mockReturnValue(true);
+      mocks.fitSnapshotFrame.mockClear();
+      const phoneRefs = JSON.parse(snapshotFrame(makeBuilt(), 'refresh', 'refs', 'alice', 2, ['feat-a'], ws));
+      expect(phoneRefs.payload.projectIcons).toEqual({});
+      expect(phoneRefs.payload.agentIcons).toEqual({});
+      expect(phoneRefs.payload.iconRefs).toBeDefined();
+      expect(phoneRefs.payload).not.toHaveProperty('canvasState');
+      expect(phoneRefs.payload).not.toHaveProperty('appCanvasState');
+      expect(phoneRefs.payload).not.toHaveProperty('terminalColors');
+      expect(mocks.fitSnapshotFrame).toHaveBeenCalledWith(expect.any(Object), {
+        form: 'refs',
+        phone: true,
+        trigger: 'refresh',
+        items: 3,
+        icons: { iconCount: 2, iconBytes: 0, iconsLeftOut: 0 },
+      });
 
-      expect(parsed.payload.projectIcons).toEqual({});
-      expect(parsed.payload.agentIcons).toEqual({});
-      expect(parsed.payload.iconRefs).toBeDefined();
-      expect(parsed.payload).not.toHaveProperty('canvasState');
-      expect(parsed.payload).not.toHaveProperty('appCanvasState');
-      expect(parsed.payload).not.toHaveProperty('terminalColors');
+      // 3. desktop + inline: keeps desktop-only fields and inline icons
+      mocks.isPhoneSocket.mockReturnValue(false);
+      mocks.fitSnapshotFrame.mockClear();
+      const desktopInline = JSON.parse(snapshotFrame(makeBuilt(), 'connect', 'inline', 'alice', 2, [], ws));
+      expect(desktopInline.payload.projectIcons).toEqual({ p1: 'inline-p1' });
+      expect(desktopInline.payload.agentIcons).toEqual({ a1: 'inline-a1' });
+      expect(desktopInline.payload.canvasState).toEqual({ p1: {} });
+      expect(desktopInline.payload.appCanvasState).toEqual({ active: '1' });
+      expect(desktopInline.payload.terminalColors).toEqual({ bg: '#000' });
+      expect(mocks.fitSnapshotFrame).toHaveBeenCalledWith(expect.any(Object), {
+        form: 'inline',
+        phone: false,
+        trigger: 'connect',
+        items: 3,
+        icons: { iconCount: 2, iconBytes: 40, iconsLeftOut: 1 },
+      });
 
-      expect(mocks.fitSnapshotFrame).toHaveBeenCalledWith(
-        expect.any(Object),
-        {
-          form: 'refs',
-          phone: true,
-          trigger: 'refresh',
-          items: 3, // 1 project + 2 agents
-          icons: { iconCount: 2, iconBytes: 0, iconsLeftOut: 0 },
-        },
-      );
+      // 4. desktop + refs: keeps desktop-only fields even in refs form, clears inline icons, includes iconRefs
+      mocks.isPhoneSocket.mockReturnValue(false);
+      mocks.fitSnapshotFrame.mockClear();
+      const desktopRefs = JSON.parse(snapshotFrame(makeBuilt(), 'connect', 'refs', 'alice', 2, [], ws));
+      expect(desktopRefs.payload.projectIcons).toEqual({});
+      expect(desktopRefs.payload.agentIcons).toEqual({});
+      expect(desktopRefs.payload.iconRefs).toBeDefined();
+      expect(desktopRefs.payload.canvasState).toEqual({ p1: {} });
+      expect(desktopRefs.payload.appCanvasState).toEqual({ active: '1' });
+      expect(desktopRefs.payload.terminalColors).toEqual({ bg: '#000' });
+      expect(mocks.fitSnapshotFrame).toHaveBeenCalledWith(expect.any(Object), {
+        form: 'refs',
+        phone: false,
+        trigger: 'connect',
+        items: 3,
+        icons: { iconCount: 2, iconBytes: 0, iconsLeftOut: 0 },
+      });
     });
 
     it('keeps desktop fields for non-phone sockets and attaches agentObservation only when socket may observe and lease is current', () => {
@@ -468,10 +544,19 @@ describe('annex-snapshot-assemble', () => {
       const builtPayload: BuiltSnapshot['payload'] = {
         projects: [],
         agents: {},
-        grantRequests: [{ requestId: 'r1' }],
+        grantRequests: [
+          { requestId: 'r1' },
+          { requestId: 'r-fp1-only', restrictedTo: 'fp-1' },
+        ],
       };
-      grantsForViewer(builtPayload, 'fp-1', ['f1']);
-      expect(mocks.grantSnapshotForPeer).toHaveBeenCalledWith([{ requestId: 'r1' }], {
+      const projectedFp1 = grantsForViewer(builtPayload, 'fp-1', ['f1']);
+      expect(projectedFp1).toEqual({
+        grantRequests: [
+          { requestId: 'r1', viewer: 'fp-1' },
+          { requestId: 'r-fp1-only', viewer: 'fp-1' },
+        ],
+      });
+      expect(mocks.grantSnapshotForPeer).toHaveBeenCalledWith(builtPayload.grantRequests, {
         fingerprint: 'fp-1',
         peer,
         networkEnabled: false,
@@ -481,13 +566,16 @@ describe('annex-snapshot-assemble', () => {
         hostLabel: 'HostMac',
       });
 
-      // Persistent paired viewer (not in mobileSessionPeers) has sessionOnly: false
+      // Persistent paired viewer (not in mobileSessionPeers) has sessionOnly: false and does not see fp-1's restricted row
       mocks.grantSnapshotForPeer.mockClear();
       const persistentPeer = { fingerprint: 'fp-2', kind: 'desktop' };
       mocks.findPairedPeer.mockReturnValue(persistentPeer);
       mocks.controllerSurface.mockReturnValue('annex_desktop');
-      grantsForViewer(builtPayload, 'fp-2', []);
-      expect(mocks.grantSnapshotForPeer).toHaveBeenCalledWith([{ requestId: 'r1' }], {
+      const projectedFp2 = grantsForViewer(builtPayload, 'fp-2', []);
+      expect(projectedFp2).toEqual({
+        grantRequests: [{ requestId: 'r1', viewer: 'fp-2' }],
+      });
+      expect(mocks.grantSnapshotForPeer).toHaveBeenCalledWith(builtPayload.grantRequests, {
         fingerprint: 'fp-2',
         peer: persistentPeer,
         networkEnabled: false,

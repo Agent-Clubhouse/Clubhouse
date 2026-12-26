@@ -297,7 +297,7 @@ describe('annex-frame-limits', () => {
       expect(telemetryMocks.recordFrameOverLimit).toHaveBeenCalledWith('', 'sent_over_limit');
     });
 
-    it('always records telemetry in reportFrameOverLimit while rate-limiting appLog to 60s (including epoch 0)', () => {
+    it('always records telemetry in reportFrameOverLimit while rate-limiting appLog per type to 60s (including epoch 0)', () => {
       vi.setSystemTime(0);
       reportFrameOverLimit('chat:event', 'fallback', 9_000_000, 1000);
       expect(telemetryMocks.recordFrameOverLimit).toHaveBeenCalledTimes(1);
@@ -312,23 +312,40 @@ describe('annex-frame-limits', () => {
         },
       });
 
-      vi.advanceTimersByTime(59_999);
-      reportFrameOverLimit('chat:event', 'fallback', 9_000_001, 1001);
+      // A different frame type inside the 60s window logs immediately (per-type, not global throttle)
+      vi.advanceTimersByTime(30_000);
+      reportFrameOverLimit('canvas:state', 'fallback', 9_100_000, 500);
       expect(telemetryMocks.recordFrameOverLimit).toHaveBeenCalledTimes(2);
-      expect(logMocks.appLog).toHaveBeenCalledTimes(1);
+      expect(logMocks.appLog).toHaveBeenCalledTimes(2);
+      expect(logMocks.appLog).toHaveBeenLastCalledWith('core:annex', 'warn', 'A frame was over its limit', {
+        meta: {
+          type: 'canvas:state',
+          action: 'fallback',
+          bytes: 9_100_000,
+          boundedBytes: 500,
+          limitBytes: ANNEX_FRAME_MAX_BYTES,
+        },
+      });
 
+      // Repeating the first type before 60_000ms stays throttled
+      vi.advanceTimersByTime(29_999);
+      reportFrameOverLimit('chat:event', 'fallback', 9_000_001, 1001);
+      expect(telemetryMocks.recordFrameOverLimit).toHaveBeenCalledTimes(3);
+      expect(logMocks.appLog).toHaveBeenCalledTimes(2);
+
+      // At exact 60_000ms from first chat:event log, chat:event logs again
       vi.advanceTimersByTime(1);
       reportFrameOverLimit('chat:event', 'fallback', 9_000_002, 1002);
-      expect(logMocks.appLog).toHaveBeenCalledTimes(2);
+      expect(logMocks.appLog).toHaveBeenCalledTimes(3);
 
       resetFrameLogs();
       reportFrameOverLimit('chat:event', 'fallback', 9_000_003, 1003);
-      expect(logMocks.appLog).toHaveBeenCalledTimes(3);
+      expect(logMocks.appLog).toHaveBeenCalledTimes(4);
     });
   });
 
   describe('readBoundedPtyBuffer', () => {
-    it('returns snapshot when within fast-path or exact JSON-encoded byte limit', async () => {
+    it('returns snapshot when within fast-path or exact JSON-encoded UTF-8 byte limit (mixed multi-byte + escaped)', async () => {
       const smallSnap = { data: 'hello', seq: 1 };
       ptyMocks.getSerializedBufferSnapshot.mockResolvedValueOnce(smallSnap);
       await expect(readBoundedPtyBuffer('a1', 'pty:attach:ack')).resolves.toBe(smallSnap);
@@ -336,22 +353,38 @@ describe('annex-frame-limits', () => {
         maxEncodedBytes: PTY_BUFFER_MAX_ENCODED_BYTES,
       });
 
-      // ASCII string whose length * 6 + 2 > limit, but JSON.stringify byte length === exact limit
-      const exactAscii = 'a'.repeat(PTY_BUFFER_MAX_ENCODED_BYTES - 2);
-      const exactSnap = { data: exactAscii, seq: 2 };
+      // Mixed multi-byte UTF-8 ('界' = 3 UTF-8 bytes, 'é' = 2 UTF-8 bytes) + escaped '\x00' (6 JSON bytes):
+      // JSON.stringify(data).length << limit, while Buffer.byteLength(JSON.stringify(data)) === exact limit
+      const exactBytesTarget = PTY_BUFFER_MAX_ENCODED_BYTES - 2; // minus surrounding JSON quotes
+      const mixedPrefix = '\x00é'; // 6 + 2 = 8 JSON UTF-8 bytes
+      const remBytes = exactBytesTarget - 8;
+      const cjkCount = Math.floor(remBytes / 3);
+      const padAscii = 'a'.repeat(remBytes - cjkCount * 3);
+      const exactMixed = mixedPrefix + '界'.repeat(cjkCount) + padAscii;
+      const exactEncoded = JSON.stringify(exactMixed);
+      expect(Buffer.byteLength(exactEncoded)).toBe(PTY_BUFFER_MAX_ENCODED_BYTES);
+      expect(exactEncoded.length).toBeLessThan(PTY_BUFFER_MAX_ENCODED_BYTES);
+
+      const exactSnap = { data: exactMixed, seq: 2 };
       ptyMocks.getSerializedBufferSnapshot.mockResolvedValueOnce(exactSnap);
       await expect(readBoundedPtyBuffer('a1', 'pty:attach:ack')).resolves.toBe(exactSnap);
       expect(telemetryMocks.recordFrameOverLimit).not.toHaveBeenCalled();
     });
 
-    it('returns null and reports fallback when JSON-encoded buffer exceeds PTY_BUFFER_MAX_ENCODED_BYTES', async () => {
-      // Control char '\x00' encodes to 6 bytes (\u0000) in JSON
-      const count = Math.ceil((PTY_BUFFER_MAX_ENCODED_BYTES - 1) / 6);
-      const overData = '\x00'.repeat(count);
-      const encodedBytes = Buffer.byteLength(JSON.stringify(overData));
-      expect(encodedBytes).toBeGreaterThan(PTY_BUFFER_MAX_ENCODED_BYTES);
+    it('returns null and reports fallback when JSON-encoded UTF-8 bytes exceed PTY_BUFFER_MAX_ENCODED_BYTES by +1 even if JS .length is far smaller', async () => {
+      // Exact limit + 1 byte using mixed multi-byte UTF-8 + '\x00': JS .length (~2.8M) < limit (8.38M), UTF-8 bytes === limit + 1
+      const overBytesTarget = PTY_BUFFER_MAX_ENCODED_BYTES - 2 + 1;
+      const mixedPrefix = '\x00é'; // 8 JSON UTF-8 bytes
+      const remBytes = overBytesTarget - 8;
+      const cjkCount = Math.floor(remBytes / 3);
+      const padAscii = 'a'.repeat(remBytes - cjkCount * 3);
+      const overMixed = mixedPrefix + '界'.repeat(cjkCount) + padAscii;
+      const encoded = JSON.stringify(overMixed);
+      const encodedBytes = Buffer.byteLength(encoded);
+      expect(encodedBytes).toBe(PTY_BUFFER_MAX_ENCODED_BYTES + 1);
+      expect(encoded.length).toBeLessThan(PTY_BUFFER_MAX_ENCODED_BYTES);
 
-      ptyMocks.getSerializedBufferSnapshot.mockResolvedValueOnce({ data: overData, seq: 3 });
+      ptyMocks.getSerializedBufferSnapshot.mockResolvedValueOnce({ data: overMixed, seq: 3 });
       await expect(readBoundedPtyBuffer('a2', 'pty:buffer')).resolves.toBeNull();
       expect(telemetryMocks.recordFrameOverLimit).toHaveBeenCalledWith('pty:buffer', 'fallback');
       expect(logMocks.appLog).toHaveBeenCalledWith(
@@ -434,47 +467,87 @@ describe('annex-frame-limits', () => {
       );
     });
 
-    it('preserves agentObservation and avoids truncation at exact SNAPSHOT_FRAME_MAX_BYTES', () => {
+    it('measures initial snapshot in UTF-8 bytes (not JS .length), preserving agentObservation at exact 8 MiB and dropping it at 8 MiB + 1 byte', () => {
       const skeleton = JSON.stringify({
         type: 'snapshot',
         payload: { projects: [], agentObservation: { states: { a: '' } } },
       });
-      const fill = SNAPSHOT_FRAME_MAX_BYTES - Buffer.byteLength(skeleton);
-      const payload: Record<string, unknown> = {
+      const exactFillBytes = SNAPSHOT_FRAME_MAX_BYTES - Buffer.byteLength(skeleton);
+      // Mix 3-byte '界' + 2-byte 'é' so UTF-8 bytes === exact limit while JS .length << limit
+      const exactMixed = `é${threeByteUtf8String(exactFillBytes - 2)}`;
+      const exactPayload: Record<string, unknown> = {
         projects: [],
-        agentObservation: { states: { a: 'o'.repeat(fill) } },
+        agentObservation: { states: { a: exactMixed } },
       };
-      expect(Buffer.byteLength(JSON.stringify({ type: 'snapshot', payload }))).toBe(SNAPSHOT_FRAME_MAX_BYTES);
+      const exactSerialized = JSON.stringify({ type: 'snapshot', payload: exactPayload });
+      expect(Buffer.byteLength(exactSerialized)).toBe(SNAPSHOT_FRAME_MAX_BYTES);
+      expect(exactSerialized.length).toBeLessThan(SNAPSHOT_FRAME_MAX_BYTES);
 
-      const frame = fitSnapshotFrame(payload, {
+      const exactFrame = fitSnapshotFrame(exactPayload, {
         form: 'inline',
         phone: false,
         trigger: 'refresh',
         items: 2,
         icons: baseIcons,
       });
-      const parsed = JSON.parse(frame);
-      expect(parsed.payload.agentObservation).toEqual({ states: { a: 'o'.repeat(fill) } });
-      expect(parsed.payload).not.toHaveProperty('snapshotTruncated');
+      const parsedExact = JSON.parse(exactFrame);
+      expect(parsedExact.payload.agentObservation).toEqual({ states: { a: exactMixed } });
+      expect(parsedExact.payload).not.toHaveProperty('snapshotTruncated');
+      expect(telemetryMocks.recordSnapshot).toHaveBeenCalledWith('ok', 'refresh', expect.objectContaining(baseIcons));
+
+      // +1 byte over SNAPSHOT_FRAME_MAX_BYTES with JS .length still far under limit: agentObservation MUST be dropped
+      telemetryMocks.recordSnapshot.mockClear();
+      const overPayload: Record<string, unknown> = {
+        projects: [],
+        agentObservation: { states: { a: `${exactMixed}a` } },
+      };
+      const overSerialized = JSON.stringify({ type: 'snapshot', payload: overPayload });
+      expect(Buffer.byteLength(overSerialized)).toBe(SNAPSHOT_FRAME_MAX_BYTES + 1);
+      expect(overSerialized.length).toBeLessThan(SNAPSHOT_FRAME_MAX_BYTES);
+
+      const overFrame = fitSnapshotFrame(overPayload, {
+        form: 'inline',
+        phone: false,
+        trigger: 'refresh',
+        items: 2,
+        icons: baseIcons,
+      });
+      const parsedOver = JSON.parse(overFrame);
+      expect(parsedOver.payload).not.toHaveProperty('agentObservation');
+      expect(parsedOver.payload).not.toHaveProperty('snapshotTruncated');
       expect(telemetryMocks.recordSnapshot).toHaveBeenCalledWith('ok', 'refresh', expect.objectContaining(baseIcons));
     });
 
-    it('drops optional agentObservation first without setting snapshotTruncated when that makes it fit', () => {
+    it('triggers canvas truncation when multi-byte UTF-8 initial snapshot exceeds 8 MiB by +1 byte despite small JS .length', () => {
+      const skeleton = JSON.stringify({
+        type: 'snapshot',
+        payload: { canvasState: { p1: '' }, appCanvasState: { active: 'g' } },
+      });
+      const overFillBytes = SNAPSHOT_FRAME_MAX_BYTES - Buffer.byteLength(skeleton) + 1;
       const payload: Record<string, unknown> = {
-        projects: [],
-        agentObservation: { states: { a: 'x'.repeat(SNAPSHOT_FRAME_MAX_BYTES) } },
+        canvasState: { p1: `é${threeByteUtf8String(overFillBytes - 2)}` },
+        appCanvasState: { active: 'g' },
       };
+      const serialized = JSON.stringify({ type: 'snapshot', payload });
+      expect(Buffer.byteLength(serialized)).toBe(SNAPSHOT_FRAME_MAX_BYTES + 1);
+      expect(serialized.length).toBeLessThan(SNAPSHOT_FRAME_MAX_BYTES);
+
       const frame = fitSnapshotFrame(payload, {
         form: 'inline',
         phone: false,
-        trigger: 'refresh',
-        items: 2,
+        trigger: 'connect',
+        items: 1,
         icons: baseIcons,
       });
       const parsed = JSON.parse(frame);
-      expect(parsed.payload).not.toHaveProperty('agentObservation');
-      expect(parsed.payload).not.toHaveProperty('snapshotTruncated');
-      expect(telemetryMocks.recordSnapshot).toHaveBeenCalledWith('ok', 'refresh', expect.objectContaining(baseIcons));
+      expect(parsed.payload).not.toHaveProperty('canvasState');
+      expect(parsed.payload.snapshotTruncated).toEqual({
+        version: 1,
+        reason: 'frame_limit',
+        omitted: ['canvasState', 'appCanvasState'],
+        bytes: SNAPSHOT_FRAME_MAX_BYTES + 1,
+      });
+      expect(telemetryMocks.recordSnapshot).toHaveBeenCalledWith('canvas_omitted', 'connect', expect.objectContaining(baseIcons));
     });
 
     it('omits canvases first for desktop inline snapshots and stops once under limit', () => {

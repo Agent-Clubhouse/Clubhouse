@@ -250,28 +250,36 @@ describe('annex-snapshot-fields', () => {
   });
 
   describe('finishedQuickAgentList & finishedQuickAgentsSnapshot', () => {
-    it('projects only allowed fields, handles optional parentAgentId/cancelled, and returns {} when not ready', () => {
-      const completed = {
+    it('projects only allowed fields, strips real sensitive CompletedQuickAgent fields, and returns {} when not ready', () => {
+      const completed: CompletedQuickAgent = {
         id: 'q1',
+        projectId: 'p1',
         name: 'Scout',
         mission: 'Check logs',
         summary: 'All clear',
+        filesModified: ['src/private/token.ts'],
         exitCode: 0,
         completedAt: 1700000000000,
         parentAgentId: 'parent-1',
         cancelled: true,
-        transcriptPath: '/secret/path',
-        stderr: 'sensitive stderr',
-      } as unknown as CompletedQuickAgent;
-      const minimal = {
+        transcriptPath: '/secret/transcript.jsonl',
+        stderrTail: 'sensitive stderr tail output',
+        cwd: '/Users/alice/private-repo',
+        baseSha: 'deadbeef1234',
+        costUsd: 0.42,
+        toolsUsed: ['Bash'],
+      };
+      const minimal: CompletedQuickAgent = {
         id: 'q2',
+        projectId: 'p1',
         name: 'Runner',
         mission: 'Build',
         summary: null,
+        filesModified: [],
         exitCode: 1,
         completedAt: 1700000000500,
         cancelled: false,
-      } as unknown as CompletedQuickAgent;
+      };
 
       mocks.getFinishedQuickAgents.mockReturnValue({ p1: [completed, minimal] });
 
@@ -296,8 +304,18 @@ describe('annex-snapshot-fields', () => {
           finishedAt: 1700000000500,
         },
       ]);
-      expect(list[0]).not.toHaveProperty('transcriptPath');
-      expect(list[0]).not.toHaveProperty('stderr');
+      for (const omittedField of [
+        'projectId',
+        'transcriptPath',
+        'stderrTail',
+        'cwd',
+        'filesModified',
+        'baseSha',
+        'costUsd',
+        'toolsUsed',
+      ]) {
+        expect(list[0]).not.toHaveProperty(omittedField);
+      }
       expect(list[1]).not.toHaveProperty('parentAgentId');
       expect(list[1]).not.toHaveProperty('cancelled');
       expect(finishedQuickAgentList('missing')).toEqual([]);

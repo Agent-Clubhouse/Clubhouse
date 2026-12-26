@@ -258,34 +258,42 @@ describe('annex-snapshot-sources', () => {
       expect(mocks.appLog).not.toHaveBeenCalled();
     });
 
-    it('enforces icon priority order (dispatcher -> projects -> agents), skips iconless entries, enforces budget cap, preserves refs, and dedupes warning', async () => {
-      const half = Math.floor(SNAPSHOT_ICONS_MAX_BYTES / 2);
-      const p1 = makeProject({ id: 'p1', path: '/p1', icon: 'p1.png' });
-      const pNoIcon = makeProject({ id: 'p2', path: '/p2' });
+    it('enforces icon priority order (dispatcher > projects > agents), skips iconless entries, fits non-empty small remainder, preserves refs, and dedupes warning', async () => {
+      const sixtyPct = Math.floor(SNAPSHOT_ICONS_MAX_BYTES * 0.6);
+      const thirtyFivePct = Math.floor(SNAPSHOT_ICONS_MAX_BYTES * 0.35);
+      const pCompete = makeProject({ id: 'p1', path: '/p1', icon: 'p1.png' });
+      const pSecond = makeProject({ id: 'p2', path: '/p2', icon: 'p2.png' });
+      const pNoIcon = makeProject({ id: 'p3', path: '/p3' });
       const disp = makeAgent({ id: 'disp', icon: 'disp.png' });
-      const aBig = makeAgent({ id: 'aBig', icon: 'big.png' });
+      const aCompete = makeAgent({ id: 'aBig', icon: 'big.png' });
       const aSmall = makeAgent({ id: 'aSmall', icon: 'small.png' });
       const aMissingPath = makeAgent({ id: 'aNoPath', icon: 'missing.png' });
       const aNoIcon = makeAgent({ id: 'aNoIcon' });
 
-      mocks.listProjects.mockResolvedValue([p1, pNoIcon]);
+      mocks.listProjects.mockResolvedValue([pCompete, pSecond, pNoIcon]);
       mocks.dispatcherRecord.mockReturnValue(disp);
       mocks.listDurable.mockImplementation(async (projPath: string) =>
-        projPath === '/p1' ? [aBig, aSmall, aMissingPath, aNoIcon] : [],
+        projPath === '/p1' ? [aCompete, aSmall, aMissingPath, aNoIcon] : [],
       );
 
-      const dispUrl = 'd'.repeat(half);
-      const projUrl = 'p'.repeat(half);
-      const bigUrl = 'b'.repeat(10); // pushes total past SNAPSHOT_ICONS_MAX_BYTES
-      const smallUrl = 's'.repeat(SNAPSHOT_ICONS_MAX_BYTES - half * 2); // exact fit if remainder > 0, else left out
+      // disp (60%) + p1 (60%) > budget -> dispatcher beats p1!
+      // p2 (35%) fits in remaining 40%, leaving 5% -> p2 beats aBig (35%)!
+      // aSmall (exact remaining 5%, non-empty) fits exact SNAPSHOT_ICONS_MAX_BYTES boundary!
+      const dispUrl = 'd'.repeat(sixtyPct);
+      const projCompeteUrl = 'p'.repeat(sixtyPct);
+      const projSecondUrl = 'q'.repeat(thirtyFivePct);
+      const agentCompeteUrl = 'b'.repeat(thirtyFivePct);
+      const smallUrl = 's'.repeat(SNAPSHOT_ICONS_MAX_BYTES - sixtyPct - thirtyFivePct);
+      expect(smallUrl.length).toBeGreaterThan(0);
 
       mocks.agentIconFilePath.mockImplementation(async (icon: string) =>
         icon === 'missing.png' ? null : `/icons/agent/${icon}`,
       );
       mocks.readIconImage.mockImplementation(async (filePath: string) => {
         if (filePath.endsWith('disp.png')) return makeIcon(dispUrl, 'v-disp');
-        if (filePath.endsWith('p1.png')) return makeIcon(projUrl, 'v-p1');
-        if (filePath.endsWith('big.png')) return makeIcon(bigUrl, 'v-big');
+        if (filePath.endsWith('p1.png')) return makeIcon(projCompeteUrl, 'v-p1');
+        if (filePath.endsWith('p2.png')) return makeIcon(projSecondUrl, 'v-p2');
+        if (filePath.endsWith('big.png')) return makeIcon(agentCompeteUrl, 'v-big');
         if (filePath.endsWith('small.png')) return makeIcon(smallUrl, 'v-small');
         return null;
       });
@@ -293,17 +301,28 @@ describe('annex-snapshot-sources', () => {
       const iconsUnknown = vi.fn();
       const first = await readSnapshotSourcesData({ revision: 1, repoKeysChanged: vi.fn(), iconsUnknown });
 
-      // Dispatcher and project fit; aBig exceeds budget and is left out; all readable icons stay in iconRefs
-      expect(first.iconSet.agentIcons).toEqual({ disp: dispUrl, ...(smallUrl.length === 0 ? { aSmall: smallUrl } : {}) });
-      expect(first.iconSet.projectIcons).toEqual({ p1: projUrl });
+      // Dispatcher beats competing p1; p2 beats competing aBig; non-empty aSmall fits remaining budget
+      expect(Object.keys(first.iconSet.agentIcons)).toEqual(['disp', 'aSmall']);
+      expect(first.iconSet.agentIcons.disp === dispUrl).toBe(true);
+      expect(first.iconSet.agentIcons.aSmall === smallUrl).toBe(true);
+      expect(Object.keys(first.iconSet.projectIcons)).toEqual(['p2']);
+      expect(first.iconSet.projectIcons.p2 === projSecondUrl).toBe(true);
+      // Unlimited iconRefs keeps every readable icon regardless of inline budget
       expect(first.iconSet.iconRefs?.agents).toHaveProperty('disp');
       expect(first.iconSet.iconRefs?.agents).toHaveProperty('aBig');
+      expect(first.iconSet.iconRefs?.agents).toHaveProperty('aSmall');
       expect(first.iconSet.iconRefs?.agents).not.toHaveProperty('aNoPath');
       expect(first.iconSet.iconRefs?.projects).toHaveProperty('p1');
-      expect(first.iconSet.stats.iconsLeftOut).toBe(1);
-      expect(first.iconSet.stats.iconCount).toBe(3); // disp + p1 + aSmall (0-byte fits exact boundary <=)
-      expect(mocks.iconFilePath).toHaveBeenCalledTimes(1);
+      expect(first.iconSet.iconRefs?.projects).toHaveProperty('p2');
+      expect(first.iconSet.stats).toEqual({
+        iconCount: 3,
+        iconBytes: dispUrl.length + projSecondUrl.length + smallUrl.length,
+        iconsLeftOut: 2,
+      });
+      expect(mocks.iconFilePath).toHaveBeenCalledTimes(2);
       expect(mocks.iconFilePath).toHaveBeenCalledWith('p1.png');
+      expect(mocks.iconFilePath).toHaveBeenCalledWith('p2.png');
+      expect(mocks.iconFilePath).not.toHaveBeenCalledWith(undefined);
       expect(mocks.agentIconFilePath).not.toHaveBeenCalledWith(undefined);
       expect(first.canvasState).toEqual({});
       expect(mocks.appLog).toHaveBeenCalledTimes(1);
