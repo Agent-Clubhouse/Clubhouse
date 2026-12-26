@@ -91,13 +91,19 @@ describe('handoff-store', () => {
       expect(() => assertHandoffExtension(base, declined)).not.toThrow();
     });
 
-    it('rejects mutated offer fields, version regression, or rewritten history prefix', () => {
-      const base = makeOffer({ senderName: 'Alpha' });
+    it('rejects mutated offer fields (including recipient, sender, manifest, id, createdAt), version regression, or rewritten history prefix', () => {
+      const manifest = { fileCount: 2, totalBytes: 100, sha256: 'a'.repeat(64) };
+      const base = makeOffer({ senderName: 'Alpha', manifest });
       const declined = declineOffer(base);
 
       expect(() => assertHandoffExtension(base, { ...declined, task: { ...declined.task, title: 'Tampered' } })).toThrow('Conflicting handoff history.');
       expect(() => assertHandoffExtension(base, { ...declined, senderName: 'Beta' })).toThrow('Conflicting handoff history.');
       expect(() => assertHandoffExtension(base, { ...declined, mode: 'branch' })).toThrow('Conflicting handoff history.');
+      expect(() => assertHandoffExtension(base, { ...declined, to: { agentId: 'receiver-hijacked', machine: OTHER } })).toThrow('Conflicting handoff history.');
+      expect(() => assertHandoffExtension(base, { ...declined, from: { agentId: 'sender-hijacked', machine: SELF } })).toThrow('Conflicting handoff history.');
+      expect(() => assertHandoffExtension(base, { ...declined, manifest: { ...manifest, fileCount: 3 } })).toThrow('Conflicting handoff history.');
+      expect(() => assertHandoffExtension(base, { ...declined, id: randomUUID() })).toThrow('Conflicting handoff history.');
+      expect(() => assertHandoffExtension(base, { ...declined, createdAt: base.createdAt + 1 })).toThrow('Conflicting handoff history.');
       expect(() => assertHandoffExtension(declined, base)).toThrow('Conflicting handoff history.');
       expect(() => assertHandoffExtension(declined, { ...declined, version: 1 })).toThrow('Conflicting handoff history.');
 
@@ -169,11 +175,16 @@ describe('handoff-store', () => {
       const saved = await store.transact(offer.id, () => offer);
       expect(saved).toEqual(offer);
 
-      // Mutating returned values or current arg inside a failing change must not affect committed snapshot
+      // Mutating returned values from transact(), get(), list(), or current arg inside a failing change must not affect committed snapshot
       saved.task.title = 'Mutated';
       const fetched = store.get(offer.id)!;
       expect(fetched.task.title).toBe('Implement feature');
       fetched.task.title = 'Mutated Again';
+      const listed = store.list();
+      expect(listed[0].task.title).toBe('Implement feature');
+      listed[0].task.title = 'Mutated Via List';
+      listed.pop();
+      expect(store.list()).toHaveLength(1);
       expect(store.list()[0].task.title).toBe('Implement feature');
 
       await expect(
@@ -393,11 +404,13 @@ describe('handoff-store', () => {
       expect(fs.existsSync(`${corruptReceipts}.unreadable`)).toBe(false);
       fs.rmSync(corruptReceipts, { force: true });
 
-      // Authorized creation binds the record to the original pairing; rotating pairing and updating must NOT re-bind
-      const created = await authStore.transact(offer.id, () => offer);
+      // Authorized creation of a brand-new, explicitly unbound non-terminal offer binds it; rotating pairing and updating must NOT re-bind
+      const freshOffer = makeOffer();
+      expect(recordBound('handoff', freshOffer.id, [OTHER])).toBe(false);
+      const created = await authStore.transact(freshOffer.id, () => freshOffer);
       expect(created.state).toBe('offered');
-      expect(recordBound('handoff', offer.id, [OTHER])).toBe(true);
-      expect(recordActive('handoff', offer.id, [OTHER])).toBe(true);
+      expect(recordBound('handoff', freshOffer.id, [OTHER])).toBe(true);
+      expect(recordActive('handoff', freshOffer.id, [OTHER])).toBe(true);
 
       const rotated = [freshSavedPairing({
         fingerprint: OTHER,
@@ -410,15 +423,63 @@ describe('handoff-store', () => {
       } as AnnexPeer)];
       retireEndedPairings(peers, rotated);
       peers = rotated;
-      expect(recordActive('handoff', offer.id, [OTHER])).toBe(false);
+      expect(recordActive('handoff', freshOffer.id, [OTHER])).toBe(false);
 
       const [declined, noop] = await Promise.all([
-        authStore.transact(offer.id, (cur) => declineOffer(cur!)),
-        authStore.transact(offer.id, (cur) => cur!),
+        authStore.transact(freshOffer.id, (cur) => declineOffer(cur!)),
+        authStore.transact(freshOffer.id, (cur) => cur!),
       ]);
       expect(declined.state).toBe('declined');
       expect(noop.state).toBe('declined');
-      expect(recordActive('handoff', offer.id, [OTHER])).toBe(false);
+      expect(recordActive('handoff', freshOffer.id, [OTHER])).toBe(false);
+    });
+
+    it('enforces disk.save control precondition during atomic write independently for both transact and prune', async () => {
+      const store = new HandoffStore();
+      const first = makeOffer();
+      const second = makeOffer();
+      await store.transact(first.id, () => first);
+      await store.transact(second.id, () => second);
+
+      const origOpen = fs.promises.open;
+
+      // Revoke control authority while transact's disk.save is staging handoffs.json (after L128, before atomic rename)
+      let transactAuth = true;
+      const transactSpy = vi.spyOn(fs.promises, 'open').mockImplementation((...args) => {
+        if (String(args[0]).includes('handoffs.json')) transactAuth = false;
+        return origOpen.apply(fs.promises, args);
+      });
+      try {
+        await expect(
+          withHandoffControlAuthority(
+            () => { if (!transactAuth) throw new Error('transact disk precondition revoked'); },
+            () => store.transact(first.id, (cur) => declineOffer(cur!)),
+          ),
+        ).rejects.toThrow('transact disk precondition revoked');
+      } finally {
+        transactSpy.mockRestore();
+      }
+      expect(store.get(first.id)?.state).toBe('offered');
+      expect(inspectHandoffRecords().find((r) => r.id === first.id)?.state).toBe('offered');
+
+      // Revoke control authority while prune's disk.save is staging handoffs.json (before atomic rename)
+      let pruneAuth = true;
+      const pruneSpy = vi.spyOn(fs.promises, 'open').mockImplementation((...args) => {
+        if (String(args[0]).includes('handoffs.json')) pruneAuth = false;
+        return origOpen.apply(fs.promises, args);
+      });
+      try {
+        await expect(
+          withHandoffControlAuthority(
+            () => { if (!pruneAuth) throw new Error('prune disk precondition revoked'); },
+            () => store.prune(new Set([second.id])),
+          ),
+        ).rejects.toThrow('prune disk precondition revoked');
+      } finally {
+        pruneSpy.mockRestore();
+      }
+      expect(store.get(second.id)?.id).toBe(second.id);
+      expect(inspectHandoffRecords().map((r) => r.id)).toEqual([first.id, second.id]);
     });
   });
 });

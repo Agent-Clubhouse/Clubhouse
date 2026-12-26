@@ -151,8 +151,8 @@ describe('agent-stop', () => {
       await vi.advanceTimersByTimeAsync(100);
       expect(mocks.exitListeners.size).toBe(1);
 
-      // Register capture when agent-1 exits; timer must be cleared immediately
-      mocks.sessionCaptureFor.mockReturnValue(capture.promise);
+      // Register capture for agent-1 only when agent-1 exits; timer must be cleared immediately
+      mocks.sessionCaptureFor.mockImplementation((id: string) => (id === 'agent-1' ? capture.promise : undefined));
       mocks.emitExit('agent-1');
       expect(mocks.exitListeners.size).toBe(0);
       expect(vi.getTimerCount()).toBe(0);
@@ -212,7 +212,10 @@ describe('agent-stop', () => {
       const first = makeDeferred<void>();
       const second = makeDeferred<void>();
       let stage = 0;
-      mocks.sessionCaptureFor.mockImplementation(() => (stage === 0 ? first.promise : stage === 1 ? second.promise : undefined));
+      mocks.sessionCaptureFor.mockImplementation((id: string) => {
+        if (id !== 'agent-done') return undefined;
+        return stage === 0 ? first.promise : stage === 1 ? second.promise : undefined;
+      });
 
       const pending = waitForAgentStopped('agent-done');
       let settled = false;
@@ -229,6 +232,7 @@ describe('agent-stop', () => {
       stage = 2;
       second.resolve();
       expect(await pending).toBe(true);
+      expect(mocks.sessionCaptureFor).toHaveBeenCalledWith('agent-done');
       expect(mocks.onAgentExit).not.toHaveBeenCalled();
     });
   });
@@ -294,14 +298,21 @@ describe('agent-stop', () => {
       expect(mocks.sessionCaptureFor).toHaveBeenCalledWith('c1');
     });
 
-    it('re-checks authority immediately after cancelChatStart before inspecting registry or orchestrator', async () => {
-      let calls = 0;
+    it('re-checks remote authority strictly after cancelChatStart resolves and before inspecting registry or orchestrator', async () => {
+      let allow = true;
       mocks.assertRemoteManagementAuthority.mockImplementation(() => {
-        if (++calls === 2) throw new RemoteManagementAuthorityError();
+        if (!allow) throw new RemoteManagementAuthorityError();
+      });
+      mocks.cancelChatStart.mockImplementation(async () => {
+        mocks.registryGet.mockClear();
+        allow = false;
+        return false;
       });
 
       await expect(killAgent('c2', '/proj')).rejects.toThrow(RemoteManagementAuthorityError);
+      expect(mocks.cancelChatStart).toHaveBeenCalledTimes(1);
       expect(mocks.logFailure).toHaveBeenCalled();
+      expect(mocks.registryGet).not.toHaveBeenCalled();
       expect(mocks.resolveOrchestrator).not.toHaveBeenCalled();
       expect(mocks.isChatAgent).not.toHaveBeenCalled();
       expect(mocks.ptyGracefulKill).not.toHaveBeenCalled();
@@ -309,24 +320,35 @@ describe('agent-stop', () => {
   });
 
   describe('killAgent chat runtime', () => {
-    it('stops a chat runtime, waits for its original-instance exit, unsubscribes once, and succeeds with throwOnFailure', async () => {
+    it('stops a chat runtime, waits for its original-instance exit AND pending session capture, unsubscribes once, and succeeds with throwOnFailure', async () => {
       vi.useFakeTimers();
       const { runtime, listeners, unsubSpy, emitExit } = makeChatRuntime();
       mocks.registryGet.mockReturnValue({ runtime: 'chat', projectPath: '/proj', orchestrator: 'claude-code' });
       mocks.getAgentRuntime.mockReturnValue(runtime);
       const stopDeferred = makeDeferred<void>();
+      const captureDeferred = makeDeferred<void>();
       vi.mocked(runtime.stop).mockReturnValue(stopDeferred.promise);
 
       const pending = killAgent('chat-1', '/proj', undefined, 'user', { waitForExit: true, throwOnFailure: true });
+      let settled = false;
+      void pending.then(() => { settled = true; });
       await flushMicrotasks();
       expect(listeners.size).toBe(1);
       expect(runtime.stop).toHaveBeenCalledWith({ throwOnFailure: true });
 
-      // Fire exit twice; unsubscribe must run once (and finally cancel() must stay idempotent)
+      // Register pending session capture for chat-1 and fire exit twice
+      mocks.sessionCaptureFor.mockImplementation((id: string) => (id === 'chat-1' ? captureDeferred.promise : undefined));
       emitExit();
       emitExit();
       stopDeferred.resolve();
+      await flushMicrotasks();
+      // Must wait for settleKill's session capture before resolving killAgent
+      expect(settled).toBe(false);
+
+      captureDeferred.resolve();
       await pending;
+      expect(settled).toBe(true);
+      expect(mocks.sessionCaptureFor).toHaveBeenCalledWith('chat-1');
       expect(listeners.size).toBe(0);
       expect(unsubSpy).toHaveBeenCalledTimes(1);
       expect(vi.getTimerCount()).toBe(0);
@@ -482,18 +504,34 @@ describe('agent-stop', () => {
       expect(mocks.ptyGracefulKill).toHaveBeenCalledWith('p2', 'exit');
     });
 
-    it('re-checks authority after resolveOrchestrator resolves before calling gracefulKill', async () => {
-      let allow = true;
+    it('re-checks both beforeStop and remote management authority after resolveOrchestrator resolves before calling gracefulKill', async () => {
+      let allowBeforeStop = true;
       mocks.resolveOrchestrator.mockImplementation(async () => {
-        allow = false;
+        allowBeforeStop = false;
         return { getExitCommand: () => '/exit' } as OrchestratorProvider;
       });
 
       await expect(
-        killAgent('p-auth', '/proj', undefined, 'user', {
-          beforeStop: () => { if (!allow) throw new Error('revoked after resolve'); },
+        killAgent('p-auth-before', '/proj', undefined, 'user', {
+          beforeStop: () => { if (!allowBeforeStop) throw new Error('revoked after resolve'); },
         }),
       ).rejects.toThrow('revoked after resolve');
+      expect(mocks.resolveOrchestrator).toHaveBeenCalledTimes(1);
+      expect(mocks.ptyGracefulKill).not.toHaveBeenCalled();
+
+      // Distinct remote authority revocation without any beforeStop option
+      let allowRemote = true;
+      mocks.assertRemoteManagementAuthority.mockImplementation(() => {
+        if (!allowRemote) throw new RemoteManagementAuthorityError();
+      });
+      mocks.resolveOrchestrator.mockClear();
+      mocks.resolveOrchestrator.mockImplementation(async () => {
+        allowRemote = false;
+        return { getExitCommand: () => '/exit' } as OrchestratorProvider;
+      });
+
+      await expect(killAgent('p-auth-remote', '/proj')).rejects.toThrow(RemoteManagementAuthorityError);
+      expect(mocks.resolveOrchestrator).toHaveBeenCalledTimes(1);
       expect(mocks.ptyGracefulKill).not.toHaveBeenCalled();
     });
 

@@ -290,7 +290,8 @@ describe('mobile-execution-policy', () => {
       await expect(ledger.issue(project, agent, facts, 'p-after', () => {}, 'owner-clear')).resolves.toMatch(/^[0-9a-f]{48}$/);
     });
 
-    it('keeps handle usable after unconsumed release, closes on expiry during take, and handles exact-expiry clock tick', async () => {
+    it('keeps handle usable after unconsumed release, does NOT prune busy expired handles until release, and closes on expiry during take', async () => {
+      vi.useFakeTimers();
       const agent = makeAgent();
       const ctx = makeDeps(project.path, agent);
       ledger = new MobileExecutionPolicies(ctx.deps, () => now);
@@ -303,7 +304,12 @@ describe('mobile-execution-policy', () => {
       // Still valid at expiry - 1ms
       now = 1_000 + 10 * 60_000 - 1;
       const second = ledger.take(id, project, agent, 'owner-1');
+      // Advance past expiry and trigger prune() via timer while handle is still busy -> MUST NOT prune or close
       now = 1_000 + 10 * 60_000;
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(ctx.closeSpy).not.toHaveBeenCalled();
+      // Busy expired entry still rejects concurrent take and precondition checks
+      expectMobileError(() => ledger.take(id, project, agent, 'owner-1'), 'execution_policy_stale', 409);
       await expect(second.precondition.prepare()).rejects.toThrow('execution_policy_stale');
       expectMobileError(() => second.precondition.check(agent), 'execution_policy_stale', 409);
       await second.release();
@@ -381,8 +387,13 @@ describe('mobile-execution-policy', () => {
       await expect(ledger.issue(project, agent, facts, 'o', () => {})).rejects.toThrow('execution_policy_stale');
       expect(c1.deps.projects).not.toHaveBeenCalled();
 
-      // Unreadable project registry
-      const c2 = makeDeps(project.path, agent, { projects: vi.fn(async () => ({ readable: false, projects: [] })) });
+      // Unreadable project registry WITH a matching project row must still fail closed
+      const c2 = makeDeps(project.path, agent, {
+        projects: vi.fn(async () => ({
+          readable: false,
+          projects: [{ id: 'proj-1', name: 'Proj', path: project.path, addedAt: '2026-01-01T00:00:00.000Z' }],
+        })),
+      });
       ledger = new MobileExecutionPolicies(c2.deps, () => now);
       await expect(ledger.issue(project, agent, facts, 'o', () => {})).rejects.toThrow('execution_policy_stale');
 
@@ -517,8 +528,13 @@ describe('mobile-execution-policy', () => {
       expectMobileError(() => ledger.take(id, project, agent, 'owner-1'), 'execution_policy_stale', 409);
       ctx.setCached(undefined);
 
-      // Guard runs again inside precondition.prepare() and precondition.check()
+      // Guard runs again inside commit.assertAuthorized(), precondition.prepare(), and precondition.check()
       const commit = ledger.take(id, project, agent, 'owner-1');
+      expect(() => commit.assertAuthorized()).not.toThrow();
+      authOk = false;
+      expect(() => commit.assertAuthorized()).toThrow('pairing revoked');
+      authOk = true;
+
       ctx.setWitnessCurrent(false);
       await expect(commit.precondition.prepare()).rejects.toThrow('execution_policy_stale');
       ctx.setWitnessCurrent(true);
@@ -652,11 +668,12 @@ describe('mobile-execution-policy', () => {
         receipt: { current: () => receiptOk },
         matchesTarget: () => true,
       }));
-      factMocks.readRuntimeModeForDisplay.mockImplementation(() =>
-        runtimeState === 'ok'
-          ? { state: 'ok', value: { mode: runtimeMode, driver: 'codex_app_server' }, inputs: [] }
-          : { state: 'unavailable', inputs: [] },
-      );
+      factMocks.readRuntimeModeForDisplay.mockImplementation((_provider: string, override?: unknown) => {
+        if (runtimeState !== 'ok') return { state: 'unavailable', inputs: [] };
+        // Respect agent runtimeMode override when set (so omitting target.agent.runtimeMode changes resolved mode)
+        const mode = override === 'terminal' ? 'terminal' : override === 'chat' ? runtimeMode : 'terminal';
+        return { state: 'ok', value: { mode, driver: 'codex_app_server' }, inputs: [] };
+      });
       factMocks.resolveChatDriver.mockImplementation(() => driverAvailable);
 
       const baseOverrides = makeDeps(root, agent);
@@ -668,10 +685,11 @@ describe('mobile-execution-policy', () => {
         registration: baseOverrides.deps.registration,
       }, () => now);
 
-      // Happy path: chat mode with available chat driver
+      // Happy path: chat mode with available chat driver forwards target.agent.runtimeMode override
       const id = await ledger.issue({ id: 'proj-1', path: root }, agent, { provider: 'codex-cli', runtime: 'chat' }, 'o1', () => {});
       expect(factMocks.peekProjectsChecked).toHaveBeenCalledWith({ strict: true });
       expect(factMocks.peekDurableConfigsChecked).toHaveBeenCalledWith(root, { strict: true });
+      expect(factMocks.readRuntimeModeForDisplay).toHaveBeenCalledWith('codex-cli', 'chat');
 
       // Receipt invalidated -> take fails
       receiptOk = false;
@@ -714,15 +732,20 @@ describe('mobile-execution-policy', () => {
       await expect(ledger.issue({ id: 'proj-1', path: root }, agent, { provider: 'codex-cli', runtime: 'chat' }, 'o1', () => {})).rejects.toThrow('execution_policy_stale');
       runtimeState = 'ok';
 
-      // Settings file creation / modification / corruption invalidates handle and blocks issue
+      // Settings file creation, valid-to-different-valid content change, and corruption all invalidate handle
       const c1 = ledger.take(id, { id: 'proj-1', path: root }, agent, 'o1');
       await c1.release();
       fs.writeFileSync(settingsPath, JSON.stringify({ theme: 'dark' }), 'utf8');
       expectMobileError(() => ledger.take(id, { id: 'proj-1', path: root }, agent, 'o1'), 'execution_policy_stale', 409);
 
       const id2 = await ledger.issue({ id: 'proj-1', path: root }, agent, { provider: 'codex-cli', runtime: 'chat' }, 'o1', () => {});
-      fs.writeFileSync(settingsPath, '{corrupt', 'utf8');
+      // Replacing with another valid same-length settings JSON must still invalidate the hash fence
+      fs.writeFileSync(settingsPath, JSON.stringify({ theme: 'blue' }), 'utf8');
       expectMobileError(() => ledger.take(id2, { id: 'proj-1', path: root }, agent, 'o1'), 'execution_policy_stale', 409);
+
+      const id3 = await ledger.issue({ id: 'proj-1', path: root }, agent, { provider: 'codex-cli', runtime: 'chat' }, 'o1', () => {});
+      fs.writeFileSync(settingsPath, '{corrupt', 'utf8');
+      expectMobileError(() => ledger.take(id3, { id: 'proj-1', path: root }, agent, 'o1'), 'execution_policy_stale', 409);
       await expect(ledger.issue({ id: 'proj-1', path: root }, agent, { provider: 'codex-cli', runtime: 'chat' }, 'o1', () => {})).rejects.toThrow('execution_policy_stale');
     });
   });

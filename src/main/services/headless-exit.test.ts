@@ -65,9 +65,10 @@ function makeIO(overrides: Partial<IOState> = {}): IOState {
 }
 
 function makeSession(proc: ChildProcess, overrides: Partial<HeadlessSession> = {}): HeadlessSession {
+  const agentId = overrides.agentId ?? 'headless-1';
   return {
     process: proc,
-    agentId: 'headless-1',
+    agentId,
     outputKind: 'stream-json',
     parser: { flush: vi.fn() } as unknown as HeadlessSession['parser'],
     normalizeEvent: null,
@@ -78,9 +79,9 @@ function makeSession(proc: ChildProcess, overrides: Partial<HeadlessSession> = {
     transcriptEvicted: false,
     totalTranscriptEvents: 0,
     totalTranscriptBytesWritten: 0,
-    transcriptPath: '/tmp/headless-1.jsonl',
+    transcriptPath: `/tmp/${agentId}.jsonl`,
     startedAt: 1000,
-    turn: { agentId: 'headless-1', ended: false },
+    turn: { agentId, ended: false },
     rawEventTypes: new Map(),
     nextLiveReportMs: 60_000,
     usage: new HeadlessUsageAccumulator(),
@@ -144,7 +145,7 @@ describe('headless-exit', () => {
       session.killTimer = setTimeout(() => { throw new Error('killTimer should have been cleared'); }, 5000);
       sessions.set(session.agentId, session);
 
-      const io = makeIO({ stderrChunks: ['minor warning'], stderrForLog: 'x'.repeat(600) });
+      const io = makeIO({ stderrChunks: ['minor warning'], stderrForLog: `${'A'.repeat(200)}${'B'.repeat(500)}` });
       setupExitHandlers(proc, session, logStream, session.agentId, 'stream-json', io, finishStdout, finishStderr, detachParser);
 
       // First exit timestamp must be preserved even if a second exit event fires later
@@ -183,7 +184,7 @@ describe('headless-exit', () => {
         'info',
         'Process exited',
         expect.objectContaining({
-          meta: expect.objectContaining({ exitCode: 0, signal: null }),
+          meta: expect.objectContaining({ exitCode: 0, signal: null, stderr: 'B'.repeat(500) }),
         }),
       );
       expect(mocks.broadcastAgentExit).toHaveBeenCalledWith('headless-1', 0, 'minor warning', undefined);
@@ -264,7 +265,7 @@ describe('headless-exit', () => {
       expect(mocks.broadcastToAllWindows).not.toHaveBeenCalled();
     });
 
-    it('appends missing terminal result error when requireSuccessfulResult is set and no result arrived', async () => {
+    it('appends missing terminal result error only when requireSuccessfulResult is set and no terminal result arrived', async () => {
       const proc = makeProc();
       const session = makeSession(proc, { requireSuccessfulResult: true });
       sessions.set(session.agentId, session);
@@ -285,6 +286,20 @@ describe('headless-exit', () => {
         logStream,
       );
       expect(mocks.finishHeadlessTurn).toHaveBeenCalledWith(session.turn, 'failed', 'provider_error');
+
+      // When requireSuccessfulResult is set and a completed result already arrived, do NOT mark failed or emit missing-result error
+      mocks.appendTranscriptEvent.mockClear();
+      mocks.finishHeadlessTurn.mockClear();
+      const procOk = makeProc();
+      const sessionOk = makeSession(procOk, { agentId: 'req-ok', requireSuccessfulResult: true, resultOutcome: 'completed' });
+      sessions.set('req-ok', sessionOk);
+      setupExitHandlers(procOk, sessionOk, logStream, 'req-ok', 'stream-json', makeIO(), vi.fn(), vi.fn(), vi.fn());
+      procOk.emit('close', 0, null);
+      await sessionOk.finalization;
+
+      expect(sessionOk.resultOutcome).toBe('completed');
+      expect(mocks.appendTranscriptEvent).not.toHaveBeenCalled();
+      expect(mocks.finishHeadlessTurn).toHaveBeenCalledWith(sessionOk.turn, 'completed', 'provider_error');
     });
 
     it('classifies stopRequested, resultOutcome, turn outcome, non-zero exit, and process error outcomes accurately', async () => {
@@ -298,7 +313,7 @@ describe('headless-exit', () => {
       expect(mocks.appendTranscriptEvent).not.toHaveBeenCalled();
       expect(mocks.finishHeadlessTurn).toHaveBeenCalledWith(s1.turn, 'interrupted', 'process_exit');
 
-      // resultOutcome === 'interrupted' -> interrupted
+      // resultOutcome === 'interrupted' -> interrupted for both zero and non-zero exit codes
       const p2 = makeProc();
       const s2 = makeSession(p2, { agentId: 'a2', resultOutcome: 'interrupted' });
       sessions.set('a2', s2);
@@ -306,6 +321,14 @@ describe('headless-exit', () => {
       p2.emit('close', 0, null);
       await s2.finalization;
       expect(mocks.finishHeadlessTurn).toHaveBeenCalledWith(s2.turn, 'interrupted', 'provider_error');
+
+      const p2NonZero = makeProc();
+      const s2NonZero = makeSession(p2NonZero, { agentId: 'a2-nz', resultOutcome: 'interrupted' });
+      sessions.set('a2-nz', s2NonZero);
+      setupExitHandlers(p2NonZero, s2NonZero, logStream, 'a2-nz', 'stream-json', makeIO(), vi.fn(), vi.fn(), vi.fn());
+      p2NonZero.emit('close', 2, null);
+      await s2NonZero.finalization;
+      expect(mocks.finishHeadlessTurn).toHaveBeenLastCalledWith(s2NonZero.turn, 'interrupted', 'process_exit');
 
       // turn.outcome === 'failed' alone -> failed; turn.outcome === 'interrupted' alone -> interrupted
       const pTurnFail = makeProc();
@@ -333,7 +356,7 @@ describe('headless-exit', () => {
       await sNonZero.finalization;
       expect(mocks.finishHeadlessTurn).toHaveBeenCalledWith(sNonZero.turn, 'failed', 'process_exit');
 
-      // process error -> failed + process_error + redacted log + error message on exit broadcast
+      // process error -> failed + process_error + non-empty redacted log + error message on exit broadcast
       const p3 = makeProc();
       const redactor = new LogRedactor(['super-secret-key']);
       const s3 = makeSession(p3, { agentId: 'a3', logRedactor: redactor });
@@ -342,18 +365,30 @@ describe('headless-exit', () => {
       p3.emit('error', new Error('spawn failed with super-secret-key'));
       await s3.finalization;
       expect(mocks.finishHeadlessTurn).toHaveBeenCalledWith(s3.turn, 'failed', 'process_error');
+      const processErrCall = mocks.appLog.mock.calls.find(
+        (call) => call[2] === 'Process error' && (call[3] as { meta?: { agentId?: string } })?.meta?.agentId === 'a3',
+      );
+      expect(processErrCall).toBeDefined();
+      const loggedError = (processErrCall![3] as { meta: { error: string } }).meta.error;
+      expect(loggedError).toContain('spawn failed with');
+      expect(loggedError).not.toContain('super-secret-key');
+      expect(mocks.broadcastAgentExit).toHaveBeenCalledWith('a3', 1, 'spawn failed with super-secret-key', undefined);
+
+      // process error without logRedactor logs exact non-empty error message
+      const p4 = makeProc();
+      const s4 = makeSession(p4, { agentId: 'a4' });
+      sessions.set('a4', s4);
+      setupExitHandlers(p4, s4, logStream, 'a4', 'stream-json', makeIO(), vi.fn(), vi.fn(), vi.fn());
+      p4.emit('error', new Error('plain spawn error'));
+      await s4.finalization;
       expect(mocks.appLog).toHaveBeenCalledWith(
         'core:headless',
         'error',
         'Process error',
         expect.objectContaining({
-          meta: expect.objectContaining({
-            agentId: 'a3',
-            error: expect.not.stringContaining('super-secret-key'),
-          }),
+          meta: expect.objectContaining({ agentId: 'a4', error: 'plain spawn error' }),
         }),
       );
-      expect(mocks.broadcastAgentExit).toHaveBeenCalledWith('a3', 1, 'spawn failed with super-secret-key', undefined);
     });
 
     it('handles Windows tree-kill exit code normalization only when all conditions hold and runs processGroup cleanup only on win32', async () => {
