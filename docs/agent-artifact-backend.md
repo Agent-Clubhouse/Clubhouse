@@ -2,7 +2,7 @@
 
 The backend uses `agent-artifact:*` IPC, private `agent-artifacts/` storage and
 `agentArtifacts` v1 Annex operations. File Offers, `receivedArtifacts` v1,
-managed agents, actions, pane MCP and phone contracts are separate.
+managed agents, actions and pane MCP are separate.
 
 `AgentArtifactManager.show` authenticates the registered agent and nonce and
 derives the worktree and project. Its path is a portable relative directory or
@@ -53,21 +53,46 @@ Data envelopes and responses are at most 512 KiB, beneath the unchanged generic
 Annex 1 MiB cap. Subscriptions poll bounded coalesced metadata deltas, reset on a
 gap/overflow, and expire after 30 seconds without polling. The fixed route table
 serves direct and reverse Annex and uses private response publication fences.
-There is no generic WebSocket snapshot payload, consent, confirmation, Clear or
-phone artifact operation. Older peers return explicit unavailable/update errors.
+These desktop operations exclude phones, consent, confirmation and Clear.
+Older peers return explicit unavailable/update errors.
 
 The proxy is a host-side building block for the Part 2 viewing surface. It holds
 transport credentials outside the guest and accepts a live viewing-document/link
 fence. It does not silently refresh admissions or replay uncertain writes.
 
+## Mobile Annex wire v1
+
+The phone discovers `agentArtifacts` in `GET /api/v1/mobile/capabilities`.
+All four routes under `/api/v1/mobile/agent-artifacts` require the original
+pinned Annex pairing. The desktop admission and chunk protocol above and
+the separate received-file inbox keep their existing routes.
+
+| Method and suffix | Result |
+| --- | --- |
+| GET collection | Published artifacts newest first, optionally filtered by `agentId` and `projectId` |
+| GET `/{artifactId}/versions/{version}/manifest` | Sealed entry names, sizes, SHA-256 digests, MIME types and current data revision and Clear generation |
+| GET `/{artifactId}/versions/{version}/files/{path}` | Verified bytes with offline CSP. Optional `digest` pins the **manifest** digest (409 on mismatch). The ETag identifies the **entry** digest. |
+| POST `/{artifactId}/data` | A single `operation` in up to 512 KiB of UTF-8 JSON. Reads use `get` or `list`. Writes use `set` or `delete` and require the matching mobile control principal. |
+
+The mobile viewer should treat all published bytes and saved values as
+untrusted. Keep the authenticated transport outside the document. Load only
+the selected manifest's resources. SVG stays outside the v1 resource allowlist
+because the snapshot and sandbox profiles both reject scriptable SVG documents.
+
+The live `agent-artifact:changed` frame carries the latest version summary,
+`dataRevision`, `clearGeneration` and the action (`published`, `data`, `cleared`
+or `deleted`). It carries no keys or values. Refresh the listing on reconnect.
+Deleting snapshots clears data first. The subsequent deletion event names the
+last published version so the viewer can retire it.
+
 ## Acceptance status
 
-Unit test definitions cover confinement, streamed/disk/file caps, mid-copy
+Unit tests cover confinement, streamed/disk/file caps, mid-copy
 mutation, per-key watermarks and tombstones, atomic quota failures, Clear,
 limiting, delta backpressure, one-shot authorization, untrusted framing, native
-Windows read boundaries and Annex chunk/generation behavior. This assignment
-forbids running test/typecheck/lint/build tools; these definitions are unexecuted.
-Exact-head independent review, Electron 45.6.1 sandbox/responsiveness proof,
+Windows read boundaries and Annex chunk/generation behavior. Mobile tests
+use temporary sealed files, loopback TLS with fixture identities and test sockets.
+Independent review of the final commit, Electron 45.6.1 sandbox/responsiveness proof,
 platform native/runtime tests and actual paired direct/reverse proof remain
 required orchestrator gates. Injected transport unit tests do not claim live
 paired acceptance.

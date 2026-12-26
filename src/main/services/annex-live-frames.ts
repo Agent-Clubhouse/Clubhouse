@@ -178,8 +178,22 @@ export const wsProgressive = new WeakSet<WebSocket>();
 export let progressiveSeen = false;
 export function setProgressiveSeen(seen: boolean): void { progressiveSeen = seen; }
 
-export function broadcastWs(message: object): void {
-  broadcastFrame((message as { type?: string }).type ?? 'other', JSON.stringify(message));
+/** Private live events recheck the original pairing even when held for a snapshot. */
+export function pairedAudience(): LiveAudience {
+  const audience = new Map<WebSocket, () => boolean>();
+  const server = wss, generation = serverGeneration;
+  for (const ws of server?.clients ?? []) {
+    const fingerprint = wsPeerFingerprints.get(ws);
+    if (!fingerprint || wsAuthTypes.get(ws) !== 'mtls') continue;
+    const pairing = humanPairings.capture(fingerprint);
+    audience.set(ws, () => server === wss && generation === serverGeneration && wsPeerFingerprints.get(ws) === fingerprint
+      && wsAuthTypes.get(ws) === 'mtls' && pairing.current() && socketStillPaired(ws));
+  }
+  return audience;
+}
+
+export function broadcastWs(message: object, audience?: LiveAudience): void {
+  broadcastFrame((message as { type?: string }).type ?? 'other', JSON.stringify(message), undefined, undefined, audience);
 }
 
 /** A desktop whose control connection agreed to these change events (#5470). Never a phone or an older desktop: they'd get a frame they don't know. */

@@ -1,5 +1,6 @@
 /** What a phone can do here, and catching it up after its connection dropped. */
 import { WebSocket } from 'ws';
+import { AGENT_ARTIFACT_CAPS } from '../../shared/agent-artifact-types';
 import { MOBILE_PROJECT_FILES_CAPABILITY } from '../../shared/annex-files';
 import { APP_UPDATE_CHANGED_EVENT, APP_UPDATE_IDLE_WAIT_MS } from '../../shared/app-update';
 import { APPROVAL_FEATURES } from '../../shared/approval-features';
@@ -209,6 +210,7 @@ export function resumeMobileSocket(ws: WebSocket, epoch: unknown, since: unknown
 }
 
 function mobileCapabilities(mobilePrincipal: string | undefined) {
+  const { snapshotBytes, files, pathBytes, keyBytes, valueBytes, envelopeBytes, storeBytes, keys } = AGENT_ARTIFACT_CAPS;
   return {
     client: localAnnexClientInfo(),
     version: 1, epoch: mobileCommands.epoch, controlAuth: 'mtls-pinned-client',
@@ -225,6 +227,13 @@ function mobileCapabilities(mobilePrincipal: string | undefined) {
     },
     richContent: { version: 1, enabled: isGraduatedFeatureOn(RICH_CHAT_CONTENT_FLAG), maximumBytes: 8 * 1024 * 1024,
       zipListing: { version: 1, caps: ZIP_LISTING_CAPS } },
+    agentArtifacts: {
+      version: 1, enabled: true, listPath: '/api/v1/mobile/agent-artifacts',
+      manifestPath: '/api/v1/mobile/agent-artifacts/{artifactId}/versions/{version}/manifest',
+      assetPath: '/api/v1/mobile/agent-artifacts/{artifactId}/versions/{version}/files/{path}',
+      dataPath: '/api/v1/mobile/agent-artifacts/{artifactId}/data', wsEvent: 'agent-artifact:changed',
+      caps: { snapshotBytes, files, pathBytes, keyBytes, valueBytes, envelopeBytes, storeBytes, keys },
+    },
     receivedArtifacts: { version: 1, enabled: receivedArtifactPreviewsEnabled(), listPath: RECEIVED_ARTIFACT_PREVIEW_ROUTES.list,
       contentPath: RECEIVED_ARTIFACT_PREVIEW_ROUTES.content, previewStagingMaxBytes: RECEIVED_ARTIFACT_PREVIEW_LIMITS.stagingBytes },
     // Where a chat link points, and a folder's listing (#3208). Behind richContent.enabled like /content.

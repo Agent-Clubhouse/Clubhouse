@@ -1,4 +1,5 @@
 import { sendJson } from './annex-http';
+import { combinePrivateReadAssertions } from './annex-private-read';
 import { TELEMETRY_PARITY_SAVE_AZURE_MAX_BYTES, TELEMETRY_PARITY_SAVE_OTLP_MAX_BYTES } from '../../shared/remote-telemetry-parity';
 import { CONNECTIONS_PARITY_LIMITS } from '../../shared/remote-connections-parity';
 import { DISPATCHER_PARITY_LIMITS } from '../../shared/remote-dispatcher-parity';
@@ -79,7 +80,7 @@ import { GROUP_PARITY_INJECT_BODY_MAX_BYTES, GROUP_PARITY_MEMBERSHIP_BODY_MAX_BY
 import { isEntityPatch } from './annex-progressive-snapshot';
 import { WS_DEFLATE_OPTIONS, refuseUpgrade } from './annex-wire';
 import { ANNEX_STREAM_SCOPE_FEATURE } from '../../shared/annex-stream-scope';
-import { type AnnexHttpRoute, type AnnexRouteContext, boundedErrorMeta, failRouteRequest, readBody } from './annex-route';
+import { type AnnexHttpRoute, type AnnexRouteContext, boundedErrorMeta, failRouteRequest, privateRequestRefused, readBody } from './annex-route';
 import { agentCallRoutePattern, CONNECTION_DIRECTIONS_ROUTE, FEDERATION_CONTROLLER_ROUTE, LINKED_PROJECT_STATE_ROUTE, PROJECT_LINKS_ROUTE } from './annex-network-routes';
 import { PEER_REVOKED_CLOSE_CODE, reverseIncomingMessage, ReverseResponse, ReverseSubscriber } from './annex-reverse-io';
 import { resetFrameLogs } from './annex-frame-limits';
@@ -110,7 +111,7 @@ import {
 } from './annex-snapshot';
 import { assembleSnapshot, snapshotFrame } from './annex-snapshot-assemble';
 import {
-  authenticatePeer, awaitingFirstConnection, directCaller, loggedRefusals, logRefusedPeer, type PeerAuthResult, reauthorizeDirect,
+  authenticatePeer, awaitingFirstConnection, callerOf, directCaller, loggedRefusals, logRefusedPeer, type PeerAuthResult, reauthorizeDirect,
   rememberAuthenticatedClient, rememberClientHeader, serverClientHeader,
 } from './annex-peer-auth';
 import { clearAgentLookupCache, findAgentAcrossProjects, findProjectById } from './annex-agent-lookup';
@@ -354,6 +355,29 @@ async function dispatchRoute(ctx: AnnexRouteContext, route: AnnexHttpRoute, matc
   }
 }
 
+function mobileArtifactHeaders(res: http.ServerResponse): void {
+  res.setHeader('Cache-Control', 'private, no-store');
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Referrer-Policy', 'no-referrer');
+}
+
+/** Capture the original pairing before even the cold import can yield. */
+function mobileArtifactRoute(action: import('./annex-mobile-artifact-routes').MobileArtifactAction): AnnexHttpRoute['handler'] {
+  return Object.assign(async (ctx: AnnexRouteContext, match: RegExpMatchArray) => {
+    mobileArtifactHeaders(ctx.res);
+    if (privateRequestRefused(ctx)) return;
+    const caller = callerOf(ctx, () => !ctx.signal?.aborted);
+    const current = combinePrivateReadAssertions(ctx.assertRecoveryCurrent, caller.whileWaiting(() => new Error('agent-artifact:denied')));
+    ctx.assertRecoveryCurrent = current;
+    try { current(); } catch {
+      // telemetry-exempt: a retired request has no private answer.
+      ctx.req.resume(); sendJson(ctx.res, 403, { error: 'agent-artifact:denied' }); return;
+    }
+    const { handleMobileAgentArtifact } = await import('./annex-mobile-artifact-routes');
+    await handleMobileAgentArtifact(ctx, match, action, caller, current);
+  }, { privateRead: true as const });
+}
+
 const ANNEX_HTTP_ROUTE_TABLE: AnnexHttpRoute[] = [
   { method: 'POST', pattern: /^\/api\/v1\/agents\/([^/?#]+)\/agent-artifacts\/([^/?#]+)\/(capabilities)$/, handler: Object.assign(handleAgentArtifactsRoute, { privateRead: true as const }) },
   { method: 'POST', pattern: /^\/api\/v1\/agents\/([^/?#]+)\/agent-artifacts\/([^/?#]+)\/(manifest)$/, handler: Object.assign(handleAgentArtifactsRoute, { privateRead: true as const }) },
@@ -392,6 +416,10 @@ const ANNEX_HTTP_ROUTE_TABLE: AnnexHttpRoute[] = [
   { method: 'GET', pattern: /^\/api\/v1\/mobile\/agents\/([^/]+)\/stat(\?.*)?$/, handler: handleMobileStatRoute },
   { method: 'GET', pattern: /^\/api\/v1\/mobile\/agents\/([^/?]+)\/run-transcript(\?.*)?$/, handler: handleRunTranscriptRoute },
   { method: 'GET', pattern: /^\/api\/v1\/mobile\/agents\/([^/]+)\/content(\?.*)?$/, handler: handleMobileContentRoute },
+  { method: 'GET', pattern: /^\/api\/v1\/mobile\/agent-artifacts(\?.*)?$/, handler: mobileArtifactRoute('list') },
+  { method: 'GET', pattern: /^\/api\/v1\/mobile\/agent-artifacts\/([^/?#]+)\/versions\/([^/?#]+)\/manifest(\?.*)?$/, handler: mobileArtifactRoute('manifest') },
+  { method: 'GET', pattern: /^\/api\/v1\/mobile\/agent-artifacts\/([^/?#]+)\/versions\/([^/?#]+)\/files\/([^?]+)(\?.*)?$/, handler: mobileArtifactRoute('asset') },
+  { method: 'POST', pattern: /^\/api\/v1\/mobile\/agent-artifacts\/([^/?#]+)\/data(\?.*)?$/, handler: mobileArtifactRoute('data') },
   { method: 'GET', pattern: /^\/api\/v1\/mobile\/artifacts(\?.*)?$/, handler: handleMobileArtifactInboxRoute },
   { method: 'GET', pattern: /^\/api\/v1\/mobile\/artifacts\/([^/?]+)\/content(\?.*)?$/, handler: handleMobileArtifactContentRoute },
   { method: 'GET', pattern: /^\/api\/v1\/mobile\/agents\/([^/]+)\/link(\?.*)?$/, handler: handleMobileLinkRoute },
@@ -735,7 +763,8 @@ async function handleRequest(req: http.IncomingMessage, res: http.ServerResponse
     return;
   }
 
-  if (url.startsWith('/api/v1/mobile/')) res.setHeader('Cache-Control', 'no-store');
+  if (/^\/api\/v1\/mobile\/agent-artifacts(?:[/?]|$)/.test(url)) mobileArtifactHeaders(res);
+  else if (url.startsWith('/api/v1/mobile/')) res.setHeader('Cache-Control', 'no-store');
 
   // Every endpoint on the main server needs a paired controller's pinned certificate.
   const auth = authenticatePeer(req.socket);

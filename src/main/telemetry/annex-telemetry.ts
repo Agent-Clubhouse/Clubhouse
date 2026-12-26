@@ -54,6 +54,8 @@ export function routeTemplate(method: string, pattern: RegExp): string {
     // A single-literal group only names the handler's branch: `(details)` is the path segment `details`.
     .replace(/\(([a-z-]+)\)/g, '$1')
     .replace(/\\\//g, '/')
+    // A nested snapshot resource is one opaque path, regardless of depth.
+    .replace('agent-artifacts/:id/versions/:id/files/([^?]+)', 'agent-artifacts/:id/versions/:id/files/:id')
     // Collapse grouped new/existing part routes after their identities have been templated.
     .replace('managed-skills/(?:new|parts/:id)', 'managed-skills/:part')
     .replace(/(\/managed-skills\/:part\/stages\/:id\/chunks)\\\?offset=\(\[0-9\]\+\)$/, '$1')

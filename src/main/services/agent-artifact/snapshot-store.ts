@@ -303,10 +303,26 @@ export class AgentArtifactSnapshotStore {
     if (bytes !== version.bytes || !names.has('index.html') || version.digest !== digest(JSON.stringify(version.entries.map(({ name, bytes: count, digest: hash }) => [name, count, hash])))) fail('manifest');
   }
   versions(identity: AgentArtifactIdentity): AgentArtifactVersion[] { return (this.sealed.get(artifactIdentityKey(identity)) ?? []).map(row => JSON.parse(JSON.stringify(row.version)) as AgentArtifactVersion); }
+  /** Mobile requests need just one sealed version, even for a long publication history. */
+  manifest(identity: AgentArtifactIdentity, version: number): AgentArtifactVersion | undefined {
+    const row = this.sealed.get(artifactIdentityKey(identity))?.find(item => item.version.version === version);
+    return row && JSON.parse(JSON.stringify(row.version)) as AgentArtifactVersion;
+  }
+  summary(identity: AgentArtifactIdentity) {
+    const rows = this.sealed.get(artifactIdentityKey(identity));
+    if (!rows?.length) return undefined;
+    const { artifactId, agentId, projectId, title, version, digest, bytes, entries, createdAt } = rows[rows.length - 1].version;
+    return { artifactId, agentId, projectId, title, version, latestVersion: version, versions: rows.map(row => row.version.version),
+      digest, bytes, fileCount: entries.length, createdAt };
+  }
   all(): AgentArtifactVersion[] { return [...this.sealed.values()].flatMap(rows => rows.map(row => JSON.parse(JSON.stringify(row.version)) as AgentArtifactVersion)); }
   identities(): AgentArtifactIdentity[] {
     const identities = new Map<string, AgentArtifactIdentity>();
-    for (const version of this.all()) { const { hostId, pairingIncarnation, projectId, agentId, artifactId } = version; identities.set(artifactIdentityKey(version), { hostId, pairingIncarnation, projectId, agentId, artifactId }); }
+    // Do not clone every historical file entry on every resource request.
+    for (const [key, rows] of this.sealed) {
+      const { hostId, pairingIncarnation, projectId, agentId, artifactId } = rows[0].version;
+      identities.set(key, { hostId, pairingIncarnation, projectId, agentId, artifactId });
+    }
     for (const identity of this.unpublished.values()) identities.set(artifactIdentityKey(identity), { ...identity });
     return [...identities.values()];
   }
@@ -417,15 +433,27 @@ export class AgentArtifactSnapshotStore {
     const row = this.sealed.get(artifactIdentityKey(identity))?.find(item => item.version.version === version);
     const entry = row?.version.entries.find(item => item.name === name);
     if (!row || !entry || entry.bytes > CAPS.snapshotBytes) return fail('unavailable');
-    const file = fs.openSync(path.join(row.directory, entry.blob), fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0) | (fs.constants.O_NONBLOCK ?? 0));
+    const blob = path.join(row.directory, entry.blob);
+    // O_NOFOLLOW covers only the leaf (and is unavailable on Windows). Check
+    // private directory replacements and the name-to-descriptor binding too.
+    const named = () => {
+      if (!fs.lstatSync(this.root).isDirectory() || !fs.lstatSync(row.directory).isDirectory()) fail('sealed-mutation');
+      const stat = fs.lstatSync(blob, { bigint: true });
+      if (!stat.isFile()) fail('sealed-mutation');
+      return stat;
+    };
+    const original = named();
+    const file = fs.openSync(blob, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0) | (fs.constants.O_NONBLOCK ?? 0));
     try {
       const before = fs.fstatSync(file, { bigint: true });
-      if (!before.isFile() || before.nlink !== BigInt(1) || before.size !== BigInt(entry.bytes)) fail('sealed-mutation');
+      if (original.dev !== before.dev || original.ino !== before.ino || !before.isFile() || before.nlink !== BigInt(1) || before.size !== BigInt(entry.bytes)) fail('sealed-mutation');
       let body: Buffer | undefined = Buffer.alloc(entry.bytes), count = 0;
       while (count < body.length) { const read = fs.readSync(file, body, count, body.length - count, count); if (!read) break; count += read; }
       const extra = Buffer.alloc(1);
       if (count !== entry.bytes || fs.readSync(file, extra, 0, 1, entry.bytes)) fail('sealed-mutation');
       const after = fs.fstatSync(file, { bigint: true });
+      const final = named();
+      if (final.dev !== after.dev || final.ino !== after.ino) fail('sealed-mutation');
       if (body.length !== entry.bytes || digest(body) !== entry.digest || !after.isFile() || after.nlink !== BigInt(1) || before.dev !== after.dev || before.ino !== after.ino || before.size !== after.size || before.mtimeNs !== after.mtimeNs || before.ctimeNs !== after.ctimeNs) fail('sealed-mutation');
       this.options.onVerifiedRead?.(entry.bytes);
       return Object.freeze({
