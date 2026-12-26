@@ -135,14 +135,21 @@ function makeSpanProcessorStub(): SpanProcessor & {
 }
 
 function makeLogProcessorStub(): LogRecordProcessor & {
-  emitted: Array<{ record: SdkLogRecord; ctx?: Context }>;
+  emitted: Array<{ record: SdkLogRecord; ctx?: Context; bodyAtEmit: unknown; attributesAtEmit: Record<string, unknown> }>;
   forceFlush: ReturnType<typeof vi.fn>;
   shutdown: ReturnType<typeof vi.fn>;
 } {
-  const emitted: Array<{ record: SdkLogRecord; ctx?: Context }> = [];
+  const emitted: Array<{ record: SdkLogRecord; ctx?: Context; bodyAtEmit: unknown; attributesAtEmit: Record<string, unknown> }> = [];
   return {
     emitted,
-    onEmit: vi.fn((record: SdkLogRecord, ctx?: Context) => { emitted.push({ record, ctx }); }),
+    onEmit: vi.fn((record: SdkLogRecord, ctx?: Context) => {
+      emitted.push({
+        record,
+        ctx,
+        bodyAtEmit: record.body,
+        attributesAtEmit: structuredClone(record.attributes as Record<string, unknown>),
+      });
+    }),
     forceFlush: vi.fn(async () => {}),
     shutdown: vi.fn(async () => {}),
   };
@@ -217,6 +224,7 @@ describe('RedactionSpanProcessor', () => {
       attributes: {
         'clubhouse.outcome': 'ok',
         'clubhouse.startup.kind': 'unrecognized-kind',
+        'exception.stacktrace': 'at top /Users/alice/top.ts user alice@example.com',
         'secret.key': 'alice@example.com',
         'process.exit.code': 2,
       },
@@ -265,10 +273,11 @@ describe('RedactionSpanProcessor', () => {
     expect(out.status).toEqual({ code: SpanStatusCode.ERROR });
     expect('message' in out.status).toBe(false);
 
-    // Attributes filtered and coerced through registry.
+    // Attributes filtered, coerced, and scrubbed through registry (including top-level PII stacktrace).
     expect(out.attributes).toEqual({
       'clubhouse.outcome': 'ok',
       'clubhouse.startup.kind': 'other',
+      'exception.stacktrace': 'at top <home><path> user <email>',
       'process.exit.code': 2,
     });
 
@@ -427,6 +436,79 @@ describe('ErrorTailSpanProcessor', () => {
     proc.onEnd(t1RootOk);
     expect(next.ended).toHaveLength(4);
   });
+
+  it('enforces default caps (64 spans per trace and 256 open traces) when constructed with defaults', () => {
+    // 1. Default maxSpansPerTrace = 64: keeps at most 63 non-root spans + local root; 64th non-root is dropped.
+    const nextSpans = makeSpanProcessorStub();
+    const procSpans = new ErrorTailSpanProcessor(nextSpans);
+    const traceFull = '60000000000000000000000000000001';
+    const parentFull = makeSpanContext(traceFull, '6000000000000000');
+
+    // Feed 63 OK non-root spans, then a 64th non-root span with ERROR (must be dropped by default 64 cap).
+    for (let i = 0; i < 63; i++) {
+      procSpans.onEnd(makeSpan({
+        traceId: traceFull,
+        spanId: `600000000000${String(i + 1).padStart(4, '0')}`,
+        parentSpanContext: parentFull,
+        status: { code: SpanStatusCode.OK },
+      }));
+    }
+    procSpans.onEnd(makeSpan({
+      traceId: traceFull,
+      spanId: '6000000000000064',
+      parentSpanContext: parentFull,
+      status: { code: SpanStatusCode.ERROR },
+    }));
+    procSpans.onEnd(makeSpan({ traceId: traceFull, spanId: '6000000000000000', status: { code: SpanStatusCode.OK } }));
+    // Because the 64th non-root ERROR span was dropped, the OK root sees no ERROR and flushes nothing.
+    expect(nextSpans.ended).toHaveLength(0);
+
+    // When the 63rd non-root span IS an error (and a 64th OK span is dropped), exactly 64 spans (63 non-root + root) flush.
+    const traceErr = '60000000000000000000000000000002';
+    const parentErr = makeSpanContext(traceErr, '6000000000009000');
+    for (let i = 0; i < 62; i++) {
+      procSpans.onEnd(makeSpan({
+        traceId: traceErr,
+        spanId: `600000000001${String(i + 1).padStart(4, '0')}`,
+        parentSpanContext: parentErr,
+        status: { code: SpanStatusCode.OK },
+      }));
+    }
+    procSpans.onEnd(makeSpan({
+      traceId: traceErr,
+      spanId: '6000000000010063',
+      parentSpanContext: parentErr,
+      status: { code: SpanStatusCode.ERROR },
+    }));
+    procSpans.onEnd(makeSpan({
+      traceId: traceErr,
+      spanId: '6000000000010064',
+      parentSpanContext: parentErr,
+      status: { code: SpanStatusCode.OK },
+    }));
+    procSpans.onEnd(makeSpan({ traceId: traceErr, spanId: '6000000000009000', status: { code: SpanStatusCode.OK } }));
+    expect(nextSpans.ended).toHaveLength(64);
+
+    // 2. Default maxOpenTraces = 256: opening a 257th open trace evicts trace #0 while retaining trace #1..#256.
+    const nextOpen = makeSpanProcessorStub();
+    const procOpen = new ErrorTailSpanProcessor(nextOpen);
+    const traceIdFor = (i: number) => `7000000000000000000000000000${String(i).padStart(4, '0')}`;
+    for (let i = 0; i < 257; i++) {
+      const tid = traceIdFor(i);
+      procOpen.onEnd(makeSpan({
+        traceId: tid,
+        spanId: `700000000001${String(i).padStart(4, '0')}`,
+        parentSpanContext: makeSpanContext(tid, `700000000000${String(i).padStart(4, '0')}`),
+        status: { code: SpanStatusCode.ERROR },
+      }));
+    }
+    // Trace #1 survived eviction and flushes (child + root = 2 spans).
+    procOpen.onEnd(makeSpan({ traceId: traceIdFor(1), spanId: '7000000000000001', status: { code: SpanStatusCode.OK } }));
+    expect(nextOpen.ended).toHaveLength(2);
+    // Trace #0 was evicted when trace #256 opened, so its OK root exports nothing.
+    procOpen.onEnd(makeSpan({ traceId: traceIdFor(0), spanId: '7000000000000000', status: { code: SpanStatusCode.OK } }));
+    expect(nextOpen.ended).toHaveLength(2);
+  });
 });
 
 describe('FanOutSpanProcessor & FilterSpanProcessor', () => {
@@ -517,7 +599,15 @@ describe('Log processors', () => {
 
     expect(onDropped).not.toHaveBeenCalled();
     expect(next.emitted).toHaveLength(1);
-    expect(next.emitted[0]).toEqual({ record, ctx });
+    expect(next.emitted[0].record).toBe(record);
+    expect(next.emitted[0].ctx).toBe(ctx);
+    // Snapshot taken synchronously inside next.onEmit proves sanitization happened BEFORE forwarding.
+    expect(next.emitted[0].bodyAtEmit).toBe(KNOWN_EVENT);
+    expect(next.emitted[0].attributesAtEmit).toEqual({
+      'clubhouse.outcome': 'ok',
+      'exception.stacktrace': 'at fn <home><path> line 1',
+    });
+    expect('secret.field' in next.emitted[0].attributesAtEmit).toBe(false);
     expect(record.attributes).toBe(bagRef);
     expect(record.attributes).toEqual({
       'clubhouse.outcome': 'ok',
@@ -543,8 +633,8 @@ describe('Log processors', () => {
     await expect(fan.forceFlush()).resolves.toBeUndefined();
     await expect(fan.shutdown()).resolves.toBeUndefined();
 
-    expect(a.emitted).toEqual([{ record, ctx }]);
-    expect(b.emitted).toEqual([{ record, ctx }]);
+    expect(a.emitted).toMatchObject([{ record, ctx }]);
+    expect(b.emitted).toMatchObject([{ record, ctx }]);
     expect(b.forceFlush).toHaveBeenCalledTimes(1);
     expect(b.shutdown).toHaveBeenCalledTimes(1);
   });
@@ -567,7 +657,7 @@ describe('Log processors', () => {
 
     expect(filter.log).toHaveBeenNthCalledWith(1, { name: KNOWN_EVENT, attributes: keep.attributes });
     expect(filter.log).toHaveBeenNthCalledWith(2, { name: '', attributes: drop.attributes });
-    expect(next.emitted).toEqual([{ record: keep, ctx }]);
+    expect(next.emitted).toMatchObject([{ record: keep, ctx }]);
   });
 
   it('SessionCapLogProcessor enforces the log session cap', () => {
@@ -581,7 +671,7 @@ describe('Log processors', () => {
     proc.onEmit(r1, ctx);
     proc.onEmit(r2, ctx);
 
-    expect(next.emitted).toEqual([{ record: r1, ctx }]);
+    expect(next.emitted).toMatchObject([{ record: r1, ctx }]);
     expect(caps.dropped('logs')).toBe(1);
   });
 });

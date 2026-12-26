@@ -242,11 +242,13 @@ describe('getDiffNumstat', () => {
     const bracketStats = await getDiffNumstat(repo, undefined, 'dir[1]');
     expect(bracketStats.map((e) => e.path).sort()).toEqual(['dir[1]/tracked.ts', 'dir[1]/untracked.ts']);
 
-    // An untracked file whose realpath escapes outside scopeReal (even inside rootReal) is not read.
+    // An untracked file whose realpath escapes to a sibling directory sharing the scopeReal prefix (`src-other`)
+    // must still be rejected (verifying `+ path.sep` boundary enforcement).
     const escapedFile = path.resolve(repo, 'src', 'new.ts');
     const origRealpath = fs.promises.realpath.bind(fs.promises);
+    const resolvedRepo = path.resolve(repo);
     vi.spyOn(fs.promises, 'realpath').mockImplementation(async (p, opts) => {
-      if (path.resolve(String(p)) === escapedFile) return path.resolve(repo, 'docs', 'guide.md');
+      if (path.resolve(String(p)) === escapedFile) return path.resolve(repo, 'src-other', 'guide.md');
       return origRealpath(p, opts as never);
     });
     const scopedEscape = await getDiffNumstat(repo, undefined, 'src');
@@ -255,11 +257,11 @@ describe('getDiffNumstat', () => {
     });
     vi.restoreAllMocks();
 
-    // An untracked file whose realpath escapes outside rootReal altogether is not read.
+    // An untracked file whose realpath escapes to a sibling directory sharing the rootReal prefix (`<repo>-other`)
+    // must be rejected (verifying `+ path.sep` boundary enforcement at repo root).
     const outsideDir = mkTempDir('gbc-real-out-');
-    const outsideTarget = writeFile('ext.txt', 'a\nb\n', outsideDir);
     vi.spyOn(fs.promises, 'realpath').mockImplementation(async (p, opts) => {
-      if (path.resolve(String(p)) === escapedFile) return outsideTarget;
+      if (path.resolve(String(p)) === escapedFile) return `${resolvedRepo}-other${path.sep}ext.txt`;
       return origRealpath(p, opts as never);
     });
     const rootEscape = await getDiffNumstat(repo);
@@ -271,7 +273,6 @@ describe('getDiffNumstat', () => {
     // When root itself canonicalizes to a different realpath (e.g. Windows 8.3 short path or symlinked mount),
     // untracked files under that canonical root are still recognized as in-repo and counted.
     const canonicalRoot = path.resolve(outsideDir, 'canonical-root');
-    const resolvedRepo = path.resolve(repo);
     vi.spyOn(fs.promises, 'realpath').mockImplementation(async (p, opts) => {
       if (path.resolve(String(p)) === resolvedRepo) return canonicalRoot;
       if (path.resolve(String(p)) === escapedFile) return path.join(canonicalRoot, 'src', 'new.ts');
@@ -528,11 +529,17 @@ describe('getBranchChanges', () => {
     expect(res.branch).not.toBe('HEAD');
   });
 
-  it('deduplicates concurrent in-flight calls by full key unless coalesceReads is true, and only removes its own entry on settlement', async () => {
+  it('deduplicates concurrent in-flight calls by full key (including dirPath) unless coalesceReads is true, and only removes its own entry on settlement', async () => {
+    const secondRepo = initRepo('main');
+    writeFile('README.md', '# second\n', secondRepo);
+    gitIn(secondRepo, 'add', '-A');
+    gitIn(secondRepo, 'commit', '-q', '-m', 'second init');
+
     const pDefault1 = getBranchChanges(repo);
     const pDefault2 = getBranchChanges(repo);
     const pEmptyBase = getBranchChanges(repo, '');
     const pMainBase = getBranchChanges(repo, 'main', false);
+    const pOtherRepo = getBranchChanges(secondRepo, 'main', false);
     const pEmptyPrefix = getBranchChanges(repo, undefined, false, '');
     const pSrcPrefix = getBranchChanges(repo, undefined, false, 'src');
     const pCounts = getBranchChanges(repo, 'main', true);
@@ -542,15 +549,17 @@ describe('getBranchChanges', () => {
     expect(pDefault1).toBe(pEmptyBase);
     expect(pDefault1).toBe(pEmptyPrefix);
     expect(pDefault1).not.toBe(pMainBase);
+    expect(pMainBase).not.toBe(pOtherRepo);
     expect(pDefault1).not.toBe(pSrcPrefix);
     expect(pMainBase).not.toBe(pCounts);
     expect(pMainBase).not.toBe(pCoalesced);
 
-    // Replacing an in-flight map entry must prevent the older promise's finally from deleting the newer entry.
-    const sentinel = Promise.resolve({ available: true, files: [] });
+    // Verify exact in-flight key registration before replacing it, and ensure older finally does not delete the replacement.
     const mainKey = [repo, 'main', '0', ''].join('\0');
+    expect(branchInFlight.get(mainKey)).toBe(pMainBase);
+    const sentinel = Promise.resolve({ available: true, files: [] });
     branchInFlight.set(mainKey, sentinel);
-    await Promise.all([pDefault1, pMainBase, pSrcPrefix, pCounts, pCoalesced]);
+    await Promise.all([pDefault1, pMainBase, pOtherRepo, pSrcPrefix, pCounts, pCoalesced]);
     expect(branchInFlight.get(mainKey)).toBe(sentinel);
     branchInFlight.delete(mainKey);
     expect(branchInFlight.size).toBe(0);
@@ -628,6 +637,14 @@ describe('getBranchLog', () => {
 
     const log = await getBranchLog(repo, 'main', 10, magicDir);
     expect(log.map((c) => c.subject)).toEqual(['edit magic file']);
+
+    // Literal ls-files for untracked patches with pathspec-magic prefixes (both literalPathspecs:true and readUntracked default).
+    expect(await getBranchFilePatch(repo, `${magicDir}/new.ts`, 'main', undefined, { literalPathspecs: true })).toEqual({
+      newText: 'added\n',
+    });
+    expect(await getBranchFilePatch(repo, `${magicDir}/new.ts`, 'main', async () => ({ newText: 'from-magic-cb' }))).toEqual({
+      newText: 'from-magic-cb',
+    });
   });
 });
 
@@ -725,13 +742,12 @@ describe('getBranchFilePatch', () => {
     expect(await getBranchFilePatch(repo, 'new.txt')).toEqual({});
     vi.restoreAllMocks();
 
-    // Untracked file whose realpath resolves outside the repo returns {}.
-    const outsideDir = mkTempDir('gbc-patch-esc-');
-    const outsideFile = writeFile('ext.txt', 'secret\n', outsideDir);
+    // Untracked file whose realpath resolves to a sibling sharing the realRoot prefix (`<repo>-other`) returns {} (verifies `+ path.sep`).
     const origRealpath = fs.promises.realpath.bind(fs.promises);
+    const resolvedRepo = path.resolve(repo);
     const targetFull = path.resolve(repo, 'new.txt');
     vi.spyOn(fs.promises, 'realpath').mockImplementation(async (p, opts) => {
-      if (path.resolve(String(p)) === targetFull) return outsideFile;
+      if (path.resolve(String(p)) === targetFull) return `${resolvedRepo}-other${path.sep}ext.txt`;
       return origRealpath(p, opts as never);
     });
     expect(await getBranchFilePatch(repo, 'new.txt')).toEqual({});

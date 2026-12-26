@@ -44,7 +44,7 @@ const mocks = vi.hoisted(() => {
     activeDispatcher: vi.fn<(id: string) => unknown>(),
     dispatcherShellProject: vi.fn<(id: unknown) => { id: string; path: string } | undefined>(),
     isDispatcherProjectId: vi.fn<(id: string) => boolean>(),
-    dispatcherHelperIdentity: vi.fn<() => Promise<{ ids: Set<string>; sessionIds: Set<string> }>>(),
+    dispatcherHelperIdentity: vi.fn<(liveSession?: (agentId: string) => string | undefined) => Promise<{ ids: Set<string>; sessionIds: Set<string> }>>(),
     isKnownHelperId: vi.fn<(id: string) => boolean>(),
     pty: {
       isRunning: vi.fn<(id: string) => boolean>(),
@@ -197,10 +197,19 @@ function makeRouteCtx(principal?: AnnexPrincipal): { ctx: AnnexRouteContext; res
   return { ctx, res };
 }
 
+const frameCursors = new WeakMap<WebSocket, number>();
+
 function sentFrames(ws: WebSocket): Array<{ type: string; payload: Record<string, unknown> }> {
   return mocks.safeSend.mock.calls
     .filter(([target]) => target === ws)
     .map(([, data]) => JSON.parse(data) as { type: string; payload: Record<string, unknown> });
+}
+
+function drainFrames(ws: WebSocket): Array<{ type: string; payload: Record<string, unknown> }> {
+  const all = sentFrames(ws);
+  const start = frameCursors.get(ws) ?? 0;
+  frameCursors.set(ws, all.length);
+  return all.slice(start);
 }
 
 const VALID_WT_ID = 'wt_0123456789abcdef01234567';
@@ -390,26 +399,37 @@ describe('handleSpawnShellWs', () => {
     });
   });
 
-  it('refuses sessionId colliding with quick agents, active dispatcher, known agent, or async agent inventory before project lookup', async () => {
+  it('refuses sessionId colliding with quick agents, active dispatcher, known agent (without calling async inventory), or async agent inventory before project lookup', async () => {
     const ws = makeWs();
 
     mocks.trackedQuickAgents.add('q-1');
     await handleSpawnShellWs(ws, { sessionId: 'q-1', projectId: 'proj-1' });
     mocks.trackedQuickAgents.clear();
+    expect(drainFrames(ws)).toEqual([
+      { type: 'error', payload: { message: 'session_in_use', op: 'pty:spawn-shell', sessionId: 'q-1' } },
+    ]);
 
     mocks.activeDispatcher.mockReturnValueOnce({ id: 'd-1' });
     await handleSpawnShellWs(ws, { sessionId: 'd-1', projectId: 'proj-1' });
+    expect(drainFrames(ws)).toEqual([
+      { type: 'error', payload: { message: 'session_in_use', op: 'pty:spawn-shell', sessionId: 'd-1' } },
+    ]);
 
     mocks.shellIdNamesKnownAgent.mockReturnValueOnce(true);
     await handleSpawnShellWs(ws, { sessionId: 'k-1', projectId: 'proj-1' });
+    expect(drainFrames(ws)).toEqual([
+      { type: 'error', payload: { message: 'session_in_use', op: 'pty:spawn-shell', sessionId: 'k-1' } },
+    ]);
+
+    // Synchronous collisions must short-circuit before calling async shellIdMayNameAgent.
+    expect(mocks.shellIdMayNameAgent).not.toHaveBeenCalled();
 
     mocks.shellIdMayNameAgent.mockResolvedValueOnce(true);
     await handleSpawnShellWs(ws, { sessionId: 'm-1', projectId: 'proj-1' });
-
-    expect(mocks.findProjectById).not.toHaveBeenCalled();
-    expect(sentFrames(ws).map((f) => f.payload.message)).toEqual([
-      'session_in_use', 'session_in_use', 'session_in_use', 'session_in_use',
+    expect(drainFrames(ws)).toEqual([
+      { type: 'error', payload: { message: 'session_in_use', op: 'pty:spawn-shell', sessionId: 'm-1' } },
     ]);
+    expect(mocks.findProjectById).not.toHaveBeenCalled();
   });
 
   it('ignores empty/non-string agentId, skips pairing capture without peer fingerprint, and skips findProjectById for non-string projectId', async () => {
@@ -514,8 +534,25 @@ describe('handleSpawnShellWs', () => {
     expect(sentFrames(ws1).at(-1)?.type).toBe('pty:spawn-shell:ack');
   });
 
-  it('fences authorization revocation across every await (project, worktree error/success/recheck, cwd, inventory) and inside beforeSpawn', async () => {
+  it('captures pairing synchronously before the first await and fences authorization revocation across every await and inside beforeSpawn', async () => {
     const ws = makeWs();
+
+    // 0. Pairing MUST be captured synchronously at entry before the first await (shellIdMayNameAgent):
+    // removing wsPeerFingerprints during shellIdMayNameAgent while retiring the captured pairing must still refuse!
+    mocks.humanPairingsCapture.mockClear();
+    mocks.shellIdMayNameAgent.mockImplementationOnce(async () => {
+      expect(mocks.humanPairingsCapture).toHaveBeenCalledTimes(1);
+      mocks.wsPeerFingerprints.delete(ws);
+      mocks.state.pairingCurrent = false;
+      return false;
+    });
+    await handleSpawnShellWs(ws, { sessionId: 'rev-pre-capture', projectId: 'proj-1' });
+    expect(drainFrames(ws)).toEqual([
+      { type: 'error', payload: { message: 'authorization_revoked', op: 'pty:spawn-shell', sessionId: 'rev-pre-capture' } },
+    ]);
+    expect(mocks.listDurable).not.toHaveBeenCalled();
+    mocks.wsPeerFingerprints.set(ws, 'fp-1');
+    mocks.state.pairingCurrent = true;
 
     // 1. Revoked via pairing replacement during findProjectById -> stops before resolveShellCwd.
     mocks.findProjectById.mockImplementationOnce(async () => {
@@ -523,7 +560,9 @@ describe('handleSpawnShellWs', () => {
       return { id: 'proj-1', path: '/Users/dev/project' };
     });
     await handleSpawnShellWs(ws, { sessionId: 'rev-1', projectId: 'proj-1', agentId: 'a1' });
-    expect(sentFrames(ws).at(-1)?.payload.message).toBe('authorization_revoked');
+    expect(drainFrames(ws)).toEqual([
+      { type: 'error', payload: { message: 'authorization_revoked', op: 'pty:spawn-shell', sessionId: 'rev-1' } },
+    ]);
     expect(mocks.listDurable).not.toHaveBeenCalled();
     mocks.state.pairingCurrent = true;
 
@@ -533,7 +572,9 @@ describe('handleSpawnShellWs', () => {
       throw new GitTargetError(400, 'worktree_outside_repo');
     });
     await handleSpawnShellWs(ws, { sessionId: 'rev-wt-err', projectId: 'proj-1', worktreeId: VALID_WT_ID });
-    expect(sentFrames(ws).at(-1)?.payload.message).toBe('authorization_revoked');
+    expect(drainFrames(ws)).toEqual([
+      { type: 'error', payload: { message: 'authorization_revoked', op: 'pty:spawn-shell', sessionId: 'rev-wt-err' } },
+    ]);
     mocks.state.controlAllowed = true;
 
     // 3. Revoked during successful resolveConfinedWorktreeById -> stops before second findProjectById.
@@ -543,11 +584,13 @@ describe('handleSpawnShellWs', () => {
       return '/Users/dev/project-wt';
     });
     await handleSpawnShellWs(ws, { sessionId: 'rev-wt-ok', projectId: 'proj-1', worktreeId: VALID_WT_ID });
-    expect(sentFrames(ws).at(-1)?.payload.message).toBe('authorization_revoked');
+    expect(drainFrames(ws)).toEqual([
+      { type: 'error', payload: { message: 'authorization_revoked', op: 'pty:spawn-shell', sessionId: 'rev-wt-ok' } },
+    ]);
     expect(mocks.findProjectById).toHaveBeenCalledTimes(1);
     mocks.state.controlAllowed = true;
 
-    // 4. Revoked during second findProjectById (worktree recheck) -> authorization_revoked overrides git_target_changed.
+    // 4. Revoked during second findProjectById (worktree recheck) -> emits NEW authorization_revoked frame (not silent return or git_target_changed).
     mocks.findProjectById
       .mockResolvedValueOnce({ id: 'proj-1', path: '/Users/dev/project' })
       .mockImplementationOnce(async () => {
@@ -555,7 +598,9 @@ describe('handleSpawnShellWs', () => {
         return undefined;
       });
     await handleSpawnShellWs(ws, { sessionId: 'rev-wt-recheck', projectId: 'proj-1', worktreeId: VALID_WT_ID });
-    expect(sentFrames(ws).at(-1)?.payload.message).toBe('authorization_revoked');
+    expect(drainFrames(ws)).toEqual([
+      { type: 'error', payload: { message: 'authorization_revoked', op: 'pty:spawn-shell', sessionId: 'rev-wt-recheck' } },
+    ]);
     mocks.state.controlAllowed = true;
 
     // 5. Revoked during resolveShellCwd when agent is missing -> authorization_revoked takes precedence over agent_not_found.
@@ -564,7 +609,9 @@ describe('handleSpawnShellWs', () => {
       return [];
     });
     await handleSpawnShellWs(ws, { sessionId: 'rev-2', projectId: 'proj-1', agentId: 'missing' });
-    expect(sentFrames(ws).at(-1)?.payload.message).toBe('authorization_revoked');
+    expect(drainFrames(ws)).toEqual([
+      { type: 'error', payload: { message: 'authorization_revoked', op: 'pty:spawn-shell', sessionId: 'rev-2' } },
+    ]);
     mocks.state.controlAllowed = true;
 
     // 6. Revoked during post-await shellIdMayNameAgent -> stops before spawnShell.
@@ -576,7 +623,9 @@ describe('handleSpawnShellWs', () => {
         return false;
       });
     await handleSpawnShellWs(ws, { sessionId: 'rev-post-inv', projectId: 'proj-1' });
-    expect(sentFrames(ws).at(-1)?.payload.message).toBe('authorization_revoked');
+    expect(drainFrames(ws)).toEqual([
+      { type: 'error', payload: { message: 'authorization_revoked', op: 'pty:spawn-shell', sessionId: 'rev-post-inv' } },
+    ]);
     expect(mocks.pty.spawnShell).not.toHaveBeenCalled();
     mocks.state.controlAllowed = true;
 
@@ -586,7 +635,9 @@ describe('handleSpawnShellWs', () => {
       opts?.beforeSpawn?.();
     });
     await handleSpawnShellWs(ws, { sessionId: 'rev-3', projectId: 'proj-1' });
-    expect(sentFrames(ws).at(-1)?.payload.message).toBe('authorization_revoked');
+    expect(drainFrames(ws)).toEqual([
+      { type: 'error', payload: { message: 'authorization_revoked', op: 'pty:spawn-shell', sessionId: 'rev-3' } },
+    ]);
     expect(shells.has('rev-3')).toBe(false);
     mocks.state.controlAllowed = true;
   });
@@ -650,7 +701,9 @@ describe('handleSpawnShellWs', () => {
       opts?.beforeSpawn?.();
     });
     await handleSpawnShellWs(ws, { sessionId: 'race-closed', projectId: 'proj-1' });
-    expect(sentFrames(ws).at(-1)?.payload.message).toBe('session_not_owned');
+    expect(drainFrames(ws)).toEqual([
+      { type: 'error', payload: { message: 'session_not_owned', op: 'pty:spawn-shell', sessionId: 'race-closed' } },
+    ]);
     expect(shells.has('race-closed')).toBe(false);
     setReadyState(ws, WebSocket.OPEN);
 
@@ -660,8 +713,22 @@ describe('handleSpawnShellWs', () => {
       opts?.beforeSpawn?.();
     });
     await handleSpawnShellWs(ws, { sessionId: 'race-superseded', projectId: 'proj-1' });
-    expect(sentFrames(ws).at(-1)?.payload.message).toBe('session_not_owned');
+    expect(drainFrames(ws)).toEqual([
+      { type: 'error', payload: { message: 'session_not_owned', op: 'pty:spawn-shell', sessionId: 'race-superseded' } },
+    ]);
     expect(shells.owners.get('race-superseded')).toBe(ws2);
+
+    // 2b. Claim superseded by the SAME socket under a newer claim -> rejects stale spawn and preserves the newer claim!
+    let newerClaim!: object;
+    mocks.pty.spawnShell.mockImplementationOnce(async (id, _cwd, opts) => {
+      newerClaim = shells.claim(id, ws);
+      opts?.beforeSpawn?.();
+    });
+    await handleSpawnShellWs(ws, { sessionId: 'race-same-ws-reclaim', projectId: 'proj-1' });
+    expect(drainFrames(ws)).toEqual([
+      { type: 'error', payload: { message: 'session_not_owned', op: 'pty:spawn-shell', sessionId: 'race-same-ws-reclaim' } },
+    ]);
+    expect(shells.isHeldUnder('race-same-ws-reclaim', ws, newerClaim)).toBe(true);
 
     // 3. Project registry generation changed between check and beforeSpawn.
     mocks.pty.spawnShell.mockImplementationOnce(async (_id, _cwd, opts) => {
@@ -669,7 +736,9 @@ describe('handleSpawnShellWs', () => {
       opts?.beforeSpawn?.();
     });
     await handleSpawnShellWs(ws, { sessionId: 'race-gen', projectId: 'proj-1' });
-    expect(sentFrames(ws).at(-1)?.payload.message).toBe('session_in_use');
+    expect(drainFrames(ws)).toEqual([
+      { type: 'error', payload: { message: 'session_in_use', op: 'pty:spawn-shell', sessionId: 'race-gen' } },
+    ]);
     expect(shells.has('race-gen')).toBe(false);
 
     // 4. Project registry mutation pending inside beforeSpawn.
@@ -678,7 +747,9 @@ describe('handleSpawnShellWs', () => {
       opts?.beforeSpawn?.();
     });
     await handleSpawnShellWs(ws, { sessionId: 'race-pending', projectId: 'proj-1' });
-    expect(sentFrames(ws).at(-1)?.payload.message).toBe('session_in_use');
+    expect(drainFrames(ws)).toEqual([
+      { type: 'error', payload: { message: 'session_in_use', op: 'pty:spawn-shell', sessionId: 'race-pending' } },
+    ]);
     mocks.state.registryMutation.pending = false;
 
     // 5. Agent id appeared in memory inside beforeSpawn.
@@ -687,7 +758,9 @@ describe('handleSpawnShellWs', () => {
       opts?.beforeSpawn?.();
     });
     await handleSpawnShellWs(ws, { sessionId: 'race-agent-mem', projectId: 'proj-1' });
-    expect(sentFrames(ws).at(-1)?.payload.message).toBe('session_in_use');
+    expect(drainFrames(ws)).toEqual([
+      { type: 'error', payload: { message: 'session_in_use', op: 'pty:spawn-shell', sessionId: 'race-agent-mem' } },
+    ]);
     mocks.trackedQuickAgents.clear();
 
     // 6. Local PTY started while spawn awaited -> beforeSpawn releases claim itself even while PTY stays running.
@@ -696,7 +769,9 @@ describe('handleSpawnShellWs', () => {
       opts?.beforeSpawn?.();
     });
     await handleSpawnShellWs(ws, { sessionId: 'race-pty', projectId: 'proj-1' });
-    expect(sentFrames(ws).at(-1)?.payload.message).toBe('session_in_use');
+    expect(drainFrames(ws)).toEqual([
+      { type: 'error', payload: { message: 'session_in_use', op: 'pty:spawn-shell', sessionId: 'race-pty' } },
+    ]);
     expect(shells.has('race-pty')).toBe(false);
     expect(mocks.pty.killShell).not.toHaveBeenCalled();
 
@@ -704,14 +779,18 @@ describe('handleSpawnShellWs', () => {
     shells.claim('keep-running', ws);
     mocks.pty.spawnShell.mockRejectedValueOnce(new Error('restart_failed'));
     await handleSpawnShellWs(ws, { sessionId: 'keep-running', projectId: 'proj-1' });
-    expect(sentFrames(ws).at(-1)?.payload.message).toBe('restart_failed');
+    expect(drainFrames(ws)).toEqual([
+      { type: 'error', payload: { message: 'restart_failed', op: 'pty:spawn-shell', sessionId: 'keep-running' } },
+    ]);
     expect(shells.owners.get('keep-running')).toBe(ws);
     mocks.pty.isRunning.mockReturnValue(false);
 
     // 8. Non-Error rejection -> spawn_failed.
     mocks.pty.spawnShell.mockRejectedValueOnce('raw-failure');
     await handleSpawnShellWs(ws, { sessionId: 'non-err', projectId: 'proj-1' });
-    expect(sentFrames(ws).at(-1)?.payload.message).toBe('spawn_failed');
+    expect(drainFrames(ws)).toEqual([
+      { type: 'error', payload: { message: 'spawn_failed', op: 'pty:spawn-shell', sessionId: 'non-err' } },
+    ]);
   });
 
   it('cleans up or undetaches an orphaned shell on disconnect during spawn, without touching another socket that took over', async () => {
@@ -847,16 +926,23 @@ describe('Dispatcher helper refusal & REST terminal routes', () => {
   const principal1: AnnexPrincipal = { fingerprint: 'fp-1', pin: 'pin-1', role: 'controller' } as AnnexPrincipal;
   const principal2: AnnexPrincipal = { fingerprint: 'fp-2', pin: 'pin-2', role: 'controller' } as AnnexPrincipal;
 
-  it('refusedAsDispatcherHelper blocks helper agentIds and sessionIds, fails closed on unreadable store unless known non-helper terminal', async () => {
+  it('refusedAsDispatcherHelper passes liveChatSessionId to resolve helper sessionIds, blocks helper agentIds/sessionIds, and fails closed on unreadable store unless known non-helper terminal', async () => {
     mocks.dispatcherHelperIdentity.mockResolvedValueOnce({ ids: new Set(['helper-1']), sessionIds: new Set(['sess-1']) });
     const r1 = makeRouteCtx(principal1);
     expect(await refusedAsDispatcherHelper(r1.ctx.res, 'helper-1', null, r1.ctx)).toBe(true);
     expect(r1.res.status).toBe(404);
+    expect(mocks.dispatcherHelperIdentity).toHaveBeenLastCalledWith(mocks.liveChatSessionId);
 
-    mocks.dispatcherHelperIdentity.mockResolvedValueOnce({ ids: new Set(), sessionIds: new Set(['sess-1']) });
+    // Derive sessionIds through the liveChatSessionId callback passed into dispatcherHelperIdentity.
+    mocks.liveChatSessionId.mockImplementation((id) => (id === 'helper-live' ? 'live-sess-42' : undefined));
+    mocks.dispatcherHelperIdentity.mockImplementationOnce(async (getLiveSession) => {
+      const resolved = getLiveSession?.('helper-live');
+      return { ids: new Set(), sessionIds: new Set(resolved ? [resolved] : []) };
+    });
     const r2 = makeRouteCtx(principal1);
-    expect(await refusedAsDispatcherHelper(r2.ctx.res, 'other', { sessionId: 'sess-1' }, r2.ctx)).toBe(true);
+    expect(await refusedAsDispatcherHelper(r2.ctx.res, 'other', { sessionId: 'live-sess-42' }, r2.ctx)).toBe(true);
     expect(r2.res.status).toBe(404);
+    expect(mocks.liveChatSessionId).toHaveBeenCalledWith('helper-live');
 
     // If access already ended, do not send 404.
     mocks.dispatcherHelperIdentity.mockResolvedValueOnce({ ids: new Set(['helper-1']), sessionIds: new Set() });
@@ -1093,7 +1179,21 @@ describe('PTY input pacer fencing and teardown', () => {
     expect(closedWs.close).not.toHaveBeenCalled();
     closePtyInputPacer(closedWs);
 
-    // Losing authorization closes pacer and closes socket with PEER_REVOKED_CLOSE_CODE.
+    // Open socket whose pairing ended (stillPaired === false) while controlAllowed is still true
+    // MUST still drop input, close the pacer, and close the socket with PEER_REVOKED_CLOSE_CODE.
+    const unpairedWs = makeWs();
+    const unpairedPacer = ptyInputPacerFor(unpairedWs);
+    mocks.pty.write.mockClear();
+    mocks.state.stillPaired = false;
+    mocks.state.controlAllowed = true;
+    unpairedPacer.submit({ agentId: 'a1', data: 'unpaired-input', binary: false, identity: 'proc-1' });
+    expect(mocks.pty.write).not.toHaveBeenCalled();
+    expect(unpairedPacer.closed).toBe(true);
+    expect(unpairedWs.close).toHaveBeenCalledWith(PEER_REVOKED_CLOSE_CODE, 'peer_not_paired');
+    mocks.state.stillPaired = true;
+    closePtyInputPacer(unpairedWs);
+
+    // Losing control authorization closes pacer and closes socket with PEER_REVOKED_CLOSE_CODE.
     mocks.state.controlAllowed = false;
     pacer.submit({ agentId: 'a1', data: 'after-revoke', binary: false, identity: 'proc-1' });
     expect(pacer.closed).toBe(true);
