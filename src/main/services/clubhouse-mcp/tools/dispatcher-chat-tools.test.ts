@@ -253,7 +253,28 @@ describe('tell_user presentation, validation, done-step tracking, and triage res
     });
     expect(env.deliverToChat).not.toHaveBeenCalled();
 
-    // Artifact path trigger and unknown argument refusal
+    // Valid artifact presentation with permitted optional fields forwards artifactPath cleanly without news/step side effects
+    const artifactOk = await call('tell_user', 'disp_1', {
+      message: '  Open report artifact  ',
+      present_artifact_path: '/tmp/artifacts/report',
+      present_title: 'Report',
+      kind: 'routine',
+      from: 'worker_1',
+      request_id: 'req_7',
+      done: ['step 1'],
+    });
+    expect(artifactOk.isError).toBeUndefined();
+    expect(artifactOk.content[0].text).toBe('Presentation request sent to the Dispatcher chat for its decision.');
+    expect(env.presentToDispatcherChat).toHaveBeenNthCalledWith(2, 'disp_1', {
+      url: undefined,
+      artifactPath: '/tmp/artifacts/report',
+      title: 'Report',
+      reason: 'Open report artifact',
+    });
+    expect(env.deliverToChat).not.toHaveBeenCalled();
+    expect(env.noteRequestDone).not.toHaveBeenCalled();
+
+    // Artifact path trigger with unknown argument is refused before forwarding
     const unknown = await call('tell_user', 'disp_1', {
       message: 'Open artifact',
       present_artifact_path: '/tmp/out',
@@ -261,7 +282,7 @@ describe('tell_user presentation, validation, done-step tracking, and triage res
     });
     expect(unknown.isError).toBe(true);
     expect(unknown.content[0].text).toBe('Unknown presentation argument.');
-    expect(env.presentToDispatcherChat).toHaveBeenCalledTimes(1);
+    expect(env.presentToDispatcherChat).toHaveBeenCalledTimes(2);
 
     // Channel failure and thrown error (redacted from appLog)
     env.presentToDispatcherChat.mockResolvedValueOnce({ outcome: 'refused', error: 'Panel closed.' });

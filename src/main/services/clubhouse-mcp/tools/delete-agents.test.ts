@@ -295,7 +295,7 @@ describe('delete_agents registration and top-level bounds', () => {
   it('ignores a consumed approval whose snapshot kind or context does not match', async () => {
     const args = { items: [makeItem()] };
     const key = callKey(CALLER, 'delete_agents', args);
-    const badScope: CallApprovalScope = {
+    const badKindScope: CallApprovalScope = {
       context: 'ctx_expected',
       asks: [{ action: 'agent.dispose', where: 'batch' }],
       snapshot: { kind: 'wrong_kind', version: 0, until: BASE_NOW + 1000, context: 'ctx_expected', items: [] },
@@ -303,13 +303,31 @@ describe('delete_agents registration and top-level bounds', () => {
     const rec = recordGrantRequest(key, {
       kind: 'call', agentId: CALLER, agentName: 'Dispatcher', projectPath: '/dispatcher',
       toolName: 'delete_agents', actions: ['agent.dispose'], where: 'batch',
-    }, BASE_NOW, badScope);
+    }, BASE_NOW, badKindScope);
     expect(rec.ok).toBe(true);
     if (rec.ok) approvePending(rec.request.requestId, BASE_NOW);
 
     // Falls through to prepare and creates a new approval request instead of executing.
     const { body } = await callDeleteAgents(args);
     expect(body.status).toBe('needs_approval');
+    expect(env.deleteAgent).not.toHaveBeenCalled();
+
+    // Correct kind ('delete_agents') but mismatched snapshot.context vs approval.scope.context must also fall through
+    _resetGrantRequestsForTesting();
+    const mismatchedContextScope: CallApprovalScope = {
+      context: 'ctx_approved',
+      asks: [{ action: 'agent.dispose', where: 'batch' }],
+      snapshot: { kind: 'delete_agents', version: 0, until: BASE_NOW + 1000, context: 'ctx_stale', items: [] },
+    };
+    const rec2 = recordGrantRequest(key, {
+      kind: 'call', agentId: CALLER, agentName: 'Dispatcher', projectPath: '/dispatcher',
+      toolName: 'delete_agents', actions: ['agent.dispose'], where: 'batch',
+    }, BASE_NOW, mismatchedContextScope);
+    expect(rec2.ok).toBe(true);
+    if (rec2.ok) approvePending(rec2.request.requestId, BASE_NOW);
+
+    const res2 = await callDeleteAgents(args);
+    expect(res2.body.status).toBe('needs_approval');
     expect(env.deleteAgent).not.toHaveBeenCalled();
   });
 });
@@ -885,22 +903,28 @@ describe('delete_agents approved execution, live guards, and receipt aggregation
     expect(items[2].effectsStarted).toBeUndefined();
     expect(items[3]).toMatchObject({ index: 3, status: 'refused', project: '/repo', agent: 'missing_at_prepare' });
 
-    // Mixed failed + refused (no done) -> overall status must be 'failed', and guard throw AFTER effectsStarted must be 'failed' (not 'refused')
+    // Mixed failed + refused (no done), stoppedQuickAgents-only effect fallback, and guard throw AFTER effectsStarted
     _resetGrantRequestsForTesting();
-    const args2 = { items: [makeItem({ agent: 'a1' }), makeItem({ agent: 'a2' }), makeItem({ agent: 'missing_item' })] };
+    const args2 = { items: [makeItem({ agent: 'a1' }), makeItem({ agent: 'a2' }), makeItem({ agent: 'a3' }), makeItem({ agent: 'missing_item' })] };
     const review2 = await callDeleteAgents(args2);
     approvePending(review2.body.requestId as string);
     env.deleteAgent.mockImplementation(async (_proj, id) => {
       if (id === 'a1') return { ok: false, message: 'partial helper fail', helpers: { helperIds: ['h1'] } };
-      noteDeleteReviewEffect();
-      await assertDeleteReview('/repo', 'unapproved_after_effect');
-      return { ok: true };
+      if (id === 'a2') {
+        noteDeleteReviewEffect();
+        await assertDeleteReview('/repo', 'unapproved_after_effect');
+        return { ok: true };
+      }
+      // Neither noteDeleteReviewEffect() nor helpers.helperIds — only stoppedQuickAgents indicates effects started
+      env.isDeleteRefusal.mockReturnValueOnce(true);
+      return { ok: false, message: 'failed after stopping quick agent', stoppedQuickAgents: ['quick_1'] };
     });
     const exec2 = await callDeleteAgents(args2);
     expect(exec2.body.status).toBe('failed');
     const items2 = exec2.body.items as Array<Record<string, unknown>>;
     expect(items2[0]).toMatchObject({ status: 'failed', effectsStarted: true });
     expect(items2[1]).toMatchObject({ status: 'failed', effectsStarted: true });
-    expect(items2[2]).toMatchObject({ status: 'refused', project: '/repo', agent: 'missing_item' });
+    expect(items2[2]).toMatchObject({ status: 'failed', effectsStarted: true, reason: 'failed after stopping quick agent' });
+    expect(items2[3]).toMatchObject({ status: 'refused', project: '/repo', agent: 'missing_item' });
   });
 });

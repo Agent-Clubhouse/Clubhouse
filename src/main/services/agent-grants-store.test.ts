@@ -89,7 +89,7 @@ afterEach(() => {
 });
 
 describe('agent-grants-store persistence, normalization, and prototype safety', () => {
-  it('returns defaults for missing files and refuses prototype property lookup', () => {
+  it('returns defaults for missing files and refuses prototype property lookup for both agents and history', () => {
     expect(getAgentGrantChanges('missing')).toBeUndefined();
     expect(getAgentGrantChanges('toString')).toBeUndefined();
     expect(getAgentGrantChanges('__proto__')).toBeUndefined();
@@ -97,6 +97,26 @@ describe('agent-grants-store persistence, normalization, and prototype safety', 
     expect(getAgentGrantHistory('missing')).toEqual([]);
     expect(getAgentGrantHistory('constructor')).toEqual([]);
     expect(listAgentsWithGrantChanges()).toEqual([]);
+
+    // Seed explicit agents and history objects and verify inherited prototype properties are rejected by own-key checks
+    writeRawGrantsFile({ agents: {}, history: {} });
+    const inheritedGrantKey = '__clubhouse_test_inherited_grant__';
+    const inheritedHistKey = '__clubhouse_test_inherited_history__';
+    Object.defineProperty(Object.prototype, inheritedGrantKey, {
+      value: { changes: [{ action: 'agent.read', target: { kind: 'self' }, mode: 'allow' }] },
+      configurable: true,
+    });
+    Object.defineProperty(Object.prototype, inheritedHistKey, {
+      value: [makeHistoryEntry({ id: 'inherited_hist' })],
+      configurable: true,
+    });
+    try {
+      expect(getAgentGrantChanges(inheritedGrantKey)).toBeUndefined();
+      expect(getAgentGrantHistory(inheritedHistKey)).toEqual([]);
+    } finally {
+      delete (Object.prototype as Record<string, unknown>)[inheritedGrantKey];
+      delete (Object.prototype as Record<string, unknown>)[inheritedHistKey];
+    }
   });
 
   it('persists normalized grant changes atomically, notifies gates/roster, and preserves revision after clear', async () => {
@@ -158,12 +178,15 @@ describe('agent-grants-store persistence, normalization, and prototype safety', 
     expect(revAfterClear).not.toBe(witnessedRev);
   });
 
-  it('recovers cleanly from corrupt JSON on disk and non-object agents/history fields', () => {
-    writeRawGrantsFile('{ not valid json');
+  it('recovers cleanly from corrupt JSON on disk with exact backup bytes and handles non-object agents/history fields', () => {
+    const corruptRaw = '{ not valid json\n';
+    writeRawGrantsFile(corruptRaw);
     expect(getAgentGrantChanges('any')).toBeUndefined();
     expect(listAgentsWithGrantChanges()).toEqual([]);
-    // Recovery copy is created beside corrupt file
-    expect(fs.existsSync(`${grantsFilePath()}.unreadable`)).toBe(true);
+    // Recovery copy is created beside corrupt file with exact original bytes
+    const backupPath = `${grantsFilePath()}.unreadable`;
+    expect(fs.existsSync(backupPath)).toBe(true);
+    expect(fs.readFileSync(backupPath, 'utf-8')).toBe(corruptRaw);
 
     writeRawGrantsFile({ agents: 'corrupted' as unknown as Record<string, unknown>, history: 'bad' });
     expect(getAgentGrantChanges('any')).toBeUndefined();
@@ -180,9 +203,21 @@ describe('agent-grants-store persistence, normalization, and prototype safety', 
     expect(getAgentGrantHistory('non_iter')).toEqual([]);
   });
 
-  it('aborts cleanly when commit precondition fails without updating revision trail or notifying', async () => {
+  it('aborts cleanly on late staged precondition failure without mutating cache/disk/revision trail or notifying, and allows subsequent human update', async () => {
     const id = nextAgent('precond');
-    const beforeRev = getAgentGrantRevision(id);
+    const initial: AgentGrantChanges = {
+      changes: [{ action: 'agent.read', target: { kind: 'self' }, mode: 'ask', by: 'user' }],
+    };
+    await withSettingsSurface('ui', undefined, () =>
+      updateAgentGrantChanges(id, () => initial),
+    );
+    const initialRev = getAgentGrantRevision(id);
+    const diskBefore = fs.readFileSync(grantsFilePath(), 'utf-8');
+    env.notifyToolGateChange.mockClear();
+    env.markRosterChanged.mockClear();
+
+    // Late abort: initial check() passes, staging file writes and invokes staged(), then rename-time check() throws
+    let stagedRan = false;
     await expect(
       withSettingsSurface('ui', undefined, () =>
         updateAgentGrantChanges(
@@ -190,16 +225,36 @@ describe('agent-grants-store persistence, normalization, and prototype safety', 
           () => ({ changes: [{ action: 'agent.read', target: { kind: 'self' }, mode: 'allow' }] }),
           {
             prepare: async () => undefined,
-            check: () => { throw new Error('precondition rejected'); },
+            staged: () => { stagedRan = true; },
+            check: () => {
+              if (stagedRan) throw new Error('late staged abort');
+            },
           },
         ),
       ),
-    ).rejects.toThrow('precondition rejected');
+    ).rejects.toThrow('late staged abort');
 
-    expect(getAgentGrantChanges(id)).toBeUndefined();
-    expect(getAgentGrantRevision(id)).toBe(beforeRev);
+    expect(stagedRan).toBe(true);
+    expect(getAgentGrantChanges(id)).toEqual(initial);
+    expect(getAgentGrantRevision(id)).toBe(initialRev);
+    expect(fs.readFileSync(grantsFilePath(), 'utf-8')).toBe(diskBefore);
     expect(env.notifyToolGateChange).not.toHaveBeenCalled();
     expect(env.markRosterChanged).not.toHaveBeenCalled();
+
+    // A subsequent human update starts from the original revision and preserves person-only trail provenance
+    let seenRev = '';
+    const updated: AgentGrantChanges = {
+      changes: [{ action: 'agent.read', target: { kind: 'self' }, mode: 'allow', by: 'user' }],
+    };
+    await withSettingsSurface('ui', undefined, () =>
+      updateAgentGrantChanges(id, (_cur, rev) => {
+        seenRev = rev;
+        return updated;
+      }),
+    );
+    expect(seenRev).toBe(initialRev);
+    expect(getAgentGrantChanges(id)).toEqual(updated);
+    expect(grantChangesAllByPerson(id, initialRev)).toBe(true);
   });
 });
 
@@ -419,17 +474,25 @@ describe('readAgentGrantChangesForDisplay strict validation and provenance', () 
     writeRawGrantsFile({ agents: { [id]: { changes: over100 } } });
     expect(readAgentGrantChangesForDisplay(id)).toMatchObject({ state: 'unavailable', reason: 'limit' });
 
-    // Single entry byte boundary: exact 4096 bytes ok, 4097 bytes -> limit
+    // Single entry UTF-8 byte boundary: 4096 bytes ok (ASCII & multi-byte), 4097 UTF-8 bytes with 4096 UTF-16 code units -> limit
     const baseEntry = { action: 'agent.read', target: { kind: 'project', project: { path: '' } }, mode: 'allow' };
     const padBytes = 4096 - Buffer.byteLength(JSON.stringify(baseEntry));
-    const exact4096 = { action: 'agent.read', target: { kind: 'project', project: { path: 'p'.repeat(padBytes) } }, mode: 'allow' };
-    expect(Buffer.byteLength(JSON.stringify(exact4096))).toBe(4096);
-    writeRawGrantsFile({ agents: { [id]: { changes: [exact4096] } } });
+    const exact4096Ascii = { action: 'agent.read', target: { kind: 'project', project: { path: 'p'.repeat(padBytes) } }, mode: 'allow' };
+    expect(Buffer.byteLength(JSON.stringify(exact4096Ascii))).toBe(4096);
+    writeRawGrantsFile({ agents: { [id]: { changes: [exact4096Ascii] } } });
     expect(readAgentGrantChangesForDisplay(id)).toMatchObject({ state: 'ok' });
 
-    const over4096 = { action: 'agent.read', target: { kind: 'project', project: { path: 'p'.repeat(padBytes + 1) } }, mode: 'allow' };
-    expect(Buffer.byteLength(JSON.stringify(over4096))).toBe(4097);
-    writeRawGrantsFile({ agents: { [id]: { changes: [over4096] } } });
+    // Multi-byte 'é' (1 UTF-16 code unit, 2 UTF-8 bytes): 4095 chars = 4096 bytes -> ok; 4096 chars = 4097 bytes -> limit
+    const exact4096Utf8 = { action: 'agent.read', target: { kind: 'project', project: { path: `${'p'.repeat(padBytes - 2)}é` } }, mode: 'allow' };
+    expect(JSON.stringify(exact4096Utf8).length).toBe(4095);
+    expect(Buffer.byteLength(JSON.stringify(exact4096Utf8))).toBe(4096);
+    writeRawGrantsFile({ agents: { [id]: { changes: [exact4096Utf8] } } });
+    expect(readAgentGrantChangesForDisplay(id)).toMatchObject({ state: 'ok' });
+
+    const over4096Utf8 = { action: 'agent.read', target: { kind: 'project', project: { path: `${'p'.repeat(padBytes - 1)}é` } }, mode: 'allow' };
+    expect(JSON.stringify(over4096Utf8).length).toBe(4096);
+    expect(Buffer.byteLength(JSON.stringify(over4096Utf8))).toBe(4097);
+    writeRawGrantsFile({ agents: { [id]: { changes: [over4096Utf8] } } });
     expect(readAgentGrantChangesForDisplay(id)).toMatchObject({ state: 'unavailable', reason: 'limit' });
   });
 

@@ -210,14 +210,16 @@ describe('startAdmissionFence', () => {
 
   it('latches admitted=true after first passing check so later checks succeed, while failed checks do not latch', () => {
     const fence = startAdmissionFence('/proj', 'orch_1', undefined);
-    env.isOrchestrationEnabled.mockReturnValueOnce(false);
+    env.isOrchestrationEnabled.mockReturnValue(false);
+    // Repeated checks while disabled must both throw (proving failed check never latched admitted=true)
+    expect(() => fence.check()).toThrow('admission: off');
     expect(() => fence.check()).toThrow('admission: off');
 
-    // Still not latched after refusal; succeeds once enabled
+    // Still not latched after refusals; succeeds once enabled and now latches admitted=true
     env.isOrchestrationEnabled.mockReturnValue(true);
     expect(() => fence.check()).not.toThrow();
 
-    // Now latched: turning off orchestration does not fail subsequent fence checks
+    // Now latched: turning off orchestration and untracking do not fail subsequent fence checks
     env.isOrchestrationEnabled.mockReturnValue(false);
     env.registryGet.mockReturnValue(undefined);
     expect(() => fence.check()).not.toThrow();
