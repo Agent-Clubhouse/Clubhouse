@@ -111,7 +111,7 @@ describe('KeyboardShortcutsSettingsView', () => {
     expect(screen.queryByText('Reset all to defaults')).not.toBeInTheDocument();
   });
 
-  it('shows Reset All button when an override exists', () => {
+  it('offers a named reset for the modified shortcut alongside Reset All', () => {
     useKeyboardShortcutsStore.setState({
       shortcuts: {
         'command-palette': {
@@ -126,6 +126,12 @@ describe('KeyboardShortcutsSettingsView', () => {
 
     render(<KeyboardShortcutsSettingsView />);
     expect(screen.getByText('Reset all to defaults')).toBeInTheDocument();
+    const reset = screen.getByRole('button', { name: 'Reset Command Palette to default' });
+    expect(reset).toHaveAttribute('title', 'Reset to default');
+    expect(reset).toHaveClass('w-7', 'h-7', 'px-0');
+    expect(reset.querySelector('svg')?.parentElement).toHaveClass('[&>svg]:w-4', '[&>svg]:h-4');
+    fireEvent.click(reset);
+    expect(mockResetBinding).toHaveBeenCalledWith('command-palette');
   });
 
   it('calls resetAll when Reset All button clicked', () => {

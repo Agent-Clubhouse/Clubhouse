@@ -19,12 +19,15 @@ const KIND: Record<ButtonKind, string> = {
   'danger-solid': 'bg-ctp-error border-ctp-error text-ctp-base enabled:hover:bg-ctp-error/90',
 };
 
-export function Button({ kind = 'ghost', icon, className = '', type = 'button', children, ...rest }: ComponentProps<'button'> & {
+export function Button({ kind = 'ghost', icon, iconSize = 14, className = '', type = 'button', children, ...rest }: ComponentProps<'button'> & {
   kind?: ButtonKind;
-  /** A 14px icon drawn before the label. */
+  /** Drawn before the label, or centered when there is no label. */
   icon?: ReactNode;
+  /** SVG size in pixels. Defaults to 14 to match the label. */
+  iconSize?: 14 | 16;
 }) {
   const iconOnly = !!icon && (children === undefined || children === null || children === false);
+  const iconClass = iconSize === 16 ? '[&>svg]:w-4 [&>svg]:h-4' : '[&>svg]:w-3.5 [&>svg]:h-3.5';
   return (
     <button
       type={type}
@@ -32,7 +35,7 @@ export function Button({ kind = 'ghost', icon, className = '', type = 'button', 
       className={`inline-flex flex-shrink-0 items-center justify-center gap-1.5 h-7 ${iconOnly ? 'w-7 px-0' : 'px-2.5'} rounded-md border text-xs font-medium whitespace-nowrap transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${KIND[kind]} ${className}`}
       {...rest}
     >
-      {icon && <span className="flex flex-shrink-0 items-center [&>svg]:w-3.5 [&>svg]:h-3.5" aria-hidden="true">{icon}</span>}
+      {icon && <span className={`flex flex-shrink-0 items-center ${iconClass}`} aria-hidden="true">{icon}</span>}
       {children}
     </button>
   );

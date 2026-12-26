@@ -37,11 +37,24 @@ describe('Button', () => {
     const b = screen.getByRole('button', { name: 'Pop out' });
     expect(b.className).toContain('w-7');
     expect(b.className).toContain('px-0');
+    expect(b.querySelector('svg')?.parentElement).toHaveClass('[&>svg]:w-3.5', '[&>svg]:h-3.5');
+  });
+
+  it('keeps the same square target when opting into a 16px icon', () => {
+    render(<Button kind="quiet" icon={<svg />} iconSize={16} aria-label="Settings" />);
+    const b = screen.getByRole('button', { name: 'Settings' });
+    expect(b).toHaveClass('w-7', 'h-7', 'px-0');
+    expect(b).not.toHaveClass('px-2.5');
+    const icon = b.querySelector('svg')?.parentElement;
+    expect(icon).toHaveAttribute('aria-hidden', 'true');
+    expect(icon).toHaveClass('flex-shrink-0', '[&>svg]:w-4', '[&>svg]:h-4');
   });
 
   it('pads a labelled button with an icon', () => {
     render(<Button icon={<svg />}>Pop out</Button>);
-    expect(screen.getByRole('button').className).toContain('px-2.5');
+    const b = screen.getByRole('button');
+    expect(b).toHaveClass('px-2.5');
+    expect(b.querySelector('svg')?.parentElement).toHaveClass('[&>svg]:w-3.5', '[&>svg]:h-3.5');
   });
 
   it('forwards clicks, refs and props, and respects disabled', () => {
