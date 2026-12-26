@@ -87,9 +87,12 @@ beforeEach(() => {
 });
 
 describe('transferHelperParent', () => {
-  it('transfers a helper within the same project, clears cross-project parentProjectPath, persists, and returns a clone', async () => {
+  it('transfers a helper within the same project, clears cross-project parentProjectPath, persists all rows, and returns a clone', async () => {
+    const parentA = makeAgent('parent_a');
+    const parentB = makeAgent('parent_b');
+    const sibling = makeAgent('sibling_1', { parentAgentId: 'parent_a' });
     const helper = makeAgent('helper_1', { parentAgentId: 'parent_a', parentProjectPath: PROJECT_B });
-    seed([makeAgent('parent_a'), makeAgent('parent_b'), helper]);
+    seed([parentA, parentB, sibling, helper]);
 
     const result = await transferHelperParent(PROJECT_A, 'helper_1', {
       expectedParentId: 'parent_a',
@@ -97,17 +100,32 @@ describe('transferHelperParent', () => {
       newParentProjectPath: PROJECT_A,
     });
 
-    expect(result.parentAgentId).toBe('parent_b');
+    const expectedHelper = makeAgent('helper_1', { parentAgentId: 'parent_b' });
+    expect(result).toEqual(expectedHelper);
     expect('parentProjectPath' in result).toBe(false);
     expect(result).not.toBe(helper);
     result.name = 'mutated-caller-copy';
     expect(helper.name).toBe('helper_1');
+
     expect(store.writeAgents).toHaveBeenCalledTimes(1);
-    expect(store.writeAgents).toHaveBeenCalledWith(PROJECT_A, store.agents);
+    const [writtenPath, writtenRows] = store.writeAgents.mock.calls[0];
+    expect(writtenPath).toBe(PROJECT_A);
+    expect(writtenRows).toHaveLength(4);
+    expect(writtenRows).toEqual([
+      makeAgent('parent_a'),
+      makeAgent('parent_b'),
+      makeAgent('sibling_1', { parentAgentId: 'parent_a' }),
+      expectedHelper,
+    ]);
+    expect('parentProjectPath' in writtenRows[3]).toBe(false);
   });
 
-  it('sets parentProjectPath when transferring to a manager in another project and bypasses local parentLinkError', async () => {
-    seed([makeAgent('parent_a'), makeAgent('helper_1', { parentAgentId: 'parent_a' })]);
+  it('sets parentProjectPath when transferring to a manager in another project, persists all rows, and bypasses local parentLinkError', async () => {
+    seed([
+      makeAgent('parent_a'),
+      makeAgent('sibling_1', { parentAgentId: 'parent_a' }),
+      makeAgent('helper_1', { parentAgentId: 'parent_a' }),
+    ]);
 
     const result = await transferHelperParent(PROJECT_A, 'helper_1', {
       expectedParentId: 'parent_a',
@@ -115,9 +133,40 @@ describe('transferHelperParent', () => {
       newParentProjectPath: PROJECT_B,
     });
 
-    expect(result.parentAgentId).toBe('remote_parent_in_b');
-    expect(result.parentProjectPath).toBe(PROJECT_B);
+    const expectedHelper = makeAgent('helper_1', { parentAgentId: 'remote_parent_in_b', parentProjectPath: PROJECT_B });
+    expect(result).toEqual(expectedHelper);
     expect(store.writeAgents).toHaveBeenCalledTimes(1);
+    const [writtenPath, writtenRows] = store.writeAgents.mock.calls[0];
+    expect(writtenPath).toBe(PROJECT_A);
+    expect(writtenRows).toHaveLength(3);
+    expect(writtenRows).toEqual([
+      makeAgent('parent_a'),
+      makeAgent('sibling_1', { parentAgentId: 'parent_a' }),
+      expectedHelper,
+    ]);
+  });
+
+  it('runs custom guard on cross-project transfer with original live helper and aborts without writing on refusal', async () => {
+    const helper = makeAgent('helper_1', { parentAgentId: 'parent_a' });
+    seed([makeAgent('parent_a'), helper]);
+    const guard = vi.fn((agent: Readonly<DurableAgentConfig>) => {
+      expect(agent).toBe(helper);
+      expect(agent.parentAgentId).toBe('parent_a');
+      expect('parentProjectPath' in agent).toBe(false);
+      return 'cross-project guard refused';
+    });
+
+    await expect(transferHelperParent(PROJECT_A, 'helper_1', {
+      expectedParentId: 'parent_a',
+      newParentId: 'remote_parent_in_b',
+      newParentProjectPath: PROJECT_B,
+      guard,
+    })).rejects.toThrow('cross-project guard refused');
+
+    expect(guard).toHaveBeenCalledTimes(1);
+    expect(store.writeAgents).not.toHaveBeenCalled();
+    expect(helper.parentAgentId).toBe('parent_a');
+    expect('parentProjectPath' in helper).toBe(false);
   });
 
   it('rejects missing, disposed, non-helper, scribe, controller, wrong-owner, creating, failed, and self-parenting transfers', async () => {
@@ -201,14 +250,16 @@ describe('transferHelperParent', () => {
     });
     await enteredPromise;
 
-    await expect(
-      transferHelperParent(PROJECT_A, 'helper_busy', {
-        expectedParentId: 'parent_a', newParentId: 'parent_b', newParentProjectPath: PROJECT_A,
-      }),
-    ).rejects.toBeInstanceOf(AgentTransitionError);
-
-    releaseTransition();
-    await transitionPromise;
+    try {
+      await expect(
+        transferHelperParent(PROJECT_A, 'helper_busy', {
+          expectedParentId: 'parent_a', newParentId: 'parent_b', newParentProjectPath: PROJECT_A,
+        }),
+      ).rejects.toBeInstanceOf(AgentTransitionError);
+    } finally {
+      releaseTransition();
+      await transitionPromise;
+    }
   });
 });
 
@@ -252,10 +303,27 @@ describe('setHelperHandoff', () => {
     const r2 = await setHelperHandoff(PROJECT_A, 'helper_1', 'parent_a', { how: 'copied', note: 'copied' });
     expect('headSha' in r2).toBe(false);
 
-    // Git returns non-SHA output
-    store.execGitFileAsync.mockResolvedValue('short12\n');
-    const r3 = await setHelperHandoff(PROJECT_A, 'helper_1', 'parent_a', { how: 'merged', note: 'merged' });
+    // Git returns valid abbreviated 7-char hex (accepted for landingCommit, NOT full host HEAD SHA)
+    store.execGitFileAsync.mockResolvedValue('abcdef1\n');
+    const r3 = await setHelperHandoff(PROJECT_A, 'helper_1', 'parent_a', {
+      how: 'merged',
+      note: 'abbreviated head ignored',
+      landingCommit: 'a1b2c3d',
+    });
     expect('headSha' in r3).toBe(false);
+    expect(r3.landingCommit).toBe('a1b2c3d');
+
+    // Git returns 64-char SHA-256 HEAD and 64-char hex landingCommit (both accepted and lowercased)
+    const sha256 = 'B'.repeat(64);
+    const landing64 = 'F'.repeat(64);
+    store.execGitFileAsync.mockResolvedValue(`${sha256}\n`);
+    const r4 = await setHelperHandoff(PROJECT_A, 'helper_1', 'parent_a', {
+      how: 'merged',
+      note: 'sha256 head',
+      landingCommit: landing64,
+    });
+    expect(r4.headSha).toBe('b'.repeat(64));
+    expect(r4.landingCommit).toBe('f'.repeat(64));
   });
 
   it('rejects unknown handoff, invalid landingCommit, wrong parent, missing helper, and disposed helper', async () => {
@@ -268,6 +336,8 @@ describe('setHelperHandoff', () => {
     await expect(setHelperHandoff(PROJECT_A, 'helper_1', 'parent_a', { how: 'teleported' as 'merged', note: '' }))
       .rejects.toThrow('Unknown handoff');
     await expect(setHelperHandoff(PROJECT_A, 'helper_1', 'parent_a', { how: 'merged', note: '', landingCommit: 'abc123' }))
+      .rejects.toThrow('Invalid landingCommit');
+    await expect(setHelperHandoff(PROJECT_A, 'helper_1', 'parent_a', { how: 'merged', note: '', landingCommit: 'a'.repeat(65) }))
       .rejects.toThrow('Invalid landingCommit');
     await expect(setHelperHandoff(PROJECT_A, 'helper_1', 'parent_a', { how: 'merged', note: '', landingCommit: 'z'.repeat(10) }))
       .rejects.toThrow('Invalid landingCommit');
@@ -326,29 +396,53 @@ describe('setHelperStartFields', () => {
       scribeRun: existingScribe,
     });
 
-    // Updating only pendingTask preserves requestedAccess and scribeRun; updating only requestedAccess preserves pendingTask
+    // Each single-field update triggers exactly 1 write and an identical repeat triggers 0 writes
     store.writeAgents.mockClear();
     expect(await setHelperStartFields(PROJECT_A, 'helper_1', { pendingTask: 'Do more work' })).toBe(true);
-    expect(store.agents[0]).toMatchObject({ pendingTask: 'Do more work', requestedAccess: 'auto', scribeRun: existingScribe });
+    expect(store.writeAgents).toHaveBeenCalledTimes(1);
+    expect(store.writeAgents.mock.calls[0][1][0]).toMatchObject({ pendingTask: 'Do more work', requestedAccess: 'auto', scribeRun: existingScribe });
+    store.writeAgents.mockClear();
+    expect(await setHelperStartFields(PROJECT_A, 'helper_1', { pendingTask: 'Do more work' })).toBe(true);
+    expect(store.writeAgents).not.toHaveBeenCalled();
 
+    // requestedAccess-only update triggers exactly 1 write; identical repeat triggers 0 writes
+    store.writeAgents.mockClear();
     expect(await setHelperStartFields(PROJECT_A, 'helper_1', { requestedAccess: 'plan' })).toBe(true);
-    expect(store.agents[0]).toMatchObject({ pendingTask: 'Do more work', requestedAccess: 'plan', scribeRun: existingScribe });
+    expect(store.writeAgents).toHaveBeenCalledTimes(1);
+    expect(store.writeAgents.mock.calls[0][1][0]).toMatchObject({ pendingTask: 'Do more work', requestedAccess: 'plan', scribeRun: existingScribe });
+    store.writeAgents.mockClear();
+    expect(await setHelperStartFields(PROJECT_A, 'helper_1', { requestedAccess: 'plan' })).toBe(true);
+    expect(store.writeAgents).not.toHaveBeenCalled();
 
-    // Identical write is a no-op returning true without calling writeAgents
+    // routingContext-only update triggers exactly 1 write; identical repeat triggers 0 writes
+    store.writeAgents.mockClear();
+    expect(await setHelperStartFields(PROJECT_A, 'helper_1', { routingContext: 'reset' })).toBe(true);
+    expect(store.writeAgents).toHaveBeenCalledTimes(1);
+    expect(store.writeAgents.mock.calls[0][1][0]).toMatchObject({
+      pendingTask: 'Do more work',
+      requestedAccess: 'plan',
+      routing: { context: { status: 'reset' } },
+      scribeRun: existingScribe,
+    });
+    store.writeAgents.mockClear();
+    expect(await setHelperStartFields(PROJECT_A, 'helper_1', { routingContext: 'reset' })).toBe(true);
+    expect(store.writeAgents).not.toHaveBeenCalled();
+
+    // Combined identical write is a no-op returning true without calling writeAgents
     store.writeAgents.mockClear();
     expect(await setHelperStartFields(PROJECT_A, 'helper_1', {
       pendingTask: 'Do more work',
       requestedAccess: 'plan',
-      routingContext: 'applied',
+      routingContext: 'reset',
     })).toBe(true);
     expect(store.writeAgents).not.toHaveBeenCalled();
 
     // Clearing pendingTask and requestedAccess drops properties
     expect(await setHelperStartFields(PROJECT_A, 'helper_1', { pendingTask: null, requestedAccess: null })).toBe(true);
     expect(store.writeAgents).toHaveBeenCalledTimes(1);
-    expect('pendingTask' in store.agents[0]).toBe(false);
-    expect('requestedAccess' in store.agents[0]).toBe(false);
-    expect(store.agents[0].scribeRun).toEqual(existingScribe);
+    expect('pendingTask' in store.writeAgents.mock.calls[0][1][0]).toBe(false);
+    expect('requestedAccess' in store.writeAgents.mock.calls[0][1][0]).toBe(false);
+    expect(store.writeAgents.mock.calls[0][1][0].scribeRun).toEqual(existingScribe);
   });
 
   it('ignores routingContext when agent has no routing, and deep-clones scribeRun while always writing', async () => {

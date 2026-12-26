@@ -30,9 +30,15 @@ describe('helper-evals schema constants and bounds', () => {
     expect(HELPER_CLOSEOUT_MAX_REVIEW_ROUNDS).toBe(1_000);
   });
 
-  it('keeps closeout byte ceiling strictly larger than maximum bounded summary and list content', () => {
-    const maxListContentChars = 2 * HELPER_CLOSEOUT_MAX_LIST_ITEMS * HELPER_CLOSEOUT_MAX_ITEM_CHARS;
-    expect(HELPER_CLOSEOUT_MAX_BYTES).toBeGreaterThan(HELPER_CLOSEOUT_MAX_SUMMARY_CHARS + maxListContentChars);
+  it('keeps closeout UTF-8 byte ceiling strictly larger than maximum bounded ASCII summary and list content', () => {
+    const encoder = new TextEncoder();
+    const asciiSummary = 'a'.repeat(HELPER_CLOSEOUT_MAX_SUMMARY_CHARS);
+    const asciiListItems = Array.from(
+      { length: 2 * HELPER_CLOSEOUT_MAX_LIST_ITEMS },
+      () => 'b'.repeat(HELPER_CLOSEOUT_MAX_ITEM_CHARS),
+    ).join('\n');
+    const encodedBytes = encoder.encode(`${asciiSummary}\n${asciiListItems}`).byteLength;
+    expect(HELPER_CLOSEOUT_MAX_BYTES).toBeGreaterThan(encodedBytes);
   });
 
   it('exposes exact closed allowlists with unique entries', () => {

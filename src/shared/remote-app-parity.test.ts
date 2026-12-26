@@ -93,6 +93,7 @@ describe('remote-app-parity validators', () => {
       expect(isValidAppParityRevision(`${'a'.repeat(64)} `)).toBe(false);
       expect(isValidAppParityRevision(null)).toBe(false);
       expect(isValidAppParityRevision(123)).toBe(false);
+      expect(isValidAppParityRevision(['a'.repeat(64)])).toBe(false);
     });
   });
 
@@ -111,6 +112,8 @@ describe('remote-app-parity validators', () => {
       expect(isValidLogNamespace(' core:mcp')).toBe(false);
       expect(isValidLogNamespace('core:mcp\n')).toBe(false);
       expect(isValidLogNamespace(undefined)).toBe(false);
+      expect(isValidLogNamespace(123)).toBe(false);
+      expect(isValidLogNamespace(['core:mcp'])).toBe(false);
     });
   });
 
@@ -129,6 +132,8 @@ describe('remote-app-parity validators', () => {
       expect(isValidOrchestratorId(' claude')).toBe(false);
       expect(isValidOrchestratorId('claude ')).toBe(false);
       expect(isValidOrchestratorId({})).toBe(false);
+      expect(isValidOrchestratorId(123)).toBe(false);
+      expect(isValidOrchestratorId(['claude-code'])).toBe(false);
     });
   });
 

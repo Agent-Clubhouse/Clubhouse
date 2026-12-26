@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { AutoBudgetPolicy } from '../../shared/helper-auto-budget';
+import type { AutoBudgetRules } from '../../shared/helper-auto-budget';
 import type { PresetCell, QuotaView, SavedPresets } from '../../shared/helper-routing';
 import type { ModelList, OrchestratorProvider } from '../orchestrators/types';
 import type { ResolvedCell } from './helper-routing-cells';
@@ -14,7 +14,7 @@ const mocks = vi.hoisted(() => ({
   modelListFor: vi.fn<(provider: OrchestratorProvider) => Promise<ModelList | null>>(),
   getCopilotAuto: vi.fn<() => boolean>(),
   getPresets: vi.fn<() => SavedPresets>(),
-  getAutoBudgetRules: vi.fn<() => AutoBudgetPolicy | null>(),
+  getAutoBudgetRules: vi.fn<() => AutoBudgetRules | undefined>(),
   getOrchestratorSettings: vi.fn<() => { enabled?: string[] }>(),
   isProviderCoolingDown: vi.fn<(provider: string) => Promise<boolean>>(),
   readProviderQuota: vi.fn<(provider: string, opts?: { model?: string }) => Promise<QuotaView>>(),
@@ -151,7 +151,7 @@ beforeEach(() => {
   mocks.modelListFor.mockResolvedValue(null);
   mocks.getCopilotAuto.mockReturnValue(true);
   mocks.getPresets.mockReturnValue({});
-  mocks.getAutoBudgetRules.mockReturnValue(null);
+  mocks.getAutoBudgetRules.mockReturnValue(undefined);
   mocks.getOrchestratorSettings.mockReturnValue({ enabled: [] });
   mocks.isProviderCoolingDown.mockResolvedValue(false);
   mocks.readProviderQuota.mockResolvedValue(knownQuota());
@@ -345,6 +345,15 @@ describe('prepareAuto candidate assembly and filtering', () => {
     expect(result.plan.pendingAuto.options.map((o) => o.provider)).toEqual(['claude-code', 'copilot-cli']);
     expect(result.plan.pendingAuto.skipped['codex-cli']).toBe('cooling_down');
     expect(result.plan.pendingAuto.cooldownCleared).toEqual({ 'claude-code': 'below_ceiling' });
+    // Cooling-down provider (codex-cli) must short-circuit before cell resolution and quota reads
+    expect([...mocks.resolveCell.mock.calls].sort((a, b) => a[0].localeCompare(b[0]))).toEqual([
+      ['claude-code', 'medium'],
+      ['copilot-cli', 'medium'],
+    ]);
+    expect([...mocks.readProviderQuota.mock.calls].sort((a, b) => a[0].localeCompare(b[0]))).toEqual([
+      ['claude-code', { model: 'sonnet' }],
+      ['copilot-cli', { model: 'claude-sonnet-5.5' }],
+    ]);
   });
 
   it('omits cooldownCleared when cooldown recheck clears without a clearedReason', async () => {
@@ -384,7 +393,10 @@ describe('prepareAuto candidate assembly and filtering', () => {
     const refused = expectRefusal(await prepareAuto({ difficulty: 'medium', projectPath: '/proj', orchestratorCli: 'claude-code' }));
     expect(refused.code).toBe('no_candidate');
 
-    mocks.getAutoBudgetRules.mockReturnValue({ version: 1, mode: 'conservative', reserves: {} } as unknown as AutoBudgetPolicy);
+    mocks.getAutoBudgetRules.mockReturnValue({
+      mode: 'reset_aware',
+      reserves: { 'claude-code': 10, 'codex-cli': 10, 'antigravity-cli': 10 },
+    });
     const allowedWithBudget = await prepareAuto({ difficulty: 'medium', projectPath: '/proj' });
     expect(allowedWithBudget.ok).toBe(true);
     if (!allowedWithBudget.ok || !allowedWithBudget.plan?.pendingAuto) throw new Error('expected pendingAuto');
@@ -477,28 +489,31 @@ describe('prepareAuto multi-pool quota assembly', () => {
       'antigravity-cli:pool:Claude',
       'antigravity-cli:pool:Untried',
     ]);
-    // Home pool keeps preset cell and candidateKey
+    // Home pool keeps preset cell, candidateKey, and its own scoped pool quota (30% weekly)
     expect(opts[0]).toMatchObject({
       provider: 'antigravity-cli',
       pool: 'Gemini',
       key: 'antigravity-cli:default',
       cell: { cell: { model: 'default', effort: null }, source: 'builtin_mapping', fallback: 'none' },
+      quota: { state: 'known', weekly: { usedPercent: 30, resetsAt: FUTURE_ISO } },
     });
     expect('untried' in opts[0]).toBe(false);
-    // Non-home pool matched by label gets source: 'auto', effort: null
+    // Non-home pool matched by label gets source: 'auto', effort: null, and its own scoped pool quota (15% weekly)
     expect(opts[1]).toMatchObject({
       provider: 'antigravity-cli',
       pool: 'Claude',
       key: 'antigravity-cli:pool:Claude',
       cell: { cell: { model: 'opaque-id-1', effort: null }, source: 'auto', fallback: 'none' },
+      quota: { state: 'known', weekly: { usedPercent: 15, resetsAt: FUTURE_ISO } },
     });
-    // Untried pool is kept with untried: true even though quota.state is unknown
+    // Untried pool is kept with untried: true and unknown/not_read scoped quota (never raw aggregate)
     expect(opts[2]).toMatchObject({
       provider: 'antigravity-cli',
       pool: 'Untried',
       key: 'antigravity-cli:pool:Untried',
       untried: true,
       cell: { cell: { model: 'codename-x', effort: null }, source: 'auto', fallback: 'none' },
+      quota: { state: 'unknown', unknownReason: 'not_read' },
     });
   });
 
