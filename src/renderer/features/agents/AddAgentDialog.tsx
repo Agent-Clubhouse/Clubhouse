@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useId, useState } from 'react';
 import { generateDurableName, AGENT_COLORS } from '../../../shared/name-generator';
 import { validateAgentGitName } from '../../../shared/agent-name';
 import { useModelOptions } from '../../hooks/useModelOptions';
@@ -7,6 +7,7 @@ import { useProjectStore } from '../../stores/projectStore';
 import { newAgentOrchestrator } from './effective-orchestrator';
 import { useEffectiveOrchestrators } from '../../hooks/useEffectiveOrchestrators';
 import { Modal } from '../../components/Modal';
+import { moveRadio } from '../../components/radioGroup';
 import { Spinner } from '../../components/Spinner';
 import type { AccessLevel } from '../../../shared/agent-access';
 import { AccessSelect, accessHelp, useDefaultAccess } from './AccessSelect';
@@ -21,6 +22,8 @@ interface Props {
 }
 
 export function AddAgentDialog({ onClose, onCreate, projectPath, error }: Props) {
+  const nameId = useId();
+  const colorLabelId = useId();
   const [name, setName] = useState(generateDurableName());
   const [color, setColor] = useState<string>(AGENT_COLORS[0].id);
   const [model, setModel] = useState('default');
@@ -57,6 +60,7 @@ export function AddAgentDialog({ onClose, onCreate, projectPath, error }: Props)
         <h2 className="text-base font-semibold text-ctp-text mb-4">New Agent</h2>
         {error && (
           <div
+            role="alert"
             className="px-3 py-2 mb-3 text-xs text-ctp-error bg-ctp-error/10 rounded-md"
             data-testid="add-agent-dialog-error"
           >
@@ -64,15 +68,16 @@ export function AddAgentDialog({ onClose, onCreate, projectPath, error }: Props)
           </div>
         )}
         <form onSubmit={handleSubmit}>
-          <label className="block mb-3">
-            <span className="text-xs text-ctp-subtext0 uppercase tracking-wider">Name</span>
+          <div className="mb-3">
+            <label htmlFor={nameId} className="text-xs text-ctp-subtext0 uppercase tracking-wider">Name</label>
             <div className="flex gap-2 mt-1">
               <input
+                id={nameId}
                 type="text"
                 value={name}
                 onChange={(e) => setName(e.target.value)}
                 aria-invalid={nameProblem ? true : undefined}
-                aria-describedby={nameProblem ? 'add-agent-name-error' : undefined}
+                aria-describedby={nameProblem ? `${nameId}-error` : undefined}
                 className="flex-1 bg-surface-0 border border-surface-2 rounded px-3 py-1.5 text-sm
                   text-ctp-text focus-ring"
                 autoFocus
@@ -83,22 +88,27 @@ export function AddAgentDialog({ onClose, onCreate, projectPath, error }: Props)
                 className="px-2 py-1 text-xs rounded bg-surface-1 text-ctp-subtext0
                   hover:bg-surface-2 hover:text-ctp-text cursor-pointer"
                 title="Randomize"
+                aria-label="Randomize"
               >
                 {'\u21BB'}
               </button>
             </div>
             {nameProblem && (
-              <p id="add-agent-name-error" className="mt-1 text-xs text-ctp-error" data-testid="add-agent-name-error">{nameProblem}</p>
+              <p id={`${nameId}-error`} className="mt-1 text-xs text-ctp-error" data-testid="add-agent-name-error">{nameProblem}</p>
             )}
-          </label>
+          </div>
 
-          <label className="block mb-3">
-            <span className="text-xs text-ctp-subtext0 uppercase tracking-wider">Color</span>
-            <div className="flex gap-2 mt-1.5">
+          <div className="mb-3">
+            <span id={colorLabelId} className="text-xs text-ctp-subtext0 uppercase tracking-wider">Color</span>
+            <div role="radiogroup" aria-labelledby={colorLabelId} onKeyDown={moveRadio} className="flex gap-2 mt-1.5">
               {AGENT_COLORS.map((c) => (
                 <button
                   key={c.id}
                   type="button"
+                  role="radio"
+                  aria-label={c.label}
+                  aria-checked={color === c.id}
+                  tabIndex={color === c.id ? 0 : -1}
                   onClick={() => setColor(c.id)}
                   className={`w-7 h-7 rounded-full cursor-pointer transition-all ${
                     color === c.id ? 'ring-2 ring-offset-2 ring-offset-ctp-mantle scale-110' : 'opacity-60 hover:opacity-100'
@@ -108,7 +118,7 @@ export function AddAgentDialog({ onClose, onCreate, projectPath, error }: Props)
                 />
               ))}
             </div>
-          </label>
+          </div>
 
           {modelsLoading ? (
             <label className="block mb-3">

@@ -446,6 +446,7 @@ export function Composer(props: ComposerProps) {
   const agentId = props.attachmentAgentId;
   const panelReferences = usePanelChatReferences(agentId);
   const canAttach = !!props.onAttachmentsChange && !!agentId;
+  const slashListId = useId();
   const [cmdIndex, setCmdIndex] = useState(0);
   // The caret, tagged with the draft it was read from. The draft is owned by the
   // caller: when it changes from outside (a restored draft after a failed send,
@@ -738,6 +739,8 @@ export function Composer(props: ComposerProps) {
       onChange={setText}
       onSelection={(value, at, token) => setCaretAt({ text: value, at, token })}
       onKeyDown={onKeyDown}
+      listboxId={slashMatches.length ? slashListId : undefined}
+      activeOptionId={slashMatches[cmdIndex] ? `${slashListId}-${cmdIndex}` : undefined}
       onPasteFiles={onPaste}
       placeholder={placeholder}
       description={`${isMac() ? 'Cmd' : 'Ctrl'}+B bold, ${isMac() ? 'Cmd' : 'Ctrl'}+I italic. Type - , * or 1. followed by a space to start a list. Shift+Enter or Alt+Enter splits an item; an empty item exits or outdents. Tab indents; Shift+Tab outdents. Enter sends.`}
@@ -750,17 +753,21 @@ export function Composer(props: ComposerProps) {
   return (
     <div className="relative">
       {slashMatches.length > 0 && (
-        <div role="listbox" className="absolute left-0 bottom-full mb-1.5 w-[320px] bg-ctp-crust border border-surface-1 rounded-lg shadow-xl p-1 z-dropdown" data-testid="chat-slash-menu">
+        <div id={slashListId} role="listbox" aria-label="Slash commands" className="absolute left-0 bottom-full mb-1.5 w-[320px] max-w-full bg-ctp-crust border border-surface-1 rounded-lg shadow-xl p-1 z-dropdown" data-testid="chat-slash-menu">
           {slashMatches.map((c, i) => (
             <button
               key={c.name}
+              id={`${slashListId}-${i}`}
               type="button"
               role="option"
+              tabIndex={-1}
               aria-selected={i === cmdIndex}
               onMouseDown={(e) => { e.preventDefault(); pickCommand(c); }}
+              // Assistive technology can send a click without the preceding mouse press.
+              onClick={(e) => { if (e.detail === 0) pickCommand(c); }}
               className={`w-full flex items-baseline gap-2 px-2 py-1 rounded text-left text-[12.5px] ${i === cmdIndex ? 'bg-surface-0' : ''}`}
             >
-              <span className="font-mono text-ctp-text">/{c.name}</span>
+              <span className="font-mono text-ctp-text truncate" title={`/${c.name}`}>/{c.name}</span>
               {c.description && <span className="text-[11.5px] text-ctp-overlay1 truncate">{c.description}</span>}
             </button>
           ))}

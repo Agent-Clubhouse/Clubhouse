@@ -1,4 +1,4 @@
-import { useEffect, useState, useSyncExternalStore } from 'react';
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import {
   useKeyboardShortcutsStore,
   formatBinding,
@@ -36,6 +36,8 @@ function BindingControl({ actionName, binding, isModified, isEditing, onEdit, on
   onRecord: (binding: string) => void;
   onReset: () => void;
 }) {
+  const bindingRef = useRef<HTMLButtonElement>(null);
+  const text = isEditing ? 'Press a key combo…' : binding ? formatBinding(binding) : 'Unbound';
   useEffect(() => {
     if (!isEditing) return;
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -59,18 +61,22 @@ function BindingControl({ actionName, binding, isModified, isEditing, onEdit, on
           kind="quiet"
           icon={<ResetIcon />}
           iconSize={16}
-          onClick={onReset}
+          onClick={() => { bindingRef.current?.focus(); onReset(); }}
           title="Reset to default"
           aria-label={`Reset ${actionName} to default`}
         />
       )}
-      {isEditing ? (
-        <span className={RECORDING}>Press a key combo…</span>
-      ) : (
-        <button type="button" onClick={onEdit} className={KBD_BUTTON}>
-          {binding ? formatBinding(binding) : 'Unbound'}
-        </button>
-      )}
+      <button
+        ref={bindingRef}
+        type="button"
+        aria-label={`Edit shortcut for ${actionName}, ${text}`}
+        aria-live="polite"
+        aria-disabled={isEditing || undefined}
+        onClick={isEditing ? undefined : onEdit}
+        className={isEditing ? RECORDING : KBD_BUTTON}
+      >
+        {text}
+      </button>
     </div>
   );
 }

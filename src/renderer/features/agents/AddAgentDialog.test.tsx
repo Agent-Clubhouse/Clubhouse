@@ -1,4 +1,5 @@
 import { render, screen, fireEvent, waitFor, act } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { AddAgentDialog } from './AddAgentDialog';
 import { useOrchestratorStore } from '../../stores/orchestratorStore';
 import { useDefaultAccessStore } from '../../stores/defaultAccessStore';
@@ -66,7 +67,34 @@ describe('AddAgentDialog', () => {
 
   it('pre-fills with generated name', async () => {
     await renderSettled(<AddAgentDialog {...defaultProps} />);
-    expect(screen.getByDisplayValue('test-agent')).toBeInTheDocument();
+    expect(screen.getByRole('textbox', { name: 'Name' })).toHaveValue('test-agent');
+    expect(screen.getByRole('button', { name: 'Randomize' })).toBeInTheDocument();
+  });
+
+  it('exposes the chosen color and moves through the group as one Tab stop', async () => {
+    const user = userEvent.setup();
+    await renderSettled(<AddAgentDialog {...defaultProps} />);
+    expect(screen.getByRole('radiogroup', { name: 'Color' })).toBeInTheDocument();
+    const first = screen.getByRole('radio', { name: 'Indigo' });
+    expect(first).toBeChecked();
+    first.focus();
+    await user.keyboard('{ArrowLeft}');
+    const amber = screen.getByRole('radio', { name: 'Amber' });
+    expect(amber).toHaveFocus();
+    expect(amber).toBeChecked();
+    expect(first).not.toBeChecked();
+    await user.tab({ shift: true });
+    expect(screen.getByRole('button', { name: 'Randomize' })).toHaveFocus();
+    await user.tab();
+    expect(amber).toHaveFocus();
+    await user.click(screen.getByText('Create Agent'));
+    expect(defaultProps.onCreate.mock.calls[0][1]).toBe('amber');
+  });
+
+  it('announces a creation error that arrives while the dialog is open', async () => {
+    const { rerender } = await renderSettled(<AddAgentDialog {...defaultProps} />);
+    rerender(<AddAgentDialog {...defaultProps} error="Name already taken" />);
+    expect(screen.getByRole('alert')).toHaveTextContent('Name already taken');
   });
 
   it('renders color picker', async () => {
