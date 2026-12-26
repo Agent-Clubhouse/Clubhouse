@@ -280,6 +280,11 @@ describe('captureSession', () => {
       runMs: 5_000,
     });
     expect(hasSessionForCwd).toHaveBeenCalledWith('scraped-id', '/repo/wt');
+    expect(mocks.addSessionEntry).toHaveBeenLastCalledWith('/repo', 'agent-1', expect.objectContaining({
+      sessionId: 'scraped-id',
+      orchestrator: 'claude-code',
+    }));
+    expect(sessionCaptureOutcome('agent-1')).toEqual({ sessionId: 'scraped-id' });
     expect(mocks.recordSessionCapture).toHaveBeenLastCalledWith(expect.objectContaining({
       result: 'captured',
       source: 'output_scrape',
@@ -298,6 +303,11 @@ describe('captureSession', () => {
       killed: false,
       runMs: 5_000,
     });
+    expect(mocks.addSessionEntry).toHaveBeenLastCalledWith('/repo', 'agent-1', expect.objectContaining({
+      sessionId: 'hook-id',
+      orchestrator: 'claude-code',
+    }));
+    expect(sessionCaptureOutcome('agent-1')).toEqual({ sessionId: 'hook-id' });
     expect(mocks.recordSessionCapture).toHaveBeenLastCalledWith(expect.objectContaining({
       result: 'captured',
       source: 'provider_reported',
@@ -319,12 +329,44 @@ describe('captureSession', () => {
     const runQuery = findRunSession.mock.calls[0][0] as { cwd: string; startedAt: number; endedAt: number };
     expect(runQuery.cwd).toBe('/repo/wt');
     expect(runQuery.endedAt - runQuery.startedAt).toBe(5_000);
+    expect(mocks.addSessionEntry).toHaveBeenLastCalledWith('/repo', 'agent-1', expect.objectContaining({
+      sessionId: 'store-id',
+      orchestrator: 'claude-code',
+    }));
+    expect(sessionCaptureOutcome('agent-1')).toEqual({ sessionId: 'store-id' });
     expect(mocks.recordSessionCapture).toHaveBeenLastCalledWith(expect.objectContaining({
       result: 'captured',
       source: 'run_store',
     }));
     const usageCall = mocks.recordTerminalRunUsage.mock.calls.at(-1)?.[0] as { startedAt: number; endedAt: number };
     expect(usageCall.endedAt - usageCall.startedAt).toBe(5_000);
+
+    // 4b. Clean resume still queries findRunSession and persists a newer session id instead of the old resumed id.
+    const findCleanResumeSession = vi.fn().mockResolvedValue('newer-store-id');
+    const providerCleanResume = makeSessionProvider({
+      hasSession,
+      extractSessionId: vi.fn().mockReturnValue(null),
+      findRunSession: findCleanResumeSession,
+    });
+    await captureSession({ ...baseParams, resume: true, sessionId: 'old-resumed-id' }, providerCleanResume, 'agent-1', {
+      exitCode: 0,
+      buffer: '',
+      killed: false,
+      runMs: 5_000,
+    });
+    expect(findCleanResumeSession).toHaveBeenCalledWith(expect.objectContaining({
+      cwd: '/repo/wt',
+      resumedId: 'old-resumed-id',
+    }));
+    expect(mocks.addSessionEntry).toHaveBeenLastCalledWith('/repo', 'agent-1', expect.objectContaining({
+      sessionId: 'newer-store-id',
+      orchestrator: 'claude-code',
+    }));
+    expect(sessionCaptureOutcome('agent-1')).toEqual({ sessionId: 'newer-store-id' });
+    expect(mocks.recordSessionCapture).toHaveBeenLastCalledWith(expect.objectContaining({
+      result: 'captured',
+      source: 'run_store',
+    }));
 
     // 5. resumed_id fallback on clean exit (exitCode === 0) when findRunSession returns null.
     const providerResumed = makeSessionProvider({
@@ -338,6 +380,11 @@ describe('captureSession', () => {
       killed: false,
       runMs: 5_000,
     });
+    expect(mocks.addSessionEntry).toHaveBeenLastCalledWith('/repo', 'agent-1', expect.objectContaining({
+      sessionId: 'resumed-1',
+      orchestrator: 'claude-code',
+    }));
+    expect(sessionCaptureOutcome('agent-1')).toEqual({ sessionId: 'resumed-1' });
     expect(mocks.recordSessionCapture).toHaveBeenLastCalledWith(expect.objectContaining({
       result: 'captured',
       source: 'resumed_id',
@@ -483,6 +530,24 @@ describe('captureSession', () => {
     expect(mocks.recordSessionCapture).toHaveBeenLastCalledWith(expect.objectContaining({
       result: 'kept_previous',
     }));
+
+    // A resume terminated by Clubhouse (killed: true) is not treated as a failed resume even on quick non-zero exit with not-found text.
+    const findOnKilled = vi.fn().mockResolvedValue(null);
+    const killedProvider = makeSessionProvider({ findRunSession: findOnKilled });
+    mocks.clearStaleResume.mockClear();
+    await captureSession({ ...baseParams, resume: true, sessionId: 'killed-id' }, killedProvider, 'agent-1', {
+      exitCode: 1,
+      buffer: 'No conversation found with session ID: killed-id',
+      killed: true,
+      runMs: 500,
+    });
+    expect(findOnKilled).toHaveBeenCalledTimes(1);
+    expect(mocks.clearStaleResume).not.toHaveBeenCalled();
+    expect(mocks.recordSessionCapture).toHaveBeenLastCalledWith(expect.objectContaining({
+      result: 'kept_previous',
+      source: 'none',
+    }));
+    expect(mocks.recordResumeOutcome).toHaveBeenLastCalledWith('claude-code', 'agent-1', 'resumed', 'pty');
   });
 
   it('records persist_failed and capture_failed without throwing', async () => {

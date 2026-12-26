@@ -193,7 +193,7 @@ describe('readVoiceControlSettings', () => {
     });
   });
 
-  it('omits needs_config when Azure endpoint is configured and marks paired_calls unusable on Azure', () => {
+  it('omits needs_config when Azure endpoint is configured, redacts raw Azure values, and marks paired_calls unusable on Azure', () => {
     state.flags[VOICE_REMOTE_CALLS_FLAG] = true;
     state.provider = AZURE_VOICE_LIVE_PROVIDER_ID;
     state.azureEndpoint = 'https://my-res.services.ai.azure.com';
@@ -209,6 +209,11 @@ describe('readVoiceControlSettings', () => {
     expect('needs_config' in azure).toBe(false);
     expect(azure.azure_config).toEqual({ configured: true, tenant_configured: true });
     expect(azure.selected).toBe(true);
+
+    const serialized = JSON.stringify(readback);
+    expect(serialized).not.toContain(state.azureEndpoint);
+    expect(serialized).not.toContain('my-res.services.ai.azure.com');
+    expect(serialized).not.toContain(state.azureTenantId);
   });
 
   it('marks paired_calls usable when allowed and GPT-Live is selected', () => {
@@ -322,21 +327,30 @@ describe('validateVoiceControlChange', () => {
 });
 
 describe('applyVoiceControlChange', () => {
-  it('runs inside mcp settings audit surface, verifies authorization, and writes in fixed order', async () => {
+  it('propagates mcp settings audit origin across authorization, all async writers, and follow-ups in fixed order', async () => {
     state.flags[VOICE_DISPATCHER_FLAG] = false;
     const order: string[] = [];
-    let observedOrigin: ReturnType<typeof currentSettingsOrigin> | undefined;
+    const origins: Array<{ step: string; origin: ReturnType<typeof currentSettingsOrigin> }> = [];
 
     mocks.setStoredFlag.mockImplementation(async (key, value) => {
+      origins.push({ step: `flag:${key}:before`, origin: currentSettingsOrigin() });
+      await Promise.resolve();
+      origins.push({ step: `flag:${key}:after`, origin: currentSettingsOrigin() });
       order.push(`flag:${key}=${String(value)}`);
       state.flags[key] = value;
     });
     mocks.saveVoiceSettingsUpdate.mockImplementation(async (update) => {
+      origins.push({ step: 'choices:before', origin: currentSettingsOrigin() });
+      await Promise.resolve();
+      origins.push({ step: 'choices:after', origin: currentSettingsOrigin() });
       order.push(`choices:${JSON.stringify(update)}`);
       if (typeof update.provider === 'string') state.provider = update.provider;
       if (typeof update.voice === 'string') state.voices[state.provider] = update.voice;
       if (typeof update.azureEndpoint === 'string') state.azureEndpoint = update.azureEndpoint || undefined;
       if (typeof update.azureTenantId === 'string') state.azureTenantId = update.azureTenantId || undefined;
+    });
+    mocks.runExperimentalSettingsFollowUps.mockImplementation(async () => {
+      origins.push({ step: 'followUps', origin: currentSettingsOrigin() });
     });
 
     const result = await applyVoiceControlChange(
@@ -350,12 +364,21 @@ describe('applyVoiceControlChange', () => {
         paired_calls: true,
       },
       () => {
-        observedOrigin = currentSettingsOrigin();
+        origins.push({ step: 'auth', origin: currentSettingsOrigin() });
         order.push('auth');
       },
     );
 
-    expect(observedOrigin).toEqual({ surface: 'mcp', actorId: 'dispatcher-1' });
+    expect(origins).toEqual([
+      { step: 'auth', origin: { surface: 'mcp', actorId: 'dispatcher-1' } },
+      { step: `flag:${VOICE_DISPATCHER_FLAG}:before`, origin: { surface: 'mcp', actorId: 'dispatcher-1' } },
+      { step: `flag:${VOICE_DISPATCHER_FLAG}:after`, origin: { surface: 'mcp', actorId: 'dispatcher-1' } },
+      { step: 'choices:before', origin: { surface: 'mcp', actorId: 'dispatcher-1' } },
+      { step: 'choices:after', origin: { surface: 'mcp', actorId: 'dispatcher-1' } },
+      { step: `flag:${VOICE_REMOTE_CALLS_FLAG}:before`, origin: { surface: 'mcp', actorId: 'dispatcher-1' } },
+      { step: `flag:${VOICE_REMOTE_CALLS_FLAG}:after`, origin: { surface: 'mcp', actorId: 'dispatcher-1' } },
+      { step: 'followUps', origin: { surface: 'mcp', actorId: 'dispatcher-1' } },
+    ]);
     expect(order).toEqual([
       'auth',
       `flag:${VOICE_DISPATCHER_FLAG}=true`,
@@ -363,6 +386,9 @@ describe('applyVoiceControlChange', () => {
       `flag:${VOICE_REMOTE_CALLS_FLAG}=true`,
     ]);
     expect(result.changed).toEqual(['enabled', 'voice', 'azure_endpoint', 'azure_tenant_id', 'paired_calls']);
+    const serializedSettings = JSON.stringify(result.settings);
+    expect(serializedSettings).not.toContain('my-res.services.ai.azure.com');
+    expect(serializedSettings).not.toContain('11111111-2222-3333-4444-555555555555');
     expect(mocks.settingsChanged).toHaveBeenCalledWith('experimental');
     expect(mocks.runExperimentalSettingsFollowUps).toHaveBeenCalledTimes(1);
     expect(mocks.broadcastToAllWindows).not.toHaveBeenCalled();
@@ -371,6 +397,22 @@ describe('applyVoiceControlChange', () => {
   it('broadcasts FLAG_CHANGED instead of running experimental follow-ups when only voice choices or Azure config change', async () => {
     state.azureEndpoint = 'https://existing.services.ai.azure.com';
     state.azureTenantId = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
+
+    // Voice-only update (provider omitted) still passes current provider + requested voice and returns updated voice.
+    const voiceOnly = await applyVoiceControlChange(
+      'agent-1',
+      { voice: 'alloy' },
+      () => undefined,
+    );
+    expect(mocks.saveVoiceSettingsUpdate.mock.calls.at(-1)?.[0]).toStrictEqual({
+      provider: 'gpt-live',
+      voice: 'alloy',
+    });
+    expect(voiceOnly.changed).toEqual(['voice']);
+    expect(voiceOnly.settings.voice).toBe('alloy');
+    expect(mocks.settingsChanged).not.toHaveBeenCalled();
+    expect(mocks.runExperimentalSettingsFollowUps).not.toHaveBeenCalled();
+    expect(mocks.broadcastToAllWindows).toHaveBeenLastCalledWith(IPC.VOICE.FLAG_CHANGED, true);
 
     const providerOnly = await applyVoiceControlChange(
       'agent-1',
@@ -387,7 +429,7 @@ describe('applyVoiceControlChange', () => {
     expect(providerOnly.changed).toEqual(['provider']);
     expect(mocks.settingsChanged).not.toHaveBeenCalled();
     expect(mocks.runExperimentalSettingsFollowUps).not.toHaveBeenCalled();
-    expect(mocks.broadcastToAllWindows).toHaveBeenCalledWith(IPC.VOICE.FLAG_CHANGED, true);
+    expect(mocks.broadcastToAllWindows).toHaveBeenLastCalledWith(IPC.VOICE.FLAG_CHANGED, true);
 
     const endpointOnly = await applyVoiceControlChange(
       'agent-1',
@@ -466,15 +508,21 @@ describe('applyVoiceControlChange', () => {
     const first = applyVoiceControlChange('a1', { voice: 'alloy' }, () => { events.push('first:auth'); });
     const second = applyVoiceControlChange('a2', { voice: 'compas' }, () => { events.push('second:auth'); });
 
-    // Wait a microtask turn so first reaches firstBlocked while second stays queued.
-    await Promise.resolve();
-    expect(events).toEqual(['first:auth', 'first:start']);
+    try {
+      // Wait a microtask turn so first reaches firstBlocked while second stays queued.
+      await Promise.resolve();
+      expect(events).toEqual(['first:auth', 'first:start']);
 
-    releaseFirst();
-    await expect(first).rejects.toThrow('disk write failed');
+      releaseFirst();
+      await expect(first).rejects.toThrow('disk write failed');
 
-    const secondResult = await second;
-    expect(secondResult.changed).toEqual(['voice']);
-    expect(events).toEqual(['first:auth', 'first:start', 'first:fail', 'second:auth']);
+      const secondResult = await second;
+      expect(secondResult.changed).toEqual(['voice']);
+      expect(secondResult.settings.voice).toBe('compas');
+      expect(events).toEqual(['first:auth', 'first:start', 'first:fail', 'second:auth']);
+    } finally {
+      releaseFirst();
+      await Promise.allSettled([first, second]);
+    }
   });
 });

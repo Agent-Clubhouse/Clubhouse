@@ -116,6 +116,16 @@ describe('spokenApprovalsFor', () => {
     expect(spokenApprovalsFor({}, { voiceSpokenApprovals: true })).toBe(false);
     expect(spokenApprovalsFor({ supportsVoiceApprovals: true }, { voiceSpokenApprovals: false })).toBe(false);
     expect(spokenApprovalsFor({ supportsVoiceApprovals: true }, {})).toBe(false);
+
+    // Malformed truthy non-booleans on either side must never opt in.
+    for (const malformed of ['false', 'true', 1, {}] as unknown[]) {
+      expect(
+        spokenApprovalsFor({ supportsVoiceApprovals: true }, { voiceSpokenApprovals: malformed as boolean }),
+      ).toBe(false);
+      expect(
+        spokenApprovalsFor({ supportsVoiceApprovals: malformed as boolean }, { voiceSpokenApprovals: true }),
+      ).toBe(false);
+    }
   });
 });
 

@@ -232,6 +232,24 @@ describe('readHelperAuto', () => {
     });
     expect(mocks.readProjectAgentDefaults).not.toHaveBeenCalled();
 
+    // App-wide Auto turned off propagates to both readHelperAuto and controller scopes.
+    mocks.getAutoHelpers.mockReturnValue(false);
+    const appOff = await readHelperAuto();
+    expect(appOff).toEqual({
+      effective: false,
+      source: 'default',
+      reason: 'not_enabled',
+      scopes: { app: { value: false, editable: true } },
+    });
+    const controllerAppOff = await readHelperAuto({ dispatcherController: true });
+    expect(controllerAppOff).toEqual({
+      effective: false,
+      source: 'default',
+      reason: 'not_enabled',
+      scopes: { app: { value: false, editable: true }, agent: { value: null, editable: false } },
+    });
+    mocks.getAutoHelpers.mockReturnValue(true);
+
     const policy: ResolvedOrchestrationPolicy = {
       orchestrate: true,
       access: 'same',
@@ -263,6 +281,28 @@ describe('readHelperAuto', () => {
         agent: { value: false, editable: true },
       },
     });
+
+    // Project Auto off overrides an agent whose own autoHelpers is explicitly enabled.
+    mocks.readProjectAgentDefaults.mockResolvedValue({ helperAuto: 'off' });
+    const agentOnPolicy: ResolvedOrchestrationPolicy = {
+      ...policy,
+      autoHelpers: true,
+      sources: { ...policy.sources, autoHelpers: 'agent' },
+    };
+    const agentOnConfig = { id: 'a1-on', orchestration: { autoHelpers: true } } as DurableAgentConfig;
+    const projectOverridesAgent = await readHelperAuto({ projectPath: '/proj', agent: { config: agentOnConfig, policy: agentOnPolicy } });
+    expect(projectOverridesAgent).toEqual({
+      effective: false,
+      source: 'project',
+      reason: 'project_off',
+      scopes: {
+        app: { value: true, editable: true },
+        project: { value: 'off', choices: ['off', null], editable: true },
+        persona: { value: null, editable: false },
+        agent: { value: true, editable: true },
+      },
+    });
+    mocks.readProjectAgentDefaults.mockResolvedValue({});
 
     // Agent with unset orchestration.autoHelpers reports null (never undefined).
     const unsetConfig = { id: 'a2' } as DurableAgentConfig;
@@ -549,8 +589,11 @@ describe('readHelperRouting', () => {
     expect(first.revision).toBe('r3.0');
     expect(revisions).toEqual([]);
 
-    // Project-scoped read forwards projectPath to readHelperAuto, does not bump stateEpoch, and marks rules/budget read-only.
-    mocks.checkCell.mockResolvedValue({ state: 'unverified' });
+    // Flip ONLY a single non-easy cell (codex-cli hard) to unverified; project-scoped read must not bump stateEpoch.
+    const codexHardModel = BUILTIN_PRESETS['codex-cli'].hard.model;
+    mocks.checkCell.mockImplementation(async (provider, cell) => (
+      provider === 'codex-cli' && cell.model === codexHardModel ? { state: 'unverified' } : { state: 'valid' }
+    ));
     mocks.getAutoBudgetSetting.mockReturnValue('invalid');
     mocks.readProjectAgentDefaults.mockResolvedValue({ helperAuto: 'off' });
     const projectRead = await readHelperRouting({ projectPath: '/proj' });
@@ -565,7 +608,7 @@ describe('readHelperRouting', () => {
     const overrideRead = await readHelperRouting({ projectPath: '/proj', autoContext: { dispatcher: true } });
     expect(overrideRead.auto.source).toBe('dispatcher_locked');
 
-    // App-wide read notices state change and increments stateEpoch.
+    // App-wide read notices the single non-easy cell state change and increments stateEpoch.
     const second = await readHelperRouting();
     expect(second.revision).toBe('r3.1');
     expect(revisions).toEqual(['r3.1']);
