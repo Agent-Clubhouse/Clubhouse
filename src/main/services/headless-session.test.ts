@@ -100,21 +100,21 @@ describe('headless-session', () => {
       });
     });
 
-    it('isolates non-Error throws and stringifies them', () => {
+    it('isolates non-Error throws and converts non-string values via String(error)', () => {
       runFinalizationStep('agent-2', 'notify', () => {
-        throw 'unexpected string';
+        throw 42;
       });
 
       expect(mocks.appLog).toHaveBeenCalledWith('core:headless', 'error', 'Headless finalization step failed', {
-        meta: { agentId: 'agent-2', step: 'notify', error: 'unexpected string' },
+        meta: { agentId: 'agent-2', step: 'notify', error: '42' },
       });
     });
   });
 
   describe('canEmitSessionHooks', () => {
-    it('returns true only when the exact session instance is registered for its agentId', () => {
-      const first = createSessionRecord('agent-1', makeProc(), 'stream-json', '/tmp/a.jsonl');
-      const replacement = createSessionRecord('agent-1', makeProc({ pid: 9999 }), 'stream-json', '/tmp/b.jsonl');
+    it('returns true only for the exact registered session instance, even when a replacement shares the same pid', () => {
+      const first = createSessionRecord('agent-1', makeProc({ pid: 4321 }), 'stream-json', '/tmp/a.jsonl');
+      const replacement = createSessionRecord('agent-1', makeProc({ pid: 4321 }), 'stream-json', '/tmp/b.jsonl');
 
       expect(canEmitSessionHooks(first)).toBe(false);
 
@@ -129,7 +129,7 @@ describe('headless-session', () => {
   });
 
   describe('cleanupHeadlessSession', () => {
-    it('clears killTimer, ends logRedactor run, removes only target session, and is idempotent', () => {
+    it('clears killTimer, ends logRedactor run, removes only target session, preserves closing transcript trackers, and is idempotent', () => {
       vi.useFakeTimers();
       const timerFired = vi.fn();
       const siblingTimerFired = vi.fn();
@@ -143,10 +143,21 @@ describe('headless-session', () => {
       sibling.killTimer = setTimeout(siblingTimerFired, 5_000) as unknown as ReturnType<typeof setTimeout>;
       sessions.set('agent-2', sibling);
 
+      const targetPending = Promise.resolve();
+      const siblingPending = Promise.resolve();
+      closingTranscripts.add(targetPending);
+      closingTranscripts.add(siblingPending);
+      closingTranscriptByAgent.set('agent-1', targetPending);
+      closingTranscriptByAgent.set('agent-2', siblingPending);
+
       cleanupHeadlessSession('agent-1');
 
       expect(sessions.has('agent-1')).toBe(false);
       expect(sessions.get('agent-2')).toBe(sibling);
+      expect(closingTranscripts.has(targetPending)).toBe(true);
+      expect(closingTranscripts.has(siblingPending)).toBe(true);
+      expect(closingTranscriptByAgent.get('agent-1')).toBe(targetPending);
+      expect(closingTranscriptByAgent.get('agent-2')).toBe(siblingPending);
       expect(endRun).toHaveBeenCalledTimes(1);
       vi.advanceTimersByTime(10_000);
       expect(timerFired).not.toHaveBeenCalled();
@@ -157,7 +168,16 @@ describe('headless-session', () => {
       expect(endRun).toHaveBeenCalledTimes(1);
     });
 
-    it('handles sessions without killTimer or logRedactor and unknown agentIds', () => {
+    it('ends logRedactor even when killTimer is absent, and handles bare sessions and unknown agentIds', () => {
+      const endRunNoTimer = vi.fn();
+      const redactedNoTimer = createSessionRecord('agent-redacted', makeProc(), 'stream-json', '/tmp/r.jsonl');
+      redactedNoTimer.logRedactor = { endRun: endRunNoTimer } as unknown as LogRedactor;
+      sessions.set('agent-redacted', redactedNoTimer);
+
+      cleanupHeadlessSession('agent-redacted');
+      expect(endRunNoTimer).toHaveBeenCalledTimes(1);
+      expect(sessions.has('agent-redacted')).toBe(false);
+
       const bare = createSessionRecord('agent-bare', makeProc(), 'text', '/tmp/bare.log');
       sessions.set('agent-bare', bare);
 

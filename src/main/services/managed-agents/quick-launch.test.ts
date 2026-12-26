@@ -86,20 +86,23 @@ function makeService(overrides: {
       mcps: [...s.mcps],
     })),
   );
-  const getTemplate = vi.fn(async () => {
-    if (!overrides.template) throw new ManagedError('not_found');
+  const getTemplate = vi.fn(async (id: string) => {
+    if (!overrides.template || overrides.template.id !== id) throw new ManagedError('not_found');
     return overrides.template;
   });
-  const setupFromTemplate = vi.fn(async () => ({
-    setup: overrides.fromTemplate ?? {
-      version: 1 as const,
-      blocks: [...(overrides.template?.setup.blocks ?? [])],
-      skills: [...(overrides.template?.setup.skills ?? [])],
-      mcps: [...(overrides.template?.setup.mcps ?? [CLUBHOUSE_MCP_PART_ID])],
-      templateId: overrides.template?.id,
-    },
-    settings: overrides.template?.settings ?? {},
-  }));
+  const setupFromTemplate = vi.fn(async (id: string) => {
+    if (!overrides.template || overrides.template.id !== id) throw new ManagedError('not_found');
+    return {
+      setup: overrides.fromTemplate ?? {
+        version: 1 as const,
+        blocks: [...overrides.template.setup.blocks],
+        skills: [...overrides.template.setup.skills],
+        mcps: [...overrides.template.setup.mcps],
+        templateId: overrides.template.id,
+      },
+      settings: overrides.template.settings ?? {},
+    };
+  });
   const headContent = vi.fn(async (id: string) => heads[id] ?? null);
 
   const service = {
@@ -206,33 +209,35 @@ describe('managed-agents/quick-launch', () => {
       });
       const working = {
         blocks: ['b-keep', 'b-drop'],
-        skills: ['s-keep'],
-        mcps: [CLUBHOUSE_MCP_PART_ID],
+        skills: ['s-keep', 's-drop'],
+        mcps: [CLUBHOUSE_MCP_PART_ID, 'm-keep', 'm-drop'],
       };
 
       const res = await quickRunSetup(service, working, {
         addParts: [BUILTIN_BLOCK_IDS.identity, 'b-new', 'b-new', 'b-keep', 'm-new'],
-        removeParts: ['b-drop', 'b-missing'],
+        removeParts: ['b-drop', 's-drop', 'm-drop', 'b-missing'],
       });
 
       expect(checkSetup).toHaveBeenCalledWith({
         blocks: ['b-keep', BUILTIN_BLOCK_IDS.identityHelper, 'b-new'],
         skills: [],
-        mcps: [CLUBHOUSE_MCP_PART_ID, 'm-new'],
+        mcps: [CLUBHOUSE_MCP_PART_ID, 'm-keep', 'm-new'],
       });
       expect(res).toEqual({
         setup: {
           blocks: ['b-keep', BUILTIN_BLOCK_IDS.identityHelper, 'b-new', 'b-checked-sentinel'],
           skills: ['s-keep'],
-          mcps: [CLUBHOUSE_MCP_PART_ID, 'm-new', 'm-checked-sentinel'],
+          mcps: [CLUBHOUSE_MCP_PART_ID, 'm-keep', 'm-new', 'm-checked-sentinel'],
         },
         changes: {
           added: [BUILTIN_BLOCK_IDS.identityHelper, 'b-new', 'm-new'],
-          removed: ['b-drop'],
+          removed: ['b-drop', 's-drop', 'm-drop'],
         },
       });
       // Input working setup is not mutated
       expect(working.blocks).toEqual(['b-keep', 'b-drop']);
+      expect(working.skills).toEqual(['s-keep', 's-drop']);
+      expect(working.mcps).toEqual([CLUBHOUSE_MCP_PART_ID, 'm-keep', 'm-drop']);
     });
 
     it('rejects missing, non-library, retired builtin, and unsupported-kind parts with not_found', async () => {
@@ -391,7 +396,7 @@ describe('managed-agents/quick-launch', () => {
         settings: {},
       };
 
-      const { service } = makeService({
+      const { service, getTemplate, setupFromTemplate } = makeService({
         template,
         // Drops 1 block, 1 skill, 1 mcp (dropped = 3); b-unresolved stays in fromTemplate but headContent returns null (+1 missing = 4)
         fromTemplate: {
@@ -443,8 +448,8 @@ describe('managed-agents/quick-launch', () => {
       });
 
       const projectPath = path.resolve('repo');
-      // On POSIX this segment contains a literal backslash; on Windows it is a separator. Both normalize to packages/api/.
-      const cwd = path.join(projectPath, 'packages\\api');
+      // Multi-segment backslash path proves ALL backslashes are normalized (not just the first) on every OS.
+      const cwd = path.join(projectPath, 'packages\\api\\src');
 
       const res = await quickManagedLaunch({
         service,
@@ -456,9 +461,11 @@ describe('managed-agents/quick-launch', () => {
         branch: 'feat/quick',
       });
 
+      expect(getTemplate).toHaveBeenCalledWith('tpl-2');
+      expect(setupFromTemplate).toHaveBeenCalledWith('tpl-2');
       expect(res).toEqual({
         templateId: 'tpl-2',
-        instructions: 'Agent swift-fox in packages/api/ on feat/quick (keep @@Mission)',
+        instructions: 'Agent swift-fox in packages/api/src/ on feat/quick (keep @@Mission)',
         servers: {
           docs: { command: 'npx', args: ['docs-mcp'], env_vars: ['DOCS_TOKEN'] },
         },
@@ -466,6 +473,88 @@ describe('managed-agents/quick-launch', () => {
         missing: 4,
         changes: { added: [], removed: [] },
       });
+    });
+
+    it('forwards launch-level removeParts (skill + MCP) and mcpLaunchFlags: false into quickRunSetup', async () => {
+      const identityEntry = makeEntry(BUILTIN_BLOCK_IDS.identityHelper, 'block');
+      const skillEntry = makeEntry('sk-1', 'skill');
+      const mcpDocs = makeEntry('mcp-docs', 'mcp');
+      const mcpExtra = makeEntry('mcp-extra', 'mcp');
+      const clubhouseEntry = makeEntry(CLUBHOUSE_MCP_PART_ID, 'mcp');
+      const template: ManagedTemplate = {
+        id: 'tpl-changes',
+        name: 'Removable',
+        description: '',
+        builtin: false,
+        setup: {
+          blocks: [BUILTIN_BLOCK_IDS.identity],
+          skills: ['sk-1'],
+          mcps: [CLUBHOUSE_MCP_PART_ID, 'mcp-docs'],
+        },
+        settings: {},
+      };
+      const { service, getTemplate, setupFromTemplate } = makeService({
+        template,
+        live: {
+          [BUILTIN_BLOCK_IDS.identityHelper]: identityEntry,
+          'sk-1': skillEntry,
+          'mcp-docs': mcpDocs,
+          'mcp-extra': mcpExtra,
+          [CLUBHOUSE_MCP_PART_ID]: clubhouseEntry,
+        },
+        heads: {
+          [BUILTIN_BLOCK_IDS.identityHelper]: {
+            entry: identityEntry,
+            content: { kind: 'block', content: 'Ready' },
+            droppedEnvValues: [],
+          },
+          'sk-1': {
+            entry: skillEntry,
+            content: { kind: 'skill', skillName: 'build', files: [{ path: 'SKILL.md', content: '# Build' }] },
+            droppedEnvValues: [],
+          },
+          'mcp-docs': {
+            entry: mcpDocs,
+            content: { kind: 'mcp', serverKey: 'docs', transport: 'stdio', command: 'npx', args: ['docs-mcp'] },
+            droppedEnvValues: [],
+          },
+          [CLUBHOUSE_MCP_PART_ID]: {
+            entry: clubhouseEntry,
+            content: { kind: 'mcp', serverKey: 'clubhouse', transport: 'stdio', command: 'clubhouse-mcp-bridge' },
+            droppedEnvValues: [],
+          },
+        },
+      });
+
+      const projectPath = path.resolve('repo');
+      const removedRes = await quickManagedLaunch({
+        service,
+        projectPath,
+        cwd: projectPath,
+        agentId: 'q-rem',
+        agentName: 'bold-owl',
+        templateId: 'tpl-changes',
+        removeParts: ['sk-1', 'mcp-docs'],
+      });
+
+      expect(getTemplate).toHaveBeenCalledWith('tpl-changes');
+      expect(setupFromTemplate).toHaveBeenCalledWith('tpl-changes');
+      expect(removedRes.servers).toEqual({});
+      expect(removedRes.skippedSkills).toBe(0);
+      expect(removedRes.changes).toEqual({ added: [], removed: ['sk-1', 'mcp-docs'] });
+
+      const err = await quickManagedLaunch({
+        service,
+        projectPath,
+        cwd: projectPath,
+        agentId: 'q-nomcp',
+        agentName: 'bold-owl',
+        templateId: 'tpl-changes',
+        addParts: ['mcp-extra'],
+        mcpLaunchFlags: false,
+      }).catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(ManagedError);
+      expect(err).toMatchObject({ code: 'invalid' });
     });
 
     it('uses ./ for project-root cwd and "the checked-out branch" when branch is omitted or null', async () => {

@@ -75,22 +75,38 @@ describe('headless-events', () => {
       ]);
     });
 
-    it('reports null intervals when undefined, and treats epoch 0 timestamps as defined', () => {
+    it('reports null intervals independently for lastOutputAt vs resultSeenAt, and treats epoch 0 timestamps as defined', () => {
       vi.useFakeTimers();
       vi.setSystemTime(5_000);
 
-      const empty = makeSession({
+      const outputOnly = makeSession({
         startedAt: 1_500,
-        lastOutputAt: undefined,
+        lastOutputAt: 4_000,
         resultSeenAt: undefined,
       });
-      expect(runDiagnostics(empty)).toEqual({
+      expect(runDiagnostics(outputOnly)).toEqual({
+        agentId: 'agent-1',
+        pid: 5555,
+        runMs: 3_500,
+        msSinceLastEvent: 1_000,
+        resultSeen: false,
+        msSinceResult: null,
+        events: 0,
+        rawEventTypes: {},
+      });
+
+      const resultOnly = makeSession({
+        startedAt: 1_500,
+        lastOutputAt: undefined,
+        resultSeenAt: 4_200,
+      });
+      expect(runDiagnostics(resultOnly)).toEqual({
         agentId: 'agent-1',
         pid: 5555,
         runMs: 3_500,
         msSinceLastEvent: null,
-        resultSeen: false,
-        msSinceResult: null,
+        resultSeen: true,
+        msSinceResult: 800,
         events: 0,
         rawEventTypes: {},
       });
@@ -249,12 +265,22 @@ describe('headless-events', () => {
       expect([...toolNamesById.entries()]).toEqual([['tu-1', 'Read']]);
     });
 
-    it('maps verbose user tool_result, clears tracked toolUseId, and omits missing/invalid tool_use_id fields', () => {
+    it('maps verbose user tool_result, clears only the resolved toolUseId, ignores non-iterable content, and omits invalid tool_use_id fields', () => {
       const activeToolBlocks = new Map<number, string>();
-      const toolNamesById = new Map<string, string>([['tu-1', 'Read']]);
+      const toolNamesById = new Map<string, string>([
+        ['tu-1', 'Read'],
+        ['tu-2', 'Edit'],
+      ]);
 
-      // Missing message and wrong event type emit nothing
+      // Missing message, non-iterable content object, and wrong event type emit nothing and preserve tracked tools
       expect(mapToHookEvent({ type: 'user', _ts: 20 }, activeToolBlocks, toolNamesById)).toEqual([]);
+      expect(
+        mapToHookEvent(
+          { type: 'user', _ts: 20, message: { content: { type: 'tool_result', tool_use_id: 'tu-1' } } },
+          activeToolBlocks,
+          toolNamesById,
+        ),
+      ).toEqual([]);
       expect(
         mapToHookEvent(
           { type: 'assistant', _ts: 20, message: { content: [{ type: 'tool_result', tool_use_id: 'tu-1' }] } },
@@ -262,8 +288,10 @@ describe('headless-events', () => {
           toolNamesById,
         ),
       ).toEqual([]);
+      expect(toolNamesById.get('tu-1')).toBe('Read');
 
-      const post = mapToHookEvent(
+      // Resolving tu-1 deletes only tu-1 while preserving sibling tu-2
+      const firstBatch = mapToHookEvent(
         {
           type: 'user',
           _ts: 1_500,
@@ -281,15 +309,28 @@ describe('headless-events', () => {
         toolNamesById,
       );
 
-      expect(post).toEqual([
+      expect(firstBatch).toEqual([
         { kind: 'post_tool', toolName: 'Read', toolUseId: 'tu-1', timestamp: 1_500 },
         { kind: 'post_tool', toolUseId: 'tu-1', timestamp: 1_500 },
         { kind: 'post_tool', timestamp: 1_500 },
         { kind: 'post_tool', timestamp: 1_500 },
       ]);
-      expect('toolName' in post[1]).toBe(false);
-      expect('toolUseId' in post[2]).toBe(false);
-      expect('toolUseId' in post[3]).toBe(false);
+      expect('toolName' in firstBatch[1]).toBe(false);
+      expect('toolUseId' in firstBatch[2]).toBe(false);
+      expect('toolUseId' in firstBatch[3]).toBe(false);
+      expect(toolNamesById.has('tu-1')).toBe(false);
+      expect(toolNamesById.get('tu-2')).toBe('Edit');
+
+      const secondBatch = mapToHookEvent(
+        {
+          type: 'user',
+          _ts: 1_600,
+          message: { content: [{ type: 'tool_result', tool_use_id: 'tu-2' }] },
+        },
+        activeToolBlocks,
+        toolNamesById,
+      );
+      expect(secondBatch).toEqual([{ kind: 'post_tool', toolName: 'Edit', toolUseId: 'tu-2', timestamp: 1_600 }]);
       expect(toolNamesById.size).toBe(0);
     });
 
@@ -346,6 +387,28 @@ describe('headless-events', () => {
 
       expect(mapToHookEvent({ type: 'content_block_stop', index: 0, _ts: 3_100 }, activeToolBlocks)).toEqual([
         { kind: 'post_tool', toolName: 'Bash', timestamp: 3_100 },
+      ]);
+      expect(activeToolBlocks.size).toBe(0);
+
+      // Positive legacy indices (1, 2) are tracked and matched out of order
+      expect(
+        mapToHookEvent(
+          { type: 'content_block_start', index: 1, content_block: { type: 'tool_use', name: 'Read' }, _ts: 3_110 },
+          activeToolBlocks,
+        ),
+      ).toEqual([{ kind: 'pre_tool', toolName: 'Read', timestamp: 3_110 }]);
+      expect(
+        mapToHookEvent(
+          { type: 'content_block_start', index: 2, content_block: { type: 'tool_use', name: 'Edit' }, _ts: 3_120 },
+          activeToolBlocks,
+        ),
+      ).toEqual([{ kind: 'pre_tool', toolName: 'Edit', timestamp: 3_120 }]);
+      expect(mapToHookEvent({ type: 'content_block_stop', index: 2, _ts: 3_130 }, activeToolBlocks)).toEqual([
+        { kind: 'post_tool', toolName: 'Edit', timestamp: 3_130 },
+      ]);
+      expect(activeToolBlocks.get(1)).toBe('Read');
+      expect(mapToHookEvent({ type: 'content_block_stop', index: 1, _ts: 3_140 }, activeToolBlocks)).toEqual([
+        { kind: 'post_tool', toolName: 'Read', timestamp: 3_140 },
       ]);
       expect(activeToolBlocks.size).toBe(0);
 

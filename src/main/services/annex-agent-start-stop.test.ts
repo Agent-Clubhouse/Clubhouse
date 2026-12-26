@@ -305,7 +305,7 @@ describe('annex-agent-start-stop', () => {
   });
 
   describe('handleKillAgentWs', () => {
-    it('stops a durable agent, prefers info.project.path over registration.projectPath and registration.orchestrator over config.orchestrator', async () => {
+    it('stops a durable agent, prefers info.project.path over registration.projectPath and registration.orchestrator over config.orchestrator, and waits for stop before acking', async () => {
       const ws = makeWs();
       mocks.findAgentAcrossProjects.mockResolvedValue({
         config: makeDurableConfig({ orchestrator: 'claude-code' }),
@@ -315,7 +315,24 @@ describe('annex-agent-start-stop', () => {
         makeRegistration({ projectPath: '/workspace/reg-proj', orchestrator: 'codex' }),
       );
 
-      await handleKillAgentWs(ws, 'agent-1');
+      let resolveKill!: () => void;
+      mocks.killAgent.mockImplementation(
+        () =>
+          new Promise<void>((resolve) => {
+            resolveKill = resolve;
+          }),
+      );
+
+      const killPromise = handleKillAgentWs(ws, 'agent-1');
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+
+      expect(mocks.killAgent).toHaveBeenCalledTimes(1);
+      expect(mocks.safeSend).not.toHaveBeenCalled();
+
+      resolveKill();
+      await killPromise;
 
       expect(mocks.controlFence).toHaveBeenCalledWith(ws);
       expect(mocks.killAgent).toHaveBeenCalledWith(
@@ -394,54 +411,104 @@ describe('annex-agent-start-stop', () => {
       expect(mocks.killAgent).not.toHaveBeenCalled();
     });
 
-    it('answers another controller shell as agent_not_found only after awaiting lookup (no existence oracle)', async () => {
+    it('answers another controller shell as agent_not_found only after deferred lookup settles (no existence oracle)', async () => {
       const ws = makeWs();
       const events: string[] = [];
+      let resolveLookup!: (value: { config: DurableAgentConfig; project: Project }) => void;
       mocks.shellsIsAnothers.mockImplementation(() => {
         events.push('isAnothers');
         return true;
       });
-      mocks.findAgentAcrossProjects.mockImplementation(async () => {
-        events.push('findAgentAcrossProjects');
-        return { config: makeDurableConfig(), project: makeProject() };
-      });
+      mocks.findAgentAcrossProjects.mockImplementation(
+        () =>
+          new Promise((resolve) => {
+            events.push('findAgentAcrossProjects');
+            resolveLookup = resolve;
+          }),
+      );
       mocks.registryGet.mockReturnValue(makeRegistration());
       mocks.getShellCwd.mockReturnValue('/workspace/shell');
       mocks.sendWsError.mockImplementation(() => {
         events.push('sendWsError');
       });
 
-      await handleKillAgentWs(ws, 'foreign-shell');
+      const killPromise = handleKillAgentWs(ws, 'foreign-shell');
+      await Promise.resolve();
+      await Promise.resolve();
+
+      // Lookup has started, but no response may be sent before lookup settles
+      expect(events).toEqual(['isAnothers', 'findAgentAcrossProjects']);
+      expect(mocks.sendWsError).not.toHaveBeenCalled();
+      expect(mocks.safeSend).not.toHaveBeenCalled();
+
+      resolveLookup({ config: makeDurableConfig(), project: makeProject() });
+      await killPromise;
 
       expect(events).toEqual(['isAnothers', 'findAgentAcrossProjects', 'sendWsError']);
       expect(mocks.sendWsError).toHaveBeenCalledWith(ws, 'agent_not_found');
       expect(mocks.controlStillAllowed).not.toHaveBeenCalled();
       expect(mocks.killAgent).not.toHaveBeenCalled();
+      expect(mocks.safeSend).not.toHaveBeenCalled();
     });
 
-    it('returns authorization_revoked when control is lost or shell becomes foreign during lookup await', async () => {
+    it('re-checks control and shell ownership AFTER lookup settles, returning authorization_revoked without killing', async () => {
       const ws = makeWs();
-      mocks.findAgentAcrossProjects.mockResolvedValue({
-        config: makeDurableConfig(),
-        project: makeProject(),
-      });
-      mocks.controlStillAllowed.mockReturnValue(false);
 
-      await handleKillAgentWs(ws, 'agent-1');
+      // Case 1: control is revoked while lookup is pending
+      let controlAllowed = true;
+      let resolveLookup1!: (value: { config: DurableAgentConfig; project: Project }) => void;
+      mocks.controlStillAllowed.mockImplementation(() => controlAllowed);
+      mocks.findAgentAcrossProjects.mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveLookup1 = resolve;
+          }),
+      );
+
+      const p1 = handleKillAgentWs(ws, 'agent-1');
+      await Promise.resolve();
+      expect(mocks.controlStillAllowed).not.toHaveBeenCalled();
+      expect(mocks.sendWsError).not.toHaveBeenCalled();
+
+      controlAllowed = false;
+      resolveLookup1({ config: makeDurableConfig(), project: makeProject() });
+      await p1;
+
       expect(mocks.sendWsError).toHaveBeenCalledWith(ws, 'authorization_revoked');
       expect(mocks.killAgent).not.toHaveBeenCalled();
+      expect(mocks.safeSend).not.toHaveBeenCalled();
 
-      // Case 2: controlStillAllowed stays true, but shell becomes another controller's after await
+      // Case 2: controlStillAllowed stays true, but shell becomes another controller's while lookup is pending
       mocks.sendWsError.mockClear();
-      mocks.controlStillAllowed.mockReturnValue(true);
-      mocks.shellsIsAnothers.mockReturnValueOnce(false).mockReturnValueOnce(true);
+      mocks.shellsIsAnothers.mockClear();
+      controlAllowed = true;
+      let foreignNow = false;
+      let resolveLookup2!: (value: { config: DurableAgentConfig; project: Project }) => void;
+      mocks.shellsIsAnothers.mockImplementation(() => foreignNow);
+      mocks.findAgentAcrossProjects.mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveLookup2 = resolve;
+          }),
+      );
 
-      await handleKillAgentWs(ws, 'shell-raced');
+      const p2 = handleKillAgentWs(ws, 'shell-raced');
+      await Promise.resolve();
+      // Only the initial entry check ran before lookup settled
+      expect(mocks.shellsIsAnothers).toHaveBeenCalledTimes(1);
+      expect(mocks.sendWsError).not.toHaveBeenCalled();
+
+      foreignNow = true;
+      resolveLookup2({ config: makeDurableConfig(), project: makeProject() });
+      await p2;
+
+      expect(mocks.shellsIsAnothers).toHaveBeenCalledTimes(2);
       expect(mocks.sendWsError).toHaveBeenCalledWith(ws, 'authorization_revoked');
       expect(mocks.killAgent).not.toHaveBeenCalled();
+      expect(mocks.safeSend).not.toHaveBeenCalled();
     });
 
-    it('logs failure and forwards Error message or falls back to stop_failed for non-Error throws', async () => {
+    it('logs failure, forwards Error message or stop_failed, and never sends kill:ack on rejected kills', async () => {
       const ws = makeWs();
       mocks.findAgentAcrossProjects.mockResolvedValue({
         config: makeDurableConfig(),
@@ -453,9 +520,11 @@ describe('annex-agent-start-stop', () => {
       await handleKillAgentWs(ws, 'agent-1');
       expect(mocks.logFailure).toHaveBeenCalledWith('core:annex', 'Failed to stop remote agent', err, { agentId: 'agent-1' });
       expect(mocks.sendWsError).toHaveBeenCalledWith(ws, 'kill_denied');
+      expect(mocks.safeSend).not.toHaveBeenCalled();
 
       mocks.logFailure.mockClear();
       mocks.sendWsError.mockClear();
+      mocks.safeSend.mockClear();
       mocks.killAgent.mockRejectedValueOnce('raw non-error rejection');
       await handleKillAgentWs(ws, 'agent-1');
       expect(mocks.logFailure).toHaveBeenCalledWith(
@@ -465,6 +534,7 @@ describe('annex-agent-start-stop', () => {
         { agentId: 'agent-1' },
       );
       expect(mocks.sendWsError).toHaveBeenCalledWith(ws, 'stop_failed');
+      expect(mocks.safeSend).not.toHaveBeenCalled();
     });
   });
 
