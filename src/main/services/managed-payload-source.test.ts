@@ -288,17 +288,42 @@ describe('preparation, integrity checks, and publication witness', () => {
     ).rejects.toThrow('managed_skills_stale');
     expect(hPubFail.close).toHaveBeenCalledTimes(1);
 
-    // Final current() at end of prepare closes target lease on failure.
-    const hFenceFail = makeTargetHandle();
+    // Final current() at end of prepare closes target lease on failure and awaits close completion.
+    let closeStarted!: () => void;
+    const onCloseStarted = new Promise<void>((resolve) => {
+      closeStarted = resolve;
+    });
+    let resolveClose!: () => void;
+    const closePromise = new Promise<void>((resolve) => {
+      resolveClose = resolve;
+    });
+    const hFenceFail = makeTargetHandle({
+      close: vi.fn(() => {
+        closeStarted();
+        return closePromise;
+      }),
+    });
     let calls = 0;
     const lateFailFence = () => {
       calls++;
       if (calls >= 2) throw new HostOperationError('managed_skills_authorization_revoked');
     };
-    await expect(
-      createManagedSkillSource(makeDeps(hFenceFail))({ projectId: 'p1', agentId: AGENT_ID, partId: SKILL_ID }, lateFailFence),
-    ).rejects.toThrow('managed_skills_authorization_revoked');
+    let settled = false;
+    const pending = createManagedSkillSource(makeDeps(hFenceFail))(
+      { projectId: 'p1', agentId: AGENT_ID, partId: SKILL_ID },
+      lateFailFence,
+    ).catch((err: unknown) => {
+      settled = true;
+      throw err;
+    });
+    await onCloseStarted;
+    await Promise.resolve();
+    await Promise.resolve();
     expect(hFenceFail.close).toHaveBeenCalledTimes(1);
+    expect(settled).toBe(false);
+    resolveClose();
+    await expect(pending).rejects.toThrow('managed_skills_authorization_revoked');
+    expect(settled).toBe(true);
   });
 
   it('closes target lease when preparation fails on malformed catalog, revision mismatch, metadata, parseDraft, or agents', async () => {
@@ -326,6 +351,14 @@ describe('preparation, integrity checks, and publication witness', () => {
       createManagedSkillSource(makeDeps(h3))({ projectId: 'p1', agentId: AGENT_ID, partId: SKILL_ID }, currentFence),
     ).rejects.toThrow('managed_skills_unavailable');
     expect(h3.close).toHaveBeenCalledTimes(1);
+
+    // 3b. Revision number mismatch with matching assetId and payload hash.
+    const h3b = makeTargetHandle();
+    writeRevision(SKILL_ID, 'skill', 1, defaultSkillPayload, { revision: 2 });
+    await expect(
+      createManagedSkillSource(makeDeps(h3b))({ projectId: 'p1', agentId: AGENT_ID, partId: SKILL_ID }, currentFence),
+    ).rejects.toThrow('managed_skills_unavailable');
+    expect(h3b.close).toHaveBeenCalledTimes(1);
 
     // 4. Falsy non-nullish part metadata ('' -> ?? retains '' and fails isRecord).
     const h4 = makeTargetHandle();
@@ -643,6 +676,14 @@ describe('validate() and selectionPolicies()', () => {
     )({ projectId: 'p1', agentId: AGENT_ID, partId: SKILL_ID }, currentFence);
     expect(() => missingCached.validate('fork')).toThrow('managed_skills_unavailable');
 
+    // 3b. Valid disk row but warm cache row has matching createdAt and different id fails selectionPolicies.
+    const wrongIdCached = await createManagedSkillSource(
+      makeDeps(makeTargetHandle(), {
+        cached: () => loadedSnapshot([makeAgent({ id: OTHER_AGENT_ID, createdAt: AGENT_CREATED_AT })]),
+      }),
+    )({ projectId: 'p1', agentId: AGENT_ID, partId: SKILL_ID }, currentFence);
+    expect(() => wrongIdCached.validate('fork')).toThrow('managed_skills_unavailable');
+
     // 4. Corrupt disk policy with valid warm cache policy fails (proves rows[0] validated).
     writeAgentsFile([makeAgent({ sandbox: null as unknown as DurableAgentConfig['sandbox'] })]);
     const serviceFn = vi.fn();
@@ -688,7 +729,12 @@ describe('apply() guarded writes, partial outcomes, and retirement', () => {
       }),
     });
 
-    const createPart = vi.fn(async (_input, _opts, guard?: ManagedPartWritePrecondition) => {
+    const createPart = vi.fn(async (input, _opts, guard?: ManagedPartWritePrecondition) => {
+      expect(input).toEqual({
+        name: defaultSkillDraft.name,
+        description: defaultSkillDraft.description,
+        content: { kind: 'skill', ...defaultSkillDraft.content },
+      });
       guard?.catalog?.check();
       guard?.catalog?.effect?.('catalog');
       const currentCatalog = JSON.parse(fs.readFileSync(path.join(catalogDir, 'catalog.json'), 'utf8'));
@@ -747,13 +793,14 @@ describe('apply() guarded writes, partial outcomes, and retirement', () => {
     const flush = vi.fn(async () => {});
     const updatedEntry = makeCatalogEntry(SKILL_ID, 'skill', defaultSkillDraft.name, defaultSkillDraft.content, { revision: 2 });
     const updatePart = vi.fn(async (input, guard?: ManagedPartWritePrecondition) => {
-      expect(input).toMatchObject({
+      expect(input).toEqual({
         id: SKILL_ID,
         expectedRevision: 1,
         expectedName: 'Original Skill',
         expectedDescription: '',
         name: defaultSkillDraft.name,
         description: defaultSkillDraft.description,
+        content: { kind: 'skill', ...defaultSkillDraft.content },
       });
       guard?.catalog?.check();
       guard?.catalog?.effect?.('catalog');
@@ -988,12 +1035,179 @@ describe('apply() guarded writes, partial outcomes, and retirement', () => {
 
     const beforeFlush = await runBackToSharedFence('beforeFlush');
     expect(beforeFlush.flush).not.toHaveBeenCalled();
-    expect(beforeFlush.outcome.result?.complete).toBe(false);
+    expect(beforeFlush.outcome).toEqual({
+      applied: true,
+      result: {
+        partId: SKILL_ID,
+        complete: false,
+        catalog: 'not_changed',
+        metadata: 'not_changed',
+        selection: 'unknown',
+      },
+      error: 'managed_skills_partial_or_unknown',
+    });
     writeAgentsFile([makeAgent()]);
 
     const inFlush = await runBackToSharedFence('inFlush');
     expect(inFlush.flush).toHaveBeenCalledTimes(1);
-    expect(inFlush.outcome.result?.complete).toBe(false);
+    expect(inFlush.outcome).toEqual({
+      applied: true,
+      result: {
+        partId: SKILL_ID,
+        complete: false,
+        catalog: 'not_changed',
+        metadata: 'not_changed',
+        selection: 'unknown',
+      },
+      error: 'managed_skills_partial_or_unknown',
+    });
+
+    // 7. Tripping fence immediately before catalog.check, metadata.prepare, and setup.persistence.check
+    // each independently blocks the subsequent stage.
+    writeCatalog({ [SKILL_ID]: makeCatalogEntry(SKILL_ID, 'skill', 'Original Skill', defaultSkillPayload) });
+    writeState({ version: 1, parts: {} });
+    writeAgentsFile([makeAgent()]);
+
+    // 7a. catalog.check blocks catalog.effect when fence trips right before it.
+    let tripCatalogCheck = false;
+    const afterCatalogCheck = vi.fn();
+    const pCatCheck = await createManagedSkillSource(
+      makeDeps(makeTargetHandle(), {}, {
+        createPart: vi.fn(async (_in, _o, guard?: ManagedPartWritePrecondition) => {
+          tripCatalogCheck = true;
+          guard?.catalog?.check();
+          afterCatalogCheck();
+          return { id: 'unreachable' };
+        }),
+      }),
+    )({ projectId: 'p1', agentId: AGENT_ID }, currentFence);
+    await expect(
+      pCatCheck.apply('create', defaultSkillDraft, () => {
+        if (tripCatalogCheck) throw new HostOperationError('managed_skills_authorization_revoked');
+      }),
+    ).rejects.toThrow('managed_skills_authorization_revoked');
+    expect(afterCatalogCheck).not.toHaveBeenCalled();
+
+    // 7b. metadata.prepare blocks metadata write when fence trips right before it.
+    let tripMetaPrepare = false;
+    const afterMetaPrepare = vi.fn();
+    const metaCheckEntry = makeCatalogEntry('skill-meta-guard', 'skill', defaultSkillDraft.name, defaultSkillDraft.content);
+    const pMetaPrepare = await createManagedSkillSource(
+      makeDeps(makeTargetHandle(), {}, {
+        createPart: vi.fn(async (_in, _o, guard?: ManagedPartWritePrecondition) => {
+          guard?.catalog?.check();
+          guard?.catalog?.effect?.('catalog');
+          const cat = JSON.parse(fs.readFileSync(path.join(catalogDir, 'catalog.json'), 'utf8'));
+          cat.assets['skill-meta-guard'] = metaCheckEntry;
+          fs.writeFileSync(path.join(catalogDir, 'catalog.json'), JSON.stringify(cat));
+          guard?.catalog?.committed?.(metaCheckEntry);
+          tripMetaPrepare = true;
+          await guard?.metadata?.prepare?.();
+          afterMetaPrepare();
+          return { id: 'skill-meta-guard' };
+        }),
+      }),
+    )({ projectId: 'p1', agentId: AGENT_ID }, currentFence);
+    const metaOutcome = await pMetaPrepare.apply('create', defaultSkillDraft, () => {
+      if (tripMetaPrepare) throw new HostOperationError('managed_skills_authorization_revoked');
+    });
+    expect(afterMetaPrepare).not.toHaveBeenCalled();
+    expect(metaOutcome).toEqual({
+      applied: true,
+      result: {
+        partId: 'skill-meta-guard',
+        complete: false,
+        catalog: 'committed',
+        metadata: 'unknown',
+        selection: 'unknown',
+      },
+      error: 'managed_skills_partial_or_unknown',
+    });
+
+    // 7c. metadata.check blocks metadata atomicCommitted when fence trips right before it.
+    writeCatalog({ [SKILL_ID]: makeCatalogEntry(SKILL_ID, 'skill', 'Original Skill', defaultSkillPayload) });
+    let tripMetaCheck = false;
+    const afterMetaCheck = vi.fn();
+    const metaCheckEntry2 = makeCatalogEntry('skill-meta-check-guard', 'skill', defaultSkillDraft.name, defaultSkillDraft.content);
+    const pMetaCheck = await createManagedSkillSource(
+      makeDeps(makeTargetHandle(), {}, {
+        createPart: vi.fn(async (_in, _o, guard?: ManagedPartWritePrecondition) => {
+          guard?.catalog?.check();
+          guard?.catalog?.effect?.('catalog');
+          const cat = JSON.parse(fs.readFileSync(path.join(catalogDir, 'catalog.json'), 'utf8'));
+          cat.assets['skill-meta-check-guard'] = metaCheckEntry2;
+          fs.writeFileSync(path.join(catalogDir, 'catalog.json'), JSON.stringify(cat));
+          guard?.catalog?.committed?.(metaCheckEntry2);
+          await guard?.metadata?.prepare?.();
+          tripMetaCheck = true;
+          guard?.metadata?.check();
+          afterMetaCheck();
+          return { id: 'skill-meta-check-guard' };
+        }),
+      }),
+    )({ projectId: 'p1', agentId: AGENT_ID }, currentFence);
+    const metaCheckOutcome = await pMetaCheck.apply('create', defaultSkillDraft, () => {
+      if (tripMetaCheck) throw new HostOperationError('managed_skills_authorization_revoked');
+    });
+    expect(afterMetaCheck).not.toHaveBeenCalled();
+    expect(metaCheckOutcome).toEqual({
+      applied: true,
+      result: {
+        partId: 'skill-meta-check-guard',
+        complete: false,
+        catalog: 'committed',
+        metadata: 'unknown',
+        selection: 'unknown',
+      },
+      error: 'managed_skills_partial_or_unknown',
+    });
+
+    // 7d. setup.prepare, setup.persistence.prepare, and setup.persistence.check each block when fence trips right before them.
+    for (const stage of ['setupPrepare', 'persistencePrepare', 'persistenceCheck'] as const) {
+      writeCatalog({ [SKILL_ID]: makeCatalogEntry(SKILL_ID, 'skill', 'Original Skill', defaultSkillPayload) });
+      const createdId = `skill-${stage}`;
+      let tripped = false;
+      const afterStage = vi.fn();
+      const pStage = await createManagedSkillSource(
+        makeDeps(makeTargetHandle(), {}, {
+          createPart: vi.fn(async (_in, _o, guard?: ManagedPartWritePrecondition) => {
+            const entry = makeCatalogEntry(createdId, 'skill', defaultSkillDraft.name, defaultSkillDraft.content);
+            guard?.catalog?.check();
+            guard?.catalog?.effect?.('catalog');
+            const cat = JSON.parse(fs.readFileSync(path.join(catalogDir, 'catalog.json'), 'utf8'));
+            cat.assets[createdId] = entry;
+            fs.writeFileSync(path.join(catalogDir, 'catalog.json'), JSON.stringify(cat));
+            guard?.catalog?.committed?.(entry);
+            const stateBody = JSON.stringify({ version: 1, parts: { [createdId]: { description: 'ok' } } });
+            fs.writeFileSync(path.join(stateDir, 'state.json'), stateBody);
+            guard?.metadata?.atomicCommitted?.(stateBody);
+            return { id: createdId };
+          }),
+          saveSetup: vi.fn(async (_r, _a, _n, opts?: { precondition?: ManagedPartWritePrecondition['setup'] }) => {
+            tripped = true;
+            if (stage === 'setupPrepare') await opts?.precondition?.prepare?.();
+            else if (stage === 'persistencePrepare') await opts?.precondition?.persistence?.prepare?.();
+            else opts?.precondition?.persistence?.check();
+            afterStage();
+          }),
+        }),
+      )({ projectId: 'p1', agentId: AGENT_ID }, currentFence);
+      const stageOutcome = await pStage.apply('create', defaultSkillDraft, () => {
+        if (tripped) throw new HostOperationError('managed_skills_authorization_revoked');
+      });
+      expect(afterStage).not.toHaveBeenCalled();
+      expect(stageOutcome).toEqual({
+        applied: true,
+        result: {
+          partId: createdId,
+          complete: false,
+          catalog: 'committed',
+          metadata: 'saved',
+          selection: 'unknown',
+        },
+        error: 'managed_skills_partial_or_unknown',
+      });
+    }
   });
 
   it('rejects unhealthy catalog/metadata commits and post-acceptance corrupt execution policies', async () => {

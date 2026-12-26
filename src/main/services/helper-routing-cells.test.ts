@@ -251,6 +251,31 @@ describe('resolveCell', () => {
     });
   });
 
+  it('uses a valid saved minimum or maximum cell directly without following its difficulty', async () => {
+    const customMin: PresetCell = { model: 'custom-min-model', effort: 'medium' };
+    const customEasy: PresetCell = { model: 'custom-easy-model', effort: 'low' };
+    vi.mocked(orchestrationSettings.getPresets).mockReturnValue({
+      'claude-code': { minimum: customMin, easy: customEasy },
+    });
+    const min = await resolveCell('claude-code', 'minimum');
+    expect(min).toStrictEqual({
+      resolved: { cell: customMin, source: 'custom_mapping', fallback: 'none' },
+      problems: [],
+    });
+    expect('follows' in min.resolved!).toBe(false);
+
+    const customMax: PresetCell = { model: 'custom-max-model', effort: null };
+    vi.mocked(orchestrationSettings.getPresets).mockReturnValue({
+      'claude-code': { maximum: customMax, hard: { model: 'custom-hard-model', effort: 'high' } },
+    });
+    const max = await resolveCell('claude-code', 'maximum');
+    expect(max).toStrictEqual({
+      resolved: { cell: customMax, source: 'custom_mapping', fallback: 'none' },
+      problems: [],
+    });
+    expect('follows' in max.resolved!).toBe(false);
+  });
+
   it('falls back to followed difficulty with builtin_preset when saved bound level is stale', async () => {
     vi.mocked(orchestrationSettings.getPresets).mockReturnValue({
       'claude-code': { minimum: { model: 'stale-min', effort: null } },
@@ -363,6 +388,27 @@ describe('resolveAutoLevel', () => {
       follows: 'easy',
       warning: 'fallback catalogue',
     });
+
+    // Saved custom bound level returns custom_mapping directly without follows.
+    vi.mocked(checkHelperModel).mockResolvedValue({ ok: true });
+    vi.mocked(orchestrationSettings.getPresets).mockReturnValue({
+      'claude-code': {
+        minimum: { model: 'custom-min-model', effort: 'medium' },
+        easy: { model: 'custom-easy-model', effort: 'low' },
+      },
+    });
+    const customBound = await resolveAutoLevel('claude-code', 'minimum');
+    expect(customBound).toStrictEqual({
+      ok: true,
+      provider: 'claude-code',
+      level: 'minimum',
+      model: 'custom-min-model',
+      effort: 'medium',
+      source: 'custom_mapping',
+      fallback: 'none',
+    });
+    expect('follows' in customBound).toBe(false);
+    expect('warning' in customBound).toBe(false);
   });
 });
 

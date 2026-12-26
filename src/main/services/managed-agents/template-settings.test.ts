@@ -97,11 +97,27 @@ describe('settingsOf', () => {
     expect('idleSleep' in minimalResult).toBe(false);
     expect(agentAccess).not.toHaveBeenCalled();
 
-    // Legacy freeAgentMode triggers agentAccess even without access field.
+    // Legacy freeAgentMode: true and freeAgentMode: false both trigger agentAccess without access field.
     vi.mocked(agentAccess).mockReturnValue('full_access');
     const legacy = baseAgent({ freeAgentMode: true, idleSleep: 'never' });
     expect(settingsOf(legacy, '/legacy', [])).toEqual({ access: 'full_access', idleSleep: 'never' });
     expect(agentAccess).toHaveBeenCalledWith(legacy, '/legacy');
+
+    vi.mocked(agentAccess).mockClear();
+    vi.mocked(agentAccess).mockReturnValue('ask');
+    const legacyOff = baseAgent({ freeAgentMode: false });
+    expect(settingsOf(legacyOff, '/legacy-off', [])).toStrictEqual({ access: 'ask' });
+    expect(agentAccess).toHaveBeenCalledWith(legacyOff, '/legacy-off');
+
+    // Explicit non-empty grants list skips carriedAgentGrants lookup and returns those exact stripped grants.
+    vi.mocked(carriedAgentGrants).mockClear();
+    const explicitGrants: GrantChange[] = [
+      { action: 'agent.wake', target: { kind: 'connected' }, mode: 'ask', by: 'dispatcher', at: '2026-01-02T00:00:00.000Z' },
+    ];
+    expect(settingsOf(baseAgent(), '/proj', explicitGrants)).toStrictEqual({
+      grants: [{ action: 'agent.wake', target: { kind: 'connected' }, mode: 'ask' }],
+    });
+    expect(carriedAgentGrants).not.toHaveBeenCalled();
   });
 });
 

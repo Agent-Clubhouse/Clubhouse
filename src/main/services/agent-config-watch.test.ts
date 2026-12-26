@@ -36,7 +36,7 @@ import {
   newCacheEntry,
   onAgentConfigChanged,
 } from './agent-config-cache';
-import { agentsConfigPath, hashAgentsFile } from './agents-file';
+import { agentsConfigPath, agentsFileSignature, hashAgentsFile } from './agents-file';
 import { appLog } from './log-service';
 import {
   AGENTS_FILE_CHECK_INTERVAL_MS,
@@ -345,8 +345,8 @@ describe('watcher events, filtering, and cache invalidation', () => {
     watchers[2].emitter.emit('error', new Error('EIO-3'));
     expect(configCache.get(projectPath)).toBe(dirty);
 
-    // Supersede watcher in configWatchers without stopping the old handle: old handle's
-    // error and change must not act on the replacement entry or drop the clean cache on error.
+    // Supersede watcher in configWatchers while the old handle is STILL ARMED:
+    // a change from the superseded watcher must not overwrite the replacement watcher's signature.
     const active = configWatchers.get(projectPath)!;
     closeConfigWatch(projectPath, active);
     ensureConfigWatcher(projectPath);
@@ -359,16 +359,16 @@ describe('watcher events, filtering, and cache invalidation', () => {
     };
     configWatchers.set(projectPath, replacement);
 
+    writeAgents([sampleAgent('superseded-change-while-armed')]);
+    oldWatcherHandle.fire('change', 'agents.json');
+    await settleAgentsFileChecksForTests();
+    expect(replacement.signature).toBe('replacement-sig');
+
+    // Separately, emitting an error on a still-armed superseded watcher must not drop the clean cache entry.
     const freshClean = newCacheEntry([sampleAgent('alpha')], initial, false);
     configCache.set(projectPath, freshClean);
     oldWatcherHandle.emitter.emit('error', new Error('late-old-error'));
     expect(configCache.get(projectPath)).toBe(freshClean);
-
-    // A late change from a superseded watcher must not overwrite the replacement watcher's signature.
-    writeAgents([sampleAgent('superseded-change')]);
-    oldWatcherHandle.fire('change', 'agents.json');
-    await settleAgentsFileChecksForTests();
-    expect(replacement.signature).toBe('replacement-sig');
   });
 });
 
@@ -466,12 +466,25 @@ describe('self-write suppression (isOwnAgentsText & isOwnAgentsWrite)', () => {
       const targetFile = path.join(tempDir, 'real-agents.json');
       fs.writeFileSync(targetFile, sameLenText, 'utf8');
       fs.symlinkSync(targetFile, agentsFile);
+      // 5a. Recorded bytes match symlink stat size -> catches `!stats.isFile()` removal.
       const linkSize = fs.lstatSync(agentsFile).size;
       const entry4 = newCacheEntry([sampleAgent('bravo')], sameLenText, false);
       configCache.set(projectPath, entry4);
       watched.lastSelfWrite = { hash: hashAgentsFile(sameLenText), bytes: linkSize, diskSnapshot: sameLenText };
       watchers[0].fire('change', 'agents.json');
       expect(notified).toHaveLength(5);
+      expect(configCache.has(projectPath)).toBe(false);
+
+      // 5b. Recorded bytes match symlink TARGET file size -> catches `lstatSync` -> `statSync`.
+      const entry5 = newCacheEntry([sampleAgent('bravo')], sameLenText, false);
+      configCache.set(projectPath, entry5);
+      watched.lastSelfWrite = {
+        hash: hashAgentsFile(sameLenText),
+        bytes: Buffer.byteLength(sameLenText),
+        diskSnapshot: sameLenText,
+      };
+      watchers[0].fire('change', 'agents.json');
+      expect(notified).toHaveLength(6);
       expect(configCache.has(projectPath)).toBe(false);
     }
   });
@@ -494,11 +507,17 @@ describe('backstop polling and closeConfigWatch', () => {
     await settleAgentsFileChecksForTests();
     expect(notified).toEqual([]);
 
-    // External edit without fs.watch event is detected on next tick.
+    // External edit without fs.watch event is NOT checked at 4999ms, and IS detected at exactly 5000ms.
+    vi.mocked(agentsFileSignature).mockClear();
     writeAgents([sampleAgent('missed-edit-longer')]);
-    vi.advanceTimersByTime(5_000);
+    vi.advanceTimersByTime(4_999);
     await settleAgentsFileChecksForTests();
+    expect(agentsFileSignature).not.toHaveBeenCalled();
+    expect(notified).toEqual([]);
 
+    vi.advanceTimersByTime(1);
+    await settleAgentsFileChecksForTests();
+    expect(agentsFileSignature).toHaveBeenCalledTimes(1);
     expect(notified).toEqual([projectPath]);
     expect(configCache.has(projectPath)).toBe(false);
     expect(appLog).toHaveBeenCalledWith(
