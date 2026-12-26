@@ -78,8 +78,7 @@ interface ManagedSession {
   outputChunks: string[];
   outputHead: number;
   outputSize: number;
-  bufferCache: string;
-  bufferCacheDirty: boolean;
+  bufferCache: string | undefined;
   /**
    * Running count of UTF-16 code units ever appended to this session's
    * output (never decremented by eviction).  Each PTY.DATA broadcast carries
@@ -295,7 +294,6 @@ function createSession(process: pty.IPty, agentId: string, pendingCommand?: stri
     outputHead: 0,
     outputSize: 0,
     bufferCache: '',
-    bufferCacheDirty: false,
     outputSeq: outputSeqHighWater,
     sizeLog: [{ seq: outputSeqHighWater, cols: SPAWN_COLS, rows: SPAWN_ROWS }],
     headAltScreen: false,
@@ -312,7 +310,8 @@ function appendToBuffer(session: ManagedSession, data: string): void {
   session.outputSize += data.length;
   session.outputSeq += data.length;
   if (session.outputSeq > outputSeqHighWater) outputSeqHighWater = session.outputSeq;
-  session.bufferCacheDirty = true;
+  // A session may never get another snapshot request. Drop the stale join now.
+  session.bufferCache = undefined;
   // Evict oldest chunks using a head pointer — O(1) per eviction step.
   let evicted = false;
   while (session.outputSize > MAX_BUFFER_SIZE && session.outputHead < session.outputChunks.length - 1) {
@@ -320,9 +319,14 @@ function appendToBuffer(session: ManagedSession, data: string): void {
     session.headInputModes.feed(chunk);
     const scanned = session.evictedTail + chunk;
     session.headAltScreen = altScreenAfter(scanned, session.headAltScreen);
-    session.evictedTail = scanned.slice(-EVICT_TAIL_CHARS);
+    // A substring can keep the entire scanned chunk alive. Only an ESC in
+    // the suffix can start a split alt-screen toggle, so copy just that tail.
+    const tail = scanned.slice(-EVICT_TAIL_CHARS);
+    session.evictedTail = tail.includes('\x1b') ? tail.split('').join('') : '';
     session.outputSize -= chunk.length;
     session.evictedChars += chunk.length;
+    // Release the string even if the array never reaches COMPACT_THRESHOLD.
+    session.outputChunks[session.outputHead] = '';
     session.outputHead++;
     evicted = true;
   }
@@ -338,12 +342,7 @@ function appendToBuffer(session: ManagedSession, data: string): void {
 }
 
 function getSessionBuffer(session: ManagedSession): string {
-  if (session.bufferCacheDirty) {
-    session.bufferCache = session.outputChunks.slice(session.outputHead).join('');
-    session.bufferCacheDirty = false;
-  }
-
-  return session.bufferCache;
+  return session.bufferCache ??= session.outputChunks.slice(session.outputHead).join('');
 }
 
 export function getBuffer(agentId: string): string {

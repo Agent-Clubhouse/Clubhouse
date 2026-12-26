@@ -419,3 +419,41 @@ describe('settings and host changes', () => {
     expect(await r.answer()).toEqual({ status: 422, body: { error: 'availability_unsupported' } });
   });
 });
+
+it('refuses an Actions read whose pairing is retired during the cold host load', async () => {
+  vi.resetModules();
+  const { handleHumanActionsRoute } = await import('./annex-app-routes');
+  const r = request();
+  const pending = handleHumanActionsRoute(r.ctx, ['']);
+  auth.paired.mockReturnValue(false);
+  await pending;
+  expect(await r.answer()).toEqual({ status: 403, body: { error: 'action_authorization_revoked' } });
+  expect(actions.catalog).not.toHaveBeenCalled();
+});
+
+it('validates Actions uploads while cold and retries a failed host load without replaying a submission', async () => {
+  vi.resetModules();
+  const load = vi.fn(() => ({ annexActions: actions }));
+  load.mockImplementationOnce(() => { throw new Error('/private/chunk'); });
+  vi.doMock('./annex-actions-host', load);
+  try {
+    const { handleHumanActionsRoute: handle } = await import('./annex-app-routes');
+    const invalid = request('POST', '{');
+    await handle(invalid.ctx, ['']);
+    expect(await invalid.answer()).toEqual({ status: 400, body: { error: 'invalid_action_intent' } });
+    expect(load).not.toHaveBeenCalled();
+    const submit = request('POST', '{"operation":"one"}');
+    await handle(submit.ctx, ['']);
+    expect(await submit.answer()).toEqual({ status: 400, body: { error: 'actions_unavailable' } });
+    vi.doMock('./annex-actions-host', load);
+    actions.admission.mockReturnValue({ operation: 'two' });
+    for (const r of [request('GET', '', '/api/v1/actions/admission'), request('GET', '', '/api/v1/actions/admission')]) {
+      await handle(r.ctx, ['']);
+      expect(await r.answer()).toEqual({ status: 200, body: { operation: 'two' } });
+    }
+    expect(load).toHaveBeenCalledTimes(2);
+    expect(actions.submit).not.toHaveBeenCalled();
+  } finally {
+    vi.doMock('./annex-actions-host', () => ({ annexActions: actions }));
+  }
+});

@@ -1,5 +1,7 @@
 /** Registering what the app's own windows may ask the main process. */
 import { BrowserWindow, ipcMain, type IpcMainEvent, type IpcMainInvokeEvent } from 'electron';
+import { lazyService } from '../util/lazy-service';
+import { assertHostSender } from './host-sender';
 import { withHostSender, withHostValidatedArgs, type ArgValidator } from './validation';
 
 type IpcEvent = IpcMainEvent | IpcMainInvokeEvent;
@@ -21,6 +23,20 @@ export const handleWithEvent = <Args extends unknown[]>(
 ): void => {
   ipcMain.handle(channel, withHostValidatedArgs(args, (event, ...checked) => run(event as IpcMainInvokeEvent, ...checked), channel));
 };
+
+/** For use inside handleWithEvent, after its synchronous sender and argument checks.
+ * Share only the import. Every waiting window must still be trusted when it dispatches. */
+export function lazyHostService<Service extends object>(load: () => Promise<Service>) {
+  const service = lazyService(load);
+  return (event: IpcMainInvokeEvent, channel: string, run: (ready: Service) => unknown): unknown => {
+    const loaded = service();
+    if (!(loaded instanceof Promise)) return run(loaded);
+    return loaded.then(ready => {
+      assertHostSender(event, channel);
+      return run(ready);
+    });
+  };
+}
 
 /** Only a person at a window of this app may ask: refuses frames, panels and anything without a window. */
 export function assertHumanWindow(event: IpcEvent, refusal: string): void {
