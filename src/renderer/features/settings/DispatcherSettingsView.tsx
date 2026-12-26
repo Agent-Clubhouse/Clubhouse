@@ -30,6 +30,7 @@ import { Button } from '../../components/Button';
 import { ConfirmDestructiveAction } from '../../components/ConfirmDestructiveAction';
 import { EmojiPicker } from '../../components/EmojiPicker';
 import { ImageCropDialog } from '../../components/ImageCropDialog';
+import { moveRadio, useRadioGroupFocus } from '../../components/radioGroup';
 import { useOrchestratorStore } from '../../stores/orchestratorStore';
 import { useModelOptions } from '../../hooks/useModelOptions';
 import { useContextWindowOptions } from '../../hooks/useContextWindowOptions';
@@ -186,6 +187,8 @@ function PersonalityField({ personality }: { personality: DispatcherPersonality 
 
 function IdentitySection({ state, config }: { state: DispatcherState; config: DurableAgentConfig }) {
   const { saving, error, saveIdentity, run } = useDispatcherSave(state);
+  const colorGroup = useRadioGroupFocus(saving);
+  const colorTabStop = Math.max(0, AGENT_COLORS.findIndex((c) => c.id === config.color));
   const [name, setName] = useState(config.name);
   const nameSeen = useRef(config.name);
   const [showEmoji, setShowEmoji] = useState(false);
@@ -235,13 +238,14 @@ function IdentitySection({ state, config }: { state: DispatcherState; config: Du
         />
       </SettingsField>
       <SettingsField label="Color">
-        <div role="radiogroup" aria-label="Color" className="flex gap-2">
-          {AGENT_COLORS.map((c) => (
+        <div ref={colorGroup} role="radiogroup" aria-label="Color" onKeyDown={moveRadio} className="flex gap-2">
+          {AGENT_COLORS.map((c, index) => (
             <button
               key={c.id}
               type="button"
               role="radio"
               aria-checked={config.color === c.id}
+              tabIndex={index === colorTabStop ? 0 : -1}
               aria-label={c.label}
               disabled={saving}
               onClick={() => { if (c.id !== config.color) void saveIdentity({ color: c.id }); }}

@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { describe, it, expect, vi } from 'vitest';
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { CanvasTabBar } from './CanvasTabBar';
 import { createCanvasStore } from './canvas-store';
 import type { CanvasInstance } from './canvas-types';
@@ -65,6 +66,87 @@ describe('CanvasTabBar', () => {
     expect(inactiveClose.getAttribute('tabindex')).toBe('-1');
     expect(inactiveClose.className).toContain('pointer-events-none');
     expect(inactiveClose.className).toContain('group-hover:pointer-events-auto');
+  });
+});
+
+describe('CanvasTabBar keyboard navigation', () => {
+  function renderTabs(contentsKnown = true) {
+    const useStore = createCanvasStore();
+    useStore.setState({ canvases: [...defaultProps.canvases, makeCanvas('c3', 'Review')], activeCanvasId: 'c2' });
+    const onSelectCanvas = vi.fn(useStore.getState().setActiveCanvas);
+    function Host() {
+      const state = useStore();
+      return (
+        <CanvasTabBar {...defaultProps} canvases={state.canvases} activeCanvasId={state.activeCanvasId}
+          onSelectCanvas={onSelectCanvas} onRemoveCanvas={state.removeCanvas} onRenameCanvas={state.renameCanvas}
+          describeDeletion={() => ({ contentsKnown, canUndo: false, connectionCount: 0 })} />
+      );
+    }
+    render(<Host />);
+    return { user: userEvent.setup(), onSelectCanvas, tabs: screen.getAllByRole('tab') };
+  }
+
+  it('tabs into the selection, wraps, jumps to the ends and activates with Enter or Space', async () => {
+    const { user, onSelectCanvas, tabs } = renderTabs();
+    await user.tab();
+    expect(tabs[1]).toHaveFocus();
+    expect(tabs[1]).toHaveClass('focus-ring-inset');
+    expect(tabs.map((tab) => tab.tabIndex)).toEqual([-1, 0, -1]);
+    await user.keyboard('{Alt>}{ArrowRight}{/Alt}{ArrowDown}');
+    expect(onSelectCanvas).not.toHaveBeenCalled();
+    await user.keyboard('{Enter} ');
+    expect(onSelectCanvas.mock.calls).toEqual([['c2'], ['c2']]);
+    for (const [key, index] of [['End', 2], ['ArrowRight', 0], ['ArrowLeft', 2], ['Home', 0], ['ArrowRight', 1]] as const) {
+      await user.keyboard(`{${key}}`);
+      expect(tabs[index]).toHaveFocus();
+      expect(screen.getByRole('tab', { selected: true })).toBe(tabs[index]);
+      expect(tabs.filter((tab) => tab.tabIndex === 0)).toEqual([tabs[index]]);
+    }
+    await user.tab();
+    expect(screen.getByRole('button', { name: 'Delete Canvas 2' })).toHaveFocus();
+    await user.tab();
+    expect(screen.getByTestId('canvas-add-button')).toHaveFocus();
+  });
+
+  it('leaves text navigation and IME Enter to the rename input and returns to the tab on commit or Escape', async () => {
+    const { user, onSelectCanvas, tabs } = renderTabs();
+    await user.tab();
+    await user.keyboard('{F2}New name{Home}{ArrowRight}{ArrowLeft}{End} 2');
+    const input = screen.getByRole('textbox', { name: 'Rename Canvas 2' });
+    expect(input).toHaveFocus();
+    expect(input).toHaveValue('New name 2');
+    fireEvent.keyDown(input, { key: 'Enter', isComposing: true });
+    expect(input).toHaveFocus();
+    await user.keyboard('{Enter}');
+    expect(tabs[1]).toHaveAccessibleName('New name 2');
+    expect(tabs[1]).toHaveFocus();
+    fireEvent.doubleClick(tabs[1]);
+    await user.keyboard('Discard{Escape}');
+    expect(tabs[1]).toHaveAccessibleName('New name 2');
+    expect(tabs[1]).toHaveFocus();
+    expect(onSelectCanvas).not.toHaveBeenCalled();
+  });
+
+  it.each([true, false])('keeps focus in the strip after deletion (known empty: %s)', async (contentsKnown) => {
+    const { user, tabs, onSelectCanvas } = renderTabs(contentsKnown);
+    await user.tab();
+    await user.tab();
+    const close = screen.getByRole('button', { name: 'Delete Canvas 2' });
+    expect(close).toHaveFocus();
+    await user.keyboard('{ArrowRight}{Enter}');
+    if (!contentsKnown) {
+      expect(screen.getByTestId('canvas-delete-cancel')).toHaveFocus();
+      await user.keyboard('{Escape}');
+      expect(close).toHaveFocus();
+      await user.keyboard(' ');
+      await user.tab();
+      expect(screen.getByTestId('canvas-delete-confirm')).toHaveFocus();
+      await user.keyboard('{Enter}');
+    }
+    expect(tabs[1]).not.toBeInTheDocument();
+    expect(tabs[0]).toHaveFocus();
+    expect(tabs[0]).toHaveAttribute('aria-selected', 'true');
+    expect(onSelectCanvas).not.toHaveBeenCalled();
   });
 });
 

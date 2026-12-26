@@ -4,6 +4,7 @@ import type { LogLevel, LogRetention } from '../../../shared/types';
 import { LOG_LEVEL_PRIORITY, LOG_RETENTION_TIERS } from '../../../shared/types';
 import { DIAG_WINDOW_BYTES } from '../../../shared/telemetry/diag';
 import { Spinner } from '../../components/Spinner';
+import { moveRadio } from '../../components/radioGroup';
 import { TelemetrySettingsSection } from './TelemetrySettingsSection';
 import { SettingsPage, SettingsSection, SettingsField, SettingsToggleField, settingsHelp } from './SettingsLayout';
 
@@ -33,14 +34,16 @@ function Segmented<T extends string>({ value, options, onChange, disabled, 'aria
   'aria-label': string;
   mono?: boolean;
 }) {
+  const tabStop = Math.max(0, options.findIndex((o) => o.id === value));
   return (
-    <div role="radiogroup" aria-label={ariaLabel} className={`flex h-7 p-0.5 gap-0.5 rounded-md border border-surface-1 ${disabled ? 'opacity-40' : ''}`}>
-      {options.map((o) => (
+    <div role="radiogroup" aria-label={ariaLabel} onKeyDown={moveRadio} className={`flex h-7 p-0.5 gap-0.5 rounded-md border border-surface-1 ${disabled ? 'opacity-40' : ''}`}>
+      {options.map((o, index) => (
         <button
           key={o.id}
           type="button"
           role="radio"
           aria-checked={value === o.id}
+          tabIndex={index === tabStop ? 0 : -1}
           title={o.title}
           disabled={disabled}
           onClick={() => onChange(o.id)}

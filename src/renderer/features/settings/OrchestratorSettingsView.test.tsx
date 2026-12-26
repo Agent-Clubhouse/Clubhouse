@@ -550,6 +550,40 @@ describe('OrchestratorSettingsView', () => {
       expect(screen.getByText('Hook server')).toBeInTheDocument();
     });
 
+    it('wraps to Terminal and recovers keyboard focus after a pending save disables the radios', async () => {
+      setChatFlag(true);
+      let finish!: () => void;
+      saveRuntimeSettings.mockImplementationOnce(() => new Promise<void>((resolve) => { finish = resolve; }));
+      await renderSettled(<OrchestratorSettingsView />);
+      const [chat, terminal] = within(screen.getByRole('radiogroup', { name: 'View' })).getAllByRole('radio');
+      expect([chat.tabIndex, terminal.tabIndex]).toEqual([0, -1]);
+      chat.focus();
+      await act(async () => { fireEvent.keyDown(chat, { key: 'ArrowLeft' }); });
+      expect(saveRuntimeSettings).toHaveBeenCalledExactlyOnceWith({ 'claude-code': { mode: 'terminal' } });
+      expect(terminal).toBeChecked();
+      expect(terminal).toBeDisabled();
+      expect(chat).toBeDisabled();
+      // Reproduce Chromium returning focus to the body. jsdom ignores blur() on disabled controls.
+      const picker = screen.getByLabelText('Default access');
+      picker.focus();
+      picker.blur();
+      expect(document.body).toHaveFocus();
+      await act(async () => { finish(); });
+      expect(terminal).toBeEnabled();
+      expect(terminal).toHaveFocus();
+      expect([chat.tabIndex, terminal.tabIndex]).toEqual([-1, 0]);
+    });
+
+    it('leaves Chat reachable for an unknown stored view without overwriting it', async () => {
+      setChatFlag(true);
+      getRuntimeSettings.mockResolvedValue({ 'claude-code': { mode: 'unknown' } });
+      await renderSettled(<OrchestratorSettingsView />);
+      const [chat, terminal] = within(screen.getByRole('radiogroup', { name: 'View' })).getAllByRole('radio');
+      expect([chat.tabIndex, terminal.tabIndex]).toEqual([0, -1]);
+      expect(chat).not.toBeChecked();
+      expect(saveRuntimeSettings).not.toHaveBeenCalled();
+    });
+
     it('reflects a saved Terminal setting', async () => {
       setChatFlag(true);
       getRuntimeSettings.mockResolvedValue({ 'claude-code': { mode: 'terminal' } });

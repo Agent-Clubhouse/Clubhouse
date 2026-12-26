@@ -4,6 +4,7 @@ import { useProjectStore } from '../../stores/projectStore';
 import { useHeadlessStore, SpawnMode } from '../../stores/headlessStore';
 import { useDefaultAccessStore } from '../../stores/defaultAccessStore';
 import { Toggle } from '../../components/Toggle';
+import { moveRadio, useRadioGroupFocus } from '../../components/radioGroup';
 import { useUIStore } from '../../stores/uiStore';
 import { resetChatFlagCache } from '../agents/chat/AgentRuntimePane';
 import { RICH_CHAT_CONTENT_FLAG, resetRichChatContentFlag } from '../agents/chat/rich/rich-flag';
@@ -160,9 +161,11 @@ function idleChoiceLabel(minutes: number): string {
 }
 
 function RuntimeModeControl({ value, onChange, disabled }: { value: AgentRuntimeMode; onChange: (mode: AgentRuntimeMode) => void; disabled?: boolean }) {
+  const group = useRadioGroupFocus(!!disabled);
+  const tabStop = Math.max(0, RUNTIME_MODE_OPTIONS.findIndex((opt) => opt.value === value));
   return (
-    <div role="radiogroup" aria-label="View" className="flex h-7 p-0.5 gap-0.5 rounded-md border border-surface-1">
-      {RUNTIME_MODE_OPTIONS.map((opt) => {
+    <div ref={group} role="radiogroup" aria-label="View" onKeyDown={moveRadio} className="flex h-7 p-0.5 gap-0.5 rounded-md border border-surface-1">
+      {RUNTIME_MODE_OPTIONS.map((opt, index) => {
         const selected = opt.value === value;
         return (
           <button
@@ -170,9 +173,10 @@ function RuntimeModeControl({ value, onChange, disabled }: { value: AgentRuntime
             type="button"
             role="radio"
             aria-checked={selected}
+            tabIndex={index === tabStop ? 0 : -1}
             disabled={disabled}
             onClick={() => { if (!selected) onChange(opt.value); }}
-            className={`px-2 rounded text-xs cursor-pointer transition-colors ${
+            className={`px-2 rounded text-xs cursor-pointer transition-colors focus-ring ${
               selected ? 'bg-surface-1 text-ctp-text' : 'text-ctp-overlay1 hover:text-ctp-text'
             }`}
           >

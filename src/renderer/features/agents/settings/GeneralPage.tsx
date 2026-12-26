@@ -3,6 +3,7 @@ import { AGENT_COLORS } from '../../../../shared/name-generator';
 import type { Agent } from '../../../../shared/types';
 import { Button } from '../../../components/Button';
 import { EmojiPicker } from '../../../components/EmojiPicker';
+import { moveRadio } from '../../../components/radioGroup';
 import { AgentAvatar } from '../AgentAvatar';
 import { Field, inputClass, SectionHeading } from '../agentSettingsUi';
 import { SaveErrorLine } from './SaveErrorLine';
@@ -17,6 +18,7 @@ export function GeneralPage({ agent, identity, disabled, runtime, managedSection
   /** Clubhouse's setup of the agent, for one on this machine. */
   managedSection?: ReactNode;
 }) {
+  const colorTabStop = Math.max(0, AGENT_COLORS.findIndex((c) => c.id === agent.color));
   return (
     <>
       <SectionHeading title="Identity" />
@@ -35,17 +37,18 @@ export function GeneralPage({ agent, identity, disabled, runtime, managedSection
         <SaveErrorLine status={identity.nameStatus} />
       </Field>
       <Field label="Color">
-        <div role="radiogroup" aria-label="Color" className="flex gap-2">
-          {AGENT_COLORS.map((c) => (
+        <div role="radiogroup" aria-label="Color" onKeyDown={moveRadio} className="flex gap-2">
+          {AGENT_COLORS.map((c, index) => (
             <button
               key={c.id}
               type="button"
               role="radio"
               aria-checked={agent.color === c.id}
+              tabIndex={index === colorTabStop ? 0 : -1}
               aria-label={c.label}
               onClick={() => identity.chooseColor(c.id)}
               disabled={disabled}
-              className={`w-[18px] h-[18px] rounded-full cursor-pointer disabled:cursor-not-allowed disabled:opacity-40 ${
+              className={`w-[18px] h-[18px] rounded-full cursor-pointer disabled:cursor-not-allowed disabled:opacity-40 focus-ring ${
                 agent.color === c.id ? 'outline outline-2 outline-offset-2 outline-ctp-text' : ''
               }`}
               style={{ backgroundColor: c.hex }}
