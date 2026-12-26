@@ -24,6 +24,10 @@ const GRACE_MS = 24 * 60 * 60_000;
 
 /** Read the primary stores without repair. A partial listing cannot prove absence. */
 async function knownIds(root: string): Promise<Set<string> | undefined> {
+  // Normal discovery treats a missing list as a new install. Scratch from
+  // previous runs can also survive a lost or quarantined project registry.
+  const primary = await orIfMissing(fsp.lstat(path.join(path.dirname(root), 'projects.json')), null);
+  if (!primary?.isFile()) return;
   const registry = await peekProjectsChecked({ strict: true });
   if (!registry.readable) return;
   const folders = new Set(registry.projects.map(project => project.path));
@@ -47,10 +51,22 @@ async function knownIds(root: string): Promise<Set<string> | undefined> {
   }
   for (const [id, registration] of agentRegistry.getAllRegistrations()) {
     ids.add(id);
+    protectLocation(registration.projectPath);
     protectLocation(registration.cwd);
   }
   for (const folder of folders) {
     protectLocation(folder);
+    protectLocation(await orIfMissing(fsp.realpath(folder), undefined));
+    // A dangling link can make a registry read look like a project with no agents.
+    const settings = path.join(folder, '.clubhouse');
+    const meta = await orIfMissing(fsp.lstat(settings), null);
+    if (meta && !meta.isDirectory()) return;
+    if (meta) {
+      for (const name of ['agents.json', 'agents.json.bak']) {
+        const file = await orIfMissing(fsp.lstat(path.join(settings, name)), null);
+        if (file && !file.isFile()) return;
+      }
+    }
     const saved = await peekDurableConfigsChecked(folder, { strict: true });
     if (!saved.readable) return;
     for (const agent of saved.agents) {

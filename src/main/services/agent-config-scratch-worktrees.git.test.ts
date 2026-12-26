@@ -25,6 +25,7 @@ vi.mock('./chat-idle-settings', () => ({ setAgentIdleSleep: vi.fn() }));
 
 import { clearAgentConfigCache, deleteForce, deleteUnregister, disposeHelper, flushAllAgentConfigs, getDisposeChecks } from './agent-config';
 import { appLog } from './log-service';
+import { agentRegistry } from './agent-registry';
 import { agentScratchDir } from './agent-scratch';
 import { buildWildcardContext } from './agent-wildcards';
 import { replaceManagedWildcards } from '../../shared/wildcard-replacer';
@@ -127,6 +128,15 @@ describe('disposing a helper with temporary worktrees', () => {
     expect((await deleteForce(project, HELPER)).ok).toBe(true);
     expect(fs.existsSync(dir)).toBe(false);
     expect(listed()).toEqual(['project']);
+  });
+
+  it('preserves a clean scratch worktree that is another running agent’s cwd', async ({ onTestFinished }) => {
+    const cwd = scratch('running');
+    agentRegistry.register('quick_9_other', { projectPath: project, cwd, orchestrator: 'claude-code', runtime: 'pty' });
+    onTestFinished(() => agentRegistry.untrack('quick_9_other'));
+    expect((await disposeHelper(project, HELPER)).ok).toBe(true);
+    expect(listed()).toContain('running');
+    expect(fs.existsSync(path.join(cwd, '.git'))).toBe(true);
   });
 
   it('leaves files alone for unregister, which explicitly keeps files on disk', async () => {

@@ -212,10 +212,17 @@ describe('orphan scratch cleanup', () => {
     expect(fs.readFileSync(path.join(outside, 'safe'), 'utf8')).toBe('safe');
   });
 
-  it.each(['projects', 'project agents', 'dispatcher', 'unmounted project'])('fails closed for unreadable %s', async what => {
+  it.each(['projects', 'missing projects', 'project agents', 'linked project store', 'dispatcher', 'unmounted project'])('fails closed for unreadable %s', async what => {
     const dir = seed();
     if (what === 'projects') fs.writeFileSync(projectsFile(), '{');
+    if (what === 'missing projects') fs.renameSync(projectsFile(), projectsFile() + '.corrupt');
     if (what === 'project agents') fs.writeFileSync(agentsFile(project()), '[{"id":"missing-name"}]');
+    if (what === 'linked project store') {
+      const settings = path.dirname(agentsFile(project()));
+      const moved = path.join(m.root, 'moved');
+      fs.renameSync(settings, moved);
+      fs.symlinkSync(moved, settings, 'junction');
+    }
     if (what === 'dispatcher') {
       writeAgents(getDispatcherHelpersPath(), []);
       fs.writeFileSync(agentsFile(getDispatcherHelpersPath()), 'broken');
@@ -224,6 +231,22 @@ describe('orphan scratch cleanup', () => {
     await sweepOrphanScratch({ now });
     expect(fs.existsSync(dir)).toBe(true);
     expect(appLog).toHaveBeenCalledWith('core:agent-config', 'warn', expect.stringContaining('incomplete'));
+  });
+
+  it('stops deleting files as soon as the candidate becomes a protected orchestrator', async () => {
+    const dir = seed();
+    const cache = path.join(dir, 'DerivedData');
+    const extra = path.join(cache, 'log');
+    fs.writeFileSync(extra, 'log');
+    modified(extra, old);
+    modified(cache, old);
+    m.afterUnlink = () => setOrchestrationEnabled(orphan, true);
+    try {
+      await sweepOrphanScratch({ now });
+      expect(fs.readdirSync(cache)).toHaveLength(1);
+    } finally {
+      setOrchestrationEnabled(orphan, false);
+    }
   });
 
   it('keeps quick scratch when the finished quick lists are incomplete', async () => {

@@ -504,7 +504,7 @@ export async function removeScratchWorktrees(
   let doomed: string[];
   try {
     scratch = await existingScratchDirectory(agent.id);
-    if (!scratch || scratchInUse(agent.id, projectPath)) return;
+    if (!scratch || scratchInUse(scratch, projectPath)) return;
     if (!gitRoot) return scratch;
     worktrees = await listScratchWorktrees(gitRoot, agent.id);
     if (worktrees.length === 0) return scratch;
@@ -523,7 +523,7 @@ export async function removeScratchWorktrees(
       const found = await scratchWorkAtRisk(worktree, gitRoot, doomed);
       if (found.dirty > 0 || found.unpushed > 0) { kept(worktree.path, 'has uncommitted or unpushed work'); continue; }
       await assertDeleteReview(projectPath, agent.id);
-      if (!await sameScratchDirectory(scratch) || scratchInUse(agent.id, projectPath)) return;
+      if (!await sameScratchDirectory(scratch) || scratchInUse(scratch, projectPath)) return;
       if (!await insideWithoutLinks(await fsp.realpath(dir), worktree.path)) {
         kept(worktree.path, 'worktree path changed');
         continue;
@@ -540,7 +540,7 @@ export async function removeScratchWorktrees(
   // Leave non-worktree contents until the agent has actually been disposed.
   if (keptPaths.length) return;
   try {
-    if (!await sameScratchDirectory(scratch) || scratchInUse(agent.id, projectPath)) return;
+    if (!await sameScratchDirectory(scratch) || scratchInUse(scratch, projectPath)) return;
     if ((await fsp.readdir(dir)).length) return scratch;
     assertRemoteManagementAuthority();
     await fsp.rmdir(dir);

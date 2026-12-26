@@ -6,6 +6,7 @@ import { configCache } from './agent-config-cache';
 import { agentRegistry } from './agent-registry';
 import { sameScratchDirectory, type ScratchDirectory } from './agent-scratch';
 import { appLog } from './log-service';
+import { isWithin } from './managed-agents/worktree-paths';
 import { assertRemoteManagementAuthority } from './remote-management-authority';
 
 interface SweepChecks {
@@ -46,8 +47,11 @@ function hasGitMetadata(names: string[]): boolean {
 }
 
 /** Before disposal the target row still exists. A different project's copy must never lose its files. */
-export function scratchInUse(agentId: string, disposingIn?: string): boolean {
-  if (agentRegistry.get(agentId)) return true;
+export function scratchInUse({ agentId, dir }: ScratchDirectory, disposingIn?: string): boolean {
+  for (const [id, run] of agentRegistry.getAllRegistrations()) {
+    if (id.toLowerCase() === agentId.toLowerCase() || isWithin(dir, run.projectPath)
+      || (run.cwd && isWithin(dir, run.cwd))) return true;
+  }
   for (const [project, entry] of configCache) {
     if (project === disposingIn) continue;
     const agent = entry.agentsById.get(agentId);
@@ -65,7 +69,7 @@ export async function cleanAgentScratch(scratch: ScratchDirectory, sweep?: Sweep
   const { agentId, dir, dev, ino } = scratch;
   const reason = sweep ? 'orphan' : 'disposed';
   let reclaimedBytes = 0;
-  const current = () => sweep ? sweep.stillOrphan() : !scratchInUse(agentId);
+  const current = () => !scratchInUse(scratch) && (!sweep || sweep.stillOrphan());
   try {
     if (!await sameScratchDirectory(scratch) || !current()) return;
     const directories = new Map<string, bigint>();
@@ -86,7 +90,7 @@ export async function cleanAgentScratch(scratch: ScratchDirectory, sweep?: Sweep
         const entry = await fsp.lstat(file);
         if (entry.isDirectory() || (sweep && (!entry.isFile() || entry.mtimeMs >= sweep.before))) return;
         // A directory replaced by a link between entries must not redirect the next unlink.
-        if (!await sameFolder() || agentRegistry.get(agentId)) return;
+        if (!await sameFolder() || agentRegistry.get(agentId) || (sweep && !sweep.stillOrphan())) return;
         assertRemoteManagementAuthority();
         await fsp.unlink(file);
         if (entry.isFile() && entry.nlink === 1) reclaimedBytes += entry.size;
