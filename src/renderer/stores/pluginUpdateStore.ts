@@ -3,10 +3,11 @@ import type { PluginUpdateInfo, IncompatiblePluginUpdate, PluginUpdatesStatus } 
 import { hotReloadPlugin } from '../plugins/plugin-loader';
 import { omitRecordKey } from './agent/agentUtils';
 import { openProjectForPlugins } from '../plugins/open-project';
+import { createUpdateDismissal } from './update-dismissal';
 
-export const DISMISS_DURATION_MS = 4 * 60 * 60 * 1000; // 4 hours
+export { DISMISS_DURATION_MS } from './update-dismissal';
 
-let dismissTimer: ReturnType<typeof setTimeout> | null = null;
+const dismissal = createUpdateDismissal();
 
 interface PluginUpdateStoreState {
   updates: PluginUpdateInfo[];
@@ -117,14 +118,7 @@ export const usePluginUpdateStore = create<PluginUpdateStoreState>((set, get) =>
     }
   },
 
-  dismiss: () => {
-    set({ dismissed: true });
-    if (dismissTimer) clearTimeout(dismissTimer);
-    dismissTimer = setTimeout(() => {
-      set({ dismissed: false });
-      dismissTimer = null;
-    }, DISMISS_DURATION_MS);
-  },
+  dismiss: () => dismissal.dismiss(set),
 
   clearUpdateError: (pluginId: string) => {
     set((s) => ({ updateErrors: omitRecordKey(s.updateErrors, pluginId) }));
@@ -132,12 +126,7 @@ export const usePluginUpdateStore = create<PluginUpdateStoreState>((set, get) =>
 }));
 
 /** Clear the dismiss timer. Call in test teardown to avoid leaked timers. */
-export function resetDismissTimer(): void {
-  if (dismissTimer) {
-    clearTimeout(dismissTimer);
-    dismissTimer = null;
-  }
-}
+export const resetDismissTimer = dismissal.reset;
 
 /** Listen for plugin update status changes from the main process. */
 export function initPluginUpdateListener(): () => void {

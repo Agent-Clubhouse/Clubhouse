@@ -26,7 +26,8 @@ Object.defineProperty(globalThis, 'window', {
   writable: true,
 });
 
-import { usePluginUpdateStore, initPluginUpdateListener, DISMISS_DURATION_MS } from './pluginUpdateStore';
+import { useUpdateStore } from './updateStore';
+import { usePluginUpdateStore, initPluginUpdateListener, resetDismissTimer, DISMISS_DURATION_MS } from './pluginUpdateStore';
 import { hotReloadPlugin } from '../plugins/plugin-loader';
 
 describe('pluginUpdateStore', () => {
@@ -45,6 +46,7 @@ describe('pluginUpdateStore', () => {
   });
 
   afterEach(() => {
+    resetDismissTimer();
     vi.useRealTimers();
   });
 
@@ -200,6 +202,22 @@ describe('pluginUpdateStore', () => {
   });
 
   describe('dismiss', () => {
+    it('keeps the four-hour app timer running when the plugin listener stops', () => {
+      const unsubscribe = vi.fn();
+      mockOnPluginUpdatesChanged.mockReturnValueOnce(unsubscribe);
+      const stop = initPluginUpdateListener();
+      useUpdateStore.getState().dismiss();
+      usePluginUpdateStore.getState().dismiss();
+      stop();
+      expect(unsubscribe).toHaveBeenCalledOnce();
+
+      vi.advanceTimersByTime(4 * 60 * 60 * 1000 - 1);
+      expect(useUpdateStore.getState().dismissed).toBe(true);
+      vi.advanceTimersByTime(1);
+      expect(useUpdateStore.getState().dismissed).toBe(false);
+      expect(usePluginUpdateStore.getState().dismissed).toBe(true);
+    });
+
     it('sets dismissed flag', () => {
       usePluginUpdateStore.getState().dismiss();
       expect(usePluginUpdateStore.getState().dismissed).toBe(true);
