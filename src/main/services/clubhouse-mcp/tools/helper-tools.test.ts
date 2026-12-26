@@ -1259,9 +1259,11 @@ describe('start_helper effort (#2671)', () => {
     expect(mockStartDurableCreation).toHaveBeenCalledTimes(1);
   });
 
-  it('warns and starts when the list doesn\'t have a model the CLI accepts', async () => {
+  it('warns and starts when the list doesn\'t have a model the CLI accepts', async ({ onTestFinished }) => {
     controllableCreation();
     modelLists.set('claude-code', claudeLive);
+    const accepts = claudeAcceptsModel;
+    onTestFinished(() => { claudeAcceptsModel = accepts; });
     claudeAcceptsModel = () => true;
     const body = parse(await start({ model: 'opusplan', effort: 'high' }));
     expect(body.state).toBe('starting');
