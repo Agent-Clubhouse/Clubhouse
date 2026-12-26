@@ -1,6 +1,7 @@
 import * as path from 'path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { DurableAgentConfig, HelperDisposeChecks } from '../../shared/types';
+import type { ScratchDirectory } from './agent-scratch';
 import type { WorktreeWitness } from './clubhouse-delivered-files';
 
 const mocks = vi.hoisted(() => ({
@@ -19,7 +20,8 @@ const mocks = vi.hoisted(() => ({
   releaseForeignHelpersOf: vi.fn<(projectPath: string, deletedId: string) => Promise<void>>(),
   releaseHelpersOf: vi.fn<(agents: DurableAgentConfig[], deletedId: string, released?: string[]) => DurableAgentConfig[]>(),
   branchesDisposedWith: vi.fn<(agent: DurableAgentConfig) => Promise<string[]>>(),
-  removeScratchWorktrees: vi.fn<(projectPath: string, agent: DurableAgentConfig) => Promise<void>>(),
+  removeScratchWorktrees: vi.fn<(projectPath: string, agent: DurableAgentConfig) => Promise<ScratchDirectory | undefined>>(),
+  cleanAgentScratch: vi.fn<(scratch: ScratchDirectory) => Promise<void>>(),
   workLostWith: vi.fn<(projectPath: string, agent: DurableAgentConfig, parentBranch: string | undefined, alsoDisposed: string[]) => Promise<HelperDisposeChecks>>(),
   removeAgentWorktree: vi.fn<(projectPath: string, agent: DurableAgentConfig, admitted?: WorktreeWitness | null) => Promise<unknown>>(),
   witnessWorktree: vi.fn<(wt: string) => Promise<WorktreeWitness | null>>(),
@@ -63,6 +65,7 @@ vi.mock('./agent-loss-checks', () => ({
   removeScratchWorktrees: mocks.removeScratchWorktrees,
   workLostWith: mocks.workLostWith,
 }));
+vi.mock('./agent-scratch-cleanup', () => ({ cleanAgentScratch: mocks.cleanAgentScratch }));
 vi.mock('./agent-worktree-removal', () => ({
   removeAgentWorktree: mocks.removeAgentWorktree,
 }));
@@ -128,6 +131,7 @@ function makeEntry(agents: DurableAgentConfig[]) {
   return { agents, agentsById: new Map(agents.map((a) => [a.id, a])) };
 }
 
+const SCRATCH = { agentId: 'h1', dir: path.resolve('/scratch/h1'), dev: 1n, ino: 2n };
 const CLEAN_CHECKS: HelperDisposeChecks = { dirty: 0, unpushed: 0, unmerged: 0 };
 
 beforeEach(() => {
@@ -481,7 +485,8 @@ describe('disposeHelper', () => {
     mocks.peekDurableConfigs.mockResolvedValue(stored);
     mocks.assertDeleteReview.mockImplementation(async () => { order.push('assertDeleteReview'); });
     mocks.stopDurableCreation.mockImplementation(async () => { order.push('stopDurableCreation'); });
-    mocks.removeScratchWorktrees.mockImplementation(async () => { order.push('removeScratchWorktrees'); });
+    mocks.removeScratchWorktrees.mockImplementation(async () => { order.push('removeScratchWorktrees'); return SCRATCH; });
+    mocks.cleanAgentScratch.mockImplementation(async () => { order.push('cleanAgentScratch'); });
     mocks.removeAgentWorktree.mockImplementation(async () => { order.push('removeAgentWorktree'); return { status: 'removed' }; });
     mocks.noteDeleteReviewEffect.mockImplementation(() => { order.push('noteDeleteReviewEffect'); });
     mocks.writeAgents.mockImplementation(async (_p, list) => {
@@ -510,6 +515,7 @@ describe('disposeHelper', () => {
       'removeAgentWorktree',
       'noteDeleteReviewEffect',
       'writeAgents',
+      'cleanAgentScratch',
       'dropGrantRequestsFor',
       'helpersEnded',
       'forgetDelivery',
@@ -521,6 +527,7 @@ describe('disposeHelper', () => {
     expect(mocks.assertDeleteReview).toHaveBeenNthCalledWith(2, PROJECT, 'h1');
     expect(mocks.stopDurableCreation).toHaveBeenCalledWith(PROJECT, 'h1');
     expect(mocks.removeScratchWorktrees).toHaveBeenCalledWith(PROJECT, agent);
+    expect(mocks.cleanAgentScratch).toHaveBeenCalledWith(SCRATCH);
     expect(mocks.removeAgentWorktree).toHaveBeenCalledWith(PROJECT, agent, witness);
     expect(mocks.dropGrantRequestsFor).toHaveBeenCalledWith('h1');
     expect(mocks.helpersEnded).toHaveBeenCalledWith(['h1']);
@@ -632,6 +639,7 @@ describe('disposeHelper', () => {
 
   it('clears worktreePath without setting disposedAt and reports worktreeRemoved=true when helper is released during git removal', async () => {
     const before = makeAgent({ id: 'h1', name: 'Alpha', parentAgentId: 'parent-1', worktreePath: WT_1 });
+    mocks.removeScratchWorktrees.mockResolvedValue(SCRATCH);
     const releasedDuringGit = makeAgent({ id: 'h1', name: 'Alpha', parentAgentId: undefined, worktreePath: WT_1 });
     mocks.peekDurableConfigs.mockResolvedValue([before]);
     mocks.readAgents
@@ -649,6 +657,7 @@ describe('disposeHelper', () => {
     });
     expect(releasedDuringGit.worktreePath).toBeUndefined();
     expect(releasedDuringGit.disposedAt).toBeUndefined();
+    expect(mocks.cleanAgentScratch).not.toHaveBeenCalled();
     expect(mocks.writeAgents).toHaveBeenCalledWith(PROJECT, [releasedDuringGit]);
     expect(mocks.evalStoreDispose).not.toHaveBeenCalled();
     expect(mocks.captureHelperUsage).not.toHaveBeenCalled();

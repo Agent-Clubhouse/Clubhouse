@@ -111,7 +111,9 @@ beforeEach(async () => {
   vi.mocked(isAgentRunning).mockReturnValue(false);
   m.helpers = [];
   m.removal = undefined;
-  m.root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'clubhouse-patch-delete-')));
+  m.root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'clubhouse-patch-delete-')));
+  vi.stubEnv('HOME', m.root);
+  vi.stubEnv('USERPROFILE', m.root);
   process.env.GIT_CONFIG_GLOBAL = path.join(m.root, 'empty.gitconfig');
   process.env.GIT_CONFIG_NOSYSTEM = '1';
   fs.writeFileSync(process.env.GIT_CONFIG_GLOBAL, '');
@@ -325,6 +327,12 @@ describe('who may save a patch, and when', () => {
     } finally {
       agentRegistry.untrack('quick');
     }
+  });
+
+  it('refuses to save the sole patch in disposable agent scratch', async () => {
+    patch = path.join(m.root, 'scratch', 'agent', 'chosen.patch');
+    fs.mkdirSync(path.dirname(patch), { recursive: true });
+    await expectKept(await deleteAgent(project, 'agent', request()), 'agent scratch directories');
   });
 
   it('refuses an agent with helpers', async () => {

@@ -8,6 +8,7 @@ import { LogRedactor } from '../../../shared/log-redaction';
 import type * as http from 'http';
 import { answer, createLoopbackHttpServer, readLoopbackBody } from '../loopback-http-server';
 import { randomUUID } from 'crypto';
+import { scratchInstructions } from '../agent-scratch';
 import { appLog } from '../log-service';
 import { getAgentNonce, agentRegistry } from '../agent-registry';
 import { getScopedToolList, forgetAgentToolList, callTool, parseToolName, buildToolKey, isGlobalTool, refusalReasonOf, agentsWiredTo } from './tool-registry';
@@ -133,9 +134,10 @@ function jsonRpcError(id: number | string | null, code: number, message: string)
 }
 
 /** Handle MCP initialize handshake. */
-function handleInitialize(id: number | string | null): JsonRpcResponse {
+function handleInitialize(agentId: string, id: number | string | null): JsonRpcResponse {
   return jsonRpcSuccess(id, {
     protocolVersion: MCP_PROTOCOL_VERSION,
+    instructions: scratchInstructions(agentId),
     capabilities: {
       tools: { listChanged: true },
     },
@@ -374,7 +376,7 @@ async function handleRequest(req: http.IncomingMessage, res: http.ServerResponse
         mcpSessions.set(newSessionId, { agentId, nonce: admittedNonce!, streams: new Set() });
         evictOldSessions(agentId);
         res.setHeader('Mcp-Session-Id', newSessionId);
-        response = handleInitialize(id);
+        response = handleInitialize(agentId, id);
         break;
       }
       case 'tools/list':

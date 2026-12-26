@@ -125,6 +125,10 @@ describe('@@BuildCommand / @@TestCommand / @@LintCommand replacement', () => {
 describe('replaceManagedWildcards (#2902)', () => {
   const full: WildcardContext = { ...ctx, sourceControlProvider: 'github', buildCommand: 'cargo build', testCommand: 'cargo test', lintCommand: 'cargo clippy' };
 
+  it('uses the launch variable if the context has no scratch path', () => {
+    expect(replaceManagedWildcards('under @@ScratchPath', ctx)).toBe('under $CLUBHOUSE_SCRATCH_DIR');
+  });
+
   it('fills only @@AgentName, @@StandbyBranch and @@Path', () => {
     expect(MANAGED_WILDCARDS).toEqual(['AgentName', 'StandbyBranch', 'Path', 'ScratchPath']);
     expect(replaceManagedWildcards('@@AgentName on @@StandbyBranch at @@Path', full)).toBe(

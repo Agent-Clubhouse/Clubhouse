@@ -281,7 +281,7 @@ describe('cleanSpawnEnv', () => {
 
 describe('inherited agent identity and nonce (#2222)', () => {
   const originalPlatform = process.platform;
-  const PARENT = { CLUBHOUSE_AGENT_ID: 'parent-agent', CLUBHOUSE_HOOK_NONCE: 'parent-nonce', CLUBHOUSE_MCP_PORT: '1111', CLUBHOUSE_HOOK_PORT: '2222' };
+  const PARENT = { CLUBHOUSE_SCRATCH_DIR: '/parent', CLUBHOUSE_AGENT_ID: 'parent-agent', CLUBHOUSE_HOOK_NONCE: 'parent-nonce', CLUBHOUSE_MCP_PORT: '1111', CLUBHOUSE_HOOK_PORT: '2222' };
   let saved: Record<string, string | undefined>;
 
   beforeEach(() => {
@@ -313,7 +313,7 @@ describe('inherited agent identity and nonce (#2222)', () => {
 
   it('survives for its own agent: overrides keep it through cleanSpawnEnv and buildCliSpawnEnv', () => {
     vi.mocked(execSync).mockImplementation(() => 'HOME=/home/user\n');
-    const own = { CLUBHOUSE_AGENT_ID: 'own', CLUBHOUSE_HOOK_NONCE: 'own-nonce' };
+    const own = { CLUBHOUSE_SCRATCH_DIR: '/own', CLUBHOUSE_AGENT_ID: 'own', CLUBHOUSE_HOOK_NONCE: 'own-nonce' };
     expect(buildCliSpawnEnv(own)).toMatchObject(own);
     expect(cleanSpawnEnv({ ...getShellEnvironment(), ...own })).toMatchObject(own);
     for (const key of INHERITED_AGENT_ENV_VARS) expect(isHostSessionEnvVar(key)).toBe(false);

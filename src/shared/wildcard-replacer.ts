@@ -21,7 +21,7 @@ export const MANAGED_WILDCARDS = ['AgentName', 'StandbyBranch', 'Path', 'Scratch
 /** Replace only the managed wildcards (MANAGED_WILDCARDS). */
 export function replaceManagedWildcards(text: string, ctx: Pick<WildcardContext, 'agentName' | 'standbyBranch' | 'agentPath' | 'scratchPath'>): string {
   return text
-    .replace(/@@ScratchPath/g, (token) => ctx.scratchPath ?? token)
+    .replace(/@@ScratchPath/g, () => ctx.scratchPath ?? '$CLUBHOUSE_SCRATCH_DIR')
     .replace(/@@AgentName/g, ctx.agentName)
     .replace(/@@StandbyBranch/g, ctx.standbyBranch)
     .replace(/@@Path/g, ctx.agentPath);

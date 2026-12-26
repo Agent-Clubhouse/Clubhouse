@@ -50,6 +50,7 @@ vi.mock('./clubhouse-delivered-files', () => ({
 vi.mock('fs/promises', async () => {
   const { withAtomicFsPromises } = await import('../../../test/atomic-fs-mock');
   return withAtomicFsPromises({
+    lstat: vi.fn(async () => { throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' }); }),
     readFile: vi.fn(),
     writeFile: vi.fn(),
     appendFile: vi.fn(),

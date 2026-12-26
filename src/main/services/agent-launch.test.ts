@@ -2,6 +2,7 @@ import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { IPC } from '../../shared/ipc-channels';
 import { AgentLaunch } from './agent-launch';
+import { agentScratchDir } from './agent-scratch';
 import { AgentStart } from './agent-start';
 import type { SpawnAgentParams } from './agent-spawn-request';
 import { ManagedStartRefused } from './managed-agents/start-refused';
@@ -589,7 +590,7 @@ describe('quick runtime boundaries', () => {
     const beforeCreate = vi.fn();
     host.template.mockResolvedValue({ instructions: 'template text', servers });
     host.wrapper.mockResolvedValue({
-      binary: 'wrapper', orchestratorMap: { [codex]: { subcommand: 'codex' } }, separator: '--', env: { MODE: 'wrapped' },
+      binary: 'wrapper', orchestratorMap: { [codex]: { subcommand: 'codex' } }, separator: '--', env: { MODE: 'wrapped', clubhouse_scratch_dir: 'parent' },
     });
     host.defaults.mockResolvedValue({ commandPrefix: 'setup' });
     await launch({
@@ -612,7 +613,7 @@ describe('quick runtime boundaries', () => {
     const nonce = host.nonce.mock.calls[0][1];
     expect(host.headless).toHaveBeenCalledExactlyOnceWith(id, cwd, 'wrapper',
       ['codex', '--mcp', 'docs --local', '--', 'run', '--bridge'],
-      { BASE: 'yes', MODE: 'wrapped', CLUBHOUSE_AGENT_ID: id, CLUBHOUSE_HOOK_NONCE: nonce, CLUBHOUSE_MCP_PORT: '9123' },
+      { BASE: 'yes', MODE: 'wrapped', CLUBHOUSE_AGENT_ID: id, CLUBHOUSE_SCRATCH_DIR: agentScratchDir(id), CLUBHOUSE_HOOK_NONCE: nonce, CLUBHOUSE_MCP_PORT: '9123' },
       'stream-json', expect.any(Function), 'setup', undefined, beforeCreate, undefined,
       { provider: codex, model: 'model', effort: 'medium' });
     expect(host.outcome).toHaveBeenCalledWith({ runtime: 'headless', resumed: false });

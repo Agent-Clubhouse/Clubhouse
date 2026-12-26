@@ -7,6 +7,7 @@ import { OrchestratorProvider } from '../orchestrators';
 import { AntigravityMcpConfigError, checkClubhouseCollisions } from '../orchestrators/antigravity/mcp-config';
 import { applyLaunchWrapper, wrapperProblem } from '../orchestrators/shared';
 import { broadcastToAllWindows } from '../util/ipc-broadcast';
+import { setAgentScratchEnv } from './agent-scratch';
 import { readProjectAgentDefaults } from './agent-settings-service';
 import { buildClubhouseMcpDef } from './clubhouse-mcp/injection';
 import { portEnv as hookPortEnv } from './hook-server';
@@ -82,6 +83,7 @@ export function agentSpawnEnv(base: Record<string, string>, agentId: string, non
     ...hookPortEnv(),
     ...(mcpPort > 0 ? { CLUBHOUSE_MCP_PORT: String(mcpPort) } : {}),
   };
+  setAgentScratchEnv(env, agentId);
   // No bridge here: never point the agent at a port from its base env (#2620).
   if (mcpPort <= 0) delete env.CLUBHOUSE_MCP_PORT;
   return env;

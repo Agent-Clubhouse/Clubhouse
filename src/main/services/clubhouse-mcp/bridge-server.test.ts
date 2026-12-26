@@ -3,6 +3,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 // What the gate decides is covered in mcp-call-gate.test.ts and test/mcp-off.
 vi.mock('./mcp-call-gate', async (original) => ({ ...await original<typeof import('./mcp-call-gate')>(), mcpCallAccess: () => 'open' }));
 import * as http from 'http';
+import { agentScratchDir } from '../agent-scratch';
 
 // A start can be made to fail (a port in use) by handing it a dead server once.
 const createServerOverride = vi.hoisted(() => ({ next: null as unknown }));
@@ -215,6 +216,8 @@ describe('BridgeServer', () => {
     expect(body.result.protocolVersion).toBe('2024-11-05');
     expect(body.result.capabilities.tools.listChanged).toBe(true);
     expect(body.result.serverInfo.name).toBe('clubhouse');
+    expect(body.result.instructions).toContain(agentScratchDir('agent-1'));
+    expect(body.result.instructions).toContain('deleted on disposal');
   });
 
   it('serializes read, write and destructive annotations on global and scoped tools', async () => {

@@ -14,6 +14,7 @@ import { assertDeleteReview, hasDeleteReview } from './delete-review-guard';
 import { SavePatchError, listIgnored, patchBase, savePatchRefusal, sharedGitDir, snapshotWorktree, worktreeHead, worktreeTree, writeProvenPatch } from './save-patch-before-delete';
 import { isWithin } from './managed-agents/worktree-paths';
 import { peekProjectsChecked } from './project-store';
+import { scratchRoot } from './agent-scratch';
 import { agentRegistry } from './agent-registry';
 import { orIfMissing } from '../util/missing-file';
 import { configCache, readAgentsEntry } from './agent-config-store';
@@ -124,7 +125,8 @@ export async function prepareSaveAsPatch(projectPath: string, agentId: string, s
   preview?.current();
   if (!preview && source.ignored.summary.files + source.ignored.summary.folders > 0) throw new SavePatchError('preview_required');
   const { tree, projects } = await source.snapshot();
-  const assertSaved = await writeProvenPatch(source.root, source.base, tree, savePath, projects);
+  // Never put the sole saved copy in a directory disposal or the orphan sweep can reclaim.
+  const assertSaved = await writeProvenPatch(source.root, source.base, tree, savePath, [...projects, scratchRoot()]);
   const scope: SavePatchScope = {
     savePath, witness: source.witness, removalAttempted: false, worktreeRemoved: false, recordRemoved: false,
     check(project, agent, row) {

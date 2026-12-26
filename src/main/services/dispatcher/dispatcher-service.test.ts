@@ -4,6 +4,7 @@ import * as fs from 'fs';
 import * as fsp from 'fs/promises';
 import * as os from 'os';
 import * as path from 'path';
+import { agentScratchDir } from '../agent-scratch';
 import type { AgentConfigWritePrecondition } from '../agent-config';
 import type { DurableAgentConfig, DurableConfigUpdates, AnnexPeer } from '../../../shared/types';
 import { notifyVoiceBusyChanged, setDesktopVoiceBusy, setOtherVoiceBusy } from '../voice/voice-busy';
@@ -1217,6 +1218,8 @@ describe('personality and first-run setup (#3047)', () => {
     expect(state.personality).toEqual(DEFAULT_DISPATCHER_PERSONALITY);
     expect(state.behavior.level).toBe('standard');
     expect(chatFile()).toContain(svc.DISPATCHER_CHAT_INSTRUCTIONS);
+    expect(chatFile()).toContain(agentScratchDir('durable_2'));
+    expect(workFile()).toContain(agentScratchDir('durable_1'));
     expect(chatFile()).toContain(personalityInstructions('Dispatcher', DEFAULT_DISPATCHER_PERSONALITY));
     // The personality is the chat's: the agent that does the work isn't told it.
     expect(workFile()).not.toContain(PERSONALITY_PRESET_TEXT.concise);

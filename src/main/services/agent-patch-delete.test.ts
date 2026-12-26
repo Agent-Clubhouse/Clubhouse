@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { removeTestTempDirSync } from '../../../test/temp-dir';
 import type { DurableAgentConfig } from '../../shared/types';
 import { captureSavePatchPreview, prepareSaveAsPatch, savePatchFailure, withSavePatchPreview } from './agent-patch-delete';
+import { scratchRoot } from './agent-scratch';
 import { savePatchScope, type SavePatchScope } from './agent-worktree-removal';
 import { withDeleteReview } from './delete-review-guard';
 import { SavePatchError } from './save-patch-before-delete';
@@ -159,7 +160,7 @@ describe('proof before removal', () => {
     const admit = vi.fn();
     const patch = await withSavePatchPreview(source, vi.fn(), prepare, admit);
     expect(git.patchBase).toHaveBeenCalledWith(root, 'topic', 'start');
-    expect(git.writeProvenPatch).toHaveBeenCalledWith(root, 'base', 'tree', destination, [project]);
+    expect(git.writeProvenPatch).toHaveBeenCalledWith(root, 'base', 'tree', destination, [project, scratchRoot()]);
     expect(admit).not.toHaveBeenCalled();
     const result = await patch.run(async () => {
       const scope = savePatchScope.getStore()!;

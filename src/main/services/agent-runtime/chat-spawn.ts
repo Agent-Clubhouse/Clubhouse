@@ -38,6 +38,7 @@ import { broadcastAgentExit } from '../agent-exit-broadcast';
 import { appLog } from '../log-service';
 import { errorText } from '../../../shared/error-text';
 import { logFailure } from '../log-failure';
+import { setAgentScratchEnv } from '../agent-scratch';
 import { resolveLaunchRuntimePreference } from './launch-runtime-preference';
 import { isGraduatedFeatureOn } from '../experimental-settings';
 import { RICH_CHAT_CONTENT_FLAG } from '../../../shared/chat';
@@ -709,6 +710,7 @@ async function runChatStart(
       CLUBHOUSE_HOOK_NONCE: nonce,
       ...(mcpPort > 0 ? { CLUBHOUSE_MCP_PORT: String(mcpPort) } : {}),
     };
+    setAgentScratchEnv(env, params.agentId);
     // No bridge here: never point the agent at a port from its base env (#2620).
     if (mcpPort <= 0) delete env.CLUBHOUSE_MCP_PORT;
     // A server whose variables aren't set won't start: say which, by name, in the chat and Details (D95).
