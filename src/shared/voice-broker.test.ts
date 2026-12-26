@@ -86,39 +86,50 @@ describe('voice-broker wire constants and regexes', () => {
 });
 
 describe('voiceBrokerRefusal', () => {
-  it('maps each refusal code to its HTTP status and fixed non-empty message', () => {
-    const expectedStatus: Record<VoiceBrokerRefusalCode, number> = {
-      voice_off: 409,
-      key_missing: 409,
-      disclosure_required: 412,
-      busy: 409,
-      rate_limited: 429,
-      not_paired: 401,
-      session_gone: 410,
-      renegotiate_unsupported: 501,
-      resume_refused: 409,
-      not_allowed: 403,
-      bad_request: 400,
-      replayed: 409,
-      dispatcher_off: 409,
-      failed: 502,
-      provider_unsupported_for_paired_calls: 409,
-      cursor_expired: 410,
-      group_calls_off: 409,
+  it('maps each refusal code to its HTTP status and independently pinned fixed text', () => {
+    const expectedContract: Record<VoiceBrokerRefusalCode, { status: number; message: string }> = {
+      voice_off: { status: 409, message: 'Voice is turned off on this computer.' },
+      key_missing: { status: 409, message: 'This computer has no voice key set.' },
+      disclosure_required: { status: 412, message: 'Read and accept how voice works before starting it.' },
+      busy: { status: 409, message: 'Voice is already on.' },
+      rate_limited: { status: 429, message: 'Too many voice starts. Wait a minute and try again.' },
+      not_paired: { status: 401, message: 'This device is not paired with this computer.' },
+      session_gone: { status: 410, message: 'That voice session is no longer on.' },
+      renegotiate_unsupported: { status: 501, message: 'This voice service cannot switch networks mid-call. Start the call again.' },
+      resume_refused: { status: 409, message: 'That voice call cannot be picked up again. Start a new call.' },
+      not_allowed: { status: 403, message: 'This device is not allowed to use voice on this computer.' },
+      bad_request: { status: 400, message: 'The voice request was not valid.' },
+      replayed: { status: 409, message: 'That voice start was already used.' },
+      dispatcher_off: { status: 409, message: 'Turn on the Dispatcher on this computer to talk with it.' },
+      failed: { status: 502, message: "Voice couldn't start." },
+      provider_unsupported_for_paired_calls: {
+        status: 409,
+        message: "This computer's voice provider can't take calls from other devices.",
+      },
+      cursor_expired: { status: 410, message: 'That transcript page expired. Read the transcript again from the start.' },
+      group_calls_off: { status: 409, message: 'Group calls are turned off on this computer.' },
     };
 
-    expect(VOICE_BROKER_REFUSAL_CODES).toHaveLength(Object.keys(expectedStatus).length);
+    expect(VOICE_BROKER_REFUSAL_CODES).toHaveLength(Object.keys(expectedContract).length);
     for (const code of VOICE_BROKER_REFUSAL_CODES) {
       const result = voiceBrokerRefusal(code);
-      expect(result.status).toBe(expectedStatus[code]);
-      expect(result.body.code).toBe(code);
-      expect(result.body.message).toBe(VOICE_BROKER_REFUSAL_TEXT[code]);
-      expect(result.body.message.length).toBeGreaterThan(0);
+      expect(result).toEqual({
+        status: expectedContract[code].status,
+        body: {
+          code,
+          message: expectedContract[code].message,
+        },
+      });
+      expect(VOICE_BROKER_REFUSAL_TEXT[code]).toBe(expectedContract[code].message);
     }
   });
 
-  it('includes optional retryAfter (including 0) and reason only when defined', () => {
+  it('includes optional retryAfter (including 0) and reason only when defined, and strips extra unknown fields', () => {
     const plain = voiceBrokerRefusal('rate_limited');
+    expect(plain.body).toEqual({
+      code: 'rate_limited',
+      message: 'Too many voice starts. Wait a minute and try again.',
+    });
     expect('retryAfter' in plain.body).toBe(false);
     expect('reason' in plain.body).toBe(false);
 
@@ -127,12 +138,31 @@ describe('voiceBrokerRefusal', () => {
     expect('reason' in explicitUndef.body).toBe(false);
 
     const withZeroRetry = voiceBrokerRefusal('rate_limited', { retryAfter: 0 });
-    expect(withZeroRetry.body.retryAfter).toBe(0);
+    expect(withZeroRetry.body).toEqual({
+      code: 'rate_limited',
+      message: 'Too many voice starts. Wait a minute and try again.',
+      retryAfter: 0,
+    });
     expect('reason' in withZeroRetry.body).toBe(false);
 
-    const withBoth = voiceBrokerRefusal('resume_refused', { retryAfter: 30, reason: 'chain_cap' });
-    expect(withBoth.body.retryAfter).toBe(30);
-    expect(withBoth.body.reason).toBe('chain_cap');
+    // Extra unknown fields (e.g. leaked provider error text or SDP) must never be forwarded onto the wire body
+    const extraWithSentinel = {
+      retryAfter: 30,
+      reason: 'chain_cap' as const,
+      providerError: 'raw upstream secret',
+      sdp: 'v=0',
+    } as Parameters<typeof voiceBrokerRefusal>[1];
+    const withBoth = voiceBrokerRefusal('resume_refused', extraWithSentinel);
+    expect(withBoth).toEqual({
+      status: 409,
+      body: {
+        code: 'resume_refused',
+        message: 'That voice call cannot be picked up again. Start a new call.',
+        retryAfter: 30,
+        reason: 'chain_cap',
+      },
+    });
+    expect(Object.keys(withBoth.body).sort()).toEqual(['code', 'message', 'reason', 'retryAfter']);
   });
 });
 

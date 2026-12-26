@@ -292,6 +292,52 @@ describe('appendTranscriptEvent and evictOldEvents', () => {
     expect(session.transcriptBytes).toBe(75);
     expect(appLog).toHaveBeenCalledTimes(1);
   });
+
+  it('evicts multiple unequal-sized oldest events in one call down to <= 75% target and reports exact log metadata', () => {
+    setMaxTranscriptBytes(100); // target = 75
+    const session = makeSession('agent-multi-evict', path.join(tempDir, 'multi.jsonl'));
+    const transcriptRef = session.transcript;
+    const linesRef = session.transcriptLines;
+    const sizesRef = session.transcriptEventSizes;
+
+    const events: StreamJsonEvent[] = [
+      { type: 'm', i: 0, _ts: 0 },
+      { type: 'm', i: 1, _ts: 1 },
+      { type: 'm', i: 2, _ts: 2 },
+      { type: 'm', i: 3, _ts: 3 },
+      { type: 'm', i: 4, _ts: 4 },
+    ];
+    // Total = 145 bytes. After 1 removal -> 125 (>75); after 2 -> 100 (>75); after 3 -> 70 (<=75).
+    session.transcript.push(...events);
+    session.transcriptLines.push('L0', 'L1', 'L2', 'L3', 'L4');
+    session.transcriptEventSizes.push(20, 25, 30, 40, 30);
+    session.transcriptBytes = 145;
+
+    evictOldEvents(session);
+
+    expect(session.transcript).toBe(transcriptRef);
+    expect(session.transcriptLines).toBe(linesRef);
+    expect(session.transcriptEventSizes).toBe(sizesRef);
+    expect(session.transcript).toEqual([events[3], events[4]]);
+    expect(session.transcriptLines).toEqual(['L3', 'L4']);
+    expect(session.transcriptEventSizes).toEqual([40, 30]);
+    expect(session.transcriptBytes).toBe(70);
+    expect(session.transcriptEvicted).toBe(true);
+    expect(appLog).toHaveBeenCalledTimes(1);
+    expect(appLog).toHaveBeenCalledWith(
+      'core:headless',
+      'warn',
+      'Transcript memory cap reached, evicting old events',
+      {
+        meta: {
+          agentId: 'agent-multi-evict',
+          evictedCount: 3,
+          remaining: 2,
+          bytesFreed: 75,
+        },
+      },
+    );
+  });
 });
 
 describe('readTranscript, getTranscriptInfo, readTranscriptFrom, readTranscriptPage', () => {
@@ -342,57 +388,86 @@ describe('readTranscript, getTranscriptInfo, readTranscriptFrom, readTranscriptP
     const chunk = await readTranscriptFrom('agent-ev', 0);
     expect(chunk?.events).toEqual([{ type: 'disk1' }, { type: 'disk2' }]);
 
-    fs.rmSync(customPath);
+    // Fallback to partial in-memory transcript when disk read fails (via rejecting opener and missing path — no rmSync after stream)
+    const failingOpen = vi.fn(async () => {
+      throw new Error('disk unreadable');
+    });
+    expect(await readTranscript('agent-ev', failingOpen)).toBe('{"type":"mem"}');
+    expect(failingOpen).toHaveBeenCalledWith(customPath);
+
+    session.transcriptPath = path.join(tempDir, 'missing-evicted.jsonl');
     expect(await readTranscript('agent-ev')).toBe('{"type":"mem"}');
   });
 
-  it('waits for an in-flight closing transcript to flush before reading from disk', async () => {
-    await ensureLogsDir();
-    const filePath = path.join(getLogsDir(), 'agent-flushing.jsonl');
-    fs.writeFileSync(filePath, '{"type":"partial"}\n', 'utf-8');
+  it('waits for an in-flight closing transcript to flush and reads immediately upon flush without extra timer ticks', async () => {
+    vi.useFakeTimers();
+    const expectedPath = path.join(getLogsDir(), 'agent-flushing.jsonl');
+    let diskContent = '{"type":"partial"}\n';
+
+    const close = vi.fn(async () => {});
+    const open = vi.fn(async (target: string) => {
+      expect(target).toBe(expectedPath);
+      const snapshot = diskContent;
+      return {
+        readFile: async () => snapshot,
+        close,
+      } as unknown as fsPromises.FileHandle;
+    });
 
     const { stream, flush } = makeFakeStream();
     endTranscript(stream, 'agent-flushing');
 
-    let opened = false;
-    const open = vi.fn(async (target: string) => {
-      opened = true;
-      return fsPromises.open(target, 'r');
-    });
-
     const readPromise = readTranscript('agent-flushing', open);
 
+    // Must not open immediately or before flush even as time advances below TRANSCRIPT_SETTLE_WAIT_MS
     await Promise.resolve();
-    await Promise.resolve();
-    expect(opened).toBe(false);
+    expect(open).not.toHaveBeenCalled();
 
-    fs.writeFileSync(filePath, '{"type":"partial"}\n{"type":"final"}\n', 'utf-8');
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(open).not.toHaveBeenCalled();
+
+    // Flushing resolves the wait immediately without needing any further timer advancement
+    diskContent = '{"type":"partial"}\n{"type":"final"}\n';
     flush();
 
     expect(await readPromise).toBe('{"type":"partial"}\n{"type":"final"}\n');
     expect(open).toHaveBeenCalledTimes(1);
+    expect(close).toHaveBeenCalledTimes(1);
   });
 
-  it('falls back to reading what is on disk if a closing transcript does not settle within TRANSCRIPT_SETTLE_WAIT_MS', async () => {
-    await ensureLogsDir();
-    const filePath = path.join(getLogsDir(), 'agent-hang.jsonl');
-    fs.writeFileSync(filePath, '{"type":"partial-only"}\n', 'utf-8');
-
+  it('falls back to reading what is on disk at exactly TRANSCRIPT_SETTLE_WAIT_MS if closing stream does not flush', async () => {
     vi.useFakeTimers();
+    const expectedPath = path.join(getLogsDir(), 'agent-hang.jsonl');
+
+    const close = vi.fn(async () => {});
+    const open = vi.fn(async (target: string) => {
+      expect(target).toBe(expectedPath);
+      return {
+        readFile: async () => '{"type":"partial-only"}\n',
+        close,
+      } as unknown as fsPromises.FileHandle;
+    });
+
     const { stream } = makeFakeStream();
     endTranscript(stream, 'agent-hang');
 
     let resolved: string | null | undefined;
-    const pending = readTranscript('agent-hang').then((res) => {
+    const pending = readTranscript('agent-hang', open).then((res) => {
       resolved = res;
       return res;
     });
 
+    await Promise.resolve();
+    expect(open).not.toHaveBeenCalled();
+
     await vi.advanceTimersByTimeAsync(TRANSCRIPT_SETTLE_WAIT_MS - 1);
+    expect(open).not.toHaveBeenCalled();
     expect(resolved).toBeUndefined();
 
     await vi.advanceTimersByTimeAsync(1);
     expect(await pending).toBe('{"type":"partial-only"}\n');
+    expect(open).toHaveBeenCalledTimes(1);
+    expect(close).toHaveBeenCalledTimes(1);
   });
 
   it('does not arm a settle timer when reading a completed session with no closing stream', async () => {
@@ -436,13 +511,19 @@ describe('readTranscript, getTranscriptInfo, readTranscriptFrom, readTranscriptP
     expect(await readTranscriptPage('missing-agent', 0, 10)).toBeNull();
   });
 
-  it('supports custom TranscriptOpener with autoClose: false and always closes file handles even on read error', async () => {
+  it('supports custom TranscriptOpener with autoClose: false across all readers including readTranscriptFrom and always closes handles', async () => {
     await ensureLogsDir();
     const filePath = path.join(getLogsDir(), 'agent-open.jsonl');
     const raw = '{"type":"x"}\n{"type":"y"}\n';
+    const rawBuf = Buffer.from(raw, 'utf-8');
     fs.writeFileSync(filePath, raw, 'utf-8');
 
     const close = vi.fn(async () => {});
+    const read = vi.fn(async (buf: Buffer, offset: number, length: number, position: number) => {
+      const bytesRead = Math.max(0, Math.min(length, rawBuf.length - position));
+      rawBuf.copy(buf, offset, position, position + bytesRead);
+      return { bytesRead, buffer: buf };
+    });
     const createReadStream = vi.fn(() => {
       const s = new PassThrough();
       s.end(raw);
@@ -452,7 +533,8 @@ describe('readTranscript, getTranscriptInfo, readTranscriptFrom, readTranscriptP
       expect(target).toBe(filePath);
       return {
         readFile: async () => raw,
-        stat: async () => ({ size: Buffer.byteLength(raw, 'utf-8') }),
+        stat: async () => ({ size: rawBuf.length }),
+        read,
         createReadStream,
         close,
       } as unknown as fsPromises.FileHandle;
@@ -461,14 +543,30 @@ describe('readTranscript, getTranscriptInfo, readTranscriptFrom, readTranscriptP
     expect(await readTranscript('agent-open', open)).toBe(raw);
     expect(await getTranscriptInfo('agent-open', open)).toEqual({
       totalEvents: 2,
-      fileSizeBytes: Buffer.byteLength(raw, 'utf-8'),
+      fileSizeBytes: rawBuf.length,
     });
     expect(await readTranscriptPage('agent-open', 0, 1, open)).toEqual({
       events: [{ type: 'x' }],
       totalEvents: 2,
     });
-    expect(close).toHaveBeenCalledTimes(3);
+    expect(await readTranscriptFrom('agent-open', 0, open)).toEqual({
+      events: [{ type: 'x' }, { type: 'y' }],
+      cursor: rawBuf.length,
+      skipped: 0,
+      more: false,
+      reset: false,
+    });
+    expect(open).toHaveBeenCalledTimes(4);
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(close).toHaveBeenCalledTimes(4);
     expect(createReadStream).toHaveBeenCalledWith({ encoding: 'utf-8', autoClose: false });
+
+    // Guarded opener refusal blocks readTranscriptFrom even when the disk fixture is readable
+    const rejectingOpen = vi.fn(async () => {
+      throw new Error('guard denied');
+    });
+    expect(await readTranscriptFrom('agent-open', 0, rejectingOpen)).toBeNull();
+    expect(rejectingOpen).toHaveBeenCalledWith(filePath);
 
     // Error path still closes handle and swallows close error
     const failingClose = vi.fn(async () => {

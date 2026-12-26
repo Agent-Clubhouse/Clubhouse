@@ -5,7 +5,7 @@ import * as path from 'path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { removeTestTempDirSync } from '../../../test/temp-dir';
 import { ATTR, type TelAttr } from '../../shared/telemetry/attributes';
-import { SessionConfigRefusalError } from './clubhouse-session-config';
+import { SESSION_CONFIG_EXCLUDE_SPECS, SessionConfigRefusalError } from './clubhouse-session-config';
 import { NUMSTAT_MAX_BUFFER } from './git-exec';
 import type { SessionConfigSide } from './git-session-config';
 
@@ -184,15 +184,23 @@ describe('basic git change commands and argument validation', () => {
     expect(await checkout(tempDir, 'nope')).toEqual({ ok: false, message: 'prefix fatal: invalid reference: nope' });
   });
 
-  it('validates file paths on stage, unstage, and discardFile', async () => {
-    await expect(stage(tempDir, '../escape.txt')).rejects.toThrow('Invalid file path');
+  it('validates file paths on stage, unstage, and discardFile without touching files outside the repo', async () => {
+    const repoDir = path.join(tempDir, 'repo');
+    fs.mkdirSync(repoDir);
+    const sentinel = path.join(tempDir, 'escape.txt');
+    fs.writeFileSync(sentinel, 'do-not-delete', 'utf-8');
+    const unlinkSpy = vi.spyOn(fs.promises, 'unlink');
+
+    await expect(stage(repoDir, '../escape.txt')).rejects.toThrow('Invalid file path');
     expect(lastFlow().name).toBe('clubhouse.git.stage');
 
-    await expect(unstage(tempDir, '../escape.txt')).rejects.toThrow('Invalid file path');
+    await expect(unstage(repoDir, '../escape.txt')).rejects.toThrow('Invalid file path');
     expect(lastFlow().name).toBe('clubhouse.git.unstage');
 
-    await expect(discardFile(tempDir, '../escape.txt', true)).rejects.toThrow('Invalid file path');
+    await expect(discardFile(repoDir, '../escape.txt', true)).rejects.toThrow('Invalid file path');
     expect(lastFlow().name).toBe('clubhouse.git.discard');
+    expect(unlinkSpy).not.toHaveBeenCalled();
+    expect(fs.readFileSync(sentinel, 'utf-8')).toBe('do-not-delete');
   });
 
   it('stage, unstage, commit, unstageAll, stash, stashPop delegate with expected args, spans, and literalPathspecs', async () => {
@@ -216,7 +224,7 @@ describe('basic git change commands and argument validation', () => {
     expect(mocks.runResultDetailed).toHaveBeenCalledWith(['stash', 'pop'], tempDir, undefined, 'stash_pop');
   });
 
-  it('discardFile unlinks untracked files, handles error with and without message, and restores tracked files', async () => {
+  it('discardFile unlinks untracked files, invalidates cache before/after both success and error, and restores tracked files', async () => {
     const file = path.join(tempDir, 'untracked.txt');
     fs.writeFileSync(file, 'hello', 'utf-8');
 
@@ -228,22 +236,32 @@ describe('basic git change commands and argument validation', () => {
     expect(mocks.invalidateGitQueryCache).toHaveBeenCalledTimes(2);
     expect(lastFlow().name).toBe('clubhouse.git.discard');
 
+    mocks.invalidateGitQueryCache.mockClear();
     const missingRes = await discardFile(tempDir, 'does-not-exist.txt', true);
     expect(missingRes.ok).toBe(false);
     expect(missingRes.message.length).toBeGreaterThan(0);
+    expect(mocks.invalidateGitQueryCache).toHaveBeenCalledTimes(2);
     expect(lastFlow().classification).toEqual({ error: 'nonzero_exit' });
 
-    // Error without message falls back to 'Failed to delete file'
-    vi.spyOn(fs.promises, 'unlink').mockRejectedValueOnce({});
+    // Error without message falls back to 'Failed to delete file' and still invalidates cache before AND after failed unlink
+    const order: string[] = [];
+    mocks.invalidateGitQueryCache.mockImplementation(() => {
+      order.push('invalidate');
+    });
+    vi.spyOn(fs.promises, 'unlink').mockImplementationOnce(async () => {
+      order.push('unlink');
+      throw {};
+    });
     const noMsgRes = await discardFile(tempDir, 'err.txt', true);
     expect(noMsgRes).toEqual({ ok: false, message: 'Failed to delete file' });
+    expect(order).toEqual(['invalidate', 'unlink', 'invalidate']);
     expect(lastFlow().classification).toEqual({ error: 'nonzero_exit' });
 
     expect(await discardFile(tempDir, 'tracked.txt', false)).toEqual({ ok: true, message: '' });
     expect(mocks.runResultDetailed).toHaveBeenCalledWith(['restore', '--', 'tracked.txt'], tempDir, undefined, 'discard', false, undefined, true);
   });
 
-  it('routes staging a directory through stageOwnChanges with literal pathspec', async () => {
+  it('routes staging a directory through stageOwnChanges with literal pathspec and all session-config exclusions', async () => {
     const subDir = path.join(tempDir, 'packages');
     fs.mkdirSync(subDir);
 
@@ -254,7 +272,10 @@ describe('basic git change commands and argument validation', () => {
 
     expect(await stage(tempDir, 'packages')).toEqual({ ok: true, message: '' });
     expect(mocks.runResultDetailed.mock.calls[1][0]).toEqual(['status', '--porcelain=v1', '-z', '-uall', '--', ':(literal)packages']);
-    expect(mocks.runResultDetailed.mock.calls[2][0].slice(0, 4)).toEqual(['add', '-A', '--', ':(literal)packages']);
+    expect(SESSION_CONFIG_EXCLUDE_SPECS.length).toBeGreaterThan(0);
+    expect(mocks.runResultDetailed.mock.calls[2][0]).toEqual([
+      'add', '-A', '--', ':(literal)packages', ...SESSION_CONFIG_EXCLUDE_SPECS,
+    ]);
     expect(mocks.tryGitExec).not.toHaveBeenCalled();
   });
 });
@@ -355,11 +376,13 @@ describe('stageOwnChanges top-level routing, rev-parse, status, and writeBlobFor
 
     const errRes = await stage(tempDir, '.mcp.json');
     expect(errRes).toEqual({ ok: false, message: 'hash-object timed out Nothing was staged.' });
+    expect(mocks.runResultDetailed.mock.calls.map((c) => c[0][0])).toEqual(['rev-parse', 'status']);
     expect(lastFlow().classification).toEqual({ error: 'timeout' });
     expect(lastFlow().spanAttrs).toContainEqual(ATTR.gitTimedOut(true));
     expect(mocks.telCount).not.toHaveBeenCalled();
 
-    // SessionConfigRefusalError classifies as validation (not timedOut)
+    // SessionConfigRefusalError classifies as validation (not timedOut) and runs ZERO index-mutating commands
+    mocks.runResultDetailed.mockReset();
     mocks.runResultDetailed
       .mockResolvedValueOnce({ value: { ok: true, message: tempDir } })
       .mockResolvedValueOnce({ value: { ok: true, message: ' M .mcp.json\0' } });
@@ -368,6 +391,7 @@ describe('stageOwnChanges top-level routing, rev-parse, status, and writeBlobFor
     const refRes = await stageAll(tempDir);
     expect(refRes.ok).toBe(false);
     expect(refRes.message).toContain('Nothing was staged.');
+    expect(mocks.runResultDetailed.mock.calls.map((c) => c[0][0])).toEqual(['rev-parse', 'status']);
     expect(lastFlow().classification).toEqual({ error: 'validation' });
     expect(lastFlow().spanAttrs).toContainEqual(ATTR.gitTimedOut(false));
   });
@@ -411,8 +435,10 @@ describe('planSessionConfigStaging branch matrix', () => {
     expect(omitRename.ok).toBe(false);
     expect(omitRename.message).toContain('Remove generated Clubhouse entries from the renamed config file');
     expect(mocks.readSessionConfigSide).toHaveBeenCalledWith(tempDir, 'notes.json', 'index', '.mcp.json');
+    expect(mocks.runResultDetailed.mock.calls.map((c) => c[0][0])).toEqual(['rev-parse', 'status']);
 
-    // 2. Renamed with mixed ('replace') content in worktree -> refuses session_config_renamed
+    // 2. Renamed with mixed ('replace') content in worktree -> refuses session_config_renamed without staging anything
+    mocks.runResultDetailed.mockReset();
     mocks.runResultDetailed
       .mockResolvedValueOnce({ value: { ok: true, message: tempDir } })
       .mockResolvedValueOnce({ value: { ok: true, message: 'RM notes.json\0.mcp.json\0' } });
@@ -422,6 +448,7 @@ describe('planSessionConfigStaging branch matrix', () => {
     expect(replaceRename.ok).toBe(false);
     expect(replaceRename.message).toContain('notes.json');
     expect(mocks.readSessionConfigSide).toHaveBeenCalledWith(tempDir, 'notes.json', 'worktree', '.mcp.json');
+    expect(mocks.runResultDetailed.mock.calls.map((c) => c[0][0])).toEqual(['rev-parse', 'status']);
 
     // 3. Worktree rename (y === 'R') with clean user content + subsequent config row -> removes origPath AND processes second row
     mocks.runResultDetailed.mockReset();
@@ -436,7 +463,7 @@ describe('planSessionConfigStaging branch matrix', () => {
 
     expect(await stageAll(tempDir)).toEqual({ ok: true, message: '' });
     const cmds = mocks.runResultDetailed.mock.calls.slice(2).map((c) => c[0]);
-    expect(cmds[0].slice(0, 4)).toEqual(['add', '-A', '--', '.']);
+    expect(cmds[0]).toEqual(['add', '-A', '--', '.', ...SESSION_CONFIG_EXCLUDE_SPECS]);
     expect(cmds[1]).toEqual(['update-index', '--force-remove', '--', '.mcp.json']);
     expect(cmds[2]).toEqual(['add', '--', '.github/mcp.json']);
 
@@ -558,7 +585,8 @@ describe('planSessionConfigStaging branch matrix', () => {
     // 3. Sparse stageAll where add -A is passedOver (exit 1) AND first follow-up command fails -> stops loop (break) and combines messages
     mocks.runResultDetailed.mockReset();
     mocks.gitExec.mockReset();
-    // exit code 2 is NOT outside sparse checkout; exit code 1 IS
+    mocks.readSessionConfigSide.mockReset();
+    // exit code 2 is NOT outside sparse checkout (must read from worktree and queue add -- .mcp.json); exit code 1 IS
     mocks.gitExec.mockRejectedValueOnce(Object.assign(new Error('other'), { code: 2 }));
     mocks.gitExec.mockResolvedValueOnce('');
     mocks.runResultDetailed
@@ -572,6 +600,11 @@ describe('planSessionConfigStaging branch matrix', () => {
 
     const combined = await stageAll(tempDir);
     expect(combined).toEqual({ ok: false, message: 'passed over note\ncmd1 failed' });
+    // Dry-run exit code 2 must NOT be treated as outside sparse checkout: .mcp.json is read from 'worktree' and staged first
+    expect(mocks.readSessionConfigSide).toHaveBeenNthCalledWith(1, tempDir, '.mcp.json', 'worktree', '.mcp.json');
+    expect(mocks.readSessionConfigSide).toHaveBeenNthCalledWith(2, tempDir, '.github/mcp.json', 'worktree', '.github/mcp.json');
+    expect(mocks.runResultDetailed.mock.calls[2][0]).toEqual(['add', '-A', '--', '.', ...SESSION_CONFIG_EXCLUDE_SPECS]);
+    expect(mocks.runResultDetailed.mock.calls[3][0]).toEqual(['add', '--', '.mcp.json']);
     // Second command (.github/mcp.json) must NOT have run after cmd1 failed
     expect(mocks.runResultDetailed).toHaveBeenCalledTimes(4);
 
@@ -867,7 +900,8 @@ describe('planSessionConfigStaging branch matrix', () => {
       .mockResolvedValueOnce({ link: null, raw: ONLY_MINE, mode: '100644', oid: '3'.repeat(40) });
 
     expect(await stageAll(tempDir)).toEqual({ ok: true, message: '' });
-    // Only rev-parse, status, and add -A should have been called (0 follow-up commands!)
+    // Only rev-parse, status, and add -A (with all session-config exclusions) should have been called (0 follow-up commands!)
     expect(mocks.runResultDetailed).toHaveBeenCalledTimes(3);
+    expect(mocks.runResultDetailed.mock.calls[2][0]).toEqual(['add', '-A', '--', '.', ...SESSION_CONFIG_EXCLUDE_SPECS]);
   });
 });
