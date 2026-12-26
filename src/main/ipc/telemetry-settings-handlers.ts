@@ -42,8 +42,8 @@ const ackArg = objectArg<TelemetryAcknowledgements>({
   optional: true,
   validate: (v, argName) => {
     for (const [key, val] of Object.entries(v)) {
-      if (key === 'host') {
-        if (typeof val !== 'string' || val.length > 300) invalid(`${argName}.host`, 'must be a host string');
+      if (key === 'host' || key === 'followHost') {
+        if (typeof val !== 'string' || val.length > 300) invalid(`${argName}.${key}`, 'must be a host string');
       } else if (key === 'consent' || key === 'weakStorage') {
         if (typeof val !== 'boolean') invalid(`${argName}.${key}`, 'must be a boolean');
       } else {
