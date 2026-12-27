@@ -1,4 +1,4 @@
-import { _electron as electron, type Page } from '@playwright/test';
+import { _electron as electron, expect, type Page } from '@playwright/test';
 import * as path from 'path';
 import {
   assertDisposableProfile,
@@ -126,9 +126,9 @@ export async function launchApp(opts: LaunchOptions = {}): Promise<LaunchedApp> 
 
   try {
     const electronReady = Date.now();
-    // Collect all windows that open, then pick the renderer (non-devtools) one.
-    const rendererWindow = await findRendererWindow(electronApp);
-    await rendererWindow.waitForLoadState('load');
+    // Identify this page by URL alone. Evaluating a renderer during startup
+    // can hang while DevTools is opening.
+    const rendererWindow = await waitForAppWindow(electronApp, isClubhouseRenderer, 30_000);
     const rendererReady = Date.now();
     await installFrameMonitor(rendererWindow);
     console.log(`[e2e launch] ${JSON.stringify({
@@ -154,44 +154,38 @@ export async function launchApp(opts: LaunchOptions = {}): Promise<LaunchedApp> 
   }
 }
 
-async function findRendererWindow(electronApp: ElectronApp) {
-  // Fast path: pick the first renderer window already open.
-  // Avoid evaluating inside candidate pages here: a not-yet-ready renderer can
-  // hang evaluation while DevTools is open. The app renderer has a stable file
-  // URL under the webpack renderer bundle; DevTools never does.
-  // If verification fails, we wait for the next window.
-  const seen = new Set<Awaited<ReturnType<typeof electronApp.firstWindow>>>();
-
-  for (const page of electronApp.windows()) {
-    if (page.url().startsWith('devtools://')) { seen.add(page); continue; }
-    try {
-      await page.waitForLoadState('load');
-      await page.waitForTimeout(250);
-      if (page.url().startsWith('devtools://')) { seen.add(page); continue; }
-      if (isClubhouseRenderer(page)) return page;
-    } catch { /* not ready */ }
-    seen.add(page);
+/**
+ * A new Electron page can still be blank or mounting its UI. Revisit it
+ * along with any later windows until one satisfies the caller's condition.
+ */
+export async function waitForAppWindow(
+  app: ElectronApp,
+  matches: (page: Page) => boolean | Promise<boolean>,
+  timeout: number,
+  previous?: ReadonlySet<Page>,
+): Promise<Page> {
+  const deadline = Date.now() + timeout;
+  const eligible = (page: Page) => !previous?.has(page) && !page.isClosed() && !page.url().startsWith('devtools://');
+  if (!app.windows().some(eligible)) {
+    await app.waitForEvent('window', { predicate: eligible, timeout });
   }
 
-  // Wait for new windows — the renderer hasn't appeared yet or was
-  // mis-identified above.
-  const deadline = Date.now() + 30_000;
-  while (Date.now() < deadline) {
-    const page = await electronApp.waitForEvent('window', {
-      timeout: Math.max(1_000, deadline - Date.now()),
-    });
-    if (seen.has(page)) continue;
-    seen.add(page);
-    if (page.url().startsWith('devtools://')) continue;
-    try {
-      await page.waitForLoadState('load');
-      await page.waitForTimeout(250);
-      if (page.url().startsWith('devtools://')) continue;
-      if (isClubhouseRenderer(page)) return page;
-    } catch { /* not ready */ }
-  }
-
-  throw new Error('Timed out waiting for renderer window (30 s)');
+  let selected!: Page;
+  await expect.poll(async () => {
+    for (const page of app.windows()) {
+      if (eligible(page) && await matches(page) && !page.isClosed()) {
+        selected = page;
+        return true;
+      }
+    }
+    return false;
+  }, {
+    message: 'Waiting for a matching Electron window',
+    intervals: [10, 20, 50, 100],
+    timeout: Math.max(1, deadline - Date.now()),
+  }).toBe(true);
+  await selected.waitForLoadState('load');
+  return selected;
 }
 
 function isClubhouseRenderer(page: Page): boolean {

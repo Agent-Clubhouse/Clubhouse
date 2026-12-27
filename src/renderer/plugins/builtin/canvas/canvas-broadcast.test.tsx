@@ -1,5 +1,5 @@
 import React from 'react';
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { createMockAPI } from '../../testing';
 import { getProjectCanvasStore, MainPanel } from './main';
@@ -19,8 +19,9 @@ async function mount(projectId: string, popout = false) {
   const send = vi.spyOn(window.clubhouse.window, 'broadcastCanvasState').mockImplementation(() => {});
   send.mockClear();
   const store = getProjectCanvasStore(projectId);
-  const view = render(panel(projectId));
-  await waitFor(() => expect(screen.getByTestId('canvas-workspace')).toBeInTheDocument());
+  // Hydration can commit the workspace before its passive broadcast effect runs.
+  const view = await act(async () => render(panel(projectId)));
+  expect(screen.getByTestId('canvas-workspace')).toBeInTheDocument();
   expect(send).toHaveBeenCalledTimes(popout ? 0 : 1);
   send.mockClear();
   vi.useFakeTimers();

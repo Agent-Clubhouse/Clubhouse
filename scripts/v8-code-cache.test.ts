@@ -2,6 +2,7 @@ import { spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { finished } from 'node:stream/promises';
 import { createPackageWithOptions, extractFile, statFile } from '@electron/asar';
 import webpack from 'webpack';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -108,7 +109,8 @@ describe('packaged main entry', () => {
     const archive = path.join(resources, 'sealed.asar');
     const options = forge.packagerConfig.asar;
     if (typeof options !== 'object') throw new Error('Missing ASAR options');
-    await createPackageWithOptions(app, archive, options);
+    // The packager returns its stream while the last archive writes can still be pending.
+    await finished(await createPackageWithOptions(app, archive, options));
     for (const file of ['index.js', 'index.cache', 'v8-code-cache.js', 'v8-code-cache-loader.js', 'delayed.js']) {
       const name = path.join('.webpack', 'main', file);
       expect(statFile(archive, name)).toMatchObject({ integrity: { algorithm: 'SHA256' } });

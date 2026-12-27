@@ -13,7 +13,6 @@
     "e2e/chat-rich/context-menu.spec.ts": 1,
     "e2e/command-palette.spec.ts": 2,
     "e2e/find-replace.spec.ts": 1,
-    "e2e/launch.ts": 2,
     "e2e/layout-default.spec.ts": 1,
     "e2e/navigation.spec.ts": 1,
     "e2e/plugin-system.spec.ts": 2,

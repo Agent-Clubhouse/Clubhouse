@@ -20,6 +20,7 @@ const ROOT = path.resolve(__dirname, '..');
 const TIMEOUT_MS = 290_000;
 /** Total time to join the child, its pipes and its group after termination starts. */
 const DRAIN_MS = 5_000;
+const GROUP_POLL_MS = 20;
 const ESCALATE_MS = 250;
 /** spawnSync blocks the worker, so a stuck taskkill must not outlast the case deadline. */
 const TASKKILL_MS = 5_000;
@@ -128,12 +129,23 @@ export async function runChunkGuardProcess(script: string, args: string[], optio
         const until = joinUntil ?? Date.now() + DRAIN_MS;
         while (true) {
           try { process.kill(-child.pid, 0); } catch (err) {
-            if ((err as NodeJS.ErrnoException).code === 'ESRCH') break;
+            const code = (err as NodeJS.ErrnoException).code;
+            if (code === 'ESRCH') break;
+            // Darwin can report EPERM while reaping the last member after KILL.
+            // Recheck once within the join budget, without sending another signal.
+            // Only an absent group clears the original failure.
+            if (process.platform === 'darwin' && code === 'EPERM' && Date.now() + GROUP_POLL_MS < until) {
+              await new Promise(resolve => setTimeout(resolve, GROUP_POLL_MS));
+              try { process.kill(-child.pid, 0); } catch (retry) {
+                if ((retry as NodeJS.ErrnoException).code === 'ESRCH') break;
+                throw retry;
+              }
+            }
             throw err;
           }
           killTree();
           if (Date.now() >= until) throw new Error(`${script} process group did not exit within ${DRAIN_MS} ms`);
-          await new Promise(resolve => setTimeout(resolve, 20));
+          await new Promise(resolve => setTimeout(resolve, GROUP_POLL_MS));
         }
       }
     } catch (err) {
