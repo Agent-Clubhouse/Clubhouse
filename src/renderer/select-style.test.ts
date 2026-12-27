@@ -115,6 +115,13 @@ describe('the chat emphasis and callout styles', () => {
     expect(rule('pre .chat-gh-token')).toContain('color: rgb(var(--ctp-tool-link, var(--ctp-text)));');
     expect(rule('.help-content a')).toContain('color: rgb(var(--ctp-link));');
   });
+
+  it('keeps fetched GitHub titles in the enclosing link colour in replies, callouts and tool output', () => {
+    // RichLinks appends the title inside the anchor after metadata arrives.
+    // A subtext override here fails contrast on the Cupertino callout fill.
+    expect(rule('.chat-gh-title')).toContain('color: inherit;');
+    expect(rule(`.chat-markdown p:where(.${NEEDS_YOU_CLASS}) .chat-gh-token`)).toContain('color: rgb(var(--ctp-text));');
+  });
 });
 
 describe('the shared form-control, focus, caret and selection styles', () => {

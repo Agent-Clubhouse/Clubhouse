@@ -1,7 +1,7 @@
 import { createHash } from 'crypto';
 import { describe, it, expect } from 'vitest';
 import { BUILTIN_THEMES } from '../renderer/themes';
-import { completeTheme, completeThemePalette, contrastRatio, mixColors, rgbDistance, type ThemeSource } from './theme-colors';
+import { completeTheme, completeThemePalette, contrastRatio, gradientBackdrops, mixColors, rgbDistance, type ThemeSource } from './theme-colors';
 import { NEON_CYBERPUNK_THEME } from './__fixtures__/neon-cyberpunk-theme';
 
 const mocha = BUILTIN_THEMES['catppuccin-mocha'];
@@ -78,6 +78,33 @@ describe('completeThemePalette (#2472)', () => {
       expect(contrastRatio(c.emphasis, mixColors(bg, c.warning, 0.04))).toBeGreaterThanOrEqual(4.5);
     }
     expect(completeThemePalette({ type, colors: c, gradients }).colors).toBe(c);
+  });
+
+  it.each(['rgb(187 187 187)', 'RGB(187, 187, 187)', 'rgba(119 119 119 / 50%)', '#77777780', '#bbb'])(
+    'checks the composited RGB stop %s when resolving a missing highlight', stop => {
+      const colors = { base: '#fff', text: '#222', accent: '#be5e77' };
+      const gradients = { background: `linear-gradient(transparent, ${stop})` };
+      const { emphasis } = completeThemePalette({ type: 'light', colors, gradients }).colors;
+      expect(gradientBackdrops(gradients.background, '#ffffff')).toEqual(['#ffffff', '#bbbbbb']);
+      expect(contrastRatio(emphasis, '#bbbbbb')).toBeGreaterThanOrEqual(4.5);
+    },
+  );
+
+  it('checks between opposing gradient stops even when the authored colour passes at both ends', () => {
+    const colors = {
+      base: '#fff', text: '#000', accent: '#be5e77', emphasis: '#351a21',
+      warning: '#ad6400', success: '#028832', error: '#e61816',
+    };
+    const gradients = { background: 'linear-gradient(#ff5555, #00b0ff)' };
+    for (const end of ['#ff5555', '#00b0ff']) expect(contrastRatio(colors.emphasis, end)).toBeGreaterThanOrEqual(4.5);
+    expect(contrastRatio(colors.emphasis, '#8083aa')).toBeLessThan(4.5);
+    const { emphasis } = completeThemePalette({ type: 'light', colors, gradients }).colors;
+    for (let i = 0; i <= 100; i++) {
+      const bg = mixColors('#ff5555', '#00b0ff', i / 100);
+      for (const surface of [bg, mixColors(bg, colors.error, 0.1), mixColors(bg, colors.success, 0.1)]) {
+        expect(contrastRatio(emphasis, surface)).toBeGreaterThanOrEqual(4.5);
+      }
+    }
   });
 
   it('preserves an authored shade, normalizes shorthand and ignores invalid gradients', () => {

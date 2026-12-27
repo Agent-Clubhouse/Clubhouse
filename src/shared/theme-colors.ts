@@ -38,11 +38,15 @@ function channels(color: string): number[] {
   return [1, 3, 5].map((i) => parseInt(color.slice(i, i + 2), 16));
 }
 
+function toHex(rgb: number[]): string {
+  return '#' + rgb.map(c => Math.round(c).toString(16).padStart(2, '0')).join('');
+}
+
 /** `from` moved `t` (0–1) of the way to `to`; both are colors (any alpha is dropped). */
 export function mixColors(from: string, to: string, t: number): string {
   const a = channels(from);
   const b = channels(to);
-  return `#${a.map((c, i) => Math.round(c + (b[i] - c) * t).toString(16).padStart(2, '0')).join('')}`;
+  return toHex(a.map((c, i) => c + (b[i] - c) * t));
 }
 
 /** How much `warning` tints the fill of chat's "Needs you" callout. index.css has the same number (`.chat-needs-you`): body text must keep 4.5:1 on it. */
@@ -55,11 +59,13 @@ function relativeLuminance(hex: string): number {
   return 0.2126 * r + 0.7152 * g + 0.0722 * b;
 }
 
+function luminanceRatio(x: number, y: number): number {
+  return (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05);
+}
+
 /** WCAG 2 contrast ratio of two `#rrggbb` colors (any alpha is ignored). */
 export function contrastRatio(a: string, b: string): number {
-  const x = relativeLuminance(a);
-  const y = relativeLuminance(b);
-  return (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05);
+  return luminanceRatio(relativeLuminance(a), relativeLuminance(b));
 }
 
 export function inputBackdrops(
@@ -74,11 +80,49 @@ export function rgbDistance(a: string, b: string): number {
   return Math.hypot(...channels(a).map((value, i) => value - other[i]));
 }
 
-/** The gradient comes from a theme or a partially validated phone snapshot. */
-export function gradientStops(gradient: unknown): string[] {
+/** Theme packs use hex and CSS rgb() stops. The page paints them over base. */
+function stopColour(token: string, base: string): string | undefined {
+  if (token === 'transparent') return base;
+  if (token.startsWith('#')) {
+    const hex = token.length <= 5 ? token.replace(/[0-9a-f]/g, '$&$&') : token;
+    if (hex.length === 7) return hex;
+    if (hex.length === 9) return mixColors(base, hex, parseInt(hex.slice(7), 16) / 255);
+    return undefined;
+  }
+  // Both comma-separated and space-separated channels, with optional alpha.
+  const parts = token.slice(token.indexOf('(') + 1, -1).trim().split(/[\s,/]+/);
+  if (parts.length < 3 || parts.length > 4) return undefined;
+  const values = parts.map((part, i) => {
+    const limit = i === 3 ? 1 : 255;
+    const n = part.endsWith('%') ? Number(part.slice(0, -1)) * limit / 100 : Number(part);
+    return Math.min(limit, Math.max(0, n));
+  });
+  if (!values.every(Number.isFinite)) return undefined;
+  return mixColors(base, toHex(values.slice(0, 3)), values[3] ?? 1);
+}
+
+/** Bound sRGB segments too. Opposing channel changes can make a gradient
+ * darker between stops, even when both endpoints pass contrast. */
+export function gradientBackdrops(gradient: unknown, base: string): string[] {
   if (typeof gradient !== 'string') return [];
-  const stops = gradient.match(/#(?:[0-9a-f]{8}|[0-9a-f]{6}|[0-9a-f]{3})\b/gi) ?? [];
-  return stops.map(stop => asColor(stop)!);
+  const tokens = gradient.toLowerCase().match(/#[0-9a-f]{3,8}\b|\brgba?\([^()]{1,80}\)|\btransparent\b/g) ?? [];
+  const stops = tokens.map(token => stopColour(token, base)).filter((s): s is string => !!s);
+  const backgrounds = new Set(stops);
+  for (let i = 1; i < stops.length; i++) {
+    const a = channels(stops[i - 1]), b = channels(stops[i]);
+    const delta = b.map((v, j) => v - a[j]);
+    if (Math.min(...delta) >= 0 || Math.max(...delta) <= 0) continue;
+    // Smaller intervals keep the bounds close to colours actually painted.
+    // Limit subdivisions for unusually long plugin gradients.
+    const intervals = Math.ceil(Math.max(...delta.map(Math.abs)) / 8);
+    const steps = Math.max(1, Math.min(intervals, Math.floor(128 / stops.length)));
+    for (let step = 0; step < steps; step++) {
+      for (const bound of [Math.min, Math.max]) {
+        backgrounds.add(toHex(a.map((v, j) => v + (step * delta[j] + bound(0, delta[j])) / steps)));
+      }
+    }
+  }
+  return [...backgrounds];
 }
 
 /** Derive a key from `from`, which name ThemeColors keys. */
@@ -169,7 +213,12 @@ function chatEmphasis(source: Source, dark: boolean, stops: string[]): string {
   // Diff line numbers sit on a lightly tinted mantle or transparent gradient.
   const diff = [c.mantle, ...stops].flatMap(bg => [c.success, c.error].map(tint => mixColors(bg, tint, 0.1)));
   const backgrounds = [...surfaces, ...surfaces.map(bg => mixColors(bg, c.warning, CALLOUT_FILL_ALPHA)), ...diff];
-  const score = (color: string) => backgrounds.reduce((min, bg) => Math.min(min, contrastRatio(color, bg)), 4.5);
+  // The same surfaces are checked for every candidate shade.
+  const levels = backgrounds.map(relativeLuminance);
+  const score = (color: string) => {
+    const level = relativeLuminance(color);
+    return levels.reduce((min, bg) => Math.min(min, luminanceRatio(level, bg)), 4.5);
+  };
   const distinct = (color: string) => rgbDistance(color, c.text) >= 40;
   const supplied = c.emphasis!;
   if (fromTheme('emphasis') && /^#[0-9a-f]{6}$/i.test(supplied) && distinct(supplied) && score(supplied) >= 4.5) return supplied;
@@ -261,7 +310,7 @@ function resolvePalette(theme: PaletteInput, builtinId?: string): ThemePalette {
     }
   } else {
     const background = (theme.gradients as { background?: unknown } | undefined)?.background;
-    const emphasis = chatEmphasis(colors.source, dark, gradientStops(background));
+    const emphasis = chatEmphasis(colors.source, dark, gradientBackdrops(background, colors.value.base));
     if (colors.value.emphasis !== emphasis) colors.value = { ...colors.value, emphasis };
   }
   return {

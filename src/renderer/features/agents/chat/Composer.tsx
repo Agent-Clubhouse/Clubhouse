@@ -774,7 +774,7 @@ export function Composer(props: ComposerProps) {
         </div>
       )}
       <div
-        className={`border rounded-xl bg-ctp-mantle flex flex-col ${disabled ? 'border-surface-0 opacity-70' : dragging ? 'border-ctp-accent' : 'border-surface-1 focus-ring-within'}`}
+        className={`border rounded-xl bg-ctp-mantle flex flex-col ${disabled ? 'border-surface-0' : dragging ? 'border-ctp-accent' : 'border-surface-1 focus-ring-within'}`}
         data-testid="chat-composer"
         onDragOver={onDragOver}
         onDragLeave={(e) => {

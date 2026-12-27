@@ -309,12 +309,13 @@ describe('structured composer accessibility and paste', () => {
     expect(box()).toHaveAttribute('data-empty', 'false');
   });
 
-  it('keeps disabled drafts readable without editing', () => {
-    render(<Harness disabled initial="- saved" />);
+  it.each(['wide', 'narrow', 'line'] as const)('keeps disabled drafts readable without editing (%s)', layout => {
+    render(<Harness disabled layout={layout} initial="- **saved**" />);
     expect(box()).toHaveAttribute('contenteditable', 'false');
     expect(box()).toHaveAttribute('aria-readonly', 'true');
     expect(box()).toHaveAttribute('aria-disabled', 'true');
-    expect(box().querySelector('li')).toHaveTextContent('saved');
+    expect(box().querySelector('li strong')).toHaveTextContent('saved');
+    expect(box().closest('[class*="opacity-"]')).toBeNull();
   });
 });
 

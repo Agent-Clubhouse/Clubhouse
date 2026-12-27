@@ -1,5 +1,5 @@
 import type { HljsColors, ThemeColors, ThemeDefinition } from '../../shared/types';
-import { completeThemePalette, gradientStops } from '../../shared/theme-colors';
+import { completeThemePalette, gradientBackdrops } from '../../shared/theme-colors';
 import { caretColor, onAccentColor, placeholderColor, selectionColors, toolLinkColor } from './theme-contrast';
 
 export function hexToRgbChannels(hex: string): string {
@@ -34,7 +34,7 @@ const HLJS_KEYS = [
 /** RGB channels shared by the root and scoped themes. Only the mascot tints are optional. */
 function colorVars(theme: ThemeDefinition): Record<string, string | undefined> {
   const { colors, type, gradients } = theme;
-  const stops = gradientStops(gradients?.background);
+  const stops = gradientBackdrops(gradients?.background, colors.base);
   const selection = selectionColors(colors);
   const hexes: Record<string, string | undefined> = {
     ...Object.fromEntries(COLOR_KEYS.map((key) => [`--ctp-${key}`, colors[key]])),
@@ -123,7 +123,7 @@ export function applyTheme(theme: ThemeDefinition, options?: ApplyThemeOptions):
 /** Generate CSS variable overrides as a React style object for scoped theme application (zones). */
 export function themeToStyleVars(theme: ThemeDefinition): Record<string, string> {
   const { colors } = completeThemePalette(theme);
-  const stops = gradientStops(theme.gradients?.background);
+  const stops = gradientBackdrops(theme.gradients?.background, colors.base);
   // React expects camelCase style properties (`colorScheme`, `accentColor`), whereas
   // custom properties (`--*`) keep their hyphenated names. Defaults that follow text
   // use the zone's own text color rather than inheriting the app theme's.

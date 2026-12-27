@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { ThemeDefinition } from '../../shared/types';
-import { gradientStops } from '../../shared/theme-colors';
+import { gradientBackdrops } from '../../shared/theme-colors';
 import { toolLinkColor } from './theme-contrast';
 
 // Mock DOM environment
@@ -348,7 +348,7 @@ describe('applyTheme', () => {
         const zone = themeToStyleVars(theme);
         const applied = Object.fromEntries(mockSetProperty.mock.calls);
         const cached = JSON.parse(mockLocalStorage.get('clubhouse-theme-vars')!);
-        const toolLink = hexToRgbChannels(toolLinkColor(theme.colors, gradientStops(theme.gradients?.background)));
+        const toolLink = hexToRgbChannels(toolLinkColor(theme.colors, gradientBackdrops(theme.gradients?.background, theme.colors.base)));
         for (const vars of [applied, zone, cached]) expect(vars['--ctp-tool-link']).toBe(toolLink);
         for (const [key, color] of Object.entries(theme.colors)) {
           if (key.startsWith('brand')) continue;
