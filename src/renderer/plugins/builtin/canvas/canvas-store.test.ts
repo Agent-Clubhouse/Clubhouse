@@ -547,8 +547,10 @@ describe('hydrateFromRemote', () => {
         const gate = new Promise<void>((resolve) => { release = resolve; });
         onTestFinished(release);
         mockMcpBinding.bind.mockReturnValueOnce(gate);
-        const loading = store.getState().loadWires(storage, () => {});
+        let restoring!: ReadonlySet<unknown>;
+        const loading = store.getState().loadWires(storage, (pending) => { restoring = pending; });
         await vi.waitFor(() => expect(mockMcpBinding.bind).toHaveBeenCalledTimes(1));
+        expect(restoring.size).toBe(2);
         const edited = { instructions: { '*': 'Edited' }, disabledTools: ['click', 'type'] };
         if (change === 'edited') store.getState().updateWireDefinition('a', 'browser', edited);
         if (change === 'deleted') store.getState().removeWireDefinition('a', 'browser');
@@ -562,6 +564,7 @@ describe('hydrateFromRemote', () => {
         release();
         await loading;
         expect(mockMcpBinding.bind).toHaveBeenCalledTimes(1);
+        expect(restoring.size).toBe(0);
         expect(store.getState().wireDefinitions).toEqual([other]);
         if (change === 'deleted') {
           expect(mockMcpBinding.setInstructions).not.toHaveBeenCalled();

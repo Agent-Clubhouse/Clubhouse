@@ -541,13 +541,12 @@ export function createCanvasStore(projectId?: string): UseBoundStore<StoreApi<Ca
         for (const entry of restoredDefinitions) {
           // A switch stops new binds. An already issued bind must still apply
           // the last local instructions and disabled tools, even after a switch.
-          if (generation !== _loadGeneration) return;
           const current = () => {
             const wires = loading.local;
             if (!wires || wires === restoredDefinitions) return entry;
             return wires.find((w) => w.agentId === entry.agentId && w.targetId === entry.targetId);
           };
-          const def = current();
+          const def = generation === _loadGeneration ? current() : undefined;
           if (!def) {
             restoring.delete(entry);
             continue;
