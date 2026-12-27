@@ -216,7 +216,7 @@ export function MainPanel({ api }: { api: PluginAPI }) {
   const ready = hydrated && loaded && originMatchesContext;
   const remoteHydrationReadyRef = useRef(false);
   const beforeFlush = useRef<ReturnType<typeof store.getState> | null>(null);
-  const wireRestore = useRef<'none' | 'binding' | 'complete'>('none');
+  const restoringWires = useRef<ReadonlySet<McpBindingEntry> | null>(null);
   useEffect(() => {
     let cancelled = false;
     const source = { store, storage, activeHostId };
@@ -224,7 +224,7 @@ export function MainPanel({ api }: { api: PluginAPI }) {
     setHydratedSource(undefined);
     remoteHydrationReadyRef.current = false;
     beforeFlush.current = null;
-    wireRestore.current = 'none';
+    restoringWires.current = null;
     if (navigationHandoff) {
       consumeCanvasNavigationHandoff(store, navigationHandoff);
       return;
@@ -273,16 +273,12 @@ export function MainPanel({ api }: { api: PluginAPI }) {
           setHydratedSource(source);
           return;
         }
-        await store.getState().loadWires(storage, () => {
+        await store.getState().loadWires(storage, (restoring) => {
           if (cancelled) return;
-          wireRestore.current = 'binding';
+          restoringWires.current = restoring;
           showBoard();
         });
-        if (cancelled) return;
-        if (wireRestore.current === 'binding') {
-          wireRestore.current = 'complete';
-          return;
-        }
+        if (cancelled || restoringWires.current) return;
       }
       showBoard();
     })();
@@ -410,14 +406,15 @@ export function MainPanel({ api }: { api: PluginAPI }) {
     // Initial reconciliation + periodic re-check (avoids resetting timers
     // on every wireDefinitions/bindings state change)
     const reconcile = () => {
-      if (wireRestore.current === 'binding') return;
+      // A slow restore owns only its own pairs. Reconcile other wires as usual.
+      const restoring = restoringWires.current;
       reconciler.reconcile(
         navigationHandoff ? navigationWireDefinitions(store.getState(), navigationHandoff) : wireDefsRef.current,
-        bindingsRef.current,
+        restoring?.size ? [...bindingsRef.current, ...restoring] : bindingsRef.current,
       );
     };
     // The restore already tries each saved connection once.
-    if (wireRestore.current === 'none') reconcile();
+    if (!restoringWires.current) reconcile();
     const interval = setInterval(reconcile, 2000);
     const offAwoke = navigationHandoff ? window.clubhouse.agent.onAgentAwoke((agentId) => {
       releaseNavigationWiresForAgent(navigationHandoff, agentId);

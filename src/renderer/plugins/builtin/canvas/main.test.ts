@@ -11,6 +11,7 @@ import * as logger from '../../renderer-logger';
 import * as agentCardQueue from './agent-card-queue';
 import { queueAgentCard } from './agent-card-queue';
 import { requestCanvasSelection } from './canvas-hub-selection';
+import { CANVAS_PERSISTENCE_TIMEOUT_MS } from './canvas-persistence-timeout';
 import { useRemoteProjectStore } from '../../../stores/remoteProjectStore';
 import { useMcpBindingStore, type McpBindingEntry } from '../../../stores/mcpBindingStore';
 import { MCP_BIND_RESTORE, MCP_UNBIND_CANVAS_CLEANUP } from '../../../../shared/mcp-unbind';
@@ -390,6 +391,40 @@ describe('canvas main', () => {
         bind.mockRestore();
         instructions.mockRestore();
         tools.mockRestore();
+      }
+    });
+
+    it('reconciles other wires during a stalled restore and applies edits to the late bind', async () => {
+      const projectId = 'mp-stalled-reconnect';
+      const store = canvasModule.getProjectCanvasStore(projectId);
+      const storage = behaviorStorage();
+      storage.files.set('canvas-wires', [agentWire('a', 'slow'), agentWire('a', 'next')]);
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => { release = resolve; });
+      const bind = vi.spyOn(window.clubhouse.mcpBinding, 'bind').mockImplementationOnce(async () => {
+        await gate;
+        return undefined;
+      });
+      const tools = vi.spyOn(window.clubhouse.mcpBinding, 'setDisabledTools');
+      vi.useFakeTimers();
+      try {
+        render(React.createElement(canvasModule.MainPanel, { api: projectApi(projectId, storage) }));
+        await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+        expect(screen.getByTestId('canvas-add-button')).toBeTruthy();
+        act(() => { store.getState().addWireDefinition(agentWire('a', 'new')); });
+        await act(async () => { await vi.advanceTimersByTimeAsync(CANVAS_PERSISTENCE_TIMEOUT_MS + 1); });
+        const targets = bind.mock.calls.map(([, target]) => target.targetId);
+        expect(targets.filter((id) => id === 'slow')).toHaveLength(1);
+        expect(targets).toContain('next');
+        expect(targets).toContain('new');
+        act(() => { store.getState().updateWireDefinition('a', 'slow', { disabledTools: ['broadcast'] }); });
+        await act(async () => { release(); });
+        expect(tools).toHaveBeenCalledWith('a', 'slow', ['broadcast'], { restore: true });
+      } finally {
+        release();
+        bind.mockRestore();
+        tools.mockRestore();
+        vi.useRealTimers();
       }
     });
 

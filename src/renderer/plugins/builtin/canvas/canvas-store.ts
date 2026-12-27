@@ -531,10 +531,12 @@ export function createCanvasStore(projectId?: string): UseBoundStore<StoreApi<Ca
         // A local panel can work with the complete list before the first bind
         // finishes. Never publish a second time over edits made during a bind.
         const showNow = onDefinitionsReady && get().dataOrigin === 'local';
+        const restoring = new Set(restoredDefinitions);
+        const delayed: Promise<void>[] = [];
         if (showNow) {
           loading.local = restoredDefinitions;
           publish();
-          onDefinitionsReady();
+          onDefinitionsReady(restoring);
         }
         for (const entry of restoredDefinitions) {
           // A switch stops new binds. An already issued bind must still apply
@@ -546,14 +548,25 @@ export function createCanvasStore(projectId?: string): UseBoundStore<StoreApi<Ca
             return wires.find((w) => w.agentId === entry.agentId && w.targetId === entry.targetId);
           };
           const def = current();
-          if (!def) continue;
+          if (!def) {
+            restoring.delete(entry);
+            continue;
+          }
+          // Keep each pending pair out of the periodic reconciliation pass.
+          // A stalled bind can finish late, including applying its settings,
+          // without holding up all later connections.
+          // Failed attempts keep the definition for the next reconciliation.
+          const finish = () => { restoring.delete(entry); };
+          const binding = bindWireDefinition(def, current).then(finish, finish);
           try {
-            await bindWireDefinition(def, current);
+            if (showNow) await withCanvasPersistenceTimeout(binding);
+            else await binding;
           } catch {
-            // An unavailable binding (e.g. a sleeping agent) keeps its definition.
+            delayed.push(binding);
           }
         }
         if (!showNow && generation === _loadGeneration) publish();
+        if (delayed.length) await Promise.all(delayed);
       } catch (err) {
         // Restore failed part-way — keep whatever was persisted rather than
         // overwriting it with a partial list, but don't hold up canvas autosave.

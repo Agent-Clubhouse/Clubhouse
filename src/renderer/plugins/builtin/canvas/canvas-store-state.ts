@@ -56,7 +56,7 @@ export interface CanvasState {
   // because definitions are not removed when the main process cleans up bindings.
   wireDefinitions: McpBindingEntry[];
   /** A mounted panel can show the restored definitions while the live connections catch up. */
-  loadWires: (storage: ScopedStorage, onDefinitionsReady?: () => void) => Promise<void>;
+  loadWires: (storage: ScopedStorage, onDefinitionsReady?: (restoring: ReadonlySet<McpBindingEntry>) => void) => Promise<void>;
   saveWires: (storage: ScopedStorage, token?: CanvasSaveToken) => Promise<void>;
   addWireDefinition: (entry: McpBindingEntry) => void;
   removeWireDefinition: (agentId: string, targetId: string) => void;
