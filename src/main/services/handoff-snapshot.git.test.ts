@@ -47,12 +47,15 @@ async function git(...args: string[]): Promise<void> {
   await exec('git', args, { cwd: repo });
 }
 
+async function writeIndexEntries(input: string): Promise<void> {
+  const index = exec('git', ['update-index', '-z', '--index-info'], { cwd: repo });
+  await Promise.all([index, streams.pipeline([input], index.child.stdin!)]);
+}
+
 /** Stage real paths with one fixture blob, without creating thousands of files on disk. */
 async function stagePaths(names: string[]): Promise<void> {
   const oid = (await exec('git', ['rev-parse', 'HEAD:tracked.txt'], { cwd: repo })).stdout.trim();
-  const input = names.map(name => `100644 ${oid}\t${name}\0`).join('');
-  const index = exec('git', ['update-index', '-z', '--index-info'], { cwd: repo });
-  await Promise.all([index, streams.pipeline([input], index.child.stdin!)]);
+  await writeIndexEntries(names.map(name => `100644 ${oid}\t${name}\0`).join(''));
 }
 
 async function file(name: string, value: string | Uint8Array): Promise<void> {
@@ -248,6 +251,34 @@ describe('local secret-safe handoff snapshots', { timeout: 30_000 }, () => {
     expect(await fs.promises.readFile(path.join(snapshot.root, 'files/tracked.txt'), 'utf8')).toBe('same\n');
   });
 
+  it('preserves whitespace inside repository paths on open and recheck', async () => {
+    const moved = path.join(root, process.platform === 'win32' ? 'first second 字' : 'first\nsecond 字');
+    await fs.promises.rename(repo, moved);
+    const opened = await openHandoffRepository(moved);
+    expect(opened.root).toBe(moved);
+    await opened.assertCurrent();
+  });
+
+  it('rejects an unmerged index both on open and when it changes during a recheck', async () => {
+    const opened = await openHandoffRepository(repo);
+    const [ours, theirs] = (await exec('git', ['rev-parse', 'HEAD:tracked.txt', 'HEAD:deleted.txt'], { cwd: repo })).stdout.trim().split(/\s+/);
+    // Introduce the conflict while validating the worktree root. The index
+    // used for the recheck must still see it.
+    const realpath = fs.promises.realpath;
+    let changed = false;
+    vi.spyOn(fs.promises, 'realpath').mockImplementation(async (...args) => {
+      const resolved = await realpath(...args);
+      if (resolved === opened.root && !changed) {
+        changed = true;
+        await writeIndexEntries(`100644 ${ours} 2\tconflict.txt\0` + `100644 ${theirs} 3\tconflict.txt\0`);
+      }
+      return resolved;
+    });
+    await expect(opened.assertCurrent()).rejects.toMatchObject({ code: 'unsafe_entry' });
+    expect(changed).toBe(true);
+    await expect(openHandoffRepository(repo)).rejects.toMatchObject({ code: 'unsafe_entry' });
+  });
+
   it('still rejects a branch-base change during raw comparison', async () => {
     const { replacement } = await replacementFixture();
     const lstat = fs.promises.lstat;
@@ -343,7 +374,7 @@ describe('local secret-safe handoff snapshots', { timeout: 30_000 }, () => {
 
   it.each([[600, 1], [2_400, 2]])('checks %i long paths in %i batches per attribute source on each read', async (count, batches) => {
     const names = Array.from({ length: count }, (_, i) => `dir ${i}/${'字'.repeat(40)}.txt`);
-    names.push('-leading dash.txt', 'space and 字.txt');
+    names.push('-leading dash.txt', 'space and 字.txt', 'H file.txt', 'M name.txt');
     if (process.platform !== 'win32') names.push('with\nnewline', 'with\ttab');
     await stagePaths(names);
     const children: ChildProcess[] = [];
@@ -354,7 +385,15 @@ describe('local secret-safe handoff snapshots', { timeout: 30_000 }, () => {
       const opened = await openHandoffRepository(repo);
       await opened.assertCurrent();
     } finally { launches.unsubscribe(observe); }
-    const checks = children.map(child => child.spawnargs).filter(args => args.includes('check-attr'));
+    const commands = children.map(child => child.spawnargs);
+    // Each pass still pins both Git directories and checks replacement refs
+    // before and after reading the index, HEAD and attributes.
+    expect(commands.filter(args => args.includes('ls-files'))).toHaveLength(2);
+    expect(commands.filter(args => args.includes('rev-parse'))).toHaveLength(6);
+    for (const flag of ['--absolute-git-dir', '--git-common-dir', '--show-toplevel', 'refs/replace/']) {
+      expect(commands.filter(args => args.includes(flag))).toHaveLength(4);
+    }
+    const checks = commands.filter(args => args.includes('check-attr'));
     expect(checks.map(args => args.includes('--cached'))).toEqual(Array(batches * 2).fill([false, true]).flat());
     for (const args of checks) {
       expect(args).toContain('--stdin');
