@@ -3,8 +3,8 @@
  *
  * The Changes review and any number of Git canvas cards can show the same
  * repository. They subscribe here by target, so a target has one interval and
- * at most one `info()` read in flight, and every view gets every result. The
- * poll ends when its last view unsubscribes.
+ * at most one `info()` read in flight. Only visible views receive updates.
+ * The interval stops when the last visible view leaves.
  */
 import type { GitInfo } from '../../../../shared/types';
 import { createGitOps, isRemoteProjectId, type RemoteGitOps } from './remote-git';
@@ -41,67 +41,104 @@ interface Subscriber {
   onInfo: (info: GitInfo) => void;
 }
 
-interface Poll {
+interface ActivePoll {
   subscribers: Set<Subscriber>;
   latest: GitInfo | null;
+  stop: () => void;
+}
+
+interface Poll {
+  /** All mounted views, including cards waiting to enter the viewport. */
+  subscriptions: Set<() => void>;
+  active?: ActivePoll;
   reading: boolean;
   /** A refresh arrived during a read, which may predate the change it is for. */
   readAgain: boolean;
-  stop: () => void;
 }
 
 const polls = new Map<string, Poll>();
 
-/** Reads once and delivers to every view. Does nothing while a read is in flight. */
-async function read(key: string, poll: Poll): Promise<void> {
-  if (document.hidden || poll.reading) return;
-  const source: Subscriber | undefined = poll.subscribers.values().next().value;
+/** Reads once and delivers to every visible view. */
+async function read(poll: Poll): Promise<void> {
+  const active = poll.active;
+  if (!active || document.hidden || poll.reading) return;
+  const source: Subscriber | undefined = active.subscribers.values().next().value;
   if (!source) return;
   poll.reading = true;
   try {
     const info: GitInfo = await source.git.info();
-    if (polls.get(key) !== poll) return;
-    poll.latest = info;
-    for (const subscriber of poll.subscribers) subscriber.onInfo(info);
+    if (poll.active !== active) return;
+    active.latest = info;
+    for (const subscriber of active.subscribers) subscriber.onInfo(info);
   } catch {
     // A failed read leaves the views as they are; the next tick reads again.
   } finally {
     poll.reading = false;
-    if (poll.readAgain) {
+    // The last card may have left and returned during the read. Discard the
+    // pre-pan result and let the new visible group read once, without overlap.
+    if (poll.readAgain || poll.active !== active) {
       poll.readAgain = false;
-      void read(key, poll);
+      void read(poll);
     }
   }
 }
 
-function startPoll(key: string): Poll {
-  const poll: Poll = { subscribers: new Set(), latest: null, reading: false, readAgain: false, stop: () => {} };
-  const tick = () => { void read(key, poll); };
+function startPoll(poll: Poll): ActivePoll {
+  const tick = () => { void read(poll); };
   const timer = setInterval(tick, GIT_POLL_INTERVAL_MS);
   document.addEventListener('visibilitychange', tick);
-  poll.stop = () => {
-    clearInterval(timer);
-    document.removeEventListener('visibilitychange', tick);
-    poll.subscribers.clear();
-    polls.delete(key);
+  return {
+    subscribers: new Set(),
+    latest: null,
+    stop() {
+      clearInterval(timer);
+      document.removeEventListener('visibilitychange', tick);
+    },
   };
-  polls.set(key, poll);
-  return poll;
 }
 
 /**
  * Receive the target's status until the returned function is called. A view
  * joining a running poll gets its last result at once, and a fresh read follows.
+ * Canvas cards supply their element to pause while offscreen (#4450).
  */
-export function subscribeGitStatus(target: GitTarget, onInfo: (info: GitInfo) => void): () => void {
-  const poll = polls.get(target.key) ?? startPoll(target.key);
+export function subscribeGitStatus(target: GitTarget, onInfo: (info: GitInfo) => void, card?: Element | null): () => void {
+  const poll: Poll = polls.get(target.key) ?? { subscriptions: new Set(), reading: false, readAgain: false };
+  polls.set(target.key, poll);
   const subscriber: Subscriber = { git: target.git, onInfo };
-  poll.subscribers.add(subscriber);
-  if (poll.latest) onInfo(poll.latest);
-  void read(target.key, poll);
-  return () => {
-    if (poll.subscribers.delete(subscriber) && poll.subscribers.size === 0) poll.stop();
+  const show = () => {
+    const active = poll.active ??= startPoll(poll);
+    if (active.subscribers.has(subscriber)) return;
+    active.subscribers.add(subscriber);
+    if (active.latest) onInfo(active.latest);
+    void read(poll);
   };
+  const hide = () => {
+    const active = poll.active;
+    if (active?.subscribers.delete(subscriber) && active.subscribers.size === 0) {
+      active.stop();
+      poll.active = undefined;
+    }
+  };
+  let observer: IntersectionObserver | undefined;
+  const unsubscribe = () => {
+    if (!poll.subscriptions.delete(unsubscribe)) return;
+    observer?.disconnect();
+    hide();
+    if (!poll.subscriptions.size) polls.delete(target.key);
+  };
+  poll.subscriptions.add(unsubscribe);
+  if (card && typeof IntersectionObserver === 'function') {
+    observer = new IntersectionObserver(entries => {
+      if (!poll.subscriptions.has(unsubscribe) || !entries.length) return;
+      if (entries[entries.length - 1].isIntersecting) show();
+      else hide();
+    });
+    observer.observe(card);
+  } else {
+    show();
+  }
+  return unsubscribe;
 }
 
 /**
@@ -110,12 +147,14 @@ export function subscribeGitStatus(target: GitTarget, onInfo: (info: GitInfo) =>
  */
 export function refreshGitStatus(target: GitTarget): void {
   const poll = polls.get(target.key);
-  if (!poll) return;
+  if (!poll?.active) return;
   if (poll.reading) poll.readAgain = true;
-  else void read(target.key, poll);
+  else void read(poll);
 }
 
 /** Ends every poll: plugin deactivation, and between tests. */
 export function resetGitStatusPolls(): void {
-  for (const poll of [...polls.values()]) poll.stop();
+  for (const poll of polls.values()) {
+    for (const unsubscribe of poll.subscriptions) unsubscribe();
+  }
 }

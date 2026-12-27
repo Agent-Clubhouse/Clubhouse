@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useCallback } from 'react';
+import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import { GitDiffPane, useWorkingTreeDiff } from './GitDiffPane';
 import type { CanvasWidgetComponentProps } from '../../../../shared/plugin-types';
 import type { GitInfo } from '../../../../shared/types';
@@ -24,6 +24,7 @@ const loadingView = (text: string) => (
 // ── Component ───────────────────────────────────────────────────────
 
 export function GitCanvasWidget({ widgetId: _widgetId, api, metadata, onUpdateMetadata, size }: CanvasWidgetComponentProps) {
+  const card = useRef<HTMLDivElement>(null);
   const { projects, projectId, activeProject } = useCardProject({ api, metadata });
   const worktreePath = metadata.worktreePath as string | undefined;
   const worktreeId = metadata.worktreeId as string | undefined;
@@ -69,7 +70,7 @@ export function GitCanvasWidget({ widgetId: _widgetId, api, metadata, onUpdateMe
     setGitInfo(null);
     setSelectedFile(null);
     if (!target) return;
-    return subscribeGitStatus(target, setGitInfo);
+    return subscribeGitStatus(target, setGitInfo, card.current);
   }, [target]);
 
   // Clear selection when the file genuinely disappears from status — but tolerate
@@ -102,17 +103,18 @@ export function GitCanvasWidget({ widgetId: _widgetId, api, metadata, onUpdateMe
     setCollapsedSections((prev) => ({ ...prev, [key]: !prev[key] }));
   }, []);
 
-  // Step 1: Project picker
+  // Keep the observed element mounted across loading, errors and status updates.
+  const inCard = (content: React.ReactNode) => <div ref={card} className="h-full">{content}</div>;
   if (!projectId) {
-    return <ProjectPicker projects={projects} onSelect={handleSelectProject} testIdPrefix="project-picker-" />;
+    return inCard(<ProjectPicker projects={projects} onSelect={handleSelectProject} testIdPrefix="project-picker-" />);
   }
 
-  if (!gitInfo) return loadingView('Loading git status…');
+  if (!gitInfo) return inCard(loadingView('Loading git status…'));
 
-  if (gitInfo.statusError) return <GitStatusReadError reason={gitInfo.statusError} onRetry={() => { if (target) refreshGitStatus(target); }} />;
+  if (gitInfo.statusError) return inCard(<GitStatusReadError reason={gitInfo.statusError} onRetry={() => { if (target) refreshGitStatus(target); }} />);
 
   if (!gitInfo.hasGit) {
-    return (
+    return inCard(
       <div className="flex items-center justify-center h-full text-ctp-overlay1 text-xs p-4 text-center">
         Not a git repository
       </div>
@@ -128,7 +130,7 @@ export function GitCanvasWidget({ widgetId: _widgetId, api, metadata, onUpdateMe
     <GitStatusPane staged={staged} unstaged={unstaged} untracked={untracked} collapsedSections={collapsedSections} selectedFile={selectedFile} onSelect={setSelectedFile} onToggle={toggleSection} />
   );
 
-  return (
+  return inCard(
     <div className="flex flex-col h-full" data-testid="git-diff-widget">
       {/* Header */}
       <div className="h-[30px] flex items-center gap-2 px-3 border-b border-surface-0 flex-shrink-0">
