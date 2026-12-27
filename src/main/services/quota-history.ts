@@ -2,7 +2,7 @@
 import type { QuotaWindow } from '../../shared/helper-routing';
 import { normalizePacingCohorts, isQuotaKey, type PersistedPacingCohort } from '../../shared/helper-quota-pacing';
 import {
-  quotaWindowKey, sameReset, queryQuotaHistory, SAME_RESET_TOLERANCE_MS,
+  quotaWindowKey, sameReset, queryQuotaHistory, PROJECTION_LOOKBACKS, SAME_RESET_TOLERANCE_MS,
   type QuotaActivity, type QuotaHistorySampleV2, type QuotaSample,
 } from '../../shared/quota-pace';
 import { appLog } from './log-service';
@@ -47,39 +47,134 @@ function sample(raw: unknown): QuotaHistorySampleV2 | undefined {
     ...(row.limitReached === true && { limitReached: true }), ...(tag && { activity: tag }) };
 }
 
-/** One old reading per bucket plus local extrema and epoch/limit/activity boundaries. Hard cap wins under pathological churn. */
-export function compactQuotaHistory(samples: readonly QuotaHistorySampleV2[], now: number, resetToleranceMs = SAME_RESET_TOLERANCE_MS): QuotaHistorySampleV2[] {
-  const ordered = samples.filter((s) => s.at >= now - QUOTA_HISTORY_RETENTION_MS).slice().sort((a, b) => a.at - b.at);
-  const keep = new Set<number>(ordered.length ? [0] : []);
-  const buckets = new Map<number, number[]>();
-  for (let i = 0; i < ordered.length; i++) {
-    const current = ordered[i];
-    if (i && current.at === ordered[i - 1].at) continue;
-    if (current.at >= now - QUOTA_HISTORY_FULL_RESOLUTION_MS) { keep.add(i); continue; }
-    const bucket = Math.floor(current.at / QUOTA_HISTORY_BUCKET_MS);
-    const indices = buckets.get(bucket) ?? [];
-    indices.push(i);
-    buckets.set(bucket, indices);
-    const previous = ordered[i - 1];
-    if (previous && (!sameReset(current.resetsAt, previous.resetsAt, resetToleranceMs)
-      || current.usedPercent < previous.usedPercent || current.limitReached !== previous.limitReached
-      || current.activity?.fixedActive !== previous.activity?.fixedActive || current.activity?.helperActive !== previous.activity?.helperActive)) {
-      keep.add(i - 1); keep.add(i);
-    }
-  }
-  for (const indices of buckets.values()) {
-    keep.add(indices[indices.length - 1]);
-    let min = indices[0], max = indices[0];
+// 13 days cover at most 625 half-hour buckets (including partial ends). Leave
+// room for both sides of exhaustion and reset every five hours, plus extrema.
+// Recent readings can use any unspent slots, and vice versa.
+const OLDER_BUDGET = 900;
+// Under pressure keep a 15-minute grid through the last 48h (at most 193
+// buckets), then refine toward the usual five-minute cadence where possible.
+const RECENT_BUCKET_MS = 3 * QUOTA_HISTORY_MIN_GAP_MS;
+
+/** Keep complete transitions. On overflow, spread them by time so a burst
+ * in one bucket cannot crowd out the quieter parts of the series. */
+function addEvidence(rows: QuotaHistorySampleV2[], keep: Set<number>, limit: number, indices: number[], pairs = false): void {
+  if (keep.size >= limit || !indices.length) return;
+  indices = indices.filter((i) => !keep.has(i) || (pairs && !keep.has(i - 1)));
+  const slots = Math.max(1, Math.floor((limit - keep.size) / (pairs ? 2 : 1)));
+  let rounds = [indices];
+  if (indices.length > slots) {
+    // A stable clock grid prevents repeated saves from resampling yesterday's
+    // survivors relative to a moving origin. Take one per bucket per pass.
+    const span = rows[indices[indices.length - 1]].at - rows[indices[0]].at;
+    const width = Math.max(1, Math.ceil(span / slots / QUOTA_HISTORY_BUCKET_MS)) * QUOTA_HISTORY_BUCKET_MS;
+    const buckets = new Map<number, number[]>();
     for (const i of indices) {
-      if (ordered[i].usedPercent < ordered[min].usedPercent) min = i;
-      if (ordered[i].usedPercent > ordered[max].usedPercent) max = i;
+      const key = Math.floor(rows[i].at / width);
+      const bucket = buckets.get(key) ?? [];
+      bucket.push(i);
+      buckets.set(key, bucket);
     }
-    // A monotone/flat bucket needs only its final reading. Interior extrema and
-    // boundary extrema (the decrease check above) survive without doubling every bucket.
-    if (min !== indices[0] && min !== indices[indices.length - 1]) keep.add(min);
-    if (max !== indices[0] && max !== indices[indices.length - 1]) keep.add(max);
+    rounds = [];
+    const gap = (i: number) => rows[i].at - rows[i - 1].at;
+    for (const bucket of buckets.values()) {
+      // Prefer tightly bracketed transitions over ones spanning a gap.
+      if (pairs) bucket.sort((a, b) => gap(a) - gap(b));
+      bucket.forEach((i, n) => (rounds[n] ??= []).push(i));
+    }
   }
-  return [...keep].sort((a, b) => a - b).map((i) => ordered[i]).slice(-QUOTA_HISTORY_MAX_SAMPLES);
+  for (const round of rounds) {
+    for (const i of round) {
+      if (keep.size >= limit) return;
+      if (pairs && !keep.has(i - 1) && !keep.has(i) && limit - keep.size < 2) continue;
+      if (pairs) keep.add(i - 1);
+      keep.add(i);
+    }
+  }
+}
+
+function compactTier(
+  rows: QuotaHistorySampleV2[], limit: number, tier: 'older' | 'recent', now: number, resetToleranceMs: number,
+): QuotaHistorySampleV2[] {
+  const recent = tier === 'recent';
+  if (!rows.length || (recent && rows.length <= limit)) return rows;
+  let keep = new Set([0, rows.length - 1]);
+  const boundaries: number[] = [], drops: number[] = [], peaks: number[] = [];
+  const bucketEnds: number[] = [], fiveMinuteEnds: number[] = [];
+  const activityChanges: number[] = [], ticks: number[] = [];
+  // Treat future dates (e.g. a backward clock step) as one bucket.
+  const bucketMs = recent ? RECENT_BUCKET_MS : QUOTA_HISTORY_BUCKET_MS;
+  const bucket = (at: number) => Math.floor(Math.min(at, now) / bucketMs);
+  let peak = 0;
+  let covered = false;
+  for (let i = 0; i < rows.length; i++) {
+    const current = rows[i], previous = rows[i - 1], next = rows[i + 1];
+    if (previous) {
+      const boundary = !sameReset(current.resetsAt, previous.resetsAt, resetToleranceMs)
+        || current.limitReached !== previous.limitReached;
+      // A fall brackets both a peak and a trough, including untimed resets.
+      if (boundary || current.usedPercent < previous.usedPercent) {
+        (boundary ? boundaries : drops).push(i);
+        keep.add(i - 1);
+        keep.add(i);
+        covered = true;
+      }
+      // Burn decomposition classifies intervals by fixed/helper presence.
+      if (!!current.activity !== !!previous.activity
+        || !!current.activity?.fixedActive !== !!previous.activity?.fixedActive
+        || !!current.activity?.helperActive !== !!previous.activity?.helperActive) activityChanges.push(i);
+      if (recent && current.usedPercent - previous.usedPercent >= 1) ticks.push(i);
+    }
+    if (current.usedPercent > rows[peak].usedPercent) peak = i;
+    if (!next || bucket(current.at) !== bucket(next.at)) {
+      // A transition within the bucket can itself provide coverage.
+      bucketEnds.push(i);
+      if (!covered) keep.add(i);
+      covered = false;
+      // Also keep the start of a plateau, even if the decrease comes much later.
+      if (peak > 0 && peak < i && rows[peak - 1].usedPercent < rows[peak].usedPercent) peaks.push(peak);
+      peak = i + 1;
+    }
+    if (recent && next && Math.floor(current.at / QUOTA_HISTORY_MIN_GAP_MS) !== Math.floor(next.at / QUOTA_HISTORY_MIN_GAP_MS)) {
+      fiveMinuteEnds.push(i);
+    }
+  }
+  if (keep.size > limit) {
+    // Even the transitions alone crowd out coverage. Rebuild from the grid.
+    keep = new Set([0, ...bucketEnds]);
+    addEvidence(rows, keep, limit, boundaries, true);
+    addEvidence(rows, keep, limit, drops, true);
+  }
+  if (recent) {
+    // projectQuota uses the first and last values in each lookback.
+    for (const { ms } of PROJECTION_LOOKBACKS) {
+      const start = rows.findIndex((row) => row.at >= now - ms);
+      if (start >= 0 && keep.size < limit) keep.add(start);
+    }
+  }
+  // A boundary early in the bucket ages out before its end. Keep the end
+  // ahead of optional detail so the rolling cutoff stays close to 15 days.
+  addEvidence(rows, keep, limit, bucketEnds);
+  addEvidence(rows, keep, limit, peaks);
+  addEvidence(rows, keep, limit, ticks, true);
+  addEvidence(rows, keep, limit, activityChanges, true);
+  if (recent) {
+    addEvidence(rows, keep, limit, fiveMinuteEnds);
+    if (keep.size < limit) addEvidence(rows, keep, limit, rows.map((_, i) => i));
+  }
+  return rows.filter((_, i) => keep.has(i));
+}
+
+/** Time coverage and transitions in either tier survive churn in the other.
+ * Use fixed clock buckets so repeated saves do not keep shifting the grid. */
+export function compactQuotaHistory(samples: readonly QuotaHistorySampleV2[], now: number, resetToleranceMs = SAME_RESET_TOLERANCE_MS): QuotaHistorySampleV2[] {
+  const ordered = samples.filter((s) => s.at >= now - QUOTA_HISTORY_RETENTION_MS)
+    .sort((a, b) => a.at - b.at).filter((s, i, all) => !i || s.at !== all[i - 1].at);
+  let split = 0;
+  while (split < ordered.length && ordered[split].at < now - QUOTA_HISTORY_FULL_RESOLUTION_MS) split++;
+  const recent = ordered.slice(split);
+  const oldLimit = Math.max(OLDER_BUDGET, QUOTA_HISTORY_MAX_SAMPLES - recent.length);
+  const old = compactTier(ordered.slice(0, split), oldLimit, 'older', now, resetToleranceMs);
+  return [...old, ...compactTier(recent, QUOTA_HISTORY_MAX_SAMPLES - old.length, 'recent', now, resetToleranceMs)];
 }
 
 function normalize(raw: Record<string, unknown>): QuotaHistoryStoreV2 {
