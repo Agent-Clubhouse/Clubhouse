@@ -5,7 +5,7 @@ import * as os from 'os';
 import * as path from 'path';
 import { vi } from 'vitest';
 
-vi.mock('./index', () => ({ getAgentRuntime: () => undefined }));
+vi.mock('./registry', () => ({ getAgentRuntime: () => undefined }));
 
 import { agentSessionOutputRoots, sessionOutputDir, verifySessionOutputDir } from './session-output';
 import { isPlainSessionId } from './session-output-dir';

@@ -42,7 +42,7 @@ vi.mock('../agent-registry', () => {
     },
   };
 });
-vi.mock('./index', () => ({
+vi.mock('./registry', () => ({
   getAgentRuntime: (id: string) => ({
     kind: reg.others.get(id)?.runtime === 'pty' ? 'pty' : 'chat',
     isRunning: () => true,

@@ -14,7 +14,7 @@
 import * as path from 'path';
 import { providerDescriptor } from '../../../shared/providers/descriptors';
 import { copilotSessionStateDir } from '../../orchestrators/copilot-session-state';
-import { getAgentRuntime } from './index';
+import { getAgentRuntime } from './registry';
 import { sessionFolderIn, verifySessionOutputDir } from './session-output-dir';
 
 export { verifySessionOutputDir };

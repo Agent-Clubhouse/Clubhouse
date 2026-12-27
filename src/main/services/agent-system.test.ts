@@ -11,7 +11,7 @@ import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'fs';
 import { _setLocalWorkStoreForTesting, createLocalWorkStore } from './dispatcher-federation-local-work';
 import { app } from 'electron';
 import { getProvider, type OrchestratorConventions, type OrchestratorProvider } from '../orchestrators';
-import type { AgentRuntimeMode, ChatRuntimeSettings } from '../../shared/chat';
+import type { AgentRuntime, AgentRuntimeMode, ChatRuntimeSettings } from '../../shared/chat';
 import * as chatRuntimeSettings from './chat-runtime-settings';
 import { CHAT_DRIVER_PREFERENCE_CASES, RUNTIME_PREFERENCE_CASES, type RuntimePreferenceCase } from './dispatcher/__fixtures__/runtime-preference-cases';
 import { ATTR } from '../../shared/telemetry/attributes';
@@ -63,11 +63,12 @@ vi.mock('../util/shell', async (importOriginal) => ({
 // Mock headless-manager
 const mockHeadlessSpawn = vi.fn();
 const mockHeadlessKill = vi.fn();
-const mockIsHeadless = vi.fn(() => false);
+const mockIsHeadless = vi.hoisted(() => vi.fn<(id: string) => boolean>(() => false));
+vi.mock('./headless-session', () => ({ isHeadless: mockIsHeadless }));
 vi.mock('./headless-manager', () => ({
   spawnHeadless: (...args: unknown[]) => mockHeadlessSpawn(...args),
   kill: (...args: unknown[]) => mockHeadlessKill(...args),
-  isHeadless: (...args: unknown[]) => mockIsHeadless(...args),
+  isHeadless: mockIsHeadless,
   hasPid: () => true,
 }));
 
@@ -4927,6 +4928,21 @@ describe('agent-system', () => {
     it('reports running for headless sessions', () => {
       mockIsHeadless.mockImplementation((id: string) => id === 'headless_agent');
       expect(isAgentRunning('headless_agent')).toBe(true);
+    });
+
+    it('sees chat registrations, session swaps and replacements through the public runtime API', async () => {
+      const { registerChatRuntime, unregisterChatRuntime } = await import('./agent-runtime');
+      const agentId = 'chat-live';
+      const swapping = { agentId, isRunning: () => false, isSwappingSession: () => true } as AgentRuntime;
+      const replacement = { agentId, isRunning: () => true } as AgentRuntime;
+      registerChatRuntime(swapping);
+      try {
+        expect(isAgentRunning(agentId)).toBe(true);
+        registerChatRuntime(replacement);
+        unregisterChatRuntime(agentId, swapping);
+        expect(getRunningAgentIds([agentId])).toEqual([agentId]);
+      } finally { unregisterChatRuntime(agentId); }
+      expect(isAgentRunning(agentId)).toBe(false);
     });
 
     it('reports not running when no manager has a session', () => {

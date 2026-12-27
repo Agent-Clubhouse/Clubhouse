@@ -25,7 +25,7 @@ vi.mock('./agent-system', () => ({ isAgentRunning: vi.fn(() => false), killAgent
 vi.mock('./orchestration-policy', () => ({
   withAgentLock: vi.fn(async (_p: string, _id: string, fn: () => Promise<unknown>) => fn()),
 }));
-vi.mock('./agent-runtime', () => ({
+vi.mock('./agent-runtime/registry', () => ({
   getAgentRuntime: vi.fn((id: string) => (id === 'durable_orch'
     ? { agentId: id, kind: 'chat', isRunning: () => true, getState: () => 'idle', sendMessage: async (text: string) => { sent.push(text); return { delivery: 'prompt' }; } }
     : undefined)),
@@ -118,7 +118,7 @@ it('claims Just sleep once before stopping, and never deletes files', async () =
   expect(sent).toHaveLength(1);
 });
 
-import { getAgentRuntime } from './agent-runtime';
+import { getAgentRuntime } from './agent-runtime/registry';
 import { AgentStoppingError } from './agent-runtime/agent-stopping';
 import { SubmitUnconfirmedError } from './agent-runtime/submit-unconfirmed';
 import { AgentWaitingError } from './agent-runtime/terminal-input-guard';

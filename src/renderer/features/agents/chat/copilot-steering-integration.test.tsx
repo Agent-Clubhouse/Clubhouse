@@ -15,6 +15,7 @@ vi.mock('electron', () => ({
   ipcMain: { handle: (name: string, fn: Handler) => bridge.handlers.set(name, fn) },
   app: { getPath: () => '/synthetic-no-read', isPackaged: false },
 }));
+vi.mock('../../../../main/services/agent-runtime/registry', () => import('../../../../main/services/agent-runtime'));
 vi.mock('../../../../main/services/agent-runtime', () => ({ getAgentRuntime: () => bridge.runtime, onChatEvent: () => () => {}, readChatTranscript: vi.fn(), listChatSessions: vi.fn() }));
 vi.mock('../../../../main/services/agent-runtime/chat-transcript', () => ({ appendChatEvent: async (e: ChatEvent) => { bridge.events.push(e); }, readChatTranscript: async () => [] }));
 vi.mock('../../../../main/services/agent-runtime/checkpoint-tracker', () => ({ isRevertRunning: async () => false, listTurns: vi.fn(), undoRevert: vi.fn() }));

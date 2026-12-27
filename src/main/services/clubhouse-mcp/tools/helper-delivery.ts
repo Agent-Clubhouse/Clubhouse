@@ -18,7 +18,7 @@ import type { FederatedRequest } from '../../../../shared/dispatcher-federation-
  */
 
 import { coalesceUpdateTexts, parseRoutedText, type RoutedMessagePart } from '../../../../shared/chat';
-import { getAgentRuntime } from '../../agent-runtime';
+import { getAgentRuntime } from '../../agent-runtime/registry';
 import { deliverToAgent, type AgentDeliveryOutcome } from '../../deliver-to-agent';
 
 export type Delivery = 'delivered' | 'not_running' | 'stopping';

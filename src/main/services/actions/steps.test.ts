@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const runtimes = new Map<string, { kind: string; isRunning: () => boolean; getState: () => string; sendMessage: ReturnType<typeof vi.fn>; onStateChange: (l: (s: string) => void) => () => void }>();
+vi.mock('../agent-runtime/registry', () => import('../agent-runtime'));
 vi.mock('../agent-runtime', () => ({
   getAgentRuntime: (id: string) => runtimes.get(id),
   isAgentStoppingError: () => false,

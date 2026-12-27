@@ -14,7 +14,7 @@ const live = vi.hoisted(() => ({ agents: new Map<string, { projectPath: string; 
 vi.mock('electron', () => ({ app: { getPath: () => path.join(tmpRoot, 'userData') } }));
 vi.mock('./log-service', () => ({ appLog: vi.fn() }));
 vi.mock('./agent-registry', () => ({ agentRegistry: { get: (id: string) => live.agents.get(id) } }));
-vi.mock('./agent-runtime/index', () => ({ getAgentRuntime: () => undefined }));
+vi.mock('./agent-runtime/registry', () => ({ getAgentRuntime: () => undefined }));
 vi.mock('./project-store', () => ({ list: async () => [] }));
 vi.mock('./agent-config', () => ({ getDurableConfig: async () => null }));
 vi.mock('./dispatcher/dispatcher-paths', () => ({ getDispatcherFolders: () => [] }));

@@ -99,7 +99,7 @@ vi.mock('../../../util/ipc-broadcast', () => ({ onWindowBroadcast: () => () => {
   broadcastToAllWindows: (...args: unknown[]) => mocks.broadcast(...args),
 }));
 vi.mock('../../log-service', () => ({ appLog: vi.fn() }));
-vi.mock('../../agent-runtime', () => ({ getAgentRuntime: (id: string) => ({ kind: 'chat', getState: () => (mocks.midTurn.has(id) ? 'running' : 'idle') }) }));
+vi.mock('../../agent-runtime/registry', () => ({ getAgentRuntime: (id: string) => ({ kind: 'chat', getState: () => (mocks.midTurn.has(id) ? 'running' : 'idle') }) }));
 vi.mock('../../git-service', () => ({ getGithubRepo: async () => 'acme/app' }));
 vi.mock('../../../telemetry/helper-usage', () => ({ recordHelperDisposed: (id: string) => mocks.recordDisposed(id) }));
 

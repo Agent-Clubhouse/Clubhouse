@@ -90,9 +90,10 @@ async function installLifecycleStub(app: ElectronApp) {
       const win = getWin();
       if (!win) return;
       win.webContents.send('agent:agent-waking', params.agentId);
-      setTimeout(() => {
-        if (!win.isDestroyed()) win.webContents.send('agent:agent-awoke', params.agentId);
-      }, 80);
+      // Like the launcher, announce the wake before spawn resolves. Otherwise
+      // a fast simulated exit can be followed by a stale wake notification.
+      await new Promise<void>((resolve) => setTimeout(resolve, 80));
+      if (!win.isDestroyed()) win.webContents.send('agent:agent-awoke', params.agentId);
     });
 
     ipcMain.removeHandler('agent:kill-agent');
