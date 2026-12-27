@@ -11,23 +11,8 @@ import { MAX_QUICK_RUN_CHANGES } from '../../../shared/types';
 import { BUILTIN_BLOCK_IDS } from './builtins';
 import { BUILTINS } from './builtin-index';
 import { ManagedError } from './managed-errors';
-import type { ManagedAgentsService } from './service';
-
-vi.mock('./service', async () => {
-  const [{ ManagedError: RealManagedError }, { builtinPart: realBuiltinPart }, { withClubhouseSetup: realWithClubhouseSetup }] =
-    await Promise.all([
-      import('./managed-errors'),
-      import('./builtin-index'),
-      import('./setup-lists'),
-    ]);
-  return {
-    ManagedError: RealManagedError,
-    builtinPart: realBuiltinPart,
-    withClubhouseSetup: realWithClubhouseSetup,
-  };
-});
-
 import { quickManagedLaunch, quickRunSetup } from './quick-launch';
+import type { ManagedAgentsService } from './service';
 
 function defaultProjection(id: string, kind: 'block' | 'skill' | 'mcp' | 'rule'): AssetProjection {
   if (kind === 'block') return { kind: 'block', bytes: 0 };

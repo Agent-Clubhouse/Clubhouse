@@ -3,7 +3,7 @@ import type { GrantChange, TemplateGrant } from '../../../shared/agent-grant-cha
 import type { ManagedTemplateSettings } from '../../../shared/managed-agents-types';
 import type { DurableAgentConfig } from '../../../shared/types';
 
-vi.mock('../agent-grants-service', () => ({
+vi.mock('../agent-template-grants', () => ({
   carriedAgentGrants: vi.fn(),
 }));
 
@@ -13,7 +13,7 @@ vi.mock('../free-agent-settings', () => ({
   getPermissionMode: vi.fn(),
 }));
 
-import { carriedAgentGrants } from '../agent-grants-service';
+import { carriedAgentGrants } from '../agent-template-grants';
 import { agentAccess, getDefaultAccess, getPermissionMode } from '../free-agent-settings';
 import { ManagedError } from './managed-errors';
 import {
