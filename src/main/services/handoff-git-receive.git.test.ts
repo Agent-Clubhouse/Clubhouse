@@ -300,10 +300,11 @@ it.each(['setup', 'init', 'timeout', 'hash mismatch', 'secret rejection', 'copie
     vi.spyOn(bundles, 'scanHandoffGitHistory').mockRejectedValueOnce(new HandoffSnapshotError('secret_blocked'));
   } else {
     const run = execution.exec.getMockImplementation()!;
-    execution.exec.mockImplementation(async (...args) => {
+    // Pass the original promise through so stdin callers keep its .child.
+    execution.exec.mockImplementation((...args) => {
       const command = args[1] as string[];
-      if (failure === 'hash mismatch' && command.includes('list-heads')) return { stdout: Buffer.from(`${'0'.repeat(40)} HEAD`), stderr: Buffer.alloc(0) };
-      if (failure !== 'hash mismatch' && command.includes('init')) throw Object.assign(new Error('Injected Git failure'), failure === 'timeout' ? { code: 'ETIMEDOUT', killed: true } : { code: 128 });
+      if (failure === 'hash mismatch' && command.includes('list-heads')) return Promise.resolve({ stdout: Buffer.from(`${'0'.repeat(40)} HEAD`), stderr: Buffer.alloc(0) });
+      if (failure !== 'hash mismatch' && command.includes('init')) return Promise.reject(Object.assign(new Error('Injected Git failure'), failure === 'timeout' ? { code: 'ETIMEDOUT', killed: true } : { code: 128 }));
       return run(...args);
     });
   }

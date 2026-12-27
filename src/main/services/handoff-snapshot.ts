@@ -6,6 +6,7 @@ import type { FileHandle } from 'fs/promises';
 import { devNull } from 'os';
 import * as path from 'path';
 import { promisify } from 'util';
+import { pipeline } from 'node:stream/promises';
 import picomatch from 'picomatch';
 import {
   canonicalHandoffManifest, summarizeHandoffManifest, HANDOFF_TRANSFER_DEFAULTS, HandoffManifestError, isSafeHandoffPath, parseHandoffManifest, validateHandoffBounds,
@@ -115,12 +116,21 @@ function gitEnvironment(): NodeJS.ProcessEnv {
 }
 
 /** Unlike UI Git helpers, never log Git stderr, URLs, paths or subprocess output. */
-async function gitBytes(context: SnapshotGit, args: string[], missingAllowed: boolean | 'repository' = false, diagnostics: { expected?: boolean } = {}): Promise<Buffer | null> {
+async function gitBytes(
+  context: SnapshotGit, args: string[], missingAllowed: boolean | 'repository' = false,
+  diagnostics: { expected?: boolean } = {}, input?: string,
+): Promise<Buffer | null> {
   try {
-    const result = await exec('git', ['--no-replace-objects', '-c', 'core.fsmonitor=false', ...handoffGitPlatformFlags(), ...args], {
+    const command = exec('git', ['--no-replace-objects', '-c', 'core.fsmonitor=false', ...handoffGitPlatformFlags(), ...args], {
       cwd: context.root, encoding: 'buffer', timeout: 30_000, maxBuffer: 8 * 1024 ** 2, env: context.env,
     });
-    return result.stdout;
+    if (input === undefined) return (await command).stdout;
+    // An early Git exit can also break the input pipe. Join both and retain
+    // the Git diagnostic when both fail. Never accept a partial write.
+    const [result, sent] = await Promise.allSettled([command, pipeline([input], command.child.stdin!)]);
+    if (result.status === 'rejected') throw result.reason;
+    if (sent.status === 'rejected') throw sent.reason;
+    return result.value.stdout;
   } catch (error) {
     if (error !== null && typeof error === 'object' && 'code' in error) {
       if (missingAllowed === true && error.code === 1) {
@@ -137,10 +147,12 @@ async function gitBytes(context: SnapshotGit, args: string[], missingAllowed: bo
     throw reported;
   }
 }
-async function git(context: SnapshotGit, args: string[], missingAllowed: boolean | 'repository' = false): Promise<string | null> {
-  const result = await gitBytes(context, args, missingAllowed);
+async function git(context: SnapshotGit, args: string[], missingAllowed: boolean | 'repository' = false, input?: string): Promise<string | null> {
+  const result = await gitBytes(context, args, missingAllowed, {}, input);
   if (result === null) return null;
-  try { return new TextDecoder('utf-8', { fatal: true }).decode(result); }
+  // A -z reply has no encoding header. A leading U+FEFF belongs to the
+  // first path, which can change as the attribute batches are split.
+  try { return new TextDecoder('utf-8', { fatal: true, ignoreBOM: args.includes('-z') }).decode(result); }
   catch (error) {
     const reported = new HandoffSnapshotError('git_failed');
     reported.message += reportHandoffGitFailure(args, error);
@@ -294,21 +306,31 @@ async function repository(context: SnapshotGit): Promise<HandoffWorktreeManifest
   return { remote, base, branch };
 }
 
+// NUL-delimited stdin avoids command-line limits. Bound both the input and
+// the number of result triples, well within the 8 MiB pipe limit for unset filters.
+const ATTRIBUTE_BATCH_BYTES = 256 * 1024;
+const ATTRIBUTE_BATCH_PATHS = 8_192;
+
 /** Attribute queries do not execute clean/process drivers. A configured but unused
  * driver (for example a global Git LFS installation) does not affect raw bytes. */
 async function rejectFilteredPaths(context: SnapshotGit, names: string[]): Promise<void> {
   for (let offset = 0; offset < names.length;) {
     const batch: string[] = [];
     let bytes = 0;
-    while (offset < names.length && batch.length < 128 && bytes < 16 * 1024) {
-      const name = names[offset++];
+    while (offset < names.length && batch.length < ATTRIBUTE_BATCH_PATHS) {
+      const name = names[offset];
+      const size = Buffer.byteLength(name) + 1;
+      if (size > ATTRIBUTE_BATCH_BYTES) throw new HandoffSnapshotError('git_failed');
+      if (bytes + size > ATTRIBUTE_BATCH_BYTES) break;
       batch.push(name);
-      bytes += Buffer.byteLength(name) + 1;
+      bytes += size;
+      offset++;
     }
+    const input = batch.join('\0') + '\0';
     // Inspect both working-tree and indexed attributes: deleting or editing an
     // attributes file must not conceal a filter used by the indexed tree.
     for (const cached of [false, true]) {
-      const values = paths(await git(context, ['check-attr', ...(cached ? ['--cached'] : []), '-z', 'filter', '--', ...batch]));
+      const values = paths(await git(context, ['check-attr', ...(cached ? ['--cached'] : []), '-z', '--stdin', 'filter'], false, input));
       if (values.length !== batch.length * 3) throw new HandoffSnapshotError('git_failed');
       for (let index = 0; index < batch.length; index++) {
         const [name, attribute, value] = values.slice(index * 3, index * 3 + 3);
