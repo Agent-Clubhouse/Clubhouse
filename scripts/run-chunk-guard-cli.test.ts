@@ -66,6 +66,28 @@ describe('runChunkGuardCli', () => {
     expect(existsSync(readFileSync(path.join(dir, 'scratch.txt'), 'utf8'))).toBe(false);
   });
 
+  it.runIf(process.platform === 'darwin').each(['gone', 'present'])('requires ESRCH after a teardown EPERM (group %s)', async status => {
+    const dir = standIn("writeFileSync('pid', String(process.pid));", 'console.log(JSON.stringify({ pid: process.pid }));');
+    const kill = process.kill.bind(process);
+    const file = path.join(dir, 'pid');
+    let probes = 0;
+    const probe = vi.spyOn(process, 'kill').mockImplementation((pid, signal) => {
+      if (signal === 0 && existsSync(file) && pid === -Number(readFileSync(file, 'utf8'))) {
+        if (++probes === 1) throw Object.assign(new Error('group still exiting'), { code: 'EPERM' });
+        if (status === 'present') return true;
+      }
+      return kill(pid, signal);
+    });
+    try {
+      const report = runChunkGuardCli<{ pid: number }>('guard.mjs', { cwd: dir });
+      if (status === 'present') await expect(report).rejects.toThrow('group still exiting');
+      else expect(await report).toEqual({ pid: Number(readFileSync(file, 'utf8')) });
+      expect(probes).toBe(2);
+    } finally {
+      probe.mockRestore();
+    }
+  });
+
   it.skipIf(process.platform === 'win32')('retains the child diagnostic and removes scratch when the group join also fails', async () => {
     const dir = standIn(
       "writeFileSync('state.json', JSON.stringify({ pid: process.pid, scratch: tmpdir() }));",

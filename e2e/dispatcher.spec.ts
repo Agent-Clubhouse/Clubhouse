@@ -9,7 +9,7 @@ import { buildChatScript, writeChatScript } from '../src/main/orchestrators/adap
 import { installFakeClis, type FakeClis } from './chat-fake-cli';
 import { connectMcp } from './mcp-agent';
 import { agentToolsForTarget, requireAgentToolForTarget, type ListedMcpTool } from '../test/mcp-target-tools';
-import { launchApp, type ElectronApp, type LaunchedApp } from './launch';
+import { launchApp, waitForAppWindow, type ElectronApp, type LaunchedApp } from './launch';
 import { addProject } from './smoke-helpers';
 
 /**
@@ -503,20 +503,13 @@ test('an Ask-first call waits in Needs you, and goes through once the user allow
 
 /**
  * The popout window the next createPopout opens. Unpackaged builds may open
- * DevTools first, so a window without the popout's root is skipped.
+ * DevTools first, and the popout's root can appear after the load event.
  */
 async function nextPopout(electronApp: ElectronApp, open: () => Promise<void>): Promise<Page> {
   const seen = new Set(electronApp.windows());
-  const first = electronApp.waitForEvent('window', { predicate: (p) => !seen.has(p), timeout: 15_000 });
   await open();
-  let page = await first;
-  await page.waitForLoadState('load');
-  if (!(await page.locator('[data-testid="popout-window"]').isVisible({ timeout: 5_000 }).catch(() => false))) {
-    seen.add(page);
-    page = await electronApp.waitForEvent('window', { predicate: (p) => !seen.has(p), timeout: 10_000 });
-    await page.waitForLoadState('load');
-  }
-  return page;
+  return waitForAppWindow(electronApp, page =>
+    page.locator('[data-testid="popout-window"]').isVisible().catch(() => false), 15_000, seen);
 }
 
 test('Pop Out shows its chat in its own window, where the user keeps talking to it (#3235)', async () => {
