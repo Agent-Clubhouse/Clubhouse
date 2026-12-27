@@ -1,6 +1,7 @@
 import { removeTestTempDirSync } from '../../../test/temp-dir';
 import { copyGitFixture, prepareGitFixture } from '../../../test/git-fixture';
-import { execFile } from 'child_process';
+import { execFile, type ChildProcess } from 'child_process';
+import { channel } from 'node:diagnostics_channel';
 import { promisify } from 'util';
 import { randomUUID } from 'crypto';
 import * as fs from 'fs';
@@ -8,8 +9,8 @@ import * as os from 'os';
 import * as path from 'path';
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest';
 import { HANDOFF_TRANSFER_DEFAULTS, summarizeHandoffManifest } from '../../shared/handoff-manifest';
-import { prepareHandoffSnapshot, verifyHandoffSnapshot, openHandoffSnapshotArtifact } from './handoff-snapshot';
-import { prepareHandoffBundle } from './handoff-git-bundle';
+import { prepareHandoffSnapshot, verifyHandoffSnapshot, openHandoffRepository, openHandoffSnapshotArtifact } from './handoff-snapshot';
+import { prepareHandoffBundle, scanHandoffGitHistory } from './handoff-git-bundle';
 import { prepareHandoffTransfer } from './handoff-transfer-preparation';
 
 const exec = promisify(execFile);
@@ -31,6 +32,24 @@ async function prepared() {
   const snapshot = await prepareHandoffSnapshot({ worktreeRoot: repo, stagingRoot: staging, handoffId });
   return { snapshot, handoffId, worktreeRoot: repo, bounds: HANDOFF_TRANSFER_DEFAULTS };
 }
+it('reads hundreds of distinct sender blobs with bounded Git batches', async () => {
+  for (let i = 0; i < 260; i++) fs.writeFileSync(path.join(repo, 'item-' + i), 'Line ' + i + '\n');
+  fs.writeFileSync(path.join(repo, 'empty'), '');
+  fs.writeFileSync(path.join(repo, 'binary'), Buffer.from([10, 0, 255, 13, 10]));
+  await commit();
+  const repository = await openHandoffRepository(repo);
+  const children: ChildProcess[] = [];
+  const launches = channel('child_process');
+  const observe = (event: unknown) => { children.push((event as { process: ChildProcess }).process); };
+  launches.subscribe(observe);
+  try {
+    await scanHandoffGitHistory(repository);
+  } finally { launches.unsubscribe(observe); }
+  const calls = children.map(child => child.spawnargs).filter(args => args.includes('cat-file'));
+  expect(calls).toHaveLength(4);
+  expect(calls.map(args => args.at(-1))).toEqual(['--batch-check', '--batch', '--batch-check', '--batch']);
+});
+
 it('transports an exact commit and ancestry through a hash-bound bundle', async () => {
   fs.writeFileSync(path.join(repo, 'file.txt'), 'second committed bytes'); await commit('Second');
   const snapshot = await prepareHandoffBundle(await prepared());

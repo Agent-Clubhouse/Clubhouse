@@ -57,7 +57,7 @@ function repository() {
     }
   });
   const repo: HandoffSnapshot['manifest']['repo'] = { remote: null, base, branch: 'main' };
-  return { repo, read, create, output, assertCurrent: vi.fn(async () => {}), streamBlob: vi.fn() };
+  return { repo, read, create, output, assertCurrent: vi.fn(async () => {}), streamBlob: vi.fn(), readBlobBatch: vi.fn() };
 }
 
 afterEach(() => vi.restoreAllMocks());
@@ -130,6 +130,115 @@ describe('historical paths and content', () => {
     await expect(scanHandoffGitHistory(git)).rejects.toMatchObject({ findings: [{ rule: 'content.auth_config' }] });
     git.output.size = String(HANDOFF_SECRET_CONTENT_MAX_BYTES + 1);
     await expect(scanHandoffGitHistory(git)).rejects.toMatchObject({ findings: [{ rule: 'path.auth_config_uninspectable' }] });
+  });
+});
+
+describe('sender history batches', () => {
+  const second = 'c'.repeat(40);
+  const pair = change('one', '100644', oid) + change('two', '100644', second);
+  const a = `${oid} blob 1\n`;
+  const b = `${second} blob 2\n`;
+  const sizes = a + b;
+  const bodies = a + 'x\n' + b + 'yz\n';
+
+  it.each([
+    ['missing sizes', null, bodies],
+    ['incomplete sizes', a, bodies],
+    ['extra size', sizes + b, bodies],
+    ['missing final size delimiter', sizes.slice(0, -1), bodies],
+    ['reordered sizes', b + a, bodies],
+    ['wrong object type', sizes.replace('blob', 'tree'), bodies],
+    ['invalid size', sizes.replace('1\n', '1x\n'), bodies],
+    ['missing content', sizes, null],
+    ['changed size', sizes, bodies.replace('2\n', '1\n')],
+    ['reordered content', sizes, b + 'yz\n' + a + 'x\n'],
+    ['missing header delimiter', sizes, a + 'x\n' + second],
+    ['incomplete body', sizes, bodies.slice(0, -2)],
+    ['wrong body delimiter', sizes, bodies.replace('x\n', 'x!')],
+    ['trailing bytes', sizes, bodies + 'extra'],
+  ] as const)('rejects %s without falling back to individual reads', async (_case, metadata, content) => {
+    const git = repository();
+    git.output.history = Buffer.from(pair);
+    git.readBlobBatch.mockResolvedValueOnce(metadata && Buffer.from(metadata)).mockResolvedValueOnce(content && Buffer.from(content));
+    await expect(scanHandoffGitHistory(git)).rejects.toMatchObject({ code: 'git_failed' });
+    expect(git.read.mock.calls.some(([args]) => args[0] === 'cat-file')).toBe(false);
+    expect(git.assertCurrent).not.toHaveBeenCalled();
+  });
+
+  it('checks aliases, binary and empty data in order, skipping only oversized bodies and bounding each read', async () => {
+    const git = repository();
+    const ids = ['a', 'b', 'c', 'd', 'e'].map(c => c.repeat(64));
+    const names = ['first.bin', 'large.bin', 'second.bin', 'empty', 'small.bin'];
+    git.output.history = Buffer.from(names.map((name, i) => change(name, '100644', ids[i])).join('') + change('copy.bin', '100644', ids[0]));
+    const max = HANDOFF_SECRET_CONTENT_MAX_BYTES;
+    const blocks = [Buffer.alloc(max, 0), undefined, Buffer.alloc(max, 1), Buffer.alloc(0), Buffer.from([10, 0, 255, 13, 10])];
+    const headers = ids.map((id, i) => Buffer.from(id + ' blob ' + (blocks[i]?.length ?? max + 1) + '\n'));
+    const body = (i: number) => Buffer.concat([headers[i], blocks[i]!, Buffer.from('\n')]);
+    git.readBlobBatch.mockResolvedValueOnce(Buffer.concat(headers))
+      .mockResolvedValueOnce(Buffer.concat([body(0), body(2), body(3)]))
+      .mockResolvedValueOnce(body(4));
+    const policy = await HandoffSecretPolicy.forProject('project');
+    const scan = vi.spyOn(policy, 'scan');
+    await scanHandoffGitHistory(git, policy);
+    expect(git.readBlobBatch.mock.calls).toEqual([
+      ['--batch-check', ids], ['--batch', [ids[0], ids[2], ids[3]]], ['--batch', [ids[4]]],
+    ]);
+    const hashes = (bytes?: Uint8Array) => bytes && digest(Buffer.from(bytes));
+    expect(scan.mock.calls.slice(names.length + 1).map(([name, bytes]) => [name, hashes(bytes)])).toEqual([
+      ['first.bin', hashes(blocks[0])], ['copy.bin', hashes(blocks[0])], ['large.bin', undefined],
+      ['second.bin', hashes(blocks[2])], ['empty', hashes(blocks[3])], ['small.bin', hashes(blocks[4])],
+    ]);
+    expect(git.assertCurrent).toHaveBeenCalledOnce();
+  });
+
+  it('still runs path rules when every object is too large to read', async () => {
+    const git = repository();
+    git.output.history = Buffer.from(pair + change('.npmrc', '100644', second));
+    git.readBlobBatch.mockResolvedValueOnce(Buffer.from([oid, second].map(id => id + ' blob ' + (HANDOFF_SECRET_CONTENT_MAX_BYTES + 1) + '\n').join('')));
+    await expect(scanHandoffGitHistory(git)).rejects.toMatchObject({ code: 'secret_blocked', findings: [{ path: '.npmrc' }] });
+    expect(git.readBlobBatch).toHaveBeenCalledOnce();
+  });
+
+  it('refuses a pointer after a binary body', async () => {
+    const git = repository();
+    git.output.history = Buffer.from(pair);
+    const pointer = 'version https://git-lfs.github.com/spec/v1\nmore';
+    const last = second + ' blob ' + pointer.length + '\n';
+    git.readBlobBatch.mockResolvedValueOnce(Buffer.from(a + last)).mockResolvedValueOnce(Buffer.from(a + '\0\n' + last + pointer + '\n'));
+    await expect(scanHandoffGitHistory(git)).rejects.toMatchObject({ code: 'unsupported_repository' });
+  });
+
+  it('rechecks the policy before scanning batch contents', async () => {
+    const git = repository();
+    git.output.history = Buffer.from(pair);
+    const policy = await HandoffSecretPolicy.forProject('project');
+    const changed = new Error('Policy changed during the read');
+    git.readBlobBatch.mockResolvedValueOnce(Buffer.from(sizes)).mockImplementationOnce(async () => {
+      vi.spyOn(policy, 'assertCurrent').mockImplementation(() => { throw changed; });
+      return Buffer.from(bodies);
+    });
+    await expect(scanHandoffGitHistory(git, policy)).rejects.toBe(changed);
+    expect(git.assertCurrent).not.toHaveBeenCalled();
+  });
+
+  it('propagates a changed repository after the final batch', async () => {
+    const git = repository();
+    git.output.history = Buffer.from(pair);
+    git.readBlobBatch.mockResolvedValueOnce(Buffer.from(sizes)).mockResolvedValueOnce(Buffer.from(bodies));
+    const changed = new Error('Repository changed during the read');
+    git.assertCurrent.mockRejectedValueOnce(changed);
+    await expect(scanHandoffGitHistory(git)).rejects.toBe(changed);
+    expect(git.readBlobBatch).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps individual checks when the repository supplies no sender batch reader', async () => {
+    const git = repository();
+    git.output.history = Buffer.from(pair);
+    await scanHandoffGitHistory({ repo: git.repo, read: git.read, assertCurrent: git.assertCurrent });
+    expect(git.read.mock.calls.filter(([args]) => args[0] === 'cat-file')).toEqual([
+      [['cat-file', '-s', oid]], [['cat-file', 'blob', oid]], [['cat-file', '-s', second]], [['cat-file', 'blob', second]],
+    ]);
+    expect(git.assertCurrent).toHaveBeenCalledOnce();
   });
 });
 

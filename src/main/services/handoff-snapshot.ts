@@ -177,6 +177,10 @@ export async function openHandoffRepository(worktreeRoot: string, options: { mut
   return {
     repo, root: source.root,
     read: (args: string[], diagnostics: { expected?: boolean } = {}) => gitBytes(context, args, false, diagnostics),
+    readBlobBatch: async (mode: '--batch-check' | '--batch', oids: readonly string[]) => {
+      if (!oids.length || oids.some(oid => !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(oid))) throw new HandoffSnapshotError('git_failed');
+      return gitBytes(context, ['cat-file', mode], false, {}, oids.join('\n') + '\n');
+    },
     streamBlob: async (oid: string, size: number, sink: (bytes: Buffer) => Promise<void>, authorize: () => Promise<void>) => {
       if (!/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(oid) || !Number.isSafeInteger(size) || size < 0 || size > 16 * 1024 ** 3) throw new HandoffSnapshotError('bounds_exceeded');
       await authorize(); await checkRoot();
