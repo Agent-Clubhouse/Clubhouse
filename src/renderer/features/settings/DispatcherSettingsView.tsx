@@ -26,6 +26,7 @@ import { AGENT_COLORS } from '../../../shared/name-generator';
 import { AGENT_IDLE_SLEEP_MINUTES, formatIdleMinutes, normalizeIdleSleep } from '../../../shared/idle-sleep';
 import { describeUsage } from '../../../shared/dispatcher-settings-page';
 import type { DispatcherUsageSplit } from '../../../shared/dispatcher-usage';
+import { textRole } from '../../components/typography';
 import { Button } from '../../components/Button';
 import { ConfirmDestructiveAction } from '../../components/ConfirmDestructiveAction';
 import { EmojiPicker } from '../../components/EmojiPicker';
@@ -159,7 +160,7 @@ function PersonalityField({ personality }: { personality: DispatcherPersonality 
         </select>
       </SettingsField>
       <div className="pb-2" data-testid="dispatcher-personality-field">
-        <label htmlFor="dispatcher-personality" className="block text-xs text-ctp-overlay1 mb-1">What it’s told</label>
+        <label htmlFor="dispatcher-personality" className={`block ${textRole.help} mb-1`}>What it’s told</label>
         <textarea
           id="dispatcher-personality"
           className={`${settingsTextArea} min-h-[88px]`}
@@ -375,7 +376,7 @@ export function RoleModelRow({ role, pick, path, cliChoices }: {
   return (
     <SettingsBlock>
       <div data-testid={`dispatcher-models-${role}`}>
-        <div className="text-[13px] text-ctp-text">{label}</div>
+        <div className={textRole.label}>{label}</div>
         <p className={`${settingsHelp} mt-px mb-2`}>{help}</p>
         <div className="grid grid-cols-2 gap-x-4 gap-y-2">
           <div>
@@ -418,7 +419,7 @@ export function RoleModelRow({ role, pick, path, cliChoices }: {
           </div>
           <div data-testid={`dispatcher-models-${role}-context`}>
             <label htmlFor={`${id}-context`} className={settingsLabel}>{contextOptions?.label ?? 'Context'}</label>
-            <span className="text-xs" title={contextWindowHelp(contextOptions)}>
+            <span className={textRole.compact} title={contextWindowHelp(contextOptions)}>
               <ContextWindowSelect
                 id={`${id}-context`}
                 options={contextOptions}
@@ -518,10 +519,10 @@ function UsageRows() {
   return (
     <>
       <SettingsField label="Conversations today" help="Your chats with it and the work you hand it." testId="dispatcher-usage-conversations">
-        <span className="text-xs text-ctp-subtext1" data-testid="dispatcher-usage-conversations-value">{usage ? describeUsage(usage.conversations) : pending}</span>
+        <span className={textRole.caption} data-testid="dispatcher-usage-conversations-value">{usage ? describeUsage(usage.conversations) : pending}</span>
       </SettingsField>
       <SettingsField label="Background work today" help="Check-ins and memory upkeep it runs on its own." testId="dispatcher-usage-background">
-        <span className="text-xs text-ctp-subtext1" data-testid="dispatcher-usage-background-value">{usage ? describeUsage(usage.background) : pending}</span>
+        <span className={textRole.caption} data-testid="dispatcher-usage-background-value">{usage ? describeUsage(usage.background) : pending}</span>
       </SettingsField>
     </>
   );

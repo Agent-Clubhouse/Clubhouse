@@ -5,6 +5,7 @@ import {
   type RemoteTelemetrySaveAcknowledgements, type RemoteTelemetryStatus,
 } from '../../../shared/remote-telemetry-parity';
 import type { TelemetryAcknowledgements, TelemetryConfirmation } from '../../../shared/telemetry/settings-types';
+import { textRole } from '../../components/typography';
 import { Button } from '../../components/Button';
 import type { RemoteRead } from '../../hooks/useRemoteRead';
 import { settingsError, settingsInput, SettingsSection } from './SettingsLayout';
@@ -89,13 +90,13 @@ export function RemoteTelemetryExport({ page, controller, telemetry }: {
         {status && (
           <div className="mb-4 space-y-2" data-testid={`remote-telemetry-${panel}-controls`}>
             {panel === 'azure' && (
-              <label className="block text-xs text-ctp-overlay1" htmlFor="remote-telemetry-azure-cs">
+              <label className={`block ${textRole.help}`} htmlFor="remote-telemetry-azure-cs">
                 Azure connection string
               </label>
             )}
             {status[panel].configured && !replacing[panel] ? (
               <div className="flex items-center gap-3">
-                <span className="text-xs text-ctp-subtext1" data-testid={`remote-telemetry-${panel}-saved`}>
+                <span className={textRole.caption} data-testid={`remote-telemetry-${panel}-saved`}>
                   {TELEMETRY_PANELS[panel].saved}
                 </span>
                 <Button kind="ghost" disabled={locked} onClick={() => { setFailure(null); setReplacing({ ...replacing, [panel]: true }); }}>
@@ -125,7 +126,7 @@ export function RemoteTelemetryExport({ page, controller, telemetry }: {
     <>
       <SettingsSection title="Telemetry export">
         {status?.secureStorage === 'unavailable' && (
-          <p className="text-xs text-ctp-warning mb-2" data-testid="remote-telemetry-storage-unavailable">
+          <p className={`${textRole.compact} text-ctp-warning mb-2`} data-testid="remote-telemetry-storage-unavailable">
             Secure storage is not available on {hostName}, so a connection string or header values can&apos;t be saved.
           </p>
         )}
@@ -150,7 +151,7 @@ export function RemoteTelemetryExport({ page, controller, telemetry }: {
         {destination('otlp', (
           <div className="space-y-2">
             <div>
-              <label className="block text-xs text-ctp-overlay1 mb-1" htmlFor="remote-telemetry-otlp-endpoint">
+              <label className={`block ${textRole.help} mb-1`} htmlFor="remote-telemetry-otlp-endpoint">
                 OTLP endpoint
               </label>
               <input
@@ -161,12 +162,12 @@ export function RemoteTelemetryExport({ page, controller, telemetry }: {
                 value={endpoint}
                 onChange={(e) => setEndpoint(e.target.value)}
               />
-              <p className="text-xs text-ctp-overlay1 mt-1">
+              <p className={`${textRole.help} mt-1`}>
                 HTTPS is required, except for a collector on {hostName}. Stored endpoints and headers are never re-displayed.
               </p>
             </div>
             <div>
-              <div className="text-xs text-ctp-overlay1 mb-1">Headers</div>
+              <div className={`${textRole.help} mb-1`}>Headers</div>
               <div className="space-y-2">
                 {headers.map((h, i) => (
                   <div key={i} className="flex gap-2">

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import type { Agent } from '../../../shared/types';
 import { isAgentLaunchCatalogView, type AgentLaunchCatalogTarget, type AgentLaunchCatalogView } from '../../../shared/remote-agent-launch-catalog';
+import { textRole } from '../../components/typography';
 import { Button } from '../../components/Button';
 import { useRemoteAgentHost } from './RemoteFileEditor';
 import { remoteHumanLifetime } from '../actions/remoteHumanLifetime';
@@ -33,8 +34,8 @@ export function AgentLaunchCatalogField({ host, target, generation, connected, c
   }, [identity, refresh]); // The identity captures the selected host, target and human lifetime.
   const data = value?.token === token && connected && current() ? value.data : undefined;
   return <section className="my-4" aria-label="Launch MCP catalog">
-    <h3 className="text-sm font-medium">Launch MCP catalog on the host</h3>
-    <p className="text-xs text-ctp-subtext0">Saved launch metadata, read only. This does not show whether servers are loaded or connected.</p>
+    <h3 className={textRole.sectionTitle}>Launch MCP catalog on the host</h3>
+    <p className={textRole.caption}>Saved launch metadata, read only. This does not show whether servers are loaded or connected.</p>
     {!connected ? <p>Reconnect to read the launch catalog.</p> : failure === token ? <p role="alert">The host launch catalog is unavailable. No defaults have been substituted. Check the connection and project settings on that computer, then read again.</p> : !data ? <p>Reading launch catalog from the host…</p> : null}
     {data && <>
       <p>{data.wrapperConfigured ? 'A launch wrapper is configured on the host.' : 'No launch wrapper is configured on the host.'}</p>

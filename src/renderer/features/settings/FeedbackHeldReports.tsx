@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import type { FeedbackHeldClearResult, FeedbackHeldReleaseResult, FeedbackStatus } from '../../../shared/feedback-types';
+import { textRole } from '../../components/typography';
 import { Modal } from '../../components/Modal';
 import { Button } from '../../components/Button';
 import { SettingsField, SettingsSection, settingsHelp } from './SettingsLayout';
@@ -184,7 +185,7 @@ export function FeedbackHeldReports({
             <Button onClick={() => void (ask.kind === 'send' ? send : clear)(ask.token)} disabled={busy} kind="primary">{verb}</Button>
           </>
         }>
-          <div className="space-y-3 text-[13px] text-ctp-subtext1" data-testid="feedback-held-confirm">
+          <div className={`space-y-3 ${textRole.body} text-ctp-subtext1`} data-testid="feedback-held-confirm">
             {ask.changed && <p className="text-ctp-text">The held reports changed. Check the count and confirm again.</p>}
             {ask.kind === 'send' ? (
               <>

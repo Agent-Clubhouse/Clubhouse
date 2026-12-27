@@ -1,4 +1,5 @@
 import type { ComponentProps, ReactNode } from 'react';
+import { textRole } from '../../components/typography';
 import { Toggle } from '../../components/Toggle';
 
 /**
@@ -10,20 +11,20 @@ import { Toggle } from '../../components/Toggle';
 
 /** 28px text input, select or similar single-line control. */
 export const settingsInput =
-  'h-7 px-2.5 rounded-md border border-surface-1 bg-ctp-crust text-xs text-ctp-text placeholder:text-ctp-placeholder focus-ring disabled:opacity-50';
+  `h-7 px-2.5 rounded-md border border-surface-1 bg-ctp-crust ${textRole.control} placeholder:text-ctp-placeholder focus-ring disabled:opacity-50`;
 
 /** Multi-line text area. */
 export const settingsTextArea =
-  'w-full px-2.5 py-2 rounded-md border border-surface-1 bg-ctp-crust text-xs text-ctp-text font-mono leading-relaxed placeholder:text-ctp-placeholder focus-ring resize-y disabled:opacity-50';
+  `w-full px-2.5 py-2 rounded-md border border-surface-1 bg-ctp-crust ${textRole.control} font-mono leading-relaxed placeholder:text-ctp-placeholder focus-ring resize-y disabled:opacity-50`;
 
 /** The small label above a stacked control (not a field row). */
-export const settingsLabel = 'block text-xs text-ctp-overlay1 mb-1';
+export const settingsLabel = `block ${textRole.help} mb-1`;
 
 /** Help and secondary text. */
-export const settingsHelp = 'text-xs text-ctp-overlay1';
+export const settingsHelp = textRole.help;
 
 /** An error line. Give it `role="alert"` so screen readers announce it. */
-export const settingsError = 'text-xs text-ctp-error';
+export const settingsError = textRole.error;
 
 /** Shown when a settings switch couldn't save and went back to what's saved. */
 export const SETTING_NOT_SAVED_TEXT = "Couldn't save that setting, so it wasn't changed. Try again.";
@@ -42,12 +43,12 @@ export function SettingsPage({
   testId?: string;
 }) {
   return (
-    <div className="h-full overflow-y-auto bg-ctp-base" data-testid={testId}>
+    <div className={`h-full overflow-y-auto bg-ctp-base ${textRole.body}`} data-testid={testId}>
       <div className="px-10 pt-7 pb-20 max-w-[720px]">
         <div className="flex flex-wrap items-start gap-3 mb-1.5">
           <div className="flex-auto basis-48 min-w-0">
-            <h2 className="wrap-anywhere text-lg font-semibold text-ctp-text">{title}</h2>
-            {description && <div className="text-[12.5px] text-ctp-overlay1 mt-[3px]">{description}</div>}
+            <h2 className={`wrap-anywhere ${textRole.pageTitle}`}>{title}</h2>
+            {description && <div className={`${textRole.help} mt-[3px]`}>{description}</div>}
           </div>
           {actions && <div className="flex flex-wrap max-w-full items-center gap-1.5">{actions}</div>}
         </div>
@@ -72,8 +73,8 @@ export function SettingsSection({
   return (
     <section>
       <div className="flex items-baseline gap-2.5 mt-[22px] mb-1">
-        <h3 className="text-[13px] font-semibold text-ctp-text">{title}</h3>
-        {meta != null && meta !== '' && <span className="text-xs text-ctp-overlay1">{meta}</span>}
+        <h3 className={textRole.sectionTitle}>{title}</h3>
+        {meta != null && meta !== '' && <span className={textRole.help}>{meta}</span>}
         {actions && <span className="ml-auto self-center flex items-center gap-1.5">{actions}</span>}
       </div>
       {children}
@@ -104,8 +105,8 @@ export function SettingsField({
       data-testid={testId}
     >
       <div className="flex-1 min-w-0">
-        <Label {...(htmlFor ? { htmlFor } : {})} className="block text-[13px] text-ctp-text">{label}</Label>
-        {help && <div className="text-xs text-ctp-overlay1 mt-px">{help}</div>}
+        <Label {...(htmlFor ? { htmlFor } : {})} className={`block ${textRole.label}`}>{label}</Label>
+        {help && <div className={`${textRole.help} mt-px`}>{help}</div>}
       </div>
       {children != null && <div className="flex-shrink-0 flex items-center gap-2">{children}</div>}
     </div>

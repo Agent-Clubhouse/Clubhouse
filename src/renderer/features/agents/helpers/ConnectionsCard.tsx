@@ -17,6 +17,7 @@
  */
 
 import { useEffect, useMemo, useState } from 'react';
+import { textRole } from '../../../components/typography';
 import { ConfirmDestructiveAction } from '../../../components/ConfirmDestructiveAction';
 import type { Agent, DispatcherLink } from '../../../../shared/types';
 import { useMcpBindingStore, type McpBindingEntry } from '../../../stores/mcpBindingStore';
@@ -211,9 +212,9 @@ export function ConnectionsCard({ agent, helperIds, parentId, open, onToggle, on
       open={open}
       onToggle={onToggle}
     >
-      {onDisconnect && <button type="button" onClick={() => setAdding(true)} className="text-xs text-ctp-text hover:underline mb-2" data-testid="connection-add">Add connection</button>}
+      {onDisconnect && <button type="button" onClick={() => setAdding(true)} className={`${textRole.control} hover:underline mb-2`} data-testid="connection-add">Add connection</button>}
       {!managingId && (sourceRead?.error || (sources && sources.unreadable.length > 0 && connections.length === 0)) && (
-        <p role="alert" className="text-xs text-ctp-error mb-3">
+        <p role="alert" className={`${textRole.error} mb-3`}>
           Couldn't check saved connection sources: {sourceRead?.error ?? sources?.unreadable.map((id) => CONNECTION_SOURCE_LABELS[id === 'dispatcher-wires' ? 'dispatcher_auto' : id === 'dispatcher-connections' ? 'dispatcher_link' : 'other']).join(', ')}.
           {' '}<button type="button" onClick={() => setRemovals((n) => n + 1)} className="underline">Try again</button>
         </p>
@@ -227,17 +228,17 @@ export function ConnectionsCard({ agent, helperIds, parentId, open, onToggle, on
               <li key={c.id}>
                 <div className="w-[calc(100%-28px)] ml-[22px] min-h-[30px] flex flex-wrap items-start gap-2 py-1.5 pl-3 pr-2.5 rounded-md hover:bg-surface-0" data-testid="connection-row">
                   <div className="min-w-0 flex-1 basis-[12rem] flex flex-col gap-0.5">
-                    <span className="min-w-0 break-words text-[12.5px] text-ctp-text" title={c.name} data-testid="connection-name">{c.name}</span>
-                    <span className="min-w-0 break-words text-xs text-ctp-overlay1" title={sourcesNote(pairSources(c)) ?? suspendedNote(c)} data-testid="connection-meta">{connectionMeta(c)}</span>
+                    <span className={`min-w-0 break-words ${textRole.label}`} title={c.name} data-testid="connection-name">{c.name}</span>
+                    <span className={`min-w-0 break-words ${textRole.help}`} title={sourcesNote(pairSources(c)) ?? suspendedNote(c)} data-testid="connection-meta">{connectionMeta(c)}</span>
                   </div>
                   <span className="ml-auto max-w-full flex-shrink-0 flex flex-wrap items-center gap-x-2.5 gap-y-1">
                     {onDisconnect && sourceRead && (
-                      <button type="button" onClick={() => setManagingId(c.id)} className="text-xs text-ctp-overlay1 hover:text-ctp-text cursor-pointer" data-testid="connection-sources">
+                      <button type="button" onClick={() => setManagingId(c.id)} className={`${textRole.help} hover:text-ctp-text cursor-pointer`} data-testid="connection-sources">
                         Edit
                       </button>
                     )}
                     {onDisconnect && c.toolMade && c.kind !== 'agent' && (
-                      <button type="button" onClick={() => setConfirming(c)} className="text-xs text-ctp-overlay1 hover:text-ctp-text cursor-pointer" data-testid="connection-disconnect">
+                      <button type="button" onClick={() => setConfirming(c)} className={`${textRole.help} hover:text-ctp-text cursor-pointer`} data-testid="connection-disconnect">
                         Disconnect
                       </button>
                     )}

@@ -12,6 +12,7 @@ import { NEVER_SENT, SENT } from '../../../shared/telemetry/consent-copy';
  */
 import { useCallback, useEffect, useState } from 'react';
 import { readThen } from '../../hooks/useRead';
+import { textRole } from '../../components/typography';
 import { Modal } from '../../components/Modal';
 import { ConfirmDestructiveAction } from '../../components/ConfirmDestructiveAction';
 import { SettingsSection, SettingsToggleField, settingsInput } from './SettingsLayout';
@@ -88,8 +89,8 @@ const CLEARINGS = {
 export const WORKBOOK_DOCS_URL = 'https://github.com/Agent-Clubhouse/Clubhouse/blob/main/docs/telemetry/workbook/README.md';
 
 const inputClass = `${settingsInput} w-full`;
-const rowLabelClass = 'text-[13px] text-ctp-text';
-const linkClass = 'text-xs text-ctp-link hover:underline cursor-pointer';
+const rowLabelClass = textRole.label;
+const linkClass = `${textRole.compact} text-ctp-link hover:underline cursor-pointer`;
 
 /** One word for a closed panel's header: whether the destination is sending. */
 function destinationSummary(on: boolean, configured: boolean, dest?: TelemetryDestinationStatus): string {
@@ -123,8 +124,8 @@ function CollapsiblePanel({ id, title, summary, defaultOpen, forceOpen, children
         <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true" className={`text-ctp-overlay1 transition-transform ${open ? 'rotate-90' : ''}`}>
           <path d="M3 2l4 3-4 3" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
         </svg>
-        <span className="text-[13px] font-semibold text-ctp-text">{title}</span>
-        <span className="ml-auto text-xs text-ctp-overlay1" data-testid={`telemetry-panel-summary-${id}`}>{summary}</span>
+        <span className={textRole.sectionTitle}>{title}</span>
+        <span className={`ml-auto ${textRole.help}`} data-testid={`telemetry-panel-summary-${id}`}>{summary}</span>
       </button>
       {/* Kept mounted while closed: aria-controls needs its target, and typed drafts survive a fold. */}
       <div id={bodyId} className="mt-3 space-y-3" hidden={!open}>{children}</div>
@@ -136,12 +137,12 @@ function CollapsiblePanel({ id, title, summary, defaultOpen, forceOpen, children
 export function TelemetryPausedNotice({ fileCopy, onResume, error }: { fileCopy?: string; onResume: () => void; error?: string }) {
   return (
     <div className="flex flex-wrap items-center gap-3 my-2" data-testid="telemetry-paused">
-      <p className="text-xs text-ctp-subtext1">
+      <p className={textRole.caption}>
         Clubhouse couldn&apos;t read a settings file, so telemetry export is paused. Your telemetry settings are kept. Other experimental settings may not be as you left them.
         {fileCopy && <> The file as it was is saved at <span className="font-mono break-all">{fileCopy}</span>.</>}
       </p>
       <Button kind="ghost" onClick={onResume}>Resume</Button>
-      {error && <p className="text-xs text-ctp-error" role="alert">{error}</p>}
+      {error && <p className={textRole.error} role="alert">{error}</p>}
     </div>
   );
 }
@@ -233,11 +234,11 @@ export function TelemetrySettingsSection() {
 
   const testLine = (panel: string) => {
     if (!test || test.panel !== panel) return null;
-    if (test.report === 'sending') return <span className="text-xs text-ctp-overlay1">Sending…</span>;
+    if (test.report === 'sending') return <span className={textRole.help}>Sending…</span>;
     const r = test.report;
     const detail = [r.httpStatus ? `HTTP ${r.httpStatus}` : null, r.latencyMs !== undefined ? `${r.latencyMs} ms` : null].filter(Boolean).join(', ');
     return (
-      <span className={`text-xs ${r.ok ? 'text-ctp-subtext1' : 'text-ctp-error'}`} data-testid={`telemetry-test-result-${panel}`}>
+      <span className={r.ok ? textRole.caption : textRole.error} data-testid={`telemetry-test-result-${panel}`}>
         {r.ok ? '✓ ' : ''}{r.message}{detail ? ` (${detail})` : ''}
       </span>
     );
@@ -257,7 +258,7 @@ export function TelemetrySettingsSection() {
   );
 
   const errorLine = (panel: string) =>
-    error?.panel === panel ? <p className="text-xs text-ctp-error mt-2" role="alert">{error.message}</p> : null;
+    error?.panel === panel ? <p className={`${textRole.error} mt-2`} role="alert">{error.message}</p> : null;
 
   return (
     <div data-testid="telemetry-settings">
@@ -269,16 +270,16 @@ export function TelemetrySettingsSection() {
           error={error?.panel === 'paused' ? error.message : undefined}
         />
       )}
-      <p className="text-xs text-ctp-overlay1 mb-1">
+      <p className={`${textRole.help} mb-1`}>
         Send anonymized telemetry to your own Azure Application Insights, an OpenTelemetry backend, or both, each with its own level. Nothing goes to the Clubhouse developer unless you turn that on in Settings, Feedback. Off by default.
       </p>
-      <p className="text-xs text-ctp-overlay1">
+      <p className={textRole.help}>
         Export sends the anonymized signals that local telemetry records above. It never sends diagnostic log lines.{' '}
         <button type="button" className={linkClass} onClick={() => setLearnOpen(true)}>Learn what's sent</button>
       </p>
 
       {status.secureStorage === 'unavailable' && (
-        <p className="text-xs text-ctp-warning mt-2">
+        <p className={`${textRole.compact} text-ctp-warning mt-2`}>
           Secure storage is not available on this system, so a connection string or header values can't be saved.
         </p>
       )}
@@ -298,10 +299,10 @@ export function TelemetrySettingsSection() {
           onChange={(v) => void handleResult('azure', (ack) => api().setEnabled('azure', v, ack))}
         />
         <div>
-          <label className="block text-xs text-ctp-overlay1 mb-1" htmlFor="telemetry-cs">Connection string</label>
+          <label className={`block ${textRole.help} mb-1`} htmlFor="telemetry-cs">Connection string</label>
           {status.azure.configured && !replacingCs ? (
             <div className="flex items-center gap-3">
-              <span className="text-xs text-ctp-subtext1 font-mono" data-testid="telemetry-cs-masked">
+              <span className={`${textRole.caption} font-mono`} data-testid="telemetry-cs-masked">
                 IKey …{status.azure.ikeyLast4} · {status.azure.host}
               </span>
               <button type="button" className={linkClass} onClick={() => setReplacingCs(true)}>Replace</button>
@@ -333,7 +334,7 @@ export function TelemetrySettingsSection() {
         <button type="button" className={linkClass} onClick={() => void openPreview()}>Preview data</button>
         {azureOn && (
           <>
-            <span className="text-xs text-ctp-overlay1 mx-2">·</span>
+            <span className={`${textRole.help} mx-2`}>·</span>
             <button type="button" className={linkClass} onClick={() => void window.clubhouse.app.openExternalUrl(WORKBOOK_DOCS_URL)}>
               Get the Clubhouse Workbook
             </button>
@@ -350,7 +351,7 @@ export function TelemetrySettingsSection() {
         defaultOpen={otlpOn || error?.panel === 'otlp'}
         forceOpen={error?.panel === 'otlp'}
       >
-        <div className="text-xs text-ctp-overlay1">Send to an OpenTelemetry (OTLP) backend, on its own or alongside Application Insights.</div>
+        <div className={textRole.help}>Send to an OpenTelemetry (OTLP) backend, on its own or alongside Application Insights.</div>
         <SettingsToggleField label="Send to OTLP"
           aria-label="Send telemetry to OTLP"
           checked={otlpOn}
@@ -358,7 +359,7 @@ export function TelemetrySettingsSection() {
           onChange={(v) => void handleResult('otlp', (ack) => api().setEnabled('otlp', v, ack))}
         />
         <div>
-          <label className="block text-xs text-ctp-overlay1 mb-1" htmlFor="telemetry-otlp-endpoint">Endpoint</label>
+          <label className={`block ${textRole.help} mb-1`} htmlFor="telemetry-otlp-endpoint">Endpoint</label>
           <input
             id="telemetry-otlp-endpoint"
             className={inputClass}
@@ -367,10 +368,10 @@ export function TelemetrySettingsSection() {
             value={endpoint}
             onChange={(e) => setEndpoint(e.target.value)}
           />
-          <p className="text-xs text-ctp-overlay1 mt-1">HTTPS is required, except for a collector on this computer.</p>
+          <p className={`${textRole.help} mt-1`}>HTTPS is required, except for a collector on this computer.</p>
         </div>
         <div>
-          <div className="text-xs text-ctp-overlay1 mb-1">Headers</div>
+          <div className={`${textRole.help} mb-1`}>Headers</div>
           <div className="space-y-2">
             {headers.map((h, i) => (
               <div key={i} className="flex gap-2">
@@ -397,7 +398,7 @@ export function TelemetrySettingsSection() {
           </div>
           <button type="button" className={`${linkClass} mt-2`} onClick={() => setHeaders([...headers, { name: '' }])}>Add header</button>
         </div>
-        <div className="text-xs text-ctp-overlay1">Protocol: HTTP/JSON</div>
+        <div className={textRole.help}>Protocol: HTTP/JSON</div>
         <div className="flex items-center gap-3 flex-wrap">
           <Button kind="ghost" disabled={!endpoint.trim()} onClick={() => void saveOtlp()}>Save</Button>
           {status.otlp.configured && (
@@ -408,7 +409,7 @@ export function TelemetrySettingsSection() {
         <div className="flex items-center gap-4">
           <span className={rowLabelClass}>Metric temporality</span>
           {(['cumulative', 'delta'] as const).map((t) => (
-            <label key={t} className="text-xs text-ctp-subtext1 flex items-center gap-1.5 cursor-pointer">
+            <label key={t} className={`${textRole.caption} flex items-center gap-1.5 cursor-pointer`}>
               <input
                 type="radio"
                 name="telemetry-temporality"
@@ -424,7 +425,7 @@ export function TelemetrySettingsSection() {
 
       {/* The developer destination follows Feedback, so it's set up there (#2097). */}
       {framebriar && (
-        <p className="text-xs text-ctp-overlay1 mt-[22px]" data-testid="telemetry-developer-pointer">
+        <p className={`${textRole.help} mt-[22px]`} data-testid="telemetry-developer-pointer">
           Telemetry for the Clubhouse developer is {framebriar.enabled ? 'on' : 'off'}. It&apos;s set in{' '}
           <button type="button" className={linkClass} onClick={() => setSettingsSubPage('feedback')}>Settings, Feedback</button>.
         </p>
@@ -432,10 +433,10 @@ export function TelemetrySettingsSection() {
 
       {/* Advanced */}
       <details className="mt-[22px] pt-3 border-t border-surface-0">
-        <summary className="text-[13px] font-semibold text-ctp-text cursor-pointer">Advanced</summary>
+        <summary className={`${textRole.sectionTitle} cursor-pointer`}>Advanced</summary>
         <div className="mt-3 space-y-3">
           <div className="flex items-center gap-2">
-            <label className="text-[13px] text-ctp-text w-44" htmlFor="telemetry-sample-rate">Trace sample rate</label>
+            <label className={`${textRole.label} w-44`} htmlFor="telemetry-sample-rate">Trace sample rate</label>
             <input
               id="telemetry-sample-rate"
               type="number"
@@ -453,14 +454,14 @@ export function TelemetrySettingsSection() {
               Apply
             </Button>
           </div>
-          <div className="text-[13px] text-ctp-text">
-            Install ID <span className="font-mono text-xs text-ctp-subtext1">{status.installId ?? 'created when telemetry is first turned on'}</span>
-            <div className="text-xs text-ctp-overlay1 mt-px">
+          <div className={textRole.label}>
+            Install ID <span className={`font-mono ${textRole.caption}`}>{status.installId ?? 'created when telemetry is first turned on'}</span>
+            <div className={`${textRole.help} mt-px`}>
               Random, not derived from this computer. Resetting it also rotates the hash salt, so nothing sent before can be linked to anything sent after.
             </div>
             <button type="button" className={`${linkClass} mt-1`} onClick={() => setClearing('resetId')}>Reset telemetry ID</button>
           </div>
-          <div className="text-[13px] text-ctp-text">
+          <div className={textRole.label}>
             Offline queue (Application Insights only): {status.offlineItems} {status.offlineItems === 1 ? 'item' : 'items'}{' '}
             <button type="button" className={linkClass} onClick={() => setClearing('clearOffline')}>Clear</button>
           </div>
@@ -478,11 +479,11 @@ export function TelemetrySettingsSection() {
 
       <Modal open={preview !== null} onClose={() => setPreview(null)} title="Preview data" width="w-[640px]">
         {preview && preview.length === 0 ? (
-          <p className="text-[13px] text-ctp-subtext1">
+          <p className={`${textRole.body} text-ctp-subtext1`}>
             Nothing has been exported since Clubhouse started. Turn telemetry on, or send a test event, to see exactly what leaves this computer.
           </p>
         ) : (
-          <pre className="text-xs text-ctp-subtext1 bg-ctp-crust border border-surface-0 rounded-md p-3 max-h-[60vh] overflow-auto" data-testid="telemetry-preview">
+          <pre className={`${textRole.caption} bg-ctp-crust border border-surface-0 rounded-md p-3 max-h-[60vh] overflow-auto`} data-testid="telemetry-preview">
             {/* Where each item went, by its name in Settings (never a service id); the item itself is shown as sent. */}
             {JSON.stringify(preview?.map((item) => (item.destination
               ? { ...item, destination: status.destinations.find((d) => d.id === item.destination)?.label ?? item.destination }
@@ -508,16 +509,16 @@ export function TelemetrySettingsSection() {
 
 function WhatsSent() {
   return (
-    <div className="space-y-4 text-[13px] text-ctp-subtext1">
+    <div className={`space-y-4 ${textRole.body} text-ctp-subtext1`}>
       <div>
-        <div className="text-ctp-text font-semibold mb-1">Sent</div>
+        <div className={`text-ctp-text ${textRole.subheading} mb-1`}>Sent</div>
         <ul className="list-disc pl-5 space-y-0.5">{SENT.map((s) => <li key={s}>{s}</li>)}</ul>
       </div>
       <div>
-        <div className="text-ctp-text font-semibold mb-1">Never sent</div>
+        <div className={`text-ctp-text ${textRole.subheading} mb-1`}>Never sent</div>
         <ul className="list-disc pl-5 space-y-0.5">{NEVER_SENT.map((s) => <li key={s}>{s}</li>)}</ul>
       </div>
-      <p className="text-xs text-ctp-overlay1">
+      <p className={textRole.help}>
         Everything goes only to the destinations you turn on. Preview data shows each item exactly as it was sent, and where.
       </p>
     </div>
@@ -535,8 +536,8 @@ export function DestinationControls({ dest, onFilter }: {
   return (
     <div className="space-y-3" data-testid={`telemetry-filter-${dest.id}`}>
       <div className="grid grid-cols-2 gap-3">
-        <label className="text-xs text-ctp-text">
-          <span className="block text-xs text-ctp-overlay1 mb-1">Level</span>
+        <label className={textRole.control}>
+          <span className={`block ${textRole.help} mb-1`}>Level</span>
           <select
             aria-label={`${dest.label} level`}
             className={inputClass}
@@ -545,10 +546,10 @@ export function DestinationControls({ dest, onFilter }: {
           >
             {LEVELS.map((l) => <option key={l.id} value={l.id}>{l.label}</option>)}
           </select>
-          {levelDesc && <span className="block text-xs text-ctp-overlay1 mt-1">{levelDesc}</span>}
+          {levelDesc && <span className={`block ${textRole.help} mt-1`}>{levelDesc}</span>}
         </label>
-        <label className="text-xs text-ctp-text">
-          <span className="block text-xs text-ctp-overlay1 mb-1">What to send</span>
+        <label className={textRole.control}>
+          <span className={`block ${textRole.help} mb-1`}>What to send</span>
           <select
             aria-label={`${dest.label} filter`}
             className={inputClass}
@@ -557,11 +558,11 @@ export function DestinationControls({ dest, onFilter }: {
           >
             {PRESETS.map((p) => <option key={p.id} value={p.id}>{p.label}</option>)}
           </select>
-          {presetDesc && <span className="block text-xs text-ctp-overlay1 mt-1">{presetDesc}</span>}
+          {presetDesc && <span className={`block ${textRole.help} mt-1`}>{presetDesc}</span>}
         </label>
       </div>
       {health && (
-        <p className={`text-xs ${health.bad ? 'text-ctp-error' : 'text-ctp-subtext1'}`} data-testid={`telemetry-health-${dest.id}`}>
+        <p className={health.bad ? textRole.error : textRole.caption} data-testid={`telemetry-health-${dest.id}`}>
           {health.text}
         </p>
       )}

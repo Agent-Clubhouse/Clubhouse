@@ -1,5 +1,6 @@
 import { useRef, useState } from 'react';
 import type { UpdateRecovery, UpdateRecoveryAction } from '../../../shared/annex-update-recovery';
+import { textRole } from '../../components/typography';
 import { Button } from '../../components/Button';
 
 /** An incompatible snapshot never mounts the ordinary remote controls. */
@@ -17,7 +18,7 @@ export function AnnexUpdateRecovery({ fingerprint, name }: { fingerprint: string
     finally { inFlight.current = false; setBusy(false); }
   };
   const approval = state?.approval;
-  return <div className="mt-2 space-y-2 text-xs" data-testid="annex-update-recovery">
+  return <div className={`mt-2 space-y-2 ${textRole.compact}`} data-testid="annex-update-recovery">
     <Button disabled={busy} onClick={() => void act()}>View update recovery on {name}</Button>
     {error && <p role="alert">{error}</p>}
     {state && <>

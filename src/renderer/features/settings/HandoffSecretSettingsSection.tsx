@@ -3,6 +3,7 @@ import { readThen } from '../../hooks/useRead';
 import { useBusy } from '../../hooks/useSaving';
 import type { HandoffSecretSettings } from '../../../shared/handoff-secret-settings';
 import type { ActionRun } from '../../../shared/actions';
+import { textRole } from '../../components/typography';
 import { Button } from '../../components/Button';
 import { SettingsSection, settingsInput } from './SettingsLayout';
 
@@ -29,13 +30,13 @@ export function HandoffSecretSettingsSection({ projectId }: { projectId: string 
     }
   }
   return <SettingsSection title="Handoff secret exceptions">
-    <p className="text-xs text-ctp-overlay1 pb-2">Handoffs check every selected file for secrets. Only you can confirm that a flagged file is non-secret, such as a test fixture. Each confirmation and use is recorded in action history. Exceptions apply only to this project on this computer.</p>
-    <label htmlFor="handoff-not-secret-paths" className="text-sm">Confirmed non-secret paths</label>
+    <p className={`${textRole.help} pb-2`}>Handoffs check every selected file for secrets. Only you can confirm that a flagged file is non-secret, such as a test fixture. Each confirmation and use is recorded in action history. Exceptions apply only to this project on this computer.</p>
+    <label htmlFor="handoff-not-secret-paths" className={textRole.label}>Confirmed non-secret paths</label>
     <textarea id="handoff-not-secret-paths" className={`${settingsInput} w-full min-h-24`} value={text} disabled={!saved || busy} onChange={(event) => setText(event.target.value)} placeholder="One exact relative file path per line" />
-    <p className="text-xs text-ctp-overlay1 pb-2">No wildcards or folders. Clear the list to revoke all exceptions.</p>
+    <p className={`${textRole.help} pb-2`}>No wildcards or folders. Clear the list to revoke all exceptions.</p>
     <Button kind="primary" disabled={!saved || busy || text === saved.notSecretPaths.join('\n')} onClick={() => void save()}>Confirm non-secret paths</Button>
     {!!saved?.historyActionIds.length && <Button kind="ghost" onClick={() => void showHistory()}>View exception history</Button>}
-    {error && <p role="alert" className="text-sm text-ctp-red">{error}</p>}
-    {history && <ul className="text-xs">{history.map((run) => <li key={run.id}>{new Date(run.startedAt).toLocaleString()}: {run.reason}<pre className="whitespace-pre-wrap">{run.steps.map((step) => step.detail).join('\n')}</pre></li>)}</ul>}
+    {error && <p role="alert" className={textRole.error}>{error}</p>}
+    {history && <ul className={textRole.compact}>{history.map((run) => <li key={run.id}>{new Date(run.startedAt).toLocaleString()}: {run.reason}<pre className="whitespace-pre-wrap">{run.steps.map((step) => step.detail).join('\n')}</pre></li>)}</ul>}
   </SettingsSection>;
 }

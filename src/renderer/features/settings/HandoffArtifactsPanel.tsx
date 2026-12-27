@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import type { AnnexDevice } from '../../../shared/types';
 import { ARTIFACT_ARCHIVE_DISCLOSURE, ARTIFACT_PATH_ONLY_DISCLOSURE, type ArtifactFileSelection, type ArtifactHumanResult, type ArtifactOfferView, type HandoffArtifactManifest } from '../../../shared/handoff-artifacts';
 import { SettingsSection, settingsError, settingsInput } from './SettingsLayout';
+import { textRole } from '../../components/typography';
 import { Button } from '../../components/Button';
 import { Modal } from '../../components/Modal';
 import { PreviewBody } from '../agents/chat/rich/FileChips';
@@ -21,7 +22,7 @@ function failure(result: Extract<ArtifactHumanResult<unknown>, { ok: false }>, d
     + (cleanupFailed ? ' Private temporary-file cleanup could not be confirmed.' : '');
 }
 function Inspection({ manifest, incoming = false }: { manifest: HandoffArtifactManifest; incoming?: boolean }) {
-  return <div className="text-xs text-ctp-subtext0 space-y-1">
+  return <div className={`${textRole.caption} space-y-1`}>
     <p>{manifest.file.size.toLocaleString()} bytes · {incoming ? 'Reported type' : 'Detected type'}: {manifest.inspection.detected}</p>
     {incoming && <p>The source reports this metadata. Bytes, size, hash and secret checks are verified here before saving.</p>}
     <p>{manifest.inspection.coverage === 'path-only' ? ARTIFACT_PATH_ONLY_DISCLOSURE : 'Inspectable text was checked against the default secret rules; this is not a guarantee that the file contains no secrets.'}</p>
@@ -137,11 +138,11 @@ export function HandoffArtifactsPanel({ devices, enabled }: { devices: AnnexDevi
   };
   const shownPreview = previewScope.current === scope ? preview : undefined;
   return <SettingsSection title="File offers" actions={<Button kind="quiet" onClick={() => { void refresh(); }} disabled={!available}>Refresh file offers</Button>}>
-    <p className="text-xs text-ctp-overlay1 py-2">Offer one file to a saved computer. A person there chooses a folder and confirms any replacement. Files are never unpacked, opened or installed.</p>
+    <p className={`${textRole.help} py-2`}>Offer one file to a saved computer. A person there chooses a folder and confirms any replacement. Files are never unpacked, opened or installed.</p>
     {!available ? <p>File offers are unavailable in this app version.</p> : <>
       <Button onClick={() => { void choose(); }} disabled={!enabled || busy || !!selection}>Choose a file to offer</Button>
       {selection && <article aria-label="Selected file offer" className="space-y-2 py-3">
-        <p className="text-sm break-all">{selection.manifest.file.name}</p><Inspection manifest={selection.manifest} />
+        <p className={`${textRole.body} break-all`}>{selection.manifest.file.name}</p><Inspection manifest={selection.manifest} />
         <label>Destination computer <select aria-label="Destination computer" className={settingsInput} value={machine} disabled={busy} onChange={event => setMachine(event.target.value)}>
           <option value="">Choose a computer</option>{peers.map(peer => <option key={peer.fingerprint} value={peer.fingerprint}>{peer.alias} ({peer.fingerprint.slice(0, 11)})</option>)}
         </select></label>
@@ -149,13 +150,13 @@ export function HandoffArtifactsPanel({ devices, enabled }: { devices: AnnexDevi
         <Button kind="quiet" onClick={() => { cancelReference(selection.reference); selected.current = undefined; setSelection(undefined); }}>Discard selection</Button>
       </article>}
       {offers.map(({ direction, offer }) => <article key={offer.id} aria-label={`${direction === 'sent' ? 'Sent' : 'Received'} file offer: ${offer.manifest.file.name}`} className="space-y-2 border-t border-surface-0 py-3">
-        <p className="text-sm break-all">{direction === 'sent' ? 'Sent' : 'Received'}: {offer.manifest.file.name}</p>
-        <p className="text-xs">{direction === 'sent' ? `To ${devices.find(peer => peer.fingerprint === offer.to.machine)?.alias ?? offer.to.machine}` : `From ${offer.from.actor === 'agent' ? 'Agent ' : offer.from.actor === 'dispatcher' ? 'Dispatcher ' : ''}${offer.from.name} (${offer.from.machine.slice(0, 11)})`} · {offer.state === 'declined' ? direction === 'sent' ? 'Declined by the receiver' : 'You declined this file offer' : offer.state}</p>
+        <p className={`${textRole.body} break-all`}>{direction === 'sent' ? 'Sent' : 'Received'}: {offer.manifest.file.name}</p>
+        <p className={textRole.compact}>{direction === 'sent' ? `To ${devices.find(peer => peer.fingerprint === offer.to.machine)?.alias ?? offer.to.machine}` : `From ${offer.from.actor === 'agent' ? 'Agent ' : offer.from.actor === 'dispatcher' ? 'Dispatcher ' : ''}${offer.from.name} (${offer.from.machine.slice(0, 11)})`} · {offer.state === 'declined' ? direction === 'sent' ? 'Declined by the receiver' : 'You declined this file offer' : offer.state}</p>
         <Inspection manifest={offer.manifest} incoming={direction === 'received'} />
         {direction === 'received' && ['offered', 'transferring', 'verified'].includes(offer.state) && <>
           {offer.manifest.file.size <= RECEIVED_ARTIFACT_PREVIEW_LIMITS.stagingBytes
             ? <Button kind="quiet" disabled={!enabled || !!saving || !!previewing} onClick={() => { void previewFile(offer.id); }}>Preview received file</Button>
-            : <p className="text-xs text-ctp-subtext0">This file exceeds the 64 MiB preview staging limit. Only its reported type and size are available before Save.</p>}
+            : <p className={textRole.caption}>This file exceeds the 64 MiB preview staging limit. Only its reported type and size are available before Save.</p>}
           <Button disabled={!enabled || !!saving || !!previewing} onClick={() => { void settle(offer.id, 'save'); }}>Choose folder and save</Button><Button kind="quiet" disabled={!!saving || !!previewing} onClick={() => { void settle(offer.id, 'decline'); }}>Decline</Button>
         </>}
         {previewing === offer.id && <Button kind="quiet" onClick={() => { void cancel(offer.id, true, true); }}>Cancel preview</Button>}
@@ -169,10 +170,10 @@ export function HandoffArtifactsPanel({ devices, enabled }: { devices: AnnexDevi
     {message && <p role="status" className={settingsError}>{message}</p>}
     <Modal open={!!shownPreview} onClose={() => setPreview(undefined)} title="Received file preview" width="w-[min(900px,calc(100vw-48px))]" padding="none" testId="received-artifact-preview">
       {shownPreview && <div className="flex flex-col h-[min(640px,calc(100vh-140px))] min-h-0">
-        <p className="p-3 text-xs border-b border-surface-0 break-all">{shownPreview.offer.manifest.file.name} · Read-only</p>
-        {shownPreview.kind === 'unavailable' ? <p role="status" className="p-3 text-xs">ZIP entry listing unavailable ({shownPreview.reason}). No entries were extracted.</p> : <>
-          {shownPreview.preview.typeMismatch && <p role="status" className="p-3 text-xs text-ctp-warning">The reported name or type does not match the detected content.</p>}
-          {shownPreview.preview.previewUnavailableReason === 'html_preview_unavailable' && <p role="status" className="p-3 text-xs">Rendered HTML preview is unavailable in this version. Source is shown.</p>}
+        <p className={`p-3 ${textRole.compact} border-b border-surface-0 break-all`}>{shownPreview.offer.manifest.file.name} · Read-only</p>
+        {shownPreview.kind === 'unavailable' ? <p role="status" className={`p-3 ${textRole.compact}`}>ZIP entry listing unavailable ({shownPreview.reason}). No entries were extracted.</p> : <>
+          {shownPreview.preview.typeMismatch && <p role="status" className={`p-3 ${textRole.compact} text-ctp-warning`}>The reported name or type does not match the detected content.</p>}
+          {shownPreview.preview.previewUnavailableReason === 'html_preview_unavailable' && <p role="status" className={`p-3 ${textRole.compact}`}>Rendered HTML preview is unavailable in this version. Source is shown.</p>}
           <PreviewBody preview={shownPreview.preview} target={{ path: shownPreview.offer.manifest.file.name }} showOpenHint={false} />
         </>}
       </div>}

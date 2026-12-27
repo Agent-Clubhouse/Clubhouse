@@ -2,6 +2,7 @@
  * Settings › Usage, Summary: one 15-day sparkline per provider, all on the same
  * time and 0–100% used axes so they compare. The provider tab has the full chart.
  */
+import { textRole } from '../../components/typography';
 import { sameReset, type QuotaHistorySampleV2 } from '../../../shared/quota-pace';
 import type { ProviderQuotaHistorySeries, UsageSummaryProvider } from '../../../shared/usage-summary';
 import { validSamples } from './UsageBurnChart';
@@ -52,7 +53,7 @@ export function UsageBurnOverview({ providers }: { providers: ReadonlyArray<{ id
     <div className="grid grid-cols-[repeat(auto-fill,minmax(240px,1fr))] gap-2 py-1">
       {rows.map((p) => (
         <div key={p.id} className="border border-surface-1 rounded-lg bg-ctp-mantle p-3" data-testid={`usage-spark-${p.id}`}>
-          <div className="flex items-center gap-2 mb-1.5 text-[13px] text-ctp-text">
+          <div className={`flex items-center gap-2 mb-1.5 ${textRole.label}`}>
             <span aria-hidden="true" className={`w-2 h-2 rounded-full ${p.series ? 'bg-ctp-blue' : 'bg-surface-2'}`} />
             {p.name}
           </div>

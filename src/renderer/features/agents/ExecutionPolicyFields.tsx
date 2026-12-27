@@ -1,4 +1,5 @@
 import { useId } from 'react';
+import { textRole } from '../../components/typography';
 import { providerDescriptor } from '../../../shared/providers/descriptors';
 import {
   APPROVAL_POLICIES, APPROVAL_LABELS, SANDBOX_MODES, SANDBOX_LABELS,
@@ -37,6 +38,6 @@ export function ExecutionPolicyFields({ value, provider, runtime = 'chat', versi
       <option value="">Existing level default</option>
       {SANDBOX_MODES.map((p) => <option key={p} value={p} disabled={!!reason}>{SANDBOX_LABELS[p]}</option>)}
     </select>
-    <p className="text-xs text-ctp-subtext0">{reason ?? 'Codex 0.163+: independent of approval level. Network and writable roots follow the host’s Codex config. Never ask returns sandbox failures to the agent without prompting. Changes apply on the next start. Template overrides apply to durable agents; quick templates deliver parts only.'}</p>
+    <p className={textRole.caption}>{reason ?? 'Codex 0.163+: independent of approval level. Network and writable roots follow the host’s Codex config. Never ask returns sandbox failures to the agent without prompting. Changes apply on the next start. Template overrides apply to durable agents; quick templates deliver parts only.'}</p>
   </div>;
 }

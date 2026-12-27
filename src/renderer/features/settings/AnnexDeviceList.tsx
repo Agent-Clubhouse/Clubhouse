@@ -6,6 +6,7 @@ import { useAnnexClientStore } from '../../stores/annexClientStore';
 import { useAnnexStore } from '../../stores/annexStore';
 import { getAgentColorHex } from '../../../shared/name-generator';
 import { formatAgo } from '../agents/states/format';
+import { glyphText, textRole } from '../../components/typography';
 import { Button } from '../../components/Button';
 import { settingsInput } from './SettingsLayout';
 import { AnnexPeerStatusSummary } from './AnnexStatusSection';
@@ -133,7 +134,7 @@ function AddressEditor({ device, onDone }: { device: AnnexDevice; onDone: () => 
         <Button onClick={() => void save()} kind="primary" disabled={checking}>{checking ? 'Checking' : 'Save'}</Button>
         <Button onClick={onDone} kind="ghost">Cancel</Button>
       </div>
-      <div className={`text-xs ${error ? 'text-ctp-error' : 'text-ctp-overlay1'}`}>
+      <div className={error ? textRole.error : textRole.help}>
         {error ?? 'A name or address this computer reaches it at, such as its tailnet name or a local forward like 127.0.0.1:7443. It is checked before it is saved, and it stays on this computer.'}
       </div>
     </div>
@@ -170,7 +171,7 @@ function RenameEditor({ device, onDone }: { device: AnnexDevice; onDone: () => v
         <Button onClick={() => void save()} kind="primary">Save</Button>
         <Button onClick={onDone} kind="ghost">Cancel</Button>
       </div>
-      {error && <div className="text-xs text-ctp-error">{error}</div>}
+      {error && <div className={textRole.error}>{error}</div>}
     </div>
   );
 }
@@ -211,43 +212,43 @@ export function AnnexDeviceList({ devices, canConnect = true, onPairAgain, debug
             <div data-testid="annex-device-row" data-state={device.state} data-role={device.role ?? 'none'} className="flex items-center gap-3 min-h-[46px] py-2">
               <div className="flex items-center gap-2.5 flex-1 min-w-0">
                 <div
-                  className="w-[18px] h-[18px] rounded flex items-center justify-center text-xs font-bold leading-none shrink-0"
+                  className={`w-[18px] h-[18px] rounded flex items-center justify-center ${glyphText.initials.md} leading-none shrink-0`}
                   style={{ backgroundColor: `${getAgentColorHex(device.color)}33`, color: getAgentColorHex(device.color) }}
                   aria-hidden="true"
                 >
                   {(device.alias || '?').slice(0, 1).toUpperCase()}
                 </div>
                 <div className="min-w-0">
-                  <div className="text-[13px] text-ctp-text truncate">{device.alias || 'Unnamed device'}</div>
-                  <div className="flex items-center gap-1.5 text-xs text-ctp-overlay1 min-w-0">
+                  <div className={`${textRole.label} truncate`}>{device.alias || 'Unnamed device'}</div>
+                  <div className={`flex items-center gap-1.5 ${textRole.help} min-w-0`}>
                     <StatusDot device={device} />
                     <span>{stateLabel(device, now)}</span>
                     {debug && (device.address || device.typedHost) && <span className="truncate" data-testid="annex-device-address">at {device.address || device.typedHost}</span>}
                   </div>
-                  <div className="text-xs text-ctp-overlay1">{relation(device)}{device.sessionOnly ? ', this session only' : ''}</div>
+                  <div className={textRole.help}>{relation(device)}{device.sessionOnly ? ', this session only' : ''}</div>
                   {device.role === 'member' && device.reach && (
-                    <div className="text-xs text-ctp-overlay1" data-testid="annex-device-reach">
+                    <div className={textRole.help} data-testid="annex-device-reach">
                       {[outboundText(device.reach.outbound, now), inboundText(device.reach.inbound, now)].filter(Boolean).join(' ')}
                     </div>
                   )}
                   {device.reach?.notice && (
-                    <div className="text-xs text-ctp-text" data-testid="annex-device-reach-notice">
+                    <div className={textRole.control} data-testid="annex-device-reach-notice">
                       {device.reach.notice.message} {device.reach.notice.action}
                     </div>
                   )}
                   {device.heldTypedHost && !device.typedHost && (
-                    <div className="text-xs text-ctp-overlay1" data-testid="annex-device-held-address">
+                    <div className={textRole.help} data-testid="annex-device-held-address">
                       {debug ? `The address ${device.heldTypedHost} was saved` : 'An address was saved'} before it paired again with a new certificate, so it isn&apos;t used. Save it under Address to check it again.
                     </div>
                   )}
                   {device.problem && device.state !== 'connected' && (
-                    <div className="text-xs text-ctp-overlay1" data-testid="annex-device-problem">
+                    <div className={textRole.help} data-testid="annex-device-problem">
                       {device.problem.message} {device.problem.action}
                     </div>
                   )}
                   {canConnect && connectsTo(device) && device.problem?.code.startsWith('incompatible') && <AnnexUpdateRecovery fingerprint={device.fingerprint} name={device.alias || 'host'} />}
                   {device.confirmation && (
-                    <div className="text-xs text-ctp-overlay1" data-testid="annex-device-confirmation">{confirmationText(device.confirmation)}</div>
+                    <div className={textRole.help} data-testid="annex-device-confirmation">{confirmationText(device.confirmation)}</div>
                   )}
                   <AnnexPeerStatusSummary peerId={device.fingerprint} observation={statusObservation} debug={debug} />
                 </div>
@@ -283,7 +284,7 @@ export function AnnexDeviceList({ devices, canConnect = true, onPairAgain, debug
               )}
             </div>
             {confirmRemove === device.fingerprint && (
-              <div className="text-xs text-ctp-overlay1 pb-2">
+              <div className={`${textRole.help} pb-2`}>
                 {device.role === 'member'
                   ? 'It will be removed here and on the computers that paired with this one directly. Remove it on any other computer that still lists it. The removed computer asks before it leaves.'
                   : 'Its pairing with this computer ends, and it will need to pair again.'}
@@ -294,7 +295,7 @@ export function AnnexDeviceList({ devices, canConnect = true, onPairAgain, debug
             {device.kind === 'desktop' && <AnnexPeerStatusReport key={`${device.fingerprint}:${device.pairedAt}:${device.sessionOnly ?? false}`}
               peerId={device.fingerprint} name={device.alias} debug={debug}
               generation={JSON.stringify([statusGeneration, device.pairedAt, device.sessionOnly, device.state])} />}
-            {device.kind === 'phone' && <p className="text-xs text-ctp-overlay1 pb-2">Phone status is observed by this computer. Phones do not serve peer status reports.</p>}
+            {device.kind === 'phone' && <p className={`${textRole.help} pb-2`}>Phone status is observed by this computer. Phones do not serve peer status reports.</p>}
           </div>
         );
       })}

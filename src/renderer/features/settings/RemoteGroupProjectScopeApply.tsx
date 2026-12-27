@@ -3,6 +3,7 @@ import type { GroupProject, GroupProjectScope } from '../../../shared/group-proj
 import type { GroupScopeApplyAdmission, GroupScopeApplyReceipt, LocalGroupScopeApplyView } from '../../../shared/remote-group-scope-apply';
 import { sameGroupProjectScope } from '../../../shared/group-project-scope';
 import { GroupProjectScopeFields } from './GroupProjectScopeFields';
+import { textRole } from '../../components/typography';
 import { Button } from '../../components/Button';
 import { settingsError, settingsHelp } from './SettingsLayout';
 
@@ -74,11 +75,11 @@ export function RemoteGroupProjectScopeApply({ project, host }: { project: Group
     {review && <div role="region" aria-label="Scope change review" className="flex flex-col items-start gap-2">
       {review.summary.leaving.length === 0 ? <p className={settingsHelp}>No members leave.</p> : <>
         <p className={settingsHelp}>{review.summary.leaving.length === 1 ? 'This member leaves' : `These ${review.summary.leaving.length} members leave`} when the scope changes:</p>
-        <ul aria-label="Members who would leave" className="list-disc pl-5 text-xs text-ctp-text">{review.summary.leaving.map(m => <li key={m.address}>{m.name}</li>)}</ul>
+        <ul aria-label="Members who would leave" className={`list-disc pl-5 ${textRole.control}`}>{review.summary.leaving.map(m => <li key={m.address}>{m.name}</li>)}</ul>
       </>}
       {review.summary.returning.length > 0 && <>
         <p className={settingsHelp}>{review.summary.returning.length === 1 ? 'This agent, moved out by an earlier scope, can join again:' : `These ${review.summary.returning.length} agents, moved out by an earlier scope, can join again:`}</p>
-        <ul aria-label="Agents who can join again" className="list-disc pl-5 text-xs text-ctp-text">{review.summary.returning.map(m => <li key={m.address}>{m.name}</li>)}</ul>
+        <ul aria-label="Agents who can join again" className={`list-disc pl-5 ${textRole.control}`}>{review.summary.returning.map(m => <li key={m.address}>{m.name}</li>)}</ul>
       </>}
       <div className="flex gap-2">
         <Button kind="primary" onClick={apply} disabled={busy}>{review.summary.leaving.length === 0 ? 'Apply scope' : `Apply and remove ${review.summary.leaving.length}`}</Button>

@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { readThen } from '../../hooks/useRead';
 import { useBusy } from '../../hooks/useSaving';
 import type { HandoffTransferBounds } from '../../../shared/handoff-manifest';
+import { textRole } from '../../components/typography';
 import { Button } from '../../components/Button';
 import { SettingsSection, settingsInput } from './SettingsLayout';
 
@@ -25,12 +26,12 @@ export function HandoffTransferSettingsSection({ projectId }: { projectId: strin
   }
   const changed = saved && (Number(total) * MiB !== saved.totalBytes || Number(perFile) * MiB !== saved.perFileBytes);
   return <SettingsSection title="Handoff transfer limits">
-    <p className="text-xs text-ctp-overlay1 pb-2">Limits apply to handoffs sent or received in this project. Only you can change them. The default total is 1 GiB, with 256 MiB per file.</p>
-    <label className="text-sm" htmlFor="handoff-total-mib">Total limit (MiB)</label>
+    <p className={`${textRole.help} pb-2`}>Limits apply to handoffs sent or received in this project. Only you can change them. The default total is 1 GiB, with 256 MiB per file.</p>
+    <label className={textRole.label} htmlFor="handoff-total-mib">Total limit (MiB)</label>
     <input id="handoff-total-mib" type="number" min="1" max="16384" className={settingsInput} value={total} disabled={!saved || busy} onChange={(event) => setTotal(event.target.value)} />
-    <label className="text-sm" htmlFor="handoff-per-file-mib">Per-file limit (MiB)</label>
+    <label className={textRole.label} htmlFor="handoff-per-file-mib">Per-file limit (MiB)</label>
     <input id="handoff-per-file-mib" type="number" min="1" max="16384" className={settingsInput} value={perFile} disabled={!saved || busy} onChange={(event) => setPerFile(event.target.value)} />
     <Button kind="primary" disabled={!changed || busy} onClick={() => void save()}>Save transfer limits</Button>
-    {error && <p role="alert" className="text-sm text-ctp-red">{error}</p>}
+    {error && <p role="alert" className={textRole.error}>{error}</p>}
   </SettingsSection>;
 }

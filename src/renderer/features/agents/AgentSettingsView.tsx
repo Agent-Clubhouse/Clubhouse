@@ -1,6 +1,7 @@
 import { memo, useState } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import type { Agent } from '../../../shared/types';
+import { textRole } from '../../components/typography';
 import { ImageCropDialog } from '../../components/ImageCropDialog';
 import { useAgentStore } from '../../stores/agentStore';
 import { useChatStore } from '../../stores/chatStore';
@@ -141,7 +142,7 @@ const LocalAgentSettingsView = memo(function LocalAgentSettingsView({ agent }: P
       <div className="flex flex-col gap-6">
         <ManagedBuilder target={builder} tab="skills" />
         <section aria-label="Managed plugins" className="pt-4 border-t border-surface-0">
-          <h3 className="text-[13px] font-semibold text-ctp-text mb-2">Managed plugins</h3>
+          <h3 className={`${textRole.sectionTitle} mb-2`}>Managed plugins</h3>
           <ManagedBuilder target={builder} tab="plugins" />
         </section>
       </div>
@@ -167,7 +168,7 @@ const LocalAgentSettingsView = memo(function LocalAgentSettingsView({ agent }: P
     <div data-testid="agent-settings" className="h-full flex flex-col bg-ctp-base overflow-hidden">
       {projectPath && <AgentConfigRecoveryNotice projectId={agent.projectId} projectPath={projectPath} />}
 
-      <div className="@container flex-[2] min-h-0 overflow-y-auto">
+      <div className={`@container flex-[2] min-h-0 overflow-y-auto ${textRole.body}`}>
         <div className={`${page === 'instructions' || page === 'preview' ? 'max-w-[1200px]' : 'max-w-[720px]'} px-4 @min-[700px]:px-10 pt-7 pb-10`}>
           {runningLine}
           {body}

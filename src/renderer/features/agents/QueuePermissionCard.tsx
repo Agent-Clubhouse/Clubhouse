@@ -1,3 +1,4 @@
+import { textRole } from '../../components/typography';
 import { usePendingPermissionStore } from '../../stores/pendingPermissionStore';
 import { isValidPermissionRoute } from '../../stores/permissionIdentity';
 import { primaryInput } from './DurablePermissionPrompt';
@@ -35,7 +36,7 @@ export function QueuePermissionCard({
   if (!activeEntry) {
     return displayedError ? (
       <div
-        className="rounded-xl border border-surface-1 bg-ctp-mantle px-3.5 py-2.5 text-xs text-ctp-subtext0"
+        className={`rounded-xl border border-surface-1 bg-ctp-mantle px-3.5 py-2.5 ${textRole.caption}`}
         data-testid="queue-permission-error"
         role="status"
       >
@@ -57,16 +58,16 @@ export function QueuePermissionCard({
       role="group"
       aria-label={computerName ? `Queue permission request for ${agentName} on ${computerName}` : `Queue permission request for ${agentName}`}
     >
-      <div className="flex items-center gap-2 text-xs min-w-0">
-        <span className="font-semibold text-ctp-warning shrink-0">Queue approval{computerName ? ` on ${computerName}` : ''}</span>
+      <div className={`flex items-center gap-2 ${textRole.compact} min-w-0`}>
+        <span className={`${textRole.subheading} text-ctp-warning shrink-0`}>Queue approval{computerName ? ` on ${computerName}` : ''}</span>
         <span className="font-mono text-ctp-text truncate">{activeEntry.toolName}</span>
       </div>
       {activeEntry.message && (
-        <p className="text-xs text-ctp-subtext0 break-words">{activeEntry.message}</p>
+        <p className={`${textRole.caption} break-words`}>{activeEntry.message}</p>
       )}
       {unlinkedChatContext && (
         <p
-          className="text-xs text-ctp-warning/90 rounded-md border border-ctp-warning/30 bg-ctp-warning/5 px-2 py-1.5"
+          className={`${textRole.compact} text-ctp-warning rounded-md border border-ctp-warning/30 px-2 py-1.5`}
           data-testid="unlinked-permission-note"
           role="note"
         >
@@ -74,31 +75,31 @@ export function QueuePermissionCard({
         </p>
       )}
       {needsFullReview && !reviewed && !displayedError && (
-        <p className="text-xs text-ctp-subtext0" data-testid="queue-permission-preview-note">
+        <p className={textRole.caption} data-testid="queue-permission-preview-note">
           Loading complete remote request for review…
         </p>
       )}
       {reviewed && (
         <button
           type="button"
-          className="text-xs underline self-start text-ctp-subtext0 hover:text-ctp-text cursor-pointer"
+          className={`${textRole.compact} underline self-start text-ctp-subtext0 hover:text-ctp-text cursor-pointer`}
           onClick={() => setExpanded(!expanded)}
         >
           {expanded ? 'Collapse complete input' : 'Show complete input'}
         </button>
       )}
       {input && (
-        <pre className="text-xs text-ctp-subtext1 font-mono bg-ctp-crust rounded px-2 py-1 max-h-20 overflow-auto whitespace-pre-wrap break-words">
+        <pre className={`${textRole.caption} font-mono bg-ctp-crust rounded px-2 py-1 max-h-20 overflow-auto whitespace-pre-wrap break-words`}>
           {input}
         </pre>
       )}
       {displayedError && (
-        <p className="text-xs text-ctp-subtext0" data-testid="queue-permission-error" role="status">{displayedError}</p>
+        <p className={textRole.caption} data-testid="queue-permission-error" role="status">{displayedError}</p>
       )}
       <div className="flex items-center justify-end gap-2">
         <button
           type="button"
-          className="px-2.5 py-1 text-xs rounded border border-surface-1 text-ctp-subtext0 hover:bg-surface-1 hover:text-ctp-text transition-colors disabled:opacity-50"
+          className={`px-2.5 py-1 ${textRole.compact} rounded border border-surface-1 text-ctp-subtext0 hover:bg-surface-1 hover:text-ctp-text transition-colors disabled:opacity-50`}
           onClick={() => void decide('deny')}
           disabled={busy}
           data-testid="queue-permission-deny"
@@ -107,7 +108,7 @@ export function QueuePermissionCard({
         </button>
         <button
           type="button"
-          className="px-2.5 py-1 text-xs rounded bg-ctp-accent text-ctp-on-accent hover:bg-ctp-accent/80 transition-colors disabled:opacity-50"
+          className={`px-2.5 py-1 ${textRole.compact} rounded bg-ctp-accent text-ctp-on-accent hover:bg-ctp-accent/80 transition-colors disabled:opacity-50`}
           onClick={() => void decide('allow')}
           disabled={busy || (needsFullReview && !reviewed)}
           data-testid="queue-permission-approve"

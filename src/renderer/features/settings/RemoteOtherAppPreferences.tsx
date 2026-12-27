@@ -2,6 +2,7 @@
 import type { ClipboardPreference } from '../../../shared/remote-clipboard-security-preferences';
 import type { EditorTextPreference } from '../../../shared/remote-editor-preferences';
 import { isOtherAppPreferences, type OtherAppPreferences } from '../../../shared/remote-other-app-preferences';
+import { textRole } from '../../components/typography';
 import { Button } from '../../components/Button';
 import { answerOf, useRemoteRead } from '../../hooks/useRemoteRead';
 import { SettingsBlock, SettingsField, settingsHelp, SettingsPage, SettingsSection } from './SettingsLayout';
@@ -49,10 +50,10 @@ export function RemoteEditorSettingsView(page: RemotePageProps) {
         ) : value ? (
           <>
             <SettingsField label="Editor name" help={remoteControlReason('app.editor.preset', hostName)}>
-              <span className="text-xs text-ctp-subtext1">{describePreference(value.editor.editorName)}</span>
+              <span className={textRole.caption}>{describePreference(value.editor.editorName)}</span>
             </SettingsField>
             <SettingsField label="Editor command" help={remoteControlReason('app.editor.custom-command', hostName)}>
-              <span className="text-xs text-ctp-subtext1 font-mono break-all">{describePreference(value.editor.editorCommand)}</span>
+              <span className={`${textRole.caption} font-mono break-all`}>{describePreference(value.editor.editorCommand)}</span>
             </SettingsField>
           </>
         ) : (
@@ -90,7 +91,7 @@ export function RemoteKeyboardShortcutsSettingsView(page: RemotePageProps) {
         {status && <SettingsBlock><Status>{status}</Status></SettingsBlock>}
         {clipboard?.state === 'recorded' && (
           <SettingsField label="Clipboard compatibility" help={remoteControlReason('app.keyboard-shortcuts.clipboard-compat', hostName)}>
-            <span className="text-xs text-ctp-subtext1">{describePreference(clipboard.clipboardCompat)}</span>
+            <span className={textRole.caption}>{describePreference(clipboard.clipboardCompat)}</span>
           </SettingsField>
         )}
       </SettingsSection>

@@ -1,6 +1,7 @@
 import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
 import type { GroupProject } from '../../../shared/group-project-types';
 import type { GroupDeleteAdmission, GroupDeleteReceipt } from '../../../shared/remote-group-delete';
+import { textRole } from '../../components/typography';
 import { Button } from '../../components/Button';
 import { Modal } from '../../components/Modal';
 
@@ -55,20 +56,20 @@ function DeleteFor({ project, onClose }: { project: GroupProject; onClose: () =>
     } catch { /* telemetry-exempt: the dialog retains unknown outcome and GET-only recovery. */ if (generation.current === epoch) setError('Deletion outcome unknown. Check the original operation’s outcome. This deletion will not be submitted again.'); }
     finally { if (generation.current === epoch) { pending.current = false; setBusy(false); } }
   }
-  const list = (label: string, values: string[]) => <div><dt className="font-medium">{label} ({values.length})</dt><dd className="break-words">{values.length ? values.join(', ') : 'None'}</dd></div>;
+  const list = (label: string, values: string[]) => <div><dt className={textRole.emphasis}>{label} ({values.length})</dt><dd className="break-words">{values.length ? values.join(', ') : 'None'}</dd></div>;
   const impact = review?.summary.impact;
   return <Modal open onClose={onClose} busy={busy && submitted.current} title={`Delete ${project.name}?`} width="w-[520px] max-w-[calc(100vw-2rem)]" footer={<>
     <Button onClick={onClose} disabled={busy && submitted.current}>{submitted.current ? 'Done' : 'Cancel'}</Button>
     {!submitted.current && <Button kind="danger" onClick={() => void run(false)} disabled={!review || busy}>Delete permanently</Button>}
     {submitted.current && (!receipt || receipt.applied === null) && <Button onClick={() => void run(true)} disabled={busy}>Check outcome</Button>}
   </>}>
-    <div className="flex max-h-[60vh] flex-col gap-3 overflow-y-auto text-xs text-ctp-subtext1">
+    <div className={`flex max-h-[60vh] flex-col gap-3 overflow-y-auto ${textRole.caption}`}>
       <p>This permanently deletes the group project and its board. There is no undo.</p>
       <p>On {project.hostName ?? 'the computer that holds it'}.</p>
       {!impact && !error && <p role="status">Checking impact...</p>}
       {impact && <dl className="flex flex-col gap-2">
         {list('Members', impact.members)}{list('Exclusions', impact.exclusions)}{list('Canvases', impact.canvases)}{list('Owned Actions', impact.actions)}{list('Grants', impact.grants)}
-        <div><dt className="font-medium">Board</dt><dd>{impact.messages} messages in {impact.topics} topics</dd></div>{list('Other computers', impact.machines)}
+        <div><dt className={textRole.emphasis}>Board</dt><dd>{impact.messages} messages in {impact.topics} topics</dd></div>{list('Other computers', impact.machines)}
       </dl>}
       {impact?.incompleteWindows && <p>Some open canvases did not respond and may not be counted.</p>}
       {receipt && <div role="status">

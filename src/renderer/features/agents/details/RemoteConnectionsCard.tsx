@@ -1,4 +1,5 @@
 import { useRef, useState } from 'react';
+import { textRole } from '../../../components/typography';
 import type { Agent } from '../../../../shared/types';
 import type { RemoteAgentDetails } from '../../../../shared/remote-agent-details';
 import type { ControllerReadResult } from '../../../../shared/controller-chat';
@@ -23,7 +24,7 @@ export function ConnectionPageNav<Query extends object>({ page, selected, note, 
   const { query, previous } = selected;
   return <>
     <CardNote>{page.known} known {page.source === 'sources' ? 'retained source keys' : 'records'} in this inventory page{page.complete ? '' : ' · additional records may be unavailable'}. {note}</CardNote>
-    <div className="flex gap-3 pl-[33px] text-xs">
+    <div className={`flex gap-3 pl-[33px] ${textRole.compact}`}>
       <button type="button" onClick={onFirst}>First page</button>
       <button type="button" disabled={!previous.length} onClick={() => onNavigate({ query: previous[previous.length - 1], previous: previous.slice(0, -1) })}>Previous</button>
       <button type="button" disabled={!page.next} onClick={() => page.next && onNavigate({ query: { ...query, ...page.next }, previous: [...previous.slice(-31), query] })}>Next</button>
@@ -64,7 +65,7 @@ export function RemoteConnectionsCard({ agent, details, status, freshnessKey, di
   const overviewStatus = !address ? 'unavailable' : !connected ? 'offline' : status;
   const overviewMessage = overviewStatus === 'unavailable' ? 'This host does not share these details, or this agent is no longer available. The host may need an update.' : connectionPageMessage(overviewStatus);
   return <DetailsCard id="connections" title="Connections" summary={card?.summary || (query ? connectionPageMessage(result.status) : overviewMessage)} open={open} onToggle={onToggle}>
-    {eligible && details?.connectionPages === 1 && <div className="flex flex-wrap gap-3 pl-[33px] pr-3.5 pb-2 text-xs" aria-label="Connection inventories">
+    {eligible && details?.connectionPages === 1 && <div className={`flex flex-wrap gap-3 pl-[33px] pr-3.5 pb-2 ${textRole.compact}`} aria-label="Connection inventories">
       <button type="button" aria-pressed={!query} onClick={() => setNavigation(null)}>Overview</button>
       {sources.map((source) => <button type="button" key={source} aria-pressed={query?.source === source} onClick={() => select(source)}>{connectionSourceLabel[source]}</button>)}
     </div>}
@@ -73,9 +74,9 @@ export function RemoteConnectionsCard({ agent, details, status, freshnessKey, di
     {query && current && result.status === 'ok' && result.value.connectionPageEnvelope !== 1 && <CardNote>This host uses an older shared Details envelope; other card limits may omit source fields. Update the host for independent source pages.</CardNote>}
     {selected && query && current && page && <ConnectionPageNav page={page} selected={selected} note="Pages are separate host observations."
       onFirst={() => select(query.source)} onNavigate={(next) => setNavigation({ identity, ...next })} />}
-    {query && <button type="button" className="pl-[33px] text-xs" onClick={() => setRetry((n) => n + 1)}>Refresh connection page</button>}
+    {query && <button type="button" className={`pl-[33px] ${textRole.compact}`} onClick={() => setRetry((n) => n + 1)}>Refresh connection page</button>}
     {agent.kind === 'durable' && !dispatcher && satelliteId && agentId && remoteDetailsAddress(agent.projectId)?.satelliteId === satelliteId && <>
-      <button type="button" className="pl-[33px] text-xs" onClick={() => setManageOpen(value => !value)}>{manageOpen ? 'Close connection controls' : 'Manage host connections'}</button>
+      <button type="button" className={`pl-[33px] ${textRole.compact}`} onClick={() => setManageOpen(value => !value)}>{manageOpen ? 'Close connection controls' : 'Manage host connections'}</button>
       {manageOpen && <RemoteRelationshipControls host={satelliteId} hostName={satellite?.alias || 'selected computer'}
         selection={{ agentId, projectId: remoteDetailsAddress(agent.projectId)!.agentId }} connected={connected}
         generation={`${freshnessKey}:${transport.current.generation}`} onChanged={() => setRetry(value => value + 1)} />}

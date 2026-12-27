@@ -16,6 +16,7 @@ import { useToastStore } from '../../stores/toastStore';
 import { isDispatcherAgent, useLocalProject } from '../dispatcher/dispatcherStore';
 import { openDispatcherSettings } from '../dispatcher/dispatcherNav';
 import { isRemoteAgentId, parseNamespacedId } from '../../stores/remoteProjectStore';
+import { textRole } from '../../components/typography';
 import { PopupMenu, type MenuEntry } from '../../components/PopupMenu';
 import { Button } from '../../components/Button';
 import { Tooltip } from '../../components/Tooltip';
@@ -291,7 +292,7 @@ export function SleepingAgent({ agent, details = false }: {
   const headline = failed ? `${agent.name} couldn't start` : isDispatcher ? `${agent.name} is asleep` : isDurable ? greeting : 'Session ended';
   const subline = failed ? (
     <>
-      <span className="font-mono text-xs text-ctp-subtext1" data-testid="launch-error">
+      <span className={`font-mono ${textRole.caption}`} data-testid="launch-error">
         {agent.errorMessage || `${cliName(cli)} exited before it started.`}
       </span>{' '}
       Check that the CLI is installed and signed in, then retry.
@@ -369,10 +370,10 @@ export function SleepingAgent({ agent, details = false }: {
               <SleepingMascot orchestrator={cli} size={mascotSize} error={failed} />
             )}
 
-            <h1 className="mt-2.5 text-xl font-semibold text-ctp-text" data-testid="sleeping-greeting">{headline}</h1>
-            <p className="mt-1.5 max-w-[520px] text-[12.5px] leading-normal text-ctp-overlay1">{subline}</p>
+            <h1 className={`mt-2.5 ${textRole.pageTitle}`} data-testid="sleeping-greeting">{headline}</h1>
+            <p className={`mt-1.5 max-w-[520px] ${textRole.help} leading-normal`}>{subline}</p>
 
-            {isRemote && isDurable && <p className="mt-2 text-xs text-ctp-subtext0" role="status" data-testid="remote-wake-runtime">
+            {isRemote && isDurable && <p className={`mt-2 ${textRole.caption}`} role="status" data-testid="remote-wake-runtime">
               {remoteWakeView.key !== remoteWakeKey || remoteWakeView.loading ? 'Checking the host next wake view...'
                 : remoteWakeView.nextRuntime ? `Next wake on ${remoteComputer || 'the other computer'}: ${remoteWakeView.nextRuntime === 'chat' ? 'Chat' : 'CLI'}.`
                   : 'Next wake view is unknown. The host could not confirm its runtime setting.'}
@@ -396,7 +397,7 @@ export function SleepingAgent({ agent, details = false }: {
                   aria-label={`Task for ${agent.name}`}
                   placeholder={explicitFailure ? 'Your message stays here, unsent, until you send it from chat' : failed ? 'Retry with a task, or leave this empty to retry the last session' : isDispatcher ? `Ask ${agent.name} something` : `Describe a task for ${agent.name}`}
                   data-testid="wake-task-input"
-                  className="block w-full min-h-[58px] max-h-48 resize-none bg-transparent px-3.5 pt-3 text-[13px] leading-normal text-ctp-text placeholder:text-ctp-placeholder outline-none"
+                  className={`block w-full min-h-[58px] max-h-48 resize-none bg-transparent px-3.5 pt-3 ${textRole.label} leading-normal placeholder:text-ctp-placeholder outline-none`}
                 />
                 <div className="h-[42px] flex items-center gap-1.5 pl-3.5 pr-2">
                   <ModelLabel orchestrator={cli} model={agent.model} />
@@ -450,7 +451,7 @@ export function SleepingAgent({ agent, details = false }: {
             )}
 
             {wakeError && (
-              <p role="alert" className="w-full mt-2 text-left text-xs text-ctp-error" data-testid="wake-error">{wakeError}</p>
+              <p role="alert" className={`w-full mt-2 text-left ${textRole.error}`} data-testid="wake-error">{wakeError}</p>
             )}
 
             {/* An orchestrator's cards sit here while asleep (#2232), unless the details column shows them. */}
@@ -525,21 +526,21 @@ function LastSession({ info, branch, baseDir, onBrowse }: {
   return (
     <section className="w-full mt-[30px] text-left" aria-label="Last session" data-testid="last-session">
       <SectionHead title="Last session" right={meta || undefined} />
-      {info.summary && <Markdown text={info.summary} className="pt-0.5 pb-2.5 text-[13px] leading-[1.55] text-ctp-subtext1 break-words line-clamp-4" />}
+      {info.summary && <Markdown text={info.summary} className={`pt-0.5 pb-2.5 ${textRole.body} leading-[1.55] text-ctp-subtext1 break-words line-clamp-4`} />}
       {!info.summary && info.loading && info.sessionId && (
-        <p className="pt-0.5 pb-2.5 text-[13px] text-ctp-overlay1" aria-live="polite" data-testid="last-session-loading">Loading the last session…</p>
+        <p className={`pt-0.5 pb-2.5 ${textRole.help}`} aria-live="polite" data-testid="last-session-loading">Loading the last session…</p>
       )}
       {branch && (
         <div className="h-[30px] flex items-center gap-2 px-2 -mx-2 min-w-0" data-testid="last-session-branch">
           <span className="flex-shrink-0 text-ctp-overlay1 flex"><BranchIcon /></span>
-          <span className="font-mono text-xs text-ctp-text truncate">{branch}</span>
+          <span className={`font-mono ${textRole.control} truncate`}>{branch}</span>
           {info.hasGit && info.ahead > 0 && (
-            <span className="text-xs text-ctp-overlay1 whitespace-nowrap">
+            <span className={`${textRole.help} whitespace-nowrap`}>
               {plural(info.ahead, 'commit')} ahead{info.remote ? ` of ${info.remote}` : ''}
             </span>
           )}
           {info.hasGit && (
-            <span className="ml-auto text-xs text-ctp-overlay1 whitespace-nowrap">
+            <span className={`ml-auto ${textRole.help} whitespace-nowrap`}>
               {info.uncommitted > 0 ? `${plural(info.uncommitted, 'uncommitted file')}` : 'nothing uncommitted'}
             </span>
           )}
@@ -547,7 +548,7 @@ function LastSession({ info, branch, baseDir, onBrowse }: {
       )}
       {files.slice(0, FILES_SHOWN).map((f) => <FileRow key={f} path={f} height={30} />)}
       {(more > 0 || onBrowse) && (
-        <div className="h-7 flex items-center text-xs text-ctp-overlay1">
+        <div className={`h-7 flex items-center ${textRole.help}`}>
           {more > 0 && <span>{plural(more, 'more file')}</span>}
           {onBrowse && (
             <button type="button" onClick={onBrowse} className="ml-auto text-ctp-accent hover:underline cursor-pointer focus-ring rounded" data-testid="browse-sessions-link">

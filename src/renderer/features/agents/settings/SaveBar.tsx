@@ -1,3 +1,4 @@
+import { textRole } from '../../../components/typography';
 import { Button } from '../../../components/Button';
 import { joinNames } from '../../../../shared/join-names';
 import type { SaveBarState } from './useSaveBar';
@@ -11,7 +12,7 @@ export function SaveBar({ bar, isRunning }: {
   return (
     <div
       data-testid="agent-settings-save-bar"
-      className="h-12 flex-shrink-0 flex items-center gap-2 pl-10 pr-6 border-t border-surface-0 bg-ctp-mantle text-[13px]"
+      className={`h-12 flex-shrink-0 flex items-center gap-2 pl-10 pr-6 border-t border-surface-0 bg-ctp-mantle ${textRole.body}`}
     >
       <span className="w-2 h-2 rounded-full flex-shrink-0 bg-ctp-warning" aria-hidden="true" />
       <span className="text-ctp-text truncate">Unsaved changes to {joinNames(bar.names)}</span>

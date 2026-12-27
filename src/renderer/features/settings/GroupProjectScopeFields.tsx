@@ -5,6 +5,7 @@ import type { GroupProject, GroupProjectMemberView, GroupProjectScope, GroupProj
 import type { Project } from '../../../shared/types';
 import { groupProjectLabel } from '../../../shared/group-project-labels';
 import { sameGroupProjectScope } from '../../../shared/group-project-scope';
+import { textRole } from '../../components/typography';
 import { Button } from '../../components/Button';
 import { isCompleteGroupProject, useGroupProjectStore } from '../../stores/groupProjectStore';
 import { useProjectStore } from '../../stores/projectStore';
@@ -93,11 +94,11 @@ export function GroupProjectScopeFields({ idPrefix, value, onChange, options, di
       </select>
       <fieldset className="flex flex-col gap-1" disabled={disabled}>
         <legend className={settingsLabel}>Reach</legend>
-        <label className="flex items-center gap-2 text-xs text-ctp-text">
+        <label className={`flex items-center gap-2 ${textRole.control}`}>
           <input type="radio" name={`${idPrefix}-reach`} checked={value.reach === 'local'} onChange={() => setReach('local')} />
           This computer
         </label>
-        <label className="flex items-center gap-2 text-xs text-ctp-text">
+        <label className={`flex items-center gap-2 ${textRole.control}`}>
           <input
             type="radio"
             name={`${idPrefix}-reach`}
@@ -142,7 +143,7 @@ function MovedMembers({ says, label, members, nameOf }: { says: string; label: s
   return (
     <>
       <p className={settingsHelp}>{says}</p>
-      <ul aria-label={label} className="list-disc pl-5 text-xs text-ctp-text">
+      <ul aria-label={label} className={`list-disc pl-5 ${textRole.control}`}>
         {members.map((member) => <li key={member.address}>{nameOf(member)}</li>)}
       </ul>
     </>
@@ -311,7 +312,7 @@ export function GroupProjectRefusals({ project }: { project: GroupProject }) {
     <SettingsSection title="Refused changes">
       <SettingsBlock>
         <div className="flex flex-col items-start gap-2">
-          <ul aria-label="Refused changes" className="list-disc pl-5 text-xs text-ctp-text">
+          <ul aria-label="Refused changes" className={`list-disc pl-5 ${textRole.control}`}>
             {refusals.map((r) => (
               <li key={r.id}>
                 {r.op === 'post' ? 'A post' : 'A change'} by {r.author.label}: {r.reason}

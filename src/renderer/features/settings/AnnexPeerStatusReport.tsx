@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { textRole } from '../../components/typography';
 import { Button } from '../../components/Button';
 import { AnnexPeerStatusSummary, StatusObservationText, StatusVersionText } from './AnnexStatusSection';
 import { statusName } from './annexStatusPresentation';
@@ -20,7 +21,7 @@ function PeerReport({ peerId, name, debug, generation }: {
 }) {
   const read = useAnnexStatusRead(debug, generation, peerId);
   const snapshot = read.observation?.snapshot;
-  return <div className="text-xs text-ctp-subtext0 space-y-1" data-testid="annex-peer-report">
+  return <div className={`${textRole.caption} space-y-1`} data-testid="annex-peer-report">
     <p>Reported by {statusName(name)}. This is that computer&apos;s observation, separate from this computer&apos;s device status.</p>
     <Button kind="quiet" disabled={read.pending} onClick={read.refresh}>Refresh peer report</Button>
     <StatusObservationText {...read} remote />

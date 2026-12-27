@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { textRole } from '../../components/typography';
 import { readThen } from '../../hooks/useRead';
 import type { HtmlPreviewPermission } from '../../../shared/html-preview';
 import { SettingsSection } from './SettingsLayout';
@@ -26,18 +27,18 @@ export function HtmlPreviewPermissions() {
   };
   return (
     <SettingsSection title="HTML previews">
-      <p className="text-xs text-ctp-subtext0">
+      <p className={textRole.caption}>
         Remote content is blocked by default. Only choices you remember for a file or project appear here. Revoking also
         blocks affected open previews.
       </p>
       {failure ? (
         <p role="status">Saved HTML preview choices are unavailable.</p>
       ) : choices.length === 0 ? (
-        <p className="text-xs">No remembered choices.</p>
+        <p className={textRole.compact}>No remembered choices.</p>
       ) : (
         <ul>
           {choices.map((choice) => (
-            <li key={choice.id} className="flex gap-2 text-xs py-2">
+            <li key={choice.id} className={`flex gap-2 ${textRole.compact} py-2`}>
               <span>
                 {choice.scope === 'file' ? 'File' : 'Project'}: {choice.label}
               </span>

@@ -1,3 +1,4 @@
+import { textRole } from '../../../components/typography';
 import { isRemoteOutgoingWires, type RemoteOutgoingWires } from '../../../../shared/remote-agent-details';
 import { CardNote } from './DetailsCard';
 
@@ -17,7 +18,7 @@ export function RemoteOutgoingWiresEvidence({ wires }: { wires?: RemoteOutgoingW
     <CardNote>Host-memory outgoing connection records for this selected agent at the Details read. These records do not establish health, reachability, authorization or a live connection.</CardNote>
     {wires.total === 0 ? <CardNote>The host recorded no outgoing connections for this selected agent.</CardNote> : <>
       <CardNote>{wires.rows.length} of {wires.total} recorded outgoing connections shown.</CardNote>
-      <ul className="pr-3.5 pl-[33px] py-1 text-xs break-words" aria-label="Recorded outgoing connections">
+      <ul className={`pr-3.5 pl-[33px] py-1 ${textRole.compact} break-words`} aria-label="Recorded outgoing connections">
         {wires.rows.map((wire, index) => <li key={index} className="flex items-baseline gap-2 py-0.5">
           <span className="min-w-0">Recorded connection to {wire.name ?? 'Name unavailable from host'}</span>
           <span className="ml-auto text-ctp-overlay1 whitespace-nowrap">{kindLabel[wire.kind]}</span>

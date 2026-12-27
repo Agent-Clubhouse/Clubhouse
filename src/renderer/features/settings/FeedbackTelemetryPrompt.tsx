@@ -1,3 +1,4 @@
+import { textRole } from '../../components/typography';
 import { Modal } from '../../components/Modal';
 import { settingsHelp } from './SettingsLayout';
 import { Button } from '../../components/Button';
@@ -27,20 +28,20 @@ export function FeedbackTelemetryPrompt({ ask, onShare, onDecline }: { ask: Tele
       </>
     }>
       <div className="space-y-3" data-testid="feedback-telemetry-prompt">
-        <p className="text-[13px] text-ctp-subtext1">
+        <p className={`${textRole.body} text-ctp-subtext1`}>
           Clubhouse can send its user activity and errors to the developer, so feedback comes with context. Only &quot;User activity and errors&quot; is sent, with the same redaction as any telemetry.
         </p>
         {ask.needsConsent && (
-          <div className="text-[13px] text-ctp-text" data-testid="feedback-telemetry-never-sent">
+          <div className={textRole.label} data-testid="feedback-telemetry-never-sent">
             Clubhouse never sends these.
-            <ul className="mt-1 list-disc pl-5 text-xs text-ctp-subtext1">
+            <ul className={`mt-1 list-disc pl-5 ${textRole.caption}`}>
               {NEVER_SENT.map((item) => <li key={item}>{item}</li>)}
             </ul>
           </div>
         )}
-        <div className="text-[13px] text-ctp-text">
+        <div className={textRole.label}>
           Telemetry will go to these hosts.
-          <ul className="mt-1 font-mono text-xs text-ctp-subtext1" data-testid="feedback-telemetry-hosts">
+          <ul className={`mt-1 font-mono ${textRole.caption}`} data-testid="feedback-telemetry-hosts">
             {ask.hosts.map((h) => <li key={h}>{h}</li>)}
           </ul>
         </div>

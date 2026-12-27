@@ -1,4 +1,5 @@
 import type { ReactNode } from 'react';
+import { textRole } from '../../../components/typography';
 import { accessLabel, type AccessLevel } from '../../../../shared/agent-access';
 import { hasExecutionPolicy } from '../../../../shared/execution-policy';
 import { providerDescriptor } from '../../../../shared/providers/descriptors';
@@ -53,7 +54,7 @@ export function RuntimeFields({ runtime, cli, isRunning, managed, session, effor
         </Field>
       ) : onlyCli ? (
         <Field label="Runs on">
-          <span className="text-xs text-ctp-subtext1">{onlyCli.displayName}</span>
+          <span className={textRole.caption}>{onlyCli.displayName}</span>
         </Field>
       ) : null}
       <Field label="Model" htmlFor="agent-settings-model">

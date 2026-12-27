@@ -5,6 +5,8 @@ import {
 } from '../../../../shared/agent-auto-routing';
 import { providerDescriptor } from '../../../../shared/providers/descriptors';
 import type { DurableAgentConfig, DurableConfigUpdates } from '../../../../shared/types';
+import { textRole } from '../../../components/typography';
+import { Toggle } from '../../../components/Toggle';
 import { Button } from '../../../components/Button';
 import { CardRow } from './DetailsCard';
 
@@ -14,7 +16,7 @@ function providerLabel(id: string): string {
 
 /**
  * Plain Agent Details row showing Auto routing status, last switch reason,
- * and live Pause/Resume + Pin controls (#4766 PR 2).
+ * and the same Pause switching option as Agent Settings and a Pin action (#4766 PR 2).
  */
 export function AutoRoutingDetailsRow({
   config,
@@ -46,22 +48,24 @@ export function AutoRoutingDetailsRow({
     <CardRow label="Auto routing" labelWidth="wide" testId="details-auto-routing">
       <span className="flex flex-col gap-1">
         <span>{statusLine}</span>
-        {error && <span className="text-xs text-ctp-error" role="alert">{error}</span>}
+        {error && <span className={textRole.error} role="alert">{error}</span>}
         {lastSwitch && (
-          <span className="text-xs text-ctp-subtext0" data-testid="details-auto-routing-reason">
+          <span className={textRole.caption} data-testid="details-auto-routing-reason">
             {formatAutoSwitchSummary(lastSwitch)}
           </span>
         )}
         {auto?.enabled && onUpdate && (
-          <span className="flex items-center gap-1.5 pt-0.5">
-            <Button
-              kind="ghost"
-              disabled={busy}
-              onClick={() => void apply({ autoRouting: { ...auto, paused: !paused } })}
-              data-testid="details-auto-routing-pause"
-            >
-              {paused ? 'Resume' : 'Pause'}
-            </Button>
+          <span className="flex flex-wrap items-center gap-1.5 pt-0.5">
+            <label className="flex items-center gap-1.5">
+              <Toggle
+                aria-label="Pause switching"
+                checked={paused}
+                disabled={busy}
+                onChange={(next) => void apply({ autoRouting: { ...auto, paused: next } })}
+                data-testid="details-auto-routing-pause"
+              />
+              Pause switching
+            </label>
             <Button
               kind="ghost"
               disabled={busy}

@@ -3,6 +3,7 @@ import {
   DEFAULT_HELPER_AUTO_RULE_PRIORITY, HELPER_AUTO_RULE_PRIORITY_MAX, HELPER_AUTO_RULE_PRIORITY_MIN, HELPER_AUTO_RULE_PROVIDERS, activeHelperAutoRules, helperAutoRulePriority,
   helperAutoRuleStatus, isHelperAutoRuleChange, type HelperAutoRule, type HelperAutoRuleChange,
 } from '../../../shared/helper-auto-rules';
+import { textRole } from '../../components/typography';
 import { Button } from '../../components/Button';
 import { settingsHelp, settingsInput } from './SettingsLayout';
 import { providerName } from './helper-auto-pick';
@@ -30,12 +31,12 @@ function TimeWindowRuleRow({ rule, now, fallback, editable, busy, onEdit, onDele
   const status = helperAutoRuleStatus(rule, now);
   const priority = helperAutoRulePriority(rule);
   return (
-    <li className="mt-2 text-[13px] text-ctp-text" data-testid={`helper-auto-rule-${rule.id}`}>
+    <li className={`mt-2 ${textRole.label}`} data-testid={`helper-auto-rule-${rule.id}`}>
       <div className="flex items-center gap-2">
         <span>{providerName(rule.provider)}</span>
-        <span className="text-xs text-ctp-overlay1" data-testid={`helper-auto-rule-${rule.id}-kind`}>{RULE_KIND}</span>
+        <span className={textRole.help} data-testid={`helper-auto-rule-${rule.id}-kind`}>{RULE_KIND}</span>
         <span>{status}</span>
-        {priority !== DEFAULT_HELPER_AUTO_RULE_PRIORITY && <span className="text-xs text-ctp-overlay1" data-testid={`helper-auto-rule-${rule.id}-priority`}>Priority {priority}</span>}
+        {priority !== DEFAULT_HELPER_AUTO_RULE_PRIORITY && <span className={textRole.help} data-testid={`helper-auto-rule-${rule.id}-priority`}>Priority {priority}</span>}
         <Button kind="quiet" disabled={busy || !editable} onClick={() => onEdit(rule)} aria-label={`Edit rule ${rule.id}`}>Edit</Button>
         <Button kind="quiet" disabled={busy || !editable} onClick={() => onDelete(rule.id)} aria-label={`Delete rule ${rule.id}`}>Delete</Button>
       </div>
@@ -95,7 +96,7 @@ function TimeWindowRuleForm({ editing, now, editable, busy, onSave, onCancel }: 
       <p className={settingsHelp}>Display zone changes formatting only and keeps the saved UTC instants and creation order.</p>
       <label className={settingsHelp}>Priority<input className={settingsInput} aria-label="Rule priority" type="number" min={HELPER_AUTO_RULE_PRIORITY_MIN} max={HELPER_AUTO_RULE_PRIORITY_MAX} step={1} required disabled={busy} value={priority} onChange={(e) => setPriority(e.target.value)} /></label>
       <p className={settingsHelp}>When active rules overlap, the higher priority is tried first. At the same priority the shorter window comes first, then the newest rule. If a rule&apos;s provider is not eligible, the next active rule is tried.</p>
-      {error && <p className="text-xs text-ctp-error" role="alert">{error}</p>}
+      {error && <p className={textRole.error} role="alert">{error}</p>}
       <div className="flex gap-2">
         <Button type="submit" disabled={busy || !editable}>Save rule</Button>
         <Button kind="quiet" disabled={busy} onClick={onCancel}>Cancel</Button>
@@ -126,7 +127,7 @@ export function HelperAutoRules({ rules, editable, busy, serverTime, onSave }: {
 
   return (
     <div className="mt-3" data-testid="helper-auto-rules">
-      <div className="flex items-center gap-2 text-[13px] text-ctp-text">
+      <div className={`flex items-center gap-2 ${textRole.label}`}>
         <span>Routing rules</span>
         <Button kind="quiet" disabled={busy || !editable} onClick={() => setEditing('new')}>Add rule</Button>
       </div>

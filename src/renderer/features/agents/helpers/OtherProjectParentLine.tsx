@@ -1,3 +1,4 @@
+import { textRole } from '../../../components/typography';
 import type { Agent } from '../../../../shared/types';
 import { useOtherProjectParentText } from './cross-project';
 
@@ -14,7 +15,7 @@ export function OtherProjectParentLine({ agent, paddingLeft, className = '' }: {
   const text = useOtherProjectParentText(agent);
   if (!text) return null;
   return (
-    <div data-testid={`other-project-parent-${agent.id}`} className={`pr-2 truncate text-xs text-ctp-overlay1 ${className}`} style={{ paddingLeft }} title={text}>
+    <div data-testid={`other-project-parent-${agent.id}`} className={`pr-2 truncate ${textRole.help} ${className}`} style={{ paddingLeft }} title={text}>
       {text}
     </div>
   );

@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react';
 import { CompletedQuickAgent } from '../../../shared/types';
 import { useOrchestratorStore } from '../../stores/orchestratorStore';
+import { textRole } from '../../components/typography';
 import { ConfirmDestructiveAction } from '../../components/ConfirmDestructiveAction';
 import { getOrchestratorLabel } from './orchestrator-colors';
 import { HeadlessRunFinished, completedFailed } from './states/HeadlessRunFinished';
@@ -85,19 +86,19 @@ function QuickAgentFinished({ completed, onDismiss, onDelete }: Props) {
       />
       <div className="flex-1 min-h-0 overflow-y-auto">
         <div className="max-w-[760px] mx-auto px-7 pt-[30px] pb-8 flex flex-col gap-1.5">
-          <h1 className="text-[15px] leading-normal font-normal text-ctp-text break-words" data-testid="quick-mission">{completed.mission || completed.name}</h1>
-          <div className="text-xs text-ctp-overlay1">{meta}</div>
+          <h1 className={`${textRole.headline} leading-normal break-words`} data-testid="quick-mission">{completed.mission || completed.name}</h1>
+          <div className={textRole.help}>{meta}</div>
           {completed.summary ? (
             <div className="mt-2.5" data-testid="quick-summary">
-              <Markdown text={completed.summary} className="text-[13px] leading-[1.55] text-ctp-subtext1 break-words" />
+              <Markdown text={completed.summary} className={`${textRole.body} leading-[1.55] text-ctp-subtext1 break-words`} />
             </div>
           ) : (
-            <p className="mt-2.5 text-[13px] leading-[1.55] text-ctp-overlay1" data-testid="quick-summary">
+            <p className={`mt-2.5 ${textRole.help} leading-[1.55]`} data-testid="quick-summary">
               {completed.cancelled ? 'Stopped before it wrote a summary.' : 'It ended without writing a summary.'}
             </p>
           )}
           {completed.stderrTail && failed && (
-            <pre className="mt-1 px-2.5 py-2 rounded-md bg-ctp-crust font-mono text-xs leading-normal text-ctp-subtext1 whitespace-pre-wrap break-words max-h-32 overflow-y-auto">
+            <pre className={`mt-1 px-2.5 py-2 rounded-md bg-ctp-crust font-mono ${textRole.caption} leading-normal whitespace-pre-wrap break-words max-h-32 overflow-y-auto`}>
               {completed.stderrTail}
             </pre>
           )}
@@ -132,7 +133,7 @@ function QuickAgentFinished({ completed, onDismiss, onDelete }: Props) {
           )}
 
           {(completed.toolsUsed?.length || completed.durationMs !== undefined) && (
-            <p className="mt-3 text-xs text-ctp-overlay1" data-testid="quick-tools">
+            <p className={`mt-3 ${textRole.help}`} data-testid="quick-tools">
               {[
                 completed.toolsUsed?.length ? `Used ${joinNames(completed.toolsUsed)}` : null,
                 completed.durationMs !== undefined ? `ran for ${formatDuration(completed.durationMs)}` : null,

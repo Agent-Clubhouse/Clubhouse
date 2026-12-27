@@ -14,6 +14,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { ChangedFile } from '../../../../shared/chat-checkpoints';
 import type { BranchChanges, PullRequestInfo } from '../../../../shared/git-branch';
 import type { GitInfo, GitLogEntry, GitOpResult, GitStatusFile } from '../../../../shared/types';
+import { textRole } from '../../../components/typography';
 import { Button } from '../../../components/Button';
 import { DiffCard } from '../chat/ToolBlocks';
 import { PlusMinus } from '../details/DetailsCard';
@@ -54,10 +55,10 @@ const STATUS_TONE: Record<ChangedFile['status'], string> = {
 function Section({ title, count, right, children }: { title: string; count?: number; right?: React.ReactNode; children: React.ReactNode }) {
   return (
     <section className="flex flex-col">
-      <div className="h-[30px] flex-shrink-0 flex items-center gap-1.5 pl-3.5 pr-3 text-xs font-semibold text-ctp-overlay1">
-        {title}
-        {count !== undefined && <span className="font-normal text-ctp-overlay0">{count}</span>}
-        {right && <span className="ml-auto font-normal flex items-center gap-2">{right}</span>}
+      <div className={`h-[30px] flex-shrink-0 flex items-center gap-1.5 pl-3.5 pr-3 ${textRole.help}`}>
+        <span className={textRole.subheading}>{title}</span>
+        {count !== undefined && <span className="text-ctp-overlay0">{count}</span>}
+        {right && <span className="ml-auto flex items-center gap-2">{right}</span>}
       </div>
       {children}
     </section>
@@ -66,7 +67,7 @@ function Section({ title, count, right, children }: { title: string; count?: num
 
 function Result({ result }: { result: GitOpResult | null }) {
   if (!result || result.ok) return null;
-  return <p className="text-xs text-ctp-error break-words" role="alert" data-testid="review-error">{result.message || 'That didn’t work.'}</p>;
+  return <p className={`${textRole.error} break-words`} role="alert" data-testid="review-error">{result.message || 'That didn’t work.'}</p>;
 }
 
 /** One file in the scroll: a header that collapses it, and its diff loaded on first open. */
@@ -94,7 +95,7 @@ function FileBlock({ file, loadDiff, staged, onDiscard, version }: {
 
   return (
     <div className="flex-shrink-0 rounded-lg border border-surface-0 overflow-hidden" data-testid="review-file" data-path={file.path} data-open={open || undefined}>
-      <div className={`h-8 flex items-center gap-2 px-2.5 bg-ctp-mantle text-xs text-ctp-overlay1 ${open ? 'border-b border-surface-0' : ''}`}>
+      <div className={`h-8 flex items-center gap-2 px-2.5 bg-ctp-mantle ${textRole.help} ${open ? 'border-b border-surface-0' : ''}`}>
         <button
           type="button"
           onClick={() => setOpen((o) => !o)}
@@ -105,8 +106,8 @@ function FileBlock({ file, loadDiff, staged, onDiscard, version }: {
           <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.8} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className="flex-shrink-0 text-ctp-overlay0">
             <path d={open ? 'M6 9l6 6 6-6' : 'M9 6l6 6-6 6'} />
           </svg>
-          <span className={`flex-shrink-0 w-2.5 font-mono text-[11px] font-semibold ${STATUS_TONE[file.status]}`}>{STATUS_LETTER[file.status]}</span>
-          <span className="font-mono text-[11.5px] text-ctp-text truncate" title={file.oldPath ? `${file.oldPath} → ${file.path}` : file.path}>{file.path}</span>
+          <span className={`flex-shrink-0 w-2.5 font-mono ${textRole.meta} ${textRole.emphasis} ${STATUS_TONE[file.status]}`}>{STATUS_LETTER[file.status]}</span>
+          <span className={`font-mono ${textRole.meta} text-ctp-text truncate`} title={file.oldPath ? `${file.oldPath} → ${file.path}` : file.path}>{file.path}</span>
           {(file.additions > 0 || file.deletions > 0) && <PlusMinus added={file.additions} removed={file.deletions} />}
           {!open && startsCollapsed(file) && <span className="text-ctp-overlay0">{file.binary ? 'binary' : 'long or generated, collapsed'}</span>}
         </button>
@@ -116,7 +117,7 @@ function FileBlock({ file, loadDiff, staged, onDiscard, version }: {
         )}
       </div>
       {confirm && (
-        <div className="flex items-center gap-2 flex-wrap px-2.5 py-2 bg-ctp-mantle border-b border-surface-0 text-xs text-ctp-subtext0" data-testid="review-discard-confirm">
+        <div className={`flex items-center gap-2 flex-wrap px-2.5 py-2 bg-ctp-mantle border-b border-surface-0 ${textRole.caption}`} data-testid="review-discard-confirm">
           <span>Discard your changes to {file.path.split('/').pop()}? This can&apos;t be undone.</span>
           <Button kind="danger-solid" onClick={() => { void onDiscard?.().then((r) => { setResult(r); setConfirm(false); }); }}>Discard</Button>
           <Button kind="ghost" onClick={() => setConfirm(false)}>Cancel</Button>
@@ -125,8 +126,8 @@ function FileBlock({ file, loadDiff, staged, onDiscard, version }: {
       {result && !result.ok && <div className="px-2.5 py-1.5"><Result result={result} /></div>}
       {open && (
         <div>
-          {diff === 'loading' && <p className="px-3 py-2 text-xs text-ctp-overlay1">Loading…</p>}
-          {diff === 'failed' && <p className="px-3 py-2 text-xs text-ctp-overlay1">No diff to show for this file.</p>}
+          {diff === 'loading' && <p className={`px-3 py-2 ${textRole.help}`}>Loading…</p>}
+          {diff === 'failed' && <p className={`px-3 py-2 ${textRole.help}`}>No diff to show for this file.</p>}
           {diff && typeof diff === 'object' && <DiffCard diff={diff} />}
         </div>
       )}
@@ -306,20 +307,20 @@ function ScopedChangesReview({ agentName, cwd, branch, onChanged, onAskAgent, re
 
   return (
     <div className="flex-1 min-h-0 flex bg-ctp-base" data-testid="changes-review">
-      {receipt.message && <div role="status" data-testid="review-operation-outcome" className="px-3 py-2 text-xs text-ctp-warning">
+      {receipt.message && <div role="status" data-testid="review-operation-outcome" className={`px-3 py-2 ${textRole.compact} text-ctp-warning`}>
         {receipt.message}
         {receipt.pending && <button type="button" className="ml-2 underline" disabled={receipt.busy} onClick={() => { void receipt.check(); }}>Check outcome</button>}
       </div>}
       <fieldset disabled={receipt.blocked} className="contents border-0 p-0 m-0 min-w-0">
       <div className="w-[300px] flex-shrink-0 border-r border-surface-0 flex flex-col min-h-0">
         <div className="flex-shrink-0 px-3.5 pt-3 pb-2.5 flex flex-col gap-1.5 border-b border-surface-0">
-          <div className="flex items-center gap-[7px] text-[13px] font-semibold text-ctp-text min-w-0">
+          <div className={`flex items-center gap-[7px] ${textRole.sectionTitle} min-w-0`}>
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.8} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className="flex-shrink-0 text-ctp-overlay1">
               <circle cx="6" cy="5" r="2" /><circle cx="6" cy="19" r="2" /><circle cx="18" cy="7" r="2" /><path d="M6 7v10M18 9c0 5-6 4-12 8" />
             </svg>
-            <span className="truncate font-mono text-xs" data-testid="review-branch">{branch?.branch ?? info?.branch ?? '…'}</span>
+            <span className={`truncate font-mono ${textRole.compact}`} data-testid="review-branch">{branch?.branch ?? info?.branch ?? '…'}</span>
           </div>
-          <div className="text-xs text-ctp-overlay1" data-testid="review-ahead">
+          <div className={textRole.help} data-testid="review-ahead">
             {root ? 'Project root' : branch?.noBase ? 'No main or master branch to compare with' : `${ahead} ${ahead === 1 ? 'commit' : 'commits'} ahead of ${base}`}
           </div>
         </div>
@@ -333,7 +334,7 @@ function ScopedChangesReview({ agentName, cwd, branch, onChanged, onAskAgent, re
             ) : undefined}
           >
             {info?.statusError ? <GitStatusReadError reason={info.statusError} onRetry={reloadInfo} /> : uncommitted.length === 0 ? (
-              <p className="px-3.5 pb-1.5 text-xs text-ctp-overlay1">Nothing uncommitted.</p>
+              <p className={`px-3.5 pb-1.5 ${textRole.help}`}>Nothing uncommitted.</p>
             ) : (
               <ul className="flex flex-col">
                 {uncommitted.map((f) => (
@@ -346,9 +347,9 @@ function ScopedChangesReview({ agentName, cwd, branch, onChanged, onAskAgent, re
                       className="accent-ctp-accent"
                       data-testid="review-stage"
                     />
-                    <span className={`flex-shrink-0 w-2.5 font-mono text-[11px] font-semibold ${STATUS_TONE[f.status]}`}>{f.untracked ? 'U' : STATUS_LETTER[f.status]}</span>
-                    <span className="text-[12.5px] text-ctp-text whitespace-nowrap">{f.path.split('/').pop()}</span>
-                    <span className="min-w-0 truncate text-xs text-ctp-overlay1">{f.path.includes('/') ? f.path.slice(0, f.path.lastIndexOf('/')) : ''}</span>
+                    <span className={`flex-shrink-0 w-2.5 font-mono ${textRole.meta} ${textRole.emphasis} ${STATUS_TONE[f.status]}`}>{f.untracked ? 'U' : STATUS_LETTER[f.status]}</span>
+                    <span className={`${textRole.label} whitespace-nowrap`}>{f.path.split('/').pop()}</span>
+                    <span className={`min-w-0 truncate ${textRole.help}`}>{f.path.includes('/') ? f.path.slice(0, f.path.lastIndexOf('/')) : ''}</span>
                   </li>
                 ))}
               </ul>
@@ -362,7 +363,7 @@ function ScopedChangesReview({ agentName, cwd, branch, onChanged, onAskAgent, re
                   placeholder="Commit message"
                   aria-label="Commit message"
                   rows={2}
-                  className="resize-none rounded-md border border-surface-1 bg-ctp-crust px-2.5 py-1.5 text-xs text-ctp-text placeholder:text-ctp-placeholder focus-ring-dim"
+                  className={`resize-none rounded-md border border-surface-1 bg-ctp-crust px-2.5 py-1.5 ${textRole.control} placeholder:text-ctp-placeholder focus-ring-dim`}
                   data-testid="review-commit-message"
                 />
                 <div className="flex gap-1.5">
@@ -396,7 +397,7 @@ function ScopedChangesReview({ agentName, cwd, branch, onChanged, onAskAgent, re
 
           {!root && <Section title="Commits on this branch" count={log?.length ?? 0}>
             {(log ?? []).length === 0 ? (
-              <p className="px-3.5 pb-1.5 text-xs text-ctp-overlay1">No commits since it left {base}.</p>
+              <p className={`px-3.5 pb-1.5 ${textRole.help}`}>No commits since it left {base}.</p>
             ) : (
               <ul className="flex flex-col">
                 {(log ?? []).map((c) => {
@@ -410,8 +411,8 @@ function ScopedChangesReview({ agentName, cwd, branch, onChanged, onAskAgent, re
                         className={`w-[calc(100%-12px)] mx-1.5 flex flex-col items-start py-[5px] pl-3.5 pr-2.5 rounded-md text-left ${sel ? 'bg-surface-0' : 'hover:bg-surface-0'}`}
                         data-testid="review-commit-row"
                       >
-                        <span className="text-[12.5px] text-ctp-text truncate w-full">{c.subject}</span>
-                        <span className="text-xs text-ctp-overlay1"><span className="font-mono text-[11.5px]">{c.shortHash}</span> · {c.date}</span>
+                        <span className={`${textRole.label} truncate w-full`}>{c.subject}</span>
+                        <span className={textRole.help}><span className={`font-mono ${textRole.meta}`}>{c.shortHash}</span> · {c.date}</span>
                       </button>
                     </li>
                   );
@@ -422,10 +423,10 @@ function ScopedChangesReview({ agentName, cwd, branch, onChanged, onAskAgent, re
         </div>
 
         {!root && <div className="flex-shrink-0 border-t border-surface-0 px-3.5 py-2.5 flex flex-col gap-2">
-          <div className="flex items-center gap-2 text-xs text-ctp-overlay1" data-testid="review-pr-status">{prLine}</div>
-          {blocker && <p className="text-xs text-ctp-overlay1" data-testid="review-pr-blocker">{blocker}</p>}
+          <div className={`flex items-center gap-2 ${textRole.help}`} data-testid="review-pr-status">{prLine}</div>
+          {blocker && <p className={textRole.help} data-testid="review-pr-blocker">{blocker}</p>}
           {!blocker && pr && !pr.github && (
-            <p className="text-xs text-ctp-overlay1" data-testid="review-pr-not-github">
+            <p className={textRole.help} data-testid="review-pr-not-github">
               {pr.remote ?? 'This remote'} isn&apos;t on GitHub. Push here, then open the pull request on your git host.
             </p>
           )}
@@ -450,11 +451,11 @@ function ScopedChangesReview({ agentName, cwd, branch, onChanged, onAskAgent, re
       </div>
 
       <div className="flex-1 min-w-0 flex flex-col min-h-0">
-        <div className="h-8 flex-shrink-0 flex items-center gap-2.5 pl-4 pr-3 border-b border-surface-0 text-xs text-ctp-overlay1 whitespace-nowrap">
+        <div className={`h-8 flex-shrink-0 flex items-center gap-2.5 pl-4 pr-3 border-b border-surface-0 ${textRole.help} whitespace-nowrap`}>
           {focus.kind === 'commit' ? (
             <>
-              <span className="font-medium text-ctp-text truncate">{focus.subject}</span>
-              <span className="font-mono text-[11.5px]">{focus.shortHash}</span>
+              <span className={`${textRole.emphasis} text-ctp-text truncate`}>{focus.subject}</span>
+              <span className={`font-mono ${textRole.meta}`}>{focus.shortHash}</span>
               <button type="button" className="ml-auto text-ctp-accent hover:underline" onClick={() => setFocus({ kind: 'branch' })}>Everything on this branch</button>
             </>
           ) : (
@@ -467,7 +468,7 @@ function ScopedChangesReview({ agentName, cwd, branch, onChanged, onAskAgent, re
                     aria-pressed={focus.kind === k}
                     onClick={() => setFocus({ kind: k })}
                     disabled={k === 'uncommitted' && uncommitted.length === 0}
-                    className={`h-5 px-[9px] rounded-[5px] text-xs disabled:opacity-40 ${focus.kind === k ? 'bg-surface-0 text-ctp-text' : 'text-ctp-subtext0 hover:text-ctp-text'}`}
+                    className={`h-5 px-[9px] rounded-[5px] ${textRole.compact} disabled:opacity-40 ${focus.kind === k ? 'bg-surface-0 text-ctp-text' : 'text-ctp-subtext0 hover:text-ctp-text'}`}
                   >
                     {k === 'branch' ? (root ? 'Agent branches' : `Everything vs ${base}`) : 'Uncommitted'}
                   </button>
@@ -480,11 +481,11 @@ function ScopedChangesReview({ agentName, cwd, branch, onChanged, onAskAgent, re
         </div>
         {showAside ? <div className="flex-1 min-h-0 overflow-y-auto">{root?.aside}</div> : <div className="flex-1 min-h-0 overflow-y-auto px-4 py-3 flex flex-col gap-2.5" data-testid="review-files">
           {commitUnreadable && (
-            <p className="text-xs text-ctp-error" role="alert">Couldn’t read this commit’s files.</p>
+            <p className={textRole.error} role="alert">Couldn’t read this commit’s files.</p>
           )}
-          {commitReading && <p className="text-xs text-ctp-overlay1">Reading this commit…</p>}
+          {commitReading && <p className={textRole.help}>Reading this commit…</p>}
           {shown.length === 0 && !commitUnreadable && !commitReading && (
-            <p className="text-xs text-ctp-overlay1">
+            <p className={textRole.help}>
               {focus.kind === 'uncommitted' ? 'Nothing uncommitted.' : branch && !branch.available ? 'Changes need the agent to work in a git repository.' : `Nothing changed on this branch since it left ${base}.`}
             </p>
           )}

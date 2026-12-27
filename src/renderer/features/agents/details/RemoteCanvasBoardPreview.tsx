@@ -1,5 +1,6 @@
 /** Read-only preview of one omitted saved board. Never navigation, hydration, a store write or a canvas mutation. */
 import { useEffect, useLayoutEffect, useReducer, useRef, useState } from 'react';
+import { textRole } from '../../../components/typography';
 import type { Agent } from '../../../../shared/types';
 import type { ControllerReadResult } from '../../../../shared/controller-chat';
 import { REMOTE_CANVAS_BOARD_SOURCE, type RemoteCanvasBoardContext, type RemoteCanvasBoardPage, type RemoteCanvasBoardQuery, type RemoteCanvasBoardView } from '../../../../shared/remote-canvas-board-page';
@@ -54,9 +55,9 @@ export function RemoteCanvasBoardPreview({ agent, satelliteId, hostAgentId, cont
     }
   };
   if (!previewable()) return null;
-  if (!current) return <button type="button" className="pl-[33px] text-xs underline" onClick={() => void read()}>Preview board (read-only)</button>;
+  if (!current) return <button type="button" className={`pl-[33px] ${textRole.compact} underline`} onClick={() => void read()}>Preview board (read-only)</button>;
   if (current.status === 'loading') return <CardNote>Reading this saved board from the host…</CardNote>;
-  const again = <button type="button" className="pl-[33px] text-xs underline" onClick={() => void read()}>Read the board again</button>;
+  const again = <button type="button" className={`pl-[33px] ${textRole.compact} underline`} onClick={() => void read()}>Read the board again</button>;
   if (current.status === 'discarded') return <><CardNote>The host’s snapshot or this board’s availability changed, so the preview was discarded. Nothing older is shown.</CardNote>{again}</>;
   if (current.status !== 'ok') return <><CardNote>{current.status === 'unavailable' ? 'This host does not share board previews.' : current.status === 'forbidden' ? 'The host does not allow this board preview.' : 'Couldn’t read this board preview.'}</CardNote>{again}</>;
   const page = current.page;
@@ -70,7 +71,7 @@ function BoardLayout({ page, host }: { page: Extract<RemoteCanvasBoardPage, { st
   const minX = Math.min(...page.views.map((v) => v.x)), minY = Math.min(...page.views.map((v) => v.y));
   const width = Math.max(1, ...page.views.map((v) => v.x + v.w - minX)), height = Math.max(1, ...page.views.map((v) => v.y + v.h - minY));
   const scale = 280 / width;
-  return <section aria-label={`Read-only preview of ${page.name}`} data-testid="remote-canvas-board-preview" className="pl-[33px] pr-3.5 text-xs">
+  return <section aria-label={`Read-only preview of ${page.name}`} data-testid="remote-canvas-board-preview" className={`pl-[33px] pr-3.5 ${textRole.compact}`}>
     <p><strong>{page.name}</strong></p>
     <p>Read from {host} at {new Date(page.observedAt).toLocaleTimeString()}. A separate host observation, not the live canvas. Not editable here.</p>
     <div aria-hidden="true" className="relative my-1 border border-surface-0" style={{ width: 280, height: Math.max(40, height * scale) }}>

@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { readThen } from '../../hooks/useRead';
 import { useBusy } from '../../hooks/useSaving';
+import { textRole } from '../../components/typography';
 import { ConfirmDestructiveAction } from '../../components/ConfirmDestructiveAction';
 import { useAgentStore } from '../../stores/agentStore';
 import { isRemoteProjectId, parseNamespacedId } from '../../stores/remoteProjectStore';
@@ -38,7 +39,7 @@ export function AgentConfigRecoveryNotice({ projectId, projectPath }: { projectI
       }
     });
   };
-  return <div role="alert" className="m-3 p-3 rounded border border-ctp-yellow/40 text-xs text-ctp-yellow" data-testid="agent-config-recovery">
+  return <div role="alert" className={`m-3 p-3 rounded border border-ctp-yellow/40 ${textRole.compact} text-ctp-yellow`} data-testid="agent-config-recovery">
     <p>Can’t verify saved agent settings. The available records are shown without changing the saved file. Restore the saved backup before starting an agent, or repair .clubhouse/agents.json.</p>
     {info && info.backupAgents.length > 0 && <button type="button" className="mt-2 underline cursor-pointer" disabled={busy} onClick={() => setConfirm(true)}>Restore saved backup</button>}
     {info && info.backupAgents.length === 0 && <p>No valid backup is available.</p>}

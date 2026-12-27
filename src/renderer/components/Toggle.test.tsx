@@ -1,5 +1,6 @@
 import { describe, it, expect, vi } from 'vitest';
 import { render, screen, fireEvent } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { readdirSync, readFileSync } from 'fs';
 import { join, relative, sep } from 'path';
 import { Toggle } from './Toggle';
@@ -25,6 +26,29 @@ describe('Toggle', () => {
     rerender(<Toggle checked onChange={() => {}} aria-label="Sounds" />);
     expect(sw).toHaveAttribute('aria-checked', 'true');
     expect(sw).toHaveAttribute('data-on', 'true');
+  });
+
+  it('takes keyboard focus and toggles without submitting its form', async () => {
+    const user = userEvent.setup();
+    const change = vi.fn();
+    const submit = vi.fn();
+    const form = (checked: boolean) => (
+      <form onSubmit={submit}>
+        <span id="label">Sounds</span>
+        <Toggle aria-labelledby="label" checked={checked} onChange={change} />
+      </form>
+    );
+    const { rerender } = render(form(false));
+    const sw = screen.getByRole('switch', { name: 'Sounds' });
+    await user.tab();
+    expect(sw).toHaveFocus();
+    expect(sw).toHaveClass('focus-ring');
+    await user.keyboard(' ');
+    expect(change).toHaveBeenCalledExactlyOnceWith(true);
+    rerender(form(true));
+    await user.keyboard('{Enter}');
+    expect(change.mock.calls).toEqual([[true], [false]]);
+    expect(submit).not.toHaveBeenCalled();
   });
 
   it('uses the accent track when on and surface-1 when off', () => {

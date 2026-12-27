@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import type { ChatHandshakeRetryResult } from '../../../shared/chat';
+import { textRole } from '../../components/typography';
 import { Button } from '../../components/Button';
 
 /** Local-user action only. A result never enables launch or changes settings. */
@@ -27,7 +28,7 @@ export function HandshakeRetry({ projectPath, agentId, provider, runtime }: { pr
   };
   const visible = state?.target === target ? state : undefined;
   return (
-    <div className="text-xs text-ctp-subtext1 mt-2">
+    <div className={`${textRole.caption} mt-2`}>
       <Button kind="ghost" onClick={() => { void check(); }} disabled={visible?.pending}>
         {visible?.pending ? 'Checking handshake…' : 'Retry handshake'}
       </Button>

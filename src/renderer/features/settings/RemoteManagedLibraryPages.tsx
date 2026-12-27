@@ -3,6 +3,7 @@ import { useState } from 'react';
 import {
   isManagedLibraryPage, MANAGED_LIBRARY_LIMITS, type ManagedLibraryKind, type ManagedLibraryPage, type ManagedLibraryQuery,
 } from '../../../shared/remote-managed-library';
+import { textRole } from '../../components/typography';
 import { Button } from '../../components/Button';
 import { answerOf, useRemoteRead } from '../../hooks/useRemoteRead';
 import { useRemoteHumanLifetime } from '../actions/remoteHumanLifetime';
@@ -82,12 +83,12 @@ export function RemoteManagedPartLibraryView({ kind, ...page }: RemotePageProps 
               </p>
               <ul className="divide-y divide-surface-0">
                 {shown.rows.map((row) => (
-                  <li key={row.id} className="py-2 text-xs break-words">
-                    <div className="text-[13px] text-ctp-text">{row.name}</div>
+                  <li key={row.id} className={`py-2 ${textRole.compact} break-words`}>
+                    <div className={textRole.label}>{row.name}</div>
                     <div className={settingsHelp}>
                       {row.id}, {row.revision === null ? 'no recorded revision' : `revision ${row.revision}`}, {row.builtin ? 'built-in' : row.source}
                     </div>
-                    {row.description !== null && <p className="mt-1 text-xs text-ctp-subtext1 whitespace-pre-wrap">{row.description}</p>}
+                    {row.description !== null && <p className={`mt-1 ${textRole.caption} whitespace-pre-wrap`}>{row.description}</p>}
                   </li>
                 ))}
               </ul>

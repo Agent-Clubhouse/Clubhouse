@@ -6,6 +6,7 @@
  */
 
 import { useEffect, useId } from 'react';
+import { textRole } from '../../../components/typography';
 import { useBusy } from '../../../hooks/useSaving';
 import {
   AGENT_IDLE_SLEEP_MINUTES, formatIdleMinutes, normalizeIdleSleep, resolveIdleSleep, type AgentIdleSleep,
@@ -13,7 +14,7 @@ import {
 import { useChatIdleSettingsStore } from '../../../stores/chatIdleSettingsStore';
 import { CardRow } from './DetailsCard';
 
-export const SELECT_CLASS = 'h-6 max-w-full px-1.5 rounded-md border border-surface-1 bg-ctp-crust text-xs text-ctp-text focus-ring disabled:opacity-50';
+export const SELECT_CLASS = `h-6 max-w-full px-1.5 rounded-md border border-surface-1 bg-ctp-crust ${textRole.control} focus-ring disabled:opacity-50`;
 
 function valueOf(idle: AgentIdleSleep): string {
   return typeof idle === 'number' ? String(idle) : idle;

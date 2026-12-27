@@ -1,5 +1,6 @@
 /** Disjoint selected metadata view. Central Details integration supplies the guarded port. */
 import { useRef, useState } from 'react';
+import { textRole } from '../../../components/typography';
 import type { Agent } from '../../../../shared/types';
 import type { ControllerReadResult } from '../../../../shared/controller-chat';
 import { isRemoteCanvasMembershipPage, REMOTE_CANVAS_MEMBERSHIP_PAGE_SIZE, REMOTE_CANVAS_MEMBERSHIP_SOURCE, type RemoteCanvasMembershipPage, type RemoteCanvasMembershipQuery } from '../../../../shared/remote-canvas-membership-page';
@@ -53,7 +54,7 @@ export function SelectedCanvasMembershipPage({ agent, supported, readable, fresh
   return <section aria-label="Saved Canvas membership pages" data-testid="selected-canvas-membership-page">
     <CardNote>Saved membership pages are separate from the existing membership summary. They do not include board contents or permit opening an omitted board.</CardNote>
     {!eligible ? <CardNote>{!supported ? 'This host does not share saved membership pages. Existing summary rows remain separate.' : 'Saved membership pages are unavailable for this selection or connection.'}</CardNote> : <>
-      {!current && <button type="button" className="pl-[33px] text-xs" onClick={() => void load()}>Read saved Canvas memberships</button>}
+      {!current && <button type="button" className={`pl-[33px] ${textRole.compact}`} onClick={() => void load()}>Read saved Canvas memberships</button>}
       {current?.status === 'loading' && <CardNote>Reading one saved membership page…</CardNote>}
       {current?.status === 'error' && <CardNote>The membership read was denied, changed or unavailable. Earlier page rows are withheld.</CardNote>}
       {page?.state === 'unavailable' && <CardNote>Saved membership counts are unknown ({page.reason}). Existing summary evidence is separate; no empty inventory is inferred.</CardNote>}
@@ -68,10 +69,10 @@ export function SelectedCanvasMembershipPage({ agent, supported, readable, fresh
               hit={hit} fence={selected} readBoard={readBoard} onRefused={onRefused} /> : null;
           } : undefined} />
         {!page.total && <CardNote>No membership is recorded in these saved Home and selected-project inventories. This does not inspect live unsaved membership.</CardNote>}
-        {(page.offset > 0 || page.next !== null) && <div className="pl-[33px] flex gap-3 text-xs"><button type="button" disabled={!page.offset} onClick={() => void load(Math.max(0, page.offset - REMOTE_CANVAS_MEMBERSHIP_PAGE_SIZE), page.selection)}>Previous memberships</button><button type="button" disabled={page.next === null} onClick={() => void load(page.next!, page.selection)}>Next memberships</button></div>}
+        {(page.offset > 0 || page.next !== null) && <div className={`pl-[33px] flex gap-3 ${textRole.compact}`}><button type="button" disabled={!page.offset} onClick={() => void load(Math.max(0, page.offset - REMOTE_CANVAS_MEMBERSHIP_PAGE_SIZE), page.selection)}>Previous memberships</button><button type="button" disabled={page.next === null} onClick={() => void load(page.next!, page.selection)}>Next memberships</button></div>}
       </>}
       {page?.notes.map((note, index) => <CardNote key={index}>{note}</CardNote>)}
-      {current && current.status !== 'loading' && <button type="button" className="pl-[33px] text-xs" onClick={() => void load()}>Restart saved membership pages</button>}
+      {current && current.status !== 'loading' && <button type="button" className={`pl-[33px] ${textRole.compact}`} onClick={() => void load()}>Restart saved membership pages</button>}
     </>}
   </section>;
 }

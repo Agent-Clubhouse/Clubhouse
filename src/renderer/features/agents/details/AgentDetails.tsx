@@ -24,6 +24,7 @@ import { useAgentStore } from '../../../stores/agentStore';
 import { useOrchestratorStore } from '../../../stores/orchestratorStore';
 import { isRemoteProjectId } from '../../../stores/remoteProjectStore';
 import { dispatcherWiresAgentId, isDispatcherAgent } from '../../dispatcher/dispatcherStore';
+import { textRole } from '../../../components/typography';
 import { IconButton } from '../../../components/Tooltip';
 import { agentCwd, BRANCH_REFRESH_MS, relativeFolder, useBranchChanges, useProjectPath } from './agentDetailsHelpers';
 import { jumpToCanvas, useAgentCanvases } from './agent-canvases';
@@ -225,8 +226,8 @@ function LocalAgentDetails({ agent, chat, agentMap, onShowInStream, missedSubage
         requestAnimationFrame(() => pane?.querySelector<HTMLElement>('[data-testid="agent-details-toggle"]')?.focus());
       }}
     >
-      <div className="flex-shrink-0 h-[26px] flex items-center gap-1.5 px-1 text-xs text-ctp-overlay1">
-        <span className="font-semibold text-ctp-subtext1">Details</span>
+      <div className={`flex-shrink-0 h-[26px] flex items-center gap-1.5 px-1 ${textRole.help}`}>
+        <span className={`${textRole.subheading} text-ctp-subtext1`}>Details</span>
         <span className="truncate">{agent.name}</span>
         <IconButton
           tip="Hide details"
@@ -240,7 +241,7 @@ function LocalAgentDetails({ agent, chat, agentMap, onShowInStream, missedSubage
       </div>
 
       {agent.kind === 'durable' && agent.status === 'error' && !agent.creationFailed && !dispatcher && (
-        <div className="px-1 text-xs text-ctp-subtext0">
+        <div className={`px-1 ${textRole.caption}`}>
           <p>Its CLI could not start.</p>
           <Button kind="ghost" onClick={() => openAgentSettingsOn(agent.id, 'runtime')}>Change CLI</Button>
         </div>
@@ -322,8 +323,8 @@ function LocalAgentDetails({ agent, chat, agentMap, onShowInStream, missedSubage
           {lastSession && lastSession.durationMs > 0 && <CardRow label="Duration">{formatShortDuration(lastSession.durationMs)}</CardRow>}
           {lastSession && lastSession.costUsd > 0 && <CardRow label="Cost">{formatUsd(lastSession.costUsd)}</CardRow>}
           {lastSession && !lastSession.sessionId && !agent.lastSleep && <CardNote>No earlier session recorded.</CardNote>}
-          {cwd && <CardRow label="Folder"><span className="font-mono text-[11.5px] break-all">{relativeFolder(agent.worktreePath, projectPath) ?? cwd}</span></CardRow>}
-          {(branch?.branch || agent.branch) && <CardRow label="Branch"><span className="font-mono text-[11.5px] break-all">{branch?.branch ?? agent.branch}</span></CardRow>}
+          {cwd && <CardRow label="Folder"><span className={`font-mono ${textRole.meta} break-all`}>{relativeFolder(agent.worktreePath, projectPath) ?? cwd}</span></CardRow>}
+          {(branch?.branch || agent.branch) && <CardRow label="Branch"><span className={`font-mono ${textRole.meta} break-all`}>{branch?.branch ?? agent.branch}</span></CardRow>}
         </DetailsCard>
       )}
 
@@ -342,7 +343,7 @@ function LocalAgentDetails({ agent, chat, agentMap, onShowInStream, missedSubage
             <CardRow label="Context window" labelWidth="wide">
               <span>{ctxPct}% of {formatTokens(ctx.size)}{ctx.window === 'input' ? ' input' : ''}</span>
             </CardRow>
-            <div className="pr-3.5 pl-[33px] pt-1 pb-1.5 flex flex-col gap-2 text-xs">
+            <div className={`pr-3.5 pl-[33px] pt-1 pb-1.5 flex flex-col gap-2 ${textRole.compact}`}>
               <UsageBar pct={ctxPct} />
               <span className="text-ctp-text">{formatTokens(ctx.used)} of {formatTokens(ctx.size)} {ctx.window === 'input' ? 'input ' : ''}tokens</span>
               {ctx.window === 'input' && (
@@ -367,8 +368,8 @@ function LocalAgentDetails({ agent, chat, agentMap, onShowInStream, missedSubage
           </CardRow>
         )}
         {runningFor && <CardRow label="Running">{runningFor}</CardRow>}
-        {cwd && <CardRow label="Folder"><span className="font-mono text-[11.5px] break-all">{relativeFolder(agent.worktreePath, projectPath) ?? cwd}</span></CardRow>}
-        {(branch?.branch || agent.branch) && <CardRow label="Branch"><span className="font-mono text-[11.5px] break-all">{branch?.branch ?? agent.branch}</span></CardRow>}
+        {cwd && <CardRow label="Folder"><span className={`font-mono ${textRole.meta} break-all`}>{relativeFolder(agent.worktreePath, projectPath) ?? cwd}</span></CardRow>}
+        {(branch?.branch || agent.branch) && <CardRow label="Branch"><span className={`font-mono ${textRole.meta} break-all`}>{branch?.branch ?? agent.branch}</span></CardRow>}
       </DetailsCard>}
 
       {showCanvases && <DetailsCard

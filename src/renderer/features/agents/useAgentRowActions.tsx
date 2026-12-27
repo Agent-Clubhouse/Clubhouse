@@ -1,4 +1,5 @@
 import { useCallback, useMemo, useRef } from 'react';
+import { textRole } from '../../components/typography';
 import { createPortal } from 'react-dom';
 import type { Agent } from '../../../shared/types';
 import { DISPATCHER_PROJECT_ID } from '../../../shared/dispatcher-types';
@@ -94,7 +95,7 @@ export function AgentContextMenu({ actions, position, onClose }: {
       {actions.map((action) => (
         <button
           key={action.id}
-          className="w-full flex items-center gap-2 px-3 py-1.5 text-xs text-ctp-subtext0 hover:bg-surface-1 hover:text-ctp-text transition-colors cursor-pointer"
+          className={`w-full flex items-center gap-2 px-3 py-1.5 ${textRole.caption} hover:bg-surface-1 hover:text-ctp-text transition-colors cursor-pointer`}
           onClick={(e) => { e.stopPropagation(); action.handler(e); onClose(); }}
           data-testid={`ctx-${action.id}`}
         >

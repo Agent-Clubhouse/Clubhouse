@@ -7,6 +7,7 @@ import { useRemoteProjectStore, isRemoteAgentId, parseNamespacedId, isRemoteProj
 import { useAnnexClientStore } from '../../stores/annexClientStore';
 import type { AgentDeleteResult, HelperDeleteChoice, HelperInProject, WorktreeStatus } from '../../../shared/types';
 import { ipcErrorMessage } from '../../utils/ipc-error';
+import { glyphText, textRole } from '../../components/typography';
 import { Button } from '../../components/Button';
 import { Modal } from '../../components/Modal';
 import { Spinner } from '../../components/Spinner';
@@ -274,12 +275,12 @@ function SelectedDeleteAgentDialog({ retainedAgent }: { retainedAgent: import('.
   /** What the last request did, with why it failed. */
   const outcome = (margin: 'mt-3' | 'mb-3') => (
     <>
-      {((receipt.message && !error && receipt.message !== 'cancelled') || receipt.pending) && <div role="status" className={`${margin} text-xs text-ctp-warning`} data-testid="delete-operation-outcome">
+      {((receipt.message && !error && receipt.message !== 'cancelled') || receipt.pending) && <div role="status" className={`${margin} ${textRole.compact} text-ctp-warning`} data-testid="delete-operation-outcome">
         {receipt.message}
         {receipt.pending && <button type="button" className="ml-2 underline" disabled={receipt.busy} onClick={() => { void receipt.check(); }}>Check outcome</button>}
       </div>}
       {error && (
-        <div role="alert" className={`${margin} px-3 py-2 rounded bg-ctp-error/10 border border-ctp-error/30 text-ctp-error text-xs`}>
+        <div role="alert" className={`${margin} px-3 py-2 rounded border border-ctp-error/30 ${textRole.error}`}>
           {error}
         </div>
       )}
@@ -302,7 +303,7 @@ function SelectedDeleteAgentDialog({ retainedAgent }: { retainedAgent: import('.
         testId="delete-agent-helpers-step"
         footer={cancelButton}
       >
-        <p className="text-sm text-ctp-subtext0 mb-3">
+        <p className={`${textRole.body} text-ctp-subtext0 mb-3`}>
           {agent.name} has {shownHelperCount === 1 ? '1 helper' : `${shownHelperCount} helpers`}. Choose what happens to {shownHelperCount === 1 ? 'it' : 'them'} first.
         </p>
         {outcome('mb-3')}
@@ -316,8 +317,8 @@ function SelectedDeleteAgentDialog({ retainedAgent }: { retainedAgent: import('.
               data-testid={`delete-agent-helpers-${opt.choice}`}
               className="w-full text-left px-3 py-2.5 rounded-lg border border-surface-0 hover:border-surface-2 hover:bg-surface-0 transition-colors cursor-pointer"
             >
-              <div className="text-sm font-medium text-ctp-text">{opt.label}</div>
-              <div className="text-xs text-ctp-subtext0 mt-0.5">{opt.description}</div>
+              <div className={`${textRole.label} ${textRole.emphasis}`}>{opt.label}</div>
+              <div className={`${textRole.caption} mt-0.5`}>{opt.description}</div>
             </button>
           ))}
         </div>
@@ -344,7 +345,7 @@ function SelectedDeleteAgentDialog({ retainedAgent }: { retainedAgent: import('.
           </>
         )}
       >
-        <p className="text-sm text-ctp-subtext0">
+        <p className={`${textRole.body} text-ctp-subtext0`}>
           This agent has no worktree. It will be removed from the sidebar.
         </p>
         {outcome('mt-3')}
@@ -398,7 +399,7 @@ function SelectedDeleteAgentDialog({ retainedAgent }: { retainedAgent: import('.
         /* Clean state — simple confirmation */
         <>
           {/* Git's own output stays in the tooltip. */}
-          <p className="text-sm text-ctp-subtext0" title={checkFailed ? status!.checkError : undefined} data-testid="delete-check-note">
+          <p className={`${textRole.body} text-ctp-subtext0`} title={checkFailed ? status!.checkError : undefined} data-testid="delete-check-note">
             {checkFailed
               ? `Couldn't check ${agent.name}'s ${worktreeMissing ? 'branch' : 'worktree'} for unsaved work, because ${worktreeMissing ? 'its worktree folder is missing and git couldn\'t read the branch' : 'git couldn\'t read it'}. It can't be deleted until the check runs. Leave files keeps everything on disk.`
               : worktreeMissing
@@ -413,7 +414,7 @@ function SelectedDeleteAgentDialog({ retainedAgent }: { retainedAgent: import('.
       ) : (
         /* Dirty state — show changes and options */
         <>
-          <p className="text-xs text-ctp-subtext0 mb-3" data-testid="delete-dirty-note">
+          <p className={`${textRole.caption} mb-3`} data-testid="delete-dirty-note">
             {worktreeMissing
               ? `Its worktree folder is missing, but its branch ${status.branch} has commits that deleting it would lose. Leave files keeps the branch.`
               : `This agent has unsaved work. Choose how to handle it${!status.hasRemote ? ' (local only — no remote)' : ''}.`}
@@ -425,21 +426,21 @@ function SelectedDeleteAgentDialog({ retainedAgent }: { retainedAgent: import('.
             {/* Uncommitted files */}
             {status.uncommittedFiles.length > 0 && (
               <div>
-                <div className="text-xs font-semibold text-ctp-overlay1 mb-1.5">
+                <div className={`${textRole.subheading} text-ctp-overlay1 mb-1.5`}>
                   Uncommitted changes ({status.uncommittedFiles.length})
                 </div>
                 <div className="max-h-[120px] overflow-y-auto bg-surface-0 rounded border border-surface-0 p-2 space-y-0.5">
                   {status.uncommittedFiles.map((f) => {
                     const badge = STATUS_BADGE[f.status] || { label: f.status, cls: 'bg-surface-1 text-ctp-subtext1' };
                     return (
-                      <div key={f.path} className="flex items-center gap-2 text-xs">
-                        <span className={`px-1 py-0.5 rounded text-xs font-mono font-bold flex-shrink-0 ${badge.cls}`}>
+                      <div key={f.path} className={`flex items-center gap-2 ${textRole.compact}`}>
+                        <span className={`px-1 py-0.5 rounded ${textRole.subheading} font-mono flex-shrink-0 ${badge.cls}`}>
                           {badge.label}
                         </span>
                         <span className="text-ctp-subtext1 truncate" title={f.path}>{f.path}</span>
                         {f.hiddenByGit && (
                           <span
-                            className="ml-auto px-1.5 py-0.5 rounded text-[11px] font-mono bg-ctp-warning/15 text-ctp-warning flex-shrink-0"
+                            className={`ml-auto px-1.5 py-0.5 rounded ${textRole.meta} font-mono bg-ctp-warning/15 text-ctp-warning flex-shrink-0`}
                             title={`Git is set to hide changes to this file (${f.hiddenByGit})`}
                           >
                             {f.hiddenByGit}
@@ -451,7 +452,7 @@ function SelectedDeleteAgentDialog({ retainedAgent }: { retainedAgent: import('.
                 </div>
                 {hiddenFiles.length > 0 && (
                   <div
-                    className="mt-2 px-2.5 py-2 rounded bg-ctp-warning/10 border border-ctp-warning/30 text-xs text-ctp-subtext0"
+                    className={`mt-2 px-2.5 py-2 rounded border border-ctp-warning/30 ${textRole.caption}`}
                     data-testid="delete-hidden-git-note"
                   >
                     Git is set to hide changes to {hiddenFiles.length === 1 ? '1 file' : `${hiddenFiles.length} files`} ({hiddenFlags.join(' / ')}), so <code className="font-mono">git status</code> and saving before delete will skip {hiddenFiles.length === 1 ? 'it' : 'them'}. Clear the {hiddenFlags.length > 1 ? 'flags' : 'flag'} with <code className="font-mono">git update-index</code> first to save {hiddenFiles.length === 1 ? 'it' : 'them'}, or choose Leave files.
@@ -463,12 +464,12 @@ function SelectedDeleteAgentDialog({ retainedAgent }: { retainedAgent: import('.
             {/* Unpushed commits */}
             {status.unpushedCommits.length > 0 && (
               <div>
-                <div className="text-xs font-semibold text-ctp-overlay1 mb-1.5">
+                <div className={`${textRole.subheading} text-ctp-overlay1 mb-1.5`}>
                   Unpushed commits ({status.unpushedCommits.length})
                 </div>
                 <div className="max-h-[120px] overflow-y-auto bg-surface-0 rounded border border-surface-0 p-2 space-y-0.5">
                   {status.unpushedCommits.map((c) => (
-                    <div key={c.hash} className="flex items-center gap-2 text-xs">
+                    <div key={c.hash} className={`flex items-center gap-2 ${textRole.compact}`}>
                       <span className="text-ctp-peach font-mono flex-shrink-0">{c.shortHash}</span>
                       <span className="text-ctp-subtext1 truncate">{c.subject}</span>
                     </div>
@@ -490,12 +491,12 @@ function SelectedDeleteAgentDialog({ retainedAgent }: { retainedAgent: import('.
                       : 'border-surface-0 hover:border-surface-2 hover:bg-surface-0'
                   }`}
                 >
-                  <span className="text-base flex-shrink-0 mt-0.5">{opt.icon}</span>
+                  <span className={`${glyphText.emoji.md} flex-shrink-0 mt-0.5`}>{opt.icon}</span>
                   <div className="min-w-0">
-                    <div className={`text-sm font-medium ${opt.destructive ? 'text-ctp-error' : 'text-ctp-text'}`}>
+                    <div className={`${textRole.body} ${textRole.emphasis} ${opt.destructive ? 'text-ctp-error' : 'text-ctp-text'}`}>
                       {opt.label}
                     </div>
-                    <div className="text-xs text-ctp-subtext0 mt-0.5">{opt.description}</div>
+                    <div className={`${textRole.caption} mt-0.5`}>{opt.description}</div>
                     {opt.mode === 'save-patch' && !isRemote && <LegacyIgnoredNotice preview={localPreview.preview} error={localPreview.error} />}
                   </div>
                   {executing && (

@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { textRole } from '../../../components/typography';
 import type { Agent, AgentMcpConnection } from '../../../../shared/types';
 import type { ChatMcpServer, ChatMcpServerStatus } from '../../../../shared/chat';
 import type { ManagedMcpProblem } from '../../../../shared/managed-agents-types';
@@ -145,13 +146,13 @@ function StatusMark({ status }: { status: McpRowStatus }) {
 export function McpServerRow({ row }: { row: McpRow }) {
   const detail = row.toolCount !== undefined ? `${STATUS_WORD[row.status]} · ${row.toolCount} ${row.toolCount === 1 ? 'tool' : 'tools'}` : STATUS_WORD[row.status];
   return (
-    <li className="flex flex-col pl-[33px] pr-3.5 text-[12.5px] text-ctp-text" data-testid="details-mcp-row" data-status={row.status}>
+    <li className={`flex flex-col pl-[33px] pr-3.5 ${textRole.label}`} data-testid="details-mcp-row" data-status={row.status}>
       <span className="h-7 flex items-center gap-2">
         <StatusMark status={row.status} />
-        <span className="truncate font-medium">{row.name === CLUBHOUSE_MCP ? 'Clubhouse' : row.name}</span>
-        <span className="ml-auto text-xs text-ctp-overlay1 whitespace-nowrap">{detail}</span>
+        <span className={`truncate ${textRole.emphasis}`}>{row.name === CLUBHOUSE_MCP ? 'Clubhouse' : row.name}</span>
+        <span className={`ml-auto ${textRole.help} whitespace-nowrap`}>{detail}</span>
       </span>
-      {row.reason && <span className="pl-4 pb-1.5 -mt-0.5 text-xs leading-normal text-ctp-subtext1 break-words" data-testid="details-mcp-reason">{row.reason}</span>}
+      {row.reason && <span className={`pl-4 pb-1.5 -mt-0.5 ${textRole.caption} leading-normal break-words`} data-testid="details-mcp-reason">{row.reason}</span>}
     </li>
   );
 }
@@ -194,7 +195,7 @@ export function McpCard({ agent, projectPath, live, spawnedAt, refreshKey, open 
       {hasClubhouse && bindings.length > 0 && (
         <ul className="flex flex-col pb-1" aria-label="Connections" data-testid="details-mcp-wires">
           {bindings.map((b) => (
-            <li key={b.targetId} className="h-6 flex items-center gap-2 pl-[49px] pr-3.5 text-xs text-ctp-subtext1">
+            <li key={b.targetId} className={`h-6 flex items-center gap-2 pl-[49px] pr-3.5 ${textRole.caption}`}>
               <span className="truncate">Connected to {b.targetKind === 'agent' ? dispatcherAgentDisplayName(b.targetId, b.targetName ?? b.label, dispatcher) : b.targetName ?? b.label}</span>
               <span className="ml-auto text-ctp-overlay1 whitespace-nowrap">{KIND_WORD[b.targetKind] ?? b.targetKind}</span>
             </li>
@@ -203,7 +204,7 @@ export function McpCard({ agent, projectPath, live, spawnedAt, refreshKey, open 
       )}
       {configuredOnly.length > 0 && (
         <>
-          <p className="pr-3.5 pl-[33px] pt-1.5 pb-0.5 text-xs text-ctp-overlay1">Set in Clubhouse</p>
+          <p className={`pr-3.5 pl-[33px] pt-1.5 pb-0.5 ${textRole.help}`}>Set in Clubhouse</p>
           <ul className="flex flex-col" data-testid="details-mcp-configured">
             {configuredOnly.map((id) => <McpServerRow key={id} row={{ name: id, status: 'configured', ...(reasons[id] && { reason: reasons[id] }) }} />)}
           </ul>

@@ -1,4 +1,5 @@
 /** Pure selected-page presentation. The common inventory container owns transport and epochs. */
+import { textRole } from '../../../components/typography';
 import { isRemoteActionRelationshipPage, type RemoteActionRelationshipPage } from '../../../../shared/remote-action-page';
 import { ActionGroupFrame, ActionLineContent } from '../../actions/ActionListPresentation';
 import { CardNote } from './DetailsCard';
@@ -16,7 +17,7 @@ const message = (status: SelectedActionPageStatus) => status === 'offline' ? 'Ho
 export function SelectedActionsPage({ selectionKey, offset, result, status, agentName, onPage }: SelectedActionsPageProps) {
   const page = status === 'ok' && result?.selectionKey === selectionKey && result.value.offset === offset && isRemoteActionRelationshipPage(result.value) ? result.value : null;
   if (!page) return <CardNote>{message(status === 'ok' ? 'loading' : status)}</CardNote>;
-  if (page.state === 'unavailable') return <><CardNote>{page.reason === 'changed' ? 'The selected Actions changed. Return to the first page to refresh the relationships.' : 'Selected Actions are unavailable; an empty list is not inferred.'}</CardNote>{page.reason === 'changed' && <button type="button" className="pl-[33px] text-xs" onClick={() => onPage(0)}>First Actions page</button>}</>;
+  if (page.state === 'unavailable') return <><CardNote>{page.reason === 'changed' ? 'The selected Actions changed. Return to the first page to refresh the relationships.' : 'Selected Actions are unavailable; an empty list is not inferred.'}</CardNote>{page.reason === 'changed' && <button type="button" className={`pl-[33px] ${textRole.compact}`} onClick={() => onPage(0)}>First Actions page</button>}</>;
   const groups = [{ id: 'owned', title: `Owned by ${agentName}`, note: `Their usage counts toward ${agentName}.` }, { id: 'targeting', title: `Targets ${agentName}` }, { id: 'triggered-by', title: `Set off by ${agentName}` }, { id: 'dispatcher', title: 'Made by the Dispatcher' }] as const;
   return <>
     <CardNote>{page.uniqueActions} related Actions · {page.totalRelationships} relationship rows. The same Action can appear in more than one group.</CardNote>
@@ -29,7 +30,7 @@ export function SelectedActionsPage({ selectionKey, offset, result, status, agen
     })}</div>
     {!page.totalRelationships && <CardNote>No Actions relate to this selected agent in the recorded inventory.</CardNote>}
     {page.notes.map((note, index) => <CardNote key={index}>{note}</CardNote>)}
-    <div className="flex gap-3 pl-[33px] text-xs" aria-label="Actions pages">
+    <div className={`flex gap-3 pl-[33px] ${textRole.compact}`} aria-label="Actions pages">
       <button type="button" disabled={!page.offset} onClick={() => onPage(0)}>First Actions page</button>
       <button type="button" disabled={!page.offset} onClick={() => onPage(Math.max(0, page.offset - 25), page.selection)}>Previous Actions</button>
       <button type="button" disabled={page.next === null} onClick={() => page.next !== null && onPage(page.next, page.selection)}>Next Actions</button>

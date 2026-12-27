@@ -15,6 +15,7 @@ import { PluginMarketplaceDialog } from './PluginMarketplaceDialog';
 import { PluginStatusLines } from './PluginStatusLines';
 import { showConfirmDialog } from '../../plugins/PluginDialog';
 import { openProjectForPlugins } from '../../plugins/open-project';
+import { textRole } from '../../components/typography';
 import { Toggle } from '../../components/Toggle';
 import { SettingsPage, SettingsSection, SettingsField, SettingsBlock, SettingsToggleField, settingsInput, settingsHelp } from './SettingsLayout';
 import { useLeftoverCleanup } from './useLeftoverCleanup';
@@ -238,12 +239,12 @@ function OrphanInjectionsBanner({
       ) : undefined}
     >
       <div data-testid="orphan-injections-banner">
-        <p className="text-xs text-ctp-warning mb-1.5">
+        <p className={`${textRole.compact} text-ctp-warning mb-1.5`}>
           These uninstalled plugins left skills, instructions, permissions or MCP servers in this project.
         </p>
         {orphans.map((id) => (
           <div key={id} className="flex items-center gap-3 h-9 border-t border-surface-0">
-            <span className="flex-1 min-w-0 truncate text-xs font-mono text-ctp-text">{id}</span>
+            <span className={`flex-1 min-w-0 truncate ${textRole.control} font-mono`}>{id}</span>
             <Button
               onClick={() => clean(id)}
               disabled={cleaning !== null}
@@ -304,7 +305,7 @@ function PluginInjectionsPanel({
 
   return (
     <div className="mt-1 flex items-center gap-3" data-testid={`injections-panel-${pluginId}`}>
-      <p className="flex-1 min-w-0 text-xs text-ctp-overlay1">
+      <p className={`flex-1 min-w-0 ${textRole.help}`}>
         Added {parts.join(', ')} to this project.
         {cleanError && <span className="text-ctp-error"> {cleanError}</span>}
       </p>
@@ -345,13 +346,13 @@ function PluginRow({
       <div className="flex items-center gap-4 min-h-9">
         <div className="flex-1 min-w-0">
           <div className="flex items-baseline gap-2 min-w-0">
-            <span className="text-[13px] text-ctp-text truncate">{name}</span>
-            <span className="text-xs text-ctp-overlay1 whitespace-nowrap" data-testid={`plugin-meta-${id}`}>
+            <span className={`${textRole.label} truncate`}>{name}</span>
+            <span className={`${textRole.help} whitespace-nowrap`} data-testid={`plugin-meta-${id}`}>
               {pluginMetaText(entry)}
             </span>
           </div>
           {entry.manifest.description && (
-            <p className="text-xs text-ctp-overlay1 mt-px truncate">{entry.manifest.description}</p>
+            <p className={`${textRole.help} mt-px truncate`}>{entry.manifest.description}</p>
           )}
         </div>
         <div className="flex items-center gap-1.5 shrink-0">
@@ -465,10 +466,10 @@ function CustomMarketplaceManager() {
           >
             <div className="flex-1 min-w-0">
               <div className="flex items-baseline gap-2">
-                <span className="text-[13px] text-ctp-text">{m.name}</span>
-                {!m.enabled && <span className="text-xs text-ctp-overlay1">Off</span>}
+                <span className={textRole.label}>{m.name}</span>
+                {!m.enabled && <span className={textRole.help}>Off</span>}
               </div>
-              <p className="text-xs text-ctp-overlay1 truncate mt-px" title={m.url}>{m.url}</p>
+              <p className={`${textRole.help} truncate mt-px`} title={m.url}>{m.url}</p>
             </div>
             <div className="flex items-center gap-1.5 shrink-0">
               <Button
@@ -517,7 +518,7 @@ function CustomMarketplaceManager() {
               {adding ? 'Adding…' : 'Add marketplace'}
             </Button>
           </div>
-          {addError && <p className="text-xs text-ctp-error mt-1.5">{addError}</p>}
+          {addError && <p className={`${textRole.error} mt-1.5`}>{addError}</p>}
         </SettingsBlock>
       </div>
     </SettingsSection>

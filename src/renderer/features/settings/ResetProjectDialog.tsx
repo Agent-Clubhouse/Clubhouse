@@ -1,4 +1,5 @@
 import { useState, useEffect, useCallback } from 'react';
+import { textRole } from '../../components/typography';
 import { Modal } from '../../components/Modal';
 import { Spinner } from '../../components/Spinner';
 import { settingsInput, settingsLabel } from './SettingsLayout';
@@ -68,22 +69,22 @@ export function ResetProjectDialog({
       </>
     }>
       <div className="space-y-4">
-        <p className="text-[13px] text-ctp-subtext1">{effects}</p>
+        <p className={`${textRole.body} text-ctp-subtext1`}>{effects}</p>
 
         {/* File list */}
         <div>
           <div className={settingsLabel}>{deleteFailed ? 'Files left in .clubhouse/' : 'Files to delete in .clubhouse/'}</div>
           <div className="max-h-40 overflow-y-auto rounded-md bg-ctp-crust border border-surface-0 px-2.5 py-2">
             {loading ? (
-              <span className="flex items-center gap-2 text-xs text-ctp-overlay1"><Spinner size="xs" />Loading…</span>
+              <span className={`flex items-center gap-2 ${textRole.help}`}><Spinner size="xs" />Loading…</span>
             ) : listFailed ? (
-              <span className="text-xs text-ctp-overlay1">Couldn't list the files.</span>
+              <span className={textRole.help}>Couldn't list the files.</span>
             ) : files.length === 0 ? (
-              <span className="text-xs text-ctp-overlay1">{deleteFailed ? 'No files could be listed in .clubhouse/' : 'No .clubhouse/ directory found'}</span>
+              <span className={textRole.help}>{deleteFailed ? 'No files could be listed in .clubhouse/' : 'No .clubhouse/ directory found'}</span>
             ) : (
               <ul className="space-y-0.5">
                 {files.map((f) => (
-                  <li key={f} className="text-xs font-mono text-ctp-subtext1">{f}</li>
+                  <li key={f} className={`${textRole.caption} font-mono`}>{f}</li>
                 ))}
               </ul>
             )}
@@ -108,7 +109,7 @@ export function ResetProjectDialog({
         </div>
 
         {deleteFailed && (
-          <p role="alert" className="text-[13px] text-ctp-error">
+          <p role="alert" className={textRole.error}>
             {failureMessage}
           </p>
         )}

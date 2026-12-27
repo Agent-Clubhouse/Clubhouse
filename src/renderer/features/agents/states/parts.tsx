@@ -7,6 +7,7 @@
  */
 
 import type { ReactNode } from 'react';
+import { textRole } from '../../../components/typography';
 import { OrchestratorGlyph } from '../OrchestratorGlyph';
 import { DOT_LABEL, FINISHED_LABEL, StatusDot, type AgentDot } from '../agent-status';
 import { splitPath } from './format';
@@ -38,7 +39,7 @@ export function StateToolbar({ status, detail, right, testId }: {
 }) {
   return (
     <div
-      className="h-8 flex-shrink-0 flex items-center gap-2 pl-3.5 pr-1.5 border-b border-surface-0 bg-ctp-base text-xs text-ctp-overlay1 min-w-0"
+      className={`h-8 flex-shrink-0 flex items-center gap-2 pl-3.5 pr-1.5 border-b border-surface-0 bg-ctp-base ${textRole.help} min-w-0`}
       data-testid={testId}
     >
       <StateDot kind={status} />
@@ -52,7 +53,7 @@ export function StateToolbar({ status, detail, right, testId }: {
 /** Provider glyph and model, as the toolbar and composer show them. */
 export function ModelLabel({ orchestrator, model }: { orchestrator?: string; model?: string }) {
   return (
-    <span className="flex items-center gap-1.5 text-xs text-ctp-overlay1 whitespace-nowrap">
+    <span className={`flex items-center gap-1.5 ${textRole.help} whitespace-nowrap`}>
       <OrchestratorGlyph orchestrator={orchestrator || 'claude-code'} />
       <span>{model && model !== 'default' ? model : 'default model'}</span>
     </span>
@@ -65,8 +66,8 @@ export function ToolbarSeparator() {
 
 export function SectionHead({ title, right }: { title: string; right?: ReactNode }) {
   return (
-    <div className="h-7 flex items-center gap-2 text-xs">
-      <span className="font-semibold text-ctp-overlay1">{title}</span>
+    <div className={`h-7 flex items-center gap-2 ${textRole.compact}`}>
+      <span className={`${textRole.subheading} text-ctp-overlay1`}>{title}</span>
       {right && <span className="ml-auto text-ctp-overlay1 tabular-nums">{right}</span>}
     </div>
   );
@@ -78,7 +79,7 @@ export function DiffStat({ added, removed }: { added?: number; removed?: number 
   const r = removed ? `−${removed}` : '';
   if (!a && !r) return null;
   return (
-    <span className="font-mono text-[11.5px] tabular-nums whitespace-nowrap">
+    <span className={`font-mono ${textRole.meta} tabular-nums whitespace-nowrap`}>
       {a && <span className="text-ctp-success">{a}</span>}
       {a && r && ' '}
       {r && <span className="text-ctp-error">{r}</span>}
@@ -121,10 +122,10 @@ export function FileRow({ path, added, removed, binary, height = 28, onClick, se
   const body = (
     <>
       <span className="flex-shrink-0 text-ctp-overlay1 flex"><FileIcon /></span>
-      <span className="flex-shrink-0 text-[13px] text-ctp-text">{name}</span>
-      {dir && <span className="text-xs text-ctp-overlay1 truncate min-w-0">{dir}</span>}
+      <span className={`flex-shrink-0 ${textRole.label}`}>{name}</span>
+      {dir && <span className={`${textRole.help} truncate min-w-0`}>{dir}</span>}
       <span className="ml-auto flex-shrink-0 pl-2">
-        {binary ? <span className="text-xs text-ctp-overlay1">binary</span> : <DiffStat added={added} removed={removed} />}
+        {binary ? <span className={textRole.help}>binary</span> : <DiffStat added={added} removed={removed} />}
       </span>
     </>
   );
@@ -137,7 +138,7 @@ export function FileRow({ path, added, removed, binary, height = 28, onClick, se
 
 export function Kbd({ children }: { children: ReactNode }) {
   return (
-    <kbd className="px-1.5 py-0.5 rounded border border-surface-1 bg-ctp-mantle text-[10.5px] leading-none font-medium text-ctp-overlay1 font-sans">
+    <kbd className={`px-1.5 py-0.5 rounded border border-surface-1 bg-ctp-mantle ${textRole.meta} ${textRole.emphasis} leading-none text-ctp-overlay1 font-sans`}>
       {children}
     </kbd>
   );

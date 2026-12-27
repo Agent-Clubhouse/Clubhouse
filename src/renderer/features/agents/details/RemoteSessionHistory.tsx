@@ -1,4 +1,5 @@
 import { useRef, useState } from 'react';
+import { textRole } from '../../../components/typography';
 import type { Agent } from '../../../../shared/types';
 import type { RemoteAgentDetails } from '../../../../shared/remote-agent-details';
 import type { ChatEvent } from '../../../../shared/chat';
@@ -68,7 +69,7 @@ function Reports({ page, binding }: { page: RemoteHistoryPage; binding: RemoteSe
     || binding.subagents !== 'none' && (e.type === 'subagent' || e.type === 'tool_call' && text(e.data.subagentId)
       || e.type === 'tool_call_update' && childTools.has(e.data.toolCallId)
       || (e.type === 'agent_message' || e.type === 'agent_thought') && text(e.data.subagentId)));
-  return <div className="pr-3.5 pl-[33px] text-xs break-words" data-testid="remote-history-reports">
+  return <div className={`pr-3.5 pl-[33px] ${textRole.compact} break-words`} data-testid="remote-history-reports">
     <p>{reports.length} CLI or child report events shown from this page. No facts from other pages are inferred.</p>
     {page.events.some((event) => 'truncated' in event.data || event.type === 'notice' && event.data.code === 'event_omitted') && <p>The host shortened or omitted some recorded events. Reading to the page end does not recover those fields.</p>}
     {binding.subagents === 'none' && <p>The CLI does not expose child details with its current capability.</p>}
@@ -125,8 +126,8 @@ export function RemoteSessionHistory({ agent, details, ready, generation }: { ag
           {current?.status === 'error' && <CardNote>Older history was refused, changed or unavailable. Previous archived evidence is withheld; refresh Details before trying again.</CardNote>}
           {current?.page && <Reports key={`${key}:${current.cursor}`} page={current.page} binding={expected!} />}
           {(current?.page?.atRunStart || initialCursor === null || typeof initialCursor === 'number' && initialCursor <= expected!.startSeq) && <CardNote>No earlier events were reported within this runtime open. This does not confirm complete resumed history or recover unrecorded CLI facts.</CardNote>}
-          {canRead && current?.status !== 'error' && <button type="button" disabled={current?.status === 'loading'} className="pl-[33px] text-xs" onClick={() => void load(cursor!, current?.page ? [...current.newer, current.cursor].slice(-32) : [])}>{current?.page ? 'Read older page' : 'Read older session history'}</button>}
-          {!!current?.newer.length && current.status !== 'loading' && current.status !== 'error' && <button type="button" className="pl-[33px] text-xs" onClick={() => void load(current.newer[current.newer.length - 1], current.newer.slice(0, -1))}>Read newer page</button>}
+          {canRead && current?.status !== 'error' && <button type="button" disabled={current?.status === 'loading'} className={`pl-[33px] ${textRole.compact}`} onClick={() => void load(cursor!, current?.page ? [...current.newer, current.cursor].slice(-32) : [])}>{current?.page ? 'Read older page' : 'Read older session history'}</button>}
+          {!!current?.newer.length && current.status !== 'loading' && current.status !== 'error' && <button type="button" className={`pl-[33px] ${textRole.compact}`} onClick={() => void load(current.newer[current.newer.length - 1], current.newer.slice(0, -1))}>Read newer page</button>}
         </>}
   </section>;
 }

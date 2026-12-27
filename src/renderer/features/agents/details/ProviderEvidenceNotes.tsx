@@ -1,10 +1,11 @@
+import { textRole } from '../../../components/typography';
 import type { ChatDetailsEvidence, ChatDetailsField } from '../../../../shared/chat/details-evidence';
 import { CardNote } from './DetailsCard';
 const labels: Record<ChatDetailsField, string> = {
   contextRequest: 'SDK Context request', cliVersion: 'CLI version', model: 'Model', models: 'Model names', effort: 'Effort', level: 'Access', capabilities: 'CLI capabilities', contextLimits: 'Context limits', mcpServers: 'MCP connection reports', skills: 'Loaded skill names', inventory: 'CLI inventory', subagents: 'Subagent reports', sessionUsage: 'Session usage', turnUsage: 'Turn usage', turnTotal: 'Completed turn tokens', context: 'Context fill', limits: 'Plan limits',
 };
 export function ProviderEvidenceNotes({ evidence }: { evidence: ChatDetailsEvidence }) {
-  return <details className="text-xs text-ctp-overlay1" data-testid="provider-evidence-times"><summary>CLI report times</summary>
+  return <details className={textRole.help} data-testid="provider-evidence-times"><summary>CLI report times</summary>
     <p>Only reported fields are listed. A missing field is unknown; no earlier run fills it in.</p>
     {Object.entries(evidence.observedAt).map(([field, at]) => <p key={field}>{labels[field as ChatDetailsField]} · {new Date(at!).toLocaleTimeString()}</p>)}
     {Object.entries(evidence.omitted).filter(([, count]) => count && count > 0).map(([field, count]) => <p key={field}>{labels[field as ChatDetailsField]}: {count} reports or values withheld by the host’s display limits.</p>)}

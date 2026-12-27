@@ -17,6 +17,7 @@ import type {
   ResolvedOrchestrationPolicy,
   TurnOffOrchestrationResult,
 } from '../../../../shared/orchestration-policy';
+import { textRole } from '../../../components/typography';
 import { Modal } from '../../../components/Modal';
 import { Button } from '../../../components/Button';
 import { useRead } from '../../../hooks/useRead';
@@ -227,32 +228,32 @@ export function TurnOffOrchestrationDialog({ agent, projectPath, helperIds, help
   return (
     <Modal open onClose={cancel} title={`Stop ${agent.name} orchestrating?`} width="w-[520px]" testId="turn-off-orchestration" footer={footer}>
       {phase.kind === 'partial' ? (
-        <p className="text-[13px] text-ctp-subtext1 leading-normal" role="alert" data-testid="turn-off-partial">{phase.message}</p>
+        <p className={`${textRole.body} text-ctp-subtext1 leading-normal`} role="alert" data-testid="turn-off-partial">{phase.message}</p>
       ) : phase.kind === 'blocked' ? (
-        <div className="flex flex-col gap-3 text-[13px] text-ctp-subtext1 leading-normal">
+        <div className={`flex flex-col gap-3 ${textRole.body} text-ctp-subtext1 leading-normal`}>
           <p data-testid="turn-off-blocked-summary">{blockedSummary(blocked)}</p>
           <ul className="flex flex-col gap-2" data-testid="turn-off-blocked">
             {blocked.map((b) => (
               <li key={b.agentId}>
-                <div className="text-ctp-text font-medium">{b.name}</div>
+                <div className={`text-ctp-text ${textRole.emphasis}`}>{b.name}</div>
                 <CheckList lines={checkLines(b.checks).filter((l) => l.kind === 'risk' || l.kind === 'failed')} />
               </li>
             ))}
           </ul>
-          <p className="text-xs text-ctp-overlay1" data-testid="turn-off-blocked-note">
+          <p className={textRole.help} data-testid="turn-off-blocked-note">
             {forceable
               ? 'Delete anyway deletes this work along with the helpers’ folders.'
               : 'A helper that couldn’t be checked can’t be deleted. Keep the helpers, or cancel and try again once the check can run.'}
           </p>
         </div>
       ) : (
-        <div className="flex flex-col gap-3 text-[13px] text-ctp-subtext1 leading-normal">
+        <div className={`flex flex-col gap-3 ${textRole.body} text-ctp-subtext1 leading-normal`}>
           <p>
             {agent.name} has {plural(count, 'helper', 'helpers')}. Turning this off removes its helper and connection tools,
             so it can no longer start, message or delete {count === 1 ? 'it' : 'them'}.
           </p>
           {helpers.length > 0 && (
-            <ul className="flex flex-col gap-1 text-xs" data-testid="turn-off-helpers">
+            <ul className={`flex flex-col gap-1 ${textRole.compact}`} data-testid="turn-off-helpers">
               {helpers.map(({ config: h, projectName }) => (
                 <li key={h.id} className="flex items-center gap-2">
                   <span className="text-ctp-text">{h.name}</span>
@@ -264,11 +265,11 @@ export function TurnOffOrchestrationDialog({ agent, projectPath, helperIds, help
               ))}
             </ul>
           )}
-          <p className="text-xs text-ctp-overlay1">
+          <p className={textRole.help}>
             Keeping clears the parent link and leaves {count === 1 ? 'it running or asleep as it is' : 'them running or asleep as they are'}.
             Deleting {count === 1 ? 'stops it and deletes its folder' : 'stops them and deletes their folders'}, after checking that no work would be lost.
           </p>
-          {phase.kind === 'failed' && <p className="text-xs text-ctp-error" role="alert" data-testid="turn-off-error">{phase.message}</p>}
+          {phase.kind === 'failed' && <p className={textRole.error} role="alert" data-testid="turn-off-error">{phase.message}</p>}
         </div>
       )}
     </Modal>

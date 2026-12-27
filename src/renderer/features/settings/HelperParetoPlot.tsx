@@ -3,6 +3,7 @@ import { type KeyboardEvent, useRef, useState } from 'react';
 import { benchmarkEntryKey, isPlottableEntry, type LandscapePoint, type ParetoPoint, type ParetoView, type ProviderLandscape } from '../../../shared/helper-benchmarks';
 import { AUTO_LEVELS, type AutoLevel } from '../../../shared/helper-routing';
 import { BUILTIN_PROVIDER_IDS } from '../../../shared/providers/descriptors';
+import { glyphText, textRole } from '../../components/typography';
 import { settingsHelp } from './SettingsLayout';
 import { providerName } from './helper-auto-pick';
 import { formatCost, formatSuccess, pointKey, pointName, standingText, TIERS } from './helper-chart-text';
@@ -171,7 +172,7 @@ export function Plot({
           : 'Each mark is a selected difficulty. Use Left and Right to move along a provider, Up and Down to change provider, Enter or Space to inspect, and Escape to dismiss.'}
       </p>
       <svg viewBox="0 0 600 260" className="w-full h-auto select-none">
-        <g aria-hidden="true" className="text-ctp-subtext0" fill="currentColor" fontSize="11">
+        <g aria-hidden="true" className={`${textRole.meta} text-ctp-subtext0`} fill="currentColor">
           {[0, 25, 50, 75, 100].map((pct) => (
             <g key={pct}>
               <line x1={LEFT} y1={y(pct)} x2={RIGHT} y2={y(pct)} stroke="currentColor" strokeOpacity={pct === 0 ? 0.55 : 0.24} />
@@ -282,7 +283,7 @@ export function Plot({
                   <>
                     {(active || count > 1) && <circle r="8" fill="none" stroke="currentColor" strokeWidth={active ? 2.5 : 1} />}
                     <ProviderMarker shape={style.shape} />
-                    {count > 1 && !detailed && <text x="10" y="-8" fill="currentColor" fontSize="10" fontWeight="bold">×{count}</text>}
+                    {count > 1 && !detailed && <text x="10" y="-8" fill="currentColor" className={glyphText.chartCount}>×{count}</text>}
                   </>
                 )}
                 {dominated && <circle r="10" fill="none" stroke="currentColor" strokeWidth="1.5" strokeDasharray="2 2" className="text-ctp-red" />}
@@ -321,7 +322,7 @@ export function Plot({
         })}
         {labels.map(({ x: labelX, y: labelY, anchor, text }) => (
           <text key={text} data-testid="helper-pareto-tier-label" x={labelX} y={labelY} textAnchor={anchor} aria-hidden="true" pointerEvents="none"
-            className="text-ctp-text" fill="currentColor" fontSize="10.5" fontWeight="600" stroke="rgb(var(--ctp-base))" strokeWidth="3" paintOrder="stroke">
+            className={glyphText.chartLabel} fill="currentColor" stroke="rgb(var(--ctp-base))" strokeWidth="3" paintOrder="stroke">
             {text}
           </text>
         ))}

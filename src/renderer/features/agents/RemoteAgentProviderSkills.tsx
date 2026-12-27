@@ -1,4 +1,5 @@
 import { useLayoutEffect, useRef, useState } from 'react';
+import { textRole } from '../../components/typography';
 import { Button } from '../../components/Button';
 import { AGENT_PROVIDER_SKILLS, isAgentProviderSkillsInventory, type AgentProviderSkillsAdmission, type AgentProviderSkillsAgent, type AgentProviderSkillsInventory, type AgentProviderSkillsReceipt, type AgentProviderSkillsTarget, type LocalAgentProviderSkillsView } from '../../../shared/remote-agent-provider-skills';
 import { annexPort, remoteAgentEditor, RemoteFileField, type RemoteDraftProps, type RemoteDraftSource, type RemoteFileFieldProps, type RemoteFileKind, type RemoteFilePort } from './RemoteFileEditor';
@@ -45,10 +46,10 @@ export function ProviderSkillsInventoryField({ host, target, generation, connect
   const source = inventory?.token === token ? inventory.value : undefined;
   const name = selected?.token === token ? selected.value : undefined;
   return <section aria-label="Provider skills on disk" className="mt-5 space-y-3">
-    <h3 className="text-sm font-medium">Provider skills on disk</h3>
-    <p className="text-xs text-ctp-subtext0">Files in this agent’s provider folder on the selected host. These names do not prove loading, use or execution. CLI-reported skills remain in Details.</p>
+    <h3 className={textRole.sectionTitle}>Provider skills on disk</h3>
+    <p className={textRole.caption}>Files in this agent’s provider folder on the selected host. These names do not prove loading, use or execution. CLI-reported skills remain in Details.</p>
     {!connected ? <p>Reconnect to read the host’s skills folder.</p> : failed === token ? <p>The host cannot share this skills folder. No local inventory was substituted.</p> : !source ? <p>Reading the host’s skills folder…</p> : <>
-      <p className="text-xs text-ctp-subtext0">{source.provider} · {source.relative}</p>
+      <p className={textRole.caption}>{source.provider} · {source.relative}</p>
       {source.scope === 'shared-project-root' && <p>Agents using this project root share these skill files.</p>}
       {!source.total && <p>The host shared an empty skills folder.</p>}
       <ul aria-label="Host skill files">{source.rows.map(row => <li key={row.name}>

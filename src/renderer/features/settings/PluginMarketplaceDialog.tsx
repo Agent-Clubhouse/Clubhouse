@@ -18,6 +18,7 @@ import { openProjectForPlugins } from '../../plugins/open-project';
 import { acceptMorePermissions, acceptPermissions } from '../../plugins/accepted-permissions';
 import { PERMISSION_DESCRIPTIONS, PERMISSION_RISK_LEVELS } from '../../../shared/plugin-types';
 import type { PluginPermission, PermissionRiskLevel } from '../../../shared/plugin-types';
+import { textRole } from '../../components/typography';
 import { Spinner } from '../../components/Spinner';
 import { Modal } from '../../components/Modal';
 import { settingsInput, settingsHelp } from './SettingsLayout';
@@ -80,12 +81,12 @@ function PermissionRows({ permissions, added = [], notIn }: { permissions: strin
     const level = PERMISSION_RISK_LEVELS[perm as PluginPermission] ?? 'safe';
     return (
       <div key={perm} className="flex items-center gap-3 h-[30px] border-t border-surface-0">
-        <span className="w-[190px] flex-none truncate font-mono text-xs text-ctp-text">{perm}</span>
-        <span className="flex-1 min-w-0 truncate text-xs text-ctp-overlay1">
+        <span className={`w-[190px] flex-none truncate font-mono ${textRole.control}`}>{perm}</span>
+        <span className={`flex-1 min-w-0 truncate ${textRole.help}`}>
           {(PERMISSION_DESCRIPTIONS[perm as PluginPermission] || 'Unknown permission').replace(/ \([^)]*\)$/, '')}
         </span>
-        {added.includes(perm) && <span className="flex-none text-xs text-ctp-warning">Not in {notIn}</span>}
-        <span className={`flex-none text-xs ${RISK_TEXT[level]}`}>{RISK_WORDS[level]}</span>
+        {added.includes(perm) && <span className={`flex-none ${textRole.compact} text-ctp-warning`}>Not in {notIn}</span>}
+        <span className={`flex-none ${textRole.compact} ${RISK_TEXT[level]}`}>{RISK_WORDS[level]}</span>
       </div>
     );
   });
@@ -117,26 +118,26 @@ function PluginCard({ plugin, featured, installed, installing, onInstall, betaPl
       <div className="flex items-start gap-4">
         <div className="flex-1 min-w-0">
           <div className="flex items-baseline gap-2 min-w-0 flex-wrap">
-            <span className="text-[13px] text-ctp-text">{plugin.name}</span>
-            <span className="text-xs text-ctp-overlay1">{meta}</span>
+            <span className={textRole.label}>{plugin.name}</span>
+            <span className={textRole.help}>{meta}</span>
           </div>
-          <p className="text-xs text-ctp-overlay1 mt-px">{plugin.description}</p>
+          <p className={`${textRole.help} mt-px`}>{plugin.description}</p>
           {tags.length > 0 && (
-            <p className="text-xs text-ctp-overlay0 mt-px">{tags.join(', ')}</p>
+            <p className={`${textRole.compact} text-ctp-overlay0 mt-px`}>{tags.join(', ')}</p>
           )}
           {featured && (
-            <p className="text-xs text-ctp-subtext1 mt-0.5">{featured.reason}</p>
+            <p className={`${textRole.caption} mt-0.5`}>{featured.reason}</p>
           )}
           {!complete && (
-            <p className="text-xs text-ctp-error mt-0.5">{INCOMPLETE_LISTING}</p>
+            <p className={`${textRole.error} mt-0.5`}>{INCOMPLETE_LISTING}</p>
           )}
           {complete && !compatible && (
-            <p className="text-xs text-ctp-error mt-0.5">
+            <p className={`${textRole.error} mt-0.5`}>
               Uses plugin API {release.api}, which this version of Clubhouse can&apos;t load.
             </p>
           )}
           {compatible && deprecatedRemoval && (
-            <p className="text-xs text-ctp-warning mt-0.5">
+            <p className={`${textRole.compact} text-ctp-warning mt-0.5`}>
               Uses plugin API {release.api}, which stops loading in {deprecatedRemoval}.
             </p>
           )}
@@ -152,7 +153,7 @@ function PluginCard({ plugin, featured, installed, installing, onInstall, betaPl
           {permissions.length > 0 && (
             <button
               onClick={() => setShowPerms(!showPerms)}
-              className={`text-xs cursor-pointer hover:text-ctp-text ${RISK_TEXT[maxRisk]}`}
+              className={`${textRole.compact} cursor-pointer hover:text-ctp-text ${RISK_TEXT[maxRisk]}`}
               aria-expanded={showPerms}
             >
               {maxRisk !== 'safe' ? `${RISK_WORDS[maxRisk]} · ` : ''}{showPerms ? 'Hide' : 'View'} permissions ({permissions.length})
@@ -172,7 +173,7 @@ function PluginCard({ plugin, featured, installed, installing, onInstall, betaPl
         const betaPermissions = betaComplete ? betaRelease.permissions : [];
         return (<>
           <div className="mt-1.5 flex items-center gap-3">
-            <p className="flex-1 min-w-0 text-xs text-ctp-subtext1">
+            <p className={`flex-1 min-w-0 ${textRole.caption}`}>
               Preview {betaPlugin.latest} is available
               {betaPlugin.marketplaceName ? ` from ${betaPlugin.marketplaceName}` : ''}.
               {!betaComplete && <span className="text-ctp-error"> {INCOMPLETE_LISTING}</span>}
@@ -389,13 +390,13 @@ function LocalPluginMarketplaceDialog({ onClose, hostSelector }: { onClose: () =
         {/* Header */}
         <div className="pb-3">
           {registryVersionWarning && (
-            <p className="mb-2 text-xs text-ctp-warning">
+            <p className={`mb-2 ${textRole.compact} text-ctp-warning`}>
               A newer registry format is available. Update Clubhouse for the best experience.
             </p>
           )}
 
           {customErrorEntries.length > 0 && (
-            <div className="mb-2 text-xs text-ctp-error">
+            <div className={`mb-2 ${textRole.error}`}>
               {customErrorEntries.map(([id, err]) => {
                 const mkt = customMarketplaces.find((m) => m.id === id);
                 return (
@@ -407,7 +408,7 @@ function LocalPluginMarketplaceDialog({ onClose, hostSelector }: { onClose: () =
 
           {showRestartPrompt && (
             <div className="mb-2 flex items-center gap-3">
-              <p className="flex-1 min-w-0 text-xs text-ctp-text">Preview installed. Restart Clubhouse to load the new version.</p>
+              <p className={`flex-1 min-w-0 ${textRole.control}`}>Preview installed. Restart Clubhouse to load the new version.</p>
               <Button
                 onClick={() => window.clubhouse.app.restart()}
                 kind="primary"
@@ -436,7 +437,7 @@ function LocalPluginMarketplaceDialog({ onClose, hostSelector }: { onClose: () =
                   aria-selected={activeTab === tab.key}
                   tabIndex={activeTab === tab.key ? 0 : -1}
                   onClick={() => setActiveTab(tab.key)}
-                  className={`min-h-[22px] px-2 rounded text-xs cursor-pointer transition-colors focus-ring ${
+                  className={`min-h-[22px] px-2 rounded ${textRole.compact} cursor-pointer transition-colors focus-ring ${
                     activeTab === tab.key ? 'bg-surface-1 text-ctp-text' : 'text-ctp-overlay1 hover:text-ctp-text'
                   }`}
                   data-testid={`marketplace-tab-${tab.key}`}
@@ -459,7 +460,7 @@ function LocalPluginMarketplaceDialog({ onClose, hostSelector }: { onClose: () =
 
           {error && (
             <div className="py-12 text-center">
-              <p className="text-[13px] text-ctp-error mb-1">Failed to load marketplace</p>
+              <p className={`${textRole.error} mb-1`}>Failed to load marketplace</p>
               <p className={settingsHelp}>{error}</p>
             </div>
           )}
@@ -488,7 +489,7 @@ function LocalPluginMarketplaceDialog({ onClose, hostSelector }: { onClose: () =
                     }}
                   />
                   {[latest, beta].map(({ installs }, i) => installs[plugin.id]?.error && (
-                    <p key={i} className="text-xs text-ctp-error -mt-1 mb-2">{installs[plugin.id].error}</p>
+                    <p key={i} className={`${textRole.error} -mt-1 mb-2`}>{installs[plugin.id].error}</p>
                   ))}
                 </div>
               ))}

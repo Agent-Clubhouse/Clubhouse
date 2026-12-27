@@ -1,6 +1,7 @@
 /** A paired computer's usage page: its plan limits and its totals. */
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { USAGE_SUMMARY_DAYS, type UsageSummary, type UsageSummaryDays } from '../../../shared/usage-summary';
+import { textRole } from '../../components/typography';
 import { Button } from '../../components/Button';
 import { useUIStore } from '../../stores/uiStore';
 import { SettingsBlock, settingsError, SettingsField, settingsHelp, SettingsPage, SettingsSection } from './SettingsLayout';
@@ -109,7 +110,7 @@ function RemoteUsageSettingsContent({ fingerprint, hostName, connected, generati
           {connected && loading && !summary && <p role="status" className={settingsHelp}>Reading usage summary from {hostName}…</p>}
           {error && <p role="alert" className={settingsError}>{error}</p>}
           {summary && (
-            <div className="space-y-3 text-xs">
+            <div className={`space-y-3 ${textRole.compact}`}>
               {!summary.linesRecorded && (
                 <p role="status" className={settingsHelp}>
                   Usage logging is currently off on {hostName}, so new turns are not being recorded.

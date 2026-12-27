@@ -13,6 +13,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { readThen } from '../../hooks/useRead';
 import { useBusy } from '../../hooks/useSaving';
 import type { ConnectableAgent } from '../../../shared/dispatcher-settings-page';
+import { textRole } from '../../components/typography';
 import { Button } from '../../components/Button';
 import { Toggle } from '../../components/Toggle';
 import { ipcErrorMessage } from '../../utils/ipc-error';
@@ -73,7 +74,7 @@ function AgentRow({ row, dispatcherName, onChanged }: { row: ConnectableAgent; d
   return (
     <li className="flex items-center gap-3 py-2 border-t border-surface-0 first:border-t-0" data-testid={`dispatcher-agent-${row.agentId}`}>
       <div className="flex-1 min-w-0">
-        <div className="text-[13px] text-ctp-text truncate">
+        <div className={`${textRole.label} truncate`}>
           {row.name}
           <span className="text-ctp-overlay1"> in {row.projectName}</span>
         </div>

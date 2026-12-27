@@ -3,6 +3,7 @@ import { ANTIGRAVITY_CLI_TRANSCRIPT_UNAVAILABLE } from './antigravity-transcript
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { DISPATCHER_CONTROLLER_NAME } from '../../../shared/dispatcher-name';
 import { useDispatcherStore } from '../dispatcher/dispatcherStore';
+import { textRole } from '../../components/typography';
 import { Modal } from '../../components/Modal';
 import { Button } from '../../components/Button';
 import { Spinner } from '../../components/Spinner';
@@ -63,7 +64,7 @@ function SessionRow({ session, displayTitle, idx, editValue, onEdit, onRename, o
               value={editValue}
               onChange={(e) => onEdit(e.target.value)}
               placeholder="Enter a name..."
-              className="flex-1 bg-surface-1 border border-surface-2 rounded px-2 py-1 text-xs text-ctp-text focus-ring"
+              className={`flex-1 bg-surface-1 border border-surface-2 rounded px-2 py-1 ${textRole.control} focus-ring`}
               onBlur={onRename}
               onKeyDown={(e) => { if (e.key === 'Escape') { e.preventDefault(); onEdit(null); } }}
             />
@@ -71,16 +72,16 @@ function SessionRow({ session, displayTitle, idx, editValue, onEdit, onRename, o
         ) : (
           <>
             <div className="flex items-center gap-2">
-              <span className="text-sm text-ctp-text truncate">
+              <span className={`${textRole.label} truncate`}>
                 {displayTitle ?? (session.friendlyName || `Session ${session.sessionId.slice(0, 8)}`)}
               </span>
               {idx === 0 && (
-                <span className="text-xs px-1.5 py-0.5 rounded-full bg-ctp-accent/20 text-ctp-accent shrink-0">
+                <span className={`${textRole.compact} px-1.5 py-0.5 rounded-full bg-ctp-accent/20 text-ctp-accent shrink-0`}>
                   latest
                 </span>
               )}
             </div>
-            <div className="text-xs text-ctp-subtext0 mt-0.5">
+            <div className={`${textRole.caption} mt-0.5`}>
               {formatAgo(Date.parse(session.lastActiveAt))}
               <span className="mx-1 opacity-50">·</span>
               <span className="font-mono opacity-60">{session.sessionId.slice(0, 12)}...</span>
@@ -112,7 +113,7 @@ function SessionRow({ session, displayTitle, idx, editValue, onEdit, onRename, o
             onClick={onResume}
             data-testid={`resume-session-${idx}`}
             title={session.blocked ? 'This session kept failing, so a new session starts instead' : undefined}
-            className="px-2.5 py-1 text-xs rounded bg-ctp-accent text-ctp-on-accent hover:bg-ctp-accent/80 cursor-pointer transition-colors font-medium"
+            className={`px-2.5 py-1 ${textRole.compact} ${textRole.emphasis} rounded bg-ctp-accent text-ctp-on-accent hover:bg-ctp-accent/80 cursor-pointer transition-colors`}
           >
             {session.blocked ? 'Start fresh' : 'Resume'}
           </button>
@@ -232,7 +233,7 @@ export function SessionPickerDialog({ agentId, projectPath = '', orchestrator, r
   );
 
   const footer = remoteTarget ? (
-    <p className="w-full text-xs text-ctp-subtext0">Choose a session from this host’s list.</p>
+    <p className={`w-full ${textRole.caption}`}>Choose a session from this host’s list.</p>
   ) : showManual || sessions.length > 0 ? (
     <>
       <input
@@ -268,26 +269,26 @@ export function SessionPickerDialog({ agentId, projectPath = '', orchestrator, r
       testId="session-picker-dialog"
       footer={footer}
     >
-      {listError && <div className="px-4 pt-3 text-sm text-ctp-error" role="alert">{listError} <button type="button" className="text-ctp-accent" onClick={() => { void loadSessions(); }}>Retry</button></div>}
-      {resumeError && <p className="px-4 pt-3 text-sm text-ctp-error" role="alert">{resumeError}</p>}
+      {listError && <div className={`px-4 pt-3 ${textRole.error}`} role="alert">{listError} <button type="button" className="text-ctp-accent" onClick={() => { void loadSessions(); }}>Retry</button></div>}
+      {resumeError && <p className={`px-4 pt-3 ${textRole.error}`} role="alert">{resumeError}</p>}
 
       {/* Session list */}
       <div className="max-h-[380px] overflow-y-auto p-2">
         {isLoading && (
-          <div className="flex items-center justify-center gap-2 py-8 text-ctp-subtext0 text-sm">
+          <div className={`flex items-center justify-center gap-2 py-8 text-ctp-subtext0 ${textRole.body}`}>
             <Spinner size="sm" />
             Loading sessions...
           </div>
         )}
 
         {!isLoading && !listError && visibleSessions.length === 0 && (
-          <div className="flex flex-col items-center justify-center py-8 text-ctp-subtext0 text-sm gap-2">
+          <div className={`flex flex-col items-center justify-center py-8 text-ctp-subtext0 ${textRole.body} gap-2`}>
             <p>{remoteTarget && providerSessionHistory(orchestrator) === 'unsupported' ? ANTIGRAVITY_CLI_TRANSCRIPT_UNAVAILABLE : 'No sessions found'}</p>
             {remoteTarget && providerSessionHistory(orchestrator) === 'unsupported' && <p>Clubhouse does not read Antigravity’s native session history.</p>}
             {!remoteTarget && <button
               type="button"
               onClick={() => setShowManual(true)}
-              className="text-xs text-ctp-accent hover:text-ctp-accent cursor-pointer"
+              className={`${textRole.compact} text-ctp-accent hover:text-ctp-accent cursor-pointer`}
             >
               Enter a session ID manually
             </button>}
@@ -298,7 +299,7 @@ export function SessionPickerDialog({ agentId, projectPath = '', orchestrator, r
         {!isLoading && !listError && visibleSessions.length > 0 && (
           <>
             <div className="px-3 pt-1 pb-1">
-              <span className="text-xs font-medium text-ctp-overlay1">Recent</span>
+              <span className={`${textRole.help} ${textRole.emphasis}`}>Recent</span>
             </div>
             {visibleSessions.slice(0, RECENT_COUNT).map(sessionRow)}
           </>
@@ -308,7 +309,7 @@ export function SessionPickerDialog({ agentId, projectPath = '', orchestrator, r
         {!isLoading && !listError && visibleSessions.length > RECENT_COUNT && (
           <>
             <div className="px-3 pt-3 pb-1">
-              <span className="text-xs font-medium text-ctp-overlay1">Older</span>
+              <span className={`${textRole.help} ${textRole.emphasis}`}>Older</span>
             </div>
             {visibleSessions.slice(RECENT_COUNT).map((session, idx) => sessionRow(session, idx + RECENT_COUNT))}
           </>

@@ -5,6 +5,7 @@ import {
   computeAutoOptimizeProposal,
 } from '../../../shared/helper-benchmarks';
 import type { ProviderRoutingView } from '../../../shared/helper-routing';
+import { textRole } from '../../components/typography';
 import { Button } from '../../components/Button';
 import { settingsHelp } from './SettingsLayout';
 import { orderedProviders, providerName } from './helper-auto-pick';
@@ -50,7 +51,7 @@ function ChangeRow({ provider, change, metricLabel }: { provider: string; change
   return (
     <li data-testid={`helper-optimize-${provider}-${tier}`} className="border-t border-surface-1 py-1.5">
       <p className="break-words text-ctp-text">
-        <span className="font-medium">{TIERS[tier]}</span>: {before ? choiceName(before.model, before.effort) : UNAVAILABLE}
+        <span className={textRole.emphasis}>{TIERS[tier]}</span>: {before ? choiceName(before.model, before.effort) : UNAVAILABLE}
         <span aria-hidden="true"> → </span><span className="sr-only"> changes to </span>
         {choiceName(after.model, after.effort)}
       </p>
@@ -89,7 +90,7 @@ export function AutoOptimizeControls({ optimize, disabled, busy, error, onApply 
   const changed = proposal?.providers.filter(({ changes }) => changes.length > 0) ?? [];
   const names = (ids: readonly string[]) => ids.map(providerName).join(', ');
   return (
-    <div className="mb-3 space-y-2 text-xs">
+    <div className={`mb-3 space-y-2 ${textRole.compact}`}>
       <div className="flex items-center gap-2.5">
         <p className={`${settingsHelp} min-w-0 flex-1`}>
           {canOptimize ? 'Suggests presets from the selected benchmark, using only models your CLIs offer. You review the changes before anything is saved.'
@@ -102,7 +103,7 @@ export function AutoOptimizeControls({ optimize, disabled, busy, error, onApply 
       {proposal && (
         <section role="region" aria-labelledby={headingId} data-testid="helper-optimize-preview" className="space-y-2 rounded-md border border-surface-1 bg-surface-0 p-2.5"
           onKeyDown={(event) => { if (event.key === 'Escape' && !busy) setOpen(false); }}>
-          <h4 id={headingId} ref={heading} tabIndex={-1} className="text-[13px] font-semibold text-ctp-text focus:outline-none">Review Auto-optimize changes</h4>
+          <h4 id={headingId} ref={heading} tabIndex={-1} className={`${textRole.sectionTitle} focus:outline-none`}>Review Auto-optimize changes</h4>
           <p className={settingsHelp}>
             {benchmark.name} {benchmark.version}.
             {proposal.hasChanges ? ' Nothing is saved until you apply. The chart shows the proposed presets over the current ones.'
@@ -111,7 +112,7 @@ export function AutoOptimizeControls({ optimize, disabled, busy, error, onApply 
           </p>
           {changed.map(({ provider, changes }) => (
             <div key={provider}>
-              <h5 className="font-medium text-ctp-text">{providerName(provider)}</h5>
+              <h5 className={`${textRole.subheading} text-ctp-text`}>{providerName(provider)}</h5>
               <ul aria-label={`${providerName(provider)} changes`}>
                 {changes.map((change) => <ChangeRow key={change.tier} provider={provider} change={change} metricLabel={benchmark.metricLabel} />)}
               </ul>

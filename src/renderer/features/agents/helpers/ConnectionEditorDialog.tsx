@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { useMcpBindingStore, type McpBindingEntry } from '../../../stores/mcpBindingStore';
 import { useAgentStore } from '../../../stores/agentStore';
+import { textRole } from '../../../components/typography';
 import { Modal } from '../../../components/Modal';
 import { Button } from '../../../components/Button';
 import type { AgentConnectionSources } from '../../../../shared/connection-sources';
@@ -49,7 +50,7 @@ export function ConnectionEditorDialog({ binding, onClose, backdropTestId = 'wir
     <div onMouseDown={(event) => event.stopPropagation()}>
       {!data ? (
         <Modal open onClose={onClose} title="Edit connection" backdropTestId={backdropTestId}>
-          {error ? <><p role="alert" className="text-xs text-ctp-error">Couldn't read this connection: {error}</p><Button onClick={() => setReload((value) => value + 1)}>Try again</Button></> : <p className="text-xs text-ctp-overlay1">Loading connection...</p>}
+          {error ? <><p role="alert" className={textRole.error}>Couldn't read this connection: {error}</p><Button onClick={() => setReload((value) => value + 1)}>Try again</Button></> : <p className={textRole.help}>Loading connection...</p>}
         </Modal>
       ) : (
         <ConnectionSourcesDialog

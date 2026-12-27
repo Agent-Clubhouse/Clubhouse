@@ -1,4 +1,5 @@
 import type { ReactNode } from 'react';
+import { textRole } from '../../components/typography';
 
 /**
  * Chrome-sized pieces for the agent settings pages (#2015): 13px sentence-case
@@ -7,20 +8,20 @@ import type { ReactNode } from 'react';
  */
 
 export const selectClass =
-  'h-7 w-[200px] rounded-md border border-surface-1 bg-ctp-base px-2 text-xs text-ctp-text focus-ring disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer';
+  `h-7 w-[200px] rounded-md border border-surface-1 bg-ctp-base px-2 ${textRole.control} focus-ring disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer`;
 
 export const inputClass =
-  'h-7 rounded-md border border-surface-1 bg-ctp-crust px-2.5 text-xs text-ctp-text placeholder:text-ctp-placeholder focus-ring disabled:opacity-50 disabled:cursor-not-allowed';
+  `h-7 rounded-md border border-surface-1 bg-ctp-crust px-2.5 ${textRole.control} placeholder:text-ctp-placeholder focus-ring disabled:opacity-50 disabled:cursor-not-allowed`;
 
 export const textareaClass =
-  'w-full rounded-md border border-surface-1 bg-ctp-crust px-2.5 py-2 font-mono text-xs leading-[1.65] text-ctp-text placeholder:text-ctp-placeholder resize-y focus-ring disabled:text-ctp-overlay0 disabled:cursor-not-allowed';
+  `w-full rounded-md border border-surface-1 bg-ctp-crust px-2.5 py-2 font-mono ${textRole.control} leading-[1.65] placeholder:text-ctp-placeholder resize-y focus-ring disabled:text-ctp-overlay0 disabled:cursor-not-allowed`;
 
 /** 13px semibold heading with an optional secondary note beside it. */
 export function SectionHeading({ title, sub }: { title: string; sub?: ReactNode }) {
   return (
     <div className="flex items-baseline gap-2.5 mt-[22px] mb-1">
-      <h3 className="text-[13px] font-semibold text-ctp-text">{title}</h3>
-      {sub && <span className="text-xs text-ctp-overlay1 min-w-0 truncate">{sub}</span>}
+      <h3 className={textRole.sectionTitle}>{title}</h3>
+      {sub && <span className={`${textRole.help} min-w-0 truncate`}>{sub}</span>}
     </div>
   );
 }
@@ -30,8 +31,8 @@ export function PageTitle({ title, sub, right }: { title: string; sub?: ReactNod
   return (
     <div className="flex items-start gap-3 mb-1.5">
       <div className="flex-1 min-w-0">
-        <h2 className="text-lg font-semibold text-ctp-text">{title}</h2>
-        {sub && <div className="text-xs text-ctp-overlay1 mt-0.5">{sub}</div>}
+        <h2 className={textRole.pageTitle}>{title}</h2>
+        {sub && <div className={`${textRole.help} mt-0.5`}>{sub}</div>}
       </div>
       {right && <div className="flex-shrink-0 flex items-center gap-1.5">{right}</div>}
     </div>
@@ -43,5 +44,5 @@ export { SettingsField as Field } from '../settings/SettingsLayout';
 
 /** Label above a text area. */
 export function FieldLabel({ htmlFor, children }: { htmlFor: string; children: ReactNode }) {
-  return <label htmlFor={htmlFor} className="block text-xs text-ctp-overlay1 mb-1">{children}</label>;
+  return <label htmlFor={htmlFor} className={`block ${textRole.help} mb-1`}>{children}</label>;
 }

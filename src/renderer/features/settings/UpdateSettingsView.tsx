@@ -1,5 +1,6 @@
 import { useUpdateStore } from '../../stores/updateStore';
 import { SettingsPage, SettingsField, SettingsToggleField } from './SettingsLayout';
+import { textRole } from '../../components/typography';
 import { Button } from '../../components/Button';
 
 export function UpdateSettingsView() {
@@ -70,7 +71,7 @@ export function UpdateSettingsView() {
             label="Last checked"
             help={settings.lastCheckError ? <span className="text-ctp-error">Couldn't check: {settings.lastCheckError}</span> : undefined}
           >
-            <span className="text-xs text-ctp-subtext1">{new Date(settings.lastCheck).toLocaleString()}</span>
+            <span className={textRole.caption}>{new Date(settings.lastCheck).toLocaleString()}</span>
           </SettingsField>
         )}
       </div>

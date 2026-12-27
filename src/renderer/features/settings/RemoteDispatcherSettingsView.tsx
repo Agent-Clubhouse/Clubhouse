@@ -4,6 +4,7 @@ import type { MobileDispatcherSettings } from '../../../main/services/mobile-dis
 import { useAnnexClientStore } from '../../stores/annexClientStore';
 import { remoteCommand, remoteRead } from '../../services/remote-commands';
 import { useHostObservation } from '../../hooks/useHostObservation';
+import { textRole } from '../../components/typography';
 import { Button } from '../../components/Button';
 import { ConfirmDestructiveAction } from '../../components/ConfirmDestructiveAction';
 import { RemoteDispatcherUsage } from '../annex/RemoteDispatcherUsage';
@@ -260,7 +261,7 @@ export function RemoteDispatcherSettingsView({ satelliteId, hostName }: { satell
               </SettingsField>
             ))}
             <SettingsBlock>
-              <label htmlFor="remote-dispatcher-personality" className="block text-[13px] text-ctp-text mb-1">
+              <label htmlFor="remote-dispatcher-personality" className={`block ${textRole.label} mb-1`}>
                 Personality
               </label>
               <textarea

@@ -20,7 +20,7 @@ export function Toggle({ checked, onChange, disabled, className = '', ...rest }:
       disabled={disabled}
       data-on={String(checked)}
       onClick={() => { if (!disabled) onChange(!checked); }}
-      className={`relative flex-shrink-0 w-7 h-4 rounded-full transition-colors duration-150 ${
+      className={`focus-ring relative flex-shrink-0 w-7 h-4 rounded-full transition-colors duration-150 ${
         checked ? 'bg-ctp-accent' : 'bg-surface-1'
       } ${disabled ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer'} ${className}`}
     >

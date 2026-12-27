@@ -2,6 +2,7 @@
 import { useState } from 'react';
 import type { LandscapePoint, ParetoPoint, ParetoView, ProviderLandscape } from '../../../shared/helper-benchmarks';
 import { AUTO_LEVELS, type AutoLevel } from '../../../shared/helper-routing';
+import { textRole } from '../../components/typography';
 import { Button } from '../../components/Button';
 import type { JumpToPreset } from './HelperParetoChart';
 import { settingsHelp, settingsInput } from './SettingsLayout';
@@ -66,7 +67,7 @@ export function BenchmarkTable({ id, rows, metricLabel, caption, onInspect, jump
   }) : rows;
   return (
     <div className="overflow-x-auto">
-      <table id={id} className="w-full min-w-[720px] border-collapse text-left text-xs">
+      <table id={id} className={`w-full min-w-[720px] border-collapse text-left ${textRole.compact}`}>
         <caption className="py-2 text-left text-ctp-subtext0">{caption}</caption>
         <thead className="bg-surface-0">
           <tr>
@@ -165,7 +166,7 @@ export function LandscapeTable({ id, landscape, metricLabel, benchmarkName, use,
       {missing.length > 0 && <p className={settingsHelp}>No results in this benchmark: {missing.join(', ')}.</p>}
       {rows.length > 0 && (
         <div className="overflow-x-auto">
-          <table className="w-full min-w-[720px] border-collapse text-left text-xs">
+          <table className={`w-full min-w-[720px] border-collapse text-left ${textRole.compact}`}>
             <caption className="py-2 text-left text-ctp-subtext0">All benchmarked models · {benchmarkName} · Cheapest first for each CLI</caption>
             <thead className="bg-surface-0">
               <tr>{LANDSCAPE_COLUMNS(metricLabel).map((label) => <th key={label} scope="col" className="px-2 py-1.5">{label}</th>)}

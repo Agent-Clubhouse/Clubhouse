@@ -1,3 +1,4 @@
+import { textRole } from '../../components/typography';
 import { Button } from '../../components/Button';
 import { Toggle } from '../../components/Toggle';
 import { SettingsField, SettingsSection } from './SettingsLayout';
@@ -7,7 +8,7 @@ export function StatusVersionText({ version }: { version?: StatusVersion }) {
   return <span>App {version?.app ?? 'unknown'} · Version {version?.version ?? 'unknown'} · Build {version?.build ?? 'unknown'} · Platform {version?.platform ?? 'unknown'} · Protocol {version?.protocol ?? 'unknown'}</span>;
 }
 export function StatusObservationText({ observation, pending, error, remote }: { observation?: StatusObservation; pending?: boolean; error?: boolean; remote?: boolean }) {
-  return <p className="text-xs text-ctp-overlay1" role="status">
+  return <p className={textRole.help} role="status">
     {observation ? `Last read ${new Date(observation.checkedAt).toLocaleTimeString()}. ` : 'No status observation yet. '}
     {pending ? 'Reading status…' : error || observation?.stale ? 'Current status is unconfirmed. Existing values are the last observation.' : remote ? 'Reported by the peer at this read.' : 'Observed by this computer.'}
   </p>;
@@ -18,39 +19,39 @@ export function AnnexStatusSection({ observation, pending, error, debug, onDebug
   const snapshot = observation?.snapshot, settings = snapshot?.settings;
   return <SettingsSection title="Status" actions={<Button kind="quiet" disabled={pending} onClick={onRefresh}>Refresh status</Button>}>
     <div className="border-t border-surface-0 py-3 space-y-2" data-testid="annex-status-section">
-      <p className="text-sm text-ctp-text" data-testid="annex-status-summary">
+      <p className={textRole.label} data-testid="annex-status-summary">
         Server {statusOnOff(settings?.server)} · {discoveryRoleText(snapshot?.discovery?.advertise, 'Advertising')} · {snapshot?.peerStoreLoaded ? snapshot.peers.length : 'Unknown'} paired devices
       </p>
       <StatusObservationText observation={observation} pending={pending} error={error} />
       {snapshot && !snapshot.peerStoreLoaded && (
-        <p className="text-xs text-ctp-warning">Saved peer status has not been loaded. An empty list does not mean no devices are paired.</p>
+        <p className={`${textRole.compact} text-ctp-warning`}>Saved peer status has not been loaded. An empty list does not mean no devices are paired.</p>
       )}
       {snapshot?.discovery?.possibleOsBlock && (
-        <p className="text-xs text-ctp-warning" data-testid="annex-status-os-block">
+        <p className={`${textRole.compact} text-ctp-warning`} data-testid="annex-status-os-block">
           Discovery reported an error that macOS and firewalls report when they block local network traffic. Check System Settings › Privacy & Security › Local Network and your firewall.
         </p>
       )}
       <details className="pt-1" data-testid="annex-status-details">
-        <summary className="text-xs text-ctp-subtext0 cursor-pointer hover:text-ctp-text">Status details</summary>
+        <summary className={`${textRole.caption} cursor-pointer hover:text-ctp-text`}>Status details</summary>
         <div className="mt-2 space-y-2">
-          <p className="text-sm text-ctp-text">This computer: {snapshot?.machine.name ?? 'Unknown'}{snapshot?.machine.fingerprint ? ` (${snapshot.machine.fingerprint})` : ''}</p>
-          <p className="text-xs text-ctp-subtext0"><StatusVersionText version={snapshot?.machine.version} /></p>
-          <p className="text-xs text-ctp-subtext0">Server {statusOnOff(settings?.server)} · Client {statusOnOff(settings?.client)} · Network {statusOnOff(settings?.network)}</p>
-          <p className="text-xs text-ctp-subtext0">Scope {settings?.scope === 'loopback' ? 'This computer only' : settings?.scope === 'network' ? 'Network' : settings?.scope === 'selected_interface' ? 'Selected interface' : 'Unknown'} · Discovery {statusOnOff(settings?.discovery)} · Process restriction {statusYesNo(settings?.restricted)}</p>
-          <p className="text-xs text-ctp-subtext0" data-testid="annex-status-discovery">{discoveryRoleText(snapshot?.discovery?.advertise, 'Advertising')} · {discoveryRoleText(snapshot?.discovery?.discover, 'Browsing')}</p>
-          <p className="text-xs text-ctp-overlay1">The operating system's Local Network and firewall permissions are not visible to Clubhouse.</p>
-          {snapshot && <p className="text-xs text-ctp-subtext0">{snapshot.peerStoreLoaded ? snapshot.peers.length : 'Unknown'} paired devices · {snapshot.links.length} observed live links · {snapshot.links.filter(link => link.channel === 'control' && link.duplex).length} links negotiated for duplex</p>}
+          <p className={textRole.label}>This computer: {snapshot?.machine.name ?? 'Unknown'}{snapshot?.machine.fingerprint ? ` (${snapshot.machine.fingerprint})` : ''}</p>
+          <p className={textRole.caption}><StatusVersionText version={snapshot?.machine.version} /></p>
+          <p className={textRole.caption}>Server {statusOnOff(settings?.server)} · Client {statusOnOff(settings?.client)} · Network {statusOnOff(settings?.network)}</p>
+          <p className={textRole.caption}>Scope {settings?.scope === 'loopback' ? 'This computer only' : settings?.scope === 'network' ? 'Network' : settings?.scope === 'selected_interface' ? 'Selected interface' : 'Unknown'} · Discovery {statusOnOff(settings?.discovery)} · Process restriction {statusYesNo(settings?.restricted)}</p>
+          <p className={textRole.caption} data-testid="annex-status-discovery">{discoveryRoleText(snapshot?.discovery?.advertise, 'Advertising')} · {discoveryRoleText(snapshot?.discovery?.discover, 'Browsing')}</p>
+          <p className={textRole.help}>The operating system's Local Network and firewall permissions are not visible to Clubhouse.</p>
+          {snapshot && <p className={textRole.caption}>{snapshot.peerStoreLoaded ? snapshot.peers.length : 'Unknown'} paired devices · {snapshot.links.length} observed live links · {snapshot.links.filter(link => link.channel === 'control' && link.duplex).length} links negotiated for duplex</p>}
           <SettingsField label="Show Annex link debug details" help="Link health, negotiated features and allowed addresses. This view does not change network settings or peer debug permissions.">
             <Toggle aria-label="Show Annex link debug details" checked={debug} onChange={onDebug} />
           </SettingsField>
-          {debug && <div className="text-xs text-ctp-subtext0" data-testid="annex-status-debug">
+          {debug && <div className={textRole.caption} data-testid="annex-status-debug">
             <p>Offered features: {snapshot?.machine.offeredFeatures.join(', ') || 'Unknown'}</p>
             <p>{snapshot?.debugAllowed ? 'Addresses included in this explicitly shared debug observation.' : 'Addresses unavailable: this computer has not shared them through its debug preference.'}</p>
           </div>}
-          <p className="text-xs text-ctp-overlay1">Unpaired discovered services</p>
-          {!snapshot ? <p className="text-xs text-ctp-overlay1">Unknown — status unavailable.</p> : snapshot.discovered.length
-            ? <ul className="text-xs text-ctp-subtext0">{snapshot.discovered.map(peer => <li key={peer.id}>{peer.name}</li>)}</ul>
-            : <p className="text-xs text-ctp-overlay1">None observed in this status read.</p>}
+          <p className={textRole.help}>Unpaired discovered services</p>
+          {!snapshot ? <p className={textRole.help}>Unknown — status unavailable.</p> : snapshot.discovered.length
+            ? <ul className={textRole.caption}>{snapshot.discovered.map(peer => <li key={peer.id}>{peer.name}</li>)}</ul>
+            : <p className={textRole.help}>None observed in this status read.</p>}
         </div>
       </details>
     </div>
@@ -61,7 +62,7 @@ export function AnnexPeerStatusSummary({ peerId, observation, debug }: { peerId:
   const snapshot = observation?.snapshot, peer = snapshot?.peers.find(value => value.id === peerId);
   const links = snapshot?.links.filter(link => link.peerId === peerId) ?? [];
   const health = snapshot?.health.filter(item => item.peerId === peerId) ?? [];
-  return <div className="text-xs text-ctp-overlay1 space-y-1" data-testid="annex-peer-status">
+  return <div className={`${textRole.help} space-y-1`} data-testid="annex-peer-status">
     <p>Last status read: {peer?.online === true ? 'Online' : peer?.online === false ? 'Offline' : 'Unknown'}{observation?.stale ? ' (stale; current state unconfirmed)' : ''}</p>
     <p><StatusVersionText version={peer?.version} /></p>
     <p>Duplex: {snapshot ? duplexStatus(snapshot, peerId) : 'Unknown — status unavailable'}.</p>

@@ -25,6 +25,7 @@ import type { Agent } from '../../../../shared/types';
 import type { AgentGrantsView, GrantChangeMode } from '../../../../shared/agent-grant-changes';
 import { AGENT_CARD_FIELD_MAX, type AgentCardView } from '../../../../shared/dispatcher-agent-card';
 import type { DispatcherState } from '../../../../shared/dispatcher-types';
+import { textRole } from '../../../components/typography';
 import { Button } from '../../../components/Button';
 import { Modal } from '../../../components/Modal';
 import { Toggle } from '../../../components/Toggle';
@@ -43,7 +44,7 @@ export { dispatcherName, connectedSummary, ASKING_TEXT, NO_DESCRIPTION_TEXT, car
 /** Local optimistic switch feedback; remote display uses only recorded request state. */
 export const TURNING_ON_MS = 15_000;
 
-const TEXTAREA_CLASS = 'w-full min-h-[44px] px-2 py-1 rounded-md border border-surface-1 bg-ctp-crust text-xs text-ctp-text leading-normal resize-y focus-ring';
+const TEXTAREA_CLASS = `w-full min-h-[44px] px-2 py-1 rounded-md border border-surface-1 bg-ctp-crust ${textRole.control} leading-normal resize-y focus-ring`;
 const LINK_CLASS = 'text-ctp-link hover:underline cursor-pointer focus-ring rounded-sm';
 const SAVE_FAILED = 'Couldn’t save. Try again.';
 
@@ -189,7 +190,7 @@ export function DispatcherCard({ agent, orch, open, onToggle }: {
             </div>
           </>
         )}
-        {switchError && <p className="pr-3.5 pl-[33px] pt-1 text-xs text-ctp-error" role="alert" data-testid="dispatcher-card-error">{switchError}</p>}
+        {switchError && <p className={`pr-3.5 pl-[33px] pt-1 ${textRole.error}`} role="alert" data-testid="dispatcher-card-error">{switchError}</p>}
       </DetailsCard>
       {permissionsAnchor && (
         <PermissionsPopover
@@ -252,7 +253,7 @@ function CardEdit({ agentId, agentName, view, onSaved, onCancel }: {
 
   return (
     <div
-      className="flex flex-col gap-2 pr-3.5 pl-[33px] pt-1 text-xs"
+      className={`flex flex-col gap-2 pr-3.5 pl-[33px] pt-1 ${textRole.compact}`}
       data-testid="dispatcher-card-editor"
       onKeyDown={(e) => { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); onCancel(); } }}
     >
@@ -361,9 +362,9 @@ function PermissionsPopover({ anchor, name, agentName, rows, failed, onSet, onSh
       data-testid="dispatcher-card-permissions-popover"
       {...{ [LAYER_PORTAL_ATTR]: '' }}
       style={{ left, top, width }}
-      className="fixed z-dropdown max-h-[400px] overflow-y-auto rounded-lg border border-surface-1 bg-ctp-mantle shadow-lg outline-none py-2 text-xs"
+      className={`fixed z-dropdown max-h-[400px] overflow-y-auto rounded-lg border border-surface-1 bg-ctp-mantle shadow-lg outline-none py-2 ${textRole.compact}`}
     >
-      <p id={headingId} className="px-3 pb-1 text-[12.5px] font-semibold text-ctp-text">What {name} can do to {agentName}</p>
+      <p id={headingId} className={`px-3 pb-1 ${textRole.sectionTitle}`}>What {name} can do to {agentName}</p>
       <p className="px-3 pb-2 text-ctp-overlay1">These apply to every agent connected to {name}.</p>
       {failed && <p className="px-3 pb-2 text-ctp-error" role="alert">Couldn’t read {name}’s permissions.</p>}
       {!rows && !failed && <p className="px-3 pb-2 text-ctp-overlay1">Loading…</p>}

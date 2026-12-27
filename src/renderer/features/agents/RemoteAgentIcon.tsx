@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import type { Agent } from '../../../shared/types';
 import { ICON_SOURCE_MAX_BYTES } from '../../../shared/icon-limits';
 import { AGENT_ICON_LIMITS, type AgentIconAdmission, type AgentIconChange, type AgentIconReceipt, type AgentIconTarget, type AgentIconView } from '../../../shared/remote-agent-icon';
+import { textRole } from '../../components/typography';
 import { ImageCropDialog } from '../../components/ImageCropDialog';
 import { Button } from '../../components/Button';
 import { Field } from './agentSettingsUi';
@@ -107,7 +108,7 @@ export function AgentIconField({ agent, host, target, generation, connected, dis
   const editable = !!view?.editable;
   const pending = intent && (!intent.receipt || intent.receipt.state === 'pending' || intent.receipt.applied === null);
   return <Field label="Icon" help="An image in place of the initials. The image is chosen here and saved on the host.">
-    <div className="flex flex-wrap items-center gap-2 text-xs" aria-label="Agent icon">
+    <div className={`flex flex-wrap items-center gap-2 ${textRole.compact}`} aria-label="Agent icon">
       <AgentAvatar agent={agent} size="xs" />
       <input id={`remote-icon-file-${agent.id}`} type="file" accept="image/*" className="sr-only" aria-label="Choose agent image file" disabled={locked || !editable}
         onChange={e => { const file = e.target.files?.[0]; e.target.value = ''; void choose(file); }} />
@@ -117,8 +118,8 @@ export function AgentIconField({ agent, host, target, generation, connected, dis
       {!view && <span>{connected ? 'Reading or unavailable on this host.' : 'Host offline.'}</span>}
       {pending && <Button kind="quiet" disabled={locked} onClick={() => void checkOriginal()}>Check original icon outcome</Button>}
     </div>
-    {error && <p role="alert" className="text-xs text-ctp-error mt-1">{error}</p>}
-    {message && <p role="status" className="text-xs text-ctp-subtext0 mt-1">{message}</p>}
+    {error && <p role="alert" className={`${textRole.error} mt-1`}>{error}</p>}
+    {message && <p role="status" className={`${textRole.caption} mt-1`}>{message}</p>}
     {crop && <ImageCropDialog imageDataUrl={crop} maskShape="circle" onConfirm={confirmCrop} onCancel={() => setCrop(undefined)} />}
   </Field>;
 }

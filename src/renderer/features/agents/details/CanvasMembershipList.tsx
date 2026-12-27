@@ -1,3 +1,4 @@
+import { textRole } from '../../../components/typography';
 import type { CanvasHit } from './agent-canvases';
 import { useId, type ReactNode } from 'react';
 
@@ -12,11 +13,11 @@ export function CanvasMembershipList({ hits, onJump, unavailable, secondary }: {
         aria-label={`${c.name} ${c.scope === 'app' ? 'Home' : 'Project'} ${reason ? 'Unavailable' : 'Jump'}`}
         className="w-[calc(100%-28px)] ml-[22px] h-[30px] flex items-center gap-2 pl-3 pr-2.5 rounded-md text-left hover:bg-surface-0 disabled:opacity-60"
         data-testid="details-canvas-row">
-        <span className="text-[12.5px] text-ctp-text truncate">{c.name}</span>
-        <span className="text-xs text-ctp-overlay1 whitespace-nowrap">{c.scope === 'app' ? 'Home' : 'Project'}</span>
-        <span className="ml-auto text-xs text-ctp-accent">{reason ? 'Unavailable' : 'Jump'}</span>
+        <span className={`${textRole.label} truncate`}>{c.name}</span>
+        <span className={`${textRole.help} whitespace-nowrap`}>{c.scope === 'app' ? 'Home' : 'Project'}</span>
+        <span className={`ml-auto ${textRole.compact} text-ctp-accent`}>{reason ? 'Unavailable' : 'Jump'}</span>
       </button>
-      {reason && <p id={reasonId} className="pl-[33px] pr-3.5 text-xs text-ctp-overlay1">{reason}</p>}
+      {reason && <p id={reasonId} className={`pl-[33px] pr-3.5 ${textRole.help}`}>{reason}</p>}
       {secondary?.(c, index)}
     </li>;
   })}</ul>;

@@ -11,6 +11,7 @@
  */
 
 import { useEffect, useRef } from 'react';
+import { textRole } from '../../components/typography';
 import { Modal } from '../../components/Modal';
 import { useAgentStore } from '../../stores/agentStore';
 import { grantRequestsFor, useGrantRequestStore } from '../../stores/grantRequestStore';
@@ -53,7 +54,7 @@ export function GrantRequestDialog() {
       <div data-testid="grant-request-list" aria-label={`${name}'s permission requests`}>
         <div data-testid={`grant-request-${first.requestId}`}>
           {/* Always here, so a screen reader hears the count change; seen only when more than one waits. */}
-          <p ref={status} tabIndex={-1} role="status" className={`outline-none ${waiting > 1 ? 'mb-2 text-xs text-ctp-overlay1' : 'sr-only'}`}>{waiting > 1 ? `1 of ${waiting} waiting` : '1 waiting'}</p>
+          <p ref={status} tabIndex={-1} role="status" className={`outline-none ${waiting > 1 ? `mb-2 ${textRole.help}` : 'sr-only'}`}>{waiting > 1 ? `1 of ${waiting} waiting` : '1 waiting'}</p>
           <GrantRequestBody r={first} />
         </div>
       </div>

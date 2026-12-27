@@ -2,6 +2,7 @@
  * Proportional token bars for Settings › Usage. They draw no text of their own:
  * the figures beside them are the readable totals.
  */
+import { textRole } from '../../components/typography';
 import { formatTokenCount } from '../../../shared/dispatcher-settings-page';
 import type { UsageRollupTotals } from '../../../shared/usage-rollup.mjs';
 import { complete, figure, tokenMix, WEIGHT, type TokenKind } from './usage-format';
@@ -21,7 +22,7 @@ export function TokenLegend({ rows }: { rows: ReadonlyArray<UsageRollupTotals | 
   const used = new Set(rows.flatMap((t) => tokenMix(t).parts.map((part) => part.kind)));
   if (used.size === 0) return null;
   return (
-    <ul className="flex flex-wrap gap-x-3 gap-y-1 py-1.5 text-xs text-ctp-subtext0" aria-label="Token types" data-testid="usage-token-legend">
+    <ul className={`flex flex-wrap gap-x-3 gap-y-1 py-1.5 ${textRole.caption}`} aria-label="Token types" data-testid="usage-token-legend">
       {Object.entries(KINDS).filter(([key]) => used.has(key as TokenKind)).map(([, kind]) => (
         <li key={kind.name} className="flex items-center gap-1.5">
           <span aria-hidden="true" className={`w-2 h-2 rounded-full ${kind.color}`} />
@@ -77,11 +78,11 @@ export function ProviderShareBar({ providers }: { providers: ReadonlyArray<{ id:
   });
   return (
     <div className="py-2.5 border-t border-surface-0" data-testid="usage-provider-share">
-      <div className="text-xs text-ctp-subtext0 mb-1.5">Share of reported input and output tokens among the providers listed below</div>
+      <div className={`${textRole.caption} mb-1.5`}>Share of reported input and output tokens among the providers listed below</div>
       <div aria-hidden="true" className="flex h-2 rounded-full overflow-hidden bg-surface-0">
         {rows.filter((p) => p.percent > 0).map((p) => <div key={p.id} className={p.color} style={{ width: `${p.percent}%` }} />)}
       </div>
-      <ul className="flex flex-wrap gap-x-3 gap-y-1 mt-1.5 text-xs text-ctp-subtext0">
+      <ul className={`flex flex-wrap gap-x-3 gap-y-1 mt-1.5 ${textRole.caption}`}>
         {rows.map((p) => (
           <li key={p.id} className="flex items-center gap-1.5">
             <span aria-hidden="true" className={`w-2 h-2 rounded-full ${p.color}`} />

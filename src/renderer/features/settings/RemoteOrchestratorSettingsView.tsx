@@ -3,6 +3,7 @@ import { ACCESS_LEVELS, accessLabel, type AccessLevel } from '../../../shared/ag
 import { providerDescriptor } from '../../../shared/providers/descriptors';
 import type { RemoteDefaultAccessResponse, RemoteHeadlessSettingsResponse, RemoteOrchestratorSettingsResponse } from '../../../shared/remote-app-parity';
 import type { SpawnMode } from '../../../shared/types';
+import { textRole } from '../../components/typography';
 import { Toggle } from '../../components/Toggle';
 import { useRemoteRead } from '../../hooks/useRemoteRead';
 import { RemoteAgentAppDefaults } from './RemoteAgentAppDefaults';
@@ -123,7 +124,7 @@ export function RemoteOrchestratorSettingsView(page: RemotePageProps) {
                     onChange={(v) => toggleCli(provider.id, v)}
                   />
                   {isEnabled && (
-                    <label className="flex items-center gap-1.5 text-xs text-ctp-subtext1">
+                    <label className={`flex items-center gap-1.5 ${textRole.caption}`}>
                       <span>Hooks</span>
                       <Toggle
                         aria-label={`${provider.displayName} hook server`}

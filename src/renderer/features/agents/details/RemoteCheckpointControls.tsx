@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import type { Agent } from '../../../../shared/types';
 import { isCheckpointAdmission, isCheckpointReceipt, isCheckpointTarget, isCheckpointView } from '../../../../shared/remote-checkpoint-operation';
 import type { CheckpointAdmission, CheckpointChange, CheckpointReceipt, CheckpointTarget, CheckpointView } from '../../../../shared/remote-checkpoint-operation';
+import { textRole } from '../../../components/typography';
 import { Button } from '../../../components/Button';
 import { useAnnexClientStore } from '../../../stores/annexClientStore';
 import { parseNamespacedId } from '../../../stores/remoteProjectStore';
@@ -147,7 +148,7 @@ export function CheckpointControls({ host, target, generation, connected, onChan
   };
   const locked = busy || !connected || pending;
   const sameTurn = view?.turn?.turnId === intent?.summary.turnId && view?.turn?.sessionId === intent?.sessionId;
-  return <div className="text-xs" data-testid="remote-checkpoint-controls">
+  return <div className={textRole.compact} data-testid="remote-checkpoint-controls">
     <div className="flex flex-wrap gap-2 pl-[33px] pr-3.5 py-1">
       <Button kind="quiet" disabled={locked || !view?.canRevert} onClick={() => { void apply('revert'); }}>Revert last turn…</Button>
       {view?.canUndo && <Button kind="quiet" disabled={locked} onClick={() => { void apply('undo'); }}>Undo revert</Button>}

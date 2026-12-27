@@ -8,6 +8,7 @@ import {
 } from '../../../../shared/agent-auto-routing';
 import { AUTO_LEVELS, isAutoCandidateProvider, type AutoLevel } from '../../../../shared/helper-routing';
 import { providerDescriptor } from '../../../../shared/providers/descriptors';
+import { textRole } from '../../../components/typography';
 import { Button } from '../../../components/Button';
 import { Toggle } from '../../../components/Toggle';
 import { Field, SectionHeading, selectClass } from '../agentSettingsUi';
@@ -127,7 +128,7 @@ export function AutoRoutingSection({
         sub="Opt-in failover on fresh wake and safe points when quota runs low"
       />
       {readState === 'failed' && (
-        <p role="alert" className="text-xs text-ctp-error mb-2 flex items-center gap-2">
+        <p role="alert" className={`${textRole.error} mb-2 flex items-center gap-2`}>
           Couldn&apos;t read Auto routing settings.
           <Button kind="quiet" onClick={onReadAgain}>Read again</Button>
         </p>
@@ -187,7 +188,7 @@ export function AutoRoutingSection({
                 return (
                   <div
                     key={id}
-                    className="flex items-center justify-between gap-2 px-2 py-1 rounded border border-surface-1 text-xs text-ctp-text"
+                    className={`flex items-center justify-between gap-2 px-2 py-1 rounded border border-surface-1 ${textRole.control}`}
                   >
                     <span>{idx + 1}. {name}</span>
                     <span className="flex items-center gap-1">
@@ -249,12 +250,12 @@ export function AutoRoutingSection({
         </>
       )}
       {lastSwitch && (
-        <p className="text-xs text-ctp-subtext0 mt-1" data-testid="agent-auto-routing-last-switch">
+        <p className={`${textRole.caption} mt-1`} data-testid="agent-auto-routing-last-switch">
           {formatAutoSwitchSummary(lastSwitch)}
         </p>
       )}
       {error && (
-        <p role="alert" className="text-xs text-ctp-error mt-1">
+        <p role="alert" className={`${textRole.error} mt-1`}>
           {error}
         </p>
       )}

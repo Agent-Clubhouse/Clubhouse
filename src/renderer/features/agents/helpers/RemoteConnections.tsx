@@ -8,6 +8,7 @@
  */
 
 import { useEffect, useMemo, useState } from 'react';
+import { textRole } from '../../../components/typography';
 import type { Agent } from '../../../../shared/types';
 import { activeAgentLinks, type ConnectionDirection as SavedDirection } from '../../../../shared/connection-grants';
 import { formatAgentAddress, namespacedIdFromAddress } from '../../../../shared/agent-address';
@@ -66,25 +67,25 @@ export function RemoteConnections({ agent, grants, onChanged, openAddress }: {
 
   return (
     <div className="mt-1" data-testid="remote-connections">
-      <div className="ml-[22px] pl-3 pt-2 pb-1 text-xs text-ctp-overlay1">On other computers</div>
+      <div className={`ml-[22px] pl-3 pt-2 pb-1 ${textRole.help}`}>On other computers</div>
       {rows.length > 0 && (
         <ul className="flex flex-col">
           {rows.map((r) => (
             <li key={r.address}>
               <div className="w-[calc(100%-28px)] ml-[22px] min-h-[30px] flex flex-wrap items-start gap-2 py-1.5 pl-3 pr-2.5 rounded-md hover:bg-surface-0" data-testid="remote-connection-row">
                 <div className="min-w-0 flex-1 basis-[12rem] flex flex-col gap-0.5">
-                  <span className="min-w-0 break-words text-[12.5px] text-ctp-text">{nameOf(r)}</span>
-                  <span className="min-w-0 break-words text-xs text-ctp-overlay1">on {machineName(r.machine)}, {META[r.direction]}</span>
-                  {rowDirections(r).flatMap((d) => activeAgentLinks(d)).filter((maker, index, all) => all.findIndex((other) => other.agentId === maker.agentId && other.machineId === maker.machineId) === index).map((maker) => <span key={`${maker.agentId}@${maker.machineId}`} className="min-w-0 break-words text-xs text-ctp-overlay1">Made by {maker.name || maker.agentId} on {machineName(maker.machineId)}</span>)}
-                  {r.inactive && <span className="min-w-0 break-words text-xs text-ctp-overlay1" data-testid="remote-connection-off">Off since {machineName(r.machine)} was removed or paired again</span>}
+                  <span className={`min-w-0 break-words ${textRole.label}`}>{nameOf(r)}</span>
+                  <span className={`min-w-0 break-words ${textRole.help}`}>on {machineName(r.machine)}, {META[r.direction]}</span>
+                  {rowDirections(r).flatMap((d) => activeAgentLinks(d)).filter((maker, index, all) => all.findIndex((other) => other.agentId === maker.agentId && other.machineId === maker.machineId) === index).map((maker) => <span key={`${maker.agentId}@${maker.machineId}`} className={`min-w-0 break-words ${textRole.help}`}>Made by {maker.name || maker.agentId} on {machineName(maker.machineId)}</span>)}
+                  {r.inactive && <span className={`min-w-0 break-words ${textRole.help}`} data-testid="remote-connection-off">Off since {machineName(r.machine)} was removed or paired again</span>}
                 </div>
                 <span className="ml-auto max-w-full flex-shrink-0 flex flex-wrap items-center gap-x-2.5 gap-y-1">
                   {r.inactive && (
-                    <button type="button" disabled={reenabling === r.address} onClick={() => turnBackOn(r)} className="text-xs text-ctp-overlay1 hover:text-ctp-text cursor-pointer disabled:cursor-default" data-testid="remote-connection-reenable">
+                    <button type="button" disabled={reenabling === r.address} onClick={() => turnBackOn(r)} className={`${textRole.help} hover:text-ctp-text cursor-pointer disabled:cursor-default`} data-testid="remote-connection-reenable">
                       Turn back on
                     </button>
                   )}
-                  <button type="button" onClick={() => setManaging(managing === r.address ? null : r.address)} className="text-xs text-ctp-overlay1 hover:text-ctp-text cursor-pointer" data-testid="remote-connection-manage">
+                  <button type="button" onClick={() => setManaging(managing === r.address ? null : r.address)} className={`${textRole.help} hover:text-ctp-text cursor-pointer`} data-testid="remote-connection-manage">
                     Edit
                   </button>
                 </span>
@@ -93,7 +94,7 @@ export function RemoteConnections({ agent, grants, onChanged, openAddress }: {
           ))}
         </ul>
       )}
-      {reenableError && <div className="ml-[22px] pl-3 pt-1 text-xs text-ctp-red" role="alert" data-testid="remote-connection-reenable-error">{reenableError}</div>}
+      {reenableError && <div className={`ml-[22px] pl-3 pt-1 ${textRole.error}`} role="alert" data-testid="remote-connection-reenable-error">{reenableError}</div>}
       {managed && <ConnectionSourcesDialog agentId={agent.id} otherId={managed.address} agentName={agent.name} otherName={nameOf(managed)} targetKind="agent"
         grants={grants} pairs={pairs} remote={{ agentId: agent.id, address: managed.address }} onClose={() => setManaging(null)} onRemoved={onChanged} />}
     </div>

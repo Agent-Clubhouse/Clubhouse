@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { textRole } from '../../../components/typography';
 import { useMcpBindingStore } from '../../../stores/mcpBindingStore';
 import { useAgentStore } from '../../../stores/agentStore';
 import { useDispatcherStore, visibleDispatcherAgentId } from '../../dispatcher/dispatcherStore';
@@ -39,7 +40,7 @@ export function AgentConnectionSummary({ agentId, onNavigate }: { agentId: strin
   };
 
   return (
-    <div className="mb-2 space-y-1 text-xs text-ctp-overlay1" data-testid="agent-connection-summary">
+    <div className={`mb-2 space-y-1 ${textRole.help}`} data-testid="agent-connection-summary">
       <p>{count} outgoing {count === 1 ? 'connection' : 'connections'}.</p>
       {count === 0 && <p>These grants currently reach no agents because there are no outgoing connections.</p>}
       <p>Connected-agent tools also need the sender's Clubhouse permission and the tool's per-direction switch. The reverse direction has its own switches.</p>

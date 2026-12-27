@@ -114,9 +114,14 @@ describe('AddAgentDialog', () => {
     expect(screen.getByText('Claude Code')).toBeInTheDocument();
   });
 
-  it('renders worktree checkbox', async () => {
+  it('labels the worktree switch and keeps it out of form submission', async () => {
     await renderSettled(<AddAgentDialog {...defaultProps} />);
-    expect(screen.getByText('Use git worktree')).toBeInTheDocument();
+    const worktree = screen.getByRole('switch', { name: 'Use git worktree' });
+    expect(worktree).toHaveAccessibleDescription('(isolated branch + directory)');
+    expect(worktree).not.toBeChecked();
+    await userEvent.click(screen.getByText('Use git worktree'));
+    expect(worktree).toBeChecked();
+    expect(defaultProps.onCreate).not.toHaveBeenCalled();
   });
 
   it('renders the Access picker with the levels the CLI has (#2761)', async () => {
@@ -167,8 +172,8 @@ describe('AddAgentDialog', () => {
 
   it('enables worktree option', async () => {
     await renderSettled(<AddAgentDialog {...defaultProps} />);
-    const checkbox = screen.getByRole('checkbox', { name: /worktree/i });
-    await act(async () => { fireEvent.click(checkbox); });
+    const worktree = screen.getByRole('switch', { name: /worktree/i });
+    await act(async () => { fireEvent.click(worktree); });
     await act(async () => { fireEvent.click(screen.getByText('Create Agent')); });
     expect(defaultProps.onCreate).toHaveBeenCalledWith(
       'test-agent', 'indigo', 'default', true, 'claude-code', 'ask', undefined,
@@ -177,7 +182,7 @@ describe('AddAgentDialog', () => {
 
   it('blocks a worktree agent whose name is not a valid folder and branch name (#2221)', async () => {
     await renderSettled(<AddAgentDialog {...defaultProps} />);
-    await act(async () => { fireEvent.click(screen.getByRole('checkbox', { name: /worktree/i })); });
+    await act(async () => { fireEvent.click(screen.getByRole('switch', { name: /worktree/i })); });
     await act(async () => { fireEvent.change(screen.getByDisplayValue('test-agent'), { target: { value: 'x$(touch pwned)' } }); });
     const error = screen.getByTestId('add-agent-name-error');
     expect(error.textContent).toBe('Use only letters, digits, - and _ in the agent name.');

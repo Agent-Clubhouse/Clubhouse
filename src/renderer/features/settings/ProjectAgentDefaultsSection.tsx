@@ -6,6 +6,7 @@ import { ipcErrorMessage } from '../../utils/ipc-error';
 import { usePluginStore } from '../../plugins/plugin-store';
 import { SettingsSection, SettingsField, SettingsSelectField, SettingsToggleField, settingsInput, settingsHelp } from './SettingsLayout';
 import { useLeftoverCleanup } from './useLeftoverCleanup';
+import { textRole } from '../../components/typography';
 import { Button } from '../../components/Button';
 
 const CODE_CLASS = 'font-mono text-ctp-subtext1';
@@ -48,7 +49,7 @@ function OrphanBanner({
       </SettingsField>
       {orphanedPluginIds.map((id) => (
         <div key={id} className="flex items-center gap-4 h-[34px] pl-5 border-t border-surface-0">
-          <span className="flex-1 min-w-0 truncate text-xs font-mono text-ctp-text">{id}</span>
+          <span className={`flex-1 min-w-0 truncate ${textRole.control} font-mono`}>{id}</span>
           <Button onClick={() => clean(id)} disabled={cleaning !== null} kind="ghost">
             {cleaning === id ? 'Cleaning…' : 'Clean up'}
           </Button>
@@ -186,7 +187,7 @@ function ProjectAgentDefaultsEditor({ projectPath }: Props) {
     return (
       <div data-testid="project-agent-defaults-section">
         <SettingsSection title="Default agent settings">
-          <p role="alert" className="text-xs text-ctp-error mb-2">Couldn&apos;t load this project&apos;s default agent settings. {loadError}</p>
+          <p role="alert" className={`${textRole.error} mb-2`}>Couldn&apos;t load this project&apos;s default agent settings. {loadError}</p>
           <Button onClick={load} kind="ghost">Try again</Button>
         </SettingsSection>
       </div>
@@ -217,10 +218,10 @@ function ProjectAgentDefaultsEditor({ projectPath }: Props) {
           What every agent in this project runs under, managed or not. Read each time an agent starts.
         </p>
         {saveError && (
-          <p role="alert" className="text-xs text-ctp-error mb-2">Couldn&apos;t save. {saveError}</p>
+          <p role="alert" className={`${textRole.error} mb-2`}>Couldn&apos;t save. {saveError}</p>
         )}
         {loadError && (
-          <p role="alert" className="text-xs text-ctp-error mb-2">Couldn&apos;t reload this project&apos;s settings. {loadError}</p>
+          <p role="alert" className={`${textRole.error} mb-2`}>Couldn&apos;t reload this project&apos;s settings. {loadError}</p>
         )}
 
         <SettingsSelectField

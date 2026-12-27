@@ -1,6 +1,7 @@
 /** A paired computer's feedback page. */
 import { useState } from 'react';
 import type { FeedbackStatus } from '../../../shared/feedback-types';
+import { textRole } from '../../components/typography';
 import { Button } from '../../components/Button';
 import { useRemoteRead } from '../../hooks/useRemoteRead';
 import { FeedbackHeldReports } from './FeedbackHeldReports';
@@ -72,12 +73,12 @@ function RemoteFeedbackSettings(page: RemotePageProps) {
       {status && facts && (
         <>
           {!status.storage.available && (
-            <p className="text-xs text-ctp-warning mt-3" data-testid="remote-feedback-storage-unavailable">
+            <p className={`${textRole.compact} text-ctp-warning mt-3`} data-testid="remote-feedback-storage-unavailable">
               Feedback on {hostName} needs its system keyring to keep credentials safe, and secure storage is not available right now.
             </p>
           )}
           {facts.noticeText && (
-            <p className="text-xs text-ctp-warning mt-3" role="status" data-testid="remote-feedback-notice">{facts.noticeText}</p>
+            <p className={`${textRole.compact} text-ctp-warning mt-3`} role="status" data-testid="remote-feedback-notice">{facts.noticeText}</p>
           )}
 
           <FeedbackConnection
@@ -97,7 +98,7 @@ function RemoteFeedbackSettings(page: RemotePageProps) {
           />
 
           {message && message !== facts.noticeText && (
-            <p className="text-xs text-ctp-subtext1 mt-2" role="status" data-testid="remote-feedback-message">{message}</p>
+            <p className={`${textRole.caption} mt-2`} role="status" data-testid="remote-feedback-message">{message}</p>
           )}
 
           <FeedbackHeldReports
