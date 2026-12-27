@@ -335,6 +335,8 @@ describe('annex-event-replay withheld and purged events', () => {
     const dropped = replay.pushEvent('chat:event', { agentId: 'a' }, undefined, 40 * mib);
     const kept = replay.pushEvent('chat:event', { agentId: 'b' }, undefined, 40 * mib);
     replay.clearForAgent('b');
+    expect(replay.getOldestSeq()).toBe(0);
+    expect(replay.sizeInBytes()).toBe(0);
     expect(replay.getEventsKeptSince(dropped - 1)).toBeNull();
     expect(replay.getEventsKeptSince(dropped)).toEqual([]);
     expect(replay.getLastSeq()).toBe(kept);
