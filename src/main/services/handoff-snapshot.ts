@@ -237,8 +237,15 @@ export async function openHandoffRepository(worktreeRoot: string, options: { mut
 }
 
 async function gitControls(context: SnapshotGit): Promise<void> {
-  const gitDir = (await git(context, ['rev-parse', '--absolute-git-dir']))?.trimEnd();
-  const commonDir = (await git(context, ['rev-parse', '--git-common-dir']))?.trimEnd();
+  const flags = ['--absolute-git-dir', '--git-common-dir', '--show-toplevel'];
+  const lines = (await git(context, ['rev-parse', ...flags]))?.split('\n') ?? [];
+  // rev-parse has no NUL separator. Ask separately if an embedded newline
+  // makes the boundaries between directory names ambiguous.
+  if (lines.pop() !== '' || lines.length !== flags.length) {
+    lines.length = 0;
+    for (const flag of flags) lines.push(await git(context, ['rev-parse', flag]) ?? '');
+  }
+  const [gitDir, commonDir, top] = lines.map(line => line.trimEnd());
   if (!gitDir || !commonDir) throw new HandoffSnapshotError('invalid_repository');
   const directories = [...new Set([gitDir, commonDir].map((name) => path.resolve(context.root, name)))];
   const identities: string[][] = [];
@@ -262,6 +269,7 @@ async function gitControls(context: SnapshotGit): Promise<void> {
   if (await git(context, ['for-each-ref', '--format=%(refname)', 'refs/replace/'])) {
     throw new HandoffSnapshotError('unsupported_repository');
   }
+  if (!top || await fs.promises.realpath(top) !== context.root) throw new HandoffSnapshotError('invalid_repository');
 }
 
 async function checkDirectories(source: SourceRoot, names = source.required): Promise<void> {
@@ -300,19 +308,25 @@ async function repository(context: SnapshotGit): Promise<HandoffWorktreeManifest
     throw error;
   }
   await gitControls(context);
-  if (paths(await git(context, ['ls-files', '-v', '-z'])).some((entry) => /^[a-zS] /.test(entry))) {
-    throw new HandoffSnapshotError('unsupported_repository');
-  }
-  const top = await git(context, ['rev-parse', '--show-toplevel']);
-  if (!top || await fs.promises.realpath(top.trimEnd()) !== context.root) throw new HandoffSnapshotError('invalid_repository');
-  if (await git(context, ['ls-files', '--unmerged', '-z'])) throw new HandoffSnapshotError('unsafe_entry');
   const base = (await git(context, ['rev-parse', '--verify', '--quiet', 'HEAD^{commit}'], true))?.trim();
-  if (!base) throw new HandoffSnapshotError('no_commits');
   const branch = (await git(context, ['symbolic-ref', '--quiet', '--short', 'HEAD'], true))?.trim();
   const remote = (await git(context, ['config', '--get', 'remote.origin.url'], true))?.trim() ?? null;
-  if (!base || !branch) throw new HandoffSnapshotError('invalid_repository');
+  // Take one fresh index listing after the root and ref reads, just before
+  // checking attributes. -v marks skip-worktree (S), assume-unchanged
+  // (lowercase) and unmerged paths (M). Only H is an ordinary tracked file.
+  const index = paths(await git(context, ['ls-files', '-v', '-z']));
+  if (index.some((entry) => /^[a-zS] /.test(entry))) {
+    throw new HandoffSnapshotError('unsupported_repository');
+  }
+  const tracked = index.map(entry => {
+    if (entry.startsWith('M ')) throw new HandoffSnapshotError('unsafe_entry');
+    if (!entry.startsWith('H ') || entry.length === 2) throw new HandoffSnapshotError('git_failed');
+    return entry.slice(2);
+  });
+  if (!base) throw new HandoffSnapshotError('no_commits');
+  if (!branch) throw new HandoffSnapshotError('invalid_repository');
   await rejectFilteredPaths(context, [...new Set([
-    ...paths(await git(context, ['ls-files', '-z'])),
+    ...tracked,
     ...paths(await git(context, ['ls-tree', '-r', '--name-only', '-z', base])),
   ])]);
   await gitControls(context);
