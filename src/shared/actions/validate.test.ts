@@ -9,7 +9,7 @@ it('validates exact quota keys, range boundaries, and explicit lossy handoff opt
   const failover = { kind: 'failover_provider', target: { kind: 'dispatcher', role: 'both' }, fallbackProviders: ['codex-cli'] };
   const validate = (changes: object, step: object) => validateActionInput({ trigger: { ...trigger, ...changes }, steps: [step] });
   expect(validate({}, { ...failover, allowLossyHandoff: true })).toMatchObject({ ok: true, value: { trigger } });
-  expect(validate({}, failover)).toMatchObject({ ok: false, error: expect.stringContaining('opt-in') });
+  expect(validate({}, failover)).toMatchObject({ ok: false, error: 'Confirm the lossy summary handoff opt-in before saving a provider failover step.' });
   expect(validate({}, { ...failover, allowLossyHandoff: 'true' })).toMatchObject({ ok: false, error: expect.stringContaining('opt-in') });
   const notify = { kind: 'notify_dispatcher', text: 'Review quota' };
   for (const windowKey of ['bucket:Gemini Models|weekly|', 'model:', 'weekly\u007f', 'x'.repeat(201)]) {

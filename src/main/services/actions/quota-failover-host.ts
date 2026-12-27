@@ -1,7 +1,9 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { FAILOVER_HEADROOM_PERCENT, QUOTA_FAILOVER_REASON, type FailoverProviderStep } from '../../../shared/actions';
 import type { DispatcherRole } from '../../../shared/dispatcher-behavior';
+import { errorText } from '../../../shared/error-text';
 import { hasExecutionPolicy, executionPolicyReason } from '../../../shared/execution-policy';
+import { antigravityGroupForModel } from '../../../shared/helper-routing';
 import { quotaBars } from '../../../shared/quota-pace';
 import type { AgentRuntime, PreservedQueuedMessage, QueueStopFreezeHandle, RuntimePendingSnapshot } from '../../../shared/chat';
 import type { DurableAgentConfig, OrchestratorId, ProviderMoveProvenance } from '../../../shared/types';
@@ -11,7 +13,9 @@ import { getAgentRuntime } from '../agent-runtime';
 import { resolveChatDriver } from '../agent-runtime/chat-drivers';
 import { resolveLaunchRuntimePreference } from '../agent-runtime/launch-runtime-preference';
 import { noteNextStartNotice } from '../agent-runtime/stale-session';
-import { checkAvailability, isAgentRunning, isAgentStarting, isAgentStopping, killAgent, spawnAgent, waitForAgentStopped } from '../agent-system';
+import {
+  checkAvailability, isAgentRunning, isAgentStarting, isAgentStopping, killAgent, spawnAgent, waitForAgentStopped, type SpawnAgentParams, type SpawnOutcome,
+} from '../agent-system';
 import { agentTransitionBusy, withAgentTransition } from '../agent-transition';
 import { setAgentChain } from '../app-event-bus';
 import { knownAgent } from '../app-event-sources';
@@ -21,10 +25,11 @@ import {
   isDispatcherEnabled, isDispatcherIdentityAgentId, withDispatcherQuotaProviderMove,
 } from '../dispatcher/dispatcher-service';
 import { agentAccess } from '../free-agent-settings';
+import { logFailure } from '../log-failure';
 import { appLog } from '../log-service';
 import * as notifications from '../notification-service';
 import { listPendingForAgent } from '../annex-permission-queue';
-import { buildProviderMoveBootstrap, clearPreservedQueue, readPreservedQueue, removePreservedQueueMessages, savePreservedQueue } from '../provider-move-bootstrap';
+import { buildProviderMoveBootstrap, clearPreservedQueue, formatPreservedQueueChunk, MAX_PRESERVED_FILE_BYTES, readPreservedQueue, removePreservedQueueMessages, savePreservedQueue } from '../provider-move-bootstrap';
 import { isProviderCoolingDownNow, peekProviderQuota } from '../provider-quota';
 import { appendSettingsAudit, withSettingsSurface } from '../settings-audit';
 import type { StepContext } from './engine-ports';
@@ -41,9 +46,21 @@ interface Target extends FailoverTarget {
   savedProvider: OrchestratorId;
 }
 
-function pendingRefusal(id: string, pending: RuntimePendingSnapshot | undefined): string | undefined {
+/** Whether the provider reports the limit this agent runs under as reached, so its turn can't go on. */
+function providerCapped(provider: OrchestratorId, model: string | undefined): boolean {
+  const quota = peekProviderQuota(provider, { now: Date.now(), ...(model && { model }) });
+  if (quota.state !== 'exhausted') return false;
+  // False means only some model groups are out, which stops this agent only when its own group is one of them.
+  if (quota.unscopedLimitReached !== false) return true;
+  const group = antigravityGroupForModel(model, quota.buckets);
+  return !!group && !!quota.buckets?.some((bucket) => bucket.group === group && bucket.limitReached);
+}
+
+function pendingRefusal(id: string, provider: OrchestratorId, model: string | undefined, pending: RuntimePendingSnapshot | undefined): string | undefined {
   if (pending?.pendingPermissionIds.length || pending?.pendingQuestionIds.length || listPendingForAgent(id).length) return PENDING_FAILOVER_INTERACTION;
   if (!pending) return 'The running chat did not report its pending interactions.';
+  if ((pending.inFlightToolCount ?? 0) > 0) return 'A tool call is still running. Try again once it finishes.';
+  if (pending.hasActiveTurn && !providerCapped(provider, model)) return `It is in the middle of a turn and ${provider} has not reached its limit. Try again once it is idle.`;
   return undefined;
 }
 
@@ -60,7 +77,7 @@ async function readTarget(id: string, path: string, role?: DispatcherRole, saved
     : config.parentAgentId ? 'Helper providers follow their own routing settings.'
       : config.providerMove?.bootstrapPending ? 'A previous provider handoff is waiting for the next wake.'
         : agentTransitionBusy(id) || isAgentStarting(id) || isAgentStopping(id) ? 'The agent is changing state. Try again once it settles.'
-          : running ? (runtime?.kind !== 'chat' ? 'The running agent does not have a chat session.' : pendingRefusal(id, runtime.getPendingSnapshot?.()))
+          : running ? (runtime?.kind !== 'chat' ? 'The running agent does not have a chat session.' : pendingRefusal(id, provider, config.model, runtime.getPendingSnapshot?.()))
             : preferred.mode !== 'chat' ? 'The saved agent is configured for a terminal session.' : undefined;
   return { id, label: role ? `${dispatcherDisplayName(role)} (${role})` : config.name, path, role, config, provider, savedProvider: saved, runtime, running, access: agentAccess(config, path), refusal };
 }
@@ -104,7 +121,7 @@ function liveRefusal(target: Target, freeze?: QueueStopFreezeHandle): string | u
   if (isAgentRunning(target.id) !== target.running || (target.running && runtime !== target.runtime) || isAgentStarting(target.id) || isAgentStopping(target.id)) {
     return 'The agent’s runtime changed before failover.';
   }
-  return target.running ? pendingRefusal(target.id, freeze?.snapshot() ?? runtime?.getPendingSnapshot?.()) : undefined;
+  return target.running ? pendingRefusal(target.id, target.provider, target.config.model, freeze?.snapshot() ?? runtime?.getPendingSnapshot?.()) : undefined;
 }
 
 async function candidateRefusal(provider: OrchestratorId, targets: Target[], headroom: number, now: number): Promise<string | null> {
@@ -127,6 +144,12 @@ function quotaRefusal(provider: OrchestratorId, headroom: number, now: number): 
   return null;
 }
 
+/** An unread, stale or partly read limit doesn't rule a provider out, but nothing confirmed its headroom. */
+function headroomNote(provider: OrchestratorId, now: number): string | undefined {
+  const quota = peekProviderQuota(provider, { now });
+  return quota.state === 'unknown' || quota.incompleteWindows?.length || quota.unreadableWindows?.length ? 'headroom unverified (quota unknown)' : undefined;
+}
+
 type Reserved = <T>(run: () => Promise<T>) => Promise<T>;
 
 /** Hold each agent's lifecycle lease while calling its operations in the proper lease context. */
@@ -145,7 +168,34 @@ interface PreparedTarget {
   freeze?: QueueStopFreezeHandle;
   priorQueue: PreservedQueuedMessage[];
   queueSaved: boolean;
+  /** The stop got past its last safety check, so the agent may be down even if the stop then failed. */
+  stopStarted: boolean;
   stopped: boolean;
+}
+
+/** An error as a sentence of the step's result. */
+const sentence = (error: unknown): string => errorText(error).replace(/[^.!?]$/, '$&.');
+
+/** Bookkeeping after an agent is running again. A failure is logged and never fails or stops the failover. */
+async function afterStart(target: Target, what: string, run: () => Promise<unknown>): Promise<void> {
+  try {
+    await run();
+  } catch (error) {
+    // telemetry-exempt: the running agent already has its handoff
+    logFailure('core:actions', `Could not ${what} after quota failover`, error, { agentId: target.id });
+  }
+}
+
+/** Say it in the agent's next session and as a desktop notification. Never throws. */
+function tell(target: Target, title: string, code: string, message: string): void {
+  try {
+    noteNextStartNotice(target.id, { code, level: 'warn', message });
+    const settings = notifications.getSettings();
+    if (settings.enabled) notifications.sendNotification(title, message, !settings.playSound);
+  } catch (error) {
+    // telemetry-exempt: the step result carries the same message
+    logFailure('core:actions', 'Could not show a quota failover notice', error, { agentId: target.id });
+  }
 }
 
 async function migrate(
@@ -177,7 +227,8 @@ async function migrate(
         const { target } = item;
         if (!target.running) continue;
         await killAgent(target.id, target.path, target.provider, 'agent_tool', {
-          waitForExit: true, throwOnFailure: true, by: 'Quota failover Action', beforeStop: () => assertSafe(item),
+          waitForExit: true, throwOnFailure: true, by: 'Quota failover Action',
+          beforeStop: () => { item.stopStarted = false; assertSafe(item); item.stopStarted = true; },
         });
         item.stopped = await waitForAgentStopped(target.id);
         if (!item.stopped) throw new Error(`${target.label} did not stop cleanly. Its provider was not changed.`);
@@ -193,12 +244,55 @@ async function migrate(
           if (isAgentRunning(target.id)) throw new Error(`${target.label} began running before its provider could be saved.`);
         }));
         committed.set(target.id, provider);
-        noteNextStartNotice(target.id, { code: QUOTA_FAILOVER_REASON, level: 'warn', message: moveNotice(target, provider) });
-        const settings = notifications.getSettings();
-        if (settings.enabled) notifications.sendNotification('Lossy summary handoff', moveNotice(target, provider), !settings.playSound);
+        tell(target, 'Lossy summary handoff', QUOTA_FAILOVER_REASON, moveNotice(target, provider));
       }
     };
 
+    /** Start an agent this step stopped, in chat, or throw. */
+    const start = async (target: Target, params: Partial<SpawnAgentParams>) => {
+      let outcome: SpawnOutcome | undefined;
+      setAgentChain(target.id, ctx.chain);
+      await spawnAgent({
+        agentId: target.id, projectPath: target.path, cwd: target.config.worktreePath || target.path,
+        kind: 'durable', unattended: true, ...params, onOutcome: (result) => { outcome = result; },
+      });
+      if (outcome?.runtime !== 'chat') throw new Error(outcome?.failure ?? 'Chat did not start.');
+    };
+    const restartMoved = async ({ target, move }: PreparedTarget) => {
+      authorize();
+      const bootstrap = await buildProviderMoveBootstrap(target.id, move, await readPreservedQueue(target.id));
+      await leases.get(target.id)!(async () => {
+        await start(target, {
+          orchestrator: provider, resume: false, providerMoveBootstrapHandled: true,
+          mission: bootstrap.text, missionRouted: [{ text: bootstrap.routedSummary, fromClubhouse: true }],
+          beforeCreate: () => { authorize(); assertCandidateQuota(); }, beforeInput: authorize,
+        });
+        await afterStart(target, 'clear the delivered queue', () => removePreservedQueueMessages(target.id, bootstrap.deliveredQueuedIds));
+        await afterStart(target, 'record the delivered handoff', () => updateDurableConfig(target.path, target.id, { providerMove: { ...move, bootstrapPending: false } }));
+      });
+    };
+    /** Put an agent back as it was: its original provider and session, with the queued work its stop took. */
+    const restoreOriginal = async ({ target }: PreparedTarget) => {
+      if (!await waitForAgentStopped(target.id)) throw new Error('It did not finish stopping.');
+      // Read after the stop, which saves the session to resume.
+      const sessionId = (await getDurableConfig(target.path, target.id, { forLaunch: true }))?.lastSessionId;
+      // The saved file is bounded, so a budget above that bound delivers all of it at once.
+      const queue = formatPreservedQueueChunk(await readPreservedQueue(target.id), 2 * MAX_PRESERVED_FILE_BYTES);
+      await leases.get(target.id)!(async () => {
+        await start(target, {
+          orchestrator: target.provider, resume: !!sessionId, sessionId,
+          // Running on another provider than its saved one, as Auto does: the saved model isn't that provider's.
+          ...(target.provider !== target.savedProvider && { autoFailoverSwitch: true }),
+          ...(queue.text && {
+            mission: queue.text,
+            missionRouted: [{ text: `Delivering ${queue.deliveredIds.length} queued message(s) kept while a provider failover was undone.`, fromClubhouse: true }],
+          }),
+        });
+        if (queue.deliveredIds.length) await afterStart(target, 'clear the restored queue', () => removePreservedQueueMessages(target.id, queue.deliveredIds));
+      });
+    };
+
+    let failure: unknown;
     try {
       for (const target of targets) {
         if (!sameTarget(target, await getDurableConfig(target.path, target.id, { forLaunch: true }))) throw new Error(`${target.label} settings changed before failover.`);
@@ -211,7 +305,7 @@ async function migrate(
           ...(target.config.effort && { previousEffort: target.config.effort }),
           ...(transcriptSessionId && { transcriptSessionId }), bootstrapPending: true,
         };
-        const item: PreparedTarget = { target, move, freeze, priorQueue: [], queueSaved: false, stopped: false };
+        const item: PreparedTarget = { target, move, freeze, priorQueue: [], queueSaved: false, stopStarted: false, stopped: false };
         prepared.push(item);
         assertSafe(item);
         const queued = freeze?.snapshot().queuedMessages ?? [];
@@ -226,29 +320,13 @@ async function migrate(
       if (step.target.kind === 'dispatcher') {
         await withDispatcherQuotaProviderMove(step.target.role ?? 'both', provider, targets.map((target) => target.id), moveRecords);
       } else await moveRecords();
-
-      for (const { target, move, stopped } of prepared) {
-        if (!stopped) continue;
-        authorize();
-        const bootstrap = await buildProviderMoveBootstrap(target.id, move, await readPreservedQueue(target.id));
-        await leases.get(target.id)!(async () => {
-          let started = false;
-          setAgentChain(target.id, ctx.chain);
-          await spawnAgent({
-            agentId: target.id, projectPath: target.path, cwd: target.config.worktreePath || target.path,
-            kind: 'durable', orchestrator: provider, resume: false, unattended: true,
-            mission: bootstrap.text, missionRouted: [{ text: bootstrap.routedSummary, fromClubhouse: true }],
-            beforeCreate: () => { authorize(); assertCandidateQuota(); }, beforeInput: authorize,
-            onOutcome: (outcome) => { started = outcome.runtime === 'chat'; },
-          });
-          if (!started) throw new Error(`${target.label} was moved but could not restart. Its lossy handoff remains pending for its next wake.`);
-          await removePreservedQueueMessages(target.id, bootstrap.deliveredQueuedIds);
-          await updateDurableConfig(target.path, target.id, { providerMove: { ...move, bootstrapPending: false } });
-        });
-      }
+    } catch (error) {
+      // telemetry-exempt: thrown below once every stopped agent has been restarted
+      failure = error;
     } finally {
       for (const item of prepared) {
-        if (item.queueSaved && !item.stopped && item.target.runtime?.isRunning()) {
+        // Once a stop began, the saved copy may be the only one left.
+        if (item.queueSaved && !item.stopStarted && item.target.runtime?.isRunning()) {
           try {
             if (item.priorQueue.length) await savePreservedQueue(item.target.id, item.priorQueue);
             else await clearPreservedQueue(item.target.id);
@@ -260,7 +338,34 @@ async function migrate(
         item.freeze?.release(item.stopped);
       }
     }
-    return targets.map((target) => moveNotice(target, provider)).join(' ');
+
+    // Outside the Dispatcher's own queue, which each of its starts waits for. One role never holds up the other.
+    const report = failure === undefined ? [] : [sentence(failure)];
+    let failed = failure !== undefined;
+    for (const item of prepared) {
+      const { target } = item;
+      const moved = committed.has(target.id);
+      if (moved) report.push(moveNotice(target, provider));
+      if (!item.stopStarted) continue;
+      try {
+        if (moved) await restartMoved(item);
+        else {
+          await restoreOriginal(item);
+          report.push(`${target.label} was restarted on ${target.provider}.`);
+        }
+      } catch (error) {
+        // telemetry-exempt: logged here and thrown below with every other role's result
+        failed = true;
+        const problem = moved
+          ? `${target.label} was moved but could not restart: ${sentence(error)} Its lossy handoff remains pending for its next wake.`
+          : `${target.label} was not moved and could not be restarted on ${target.provider}: ${sentence(error)} Wake it to continue. Its queued messages are saved.`;
+        report.push(problem);
+        if (!moved) tell(target, 'Provider failover did not finish', 'quota_failover_rollback_failed', problem);
+        logFailure('core:actions', moved ? 'Could not restart an agent after quota failover' : 'Could not restore an agent after a refused quota failover', error, { agentId: target.id });
+      }
+    }
+    if (failed) throw new Error(report.join(' '));
+    return report.join(' ');
   });
 }
 
@@ -280,17 +385,19 @@ export function quotaFailoverStep(step: FailoverProviderStep, ctx: StepContext, 
   const committed = new Map<string, OrchestratorId>();
   const actor = actionAuditActor(ctx);
   const deps: FailoverDeps<Target> = {
-    now: Date.now, targets: readTargets, candidateRefusal,
+    now: Date.now, targets: readTargets, candidateRefusal, candidateNote: headroomNote,
     migrate: (plan, step, ctx) => withSettingsSurface(actor.surface, actor.actorId, () => migrate(plan.targets, plan.provider, step, ctx, committed)),
     async audit(_step, ctx, plan, failure) {
-      const code = failure?.code ?? 'quota_failover_action';
+      const code = failure?.code ?? QUOTA_FAILOVER_REASON;
       const targets = plan?.targets ?? [];
       for (const target of targets.length ? targets : [undefined]) {
+        // A saved move stands even when another role, or its own restart, failed.
+        const refused = !!failure && !(target && committed.has(target.id));
         await appendSettingsAudit({
           ...actor, scope: target?.role || step.target.kind === 'dispatcher' ? 'app' : 'agent',
           targetId: target?.id ?? (step.target.kind === 'agent' ? step.target.agentId : undefined),
           key: 'orchestrator', before: target?.provider, after: target ? committed.get(target.id) ?? target.provider : undefined,
-          outcome: failure ? 'refused' : 'ok', code,
+          outcome: refused ? 'refused' : 'ok', code,
         });
       }
       appLog('core:actions', failure ? 'warn' : 'info', 'Quota provider failover action evaluated', {

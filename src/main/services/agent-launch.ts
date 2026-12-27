@@ -166,10 +166,14 @@ export class AgentLaunch {
     }
   }
 
-  /** Desktop wake calls spawn directly. MCP wake already includes this bootstrap. */
+  /**
+   * The first wake after a quota Action, whoever asks for it, starts a new session with the summary and the
+   * preserved queue ahead of the caller's own mission. A strict resume names its session, so it is left alone.
+   */
   private async prepareQuotaWake(): Promise<void> {
     const move = this.firstConfig?.providerMove;
-    if (this.params.unattended !== false || this.params.strictResume || !move?.bootstrapPending
+    const { providerMoveBootstrapHandled, autoFailoverSwitch, strictResume, mission, missionRouted } = this.params;
+    if (providerMoveBootstrapHandled || autoFailoverSwitch || strictResume || !move?.bootstrapPending
       || move.reason !== QUOTA_FAILOVER_REASON || move.targetProvider !== this.firstConfig?.orchestrator) return;
     const { buildProviderMoveBootstrap, readPreservedQueue } = await import('./provider-move-bootstrap');
     const bootstrap = await buildProviderMoveBootstrap(this.params.agentId, move, await readPreservedQueue(this.params.agentId));
@@ -179,8 +183,9 @@ export class AgentLaunch {
       orchestrator: move.targetProvider,
       resume: false,
       sessionId: undefined,
-      mission: this.params.mission ? `${bootstrap.text}\n\n---\n\n${this.params.mission}` : bootstrap.text,
-      missionRouted: [{ fromClubhouse: true, text: bootstrap.routedSummary }, ...(this.params.missionRouted ?? [])],
+      mission: mission ? `${bootstrap.text}\n\n---\n\n${mission}` : bootstrap.text,
+      // Chat shows these parts in place of the text, so a mission without parts of its own needs one.
+      missionRouted: [{ fromClubhouse: true, text: bootstrap.routedSummary }, ...(missionRouted ?? (mission ? [{ text: mission }] : []))],
     };
   }
 

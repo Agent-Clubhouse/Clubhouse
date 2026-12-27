@@ -15,7 +15,8 @@ export function evaluateQuotaTrigger(
   now: number,
   staleMs: number,
 ): { fire: boolean; detail: string; state?: QuotaTriggerState } {
-  const window = windows.filter((value) => quotaWindowKey(value) === trigger.windowKey)
+  // A reading whose reset has passed says nothing about the window that followed it.
+  const window = windows.filter((value) => quotaWindowKey(value) === trigger.windowKey && (value.resetsAt === undefined || value.resetsAt > now))
     .reduce<QuotaWindow | undefined>((latest, value) => !latest || value.asOf > latest.asOf ? value : latest, undefined);
   const label = `${trigger.provider} ${trigger.windowKey}`;
   if (!window || now - window.asOf > staleMs) {

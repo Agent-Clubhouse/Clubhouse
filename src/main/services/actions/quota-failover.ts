@@ -27,6 +27,8 @@ export interface FailoverDeps<T extends FailoverTarget> {
   now(): number;
   targets(step: FailoverProviderStep): Promise<T[] | Refusal>;
   candidateRefusal(provider: OrchestratorId, targets: T[], headroom: number, now: number): Promise<string | null>;
+  /** What could not be checked about an accepted provider, for the preview. */
+  candidateNote?(provider: OrchestratorId, now: number): string | undefined;
   migrate(plan: Extract<FailoverPlan<T>, { provider: OrchestratorId }>, step: FailoverProviderStep, ctx: StepContext): Promise<string>;
   audit(step: FailoverProviderStep, ctx: StepContext, plan: FailoverPlan<T> | undefined, failure: Refusal | undefined): Promise<void>;
 }
@@ -72,7 +74,8 @@ export async function runFailover<T extends FailoverTarget>(
       detail = failure.detail;
     } else if (dryRun) {
       const targets = plan.targets.map((target) => `${target.label} from ${target.provider}`).join(', ');
-      detail = `Would move ${targets} to ${plan.provider} using a lossy summary handoff. ${plan.targets.some((target) => target.running) ? 'Running targets would restart.' : 'Sleeping targets would stay asleep.'}`;
+      const note = deps.candidateNote?.(plan.provider, deps.now());
+      detail = `Would move ${targets} to ${plan.provider} using a lossy summary handoff. ${plan.targets.some((target) => target.running) ? 'Running targets would restart.' : 'Sleeping targets would stay asleep.'}${note ? ` ${plan.provider}: ${note}.` : ''}`;
     } else {
       detail = await deps.migrate(plan, step, ctx);
     }

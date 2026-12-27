@@ -196,7 +196,7 @@ function readHelperAutoRuleStep(raw: Record<string, unknown>): HelperAutoRuleSte
 }
 
 function readFailoverStep(raw: Record<string, unknown>): FailoverProviderStep {
-  if (raw.allowLossyHandoff !== true) refuse('Provider failover requires explicit lossy summary handoff opt-in (allowLossyHandoff: true).');
+  if (raw.allowLossyHandoff !== true) refuse('Confirm the lossy summary handoff opt-in before saving a provider failover step.');
   const { fallbackProviders, target } = raw;
   if (!Array.isArray(fallbackProviders) || fallbackProviders.length < 1 || fallbackProviders.length > 6
     || new Set(fallbackProviders).size !== fallbackProviders.length

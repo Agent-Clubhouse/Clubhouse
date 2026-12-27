@@ -33,6 +33,14 @@ describe('quota failover planning', () => {
     expect(deps.audit).not.toHaveBeenCalled();
   });
 
+  it('says in the preview when the chosen provider has no verified headroom', async () => {
+    const { ctx, deps } = harness();
+    const candidateNote = vi.fn(() => 'headroom unverified (quota unknown)');
+    const result = await runFailover(step, ctx, { ...deps, candidateNote }, true);
+    expect(result.detail).toContain('codex-cli: headroom unverified (quota unknown).');
+    expect(candidateNote).toHaveBeenCalledExactlyOnceWith('codex-cli', now);
+  });
+
   it('refuses a pending interaction before evaluating any candidate and audits execution', async () => {
     const { ctx, deps } = harness();
     deps.targets.mockResolvedValue([{ ...target, refusal: PENDING_FAILOVER_INTERACTION }]);

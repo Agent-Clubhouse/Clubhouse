@@ -176,7 +176,7 @@ function expectNoRuntime() {
   expect(host.awake).not.toHaveBeenCalled();
 }
 
-describe('desktop wake after a quota Action', () => {
+describe('first wake after a quota Action', () => {
   const move = { reason: 'quota_failover_action', previousProvider: 'claude-code', targetProvider: 'codex-cli', bootstrapPending: true };
   const queue = [{ messageId: 'q1', text: 'Finish the review' }];
 
@@ -194,6 +194,37 @@ describe('desktop wake after a quota Action', () => {
     });
     expect(host.removePreserved).toHaveBeenCalledExactlyOnceWith(id, ['q1']);
     expect(host.update).toHaveBeenCalledWith(project, id, { providerMove: { ...move, bootstrapPending: false } });
+  });
+
+  // Dispatcher chat and Annex leave `unattended` out; a group wake sets it.
+  it.each([{}, { unattended: true }, { unattended: false }])('delivers the summary and queue ahead of the mission for a wake with %j', async (caller) => {
+    const missionRouted = [{ sender: { name: 'Reviewer' }, text: 'Ship it' }];
+    await launch({ ...caller, resume: true, sessionId: 'previous', mission: 'Please ship it', missionRouted });
+    expect(host.chat.mock.calls[0][0]).toMatchObject({
+      resume: false, sessionId: undefined, mission: 'Lossy summary handoff\n\n---\n\nPlease ship it',
+      missionRouted: [{ fromClubhouse: true, text: 'Fresh native session' }, ...missionRouted],
+    });
+    expect(host.removePreserved).toHaveBeenCalledExactlyOnceWith(id, ['q1']);
+    expect(host.update).toHaveBeenCalledWith(project, id, { providerMove: { ...move, bootstrapPending: false } });
+  });
+
+  it('still shows a mission that came without parts of its own', async () => {
+    await launch({ unattended: true, mission: 'Please ship it' });
+    expect(host.chat.mock.calls[0][0].missionRouted).toEqual([{ fromClubhouse: true, text: 'Fresh native session' }, { text: 'Please ship it' }]);
+  });
+
+  it.each([{ providerMoveBootstrapHandled: true }, { autoFailoverSwitch: true }])('leaves the handoff to a caller that built it: %j', async (caller) => {
+    await launch({ ...caller, unattended: true, mission: 'Summary already here' });
+    expect(host.bootstrap).not.toHaveBeenCalled();
+    expect(host.chat.mock.calls[0][0].mission).toBe('Summary already here');
+    expect(host.removePreserved).not.toHaveBeenCalled();
+    expect(host.update.mock.calls.some(([, , update]) => update?.providerMove)).toBe(false);
+  });
+
+  it('keeps the running agent when recording the delivered handoff fails', async () => {
+    host.removePreserved.mockRejectedValue(new Error('disk full'));
+    await expect(launch({ unattended: true })).resolves.toBeUndefined();
+    expect(host.outcome).toHaveBeenCalledWith(expect.objectContaining({ runtime: 'chat' }));
   });
 
   it('keeps the bootstrap and preserved queue when chat fails to start', async () => {

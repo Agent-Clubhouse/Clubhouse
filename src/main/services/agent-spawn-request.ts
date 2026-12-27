@@ -87,6 +87,11 @@ export interface SpawnAgentParams extends ExecutionPolicy {
   onLaunchAccess?: (launchAccess: LaunchAccess) => void;
   /** Main-only: marks a safe-point Auto failover wake so saved CLI model/effort/context are not bled across providers (#4766). */
   autoFailoverSwitch?: boolean;
+  /**
+   * Main-only: the caller already put the pending provider move's summary and queued work in `mission`, and
+   * settles it after the start. Every other durable wake has AgentLaunch add and settle them.
+   */
+  providerMoveBootstrapHandled?: boolean;
   /** Main-only: marks that helper Auto wake re-routing already ran for this launch (e.g. from start_helper or wake_helper). */
   helperRoutingResolved?: boolean;
   /**
