@@ -1,4 +1,5 @@
 import React, { useMemo, useState, useEffect, useCallback } from 'react';
+import { useShallow } from 'zustand/react/shallow';
 import type { AgentCanvasView as AgentCanvasViewType, CanvasView } from './canvas-types';
 import type { PluginAPI, AgentInfo } from '../../../../shared/plugin-types';
 import type { AccessLevel } from '../../../../shared/agent-access';
@@ -43,14 +44,20 @@ export function AgentCanvasView({ view, api, onUpdate, zoneThemeId, onCreateAgen
   const [selectedProjectId, setSelectedProjectId] = useState<string | null>(null);
   const [showCreateDialog, setShowCreateDialog] = useState(false);
   const [createError, setCreateError] = useState<string | null>(null);
-  // The Dispatcher by the name the user gave it, else its working name.
-  const dispatcherName = useDispatcherStore((s) => s.state?.config?.name?.trim() || 'Dispatcher');
+  // The Dispatcher can load after an old board, independently of the agent
+  // list. A picker needs both IDs to refresh its filter. An assigned card
+  // only needs the name if it turns out to belong to the Dispatcher.
+  const agentId = view.agentId;
+  const dispatcher = useDispatcherStore(useShallow(({ state }) => {
+    if (!agentId) return { agentId: state?.agentId, chatAgentId: state?.chatAgentId };
+    if (!isDispatcherAgent({ id: agentId, projectId: view.projectId ?? '' })) return null;
+    return { name: state?.config?.name?.trim() || 'Dispatcher' };
+  }));
   // The picker's project may not have its saved agents yet (#4460).
   const pickerProjectId = isAppMode ? selectedProjectId : api.context.projectId;
   const loadingAgents = useAgentStore((s) => !view.agentId && !!pickerProjectId && !!s.loadingAgentLists[pickerProjectId]);
 
   // The Dispatcher has its own pane and is never a canvas card (#3184).
-  const agentId = view.agentId;
   const assignedAgent = useCanvasAgents(api.agents, agentId ? (data) => {
     const agent = data.byId.get(agentId);
     if (!agent || isDispatcherAgent(agent)) return null;
@@ -179,11 +186,11 @@ export function AgentCanvasView({ view, api, onUpdate, zoneThemeId, onCreateAgen
   }, [view.agentId, assignedAgent, agentFetchTriggered, view.projectId, view.metadata, api.projects]);
 
   // A card that names the Dispatcher (an older board, a remote edit) says where it lives instead.
-  if (view.agentId && isDispatcherAgent({ id: view.agentId, projectId: view.projectId ?? '' })) {
+  if (dispatcher?.name) {
     return (
       <div className="flex flex-col items-center justify-center h-full gap-2 p-4 text-center" data-testid="canvas-dispatcher-card">
-        <span className="text-xs text-ctp-subtext0">{dispatcherName} has its own pane and can’t be on a canvas.</span>
-        <button type="button" onClick={() => openDispatcher()} className="text-xs text-ctp-accent hover:underline cursor-pointer focus-ring rounded">Open {dispatcherName}</button>
+        <span className="text-xs text-ctp-subtext0">{dispatcher.name} has its own pane and can’t be on a canvas.</span>
+        <button type="button" onClick={() => openDispatcher()} className="text-xs text-ctp-accent hover:underline cursor-pointer focus-ring rounded">Open {dispatcher.name}</button>
       </div>
     );
   }

@@ -10,6 +10,7 @@ import { createAgentsAPI } from '../../plugin-api-agents';
 import { createMockAPI, createMockContext } from '../../testing';
 import { agentCardFields } from './canvas-operations';
 import { useCanvasAgents } from './canvas-agents';
+import { useCanvasAttention } from './canvas-attention';
 import { getProjectCanvasStore, MainPanel } from './main';
 
 afterEach(() => {
@@ -62,7 +63,8 @@ async function board(projectId: string) {
 }
 
 it('updates only the affected card and shares the status read with attention tracking', async () => {
-  const { headers, bodies, list, detail, card, reset } = await board('canvas-agent-detail');
+  const { headers, bodies, list, detail, card, reset, api, store } = await board('canvas-agent-detail');
+  const { result } = renderHook(() => useCanvasAttention(store.getState().views, api));
   const alert = { state: 'needs_permission' as const, message: 'Approve', timestamp: 1 };
   act(() => useAgentStore.setState({ agentDetailedStatus: { 'agent-3': alert } }));
   expect(card(3).getByTestId('canvas-view-attention')).toHaveTextContent('Needs you');
@@ -72,7 +74,10 @@ it('updates only the affected card and shares the status read with attention tra
   expect(list).not.toHaveBeenCalled();
 
   reset();
-  act(() => useAgentStore.setState({ agentDetailedStatus: { 'agent-3': alert, other: alert } }));
+  const changed = { ...alert, message: 'Different question' };
+  act(() => useAgentStore.setState({ agentDetailedStatus: { 'agent-3': changed } }));
+  expect(result.current.get(store.getState().views[3].id)?.message).toBe('Different question');
+  act(() => useAgentStore.setState({ agentDetailedStatus: { 'agent-3': changed, other: alert } }));
   expect(headers).toEqual([]);
   expect(bodies).toEqual([]);
   expect(list).not.toHaveBeenCalled();
