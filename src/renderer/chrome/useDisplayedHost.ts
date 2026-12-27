@@ -22,11 +22,12 @@ interface DisplayedHostInput {
 export function resolveDisplayedHost(input: DisplayedHostInput): string | null {
   if (input.tour) return null;
   if (input.newAgent) return input.newAgent.projectId ? hostOf(input.newAgent.projectId) : input.host;
-  if (input.tab === 'settings' || input.tab === 'help' || input.tab.startsWith('plugin:app:')) return null;
+  if (input.tab === 'settings' || input.tab === 'help') return null;
   if (input.dispatcherOpen && input.dispatcher) {
     const target = input.machine;
     return target ? input.satellites.find(s => s.fingerprint.toLowerCase() === target.toLowerCase())?.id ?? null : null;
   }
+  if (input.tab.startsWith('plugin:app:')) return null;
   return input.project ? hostOf(input.project) : input.host;
 }
 

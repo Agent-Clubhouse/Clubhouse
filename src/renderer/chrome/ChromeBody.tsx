@@ -1,13 +1,12 @@
-import { useLegacyPluginTabs } from './pluginTabSurfaces';
+import { pluginTabRoute, usePluginHost, usePluginView } from './pluginTabSurfaces';
 import { isRetiredTitleTab } from './retiredTitleTabs';
 import { usePluginStore } from '../plugins/plugin-store';
 import { CanvasHubView } from './CanvasHubView';
-import { CANVAS_HUB_VIEW_ID } from './coreAppItems';
+import { CANVAS_HUB_VIEW_ID, CANVAS_VIEW_ID } from './coreAppItems';
 import { useDispatcherRestore } from '../features/dispatcher/useDispatcherRestore';
 import { useEffect, useLayoutEffect, useMemo, useRef } from 'react';
 import { useProjectStore } from '../stores/projectStore';
 import { useUIStore } from '../stores/uiStore';
-import { useRemoteProjectStore, parseNamespacedId } from '../stores/remoteProjectStore';
 import { ResizeDivider } from '../components/ResizeDivider';
 import { MainContentView } from '../panels/MainContentView';
 import { PluginContentView } from '../panels/PluginContentView';
@@ -45,25 +44,41 @@ const SURFACE_FOR_MODE: Record<SidebarMode, ChromeSurface> = {
   'agent-settings': 'sidebar_agent_settings',
 };
 
-function AppPluginContent({ pluginId }: { pluginId: string }) {
-  // A core app view (Group Projects) is the app's own: no plugin gating, and it never reaches the plugin host.
-  const CoreView = pluginId === CANVAS_HUB_VIEW_ID ? CanvasHubView : coreAppViewFor(pluginId);
-  return CoreView ? <CoreView /> : <GatedAppPlugin pluginId={pluginId} />;
-}
-
-function GatedAppPlugin({ pluginId }: { pluginId: string }) {
-  const activeHostId = useUIStore((s) => s.activeHostId);
-  const projectId = useProjectStore(s => s.activeProjectId);
-  const hostId = (projectId ? parseNamespacedId(projectId)?.satelliteId : null) ?? activeHostId;
-  const matches = useRemoteProjectStore(s => hostId ? s.pluginMatchState[hostId] : undefined);
-  // A selected app route must remain gated while a remote snapshot loads or is cleared.
-  if (hostId && hostId !== 'local') {
-    const match = matches?.find(p => p.id === pluginId);
-    if (!(match?.status === 'matched' && match.annexEnabled)) {
-      return <AnnexDisabledView pluginName={match?.name || pluginId} />;
+/**
+ * Handle both legacy routes here. A rejected project route must never fall through
+ * to MainContentView, which has its own (pre-remap) plugin mounting path.
+ */
+function PluginRoute({ route, projectId }: { route: string; projectId: string | null }) {
+  const app = route.startsWith('plugin:app:');
+  const id = route.slice(app ? 'plugin:app:'.length : 'plugin:'.length);
+  const CoreView = app && (id === CANVAS_HUB_VIEW_ID ? CanvasHubView : coreAppViewFor(id));
+  const host = usePluginHost(projectId);
+  const name = usePluginStore(s => s.plugins[id]?.manifest?.name || id);
+  const saved = useUIStore(s => !!projectId && s.projectExplorerTab[projectId] === route);
+  const view = usePluginView(id, app, projectId, saved);
+  const mode = view === 'app' || view === 'project' ? view : null;
+  const next = CoreView ? route : !view ? 'agents' : mode ? pluginTabRoute({ id, mode }) : route;
+  useLayoutEffect(() => {
+    const ui = useUIStore.getState();
+    if (next !== route && ui.explorerTab === route) {
+      ui.setExplorerTab(next, next === 'agents' && saved ? projectId ?? undefined : undefined);
     }
+  }, [route, next, projectId, saved]);
+
+  if (CoreView) return <CoreView />;
+  if (!view) return null;
+  const blocked = !host.allows(id);
+  if (blocked || !mode) {
+    return <div className="h-full flex flex-col items-center justify-center gap-3 text-ctp-subtext0">
+      <div role="status">
+        {blocked ? <AnnexDisabledView pluginName={name} /> : view === 'reloading' ? 'Reloading plugin…' : 'Opening plugin…'}
+      </div>
+      <button type="button" className="focus-ring rounded px-3 py-1.5 text-sm text-ctp-text bg-surface-0 hover:bg-surface-1"
+        onClick={() => useUIStore.getState().setExplorerTab('agents', projectId ?? undefined)}>Back to agents</button>
+    </div>;
   }
-  return <PluginContentView pluginId={pluginId} mode="app" />;
+  if (id === CANVAS_VIEW_ID && mode === 'project') return <MainContentView />;
+  return <PluginContentView key={JSON.stringify([id, mode, projectId, host.identity, host.generation])} pluginId={id} mode={mode} />;
 }
 
 /**
@@ -80,8 +95,6 @@ function useShowsStartPage(projectId: string | null): boolean {
 
 export function ChromeBody() {
   const panelScope = useAgentPanelScope();
-  const tabProjectId = useProjectStore(s => s.activeProjectId);
-  const legacyTabs = useLegacyPluginTabs(tabProjectId);
   const projects = useProjectStore((s) => s.projects);
   const projectsLoaded = useProjectStore((s) => s.projectsLoaded);
   const projectsError = useProjectStore((s) => s.projectsError);
@@ -112,7 +125,7 @@ export function ChromeBody() {
 
   const isSettings = explorerTab === 'settings';
   const isHelp = explorerTab === 'help';
-  const appPluginId = explorerTab.startsWith('plugin:app:') ? explorerTab.slice('plugin:app:'.length) : null;
+  const pluginRoute = explorerTab.startsWith('plugin:');
 
   const lastProjectId = useChromeStore((s) => s.lastProjectId);
   const setLastProjectId = useChromeStore((s) => s.setLastProjectId);
@@ -182,10 +195,10 @@ export function ChromeBody() {
   // most recently active project, falling back to the first one.
   const fallbackProjectId = (lastProjectId && projects.some((p) => p.id === lastProjectId) ? lastProjectId : projects[0]?.id) ?? null;
   useEffect(() => {
-    if (!restoringDispatcher && !activeProjectId && !activeHostId && !isSettings && !isHelp && !appPluginId && explorerTab !== 'plugin:canvas' && !showDispatcher && fallbackProjectId) {
+    if (!restoringDispatcher && !activeProjectId && !activeHostId && !isSettings && !isHelp && !pluginRoute && !showDispatcher && fallbackProjectId) {
       useProjectStore.getState().setActiveProject(fallbackProjectId);
     }
-  }, [restoringDispatcher, activeProjectId, activeHostId, isSettings, isHelp, appPluginId, explorerTab, showDispatcher, fallbackProjectId]);
+  }, [restoringDispatcher, activeProjectId, activeHostId, isSettings, isHelp, pluginRoute, showDispatcher, fallbackProjectId]);
 
   const mode = useSidebarMode();
   const activeProject = projects.find((p) => p.id === activeProjectId);
@@ -195,7 +208,7 @@ export function ChromeBody() {
   // An unreadable list is not a fresh install (#4474).
   const firstRun = noLocalProjects && !projectsError;
   const listUnreadable = noLocalProjects && !!projectsError;
-  const inPane = !isSettings && !isHelp && !appPluginId && !showDispatcher;
+  const inPane = !isSettings && !isHelp && !pluginRoute && !showDispatcher;
   const page = tourOpen || restoringDispatcher ? null : showNewAgent ? 'new_agent' : !inPane ? null : activeProjectId ? (startPage ? 'start_page' : null)
     : activeHostId ? 'satellite_start' : (firstRun ? 'first_run' : null);
 
@@ -218,12 +231,9 @@ export function ChromeBody() {
     // The settings navigator is in the sidebar; the pane shows the selected page.
     if (isSettings) return <MainContentView />;
     if (isHelp) return <HelpView />;
-    if (appPluginId) return <AppPluginContent pluginId={appPluginId} />;
-    const fullTab = legacyTabs.find(tab => tab.layout === 'full' && explorerTab === `plugin:${tab.id}`);
-    if (fullTab) return <PluginContentView pluginId={fullTab.id} mode={fullTab.mode} />;
-    // Before the project fallback: the Dispatcher is in no project, and works with none (#2538).
+    // The Dispatcher can cover a project plugin without changing its route.
     if (showDispatcher) return <DispatcherView />;
-    if (explorerTab === 'plugin:canvas' && !activeProjectId) return <PluginContentView pluginId="canvas" mode="app" />;
+    if (pluginRoute) return <PluginRoute route={explorerTab} projectId={activeProjectId} />;
     if (!activeProjectId) {
       if (activeHostId) return <SatelliteStartPage activeHostId={activeHostId} />;
       // With projects, the fallback above selects one on the next render.
@@ -231,9 +241,8 @@ export function ChromeBody() {
       return firstRun ? <FirstRun /> : null;
     }
     if (startPage && activeProject) return <ProjectHome project={activeProject} overview={<ProjectStartPage project={activeProject} />} />;
-    // Agent chat and deliberate project Canvas navigation use the existing content host.
     return <MainContentView />;
-  }, [retiredTitleTab, legacyTabs, explorerTab, tourOpen, showNewAgent, newAgent, isSettings, isHelp, appPluginId, showDispatcher, activeProjectId, activeHostId, firstRun, listUnreadable, startPage, activeProject]);
+  }, [retiredTitleTab, explorerTab, tourOpen, showNewAgent, newAgent, isSettings, isHelp, pluginRoute, showDispatcher, activeProjectId, activeHostId, firstRun, listUnreadable, startPage, activeProject]);
 
 
   return (

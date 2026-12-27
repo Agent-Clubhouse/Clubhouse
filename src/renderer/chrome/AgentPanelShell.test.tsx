@@ -6,6 +6,7 @@ import * as changesSurface from './AgentPanelChangesSurface';
 import { AgentPanelShell, panelGeometry } from './AgentPanelShell';
 import { DEFAULT_PANEL, DISPATCHER_PANEL_SURFACES, PANEL_SURFACES, toggleActiveAgentPanel, panelScopeKey, useAgentPanelStore } from './agentPanelStore';
 import { useLegacyPluginTabs } from './pluginTabSurfaces';
+import { useProjectStore } from '../stores/projectStore';
 import { Modal } from '../components/Modal';
 import { useKeyboardShortcutsStore } from '../stores/keyboardShortcutsStore';
 const OriginalFilesSurface = filesSurface.AgentPanelFilesSurface;
@@ -34,6 +35,7 @@ beforeEach(() => {
   vi.spyOn(filesSurface, 'AgentPanelFilesSurface').mockImplementation(OriginalFilesSurface);
   vi.spyOn(changesSurface, 'AgentPanelChangesSurface').mockImplementation(OriginalChangesSurface);
   localStorage.clear();
+  useProjectStore.setState({ activeProjectId: scope.projectId });
   available = 1000;
   vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockImplementation(() => available);
   useAgentPanelStore.setState({ panels: {}, activeScope: null });
@@ -318,5 +320,75 @@ describe('agent panel shell', () => {
     expect(panelGeometry(1200 - 480, 600)).toMatchObject({ canSplit: true, width: 354 });
     expect(panelGeometry(1000 - 480, 420).canSplit).toBe(false);
     expect(panelGeometry(1200 - 220, 420)).toMatchObject({ canSplit: true, width: 420 });
+  });
+});
+
+describe('remapped rail controls', () => {
+  const notes = { id: 'notes', label: 'Notes', mode: 'project', layout: 'sidebar-content' } as const;
+  beforeEach(() => {
+    vi.mocked(useLegacyPluginTabs).mockReturnValue([notes,
+      { ...notes, id: 'tasks', label: 'Tasks', icon: '<svg width="1000"><script>bad</script><path d="M0 0" /></svg>' },
+    ]);
+  });
+
+  it('shares toolbar keyboard navigation, focus, tooltips and pressed styles across the divider', () => {
+    render(shell());
+    const toolbar = within(screen.getByRole('toolbar'));
+    const plugin = toolbar.getByRole('button', { name: 'Notes' });
+    const tasks = toolbar.getByRole('button', { name: 'Tasks' });
+    const last = toolbar.getByRole('button', { name: 'Artifacts' });
+    expect(plugin.querySelector('svg')).toHaveAttribute('aria-hidden', 'true');
+    expect(plugin).toHaveClass('focus-ring-inset');
+    expect(plugin).toHaveAttribute('aria-controls', 'agent-panel');
+    expect(tasks.querySelector('script')).toBeNull();
+    expect(tasks.querySelector('path')).toHaveAttribute('d', 'M0 0');
+    expect(toolbar.getAllByRole('separator')).toHaveLength(1);
+    act(() => last.focus());
+    fireEvent.keyDown(last, { key: 'ArrowDown' });
+    expect(plugin).toHaveFocus();
+    expect(screen.getByRole('tooltip')).toHaveTextContent('Notes');
+    expect(plugin).toHaveAttribute('aria-pressed', 'false');
+    fireEvent.keyDown(plugin, { key: 'End' });
+    expect(tasks).toHaveFocus();
+    fireEvent.keyDown(tasks, { key: 'ArrowDown' });
+    expect(toolbar.getByRole('button', { name: 'Files' })).toHaveFocus();
+    fireEvent.click(plugin);
+    expect(plugin).toHaveAttribute('aria-pressed', 'true');
+    expect(plugin).toHaveClass('bg-surface-0', 'text-ctp-text');
+    fireEvent.click(plugin);
+    expect(screen.queryByTestId('legacy-plugin-surface-notes')).toBeNull();
+    act(() => toggleActiveAgentPanel());
+    expect(screen.getByTestId('legacy-plugin-surface-notes')).toBeVisible();
+    act(() => toggleActiveAgentPanel('changes'));
+    expect(screen.queryByTestId('legacy-plugin-surface-notes')).toBeNull();
+    expect(toolbar.getByRole('button', { name: 'Changes' })).toHaveAttribute('aria-pressed', 'true');
+  });
+
+  it('replaces plugin instances on agent, mode and plugin changes and keeps the chat', () => {
+    const other = { ...scope, agentId: 'other' };
+    for (const owner of [scope, other]) useAgentPanelStore.getState().toggle(owner, 'plugin:notes');
+    const view = render(shell());
+    const first = screen.getByTestId('legacy-plugin-surface-notes');
+    const chat = screen.getByRole('textbox');
+    view.rerender(<AgentPanelShell scope={other}><textarea aria-label="Chat draft" /></AgentPanelShell>);
+    const second = screen.getByTestId('legacy-plugin-surface-notes');
+    expect(second).not.toBe(first);
+    vi.mocked(useLegacyPluginTabs).mockReturnValue([{ ...notes, mode: 'app' }, { ...notes, id: 'tasks', label: 'Tasks' }]);
+    view.rerender(<AgentPanelShell scope={other}><textarea aria-label="Chat draft" /></AgentPanelShell>);
+    expect(screen.getByTestId('legacy-plugin-surface-notes')).not.toBe(second);
+    fireEvent.click(screen.getByRole('button', { name: 'Tasks' }));
+    expect(screen.queryByTestId('legacy-plugin-surface-notes')).toBeNull();
+    expect(screen.getByTestId('legacy-plugin-surface-tasks')).toBeVisible();
+    expect(screen.getByRole('textbox')).toBe(chat);
+  });
+
+  it('keeps the keyboard on the rail when a focused entry unloads and the panel is closed', () => {
+    const view = render(shell());
+    act(() => screen.getByRole('button', { name: 'Notes' }).focus());
+    vi.mocked(useLegacyPluginTabs).mockReturnValue([]);
+    view.rerender(shell());
+    expect(screen.queryByTestId('agent-panel-plugin-divider')).toBeNull();
+    expect(screen.getByRole('button', { name: 'Files' })).toHaveFocus();
+    expect(screen.getByTestId('agent-panel')).not.toBeVisible();
   });
 });

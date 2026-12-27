@@ -1,6 +1,6 @@
 import { beforeAll, describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import React from 'react';
-import { render, screen, act, cleanup } from '@testing-library/react';
+import { render, screen, act, cleanup, fireEvent } from '@testing-library/react';
 
 vi.mock('./ChromeSidebar', () => ({ ChromeSidebar: () => <div data-testid="chrome-sidebar" /> }));
 vi.mock('../panels/MainContentView', () => ({ MainContentView: () => <div data-testid="main-content" /> }));
@@ -12,6 +12,15 @@ vi.mock('../features/dispatcher/DispatcherView', () => ({ DispatcherView: () => 
 vi.mock('../features/dispatcher/useDispatcherSync', () => ({ useDispatcherSync: () => {} }));
 vi.mock('./pages/NewAgentPage', () => ({ NewAgentPage: ({ request }: { request: { kind: string } }) => <div data-testid="new-agent-page">{request.kind}</div> }));
 
+import { startingProject } from './starting-project';
+import { resolveDisplayedHost } from './useDisplayedHost';
+import { usePluginUpdateStore } from '../stores/pluginUpdateStore';
+import { fullPlugin, pluginSatellite } from './pluginTabTestUtils';
+import { useAnnexClientStore } from '../stores/annexClientStore';
+import { useRemoteProjectStore } from '../stores/remoteProjectStore';
+import { usePluginStore } from '../plugins/plugin-store';
+import { manifest as canvas } from '../plugins/builtin/canvas/manifest';
+import * as pluginHost from '../panels/PluginContentView';
 import { ChromeBody } from './ChromeBody';
 import { HelpView } from '../features/help/LazyHelp';
 import { DispatcherView } from '../features/dispatcher/LazyDispatcherView';
@@ -32,8 +41,12 @@ import { DISPATCHER_OFF } from '../../shared/dispatcher-types';
 beforeAll(async () => { await Promise.all([HelpView.preload(), NewAgentPage.preload(), GroupProjectsPane.preload(), DispatcherView.preload()]); });
 
 beforeEach(() => {
+  usePluginStore.setState({ plugins: {}, modules: {}, appEnabled: [], projectEnabled: {}, externalPluginsEnabled: true });
+  usePluginUpdateStore.setState({ updating: {} });
+  useRemoteProjectStore.setState({ pluginMatchState: {} });
+  useAnnexClientStore.setState({ satellites: [] });
   useAgentPanelStore.setState({ panels: {}, activeScope: null });
-  useUIStore.setState({ explorerTab: 'agents', previousExplorerTab: null, canvasNavigation: false, activeHostId: null });
+  useUIStore.setState({ explorerTab: 'agents', previousExplorerTab: null, canvasNavigation: false, activeHostId: null, dispatcherOpen: false, projectExplorerTab: {} });
   useProjectStore.setState({ projects: [{ id: 'p1', name: 'Clubhouse', path: '/ch' }] as never, projectsLoaded: true, activeProjectId: 'p1' });
   useAgentStore.setState({
     agents: { a1: { id: 'a1', projectId: 'p1', name: 'gallant-swift', kind: 'durable', status: 'running', color: 'blue' } } as never,
@@ -79,7 +92,7 @@ describe('ChromeBody core app views (#3544)', () => {
 describe('ChromeBody Dispatcher view (#2538)', () => {
   beforeEach(() => {
     useUIStore.setState({ dispatcherOpen: false });
-    useDispatcherStore.getState().setState({ enabled: true, flagOn: true, agentId: 'disp-work', path: 'dispatcher-work-dir', chatAgentId: 'disp', chatPath: 'dispatcher-dir', config: null });
+    useDispatcherStore.getState().setState({ ...DISPATCHER_OFF, enabled: true, savedOn: true, offReason: null, agentId: 'disp-work', path: 'dispatcher-work-dir', chatAgentId: 'disp', chatPath: 'dispatcher-dir', config: null });
   });
   afterEach(() => { cleanup(); useDispatcherStore.getState().setState(DISPATCHER_OFF); });
 
@@ -339,10 +352,8 @@ describe('retired project tab recovery (#5995)', () => {
 });
 
 it('opens a legacy full tab through its existing MainPanel host', async () => {
-  const { usePluginStore } = await import('../plugins/plugin-store');
-  usePluginStore.getState().registerPlugin({ id: 'legacy-full', name: 'Legacy Full', version: '1', engine: { api: 0.6 }, scope: 'project', contributes: { tab: { label: 'Legacy Full', layout: 'full' } } }, 'community', '/legacy', 'activated');
+  fullPlugin('project');
   usePluginStore.getState().enableForProject('p1', 'legacy-full');
-  usePluginStore.getState().setPluginModule('legacy-full', { MainPanel: () => null });
   useUIStore.setState({ explorerTab: 'plugin:legacy-full' });
   await renderSettled(<ChromeBody />);
   // No active SDK context in this fixture: the existing host reports activation state.
@@ -351,20 +362,17 @@ it('opens a legacy full tab through its existing MainPanel host', async () => {
 });
 
 it('gates an already selected dual-scope full app tab across host and snapshot changes', async () => {
-  const { usePluginStore } = await import('../plugins/plugin-store');
-  const { useRemoteProjectStore } = await import('../stores/remoteProjectStore');
-  const pluginHost = await import('../panels/PluginContentView');
   const content = vi.spyOn(pluginHost, 'PluginContentView').mockImplementation(({ pluginId, mode }) => <div data-testid="dual-full-content">{pluginId}:{mode}</div>);
   const id = 'dual-full-gated';
-  usePluginStore.getState().registerPlugin({ id, name: 'Dual Full', version: '1.0.0', engine: { api: 0.8 }, scope: 'dual', main: 'main.js', permissions: [], contributes: { tab: { label: 'Dual Full', layout: 'full' } } }, 'community', '/dual-full', 'activated');
-  usePluginStore.getState().enableApp(id);
+  const manifest = fullPlugin('dual', id, 'Dual Full');
   usePluginStore.getState().enableForProject('p1', id);
-  usePluginStore.getState().setPluginModule(id, { MainPanel: () => null });
+  useAnnexClientStore.setState({ satellites: [pluginSatellite(manifest)] });
   useRemoteProjectStore.setState({ pluginMatchState: {} });
   useUIStore.setState({ explorerTab: `plugin:app:${id}`, dispatcherOpen: false });
   try {
     await renderSettled(<ChromeBody />);
-    expect(screen.getByTestId('dual-full-content')).toHaveTextContent(`${id}:app`);
+    expect(screen.getByTestId('dual-full-content')).toHaveTextContent(`${id}:project`);
+    expect(useUIStore.getState().explorerTab).toBe(`plugin:${id}`);
     content.mockClear();
 
     // The remote project's identity gates the first render, before host sync effects.
@@ -406,5 +414,257 @@ it('gates an already selected dual-scope full app tab across host and snapshot c
     content.mockRestore();
     usePluginStore.getState().removePlugin(id);
     useRemoteProjectStore.setState({ pluginMatchState: {} });
+  }
+});
+
+describe('remapped route recovery', () => {
+  const id = 'legacy-full';
+  const projectRoute = `plugin:${id}`, appRoute = `plugin:app:${id}`;
+  const mockHost = () => vi.spyOn(pluginHost, 'PluginContentView').mockImplementation(({ pluginId, mode }) =>
+    <div data-testid="plugin-host">{pluginId}:{mode}</div>);
+  afterEach(() => { vi.restoreAllMocks(); });
+
+  it.each(['project', 'app'] as const)('recovers %s full tabs without letting stale routes reach either plugin host', async scope => {
+    const content = mockHost();
+    const store = usePluginStore.getState();
+    const route = scope === 'project' ? projectRoute : appRoute;
+    const { unmount } = await renderSettled(<ChromeBody />);
+    for (const remove of [
+      () => store.disableApp(id),
+      () => store.setExternalPluginsEnabled(false),
+      () => store.removePluginModule(id),
+      () => store.setPluginStatus(id, 'pending-approval'),
+      () => store.setPluginStatus(id, 'disabled'),
+      () => store.removePlugin(id),
+    ]) {
+      act(() => {
+        fullPlugin(scope);
+        if (scope === 'project') store.enableForProject('p1', id);
+        useUIStore.getState().setExplorerTab(route);
+      });
+      expect(screen.getByTestId('plugin-host')).toHaveTextContent(`${id}:${scope}`);
+      content.mockClear();
+      act(remove);
+      expect(content).not.toHaveBeenCalled();
+      expect(screen.getByTestId('main-content')).toBeVisible();
+      expect(useUIStore.getState().explorerTab).toBe('agents');
+    }
+    unmount();
+  });
+
+  it('keeps a project-only tab out of another project and recovers when project enablement is removed', async () => {
+    fullPlugin('project');
+    const content = mockHost();
+    usePluginStore.getState().enableForProject('p1', id);
+    useUIStore.setState({ explorerTab: projectRoute });
+    await renderSettled(<ChromeBody />);
+    content.mockClear();
+    act(() => useProjectStore.setState({ activeProjectId: 'p2' }));
+    expect(content).not.toHaveBeenCalled();
+    expect(useUIStore.getState().explorerTab).toBe('agents');
+    act(() => {
+      useProjectStore.setState({ activeProjectId: 'p1' });
+      useUIStore.getState().setExplorerTab(projectRoute);
+    });
+    expect(screen.getByTestId('plugin-host')).toBeVisible();
+    content.mockClear();
+    act(() => usePluginStore.getState().disableForProject('p1', id));
+    expect(content).not.toHaveBeenCalled();
+    expect(useUIStore.getState().explorerTab).toBe('agents');
+  });
+
+  it('preserves an app view without a project and remounts in the preferred dual context when it changes', async () => {
+    fullPlugin('dual');
+    mockHost();
+    useProjectStore.setState({ activeProjectId: null });
+    useUIStore.setState({ explorerTab: appRoute });
+    await renderSettled(<ChromeBody />);
+    const app = screen.getByTestId('plugin-host');
+    expect(app).toHaveTextContent(`${id}:app`);
+    expect(useProjectStore.getState().activeProjectId).toBeNull();
+    act(() => {
+      usePluginStore.getState().enableForProject('p1', id);
+      useProjectStore.setState({ activeProjectId: 'p1' });
+    });
+    const project = screen.getByTestId('plugin-host');
+    expect(project).not.toBe(app);
+    expect(project).toHaveTextContent(`${id}:project`);
+    expect(useUIStore.getState().explorerTab).toBe(projectRoute);
+    act(() => {
+      usePluginStore.getState().enableForProject('p2', id);
+      useProjectStore.setState({ activeProjectId: 'p2' });
+    });
+    expect(screen.getByTestId('plugin-host')).not.toBe(project);
+    act(() => usePluginStore.getState().disableForProject('p2', id));
+    expect(screen.getByTestId('plugin-host')).toHaveTextContent(`${id}:app`);
+    expect(useUIStore.getState().explorerTab).toBe(appRoute);
+  });
+
+  it('keeps a remote project route behind the Annex gate, including the first render and receipt loss', async () => {
+    const content = mockHost();
+    const plugin = fullPlugin('project');
+    const project = 'remote||sat||p1';
+    const satellite = pluginSatellite(plugin);
+    useAnnexClientStore.setState({ satellites: [satellite] });
+    useProjectStore.setState({ activeProjectId: project });
+    usePluginStore.getState().enableForProject(project, id);
+    useUIStore.setState({ explorerTab: projectRoute });
+    await renderSettled(<ChromeBody />);
+    expect(screen.getByTestId('annex-disabled-view')).toBeVisible();
+    expect(screen.queryByTestId('main-content')).toBeNull();
+    expect(content).not.toHaveBeenCalled();
+    act(() => useRemoteProjectStore.setState({ pluginMatchState: { sat: [{ id, name: plugin.name, status: 'matched', annexEnabled: true }] } }));
+    expect(screen.getByTestId('plugin-host')).toHaveTextContent(`${id}:project`);
+    content.mockClear();
+    act(() => useAnnexClientStore.setState({ satellites: [{ ...satellite, snapshotReceipt: undefined }] }));
+    expect(content).not.toHaveBeenCalled();
+    expect(screen.getByTestId('annex-disabled-view')).toBeVisible();
+    act(() => useAnnexClientStore.setState({ satellites: [satellite] }));
+    expect(screen.getByTestId('plugin-host')).toBeVisible();
+    act(() => useRemoteProjectStore.setState({ pluginMatchState: { sat: [{ id, name: plugin.name, status: 'version_mismatch', annexEnabled: true }] } }));
+    expect(screen.getByTestId('annex-disabled-view')).toBeVisible();
+    expect(screen.queryByTestId('plugin-host')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Back to agents' }));
+    expect(useUIStore.getState().explorerTab).toBe('agents');
+    expect(screen.getByTestId('main-content')).toBeVisible();
+  });
+
+  it('waits through a project switch for the saved full tab and clears that project’s route on disable', async () => {
+    const store = usePluginStore.getState();
+    const content = mockHost();
+    fullPlugin('project');
+    store.enableForProject('p1', id);
+    useUIStore.getState().setExplorerTab(projectRoute, 'p1');
+    store.setPluginStatus(id, 'deactivated');
+    store.removePluginModule(id);
+    await renderSettled(<ChromeBody />);
+    expect(screen.getByRole('status')).toHaveTextContent('Opening plugin');
+    expect(content).not.toHaveBeenCalled();
+    act(() => {
+      store.setPluginModule(id, { MainPanel: () => null });
+      store.setPluginStatus(id, 'activated');
+    });
+    expect(screen.getByTestId('plugin-host')).toHaveTextContent(`${id}:project`);
+    act(() => store.disableForProject('p1', id));
+    expect(useUIStore.getState()).toMatchObject({ explorerTab: 'agents', projectExplorerTab: { p1: 'agents' } });
+  });
+
+  it('keeps on-demand activation for an enabled standalone app rail item', async () => {
+    const content = mockHost();
+    const store = usePluginStore.getState();
+    const plugin = fullPlugin('app');
+    store.registerPlugin({ ...plugin, contributes: { railItem: { label: 'Tools' } } }, 'community', '/legacy', 'registered');
+    store.removePluginModule(id);
+    useUIStore.getState().setExplorerTab(appRoute);
+    await renderSettled(<ChromeBody />);
+    expect(screen.getByTestId('plugin-host')).toHaveTextContent(`${id}:app`);
+    content.mockClear();
+    act(() => store.setPluginStatus(id, 'pending-approval'));
+    expect(content).not.toHaveBeenCalled();
+    expect(useUIStore.getState().explorerTab).toBe('agents');
+  });
+
+  it('keeps explicit Canvas navigation on its original hosts, gated by app and project switches', async () => {
+    mockHost();
+    const store = usePluginStore.getState();
+    store.registerPlugin(canvas, 'builtin', '', 'activated');
+    store.setPluginModule(canvas.id, { MainPanel: () => null });
+    store.enableApp(canvas.id);
+    useUIStore.getState().setExplorerTab('plugin:canvas', 'p1', { canvasNavigation: true });
+    await renderSettled(<ChromeBody />);
+    expect(screen.getByRole('status')).toHaveTextContent('Opening plugin');
+    expect(screen.queryByTestId('main-content')).toBeNull();
+    act(() => store.enableForProject('p1', canvas.id));
+    expect(useUIStore.getState().explorerTab).toBe('plugin:canvas');
+    expect(screen.getByTestId('main-content')).toBeVisible();
+    act(() => store.disableForProject('p1', canvas.id));
+    expect(useUIStore.getState().explorerTab).toBe('agents');
+    act(() => useUIStore.getState().setExplorerTab('plugin:app:canvas'));
+    expect(screen.getByTestId('plugin-host')).toHaveTextContent('canvas:app');
+    act(() => store.disableApp(canvas.id));
+    expect(screen.queryByTestId('plugin-host')).toBeNull();
+    expect(useUIStore.getState().explorerTab).toBe('agents');
+  });
+
+  it('does not dismiss the New agent form when the underlying plugin is unloaded', async () => {
+    fullPlugin('app');
+    const content = mockHost();
+    useUIStore.setState({ explorerTab: appRoute });
+    await renderSettled(<ChromeBody />);
+    act(() => useChromeStore.getState().openNewAgent('durable'));
+    content.mockClear();
+    act(() => usePluginStore.getState().removePlugin(id));
+    expect(screen.getByTestId('new-agent-page')).toBeVisible();
+    act(() => useChromeStore.getState().closeNewAgent());
+    expect(content).not.toHaveBeenCalled();
+    expect(useUIStore.getState().explorerTab).toBe('agents');
+  });
+
+  it('shows Dispatcher and only its allowed controls over a full project view', async () => {
+    fullPlugin('project');
+    mockHost();
+    usePluginStore.getState().enableForProject('p1', id);
+    useUIStore.setState({ explorerTab: projectRoute });
+    useDispatcherStore.getState().setState({ ...DISPATCHER_OFF, enabled: true, savedOn: true, offReason: null, agentId: 'disp-work', path: 'work', chatAgentId: 'disp', chatPath: 'chat', config: null });
+    try {
+      await renderSettled(<ChromeBody />);
+      act(() => openDispatcher());
+      expect(screen.getByTestId('dispatcher-view')).toBeVisible();
+      expect(screen.queryByTestId('plugin-host')).toBeNull();
+      expect(screen.getByRole('toolbar').querySelectorAll('button')).toHaveLength(2);
+      expect(screen.queryByTestId('agent-panel-plugin-divider')).toBeNull();
+      act(() => useUIStore.getState().setDispatcherOpen(false));
+      expect(screen.getByTestId('plugin-host')).toBeVisible();
+      expect(screen.queryByRole('toolbar')).toBeNull();
+    } finally {
+      cleanup();
+      useDispatcherStore.getState().setState(DISPATCHER_OFF);
+    }
+  });
+
+  it.each(['plugin:missing', 'plugin:app:missing', 'plugin:app:constructor', 'plugin:app:__proto__', 'plugin:app:legacy-full'])(
+    'rejects unknown or sidebar-only routes without mounting a plugin (%s)', async route => {
+      const content = mockHost();
+      const plugin = fullPlugin('dual');
+      usePluginStore.getState().registerPlugin({ ...plugin, contributes: { tab: { label: 'Notes' } } }, 'community', '/legacy', 'activated');
+      useUIStore.setState({ explorerTab: route });
+      await renderSettled(<ChromeBody />);
+      expect(content).not.toHaveBeenCalled();
+      expect(useUIStore.getState().explorerTab).toBe('agents');
+    });
+});
+
+it('keeps the route across a temporary module gap during an update without rendering a stopped module', async () => {
+  const { id } = fullPlugin('project');
+  usePluginStore.getState().enableForProject('p1', id);
+  useUIStore.setState({ explorerTab: `plugin:${id}` });
+  await renderSettled(<ChromeBody />);
+  act(() => {
+    usePluginUpdateStore.setState({ updating: { [id]: 'reloading' } });
+    usePluginStore.getState().removePluginModule(id);
+    usePluginStore.getState().setPluginStatus(id, 'deactivated');
+  });
+  expect(screen.getByRole('status')).toHaveTextContent('Reloading plugin');
+  expect(useUIStore.getState().explorerTab).toBe(`plugin:${id}`);
+  act(() => {
+    usePluginStore.getState().setPluginModule(id, { MainPanel: () => null });
+    usePluginStore.getState().setPluginStatus(id, 'activated');
+    usePluginUpdateStore.setState({ updating: {} });
+  });
+  expect(screen.getByText('Plugin is not activated')).toBeVisible();
+});
+
+it('keeps project tabs project-scoped, app tabs local, and the covering Dispatcher on its own host', () => {
+  const input = {
+    host: 'sat', project: 'remote||sat||p', dispatcherOpen: false, newAgent: null, tour: false,
+    dispatcher: 'chat', machine: 'second', satellites: [{ id: 'other', fingerprint: 'second' }],
+  };
+  const projects = [{ id: 'p1' }, { id: 'p2' }];
+  for (const tab of ['plugin:notes', 'plugin:app:notes']) {
+    const app = tab.startsWith('plugin:app:');
+    expect(resolveDisplayedHost({ ...input, tab })).toBe(app ? null : 'sat');
+    expect(resolveDisplayedHost({ ...input, tab, dispatcherOpen: true })).toBe('other');
+    expect(startingProject(projects, { explorerTab: tab, activeProjectId: 'p1', lastProjectId: 'p2' }))
+      .toMatchObject({ id: app ? 'p2' : 'p1', inView: !app });
   }
 });

@@ -108,3 +108,15 @@ it('replays an unacked bridge command after unmount-before-reply and applies and
  expect(syncPaneState(scope.agentId, current)).toEqual([]);
  off();
 });
+
+it.each([true, false])('keeps a remapped selection and its visibility on a Follow-off pane_open (open=%s)', async open => {
+ const request = validatePaneOpen({ surface: 'files', path: 'notes.md' });
+ useAgentPanelStore.getState().update(scope, { open, surface: 'plugin:notes', follow: false });
+ vi.mocked(window.clubhouse.agentPanel.sync).mockResolvedValue([{ seq: 1, request }]);
+ renderHook(() => useAgentPanelMcpSync(scope));
+ await waitFor(() => expect(useAgentPanelStore.getState().panels[key].changed.files).toBe(true));
+ expect(useAgentPanelStore.getState().panels[key]).toMatchObject({
+  open, surface: 'plugin:notes', innerTabs: { files: { tabs: [{ id: 'notes.md' }], activeTab: null } },
+ });
+ expect(() => validatePaneOpen({ surface: 'plugin:notes' })).toThrow('Invalid surface');
+});

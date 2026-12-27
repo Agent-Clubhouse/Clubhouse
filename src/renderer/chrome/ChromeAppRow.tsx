@@ -6,35 +6,58 @@ import { Tooltip } from '../components/Tooltip';
 import { TruncatedLabel } from '../components/TruncatedLabel';
 import { useProjectStore } from '../stores/projectStore';
 import { useUIStore } from '../stores/uiStore';
-import { sanitizeSvg } from '../utils/sanitize-svg';
+import { requestLeaveAgentSettings } from '../features/agents/agentSettingsPages';
+import { closeDispatcher } from '../features/dispatcher/dispatcherNav';
+import { useWelcomeTourStore } from '../features/welcome-tour/welcomeTourStore';
+import { switchHost } from './hosts';
+import { reportChromeFeature } from './telemetry';
+import { PluginTabIcon } from './PluginTabIcon';
 import { APP_ROW_ICON_BUTTON_PX, appRowShowsLabels, useChromeStore } from './chromeStore';
 import { CHROME_CORE_APP_ITEMS } from './coreAppItems';
-import { useLegacyPluginTabs } from './pluginTabSurfaces';
+import { pluginTabRoute, useLegacyPluginTabs, type LegacyPluginTab } from './pluginTabSurfaces';
 import { useClickOutside } from './sidebar/useClickOutside';
 
-const PLUGIN_FALLBACK_ICON = (
-  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-    <path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z" />
-  </svg>
-);
+export const railIcon = (entry: PluginRegistryEntry) => <PluginTabIcon icon={entry.manifest.contributes!.railItem!.icon} />;
 
-export const railIcon = (entry: PluginRegistryEntry) => {
-  const icon = entry.manifest.contributes!.railItem!.icon;
-  return icon ? <span className="flex items-center" dangerouslySetInnerHTML={{ __html: sanitizeSvg(icon) }} /> : PLUGIN_FALLBACK_ICON;
-};
+function openPluginTab(tab: LegacyPluginTab, projectId: string | null) {
+  requestLeaveAgentSettings(() => {
+    useChromeStore.getState().closeNewAgent();
+    closeDispatcher();
+    useWelcomeTourStore.getState().closeTour('navigate');
+    // App views belong to this machine. Don't select a local project here:
+    // App's project restore would replace the requested app route.
+    if (tab.mode === 'app') switchHost(null);
+    useUIStore.getState().setExplorerTab(pluginTabRoute(tab), tab.mode === 'project' ? projectId ?? undefined : undefined);
+    reportChromeFeature('app_item_open');
+  });
+}
 
 export function PluginTabRows() {
   const projectId = useProjectStore(s => s.activeProjectId);
   const explorerTab = useUIStore(s => s.explorerTab);
+  const dispatcher = useUIStore(s => s.dispatcherOpen);
+  const newAgent = useChromeStore(s => s.newAgent);
+  const tour = useWelcomeTourStore(s => s.open);
   const tabs = useLegacyPluginTabs(projectId).filter(tab => tab.layout === 'full');
-  return <nav aria-label="Plugin views" className="px-2 text-xs">{tabs.map(tab => {
-    const route = tab.mode === 'app' ? `plugin:app:${tab.id}` : `plugin:${tab.id}`;
-    return <button key={tab.id} type="button" data-testid={`chrome-plugin-row-${tab.id}`} aria-pressed={explorerTab === route}
-      className="w-full flex items-center gap-2 p-2 rounded hover:bg-surface-0 focus-visible:outline focus-visible:outline-2 focus-visible:outline-ctp-blue"
-      onClick={() => useUIStore.getState().setExplorerTab(route)}>
-      {tab.icon && <span aria-hidden="true" dangerouslySetInnerHTML={{ __html: sanitizeSvg(tab.icon) }} />}{tab.label}
-    </button>;
-  })}</nav>;
+  if (!tabs.length) return null;
+  return (
+    <nav aria-label="Plugin views" className="min-h-0 max-h-[25%] overflow-y-auto px-2 pb-2">
+      {tabs.map(tab => {
+        const active = !dispatcher && !newAgent && !tour && explorerTab === pluginTabRoute(tab);
+        return (
+          <Tooltip key={tab.id} content={tab.label} side="right">
+            <button type="button" data-testid={`chrome-plugin-row-${tab.id}`} data-active={active}
+              aria-label={tab.label} aria-current={active ? 'page' : undefined}
+              className={`focus-ring-inset w-full min-w-0 h-[30px] flex items-center gap-1.5 px-2 rounded-md text-left text-[13px] font-medium cursor-pointer [&_svg]:w-[15px] [&_svg]:h-[15px] [&_svg]:flex-shrink-0 ${active ? 'bg-surface-1 text-ctp-text' : 'text-ctp-subtext1 hover:bg-surface-0 hover:text-ctp-text'}`}
+              onClick={() => openPluginTab(tab, projectId)}>
+              <PluginTabIcon icon={tab.icon} />
+              <span className="min-w-0 truncate">{tab.label}</span>
+            </button>
+          </Tooltip>
+        );
+      })}
+    </nav>
+  );
 }
 
 /**

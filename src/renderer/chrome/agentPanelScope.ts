@@ -31,7 +31,7 @@ export function useAgentPanelScope(): AgentPanelScope | null {
   const { findAgentPopout } = usePopouts();
   const poppedOut = !!agentId && !!findAgentPopout(agentId);
   return useMemo(() => {
-    if (tab !== 'agents' || newAgent || tour) return null;
+    if (newAgent || tour || (tab !== 'agents' && !(dispatcher && tab.startsWith('plugin:')))) return null;
     // Dispatcher Chat is local and owns a synthetic project, independent of the selected project/agent.
     if (dispatcher) return dispatcherChatId && dispatcherProject
       ? { hostId: 'local', projectId: dispatcherProject.id, agentId: dispatcherChatId, allowedSurfaces: DISPATCHER_PANEL_SURFACES } : null;

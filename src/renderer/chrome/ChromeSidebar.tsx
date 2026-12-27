@@ -302,7 +302,7 @@ export function ChromeSidebar() {
 
   const isProjectTab = explorerTab !== 'settings' && explorerTab !== 'help' && !explorerTab.startsWith('plugin:app:');
   // While the Dispatcher's view is open, its row is the selection, not the tree's.
-  const treeActiveAgentId = dispatcherShown || !isProjectTab ? null : activeAgentId;
+  const treeActiveAgentId = dispatcherShown || explorerTab !== 'agents' ? null : activeAgentId;
   const treeActiveProjectId = dispatcherShown || !isProjectTab ? null : activeProjectId;
 
   // Selecting a project header makes the project root the scope (spec §4.5).
@@ -692,7 +692,7 @@ export function ChromeSidebar() {
             projectIcons={treeIcons}
             agentsByProject={ordered.agentsByProject}
             detailed={treeDetailed}
-            activeAgentId={isProjectTab ? activeAgentId : null}
+            activeAgentId={treeActiveAgentId}
             onSelectProject={selectProject}
             onSelectAgent={selectAgent}
             onOpenTerminal={openTerminal}
@@ -708,7 +708,7 @@ export function ChromeSidebar() {
         <NeedsYou
           items={needs}
           projectNames={projectNames}
-          activeAgentId={dispatcherShown ? (selectedDispatcherHelper ?? dispatcherAgentId) : activeAgentId}
+          activeAgentId={dispatcherShown ? (selectedDispatcherHelper ?? dispatcherAgentId) : treeActiveAgentId}
           onSelectItem={selectNeedsYou}
         />
       )}
@@ -725,7 +725,7 @@ export function ChromeSidebar() {
           completedByProject={completedByProject}
           activeProjectId={treeActiveProjectId}
           activeAgentId={treeActiveAgentId}
-          selectedCompletedId={selectedCompletedId}
+          selectedCompletedId={explorerTab === 'agents' ? selectedCompletedId : null}
           onReorder={onReorder}
           onSelectProject={selectProject}
           onNewAgent={onNewAgent}

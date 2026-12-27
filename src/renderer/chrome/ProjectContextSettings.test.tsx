@@ -8,12 +8,14 @@ import { useProjectStore } from '../stores/projectStore';
 import { useAgentStore } from '../stores/agentStore';
 import { useChromeStore } from './chromeStore';
 import { usePluginStore } from '../plugins/plugin-store';
+import { manifest as canvas } from '../plugins/builtin/canvas/manifest';
+import { fullPlugin } from './pluginTabTestUtils';
 import { useQuickAgentStore } from '../stores/quickAgentStore';
 import type { SettingsSubPage } from '../../shared/types';
 
 vi.mock('../app-initializer', () => ({ initApp: async () => () => {} }));
 vi.mock('../app-event-bridge', () => ({ initAppEventBridge: () => () => {} }));
-vi.mock('../plugins/plugin-loader', () => ({ handleProjectSwitch: async () => {}, getBuiltinProjectPluginIds: () => [], pluginSystemReady: Promise.resolve(), getActiveContext: () => null }));
+vi.mock('../plugins/plugin-loader', () => ({ handleProjectSwitch: async () => {}, getBuiltinProjectPluginIds: () => ['canvas'], pluginSystemReady: Promise.resolve(), getActiveContext: () => null }));
 
 // The routing destination and actual ProjectSettings/SettingsNav stay real.
 // Only terminal rendering is irrelevant to this synthetic settings navigation.
@@ -27,10 +29,10 @@ beforeAll(async () => { await SettingsPage.preload(); });
 
 beforeEach(() => {
   useProjectStore.setState({ projects, projectsLoaded: true, activeProjectId: 'p1', gitStatus: { p1: true, p2: true }, projectIcons: {} });
-  useUIStore.setState({ explorerTab: 'settings', canvasNavigation: false, canvasNavigationProjectId: null, dispatcherOpen: false, previousExplorerTab: 'agents', settingsContext: 'app', settingsSubPage: 'display', activeHostId: null });
+  useUIStore.setState({ explorerTab: 'settings', canvasNavigation: false, canvasNavigationProjectId: null, dispatcherOpen: false, previousExplorerTab: 'agents', settingsContext: 'app', settingsSubPage: 'display', activeHostId: null, projectExplorerTab: {} });
   useAgentStore.setState({ agents: {}, activeAgentId: null, agentSettingsOpenFor: null, loadDurableAgents: vi.fn(async () => {}) });
   useQuickAgentStore.setState({ selectedCompletedId: null, completedAgents: {} });
-  usePluginStore.setState({ plugins: {}, appEnabled: [] });
+  usePluginStore.setState({ plugins: {}, appEnabled: [], projectEnabled: {}, modules: {}, externalPluginsEnabled: false });
   useChromeStore.setState({ projectSort: 'manual', projectScopeId: null, newAgent: null, pinnedProjectIds: [], inactiveProjectIds: [], collapsedProjectIds: [], expandedFolds: [], idleOpen: true });
 });
 
@@ -56,6 +58,11 @@ describe('project menu reaches the actual Settings destination', () => {
     await act(async () => {});
   });
   it.each(['p1', 'p2'])('keeps an intentional cross-project Canvas open through App restore, then exits on header %s', async (target) => {
+    // The app initializer is stubbed, so supply the enabled builtin it normally registers.
+    const store = usePluginStore.getState();
+    store.registerPlugin(canvas, 'builtin', '', 'activated');
+    store.enableApp(canvas.id);
+    store.setPluginModule(canvas.id, { MainPanel: () => null });
     useUIStore.getState().setExplorerTab('agents', 'p1');
     render(<App />);
     await act(async () => {
@@ -68,6 +75,35 @@ describe('project menu reaches the actual Settings destination', () => {
     expect(useProjectStore.getState().activeProjectId).toBe(target);
     expect(useUIStore.getState()).toMatchObject({ explorerTab: 'agents', canvasNavigation: false, canvasNavigationProjectId: null });
     expect(screen.queryByTestId('routed-plugin-view')).toBeNull();
+  });
+
+  it('rejects deliberate cross-project Canvas navigation when the builtin is unavailable', async () => {
+    useUIStore.getState().setExplorerTab('agents', 'p1');
+    render(<App />);
+    await act(async () => {
+      useProjectStore.getState().setActiveProject('p2');
+      useUIStore.getState().setExplorerTab('plugin:canvas', 'p2', { canvasNavigation: true });
+    });
+    expect(screen.queryByTestId('routed-plugin-view')).toBeNull();
+    expect(useUIStore.getState()).toMatchObject({ explorerTab: 'agents', canvasNavigation: false, canvasNavigationProjectId: null });
+  });
+
+  it('restores a saved full plugin after App reads project enablement and leaves it when disabled', async () => {
+    const { id } = fullPlugin('project');
+    const read = vi.spyOn(window.clubhouse.plugin, 'storageRead')
+      .mockImplementation(async ({ key }) => key === 'project-enabled-p2' ? [id] : undefined);
+    try {
+      useUIStore.setState({ explorerTab: 'agents', projectExplorerTab: { p2: `plugin:${id}` } });
+      render(<App />);
+      await act(async () => { useProjectStore.getState().setActiveProject('p2'); });
+      expect(await screen.findByTestId('routed-plugin-view')).toHaveTextContent(id);
+      expect(usePluginStore.getState().projectEnabled.p2).toContain(id);
+      act(() => usePluginStore.getState().disableForProject('p2', id));
+      expect(screen.queryByTestId('routed-plugin-view')).toBeNull();
+      expect(useUIStore.getState()).toMatchObject({ explorerTab: 'agents', projectExplorerTab: { p2: 'agents' } });
+    } finally {
+      read.mockRestore();
+    }
   });
 
   it('keeps clicked scope after actual App/ChromeBody project-switch and display-refresh effects settle', async () => {

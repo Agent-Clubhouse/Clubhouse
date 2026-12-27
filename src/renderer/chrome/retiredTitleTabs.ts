@@ -11,11 +11,11 @@ export function isRetiredPanel(pluginId: string): boolean {
 /** Only explicit Canvas navigation can reopen a project canvas; saved title tabs cannot. */
 export function isRetiredTitleTab(tab: string, plugins: Record<string, PluginRegistryEntry>, canvasNavigation = false): boolean {
   if (!tab.startsWith('plugin:')) return false;
-  if (tab.startsWith('plugin:app:')) return isRetiredPanel(tab.slice('plugin:app:'.length));
-  const id = tab.slice('plugin:'.length);
-  if (id === 'canvas') return !canvasNavigation;
+  const app = tab.startsWith('plugin:app:');
+  const id = tab.slice(app ? 'plugin:app:'.length : 'plugin:'.length);
+  if (id === 'canvas') return !app && !canvasNavigation;
   if (isRetiredPanel(id)) return true;
-  const contribution = plugins[id]?.manifest.contributes?.tab;
+  const contribution = plugins[id]?.manifest?.contributes?.tab;
   // Wait for registration before classifying community plugins, including full-layout left-nav views.
   return !!contribution && contribution.layout !== 'full';
 }
