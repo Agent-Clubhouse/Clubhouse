@@ -116,7 +116,9 @@ export function applyTheme(theme: ThemeDefinition, options?: ApplyThemeOptions):
   if (options?.persistCache === false) return;
   if (theme.fontOverride) localStorage.setItem('clubhouse-theme-font', theme.fontOverride);
   else localStorage.removeItem('clubhouse-theme-font');
-  // Cache to localStorage for flash prevention
+  // index.html can restore a background only after the whole gradient has
+  // passed the shared parser. Keep this version out of the CSS properties.
+  if (cache['--theme-gradient-bg']) cache.gradientVersion = '1';
   localStorage.setItem('clubhouse-theme-vars', JSON.stringify(cache));
 }
 

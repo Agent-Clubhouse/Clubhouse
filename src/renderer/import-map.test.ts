@@ -1,8 +1,10 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { readFileSync } from 'fs';
 import { fileURLToPath } from 'url';
 import * as path from 'path';
 import { runInNewContext } from 'node:vm';
+import { BUILTIN_THEMES } from './themes';
+import { applyTheme, hexToRgbChannels } from './themes/apply-theme';
 
 // Regression guard for the v0.40+ plugin-launch failure
 //   TypeError: Failed to fetch dynamically imported module
@@ -26,30 +28,76 @@ describe('first paint from the saved palette in index.html', () => {
   function restore(cache: object | null, validBackground = true) {
     const script = html.match(/<script nonce="%%NONCE%%">([\s\S]*?)<\/script>/)![1];
     const vars: Record<string, string> = {};
+    const classes: string[] = [];
+    const checked: string[] = [];
     const style = { setProperty: (name: string, value: string) => { vars[name] = value; } };
     runInNewContext(script, {
-      CSS: { supports: (property: string, value: string) => property === 'background-image' && !!value && validBackground },
-      document: { documentElement: { style, classList: { add() {} } } },
+      CSS: { supports(property: string, value: string) {
+        checked.push(value);
+        return property === 'background-image' && validBackground;
+      } },
+      document: { documentElement: { style, classList: { add: (name: string) => classes.push(name) } } },
       localStorage: { getItem: (key: string) => key === 'clubhouse-theme-vars' && cache ? JSON.stringify(cache) : null },
     });
-    return vars;
+    return { vars, classes, checked };
   }
 
+  const solid = { '--ctp-base': '255 255 255', '--ctp-text': '0 0 0' };
+  const ink = { ...solid, '--ctp-emphasis': '104 104 104', '--ctp-tool-link': '20 65 150' };
+  const valid = 'linear-gradient(#fff, #eee)';
+
+  it.each([
+    ['valid', valid],
+    ['malformed', 'linear-gradient(#000, #12g)'],
+    ['layered', 'linear-gradient(#000,#000), linear-gradient(#fff,#fff)'],
+    ['129 stops', 'linear-gradient(' + Array(129).fill('#000').join(',') + ')'],
+  ])('defers a legacy %s background and its dependent colours until validation', (_, background) => {
+    const cached = { ...ink, '--theme-gradient-bg': background };
+    expect(restore(cached)).toEqual({ vars: solid, classes: [], checked: [] });
+    expect(restore({ ...cached, gradientVersion: '0' })).toEqual({ vars: solid, classes: [], checked: [] });
+  });
+
+  it.each([42, null, '', valid.padEnd(8193)])('rejects corrupt or oversized marked values before CSS parsing (case %#)', background => {
+    const cached = { ...ink, gradientVersion: '1', '--theme-gradient-bg': background };
+    expect(restore(cached)).toEqual({ vars: solid, classes: [], checked: [] });
+  });
+
   it('drops an invalid cached gradient and its highlight before first paint', () => {
-    const cached = { '--ctp-text': '0 0 0', '--ctp-emphasis': '104 104 104', '--theme-gradient-bg': 'linear-gradient(#000, #12g)' };
-    expect(restore(cached, false)).toEqual({ '--ctp-text': '0 0 0' });
-    const valid = { ...cached, '--theme-gradient-bg': 'linear-gradient(#fff, #eee)' };
-    expect(restore(valid)).toEqual(valid);
+    const background = 'linear-gradient(#000, #12g)';
+    const cached = { ...ink, gradientVersion: '1', '--theme-gradient-bg': background };
+    expect(restore(cached, false)).toEqual({ vars: solid, classes: [], checked: [background] });
+  });
+
+  it.each([valid, valid.padEnd(8192)])('restores a checked gradient with its class and colours but no metadata (case %#)', background => {
+    const vars = { ...ink, '--theme-gradient-bg': background };
+    expect(restore({ ...vars, gradientVersion: '1' })).toEqual({ vars, classes: ['theme-gradient-bg'], checked: [background] });
+  });
+
+  it('restores the cache written by applyTheme for every built-in background', ({ onTestFinished }) => {
+    const storage = new Map<string, string>();
+    onTestFinished(() => { vi.unstubAllGlobals(); });
+    vi.stubGlobal('localStorage', { setItem: storage.set.bind(storage), removeItem: storage.delete.bind(storage) });
+    vi.stubGlobal('document', { documentElement: {
+      style: { setProperty() {}, removeProperty() {} }, classList: { toggle() {} },
+    } });
+    for (const theme of Object.values(BUILTIN_THEMES)) {
+      applyTheme(theme, { experimentalGradients: true });
+      const { vars, classes } = restore(JSON.parse(storage.get('clubhouse-theme-vars')!));
+      expect(vars['--ctp-emphasis'], theme.id).toBe(hexToRgbChannels(theme.colors.emphasis));
+      expect(vars['--theme-gradient-bg'], theme.id).toBe(theme.gradients?.background);
+      expect(classes.includes('theme-gradient-bg'), theme.id).toBe(!!theme.gradients?.background);
+      expect(vars).not.toHaveProperty('gradientVersion');
+    }
   });
 
   it.each([undefined, '', 'plum', 123, '300 4 5', '1 2'])('leaves the text fallback in effect for an older or invalid emphasis (%s)', emphasis => {
-    expect(restore({ '--ctp-text': '61 34 51', '--ctp-emphasis': emphasis })).toEqual({ '--ctp-text': '61 34 51' });
+    expect(restore({ '--ctp-text': '61 34 51', '--ctp-emphasis': emphasis }).vars).toEqual({ '--ctp-text': '61 34 51' });
   });
 
   it('keeps the initial palette without a cache and restores valid channels before loading the app', () => {
-    expect(restore(null)).toEqual({});
+    expect(restore(null).vars).toEqual({});
     const current = { '--ctp-text': '61 34 51', '--ctp-emphasis': '160 36 97' };
-    expect(restore(current)).toEqual(current);
+    expect(restore(current).vars).toEqual(current);
   });
 });
 

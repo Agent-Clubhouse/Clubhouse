@@ -359,6 +359,7 @@ describe('applyTheme', () => {
       expect(mockRemoveProperty).toHaveBeenCalledWith('--theme-gradient-bg');
       expect(mockClassList.remove).toHaveBeenCalledWith('theme-gradient-bg');
       expect(cached).not.toHaveProperty('--theme-gradient-bg');
+      expect(cached).not.toHaveProperty('gradientVersion');
       expect(mockSetProperty).toHaveBeenCalledWith('--ctp-emphasis', '32 32 32');
       expect(cached['--ctp-emphasis']).toBe('32 32 32');
     });
@@ -567,6 +568,8 @@ describe('applyTheme', () => {
       const cached = JSON.parse(mockLocalStorage.get('clubhouse-theme-vars')!);
       expect(cached['--theme-font-ui']).toBe('Inter');
       expect(cached['--theme-gradient-bg']).toBe('linear-gradient(#1e1e2e, #000)');
+      expect(cached.gradientVersion).toBe('1');
+      expect(mockSetProperty).not.toHaveBeenCalledWith('gradientVersion', expect.anything());
     });
 
     it('does not cache font/gradient values when flag is off', () => {
@@ -579,6 +582,7 @@ describe('applyTheme', () => {
       const cached = JSON.parse(mockLocalStorage.get('clubhouse-theme-vars')!);
       expect(cached['--theme-font-ui']).toBeUndefined();
       expect(cached['--theme-gradient-bg']).toBeUndefined();
+      expect(cached).not.toHaveProperty('gradientVersion');
     });
 
     it('handles partial fonts (only ui, no mono)', () => {
