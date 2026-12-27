@@ -300,6 +300,35 @@ describe('CopilotSdkChatDriver sessions against fake Copilot', { timeout: 30_000
     await expectComplete(session, fake);
   });
 
+  it('session-info: the real SDK forwards a compaction decision with the same target and effort', async () => {
+    // Insert a synthetic preflight ahead of the recorded successful switch.
+    // The fake remaps JSON-RPC ids and checks the retry's actual wire params.
+    const line = fs.readFileSync(chatFixturePath('copilot-sdk', 'session-info'), 'utf8')
+      .split('\n').find(row => row.includes('"method":"session.model.switchTo"'))!;
+    const request = JSON.parse(line);
+    const params = { modelId: 'fake-model-2', reasoningEffort: 'high' };
+    const result = { status: 'confirmation_required', modelId: 'fake-model',
+      confirmation: { targetModelDisplayName: 'Small', currentTokens: 140000, targetLimit: 80000 } };
+    const retry = { ...params, compactionDecision: 'compact' };
+    const fixture = derivedFixture('session-info', line, [
+      { ...request, msg: { ...request.msg, id: 100 }, match: { params } },
+      { from: 'cli', t: request.t, msg: { jsonrpc: '2.0', id: 100, result } },
+      { ...request, msg: { ...request.msg, params: retry }, match: { params: retry } },
+    ].map(row => JSON.stringify(row)).join('\n'));
+    const { fake, session, drafts } = await start(fixture);
+    await session.setModel(params.modelId, 'high');
+    const question = await drafts.waitFor({ type: 'question' });
+    if (question.type !== 'question') throw new Error('Expected a compaction question');
+    expect(question.data.questions[0].prompt).toContain('Small');
+    expect(drafts.items.some(d => d.type === 'model_changed')).toBe(false);
+    await session.answerQuestion(question.data.requestId, { decision: 'compact' });
+    expect(await drafts.waitFor({ type: 'model_changed' })).toMatchObject({ data: { modelId: 'fake-model-2', effort: 'high' } });
+    await say(session, 'Which model?');
+    await drafts.waitFor({ type: 'turn_ended' });
+    expect(drafts.items.filter(d => d.type === 'model_changed')).toHaveLength(1);
+    await expectComplete(session, fake);
+  });
+
   it('resume: a stored session continues on the id the client asked for', async () => {
     const resumeNativeSessionId = 'b6a3a5a4-37a5-4b6e-9e59-4f8e0c1d2a33';
     const { fake, session, drafts } = await start('resume', { resumeNativeSessionId });

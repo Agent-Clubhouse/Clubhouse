@@ -3,7 +3,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { CHAT_IMAGE_MAX_BYTES, MINIMAL_CHAT_CAPABILITIES, type ChatPendingAsksSnapshot } from '../../shared/chat';
+import { CHAT_IMAGE_MAX_BYTES, MINIMAL_CHAT_CAPABILITIES, type ChatModelSwitchResult, type ChatPendingAsksSnapshot } from '../../shared/chat';
 
 const paths = vi.hoisted(() => ({ userData: '' }));
 const runtime = vi.hoisted(() => ({
@@ -13,7 +13,7 @@ const runtime = vi.hoisted(() => ({
   getState: () => 'idle',
   caps: undefined as unknown,
   sendMessage: vi.fn(async () => ({ delivery: 'prompt', messageId: 'm1' })),
-  setModel: vi.fn(async () => {}),
+  setModel: vi.fn(async (): Promise<ChatModelSwitchResult> => {}),
   setLevel: vi.fn(async () => {}),
   getSessionId: () => 'original-session',
   getRequestRunId: vi.fn(() => 'original-run'),
@@ -267,6 +267,16 @@ describe('chat handlers: attachments', () => {
 });
 
 describe('chat handlers: set model (#2136)', () => {
+  it.each(['compact', 'cancel'])('keeps SET_MODEL void and answers a pending switch through its session question (%s)', async decision => {
+    runtime.setModel.mockResolvedValueOnce({ status: 'confirmation_required', requestId: 'switch-1' });
+    await expect(call(IPC.CHAT.SET_MODEL, 'agent-1', 'small', 'high')).resolves.toBeUndefined();
+    expect(runtime.answerQuestion).not.toHaveBeenCalled();
+    const answer = (run: string) => call(IPC.CHAT.ANSWER_QUESTION, 'agent-1', 'switch-1', { decision }, 'original-session', run);
+    expect(await answer('previous-run')).toMatchObject({ status: 'rejected', reason: 'run_changed' });
+    expect(runtime.answerQuestion).not.toHaveBeenCalled();
+    await answer('original-run');
+    expect(runtime.answerQuestion).toHaveBeenCalledExactlyOnceWith('switch-1', { decision });
+  });
   it('passes a level, an omitted effort (keep) and null (default) through as they are', async () => {
     await call(IPC.CHAT.SET_MODEL, 'agent-1', 'opus', 'high');
     await call(IPC.CHAT.SET_MODEL, 'agent-1', 'opus');

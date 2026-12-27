@@ -1,7 +1,7 @@
 import { editedPlanInput } from '../../../../shared/chat/permission-input';
 /**
  * Shared request actions for the pinned card and transcript. Every button is
- * one of the provider's options; requests wait for the user without a timeout.
+ * one of the provider's options. The driver owns the request lifetime.
  */
 
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type Dispatch, type SetStateAction } from 'react';
@@ -403,6 +403,12 @@ export function QuestionCard({ request, onAnswer, busy, draft, onDraftChange }: 
   const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
     if (sent || ownsKey(e)) return;
     if (e.repeat && isAnsweringKey(e.key)) { e.preventDefault(); return; }
+    if (e.key === 'Escape' && single && active.cancelOptionId && active.options?.some(o => o.id === active.cancelOptionId)) {
+      e.preventDefault();
+      e.stopPropagation();
+      toggle(active, active.cancelOptionId);
+      return;
+    }
     if (e.key === 'Enter' && !single) {
       if (complete) { e.preventDefault(); submit(); }
       return;

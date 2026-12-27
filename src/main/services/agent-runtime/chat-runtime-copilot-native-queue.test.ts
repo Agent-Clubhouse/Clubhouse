@@ -1,6 +1,6 @@
 /**
  * The real Copilot SDK driver under the real chat runtime, with native queued
- * submissions (#5187). The launch and SDK transport are in-process fakes: no CLI,
+ * submissions (#5187) and model switches (#6308). The launch and SDK transport are in-process fakes: no CLI,
  * child process, socket, credential or network is used, and the SDK events are
  * synthetic recordings of what the CLI sends for a queued pair.
  */
@@ -12,6 +12,7 @@ const fake = vi.hoisted(() => ({
   configs: [] as any[],
   sends: [] as Array<{ prompt: string; mode?: string }>,
   launch: vi.fn(),
+  switchModel: vi.fn(),
 }));
 vi.mock('./chat-transcript', () => ({
   agentMediaDir: (agentId: string) => `/tmp/copilot-native-queue-test/${agentId}/media`,
@@ -36,8 +37,12 @@ vi.mock('../../chat/copilot/sdk-loader', () => ({
         fake.configs.push(config);
         return {
           sessionId: 'synthetic-copilot-session',
+          switchModel: fake.switchModel,
           send: async (options: { prompt: string; mode?: string }) => { fake.sends.push(options); return `message-${fake.sends.length}`; },
-          rpc: { mode: { set: async () => {} }, model: { getCurrent: async () => ({ modelId: 'fake' }) }, commands: { list: async () => ({ commands: [] }) } },
+          rpc: {
+            mode: { set: async () => {} }, model: { getCurrent: async () => ({ modelId: 'fake' }) },
+            commands: { list: async () => ({ commands: [{ name: 'model' }] }), invoke: async () => ({ kind: 'set-model', model: 'small' }) },
+          },
           disconnect: async () => {},
         };
       };
@@ -77,12 +82,13 @@ afterEach(async () => {
   removeAllChatEventListeners();
 });
 
-async function open(): Promise<ChatAgentRuntime> {
+async function open(options: { effort?: string; routeQuestion?: () => Promise<null> } = {}): Promise<ChatAgentRuntime> {
   const driver = new CopilotSdkChatDriver();
   let n = 0;
   const rt = new ChatAgentRuntime({
     agentId: AGENT, provider: 'copilot-cli', driverId: driver.id, cwd: '/synthetic', level: 'ask', idleTimeoutMs: 0,
-    startSession: (resumeId) => driver.start({ agentId: AGENT, provider: 'copilot-cli', cwd: '/synthetic', binaryPath: 'installed-copilot', level: 'ask', resumeNativeSessionId: resumeId }),
+    routeQuestion: options.routeQuestion,
+    startSession: (resumeId) => driver.start({ agentId: AGENT, provider: 'copilot-cli', cwd: '/synthetic', binaryPath: 'installed-copilot', level: 'ask', resumeNativeSessionId: resumeId, effort: options.effort }),
     newId: () => `id-${++n}`,
     now: () => 1000,
   });
@@ -97,6 +103,58 @@ const sdk = (event: { type: string; data: Record<string, unknown> }) => fake.con
 const turns = () => transcript.flatMap((event): Array<Array<string | undefined>> => event.type === 'turn_started' ? [['turn_started', event.turnId, event.data.trigger]]
   : event.type === 'turn_ended' ? [['turn_ended', event.turnId]] : []);
 const sentPrompts = () => fake.sends.map((send) => [send.prompt, send.mode]);
+
+describe('Copilot model decisions under the chat runtime (#6308)', () => {
+  it.each(['picker', '/model', 'startup'])('keeps %s decisions with the user across turn boundaries and settles exactly once', async source => {
+    const target = source === 'startup' ? 'fake' : 'small';
+    fake.switchModel.mockResolvedValueOnce({ status: 'confirmation_required' })
+      .mockResolvedValueOnce({ status: 'applied', modelId: target });
+    const routeQuestion = vi.fn(async (): Promise<null> => null);
+    const rt = await open({ routeQuestion, effort: source === 'startup' ? 'high' : undefined });
+    if (source === '/model') await rt.sendMessage('/model small', { source: 'user' });
+    if (source === 'picker') {
+      await rt.sendMessage('in progress', { source: 'user' });
+      expect(await rt.setModel('small')).toMatchObject({ status: 'confirmation_required' });
+      sdk({ type: 'session.idle', data: {} });
+    }
+    await flush();
+    expect(rt.getState()).toBe('waiting_input');
+    expect(routeQuestion).not.toHaveBeenCalled();
+    expect(rt.getPendingAsks()?.questions).toMatchObject([{ userOnly: true }]);
+    const question = rt.getPendingAsks()!.questions[0];
+    expect(question.turnId).toBeUndefined();
+    expect(transcript.some(e => e.type === 'model_changed')).toBe(false);
+    await expect(rt.answerQuestion(question.requestId, { decision: 'wrong' })).rejects.toThrow(/Choose/);
+    await rt.answerQuestion(question.requestId, { decision: 'compact' });
+    await flush();
+    expect(fake.switchModel).toHaveBeenCalledTimes(2);
+    expect(transcript.filter(e => e.type === 'question_resolved')).toHaveLength(1);
+    expect(transcript.filter(e => e.type === 'model_changed')).toMatchObject([{ data: { modelId: target } }]);
+    expect(rt.getPendingAsks()?.questions).toEqual([]);
+    expect(rt.getState()).toBe('idle');
+    await expect(rt.answerQuestion(question.requestId, { decision: 'compact' })).rejects.toThrow(/already answered/);
+  });
+
+  it('retires a decision on session replacement, even for a repeat selection', async () => {
+    fake.switchModel.mockResolvedValue({ status: 'confirmation_required' });
+    const rt = await open();
+    await rt.setModel('small');
+    await flush();
+    const old = rt.getPendingAsks()!.questions[0].requestId;
+    await rt.clearContext();
+    await rt.setModel('small');
+    await flush();
+    const current = rt.getPendingAsks()!.questions[0].requestId;
+    expect(current).not.toBe(old);
+    await expect(rt.answerQuestion(old, { decision: 'compact' })).rejects.toThrow(/already answered/);
+    fake.switchModel.mockResolvedValueOnce({ status: 'cancelled' });
+    await rt.answerQuestion(current, { decision: 'cancel' });
+    await flush();
+    expect(fake.switchModel.mock.calls).toEqual([['small', undefined], ['small', undefined], ['small', { compactionDecision: 'cancel' }]]);
+    expect(rt.getState()).toBe('idle');
+    expect(transcript.some(e => e.type === 'model_changed')).toBe(false);
+  });
+});
 
 describe('Copilot native queued pair under the chat runtime (#5187)', () => {
   it('holds a client-queued item across the pair\'s turn boundaries and sends it once after the last queued turn ends', async () => {

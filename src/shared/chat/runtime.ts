@@ -245,6 +245,11 @@ export interface RestartNoticeSnapshot {
   messagesWaiting: number;
 }
 
+/** A live switch which didn't take effect immediately. Existing drivers return void on success. */
+export type ChatModelSwitchResult = void
+  | { status: 'confirmation_required'; requestId: string }
+  | { status: 'cancelled' | 'unchanged' | 'deferred' };
+
 export interface AgentRuntime {
   readonly kind: AgentRuntimeKind;
   readonly agentId: string;
@@ -415,7 +420,7 @@ export interface AgentRuntime {
 
   /** Chat-only controls; undefined on PTY runtimes. */
   setLevel?(level: PermissionLevel): Promise<void>;
-  setModel?(modelId: string, effort?: string | null): Promise<void>;
+  setModel?(modelId: string, effort?: string | null): Promise<ChatModelSwitchResult>;
   /** Effort only, for a session with no model choice (ChatDriverSession.setEffort). */
   setEffort?(effort: string | null): Promise<void>;
   /** Capability record of the active chat driver; undefined on PTY runtimes. */
@@ -698,7 +703,7 @@ export interface ChatDriverSession {
    * Effort is applied according to `capabilities.effortSwitch`; with 'restart' it takes effect on the next start.
    * Omitted keeps the current effort; null returns it to the provider's default (`capabilities.effortDefault`).
    */
-  setModel(modelId: string, effort?: string | null): Promise<void>;
+  setModel(modelId: string, effort?: string | null): Promise<ChatModelSwitchResult>;
   /**
    * Change only the effort, for a session that offers effort but no model
    * choice (`model` null, no models), where setModel has no model id to take.

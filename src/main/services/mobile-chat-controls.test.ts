@@ -98,6 +98,16 @@ describe('chatControls snapshot fields', () => {
 });
 
 describe('chat.setModel', () => {
+  it.each([
+    { status: 'confirmation_required', requestId: 'model-123' }, { status: 'cancelled' },
+    { status: 'deferred' }, { status: 'unchanged' },
+  ])('reports the active model while the switch is $status', async result => {
+    const rt = runtime();
+    rt.setModel.mockResolvedValueOnce(result);
+    expect(await executeChatCommand(setModel({ model: 'haiku', effort: 'low' }), rt, async () => true))
+      .toEqual({ model: 'opus', effort: 'high', changed: false, ...result });
+    expect(rt.setModel).toHaveBeenCalledExactlyOnceWith('haiku', 'low');
+  });
   it('switches model and keeps a chosen effort the list offers, as the model menu does', async () => {
     const rt = runtime();
     expect(await executeChatCommand(setModel({ model: 'haiku' }), rt, async () => true)).toEqual({ model: 'haiku', effort: 'high', changed: true });
