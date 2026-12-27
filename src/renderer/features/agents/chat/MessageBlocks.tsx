@@ -102,7 +102,7 @@ export function PlanDocumentCard({ item, error }: { item: PlanDocumentItem; erro
         <span className="font-semibold text-ctp-text">Plan</span>
         <span className={state.tone}>{state.label}</span>
       </div>
-      <div className="px-4 py-3 text-[13px]">
+      <div className="px-4 py-3 text-[13px] text-ctp-text">
         <Markdown text={item.markdown} streaming={item.status === 'streaming'} />
       </div>
       {/* e.g. the feedback sent with "Not approved": the ExitPlanMode call it rode on is hidden. */}

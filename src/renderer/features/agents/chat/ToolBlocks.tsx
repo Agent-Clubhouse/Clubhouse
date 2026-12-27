@@ -234,7 +234,7 @@ function DiffBody({ lines }: { lines: DiffLine[] }) {
               className={`flex gap-2 px-3 whitespace-pre ${l.type === 'add' ? 'bg-ctp-success/10 text-ctp-success' : l.type === 'del' ? 'bg-ctp-error/10 text-ctp-error' : 'text-ctp-subtext0'}`}
               data-diff={l.type}
             >
-              <span className="w-7 text-right text-surface-2 flex-shrink-0 select-none">{l.type === 'del' ? l.oldNo : l.newNo}</span>
+              <span className="w-7 text-right text-ctp-emphasis flex-shrink-0 select-none">{l.type === 'del' ? l.oldNo : l.newNo}</span>
               <span className="w-2.5 flex-shrink-0 select-none">{l.type === 'add' ? '+' : l.type === 'del' ? '−' : ' '}</span>
               <span>{l.text}</span>
             </div>

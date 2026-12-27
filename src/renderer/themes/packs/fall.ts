@@ -31,7 +31,7 @@ export const FALL_THEMES = completeThemes('Fall', [
       info: '#45749c',
       success: '#467d3e',
       accent2: '#5080a8',
-      emphasis: '#1e6a63',
+      emphasis: '#9f2e1d',
       overlay: '#b08d7a',
     },
     hljs: {
@@ -79,7 +79,7 @@ export const FALL_THEMES = completeThemes('Fall', [
       info: '#467595',
       success: '#4d7c2c',
       accent2: '#5080a0',
-      emphasis: '#21685e',
+      emphasis: '#704c0e',
       overlay: '#a39379',
     },
     hljs: {
@@ -121,7 +121,7 @@ export const FALL_THEMES = completeThemes('Fall', [
       info: '#377796',
       success: '#467d36',
       accent2: '#4888a8',
-      emphasis: '#8a3a1e',
+      emphasis: '#893902',
       overlay: '#af8c73',
     },
     hljs: {
@@ -165,7 +165,7 @@ export const FALL_THEMES = completeThemes('Fall', [
       info: '#3d759d',
       success: '#3e7e2e',
       accent2: '#4880a8',
-      emphasis: '#246658',
+      emphasis: '#6e4b00',
       overlay: '#9b9173',
     },
     hljs: {
@@ -212,7 +212,7 @@ export const FALL_THEMES = completeThemes('Fall', [
       info: '#6898c0',
       success: '#68a868',
       accent2: '#e8a060',
-      emphasis: '#58b8a8',
+      emphasis: '#ff875f',
       overlay: '#6e5858',
     },
     hljs: {

@@ -35,7 +35,7 @@ export const NEON_THEMES = completeThemes('Neon', [
       info: '#00d8ff',
       success: '#00e870',
       accent2: '#00d8ff',
-      emphasis: '#ff9436',
+      emphasis: '#ff54ae',
       overlay: '#505074',
     },
     hljs: {
@@ -82,7 +82,7 @@ export const NEON_THEMES = completeThemes('Neon', [
       info: '#36f9f6',
       success: '#72f1b8',
       accent2: '#72f1b8',
-      emphasis: '#ff9e64',
+      emphasis: '#ff9eeb',
       overlay: '#654f83',
     },
     hljs: {
@@ -131,7 +131,7 @@ export const NEON_THEMES = completeThemes('Neon', [
       info: '#38a8e0',
       success: '#38d8a0',
       accent2: '#38d8a0',
-      emphasis: '#f0a848',
+      emphasis: '#ff6767',
       overlay: '#595171',
     },
     hljs: {
@@ -175,7 +175,7 @@ export const NEON_THEMES = completeThemes('Neon', [
       error: '#ff4060',
       success: '#00e068',
       accent2: '#00e068',
-      emphasis: '#ff8830',
+      emphasis: '#53cdff',
       overlay: '#415a74',
     },
     hljs: {
@@ -222,7 +222,7 @@ export const NEON_THEMES = completeThemes('Neon', [
       info: '#3664b2',
       success: '#077449',
       accent2: '#5080d0',
-      emphasis: '#0b6a6c',
+      emphasis: '#96255f',
       overlay: '#9987b4',
     },
     hljs: {

@@ -1,8 +1,8 @@
 import type { PluginContext, ThemeAPI, ThemeInfo, Disposable } from '../../shared/plugin-types';
-import { useThemeStore } from '../stores/themeStore';
+import { activeThemePalette, useThemeStore } from '../stores/themeStore';
 
 function buildThemeInfo(state = useThemeStore.getState()): ThemeInfo {
-  const theme = state.theme;
+  const theme = activeThemePalette(state.theme, state.experimentalGradients);
   const info: ThemeInfo = {
     id: theme.id,
     name: theme.name,

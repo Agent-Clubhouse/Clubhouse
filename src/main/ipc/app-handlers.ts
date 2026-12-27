@@ -174,11 +174,13 @@ export function registerAppHandlers(): void {
   });
 
   handleNoArgs(IPC.APP.GET_THEME, () => {
-    const settings = themeService.getSettings();
+    // Only the ID is persisted. Never resurrect a saved palette in a pop-out
+    // after the selected plugin has been removed or replaced.
+    const { themeId } = themeService.getSettings();
     // Plugin and custom themes live only in the main window's registry, so a
     // pop-out can't look them up: it gets the full theme the main window synced (#5635).
-    const activeTheme = getActiveThemeDefinition(settings.themeId);
-    return activeTheme ? { ...settings, activeTheme } : settings;
+    const activeTheme = getActiveThemeDefinition(themeId);
+    return activeTheme ? { themeId, activeTheme } : { themeId };
   });
 
   handle(IPC.APP.SAVE_THEME, [objectArg<{ themeId: ThemeId }>({

@@ -235,6 +235,7 @@ describe('media cards on', () => {
     expect(loadMediaMeta).not.toHaveBeenCalled();
     await act(async () => { fire!(); });
     await waitFor(() => expect(screen.getByTestId('chat-media-duration').textContent).toBe('1:05'));
+    expect(screen.getByTestId('chat-media-duration')).toHaveClass('bg-ctp-crust', 'text-ctp-text');
     expect(loadMediaMeta).toHaveBeenCalledWith('a1', 'out/demo.webm', 'video', 4, expect.any(Function));
     expect(screen.getByTestId('chat-media-poster').getAttribute('src')).toBe('data:image/webp;base64,AA');
 

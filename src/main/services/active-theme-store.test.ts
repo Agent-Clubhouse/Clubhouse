@@ -2,6 +2,7 @@ import { describe, it, expect, beforeEach } from 'vitest';
 import { THEMES } from '../../renderer/themes';
 import { _reset, getActiveTheme, getActiveThemeDefinition, resolveAnnexTheme, syncActiveTheme, validateActiveThemeSnapshot, type ActiveThemeSnapshot } from './active-theme-store';
 import type { ThemeDefinition } from '../../shared/types';
+import { completeThemePalette, emphasisSourceForSync } from '../../shared/theme-colors';
 import { NEON_CYBERPUNK_THEME } from '../../shared/__fixtures__/neon-cyberpunk-theme';
 
 const mocha = THEMES['catppuccin-mocha'];
@@ -111,6 +112,34 @@ describe('resolveAnnexTheme', () => {
       .toEqual({ accent: 'a' });
   });
 
+  it.each(['#000, #12g', '#000, #fffffg', '#000', '#000, #badhex, #fff'])('uses the solid phone palette for a partial list (%s)', list => {
+    const colors = { ...THEMES['catppuccin-latte'].colors, text: '#000', accent: '#000', emphasis: undefined };
+    const plugin = { ...workshop, type: 'light', colors };
+    const gradients = { ...plugin.gradients, background: `linear-gradient(${list})` };
+    const resolved = resolveAnnexTheme(plugin.id, { ...plugin, gradients }, THEMES);
+    expect(resolved).toEqual(resolveAnnexTheme(plugin.id, plugin, THEMES));
+    expect(resolved.colors.emphasis).toBe('#202020');
+  });
+
+  it('uses the active desktop source without sending internal hints to a phone', () => {
+    const sparse = { base: '#fff', text: '#111', link: '#116633', surface0: '#9a9a9a' };
+    const { colors } = completeThemePalette({ type: 'light', colors: sparse });
+    const synced = structuredClone({ id: workshop.id, type: 'light', colors, ...emphasisSourceForSync(colors) });
+    const phone = resolveAnnexTheme(workshop.id, synced, THEMES);
+    expect(phone.colors.emphasis).toBe('#09361b');
+    expect(phone).not.toHaveProperty('emphasisSource');
+    expect(phone.colors).not.toHaveProperty('emphasisSource');
+    // Old metadata must not replace a newer explicit colour on a reused object.
+    synced.colors.emphasis = '#010161';
+    expect(resolveAnnexTheme(workshop.id, synced, THEMES).colors.emphasis).toBe('#010161');
+  });
+
+  it('uses a solid phone background when a plugin exceeds the gradient budget', () => {
+    const background = `linear-gradient(${Array(129).fill('#fff').join(',')})`;
+    const synced = { ...workshop, gradients: { ...workshop.gradients, background } };
+    expect(resolveAnnexTheme(synced.id, synced, THEMES)).toEqual(resolveAnnexTheme(workshop.id, workshop, THEMES));
+  });
+
   it('omits gradients when the theme defines none', () => {
     expect(resolveAnnexTheme(workshop.id, { ...workshop, gradients: {} }, THEMES)).not.toHaveProperty('gradients');
     expect(resolveAnnexTheme('catppuccin-mocha', null, THEMES).gradients).toEqual(mocha.gradients);
@@ -163,6 +192,14 @@ describe('plugin pack themes without accent2/overlay* (#2472)', () => {
     expect(resolved.terminal).toEqual(mocha.terminal);
   });
 
+  it('sends opaque emphasis to phones even when only a transparent accent has the right RGB', () => {
+    const colors = { base: '#fff', text: '#000', accent: '#00000000', surface0: '#777', warning: '#fff' };
+    const synced = { id: 'plugin:mono', type: 'light', colors };
+    expect(resolveAnnexTheme(synced.id, synced, THEMES).colors).toMatchObject({
+      emphasis: '#000000', accent: '#00000000', text: '#000000',
+    });
+  });
+
   it('resolves empty light colors to Latte', () => {
     const resolved = resolveAnnexTheme(cyberpunk.id, { id: cyberpunk.id, type: 'light', colors: {} }, THEMES);
     expect(resolved.colors).toEqual(THEMES['catppuccin-latte'].colors);
@@ -182,7 +219,7 @@ describe('plugin pack themes without accent2/overlay* (#2472)', () => {
       overlay: '#5d5d83',
       overlay0: '#434365',
       overlay1: '#5d5d83',
-      emphasis: NEON_CYBERPUNK_THEME.colors.text,
+      emphasis: '#ff3c9e',
     });
   });
 });

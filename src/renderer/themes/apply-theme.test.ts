@@ -1,5 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { ThemeDefinition } from '../../shared/types';
+import { gradientBackdrops, withCompletePalette } from '../../shared/theme-colors';
+import { toolLinkColor } from './theme-contrast';
 
 // Mock DOM environment
 const mockSetProperty = vi.fn();
@@ -28,6 +30,8 @@ Object.defineProperty(globalThis, 'localStorage', {
 });
 
 import { catppuccinMocha } from './catppuccin-mocha';
+import { BUILTIN_THEMES } from './index';
+import { NEON_CYBERPUNK_THEME } from '../../shared/__fixtures__/neon-cyberpunk-theme';
 import { applyTheme, hexToRgbChannels, selectChevron, themeToStyleVars } from './apply-theme';
 
 function makeTheme(overrides?: Partial<ThemeDefinition>): ThemeDefinition {
@@ -96,19 +100,19 @@ describe('hexToRgbChannels', () => {
 });
 
 describe('themeToStyleVars', () => {
-  it('skips undefined color slots without throwing (plugin theme missing accent2)', () => {
+  it('fills missing slots from the zone palette instead of inheriting from the app', () => {
     const theme = makeTheme();
     delete (theme.colors as any).accent2;
 
     let result: Record<string, string> | undefined;
     expect(() => { result = themeToStyleVars(theme); }).not.toThrow();
-    expect(result!['--ctp-accent2']).toBeUndefined();
+    expect(result!['--ctp-accent2']).toBe('203 166 247');
     expect(result!['--ctp-base']).toBe('30 30 46');
   });
 
-  it('gives a zone its theme\'s emphasis, else its own text color rather than the app theme\'s emphasis', () => {
+  it('gives a zone its own emphasis even for a legacy palette', () => {
     const theme = makeTheme();
-    expect(themeToStyleVars(theme)['--ctp-emphasis']).toBe('205 214 244');
+    expect(themeToStyleVars(NEON_CYBERPUNK_THEME as unknown as ThemeDefinition)['--ctp-emphasis']).toBe('255 60 158');
     theme.colors.emphasis = '#fab387';
     expect(themeToStyleVars(theme)['--ctp-emphasis']).toBe('250 179 135');
   });
@@ -323,11 +327,99 @@ describe('applyTheme', () => {
       expect(JSON.parse(mockLocalStorage.get('clubhouse-theme-vars')!)['--ctp-emphasis']).toBe('250 179 135');
     });
 
-    it('clears it for a theme without one, so the index.css default applies and not the last theme\'s color', () => {
-      applyTheme(makeTheme());
-      expect(mockRemoveProperty).toHaveBeenCalledWith('--ctp-emphasis');
-      expect(mockSetProperty).not.toHaveBeenCalledWith('--ctp-emphasis', expect.anything());
-      expect(JSON.parse(mockLocalStorage.get('clubhouse-theme-vars')!)).not.toHaveProperty('--ctp-emphasis');
+    it.each([undefined, '', 'red', '#fff00000', 7, '#0c0c18'])('replaces the previous theme at root, first paint and in a separate zone for %s', emphasis => {
+      applyTheme(BUILTIN_THEMES['cherry-blossom']);
+      const theme = {
+        ...NEON_CYBERPUNK_THEME, colors: { ...NEON_CYBERPUNK_THEME.colors, emphasis },
+      } as unknown as ThemeDefinition;
+      const before = mockLocalStorage.get('clubhouse-theme-vars')!;
+      expect(themeToStyleVars(theme)['--ctp-emphasis']).toBe('255 60 158');
+      expect(mockLocalStorage.get('clubhouse-theme-vars')).toBe(before);
+      mockSetProperty.mockClear();
+      applyTheme(theme);
+      expect(mockSetProperty).toHaveBeenCalledWith('--ctp-emphasis', '255 60 158');
+      expect(JSON.parse(mockLocalStorage.get('clubhouse-theme-vars')!)['--ctp-emphasis']).toBe('255 60 158');
+    });
+
+    it('clears an oversized background from the window and cache while keeping the solid palette', () => {
+      const background = `linear-gradient(#000, ${' '.repeat(8192)}#000)`;
+      const light = BUILTIN_THEMES['catppuccin-latte'];
+      applyTheme({ ...light, gradients: { background } }, { experimentalGradients: true });
+      const cached = JSON.parse(mockLocalStorage.get('clubhouse-theme-vars')!);
+      expect(mockRemoveProperty).toHaveBeenCalledWith('--theme-gradient-bg');
+      expect(cached).not.toHaveProperty('--theme-gradient-bg');
+      expect(cached['--ctp-emphasis']).toBe(hexToRgbChannels(light.colors.emphasis));
+    });
+
+    it('drops a partial plugin gradient from the window and cache and uses the solid highlight', () => {
+      const light = BUILTIN_THEMES['catppuccin-latte'];
+      const colors = { ...light.colors, text: '#000', accent: '#000', emphasis: undefined };
+      applyTheme({ ...light, colors, gradients: { background: 'linear-gradient(#000, #12g)' } }, { experimentalGradients: true });
+      const cached = JSON.parse(mockLocalStorage.get('clubhouse-theme-vars')!);
+      expect(mockRemoveProperty).toHaveBeenCalledWith('--theme-gradient-bg');
+      expect(mockClassList.remove).toHaveBeenCalledWith('theme-gradient-bg');
+      expect(cached).not.toHaveProperty('--theme-gradient-bg');
+      expect(cached).not.toHaveProperty('gradientVersion');
+      expect(mockSetProperty).toHaveBeenCalledWith('--ctp-emphasis', '32 32 32');
+      expect(cached['--ctp-emphasis']).toBe('32 32 32');
+    });
+
+    it('ignores an inactive background when the window or Canvas zone paints a solid theme', () => {
+      const light = BUILTIN_THEMES['catppuccin-latte'];
+      const plugin = withCompletePalette({
+        ...light, id: 'plugin:contrast',
+        colors: { ...light.colors, text: '#000', accent: '#000', emphasis: undefined },
+        gradients: { background: 'linear-gradient(#000, #000)' },
+      });
+      // The dark gradient and the light surfaces cannot share one AA shade.
+      expect(plugin.colors.emphasis).not.toBe('#202020');
+      applyTheme(plugin, { experimentalGradients: true });
+      expect(mockSetProperty).toHaveBeenCalledWith('--ctp-emphasis', hexToRgbChannels(plugin.colors.emphasis!));
+      mockSetProperty.mockClear();
+      applyTheme(plugin, { experimentalGradients: false });
+      expect(mockSetProperty).toHaveBeenCalledWith('--ctp-emphasis', '32 32 32');
+      expect(JSON.parse(mockLocalStorage.get('clubhouse-theme-vars')!)['--ctp-emphasis']).toBe('32 32 32');
+      expect(themeToStyleVars(plugin)['--ctp-emphasis']).toBe('32 32 32');
+    });
+
+    it.each([false, true])('publishes all built-in chat colours to the root, cache and scoped styles (gradients=%s)', experimentalGradients => {
+      for (const theme of Object.values(BUILTIN_THEMES)) {
+        mockSetProperty.mockClear();
+        applyTheme(theme, { experimentalGradients });
+        const zone = themeToStyleVars(theme);
+        const applied = Object.fromEntries(mockSetProperty.mock.calls);
+        const cached = JSON.parse(mockLocalStorage.get('clubhouse-theme-vars')!);
+        const stops = experimentalGradients ? gradientBackdrops(theme.gradients?.background, theme.colors.base) : [];
+        const toolLink = hexToRgbChannels(toolLinkColor(theme.colors, stops));
+        for (const vars of [applied, cached]) expect(vars['--ctp-tool-link']).toBe(toolLink);
+        expect(zone['--ctp-tool-link']).toBe(hexToRgbChannels(toolLinkColor(theme.colors, [])));
+        for (const [key, color] of Object.entries(theme.colors)) {
+          if (key.startsWith('brand')) continue;
+          const name = `--ctp-${key}`;
+          const expected = hexToRgbChannels(color);
+          expect([applied[name], zone[name], cached[name]], `${theme.id} ${name}`).toEqual([expected, expected, expected]);
+        }
+      }
+    });
+
+    it('replaces every chat role in a sparse legacy zone even after the opposite theme was applied', () => {
+      applyTheme(BUILTIN_THEMES['catppuccin-mocha']);
+      const legacy = {
+        type: 'light', colors: { base: '#fff', text: '#222', accent: '#be5e77', link: 'bad', accent2: null },
+      } as unknown as ThemeDefinition;
+      const zone = themeToStyleVars(legacy);
+      expect(zone).toMatchObject({
+        '--ctp-emphasis': '154 76 97', '--ctp-text': '34 34 34', '--ctp-base': '255 255 255',
+        '--ctp-accent2': '190 94 119', '--ctp-link': '190 94 119',
+      });
+      mockSetProperty.mockClear();
+      applyTheme(legacy);
+      const root = Object.fromEntries(mockSetProperty.mock.calls);
+      const cached = JSON.parse(mockLocalStorage.get('clubhouse-theme-vars')!);
+      for (const [name, value] of Object.entries(zone)) {
+        if (!name.startsWith('--ctp-')) continue;
+        expect([root[name], cached[name]]).toEqual([value, value]);
+      }
     });
   });
 
@@ -360,9 +452,9 @@ describe('applyTheme', () => {
   });
 
   describe('total variable count', () => {
-    it('sets exactly 45 CSS properties for a plain theme (color-scheme + 19 colors + on-accent + 4 derived input tokens + select chevron + 16 hljs + 3 shadows)', () => {
+    it('sets exactly 47 CSS properties for a plain theme (color-scheme + 20 colors + on-accent + tool link + 4 derived input tokens + select chevron + 16 hljs + 3 shadows)', () => {
       applyTheme(makeTheme());
-      expect(mockSetProperty).toHaveBeenCalledTimes(45);
+      expect(mockSetProperty).toHaveBeenCalledTimes(47);
     });
   });
 
@@ -373,11 +465,11 @@ describe('applyTheme', () => {
       expect(() => applyTheme(theme)).not.toThrow();
     });
 
-    it('skips setting the CSS variable for any undefined color slot', () => {
+    it('fills a missing secondary accent from the primary one', () => {
       const theme = makeTheme();
       delete (theme.colors as any).accent2;
       applyTheme(theme);
-      expect(mockSetProperty).not.toHaveBeenCalledWith('--ctp-accent2', expect.anything());
+      expect(mockSetProperty).toHaveBeenCalledWith('--ctp-accent2', '203 166 247');
     });
 
     it('still sets all other color variables when one is missing', () => {
@@ -476,6 +568,8 @@ describe('applyTheme', () => {
       const cached = JSON.parse(mockLocalStorage.get('clubhouse-theme-vars')!);
       expect(cached['--theme-font-ui']).toBe('Inter');
       expect(cached['--theme-gradient-bg']).toBe('linear-gradient(#1e1e2e, #000)');
+      expect(cached.gradientVersion).toBe('1');
+      expect(mockSetProperty).not.toHaveBeenCalledWith('gradientVersion', expect.anything());
     });
 
     it('does not cache font/gradient values when flag is off', () => {
@@ -488,6 +582,7 @@ describe('applyTheme', () => {
       const cached = JSON.parse(mockLocalStorage.get('clubhouse-theme-vars')!);
       expect(cached['--theme-font-ui']).toBeUndefined();
       expect(cached['--theme-gradient-bg']).toBeUndefined();
+      expect(cached).not.toHaveProperty('gradientVersion');
     });
 
     it('handles partial fonts (only ui, no mono)', () => {

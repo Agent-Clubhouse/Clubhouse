@@ -16,6 +16,7 @@ const mockApp = {
   saveTheme: vi.fn().mockResolvedValue(undefined),
   updateTitleBarOverlay: vi.fn().mockResolvedValue(undefined),
   getExperimentalSettings: vi.fn().mockResolvedValue({} as Record<string, boolean>),
+  saveExperimentalSettings: vi.fn().mockResolvedValue(undefined),
   syncPluginThemes: vi.fn().mockResolvedValue(undefined),
   syncActiveTheme: vi.fn(),
 };
@@ -36,6 +37,7 @@ vi.stubGlobal('localStorage', {
 import { useThemeStore } from './themeStore';
 import { THEMES, registerTheme, unregisterTheme } from '../themes';
 import { applyTheme } from '../themes/apply-theme';
+import { completeThemePalette, withCompletePalette } from '../../shared/theme-colors';
 import { rendererLog } from '../plugins/renderer-logger';
 import { NEON_CYBERPUNK_THEME } from '../../shared/__fixtures__/neon-cyberpunk-theme';
 
@@ -273,6 +275,19 @@ describe('themeStore', () => {
       expect(mockApp.updateTitleBarOverlay).toHaveBeenCalledWith({ color: plugin.colors.mantle, symbolColor: plugin.colors.text });
     });
 
+    it.each([undefined, 'bad colour'])('replaces the previous pop-out hue for a legacy definition (%s)', async emphasis => {
+      mockApp.getTheme.mockResolvedValueOnce({ themeId: plugin.id, activeTheme: plugin } as never);
+      await getState().loadTheme();
+      const legacy = { ...plugin, colors: { ...plugin.colors, emphasis } };
+      mockApp.getTheme.mockResolvedValueOnce({ themeId: plugin.id, activeTheme: legacy } as never);
+      await getState().loadTheme();
+
+      expect(getState().theme.colors.emphasis).toBe('#ff9720');
+      expect(applyTheme).toHaveBeenLastCalledWith(getState().theme, { experimentalGradients: true, persistCache: false });
+      expect(mockApp.syncActiveTheme).not.toHaveBeenCalled();
+      expect(legacy.colors.emphasis).toBe(emphasis);
+    });
+
     it('converges: the Mocha fallback before main syncs, the plugin theme once it re-reads, neither cached', async () => {
       mockApp.getTheme.mockResolvedValueOnce({ themeId: plugin.id });
       await getState().loadTheme();
@@ -483,6 +498,10 @@ describe('themeStore', () => {
         symbolColor: THEMES['catppuccin-mocha'].colors.text,
       });
       // themeId keeps the user's selection; only the applied theme falls back
+      expect(mockApp.syncActiveTheme).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        id: fakePluginTheme.id, colors: THEMES['catppuccin-mocha'].colors,
+      }));
+      expect(mockApp.syncActiveTheme.mock.lastCall?.[0]).not.toHaveProperty('definition');
       expect(useThemeStore.getState().themeId).toBe(fakePluginTheme.id);
       expect(useThemeStore.getState().theme).toBe(THEMES['catppuccin-mocha']);
       expect(mockApp.saveTheme).not.toHaveBeenCalled();
@@ -599,6 +618,50 @@ describe('themeStore', () => {
       expect(mockApp.syncActiveTheme.mock.lastCall?.[0]).not.toHaveProperty('gradients');
     });
 
+    it('keeps the supplied green link as the source after desktop IPC cloning', async () => {
+      const colors = { base: '#fff', text: '#111', link: '#116633', surface0: '#9a9a9a' };
+      registerTheme({ ...workshop, type: 'light', colors: colors as ThemeDefinition['colors'] });
+      await getState().setTheme(workshop.id);
+      const sent = structuredClone(mockApp.syncActiveTheme.mock.lastCall![0]);
+      expect(sent.colors.emphasis).toBe('#09361b');
+      expect(completeThemePalette(sent).colors.emphasis).toBe('#09361b');
+      expect(withCompletePalette(sent.definition).colors.emphasis).toBe('#09361b');
+      expect(sent.colors).not.toHaveProperty('emphasisSource');
+    });
+
+    it('preserves the original solid colour through registration, toggles and a cloned pop-out', async () => {
+      const light = THEMES['catppuccin-latte'];
+      const gradients = { background: 'linear-gradient(#fff, #bbb)' };
+      registerTheme({ ...light, id: workshop.id, gradients });
+      await getState().setTheme(workshop.id);
+      const on = mockApp.syncActiveTheme.mock.lastCall![0].colors.emphasis;
+      expect(on).not.toBe(light.colors.emphasis);
+      mockApp.saveExperimentalSettings = vi.fn().mockResolvedValue(undefined);
+      await getState().setThemeGradients(false);
+      const sent = structuredClone(mockApp.syncActiveTheme.mock.lastCall![0]);
+      expect(sent.colors.emphasis).toBe(light.colors.emphasis);
+      expect(sent.gradients).toBeUndefined();
+      const popout = withCompletePalette(sent.definition);
+      expect(withCompletePalette(popout, false).colors.emphasis).toBe(light.colors.emphasis);
+      expect(popout.colors.emphasis).toBe(on);
+      await getState().setThemeGradients(true);
+      expect(mockApp.syncActiveTheme.mock.lastCall![0].colors.emphasis).toBe(on);
+      expect(light.colors.emphasis).toBe('#6821b3');
+    });
+
+    it('sends the solid highlight to phones when gradients are disabled and retains the full pop-out definition', async () => {
+      const gradients = { background: 'linear-gradient(#000, #000)' };
+      const colors = { ...THEMES['catppuccin-latte'].colors, text: '#000', accent: '#000', emphasis: undefined };
+      registerTheme({ ...workshop, type: 'light', colors, gradients });
+      useThemeStore.setState({ experimentalGradients: false });
+      await getState().setTheme(workshop.id as ThemeId);
+      const sent = mockApp.syncActiveTheme.mock.lastCall?.[0];
+      expect(sent).not.toHaveProperty('gradients');
+      expect(sent.colors.emphasis).toBe('#202020');
+      expect(sent.definition.gradients).toEqual(gradients);
+      expect(sent.definition.colors.emphasis).not.toBe(sent.colors.emphasis);
+    });
+
     it('pushes the old state back to phones when the save is refused', async () => {
       registerTheme(workshop);
       useThemeStore.setState({ themeId: workshop.id as ThemeId, theme: workshop, experimentalGradients: true });
@@ -626,7 +689,7 @@ describe('themeStore', () => {
           overlay: '#5d5d83',
           overlay0: '#434365',
           overlay1: '#5d5d83',
-          emphasis: NEON_CYBERPUNK_THEME.colors.text,
+          emphasis: '#ff3c9e',
         });
       } finally {
         unregisterTheme(id);

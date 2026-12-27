@@ -931,6 +931,7 @@ describe('ChatView composer', () => {
     (await renderFixture('codex', 'steer'));
     expect(screen.getByTestId('chat-tasks')).toHaveTextContent('3/4');
     const queue = screen.getByTestId('chat-queue');
+    expect(within(queue).getByText('1')).toHaveClass('text-ctp-emphasis');
     expect(queue).toHaveTextContent('2 messages waiting for this turn to finish (oldest');
     expect(queue).toHaveTextContent('Then open a draft PR');
   });

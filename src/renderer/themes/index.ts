@@ -1,4 +1,4 @@
-import { BuiltinThemeId, ThemeId, ThemeDefinition } from '../../shared/types';
+import type { BuiltinTheme, BuiltinThemeId, ThemeId, ThemeDefinition } from '../../shared/types';
 import { catppuccinMocha } from './catppuccin-mocha';
 import { catppuccinLatte } from './catppuccin-latte';
 import { solarizedDark } from './solarized-dark';
@@ -8,7 +8,7 @@ import { dracula } from './dracula';
 import { tokyoNight } from './tokyo-night';
 import { gruvboxDark } from './gruvbox-dark';
 import { cyberpunk } from './cyberpunk';
-import { completeThemePalette } from '../../shared/theme-colors';
+import { withCompletePalette } from '../../shared/theme-colors';
 import { aurora, canyon, daybreak, mist } from './gradient-themes';
 import { FALL_THEMES } from './packs/fall';
 import { WINTER_THEMES } from './packs/winter';
@@ -19,7 +19,7 @@ import { TECH_MODERN_THEMES } from './packs/tech-modern';
 import { NEON_THEMES } from './packs/neon';
 
 /** The themes from the seven Workshop packs (#2753), in collection order. */
-export const PACK_THEMES: readonly ThemeDefinition[] = [
+export const PACK_THEMES: readonly BuiltinTheme[] = [
   ...FALL_THEMES, ...WINTER_THEMES, ...SPRING_THEMES, ...SUMMER_THEMES,
   ...OCEAN_THEMES, ...TECH_MODERN_THEMES, ...NEON_THEMES,
 ];
@@ -28,7 +28,7 @@ type OriginalThemeId = 'catppuccin-mocha' | 'catppuccin-latte' | 'solarized-dark
 type GradientThemeId = 'aurora' | 'canyon' | 'daybreak' | 'mist';
 
 /** Built-in themes — static, never mutated. */
-export const BUILTIN_THEMES: Record<BuiltinThemeId, ThemeDefinition> = {
+export const BUILTIN_THEMES: Record<BuiltinThemeId, BuiltinTheme> = {
   'catppuccin-mocha': catppuccinMocha,
   'catppuccin-latte': catppuccinLatte,
   'solarized-dark': solarizedDark,
@@ -43,7 +43,7 @@ export const BUILTIN_THEMES: Record<BuiltinThemeId, ThemeDefinition> = {
   'canyon': canyon,
   'daybreak': daybreak,
   'mist': mist,
-  ...(Object.fromEntries(PACK_THEMES.map((t) => [t.id, t])) as Record<Exclude<BuiltinThemeId, OriginalThemeId | GradientThemeId>, ThemeDefinition>),
+  ...(Object.fromEntries(PACK_THEMES.map((t) => [t.id, t])) as Record<Exclude<BuiltinThemeId, OriginalThemeId | GradientThemeId>, BuiltinTheme>),
 };
 
 /** Dynamic theme registry — includes builtins plus plugin-contributed themes. */
@@ -66,15 +66,9 @@ function notifyListeners(): void {
   }
 }
 
-/**
- * Register a plugin-contributed theme. Missing or malformed colors are derived
- * or filled from the base theme for its type, so every theme applies and
- * syncs with a full palette (#2472). A complete theme is stored as is.
- */
+/** Apply and sync a full palette even for partial plugin themes (#2472). */
 export function registerTheme(theme: ThemeDefinition): void {
-  const { colors, hljs, terminal } = completeThemePalette(theme);
-  const unchanged = colors === theme.colors && hljs === theme.hljs && terminal === theme.terminal;
-  themeRegistry.set(theme.id, unchanged ? theme : { ...theme, colors, hljs, terminal });
+  themeRegistry.set(theme.id, withCompletePalette(theme));
   notifyListeners();
 }
 

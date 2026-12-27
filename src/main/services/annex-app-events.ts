@@ -343,6 +343,9 @@ export function forwardAppEvents(): void {
 
 /** Broadcast theme change to all connected WS clients. */
 export function broadcastThemeChanged(): void {
+  // theme:changed is live only. A phone that missed it while disconnected
+  // needs the current palette in a snapshot before it can resume.
+  noteSnapshotChange();
   broadcastWs({ type: 'theme:changed', payload: { ...getThemeColors(), terminalColors: getTerminalColors() } });
 }
 

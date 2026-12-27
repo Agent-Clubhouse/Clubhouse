@@ -4,7 +4,7 @@ import * as path from 'path';
 import postcss from 'postcss';
 import tailwindcss from '@tailwindcss/postcss';
 import { selectChevron } from './themes/apply-theme';
-import { CALLOUT_FILL_ALPHA } from './themes/theme-contrast';
+import { CALLOUT_FILL_ALPHA } from '../shared/theme-colors';
 import { NEEDS_YOU_CLASS } from './features/agents/chat/lead-ins';
 
 // Every check on the shipped index.css that needs its text shares this one read (no-production-source-read).
@@ -57,13 +57,33 @@ describe('the chat emphasis and callout styles', () => {
   /** The body of the rule whose selector list ends with `selector`. */
   const rule = (selector: string) => css.split(`\n${selector} {`)[1]?.split('}')[0] ?? '';
 
-  it('defaults emphasis to the text color, for a theme without one', () => {
+  it('uses the current text for first paint before a theme supplies emphasis', () => {
     expect(css).toContain('--ctp-emphasis: var(--ctp-text);');
   });
 
-  it('gives bold and headings the emphasis color, and leaves bold links looking like links', () => {
-    expect(rule('.chat-markdown strong')).toMatch(/(^|[\s;])color: rgb\(var\(--ctp-emphasis\)\);/);
-    expect(css).toMatch(/\n\.chat-markdown h1,\n\.chat-markdown h2,\n\.chat-markdown h3,\n\.chat-markdown h4 \{\s*color: rgb\(var\(--ctp-emphasis\)\);/);
+  it('uses the same emphasis and fallback for headings, bold, numbers and bullets in replies and prompts', () => {
+    const sample = document.createElement('div');
+    sample.innerHTML = '<div class="chat-markdown"><div class="chat-markdown-block">' +
+      '<h1></h1><h2></h2><h3></h3><h4></h4><h5></h5><h6></h6><table><tr><th></th></tr></table>' +
+      '<p><strong></strong></p><ol><li><ul><li></li></ul></li></ol></div></div>' +
+      '<div class="chat-prompt"><strong></strong><ol><li></li></ol><ul><li></li></ul></div>';
+    // jsdom has no computed ::marker. Match each selector on the marker's
+    // originating element, checking the marker separately from list body ink.
+    const seen = new Set<Element>();
+    postcss.parse(css).walkRules(r => {
+      if (!r.selector.includes('.chat-')) return;
+      r.walkDecls('color', decl => {
+        for (const selector of r.selectors) {
+          const marker = selector.endsWith('::marker');
+          for (const el of sample.querySelectorAll(selector.replace(/::marker$/, ''))) {
+            expect(marker, selector).toBe(el.tagName === 'LI');
+            expect(decl.value, selector).toBe('rgb(var(--ctp-emphasis, var(--ctp-text)))');
+            seen.add(el);
+          }
+        }
+      });
+    });
+    expect([...sample.querySelectorAll('h1,h2,h3,h4,h5,h6,th,strong,li')].filter(el => !seen.has(el))).toEqual([]);
     expect(rule('.chat-markdown a strong')).toContain('color: inherit;');
   });
 
@@ -87,17 +107,27 @@ describe('the chat emphasis and callout styles', () => {
   });
 
   it('wires markdown and rich chat links to the theme link token', () => {
-    expect(rule('.chat-markdown a')).toContain('color: rgb(var(--ctp-link));');
-    expect(rule('.chat-rich-link')).toContain('color: rgb(var(--ctp-link));');
-    expect(rule('.chat-gh-token')).toContain('color: rgb(var(--ctp-link));');
+    for (const selector of ['.chat-markdown a', '.chat-rich-link', '.chat-gh-token']) {
+      expect(rule(selector)).toContain('color: rgb(var(--ctp-link));');
+      expect(rule(selector)).toContain('text-decoration: underline;');
+    }
     expect(rule('.sticky-note-prose a')).toContain('color: rgb(var(--ctp-link));');
+    expect(css).toContain('pre .chat-rich-link,\npre .chat-gh-token {');
+    expect(rule('pre .chat-gh-token')).toContain('color: rgb(var(--ctp-tool-link, var(--ctp-text)));');
     expect(rule('.help-content a')).toContain('color: rgb(var(--ctp-link));');
+  });
+
+  it('keeps fetched GitHub titles in the enclosing link colour in replies, callouts and tool output', () => {
+    // RichLinks appends the title inside the anchor after metadata arrives.
+    // A subtext override here fails contrast on the Cupertino callout fill.
+    expect(rule('.chat-gh-title')).toContain('color: inherit;');
+    expect(rule(`.chat-markdown p:where(.${NEEDS_YOU_CLASS}) .chat-gh-token`)).toContain('color: rgb(var(--ctp-text));');
   });
 });
 
 describe('the shared form-control, focus, caret and selection styles', () => {
   it('wires color-scheme, derived input tokens, and accent-color on controls (not :root, so scoped zones inherit their own)', () => {
-    expect(css).toContain('--color-ctp-emphasis: rgb(var(--ctp-emphasis));');
+    expect(css).toContain('--color-ctp-emphasis: rgb(var(--ctp-emphasis, var(--ctp-text)));');
     expect(css).toContain('--color-ctp-placeholder: rgb(var(--ctp-placeholder));');
     expect(css).toMatch(/:root\s*\{[^}]*color-scheme:\s*dark;/);
     expect(css).not.toMatch(/:root\s*\{[^}]*accent-color:/);

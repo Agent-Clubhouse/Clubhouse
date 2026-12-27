@@ -28,7 +28,7 @@ export const OCEAN_THEMES = completeThemes('Ocean', [
       info: '#017b91',
       success: '#018053',
       accent2: '#2793aa',
-      emphasis: '#9c4328',
+      emphasis: '#94342a',
       overlay: '#aa9592',
     },
     hljs: {
@@ -76,7 +76,7 @@ export const OCEAN_THEMES = completeThemes('Ocean', [
       info: '#35759d',
       success: '#2d7c6d',
       accent2: '#4080a8',
-      emphasis: '#8f4c1a',
+      emphasis: '#145d4e',
       overlay: '#7e9a8f',
     },
     hljs: {
@@ -123,7 +123,7 @@ export const OCEAN_THEMES = completeThemes('Ocean', [
       info: '#3373aa',
       success: '#327b5d',
       accent2: '#489070',
-      emphasis: '#146672',
+      emphasis: '#185587',
       overlay: '#8c9aa8',
     },
     hljs: {
@@ -174,7 +174,7 @@ export const OCEAN_THEMES = completeThemes('Ocean', [
       info: '#4090c0',
       success: '#40c890',
       accent2: '#4090c0',
-      emphasis: '#58dbb8',
+      emphasis: '#56d4eb',
       overlay: '#456078',
     },
     hljs: {
@@ -218,7 +218,7 @@ export const OCEAN_THEMES = completeThemes('Ocean', [
       error: '#d06868',
       success: '#48b880',
       accent2: '#48b880',
-      emphasis: '#58c4b4',
+      emphasis: '#6cbce7',
       overlay: '#455868',
       overlay0: '#324353',
       overlay1: '#435868',

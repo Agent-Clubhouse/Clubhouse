@@ -1,5 +1,6 @@
 import type { HljsColors, ThemeColors, ThemeDefinition } from '../../shared/types';
-import { caretColor, gradientStops, onAccentColor, placeholderColor, selectionColors } from './theme-contrast';
+import { gradientBackdrops, withCompletePalette } from '../../shared/theme-colors';
+import { caretColor, onAccentColor, placeholderColor, selectionColors, toolLinkColor } from './theme-contrast';
 
 export function hexToRgbChannels(hex: string): string {
   if (!hex) return '0 0 0';
@@ -22,7 +23,7 @@ export function selectChevron(hex: string | undefined): string {
 
 const COLOR_KEYS = [
   'base', 'mantle', 'crust', 'text', 'subtext0', 'subtext1', 'surface0', 'surface1', 'surface2', 'accent',
-  'link', 'warning', 'error', 'info', 'success', 'accent2', 'overlay', 'overlay0', 'overlay1',
+  'link', 'warning', 'error', 'info', 'success', 'accent2', 'overlay', 'overlay0', 'overlay1', 'emphasis',
 ] as const satisfies readonly (keyof ThemeColors)[];
 
 const HLJS_KEYS = [
@@ -30,21 +31,21 @@ const HLJS_KEYS = [
   'tag', 'attribute', 'symbol', 'meta', 'addition', 'deletion', 'property', 'punctuation',
 ] as const satisfies readonly (keyof HljsColors)[];
 
-/** The color variables a theme sets, as space-separated RGB channels. Chat emphasis and the mascot brand tints (#2019) are optional. */
+/** RGB channels shared by the root and scoped themes. Only the mascot tints are optional. */
 function colorVars(theme: ThemeDefinition): Record<string, string | undefined> {
   const { colors, type, gradients } = theme;
-  const stops = gradientStops(gradients?.background);
+  const stops = gradientBackdrops(gradients?.background, colors.base);
   const selection = selectionColors(colors);
   const hexes: Record<string, string | undefined> = {
     ...Object.fromEntries(COLOR_KEYS.map((key) => [`--ctp-${key}`, colors[key]])),
     // Text on accent-filled buttons and tiles (#3086).
     '--ctp-on-accent': onAccentColor(colors),
+    '--ctp-tool-link': toolLinkColor(colors, stops),
     // Derived renderer-only tokens guaranteed to clear WCAG contrast floors on every input backdrop.
     '--ctp-placeholder': placeholderColor(colors, stops),
     '--ctp-caret': caretColor(colors, type, stops),
     '--ctp-selection-bg': selection.bg,
     '--ctp-selection-fg': selection.fg,
-    '--ctp-emphasis': colors.emphasis,
     '--brand-claude': colors.brandClaude,
     '--brand-claude-ink': colors.brandClaudeInk,
     '--brand-copilot': colors.brandCopilot,
@@ -83,13 +84,15 @@ export interface ApplyThemeOptions {
 
 export function applyTheme(theme: ThemeDefinition, options?: ApplyThemeOptions): void {
   const el = document.documentElement;
+  // A saved or synced theme can predate a colour role and bypass registration.
+  const active = withCompletePalette(theme, !!options?.experimentalGradients);
   const cache: Record<string, string> = {};
   // The theme's own fonts and gradients apply only while the feature is on.
-  const extras = options?.experimentalGradients ? theme : undefined;
+  const extras = options?.experimentalGradients ? active : undefined;
   const vars: Record<string, string | undefined> = {
     'color-scheme': theme.type === 'light' ? 'light' : 'dark',
-    ...colorVars(theme),
-    ...Object.fromEntries(HLJS_KEYS.map((key) => [`--hljs-${key}`, theme.hljs[key]])),
+    ...colorVars(active),
+    ...Object.fromEntries(HLJS_KEYS.map((key) => [`--hljs-${key}`, active.hljs[key]])),
     ...SHADOW_VARS[theme.type],
     '--theme-font-ui': extras?.fonts?.ui || undefined,
     '--theme-font-mono': extras?.fonts?.mono || undefined,
@@ -113,23 +116,24 @@ export function applyTheme(theme: ThemeDefinition, options?: ApplyThemeOptions):
   if (options?.persistCache === false) return;
   if (theme.fontOverride) localStorage.setItem('clubhouse-theme-font', theme.fontOverride);
   else localStorage.removeItem('clubhouse-theme-font');
-  // Cache to localStorage for flash prevention
+  // index.html can restore a background only after the whole gradient has
+  // passed the shared parser. Keep this version out of the CSS properties.
+  if (cache['--theme-gradient-bg']) cache.gradientVersion = '1';
   localStorage.setItem('clubhouse-theme-vars', JSON.stringify(cache));
 }
 
 /** Generate CSS variable overrides as a React style object for scoped theme application (zones). */
 export function themeToStyleVars(theme: ThemeDefinition): Record<string, string> {
-  const { text, brandCodex, emphasis } = theme.colors;
-  const stops = gradientStops(theme.gradients?.background);
+  const zone = withCompletePalette(theme, false);
+  const { colors } = zone;
   // React expects camelCase style properties (`colorScheme`, `accentColor`), whereas
   // custom properties (`--*`) keep their hyphenated names. Defaults that follow text
   // use the zone's own text color rather than inheriting the app theme's.
   const vars = {
     colorScheme: theme.type === 'light' ? 'light' : 'dark',
-    accentColor: caretColor(theme.colors, theme.type, stops),
-    ...colorVars(theme),
-    '--brand-codex': hexToRgbChannels(brandCodex ?? text),
-    '--ctp-emphasis': hexToRgbChannels(emphasis ?? text),
+    accentColor: caretColor(colors, theme.type),
+    ...colorVars(zone),
+    '--brand-codex': hexToRgbChannels(colors.brandCodex ?? colors.text),
   };
   return Object.fromEntries(Object.entries(vars).filter((entry): entry is [string, string] => entry[1] !== undefined));
 }

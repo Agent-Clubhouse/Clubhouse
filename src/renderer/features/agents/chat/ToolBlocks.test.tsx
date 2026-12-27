@@ -77,6 +77,9 @@ describe('tool calls in the transcript (#2110)', () => {
 
     fireEvent.click(expandButton(card));
     expect(card.querySelector('[data-diff="add"]')).toHaveTextContent('const a = 2;');
+    for (const kind of ['add', 'del']) {
+      expect(card.querySelector(`[data-diff="${kind}"] > span:first-child`)).toHaveClass('text-ctp-emphasis');
+    }
   });
 
   it('renders an MCP call as a server and tool row and expands to arguments and result', () => {

@@ -1,7 +1,4 @@
-import { mixColors } from '../../shared/theme-colors';
-
-/** How much `warning` tints the fill of chat's "Needs you" callout. index.css has the same number (`.chat-needs-you`): body text must keep 4.5:1 on it. */
-export const CALLOUT_FILL_ALPHA = 0.04;
+import { contrastRatio, inputBackdrops, mixColors, rgbDistance } from '../../shared/theme-colors';
 
 /** Minimum contrast ratio for derived placeholder text across all input backdrops (WCAG AA normal text). */
 export const PLACEHOLDER_CONTRAST_FLOOR = 4.55;
@@ -14,25 +11,6 @@ export const SELECTION_CONTRAST_FLOOR = 4.55;
 
 /** Blend factor for the theme-tinted opaque selection background. */
 const SELECTION_TINT_ALPHA = 0.30;
-
-function relativeLuminance(hex: string): number {
-  const h = hex.replace('#', '').slice(0, 6);
-  const [r, g, b] = [0, 2, 4].map((i) => parseInt(h.slice(i, i + 2), 16) / 255)
-    .map((c) => (c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4));
-  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
-}
-
-/** Extract `#rrggbb` stops from a CSS gradient string. */
-export function gradientStops(gradient: string | undefined): string[] {
-  return gradient ? (gradient.match(/#[0-9a-fA-F]{6}\b/g) ?? []) : [];
-}
-
-/** WCAG 2 contrast ratio of two `#rrggbb` colors (any alpha is ignored). */
-export function contrastRatio(a: string, b: string): number {
-  const x = relativeLuminance(a);
-  const y = relativeLuminance(b);
-  return (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05);
-}
 
 /**
  * The text color for something filled with the accent (#3086): whichever of
@@ -47,13 +25,6 @@ export function onAccentColor(colors: { accent: string; crust: string; text: str
   return contrastRatio('#000000', colors.accent) > contrastRatio(best, colors.accent) ? '#000000' : best;
 }
 
-function inputBackdrops(
-  colors: { base: string; mantle?: string; crust?: string; surface0?: string },
-  stops: readonly string[] = [],
-): string[] {
-  return [colors.base, colors.mantle, colors.crust, colors.surface0, ...stops].filter((c): c is string => !!c);
-}
-
 /**
  * Derive a subdued placeholder color that stays >= 4.5:1 on every input backdrop
  * (`base`, `mantle`, `crust`, `surface0`, and background gradient stops) by
@@ -64,13 +35,21 @@ export function placeholderColor(
   stops: readonly string[] = [],
 ): string {
   const start = colors.overlay1 ?? colors.subtext0 ?? colors.text;
-  const bgs = inputBackdrops(colors, stops);
-  if (bgs.every((bg) => contrastRatio(start, bg) >= PLACEHOLDER_CONTRAST_FLOOR)) return start;
+  return readableShade(start, colors.text, inputBackdrops(colors, stops), PLACEHOLDER_CONTRAST_FLOOR);
+}
+
+/** Command and tool output can have a darker background than a reply. */
+export function toolLinkColor(colors: { link: string; text: string; crust: string; base: string }, stops: readonly string[]): string {
+  return readableShade(colors.link, colors.text, [colors.crust, colors.base, ...stops], 4.5);
+}
+
+function readableShade(start: string, text: string, bgs: readonly string[], floor: number): string {
+  if (bgs.every((bg) => contrastRatio(start, bg) >= floor)) return start;
   for (let i = 1; i <= 255; i++) {
-    const candidate = mixColors(start, colors.text, i / 255);
-    if (bgs.every((bg) => contrastRatio(candidate, bg) >= PLACEHOLDER_CONTRAST_FLOOR)) return candidate;
+    const candidate = mixColors(start, text, i / 255);
+    if (bgs.every((bg) => contrastRatio(candidate, bg) >= floor)) return candidate;
   }
-  return colors.text;
+  return text;
 }
 
 /**
@@ -92,16 +71,6 @@ export function caretColor(
     if (bgs.every((bg) => contrastRatio(candidate, bg) >= CARET_CONTRAST_FLOOR)) return candidate;
   }
   return colors.text;
-}
-
-function rgbDistance(a: string, b: string): number {
-  const ch = (hex: string) => {
-    const h = hex.replace('#', '').slice(0, 6);
-    return [0, 2, 4].map((i) => parseInt(h.slice(i, i + 2), 16));
-  };
-  const [r1, g1, b1] = ch(a);
-  const [r2, g2, b2] = ch(b);
-  return Math.hypot(r1 - r2, g1 - g2, b1 - b2);
 }
 
 /** Minimum RGB Euclidean separation between selection background and input surfaces (`base`, `mantle`, `crust`, `surface0`). */

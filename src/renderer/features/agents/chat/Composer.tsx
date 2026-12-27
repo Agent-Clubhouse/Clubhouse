@@ -138,7 +138,7 @@ export function QueueList({ queued, onRemove }: {
             const label = (q.text && messageSummary(q)) || queuedAttachmentLabel(q);
             return (
               <li key={q.messageId} className={`group flex items-center gap-2.5 px-3 py-1.5 text-[12.5px] text-ctp-subtext1 ${i > 0 ? 'border-t border-surface-0' : ''}`} data-testid="chat-queue-item">
-                <span className="w-[18px] h-[18px] rounded bg-surface-0 grid place-items-center text-[11px] text-ctp-overlay1 flex-shrink-0">{i + 1}</span>
+                <span className="w-[18px] h-[18px] rounded bg-surface-0 grid place-items-center text-[11px] text-ctp-emphasis flex-shrink-0">{i + 1}</span>
                 <span className="truncate min-w-0 flex-1">{label}</span>
                 {onRemove && (
                   <button
@@ -774,7 +774,7 @@ export function Composer(props: ComposerProps) {
         </div>
       )}
       <div
-        className={`border rounded-xl bg-ctp-mantle flex flex-col ${disabled ? 'border-surface-0 opacity-70' : dragging ? 'border-ctp-accent' : 'border-surface-1 focus-ring-within'}`}
+        className={`border rounded-xl bg-ctp-mantle flex flex-col ${disabled ? 'border-surface-0' : dragging ? 'border-ctp-accent' : 'border-surface-1 focus-ring-within'}`}
         data-testid="chat-composer"
         onDragOver={onDragOver}
         onDragLeave={(e) => {

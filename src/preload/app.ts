@@ -7,6 +7,7 @@ import { ipcRenderer } from 'electron';
 import { IPC } from '../shared/ipc-channels';
 import { subscription } from './subscription';
 import type { AppNotice } from '../shared/one-time-notices';
+import type { SyncedEmphasis } from '../shared/theme-colors';
 import type { CliInstallStatus, NotificationSettings, BadgeSettings, ResolvedProtocolAction, TerminalColors, ThemeColors, ThemeDefinition, ThemeGradients, LiveAgentInfo, SoundSettings, UpdateAgentAction, UpdateAgentActionResult, UpdateStatus } from '../shared/types';
 
 export const app = {
@@ -41,13 +42,13 @@ export const app = {
   onThemeChanged: subscription(IPC.APP.THEME_CHANGED),
   syncPluginThemes: (themes: Array<{ id: string; name: string; type: 'dark' | 'light' }>) =>
     ipcRenderer.invoke(IPC.APP.SYNC_PLUGIN_THEMES, themes),
-  syncActiveTheme: (theme: {
+  syncActiveTheme: (theme: SyncedEmphasis & {
     id: string;
     type: 'dark' | 'light';
     colors: ThemeColors;
     terminal?: TerminalColors;
     gradients?: ThemeGradients;
-    definition?: ThemeDefinition;
+    definition?: ThemeDefinition & SyncedEmphasis;
   }) =>
     ipcRenderer.invoke(IPC.APP.SYNC_ACTIVE_THEME, theme),
   updateTitleBarOverlay: (colors: { color: string; symbolColor: string }) =>
