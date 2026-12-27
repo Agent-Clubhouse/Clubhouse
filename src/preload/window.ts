@@ -1,17 +1,15 @@
 import { ipcRenderer } from 'electron';
 import { IPC } from '../shared/ipc-channels';
+import { request } from './request';
 import { subscription } from './subscription';
 import type { CanvasPopoutReveal, CanvasPopoutRevealResult } from '../shared/canvas-index-types';
 import type { AgentStateSnapshot, CanvasStateSnapshot, PopoutParams } from '../shared/types';
 
 export const window = {
   window: {
-  createPopout: (params: PopoutParams) =>
-    ipcRenderer.invoke(IPC.WINDOW.CREATE_POPOUT, params),
-  closePopout: (windowId: number) =>
-    ipcRenderer.invoke(IPC.WINDOW.CLOSE_POPOUT, windowId),
-  listPopouts: () =>
-    ipcRenderer.invoke(IPC.WINDOW.LIST_POPOUTS),
+  createPopout: request<[params: PopoutParams]>(IPC.WINDOW.CREATE_POPOUT, 1),
+  closePopout: request<[windowId: number]>(IPC.WINDOW.CLOSE_POPOUT, 1),
+  listPopouts: request<[]>(IPC.WINDOW.LIST_POPOUTS, 0),
   isPopout: () => process.argv.some((a: string) => a.startsWith('--popout-type=')),
   getPopoutParams: (): { type: string; agentId?: string; canvasId?: string; projectId?: string; title?: string } | null => {
     const typeArg = process.argv.find((a: string) => a.startsWith('--popout-type='));
@@ -34,8 +32,7 @@ export const window = {
   focusMain: (agentId?: string, target?: string) =>
     target ? ipcRenderer.invoke(IPC.WINDOW.FOCUS_MAIN, agentId, target) : ipcRenderer.invoke(IPC.WINDOW.FOCUS_MAIN, agentId),
   onNavigateToAgent: subscription<[agentId: string, target?: string]>(IPC.WINDOW.NAVIGATE_TO_AGENT),
-  getAgentState: (): Promise<AgentStateSnapshot> =>
-    ipcRenderer.invoke(IPC.WINDOW.GET_AGENT_STATE),
+  getAgentState: request<[], AgentStateSnapshot>(IPC.WINDOW.GET_AGENT_STATE, 0),
   onRequestAgentState: subscription<[requestId: string]>(IPC.WINDOW.REQUEST_AGENT_STATE),
   respondAgentState: (requestId: string, state: AgentStateSnapshot) =>
     ipcRenderer.send(IPC.WINDOW.AGENT_STATE_RESPONSE, requestId, state),
@@ -44,8 +41,7 @@ export const window = {
   onAgentStateChanged: subscription<[state: AgentStateSnapshot]>(IPC.WINDOW.AGENT_STATE_CHANGED),
 
   // Canvas state sync — leader/follower protocol
-  getCanvasState: (canvasId: string, scope: string, projectId?: string): Promise<CanvasStateSnapshot | null> =>
-    ipcRenderer.invoke(IPC.WINDOW.GET_CANVAS_STATE, canvasId, scope, projectId),
+  getCanvasState: request<[canvasId: string, scope: string, projectId?: string], CanvasStateSnapshot | null>(IPC.WINDOW.GET_CANVAS_STATE, 3),
   onRequestCanvasState: subscription<[requestId: string, canvasId: string, scope: string, projectId?: string]>(IPC.WINDOW.REQUEST_CANVAS_STATE),
   respondCanvasState: (requestId: string, state: CanvasStateSnapshot | null) =>
     ipcRenderer.send(IPC.WINDOW.CANVAS_STATE_RESPONSE, requestId, state),
@@ -58,10 +54,8 @@ export const window = {
   requestDurableReload: (projectId: string) =>
     ipcRenderer.send(IPC.WINDOW.REQUEST_DURABLE_RELOAD, projectId),
   onRequestDurableReload: subscription<[projectId: string]>(IPC.WINDOW.REQUEST_DURABLE_RELOAD),
-  focusPopout: (windowId: number) =>
-    ipcRenderer.invoke(IPC.WINDOW.FOCUS_POPOUT, windowId),
-  revealCanvasPopout: (request: CanvasPopoutReveal): Promise<CanvasPopoutRevealResult> =>
-    ipcRenderer.invoke(IPC.WINDOW.REVEAL_CANVAS_POPOUT, request),
+  focusPopout: request<[windowId: number]>(IPC.WINDOW.FOCUS_POPOUT, 1),
+  revealCanvasPopout: request<[request: CanvasPopoutReveal], CanvasPopoutRevealResult>(IPC.WINDOW.REVEAL_CANVAS_POPOUT, 1),
   onCanvasPopoutReveal: subscription<[request: CanvasPopoutReveal]>(IPC.WINDOW.REQUEST_CANVAS_POPOUT_REVEAL),
   canvasPopoutRevealed: (result: CanvasPopoutRevealResult) =>
     ipcRenderer.send(IPC.WINDOW.CANVAS_POPOUT_REVEALED, result),

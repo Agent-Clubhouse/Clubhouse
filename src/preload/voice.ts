@@ -1,5 +1,6 @@
 import { ipcRenderer } from 'electron';
 import { IPC } from '../shared/ipc-channels';
+import { request } from './request';
 import { checkedSubscription, subscription } from './subscription';
 import {
   isVoiceDataPortClosePayload,
@@ -35,8 +36,7 @@ import {
  */
 export const voice = {
   voice: {
-    checkKeyAgain: (): Promise<VoiceKeyStatus> =>
-      ipcRenderer.invoke(IPC.VOICE.CHECK_KEY_AGAIN),
+    checkKeyAgain: request<[], VoiceKeyStatus>(IPC.VOICE.CHECK_KEY_AGAIN, 0),
     /** Only the media offer (and optional main-issued dataPortId) crosses to main, rebuilt from known fields. */
     startSession: (media: VoiceMediaOffer): Promise<VoiceStartResult> =>
       ipcRenderer.invoke(
@@ -56,8 +56,7 @@ export const voice = {
         ? ipcRenderer.invoke(IPC.VOICE.GET_DISCLOSURE, 'gpt-live')
         : ipcRenderer.invoke(IPC.VOICE.GET_DISCLOSURE),
     /** Current provider-aware disclosure prompt and per-session consent binding challenge. */
-    getDisclosurePrompt: (): Promise<VoiceDisclosurePrompt> =>
-      ipcRenderer.invoke(IPC.VOICE.GET_DISCLOSURE_PROMPT),
+    getDisclosurePrompt: request<[], VoiceDisclosurePrompt>(IPC.VOICE.GET_DISCLOSURE_PROMPT, 0),
     /** Records acceptance bound to `{ provider, version, noticeHash, intendedHost, session }`, or `'gpt-live'` for paired-device calls. */
     acceptDisclosure: (binding?: VoiceDisclosureBinding | 'gpt-live'): Promise<void> =>
       binding === undefined
@@ -72,16 +71,12 @@ export const voice = {
             session: String(binding.session),
           }),
     /** Just before asking for the microphone: lets this window ask once, if voice is on and its disclosure accepted. */
-    prepare: (): Promise<VoicePrepareResult> =>
-      ipcRenderer.invoke(IPC.VOICE.PREPARE),
-    getUsage: (): Promise<VoiceUsageToday> =>
-      ipcRenderer.invoke(IPC.VOICE.GET_USAGE),
+    prepare: request<[], VoicePrepareResult>(IPC.VOICE.PREPARE, 0),
+    getUsage: request<[], VoiceUsageToday>(IPC.VOICE.GET_USAGE, 0),
     /** After a refused microphone: which gate refused it. */
-    micStatus: (): Promise<VoiceMicStatus> =>
-      ipcRenderer.invoke(IPC.VOICE.MIC_STATUS),
+    micStatus: request<[], VoiceMicStatus>(IPC.VOICE.MIC_STATUS, 0),
     /** Voice in Dispatcher settings: providers, keys found or missing, voices and the saved choices. */
-    getSettings: (): Promise<VoiceSettingsState> =>
-      ipcRenderer.invoke(IPC.VOICE.GET_SETTINGS),
+    getSettings: request<[], VoiceSettingsState>(IPC.VOICE.GET_SETTINGS, 0),
     /** Save a provider, and optionally its voice. Ids only, rebuilt here; main checks both are offered. */
     saveChoice: (update: VoiceChoiceUpdate): Promise<VoiceSettingsState> =>
       ipcRenderer.invoke(IPC.VOICE.SAVE_CHOICE, update?.voice === undefined

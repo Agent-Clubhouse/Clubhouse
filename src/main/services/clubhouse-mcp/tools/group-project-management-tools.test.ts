@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
+import { IPC } from '../../../../shared/ipc-channels';
 import { GROUP_PROJECT_TOOL_SUFFIXES } from '../../../../shared/group-project-permissions';
 import type { GrantAction, GrantTarget } from '../../../../shared/agent-grants';
 import type { McpToolResult } from '../types';
@@ -377,7 +378,7 @@ it('keeps every Group Project UI IPC capability mapped or explicitly excluded, a
     LIST: 'list_group_projects', CREATE: 'create_group_project', CREATE_HOSTS: 'preview_group_project_create', CREATE_ON_HOST: 'create_group_project', GET: management, UPDATE: 'update_group_project', PREVIEW_DELETE: 'preview_delete_group_project', DELETE: 'delete_group_project',
     DISMISS_REFUSALS: 'dismiss_group_project_refusals', GET_OPERATIONS: management, SCOPE_OPTIONS: 'preview_group_project_create', PREVIEW_SCOPE: 'preview_group_project_scope', SET_SCOPE: 'set_group_project_scope',
     GET_BULLETIN_DIGEST: 'read_bulletin', GET_TOPIC_MESSAGES: 'read_topic', GET_ALL_MESSAGES: 'read_topic', POST_BULLETIN_MESSAGE: 'post_bulletin', DELETE_MESSAGE: 'delete_messages', DELETE_TOPIC: 'clear_topic', SET_TOPIC_PROTECTION: 'set_group_project_topic_protection',
-    GET_RETENTION_CONFIG: management, SAVE_RETENTION_CONFIG: 'set_group_project_retention', CLEAR_ALL_MESSAGES: 'clear_group_project_board', ESTIMATE_TRIM: 'preview_group_project_retention', GET_MESSAGE: 'read_message',
+    GET_RETENTION_CONFIG: management, SAVE_RETENTION_CONFIG: 'set_group_project_retention', CLEAR_ALL_MESSAGES: 'clear_group_project_board', ESTIMATE_TRIM: 'preview_group_project_retention',
     LIST_MEMBERS: management, ADD_MEMBER: 'add_group_project_member', EXCLUDE_MEMBER: 'exclude_group_project_member', ANSWER_AUTO_JOIN_OFFER: 'answer_group_project_auto_join_offer', GET_ROLES: management, SET_ROLE: 'set_group_project_role', SET_OWN_GRANT: 'set_group_project_own_grant', PREVIEW_AUTO_JOIN: 'preview_group_project_create', SET_AUTOMATIC_MEMBERSHIP: 'set_group_project_automatic_membership', CONFIRM_UNLINKED_MEMBERS: 'confirm_group_project_unlinked_members', GET_ROSTER: management, GET_COVERAGE: management,
   };
   const excluded: Record<string, string> = {
@@ -388,9 +389,9 @@ it('keeps every Group Project UI IPC capability mapped or explicitly excluded, a
     REMOTE_SCOPE_PREVIEW: 'Only a human in a main window may preview a scope change on the computer that holds the group project; read-only (#3999).',
     REMOTE_DELETE: 'Only a human in a main window may review and confirm permanent deletion on the paired host (#3999). No MCP tool or grant; outcomes are GET-only.',
   };
-  const preload = fs.readFileSync(path.join(process.cwd(), 'src/preload/groupProject.ts'), 'utf8');
-  const uiCalls = [...preload.matchAll(/ipcRenderer\.invoke\(IPC\.GROUP_PROJECT\.([A-Z_]+)/g)].map((match) => match[1]);
-  expect(uiCalls.filter((call) => !counterparts[call] && !excluded[call])).toEqual([]);
+  // Compare both ways so a new request or a retired mapping fails regardless of preload syntax.
+  const events = ['OPERATIONS_CHANGED', 'MEMBERSHIP_CHANGED', 'BULLETIN_CHANGED', 'ROSTER_CHANGED', 'CHANGED', 'DELETED'];
+  expect(Object.keys(IPC.GROUP_PROJECT).sort()).toEqual([...Object.keys(counterparts), ...Object.keys(excluded), ...events].sort());
   const known = new Set<string>([...GROUP_PROJECT_MANAGEMENT_TOOLS.map(([name]) => name), ...GROUP_PROJECT_TOOL_SUFFIXES, 'list_group_projects']);
   expect(Object.values(counterparts).filter((name) => !known.has(name))).toEqual([]);
   const names = new Set(GROUP_PROJECT_MANAGEMENT_TOOLS.map(([name]) => name));
