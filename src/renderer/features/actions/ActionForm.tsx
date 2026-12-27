@@ -238,9 +238,9 @@ function FailoverEditor({ step, agents, projects, onChange }: {
       <SelectField id={`${uid}-role`} label="Dispatcher role" value={failover.role}
         onValue={(role) => set({ role: role as FailoverDispatcherRole, allowLossyHandoff: false })}
         help="Moving one role requires Choose models yourself in Settings > Dispatcher.">
-        <option value="both">Chat and work</option>
+        <option value="both">Chat and Controller</option>
         <option value="chat">Chat only</option>
-        <option value="work">Work only</option>
+        <option value="work">Controller only</option>
       </SelectField>
     ) : (
       <Field label="Local durable chat agent" htmlFor={`${uid}-agent`}>

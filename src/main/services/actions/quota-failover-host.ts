@@ -102,7 +102,7 @@ async function readTargets(step: FailoverProviderStep) {
   for (const selected of roles) {
     const agent = getDispatcherRoleAgent(selected);
     const target = agent && await readTarget(agent.agentId, selected === 'chat' ? getDispatcherChatPath() : getDispatcherPath(), selected, agent.savedProvider ?? undefined);
-    if (!target) return { code: 'target_missing', detail: `The Dispatcher ${selected} role is unavailable.` };
+    if (!target) return { code: 'target_missing', detail: `${dispatcherDisplayName(selected)} is unavailable.` };
     targets.push(target);
   }
   return targets;
