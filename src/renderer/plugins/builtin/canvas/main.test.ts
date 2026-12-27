@@ -10,6 +10,8 @@ import { useUIStore } from '../../../stores/uiStore';
 import * as logger from '../../renderer-logger';
 import * as agentCardQueue from './agent-card-queue';
 import { queueAgentCard } from './agent-card-queue';
+import { requestCanvasSelection } from './canvas-hub-selection';
+import { CANVAS_PERSISTENCE_TIMEOUT_MS } from './canvas-persistence-timeout';
 import { useRemoteProjectStore } from '../../../stores/remoteProjectStore';
 import { useMcpBindingStore, type McpBindingEntry } from '../../../stores/mcpBindingStore';
 import { MCP_BIND_RESTORE, MCP_UNBIND_CANVAS_CLEANUP } from '../../../../shared/mcp-unbind';
@@ -190,6 +192,17 @@ describe('canvas main', () => {
       });
     }
 
+    function pauseRead(storage: ReturnType<typeof behaviorStorage>, pendingKey: string) {
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => { release = resolve; });
+      const read = storage.read.getMockImplementation()!;
+      storage.read.mockClear().mockImplementation(async (key) => {
+        if (key === pendingKey) await gate;
+        return read(key);
+      });
+      return release;
+    }
+
     /** Mount MainPanel for a local project and wait until its canvas and wires have loaded. */
     async function mountLoaded(projectId: string, storage = behaviorStorage()) {
       const store = canvasModule.getProjectCanvasStore(projectId);
@@ -233,6 +246,186 @@ describe('canvas main', () => {
       await waitFor(() => expect(store.getState().wiresLoaded).toBe(true));
       expect(storage.reads).toContain('canvas-wires');
       expect(storage.reads.indexOf('canvas-wires')).toBeGreaterThan(storage.reads.indexOf('canvas-instances'));
+    });
+
+    it.each(['reopening', 'switching projects'])('waits for the current board and hub selection before mounting or broadcasting when %s', async (action) => {
+      const projectId = `mp-warm-${action}`;
+      const store = canvasModule.getProjectCanvasStore(projectId);
+      const storage = behaviorStorage();
+      await store.getState().loadCanvas(storage);
+      await store.getState().loadWires(storage);
+      const cached = store.getState().activeCanvas();
+      const target = { ...cached, id: 'selected-board', name: 'Selected board' };
+      storage.files.set('canvas-instances', [cached, target]);
+      storage.files.set('canvas-active-id', cached.id);
+
+      // A store can still have loaded and wiresLoaded set from the last visit.
+      // Even after reading the tabs, a pending wire read delays the hub selection.
+      const release = pauseRead(storage, 'canvas-wires');
+      const previous = action === 'switching projects' ? await mountLoaded('mp-switch-from') : null;
+      workspaceSpy.props = null;
+      const broadcast = vi.spyOn(window.clubhouse.window, 'broadcastCanvasState');
+      try {
+        requestCanvasSelection(projectId, target.id);
+        const panel = React.createElement(canvasModule.MainPanel, { api: projectApi(projectId, storage) });
+        if (previous) previous.view.rerender(panel);
+        else render(panel);
+        await waitFor(() => expect(storage.read).toHaveBeenCalledWith('canvas-wires'));
+        expect(screen.queryByTestId('canvas-add-button')).toBeNull();
+        expect(workspaceSpy.props).toBeNull();
+        expect(broadcast).not.toHaveBeenCalled();
+
+        await act(async () => { release(); });
+        expect(await screen.findByTestId('canvas-add-button')).toBeTruthy();
+        expect(store.getState().activeCanvasId).toBe(target.id);
+        expect(broadcast).toHaveBeenCalledTimes(1);
+        expect(broadcast).toHaveBeenCalledWith(expect.objectContaining({
+          projectId, canvasId: target.id, activeCanvasId: target.id, wireDefinitions: [],
+        }));
+        fireEvent.click(screen.getByTestId('canvas-add-button'));
+        expect(store.getState().canvases).toHaveLength(3);
+      } finally {
+        release();
+        broadcast.mockRestore();
+      }
+    });
+
+    it('does not flush the previous visit over saved wires if the user leaves during a reload', async () => {
+      const projectId = 'mp-abandon-reopen';
+      const store = canvasModule.getProjectCanvasStore(projectId);
+      const storage = behaviorStorage();
+      await store.getState().loadCanvas(storage);
+      await store.getState().loadWires(storage);
+      storage.files.set('canvas-wires', [agentWire('on-disk', 'other')]);
+      const release = pauseRead(storage, 'canvas-zone-wires');
+      const broadcast = vi.spyOn(window.clubhouse.window, 'broadcastCanvasState');
+      try {
+        const panel = render(React.createElement(canvasModule.MainPanel, { api: projectApi(projectId, storage) }));
+        await waitFor(() => expect(storage.read).toHaveBeenCalledWith('canvas-zone-wires'));
+        expect(screen.queryByTestId('canvas-add-button')).toBeNull();
+        panel.unmount();
+        await act(async () => { release(); });
+        expect(storage.write).not.toHaveBeenCalled();
+        expect(broadcast).not.toHaveBeenCalled();
+      } finally {
+        release();
+        broadcast.mockRestore();
+      }
+    });
+
+    it('keeps an edit when switching back before the other project loads or the debounce fires', async () => {
+      const projectId = 'mp-switch-back';
+      const { store, storage, view } = await mountLoaded(projectId);
+      const next = behaviorStorage();
+      const release = pauseRead(next, 'canvas-zone-wires');
+      try {
+        const seq = store.getState().hydrationSeq;
+        act(() => { store.getState().addView('agent', { x: 200, y: 100 }); });
+        const edits = store.getState().views;
+        view.rerender(React.createElement(canvasModule.MainPanel, { api: projectApi('mp-still-loading', next) }));
+        await waitFor(() => expect(next.read).toHaveBeenCalledWith('canvas-zone-wires'));
+        view.rerender(React.createElement(canvasModule.MainPanel, { api: projectApi(projectId, storage) }));
+        await waitFor(() => expect(store.getState().hydrationSeq).toBeGreaterThan(seq));
+        expect(store.getState().views).toEqual(edits);
+      } finally {
+        release();
+      }
+    });
+
+    it('includes edits still in the debounce window when the previous mount finishes saving', async () => {
+      const projectId = 'mp-quick-flush';
+      const { store, storage, view } = await mountLoaded(projectId);
+      const seq = store.getState().hydrationSeq;
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => { release = resolve; });
+      const write = storage.write.getMockImplementation()!;
+      storage.write.mockImplementation(async (key, value) => {
+        if (key === 'canvas-instances-backup') await gate;
+        return write(key, value);
+      });
+      try {
+        act(() => { store.getState().addView('agent', { x: 100, y: 100 }); });
+        view.unmount();
+        render(React.createElement(canvasModule.MainPanel, { api: projectApi(projectId, storage) }));
+        await waitFor(() => expect(storage.write).toHaveBeenCalledWith('canvas-instances-backup', expect.anything()));
+        act(() => { store.getState().addView('agent', { x: 200, y: 200 }); });
+        const edits = store.getState().views;
+        await act(async () => { release(); });
+        await waitFor(() => expect(store.getState().hydrationSeq).toBeGreaterThan(seq));
+        expect(store.getState().views).toEqual(edits);
+      } finally {
+        release();
+      }
+    });
+
+    it('shows saved wires while a bind is pending and honors edits made before it finishes', async () => {
+      const storage = behaviorStorage();
+      storage.files.set('canvas-wires', [
+        agentWire('a', 'b', { instructions: { '*': 'Original' } }),
+        agentWire('a', 'c'),
+      ]);
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => { release = resolve; });
+      const bind = vi.spyOn(window.clubhouse.mcpBinding, 'bind').mockImplementation(async () => {
+        await gate;
+        return undefined;
+      });
+      const instructions = vi.spyOn(window.clubhouse.mcpBinding, 'setInstructions');
+      const tools = vi.spyOn(window.clubhouse.mcpBinding, 'setDisabledTools');
+      try {
+        const { store } = await mountLoaded('mp-slow-reconnect', storage);
+        expect(screen.getByTestId('canvas-add-button')).toBeTruthy();
+        expect(store.getState().wireDefinitions).toHaveLength(2);
+        expect(bind).toHaveBeenCalledTimes(1);
+        act(() => {
+          store.getState().updateWireDefinition('a', 'b', { instructions: { '*': 'Edited' }, disabledTools: ['broadcast'] });
+          store.getState().removeWireDefinition('a', 'c');
+        });
+        await act(async () => { release(); });
+        expect(bind).toHaveBeenCalledTimes(1);
+        expect(instructions).toHaveBeenCalledWith('a', 'b', { '*': 'Edited' });
+        expect(tools).toHaveBeenCalledWith('a', 'b', ['broadcast'], { restore: true });
+        expect(store.getState().wireDefinitions.map((wire) => wire.targetId)).toEqual(['b']);
+      } finally {
+        release();
+        bind.mockRestore();
+        instructions.mockRestore();
+        tools.mockRestore();
+      }
+    });
+
+    it('reconciles other wires during a stalled restore and applies edits to the late bind', async () => {
+      const projectId = 'mp-stalled-reconnect';
+      const store = canvasModule.getProjectCanvasStore(projectId);
+      const storage = behaviorStorage();
+      storage.files.set('canvas-wires', [agentWire('a', 'slow'), agentWire('a', 'next')]);
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => { release = resolve; });
+      const bind = vi.spyOn(window.clubhouse.mcpBinding, 'bind').mockImplementationOnce(async () => {
+        await gate;
+        return undefined;
+      });
+      const tools = vi.spyOn(window.clubhouse.mcpBinding, 'setDisabledTools');
+      vi.useFakeTimers();
+      try {
+        render(React.createElement(canvasModule.MainPanel, { api: projectApi(projectId, storage) }));
+        await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+        expect(screen.getByTestId('canvas-add-button')).toBeTruthy();
+        act(() => { store.getState().addWireDefinition(agentWire('a', 'new')); });
+        await act(async () => { await vi.advanceTimersByTimeAsync(CANVAS_PERSISTENCE_TIMEOUT_MS + 1); });
+        const targets = bind.mock.calls.map(([, target]) => target.targetId);
+        expect(targets.filter((id) => id === 'slow')).toHaveLength(1);
+        expect(targets).toContain('next');
+        expect(targets).toContain('new');
+        act(() => { store.getState().updateWireDefinition('a', 'slow', { disabledTools: ['broadcast'] }); });
+        await act(async () => { release(); });
+        expect(tools).toHaveBeenCalledWith('a', 'slow', ['broadcast'], { restore: true });
+      } finally {
+        release();
+        bind.mockRestore();
+        tools.mockRestore();
+        vi.useRealTimers();
+      }
     });
 
     describe('selecting a view', () => {
@@ -411,6 +604,13 @@ describe('canvas main', () => {
     expect(await screen.findByTestId('canvas-load-error', {}, { timeout: 3000 })).toBeTruthy();
     expect(screen.getByText('Retry')).toBeTruthy();
     expect(write).not.toHaveBeenCalled();
+    expect(read).not.toHaveBeenCalledWith('canvas-wires');
+
+    read.mockResolvedValue(undefined);
+    fireEvent.click(screen.getByText('Retry'));
+    expect(await screen.findByTestId('canvas-add-button')).toBeTruthy();
+    expect(read).toHaveBeenCalledWith('canvas-wires');
+    expect(screen.queryByTestId('canvas-load-error')).toBeNull();
   });
 
   it('per-project stores have isolated state', () => {
