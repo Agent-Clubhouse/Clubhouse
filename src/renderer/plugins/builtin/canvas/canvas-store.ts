@@ -455,7 +455,7 @@ export function createCanvasStore(projectId?: string): UseBoundStore<StoreApi<Ca
       if (get().dataOrigin === 'local') _failedLocalState = undefined;
     },
 
-    loadWires: async (storage) => {
+    loadWires: async (storage, onDefinitionsReady) => {
       const generation = _loadGeneration;
       if (_wiresLoading === generation) return;
       _wiresLoading = generation;
@@ -499,8 +499,8 @@ export function createCanvasStore(projectId?: string): UseBoundStore<StoreApi<Ca
         // Wire definitions are stored in the canvas store so they survive agent
         // sleep/wake cycles independently of the MCP binding runtime.
         const allViews = get().canvases.flatMap((c) => c.views);
-        const restoredDefinitions: McpBindingEntry[] = [];
-        for (const entry of reconcilePersistedWires(saved, allViews)) {
+        const restoredDefinitions = reconcilePersistedWires(saved, allViews);
+        for (const entry of restoredDefinitions) {
           // Refresh projectName from the registry on cold start to catch renames.
           if (entry.targetKind === 'group-project') {
             try {
@@ -512,18 +512,37 @@ export function createCanvasStore(projectId?: string): UseBoundStore<StoreApi<Ca
               // keep cached name as fallback
             }
           }
-          restoredDefinitions.push(entry);
-          try {
-            await bindWireDefinition(entry);
-          } catch {
-            // Binding restore failed (e.g. MCP not enabled or agent sleeping) —
-            // keep the wire definition so the wire remains visible and persisted
-          }
         }
         if (generation !== _loadGeneration) return;
-        _guards.wiresPersistBlocked = null;
-        _guards.wiresOrigin = 'local';
-        set({ wireDefinitions: restoredDefinitions, wiresLoaded: true });
+        const publish = () => {
+          _guards.wiresPersistBlocked = null;
+          _guards.wiresOrigin = 'local';
+          set({ wireDefinitions: restoredDefinitions, wiresLoaded: true });
+        };
+        // A local panel can work with the complete list before the first bind
+        // finishes. Never publish a second time over edits made during a bind.
+        const showNow = onDefinitionsReady && get().dataOrigin === 'local';
+        if (showNow) {
+          publish();
+          onDefinitionsReady();
+        }
+        for (const entry of restoredDefinitions) {
+          if (generation !== _loadGeneration) return;
+          const current = () => {
+            if (generation !== _loadGeneration) return undefined;
+            const wires = get().wireDefinitions;
+            if (!showNow || wires === restoredDefinitions) return entry;
+            return wires.find((w) => w.agentId === entry.agentId && w.targetId === entry.targetId);
+          };
+          const def = current();
+          if (!def) continue;
+          try {
+            await bindWireDefinition(def, current);
+          } catch {
+            // An unavailable binding (e.g. a sleeping agent) keeps its definition.
+          }
+        }
+        if (!showNow && generation === _loadGeneration) publish();
       } catch (err) {
         // Restore failed part-way — keep whatever was persisted rather than
         // overwriting it with a partial list, but don't hold up canvas autosave.
