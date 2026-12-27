@@ -458,7 +458,10 @@ async function setModel(command: Extract<MobileCommand, { type: 'chat.setModel' 
   // Omitted, as the model menu does: keep a chosen effort the list still offers; a default one follows the new model's default.
   if (effort === undefined && switching) effort = now.effort && !now.effortIsDefault && now.efforts.includes(now.effort) ? now.effort : undefined;
   if (!switching && effort === undefined) return { model: command.model, effort: now.effortIsDefault ? null : now.effort, changed: false };
-  await runtime.setModel(command.model, effort);
+  const result = await runtime.setModel(command.model, effort);
+  // A confirmation arrives separately as a chat.question. Never hold the
+  // command open for a person or report the requested model as active early.
+  if (result) return { model: now.model, effort: now.effortIsDefault ? null : now.effort, changed: false, ...result };
   return { model: command.model, effort: effort ?? null, changed: true };
 }
 

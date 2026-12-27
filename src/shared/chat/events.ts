@@ -298,6 +298,8 @@ export interface ChatQuestion {
   /** Short label for the question, when the provider sends one. */
   header?: string;
   options?: Array<{ id: string; label: string; description?: string }>;
+  /** Escape on a single-choice card can select this explicit safe option. */
+  cancelOptionId?: string;
   multiSelect?: boolean;
   allowFreeText: boolean;
 }
@@ -601,6 +603,8 @@ export interface ChatEventDataMap {
   question: {
     requestId: string;
     questions: ChatQuestion[];
+    /** A user decision about the session itself, never delegated to another agent. */
+    userOnly?: true;
     toolCallId?: string;
     subagentId?: string;
     /**

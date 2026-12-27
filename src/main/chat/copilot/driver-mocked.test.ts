@@ -1,5 +1,5 @@
 /** Contract test: no CLI, socket, model, auth service, or real SDK is started. */
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import * as path from 'path';
 import { COPILOT_QUESTION_BOUNDARY as boundary } from '../../../../test/copilot-question-boundary';
 import { isChatNonAdmissionError, type ChatEventDraft } from '../../../shared/chat';
@@ -198,11 +198,11 @@ describe('Copilot SDK callback wiring with fake transport', () => {
     const list = vi.fn(async () => ({ list: exists ? [{ id: 'clubhouse-env/next-model' }] : [] }));
     const add = vi.fn(async () => ({}));
     const updateModel = vi.fn(async () => {});
-    const setModel = vi.fn(async () => {});
+    const switchModel = vi.fn(async () => ({ status: 'applied' }));
     fake.create.mockImplementationOnce(async (config) => {
       fake.configs.push(config);
       const sdk = sdkSession();
-      return { ...sdk, setModel, rpc: { ...sdk.rpc, model: { ...sdk.rpc.model, list }, provider: { add, updateModel } } };
+      return { ...sdk, switchModel, rpc: { ...sdk.rpc, model: { ...sdk.rpc.model, list }, provider: { add, updateModel } } };
     });
     const session = await new CopilotSdkChatDriver().start({
       agentId: 'fixture', provider: 'copilot-cli', cwd: '/synthetic', binaryPath: 'installed-copilot', level: 'ask', model: 'saved-model',
@@ -217,7 +217,7 @@ describe('Copilot SDK callback wiring with fake transport', () => {
       expect(add).toHaveBeenCalledWith({ models: [definition] });
       expect(updateModel).not.toHaveBeenCalled();
     }
-    expect(setModel).toHaveBeenCalledWith('next-model', undefined);
+    expect(switchModel).toHaveBeenCalledWith('next-model', undefined);
     await session.setModel('clubhouse-env/next-model');
     expect(list).toHaveBeenCalledTimes(1);
     await session.close();
@@ -995,5 +995,278 @@ describe('Copilot sandbox state reports (#3885)', () => {
     ]);
     expect(drafts.filter((d) => d.type === 'mode_changed')).toEqual([]);
     expect(drafts.filter((d) => d.type === 'protocol_unknown')).toEqual([]);
+  });
+});
+
+describe('Copilot model-switch compaction (#6308)', () => {
+  const confirmation = { targetModelDisplayName: 'Smaller', currentTokens: 120_000, targetLimit: 80_000 };
+  const ask = { status: 'confirmation_required', modelId: 'original', confirmation };
+  const applied = { status: 'applied', modelState: { modelId: 'small', reasoningEffort: 'high' } };
+
+  async function open(opts: { resumeNativeSessionId?: string; effort?: string; model?: string } = {}, startupFailure?: Error) {
+    const switchModel = vi.fn().mockResolvedValue(ask);
+    if (startupFailure) switchModel.mockRejectedValueOnce(startupFailure);
+    const invoke = vi.fn().mockResolvedValue({ kind: 'set-model', model: 'small', reasoningEffort: 'high' });
+    const sdk = sdkSession();
+    const create = async (config: unknown) => {
+      fake.configs.push(config);
+      return {
+        ...sdk, switchModel, abort: vi.fn(async () => {}),
+        rpc: {
+          ...sdk.rpc,
+          model: { getCurrent: async () => ({ modelId: 'original', reasoningEffort: 'low' }) },
+          commands: { list: async () => ({ commands: [{ name: 'model' }] }), invoke },
+        },
+      };
+    };
+    fake.create.mockImplementationOnce(create);
+    fake.resume.mockImplementationOnce((_id, config) => create(config));
+    const session = await new CopilotSdkChatDriver().start({
+      agentId: 'a', provider: 'copilot-cli', cwd: '/synthetic', binaryPath: 'fake', level: 'full_access', ...opts,
+    });
+    const config = fake.configs.at(-1);
+    const emit = (type: string, data: object = {}) => config.events.onEvent({ type, data });
+    const events: ChatEventDraft[] = [];
+    const reading = (async () => { for await (const e of session.events) events.push(e); })();
+    onTestFinished(async () => {
+      await session.close();
+      await reading;
+    });
+    const questions = () => events.filter(e => e.type === 'question');
+    const changes = () => events.filter(e => e.type === 'model_changed');
+    const warnings = () => events.filter(e => e.type === 'error' || (e.type === 'notice' && e.data.level === 'warn'));
+    await flushMicrotasks();
+    return { session, switchModel, invoke, config, events, questions, changes, warnings, emit, reading };
+  }
+
+  it('asks once at Full access, preserves the exact target and effort, and reports only applied changes', async () => {
+    const { session, switchModel, questions, changes, events, emit } = await open();
+    const result = await session.setModel('small', 'high');
+    await flushMicrotasks();
+    const { requestId, questions: choices } = questions()[0].data;
+    expect(result).toEqual({ status: 'confirmation_required', requestId });
+    expect(questions()[0].data.userOnly).toBe(true);
+    expect(choices).toEqual([{
+      id: 'decision', prompt: expect.stringMatching(/Smaller.*high.*summarize/), allowFreeText: false, cancelOptionId: 'cancel',
+      options: [{ id: 'compact', label: 'Compact and switch' }, { id: 'cancel', label: 'Keep current model' }],
+    }]);
+    expect(changes()).toEqual([]);
+    await expect(session.setModel('different')).rejects.toThrow(/Finish the current/);
+    await expect(session.answerQuestion(requestId, { decision: ['compact'] })).rejects.toThrow(/Choose/);
+    expect(switchModel).toHaveBeenCalledTimes(1);
+    switchModel.mockImplementationOnce(async () => {
+      emit('session.compaction_start');
+      emit('session.compaction_complete', { success: true });
+      emit('session.model_change', { newModel: 'small', reasoningEffort: 'high' });
+      return applied;
+    });
+    await session.answerQuestion(requestId, { decision: 'compact' });
+    await expect(session.answerQuestion(requestId, { decision: 'compact' })).rejects.toThrow(/No pending/);
+    expect(switchModel.mock.calls).toEqual([
+      ['small', { reasoningEffort: 'high' }], ['small', { reasoningEffort: 'high', compactionDecision: 'compact' }],
+    ]);
+    expect(questions()).toHaveLength(1);
+    expect(changes().map(e => e.data)).toEqual([{ modelId: 'small', effort: 'high' }]);
+    expect(events.filter(e => e.type === 'notice').map(e => e.data.code)).toContain('compacted');
+    switchModel.mockResolvedValueOnce({ status: 'applied', modelId: 'next' });
+    await session.setModel('next');
+    expect(switchModel).toHaveBeenLastCalledWith('next', { reasoningEffort: 'high' });
+  });
+
+  it('cancels cleanly and refuses a stale reply after a new selection, retaining the original effort', async () => {
+    const { session, switchModel, questions, changes, warnings } = await open();
+    await session.setModel('small', 'high');
+    const { requestId } = questions()[0].data;
+    switchModel.mockResolvedValueOnce({ status: 'cancelled', modelId: 'original' });
+    await session.answerQuestion(requestId, { decision: 'cancel' });
+    expect(switchModel).toHaveBeenLastCalledWith('small', { reasoningEffort: 'high', compactionDecision: 'cancel' });
+    await session.setModel('another');
+    await expect(session.answerQuestion(requestId, { decision: 'compact' })).rejects.toThrow(/No pending/);
+    expect(switchModel).toHaveBeenLastCalledWith('another', { reasoningEffort: 'low' });
+    expect(questions()[1].data.requestId).not.toBe(requestId);
+    expect(changes()).toEqual([]);
+    expect(warnings()).toEqual([]);
+  });
+
+  it.each(['compact', 'cancel'])('takes the same decision for /model (%s), without a failed command or open turn', async decision => {
+    const { session, switchModel, invoke, questions, changes, events, warnings } = await open();
+    await session.send([{ type: 'text', text: '/model small high' }], 'prompt');
+    await flushMicrotasks(32);
+    expect(invoke).toHaveBeenCalledWith({ name: 'model', input: 'small high' });
+    expect(questions()[0].turnId).toBeUndefined();
+    expect(events.filter(e => e.type === 'turn_ended')).toHaveLength(1);
+    switchModel.mockResolvedValueOnce(decision === 'compact' ? applied : { status: 'cancelled' });
+    await session.answerQuestion(questions()[0].data.requestId, { decision });
+    expect(switchModel).toHaveBeenLastCalledWith('small', { reasoningEffort: 'high', compactionDecision: decision });
+    expect(changes()).toHaveLength(decision === 'compact' ? 1 : 0);
+    expect(warnings()).toEqual([]);
+  });
+
+  it.each([undefined, 'resumed'])('opens before an effort decision on create/resume (%s), reporting the real model', async resumeNativeSessionId => {
+    const { session, switchModel, config, events, questions, changes, warnings } = await open({ model: 'small', effort: 'high', resumeNativeSessionId });
+    expect(config.github?.interactiveUser).toBeUndefined();
+    expect(switchModel).toHaveBeenCalledExactlyOnceWith('small', { reasoningEffort: 'high' });
+    expect(events.find(e => e.type === 'session_info')?.data).toMatchObject({ model: 'original', effort: 'low' });
+    expect(changes()).toEqual([]);
+    switchModel.mockResolvedValueOnce(applied);
+    await session.answerQuestion(questions()[0].data.requestId, { decision: 'compact' });
+    expect(changes().map(e => e.data)).toEqual([{ modelId: 'small', effort: 'high' }]);
+    expect(warnings()).toEqual([]);
+  });
+
+  it('explains an extra conversion request, with a safe fallback if the optional projection is absent', async () => {
+    const { session, switchModel, questions } = await open();
+    switchModel.mockResolvedValueOnce({ ...ask, confirmation: { ...confirmation, historyConversionModelDisplayName: 'Earlier' } });
+    await session.setModel('small');
+    expect(questions()[0].data.questions[0].prompt).toMatch(/Smaller.*Earlier.*extra model request/);
+    switchModel.mockResolvedValueOnce({ status: 'cancelled' }).mockResolvedValueOnce({ status: 'confirmation_required' });
+    await session.answerQuestion(questions()[0].data.requestId, { decision: 'cancel' });
+    await session.setModel('new-target');
+    expect(questions()[1].data.questions[0].prompt).toContain('new-target');
+  });
+
+  it('keeps startup usable after an effort failure and reports why it was not applied', async () => {
+    const { session, switchModel, warnings, changes } = await open({ effort: 'high' }, new Error('unsupported effort'));
+    expect(warnings()).toMatchObject([{ data: { code: 'effort_not_applied', message: expect.stringContaining('unsupported effort') } }]);
+    expect(changes()).toEqual([]);
+    await session.setModel('small');
+    expect(switchModel).toHaveBeenLastCalledWith('small', { reasoningEffort: 'low' });
+  });
+
+  it.each(['rejection', 'failed', 'confirmation_required'])('surfaces a failed retry (%s) once and allows a fresh selection', async failure => {
+    const { session, switchModel, questions, changes, warnings } = await open();
+    await session.setModel('small', 'high');
+    if (failure === 'rejection') switchModel.mockRejectedValueOnce(new Error('compaction failed'));
+    else switchModel.mockResolvedValueOnce({ status: failure, message: 'compaction failed' });
+    await session.answerQuestion(questions()[0].data.requestId, { decision: 'compact' });
+    await flushMicrotasks();
+    expect(warnings()).toMatchObject([{ type: 'notice', data: { code: 'model_switch_failed', message: expect.stringMatching(/small.*retry/) } }]);
+    expect(changes()).toEqual([]);
+    expect(questions()).toHaveLength(1);
+    await session.setModel('small');
+    expect(switchModel).toHaveBeenLastCalledWith('small', { reasoningEffort: 'low' });
+    switchModel.mockResolvedValueOnce(applied);
+    await session.answerQuestion(questions()[1].data.requestId, { decision: 'compact' });
+    expect(changes()).toHaveLength(1);
+  });
+
+  it('avoids claiming a deferred switch until the CLI reports it', async () => {
+    const { session, switchModel, emit, changes } = await open();
+    switchModel.mockResolvedValueOnce({ deferred: true, modelId: 'original', status: 'applied' });
+    expect(await session.setModel('small')).toEqual({ status: 'deferred' });
+    expect(changes()).toEqual([]);
+    emit('session.model_change', { newModel: 'small' });
+    await flushMicrotasks();
+    expect(changes().map(e => e.data)).toEqual([{ modelId: 'small' }]);
+  });
+
+  it.each(['interrupt', 'close', 'exit', 'shutdown', 'model change', 'abort', 'aborted idle', 'expiry'])('retires the question on %s without authorizing compaction', async how => {
+    vi.useFakeTimers();
+    onTestFinished(() => { vi.useRealTimers(); });
+    const { session, switchModel, emit, questions, events, reading } = await open();
+    await session.setModel('small');
+    const { requestId } = questions()[0].data;
+    if (how === 'close') await session.close();
+    if (how === 'interrupt') await session.interrupt();
+    if (how === 'exit') { await fake.kill(); await reading; }
+    if (how === 'shutdown') emit('session.shutdown');
+    if (how === 'abort') emit('abort');
+    if (how === 'aborted idle') emit('session.idle', { aborted: true });
+    if (how === 'model change') emit('session.model_change', { newModel: 'different' });
+    if (how === 'expiry') await vi.advanceTimersByTimeAsync(300_000);
+    await flushMicrotasks();
+    await expect(session.answerQuestion(requestId, { decision: 'compact' })).rejects.toThrow(/No pending/);
+    expect(events.filter(e => e.type === 'question_resolved')).toMatchObject([{ data: { requestId, cancelled: true } }]);
+    expect(switchModel).toHaveBeenCalledTimes(1);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('ignores an interrupted /model result after idle without ending a later turn', async () => {
+    const { session, switchModel, invoke, emit, events } = await open();
+    let finish!: (value: unknown) => void;
+    invoke.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    await session.send([{ type: 'text', text: '/model small' }], 'prompt');
+    await session.interrupt();
+    emit('session.idle', { aborted: true });
+    await session.send([{ type: 'text', text: 'continue' }], 'prompt');
+    finish({ kind: 'set-model', model: 'small' });
+    await flushMicrotasks();
+    expect(switchModel).not.toHaveBeenCalled();
+    expect(events.filter(e => e.type === 'turn_started')).toHaveLength(2);
+    expect(events.filter(e => e.type === 'turn_ended')).toHaveLength(1);
+  });
+
+  it('fences the SDK call when interrupted before registration finishes', async () => {
+    const { session, switchModel } = await open();
+    const switching = session.setModel('small');
+    await session.interrupt();
+    expect(await switching).toEqual({ status: 'cancelled' });
+    expect(switchModel).not.toHaveBeenCalled();
+  });
+
+  it('never substitutes a requested model for an unchanged or cancelled result', async () => {
+    const { session, switchModel, changes } = await open();
+    for (const status of ['unchanged', 'cancelled']) {
+      switchModel.mockResolvedValueOnce({ status });
+      expect(await session.setModel('small', 'high')).toEqual({ status });
+    }
+    expect(changes()).toEqual([]);
+  });
+
+  it.each([true, false])('settles a failed compaction once, even if the completion is missing (reported: %s)', async reported => {
+    const { session, switchModel, questions, warnings, emit, changes } = await open();
+    await session.setModel('small');
+    switchModel.mockImplementationOnce(async () => {
+      emit('session.compaction_start');
+      if (reported) emit('session.compaction_complete', { success: false, error: 'cannot summarize' });
+      throw new Error('cannot summarize');
+    });
+    await session.answerQuestion(questions()[0].data.requestId, { decision: 'compact' });
+    await flushMicrotasks();
+    expect(warnings()).toMatchObject([{ data: { code: 'compaction_failed', message: expect.stringContaining('cannot summarize') } }]);
+    expect(changes()).toEqual([]);
+  });
+
+  it('keeps the CLI-reported effort over a conflicting immediate result', async () => {
+    const { session, switchModel, changes, emit } = await open();
+    switchModel.mockImplementationOnce(async () => {
+      emit('session.model_change', { newModel: 'original', reasoningEffort: 'medium' });
+      return { status: 'applied', modelId: 'original' };
+    });
+    await session.setModel('original', 'high');
+    expect(changes().map(e => e.data)).toEqual([{ modelId: 'original', effort: 'medium' }]);
+  });
+
+  it('bounds a stuck confirmation RPC and ignores its late result', async () => {
+    vi.useFakeTimers();
+    onTestFinished(() => { vi.useRealTimers(); });
+    const { session, switchModel, questions, warnings, changes } = await open();
+    await session.setModel('small');
+    let finish!: (value: unknown) => void;
+    switchModel.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    const answering = session.answerQuestion(questions()[0].data.requestId, { decision: 'compact' });
+    await vi.advanceTimersByTimeAsync(120_000);
+    await answering;
+    expect(warnings()).toMatchObject([{ data: { code: 'model_switch_failed' } }]);
+    finish(applied);
+    await flushMicrotasks();
+    expect(changes()).toEqual([]);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it.each([false, true])('settles an in-flight SDK call on close and ignores a late result (retry: %s)', async retry => {
+    const { session, switchModel, questions, changes, reading } = await open();
+    if (retry) await session.setModel('small');
+    let finish!: (value: unknown) => void;
+    switchModel.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    const pending = retry ? session.answerQuestion(questions()[0].data.requestId, { decision: 'compact' }) : session.setModel('small');
+    await flushMicrotasks();
+    await expect(session.setModel('other')).rejects.toThrow(/Finish the current/);
+    await session.close();
+    await pending;
+    finish(retry ? applied : ask);
+    await reading;
+    expect(questions()).toHaveLength(retry ? 1 : 0);
+    expect(changes()).toEqual([]);
   });
 });

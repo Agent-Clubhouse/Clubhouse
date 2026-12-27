@@ -160,6 +160,20 @@ describe('ChatAsks', () => {
     expect(asks.pendingCards().questions).toEqual([]);
   });
 
+  it('keeps an expired session decision closed when a click races its withdrawal', async () => {
+    const { asks, session } = setUp();
+    await asks.offerQuestion({ ...question('q'), userOnly: true });
+    session.answerQuestion.mockImplementationOnce(async () => {
+      expect(asks.isEchoedAnswer({ type: 'question_resolved', data: { requestId: 'q', answers: {}, cancelled: true } })).toBe(false);
+      asks.questionClosed('q');
+      await asks.settleQuestionClosure('q', session);
+      throw new Error('expired');
+    });
+    await expect(asks.answerQuestion('q', { decision: 'compact' })).rejects.toThrow('expired');
+    expect(asks.hasPendingQuestion('q')).toBe(false);
+    expect(asks.pendingCards().questions).toEqual([]);
+  });
+
   it('opens a question again when its answer could not be sent', async () => {
     const { asks, session } = setUp();
     await asks.offerQuestion(question('q'));

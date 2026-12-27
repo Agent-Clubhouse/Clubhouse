@@ -42,6 +42,7 @@ import {
   type ChatProviderInventory,
   type ProviderSessionReport,
   type ChatDriverSession,
+  type ChatModelSwitchResult,
   type ChatResumeTiming,
   type ChatEvent,
   type ChatEventDraft,
@@ -2521,8 +2522,8 @@ export class ChatAgentRuntime implements AgentRuntime {
     agentRegistry.reportLaunchAccess(this.agentId, next);
   }
 
-  async setModel(modelId: string, effort?: string | null): Promise<void> {
-    await this.requireSession().setModel(modelId, effort);
+  async setModel(modelId: string, effort?: string | null): Promise<ChatModelSwitchResult> {
+    return this.requireSession().setModel(modelId, effort);
   }
 
   /** Effort alone, for a session with no model choice; refused by drivers that change effort only with a model. */

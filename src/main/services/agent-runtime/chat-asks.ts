@@ -233,7 +233,13 @@ export class ChatAsks {
       if (this.permissions.has(draft.data.requestId)) this.closedInFlight.set(draft.data.requestId, draft);
       return true;
     }
-    if (draft.type === 'question_resolved') return this.answeredHere.delete(`q:${draft.data.requestId}`);
+    if (draft.type === 'question_resolved') {
+      const { requestId, cancelled } = draft.data;
+      const answering = this.answeredHere.delete(`q:${requestId}`);
+      // Expiry can race a click. A withdrawn user decision isn't the echo
+      // of that click: publish the cancellation even if the answer fails.
+      return answering && !(cancelled && this.questionRequests.get(requestId)?.userOnly);
+    }
     return false;
   }
 
@@ -269,7 +275,7 @@ export class ChatAsks {
     this.questionTurns.set(question.requestId, turnId);
     this.questions.add(question.requestId);
     let route: QuestionRoute | null = null;
-    if (this.opts.routeQuestion) {
+    if (this.opts.routeQuestion && !question.userOnly) {
       try {
         route = await this.opts.routeQuestion(question);
       } catch (err) {

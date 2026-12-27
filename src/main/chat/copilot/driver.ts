@@ -1,4 +1,4 @@
-import { withTimeout } from '../../services/timing';
+import { deferred, pendingCall, withTimeout, type Deferred } from '../../services/timing';
 import { tel } from '../../telemetry/facade';
 import { LogRedactor } from '../../../shared/log-redaction';
 import { randomUUID } from 'node:crypto';
@@ -16,6 +16,7 @@ import {
   type ChatDriverSendOptions,
   type ChatDriverSession,
   type ChatDriverStartOptions,
+  type ChatModelSwitchResult,
   type McpHttpEndpoint,
   type PermissionResponseExtras,
 } from '../../../shared/chat/runtime';
@@ -57,7 +58,19 @@ export interface CopilotChatStartOptions extends ChatDriverStartOptions {
 
 type ModelInfo = Awaited<ReturnType<CopilotClient['listModels']>>[number];
 
-type ReasoningEffort = NonNullable<NonNullable<Parameters<CopilotSession['setModel']>[1]>['reasoningEffort']>;
+type SwitchOptions = NonNullable<Parameters<CopilotSession['switchModel']>[1]>;
+type SwitchResult = Awaited<ReturnType<CopilotSession['switchModel']>>;
+interface ModelSelection {
+  modelId: string;
+  effort?: string;
+  autoTier?: SwitchOptions['autoTier'];
+  warning?: string;
+}
+
+interface ModelSwitchAttempt {
+  stopped: Deferred<void>;
+  compaction?: 'running' | 'failed';
+}
 
 type SlashCommandInfo = Awaited<ReturnType<CopilotSession['rpc']['commands']['list']>>['commands'][number];
 type UserInputHandler = NonNullable<NonNullable<SessionOptionsBase['interaction']>['onUserInputRequest']>;
@@ -75,6 +88,9 @@ export const COPILOT_PROBE_TIMEOUT_MS = 15_000;
 const START_TIMEOUT_MS = 60_000;
 const CLOSE_GRACE_MS = 5_000;
 const MODEL_LIST_TIMEOUT_MS = 15_000;
+const MODEL_SWITCH_TIMEOUT_MS = 120_000;
+/** An unattended card must not keep the runtime waiting for input forever. */
+const MODEL_DECISION_TIMEOUT_MS = 5 * 60_000;
 
 /**
  * The most tools a start that loads every tool sends up front (#3615). At or
@@ -337,6 +353,14 @@ export class CopilotSdkChatSession implements ChatDriverSession {
   private actingLevel: PermissionLevel = 'ask';
   private sandbox?: { incarnation: number; revision: number; seen: string };
   private model: string | undefined;
+  /** Invalidates late command results and preflights after interrupt or a newer model report. */
+  private switchVersion = 0;
+  private switchInFlight?: ModelSwitchAttempt;
+  private pendingSwitch?: { requestId: string; selection: ModelSelection };
+  private readonly decisionExpiry = pendingCall(() => {
+    this.cancelModelQuestion();
+    this.push({ type: 'notice', data: { level: 'info', code: 'model_switch_expired', message: 'Kept the current model. Choose the model again to retry.' } });
+  });
   private provider: CopilotEnvProvider | undefined;
   private readonly providerModels = new Set<string>();
   private effort: string | undefined;
@@ -457,15 +481,27 @@ export class CopilotSdkChatSession implements ChatDriverSession {
     // Always sent, even if it looks right: a session opened on another driver or
     // an earlier process can be in any mode, and stale values cost us #2174.
     await this.sdk.rpc.mode.set({ mode: this.level === 'plan' ? 'plan' : 'interactive' }).catch((err: Error) => this.log('warn', 'Could not set the session mode', { error: err.message }));
-    this.model = model ?? await this.sdk.rpc.model.getCurrent().then((c) => c.modelId, (err: Error): undefined => {
-      this.log('warn', 'Could not read the current model', { error: err.message });
-      return undefined;
-    });
-    if (this.opts.effort && this.model) {
-      await this.sdk.setModel(this.model, { reasoningEffort: this.opts.effort as ReasoningEffort }).then(
-        () => { this.effort = this.opts.effort; },
-        (err: Error) => this.log('warn', 'Effort not applied', { error: err.message }),
-      );
+    // On resume the configured target and the session's active model can differ.
+    // Keep the latter while an effort change is awaiting a compaction decision.
+    this.model = model;
+    if (!model || this.opts.effort) {
+      const current = await within(this.sdk.rpc.model.getCurrent(), MODEL_LIST_TIMEOUT_MS, 'Reading the current model').catch((err: Error): undefined => {
+        this.log('warn', 'Could not read the current model', { error: err.message });
+        return undefined;
+      });
+      this.model = current?.modelId ?? this.model;
+      this.effort = current?.reasoningEffort;
+    }
+    const target = model ?? this.model;
+    if (this.opts.effort && target) {
+      // The event pump only starts after open returns. Await the SDK preflight,
+      // never the person's answer to the resulting session-scoped question.
+      await this.switchModel({ modelId: target, effort: this.opts.effort }).catch((err: Error) => {
+        this.log('warn', 'Effort not applied', { error: err.message });
+        this.push({ type: 'notice', data: { level: 'warn', code: 'effort_not_applied', message: `Could not apply the saved effort: ${err.message}` } });
+      });
+    } else if (this.opts.effort) {
+      this.push({ type: 'notice', data: { level: 'warn', code: 'effort_not_applied', message: 'Could not apply the saved effort because Copilot did not report an active model.' } });
     }
     this.push({
       type: 'session_info',
@@ -474,6 +510,7 @@ export class CopilotSdkChatSession implements ChatDriverSession {
         nativeSessionId: this.sdk.sessionId,
         ...(cliVersion && { cliVersion }),
         ...(this.model && { model: this.model }),
+        ...(this.effort && { effort: this.effort }),
         levelNames: LEVEL_NAMES,
       },
     });
@@ -736,6 +773,8 @@ export class CopilotSdkChatSession implements ChatDriverSession {
 
   private async runCommand(info: SlashCommandInfo, input: string | undefined, ownsTurn: boolean): Promise<void> {
     let continues = false;
+    const version = this.switchVersion;
+    const turn = this.turn;
     const say = (text: string) => this.push({ type: 'agent_message', data: { messageId: `command-${++this.nextRequest}`, text } }, true);
     try {
       const session = this.requireSession();
@@ -765,9 +804,9 @@ export class CopilotSdkChatSession implements ChatDriverSession {
           say(result.entry.text);
           break;
         case 'set-model':
-          await this.ensureProviderModel(result.model);
-          await session.setModel(result.model, result.reasoningEffort ? { reasoningEffort: result.reasoningEffort as ReasoningEffort } : undefined);
-          if (result.warning) this.push({ type: 'notice', data: { level: 'warn', code: 'command_notice', message: result.warning } }, true);
+          if (version === this.switchVersion && !this.interrupting) {
+            await this.switchModel({ modelId: result.model, effort: result.reasoningEffort, autoTier: result.autoTier, warning: result.warning });
+          }
           break;
         case 'set-plan-model':
           say(result.message);
@@ -783,7 +822,7 @@ export class CopilotSdkChatSession implements ChatDriverSession {
       this.log('warn', 'Copilot command failed', { command: info.name, error: message });
       this.push({ type: 'notice', data: { level: 'warn', code: 'command_failed', message: `/${info.name}: ${message}` } }, true);
     }
-    if (ownsTurn && !continues) this.endTurn(this.interrupting ? 'cancelled' : 'end_turn');
+    if (ownsTurn && !continues && turn === this.turn) this.endTurn(this.interrupting ? 'cancelled' : 'end_turn');
   }
 
   isClosed(): boolean {
@@ -806,6 +845,18 @@ export class CopilotSdkChatSession implements ChatDriverSession {
   }
 
   async answerQuestion(requestId: string, answers: ChatQuestionAnswers): Promise<void> {
+    if (this.pendingSwitch?.requestId === requestId) {
+      const decision = answers.decision;
+      if (Object.keys(answers).length !== 1 || (decision !== 'compact' && decision !== 'cancel')) {
+        throw new Error('Choose whether to compact and switch or keep the current model.');
+      }
+      const { selection } = this.pendingSwitch;
+      this.pendingSwitch = undefined;
+      this.decisionExpiry.clear();
+      this.push({ type: 'question_resolved', data: { requestId, answers } });
+      await this.switchModel(selection, decision);
+      return;
+    }
     const pending = this.pendingQuestions.get(requestId);
     if (!pending) throw new Error(`No pending Copilot question ${requestId}`);
     // A form refuses an answer its schema doesn't allow, and stays open.
@@ -832,13 +883,125 @@ export class CopilotSdkChatSession implements ChatDriverSession {
     this.push({ type: 'mode_changed', data: { level, nativeMode: level === 'plan' ? 'plan' : 'interactive' } });
   }
 
-  async setModel(modelId: string, effort?: string | null): Promise<void> {
+  async setModel(modelId: string, effort?: string | null): Promise<ChatModelSwitchResult> {
     // Copilot has no "unset", so there's no default to return to (no effortDefault).
     if (effort === null) throw new Error("Copilot can't return effort to its default");
-    await this.ensureProviderModel(modelId);
-    const wanted = effort ?? this.effort;
-    // The session.model_change event reports what the CLI applied.
-    await this.requireSession().setModel(modelId, wanted ? { reasoningEffort: wanted as ReasoningEffort } : undefined);
+    return this.switchModel({ modelId, effort: effort ?? this.effort });
+  }
+
+  /** No SDK call or IPC invocation stays open waiting for a person. */
+  private async switchModel(selection: ModelSelection, decision?: SwitchOptions['compactionDecision']): Promise<ChatModelSwitchResult> {
+    if (this.closing || this.isClosed()) throw new Error('The Copilot session is closed');
+    if (this.switchInFlight || this.pendingSwitch) throw new Error('Finish the current model switch before choosing another model.');
+    const { modelId, effort, autoTier, warning } = selection;
+    const attempt: ModelSwitchAttempt = { stopped: deferred() };
+    this.switchInFlight = attempt;
+    const version = ++this.switchVersion;
+    try {
+      const apply = async () => {
+        if (!decision) await this.ensureProviderModel(modelId);
+        if (this.switchInFlight !== attempt || this.switchVersion !== version) return;
+        const options: SwitchOptions = {
+          ...(effort && { reasoningEffort: effort as SwitchOptions['reasoningEffort'] }),
+          ...(autoTier !== undefined && { autoTier }),
+          ...(decision && { compactionDecision: decision }),
+        };
+        return this.requireSession().switchModel(modelId, Object.keys(options).length ? options : undefined);
+      };
+      const result = await within(Promise.race([apply(), attempt.stopped.promise]), MODEL_SWITCH_TIMEOUT_MS, 'Switching Copilot models');
+      if (!result || this.switchInFlight !== attempt || decision === 'cancel' || attempt.compaction === 'failed') {
+        return { status: 'cancelled' };
+      }
+      if (result.status === 'cancelled') {
+        if (decision) this.push({ type: 'notice', data: { level: 'info', code: 'compaction_cancelled', message: 'Copilot cancelled the model switch.' } });
+        return { status: 'cancelled' };
+      }
+      if (result.status === 'confirmation_required') {
+        if (decision) throw new Error('Copilot still requires confirmation');
+        if (version !== this.switchVersion) return { status: 'cancelled' };
+        return this.askToCompact(selection, result.confirmation);
+      }
+      if (result.status && result.status !== 'applied' && result.status !== 'unchanged' && !result.deferred) {
+        throw new Error(result.message || `Copilot reported ${result.status}`);
+      }
+      if (warning) this.push({ type: 'notice', data: { level: 'warn', code: 'command_notice', message: warning } }, true);
+      if (result.deferred) {
+        this.push({ type: 'notice', data: { level: 'info', code: 'model_switch_deferred', message: `Copilot queued the switch to ${modelId}.` } });
+        return { status: 'deferred' };
+      }
+      if (result.status === 'unchanged') return { status: 'unchanged' };
+      // session.model_change normally arrives first. A synchronous result can
+      // also carry the authoritative state, including for effort-only changes.
+      if (version === this.switchVersion) {
+        const active = result.modelState?.modelId ?? result.modelId ?? (result.status === 'applied' ? modelId : undefined);
+        if (active) this.reportModel(active, result.modelState ? result.modelState.reasoningEffort : effort);
+      }
+    } catch (err) {
+      if (this.switchInFlight !== attempt) return { status: 'cancelled' };
+      if (!decision) throw err;
+      // The answer was consumed. Never reopen it or automatically compact
+      // again, even if the provider failed after rewriting some history.
+      const message = err instanceof Error ? err.message : String(err);
+      tel.exception(Object.assign(new Error('copilot_model_switch_failed'), { stack: undefined }), { origin: 'main', handled: true });
+      this.log('warn', 'Copilot model switch decision failed', { error: message });
+      if (decision === 'compact' && attempt.compaction !== 'failed') {
+        const code = attempt.compaction === 'running' ? 'compaction_failed' : 'model_switch_failed';
+        this.push({ type: 'notice', data: { level: 'warn', code, message: `Could not compact and switch to ${modelId}: ${message}. Choose the model again to retry.` } });
+      }
+    } finally {
+      if (this.switchInFlight === attempt) this.switchInFlight = undefined;
+    }
+  }
+
+  private askToCompact(selection: ModelSelection, confirmation: SwitchResult['confirmation']): ChatModelSwitchResult {
+    const requestId = `model-${this.requestTag}-${++this.nextRequest}`;
+    this.pendingSwitch = { requestId, selection };
+    this.decisionExpiry.start(MODEL_DECISION_TIMEOUT_MS);
+    const target = confirmation?.targetModelDisplayName || selection.modelId;
+    const conversion = confirmation?.historyConversionModelDisplayName;
+    const reason = conversion
+      ? `${conversion} must rewrite earlier history as a text summary. This takes one extra model request.`
+      : 'Copilot needs to summarize earlier messages. Some details may be lost.';
+    const change = selection.modelId === this.model && selection.effort
+      ? `Apply ${selection.effort} effort to ${target}`
+      : `Switch to ${target}${selection.effort ? ` with ${selection.effort} effort` : ''}`;
+    const prompt = `${change}? ${reason}`;
+    // Session-scoped: /model can finish its turn and a running turn can go
+    // idle without retiring this question. Only the user may consent.
+    this.push({ type: 'question', data: { requestId, userOnly: true, questions: [{
+      id: 'decision', prompt, allowFreeText: false, cancelOptionId: 'cancel',
+      options: [{ id: 'compact', label: 'Compact and switch' }, { id: 'cancel', label: 'Keep current model' }],
+    }] } });
+    return { status: 'confirmation_required', requestId };
+  }
+
+  private cancelModelQuestion(): void {
+    if (!this.pendingSwitch) return;
+    this.decisionExpiry.clear();
+    this.push({ type: 'question_resolved', data: { requestId: this.pendingSwitch.requestId, answers: {}, cancelled: true } });
+    this.pendingSwitch = undefined;
+  }
+
+  private stopModelSwitch(): void {
+    this.switchVersion++;
+    this.cancelModelQuestion();
+    const attempt = this.switchInFlight;
+    this.switchInFlight = undefined;
+    attempt?.stopped.resolve();
+    if (attempt?.compaction === 'running') {
+      this.push({ type: 'notice', data: { level: 'info', code: 'compaction_cancelled', message: 'Model switch interrupted.' } });
+    }
+  }
+
+  private reportModel(modelId: string, effort?: string): void {
+    if (this.model === modelId && this.effort === effort) return;
+    this.switchVersion++;
+    this.cancelModelQuestion();
+    const efforts = this.effortsOf(this.model).join();
+    this.model = modelId;
+    this.effort = effort;
+    this.push({ type: 'model_changed', data: { modelId, ...(effort && { effort }) } });
+    if (this.effortsOf(modelId).join() !== efforts) this.push({ type: 'session_info', data: { efforts: this.effortsOf(modelId) } });
   }
 
   /** v2 unregistered aliases do not inherit v1's whole-provider model defaults. */
@@ -1078,6 +1241,7 @@ export class CopilotSdkChatSession implements ChatDriverSession {
 
   /** Answer everything open "no" and tell the UI, so nothing waits on a turn that has gone. */
   private settlePending(): void {
+    this.stopModelSwitch();
     for (const [requestId, pending] of this.pending) {
       pending.cancel();
       this.push({ type: 'permission_resolved', data: { requestId, decision: 'cancelled', by: 'agent' } }, true);
@@ -1257,11 +1421,13 @@ export class CopilotSdkChatSession implements ChatDriverSession {
         return;
       case 'session.idle':
         if (fromSubagent) return;
+        if (event.data.aborted) this.stopModelSwitch();
         this.dropUnfinishedCalls(!!event.data.aborted || this.interrupting);
         this.endTurn(event.data.aborted || this.interrupting ? 'cancelled' : 'end_turn');
         void this.fitToolCeiling();
         return;
       case 'abort':
+        if (!fromSubagent) this.stopModelSwitch();
         this.interrupting = true;
         return;
       case 'session.error': {
@@ -1291,13 +1457,11 @@ export class CopilotSdkChatSession implements ChatDriverSession {
       case 'session.sandbox_state_changed':
         if (!fromSubagent) this.noteSandboxState(event.data);
         return;
+      case 'session.shutdown':
+        if (!fromSubagent) this.stopModelSwitch();
+        return;
       case 'session.model_change': {
-        if (fromSubagent) return;
-        const efforts = this.effortsOf(this.model).join();
-        this.model = event.data.newModel;
-        this.effort = event.data.reasoningEffort ?? undefined;
-        this.push({ type: 'model_changed', data: { modelId: this.model, ...(this.effort && { effort: this.effort }) } });
-        if (this.effortsOf(this.model).join() !== efforts) this.push({ type: 'session_info', data: { efforts: this.effortsOf(this.model) } });
+        if (!fromSubagent) this.reportModel(event.data.newModel, event.data.reasoningEffort ?? undefined);
         return;
       }
       case 'session.mode_changed': {
@@ -1341,9 +1505,11 @@ export class CopilotSdkChatSession implements ChatDriverSession {
         this.commandsLoaded = this.loadCommands();
         return;
       case 'session.compaction_start':
+        if (!fromSubagent && this.switchInFlight) this.switchInFlight.compaction = 'running';
         this.push({ type: 'notice', data: { level: 'info', code: COMPACTION_STARTED, message: 'Compacting context…' } }, true);
         return;
       case 'session.compaction_complete':
+        if (!fromSubagent && this.switchInFlight) this.switchInFlight.compaction = event.data.success ? undefined : 'failed';
         this.push(event.data.success
           ? { type: 'notice', data: { level: 'info', code: 'compacted', message: 'Context compacted' } }
           : { type: 'notice', data: { level: 'warn', code: 'compaction_failed', message: event.data.error ? `Context compaction failed: ${event.data.error}` : 'Context compaction failed' } }, true);
