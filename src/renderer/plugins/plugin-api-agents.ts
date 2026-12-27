@@ -22,6 +22,26 @@ import { useOrchestratorStore } from '../stores/orchestratorStore';
 import { useRemoteProjectStore, parseNamespacedId } from '../stores/remoteProjectStore';
 import { useAnnexClientStore } from '../stores/annexClientStore';
 
+const storeBacked = new WeakSet<AgentsAPI>();
+
+/**
+ * A built-in view can reuse its own project-scoped list across status-only
+ * notifications. The public list() still returns a fresh copy on every call.
+ * Other implementations can change independently of the two stores.
+ */
+export function createAgentListReader(api: AgentsAPI): () => readonly AgentInfo[] {
+  if (!storeBacked.has(api)) return () => api.list().slice();
+  let cached: { local: object; remote: object; list: AgentInfo[] } | undefined;
+  return () => {
+    const local = useAgentStore.getState().agents;
+    const remote = useRemoteProjectStore.getState().remoteAgents;
+    if (!cached || cached.local !== local || cached.remote !== remote) {
+      cached = { local, remote, list: api.list() };
+    }
+    return cached.list;
+  };
+}
+
 export function createAgentsAPI(ctx: PluginContext, manifest?: PluginManifest): AgentsAPI {
   // A local agent's sessions live under its own project. App-scope plugins
   // (such as Canvas) have no ctx.projectPath, so fall back to that project.
@@ -73,7 +93,7 @@ export function createAgentsAPI(ctx: PluginContext, manifest?: PluginManifest): 
   /** Every agent, here and on paired computers. */
   const allAgents = () => ({ ...useAgentStore.getState().agents, ...useRemoteProjectStore.getState().remoteAgents });
 
-  return {
+  const api: AgentsAPI = {
     list(): AgentInfo[] {
       return Object.values(allAgents())
         .filter((a) => !ctx.projectId || a.projectId === ctx.projectId)
@@ -297,4 +317,6 @@ export function createAgentsAPI(ctx: PluginContext, manifest?: PluginManifest): 
     getCompanionStatus: () => rejectRemovedPluginFeature(ctx.pluginId, 'companion agents', 'agents.getCompanionStatus'),
     getCompanionWorkspace: () => rejectRemovedPluginFeature(ctx.pluginId, 'companion agents', 'agents.getCompanionWorkspace'),
   };
+  storeBacked.add(api);
+  return api;
 }

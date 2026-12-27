@@ -6,6 +6,7 @@ import { AddAgentDialog } from '../../../features/agents/AddAgentDialog';
 import { WidgetPicker, ProjectPicker, type PickerRow, type PickerSection } from './WidgetPicker';
 import { StatusDot, DOT_LABEL } from '../../../features/agents/agent-status';
 import { cardDot } from './canvas-card-status';
+import { useCanvasAgents } from './canvas-agents';
 import { agentCardFields } from './canvas-operations';
 import { AgentView } from '../../../features/agents/chat/AgentView';
 import { openNewAgentPage } from '../../../chrome/startPage';
@@ -39,7 +40,6 @@ interface AgentCanvasViewProps {
 
 export function AgentCanvasView({ view, api, onUpdate, zoneThemeId, onCreateAgentCard, onFocusAgentCard }: AgentCanvasViewProps) {
   const isAppMode = api.context.mode === 'app';
-  const [agentTick, setAgentTick] = useState(0);
   const [selectedProjectId, setSelectedProjectId] = useState<string | null>(null);
   const [showCreateDialog, setShowCreateDialog] = useState(false);
   const [createError, setCreateError] = useState<string | null>(null);
@@ -47,20 +47,18 @@ export function AgentCanvasView({ view, api, onUpdate, zoneThemeId, onCreateAgen
   const dispatcherName = useDispatcherStore((s) => s.state?.config?.name?.trim() || 'Dispatcher');
   // The picker's project may not have its saved agents yet (#4460).
   const pickerProjectId = isAppMode ? selectedProjectId : api.context.projectId;
-  const loadingAgents = useAgentStore((s) => !!pickerProjectId && !!s.loadingAgentLists[pickerProjectId]);
-
-  useEffect(() => {
-    const sub = api.agents.onAnyChange(() => setAgentTick((n) => n + 1));
-    return () => sub.dispose();
-  }, [api]);
+  const loadingAgents = useAgentStore((s) => !view.agentId && !!pickerProjectId && !!s.loadingAgentLists[pickerProjectId]);
 
   // The Dispatcher has its own pane and is never a canvas card (#3184).
-  const agents = useMemo(() => api.agents.list().filter((a) => !isDispatcherAgent(a)), [api, agentTick]);
+  const agentId = view.agentId;
+  const assignedAgent = useCanvasAgents(api.agents, agentId ? (data) => {
+    const agent = data.byId.get(agentId);
+    if (!agent || isDispatcherAgent(agent)) return null;
+    const { id, name, projectId, status, model, orchestrator, kind, color } = agent;
+    return { id, name, projectId, status, model, orchestrator, kind, color };
+  } : null);
+  const picker = useCanvasAgents(api.agents, agentId ? null : (data) => data);
   const projects = useMemo(() => api.projects.list(), [api]);
-  const assignedAgent = useMemo(
-    () => view.agentId ? agents.find((a) => a.id === view.agentId) : null,
-    [agents, view.agentId],
-  );
 
   const handlePickAgent = useCallback((agent: AgentInfo) => {
     if (isDispatcherAgent(agent)) return;
@@ -190,7 +188,7 @@ export function AgentCanvasView({ view, api, onUpdate, zoneThemeId, onCreateAgen
     );
   }
 
-  if (view.agentId && !assignedAgent) {
+  if (!picker && !assignedAgent) {
     const name = view.displayName || view.title || view.agentId;
     return (
       <div className="flex flex-col items-center justify-center h-full gap-2 p-4">
@@ -202,7 +200,8 @@ export function AgentCanvasView({ view, api, onUpdate, zoneThemeId, onCreateAgen
   }
 
   // No agent assigned — show the shared picker
-  if (!view.agentId) {
+  if (picker) {
+    const agents = picker.list.filter((a) => !isDispatcherAgent(a));
     // App mode: two-step picker (project -> agents)
     if (isAppMode && !selectedProjectId) {
       return (
@@ -227,7 +226,7 @@ export function AgentCanvasView({ view, api, onUpdate, zoneThemeId, onCreateAgen
 
     const { AgentAvatar } = api.widgets;
     const toRow = (agent: AgentInfo): PickerRow => {
-      const dot = cardDot(agent, api.agents.getDetailedStatus(agent.id), null);
+      const dot = cardDot(agent, picker.detail(agent.id), null);
       return {
         id: agent.id,
         label: agent.name || agent.id,
@@ -280,12 +279,12 @@ export function AgentCanvasView({ view, api, onUpdate, zoneThemeId, onCreateAgen
     return (
       <div className="relative flex flex-col h-full">
         {/* Built-in, so it uses AgentView directly: a canvas card reads a transcript tail and stays quiet for screen readers. */}
-        <AgentView agentId={view.agentId!} zoneThemeId={zoneThemeId} context="canvas" />
+        <AgentView agentId={assignedAgent.id} zoneThemeId={zoneThemeId} context="canvas" />
       </div>
     );
   }
 
   return React.createElement(api.widgets.SleepingAgent, {
-    agentId: view.agentId,
+    agentId: assignedAgent.id,
   });
 }
