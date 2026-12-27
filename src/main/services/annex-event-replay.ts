@@ -41,17 +41,26 @@ const MAX_AGE_MS = 60 * 60 * 1000; // 1 hour
 export const MAX_BUFFER_BYTES = 64 * 1024 * 1024;
 
 let globalSeq = 0;
-/** Oldest first. */
-let buffer: BufferedEvent[] = [];
+// Logical positions [0, count) start at head. A full buffer reuses the
+// oldest slot without moving the other 9,999 events on each terminal chunk.
+let buffer: (BufferedEvent | undefined)[] = [];
+let head = 0;
+let count = 0;
 let bufferedBytes = 0;
 /** The newest seq dropped for age or size: a cursor before it has lost events for good. */
 let evictedThrough = 0;
 
-function dropOldest(count: number): void {
-  for (const event of buffer.splice(0, count)) {
-    evictedThrough = event.seq;
-    bufferedBytes -= event.bytes;
-  }
+function slot(index: number): number {
+  return (head + index) % MAX_EVENTS;
+}
+
+function dropOldest(): void {
+  const event = buffer[head]!;
+  evictedThrough = event.seq;
+  bufferedBytes -= event.bytes;
+  buffer[head] = undefined;
+  head = slot(1);
+  count--;
 }
 
 /**
@@ -64,15 +73,16 @@ export function pushEvent(type: string, payload: unknown, context?: string, byte
   globalSeq += 1;
   // Each live frame still needs a fresh cursor. Keep just the end of a run
   // so a cursor anywhere inside it still encounters a gap.
-  if (type === 'chat:event' && payload === null) {
-    const last = buffer[buffer.length - 1];
-    if (last?.type === type && last.payload === null && last.audience === audience && last.seq === globalSeq - 1) {
-      buffer[buffer.length - 1] = { ...last, gapStartSeq: last.gapStartSeq ?? last.seq, seq: globalSeq, timestamp: Date.now() };
+  if (type === 'chat:event' && payload === null && count > 0) {
+    const newest = slot(count - 1);
+    const last = buffer[newest]!;
+    if (last.type === type && last.payload === null && last.audience === audience && last.seq === globalSeq - 1) {
+      buffer[newest] = { ...last, gapStartSeq: last.gapStartSeq ?? last.seq, seq: globalSeq, timestamp: Date.now() };
       return globalSeq;
     }
   }
-  if (buffer.length === MAX_EVENTS) dropOldest(1);
-  buffer.push({
+  if (count === MAX_EVENTS) dropOldest();
+  buffer[slot(count)] = {
     seq: globalSeq,
     type,
     payload,
@@ -80,20 +90,32 @@ export function pushEvent(type: string, payload: unknown, context?: string, byte
     timestamp: Date.now(),
     ...(tc && { tc }),
     ...(audience && { audience }),
-  });
+  };
+  count++;
   bufferedBytes += bytes;
-  let excess = 0;
   // Always keeps the newest, however large: it's what's being sent now.
-  for (let over = bufferedBytes - MAX_BUFFER_BYTES; over > 0 && excess < buffer.length - 1; excess++) over -= buffer[excess].bytes;
-  if (excess > 0) dropOldest(excess);
+  while (count > 1 && bufferedBytes > MAX_BUFFER_BYTES) dropOldest();
   return globalSeq;
 }
 
 /** Evict events older than MAX_AGE_MS. Called periodically. */
 export function evictStale(): void {
   const cutoff = Date.now() - MAX_AGE_MS;
-  const kept = buffer.findIndex((event) => event.timestamp >= cutoff);
-  dropOldest(kept < 0 ? buffer.length : kept);
+  while (count && buffer[head]!.timestamp < cutoff) dropOldest();
+}
+
+// Purges and withheld runs leave sequence numbers ordered but not contiguous.
+// Find the first event ending after the cursor, including a run spanning it.
+function eventsAfter(sinceSeq: number): BufferedEvent[] {
+  let first = 0, end = count;
+  while (first < end) {
+    const mid = Math.floor((first + end) / 2);
+    if (buffer[slot(mid)]!.seq > sinceSeq) end = mid;
+    else first = mid + 1;
+  }
+  const events = new Array<BufferedEvent>(count - first);
+  for (let i = first; i < count; i++) events[i - first] = buffer[slot(i)]!;
+  return events;
 }
 
 /**
@@ -101,14 +123,14 @@ export function evictStale(): void {
  * Returns null if the requested seq is older than the buffer (gap).
  */
 export function getEventsSince(sinceSeq: number): BufferedEvent[] | null {
-  if (buffer.length === 0) return [];
+  if (!count) return [];
 
   // If the client's last seq is older than our buffer, there's a gap
   if (sinceSeq < getOldestSeq() - 1) {
     return null;
   }
 
-  return buffer.filter((event) => event.seq > sinceSeq);
+  return eventsAfter(sinceSeq);
 }
 
 /**
@@ -118,12 +140,12 @@ export function getEventsSince(sinceSeq: number): BufferedEvent[] | null {
  */
 export function getEventsKeptSince(sinceSeq: number): BufferedEvent[] | null {
   if (sinceSeq < evictedThrough) return null;
-  return buffer.filter((event) => event.seq > sinceSeq);
+  return eventsAfter(sinceSeq);
 }
 
 /** Get the oldest available sequence number, or 0 if buffer is empty. */
 export function getOldestSeq(): number {
-  const oldest = buffer[0];
+  const oldest = buffer[head];
   return oldest?.gapStartSeq ?? oldest?.seq ?? 0;
 }
 
@@ -137,17 +159,28 @@ export function getLastSeq(): number {
  * learns the agent was changed or deleted, and nothing later repeats it.
  */
 export function clearForAgent(agentId: string): void {
-  buffer = buffer.filter((e) => {
-    const payload = e.payload as Record<string, unknown> | null;
-    const keep = e.type === AGENT_UPDATED_EVENT || !(payload && payload.agentId === agentId);
-    if (!keep) bufferedBytes -= e.bytes;
-    return keep;
-  });
+  // Move survivors toward the head in logical order, then release the tail.
+  // A purge never advances the age/size eviction cursor.
+  let kept = 0;
+  for (let i = 0; i < count; i++) {
+    const event = buffer[slot(i)]!;
+    const payload = event.payload as Record<string, unknown> | null;
+    if (event.type !== AGENT_UPDATED_EVENT && payload && payload.agentId === agentId) {
+      bufferedBytes -= event.bytes;
+      continue;
+    }
+    if (kept !== i) buffer[slot(kept)] = event;
+    kept++;
+  }
+  for (let i = kept; i < count; i++) buffer[slot(i)] = undefined;
+  count = kept;
 }
 
 /** Reset the entire buffer. Used during shutdown. */
 export function reset(): void {
   buffer = [];
+  head = 0;
+  count = 0;
   bufferedBytes = 0;
   evictedThrough = 0;
   globalSeq = 0;
@@ -160,5 +193,5 @@ export function sizeInBytes(): number {
 
 /** Get the number of buffered events (for testing/diagnostics). */
 export function size(): number {
-  return buffer.length;
+  return count;
 }
