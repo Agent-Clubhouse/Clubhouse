@@ -112,6 +112,7 @@ describe('the chat emphasis and callout styles', () => {
       expect(rule(selector)).toContain('text-decoration: underline;');
     }
     expect(rule('.sticky-note-prose a')).toContain('color: rgb(var(--ctp-link));');
+    expect(css).toContain('pre .chat-rich-link,\npre .chat-gh-token {');
     expect(rule('pre .chat-gh-token')).toContain('color: rgb(var(--ctp-tool-link, var(--ctp-text)));');
     expect(rule('.help-content a')).toContain('color: rgb(var(--ctp-link));');
   });

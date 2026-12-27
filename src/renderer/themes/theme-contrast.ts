@@ -39,8 +39,8 @@ export function placeholderColor(
 }
 
 /** Command and tool output can have a darker background than a reply. */
-export function toolLinkColor(colors: { link: string; text: string; crust: string }, stops: readonly string[]): string {
-  return readableShade(colors.link, colors.text, [colors.crust, ...stops], 4.5);
+export function toolLinkColor(colors: { link: string; text: string; crust: string; base: string }, stops: readonly string[]): string {
+  return readableShade(colors.link, colors.text, [colors.crust, colors.base, ...stops], 4.5);
 }
 
 function readableShade(start: string, text: string, bgs: readonly string[], floor: number): string {

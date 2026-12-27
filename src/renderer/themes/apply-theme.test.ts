@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { ThemeDefinition } from '../../shared/types';
-import { gradientBackdrops } from '../../shared/theme-colors';
+import { gradientBackdrops, withCompletePalette } from '../../shared/theme-colors';
 import { toolLinkColor } from './theme-contrast';
 
 // Mock DOM environment
@@ -341,15 +341,45 @@ describe('applyTheme', () => {
       expect(JSON.parse(mockLocalStorage.get('clubhouse-theme-vars')!)['--ctp-emphasis']).toBe('255 60 158');
     });
 
-    it('publishes all built-in chat colours to the root, cache and scoped styles', () => {
+    it('clears an oversized background from the window and cache while keeping the solid palette', () => {
+      const background = `linear-gradient(#000, ${' '.repeat(8192)}#000)`;
+      const light = BUILTIN_THEMES['catppuccin-latte'];
+      applyTheme({ ...light, gradients: { background } }, { experimentalGradients: true });
+      const cached = JSON.parse(mockLocalStorage.get('clubhouse-theme-vars')!);
+      expect(mockRemoveProperty).toHaveBeenCalledWith('--theme-gradient-bg');
+      expect(cached).not.toHaveProperty('--theme-gradient-bg');
+      expect(cached['--ctp-emphasis']).toBe(hexToRgbChannels(light.colors.emphasis));
+    });
+
+    it('ignores an inactive background when the window or Canvas zone paints a solid theme', () => {
+      const light = BUILTIN_THEMES['catppuccin-latte'];
+      const plugin = withCompletePalette({
+        ...light, id: 'plugin:contrast',
+        colors: { ...light.colors, text: '#000', accent: '#000', emphasis: undefined },
+        gradients: { background: 'linear-gradient(#000, #000)' },
+      });
+      // The dark gradient and the light surfaces cannot share one AA shade.
+      expect(plugin.colors.emphasis).not.toBe('#202020');
+      applyTheme(plugin, { experimentalGradients: true });
+      expect(mockSetProperty).toHaveBeenCalledWith('--ctp-emphasis', hexToRgbChannels(plugin.colors.emphasis!));
+      mockSetProperty.mockClear();
+      applyTheme(plugin, { experimentalGradients: false });
+      expect(mockSetProperty).toHaveBeenCalledWith('--ctp-emphasis', '32 32 32');
+      expect(JSON.parse(mockLocalStorage.get('clubhouse-theme-vars')!)['--ctp-emphasis']).toBe('32 32 32');
+      expect(themeToStyleVars(plugin)['--ctp-emphasis']).toBe('32 32 32');
+    });
+
+    it.each([false, true])('publishes all built-in chat colours to the root, cache and scoped styles (gradients=%s)', experimentalGradients => {
       for (const theme of Object.values(BUILTIN_THEMES)) {
         mockSetProperty.mockClear();
-        applyTheme(theme);
+        applyTheme(theme, { experimentalGradients });
         const zone = themeToStyleVars(theme);
         const applied = Object.fromEntries(mockSetProperty.mock.calls);
         const cached = JSON.parse(mockLocalStorage.get('clubhouse-theme-vars')!);
-        const toolLink = hexToRgbChannels(toolLinkColor(theme.colors, gradientBackdrops(theme.gradients?.background, theme.colors.base)));
-        for (const vars of [applied, zone, cached]) expect(vars['--ctp-tool-link']).toBe(toolLink);
+        const stops = experimentalGradients ? gradientBackdrops(theme.gradients?.background, theme.colors.base) : [];
+        const toolLink = hexToRgbChannels(toolLinkColor(theme.colors, stops));
+        for (const vars of [applied, cached]) expect(vars['--ctp-tool-link']).toBe(toolLink);
+        expect(zone['--ctp-tool-link']).toBe(hexToRgbChannels(toolLinkColor(theme.colors, [])));
         for (const [key, color] of Object.entries(theme.colors)) {
           if (key.startsWith('brand')) continue;
           const name = `--ctp-${key}`;

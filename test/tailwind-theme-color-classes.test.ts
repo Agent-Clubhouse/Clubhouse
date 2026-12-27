@@ -36,6 +36,10 @@ describe('Tailwind theme color classes', () => {
     const css = postcss.parse(indexCss);
     const defaults = new Map<string, string>();
     const utilities = new Map<string, string>();
+    const aliases: Record<string, string> = {
+      'ctp-blue': 'ctp-accent', 'ctp-red': 'ctp-error', 'ctp-green': 'ctp-success',
+      'ctp-peach': 'ctp-warning', 'ctp-yellow': 'ctp-warning', 'ctp-mauve': 'ctp-accent2',
+    };
     const used = new Set<string>();
     const colour = /^rgb\(var\(--ctp-[\w-]+(?:, var\(--ctp-text\))?\)\)$/;
     const collect = (value: string) => {
@@ -59,7 +63,10 @@ describe('Tailwind theme color classes', () => {
       const src = readFileSync(file, 'utf8');
       for (const [, token] of src.matchAll(THEME_CLASS)) {
         const value = utilities.get(token) ?? '';
-        expect(value, name + ' ' + token).toMatch(colour);
+        // An existing token can still be wrong, e.g. body mapped to emphasis.
+        const target = aliases[token] ?? token.replace(/^surface-/, 'ctp-surface');
+        const fallback = target === 'ctp-emphasis' ? ', var(--ctp-text)' : '';
+        expect(value, name + ' ' + token).toBe(`rgb(var(--${target}${fallback}))`);
         collect(value);
       }
       // CSS classes generated from arbitrary values must carry the same fallback.

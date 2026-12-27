@@ -455,13 +455,13 @@ describe('chat emphasis', () => {
       }
       const backdrops = [colors.base, colors.mantle, colors.crust, colors.surface0, ...gradient];
       const fills = backdrops.map(bg => mixColors(bg, colors.warning, CALLOUT_FILL_ALPHA));
-      // The diff gutter is on mantle or directly on the active gradient.
-      const diff = [colors.mantle, ...gradient].flatMap(bg =>
+      // Transparent wrappers expose the zone base or the active gradient.
+      const diff = [colors.base, colors.mantle, ...gradient].flatMap(bg =>
         [colors.success, colors.error].map(tint => mixColors(bg, tint, 0.1)));
       const ratios = [...backdrops, ...fills, ...diff].map(bg => [bg, contrastRatio(colors.emphasis, bg)] as const);
       expect(ratios.filter(([, ratio]) => !(ratio >= UI_FLOORS.emphasis))).toEqual([]);
       const outputLink = toolLinkColor(colors, stops);
-      for (const bg of [colors.crust, ...gradient]) {
+      for (const bg of [colors.base, colors.crust, ...gradient]) {
         expect(contrastRatio(outputLink, bg), `${id} tool link on ${bg}`).toBeGreaterThanOrEqual(4.5);
       }
     });

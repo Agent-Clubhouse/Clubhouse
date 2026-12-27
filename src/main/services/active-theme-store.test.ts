@@ -111,6 +111,12 @@ describe('resolveAnnexTheme', () => {
       .toEqual({ accent: 'a' });
   });
 
+  it('uses a solid phone background when a plugin exceeds the gradient budget', () => {
+    const background = `linear-gradient(${Array(129).fill('#fff').join(',')})`;
+    const synced = { ...workshop, gradients: { ...workshop.gradients, background } };
+    expect(resolveAnnexTheme(synced.id, synced, THEMES)).toEqual(resolveAnnexTheme(workshop.id, workshop, THEMES));
+  });
+
   it('omits gradients when the theme defines none', () => {
     expect(resolveAnnexTheme(workshop.id, { ...workshop, gradients: {} }, THEMES)).not.toHaveProperty('gradients');
     expect(resolveAnnexTheme('catppuccin-mocha', null, THEMES).gradients).toEqual(mocha.gradients);
@@ -161,6 +167,14 @@ describe('plugin pack themes without accent2/overlay* (#2472)', () => {
     const resolved = resolveAnnexTheme(cyberpunk.id, theme, THEMES);
     expect(resolved.colors).toEqual(mocha.colors);
     expect(resolved.terminal).toEqual(mocha.terminal);
+  });
+
+  it('sends opaque emphasis to phones even when only a transparent accent has the right RGB', () => {
+    const colors = { base: '#fff', text: '#000', accent: '#00000000', surface0: '#777', warning: '#fff' };
+    const synced = { id: 'plugin:mono', type: 'light', colors };
+    expect(resolveAnnexTheme(synced.id, synced, THEMES).colors).toMatchObject({
+      emphasis: '#000000', accent: '#00000000', text: '#000000',
+    });
   });
 
   it('resolves empty light colors to Latte', () => {

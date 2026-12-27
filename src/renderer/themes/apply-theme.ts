@@ -1,5 +1,5 @@
 import type { HljsColors, ThemeColors, ThemeDefinition } from '../../shared/types';
-import { completeThemePalette, gradientBackdrops } from '../../shared/theme-colors';
+import { gradientBackdrops, withCompletePalette } from '../../shared/theme-colors';
 import { caretColor, onAccentColor, placeholderColor, selectionColors, toolLinkColor } from './theme-contrast';
 
 export function hexToRgbChannels(hex: string): string {
@@ -85,14 +85,14 @@ export interface ApplyThemeOptions {
 export function applyTheme(theme: ThemeDefinition, options?: ApplyThemeOptions): void {
   const el = document.documentElement;
   // A saved or synced theme can predate a colour role and bypass registration.
-  const { colors, hljs } = completeThemePalette(theme);
+  const active = withCompletePalette(theme, !!options?.experimentalGradients);
   const cache: Record<string, string> = {};
   // The theme's own fonts and gradients apply only while the feature is on.
-  const extras = options?.experimentalGradients ? theme : undefined;
+  const extras = options?.experimentalGradients ? active : undefined;
   const vars: Record<string, string | undefined> = {
     'color-scheme': theme.type === 'light' ? 'light' : 'dark',
-    ...colorVars({ ...theme, colors }),
-    ...Object.fromEntries(HLJS_KEYS.map((key) => [`--hljs-${key}`, hljs[key]])),
+    ...colorVars(active),
+    ...Object.fromEntries(HLJS_KEYS.map((key) => [`--hljs-${key}`, active.hljs[key]])),
     ...SHADOW_VARS[theme.type],
     '--theme-font-ui': extras?.fonts?.ui || undefined,
     '--theme-font-mono': extras?.fonts?.mono || undefined,
@@ -122,15 +122,15 @@ export function applyTheme(theme: ThemeDefinition, options?: ApplyThemeOptions):
 
 /** Generate CSS variable overrides as a React style object for scoped theme application (zones). */
 export function themeToStyleVars(theme: ThemeDefinition): Record<string, string> {
-  const { colors } = completeThemePalette(theme);
-  const stops = gradientBackdrops(theme.gradients?.background, colors.base);
+  const zone = withCompletePalette(theme, false);
+  const { colors } = zone;
   // React expects camelCase style properties (`colorScheme`, `accentColor`), whereas
   // custom properties (`--*`) keep their hyphenated names. Defaults that follow text
   // use the zone's own text color rather than inheriting the app theme's.
   const vars = {
     colorScheme: theme.type === 'light' ? 'light' : 'dark',
-    accentColor: caretColor(colors, theme.type, stops),
-    ...colorVars({ ...theme, colors }),
+    accentColor: caretColor(colors, theme.type),
+    ...colorVars(zone),
     '--brand-codex': hexToRgbChannels(colors.brandCodex ?? colors.text),
   };
   return Object.fromEntries(Object.entries(vars).filter((entry): entry is [string, string] => entry[1] !== undefined));

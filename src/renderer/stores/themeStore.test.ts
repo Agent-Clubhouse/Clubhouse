@@ -616,6 +616,19 @@ describe('themeStore', () => {
       expect(mockApp.syncActiveTheme.mock.lastCall?.[0]).not.toHaveProperty('gradients');
     });
 
+    it('sends the solid highlight to phones when gradients are disabled and retains the full pop-out definition', async () => {
+      const gradients = { background: 'linear-gradient(#000, #000)' };
+      const colors = { ...THEMES['catppuccin-latte'].colors, text: '#000', accent: '#000', emphasis: undefined };
+      registerTheme({ ...workshop, type: 'light', colors, gradients });
+      useThemeStore.setState({ experimentalGradients: false });
+      await getState().setTheme(workshop.id as ThemeId);
+      const sent = mockApp.syncActiveTheme.mock.lastCall?.[0];
+      expect(sent).not.toHaveProperty('gradients');
+      expect(sent.colors.emphasis).toBe('#202020');
+      expect(sent.definition.gradients).toEqual(gradients);
+      expect(sent.definition.colors.emphasis).not.toBe(sent.colors.emphasis);
+    });
+
     it('pushes the old state back to phones when the save is refused', async () => {
       registerTheme(workshop);
       useThemeStore.setState({ themeId: workshop.id as ThemeId, theme: workshop, experimentalGradients: true });

@@ -8,7 +8,7 @@ import { dracula } from './dracula';
 import { tokyoNight } from './tokyo-night';
 import { gruvboxDark } from './gruvbox-dark';
 import { cyberpunk } from './cyberpunk';
-import { completeThemePalette } from '../../shared/theme-colors';
+import { withCompletePalette } from '../../shared/theme-colors';
 import { aurora, canyon, daybreak, mist } from './gradient-themes';
 import { FALL_THEMES } from './packs/fall';
 import { WINTER_THEMES } from './packs/winter';
@@ -64,13 +64,6 @@ function notifyListeners(): void {
   for (const listener of registryListeners) {
     listener();
   }
-}
-
-/** A synced pop-out can receive a legacy definition without going through registration. */
-export function withCompletePalette(theme: ThemeDefinition): ThemeDefinition {
-  const { colors, hljs, terminal } = completeThemePalette(theme);
-  const unchanged = colors === theme.colors && hljs === theme.hljs && terminal === theme.terminal;
-  return unchanged ? theme : { ...theme, colors, hljs, terminal };
 }
 
 /** Apply and sync a full palette even for partial plugin themes (#2472). */

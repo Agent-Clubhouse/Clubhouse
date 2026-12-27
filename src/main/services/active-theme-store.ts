@@ -7,7 +7,7 @@
  * of falling back to Catppuccin Mocha (the same pattern as plugin-theme-store).
  */
 import type { TerminalColors, ThemeColors, ThemeDefinition, ThemeGradients } from '../../shared/types';
-import { completeThemePalette, type ColorsInput } from '../../shared/theme-colors';
+import { checkedGradients, completeThemePalette, type ColorsInput } from '../../shared/theme-colors';
 
 export interface ActiveThemeSnapshot {
   /** The selection these colours represent, even when its pack is temporarily unavailable. */
@@ -77,7 +77,7 @@ export function resolveAnnexTheme(
 ): AnnexTheme {
   const theme = synced && synced.id === selectedId ? synced : builtins[selectedId] ?? builtins[FALLBACK_THEME_ID];
   const { colors, terminal } = completeThemePalette(theme);
-  const gradients = nonEmptyGradients(theme.gradients);
+  const gradients = checkedGradients(nonEmptyGradients(theme.gradients), colors.base);
   return { colors, terminal, ...(gradients ? { gradients } : {}) };
 }
 

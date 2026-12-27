@@ -1,6 +1,7 @@
 import { create } from 'zustand';
 import { ThemeId, ThemeDefinition } from '../../shared/types';
-import { getTheme, getAllThemeIds, getAllThemes, BUILTIN_THEMES, onRegistryChange, withCompletePalette } from '../themes';
+import { withCompletePalette } from '../../shared/theme-colors';
+import { getTheme, getAllThemeIds, getAllThemes, BUILTIN_THEMES, onRegistryChange } from '../themes';
 import { applyTheme } from '../themes/apply-theme';
 import { rendererLog } from '../plugins/renderer-logger';
 import { isGraduatedFlagOn } from '../../shared/graduated-flags';
@@ -19,14 +20,15 @@ function syncTitleBarOverlay(theme: ThemeDefinition): void {
  */
 function syncActiveThemeToMain(theme: ThemeDefinition, gradientsOn: boolean, selectedId = theme.id): void {
   try {
+    const active = gradientsOn || !theme.gradients ? theme : withCompletePalette(theme, false);
     Promise.resolve(window.clubhouse.app.syncActiveTheme({
       // Match the selection even if its plugin just unloaded. Main only
       // broadcasts updates to the selected ID, including this fallback.
       id: selectedId,
       type: theme.type,
-      colors: theme.colors,
-      terminal: theme.terminal,
-      ...(theme.gradients && gradientsOn ? { gradients: theme.gradients } : {}),
+      colors: active.colors,
+      terminal: active.terminal,
+      ...(active.gradients ? { gradients: active.gradients } : {}),
       // A pop-out can't look up a plugin or custom theme, so it gets the whole one (#5635).
       ...(isBuiltinTheme(theme.id) ? {} : { definition: popoutDefinition(theme) }),
     })).catch((err: unknown) => {

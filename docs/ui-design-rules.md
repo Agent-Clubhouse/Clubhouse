@@ -9,7 +9,10 @@ Choose `colors.emphasis` by eye for every built-in theme. Use a full six-digit h
 - Use `--ctp-emphasis` for bold text, headings, table headers, ordered and unordered markers, queue positions and diff line numbers. In CSS use `rgb(var(--ctp-emphasis, var(--ctp-text)))`. In components use `text-ctp-emphasis`. Keep the rest of a list item in its normal text color.
 - Keep links underlined, including bold links and links in tool output. Keep body text and the **Needs you** callout in their existing colors. Within the callout, bold text and links follow the body text.
 - Give every chat color a first-paint default in `:root` and resolve it from the current palette in both the window and scoped zones. Older themes may omit emphasis. Use `completeThemePalette` to derive it from their own colors before applying, caching or sending the palette.
+- Check the backgrounds the user actually sees. A Canvas zone and a window with gradients off use solid surfaces. Update a zone's variables in place so loading or removing a theme pack preserves focus and unsent text.
 - Check at least 4.5:1 contrast on the base, mantle, crust, sent prompt, gradient stops and intermediate colors, and on tinted backgrounds. Keep emphasis visibly distinct from body text. `themes.test.ts` checks the hue against the palette role, with a 10° tolerance, and requires at least 40 RGB units of separation from body text.
+
+For plugin backgrounds, prefer hex or numeric RGB stops. The contrast check composites their alpha over the base and bounds sRGB colors between stops. Keep the background within 8,192 characters and 128 recognized stops. Oversized backgrounds and malformed numeric stops fall back to the solid palette on desktop and in Annex. Check other CSS color formats visually.
 
 Review the same reply with gradients on and off. Compare bold text, a heading, numbers, bullets, an underlined link and a **Needs you** box in every light and dark theme. The automated checks catch missing tokens and color drift. A person still chooses which color represents each palette.
 

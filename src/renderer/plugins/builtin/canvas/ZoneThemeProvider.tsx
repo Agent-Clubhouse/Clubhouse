@@ -21,10 +21,10 @@ export function ZoneThemeProvider({ themeId, children }: ZoneThemeProviderProps)
   const theme = useSyncExternalStore(subscribe, () => themeId ? getTheme(themeId) : undefined);
   const styleVars = useMemo(() => theme && themeToStyleVars(theme), [theme]);
 
-  if (!styleVars) return <>{children}</>;
-
+  // Keep the host mounted while a pack loads or disappears. Replacing a
+  // fragment with a div would remount the card and discard unsent drafts.
   return (
-    <div style={styleVars as React.CSSProperties} className="contents">
+    <div style={styleVars as React.CSSProperties | undefined} className="contents">
       {children}
     </div>
   );

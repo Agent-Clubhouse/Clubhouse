@@ -1,7 +1,7 @@
 import { createHash } from 'crypto';
 import { describe, it, expect } from 'vitest';
 import { BUILTIN_THEMES } from '../renderer/themes';
-import { completeTheme, completeThemePalette, contrastRatio, gradientBackdrops, mixColors, rgbDistance, type ThemeSource } from './theme-colors';
+import { completeTheme, completeThemePalette, contrastRatio, gradientBackdrops, mixColors, rgbDistance, withCompletePalette, type ThemeSource } from './theme-colors';
 import { NEON_CYBERPUNK_THEME } from './__fixtures__/neon-cyberpunk-theme';
 
 const mocha = BUILTIN_THEMES['catppuccin-mocha'];
@@ -107,12 +107,46 @@ describe('completeThemePalette (#2472)', () => {
     }
   });
 
+  it.each(['rgb(,0,0)', 'rgb(0,,0)', 'rgb(0,0,0 / 1)', 'rgb(0 0 0 1)', 'rgb(0 0 0 /)', 'rgb(0 0 0 / / 1)'])(
+    'ignores the entire invalid gradient rather than inventing a stop for %s', stop => {
+      const background = `linear-gradient(#000, ${stop})`;
+      expect(gradientBackdrops(background, '#ffffff')).toEqual([]);
+      const active = withCompletePalette({ ...latte, gradients: { background } });
+      expect(active.gradients).toBeUndefined();
+      expect(active.colors.emphasis).toBe(latte.colors.emphasis);
+    },
+  );
+
+  it.each([
+    ['length', `linear-gradient(#000, ${' '.repeat(8192)}#222)`],
+    ['stop count', `linear-gradient(${Array(129).fill('#000').join(',')})`],
+  ])('bounds the background before expansion by %s, keeping unrelated gradients', (_reason, background) => {
+    const accent = 'linear-gradient(#abcdef, #fedcba)';
+    expect(gradientBackdrops(background, '#ffffff')).toEqual([]);
+    const active = withCompletePalette({ ...latte, gradients: { background, accent } });
+    expect(active.gradients).toEqual({ accent });
+    expect(active.colors.emphasis).toBe(latte.colors.emphasis);
+  });
+
+  it('accepts comma, slash and percentage RGB gradients within the stop budget', () => {
+    const gradient = `linear-gradient(${Array(126).fill('#ff0000').join(',')}, rgba(0,0,0,0.5), rgb(100% 100% 100% / 50%))`;
+    expect(gradientBackdrops(gradient, '#ffffff')).toEqual(expect.arrayContaining(['#ff0000', '#808080', '#ffffff']));
+  });
+
   it('preserves an authored shade, normalizes shorthand and ignores invalid gradients', () => {
     const colors = { ...latte.colors, emphasis: '#639' };
     expect(completeThemePalette({ type: 'light', colors, gradients: { background: 42 } }).colors.emphasis).toBe('#663399');
     const mono = completeThemePalette({ colors: { base: '#000', text: '#fff', accent: '#fff' } }).colors;
     expect(mono.emphasis).not.toBe(mono.text);
     expect(contrastRatio(mono.emphasis, mono.surface0)).toBeGreaterThanOrEqual(4.5);
+  });
+
+  it('keeps the fallback opaque when no distinct shade reaches the contrast floor', () => {
+    const colors = { base: '#fff', text: '#000', accent: '#00000000', surface0: '#777', warning: '#fff' };
+    const resolved = completeThemePalette({ type: 'light', colors }).colors;
+    expect(resolved.emphasis).toBe('#000000');
+    expect(contrastRatio(resolved.emphasis, resolved.surface0)).toBeGreaterThanOrEqual(4.5);
+    expect(resolved.accent).toBe(colors.accent);
   });
 
   it('ignores inherited emphasis and derives from the incoming palette even without an accent', () => {

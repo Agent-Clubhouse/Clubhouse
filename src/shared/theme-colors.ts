@@ -11,7 +11,7 @@
  * rules and the shared roles give them (`completeTheme`), so changing a rule can
  * change them too.
  */
-import type { BuiltinTheme, HljsColors, TerminalColors, ThemeColors, ThemeDefinition } from './types';
+import type { BuiltinTheme, HljsColors, TerminalColors, ThemeColors, ThemeDefinition, ThemeGradients } from './types';
 import { catppuccinMocha } from '../renderer/themes/catppuccin-mocha';
 import { catppuccinLatte } from '../renderer/themes/catppuccin-latte';
 
@@ -89,9 +89,19 @@ function stopColour(token: string, base: string): string | undefined {
     if (hex.length === 9) return mixColors(base, hex, parseInt(hex.slice(7), 16) / 255);
     return undefined;
   }
-  // Both comma-separated and space-separated channels, with optional alpha.
-  const parts = token.slice(token.indexOf('(') + 1, -1).trim().split(/[\s,/]+/);
-  if (parts.length < 3 || parts.length > 4) return undefined;
+  // Don't turn an empty channel into zero or mix legacy commas with slashes.
+  const args = token.slice(token.indexOf('(') + 1, -1).trim();
+  const comma = args.includes(',');
+  const parts = comma ? args.split(',').map(part => part.trim()) : args.split(/\s*\/\s*/);
+  if (comma) {
+    if (parts.length < 3 || parts.length > 4) return undefined;
+    if (parts.slice(0, 3).some(p => p.endsWith('%') !== parts[0].endsWith('%'))) return undefined;
+  } else {
+    const rgb = parts[0].split(/\s+/);
+    if (rgb.length !== 3 || parts.length > 2) return undefined;
+    parts.splice(0, 1, ...rgb);
+  }
+  if (parts.some(part => !/^[+-]?(?:\d+|\d*\.\d+)(?:e[+-]?\d+)?%?$/.test(part))) return undefined;
   const values = parts.map((part, i) => {
     const limit = i === 3 ? 1 : 255;
     const n = part.endsWith('%') ? Number(part.slice(0, -1)) * limit / 100 : Number(part);
@@ -101,12 +111,36 @@ function stopColour(token: string, base: string): string | undefined {
   return mixColors(base, toHex(values.slice(0, 3)), values[3] ?? 1);
 }
 
+// Palette completion also runs on the main process for phone snapshots.
+// Bound plugin input before tokenization and before expanding intervals.
+const MAX_BACKGROUND_LENGTH = 8192;
+const MAX_GRADIENT_STOPS = 128;
+
+function gradientStops(gradient: unknown, base: string): string[] | undefined {
+  if (typeof gradient !== 'string' || gradient.length > MAX_BACKGROUND_LENGTH) return undefined;
+  const tokens = gradient.toLowerCase().match(/#[0-9a-f]+\b|\brgba?\([^()]*\)|\btransparent\b/g) ?? [];
+  if (tokens.length > MAX_GRADIENT_STOPS) return undefined;
+  const stops: string[] = [];
+  for (const token of tokens) {
+    const colour = stopColour(token, base);
+    if (!colour) return undefined;
+    stops.push(colour);
+  }
+  return stops;
+}
+
+/** Keep the renderer and Annex on the same solid fallback when a background
+ * exceeds the analysis budget or has malformed numeric stops. */
+export function checkedGradients(gradients: ThemeGradients | undefined, base: string): ThemeGradients | undefined {
+  if (!gradients?.background || gradientStops(gradients.background, base)) return gradients;
+  const { background: _invalid, ...rest } = gradients;
+  return Object.keys(rest).length ? rest : undefined;
+}
+
 /** Bound sRGB segments too. Opposing channel changes can make a gradient
  * darker between stops, even when both endpoints pass contrast. */
 export function gradientBackdrops(gradient: unknown, base: string): string[] {
-  if (typeof gradient !== 'string') return [];
-  const tokens = gradient.toLowerCase().match(/#[0-9a-f]{3,8}\b|\brgba?\([^()]{1,80}\)|\btransparent\b/g) ?? [];
-  const stops = tokens.map(token => stopColour(token, base)).filter((s): s is string => !!s);
+  const stops = gradientStops(gradient, base) ?? [];
   const backgrounds = new Set(stops);
   for (let i = 1; i < stops.length; i++) {
     const a = channels(stops[i - 1]), b = channels(stops[i]);
@@ -115,7 +149,7 @@ export function gradientBackdrops(gradient: unknown, base: string): string[] {
     // Smaller intervals keep the bounds close to colours actually painted.
     // Limit subdivisions for unusually long plugin gradients.
     const intervals = Math.ceil(Math.max(...delta.map(Math.abs)) / 8);
-    const steps = Math.max(1, Math.min(intervals, Math.floor(128 / stops.length)));
+    const steps = Math.min(intervals, Math.floor(MAX_GRADIENT_STOPS / stops.length));
     for (let step = 0; step < steps; step++) {
       for (const bound of [Math.min, Math.max]) {
         backgrounds.add(toHex(a.map((v, j) => v + (step * delta[j] + bound(0, delta[j])) / steps)));
@@ -210,8 +244,8 @@ function shadeRules(dark: boolean) {
 function chatEmphasis(source: Source, dark: boolean, stops: string[]): string {
   const { colors: c, fromTheme } = source;
   const surfaces = inputBackdrops(c, stops);
-  // Diff line numbers sit on a lightly tinted mantle or transparent gradient.
-  const diff = [c.mantle, ...stops].flatMap(bg => [c.success, c.error].map(tint => mixColors(bg, tint, 0.1)));
+  // Transparent diff cards show the page gradient or a solid Canvas zone.
+  const diff = [c.base, c.mantle, ...stops].flatMap(bg => [c.success, c.error].map(tint => mixColors(bg, tint, 0.1)));
   const backgrounds = [...surfaces, ...surfaces.map(bg => mixColors(bg, c.warning, CALLOUT_FILL_ALPHA)), ...diff];
   // The same surfaces are checked for every candidate shade.
   const levels = backgrounds.map(relativeLuminance);
@@ -225,7 +259,9 @@ function chatEmphasis(source: Source, dark: boolean, stops: string[]): string {
 
   const key = (['accent', 'link', 'accent2', 'info', 'success', 'warning', 'error', 'text', 'base'] as const).find(fromTheme);
   if (!key && !fromTheme('emphasis') && score(supplied) >= 4.5) return supplied; // Empty palette.
-  const seed = key ? c[key] : c.text;
+  // The seed itself can win when there is no distinct shade with enough
+  // contrast. Send opaque RGB to phones, just as the renderer paints it.
+  const seed = (key ? c[key] : c.text).slice(0, 7);
   const targets = dark ? ['#ffffff', '#000000'] : ['#000000', '#ffffff'];
   // Start one shade away from the accent so even a link using it looks different.
   // A gradient spanning light and dark may admit no AA foreground. In that
@@ -296,6 +332,16 @@ interface PaletteInput {
  */
 export function completeThemePalette(theme: PaletteInput): ThemePalette {
   return resolvePalette(theme);
+}
+
+/** Use only the backgrounds being painted. A solid Canvas zone or a window
+ * with gradients off must not compromise contrast for an invisible gradient. */
+export function withCompletePalette(theme: ThemeDefinition, gradientsOn = true): ThemeDefinition {
+  const active = gradientsOn || !theme.gradients ? theme : { ...theme, gradients: undefined };
+  const { colors, hljs, terminal } = completeThemePalette(active);
+  const gradients = checkedGradients(active.gradients, colors.base);
+  const unchanged = colors === active.colors && hljs === active.hljs && terminal === active.terminal && gradients === active.gradients;
+  return unchanged ? active : { ...active, colors, hljs, terminal, gradients };
 }
 
 function resolvePalette(theme: PaletteInput, builtinId?: string): ThemePalette {
