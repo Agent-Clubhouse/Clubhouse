@@ -6,8 +6,7 @@ import {
 } from '../telemetry/session-telemetry';
 import { addSessionEntry } from './agent-config';
 import { resolveOrchestrator } from './agent-registry';
-import { clearStaleResume, type StaleResumeReason } from './agent-runtime/clear-stale-resume';
-import { isSessionNotFound } from './agent-runtime/stale-session';
+import { clearStaleResume, isSessionNotFound, type StaleResumeReason } from './agent-runtime/stale-session';
 import type { SpawnAgentParams } from './agent-spawn-request';
 import { takeHookSessionId } from './hook-session-ids';
 import { logFailure } from './log-failure';

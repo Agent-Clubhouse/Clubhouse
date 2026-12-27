@@ -12,8 +12,7 @@ vi.mock('../../util/ipc-broadcast', () => ({ onWindowBroadcast: () => () => {},
   broadcastToAllWindows: (...args: unknown[]) => mockBroadcast(...args),
 }));
 
-import { clearStaleResume } from './clear-stale-resume';
-import { isSessionNotFound, noteChatStartFailure, takeChatStartFailure } from './stale-session';
+import { clearStaleResume, isSessionNotFound, noteChatStartFailure, takeChatStartFailure } from './stale-session';
 import { IPC } from '../../../shared/ipc-channels';
 
 describe('isSessionNotFound', () => {

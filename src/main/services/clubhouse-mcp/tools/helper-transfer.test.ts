@@ -209,6 +209,7 @@ vi.mock('../../free-agent-settings', () => ({
   ),
 }));
 
+vi.mock('../../agent-runtime/registry', () => import('../../agent-runtime'));
 vi.mock('../../agent-runtime', () => ({
   getAgentRuntime: vi.fn((id: string) => {
     const rt = mocks.runtimes.get(id);

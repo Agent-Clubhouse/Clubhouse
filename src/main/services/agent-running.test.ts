@@ -13,7 +13,7 @@ const runtime = vi.hoisted(() => ({
   supportsPending: true,
 }));
 
-vi.mock('./agent-runtime', () => ({
+vi.mock('./agent-runtime/registry', () => ({
   isChatAgent: (id: string) => id === 'chat' || id === 'shell-chat',
 }));
 vi.mock('./headless-session', () => ({ isHeadless: runtime.isHeadless }));

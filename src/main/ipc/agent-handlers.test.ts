@@ -72,6 +72,7 @@ vi.mock('../services/agent-system', () => ({
   listSessions: vi.fn(),
 }));
 
+vi.mock('../services/agent-runtime/registry', () => import('../services/agent-runtime'));
 vi.mock('../services/agent-runtime', () => ({
   getAgentRuntime: vi.fn(() => undefined),
 }));

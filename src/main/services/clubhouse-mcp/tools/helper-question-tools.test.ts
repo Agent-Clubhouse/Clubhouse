@@ -49,6 +49,7 @@ function fakeRuntime(id: string): FakeRuntime {
   runtimes.set(id, rt);
   return rt;
 }
+vi.mock('../../agent-runtime/registry', () => import('../../agent-runtime'));
 vi.mock('../../agent-runtime', () => ({
   getAgentRuntime: (id: string) => {
     const rt = runtimes.get(id);

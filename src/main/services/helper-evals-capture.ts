@@ -6,7 +6,7 @@
  * captureHelperEval and never reaches hand_off or a disposal. No network, no
  * model call and no timer.
  */
-import { getAgentRuntime } from './agent-runtime';
+import { getAgentRuntime } from './agent-runtime/registry';
 import { isChatAgentMidTurn } from './agent-runtime/chat-busy';
 import { getGithubRepo } from './git-service';
 import { captureHelperEval, type HelperEvalsStore } from './helper-evals-store';

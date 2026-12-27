@@ -72,7 +72,7 @@ vi.mock('./read-only-agent-target-witness', () => ({
   },
 }));
 vi.mock('./agent-registry', () => ({ agentRegistry: { get: () => state.registration } }));
-vi.mock('./agent-runtime', () => ({ getAgentRuntime: () => state.runtime }));
+vi.mock('./agent-runtime/registry', () => ({ getAgentRuntime: () => state.runtime }));
 vi.mock('./pty-manager', () => ({ processIdentity: () => state.process }));
 vi.mock('./clubhouse-mcp/tools/agent-lifecycle', () => ({ agentInputReadiness: () => state.readiness }));
 vi.mock('./clubhouse-mcp/tools/dispatcher-delivery', () => ({ isDispatcherTarget: () => state.dispatcher }));

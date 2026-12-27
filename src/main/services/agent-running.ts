@@ -1,5 +1,5 @@
 /** Whether an agent is running, starting or stopping, across its terminal, headless and chat runtimes. */
-import { isChatAgent } from './agent-runtime';
+import { isChatAgent } from './agent-runtime/registry';
 import { isHeadless } from './headless-session';
 import * as ptyManager from './pty-manager';
 import { isShellSession } from './pty-shell-sessions';

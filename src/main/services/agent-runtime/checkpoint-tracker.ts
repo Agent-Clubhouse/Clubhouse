@@ -18,7 +18,7 @@ export type { CheckpointTurn, ChangesResult };
 import { agentRegistry } from '../agent-registry';
 import { appLog } from '../log-service';
 import { logFailure } from '../log-failure';
-import { getAgentRuntime } from './index';
+import { getAgentRuntime } from './registry';
 import {
   inspectCheckpointTree,
   type CheckpointTreeWitness,

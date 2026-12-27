@@ -56,6 +56,7 @@ vi.mock('../services/agent-runtime/chat-media', async (importOriginal) => ({
   readMedia: async () => ({ data: new Uint8Array([1, 2]), mimeType: 'image/png' }),
 }));
 const chatBus = vi.hoisted(() => ({ listener: undefined as ((event: unknown) => void) | undefined, status: vi.fn(), checkpoint: vi.fn() }));
+vi.mock('../services/agent-runtime/registry', () => import('../services/agent-runtime'));
 vi.mock('../services/agent-runtime', () => ({
   getAgentRuntime: () => runtime,
   isChatAgent: () => true,
