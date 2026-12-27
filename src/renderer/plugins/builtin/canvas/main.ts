@@ -22,7 +22,7 @@ import { isDispatcherAgent } from '../../../features/dispatcher/dispatcherStore'
 import { CanvasTabBar, type RemoveCanvasResult } from './CanvasTabBar';
 import { CanvasWorkspace } from './CanvasWorkspace';
 import { setCanvasQueryProvider } from '../../plugin-api-canvas';
-import { applyToActiveCanvas, broadcastCanvasState, sendRemoteCanvasMutation } from './canvas-sync';
+import { applyToActiveCanvas, sendRemoteCanvasMutation, startCanvasBroadcast } from './canvas-sync';
 import { PoppedOutPlaceholder } from '../../../features/popout/PoppedOutPlaceholder';
 import { usePopouts } from '../../../hooks/usePopouts';
 import { isRemoteProjectId, parseNamespacedId, useRemoteProjectStore } from '../../../stores/remoteProjectStore';
@@ -434,17 +434,19 @@ export function MainPanel({ api }: { api: PluginAPI }) {
   // Broadcast canvas state changes to pop-out windows and annex clients
   // (skip for remote projects/app — the satellite broadcasts its own state)
   const scope = isAppMode ? 'global' : 'project';
+  const broadcast = useRef<ReturnType<typeof startCanvasBroadcast> | null>(null);
   useEffect(() => {
-    if (!ready || isRemote || isRemoteApp || store.getState().dataOrigin !== 'local') return;
-    // Only broadcast from the main window, not from pop-outs
-    if (window.clubhouse.window.isPopout()) return;
-    broadcastCanvasState(
-      store,
-      activeCanvasId,
-      isAppMode ? undefined : api.context.projectId,
-      scope,
-    );
-  }, [store, activeCanvasId, canvases, views, viewport, zoomedViewId, wireDefinitions, zoneWireDefinitions, ready, isAppMode, isRemote, isRemoteApp, api, scope]);
+    if (!ready || isRemote || isRemoteApp || window.clubhouse.window.isPopout()) return;
+    const owner = startCanvasBroadcast(store, isAppMode ? undefined : projectId, scope);
+    broadcast.current = owner;
+    return () => {
+      broadcast.current = null;
+      owner.dispose();
+    };
+  }, [store, ready, isAppMode, isRemote, isRemoteApp, projectId, scope]);
+  useEffect(() => {
+    broadcast.current?.update();
+  }, [activeCanvasId, canvases, views, viewport, zoomedViewId, wireDefinitions, zoneWireDefinitions, wiresLoaded]);
 
   // ── Remote mutation helper ──────────────────────────────────────
 

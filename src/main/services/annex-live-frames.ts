@@ -193,7 +193,11 @@ export function pairedAudience(): LiveAudience {
 }
 
 export function broadcastWs(message: object, audience?: LiveAudience): void {
-  broadcastFrame((message as { type?: string }).type ?? 'other', JSON.stringify(message), undefined, undefined, audience);
+  const type = (message as { type?: string }).type ?? 'other';
+  // Canvas snapshots are live only. The window handler keeps the latest
+  // state for future pop-outs even when there is no socket to send it to.
+  if (type === 'canvas:state' && !wss?.clients.size) return;
+  broadcastFrame(type, JSON.stringify(message), undefined, undefined, audience);
 }
 
 /** A desktop whose control connection agreed to these change events (#5470). Never a phone or an older desktop: they'd get a frame they don't know. */

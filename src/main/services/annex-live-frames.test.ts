@@ -88,6 +88,24 @@ afterEach(() => {
   vi.resetAllMocks();
 });
 
+it('only encodes canvas snapshots while there is an audience, once for all followers', () => {
+  const encode = vi.fn(() => ({ canvasId: 'board', views: [] }));
+  const message = { type: 'canvas:state', payload: { projectId: 'p', state: { toJSON: encode } } };
+  live.broadcastWs(message);
+  expect(encode).not.toHaveBeenCalled();
+
+  const a = connect('a');
+  const b = connect('b');
+  live.broadcastWs(message);
+  expect(encode).toHaveBeenCalledTimes(1);
+  expect(a.frames()).toEqual([{ type: 'canvas:state', payload: { projectId: 'p', state: { canvasId: 'board', views: [] } } }]);
+  expect(b.frames()).toEqual(a.frames());
+
+  host.wss.clients.clear();
+  live.broadcastWs({ type: 'canvas:state', payload: { ...message.payload, scope: 'global', projectId: null } });
+  expect(encode).toHaveBeenCalledTimes(1);
+});
+
 describe('baseline and replay cursors', () => {
   it('holds sequenced events in order behind the baseline, but lets replies through', () => {
     const { ws, frames } = connect('a');
