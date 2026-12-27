@@ -6,7 +6,7 @@ import { isReadTool, QUEUED_TOOLS } from './annex-agent-call-limits';
 import { seenCalls } from './annex-agent-call-once';
 import { CLOCK_SKEW_MS, directEpoch, directMember, outgoingEpoch, remoteMachineOf, selfFingerprint } from './annex-agent-call-peers';
 import { deliveries, lifecycle, runtimeQueueSession, transport } from './annex-agent-call-state';
-import { DELIVERY_RETENTION_MS, deliveryHash, type ReceiverDelivery, type SenderDelivery } from './annex-delivery-store';
+import { DELIVERY_RETENTION_MS, deliveryHash, readDeliveries, type ReceiverDelivery, type SenderDelivery } from './annex-delivery-store';
 import { directPermission } from './annex-remote-caller';
 import { pendingWakeCalls, sourceWakeCalls } from './annex-wake-calls';
 
@@ -48,7 +48,7 @@ export async function reconcileDirectCall(callerId: string, callId: string,
   const owner = transport;
   const store = deliveries;
   let record: DirectSenderDelivery | undefined;
-  try { record = store.get().deliveries.find((r) => r.callId === callId && r.callerId === callerId); }
+  try { record = readDeliveries(store).ownedSender(callerId, callId); }
   catch (error) { throw new DirectCallReceiptStoreError(error); }
   const claim = record?.directCall;
   if (!record || typeof record.targetId !== 'string' || typeof record.payloadHash !== 'string' || !directClaimCurrent(claim, now)
@@ -85,7 +85,7 @@ export function receiveDirectCallReceipt(senderMachine: string, query: unknown, 
   if (query.epoch.sender !== epoch.receiver || query.epoch.receiver !== epoch.sender) return undefined;
   const key = `${machine}/${deliveryHash(epoch)}/${query.callId}`;
   let record: DirectReceiverDelivery | undefined;
-  try { record = deliveries.get().inbox.find((r) => r.key === key); }
+  try { record = readDeliveries(deliveries).receiver(key); }
   catch (error) { throw new DirectCallReceiptStoreError(error); }
   const claim = record?.directCall;
   if (!record || !directClaimCurrent(claim, now) || claim.machine !== machine || claim.callerId !== query.callerId || claim.targetId !== query.targetId
@@ -105,7 +105,7 @@ export function receiveDirectCallReceipt(senderMachine: string, query: unknown, 
 
 /** A sender may inspect only its own delivery, never another agent's payload. */
 export function getDelivery(callerId: string, callId: string): AnnexDeliveryStatus | undefined {
-  const found = deliveries.get().deliveries.find((r) => r.callId === callId && r.callerId === callerId);
+  const found = readDeliveries(deliveries).ownedSender(callerId, callId);
   if (!found) return undefined;
   if ('directCall' in found) {
     const claim = (found as DirectSenderDelivery).directCall;

@@ -42,7 +42,28 @@ export interface FederationRequestFile {
   /** Count an admitted news input only once while runtime delivery is retryable. */
   pendingNews?: Record<string, FederatedRequest>;
 }
+function requestQueries(snapshot: () => FederationRequestFile) {
+  return {
+    find(id: string) {
+      const request = snapshot().requests.find(r => r.id === id);
+      return request && structuredClone(request);
+    },
+    machines() {
+      const file = snapshot();
+      return new Set([...file.requests.map(r => r.machineId), ...Object.keys(file.news ?? {})]);
+    },
+    reconciliationWork() {
+      // Incoming work still needs revocation checks even after a final report.
+      // Outgoing transport, notices and the missing-final-report deadline are independent.
+      const work = snapshot().requests.filter(r => r.direction === 'incoming' || r.noticePending || r.replies?.length
+        || r.delivery === 'accepted' || r.delivery === 'delivered' && !terminal(r.outcome));
+      return work.length ? structuredClone(work) : [];
+    },
+  };
+}
+
 export interface FederationRequestStore {
+  readonly queries?: ReturnType<typeof requestQueries>;
   get(): FederationRequestFile;
   /** Persist repaired tracing depths before reconciliation sends saved work. */
   ready?(): Promise<void>;
@@ -68,11 +89,9 @@ export function createFederationRequestStore(filename = 'dispatcher-federation-r
   }, 'Federated request records are unreadable; no work was admitted.', 'Federation authorization changed.');
   let committed: FederationRequestFile | undefined;
   const serial = serialQueue();
-  const get = () => {
-    committed ??= structuredClone(disk.read());
-    return structuredClone(committed);
-  };
-  return { get, async ready() { get(); if (depthRepairPending) await this.update(() => {}); }, update(change, current = () => true) {
+  const snapshot = () => committed ??= structuredClone(disk.read());
+  const get = () => structuredClone(snapshot());
+  return { get, queries: requestQueries(snapshot), async ready() { snapshot(); if (depthRepairPending) await this.update(() => {}); }, update(change, current = () => true) {
     return serial(async () => {
       const value = get();
       change(value);
@@ -141,7 +160,8 @@ export function parseFederationEnvelope(raw: unknown): FederationRequestEnvelope
 export function createFederatedRequests(d: FederationRequestDependencies) {
   const current = (r: FederatedRequest) => federationRecordActive(r) && (!r.localRequestId && d.authorizedNews ? d.authorizedNews(r.machineId, r.epoch)
     : d.authorized(r.machineId, r.direction === 'incoming' ? r.origin.agentId : r.targetId, r.epoch));
-  const read = (id: string) => d.store.get().requests.find((r) => r.id === id);
+  const queries = d.store.queries ?? requestQueries(() => d.store.get());
+  const read = queries.find;
   const replace = async (id: string, change: (r: FederatedRequest, file: FederationRequestFile) => void, guard?: () => boolean) => {
     await d.store.update((file) => {
       const r = file.requests.find((r) => r.id === id);
@@ -493,10 +513,10 @@ export function createFederatedRequests(d: FederationRequestDependencies) {
     },
     async reconcile() {
       await d.store.ready?.();
-      const file = d.store.get();
-      for (const machine of new Set([...file.requests.map((r) => r.machineId), ...Object.keys(file.news ?? {})])) await d.flush?.(machine);
+      for (const machine of queries.machines()) await d.flush?.(machine);
+      // Flushing can commit new work. Select from the latest committed file afterwards.
       const rateLimitedExpiries = new Set<string>();
-      for (const request of d.store.get().requests) {
+      for (const request of queries.reconciliationWork()) {
         if (request.direction === 'incoming' && !terminal(request.outcome) && d.now() >= request.expiresAt && current(request)) {
           if (rateLimitedExpiries.has(request.machineId)) {
             if (request.replies?.length) await sendPending(request);

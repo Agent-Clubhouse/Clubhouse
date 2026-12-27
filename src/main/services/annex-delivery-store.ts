@@ -152,7 +152,31 @@ export class DeliveryStoreError extends Error {
   constructor(public readonly code: 'delivery_store_unreadable' | 'delivery_store_full', message: string) { super(message); }
 }
 
+// Keep the committed file private. A receipt read or an empty outbox pass must
+// not copy every retained call, payload and result on the five-second timer.
+function deliveryQueries(snapshot: () => DeliveryFile) {
+  return {
+    ownedSender(callerId: string, callId: string) {
+      const record = snapshot().deliveries.find(r => r.callId === callId && r.callerId === callerId);
+      return record && structuredClone(record);
+    },
+    receiver(key: string) {
+      const record = snapshot().inbox.find(r => r.key === key);
+      return record && structuredClone(record);
+    },
+    waitingFor(machine: string) {
+      const items = snapshot().outbox.filter(item => item.machine === machine);
+      return items.length ? structuredClone(items) : [];
+    },
+  };
+}
+
+export function readDeliveries(store: AnnexDeliveryStore) {
+  return store.queries ?? deliveryQueries(() => store.get());
+}
+
 export interface AnnexDeliveryStore {
+  readonly queries?: ReturnType<typeof deliveryQueries>;
   get(): DeliveryFile;
   update(change: (file: DeliveryFile) => void, now?: number, precondition?: SettingsCommitPrecondition): Promise<void>;
   clearForTesting(): Promise<void>;
@@ -206,16 +230,18 @@ export function createAnnexDeliveryStore(filename = 'annex-agent-outbox.json'): 
   });
   let committed: DeliveryFile | undefined;
   let lock: Promise<void> = Promise.resolve();
-  const get = (): DeliveryFile => {
+  const snapshot = (): DeliveryFile => {
     if (!committed) {
       const loaded = store.get();
       if (loadError) throw new DeliveryStoreError('delivery_store_unreadable', 'The durable delivery store is unreadable. No calls were run; repair or restore the store before retrying.');
       committed = structuredClone(loaded);
     }
-    return structuredClone(committed);
+    return committed;
   };
+  const get = () => structuredClone(snapshot());
   return {
     get,
+    queries: deliveryQueries(snapshot),
     update(change, now = Date.now(), precondition) {
       const task = lock.catch(() => {}).then(async () => {
         const file = get();

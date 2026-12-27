@@ -8,7 +8,7 @@ vi.mock('electron', () => ({ app: { isPackaged: false, getPath: () => state.base
 state.base = fs.mkdtempSync(path.join(os.tmpdir(), 'annex-delivery-store-'));
 
 import {
-  createAnnexDeliveryStore, deliveryHash, deliveryFailure, boundedDeliveryResult,
+  createAnnexDeliveryStore, deliveryHash, deliveryFailure, boundedDeliveryResult, readDeliveries,
   DELIVERY_MAX_AGE_MS, DELIVERY_MAX_BYTES, DELIVERY_MAX_RECORDS, DELIVERY_MAX_RESULT_BYTES, DELIVERY_RETENTION_MS,
   type DeliveryFile, type DeliveryOutboxItem, type ReceiverDelivery, type SenderDelivery,
   agentCallPayloadHash, validGroupAgentCallIntent, type DurableAgentCall,
@@ -428,6 +428,34 @@ describe('durable Annex delivery store', () => {
     }
   });
 
+  it('returns detached matching records and follows the latest committed state', async () => {
+    const store = createAnnexDeliveryStore('selected-reads.json');
+    const reads = readDeliveries(store);
+    const now = Date.now();
+    const item = validHeldOutbox(now);
+    await store.update(file => {
+      file.outbox.push(item);
+      file.inbox.push(receipt(1, now));
+      file.deliveries.push({
+        callId: item.id, callerId: 'sender', targetId: 'target', tool: 'send_message', state: 'queued',
+        queuedAt: item.queuedAt, updatedAt: item.queuedAt, attempts: 0, payloadHash: 'hash', context: { rootId: 'one', depth: 0 },
+      });
+    });
+    const before = store.get();
+    expect(reads.ownedSender('other', item.id)).toBeUndefined();
+    expect(reads.ownedSender('sender', 'other')).toBeUndefined();
+    expect(reads.receiver('peer/2')).toBeUndefined();
+    expect(reads.waitingFor('other')).toEqual([]);
+    reads.ownedSender('sender', item.id)!.context!.depth = 100;
+    reads.receiver('peer/1')!.result!.content.length = 0;
+    reads.waitingFor(machine)[0].body.args.message = 'changed';
+    expect(store.get()).toEqual(before);
+    await store.clearForTesting();
+    expect(reads.ownedSender('sender', item.id)).toBeUndefined();
+    expect(reads.receiver('peer/1')).toBeUndefined();
+    expect(reads.waitingFor(machine)).toEqual([]);
+  });
+
   it('publishes neither a claim nor terminal receipt until the atomic write commits', async () => {
     const store = createAnnexDeliveryStore('commit.json');
     await store.update(() => {});
@@ -440,6 +468,7 @@ describe('durable Annex delivery store', () => {
     const saving = store.update((file) => { file.inbox.push(receipt(1, Date.now())); });
     try {
       await Promise.race([entered, saving.then(() => { throw new Error('write settled without reaching rename'); })]);
+      expect(readDeliveries(store).receiver('peer/1')).toBeUndefined();
       expect(store.get().inbox).toHaveLength(0);
       expect(createAnnexDeliveryStore('commit.json').get().inbox).toHaveLength(0);
     } finally {
@@ -447,6 +476,7 @@ describe('durable Annex delivery store', () => {
       await Promise.allSettled([saving]);
     }
     await saving;
+    expect(readDeliveries(store).receiver('peer/1')).toMatchObject({ state: 'delivered' });
     expect(store.get().inbox).toHaveLength(1);
     expect(createAnnexDeliveryStore('commit.json').get().inbox).toHaveLength(1);
   });

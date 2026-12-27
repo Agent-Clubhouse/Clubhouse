@@ -8,7 +8,7 @@ import { type AgentCallBody, type DirectCallDisposition, type DirectCallReceiptQ
 import { OUTBOX_MAX_PER_MACHINE, OUTBOX_MAX_TOTAL } from './annex-agent-call-limits';
 import { isNetworkComputer, outgoingEpoch, selfFingerprint } from './annex-agent-call-peers';
 import { deliveries, lifecycle, logFlushError, type OutboxItem, service, transport } from './annex-agent-call-state';
-import { boundedDeliveryResult, DELIVERY_MAX_AGE_MS, deliveryFailure, deliveryHash } from './annex-delivery-store';
+import { boundedDeliveryResult, DELIVERY_MAX_AGE_MS, deliveryFailure, deliveryHash, readDeliveries } from './annex-delivery-store';
 import { HELD_MESSAGE_TTL_MS } from './annex-held-delivery';
 import { DELIVERY_RETRY_BASE_MS as RETRY_MS, DELIVERY_RETRY_MAX_ATTEMPT, DELIVERY_RETRY_MAX_MS as RETRY_MAX_MS } from './backoff-constants';
 import { textResult } from './clubhouse-mcp/tool-result';
@@ -78,7 +78,7 @@ export async function queue(machine: string, body: AgentCallBody, targetId: stri
 
 /** Messages waiting for `machine`, in the order they were sent. */
 export function waitingFor(machine: string): OutboxItem[] {
-  return deliveries.get().outbox.filter((i) => i.machine === machine);
+  return readDeliveries(deliveries).waitingFor(machine);
 }
 
 /**
