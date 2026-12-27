@@ -24,6 +24,7 @@ import { startRequestsFor, useHelperStartRequestStore } from '../../../stores/he
 import { readAndFollow, useRead, useReadFor } from '../../../hooks/useRead';
 import { readCardConfig, readHelperSettings } from '../agentCardReads';
 import { useConfigReload } from './useConfigList';
+import { orchestrationRailKeys } from './orchestration-rail';
 import { sameProjectPath } from '../../../utils/project-path';
 import { isDispatcherProjectId } from '../../dispatcher/dispatcherStore';
 import { closeDispatcher, openDispatcher } from '../../dispatcher/dispatcherNav';
@@ -72,11 +73,7 @@ export { sameProjectPath };
  * normal agent), and on `reload`.
  */
 export function useOrchestrationConfig(projectPath: string | undefined, agent: Pick<Agent, 'projectId' | 'id'>) {
-  // A string, so the hook re-reads only when an id, status or parent link changes.
-  const railKey = useAgentStore((s) => Object.values(s.agents)
-    .filter((a) => a.projectId === agent.projectId && a.kind === 'durable')
-    .map((a) => `${a.id}:${a.status}:${a.parentAgentId ?? ''}:${a.creationFailed ? 'f' : ''}`)
-    .join(','));
+  const railKey = useAgentStore((s) => projectPath ? orchestrationRailKeys(s.agents).projects.get(agent.projectId) : undefined);
   const [nonce, reload] = useConfigReload(projectPath, sameProjectPath);
   const ownConfig = useReadFor(!!projectPath, [projectPath, agent.id], async () => {
     const config = await readCardConfig(projectPath!, agent.id);

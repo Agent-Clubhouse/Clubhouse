@@ -8,6 +8,7 @@ import { useAgentStore } from '../../../stores/agentStore';
 import { useProjectStore } from '../../../stores/projectStore';
 import { findProjectByPath } from '../../../utils/project-path';
 import { useConfigList } from './useConfigList';
+import { orchestrationRailKeys } from './orchestration-rail';
 
 /** A project's name as the sidebar shows it, or the folder name for one that isn't open. */
 export function projectLabel(project: Pick<Project, 'name' | 'displayName'> | undefined, projectPath: string): string {
@@ -47,11 +48,7 @@ export function useHelpersEverywhere(projectPath: string | undefined, agentId: s
   helpers: HelperInProject[] | null;
   reload: () => void;
 } {
-  // A string, so the hook re-reads only when one of its helpers changes.
-  const railKey = useAgentStore((s) => Object.values(s.agents)
-    .filter((a) => a.kind === 'durable' && a.parentAgentId === agentId)
-    .map((a) => `${a.id}:${a.projectId}:${a.status}:${a.creationFailed ? 'f' : ''}`)
-    .join(','));
+  const railKey = useAgentStore((s) => projectPath ? orchestrationRailKeys(s.agents).parents.get(agentId) : undefined);
   const [helpers, reload] = useConfigList<HelperInProject>(projectPath, (path) => window.clubhouse.agent.listHelpers(path, agentId, false, true), [agentId, railKey]);
   return { helpers, reload };
 }
