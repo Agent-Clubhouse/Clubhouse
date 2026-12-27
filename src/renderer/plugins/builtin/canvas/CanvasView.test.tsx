@@ -15,7 +15,7 @@ import {
   type AgentCanvasView,
   type AnchorCanvasView,
   type CanvasView,
-  type CanvasViewAttention,
+  type CanvasViewAttentionLevel,
   type PluginCanvasView,
   type Position,
   type Size,
@@ -104,7 +104,7 @@ function stubApi(options: {
 function renderCard(options: {
   view?: CanvasView;
   api?: PluginAPI;
-  attention?: CanvasViewAttention | null;
+  attentionLevel?: CanvasViewAttentionLevel;
   dragOffset?: { dx: number; dy: number };
   isZoomed?: boolean;
   onResizeEnd?: (size: Size, position: Position) => void;
@@ -118,7 +118,7 @@ function renderCard(options: {
     <CanvasViewComponent
       view={options.view ?? makeAgentView()}
       api={options.api ?? stubApi()}
-      attention={options.attention}
+      attentionLevel={options.attentionLevel}
       dragOffset={options.dragOffset}
       isZoomed={options.isZoomed}
       onClose={noop}
@@ -222,9 +222,7 @@ describe('CanvasViewComponent — multi-directional resize', () => {
 
 describe('CanvasViewComponent — attention indicator', () => {
   it('shows warning border and "Needs you" label for warning attention without pulsing', () => {
-    renderCard({
-      attention: { level: 'warning', message: 'Needs approval', viewId: 'cv_1' },
-    });
+    renderCard({ attentionLevel: 'warning' });
     const card = screen.getByTestId('canvas-view-cv_1');
     expect(card).toHaveAttribute('data-attention', 'warning');
     expect(card.className).toContain('border-ctp-warning');
@@ -233,17 +231,15 @@ describe('CanvasViewComponent — attention indicator', () => {
   });
 
   it('shows error border and "Error" label for error attention', () => {
-    renderCard({
-      attention: { level: 'error', message: 'Tool failed', viewId: 'cv_1' },
-    });
+    renderCard({ attentionLevel: 'error' });
     const card = screen.getByTestId('canvas-view-cv_1');
     expect(card).toHaveAttribute('data-attention', 'error');
     expect(card.className).toContain('border-ctp-error');
     expect(screen.getByTestId('canvas-view-attention')).toHaveTextContent('Error');
   });
 
-  it('uses neutral border and hides attention badge when attention is null', () => {
-    renderCard({ attention: null });
+  it('uses neutral border and hides the badge without attention', () => {
+    renderCard();
     const card = screen.getByTestId('canvas-view-cv_1');
     expect(card).not.toHaveAttribute('data-attention');
     expect(card.className).toContain('border-surface-2');

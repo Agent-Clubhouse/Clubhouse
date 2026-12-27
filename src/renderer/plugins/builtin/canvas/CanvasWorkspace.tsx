@@ -9,7 +9,7 @@ import { ZoneDeleteDialog } from './ZoneDeleteDialog';
 import { ZoneThemeProvider } from './ZoneThemeProvider';
 import { isGroupProjectView } from './canvas-bindings';
 import { useZoneContainment, getViewThemeOverride } from './zone-containment';
-import { CanvasViewComponent, type CanvasViewComponentProps } from './CanvasView';
+import { CanvasLinkTargets, CanvasViewComponent, type CanvasViewComponentProps } from './CanvasView';
 import { CanvasControls } from './CanvasControls';
 import { CanvasContextMenu } from './CanvasContextMenu';
 import { CanvasAttentionIndicators } from './CanvasAttentionIndicators';
@@ -124,6 +124,14 @@ interface CanvasViewCardProps extends Omit<CanvasViewComponentProps,
   onResizeEnd: (viewId: string, size: Size, position: Position) => void;
   onUpdateView: (viewId: string, updates: Partial<CanvasView>) => void;
   onViewContextMenu: (viewId: string, event: React.MouseEvent) => void;
+}
+
+// Event handlers depend on the whole board (views, zoom or selection). Keep
+// their identity stable for memoized cards and publish only committed changes.
+function useCardAction<Args extends unknown[], Result>(action: (...args: Args) => Result) {
+  const latest = useRef(action);
+  useLayoutEffect(() => { latest.current = action; }, [action]);
+  return useCallback((...args: Args) => latest.current(...args), []);
 }
 
 const CanvasViewCard = React.memo(function CanvasViewCard({
@@ -541,26 +549,28 @@ export function CanvasWorkspace({
     onMoveView(viewId, snapPosition(position));
   }, [onResizeView, onMoveView]);
 
-  const handleToggleZoomView = useCallback((viewId: string) => {
+  const centerCard = useCardAction(handleCenterView);
+  const startCardDrag = useCardAction(handleViewMultiDragStart);
+  const handleToggleZoomView = useCardAction((viewId: string) => {
     if (zoomedViewId === viewId) {
       onZoomView(null);
     } else {
       onZoomView(viewId);
       handleCenterView(viewId);
     }
-  }, [zoomedViewId, onZoomView, handleCenterView]);
+  });
 
   // An agent gets one card per canvas (#2415). Picking an agent that already
   // has a card closes the empty picker card and brings the existing card into
   // view, so its wires stay on the one card the user sees.
-  const handleFocusAgentCard = useCallback((pickerView: AgentCanvasViewType, agentId: string) => {
+  const handleFocusAgentCard = useCardAction((pickerView: AgentCanvasViewType, agentId: string) => {
     const existing = findAgentCard(views, agentId, pickerView.id);
     if (!existing) return false;
     if (zoomedViewId === pickerView.id) onZoomView(null);
     onRemoveView(pickerView.id);
     handleSearchSelect(existing.id);
     return true;
-  }, [views, zoomedViewId, onZoomView, onRemoveView, handleSearchSelect]);
+  });
 
   // ── Merged positions for wire overlay ────────────────────────
   const wireViewPositions = useMemo(() => {
@@ -577,9 +587,8 @@ export function CanvasWorkspace({
   }, [singleDragPos, multiDrag, multiDragDelta, views, selectedViewIds]);
 
   const zoomedView = zoomedViewId ? views.find((v) => v.id === zoomedViewId) : null;
-  const handleViewDragEndForCard = useCallback(
+  const handleViewDragEndForCard = useCardAction(
     (viewId: string, position: Position) => handleViewDragEnd(viewId, position, onMoveView),
-    [handleViewDragEnd, onMoveView],
   );
 
   const gridSpacing = GRID_SIZE * viewport.zoom;
@@ -648,46 +657,47 @@ export function CanvasWorkspace({
         </div>
 
         {/* Layer 3: Non-zone views */}
-        {nonZoneViews.map((view) => {
-          const themeOverride = getViewThemeOverride(view.id, zoneContainment);
-          return (
-            <CanvasViewCard
-              key={view.id}
-              view={view}
-              api={api}
-              isZoomed={zoomedViewId === view.id}
-              isSelected={selectedViewId === view.id}
-              isMultiSelected={selectedViewIds.includes(view.id)}
-              dragOffset={
-                (multiDrag != null && selectedViewIds.includes(view.id) && view.id !== multiDrag.dragViewId)
-                  ? multiDragDelta
-                  : (zoneDrag != null && zoneDrag.containedViewIds.includes(view.id))
-                    ? zoneDragDelta
-                    : undefined
-              }
-              attention={attentionMap.get(view.id) ?? null}
-              allViews={views}
-              zoneThemeId={themeOverride}
-              onStartWireDrag={startWireDrag}
-              onRemoveView={onRemoveView}
-              onFocusView={onFocusView}
-              onSelectView={onSelectView}
-              onClearSelection={onClearSelection}
-              onToggleSelectView={onToggleSelectView}
-              onCenterView={handleCenterView}
-              onZoomView={handleToggleZoomView}
-              onDragStart={handleViewMultiDragStart}
-              onDragMove={handleViewDragMove}
-              onDragEnd={handleViewDragEndForCard}
-              onResizeEnd={handleViewResizeEnd}
-              onUpdateView={onUpdateView}
-              onCreateAgentCard={onCreateAgentCard}
-              onFocusAgentCard={handleFocusAgentCard}
-              onViewContextMenu={handleViewContextMenu}
-              isLayoutCenter={layoutCenterId === view.id}
-            />
-          );
-        })}
+        <CanvasLinkTargets.Provider value={views}>
+          {nonZoneViews.map((view) => {
+            const themeOverride = getViewThemeOverride(view.id, zoneContainment);
+            return (
+              <CanvasViewCard
+                key={view.id}
+                view={view}
+                api={api}
+                isZoomed={zoomedViewId === view.id}
+                isSelected={selectedViewId === view.id}
+                isMultiSelected={selectedViewIds.includes(view.id)}
+                dragOffset={
+                  (multiDrag != null && selectedViewIds.includes(view.id) && view.id !== multiDrag.dragViewId)
+                    ? multiDragDelta
+                    : (zoneDrag != null && zoneDrag.containedViewIds.includes(view.id))
+                      ? zoneDragDelta
+                      : undefined
+                }
+                attentionLevel={attentionMap.get(view.id)?.level}
+                zoneThemeId={themeOverride}
+                onStartWireDrag={startWireDrag}
+                onRemoveView={onRemoveView}
+                onFocusView={onFocusView}
+                onSelectView={onSelectView}
+                onClearSelection={onClearSelection}
+                onToggleSelectView={onToggleSelectView}
+                onCenterView={centerCard}
+                onZoomView={handleToggleZoomView}
+                onDragStart={startCardDrag}
+                onDragMove={handleViewDragMove}
+                onDragEnd={handleViewDragEndForCard}
+                onResizeEnd={handleViewResizeEnd}
+                onUpdateView={onUpdateView}
+                onCreateAgentCard={onCreateAgentCard}
+                onFocusAgentCard={handleFocusAgentCard}
+                onViewContextMenu={handleViewContextMenu}
+                isLayoutCenter={layoutCenterId === view.id}
+              />
+            );
+          })}
+        </CanvasLinkTargets.Provider>
 
         {/* Layer 4: Zone cards */}
         {zones.map((zone) => (

@@ -8,7 +8,7 @@ import { isGroupProjectView } from './canvas-bindings';
 import type { ProjectInfo } from '../../../../shared/plugin-types';
 import { AgentCanvasView } from './AgentCanvasView';
 import type { PluginAPI, CanvasWidgetMetadata } from '../../../../shared/plugin-types';
-import type { CanvasViewAttention } from './canvas-types';
+import type { CanvasViewAttentionLevel } from './canvas-types';
 import { getRegisteredWidgetType, generatePluginWidgetDisplayName, isWidgetPending, onRegistryChange, parsePluginWidgetType } from '../../canvas-widget-registry';
 import { usePluginStore } from '../../plugin-store';
 import { useRemoteProjectStore, isRemoteProjectId, parseNamespacedId } from '../../../stores/remoteProjectStore';
@@ -37,6 +37,9 @@ interface ResizeState {
   position: Position;
 }
 
+/** Only an open link menu needs updates when a different card changes. */
+export const CanvasLinkTargets = React.createContext<CanvasView[] | null>(null);
+
 export interface CanvasViewComponentProps {
   view: CanvasView;
   api: PluginAPI;
@@ -45,9 +48,7 @@ export interface CanvasViewComponentProps {
   isMultiSelected?: boolean;
   /** Offset to apply during external drag (multi-drag or zone drag). */
   dragOffset?: { dx: number; dy: number };
-  attention?: CanvasViewAttention | null;
-  /** All views on the canvas (needed for LinkDropdown target list). */
-  allViews?: CanvasView[];
+  attentionLevel?: CanvasViewAttentionLevel;
   /** Zone theme ID override — used to propagate zone theme to terminal. */
   zoneThemeId?: string;
   /** Callback to start wire drag from this agent view. */
@@ -84,8 +85,7 @@ export const CanvasViewComponent = memo(function CanvasViewComponent({
   isSelected,
   isMultiSelected,
   dragOffset,
-  attention,
-  allViews,
+  attentionLevel,
   zoneThemeId,
   onStartWireDrag,
   onClose,
@@ -193,8 +193,8 @@ export const CanvasViewComponent = memo(function CanvasViewComponent({
 
   // ── Attention: a static 1px peach or red border, no pulse or glow ──
 
-  const borderClass = attention
-    ? attention.level === 'error'
+  const borderClass = attentionLevel
+    ? attentionLevel === 'error'
       ? 'border-ctp-error'
       : 'border-ctp-warning'
     : 'border-surface-2';
@@ -463,7 +463,7 @@ export const CanvasViewComponent = memo(function CanvasViewComponent({
     },
     onContextMenu: onViewContextMenu,
     'data-testid': `canvas-view-${view.id}`,
-    'data-attention': attention?.level,
+    'data-attention': attentionLevel,
     'data-selected': isSelected ? 'true' : undefined,
     'data-multi-selected': isMultiSelected ? 'true' : undefined,
     'data-layout-center': isLayoutCenter ? 'true' : undefined,
@@ -477,7 +477,7 @@ export const CanvasViewComponent = memo(function CanvasViewComponent({
 
     return (
       <div
-        className={`absolute flex items-center bg-ctp-mantle border ${attention ? borderClass : 'border-surface-0'} rounded-lg select-none group/titlebar overflow-hidden`}
+        className={`absolute flex items-center bg-ctp-mantle border ${attentionLevel ? borderClass : 'border-surface-0'} rounded-lg select-none group/titlebar overflow-hidden`}
         style={{
           left: currentPos.x,
           top: currentPos.y,
@@ -597,7 +597,7 @@ export const CanvasViewComponent = memo(function CanvasViewComponent({
         {/* Identity: an agent's status dot and 18px avatar, or the widget's icon */}
         {agentInfo ? (
           <>
-            <StatusDot dot={cardDot(agentInfo, agentDetailed, attention)} />
+            <StatusDot dot={cardDot(agentInfo, agentDetailed, attentionLevel)} />
             <AgentAvatar agentId={agentInfo.id} size="2xs" />
           </>
         ) : typeIcon ? (
@@ -614,12 +614,12 @@ export const CanvasViewComponent = memo(function CanvasViewComponent({
             onUpdate({ displayName: newName });
           }}
         />
-        {attention && (
+        {attentionLevel && (
           <span
-            className={`text-xs flex-shrink-0 ${attention.level === 'error' ? 'text-ctp-error' : 'text-ctp-warning'}`}
+            className={`text-xs flex-shrink-0 ${attentionLevel === 'error' ? 'text-ctp-error' : 'text-ctp-warning'}`}
             data-testid="canvas-view-attention"
           >
-            {attention.level === 'error' ? 'Error' : 'Needs you'}
+            {attentionLevel === 'error' ? 'Error' : 'Needs you'}
           </span>
         )}
         {projectContext && (
@@ -644,12 +644,16 @@ export const CanvasViewComponent = memo(function CanvasViewComponent({
                   <path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71" />
                 </svg>
               </CanvasIconButton>
-              {linkDropdownOpen && allViews && (
-                <LinkDropdown
-                  agentView={view as AgentCanvasViewType}
-                  views={allViews}
-                  onClose={() => setLinkDropdownOpen(false)}
-                />
+              {linkDropdownOpen && (
+                <CanvasLinkTargets.Consumer>
+                  {views => views && (
+                    <LinkDropdown
+                      agentView={view as AgentCanvasViewType}
+                      views={views}
+                      onClose={() => setLinkDropdownOpen(false)}
+                    />
+                  )}
+                </CanvasLinkTargets.Consumer>
               )}
             </div>
           )}
