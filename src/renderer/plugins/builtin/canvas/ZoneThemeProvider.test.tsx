@@ -8,6 +8,35 @@ import { hexToRgbChannels, themeToStyleVars } from '../../../themes/apply-theme'
 import { ZoneThemeProvider } from './ZoneThemeProvider';
 
 describe('zone chat colours', () => {
+  it.each([undefined, '', 'invalid'])('completes missing zone text (%s) locally and releases it on removal', text => {
+    const id = 'plugin:zone:partial';
+    const light = BUILTIN_THEMES['catppuccin-latte'];
+    const { getByText, unmount } = render(
+      <div className="text-ctp-subtext1">
+        <ZoneThemeProvider themeId={id}>Draft</ZoneThemeProvider>
+      </div>,
+    );
+    const zone = getByText('Draft');
+    try {
+      expect(zone).not.toHaveClass('text-ctp-text');
+      // Old packs may lack required channels. A light pack must never borrow
+      // the dark window's foreground while applying its own light background.
+      const colors = { ...light.colors, text: text ?? '', emphasis: undefined };
+      if (text === undefined) Reflect.deleteProperty(colors, 'text');
+      act(() => registerTheme({ ...light, id, colors }));
+      expect(zone).toHaveClass('text-ctp-text');
+      expect(zone.style.getPropertyValue('--ctp-text')).toBe(hexToRgbChannels(light.colors.text));
+      expect(zone.style.getPropertyValue('--ctp-emphasis')).toMatch(/^\d+ \d+ \d+$/);
+      act(() => unregisterTheme(id));
+      expect(getByText('Draft')).toBe(zone);
+      expect(zone).not.toHaveClass('text-ctp-text');
+      expect(zone.style.length).toBe(0);
+    } finally {
+      unmount();
+      unregisterTheme(id);
+    }
+  });
+
   it.each([
     ['catppuccin-mocha', 'streaming'],
     ['catppuccin-latte', 'ready'],

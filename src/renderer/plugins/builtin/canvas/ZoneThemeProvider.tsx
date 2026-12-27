@@ -23,8 +23,10 @@ export function ZoneThemeProvider({ themeId, children }: ZoneThemeProviderProps)
 
   // Keep the host mounted while a pack loads or disappears. Replacing a
   // fragment with a div would remount the card and discard unsent drafts.
+  // Children inherit a computed color, so resolve it again where the zone
+  // overrides --ctp-text. Without a zone, preserve the parent's own tone.
   return (
-    <div style={styleVars as React.CSSProperties | undefined} className="contents">
+    <div style={styleVars as React.CSSProperties | undefined} className={theme ? 'contents text-ctp-text' : 'contents'}>
       {children}
     </div>
   );
