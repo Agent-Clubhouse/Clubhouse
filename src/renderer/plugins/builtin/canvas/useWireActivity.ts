@@ -12,7 +12,7 @@
  * - 'active-both'    — recent traffic in both directions
  */
 
-import { useEffect, useSyncExternalStore } from 'react';
+import { useCallback, useSyncExternalStore } from 'react';
 
 /** How long activity persists after the last tool call (ms). */
 export const ACTIVITY_DECAY_MS = 4000;
@@ -67,85 +67,68 @@ export function computeActivityState(
 // ── Singleton activity store (shared across all hook consumers) ─────
 
 const activityMap = new Map<string, WireTimestamps>();
-const listeners = new Set<() => void>();
-let snapshotVersion = 0;
-let decayTimerCount = 0;
+const listeners = new Map<string, Set<() => void>>();
 let decayTimerId: ReturnType<typeof setInterval> | null = null;
 
-function notifyListeners(): void {
-  snapshotVersion++;
-  for (const fn of listeners) fn();
+function subscribe(key: string, listener: () => void): () => void {
+  const group = listeners.get(key) ?? new Set<() => void>();
+  group.add(listener);
+  listeners.set(key, group);
+  return () => {
+    group.delete(listener);
+    if (group.size === 0) listeners.delete(key);
+  };
 }
 
-/**
- * Single shared decay timer that checks all wires for expiration.
- * Started when the first hook mounts, stopped when the last unmounts.
- */
-function startDecayTimer(): void {
-  decayTimerCount++;
-  if (decayTimerId !== null) return;
-  decayTimerId = setInterval(() => {
-    const now = Date.now();
-    let anyExpired = false;
-    for (const ts of activityMap.values()) {
-      const fwdExpired = ts.lastForward > 0 && (now - ts.lastForward) >= ACTIVITY_DECAY_MS;
-      const revExpired = ts.lastReverse > 0 && (now - ts.lastReverse) >= ACTIVITY_DECAY_MS;
-      if (fwdExpired || revExpired) {
-        anyExpired = true;
-        break;
-      }
-    }
-    if (anyExpired) notifyListeners();
-  }, DECAY_CHECK_INTERVAL);
+function notifyListeners(key: string): void {
+  listeners.get(key)?.forEach(listener => listener());
 }
 
 function stopDecayTimer(): void {
-  decayTimerCount--;
-  if (decayTimerCount === 0 && decayTimerId !== null) {
-    clearInterval(decayTimerId);
-    decayTimerId = null;
+  if (decayTimerId !== null) clearInterval(decayTimerId);
+  decayTimerId = null;
+}
+
+function expireActivity(): void {
+  const cutoff = Date.now() - ACTIVITY_DECAY_MS;
+  const changed: string[] = [];
+  for (const [key, previous] of activityMap) {
+    const lastForward = previous.lastForward > cutoff ? previous.lastForward : 0;
+    const lastReverse = previous.lastReverse > cutoff ? previous.lastReverse : 0;
+    if (!lastForward && !lastReverse) {
+      activityMap.delete(key);
+    } else {
+      if (lastForward === previous.lastForward && lastReverse === previous.lastReverse) continue;
+      activityMap.set(key, { lastForward, lastReverse });
+    }
+    changed.push(key);
   }
+  if (activityMap.size === 0) stopDecayTimer();
+  // Both orientations must be current before any subscriber reads them.
+  changed.forEach(notifyListeners);
 }
 
-function subscribe(listener: () => void): () => void {
-  listeners.add(listener);
-  return () => { listeners.delete(listener); };
-}
-
-function getSnapshot(): number {
-  return snapshotVersion;
+function recordDirection(key: string, forward: boolean, timestamp: number): void {
+  const previous = activityMap.get(key);
+  activityMap.set(key, {
+    lastForward: forward ? timestamp : previous?.lastForward ?? 0,
+    lastReverse: forward ? previous?.lastReverse ?? 0 : timestamp,
+  });
 }
 
 /** Record a tool activity event. Exported for testing. */
 export function recordActivity(event: ToolActivityEvent): void {
-  // The wire key is always source→target (matches WireOverlay key format).
-  // For bidirectional wires, both directions map to the same key via sorted pair
-  // in WireOverlay, but activity events come with the calling agent as source.
-  // We need to check both orderings.
+  // The overlay can draw a bidirectional pair in either orientation.
   const key = wireKeyFromActivity(event.sourceAgentId, event.targetId);
-
-  const existing = activityMap.get(key) ?? { lastForward: 0, lastReverse: 0 };
-
-  // Create new object (immutable update) so consumers detect the change
-  const updated = {
-    lastForward: event.direction === 'forward' ? event.timestamp : existing.lastForward,
-    lastReverse: event.direction === 'reverse' ? event.timestamp : existing.lastReverse,
-  };
-  activityMap.set(key, updated);
-
-  // For bidirectional wires, the reverse key might also exist
   const reverseKey = wireKeyFromActivity(event.targetId, event.sourceAgentId);
-  if (activityMap.has(reverseKey) || reverseKey !== key) {
-    const reverseExisting = activityMap.get(reverseKey) ?? { lastForward: 0, lastReverse: 0 };
-    // Create new object for the reverse key too
-    const reverseUpdated = {
-      lastForward: event.direction === 'reverse' ? event.timestamp : reverseExisting.lastForward,
-      lastReverse: event.direction === 'forward' ? event.timestamp : reverseExisting.lastReverse,
-    };
-    activityMap.set(reverseKey, reverseUpdated);
-  }
+  recordDirection(key, event.direction === 'forward', event.timestamp);
+  recordDirection(reverseKey, event.direction === 'reverse', event.timestamp);
 
-  notifyListeners();
+  // IPC can report activity even when no canvas is mounted. Expire those
+  // entries too, and leave no timer running once the last direction expires.
+  decayTimerId ??= setInterval(expireActivity, DECAY_CHECK_INTERVAL);
+  notifyListeners(key);
+  if (reverseKey !== key) notifyListeners(reverseKey);
 }
 
 /** Get timestamps for a specific wire. Exported for testing. */
@@ -156,12 +139,7 @@ export function getWireTimestamps(wireKey: string): WireTimestamps | undefined {
 /** Clear all activity data. Exported for testing. */
 export function _resetForTesting(): void {
   activityMap.clear();
-  snapshotVersion = 0;
-  decayTimerCount = 0;
-  if (decayTimerId !== null) {
-    clearInterval(decayTimerId);
-    decayTimerId = null;
-  }
+  stopDecayTimer();
 }
 
 // ── React hook ──────────────────────────────────────────────────────
@@ -173,16 +151,8 @@ export function _resetForTesting(): void {
  * @param alive - Whether both endpoints are alive/connected
  */
 export function useWireActivity(wireKey: string, alive: boolean = true): WireActivityState {
-  // Subscribe to the singleton store
-  useSyncExternalStore(subscribe, getSnapshot);
-
-  // Participate in the shared decay timer (one timer for all wires)
-  useEffect(() => {
-    startDecayTimer();
-    return stopDecayTimer;
-  }, [wireKey]);
-
-  const timestamps = activityMap.get(wireKey);
+  const subscribeWire = useCallback((listener: () => void) => subscribe(wireKey, listener), [wireKey]);
+  const timestamps = useSyncExternalStore(subscribeWire, () => activityMap.get(wireKey));
   return computeActivityState(timestamps, Date.now(), alive);
 }
 
