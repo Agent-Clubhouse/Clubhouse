@@ -63,11 +63,12 @@ vi.mock('../util/shell', async (importOriginal) => ({
 // Mock headless-manager
 const mockHeadlessSpawn = vi.fn();
 const mockHeadlessKill = vi.fn();
-const mockIsHeadless = vi.fn(() => false);
+const mockIsHeadless = vi.hoisted(() => vi.fn<(id: string) => boolean>(() => false));
+vi.mock('./headless-session', () => ({ isHeadless: mockIsHeadless }));
 vi.mock('./headless-manager', () => ({
   spawnHeadless: (...args: unknown[]) => mockHeadlessSpawn(...args),
   kill: (...args: unknown[]) => mockHeadlessKill(...args),
-  isHeadless: (...args: unknown[]) => mockIsHeadless(...args),
+  isHeadless: mockIsHeadless,
   hasPid: () => true,
 }));
 

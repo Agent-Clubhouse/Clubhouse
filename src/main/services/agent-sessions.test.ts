@@ -34,13 +34,7 @@ vi.mock('./agent-registry', () => ({
   resolveOrchestrator: mocks.resolveOrchestrator,
 }));
 
-vi.mock('./agent-runtime/stale-session', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('./agent-runtime/stale-session')>();
-  return {
-    ...actual,
-    clearStaleResume: mocks.clearStaleResume,
-  };
-});
+vi.mock('./agent-runtime/clear-stale-resume', () => ({ clearStaleResume: mocks.clearStaleResume }));
 
 vi.mock('../telemetry/session-telemetry', () => ({
   recordSessionCapture: mocks.recordSessionCapture,

@@ -1,11 +1,11 @@
 /** Whether an agent is running, starting or stopping, across its terminal, headless and chat runtimes. */
 import { isChatAgent } from './agent-runtime';
-import * as headlessManager from './headless-manager';
+import { isHeadless } from './headless-session';
 import * as ptyManager from './pty-manager';
 import { isShellSession } from './pty-shell-sessions';
 
 export function isHeadlessAgent(agentId: string): boolean {
-  return headlessManager.isHeadless(agentId);
+  return isHeadless(agentId);
 }
 
 /**
