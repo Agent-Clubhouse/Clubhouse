@@ -154,26 +154,66 @@ describe('annex-event-replay', () => {
     }
   });
 
-  it('clearForAgent preserves correct events after ring buffer wraps', () => {
-    // Fill past capacity to ensure ring buffer has wrapped
-    for (let i = 0; i < 100; i++) {
-      replay.pushEvent('pty:data', { agentId: i % 2 === 0 ? 'a1' : 'a2', data: String(i) });
+  it('compacts a wrapped buffer without turning a purge into an eviction', () => {
+    for (let i = 1; i <= 12_000; i++) {
+      replay.pushEvent('pty:data', { agentId: i % 2 ? 'gone' : 'kept' }, undefined, i % 2 ? 1 : 2);
     }
-    const sizeBefore = replay.size();
-    replay.clearForAgent('a1');
-    // Should have removed ~50 events (every other one)
-    expect(replay.size()).toBe(50);
-    expect(replay.size()).toBeLessThan(sizeBefore);
+    const prior = replay.getEventsSince(11_998)!;
+    replay.clearForAgent('gone');
+    expect(replay.size()).toBe(5_000);
+    expect(replay.sizeInBytes()).toBe(10_000);
+    expect(replay.getOldestSeq()).toBe(2_002);
+    expect(replay.getEventsSince(2_000)).toBeNull();
+    expect(replay.getEventsKeptSince(1_999)).toBeNull();
+    expect(replay.getEventsKeptSince(2_000)!.map(e => e.seq))
+      .toEqual(Array.from({ length: 5_000 }, (_, i) => 2_002 + 2 * i));
+
+    // Refill the vacated slots, then force the first surviving event out.
+    for (let i = 0; i < 5_001; i++) replay.pushEvent('pty:data', { agentId: 'next' }, undefined, 1);
+    expect(replay.getEventsKeptSince(2_001)).toBeNull();
+    expect(replay.getEventsKeptSince(2_002)![0].seq).toBe(2_004);
+    expect(replay.getEventsSince(11_999)!.map(e => e.seq))
+      .toEqual(Array.from({ length: 5_002 }, (_, i) => 12_000 + i));
+    expect(replay.sizeInBytes()).toBe(14_999);
+    expect(prior.map(e => e.seq)).toEqual([11_999, 12_000]);
   });
 
-  it('evictStale correctly advances past stale entries', () => {
-    // We can't easily fake timestamps, but we can verify that recent events survive
-    for (let i = 0; i < 10; i++) {
-      replay.pushEvent('pty:data', { agentId: 'a1', data: String(i) });
+  it('evicts a wrapped prefix only after the hour and reuses the empty buffer', () => {
+    const hour = 3_600_000;
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(0);
+    try {
+      for (let i = 0; i < 10_002; i++) replay.pushEvent('pty:data', {}, undefined, 2);
+      clock.mockReturnValue(hour);
+      const fresh = replay.pushEvent('pty:data', {}, undefined, 5);
+      replay.evictStale();
+      expect(replay.size()).toBe(10_000);
+      clock.mockReturnValue(hour + 1);
+      replay.evictStale();
+      expect(replay.sizeInBytes()).toBe(5);
+      expect(replay.getEventsKeptSince(fresh - 1)!.map(e => e.seq)).toEqual([fresh]);
+      clock.mockReturnValue(hour * 2 + 1);
+      replay.evictStale();
+      expect(replay.getOldestSeq()).toBe(0);
+      expect(replay.getEventsSince(0)).toEqual([]);
+      expect(replay.getEventsKeptSince(fresh - 1)).toBeNull();
+      replay.pushEvent('pty:data', {}, undefined, 7);
+      expect(replay.getOldestSeq()).toBe(fresh + 1);
+      expect(replay.sizeInBytes()).toBe(7);
+    } finally {
+      clock.mockRestore();
     }
-    replay.evictStale();
-    // All events are recent, so none should be evicted
-    expect(replay.size()).toBe(10);
+  });
+
+  it('finds a short replay without reading every retained sequence number', () => {
+    for (let i = 0; i < 10_000; i++) replay.pushEvent('pty:data', {});
+    let reads = 0;
+    for (const event of replay.getEventsSince(0)!) {
+      const seq = event.seq;
+      Object.defineProperty(event, 'seq', { get() { reads++; return seq; } });
+    }
+    expect(replay.getEventsSince(9_998)!.map(e => e.seq)).toEqual([9_999, 10_000]);
+    expect(replay.getEventsKeptSince(9_999)!.map(e => e.seq)).toEqual([10_000]);
+    expect(reads).toBeLessThan(100);
   });
 
   it('size is accurate after mixed operations', () => {
@@ -221,6 +261,24 @@ describe('annex-event-replay', () => {
 
 describe('annex-event-replay byte limit', () => {
   beforeEach(() => replay.reset());
+
+  it('accounts for the entire withheld run when byte eviction crosses the wrap', () => {
+    for (let i = 0; i < 9_999; i++) replay.pushEvent('pty:data', {}, undefined, 1);
+    const first = replay.pushEvent('chat:event', null, undefined, 4, 'observers');
+    const last = replay.pushEvent('chat:event', null, undefined, 4, 'observers');
+    const other = replay.pushEvent('chat:event', null, undefined, 4, 'controllers');
+    const latest = replay.pushEvent('pty:data', {}, undefined, replay.MAX_BUFFER_BYTES - 8);
+    expect(replay.sizeInBytes()).toBe(replay.MAX_BUFFER_BYTES);
+    expect(replay.getOldestSeq()).toBe(first);
+    expect(replay.getEventsSince(first - 1)!.map(e => e.seq)).toEqual([last, other, latest]);
+    expect(replay.getEventsKeptSince(first)![0]).toMatchObject({ seq: last, gapStartSeq: first, audience: 'observers' });
+
+    replay.pushEvent('pty:data', {}, undefined, 1);
+    expect(replay.getOldestSeq()).toBe(other);
+    expect(replay.getEventsKeptSince(first)).toBeNull();
+    expect(replay.getEventsKeptSince(last)![0].audience).toBe('controllers');
+    expect(replay.sizeInBytes()).toBe(replay.MAX_BUFFER_BYTES - 3);
+  });
 
   it('drops the oldest past it, and a client that needed them gets a gap', () => {
     const mib = 1024 * 1024;
