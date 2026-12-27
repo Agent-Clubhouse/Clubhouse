@@ -86,15 +86,16 @@ function controllerEventProjection(events: ChatEvent[], wanted: ReadonlySet<numb
   const lastWanted = Math.max(...wanted);
   const newest = new Map<string, number>();
   for (const event of events) {
+    if (!wanted.has(event.seq)) continue;
     const key = controllerEventKey(event);
-    if (key && wanted.has(event.seq)) newest.set(key, event.seq);
+    if (key) newest.set(key, event.seq);
   }
   const text = new Map<string, string>();
   const tools = new Map<string, ToolCallContent[]>();
   const out = new Map<number, ChatEvent>();
   for (const event of events) {
     if (event.seq > lastWanted) break;
-    let projected = event;
+    const selected = wanted.has(event.seq);
     if (event.type === 'agent_message_chunk' || event.type === 'agent_thought_chunk'
       || event.type === 'agent_message' || event.type === 'agent_thought') {
       const thought = event.type === 'agent_thought_chunk' || event.type === 'agent_thought';
@@ -102,15 +103,17 @@ function controllerEventProjection(events: ChatEvent[], wanted: ReadonlySet<numb
       const chunk = event.type.endsWith('_chunk');
       const whole = (chunk ? text.get(key) ?? '' : '') + event.data.text;
       text.set(key, whole);
-      projected = { ...event, type: thought ? 'agent_thought' : 'agent_message', data: { ...event.data,
+      if (!selected) continue;
+      out.set(event.seq, { ...event, type: thought ? 'agent_thought' : 'agent_message', data: { ...event.data,
         text: newest.get(controllerEventKey(event)!) === event.seq ? whole : '',
-      } } as ChatEvent;
+      } } as ChatEvent);
     } else if (event.type === 'tool_call' || event.type === 'tool_call_update') {
-      const previous = tools.get(event.data.toolCallId) ?? [];
-      const content = event.type === 'tool_call_update' && event.data.contentMode === 'append'
-        ? [...previous, ...(event.data.content ?? [])] : event.data.content ?? previous;
-      const merged: ToolCallContent[] = [];
-      for (const block of content) {
+      // Only the boundary with new blocks can merge. A status-only update
+      // preserves the prefix, while an explicit empty replacement clears it.
+      const { toolCallId, content } = event.data;
+      const append = event.type === 'tool_call_update' && event.data.contentMode === 'append';
+      const merged = append || content == null ? tools.get(toolCallId) ?? [] : [];
+      for (const block of content ?? []) {
         const last = merged[merged.length - 1];
         if (last?.type === 'text' && block.type === 'text') merged[merged.length - 1] = { ...last, text: last.text + block.text };
         else if (last?.type === 'terminal' && block.type === 'terminal'
@@ -118,14 +121,15 @@ function controllerEventProjection(events: ChatEvent[], wanted: ReadonlySet<numb
           && (block.cwd === undefined || block.cwd === last.cwd)) merged[merged.length - 1] = { ...last, ...block, output: last.output + block.output };
         else merged.push(block);
       }
-      tools.set(event.data.toolCallId, merged);
+      tools.set(toolCallId, merged);
+      if (!selected) continue;
       const latest = newest.get(controllerEventKey(event)!) === event.seq;
-      projected = { ...event, data: { ...event.data, content: latest ? merged : [],
+      // Snapshot the array for the page. Later lines can still append to it.
+      out.set(event.seq, { ...event, data: { ...event.data, content: latest ? merged.slice() : [],
         ...(!latest && event.type === 'tool_call_update' && { rawOutput: undefined }),
         ...(event.type === 'tool_call_update' && { contentMode: 'replace' }),
-      } } as ChatEvent;
-    }
-    if (wanted.has(event.seq)) out.set(event.seq, projected);
+      } } as ChatEvent);
+    } else if (selected) out.set(event.seq, event);
   }
   return out;
 }

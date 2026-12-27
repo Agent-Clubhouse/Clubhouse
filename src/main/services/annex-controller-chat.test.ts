@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import type { ChatEvent } from '../../shared/chat';
+import type { ChatEvent, ChatEventDataMap } from '../../shared/chat';
 import type { ControllerChatPage } from '../../shared/controller-chat';
 const mocks = vi.hoisted(() => ({ member: true, controller: true, outcome: 'allow', events: [] as ChatEvent[], live: false, read: vi.fn(), grant: vi.fn() }));
 vi.mock('./dispatcher/dispatcher-service', () => ({ getDispatcherAgentId: () => 'controller' }));
@@ -15,6 +15,9 @@ vi.mock('./agent-runtime/chat-transcript', () => ({
 import { readControllerChat, redactControllerChat, resetControllerChatReads } from './annex-controller-chat';
 
 const event = (seq: number, text = `Message ${seq}`): ChatEvent => ({ agentId: 'controller', sessionId: 's', seq, ts: seq, type: 'agent_message', data: { messageId: `m${seq}`, text } });
+const update = (seq: number, data: Omit<ChatEventDataMap['tool_call_update'], 'toolCallId'>): ChatEvent => ({
+  ...event(seq), type: 'tool_call_update', data: { toolCallId: 'tool', ...data },
+});
 const read = (query = '', authorized = () => true, sessions = false) => readControllerChat('peer', new URLSearchParams(query), sessions, authorized);
 const page = async (query = '') => (await read(query)).body as ControllerChatPage;
 beforeEach(() => {
@@ -122,6 +125,62 @@ describe('desktop controller chat', () => {
     expect((await page()).events[0]).toMatchObject({ data: { content: [
       { type: 'terminal', command: 'first', output: 'one' }, { type: 'terminal', command: 'second', output: 'two' },
     ] } });
+  });
+  it('visits a linear number of blocks for a page at the end of a long tool stream', async () => {
+    let visits = 0;
+    const count = 256;
+    mocks.events = Array.from({ length: count }, (_, i) => update(i + 1, {
+      contentMode: 'append',
+      content: [{ get type() { visits++; return 'terminal' as const; }, command: `step ${i}`, output: String(i) }],
+    }));
+    const result = await page('limit=1');
+    expect(result.events).toHaveLength(1);
+    expect(result.events[0]).toMatchObject({ seq: count, data: {
+      contentMode: 'replace',
+      content: Array.from({ length: count }, (_, i) => ({ type: 'terminal', command: `step ${i}`, output: String(i) })),
+    } });
+    expect(visits).toBeLessThan(count * 10);
+  });
+  it('folds only through the requested page and distinguishes absent, appended and replaced content', async () => {
+    mocks.events = [
+      { ...event(1), type: 'tool_call', data: {
+        toolCallId: 'tool', kind: 'other', title: 'Commands', status: 'in_progress',
+        content: [{ type: 'terminal', command: 'build', cwd: '/a', output: 'one' }],
+      } },
+      update(2, { contentMode: 'append', content: [{ type: 'terminal', output: ' two', exitCode: 0 }] }),
+      update(3, { contentMode: 'append', content: [{ type: 'terminal', command: 'build', cwd: '/b', output: 'three' }], rawOutput: 'intermediate' }),
+      update(4, { status: 'completed' }),
+      update(5, { contentMode: 'replace', content: [{ type: 'text', text: 'A' }, { type: 'text', text: 'B' }] }),
+      update(6, { contentMode: 'append', content: [{ type: 'text', text: 'C' }] }),
+      update(7, { contentMode: 'append', content: [] }),
+      update(8, { content: [] }),
+    ];
+    const original = structuredClone(mocks.events);
+    const first = await page('beforeSeq=5&limit=2');
+    expect(first.events).toMatchObject([
+      { seq: 3, data: { contentMode: 'replace', content: [] } },
+      { seq: 4, data: { status: 'completed', contentMode: 'replace', content: [
+        { type: 'terminal', command: 'build', cwd: '/a', output: 'one two', exitCode: 0 },
+        { type: 'terminal', command: 'build', cwd: '/b', output: 'three' },
+      ] } },
+    ]);
+    expect(JSON.stringify(first)).not.toContain('intermediate');
+    expect((await page('beforeSeq=4&limit=1')).events[0].data).toMatchObject({ rawOutput: 'intermediate' });
+    expect((await page('afterSeq=4&limit=3')).events[2].data).toMatchObject({ content: [{ type: 'text', text: 'ABC' }] });
+    expect((await page('limit=1')).events[0].data).toMatchObject({ content: [] });
+    expect(await page('beforeSeq=5&limit=2')).toEqual(first);
+    expect(mocks.events).toEqual(original);
+  });
+  it('keeps the selected output intact if a later line has an earlier sequence outside the page', async () => {
+    mocks.events = [
+      update(3, { content: [{ type: 'text', text: 'selected' }] }),
+      update(1, { contentMode: 'append', content: [{ type: 'text', text: 'outside' }, { type: 'terminal', output: 'extra' }] }),
+      event(4),
+    ];
+    expect((await page('afterSeq=2')).events).toMatchObject([
+      { seq: 3, data: { content: [{ type: 'text', text: 'selected' }] } },
+      event(4),
+    ]);
   });
   it('returns explicit failure for an oversized whole event rather than summarizing or skipping it', async () => {
     mocks.events = [event(1, 'x'.repeat(8 * 1024 * 1024))];
