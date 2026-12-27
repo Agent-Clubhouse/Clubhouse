@@ -50,7 +50,7 @@ interface SessionIndex {
 }
 interface PendingDeltaWrites {
   file: string;
-  sessionId: string;
+  entry: SessionEntry;
   chunks: string[];
   bytes: number;
   timer?: ReturnType<typeof setTimeout>;
@@ -208,8 +208,9 @@ async function appendLines(file: string, text: string, sizes?: Map<string, numbe
   sizes?.set(file, next);
   return next;
 }
-function record(index: SessionIndex, event: ChatEvent): SessionEntry {
-  let entry = index.sessions.find((s) => s.sessionId === event.sessionId);
+/** Rows are only appended. Consecutive events can keep using the first matching row. */
+function record(index: SessionIndex, event: ChatEvent, previous?: SessionEntry): SessionEntry {
+  let entry = previous?.sessionId === event.sessionId ? previous : index.sessions.find((s) => s.sessionId === event.sessionId);
   if (!entry) {
     entry = { sessionId: event.sessionId, startedAt: event.ts, lastActiveAt: event.ts, lastSeq: 0, bytes: 0 };
     index.sessions.push(entry);
@@ -232,7 +233,15 @@ function record(index: SessionIndex, event: ChatEvent): SessionEntry {
     const display = messageDisplay({ source: event.data.source, text, routed: event.data.routed });
     entry.title = (display.from === 'you' ? display.text : display.parts[0].text).slice(0, 120);
   }
-  selectCurrent(index);
+  return entry;
+}
+/** A live reader can see each append. Bulk imports and repairs select once at the end. */
+function recordAppend(state: AgentState, event: ChatEvent): SessionEntry {
+  const { index } = state;
+  const count = index.sessions.length;
+  const entry = record(index, event, state.pendingWrites?.entry);
+  // Only a new row or a start marker can change startedAt / lastStartedAt.
+  if (index.sessions.length !== count || event.type === 'session_started') selectCurrent(index);
   return entry;
 }
 function groupBySession(events: ChatEvent[]): Map<string, ChatEvent[]> {
@@ -258,7 +267,9 @@ async function migrateLegacy(agentId: string, index: SessionIndex): Promise<bool
   const staging = `${dir}.migrating-${randomUUID()}`;
   await fsp.mkdir(staging, { recursive: true });
   try {
-    for (const event of legacy) record(index, event);
+    let previous: SessionEntry | undefined;
+    for (const event of legacy) previous = record(index, event, previous);
+    selectCurrent(index);
     for (const [id, events] of groupBySession(legacy)) {
       const file = path.join(staging, `${segment(id)}.jsonl`);
       const content = events.map((e) => JSON.stringify(e) + '\n').join('');
@@ -355,10 +366,8 @@ async function flushPendingWrites(state: AgentState): Promise<void> {
     discardState(dir);
     throw error;
   }
-  const entry = state.index.sessions.find((s) => s.sessionId === pending.sessionId);
-  if (!entry) return;
   try {
-    entry.bytes = size ?? (await fsp.stat(pending.file)).size;
+    pending.entry.bytes = size ?? (await fsp.stat(pending.file)).size;
   } catch (error) {
     // telemetry-exempt: the events are saved; the next load rebuilds this entry from the file.
     discardState(dir);
@@ -369,6 +378,20 @@ async function flushPendingWrites(state: AgentState): Promise<void> {
 async function drainAgentWrites(agentId: string): Promise<void> {
   const state = states.get(sessionDir(agentId));
   if (state?.pendingWrites) await flushPendingWrites(state);
+}
+
+/** Match the original first row for each file, including rows added during repair. */
+function sessionFileLookup(index: SessionIndex): (name: string) => SessionEntry | undefined {
+  const byName = new Map<string, SessionEntry>();
+  let next = 0;
+  return (name) => {
+    while (!byName.has(name) && next < index.sessions.length) {
+      const entry = index.sessions[next++];
+      const file = `${segment(entry.sessionId)}.jsonl`;
+      if (!byName.has(file)) byName.set(file, entry);
+    }
+    return byName.get(name);
+  };
 }
 
 async function loadState(agentId: string): Promise<AgentState> {
@@ -398,21 +421,23 @@ async function loadState(agentId: string): Promise<AgentState> {
   // Repair an interrupted append or an index saved before its latest appends,
   // once per process. Unchanged transcripts aren't parsed; normal reads and
   // resume use only the index.
+  const entryForFile = sessionFileLookup(index);
   for (const name of await fsp.readdir(dir)) {
     if (!name.endsWith('.jsonl')) continue;
     const file = path.join(dir, name);
     const size = (await fsp.stat(file)).size;
-    const entry = index.sessions.find((s) => `${segment(s.sessionId)}.jsonl` === name);
+    const entry = entryForFile(name);
     if (entry?.bytes === size) continue;
     await readingFile<void>(file, undefined, async (handle) => {
       // Replay in file order without retaining the transcript. As before, a
       // valid final event counts even if the process died before writing LF.
       let first: SessionEntry | undefined;
+      let previous: SessionEntry | undefined;
       await scanLines(handle, 0, size, (line) => {
         const event = parseEvent(line);
         if (!event) return;
-        const recorded = record(index, event);
-        first ??= recorded;
+        previous = record(index, event, previous);
+        first ??= previous;
       }, 'repair');
       if (first) first.bytes = size;
     });
@@ -485,10 +510,10 @@ export function appendChatEvent(event: ChatEvent): Promise<void> {
       }
       if (state) {
         const line = JSON.stringify(event) + '\n';
-        record(state.index, event);
+        const entry = recordAppend(state, event);
         const pending = state.pendingWrites ?? (state.pendingWrites = {
           file,
-          sessionId: event.sessionId,
+          entry,
           chunks: [],
           bytes: 0,
         });
@@ -525,7 +550,7 @@ export function appendChatEvent(event: ChatEvent): Promise<void> {
     const file = published ? transcriptPath(event.agentId, event.sessionId) : transcriptPath(event.agentId);
     const size = await appendLines(file, JSON.stringify(event) + '\n', state?.sizes);
     if (!state) return;
-    const entry = record(state.index, event);
+    const entry = recordAppend(state, event);
     try {
       entry.bytes = size ?? (await fsp.stat(file)).size;
     } catch (error) {
@@ -1023,8 +1048,7 @@ export function resetTranscriptCache({ crash = false }: { crash?: boolean } = {}
     if (state.pendingWrites?.timer) clearTimeout(state.pendingWrites.timer);
     if (!crash && state.pendingWrites?.chunks.length && fs.existsSync(dir)) {
       fs.appendFileSync(state.pendingWrites.file, state.pendingWrites.chunks.join(''), 'utf-8');
-      const entry = state.index.sessions.find((s) => s.sessionId === state.pendingWrites!.sessionId);
-      if (entry) entry.bytes = fs.statSync(state.pendingWrites.file).size;
+      state.pendingWrites.entry.bytes = fs.statSync(state.pendingWrites.file).size;
     }
     if (!crash && state.dirty && fs.existsSync(dir)) fs.writeFileSync(path.join(dir, 'index.json'), JSON.stringify(state.index));
   }
