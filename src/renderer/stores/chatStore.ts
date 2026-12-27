@@ -24,6 +24,7 @@ import type {
 } from '../../shared/chat';
 import { type ChatItem, type ChatViewState } from './chatViewState';
 import { foldChatEvents, reduceChatEvent, settleDeadSession } from './chatFold';
+import { replaceChatAgent } from './liveChatInputs';
 
 export { foldChatEvents, reduceChatEvent, settleDeadSession, totalOf } from './chatFold';
 export { liveChatAgent, useAnswering, useChatStatuses, useLiveChatPendingPermissions } from './chatHooks';
@@ -469,7 +470,7 @@ export const useChatStore = create<ChatStoreState>((set, get) => {
           }
         }
         set((s) => ({
-          agents: { ...s.agents, [agentId]: next },
+          agents: replaceChatAgent(s, agentId, next),
           ...(released ? {
             loaded: omitRecordKey(s.loaded, agentId),
             partial: omitRecordKey(s.partial, agentId),

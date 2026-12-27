@@ -22,7 +22,7 @@ vi.mock('../log-service', () => ({ appLog: vi.fn() }));
 vi.mock('../project-store', () => ({ list: vi.fn(async () => []), onProjectsChanged: subscribe(listeners.projects) }));
 vi.mock('../agent-config', () => ({ listDurable: vi.fn(async () => []), onAgentConfigChanged: subscribe(listeners.config) }));
 vi.mock('../orchestration-policy', () => ({ resolveOrchestrationPolicies: vi.fn(async () => new Map()) }));
-vi.mock('../agent-runtime', () => ({ getAgentRuntime: vi.fn(), isAgentStoppingError: () => false }));
+vi.mock('../agent-runtime/registry', () => ({ getAgentRuntime: vi.fn() }));
 vi.mock('../app-event-bus', () => ({ onAppEvent: subscribe(listeners.events) }));
 vi.mock('../clubhouse-mcp/binding-manager', () => ({
   bindingManager: {
@@ -39,7 +39,7 @@ vi.mock('./dispatcher-service', () => ({
 }));
 
 import { isWiredToDispatcher, liveAgentCardDeps, watchAgentCards } from './dispatcher-agent-cards-watch';
-import { getAgentRuntime } from '../agent-runtime';
+import { getAgentRuntime } from '../agent-runtime/registry';
 import { AgentStoppingError } from '../agent-runtime/agent-stopping';
 import type { RuntimeSendOptions } from '../../../shared/chat';
 import type { AgentCards } from './dispatcher-agent-cards';

@@ -13,10 +13,10 @@ const runtime = vi.hoisted(() => ({
   supportsPending: true,
 }));
 
-vi.mock('./agent-runtime', () => ({
+vi.mock('./agent-runtime/registry', () => ({
   isChatAgent: (id: string) => id === 'chat' || id === 'shell-chat',
 }));
-vi.mock('./headless-manager', () => ({ isHeadless: runtime.isHeadless }));
+vi.mock('./headless-session', () => ({ isHeadless: runtime.isHeadless }));
 vi.mock('./pty-manager', () => ({
   isRunning: (id: string) => ['terminal', 'shell', 'shell-chat', 'shell-headless', 'stopping'].includes(id),
   isStopping: runtime.isStopping,
@@ -32,7 +32,7 @@ afterEach(() => {
 });
 
 describe('agent runtime status', () => {
-  it('asks the headless manager about the given agent', () => {
+  it('checks the headless session for the given agent', () => {
     expect(isHeadlessAgent('headless')).toBe(true);
     expect(isHeadlessAgent('terminal')).toBe(false);
     expect(runtime.isHeadless.mock.calls).toEqual([['headless'], ['terminal']]);

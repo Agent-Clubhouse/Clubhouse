@@ -547,15 +547,7 @@ export async function applyTemplateGrants(
   if (applied.length > 0) recordGrantChange({ agentId, layer: 'template', mode: applied.length === 1 ? applied[0].mode ?? 'reset' : 'allow', actions: applied.map((g) => g.action) });
 }
 
-/** What an agent's template layer sets. */
-export function templateLayerGrants(agentId: string): GrantChange[] {
-  return agentGrantsStore.getAgentGrantChanges(agentId)?.template ?? [];
-}
-
-/** What an agent carries over its defaults, for Save as template. */
-export function carriedAgentGrants(agentId: string): GrantChange[] {
-  return carriedGrants(agentGrantsStore.getAgentGrantChanges(agentId));
-}
+export { carriedAgentGrants, templateLayerGrants } from './agent-template-grants';
 
 /** What the agent's saved grants make of a display question, with a receipt that says whether the answer still holds. */
 function displayFromGrants<T>(

@@ -7,7 +7,7 @@ import { createHash, randomUUID } from 'crypto';
 import type { ChatEventDraft, ChatFileAttachment, ContentBlock, SentFileResult } from '../../../shared/chat';
 import { CHAT_ATTACHMENTS_MAX, CHAT_FILE_MAX_BYTES, CHAT_FILE_PREVIEW_TEXT_MAX_BYTES, CHAT_MEDIA_MAX_PIXELS,
   SENT_FILE_PREVIEW_MAX_BYTES, SENT_FILE_REFERENCE_MAX, SENT_FILE_TTL_MS, isChatFileAttachment, isSentFileRef, mediaDimensions, sentFileName } from '../../../shared/chat';
-import { chatFileKind } from './chat-files';
+import { chatFileKind } from './chat-file-kind';
 import { isNetworkOrDevicePath, resolveLocalPath } from './chat-media';
 import { fillBuffer } from '../../util/fill-buffer';
 import { serialQueue } from '../../util/serial-queue';

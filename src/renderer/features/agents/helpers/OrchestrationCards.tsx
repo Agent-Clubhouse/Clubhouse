@@ -15,7 +15,7 @@ import { SectionHead } from '../states/parts';
 import { OrchestrateCard } from './OrchestrateCard';
 import { HelpersCard } from './HelpersCard';
 import { splitHelpers } from './helper-model';
-import { useHelperStartApprovals, useOrchestration, useProjectAgentConfigs } from './orchestration-hooks';
+import { useHelperStartApprovals, useOrchestration, useOrchestrationConfig } from './orchestration-hooks';
 import { useHelpersEverywhere } from './cross-project';
 
 /** What the orchestration cards need, and whether each one shows. */
@@ -24,8 +24,7 @@ export function useOrchestrationCards(agent: Agent, projectPath: string | undefi
   // Dispatcher's orchestration settings are locked (#2533), so it has none.
   const orchestrationPath = agent.kind === 'durable' && !isRemoteProjectId(agent.projectId) && !isDispatcherAgent(agent) ? projectPath : undefined;
   const orch = useOrchestration(orchestrationPath, agent);
-  const { configs, reload: reloadConfigs } = useProjectAgentConfigs(orchestrationPath, agent.projectId);
-  const ownConfig = configs?.find((c) => c.id === agent.id);
+  const { ownConfig, reload: reloadConfigs } = useOrchestrationConfig(orchestrationPath, agent);
   const isHelper = !!(ownConfig?.parentAgentId ?? agent.parentAgentId);
   // Helpers can be in any project (#2514), so the card lists them from main's index, not this project's configs.
   const { helpers: everywhere, reload: reloadHelpers } = useHelpersEverywhere(orchestrationPath, agent.id);
@@ -38,7 +37,7 @@ export function useOrchestrationCards(agent: Agent, projectPath: string | undefi
   const showHelpers = !!orchestrationPath
     && (orchestrating || helpers.live.length > 0 || helpers.disposed.length > 0 || approvals.pending.length > 0);
   return {
-    orchestrationPath, orch, configs, reloadConfigs: reloadAll, ownConfig, isHelper, helpers, everywhere, helperIds,
+    orchestrationPath, orch, reloadConfigs: reloadAll, ownConfig, isHelper, helpers, everywhere, helperIds,
     orchestrating, approvals, showOrchestrate, showHelpers,
   };
 }

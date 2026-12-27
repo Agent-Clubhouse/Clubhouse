@@ -13,12 +13,13 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { ChildProcess } from 'node:child_process';
+import type { Page } from '@playwright/test';
 
 const launchMock = vi.hoisted(() => vi.fn());
 vi.mock('fs', async (importOriginal) => ({
   ...await importOriginal<typeof import('fs')>(),
 }));
-vi.mock('@playwright/test', () => ({ _electron: { launch: launchMock } }));
+vi.mock('@playwright/test', async () => ({ _electron: { launch: launchMock }, expect: (await import('vitest')).expect }));
 vi.mock('../e2e/renderer-diagnostics', () => ({
   installFrameMonitor: vi.fn(),
   reportActionFailure: vi.fn(),
@@ -41,7 +42,7 @@ import {
   WELCOME_TOUR_SEEN_SEED,
   type DisposableProfile,
 } from '../e2e/app-profile';
-import { launchApp } from '../e2e/launch';
+import { launchApp, waitForAppWindow, type ElectronApp } from '../e2e/launch';
 
 let sandbox: string;
 const mockChildren: ChildProcess[] = [];
@@ -265,6 +266,7 @@ const RENDERER_URL = 'file:///app/.webpack/x64/renderer/main_window/index.html';
 function fakePage(url = RENDERER_URL) {
   return {
     url: () => url,
+    isClosed: () => false,
     waitForLoadState: vi.fn(async () => {}),
     waitForTimeout: vi.fn(async () => {}),
     evaluate: vi.fn(async () => undefined),
@@ -279,7 +281,7 @@ function fakeApp(pages: ReturnType<typeof fakePage>[], live = false) {
   return {
     context: () => context,
     process: () => child,
-    windows: () => pages,
+    windows: () => pages.slice(),
     waitForEvent: vi.fn(async () => { throw new Error('no more windows'); }),
     close: vi.fn(async () => {
       Object.defineProperty(child, 'exitCode', { value: 0 });
@@ -311,10 +313,53 @@ describe('launchApp', () => {
     expect(launched.userDataDir).toBe(userData);
     expect(launchMock.mock.calls[0][0].env.CLUBHOUSE_DISABLE_AUTO_UPDATE).toBe('1');
     expect(launched.window).toBe(page);
+    expect(page.waitForLoadState).toHaveBeenCalledExactlyOnceWith('load');
+    expect(page.waitForTimeout).not.toHaveBeenCalled();
     // Nothing is dismissed or reloaded: there is no onboarding modal any more.
     expect(page.reload).not.toHaveBeenCalled();
     expect(page.addLocatorHandler).not.toHaveBeenCalled();
     launched.profile.dispose();
+  });
+
+  it('recognizes the first navigation of an existing blank page without a second window event', async () => {
+    const devtools = fakePage('devtools://devtools/bundled/inspector.html');
+    const page = fakePage();
+    let url = 'about:blank';
+    page.url = () => url;
+    const app = fakeApp([devtools, page]);
+    launchMock.mockResolvedValue(app);
+    const navigating = launchApp({ preserveFirstLoad: true });
+    const navigation = setTimeout(() => { url = RENDERER_URL; }, 0);
+    try {
+      const launched = await navigating;
+      expect(launched.window).toBe(page);
+      expect(app.waitForEvent).not.toHaveBeenCalled();
+      expect(devtools.waitForLoadState).not.toHaveBeenCalled();
+      expect(page.evaluate).not.toHaveBeenCalled();
+      expect(page.reload).not.toHaveBeenCalled();
+      launched.profile.dispose();
+    } finally {
+      clearTimeout(navigation);
+    }
+  });
+
+  it('skips prior and closed windows and checks later arrivals while the first page is still mounting', async () => {
+    const previous = fakePage();
+    const closed = { ...fakePage(), isClosed: () => true };
+    const pending = fakePage('about:blank');
+    const popout = fakePage();
+    const pages = [previous, closed, pending];
+    const app = fakeApp(pages);
+    const matches = vi.fn(async (page: Page) => {
+      if (pages.length === 3) pages.push(popout);
+      return Object.is(page, popout);
+    });
+    const found = await waitForAppWindow(app as unknown as ElectronApp, matches, 1_000, new Set([previous as unknown as Page]));
+    expect(found).toBe(popout);
+    expect(matches).not.toHaveBeenCalledWith(previous);
+    expect(matches).not.toHaveBeenCalledWith(closed);
+    expect(pending.waitForLoadState).not.toHaveBeenCalled();
+    expect(popout.waitForLoadState).toHaveBeenCalledExactlyOnceWith('load');
   });
 
   it('does not hand the app the bridge credentials of the agent running the tests (#2620)', async () => {

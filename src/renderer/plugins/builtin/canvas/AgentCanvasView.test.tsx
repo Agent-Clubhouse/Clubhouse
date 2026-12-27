@@ -597,6 +597,26 @@ describe('AgentCanvasView and the Dispatcher (#3184)', () => {
     useDispatcherStore.setState({ state: null } as never);
   });
 
+  it.each(['disp', 'disp-chat'])('recognizes %s after the Dispatcher loads without an agent list change', (agentId) => {
+    const { state } = useDispatcherStore.getState();
+    useDispatcherStore.setState({ state: null });
+    render(<AgentCanvasView view={makeView({ agentId })} api={stubApi()} onUpdate={noop} />);
+    expect(screen.getByText('Connecting...')).toBeVisible();
+    act(() => useDispatcherStore.setState({ state }));
+    expect(screen.getByTestId('canvas-dispatcher-card')).toHaveTextContent('Dispatcher has its own pane');
+    expect(screen.queryByText('Connecting...')).toBeNull();
+  });
+
+  it('removes a late Dispatcher identity from the open picker', () => {
+    const { state } = useDispatcherStore.getState();
+    useDispatcherStore.setState({ state: null });
+    render(<AgentCanvasView view={makeView()} api={stubApi({ agents })} onUpdate={noop} />);
+    expect(screen.getByTestId('canvas-agent-pick-disp-chat')).toBeVisible();
+    act(() => useDispatcherStore.setState({ state }));
+    expect(screen.queryByTestId('canvas-agent-pick-disp-chat')).toBeNull();
+    expect(screen.getByTestId('canvas-agent-pick-agent-1')).toBeVisible();
+  });
+
   it('leaves the Dispatcher out of the agent picker', () => {
     render(<AgentCanvasView view={makeView({ agentId: null })} api={stubApi({ agents })} onUpdate={noop} />);
     expect(screen.getByTestId('canvas-agent-pick-agent-1')).toBeTruthy();
@@ -732,13 +752,25 @@ describe('AgentCanvasView — picker assignment, durable filtering, and hook ord
     const api = stubApi({
       agents: [{ id: 'agent-1', name: 'Alpha', status: 'running', kind: 'durable', projectId: 'proj-1' }],
     });
-    const { rerender } = render(<AgentCanvasView view={makeView({ agentId: null })} api={api} onUpdate={noop} />);
+    const listeners = new Set<() => void>();
+    api.agents.onAnyChange = callback => {
+      listeners.add(callback);
+      return { dispose: () => { listeners.delete(callback); } };
+    };
+    const { rerender, unmount } = render(<AgentCanvasView view={makeView({ agentId: null })} api={api} onUpdate={noop} />, {
+      wrapper: React.StrictMode,
+    });
     expect(screen.getByTestId('canvas-widget-picker')).toBeTruthy();
+    expect(listeners.size).toBe(1);
 
     rerender(<AgentCanvasView view={makeView({ agentId: 'agent-1', displayName: 'Alpha' })} api={api} onUpdate={noop} />);
     expect(screen.getByTestId('agent-view')).toHaveTextContent('agent-1');
+    expect(listeners.size).toBe(1);
 
     rerender(<AgentCanvasView view={makeView({ agentId: null })} api={api} onUpdate={noop} />);
     expect(screen.getByTestId('canvas-widget-picker')).toBeTruthy();
+    expect(listeners.size).toBe(1);
+    unmount();
+    expect(listeners.size).toBe(0);
   });
 });

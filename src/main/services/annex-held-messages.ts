@@ -3,7 +3,7 @@ import { formatAgentAddress } from '../../shared/agent-address';
 import type { AnnexDeliveryReceipt } from '../../shared/annex-delivery';
 import { getAgentGrantRevision } from './agent-grants-store';
 import { agentRegistry } from './agent-registry';
-import { getAgentRuntime } from './agent-runtime';
+import { getAgentRuntime } from './agent-runtime/registry';
 import {
   type AgentCallBody, type AgentCallOutcome, type AgentCallRefusal, type DirectCallDisposition, type DirectCallReceiptQuery, parseHeldMessageQuery,
   payloadHash,

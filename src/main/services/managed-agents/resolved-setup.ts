@@ -18,8 +18,10 @@ import { agentAccess } from '../free-agent-settings';
 import { withCodexHelperNote } from './codex-helper-note';
 import { instructionsFileRel } from './delivery-files';
 import { helperTemplateFor } from './helpers';
+import { ManagedError } from './managed-errors';
 import { type LoadedPluginEntry, loadStandaloneParts, planManagedPluginProjection } from './projection';
-import { type ManagedAgentsService, ManagedError, withClubhouseSetup } from './service';
+import type { ManagedAgentsService } from './service';
+import { withClubhouseSetup } from './setup-lists';
 import { ManagedStartRefused } from './start-refused';
 
 export interface Resolved {

@@ -4,12 +4,14 @@ import { createHash, randomUUID } from 'crypto';
 import { canonicalHandoffManifest, isSafeHandoffPath, parseHandoffManifest, type HandoffTransferBounds } from '../../shared/handoff-manifest';
 import { HANDOFF_SECRET_CONTENT_MAX_BYTES, scanHandoffSecrets, safeHandoffDiagnosticPath } from '../../shared/handoff-secrets';
 import { HandoffSecretPolicy, isTrustedHandoffSecretPolicy } from './handoff-secret-settings';
-import { HandoffSnapshotError, openHandoffRepository, type HandoffSnapshot } from './handoff-snapshot';
+import { HandoffSnapshotError, openHandoffRepository, type HandoffBlobBatchReader, type HandoffSnapshot } from './handoff-snapshot';
 import { MAX_SESSION_CONFIG_BYTES, SESSION_CONFIG_LIST_SPECS, filterSessionConfigSide, isSessionConfigPath } from './clubhouse-session-config';
 
 export interface HandoffHistoryRepository {
   repo: { base: string };
   read(args: string[]): Promise<Buffer | null>;
+  /** Sender only. The receiver keeps its own flags and authorization per read. */
+  blobBatchReader?(): Promise<HandoffBlobBatchReader | undefined>;
   assertCurrent(): Promise<void>;
 }
 const COMMIT = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
@@ -62,6 +64,54 @@ async function assertNoSessionConfigInHistory(repository: HandoffHistoryReposito
   }
 }
 
+// Bound the size query and keep each content reply well below Git's 8 MiB
+// output limit, even with the headers and trailing newlines.
+const BATCH_OBJECTS = 256;
+const BATCH_CONTENT_BYTES = 2 * 1024 ** 2;
+
+/** Git's batch protocol frames binary bodies by byte count, with one LF after each. */
+async function readHistoryBatches(oids: string[], read: HandoffBlobBatchReader, visit: (oid: string, content?: Buffer) => void): Promise<void> {
+  for (let offset = 0; offset < oids.length; offset += BATCH_OBJECTS) {
+    const ids = oids.slice(offset, offset + BATCH_OBJECTS);
+    const headers = (await read('--batch-check', ids))?.toString('latin1').split('\n');
+    if (!headers || headers.pop() !== '' || headers.length !== ids.length) throw new HandoffSnapshotError('git_failed');
+    const sizes = headers.map((header, i) => {
+      const match = /^([0-9a-f]+) blob (0|[1-9]\d{0,19})$/.exec(header);
+      if (!match || match[1] !== ids[i]) throw new HandoffSnapshotError('git_failed');
+      const size = BigInt(match[2]);
+      return size > HANDOFF_SECRET_CONTENT_MAX_BYTES ? undefined : Number(size);
+    });
+
+    for (let first = 0; first < ids.length;) {
+      // Oversized blobs still go through the same path checks, in order, but
+      // their bytes must never be requested.
+      const wanted: string[] = [];
+      let end = first, bytes = 0;
+      for (; end < ids.length; end++) {
+        const size = sizes[end];
+        if (size === undefined) continue;
+        if (bytes + size > BATCH_CONTENT_BYTES) break;
+        wanted.push(ids[end]);
+        bytes += size;
+      }
+      if (first === end) throw new HandoffSnapshotError('git_failed');
+      const data = wanted.length ? await read('--batch', wanted) : Buffer.alloc(0);
+      if (!data) throw new HandoffSnapshotError('git_failed');
+      let pos = 0;
+      for (; first < end; first++) {
+        const size = sizes[first];
+        if (size === undefined) { visit(ids[first]); continue; }
+        const newline = data.indexOf(10, pos);
+        const stop = newline + 1 + size;
+        if (newline < 0 || data.toString('latin1', pos, newline) !== headers[first] || data[stop] !== 10) throw new HandoffSnapshotError('git_failed');
+        visit(ids[first], data.subarray(newline + 1, stop));
+        pos = stop + 1;
+      }
+      if (pos !== data.length) throw new HandoffSnapshotError('git_failed');
+    }
+  }
+}
+
 /** Every historical pathname is checked: rev-list's first name per object loses rename aliases. */
 export async function scanHandoffGitHistory(repository: HandoffHistoryRepository, policy?: HandoffSecretPolicy): Promise<void> {
   if (policy !== undefined && !isTrustedHandoffSecretPolicy(policy)) throw new HandoffSnapshotError('secret_blocked');
@@ -92,14 +142,22 @@ export async function scanHandoffGitHistory(repository: HandoffHistoryRepository
     if (!['100644', '100755', '120000'].includes(match[2]) || /^0+$/.test(match[4])) throw new HandoffSnapshotError('unsupported_repository');
     const names = blobs.get(match[4]) ?? new Set<string>(); names.add(name); blobs.set(match[4], names);
   }
-  for (const [oid, names] of blobs) {
-    const sizeText = (await repository.read(['cat-file', '-s', oid]))?.toString('ascii').trim();
-    if (!sizeText || !/^\d+$/.test(sizeText)) throw new HandoffSnapshotError('git_failed');
-    const size = BigInt(sizeText);
-    const content = size <= BigInt(HANDOFF_SECRET_CONTENT_MAX_BYTES) ? await repository.read(['cat-file', 'blob', oid]) : undefined;
-    if (content === null || content !== undefined && BigInt(content.byteLength) !== size) throw new HandoffSnapshotError('git_failed');
+  const visit = (oid: string, content?: Buffer) => {
     if (content?.subarray(0, 43).toString() === 'version https://git-lfs.github.com/spec/v1\n') throw new HandoffSnapshotError('unsupported_repository');
-    for (const name of names) check(name, content);
+    for (const name of blobs.get(oid)!) check(name, content);
+  };
+  const readBatch = blobs.size > 1 ? await repository.blobBatchReader?.() : undefined;
+  if (readBatch) {
+    await readHistoryBatches([...blobs.keys()], readBatch, visit);
+  } else {
+    for (const oid of blobs.keys()) {
+      const sizeText = (await repository.read(['cat-file', '-s', oid]))?.toString('ascii').trim();
+      if (!sizeText || !/^\d+$/.test(sizeText)) throw new HandoffSnapshotError('git_failed');
+      const size = BigInt(sizeText);
+      const content = size <= BigInt(HANDOFF_SECRET_CONTENT_MAX_BYTES) ? await repository.read(['cat-file', 'blob', oid]) : undefined;
+      if (content === null || content !== undefined && BigInt(content.byteLength) !== size) throw new HandoffSnapshotError('git_failed');
+      visit(oid, content);
+    }
   }
   policy?.assertCurrent(); await repository.assertCurrent();
 }

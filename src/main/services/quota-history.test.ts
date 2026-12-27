@@ -4,10 +4,16 @@ import * as path from 'path';
 import { app } from 'electron';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { QuotaWindow } from '../../shared/helper-routing';
-import { QUOTA_HISTORY_MAX_SAMPLES, QUOTA_HISTORY_MIN_GAP_MS, QUOTA_HISTORY_RETENTION_MS, QUOTA_HISTORY_MAX_WINDOWS, QUOTA_HISTORY_BUCKET_MS, compactQuotaHistory, quotaHistory, quotaHistoryV2, recordQuotaHistory, readQuotaPacingCohorts, recordQuotaPacingCohorts } from './quota-history';
+import {
+  QUOTA_HISTORY_MAX_SAMPLES, QUOTA_HISTORY_MIN_GAP_MS, QUOTA_HISTORY_RETENTION_MS, QUOTA_HISTORY_FULL_RESOLUTION_MS,
+  QUOTA_HISTORY_MAX_WINDOWS, QUOTA_HISTORY_BUCKET_MS, compactQuotaHistory, quotaHistory, quotaHistoryV2,
+  recordQuotaHistory, readQuotaPacingCohorts, recordQuotaPacingCohorts,
+} from './quota-history';
 import { QuotaPacingTracker, setQuotaPacingPersistence, observeQuotaPacingSample, peekQuotaPacingRatio, _resetQuotaPacingForTesting } from './helper-quota-pacing';
 import type { QuotaView } from '../../shared/helper-routing';
-import type { QuotaHistorySampleV2 } from '../../shared/quota-pace';
+import { FIVE_HOUR_WINDOW_MS, WEEKLY_WINDOW_MS, quotaBars, quotaProjections, type QuotaHistorySampleV2 } from '../../shared/quota-pace';
+import { computeBurnDecomposition } from './quota-burn-forecast';
+import { readUsageSummary } from './usage-summary';
 import { resetAllSettingsStoresForTests } from './settings-store';
 
 vi.mock('./log-service', () => ({ appLog: vi.fn() }));
@@ -25,6 +31,8 @@ vi.mock('./settings-store', async (original) => {
 const written = async () => { await Promise.all(writes.splice(0)); };
 
 const NOW = 1_800_000_000_000;
+const HOUR = 3_600_000;
+const START = NOW - QUOTA_HISTORY_RETENTION_MS;
 const RESET = NOW + 5 * 86_400_000;
 const week = (usedPercent: number, asOf: number, extra: Partial<QuotaWindow> = {}): QuotaWindow => ({ name: 'week', usedPercent, resetsAt: RESET, asOf, ...extra });
 
@@ -102,6 +110,146 @@ describe('quota history', () => {
   });
 });
 
+
+describe('quota history under sustained helper churn', () => {
+  // 43,201 session events per window. Resets and exhaustion fall inside buckets.
+  function busyWindow(period: number): QuotaHistorySampleV2[] {
+    return Array.from({ length: QUOTA_HISTORY_RETENTION_MS / 30_000 + 1 }, (_, i) => {
+      const at = START + i * 30_000;
+      const elapsed = (at - START + 3 * HOUR + 7 * 60_000) % period;
+      const remaining = period - elapsed;
+      const spike = at === START + 97 * 60_000 || at === NOW - 31 * 60_000;
+      // A one-reading limit signal independent of the percentage, right at the tier boundary.
+      const pulse = at === NOW - QUOTA_HISTORY_FULL_RESOLUTION_MS;
+      return {
+        at, resetsAt: at + remaining,
+        usedPercent: remaining <= 11 * 60_000 ? 100 : spike ? 99 : Math.floor(9000 * elapsed / period) / 100,
+        ...((pulse || remaining <= 11 * 60_000) && { limitReached: true as const }),
+        activity: { fixedActive: 1 + i % 2, helperActive: i % 7 },
+      };
+    });
+  }
+
+  function checkCoverage(rows: QuotaHistorySampleV2[], raw: QuotaHistorySampleV2[]) {
+    expect(rows.length).toBeLessThanOrEqual(QUOTA_HISTORY_MAX_SAMPLES);
+    expect(rows[0]).toEqual(raw[0]);
+    expect(rows.at(-1)).toEqual(raw.at(-1));
+    const byTime = new Map(rows.map((row) => [row.at, row]));
+    for (let i = 1; i < raw.length; i++) {
+      const prev = raw[i - 1], curr = raw[i];
+      if (prev.resetsAt !== curr.resetsAt || prev.limitReached !== curr.limitReached || prev.usedPercent > curr.usedPercent) {
+        expect(byTime.get(prev.at)).toEqual(prev);
+        expect(byTime.get(curr.at)).toEqual(curr);
+      }
+    }
+    expect(new Set(rows.map((r) => Math.floor(r.at / QUOTA_HISTORY_BUCKET_MS))).size).toBe(15 * 48 + 1);
+    expect(compactQuotaHistory(rows, NOW)).toEqual(rows);
+  }
+
+  it.each([WEEKLY_WINDOW_MS, FIVE_HOUR_WINDOW_MS])('keeps all 15 days and both sides of every event (period %i ms)', (period) => {
+    const raw = busyWindow(period);
+    checkCoverage(compactQuotaHistory(raw, NOW), raw);
+    // Repeated saves can only see what survived the last one. Advance through the 48h boundary.
+    let rows: QuotaHistorySampleV2[] = [];
+    for (let i = 0; i < raw.length; i += 60) {
+      const batch = raw.slice(i, i + 60);
+      rows = compactQuotaHistory([...rows, ...batch], batch.at(-1)!.at);
+    }
+    checkCoverage(rows, raw);
+  });
+
+  it('keeps the rolling cutoff within one bucket even when whole percentages form long plateaus', () => {
+    const raw = busyWindow(FIVE_HOUR_WINDOW_MS).filter((_, i) => i % 2 === 0)
+      .map((row) => ({ ...row, usedPercent: Math.floor(row.usedPercent) }));
+    const rows = compactQuotaHistory(raw, NOW);
+    checkCoverage(rows, raw);
+    // As each retained sample ages out, the next one becomes the oldest.
+    expect(Math.max(...rows.slice(1).map((r, i) => r.at - rows[i].at))).toBeLessThanOrEqual(QUOTA_HISTORY_BUCKET_MS);
+  });
+
+  it('migrates a dense legacy window, appends a new reading and reopens the compacted v2 file', async () => {
+    const raw = busyWindow(WEEKLY_WINDOW_MS);
+    const tuples = raw.slice(0, -1).map((s) => [s.at, s.usedPercent, s.resetsAt]);
+    fs.writeFileSync(file(), JSON.stringify({ providers: { 'codex-cli': { weekly: tuples } } }));
+    const latest = raw.at(-1)!;
+    recordQuotaHistory('codex-cli', [week(latest.usedPercent, NOW, { resetsAt: latest.resetsAt })], NOW, { activity: latest.activity });
+    await written();
+    const kept = quotaHistoryV2('codex-cli').weekly;
+    expect(kept.length).toBeLessThanOrEqual(QUOTA_HISTORY_MAX_SAMPLES);
+    expect(kept.at(-1)).toEqual(latest);
+    expect(quotaHistory('codex-cli').weekly[0]).toEqual(tuples[0]);
+    expect(JSON.parse(fs.readFileSync(file(), 'utf8')).version).toBe(2);
+    resetAllSettingsStoresForTests();
+    expect(quotaHistoryV2('codex-cli').weekly).toEqual(kept);
+  });
+
+  it('bounds the actual v2 file and the usage payload across 32 busy windows and reloads unchanged', async () => {
+    const rows = compactQuotaHistory(busyWindow(FIVE_HOUR_WINDOW_MS), NOW);
+    const windows = Object.fromEntries(Array.from({ length: QUOTA_HISTORY_MAX_WINDOWS }, (_, i) => [i ? `model:${i}` : 'fiveHour', rows]));
+    fs.writeFileSync(file(), JSON.stringify({ version: 2, providers: { 'codex-cli': windows } }));
+    recordQuotaPacingCohorts([], NOW);
+    await written();
+    expect(fs.statSync(file()).size).toBeLessThan(10 * 1024 * 1024);
+    resetAllSettingsStoresForTests();
+    expect(quotaHistoryV2('codex-cli')).toEqual(windows);
+    const summary = await readUsageSummary(1, { dir, now: NOW, linesRecorded: true,
+      readQuota: async () => ({ state: 'unknown', source: 'cli_query', asOf: null }), windowTimes: () => ({}) });
+    const series = summary.providers.find((p) => p.id === 'codex-cli')!.quotaHistory!;
+    expect(series).toHaveLength(12);
+    expect(series.every((s) => s.samples.length <= 360 && s.samples[0].at === START && s.samples.at(-1)?.at === NOW)).toBe(true);
+    expect(Buffer.byteLength(JSON.stringify(summary))).toBeLessThan(640 * 1024);
+  });
+
+  it('spreads complete reset pairs across every day when the pairs alone exceed the cap', () => {
+    const period = QUOTA_HISTORY_RETENTION_MS / 2000;
+    const raw = Array.from({ length: 4001 }, (_, i) => ({
+      at: START + i * period / 2, resetsAt: START + (Math.floor(i / 2) + 1) * period, usedPercent: i % 2 ? 98 : 1,
+    }));
+    let incremental: QuotaHistorySampleV2[] = [];
+    for (const row of raw) incremental = compactQuotaHistory([...incremental, row], row.at);
+    for (const rows of [compactQuotaHistory(raw, NOW), incremental]) {
+      expect(rows.length).toBeLessThanOrEqual(QUOTA_HISTORY_MAX_SAMPLES);
+      expect(rows[0]).toEqual(raw[0]);
+      expect(rows.at(-1)).toEqual(raw.at(-1));
+      expect(Math.max(...rows.slice(1).map((r, i) => r.at - rows[i].at))).toBeLessThanOrEqual(HOUR);
+      const drops = rows.filter((r, i) => i && r.at - rows[i - 1].at === period / 2 && r.usedPercent < rows[i - 1].usedPercent);
+      for (let day = START; day < NOW; day += 24 * HOUR) {
+        expect(drops.some((r) => r.at >= day && r.at < day + 24 * HOUR)).toBe(true);
+      }
+      expect(compactQuotaHistory(rows, NOW)).toEqual(rows);
+    }
+  });
+
+  it('keeps the hard cap even when a legacy file extends well past the local clock', () => {
+    const tuples = Array.from({ length: 2000 }, (_, i) => [NOW + i * HOUR, 10, null]);
+    fs.writeFileSync(file(), JSON.stringify({ providers: { 'codex-cli': { weekly: tuples } } }));
+    const kept = quotaHistory('codex-cli').weekly;
+    expect(kept.length).toBeLessThanOrEqual(QUOTA_HISTORY_MAX_SAMPLES);
+    expect(kept.at(-1)).toEqual(tuples.at(-1));
+  });
+
+  it('keeps recent projections and fixed vs helper burn through a dense burst over old history', () => {
+    const old = Array.from({ length: 13 * 48 }, (_, i) => ({ at: START + i * QUOTA_HISTORY_BUCKET_MS, usedPercent: 0, resetsAt: null }));
+    const recent = Array.from({ length: 24 * 240 + 1 }, (_, i) => ({
+      at: NOW - 24 * HOUR + i * 15_000, resetsAt: RESET,
+      usedPercent: 10 + i / 240 + Math.max(0, i / 240 - 12),
+      activity: { fixedActive: 1, helperActive: i > 12 * 240 ? 1 + i % 7 : 0 },
+    }));
+    const rows = compactQuotaHistory([...old, ...recent], NOW);
+    expect(rows[0]).toEqual(old[0]);
+    const bars = quotaBars({ state: 'known', source: 'cli_query', asOf: new Date(NOW).toISOString(),
+      weekly: { usedPercent: 46, resetsAt: new Date(RESET).toISOString() } });
+    const projections = (samples: QuotaHistorySampleV2[]) => quotaProjections(bars, {
+      weekly: samples.map((s) => [s.at, s.usedPercent, s.resetsAt] as const),
+    }, NOW);
+    expect(projections(rows)).toEqual(projections(recent));
+    expect(computeBurnDecomposition({ provider: 'codex-cli', pool: 'default', windowKey: 'weekly', now: NOW,
+      usedBp: 4600, ceilingBp: 10000, resetsAtMs: RESET, samples: rows.filter((r) => r.resetsAt === RESET),
+      activeFixedCount: 1, activeHelperCount: 1 })).toMatchObject({
+      confidence: 'qualified', fixedRateBpPerHr: 100, helperRateBpPerHr: 100,
+    });
+  });
+});
 
 describe('v2 durable time series', () => {
   it('migrates every valid v1 tuple and writes v2 without losing old windows or privacy', async () => {

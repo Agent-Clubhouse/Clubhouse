@@ -24,6 +24,25 @@ import { canvasEditingActions } from './canvas-store-editing';
 export type { CanvasSaveToken, CanvasState, DeletedCanvas } from './canvas-store-state';
 export { canvasLoadOutcome } from './canvas-store-storage';
 
+/** Resolve each group name once. All wires can use their cached names if the registry is unavailable. */
+async function refreshGroupNames(wires: McpBindingEntry[]): Promise<void> {
+  const groups = new Map<string, McpBindingEntry[]>();
+  for (const wire of wires) {
+    if (wire.targetKind !== 'group-project') continue;
+    const group = groups.get(wire.targetId);
+    if (group) group.push(wire);
+    else groups.set(wire.targetId, [wire]);
+  }
+  await Promise.all(Array.from(groups, async ([id, group]) => {
+    try {
+      const project = await withCanvasPersistenceTimeout(window.clubhouse.groupProject.get(id)) as { name?: string } | null;
+      if (project?.name) for (const wire of group) wire.projectName = project.name;
+    } catch {
+      // Keep the cached names.
+    }
+  }));
+}
+
 export function createCanvasStore(projectId?: string): UseBoundStore<StoreApi<CanvasState>> {
   const initialCanvas = createCanvasInstance();
   // This store owns one local storage scope across panel remounts. An issued
@@ -65,7 +84,8 @@ export function createCanvasStore(projectId?: string): UseBoundStore<StoreApi<Ca
     }
   });
   let _loadGeneration = 0;
-  let _wiresLoading: number | undefined;
+  type WireLoad = { generation: number; local?: McpBindingEntry[] };
+  let _wiresLoading: WireLoad | undefined;
 
   // Persistence gates (`canvasPersist`), set by loadCanvas/loadWires. Autosave fires shortly
   // after hydration regardless of user edits, and each save rewrites the
@@ -455,10 +475,11 @@ export function createCanvasStore(projectId?: string): UseBoundStore<StoreApi<Ca
       if (get().dataOrigin === 'local') _failedLocalState = undefined;
     },
 
-    loadWires: async (storage) => {
+    loadWires: async (storage, onDefinitionsReady) => {
       const generation = _loadGeneration;
-      if (_wiresLoading === generation) return;
-      _wiresLoading = generation;
+      if (_wiresLoading?.generation === generation) return;
+      const loading: WireLoad = { generation };
+      _wiresLoading = loading;
       if (_guards.wiresPersistBlocked !== 'local-unreadable') _guards.unreadableWiresBaseline = JSON.stringify(_guards.wiresOrigin === 'remote' ? [] : get().wireDefinitions);
       const wiresNotLoaded = () => {
         _guards.wiresPersistBlocked = 'local-unreadable';
@@ -469,7 +490,7 @@ export function createCanvasStore(projectId?: string): UseBoundStore<StoreApi<Ca
       try {
         let saved: McpBindingEntry[] | null;
         try {
-          saved = await readWithRetry(storage, STORAGE_KEY_WIRES) as McpBindingEntry[] | null;
+          saved = await withCanvasPersistenceTimeout(readWithRetry(storage, STORAGE_KEY_WIRES)) as McpBindingEntry[] | null;
         } catch (err) {
           // Unreadable — mark loaded so canvas autosave isn't held up, but
           // block saveWires so the empty list never overwrites the real wires.
@@ -499,31 +520,52 @@ export function createCanvasStore(projectId?: string): UseBoundStore<StoreApi<Ca
         // Wire definitions are stored in the canvas store so they survive agent
         // sleep/wake cycles independently of the MCP binding runtime.
         const allViews = get().canvases.flatMap((c) => c.views);
-        const restoredDefinitions: McpBindingEntry[] = [];
-        for (const entry of reconcilePersistedWires(saved, allViews)) {
-          // Refresh projectName from the registry on cold start to catch renames.
-          if (entry.targetKind === 'group-project') {
-            try {
-              const project = await window.clubhouse.groupProject.get(entry.targetId) as { name?: string } | null;
-              if (project?.name && project.name !== entry.projectName) {
-                entry.projectName = project.name;
-              }
-            } catch {
-              // keep cached name as fallback
-            }
+        const restoredDefinitions = reconcilePersistedWires(saved, allViews);
+        await refreshGroupNames(restoredDefinitions);
+        if (generation !== _loadGeneration) return;
+        const publish = () => {
+          _guards.wiresPersistBlocked = null;
+          _guards.wiresOrigin = 'local';
+          set({ wireDefinitions: restoredDefinitions, wiresLoaded: true });
+        };
+        // A local panel can work with the complete list before the first bind
+        // finishes. Never publish a second time over edits made during a bind.
+        const showNow = onDefinitionsReady && get().dataOrigin === 'local';
+        const restoring = new Set(restoredDefinitions);
+        const delayed: Promise<void>[] = [];
+        if (showNow) {
+          loading.local = restoredDefinitions;
+          publish();
+          onDefinitionsReady(restoring);
+        }
+        for (const entry of restoredDefinitions) {
+          // A switch stops new binds. An already issued bind must still apply
+          // the last local instructions and disabled tools, even after a switch.
+          const current = () => {
+            const wires = loading.local;
+            if (!wires || wires === restoredDefinitions) return entry;
+            return wires.find((w) => w.agentId === entry.agentId && w.targetId === entry.targetId);
+          };
+          const def = generation === _loadGeneration ? current() : undefined;
+          if (!def) {
+            restoring.delete(entry);
+            continue;
           }
-          restoredDefinitions.push(entry);
+          // Keep each pending pair out of the periodic reconciliation pass.
+          // A stalled bind can finish late, including applying its settings,
+          // without holding up all later connections.
+          // Failed attempts keep the definition for the next reconciliation.
+          const finish = () => { restoring.delete(entry); };
+          const binding = bindWireDefinition(def, current).then(finish, finish);
           try {
-            await bindWireDefinition(entry);
+            if (showNow) await withCanvasPersistenceTimeout(binding);
+            else await binding;
           } catch {
-            // Binding restore failed (e.g. MCP not enabled or agent sleeping) —
-            // keep the wire definition so the wire remains visible and persisted
+            delayed.push(binding);
           }
         }
-        if (generation !== _loadGeneration) return;
-        _guards.wiresPersistBlocked = null;
-        _guards.wiresOrigin = 'local';
-        set({ wireDefinitions: restoredDefinitions, wiresLoaded: true });
+        if (!showNow && generation === _loadGeneration) publish();
+        if (delayed.length) await Promise.all(delayed);
       } catch (err) {
         // Restore failed part-way — keep whatever was persisted rather than
         // overwriting it with a partial list, but don't hold up canvas autosave.
@@ -533,7 +575,7 @@ export function createCanvasStore(projectId?: string): UseBoundStore<StoreApi<Ca
         });
         wiresNotLoaded();
       } finally {
-        if (_wiresLoading === generation) _wiresLoading = undefined;
+        if (_wiresLoading === loading) _wiresLoading = undefined;
       }
     },
 
@@ -655,7 +697,13 @@ export function createCanvasStore(projectId?: string): UseBoundStore<StoreApi<Ca
   // Wire definitions can also change while removing views, or applying navigation. Track every local mutation centrally.
   store.subscribe((state, previous) => {
     if (state.dataOrigin !== 'local' || previous.dataOrigin !== 'local') return;
-    if (state.wireDefinitions !== previous.wireDefinitions) _guards.wiresOrigin = 'local';
+    if (state.wireDefinitions !== previous.wireDefinitions) {
+      _guards.wiresOrigin = 'local';
+      // Track edits and deletions only for the local list this load published.
+      if (_wiresLoading?.local && _wiresLoading.generation === _loadGeneration) {
+        _wiresLoading.local = state.wireDefinitions;
+      }
+    }
     if (state.zoneWireDefinitions !== previous.zoneWireDefinitions) _guards.zoneWiresOrigin = 'local';
   });
   return store;

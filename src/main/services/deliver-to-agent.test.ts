@@ -5,9 +5,9 @@ import { AgentStoppingError, isAgentStoppingError } from './agent-runtime/agent-
 
 // Keep the real runtime graph out of these policy tests. Each test creates its
 // own dependency functions, safe under mockReset and restoreMocks.
-vi.mock('./agent-runtime', () => ({ getAgentRuntime: vi.fn() }));
+vi.mock('./agent-runtime/registry', () => ({ getAgentRuntime: vi.fn() }));
 
-import { getAgentRuntime } from './agent-runtime';
+import { getAgentRuntime } from './agent-runtime/registry';
 import { deliverToAgent, type AgentDeliveryPolicy, type DeliveryRuntime } from './deliver-to-agent';
 
 function fixture(state: ChatSessionState = 'idle', kind: DeliveryRuntime['kind'] = 'chat') {

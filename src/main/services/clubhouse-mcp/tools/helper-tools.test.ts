@@ -242,6 +242,7 @@ const refusing = new Set<string>();
 const unconfirmed = new Set<string>();
 /** Agents whose send fails before anything reaches them. */
 const failing = new Set<string>();
+vi.mock('../../agent-runtime/registry', () => import('../../agent-runtime'));
 vi.mock('../../agent-runtime', () => ({
   getAgentRuntime: (id: string) => (running.has(id)
     ? {

@@ -411,6 +411,21 @@ describe('window-handlers', () => {
     }
   });
 
+  it('keeps the last canvas for a late pop-out without encoding or relaying it to an empty window list', async () => {
+    const update = findOnHandler(IPC.WINDOW.CANVAS_STATE_CHANGED)!;
+    const read = handlers.get(IPC.WINDOW.GET_CANVAS_STATE)!;
+    const encode = vi.fn();
+    const state = { canvasId: 'board', views: [], viewport: { panX: 99, panY: 0, zoom: 1 }, toJSON: encode };
+    update({}, state);
+    expect(encode).not.toHaveBeenCalled();
+    await handlers.get(IPC.WINDOW.CREATE_POPOUT)!({}, { type: 'canvas', canvasId: 'board' });
+    expect(await read({}, 'board', 'global')).toBe(state);
+    const next = { canvasId: 'board', views: [], viewport: { panX: 101, panY: 0, zoom: 1 } };
+    update({}, next);
+    expect(BrowserWindow.getAllWindows()[0].webContents.send).toHaveBeenCalledWith(IPC.WINDOW.CANVAS_STATE_CHANGED, next);
+    expect(await read({}, 'board', 'global')).toBe(next);
+  });
+
   it('LIST_POPOUTS cleans up destroyed windows', async () => {
     const createHandler = handlers.get(IPC.WINDOW.CREATE_POPOUT)!;
     await createHandler({}, { type: 'agent', agentId: 'a1' });

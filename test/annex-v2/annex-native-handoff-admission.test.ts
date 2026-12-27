@@ -40,8 +40,8 @@ async function nativeDesktop(dir: string) {
     getDispatcherState: () => dispatcher,
     isDispatcherAgentId: (id: string) => id === dispatcher.agentId,
   }));
-  vi.doMock('../../src/main/services/agent-runtime', async (original) => ({
-    ...await original<typeof import('../../src/main/services/agent-runtime')>(),
+  vi.doMock('../../src/main/services/agent-runtime/registry', async (original) => ({
+    ...await original<typeof import('../../src/main/services/agent-runtime/registry')>(),
     getAgentRuntime: (): undefined => undefined,
   }));
   const machine = await desktop(dir);

@@ -19,6 +19,7 @@ import { StatusDot } from '../../../features/agents/agent-status';
 import { sanitizeSvg } from '../../../utils/sanitize-svg';
 import { AGENT_ICON } from './canvas-icons';
 import { cardDot } from './canvas-card-status';
+import { useCanvasAgents } from './canvas-agents';
 import { AnchorIcon, CanvasIconButton, CenterIcon, CloseIcon, WireIcon } from './canvas-buttons';
 import { containScrollableWheel, stopPlainWheelPropagation } from '../../../hooks/useWheelContainment';
 import { trackWindowDrag } from '../../../utils/window-drag';
@@ -154,28 +155,15 @@ export const CanvasViewComponent = memo(function CanvasViewComponent({
 
   // ── Permission state (agent views only) ─────────────────────────
 
-  const [agentTick, setAgentTick] = useState(0);
-  useEffect(() => {
-    if (view.type !== 'agent') return;
-    const sub = api.agents.onAnyChange(() => setAgentTick((n) => n + 1));
-    return () => sub.dispose();
-  }, [api, view.type]);
-
-  // Agent info for identity chip
-  const agentInfo = useMemo(() => {
-    if (view.type !== 'agent') return null;
-    const agentId = (view as AgentCanvasViewType).agentId;
-    if (!agentId) return null;
-    return api.agents.list().find((a) => a.id === agentId) ?? null;
-  }, [api, view, agentTick]);
+  const agentId = view.type === 'agent' ? view.agentId : null;
+  const agentInfo = useCanvasAgents(api.agents, agentId ? (data) => {
+    const agent = data.byId.get(agentId);
+    if (!agent) return null;
+    return { id: agent.id, status: agent.status, dot: cardDot(agent, data.detail(agentId), attentionLevel) };
+  } : null);
 
   // Project context for title bar
   const projectContext = useMemo(() => buildProjectContext(view, api.projects.list()), [api, view]);
-
-  const agentDetailed = useMemo(
-    () => (agentInfo ? api.agents.getDetailedStatus(agentInfo.id) : null),
-    [api, agentInfo, agentTick],
-  );
 
   // Icon for cards that have no agent: the plugin widget's icon, or the agent
   // icon on an agent card still showing its picker.
@@ -597,7 +585,7 @@ export const CanvasViewComponent = memo(function CanvasViewComponent({
         {/* Identity: an agent's status dot and 18px avatar, or the widget's icon */}
         {agentInfo ? (
           <>
-            <StatusDot dot={cardDot(agentInfo, agentDetailed, attentionLevel)} />
+            <StatusDot dot={agentInfo.dot} />
             <AgentAvatar agentId={agentInfo.id} size="2xs" />
           </>
         ) : typeIcon ? (

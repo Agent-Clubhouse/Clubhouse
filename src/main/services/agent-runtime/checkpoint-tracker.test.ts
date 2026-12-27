@@ -17,7 +17,7 @@ const { agents, runtime } = vi.hoisted(() => ({
 vi.mock('../agent-registry', () => ({ agentRegistry: {
   get: (id: string) => agents.get(id), getAllRegistrations: () => new Map(agents),
 } }));
-vi.mock('./index', () => ({ getAgentRuntime: runtime }));
+vi.mock('./registry', () => ({ getAgentRuntime: runtime }));
 vi.mock('../log-service', () => ({ appLog: vi.fn() }));
 vi.mock('../log-failure', () => ({ logFailure: vi.fn() }));
 vi.mock('./checkpoints', async (importOriginal) => ({

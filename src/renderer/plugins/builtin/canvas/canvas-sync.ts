@@ -133,7 +133,10 @@ export function broadcastCanvasState(
   projectId?: string,
   scope?: string,
 ): void {
-  const state = store.getState();
+  broadcastSnapshot(store.getState(), canvasId, projectId, scope);
+}
+
+function broadcastSnapshot(state: CanvasState, canvasId: string, projectId?: string, scope?: string): void {
   const canvas = state.canvases.find((c) => c.id === canvasId);
   if (!canvas) return;
 
@@ -163,6 +166,80 @@ export function broadcastCanvasState(
   };
 
   window.clubhouse.window.broadcastCanvasState(snapshot);
+}
+
+// setViewport replaces the active instance and the canvases array. Only
+// compare the fields included in a snapshot, without building one per frame.
+function onlyViewportChanged(before: CanvasState, after: CanvasState): boolean {
+  return before.activeCanvasId === after.activeCanvasId && before.hydrationSeq === after.hydrationSeq
+    && before.viewport !== after.viewport && before.wiresLoaded === after.wiresLoaded
+    && before.wireDefinitions === after.wireDefinitions && before.zoneWireDefinitions === after.zoneWireDefinitions
+    && before.canvases.length === after.canvases.length && after.canvases.every((canvas, i) => {
+      const old = before.canvases[i];
+      return canvas === old || (canvas.id === after.activeCanvasId && canvas.id === old.id
+        && canvas.name === old.name && canvas.views === old.views && canvas.nextZIndex === old.nextZIndex
+        && canvas.selectedViewId === old.selectedViewId && canvas.zoomedViewId === old.zoomedViewId);
+    });
+}
+
+/** One mounted local board. Forwarded mutations still get an immediate reply above. */
+export function startCanvasBroadcast(store: StoreApi<CanvasState>, projectId: string | undefined, scope: string) {
+  let last: CanvasState | undefined;
+  let pending: ReturnType<typeof setTimeout> | undefined;
+  let release: ReturnType<typeof setTimeout> | undefined;
+
+  function flush() {
+    if (!last) return;
+    // The same store can already hold a paired computer's board on cleanup.
+    // Never send it under the outgoing local project's identity.
+    const current = store.getState();
+    const local = current.dataOrigin === 'local' && current.loaded ? current : last;
+    // Mouse-up or unmount may share a turn with a final store update that
+    // React has not committed yet. A fresh local load supersedes the old tab.
+    if (onlyViewportChanged(last, local)) last = local;
+    else if (pending === undefined) return;
+    clearTimeout(pending);
+    pending = undefined;
+    if (local.hydrationSeq === last.hydrationSeq) broadcastSnapshot(local, last.activeCanvasId, projectId, scope);
+  }
+
+  function update() {
+    const state = store.getState();
+    if (state === last || !state.loaded || state.dataOrigin !== 'local') return;
+    if (last && onlyViewportChanged(last, state)) {
+      last = state;
+      // Do not restart the deadline on each frame of a continuous pan.
+      pending ??= setTimeout(flush, 100);
+      return;
+    }
+    // A tab's pop-out needs its final position even when the main window
+    // switches away. A deleted tab is absent from the current snapshot.
+    if (last && state.activeCanvasId !== last.activeCanvasId) flush();
+    clearTimeout(pending);
+    pending = undefined;
+    last = state;
+    broadcastSnapshot(state, state.activeCanvasId, projectId, scope);
+  }
+
+  function onRelease(event: MouseEvent) {
+    // CanvasWorkspace commits its last animation frame in its own mouse-up
+    // listener. Run after it regardless of which listener was installed first.
+    if (pending === undefined && event.button !== 1) return;
+    release ??= setTimeout(() => { release = undefined; flush(); }, 0);
+  }
+
+  update();
+  window.addEventListener('pointerup', onRelease);
+  window.addEventListener('mouseup', onRelease);
+  return {
+    update,
+    dispose() {
+      window.removeEventListener('pointerup', onRelease);
+      window.removeEventListener('mouseup', onRelease);
+      clearTimeout(release);
+      flush();
+    },
+  };
 }
 
 /**

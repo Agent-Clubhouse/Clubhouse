@@ -6,7 +6,9 @@ import { type DurableAgentConfig, MAX_QUICK_RUN_CHANGES, type McpServerDef, type
 import { replaceManagedWildcards } from '../../../shared/wildcard-replacer';
 import { BUILTIN_BLOCK_IDS, withWorkingIdentity } from './builtins';
 import { composeManagedText, mcpServersOf, resolveSetup, wildcardContextFor } from './resolved-setup';
-import { builtinPart, type ManagedAgentsService, ManagedError } from './service';
+import { builtinPart } from './builtin-index';
+import { ManagedError } from './managed-errors';
+import type { ManagedAgentsService } from './service';
 
 /** What a quick agent gets from a template (#2893, D25). */
 export interface QuickManagedLaunch {

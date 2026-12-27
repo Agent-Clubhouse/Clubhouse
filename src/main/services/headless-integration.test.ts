@@ -31,12 +31,13 @@ vi.mock('./hook-server', () => ({
 // Mock headless-manager
 const mockHeadlessSpawn = vi.fn();
 const mockHeadlessKill = vi.fn();
-const mockHeadlessIsHeadless = vi.fn(() => false);
+const mockHeadlessIsHeadless = vi.hoisted(() => vi.fn<(id: string) => boolean>(() => false));
 const mockReadTranscript = vi.fn(() => null);
+vi.mock('./headless-session', () => ({ isHeadless: mockHeadlessIsHeadless }));
 vi.mock('./headless-manager', () => ({
   spawnHeadless: (...args: unknown[]) => mockHeadlessSpawn(...args),
   kill: (...args: unknown[]) => mockHeadlessKill(...args),
-  isHeadless: (...args: unknown[]) => mockHeadlessIsHeadless(...args),
+  isHeadless: mockHeadlessIsHeadless,
   readTranscript: (...args: unknown[]) => mockReadTranscript(...args),
   hasPid: () => true,
 }));

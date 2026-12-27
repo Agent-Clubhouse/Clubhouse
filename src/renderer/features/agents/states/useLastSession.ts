@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import type { Agent } from '../../../../shared/types';
 import { rendererLog } from '../../../plugins/renderer-logger';
+import { readCardConfig, readCardGit } from '../agentCardReads';
 
 /** Where a sleeping agent left off: its last session and the state of its branch. */
 export interface LastSessionInfo {
@@ -52,8 +53,7 @@ export function useLastSession(agent: Agent, projectPath: string | undefined, en
     (async () => {
       let sessionId: string | null = null;
       try {
-        const configs = await window.clubhouse.agent.listDurable(projectPath);
-        const config = Array.isArray(configs) ? configs.find((c: { id: string }) => c.id === agent.id) : undefined;
+        const config = await readCardConfig(projectPath, agent.id);
         sessionId = config?.lastSessionId ?? null;
       } catch {
         // telemetry-exempt: optional session history; the view just omits it
@@ -102,7 +102,7 @@ export function useLastSession(agent: Agent, projectPath: string | undefined, en
       const loadGit = async () => {
         const t = performance.now();
         try {
-          const gi = await window.clubhouse.git.info(agent.worktreePath || projectPath);
+          const gi = await readCardGit(agent.worktreePath || projectPath);
           if (gi?.hasGit) update({ ahead: gi.ahead ?? 0, remote: gi.remote ?? '', uncommitted: gi.status?.length ?? 0, hasGit: true });
         } catch {
           // telemetry-exempt: not a repo or git unavailable; the branch line is omitted

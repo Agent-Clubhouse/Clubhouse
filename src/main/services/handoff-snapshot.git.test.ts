@@ -1,4 +1,6 @@
-import { execFile } from 'child_process';
+import { execFile, type ChildProcess } from 'child_process';
+import { channel } from 'node:diagnostics_channel';
+import * as streams from 'node:stream/promises';
 import { createHash, randomUUID } from 'crypto';
 import * as fs from 'fs';
 import * as os from 'os';
@@ -7,7 +9,7 @@ import { promisify } from 'util';
 import { EventEmitter } from 'events';
 import { afterAll, afterEach, beforeEach as rawBeforeEach, describe, expect, it as rawIt, vi } from 'vitest';
 import { canonicalHandoffManifest, HANDOFF_TRANSFER_DEFAULTS, HandoffManifestError, type HandoffWorktreeManifest } from '../../shared/handoff-manifest';
-import { checkHandoffSnapshot, HandoffSnapshotError, openHandoffSnapshotArtifact, prepareHandoffSnapshot, verifyHandoffSnapshot, type HandoffSnapshot, type PrepareHandoffSnapshot } from './handoff-snapshot';
+import { checkHandoffSnapshot, HandoffSnapshotError, openHandoffRepository, openHandoffSnapshotArtifact, prepareHandoffSnapshot, verifyHandoffSnapshot, type HandoffSnapshot, type PrepareHandoffSnapshot } from './handoff-snapshot';
 import { CheckpointFixtureLifetime, ownCheckpointExecFile } from '../../../test/checkpoint-fixture-lifetime';
 import { ownedRegistration, preservingFailure } from '../../../test/dispatcher-work-owner';
 import { copyGitFixture } from '../../../test/git-fixture';
@@ -18,6 +20,7 @@ const lifetime = vi.hoisted(() => ({
   current: undefined as CheckpointFixtureLifetime | undefined,
   resources: undefined as HandoffFixtureResources | undefined,
 }));
+vi.mock('node:stream/promises', async (original) => ({ ...await original<typeof import('node:stream/promises')>() }));
 vi.mock('child_process', async (importOriginal) => {
   const actual = await importOriginal<typeof import('child_process')>();
   const { ownCheckpointExecFile } = await import('../../../test/checkpoint-fixture-lifetime');
@@ -42,6 +45,14 @@ let staging: string;
 
 async function git(...args: string[]): Promise<void> {
   await exec('git', args, { cwd: repo });
+}
+
+/** Stage real paths with one fixture blob, without creating thousands of files on disk. */
+async function stagePaths(names: string[]): Promise<void> {
+  const oid = (await exec('git', ['rev-parse', 'HEAD:tracked.txt'], { cwd: repo })).stdout.trim();
+  const input = names.map(name => `100644 ${oid}\t${name}\0`).join('');
+  const index = exec('git', ['update-index', '-z', '--index-info'], { cwd: repo });
+  await Promise.all([index, streams.pipeline([input], index.child.stdin!)]);
 }
 
 async function file(name: string, value: string | Uint8Array): Promise<void> {
@@ -328,6 +339,62 @@ describe('local secret-safe handoff snapshots', { timeout: 30_000 }, () => {
     expect(changed).toBe(true);
     expect(snapshot.manifest.repo.remote).toBe('https://example.com/initial.git');
     expect(snapshot.manifest.files.map((entry) => entry.path)).toEqual(['tracked.txt']);
+  });
+
+  it.each([[600, 1], [2_400, 2]])('checks %i long paths in %i batches per attribute source on each read', async (count, batches) => {
+    const names = Array.from({ length: count }, (_, i) => `dir ${i}/${'字'.repeat(40)}.txt`);
+    names.push('-leading dash.txt', 'space and 字.txt');
+    if (process.platform !== 'win32') names.push('with\nnewline', 'with\ttab');
+    await stagePaths(names);
+    const children: ChildProcess[] = [];
+    const launches = channel('child_process');
+    const observe = (event: unknown) => { children.push((event as { process: ChildProcess }).process); };
+    launches.subscribe(observe);
+    try {
+      const opened = await openHandoffRepository(repo);
+      await opened.assertCurrent();
+    } finally { launches.unsubscribe(observe); }
+    const checks = children.map(child => child.spawnargs).filter(args => args.includes('check-attr'));
+    expect(checks.map(args => args.includes('--cached'))).toEqual(Array(batches * 2).fill([false, true]).flat());
+    for (const args of checks) {
+      expect(args).toContain('--stdin');
+      expect(args).not.toContain(names[0]);
+    }
+  });
+
+  it.each(['bytes', 'paths'])('keeps the leading U+FEFF in a filename after a full batch of %s', async (limit) => {
+    const existing = Object.keys(standardRepositoryFixture.files);
+    // Fill exactly 256 KiB (2,048 NUL-terminated names of 128 bytes, less
+    // the existing paths) or 8,192 entries. The last name sorts after them.
+    const names = limit === 'bytes'
+      ? Array.from({ length: 2_048 }, (_, i) => String(i).padStart(127, '0'))
+      : Array.from({ length: 8_192 - existing.length }, (_, i) => String(i));
+    if (limit === 'bytes') names[0] = names[0].slice(Buffer.byteLength(existing.join('\0') + '\0'));
+    await stagePaths([...names, '\ufefflast.txt']);
+    await openHandoffRepository(repo);
+    // This path is disallowed in a snapshot. Let path validation see it intact.
+    await expect(prepareHandoffSnapshot(options())).rejects.toMatchObject({ code: 'unsafe_entry' });
+  });
+
+  it('rejects a failed attribute write even when Git returns a complete reply', async () => {
+    const send = streams.pipeline;
+    const failed = vi.spyOn(streams, 'pipeline').mockImplementationOnce(async (...args) => {
+      await send(...args);
+      throw new Error('Injected write failure');
+    });
+    try {
+      await expect(openHandoffRepository(repo)).rejects.toMatchObject({ code: 'git_failed' });
+      expect(failed).toHaveBeenCalledOnce();
+    } finally { failed.mockRestore(); }
+  });
+
+  it('refuses an indexed filter at the end of a later batch even when the working attributes unset it', async () => {
+    await stagePaths([...Array.from({ length: 8_200 }, (_, i) => `file-${i}`), 'zz-last.txt']);
+    await file('.gitattributes', 'zz-last.txt filter=qa\n');
+    await git('add', '.gitattributes');
+    await file('.gitattributes', 'zz-last.txt -filter\n');
+    await expect(openHandoffRepository(repo)).rejects.toMatchObject({ code: 'unsupported_repository' });
+    expect(await fs.promises.readdir(staging)).toEqual([]);
   });
 
   it('refuses configured filters before Git diff can execute their clean command', async () => {

@@ -20,7 +20,6 @@ import { previewManagedSetup } from './setup-preview';
 
 // Use the real resolver, composer, provider descriptors and compatibility receipt.
 // Keep catalog access, application settings and worktree inspection local to the test.
-vi.mock('./service', async () => ({ ...await import('./setup-lists'), ...await import('./managed-errors') }));
 vi.mock('./native-preflight', () => ({ inspectNativeInputs: vi.fn() }));
 vi.mock('./builtins', () => ({}));
 vi.mock('../remote-management-authority', () => ({}));

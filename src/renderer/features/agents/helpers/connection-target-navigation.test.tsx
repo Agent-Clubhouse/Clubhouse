@@ -249,7 +249,9 @@ describe('connection Open navigation', () => {
     const manualWires = vi.spyOn(store.getState(), 'loadWires');
     await act(async () => { render(<MainPanel api={api} />); });
     expect(manualLoad).toHaveBeenCalledWith(storage);
-    expect(manualWires).toHaveBeenCalledWith(storage);
+    expect(manualWires).toHaveBeenCalledWith(storage, expect.any(Function));
+    expect(storage.read).toHaveBeenCalledWith('canvas-wires');
+    expect(screen.getByTestId('canvas-workspace')).toBeInTheDocument();
   });
 
   it('offers labeled Home/project/Canvas/node choices, revalidates the selected ID, and explains no owner or incomplete lookup', async () => {

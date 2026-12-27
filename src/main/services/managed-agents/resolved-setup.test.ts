@@ -13,9 +13,6 @@ import {
 } from './resolved-setup';
 import type { ManagedAgentsService } from './service';
 
-vi.mock('./service', async () => ({
-  ...await import('./setup-lists'), ...await import('./managed-errors'),
-}));
 vi.mock('../remote-management-authority', () => ({}));
 vi.mock('./builtins', () => ({}));
 vi.mock('../agent-settings-service', () => ({}));

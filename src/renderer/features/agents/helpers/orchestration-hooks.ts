@@ -1,9 +1,8 @@
 /**
  * Data for the orchestration UI (#2232): an agent's orchestration policy and
- * access ceiling, the app-wide helper cap, and the project's agent configs
- * (the source for helpers, disposed rows and parent links). Main owns all of
- * it; these hooks read it, write through the preload API and re-read when the
- * project's agent configs change.
+ * access ceiling, the app-wide helper cap and the agent's parent link.
+ * Main owns the data. These hooks read it, write through the preload API
+ * and re-read when the project's agent configs change.
  */
 
 import type { HelperRouting } from '../../../../shared/helper-routing';
@@ -22,8 +21,10 @@ import { useProjectStore } from '../../../stores/projectStore';
 import { useUIStore } from '../../../stores/uiStore';
 import { openSettingsPage } from '../../../stores/openSettingsPage';
 import { startRequestsFor, useHelperStartRequestStore } from '../../../stores/helperStartRequestStore';
-import { readThen, useRead } from '../../../hooks/useRead';
-import { useConfigList } from './useConfigList';
+import { readAndFollow, useRead, useReadFor } from '../../../hooks/useRead';
+import { readCardConfig, readHelperSettings } from '../agentCardReads';
+import { useConfigReload } from './useConfigList';
+import { orchestrationRailKeys } from './orchestration-rail';
 import { sameProjectPath } from '../../../utils/project-path';
 import { isDispatcherProjectId } from '../../dispatcher/dispatcherStore';
 import { closeDispatcher, openDispatcher } from '../../dispatcher/dispatcherNav';
@@ -34,13 +35,13 @@ import { errorText } from '../../../../shared/error-text';
 /** The app-wide cap on live helpers, kept current across windows. */
 export function useGlobalHelperCap(): { cap: number; loaded: boolean } {
   const [cap, setCap] = useState<number | null>(null);
-  useEffect(() => {
-    const stop = readThen(() => window.clubhouse.app.getOrchestrationSettings(), (s) => setCap(s?.globalHelperCap ?? DEFAULT_GLOBAL_HELPER_CAP),
-      // The default cap shows; saving still reports its own error.
-      () => setCap(DEFAULT_GLOBAL_HELPER_CAP));
-    const off = window.clubhouse.app.onOrchestrationSettingsChanged?.((s) => setCap(s.globalHelperCap));
-    return () => { stop(); off?.(); };
-  }, []);
+  useEffect(() => readAndFollow(
+    (show) => window.clubhouse.app.onOrchestrationSettingsChanged?.(show) ?? (() => {}),
+    readHelperSettings,
+    (s) => setCap(s?.globalHelperCap ?? DEFAULT_GLOBAL_HELPER_CAP),
+    // The default cap shows; saving still reports its own error.
+    () => setCap(DEFAULT_GLOBAL_HELPER_CAP),
+  ), []);
   return { cap: cap ?? DEFAULT_GLOBAL_HELPER_CAP, loaded: cap !== null };
 }
 
@@ -65,23 +66,20 @@ export function openHelpersSettings(): void {
 export { sameProjectPath };
 
 /**
- * Every durable config in a project, disposed ones included. Re-read when
+ * Keep only this card's presence and parent link. Re-read when
  * main says the project's configs changed (a parent link, creation, disposal
  * or handoff, from any window or an external edit), when the rail's agents in
  * that project change (a helper starts, wakes, sleeps, goes or is kept as a
  * normal agent), and on `reload`.
  */
-export function useProjectAgentConfigs(projectPath: string | undefined, projectId: string | undefined): {
-  configs: DurableAgentConfig[] | null;
-  reload: () => void;
-} {
-  // A string, so the hook re-reads only when an id, status or parent link changes.
-  const railKey = useAgentStore((s) => Object.values(s.agents)
-    .filter((a) => a.projectId === projectId && a.kind === 'durable')
-    .map((a) => `${a.id}:${a.status}:${a.parentAgentId ?? ''}:${a.creationFailed ? 'f' : ''}`)
-    .join(','));
-  const [configs, reload] = useConfigList<DurableAgentConfig>(projectPath, (path) => window.clubhouse.agent.listDurable(path), [railKey], sameProjectPath);
-  return { configs, reload };
+export function useOrchestrationConfig(projectPath: string | undefined, agent: Pick<Agent, 'projectId' | 'id'>) {
+  const railKey = useAgentStore((s) => projectPath ? orchestrationRailKeys(s.agents).projects.get(agent.projectId) : undefined);
+  const [nonce, reload] = useConfigReload(projectPath, sameProjectPath);
+  const ownConfig = useReadFor(!!projectPath, [projectPath, agent.id], async () => {
+    const config = await readCardConfig(projectPath!, agent.id);
+    return config ? { parentAgentId: config.parentAgentId } : null;
+  }, null, { again: [railKey, nonce] });
+  return { ownConfig, reload };
 }
 
 /**
@@ -147,7 +145,7 @@ export function useOrchestration(projectPath: string | undefined, agent: Pick<Ag
   const [error, setError] = useState<string | null>(null);
   const [note, setNote] = useState<string | null>(null);
   const [turnOff, setTurnOff] = useState<TurnOffRequest | null>(null);
-  const [nonce, setNonce] = useState(0);
+  const [nonce, reload] = useConfigReload(projectPath, sameProjectPath);
   const { cap: globalCap } = useGlobalHelperCap();
   const running = agent.status === 'running';
   const agentRef = useRef(agent);
@@ -157,16 +155,6 @@ export function useOrchestration(projectPath: string | undefined, agent: Pick<Ag
   const [policy, setPolicyState] = useRead<ResolvedOrchestrationPolicy | null>(
     !!projectPath, () => window.clubhouse.agent.getOrchestrationPolicy(projectPath!, agent.id), null, [projectPath, agent.id, nonce],
   );
-
-  // The policy follows the agent's config, which can change from elsewhere.
-  useEffect(() => {
-    if (!projectPath) return;
-    const reread = () => setNonce((n) => n + 1);
-    const offConfigs = window.clubhouse.agent.onConfigsChanged?.((changed) => {
-      if (sameProjectPath(changed, projectPath)) reread();
-    });
-    return () => { offConfigs?.(); };
-  }, [projectPath]);
 
   // The ceiling follows the orchestrator's live level, so re-read as it starts and stops. Null shows no ceiling line.
   const [access] = useRead<HelperAccessResolution | null>(
@@ -219,8 +207,8 @@ export function useOrchestration(projectPath: string | undefined, agent: Pick<Ag
   const finishTurnOff = useCallback((next?: ResolvedOrchestrationPolicy) => {
     setTurnOff(null);
     if (next) setPolicyState(next);
-    else setNonce((n) => n + 1);
-  }, []);
+    else reload();
+  }, [reload]);
 
   return useMemo(() => ({
     policy, access, globalCap, saving, error, note, turnOff, setPolicy, setOrchestrate, setHelperSwitch, finishTurnOff,

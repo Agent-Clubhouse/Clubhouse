@@ -22,7 +22,7 @@ import { isDispatcherAgent } from '../../../features/dispatcher/dispatcherStore'
 import { CanvasTabBar, type RemoveCanvasResult } from './CanvasTabBar';
 import { CanvasWorkspace } from './CanvasWorkspace';
 import { setCanvasQueryProvider } from '../../plugin-api-canvas';
-import { applyToActiveCanvas, broadcastCanvasState, sendRemoteCanvasMutation } from './canvas-sync';
+import { applyToActiveCanvas, sendRemoteCanvasMutation, startCanvasBroadcast } from './canvas-sync';
 import { PoppedOutPlaceholder } from '../../../features/popout/PoppedOutPlaceholder';
 import { usePopouts } from '../../../hooks/usePopouts';
 import { isRemoteProjectId, parseNamespacedId, useRemoteProjectStore } from '../../../stores/remoteProjectStore';
@@ -202,18 +202,31 @@ export function MainPanel({ api }: { api: PluginAPI }) {
     await flushResults.get(store);
   }), [flushSave, store]);
 
-  // Whether this mount has loaded the canvas. The store outlives the panel,
-  // but a remount reloads it, so queued agent cards wait for this.
-  const [hydrated, setHydrated] = useState(false);
+  // A store outlives its panel. Its loaded flags can still describe the last
+  // visit, and an edit to that board would be replaced by the pending read.
+  // Check the source during render, before a project switch runs its effects.
+  const [hydratedSource, setHydratedSource] = useState<{
+    store: typeof store;
+    storage: typeof storage;
+    activeHostId: typeof activeHostId;
+  }>();
+  const [loadAttempt, setLoadAttempt] = useState(0);
+  const hydrated = !!navigationHandoff || (hydratedSource?.store === store
+    && hydratedSource.storage === storage && hydratedSource.activeHostId === activeHostId);
+  const ready = hydrated && loaded && originMatchesContext;
   const remoteHydrationReadyRef = useRef(false);
+  const beforeFlush = useRef<ReturnType<typeof store.getState> | null>(null);
+  const restoringWires = useRef<ReadonlySet<McpBindingEntry> | null>(null);
   useEffect(() => {
     let cancelled = false;
+    const source = { store, storage, activeHostId };
     const selectionToken = canvasSelectionToken(isAppMode ? undefined : projectId);
-    setHydrated(false);
+    setHydratedSource(undefined);
     remoteHydrationReadyRef.current = false;
+    beforeFlush.current = null;
+    restoringWires.current = null;
     if (navigationHandoff) {
       consumeCanvasNavigationHandoff(store, navigationHandoff);
-      setHydrated(true);
       return;
     }
     if (isRemoteApp || isRemote) {
@@ -228,29 +241,49 @@ export function MainPanel({ api }: { api: PluginAPI }) {
         // that arrived while the local flush was still in flight.
         const snapshot = latestRemoteCanvases(useRemoteProjectStore.getState(), appHostId, projectId);
         if (snapshot) showRemoteCanvases(store, snapshot, appHostId, projectId);
-        setHydrated(true);
+        setHydratedSource(source);
       })();
       return () => { cancelled = true; remoteHydrationReadyRef.current = false; };
     }
     // Await loadCanvas before loadWires so that wire reconciliation has
     // access to the loaded canvas views.
     (async () => {
-      // A save flushed by the previous mount may still be writing; read after it.
-      await waitForSaveBeforeSwitch(store);
-      if (cancelled) return;
+      // Read after the previous mount's flush, including any newer edit that
+      // is still in the debounce window when that write finishes.
+      beforeFlush.current = store.getState();
+      for (;;) {
+        await waitForSaveBeforeSwitch(store);
+        if (cancelled) return;
+        if (pendingSaveRef.current?.owner !== store) break;
+        flushSave();
+      }
+      beforeFlush.current = null;
       const restored = await store.getState().restoreFailedLocalState(storage);
       if (cancelled) return;
+      const showBoard = () => {
+        applyCanvasSelection(store.getState(), isAppMode ? undefined : projectId);
+        setHydratedSource(source);
+      };
       // Keep the only in-memory copy of edits whose last save failed.
       if (!restored && (!store.getState().autosaveFailed || store.getState().dataOrigin !== 'local')) {
         await store.getState().loadCanvas(storage);
-        if (store.getState().loadError) cancelCanvasSelection(selectionToken);
         if (cancelled) return;
-        await store.getState().loadWires(storage);
+        if (store.getState().loadError) {
+          cancelCanvasSelection(selectionToken);
+          setHydratedSource(source);
+          return;
+        }
+        await store.getState().loadWires(storage, (restoring) => {
+          if (cancelled) return;
+          restoringWires.current = restoring;
+          showBoard();
+        });
+        if (cancelled || restoringWires.current) return;
       }
-      if (!cancelled) { applyCanvasSelection(store.getState(), isAppMode ? undefined : projectId); setHydrated(true); }
+      showBoard();
     })();
     return () => { cancelled = true; cancelCanvasSelection(selectionToken); };
-  }, [store, storage, isRemote, projectId, isRemoteApp, activeHostId, appHostId, flushSave, navigationHandoff]);
+  }, [store, storage, isRemote, projectId, isRemoteApp, activeHostId, appHostId, flushSave, navigationHandoff, loadAttempt]);
 
   // Live updates of the paired computer's canvases
   useEffect(() => {
@@ -318,11 +351,16 @@ export function MainPanel({ api }: { api: PluginAPI }) {
 
   useEffect(() => {
     if (!loaded || !wiresLoaded || !originMatchesContext || navigationUnavailable) return;
+    // Mounting a cached board must not queue a save over the data being read.
+    // Other writers can still edit the store while the previous save drains.
+    if (!ready && (!beforeFlush.current || beforeFlush.current === store.getState())) return;
     if (navigationHandoff && isNavigationHydrationUnchanged(store.getState(), navigationHandoff)) return;
     scheduleSave();
-  }, [canvases, views, viewport, zoomedViewId, wireDefinitions, zoneWireDefinitions, minimapAutoHide, elkAlgorithm, elkDirection, layoutCenterId, loaded, wiresLoaded, originMatchesContext, scheduleSave, navigationHandoff, store, navigationUnavailable]);
+  }, [canvases, views, viewport, zoomedViewId, wireDefinitions, zoneWireDefinitions, minimapAutoHide, elkAlgorithm, elkDirection, layoutCenterId, loaded, wiresLoaded, originMatchesContext, ready, scheduleSave, navigationHandoff, store, navigationUnavailable]);
 
-  useEffect(() => () => flushSave(), [flushSave]);
+  // Switching projects can reuse the panel. Flush the outgoing edit even if
+  // the destination is still loading when the user switches right back.
+  useEffect(() => () => flushSave(), [flushSave, store, storage, activeHostId]);
 
   // ── Agent wake reconciliation ────────────────────────────────────
   // When an agent wakes up (bindings appear in MCP store that match wire
@@ -340,7 +378,7 @@ export function MainPanel({ api }: { api: PluginAPI }) {
     return store.subscribe((state) => { navigationWireDefinitions(state, navigationHandoff); });
   }, [store, navigationHandoff]);
   useEffect(() => {
-    if (!loaded || navigationUnavailable) return;
+    if (!ready || navigationUnavailable) return;
 
     // Group-project targets are checked against the projects on this machine;
     // until those have loaded, such wires wait rather than bind blindly.
@@ -367,11 +405,16 @@ export function MainPanel({ api }: { api: PluginAPI }) {
 
     // Initial reconciliation + periodic re-check (avoids resetting timers
     // on every wireDefinitions/bindings state change)
-    const reconcile = () => reconciler.reconcile(
-      navigationHandoff ? navigationWireDefinitions(store.getState(), navigationHandoff) : wireDefsRef.current,
-      bindingsRef.current,
-    );
-    reconcile();
+    const reconcile = () => {
+      // A slow restore owns only its own pairs. Reconcile other wires as usual.
+      const restoring = restoringWires.current;
+      reconciler.reconcile(
+        navigationHandoff ? navigationWireDefinitions(store.getState(), navigationHandoff) : wireDefsRef.current,
+        restoring?.size ? [...bindingsRef.current, ...restoring] : bindingsRef.current,
+      );
+    };
+    // The restore already tries each saved connection once.
+    if (!restoringWires.current) reconcile();
     const interval = setInterval(reconcile, 2000);
     const offAwoke = navigationHandoff ? window.clubhouse.agent.onAgentAwoke((agentId) => {
       releaseNavigationWiresForAgent(navigationHandoff, agentId);
@@ -386,22 +429,24 @@ export function MainPanel({ api }: { api: PluginAPI }) {
       reconciler.dispose();
       offAwoke?.();
     };
-  }, [loaded, navigationHandoff, navigationUnavailable, store]);
+  }, [ready, navigationHandoff, navigationUnavailable, store]);
 
   // Broadcast canvas state changes to pop-out windows and annex clients
   // (skip for remote projects/app — the satellite broadcasts its own state)
   const scope = isAppMode ? 'global' : 'project';
+  const broadcast = useRef<ReturnType<typeof startCanvasBroadcast> | null>(null);
   useEffect(() => {
-    if (!loaded || isRemote || isRemoteApp || store.getState().dataOrigin !== 'local') return;
-    // Only broadcast from the main window, not from pop-outs
-    if (window.clubhouse.window.isPopout()) return;
-    broadcastCanvasState(
-      store,
-      activeCanvasId,
-      isAppMode ? undefined : api.context.projectId,
-      scope,
-    );
-  }, [store, activeCanvasId, canvases, views, viewport, zoomedViewId, wireDefinitions, zoneWireDefinitions, loaded, isAppMode, isRemote, isRemoteApp, api, scope]);
+    if (!ready || isRemote || isRemoteApp || window.clubhouse.window.isPopout()) return;
+    const owner = startCanvasBroadcast(store, isAppMode ? undefined : projectId, scope);
+    broadcast.current = owner;
+    return () => {
+      broadcast.current = null;
+      owner.dispose();
+    };
+  }, [store, ready, isAppMode, isRemote, isRemoteApp, projectId, scope]);
+  useEffect(() => {
+    broadcast.current?.update();
+  }, [activeCanvasId, canvases, views, viewport, zoomedViewId, wireDefinitions, zoneWireDefinitions, wiresLoaded]);
 
   // ── Remote mutation helper ──────────────────────────────────────
 
@@ -599,7 +644,7 @@ export function MainPanel({ api }: { api: PluginAPI }) {
   const [agentCardTick, setAgentCardTick] = useState(0);
   useEffect(() => subscribeAgentCards(store, () => setAgentCardTick((n) => n + 1)), [store]);
   useEffect(() => {
-    if (!hydrated || !loaded || !originMatchesContext) return;
+    if (!ready) return;
     const { activeCanvasId: canvasId, canvases: all } = store.getState();
     const cards = takeAgentCards(store, canvasId, all.map((c) => c.id));
     if (cards.length === 0) return;
@@ -608,7 +653,7 @@ export function MainPanel({ api }: { api: PluginAPI }) {
     // page often lands just before the user opens the page again.
     scheduleSave();
     flushSave();
-  }, [hydrated, loaded, originMatchesContext, activeCanvasId, agentCardTick, store, placeQueuedAgentCard, scheduleSave, flushSave]);
+  }, [ready, activeCanvasId, agentCardTick, store, placeQueuedAgentCard, scheduleSave, flushSave]);
 
   const handleRemoveZone = useCallback((zoneId: string, removeContents: boolean) => {
     remoteForward({ type: 'removeZone', zoneId, removeContents });
@@ -627,12 +672,10 @@ export function MainPanel({ api }: { api: PluginAPI }) {
     return React.createElement('div', { role: 'alert', className: 'p-4 text-xs text-ctp-subtext0' },
       'The Canvas or target node was deleted before it opened. Return to Connections and retry Open. No replacement Canvas was created.');
   }
-  // The outgoing canvas stays in memory during a flush/load, but its controls
-  // must not apply edits in the destination's context before hydration finishes.
-  if (!loaded || !originMatchesContext) {
+  if (!ready) {
     // A failed load must not fall through to an empty, autosaving canvas —
     // the saved canvas is left untouched until it can be read.
-    if (loadError) {
+    if (hydrated && loadError) {
       return React.createElement('div', {
         className: 'flex flex-col items-center justify-center gap-2 h-full text-ctp-subtext0 text-xs',
         'data-testid': 'canvas-load-error',
@@ -640,10 +683,7 @@ export function MainPanel({ api }: { api: PluginAPI }) {
       React.createElement('span', null, `${loadError}. Your saved canvas has not been modified.`),
       React.createElement('button', {
         className: 'px-2 py-1 rounded bg-surface-1 hover:bg-surface-2 text-ctp-text',
-        onClick: async () => {
-          await store.getState().loadCanvas(storage);
-          await store.getState().loadWires(storage);
-        },
+        onClick: () => setLoadAttempt((attempt) => attempt + 1),
       }, 'Retry'));
     }
     return React.createElement('div', {

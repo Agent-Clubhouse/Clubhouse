@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeEach, onTestFinished, vi } from 'vitest';
 import { createCanvasStore } from './canvas-store';
+import { CANVAS_PERSISTENCE_TIMEOUT_MS } from './canvas-persistence-timeout';
 import type { ScopedStorage } from '../../../../shared/plugin-types';
 
 function createMockStorage(data: Record<string, unknown> = {}): ScopedStorage {
@@ -467,6 +468,7 @@ describe('hydrateFromRemote', () => {
     const mockMcpBinding = {
       bind: vi.fn().mockResolvedValue(undefined),
       setInstructions: vi.fn().mockResolvedValue(undefined),
+      setDisabledTools: vi.fn().mockResolvedValue(undefined),
     };
 
     beforeEach(() => {
@@ -480,6 +482,7 @@ describe('hydrateFromRemote', () => {
       };
       mockMcpBinding.bind.mockClear();
       mockMcpBinding.setInstructions.mockClear();
+      mockMcpBinding.setDisabledTools.mockClear();
     });
 
     it('saves wire definitions to storage', async () => {
@@ -530,6 +533,71 @@ describe('hydrateFromRemote', () => {
       });
       await store.getState().loadWires(storage);
       expect(mockMcpBinding.setInstructions).toHaveBeenCalledWith('a1', 'a2', { '*': 'Be careful' });
+    });
+
+    it.each(['saved', 'edited', 'deleted', 'navigation'] as const)(
+      'finishes an issued bind with the last local settings across a source change (%s)', async (change) => {
+        const wire = {
+          agentId: 'a', targetId: 'browser', targetKind: 'browser' as const, label: 'Browser',
+          instructions: { '*': 'Saved' }, disabledTools: ['click'],
+        };
+        const storage = createMockStorage({ 'canvas-wires': [wire, { ...wire, targetId: 'later' }] });
+        await store.getState().loadCanvas(storage);
+        let release!: () => void;
+        const gate = new Promise<void>((resolve) => { release = resolve; });
+        onTestFinished(release);
+        mockMcpBinding.bind.mockReturnValueOnce(gate);
+        let restoring!: ReadonlySet<unknown>;
+        const loading = store.getState().loadWires(storage, (pending) => { restoring = pending; });
+        await vi.waitFor(() => expect(mockMcpBinding.bind).toHaveBeenCalledTimes(1));
+        expect(restoring.size).toBe(2);
+        const edited = { instructions: { '*': 'Edited' }, disabledTools: ['click', 'type'] };
+        if (change === 'edited') store.getState().updateWireDefinition('a', 'browser', edited);
+        if (change === 'deleted') store.getState().removeWireDefinition('a', 'browser');
+        const { canvases, activeCanvasId } = store.getState();
+        const other = { ...wire, instructions: { '*': 'Other board' }, disabledTools: [] };
+        if (change === 'navigation') {
+          store.getState().hydrateForNavigation({ canvases, wires: [other], zoneWires: [] }, activeCanvasId);
+        } else {
+          store.getState().hydrateFromRemote(canvases, activeCanvasId, [other]);
+        }
+        release();
+        await loading;
+        expect(mockMcpBinding.bind).toHaveBeenCalledTimes(1);
+        expect(restoring.size).toBe(0);
+        expect(store.getState().wireDefinitions).toEqual([other]);
+        if (change === 'deleted') {
+          expect(mockMcpBinding.setInstructions).not.toHaveBeenCalled();
+          expect(mockMcpBinding.setDisabledTools).not.toHaveBeenCalled();
+        } else {
+          const expected = change === 'edited' ? edited : wire;
+          expect(mockMcpBinding.setInstructions).toHaveBeenCalledWith('a', 'browser', expected.instructions);
+          expect(mockMcpBinding.setDisabledTools).toHaveBeenCalledWith('a', 'browser', expected.disabledTools, { restore: true });
+        }
+      },
+    );
+
+    it('finishes a stalled wire read without saving an empty list over the unread file', async () => {
+      const storage = createMockStorage();
+      await store.getState().loadCanvas(storage);
+      let release!: (value: unknown) => void;
+      const gate = new Promise<unknown>((resolve) => { release = resolve; });
+      vi.mocked(storage.read).mockReturnValueOnce(gate);
+      vi.useFakeTimers();
+      try {
+        const loading = store.getState().loadWires(storage);
+        await vi.advanceTimersByTimeAsync(CANVAS_PERSISTENCE_TIMEOUT_MS + 1);
+        expect(store.getState().wiresLoaded).toBe(true);
+        await loading;
+        await store.getState().saveWires(storage);
+        expect(storage.write).not.toHaveBeenCalled();
+        release([{ agentId: 'a', targetId: 'b', targetKind: 'agent', label: 'B' }]);
+        await vi.advanceTimersByTimeAsync(1);
+        expect(mockMcpBinding.bind).not.toHaveBeenCalled();
+      } finally {
+        release([]);
+        vi.useRealTimers();
+      }
     });
 
     it('handles empty storage gracefully', async () => {
@@ -662,6 +730,31 @@ describe('hydrateFromRemote', () => {
         await store.getState().loadWires(storage);
 
         expect(store.getState().wireDefinitions[0].projectName).toBe('CachedName');
+      });
+
+      it('looks up each group once and keeps its cached name if the lookup stalls', async () => {
+        const lookup = vi.mocked(window.clubhouse.groupProject.get);
+        let release!: (value: unknown) => void;
+        lookup.mockReturnValueOnce(new Promise((resolve) => { release = resolve; }));
+        const storage = createMockStorage({
+          'canvas-wires': ['a', 'b', 'c'].map((agentId) => ({
+            agentId, targetId: 'gp-1', targetKind: 'group-project', label: 'GP', projectName: 'Cached',
+          })),
+        });
+        vi.useFakeTimers();
+        try {
+          const loading = store.getState().loadWires(storage);
+          await vi.advanceTimersByTimeAsync(CANVAS_PERSISTENCE_TIMEOUT_MS + 1);
+          expect(store.getState().wiresLoaded).toBe(true);
+          await loading;
+          expect(lookup).toHaveBeenCalledTimes(1);
+          release({ name: 'Late' });
+          await vi.advanceTimersByTimeAsync(1);
+          expect(store.getState().wireDefinitions.map((wire) => wire.projectName)).toEqual(['Cached', 'Cached', 'Cached']);
+        } finally {
+          release(null);
+          vi.useRealTimers();
+        }
       });
 
       it('does not call groupProject.get for non-group-project wires', async () => {

@@ -10,7 +10,7 @@ const getGithubRepoMock = vi.fn(async (): Promise<string | null> => 'acme/app');
 vi.mock('./log-service', () => ({ appLog: vi.fn() }));
 vi.mock('./base-dir', () => ({ getBaseDirPath: () => '/nonexistent-base-dir' }));
 vi.mock('./git-service', () => ({ getGithubRepo: (...args: unknown[]) => getGithubRepoMock(...(args as [])) }));
-vi.mock('./agent-runtime', () => ({ getAgentRuntime: (id: string) => runtimes[id] }));
+vi.mock('./agent-runtime/registry', () => ({ getAgentRuntime: (id: string) => runtimes[id] }));
 
 import { appLog } from './log-service';
 import {

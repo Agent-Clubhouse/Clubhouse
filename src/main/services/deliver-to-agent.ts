@@ -1,5 +1,5 @@
 import type { AgentRuntime, ContentBlock, RuntimeSendOptions, RuntimeSendResult } from '../../shared/chat';
-import { getAgentRuntime } from './agent-runtime';
+import { getAgentRuntime } from './agent-runtime/registry';
 import { isAgentStoppingError } from './agent-runtime/agent-stopping';
 import { isChatAgentBusy, isChatAgentMidTurn } from './agent-runtime/chat-busy';
 import type { AgentDeliveryReceipt } from './agent-delivery-receipt';

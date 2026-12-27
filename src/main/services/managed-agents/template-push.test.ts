@@ -1,11 +1,12 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { ManagedTemplate, ManagedTemplateChange, ManagedTemplateSettings } from '../../../shared/managed-agents-types';
 import type { DurableAgentConfig } from '../../../shared/types';
+import { getAgentGrantChanges } from '../agent-grants-store';
 import type { MissedPush } from './missed-pushes';
 import { describeSkipped, diffTemplates, planAgentPush, withEffortFollowingModel, withPushed } from './template-push';
-import { labelerFor } from './template-settings';
+import { labelerFor, settingsOf } from './template-settings';
 
-vi.mock('../agent-grants-service', () => ({ carriedAgentGrants: () => [], templateLayerGrants: () => [] }));
+vi.mock('../agent-grants-store', () => ({ getAgentGrantChanges: vi.fn() }));
 vi.mock('../free-agent-settings', () => ({ agentAccess: (agent: DurableAgentConfig) => agent.access ?? 'ask', getDefaultAccess: () => 'ask', getPermissionMode: () => 'auto' }));
 
 type Edited = Pick<ManagedTemplate, 'setup' | 'settings'>;
@@ -23,6 +24,22 @@ function plan(current: Edited, next: Edited, to: DurableAgentConfig, missed: Mis
 const keys = (changes: ManagedTemplateChange[]) => changes.map((c) => c.kind === 'setting' ? c.key : c.kind === 'order' ? 'order' : `${c.kind} ${c.id}`);
 
 describe('planAgentPush', () => {
+  it('compares the template layer on push and carries the personal choice when saving a copy', () => {
+    const grant = { action: 'agent.read', target: { kind: 'connected' }, mode: 'allow' } as const;
+    const saved = vi.mocked(getAgentGrantChanges).mockImplementation(id => id === 'one' ? {
+      template: [grant],
+      changes: [{ ...grant, mode: 'ask', by: 'user' }, { action: 'grant.self.write', target: { kind: 'self' }, mode: 'allow' }],
+    } : undefined);
+    const next = template({ grants: [grant] });
+    expect(plan(template(), next, agent()).applicable).toEqual([]);
+    expect(settingsOf(agent()).grants).toEqual([{ ...grant, mode: 'ask' }]);
+    expect(settingsOf(agent({ id: 'other' })).grants).toBeUndefined();
+
+    saved.mockReturnValue(undefined);
+    expect(plan(template(), next, agent()).applicable).toHaveLength(1);
+    expect(settingsOf(agent()).grants).toBeUndefined();
+  });
+
   it.each<[string, ManagedTemplateSettings, ManagedTemplateSettings, Partial<DurableAgentConfig>, string[], ManagedTemplateSettings]>([
     ['a new model takes the template\'s effort with it', { model: 'x', effort: 'high' }, { model: 'y', effort: 'high' }, { model: 'x', effort: 'low' }, ['model', 'effort'], { model: 'y', effort: 'high' }],
     ['a new model without an effort only resets the agent\'s', { model: 'x' }, { model: 'y' }, { model: 'x', effort: 'low' }, ['model', 'effort'], { model: 'y' }],

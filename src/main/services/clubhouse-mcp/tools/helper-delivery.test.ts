@@ -31,7 +31,7 @@ function addRuntime(id: string, kind: 'chat' | 'pty', state: ChatSessionState = 
   return rt;
 }
 
-vi.mock('../../agent-runtime', () => ({
+vi.mock('../../agent-runtime/registry', () => ({
   getAgentRuntime: (id: string) => {
     const rt = runtimes.get(id);
     if (!rt) return undefined;
