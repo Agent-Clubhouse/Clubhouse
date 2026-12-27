@@ -17,6 +17,7 @@ async function syncDesktop(dir: string) {
   }));
   vi.doMock('../../src/main/services/project-store', () => ({ peekProjects: async () => [{ id: 'project', path: dir, name: 'Fixture' }] }));
   vi.doMock('../../src/main/services/agent-registry', () => ({ agentRegistry: { get: (): undefined => undefined } }));
+  vi.doMock('../../src/main/services/agent-runtime/registry', () => import('../../src/main/services/agent-runtime'));
   vi.doMock('../../src/main/services/agent-runtime', () => ({ getAgentRuntime: (): undefined => undefined }));
   vi.doMock('../../src/main/services/dispatcher/dispatcher-service', () => ({
     getDispatcherState: () => ({ enabled: true, agentId: 'dispatcher', path: dir, config: { name: 'Dispatcher' } }),
