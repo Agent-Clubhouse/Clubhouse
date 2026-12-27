@@ -5,7 +5,7 @@ import { useUIStore } from '../stores/uiStore';
 import type { PluginRegistryEntry, PluginRenderMode } from '../../shared/plugin-types';
 import { usePluginStore } from '../plugins/plugin-store';
 import { CANVAS_VIEW_ID } from './coreAppItems';
-import { isRetiredPanel } from './retiredTitleTabs';
+import { hasAppSidebarTab, isRetiredPanel } from './retiredTitleTabs';
 
 export interface LegacyPluginTab { id: string; label: string; icon?: string; mode: PluginRenderMode; layout: 'sidebar-content' | 'full' }
 const EMPTY_IDS: readonly string[] = [];
@@ -96,7 +96,10 @@ export function usePluginView(id: string, app: boolean, projectId: string | null
     const { tab, railItem } = manifest.contributes ?? {};
     // Standalone rail items and deliberate Canvas opens keep their original activation hosts.
     if (!tab) return app && railItem && manifest.scope !== 'project' && (running || canStart) ? 'app' : null;
-    if (tab.layout !== 'full') return null;
+    // A sidebar tab stays on the rail in a project. At Home, a connection
+    // can open its MainPanel directly under the same gates as a full tab.
+    const homeSidebar = app && projectId === null && hasAppSidebarTab(manifest);
+    if (tab.layout !== 'full' && !homeSidebar) return null;
     const project = projectId ? s.projectEnabled[projectId]?.includes(id) : false;
     if (id === CANVAS_VIEW_ID && entry.source === 'builtin') {
       if (app) return running || canStart ? 'app' : null;

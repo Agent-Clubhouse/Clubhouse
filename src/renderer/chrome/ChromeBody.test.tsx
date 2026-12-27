@@ -424,6 +424,65 @@ describe('remapped route recovery', () => {
     <div data-testid="plugin-host">{pluginId}:{mode}</div>);
   afterEach(() => { vi.restoreAllMocks(); });
 
+  it.each(['sidebar-content', undefined] as const)('keeps a dual tab with layout %s at Home until a project opens', async layout => {
+    const content = mockHost();
+    const store = usePluginStore.getState();
+    const plugin = fullPlugin('dual');
+    store.registerPlugin({ ...plugin, contributes: { tab: { label: 'Notes', layout } } }, 'community', '/legacy', 'activated');
+    store.enableForProject('p1', id);
+    // Connections opens the app context by clearing the project before requesting the app route.
+    useProjectStore.getState().setActiveProject(null);
+    useUIStore.getState().setExplorerTab(appRoute);
+    expect(useUIStore.getState().explorerTab).toBe(appRoute);
+    await renderSettled(<ChromeBody />);
+    expect(screen.getByTestId('plugin-host')).toHaveTextContent(`${id}:app`);
+    expect(useProjectStore.getState().activeProjectId).toBeNull();
+    expect(screen.queryByTestId('agent-panel-rail')).toBeNull();
+    act(() => useUIStore.getState().toggleSettings());
+    act(() => useUIStore.getState().toggleSettings());
+    expect(screen.getByTestId('plugin-host')).toHaveTextContent(`${id}:app`);
+    content.mockClear();
+    act(() => useProjectStore.getState().setActiveProject('p1'));
+    expect(content).not.toHaveBeenCalled();
+    expect(useUIStore.getState().explorerTab).toBe('agents');
+    expect(screen.getByTestId(`agent-panel-rail-plugin-${id}`)).toBeVisible();
+    act(() => useUIStore.getState().setExplorerTab(projectRoute, 'p1'));
+    expect(useUIStore.getState().explorerTab).toBe('agents');
+  });
+
+  it('rejects the Home route for a project-only sidebar tab even when enabled globally', () => {
+    const plugin = fullPlugin('project');
+    usePluginStore.getState().registerPlugin({ ...plugin, contributes: { tab: { label: 'Notes' } } }, 'community', '/legacy', 'activated');
+    useProjectStore.getState().setActiveProject(null);
+    useUIStore.getState().setExplorerTab(appRoute);
+    expect(useUIStore.getState().explorerTab).toBe('agents');
+  });
+
+  it('keeps an app sidebar tab behind host, activation and module checks', async () => {
+    const content = mockHost();
+    const store = usePluginStore.getState();
+    const plugin = fullPlugin('dual');
+    store.registerPlugin({ ...plugin, contributes: { tab: { label: 'Notes' } } }, 'community', '/legacy', 'activated');
+    useProjectStore.setState({ activeProjectId: null });
+    useUIStore.setState({ activeHostId: 'sat', explorerTab: appRoute });
+    await renderSettled(<ChromeBody />);
+    expect(screen.getByTestId('annex-disabled-view')).toBeVisible();
+    expect(content).not.toHaveBeenCalled();
+    act(() => useUIStore.getState().setActiveHost(null));
+    expect(screen.getByTestId('plugin-host')).toHaveTextContent(`${id}:app`);
+    content.mockClear();
+    act(() => store.removePluginModule(id));
+    expect(useUIStore.getState().explorerTab).toBe('agents');
+    act(() => {
+      store.setPluginModule(id, { MainPanel: () => null });
+      store.disableApp(id);
+      useProjectStore.getState().setActiveProject(null);
+      useUIStore.getState().setExplorerTab(appRoute);
+    });
+    expect(content).not.toHaveBeenCalled();
+    expect(useUIStore.getState().explorerTab).toBe('agents');
+  });
+
   it.each(['project', 'app'] as const)('recovers %s full tabs without letting stale routes reach either plugin host', async scope => {
     const content = mockHost();
     const store = usePluginStore.getState();
