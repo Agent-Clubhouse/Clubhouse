@@ -4,16 +4,14 @@ import { createHash, randomUUID } from 'crypto';
 import { canonicalHandoffManifest, isSafeHandoffPath, parseHandoffManifest, type HandoffTransferBounds } from '../../shared/handoff-manifest';
 import { HANDOFF_SECRET_CONTENT_MAX_BYTES, scanHandoffSecrets, safeHandoffDiagnosticPath } from '../../shared/handoff-secrets';
 import { HandoffSecretPolicy, isTrustedHandoffSecretPolicy } from './handoff-secret-settings';
-import { HandoffSnapshotError, openHandoffRepository, type HandoffSnapshot } from './handoff-snapshot';
+import { HandoffSnapshotError, openHandoffRepository, type HandoffBlobBatchReader, type HandoffSnapshot } from './handoff-snapshot';
 import { MAX_SESSION_CONFIG_BYTES, SESSION_CONFIG_LIST_SPECS, filterSessionConfigSide, isSessionConfigPath } from './clubhouse-session-config';
-
-type ReadBlobBatch = Awaited<ReturnType<typeof openHandoffRepository>>['readBlobBatch'];
 
 export interface HandoffHistoryRepository {
   repo: { base: string };
   read(args: string[]): Promise<Buffer | null>;
   /** Sender only. The receiver keeps its own flags and authorization per read. */
-  readBlobBatch?: ReadBlobBatch;
+  blobBatchReader?(): Promise<HandoffBlobBatchReader | undefined>;
   assertCurrent(): Promise<void>;
 }
 const COMMIT = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
@@ -72,7 +70,7 @@ const BATCH_OBJECTS = 256;
 const BATCH_CONTENT_BYTES = 2 * 1024 ** 2;
 
 /** Git's batch protocol frames binary bodies by byte count, with one LF after each. */
-async function readHistoryBatches(oids: string[], read: ReadBlobBatch, visit: (oid: string, content?: Buffer) => void): Promise<void> {
+async function readHistoryBatches(oids: string[], read: HandoffBlobBatchReader, visit: (oid: string, content?: Buffer) => void): Promise<void> {
   for (let offset = 0; offset < oids.length; offset += BATCH_OBJECTS) {
     const ids = oids.slice(offset, offset + BATCH_OBJECTS);
     const headers = (await read('--batch-check', ids))?.toString('latin1').split('\n');
@@ -148,8 +146,9 @@ export async function scanHandoffGitHistory(repository: HandoffHistoryRepository
     if (content?.subarray(0, 43).toString() === 'version https://git-lfs.github.com/spec/v1\n') throw new HandoffSnapshotError('unsupported_repository');
     for (const name of blobs.get(oid)!) check(name, content);
   };
-  if (repository.readBlobBatch && blobs.size > 1) {
-    await readHistoryBatches([...blobs.keys()], repository.readBlobBatch, visit);
+  const readBatch = blobs.size > 1 ? await repository.blobBatchReader?.() : undefined;
+  if (readBatch) {
+    await readHistoryBatches([...blobs.keys()], readBatch, visit);
   } else {
     for (const oid of blobs.keys()) {
       const sizeText = (await repository.read(['cat-file', '-s', oid]))?.toString('ascii').trim();

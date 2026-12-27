@@ -66,7 +66,7 @@ function fixture() {
     return Buffer.alloc(0);
   });
   const repository = {
-    repo, root: project, read, readBlobBatch: vi.fn(), assertCurrent: current,
+    repo, root: project, read, blobBatchReader: vi.fn(), assertCurrent: current,
     streamBlob: vi.fn(async (_oid: string, _size: number, sink: (bytes: Buffer) => Promise<void>) => sink(Buffer.from('base'))),
   };
   vi.mocked(openHandoffRepository).mockImplementation(async (dir) => dir === project

@@ -57,7 +57,9 @@ function repository() {
     }
   });
   const repo: HandoffSnapshot['manifest']['repo'] = { remote: null, base, branch: 'main' };
-  return { repo, read, create, output, assertCurrent: vi.fn(async () => {}), streamBlob: vi.fn(), readBlobBatch: vi.fn() };
+  const readBlobBatch = vi.fn();
+  return { repo, read, create, output, assertCurrent: vi.fn(async () => {}), streamBlob: vi.fn(),
+    readBlobBatch, blobBatchReader: async () => readBlobBatch };
 }
 
 afterEach(() => vi.restoreAllMocks());

@@ -50,6 +50,28 @@ it('reads hundreds of distinct sender blobs with bounded Git batches', async () 
   expect(calls.map(args => args.at(-1))).toEqual(['--batch-check', '--batch', '--batch-check', '--batch']);
 });
 
+it.each([
+  ['remote.fixture.promisor', 'true'],
+  ['remote.fixture.one.partialCloneFilter', 'blob:none'],
+  ['extensions.partialClone', 'fixture'],
+])('keeps per-object timeouts for partial clone setting %s', async (key, value) => {
+  fs.writeFileSync(path.join(repo, 'other.txt'), 'another blob');
+  await commit();
+  await git('config', key, value);
+  const repository = await openHandoffRepository(repo);
+  const read = vi.spyOn(repository, 'read');
+  await scanHandoffGitHistory(repository);
+  expect(read.mock.calls.filter(([args]) => args[0] === 'cat-file').map(([args]) => args[1])).toEqual(['-s', 'blob', '-s', 'blob']);
+});
+
+it('rejects empty batches and invalid object names before asking Git for data', async () => {
+  const repository = await openHandoffRepository(repo);
+  const readBatch = await repository.blobBatchReader();
+  expect(readBatch).toBeDefined();
+  await expect(readBatch!('--batch', [])).rejects.toMatchObject({ code: 'git_failed' });
+  await expect(readBatch!('--batch-check', [repository.repo.base, 'HEAD'])).rejects.toMatchObject({ code: 'git_failed' });
+});
+
 it('transports an exact commit and ancestry through a hash-bound bundle', async () => {
   fs.writeFileSync(path.join(repo, 'file.txt'), 'second committed bytes'); await commit('Second');
   const snapshot = await prepareHandoffBundle(await prepared());
