@@ -142,9 +142,9 @@ function useAsync<T>(fn: () => Promise<T>, deps: unknown[]): [T | null, () => vo
   return [value, useCallback(() => setTick((t) => t + 1), [])];
 }
 
-/** Whether two reads agree on everything the review shows. */
+/** The shared poll preserves the file list when every row still matches. */
 function sameStatus(a: GitInfo | null, b: GitInfo | null): boolean {
-  return !!a && !!b && a.branch === b.branch && a.statusError === b.statusError && JSON.stringify(a.status) === JSON.stringify(b.status);
+  return !!a && !!b && a.branch === b.branch && a.statusError === b.statusError && a.status === b.status;
 }
 
 /**

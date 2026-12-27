@@ -77,9 +77,11 @@ export function GitCanvasWidget({ widgetId: _widgetId, api, metadata, onUpdateMe
   // transient/empty poll results so a flaky read doesn't reset the diff view.
   useGitSelectionPersistence(gitInfo, selectedFile, () => setSelectedFile(null));
 
-  // The selected file's diff. It needs the file's staged status, and each new
-  // status re-reads it.
-  const selectedStatus = gitInfo?.status.find((f) => f.path === selectedFile);
+  const status = gitInfo?.status;
+  const { staged, unstaged, untracked, totalChanges } = useMemo(() => partitionGitStatus(status ?? []), [status]);
+
+  // The selected diff needs every fresh read, even when the file list stays the same.
+  const selectedStatus = selectedFile === null ? undefined : status?.find((f) => f.path === selectedFile);
   const { diff: diffData, loading: diffLoading } = useWorkingTreeDiff({
     git,
     filePath: selectedFile,
@@ -120,8 +122,6 @@ export function GitCanvasWidget({ widgetId: _widgetId, api, metadata, onUpdateMe
       </div>
     );
   }
-
-  const { staged, unstaged, untracked, totalChanges } = partitionGitStatus(gitInfo.status);
 
   // Compact mode: narrow width, just show the file list without diff pane
   const isCompact = size.width < 500;

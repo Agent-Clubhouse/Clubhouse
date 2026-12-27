@@ -7,7 +7,7 @@ import {
 import { GitCanvasWidget } from './GitCanvasWidget';
 import type { RemoteGitOps } from './remote-git';
 import { createMockAPI } from '../../testing';
-import type { GitInfo } from '../../../../shared/types';
+import type { GitInfo, GitStatusFile } from '../../../../shared/types';
 
 const clean: GitInfo = { hasGit: true, branch: 'main', branches: ['main'], status: [], log: [], remote: 'origin', ahead: 0, behind: 0, stashCount: 0, hasConflicts: false };
 
@@ -26,6 +26,43 @@ afterEach(() => {
 });
 
 describe('shared Git status poll', () => {
+  it('shares only the file list across equal reads and delivers a fresh revision to both views', async () => {
+    const row = { path: 'a', status: 'M', staged: false };
+    const first = { ...clean, status: [row] };
+    const fresh = Object.freeze({ ...clean, branch: 'work', behind: 2, status: [{ ...row }] });
+    const read = vi.fn().mockResolvedValueOnce(first).mockResolvedValue(fresh);
+    const a: GitInfo[] = [], b: GitInfo[] = [];
+    const target = fakeTarget('shared', read);
+    subscribeGitStatus(target, info => a.push(info));
+    subscribeGitStatus(target, info => b.push(info));
+    await flush();
+    await tick();
+    expect(a).toEqual([first, fresh]);
+    expect(b[1]).toBe(a[1]);
+    expect(a[1]).not.toBe(a[0]);
+    expect(a[1].status).toBe(a[0].status);
+    expect(fresh.status).not.toBe(first.status);
+  });
+
+  it('updates the list on a change to any file field, order or length', async () => {
+    const a = { path: 'a', status: 'M', staged: false };
+    const b = { ...a, path: 'b' };
+    const changes = { path: 'c', origPath: 'old', status: 'D', staged: true, hiddenByGit: 'skip-worktree' } satisfies Required<GitStatusFile>;
+    const rows = [a, b];
+    const received: GitInfo[] = [];
+    let status: GitStatusFile[] = rows;
+    subscribeGitStatus(fakeTarget('k', async () => ({ ...clean, status })), info => received.push(info));
+    await flush();
+    for (const changed of [[b, a], [a], ...Object.entries(changes).map(([key, value]) => [a, { ...b, [key]: value }])]) {
+      status = changed;
+      await tick();
+      expect(received.at(-1)?.status).toStrictEqual(changed);
+      status = rows;
+      await tick();
+      expect(received.at(-1)?.status).toStrictEqual(rows);
+    }
+  });
+
   it('reads once per interval for two views, and stops when the last one leaves', async () => {
     const info = vi.fn(async () => clean);
     const a = vi.fn();
