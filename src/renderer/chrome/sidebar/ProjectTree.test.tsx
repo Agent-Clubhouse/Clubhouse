@@ -48,6 +48,7 @@ const key = (k: string) => document.querySelector<HTMLElement>(`[data-tree-key="
 beforeEach(() => {
   const now = Date.now();
   useChromeStore.setState({
+    projectSort: 'manual', agentSort: 'manual', inactiveProjectIds: [],
     pinnedProjectIds: [], collapsedProjectIds: ['b', 'c'], expandedFolds: [],
     projectActivity: { a: now, b: now, c: now, old: now - 10 * DAY }, idleDays: 7, idleOpen: false,
   });
@@ -378,7 +379,6 @@ describe('ProjectTree sort modes and inactive projects (#2116)', () => {
   beforeEach(async () => {
     const { useToastStore } = await import('../../stores/toastStore');
     useToastStore.setState({ toasts: [] } as never);
-    useChromeStore.setState({ projectSort: 'manual', agentSort: 'manual', inactiveProjectIds: [] });
   });
   const toasts = async () => {
     const { useToastStore } = await import('../../stores/toastStore');

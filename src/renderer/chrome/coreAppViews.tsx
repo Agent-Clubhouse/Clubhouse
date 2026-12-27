@@ -11,5 +11,5 @@ const CORE_APP_VIEWS: Record<string, ComponentType> = {
 };
 
 export function coreAppViewFor(id: string): ComponentType | null {
-  return CORE_APP_VIEWS[id] ?? null;
+  return Object.prototype.hasOwnProperty.call(CORE_APP_VIEWS, id) ? CORE_APP_VIEWS[id] : null;
 }

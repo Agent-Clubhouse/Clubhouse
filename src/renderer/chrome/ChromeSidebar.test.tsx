@@ -11,6 +11,7 @@ async function renderSidebar(ui: React.ReactElement) {
 
 vi.mock('./sidebar/ChromeAgentDialogs', () => ({ ChromeAgentDialogs: () => null }));
 
+import { fullPlugin, pluginSatellite } from './pluginTabTestUtils';
 import { ChromeSidebar } from './ChromeSidebar';
 import { panelScopeKey, useAgentPanelStore } from './agentPanelStore';
 import { TOOLTIP_DELAY_MS } from '../components/Tooltip';
@@ -30,6 +31,7 @@ import {
 import { useGroupProjectsNavStore } from '../features/group-projects/groupProjectsNavStore';
 import { useNetworkSidebarStore, _resetNetworkSidebarForTesting } from './sidebar/networkSidebarStore';
 import { useAgentSettingsPages } from '../features/agents/agentSettingsPages';
+import { useWelcomeTourStore } from '../features/welcome-tour/welcomeTourStore';
 import type { PluginManifest, PluginSource } from '../../shared/plugin-types';
 import type { Agent, AgentDetailedStatus } from '../../shared/types';
 import { useCommandPaletteStore } from '../stores/commandPaletteStore';
@@ -92,10 +94,11 @@ beforeEach(() => {
     },
     selectedCompletedId: null,
   });
-  usePluginStore.setState({ plugins: {}, appEnabled: [] });
+  usePluginStore.setState({ plugins: {}, modules: {}, projectEnabled: {}, appEnabled: [] });
   useGroupProjectsNavStore.setState({ route: null, view: { kind: 'all' }, query: '' });
   useChromeStore.setState({ sidebarWidth: SIDEBAR_DEFAULT, sidebarCollapsed: false, pinnedProjectIds: [], collapsedProjectIds: [], expandedFolds: [] });
-  useUIStore.setState({ activeHostId: null });
+  useUIStore.setState({ activeHostId: null, dispatcherOpen: false, previousExplorerTab: null });
+  useChromeStore.setState({ newAgent: null, projectScopeId: null });
   _resetNetworkSidebarForTesting();
   useAnnexClientStore.setState({ satellites: [] });
   useRemoteProjectStore.setState({ satelliteProjects: {}, remoteAgents: {}, remoteAgentDetailedStatus: {}, remoteProjectIcons: {}, pluginMatchState: {} });
@@ -1381,7 +1384,7 @@ describe('ChromeSidebar', () => {
 describe('ChromeSidebar Dispatcher (#2538)', () => {
   const dispatcher = agent('disp', DISPATCHER_PROJECT_ID, { name: 'Dispatcher', status: 'sleeping' });
   const turnOn = () => {
-    useDispatcherStore.getState().setState({ enabled: true, flagOn: true, agentId: 'disp-work', path: 'dispatcher-work-dir', chatAgentId: 'disp', chatPath: 'dispatcher-dir', config: null });
+    useDispatcherStore.getState().setState({ ...DISPATCHER_OFF, enabled: true, savedOn: true, offReason: null, agentId: 'disp-work', path: 'dispatcher-work-dir', chatAgentId: 'disp', chatPath: 'dispatcher-dir', config: null });
     useAgentStore.setState((s) => ({ agents: { ...s.agents, disp: dispatcher } }));
   };
   beforeEach(() => {
@@ -1829,7 +1832,7 @@ describe('ChromeSidebar Dispatcher (#2538)', () => {
 
   describe('when its agent fails to load (#2572)', () => {
     const config = { id: 'disp', name: 'Dispatcher', color: 'indigo', createdAt: '2026-10-31T00:00:00.000Z' } as DurableAgentConfig;
-    const ON: DispatcherState = { enabled: true, flagOn: true, agentId: 'disp-work', path: 'dispatcher-work-dir', chatAgentId: 'disp', chatPath: 'dispatcher-dir', config };
+    const ON: DispatcherState = { ...DISPATCHER_OFF, enabled: true, savedOn: true, offReason: null, agentId: 'disp-work', path: 'dispatcher-work-dir', chatAgentId: 'disp', chatPath: 'dispatcher-dir', config };
     const originals = { get: window.clubhouse.dispatcher.get, listDurable: window.clubhouse.agent.listDurable };
     /** The shell's pieces: the sync hook, the sidebar, and the view while it's open. */
     function Shell() {
@@ -1939,14 +1942,104 @@ describe('ChromeSidebar feedback button', () => {
 });
 
 
-it('gives an enabled legacy full tab a left-nav row without duplicating native Canvas', async () => {
-  const manifest: PluginManifest = { id: 'legacy-full', name: 'Legacy Full', version: '1', engine: { api: 0.6 }, scope: 'project', contributes: { tab: { label: 'Legacy Full', layout: 'full' } } };
-  usePluginStore.getState().registerPlugin(manifest, 'community', '/legacy', 'activated');
-  usePluginStore.getState().enableForProject('p1', manifest.id);
-  usePluginStore.getState().setPluginModule(manifest.id, { MainPanel: () => null });
-  await renderSidebar(<ChromeSidebar />);
-  fireEvent.click(screen.getByTestId('chrome-plugin-row-legacy-full'));
-  expect(useUIStore.getState().explorerTab).toBe('plugin:legacy-full');
-  expect(screen.getByTestId('chrome-plugin-row-legacy-full')).toHaveAttribute('aria-pressed', 'true');
-  expect(screen.queryByTestId('chrome-plugin-row-canvas')).not.toBeInTheDocument();
+describe('legacy full plugin navigation', () => {
+  it('omits an empty navigation landmark, including after the last plugin unloads', async () => {
+    const { id } = fullPlugin('project');
+    await renderSidebar(<ChromeSidebar />);
+    const views = () => screen.queryByRole('navigation', { name: 'Plugin views' });
+    expect(views()).toBeNull();
+    act(() => usePluginStore.getState().enableForProject('p1', id));
+    expect(views()).toBeVisible();
+    act(() => useProjectStore.setState({ activeProjectId: 'p2' }));
+    expect(views()).toBeNull();
+    act(() => usePluginStore.getState().enableForProject('p2', id));
+    expect(views()).toBeVisible();
+    act(() => usePluginStore.getState().removePluginModule(id));
+    expect(views()).toBeNull();
+  });
+
+  it('clears the Needs you highlight while a full tab covers a waiting agent', async () => {
+    fullPlugin('dual');
+    useProjectStore.setState({ activeProjectId: 'p2' });
+    useAgentStore.setState({ activeAgentId: 'b1' });
+    await renderSidebar(<ChromeSidebar />);
+    const waiting = screen.getByTestId('needs-you-row-b1');
+    expect(waiting).toHaveClass('bg-surface-0');
+    fireEvent.click(screen.getByTestId('chrome-plugin-row-legacy-full'));
+    expect(waiting).not.toHaveClass('bg-surface-0');
+    expect(useAgentStore.getState().activeAgentId).toBe('b1');
+  });
+
+  it('shows one labelled, keyboard-accessible destination at minimum width and records its project route', async () => {
+    const label = 'A very long title for a full layout plugin that cannot fit in the sidebar';
+    const plugin = fullPlugin('dual', 'legacy-full', label);
+    usePluginStore.getState().registerPlugin({ ...plugin, contributes: { ...plugin.contributes, railItem: { label } } }, 'community', '/legacy', 'activated');
+    usePluginStore.getState().enableForProject('p1', plugin.id);
+    useChromeStore.setState({ sidebarWidth: SIDEBAR_MIN });
+    await renderSidebar(<ChromeSidebar />);
+    const row = screen.getByRole('button', { name: label });
+    expect(row).toHaveClass('min-w-0', 'focus-ring-inset');
+    expect(within(row).getByText(label)).toHaveClass('truncate');
+    expect(row.querySelector('svg')).toHaveAttribute('aria-hidden', 'true');
+    expect(row).not.toHaveAttribute('aria-current');
+    expect(screen.queryByLabelText('More app views')).toBeNull();
+    expect(screen.queryByTestId('chrome-plugin-row-canvas')).toBeNull();
+    fireEvent.keyDown(document, { key: 'Tab' });
+    act(() => row.focus());
+    expect(screen.getByRole('tooltip')).toHaveTextContent(label);
+    fireEvent.click(row);
+    expect(useUIStore.getState()).toMatchObject({ explorerTab: 'plugin:legacy-full', projectExplorerTab: { p1: 'plugin:legacy-full' } });
+    expect(row).toHaveAttribute('aria-current', 'page');
+    expect(row).toHaveClass('bg-surface-1', 'text-ctp-text');
+    expect(screen.getByTestId('agent-item-a1')).toHaveAttribute('data-active', 'false');
+    expect(screen.getByTestId('project-tree')).toBeVisible();
+  });
+
+  it.each(['settings', 'help', 'new', 'dispatcher', 'tour'])('leaves %s even when reselecting the underlying tab', async overlay => {
+    const { id } = fullPlugin('project');
+    usePluginStore.getState().enableForProject('p1', id);
+    useUIStore.setState({ explorerTab: `plugin:${id}` });
+    if (overlay === 'new') useChromeStore.getState().openNewAgent('durable');
+    else if (overlay === 'dispatcher') useUIStore.setState({ dispatcherOpen: true });
+    else if (overlay === 'tour') useWelcomeTourStore.setState({ open: true });
+    else useUIStore.getState().setExplorerTab(overlay);
+    await renderSidebar(<ChromeSidebar />);
+    const row = screen.getByTestId('chrome-plugin-row-legacy-full');
+    expect(row).not.toHaveAttribute('aria-current');
+    fireEvent.click(row);
+    expect(useUIStore.getState()).toMatchObject({ dispatcherOpen: false, explorerTab: `plugin:${id}` });
+    expect(useChromeStore.getState().newAgent).toBeNull();
+    expect(useWelcomeTourStore.getState().open).toBe(false);
+    expect(row).toHaveAttribute('aria-current', 'page');
+  });
+
+  it('respects the unsaved agent settings guard before opening a plugin', async () => {
+    fullPlugin('app');
+    useAgentStore.setState({ agentSettingsOpenFor: 'a1' });
+    useAgentSettingsPages.getState().setDirtyPages(['instructions']);
+    try {
+      await renderSidebar(<ChromeSidebar />);
+      fireEvent.click(screen.getByTestId('chrome-plugin-row-legacy-full'));
+      expect(useUIStore.getState().explorerTab).toBe('agents');
+      expect(useAgentSettingsPages.getState().pendingLeave).toBeTypeOf('function');
+      act(() => useAgentSettingsPages.getState().setDirtyPages([]));
+      expect(useUIStore.getState().explorerTab).toBe('plugin:app:legacy-full');
+      expect(useAgentStore.getState().agentSettingsOpenFor).toBeNull();
+    } finally {
+      act(() => useAgentSettingsPages.getState().reset());
+    }
+  });
+
+  it('only offers a matched app tab on a satellite with no project and opens the local app view', async () => {
+    const plugin = fullPlugin('dual');
+    useAnnexClientStore.setState({ satellites: [pluginSatellite(plugin)] });
+    useProjectStore.setState({ activeProjectId: null });
+    useUIStore.setState({ activeHostId: 'sat' });
+    await renderSidebar(<ChromeSidebar />);
+    expect(screen.queryByTestId('chrome-plugin-row-legacy-full')).toBeNull();
+    act(() => useRemoteProjectStore.setState({ pluginMatchState: { sat: [{ id: plugin.id, name: plugin.name, status: 'matched', annexEnabled: true }] } }));
+    fireEvent.click(screen.getByTestId('chrome-plugin-row-legacy-full'));
+    expect(useUIStore.getState()).toMatchObject({ explorerTab: 'plugin:app:legacy-full', activeHostId: null, projectExplorerTab: {} });
+    expect(useProjectStore.getState().activeProjectId).toBeNull();
+  });
 });

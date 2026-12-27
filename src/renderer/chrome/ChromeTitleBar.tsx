@@ -51,22 +51,24 @@ function useBreadcrumb(projectLabel: string | undefined): { parent?: string; mid
   const appPluginId = explorerTab.startsWith('plugin:app:') ? explorerTab.slice('plugin:app:'.length) : null;
   const projectPluginId = !appPluginId && explorerTab.startsWith('plugin:') ? explorerTab.slice('plugin:'.length) : null;
   const pluginId = appPluginId ?? projectPluginId;
-  const dynamicTitle = usePluginStore((s) => (pluginId ? s.pluginTitles[pluginId] : undefined));
+  const dynamicTitle = usePluginStore((s) => pluginId && typeof s.pluginTitles[pluginId] === 'string' ? s.pluginTitles[pluginId] : undefined);
   const appPluginLabel = usePluginStore((s) => {
     if (!appPluginId) return undefined;
     // A core app view has no plugin entry; it names itself.
     const core = chromeCoreAppItemFor(appPluginId);
     if (core) return core.label;
-    const rail = s.plugins[appPluginId]?.manifest.contributes?.railItem;
-    return rail?.title || rail?.label || s.plugins[appPluginId]?.manifest.name;
+    const manifest = s.plugins[appPluginId]?.manifest;
+    const { tab, railItem } = manifest?.contributes ?? {};
+    return [tab?.title, tab?.label, railItem?.title, railItem?.label, manifest?.name].find(value => typeof value === 'string' && value.trim());
   });
   // In a group's workspace the breadcrumb names the group under Group Projects.
   const openGroupId = useGroupProjectsNavStore((nav) => nav.route?.groupId);
   const openGroupName = useGroupProjectStore((s) => (openGroupId ? s.projects.find((p) => p.id === openGroupId)?.name : undefined));
   const projectPluginTitle = usePluginStore((s) => {
     if (!projectPluginId) return undefined;
-    const tab = s.plugins[projectPluginId]?.manifest.contributes?.tab;
-    return tab?.title || tab?.label;
+    const manifest = s.plugins[projectPluginId]?.manifest;
+    const tab = manifest?.contributes?.tab;
+    return [tab?.title, tab?.label, manifest?.name].find(value => typeof value === 'string' && value.trim());
   });
 
   if (newAgentOpen) return { current: 'New agent' };

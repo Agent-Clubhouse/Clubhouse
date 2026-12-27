@@ -1,4 +1,4 @@
-import { sanitizeSvg } from '../utils/sanitize-svg';
+import { PluginTabIcon } from './PluginTabIcon';
 import type { LegacyPluginTab } from './pluginTabSurfaces';
 import type { ReactNode } from 'react';
 import { moveListFocus } from '../components/layers';
@@ -16,22 +16,32 @@ const paths: Record<PanelSurface, ReactNode> = {
 export function AgentPanelRail({ state, onToggle, pluginTabs = [], allowedSurfaces }: {
   state: AgentPanelState; onToggle: (surface: PanelSurface) => void; pluginTabs?: LegacyPluginTab[]; allowedSurfaces?: readonly PanelSurface[];
 }) {
-  const tabs: LegacyPluginTab[] = allowedSurfaces ? [] : pluginTabs;
+  const core = PANEL_SURFACES.filter(surface => !allowedSurfaces || allowedSurfaces.includes(surface));
+  const tabs = allowedSurfaces ? [] : pluginTabs;
+  const button = (surface: PanelSurface, label: string, icon: ReactNode, pluginId?: string) => {
+    const pressed = state.open && state.surface === surface;
+    return (
+      <Tooltip key={surface} content={label} side="left"
+        shortcutAction={pluginId ? undefined : `panel-surface-${PANEL_SURFACES.findIndex(item => item === surface) + 1}`}>
+        <button type="button" aria-label={label} aria-pressed={pressed} aria-controls="agent-panel"
+          data-plugin-surface={pluginId} data-testid={pluginId ? `agent-panel-rail-plugin-${pluginId}` : undefined}
+          onClick={() => onToggle(surface)}
+          className={`focus-ring-inset relative w-full h-10 flex-shrink-0 flex items-center justify-center [&_svg]:w-[18px] [&_svg]:h-[18px] ${pressed ? 'bg-surface-0 text-ctp-text' : 'text-ctp-subtext0 hover:bg-surface-0'}`}>
+          {icon}
+          {state.changed[surface] && <span className="absolute right-1 top-1 text-xs leading-none" aria-label="New activity">●</span>}
+        </button>
+      </Tooltip>
+    );
+  };
   return <div role="toolbar" aria-label="Agent panel surfaces" aria-orientation="vertical" data-testid="agent-panel-rail"
-    className="w-[40px] flex-shrink-0 border-l border-surface-0 bg-ctp-mantle flex flex-col items-stretch"
+    className="w-[40px] flex-shrink-0 border-l border-surface-0 bg-ctp-mantle flex flex-col items-stretch overflow-y-auto"
     onKeyDown={event => {
       const buttons = [...event.currentTarget.querySelectorAll<HTMLButtonElement>('button:not([disabled])')];
       if (buttons.length) moveListFocus(event, buttons);
     }}>
-    {PANEL_SURFACES.filter(surface => !allowedSurfaces || allowedSurfaces.includes(surface)).map(surface => <Tooltip key={surface} content={SURFACE_LABELS[surface]} shortcutAction={`panel-surface-${PANEL_SURFACES.indexOf(surface) + 1}`} side="left">
-      <button type="button" aria-label={SURFACE_LABELS[surface]} aria-pressed={state.open && state.surface === surface}
-        aria-controls="agent-panel" onClick={() => onToggle(surface)}
-        className={`relative w-[40px] h-10 flex items-center justify-center focus-visible:outline focus-visible:outline-2 focus-visible:outline-ctp-blue ${state.open && state.surface === surface ? 'bg-surface-0 text-ctp-text' : 'text-ctp-subtext0 hover:bg-surface-0'}`}>
-        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true">{paths[surface]}</svg>
-        {state.changed[surface] && <span className="absolute right-1 top-1 text-[12px] leading-none" aria-label="New activity">●</span>}
-      </button>
-    </Tooltip>)}
-    {tabs.length > 0 && <div role="separator" data-testid="agent-panel-plugin-divider" className="mx-2 my-1 border-t border-surface-1" />}
-    {tabs.map(tab => <Tooltip key={tab.id} content={tab.label} side="left"><button type="button" aria-label={tab.label} aria-controls="agent-panel" aria-pressed={state.open && state.surface === `plugin:${tab.id}`} data-testid={`agent-panel-rail-plugin-${tab.id}`} onClick={() => onToggle(`plugin:${tab.id}`)} className="relative w-[40px] h-10 flex items-center justify-center text-ctp-subtext0 hover:bg-surface-0 focus-visible:outline focus-visible:outline-2 focus-visible:outline-ctp-blue">{tab.icon ? <span aria-hidden="true" dangerouslySetInnerHTML={{ __html: sanitizeSvg(tab.icon) }} /> : tab.label.slice(0, 1)}{state.changed[`plugin:${tab.id}`] && <span className="absolute right-1 top-1 text-xs" aria-label="New activity">●</span>}</button></Tooltip>)}
+    {core.map(surface => button(surface, SURFACE_LABELS[surface],
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true">{paths[surface]}</svg>))}
+    {core.length > 0 && tabs.length > 0 && <div role="separator" data-testid="agent-panel-plugin-divider" className="mx-2 my-1 border-t border-surface-1" />}
+    {tabs.map(tab => button(`plugin:${tab.id}`, tab.label, <PluginTabIcon icon={tab.icon} size={18} />, tab.id))}
   </div>;
 }

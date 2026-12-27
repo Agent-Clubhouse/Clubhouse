@@ -33,7 +33,10 @@ export function useAgentPanelMcpSync(scope: AgentPanelScope | null): void {
  if (command.seq <= through) continue;
  const request = command.request;
  const previousTab = state.innerTabs.browser?.activeTab;
- state = applyPaneRequest(state, request);
+ const next = applyPaneRequest(state, request);
+ // A background request should not mount the last plugin in a closed panel.
+ if (!state.open && state.surface.startsWith('plugin:') && next.backgroundOpen) next.open = false;
+ state = next;
  if (request?.surface === 'browser') {
  // Mirrors the tab openPane targets: the URL's tab, else the one already active.
  const tabId = request.url ? state.innerTabs.browser?.tabs.find(tab => tab.title === request.url)?.id : previousTab ?? 'browser';

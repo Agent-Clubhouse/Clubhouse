@@ -1,4 +1,8 @@
 import { useAgentPanelMcpSync } from './useAgentPanelMcpSync';
+import { usePluginStore } from '../plugins/plugin-store';
+import { usePluginUpdateStore } from '../stores/pluginUpdateStore';
+import { useAnnexClientStore } from '../stores/annexClientStore';
+import { isRemoteProjectId, namespacedProjectId, parseNamespacedId } from '../stores/remoteProjectStore';
 import { useProjectStore } from '../stores/projectStore';
 import { useLegacyPluginTabs } from './pluginTabSurfaces';
 import { LegacyPluginSurface } from './LegacyPluginSurface';
@@ -26,12 +30,24 @@ export function panelGeometry(available: number, preferred: number) {
 }
 const focusable = 'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"]), [contenteditable="true"]';
 
+/** Loader IDs use the current routing alias. Saved selections use the pinned host and original project ID. */
+function usePanelPluginProject(scope: AgentPanelScope | null) {
+  const active = useProjectStore(s => scope && !scope.allowedSurfaces ? s.activeProjectId : null);
+  const remote = active ? parseNamespacedId(active) : null;
+  const satellite = useAnnexClientStore(s => remote ? s.satellites.find(host => host.id === remote.satelliteId) : undefined);
+  const local = scope?.hostId === 'local' && !isRemoteProjectId(scope.projectId);
+  const pinned = satellite?.fingerprint && `remote:${satellite.fingerprint.toLowerCase()}` === scope?.hostId;
+  const projectId = local ? scope.projectId : pinned ? namespacedProjectId(satellite.id, scope.projectId) : null;
+  return { projectId: projectId === active ? projectId : null, generation: satellite?.connectionGeneration };
+}
+
 /** Stable chat position: opening, resizing or expanding never unmounts the composer. */
 export function AgentPanelShell({ scope, children }: { scope: AgentPanelScope | null; children: ReactNode }) {
   useAgentPanelEditBridge(scope);
   useAgentPanelMcpSync(scope);
-  const projectId = useProjectStore(s => s.activeProjectId);
-  const pluginTabs = useLegacyPluginTabs(projectId).filter(tab => !scope?.allowedSurfaces && tab.layout === 'sidebar-content');
+  const { projectId, generation } = usePanelPluginProject(scope);
+  const pluginTabs = useLegacyPluginTabs(projectId)
+    .filter(tab => projectId && tab.layout === 'sidebar-content');
   const root = useRef<HTMLDivElement>(null);
   const panel = useRef<HTMLElement>(null);
   const sheetToken = useRef<symbol | null>(null);
@@ -39,19 +55,29 @@ export function AgentPanelShell({ scope, children }: { scope: AgentPanelScope | 
   const key = scope ? panelScopeKey(scope) : null;
   const savedState = useAgentPanelStore(s => key ? s.panels[key] ?? DEFAULT_PANEL : DEFAULT_PANEL);
   // Clamp during render as well as in the store: persisted/queued state must never mount a forbidden surface.
-  const surface = clampPanelSurface(scope, savedState.surface);
+  const pluginTab = pluginTabs.find(tab => savedState.surface === `plugin:${tab.id}`);
+  const pluginId = savedState.surface.startsWith('plugin:') ? savedState.surface.slice('plugin:'.length) : null;
+  const missing = !!pluginId && !pluginTab;
+  const surface = clampPanelSurface(scope, missing ? 'files' : savedState.surface);
+  // Never erase a saved selection just because startup or a hot reload is still in progress.
+  const starting = usePluginStore(s => {
+    if (!missing) return false;
+    if (!projectId || !s.projectEnabled[projectId]) return true;
+    // Switching projects stops the previous context before starting the next one.
+    const entry = s.plugins[pluginId];
+    return (entry?.status === 'registered' || entry?.status === 'deactivated') && s.appEnabled.includes(pluginId)
+      && (entry.manifest.scope !== 'project' || s.projectEnabled[projectId].includes(pluginId));
+  });
+  const updating = usePluginUpdateStore(s => missing && !!s.updating[pluginId]);
   const state = surface === savedState.surface ? savedState : { ...savedState, surface };
   // A background open (Follow off) needs its guest registered before anyone visits Browser.
   const liveBrowserTabs = useAgentPanelStore(s => key ? s.liveBrowserTabs[key] : undefined);
   // Leaving a scope drops its requests, so returning with the panel closed loads nothing.
   useLayoutEffect(() => key ? () => useAgentPanelStore.getState().releaseBrowserMounts(key) : undefined, [key]);
   useLayoutEffect(() => {
-    if (scope && surface !== savedState.surface) useAgentPanelStore.getState().update(scope, { surface });
-  }, [scope, surface, savedState.surface]);
-  const pluginTab = pluginTabs.find(tab => state.surface === `plugin:${tab.id}`);
-  useEffect(() => {
-    if (scope && state.surface.startsWith('plugin:') && !pluginTab) useAgentPanelStore.getState().update(scope, { surface: 'files' });
-  }, [scope, state.surface, pluginTab]);
+    if (!scope || surface === savedState.surface || (!scope.allowedSurfaces && (starting || updating))) return;
+    useAgentPanelStore.getState().update(scope, { surface });
+  }, [scope, surface, savedState.surface, starting, updating]);
   const { canSplit, width, max } = panelGeometry(available, state.width);
   const visible = !!scope && state.open;
   const overlay = !canSplit || state.sheet;
@@ -94,6 +120,19 @@ export function AgentPanelShell({ scope, children }: { scope: AgentPanelScope | 
     return () => useAgentPanelStore.getState().setActiveScope(null);
   }, [scope]);
 
+  // If a focused plugin control or rail button disappears, keep keyboard
+  // navigation in the shell. Leave chat and any nested dialog's focus alone.
+  const pluginFocus = useRef<HTMLElement | null>(null);
+  const firstRailButton = () => root.current?.querySelector<HTMLElement>('[aria-controls="agent-panel"]');
+  useLayoutEffect(() => {
+    const focused = pluginFocus.current;
+    if (!focused || focused.isConnected) return;
+    pluginFocus.current = null;
+    if (!scope || document.activeElement !== document.body || (hasOpenModal() && (!sheetToken.current || !isTopModal(sheetToken.current)))) return;
+    const target = visible && panel.current?.querySelector<HTMLElement>(focusable);
+    (target || firstRailButton())?.focus();
+  });
+
   // Opening/closing the panel has its own return target. Responsive changes
   // must not restore that opener before capturing focus from the chat.
   useEffect(() => {
@@ -103,6 +142,7 @@ export function AgentPanelShell({ scope, children }: { scope: AgentPanelScope | 
     return () => {
       const mayRestore = sheetToken.current ? isTopModal(sheetToken.current) : !hasOpenModal();
       if (mayRestore && previousFocus?.isConnected && !previousFocus.closest('[hidden], [inert]')) previousFocus.focus();
+      else if (mayRestore && previousFocus?.matches('[aria-controls="agent-panel"]')) firstRailButton()?.focus();
     };
   }, [visible, key]);
   useEffect(() => {
@@ -153,7 +193,11 @@ export function AgentPanelShell({ scope, children }: { scope: AgentPanelScope | 
     if (state.surface === 'files') useAgentPanelStore.getState().openFile(scope!, id);
     else patch({ innerTabs: { ...state.innerTabs, [state.surface]: { ...tabs!, activeTab: id } } });
   };
-  return <div ref={root} className="relative flex h-full min-w-0 min-h-0" data-testid="agent-panel-shell">
+  return <div ref={root} className="relative flex h-full min-w-0 min-h-0" data-testid="agent-panel-shell"
+    onFocusCapture={event => {
+      const el = event.target;
+      pluginFocus.current = el.closest('[data-plugin-surface]') ? el : null;
+    }}>
     <div className="flex-1 min-w-0 min-h-0" hidden={expanded} inert={modal || expanded ? true : undefined}>{children}</div>
     {visible && !overlay && !expanded && <div role="separator" tabIndex={0} aria-label="Resize agent panel" aria-orientation="vertical"
       aria-valuemin={PANEL_MIN} aria-valuemax={max} aria-valuenow={width}
@@ -220,7 +264,7 @@ export function AgentPanelShell({ scope, children }: { scope: AgentPanelScope | 
           onClick={() => useAgentPanelStore.getState().addTab(scope!, tabSurface!)}>+</button>}
       </div>}
       <div id="agent-panel-inner-content" role={tabs?.activeTab ? 'tabpanel' : undefined} aria-labelledby={tabs?.activeTab ? `agent-panel-tab-${tabs.activeTab}` : undefined} className="flex-1 min-h-0 overflow-auto" data-testid={`agent-panel-surface-${state.surface}`}>
-        {pluginTab && <LegacyPluginSurface key={`${key}:${pluginTab.id}`} tab={pluginTab} />}
+        {visible && pluginTab && projectId && <LegacyPluginSurface key={JSON.stringify([key, projectId, generation, pluginTab.id, pluginTab.mode])} tab={pluginTab} projectId={projectId} />}
         {scope && <>
           {panelSurfaceAllowed(scope, 'files') && <div hidden={state.surface !== 'files'} inert={state.surface !== 'files' ? true : undefined} className="h-full"><AgentPanelFilesSurface key={`files:${key}`} scope={scope} /></div>}
           {panelSurfaceAllowed(scope, 'changes') && <div hidden={state.surface !== 'changes'} inert={state.surface !== 'changes' ? true : undefined} className="h-full"><AgentPanelChangesSurface key={`changes:${key}`} scope={scope} /></div>}

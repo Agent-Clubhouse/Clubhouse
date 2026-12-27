@@ -118,6 +118,14 @@ describe('ChromeTitleBar', () => {
     expect(screen.getByTestId('title-bar').textContent).toContain('Clubhouse');
   });
 
+  it('handles stale project and app routes with inherited object keys while the body recovers', () => {
+    useUIStore.setState({ explorerTab: 'plugin:constructor' });
+    render(<ChromeTitleBar />);
+    expect(screen.getByTestId('title-bar')).toHaveTextContent('Clubhouse');
+    act(() => useUIStore.setState({ explorerTab: 'plugin:app:__proto__' }));
+    expect(screen.getByTestId('title-bar')).toHaveTextContent('__proto__');
+  });
+
   it('names the tab in the title text, and only the title text carries title-bar', () => {
     registerTabPlugin('terminal', 'Terminal');
     usePluginStore.setState({ projectEnabled: { p1: ['terminal'] } });
@@ -173,4 +181,16 @@ describe('ChromeTitleBar', () => {
     expect(screen.getByTestId('title-bar').textContent).toBe('Agents');
   });
 
+});
+
+it('names a full app tab by its manifest tab title before the rail or plugin name', () => {
+  usePluginStore.getState().registerPlugin({
+    id: 'summary', name: 'Summary Plugin', scope: 'dual', engine: { api: 0.8 }, version: '1.0.0',
+    contributes: { tab: { layout: 'full', label: 'Summary', title: 'Full summary' }, railItem: { label: 'Summary menu' } },
+  }, 'community', '/summary', 'activated');
+  useUIStore.setState({ explorerTab: 'plugin:app:summary' });
+  render(<ChromeTitleBar />);
+  expect(screen.getByTestId('title-bar')).toHaveTextContent('Full summary');
+  act(() => usePluginStore.getState().setPluginTitle('summary', 'Working title'));
+  expect(screen.getByTestId('title-bar')).toHaveTextContent('Working title');
 });

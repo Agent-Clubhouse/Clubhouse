@@ -33,7 +33,7 @@ export const DEFAULT_PANEL: AgentPanelState = {
 };
 export const DISPATCHER_PANEL_SURFACES = ['browser', 'artifacts'] as const;
 export const panelSurfaceAllowed = (scope: AgentPanelScope | null, surface: PanelSurface): boolean =>
-  !scope?.allowedSurfaces || scope.allowedSurfaces.includes(surface);
+  isSurface(surface) && (!scope?.allowedSurfaces || scope.allowedSurfaces.includes(surface));
 export function clampPanelSurface(scope: AgentPanelScope | null, surface: PanelSurface): PanelSurface {
   return panelSurfaceAllowed(scope, surface) ? surface
     : scope?.allowedSurfaces?.includes('artifacts') ? 'artifacts' : scope?.allowedSurfaces?.[0] ?? 'files';
@@ -80,7 +80,12 @@ export function loadAgentPanels(): Record<string, AgentPanelState> {
       || !stored.panels || typeof stored.panels !== 'object') return {};
     const result: Record<string, AgentPanelState> = {};
     for (const [key, value] of Object.entries(stored.panels)) {
-      const tuple: unknown = JSON.parse(key);
+      let tuple: unknown;
+      try { tuple = JSON.parse(key); }
+      catch {
+        // telemetry-exempt: malformed local preference key. Keep the other agents' settings.
+        continue;
+      }
       if (!Array.isArray(tuple) || tuple.length !== 3 || !tuple.every(id => typeof id === 'string' && id.length > 0)) continue;
       if (!value || typeof value !== 'object') continue;
       const p = value as Partial<AgentPanelState>;
@@ -154,7 +159,7 @@ export const useAgentPanelStore = create<PanelStore>((set, get) => ({
     // Remote browsers have no tabs to show.
     const seed = open && (next === 'terminal' || (next === 'browser' && scope.hostId === 'local'))
       && !current.innerTabs[next]?.tabs.length ? next : null;
-    get().update(scope, { surface: next, open, changed: { ...current.changed, [next]: false },
+    get().update(scope, { surface: next, open, backgroundOpen: false, changed: { ...current.changed, [next]: false },
       ...(seed ? { innerTabs: appendPanelTab(current.innerTabs, seed) } : {}) });
   },
   addTab: (scope, surface) => {

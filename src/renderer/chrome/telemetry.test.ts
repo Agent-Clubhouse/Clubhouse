@@ -152,13 +152,18 @@ describe('chrome telemetry', () => {
 
 describe('view breadcrumbs (#2098)', () => {
   it('notes each actual view change once, with the view name only, even with telemetry off', () => {
+    // Deduplication spans calls, including the preceding test in a shuffled run.
+    reportChromeView('agents');
     const record = vi.spyOn(window.clubhouse.feedback, 'recordBreadcrumb');
     record.mockClear();
     reportChromeView('plugin:canvas');
     reportChromeView('plugin:canvas');
+    reportChromeView('plugin:legacy-full');
+    reportChromeView('plugin:app:legacy-full');
     reportChromeView('agents');
     expect(record.mock.calls.map(([c]) => c)).toEqual([
       { kind: 'event', code: 'view.canvas' },
+      { kind: 'event', code: 'view.plugin' },
       { kind: 'event', code: 'view.agent' },
     ]);
     record.mockRestore();

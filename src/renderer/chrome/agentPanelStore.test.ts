@@ -158,3 +158,27 @@ describe('first Terminal and Browser tab', () => {
     expect(useAgentPanelStore.getState().panels[panelScopeKey(scope)].innerTabs.browser).toBeUndefined();
   });
 });
+
+describe('legacy surface transitions', () => {
+  it('isolates malformed storage keys from valid selections and leaves the source intact', () => {
+    const stored = JSON.stringify({ version: 1, panels: {
+      invalid: {}, [panelScopeKey(scope)]: { ...DEFAULT_PANEL, open: true, surface: 'plugin:notes', width: 555 },
+    } });
+    localStorage.setItem(PANEL_STORAGE_KEY, stored);
+    expect(loadAgentPanels()[panelScopeKey(scope)]).toMatchObject({ surface: 'plugin:notes', open: true, width: 555 });
+    expect(localStorage.getItem(PANEL_STORAGE_KEY)).toBe(stored);
+  });
+
+  it('rejects malformed runtime shortcuts and only clears the background flag on user toggle', () => {
+    const store = useAgentPanelStore.getState();
+    store.update(scope, { backgroundOpen: true, follow: false, surface: 'plugin:notes', changed: { browser: true } });
+    store.toggle(scope, 'plugin:app:notes');
+    expect(useAgentPanelStore.getState().panels[panelScopeKey(scope)]).toMatchObject({ surface: 'plugin:notes', open: false, backgroundOpen: true });
+    store.toggle(scope);
+    expect(useAgentPanelStore.getState().panels[panelScopeKey(scope)]).toMatchObject({
+      surface: 'plugin:notes', open: true, follow: false, backgroundOpen: false, changed: { browser: true },
+    });
+    store.update(scope, { surface: 'plugin:constructor' });
+    expect(loadAgentPanels()[panelScopeKey(scope)]).toMatchObject({ surface: 'files', open: true, follow: false, changed: { browser: true } });
+  });
+});
