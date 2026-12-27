@@ -3,6 +3,7 @@
 import { useState, useEffect, useMemo, useCallback } from 'react';
 import type { CanvasView, CanvasViewAttention, Viewport, Size } from './canvas-types';
 import type { PluginAPI, PluginAgentDetailedStatus } from '../../../../shared/plugin-types';
+import { useCanvasAgents } from './canvas-agents';
 
 // ── Pure helpers (exported for tests) ────────────────────────────────
 
@@ -144,27 +145,20 @@ export function useCanvasAttention(
   views: CanvasView[],
   api: PluginAPI,
 ): Map<string, CanvasViewAttention> {
-  const [tick, setTick] = useState(0);
-
-  useEffect(() => {
-    const sub = api.agents.onAnyChange(() => setTick((n) => n + 1));
-    return () => sub.dispose();
-  }, [api]);
+  const statuses = useCanvasAgents(api.agents, data => views.map(view =>
+    view.type === 'agent' && view.agentId ? data.detail(view.agentId) : null,
+  ));
 
   return useMemo(() => {
     const map = new Map<string, CanvasViewAttention>();
 
-    for (const view of views) {
-      if (view.type === 'agent' && view.agentId) {
-        const status = api.agents.getDetailedStatus(view.agentId);
-        const att = agentAttention(view.id, status);
-        if (att) map.set(view.id, att);
-      }
-      // Other view types can add attention here in future
-    }
+    views.forEach((view, i) => {
+      const att = agentAttention(view.id, statuses[i]);
+      if (att) map.set(view.id, att);
+    });
 
     return map;
-  }, [views, api, tick]);
+  }, [views, statuses]);
 }
 
 /**

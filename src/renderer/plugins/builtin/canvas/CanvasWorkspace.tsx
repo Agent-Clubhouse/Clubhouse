@@ -1,4 +1,5 @@
 import React, { useCallback, useMemo, useRef, useState, useEffect, useLayoutEffect } from 'react';
+import { useShallow } from 'zustand/react/shallow';
 import type { CanvasView, CanvasViewType, ZoneCanvasView, AgentCanvasView as AgentCanvasViewType, Viewport, Position, Size } from './canvas-types';
 import { GRID_SIZE } from './canvas-types';
 import type { ResizeDirection } from './ResizeHandles';
@@ -14,6 +15,7 @@ import { CanvasControls } from './CanvasControls';
 import { CanvasContextMenu } from './CanvasContextMenu';
 import { CanvasAttentionIndicators } from './CanvasAttentionIndicators';
 import { useCanvasAttention, computeOffScreenIndicators } from './canvas-attention';
+import { isSleeping, useCanvasAgents } from './canvas-agents';
 import { WireOverlay } from './WireOverlay';
 import { WireDragOverlay } from './WireDragOverlay';
 import { WireConfigPopover } from './WireConfigPopover';
@@ -183,8 +185,22 @@ const CanvasViewCard = React.memo(function CanvasViewCard({
   );
 });
 
-const isNotRunning = (agent: { status: string }) => agent.status === 'sleeping' || agent.status === 'error';
-const sleepingIds = (api: PluginAPI) => new Set(api.agents.list().filter(isNotRunning).map((agent) => agent.id));
+// A wire can reach a paired computer outside the plugin's project. Only a
+// different set of sleeping endpoints needs to change how the wires look.
+const remoteSleepers = new WeakMap<object, ReadonlySet<string>>();
+
+function useSleepingAgentIds(api: PluginAPI): Set<string> {
+  const local = useCanvasAgents(api.agents, data => data.sleeping);
+  const remote = useRemoteProjectStore(useShallow(({ remoteAgents }) => {
+    let ids = remoteSleepers.get(remoteAgents);
+    if (!ids) {
+      ids = new Set(Object.keys(remoteAgents).filter(id => isSleeping(remoteAgents[id])));
+      remoteSleepers.set(remoteAgents, ids);
+    }
+    return ids;
+  }));
+  return useMemo(() => new Set([...local, ...remote]), [local, remote]);
+}
 
 export function CanvasWorkspace({
   views,
@@ -338,26 +354,7 @@ export function CanvasWorkspace({
   const nonZoneViews = useMemo(() => views.filter((v) => v.type !== 'zone'), [views]);
 
   // ── Sleeping agent tracking (for wire dimming) ─────────────────
-  const [sleepingLocalIds, setSleepingLocalIds] = useState<ReadonlySet<string>>(() => sleepingIds(api));
-  useEffect(() => {
-    const sub = api.agents.onAnyChange(() => {
-      setSleepingLocalIds((prev) => {
-        const next = sleepingIds(api);
-        if (prev.size === next.size && [...prev].every((id) => next.has(id))) return prev;
-        return next;
-      });
-    });
-    return () => sub.dispose();
-  }, [api]);
-
-  const remoteAgents = useRemoteProjectStore((s) => s.remoteAgents);
-  const sleepingAgentIds = useMemo(() => {
-    const sleeping = new Set<string>(sleepingLocalIds);
-    for (const [nsId, agent] of Object.entries(remoteAgents)) {
-      if (isNotRunning(agent)) sleeping.add(nsId);
-    }
-    return sleeping;
-  }, [sleepingLocalIds, remoteAgents]);
+  const sleepingAgentIds = useSleepingAgentIds(api);
 
   // ── Satellite pause detection ─────────────────────────────────
   const satellitePaused = useAnnexClientStore((s) => s.satellitePaused);

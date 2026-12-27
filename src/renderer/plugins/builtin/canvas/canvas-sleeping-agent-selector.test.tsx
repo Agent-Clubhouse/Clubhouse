@@ -181,7 +181,7 @@ describe('CanvasWorkspace — granular sleeping-agent selector (PERF-1) & remote
       harness.fireChange();
     });
 
-    expect(wireSpy.allSets.length).toBeGreaterThan(initialCalls);
+    expect(wireSpy.allSets.length).toBe(initialCalls);
     expect(wireSpy.allSets.at(-1)).toBe(initialSet);
     expect(wireSpy.memoRenders).toBe(initialMemoRenders);
   });
@@ -250,6 +250,13 @@ describe('CanvasWorkspace — granular sleeping-agent selector (PERF-1) & remote
 
     expect(Array.from(wireSpy.allSets.at(-1) ?? [])).toEqual([remoteSleepId]);
     const rendersBeforeWake = wireSpy.memoRenders;
+
+    act(() => {
+      useRemoteProjectStore.setState(({ remoteAgents }) => ({
+        remoteAgents: { ...remoteAgents, [remoteSleepId]: { ...remoteAgents[remoteSleepId], name: 'Renamed' } },
+      }));
+    });
+    expect(wireSpy.memoRenders).toBe(rendersBeforeWake);
 
     // Remote agent wakes -> removed from sleepingAgentIds and WireOverlay re-renders
     act(() => {
