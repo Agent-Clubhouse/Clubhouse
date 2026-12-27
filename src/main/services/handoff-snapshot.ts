@@ -160,6 +160,8 @@ async function git(context: SnapshotGit, args: string[], missingAllowed: boolean
   }
 }
 
+export type HandoffBlobBatchReader = (mode: '--batch-check' | '--batch', oids: readonly string[]) => Promise<Buffer | null>;
+
 /** Main-only Git access after the same worktree/control checks as snapshot selection. */
 export async function openHandoffRepository(worktreeRoot: string, options: { mutableWorktree?: boolean } = {}) {
   const source = await directory(worktreeRoot);
@@ -177,6 +179,17 @@ export async function openHandoffRepository(worktreeRoot: string, options: { mut
   return {
     repo, root: source.root,
     read: (args: string[], diagnostics: { expected?: boolean } = {}) => gitBytes(context, args, false, diagnostics),
+    async blobBatchReader(): Promise<HandoffBlobBatchReader | undefined> {
+      // Asking for a missing blob's size in a partial clone can fetch it.
+      // Keep the per-object timeout if Git may have to contact a remote.
+      const partial = await gitBytes(context, ['config', '--name-only', '--get-regexp',
+        '^(extensions\\.partialclone|remote\\..*\\.(promisor|partialclonefilter))$'], true);
+      if (partial !== null) return;
+      return async (mode, oids) => {
+        if (!oids.length || oids.some(oid => !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(oid))) throw new HandoffSnapshotError('git_failed');
+        return gitBytes(context, ['cat-file', mode], false, {}, oids.join('\n') + '\n');
+      };
+    },
     streamBlob: async (oid: string, size: number, sink: (bytes: Buffer) => Promise<void>, authorize: () => Promise<void>) => {
       if (!/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(oid) || !Number.isSafeInteger(size) || size < 0 || size > 16 * 1024 ** 3) throw new HandoffSnapshotError('bounds_exceeded');
       await authorize(); await checkRoot();
