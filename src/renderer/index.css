@@ -20,7 +20,7 @@
   --color-ctp-info: rgb(var(--ctp-info));
   --color-ctp-success: rgb(var(--ctp-success));
   --color-ctp-accent2: rgb(var(--ctp-accent2));
-  --color-ctp-emphasis: rgb(var(--ctp-emphasis));
+  --color-ctp-emphasis: rgb(var(--ctp-emphasis, var(--ctp-text)));
   --color-ctp-placeholder: rgb(var(--ctp-placeholder));
   --color-ctp-overlay0: rgb(var(--ctp-overlay0));
   --color-ctp-overlay1: rgb(var(--ctp-overlay1));
@@ -77,16 +77,19 @@
   --ctp-surface1: 69 71 90;
   --ctp-surface2: 88 91 112;
   --ctp-accent: 137 180 250;
+  --ctp-accent2: var(--ctp-accent);
   /* Text on the accent: set per theme by apply-theme (#3086). Mocha's crust. */
   --ctp-on-accent: 17 17 27;
   --ctp-link: 137 180 250;
+  --ctp-tool-link: var(--ctp-text);
   --ctp-warning: 249 226 175;
   --ctp-error: 243 139 168;
   --ctp-info: 137 180 250;
   --ctp-success: 166 227 161;
   --ctp-overlay0: 108 112 134;
   --ctp-overlay1: 127 132 156;
-  /* Bold text and headings in chat. A theme sets `emphasis` to give them a color. */
+  --ctp-overlay: var(--ctp-overlay1);
+  /* Old first-paint caches have text but no emphasis. applyTheme supplies the resolved hue. */
   --ctp-emphasis: var(--ctp-text);
   /* Derived renderer-only contrast tokens (set per theme by apply-theme; Mocha defaults below). */
   --ctp-placeholder: 148 155 180;
@@ -666,11 +669,14 @@ select:not([multiple]):not([size]):not(.select-native) {
 .chat-markdown > :last-child,
 .chat-markdown > .chat-markdown-block:last-child > :last-child { margin-bottom: 0; }
 .chat-markdown p { margin: 0 0 0.625rem; }
-.chat-markdown h1,
-.chat-markdown h2,
-.chat-markdown h3,
-.chat-markdown h4 {
-  color: rgb(var(--ctp-emphasis));
+/* The prompt editor and sent prompts share the colour, but keep their compact spacing. */
+.chat-markdown :is(h1, h2, h3, h4, h5, h6, th, strong),
+.chat-prompt strong,
+.chat-markdown li::marker,
+.chat-prompt li::marker {
+  color: rgb(var(--ctp-emphasis, var(--ctp-text)));
+}
+.chat-markdown :is(h1, h2, h3, h4, h5, h6) {
   font-weight: 600;
   margin: 1.125rem 0 0.5rem;
 }
@@ -687,7 +693,6 @@ select:not([multiple]):not([size]):not(.select-native) {
 .chat-markdown li { margin-bottom: 0.375rem; }
 .chat-markdown li > ul,
 .chat-markdown li > ol { margin: 0.375rem 0 0; }
-.chat-markdown li::marker { color: rgb(var(--ctp-accent)); }
 .chat-markdown code {
   background-color: rgb(var(--ctp-surface0));
   color: rgb(var(--ctp-subtext1));
@@ -708,20 +713,23 @@ select:not([multiple]):not([size]):not(.select-native) {
 .chat-markdown a { color: rgb(var(--ctp-link)); text-decoration: underline; }
 /* Rich chat links (#2351): GitHub references read as link text with a small state-colored icon, never a pill. */
 .chat-rich-link { color: rgb(var(--ctp-link)); text-decoration: underline; }
-.chat-gh-token { color: rgb(var(--ctp-link)); text-decoration: none; }
-.chat-gh-token:hover { text-decoration: underline; }
+.chat-gh-token { color: rgb(var(--ctp-link)); text-decoration: underline; }
 .chat-gh-token svg { display: inline-block; vertical-align: -1px; margin-right: 0.2em; color: rgb(var(--ctp-overlay1)); }
 .chat-gh-token[data-gh-state="open"] svg { color: rgb(var(--ctp-success)); }
 .chat-gh-token[data-gh-state="merged"] svg { color: rgb(var(--ctp-accent2)); }
 .chat-gh-token[data-gh-state="closed"] svg { color: rgb(var(--ctp-error)); }
 .chat-gh-title { margin-left: 0.35em; color: rgb(var(--ctp-subtext1)); }
+/* Links in command and tool output sit on crust. Retain the underline. */
+pre .chat-rich-link,
+pre .chat-gh-token { color: rgb(var(--ctp-tool-link, var(--ctp-text))); }
+pre .chat-gh-title { color: inherit; }
 /* File chips (#2350): a confirmed path reads as a quiet, clickable reference. */
 .chat-file-chip { cursor: pointer; text-decoration: underline dotted rgb(var(--ctp-overlay1)); text-underline-offset: 2px; border-radius: 3px; }
 .chat-file-chip:hover, .chat-file-chip:focus-visible { color: rgb(var(--ctp-accent)); text-decoration-color: currentColor; outline: none; }
 code.chat-file-chip:hover { background: rgb(var(--ctp-surface1)); }
 /* A path chat can't show (missing, not a regular file): visible, not clickable; the title says why. */
 .chat-file-chip-muted { color: rgb(var(--ctp-overlay1)); text-decoration: underline dashed rgb(var(--ctp-surface2)); text-underline-offset: 2px; cursor: help; }
-.chat-markdown strong { color: rgb(var(--ctp-emphasis)); font-weight: 600; }
+.chat-markdown strong { font-weight: 600; }
 /* Bold and links on the callout's fill take the text color so they keep 4.5:1 there in every theme. */
 .chat-markdown p:where(.chat-needs-you) strong { color: rgb(var(--ctp-text)); }
 .chat-markdown p:where(.chat-needs-you) a,
@@ -744,7 +752,7 @@ code.chat-file-chip:hover { background: rgb(var(--ctp-surface1)); }
   /* Summaries are dimmer than chat, and their color falls short on the fill in some themes. */
   color: rgb(var(--ctp-text));
 }
-/* The edge carries the color. The fill stays faint so body text keeps 4.5:1 in every theme: CALLOUT_FILL_ALPHA in theme-contrast.ts. */
+/* The edge carries the color. The fill stays faint so body text keeps 4.5:1 in every theme: CALLOUT_FILL_ALPHA in theme-colors.ts. */
 .chat-markdown blockquote { border-left: 2px solid rgb(var(--ctp-surface1)); padding-left: 0.75rem; color: rgb(var(--ctp-subtext0)); margin: 0 0 0.625rem; }
 .chat-markdown table { display: block; width: max-content; max-width: 100%; overflow-x: auto; border-collapse: collapse; margin: 0 0 0.625rem; font-size: 0.8125rem; }
 /* Cells keep whole words: a wide table scrolls in its own box rather than squeezing to letters. */

@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'fs';
 import { fileURLToPath } from 'url';
 import * as path from 'path';
+import { runInNewContext } from 'node:vm';
 
 // Regression guard for the v0.40+ plugin-launch failure
 //   TypeError: Failed to fetch dynamically imported module
@@ -20,6 +21,29 @@ import * as path from 'path';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const html = readFileSync(path.join(here, 'index.html'), 'utf-8');
+
+describe('first paint from the saved palette in index.html', () => {
+  function restore(cache: object | null) {
+    const script = html.match(/<script nonce="%%NONCE%%">([\s\S]*?)<\/script>/)![1];
+    const vars: Record<string, string> = {};
+    const style = { setProperty: (name: string, value: string) => { vars[name] = value; } };
+    runInNewContext(script, {
+      document: { documentElement: { style } },
+      localStorage: { getItem: (key: string) => key === 'clubhouse-theme-vars' && cache ? JSON.stringify(cache) : null },
+    });
+    return vars;
+  }
+
+  it.each([undefined, '', 'plum', 123, '300 4 5', '1 2'])('leaves the text fallback in effect for an older or invalid emphasis (%s)', emphasis => {
+    expect(restore({ '--ctp-text': '61 34 51', '--ctp-emphasis': emphasis })).toEqual({ '--ctp-text': '61 34 51' });
+  });
+
+  it('keeps the initial palette without a cache and restores valid channels before loading the app', () => {
+    expect(restore(null)).toEqual({});
+    const current = { '--ctp-text': '61 34 51', '--ctp-emphasis': '160 36 97' };
+    expect(restore(current)).toEqual(current);
+  });
+});
 
 function getImportMap(): Record<string, string> {
   const m = html.match(/<script type="importmap"[^>]*>([\s\S]*?)<\/script>/);

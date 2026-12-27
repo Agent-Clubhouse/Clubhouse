@@ -1736,7 +1736,7 @@ export interface ThemeColors {
   overlay: string;
   overlay0: string;
   overlay1: string;
-  /** Bold text and headings in chat. Must not read as a link. Unset means the theme's text color. */
+  /** Chat headings, bold text and list markers. Required in built-ins, derived from the palette for older themes. */
   emphasis?: string;
   /** Mascot brand tints (#2019). Unset falls back to the defaults in index.css. */
   brandClaude?: string;
@@ -1820,6 +1820,11 @@ export interface ThemeDefinition {
   gradients?: ThemeGradients;
   /** The collection a built-in theme came in, such as `Winter` (#2753). Unset for the original built-ins. */
   collection?: string;
+}
+
+/** Built-ins choose their own chat colour. Plugin manifests may predate this role. */
+export interface BuiltinTheme extends ThemeDefinition {
+  colors: ThemeColors & { emphasis: string };
 }
 
 export interface GitStatusFile {

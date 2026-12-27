@@ -103,7 +103,7 @@ export function FilePreviewHost({ popout }: { popout?: boolean }) {
       </header>
       <div className="flex flex-col flex-1 min-h-0 min-w-0 overflow-auto
         [&_.help-content_pre]:bg-ctp-mantle! [&_.help-content_pre]:border [&_.help-content_pre]:border-surface-0
-        [--hljs-attribute:rgb(var(--ctp-warning))] [--hljs-string:rgb(var(--ctp-success))] [--hljs-number:rgb(var(--ctp-emphasis))]">
+        [--hljs-attribute:rgb(var(--ctp-warning))] [--hljs-string:rgb(var(--ctp-success))] [--hljs-number:rgb(var(--ctp-emphasis,var(--ctp-text)))]">
         {current?.error ? <div role="alert" className="p-4 break-words text-xs text-ctp-error">{current.error}</div>
           : preview ? <PreviewBody allowHtmlPreview={allowLocalFiles} preview={preview} target={{ ...target, path }} showOpenHint={false} allowLocalFiles={allowLocalFiles} />
             : <div role="status" className="m-auto text-xs text-ctp-subtext0">Loading…</div>}

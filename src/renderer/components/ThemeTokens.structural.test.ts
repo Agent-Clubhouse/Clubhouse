@@ -87,6 +87,20 @@ function matchRule(line: string): string | null {
   return null;
 }
 
+// Chat uses semantic text utilities for colours. Keep literal sizes and
+// alignment separate, and don't mistake an import of ./text-enrich for a class.
+function chatInkViolation(line: string): string | null {
+  const typography = /^(?:xs|sm|base|lg|(?:\d+)?xl|left|center|right|start|end|justify|wrap|nowrap|balance|pretty|ellipsis|clip|inherit|current|\[\d+(?:\.\d+)?(?:px|rem|em)\])$/;
+  for (const [, utility] of line.matchAll(/(?<![\w/-])text-(\[[^\]]+\]|[\w-]+)/g)) {
+    if (!typography.test(utility) && !/^(ctp|surface)-[\w-]+$/.test(utility)) return 'unrecognised chat text colour';
+  }
+  // A sender stub has an empty agent colour. It never styles chat text.
+  if (/(?:\bcolor['"]?\s*[:=]\s*(?!\s*['"]{2})|--ctp-[\w-]+['"]?\s*:|setProperty\(\s*['"]color['"])/i.test(line)) {
+    return 'inline chat colour override';
+  }
+  return null;
+}
+
 function sourceFiles(dir: string): string[] {
   return readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
     const full = join(dir, entry.name);
@@ -106,12 +120,20 @@ describe('Theme token consistency structural invariants', () => {
     for (const full of sourceFiles(RENDERER_ROOT)) {
       const file = relative(RENDERER_ROOT, full).split(sep).join('/');
       stripComments(readFileSync(full, 'utf-8')).split('\n').forEach((line, index) => {
-        const ruleName = matchRule(line);
+        const chat = file.startsWith('features/agents/chat/') || file.endsWith('/TranscriptText.tsx');
+        const ruleName = matchRule(line) ?? (chat && chatInkViolation(line));
         if (ruleName) violations.push(`${file}:${index + 1} [${ruleName}]: ${line.trim()}`);
       });
     }
 
     expect(violations).toEqual([]);
+  });
+
+  it.each([
+    'className="text-white"', 'className="hover:text-[#358]"', 'className="text-ctpp-accent"',
+    'style={{ color: "salmon" }}', 'element.style.color = "rgb(1 2 3)"', 'style={{ "--ctp-text": "0 0 0" }}',
+  ])('rejects fixed or unknown chat ink in %s', line => {
+    expect(chatInkViolation(line)).not.toBeNull();
   });
 
   it.each([

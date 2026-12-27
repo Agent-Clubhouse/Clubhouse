@@ -19,7 +19,7 @@ export const gruvboxDark = completeTheme({
     error: '#fb6c5c',
     success: '#b8bb26',
     accent2: '#8ec07c',
-    emphasis: '#fe8019',
+    emphasis: '#ffc348',
     overlay0: '#7c6f64',
     overlay1: '#928374',
   },

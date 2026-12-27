@@ -397,6 +397,14 @@ The Annex snapshot carries what the desktop's `AgentAvatar` draws, so a phone ca
 
 Each `snapshot` is complete, so replace the agent rows and `agentIcons` rather than merging them: an image that was removed is simply absent. A new snapshot follows any change to an agent's name, color, emoji or image, wherever it was made: Settings, `agent.update`, the `update_agent` MCP tool, the `clubhouse` CLI, or an edit to `agents.json`. The same goes for a project's name, color, emoji or image, and for a project being added or removed. An icon file replaced directly on disk under the same name is the exception: nothing sends a snapshot for that, and the next one has the new image. An image's bytes are also at `GET /api/v1/icons/agent/:agentId`, the Dispatcher's too while it is on. See [Drawing a sender](#drawing-a-sender) for how to draw these.
 
+### Chat colors
+
+The regular snapshot carries a flat palette in `payload.theme`. With progressive snapshots, take it from the matching `snapshot:tier2`. A live `theme:changed` sends the palette directly in `payload` alongside `terminalColors`. A missed theme change can require a new snapshot on resume.
+
+Use `emphasis` for headings, bold text, list numbers and bullets. Keep links underlined and the **Needs you** text in the normal text color. The desktop sends a readable hex shade from the selected palette, including when a plugin omits the field.
+
+Replace the palette for that host on each update. Older phones can ignore `emphasis` and keep using the other fields. If an older sender omits it or sends an invalid value, derive a readable shade of the incoming accent or fall back to that palette’s readable `text`. Never keep the previous palette’s highlight. See `snapshot.json` and `linked-project-state.json` in `test/fixtures/annex-mobile/`.
+
 ### Snapshot size
 
 Clubhouse Go closes a WebSocket with code 1009 on a frame over 16 MiB, and a phone that reconnects into the same frame never recovers. So a snapshot stays well under it:

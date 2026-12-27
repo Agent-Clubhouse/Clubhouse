@@ -1,10 +1,10 @@
 import { describe, it, expect, afterEach } from 'vitest';
 import { aurora, canyon, daybreak, mist } from './gradient-themes';
-import { THEMES, PACK_THEMES, registerTheme, unregisterTheme, getTheme, getAllThemeIds, onRegistryChange } from './index';
-import { CALLOUT_FILL_ALPHA, SELECTION_SURFACE_MIN_DISTANCE, caretColor, contrastRatio as floorRatio, onAccentColor, placeholderColor, selectionColors } from './theme-contrast';
-import { ThemeId, ThemeDefinition } from '../../shared/types';
+import { BUILTIN_THEMES, THEMES, PACK_THEMES, registerTheme, unregisterTheme, getTheme, getAllThemeIds, onRegistryChange } from './index';
+import { SELECTION_SURFACE_MIN_DISTANCE, caretColor, onAccentColor, placeholderColor, selectionColors, toolLinkColor } from './theme-contrast';
+import { BUILTIN_THEME_IDS, ThemeId, ThemeDefinition } from '../../shared/types';
 import { NEON_CYBERPUNK_THEME } from '../../shared/__fixtures__/neon-cyberpunk-theme';
-import { mixColors } from '../../shared/theme-colors';
+import { CALLOUT_FILL_ALPHA, contrastRatio as floorRatio, mixColors } from '../../shared/theme-colors';
 
 const THEME_IDS = Object.keys(THEMES) as ThemeId[];
 const GRADIENT_THEMES = [aurora, canyon, daybreak, mist];
@@ -24,7 +24,7 @@ const GRADIENT_THEMES = [aurora, canyon, daybreak, mist];
  * lowest values are Solarized Dark's link and accent (4.08), subtext0 (3.37),
  * and Catppuccin Latte's syntax colors (string 2.96, type 2.31).
  *
- * Every theme also keeps `emphasis`, chat's bold text, at 4.5:1 on base, mantle and every gradient stop.
+ * Every theme keeps chat emphasis at 4.5:1 on replies, plans, sent prompts and gradients.
  *
  * Every theme also keeps `error`, the danger button's text (#5826), at 3:1 on base, mantle,
  * every gradient stop and `surface0`, the button's hover fill (checked below).
@@ -155,7 +155,7 @@ describe('theme registry', () => {
   describe('theme colors', () => {
     const requiredColorKeys = [
       'base', 'mantle', 'crust', 'text', 'subtext0', 'subtext1',
-      'surface0', 'surface1', 'surface2', 'accent', 'link',
+      'surface0', 'surface1', 'surface2', 'accent', 'link', 'emphasis',
       'warning', 'error', 'info', 'success', 'accent2', 'overlay', 'overlay0', 'overlay1',
     ];
 
@@ -391,6 +391,29 @@ describe('Workshop pack themes (#2753)', () => {
 });
 
 describe('chat emphasis', () => {
+  // Anchor the hue to a role, never to a list of approved hex values. The
+  // keyword, cyan or gold in these palettes is more characteristic than the
+  // control accent. New themes default to their own primary accent.
+  function reference(theme: ThemeDefinition): string {
+    switch (theme.id) {
+      case 'cherry-blossom':
+      case 'catppuccin-latte':
+      case 'catppuccin-mocha':
+      case 'moonlit-garden': return theme.hljs.keyword;
+      case 'solarized-dark': return theme.colors.accent2;
+      case 'gruvbox-dark': return theme.hljs.function;
+      default: return theme.colors.accent;
+    }
+  }
+
+  // Angle around the grey axis of the RGB cube. Lightening or darkening
+  // a hue preserves this angle. Reject near-grey replacements too.
+  function hue(hex: string): number {
+    const [r, g, b] = [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16));
+    expect(Math.max(r, g, b) - Math.min(r, g, b), hex).toBeGreaterThanOrEqual(32);
+    return Math.atan2(Math.sqrt(3) * (g - b), 2 * r - g - b) * 180 / Math.PI;
+  }
+
   const rgbDistance = (a: string, b: string) => {
     const ch = (hex: string) => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16));
     const [r1, g1, b1] = ch(a);
@@ -398,17 +421,48 @@ describe('chat emphasis', () => {
     return Math.hypot(r1 - r2, g1 - g2, b1 - b2);
   };
 
-  for (const id of THEME_IDS) {
-    const { colors, gradients } = THEMES[id];
-    const backdrops = [colors.base, colors.mantle, ...gradientStops(gradients?.background)];
+  it('covers every built-in, including newly registered collections', () => {
+    expect(THEME_IDS.slice().sort()).toEqual([...BUILTIN_THEME_IDS].sort());
+  });
 
-    it(`${id}: emphasis is distinct from text/accent/link/status and reads at 4.5:1 on base, mantle, gradient stops and "Needs you" callouts`, () => {
-      // Text is what a theme without an emphasis gets, so this also catches a built-in that forgot to name one.
+  for (const [id, theme] of Object.entries(BUILTIN_THEMES)) {
+    const { colors, gradients } = theme;
+    const stops = gradientStops(gradients?.background);
+
+    it(`${id}: shares its palette's hue but is distinct from body text, links and alerts`, () => {
+      const delta = Math.abs(hue(colors.emphasis) - hue(reference(theme)));
+      expect(Math.min(delta, 360 - delta), `${colors.emphasis} vs ${reference(theme)}`).toBeLessThanOrEqual(10);
       expect([colors.text, colors.accent, colors.link, colors.warning, colors.error]).not.toContain(colors.emphasis);
-      expect(rgbDistance(colors.emphasis!, colors.text), `${id} emphasis vs text separation`).toBeGreaterThanOrEqual(40);
-      for (const bg of backdrops) {
-        expect(floorRatio(colors.emphasis!, bg), `on ${bg}`).toBeGreaterThanOrEqual(UI_FLOORS.emphasis);
-        expect(floorRatio(colors.emphasis!, mixColors(bg, colors.warning, CALLOUT_FILL_ALPHA)), `on callout(${bg})`).toBeGreaterThanOrEqual(UI_FLOORS.emphasis);
+      expect(rgbDistance(colors.emphasis, colors.text), `${id} emphasis vs text separation`).toBeGreaterThanOrEqual(40);
+    });
+
+    it(`${id}: reads at 4.5:1 on replies, plans, prompts, gradients and tinted backgrounds`, () => {
+      const gradient = [...stops];
+      if (gradients?.background) {
+        // Catch new colour formats that the built-in hex stop parser would skip.
+        const parts = gradients.background.slice(gradients.background.indexOf('(') + 1, -1).split(',');
+        expect(parts.filter(p => !p.includes('deg'))).toHaveLength(stops.length);
+        expect(stops.length).toBeGreaterThanOrEqual(2);
+      }
+      for (let i = 1; i < stops.length; i++) {
+        // Each sRGB channel stays between its endpoints. Bound the entire
+        // segment using the darkest and lightest possible channel values.
+        const a = stops[i - 1], b = stops[i];
+        for (const bound of [Math.min, Math.max]) {
+          const hex = [1, 3, 5].map(j => bound(parseInt(a.slice(j, j + 2), 16), parseInt(b.slice(j, j + 2), 16)));
+          gradient.push('#' + hex.map(x => x.toString(16).padStart(2, '0')).join(''));
+        }
+      }
+      const backdrops = [colors.base, colors.mantle, colors.crust, colors.surface0, ...gradient];
+      const fills = backdrops.map(bg => mixColors(bg, colors.warning, CALLOUT_FILL_ALPHA));
+      // The diff gutter is on mantle or directly on the active gradient.
+      const diff = [colors.mantle, ...gradient].flatMap(bg =>
+        [colors.success, colors.error].map(tint => mixColors(bg, tint, 0.1)));
+      const ratios = [...backdrops, ...fills, ...diff].map(bg => [bg, contrastRatio(colors.emphasis, bg)] as const);
+      expect(ratios.filter(([, ratio]) => !(ratio >= UI_FLOORS.emphasis))).toEqual([]);
+      const outputLink = toolLinkColor(colors, stops);
+      for (const bg of [colors.crust, ...gradient]) {
+        expect(contrastRatio(outputLink, bg), `${id} tool link on ${bg}`).toBeGreaterThanOrEqual(4.5);
       }
     });
   }
@@ -553,7 +607,7 @@ describe('registerTheme color fallbacks (#2472)', () => {
       overlay: '#5d5d83',
       overlay0: '#434365',
       overlay1: '#5d5d83',
-      emphasis: NEON_CYBERPUNK_THEME.colors.text,
+      emphasis: '#ff3c9e',
     });
   });
 

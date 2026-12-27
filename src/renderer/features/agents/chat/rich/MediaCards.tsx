@@ -238,12 +238,12 @@ export function MediaCard({ card, agentId }: { card: Pick<MediaCardHost, 'path' 
             ? <img src={meta.poster} alt="" className="absolute inset-0 w-full h-full object-contain" data-testid="chat-media-poster" />
             : <span className="absolute inset-0 flex items-center justify-center text-ctp-overlay0"><VideoIcon size={28} /></span>}
           <span className="absolute inset-0 flex items-center justify-center">
-            <span className="w-11 h-11 rounded-full bg-black/60 text-white flex items-center justify-center group-hover:bg-black/75">
+            <span className="w-11 h-11 rounded-full surface-opaque bg-ctp-crust text-ctp-text flex items-center justify-center group-hover:bg-surface-0">
               {playback.state === 'loading' ? <span className="text-[11px]">…</span> : <PlayIcon size={16} />}
             </span>
           </span>
           {shownDuration && (
-            <span className="absolute right-1.5 bottom-1.5 px-1.5 rounded bg-black/65 text-white text-[11px] leading-[18px] tabular-nums" data-testid="chat-media-duration">
+            <span className="absolute right-1.5 bottom-1.5 px-1.5 rounded bg-ctp-crust text-ctp-text text-[11px] leading-[18px] tabular-nums" data-testid="chat-media-duration">
               {resumeAt !== undefined ? `${formatDuration(resumeAt)} / ` : ''}{shownDuration}
             </span>
           )}

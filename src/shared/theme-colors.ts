@@ -11,7 +11,7 @@
  * rules and the shared roles give them (`completeTheme`), so changing a rule can
  * change them too.
  */
-import type { HljsColors, TerminalColors, ThemeColors, ThemeDefinition } from './types';
+import type { BuiltinTheme, HljsColors, TerminalColors, ThemeColors, ThemeDefinition } from './types';
 import { catppuccinMocha } from '../renderer/themes/catppuccin-mocha';
 import { catppuccinLatte } from '../renderer/themes/catppuccin-latte';
 
@@ -19,7 +19,7 @@ import { catppuccinLatte } from '../renderer/themes/catppuccin-latte';
 export type ColorsInput = object | null | undefined;
 
 export interface ThemePalette {
-  colors: ThemeColors;
+  colors: BuiltinTheme['colors'];
   terminal: TerminalColors;
   hljs: HljsColors;
 }
@@ -43,6 +43,42 @@ export function mixColors(from: string, to: string, t: number): string {
   const a = channels(from);
   const b = channels(to);
   return `#${a.map((c, i) => Math.round(c + (b[i] - c) * t).toString(16).padStart(2, '0')).join('')}`;
+}
+
+/** How much `warning` tints the fill of chat's "Needs you" callout. index.css has the same number (`.chat-needs-you`): body text must keep 4.5:1 on it. */
+export const CALLOUT_FILL_ALPHA = 0.04;
+
+function relativeLuminance(hex: string): number {
+  const h = hex.replace('#', '').slice(0, 6);
+  const [r, g, b] = [0, 2, 4].map((i) => parseInt(h.slice(i, i + 2), 16) / 255)
+    .map((c) => (c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4));
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+}
+
+/** WCAG 2 contrast ratio of two `#rrggbb` colors (any alpha is ignored). */
+export function contrastRatio(a: string, b: string): number {
+  const x = relativeLuminance(a);
+  const y = relativeLuminance(b);
+  return (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05);
+}
+
+export function inputBackdrops(
+  colors: { base: string; mantle?: string; crust?: string; surface0?: string },
+  stops: readonly string[] = [],
+): string[] {
+  return [colors.base, colors.mantle, colors.crust, colors.surface0, ...stops].filter((c): c is string => !!c);
+}
+
+export function rgbDistance(a: string, b: string): number {
+  const other = channels(b);
+  return Math.hypot(...channels(a).map((value, i) => value - other[i]));
+}
+
+/** The gradient comes from a theme or a partially validated phone snapshot. */
+export function gradientStops(gradient: unknown): string[] {
+  if (typeof gradient !== 'string') return [];
+  const stops = gradient.match(/#(?:[0-9a-f]{8}|[0-9a-f]{6}|[0-9a-f]{3})\b/gi) ?? [];
+  return stops.map(stop => asColor(stop)!);
 }
 
 /** Derive a key from `from`, which name ThemeColors keys. */
@@ -111,8 +147,6 @@ const COLOR_RULES = {
   overlay0: [['surface2', 'subtext0'], (c) => mixColors(c.surface2, c.subtext0, 1 / 3)],
   overlay1: [['surface2', 'subtext0'], (c) => mixColors(c.surface2, c.subtext0, 2 / 3)],
   overlay: [['overlay1'], (c) => c.overlay1],
-  // Not accent2, which is often the accent: bold text would read as a link.
-  emphasis: [['text'], (c) => c.text],
 } satisfies Partial<Record<keyof ThemeColors, Rule>>;
 
 /** mantle and crust darken base: a lot on a dark theme, a little on a light one. */
@@ -121,6 +155,46 @@ function shadeRules(dark: boolean) {
     mantle: [['base'], (c) => mixColors(c.base, '#000000', dark ? 0.2 : 0.04)],
     crust: [['base'], (c) => mixColors(c.base, '#000000', dark ? 0.4 : 0.08)],
   } satisfies Partial<Record<keyof ThemeColors, Rule>>;
+}
+
+/**
+ * Resolve emphasis once for the renderer, zones and Annex. A missing slot has
+ * already been filled from Latte/Mocha, so check provenance before using it.
+ * Shade the theme's own accent along its hue, trying the other direction too
+ * for monochrome palettes and themes with a missing or inaccurate type.
+ */
+function chatEmphasis(source: Source, dark: boolean, stops: string[]): string {
+  const { colors: c, fromTheme } = source;
+  const surfaces = inputBackdrops(c, stops);
+  // Diff line numbers sit on a lightly tinted mantle or transparent gradient.
+  const diff = [c.mantle, ...stops].flatMap(bg => [c.success, c.error].map(tint => mixColors(bg, tint, 0.1)));
+  const backgrounds = [...surfaces, ...surfaces.map(bg => mixColors(bg, c.warning, CALLOUT_FILL_ALPHA)), ...diff];
+  const score = (color: string) => backgrounds.reduce((min, bg) => Math.min(min, contrastRatio(color, bg)), 4.5);
+  const distinct = (color: string) => rgbDistance(color, c.text) >= 40;
+  const supplied = c.emphasis!;
+  if (fromTheme('emphasis') && /^#[0-9a-f]{6}$/i.test(supplied) && distinct(supplied) && score(supplied) >= 4.5) return supplied;
+
+  const key = (['accent', 'link', 'accent2', 'info', 'success', 'warning', 'error', 'text', 'base'] as const).find(fromTheme);
+  if (!key && !fromTheme('emphasis') && score(supplied) >= 4.5) return supplied; // Empty palette.
+  const seed = key ? c[key] : c.text;
+  const targets = dark ? ['#ffffff', '#000000'] : ['#000000', '#ffffff'];
+  // Start one shade away from the accent so even a link using it looks different.
+  // A gradient spanning light and dark may admit no AA foreground. In that
+  // case keep the best minimum contrast rather than a previous theme's ink.
+  let best = seed;
+  let bestScore = score(best);
+  for (let step = 4; step <= 32; step++) {
+    for (const target of targets) {
+      const candidate = mixColors(seed, target, step / 32);
+      const ratio = score(candidate);
+      if (ratio >= 4.5 && distinct(candidate)) return candidate;
+      if (ratio > bestScore) {
+        best = candidate;
+        bestScore = ratio;
+      }
+    }
+  }
+  return best;
 }
 
 /** Terminal keys with a UI color counterpart. */
@@ -150,6 +224,14 @@ const HLJS_RULES = {
   punctuation: [['overlay1'], (c) => c.overlay1],
 } satisfies Partial<Record<keyof HljsColors, Rule>>;
 
+interface PaletteInput {
+  type?: string;
+  colors?: ColorsInput;
+  gradients?: object;
+  terminal?: ColorsInput;
+  hljs?: ColorsInput;
+}
+
 /**
  * A full palette for a theme. Missing or malformed values are derived from
  * related keys the theme supplies, else taken from Latte (light) or Mocha:
@@ -158,20 +240,30 @@ const HLJS_RULES = {
  * - surface0 ← base toward text; surface1, surface2 ← surface0 toward text
  * - link, info, accent2 ← accent
  * - overlay0, overlay1 ← a third and two thirds from surface2 to subtext0; overlay ← overlay1
- * - emphasis ← text
+ * - emphasis ← the theme's own accent, adjusted for readable chat text
  * - terminal and syntax colors ← their UI counterparts (background ← base, red ← error, comment ← overlay0, …)
  * success, warning and error have no counterpart and come from the base. Each
  * part that was already complete is returned as is.
  */
-export function completeThemePalette(theme: {
-  type?: string;
-  colors?: ColorsInput;
-  terminal?: ColorsInput;
-  hljs?: ColorsInput;
-}): ThemePalette {
+export function completeThemePalette(theme: PaletteInput): ThemePalette {
+  return resolvePalette(theme);
+}
+
+function resolvePalette(theme: PaletteInput, builtinId?: string): ThemePalette {
   const dark = theme.type !== 'light';
   const base = dark ? catppuccinMocha : catppuccinLatte;
   const colors = complete(theme.colors, base.colors, { ...COLOR_RULES, ...shadeRules(dark) }, null);
+  // A built-in may use derivation rules, but never a different palette's
+  // defaults. Leave its actual choice visible to the contrast and hue tests.
+  if (builtinId) {
+    for (const key of Object.keys(base.colors) as (keyof ThemeColors)[]) {
+      if (!colors.source.fromTheme(key)) throw new Error(`Theme ${builtinId}: colors.${key} is not a full hex color`);
+    }
+  } else {
+    const background = (theme.gradients as { background?: unknown } | undefined)?.background;
+    const emphasis = chatEmphasis(colors.source, dark, gradientStops(background));
+    if (colors.value.emphasis !== emphasis) colors.value = { ...colors.value, emphasis };
+  }
   return {
     colors: colors.value,
     terminal: complete(theme.terminal, base.terminal, TERMINAL_RULES, colors.source).value,
@@ -226,17 +318,21 @@ type Derivable<T, Rules> = Omit<T, keyof Rules> & Partial<T>;
 
 /** A built-in theme as it is written down. It must name each color that nothing derives, so nothing is taken from Latte or Mocha. */
 export interface ThemeSource extends Omit<ThemeDefinition, 'colors' | 'hljs' | 'terminal'> {
-  colors: Derivable<ThemeColors, typeof COLOR_RULES & ReturnType<typeof shadeRules>>;
+  colors: Derivable<BuiltinTheme['colors'], typeof COLOR_RULES & ReturnType<typeof shadeRules>>;
   hljs: Derivable<HljsColors, typeof HLJS_RULES & ReturnType<typeof builtinSyntax> & ReturnType<typeof sharedSyntax>>;
   terminal: Derivable<TerminalColors, typeof TERMINAL_RULES & ReturnType<typeof sharedTerminal>>;
 }
 
 /** Throws for a value that isn't a full hex color: `completeThemePalette` would replace a typo without a word. */
-export function completeTheme(theme: ThemeSource): ThemeDefinition {
-  const palette = completeThemePalette(theme);
+export function completeTheme(theme: ThemeSource): BuiltinTheme {
+  if (!/^#[0-9a-f]{6}$/i.test(theme.colors.emphasis)) throw new Error(`Theme ${theme.id}: missing or invalid colors.emphasis`);
+  const palette = resolvePalette(theme, theme.id);
   for (const part of ['colors', 'hljs', 'terminal'] as const) {
     for (const [key, value] of Object.entries(theme[part])) {
-      if ((palette[part] as unknown as Record<string, unknown>)[key] !== value) throw new Error(`Theme ${theme.id}: ${part}.${key} is not a full hex color: ${String(value)}`);
+      const resolved = (palette[part] as unknown as Record<string, unknown>)[key];
+      if (resolved !== value || (part === 'colors' && !/^#[0-9a-f]{6}$/i.test(value))) {
+        throw new Error(`Theme ${theme.id}: ${part}.${key} is not a full hex color: ${String(value)}`);
+      }
     }
   }
   const dark = theme.type === 'dark';
@@ -247,6 +343,6 @@ export function completeTheme(theme: ThemeSource): ThemeDefinition {
 }
 
 /** The themes of one collection. */
-export function completeThemes(collection: string, themes: readonly ThemeSource[]): readonly ThemeDefinition[] {
+export function completeThemes(collection: string, themes: readonly ThemeSource[]): readonly BuiltinTheme[] {
   return themes.map((theme) => completeTheme({ ...theme, collection }));
 }

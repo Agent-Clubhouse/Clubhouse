@@ -1,6 +1,6 @@
 import { create } from 'zustand';
 import { ThemeId, ThemeDefinition } from '../../shared/types';
-import { getTheme, getAllThemeIds, getAllThemes, BUILTIN_THEMES, onRegistryChange } from '../themes';
+import { getTheme, getAllThemeIds, getAllThemes, BUILTIN_THEMES, onRegistryChange, withCompletePalette } from '../themes';
 import { applyTheme } from '../themes/apply-theme';
 import { rendererLog } from '../plugins/renderer-logger';
 import { isGraduatedFlagOn } from '../../shared/graduated-flags';
@@ -17,10 +17,12 @@ function syncTitleBarOverlay(theme: ThemeDefinition): void {
  * Push the applied theme to main. Main can't look plugin or custom themes up
  * by id, and Annex sends these colors to phones.
  */
-function syncActiveThemeToMain(theme: ThemeDefinition, gradientsOn: boolean): void {
+function syncActiveThemeToMain(theme: ThemeDefinition, gradientsOn: boolean, selectedId = theme.id): void {
   try {
     Promise.resolve(window.clubhouse.app.syncActiveTheme({
-      id: theme.id,
+      // Match the selection even if its plugin just unloaded. Main only
+      // broadcasts updates to the selected ID, including this fallback.
+      id: selectedId,
       type: theme.type,
       colors: theme.colors,
       terminal: theme.terminal,
@@ -39,9 +41,9 @@ function syncActiveThemeToMain(theme: ThemeDefinition, gradientsOn: boolean): vo
 }
 
 /** Main-process side effects of applying a theme. */
-function syncAppliedTheme(theme: ThemeDefinition, gradientsOn: boolean): void {
+function syncAppliedTheme(theme: ThemeDefinition, gradientsOn: boolean, selectedId = theme.id): void {
   syncTitleBarOverlay(theme);
-  syncActiveThemeToMain(theme, gradientsOn);
+  syncActiveThemeToMain(theme, gradientsOn, selectedId);
 }
 
 /** Just the fields applyTheme reads, so the push stays plain data. */
@@ -77,7 +79,7 @@ function syncedThemeFor(id: ThemeId, value: unknown): ThemeDefinition | undefine
   if (!t || typeof t !== 'object' || t.id !== id) return undefined;
   if (!t.colors || typeof t.colors !== 'object' || !t.terminal || typeof t.terminal !== 'object') return undefined;
   if (!t.hljs || typeof t.hljs !== 'object') return undefined;
-  return t as ThemeDefinition;
+  return withCompletePalette(t as ThemeDefinition);
 }
 
 interface ThemeState {
@@ -126,7 +128,7 @@ export const useThemeStore = create<ThemeState>((set, get) => ({
       // phones. The theme main sent is already what main has: only this window's
       // title bar needs it, and pushing it back would start a sync loop.
       if (fromMain) syncTitleBarOverlay(theme);
-      else if (theme.id === id || !popout) syncAppliedTheme(theme, experimentalGradients);
+      else if (theme.id === id || !popout) syncAppliedTheme(theme, experimentalGradients, id);
       set({ themeId: id, theme, experimentalGradients, availableThemeIds: getAllThemeIds() });
     } catch {
       if (version !== themeLoadVersion) return;
@@ -151,7 +153,7 @@ export const useThemeStore = create<ThemeState>((set, get) => ({
     const previous = get().experimentalGradients;
     const show = (value: boolean) => {
       applyTheme(get().theme, { experimentalGradients: value });
-      syncActiveThemeToMain(get().theme, value);
+      syncActiveThemeToMain(get().theme, value, get().themeId);
       set({ experimentalGradients: value });
     };
     show(on);
@@ -204,7 +206,7 @@ onRegistryChange(() => {
     if (store.theme.id !== fallback.id) {
       try { localStorage.removeItem('clubhouse-theme-vars'); } catch { /* ignore */ }
       applyTheme(fallback, { experimentalGradients: store.experimentalGradients });
-      syncAppliedTheme(fallback, store.experimentalGradients);
+      syncAppliedTheme(fallback, store.experimentalGradients, store.themeId);
       useThemeStore.setState({ theme: fallback });
     }
   } else {

@@ -697,6 +697,12 @@ describe('app-handlers', () => {
         expect(await handleHandlers.get(IPC.APP.GET_THEME)!({})).toEqual({ themeId: 'dark', activeTheme: forge.definition });
       });
 
+      it('ignores a stale saved palette when a selected pack is unavailable', async () => {
+        await handleHandlers.get(IPC.APP.SYNC_ACTIVE_THEME)!({}, { id: forge.id, colors: workshop.colors });
+        vi.mocked(themeService.getSettings).mockReturnValueOnce({ themeId: forge.id, activeTheme: forge.definition } as never);
+        expect(await handleHandlers.get(IPC.APP.GET_THEME)!({})).toEqual({ themeId: forge.id });
+      });
+
       it.each([
         ['a synced theme that is not the selected one', { ...forge, id: 'catppuccin-mocha' }],
         ['a synced theme without a definition', workshop],

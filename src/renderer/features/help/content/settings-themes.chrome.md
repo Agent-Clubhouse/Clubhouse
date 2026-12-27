@@ -6,6 +6,10 @@ Open Settings with `⌘,` and pick **Display & UI**.
 
 Pick a theme and it applies right away, terminals included.
 
+In chat, headings, bold text, list numbers and bullets share a highlight from the theme’s palette. Cherry Blossom uses a deep pink and Wisteria uses violet. Links are underlined. The **Needs you** box keeps the regular text color.
+
+Older themes and plugins work too. When a highlight is missing or hard to read, Clubhouse picks a readable shade from the theme’s own colors.
+
 | Theme | Style |
 |-------|-------|
 | **Catppuccin Mocha** | Dark, warm pastels (the default) |

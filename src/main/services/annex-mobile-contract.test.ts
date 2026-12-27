@@ -33,6 +33,7 @@ import { noteRoutingPolicyChanged } from './helper-routing-changes';
 import { _settleHelperRoutingForTesting } from './helper-routing';
 import type { HelperStartWarning } from '../../shared/helper-routing';
 import { QUOTA_STALE_MS, quotaRefetchDelaySeconds } from '../../shared/helper-routing';
+import { catppuccinMocha } from '../../renderer/themes/catppuccin-mocha';
 import { CLAUDE_WORKING_WINDOW_NOTE } from '../../shared/context-window';
 import { describe, it, expect, beforeAll, afterAll, beforeEach, vi } from 'vitest';
 import { app } from 'electron';
@@ -1444,6 +1445,7 @@ describe('Annex mobile contract fixtures', { timeout: TEST_TIMEOUT_MS }, () => {
     expect(snapshot.type).toBe('snapshot');
     expect(snapshot.payload).toHaveProperty('projectState');
     expect(snapshot.payload).toHaveProperty('finishedQuickAgents');
+    expect(snapshot.payload.theme.emphasis).toBe(catppuccinMocha.colors.emphasis);
     expect(snapshot.payload).not.toHaveProperty('pendingGrantRequests');
     const durable = (id: string) => snapshot.payload.agents.proj_app.find((a: { id: string }) => a.id === id);
     expect(durable('durable_docs').parentAgentId).toBe('durable_chat');
@@ -4149,6 +4151,7 @@ describe('Annex mobile contract fixtures', { timeout: TEST_TIMEOUT_MS }, () => {
       await service.settled();
       await eventually(() => expect(frames(ws).some((f) => f.type === 'snapshot' && f.payload.projectState.proj_docs.pinned === false)).toBe(true));
       const fromPeer = frames(ws).filter((f) => f.type === 'snapshot').at(-1);
+      expect(fromPeer.payload.theme).toEqual(snapshot.payload.theme);
       // As snapshot.json: the host platform recorded as a Mac's, so the file is the same on every runner.
       fromPeer.payload.ptyHost = annexPtyHost('darwin', undefined);
       // Pinned again from the other computer: Mark inactive here is refused for the group.

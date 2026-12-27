@@ -10,6 +10,7 @@ import type { TerminalColors, ThemeColors, ThemeDefinition, ThemeGradients } fro
 import { completeThemePalette, type ColorsInput } from '../../shared/theme-colors';
 
 export interface ActiveThemeSnapshot {
+  /** The selection these colours represent, even when its pack is temporarily unavailable. */
   id: string;
   /** Anything but 'light' (including missing) is treated as dark (#2472). */
   type?: 'dark' | 'light' | (string & {});

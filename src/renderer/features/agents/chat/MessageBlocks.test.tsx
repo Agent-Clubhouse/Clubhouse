@@ -70,6 +70,7 @@ describe('UserMessage', () => {
   it('fills the user\'s own bubble, and gives a routed one only a neutral hairline', () => {
     const { unmount } = render(<UserMessage item={item({ text: 'mine' })} />);
     expect(screen.getByTestId('chat-you-body').className).toContain('bg-surface-0');
+    expect(screen.getByTestId('chat-you-body')).toHaveClass('chat-prompt', 'text-ctp-text');
     unmount();
     render(<UserMessage item={item({ text: 'x', source: 'mcp', routed: routed('Short') })} />);
     const body = screen.getByTestId('chat-sent-body');
@@ -368,6 +369,18 @@ it('shows a turn-off error without claiming the Action is off', async () => {
 
 describe('AgentMessage', () => {
   const message: AgentMessageItem = { id: 'msg:s:1', sessionId: 's', seq: 1, ts: 1, kind: 'agent_message', messageId: '1', text: 'Reply', streaming: false };
+
+  it.each([true, false])('keeps body ink and the chat selectors on real Markdown (streaming=%s)', streaming => {
+    const text = '## Review plan\n\nSee **key changes**.\n\n1. Read it.\n\n- [**Notes**](https://example.com)';
+    render(<AgentMessage item={{ ...message, streaming, text }} />);
+    const reply = screen.getByTestId('chat-agent-message');
+    expect(reply).toHaveClass('text-ctp-text');
+    const body = reply.querySelector('.chat-markdown')!;
+    expect(body.querySelector('h2')).toHaveTextContent('Review plan');
+    expect(body.querySelector('p strong')).toHaveTextContent('key changes');
+    expect(body.querySelector('ol li')).toHaveTextContent('Read it.');
+    expect(body.querySelector('ul li a strong')).toHaveTextContent('Notes');
+  });
 
   it('shows a name only when given one', () => {
     const { rerender } = render(<AgentMessage item={message} name="rover" />);

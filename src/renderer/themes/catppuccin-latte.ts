@@ -1,6 +1,6 @@
-import { ThemeDefinition } from '../../shared/types';
+import type { BuiltinTheme } from '../../shared/types';
 
-export const catppuccinLatte: ThemeDefinition = {
+export const catppuccinLatte: BuiltinTheme = {
   id: 'catppuccin-latte',
   name: 'Catppuccin Latte',
   type: 'light',
@@ -21,7 +21,7 @@ export const catppuccinLatte: ThemeDefinition = {
     info: '#1659d1',
     success: '#347d22',
     accent2: '#198aa0',
-    emphasis: '#a84308',
+    emphasis: '#6821b3',
     overlay: '#8c8fa1',
     overlay0: '#9ca0b0',
     overlay1: '#8c8fa1',

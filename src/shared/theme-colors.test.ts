@@ -1,7 +1,7 @@
 import { createHash } from 'crypto';
 import { describe, it, expect } from 'vitest';
 import { BUILTIN_THEMES } from '../renderer/themes';
-import { completeTheme, completeThemePalette, mixColors, type ThemeSource } from './theme-colors';
+import { completeTheme, completeThemePalette, contrastRatio, mixColors, rgbDistance, type ThemeSource } from './theme-colors';
 import { NEON_CYBERPUNK_THEME } from './__fixtures__/neon-cyberpunk-theme';
 
 const mocha = BUILTIN_THEMES['catppuccin-mocha'];
@@ -28,7 +28,7 @@ describe('completeThemePalette (#2472)', () => {
       overlay: '#5d5d83',
       overlay0: '#434365',
       overlay1: '#5d5d83',
-      emphasis: NEON_CYBERPUNK_THEME.colors.text,
+      emphasis: '#ff3c9e',
     });
     expect(palette.terminal).toBe(NEON_CYBERPUNK_THEME.terminal);
     expect(palette.hljs).toBe(NEON_CYBERPUNK_THEME.hljs);
@@ -57,12 +57,45 @@ describe('completeThemePalette (#2472)', () => {
     expect(hljs).toMatchObject({ keyword: accent, variable: text, comment: colors.overlay0, string: mocha.hljs.string });
   });
 
-  it('gives a theme without an emphasis its own text color, not the base theme\'s emphasis, and keeps one it names', () => {
-    const { emphasis: _emphasis, ...without } = latte.colors;
-    const colors = { ...without, text: '#222222' };
-    expect(completeThemePalette({ type: 'light', colors }).colors.emphasis).toBe('#222222');
-    expect(completeThemePalette({ type: 'light', colors: { ...colors, emphasis: 'plum' } }).colors.emphasis).toBe('#222222');
-    expect(completeThemePalette({ type: 'light', colors: { ...colors, emphasis: '#663399' } }).colors.emphasis).toBe('#663399');
+  it.each([undefined, '', 'plum', '#12345', '#be5e7700', '#ffffff', '#222222', 42, null])('replaces missing, invalid or unreadable emphasis (%s) with a shade of the theme accent', emphasis => {
+    const colors = { ...latte.colors, text: '#222222', accent: '#be5e77', emphasis };
+    const resolved = completeThemePalette({ type: 'light', colors }).colors;
+    expect(resolved.emphasis).toBe('#834152');
+    expect(contrastRatio(resolved.emphasis, colors.surface0)).toBeGreaterThanOrEqual(4.5);
+    expect(colors.emphasis).toBe(emphasis);
+  });
+
+  it.each([
+    { type: 'dark', base: '#000', text: '#fff', accent: '#09f', stop: '#555', warning: '#fff' },
+    { type: 'light', base: '#fff', text: '#111', accent: '#fa6192', stop: '#bbb', warning: '#000' },
+  ])('uses the background gradient to find a readable $type shade, including short hex', ({ type, stop, ...colors }) => {
+    const gradients = { background: `linear-gradient(${colors.base}, ${stop} 70%)` };
+    const c = completeThemePalette({ type, colors, gradients }).colors;
+    const last = stop.replace(/[0-9a-f]/g, '$&$&');
+    expect(rgbDistance(c.emphasis, c.text)).toBeGreaterThanOrEqual(40);
+    for (const bg of [c.base, c.mantle, c.crust, c.surface0, last]) {
+      expect(contrastRatio(c.emphasis, bg)).toBeGreaterThanOrEqual(4.5);
+      expect(contrastRatio(c.emphasis, mixColors(bg, c.warning, 0.04))).toBeGreaterThanOrEqual(4.5);
+    }
+    expect(completeThemePalette({ type, colors: c, gradients }).colors).toBe(c);
+  });
+
+  it('preserves an authored shade, normalizes shorthand and ignores invalid gradients', () => {
+    const colors = { ...latte.colors, emphasis: '#639' };
+    expect(completeThemePalette({ type: 'light', colors, gradients: { background: 42 } }).colors.emphasis).toBe('#663399');
+    const mono = completeThemePalette({ colors: { base: '#000', text: '#fff', accent: '#fff' } }).colors;
+    expect(mono.emphasis).not.toBe(mono.text);
+    expect(contrastRatio(mono.emphasis, mono.surface0)).toBeGreaterThanOrEqual(4.5);
+  });
+
+  it('ignores inherited emphasis and derives from the incoming palette even without an accent', () => {
+    const legacy = Object.assign(Object.create({ emphasis: '#116633' }), {
+      base: '#fff', text: '#222', link: '#be5e77',
+    });
+    const result = completeThemePalette({ type: 'light', colors: legacy });
+    expect(result.colors.emphasis).toBe('#9a4c61');
+    expect(result.colors.link).toBe('#be5e77');
+    expect(Object.hasOwn(legacy, 'emphasis')).toBe(false);
   });
 
   it.each([
@@ -109,17 +142,17 @@ describe('mixColors', () => {
 describe('the built-in themes, which leave out what the rules give them', () => {
   /** One per theme, over its whole palette. If a rule changed on purpose, look at each theme listed here before you update it. */
   const PALETTES: Record<string, string> = {
-    'catppuccin-mocha': '48c4efe3', 'catppuccin-latte': '9f0c2ca4', 'solarized-dark': '8f60a94a', 'terminal': '3a04c432',
-    'nord': '150be801', 'dracula': '65be5960', 'tokyo-night': '398d6313', 'gruvbox-dark': 'ea12537d', 'cyberpunk': '517cf43d',
-    'aurora': '89f55d0b', 'canyon': '2e7d90dc', 'daybreak': '5bf500fd', 'mist': '127af0de', 'maple': 'd56038c1', 'harvest': 'c77443cd',
-    'pumpkin-spice': 'a5b57a85', 'amber-forest': '9a8c401c', 'twilight-ember': '97baf332', 'frost': '13b607b0', 'evergreen': '74e94ece',
-    'northern-lights': 'c3163eab', 'snowfall': 'e0776658', 'polar-night': 'de87fbcb', 'cherry-blossom': '78c6d8d1',
-    'spring-meadow': 'e92a532d', 'wisteria': '73358363', 'daffodil': 'e3b8316a', 'moonlit-garden': '9e2667d1',
-    'sunset-beach': '549c6836', 'ocean-breeze': 'de0be9e9', 'tropical': '9b7922d7', 'golden-hour': '6edc5d34',
-    'midnight-swim': '220dfb77', 'coral-reef': 'df0429a0', 'tide-pool': '19baea5f', 'pacific': '04e0d107', 'deep-sea': '214316f3',
-    'abyssal': '112c1cc6', 'redmond': 'c111642a', 'mountain-view': '4f3d58e3', 'cupertino': '18b3ae6e', 'ai-lab': '56e13c4e',
-    'seattle': 'ba77d36f', 'neon-cyberpunk': '24d11f5d', 'synthwave': '87924a72', 'neon-tokyo': 'f3787e84', 'electric': '50cf824f',
-    'vaporwave': '2fc6aae8',
+    'catppuccin-mocha': 'af5a8baa', 'catppuccin-latte': '3927165a', 'solarized-dark': '39946c07', 'terminal': '006042cf',
+    'nord': '66416df0', 'dracula': 'f3694949', 'tokyo-night': '6c15fd57', 'gruvbox-dark': 'ed2bfe8e', 'cyberpunk': '616f8a2b',
+    'aurora': 'c1ce659f', 'canyon': '821b25b4', 'daybreak': '66d05b12', 'mist': 'e0f57a6f', 'maple': '30dc886f', 'harvest': '9f0de965',
+    'pumpkin-spice': '8a3148a8', 'amber-forest': '5b7e2ba1', 'twilight-ember': '43f4f4a2', 'frost': '70bd183a', 'evergreen': '25b946c5',
+    'northern-lights': 'dc54c18e', 'snowfall': 'de08c4f5', 'polar-night': 'c6899e28', 'cherry-blossom': '2bec5f5d',
+    'spring-meadow': 'c709072b', 'wisteria': '8b22c0b4', 'daffodil': '356a142e', 'moonlit-garden': '1963ae00',
+    'sunset-beach': '6a5f3ed2', 'ocean-breeze': 'fbb6d165', 'tropical': '916ca039', 'golden-hour': '4a7ab3ae',
+    'midnight-swim': 'd18f8904', 'coral-reef': 'a14fec3b', 'tide-pool': 'cd4247fc', 'pacific': '46abe651', 'deep-sea': 'ce3cb159',
+    'abyssal': 'fc0a1862', 'redmond': 'e0834290', 'mountain-view': '67185cae', 'cupertino': '551e4110', 'ai-lab': '85114ebf',
+    'seattle': 'b83d3a9a', 'neon-cyberpunk': 'd7066ec6', 'synthwave': '9bf89092', 'neon-tokyo': '48740bd4', 'electric': '391252fa',
+    'vaporwave': '1791d141',
   };
   const fingerprint = (theme: object) => {
     const { colors, hljs, terminal } = theme as Record<string, object>;
@@ -140,6 +173,12 @@ describe('the built-in themes, which leave out what the rules give them', () => 
     // @ts-expect-error A color no rule derives must be named: `brightRed` would come from Mocha.
     const incomplete: ThemeSource['terminal'] = (({ brightRed: _brightRed, ...others }) => others)(terminal);
     expect(incomplete).not.toHaveProperty('brightRed');
+    const { emphasis: _emphasis, ...legacy } = colors;
+    // @ts-expect-error A built-in must choose its own emphasis, even though plugins can omit it.
+    expect(() => completeTheme({ ...source, colors: legacy })).toThrow('colors.emphasis');
+    const { warning: _warning, ...withoutWarning } = colors;
+    // @ts-expect-error A built-in cannot silently take another theme's chat warning color.
+    expect(() => completeTheme({ ...source, colors: withoutWarning })).toThrow('colors.warning');
   });
 
   it('share a color between roles that nothing but a built-in theme derives', () => {

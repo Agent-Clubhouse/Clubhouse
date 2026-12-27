@@ -43,6 +43,12 @@ function caretAt(at: number) {
 describe('Composer editing keys (#2314)', () => {
   afterEach(() => setPlatform(originalPlatform as KeyPlatform));
 
+  it('shares the sent prompt colour scope while editing bold text and lists', () => {
+    render(<Harness initial={'1. **First**\n2. Second'} />);
+    expect(box()).toHaveClass('chat-prompt', 'text-ctp-text');
+    expect(box().querySelector('ol li strong')).toHaveTextContent('First');
+  });
+
   it.each(KEY_PLATFORMS.flatMap((p) => [[p, false], [p, true]] as const))(
     'keeps editing keys in the editor and never triggers app actions on %s (running: %s)',
     (platform, running) => {

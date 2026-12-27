@@ -273,6 +273,19 @@ describe('themeStore', () => {
       expect(mockApp.updateTitleBarOverlay).toHaveBeenCalledWith({ color: plugin.colors.mantle, symbolColor: plugin.colors.text });
     });
 
+    it.each([undefined, 'bad colour'])('replaces the previous pop-out hue for a legacy definition (%s)', async emphasis => {
+      mockApp.getTheme.mockResolvedValueOnce({ themeId: plugin.id, activeTheme: plugin } as never);
+      await getState().loadTheme();
+      const legacy = { ...plugin, colors: { ...plugin.colors, emphasis } };
+      mockApp.getTheme.mockResolvedValueOnce({ themeId: plugin.id, activeTheme: legacy } as never);
+      await getState().loadTheme();
+
+      expect(getState().theme.colors.emphasis).toBe('#ff9720');
+      expect(applyTheme).toHaveBeenLastCalledWith(getState().theme, { experimentalGradients: true, persistCache: false });
+      expect(mockApp.syncActiveTheme).not.toHaveBeenCalled();
+      expect(legacy.colors.emphasis).toBe(emphasis);
+    });
+
     it('converges: the Mocha fallback before main syncs, the plugin theme once it re-reads, neither cached', async () => {
       mockApp.getTheme.mockResolvedValueOnce({ themeId: plugin.id });
       await getState().loadTheme();
@@ -483,6 +496,10 @@ describe('themeStore', () => {
         symbolColor: THEMES['catppuccin-mocha'].colors.text,
       });
       // themeId keeps the user's selection; only the applied theme falls back
+      expect(mockApp.syncActiveTheme).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        id: fakePluginTheme.id, colors: THEMES['catppuccin-mocha'].colors,
+      }));
+      expect(mockApp.syncActiveTheme.mock.lastCall?.[0]).not.toHaveProperty('definition');
       expect(useThemeStore.getState().themeId).toBe(fakePluginTheme.id);
       expect(useThemeStore.getState().theme).toBe(THEMES['catppuccin-mocha']);
       expect(mockApp.saveTheme).not.toHaveBeenCalled();
@@ -626,7 +643,7 @@ describe('themeStore', () => {
           overlay: '#5d5d83',
           overlay0: '#434365',
           overlay1: '#5d5d83',
-          emphasis: NEON_CYBERPUNK_THEME.colors.text,
+          emphasis: '#ff3c9e',
         });
       } finally {
         unregisterTheme(id);

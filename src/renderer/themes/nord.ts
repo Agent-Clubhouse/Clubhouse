@@ -20,7 +20,7 @@ export const nord = completeTheme({
     info: '#81a1c1',
     success: '#a3be8c',
     accent2: '#5e81ac',
-    emphasis: '#dfa082',
+    emphasis: '#9ed9e8',
     overlay0: '#4c566a',
     overlay1: '#687792',
   },

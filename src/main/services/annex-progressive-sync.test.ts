@@ -14,7 +14,8 @@ import { Readable } from 'stream';
 import type { WebSocket } from 'ws';
 import type { AnnexPeer } from '../../shared/types';
 import { TEST_CONTROLLER } from './__fixtures__/annex-server-harness';
-import { _testing, broadcastSnapshotRefresh, start, stop } from './annex-server';
+import { _testing, broadcastSnapshotRefresh, broadcastThemeChanged, start, stop } from './annex-server';
+import * as activeTheme from './active-theme-store';
 import { deleteAgent } from './agent-delete';
 import { bindingManager } from './clubhouse-mcp/binding-manager';
 import { freshSavedPairing } from './annex-pairing-incarnation';
@@ -119,6 +120,61 @@ function holdRead(): () => void {
 
 const projectsChanged = () => vi.mocked(projectStore.onProjectsChanged).mock.calls.at(-1)![0]();
 const rowIds = (value: unknown) => Object.values(value as Record<string, Array<{ id: string }>>).flat().map((row) => row.id);
+
+describe('paired phone chat colours', () => {
+  const id = 'plugin:phone:rose';
+  const colors = { base: '#ffffff', text: '#222222', accent: '#be5e77' };
+  const sync = (emphasis?: unknown) => activeTheme.syncActiveTheme({ id, type: 'light', colors: { ...colors, emphasis } });
+
+  beforeEach(() => {
+    vi.mocked(themeService.getSettings).mockReturnValue({ themeId: id });
+    sync('#a02461');
+  });
+  afterEach(() => activeTheme._reset());
+
+  it('replaces the previous colour in both snapshot formats and live updates from legacy palettes', async () => {
+    const plain = socket({});
+    const progressive = socket();
+    plain.connect();
+    progressive.connect();
+    await vi.waitFor(() => expect(progressive.of('snapshot:tier2')).toHaveLength(1));
+    await vi.waitFor(() => expect(plain.of('snapshot')).toHaveLength(1));
+    const first = plain.of('snapshot')[0].payload!;
+    const second = progressive.of('snapshot:tier2')[0].payload!;
+    expect(first.theme).toMatchObject({ ...colors, emphasis: '#a02461' });
+    expect(second.theme).toEqual(first.theme);
+    expect(first).not.toHaveProperty('terminalColors');
+    expect(second).not.toHaveProperty('terminalColors');
+    expect(progressive.of('snapshot:tier1')[0].payload).not.toHaveProperty('theme');
+    // Model an older consumer that knows the original flat fields only.
+    const { emphasis: _old, ...legacy } = first.theme as Record<string, unknown>;
+    for (const missing of [undefined, '', 'plum', 42]) {
+      sync(missing);
+      broadcastThemeChanged();
+      for (const client of [plain, progressive]) {
+        const { terminalColors, emphasis, ...rest } = client.of('theme:changed').at(-1)!.payload!;
+        expect(emphasis).toBe('#9a4c61');
+        expect(rest).toEqual(legacy);
+        expect(terminalColors).toMatchObject({ foreground: colors.text });
+      }
+    }
+    const fresh = socket({});
+    fresh.connect();
+    await vi.waitFor(() => expect(fresh.of('snapshot')[0]?.payload?.theme).toEqual({ ...legacy, emphasis: '#9a4c61' }));
+  });
+
+  it('refreshes the palette when a phone missed a theme-only change while disconnected', async () => {
+    const phone = await settled();
+    const sinceSeq = String(replay.getLastSeq());
+    phone.drop();
+    sync();
+    broadcastThemeChanged();
+    const resumed = socket({ progressive: '1', epoch: _testing.mobileEpoch(), sinceSeq });
+    resumed.connect();
+    expect(resumed.frames()[0]).toMatchObject({ type: 'replay:gap', reason: 'unreplayable' });
+    await vi.waitFor(() => expect(resumed.of('snapshot:tier2')[0]?.payload?.theme).toMatchObject({ ...colors, emphasis: '#9a4c61' }));
+  });
+});
 
 describe('two-tier snapshot', () => {
   it('sends Tier 1 as it connects, before any read, and Tier 2 when the build is done', async () => {
