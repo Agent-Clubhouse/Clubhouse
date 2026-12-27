@@ -1,6 +1,8 @@
+import { Profiler } from 'react';
 import { describe, it, expect, vi } from 'vitest';
-import { render } from '@testing-library/react';
+import { act, render } from '@testing-library/react';
 import { WireOverlay } from './WireOverlay';
+import { ACTIVITY_DECAY_MS, _resetForTesting, recordActivity } from './useWireActivity';
 import type { CanvasView, AgentCanvasView, PluginCanvasView } from './canvas-types';
 import type { McpBindingEntry } from '../../../stores/mcpBindingStore';
 
@@ -49,6 +51,43 @@ function makeGroupProjectView(id: string, groupProjectId: string, x = 300, y = 0
 }
 
 describe('WireOverlay', () => {
+  it('updates duplicate cards together and stays quiet for unrelated and expired traffic', () => {
+    vi.useFakeTimers();
+    try {
+      const views = [makeAgentView('first', 'a'), makeAgentView('copy', 'a', 0, 400), makeAgentView('target', 'b', 400)];
+      const bindings: McpBindingEntry[] = [{ agentId: 'a', targetId: 'b', targetKind: 'agent', label: 'B' }];
+      const commits = vi.fn();
+      const draw = (cards: CanvasView[]) => (
+        <Profiler id="wires" onRender={commits}>
+          <WireOverlay views={cards} bindings={bindings} />
+        </Profiler>
+      );
+      const { container, rerender } = render(draw(views));
+      const wires = (state: string) => container.querySelectorAll(`[data-activity="${state}"]`);
+      act(() => { vi.advanceTimersByTime(1_000); });
+      expect(wires('ambient')).toHaveLength(2);
+      commits.mockClear();
+      const send = (sourceAgentId: string, targetId: string) => act(() => {
+        recordActivity({ sourceAgentId, targetId, direction: 'forward', timestamp: Date.now(), toolSuffix: 'send_message' });
+      });
+      send('other', 'agent');
+      expect(commits).not.toHaveBeenCalled();
+      send('b', 'a');
+      expect(wires('active-reverse')).toHaveLength(2);
+      rerender(draw([views[0], views[2]]));
+      send('a', 'b');
+      expect(wires('active-both')).toHaveLength(1);
+      act(() => { vi.advanceTimersByTime(ACTIVITY_DECAY_MS); });
+      expect(wires('ambient')).toHaveLength(1);
+      commits.mockClear();
+      act(() => { vi.advanceTimersByTime(60_000); });
+      expect(commits).not.toHaveBeenCalled();
+    } finally {
+      _resetForTesting();
+      vi.useRealTimers();
+    }
+  });
+
   it('renders nothing when bindings array is empty', () => {
     const { container } = render(
       <WireOverlay views={[makeAgentView('a1', 'agent-1')]} bindings={[]} />,

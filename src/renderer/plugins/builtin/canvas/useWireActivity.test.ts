@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect, afterEach, vi } from 'vitest';
 import {
   computeActivityState,
   wireKeyFromActivity,
@@ -10,8 +10,9 @@ import {
 import type { ToolActivityEvent } from './useWireActivity';
 
 describe('useWireActivity', () => {
-  beforeEach(() => {
+  afterEach(() => {
     _resetForTesting();
+    vi.useRealTimers();
   });
 
   describe('wireKeyFromActivity', () => {
@@ -64,6 +65,47 @@ describe('useWireActivity', () => {
   });
 
   describe('recordActivity', () => {
+    it('expires traffic received with no canvas mounted and restarts for the next burst', () => {
+      vi.useFakeTimers();
+      const send = () => recordActivity({
+        sourceAgentId: 'a', targetId: 'b', direction: 'forward', toolSuffix: 'send_message', timestamp: Date.now(),
+      });
+      send();
+      vi.advanceTimersByTime(1_000);
+      send();
+      expect(vi.getTimerCount()).toBe(1);
+      vi.advanceTimersByTime(ACTIVITY_DECAY_MS - 1_000);
+      expect(getWireTimestamps('a--b')?.lastForward).toBe(Date.now() - ACTIVITY_DECAY_MS + 1_000);
+      vi.advanceTimersByTime(1_000);
+      expect(getWireTimestamps('a--b')).toBeUndefined();
+      expect(getWireTimestamps('b--a')).toBeUndefined();
+      expect(vi.getTimerCount()).toBe(0);
+      send();
+      expect(vi.getTimerCount()).toBe(1);
+      vi.advanceTimersByTime(ACTIVITY_DECAY_MS);
+      expect(getWireTimestamps('a--b')).toBeUndefined();
+      expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it('clears only the expired direction on both orientations before removing the pair', () => {
+      vi.useFakeTimers();
+      const event = { sourceAgentId: 'a', targetId: 'b', toolSuffix: 'send_message' };
+      recordActivity({ ...event, direction: 'forward', timestamp: Date.now() });
+      const initial = getWireTimestamps('a--b');
+      vi.advanceTimersByTime(1_000);
+      const reverse = Date.now();
+      recordActivity({ ...event, direction: 'reverse', timestamp: reverse });
+      vi.advanceTimersByTime(ACTIVITY_DECAY_MS - 1_000);
+      expect(getWireTimestamps('a--b')).toEqual({ lastForward: 0, lastReverse: reverse });
+      expect(getWireTimestamps('b--a')).toEqual({ lastForward: reverse, lastReverse: 0 });
+      expect(initial).toEqual({ lastForward: reverse - 1_000, lastReverse: 0 });
+      expect(vi.getTimerCount()).toBe(1);
+      vi.advanceTimersByTime(1_000);
+      expect(getWireTimestamps('a--b')).toBeUndefined();
+      expect(getWireTimestamps('b--a')).toBeUndefined();
+      expect(vi.getTimerCount()).toBe(0);
+    });
+
     it('records forward activity', () => {
       const event: ToolActivityEvent = {
         sourceAgentId: 'agent-1',
