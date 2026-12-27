@@ -12,6 +12,7 @@ import type { ChangedFile, ChangesResult, CheckpointTurn, RevertResult } from '.
 import type { BranchChanges } from '../../../../shared/git-branch';
 import type { RemoteChangedFile } from '../../../../shared/remote-agent-changes';
 import { errorText } from '../../../../shared/error-text';
+import { textRole } from '../../../components/typography';
 import { Button } from '../../../components/Button';
 import { DiffCard } from '../chat/ToolBlocks';
 import { CardNote, DetailsCard, PlusMinus } from './DetailsCard';
@@ -85,23 +86,23 @@ export function FileList({ files, loadDiff, max }: { files: (ChangedFile | Remot
               data-path={f.path}
               className={`h-7 flex items-center gap-[7px] pl-3 pr-2.5 ml-[22px] mr-1.5 rounded-md text-left ${isOpen ? 'bg-surface-0' : 'hover:bg-surface-0'}`}
             >
-              <span className={`flex-shrink-0 w-2.5 font-mono text-[11px] font-semibold ${f.status === 'unknown' ? 'text-ctp-overlay1' : STATUS_TONE[f.status]}`}>{f.status === 'unknown' ? '?' : STATUS_LETTER[f.status]}</span>
-              <span className="flex-shrink-0 text-[12.5px] text-ctp-text whitespace-nowrap">{name}</span>
-              <span className="min-w-0 truncate text-xs text-ctp-overlay1">{dir}</span>
+              <span className={`flex-shrink-0 w-2.5 font-mono ${textRole.meta} ${textRole.emphasis} ${f.status === 'unknown' ? 'text-ctp-overlay1' : STATUS_TONE[f.status]}`}>{f.status === 'unknown' ? '?' : STATUS_LETTER[f.status]}</span>
+              <span className={`flex-shrink-0 ${textRole.label} whitespace-nowrap`}>{name}</span>
+              <span className={`min-w-0 truncate ${textRole.help}`}>{dir}</span>
               <span className="ml-auto flex-shrink-0 flex items-center gap-2">
-                {'countsKnown' in f && !f.countsKnown ? <span className="text-xs text-ctp-overlay0">{f.evidence === 'binary' ? 'binary' : 'not compared'}</span> : f.binary ? <span className="text-xs text-ctp-overlay0">binary</span> : <><PlusMinus added={f.additions} removed={f.deletions} /><DiffBar added={f.additions} removed={f.deletions} /></>}
+                {'countsKnown' in f && !f.countsKnown ? <span className={`${textRole.compact} text-ctp-overlay0`}>{f.evidence === 'binary' ? 'binary' : 'not compared'}</span> : f.binary ? <span className={`${textRole.compact} text-ctp-overlay0`}>binary</span> : <><PlusMinus added={f.additions} removed={f.deletions} /><DiffBar added={f.additions} removed={f.deletions} /></>}
               </span>
             </button>
             {isOpen && (
               <div className="mt-0.5 mb-2 ml-7 mr-2.5" data-testid="changes-file-diff">
-                {diff === 'loading' && <p className="text-xs text-ctp-overlay1 py-1">Loading…</p>}
-                {diff === 'failed' && <p className="text-xs text-ctp-overlay1 py-1">No diff to show for this file.</p>}
-                {diff === 'tooLarge' && <p className="text-xs text-ctp-overlay1 py-1">Too large to show here (over 1 MB).</p>}
+                {diff === 'loading' && <p className={`${textRole.help} py-1`}>Loading…</p>}
+                {diff === 'failed' && <p className={`${textRole.help} py-1`}>No diff to show for this file.</p>}
+                {diff === 'tooLarge' && <p className={`${textRole.help} py-1`}>Too large to show here (over 1 MB).</p>}
                 {diff && typeof diff === 'object' && 'link' in diff && (
-                  <p className="text-xs text-ctp-overlay1 py-1">Symbolic link to <span className="font-mono text-[11.5px] text-ctp-text break-all">{diff.link || 'an unreadable target'}</span></p>
+                  <p className={`${textRole.help} py-1`}>Symbolic link to <span className={`font-mono ${textRole.meta} text-ctp-text break-all`}>{diff.link || 'an unreadable target'}</span></p>
                 )}
-                {diff && typeof diff === 'object' && 'unavailable' in diff && <p className="text-xs text-ctp-overlay1 py-1">{diff.unavailable}</p>}
-                {diff && typeof diff === 'object' && 'type' in diff && <>{diff.notice && <p className="text-xs text-ctp-overlay1 py-1">{diff.notice}</p>}<DiffCard diff={diff} /></>}
+                {diff && typeof diff === 'object' && 'unavailable' in diff && <p className={`${textRole.help} py-1`}>{diff.unavailable}</p>}
+                {diff && typeof diff === 'object' && 'type' in diff && <>{diff.notice && <p className={`${textRole.help} py-1`}>{diff.notice}</p>}<DiffCard diff={diff} /></>}
               </div>
             )}
           </li>
@@ -109,7 +110,7 @@ export function FileList({ files, loadDiff, max }: { files: (ChangedFile | Remot
       })}
       {shown.length < files.length && (
         <li>
-          <button type="button" onClick={() => setShowAll(true)} className="h-[26px] pl-[54px] text-xs text-ctp-overlay1 hover:text-ctp-text">
+          <button type="button" onClick={() => setShowAll(true)} className={`h-[26px] pl-[54px] ${textRole.help} hover:text-ctp-text`}>
             {files.length - shown.length} more {files.length - shown.length === 1 ? 'file' : 'files'}
           </button>
         </li>
@@ -215,7 +216,7 @@ export function CheckpointChanges({ agentId, sessionId, refreshKey, scope }: {
       )}
       {!changes && !error && <CardNote>No turns recorded yet.</CardNote>}
       {files.length > 0 && <FileList files={files} loadDiff={loadDiff} max={8} />}
-      <div className="pr-3.5 pl-[33px] pt-1.5 flex flex-col gap-2 text-xs">
+      <div className={`pr-3.5 pl-[33px] pt-1.5 flex flex-col gap-2 ${textRole.compact}`}>
         {changes?.live && scope === 'turn' && <p className="text-ctp-overlay1">This turn is still running; showing changes so far.</p>}
         {changes?.skippedLarge?.length ? (
           <p className="text-ctp-overlay1" data-testid="chat-changes-skipped-large">
@@ -328,13 +329,13 @@ export function ChangesCard({ open, onToggle, cwd, branch, chat, agentId, scope,
                   type="button"
                   aria-pressed={scope === s}
                   onClick={() => onScope(s)}
-                  className={`h-5 px-[9px] rounded-[5px] text-xs ${scope === s ? 'bg-surface-0 text-ctp-text' : 'text-ctp-subtext0 hover:text-ctp-text'}`}
+                  className={`h-5 px-[9px] rounded-[5px] ${textRole.compact} ${scope === s ? 'bg-surface-0 text-ctp-text' : 'text-ctp-subtext0 hover:text-ctp-text'}`}
                 >
                   {SCOPE_LABEL[s]}
                 </button>
               ))}
             </span>
-            {scope === 'branch' && branch?.base && <span className="text-xs text-ctp-overlay1 whitespace-nowrap">vs {branch.base}</span>}
+            {scope === 'branch' && branch?.base && <span className={`${textRole.help} whitespace-nowrap`}>vs {branch.base}</span>}
           </div>
           {scope === 'branch'
             ? (cwd ? <BranchBody cwd={cwd} changes={branch} /> : <CardNote>The branch view needs the agent&apos;s folder on this machine.</CardNote>)

@@ -2,6 +2,7 @@ import { useState, useRef, useEffect } from 'react';
 import { useAnnexClientStore, type DiscoveredService } from '../../stores/annexClientStore';
 import { certificateCode } from '../../../shared/annex-certificate-code';
 import { settingsInput } from './SettingsLayout';
+import { textRole } from '../../components/typography';
 import { Button } from '../../components/Button';
 
 type WizardStep = 'choose' | 'probing' | 'verify' | 'pin-entry' | 'result';
@@ -132,7 +133,7 @@ export function PairingWizard({ onClose, repairTarget }: PairingWizardProps) {
   return (
     <div className="py-2.5 border-t border-surface-0" data-testid="pairing-wizard">
       <div className="flex items-center justify-between mb-2">
-        <div className="text-[13px] font-semibold text-ctp-text">{title}</div>
+        <div className={textRole.sectionTitle}>{title}</div>
         <Button onClick={onClose} kind="quiet">
           Close
         </Button>
@@ -140,13 +141,13 @@ export function PairingWizard({ onClose, repairTarget }: PairingWizardProps) {
 
       {step === 'choose' && (
         <div className="space-y-3">
-          {notice && <p className="text-xs text-ctp-overlay1">{notice}</p>}
+          {notice && <p className={textRole.help}>{notice}</p>}
 
           <div className="space-y-1.5">
-            <label htmlFor="annex-pairing-link" className="block text-[13px] text-ctp-text">
+            <label htmlFor="annex-pairing-link" className={`block ${textRole.label}`}>
               Paste pairing link
             </label>
-            <p className="text-xs text-ctp-overlay1">
+            <p className={textRole.help}>
               Copy it from Pairing link in Annex settings on the other computer.
             </p>
             <div className="flex gap-2">
@@ -168,7 +169,7 @@ export function PairingWizard({ onClose, repairTarget }: PairingWizardProps) {
                 {pairing ? 'Pairing…' : 'Pair'}
               </Button>
             </div>
-            <label htmlFor="annex-pairing-address" className="block text-[13px] text-ctp-text">
+            <label htmlFor="annex-pairing-address" className={`block ${textRole.label}`}>
               Address override (optional)
             </label>
             <input
@@ -181,7 +182,7 @@ export function PairingWizard({ onClose, repairTarget }: PairingWizardProps) {
               spellCheck={false}
               className={`${settingsInput} w-full font-mono`}
             />
-            <p className="text-xs text-ctp-overlay1">
+            <p className={textRole.help}>
               Use a host or host:port instead of the link&apos;s addresses. The port is the main TLS port, not the identity-hint port.
               {' '}For a local forward, enter its listening address and port. The certificate must still match the link.
             </p>
@@ -193,19 +194,19 @@ export function PairingWizard({ onClose, repairTarget }: PairingWizardProps) {
             </Button>
             {manual && (
               <div className="space-y-1.5">
-                <p className="text-xs text-ctp-overlay1">
+                <p className={textRole.help}>
                   Get the one-time code and full certificate fingerprint from the other computer&apos;s Annex settings.
                   The certificate is checked before the code is sent.
                 </p>
-                <label htmlFor="annex-manual-endpoint" className="block text-[13px] text-ctp-text">Address and port</label>
+                <label htmlFor="annex-manual-endpoint" className={`block ${textRole.label}`}>Address and port</label>
                 <input id="annex-manual-endpoint" value={endpoint} onChange={(e) => setEndpoint(e.target.value)}
                   placeholder="127.0.0.1:7443" spellCheck={false} className={`${settingsInput} w-full font-mono`} />
-                <p className="text-xs text-ctp-overlay1">Include the main TLS port, not the identity-hint port. For a forward, use its local listening port.</p>
-                <label htmlFor="annex-manual-fingerprint" className="block text-[13px] text-ctp-text">Certificate fingerprint</label>
+                <p className={textRole.help}>Include the main TLS port, not the identity-hint port. For a forward, use its local listening port.</p>
+                <label htmlFor="annex-manual-fingerprint" className={`block ${textRole.label}`}>Certificate fingerprint</label>
                 <input id="annex-manual-fingerprint" value={fingerprint} onChange={(e) => setFingerprint(e.target.value)}
                   spellCheck={false} className={`${settingsInput} w-full font-mono`} />
-                <p className="text-xs text-ctp-overlay1">Copy the full fingerprint from the Pairing link section, not the short certificate code.</p>
-                <label htmlFor="annex-manual-pin" className="block text-[13px] text-ctp-text">One-time code</label>
+                <p className={textRole.help}>Copy the full fingerprint from the Pairing link section, not the short certificate code.</p>
+                <label htmlFor="annex-manual-pin" className={`block ${textRole.label}`}>One-time code</label>
                 <input id="annex-manual-pin" value={manualPin} inputMode="numeric" maxLength={6}
                   onChange={(e) => setManualPin(e.target.value.replace(/\D/g, ''))}
                   onKeyDown={(e) => { if (e.key === 'Enter') void handlePairWithEndpoint(); }}
@@ -219,9 +220,9 @@ export function PairingWizard({ onClose, repairTarget }: PairingWizardProps) {
           </div>
 
           <div>
-            <div className="text-[13px] text-ctp-text mb-1">Discovered on this network</div>
+            <div className={`${textRole.label} mb-1`}>Discovered on this network</div>
             {discoveredServices.length === 0 ? (
-              <p className="text-xs text-ctp-overlay1 py-2">
+              <p className={`${textRole.help} py-2`}>
                 No computers found on the network yet. Check that Annex Network is on there.
               </p>
             ) : (
@@ -235,10 +236,10 @@ export function PairingWizard({ onClose, repairTarget }: PairingWizardProps) {
                         transition-colors cursor-pointer group focus-ring"
                     >
                       <div className="flex-1 min-w-0">
-                        <div className="text-[13px] text-ctp-text truncate">{svc.alias}</div>
-                        <div className="text-xs text-ctp-overlay1 font-mono truncate">{svc.host}</div>
+                        <div className={`${textRole.label} truncate`}>{svc.alias}</div>
+                        <div className={`${textRole.help} font-mono truncate`}>{svc.host}</div>
                       </div>
-                      <span className="text-xs text-ctp-overlay1 group-hover:text-ctp-text transition-colors">
+                      <span className={`${textRole.help} group-hover:text-ctp-text transition-colors`}>
                         Pair
                       </span>
                     </button>
@@ -254,19 +255,19 @@ export function PairingWizard({ onClose, repairTarget }: PairingWizardProps) {
       )}
 
       {step === 'probing' && (
-        <p className="text-xs text-ctp-overlay1">
+        <p className={textRole.help}>
           Reading the certificate code from {selectedService?.alias}…
         </p>
       )}
 
       {step === 'verify' && (
         <div className="space-y-2">
-          <p className="text-xs text-ctp-overlay1">
+          <p className={textRole.help}>
             Check that this matches the certificate code in Annex settings on{' '}
             <span className="text-ctp-text">{selectedService?.alias}</span>.
           </p>
           <div
-            className="text-[13px] font-mono text-ctp-text tracking-widest select-all"
+            className={`${textRole.label} font-mono tracking-widest select-all`}
             data-testid="pairing-certificate-code"
           >
             {code}
@@ -284,7 +285,7 @@ export function PairingWizard({ onClose, repairTarget }: PairingWizardProps) {
 
       {step === 'pin-entry' && (
         <div className="space-y-2">
-          <p className="text-xs text-ctp-overlay1">
+          <p className={textRole.help}>
             Enter the one-time code shown on <span className="text-ctp-text">{selectedService?.alias}</span>.
           </p>
           <div className="flex gap-2">
@@ -316,7 +317,7 @@ export function PairingWizard({ onClose, repairTarget }: PairingWizardProps) {
 
       {step === 'result' && (
         <div className="space-y-2">
-          <div className={`text-xs ${result.success ? 'text-ctp-success' : 'text-ctp-error'}`}>
+          <div className={`${textRole.compact} ${result.success ? 'text-ctp-success' : 'text-ctp-error'}`}>
             {result.message}
           </div>
           <div className="flex gap-2">

@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { useAnnexStore, subscribeAnnexDevices } from '../../stores/annexStore';
 import { useAnnexClientStore } from '../../stores/annexClientStore';
+import { textRole } from '../../components/typography';
 import { Toggle } from '../../components/Toggle';
 import { Button } from '../../components/Button';
 import { certificateCode } from '../../../shared/annex-certificate-code';
@@ -166,7 +167,7 @@ export function AnnexNetworkSettingsView() {
         actions={on ? <Button onClick={scan} kind="quiet">Scan</Button> : undefined}
       >
         {devices.length === 0 ? (
-          <p className="text-xs text-ctp-overlay1 py-3 border-t border-surface-0">No devices yet. Add one below.</p>
+          <p className={`${textRole.help} py-3 border-t border-surface-0`}>No devices yet. Add one below.</p>
         ) : (
           <AnnexDeviceList
             devices={devices}
@@ -215,7 +216,7 @@ export function AnnexNetworkSettingsView() {
             testId="annex-pairing-code"
             help={(
               <>
-                <span className="block text-[13px] font-mono text-ctp-text tracking-widest">{status.pin || '------'}</span>
+                <span className={`block ${textRole.label} font-mono tracking-widest`}>{status.pin || '------'}</span>
                 Enter it on the new device. It works once and changes every 10 minutes.
               </>
             )}
@@ -245,7 +246,7 @@ export function AnnexNetworkSettingsView() {
             </SettingsField>
           )}
           {status.pairingUrl && <AnnexPairingQr url={status.pairingUrl} hosts={status.pairingHosts ?? []} port={status.port} />}
-          <p className="text-xs text-ctp-overlay1 py-2">Finishing a pairing always needs a person at the new device.</p>
+          <p className={`${textRole.help} py-2`}>Finishing a pairing always needs a person at the new device.</p>
         </SettingsSection>
       )}
 
@@ -314,7 +315,7 @@ export function AnnexNetworkSettingsView() {
               testId="annex-certificate-code"
               help={(
                 <>
-                  <span className="block text-[13px] font-mono text-ctp-text tracking-widest select-all">{code}</span>
+                  <span className={`block ${textRole.label} font-mono tracking-widest select-all`}>{code}</span>
                   A device pairing with this one should show this same code.
                 </>
               )}

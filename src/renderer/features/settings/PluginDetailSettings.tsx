@@ -8,6 +8,7 @@ import { PluginSettingsRenderer } from '../../plugins/plugin-settings-renderer';
 import { PluginErrorBoundary } from '../../panels/PluginContentView';
 import type { PluginPermission, PermissionRiskLevel, PluginRegistryEntry } from '../../../shared/plugin-types';
 import { PERMISSION_DESCRIPTIONS, PERMISSION_RISK_LEVELS } from '../../../shared/plugin-types';
+import { textRole } from '../../components/typography';
 import { Toggle } from '../../components/Toggle';
 import { SettingsPage, SettingsSection, settingsHelp } from './SettingsLayout';
 import { pluginMetaText, usePluginEnableToggle } from './PluginListSettings';
@@ -69,13 +70,13 @@ function PermissionGroups({ entry }: { entry: PluginRegistryEntry }) {
         return (
           <div key={group.level} data-testid={`permission-group-${group.level}`}>
             <div className="flex items-baseline gap-2 mt-4 mb-1">
-              <span className={`text-[13px] font-semibold ${group.titleClass}`}>{group.title}</span>
-              <span className="text-xs text-ctp-overlay1">{list.length} · {group.help}</span>
+              <span className={`${textRole.body} ${textRole.emphasis} ${group.titleClass}`}>{group.title}</span>
+              <span className={textRole.help}>{list.length} · {group.help}</span>
             </div>
             {list.map((perm) => (
               <div key={perm} className="flex items-center gap-3 h-[30px] border-t border-surface-0">
-                <span className="w-[190px] flex-none truncate font-mono text-xs text-ctp-text">{perm}</span>
-                <span className="flex-1 min-w-0 truncate text-[12.5px] text-ctp-overlay1">
+                <span className={`w-[190px] flex-none truncate font-mono ${textRole.control}`}>{perm}</span>
+                <span className={`flex-1 min-w-0 truncate ${textRole.help}`}>
                   {describePermission(perm, isAppScoped)}
                 </span>
               </div>
@@ -138,7 +139,7 @@ export function PluginDetailSettings() {
       title={entry.manifest.name}
       description={<span data-testid="plugin-detail-meta">{description}</span>}
       actions={
-        <span className="flex items-center gap-2 text-[12.5px] text-ctp-subtext1">
+        <span className={`flex items-center gap-2 ${textRole.body} text-ctp-subtext1`}>
           {enabled ? 'On' : 'Off'}
           <Toggle
             checked={enabled}
@@ -192,8 +193,8 @@ export function PluginDetailSettings() {
         <SettingsSection title="External roots" meta={String(entry.manifest.externalRoots.length)}>
           {entry.manifest.externalRoots.map((root) => (
             <div key={root.root} className="flex items-center gap-3 h-[30px] border-t border-surface-0">
-              <span className="w-[190px] flex-none truncate font-mono text-xs text-ctp-text">{root.root}</span>
-              <span className="flex-1 min-w-0 truncate text-[12.5px] text-ctp-overlay1">
+              <span className={`w-[190px] flex-none truncate font-mono ${textRole.control}`}>{root.root}</span>
+              <span className={`flex-1 min-w-0 truncate ${textRole.help}`}>
                 Set by <code className="font-mono text-ctp-subtext1">{root.settingKey}</code>
               </span>
             </div>
@@ -205,7 +206,7 @@ export function PluginDetailSettings() {
         <SettingsSection title="Allowed commands" meta={String(entry.manifest.allowedCommands.length)}>
           {entry.manifest.allowedCommands.map((cmd) => (
             <div key={cmd} className="flex items-center h-[30px] border-t border-surface-0">
-              <code className="font-mono text-xs text-ctp-text">{cmd}</code>
+              <code className={`font-mono ${textRole.control}`}>{cmd}</code>
             </div>
           ))}
         </SettingsSection>

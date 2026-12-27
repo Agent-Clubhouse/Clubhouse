@@ -9,6 +9,7 @@ import { reviewApprovalView } from '../../../shared/approval-routing';
 import { BrowserEvaluateReview } from './BrowserEvaluateReview';
 import { useMemo, useRef, useState } from 'react';
 import { describeGrantRequest, GRANT_MODE_LABELS, grantRequestAllowEffect, type GrantChangeReview, type GrantRequest } from '../../../shared/grant-requests';
+import { textRole } from '../../components/typography';
 import { Button } from '../../components/Button';
 import { reportChromeActionFailed } from '../../chrome/telemetry';
 import { grantRequestsFor, useGrantRequestStore } from '../../stores/grantRequestStore';
@@ -100,17 +101,17 @@ export function useGrantAnswering(onAnswered?: () => void) {
 /** Structured before → after review for a self-permission change request (#5889). */
 export function GrantChangeReviewCard({ review }: { review: GrantChangeReview }) {
   return (
-    <div className="rounded border border-surface-0 bg-ctp-mantle/60 p-2 text-xs text-ctp-subtext1 flex flex-col gap-1" data-testid="grant-change-review">
+    <div className={`rounded border border-surface-0 bg-ctp-mantle/60 p-2 ${textRole.caption} flex flex-col gap-1`} data-testid="grant-change-review">
       <div className="flex flex-wrap items-center gap-1.5">
-        <span className="font-medium text-ctp-text">{review.actionLabel}</span>
+        <span className={`${textRole.emphasis} text-ctp-text`}>{review.actionLabel}</span>
         <span className="text-ctp-overlay1">({review.action})</span>
         <span>on</span>
-        <span className="font-medium text-ctp-text">{review.targetLabel}</span>
+        <span className={`${textRole.emphasis} text-ctp-text`}>{review.targetLabel}</span>
       </div>
       <div className="flex items-center gap-1.5" data-testid="grant-change-transition">
         <span>{GRANT_MODE_LABELS[review.beforeMode]}</span>
         <span aria-hidden="true">→</span>
-        <span className="font-medium text-ctp-text">{GRANT_MODE_LABELS[review.afterMode]}</span>
+        <span className={`${textRole.emphasis} text-ctp-text`}>{GRANT_MODE_LABELS[review.afterMode]}</span>
       </div>
       {review.widerAskLabel && (
         <p className="text-ctp-overlay1" data-testid="grant-change-wider-ask">
@@ -129,7 +130,7 @@ export function GrantChangeReviewCard({ review }: { review: GrantChangeReview })
 /** What a request asks and why, with anything the user should read before answering. */
 export function GrantRequestBody({ r }: { r: GrantRequest }) {
   return (
-    <div className="flex flex-col gap-1.5 text-[13px]">
+    <div className={`flex flex-col gap-1.5 ${textRole.body}`}>
       <p className="text-ctp-text">{describeGrantRequest(r)}</p>
       {r.grantChangeReview && <GrantChangeReviewCard review={r.grantChangeReview} />}
       {r.reason && <p className="text-ctp-subtext1">Its reason: {r.reason}</p>}
@@ -138,9 +139,9 @@ export function GrantRequestBody({ r }: { r: GrantRequest }) {
       {r.browserEvaluateReview && <BrowserEvaluateReview review={r.browserEvaluateReview} expiresAt={r.expiresAt} />}
       {r.deleteReview && <DeleteAgentsReview review={r.deleteReview} />}
       {r.details && (
-        <pre className="max-h-40 overflow-auto rounded bg-ctp-mantle p-2 text-xs text-ctp-subtext1 whitespace-pre-wrap break-words">{r.details}</pre>
+        <pre className={`max-h-40 overflow-auto rounded bg-ctp-mantle p-2 ${textRole.caption} whitespace-pre-wrap break-words`}>{r.details}</pre>
       )}
-      <p className="text-xs text-ctp-overlay1">{grantRequestAllowEffect(r)}</p>
+      <p className={textRole.help}>{grantRequestAllowEffect(r)}</p>
     </div>
   );
 }
@@ -163,7 +164,7 @@ export function GrantRequestActions({ r, answering }: { r: GrantRequest; answeri
 /** Why an answer didn't go through, on the request it was for. */
 export function GrantRequestError({ r, answering }: { r: GrantRequest; answering: Answering }) {
   const { error } = answering;
-  return error?.id === r.requestId ? <p role="alert" className="text-xs text-ctp-error">{error.message}</p> : null;
+  return error?.id === r.requestId ? <p role="alert" className={textRole.error}>{error.message}</p> : null;
 }
 
 export function GrantRequestList({ agentId, agentName, onAnswered }: {

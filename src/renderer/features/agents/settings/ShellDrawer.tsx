@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useState } from 'react';
+import { textRole } from '../../../components/typography';
 import { useAgentSettingsPages } from '../agentSettingsPages';
 import { UtilityTerminal } from '../UtilityTerminal';
 
@@ -36,7 +37,7 @@ export function ShellDrawer({ agentId, worktreePath, label }: {
         type="button"
         onClick={() => setOpen(!open)}
         aria-expanded={open}
-        className="h-[30px] flex-shrink-0 w-full px-4 flex items-center gap-2 text-xs text-ctp-subtext1 hover:bg-surface-0 cursor-pointer"
+        className={`h-[30px] flex-shrink-0 w-full px-4 flex items-center gap-2 ${textRole.caption} hover:bg-surface-0 cursor-pointer`}
       >
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className="text-ctp-overlay1 flex-shrink-0">
           <path d="M4 17l6-6-6-6" /><path d="M12 19h8" />

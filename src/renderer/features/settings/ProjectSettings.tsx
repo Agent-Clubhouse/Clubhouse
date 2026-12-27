@@ -10,6 +10,7 @@ import { useToastStore } from '../../stores/toastStore';
 import { getAgentColorHex } from '../../../shared/name-generator';
 import { PROJECT_RESET_EFFECTS } from '../../../shared/remote-project-management';
 import { ResetProjectDialog } from './ResetProjectDialog';
+import { glyphText, textRole } from '../../components/typography';
 import { ImageCropDialog } from '../../components/ImageCropDialog';
 import { EmojiPicker } from '../../components/EmojiPicker';
 import { computeCatalogDiff } from '../../../shared/wrapper-diff';
@@ -118,11 +119,11 @@ function AppearanceFields({ projectId }: { projectId: string }) {
             style={hasImage ? undefined : hasEmoji ? { backgroundColor: `${hex}15` } : { backgroundColor: `${hex}20`, color: hex }}
           >
             {hasEmoji ? (
-              <span className="text-sm leading-none" role="img">{project.emoji}</span>
+              <span className={`${glyphText.emoji.sm} leading-none`} role="img">{project.emoji}</span>
             ) : hasImage ? (
               <img src={iconDataUrl} alt={label} className="w-full h-full object-cover" />
             ) : (
-              <span className="text-xs font-semibold">{label.charAt(0).toUpperCase()}</span>
+              <span className={glyphText.initials.md}>{label.charAt(0).toUpperCase()}</span>
             )}
           </div>
           {(hasImage || hasEmoji) && (
@@ -338,9 +339,9 @@ function LaunchWrapperSection({ projectId, projectPath }: { projectId: string; p
                   onChange={() => toggleMcp(entry.id)}
                   className="w-3.5 h-3.5 flex-shrink-0 accent-ctp-accent"
                 />
-                <span className="text-[13px] text-ctp-text truncate">{entry.name}</span>
+                <span className={`${textRole.label} truncate`}>{entry.name}</span>
                 {stateWord && (
-                  <span className={`text-xs flex-shrink-0 ${stateWord.cls}`}>{stateWord.label}</span>
+                  <span className={`${textRole.compact} flex-shrink-0 ${stateWord.cls}`}>{stateWord.label}</span>
                 )}
               </label>
             );
@@ -432,7 +433,7 @@ export function ProjectSettings({ projectId }: { projectId?: string }) {
   if (id && isRemoteProjectId(id)) return <RemoteHandoffProjectSettings projectId={id} />;
 
   if (!project) {
-    return <div className="p-4 text-ctp-subtext0 text-sm">Select a project</div>;
+    return <div className={`p-4 text-ctp-subtext0 ${textRole.body}`}>Select a project</div>;
   }
 
   const name = project.displayName || project.name;

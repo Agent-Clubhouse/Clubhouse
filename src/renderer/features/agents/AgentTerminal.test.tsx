@@ -156,6 +156,9 @@ describe('AgentTerminal', () => {
   });
 
   beforeEach(() => {
+    // A resuming agent hides the scroll button and registers another PTY
+    // listener. Don't carry the resume overlay fixture into the next test.
+    useAgentStore.setState({ agents: {}, clearResuming: useAgentStore.getInitialState().clearResuming });
     g.__testTerminal = null;
     g.__testFitAddon = null;
     g.__testAttachClipboard.mockClear();

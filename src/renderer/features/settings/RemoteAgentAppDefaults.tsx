@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { isAgentAppDefaultsSnapshot, type AppPreference, type AppStored } from '../../../shared/remote-agent-app-defaults';
 import { providerDescriptor } from '../../../shared/providers/descriptors';
 import { accessLabel, isAccessLevel } from '../../../shared/agent-access';
+import { textRole } from '../../components/typography';
 import { Button } from '../../components/Button';
 import { answerOf, useRemoteRead } from '../../hooks/useRemoteRead';
 import { SettingsSection } from './SettingsLayout';
@@ -26,12 +27,12 @@ export function RemoteAgentAppDefaults({ host, name }: { host: string; name: str
     () => answerOf(window.clubhouse.annexClient.getAgentAppDefaults(host), isAgentAppDefaultsSnapshot),
     `Could not read agent app defaults on ${name}. It may be offline or need a newer Clubhouse.`);
   return <SettingsSection title={`Agent app defaults on ${name}`}>
-    <p className="text-xs text-ctp-subtext0">Read-only app preferences. Next-start values resolve the saved files; host-effective evidence can differ or be unavailable. Running agents, CLI availability and project or agent overrides were not inspected. These values grant no access.</p>
+    <p className={textRole.caption}>Read-only app preferences. Next-start values resolve the saved files; host-effective evidence can differ or be unavailable. Running agents, CLI availability and project or agent overrides were not inspected. These values grant no access.</p>
     {!value && !error && <p role="status">Reading agent app defaults on {name}…</p>}
     {error && <p role="status">{error}</p>}
     {value?.state === 'unavailable' && <p role="status">Agent app defaults on {name} are unavailable ({reason(value.reason)}). No effective values could be verified.</p>}
     {value?.state === 'recorded' && <>
-      <div className="overflow-x-auto"><table aria-label={`Agent app preference evidence on ${name}`} className="w-full text-xs break-words">
+      <div className="overflow-x-auto"><table aria-label={`Agent app preference evidence on ${name}`} className={`w-full ${textRole.compact} break-words`}>
         <thead><tr>{['Preference', 'Stored', 'Default', 'Next-start (primary)', 'Host-effective evidence'].map(label => <th key={label} scope="col" className="p-2 text-left">{label}</th>)}</tr></thead>
         <tbody>
           <Preference label="Enabled providers" value={value.enabledProviders} />
@@ -44,7 +45,7 @@ export function RemoteAgentAppDefaults({ host, name }: { host: string; name: str
           <Preference label="Prompt for session name" value={value.promptForName} />
         </tbody>
       </table></div>
-      <p className="text-xs text-ctp-subtext0">Legacy quick enabled: {stored(value.legacyQuickEnabled)}. A next-start source of legacy or gate preserves the legacy quick-mode fallback or Chat gate rather than a stored runtime choice.</p>
+      <p className={textRole.caption}>Legacy quick enabled: {stored(value.legacyQuickEnabled)}. A next-start source of legacy or gate preserves the legacy quick-mode fallback or Chat gate rather than a stored runtime choice.</p>
     </>}
     <Button onClick={() => reload(n => n + 1)}>Reload agent app defaults on {name}</Button>
   </SettingsSection>;

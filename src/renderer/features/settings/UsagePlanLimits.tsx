@@ -1,5 +1,6 @@
 /** Shared local and paired-computer plan-limit presentation. No reads or persisted state. */
 import { useEffect, useState, type ReactNode } from 'react';
+import { textRole } from '../../components/typography';
 import { autoReserve, isAutoReserveProvider, type AutoBudgetPolicy } from '../../../shared/helper-auto-budget';
 import { PROVIDER_DESCRIPTORS } from '../../../shared/providers/descriptors';
 import { isProjectionCurrent, pacePercent } from '../../../shared/quota-pace';
@@ -133,20 +134,20 @@ function PlanCard({ id, name, label, help, top, ceiling, now, onOpen }: {
       onClick={(event) => { if (!(event.target as Element).closest('button, summary')) onOpen(id); }}
       data-testid={`usage-card-${id}`}
     >
-      <div className="flex-1 text-xs text-ctp-overlay1" data-testid={`usage-quota-${id}`}>
-        <div className="flex items-center gap-2 text-[13px] text-ctp-text">
+      <div className={`flex-1 ${textRole.help}`} data-testid={`usage-quota-${id}`}>
+        <div className={`flex items-center gap-2 ${textRole.label}`}>
           <span aria-hidden="true" className={`w-2 h-2 rounded-full flex-shrink-0 ${dot}`} />
           <span>{label}</span>
         </div>
         {top && (
           <div className="flex items-baseline gap-2 mt-2">
-            <span className="text-2xl font-semibold tabular-nums text-ctp-text">{top.used}%</span>
+            <span className={`${textRole.metric} tabular-nums`}>{top.used}%</span>
             <span>{top.bar.limitName}{countdown ? ` · ${countdown}` : ''}</span>
           </div>
         )}
         <div className="mt-1">{help}</div>
       </div>
-      <button type="button" aria-label={`Open ${name} tab`} onClick={() => onOpen(id)} className="self-start mt-2 rounded border border-surface-1 px-2 py-0.5 text-xs text-ctp-subtext0 cursor-pointer hover:text-ctp-text focus-ring">Details</button>
+      <button type="button" aria-label={`Open ${name} tab`} onClick={() => onOpen(id)} className={`self-start mt-2 rounded border border-surface-1 px-2 py-0.5 ${textRole.caption} cursor-pointer hover:text-ctp-text focus-ring`}>Details</button>
     </div>
   );
 }
@@ -172,7 +173,7 @@ export function UsagePlanLimits({ quotas, refreshing, missed, remote = false, re
           const label = (
             <>
               {p.name}
-              {age && <span className="ml-2 text-xs text-ctp-overlay1">{age}{!refreshing && missed.has(p.id) ? ', couldn’t refresh' : ''}</span>}
+              {age && <span className={`ml-2 ${textRole.help}`}>{age}{!refreshing && missed.has(p.id) ? ', couldn’t refresh' : ''}</span>}
             </>
           );
           const help = shown

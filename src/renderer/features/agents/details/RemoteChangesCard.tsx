@@ -1,3 +1,4 @@
+import { textRole } from '../../../components/typography';
 import { RemoteCheckpointControls } from './RemoteCheckpointControls';
 import { useCallback, useState } from 'react';
 import type { Agent } from '../../../../shared/types';
@@ -59,7 +60,7 @@ export function RemoteChangesCard({ agent, details, status, freshnessKey, open, 
   const summary = value?.state === 'ok' ? <ChangesDiffstat value={value} /> : details?.cards.find((c) => c.id === 'changes')?.summary || statusMessage;
   const legacy = eligible && result.status === 'unavailable' ? details?.cards.find((c) => c.id === 'changes') : null;
   return <DetailsCard id="changes" title="Changes" summary={summary} open={open} onToggle={onToggle}>
-    <div className="flex gap-2 pl-[33px] pr-3.5 pb-1">{(['branch', 'session', 'turn'] as const).map((s) => <button type="button" key={s} aria-pressed={scope === s} onClick={() => { setScope(s); setOffset(0); }} className="text-xs text-ctp-overlay1 hover:text-ctp-text">{s === 'branch' ? 'Branch' : s === 'session' ? 'Session' : 'Last turn'}</button>)}</div>
+    <div className="flex gap-2 pl-[33px] pr-3.5 pb-1">{(['branch', 'session', 'turn'] as const).map((s) => <button type="button" key={s} aria-pressed={scope === s} onClick={() => { setScope(s); setOffset(0); }} className={`${textRole.help} hover:text-ctp-text`}>{s === 'branch' ? 'Branch' : s === 'session' ? 'Session' : 'Last turn'}</button>)}</div>
     {!value ? <>
       <CardNote>{statusMessage}</CardNote>
       {legacy && <>
@@ -83,7 +84,7 @@ export function RemoteChangesCard({ agent, details, status, freshnessKey, open, 
         <FileList key={`${key}:${value.observedAt}`} files={value.files} loadDiff={loadDiff} />
         {value.totalFiles === 0 && !value.uncompared && <CardNote>No changes in this comparison.</CardNote>}
         {value.uncompared > 0 && <CardNote>{value.uncompared} paths were not compared because they are protected or exceed the host’s bounded inventory. They are not known unchanged.</CardNote>}
-        {(offset > 0 || value.nextOffset !== null) && <div className="flex gap-3 pl-[33px] text-xs"><button type="button" disabled={offset === 0} onClick={() => setOffset(Math.max(0, offset - 50))}>Previous</button><button type="button" disabled={value.nextOffset === null} onClick={() => setOffset(value.nextOffset!)}>Next</button></div>}
+        {(offset > 0 || value.nextOffset !== null) && <div className={`flex gap-3 pl-[33px] ${textRole.compact}`}><button type="button" disabled={offset === 0} onClick={() => setOffset(Math.max(0, offset - 50))}>Previous</button><button type="button" disabled={value.nextOffset === null} onClick={() => setOffset(value.nextOffset!)}>Next</button></div>}
         {!!value.skippedLarge.length && <CardNote>Too large to checkpoint: {value.skippedLarge.join(', ')}</CardNote>}
         {!!value.skippedRepos.length && <CardNote>Repositories with no commits: {value.skippedRepos.join(', ')}</CardNote>}
         {value.skippedOmitted > 0 && <CardNote>{value.skippedOmitted} more checkpoint exclusions omitted by the host’s display limit.</CardNote>}
@@ -91,6 +92,6 @@ export function RemoteChangesCard({ agent, details, status, freshnessKey, open, 
       <CardNote>Comparison read from the host at {new Date(value.observedAt).toLocaleTimeString()}.</CardNote>
     </>}
     {scope === 'turn' && <RemoteCheckpointControls agent={agent} onChanged={() => setRetry((n) => n + 1)} />}
-    <button type="button" onClick={() => setRetry((n) => n + 1)} className="pl-[33px] text-xs text-ctp-overlay1 hover:text-ctp-text">Refresh changes</button>
+    <button type="button" onClick={() => setRetry((n) => n + 1)} className={`pl-[33px] ${textRole.help} hover:text-ctp-text`}>Refresh changes</button>
   </DetailsCard>;
 }

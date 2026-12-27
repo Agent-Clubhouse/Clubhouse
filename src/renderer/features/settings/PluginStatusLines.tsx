@@ -6,6 +6,7 @@ import { useProjectStore } from '../../stores/projectStore';
 import type { PluginRegistryEntry } from '../../../shared/plugin-types';
 import { PERMISSION_RISK_LEVELS, permissionsNeedingApproval } from '../../../shared/plugin-types';
 import { DEPRECATED_PLUGIN_API_VERSIONS } from '../../../shared/marketplace-types';
+import { textRole } from '../../components/typography';
 import { Button } from '../../components/Button';
 
 /** Phase label for inline update progress. */
@@ -49,30 +50,30 @@ export function PluginStatusLines({ entry }: { entry: PluginRegistryEntry }) {
   return (
     <>
       {isIncompatible && !errorMessage && (
-        <p className="text-xs text-ctp-error mt-0.5">Doesn&apos;t work with this version of Clubhouse.</p>
+        <p className={`${textRole.error} mt-0.5`}>Doesn&apos;t work with this version of Clubhouse.</p>
       )}
       {isErrored && !errorMessage && (
-        <p className="text-xs text-ctp-error mt-0.5" data-testid={`plugin-error-${id}`}>Error</p>
+        <p className={`${textRole.error} mt-0.5`} data-testid={`plugin-error-${id}`}>Error</p>
       )}
       {!isIncompatible && deprecatedRemoval && (
-        <p className="text-xs text-ctp-warning mt-0.5" data-testid={`deprecated-api-${id}`}>
+        <p className={`${textRole.compact} text-ctp-warning mt-0.5`} data-testid={`deprecated-api-${id}`}>
           Uses plugin API {api}, which stops loading in {deprecatedRemoval}.
         </p>
       )}
       {errorMessage && (
         <div className="mt-0.5" data-testid={`plugin-error-${id}`}>
-          <p className="text-xs text-ctp-error">{errorMessage}</p>
+          <p className={textRole.error}>{errorMessage}</p>
           {errorStack && (
             <details className="mt-0.5">
-              <summary className="text-xs text-ctp-overlay1 cursor-pointer hover:text-ctp-text">View details</summary>
-              <pre className="text-xs text-ctp-overlay1 bg-ctp-crust border border-surface-0 p-2 rounded-md mt-1 overflow-auto max-h-32 whitespace-pre-wrap">{errorStack}</pre>
+              <summary className={`${textRole.help} cursor-pointer hover:text-ctp-text`}>View details</summary>
+              <pre className={`${textRole.help} bg-ctp-crust border border-surface-0 p-2 rounded-md mt-1 overflow-auto max-h-32 whitespace-pre-wrap`}>{errorStack}</pre>
             </details>
           )}
         </div>
       )}
       {isPendingApproval && entry.pendingPermissions && (
         <div className="mt-1 flex items-center gap-3" data-testid={`pending-approval-${id}`}>
-          <p className="flex-1 min-w-0 text-xs text-ctp-warning">
+          <p className={`flex-1 min-w-0 ${textRole.compact} text-ctp-warning`}>
             This plugin isn&apos;t running. It needs your approval for:{' '}
             {entry.pendingPermissions.map((perm, i) => (
               <span key={perm}>
@@ -101,7 +102,7 @@ export function PluginStatusLines({ entry }: { entry: PluginRegistryEntry }) {
       )}
       {updateVersion && !isUpdating && (
         <div className="mt-1 flex items-center gap-3" data-testid={`update-badge-${id}`}>
-          <p className="flex-1 min-w-0 text-xs text-ctp-success">Version {updateVersion} is available.{updateAsksFor.length > 0 && ` It asks for more permissions: ${updateAsksFor.join(', ')}.`}</p>
+          <p className={`flex-1 min-w-0 ${textRole.compact} text-ctp-success`}>Version {updateVersion} is available.{updateAsksFor.length > 0 && ` It asks for more permissions: ${updateAsksFor.join(', ')}.`}</p>
           <Button
             onClick={() => updatePlugin(id)}
             kind="ghost"
@@ -113,12 +114,12 @@ export function PluginStatusLines({ entry }: { entry: PluginRegistryEntry }) {
         </div>
       )}
       {isUpdating && (
-        <p className="text-xs text-ctp-overlay1 mt-0.5" data-testid={`update-phase-${id}`}>
+        <p className={`${textRole.help} mt-0.5`} data-testid={`update-phase-${id}`}>
           {UPDATE_PHASE_LABELS[updatePhase] || 'Updating…'}
         </p>
       )}
       {updateError && (
-        <p className="text-xs text-ctp-error mt-0.5">Update failed. {updateError}</p>
+        <p className={`${textRole.error} mt-0.5`}>Update failed. {updateError}</p>
       )}
     </>
   );

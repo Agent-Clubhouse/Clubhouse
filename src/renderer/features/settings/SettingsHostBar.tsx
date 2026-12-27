@@ -1,3 +1,4 @@
+import { textRole } from '../../components/typography';
 import { useAnnexClientStore } from '../../stores/annexClientStore';
 import { SettingsSelect } from './SettingsLayout';
 import { settingsComputerOptionLabel, useSettingsHost, useSettingsHostStore } from './settingsHostStore';
@@ -19,7 +20,7 @@ export function SettingsHostBar() {
       data-testid="settings-host-bar"
       className="flex-shrink-0 border-b border-surface-0 bg-ctp-base px-10 py-2.5 flex items-center gap-3"
     >
-      <label htmlFor="settings-computer-select" className="text-xs text-ctp-subtext0">
+      <label htmlFor="settings-computer-select" className={textRole.caption}>
         Computer
       </label>
       <SettingsSelect
@@ -34,12 +35,12 @@ export function SettingsHostBar() {
       />
       <span
         data-testid="settings-editing-label"
-        className={satellite ? 'text-[13px] font-medium text-ctp-text' : 'text-xs text-ctp-overlay1'}
+        className={satellite ? `${textRole.label} ${textRole.emphasis}` : textRole.help}
       >
         {satellite ? `Editing ${hostName}` : 'Editing this computer'}
       </span>
       {satellite && !connected && (
-        <span data-testid="settings-host-status" className="text-xs text-ctp-overlay1">
+        <span data-testid="settings-host-status" className={textRole.help}>
           {satellite.needsPairing ? 'Needs pairing' : 'Offline'}
         </span>
       )}

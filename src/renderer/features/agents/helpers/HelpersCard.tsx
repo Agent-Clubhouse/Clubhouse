@@ -18,6 +18,7 @@
 
 import { useEffect, useMemo, useState } from 'react';
 import type { Agent, HelperDisposeChecks, HelperInProject, HelperStartDecisionResult, HelperStartRequest } from '../../../../shared/types';
+import { textRole } from '../../../components/typography';
 import { ConfirmDestructiveAction } from '../../../components/ConfirmDestructiveAction';
 import { useAgentStore } from '../../../stores/agentStore';
 import { useProjectStore } from '../../../stores/projectStore';
@@ -52,7 +53,7 @@ function formatWhen(iso: string | undefined): string {
 /** A helper to dispose and the project it is in, which may not be the orchestrator's (#2514). */
 type DisposeTarget = DisposeHelperTarget & { projectPath: string };
 
-const LINK = 'text-xs text-ctp-overlay1 hover:text-ctp-text disabled:opacity-50 cursor-pointer';
+const LINK = `${textRole.help} hover:text-ctp-text disabled:opacity-50 cursor-pointer`;
 
 export function HelpersCard({ agent, projectPath, helpers, maxHelpers, orchestrating, open, approvals, onRemoved }: {
   agent: Agent;
@@ -165,7 +166,9 @@ export function HelpersCard({ agent, projectPath, helpers, maxHelpers, orchestra
   return (
     <>
       <section aria-label="Clubhouse helpers" data-testid="orchestration-helpers">
-        <h3 className="pr-3.5 pl-[33px] pt-2 pb-1 text-xs font-semibold text-ctp-subtext1">Clubhouse helpers <span className="font-normal text-ctp-overlay1">{summary}</span></h3>
+        <h3 className={`pr-3.5 pl-[33px] pt-2 pb-1 ${textRole.caption}`}>
+          <span className={textRole.subheading}>Clubhouse helpers</span> <span className="text-ctp-overlay1">{summary}</span>
+        </h3>
         {live.length === 0 && waiting.length === 0 && (
           <CardNote>
             {orchestrating
@@ -179,17 +182,17 @@ export function HelpersCard({ agent, projectPath, helpers, maxHelpers, orchestra
               <li key={r.requestId} className="mx-1 pl-[22px] pr-2.5 py-1 rounded-md hover:bg-surface-0" data-testid={`helper-request-${r.requestId}`} data-state="awaiting-approval">
                 <div className="flex items-center gap-2 min-h-[22px]">
                   <StatusDot dot={helperDot('awaiting-approval', undefined)} />
-                  <span className="min-w-0 truncate text-[12.5px] font-medium text-ctp-text">{r.args.name}</span>
-                  <span className="ml-auto flex-shrink-0 text-xs text-ctp-overlay1" data-testid="helper-state">{HELPER_STATE_LABEL['awaiting-approval']}</span>
+                  <span className={`min-w-0 truncate ${textRole.label} ${textRole.emphasis}`}>{r.args.name}</span>
+                  <span className={`ml-auto flex-shrink-0 ${textRole.help}`} data-testid="helper-state">{HELPER_STATE_LABEL['awaiting-approval']}</span>
                 </div>
-                <div className="flex items-center gap-2 min-h-[20px] text-xs text-ctp-overlay1">
+                <div className={`flex items-center gap-2 min-h-[20px] ${textRole.help}`}>
                   <span className="min-w-0 truncate" title={r.args.task} data-testid="helper-request-task">{r.args.task}</span>
                   <span className="ml-auto flex-shrink-0 flex items-center gap-2.5">
                     {!orchestratorRunning && <span data-testid="helper-approve-blocked">Wake {agent.name} to approve</span>}
                     <button type="button" className={LINK} disabled={busy === r.requestId} onClick={() => void decide(r, false)} data-testid="helper-decline">Decline</button>
                     <button
                       type="button"
-                      className="text-xs text-ctp-accent hover:underline disabled:opacity-50 disabled:no-underline disabled:cursor-default cursor-pointer"
+                      className={`${textRole.compact} text-ctp-accent hover:underline disabled:opacity-50 disabled:no-underline disabled:cursor-default cursor-pointer`}
                       disabled={busy === r.requestId || !orchestratorRunning}
                       title={orchestratorRunning ? undefined : `Wake ${agent.name} to approve`}
                       onClick={() => void decide(r, true)}
@@ -199,7 +202,7 @@ export function HelpersCard({ agent, projectPath, helpers, maxHelpers, orchestra
                     </button>
                   </span>
                 </div>
-                {r.warning && <p className="text-xs text-ctp-overlay1" data-testid="helper-request-warning">{r.warning.message}</p>}
+                {r.warning && <p className={textRole.help} data-testid="helper-request-warning">{r.warning.message}</p>}
               </li>
             ))}
             {live.map((entry) => {
@@ -228,20 +231,20 @@ export function HelpersCard({ agent, projectPath, helpers, maxHelpers, orchestra
                       type="button"
                       onClick={() => openAgent(projectIdOf(entry) ?? agent.projectId, h.id)}
                       disabled={!railAgent}
-                      className="min-w-0 truncate text-[12.5px] font-medium text-ctp-text hover:underline disabled:no-underline disabled:cursor-default text-left"
+                      className={`min-w-0 truncate ${textRole.label} ${textRole.emphasis} hover:underline disabled:no-underline disabled:cursor-default text-left`}
                       title={railAgent ? `Open ${h.name}` : undefined}
                       data-testid="helper-open"
                     >
                       {h.name}
                     </button>
                     {otherProject && (
-                      <span className="min-w-0 truncate text-xs text-ctp-overlay1" title={`In ${otherProject}`} data-testid="helper-project">in {otherProject}</span>
+                      <span className={`min-w-0 truncate ${textRole.help}`} title={`In ${otherProject}`} data-testid="helper-project">in {otherProject}</span>
                     )}
-                    <span className={`ml-auto flex-shrink-0 text-xs ${state === 'failed' ? 'text-ctp-error' : 'text-ctp-overlay1'}`} data-testid="helper-state">{word}</span>
+                    <span className={`ml-auto flex-shrink-0 ${state === 'failed' ? textRole.error : textRole.help}`} data-testid="helper-state">{word}</span>
                   </div>
-                  <div className="flex items-center gap-2 min-h-[20px] text-xs text-ctp-overlay1">
+                  <div className={`flex items-center gap-2 min-h-[20px] ${textRole.help}`}>
                     <span className="min-w-0 truncate" title={workDetail ? `${workLine}\n${workDetail}` : workLine || undefined} data-testid="helper-work-line">
-                      {h.branch && <span className="font-mono text-[11.5px]">{h.branch}</span>}
+                      {h.branch && <span className={`font-mono ${textRole.meta}`}>{h.branch}</span>}
                       {h.branch && work ? ' · ' : ''}
                       {work && <span data-testid="helper-work">{work}</span>}
                     </span>
@@ -262,7 +265,7 @@ export function HelpersCard({ agent, projectPath, helpers, maxHelpers, orchestra
           </ul>
         )}
         {handedOff.length > 0 && (
-          <div className="mt-1 mx-1 px-2.5 pl-[22px] pt-1.5 border-t border-surface-0 flex items-center gap-2 text-xs text-ctp-overlay1" data-testid="helpers-ready">
+          <div className={`mt-1 mx-1 px-2.5 pl-[22px] pt-1.5 border-t border-surface-0 flex items-center gap-2 ${textRole.help}`} data-testid="helpers-ready">
             <span className="min-w-0 truncate">
               {handedOff.length === 1 ? `${handedOff[0].config.name} is handed off and ready to delete` : `${handedOff.length} helpers are handed off and ready to delete`}
             </span>
@@ -275,7 +278,7 @@ export function HelpersCard({ agent, projectPath, helpers, maxHelpers, orchestra
               type="button"
               onClick={() => setShowDisposed((v) => !v)}
               aria-expanded={showDisposed}
-              className="w-full h-[26px] flex items-center gap-[7px] px-2.5 rounded-md text-left text-xs text-ctp-overlay1 hover:bg-surface-0 hover:text-ctp-text"
+              className={`w-full h-[26px] flex items-center gap-[7px] px-2.5 rounded-md text-left ${textRole.help} hover:bg-surface-0 hover:text-ctp-text`}
               data-testid="helpers-disposed-toggle"
             >
               <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.8} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className="flex-shrink-0 text-ctp-overlay0">
@@ -286,7 +289,7 @@ export function HelpersCard({ agent, projectPath, helpers, maxHelpers, orchestra
             {showDisposed && (
               <ul className="flex flex-col" data-testid="helpers-disposed">
                 {disposed.map((entry) => { const h = entry.config; const otherProject = elsewhere(entry); return (
-                  <li key={h.id} className="h-[26px] flex items-center gap-2 pl-[22px] pr-2.5 text-xs" data-testid={`disposed-row-${h.id}`}>
+                  <li key={h.id} className={`h-[26px] flex items-center gap-2 pl-[22px] pr-2.5 ${textRole.compact}`} data-testid={`disposed-row-${h.id}`}>
                     <span className="min-w-0 truncate text-ctp-subtext1">{h.name}</span>
                     {otherProject && <span className="min-w-0 truncate text-ctp-overlay1" data-testid="helper-project">in {otherProject}</span>}
                     <span className="text-ctp-overlay1 whitespace-nowrap">{formatWhen(h.disposedAt)}</span>
@@ -297,7 +300,7 @@ export function HelpersCard({ agent, projectPath, helpers, maxHelpers, orchestra
             )}
           </div>
         )}
-        {error && <p className="pr-3.5 pl-[33px] pt-1 pb-1.5 text-xs text-ctp-error" role="alert" data-testid="helpers-error">{error}</p>}
+        {error && <p className={`pr-3.5 pl-[33px] pt-1 pb-1.5 ${textRole.error}`} role="alert" data-testid="helpers-error">{error}</p>}
       </section>
       {disposing && (
         <DisposeHelperDialog

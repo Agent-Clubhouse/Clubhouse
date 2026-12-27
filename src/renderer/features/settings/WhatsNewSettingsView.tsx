@@ -2,6 +2,7 @@ import { useEffect, useMemo } from 'react';
 import { useUpdateStore } from '../../stores/updateStore';
 import { renderMarkdownSafe } from '../../utils/safe-markdown';
 import { SettingsPage, settingsHelp } from './SettingsLayout';
+import { textRole } from '../../components/typography';
 import { Button } from '../../components/Button';
 import { openWelcomeTour } from '../welcome-tour/welcomeTourStore';
 
@@ -37,7 +38,7 @@ export function WhatsNewSettingsView() {
         )}
 
         {error && (
-          <div className="text-xs text-ctp-error" data-testid="whats-new-error">
+          <div className={textRole.error} data-testid="whats-new-error">
             Couldn&apos;t load version history. {error}
           </div>
         )}

@@ -3,6 +3,7 @@ import { useOrchestratorStore, DEFAULT_HOOK_SERVER_ORCHESTRATOR } from '../../st
 import { useProjectStore } from '../../stores/projectStore';
 import { useHeadlessStore, SpawnMode } from '../../stores/headlessStore';
 import { useDefaultAccessStore } from '../../stores/defaultAccessStore';
+import { textRole } from '../../components/typography';
 import { Toggle } from '../../components/Toggle';
 import { moveRadio, useRadioGroupFocus } from '../../components/radioGroup';
 import { useUIStore } from '../../stores/uiStore';
@@ -176,7 +177,7 @@ function RuntimeModeControl({ value, onChange, disabled }: { value: AgentRuntime
             tabIndex={index === tabStop ? 0 : -1}
             disabled={disabled}
             onClick={() => { if (!selected) onChange(opt.value); }}
-            className={`px-2 rounded text-xs cursor-pointer transition-colors focus-ring ${
+            className={`px-2 rounded ${textRole.compact} cursor-pointer transition-colors focus-ring ${
               selected ? 'bg-surface-1 text-ctp-text' : 'text-ctp-overlay1 hover:text-ctp-text'
             }`}
           >
@@ -348,7 +349,7 @@ function AppAgentSettings() {
                 label={
                   <span className="flex items-baseline gap-2">
                     <span>{o.displayName}</span>
-                    <span className="text-xs text-ctp-overlay1 inline-flex items-center gap-1.5">
+                    <span className={`${textRole.help} inline-flex items-center gap-1.5`}>
                       <span
                         className={`inline-block w-2 h-2 rounded-full self-center ${
                           avail?.available ? 'bg-ctp-success' : avail ? 'bg-ctp-error' : 'bg-ctp-overlay0'

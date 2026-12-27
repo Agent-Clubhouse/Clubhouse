@@ -12,6 +12,7 @@
 
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import type { Agent } from '../../../../shared/types';
+import { textRole } from '../../../components/typography';
 import { IconButton, Tooltip } from '../../../components/Tooltip';
 import { moveRadio } from '../../../components/radioGroup';
 import { holdChromeSurface, reportChromeFeature } from '../../../chrome/telemetry';
@@ -79,7 +80,7 @@ export function RuntimeSwitch({ value, onChange, disabled, compact, review }: {
                   if (review?.active) review.onClose();
                   if (v !== value) onChange?.(v);
                 }}
-                className={`h-[22px] flex items-center justify-center gap-1 rounded-[5px] text-xs disabled:opacity-50 ${compact ? 'w-[26px]' : 'px-[9px]'} ${checked ? 'bg-surface-0 text-ctp-text' : 'text-ctp-subtext0 hover:text-ctp-text'}`}
+                className={`h-[22px] flex items-center justify-center gap-1 rounded-[5px] ${textRole.compact} disabled:opacity-50 ${compact ? 'w-[26px]' : 'px-[9px]'} ${checked ? 'bg-surface-0 text-ctp-text' : 'text-ctp-subtext0 hover:text-ctp-text'}`}
               >
                 {compact ? (v === 'chat' ? <ChatBubbleIcon /> : <TerminalGlyph />) : label}
               </button>
@@ -94,7 +95,7 @@ export function RuntimeSwitch({ value, onChange, disabled, compact, review }: {
             aria-pressed={review.active}
             aria-label={compact ? 'Changes' : undefined}
             onClick={() => { if (review.active) review.onClose(); else review.onOpen(); }}
-            className={`h-7 rounded-md flex items-center justify-center gap-1 text-xs hover:bg-surface-0 hover:text-ctp-text ${compact ? 'w-7' : 'px-2'} ${review.active ? 'bg-surface-0 text-ctp-text' : 'text-ctp-subtext0'}`}
+            className={`h-7 rounded-md flex items-center justify-center gap-1 ${textRole.compact} hover:bg-surface-0 hover:text-ctp-text ${compact ? 'w-7' : 'px-2'} ${review.active ? 'bg-surface-0 text-ctp-text' : 'text-ctp-subtext0'}`}
             data-testid="view-changes"
           >
             {compact ? <DiffIcon /> : <>Changes{review.count ? <span className="text-ctp-overlay1 tabular-nums">{review.count}</span> : null}</>}
@@ -159,7 +160,7 @@ export function UsageMeter({ usage, compact }: { usage: PaneUsage; compact?: boo
   );
 }
 
-const QUIET = 'h-7 rounded-md flex items-center gap-1.5 text-xs text-ctp-overlay1 hover:bg-surface-0 hover:text-ctp-text';
+const QUIET = `h-7 rounded-md flex items-center gap-1.5 ${textRole.help} hover:bg-surface-0 hover:text-ctp-text`;
 
 /** The ⋯ menu: the sidebar row's actions for this agent. Mounted only where the menu is offered. */
 function PaneMenu({ agent }: { agent: Agent }) {
@@ -224,7 +225,7 @@ export function AgentPaneToolbar({ agent, orchestrator, dot, activity, model, de
   return (
     <div
       ref={ref}
-      className={`h-8 flex-shrink-0 flex items-center border-b border-surface-0 bg-ctp-base text-xs text-ctp-overlay1 min-w-0 ${narrow ? 'gap-1 px-1.5' : 'gap-2 pl-3.5 pr-1.5'}`}
+      className={`h-8 flex-shrink-0 flex items-center border-b border-surface-0 bg-ctp-base ${textRole.help} min-w-0 ${narrow ? 'gap-1 px-1.5' : 'gap-2 pl-3.5 pr-1.5'}`}
       data-testid="agent-pane-toolbar"
       data-narrow={narrow || undefined}
     >

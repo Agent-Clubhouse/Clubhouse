@@ -1,4 +1,5 @@
 import { accessForLegacyToggle, accessFromLegacy, type AccessLevel } from '../../../../shared/agent-access';
+import { textRole } from '../../../components/typography';
 import { Button } from '../../../components/Button';
 import { AccessSelect, accessHelp } from '../AccessSelect';
 import { Field, FieldLabel, inputClass, selectClass, textareaClass } from '../agentSettingsUi';
@@ -18,7 +19,7 @@ export function QuickDefaultsPage({ quick, agentName, agentAccess, providerId, c
 }) {
   if (quick.source === 'failed') {
     return (
-      <div className="mb-2 text-xs text-ctp-error">
+      <div className={`mb-2 ${textRole.error}`}>
         <p role="alert">Quick agent defaults are unavailable. Check the settings file and file access, then refresh before editing.</p>
         <Button kind="quiet" onClick={quick.readAgain}>Read defaults again</Button>
       </div>
@@ -37,7 +38,7 @@ export function QuickDefaultsPage({ quick, agentName, agentAccess, providerId, c
 
   return (
     <>
-      <p className="text-xs text-ctp-overlay1 mb-3">Used for quick runs launched from the desktop with {agentName} selected as their parent. Helpers use their helper template and orchestration settings instead. Actions have their own launch settings. Remote quick runs may use only some of these defaults.</p>
+      <p className={`${textRole.help} mb-3`}>Used for quick runs launched from the desktop with {agentName} selected as their parent. Helpers use their helper template and orchestration settings instead. Actions have their own launch settings. Remote quick runs may use only some of these defaults.</p>
       <Field label="Model" htmlFor="agent-settings-qad-model">
         {quick.custom && (
           <input
@@ -103,7 +104,7 @@ export function QuickDefaultsPage({ quick, agentName, agentAccess, providerId, c
         className={`${textareaClass} h-[82px]`}
         spellCheck={false}
       />
-      {quick.error && <p role="alert" className="text-xs text-ctp-error mt-1">{quick.error}</p>}
+      {quick.error && <p role="alert" className={`${textRole.error} mt-1`}>{quick.error}</p>}
     </>
   );
 }

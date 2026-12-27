@@ -13,6 +13,7 @@ import type { ControllerReadResult } from '../../../../shared/controller-chat';
 import { DISPATCHER_PROJECT_ID } from '../../../../shared/dispatcher-types';
 import { useAnnexClientStore } from '../../../stores/annexClientStore';
 import { parseNamespacedId } from '../../../stores/remoteProjectStore';
+import { textRole } from '../../../components/typography';
 import { Button } from '../../../components/Button';
 import { CardNote, CardRow, DetailsCard, UsageBar } from './DetailsCard';
 import { containingDetailsCard, useAgentDetailsStore, useDetailsCardState, type CardId } from './detailsStore';
@@ -210,8 +211,8 @@ export function RemoteAgentDetailsView({ agent, chat, onShowInStream, missedSuba
   }
   return <aside className="w-[340px] flex-shrink-0 min-h-0 overflow-y-auto flex flex-col gap-2 pt-2.5 pb-3 pr-3.5 pl-1" data-testid="agent-details" aria-label={`${agent.name} details`}
     onKeyDown={(e) => { if (e.key === 'Escape' && !e.defaultPrevented) { e.preventDefault(); setOpen(false); } }}>
-    <div className="flex items-center gap-2 px-1 text-xs text-ctp-overlay1"><span className="font-semibold">Details</span><span className="truncate">{agent.name}</span><button type="button" className="ml-auto" aria-label="Hide details" data-testid="agent-details-close" onClick={() => setOpen(false)}>×</button></div>
-    <div className="px-1 text-xs text-ctp-overlay1" role="status" data-testid="remote-details-freshness">
+    <div className={`flex items-center gap-2 px-1 ${textRole.help}`}><span className={textRole.subheading}>Details</span><span className="truncate">{agent.name}</span><button type="button" className="ml-auto" aria-label="Hide details" data-testid="agent-details-close" onClick={() => setOpen(false)}>×</button></div>
+    <div className={`px-1 ${textRole.help}`} role="status" data-testid="remote-details-freshness">
       {!address ? 'The remote agent identity is unavailable. Select it again after the host refreshes.' : details ? <>Read from {host} at {new Date(details.readAt).toLocaleTimeString()}. Read-only.</> : resultMessage(result.status)}
       {snapshotUnavailable && ' The host snapshot is unavailable; retained data may be stale.'}
       {details?.providerEvidenceState === 'unavailable' && <p>The host has no current runtime display report. Earlier session values are withheld. <Button kind="ghost" onClick={() => setRetry((n) => n + 1)}>Refresh CLI reports</Button></p>}
@@ -256,7 +257,7 @@ export function RemoteAgentDetailsView({ agent, chat, onShowInStream, missedSuba
       {hydrated.evidence?.values.turnTotal && !hydrated.evidence.values.sessionUsage?.tokens && <CardNote>Token sums cover completed turns observed since this runtime opened. Earlier resumed session usage is separate.</CardNote>}
       </EvidenceDisclosure>}
       {runningFor !== null && <CardRow label="Running">{runningFor}</CardRow>}
-      {ctx && ctxPct !== null && <section aria-label="Context window" data-testid="details-session-context"><CardRow label="Context window" labelWidth="wide">{ctxPct}% of {formatTokens(ctx.size)}{ctx.window === 'input' ? ' input' : ''}</CardRow><div className="pr-3.5 pl-[33px] py-1 text-xs"><UsageBar pct={ctxPct} /><p>{formatTokens(ctx.used)} of {formatTokens(ctx.size)} {ctx.window === 'input' ? 'input ' : ''}tokens</p>{ctx.window === 'input' && <p>{provider} reports the room left for input after its output reserve, so its own total can be larger.</p>}<p>{provider} compacts the session on its own near the limit.</p></div></section>}
+      {ctx && ctxPct !== null && <section aria-label="Context window" data-testid="details-session-context"><CardRow label="Context window" labelWidth="wide">{ctxPct}% of {formatTokens(ctx.size)}{ctx.window === 'input' ? ' input' : ''}</CardRow><div className={`pr-3.5 pl-[33px] py-1 ${textRole.compact}`}><UsageBar pct={ctxPct} /><p>{formatTokens(ctx.used)} of {formatTokens(ctx.size)} {ctx.window === 'input' ? 'input ' : ''}tokens</p>{ctx.window === 'input' && <p>{provider} reports the room left for input after its output reserve, so its own total can be larger.</p>}<p>{provider} compacts the session on its own near the limit.</p></div></section>}
       {limits.length > 0 && <CardRow label="Plan limits"><span className="flex flex-col gap-1">{limits.map((l) => <span key={l.window}>{limitName(l.window)} {limitLabel(l)}{l.resetsAt ? ` · resets ${new Date(l.resetsAt).toLocaleString()}` : ''}</span>)}</span></CardRow>}
       {asleep && !details && agent.lastSleep && <><CardNote>Last loaded host snapshot; these sleep fields may be stale.</CardNote><CardRow label="Ended">{formatAgo(Date.parse(agent.lastSleep.at))}</CardRow><CardRow label="Why">{describeSleep(agent.lastSleep)}</CardRow></>}
       {runtimeUnconfirmed && <CardNote>Current run state is not confirmed. Refreshing the host’s lifecycle evidence.</CardNote>}

@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import type { FolderSettingChange, FolderSettingReceipt, FolderSettingRow, FolderSettingTarget, FolderSettingsView } from '../../../shared/remote-folder-setting';
+import { textRole } from '../../components/typography';
 import { Button } from '../../components/Button';
 import { ReviewedOperationError, describeReceipt, describeRefusal, runReviewedOperation } from '../remote/reviewed-operation';
 import { SettingsField, settingsInput } from './SettingsLayout';
@@ -122,7 +123,7 @@ export function FolderSettingsPanel({ host, label, generation, connected }: {
   }, [lifetime]);
   const readAfterResult = async () => { readingResults.current++; await read(); readingResults.current--; };
   const shown = view ?? kept;
-  return <div className="text-xs">
+  return <div className={textRole.compact}>
     <p className="mb-2">Type a folder path on {label}. {label} checks that the folder exists and is readable by Clubhouse there; nothing is read from this computer.</p>
     {!connected && <p>Host offline. Retained outcomes do not authorize a change.</p>}
     {error && <p role="alert" className="text-ctp-error">{error}</p>}

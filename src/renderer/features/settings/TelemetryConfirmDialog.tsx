@@ -1,5 +1,6 @@
 import type { TelemetryAcknowledgements, TelemetryConfirmation } from '../../../shared/telemetry/settings-types';
 import { NEVER_SENT } from '../../../shared/telemetry/consent-copy';
+import { textRole } from '../../components/typography';
 import { Button } from '../../components/Button';
 import { Modal } from '../../components/Modal';
 
@@ -40,7 +41,7 @@ export function TelemetryConfirmDialog({ confirm, computerName, busy = false, on
         <Button kind="primary" disabled={busy} onClick={() => onConfirm(buildTelemetryAcknowledgements(confirm))}>Continue</Button>
       </>
     }>
-      <div className="space-y-4 text-[13px] text-ctp-subtext1">
+      <div className={`space-y-4 ${textRole.body} text-ctp-subtext1`}>
         {computerName && <p>This telemetry choice applies to {computerName}. In the descriptions below, “this computer” means {computerName}.</p>}
         {confirm.needs.includes('destination') && !confirm.needs.includes('consent') && (
           loopback

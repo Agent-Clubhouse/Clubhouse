@@ -6,6 +6,7 @@ import { useAnnexClientStore } from '../../stores/annexClientStore';
 import { useUIStore } from '../../stores/uiStore';
 import { useRemoteRead } from '../../hooks/useRemoteRead';
 import { useRemoteHumanLifetime } from '../actions/remoteHumanLifetime';
+import { textRole } from '../../components/typography';
 import { Button } from '../../components/Button';
 import { RemoteHelperRequests } from '../annex/RemoteHelperRequests';
 import { FolderSettingsPanel } from './RemoteFolderSettings';
@@ -43,14 +44,14 @@ export function RemoteAboutSettingsView(page: RemotePageProps) {
     >
       <div className="mt-[22px]">
         <SettingsField label="Computer">
-          <span className="text-xs text-ctp-subtext1">{hostName}</span>
+          <span className={textRole.caption}>{hostName}</span>
         </SettingsField>
         <SettingsField label="Connection">
-          <span className="text-xs text-ctp-subtext1">{connected ? 'Connected' : 'Offline'}</span>
+          <span className={textRole.caption}>{connected ? 'Connected' : 'Offline'}</span>
         </SettingsField>
         {controller.settings && (
           <SettingsField label="Safe mode">
-            <span className="text-xs text-ctp-subtext1">{controller.settings.startup.safeMode ? 'Active' : 'Off'}</span>
+            <span className={textRole.caption}>{controller.settings.startup.safeMode ? 'Active' : 'Off'}</span>
           </SettingsField>
         )}
         <CatalogFields page={page} controller={controller} keys={['app.restart']} />
@@ -167,7 +168,7 @@ export function RemoteAnnexSettingsView(page: RemotePageProps) {
                   : undefined
             }
           >
-            <span className="text-xs text-ctp-subtext1 font-mono">
+            <span className={`${textRole.caption} font-mono`}>
               {runtime.effectiveScope.replace(/_/g, ' ')}
             </span>
           </SettingsField>
@@ -358,7 +359,7 @@ export function RemoteLoggingSettingsView(page: RemotePageProps) {
             {logging.value!.known.length > 0 && (
               <SettingsSection title="Namespaces" meta="Turn one off to stop writing its diagnostic lines.">
                 {logging.value!.known.map((ns) => (
-                  <SettingsToggleField key={ns} label={<span className="font-mono text-xs text-ctp-subtext1">{ns}</span>}
+                  <SettingsToggleField key={ns} label={<span className={`font-mono ${textRole.caption}`}>{ns}</span>}
                     aria-label={ns}
                     checked={settings.namespaces[ns] !== false}
                     disabled={locked || !settings.enabled}

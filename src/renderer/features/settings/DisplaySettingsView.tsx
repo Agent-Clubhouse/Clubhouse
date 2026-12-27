@@ -6,6 +6,7 @@ import type { ThemeDefinition, ThemeId } from '../../../shared/types';
 import { groupThemes, themeSource, type ThemeKindFilter } from './theme-picker';
 import { useChromeStore, SIDEBAR_SORTS, type SidebarSort } from '../../chrome/chromeStore';
 import { IDLE_DAY_CHOICES } from '../../chrome/projectActivity';
+import { textRole } from '../../components/typography';
 import { Button } from '../../components/Button';
 import { SettingsPage, SettingsSection, SettingsBlock, SettingsSelect, SettingsSelectField, SettingsToggleField, settingsInput, settingsError, settingsHelp, SETTING_NOT_SAVED_TEXT } from './SettingsLayout';
 
@@ -79,7 +80,7 @@ function ThemeCard({ theme, selected, gradientsEnabled, onPick }: { theme: Theme
           <div key={i} className="w-5 h-5 rounded-full" style={{ backgroundColor: color }} />
         ))}
       </div>
-      <span className="text-xs font-medium text-left" style={nameStyle}>{theme.name}</span>
+      <span className={`${textRole.compact} ${textRole.emphasis} text-left`} style={nameStyle}>{theme.name}</span>
     </button>
   );
 }
@@ -169,7 +170,7 @@ function ThemePicker({ themeId, applied, availableThemeIds, gradientsEnabled, on
             const headingId = `${idBase}-group-${i}`;
             return (
               <section key={group.key} aria-labelledby={headingId} data-testid={`theme-group-${group.key}`}>
-                <h4 id={headingId} className="text-xs font-medium text-ctp-subtext1 mb-1.5">{group.label}</h4>
+                <h4 id={headingId} className={`${textRole.subheading} text-ctp-subtext1 mb-1.5`}>{group.label}</h4>
                 <div className="grid grid-cols-[repeat(auto-fill,minmax(8.5rem,1fr))] gap-2">
                   {group.themes.map((theme) => (
                     <ThemeCard

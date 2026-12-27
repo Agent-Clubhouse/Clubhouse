@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { readThen } from '../../hooks/useRead';
+import { textRole } from '../../components/typography';
 import { Button } from '../../components/Button';
 import { Modal } from '../../components/Modal';
 import { ipcErrorMessage } from '../../utils/ipc-error';
@@ -40,7 +41,7 @@ export function DeleteGroupProjectDialog({ name, loadImpact, confirmDelete, onCl
   };
 
   const list = (label: string, values: string[]) => (
-    <div><dt className="font-medium text-ctp-text">{label} ({values.length})</dt><dd className="break-words">{values.length ? values.join(', ') : 'None'}</dd></div>
+    <div><dt className={`${textRole.emphasis} text-ctp-text`}>{label} ({values.length})</dt><dd className="break-words">{values.length ? values.join(', ') : 'None'}</dd></div>
   );
 
   return (
@@ -48,7 +49,7 @@ export function DeleteGroupProjectDialog({ name, loadImpact, confirmDelete, onCl
       <Button onClick={onClose} disabled={busy}>Cancel</Button>
       <Button kind="danger" onClick={() => void remove()} disabled={!impact || busy}>{busy ? 'Deleting...' : 'Delete permanently'}</Button>
     </>}>
-      <div className="flex max-h-[60vh] flex-col gap-3 overflow-y-auto text-xs text-ctp-subtext1">
+      <div className={`flex max-h-[60vh] flex-col gap-3 overflow-y-auto ${textRole.caption}`}>
         <p>This permanently deletes the group project and its board. There is no undo.</p>
         {error && <div role="alert">Could not complete deletion: {error} <Button onClick={() => setAttempt((n) => n + 1)}>Refresh impact</Button></div>}
         {!impact && !error && <p role="status">Checking impact...</p>}
@@ -58,7 +59,7 @@ export function DeleteGroupProjectDialog({ name, loadImpact, confirmDelete, onCl
           {list('Canvases', impact.canvases)}
           {list('Owned Actions', impact.actions)}
           {list('Grants', impact.grants)}
-          <div><dt className="font-medium text-ctp-text">Board</dt><dd>{impact.messages} messages in {impact.topics} topics</dd></div>
+          <div><dt className={`${textRole.emphasis} text-ctp-text`}>Board</dt><dd>{impact.messages} messages in {impact.topics} topics</dd></div>
           {list('Other computers', impact.machines)}
         </dl>}
         {impact?.incompleteWindows && <p>Some open canvases did not respond and may not be counted.</p>}

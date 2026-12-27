@@ -5,6 +5,7 @@ import { activeAgentLinks, CONNECTION_SWITCHES, NEW_CONNECTION_DISABLED_TOOLS } 
 import type { ConnectionDirection } from '../../../../shared/connection-grants';
 import type { ConnectionPickerDirectory, ConnectionPickerTarget } from '../../../../shared/connection-picker';
 import type { McpBindingEntry } from '../../../stores/mcpBindingStore';
+import { textRole } from '../../../components/typography';
 import { Button } from '../../../components/Button';
 import { Modal } from '../../../components/Modal';
 import { Toggle } from '../../../components/Toggle';
@@ -105,55 +106,55 @@ export function ConnectionPicker({ agentId, agentName, bindings, grants, onClose
   };
   const switches = (label: string, selectedTools: string[], setTools: (value: string[]) => void) => (
     <fieldset className="flex flex-col gap-1.5">
-      <legend className="text-xs font-medium text-ctp-text mb-1">{label}</legend>
-      {CONNECTION_SWITCHES.map((item) => <label key={item.tool} className="flex items-center justify-between gap-3 text-xs text-ctp-subtext1">
+      <legend className={`${textRole.control} ${textRole.emphasis} mb-1`}>{label}</legend>
+      {CONNECTION_SWITCHES.map((item) => <label key={item.tool} className={`flex items-center justify-between gap-3 ${textRole.caption}`}>
         <span>{item.label}</span><Toggle aria-label={`${item.label} ${label}`} checked={selectedTools.includes(item.tool)} onChange={(on) => setTools(on ? [...selectedTools, item.tool] : selectedTools.filter((tool) => tool !== item.tool))} />
       </label>)}
     </fieldset>
   );
   return <Modal open onClose={onClose} busy={busy} title="Add connection" width="w-[620px]" testId="connection-picker" initialFocusRef={searchRef}
     footer={<><Button onClick={onClose} disabled={busy}>Cancel</Button><Button kind="primary" disabled={!selected || busy} onClick={() => void save()}>Add connection</Button></>}>
-    <label className="flex flex-col gap-1 text-xs text-ctp-subtext1">Search targets
+    <label className={`flex flex-col gap-1 ${textRole.caption}`}>Search targets
       <input ref={searchRef} value={query} onChange={(event) => setQuery(event.target.value)} className="h-8 rounded border border-surface-1 bg-ctp-base px-2 text-ctp-text focus-ring" />
     </label>
-    {!directory && !error && <p className="text-xs text-ctp-subtext1 mt-3">Loading targets...</p>}
+    {!directory && !error && <p className={`${textRole.caption} mt-3`}>Loading targets...</p>}
     <div className="grid grid-cols-2 gap-4 mt-3">
       <div className="flex flex-col gap-3">
         {sections.map((section) => <section key={section.title} aria-label={section.title}>
-          <h3 className="text-xs font-medium text-ctp-text mb-1">{section.title}</h3>
-          {section.targets.length === 0 ? <p className="text-xs text-ctp-overlay1">None found</p> : groupedTargets(section).map(([group, targets], index, groups) => <div key={group}>
+          <h3 className={`${textRole.subheading} text-ctp-text mb-1`}>{section.title}</h3>
+          {section.targets.length === 0 ? <p className={textRole.help}>None found</p> : groupedTargets(section).map(([group, targets], index, groups) => <div key={group}>
             {section.title === 'Other computers' ? <>
-              {(index === 0 || groups[index - 1][0].split('\u0000')[0] !== group.split('\u0000')[0]) && <h4 className="text-xs text-ctp-subtext1 mt-2 mb-1">{group.split('\u0000')[0]}</h4>}
-              <h5 className="text-xs text-ctp-overlay1 ml-2 mb-1">{group.split('\u0000')[1]}</h5>
-            </> : group && <h4 className="text-xs text-ctp-subtext1 mt-2 mb-1">{group}</h4>}
+              {(index === 0 || groups[index - 1][0].split('\u0000')[0] !== group.split('\u0000')[0]) && <h4 className={`${textRole.caption} mt-2 mb-1`}>{group.split('\u0000')[0]}</h4>}
+              <h5 className={`${textRole.help} ml-2 mb-1`}>{group.split('\u0000')[1]}</h5>
+            </> : group && <h4 className={`${textRole.caption} mt-2 mb-1`}>{group}</h4>}
             {targets.map((target) => {
               const connected = targetConnected(agentId, target, bindings, grants);
               const detail = [target.machineName ?? (target.kind === 'dispatcher' && !target.machineId ? 'This computer' : undefined), target.project, target.online === false ? 'Offline' : ''].filter(Boolean).join(' / ');
               const controllers = debug && target.kind === 'dispatcher' ? (directory?.targets ?? []).filter((item) => item.controllerOf === target.id && item.machineId === target.machineId) : [];
               return <div key={keyOf(target)}>
                 <button type="button" disabled={connected} aria-pressed={selected && keyOf(selected) === keyOf(target) || false} onClick={() => { setSelected(target); setError(''); }}
-                  className={`w-full text-left rounded px-2 py-1 text-xs text-ctp-text hover:bg-surface-0 disabled:opacity-50 ${target.online === false ? 'opacity-60' : ''}`} data-testid="connection-picker-target">
+                  className={`w-full text-left rounded px-2 py-1 ${textRole.control} hover:bg-surface-0 disabled:opacity-50 ${target.online === false ? 'opacity-60' : ''}`} data-testid="connection-picker-target">
                   <span>{target.name}</span>{detail && <span className="text-ctp-overlay1"> {detail}</span>}{connected && <span className="text-ctp-overlay1"> Connected</span>}
                 </button>
                 {controllers.map((controller) => <button key={keyOf(controller)} type="button" disabled={!!controller.machineId || targetConnected(agentId, controller, bindings, grants)}
-                  className="block w-full text-left rounded pl-6 py-1 text-xs text-ctp-subtext1 hover:bg-surface-0 disabled:opacity-50"
+                  className={`block w-full text-left rounded pl-6 py-1 ${textRole.caption} hover:bg-surface-0 disabled:opacity-50`}
                   onClick={() => { setSelected(controller); setError(''); }} data-testid="connection-picker-controller">{controller.name}</button>)}
               </div>;
             })}</div>)}
         </section>)}
         <section aria-label="Typed address">
-          <h3 className="text-xs font-medium text-ctp-text mb-1">Typed address</h3>
-          <label className="flex flex-col gap-1 text-xs text-ctp-subtext1">Agent address
+          <h3 className={`${textRole.subheading} text-ctp-text mb-1`}>Typed address</h3>
+          <label className={`flex flex-col gap-1 ${textRole.caption}`}>Agent address
             <input value={address} onChange={(event) => setAddress(event.target.value)} className="h-8 rounded border border-surface-1 bg-ctp-base px-2 text-ctp-text focus-ring" />
           </label>
           <Button className="mt-1" disabled={!address.trim() || !directory} onClick={chooseAddress}>Use address</Button>
         </section>
       </div>
       <div>
-        {!selected ? <p className="text-xs text-ctp-overlay1">Choose a target to set up the connection.</p> : <>
-          <p className="text-xs text-ctp-text mb-3">{selected.name}{selected.machineName ? ` on ${selected.machineName}` : ''}</p>
-          {selected.kind === 'group-project' ? <p className="text-xs text-ctp-subtext1">{agentName} will join this group project.</p> : <>
-            <fieldset className="flex gap-3 text-xs text-ctp-subtext1 mb-3"><legend className="sr-only">Direction</legend>
+        {!selected ? <p className={textRole.help}>Choose a target to set up the connection.</p> : <>
+          <p className={`${textRole.control} mb-3`}>{selected.name}{selected.machineName ? ` on ${selected.machineName}` : ''}</p>
+          {selected.kind === 'group-project' ? <p className={textRole.caption}>{agentName} will join this group project.</p> : <>
+            <fieldset className={`flex gap-3 ${textRole.caption} mb-3`}><legend className="sr-only">Direction</legend>
               <label><input type="radio" name="connection-direction" checked={!twoWay} onChange={() => setTwoWay(false)} /> One way</label>
               <label><input type="radio" name="connection-direction" checked={twoWay} onChange={() => setTwoWay(true)} /> Two way</label>
             </fieldset>
@@ -162,6 +163,6 @@ export function ConnectionPicker({ agentId, agentName, bindings, grants, onClose
         </>}
       </div>
     </div>
-    {error && <p role="alert" className="text-xs text-ctp-error mt-3">{error}</p>}
+    {error && <p role="alert" className={`${textRole.error} mt-3`}>{error}</p>}
   </Modal>;
 }

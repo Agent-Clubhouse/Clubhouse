@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { readThen } from '../../../hooks/useRead';
 import { DiffCard } from '../chat/ToolBlocks';
 import { TranscriptViewer } from '../TranscriptViewer';
+import { textRole } from '../../../components/typography';
 import { Button } from '../../../components/Button';
 import { createRunGit } from './run-git';
 import type { RunTarget } from './useDiffStats';
@@ -26,16 +27,16 @@ export function FileDiffInset({ cwd, path, base, target, onClose }: { cwd: strin
 
   return (
     <section aria-label={`Changes in ${path}`} data-testid="run-file-diff">
-      <div className="h-7 flex items-center gap-2 text-xs">
-        <span className="font-semibold text-ctp-overlay1">Changes</span>
+      <div className={`h-7 flex items-center gap-2 ${textRole.compact}`}>
+        <span className={`${textRole.subheading} text-ctp-overlay1`}>Changes</span>
         <Button kind="quiet" className="ml-auto" onClick={onClose}>Close</Button>
       </div>
       {failed ? (
-        <p className="py-1 text-xs text-ctp-overlay1">Couldn&apos;t read the changes for {path}.</p>
+        <p className={`py-1 ${textRole.help}`}>Couldn&apos;t read the changes for {path}.</p>
       ) : diff ? (
         <DiffCard diff={{ type: 'diff', path, oldText: diff.original || undefined, newText: diff.modified || undefined }} />
       ) : (
-        <p className="py-1 text-xs text-ctp-overlay1">Loading…</p>
+        <p className={`py-1 ${textRole.help}`}>Loading…</p>
       )}
     </section>
   );
@@ -45,8 +46,8 @@ export function FileDiffInset({ cwd, path, base, target, onClose }: { cwd: strin
 export function TranscriptInset({ agentId, onClose }: { agentId: string; onClose: () => void }) {
   return (
     <section aria-label="Transcript" data-testid="run-transcript">
-      <div className="h-7 flex items-center gap-2 text-xs">
-        <span className="font-semibold text-ctp-overlay1">Transcript</span>
+      <div className={`h-7 flex items-center gap-2 ${textRole.compact}`}>
+        <span className={`${textRole.subheading} text-ctp-overlay1`}>Transcript</span>
         <Button kind="quiet" className="ml-auto" onClick={onClose}>Close</Button>
       </div>
       <div className="h-[420px] border border-surface-0 rounded-lg overflow-hidden bg-ctp-mantle">

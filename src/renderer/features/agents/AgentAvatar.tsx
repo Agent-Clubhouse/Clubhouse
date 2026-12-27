@@ -1,3 +1,4 @@
+import { glyphText } from '../../components/typography';
 import { useAgentStore } from '../../stores/agentStore';
 import { useRemoteProjectStore } from '../../stores/remoteProjectStore';
 import { Agent } from '../../../shared/types';
@@ -14,13 +15,13 @@ interface Props {
 
 const SIZE_CONFIG = {
   /** 18px, for the new chrome's 30px sidebar rows (no ring). */
-  '2xs': { outer: 'w-[18px] h-[18px]', inner: 'w-[18px] h-[18px]', font: 'text-[8px]', bolt: 8 },
-  xs: { outer: 'w-7 h-7', inner: 'w-5 h-5', font: 'text-[8px]', bolt: 8 },
-  sm: { outer: 'w-8 h-8', inner: 'w-6 h-6', font: 'text-[9px]', bolt: 10 },
-  md: { outer: 'w-9 h-9', inner: 'w-7 h-7', font: 'text-xs', bolt: 12 },
-  lg: { outer: 'w-14 h-14', inner: 'w-12 h-12', font: 'text-base', bolt: 16 },
+  '2xs': { outer: 'w-[18px] h-[18px]', inner: 'w-[18px] h-[18px]', bolt: 8 },
+  xs: { outer: 'w-7 h-7', inner: 'w-5 h-5', bolt: 8 },
+  sm: { outer: 'w-8 h-8', inner: 'w-6 h-6', bolt: 10 },
+  md: { outer: 'w-9 h-9', inner: 'w-7 h-7', bolt: 12 },
+  lg: { outer: 'w-14 h-14', inner: 'w-12 h-12', bolt: 16 },
   /** 96px, for the voice call screen (no ring of its own: the call draws its activity ring). */
-  xl: { outer: 'w-24 h-24', inner: 'w-24 h-24', font: 'text-3xl', bolt: 32 },
+  xl: { outer: 'w-24 h-24', inner: 'w-24 h-24', bolt: 32 },
 };
 
 export function AgentAvatar({ agent, size = 'md', showRing = false, ringColor, iconUrl }: Props) {
@@ -32,7 +33,6 @@ export function AgentAvatar({ agent, size = 'md', showRing = false, ringColor, i
   const s = SIZE_CONFIG[size];
   const outerSize = s.outer;
   const innerSize = s.inner;
-  const fontSize = s.font;
 
   const renderContent = () => {
     const spec = agentAvatarSpec(agent, iconDataUrl);
@@ -54,7 +54,7 @@ export function AgentAvatar({ agent, size = 'md', showRing = false, ringColor, i
           className={`${innerSize} rounded-full flex items-center justify-center flex-shrink-0`}
           style={{ backgroundColor: spec.background }}
         >
-          <span className={size === '2xs' ? 'text-xs' : size === 'sm' ? 'text-sm' : size === 'xl' ? 'text-5xl' : 'text-base'} role="img">{spec.emoji}</span>
+          <span className={glyphText.emoji[size]} role="img">{spec.emoji}</span>
         </div>
       );
     }
@@ -72,7 +72,7 @@ export function AgentAvatar({ agent, size = 'md', showRing = false, ringColor, i
     // OrchestratorGlyph beside the model instead of a brand mascot (#2025).
     return (
       <div
-        className={`${innerSize} rounded-full flex items-center justify-center ${fontSize} font-bold`}
+        className={`${innerSize} rounded-full flex items-center justify-center ${glyphText.initials[size]}`}
         style={{ backgroundColor: spec.background, color: initialsTextColor(spec.background) }}
       >
         {spec.initials}

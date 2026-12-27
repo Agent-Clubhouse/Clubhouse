@@ -1,5 +1,6 @@
 /** Read-only local preview, retired on every target/request lifetime. No automatic Save. */
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import { textRole } from '../../components/typography';
 import type { LegacyPatchExportPreview } from '../../../shared/legacy-patch-export';
 import { ipcErrorMessage } from '../../utils/ipc-error';
 export function useLegacyPatchPreview(project: string | undefined, agent: string | undefined, enabled: boolean) {
@@ -17,11 +18,11 @@ export function useLegacyPatchPreview(project: string | undefined, agent: string
   return { preview: state?.target === target ? state.preview : undefined, error: state?.target === target ? state.error : undefined, refresh: useCallback(() => update(value => value + 1), []) };
 }
 export function LegacyIgnoredNotice({ preview, error }: { preview?: LegacyPatchExportPreview; error?: string }) {
-  if (error) return <div role="status" className="text-xs mt-1">{error}</div>;
-  if (!preview) return <div role="status" className="text-xs mt-1">Checking export exclusions…</div>;
+  if (error) return <div role="status" className={`${textRole.compact} mt-1`}>{error}</div>;
+  if (!preview) return <div role="status" className={`${textRole.compact} mt-1`}>Checking export exclusions…</div>;
   const ignored = preview.ignored;
   if (!ignored.files && !ignored.folders) return null;
-  return <div className="text-xs mt-1" data-testid="legacy-ignored-notice">
+  return <div className={`${textRole.compact} mt-1`} data-testid="legacy-ignored-notice">
     <div>Not saved: {ignored.files} ignored files and {ignored.folders} ignored folders.</div>
     {ignored.namedFiles.map(name => <div key={`file:${name}`}>{name}</div>)}
     {ignored.moreNamedFiles > 0 && <div>+{ignored.moreNamedFiles} more files</div>}

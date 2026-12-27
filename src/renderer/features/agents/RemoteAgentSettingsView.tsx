@@ -9,6 +9,7 @@ import { remoteCommand, remoteRead } from '../../services/remote-commands';
 import { useAgentStore } from '../../stores/agentStore';
 import { parseNamespacedId } from '../../stores/remoteProjectStore';
 import { useRemoteComputerName } from './useRemoteComputerName';
+import { textRole } from '../../components/typography';
 import { ConfirmDestructiveAction } from '../../components/ConfirmDestructiveAction';
 import { requestCloseAgentSettings, useAgentSettingsPages } from './agentSettingsPages';
 import { Button } from '../../components/Button';
@@ -221,13 +222,13 @@ export function RemoteAgentSettingsView({ agent }: { agent: Agent }) {
       }
     }, 'Your selection is still here.');
   };
-  return <div className="p-6 overflow-y-auto h-full" data-testid="remote-agent-settings">
+  return <div className={`p-6 overflow-y-auto h-full ${textRole.body}`} data-testid="remote-agent-settings">
     <PageTitle title="Agent settings" sub={`Saved settings on ${host}`} right={<Button kind="quiet" disabled={sharedBusy} onClick={requestCloseAgentSettings}>Close</Button>} />
     <AgentConfigRecoveryNotice projectId={agent.projectId} projectPath="" />
-    {error && <p role="alert" className="text-xs text-ctp-error my-3">{error}</p>}
-    {notice && <p role="status" className="text-xs text-ctp-subtext0 my-3">{notice}</p>}
+    {error && <p role="alert" className={`${textRole.error} my-3`}>{error}</p>}
+    {notice && <p role="status" className={`${textRole.caption} my-3`}>{notice}</p>}
     {!baseline ? <><p role="status">{error ? 'Settings could not be loaded. No edits are available.' : 'Reading settings from the host...'}</p><Button disabled={sharedBusy} onClick={() => setRetry((value) => value + 1)}>Read settings again</Button></> : <>
-      <p className="text-xs text-ctp-subtext0 my-3">Only fields allowed by the host can be edited. Settings marked for next wake do not change the current run.</p>
+      <p className={`${textRole.caption} my-3`}>Only fields allowed by the host can be edited. Settings marked for next wake do not change the current run.</p>
       {keys.map((key) => {
         const field = baseline.settings[key];
         const disabled = sharedBusy || !editable(key);
@@ -284,9 +285,9 @@ export function RemoteAgentSettingsView({ agent }: { agent: Agent }) {
         <input id="remote-provider" className={inputClass} disabled={sharedBusy || instructionsDirty || skillsDirty || mcpDirty || permissionsDirty || !editable('orchestrator')} value={provider} onChange={(event) => { setProvider(event.target.value); setPreview(null); }} />
       </Field>
       <Button disabled={sharedBusy || instructionsDirty || skillsDirty || mcpDirty || permissionsDirty || dirty || !editable('orchestrator') || !provider.trim()} onClick={() => { void providerAction(false); }}>Preview CLI change</Button>
-      {instructionsDirty && <p className="text-xs text-ctp-subtext0 mt-2">Save or discard instructions before changing the CLI.</p>}
-      {dirty && <p className="text-xs text-ctp-subtext0 mt-2">Save your other settings before changing the CLI.</p>}
-      {preview && <div className="text-xs text-ctp-subtext0 my-3"><p>{preview.canSave ? 'The host allows this selection.' : `The host blocked this selection: ${preview.blocked || 'unavailable'}`}</p>{preview.compatibility?.desired && <div data-testid="provider-move-compatibility">
+      {instructionsDirty && <p className={`${textRole.caption} mt-2`}>Save or discard instructions before changing the CLI.</p>}
+      {dirty && <p className={`${textRole.caption} mt-2`}>Save your other settings before changing the CLI.</p>}
+      {preview && <div className={`${textRole.caption} my-3`}><p>{preview.canSave ? 'The host allows this selection.' : `The host blocked this selection: ${preview.blocked || 'unavailable'}`}</p>{preview.compatibility?.desired && <div data-testid="provider-move-compatibility">
         <p>Plugin plan: {preview.compatibility.desired.blocked ? 'Blocked' : 'Compatible'} · {preview.compatibility.desired.constituents.length} constituents.</p>
         <ul>{preview.compatibility.desired.constituents.map(item => <li key={`${item.pluginId}:${item.constituentKey}`}>{item.constituentKey}: {item.excluded ? 'Excluded' : item.compatibility} · {item.projection.destination ?? 'Inert'}</li>)}</ul>
         {preview.carryOver && <p>{preview.carryOver.retained.length} retained · {preview.carryOver.destinationChanged.length} destination changes · {preview.carryOver.newlyBlocked.length} newly blocked · {preview.carryOver.newlyInert.length} newly inert.</p>}
@@ -328,6 +329,6 @@ export function RemoteAgentSettingsView({ agent }: { agent: Agent }) {
       }}
     />
     <SectionHeading title="Additional setup" />
-    <p className="text-xs text-ctp-subtext0">Skill creation, deletion and managed tool editing remain unavailable here. Sandbox and approval policy require a host that offers execution-policy editing. These remaining setup fields are unavailable here. <a href="https://github.com/Agent-Clubhouse/Clubhouse/issues/3993" target="_blank" rel="noreferrer">Track the remaining settings in #3993</a></p>
+    <p className={textRole.caption}>Skill creation, deletion and managed tool editing remain unavailable here. Sandbox and approval policy require a host that offers execution-policy editing. These remaining setup fields are unavailable here. <a href="https://github.com/Agent-Clubhouse/Clubhouse/issues/3993" target="_blank" rel="noreferrer">Track the remaining settings in #3993</a></p>
   </div>;
 }

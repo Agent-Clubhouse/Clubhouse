@@ -1,3 +1,4 @@
+import { textRole } from '../../components/typography';
 import { Button } from '../../components/Button';
 import { useUIStore } from '../../stores/uiStore';
 import { SettingsBlock, SettingsSection, settingsHelp } from './SettingsLayout';
@@ -11,7 +12,7 @@ export function OrchestrationIntro() {
   return (
     <SettingsSection title="Orchestration">
       <SettingsBlock className="flex flex-col gap-2">
-        <p className="text-[13px] text-ctp-subtext1">
+        <p className={`${textRole.body} text-ctp-subtext1`}>
           Any agent can start helpers. Turn on orchestration in the agent&apos;s own settings, on its Helpers page, and set how many helpers it may run.
         </p>
         <p className={settingsHelp}>Templates can turn it on for the agents made from them.</p>

@@ -1,3 +1,4 @@
+import { textRole } from '../../../components/typography';
 import { EvidenceDisclosure } from './EvidenceDisclosure';
 /** Selected host display evidence only. No local inventories, probes or writes. */
 import type { ReactNode } from 'react';
@@ -14,7 +15,7 @@ import { RemoteOutgoingWiresEvidence } from './RemoteOutgoingWiresEvidence';
 
 function Group({ title, children }: { title: string; children: ReactNode }) {
   return <section aria-label={title}>
-    <p className="pr-3.5 pl-[33px] pt-1.5 pb-0.5 text-xs text-ctp-overlay1">{title}</p>
+    <p className={`pr-3.5 pl-[33px] pt-1.5 pb-0.5 ${textRole.help}`}>{title}</p>
     {children}
   </section>;
 }
@@ -46,11 +47,11 @@ export function RemoteSkillsMcpEvidence({ card, setup, live, skills, evidence, c
     <Group title="Skills">
       {installed.length > 0 && <Group title="Installed by Clubhouse">
         <CardNote>Installation recorded by the host; CLI loading, use and execution are not verified.</CardNote>
-        <ul className="pr-3.5 pl-[33px] py-1 text-xs break-words" aria-label="Installed by Clubhouse">{installed.map((r, i) => <li key={i}>{r.value}</li>)}</ul>
+        <ul className={`pr-3.5 pl-[33px] py-1 ${textRole.compact} break-words`} aria-label="Installed by Clubhouse">{installed.map((r, i) => <li key={i}>{r.value}</li>)}</ul>
       </Group>}
       {(configuredSkills.length > 0 || !!fallbackSkills?.length) && <Group title="Set up by Clubhouse">
         <CardNote>Saved setup for the next start. Installation is not confirmed by these records.</CardNote>
-        <ul className="pr-3.5 pl-[33px] py-1 text-xs break-words" aria-label="Set up by Clubhouse">{configuredSkills.map((r, i) => <li key={i}>{r.value}</li>)}{fallbackSkills?.map((name, i) => <li key={`saved-${i}`}>{name}</li>)}</ul>
+        <ul className={`pr-3.5 pl-[33px] py-1 ${textRole.compact} break-words`} aria-label="Set up by Clubhouse">{configuredSkills.map((r, i) => <li key={i}>{r.value}</li>)}{fallbackSkills?.map((name, i) => <li key={`saved-${i}`}>{name}</li>)}</ul>
       </Group>}
       {!installed.length && !configuredSkills.length && !fallbackSkills?.length && <CardNote>Clubhouse skill installation and setup groups are not available in this host evidence. No empty inventory is inferred.</CardNote>}
       <Group title="CLI-reported skills">
@@ -59,7 +60,7 @@ export function RemoteSkillsMcpEvidence({ card, setup, live, skills, evidence, c
           <CardNote>Session snapshot. CLI-reported names do not prove a skill was used or executed. Filesystem scope and origin are not reported.</CardNote>
           <CardRow label="Source">Claude · system/init</CardRow><CardRow label="Session">{report.sessionId}</CardRow><CardRow label="Native session">{report.nativeSessionId}</CardRow><CardRow label="Reported">{new Date(report.reportedAt).toLocaleString()}</CardRow>
           </EvidenceDisclosure>
-          {report.names?.length ? <ul className="pr-3.5 pl-[33px] py-1 text-xs break-words" aria-label="CLI-reported skill names">{report.names.map((name, i) => <li key={i}>{name}</li>)}</ul> : <CardNote>{report.names ? 'Claude explicitly reported no skills in this snapshot.' : 'Skill names were not reported in this snapshot.'}</CardNote>}
+          {report.names?.length ? <ul className={`pr-3.5 pl-[33px] py-1 ${textRole.compact} break-words`} aria-label="CLI-reported skill names">{report.names.map((name, i) => <li key={i}>{name}</li>)}</ul> : <CardNote>{report.names ? 'Claude explicitly reported no skills in this snapshot.' : 'Skill names were not reported in this snapshot.'}</CardNote>}
         </> : <CardNote>{!sessionAvailable ? 'CLI evidence is unavailable until a current authorized session read succeeds.' : skills.supported ? 'No valid skills report for this session has arrived.' : 'This CLI does not report loaded skill names here.'}</CardNote>}
       </Group>
     </Group>

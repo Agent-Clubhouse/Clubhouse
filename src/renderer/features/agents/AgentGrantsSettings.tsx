@@ -13,6 +13,7 @@ import {
   type AgentGrantsView, type GrantChange, type GrantChangeHistoryEntry, type GrantChangeMode, type GrantRow, type GrantToolMap,
 } from '../../../shared/agent-grant-changes';
 import { GRANT_MODE_LABELS } from '../../../shared/grant-requests';
+import { textRole } from '../../components/typography';
 import { Button } from '../../components/Button';
 import { reportChromeActionFailed } from '../../chrome/telemetry';
 import { Field, SectionHeading } from './agentSettingsUi';
@@ -222,11 +223,11 @@ export function AgentGrantsSettings({ agent, projectPath, remoteTarget, refreshK
   };
 
   if (!hasTarget) {
-    return <p className="mt-3 text-[13px] text-ctp-subtext1" data-testid="agent-grants-unavailable">Couldn't read {agent.name}'s Clubhouse permissions.</p>;
+    return <p className={`mt-3 ${textRole.body} text-ctp-subtext1`} data-testid="agent-grants-unavailable">Couldn't read {agent.name}'s Clubhouse permissions.</p>;
   }
 
   const intro = (
-    <p className="text-xs text-ctp-overlay1 mb-1">
+    <p className={`${textRole.help} mb-1`}>
       This is what {agent.name} can do to other agents, projects and the app through Clubhouse, separate from its Access level, which governs its CLI.
       {' '}Connected-agent tools also require a connection and its per-direction tool switch, even when a grant is Allow.
       {' '}It's a guardrail on Clubhouse, not a sandbox, so other programs running as you aren't limited by it.
@@ -237,7 +238,7 @@ export function AgentGrantsSettings({ agent, projectPath, remoteTarget, refreshK
     return (
       <div data-testid="agent-grants-settings">
         {intro}
-        <p role="alert" className="mt-3 text-[13px] text-ctp-error flex items-center gap-2">
+        <p role="alert" className={`mt-3 ${textRole.error} flex items-center gap-2`}>
           Couldn't read {agent.name}'s Clubhouse permissions.
           <Button kind="quiet" onClick={() => setLoadAttempt((n) => n + 1)}>Try again</Button>
         </p>
@@ -249,7 +250,7 @@ export function AgentGrantsSettings({ agent, projectPath, remoteTarget, refreshK
     return (
       <div data-testid="agent-grants-settings">
         {intro}
-        <p className="mt-3 text-[13px] text-ctp-overlay1" data-testid="agent-grants-loading">Loading…</p>
+        <p className={`mt-3 ${textRole.help}`} data-testid="agent-grants-loading">Loading…</p>
       </div>
     );
   }
@@ -279,9 +280,9 @@ export function AgentGrantsSettings({ agent, projectPath, remoteTarget, refreshK
           <Button onClick={() => void reset()} disabled={busy} data-testid="agent-grants-reset">Reset to defaults</Button>
         )}
       </div>
-      {error && error.key === null && <p role="alert" className="mt-1 text-xs text-ctp-error">{error.message}</p>}
+      {error && error.key === null && <p role="alert" className={`mt-1 ${textRole.error}`}>{error.message}</p>}
       {groups.length === 0 && (
-        <p className="mt-3 text-[13px] text-ctp-overlay1" data-testid="agent-grants-empty">{agent.name} has no Clubhouse permissions to show.</p>
+        <p className={`mt-3 ${textRole.help}`} data-testid="agent-grants-empty">{agent.name} has no Clubhouse permissions to show.</p>
       )}
       {groups.map((group) => (
         <section key={group.key} data-testid={`agent-grants-group-${group.key}`} aria-label={group.label}>
@@ -306,7 +307,7 @@ export function AgentGrantsSettings({ agent, projectPath, remoteTarget, refreshK
                   onChange={(mode) => change(row, mode)}
                 />
                 {confirmSelfAllow && (
-                  <div className="mb-2 rounded border border-ctp-warning/40 bg-ctp-warning/10 p-2.5 text-xs text-ctp-text flex flex-col gap-2" role="alert" data-testid="grant-self-write-allow-warning">
+                  <div className={`mb-2 rounded border border-ctp-warning/40 p-2.5 ${textRole.control} flex flex-col gap-2`} role="alert" data-testid="grant-self-write-allow-warning">
                     <p>
                       Setting <strong>Change own permissions</strong> to <strong>Allow</strong> lets {agent.name} raise or lower its own Clubhouse permissions immediately without asking first.
                       Meta-permissions, raising agent deletion, and requests during remote or federated turns still require approval or are blocked. Every change is logged with one-click undo.
@@ -331,7 +332,7 @@ export function AgentGrantsSettings({ agent, projectPath, remoteTarget, refreshK
           <SectionHeading title="Recent permission changes" />
           <ul className="mt-2 flex flex-col gap-2">
             {history.map((entry) => (
-              <li key={entry.id} className="rounded border border-surface-0 bg-ctp-mantle/50 px-2.5 py-2 text-xs text-ctp-subtext1 flex items-start justify-between gap-3" data-testid={`agent-grant-history-item-${entry.id}`}>
+              <li key={entry.id} className={`rounded border border-surface-0 bg-ctp-mantle/50 px-2.5 py-2 ${textRole.caption} flex items-start justify-between gap-3`} data-testid={`agent-grant-history-item-${entry.id}`}>
                 <div className="flex flex-col gap-0.5 min-w-0">
                   <div className="text-ctp-text">
                     <span>{GRANT_ACTION_LABELS[entry.action]}</span>
@@ -401,22 +402,22 @@ export function GrantRowField({ row, targetLabel, coveredBy, askedBy, note, tool
   return (
     <div data-testid={`agent-grant-row-${grantKey(row)}`}>
       <Field label={actionLabel} help={SOURCE_LABEL[row.source]}>
-        {row.fixed && <span className="text-xs text-ctp-overlay1">Always on</span>}
-        {coveredBy && <span className="text-xs text-ctp-overlay1">Allowed by {coveredBy}. Change it there.</span>}
-        {askedBy && mode === 'off' && <span className="text-xs text-ctp-overlay1">Still asks first through {askedBy}.</span>}
-        {row.action === 'connection.read' && row.followsConnections && mode === row.mode && <span className="text-xs text-ctp-overlay1">Follows Make and remove connections until you set it.</span>}
+        {row.fixed && <span className={textRole.help}>Always on</span>}
+        {coveredBy && <span className={textRole.help}>Allowed by {coveredBy}. Change it there.</span>}
+        {askedBy && mode === 'off' && <span className={textRole.help}>Still asks first through {askedBy}.</span>}
+        {row.action === 'connection.read' && row.followsConnections && mode === row.mode && <span className={textRole.help}>Follows Make and remove connections until you set it.</span>}
         {row.action === 'grant.self.write' && mode === 'allow' && (
-          <span className="text-xs text-ctp-warning" data-testid="grant-self-write-active-warning">
+          <span className={`${textRole.compact} text-ctp-warning`} data-testid="grant-self-write-active-warning">
             Can change its own Clubhouse permissions immediately without asking first (except meta-permissions, raising deletion, and remote/federated turns).
           </span>
         )}
-        {note && <span className="text-xs text-ctp-overlay1">{note}</span>}
+        {note && <span className={textRole.help}>{note}</span>}
         <div className="flex items-center gap-3">
           <div role="radiogroup" aria-label={`${actionLabel} (${targetLabel})`} className="flex items-center gap-3">
             {MODES.map((m) => (
               <label
                 key={m.mode}
-                className={`flex items-center gap-1.5 text-xs ${off ? 'text-ctp-overlay0 cursor-not-allowed' : 'text-ctp-subtext1 cursor-pointer'}`}
+                className={`flex items-center gap-1.5 ${textRole.compact} ${off ? 'text-ctp-overlay0 cursor-not-allowed' : 'text-ctp-subtext1 cursor-pointer'}`}
               >
                 <input
                   type="radio"
@@ -440,7 +441,7 @@ export function GrantRowField({ row, targetLabel, coveredBy, askedBy, note, tool
         </div>
       </Field>
       {tools && (
-        <details className="pb-2 text-xs text-ctp-overlay1">
+        <details className={`pb-2 ${textRole.help}`}>
           <summary className="cursor-pointer">MCP tools</summary>
           {tools.length > 0 ? (
             <>
@@ -452,7 +453,7 @@ export function GrantRowField({ row, targetLabel, coveredBy, askedBy, note, tool
           ) : <p className="mt-1">No registered MCP tools use this permission.</p>}
         </details>
       )}
-      {error && <p role="alert" className="pb-1.5 text-xs text-ctp-error">{error}</p>}
+      {error && <p role="alert" className={`pb-1.5 ${textRole.error}`}>{error}</p>}
     </div>
   );
 }

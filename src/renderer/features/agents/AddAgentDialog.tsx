@@ -6,6 +6,8 @@ import { useOrchestratorStore } from '../../stores/orchestratorStore';
 import { useProjectStore } from '../../stores/projectStore';
 import { newAgentOrchestrator } from './effective-orchestrator';
 import { useEffectiveOrchestrators } from '../../hooks/useEffectiveOrchestrators';
+import { textRole } from '../../components/typography';
+import { Toggle } from '../../components/Toggle';
 import { Modal } from '../../components/Modal';
 import { moveRadio } from '../../components/radioGroup';
 import { Spinner } from '../../components/Spinner';
@@ -24,6 +26,7 @@ interface Props {
 export function AddAgentDialog({ onClose, onCreate, projectPath, error }: Props) {
   const nameId = useId();
   const colorLabelId = useId();
+  const worktreeHelpId = useId();
   const [name, setName] = useState(generateDurableName());
   const [color, setColor] = useState<string>(AGENT_COLORS[0].id);
   const [model, setModel] = useState('default');
@@ -57,11 +60,11 @@ export function AddAgentDialog({ onClose, onCreate, projectPath, error }: Props)
 
   return (
     <Modal open={true} onClose={onClose} aria-label="New agent">
-        <h2 className="text-base font-semibold text-ctp-text mb-4">New Agent</h2>
+        <h2 className={`${textRole.pageTitle} mb-4`}>New Agent</h2>
         {error && (
           <div
             role="alert"
-            className="px-3 py-2 mb-3 text-xs text-ctp-error bg-ctp-error/10 rounded-md"
+            className={`px-3 py-2 mb-3 ${textRole.error} border border-ctp-error/30 rounded-md`}
             data-testid="add-agent-dialog-error"
           >
             {error}
@@ -69,7 +72,7 @@ export function AddAgentDialog({ onClose, onCreate, projectPath, error }: Props)
         )}
         <form onSubmit={handleSubmit}>
           <div className="mb-3">
-            <label htmlFor={nameId} className="text-xs text-ctp-subtext0 uppercase tracking-wider">Name</label>
+            <label htmlFor={nameId} className={textRole.caption}>Name</label>
             <div className="flex gap-2 mt-1">
               <input
                 id={nameId}
@@ -78,15 +81,14 @@ export function AddAgentDialog({ onClose, onCreate, projectPath, error }: Props)
                 onChange={(e) => setName(e.target.value)}
                 aria-invalid={nameProblem ? true : undefined}
                 aria-describedby={nameProblem ? `${nameId}-error` : undefined}
-                className="flex-1 bg-surface-0 border border-surface-2 rounded px-3 py-1.5 text-sm
-                  text-ctp-text focus-ring"
+                className={`flex-1 bg-surface-0 border border-surface-2 rounded px-3 py-1.5 ${textRole.control} focus-ring`}
                 autoFocus
               />
               <button
                 type="button"
                 onClick={() => setName(generateDurableName())}
-                className="px-2 py-1 text-xs rounded bg-surface-1 text-ctp-subtext0
-                  hover:bg-surface-2 hover:text-ctp-text cursor-pointer"
+                className={`px-2 py-1 ${textRole.compact} rounded bg-surface-1 text-ctp-subtext0
+                  hover:bg-surface-2 hover:text-ctp-text cursor-pointer`}
                 title="Randomize"
                 aria-label="Randomize"
               >
@@ -94,12 +96,12 @@ export function AddAgentDialog({ onClose, onCreate, projectPath, error }: Props)
               </button>
             </div>
             {nameProblem && (
-              <p id={`${nameId}-error`} className="mt-1 text-xs text-ctp-error" data-testid="add-agent-name-error">{nameProblem}</p>
+              <p id={`${nameId}-error`} className={`mt-1 ${textRole.error}`} data-testid="add-agent-name-error">{nameProblem}</p>
             )}
           </div>
 
           <div className="mb-3">
-            <span id={colorLabelId} className="text-xs text-ctp-subtext0 uppercase tracking-wider">Color</span>
+            <span id={colorLabelId} className={textRole.caption}>Color</span>
             <div role="radiogroup" aria-labelledby={colorLabelId} onKeyDown={moveRadio} className="flex gap-2 mt-1.5">
               {AGENT_COLORS.map((c) => (
                 <button
@@ -113,7 +115,7 @@ export function AddAgentDialog({ onClose, onCreate, projectPath, error }: Props)
                   className={`w-7 h-7 rounded-full cursor-pointer transition-all ${
                     color === c.id ? 'ring-2 ring-offset-2 ring-offset-ctp-mantle scale-110' : 'opacity-60 hover:opacity-100'
                   }`}
-                  style={{ backgroundColor: c.hex, ...(color === c.id ? { boxShadow: `0 0 0 2px ${c.hex}40` } : {}) }}
+                  style={{ backgroundColor: c.hex }}
                   title={c.label}
                 />
               ))}
@@ -122,9 +124,8 @@ export function AddAgentDialog({ onClose, onCreate, projectPath, error }: Props)
 
           {modelsLoading ? (
             <label className="block mb-3">
-              <span className="text-xs text-ctp-subtext0 uppercase tracking-wider">Model</span>
-              <div className="mt-1 w-full bg-surface-0 border border-surface-2 rounded px-3 py-1.5 text-sm
-                text-ctp-subtext0 flex items-center gap-2">
+              <span className={textRole.caption}>Model</span>
+              <div className={`mt-1 w-full bg-surface-0 border border-surface-2 rounded px-3 py-1.5 ${textRole.caption} flex items-center gap-2`}>
                 <Spinner size="xs" />
                 Loading models…
               </div>
@@ -142,7 +143,7 @@ export function AddAgentDialog({ onClose, onCreate, projectPath, error }: Props)
             value={orchestrator}
             onChange={(id) => { setOrchestrator(id); setModel('default'); }}
             after={selectedAvail && !selectedAvail.available && (
-              <p className="mt-1 text-xs text-status-warning">
+              <p className={`mt-1 ${textRole.compact} text-status-warning`}>
                 ⚠ {selectedAvail.error || 'CLI not found — agent may fail to start'}
               </p>
             )}
@@ -151,37 +152,36 @@ export function AddAgentDialog({ onClose, onCreate, projectPath, error }: Props)
           </DialogSelect>
 
           <label className="flex items-center gap-2 mb-3 cursor-pointer">
-            <input
-              type="checkbox"
+            <Toggle
+              aria-label="Use git worktree"
+              aria-describedby={worktreeHelpId}
               checked={useWorktree}
-              onChange={(e) => setUseWorktree(e.target.checked)}
-              className="w-4 h-4 rounded border-surface-2 bg-surface-0 accent-ctp-accent"
+              onChange={setUseWorktree}
             />
-            <span className="text-xs text-ctp-subtext0 uppercase tracking-wider">Use git worktree</span>
-            <span className="text-xs text-ctp-subtext0/70 ml-1">
+            <span className={textRole.caption}>Use git worktree</span>
+            <span id={worktreeHelpId} className={`${textRole.caption} ml-1`}>
               (isolated branch + directory)
             </span>
           </label>
 
           <div className="block mb-4">
-            <span className="text-xs text-ctp-subtext0 uppercase tracking-wider">Access</span>
+            <span className={textRole.caption}>Access</span>
             <AccessSelect
               value={access}
               onChange={setPickedAccess}
               providerId={orchestrator}
               disabled={!supportsPermissions}
               data-testid="add-agent-access"
-              className="mt-1 w-full bg-surface-0 border border-surface-2 rounded px-3 py-1.5 text-sm
-                text-ctp-text focus-ring disabled:opacity-50 disabled:cursor-not-allowed"
+              className={`mt-1 w-full bg-surface-0 border border-surface-2 rounded px-3 py-1.5 ${textRole.control} focus-ring disabled:opacity-50 disabled:cursor-not-allowed`}
             />
-            <p className="mt-1 text-xs text-ctp-subtext0/70">
+            <p className={`mt-1 ${textRole.caption}`}>
               {supportsPermissions ? accessHelp(access) : 'Not supported by this CLI.'}
             </p>
           </div>
 
           {mcps.catalog.length > 0 && (
             <div className="mb-4">
-              <span className="text-xs text-ctp-subtext0 uppercase tracking-wider block mb-1.5">MCPs</span>
+              <span className={`${textRole.caption} block mb-1.5`}>MCPs</span>
               <div className="grid grid-cols-2 gap-1 max-h-32 overflow-y-auto rounded border border-surface-2 p-2 bg-surface-0">
                 {mcps.catalog.map((entry) => (
                   <label key={entry.id} className="flex items-center gap-2 py-0.5 cursor-pointer">
@@ -191,7 +191,7 @@ export function AddAgentDialog({ onClose, onCreate, projectPath, error }: Props)
                       onChange={() => mcps.toggle(entry.id)}
                       className="w-3.5 h-3.5 rounded border-surface-2 bg-surface-0 accent-ctp-accent"
                     />
-                    <span className="text-xs text-ctp-text truncate" title={entry.description}>
+                    <span className={`${textRole.control} truncate`} title={entry.description}>
                       {entry.name}
                     </span>
                   </label>
@@ -204,17 +204,16 @@ export function AddAgentDialog({ onClose, onCreate, projectPath, error }: Props)
             <button
               type="button"
               onClick={onClose}
-              className="px-3 py-1.5 text-xs rounded bg-surface-1 text-ctp-subtext1
-                hover:bg-surface-2 cursor-pointer"
+              className={`px-3 py-1.5 ${textRole.caption} rounded bg-surface-1
+                hover:bg-surface-2 cursor-pointer`}
             >
               Cancel
             </button>
             <button
               type="submit"
               disabled={!!nameProblem}
-              className="px-4 py-1.5 text-xs rounded bg-ctp-accent text-ctp-on-accent
-                hover:bg-ctp-accent/80 cursor-pointer font-medium
-                disabled:opacity-50 disabled:cursor-not-allowed"
+              className={`px-4 py-1.5 ${textRole.compact} ${textRole.emphasis} rounded bg-ctp-accent text-ctp-on-accent
+                hover:bg-ctp-accent/80 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed`}
             >
               Create Agent
             </button>

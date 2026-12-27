@@ -1,3 +1,4 @@
+import { textRole } from '../../../components/typography';
 import type { CheckLine } from './helper-model';
 
 const ICON: Record<CheckLine['kind'], { path: string; className: string; label: string }> = {
@@ -14,7 +15,7 @@ export function CheckList({ lines, testId }: { lines: CheckLine[]; testId?: stri
       {lines.map((line) => {
         const icon = ICON[line.kind];
         return (
-          <li key={line.text} className="flex items-start gap-2.5 py-1 text-[13px] text-ctp-text" data-check={line.kind}>
+          <li key={line.text} className={`flex items-start gap-2.5 py-1 ${textRole.label}`} data-check={line.kind}>
             <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.9} strokeLinecap="round" strokeLinejoin="round" role="img" aria-label={icon.label} className={`flex-shrink-0 mt-px ${icon.className}`}>
               <path d={icon.path} />
             </svg>

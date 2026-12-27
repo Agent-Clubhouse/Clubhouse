@@ -1,3 +1,4 @@
+import { textRole } from '../../components/typography';
 import { textareaClass } from './agentSettingsUi';
 import { AGENT_PERMISSIONS, type AgentPermissionsAdmission, type AgentPermissionsReceipt, type AgentPermissionsTarget, type LocalAgentPermissionsView } from '../../../shared/remote-agent-permissions';
 import { isPermissionRules, permissionRulesFromLines } from '../../../shared/permission-rules';
@@ -17,8 +18,8 @@ export function RemoteAgentPermissionsDraft({ source, scopeId, active, busy = fa
   if (!active) return <p>Read permission rules again after reconnecting to the selected host.</p>;
   if (!valid) return <p role="alert">Permission rules are unavailable. No empty rules were substituted.</p>;
   return <section aria-label="Remote permission rules" className="space-y-3">
-    <p className="text-xs text-ctp-subtext0">{source.provider} · {source.relative}</p>
-    <p className="text-xs text-ctp-subtext0">{source.scope === 'shared-project-root' ? 'Agents using this project root share these rules.' : 'Agents using this folder share these rules.'}</p>
+    <p className={textRole.caption}>{source.provider} · {source.relative}</p>
+    <p className={textRole.caption}>{source.scope === 'shared-project-root' ? 'Agents using this project root share these rules.' : 'Agents using this folder share these rules.'}</p>
     {source.missing && <p>No local rules file exists. These rules are empty; saving creates the settings file.</p>}
     {!source.editable && <p>Allow and deny rules are not supported by this CLI. Use its native access controls.</p>}
     {(['allow', 'deny'] as const).map(key => <div key={key}>

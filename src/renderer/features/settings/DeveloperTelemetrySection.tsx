@@ -4,6 +4,7 @@
  * own; consent and the developer's host are confirmed in one prompt.
  */
 import { useCallback, useEffect, useState } from 'react';
+import { textRole } from '../../components/typography';
 import { Button } from '../../components/Button';
 import { SettingsSection, SettingsToggleField, settingsHelp } from './SettingsLayout';
 import { DestinationControls, TelemetryPausedNotice } from './TelemetrySettingsSection';
@@ -107,9 +108,9 @@ export function DeveloperTelemetrySection({ refreshKey }: { refreshKey?: unknown
           >
             Send test event
           </Button>
-          {test && <span className="text-xs text-ctp-subtext1">{test}</span>}
+          {test && <span className={textRole.caption}>{test}</span>}
         </div>
-        {error && <p className="text-xs text-ctp-error" role="alert">{error}</p>}
+        {error && <p className={textRole.error} role="alert">{error}</p>}
       </SettingsSection>
       {ask && <FeedbackTelemetryPrompt ask={ask} onShare={() => void share()} onDecline={() => setAsk(null)} />}
     </div>

@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import type { ConnectionGuidanceSnapshot } from '../../../../shared/connection-guidance';
 import type { ConnectionToolCatalog } from '../../../../main/services/clubhouse-mcp/types';
+import { textRole } from '../../../components/typography';
 import { Button } from '../../../components/Button';
 import { reportChromeActionFailed } from '../../../chrome/telemetry';
 import { errorText } from '../../../../shared/error-text';
@@ -152,7 +153,7 @@ export function ConnectionGuidanceEditor({ directions }: { directions: GuidanceD
 
   return (
     <section className="mt-4 border-t border-surface-1 pt-3" aria-label="Directional guidance" data-testid="connection-guidance-editor">
-      <h3 className="text-[13px] text-ctp-text mb-2">Guidance</h3>
+      <h3 className={`${textRole.sectionTitle} mb-2`}>Guidance</h3>
       <div className="flex flex-wrap gap-2 mb-2" role="group" aria-label="Guidance direction">
         {directions.map((entry, index) => (
           <Button key={keyOf(entry)} kind={index === selected ? 'primary' : 'quiet'} disabled={saving || previewing} onClick={() => {
@@ -160,38 +161,38 @@ export function ConnectionGuidanceEditor({ directions }: { directions: GuidanceD
           }}>{entry.label}</Button>
         ))}
       </div>
-      <p className="text-xs text-ctp-overlay1 mb-2">Guidance changes descriptions, not permissions. Each direction is saved separately.</p>
-      {errors[key] && <p role="alert" className="text-xs text-ctp-error mb-2">{errors[key]}</p>}
+      <p className={`${textRole.help} mb-2`}>Guidance changes descriptions, not permissions. Each direction is saved separately.</p>
+      {errors[key] && <p role="alert" className={`${textRole.error} mb-2`}>{errors[key]}</p>}
       {!draft ? (
-        errors[key] ? <Button onClick={() => setReload((value) => value + 1)}>Retry guidance</Button> : <p className="text-xs text-ctp-overlay1">Loading guidance...</p>
+        errors[key] ? <Button onClick={() => setReload((value) => value + 1)}>Retry guidance</Button> : <p className={textRole.help}>Loading guidance...</p>
       ) : (
         <>
-          {draft.snapshot.readOnlyReason && <p role="alert" className="text-xs text-ctp-overlay1 mb-2">{draft.snapshot.readOnlyReason}</p>}
-          {draft.snapshot.unreadable.length > 0 && <p role="alert" className="text-xs text-ctp-error mb-2">Some sources could not be checked: {draft.snapshot.unreadable.join(', ')}. Reload before editing.</p>}
-          {catalogUnavailable && <p role="alert" className="text-xs text-ctp-error mb-2">Tool catalog unavailable{draft.catalogError ? `: ${draft.catalogError}` : ''}. {readOnly ? 'Saved guidance is inspection-only; descriptions cannot be previewed.' : 'Default and saved tool guidance can still be edited. Reload after tools are registered.'}</p>}
-          {offline && <p className="text-xs text-ctp-overlay1 mb-2">{draft.snapshot.offline ? 'Showing saved guidance, not an unsaved draft.' : 'Checking saved sources; last loaded guidance is shown.'}</p>}
-          {offline && draft.dirty && <details className="mb-2 text-xs text-ctp-subtext1">
+          {draft.snapshot.readOnlyReason && <p role="alert" className={`${textRole.help} mb-2`}>{draft.snapshot.readOnlyReason}</p>}
+          {draft.snapshot.unreadable.length > 0 && <p role="alert" className={`${textRole.error} mb-2`}>Some sources could not be checked: {draft.snapshot.unreadable.join(', ')}. Reload before editing.</p>}
+          {catalogUnavailable && <p role="alert" className={`${textRole.error} mb-2`}>Tool catalog unavailable{draft.catalogError ? `: ${draft.catalogError}` : ''}. {readOnly ? 'Saved guidance is inspection-only; descriptions cannot be previewed.' : 'Default and saved tool guidance can still be edited. Reload after tools are registered.'}</p>}
+          {offline && <p className={`${textRole.help} mb-2`}>{draft.snapshot.offline ? 'Showing saved guidance, not an unsaved draft.' : 'Checking saved sources; last loaded guidance is shown.'}</p>}
+          {offline && draft.dirty && <details className={`mb-2 ${textRole.caption}`}>
             <summary>Unsaved draft (retained; not saved)</summary>
             {Object.entries(draft.instructions).map(([suffix, text]) => <pre key={suffix} className="whitespace-pre-wrap break-words">{suffix}: {text}</pre>)}
           </details>}
           <input type="search" aria-label="Search tools" aria-controls={selectId} aria-describedby={search ? `${selectId}-results` : undefined}
             placeholder="Search by tool name or description" value={query} disabled={saving || previewing} onChange={(event) => setQuery(event.target.value)}
-            className="mb-2 w-full h-7 bg-ctp-base border border-surface-1 rounded-md px-2 text-xs text-ctp-text focus-ring" />
-          <label htmlFor={selectId} className="block text-xs text-ctp-subtext1">Apply guidance to</label>
+            className={`mb-2 w-full h-7 bg-ctp-base border border-surface-1 rounded-md px-2 ${textRole.control} focus-ring`} />
+          <label htmlFor={selectId} className={`block ${textRole.caption}`}>Apply guidance to</label>
           <select id={selectId} value={tool} disabled={saving || previewing} onChange={(event) => { setTool(event.target.value); setPreview(null); }}
-            className="mt-1 w-full h-7 bg-ctp-base border border-surface-1 rounded-md px-2 text-xs text-ctp-text focus-ring" data-testid="wire-instructions-tool-select">
+            className={`mt-1 w-full h-7 bg-ctp-base border border-surface-1 rounded-md px-2 ${textRole.control} focus-ring`} data-testid="wire-instructions-tool-select">
             <option value="*">Default for all tools</option>
             {[...visibleTools].map((suffix) => <option key={suffix} value={suffix}>{toolLabel(suffix)}</option>)}
           </select>
-          {search && <p id={`${selectId}-results`} className="mt-1 text-xs text-ctp-overlay1">
+          {search && <p id={`${selectId}-results`} className={`mt-1 ${textRole.help}`}>
             {matchingTools.length === 0 ? 'No tools match.' : `${matchingTools.length} tools match.`} The default and selected tool remain available.
           </p>}
-          {toolsBySuffix.get(tool)?.available === false && <p className="mt-1 text-xs text-ctp-overlay1">This tool is currently gated by role, group or grant. Guidance cannot enable it.</p>}
+          {toolsBySuffix.get(tool)?.available === false && <p className={`mt-1 ${textRole.help}`}>This tool is currently gated by role, group or grant. Guidance cannot enable it.</p>}
           <textarea aria-label="Instructions" value={instructions[tool] ?? ''} disabled={readOnly || saving || previewing}
             onChange={(event) => update({ instructions: { ...draft.instructions, [tool]: event.target.value }, dirty: true })}
-            className="mt-2 w-full h-28 bg-ctp-base border border-surface-1 rounded-md px-2.5 py-2 text-xs text-ctp-text resize-y focus-ring" data-testid="wire-instructions-textarea" />
-          <p className="text-xs text-ctp-overlay1">A nonempty per-tool override replaces the default. Clear it to use the default. Unavailable saved overrides are kept.</p>
-          <details className="mt-2 text-xs text-ctp-subtext1">
+            className={`mt-2 w-full h-28 bg-ctp-base border border-surface-1 rounded-md px-2.5 py-2 ${textRole.control} resize-y focus-ring`} data-testid="wire-instructions-textarea" />
+          <p className={textRole.help}>A nonempty per-tool override replaces the default. Clear it to use the default. Unavailable saved overrides are kept.</p>
+          <details className={`mt-2 ${textRole.caption}`}>
             <summary>Configured overrides ({overrides.length})</summary>
             {overrides.length === 0 ? <p className="mt-1">No per-tool overrides. Tools use the default.</p> : (
               <ul aria-label="Configured tool overrides" className="mt-1 max-h-32 overflow-y-auto">
@@ -204,7 +205,7 @@ export function ConnectionGuidanceEditor({ directions }: { directions: GuidanceD
             )}
           </details>
           {draft.snapshot.sources.length > 0 && (
-            <details className="mt-2 text-xs text-ctp-subtext1">
+            <details className={`mt-2 ${textRole.caption}`}>
               <summary>{draft.snapshot.conflictingSources ? 'Conflicting original guidance' : 'Original source guidance'} (retained)</summary>
               {draft.snapshot.sources.map((source, index) => (
                 <div key={`${source.sourceId}-${index}`} className="mt-2">
@@ -216,7 +217,7 @@ export function ConnectionGuidanceEditor({ directions }: { directions: GuidanceD
             </details>
           )}
           {draft.snapshot.needsSourceConfirmation && (
-            <label className="flex items-start gap-2 text-xs text-ctp-subtext1 mt-2">
+            <label className={`flex items-start gap-2 ${textRole.caption} mt-2`}>
               <input type="checkbox" checked={draft.confirmed} disabled={readOnly || saving} onChange={(event) => update({ confirmed: event.target.checked })} />
               Replace effective guidance across this direction's sources; keep their originals.
             </label>
@@ -227,14 +228,14 @@ export function ConnectionGuidanceEditor({ directions }: { directions: GuidanceD
             {reverse && <Button disabled={readOnly || directions[reverseIndex].offline || reverse.snapshot.readOnly || reverse.snapshot.unreadable.length > 0 || saving || previewing} onClick={copyToReverse}>Copy guidance to reverse draft</Button>}
             {(errors[key] || readOnly || catalogUnavailable) && <Button disabled={saving || previewing} onClick={() => setReload((value) => value + 1)}>Reload sources and keep draft</Button>}
           </div>
-          {preview && <div className="mt-3 text-xs text-ctp-subtext1" aria-label="Effective descriptions">
+          {preview && <div className={`mt-3 ${textRole.caption}`} aria-label="Effective descriptions">
             {Object.entries(preview).filter(([suffix]) => tool === '*' || tool === suffix).map(([suffix, text]) => (
               <details key={suffix} open={tool !== '*'}><summary>{suffix}</summary><pre className="whitespace-pre-wrap break-words">{text}</pre></details>
             ))}
             {Object.keys(preview).length === 0 && <p>No tools are registered for this target.</p>}
             {tool !== '*' && !Object.prototype.hasOwnProperty.call(preview, tool) && <p>No registered description is available for this tool. Its guidance is retained.</p>}
           </div>}
-          {message && <p role="status" className="mt-2 text-xs text-ctp-subtext1">{message}</p>}
+          {message && <p role="status" className={`mt-2 ${textRole.caption}`}>{message}</p>}
         </>
       )}
     </section>

@@ -4,6 +4,7 @@ import type { ActionRun } from '../../../shared/actions';
 import { parseHandoffPolicyChange, type HandoffPolicyChange, type HandoffPolicyIntent, type HandoffPolicyOutcome, type HandoffPolicyView } from '../../../shared/remote-handoff-policy';
 import { useAnnexClientStore } from '../../stores/annexClientStore';
 import { useRemoteProjectStore, parseNamespacedId } from '../../stores/remoteProjectStore';
+import { textRole } from '../../components/typography';
 import { Button } from '../../components/Button';
 import { SettingsPage, SettingsSection, settingsInput } from './SettingsLayout';
 
@@ -188,9 +189,9 @@ function SelectedHandoffPolicy({ host, name, label, projectId, cacheKey }: { hos
   const boundsChanged = !!view && !!draft && boundsDiffer(draft, view);
   const pathsChanged = !!view && !!draft && pathsDiffer(draft, view);
   return <>
-    <p className="text-sm">Changes apply to this project on {name}.</p>
+    <p className={textRole.body}>Changes apply to this project on {name}.</p>
     {error && <p role="alert">{error}</p>}{message && <p role="status">{message}</p>}
-    {full && <div role="alert" className="my-3 rounded-md border border-surface-1 p-3 text-xs text-ctp-text">
+    {full && <div role="alert" className={`my-3 rounded-md border border-surface-1 p-3 ${textRole.control}`}>
       <p>You can read this project's settings, but not change them yet. Clubhouse is keeping unsaved changes or saves for {MAX_KEPT_PROJECTS} other projects, the most it keeps at once:</p>
       <ul aria-label="Projects with kept handoff changes" className="my-2 list-disc pl-5">{[...sessions].map(([key, kept]) => <li key={key}>{kept.label}: {whatIsKept(kept)}</li>)}</ul>
       <p>To free a place, open a project listed with unsaved changes and select Discard unsaved changes. Projects with a save keep their place until Clubhouse restarts. Restarting forgets everything listed here, so first check any save with no known outcome.</p>

@@ -2,6 +2,7 @@ import { SelectedAvailability } from './RemoteHostAvailabilityPanel';
 import { useState, useEffect } from 'react';
 import { SUPPORTED_PLUGIN_API_VERSIONS } from '../../../shared/marketplace-types';
 import type { CliInstallStatus } from '../../../shared/types';
+import { textRole } from '../../components/typography';
 import { Button } from '../../components/Button';
 import { useBusy } from '../../hooks/useSaving';
 import { SettingsPage, SettingsField, SettingsSection, SettingsBlock } from './SettingsLayout';
@@ -19,7 +20,7 @@ function formatArch(info: ArchInfo): string {
   return info.arch;
 }
 
-const valueClass = 'text-xs text-ctp-subtext1 font-mono';
+const valueClass = `${textRole.caption} font-mono`;
 
 function CliInstallField() {
   const [status, setStatus] = useState<CliInstallStatus | null>(null);

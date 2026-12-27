@@ -10,6 +10,7 @@ import { useEffect, useRef, useState } from 'react';
 import { useBusy } from '../../../hooks/useSaving';
 import { CONNECTION_TOOLS, WAKE_SWITCH, localWakeOn, type ConnectionDirection } from '../../../../shared/connection-grants';
 import { formatAgentAddress } from '../../../../shared/agent-address';
+import { textRole } from '../../../components/typography';
 import { Toggle } from '../../../components/Toggle';
 import {
   CONNECTION_SOURCE_LABELS, removalRoute, type ConnectionPairSources, type ConnectionSource, type ConnectionSourceKind,
@@ -128,20 +129,20 @@ function DirectionColumn({ readOnly = false, from, to, fromName, toName, connect
   };
   return (
     <section className="flex-1 min-w-0 flex flex-col gap-1.5" aria-label={`${fromName} to ${toName}`} data-testid={`connection-direction-${from}-${to}`}>
-      <h3 className="text-[13px] text-ctp-text truncate">{fromName} to {toName}</h3>
-      {inspectionOnly ? <p className="text-xs text-ctp-overlay1">Configured, but not connected. Saved metadata is read-only.</p> : connected ? (
+      <h3 className={`${textRole.sectionTitle} truncate`}>{fromName} to {toName}</h3>
+      {inspectionOnly ? <p className={textRole.help}>Configured, but not connected. Saved metadata is read-only.</p> : connected ? (
         <ul className="flex flex-col gap-1">
           {CONNECTION_TOOLS.map(({ tool, label }) => {
             const on = !tools.includes(tool);
             return (
-              <li key={tool} className="flex items-center gap-2 text-xs text-ctp-subtext1">
+              <li key={tool} className={`flex items-center gap-2 ${textRole.caption}`}>
                 <span className="flex-1 min-w-0 truncate">{label}</span>
                 <Toggle disabled={readOnly} aria-label={`${label} (${fromName} to ${toName})`} checked={on} onChange={(next) => toggle(tool, next)} data-testid={`connection-tool-${from}-${to}-${tool}`} />
               </li>
             );
           })}
           {showWake && (
-            <li className="flex items-center gap-2 text-xs text-ctp-subtext1">
+            <li className={`flex items-center gap-2 ${textRole.caption}`}>
               <span className="flex-1 min-w-0 truncate">{WAKE_SWITCH.label}</span>
               <Toggle disabled={readOnly} aria-label={`${WAKE_SWITCH.label} (${fromName} to ${toName})`} checked={wake} onChange={toggleWake} data-testid={`connection-tool-${from}-${to}-${WAKE_SWITCH.tool}`} />
             </li>
@@ -149,7 +150,7 @@ function DirectionColumn({ readOnly = false, from, to, fromName, toName, connect
         </ul>
       ) : (
         <div className="flex flex-col gap-1.5">
-          <p className="text-xs text-ctp-overlay1">Not connected this way.</p>
+          <p className={textRole.help}>Not connected this way.</p>
           {canMakeTwoWay && (
             <div>
               <Button onClick={() => void run(() => window.clubhouse.mcpBinding.makeTwoWay(from, to))} disabled={busy} data-testid={`connection-make-two-way-${from}-${to}`}>
@@ -159,7 +160,7 @@ function DirectionColumn({ readOnly = false, from, to, fromName, toName, connect
           )}
         </div>
       )}
-      {error && <p role="alert" className="text-xs text-ctp-error">{error}</p>}
+      {error && <p role="alert" className={textRole.error}>{error}</p>}
     </section>
   );
 }
@@ -257,8 +258,8 @@ export function ConnectionSourcesDialog({ agentId, otherId, agentName, otherName
   return (
     <Modal open onClose={onClose} title={`${agentName} and ${otherName}`} width="w-[640px]" testId="connection-sources-dialog" backdropTestId={backdropTestId}
       footer={<Button kind="quiet" onClick={onClose} data-testid="wire-instructions-cancel">Close</Button>}>
-      {readError && <p role="alert" className="text-xs text-ctp-error mb-3">Couldn't refresh connection sources: {readError}. Showing the last known sources. <Button onClick={onRetry}>Try again</Button></p>}
-      {!inspectionOnly && <p className="text-xs text-ctp-overlay1 mb-3">On describes the connection switch. The sender's Clubhouse permissions can still turn a tool off or require Ask first.</p>}
+      {readError && <p role="alert" className={`${textRole.error} mb-3`}>Couldn't refresh connection sources: {readError}. Showing the last known sources. <Button onClick={onRetry}>Try again</Button></p>}
+      {!inspectionOnly && <p className={`${textRole.help} mb-3`}>On describes the connection switch. The sender's Clubhouse permissions can still turn a tool off or require Ask first.</p>}
       {targetKind === 'agent' && directions.length > 0 && (
         <div className="flex gap-4 mb-4" data-testid="connection-directions">
           {directions.map((d) => (
@@ -278,23 +279,23 @@ export function ConnectionSourcesDialog({ agentId, otherId, agentName, otherName
           ))}
         </div>
       )}
-      {targetKind === 'agent' && (dispatcherEnd || familyLink) && <p className="text-xs text-ctp-overlay1 mb-3">This connection has no Wake it switch. The Dispatcher and helpers use their own wake tools.</p>}
-      <p className="text-xs text-ctp-overlay1 mb-3">
+      {targetKind === 'agent' && (dispatcherEnd || familyLink) && <p className={`${textRole.help} mb-3`}>This connection has no Wake it switch. The Dispatcher and helpers use their own wake tools.</p>}
+      <p className={`${textRole.help} mb-3`}>
         {inspectionOnly ? `Configured in ${direction}, but not connected now. Saved sources and guidance can be inspected without starting a session.` : entries.length === 0
           ? (pairs.some((p) => p.unresolved) ? 'Connected now, but no saved source lists it.' : 'Nothing connects them now.')
           : `Connected in ${direction}. Each source below keeps them connected on its own; removing one leaves the others.`}
       </p>
       {result && (
-        <p role={result.error ? 'alert' : 'status'} className={`mb-3 text-xs ${result.error ? 'text-ctp-error' : 'text-ctp-subtext1'}`} data-testid="connection-source-result">{result.text}</p>
+        <p role={result.error ? 'alert' : 'status'} className={`mb-3 ${result.error ? textRole.error : textRole.caption}`} data-testid="connection-source-result">{result.text}</p>
       )}
       <ul className="flex flex-col gap-3" data-testid="connection-sources-list">
         {entries.map(({ kind, source, pairs: held }) => {
           const route = removalRoute(kind);
           return (
-            <li key={kind} className="flex flex-col gap-1 text-[13px]" data-testid={`connection-source-${kind}`}>
+            <li key={kind} className={`flex flex-col gap-1 ${textRole.body}`} data-testid={`connection-source-${kind}`}>
               <span className="text-ctp-text">{source.makers?.length ? `Made by ${source.makers.map((maker) => `${maker.name || maker.agentId} (${maker.machineId})`).join(', ')}` : CONNECTION_SOURCE_LABELS[kind]}{held.length < pairs.length ? ', one direction' : ''}</span>
-              {source.suspended && <span className="text-xs text-ctp-overlay1">Not connected now: {source.suspended}</span>}
-              <span className="text-xs text-ctp-overlay1">{removalEffect(kind, { agent: agentName, other: otherName, dispatcherEnd })}</span>
+              {source.suspended && <span className={textRole.help}>Not connected now: {source.suspended}</span>}
+              <span className={textRole.help}>{removalEffect(kind, { agent: agentName, other: otherName, dispatcherEnd })}</span>
               {route === 'here' && confirming !== kind && (
                 <div>
                   <Button
@@ -318,14 +319,14 @@ export function ConnectionSourcesDialog({ agentId, otherId, agentName, otherName
           );
         })}
         {unreadable.length > 0 && (
-          <li className="text-xs text-ctp-overlay1" data-testid="connection-source-unreadable">
+          <li className={textRole.help} data-testid="connection-source-unreadable">
             Couldn’t check: {unreadable.map((id) => CONNECTION_SOURCE_LABELS[KIND_BY_ID[id] ?? 'other']).join(', ')}. It may hold this connection too.
           </li>
         )}
       </ul>
       <ConnectionGuidanceEditor directions={guidanceDirections} />
       {guidanceDirections.length === 0 && !remote && (
-        <p className="mt-4 text-xs text-ctp-overlay1">No saved or active direction is available for guidance inspection. No session was started.</p>
+        <p className={`mt-4 ${textRole.help}`}>No saved or active direction is available for guidance inspection. No session was started.</p>
       )}
     </Modal>
   );

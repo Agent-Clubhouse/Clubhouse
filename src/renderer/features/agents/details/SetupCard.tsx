@@ -8,6 +8,7 @@
  */
 import type { Agent } from '../../../../shared/types';
 import type { ManagedAgentSetup, ManagedPartSummary } from '../../../../shared/managed-agents-types';
+import { textRole } from '../../../components/typography';
 import { Button } from '../../../components/Button';
 import { useManagedParts, useManagedStatus, useManagedTemplates } from '../../managed/managedApi';
 import { builtFromLine, changedLine } from '../../managed/attribution';
@@ -77,7 +78,7 @@ function SetupRows({ setup, templateName, templateChange, runsOn, context, chang
       ) : (
         <CardRow label="Template" labelWidth="wide" testId="details-setup-template">
           {templateName ?? 'None'}
-          {templateChange && <span className="block text-xs text-ctp-overlay1" data-testid="details-setup-template-changed">{templateChange}</span>}
+          {templateChange && <span className={`block ${textRole.help}`} data-testid="details-setup-template-changed">{templateChange}</span>}
         </CardRow>
       )}
       <CardRow label="Instructions" labelWidth="wide" testId="details-setup-instructions">{blocks} {blocks === 1 ? 'block' : 'blocks'}</CardRow>

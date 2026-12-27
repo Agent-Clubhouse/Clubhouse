@@ -1,4 +1,5 @@
 import { useId, type ReactNode } from 'react';
+import { textRole } from '../../../components/typography';
 
 /**
  * One Agent details card (#2032): a 30px header with a chevron, the card's
@@ -32,9 +33,9 @@ export function DetailsCard({ id, title, summary, open, onToggle, action, childr
       <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.8} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className="flex-shrink-0 text-ctp-overlay0">
         <path d={open ? 'M6 9l6 6 6-6' : 'M9 6l6 6-6 6'} />
       </svg>
-      <span className="text-[13px] font-semibold text-ctp-text whitespace-nowrap">{title}</span>
+      <span className={`${textRole.sectionTitle} whitespace-nowrap`}>{title}</span>
       {summary !== undefined && summary !== '' && (
-        <span className="min-w-0 truncate text-xs text-ctp-overlay1" title={typeof summary === 'string' ? summary : undefined} data-testid={`details-card-${id}-summary`}>{summary}</span>
+        <span className={`min-w-0 truncate ${textRole.help}`} title={typeof summary === 'string' ? summary : undefined} data-testid={`details-card-${id}-summary`}>{summary}</span>
       )}
     </button>
   );
@@ -60,8 +61,8 @@ export function DetailsCard({ id, title, summary, open, onToggle, action, childr
 export function EmbeddedCard({ id, title, summary, children }: { id: string; title: string; summary: ReactNode; children?: ReactNode }) {
   return (
     <section aria-label={title} data-testid={`details-card-${id}`}>
-      <h3 className="pr-3.5 pl-[33px] pt-2 pb-1 text-xs font-semibold text-ctp-subtext1">
-        {title} <span className="font-normal text-ctp-overlay1" data-testid={`details-card-${id}-summary`}>{summary}</span>
+      <h3 className={`pr-3.5 pl-[33px] pt-2 pb-1 ${textRole.caption}`}>
+        <span className={textRole.subheading}>{title}</span> <span className="text-ctp-overlay1" data-testid={`details-card-${id}-summary`}>{summary}</span>
       </h3>
       {children}
     </section>
@@ -70,7 +71,7 @@ export function EmbeddedCard({ id, title, summary, children }: { id: string; tit
 
 /** A plain note inside a card, for what a runtime can't report. */
 export function CardNote({ children }: { children: ReactNode }) {
-  return <p className="pr-3.5 pl-[33px] pt-0.5 pb-1.5 text-xs leading-normal text-ctp-overlay1">{children}</p>;
+  return <p className={`pr-3.5 pl-[33px] pt-0.5 pb-1.5 ${textRole.help} leading-normal`}>{children}</p>;
 }
 
 /** A key / value row (Session and Settings cards). */
@@ -87,7 +88,7 @@ export function CardRow({ label, children, labelWidth, testId, describedBy, lock
 }) {
   return (
     <div
-      className="min-h-[26px] flex items-baseline gap-2.5 py-[3px] pr-3.5 pl-[33px] text-xs"
+      className={`min-h-[26px] flex items-baseline gap-2.5 py-[3px] pr-3.5 pl-[33px] ${textRole.compact}`}
       data-testid={testId}
       data-locked={locked || undefined}
       aria-describedby={describedBy}
@@ -101,7 +102,7 @@ export function CardRow({ label, children, labelWidth, testId, describedBy, lock
 /** +a −d in the diff colors, monospace. */
 export function PlusMinus({ added, removed }: { added: number; removed: number }) {
   return (
-    <span className="font-mono text-[11.5px] whitespace-nowrap">
+    <span className={`font-mono ${textRole.meta} whitespace-nowrap`}>
       <span className="text-ctp-success">+{added}</span> <span className="text-ctp-error">−{removed}</span>
     </span>
   );

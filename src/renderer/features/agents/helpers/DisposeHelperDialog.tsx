@@ -15,6 +15,7 @@
 
 import { useCallback, useEffect, useState } from 'react';
 import type { Agent, HelperDisposeChecks } from '../../../../shared/types';
+import { textRole } from '../../../components/typography';
 import { Modal } from '../../../components/Modal';
 import { Button } from '../../../components/Button';
 import { useAgentStore } from '../../../stores/agentStore';
@@ -147,28 +148,28 @@ export function DisposeHelperDialog({ helper, projectPath, requestedBy, onClose,
 
   return (
     <Modal open onClose={close} title={`Delete ${helper.name}?`} width="w-[520px]" testId="dispose-helper-dialog" footer={footer}>
-      <div className="flex flex-col gap-2 text-[13px] text-ctp-subtext1 leading-normal">
+      <div className={`flex flex-col gap-2 ${textRole.body} text-ctp-subtext1 leading-normal`}>
         <p>{intro}</p>
         {phase === 'checking' || !checks ? (
-          <p className="text-xs text-ctp-overlay1" data-testid="dispose-checking">Checking for uncommitted and unpushed work…</p>
+          <p className={textRole.help} data-testid="dispose-checking">Checking for uncommitted and unpushed work…</p>
         ) : (
           <CheckList lines={checkLines(checks)} testId="dispose-checks" />
         )}
         {failed && (
-          <p className="text-xs text-ctp-overlay1" data-testid="dispose-blocked-note">
+          <p className={textRole.help} data-testid="dispose-blocked-note">
             Clubhouse can’t delete a helper it couldn’t check, even if you’re sure nothing would be lost.
           </p>
         )}
         {atRisk && (
-          <p className="text-xs text-ctp-overlay1" data-testid="dispose-risk-note">
+          <p className={textRole.help} data-testid="dispose-risk-note">
             Delete anyway deletes this work. To keep it, commit and push from {helper.name} first.
           </p>
         )}
-        <p className="text-xs text-ctp-overlay1">
+        <p className={textRole.help}>
           {folder ? <>Deletes <span className="font-mono break-all">{folder}</span> from disk. </> : null}
           {helper.name} stays in the Helpers card as deleted until you remove it.
         </p>
-        {error && <p className="text-xs text-ctp-error" role="alert" data-testid="dispose-error">{error}</p>}
+        {error && <p className={textRole.error} role="alert" data-testid="dispose-error">{error}</p>}
       </div>
     </Modal>
   );

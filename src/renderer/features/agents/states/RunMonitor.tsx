@@ -8,6 +8,7 @@
  */
 
 import { useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { textRole } from '../../../components/typography';
 import { Treehouse, type RunPhase } from './Treehouse';
 import {
   clock, describeFold, describeTool, foldSteps, toolCallBuckets,
@@ -122,7 +123,7 @@ interface RowContext {
 }
 
 function Time({ ts, start }: { ts: number; start: number }) {
-  return <span className="flex-shrink-0 w-[38px] font-mono text-[11px] text-ctp-overlay0 tabular-nums">{clock(ts, start)}</span>;
+  return <span className={`flex-shrink-0 w-[38px] font-mono ${textRole.meta} text-ctp-overlay0 tabular-nums`}>{clock(ts, start)}</span>;
 }
 
 function statFor(path: string | undefined, stats: Map<string, ChangedFileStat>): ChangedFileStat | undefined {
@@ -136,13 +137,13 @@ function ToolRow({ step, ctx, nested }: { step: ToolStep; ctx: RowContext; neste
   const running = current && (ctx.phase === 'run' || ctx.phase === 'start');
   const stopped = current && ctx.phase === 'fail';
   let meta: ReactNode = null;
-  if (running) meta = <span className="flex items-center gap-1.5 text-xs text-ctp-overlay1"><StateDot kind="working" />running</span>;
-  else if (stopped) meta = <span className="flex items-center gap-1.5 text-xs text-ctp-error"><StateDot kind="error" />stopped here</span>;
+  if (running) meta = <span className={`flex items-center gap-1.5 ${textRole.help}`}><StateDot kind="working" />running</span>;
+  else if (stopped) meta = <span className={`flex items-center gap-1.5 ${textRole.error}`}><StateDot kind="error" />stopped here</span>;
   else if (d.changedPath) {
     const s = statFor(d.changedPath, ctx.stats);
     meta = s ? <DiffStat added={s.added} removed={s.removed} /> : null;
-  } else if (d.glyph === 'term' && step.endTs !== undefined) meta = <span className="text-xs text-ctp-overlay1">{step.isError ? 'failed' : 'passed'}</span>;
-  else if (step.isError) meta = <span className="text-xs text-ctp-overlay1">failed</span>;
+  } else if (d.glyph === 'term' && step.endTs !== undefined) meta = <span className={textRole.help}>{step.isError ? 'failed' : 'passed'}</span>;
+  else if (step.isError) meta = <span className={textRole.help}>failed</span>;
 
   return (
     <div
@@ -152,13 +153,13 @@ function ToolRow({ step, ctx, nested }: { step: ToolStep; ctx: RowContext; neste
     >
       {!nested && <Time ts={step.ts} start={ctx.start} />}
       <span className="flex-shrink-0 flex text-ctp-overlay1"><Glyph name={d.glyph} /></span>
-      <span className="flex-shrink-0 text-[13px] text-ctp-text">{running ? d.active : d.verb}</span>
+      <span className={`flex-shrink-0 ${textRole.label}`}>{running ? d.active : d.verb}</span>
       {d.target && (
-        <span className={`min-w-0 truncate text-ctp-subtext1 ${d.mono ? 'font-mono text-xs' : 'text-[13px]'} ${d.detail ? 'flex-shrink-0 max-w-[50%]' : ''}`} title={d.target}>
+        <span className={`min-w-0 truncate text-ctp-subtext1 ${d.mono ? `font-mono ${textRole.compact}` : textRole.body} ${d.detail ? 'flex-shrink-0 max-w-[50%]' : ''}`} title={d.target}>
           {d.target}
         </span>
       )}
-      {d.detail && <span className="min-w-0 truncate text-xs text-ctp-overlay1">{d.detail}</span>}
+      {d.detail && <span className={`min-w-0 truncate ${textRole.help}`}>{d.detail}</span>}
       {meta && <span className="ml-auto flex-shrink-0 pl-2">{meta}</span>}
     </div>
   );
@@ -178,10 +179,10 @@ function FoldRow({ fold, ctx }: { fold: FoldStep; ctx: RowContext }) {
       >
         <Time ts={fold.ts} start={ctx.start} />
         <span className="flex-shrink-0 flex items-center text-ctp-overlay1"><Chevron open={open} /><Glyph name="file" /></span>
-        <span className="flex-shrink-0 text-[13px] text-ctp-text">{describeFold(fold.steps)}</span>
-        {!open && <span className="min-w-0 truncate text-xs text-ctp-overlay1">{names}</span>}
+        <span className={`flex-shrink-0 ${textRole.label}`}>{describeFold(fold.steps)}</span>
+        {!open && <span className={`min-w-0 truncate ${textRole.help}`}>{names}</span>}
         {hasCurrent && !open && ctx.phase === 'run' && (
-          <span className="ml-auto flex-shrink-0 flex items-center gap-1.5 text-xs text-ctp-overlay1"><StateDot kind="working" />running</span>
+          <span className={`ml-auto flex-shrink-0 flex items-center gap-1.5 ${textRole.help}`}><StateDot kind="working" />running</span>
         )}
       </button>
       {open && fold.steps.map((s) => <ToolRow key={s.id} step={s} ctx={ctx} nested />)}
@@ -193,7 +194,7 @@ function TextRow({ step, start }: { step: TextStep; start: number }) {
   return (
     <div className="flex gap-2 pt-[5px] pb-[7px]" data-testid="timeline-text">
       <Time ts={step.ts} start={start} />
-      <Markdown text={step.text} className="flex-1 min-w-0 text-[13px] leading-[1.55] text-ctp-subtext1 break-words line-clamp-6" />
+      <Markdown text={step.text} className={`flex-1 min-w-0 ${textRole.body} leading-[1.55] text-ctp-subtext1 break-words line-clamp-6`} />
     </div>
   );
 }
@@ -204,8 +205,8 @@ function EndRow({ run, start }: { run: RunInfo; start: number }) {
     <div className="h-[30px] flex items-center gap-2 px-2 -mx-2 rounded-md" data-testid="timeline-end">
       <Time ts={run.endedAt ?? start} start={start} />
       <span className={`flex-shrink-0 flex ${done ? 'text-ctp-success' : 'text-ctp-error'}`}><Glyph name={done ? 'check' : 'stop'} /></span>
-      <span className="text-[13px] text-ctp-text">{done ? 'Finished' : run.cancelled ? 'Stopped' : 'Exited'}</span>
-      {run.exitCode !== undefined && <span className="text-[13px] text-ctp-subtext1">exit {run.exitCode}</span>}
+      <span className={textRole.label}>{done ? 'Finished' : run.cancelled ? 'Stopped' : 'Exited'}</span>
+      {run.exitCode !== undefined && <span className={`${textRole.body} text-ctp-subtext1`}>exit {run.exitCode}</span>}
     </div>
   );
 }
@@ -277,22 +278,22 @@ export function RunMonitor({ run, steps, totals, files, cwd, now, actions, stack
       />
       <div className="border-t border-surface-0 pt-1">
         {!showAll && rows.length > MAX_ROWS && (
-          <button type="button" onClick={() => setShowAll(true)} className="h-7 text-xs text-ctp-accent hover:underline cursor-pointer focus-ring rounded" data-testid="run-show-earlier">
+          <button type="button" onClick={() => setShowAll(true)} className={`h-7 ${textRole.compact} text-ctp-accent hover:underline cursor-pointer focus-ring rounded`} data-testid="run-show-earlier">
             Show {plural(rows.length - MAX_ROWS, 'earlier step')}
           </button>
         )}
         {rows.length === 0 && run.phase === 'run' ? (
           <div data-testid="run-no-steps">
-            <div className="h-[30px] flex items-center gap-2 text-[13px] text-ctp-subtext1"><StateDot kind="working" />Running {run.name}</div>
-            <p className="pl-4 text-xs leading-normal text-ctp-overlay1">No steps to show yet. Some CLIs don't report steps in a form this view can read.</p>
+            <div className={`h-[30px] flex items-center gap-2 ${textRole.body} text-ctp-subtext1`}><StateDot kind="working" />Running {run.name}</div>
+            <p className={`pl-4 ${textRole.help} leading-normal`}>No steps to show yet. Some CLIs don't report steps in a form this view can read.</p>
           </div>
         ) : rows.length === 0 && live ? (
           <div data-testid="run-starting">
-            <div className="h-[30px] flex items-center gap-2 text-[13px] text-ctp-subtext1"><StateDot kind="working" />Starting {run.name}</div>
-            <p className="pl-4 text-xs leading-normal text-ctp-overlay1">The first step shows here as soon as the CLI reports it, usually within a few seconds.</p>
+            <div className={`h-[30px] flex items-center gap-2 ${textRole.body} text-ctp-subtext1`}><StateDot kind="working" />Starting {run.name}</div>
+            <p className={`pl-4 ${textRole.help} leading-normal`}>The first step shows here as soon as the CLI reports it, usually within a few seconds.</p>
           </div>
         ) : rows.length === 0 ? (
-          <p className="py-1 text-xs text-ctp-overlay1">No steps were recorded for this run.</p>
+          <p className={`py-1 ${textRole.help}`}>No steps were recorded for this run.</p>
         ) : (
           (showAll ? rows : rows.slice(-MAX_ROWS)).map((r) => r.kind === 'text' ? <TextRow key={r.id} step={r} start={start} />
             : r.kind === 'fold' ? <FoldRow key={r.id} fold={r} ctx={ctx} />
@@ -323,7 +324,7 @@ export function RunMonitor({ run, steps, totals, files, cwd, now, actions, stack
                 />
               ))}
             </div>
-            <div className="text-xs text-ctp-overlay1">Tool calls per 20 seconds</div>
+            <div className={textRole.help}>Tool calls per 20 seconds</div>
           </div>
         )}
       </div>
@@ -342,9 +343,9 @@ export function RunMonitor({ run, steps, totals, files, cwd, now, actions, stack
             selected={selectedFile === f.path}
             onClick={onSelectFile ? () => onSelectFile(f.path) : undefined}
           />
-        )) : <p className="py-1 text-xs text-ctp-overlay1">{live ? 'None yet' : 'None'}</p>}
+        )) : <p className={`py-1 ${textRole.help}`}>{live ? 'None yet' : 'None'}</p>}
         {run.phase === 'fail' && files.length > 0 && (
-          <p className="mt-1.5 text-xs leading-normal text-ctp-overlay1">The worktree keeps these changes. Retry continues from them.</p>
+          <p className={`mt-1.5 ${textRole.help} leading-normal`}>The worktree keeps these changes. Retry continues from them.</p>
         )}
       </div>
     </div>
@@ -358,15 +359,15 @@ export function RunMonitor({ run, steps, totals, files, cwd, now, actions, stack
           <header className="flex gap-[22px] items-center pb-[18px] border-b border-surface-0" data-testid="run-header">
             <Treehouse phase={run.phase} size={stacked ? 64 : 96} />
             <div className="flex-1 min-w-0 flex flex-col gap-1.5">
-              <h1 className="text-[15px] leading-normal font-normal text-ctp-text break-words" data-testid="run-mission">{run.mission || run.name}</h1>
-              <div className="text-xs text-ctp-overlay1">{meta}</div>
+              <h1 className={`${textRole.headline} leading-normal break-words`} data-testid="run-mission">{run.mission || run.name}</h1>
+              <div className={textRole.help}>{meta}</div>
               {run.phase === 'done' && run.summary && (
                 <div className="mt-1" data-testid="run-summary-text">
-                  <Markdown text={run.summary} className="text-[13px] leading-[1.55] text-ctp-subtext1 break-words" />
+                  <Markdown text={run.summary} className={`${textRole.body} leading-[1.55] text-ctp-subtext1 break-words`} />
                 </div>
               )}
               {run.phase === 'fail' && run.error && (
-                <pre className="mt-1 px-2.5 py-2 rounded-md bg-ctp-crust font-mono text-xs leading-normal text-ctp-subtext1 whitespace-pre-wrap break-words max-h-32 overflow-y-auto" data-testid="run-error">
+                <pre className={`mt-1 px-2.5 py-2 rounded-md bg-ctp-crust font-mono ${textRole.caption} leading-normal whitespace-pre-wrap break-words max-h-32 overflow-y-auto`} data-testid="run-error">
                   {run.error}
                 </pre>
               )}
@@ -385,7 +386,7 @@ export function RunMonitor({ run, steps, totals, files, cwd, now, actions, stack
 
 function Stat({ label, value }: { label: string; value: string }) {
   return (
-    <div className="h-7 flex items-center gap-2 text-[12.5px]">
+    <div className={`h-7 flex items-center gap-2 ${textRole.body}`}>
       <span className="text-ctp-overlay1">{label}</span>
       <span className="ml-auto text-ctp-text tabular-nums">{value}</span>
     </div>

@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { textRole } from '../../components/typography';
 import { useNow } from '../../hooks/useNow';
 import { usePendingPermissionStore, selectPendingForAgent } from '../../stores/pendingPermissionStore';
 import type { PendingPermissionInfo } from '../../../shared/permission-types';
@@ -79,7 +80,7 @@ export function DurablePermissionPrompt({ agentId }: Props) {
     // Surface the tail of a refused decision even after the prompt clears.
     return displayedError ? (
       <div
-        className="absolute bottom-2 left-2 right-2 z-raised rounded-lg border border-surface-1 bg-surface-0/95 px-3 py-2 text-xs text-ctp-subtext0 shadow-lg backdrop-blur-sm"
+        className={`absolute bottom-2 left-2 right-2 z-raised rounded-lg border border-surface-1 bg-surface-0/95 px-3 py-2 ${textRole.caption} shadow-lg backdrop-blur-sm`}
         data-testid="permission-prompt-error"
         role="status"
       >
@@ -107,27 +108,27 @@ export function DurablePermissionPrompt({ agentId }: Props) {
             <line x1="8" y1="6" x2="8" y2="9" />
             <circle cx="8" cy="11.5" r="0.5" fill="currentColor" />
           </svg>
-          <span className="text-xs font-medium text-ctp-yellow">Permission required{computerName ? ` on ${computerName}` : ''}</span>
-          <span className="font-mono text-xs text-ctp-text truncate">{permission.toolName}</span>
-          <span className="ml-auto text-xs text-ctp-subtext0 tabular-nums shrink-0" data-testid="permission-countdown">
+          <span className={`${textRole.compact} ${textRole.emphasis} text-ctp-yellow`}>Permission required{computerName ? ` on ${computerName}` : ''}</span>
+          <span className={`font-mono ${textRole.control} truncate`}>{permission.toolName}</span>
+          <span className={`ml-auto ${textRole.caption} tabular-nums shrink-0`} data-testid="permission-countdown">
             {remaining}s
           </span>
         </div>
 
         {permission.message && (
-          <p className="text-xs text-ctp-subtext0 mb-1.5 line-clamp-2">{permission.message}</p>
+          <p className={`${textRole.caption} mb-1.5 line-clamp-2`}>{permission.message}</p>
         )}
-        {reviewed && <button type="button" className="text-xs underline mb-1.5" onClick={() => setExpanded(!expanded)}>{expanded ? 'Collapse complete input' : 'Show complete input'}</button>}
+        {reviewed && <button type="button" className={`${textRole.compact} underline mb-1.5`} onClick={() => setExpanded(!expanded)}>{expanded ? 'Collapse complete input' : 'Show complete input'}</button>}
         {input && (
-          <pre className="text-xs text-ctp-subtext1 font-mono bg-ctp-mantle rounded px-2 py-1 mb-1.5 max-h-16 overflow-auto whitespace-pre-wrap break-words">
+          <pre className={`${textRole.caption} font-mono bg-ctp-mantle rounded px-2 py-1 mb-1.5 max-h-16 overflow-auto whitespace-pre-wrap break-words`}>
             {input}
           </pre>
         )}
         {displayedError && (
-          <p className="text-xs text-ctp-subtext0 mb-1.5" data-testid="permission-prompt-error">{displayedError}</p>
+          <p className={`${textRole.caption} mb-1.5`} data-testid="permission-prompt-error">{displayedError}</p>
         )}
         {pending.length > 1 && (
-          <div className="flex items-center gap-2 text-xs text-ctp-overlay0 mb-1.5">
+          <div className={`flex items-center gap-2 ${textRole.compact} text-ctp-overlay0 mb-1.5`}>
             <p data-testid="permission-queue-count">
               {pending.length - 1} more request{pending.length - 1 === 1 ? '' : 's'} waiting
             </p>
@@ -152,7 +153,7 @@ export function DurablePermissionPrompt({ agentId }: Props) {
 
         <div className="flex items-center justify-end gap-2">
           <button
-            className="px-2.5 py-1 text-xs rounded border border-surface-1 text-ctp-subtext0 hover:bg-surface-1 hover:text-ctp-text transition-colors disabled:opacity-50"
+            className={`px-2.5 py-1 ${textRole.compact} rounded border border-surface-1 text-ctp-subtext0 hover:bg-surface-1 hover:text-ctp-text transition-colors disabled:opacity-50`}
             onClick={() => void decide('deny')}
             disabled={busy}
             data-testid="durable-permission-deny"
@@ -160,7 +161,7 @@ export function DurablePermissionPrompt({ agentId }: Props) {
             Deny
           </button>
           <button
-            className="px-2.5 py-1 text-xs rounded bg-ctp-accent text-ctp-on-accent hover:bg-ctp-accent/80 transition-colors disabled:opacity-50"
+            className={`px-2.5 py-1 ${textRole.compact} rounded bg-ctp-accent text-ctp-on-accent hover:bg-ctp-accent/80 transition-colors disabled:opacity-50`}
             onClick={() => void decide('allow')}
             disabled={busy || needsFullReview && !reviewed}
             data-testid="durable-permission-approve"

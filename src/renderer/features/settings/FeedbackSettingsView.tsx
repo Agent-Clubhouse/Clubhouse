@@ -7,6 +7,7 @@ import { FeedbackHeldReports } from './FeedbackHeldReports';
 import { FeedbackTelemetryPrompt, type TelemetryShareAsk } from './FeedbackTelemetryPrompt';
 import { DeveloperTelemetrySection, shareAskFrom, shareTelemetry } from './DeveloperTelemetrySection';
 import { SettingsPage, SettingsSection, SettingsField, settingsInput, settingsHelp } from './SettingsLayout';
+import { textRole } from '../../components/typography';
 import { Button } from '../../components/Button';
 
 /**
@@ -210,13 +211,13 @@ export function FeedbackSettingsView() {
       </p>
 
       {storageUnavailable && (
-        <p className="text-xs text-ctp-warning mt-3" data-testid="feedback-storage-unavailable">
+        <p className={`${textRole.compact} text-ctp-warning mt-3`} data-testid="feedback-storage-unavailable">
           Feedback needs your {keyringName()} to keep its credential safe, and it isn&apos;t available. Clubhouse never stores the credential in plain text.
         </p>
       )}
 
       {status.notice && (
-        <p className="text-xs text-ctp-warning mt-3" role="status" data-testid="feedback-notice">{noticeText}</p>
+        <p className={`${textRole.compact} text-ctp-warning mt-3`} role="status" data-testid="feedback-notice">{noticeText}</p>
       )}
 
       <FeedbackConnection
@@ -236,7 +237,7 @@ export function FeedbackSettingsView() {
 
       {stateText && <p className={`${settingsHelp} mt-2`} data-testid="feedback-state">{stateText}</p>}
       {/* The notice above already says it, in the same words. */}
-      {message && message !== noticeText && <p className="text-xs text-ctp-subtext1 mt-2" role="status" data-testid="feedback-message">{message}</p>}
+      {message && message !== noticeText && <p className={`${textRole.caption} mt-2`} role="status" data-testid="feedback-message">{message}</p>}
 
       {shareAsk && <FeedbackTelemetryPrompt ask={shareAsk} onShare={() => void share()} onDecline={declineShare} />}
 

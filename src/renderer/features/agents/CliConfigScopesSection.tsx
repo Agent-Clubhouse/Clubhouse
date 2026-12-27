@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { readThen } from '../../hooks/useRead';
 import type { CliConfigScopes } from '../../../shared/cli-config-scopes';
 import { reportChromeActionFailed, reportChromeFeature } from '../../chrome/telemetry';
+import { textRole } from '../../components/typography';
 import { Button } from '../../components/Button';
 
 export function CliConfigScopesSection({ projectPath, agentId, refreshKey }: { projectPath?: string; agentId: string; refreshKey: number }) {
@@ -20,14 +21,14 @@ export function CliConfigScopesSection({ projectPath, agentId, refreshKey }: { p
     });
   }, [identity, attempt]);
   const current = read?.identity === identity && read.attempt === attempt ? read.value : undefined;
-  return <section aria-label="Managed and global CLI configuration" className="mt-6 text-xs">
-    <h3 className="text-[13px] font-semibold">Managed and global CLI configuration</h3>
+  return <section aria-label="Managed and global CLI configuration" className={`mt-6 ${textRole.compact}`}>
+    <h3 className={textRole.sectionTitle}>Managed and global CLI configuration</h3>
     <p>Read-only file snapshots alongside the project and agent settings. Values shown here do not confirm what a running CLI uses. MDM, registry, cloud policy, profiles and launch overrides are not inspected.</p>
     <p>Only selected preferences are shown. Environment, authentication, MCP, hooks and unknown blocks are omitted; secret-looking values are redacted.</p>
     {!projectPath || current?.status === 'unavailable' ? <p role="alert">Configuration scopes are unavailable.</p>
       : current?.status === 'unsupported' ? <p>This CLI has no supported configuration file snapshot.</p>
         : !current ? <p role="status">Reading configuration scopes…</p> : current.scopes.map(scope => <article key={scope.file} className="mt-3 rounded border border-surface-1 p-3">
-          <h4 className="font-semibold">{scope.scope === 'managed' ? 'Managed / admin' : 'Global / user'} — {scope.label}</h4>
+          <h4 className={textRole.subheading}>{scope.scope === 'managed' ? 'Managed / admin' : 'Global / user'} — {scope.label}</h4>
           <p>{scope.owner === 'admin' ? 'Admin-owned scope' : 'User-owned scope'} · Read-only</p>
           <p className="font-mono break-all">Source: {scope.file}</p>
           {scope.state !== 'ok' ? <p role={scope.state === 'missing' ? undefined : 'alert'}>{scope.state === 'missing' ? 'No file at this source. Other policy sources may still apply.' : `File snapshot unavailable (${scope.state}).`}</p>

@@ -9,6 +9,7 @@ import {
   type BenchmarkCatalog, type LandscapePoint, type ParetoCellInput, type ParetoPoint, type ParetoProviderInput, type ParetoView,
 } from '../../../shared/helper-benchmarks';
 import { providerDescriptor } from '../../../shared/providers/descriptors';
+import { textRole } from '../../components/typography';
 import { Button } from '../../components/Button';
 import { TabList, tabPanelProps } from '../../components/TabList';
 import { providerName, type Eligible } from './helper-auto-pick';
@@ -154,7 +155,7 @@ function SuboptimalAlert({ choices, tuning, onTune, onPreviewOptimize }: {
     <section aria-labelledby={headingId} data-testid="helper-pareto-alert" className="space-y-2 rounded-md border border-surface-1 bg-surface-0/30 p-3">
       <div className="flex flex-wrap items-center gap-2">
         <span aria-hidden="true" className="h-2 w-2 shrink-0 rounded-full bg-ctp-yellow" />
-        <h5 id={headingId} className="min-w-0 flex-1 font-medium">
+        <h5 id={headingId} className={`min-w-0 flex-1 ${textRole.subheading}`}>
           {count === 1 ? '1 difficulty has a better option on this benchmark' : `${count} difficulties have a better option on this benchmark`}
         </h5>
         {onPreviewOptimize && <Button onClick={onPreviewOptimize}>Preview Auto-optimize</Button>}
@@ -162,14 +163,14 @@ function SuboptimalAlert({ choices, tuning, onTune, onPreviewOptimize }: {
       <ul className="space-y-1.5 text-ctp-subtext0">
         {tuning ? choices.map((choice) => (
           <li key={benchmarkEntryKey(choice.entry)} className="break-words">
-            <span className="font-medium text-ctp-text">{tierList(choice.tiers)}</span>: {suboptimalText(choice)}
+            <span className={`${textRole.emphasis} text-ctp-text`}>{tierList(choice.tiers)}</span>: {suboptimalText(choice)}
           </li>
         )) : byProvider.map((group) => {
           const [first] = group;
           const tiers = AUTO_LEVELS.filter((level) => group.some((choice) => choice.tiers.includes(level)));
           return (
             <li key={first.provider} className="flex flex-wrap items-center gap-2">
-              <span className="min-w-0 flex-1"><span className="font-medium text-ctp-text">{providerName(first.provider)}</span> · {tierList(tiers)}</span>
+              <span className="min-w-0 flex-1"><span className={`${textRole.emphasis} text-ctp-text`}>{providerName(first.provider)}</span> · {tierList(tiers)}</span>
               <Button kind="quiet" onClick={() => onTune(first)}>Tune {providerName(first.provider)}</Button>
             </li>
           );
@@ -180,7 +181,7 @@ function SuboptimalAlert({ choices, tuning, onTune, onPreviewOptimize }: {
 }
 
 const tabClass = (selected: boolean) =>
-  `focus-ring rounded-md border px-2.5 py-1 text-xs font-medium ${selected ? 'border-surface-1 bg-surface-0 text-ctp-text' : 'border-transparent text-ctp-subtext0 hover:bg-surface-0/60'}`;
+  `focus-ring rounded-md border px-2.5 py-1 ${textRole.compact} ${textRole.emphasis} ${selected ? 'border-surface-1 bg-surface-0 text-ctp-text' : 'border-transparent text-ctp-subtext0 hover:bg-surface-0/60'}`;
 
 const plottedCosts = (view: ParetoView | undefined) =>
   view?.providers.flatMap(({ points }) => points.flatMap(({ match }) => (match.plottable ? [match.entry.costUsdPerTask] : []))) ?? [];
@@ -350,10 +351,10 @@ export function HelperParetoChart({
   const tunedStatus = tuned !== undefined && tunedView ? providerStatus(tuned, tunedView, copilotAuto) : '';
 
   return (
-    <section data-testid="helper-pareto-chart" aria-labelledby={headingId} className="space-y-4 text-xs text-ctp-text">
+    <section data-testid="helper-pareto-chart" aria-labelledby={headingId} className={`space-y-4 ${textRole.control}`}>
       <div className="space-y-1">
         <div className="flex flex-wrap items-end justify-between gap-2">
-          <h4 id={headingId} className="self-center text-[13px] font-semibold">Helper preset Pareto curves</h4>
+          <h4 id={headingId} className={`self-center ${textRole.sectionTitle}`}>Helper preset Pareto curves</h4>
           <div className="flex flex-wrap items-center gap-2">
             <label className="flex items-center gap-2">
               Benchmark
@@ -390,7 +391,7 @@ export function HelperParetoChart({
           <div className="flex flex-wrap items-center gap-2" data-testid="helper-pareto-tuning">
             <svg viewBox="-9 -9 18 18" aria-hidden="true" className={`h-4 w-4 shrink-0 ${providerStyle(tuned).color}`}><ProviderMarker shape={providerStyle(tuned).shape} /></svg>
             <p className="min-w-0 flex-1">
-              <span className="font-medium">{providerName(tuned)}</span>
+              <span className={textRole.emphasis}>{providerName(tuned)}</span>
               <span className="text-ctp-subtext0">{tunedStatus && ` · ${tunedStatus}`} · {coverageSummary(tunedSeries.coverage, benchmarkName)}</span>
             </p>
             <Button kind="quiet" onClick={() => openProviderFromPanel(undefined)}>Back to all providers</Button>
@@ -413,7 +414,7 @@ export function HelperParetoChart({
                   className={`focus-ring flex items-start gap-2 rounded-md border border-surface-1 p-2 text-left ${visibleSeries ? 'bg-surface-0/30' : 'text-ctp-subtext0 opacity-70'}`}>
                   <svg viewBox="-9 -9 18 18" aria-hidden="true" className={`h-4 w-4 shrink-0 ${style.color}`}><ProviderMarker shape={style.shape} hollow={!visibleSeries} /></svg>
                   <span>
-                    <span className="font-medium">{providerName(provider)}</span>{status && <span className="text-ctp-subtext0"> · {status}</span>}
+                    <span className={textRole.emphasis}>{providerName(provider)}</span>{status && <span className="text-ctp-subtext0"> · {status}</span>}
                     <span className="block text-ctp-subtext0">{coverageSummary(coverage, benchmarkName)}</span>
                   </span>
                 </button>
@@ -429,7 +430,7 @@ export function HelperParetoChart({
                   <button key={level} type="button" aria-pressed={tier === level} disabled={!tunedCells?.[level].editable}
                     onClick={() => { setTier(level); setSaveNotice(undefined); }}
                     className={`focus-ring min-w-0 rounded-md border px-2.5 py-1.5 text-left disabled:opacity-50 ${tier === level ? 'border-ctp-accent bg-surface-0' : 'border-surface-1 hover:bg-surface-0/60'}`}>
-                    <span className="block font-medium">{TIERS[level]}</span>{' '}
+                    <span className={`block ${textRole.emphasis}`}>{TIERS[level]}</span>{' '}
                     <span className="block break-words text-ctp-subtext0">{effective ? choiceName(effective.model, effective.effort) : UNAVAILABLE}</span>
                   </button>
                 );
@@ -455,7 +456,7 @@ export function HelperParetoChart({
           <div className="min-h-[52px] space-y-0.5 text-ctp-subtext0" data-testid="helper-pareto-landscape-detail">
             {landscapePoint ? (
               <>
-                <p className="font-medium text-ctp-text">{entryName(landscapePoint.entry)} · {providerName(landscapePoint.provider)}</p>
+                <p className={`${textRole.emphasis} text-ctp-text`}>{entryName(landscapePoint.entry)} · {providerName(landscapePoint.provider)}</p>
                 <p>{metricLabel}: {formatSuccess(landscapePoint.entry)} · Approx. cost/task: {formatCost(landscapePoint.entry.costUsdPerTask)} · {standingText(landscapePoint, metricLabel)}</p>
                 <p>{landscapeUse(landscapePoint) ?? 'Not selected for a tier'} · {availabilityText(landscapePoint)}</p>
                 {landscapeAssignment && <p>{landscapeAssignment.text}</p>}
@@ -491,7 +492,7 @@ export function HelperParetoChart({
           className="space-y-2 rounded-md border border-surface-1 bg-surface-0/30 p-3"
           onKeyDown={(event) => { if (event.key === 'Escape') dismiss(); }}>
           <div className="flex items-center justify-between gap-2">
-            <h5 id={inspectionId} className="font-semibold">Preset inspection{inspected ? ` · ${pointName(inspected.point)}` : ''}</h5>
+            <h5 id={inspectionId} className={textRole.subheading}>Preset inspection{inspected ? ` · ${pointName(inspected.point)}` : ''}</h5>
             <Button kind="quiet" onClick={dismiss}>Dismiss inspection</Button>
           </div>
           {related.map(({ point, warnings, provenance: source, resolvedModel }) => {
@@ -499,7 +500,7 @@ export function HelperParetoChart({
             const goTo = jump(point);
             return (
               <div key={pointKey(point)} className="space-y-1 border-t border-surface-1 pt-2">
-                {related.length > 1 && <h6 className="font-medium">{TIERS[point.tier]}</h6>}
+                {related.length > 1 && <h6 className={textRole.subheading}>{TIERS[point.tier]}</h6>}
                 <PointModel point={point} resolvedModel={resolvedModel} />
                 <p>{metricLabel}: {formatSuccess(entry)} · Approx. cost/task: {formatCost(entry?.costUsdPerTask)} · Cost basis: {entry ? COST_BASIS[entry.costBasis] : UNAVAILABLE}</p>
                 <p>Harness: {entry?.harness ?? UNAVAILABLE} · {source}</p>
@@ -535,7 +536,7 @@ export function HelperParetoChart({
               ))}
             </div>
             <div className="rounded-md border border-surface-1 bg-surface-0/30 p-3" data-testid="helper-pareto-comparison">
-              <p className="font-medium">{TIERS[activeTier]} comparison · Baseline: {providerName(baseline.provider)}</p>
+              <p className={textRole.emphasis}>{TIERS[activeTier]} comparison · Baseline: {providerName(baseline.provider)}</p>
               <ul className="mt-1 space-y-0.5 text-ctp-subtext0">
                 {comparisons.map(({ provider, costRatio, successDeltaPp, sameHarness, sameCostBasis }, index) => {
                   const baseEntry = baseline.points[tierIndex].match.entry;

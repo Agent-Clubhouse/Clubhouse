@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
-import { CONNECTION_SWITCHES, NEW_CONNECTION_DISABLED_TOOLS } from '../../../../shared/connection-grants';
+import { textRole } from '../../../components/typography';
+import { Toggle } from '../../../components/Toggle';
+import { CONNECTION_SWITCHES, NEW_CONNECTION_DISABLED_TOOLS, WAKE_TOOL } from '../../../../shared/connection-grants';
 import { CONNECTION_SOURCE_LABELS } from '../../../../shared/connection-sources';
 import type { RelationshipAction, RelationshipAdmission, RelationshipOutcome, RelationshipSelection, RelationshipView } from '../../../../shared/remote-relationships';
 
@@ -141,8 +143,20 @@ export function RemoteRelationshipControls({ host, hostName, selection, generati
     } finally { settled(request); }
   };
   const enabled = connected && !session.busy && !!session.view && (!session.admission || session.freshForNew);
-  const toggle = (list: string[], tool: string) => list.includes(tool) ? list.filter(t => t !== tool) : [...list, tool];
-  return <section className="px-3.5 pb-3 text-xs" aria-label={`Manage connections on ${hostName}`}>
+  // Match the per-direction switches in ConnectionPicker. Only the explicit
+  // Save / Connect buttons submit these draft permissions to the host.
+  const toolSwitches = (direction: string, allowed: string[], change: (tools: string[]) => void, editableWake: boolean) => (
+    <div className="flex flex-wrap gap-x-3 gap-y-1.5 my-1.5">
+      {CONNECTION_SWITCHES.filter(t => t.tool !== WAKE_TOOL || editableWake).map(({ tool, label }) => (
+        <label key={tool} className="inline-flex items-center gap-1.5">
+          <Toggle disabled={!enabled} aria-label={`${label}: ${direction}`} checked={allowed.includes(tool)}
+            onChange={on => change(on ? [...allowed, tool] : allowed.filter(t => t !== tool))} />
+          {label}
+        </label>
+      ))}
+    </div>
+  );
+  return <section className={`px-3.5 pb-3 ${textRole.compact}`} aria-label={`Manage connections on ${hostName}`}>
     <p className="mb-2">Manage {session.view?.agentName || 'this agent'} on {hostName}.</p>
     {!connected && <p role="status">Host offline. Draft and original outcome are retained. Reconnect to read or check status.</p>}
     {session.error && <p role="alert">{session.error}</p>}
@@ -165,10 +179,8 @@ export function RemoteRelationshipControls({ host, hostName, selection, generati
         <p>Held by: {row.sources.map(s => CONNECTION_SOURCE_LABELS[s]).join(', ') || 'Unknown source'}.</p>
         <p>Host currently allows: {row.allow.map(t => CONNECTION_SWITCHES.find(s => s.tool === t)?.label ?? t).join(', ') || 'No tools'}.</p>
         {row.note && <p>{row.note}</p>}
-        {row.editableTools && CONNECTION_SWITCHES.filter(t => t.tool !== 'wake_agent' || row.editableWake).map(tool => <label key={tool.tool} className="mr-3 inline-flex gap-1">
-          <input type="checkbox" disabled={!enabled} aria-label={`${tool.label}: ${row.fromName} to ${row.toName}`} checked={tools.includes(tool.tool)}
-            onChange={() => update(s => ({ ...s, tools: { ...s.tools, [id]: toggle(tools, tool.tool) } }))} />{tool.label}
-        </label>)}
+        {row.editableTools && toolSwitches(`${row.fromName} to ${row.toName}`, tools,
+          next => update(s => ({ ...s, tools: { ...s.tools, [id]: next } })), row.editableWake)}
         {row.editableTools && <button type="button" disabled={!enabled} onClick={() => void submit({ kind: 'set-tools', fromId: row.fromId, toId: row.toId, allow: tools })}>Save tools: {row.fromName} to {row.toName}</button>}
         {row.removable.map(source => <span key={source}>
           {session.confirm === `${id}:${source}` ? <>
@@ -185,15 +197,16 @@ export function RemoteRelationshipControls({ host, hostName, selection, generati
           <option value="">Choose an agent</option>{session.view.candidates.map(a => <option key={a.id} value={a.id}>{a.name}{a.projectName ? ` · ${a.projectName}` : ''}</option>)}
         </select>
       </label>
-      <label><input type="checkbox" disabled={!enabled} checked={session.twoWay} onChange={e => update(s => ({ ...s, twoWay: e.target.checked }))} />Two-way</label>
-      <div>{CONNECTION_SWITCHES.map(tool => <label key={tool.tool} className="mr-3 inline-flex gap-1">
-        <input type="checkbox" disabled={!enabled} aria-label={`${tool.label}: new outgoing connection`} checked={session.allow.includes(tool.tool)}
-          onChange={() => update(s => ({ ...s, allow: toggle(s.allow, tool.tool) }))} />{tool.label}
-      </label>)}</div>
-      {session.twoWay && <div>{CONNECTION_SWITCHES.map(tool => <label key={tool.tool} className="mr-3 inline-flex gap-1">
-        <input type="checkbox" disabled={!enabled} aria-label={`${tool.label}: new incoming connection`} checked={session.allowBack.includes(tool.tool)}
-          onChange={() => update(s => ({ ...s, allowBack: toggle(s.allowBack, tool.tool) }))} />{tool.label}
-      </label>)}</div>}
+      <label className="flex items-center gap-2 my-1.5">
+        <Toggle aria-label="Two-way" disabled={!enabled} checked={session.twoWay} onChange={twoWay => update(s => ({ ...s, twoWay }))} />
+        Two-way
+      </label>
+      <p>Outgoing</p>
+      {toolSwitches('new outgoing connection', session.allow, allow => update(s => ({ ...s, allow })), true)}
+      {session.twoWay && <>
+        <p>Incoming</p>
+        {toolSwitches('new incoming connection', session.allowBack, allowBack => update(s => ({ ...s, allowBack })), true)}
+      </>}
       <button type="button" disabled={!enabled || !session.view.candidates.some(a => a.id === session.target)} onClick={() => void submit({ kind: 'connect', targetId: session.target, twoWay: session.twoWay,
         allow: session.allow, allowBack: session.twoWay ? session.allowBack : [] })}>Connect agents</button>
     </div>}

@@ -6,6 +6,7 @@
 
 import { useId, type ReactNode } from 'react';
 import type { Agent } from '../../../../shared/types';
+import { textRole } from '../../../components/typography';
 import { Toggle } from '../../../components/Toggle';
 import { Field, SectionHeading, inputClass, selectClass } from '../agentSettingsUi';
 import { controlHelp } from './helper-model';
@@ -27,7 +28,7 @@ export function AgentHelpersSettings({ agent, projectPath, helperDefaults }: {
   });
 
   if (!projectPath || !policy) {
-    return <p className="mt-3 text-[13px] text-ctp-subtext1" data-testid="agent-helpers-settings-unavailable">Couldn’t read {agent.name}’s orchestration settings.</p>;
+    return <p className={`mt-3 ${textRole.body} text-ctp-subtext1`} data-testid="agent-helpers-settings-unavailable">Couldn’t read {agent.name}’s orchestration settings.</p>;
   }
 
   return (
@@ -47,7 +48,7 @@ export function AgentHelpersSettings({ agent, projectPath, helperDefaults }: {
           data-testid="settings-orchestrate-toggle"
         />
       </Field>
-      {orch.note && <p className="py-1.5 text-xs text-ctp-overlay1" data-testid="settings-orchestrate-note">{orch.note}</p>}
+      {orch.note && <p className={`py-1.5 ${textRole.help}`} data-testid="settings-orchestrate-note">{orch.note}</p>}
       <Field label="Approvals" htmlFor={ids.control} help={controlHelp(policy.control, agent.name)}>
         {fields?.control}
       </Field>
@@ -77,7 +78,7 @@ export function AgentHelpersSettings({ agent, projectPath, helperDefaults }: {
         {fields?.access}
       </Field>
       {helperDefaults}
-      {orch.error && <p className="py-1.5 text-xs text-ctp-error" role="alert" data-testid="settings-orchestrate-error">{orch.error}</p>}
+      {orch.error && <p className={`py-1.5 ${textRole.error}`} role="alert" data-testid="settings-orchestrate-error">{orch.error}</p>}
 
       {turnOffDialog}
     </div>

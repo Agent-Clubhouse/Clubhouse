@@ -1,4 +1,5 @@
 import { useLayoutEffect, useRef, useState, type ComponentType, type ReactNode } from 'react';
+import { textRole } from '../../components/typography';
 import { Button } from '../../components/Button';
 import { Modal } from '../../components/Modal';
 import { impactTitle } from '../managed/ImpactDialog';
@@ -182,7 +183,7 @@ export function RemotePartField<D extends RemotePartDraft, V extends RemotePartV
     finally { if (live(t)) setBusyToken(undefined); }
   };
   return <section aria-label={kind.label} className="space-y-3 border-t border-surface-0 pt-3">
-    <h3>{target.partId ? kind.title : kind.newTitle}</h3>
+    <h3 className={textRole.sectionTitle}>{target.partId ? kind.title : kind.newTitle}</h3>
     {!connected ? <p>Reconnect to the selected host to read this {noun}.</p> : !selected && <p>{failed === token ? kind.unavailable : `Reading the complete ${noun}…`}</p>}
     {selected && connected && <Draft key={selected.serial} source={selected.data} scopeId={identity} active={live(token)} busy={busy || disabled || pending || blocked === token}
       onDirty={value => { setDirty(value); onDirty(value); }} onAction={(action, draft) => { void apply(action, draft); }} />}
@@ -198,7 +199,7 @@ export function RemotePartField<D extends RemotePartDraft, V extends RemotePartV
 /** The two lines above a block or skill: what it is, and whether this agent uses it. */
 export function RemotePartIntro({ source, noun }: { source: RemotePartView<unknown>; noun: string }): ReactNode {
   return <>
-    <p className="text-xs text-ctp-subtext0">{source.part?.builtin ? `Built-in ${noun}. Make an agent copy to edit it.` : `A shared library ${noun}. Every agent using it gets edits at its next start.`}</p>
-    {source.part && <p className="text-xs text-ctp-subtext0">{source.selected ? `This agent uses this ${noun}.` : `This ${noun} is in the library; this agent does not currently use it.`}</p>}
+    <p className={textRole.caption}>{source.part?.builtin ? `Built-in ${noun}. Make an agent copy to edit it.` : `A shared library ${noun}. Every agent using it gets edits at its next start.`}</p>
+    {source.part && <p className={textRole.caption}>{source.selected ? `This agent uses this ${noun}.` : `This ${noun} is in the library; this agent does not currently use it.`}</p>}
   </>;
 }

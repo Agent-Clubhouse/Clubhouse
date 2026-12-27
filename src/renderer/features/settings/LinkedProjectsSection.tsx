@@ -5,6 +5,7 @@ import { parseNamespacedId, type RemoteProject } from '../../stores/remoteProjec
 import { useNetworkSidebarStore } from '../../chrome/sidebar/networkSidebarStore';
 import { linkGroupOf, pairKey } from '../../chrome/sidebar/networkTree';
 import { useLinkSuggestions, usePairedRemoteProjects, useVisibleProjectLinks } from '../../chrome/sidebar/projectLinks';
+import { textRole } from '../../components/typography';
 import { Button } from '../../components/Button';
 import { SettingsSection, SettingsField, SettingsBlock, settingsInput } from './SettingsLayout';
 
@@ -62,10 +63,10 @@ export function LinkedProjectsSection({ projectId }: { projectId: string }) {
 
   return (
     <SettingsSection title="Linked projects">
-      <p className="text-xs text-ctp-overlay1 pb-2">
+      <p className={`${textRole.help} pb-2`}>
         Linked projects show as one group in the sidebar and let accepted handoffs choose the matching local project. Each agent runs on its own computer, in its own folder.
       </p>
-      {handoffLinkError && <div role="alert" className="text-xs text-ctp-red pb-2">Could not save project links. {linkErrorRetryable && <Button onClick={retryHandoffLinks} kind="ghost">Retry</Button>}</div>}
+      {handoffLinkError && <div role="alert" className={`${textRole.error} pb-2`}>Could not save project links. {linkErrorRetryable && <Button onClick={retryHandoffLinks} kind="ghost">Retry</Button>}</div>}
       {suggestions.map((s) => (
         <SettingsField
           key={s.remote.id}
@@ -94,7 +95,7 @@ export function LinkedProjectsSection({ projectId }: { projectId: string }) {
       ))}
       {candidates.length > 0 && (
         <SettingsBlock>
-          <label htmlFor="link-project-choice" className="block text-[13px] text-ctp-text mb-2">Link with another project</label>
+          <label htmlFor="link-project-choice" className={`block ${textRole.label} mb-2`}>Link with another project</label>
           <div className="flex items-center gap-2">
             <select
               id="link-project-choice"
@@ -107,7 +108,7 @@ export function LinkedProjectsSection({ projectId }: { projectId: string }) {
             </select>
             <Button onClick={() => { if (selected) { link(projectId, selected.id); setChoice(null); } }} kind="ghost" disabled={!selected}>Link</Button>
           </div>
-          {selected && <p role="status" className="text-xs text-ctp-overlay1 mt-2">
+          {selected && <p role="status" className={`${textRole.help} mt-2`}>
             Link {sourceName} with {label(selected)} to show them as one sidebar group and use the matching local project for accepted handoffs. Each keeps its own folder and settings.
           </p>}
         </SettingsBlock>

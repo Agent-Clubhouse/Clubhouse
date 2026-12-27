@@ -8,6 +8,7 @@ import {
 import type { SettingsSubPage } from '../../../shared/types';
 import { parseNamespacedId, useRemoteProjectStore } from '../../stores/remoteProjectStore';
 import { useUIStore } from '../../stores/uiStore';
+import { textRole } from '../../components/typography';
 import { Button } from '../../components/Button';
 import { RemoteProjectMaintenance } from '../projects/RemoteProjectMaintenance';
 import { RemoteHandoffProjectSettings } from './RemoteHandoffProjectSettings';
@@ -241,12 +242,12 @@ function RemoteProjectGeneralView({
   };
 
   return (
-    <div className="h-full overflow-y-auto bg-ctp-base" data-testid="remote-project-general-settings">
+    <div className={`h-full overflow-y-auto bg-ctp-base ${textRole.body}`} data-testid="remote-project-general-settings">
       <div className="px-10 pt-7 pb-4 max-w-[720px]">
         <div className="flex items-start gap-3 mb-1.5">
           <div className="flex-1 min-w-0">
-            <h2 className="text-lg font-semibold text-ctp-text">{projectLabel}</h2>
-            {settings && <div className="text-[12.5px] text-ctp-overlay1 mt-[3px] font-mono break-all">{settings.path}</div>}
+            <h2 className={textRole.pageTitle}>{projectLabel}</h2>
+            {settings && <div className={`${textRole.help} mt-[3px] font-mono break-all`}>{settings.path}</div>}
           </div>
           <div className="flex-shrink-0 flex items-center gap-1.5">
             <Button kind="ghost" disabled={!connected || busy} onClick={() => setRefresh((v) => v + 1)}>{unconfirmed ? `Check ${hostName}` : 'Refresh'}</Button>
@@ -298,7 +299,7 @@ function RemoteProjectGeneralView({
                     aria-label="Project icon"
                     accept="image/png,image/jpeg,image/webp"
                     disabled={locked}
-                    className="text-xs text-ctp-subtext1"
+                    className={textRole.caption}
                     onChange={(e) => {
                       const file = e.target.files?.[0];
                       if (!file) return;

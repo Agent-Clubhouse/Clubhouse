@@ -33,6 +33,40 @@ it('renders ownership and only the allocated personal source, with the normal re
   expect(port.admit).toHaveBeenCalledWith('sat', selection, view.readToken, { kind: 'remove-source', fromId: 'a1', toId: 'a2', source: 'card_link' });
   expect(port.submit).toHaveBeenCalledOnce();
 });
+it('switches direction without submitting or changing the selected tools', async () => {
+  render(<RemoteRelationshipControls {...props()} />); await loaded();
+  const twoWay = screen.getByRole('switch', { name: 'Two-way' });
+  expect(twoWay).toBeChecked();
+  const outgoing = screen.getByRole('switch', { name: 'Send messages: new outgoing connection' });
+  expect(outgoing).toBeChecked();
+  fireEvent.click(outgoing);
+  fireEvent.click(twoWay);
+  expect(twoWay).not.toBeChecked();
+  expect(screen.queryByRole('switch', { name: /new incoming connection/ })).toBeNull();
+  expect(outgoing).not.toBeChecked();
+  fireEvent.click(twoWay);
+  expect(screen.getByRole('switch', { name: 'Send messages: new incoming connection' })).toBeChecked();
+  expect(outgoing).not.toBeChecked();
+  expect(port.admit).not.toHaveBeenCalled();
+  expect(port.submit).not.toHaveBeenCalled();
+});
+
+it('stages a single direction permission and locks switches during admission', async () => {
+  render(<RemoteRelationshipControls {...props()} />); await loaded();
+  const send = screen.getByRole('switch', { name: 'Send messages: One to Two' });
+  expect(send).not.toBeChecked();
+  fireEvent.click(send);
+  expect(send).toBeChecked();
+  expect(port.admit).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole('button', { name: 'Save tools: One to Two' }));
+  expect(send).toBeDisabled();
+  expect(screen.getByRole('switch', { name: 'Two-way' })).toBeDisabled();
+  await screen.findByText('Host confirmed the change.');
+  expect(port.admit).toHaveBeenCalledExactlyOnceWith('sat', selection, view.readToken, {
+    kind: 'set-tools', fromId: 'a1', toId: 'a2', allow: ['get_status', 'send_message'],
+  });
+});
+
 it('prevents duplicate submissions before the first admission resolves', async () => {
   let finish!: (a: RelationshipAdmission) => void;
   vi.mocked(port.admit).mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));

@@ -1,3 +1,4 @@
+import { textRole } from '../../../components/typography';
 import type { Agent } from '../../../../shared/types';
 import { GRANT_GATED_SKILL_IDS } from '../../../../shared/managed-agents-types';
 import type { ChatSessionView } from '../../../stores/chatStore';
@@ -41,9 +42,9 @@ export function ProviderSkillsCard({ agent, chat }: { agent: Agent; chat: ChatSe
         if (!group.length) return null;
         const label = isDelivered ? 'Installed by Clubhouse' : 'Set up by Clubhouse';
         return <div key={label}>
-          <p className="pr-3.5 pl-[33px] pt-1.5 pb-0.5 text-xs text-ctp-overlay1">{label}</p>
-          {!isDelivered && <p className="pr-3.5 pl-[33px] pb-0.5 text-xs text-ctp-overlay1">Applies when the agent next starts.</p>}
-          <ul className="pr-3.5 pl-[33px] py-1 text-xs text-ctp-text break-words" aria-label={label}>
+          <p className={`pr-3.5 pl-[33px] pt-1.5 pb-0.5 ${textRole.help}`}>{label}</p>
+          {!isDelivered && <p className={`pr-3.5 pl-[33px] pb-0.5 ${textRole.help}`}>Applies when the agent next starts.</p>}
+          <ul className={`pr-3.5 pl-[33px] py-1 ${textRole.control} break-words`} aria-label={label}>
             {group.map((skill) => <li key={skill.id}>{skill.name}</li>)}
           </ul>
         </div>;
@@ -74,7 +75,7 @@ export function ProviderSkillsCard({ agent, chat }: { agent: Agent; chat: ChatSe
         <CardRow label="Reported"><time dateTime={new Date(report.reportedAt).toISOString()}>{new Date(report.reportedAt).toLocaleString()}</time></CardRow>
       </>}
       {names.length === 0 ? <CardNote>Claude explicitly reported no skills in this snapshot.</CardNote>
-        : <ul className="pr-3.5 pl-[33px] py-1 text-xs text-ctp-text break-words" aria-label="CLI-reported skill names">
+        : <ul className={`pr-3.5 pl-[33px] py-1 ${textRole.control} break-words`} aria-label="CLI-reported skill names">
           {names.map((name) => <li key={name}>{name}</li>)}
         </ul>}
       {installedList}

@@ -8,6 +8,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { autoReserve, isAutoReserveProvider, type AutoBudgetPolicy } from '../../../shared/helper-auto-budget';
 import { providerDescriptor } from '../../../shared/providers/descriptors';
 import { useOrchestratorStore } from '../../stores/orchestratorStore';
+import { textRole } from '../../components/typography';
 import { Button } from '../../components/Button';
 import { TabList, tabPanelProps } from '../../components/TabList';
 import type { UsageSummary, UsageSummaryDays } from '../../../shared/usage-summary';
@@ -20,7 +21,7 @@ import { ProviderShareBar, TokenLegend, TokenMixBar } from './UsageTokenBars';
 import type { UsageRollupTotals } from '../../../shared/usage-rollup.mjs';
 import { PLAN_PROVIDERS, UsagePlanLimits } from './UsagePlanLimits';
 
-const tabClassName = (selected: boolean) => `h-8 px-2.5 -mb-px border-b-2 text-xs cursor-pointer focus-ring ${selected ? 'border-ctp-text text-ctp-text' : 'border-transparent text-ctp-subtext0 hover:text-ctp-text'}`;
+const tabClassName = (selected: boolean) => `h-8 px-2.5 -mb-px border-b-2 ${textRole.compact} cursor-pointer focus-ring ${selected ? 'border-ctp-text text-ctp-text' : 'border-transparent text-ctp-subtext0 hover:text-ctp-text'}`;
 
 const largest = (rows: ReadonlyArray<UsageRollupTotals | undefined>): number => Math.max(0, ...rows.map((t) => tokenMix(t).weight));
 
@@ -163,7 +164,7 @@ export function UsageSettingsView() {
       aria-label="Period"
       value={days}
       onChange={(e) => setDays(Number(e.target.value) as UsageSummaryDays)}
-      className="text-xs bg-ctp-mantle border border-surface-1 rounded px-1.5 py-0.5 text-ctp-text"
+      className={`${textRole.control} bg-ctp-mantle border border-surface-1 rounded px-1.5 py-0.5`}
       data-testid="usage-period"
     >
       <option value={1}>Today</option>
@@ -230,7 +231,7 @@ export function UsageSettingsView() {
 
       <SettingsSection title="Tokens used" meta={summary ? periodText(summary) : undefined} actions={period}>
         {partial && (
-          <p className="border border-surface-1 rounded-md bg-ctp-mantle px-3 py-2 mb-2 text-xs text-ctp-subtext0" data-testid="usage-partial-history">
+          <p className={`border border-surface-1 rounded-md bg-ctp-mantle px-3 py-2 mb-2 ${textRole.caption}`} data-testid="usage-partial-history">
             {partial}
           </p>
         )}

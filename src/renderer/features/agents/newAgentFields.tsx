@@ -1,5 +1,6 @@
 /** What the forms that make an agent share: the New agent page, its builder and the Add agent dialog. */
 import { useEffect, useState, type ReactNode } from 'react';
+import { textRole } from '../../components/typography';
 import type { McpCatalogEntry, OrchestratorInfo } from '../../../shared/types';
 import { readThen } from '../../hooks/useRead';
 import { useOrchestratorStore } from '../../stores/orchestratorStore';
@@ -40,11 +41,11 @@ export function DialogSelect({ label, value, onChange, children, after }: {
 }) {
   return (
     <label className="block mb-3">
-      <span className="text-xs text-ctp-subtext0 uppercase tracking-wider">{label}</span>
+      <span className={textRole.caption}>{label}</span>
       <select
         value={value}
         onChange={(e) => onChange(e.target.value)}
-        className="mt-1 w-full bg-surface-0 border border-surface-2 rounded px-3 py-1.5 text-sm text-ctp-text focus-ring"
+        className={`mt-1 w-full bg-surface-0 border border-surface-2 rounded px-3 py-1.5 ${textRole.control} focus-ring`}
       >
         {children}
       </select>

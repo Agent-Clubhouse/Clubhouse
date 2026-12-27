@@ -1,3 +1,4 @@
+import { textRole } from '../../../components/typography';
 import { Button } from '../../../components/Button';
 import { MoonIcon } from '../chat/icons';
 
@@ -24,10 +25,10 @@ export function ReloadButton({ onClick }: { onClick: () => void }) {
 /** Says a running agent's settings are limited, with Sleep. */
 export function RunningLine({ managed, onSleep }: { managed: boolean; onSleep: () => void }) {
   return (
-    <div data-testid="agent-settings-running" className="h-10 mb-2 flex items-center gap-2 border-b border-surface-0 text-[13px]">
+    <div data-testid="agent-settings-running" className={`h-10 mb-2 flex items-center gap-2 border-b border-surface-0 ${textRole.body}`}>
       <span className="w-2 h-2 rounded-full flex-shrink-0 bg-ctp-success" aria-hidden="true" />
       <span className="text-ctp-text">Working</span>
-      <span className="text-xs text-ctp-overlay1 truncate">{managed ? 'Put the agent to sleep to change its name or CLI. Other changes apply when it restarts.' : 'Put the agent to sleep to change these settings.'}</span>
+      <span className={`${textRole.help} truncate`}>{managed ? 'Put the agent to sleep to change its name or CLI. Other changes apply when it restarts.' : 'Put the agent to sleep to change these settings.'}</span>
       <Button
         kind="ghost"
         onClick={onSleep}

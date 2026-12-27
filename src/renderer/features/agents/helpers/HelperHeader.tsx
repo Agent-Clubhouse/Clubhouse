@@ -7,6 +7,7 @@
  * it. Renders nothing for an agent without a parent.
  */
 
+import { textRole } from '../../../components/typography';
 import type { Agent } from '../../../../shared/types';
 import { describeRouting } from '../../../../shared/helper-routing';
 import { useAgentStore } from '../../../stores/agentStore';
@@ -24,7 +25,7 @@ export function HelperHeader({ agent }: { agent: Agent }) {
   if (!link) return null;
   return (
     <div
-      className="h-7 flex-shrink-0 flex items-center gap-1.5 pl-3.5 pr-3 border-b border-surface-0 bg-ctp-base text-xs text-ctp-overlay1 min-w-0"
+      className={`h-7 flex-shrink-0 flex items-center gap-1.5 pl-3.5 pr-3 border-b border-surface-0 bg-ctp-base ${textRole.help} min-w-0`}
       data-testid="helper-header"
     >
       <span className="flex-shrink-0">Helper of</span>

@@ -9,12 +9,13 @@ import { pluginHotkeyRegistry, PluginShortcut } from '../../plugins/plugin-hotke
 import { usePluginStore } from '../../plugins/plugin-store';
 import { useClipboardSettingsStore } from '../../stores/clipboardSettingsStore';
 import { SettingsPage, SettingsSection, SettingsToggleField } from './SettingsLayout';
+import { textRole } from '../../components/typography';
 import { Button } from '../../components/Button';
 
 const ROW = 'flex items-center gap-3 min-h-[30px] py-1 border-t border-surface-0';
-const KBD = 'inline-flex items-center px-1.5 h-5 rounded border border-surface-1 text-xs font-mono text-ctp-subtext1';
+const KBD = `inline-flex items-center px-1.5 h-5 rounded border border-surface-1 ${textRole.caption} font-mono`;
 const KBD_BUTTON = `${KBD} cursor-pointer hover:bg-surface-0 hover:text-ctp-text transition-colors focus-ring`;
-const RECORDING = 'inline-flex items-center px-1.5 h-5 rounded border border-ctp-accent text-xs text-ctp-accent animate-pulse';
+const RECORDING = `inline-flex items-center px-1.5 h-5 rounded border border-ctp-accent ${textRole.compact} text-ctp-accent animate-pulse`;
 
 function ResetIcon() {
   return (
@@ -93,9 +94,9 @@ function ShortcutRow({ shortcut }: { shortcut: ShortcutDefinition }) {
   return (
     <div className={ROW} data-testid={`shortcut-row-${shortcut.id}`}>
       <span className="flex-1 min-w-0 flex flex-col">
-        <span className="text-[13px] text-ctp-text">{shortcut.label}</span>
+        <span className={textRole.label}>{shortcut.label}</span>
         {shortcut.conflictWith && (
-          <span className="text-xs text-ctp-warning">
+          <span className={`${textRole.compact} text-ctp-warning`}>
             Unbound because {formatBinding(shortcut.defaultBinding)} is set for {conflictLabel ?? shortcut.conflictWith}
           </span>
         )}
@@ -119,7 +120,7 @@ function PluginShortcutRow({ shortcut }: { shortcut: PluginShortcut }) {
   const [isEditing, setIsEditing] = useState(false);
   return (
     <div className={ROW}>
-      <span className="flex-1 min-w-0 text-[13px] text-ctp-text">{shortcut.title}</span>
+      <span className={`flex-1 min-w-0 ${textRole.label}`}>{shortcut.title}</span>
       <BindingControl
         actionName={shortcut.title}
         binding={shortcut.currentBinding}
@@ -205,7 +206,7 @@ export function KeyboardShortcutsSettingsView() {
         <SettingsSection title="Plugins">
           {Object.entries(pluginGrouped).map(([pluginName, items]) => (
             <div key={pluginName}>
-              <div className="text-xs text-ctp-overlay1 pt-2.5 pb-1 border-t border-surface-0">{pluginName}</div>
+              <div className={`${textRole.help} pt-2.5 pb-1 border-t border-surface-0`}>{pluginName}</div>
               {items.map((ps) => (
                 <PluginShortcutRow key={ps.fullCommandId} shortcut={ps} />
               ))}

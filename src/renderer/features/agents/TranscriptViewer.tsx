@@ -1,5 +1,6 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { formatDuration } from '../../utils/format';
+import { textRole } from '../../components/typography';
 import { Spinner } from '../../components/Spinner';
 
 /** Page size for paginated transcript loading */
@@ -128,23 +129,23 @@ export function TranscriptViewer({ agentId }: Props) {
   }, [totalEvents, loadPage]);
 
   if (loading) {
-    return <div className="text-xs text-ctp-subtext0 p-3 flex items-center gap-2"><Spinner size="xs" /> Loading transcript...</div>;
+    return <div className={`${textRole.caption} p-3 flex items-center gap-2`}><Spinner size="xs" /> Loading transcript...</div>;
   }
 
   if (error) {
-    return <div className="text-xs text-ctp-subtext0 p-3 italic">Failed to load transcript.</div>;
+    return <div className={`${textRole.caption} p-3 italic`}>Failed to load transcript.</div>;
   }
 
   if (largeWarning !== null) {
     const sizeMB = (largeWarning / (1024 * 1024)).toFixed(1);
     return (
       <div className="p-3 space-y-2">
-        <p className="text-xs text-ctp-peach">
+        <p className={`${textRole.compact} text-ctp-peach`}>
           This transcript is {sizeMB} MB ({totalEvents.toLocaleString()} events). Loading may take a moment.
         </p>
         <button
           onClick={handleLoadLargeTranscript}
-          className="text-xs text-ctp-accent hover:text-ctp-accent/80 cursor-pointer"
+          className={`${textRole.compact} text-ctp-accent hover:text-ctp-accent/80 cursor-pointer`}
         >
           Load transcript
         </button>
@@ -153,7 +154,7 @@ export function TranscriptViewer({ agentId }: Props) {
   }
 
   if (events.length === 0) {
-    return <div className="text-xs text-ctp-subtext0 p-3 italic">No transcript data available.</div>;
+    return <div className={`${textRole.caption} p-3 italic`}>No transcript data available.</div>;
   }
 
   const items = buildDisplayItems(events);
@@ -163,13 +164,13 @@ export function TranscriptViewer({ agentId }: Props) {
     <div ref={scrollContainerRef} className="space-y-2 p-3 max-h-[400px] overflow-y-auto">
       {hasMore && (
         <div ref={sentinelRef} className="text-center py-1">
-          {loadingMore && <span className="text-xs text-ctp-subtext0 flex items-center gap-1"><Spinner size="xs" /> Loading earlier events...</span>}
+          {loadingMore && <span className={`${textRole.caption} flex items-center gap-1`}><Spinner size="xs" /> Loading earlier events...</span>}
         </div>
       )}
       {items.map((item, i) => (
         <TranscriptItem key={i} item={item} />
       ))}
-      <div className="text-xs text-ctp-subtext0 text-right">
+      <div className={`${textRole.caption} text-right`}>
         {events.length} of {totalEvents} events loaded
       </div>
     </div>
@@ -246,7 +247,7 @@ function TranscriptItem({ item }: { item: DisplayItem }) {
 
   if (item.kind === 'tool') {
     return (
-      <div className="flex items-center gap-1.5 text-xs">
+      <div className={`flex items-center gap-1.5 ${textRole.compact}`}>
         <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-surface-0 text-ctp-subtext1 font-mono">
           <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
             <path d="M14.7 6.3a1 1 0 000 1.4l1.6 1.6a1 1 0 001.4 0l3.77-3.77a6 6 0 01-7.94 7.94l-6.91 6.91a2.12 2.12 0 01-3-3l6.91-6.91a6 6 0 017.94-7.94l-3.76 3.76z" />
@@ -261,7 +262,7 @@ function TranscriptItem({ item }: { item: DisplayItem }) {
     const truncated = item.text.length > 200;
     const displayText = expanded ? item.text : item.text.slice(0, 200);
     return (
-      <div className="text-xs text-ctp-text">
+      <div className={textRole.control}>
         <p className="whitespace-pre-wrap">{displayText}{truncated && !expanded ? '...' : ''}</p>
         {truncated && (
           <button
@@ -278,8 +279,8 @@ function TranscriptItem({ item }: { item: DisplayItem }) {
   // Result
   return (
     <div className="border-t border-surface-0 pt-2 mt-2">
-      {item.text && <p className="text-xs text-ctp-text mb-1">{item.text}</p>}
-      <div className="flex gap-3 text-xs text-ctp-subtext0">
+      {item.text && <p className={`${textRole.control} mb-1`}>{item.text}</p>}
+      <div className={`flex gap-3 ${textRole.caption}`}>
         {item.costUsd != null && <span>${item.costUsd.toFixed(4)}</span>}
         {item.durationMs != null && <span>{formatDuration(item.durationMs)}</span>}
       </div>

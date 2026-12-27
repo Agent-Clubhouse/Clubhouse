@@ -1,4 +1,5 @@
 import { useEffect, useId, useRef, useState } from 'react';
+import { textRole } from '../../../components/typography';
 import { Modal } from '../../../components/Modal';
 import type { McpBindingEntry } from '../../../stores/mcpBindingStore';
 import { usePluginStore } from '../../../plugins/plugin-store';
@@ -71,7 +72,7 @@ export function ConnectionOpenAction({ targetId, targetKind, name, projectId, so
       <button type="button" disabled={!!unsupported || state.kind === 'loading'} onClick={() => { void open(); }}
         aria-describedby={descriptionId} aria-busy={state.kind === 'loading'}
         title={unsupported ?? `Open ${name}`}
-        className="text-xs text-ctp-accent hover:underline cursor-pointer disabled:text-ctp-overlay1 disabled:no-underline disabled:cursor-not-allowed"
+        className={`${textRole.compact} text-ctp-accent hover:underline cursor-pointer disabled:text-ctp-overlay1 disabled:no-underline disabled:cursor-not-allowed`}
         data-testid="connection-open">
         {targetKind === 'group-project' ? 'Open group project' : 'Open'}
       </button>
@@ -79,13 +80,13 @@ export function ConnectionOpenAction({ targetId, targetKind, name, projectId, so
       <Modal open={state.kind === 'choose' || state.kind === 'error'} onClose={close}
         title={`Open ${name}`} width="w-[520px]" testId="connection-open-dialog">
         {state.kind === 'error' && (
-          <div className="flex flex-col gap-3 text-xs">
+          <div className={`flex flex-col gap-3 ${textRole.compact}`}>
             <p role="alert">{state.message}</p>
             <button type="button" onClick={() => { void open(); }} className="self-end text-ctp-accent hover:underline">Retry Open</button>
           </div>
         )}
         {state.kind === 'choose' && (
-          <div className="flex flex-col gap-2 text-xs">
+          <div className={`flex flex-col gap-2 ${textRole.compact}`}>
             <p>Choose the Canvas representation to reveal. No connections or memberships will change.</p>
             {state.hits.map((hit) => (
               <button type="button" key={`${hit.scope}:${hit.projectId ?? ''}:${hit.canvasId}:${hit.viewId}`}

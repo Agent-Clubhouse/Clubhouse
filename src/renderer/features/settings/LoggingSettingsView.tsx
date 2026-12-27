@@ -3,6 +3,7 @@ import { useLoggingStore } from '../../stores/loggingStore';
 import type { LogLevel, LogRetention } from '../../../shared/types';
 import { LOG_LEVEL_PRIORITY, LOG_RETENTION_TIERS } from '../../../shared/types';
 import { DIAG_WINDOW_BYTES } from '../../../shared/telemetry/diag';
+import { textRole } from '../../components/typography';
 import { Spinner } from '../../components/Spinner';
 import { moveRadio } from '../../components/radioGroup';
 import { TelemetrySettingsSection } from './TelemetrySettingsSection';
@@ -47,7 +48,7 @@ function Segmented<T extends string>({ value, options, onChange, disabled, 'aria
           title={o.title}
           disabled={disabled}
           onClick={() => onChange(o.id)}
-          className={`px-2 rounded text-xs transition-colors focus-ring ${mono ? 'font-mono' : ''} ${disabled ? 'cursor-not-allowed' : 'cursor-pointer'} ${
+          className={`px-2 rounded ${textRole.compact} transition-colors focus-ring ${mono ? 'font-mono' : ''} ${disabled ? 'cursor-not-allowed' : 'cursor-pointer'} ${
             value === o.id ? 'bg-surface-1 text-ctp-text' : 'text-ctp-overlay1 hover:text-ctp-text'
           }`}
         >
@@ -66,7 +67,7 @@ export function LoggingSettingsView() {
   }, [loadSettings]);
 
   if (!settings) {
-    return <div className="p-6 flex items-center gap-2 text-ctp-subtext0 text-sm"><Spinner size="sm" /> Loading…</div>;
+    return <div className={`p-6 flex items-center gap-2 text-ctp-subtext0 ${textRole.body}`}><Spinner size="sm" /> Loading…</div>;
   }
 
   const handleNamespaceToggle = (ns: string, value: boolean) => {
@@ -152,7 +153,7 @@ export function LoggingSettingsView() {
       {namespaces.length > 0 && (
         <SettingsSection title="Namespaces" meta="Turn one off to stop writing its diagnostic lines.">
           {namespaces.map((ns) => (
-            <SettingsToggleField key={ns} label={<span className="font-mono text-xs text-ctp-subtext1">{ns}</span>}
+            <SettingsToggleField key={ns} label={<span className={`font-mono ${textRole.caption}`}>{ns}</span>}
               aria-label={ns}
               checked={isNamespaceEnabled(ns)}
               onChange={(v) => handleNamespaceToggle(ns, v)}

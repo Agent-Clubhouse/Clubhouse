@@ -25,6 +25,7 @@ import {
   type VoiceSettingsState,
   type VoiceUsageToday,
 } from '../../../shared/voice';
+import { textRole } from '../../components/typography';
 import { Button } from '../../components/Button';
 import { VoiceDisclosure } from '../dispatcher/voice/VoiceDisclosure';
 import { SETTING_NOT_SAVED_TEXT, SettingsField, SettingsSection, SettingsToggleField, settingsError, settingsHelp, settingsInput } from './SettingsLayout';
@@ -310,7 +311,7 @@ export function DispatcherVoiceSection({ name, sampleDeps = browserSampleDeps }:
               ? (reason ? statusLabelFor(reason, p) : 'Ready')
               : (p.needsConfig ? 'Needs endpoint' : p.azureAuthStatus === 'cli_missing' ? 'Azure CLI not found' : p.key === 'found' ? 'Ready' : statusLabelFor('no_key', p));
             return (
-              <label key={p.id} className="flex items-start gap-2 text-xs text-ctp-text">
+              <label key={p.id} className={`flex items-start gap-2 ${textRole.control}`}>
                 <input
                   type="radio"
                   name="voice-provider"
@@ -428,7 +429,7 @@ export function DispatcherVoiceSection({ name, sampleDeps = browserSampleDeps }:
                   aria-selected={selected}
                   aria-disabled={reason === 'off' || undefined}
                   tabIndex={0}
-                  className={`flex items-center gap-2 px-2 py-1 rounded-md text-xs ${controlsLocked ? 'opacity-60 cursor-default' : 'cursor-pointer'} ${selected ? 'bg-surface-1 text-ctp-text font-semibold ring-1 ring-inset ring-ctp-overlay1' : 'text-ctp-subtext1'}`}
+                  className={`flex items-center gap-2 px-2 py-1 rounded-md ${controlsLocked ? 'opacity-60 cursor-default' : 'cursor-pointer'} ${selected ? `bg-surface-1 ${textRole.subheading} text-ctp-text ring-1 ring-inset ring-ctp-overlay1` : textRole.caption}`}
                   onClick={() => { if (!controlsLocked && !selected) void save({ provider: provider.id, voice: v.id }); }}
                   onKeyDown={(e) => {
                     if ((e.key === 'Enter' || e.key === ' ') && !controlsLocked && !selected) { e.preventDefault(); void save({ provider: provider.id, voice: v.id }); }
@@ -473,7 +474,7 @@ export function DispatcherVoiceSection({ name, sampleDeps = browserSampleDeps }:
       />
       {usage && (
         <SettingsField label="Usage today" help="Voice calls on this computer, at the provider's list prices. An estimate.">
-          <p className="text-xs text-ctp-subtext1 tabular-nums" data-testid="voice-usage-today">{formatVoiceUsage(usage)}</p>
+          <p className={`${textRole.caption} tabular-nums`} data-testid="voice-usage-today">{formatVoiceUsage(usage)}</p>
         </SettingsField>
       )}
       {error && <p className={`${settingsError} mt-1.5`} role="alert">{error}</p>}

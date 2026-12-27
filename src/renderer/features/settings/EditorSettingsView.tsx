@@ -1,3 +1,4 @@
+import { textRole } from '../../components/typography';
 import { ArtifactStorageSection } from './ArtifactStorageSection';
 import { HtmlPreviewPermissions } from './HtmlPreviewPermissions';
 import { useEffect } from 'react';
@@ -53,8 +54,8 @@ export function EditorSettingsView() {
                   }`}
                   data-testid={`editor-preset-${preset.command}`}
                 >
-                  <span className="text-[13px]">{preset.name}</span>
-                  <span className="ml-auto text-xs font-mono text-ctp-overlay1">{preset.command}</span>
+                  <span className={textRole.body}>{preset.name}</span>
+                  <span className={`ml-auto ${textRole.help} font-mono`}>{preset.command}</span>
                 </button>
               );
             })}
@@ -84,7 +85,7 @@ export function EditorSettingsView() {
           />
         </SettingsField>
         <SettingsField label="Current editor">
-          <span className="text-xs text-ctp-subtext1" data-testid="editor-current">
+          <span className={textRole.caption} data-testid="editor-current">
             <span className="font-mono text-ctp-text">{editorCommand}</span> ({editorName})
           </span>
         </SettingsField>

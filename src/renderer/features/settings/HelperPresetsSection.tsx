@@ -31,6 +31,7 @@ import { errorText } from '../../../shared/error-text';
 import { defaultAutoBudgetPolicy, isAutoReserveProvider } from '../../../shared/helper-auto-budget';
 import { autoOptimizeCells } from '../../../shared/helper-benchmarks';
 import { providerDescriptor } from '../../../shared/providers/descriptors';
+import { textRole } from '../../components/typography';
 import { Button } from '../../components/Button';
 import { Toggle } from '../../components/Toggle';
 import { AUTO_OPTIMIZE_PENDING, AutoOptimizeControls, focusHelperPreset, HelperParetoChart, useAutoOptimize } from './HelperParetoChart';
@@ -122,7 +123,7 @@ function PresetRow({ provider, difficulty, view, labels, busy, onSave, onReset }
   const testId = `helper-preset-${provider}-${difficulty}`;
   return (
     <li className="py-1" id={testId} data-testid={testId}>
-      <div className="flex items-center gap-2.5 text-[13px]">
+      <div className={`flex items-center gap-2.5 ${textRole.body}`}>
         <span className="w-16 text-ctp-text">{LEVEL_NAMES[difficulty]}</span>
         <select
           aria-label={`${providerName(provider)} ${difficulty} model`}
@@ -146,7 +147,7 @@ function PresetRow({ provider, difficulty, view, labels, busy, onSave, onReset }
         </select>
         {efforts.length === 0 ? (
           <span
-            className="w-24 text-xs text-ctp-overlay1"
+            className={`w-24 ${textRole.help}`}
             title="This model's list reports no effort levels, so its CLI picks."
             data-testid={`${testId}-effort-none`}
           >
@@ -166,7 +167,7 @@ function PresetRow({ provider, difficulty, view, labels, busy, onSave, onReset }
         )}
         <Button kind="quiet" disabled={busy || !cell.custom} onClick={onReset} data-testid={`${testId}-reset`}>Reset</Button>
       </div>
-      {note && <p className="mt-0.5 ml-[74px] text-xs text-ctp-overlay1" data-testid={`${testId}-note`}>{note}</p>}
+      {note && <p className={`mt-0.5 ml-[74px] ${textRole.help}`} data-testid={`${testId}-note`}>{note}</p>}
     </li>
   );
 }
@@ -265,7 +266,7 @@ export function HelperPresetsSection() {
     <SettingsSection title="Smart routing and presets">
       <SettingsBlock>
         {settings && (
-          <label className="flex items-center gap-2.5 text-[13px] text-ctp-text mb-1.5">
+          <label className={`flex items-center gap-2.5 ${textRole.label} mb-1.5`}>
             <Toggle
               checked={settings.auto.scopes.app.value}
               disabled={busy}
@@ -285,7 +286,7 @@ export function HelperPresetsSection() {
           busy={busy} serverTime={settings.serverTime} onSave={(autoRule) => update({ autoRule })} />}
         {settings?.autoBudget && (
           <div className="mt-2" data-testid="helper-budget-policy">
-            <label className="flex items-center gap-2.5 text-[13px] text-ctp-text">
+            <label className={`flex items-center gap-2.5 ${textRole.label}`}>
               <Toggle
                 checked={settings.autoBudget.policy?.enabled === true}
                 disabled={busy || !settings.autoBudget.editable}
@@ -299,7 +300,7 @@ export function HelperPresetsSection() {
               Prefers eligible weekly budget within 48 hours of reset for new Auto helpers while respecting each CLI’s reserve.
             </p>
             {settings.autoBudget.invalid && (
-              <p className="text-xs text-ctp-error" role="alert">The saved budget policy could not be read. Smart routing starts are paused. Choose this preference again, or turn it off, to save a valid policy.</p>
+              <p className={textRole.error} role="alert">The saved budget policy could not be read. Smart routing starts are paused. Choose this preference again, or turn it off, to save a valid policy.</p>
             )}
             {settings.autoBudget.invalid && (
               <Button kind="quiet" disabled={busy || !settings.autoBudget.editable}
@@ -335,7 +336,7 @@ export function HelperPresetsSection() {
         {providers.map(([provider, view]) => (
           view.autoEligible ? (
             <div key={provider} className="mt-2" data-testid={`helper-presets-${provider}`}>
-              <div className="flex items-center gap-2 text-xs text-ctp-overlay1">
+              <div className={`flex items-center gap-2 ${textRole.help}`}>
                 <span>{providerName(provider)}</span>
                 {statusText(view) && <span data-testid={`helper-presets-${provider}-status`}>{statusText(view)}</span>}
                 {view.choices.source === 'fallback' && <span>Model list may be out of date</span>}
@@ -349,18 +350,18 @@ export function HelperPresetsSection() {
                   Reset all
                 </Button>
               </div>
-              <p className="mt-0.5 text-xs text-ctp-overlay1" data-testid={`helper-presets-${provider}-quota`}>
+              <p className={`mt-0.5 ${textRole.help}`} data-testid={`helper-presets-${provider}-quota`}>
                 {view.quota.state !== 'exhausted' && view.quota.state !== 'unknown' && view.pools?.some((pool) => pool.quota.state === 'exhausted')
                   ? 'Partially limited. Quota is available for other model groups.'
                   : `${quotaLine(view.quota, settings!)} Limits for one model aren’t included.`}
               </p>
               {view.pools?.map((pool) => (
-                <p key={pool.id} className="mt-0.5 text-xs text-ctp-overlay1" data-testid={`helper-presets-${provider}-pool`}>
+                <p key={pool.id} className={`mt-0.5 ${textRole.help}`} data-testid={`helper-presets-${provider}-pool`}>
                   {poolLine(pool, settings!)}
                 </p>
               ))}
               {settings?.autoBudget?.policy?.enabled && isAutoReserveProvider(provider) && (
-                <label className="mt-1 flex items-center gap-2.5 text-[13px] text-ctp-text">
+                <label className={`mt-1 flex items-center gap-2.5 ${textRole.label}`}>
                   <span>Keep for me (%)</span>
                   <select className={`${settingsInput} w-24`}
                     value={settings.autoBudget.policy.reserves[provider] ?? 10}
@@ -376,7 +377,7 @@ export function HelperPresetsSection() {
               )}
               {providerDescriptor(provider)?.helperRouting.allowSetting === 'copilotAuto' && view.autoCandidate && (
                 <>
-                  <label className="mt-1 flex items-center gap-2.5 text-[13px] text-ctp-text">
+                  <label className={`mt-1 flex items-center gap-2.5 ${textRole.label}`}>
                     <Toggle
                       checked={settings!.copilotAuto !== false}
                       disabled={busy}
@@ -386,18 +387,18 @@ export function HelperPresetsSection() {
                     />
                     <span>Allow Copilot as a last resort</span>
                   </label>
-                  <p className="mt-0.5 text-xs text-ctp-overlay1">
+                  <p className={`mt-0.5 ${textRole.help}`}>
                     Copilot's quota is unknown, so Smart routing picks it only when no other CLI is eligible.
                   </p>
                 </>
               )}
               {inactiveReason(view) && view.autoCandidate !== false && (
-                <p className="mt-0.5 text-xs text-ctp-overlay1" data-testid={`helper-presets-${provider}-inactive`}>
+                <p className={`mt-0.5 ${textRole.help}`} data-testid={`helper-presets-${provider}-inactive`}>
                   {inactiveNote(providerName(provider), inactiveReason(view)!)}
                 </p>
               )}
               {view.autoCandidate === false && (
-                <p className="mt-0.5 text-xs text-ctp-overlay1" data-testid={`helper-presets-${provider}-not-candidate`}>
+                <p className={`mt-0.5 ${textRole.help}`} data-testid={`helper-presets-${provider}-not-candidate`}>
                   Smart routing skips {providerName(provider)}, using these presets only when a helper targets it directly.
                 </p>
               )}
@@ -418,7 +419,7 @@ export function HelperPresetsSection() {
             </div>
           ) : null
         ))}
-        {error && !optimize.proposal && <p className="mt-1.5 text-xs text-ctp-error" role="alert" data-testid="helper-presets-error">{error}</p>}
+        {error && !optimize.proposal && <p className={`mt-1.5 ${textRole.error}`} role="alert" data-testid="helper-presets-error">{error}</p>}
         <p className={`${settingsHelp} mt-2`} data-testid="helper-presets-footer">
           Smart routing balances plan use across your CLIs for orchestrators and built-in templates.
         </p>

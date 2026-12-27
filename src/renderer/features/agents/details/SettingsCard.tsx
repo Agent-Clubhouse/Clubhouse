@@ -20,6 +20,7 @@ import type { Agent, DurableConfigUpdates, QuickRunChanges } from '../../../../s
 import type { ChatSessionView, ChatViewState } from '../../../stores/chatStore';
 import { useAgentStore } from '../../../stores/agentStore';
 import { useOrchestratorStore } from '../../../stores/orchestratorStore';
+import { textRole } from '../../../components/typography';
 import { Button } from '../../../components/Button';
 import { useEffectiveOrchestrators } from '../../../hooks/useEffectiveOrchestrators';
 import { useReadFor } from '../../../hooks/useRead';
@@ -181,7 +182,7 @@ function QuickTemplateLine({ templateId, changes }: { templateId: string; change
   return (
     <span className="flex flex-col">
       <span>{builtFromLine(name, changes, (id) => byId.get(id))}</span>
-      <span className="text-xs text-ctp-overlay1">For this run only</span>
+      <span className={textRole.help}>For this run only</span>
     </span>
   );
 }
@@ -433,7 +434,7 @@ function AgentSettingsCard({ agent, chat, projectPath, provider, autoSleep }: Se
       {anyControl && <CardNote><span data-testid="details-settings-next-wake">{NEXT_WAKE_NOTE}</span></CardNote>}
       {legacy && (
         <div className="pr-3.5 pl-[33px] pt-1 pb-1.5 flex items-center gap-2" data-testid="details-settings-legacy">
-          <span className="flex-1 min-w-0 text-xs leading-normal text-ctp-subtext1">
+          <span className={`flex-1 min-w-0 ${textRole.caption} leading-normal`}>
             {legacyLine(agent.name, legacy)}
           </span>
           <Button kind="ghost" onClick={() => openAllSettings(agent.id)} data-testid="details-settings-switch">Switch to managed…</Button>

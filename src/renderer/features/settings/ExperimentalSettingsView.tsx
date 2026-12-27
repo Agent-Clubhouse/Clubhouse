@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { SettingsPage, SettingsSection, SettingsField, SettingsToggleField, settingsError, SETTING_NOT_SAVED_TEXT } from './SettingsLayout';
+import { textRole } from '../../components/typography';
 import { Button } from '../../components/Button';
 import { DISPATCHER_DEBUG_FLAG, useDispatcherDebugStore } from '../dispatcher/dispatcherDebug';
 
@@ -66,7 +67,7 @@ export function ExperimentalSettingsView() {
       title="Experimental"
       description="These features are unstable and may be buggy. Use at your own risk."
     >
-      <p className="text-xs text-ctp-overlay1 mt-3">
+      <p className={`${textRole.help} mt-3`}>
         Experimental features may change or go away in future releases. Turning one on or off may need a restart to take full effect.
       </p>
 

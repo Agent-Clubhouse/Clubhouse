@@ -1,3 +1,4 @@
+import { textRole } from '../../../components/typography';
 import type { Agent } from '../../../../shared/types';
 import type { RemoteAgentDetails } from '../../../../shared/remote-agent-details';
 import type { ControllerReadResult } from '../../../../shared/controller-chat';
@@ -15,13 +16,13 @@ export function RemoteActionsCard({ agent, details, status, freshnessKey, open, 
   const actionPage = page?.source === REMOTE_ACTION_PAGE_SOURCE ? page : undefined;
   const explanation = message || (result.status === 'offline' ? 'Host offline. Reconnect to read Actions.' : result.status === 'forbidden' ? 'The host does not allow this Actions read.' : result.status === 'loading' ? 'Loading Actions from the host…' : 'Actions are unavailable in this host selection.');
   return <DetailsCard id="actions" title={c?.title ?? 'Actions'} summary={c?.summary || explanation} open={open} onToggle={onToggle}>
-    {eligible && <button type="button" className="pl-[33px] py-1 text-xs" onClick={() => select(REMOTE_ACTION_PAGE_SOURCE)}>Browse recorded Actions</button>}
+    {eligible && <button type="button" className={`pl-[33px] py-1 ${textRole.compact}`} onClick={() => select(REMOTE_ACTION_PAGE_SOURCE)}>Browse recorded Actions</button>}
     {query ? <>
       {actionPage && <CardNote>This selected page was read from the host at {new Date(actionPage.observedAt).toLocaleTimeString()}.</CardNote>}
       <SelectedActionsPage selectionKey={key} offset={query.offset ?? 0} result={actionPage ? { selectionKey: key, value: actionPage } : null}
         status={result.status} agentName={agent.name} onPage={(offset, selection) => select(REMOTE_ACTION_PAGE_SOURCE, offset, selection)} />
     </> : c ? <RemoteActionsEvidence card={c} agentName={agent.name} /> : <CardNote>{explanation}</CardNote>}
     {!eligible && details?.inventoryPages !== 1 && <CardNote>This host shares the Actions summary only. Selected relationship pages need a host update.</CardNote>}
-    {eligible && query && <button type="button" className="pl-[33px] py-1 text-xs" onClick={() => select(REMOTE_ACTION_PAGE_SOURCE)}>Restart Actions inventory</button>}
+    {eligible && query && <button type="button" className={`pl-[33px] py-1 ${textRole.compact}`} onClick={() => select(REMOTE_ACTION_PAGE_SOURCE)}>Restart Actions inventory</button>}
   </DetailsCard>;
 }

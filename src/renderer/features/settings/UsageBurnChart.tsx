@@ -4,6 +4,7 @@
  * with reset boundary markers and optional Auto reserve ceiling reference line.
  */
 import { useState } from 'react';
+import { glyphText, textRole } from '../../components/typography';
 import { sameReset, type QuotaHistorySampleV2 } from '../../../shared/quota-pace';
 import type { ProviderQuotaHistorySeries } from '../../../shared/usage-summary';
 import { settingsHelp } from './SettingsLayout';
@@ -148,7 +149,7 @@ export function UsageBurnChart({ providerName, quotaKind, series, ceiling }: Usa
             type="button"
             aria-pressed={selected}
             onClick={() => setSelectedKey(item.windowKey)}
-            className={`px-2 py-0.5 text-xs rounded border ${selected ? 'bg-surface-1 border-surface-2 text-ctp-text' : 'border-surface-1 text-ctp-subtext0'}`}
+            className={`px-2 py-0.5 ${textRole.compact} rounded border ${selected ? 'bg-surface-1 border-surface-2 text-ctp-text' : 'border-surface-1 text-ctp-subtext0'}`}
           >
             {seriesDisplayName(item)}
           </button>
@@ -156,7 +157,7 @@ export function UsageBurnChart({ providerName, quotaKind, series, ceiling }: Usa
       })}
     </div>
   ) : (
-    <div className="text-xs text-ctp-subtext0 mb-1.5">{windowName}</div>
+    <div className={`${textRole.caption} mb-1.5`}>{windowName}</div>
   );
 
   if (samples.length < 2) {
@@ -206,9 +207,8 @@ export function UsageBurnChart({ providerName, quotaKind, series, ceiling }: Usa
                 x={PAD_LEFT - 6}
                 y={y + 3}
                 textAnchor="end"
-                fontSize={10}
                 fill="currentColor"
-                className="text-ctp-overlay1"
+                className={glyphText.chartTick}
               >
                 {pct}%
               </text>
@@ -269,10 +269,10 @@ export function UsageBurnChart({ providerName, quotaKind, series, ceiling }: Usa
 
         <circle cx={geo.latestDot.x} cy={geo.latestDot.y} r={3} fill="currentColor" className="text-ctp-blue" />
 
-        <text x={PAD_LEFT} y={SVG_H - 6} textAnchor="start" fontSize={10} fill="currentColor" className="text-ctp-overlay1">
+        <text x={PAD_LEFT} y={SVG_H - 6} textAnchor="start" fill="currentColor" className={glyphText.chartTick}>
           {geo.startLabel}
         </text>
-        <text x={SVG_W - PAD_RIGHT} y={SVG_H - 6} textAnchor="end" fontSize={10} fill="currentColor" className="text-ctp-overlay1">
+        <text x={SVG_W - PAD_RIGHT} y={SVG_H - 6} textAnchor="end" fill="currentColor" className={glyphText.chartTick}>
           {geo.endLabel}
         </text>
       </svg>

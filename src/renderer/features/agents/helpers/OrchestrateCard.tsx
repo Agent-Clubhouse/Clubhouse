@@ -7,6 +7,7 @@
 
 import type { ReactNode } from 'react';
 import type { Agent } from '../../../../shared/types';
+import { textRole } from '../../../components/typography';
 import { Toggle } from '../../../components/Toggle';
 import { SELECT_CLASS } from '../details/AutoSleepRow';
 import { CardNote, CardRow, DetailsCard } from '../details/DetailsCard';
@@ -14,7 +15,7 @@ import { CONTROL_LABELS, controlHelp } from './helper-model';
 import { openHelpersSettings, type OrchestrationState } from './orchestration-hooks';
 import { AutoHelpersHelp, CROSS_PROJECT_HELP, usePolicyControls } from './OrchestrationFields';
 
-const NUMBER_CLASS = 'h-6 w-14 px-1.5 rounded-md border border-surface-1 bg-ctp-crust text-xs text-ctp-text focus-ring disabled:opacity-50';
+const NUMBER_CLASS = `h-6 w-14 px-1.5 rounded-md border border-surface-1 bg-ctp-crust ${textRole.control} focus-ring disabled:opacity-50`;
 const LINK_CLASS = 'text-ctp-link hover:underline cursor-pointer focus-ring rounded-sm';
 
 /** The card's one-line answer. */
@@ -105,7 +106,7 @@ export function OrchestrateCard({ agent, projectPath, orch, open, onToggle, chil
           : policy?.orchestrate && !running && (
             <CardNote><span data-testid="orchestrate-note">The helper tools appear the next time {agent.name} starts.</span></CardNote>
           )}
-        {orch.error && <p className="pr-3.5 pl-[33px] pb-1.5 text-xs text-ctp-error" role="alert" data-testid="orchestrate-error">{orch.error}</p>}
+        {orch.error && <p className={`pr-3.5 pl-[33px] pb-1.5 ${textRole.error}`} role="alert" data-testid="orchestrate-error">{orch.error}</p>}
         {children}
       </DetailsCard>
       {turnOffDialog}

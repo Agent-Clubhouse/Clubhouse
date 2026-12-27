@@ -11,6 +11,7 @@ import { attachInlineFrameGuard, detachInlineFrameGuard } from '../terminal/inli
 import { windowsPtyForHost } from '../../../shared/annex-pty';
 import { ptyResize } from '../../services/project-proxy';
 import { rendererLog } from '../../plugins/renderer-logger';
+import { textRole } from '../../components/typography';
 import { Spinner } from '../../components/Spinner';
 import { Tooltip } from '../../components/Tooltip';
 import { DurablePermissionPrompt } from './DurablePermissionPrompt';
@@ -291,10 +292,10 @@ export function AgentTerminal({ agentId, focused, zoneThemeId }: Props) {
           <button
             data-testid="scroll-to-bottom"
             onClick={handleScrollToBottom}
-            className="absolute top-2 right-2 z-raised flex items-center gap-1 px-2 py-1 rounded-md
+            className={`absolute top-2 right-2 z-raised flex items-center gap-1 px-2 py-1 rounded-md
               bg-surface-0/90 hover:bg-surface-1 text-ctp-subtext0 hover:text-ctp-text
-              text-xs font-medium shadow-lg backdrop-blur-sm transition-all duration-150
-              border border-surface-1/50"
+              ${textRole.compact} ${textRole.emphasis} shadow-lg backdrop-blur-sm transition-all duration-150
+              border border-surface-1/50`}
           >
             <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
               <polyline points="6 9 12 15 18 9" />
@@ -309,7 +310,7 @@ export function AgentTerminal({ agentId, focused, zoneThemeId }: Props) {
           className="absolute inset-0 flex flex-col items-center justify-center bg-ctp-base/90 z-raised"
         >
           <Spinner size="lg" className="mb-3" />
-          <span className="text-sm text-ctp-subtext0">Resuming session...</span>
+          <span className={`${textRole.body} text-ctp-subtext0`}>Resuming session...</span>
         </div>
       )}
       {terminal.drop.isDragOver && <DropHint text={isRemote ? 'Drop to upload on supported hosts' : 'Drop to insert path'} />}

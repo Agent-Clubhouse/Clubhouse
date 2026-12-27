@@ -4,6 +4,7 @@ import { useBadgeStore } from '../../stores/badgeStore';
 import { useBadgeSettingsStore } from '../../stores/badgeSettingsStore';
 import { useSoundStore, NOTIFICATION_SOUND_EVENTS } from '../../stores/soundStore';
 import { SOUND_EVENT_LABELS } from '../../../shared/types';
+import { textRole } from '../../components/typography';
 import { Spinner } from '../../components/Spinner';
 import { SettingsPage, SettingsSection, SettingsField, SettingsToggleField } from './SettingsLayout';
 import { Button } from '../../components/Button';
@@ -80,7 +81,7 @@ export function NotificationSettingsView() {
   }, [loadSettings, loadBadgeSettings, loadSoundSettings]);
 
   if (!settings) {
-    return <div className="p-6 flex items-center gap-2 text-ctp-subtext0 text-sm"><Spinner size="sm" /> Loading…</div>;
+    return <div className={`p-6 flex items-center gap-2 text-ctp-subtext0 ${textRole.body}`}><Spinner size="sm" /> Loading…</div>;
   }
 
   return (

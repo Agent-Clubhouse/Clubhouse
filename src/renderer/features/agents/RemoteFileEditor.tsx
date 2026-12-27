@@ -1,4 +1,5 @@
 import { useLayoutEffect, useRef, useState, type ComponentType, type ReactNode } from 'react';
+import { textRole } from '../../components/typography';
 import { Button } from '../../components/Button';
 import type { Agent } from '../../../shared/types';
 import { parseNamespacedId } from '../../stores/remoteProjectStore';
@@ -206,18 +207,18 @@ export function ReviewedEditSection({ edit, readDisabled = false, extra, childre
 }) {
   const { kind, connected, selected, busy, pending, error, notice } = edit, { noun } = kind;
   return <section aria-label={`Host ${noun}`} className="space-y-3 mt-5">
-    <h3 className="text-sm font-medium">{kind.title}</h3>
-    {!connected ? <p className="text-xs text-ctp-subtext0">Reconnect and read {noun} from the selected host.</p>
-      : !selected ? <p className="text-xs text-ctp-subtext0">{edit.failed ? kind.unavailable : kind.reading}</p> : null}
+    <h3 className={textRole.sectionTitle}>{kind.title}</h3>
+    {!connected ? <p className={textRole.caption}>Reconnect and read {noun} from the selected host.</p>
+      : !selected ? <p className={textRole.caption}>{edit.failed ? kind.unavailable : kind.reading}</p> : null}
     {children}
-    {selected && edit.blocked && !pending && !busy && <p className="text-xs text-ctp-subtext0">Read current {noun} before choosing another change.</p>}
+    {selected && edit.blocked && !pending && !busy && <p className={textRole.caption}>Read current {noun} before choosing another change.</p>}
     <div className="flex gap-2">
       <Button kind="quiet" disabled={!connected || busy || readDisabled} onClick={edit.readAgain}>{edit.dirty ? 'Discard draft and read' : 'Read'} current {noun}</Button>
       {pending && <Button kind="quiet" disabled={!connected || busy} onClick={() => { void edit.checkOriginal(); }}>Check original {noun} outcome</Button>}
     </div>
     {extra}
-    {error && <p role="alert" className="text-xs text-ctp-error">{error.value}</p>}
-    {notice && <p role="status" className="text-xs text-ctp-subtext0">{notice.value}</p>}
+    {error && <p role="alert" className={textRole.error}>{error.value}</p>}
+    {notice && <p role="status" className={textRole.caption}>{notice.value}</p>}
   </section>;
 }
 

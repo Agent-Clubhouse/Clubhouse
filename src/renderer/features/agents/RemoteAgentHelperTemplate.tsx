@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { textRole } from '../../components/typography';
 import type { Agent } from '../../../shared/types';
 import type { AgentHelperTemplateTarget, AgentHelperTemplateView, AgentHelperTemplateChange, AgentHelperTemplateAdmission, AgentHelperTemplateReceipt } from '../../../shared/remote-agent-helper-template';
 import { Field, selectClass } from './agentSettingsUi';
@@ -120,7 +121,7 @@ export function AgentHelperTemplateField({ host, target, generation, connected, 
       : o.receipt.persistence === 'observed' ? 'Applied on the host. The primary file was observed with this value.'
         : o.receipt.persistence === 'conflict' ? 'Applied in host state; a competing value was observed in the primary file.' : 'Applied in host state; persistence is unknown. The choice may still be active.';
   const draft = session.draft === undefined ? session.view?.value : session.draft;
-  return <div className="text-xs" aria-label="Agent helper template">
+  return <div className={textRole.compact} aria-label="Agent helper template">
     <Field label="Helper template" help="What this agent’s future helpers start from. App default follows the selected host’s Helpers settings.">
       {active && session.view ? <select aria-label="Agent helper template choice" className={selectClass} value={draft ?? ''} disabled={locked || !session.fresh || full(session)}
         onChange={e => void apply(e.target.value || null)}>

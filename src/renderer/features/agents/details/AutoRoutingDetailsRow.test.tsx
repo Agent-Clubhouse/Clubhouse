@@ -44,7 +44,7 @@ describe('AutoRoutingDetailsRow (#4766 PR 2)', () => {
     expect(screen.getByText(/On · Claude Code → Codex/i)).toBeTruthy();
     expect(screen.getByText(/Switched from Claude Code to Codex/i)).toBeTruthy();
 
-    fireEvent.click(screen.getByRole('button', { name: 'Pause' }));
+    fireEvent.click(screen.getByRole('switch', { name: 'Pause switching' }));
     await waitFor(() => {
       expect(onUpdate).toHaveBeenCalledWith({
         autoRouting: {
@@ -74,14 +74,28 @@ describe('AutoRoutingDetailsRow (#4766 PR 2)', () => {
     });
   });
 
+  it('reflects a saved pause and resumes with the same provider order', async () => {
+    const onUpdate = vi.fn(async () => undefined);
+    const config = makeConfig();
+    const paused = { ...config, autoRouting: { ...config.autoRouting!, paused: true } };
+    render(<AutoRoutingDetailsRow config={paused} onUpdate={onUpdate} />);
+    const pause = screen.getByRole('switch', { name: 'Pause switching' });
+    expect(pause).toBeChecked();
+    fireEvent.click(pause);
+    await waitFor(() => expect(pause).toBeEnabled());
+    expect(onUpdate).toHaveBeenCalledWith({ autoRouting: config.autoRouting });
+  });
+
   it('reports failed updates and retains the saved state', async () => {
     const onUpdate = vi.fn().mockRejectedValue(new Error('save failed'));
     render(<AutoRoutingDetailsRow config={makeConfig()} onUpdate={onUpdate} />);
 
-    for (const name of ['Pause', 'Pin']) {
-      fireEvent.click(screen.getByRole('button', { name }));
+    const pause = screen.getByRole('switch', { name: 'Pause switching' });
+    for (const control of [pause, screen.getByRole('button', { name: 'Pin' })]) {
+      fireEvent.click(control);
       expect(await screen.findByRole('alert')).toHaveTextContent('Couldn’t save that change');
-      await waitFor(() => expect(screen.getByRole('button', { name })).toBeEnabled());
+      await waitFor(() => expect(control).toBeEnabled());
+      expect(pause).not.toBeChecked();
       expect(screen.getByText(/On · Claude Code → Codex/i)).toBeInTheDocument();
     }
     expect(onUpdate).toHaveBeenCalledTimes(2);
@@ -92,7 +106,7 @@ describe('AutoRoutingDetailsRow (#4766 PR 2)', () => {
     const onUpdate = vi.fn(() => new Promise<void>((resolve) => { settle = resolve; }));
     render(<AutoRoutingDetailsRow config={makeConfig()} onUpdate={onUpdate} />);
     const pin = () => screen.getByRole('button', { name: 'Pin' }) as HTMLButtonElement;
-    const pause = () => screen.getByRole('button', { name: 'Pause' }) as HTMLButtonElement;
+    const pause = () => screen.getByRole('switch', { name: 'Pause switching' }) as HTMLButtonElement;
 
     fireEvent.click(pause());
     expect(onUpdate).toHaveBeenCalledTimes(1);
