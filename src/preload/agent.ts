@@ -2,6 +2,7 @@ import type { AgentRuntimeSwitchResult, RuntimeMode } from '../shared/agent-runt
 import type { ContextWindowOptions } from '../shared/context-window';
 import { ipcRenderer } from 'electron';
 import { IPC } from '../shared/ipc-channels';
+import { request } from './request';
 import { subscription } from './subscription';
 import { durableConfigInvokeFailure, type DurableConfigUpdateResult } from '../shared/durable-config-result';
 import type { AgentDeleteMode, AgentDeleteResult, AgentHookEvent, AgentSleepInfo, DurableConfigUpdates, DurableCreationEvent, DurableWorktreeOptions, DeleteResult, HelperCascadeResult, HelperDeleteChoice, HelperDisposeChecks, HelperDisposeDecision, HelperDisposeRequest, HelperDisposeResult, HelperInProject, HelperStartDecisionResult, HelperStartRequest, SessionListEntry, SpawnAgentParams } from '../shared/types';
@@ -15,26 +16,19 @@ import type { PendingPermissionInfo, PermissionSettledInfo, PermissionResolveOut
 
 export const agent = {
   agent: {
-  switchRuntime: (projectId: string, agentId: string, mode: RuntimeMode): Promise<AgentRuntimeSwitchResult> =>
-    ipcRenderer.invoke(IPC.AGENT.SWITCH_RUNTIME, projectId, agentId, mode),
+  switchRuntime: request<[projectId: string, agentId: string, mode: RuntimeMode], AgentRuntimeSwitchResult>(IPC.AGENT.SWITCH_RUNTIME, 3),
   /** Clubhouse permissions (#2971). */
-  getGrantTools: (): Promise<GrantToolMap> =>
-    ipcRenderer.invoke(IPC.AGENT.GET_GRANT_TOOLS),
-  getGrants: (projectPath: string, agentId: string): Promise<AgentGrantsView> =>
-    ipcRenderer.invoke(IPC.AGENT.GET_GRANTS, projectPath, agentId),
-  setGrant: (projectPath: string, agentId: string, change: Omit<GrantChange, 'by' | 'at'>): Promise<AgentGrantsView> =>
-    ipcRenderer.invoke(IPC.AGENT.SET_GRANT, projectPath, agentId, change),
-  resetGrants: (projectPath: string, agentId: string): Promise<AgentGrantsView> =>
-    ipcRenderer.invoke(IPC.AGENT.RESET_GRANTS, projectPath, agentId),
-  undoGrantChange: (projectPath: string, agentId: string, historyEntryId: string): Promise<AgentGrantsView> =>
-    ipcRenderer.invoke(IPC.AGENT.UNDO_GRANT_CHANGE, projectPath, agentId, historyEntryId),
+  getGrantTools: request<[], GrantToolMap>(IPC.AGENT.GET_GRANT_TOOLS, 0),
+  getGrants: request<[projectPath: string, agentId: string], AgentGrantsView>(IPC.AGENT.GET_GRANTS, 2),
+  setGrant: request<[projectPath: string, agentId: string, change: Omit<GrantChange, 'by' | 'at'>], AgentGrantsView>(IPC.AGENT.SET_GRANT, 3),
+  resetGrants: request<[projectPath: string, agentId: string], AgentGrantsView>(IPC.AGENT.RESET_GRANTS, 2),
+  undoGrantChange: request<[projectPath: string, agentId: string, historyEntryId: string], AgentGrantsView>(IPC.AGENT.UNDO_GRANT_CHANGE, 3),
   /** A Clubhouse permission request waiting on the user (#2970). Sent to the main window only. */
   onGrantRequest: subscription<[request: GrantRequest]>(IPC.AGENT.GRANT_REQUEST),
   /** Permission requests that were answered, expired or dropped (#2970). */
   onGrantRequestsClosed: subscription<[requestIds: string[]]>(IPC.AGENT.GRANT_REQUESTS_CLOSED),
   /** Every permission request waiting on the user, oldest first. */
-  listGrantRequests: (): Promise<GrantRequest[]> =>
-    ipcRenderer.invoke(IPC.AGENT.LIST_GRANT_REQUESTS),
+  listGrantRequests: request<[], GrantRequest[]>(IPC.AGENT.LIST_GRANT_REQUESTS, 0),
   /** Allow or decline a permission request. Main tells the agent. */
   answerGrantRequest: (requestId: string, allow: boolean, updateMode?: import('../shared/app-update').AppUpdateMode, reviewedDigest?: string): Promise<GrantRequestAnswer> =>
     ipcRenderer.invoke(IPC.AGENT.ANSWER_GRANT_REQUEST, requestId, allow, updateMode, ...(reviewedDigest === undefined ? [] : [reviewedDigest])),
@@ -44,29 +38,20 @@ export const agent = {
    */
   listDurable: (projectPath: string, options?: { briefDisposed?: boolean }) =>
     ipcRenderer.invoke(IPC.AGENT.LIST_DURABLE, projectPath, options?.briefDisposed),
-  getRunningStatuses: (agentIds: string[]): Promise<string[]> =>
-    ipcRenderer.invoke(IPC.AGENT.GET_RUNNING_STATUSES, agentIds),
+  getRunningStatuses: request<[agentIds: string[]], string[]>(IPC.AGENT.GET_RUNNING_STATUSES, 1),
   createDurable: (projectPath: string, name: string, color: string, model?: string, useWorktree?: boolean, orchestrator?: string, access?: boolean | AccessLevel, mcpIds?: string[], mcpConfigs?: Record<string, Record<string, string>>, worktreeOptions?: DurableWorktreeOptions, creationOptions?: { creationRequestId?: string }) =>
     ipcRenderer.invoke(IPC.AGENT.CREATE_DURABLE, projectPath, name, color, model, useWorktree, orchestrator, access, mcpIds, mcpConfigs, worktreeOptions, creationOptions),
   onDurableCreationEvent: subscription<[event: DurableCreationEvent]>(IPC.AGENT.DURABLE_CREATION_EVENT),
-  deleteDurable: (projectPath: string, agentId: string) =>
-    ipcRenderer.invoke(IPC.AGENT.DELETE_DURABLE, projectPath, agentId),
-  renameDurable: (projectPath: string, agentId: string, newName: string) =>
-    ipcRenderer.invoke(IPC.AGENT.RENAME_DURABLE, projectPath, agentId, newName),
-  updateDurable: (projectPath: string, agentId: string, updates: { name?: string; color?: string; icon?: string | null; emoji?: string | null }) =>
-    ipcRenderer.invoke(IPC.AGENT.UPDATE_DURABLE, projectPath, agentId, updates),
-  pickIcon: () =>
-    ipcRenderer.invoke(IPC.AGENT.PICK_ICON),
-  saveIcon: (projectPath: string, agentId: string, dataUrl: string) =>
-    ipcRenderer.invoke(IPC.AGENT.SAVE_ICON, projectPath, agentId, dataUrl),
-  readIcon: (filename: string) =>
-    ipcRenderer.invoke(IPC.AGENT.READ_ICON, filename),
-  removeIcon: (projectPath: string, agentId: string) =>
-    ipcRenderer.invoke(IPC.AGENT.REMOVE_ICON, projectPath, agentId),
-  reorderDurable: (projectPath: string, orderedIds: string[]) =>
-    ipcRenderer.invoke(IPC.AGENT.REORDER_DURABLE, projectPath, orderedIds),
-  getWorktreeStatus: (projectPath: string, agentId: string) =>
-    ipcRenderer.invoke(IPC.AGENT.GET_WORKTREE_STATUS, projectPath, agentId),
+  deleteDurable: request<[projectPath: string, agentId: string]>(IPC.AGENT.DELETE_DURABLE, 2),
+  renameDurable: request<[projectPath: string, agentId: string, newName: string]>(IPC.AGENT.RENAME_DURABLE, 3),
+  updateDurable: request<[projectPath: string, agentId: string, updates: { name?: string; color?: string; icon?: string | null; emoji?: string | null }]>(
+    IPC.AGENT.UPDATE_DURABLE, 3),
+  pickIcon: request<[]>(IPC.AGENT.PICK_ICON, 0),
+  saveIcon: request<[projectPath: string, agentId: string, dataUrl: string]>(IPC.AGENT.SAVE_ICON, 3),
+  readIcon: request<[filename: string]>(IPC.AGENT.READ_ICON, 1),
+  removeIcon: request<[projectPath: string, agentId: string]>(IPC.AGENT.REMOVE_ICON, 2),
+  reorderDurable: request<[projectPath: string, orderedIds: string[]]>(IPC.AGENT.REORDER_DURABLE, 2),
+  getWorktreeStatus: request<[projectPath: string, agentId: string]>(IPC.AGENT.GET_WORKTREE_STATUS, 2),
   /**
    * Delete a durable agent (#3182). An orchestrator's helpers are disposed or
    * kept first, by `helperChoice`; one left over stops the delete. save-patch
@@ -79,31 +64,32 @@ export const agent = {
    * (#2224), in every project, each with its own project (#2514). Disposed
    * direct helpers too with `includeDisposed`.
    */
-  listHelpers: (projectPath: string, agentId: string, recursive?: boolean, includeDisposed?: boolean): Promise<HelperInProject[]> =>
-    ipcRenderer.invoke(IPC.AGENT.LIST_HELPERS, projectPath, agentId, recursive, includeDisposed),
+  listHelpers: request<[projectPath: string, agentId: string, recursive?: boolean, includeDisposed?: boolean], HelperInProject[]>(
+    IPC.AGENT.LIST_HELPERS, 4),
   /** Dispose or keep an orchestrator's helpers before it is deleted (#2224). */
-  resolveHelpersForDelete: (projectPath: string, agentId: string, choice: HelperDeleteChoice, dryRun?: boolean): Promise<HelperCascadeResult> =>
-    ipcRenderer.invoke(IPC.AGENT.RESOLVE_HELPERS_FOR_DELETE, projectPath, agentId, choice, dryRun),
+  resolveHelpersForDelete: request<[projectPath: string, agentId: string, choice: HelperDeleteChoice, dryRun?: boolean], HelperCascadeResult>(
+    IPC.AGENT.RESOLVE_HELPERS_FOR_DELETE, 4),
   /** A helper dispose the user has to decide (#2229): the orchestrator's control level is "ask-everything". */
   onHelperDisposeRequest: subscription<[request: HelperDisposeRequest]>(IPC.AGENT.HELPER_DISPOSE_REQUEST),
   /** A dispose request answered elsewhere, e.g. from a paired phone (#159). */
   onHelperDisposeRequestClosed: subscription<[helperId: string]>(IPC.AGENT.HELPER_DISPOSE_REQUEST_CLOSED),
   /** What disposing a helper would lose: dirty files, unpushed and unmerged commits (#2232). */
-  getDisposeChecks: (projectPath: string, agentId: string): Promise<HelperDisposeChecks> =>
-    ipcRenderer.invoke(IPC.AGENT.GET_DISPOSE_CHECKS, projectPath, agentId),
+  getDisposeChecks: request<[projectPath: string, agentId: string], HelperDisposeChecks>(IPC.AGENT.GET_DISPOSE_CHECKS, 2),
   /**
    * Dispose one helper (#2232). Main checks, stops it if running, checks again
    * and disposes. `force` overrides work at risk only. `seen` is what the user
    * confirmed: more at risk after the stop returns `changed` and disposes nothing.
    */
-  disposeHelper: (projectPath: string, agentId: string, force?: boolean, seen?: HelperDisposeChecks): Promise<HelperDisposeResult> =>
-    ipcRenderer.invoke(IPC.AGENT.DISPOSE_HELPER, projectPath, agentId, force, seen),
+  disposeHelper: request<[projectPath: string, agentId: string, force?: boolean, seen?: HelperDisposeChecks], HelperDisposeResult>(
+    IPC.AGENT.DISPOSE_HELPER, 4),
   /**
    * Tell a helper's orchestrator what the user decided about its dispose
    * request. Main refuses unless that request is pending, and answers it once.
    */
-  reportDisposeDecision: (projectPath: string, helperId: string, decision: HelperDisposeDecision): Promise<{ ok: boolean; delivered: boolean; message: string }> =>
-    ipcRenderer.invoke(IPC.AGENT.REPORT_DISPOSE_DECISION, projectPath, helperId, decision),
+  reportDisposeDecision: request<
+    [projectPath: string, helperId: string, decision: HelperDisposeDecision],
+    { ok: boolean; delivered: boolean; message: string }
+  >(IPC.AGENT.REPORT_DISPOSE_DECISION, 3),
   /**
    * A project's agent configs changed: a parent link, a creation, a disposal
    * or a handoff. Called with the project path, at most every 150ms per project.
@@ -116,42 +102,34 @@ export const agent = {
   /** Start requests that were answered, expired or dropped (#2234). */
   onHelperStartRequestsClosed: subscription<[requestIds: string[]]>(IPC.AGENT.HELPER_START_REQUESTS_CLOSED),
   /** Every helper start waiting on the user, oldest first. */
-  listHelperStartRequests: (): Promise<HelperStartRequest[]> =>
-    ipcRenderer.invoke(IPC.AGENT.LIST_HELPER_START_REQUESTS),
+  listHelperStartRequests: request<[], HelperStartRequest[]>(IPC.AGENT.LIST_HELPER_START_REQUESTS, 0),
   /** Approve a waiting helper start. Main runs every start check but the control level, once. */
-  approveHelperStart: (projectPath: string, requestId: string): Promise<HelperStartDecisionResult> =>
-    ipcRenderer.invoke(IPC.AGENT.APPROVE_HELPER_START, projectPath, requestId),
+  approveHelperStart: request<[projectPath: string, requestId: string], HelperStartDecisionResult>(IPC.AGENT.APPROVE_HELPER_START, 2),
   /** Decline a waiting helper start. Main tells the orchestrator. */
-  declineHelperStart: (projectPath: string, requestId: string): Promise<HelperStartDecisionResult> =>
-    ipcRenderer.invoke(IPC.AGENT.DECLINE_HELPER_START, projectPath, requestId),
+  declineHelperStart: request<[projectPath: string, requestId: string], HelperStartDecisionResult>(IPC.AGENT.DECLINE_HELPER_START, 2),
   /** Remove a disposed helper's row for good. Refuses an agent that isn't disposed. */
-  removeDisposed: (projectPath: string, agentId: string): Promise<DeleteResult> =>
-    ipcRenderer.invoke(IPC.AGENT.REMOVE_DISPOSED, projectPath, agentId),
+  removeDisposed: request<[projectPath: string, agentId: string], DeleteResult>(IPC.AGENT.REMOVE_DISPOSED, 2),
   /** An agent's resolved orchestration policy (#2228), or null for an unknown agent. */
-  getOrchestrationPolicy: (projectPath: string, agentId: string): Promise<ResolvedOrchestrationPolicy | null> =>
-    ipcRenderer.invoke(IPC.AGENT.GET_ORCHESTRATION_POLICY, projectPath, agentId),
+  getOrchestrationPolicy: request<[projectPath: string, agentId: string], ResolvedOrchestrationPolicy | null>(
+    IPC.AGENT.GET_ORCHESTRATION_POLICY, 2),
   /** Change policy fields (null resets one). Turning off with helpers returns needsHelperChoice and changes nothing. */
-  setOrchestrationPolicy: (projectPath: string, agentId: string, patch: OrchestrationPolicyPatch): Promise<SetOrchestrationPolicyResult> =>
-    ipcRenderer.invoke(IPC.AGENT.SET_ORCHESTRATION_POLICY, projectPath, agentId, patch),
+  setOrchestrationPolicy: request<[projectPath: string, agentId: string, patch: OrchestrationPolicyPatch], SetOrchestrationPolicyResult>(
+    IPC.AGENT.SET_ORCHESTRATION_POLICY, 3),
   /** Turn orchestration off, keeping or disposing the helpers; cancel changes nothing. */
-  turnOffOrchestration: (projectPath: string, agentId: string, choice: OrchestrationOffChoice, force?: boolean): Promise<TurnOffOrchestrationResult> =>
-    ipcRenderer.invoke(IPC.AGENT.TURN_OFF_ORCHESTRATION, projectPath, agentId, choice, force),
+  turnOffOrchestration: request<[projectPath: string, agentId: string, choice: OrchestrationOffChoice, force?: boolean], TurnOffOrchestrationResult>(
+    IPC.AGENT.TURN_OFF_ORCHESTRATION, 4),
   /** The launch access this orchestrator's helpers would get now, ranked for `helperProvider` (default: its own). */
-  resolveHelperAccess: (projectPath: string, agentId: string, helperProvider?: string): Promise<HelperAccessResolution> =>
-    ipcRenderer.invoke(IPC.AGENT.RESOLVE_HELPER_ACCESS, projectPath, agentId, helperProvider),
-  readQuickSummary: (agentId: string, projectPath?: string) =>
-    ipcRenderer.invoke(IPC.AGENT.READ_QUICK_SUMMARY, agentId, projectPath),
+  resolveHelperAccess: request<[projectPath: string, agentId: string, helperProvider?: string], HelperAccessResolution>(
+    IPC.AGENT.RESOLVE_HELPER_ACCESS, 3),
+  readQuickSummary: request<[agentId: string, projectPath?: string]>(IPC.AGENT.READ_QUICK_SUMMARY, 2),
   /** The stored finished quick agents; the first window ever hands over `legacy`, its localStorage copy (#2467). */
-  hydrateFinishedQuick: (legacy: FinishedQuickAgents): Promise<FinishedQuickAgents> =>
-    ipcRenderer.invoke(IPC.AGENT.FINISHED_QUICK_HYDRATE, legacy),
+  hydrateFinishedQuick: request<[legacy: FinishedQuickAgents], FinishedQuickAgents>(IPC.AGENT.FINISHED_QUICK_HYDRATE, 1),
   /** Apply one op in main. `seq` counts up per window; broadcasts acknowledge it. */
-  applyFinishedQuickOp: (clientId: string, seq: number, op: FinishedQuickAgentOp): Promise<void> =>
-    ipcRenderer.invoke(IPC.AGENT.FINISHED_QUICK_APPLY, clientId, seq, op),
+  applyFinishedQuickOp: request<[clientId: string, seq: number, op: FinishedQuickAgentOp], void>(IPC.AGENT.FINISHED_QUICK_APPLY, 3),
   onFinishedQuickChanged: subscription<[change: FinishedQuickAgentsChange]>(IPC.AGENT.FINISHED_QUICK_CHANGED),
   getDurableConfig: (projectPath: string, agentId: string, forLaunch?: boolean) =>
     ipcRenderer.invoke(IPC.AGENT.GET_DURABLE_CONFIG, projectPath, agentId, ...(forLaunch === undefined ? [] : [forLaunch])),
-  updateDurableConfig: (projectPath: string, agentId: string, updates: DurableConfigUpdates) =>
-    ipcRenderer.invoke(IPC.AGENT.UPDATE_DURABLE_CONFIG, projectPath, agentId, updates),
+  updateDurableConfig: request<[projectPath: string, agentId: string, updates: DurableConfigUpdates]>(IPC.AGENT.UPDATE_DURABLE_CONFIG, 3),
   /** The same save, resolving with a typed result for every outcome, failures included (#5335). */
   updateDurableConfigResult: (projectPath: string, agentId: string, updates: DurableConfigUpdates): Promise<DurableConfigUpdateResult> =>
     ipcRenderer.invoke(IPC.AGENT.UPDATE_DURABLE_CONFIG, projectPath, agentId, updates, true).then(
@@ -161,42 +139,36 @@ export const agent = {
     ),
 
   // New orchestrator-based methods
-  spawnAgent: (params: Omit<SpawnAgentParams, 'agentFile' | 'agentSource'>) =>
-    ipcRenderer.invoke(IPC.AGENT.SPAWN_AGENT, params),
+  spawnAgent: request<[params: Omit<SpawnAgentParams, 'agentFile' | 'agentSource'>]>(IPC.AGENT.SPAWN_AGENT, 1),
 
   /**
    * `waitForExit`: resolve once the PTY exited and its session id is saved (restart-with-resume).
    * `quickAutoExit`: the exit a terminal quick agent is sent after its turn finished, not a person's stop (#4447).
    */
-  killAgent: (agentId: string, projectPath: string, waitForExit?: boolean, quickAutoExit?: boolean) =>
-    ipcRenderer.invoke(IPC.AGENT.KILL_AGENT, agentId, projectPath, waitForExit, quickAutoExit),
+  killAgent: request<[agentId: string, projectPath: string, waitForExit?: boolean, quickAutoExit?: boolean]>(IPC.AGENT.KILL_AGENT, 4),
 
-  getModelOptions: (projectPath: string, orchestrator?: string) =>
-    ipcRenderer.invoke(IPC.AGENT.GET_MODEL_OPTIONS, projectPath, orchestrator),
-  getContextWindowOptions: (projectPath: string, orchestrator?: string, model?: string): Promise<ContextWindowOptions> =>
-    ipcRenderer.invoke(IPC.AGENT.GET_CONTEXT_WINDOW_OPTIONS, projectPath, orchestrator, model),
+  getModelOptions: request<[projectPath: string, orchestrator?: string]>(IPC.AGENT.GET_MODEL_OPTIONS, 2),
+  getContextWindowOptions: request<[projectPath: string, orchestrator?: string, model?: string], ContextWindowOptions>(
+    IPC.AGENT.GET_CONTEXT_WINDOW_OPTIONS, 3),
 
-  checkOrchestrator: (projectPath?: string, orchestrator?: string) =>
-    ipcRenderer.invoke(IPC.AGENT.CHECK_ORCHESTRATOR, projectPath, orchestrator),
+  checkOrchestrator: request<[projectPath?: string, orchestrator?: string]>(IPC.AGENT.CHECK_ORCHESTRATOR, 2),
 
-  getOrchestrators: () =>
-    ipcRenderer.invoke(IPC.AGENT.GET_ORCHESTRATORS),
+  getOrchestrators: request<[]>(IPC.AGENT.GET_ORCHESTRATORS, 0),
 
-  getSummaryInstruction: (agentId: string, projectPath: string, orchestrator?: string) =>
-    ipcRenderer.invoke(IPC.AGENT.GET_SUMMARY_INSTRUCTION, agentId, projectPath, orchestrator),
+  getSummaryInstruction: request<[agentId: string, projectPath: string, orchestrator?: string]>(IPC.AGENT.GET_SUMMARY_INSTRUCTION, 3),
 
-  readTranscript: (agentId: string): Promise<string | null> =>
-    ipcRenderer.invoke(IPC.AGENT.READ_TRANSCRIPT, agentId),
+  readTranscript: request<[agentId: string], string | null>(IPC.AGENT.READ_TRANSCRIPT, 1),
 
-  getTranscriptInfo: (agentId: string): Promise<{ totalEvents: number; fileSizeBytes: number } | null> =>
-    ipcRenderer.invoke(IPC.AGENT.GET_TRANSCRIPT_INFO, agentId),
+  getTranscriptInfo: request<[agentId: string], { totalEvents: number; fileSizeBytes: number } | null>(IPC.AGENT.GET_TRANSCRIPT_INFO, 1),
 
-  readTranscriptPage: (agentId: string, offset: number, limit: number): Promise<{ events: unknown[]; totalEvents: number } | null> =>
-    ipcRenderer.invoke(IPC.AGENT.READ_TRANSCRIPT_PAGE, agentId, offset, limit),
+  readTranscriptPage: request<[agentId: string, offset: number, limit: number], { events: unknown[]; totalEvents: number } | null>(
+    IPC.AGENT.READ_TRANSCRIPT_PAGE, 3),
 
   /** Transcript events from a byte cursor: complete lines only, malformed lines skipped (run monitor). */
-  readTranscriptFrom: (agentId: string, cursor: number): Promise<{ events: unknown[]; cursor: number; skipped: number; more: boolean; reset: boolean } | null> =>
-    ipcRenderer.invoke(IPC.AGENT.READ_TRANSCRIPT_FROM, agentId, cursor),
+  readTranscriptFrom: request<
+    [agentId: string, cursor: number],
+    { events: unknown[]; cursor: number; skipped: number; more: boolean; reset: boolean } | null
+  >(IPC.AGENT.READ_TRANSCRIPT_FROM, 2),
 
   onHookEvent: (callback: (agentId: string, event: AgentHookEvent) => void) => {
     // Hook events may arrive as a single event or as a batched array
@@ -218,41 +190,34 @@ export const agent = {
 
   onAgentSleeping: subscription<[agentId: string]>(IPC.AGENT.AGENT_SLEEPING),
 
-  listSessions: (projectPath: string, agentId: string, orchestrator?: string): Promise<SessionListEntry[]> =>
-    ipcRenderer.invoke(IPC.AGENT.LIST_SESSIONS, projectPath, agentId, orchestrator),
+  listSessions: request<[projectPath: string, agentId: string, orchestrator?: string], SessionListEntry[]>(IPC.AGENT.LIST_SESSIONS, 3),
 
-  updateSessionName: (projectPath: string, agentId: string, sessionId: string, friendlyName: string | null) =>
-    ipcRenderer.invoke(IPC.AGENT.UPDATE_SESSION_NAME, projectPath, agentId, sessionId, friendlyName),
+  updateSessionName: request<[projectPath: string, agentId: string, sessionId: string, friendlyName: string | null]>(
+    IPC.AGENT.UPDATE_SESSION_NAME, 4),
 
   readSessionTranscript: (projectPath: string, agentId: string, sessionId: string, offset: number, limit: number, orchestrator?: string): Promise<SessionTranscriptPage | null> =>
     ipcRenderer.invoke(IPC.AGENT.READ_SESSION_TRANSCRIPT, projectPath, agentId, sessionId, offset, limit, orchestrator),
 
-  getSessionSummary: (projectPath: string, agentId: string, sessionId: string, orchestrator?: string): Promise<SessionSummary | null> =>
-    ipcRenderer.invoke(IPC.AGENT.GET_SESSION_SUMMARY, projectPath, agentId, sessionId, orchestrator),
+  getSessionSummary: request<[projectPath: string, agentId: string, sessionId: string, orchestrator?: string], SessionSummary | null>(
+    IPC.AGENT.GET_SESSION_SUMMARY, 4),
 
   // Durable (PTY) agent permission queue — desktop-local approve/deny.
-  listPendingPermissions: (agentId?: string): Promise<PendingPermissionInfo[]> =>
-    ipcRenderer.invoke(IPC.AGENT.LIST_PENDING_PERMISSIONS, agentId),
+  listPendingPermissions: request<[agentId?: string], PendingPermissionInfo[]>(IPC.AGENT.LIST_PENDING_PERMISSIONS, 1),
 
-  resolvePendingPermission: (
-    agentId: string,
-    requestId: string,
-    decision: 'allow' | 'deny',
-  ): Promise<PermissionResolveOutcome> =>
-    ipcRenderer.invoke(IPC.AGENT.RESOLVE_PENDING_PERMISSION, agentId, requestId, decision),
+  resolvePendingPermission: request<[agentId: string, requestId: string, decision: 'allow' | 'deny'], PermissionResolveOutcome>(
+    IPC.AGENT.RESOLVE_PENDING_PERMISSION, 3),
 
   onPermissionPending: subscription<[agentId: string, permission: PendingPermissionInfo]>(IPC.AGENT.PERMISSION_PENDING),
 
   onPermissionSettled: subscription<[agentId: string, settled: PermissionSettledInfo]>(IPC.AGENT.PERMISSION_SETTLED),
 
   // Backup & recovery
-  getBackupInfo: (projectPath: string) =>
-    ipcRenderer.invoke(IPC.AGENT.GET_BACKUP_INFO, projectPath),
-  restoreFromBackup: (projectPath: string) =>
-    ipcRenderer.invoke(IPC.AGENT.RESTORE_FROM_BACKUP, projectPath),
+  getBackupInfo: request<[projectPath: string]>(IPC.AGENT.GET_BACKUP_INFO, 1),
+  restoreFromBackup: request<[projectPath: string]>(IPC.AGENT.RESTORE_FROM_BACKUP, 1),
 
 
-  previewDeletePatchExport: (projectPath: string, agentId: string): Promise<import('../shared/legacy-patch-export').LegacyPatchExportPreview> => ipcRenderer.invoke(IPC.AGENT.PREVIEW_DELETE_PATCH_EXPORT, projectPath, agentId),
+  previewDeletePatchExport: request<[projectPath: string, agentId: string], import('../shared/legacy-patch-export').LegacyPatchExportPreview>(
+    IPC.AGENT.PREVIEW_DELETE_PATCH_EXPORT, 2),
 
   },
 };

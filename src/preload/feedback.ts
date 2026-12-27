@@ -1,29 +1,22 @@
 import { ipcRenderer } from 'electron';
 import { IPC } from '../shared/ipc-channels';
+import { request } from './request';
 import { subscription } from './subscription';
 import type { FeedbackCaptureResult, FeedbackHeldClearResult, FeedbackHeldReleaseResult, FeedbackSendInput, FeedbackSendResult, FeedbackStatus, RendererBreadcrumb } from '../shared/feedback-types';
 
 /** Framebriar screenshot feedback. Tokens and the invitation never come back over this bridge. */
 export const feedback = {
   feedback: {
-    getStatus: (): Promise<FeedbackStatus> =>
-      ipcRenderer.invoke(IPC.FEEDBACK.GET_STATUS),
-    connect: (invitation: string): Promise<{ connected: boolean; status: FeedbackStatus }> =>
-      ipcRenderer.invoke(IPC.FEEDBACK.CONNECT, invitation),
-    disconnect: (): Promise<{ forgotten: boolean; revoked: boolean | null; status: FeedbackStatus }> =>
-      ipcRenderer.invoke(IPC.FEEDBACK.DISCONNECT),
+    getStatus: request<[], FeedbackStatus>(IPC.FEEDBACK.GET_STATUS, 0),
+    connect: request<[invitation: string], { connected: boolean; status: FeedbackStatus }>(IPC.FEEDBACK.CONNECT, 1),
+    disconnect: request<[], { forgotten: boolean; revoked: boolean | null; status: FeedbackStatus }>(IPC.FEEDBACK.DISCONNECT, 0),
     /** Screenshot this window, then the other Clubhouse windows; returns a draft for the review dialog. */
-    capture: (): Promise<FeedbackCaptureResult> =>
-      ipcRenderer.invoke(IPC.FEEDBACK.CAPTURE),
-    send: (input: FeedbackSendInput): Promise<FeedbackSendResult> =>
-      ipcRenderer.invoke(IPC.FEEDBACK.SEND, input),
-    cancel: (draftId: string): Promise<void> =>
-      ipcRenderer.invoke(IPC.FEEDBACK.CANCEL, draftId),
+    capture: request<[], FeedbackCaptureResult>(IPC.FEEDBACK.CAPTURE, 0),
+    send: request<[input: FeedbackSendInput], FeedbackSendResult>(IPC.FEEDBACK.SEND, 1),
+    cancel: request<[draftId: string], void>(IPC.FEEDBACK.CANCEL, 1),
     /** Queue held reports under the current enrollment. Pass the token the user confirmed. */
-    releaseHeld: (releaseToken: string): Promise<FeedbackHeldReleaseResult> =>
-      ipcRenderer.invoke(IPC.FEEDBACK.RELEASE_HELD, releaseToken),
-    clearHeld: (clearToken: string): Promise<FeedbackHeldClearResult> =>
-      ipcRenderer.invoke(IPC.FEEDBACK.CLEAR_HELD, clearToken),
+    releaseHeld: request<[releaseToken: string], FeedbackHeldReleaseResult>(IPC.FEEDBACK.RELEASE_HELD, 1),
+    clearHeld: request<[clearToken: string], FeedbackHeldClearResult>(IPC.FEEDBACK.CLEAR_HELD, 1),
     /** Note a breadcrumb for feedback reports (#2303), whatever the logging and feedback settings are. */
     recordBreadcrumb: (crumb: RendererBreadcrumb) =>
       ipcRenderer.send(IPC.FEEDBACK.RECORD_BREADCRUMB, crumb),

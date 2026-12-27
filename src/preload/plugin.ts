@@ -1,40 +1,28 @@
 import { ipcRenderer } from 'electron';
 import { IPC } from '../shared/ipc-channels';
+import { request } from './request';
 import { subscription } from './subscription';
 import type { ProjectPluginInjections } from '../shared/types';
 
 export const plugin = {
   plugin: {
-  discoverCommunity: () =>
-    ipcRenderer.invoke(IPC.PLUGIN.DISCOVER_COMMUNITY),
+  discoverCommunity: request<[]>(IPC.PLUGIN.DISCOVER_COMMUNITY, 0),
   loadModuleSource: (filePath: string) =>
     ipcRenderer.invoke(IPC.PLUGIN.LOAD_MODULE_SOURCE, filePath) as Promise<string>,
-  storageRead: (req: { pluginId: string; scope: string; key: string; projectPath?: string }) =>
-    ipcRenderer.invoke(IPC.PLUGIN.STORAGE_READ, req),
-  storageWrite: (req: { pluginId: string; scope: string; key: string; value: unknown; projectPath?: string }) =>
-    ipcRenderer.invoke(IPC.PLUGIN.STORAGE_WRITE, req),
-  storageDelete: (req: { pluginId: string; scope: string; key: string; projectPath?: string }) =>
-    ipcRenderer.invoke(IPC.PLUGIN.STORAGE_DELETE, req),
-  storageList: (req: { pluginId: string; scope: string; projectPath?: string }) =>
-    ipcRenderer.invoke(IPC.PLUGIN.STORAGE_LIST, req),
-  startupMarkerWrite: (enabledPlugins: string[]) =>
-    ipcRenderer.invoke(IPC.PLUGIN.STARTUP_MARKER_WRITE, enabledPlugins),
-  startupMarkerClear: () =>
-    ipcRenderer.invoke(IPC.PLUGIN.STARTUP_MARKER_CLEAR),
-  isSafeModeActive: (): Promise<boolean> =>
-    ipcRenderer.invoke(IPC.PLUGIN.SAFE_MODE_ACTIVE),
-  mkdir: (pluginId: string, scope: string, relativePath: string, projectPath?: string) =>
-    ipcRenderer.invoke(IPC.PLUGIN.MKDIR, pluginId, scope, relativePath, projectPath),
-  uninstall: (pluginId: string) =>
-    ipcRenderer.invoke(IPC.PLUGIN.UNINSTALL, pluginId),
-  listProjectInjections: (pluginId: string, projectPath: string): Promise<ProjectPluginInjections> =>
-    ipcRenderer.invoke(IPC.PLUGIN.LIST_PROJECT_INJECTIONS, pluginId, projectPath),
-  cleanupProjectInjections: (pluginId: string, projectPath: string): Promise<void> =>
-    ipcRenderer.invoke(IPC.PLUGIN.CLEANUP_PROJECT_INJECTIONS, pluginId, projectPath),
-  listOrphanedPluginIds: (projectPath: string, knownPluginIds: string[]): Promise<string[]> =>
-    ipcRenderer.invoke(IPC.PLUGIN.LIST_ORPHANED_PLUGIN_IDS, projectPath, knownPluginIds),
-  refreshManifestFromDisk: (pluginId: string) =>
-    ipcRenderer.invoke(IPC.PLUGIN.REFRESH_MANIFEST_FROM_DISK, pluginId),
+  storageRead: request<[req: { pluginId: string; scope: string; key: string; projectPath?: string }]>(IPC.PLUGIN.STORAGE_READ, 1),
+  storageWrite: request<[req: { pluginId: string; scope: string; key: string; value: unknown; projectPath?: string }]>(
+    IPC.PLUGIN.STORAGE_WRITE, 1),
+  storageDelete: request<[req: { pluginId: string; scope: string; key: string; projectPath?: string }]>(IPC.PLUGIN.STORAGE_DELETE, 1),
+  storageList: request<[req: { pluginId: string; scope: string; projectPath?: string }]>(IPC.PLUGIN.STORAGE_LIST, 1),
+  startupMarkerWrite: request<[enabledPlugins: string[]]>(IPC.PLUGIN.STARTUP_MARKER_WRITE, 1),
+  startupMarkerClear: request<[]>(IPC.PLUGIN.STARTUP_MARKER_CLEAR, 0),
+  isSafeModeActive: request<[], boolean>(IPC.PLUGIN.SAFE_MODE_ACTIVE, 0),
+  mkdir: request<[pluginId: string, scope: string, relativePath: string, projectPath?: string]>(IPC.PLUGIN.MKDIR, 4),
+  uninstall: request<[pluginId: string]>(IPC.PLUGIN.UNINSTALL, 1),
+  listProjectInjections: request<[pluginId: string, projectPath: string], ProjectPluginInjections>(IPC.PLUGIN.LIST_PROJECT_INJECTIONS, 2),
+  cleanupProjectInjections: request<[pluginId: string, projectPath: string], void>(IPC.PLUGIN.CLEANUP_PROJECT_INJECTIONS, 2),
+  listOrphanedPluginIds: request<[projectPath: string, knownPluginIds: string[]], string[]>(IPC.PLUGIN.LIST_ORPHANED_PLUGIN_IDS, 2),
+  refreshManifestFromDisk: request<[pluginId: string]>(IPC.PLUGIN.REFRESH_MANIFEST_FROM_DISK, 1),
   /** A paired computer saved a plugin directory setting; the value is already in storage. */
   onSettingSynced: subscription<[change: { pluginId: string; scope: string; key: string; value: unknown }]>(IPC.PLUGIN.SETTING_SYNCED),
   },

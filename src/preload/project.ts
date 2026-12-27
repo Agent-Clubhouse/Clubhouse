@@ -1,6 +1,11 @@
+import type { HandoffTransferBounds } from '../shared/handoff-manifest';
+import type { HandoffSecretSettings } from '../shared/handoff-secret-settings';
+import type { ArtifactPreviewValue } from '../shared/received-artifact-previews';
+import type { ArtifactHumanResult, ArtifactOfferView, ArtifactPickRequest, ArtifactPickValue, ArtifactSaveRequest, ArtifactSaveValue } from '../shared/handoff-artifacts';
 import type { ProjectLinksOp, ProjectLinksView } from '../shared/project-links';
 import { ipcRenderer } from 'electron';
 import { IPC } from '../shared/ipc-channels';
+import { request } from './request';
 import { subscription } from './subscription';
 import type { LaunchWrapperConfig, McpCatalogEntry, WrapperCatalogSnapshot } from '../shared/types';
 import { typedInvoke } from '../shared/ipc-types';
@@ -8,61 +13,46 @@ import type { ProjectState, ProjectStateChange, ProjectStateOp } from '../shared
 
 export const project = {
   project: {
-  list: () => ipcRenderer.invoke(IPC.PROJECT.LIST),
-  add: (path: string) => ipcRenderer.invoke(IPC.PROJECT.ADD, path),
-  remove: (id: string) => ipcRenderer.invoke(IPC.PROJECT.REMOVE, id),
+  list: request<[]>(IPC.PROJECT.LIST, 0),
+  add: request<[path: string]>(IPC.PROJECT.ADD, 1),
+  remove: request<[id: string]>(IPC.PROJECT.REMOVE, 1),
   pickDirectory: () =>
     typedInvoke(
       (channel, ...args) => ipcRenderer.invoke(channel, ...args),
       IPC.PROJECT.PICK_DIR,
     ),
-  checkGit: (dirPath: string) => ipcRenderer.invoke(IPC.PROJECT.CHECK_GIT, dirPath),
+  checkGit: request<[dirPath: string]>(IPC.PROJECT.CHECK_GIT, 1),
   /** Each project's git remote as a key, by project id (#3066). */
-  hydrateProjectLinks: (legacy: unknown): Promise<ProjectLinksView> => ipcRenderer.invoke(IPC.PROJECT.LINKS_HYDRATE, legacy),
-  changeProjectLinks: (op: ProjectLinksOp): Promise<ProjectLinksView> => ipcRenderer.invoke(IPC.PROJECT.LINKS_APPLY, op),
+  hydrateProjectLinks: request<[legacy: unknown], ProjectLinksView>(IPC.PROJECT.LINKS_HYDRATE, 1),
+  changeProjectLinks: request<[op: ProjectLinksOp], ProjectLinksView>(IPC.PROJECT.LINKS_APPLY, 1),
   onProjectLinksChanged: subscription<[view: ProjectLinksView]>(IPC.PROJECT.LINKS_CHANGED),
-  getHandoffTransferBounds: (projectId: string): Promise<import('../shared/handoff-manifest').HandoffTransferBounds> => ipcRenderer.invoke(IPC.PROJECT.GET_HANDOFF_TRANSFER_BOUNDS, projectId),
-  setHandoffTransferBounds: (projectId: string, bounds: import('../shared/handoff-manifest').HandoffTransferBounds): Promise<import('../shared/handoff-manifest').HandoffTransferBounds> => ipcRenderer.invoke(IPC.PROJECT.SET_HANDOFF_TRANSFER_BOUNDS, projectId, bounds),
-  getHandoffSecretSettings: (projectId: string): Promise<import('../shared/handoff-secret-settings').HandoffSecretSettings> => ipcRenderer.invoke(IPC.PROJECT.GET_HANDOFF_SECRET_SETTINGS, projectId),
-  setHandoffSecretSettings: (projectId: string, paths: string[]): Promise<import('../shared/handoff-secret-settings').HandoffSecretSettings> => ipcRenderer.invoke(IPC.PROJECT.SET_HANDOFF_SECRET_SETTINGS, projectId, paths),
-  getRepoKeys: (): Promise<Record<string, string>> => ipcRenderer.invoke(IPC.PROJECT.REPO_KEYS),
-  gitInit: (dirPath: string) => ipcRenderer.invoke(IPC.PROJECT.GIT_INIT, dirPath),
-  update: (id: string, updates: Record<string, unknown>) =>
-    ipcRenderer.invoke(IPC.PROJECT.UPDATE, id, updates),
-  reorder: (orderedIds: string[]) =>
-    ipcRenderer.invoke(IPC.PROJECT.REORDER, orderedIds),
-  readIcon: (filename: string) =>
-    ipcRenderer.invoke(IPC.PROJECT.READ_ICON, filename),
-  pickImage: () =>
-    ipcRenderer.invoke(IPC.PROJECT.PICK_IMAGE),
-  saveCroppedIcon: (projectId: string, dataUrl: string) =>
-    ipcRenderer.invoke(IPC.PROJECT.SAVE_CROPPED_ICON, projectId, dataUrl),
-  listClubhouseFiles: (projectPath: string): Promise<string[]> =>
-    ipcRenderer.invoke(IPC.PROJECT.LIST_CLUBHOUSE_FILES, projectPath),
-  resetProject: (projectPath: string): Promise<boolean> =>
-    ipcRenderer.invoke(IPC.PROJECT.RESET_PROJECT, projectPath),
-  readLaunchWrapper: (projectPath: string) =>
-    ipcRenderer.invoke(IPC.PROJECT.READ_LAUNCH_WRAPPER, projectPath),
-  writeLaunchWrapper: (projectPath: string, wrapper: LaunchWrapperConfig) =>
-    ipcRenderer.invoke(IPC.PROJECT.WRITE_LAUNCH_WRAPPER, projectPath, wrapper),
-  readMcpCatalog: (projectPath: string) =>
-    ipcRenderer.invoke(IPC.PROJECT.READ_MCP_CATALOG, projectPath),
-  writeMcpCatalog: (projectPath: string, catalog: McpCatalogEntry[]) =>
-    ipcRenderer.invoke(IPC.PROJECT.WRITE_MCP_CATALOG, projectPath, catalog),
-  readDefaultMcps: (projectPath: string) =>
-    ipcRenderer.invoke(IPC.PROJECT.READ_DEFAULT_MCPS, projectPath),
-  writeDefaultMcps: (projectPath: string, mcpIds: string[]) =>
-    ipcRenderer.invoke(IPC.PROJECT.WRITE_DEFAULT_MCPS, projectPath, mcpIds),
-  readWrapperCatalogSnapshot: (projectPath: string): Promise<WrapperCatalogSnapshot | undefined> =>
-    ipcRenderer.invoke(IPC.PROJECT.READ_WRAPPER_CATALOG_SNAPSHOT, projectPath),
-  writeWrapperCatalogSnapshot: (projectPath: string, snapshot: WrapperCatalogSnapshot | undefined): Promise<void> =>
-    ipcRenderer.invoke(IPC.PROJECT.WRITE_WRAPPER_CATALOG_SNAPSHOT, projectPath, snapshot),
+  getHandoffTransferBounds: request<[projectId: string], HandoffTransferBounds>(IPC.PROJECT.GET_HANDOFF_TRANSFER_BOUNDS, 1),
+  setHandoffTransferBounds: request<[projectId: string, bounds: HandoffTransferBounds], HandoffTransferBounds>(
+    IPC.PROJECT.SET_HANDOFF_TRANSFER_BOUNDS, 2),
+  getHandoffSecretSettings: request<[projectId: string], HandoffSecretSettings>(IPC.PROJECT.GET_HANDOFF_SECRET_SETTINGS, 1),
+  setHandoffSecretSettings: request<[projectId: string, paths: string[]], HandoffSecretSettings>(IPC.PROJECT.SET_HANDOFF_SECRET_SETTINGS, 2),
+  getRepoKeys: request<[], Record<string, string>>(IPC.PROJECT.REPO_KEYS, 0),
+  gitInit: request<[dirPath: string]>(IPC.PROJECT.GIT_INIT, 1),
+  update: request<[id: string, updates: Record<string, unknown>]>(IPC.PROJECT.UPDATE, 2),
+  reorder: request<[orderedIds: string[]]>(IPC.PROJECT.REORDER, 1),
+  readIcon: request<[filename: string]>(IPC.PROJECT.READ_ICON, 1),
+  pickImage: request<[]>(IPC.PROJECT.PICK_IMAGE, 0),
+  saveCroppedIcon: request<[projectId: string, dataUrl: string]>(IPC.PROJECT.SAVE_CROPPED_ICON, 2),
+  listClubhouseFiles: request<[projectPath: string], string[]>(IPC.PROJECT.LIST_CLUBHOUSE_FILES, 1),
+  resetProject: request<[projectPath: string], boolean>(IPC.PROJECT.RESET_PROJECT, 1),
+  readLaunchWrapper: request<[projectPath: string]>(IPC.PROJECT.READ_LAUNCH_WRAPPER, 1),
+  writeLaunchWrapper: request<[projectPath: string, wrapper: LaunchWrapperConfig]>(IPC.PROJECT.WRITE_LAUNCH_WRAPPER, 2),
+  readMcpCatalog: request<[projectPath: string]>(IPC.PROJECT.READ_MCP_CATALOG, 1),
+  writeMcpCatalog: request<[projectPath: string, catalog: McpCatalogEntry[]]>(IPC.PROJECT.WRITE_MCP_CATALOG, 2),
+  readDefaultMcps: request<[projectPath: string]>(IPC.PROJECT.READ_DEFAULT_MCPS, 1),
+  writeDefaultMcps: request<[projectPath: string, mcpIds: string[]]>(IPC.PROJECT.WRITE_DEFAULT_MCPS, 2),
+  readWrapperCatalogSnapshot: request<[projectPath: string], WrapperCatalogSnapshot | undefined>(IPC.PROJECT.READ_WRAPPER_CATALOG_SNAPSHOT, 1),
+  writeWrapperCatalogSnapshot: request<[projectPath: string, snapshot: WrapperCatalogSnapshot | undefined], void>(
+    IPC.PROJECT.WRITE_WRAPPER_CATALOG_SNAPSHOT, 2),
   /** The stored pins, inactive marks and activity; the first window ever hands over `legacy`, its localStorage copy (#2458). */
-  hydrateState: (legacy: ProjectState): Promise<ProjectState> =>
-    ipcRenderer.invoke(IPC.PROJECT.STATE_HYDRATE, legacy),
+  hydrateState: request<[legacy: ProjectState], ProjectState>(IPC.PROJECT.STATE_HYDRATE, 1),
   /** Apply one op in main. `seq` counts up per window; broadcasts acknowledge it. */
-  applyStateOp: (clientId: string, seq: number, op: ProjectStateOp): Promise<void> =>
-    ipcRenderer.invoke(IPC.PROJECT.STATE_APPLY, clientId, seq, op),
+  applyStateOp: request<[clientId: string, seq: number, op: ProjectStateOp], void>(IPC.PROJECT.STATE_APPLY, 3),
   onStateChanged: subscription<[change: ProjectStateChange]>(IPC.PROJECT.STATE_CHANGED),
   /** The project list was written, by this window or anything else (#2597). */
   onChanged: subscription(IPC.PROJECT.CHANGED),
@@ -71,9 +61,9 @@ export const project = {
   listImports: () => typedInvoke((channel, ...args) => ipcRenderer.invoke(channel, ...args), IPC.PROJECT.IMPORT_LIST),
   cancelImport: (importId: string, destination: string) => typedInvoke(
     (channel, ...args) => ipcRenderer.invoke(channel, ...args), IPC.PROJECT.IMPORT_CANCEL, importId, destination),
-  pickHandoffArtifact: (request: import('../shared/handoff-artifacts').ArtifactPickRequest): Promise<import('../shared/handoff-artifacts').ArtifactHumanResult<import('../shared/handoff-artifacts').ArtifactPickValue>> => ipcRenderer.invoke(IPC.PROJECT.PICK_HANDOFF_ARTIFACT, request),
-  listHandoffArtifactOffers: (refresh?: string): Promise<import('../shared/handoff-artifacts').ArtifactHumanResult<import('../shared/handoff-artifacts').ArtifactOfferView[]>> => ipcRenderer.invoke(IPC.PROJECT.LIST_HANDOFF_ARTIFACT_OFFERS, refresh),
-  saveHandoffArtifact: (request: import('../shared/handoff-artifacts').ArtifactSaveRequest): Promise<import('../shared/handoff-artifacts').ArtifactHumanResult<import('../shared/handoff-artifacts').ArtifactSaveValue>> => ipcRenderer.invoke(IPC.PROJECT.SAVE_HANDOFF_ARTIFACT, request),
-  previewHandoffArtifact: (request: { id: string }): Promise<import('../shared/handoff-artifacts').ArtifactHumanResult<import('../shared/received-artifact-previews').ArtifactPreviewValue>> => ipcRenderer.invoke(IPC.PROJECT.PREVIEW_HANDOFF_ARTIFACT, request),
+  pickHandoffArtifact: request<[request: ArtifactPickRequest], ArtifactHumanResult<ArtifactPickValue>>(IPC.PROJECT.PICK_HANDOFF_ARTIFACT, 1),
+  listHandoffArtifactOffers: request<[refresh?: string], ArtifactHumanResult<ArtifactOfferView[]>>(IPC.PROJECT.LIST_HANDOFF_ARTIFACT_OFFERS, 1),
+  saveHandoffArtifact: request<[request: ArtifactSaveRequest], ArtifactHumanResult<ArtifactSaveValue>>(IPC.PROJECT.SAVE_HANDOFF_ARTIFACT, 1),
+  previewHandoffArtifact: request<[request: { id: string }], ArtifactHumanResult<ArtifactPreviewValue>>(IPC.PROJECT.PREVIEW_HANDOFF_ARTIFACT, 1),
   },
 };

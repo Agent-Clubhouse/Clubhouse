@@ -1,38 +1,27 @@
 import type { MarketplaceHostTask, MarketplaceHostReply } from '../shared/annex-marketplace';
-import { ipcRenderer } from 'electron';
+import { request } from './request';
 import { IPC } from '../shared/ipc-channels';
 import { subscription } from './subscription';
 import type { MarketplaceInstallRequest, PluginUpdatesStatus } from '../shared/marketplace-types';
 
 export const marketplace = {
   marketplace: {
-  refreshHostTaskManifest: (id: string, operation: string) => ipcRenderer.invoke(IPC.MARKETPLACE.HOST_REFRESH_MANIFEST, id, operation),
-  authorizeHostTask: (id: string, operation: string) => ipcRenderer.invoke(IPC.MARKETPLACE.HOST_CLAIM, id, operation),
-  registerHostRenderer: () => ipcRenderer.invoke(IPC.MARKETPLACE.HOST_READY),
-  replyHostTask: (reply: MarketplaceHostReply) => ipcRenderer.invoke(IPC.MARKETPLACE.HOST_REPLY, reply),
+  refreshHostTaskManifest: request<[id: string, operation: string]>(IPC.MARKETPLACE.HOST_REFRESH_MANIFEST, 2),
+  authorizeHostTask: request<[id: string, operation: string]>(IPC.MARKETPLACE.HOST_CLAIM, 2),
+  registerHostRenderer: request<[]>(IPC.MARKETPLACE.HOST_READY, 0),
+  replyHostTask: request<[reply: MarketplaceHostReply]>(IPC.MARKETPLACE.HOST_REPLY, 1),
   onHostTask: subscription<[task: MarketplaceHostTask]>(IPC.MARKETPLACE.HOST_TASK),
-  fetchRegistry: () =>
-    ipcRenderer.invoke(IPC.MARKETPLACE.FETCH_REGISTRY),
-  installPlugin: (req: MarketplaceInstallRequest) =>
-    ipcRenderer.invoke(IPC.MARKETPLACE.INSTALL_PLUGIN, req),
-  checkPluginUpdates: () =>
-    ipcRenderer.invoke(IPC.MARKETPLACE.CHECK_PLUGIN_UPDATES),
-  updatePlugin: (req: { pluginId: string }) =>
-    ipcRenderer.invoke(IPC.MARKETPLACE.UPDATE_PLUGIN, req),
+  fetchRegistry: request<[]>(IPC.MARKETPLACE.FETCH_REGISTRY, 0),
+  installPlugin: request<[req: MarketplaceInstallRequest]>(IPC.MARKETPLACE.INSTALL_PLUGIN, 1),
+  checkPluginUpdates: request<[]>(IPC.MARKETPLACE.CHECK_PLUGIN_UPDATES, 0),
+  updatePlugin: request<[req: { pluginId: string }]>(IPC.MARKETPLACE.UPDATE_PLUGIN, 1),
   onPluginUpdatesChanged: subscription<[status: PluginUpdatesStatus]>(IPC.MARKETPLACE.PLUGIN_UPDATES_CHANGED),
-  listCustomMarketplaces: () =>
-    ipcRenderer.invoke(IPC.MARKETPLACE.LIST_CUSTOM),
-  addCustomMarketplace: (req: { name: string; url: string }) =>
-    ipcRenderer.invoke(IPC.MARKETPLACE.ADD_CUSTOM, req),
-  removeCustomMarketplace: (req: { id: string }) =>
-    ipcRenderer.invoke(IPC.MARKETPLACE.REMOVE_CUSTOM, req),
-  toggleCustomMarketplace: (req: { id: string; enabled: boolean }) =>
-    ipcRenderer.invoke(IPC.MARKETPLACE.TOGGLE_CUSTOM, req),
-  fetchCustomRegistries: () =>
-    ipcRenderer.invoke(IPC.MARKETPLACE.FETCH_CUSTOM_REGISTRIES),
-  getMarketplaceSettings: () =>
-    ipcRenderer.invoke(IPC.MARKETPLACE.GET_SETTINGS),
-  saveMarketplaceSettings: (settings: { showBetaPlugins: boolean }) =>
-    ipcRenderer.invoke(IPC.MARKETPLACE.SAVE_SETTINGS, settings),
+  listCustomMarketplaces: request<[]>(IPC.MARKETPLACE.LIST_CUSTOM, 0),
+  addCustomMarketplace: request<[req: { name: string; url: string }]>(IPC.MARKETPLACE.ADD_CUSTOM, 1),
+  removeCustomMarketplace: request<[req: { id: string }]>(IPC.MARKETPLACE.REMOVE_CUSTOM, 1),
+  toggleCustomMarketplace: request<[req: { id: string; enabled: boolean }]>(IPC.MARKETPLACE.TOGGLE_CUSTOM, 1),
+  fetchCustomRegistries: request<[]>(IPC.MARKETPLACE.FETCH_CUSTOM_REGISTRIES, 0),
+  getMarketplaceSettings: request<[]>(IPC.MARKETPLACE.GET_SETTINGS, 0),
+  saveMarketplaceSettings: request<[settings: { showBetaPlugins: boolean }]>(IPC.MARKETPLACE.SAVE_SETTINGS, 1),
   },
 };

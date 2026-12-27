@@ -42,12 +42,6 @@
         "src/main/services/group-project-host.ts": 1
       }
     },
-    "src/main/services/clubhouse-mcp/tools/group-project-management-tools.test.ts": {
-      "reason": "Existing static source-contract assertions; bounded exception tracked in #4530/#4524.",
-      "targets": {
-        "src/preload/groupProject.ts": 1
-      }
-    },
     "src/main/services/dispatcher-lead-approvals.test.ts": {
       "reason": "Existing static source-contract assertions; bounded exception tracked in #4530/#4524.",
       "targets": {
