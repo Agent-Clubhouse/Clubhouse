@@ -1,9 +1,75 @@
 import { act, fireEvent, render } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
+import { contrastRatio } from '../../../../shared/theme-colors';
+import { PlanDocumentCard } from '../../../features/agents/chat/MessageBlocks';
+import { loadRichChatContentFlag, resetRichChatContentFlag } from '../../../features/agents/chat/rich/rich-flag';
 import { BUILTIN_THEMES, registerTheme, unregisterTheme } from '../../../themes';
+import { hexToRgbChannels, themeToStyleVars } from '../../../themes/apply-theme';
 import { ZoneThemeProvider } from './ZoneThemeProvider';
 
 describe('zone chat colours', () => {
+  it.each([
+    ['catppuccin-mocha', 'streaming'],
+    ['catppuccin-latte', 'ready'],
+    ['aurora', 'ready'],
+    ['mist', 'streaming'],
+  ] as const)('binds plan body text inside the zone in %s (%s)', async (outerId, status) => {
+    const id = 'plugin:zone:plan';
+    const outer = BUILTIN_THEMES[outerId];
+    const light = BUILTIN_THEMES['catppuccin-latte'];
+    const dark = BUILTIN_THEMES['catppuccin-mocha'];
+    const [first, second] = outer.type === 'dark' ? [light, dark] : [dark, light];
+    const gradient = !!outer.gradients?.background;
+    const markdown = '## Steps\n\nCheck the **draft**.\n\n1. Read the [guide](https://example.com).\n\n- Check spelling.\n\n**Needs you:** Confirm.';
+    await loadRichChatContentFlag();
+    const { getByTestId, unmount } = render(
+      <div className={gradient ? 'text-ctp-text theme-gradient-bg' : 'text-ctp-text'} style={themeToStyleVars(outer)}>
+        <ZoneThemeProvider themeId={id}>
+          <div className="absolute bg-ctp-base">
+            <PlanDocumentCard item={{ kind: 'plan_document', id: 'p', planId: 'p', sessionId: 's', seq: 1, ts: 1, markdown, status }} />
+          </div>
+        </ZoneThemeProvider>
+      </div>,
+    );
+    const plan = getByTestId('chat-plan-document');
+    const paragraph = plan.querySelector<HTMLParagraphElement>('.chat-markdown p')!;
+    const step = plan.querySelector<HTMLLIElement>('ol li')!;
+    const bullet = plan.querySelector<HTMLLIElement>('ul li')!;
+    const check = ({ colors }: typeof outer) => {
+      expect(getByTestId('chat-plan-document')).toBe(plan);
+      // Without a local text class, paragraphs and lists inherit the window's
+      // computed colour even when the zone supplies a different --ctp-text.
+      for (const node of [paragraph, step, bullet]) {
+        expect(plan).toContainElement(node);
+        const binding = node.closest<HTMLElement>('[class*="text-ctp-"]');
+        expect(plan).toContainElement(binding);
+        expect(binding).toHaveClass('text-ctp-text');
+      }
+      const scope = plan.closest<HTMLElement>('[style*="--ctp-text:"]')!;
+      const background = gradient ? 'base' : 'mantle'; // Only the absolute card stays opaque under a gradient.
+      expect(scope.style.getPropertyValue('--ctp-text')).toBe(hexToRgbChannels(colors.text));
+      expect(scope.style.getPropertyValue('--ctp-emphasis')).toBe(hexToRgbChannels(colors.emphasis));
+      expect(scope.style.getPropertyValue('--ctp-' + background)).toBe(hexToRgbChannels(colors[background]));
+      expect(contrastRatio(colors.text, colors[background])).toBeGreaterThanOrEqual(4.5);
+    };
+    try {
+      expect(plan).toHaveClass('bg-ctp-mantle');
+      expect(plan.querySelector('.chat-markdown-block') !== null).toBe(status === 'streaming');
+      expect(plan.querySelector('.chat-needs-you strong')).toHaveTextContent('Needs you');
+      check(outer);
+      for (const theme of [first, second, first]) {
+        act(() => registerTheme({ ...theme, id }));
+        check(theme);
+      }
+      act(() => unregisterTheme(id));
+      check(outer);
+    } finally {
+      unmount();
+      unregisterTheme(id);
+      resetRichChatContentFlag();
+    }
+  });
+
   it('tracks late registration, same-ID updates and removal independently of the outer theme', () => {
     const id = 'plugin:zone:rose';
     const light = BUILTIN_THEMES['catppuccin-latte'];
