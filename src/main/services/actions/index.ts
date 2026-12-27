@@ -47,6 +47,8 @@ import { isAgentRunning } from '../agent-system';
 import { currentAgentChain, isHookWaiting, onAppEvent, publishAppEvent } from '../app-event-bus';
 import { getAgentRuntime } from '../agent-runtime';
 import { lastSleepReason } from '../agent-runtime/last-sleep-reason';
+import { onProviderQuotaSignal, peekQuotaWindows } from '../provider-quota';
+import { QUOTA_STALE_MS } from '../../../shared/helper-routing';
 import { listPendingForAgent } from '../annex-permission-queue';
 import { knownAgent, knownAgents } from '../app-event-sources';
 import { bindingManager } from '../clubhouse-mcp/binding-manager';
@@ -132,6 +134,7 @@ function safeIsDispatcherHelpersPath(projectPath: string | undefined | null): bo
 const MEMBERSHIP_SOURCE_ID = 'group-project-membership';
 
 const facts: EngineFacts & { parentOf(id: string): string | undefined; agentWorktree(id: string): string | undefined } = {
+  quota: { windows: peekQuotaWindows, staleMs: QUOTA_STALE_MS },
   boardLatestActivity: async (id) => {
     const project = groupProjectRegistry.getSync(id);
     if (!project || !groupProjectHost.isThisMachine(project.host)) throw new Error('Group project is unavailable on this host.');
@@ -484,6 +487,9 @@ function createEngine(): ActionsEngine {
   });
   const steps = createStepRunner({
     remoteMessage: sendRemoteActionMessage,
+    dispatcherAvailable: isDispatcherEnabled,
+    helperAutoRule: async (step, ctx, preview) => (await import('./helper-auto-step')).helperAutoStep(step, ctx, preview),
+    failoverProvider: async (step, ctx, preview) => (await import('./quota-failover-host')).quotaFailoverStep(step, ctx, preview),
     agentExists: facts.agentExists,
     agentName: facts.agentName,
     agentWorktree: facts.agentWorktree,
@@ -529,7 +535,10 @@ function createEngine(): ActionsEngine {
     storage: createActionsStorage(),
     history: createRunHistory(),
     facts,
-    steps,
+    steps: {
+      ...steps,
+      auditFailoverRefusal: async (step, ctx) => (await import('./quota-failover-host')).auditQuotaFailoverRefusal(step, ctx),
+    },
     rights,
     hooks: {
       changed: broadcastChanged,
@@ -587,6 +596,10 @@ async function startActionsNow(): Promise<void> {
   unsubs.push(listenTo(powerMonitor, 'suspend', () => engine?.suspend()));
   unsubs.push(listenTo(powerMonitor, 'resume', () => engine?.resume()));
   engine.start();
+  unsubs.push(onProviderQuotaSignal((signal) => withoutGroupWriteScope(() => {
+    const chain = signal.kind === 'runtime_rate_limited' ? currentAgentChain(signal.agentId, signal.now) : [];
+    engine?.handleQuotaSignal(signal.providerId, chain);
+  })));
   unsubs.push(subscribeRemoteActionEvents((event, deletionWitness) => withoutGroupWriteScope(() => engine?.handleEvent(event, deletionWitness)),
     (id, value) => withoutGroupWriteScope(() => engine?.handleRemoteAgentState(id, value)),
     () => withoutGroupWriteScope(() => engine?.tick())));
@@ -696,10 +709,11 @@ export function readSelectedActionDetailsPageForAgent(agentId: string, projectId
 }
 
 /** One visible action, or undefined (also for Clubhouse's own). */
-export function getAction(id: string): ActionView | undefined {
+export function getAction(id: string, options: { includeHistory?: boolean } = {}): ActionView | undefined {
   const e = requireEngine();
   const a = e.get(id);
-  return a && a.owner.kind !== 'app' ? view(e, a) : undefined;
+  if (!a || a.owner.kind === 'app') return undefined;
+  return options.includeHistory === false ? { ...a, running: e.isRunning(a.id) } : view(e, a);
 }
 
 function requireVisible(id: string): Action {
@@ -753,9 +767,23 @@ export function deleteAction(id: string): void {
   requireEngine().remove(id);
 }
 
-export function runActionNow(id: string, author?: ActionOwner): { runId: string } {
+export function dryRunAction(id: string, author?: ActionOwner) {
   requireVisible(id);
-  return { runId: requireEngine().runNow(id, author) };
+  return requireEngine().dryRun(id, author);
+}
+
+export function dryRunActionDraft(input: unknown, id?: string, groupProjectId?: string) {
+  const existing = id === undefined ? undefined : requireVisible(id);
+  const owner = existing?.owner ?? (groupProjectId ? { kind: 'group_project', groupProjectId } as const : { kind: 'user' } as const);
+  return requireEngine().dryRunDraft(input, owner, existing);
+}
+
+export function runActionNow(id: string, options: { dryRun: true; author?: ActionOwner }): ReturnType<typeof dryRunAction>;
+export function runActionNow(id: string, author?: ActionOwner): { runId: string };
+export function runActionNow(id: string, author?: ActionOwner | { dryRun: true; author?: ActionOwner }) {
+  if (author && 'dryRun' in author) return dryRunAction(id, author.author);
+  requireVisible(id);
+  return { runId: requireEngine().runNow(id, author && 'kind' in author ? author : undefined) };
 }
 
 export function actionHistory(id: string, reader?: ActionOwner): ActionRun[] {
@@ -794,6 +822,7 @@ export function canReadDevices(reader: ActionOwner): boolean {
  */
 export function readsActionBoard(reader: ActionOwner, action: Pick<Action, 'trigger'>): boolean {
   const { trigger } = action;
+  if (trigger.kind === 'quota') return requireEngine().canReadQuota(reader);
   if (trigger.kind !== 'event' || trigger.source.kind !== 'group_project') return true;
   if (reader.kind !== 'agent' && reader.kind !== 'dispatcher') return true;
   return requireEngine().readsBoard(reader, trigger.source.groupProjectId);

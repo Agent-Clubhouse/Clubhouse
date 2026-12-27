@@ -8,6 +8,14 @@ import { useEffect, useId, useMemo, useRef, useState, type ComponentProps, type 
 import { reportChromeActionFailed } from '../../chrome/telemetry';
 import {
   AGENT_EVENT_KINDS,
+  FAILOVER_PROVIDERS,
+  FAILOVER_COOLDOWN_MINUTES,
+  FAILOVER_HEADROOM_PERCENT,
+  QUOTA_TRIGGER_PROVIDERS,
+  QUOTA_COOLDOWN_MINUTES,
+  isQuotaWindowKey,
+  type FailoverDispatcherRole,
+  type QuotaTriggerProvider,
   APP_EVENT_KINDS,
   DEVICE_EVENT_KINDS,
   EVENT_LABELS,
@@ -32,6 +40,7 @@ import {
   describeAction,
   QUICK_STEP_ACCESS,
   type ActionEventKind,
+  type ActionDryRunReport,
   type ActionInput,
   type ActionOwner,
   type ActionStepKind,
@@ -40,6 +49,9 @@ import {
   type OverlapRule,
   type SchedulePreset,
 } from '../../../shared/actions';
+import { providerDescriptor } from '../../../shared/providers/descriptors';
+import { HELPER_AUTO_RULE_PROVIDERS, HELPER_AUTO_RULE_PRIORITY_MIN, HELPER_AUTO_RULE_PRIORITY_MAX } from '../../../shared/helper-auto-rules';
+import { loadShownQuotas } from '../settings/usage-quota-cache';
 import { accessLabel } from '../../../shared/agent-access';
 import { HELPER_DIFFICULTIES, isHelperDifficulty } from '../../../shared/helper-routing';
 import { Button } from '../../components/Button';
@@ -52,6 +64,7 @@ import { ipcErrorMessage } from '../../utils/ipc-error';
 import { settingsError, settingsHelp, settingsInput, settingsLabel, settingsTextArea } from '../settings/SettingsLayout';
 import { draftCron, draftFrom, draftToInput, emptyStep, newDraft, type ActionDraft, type StepDraft } from './action-draft';
 import { ownerLabel, useActionChange, useActionNames, type AgentOption, type ProjectOption } from './useActions';
+import { ActionDryRunResult } from './ActionDryRunResult';
 import { useActionsApi, useActionsHost } from './ActionsSurface';
 
 const STEP_LABELS: Record<ActionStepKind, string> = {
@@ -60,10 +73,13 @@ const STEP_LABELS: Record<ActionStepKind, string> = {
   quick: 'Start a quick agent',
   sleep: 'Put an agent to sleep',
   notify: 'Notify me',
+  notify_dispatcher: 'Notify Dispatcher',
+  helper_auto_rule: 'Adjust helper Auto rule',
+  failover_provider: 'Fail over provider (lossy)',
   group_post: 'Post to the group board',
   group_tap: 'Tap a group member',
 };
-const STEP_ORDER: ActionStepKind[] = ['wake', 'message', 'quick', 'sleep', 'notify', 'group_post', 'group_tap'];
+const STEP_ORDER: ActionStepKind[] = ['wake', 'message', 'quick', 'sleep', 'notify', 'notify_dispatcher', 'helper_auto_rule', 'failover_provider', 'group_post', 'group_tap'];
 const WEEKDAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
 
 const selectClass = settingsInput;
@@ -135,6 +151,129 @@ function AgentSelect({ id, value, onChange, agents, projects, includeProjects, i
   );
 }
 
+const providerName = (id: string) => providerDescriptor(id)?.displayName ?? id;
+
+function QuotaEditor({ quota, onChange }: { quota: ActionDraft['quota']; onChange: (value: ActionDraft['quota']) => void }) {
+  const uid = useId();
+  const host = useActionsHost();
+  const [cached] = useState(() => host ? {} : loadShownQuotas());
+  const bars = cached[quota.provider]?.bars ?? [];
+  const options = new Map([['weekly', 'Weekly'], ['fiveHour', '5-hour']]);
+  for (const bar of bars) {
+    if (isQuotaWindowKey(bar.key)) options.set(bar.key, bar.group ? `${bar.group} · ${bar.label}` : bar.label);
+  }
+  const custom = !options.has(quota.windowKey);
+  const set = (patch: Partial<ActionDraft['quota']>) => onChange({ ...quota, ...patch });
+  return <>
+    <SelectField id={`${uid}-provider`} label="Quota provider" value={quota.provider}
+      onValue={(provider) => set({ provider: provider as QuotaTriggerProvider, windowKey: 'weekly' })}>
+      {QUOTA_TRIGGER_PROVIDERS.map((id) => <option key={id} value={id}>{providerName(id)}</option>)}
+    </SelectField>
+    <SelectField id={`${uid}-window`} label="Bucket or window" value={custom ? '' : quota.windowKey}
+      onValue={(windowKey) => set({ windowKey })}>
+      {[...options].map(([key, label]) => <option key={key} value={key}>{label}</option>)}
+      <option value="">Custom window key</option>
+    </SelectField>
+    {custom && <InputField id={`${uid}-window-key`} label="Exact window key" value={quota.windowKey} maxLength={200}
+      placeholder="bucket:Gemini Models|weekly|Weekly limit" onValue={(windowKey) => set({ windowKey })}
+      help="Use the exact key for a model or bucket. Each bucket is evaluated separately." />}
+    <InputField id={`${uid}-threshold`} label="Quota threshold (%)" type="number" min={1} max={100}
+      value={quota.threshold} onValue={(threshold) => set({ threshold })}
+      help="Leave this blank to trigger only on a limit reached." />
+    <Field label="When limit is reached" htmlFor={`${uid}-limit`}>
+      <Toggle id={`${uid}-limit`} checked={quota.limit} onChange={(limit) => set({ limit })} />
+    </Field>
+    <InputField id={`${uid}-rearm`} label="Re-arm at or below (%)" type="number" min={0}
+      max={quota.threshold ? Math.max(0, Number(quota.threshold) - 1) : 99}
+      value={quota.rearm} onValue={(rearm) => set({ rearm })}
+      placeholder={String(quota.threshold ? Math.max(0, Number(quota.threshold) - 5) : 95)}
+      help="Usage must fall to this level, or the quota window must reset, before the action can fire again." />
+    <InputField id={`${uid}-cooldown`} label="Trigger cooldown (minutes)" type="number" min={1} max={10080}
+      placeholder={String(QUOTA_COOLDOWN_MINUTES)} value={quota.cooldown} onValue={(cooldown) => set({ cooldown })} />
+  </>;
+}
+
+function HelperRuleEditor({ rule, onChange }: {
+  rule: NonNullable<StepDraft['helperRule']>;
+  onChange: (value: NonNullable<StepDraft['helperRule']>) => void;
+}) {
+  const uid = useId();
+  const set = (patch: Partial<typeof rule>) => onChange({ ...rule, ...patch });
+  return <>
+    <SelectField id={`${uid}-operation`} label="Helper Auto operation" value={rule.operation}
+      onValue={(operation) => set({ operation: operation as typeof rule.operation })}>
+      <option value="expire_provider">Expire rules for a provider</option>
+      <option value="expire_rule">Expire a rule by ID</option>
+      <option value="shift_priority">Set rule priority</option>
+    </SelectField>
+    {rule.operation !== 'expire_rule' && <SelectField id={`${uid}-provider`} label="Helper Auto provider" value={rule.provider}
+      onValue={(provider) => set({ provider })}>
+      <option value="">{rule.operation === 'shift_priority' ? 'Any provider for this rule ID' : 'Pick a provider'}</option>
+      {HELPER_AUTO_RULE_PROVIDERS.map((provider) => <option value={provider} key={provider}>{providerName(provider)}</option>)}
+    </SelectField>}
+    {rule.operation !== 'expire_provider' && <InputField id={`${uid}-rule`} label="Rule ID" maxLength={128}
+      value={rule.ruleId} onValue={(ruleId) => set({ ruleId })} />}
+    {rule.operation === 'shift_priority' && <InputField id={`${uid}-priority`} label="Priority" type="number"
+      min={HELPER_AUTO_RULE_PRIORITY_MIN} max={HELPER_AUTO_RULE_PRIORITY_MAX}
+      value={rule.priority} onValue={(priority) => set({ priority })} />}
+  </>;
+}
+
+function FailoverEditor({ step, agents, projects, onChange }: {
+  step: StepDraft;
+  agents: AgentOption[];
+  projects: ProjectOption[];
+  onChange: (patch: Partial<StepDraft>) => void;
+}) {
+  const uid = useId();
+  const failover = step.failover!;
+  const set = (patch: Partial<typeof failover>) => onChange({ failover: { ...failover, ...patch } });
+  return <>
+    <SelectField id={`${uid}-target`} label="Failover target" value={failover.target}
+      onValue={(target) => set({ target: target as typeof failover.target, allowLossyHandoff: false })}>
+      <option value="dispatcher">Dispatcher</option>
+      <option value="agent">Local durable chat agent</option>
+    </SelectField>
+    {failover.target === 'dispatcher' ? (
+      <SelectField id={`${uid}-role`} label="Dispatcher role" value={failover.role}
+        onValue={(role) => set({ role: role as FailoverDispatcherRole, allowLossyHandoff: false })}
+        help="Moving one role requires Choose models yourself in Settings > Dispatcher.">
+        <option value="both">Chat and Controller</option>
+        <option value="chat">Chat only</option>
+        <option value="work">Controller only</option>
+      </SelectField>
+    ) : (
+      <Field label="Local durable chat agent" htmlFor={`${uid}-agent`}>
+        <AgentSelect id={`${uid}-agent`} value={step.agentId} agents={agents.filter((agent) => !agent.quick && !agent.remote && !agent.parentAgentId)}
+          projects={projects} placeholder="Pick an agent" onChange={(agentId) => onChange({ agentId, failover: { ...failover, allowLossyHandoff: false } })} />
+      </Field>
+    )}
+    <fieldset className="mt-3 min-w-0">
+      <legend className={settingsLabel}>Fallback providers, tried in order</legend>
+      {failover.providers.map((value, index) => <div key={index} className="flex items-end gap-2 [&>div]:min-w-0 [&>div]:flex-1">
+        <SelectField id={`${uid}-provider-${index}`} label={`Fallback provider ${index + 1}`} value={value}
+          onValue={(provider) => set({ providers: failover.providers.map((item, i) => index === i ? provider : item), allowLossyHandoff: false })}>
+          <option value="">Pick a provider</option>
+          {FAILOVER_PROVIDERS.map((provider) => <option key={provider} value={provider}
+            disabled={value !== provider && failover.providers.includes(provider)}>{providerName(provider)}</option>)}
+        </SelectField>
+        {failover.providers.length > 1 && <Button kind="quiet" aria-label={`Remove fallback provider ${index + 1}`}
+          onClick={() => set({ providers: failover.providers.filter((_, i) => i !== index), allowLossyHandoff: false })}>Remove</Button>}
+      </div>)}
+      {failover.providers.length < FAILOVER_PROVIDERS.length && <Button className="mt-2" kind="ghost"
+        onClick={() => set({ providers: [...failover.providers, ''] })}>Add fallback provider</Button>}
+    </fieldset>
+    <InputField id={`${uid}-headroom`} label="Minimum fallback quota headroom (%)" type="number" min={1} max={95}
+      value={failover.headroom} placeholder={String(FAILOVER_HEADROOM_PERCENT)} onValue={(headroom) => set({ headroom })} />
+    <InputField id={`${uid}-cooldown`} label="Failover cooldown (minutes)" type="number" min={5} max={1440}
+      value={failover.cooldown} placeholder={String(FAILOVER_COOLDOWN_MINUTES)} onValue={(cooldown) => set({ cooldown })} />
+    <Field label="Allow lossy summary handoff" htmlFor={`${uid}-lossy`}
+      help="A fallback starts a fresh native session using a lossy summary handoff. Earlier native session context will be replaced.">
+      <Toggle id={`${uid}-lossy`} checked={failover.allowLossyHandoff} onChange={(allowLossyHandoff) => set({ allowLossyHandoff })} />
+    </Field>
+  </>;
+}
+
 function StepEditor({ index, step, onChange, onRemove, agents, projects, canRemove }: {
   index: number;
   step: StepDraft;
@@ -155,7 +294,7 @@ function StepEditor({ index, step, onChange, onRemove, agents, projects, canRemo
     <div className="py-3 border-t border-surface-0" data-testid={`action-step-${index}`}>
       <div className="flex items-center gap-2">
         <span className="text-xs text-ctp-overlay1 w-12 flex-shrink-0">Step {index + 1}</span>
-        <select aria-label={`Step ${index + 1} type`} className={`${selectClass} flex-1`} value={step.kind}
+        <select aria-label={`Step ${index + 1} type`} className={`${selectClass} min-w-0 flex-1`} value={step.kind}
           onChange={(e) => onChange({ ...emptyStep(e.target.value as ActionStepKind), agentId: step.agentId, projectId: step.projectId, text: step.text })}>
           {STEP_ORDER.map((k) => <option key={k} value={k}>{STEP_LABELS[k]}</option>)}
         </select>
@@ -195,9 +334,11 @@ function StepEditor({ index, step, onChange, onRemove, agents, projects, canRemo
           </div>
         </>
       )}
-      {step.kind !== 'sleep' && step.kind !== 'group_post' && step.kind !== 'group_tap' && (
+      {step.kind === 'helper_auto_rule' && <HelperRuleEditor rule={step.helperRule!} onChange={(helperRule) => set({ helperRule })} />}
+      {step.kind === 'failover_provider' && <FailoverEditor step={step} agents={agents} projects={projects} onChange={set} />}
+      {(step.kind === 'wake' || step.kind === 'message' || step.kind === 'notify' || step.kind === 'notify_dispatcher' || step.kind === 'quick') && (
         <Field
-          label={step.kind === 'wake' ? 'Task (optional)' : step.kind === 'notify' ? 'Notice text' : step.kind === 'message' ? 'Message' : step.kind === 'quick' ? 'Task' : 'Prompt'}
+          label={step.kind === 'wake' ? 'Task (optional)' : step.kind === 'notify' ? 'Notice text' : step.kind === 'quick' ? 'Task' : 'Message'}
           htmlFor={`${uid}-text`}
           help={step.kind === 'wake' ? 'It resumes its last session. If it’s already awake, it gets this as a message.'
             : step.kind === 'message' && remoteTarget ? 'Annex queues this durably while the receiving agent is busy or asleep. Receipt confirms runtime acceptance, not model processing.'
@@ -252,6 +393,8 @@ export function ActionForm({ open, action, initial, initialGroupProjectId, onClo
   const latestHost = useRef(host); latestHost.current = host;
   const { busy: saving, error, setError, change } = useActionChange();
   const [running, setRunning] = useState(false);
+  const [previewing, setPreviewing] = useState(false);
+  const [preview, setPreview] = useState<{ draft: ActionDraft; groupOwner: string; report: ActionDryRunReport }>();
   const [runNote, setRunNote] = useState<string | null>(null);
   const [groupOwner, setGroupOwner] = useState('');
   const localDevices = useAnnexStore((s) => s.devices);
@@ -278,6 +421,7 @@ export function ActionForm({ open, action, initial, initialGroupProjectId, onClo
     setReviewedAction(action); setHostReview(undefined);
     setError(null);
     setRunNote(null);
+    setPreview(undefined);
     setGroupOwner(action?.owner.kind === 'group_project' ? action.owner.groupProjectId : initialGroupProjectId ?? '');
   }, [open, action, initial, initialGroupProjectId]);
 
@@ -300,6 +444,24 @@ export function ActionForm({ open, action, initial, initialGroupProjectId, onClo
       onSaved?.(saved);
       onClose();
     });
+  };
+
+  const previewDraft = async () => {
+    if (!api.dryRunDraft) return;
+    const result = draftToInput(draft);
+    if (!result.ok) { setError(result.error); return; }
+    setPreviewing(true);
+    setError(null);
+    setPreview(undefined);
+    try {
+      const report = await api.dryRunDraft(result.input, reviewedAction?.id, groupOwner || undefined);
+      setPreview({ draft, groupOwner, report });
+    } catch (err) {
+      // telemetry-exempt: preview errors are shown inline without writing a run.
+      setError(ipcErrorMessage(err));
+    } finally {
+      setPreviewing(false);
+    }
   };
 
   const runNow = async () => {
@@ -354,7 +516,7 @@ export function ActionForm({ open, action, initial, initialGroupProjectId, onClo
       busy={saving || running}
       dirty={JSON.stringify(draft) !== JSON.stringify(openedDraft)}
       title={action ? 'Edit action' : 'New action'}
-      width="w-[560px]"
+      width="w-[560px] max-w-[calc(100vw-1rem)]"
       testId="action-form"
       footer={(dismiss) => (
         <>
@@ -397,7 +559,10 @@ export function ActionForm({ open, action, initial, initialGroupProjectId, onClo
           <option value="schedule">On a schedule</option>
           <option value="event">After something happens</option>
           <option value="once">Once, at a time</option>
+          <option value="quota">At a quota threshold</option>
         </SelectField>
+
+        {draft.when === 'quota' && <QuotaEditor quota={draft.quota} onChange={(quota) => set({ quota })} />}
 
         {draft.when === 'schedule' && (
           <>
@@ -576,6 +741,8 @@ export function ActionForm({ open, action, initial, initialGroupProjectId, onClo
           {(Object.keys(OVERLAP_LABELS) as OverlapRule[]).map((o) => <option key={o} value={o}>{OVERLAP_LABELS[o]}</option>)}
         </SelectField>
 
+        {api.dryRunDraft && <Button kind="ghost" className="mt-3" disabled={saving || running || previewing} onClick={() => void previewDraft()}>Dry run</Button>}
+        <ActionDryRunResult busy={previewing} report={preview?.draft === draft && preview.groupOwner === groupOwner ? preview.report : undefined} />
         {error && <div role="alert" className={`${settingsError} mt-3`}>{error}</div>}
         {runNote && <div className={`${settingsHelp} mt-3`}>{runNote}</div>}
       </div>

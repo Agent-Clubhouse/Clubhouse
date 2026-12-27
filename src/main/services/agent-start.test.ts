@@ -41,7 +41,7 @@ describe('AgentStart request identity', () => {
     sandbox: 'read-only', approvalPolicy: 'never', effort: 'high', contextWindow: 'large',
     agentFile: 'name', agentSource: 'source', parentAgentId: 'parent', requiresClubhouseTools: false,
     resume: true, interactive: true, headless: true, strictManagedDelivery: true,
-    autoFailoverSwitch: true, helperRoutingResolved: true, unattended: true,
+    autoFailoverSwitch: true, helperRoutingResolved: true, unattended: true, providerMoveBootstrapHandled: true,
   } satisfies Partial<SpawnAgentParams>;
 
   it.each(Object.entries(changes))('declines an independent change to %s', async (key, value) => {
@@ -53,7 +53,7 @@ describe('AgentStart request identity', () => {
     await expect(captured(leader).start.matches({
       ...leader, projectPath: leader.projectPath + path.sep, cwd: leader.cwd + path.sep + '.',
       resume: false, interactive: false, headless: false, strictManagedDelivery: false,
-      autoFailoverSwitch: false, helperRoutingResolved: false, unattended: false,
+      autoFailoverSwitch: false, helperRoutingResolved: false, unattended: false, providerMoveBootstrapHandled: false,
     })).resolves.toBe(true);
   });
 

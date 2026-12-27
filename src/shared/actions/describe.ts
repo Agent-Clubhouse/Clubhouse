@@ -192,6 +192,13 @@ export function describeTrigger(trigger: ActionTrigger, names: ActionNames = NO_
     return parseCron(trigger.cron).ok ? describeCron(trigger.cron) : `Custom (cron): ${trigger.cron}`;
   }
   if (trigger.kind === 'once') return `Once, ${formatDateTime(trigger.at)}`;
+  if (trigger.kind === 'quota') {
+    const condition = [
+      trigger.thresholdPercent !== undefined && `${trigger.thresholdPercent}% used`,
+      trigger.onLimitReached && 'provider reports the limit reached',
+    ].filter(Boolean).join(' or ');
+    return `When ${trigger.provider} ${trigger.windowKey} reaches ${condition}`;
+  }
   const src = trigger.source;
   let subject: string;
   if (trigger.event.startsWith('app.')) subject = 'Clubhouse';
@@ -237,6 +244,15 @@ export function describeStep(step: ActionStep, names: ActionNames = NO_NAMES): s
     case 'message': return `Message ${agentName(names, step.agentId)}${describeDelivery(step)}`;
     case 'sleep': return `Put ${agentName(names, step.agentId)} to sleep`;
     case 'notify': return 'Notify you';
+    case 'notify_dispatcher': return 'Notify the Dispatcher';
+    case 'helper_auto_rule': {
+      const target = step.operation === 'expire_provider' ? step.provider : step.ruleId ?? step.provider;
+      return step.operation === 'shift_priority' ? `Set helper Auto rule priority for ${target} to ${step.priority}` : `Expire helper Auto rules for ${target}`;
+    }
+    case 'failover_provider': {
+      const target = step.target.kind === 'dispatcher' ? `Dispatcher (${step.target.role ?? 'both'})` : agentName(names, step.target.agentId);
+      return `Move ${target} using a lossy summary handoff, trying ${step.fallbackProviders.join(', ')} in order`;
+    }
     case 'quick': {
       const where = step.worktreeAgentId
         ? `in ${agentName(names, step.worktreeAgentId)}’s worktree`
@@ -281,7 +297,7 @@ export function suggestActionName(a: { trigger: ActionTrigger; steps: ActionStep
   const firstLower = first.charAt(0).toLowerCase() + first.slice(1);
   const t = a.trigger;
   let lead: string;
-  if (t.kind === 'schedule') lead = describeTrigger(t, names);
+  if (t.kind === 'schedule' || t.kind === 'quota') lead = describeTrigger(t, names);
   else if (t.kind === 'once') lead = 'Once';
   else if (t.event === 'agent.idle' || t.event === 'agent.no_progress') lead = `When ${sourceText(t.source, names)} ${eventPhrase(t.event)}`;
   else lead = `After ${describeTrigger({ ...t, delayMinutes: undefined, delaySeconds: undefined }, names).replace(/^When /, '')}`;

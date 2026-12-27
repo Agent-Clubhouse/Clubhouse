@@ -329,16 +329,44 @@ export function getHelperAutoRules(): HelperAutoRule[] {
   return (getSettings().helperAutoRules ?? []).map((r) => ({ ...r }));
 }
 
-/** Caller owns the existing Auto/settings grant and optimistic revision check. */
-export async function saveHelperAutoRules(rules: readonly HelperAutoRule[]): Promise<void> {
+/** Read committed rules for a preview without loading or recovering an invalid settings file. */
+export function peekHelperAutoRules(): HelperAutoRule[] {
+  if (pendingWrites && publishedSettings) return (publishedSettings.helperAutoRules ?? []).map((rule) => ({ ...rule }));
+  const evidence = readDisplaySettings(store, 'orchestration-settings.json');
+  if (evidence.state !== 'ok') throw new Error('Cannot read the saved helper Auto rules.');
+  return Array.isArray(evidence.raw.helperAutoRules) ? evidence.raw.helperAutoRules.filter(isHelperAutoRule).map((rule) => ({ ...rule })) : [];
+}
+
+/** Normalize only the rule fields the settings store owns. */
+function cleanHelperAutoRules(rules: readonly HelperAutoRule[]): HelperAutoRule[] {
   if (!rules.every(isHelperAutoRule) || new Set(rules.map((r) => r.id)).size !== rules.length) {
     throw new Error('Invalid or duplicate Auto provider rules');
   }
-  const saved = rules.map((r) => ({ id: r.id, provider: r.provider, startMs: r.startMs,
+  return rules.map((r) => ({ id: r.id, provider: r.provider, startMs: r.startMs,
     endMs: r.endMs, createdAtMs: r.createdAtMs, zone: r.zone,
     // A stored priority is kept as stored, even 0, so an untouched rule matches its text on disk.
     ...(r.priority !== undefined && { priority: r.priority }) }));
-  await saveRevised(() => ({ helperAutoRules: saved }));
+}
+
+/** Caller owns the existing Auto/settings grant and optimistic revision check. */
+export async function saveHelperAutoRules(rules: readonly HelperAutoRule[], expectedRevision = getPresetsRevision()): Promise<void> {
+  const saved = cleanHelperAutoRules(rules);
+  await saveRevised((current) => {
+    if (expectedRevision !== (current.helperPresetsRevision ?? 0)) {
+      throw new Error('Helper Auto rules changed. Refresh their settings and try again.');
+    }
+    return { helperAutoRules: saved };
+  });
+}
+
+/** Read and transform the latest rules inside the same store transaction used by Settings. */
+export async function transformHelperAutoRules(transform: (rules: HelperAutoRule[]) => HelperAutoRule[]): Promise<void> {
+  await publishWrite(() => writeChanges((current) => {
+    const before = current.helperAutoRules ?? [];
+    const after = transform(before.map((rule) => ({ ...rule })));
+    if (sameJson(before, after)) return current;
+    return { ...current, helperAutoRules: cleanHelperAutoRules(after), helperPresetsRevision: (current.helperPresetsRevision ?? 0) + 1 };
+  }));
 }
 
 /** Selected read projection only; pending saves are not presented as durable configured evidence. */

@@ -12,6 +12,7 @@ import { LogRedactor } from '../../../../shared/log-redaction';
  */
 
 import { listDurable, peekDurableConfigs, getDurableConfig, updateDurableConfig } from '../../agent-config';
+import { QUOTA_FAILOVER_REASON } from '../../../../shared/actions/types';
 import { isDisposedAgent } from '../../../../shared/agent-helpers';
 import { agentRegistry } from '../../agent-registry';
 import { currentRemoteCaller } from '../../annex-agent-calls';
@@ -471,7 +472,11 @@ export async function wakeWiredAgent({ taskId, callerId, targetId, targetName, m
     const { agentConfig, projectPath } = durable;
     const isPendingAutoFailover = agentConfig.providerMove?.bootstrapPending === true
       && agentConfig.providerMove.reason.startsWith('auto_failover:');
-    const resume = isPendingAutoFailover && requestedResume === undefined
+    // The saved session belongs to the provider a quota Action moved it off, so even an explicit resume starts fresh.
+    const isPendingQuotaMove = agentConfig.providerMove?.bootstrapPending === true
+      && agentConfig.providerMove.reason === QUOTA_FAILOVER_REASON
+      && agentConfig.providerMove.targetProvider === agentConfig.orchestrator;
+    const resume = isPendingQuotaMove || (isPendingAutoFailover && requestedResume === undefined)
       ? false
       : (requestedResume ?? !!agentConfig.lastSessionId);
     const hasResumableSession = resume && !!agentConfig.lastSessionId;
@@ -529,6 +534,7 @@ export async function wakeWiredAgent({ taskId, callerId, targetId, targetName, m
         sessionId: resume ? agentConfig.lastSessionId : undefined,
         // Every caller is an agent, an Action, a group or a handoff.
         unattended: true,
+        ...(pendingMove && { providerMoveBootstrapHandled: true }),
         onOutcome: (o) => { outcome = o; },
         ...(admission && { beforeCreate: (runtime?: AgentRuntime) => {
           if (!admits('create', durable)) throw new Error(wakeRefusal);

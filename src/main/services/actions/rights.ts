@@ -118,6 +118,28 @@ export function createGrantRights(facts: RightsFacts): ActionRights {
         if (refusal) return refusal;
       }
       if ((step.kind === 'group_post' || step.kind === 'group_tap') && owner.kind !== 'group_project') return 'Only a group project may run this step.';
+      if (step.kind === 'notify_dispatcher') {
+        if (owner.kind === 'group_project') return 'Group projects cannot notify the Dispatcher.';
+        if (owner.kind !== 'agent') return null;
+        const id = facts.dispatcherAgentId();
+        return id ? holds(owner, 'agent.message', agentTarget(owner.agentId, id), 'on the Dispatcher') : 'The Dispatcher is unavailable.';
+      }
+      if (step.kind === 'helper_auto_rule' || step.kind === 'failover_provider') {
+        if (owner.kind === 'app' || owner.kind === 'group_project') return 'This owner cannot change provider settings through Actions.';
+        if (step.kind === 'failover_provider' && step.target.kind === 'agent' &&
+          (parseAgentAddress(step.target.agentId).machine || step.target.agentId === facts.dispatcherAgentId())) {
+          return 'Choose a local durable chat agent or the Dispatcher role target.';
+        }
+        if (owner.kind === 'user') return null;
+        if (step.kind === 'failover_provider' && step.target.kind === 'agent') {
+          const id = ownerId(owner);
+          if (!id) return 'The Action owner is unavailable.';
+          const target = agentTarget(id, step.target.agentId);
+          return holds(owner, 'agent.configure', target, 'on that agent') ?? holds(owner, 'agent.restart', target, 'on that agent');
+        }
+        if (step.kind === 'failover_provider' && owner.kind !== 'dispatcher') return 'Only the user or Dispatcher can fail over the Dispatcher.';
+        return holds(owner, 'settings.app.write', { kind: 'app' }, 'to change provider settings');
+      }
       if (owner.kind === 'user' || owner.kind === 'app') return null;
       if (owner.kind === 'group_project') {
         const group = facts.groupProject?.(owner.groupProjectId);
@@ -184,12 +206,14 @@ export function createGrantRights(facts: RightsFacts): ActionRights {
       }
       if (owner.kind === 'user' || owner.kind === 'app') return null;
       if (owner.kind === 'group_project') {
+        if (trigger.kind === 'quota') return 'Group projects cannot watch provider quota.';
         const group = facts.groupProject?.(owner.groupProjectId);
         if (!group) return 'This group project is unavailable on its host.';
         if (!group.actions) return 'This group project does not have permission to run Actions.';
         return trigger.kind !== 'event' || (trigger.source.kind === 'group_project' && trigger.source.groupProjectId === owner.groupProjectId)
           ? null : 'This group project can watch only its own board.';
       }
+      if (trigger.kind === 'quota') return holds(owner, 'settings.app.read', { kind: 'app' }, 'to watch provider quota');
       if (trigger.kind !== 'event') return null;
       const id = ownerId(owner);
       if (!id) return `${ownerName(owner)} can\u2019t watch that.`;

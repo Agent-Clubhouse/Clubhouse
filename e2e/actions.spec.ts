@@ -54,10 +54,10 @@ test('create, run and turn off an action from Settings', async () => {
   const w = app.window;
   await openActions(w);
 
-  // Empty: what actions do, and three starters.
+  // Empty: what actions do, and four starters.
   const empty = w.getByTestId('actions-empty');
   await expect(empty).toBeVisible();
-  await expect(empty.getByRole('button', { name: 'Use' })).toHaveCount(3);
+  await expect(empty.getByRole('button', { name: 'Use' })).toHaveCount(4);
 
   // New action: weekdays at 9, notify me.
   await w.getByTestId('actions-new').click();

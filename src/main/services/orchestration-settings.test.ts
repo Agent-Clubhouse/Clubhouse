@@ -15,6 +15,7 @@ import {
   GlobalHelperCapChangedError,
   getHelperAutoRules,
   saveHelperAutoRules,
+  transformHelperAutoRules,
   bumpPresetsRevision,
   getAutoHelpers,
   getControllerHelperCap,
@@ -514,6 +515,18 @@ describe('writes keep every other stored field exactly as it was (#4642)', () =>
     }).sort((a, b) => b.offset - a.offset);
     return spans.reduce((text, span) => text.slice(0, span.offset) + span.text + text.slice(span.offset + span.length), after);
   }
+
+  it('applies an Action transformation against the latest rule revision and rejects a stale rule list', async () => {
+    load(fixture);
+    const rule = { id: 'r1', provider: 'codex-cli', startMs: 1000, endMs: 2000, createdAtMs: 0, zone: 'UTC' } as const;
+    await saveHelperAutoRules([rule]);
+    const move = transformHelperAutoRules((current) => current.map((entry) => ({ ...entry, endMs: 1500 })));
+    const stale = saveHelperAutoRules([{ ...rule, priority: 10 }]);
+    const refused = expect(stale).rejects.toThrow('Helper Auto rules changed');
+    await move;
+    await refused;
+    expect(getHelperAutoRules()).toEqual([{ ...rule, endMs: 1500 }]);
+  });
 
   const writes: Array<{ name: string; keys: string[]; run: () => Promise<void> }> = [
     { name: 'global helper cap', keys: ['globalHelperCap'], run: () => saveSettings({ globalHelperCap: 6 }) },

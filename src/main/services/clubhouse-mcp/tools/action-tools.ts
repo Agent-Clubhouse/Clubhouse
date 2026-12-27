@@ -37,6 +37,10 @@ import { validProjectReadFollowUp } from '../../annex-project-read-approval';
 import {
   ACTION_EVENT_KINDS,
   ACTION_STEP_KINDS,
+  QUOTA_TRIGGER_PROVIDERS,
+  FAILOVER_PROVIDERS,
+  FAILOVER_DISPATCHER_ROLES,
+  HELPER_AUTO_RULE_OPERATIONS,
   ActionError,
   MAX_ACTION_STEPS,
   MAX_DELAY_MINUTES,
@@ -54,6 +58,7 @@ import {
   type ActionView,
   type SchedulePreset,
 } from '../../../../shared/actions';
+import { HELPER_AUTO_RULE_PROVIDERS } from '../../../../shared/helper-auto-rules';
 import { isRecord } from '../../../../shared/records';
 import { compactResult, jsonResult } from '../tool-result';
 import { booleanField, enumField, numberField, objectSchema, stringField } from '../input-schema';
@@ -135,15 +140,15 @@ export function actionToolError(code: ActionToolErrorCode, message: string): Mcp
 const NOT_FOUND = 'No action with that id.';
 
 /** One action the caller may see. Not seeing it and it not existing read the same. */
-function findVisible(scope: ActionScope, id: string): ActionView {
-  const view = actions.getAction(id);
+function findVisible(scope: ActionScope, id: string, includeHistory = true): ActionView {
+  const view = actions.getAction(id, { includeHistory });
   if (!view || !scope.canSee(view)) throw new ActionError('not_found', NOT_FOUND);
   return view;
 }
 
 /** One action the caller may change or run: its own (the Dispatcher: any). */
-function findChangeable(scope: ActionScope, id: string): ActionView {
-  const view = findVisible(scope, id);
+function findChangeable(scope: ActionScope, id: string, includeHistory = true): ActionView {
+  const view = findVisible(scope, id, includeHistory);
   if (!scope.canChange(view)) {
     throw new ActionError('not_allowed', 'You can only change, delete or run actions you made. Ask the person to change this one.');
   }
@@ -253,6 +258,9 @@ function prepareSteps(raw: unknown, ctx: InputContext): unknown {
     if (!isRecord(step)) return step;
     const s: Obj = { ...step };
     if ('agentId' in s) s.agentId = agentRef(s.agentId, ctx);
+    if (s.kind === 'failover_provider' && isRecord(s.target) && s.target.kind === 'agent') {
+      s.target = { ...s.target, agentId: agentRef(s.target.agentId, ctx) };
+    }
     if (s.kind === 'quick') {
       if ('worktreeAgentId' in s) s.worktreeAgentId = agentRef(s.worktreeAgentId, ctx, 'worktree');
       // A step in another agent's worktree runs in that agent's project.
@@ -362,8 +370,13 @@ function deleteAction(scope: ActionScope, args: Obj): unknown {
 
 function runAction(scope: ActionScope, args: Obj): unknown {
   const id = idArg(args);
-  const current = findChangeable(scope, id);
-  const { runId } = current.owner.kind === 'group_project' ? actions.runActionNow(id, scope.owner) : actions.runActionNow(id);
+  if (args.dryRun !== undefined && typeof args.dryRun !== 'boolean') throw new ActionError('invalid_input', 'dryRun must be true or false.');
+  if (args.dryRun === true) {
+    findChangeable(scope, id, false);
+    return actions.dryRunAction(id, scope.owner).then((report) => ({ dryRun: true, report }));
+  }
+  findChangeable(scope, id);
+  const { runId } = actions.runActionNow(id, scope.owner);
   const view = actions.getAction(id);
   return {
     runId,
@@ -390,9 +403,15 @@ function actionHistory(scope: ActionScope, args: Obj): unknown {
 
 const TRIGGER_SCHEMA = {
   type: 'object',
-  description: 'Local schedule, once, or event; no remote sources. Debounce: delaySeconds/delayMinutes; fixed window: coalesceSeconds. Throttle composes. Any watches readable durable and quick agents.',
+  description: 'Local schedule, once, event, or provider quota threshold. Debounce: delaySeconds/delayMinutes; fixed window: coalesceSeconds. Throttle composes. Any watches readable durable and quick agents.',
   properties: {
-    kind: { type: 'string', enum: ['schedule', 'once', 'event'] },
+    kind: { type: 'string', enum: ['schedule', 'once', 'event', 'quota'] },
+    provider: enumField([...QUOTA_TRIGGER_PROVIDERS], 'Quota: provider for this exact bucket or window.'),
+    windowKey: stringField('Quota: exact key, up to 200 characters. weekly, fiveHour, model:<id>, or bucket:<group>|<window>|<bucket>.'),
+    thresholdPercent: numberField('Quota: fire at or above this percent used. Set this or onLimitReached.', { minimum: 1, maximum: 100 }),
+    onLimitReached: booleanField('Quota: fire when this exact window reports a limit reached. May be combined with a threshold.'),
+    rearmPercent: numberField('Quota: re-arm at or below this percent after usage falls, or when the window reset rolls over. Default is threshold minus 5, at least 0, or 95 for limit-only triggers.', { minimum: 0, maximum: 99 }),
+    cooldownMinutes: numberField('Quota: whole minutes between fires. Default 60.', { minimum: 1, maximum: 10080 }),
     preset: enumField([...SCHEDULE_PRESETS], 'Schedules: daily, weekdays, weekly, hourly, or cron for Custom (cron).'),
     hour: numberField('Schedules with a preset: hour, 0 to 23. Unused by hourly. Default 9.'),
     minute: numberField('Schedules with a preset: minute, 0 to 59. Default 0.'),
@@ -435,7 +454,7 @@ const TRIGGER_SCHEMA = {
 
 const STEPS_SCHEMA = {
   type: 'array',
-  description: `Run 1 to ${MAX_ACTION_STEPS} steps in order, stopping at the first failure. Kinds: wake, message, quick, sleep, notify. Rights follow the owner and are rechecked. Busy messages queue by default; steer is optional.`,
+  description: `Run 1 to ${MAX_ACTION_STEPS} steps in order, stopping at the first failure. Supports notify_dispatcher, helper_auto_rule and failover_provider. Rights are rechecked. Busy messages queue by default.`,
   minItems: 1,
   maxItems: MAX_ACTION_STEPS,
   items: {
@@ -445,7 +464,24 @@ const STEPS_SCHEMA = {
       kind: { type: 'string', enum: [...ACTION_STEP_KINDS] },
       agentId: stringField('Agent id or "self". Message only: id@machine for connected ordinary agents; agent/Dispatcher owner needs agent.message Allow. Ask first refuses. No remote wake/sleep or remote Dispatcher target.'),
       prompt: stringField('wake: optional first message. quick: the quick agent\'s task.'),
-      text: stringField('message: the message. notify: the notice text.'),
+      text: stringField('message and notify_dispatcher: the message. notify: the notice text.'),
+      operation: enumField([...HELPER_AUTO_RULE_OPERATIONS], 'helper_auto_rule: expire by provider or rule ID, or set priority.'),
+      provider: enumField([...HELPER_AUTO_RULE_PROVIDERS], 'helper_auto_rule: provider to match.'),
+      ruleId: stringField('helper_auto_rule: rule ID to match.'),
+      priority: numberField('helper_auto_rule: priority for shift_priority, with a ruleId or provider.', { minimum: -100, maximum: 100 }),
+      target: {
+        type: 'object',
+        properties: {
+          kind: enumField(['dispatcher', 'agent'], 'failover_provider: choose the Dispatcher or a local durable chat agent.'),
+          role: enumField([...FAILOVER_DISPATCHER_ROLES], 'Dispatcher only. Default both. A single role requires Choose models yourself.'),
+          agentId: stringField('Agent only: durable local chat agent id or "self".'),
+        },
+        required: ['kind'],
+      },
+      fallbackProviders: { type: 'array', items: enumField([...FAILOVER_PROVIDERS], 'Chat provider'), minItems: 1, maxItems: 6, description: 'failover_provider: distinct providers, tried in the listed order.' },
+      allowLossyHandoff: booleanField('failover_provider: must be true. Starts a new native session with a lossy summary handoff.'),
+      minTargetHeadroomPercent: numberField('failover_provider: cached quota headroom required for the fallback. Default 10.', { minimum: 1, maximum: 95 }),
+      cooldownMinutes: numberField('failover_provider: whole minutes between moves of the target. Default 30.', { minimum: 5, maximum: 1440 }),
       topic: stringField('group_post: the board topic.'),
       delivery: enumField(['queue', 'steer'], 'message: queue (default) or steer the current turn, falling back to queue if unsupported. A sleeping local target wakes with the message only if the owner may wake it. Otherwise refuses with a reason.'),
       latestOnly: booleanField('message: replace older queued messages from this Action with its newest queued message. Default off. Does not replace user messages or messages from other Actions.'),
@@ -482,6 +518,7 @@ const RESULT_NOTE =
 type Handler = (scope: ActionScope, args: Obj) => unknown;
 
 async function guarded(tool: ActionToolName, callerId: string, args: Obj, handler: Handler): Promise<McpToolResult> {
+  const preview = tool === 'run_action' && args.dryRun === true;
   try {
     let scope: ActionScope;
     const run = async () => {
@@ -490,6 +527,7 @@ async function guarded(tool: ActionToolName, callerId: string, args: Obj, handle
       if (options) {
         const targets = await resolveArgTargets(callerId, options.grant, args);
         const check = checkToolGrant(callerId, options.grant, args, undefined, targets);
+        if (preview && check.ok === false) throw new ActionError('not_allowed', check.message);
         approved = check.ok === false && check.reason === 'ask_first' && check.asks.some((ask) => ask.action === 'group_project.admin')
           && callGrantIsApproved(callerId, tool, args, check, grantApprovalContext(callerId, tool, args, options.grant, targets));
       }
@@ -498,7 +536,7 @@ async function guarded(tool: ActionToolName, callerId: string, args: Obj, handle
     };
     const value = tool === 'create_action' && typeof args.groupProjectId === 'string'
       ? await actions.withGroupActionLock(args.groupProjectId, run)
-      : (tool === 'update_action' || tool === 'delete_action' || tool === 'run_action') && typeof args.id === 'string'
+      : (tool === 'update_action' || tool === 'delete_action' || tool === 'run_action' && !preview) && typeof args.id === 'string'
         ? await actions.changeActionOnHost(args.id, run) : await run();
     const result = jsonResult(value);
     if (scope!.owner.kind === 'dispatcher' && (tool === 'create_action' || tool === 'update_action' || tool === 'subscribe')
@@ -514,17 +552,17 @@ async function guarded(tool: ActionToolName, callerId: string, args: Obj, handle
         }
       }
     }
-    appLog('core:mcp', 'info', `${tool}: done`, { meta: { agentId: callerId, scope: scope.owner.kind } });
+    if (!preview) appLog('core:mcp', 'info', `${tool}: done`, { meta: { agentId: callerId, scope: scope.owner.kind } });
     return result;
   } catch (err) {
     if (err instanceof ActionError) {
       // telemetry-exempt: the refusal reaches the caller as the tool result
-      appLog('core:mcp', 'info', `${tool}: refused`, { meta: { agentId: callerId, code: err.code } });
+      if (!preview) appLog('core:mcp', 'info', `${tool}: refused`, { meta: { agentId: callerId, code: err.code } });
       return actionToolError(err.code === 'hidden' ? 'not_found' : err.code, err.code === 'hidden' ? NOT_FOUND : err.message);
     }
     const message = err instanceof Error ? err.message : String(err);
     // telemetry-exempt: the error reaches the caller as the tool result
-    appLog('core:mcp', 'warn', `${tool} failed`, { meta: { agentId: callerId, error: message } });
+    if (!preview) appLog('core:mcp', 'warn', `${tool} failed`, { meta: { agentId: callerId, error: message } });
     return actionToolError('internal', message);
   }
 }
@@ -561,7 +599,7 @@ export function actionOwnerFromArgs(args: Record<string, unknown>): { actionId: 
   if (!id) return undefined;
   let view: ActionView | undefined;
   try {
-    view = actions.getAction(id);
+    view = actions.getAction(id, { includeHistory: false });
   } catch {
     // telemetry-exempt: Actions still starting; the call is refused and the tool says why
     return undefined;
@@ -627,8 +665,14 @@ export function registerActionTools(): void {
     objectSchema(ID_FIELD, ['id']), deleteAction, WRITE_ONE);
   actionTool('run_action',
     'Run an action now, as a normal run, to test it. Works on an action that is off. The usual limits apply: a run still going is ' +
-    'skipped or queued by its overlap rule, and an action runs at most 60 times an hour. ',
-    objectSchema(ID_FIELD, ['id']), runAction, RUN_ONE);
+    'skipped or queued by its overlap rule, and an action runs at most 60 times an hour. With dryRun true, return a read-only report using current cached quota and step eligibility. ',
+    objectSchema({ ...ID_FIELD, dryRun: booleanField('Preview the trigger and each step without running them, probing quota or changing state.') }, ['id']),
+    runAction, { ...RUN_ONE, preGrantRefusal: (args, caller) => {
+      if (args.dryRun !== true) return;
+      const check = checkToolGrant(caller, RUN_ONE.grant, args);
+      if (check.ok === false) return { refuse: true, code: 'not_allowed', message: check.reason === 'ask_first'
+        ? 'A dry run requires an existing Allow permission. It does not request approval.' : check.message };
+    } });
   actionTool('action_history',
     'Read an action\'s recent runs, newest first: what set it off, the outcome (done, failed, cancelled, skipped, throttled or expired) with one line ' +
     'of reason, and what each step did. History keeps at most the last 10 runs within 72 hours. ',

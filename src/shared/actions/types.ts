@@ -5,6 +5,9 @@
  * return the same shape.
  */
 
+import { providerIdsWhere } from '../providers/descriptors';
+import type { OrchestratorId } from '../types';
+import type { HelperAutoRuleProvider } from '../helper-auto-rules';
 import type { AccessLevel } from '../agent-access';
 import type { HelperDifficulty, HelperRouting } from '../helper-routing';
 import type { EVENT_LABELS } from './describe';
@@ -104,7 +107,26 @@ export interface EventTrigger {
 export const DEFAULT_ABSENCE_MINUTES = 30;
 export const MIN_ABSENCE_MINUTES = 5;
 
-export type ActionTrigger = ScheduleTrigger | OnceTrigger | EventTrigger;
+export const QUOTA_TRIGGER_PROVIDERS = providerIdsWhere((provider) => provider.helperRouting.quota === 'reader');
+export type QuotaTriggerProvider = (typeof QUOTA_TRIGGER_PROVIDERS)[number];
+
+export interface QuotaTrigger {
+  kind: 'quota';
+  provider: QuotaTriggerProvider;
+  windowKey: string;
+  thresholdPercent?: number;
+  onLimitReached?: boolean;
+  rearmPercent?: number;
+  cooldownMinutes?: number;
+}
+
+export function quotaRearmPercent(trigger: QuotaTrigger): number {
+  return trigger.rearmPercent ?? (trigger.thresholdPercent === undefined ? 95 : Math.max(0, trigger.thresholdPercent - 5));
+}
+
+export const QUOTA_COOLDOWN_MINUTES = 60;
+
+export type ActionTrigger = ScheduleTrigger | OnceTrigger | EventTrigger | QuotaTrigger;
 
 // ── Steps ───────────────────────────────────────────────────────────────────
 
@@ -161,10 +183,41 @@ export interface GroupPostStep { kind: 'group_post'; topic: string; text: string
 /** A group project's action taps one of its members. */
 export interface GroupTapStep { kind: 'group_tap'; agentId: string; text: string }
 
-export type ActionStep = WakeStep | MessageStep | QuickAgentStep | SleepStep | NotifyStep | GroupPostStep | GroupTapStep;
+export interface NotifyDispatcherStep {
+  kind: 'notify_dispatcher';
+  text: string;
+}
+
+export const HELPER_AUTO_RULE_OPERATIONS = ['expire_provider', 'expire_rule', 'shift_priority'] as const;
+export interface HelperAutoRuleStep {
+  kind: 'helper_auto_rule';
+  operation: (typeof HELPER_AUTO_RULE_OPERATIONS)[number];
+  provider?: HelperAutoRuleProvider;
+  ruleId?: string;
+  priority?: number;
+}
+
+export const FAILOVER_DISPATCHER_ROLES = ['both', 'chat', 'work'] as const;
+export type FailoverDispatcherRole = (typeof FAILOVER_DISPATCHER_ROLES)[number];
+export interface FailoverProviderStep {
+  kind: 'failover_provider';
+  target: { kind: 'dispatcher'; role?: FailoverDispatcherRole } | { kind: 'agent'; agentId: string };
+  fallbackProviders: OrchestratorId[];
+  allowLossyHandoff: true;
+  minTargetHeadroomPercent?: number;
+  cooldownMinutes?: number;
+}
+
+export const FAILOVER_PROVIDERS = providerIdsWhere((provider) => provider.access.chat.length > 0);
+export const QUOTA_FAILOVER_REASON = 'quota_failover_action';
+export const FAILOVER_HEADROOM_PERCENT = 10;
+export const FAILOVER_COOLDOWN_MINUTES = 30;
+
+export type ActionStep = WakeStep | MessageStep | QuickAgentStep | SleepStep | NotifyStep | GroupPostStep | GroupTapStep
+  | NotifyDispatcherStep | HelperAutoRuleStep | FailoverProviderStep;
 export type ActionStepKind = ActionStep['kind'];
 
-export const ACTION_STEP_KINDS: readonly ActionStepKind[] = ['wake', 'message', 'quick', 'sleep', 'notify', 'group_post', 'group_tap'];
+export const ACTION_STEP_KINDS: readonly ActionStepKind[] = ['wake', 'message', 'quick', 'sleep', 'notify', 'group_post', 'group_tap', 'notify_dispatcher', 'helper_auto_rule', 'failover_provider'];
 export const MAX_ACTION_STEPS = 3;
 
 // ── Action ──────────────────────────────────────────────────────────────────
@@ -239,7 +292,7 @@ export type ActionRunOutcome = 'running' | 'done' | 'failed' | 'cancelled' | 'sk
 
 export interface ActionRunTrigger {
   /** schedule, once, event, catch_up (a missed schedule time), or manual (Run now). */
-  kind: 'schedule' | 'once' | 'event' | 'catch_up' | 'manual';
+  kind: 'schedule' | 'once' | 'event' | 'quota' | 'catch_up' | 'manual';
   /** When the trigger fired, epoch ms. For catch_up, the missed time. */
   at: number;
   /** One line in plain words, e.g. "release-lead went to sleep". */
@@ -270,6 +323,11 @@ export interface ActionStepResult {
   outcome: 'done' | 'failed';
   /** A permission was refused at run time, independent of display text. */
   refusal?: 'rights_refused';
+  /** Read-only evaluation evidence; execution receipts leave this unset. */
+  preview?: { affectedRuleIds: string[] } | {
+    selectedProvider?: OrchestratorId;
+    candidatesSkipped: Array<{ provider: OrchestratorId; reason: string }>;
+  };
   /** One line in plain words. */
   detail: string;
   /** A queued handoff is updated when the runtime delivers, replaces, drops, or marks it uncertain. */
@@ -283,6 +341,13 @@ export interface ActionStepResult {
   /** The agent it woke, messaged, started or put to sleep, for a link. */
   agentId?: string;
   projectId?: string;
+}
+
+export interface ActionDryRunReport {
+  actionId: string;
+  enabled: boolean;
+  trigger: { kind: ActionTrigger['kind']; wouldFire: boolean | null; detail: string };
+  steps: ActionStepResult[];
 }
 
 export interface ActionRun {

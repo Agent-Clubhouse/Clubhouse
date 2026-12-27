@@ -141,8 +141,9 @@ export function actionProjectId(a: Pick<ActionView, 'trigger' | 'steps'>, agentP
   }
   for (const s of a.steps) {
     if (s.kind === 'quick') return s.projectId;
-    if ('agentId' in s) {
-      const p = agentProject(s.agentId);
+    const target = s.kind === 'failover_provider' && s.target.kind === 'agent' ? s.target.agentId : 'agentId' in s ? s.agentId : undefined;
+    if (target) {
+      const p = agentProject(target);
       if (p) return p;
     }
   }

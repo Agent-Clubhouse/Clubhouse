@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type { ActionDryRunReport } from '../../shared/actions';
 import { IPC } from '../../shared/ipc-channels';
 import { HOST_SENDER_REFUSED_ERROR } from '../../shared/durable-config-result';
 import { createMockHostEvent, TEST_HOST_ENTRY_URL } from './__test-utils__/mock-host-event';
@@ -16,6 +17,7 @@ const { register, actions } = vi.hoisted(() => ({
     setActionEnabled: vi.fn(),
     deleteAction: vi.fn(),
     runActionNow: vi.fn(),
+    dryRunActionDraft: vi.fn(),
     actionHistory: vi.fn(),
   },
 }));
@@ -127,6 +129,24 @@ describe.each([1, 200])('with a %i-character id', length => {
     expect(await change()).toBe(operationResult);
     expect(service).toHaveBeenCalledExactlyOnceWith(id, ...args);
   });
+});
+
+it('runs a preview without entering the host mutation path', async () => {
+  const report: ActionDryRunReport = { actionId: 'A', enabled: true, trigger: { kind: 'quota', wouldFire: true, detail: 'Quota condition met.' }, steps: [] };
+  actions.runActionNow.mockReturnValue(report);
+  expect(await invoke(RUN_NOW, 'A', true)).toBe(report);
+  expect(actions.runActionNow).toHaveBeenCalledExactlyOnceWith('A', { dryRun: true });
+  expect(actions.changeActionOnHost).not.toHaveBeenCalled();
+});
+
+it('previews a new draft without creating a saved Action', async () => {
+  actions.dryRunActionDraft.mockResolvedValue({ steps: [] });
+  await expect(invoke(RUN_NOW, 'draft', true, { input, fresh: true })).resolves.toEqual({ steps: [] });
+  expect(actions.dryRunActionDraft).toHaveBeenCalledExactlyOnceWith(input, undefined, undefined);
+  expect(actions.createAction).not.toHaveBeenCalled();
+  expect(actions.changeActionOnHost).not.toHaveBeenCalled();
+  await expect(invoke(RUN_NOW, 'draft', false, { input, fresh: true })).rejects.toThrow('only be previewed');
+  expect(actions.runActionNow).not.toHaveBeenCalled();
 });
 
 describe('argument validation', () => {

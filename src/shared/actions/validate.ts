@@ -4,11 +4,20 @@
  * the owner may do each step, is checked by the engine.
  */
 
+import { HELPER_AUTO_RULE_PROVIDERS, HELPER_AUTO_RULE_PRIORITY_MIN, HELPER_AUTO_RULE_PRIORITY_MAX } from '../helper-auto-rules';
+import { parseAgentAddress } from '../agent-address';
 import { parseCron } from './cron';
 import { isHelperDifficulty } from '../helper-routing';
 import { cronToPresetFields, presetToCron } from './describe';
 import {
   ACTION_EVENT_KINDS,
+  FAILOVER_DISPATCHER_ROLES,
+  FAILOVER_PROVIDERS,
+  HELPER_AUTO_RULE_OPERATIONS,
+  QUOTA_TRIGGER_PROVIDERS,
+  type FailoverProviderStep,
+  type HelperAutoRuleStep,
+  type QuotaTrigger,
   APP_EVENT_KINDS,
   DEVICE_EVENT_KINDS,
   GIT_EVENT_KINDS,
@@ -143,8 +152,75 @@ function readSource(event: ActionEventKind, raw: unknown): ActionEventSource {
   refuse('The trigger needs an agent or a project to watch.');
 }
 
+function optionalInteger(value: unknown, field: string, min: number, max: number): number | undefined {
+  if (value === undefined) return undefined;
+  if (!whole(min, max)(value)) refuse(`${field} must be a whole number from ${min} to ${max}.`);
+  return value;
+}
+
+export function isQuotaWindowKey(value: unknown): value is string {
+  if (!nonEmpty(value) || value !== value.trim() || [...value].some((character) => character.charCodeAt(0) < 32 || character.charCodeAt(0) === 127)) return false;
+  return value === 'weekly' || value === 'fiveHour'
+    || (value.startsWith('model:') && !!value.slice(6).trim())
+    || /^bucket:[^|]+\|[^|]+\|[^|]+$/.test(value) && value.slice(7).split('|').every((part) => !!part.trim());
+}
+
+function readQuotaTrigger(raw: Record<string, unknown>): QuotaTrigger {
+  const provider = QUOTA_TRIGGER_PROVIDERS.find((id) => id === raw.provider);
+  if (!provider) refuse('Choose a provider that reports quota.');
+  if (!isQuotaWindowKey(raw.windowKey)) refuse('Enter weekly, fiveHour, model:<id>, or bucket:<group>|<window>|<bucket> (up to 200 characters).');
+  const thresholdPercent = optionalInteger(raw.thresholdPercent, 'Quota threshold', 1, 100);
+  const { onLimitReached } = raw;
+  if (!isFlag(onLimitReached)) refuse('When limit is reached must be true or false.');
+  if (thresholdPercent === undefined && onLimitReached !== true) refuse('Set a quota threshold or enable When limit is reached.');
+  const rearmPercent = optionalInteger(raw.rearmPercent, 'Quota re-arm', 0, (thresholdPercent ?? 100) - 1);
+  const cooldownMinutes = optionalInteger(raw.cooldownMinutes, 'Quota cooldown', 1, 10080);
+  return { kind: 'quota', provider, windowKey: raw.windowKey,
+    ...(thresholdPercent !== undefined && { thresholdPercent }), ...(onLimitReached !== undefined && { onLimitReached }),
+    ...(rearmPercent !== undefined && { rearmPercent }), ...(cooldownMinutes !== undefined && { cooldownMinutes }) };
+}
+
+function readHelperAutoRuleStep(raw: Record<string, unknown>): HelperAutoRuleStep {
+  const operation = HELPER_AUTO_RULE_OPERATIONS.find((value) => value === raw.operation);
+  if (!operation) refuse('Choose a helper Auto rule operation.');
+  const provider = HELPER_AUTO_RULE_PROVIDERS.find((id) => id === raw.provider);
+  if (raw.provider !== undefined && !provider) refuse('Choose a helper Auto provider.');
+  const { ruleId } = raw;
+  if (ruleId !== undefined && (typeof ruleId !== 'string' || !/^[a-zA-Z0-9_-]{1,128}$/.test(ruleId))) refuse('Enter a valid helper Auto rule ID.');
+  const priority = optionalInteger(raw.priority, 'Helper Auto rule priority', HELPER_AUTO_RULE_PRIORITY_MIN, HELPER_AUTO_RULE_PRIORITY_MAX);
+  if (operation === 'expire_provider' && !provider) refuse('Choose the helper Auto provider whose rules should expire.');
+  if (operation === 'expire_rule' && !ruleId) refuse('Enter the helper Auto rule ID to expire.');
+  if (operation === 'shift_priority' && (priority === undefined || (!provider && !ruleId))) refuse('Set a priority and choose a provider or rule ID.');
+  return { kind: 'helper_auto_rule', operation,
+    ...(provider && { provider }), ...(typeof ruleId === 'string' && { ruleId }), ...(priority !== undefined && { priority }) };
+}
+
+function readFailoverStep(raw: Record<string, unknown>): FailoverProviderStep {
+  if (raw.allowLossyHandoff !== true) refuse('Confirm the lossy summary handoff opt-in before saving a provider failover step.');
+  const { fallbackProviders, target } = raw;
+  if (!Array.isArray(fallbackProviders) || fallbackProviders.length < 1 || fallbackProviders.length > 6
+    || new Set(fallbackProviders).size !== fallbackProviders.length
+    || !fallbackProviders.every((value) => FAILOVER_PROVIDERS.includes(value))) {
+    refuse('Choose one to six distinct fallback providers that support chat.');
+  }
+  if (!isRecord(target)) refuse('Choose a provider failover target.');
+  let destination: FailoverProviderStep['target'];
+  if (target.kind === 'dispatcher') {
+    const role = FAILOVER_DISPATCHER_ROLES.find((value) => value === target.role);
+    if (target.role !== undefined && !role) refuse('Choose both Dispatcher roles, chat, or work.');
+    destination = { kind: 'dispatcher', ...(role && { role }) };
+  } else if (target.kind === 'agent' && nonEmpty(target.agentId) && !parseAgentAddress(target.agentId).machine) {
+    destination = { kind: 'agent', agentId: target.agentId };
+  } else refuse('Choose the Dispatcher or a local durable chat agent.');
+  const minTargetHeadroomPercent = optionalInteger(raw.minTargetHeadroomPercent, 'Target headroom', 1, 95);
+  const cooldownMinutes = optionalInteger(raw.cooldownMinutes, 'Failover cooldown', 5, 1440);
+  return { kind: 'failover_provider', target: destination, fallbackProviders: [...fallbackProviders], allowLossyHandoff: true,
+    ...(minTargetHeadroomPercent !== undefined && { minTargetHeadroomPercent }), ...(cooldownMinutes !== undefined && { cooldownMinutes }) };
+}
+
 function readTrigger(raw: unknown): ActionTrigger {
   if (!isRecord(raw)) refuse('A trigger is required.');
+  if (raw.kind === 'quota') return readQuotaTrigger(raw);
   if (raw.kind === 'schedule') {
     const preset: SchedulePreset = SCHEDULE_PRESETS.includes(raw.preset as never) ? raw.preset as SchedulePreset : 'cron';
     if (typeof raw.cron !== 'string') refuse('A schedule needs a cron line.');
@@ -194,7 +270,7 @@ function readTrigger(raw: unknown): ActionTrigger {
       ...(throttle && { throttle: { maxRuns: throttle.maxRuns, perMinutes: throttle.perMinutes } }),
     };
   }
-  refuse('The trigger must be a schedule, an event, or once.');
+  refuse('The trigger must be a schedule, an event, a quota threshold, or once.');
 }
 
 export const validateTrigger = (raw: unknown): Result<ActionTrigger> => resultOf(() => readTrigger(raw));
@@ -230,6 +306,10 @@ function readStep(raw: unknown, index: number): ActionStep {
     }
     case 'sleep':
       return { kind: 'sleep', agentId: agentId() };
+    case 'notify_dispatcher':
+      return { kind: 'notify_dispatcher', text: message() };
+    case 'helper_auto_rule': return readHelperAutoRuleStep(raw);
+    case 'failover_provider': return readFailoverStep(raw);
     case 'notify':
       return { kind: 'notify', text: requiredText(raw.text, `${label}’s notice text`) };
     case 'quick': {

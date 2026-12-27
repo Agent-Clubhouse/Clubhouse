@@ -38,6 +38,10 @@ export class ReadRights {
     return this.host.rights.checkSource(reader, { kind: 'event', event: 'agent.turn_ended', source: { kind: 'any' } }) === null;
   }
 
+  canReadQuota(reader: ActionOwner): boolean {
+    return this.host.rights.checkSource(reader, { kind: 'quota', provider: 'claude-code', windowKey: 'weekly', onLimitReached: true }) === null;
+  }
+
   canReadDevices(reader: ActionOwner): boolean {
     return this.host.rights.checkSource(reader, { kind: 'event', event: 'device.online', source: { kind: 'device' } }) === null;
   }
@@ -60,6 +64,7 @@ export class ReadRights {
   visibleRuns(reader: ActionOwner, runs: ActionRun[]): ActionRun[] {
     return runs.flatMap((stored) => {
       // A board's activity, and what it set off, only for a reader who may read that board now (#3672).
+      if ((stored.trigger.kind === 'quota' || this.host.action(stored.actionId)?.trigger.kind === 'quota') && !this.canReadQuota(reader)) return [];
       const board = this.boardOfRun(stored);
       if (board !== undefined && !this.readsBoard(reader, board)) return [];
       const chain = stored.chain.filter((cause) => !this.hidesBoardCause(reader, cause));

@@ -104,6 +104,8 @@ describe('actions store', () => {
       nextAt: { a: 10 }, waits: [{ actionId: 'a', agentId: 'lead', sourceAgentId: 'quick', device: { id: 'd', name: 'Mac', kind: 'computer' }, startedAt: 1, dueAt: 2, chain: ['b'], detail: 'x' }],
       offlineDevices: { d: { since: 1, notifiedActionIds: ['a'] } },
       lastUse: 3, lastFiredDate: { a: '2026-11-09' }, throttleStarts: { a: [4] }, hourlyStarts: { a: [5] }, idleFiredAt: { a: 6 },
+      quotaState: { a: { armed: false, lastFiredAt: 7, firedResetsAt: 8 } },
+      failoverLedger: { 'agent:lead': { lastFailoverAt: 9, recentProviders: [{ provider: 'claude-code', at: 9 }] } },
     };
     expect(migrations.get('actions.json')!(JSON.parse(JSON.stringify({ actions: [], state })))).toEqual({ version: 1, actions: [], state });
   });

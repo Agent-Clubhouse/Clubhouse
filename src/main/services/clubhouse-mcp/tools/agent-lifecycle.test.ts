@@ -670,6 +670,24 @@ describe('agent-lifecycle', () => {
       });
     });
 
+    it.each([undefined, true])('builds a quota Action handoff once and never resumes the old provider session (resume: %s)', async (resume) => {
+      running = false;
+      const move = { previousProvider: 'claude-code', targetProvider: 'codex-cli', reason: 'quota_failover_action', movedAt: '2026-12-27T02:00:00Z', bootstrapPending: true };
+      mocks.listDurable.mockResolvedValue([{ id: 'target', name: 'boss', orchestrator: 'codex-cli', lastSessionId: 'claude-session', providerMove: move }]);
+      mocks.readPreservedQueue.mockResolvedValue([{ messageId: 'q1', source: 'user', queuedAt: 100, text: 'Finish tests' }]);
+      mocks.buildProviderMoveBootstrap.mockResolvedValue({ text: 'SUMMARY', routedSummary: 'Moved.', sessionId: null, itemCount: 0,
+        preservedQueuedCount: 1, deliveredQueuedIds: ['q1'], remainingQueuedCount: 0, truncated: false });
+      system.spawnAgent.mockImplementationOnce(async (params: { onOutcome?: (o: unknown) => void }) => {
+        running = true;
+        params.onOutcome?.({ runtime: 'chat', resumed: false });
+      });
+      expect((await wakeWiredAgent({ ...request, mission: 'Continue work', resume })).isError).toBeFalsy();
+      expect(system.spawnAgent).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        resume: false, sessionId: undefined, providerMoveBootstrapHandled: true, mission: 'SUMMARY\n\n---\n\nContinue work',
+      }));
+      expect(mocks.updateDurableConfig).toHaveBeenCalledWith('/proj', 'target', { providerMove: { ...move, bootstrapPending: false } });
+    });
+
     it('delivers preserved queued messages on wake even without a pending provider move (#4765)', async () => {
       running = false;
       const preserved = [{ messageId: 'q1', source: 'mcp', queuedAt: 100, text: 'Queued task from before sleep' }];

@@ -345,6 +345,13 @@ function viewOf(entry: QuotaEntry, now: number, model?: string): QuotaView {
   };
 }
 
+/** Detached quota evidence for exact-window consumers. Never probes or creates a cache entry. */
+export function peekQuotaWindows(providerId: string): QuotaWindow[] {
+  return (entries.get(providerId)?.windows ?? []).map((window) => ({
+    ...window, ...(window.models && { models: [...window.models] }),
+  }));
+}
+
 /** When each cached window of a provider's limits was read (epoch ms), by window key (quota-pace.ts). Never probes. */
 export function peekQuotaWindowTimes(providerId: string): Record<string, number> {
   return Object.fromEntries((entries.get(providerId)?.windows ?? []).flatMap((w) => {
@@ -357,7 +364,9 @@ export function peekQuotaWindowTimes(providerId: string): Record<string, number>
 export function peekProviderQuota(providerId: string, options: { model?: string; now?: number } = {}): QuotaView {
   const provider = getProvider(providerId as OrchestratorId);
   if (!provider?.readPlanQuota) return { state: 'unknown', unknownReason: 'not_supported', source: 'none', asOf: null };
-  return viewOf(entryFor(providerId), options.now ?? Date.now(), options.model);
+  const entry = entries.get(providerId);
+  return entry ? viewOf(entry, options.now ?? Date.now(), options.model)
+    : { state: 'unknown', unknownReason: 'not_read', source: 'none', asOf: null, refreshAfterSeconds: 0 };
 }
 
 /**
@@ -568,7 +577,8 @@ export async function isProviderCoolingDown(providerId: string): Promise<boolean
 
 /** Synchronous with the reservation/load pass under the helper start lock. */
 export function isProviderCoolingDownNow(providerId: string, now = Date.now()): boolean {
-  return activeCooldowns(entryFor(providerId), now).length > 0;
+  const entry = entries.get(providerId);
+  return !!entry && activeCooldowns(entry, now).length > 0;
 }
 
 export interface QuotaCooldownRecheckResult {

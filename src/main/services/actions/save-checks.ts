@@ -29,6 +29,7 @@ export class SaveChecks {
       if (valid.trigger.kind === 'event' && valid.trigger.source.kind === 'agent') valid.trigger.source.agentId = canonical(valid.trigger.source.agentId);
       for (const step of valid.steps) {
         if ('agentId' in step) step.agentId = canonical(step.agentId);
+        if (step.kind === 'failover_provider' && step.target.kind === 'agent') step.target.agentId = canonical(step.target.agentId);
         if (step.kind === 'quick' && step.worktreeAgentId) step.worktreeAgentId = canonical(step.worktreeAgentId);
       }
     }
@@ -39,6 +40,21 @@ export class SaveChecks {
   checkRights(owner: ActionOwner, trigger: ActionTrigger, steps: ActionStep[]): void {
     const reason = this.refusal(owner, trigger, steps);
     if (reason) throw new ActionError('not_allowed', reason);
+  }
+
+  /** Privileged steps and quota sources cannot borrow the action owner's grants. */
+  checkSensitiveAuthor(author: ActionOwner, trigger: ActionTrigger, steps: ActionStep[]): void {
+    const source = trigger.kind === 'quota' ? this.host.rights.checkSource(author, trigger) : null;
+    if (source) throw new ActionError('not_allowed', source);
+    for (const step of steps) {
+      const reason = this.sensitiveStepRefusal(author, step);
+      if (reason) throw new ActionError('not_allowed', reason);
+    }
+  }
+
+  sensitiveStepRefusal(author: ActionOwner, step: ActionStep): string | null {
+    if (step.kind !== 'notify_dispatcher' && step.kind !== 'helper_auto_rule' && step.kind !== 'failover_provider') return null;
+    return this.host.rights.checkStep(author, step);
   }
 
   /** Why the owner may not have this trigger and these steps, or null. */
@@ -72,7 +88,12 @@ export class SaveChecks {
         if (s.worktreeAgentId) agent(s.worktreeAgentId);
       } else if (s.kind === 'message' && parseAgentAddress(s.agentId).machine) {
         if (!f.remoteMessageTarget?.(s.agentId)) throw new ActionError('invalid_input', 'The remote message target is offline, unknown, or unsupported.');
-      } else if (s.kind !== 'notify' && s.kind !== 'group_post') agent(s.agentId);
+      } else if (s.kind === 'failover_provider' && s.target.kind === 'agent') {
+        agent(s.target.agentId);
+        if (this.host.facts.isQuickAgent?.(s.target.agentId) || this.host.facts.isDispatcherOwnedAgent?.(s.target.agentId)) {
+          throw new ActionError('invalid_input', 'Choose a local durable chat agent or the Dispatcher role target.');
+        }
+      } else if ('agentId' in s) agent(s.agentId);
     }
   }
 

@@ -33,7 +33,9 @@ import {
   suggestActionName,
   suggestSubscriptionName,
   validateTrigger,
+  describeTrigger,
   type Action,
+  type ActionDryRunReport,
   type ActionEventKind,
   type ActionNames,
   type ActionOwner,
@@ -48,10 +50,11 @@ import { parseAgentAddress } from '../../../shared/agent-address';
 import type { AppEvent } from '../app-event-bus';
 import { deadlineTimer } from '../timing';
 import { AgentActivity } from './agent-activity';
-import type { EngineDeps, EngineObservation, EngineState, ObservationBody, PersistedWait, RunReasonCode } from './engine-ports';
+import type { EngineDeps, EngineObservation, EngineState, ObservationBody, PersistedWait, RunReasonCode, StepContext } from './engine-ports';
 import { agentSubject, delayMsOf, matchesSource, occurrenceDetail, occurrencesFor, recheckFields, type Occurrence } from './event-occurrences';
 import { ReadRights } from './read-rights';
 import { RunRecord } from './run-record';
+import { evaluateQuotaTrigger } from './quota-trigger';
 import { SaveChecks } from './save-checks';
 
 export type * from './engine-ports';
@@ -76,10 +79,11 @@ const HOUR_MS = 60 * 60 * 1000;
 const SOURCE_UNREADABLE = 'The source permission or read access is no longer available';
 
 /** State kept per action, dropped with the action. */
-const PER_ACTION_STATE = ['lastFiredDate', 'throttleStarts', 'hourlyStarts', 'idleFiredAt'] as const;
+const PER_ACTION_STATE = ['lastFiredDate', 'throttleStarts', 'hourlyStarts', 'idleFiredAt', 'quotaState'] as const;
 
 function hasStepTarget(step: ActionStep, agentId: string): boolean {
   if (step.kind === 'quick') return step.worktreeAgentId === agentId;
+  if (step.kind === 'failover_provider') return step.target.kind === 'agent' && step.target.agentId === agentId;
   return 'agentId' in step && step.agentId === agentId;
 }
 
@@ -111,6 +115,7 @@ interface QueuedRun {
   trigger: ActionRunTrigger;
   chain: string[];
   runId: string;
+  author?: ActionOwner;
 }
 
 interface EventBatch {
@@ -313,6 +318,8 @@ export class ActionsEngine {
 
   canReadDevices(reader: ActionOwner): boolean { return this.reads.canReadDevices(reader); }
 
+  canReadQuota(reader: ActionOwner): boolean { return this.reads.canReadQuota(reader); }
+
   readsBoard(reader: ActionOwner, groupProjectId: string): boolean { return this.reads.readsBoard(reader, groupProjectId); }
 
   /** Passive recorded fields only. No receipt refresh, mutation, timers or put. */
@@ -463,6 +470,7 @@ export class ActionsEngine {
     const valid = this.checks.validInput(input);
     this.checks.checkRights(current.owner, valid.trigger, valid.steps);
     this.checks.checkPersonBoardAuthor(current.owner, [current.trigger, valid.trigger], author);
+    if (author.kind !== 'user' && author.kind !== 'app') this.checks.checkSensitiveAuthor(author, valid.trigger, valid.steps);
     const authorCeiling = current.owner.kind === 'group_project' ? this.checks.checkGroupAuthor(author, valid.steps) : undefined;
     if (current.owner.kind === 'group_project' && current.quickAccess !== 'full_access' && valid.steps.some((step) => step.kind === 'quick')) throw new ActionError('not_allowed', 'This Action was not authorized to start quick agents.');
     this.checks.checkTargets(valid.trigger, valid.steps);
@@ -486,6 +494,7 @@ export class ActionsEngine {
     delete next.problem;
     if (next.enabled) delete next.offReason;
     this.actions.set(id, next);
+    if (JSON.stringify(current.trigger) !== JSON.stringify(next.trigger)) delete this.state.quotaState?.[id];
     if (next.enabled && this.enforceLifetime(next)) return this.require(id);
     this.dropWaits(id);
     this.cancelQueued(id, 'edited', 'The action was edited before this run started');
@@ -501,6 +510,7 @@ export class ActionsEngine {
     const current = this.require(id);
     // Turning it on checks rights again: what was allowed may not be now.
     if (enabled) this.checks.checkRights(current.owner, current.trigger, current.steps);
+    if (enabled && author.kind !== 'user' && author.kind !== 'app') this.checks.checkSensitiveAuthor(author, current.trigger, current.steps);
     if (enabled) this.checks.checkPersonBoardAuthor(current.owner, [current.trigger], author);
     if (enabled && current.owner.kind === 'group_project') {
       this.checks.checkGroupAuthor(author, current.steps);
@@ -565,8 +575,91 @@ export class ActionsEngine {
   runNow(id: string, author?: ActionOwner): string {
     const action = this.require(id);
     if (author && action.owner.kind === 'group_project') this.checks.checkGroupAuthor(author, action.steps);
+    if (author) this.checks.checkSensitiveAuthor(author, action.trigger, action.steps);
     this.observe(action, { type: 'trigger', trigger: 'manual' });
-    return this.fire(action, { kind: 'manual', at: this.now(), detail: 'Run now' }, []);
+    return this.fire(action, { kind: 'manual', at: this.now(), detail: 'Run now' }, [], { author });
+  }
+
+  private readonly failoverLedger: NonNullable<import('./engine-ports').StepContext['failoverLedger']> = {
+    get: (target) => Object.prototype.hasOwnProperty.call(this.state.failoverLedger ?? {}, target) ? this.state.failoverLedger?.[target] : undefined,
+    record: async (target, provider, now) => {
+      const ledger = this.state.failoverLedger ??= {};
+      const recent = this.failoverLedger.get(target)?.recentProviders ?? [];
+      const oldest = now - 2 * 1440 * 60_000;
+      for (const [id, entry] of Object.entries(ledger)) if (entry.lastFailoverAt < oldest) delete ledger[id];
+      ledger[target] = { lastFailoverAt: now, recentProviders: [
+        ...recent.filter((entry) => entry.at > oldest && entry.provider !== provider), { provider, at: now },
+      ] };
+      this.saveState();
+      await this.deps.storage.flush?.();
+    },
+  };
+
+  private evaluateQuota(action: Action & { trigger: Extract<Action['trigger'], { kind: 'quota' }> }, now: number, useSavedState = true) {
+    const quota = this.deps.facts.quota;
+    return evaluateQuotaTrigger(action.trigger, quota?.windows(action.trigger.provider) ?? [], useSavedState ? this.state.quotaState?.[action.id] : undefined, now, quota?.staleMs ?? 0);
+  }
+
+  handleQuotaSignal(provider: string, chain: string[] = []): void {
+    if (!this.started || this.suspendedAt !== null) return;
+    const now = this.now();
+    for (const action of this.list()) {
+      if (!action.enabled || action.trigger.kind !== 'quota' || action.trigger.provider !== provider
+        || chain.includes(action.id) || chain.length >= MAX_CHAIN_DEPTH
+        || this.deps.rights.checkSource(action.owner, action.trigger)) continue;
+      const result = this.evaluateQuota({ ...action, trigger: action.trigger }, now);
+      if (result.state) {
+        (this.state.quotaState ??= {})[action.id] = result.state;
+        this.saveState();
+      }
+      if (result.fire) {
+        this.observe(action, { type: 'trigger', trigger: 'quota' });
+        this.fire(action, { kind: 'quota', at: now, detail: result.detail }, chain);
+      }
+    }
+  }
+
+  dryRun(id: string, author: ActionOwner = { kind: 'user' }): Promise<ActionDryRunReport> {
+    const action = this.require(id);
+    if (action.owner.kind === 'app') throw new ActionError('not_found', 'No action with that id.');
+    return this.preview(action, author, true);
+  }
+
+  dryRunDraft(input: unknown, owner: ActionOwner, existing?: Action): Promise<ActionDryRunReport> {
+    const valid = this.checks.validInput(input);
+    const now = this.now();
+    const action: Action = {
+      ...valid, owner, id: existing?.id ?? '', createdAt: existing?.createdAt ?? now, updatedAt: now,
+      enabled: existing?.enabled ?? valid.enabled, runsUsed: existing?.runsUsed,
+      quickAccess: existing ? existing.quickAccess : owner.kind === 'group_project' ? 'full_access' : undefined,
+      name: valid.name ?? suggestActionName(valid, this.names()),
+    };
+    return this.preview(action, { kind: 'user' }, !!existing && JSON.stringify(existing.trigger) === JSON.stringify(valid.trigger));
+  }
+
+  private async preview(action: Action, author: ActionOwner, useSavedState: boolean): Promise<ActionDryRunReport> {
+    const { trigger, owner } = action;
+    const rights = this.deps.rights;
+    const refused = rights.checkSource(owner, trigger) ?? rights.checkSource(author, trigger);
+    const now = this.now();
+    const evaluated = !refused && trigger.kind === 'quota' ? this.evaluateQuota({ ...action, trigger }, now, useSavedState) : undefined;
+    const detail = refused ?? evaluated?.detail ?? describeTrigger(trigger, this.names());
+    const wouldFire = refused || !action.enabled || this.lifetimeReason(action) ? false : evaluated?.fire ?? null;
+    const steps = await Promise.all(action.steps.map(async (step): Promise<ActionStepResult> => {
+      const missingQuickAccess = step.kind === 'quick' && owner.kind === 'group_project' && action.quickAccess !== 'full_access';
+      const reason = missingQuickAccess ? 'This Action was not authorized to start quick agents.'
+        : rights.checkStep(owner, step) ?? (author.kind !== 'user' ? rights.checkStep(author, step) : null);
+      if (reason || refused) return { kind: step.kind, outcome: 'failed', detail: reason ?? refused!, refusal: 'rights_refused' };
+      const ctx: StepContext = { action, runId: '', chain: [], failoverLedger: this.failoverLedger, dispatcherAgentId: this.deps.facts.dispatcherAgentId?.(),
+        ...(evaluated && { trigger: { kind: 'quota' as const, at: now, detail: evaluated.detail } }) };
+      try {
+        return await this.deps.steps.dryRun?.(step, ctx) ?? { kind: step.kind, outcome: 'failed', detail: 'Preview is unavailable.' };
+      } catch (err) {
+        // telemetry-exempt: dry run reports the error without recording it
+        return { kind: step.kind, outcome: 'failed', detail: err instanceof Error ? err.message : String(err) };
+      }
+    }));
+    return { actionId: action.id, enabled: action.enabled, trigger: { kind: trigger.kind, wouldFire, detail }, steps };
   }
 
   private require(id: string): Action {
@@ -1220,7 +1313,10 @@ export class ActionsEngine {
   }
 
   /** Start a run, or skip or queue it. Returns the run id. */
-  private fire(action: Action, trigger: ActionRunTrigger, chain: string[], opts: { forceQueue?: boolean } = {}): string {
+  private fire(action: Action, trigger: ActionRunTrigger, chain: string[], opts: { forceQueue?: boolean; author?: ActionOwner } = {}): string {
+    if (trigger.kind === 'quota' && this.deps.rights.checkSource(action.owner, action.trigger)) {
+      return this.recordOnly(action, this.reads.redactedTrigger(trigger), [], 'skipped', 'rights_refused', SOURCE_UNREADABLE);
+    }
     if (action.trigger.kind === 'event' && action.trigger.source.kind === 'device' && trigger.device === undefined) {
       trigger = { ...trigger, device: null };
     }
@@ -1242,7 +1338,7 @@ export class ActionsEngine {
     if (ended) return this.recordOnly(action, trigger, chain, 'skipped', 'lifetime_limit', ended);
     const filtered = this.eventFilterReason(action);
     if (filtered) return this.recordOnly(action, trigger, chain, 'skipped', 'event_filter', filtered);
-    const run: QueuedRun = { trigger, chain, runId: this.newId('run') };
+    const run: QueuedRun = { trigger, chain, runId: this.newId('run'), author: opts.author };
     const queue = this.running.get(action.id);
     if (queue) {
       if ((action.overlap === 'queue' || opts.forceQueue) && queue.length < MAX_QUEUED_RUNS) {
@@ -1302,6 +1398,10 @@ export class ActionsEngine {
       return null;
     }
     if (this.skipAtHourlyLimit(action, run, this.running.get(action.id))) return null;
+    if (run.trigger.kind === 'quota' && this.deps.rights.checkSource(action.owner, action.trigger)) {
+      this.recordOnly(action, this.reads.redactedTrigger(run.trigger), [], 'cancelled', 'rights_refused', SOURCE_UNREADABLE);
+      return null;
+    }
     const readable = this.reads.readableTurnTrigger(action, run.trigger);
     if (!readable) {
       this.recordOnly(action, this.reads.redactedTrigger(run.trigger), [], 'cancelled', 'rights_refused', SOURCE_UNREADABLE);
@@ -1316,8 +1416,16 @@ export class ActionsEngine {
     return readable;
   }
 
+  private async auditFailoverRefusal(step: Extract<ActionStep, { kind: 'failover_provider' }>, action: Action, runId: string, chain: string[]): Promise<void> {
+    try {
+      await this.deps.steps.auditFailoverRefusal?.(step, { action, runId, chain, dispatcherAgentId: this.deps.facts.dispatcherAgentId?.() });
+    } catch {
+      // telemetry-exempt: a failed audit write cannot change the already recorded permission refusal
+    }
+  }
+
   /** One run that may start: fire or queuedStart checked it just now. */
-  private async runOnce(action: Action, { trigger, chain, runId }: QueuedRun): Promise<void> {
+  private async runOnce(action: Action, { trigger, chain, runId, author }: QueuedRun): Promise<void> {
     const actionId = action.id;
     if (action.trigger.kind !== 'once' && this.actions.has(actionId)) {
       if (action.trigger.kind === 'event') {
@@ -1345,8 +1453,13 @@ export class ActionsEngine {
       observe: (body) => this.observe(action, body),
     });
     // What it watches is checked again on every run too: a mechanical failure, like a step.
-    const sourceRefused = this.deps.rights.checkSource(action.owner, action.trigger, this.reads.deletionWitnessFor(trigger));
-    if (sourceRefused) record.refuse(`Couldn’t run: ${sourceRefused}`);
+    const sourceRefusal = () => this.deps.rights.checkSource(action.owner, action.trigger, this.reads.deletionWitnessFor(trigger))
+      ?? (author && action.trigger.kind === 'quota' ? this.deps.rights.checkSource(author, action.trigger) : null);
+    const sourceRefused = sourceRefusal();
+    if (sourceRefused) {
+      record.refuse(`Couldn’t run: ${sourceRefused}`);
+      for (const step of action.steps) if (step.kind === 'failover_provider') await this.auditFailoverRefusal(step, action, runId, chain);
+    }
     for (const step of sourceRefused ? [] : action.steps) {
       const currentTrigger = this.reads.readableTurnTrigger(action, trigger);
       if (!currentTrigger) {
@@ -1357,7 +1470,9 @@ export class ActionsEngine {
       trigger = currentTrigger;
       record.run.trigger = trigger;
       // Rights are checked again on every run: what was allowed may not be now.
-      const refused = this.deps.rights.checkStep(action.owner, step);
+      const stepRefusal = () => this.deps.rights.checkStep(action.owner, step)
+        ?? (author ? this.checks.sensitiveStepRefusal(author, step) : null);
+      const refused = stepRefusal();
       if (step.kind === 'quick' && action.owner.kind === 'group_project' && action.quickAccess !== 'full_access') {
         const reason = 'Couldn’t run: This Action was not authorized to start quick agents.';
         record.refuseStep(step.kind, reason, reason);
@@ -1365,6 +1480,7 @@ export class ActionsEngine {
       }
       if (refused) {
         record.refuseStep(step.kind, `Couldn’t run: ${refused}`, refused);
+        if (step.kind === 'failover_provider') await this.auditFailoverRefusal(step, action, runId, chain);
         break;
       }
       const receipt = record.nextStep();
@@ -1373,6 +1489,8 @@ export class ActionsEngine {
       try {
         const stall = this.stallDeliveries.get(trigger);
         result = await this.deps.steps.run(step, { action, runId, stepIndex: receipt.stepIndex, dispatcherAgentId: this.deps.facts.dispatcherAgentId?.(), chain: [...chain, actionId], trigger, deliveryChanged: receipt.deliveryChanged,
+          failoverLedger: this.failoverLedger,
+          stillAllowed: () => !sourceRefusal() && !stepRefusal(),
           ...(stall && {
             stallSummary: () => this.activity.stallSummary(action.owner, stall.agentId, stall.summary),
             stallGenericSummary: stall.summary,

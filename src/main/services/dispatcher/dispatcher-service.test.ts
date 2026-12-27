@@ -1776,6 +1776,76 @@ describe('Choose models yourself (#3191)', () => {
   });
 });
 
+describe('moving providers for a quota Action (#6724)', () => {
+  const ids = ['durable_1', 'durable_2'];
+  const record = (dir: string) => h.agents.get(dir)?.[0];
+  const save = (dir: string, id: string) => agentConfig.updateDurableConfig(dir, id, {
+    orchestrator: 'codex-cli', model: 'default', effort: null, contextWindow: null,
+    providerMove: { previousProvider: 'claude-code', targetProvider: 'codex-cli', reason: 'quota_failover_action', movedAt: 'now', bootstrapPending: true },
+  });
+  const moved = { provider: 'codex-cli', model: 'default', effort: null, contextWindow: null };
+
+  beforeEach(async () => {
+    h.enabledProviders = ['claude-code', 'codex-cli'];
+    await svc.setDispatcherEnabled(true);
+    await settle();
+  });
+
+  it('refuses one role while both share a provider, other agents, and a Dispatcher that is off, without moving', async () => {
+    const move = vi.fn(async () => {});
+    await expect(svc.withDispatcherQuotaProviderMove('work', 'codex-cli', ['durable_1'], move)).rejects.toThrow('shares its provider across roles');
+    await expect(svc.withDispatcherQuotaProviderMove('both', 'codex-cli', ['durable_1', 'replaced'], move)).rejects.toThrow('roles changed');
+    await expect(svc.withDispatcherQuotaProviderMove('both', 'codex-cli', ['durable_1'], move)).rejects.toThrow('roles changed');
+    await svc.setDispatcherEnabled(false);
+    await expect(svc.withDispatcherQuotaProviderMove('both', 'codex-cli', ids, move)).rejects.toThrow('disabled');
+    expect(move).not.toHaveBeenCalled();
+  });
+
+  it('moves both roles, reads their records back and leaves no picks when models are shared', async () => {
+    await svc.withDispatcherQuotaProviderMove('both', 'codex-cli', ids, async () => { await save(dispatcherDir(), ids[0]); await save(chatDir(), ids[1]); });
+    await settle();
+    expect(svc.getDispatcherState().config).toMatchObject({ orchestrator: 'codex-cli' });
+    expect(svc.getDispatcherChatConfig()).toMatchObject({ orchestrator: 'codex-cli' });
+    expect(svc.getDispatcherState().models.byHand).toBe(false);
+    expect(getSettings().models).toBeUndefined();
+  });
+
+  it('moves one hand-picked role with its pick, so its next start does not undo it', async () => {
+    await svc.setDispatcherModels({ byHand: true });
+    const chatPick = svc.getDispatcherState().models.chat;
+    await svc.withDispatcherQuotaProviderMove('work', 'codex-cli', [ids[0]], () => save(dispatcherDir(), ids[0]));
+    await settle();
+    expect(svc.getDispatcherState().models).toEqual({ byHand: true, work: moved, chat: chatPick });
+    await svc.prepareDispatcherSessionStart(dispatcherDir(), ids[0]);
+    expect(record(dispatcherDir())?.orchestrator).toBe('codex-cli');
+    expect(record(chatDir())?.orchestrator).toBe('claude-code');
+  });
+
+  it('keeps the pick of only the role that was saved when the move fails, and passes the failure on', async () => {
+    await svc.setDispatcherModels({ byHand: true });
+    const chatPick = svc.getDispatcherState().models.chat;
+    await expect(svc.withDispatcherQuotaProviderMove('both', 'codex-cli', ids, async () => {
+      await save(dispatcherDir(), ids[0]);
+      throw new Error('disk full');
+    })).rejects.toThrow('disk full');
+    expect(svc.getDispatcherState().models).toEqual({ byHand: true, work: moved, chat: chatPick });
+  });
+
+  it('waits for a change already under way and holds the next one until the move ends', async () => {
+    await svc.setDispatcherModels({ byHand: true });
+    const order: string[] = [];
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    const moving = svc.withDispatcherQuotaProviderMove('work', 'codex-cli', [ids[0]], async () => { order.push('move'); await held; await save(dispatcherDir(), ids[0]); order.push('saved'); });
+    const next = svc.setDispatcherModels({ role: 'work', provider: 'claude-code' }).then(() => order.push('pick'));
+    await vi.waitFor(() => expect(order).toEqual(['move']));
+    release();
+    await Promise.all([moving, next]);
+    expect(order).toEqual(['move', 'saved', 'pick']);
+    expect(record(dispatcherDir())?.orchestrator).toBe('claude-code');
+  });
+});
+
 describe('chosenModelUpdates (#3191)', () => {
   const record: DurableAgentConfig = { id: 'a', name: 'D', color: 'indigo', createdAt: 'now', orchestrator: 'claude-code', model: 'opus', effort: 'high' };
 

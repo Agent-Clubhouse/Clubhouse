@@ -5,6 +5,10 @@
 
 import {
   DEFAULT_PRESET_FIELDS,
+  QUOTA_TRIGGER_PROVIDERS,
+  type FailoverDispatcherRole,
+  type HelperAutoRuleStep,
+  type QuotaTriggerProvider,
   DEFAULT_COALESCE_SECONDS,
   cronToPresetFields,
   presetToCron,
@@ -19,7 +23,7 @@ import {
 } from '../../../shared/actions';
 import type { HelperDifficulty } from '../../../shared/helper-routing';
 
-export type WhenKind = 'schedule' | 'event' | 'once';
+export type WhenKind = ActionInput['trigger']['kind'];
 
 export interface StepDraft {
   kind: ActionStepKind;
@@ -38,6 +42,8 @@ export interface StepDraft {
   delivery: '' | 'queue' | 'steer';
   latestOnly?: boolean;
   maxWaitMinutes: string;
+  helperRule?: { operation: HelperAutoRuleStep['operation']; provider: string; ruleId: string; priority: string };
+  failover?: { target: 'dispatcher' | 'agent'; role: FailoverDispatcherRole; providers: string[]; allowLossyHandoff: boolean; headroom: string; cooldown: string };
 }
 
 export interface ActionDraft {
@@ -72,12 +78,15 @@ export interface ActionDraft {
   coalesceSeconds: string;
   throttleMaxRuns: string;
   throttlePerMinutes: string;
+  quota: { provider: QuotaTriggerProvider; windowKey: string; threshold: string; limit: boolean; rearm: string; cooldown: string };
   steps: StepDraft[];
   overlap: OverlapRule;
 }
 
 export function emptyStep(kind: ActionStepKind = 'wake'): StepDraft {
-  return { kind, agentId: '', text: '', projectId: '', topic: '', worktreeAgentId: '', orchestrator: '', model: '', difficulty: 'medium', delivery: '', maxWaitMinutes: '' };
+  return { ...(kind === 'helper_auto_rule' && { helperRule: { operation: 'expire_provider' as const, provider: '', ruleId: '', priority: '' } }),
+    ...(kind === 'failover_provider' && { failover: { target: 'dispatcher' as const, role: 'both' as const, providers: [''], allowLossyHandoff: false, headroom: '', cooldown: '' } }),
+    kind, agentId: '', text: '', projectId: '', topic: '', worktreeAgentId: '', orchestrator: '', model: '', difficulty: 'medium', delivery: '', maxWaitMinutes: '' };
 }
 
 const pad = (n: number) => String(n).padStart(2, '0');
@@ -115,6 +124,7 @@ export function newDraft(now = Date.now()): ActionDraft {
     coalesceSeconds: '',
     throttleMaxRuns: '',
     throttlePerMinutes: '',
+    quota: { provider: QUOTA_TRIGGER_PROVIDERS[0], windowKey: 'weekly', threshold: '90', limit: false, rearm: '', cooldown: '' },
     steps: [emptyStep()],
     overlap: 'skip',
   };
@@ -132,7 +142,17 @@ function stepToDraft(s: ActionStep): StepDraft {
       maxWaitMinutes: s.maxWaitMinutes !== undefined ? String(s.maxWaitMinutes) : '',
     };
     case 'sleep': return { ...d, agentId: s.agentId };
+    case 'notify_dispatcher':
     case 'notify': return { ...d, text: s.text };
+    case 'helper_auto_rule': return { ...d, helperRule: { operation: s.operation, provider: s.provider ?? '', ruleId: s.ruleId ?? '', priority: String(s.priority ?? '') } };
+    case 'failover_provider': return {
+      ...d, ...(s.target.kind === 'agent' && { agentId: s.target.agentId }),
+      failover: {
+        target: s.target.kind, role: s.target.kind === 'dispatcher' ? s.target.role ?? 'both' : 'both',
+        providers: [...s.fallbackProviders], allowLossyHandoff: s.allowLossyHandoff,
+        headroom: String(s.minTargetHeadroomPercent ?? ''), cooldown: String(s.cooldownMinutes ?? ''),
+      },
+    };
     case 'quick': return {
       ...d, projectId: s.projectId, worktreeAgentId: s.worktreeAgentId ?? '', text: s.prompt, orchestrator: s.orchestrator ?? '', model: s.model ?? '', difficulty: s.difficulty ?? 'medium',
     };
@@ -156,6 +176,10 @@ export function draftFrom(input: Partial<ActionInput>, now = Date.now()): Action
     Object.assign(d, { when: 'schedule', preset: t.preset, cron: t.cron, missed: t.missed, time: `${pad(f.hour)}:${pad(f.minute)}`, weekday: f.weekday, minute: f.minute });
   } else if (t?.kind === 'once') {
     Object.assign(d, { when: 'once', onceAt: toLocalInput(t.at) });
+  } else if (t?.kind === 'quota') {
+    d.when = 'quota';
+    d.quota = { provider: t.provider, windowKey: t.windowKey, threshold: String(t.thresholdPercent ?? ''), limit: t.onLimitReached ?? false,
+      rearm: String(t.rearmPercent ?? ''), cooldown: String(t.cooldownMinutes ?? '') };
   } else if (t?.kind === 'event') {
     d.when = 'event';
     d.event = t.event;
@@ -203,7 +227,23 @@ function stepFromDraft(s: StepDraft): Record<string, unknown> {
       ...(s.maxWaitMinutes.trim() && { maxWaitMinutes: Number(s.maxWaitMinutes) }),
     };
     case 'sleep': return { kind: 'sleep', agentId: s.agentId };
-    case 'notify': return { kind: 'notify', text: s.text };
+    case 'notify_dispatcher':
+    case 'notify': return { kind: s.kind, text: s.text };
+    case 'helper_auto_rule': {
+      const rule = s.helperRule!;
+      return { kind: s.kind, operation: rule.operation,
+        ...(rule.operation !== 'expire_rule' && rule.provider && { provider: rule.provider }),
+        ...(rule.operation !== 'expire_provider' && rule.ruleId.trim() && { ruleId: rule.ruleId.trim() }),
+        ...(rule.operation === 'shift_priority' && rule.priority.trim() && { priority: Number(rule.priority) }) };
+    }
+    case 'failover_provider': {
+      const failover = s.failover!;
+      return { kind: s.kind,
+        target: failover.target === 'agent' ? { kind: 'agent', agentId: s.agentId } : { kind: 'dispatcher', role: failover.role },
+        fallbackProviders: failover.providers.filter(Boolean), allowLossyHandoff: failover.allowLossyHandoff,
+        ...(failover.headroom.trim() && { minTargetHeadroomPercent: Number(failover.headroom) }),
+        ...(failover.cooldown.trim() && { cooldownMinutes: Number(failover.cooldown) }) };
+    }
     case 'quick': return {
       kind: 'quick', projectId: s.projectId, prompt: s.text,
       ...(s.worktreeAgentId && { worktreeAgentId: s.worktreeAgentId }),
@@ -233,6 +273,11 @@ export function draftToInput(d: ActionDraft, now = Date.now()): { ok: true; inpu
     if (!Number.isFinite(at)) return { ok: false, error: 'Pick a date and time.' };
     if (at <= now) return { ok: false, error: 'Pick a time in the future.' };
     trigger = { kind: 'once', at };
+  } else if (d.when === 'quota') {
+    const q = d.quota;
+    trigger = { kind: 'quota', provider: q.provider, windowKey: q.windowKey,
+      ...(q.threshold.trim() && { thresholdPercent: Number(q.threshold) }), ...(q.limit && { onLimitReached: true }),
+      ...(q.rearm.trim() && { rearmPercent: Number(q.rearm) }), ...(q.cooldown.trim() && { cooldownMinutes: Number(q.cooldown) }) };
   } else {
     const timing = d.source === 'any' ? 'coalesce' : d.event === 'agent.idle' || d.event === 'agent.no_progress' || d.event === 'agent.message_queued' || d.event === 'group_project.board_idle' ? 'delay' : d.timing;
     const delay = timing === 'delay' && d.delay.trim() !== '' ? Number(d.delay) : undefined;

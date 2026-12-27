@@ -82,7 +82,7 @@ vi.mock('../../actions', async () => {
         repoOwner: (p) => ({ projectId: projects.find((x) => x.path === p)?.id }),
         dispatcherAgentId: () => (h.dispatchers.has('dispatcher') ? 'dispatcher' : undefined),
       },
-      steps: { run: async (step, ctx) => { h.stepCalls.push({ step, ctx }); return { kind: step.kind, outcome: 'done', detail: 'ok' }; } },
+      steps: { dryRun: async (step) => ({ kind: step.kind, outcome: 'done', detail: 'Read-only preview' }), run: async (step, ctx) => { h.stepCalls.push({ step, ctx }); return { kind: step.kind, outcome: 'done', detail: 'ok' }; } },
       rights: h.rights = createGrantRights({
         agentName,
         parentOf: (id) => h.known.get(id)?.parentAgentId,
@@ -136,12 +136,14 @@ vi.mock('../../actions', async () => {
     setActionEnabled: vi.fn((id: string, enabled: boolean, author?: ActionOwner) => { visible(id); return view(e().setEnabled(id, enabled, author)); }),
     deleteAction: vi.fn((id: string) => { visible(id); e().remove(id); }),
     runActionNow: vi.fn((id: string, author?: ActionOwner) => { visible(id); return { runId: e().runNow(id, author) }; }),
+    dryRunAction: vi.fn((id: string, reader: ActionOwner) => e().dryRun(id, reader)),
     actionHistory: vi.fn((id: string, reader?: ActionOwner) => (e().get(id)?.owner.kind === 'app' ? [] : e().history(id, reader).sort((x, y) => y.startedAt - x.startedAt))),
     canWatchAgentActivity: (reader: ActionOwner) => e().canWatchAgentActivity(reader),
     canReadDevices: (reader: ActionOwner) => e().canReadDevices(reader),
     // As index.ts: the running engine's own rights, never a fallback to yes.
     readsActionBoard: (reader: ActionOwner, action: Pick<Action, 'trigger'>) => {
       const { trigger } = action;
+      if (trigger.kind === 'quota') return e().canReadQuota(reader);
       if (trigger.kind !== 'event' || trigger.source.kind !== 'group_project') return true;
       if (reader.kind !== 'agent' && reader.kind !== 'dispatcher') return true;
       e();
@@ -1153,6 +1155,20 @@ describe('action tools', () => {
       const sleep = await call('dispatcher', 'create_action', { trigger: DAILY, steps: [{ kind: 'sleep', agentId }] });
       expect(sleep.body.error).toEqual({ code: 'not_allowed', message: 'The Dispatcher’s actions can’t put it to sleep.' });
     });
+  });
+
+  it('creates a quota Action, lists its definition, and dry runs it without writing run history', async () => {
+    const trigger = { kind: 'quota', provider: 'antigravity-cli', windowKey: 'bucket:Gemini Models|weekly|Weekly limit', thresholdPercent: 90, cooldownMinutes: 75 };
+    const steps = [{ kind: 'notify_dispatcher', text: 'Quota is nearly used' }];
+    const created = await call('dispatcher', 'create_action', { trigger, steps });
+    expect(created.isError).toBe(false);
+    expect(created.body.action).toMatchObject({ trigger, steps, description: expect.stringContaining('Notify the Dispatcher') });
+    const id = created.body.action.id;
+    const preview = await call('dispatcher', 'run_action', { id, dryRun: true });
+    expect(preview.body).toMatchObject({ dryRun: true, report: { trigger: { kind: 'quota', wouldFire: false }, steps: [{ kind: 'notify_dispatcher', outcome: 'done' }] } });
+    expect(actions.runActionNow).not.toHaveBeenCalled();
+    expect(h.history.size).toBe(0);
+    expect((await call('dispatcher', 'action_history', { id })).body).toMatchObject({ action: { trigger, steps }, runs: [] });
   });
 
   describe('action_history', () => {

@@ -10,6 +10,7 @@ import { createGrantRights } from './rights';
 import type { Grant } from '../../../shared/agent-grants';
 import { sanitizeActions, settleInterruptedRuns } from './actions-store';
 import { backgroundActionSpecs, UPKEEP_IDLE_ACTION } from '../dispatcher/dispatcher-background-plan';
+import type { QuotaWindow } from '../../../shared/helper-routing';
 import type { AgentSleepInfo } from '../../../shared/types';
 import {
   ActionsEngine,
@@ -68,6 +69,7 @@ interface Setup {
   /** Agents waiting on the person right now. */
   waiting?: Set<string>;
   stepImpl?: (step: ActionStep, ctx: StepContext) => Promise<ActionStepResult>;
+  previewImpl?: (step: ActionStep, ctx: StepContext) => Promise<ActionStepResult>;
   refuse?: (step: ActionStep) => string | null;
   refuseSource?: (trigger: Action['trigger']) => string | null;
   maxActions?: number;
@@ -134,6 +136,7 @@ function setup(opts: Setup = {}) {
     },
     facts,
     steps: {
+      dryRun: opts.previewImpl,
       run: async (step, ctx) => {
         stepCalls.push({ step, ctx });
         if (opts.stepImpl) return opts.stepImpl(step, ctx);
@@ -156,6 +159,77 @@ function setup(opts: Setup = {}) {
 const notify: ActionStep = { kind: 'notify', text: 'hi' };
 const weekdays9 = { kind: 'schedule', preset: 'weekdays', cron: '0 9 * * 1-5', missed: 'skip' } as const;
 const user = { kind: 'user' } as const;
+
+describe('quota Actions', () => {
+  const trigger = {
+    kind: 'quota', provider: 'antigravity-cli', windowKey: 'bucket:Gemini Models|weekly|Weekly limit',
+    thresholdPercent: 90, rearmPercent: 80, cooldownMinutes: 60,
+  } as const;
+  const bucket = (group: string, usedPercent: number, asOf: number, resetsAt = START + 7 * 24 * 60 * MIN): QuotaWindow => ({
+    name: 'agy_bucket', group, window: 'weekly', bucket: 'Weekly limit', usedPercent, asOf, resetsAt,
+  });
+  it('isolates buckets, persists across restart, re-arms through hysteresis and rollover, and observes cooldown', async () => {
+    let windows: QuotaWindow[] = [];
+    const facts = { quota: { windows: () => windows, staleMs: 15 * MIN } };
+    const first = setup({ facts });
+    first.engine.start();
+    const action = first.engine.create({ trigger, steps: [notify] }, user);
+    windows = [bucket('Claude and GPT models', 100, START), bucket('Gemini Models', 91, START - 16 * MIN)];
+    first.engine.handleQuotaSignal('antigravity-cli');
+    expect(first.stepCalls).toHaveLength(0);
+    windows = [bucket('Gemini Models', 91, START)];
+    first.engine.handleQuotaSignal('claude-code');
+    expect(first.stepCalls).toHaveLength(0);
+    first.engine.handleQuotaSignal('antigravity-cli');
+    await flush();
+    expect(first.history(action.id)).toMatchObject([{ trigger: { kind: 'quota' }, outcome: 'done' }]);
+    expect(first.saved.state.quotaState?.[action.id]).toMatchObject({ armed: false, lastFiredAt: START });
+    first.engine.stop();
+
+    const next = setup({ facts, ...first.saved, start: START + 60 * MIN });
+    next.engine.start();
+    const read = async (used: number, reset?: number) => {
+      windows = [bucket('Gemini Models', used, next.clock.now(), reset)];
+      next.engine.handleQuotaSignal('antigravity-cli');
+      await flush();
+    };
+    await read(89);
+    await read(91);
+    expect(next.stepCalls).toHaveLength(0);
+    await read(80);
+    await read(91);
+    expect(next.stepCalls).toHaveLength(1);
+    const newReset = START + 8 * 24 * 60 * MIN;
+    await read(99, newReset);
+    expect(next.stepCalls).toHaveLength(1);
+    await next.clock.advance(60 * MIN);
+    await read(99, newReset);
+    expect(next.stepCalls).toHaveLength(2);
+    next.engine.update(action.id, { trigger: { ...trigger, thresholdPercent: 95 }, steps: [notify] });
+    expect(next.saved.state.quotaState?.[action.id]).toBeUndefined();
+    next.engine.remove(action.id);
+    expect(next.saved.state.quotaState?.[action.id]).toBeUndefined();
+  });
+
+  it('tests the exact limit flag and every step without state, history or execution writes', async () => {
+    const writes: StorageWrite[] = [];
+    const previewImpl = vi.fn<NonNullable<Setup['previewImpl']>>(async (step) => ({ kind: step.kind, outcome: 'done', detail: 'preview' }));
+    const window = { ...bucket('Gemini Models', 2, START), limitReached: true };
+    const s = setup({ facts: { quota: { windows: () => [window], staleMs: 15 * MIN } }, previewImpl, writes });
+    s.engine.start();
+    const action = s.engine.create({ trigger: { ...trigger, thresholdPercent: undefined, onLimitReached: true }, steps: [notify, { kind: 'notify_dispatcher', text: 'check' }] }, user);
+    const before = structuredClone(s.saved);
+    writes.length = 0;
+    expect((await s.engine.dryRun(action.id))).toMatchObject({ trigger: { wouldFire: true }, steps: [{ detail: 'preview' }, { detail: 'preview' }] });
+    expect(previewImpl).toHaveBeenCalledTimes(2);
+    expect(s.saved).toEqual(before);
+    expect(writes).toEqual([]);
+    expect(s.history(action.id)).toEqual([]);
+    expect(s.stepCalls).toEqual([]);
+    window.limitReached = false;
+    expect((await s.engine.dryRun(action.id)).trigger.wouldFire).toBe(false);
+  });
+});
 
 describe('awake agents making no progress (#5499)', () => {
   const trigger = { kind: 'event', event: 'agent.no_progress', source: { kind: 'agent', agentId: 'lead' }, delayMinutes: 5 } as const;
