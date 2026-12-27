@@ -56,6 +56,9 @@ export interface DeliveryOutboxItem extends HeldMessageApprovalFields {
   heldSender?: import('./held-agent-identity').HeldAgentIdentity;
 }
 
+/** Calls from one sender to one receiver are ordered independently of other pairs. */
+export const deliveryLane = (body: DurableAgentCall) => JSON.stringify([body.from.agentId, body.to]);
+
 export interface SenderDelivery extends AnnexDeliveryStatus {
   idempotencyKeyHash?: string;
   heldMessage?: HeldMessageIntent;
@@ -152,21 +155,64 @@ export class DeliveryStoreError extends Error {
   constructor(public readonly code: 'delivery_store_unreadable' | 'delivery_store_full', message: string) { super(message); }
 }
 
-// Keep the committed file private. A receipt read or an empty outbox pass must
-// not copy every retained call, payload and result on the five-second timer.
+function copyRecord<T>(record: T | undefined): T | undefined {
+  return record === undefined ? undefined : structuredClone(record);
+}
+
+// Read the latest commit on each call, including after authorization or transport
+// yields. Only detached records and scalar results can leave the store.
 function deliveryQueries(snapshot: () => DeliveryFile) {
   return {
+    sender(callId: string) {
+      return copyRecord(snapshot().deliveries.find(r => r.callId === callId));
+    },
+    keyedCallId(sourceKey: string) {
+      return snapshot().deliveries.find(r => r.idempotencyKeyHash === sourceKey || r.callId === sourceKey)?.callId;
+    },
     ownedSender(callerId: string, callId: string) {
-      const record = snapshot().deliveries.find(r => r.callId === callId && r.callerId === callerId);
-      return record && structuredClone(record);
+      return copyRecord(snapshot().deliveries.find(r => r.callId === callId && r.callerId === callerId));
     },
     receiver(key: string) {
-      const record = snapshot().inbox.find(r => r.key === key);
-      return record && structuredClone(record);
+      return copyRecord(snapshot().inbox.find(r => r.key === key));
     },
-    waitingFor(machine: string) {
-      const items = snapshot().outbox.filter(item => item.machine === machine);
+    queued(callId: string) {
+      return copyRecord(snapshot().outbox.find(item => item.id === callId));
+    },
+    hasWaiting(machine: string, lane?: string) {
+      return snapshot().outbox.some(item => item.machine === machine && (lane === undefined || deliveryLane(item.body) === lane));
+    },
+    waitingFor(machine: string, kind: 'all' | 'held' = 'all') {
+      const items = snapshot().outbox.filter(item => item.machine === machine && (kind === 'all' || item.body.heldMessage));
       return items.length ? structuredClone(items) : [];
+    },
+    heldIssueTimes(machine: string) {
+      const times: number[] = [];
+      for (const item of snapshot().outbox) {
+        if (item.machine === machine && item.body.heldMessage) times.push(Date.parse(item.body.heldMessage.issuedAt));
+      }
+      return times;
+    },
+    nextWaiting(machine: string, deferred: ReadonlySet<string>, heldDeferred: ReadonlySet<string>) {
+      // A deferred hold blocks later ordinary input in its lane, but another
+      // held message may pass it. Only holds still in the current queue count.
+      const heldLanes = new Set<string>();
+      for (const item of snapshot().outbox) {
+        if (item.machine !== machine) continue;
+        const lane = deliveryLane(item.body);
+        if (heldDeferred.has(item.id)) {
+          heldLanes.add(lane);
+          continue;
+        }
+        if (deferred.has(lane) || (!item.body.heldMessage && heldLanes.has(lane))) continue;
+        return structuredClone(item);
+      }
+    },
+    pendingFailures() {
+      const pending = snapshot().deliveries.filter(r => r.failureNotified === false);
+      return pending.length ? structuredClone(pending) : [];
+    },
+    hasPendingFailures() {
+      return snapshot().deliveries.some(r => r.failureNotified === false);
     },
   };
 }

@@ -153,6 +153,37 @@ describe('durable outbox admission', () => {
 });
 
 describe('lane ordering and retry deadlines', () => {
+  it('checks each busy lane without copying retained history or the whole waiting queue', async () => {
+    peer.base = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'annex-retry-')));
+    useDeliveryStore(createAnnexDeliveryStore());
+    await deliveries.update(file => {
+      for (let i = 0; i < 520; i++) {
+        const body = message(String(i), { to: 'recipient-' + i });
+        const record = {
+          callId: body.callId, callerId: body.from.agentId, targetId: body.to + '@' + machine, tool: body.tool,
+          queuedAt: iso(), updatedAt: iso(), attempts: 1, payloadHash: payloadHash(body),
+        };
+        if (i < 500) {
+          file.deliveries.push({ ...record, state: 'delivered', result: textResult('accepted') });
+        } else {
+          file.deliveries.push({ ...record, state: 'retry_later', nextAttemptAt: iso(30_000) });
+          file.outbox.push({ id: body.callId, machine, body, queuedAt: iso() });
+        }
+      }
+    });
+    const before = deliveries.get();
+    const clone = vi.spyOn(globalThis, 'structuredClone');
+    await flushOutbox(machine);
+    expect(authorize).toHaveBeenCalledTimes(20);
+    expect(retry.scheduleRetry).toHaveBeenCalledTimes(20);
+    expect(retry.scheduleRetry).toHaveBeenLastCalledWith(machine, 30_000, { keepEarlier: true });
+    expect(post).not.toHaveBeenCalled();
+    expect(clone).not.toHaveBeenCalledWith(expect.objectContaining({ deliveries: expect.any(Array) }));
+    expect(clone).not.toHaveBeenCalledWith(expect.arrayContaining([expect.objectContaining({ body: expect.anything() })]));
+    clone.mockRestore();
+    expect(deliveries.get()).toEqual(before);
+  });
+
   it('keeps FIFO for one pair while allowing both a different sender and another target through', async () => {
     await enqueue();
     await enqueue(message('two'));
@@ -350,6 +381,23 @@ describe('held messages never reuse spent or revoked authorization', () => {
     expect(status('three').attempts).toBe(0);
     await flushOutbox(machine);
     expect(post.mock.calls.map(c => c[2].callId)).toEqual(['one', 'two']);
+  });
+
+  it('unblocks ordinary input if a deferred hold leaves the queue while another lane is sending', async () => {
+    await enqueue(held('held'));
+    await enqueue(message('ordinary'));
+    await enqueue(message('other', { to: 'elsewhere' }));
+    post.mockResolvedValueOnce(receipt('held', 'retry_later', 'sleeping_held'));
+    post.mockImplementationOnce(async (_machine, _path, body) => {
+      await deliveries.update(file => {
+        file.outbox = file.outbox.filter(item => item.id !== 'held');
+        file.deliveries.find(record => record.callId === 'held')!.state = 'refused';
+      });
+      return receipt(body.callId);
+    });
+    await flushOutbox(machine);
+    expect(post.mock.calls.map(call => call[2].callId)).toEqual(['held', 'other', 'ordinary']);
+    expect(waitingFor(machine)).toEqual([]);
   });
 
   it('switches to status-only after concurrent consumption and rejects mismatched or undated receipts', async () => {

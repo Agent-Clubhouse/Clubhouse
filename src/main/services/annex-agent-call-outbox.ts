@@ -8,7 +8,7 @@ import { type AgentCallBody, type DirectCallDisposition, type DirectCallReceiptQ
 import { OUTBOX_MAX_PER_MACHINE, OUTBOX_MAX_TOTAL } from './annex-agent-call-limits';
 import { isNetworkComputer, outgoingEpoch, selfFingerprint } from './annex-agent-call-peers';
 import { deliveries, lifecycle, logFlushError, type OutboxItem, service, transport } from './annex-agent-call-state';
-import { boundedDeliveryResult, DELIVERY_MAX_AGE_MS, deliveryFailure, deliveryHash, readDeliveries } from './annex-delivery-store';
+import { boundedDeliveryResult, DELIVERY_MAX_AGE_MS, deliveryFailure, deliveryHash, deliveryLane, readDeliveries } from './annex-delivery-store';
 import { HELD_MESSAGE_TTL_MS } from './annex-held-delivery';
 import { DELIVERY_RETRY_BASE_MS as RETRY_MS, DELIVERY_RETRY_MAX_ATTEMPT, DELIVERY_RETRY_MAX_MS as RETRY_MAX_MS } from './backoff-constants';
 import { textResult } from './clubhouse-mcp/tool-result';
@@ -30,7 +30,7 @@ const deliveryBackoff = backoff(RETRY_MS, RETRY_MAX_MS);
 const NOT_CONNECTED_GRACE_MS = 10 * 60_000;
 
 export const queuedResult = (callId: string, message: string): McpToolResult => {
-  const delivery = deliveries.get().deliveries.find((record) => record.callId === callId);
+  const delivery = readDeliveries(deliveries).sender(callId);
   if (delivery && ['delivered', 'refused', 'expired', 'indeterminate'].includes(delivery.state)) {
     return textResult(JSON.stringify({ status: delivery.state, delivery_id: callId, message: `${message} The retained tool result is unavailable. Check the recipient before sending new work.` }), delivery.state !== 'delivered');
   }
@@ -42,7 +42,6 @@ export const queuedResult = (callId: string, message: string): McpToolResult => 
       : `${message} Retained for up to 7 days from the original queue time. Delivery is retried when the computer is reachable and the recipient can accept input, with authorization checked again. A sleeping recipient must be running before delivery; this queue does not wake it. If the receiver confirms the recipient is sleeping, this attempt is refused: wake it first, then send new work. This confirms stored work, not delivery or model execution.`,
   }));
 };
-export const deliveryLane = (body: AgentCallBody) => JSON.stringify([body.from.agentId, body.to]);
 
 export async function queue(machine: string, body: AgentCallBody, targetId: string, direct?: { authorization: { policyHash: string }; current(): boolean }, heldCurrent?: () => boolean, heldSender?: HeldAgentIdentity, heldApproval?: HeldMessageApprovalFactory): Promise<string> {
   const current = () => { if (direct && !direct.current() || body.heldMessage && !heldCurrent?.()) throw new Error('The original sender authority changed before admission.'); };
@@ -96,8 +95,8 @@ const flushing = new Map<string, { generation: number; promise: Promise<void> }>
 let reconnectSubscription: PeerReconnectSubscription | undefined;
 
 export function retryLater(machine: string, delay = RETRY_MS): void {
-  for (const item of waitingFor(machine)) {
-    if (item.body.heldMessage) delay = Math.min(delay, Math.max(1, Date.parse(item.body.heldMessage.issuedAt) + HELD_MESSAGE_TTL_MS - Date.now()));
+  for (const issuedAt of readDeliveries(deliveries).heldIssueTimes(machine)) {
+    delay = Math.min(delay, Math.max(1, issuedAt + HELD_MESSAGE_TTL_MS - Date.now()));
   }
   reconnectSubscription?.scheduleRetry(machine, delay, { keepEarlier: true });
 }
@@ -110,7 +109,7 @@ export function notifyFailures(): Promise<void> {
   const pending = deliverFailureNotices().finally(() => {
     if (notifyingFailures !== pending) return;
     notifyingFailures = undefined;
-    if (service.onDeliveryFailure && deliveries.get().deliveries.some((r) => r.failureNotified === false)) noticeRetry.start(RETRY_MS);
+    if (service.onDeliveryFailure && readDeliveries(deliveries).hasPendingFailures()) noticeRetry.start(RETRY_MS);
   });
   notifyingFailures = pending;
   return pending;
@@ -120,7 +119,7 @@ async function deliverFailureNotices(): Promise<void> {
   const callback = service.onDeliveryFailure;
   const store = deliveries;
   if (!callback) return;
-  for (const status of store.get().deliveries.filter((r) => r.failureNotified === false)) {
+  for (const status of readDeliveries(store).pendingFailures()) {
     const notice = deliveryFailure(status);
     if (!notice) continue;
     if (await callback(notice) === false) continue;
@@ -188,10 +187,10 @@ export async function revokeHeldSender(item: OutboxItem, reason: 'authorization_
 /** Local expiry never depends on a successful exchange with an offline peer. */
 export async function expireHeldSourceMessages(machine: string): Promise<void> {
   const generation = lifecycle;
-  for (const item of waitingFor(machine)) {
+  for (const item of readDeliveries(deliveries).waitingFor(machine, 'held')) {
     if (generation !== lifecycle) return;
     if (!item.body.heldMessage || Date.parse(item.body.heldMessage.issuedAt) + HELD_MESSAGE_TTL_MS > Date.now()) continue;
-    const status = deliveries.get().deliveries.find(record => record.callId === item.id);
+    const status = readDeliveries(deliveries).sender(item.id);
     const unknown = !!item.heldApprovalSpent || !item.heldApprovalReceipt && !!status?.attempts;
     await finishDelivery(item, unknown ? 'indeterminate' : 'expired',
       textResult(unknown ? 'The held delivery outcome is unknown. No input will be resubmitted.' : 'Not delivered: expired after 24 hours.', true),
@@ -227,7 +226,7 @@ export async function flushOutbox(machine: string): Promise<void> {
     // work. Keep lane deadlines on normal completion; faults get bounded backoff
     // even if an unrelated lane already has a much later timer.
     if (generation === lifecycle) {
-      if (waitingFor(machine).length > 0) {
+      if (readDeliveries(deliveries).hasWaiting(machine)) {
         if (failed || !reconnectSubscription?.hasRetry(machine)) retryLater(machine);
       } else {
         // Nothing is left, even if a later notice step failed: a fallback set
@@ -252,9 +251,7 @@ async function flushOutboxPass(machine: string, generation: number): Promise<voi
   {
     for (;;) {
       if (generation !== lifecycle) return;
-      const waiting = waitingFor(machine);
-      const item = waiting.find((pending, index) => !heldDeferred.has(pending.id) && !deferred.has(deliveryLane(pending.body))
-        && (pending.body.heldMessage || !waiting.slice(0, index).some(earlier => heldDeferred.has(earlier.id) && deliveryLane(earlier.body) === deliveryLane(pending.body))));
+      const item = readDeliveries(deliveries).nextWaiting(machine, deferred, heldDeferred);
       if (!item) return;
       if (item.heldCancellation) {
         const expired = Date.now() >= Date.parse(item.body.heldMessage!.issuedAt) + HELD_MESSAGE_TTL_MS;
@@ -314,7 +311,7 @@ async function flushOutboxPass(machine: string, generation: number): Promise<voi
         continue;
       }
       if (item.body.heldMessage && Date.now() >= Date.parse(item.body.heldMessage.issuedAt) + HELD_MESSAGE_TTL_MS) {
-        if (deliveries.get().deliveries.find(record => record.callId === item.id)!.attempts > 0) { await revokeHeldSender(item, 'held_message_expired'); continue; }
+        if (readDeliveries(deliveries).sender(item.id)!.attempts > 0) { await revokeHeldSender(item, 'held_message_expired'); continue; }
         await finishDelivery(item, 'expired', textResult('Not delivered: expired after 24 hours.', true), 'held_message_expired'); continue;
       }
       if (Date.now() - Date.parse(item.queuedAt) >= DELIVERY_MAX_AGE_MS) {
@@ -330,12 +327,12 @@ async function flushOutboxPass(machine: string, generation: number): Promise<voi
         continue;
       }
       if (item.body.epoch && deliveryHash(item.body.epoch) !== deliveryHash(outgoingEpoch(machine))) {
-        const attempted = deliveries.get().deliveries.find((r) => r.callId === item.id)!.attempts > 0;
+        const attempted = readDeliveries(deliveries).sender(item.id)!.attempts > 0;
         await finishDelivery(item, attempted ? 'indeterminate' : 'refused', textResult('This delivery belongs to an earlier network pairing. No input was sent under the new authorization; any earlier acceptance is unconfirmed.', true), 'pairing_changed');
         continue;
       }
       if (!recordActive('delivery', item.id, [machine])) {
-        const attempted = deliveries.get().deliveries.find((r) => r.callId === item.id)!.attempts > 0;
+        const attempted = readDeliveries(deliveries).sender(item.id)!.attempts > 0;
         await finishDelivery(item, attempted ? 'indeterminate' : 'refused', textResult('This delivery was queued before that computer was removed or paired again. No input was sent under the new pairing; any earlier acceptance is unconfirmed.', true), 'pairing_changed');
         continue;
       }
@@ -344,14 +341,14 @@ async function flushOutboxPass(machine: string, generation: number): Promise<voi
       if (generation !== lifecycle) return;
       if (authorization.allowed === false) {
         if (authorization.notReady) { await deferNotReady(item, machine, authorization.reason); deferred.add(deliveryLane(item.body)); continue; }
-        if (item.body.heldMessage && deliveries.get().deliveries.find(record => record.callId === item.id)!.attempts > 0) {
+        if (item.body.heldMessage && readDeliveries(deliveries).sender(item.id)!.attempts > 0) {
           await revokeHeldSender(item); continue;
         }
         await finishDelivery(item, 'refused', textResult(authorization.reason, true), 'authorization_revoked');
         continue;
       }
       if (!session.connected(machine)) return;
-      const status = deliveries.get().deliveries.find((r) => r.callId === item.id)!;
+      const status = readDeliveries(deliveries).sender(item.id)!;
       const savedDeadline = Date.parse(status.nextAttemptAt ?? '');
       // A reason string is diagnostic, not proof of safe readiness retry. Old
       // unmarked records keep their stored deadline because provenance is unknown.
@@ -414,7 +411,7 @@ async function flushOutboxPass(machine: string, generation: number): Promise<voi
       }
       // A callback may have consumed Ask while capability/authorization I/O yielded.
       // A spent item can only retrieve state, even when this pass captured its former receipt.
-      if (deliveries.get().outbox.find(value => value.id === item.id)?.heldApprovalSpent) continue;
+      if (readDeliveries(deliveries).queued(item.id)?.heldApprovalSpent) continue;
       let reason = 'transport_unavailable';
       let targetNotReady = false;
       let heldAdmitted = false;
@@ -426,7 +423,7 @@ async function flushOutboxPass(machine: string, generation: number): Promise<voi
         logFailure('core:annex', 'A durable agent delivery attempt failed', err, { callId: item.id });
       }
       if (generation !== lifecycle) return;
-      const stillWaiting = deliveries.get().outbox.find(value => value.id === item.id);
+      const stillWaiting = readDeliveries(deliveries).queued(item.id);
       if (!stillWaiting || stillWaiting.heldCancellation) continue;
       if (response) {
         const receipt = receiptOf(response.body, item.id);
