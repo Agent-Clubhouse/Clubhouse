@@ -6,7 +6,7 @@
  * at most one `info()` read in flight. Only visible views receive updates.
  * The interval stops when the last visible view leaves.
  */
-import type { GitInfo } from '../../../../shared/types';
+import type { GitInfo, GitStatusFile } from '../../../../shared/types';
 import { createGitOps, isRemoteProjectId, type RemoteGitOps } from './remote-git';
 
 export const GIT_POLL_INTERVAL_MS = 3000;
@@ -58,6 +58,15 @@ interface Poll {
 
 const polls = new Map<string, Poll>();
 
+/** Compare once per target, in Git's order, before sharing the list with all views. */
+function sameFiles(a: GitStatusFile[], b: GitStatusFile[]): boolean {
+  return a.length === b.length && a.every((file, i) => {
+    const next = b[i];
+    return file.path === next.path && file.origPath === next.origPath && file.status === next.status
+      && file.staged === next.staged && file.hiddenByGit === next.hiddenByGit;
+  });
+}
+
 /** Reads once and delivers to every visible view. */
 async function read(poll: Poll): Promise<void> {
   const active = poll.active;
@@ -66,8 +75,13 @@ async function read(poll: Poll): Promise<void> {
   if (!source) return;
   poll.reading = true;
   try {
-    const info: GitInfo = await source.git.info();
+    const result: GitInfo = await source.git.info();
     if (poll.active !== active) return;
+    // File contents can change even if status did not. Each read still drives
+    // the selected diff and counts toward dropping a missing selection.
+    const previous = active.latest?.status;
+    const info = previous && result?.status && previous !== result.status && sameFiles(previous, result.status)
+      ? { ...result, status: previous } : result;
     active.latest = info;
     for (const subscriber of active.subscribers) subscriber.onInfo(info);
   } catch {

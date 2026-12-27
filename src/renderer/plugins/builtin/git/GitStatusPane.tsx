@@ -53,7 +53,7 @@ interface GitStatusPaneProps {
 }
 
 /** Renders no wrapper element, so the host's container holds the sections directly. */
-export function GitStatusPane({ staged, unstaged, untracked, collapsedSections, ...rest }: GitStatusPaneProps) {
+export const GitStatusPane = React.memo(function GitStatusPane({ staged, unstaged, untracked, collapsedSections, ...rest }: GitStatusPaneProps) {
   const shared = { collapsed: collapsedSections, ...rest };
   return (
     <>
@@ -62,7 +62,7 @@ export function GitStatusPane({ staged, unstaged, untracked, collapsedSections, 
       <Section title="Untracked" sectionKey="untracked" files={untracked} {...shared} />
     </>
   );
-}
+});
 
 function splitPath(path: string): { name: string; dir: string } {
   return {
@@ -70,6 +70,33 @@ function splitPath(path: string): { name: string; dir: string } {
     dir: path.includes('/') ? path.slice(0, path.lastIndexOf('/')) : '',
   };
 }
+
+const FileRow = React.memo(function FileRow({ path, status, selected, onSelect }: {
+  path: string;
+  status: string;
+  selected: boolean;
+  onSelect: (path: string) => void;
+}) {
+  const info = statusInfo(status);
+  const { name, dir } = splitPath(path);
+  return (
+    <li>
+      <button
+        className={`w-full h-[30px] flex items-center gap-2 px-1.5 rounded-md text-left ${
+          selected ? 'bg-surface-0' : 'hover:bg-surface-0'
+        }`}
+        onClick={() => onSelect(path)}
+        aria-current={selected || undefined}
+        data-testid={`file-${path}`}
+      >
+        <span className={`w-3 text-center text-xs font-mono flex-shrink-0 ${info.color}`} aria-hidden="true">{info.short}</span>
+        <span className="sr-only">{info.label}</span>
+        <span className="text-[13px] text-ctp-text truncate min-w-0">{name}</span>
+        {dir && <span className="text-xs text-ctp-overlay1 truncate min-w-0">{dir}</span>}
+      </button>
+    </li>
+  );
+});
 
 interface SectionProps {
   title: string;
@@ -101,27 +128,9 @@ function Section({ title, sectionKey, files, collapsed, selectedFile, onSelect, 
       </button>
       {!isCollapsed && (
         <ul>
-          {files.map((file) => {
-            const info = statusInfo(file.status);
-            const { name, dir } = splitPath(file.path);
-            return (
-              <li key={file.path}>
-                <button
-                  className={`w-full h-[30px] flex items-center gap-2 px-1.5 rounded-md text-left ${
-                    selectedFile === file.path ? 'bg-surface-0' : 'hover:bg-surface-0'
-                  }`}
-                  onClick={() => onSelect(file.path)}
-                  aria-current={selectedFile === file.path || undefined}
-                  data-testid={`file-${file.path}`}
-                >
-                  <span className={`w-3 text-center text-xs font-mono flex-shrink-0 ${info.color}`} aria-hidden="true">{info.short}</span>
-                  <span className="sr-only">{info.label}</span>
-                  <span className="text-[13px] text-ctp-text truncate min-w-0">{name}</span>
-                  {dir && <span className="text-xs text-ctp-overlay1 truncate min-w-0">{dir}</span>}
-                </button>
-              </li>
-            );
-          })}
+          {files.map(({ path, status }) => (
+            <FileRow key={path} path={path} status={status} selected={selectedFile === path} onSelect={onSelect} />
+          ))}
         </ul>
       )}
     </div>

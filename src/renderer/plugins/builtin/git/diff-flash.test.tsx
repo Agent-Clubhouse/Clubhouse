@@ -19,6 +19,9 @@ import React from 'react';
 import { render, screen, waitFor, act } from '@testing-library/react';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { GitCanvasWidget } from './GitCanvasWidget';
+import * as pane from './GitStatusPane';
+import * as status from './status-info';
+import { GIT_POLL_INTERVAL_MS } from './git-status-poll';
 import { createMockAPI } from '../../testing';
 import type { GitInfo, GitStatusFile } from '../../../../shared/types';
 import type { CanvasWidgetComponentProps } from '../../../../shared/plugin-types';
@@ -90,7 +93,7 @@ describe('Mission 70 — GitCanvasWidget diff flash', () => {
       pollIndex++;
       return makeGitInfo({ behind: pollIndex }, baseStatus.map((f) => ({ ...f })));
     }) as never);
-    vi.spyOn(window.clubhouse.git, 'diff').mockResolvedValue({
+    const diff = vi.spyOn(window.clubhouse.git, 'diff').mockResolvedValue({
       original: 'A',
       modified: 'B',
     } as unknown as string);
@@ -114,6 +117,9 @@ describe('Mission 70 — GitCanvasWidget diff flash', () => {
     expect(screen.queryByText('Loading diff…')).not.toBeInTheDocument();
 
     const pollCountBefore = pollIndex;
+    const readsBefore = diff.mock.calls.length;
+    const partition = vi.spyOn(pane, 'partitionGitStatus');
+    const row = vi.spyOn(status, 'statusInfo');
 
     // Advance the polling timer (GIT_POLL_INTERVAL_MS = 3000) — this triggers
     // git.info() → setGitInfo with a fresh object → diff effect re-runs.
@@ -123,6 +129,10 @@ describe('Mission 70 — GitCanvasWidget diff flash', () => {
 
     // Confirm the poll actually fired
     expect(pollIndex).toBeGreaterThan(pollCountBefore);
+    expect(screen.getByTestId('git-ahead-behind')).toHaveTextContent(`${pollIndex} behind`);
+    expect(diff.mock.calls.length).toBeGreaterThan(readsBefore);
+    expect(partition).not.toHaveBeenCalled();
+    expect(row).not.toHaveBeenCalled();
 
     // CRITICAL: the diff must still be rendered, NOT "Loading diff…"
     expect(screen.queryByText('Loading diff…')).not.toBeInTheDocument();
@@ -134,5 +144,35 @@ describe('Mission 70 — GitCanvasWidget diff flash', () => {
     });
     expect(screen.queryByText('Loading diff…')).not.toBeInTheDocument();
     expect(screen.getByTestId('mock-monaco-diff')).toBeInTheDocument();
+  });
+
+  it('updates only changed rows, keeps selection live, and counts two matching reads without the selected file', async () => {
+    let files = ['a', 'b', 'c'].map(path => ({ path, status: 'M', staged: false }));
+    vi.spyOn(window.clubhouse.git, 'info').mockImplementation(async () => makeGitInfo({}, files.map(file => ({ ...file }))));
+    vi.spyOn(window.clubhouse.git, 'diff').mockResolvedValue({ original: 'A', modified: 'B' });
+    const tick = () => act(async () => { await vi.advanceTimersByTimeAsync(GIT_POLL_INTERVAL_MS); });
+    render(<GitCanvasWidget {...makeProps()} />);
+    const a = await screen.findByTestId('file-a');
+    const b = screen.getByTestId('file-b');
+    await act(async () => { a.click(); });
+    expect(a).toHaveAttribute('aria-current', 'true');
+    const row = vi.spyOn(status, 'statusInfo');
+    files[2].status = 'D';
+    await tick();
+    expect(screen.getByTestId('file-c')).toHaveTextContent('Deleted');
+    expect(row).toHaveBeenCalledExactlyOnceWith('D');
+    await act(async () => { b.click(); });
+    expect(a).not.toHaveAttribute('aria-current');
+    expect(b).toHaveAttribute('aria-current', 'true');
+
+    files = files.filter(file => file.path !== 'b');
+    await tick();
+    expect(screen.getByTestId('mock-monaco-diff')).toBeInTheDocument();
+    await tick();
+    expect(screen.getByText('Select a file to see its diff')).toBeInTheDocument();
+    await act(async () => { screen.getByTestId('section-changes').click(); });
+    await tick();
+    expect(screen.getByTestId('section-changes')).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.queryByTestId('file-a')).not.toBeInTheDocument();
   });
 });
