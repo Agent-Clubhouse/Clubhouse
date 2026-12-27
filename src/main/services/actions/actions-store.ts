@@ -10,6 +10,7 @@
 
 import {
   ACTION_STEP_KINDS,
+  FAILOVER_PROVIDERS,
   trimHistory,
   type Action,
   type ActionRun,
@@ -118,6 +119,26 @@ function sanitizeState(raw: unknown): EngineState {
       if (!isRecord(stretch) || !isMs(stretch.since) || !Array.isArray(stretch.notifiedActionIds)) continue;
       state.offlineDevices[id.toLowerCase()] = { since: stretch.since, notifiedActionIds: [...new Set(stretch.notifiedActionIds.filter((value): value is string => typeof value === 'string'))] };
     }
+  }
+  if (isRecord(raw.quotaState)) {
+    state.quotaState = Object.fromEntries(Object.entries(raw.quotaState).flatMap(([id, entry]) =>
+      isRecord(entry) && typeof entry.armed === 'boolean' ? [[id, {
+        armed: entry.armed,
+        ...(isMs(entry.lastFiredAt) && { lastFiredAt: entry.lastFiredAt }),
+        ...(isMs(entry.firedResetsAt) && { firedResetsAt: entry.firedResetsAt }),
+      }]] : []));
+  }
+  if (isRecord(raw.failoverLedger)) {
+    state.failoverLedger = Object.fromEntries(Object.entries(raw.failoverLedger).flatMap(([id, entry]) => {
+      if (!id.startsWith('agent:') || !isRecord(entry) || !isMs(entry.lastFailoverAt) || !Array.isArray(entry.recentProviders)) return [];
+      const recentProviders = FAILOVER_PROVIDERS.flatMap((provider) => {
+        const times = entry.recentProviders as unknown[];
+        const latest = times.reduce<number | undefined>((at, value) =>
+          isRecord(value) && value.provider === provider && isMs(value.at) && (at === undefined || value.at > at) ? value.at : at, undefined);
+        return latest === undefined ? [] : [{ provider, at: latest }];
+      });
+      return [[id, { lastFailoverAt: entry.lastFailoverAt, recentProviders }]];
+    }));
   }
   if (isMs(raw.lastUse)) state.lastUse = raw.lastUse;
   if (isRecord(raw.idleFiredAt)) state.idleFiredAt = Object.fromEntries(Object.entries(raw.idleFiredAt).filter(([, at]) => isMs(at))) as Record<string, number>;
@@ -248,8 +269,8 @@ export async function purgeStoredGroupProjectActions(groupProjectId: string): Pr
   await actionsStore.update((file) => {
     const removed = new Set(file.actions.filter((action) => isGroupsOwn(action, groupProjectId)).map((action) => action.id));
     if (!removed.size) return file;
-    const state = { ...file.state, nextAt: { ...file.state.nextAt }, waits: file.state.waits.filter((wait) => !removed.has(wait.actionId)), lastFiredDate: { ...file.state.lastFiredDate }, throttleStarts: { ...file.state.throttleStarts }, hourlyStarts: { ...file.state.hourlyStarts }, idleFiredAt: { ...file.state.idleFiredAt } };
-    for (const id of removed) { delete state.nextAt[id]; delete state.lastFiredDate[id]; delete state.throttleStarts[id]; delete state.hourlyStarts[id]; delete state.idleFiredAt[id]; }
+    const state = { ...file.state, nextAt: { ...file.state.nextAt }, waits: file.state.waits.filter((wait) => !removed.has(wait.actionId)), lastFiredDate: { ...file.state.lastFiredDate }, throttleStarts: { ...file.state.throttleStarts }, hourlyStarts: { ...file.state.hourlyStarts }, idleFiredAt: { ...file.state.idleFiredAt }, quotaState: { ...file.state.quotaState } };
+    for (const id of removed) { delete state.nextAt[id]; delete state.lastFiredDate[id]; delete state.throttleStarts[id]; delete state.hourlyStarts[id]; delete state.idleFiredAt[id]; delete state.quotaState[id]; }
     return { ...file, actions: file.actions.filter((action) => !removed.has(action.id)), state };
   });
   await historyStore.update((file) => ({ ...file, runs: Object.fromEntries(Object.entries(file.runs).flatMap(([id, runs]) => {

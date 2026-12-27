@@ -1,5 +1,5 @@
 import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import type { ActionInput, ActionOwnerUsage, ActionRun, ActionView } from '../../../shared/actions';
+import type { ActionDryRunReport, ActionInput, ActionOwnerUsage, ActionRun, ActionView } from '../../../shared/actions';
 import type { ActionsHostContext, HumanActionChange, RemoteActionIntent, RemoteActionReceipt, RemoteActionsCatalog, RemoteActionView } from '../../../shared/remote-actions';
 import { Button } from '../../components/Button';
 import { remoteHumanLifetime, useRemoteHumanLifetime } from './remoteHumanLifetime';
@@ -11,6 +11,8 @@ export interface ActionsApi {
   setEnabled(id: string, enabled: boolean, original?: ActionView): Promise<ActionView>;
   delete(id: string, original?: ActionView): Promise<void>;
   runNow(id: string, original?: ActionView): Promise<{ runId: string }>;
+  dryRun?(id: string): Promise<ActionDryRunReport>;
+  dryRunDraft?(input: ActionInput, id?: string, groupProjectId?: string): Promise<ActionDryRunReport>;
   history(id: string): Promise<ActionRun[]>;
   usage(): Promise<ActionOwnerUsage[]>;
   onChanged(callback: () => void): () => void;
@@ -20,6 +22,8 @@ const local: ActionsApi = {
   list: () => window.clubhouse.actions.list(), create: (input, group) => group ? window.clubhouse.actions.create(input, group) : window.clubhouse.actions.create(input),
   update: (id, input) => window.clubhouse.actions.update(id, input), setEnabled: (id, on) => window.clubhouse.actions.setEnabled(id, on),
   delete: id => window.clubhouse.actions.delete(id), runNow: id => window.clubhouse.actions.runNow(id),
+  dryRun: id => window.clubhouse.actions.dryRun(id),
+  dryRunDraft: (input, id, group) => window.clubhouse.actions.dryRunDraft(input, id, group),
   history: id => window.clubhouse.actions.history(id), usage: () => window.clubhouse.actions.usage(), onChanged: cb => window.clubhouse.actions.onChanged(cb),
 };
 const context = createContext<{ api: ActionsApi; host: string; lifetime: string; currentLifetime(): string; options?: ActionsHostContext } | null>(null);

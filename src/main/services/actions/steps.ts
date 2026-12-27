@@ -24,7 +24,7 @@ import { isChatAgentBusy } from '../agent-runtime/chat-busy';
 
 import { parseAgentAddress } from '../../../shared/agent-address';
 import { providerDescriptor } from '../../../shared/providers/descriptors';
-import { QUICK_STEP_ACCESS, type ActionOwner, type ActionRunTrigger, type ActionStep, type ActionStepResult } from '../../../shared/actions';
+import { describeStep, QUICK_STEP_ACCESS, type ActionOwner, type ActionRunTrigger, type ActionStep, type ActionStepResult } from '../../../shared/actions';
 import type { MessageDelivery, RoutedMessagePart, RuntimeSendOptions } from '../../../shared/chat';
 import { setAgentChain } from '../app-event-bus';
 import { getAgentRuntime, isAgentStoppingError } from '../agent-runtime';
@@ -44,6 +44,9 @@ export function guardedMessageOptions(options?: DeliveryOptions, admission?: () 
 }
 
 export interface StepDeps {
+  helperAutoRule?(step: Extract<ActionStep, { kind: 'helper_auto_rule' }>, ctx: StepContext, dryRun: boolean): Promise<ActionStepResult>;
+  failoverProvider?(step: Extract<ActionStep, { kind: 'failover_provider' }>, ctx: StepContext, dryRun: boolean): Promise<ActionStepResult>;
+  dispatcherAvailable?(): boolean;
   remoteMessage?(target: string, message: string, ctx: StepContext): Promise<ActionStepResult>;
   agentExists(agentId: string): boolean;
   agentName(agentId: string): string | undefined;
@@ -161,12 +164,12 @@ export function actionMessage(actionName: string, text: string, happened?: strin
 
 /** The event that set the run off, in plain words, or undefined for schedules and Run now. */
 function happenedOf(ctx: StepContext): string | undefined {
-  return ctx.trigger?.kind === 'event' ? ctx.trigger.detail : undefined;
+  return ctx.trigger?.kind === 'event' || ctx.trigger?.kind === 'quota' ? ctx.trigger.detail : undefined;
 }
 
 /** Whether what happened carries words from agents or devices, so the message marks it as data. */
 function carriesUntrustedText(ctx: StepContext): boolean {
-  return !!(ctx.trigger?.agentIds || ctx.trigger?.sourceAgentId || ctx.trigger?.events || ctx.trigger?.device);
+  return ctx.trigger?.kind === 'quota' || !!(ctx.trigger?.agentIds || ctx.trigger?.sourceAgentId || ctx.trigger?.events || ctx.trigger?.device);
 }
 
 function eventMessage(ctx: StepContext, text: string): DeliveryMessage {
@@ -302,7 +305,37 @@ export function createStepRunner(deps: StepDeps): StepRunner {
     }
   }
 
+  function dispatcherRefusal(ctx: StepContext): string | null {
+    const id = ctx.dispatcherAgentId;
+    if (!id || !deps.dispatcher || deps.dispatcherAvailable?.() === false) return 'The local Dispatcher is off or unavailable.';
+    return deps.isRunning(id) ? null : deps.wakeRefusal?.(ctx.action.owner, id) ?? null;
+  }
+
   return {
+    async dryRun(step, ctx) {
+      switch (step.kind) {
+        case 'helper_auto_rule': return deps.helperAutoRule?.(step, ctx, true) ?? fail(step, 'Helper Auto rules are unavailable.');
+        case 'failover_provider': return deps.failoverProvider?.(step, ctx, true) ?? fail(step, 'Provider failover is unavailable.');
+        case 'notify_dispatcher': {
+          const reason = dispatcherRefusal(ctx);
+          return reason ? fail(step, reason) : done(step, `Would notify the local Dispatcher${deps.isRunning(ctx.dispatcherAgentId!) ? '' : ' and wake it to deliver the message'}.`);
+        }
+        case 'notify': return done(step, 'Would show a notification if enabled in Settings.');
+        case 'quick':
+          if (!deps.project(step.projectId)) return fail(step, 'The project is unavailable.');
+          if (step.worktreeAgentId && !deps.agentWorktree(step.worktreeAgentId)) return fail(step, 'The agent worktree is unavailable.');
+          break;
+        default:
+          if ('agentId' in step) {
+            if (!deps.agentExists(step.agentId)) return fail(step, 'The target agent is unavailable.', step.agentId);
+            if (step.kind === 'message' && !deps.isRunning(step.agentId) && !parseAgentAddress(step.agentId).machine) {
+              const refusal = deps.wakeRefusal?.(ctx.action.owner, step.agentId);
+              if (refusal) return fail(step, refusal, step.agentId);
+            }
+          }
+      }
+      return done(step, `Would run: ${describeStep(step, { agent: deps.agentName, project: (id) => deps.project(id)?.name })}.`);
+    },
     async run(step, ctx) {
       if ('agentId' in step && parseAgentAddress(step.agentId).machine) {
         if (step.kind !== 'message') return fail(step, 'Remote targets support message steps only.', step.agentId);
@@ -313,6 +346,16 @@ export function createStepRunner(deps: StepDeps): StepRunner {
         return deps.remoteMessage(step.agentId, msg.text, ctx);
       }
       switch (step.kind) {
+        case 'notify_dispatcher': {
+          const reason = dispatcherRefusal(ctx);
+          if (reason) return fail(step, reason);
+          setAgentChain(ctx.dispatcherAgentId!, ctx.chain);
+          return toDispatcher(step, ctx, ctx.dispatcherAgentId!, 'the Dispatcher', {
+            ...eventMessage(ctx, step.text), admission: ctx.stillAllowed,
+          });
+        }
+        case 'helper_auto_rule': return deps.helperAutoRule?.(step, ctx, false) ?? fail(step, 'Helper Auto rules are unavailable.');
+        case 'failover_provider': return deps.failoverProvider?.(step, ctx, false) ?? fail(step, 'Provider failover is unavailable.');
         case 'group_post': {
           if (ctx.action.owner.kind !== 'group_project' || !deps.groupPost) return fail(step, 'The group project is unavailable.');
           try { await deps.groupPost(ctx.action.owner.groupProjectId, step.topic, step.text, ctx.chain); return done(step, `Posted to ${step.topic}`); }

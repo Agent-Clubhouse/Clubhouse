@@ -40,6 +40,11 @@ export function filterActions(list: ActionView[], filter: Filter): ActionView[] 
 /** The empty state's starter patterns: they open the form pre-filled. */
 export const STARTERS: ReadonlyArray<{ label: string; input: Partial<ActionInput> }> = [
   {
+    label: 'At 90% of weekly quota, notify the Dispatcher',
+    input: { trigger: { kind: 'quota', provider: 'claude-code', windowKey: 'weekly', thresholdPercent: 90 },
+      steps: [{ kind: 'notify_dispatcher', text: 'Review the affected provider’s weekly quota and report the impact on ongoing work.' }] },
+  },
+  {
     label: 'Every weekday, wake an agent with a prompt',
     input: { trigger: { kind: 'schedule', preset: 'weekdays', cron: '0 9 * * 1-5', missed: 'skip' }, steps: [{ kind: 'wake', agentId: '', prompt: '' }] },
   },
@@ -148,7 +153,7 @@ function ActionsScreen({ onEditorChange }: { onEditorChange(open: boolean): void
   return (
     <SettingsPage
       title="Actions"
-      description="Workflows that run on a schedule, when something happens, or once. They run whenever Clubhouse is open, even with no project open."
+      description="Workflows that run on a schedule, after an event, at a quota threshold, or once. They run whenever Clubhouse is open, even with no project open."
       actions={<Button kind="primary" onClick={() => setForm({})} data-testid="actions-new">New action</Button>}
       testId="actions-settings"
     >
@@ -161,7 +166,7 @@ function ActionsScreen({ onEditorChange }: { onEditorChange(open: boolean): void
       {actions && actions.length === 0 && filter !== 'owners' && (
         <div className="mt-6" data-testid="actions-empty">
           <p className="text-[13px] text-ctp-text">
-            An action does one to three steps when its trigger fires: wake or message an agent, start a quick agent, put an agent to sleep, or notify you.
+            An action runs one to three steps when its trigger fires. You can inspect a saved action’s trigger and steps with Dry run.
           </p>
           <p className={`${settingsHelp} mt-1`}>Agents and the Dispatcher can make actions too. Start from one of these:</p>
           <ul className="mt-3">

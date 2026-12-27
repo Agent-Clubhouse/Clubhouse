@@ -39,7 +39,7 @@ vi.mock('../telemetry/helper-usage', () => ({
 }));
 
 import {
-  QUOTA_CACHE_MS, QUOTA_COOLDOWN_RECHECK_MS, QUOTA_FAILURE_BACKOFF_MS, QUOTA_FORCED_READ_BUDGET_MS, _resetProviderQuotaForTesting, classifyStartFailure, forceProviderQuota, isProviderCoolingDown, isProviderCoolingDownNow, isSyntheticQuotaReset, maskSyntheticQuotaView, noteProviderFailure, onProviderQuotaSignal, peekProviderQuota, peekQuotaCalibrationPlan, peekQuotaWindowTimes, providerStartWarning, readProviderQuota, recheckProviderQuotaCooldown, watchSessionQuota, type ProviderQuotaSignal,
+  QUOTA_CACHE_MS, QUOTA_COOLDOWN_RECHECK_MS, QUOTA_FAILURE_BACKOFF_MS, QUOTA_FORCED_READ_BUDGET_MS, _resetProviderQuotaForTesting, classifyStartFailure, forceProviderQuota, isProviderCoolingDown, isProviderCoolingDownNow, isSyntheticQuotaReset, maskSyntheticQuotaView, noteProviderFailure, onProviderQuotaSignal, peekProviderQuota, peekQuotaCalibrationPlan, peekQuotaWindowTimes, peekQuotaWindows, providerStartWarning, readProviderQuota, recheckProviderQuotaCooldown, watchSessionQuota, type ProviderQuotaSignal,
 } from './provider-quota';
 import { AUTO_COOLDOWN_AUTH_MS, AUTO_COOLDOWN_AVAILABILITY_MS, AUTO_COOLDOWN_QUOTA_MS } from './helper-auto-policy';
 import { antigravityAutoQuota, poolQuota, QUOTA_STALE_MS } from '../../shared/helper-routing';
@@ -67,6 +67,20 @@ beforeEach(() => {
 afterEach(() => { vi.useRealTimers(); });
 
 describe('readProviderQuota', () => {
+  it('exposes detached exact quota windows without reading the CLI', async () => {
+    const read = vi.fn(async () => ({ kind: 'windows', windows: AGY_GROUP_QUOTA_WINDOWS }));
+    W.read = read;
+    expect(peekQuotaWindows('antigravity-cli')).toEqual([]);
+    expect(read).not.toHaveBeenCalled();
+    await readProviderQuota('antigravity-cli');
+    const bars = peekQuotaWindows('antigravity-cli');
+    expect(bars).toHaveLength(AGY_GROUP_QUOTA_WINDOWS.length);
+    expect(new Set(bars.map((bar) => bar.group))).toEqual(new Set(['Gemini Models', 'Claude and GPT models']));
+    bars[0].group = 'mutated';
+    expect(peekQuotaWindows('antigravity-cli')[0].group).not.toBe('mutated');
+    expect(read).toHaveBeenCalledTimes(1);
+  });
+
   it('keeps the plan class local, follows a plan change, and forgets it once stale or unreadable', async () => {
     let plan = 'pro';
     W.read = async () => ({ ...reading(10), calibrationPlan: plan });

@@ -11,6 +11,7 @@ import {
   describeLimits,
   describeTrigger,
   type ActionRun,
+  type ActionDryRunReport,
   type ActionView,
 } from '../../../shared/actions';
 import { Button } from '../../components/Button';
@@ -23,6 +24,7 @@ import { openAgent } from '../agents/helpers/orchestration-hooks';
 import { settingsError, settingsHelp } from '../settings/SettingsLayout';
 import { ownerLabel, useActionChange, useActionNames } from './useActions';
 import { useActionsApi, useActionsHost } from './ActionsSurface';
+import { ActionDryRunResult } from './ActionDryRunResult';
 import { OutcomeDot, outcomeWords, formatWhen } from './ActionOutcome';
 
 /** The status line: on or off, with the reason Clubhouse turned it off. */
@@ -88,6 +90,24 @@ export function ActionCard({ action, onClose, onEdit }: { action: ActionView; on
   const [runs, setRuns] = useState<ActionRun[] | null>(null);
   const { error, setError, change } = useActionChange();
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [dryRun, setDryRun] = useState<ActionDryRunReport>();
+  const [dryRunError, setDryRunError] = useState<string>();
+  const [previewing, setPreviewing] = useState(false);
+
+  const preview = async () => {
+    if (!api.dryRun) return;
+    setPreviewing(true);
+    setDryRun(undefined);
+    setDryRunError(undefined);
+    try {
+      setDryRun(await api.dryRun(action.id));
+    } catch (err) {
+      // telemetry-exempt: read-only preview errors are displayed on the card
+      setDryRunError(ipcErrorMessage(err));
+    } finally {
+      setPreviewing(false);
+    }
+  };
 
   useEffect(() => {
     let live = true;
@@ -110,7 +130,7 @@ export function ActionCard({ action, onClose, onEdit }: { action: ActionView; on
       open
       onClose={onClose}
       title={action.name}
-      width="w-[560px]"
+      width="w-[560px] max-w-[calc(100vw-1rem)]"
       testId="action-card"
       footer={(
         <>
@@ -132,7 +152,7 @@ export function ActionCard({ action, onClose, onEdit }: { action: ActionView; on
           </div>
         )}
 
-        <dl className="mt-4 grid grid-cols-[120px_1fr] gap-y-2 text-xs">
+        <dl className="mt-4 grid grid-cols-[minmax(5rem,25%)_minmax(0,1fr)] gap-y-2 break-words text-xs">
           <dt className="text-ctp-overlay1">When</dt>
           <dd className="text-ctp-text">{describeTrigger(t, names)}</dd>
           {describeLimits(action) && (
@@ -165,6 +185,9 @@ export function ActionCard({ action, onClose, onEdit }: { action: ActionView; on
           <dd className="text-ctp-text">{ownerLabel(action.owner, names)}{action.owner.kind !== 'user' && ', and its usage counts toward it'}</dd>
         </dl>
 
+        {api.dryRun && <Button kind="ghost" className="mt-3" disabled={previewing} onClick={() => void preview()}>Dry run</Button>}
+        <ActionDryRunResult busy={previewing} report={dryRun?.actionId === action.id ? dryRun : undefined} />
+        {dryRunError && <div role="alert" className={settingsError}>{dryRunError}</div>}
         <h3 className="text-[13px] font-semibold text-ctp-text mt-5">Recent runs</h3>
         <div className={`${settingsHelp} mb-1`}>The last 10 runs within 72 hours.</div>
         {runs === null && !error && <div className={settingsHelp}>Loading…</div>}

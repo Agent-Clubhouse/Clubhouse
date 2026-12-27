@@ -2,6 +2,9 @@
  * What the Actions engine needs from outside, and what it keeps and reports: the clock, storage,
  * facts about agents and projects, the step runner, rights, and hooks. Types only.
  */
+import type { QuotaTriggerState } from './quota-trigger';
+import type { QuotaWindow } from '../../../shared/helper-routing';
+import type { OrchestratorId } from '../../../shared/types';
 import type { RemoteDeletionWitness } from './remote-deletion-witness';
 import type {
   Action, ActionEventKind, ActionOwner, ActionRun, ActionRunTrigger, ActionStep, ActionStepKind, ActionStepResult, ActionTrigger, MissedRunRule,
@@ -55,7 +58,19 @@ export interface PersistedWait {
   detail: string;
 }
 
+export interface FailoverLedgerEntry {
+  lastFailoverAt: number;
+  recentProviders: Array<{ provider: OrchestratorId; at: number }>;
+}
+
+export interface FailoverLedger {
+  get(target: string): FailoverLedgerEntry | undefined;
+  record(target: string, provider: OrchestratorId, now: number): Promise<void>;
+}
+
 export interface EngineState {
+  quotaState?: Record<string, QuotaTriggerState>;
+  failoverLedger?: Record<string, FailoverLedgerEntry>;
   /** The next schedule time per schedule action. */
   nextAt: Record<string, number>;
   /** Consumed notices per current offline stretch, retained across restarts. */
@@ -93,6 +108,7 @@ export interface RunHistory {
 
 /** What the engine needs to know about agents and projects. Synchronous: answered from caches. */
 export interface EngineFacts {
+  quota?: { windows(provider: string): readonly QuotaWindow[]; staleMs: number };
   canonicalAgentReference?(id: string): string;
   remoteSnapshotReady?(machine: string): boolean;
   remoteSleeping?(id: string): boolean;
@@ -154,6 +170,8 @@ export interface StallDeliverySummary {
 export interface StepContext {
   action: Action;
   runId: string;
+  failoverLedger?: FailoverLedger;
+  stillAllowed?: () => boolean;
   stepIndex?: number;
   dispatcherAgentId?: string;
   /** The chain this run's steps pass on: the run's chain plus this action. */
@@ -168,6 +186,8 @@ export interface StepContext {
 }
 
 export interface StepRunner {
+  dryRun?(step: ActionStep, ctx: StepContext): Promise<ActionStepResult>;
+  auditFailoverRefusal?(step: Extract<ActionStep, { kind: 'failover_provider' }>, ctx: StepContext): Promise<void>;
   /** Run one step. Never throws: a step that couldn't run comes back failed. */
   run(step: ActionStep, ctx: StepContext): Promise<ActionStepResult>;
 }

@@ -92,6 +92,35 @@ it('reuses device.read for device sources with no unattended Ask first grant', (
   expect(rights.checkSource(dispatcher, trigger)).toContain('device.read');
 });
 
+it('requires persistent Allow for quota watches and provider settings changes', () => {
+  const trigger = { kind: 'quota', provider: 'claude-code', windowKey: 'weekly', onLimitReached: true } as const;
+  const editRule = { kind: 'helper_auto_rule', operation: 'expire_provider', provider: 'codex-cli' } as const;
+  expect(rights.checkSource(user, trigger)).toBeNull();
+  expect(rights.checkSource({ kind: 'group_project', groupProjectId: 'gp1' }, trigger)).toContain('cannot watch');
+  expect(rights.checkStep(dispatcher, editRule)).toContain('Ask first');
+  saved.set('disp', { changes: [{ action: 'settings.app.write', target: { kind: 'app' }, mode: 'allow' }] });
+  expect(rights.checkStep(dispatcher, editRule)).toBeNull();
+  saved.set('lead', { changes: [{ action: 'settings.app.read', target: { kind: 'app' }, mode: 'ask' }] });
+  expect(rights.checkSource(lead, trigger)).toContain('Ask first');
+  saved.set('lead', { changes: [{ action: 'settings.app.read', target: { kind: 'app' }, mode: 'allow' }] });
+  expect(rights.checkSource(lead, trigger)).toBeNull();
+});
+
+it('requires both Configure and Restart to fail over an agent', () => {
+  const step = { kind: 'failover_provider', target: { kind: 'agent', agentId: 'pm' }, fallbackProviders: ['codex-cli'], allowLossyHandoff: true } as const;
+  expect(rights.checkStep(lead, { ...step, fallbackProviders: [...step.fallbackProviders],
+    target: { kind: 'dispatcher' } })).toContain('Only the user or Dispatcher');
+  const input = { ...step, fallbackProviders: [...step.fallbackProviders] };
+  expect(rights.checkStep(lead, input)).toContain('agent.configure');
+  saved.set('lead', { changes: [{ action: 'agent.configure', target: { kind: 'connected' }, mode: 'allow' }] });
+  expect(rights.checkStep(lead, input)).toContain('agent.restart');
+  saved.set('lead', { changes: [
+    { action: 'agent.configure', target: { kind: 'connected' }, mode: 'allow' },
+    { action: 'agent.restart', target: { kind: 'connected' }, mode: 'allow' },
+  ] });
+  expect(rights.checkStep(lead, input)).toBeNull();
+});
+
 describe('an action does what its owner may (#2960, D131): steps', () => {
   it('lets people do anything, any Access level included', () => {
     expect(rights.checkStep(user, { kind: 'wake', agentId: 'qa' })).toBeNull();

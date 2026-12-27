@@ -37,7 +37,14 @@ export function registerActionsHandlers(): void {
     (actions, id, enabled) => actions.changeActionOnHost(id, () => actions.setActionEnabled(id, enabled)));
   handleAction(IPC.ACTIONS.DELETE, [id],
     (actions, id) => actions.changeActionOnHost(id, () => actions.deleteAction(id)));
-  handleAction(IPC.ACTIONS.RUN_NOW, [id],
-    (actions, id) => actions.changeActionOnHost(id, () => actions.runActionNow(id)));
+  handleAction(IPC.ACTIONS.RUN_NOW, [id, booleanArg({ optional: true }), objectArg<{ input: unknown; fresh: boolean; groupProjectId?: string }>({ optional: true })],
+    (actions, id, dryRun, draft) => {
+      if (draft !== undefined) {
+        if (!dryRun || typeof draft.fresh !== 'boolean') throw new Error('Action drafts can only be previewed.');
+        if (draft.groupProjectId !== undefined) stringArg({ minLength: 1, maxLength: 200 })(draft.groupProjectId, 'groupProjectId');
+        return actions.dryRunActionDraft(draft.input, draft.fresh ? undefined : id, draft.groupProjectId);
+      }
+      return dryRun ? actions.runActionNow(id, { dryRun: true }) : actions.changeActionOnHost(id, () => actions.runActionNow(id));
+    });
   handleAction(IPC.ACTIONS.HISTORY, [id], (actions, id) => actions.actionHistory(id));
 }

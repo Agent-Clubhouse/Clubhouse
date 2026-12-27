@@ -72,6 +72,7 @@ import { broadcastToAllWindows } from '../../util/ipc-broadcast';
 import { listenerSet } from '../../util/listener-set';
 import { serialQueue } from '../../util/serial-queue';
 import { IPC } from '../../../shared/ipc-channels';
+import { QUOTA_FAILOVER_REASON } from '../../../shared/actions/types';
 import { AGENT_COLORS } from '../../../shared/name-generator';
 import type { DispatcherState } from '../../../shared/dispatcher-types';
 import type { DurableAgentConfig, DurableConfigUpdates } from '../../../shared/types';
@@ -271,7 +272,8 @@ export async function prepareDispatcherSessionStart(projectPath: string, agentId
   if (!verified) return null;
   // The chat must remain available to explain and finish a held work restart.
   const workNeedsRestart = !!config && (dispatcherNeedsRestart(config.id) || dispatcherRecoveryBudget.blocked());
-  if (isDispatcherChatPath(projectPath) && !workNeedsRestart) await wakeDispatcherController();
+  const quotaHandoff = verified.providerMove?.bootstrapPending && verified.providerMove.reason === QUOTA_FAILOVER_REASON;
+  if (isDispatcherChatPath(projectPath) && !workNeedsRestart && !quotaHandoff) await wakeDispatcherController();
   const dir = isDispatcherChatPath(projectPath) ? getDispatcherChatPath() : getDispatcherPath();
   const role = roleOf(projectPath);
   return enqueue(async () => {
@@ -339,6 +341,45 @@ function runningOnOtherProvider(agent: DurableAgentConfig | null): string | null
 export function getDispatcherRoleAgent(role: DispatcherRole): { agentId: string; savedProvider: string | null } | null {
   const agent = role === 'work' ? config : chatConfig;
   return agent ? { agentId: agent.id, savedProvider: agent.orchestrator ?? defaultDispatcherOrchestrator() ?? null } : null;
+}
+
+/**
+ * Serialize a quota move with role reconciliation and manual model choices.
+ * The action holds the agent lifecycle leases and owns stop, persistence and wake.
+ */
+export function withDispatcherQuotaProviderMove(
+  role: DispatcherRole | 'both', provider: OrchestratorId, expectedAgents: readonly string[], move: () => Promise<void>,
+): Promise<void> {
+  return enqueue(async () => {
+    if (!isDispatcherEnabled()) throw new Error('The Dispatcher is disabled.');
+    const models = getDispatcherModels();
+    if (!models.byHand && role !== 'both') {
+      throw new Error('The Dispatcher shares its provider across roles. Use both roles or enable Choose models yourself first.');
+    }
+    const selected = behaviorTargets().filter((target) => role === 'both' || target.role === role);
+    if (selected.length !== expectedAgents.length || selected.some(({ agent }) => !expectedAgents.includes(agent.id))) {
+      throw new Error('The Dispatcher roles changed before failover.');
+    }
+    try {
+      await move();
+    } finally {
+      // If the second write failed, sync only role records that did commit.
+      // A stale manual pick must never revert an already acknowledged move.
+      const next = { ...models };
+      for (const { agent, dir, role: selectedRole } of selected) {
+        const saved = await agentConfig.getDurableConfig(dir, agent.id, { forLaunch: true });
+        if (!saved) continue;
+        if (selectedRole === 'work') config = saved;
+        else chatConfig = saved;
+        if (models.byHand && saved.orchestrator === provider && saved.providerMove?.reason === QUOTA_FAILOVER_REASON) {
+          next[selectedRole] = { provider, model: 'default', effort: null, contextWindow: null };
+        }
+      }
+      if (models.byHand) await saveDispatcherModels(next);
+      noteAgreement(config, chatConfig);
+      emitChanged();
+    }
+  });
 }
 
 function dispatcherProvider(): string | null {

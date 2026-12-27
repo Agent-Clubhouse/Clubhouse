@@ -2,6 +2,7 @@
 import { randomUUID } from 'crypto';
 import * as path from 'path';
 import { ACCESS_LEVELS, accessFromLegacy, accessLabel, type AccessLevel, legacyLaunchFor, quickToolsForAccess, startableAccess } from '../../shared/agent-access';
+import { QUOTA_FAILOVER_REASON } from '../../shared/actions/types';
 import { type DurableAgentAutoSelectionResult, formatAutoSwitchNotice } from '../../shared/agent-auto-routing';
 import { isDisposedAgent, isEffortValue } from '../../shared/agent-helpers';
 import type { AgentRuntime } from '../../shared/chat';
@@ -81,6 +82,7 @@ export class AgentLaunch {
   private readonly inParams: SpawnAgentParams;
   private params: SpawnAgentParams;
   private firstConfig: DurableAgentConfig | null = null;
+  private quotaWake?: { move: NonNullable<DurableAgentConfig['providerMove']>; deliveredIds: string[] };
   private assertReadOnlyManaged?: () => void;
   private strictManagedAtWake = false;
   private strictManagedSelectedProvider?: OrchestratorId;
@@ -133,6 +135,7 @@ export class AgentLaunch {
     await this.readSavedConfig();
     await this.checkManagedStart();
     await this.initializeSavedConfig();
+    await this.prepareQuotaWake();
     await this.prepareDispatcher();
     await this.autoRouteDurable();
     await this.rerouteHelper();
@@ -160,6 +163,38 @@ export class AgentLaunch {
       if (!this.params.beforeCreate || (agentRegistry.get(this.params.agentId) === this.spawnRegistration
         && !isAgentRunning(this.params.agentId) && getAgentRuntime(this.params.agentId)?.kind !== 'chat')) untrackAgent(this.params.agentId);
       throw err;
+    }
+  }
+
+  /** Desktop wake calls spawn directly. MCP wake already includes this bootstrap. */
+  private async prepareQuotaWake(): Promise<void> {
+    const move = this.firstConfig?.providerMove;
+    if (this.params.unattended !== false || this.params.strictResume || !move?.bootstrapPending
+      || move.reason !== QUOTA_FAILOVER_REASON || move.targetProvider !== this.firstConfig?.orchestrator) return;
+    const { buildProviderMoveBootstrap, readPreservedQueue } = await import('./provider-move-bootstrap');
+    const bootstrap = await buildProviderMoveBootstrap(this.params.agentId, move, await readPreservedQueue(this.params.agentId));
+    this.quotaWake = { move, deliveredIds: bootstrap.deliveredQueuedIds };
+    this.params = {
+      ...this.params,
+      orchestrator: move.targetProvider,
+      resume: false,
+      sessionId: undefined,
+      mission: this.params.mission ? `${bootstrap.text}\n\n---\n\n${this.params.mission}` : bootstrap.text,
+      missionRouted: [{ fromClubhouse: true, text: bootstrap.routedSummary }, ...(this.params.missionRouted ?? [])],
+    };
+  }
+
+  private async settleQuotaWake(): Promise<void> {
+    if (!this.quotaWake) return;
+    const { move, deliveredIds } = this.quotaWake;
+    const { agentId, projectPath } = this.params;
+    try {
+      const { removePreservedQueueMessages } = await import('./provider-move-bootstrap');
+      await removePreservedQueueMessages(agentId, deliveredIds);
+      await updateDurableConfig(projectPath, agentId, { providerMove: { ...move, bootstrapPending: false } });
+    } catch (err) {
+      // telemetry-exempt: the running agent already received the handoff; log failed bookkeeping.
+      logFailure('core:agent', 'Could not record completion of the quota handoff', err, { agentId });
     }
   }
 
@@ -745,6 +780,7 @@ export class AgentLaunch {
       return true;
     }
     if (chatStart === 'chat') {
+      await this.settleQuotaWake();
       await this.settleHelperWake('started');
       this.noteAutoSwitch();
       this.facts.runtime = 'chat';
@@ -761,6 +797,9 @@ export class AgentLaunch {
       ? this.chatFacts.terminalReason ?? this.chatFacts.reason ?? 'chat did not start'
       : undefined;
 
+    if (this.firstConfig?.providerMove?.bootstrapPending && this.firstConfig.providerMove.reason === QUOTA_FAILOVER_REASON) {
+      throw new Error('The quota handoff requires a supported chat session. Its summary and queue are still pending.');
+    }
     this.recoveryAttempt = getProviderRecovery(this.params.agentId)?.attemptId;
     return false;
   }

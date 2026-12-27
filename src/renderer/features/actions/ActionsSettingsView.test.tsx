@@ -29,6 +29,55 @@ beforeEach(() => {
 });
 
 describe('Settings > Actions', () => {
+  it('shows an inline quota dry run without running or creating an action', async () => {
+    list = [action({ name: 'Quota guard', trigger: { kind: 'quota', provider: 'claude-code', windowKey: 'weekly', thresholdPercent: 90 },
+      steps: [{ kind: 'notify_dispatcher', text: 'Check quota' }] })];
+    window.clubhouse.actions.dryRun = vi.fn<typeof window.clubhouse.actions.dryRun>(async () => ({
+      actionId: 'a1', enabled: true, trigger: { kind: 'quota', wouldFire: true, detail: 'Weekly quota is 94% used.' },
+      steps: [{ kind: 'notify_dispatcher', outcome: 'done', detail: 'Would notify the Dispatcher.' }],
+    }));
+    window.clubhouse.actions.runNow = vi.fn();
+    await renderSettled(<ActionsSettingsView />);
+    await act(async () => { fireEvent.click(await screen.findByText('Quota guard')); });
+    const card = screen.getByTestId('action-card');
+    await act(async () => { fireEvent.click(within(card).getByRole('button', { name: 'Dry run' })); });
+    expect(within(card).getByText(/Would trigger.*94% used/)).toBeTruthy();
+    expect(within(card).getByText('Would notify the Dispatcher.')).toBeTruthy();
+    expect(window.clubhouse.actions.dryRun).toHaveBeenCalledWith('a1');
+    expect(window.clubhouse.actions.runNow).not.toHaveBeenCalled();
+  });
+
+  it('previews an unsaved quota failover only after explicit opt-in', async () => {
+    window.clubhouse.actions.dryRunDraft = vi.fn<typeof window.clubhouse.actions.dryRunDraft>(async () => ({
+      actionId: '', enabled: true, trigger: { kind: 'quota', wouldFire: false, detail: 'No fresh cached quota.' },
+      steps: [{ kind: 'failover_provider', outcome: 'done', detail: 'Would move the Dispatcher to Codex CLI.' }],
+    }));
+    window.clubhouse.actions.create = vi.fn();
+    await renderSettled(<ActionForm open onClose={vi.fn()} />);
+    const form = within(screen.getByTestId('action-form'));
+    const changeField = (label: string, value: string) => act(async () => {
+      fireEvent.change(form.getByLabelText(label), { target: { value } });
+    });
+    await changeField('Runs', 'quota');
+    await changeField('Quota provider', 'antigravity-cli');
+    await changeField('Bucket or window', '');
+    await changeField('Exact window key', 'bucket:Gemini Models|weekly|Weekly limit');
+    await changeField('Step 1 type', 'failover_provider');
+    await changeField('Fallback provider 1', 'codex-cli');
+    const optIn = form.getByRole('switch', { name: 'Allow lossy summary handoff' });
+    expect(optIn).toHaveAttribute('aria-checked', 'false');
+    await act(async () => { fireEvent.click(form.getByRole('button', { name: 'Dry run' })); });
+    expect(window.clubhouse.actions.dryRunDraft).not.toHaveBeenCalled();
+    await act(async () => { fireEvent.click(optIn); });
+    await act(async () => { fireEvent.click(form.getByRole('button', { name: 'Dry run' })); });
+    expect(window.clubhouse.actions.dryRunDraft).toHaveBeenCalledWith(expect.objectContaining({
+      trigger: { kind: 'quota', provider: 'antigravity-cli', windowKey: 'bucket:Gemini Models|weekly|Weekly limit', thresholdPercent: 90 },
+      steps: [{ kind: 'failover_provider', target: { kind: 'dispatcher', role: 'both' }, fallbackProviders: ['codex-cli'], allowLossyHandoff: true }],
+    }), undefined, undefined);
+    expect(form.getByText('Would move the Dispatcher to Codex CLI.')).toBeTruthy();
+    expect(window.clubhouse.actions.create).not.toHaveBeenCalled();
+  });
+
   it('creates a group-owned Action from a board event', async () => {
     const load = vi.spyOn(useGroupProjectStore.getState(), 'loadProjects').mockResolvedValue();
     await act(async () => { useGroupProjectStore.setState({ projects: [{ id: 'gp1', name: 'Release', description: '', instructions: '', createdAt: '', metadata: {} }], loaded: true }); });
@@ -252,10 +301,10 @@ describe('Settings > Actions', () => {
     expect(within(form).queryByLabelText('Ends at (optional)')).toBeNull();
   });
 
-  it('shows what actions do and three starters when there are none', async () => {
+  it('shows what actions do and four starters when there are none', async () => {
     await renderSettled(<ActionsSettingsView />);
     const empty = await screen.findByTestId('actions-empty');
-    expect(within(empty).getAllByRole('button', { name: 'Use' })).toHaveLength(3);
+    expect(within(empty).getAllByRole('button', { name: 'Use' })).toHaveLength(4);
     await act(async () => { fireEvent.click(within(empty).getAllByRole('button', { name: 'Use' })[0]); });
     expect(await screen.findByTestId('action-form')).toBeTruthy();
   });

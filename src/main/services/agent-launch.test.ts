@@ -21,6 +21,7 @@ const host = vi.hoisted(() => ({
   readonlyLane: vi.fn(), inspect: vi.fn(), platform: vi.fn(), savedSession: vi.fn(), removed: vi.fn(), clear: vi.fn(),
   missing: vi.fn(), notice: vi.fn(), context: vi.fn(), route: vi.fn(), switched: vi.fn(), spawning: vi.fn(),
   reroute: vi.fn(), settle: vi.fn(), ceiling: vi.fn(), outcome: vi.fn(), access: vi.fn(), takeKill: vi.fn(),
+  bootstrap: vi.fn(), preservedQueue: vi.fn(), removePreserved: vi.fn(),
 }));
 
 vi.mock('../telemetry/facade', () => {
@@ -52,6 +53,9 @@ vi.mock('./agent-runtime/chat-spawn', () => ({ tryStartChatAgent: host.chat, ann
 vi.mock('./agent-runtime/sleep-reason', () => ({ takeKillRequest: host.takeKill }));
 vi.mock('./agent-runtime/stale-session', () => ({
   isSessionNotFound: host.missing, noteNextStartNotice: host.notice, takeChatStartFailure: vi.fn(),
+}));
+vi.mock('./provider-move-bootstrap', () => ({
+  buildProviderMoveBootstrap: host.bootstrap, readPreservedQueue: host.preservedQueue, removePreservedQueueMessages: host.removePreserved,
 }));
 vi.mock('./agent-sessions', () => ({ inSessionStore: host.savedSession, inRemovedProfileStore: host.removed, clearResume: host.clear }));
 vi.mock('./agent-exit-broadcast', () => ({ broadcastAgentExit: host.exit }));
@@ -171,6 +175,36 @@ function expectNoRuntime() {
   expect(host.headless).not.toHaveBeenCalled();
   expect(host.awake).not.toHaveBeenCalled();
 }
+
+describe('desktop wake after a quota Action', () => {
+  const move = { reason: 'quota_failover_action', previousProvider: 'claude-code', targetProvider: 'codex-cli', bootstrapPending: true };
+  const queue = [{ messageId: 'q1', text: 'Finish the review' }];
+
+  beforeEach(() => {
+    host.read.mockResolvedValue({ ...saved, orchestrator: 'codex-cli', providerMove: move });
+    host.preservedQueue.mockResolvedValue(queue);
+    host.bootstrap.mockResolvedValue({ text: 'Lossy summary handoff', routedSummary: 'Fresh native session', deliveredQueuedIds: ['q1'] });
+  });
+
+  it('starts a fresh chat with the summary and clears the delivered queue after success', async () => {
+    await launch({ unattended: false, orchestrator: 'codex-cli', resume: true, sessionId: 'previous' });
+    expect(host.bootstrap).toHaveBeenCalledExactlyOnceWith(id, move, queue);
+    expect(host.chat.mock.calls[0][0]).toMatchObject({
+      resume: false, mission: 'Lossy summary handoff', missionRouted: [{ fromClubhouse: true, text: 'Fresh native session' }],
+    });
+    expect(host.removePreserved).toHaveBeenCalledExactlyOnceWith(id, ['q1']);
+    expect(host.update).toHaveBeenCalledWith(project, id, { providerMove: { ...move, bootstrapPending: false } });
+  });
+
+  it('keeps the bootstrap and preserved queue when chat fails to start', async () => {
+    host.chat.mockResolvedValue('failed');
+    await launch({ unattended: false, orchestrator: 'codex-cli' });
+    expect(host.bootstrap).toHaveBeenCalled();
+    expect(host.removePreserved).not.toHaveBeenCalled();
+    expect(host.update.mock.calls.some(([, , update]) => update?.providerMove)).toBe(false);
+    expect(host.terminal).not.toHaveBeenCalled();
+  });
+});
 
 describe('saved execution settings', () => {
   it.each([

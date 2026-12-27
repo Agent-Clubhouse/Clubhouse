@@ -1111,6 +1111,8 @@ export function createBridgeMock() {
       setEnabled: async () => { throw new Error('not mocked'); },
       delete: async () => undefined,
       runNow: async () => ({ runId: 'run_1' }),
+      dryRun: async () => { throw new Error('not mocked'); },
+      dryRunDraft: async () => { throw new Error('not mocked'); },
       history: async () => [],
       usage: async () => [],
       onChanged: () => noop,

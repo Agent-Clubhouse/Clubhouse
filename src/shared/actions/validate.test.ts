@@ -4,6 +4,22 @@ import { HISTORY_MAX_AGE_MS, type ActionRun } from './types';
 
 const schedule = { kind: 'schedule', preset: 'daily', cron: '0  9 * * *', missed: 'once' };
 
+it('validates exact quota keys, range boundaries, and explicit lossy handoff opt-in', () => {
+  const trigger = { kind: 'quota', provider: 'antigravity-cli', windowKey: 'bucket:Claude and GPT models|weekly|Weekly limit', thresholdPercent: 90, rearmPercent: 85 };
+  const failover = { kind: 'failover_provider', target: { kind: 'dispatcher', role: 'both' }, fallbackProviders: ['codex-cli'] };
+  const validate = (changes: object, step: object) => validateActionInput({ trigger: { ...trigger, ...changes }, steps: [step] });
+  expect(validate({}, { ...failover, allowLossyHandoff: true })).toMatchObject({ ok: true, value: { trigger } });
+  expect(validate({}, failover)).toMatchObject({ ok: false, error: expect.stringContaining('opt-in') });
+  expect(validate({}, { ...failover, allowLossyHandoff: 'true' })).toMatchObject({ ok: false, error: expect.stringContaining('opt-in') });
+  const notify = { kind: 'notify_dispatcher', text: 'Review quota' };
+  for (const windowKey of ['bucket:Gemini Models|weekly|', 'model:', 'weekly\u007f', 'x'.repeat(201)]) {
+    expect(validate({ windowKey }, notify).ok).toBe(false);
+  }
+  expect(validate({ thresholdPercent: 85 }, notify).ok).toBe(false);
+  expect(validate({ provider: 'copilot-cli' }, notify).ok).toBe(false);
+  expect(validate({ thresholdPercent: 1, rearmPercent: 0, cooldownMinutes: 10080 }, notify).ok).toBe(true);
+});
+
 describe('validateActionInput', () => {
   it.each([{ kind: 'agent', agentId: 'a' }, { kind: 'project', projectId: 'p' }])('requires a positive queued-message delay for $kind sources', (source) => {
     const trigger = { kind: 'event', event: 'agent.message_queued', source };
@@ -187,7 +203,7 @@ describe('validateActionInput', () => {
     [{ trigger: { kind: 'event', event: 'agent.woke' }, steps: [{ kind: 'notify', text: 'x' }] }, /agent or a project/],
     [{ trigger: { kind: 'event', event: 'agent.woke', source: { kind: 'agent', agentId: 'a' }, delayMinutes: 1.5 }, steps: [{ kind: 'notify', text: 'x' }] }, /whole number/],
     [{ trigger: { kind: 'once' }, steps: [{ kind: 'notify', text: 'x' }] }, /date and time/],
-    [{ trigger: { kind: 'never' }, steps: [{ kind: 'notify', text: 'x' }] }, /schedule, an event, or once/],
+    [{ trigger: { kind: 'never' }, steps: [{ kind: 'notify', text: 'x' }] }, /schedule, an event, a quota threshold, or once/],
   ])('refuses %j', (input, message) => {
     const r = validateActionInput(input);
     expect(r.ok).toBe(false);
