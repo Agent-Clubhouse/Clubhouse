@@ -9,9 +9,6 @@ import {
   builtinSkillStatus, resolveManagedSetupForDisplay, setupFingerprint, type DeliveryRecord, type ResolvedSetupMetadata,
 } from './setup-fingerprint';
 
-// Use the service's real setup normalization without loading the delivery stack.
-vi.mock('./service', () => import('./setup-lists'));
-
 const agent: DurableAgentConfig = { id: 'a', name: 'Agent', color: 'blue', createdAt: '2026-01-01T00:00:00Z' };
 const block: DisplayPartHead = { id: 'rules', name: 'Rules', revision: 2, kind: 'block', builtin: false };
 const skill: DisplayPartHead = { id: 'review', name: 'Review', revision: 4, kind: 'skill', skillName: 'review', builtin: false };

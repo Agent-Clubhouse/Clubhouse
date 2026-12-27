@@ -8,7 +8,7 @@ import type {
   ManagedAgentSetup, ManagedTemplate, ManagedTemplateChange, ManagedTemplateSettings,
 } from '../../../shared/managed-agents-types';
 import type { DurableAgentConfig } from '../../../shared/types';
-import { templateLayerGrants } from '../agent-grants-service';
+import { templateLayerGrants } from '../agent-template-grants';
 import { canonicalHash } from '../asset-catalog/canonical-hash';
 import { agentAccess, getDefaultAccess, getPermissionMode } from '../free-agent-settings';
 import type { MissedChange, MissedPush } from './missed-pushes';

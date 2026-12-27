@@ -14,7 +14,7 @@ import type { ManagedTemplateSettings } from '../../../shared/managed-agents-typ
 import { validateOrchestrationPatch } from '../../../shared/orchestration-policy';
 import { pickTruthy } from '../../../shared/records';
 import type { DurableAgentConfig } from '../../../shared/types';
-import { carriedAgentGrants } from '../agent-grants-service';
+import { carriedAgentGrants } from '../agent-template-grants';
 import { agentAccess, getDefaultAccess, getPermissionMode } from '../free-agent-settings';
 import { ManagedError } from './managed-errors';
 

@@ -5,7 +5,8 @@ import {
 import type { DurableAgentConfig } from '../../../shared/types';
 import { canonicalHash } from '../asset-catalog/canonical-hash';
 import type { AntigravityInstructionsReceipt } from './antigravity-instructions';
-import { type ManagedAgentsService, withClubhouseSetup } from './service';
+import type { ManagedAgentsService } from './service';
+import { withClubhouseSetup } from './setup-lists';
 
 export interface DeliveryRecord {
   fingerprint: string;
