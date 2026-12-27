@@ -362,6 +362,20 @@ describe('local secret-safe handoff snapshots', { timeout: 30_000 }, () => {
     }
   });
 
+  it.each(['bytes', 'paths'])('keeps the leading U+FEFF in a filename after a full batch of %s', async (limit) => {
+    const existing = Object.keys(standardRepositoryFixture.files);
+    // Fill exactly 256 KiB (2,048 NUL-terminated names of 128 bytes, less
+    // the existing paths) or 8,192 entries. The last name sorts after them.
+    const names = limit === 'bytes'
+      ? Array.from({ length: 2_048 }, (_, i) => String(i).padStart(127, '0'))
+      : Array.from({ length: 8_192 - existing.length }, (_, i) => String(i));
+    if (limit === 'bytes') names[0] = names[0].slice(Buffer.byteLength(existing.join('\0') + '\0'));
+    await stagePaths([...names, '\ufefflast.txt']);
+    await openHandoffRepository(repo);
+    // This path is disallowed in a snapshot. Let path validation see it intact.
+    await expect(prepareHandoffSnapshot(options())).rejects.toMatchObject({ code: 'unsafe_entry' });
+  });
+
   it('rejects a failed attribute write even when Git returns a complete reply', async () => {
     const send = streams.pipeline;
     const failed = vi.spyOn(streams, 'pipeline').mockImplementationOnce(async (...args) => {

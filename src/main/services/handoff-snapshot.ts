@@ -150,7 +150,9 @@ async function gitBytes(
 async function git(context: SnapshotGit, args: string[], missingAllowed: boolean | 'repository' = false, input?: string): Promise<string | null> {
   const result = await gitBytes(context, args, missingAllowed, {}, input);
   if (result === null) return null;
-  try { return new TextDecoder('utf-8', { fatal: true }).decode(result); }
+  // A -z reply has no encoding header. A leading U+FEFF belongs to the
+  // first path, which can change as the attribute batches are split.
+  try { return new TextDecoder('utf-8', { fatal: true, ignoreBOM: args.includes('-z') }).decode(result); }
   catch (error) {
     const reported = new HandoffSnapshotError('git_failed');
     reported.message += reportHandoffGitFailure(args, error);
