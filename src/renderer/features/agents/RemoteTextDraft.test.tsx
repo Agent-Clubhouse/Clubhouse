@@ -113,7 +113,7 @@ function textEditorCases<T extends AgentFileTarget>({ target, relative, noun, la
   async function requestSave(c: ReturnType<typeof controller>, value = 'Human proposal') {
     const view = render(<Field {...c.props} />);
     fireEvent.change(await screen.findByLabelText(label), { target: { value } });
-    fireEvent.click(saveButton());
+    await act(async () => { fireEvent.click(saveButton()); });
     return view;
   }
 
