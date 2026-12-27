@@ -23,16 +23,24 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const html = readFileSync(path.join(here, 'index.html'), 'utf-8');
 
 describe('first paint from the saved palette in index.html', () => {
-  function restore(cache: object | null) {
+  function restore(cache: object | null, validBackground = true) {
     const script = html.match(/<script nonce="%%NONCE%%">([\s\S]*?)<\/script>/)![1];
     const vars: Record<string, string> = {};
     const style = { setProperty: (name: string, value: string) => { vars[name] = value; } };
     runInNewContext(script, {
-      document: { documentElement: { style } },
+      CSS: { supports: (property: string, value: string) => property === 'background-image' && !!value && validBackground },
+      document: { documentElement: { style, classList: { add() {} } } },
       localStorage: { getItem: (key: string) => key === 'clubhouse-theme-vars' && cache ? JSON.stringify(cache) : null },
     });
     return vars;
   }
+
+  it('drops an invalid cached gradient and its highlight before first paint', () => {
+    const cached = { '--ctp-text': '0 0 0', '--ctp-emphasis': '104 104 104', '--theme-gradient-bg': 'linear-gradient(#000, #12g)' };
+    expect(restore(cached, false)).toEqual({ '--ctp-text': '0 0 0' });
+    const valid = { ...cached, '--theme-gradient-bg': 'linear-gradient(#fff, #eee)' };
+    expect(restore(valid)).toEqual(valid);
+  });
 
   it.each([undefined, '', 'plum', 123, '300 4 5', '1 2'])('leaves the text fallback in effect for an older or invalid emphasis (%s)', emphasis => {
     expect(restore({ '--ctp-text': '61 34 51', '--ctp-emphasis': emphasis })).toEqual({ '--ctp-text': '61 34 51' });

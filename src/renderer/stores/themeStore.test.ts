@@ -16,6 +16,7 @@ const mockApp = {
   saveTheme: vi.fn().mockResolvedValue(undefined),
   updateTitleBarOverlay: vi.fn().mockResolvedValue(undefined),
   getExperimentalSettings: vi.fn().mockResolvedValue({} as Record<string, boolean>),
+  saveExperimentalSettings: vi.fn().mockResolvedValue(undefined),
   syncPluginThemes: vi.fn().mockResolvedValue(undefined),
   syncActiveTheme: vi.fn(),
 };
@@ -36,6 +37,7 @@ vi.stubGlobal('localStorage', {
 import { useThemeStore } from './themeStore';
 import { THEMES, registerTheme, unregisterTheme } from '../themes';
 import { applyTheme } from '../themes/apply-theme';
+import { completeThemePalette, withCompletePalette } from '../../shared/theme-colors';
 import { rendererLog } from '../plugins/renderer-logger';
 import { NEON_CYBERPUNK_THEME } from '../../shared/__fixtures__/neon-cyberpunk-theme';
 
@@ -614,6 +616,37 @@ describe('themeStore', () => {
       expect(mockApp.syncActiveTheme).toHaveBeenLastCalledWith(expect.objectContaining({ gradients: workshop.gradients }));
       await getState().setThemeGradients(false);
       expect(mockApp.syncActiveTheme.mock.lastCall?.[0]).not.toHaveProperty('gradients');
+    });
+
+    it('keeps the supplied green link as the source after desktop IPC cloning', async () => {
+      const colors = { base: '#fff', text: '#111', link: '#116633', surface0: '#9a9a9a' };
+      registerTheme({ ...workshop, type: 'light', colors: colors as ThemeDefinition['colors'] });
+      await getState().setTheme(workshop.id);
+      const sent = structuredClone(mockApp.syncActiveTheme.mock.lastCall![0]);
+      expect(sent.colors.emphasis).toBe('#09361b');
+      expect(completeThemePalette(sent).colors.emphasis).toBe('#09361b');
+      expect(withCompletePalette(sent.definition).colors.emphasis).toBe('#09361b');
+      expect(sent.colors).not.toHaveProperty('emphasisSource');
+    });
+
+    it('preserves the original solid colour through registration, toggles and a cloned pop-out', async () => {
+      const light = THEMES['catppuccin-latte'];
+      const gradients = { background: 'linear-gradient(#fff, #bbb)' };
+      registerTheme({ ...light, id: workshop.id, gradients });
+      await getState().setTheme(workshop.id);
+      const on = mockApp.syncActiveTheme.mock.lastCall![0].colors.emphasis;
+      expect(on).not.toBe(light.colors.emphasis);
+      mockApp.saveExperimentalSettings = vi.fn().mockResolvedValue(undefined);
+      await getState().setThemeGradients(false);
+      const sent = structuredClone(mockApp.syncActiveTheme.mock.lastCall![0]);
+      expect(sent.colors.emphasis).toBe(light.colors.emphasis);
+      expect(sent.gradients).toBeUndefined();
+      const popout = withCompletePalette(sent.definition);
+      expect(withCompletePalette(popout, false).colors.emphasis).toBe(light.colors.emphasis);
+      expect(popout.colors.emphasis).toBe(on);
+      await getState().setThemeGradients(true);
+      expect(mockApp.syncActiveTheme.mock.lastCall![0].colors.emphasis).toBe(on);
+      expect(light.colors.emphasis).toBe('#6821b3');
     });
 
     it('sends the solid highlight to phones when gradients are disabled and retains the full pop-out definition', async () => {

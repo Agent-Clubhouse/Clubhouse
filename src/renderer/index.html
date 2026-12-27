@@ -37,6 +37,12 @@
           if (cached) {
             var vars = JSON.parse(cached);
             var s = document.documentElement.style;
+            // Older versions could cache a colour chosen for a gradient the
+            // browser cannot paint. Use this palette's text until theme load.
+            if ('--theme-gradient-bg' in vars && !CSS.supports('background-image', vars['--theme-gradient-bg'])) {
+              delete vars['--theme-gradient-bg'];
+              delete vars['--ctp-emphasis'];
+            }
             for (var k in vars) {
               if (!Object.prototype.hasOwnProperty.call(vars, k)) continue;
               // Invalid channel lists mask CSS fallbacks. Older caches without

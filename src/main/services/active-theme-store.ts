@@ -7,9 +7,9 @@
  * of falling back to Catppuccin Mocha (the same pattern as plugin-theme-store).
  */
 import type { TerminalColors, ThemeColors, ThemeDefinition, ThemeGradients } from '../../shared/types';
-import { checkedGradients, completeThemePalette, type ColorsInput } from '../../shared/theme-colors';
+import { checkedGradients, completeThemePalette, type ColorsInput, type SyncedEmphasis } from '../../shared/theme-colors';
 
-export interface ActiveThemeSnapshot {
+export interface ActiveThemeSnapshot extends SyncedEmphasis {
   /** The selection these colours represent, even when its pack is temporarily unavailable. */
   id: string;
   /** Anything but 'light' (including missing) is treated as dark (#2472). */
@@ -24,7 +24,7 @@ export interface ActiveThemeSnapshot {
    * falling back to Mocha (#5635). Annex never reads it: phones get colors, terminal
    * and gradients above, so their wire is unchanged.
    */
-  definition?: ThemeDefinition;
+  definition?: ThemeDefinition & SyncedEmphasis;
 }
 
 /** What Annex sends phones for the selected theme. */

@@ -118,6 +118,38 @@ describe('completeThemePalette (#2472)', () => {
   );
 
   it.each([
+    '#000, #12g', '#fffffg, #000', '#000, #ggg, #fff', '#000, #ff', '#000, bogus',
+    '#000', '90deg, #000', '#000,, #fff', '#000, #fff,', '#000 #fff', '#000, #fff 50oops',
+    '#000, rgb(1 2 3', '#000, #fff)', '#000, #fff) junk(', '#000, #fff, rgba(0,0,0,)',
+    '#000,\u00a0#fff', '#000, rgb(0%, 0%, 0)', 'to left right, #000, #fff', '#000, #fff 0% 20% 50%',
+  ])('rejects the whole background for a malformed list (%s)', list => {
+    const background = `linear-gradient(${list})`;
+    expect(gradientBackdrops(background, latte.colors.base)).toEqual([]);
+    const accent = 'linear-gradient(red, blue)';
+    const theme = withCompletePalette({ ...latte, gradients: { background, accent } });
+    expect(theme.gradients).toEqual({ accent });
+    expect(theme.colors.emphasis).toBe(latte.colors.emphasis);
+  });
+
+  it('requires one complete gradient and rejects extra text or layers', () => {
+    for (const background of ['broken-linear-gradient(#000,#fff)', 'linear-gradient(#000,#fff) trailing',
+      'linear-gradient(#000,#fff), linear-gradient(#fff,#000)']) {
+      expect(gradientBackdrops(background, latte.colors.base)).toEqual([]);
+    }
+  });
+
+  it('preserves all built-in backgrounds and counts complete stops before deduplication', () => {
+    for (const theme of Object.values(BUILTIN_THEMES)) {
+      expect(withCompletePalette(theme).gradients, theme.id).toEqual(theme.gradients);
+    }
+    expect(gradientBackdrops('linear-gradient(to bottom right, #000 0% 50%, #000 75%)', '#ffffff')).toEqual(['#000000']);
+    expect(gradientBackdrops('linear-gradient(red, blue)', '#ffffff')).toEqual(expect.arrayContaining(['#ff0000', '#0000ff']));
+    expect(gradientBackdrops('linear-gradient(#0008, rgb(0 0 0 / 100%))', '#ffffff')).toEqual(['#777777', '#000000']);
+    expect(gradientBackdrops('radial-gradient(circle at center, #000, #fff)', '#ffffff')).toEqual(['#000000', '#ffffff']);
+    expect(gradientBackdrops('repeating-conic-gradient(from 90deg, #000, #fff 10deg)', '#ffffff')).toEqual(['#000000', '#ffffff']);
+  });
+
+  it.each([
     ['length', `linear-gradient(#000, ${' '.repeat(8192)}#222)`],
     ['stop count', `linear-gradient(${Array(129).fill('#000').join(',')})`],
   ])('bounds the background before expansion by %s, keeping unrelated gradients', (_reason, background) => {
@@ -157,6 +189,16 @@ describe('completeThemePalette (#2472)', () => {
     expect(result.colors.emphasis).toBe('#9a4c61');
     expect(result.colors.link).toBe('#be5e77');
     expect(Object.hasOwn(legacy, 'emphasis')).toBe(false);
+  });
+
+  it('keeps a sparse palette’s own green link as the source on repeated completion', () => {
+    const colors = { base: '#fff', text: '#111', link: '#116633', surface0: '#9a9a9a' };
+    const first = completeThemePalette({ type: 'light', colors });
+    const again = completeThemePalette({ type: 'light', colors: first.colors });
+    expect(first.colors.emphasis).toBe('#09361b');
+    expect(again.colors.emphasis).toBe(first.colors.emphasis);
+    expect(again.colors.accent).toBe(latte.colors.accent);
+    expect(colors).not.toHaveProperty('accent');
   });
 
   it.each([

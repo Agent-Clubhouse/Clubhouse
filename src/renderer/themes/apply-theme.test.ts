@@ -351,6 +351,18 @@ describe('applyTheme', () => {
       expect(cached['--ctp-emphasis']).toBe(hexToRgbChannels(light.colors.emphasis));
     });
 
+    it('drops a partial plugin gradient from the window and cache and uses the solid highlight', () => {
+      const light = BUILTIN_THEMES['catppuccin-latte'];
+      const colors = { ...light.colors, text: '#000', accent: '#000', emphasis: undefined };
+      applyTheme({ ...light, colors, gradients: { background: 'linear-gradient(#000, #12g)' } }, { experimentalGradients: true });
+      const cached = JSON.parse(mockLocalStorage.get('clubhouse-theme-vars')!);
+      expect(mockRemoveProperty).toHaveBeenCalledWith('--theme-gradient-bg');
+      expect(mockClassList.remove).toHaveBeenCalledWith('theme-gradient-bg');
+      expect(cached).not.toHaveProperty('--theme-gradient-bg');
+      expect(mockSetProperty).toHaveBeenCalledWith('--ctp-emphasis', '32 32 32');
+      expect(cached['--ctp-emphasis']).toBe('32 32 32');
+    });
+
     it('ignores an inactive background when the window or Canvas zone paints a solid theme', () => {
       const light = BUILTIN_THEMES['catppuccin-latte'];
       const plugin = withCompletePalette({

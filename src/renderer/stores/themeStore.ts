@@ -1,6 +1,6 @@
 import { create } from 'zustand';
 import { ThemeId, ThemeDefinition } from '../../shared/types';
-import { withCompletePalette } from '../../shared/theme-colors';
+import { emphasisSourceForSync, withCompletePalette, type SyncedEmphasis } from '../../shared/theme-colors';
 import { getTheme, getAllThemeIds, getAllThemes, BUILTIN_THEMES, onRegistryChange } from '../themes';
 import { applyTheme } from '../themes/apply-theme';
 import { rendererLog } from '../plugins/renderer-logger';
@@ -14,19 +14,26 @@ function syncTitleBarOverlay(theme: ThemeDefinition): void {
   }).catch(() => { /* not on Windows or window not available */ });
 }
 
+/** Registry themes already include the gradient choice. Resolve again only
+ * when the user has switched off a background that influenced the colours. */
+export function activeThemePalette(theme: ThemeDefinition, gradientsOn: boolean): ThemeDefinition {
+  return gradientsOn || !theme.gradients ? theme : withCompletePalette(theme, false);
+}
+
 /**
  * Push the applied theme to main. Main can't look plugin or custom themes up
  * by id, and Annex sends these colors to phones.
  */
 function syncActiveThemeToMain(theme: ThemeDefinition, gradientsOn: boolean, selectedId = theme.id): void {
   try {
-    const active = gradientsOn || !theme.gradients ? theme : withCompletePalette(theme, false);
+    const active = activeThemePalette(theme, gradientsOn);
     Promise.resolve(window.clubhouse.app.syncActiveTheme({
       // Match the selection even if its plugin just unloaded. Main only
       // broadcasts updates to the selected ID, including this fallback.
       id: selectedId,
       type: theme.type,
       colors: active.colors,
+      ...emphasisSourceForSync(active.colors),
       terminal: active.terminal,
       ...(active.gradients ? { gradients: active.gradients } : {}),
       // A pop-out can't look up a plugin or custom theme, so it gets the whole one (#5635).
@@ -49,10 +56,10 @@ function syncAppliedTheme(theme: ThemeDefinition, gradientsOn: boolean, selected
 }
 
 /** Just the fields applyTheme reads, so the push stays plain data. */
-function popoutDefinition(theme: ThemeDefinition): ThemeDefinition {
+function popoutDefinition(theme: ThemeDefinition): ThemeDefinition & SyncedEmphasis {
   const { id, name, type, colors, hljs, terminal, fontOverride, fonts, gradients } = theme;
   return {
-    id, name, type, colors, hljs, terminal,
+    id, name, type, colors, hljs, terminal, ...emphasisSourceForSync(colors),
     ...(fontOverride ? { fontOverride } : {}),
     ...(fonts ? { fonts } : {}),
     ...(gradients ? { gradients } : {}),

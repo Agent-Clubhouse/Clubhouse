@@ -80,19 +80,29 @@ export function rgbDistance(a: string, b: string): number {
   return Math.hypot(...channels(a).map((value, i) => value - other[i]));
 }
 
-/** Theme packs use hex and CSS rgb() stops. The page paints them over base. */
+// CSS basic colour keywords, also used by older pack backgrounds.
+const BASIC_COLORS = new Map(Object.entries({
+  black: '#000000', silver: '#c0c0c0', gray: '#808080', white: '#ffffff',
+  maroon: '#800000', red: '#ff0000', purple: '#800080', fuchsia: '#ff00ff',
+  green: '#008000', lime: '#00ff00', olive: '#808000', yellow: '#ffff00',
+  navy: '#000080', blue: '#0000ff', teal: '#008080', aqua: '#00ffff',
+}));
+
+/** The page paints translucent stops over base. */
 function stopColour(token: string, base: string): string | undefined {
   if (token === 'transparent') return base;
   if (token.startsWith('#')) {
+    if (!/^#[0-9a-f]+$/.test(token)) return undefined;
     const hex = token.length <= 5 ? token.replace(/[0-9a-f]/g, '$&$&') : token;
     if (hex.length === 7) return hex;
     if (hex.length === 9) return mixColors(base, hex, parseInt(hex.slice(7), 16) / 255);
     return undefined;
   }
+  if (!/^rgba?\([^()]*\)$/.test(token)) return BASIC_COLORS.get(token);
   // Don't turn an empty channel into zero or mix legacy commas with slashes.
   const args = token.slice(token.indexOf('(') + 1, -1).trim();
   const comma = args.includes(',');
-  const parts = comma ? args.split(',').map(part => part.trim()) : args.split(/\s*\/\s*/);
+  const parts = args.split(comma ? ',' : '/').map(part => part.trim());
   if (comma) {
     if (parts.length < 3 || parts.length > 4) return undefined;
     if (parts.slice(0, 3).some(p => p.endsWith('%') !== parts[0].endsWith('%'))) return undefined;
@@ -116,13 +126,37 @@ function stopColour(token: string, base: string): string | undefined {
 const MAX_BACKGROUND_LENGTH = 8192;
 const MAX_GRADIENT_STOPS = 128;
 
+const ANGLE = /^(?:0|[+-]?(?:\d+|\d*\.\d+)(?:e[+-]?\d+)?(?:deg|grad|rad|turn))$/;
+const DIRECTION = /^to\s+(?:(?:top|bottom)(?:\s+(?:left|right))?|(?:left|right)(?:\s+(?:top|bottom))?)$/;
+const POSITION = /^(?:0|[+-]?(?:\d+|\d*\.\d+)(?:e[+-]?\d+)?(?:%|px|em|rem|vw|vh|vmin|vmax|ch|ex|cm|mm|in|pt|pc))$/;
+
 function gradientStops(gradient: unknown, base: string): string[] | undefined {
   if (typeof gradient !== 'string' || gradient.length > MAX_BACKGROUND_LENGTH) return undefined;
-  const tokens = gradient.toLowerCase().match(/#[0-9a-f]+\b|\brgba?\([^()]*\)|\btransparent\b/g) ?? [];
-  if (tokens.length > MAX_GRADIENT_STOPS) return undefined;
+  // JS trims non-breaking spaces too. CSS treats them as part of a token.
+  if (/[^\t\n\f\r -~]/.test(gradient)) return undefined;
+  const match = /^(?:repeating-)?(linear|radial|conic)-gradient\(([\s\S]*)\)$/.exec(gradient.trim().toLowerCase());
+  if (!match) return undefined;
+  const [, kind, body] = match;
+  // Keep commas inside rgb() together. Reconstructing the list catches empty
+  // fields and unmatched parentheses before we count or interpret any stops.
+  const fields = body.match(/(?:[^(),]|\([^()]*\))+/g);
+  if (!fields || fields.join(',') !== body) return undefined;
+  const first = fields[0].trim();
+  if (kind === 'linear' && (ANGLE.test(first) || DIRECTION.test(first))) fields.shift();
+  if (kind === 'radial' && /^(?:circle|ellipse)(?:\s+at\s+center)?$/.test(first)) fields.shift();
+  if (kind === 'conic' && first.startsWith('from ') && ANGLE.test(first.slice(5).trim())) fields.shift();
+  if (fields.length < 2 || fields.length > MAX_GRADIENT_STOPS) return undefined;
   const stops: string[] = [];
-  for (const token of tokens) {
-    const colour = stopColour(token, base);
+  for (const field of fields) {
+    const stop = /^([^\s()]+(?:\([^()]*\))?)(?:\s+([\s\S]+))?$/.exec(field.trim());
+    if (!stop) return undefined;
+    const positions = stop[2]?.split(/\s+/) ?? [];
+    if (positions.length > 2) return undefined;
+    for (const position of positions) {
+      const unit = kind === 'conic' && !position.endsWith('%') ? ANGLE : POSITION;
+      if (!unit.test(position)) return undefined;
+    }
+    const colour = stopColour(stop[1], base);
     if (!colour) return undefined;
     stops.push(colour);
   }
@@ -130,9 +164,9 @@ function gradientStops(gradient: unknown, base: string): string[] | undefined {
 }
 
 /** Keep the renderer and Annex on the same solid fallback when a background
- * exceeds the analysis budget or has malformed numeric stops. */
+ * exceeds the analysis budget or cannot be read in full. */
 export function checkedGradients(gradients: ThemeGradients | undefined, base: string): ThemeGradients | undefined {
-  if (!gradients?.background || gradientStops(gradients.background, base)) return gradients;
+  if (gradients?.background === undefined || gradientStops(gradients.background, base)) return gradients;
   const { background: _invalid, ...rest } = gradients;
   return Object.keys(rest).length ? rest : undefined;
 }
@@ -235,14 +269,35 @@ function shadeRules(dark: boolean) {
   } satisfies Partial<Record<keyof ThemeColors, Rule>>;
 }
 
-/**
- * Resolve emphasis once for the renderer, zones and Annex. A missing slot has
- * already been filled from Latte/Mocha, so check provenance before using it.
- * Shade the theme's own accent along its hue, trying the other direction too
- * for monochrome palettes and themes with a missing or inaccurate type.
- */
-function chatEmphasis(source: Source, dark: boolean, stops: string[]): string {
-  const { colors: c, fromTheme } = source;
+// A second completion must not mistake a borrowed accent or a shade chosen
+// for the gradient for a colour the author supplied. Remember just the two
+// inputs on the completed palette, never by theme ID (packs can be replaced).
+const SEED_ROLES = ['accent', 'link', 'accent2', 'info', 'success', 'warning', 'error', 'text', 'base'] as const;
+interface EmphasisSource { role: typeof SEED_ROLES[number]; authored?: string }
+interface ResolvedEmphasis extends EmphasisSource { resolved: string }
+export interface SyncedEmphasis { emphasisSource?: ResolvedEmphasis }
+const sources = new WeakMap<object, ResolvedEmphasis>();
+
+/** Structured cloning loses object identity. Carry these inputs alongside
+ * desktop IPC colours, outside the public palette and the phone payload. */
+export function emphasisSourceForSync(colors: ThemeColors): SyncedEmphasis {
+  const emphasisSource = sources.get(colors);
+  return emphasisSource ? { emphasisSource: { ...emphasisSource } } : {};
+}
+
+function emphasisSource(theme: PaletteInput, { colors: c, fromTheme }: Source): EmphasisSource {
+  const saved = (theme.colors && sources.get(theme.colors)) ?? theme.emphasisSource;
+  if (saved && fromTheme('emphasis') && saved.resolved === c.emphasis && SEED_ROLES.includes(saved.role) && fromTheme(saved.role)) {
+    return { role: saved.role, authored: asColor(saved.authored) };
+  }
+  const key = SEED_ROLES.find(fromTheme);
+  return {
+    role: key ?? 'text',
+    authored: fromTheme('emphasis') || !key ? c.emphasis : undefined,
+  };
+}
+
+function chatEmphasis(c: ThemeColors, source: EmphasisSource, dark: boolean, stops: string[]): string {
   const surfaces = inputBackdrops(c, stops);
   // Transparent diff cards show the page gradient or a solid Canvas zone.
   const diff = [c.base, c.mantle, ...stops].flatMap(bg => [c.success, c.error].map(tint => mixColors(bg, tint, 0.1)));
@@ -254,14 +309,11 @@ function chatEmphasis(source: Source, dark: boolean, stops: string[]): string {
     return levels.reduce((min, bg) => Math.min(min, luminanceRatio(level, bg)), 4.5);
   };
   const distinct = (color: string) => rgbDistance(color, c.text) >= 40;
-  const supplied = c.emphasis!;
-  if (fromTheme('emphasis') && /^#[0-9a-f]{6}$/i.test(supplied) && distinct(supplied) && score(supplied) >= 4.5) return supplied;
-
-  const key = (['accent', 'link', 'accent2', 'info', 'success', 'warning', 'error', 'text', 'base'] as const).find(fromTheme);
-  if (!key && !fromTheme('emphasis') && score(supplied) >= 4.5) return supplied; // Empty palette.
+  const supplied = source.authored;
+  if (supplied && /^#[0-9a-f]{6}$/i.test(supplied) && distinct(supplied) && score(supplied) >= 4.5) return supplied;
   // The seed itself can win when there is no distinct shade with enough
   // contrast. Send opaque RGB to phones, just as the renderer paints it.
-  const seed = (key ? c[key] : c.text).slice(0, 7);
+  const seed = c[source.role].slice(0, 7);
   const targets = dark ? ['#ffffff', '#000000'] : ['#000000', '#ffffff'];
   // Start one shade away from the accent so even a link using it looks different.
   // A gradient spanning light and dark may admit no AA foreground. In that
@@ -309,7 +361,7 @@ const HLJS_RULES = {
   punctuation: [['overlay1'], (c) => c.overlay1],
 } satisfies Partial<Record<keyof HljsColors, Rule>>;
 
-interface PaletteInput {
+interface PaletteInput extends SyncedEmphasis {
   type?: string;
   colors?: ColorsInput;
   gradients?: object;
@@ -356,8 +408,15 @@ function resolvePalette(theme: PaletteInput, builtinId?: string): ThemePalette {
     }
   } else {
     const background = (theme.gradients as { background?: unknown } | undefined)?.background;
-    const emphasis = chatEmphasis(colors.source, dark, gradientBackdrops(background, colors.value.base));
+    const source = emphasisSource(theme, colors.source);
+    const emphasis = chatEmphasis(colors.value, source, dark, gradientBackdrops(background, colors.value.base));
     if (colors.value.emphasis !== emphasis) colors.value = { ...colors.value, emphasis };
+    if (source.authored !== emphasis || source.role !== 'accent') {
+      // A cloned IPC definition may reuse a caller's palette. Keep its hints
+      // local to this result, so another theme using that object is unaffected.
+      if (colors.value === theme.colors && !sources.has(colors.value)) colors.value = { ...colors.value };
+      sources.set(colors.value, { ...source, resolved: emphasis });
+    }
   }
   return {
     colors: colors.value,
