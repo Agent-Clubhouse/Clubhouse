@@ -9,13 +9,13 @@ import { agentRegistry } from './agent-registry';
 import { type AgentCallBody, isContext, payloadHash } from './annex-agent-call-body';
 import { hit, isReadTool, LOOP_LIMIT, LOOP_MESSAGE, LOOP_TOOLS, pairKey, QUEUED_TOOLS } from './annex-agent-call-limits';
 import { executeIdempotentForward } from './annex-agent-call-once';
-import { deliveryLane, flushOutbox, queue, queuedResult, waitingFor } from './annex-agent-call-outbox';
+import { flushOutbox, queue, queuedResult } from './annex-agent-call-outbox';
 import {
   AGENT_CALL_MAX_BYTES, AGENT_CALL_VERSION, directEpoch, directMember, isNetworkComputer, offlineAnswer, outgoingEpoch, remoteMachineOf,
   selfFingerprint,
 } from './annex-agent-call-peers';
 import { deliveries, describe, lifecycle, logFlushError, service, transport } from './annex-agent-call-state';
-import { deliveryHash } from './annex-delivery-store';
+import { deliveryHash, deliveryLane, readDeliveries } from './annex-delivery-store';
 import type { DirectCallProvenance, DirectSenderDelivery } from './annex-direct-call-receipts';
 import { captureTrust } from './annex-remote-caller';
 import type { SourceWakeCall } from './annex-wake-calls';
@@ -86,12 +86,13 @@ export async function forwardPreparedAgentCall(callerId: string, targetId: strin
   const fixedRoot = FEDERATION_MANAGEMENT_TOOLS.has(tool) && args.idempotency_key !== undefined;
   let callId = wake?.call.callId ?? sourceKey ?? (fixedRoot
     ? deliveryHash(['federation-management', self, callerId, machine, to, tool, args.idempotency_key, epoch]) : randomUUID());
-  const keyed = sourceKey && deliveries.get().deliveries.find(record => record.idempotencyKeyHash === sourceKey || record.callId === sourceKey);
+  const reads = readDeliveries(deliveries);
+  const keyed = sourceKey ? reads.keyedCallId(sourceKey) : undefined;
   const heldIssuedAt = new Date().toISOString();
-  if (keyed) callId = keyed.callId;
+  if (keyed !== undefined) callId = keyed;
   else if (args.hold_if_sleeping === true) callId = `held_${Date.parse(heldIssuedAt).toString(36)}_${randomUUID()}`;
-  const previous = QUEUED_TOOLS.has(tool) ? deliveries.get().deliveries.find((r) => r.callId === callId) : undefined;
-  const retainedContext = wake?.call.body?.context ?? previous?.context ?? deliveries.get().outbox.find((item) => item.id === callId)?.body.context
+  const previous = QUEUED_TOOLS.has(tool) ? reads.sender(callId) : undefined;
+  const retainedContext = wake?.call.body?.context ?? previous?.context ?? reads.queued(callId)?.body.context
     ?? (previous ? { rootId: callId, depth: 0 } : undefined);
   if (!retainedContext && !context && !fixedRoot) {
     try { context = resolveCause?.(args); }
@@ -138,13 +139,13 @@ export async function forwardPreparedAgentCall(callerId: string, targetId: strin
       if (QUEUED_TOOLS.has(tool)) {
         // Keep FIFO within this sender-to-receiver lane; unrelated targets can proceed.
         const online = transport!.connected(machine);
-        const behind = waitingFor(machine).some((item) => deliveryLane(item.body) === deliveryLane(body));
+        const behind = readDeliveries(deliveries).hasWaiting(machine, deliveryLane(body));
         const heldCurrent = body.heldMessage ? () => heldOwner === transport && heldStore === deliveries && heldLifecycle === lifecycle
           && directMember(machine) && deliveryHash(epoch) === deliveryHash(outgoingEpoch(machine)) && !!authorize?.()
           && !!heldSender && deliveryHash(readHeldAgentIdentity(heldSender.projectPath, callerId)) === deliveryHash(heldSender) : undefined;
         const admitted = await queue(machine, body, targetId, direct, heldCurrent, heldSender, heldApproval);
         if (admitted !== body.callId) {
-          const joined = deliveries.get().deliveries.find(record => record.callId === admitted)!;
+          const joined = readDeliveries(deliveries).sender(admitted)!;
           prepared?.(admitted);
           return { result: joined.result ?? queuedResult(admitted, `Delivery is ${joined.state}.`) };
         }
@@ -162,7 +163,7 @@ export async function forwardPreparedAgentCall(callerId: string, targetId: strin
       if (!admission) return wake ? wake.dispatch(body) : send(machine, body, machineName, authorize);
       if (admission.online && (!admission.behind || body.heldMessage)) {
         await flushOutbox(machine);
-        const finished = deliveries.get().deliveries.find((r) => r.callId === body.callId);
+        const finished = readDeliveries(deliveries).sender(body.callId);
         if (finished?.result) return finished.result;
         if (finished?.reason === 'sleeping_held') return queuedResult(body.callId, `Held on ${machineName} until ${targetName} next wakes normally. It will not wake the agent and expires after 24 hours.`);
       } else if (admission.online) void flushOutbox(machine).catch(logFlushError);
@@ -197,7 +198,7 @@ async function send(machine: string, body: AgentCallBody, machineName: string, a
     const createdAt = new Date().toISOString();
     const directCall: DirectCallProvenance = { version: 1, localMachine: self, machine, callerId: body.from.agentId, targetId: body.to, tool: body.tool,
       epoch: { ...body.epoch }, createdAt };
-    const prior = store.get().deliveries.find((r) => r.callId === body.callId);
+    const prior = readDeliveries(store).sender(body.callId);
     if (prior && prior.payloadHash !== payloadHash(body)) {
       return textResult(JSON.stringify({ status: 'not_sent', callId: body.callId, error: 'idempotency_conflict', message: 'This key already names a different call. Use a new key for a new call.' }), true);
     }

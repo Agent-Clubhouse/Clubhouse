@@ -8,7 +8,7 @@ vi.mock('electron', () => ({ app: { isPackaged: false, getPath: () => state.base
 state.base = fs.mkdtempSync(path.join(os.tmpdir(), 'annex-delivery-store-'));
 
 import {
-  createAnnexDeliveryStore, deliveryHash, deliveryFailure, boundedDeliveryResult, readDeliveries,
+  createAnnexDeliveryStore, deliveryHash, deliveryFailure, deliveryLane, boundedDeliveryResult, readDeliveries,
   DELIVERY_MAX_AGE_MS, DELIVERY_MAX_BYTES, DELIVERY_MAX_RECORDS, DELIVERY_MAX_RESULT_BYTES, DELIVERY_RETENTION_MS,
   type DeliveryFile, type DeliveryOutboxItem, type ReceiverDelivery, type SenderDelivery,
   agentCallPayloadHash, validGroupAgentCallIntent, type DurableAgentCall,
@@ -395,6 +395,7 @@ describe('durable Annex delivery store', () => {
     const open = fs.promises.open.bind(fs.promises);
     vi.spyOn(fs.promises, 'open').mockImplementation(async (...args) => { const file = await open(...args); current = false; return file; });
     await expect(store.update((file) => { file.inbox.push(receipt(1, Date.now())); }, Date.now(), { prepare: async () => {}, check: () => { if (!current) throw new Error('sender approval revoked'); } })).rejects.toThrow('sender approval revoked');
+    expect(readDeliveries(store).receiver('peer/1')).toBeUndefined();
     expect(store.get().inbox).toEqual([]);
     expect(createAnnexDeliveryStore('revoked-admission.json').get().inbox).toEqual([]);
   });
@@ -439,6 +440,11 @@ describe('durable Annex delivery store', () => {
       file.deliveries.push({
         callId: item.id, callerId: 'sender', targetId: 'target', tool: 'send_message', state: 'queued',
         queuedAt: item.queuedAt, updatedAt: item.queuedAt, attempts: 0, payloadHash: 'hash', context: { rootId: 'one', depth: 0 },
+        idempotencyKeyHash: 'key',
+      }, {
+        callId: 'key', callerId: 'sender', targetId: 'target', tool: 'send_message', state: 'refused',
+        queuedAt: item.queuedAt, updatedAt: item.queuedAt, attempts: 1, payloadHash: 'other', failureNotified: false,
+        result: { content: [{ type: 'text', text: 'refused' }] },
       });
     });
     const before = store.get();
@@ -446,11 +452,29 @@ describe('durable Annex delivery store', () => {
     expect(reads.ownedSender('sender', 'other')).toBeUndefined();
     expect(reads.receiver('peer/2')).toBeUndefined();
     expect(reads.waitingFor('other')).toEqual([]);
+    expect(reads.keyedCallId('key')).toBe(item.id); // First match wins, including a legacy call ID.
+    expect(reads.keyedCallId(item.id)).toBe(item.id);
+    expect(reads.keyedCallId('missing')).toBeUndefined();
+    expect(reads.hasWaiting('other')).toBe(false);
+    expect(reads.hasWaiting(machine, deliveryLane(item.body))).toBe(true);
+    expect(reads.hasWaiting(machine, deliveryLane({ ...item.body, to: 'other' }))).toBe(false);
+    expect(reads.heldIssueTimes(machine)).toEqual([now]);
+    expect(reads.heldIssueTimes('other')).toEqual([]);
+    expect(reads.hasPendingFailures()).toBe(true);
+    expect(reads.pendingFailures().map(r => r.callId)).toEqual(['key']);
+    reads.pendingFailures()[0].result!.content.length = 0;
+    reads.queued(item.id)!.body.args.message = 'changed';
+    reads.nextWaiting(machine, new Set(), new Set())!.body.args.message = 'changed';
+    reads.sender(item.id)!.context!.depth = 100;
     reads.ownedSender('sender', item.id)!.context!.depth = 100;
     reads.receiver('peer/1')!.result!.content.length = 0;
     reads.waitingFor(machine)[0].body.args.message = 'changed';
     expect(store.get()).toEqual(before);
     await store.clearForTesting();
+    expect(reads.sender(item.id)).toBeUndefined();
+    expect(reads.queued(item.id)).toBeUndefined();
+    expect(reads.nextWaiting(machine, new Set(), new Set())).toBeUndefined();
+    expect(reads.hasPendingFailures()).toBe(false);
     expect(reads.ownedSender('sender', item.id)).toBeUndefined();
     expect(reads.receiver('peer/1')).toBeUndefined();
     expect(reads.waitingFor(machine)).toEqual([]);
