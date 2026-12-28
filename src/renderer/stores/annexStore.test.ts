@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import type { AnnexSettings, AnnexStatus } from '../../shared/types';
+import { useToastStore } from './toastStore';
 
 // ---------- IPC mock ----------
 const mockAnnex = {
@@ -25,10 +26,21 @@ function getState() {
 const DEFAULT_SETTINGS: AnnexSettings = { enableServer: false, enableClient: false, loopbackOnly: false, deviceName: '', alias: '', icon: 'computer', color: 'indigo', autoReconnect: true };
 const DEFAULT_STATUS: AnnexStatus = { advertising: false, port: 0, pin: '', connectedCount: 0, fingerprint: '', alias: '', icon: 'computer', color: 'indigo' };
 
+function pendingWrite() {
+  let resolve!: () => void;
+  let reject!: (error: Error) => void;
+  const promise = new Promise<void>((onSuccess, onError) => {
+    resolve = onSuccess;
+    reject = onError;
+  });
+  return { promise, resolve, reject };
+}
+
 // ---------- tests ----------
 describe('annexStore', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    useToastStore.setState({ toasts: [] });
     useAnnexStore.setState({
       settings: { ...DEFAULT_SETTINGS },
       status: { ...DEFAULT_STATUS },
@@ -89,6 +101,49 @@ describe('annexStore', () => {
 
       expect(getState().settings).toEqual(settings);
       expect(mockAnnex.saveSettings).toHaveBeenCalledWith(settings);
+    });
+
+    it('rolls back to saved settings without rejecting to the caller', async () => {
+      mockAnnex.saveSettings.mockRejectedValueOnce(new Error('disk full'));
+      const attempted = { ...DEFAULT_SETTINGS, enableServer: true };
+
+      const pending = getState().saveSettings(attempted);
+      expect(getState().settings).toEqual(attempted);
+      await expect(pending).resolves.toBeUndefined();
+
+      expect(getState().settings).toEqual(DEFAULT_SETTINGS);
+      expect(useToastStore.getState().toasts).toEqual([
+        expect.objectContaining({ message: 'Couldn’t save Annex settings. Try again.', type: 'error' }),
+      ]);
+    });
+
+    it.each([true, false])('restores the last successful settings after overlapping saves (first save succeeds: %s)', async (firstSucceeds) => {
+      const first = pendingWrite();
+      const firstSettings = { ...DEFAULT_SETTINGS, alias: 'First' };
+      const latestSettings = { ...firstSettings, enableServer: true };
+      mockAnnex.saveSettings.mockReturnValueOnce(first.promise).mockRejectedValueOnce(new Error('disk full'));
+
+      const pendingFirst = getState().saveSettings(firstSettings);
+      const pendingLatest = getState().saveSettings(latestSettings);
+      expect(getState().settings).toEqual(latestSettings);
+      if (firstSucceeds) first.resolve();
+      else first.reject(new Error('disk full'));
+      await Promise.all([pendingFirst, pendingLatest]);
+
+      expect(getState().settings).toEqual(firstSucceeds ? firstSettings : DEFAULT_SETTINGS);
+    });
+
+    it('keeps the newer successful save when an older save fails late', async () => {
+      const first = pendingWrite();
+      mockAnnex.saveSettings.mockReturnValueOnce(first.promise);
+      const pendingFirst = getState().saveSettings({ ...DEFAULT_SETTINGS, alias: 'First' });
+      const latestSettings = { ...DEFAULT_SETTINGS, alias: 'Latest' };
+
+      await getState().saveSettings(latestSettings);
+      first.reject(new Error('disk full'));
+      await pendingFirst;
+
+      expect(getState().settings).toEqual(latestSettings);
     });
   });
 

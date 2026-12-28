@@ -322,6 +322,8 @@ export function createSettingsStore<T>(
   let cachedSettings: T | null = null;
   let cacheLoaded = false;
   let displaySnapshot: LoadedSettingsSnapshot<T> | undefined;
+  type SaveSnapshot = { value: T; display: LoadedSettingsSnapshot<T> | undefined };
+  let latestSave: { fallback: SaveSnapshot } | undefined;
   let needsRecoveryCopy = false;
   let pendingWrite: Promise<void> = Promise.resolve();
   // Serializes concurrent update() calls so each read sees the prior write's result.
@@ -456,21 +458,35 @@ export function createSettingsStore<T>(
       // Even save-before-get must preserve an unreadable existing file.
       if (!cacheLoaded) loadSettings();
       const before = auditSnapshot();
-      const previous = options?.rollBackFailedSaves || precondition ? store.get() : undefined;
-      const previousDisplaySnapshot = displaySnapshot;
+      const rollBack = options?.rollBackFailedSaves || precondition;
+      const previous = { value: cachedSettings!, display: displaySnapshot };
+      const previousSave = latestSave;
       const attempted = cloneSettings(settings);
+      const save = { fallback: previous };
       const commit = () => {
         cachedSettings = attempted;
         displaySnapshot = options?.displaySnapshot ? { value: attempted as Readonly<T>, primary: attempted !== null && typeof attempted === 'object' && !Array.isArray(attempted) ? cloneSettings(attempted) as Record<string, unknown> : 'unreadable', origin: 'accepted-save', observedAt: Date.now() } : undefined;
+        save.fallback = { value: attempted, display: displaySnapshot };
+        latestSave = save;
         cacheLoaded = true;
       };
       if (logicalCommit) logicalCommit(commit); else commit();
-      const queued = queueWrite(attempted, precondition);
-      const written = previous === undefined ? queued : queued.catch((err) => {
-        // Unless something newer has replaced it since.
-        if (cachedSettings === attempted) { cachedSettings = previous; displaySnapshot = previousDisplaySnapshot; }
+      const written = queueWrite(attempted, precondition).then(() => {
+        if (latestSave === save) latestSave = undefined;
+      }, (err: unknown) => {
+        if (rollBack) {
+          // The previous queued proposal may also have failed. Its fallback has
+          // already settled, so a chain of failures returns to the last good value.
+          save.fallback = previousSave?.fallback ?? previous;
+          if (latestSave === save) {
+            cachedSettings = save.fallback.value;
+            displaySnapshot = save.fallback.display;
+          }
+        }
+        if (latestSave === save) latestSave = undefined;
         throw err;
       });
+      pendingWrite = written;
       if (before === undefined) return written;
       const after = cloneSettings(settings);
       // A failed write stays this promise's failure, and records nothing. The audit's own failure stays out of it.
@@ -513,6 +529,7 @@ export function createSettingsStore<T>(
 
   settingsStoreResetters.add(() => {
     cachedSettings = null;
+    latestSave = undefined;
     cacheLoaded = false;
     displaySnapshot = undefined;
     needsRecoveryCopy = false;

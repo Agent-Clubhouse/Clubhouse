@@ -1,4 +1,5 @@
 import { create } from 'zustand';
+import { useToastStore } from './toastStore';
 import type { AnnexDevice, AnnexSettings, AnnexStatus } from '../../shared/types';
 
 const DEFAULT_SETTINGS: AnnexSettings = {
@@ -52,19 +53,23 @@ async function showStatus(read: () => Promise<AnnexStatus>): Promise<void> {
   }
 }
 
-export const useAnnexStore = create<AnnexStoreState>((set) => ({
+let pendingSave: { settings: AnnexSettings; confirmed: Promise<AnnexSettings> } | undefined;
+
+export const useAnnexStore = create<AnnexStoreState>((set, get) => ({
   settings: DEFAULT_SETTINGS,
   status: DEFAULT_STATUS,
   devices: [],
 
   loadSettings: async () => {
+    const before = get().settings;
+    const saving = pendingSave;
     try {
       const [settings, status] = await Promise.all([
         window.clubhouse.annex.getSettings(),
         window.clubhouse.annex.getStatus(),
       ]);
       set({
-        settings: settings || DEFAULT_SETTINGS,
+        ...(!saving && get().settings === before && { settings: settings || DEFAULT_SETTINGS }),
         status: status || DEFAULT_STATUS,
       });
     } catch {
@@ -73,13 +78,26 @@ export const useAnnexStore = create<AnnexStoreState>((set) => ({
   },
 
   saveSettings: async (settings: AnnexSettings) => {
-    set({ settings });
-    try {
-      await window.clubhouse.annex.saveSettings(settings);
-      // Status will be pushed via onStatusChanged
-    } catch {
-      // Revert on error
-    }
+    const before = get().settings;
+    const previousSave = pendingSave?.settings === before ? pendingSave : undefined;
+    const attempted = { ...settings };
+    const confirmed = Promise.resolve()
+      .then(() => window.clubhouse.annex.saveSettings(attempted))
+      .then(() => attempted, async () => {
+        // Main serializes whole-settings writes. Wait for the prior outcome
+        // before restoring anything, since its optimistic settings may fail too.
+        const saved = await (previousSave?.confirmed ?? before);
+        if (pendingSave === save && get().settings === attempted) {
+          set({ settings: saved });
+          useToastStore.getState().addToast('Couldn’t save Annex settings. Try again.', 'error');
+        }
+        return saved;
+      });
+    const save = { settings: attempted, confirmed };
+    pendingSave = save;
+    set({ settings: attempted });
+    await confirmed;
+    if (pendingSave === save) pendingSave = undefined;
   },
 
   loadStatus: () => showStatus(() => window.clubhouse.annex.getStatus()),

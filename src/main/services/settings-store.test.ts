@@ -680,6 +680,16 @@ describe('createSettingsStore', () => {
         origin: 'accepted-save',
       });
 
+      vi.mocked(fs.promises.rename).mockRejectedValueOnce(new Error('first failure')).mockRejectedValueOnce(new Error('second failure'));
+      const first = store.save({ name: 'first failed', count: 7, nested: { flag: true } });
+      const second = store.save({ name: 'second failed', count: 8, nested: { flag: true } });
+      await Promise.all([
+        expect(first).rejects.toThrow('first failure'),
+        expect(second).rejects.toThrow('second failure'),
+      ]);
+      expect(store.get()).toEqual(savedSnap?.value);
+      expect(store.peekLoaded?.()).toEqual(savedSnap);
+
       // Non-object values saved into a displaySnapshot store record primary as 'unreadable'.
       const arrayStore = createSettingsStore<unknown>('snap-arr.json', [], undefined, { displaySnapshot: true });
       await arrayStore.save([1, 2, 3]);

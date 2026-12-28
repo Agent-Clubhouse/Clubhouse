@@ -23,7 +23,7 @@ afterEach(() => {
 });
 
 describe('update settings', () => {
-  it('uses the update store with passive snapshots and excludes check metadata from audits', async () => {
+  it('rolls back failed saves and uses passive snapshots without auditing check metadata', async () => {
     const { DEFAULT_UPDATE_SETTINGS } = await import('./update-settings');
     const defaults: UpdateSettings = {
       autoUpdate: true,
@@ -36,6 +36,7 @@ describe('update settings', () => {
     expect(DEFAULT_UPDATE_SETTINGS).toStrictEqual(defaults);
     expect(createSettingsStore).toHaveBeenCalledExactlyOnceWith('update-settings.json', defaults, undefined, {
       displaySnapshot: true,
+      rollBackFailedSaves: true,
       audit: { key: 'update', ignore: ['lastCheck', 'lastCheckError', 'dismissedVersion', 'lastSeenVersion'] },
     });
   });

@@ -10,6 +10,17 @@ Feature: Core settings persistence
     And the latest check is still shown
     And Automatic updates keeps its previous setting
 
+  Scenario: A failed save keeps Preview versions off
+    Given Preview versions is off
+    And Clubhouse cannot persist changes to that preference
+    When I try to turn on Preview versions
+    Then Settings still shows Preview versions off
+    And the attempt does not make Preview features available
+    And Preview versions is still off after reopening Clubhouse
+    When saving works again and I retry the change
+    Then Settings shows Preview versions on
+    And the preference allows Preview features
+
   Scenario: An agent can override the app's chat auto-sleep preference
     Given the app is set to sleep idle chat agents after twenty minutes
     And a chat agent inherits the app preference
@@ -38,7 +49,8 @@ Feature: Core settings persistence
     Given the saved preference has Annex Network off on this computer
     And Clubhouse cannot persist changes to that preference
     When I try to save Annex Network as on
-    Then reading back the saved preference still shows Annex Network off
+    Then the Annex Network switch returns to off
+    And reading back the saved preference still shows Annex Network off
     When saving works again and I retry the change
     Then the saved preference reads back as on after reopening Clubhouse
 
