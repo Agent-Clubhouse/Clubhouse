@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { BUILTIN_PRESETS, QUOTA_STALE_MS, type HelperRouting, type QuotaView } from '../../shared/helper-routing';
 import { decideAutoPlan, untriedTrials } from './helper-auto-decision';
-import { reserveAutoDecision, rotationCursors } from './helper-auto-state';
+import { peekReservedLoadByKey, reserveAutoDecision, rotationCursors } from './helper-auto-state';
 import { _resetQuotaPacingForTesting } from './helper-quota-pacing';
 import type { AutoOption, StartPlan, StartPlanResult } from './helper-start-request';
 import * as forecast from './quota-burn-forecast';
@@ -18,7 +18,7 @@ vi.mock('./orchestration-settings', () => ({
   getPresets: vi.fn(() => ({})), getCopilotAuto: vi.fn(() => true),
   getAutoBudgetRules: vi.fn(), getHelperAutoRules: vi.fn(() => []),
 }));
-vi.mock('./helper-auto-state', () => ({ reserveAutoDecision: vi.fn(), rotationCursors: vi.fn(() => ({})) }));
+vi.mock('./helper-auto-state', () => ({ peekReservedLoadByKey: vi.fn(() => ({})), reserveAutoDecision: vi.fn(), rotationCursors: vi.fn(() => ({})) }));
 vi.mock('./provider-quota', () => ({
   peekProviderQuota: vi.fn(), isProviderCoolingDownNow: vi.fn(() => false),
   peekQuotaCalibrationPlan: () => ({ plan: 'pro' }),
@@ -65,6 +65,7 @@ function bucket(group: string, usedPercent: number) {
 
 beforeEach(() => {
   vi.mocked(peekProviderQuota).mockReturnValue(known);
+  vi.mocked(peekReservedLoadByKey).mockReturnValue({});
 });
 
 afterEach(() => {
@@ -220,6 +221,7 @@ describe('pool projections and pacing', () => {
     const samples = [{ at: now - 1000, usedPercent: 22, resetsAt: Date.parse(reset) }];
     vi.mocked(quotaHistoryV2).mockReturnValue({ [key]: samples });
     vi.spyOn(forecast, 'peekLocalActivePoolCounts').mockReturnValue({ fixedActive: 2, helperActive: 1 });
+    vi.mocked(peekReservedLoadByKey).mockReturnValue({ [available.key]: 3 });
     const burn = vi.spyOn(forecast, 'computeBurnDecomposition');
     const aggregate = vi.spyOn(forecast, 'aggregateLocalAndPeerForecasts');
     const plan = pending(preset, available, missing);
@@ -269,5 +271,57 @@ describe('pool projections and pacing', () => {
       })]) },
     });
     expect(reserveAutoDecision).not.toHaveBeenCalled();
+  });
+
+  it('isolates live and reserved load per pool so sibling pool load does not penalize a free pool', () => {
+    const gemini = { ...option(agy, 'Gemini'), key: agy + ':pool:Gemini' };
+    gemini.cell = { cell: { model: 'gemini-3-pro', effort: null }, source: 'auto', fallback: 'none' };
+    const partner = { ...option(agy, 'Claude and GPT models'), key: agy + ':pool:Claude and GPT models' };
+    partner.cell = { cell: { model: 'claude-sonnet-4-6', effort: null }, source: 'auto', fallback: 'none' };
+    const codexOpt = option(codex);
+    vi.mocked(peekProviderQuota).mockImplementation((provider) => provider === agy
+      ? { ...known, buckets: [bucket('Gemini', 20), bucket('Claude and GPT models', 20)] }
+      : { ...known, weekly: { usedPercent: 20, resetsAt: reset } });
+    vi.spyOn(forecast, 'peekLocalActivePoolCounts').mockImplementation((_provider, pool) =>
+      pool === 'Claude and GPT models' ? { fixedActive: 0, helperActive: 4 } : { fixedActive: 0, helperActive: 0 });
+    vi.mocked(peekReservedLoadByKey).mockReturnValue({ [partner.key]: 2 });
+    const burn = vi.spyOn(forecast, 'computeBurnDecomposition');
+
+    // Provider-wide load on antigravity-cli is 4 (all on Claude/GPT), codex has load 1, Gemini has 0!
+    const winner = chosen(decideAutoPlan(pending(gemini, partner, codexOpt), {
+      [agy]: { live: 4, reserved: 0 },
+      [codex]: { live: 1, reserved: 0 },
+    }, now));
+    expect(winner.provider).toBe(agy);
+    expect(winner.routing.pool).toBe('Gemini');
+    expect(winner.routing.reason).toBe('lower_load');
+    expect(burn).toHaveBeenCalledWith(expect.objectContaining({
+      pool: 'Gemini',
+      activeHelperCount: 0,
+    }));
+  });
+
+  it('does not mark a multi-pool provider skipped when one pool is exhausted and another pool is eligible but loses on score', () => {
+    const gemini = { ...option(agy, 'Gemini'), key: agy + ':pool:Gemini' };
+    gemini.cell = { cell: { model: 'gemini-3-pro', effort: null }, source: 'auto', fallback: 'none' };
+    const partner = { ...option(agy, 'Claude and GPT models'), key: agy + ':pool:Claude and GPT models' };
+    partner.cell = { cell: { model: 'claude-sonnet-4-6', effort: null }, source: 'auto', fallback: 'none' };
+    const codexOpt = option(codex);
+    vi.mocked(peekProviderQuota).mockImplementation((provider) => provider === agy
+      ? {
+        ...known,
+        state: 'exhausted',
+        unscopedLimitReached: false,
+        buckets: [
+          bucket('Gemini', 40),
+          { ...bucket('Claude and GPT models', 100), limitReached: true },
+        ],
+      }
+      : { ...known, weekly: { usedPercent: 10, resetsAt: reset } });
+
+    const winner = chosen(decideAutoPlan(pending(gemini, partner, codexOpt), {}, now));
+    expect(winner.provider).toBe(codex);
+    expect(winner.routing.skipped).toBeUndefined();
+    expect(winner.routing.fallback).toBe('none');
   });
 });

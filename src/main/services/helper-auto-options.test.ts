@@ -16,9 +16,9 @@ const mocks = vi.hoisted(() => ({
   getPresets: vi.fn<() => SavedPresets>(),
   getAutoBudgetRules: vi.fn<() => AutoBudgetRules | undefined>(),
   getOrchestratorSettings: vi.fn<() => { enabled?: string[] }>(),
-  isProviderCoolingDown: vi.fn<(provider: string) => Promise<boolean>>(),
+  isProviderCoolingDown: vi.fn<(provider: string, opts?: { pool?: string; model?: string }) => Promise<boolean>>(),
   readProviderQuota: vi.fn<(provider: string, opts?: { model?: string }) => Promise<QuotaView>>(),
-  recheckProviderQuotaCooldown: vi.fn<(provider: string) => Promise<{ coolingDown: boolean; clearedReason?: 'below_ceiling' | 'later_reset' | 'lower_usage' }>>(),
+  recheckProviderQuotaCooldown: vi.fn<(provider: string, opts?: { pool?: string; model?: string }) => Promise<{ coolingDown: boolean; clearedReason?: 'below_ceiling' | 'later_reset' | 'lower_usage' }>>(),
   triggerSharedPeerForecastRefresh: vi.fn(),
 }));
 
@@ -685,7 +685,53 @@ describe('prepareAuto multi-pool quota assembly', () => {
     ]);
   });
 
-  it('falls back to single-candidate path when home pool cannot be determined', async () => {
+  it('keeps multi-pool candidates independent when home pool cannot be determined instead of collapsing to worst-pool aggregate', async () => {
+    registerProviders([makeProvider('antigravity-cli')]);
+    mocks.getOrchestratorSettings.mockReturnValue({ enabled: ['antigravity-cli'] });
+    mocks.peekHelperRoutingModel.mockReturnValue({ reason: 'missing_catalog' });
+    mocks.readProviderQuota.mockResolvedValue({
+      state: 'exhausted',
+      source: 'cli_query',
+      asOf: NOW_ISO,
+      unscopedLimitReached: false,
+      buckets: [
+        { group: 'Gemini Models', bucket: 'g-week', window: 'weekly', usedPercent: 1, resetsAt: FUTURE_ISO, models: ['gemini-3-pro'] },
+        { group: 'Claude and GPT models', bucket: 'c-week', window: 'weekly', usedPercent: 100, limitReached: true, resetsAt: FUTURE_ISO, models: ['claude-sonnet-4-6'] },
+      ],
+    });
+    mocks.modelListFor.mockResolvedValue({
+      source: 'live',
+      via: 'handshake',
+      fetchedAt: Date.parse(NOW_ISO),
+      models: [
+        { id: 'default', label: 'Default' },
+        { id: 'gemini-3-pro', label: 'Gemini 3 Pro' },
+        { id: 'claude-sonnet-4-6', label: 'Claude Sonnet 4.6' },
+      ],
+    });
+
+    const result = await prepareAuto({ difficulty: 'medium', projectPath: '/proj' });
+    expect(result.ok).toBe(true);
+    if (!result.ok || !result.plan?.pendingAuto) throw new Error('expected pendingAuto');
+    expect(result.plan.pendingAuto.options).toEqual([
+      expect.objectContaining({
+        provider: 'antigravity-cli',
+        pool: 'Claude and GPT models',
+        key: 'antigravity-cli:pool:Claude and GPT models',
+        cell: { cell: { model: 'claude-sonnet-4-6', effort: null }, source: 'auto', fallback: 'none' },
+        quota: expect.objectContaining({ state: 'exhausted' }),
+      }),
+      expect.objectContaining({
+        provider: 'antigravity-cli',
+        pool: 'Gemini Models',
+        key: 'antigravity-cli:pool:Gemini Models',
+        cell: { cell: { model: 'gemini-3-pro', effort: null }, source: 'auto', fallback: 'none' },
+        quota: expect.objectContaining({ state: 'known', weekly: { usedPercent: 1, resetsAt: FUTURE_ISO } }),
+      }),
+    ]);
+  });
+
+  it('refuses cleanly with per-pool no_valid_mapping when home pool is unknown and no live model list is available', async () => {
     registerProviders([makeProvider('antigravity-cli')]);
     mocks.getOrchestratorSettings.mockReturnValue({ enabled: ['antigravity-cli'] });
     mocks.peekHelperRoutingModel.mockReturnValue({ reason: 'missing_catalog' });
@@ -699,11 +745,45 @@ describe('prepareAuto multi-pool quota assembly', () => {
       ],
     });
 
+    const refused = expectRefusal(await prepareAuto({ difficulty: 'medium', projectPath: '/proj' }));
+    expect(refused.code).toBe('no_candidate');
+    expect(refused.decision?.candidates).toEqual(expect.arrayContaining([
+      expect.objectContaining({ provider: 'antigravity-cli', pool: 'Gemini', excluded: 'no_valid_mapping' }),
+      expect.objectContaining({ provider: 'antigravity-cli', pool: 'Claude', excluded: 'no_valid_mapping' }),
+    ]));
+  });
+
+  it('skips only the cooling-down pool while keeping healthy sibling pools eligible in prepareAuto', async () => {
+    registerProviders([makeProvider('antigravity-cli')]);
+    mocks.getOrchestratorSettings.mockReturnValue({ enabled: ['antigravity-cli'] });
+    mocks.peekHelperRoutingModel.mockReturnValue({ model: 'gemini-3-pro', reason: 'cached_catalog' });
+    mocks.readProviderQuota.mockResolvedValue({
+      state: 'known',
+      source: 'cli_query',
+      asOf: NOW_ISO,
+      buckets: [
+        { group: 'Gemini Models', bucket: 'g-week', window: 'weekly', usedPercent: 5, resetsAt: FUTURE_ISO, models: ['gemini-3-pro'] },
+        { group: 'Claude and GPT models', bucket: 'c-week', window: 'weekly', usedPercent: 20, resetsAt: FUTURE_ISO, models: ['claude-sonnet-4-6'] },
+      ],
+    });
+    mocks.modelListFor.mockResolvedValue({
+      source: 'live',
+      via: 'handshake',
+      fetchedAt: Date.parse(NOW_ISO),
+      models: [
+        { id: 'gemini-3-pro', label: 'Gemini 3 Pro' },
+        { id: 'claude-sonnet-4-6', label: 'Claude Sonnet 4.6' },
+      ],
+    });
+    mocks.isProviderCoolingDown.mockImplementation(async (_provider, opts) => opts?.pool === 'Claude and GPT models');
+    mocks.recheckProviderQuotaCooldown.mockResolvedValue({ coolingDown: true });
+
     const result = await prepareAuto({ difficulty: 'medium', projectPath: '/proj' });
     expect(result.ok).toBe(true);
     if (!result.ok || !result.plan?.pendingAuto) throw new Error('expected pendingAuto');
-    expect(result.plan.pendingAuto.options).toHaveLength(1);
-    expect(result.plan.pendingAuto.options[0].key).toBe('antigravity-cli:default');
-    expect(result.plan.pendingAuto.options[0].pool).toBeUndefined();
+    expect(result.plan.pendingAuto.options.map((o) => o.pool)).toEqual(['Gemini Models']);
+    expect(result.plan.pendingAuto.poolSkips).toEqual([
+      { provider: 'antigravity-cli', pool: 'Claude and GPT models', code: 'cooling_down' },
+    ]);
   });
 });

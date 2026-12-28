@@ -1,7 +1,7 @@
 /** The CLIs and models Smart routing can choose between for one start. */
 import {
   antigravityAutoQuota, antigravityGroupForModel, autoPolicySkip, BUILTIN_PRESETS, type HelperDifficulty, type HelperRouting, type HelperRoutingSkip,
-  isAutoCandidateProvider, isPresetModel, type QuotaCooldownClearReason, type QuotaDecisionView, quotaPools, type QuotaView,
+  isAutoCandidateProvider, isPresetModel, poolQuota, type QuotaCooldownClearReason, type QuotaDecisionView, quotaPools, type QuotaView,
 } from '../../shared/helper-routing';
 import { providerDescriptor } from '../../shared/providers/descriptors';
 import { getAllProviders, getProvider, type OrchestratorId } from '../orchestrators';
@@ -72,9 +72,11 @@ function poolModel(list: Awaited<ReturnType<typeof modelListFor>>, pool: string,
 }
 
 /**
- * One option per plan-limit pool, for a provider whose reading reports more than
- * one (#5689). Undefined keeps the provider as one candidate, as before: a reading
- * with fewer than two pools, or a preset model whose pool can't be told.
+ * One option per plan-limit pool, for any provider whose reading reports two or
+ * more pools (#5689). Undefined keeps single-pool providers on the single-candidate
+ * path. When a provider reports >=2 pools, pools stay independent even if the
+ * preset's home pool cannot be resolved (never collapsing back to unscoped
+ * worst-pool aggregation).
  */
 async function poolOptions(
   base: Pick<AutoOption, 'provider' | 'configuredCell'> & { cell: ResolvedCell },
@@ -82,11 +84,13 @@ async function poolOptions(
   homeModel: string | undefined,
   now: number,
   poolSkips: PoolSkip[],
+  cooldownCleared: Record<string, QuotaCooldownClearReason>,
 ): Promise<AutoOption[] | undefined> {
   const { provider } = base;
   const pools = quotaPools(provider, raw, now);
   if (pools.length < 2) return undefined;
-  const buckets = raw.buckets ?? [];
+  let currentRaw = raw;
+  const buckets = currentRaw.buckets ?? [];
   let home = homeModel ? antigravityGroupForModel(homeModel, buckets) : undefined;
   let list: Awaited<ReturnType<typeof livePoolModelList>> | undefined;
   if (!home && homeModel) {
@@ -94,12 +98,24 @@ async function poolOptions(
     const entry = list?.models.find((model) => model.id === homeModel);
     home = entry?.label ? antigravityGroupForModel(entry.label, buckets) : undefined;
   }
-  if (!home || !pools.some((p) => p.id === home)) return undefined;
+  const resolvedHome = home && pools.some((p) => p.id === home) ? home : undefined;
   list ??= await livePoolModelList(provider);
   const out: AutoOption[] = [];
-  for (const pool of pools) {
-    const isHome = pool.id === home;
-    const model = isHome ? base.cell.cell.model : poolModel(list, pool.id, buckets);
+  for (const initialPool of pools) {
+    let pool = initialPool;
+    if (await isProviderCoolingDown(provider, { pool: pool.id })) {
+      const rechecked = await recheckProviderQuotaCooldown(provider, { pool: pool.id });
+      if (rechecked.coolingDown) {
+        poolSkips.push({ provider, pool: pool.id, code: 'cooling_down' });
+        continue;
+      }
+      if (rechecked.clearedReason) cooldownCleared[provider] ??= rechecked.clearedReason;
+      currentRaw = await readProviderQuota(provider, { model: base.cell.cell.model });
+      pool = poolQuota(provider, currentRaw, pool.id, now);
+    }
+    const isHome = resolvedHome !== undefined && pool.id === resolvedHome;
+    const activeBuckets = currentRaw.buckets ?? buckets;
+    const model = isHome ? base.cell.cell.model : poolModel(list, pool.id, activeBuckets);
     if (!model) { poolSkips.push({ provider, pool: pool.id, code: 'no_valid_mapping' }); continue; }
     if (!pool.untried && (pool.quota.state === 'unknown' || !pool.quota.weekly)) { poolSkips.push({ provider, pool: pool.id, code: 'quota_incomplete' }); continue; }
     out.push({
@@ -172,7 +188,7 @@ export async function prepareAuto(request: StartPlanRequest): Promise<StartPlanR
         const now = Date.now();
         const modelForGroup = antigravityRoutingModel(provider, resolved.cell.model, now);
         const raw = await readProviderQuota(provider, { model: resolved.cell.model });
-        const pooled = await poolOptions({ provider, cell: resolved, configuredCell }, raw, modelForGroup, now, poolSkips);
+        const pooled = await poolOptions({ provider, cell: resolved, configuredCell }, raw, modelForGroup, now, poolSkips, cooldownCleared);
         if (pooled) {
           return { quota: raw, value: pooled, refusalReason: pooled.length === 0 ? poolSkips.find((p) => p.provider === provider)?.code ?? 'quota_incomplete' : null };
         }

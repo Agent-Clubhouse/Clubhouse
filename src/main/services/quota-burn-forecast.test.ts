@@ -440,6 +440,67 @@ describe('computeBurnDecomposition (#5935 Phase 2)', () => {
     expect(mixedAndSolo.helperRateBpPerHr).toBeGreaterThan(155);
     expect(mixedAndSolo.helperRateBpPerHr).toBeLessThan(170);
   });
+
+  it('drops prior-epoch intervals after a weekly reset so previous-week burn never leaks into a fresh 0%-used week', () => {
+    const prevReset = NOW - 30 * 60_000;
+    const newReset = NOW + 7 * DAY - 30 * 60_000;
+    const samples: QuotaHistorySampleV2[] = [
+      sample(-4 * HOUR, 60, prevReset, { fixedActive: 1, helperActive: 0 }),
+      sample(-3 * HOUR, 61.1, prevReset, { fixedActive: 1, helperActive: 0 }),
+      sample(-2 * HOUR, 62.2, prevReset, { fixedActive: 1, helperActive: 0 }),
+      sample(-1 * HOUR, 63.3, prevReset, { fixedActive: 1, helperActive: 0 }),
+      sample(0, 0, newReset, { fixedActive: 1, helperActive: 0 }),
+    ];
+    const result = computeBurnDecomposition({
+      provider: 'antigravity-cli',
+      pool: 'Gemini Models',
+      windowKey: 'bucket:Gemini Models|weekly|Weekly limit',
+      now: NOW,
+      usedBp: 0,
+      ceilingBp: 10_000,
+      resetsAtMs: newReset,
+      samples,
+      activeFixedCount: 1,
+      activeHelperCount: 0,
+    });
+    expect(result.confidence).toBe('insufficient');
+    expect(result.fixedRateBpPerHr).toBeNull();
+    expect(result.totalRateBpPerHr).toBeNull();
+  });
+
+  it('computes fixedDutyCycle across fixed_only and idle_clubhouse intervals and avoids inflating total rate when no fixed agent is active', () => {
+    const samples: QuotaHistorySampleV2[] = [
+      sample(-4 * HOUR, 1, RESET, { fixedActive: 1, helperActive: 0 }),
+      sample(-3 * HOUR, 2, RESET, { fixedActive: 1, helperActive: 0 }), // 1h fixed_only @ 100 bp/hr
+      sample(-2 * HOUR, 2, RESET, { fixedActive: 0, helperActive: 0 }), // 1h fixed_only (carried from prev) @ 0 bp/hr
+      sample(-1 * HOUR, 2, RESET, { fixedActive: 0, helperActive: 0 }), // 1h idle_clubhouse @ 0 bp/hr
+      sample(0, 2, RESET, { fixedActive: 0, helperActive: 0 }),         // 1h idle_clubhouse @ 0 bp/hr
+    ];
+    const local = computeBurnDecomposition({
+      provider: 'antigravity-cli',
+      pool: 'Gemini Models',
+      windowKey: 'bucket:Gemini Models|weekly|Weekly limit',
+      now: NOW,
+      usedBp: 200,
+      ceilingBp: 9000,
+      resetsAtMs: RESET,
+      samples,
+      activeFixedCount: 0,
+      activeHelperCount: 0,
+    });
+    expect(local.confidence).toBe('qualified');
+    expect(local.fixedDutyCycle).toBeGreaterThan(0);
+    expect(local.fixedDutyCycle).toBeLessThan(0.6);
+
+    const agg = aggregateLocalAndPeerForecasts({
+      local,
+      localCalibrationPlan: null,
+      configuredPeers: [],
+      now: NOW,
+    });
+    expect(agg.fixedDutyCycle).toBe(local.fixedDutyCycle);
+    expect(agg.combinedTotalRateBpPerHr).toBe(local.totalRateBpPerHr);
+  });
 });
 
 describe('parseAnnexQuotaForecastSnapshot & fail-closed peer congruence (#5935 Phase 2)', () => {
