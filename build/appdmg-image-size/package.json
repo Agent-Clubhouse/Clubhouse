@@ -1,0 +1,8 @@
+{
+  "name": "clubhouse-appdmg-image-size",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Build-time adapter giving appdmg the callback API of image-size 0.x over the patched release",
+  "license": "MIT",
+  "main": "index.js"
+}
