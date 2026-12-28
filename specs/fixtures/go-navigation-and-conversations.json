@@ -1,0 +1,112 @@
+{
+  "version": 1,
+  "targets": {
+    "studio": {
+      "machine": "aa:aa:aa:aa:aa:aa:aa:aa:aa:aa:aa:aa:aa:aa:aa:aa",
+      "computer": "Studio",
+      "projectId": "field-notes",
+      "project": "Field Notes",
+      "agentId": "reviewer",
+      "agent": "Reviewer"
+    },
+    "travel": {
+      "machine": "bb:bb:bb:bb:bb:bb:bb:bb:bb:bb:bb:bb:bb:bb:bb:bb",
+      "computer": "Travel",
+      "projectId": "field-notes",
+      "project": "Field Notes",
+      "agentId": "reviewer",
+      "agent": "Reviewer"
+    }
+  },
+  "navigation": {
+    "searchByAgent": {
+      "scenario": "Open the matching agent on the chosen computer",
+      "query": "Reviewer",
+      "matches": ["studio", "travel"],
+      "chosen": "travel",
+      "expectedConversation": "travel"
+    },
+    "searchByProject": {
+      "scenario": "Find a project by name and return from its conversation",
+      "query": "Field Notes",
+      "matches": ["studio", "travel"],
+      "chosen": "studio",
+      "expectedReturnProject": "studio"
+    },
+    "recentConversation": {
+      "scenario": "Reopen the same conversation from recent agents",
+      "lastOpened": "travel",
+      "expectedConversation": "travel"
+    },
+    "draftIsolation": {
+      "scenario": "Recover separate drafts for same-named agents",
+      "drafts": {"studio": "Check the studio notes", "travel": "Read the travel notes"},
+      "expectedAfterRelaunch": {"studio": "Check the studio notes", "travel": "Read the travel notes"},
+      "expectedSendCount": 0
+    },
+    "draftClear": {
+      "scenario": "Keep a cleared draft empty after relaunch",
+      "drafts": {"studio": "Check the studio notes", "travel": "Read the travel notes"},
+      "cleared": "studio",
+      "expectedAfterRelaunch": {"travel": "Read the travel notes"}
+    },
+    "historyRefresh": {
+      "scenario": "Refresh the open conversation after reconnect",
+      "target": "travel",
+      "session": "travel-chat",
+      "draft": "Read the travel notes",
+      "beforeDisconnect": ["reply-1"],
+      "desktopHistory": ["reply-1", "reply-2"],
+      "expectedHistory": ["reply-1", "reply-2"],
+      "expectedDraft": "Read the travel notes"
+    }
+  },
+  "triage": {
+    "attentionRouting": {
+      "scenario": "Distinguish pending decisions on different computers",
+      "requests": [
+        {"id": "request-1", "target": "studio", "kind": "approval"},
+        {"id": "request-1", "target": "travel", "kind": "question"}
+      ],
+      "chosen": "travel",
+      "expectedRequest": {"id": "request-1", "target": "travel", "kind": "question"}
+    },
+    "olderRequest": {
+      "scenario": "Find an older pending request outside recent history",
+      "target": "studio",
+      "entryPoint": "Review",
+      "olderApproval": "approval-1",
+      "recentHistory": ["question-2"],
+      "selectedRequest": "approval-1",
+      "expectedOpenedRequest": "approval-1",
+      "expectedStillPending": "question-2"
+    },
+    "submitting": {
+      "scenario": "Keep a decision visible until its response is confirmed",
+      "approval": "approval-1",
+      "question": "question-2",
+      "expectedWhileSubmitting": ["approval-1", "question-2"],
+      "expectedAfterConfirmation": ["question-2"]
+    },
+    "undo": {
+      "scenario": "Undo a queued approval response",
+      "request": "approval-1",
+      "expectedSendCount": 0,
+      "expectedPending": ["approval-1"]
+    },
+    "replacement": {
+      "scenario": "Review a replacement request before responding",
+      "request": "approval-1",
+      "reviewedSummary": "Write the draft report",
+      "currentSummary": "Publish the report",
+      "expectedSendCount": 0,
+      "expectedPending": ["approval-1"]
+    },
+    "returnFromChat": {
+      "scenario": "Show current decisions after returning from chat",
+      "pendingAtOpen": ["approval-1", "question-2"],
+      "resolvedInChat": "approval-1",
+      "expectedOnReturn": ["question-2"]
+    }
+  }
+}
