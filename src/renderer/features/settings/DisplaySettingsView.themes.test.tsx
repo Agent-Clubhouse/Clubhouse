@@ -9,6 +9,7 @@ import { DisplaySettingsView } from './DisplaySettingsView';
 import { useThemeStore } from '../../stores/themeStore';
 import { usePluginStore } from '../../plugins/plugin-store';
 import { BUILTIN_THEMES, registerTheme, unregisterTheme } from '../../themes';
+import { contrastRatio } from '../../../shared/theme-colors';
 import type { ThemeDefinition, ThemeId } from '../../../shared/types';
 
 const setTheme = vi.fn();
@@ -147,6 +148,23 @@ describe('theme picker with 56 built-ins and plugin themes (#2754)', () => {
     await act(async () => { fireEvent.change(screen.getByRole('combobox', { name: 'Show' }), { target: { value: 'dark' } }); });
     expect(screen.getByTestId('theme-card-electric')).toHaveAttribute('aria-pressed', 'true');
     expect(setTheme).not.toHaveBeenCalled();
+  });
+
+  // jsdom applies no stylesheet, so this pins the classes and the colors behind them; real hover is checked in the app.
+  it.each(['catppuccin-mocha', 'bluebell', 'sweet-pea'] as const)('marks selection, hover and focus apart on the cards with %s current', async (current) => {
+    await show([...builtinIds, ...pluginIds], current);
+    const selected = screen.getByTestId(`theme-card-${current}`);
+    expect(selected).toHaveAttribute('aria-pressed', 'true');
+    expect(selected).toHaveClass('border-ctp-accent', 'focus-ring');
+    expect(selected.className).not.toMatch(/hover:border-/);
+    for (const card of cards().filter((c) => c !== selected)) {
+      expect(card).toHaveAttribute('aria-pressed', 'false');
+      expect(card).toHaveClass('border-surface-1', 'hover:border-ctp-subtext0', 'focus-ring');
+      expect(card).not.toHaveClass('border-ctp-accent');
+    }
+    // The hover border stands out from the idle one and from the page under the cards.
+    const { colors } = BUILTIN_THEMES[current];
+    for (const bg of [colors.surface1, colors.base, colors.mantle]) expect(contrastRatio(colors.subtext0, bg)).toBeGreaterThanOrEqual(3);
   });
 
   it('handles a larger set the same way (72 themes)', async () => {
