@@ -1,0 +1,118 @@
+{
+  "schemaVersion": 1,
+  "desktopFileSize": {
+    "scenario": "Desktop accepts a file at the size limit",
+    "inputs": {
+      "acceptedBytes": 20971520,
+      "refusedBytes": 20971521
+    },
+    "expected": {
+      "acceptedKind": "file",
+      "refusal": "files must be 20 MB or smaller"
+    }
+  },
+  "selectedImage": {
+    "scenario": "A selected image can be sent as a file",
+    "inputs": {
+      "imagesSupported": false,
+      "fileName": "picture.png"
+    },
+    "expected": {
+      "kind": "file"
+    }
+  },
+  "pastedImage": {
+    "scenario": "Desktop rechecks image support when sending a pasted image",
+    "inputs": {
+      "imagesSupportedAtPaste": true,
+      "imagesSupportedAtSend": false
+    },
+    "expected": {
+      "refusal": "This agent's chat can't take images"
+    }
+  },
+  "deletedFile": {
+    "scenario": "A deleted file is refused when the draft is sent",
+    "inputs": {
+      "fileName": "report.txt"
+    },
+    "expected": {
+      "refusal": "Can't attach report.txt: it moved or was deleted"
+    }
+  },
+  "attachmentCount": {
+    "scenario": "A message can carry ten attachments",
+    "inputs": {
+      "acceptedCount": 10,
+      "refusedCount": 11
+    },
+    "expected": {
+      "refusal": "Attach at most 10 files at a time"
+    }
+  },
+  "pastedImageSize": {
+    "scenario": "A pasted image over the paste limit is refused",
+    "inputs": {
+      "maxBytes": 3932160,
+      "refusedBytes": 3932161
+    },
+    "expected": {
+      "refusal": "Images must be 3.75 MB or smaller"
+    }
+  },
+  "uploadImageSize": {
+    "scenario": "The paired host enforces its advertised image size limit",
+    "inputs": {
+      "advertisedBytes": 3932160,
+      "refusedBytes": 3932161
+    },
+    "expected": {
+      "mimeType": "image/png",
+      "refusal": "too_large",
+      "status": 413
+    }
+  },
+  "uploadOwnership": {
+    "scenario": "An image upload belongs to its sending device and destination agent",
+    "inputs": {
+      "peer": "phone",
+      "agent": "agent-a",
+      "otherPeer": "tablet",
+      "otherAgent": "agent-b"
+    },
+    "expected": {
+      "kind": "image"
+    }
+  },
+  "uploadCapabilityChange": {
+    "scenario": "The host checks image support again when sending",
+    "inputs": {
+      "supportBefore": true,
+      "supportAfter": false
+    },
+    "expected": {
+      "refusal": "images_not_supported"
+    }
+  },
+  "uploadContent": {
+    "scenario": "An image upload is checked by its bytes",
+    "inputs": {
+      "declaredType": "image/png",
+      "body": "This is plain text."
+    },
+    "expected": {
+      "refusal": "unsupported_image",
+      "status": 415
+    }
+  },
+  "uploadRestart": {
+    "scenario": "A host restart makes a staged upload unavailable",
+    "inputs": {
+      "peer": "phone",
+      "agent": "agent-a"
+    },
+    "expected": {
+      "kind": "image"
+    }
+  }
+}

@@ -1,0 +1,123 @@
+{
+  "schemaVersion": 1,
+  "reply": {
+    "scenario": "A completed reply replaces its streamed draft",
+    "inputs": {
+      "messageId": "reply-1",
+      "chunks": [
+        "Checking ",
+        "the report"
+      ],
+      "finalText": "I checked the report."
+    },
+    "expected": {
+      "draft": "Checking the report",
+      "completed": "I checked the report."
+    }
+  },
+  "earlyEcho": {
+    "scenario": "The sent message can appear before the send receipt",
+    "inputs": {
+      "text": "Check the report",
+      "commandIds": [
+        "send-first",
+        "send-second"
+      ],
+      "publishedCommandIndex": 1,
+      "messageId": "sent-2"
+    },
+    "expected": {
+      "matchedCommandId": "send-second",
+      "waitingCommandId": "send-first"
+    }
+  },
+  "helperUpdates": {
+    "scenario": "Held helper updates arrive together in their original order",
+    "inputs": {
+      "texts": [
+        "Build finished.",
+        "Review passed."
+      ]
+    },
+    "expected": {
+      "text": "2 updates, oldest first:\n\n--- 1 of 2 ---\nBuild finished.\n\n--- 2 of 2 ---\nReview passed."
+    }
+  },
+  "queueRemoval": {
+    "scenario": "Removing a held message leaves the other queued message intact",
+    "inputs": {
+      "messageIds": [
+        "first",
+        "second"
+      ],
+      "removedId": "first"
+    },
+    "expected": {
+      "remainingIds": [
+        "second"
+      ],
+      "deliveredIds": [
+        "second"
+      ]
+    }
+  },
+  "interruptedReply": {
+    "scenario": "Interrupting a turn stops the reply from streaming",
+    "inputs": {
+      "messageId": "reply-1",
+      "text": "Checking the report"
+    },
+    "expected": {
+      "text": "Checking the report",
+      "streaming": false
+    }
+  },
+  "duplicateReply": {
+    "scenario": "A live reply and its recovered history entry appear once",
+    "inputs": {
+      "replyIds": [
+        "reply-1",
+        "reply-2"
+      ],
+      "texts": [
+        "Recovered reply.",
+        "Later reply."
+      ]
+    },
+    "expected": {
+      "texts": [
+        "Recovered reply.",
+        "Later reply."
+      ]
+    }
+  },
+  "pendingQuestion": {
+    "scenario": "A pending question can predate the recovered history page",
+    "inputs": {
+      "questionIds": [
+        "database",
+        "region"
+      ],
+      "answeredId": "database",
+      "pageLimit": 1,
+      "latestReply": "Waiting for your answer."
+    },
+    "expected": {
+      "pendingIds": [
+        "region"
+      ],
+      "latestReply": "Waiting for your answer."
+    }
+  },
+  "endedSession": {
+    "scenario": "Ending a session clears its outstanding interactions",
+    "inputs": {
+      "questionId": "region",
+      "permissionId": "review"
+    },
+    "expected": {
+      "pendingQuestionIds": [],
+      "pendingPermissionIds": []
+    }
+  }
+}

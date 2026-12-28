@@ -1,0 +1,27 @@
+import { expect, it } from 'vitest';
+import fixtures from '../../../specs/fixtures/chat-attachments-and-limits.json';
+import { CHAT_ATTACHMENTS_MAX, CHAT_FILE_MAX_BYTES, CHAT_IMAGE_MAX_BYTES, isChatImageType, sniffMediaType } from '../chat';
+
+it(fixtures.desktopFileSize.scenario, () => {
+  const { inputs } = fixtures.desktopFileSize;
+  expect(CHAT_FILE_MAX_BYTES).toBe(inputs.acceptedBytes);
+  expect(inputs.refusedBytes).toBeGreaterThan(CHAT_FILE_MAX_BYTES);
+});
+
+it(fixtures.attachmentCount.scenario, () => {
+  const { inputs } = fixtures.attachmentCount;
+  expect(CHAT_ATTACHMENTS_MAX).toBe(inputs.acceptedCount);
+  expect(inputs.refusedCount).toBeGreaterThan(CHAT_ATTACHMENTS_MAX);
+});
+
+it(fixtures.pastedImageSize.scenario, () => {
+  const { inputs } = fixtures.pastedImageSize;
+  expect(CHAT_IMAGE_MAX_BYTES).toBe(inputs.maxBytes);
+  expect(inputs.refusedBytes).toBeGreaterThan(CHAT_IMAGE_MAX_BYTES);
+});
+
+it(fixtures.uploadContent.scenario, () => {
+  const { inputs } = fixtures.uploadContent;
+  expect(isChatImageType(inputs.declaredType)).toBe(true);
+  expect(sniffMediaType(new TextEncoder().encode(inputs.body))).toBeUndefined();
+});
