@@ -28,7 +28,7 @@ Feature: GitHub Copilot provider behavior
     Then chat offers Plan, Ask first, Auto-accept edits, and Full access without Auto
     And the terminal offers only Ask first and Full access
     When a saved Auto agent starts in chat
-    Then it clamps down to Auto-accept edits
+    Then it falls back to Ask first
     When a saved Auto-accept edits agent starts in the terminal
     Then it clamps down to Ask first
     When a launch requests an independent sandbox or approval policy for Copilot

@@ -187,6 +187,7 @@ describe('Claude Code provider behavior', () => {
     expect(parsed.kind).toBe('windows');
     if (parsed.kind === 'windows') {
       expect(parsed.windows.map((w) => w.name)).toEqual(f.expectedWindowNames);
+      expect(parsed.windows).toEqual(f.expectedWindows.map((w) => ({ ...w, asOf: f.asOf })));
     }
     const scoped = scopeUsageLimits(f.scopedLimits, { provider: f.provider, model: f.activeModel });
     expect(scoped.relevant.map((l) => l.window)).toEqual(f.expectedRelevantWindows);
@@ -224,14 +225,26 @@ describe('Claude Code provider behavior', () => {
       blockingWindow: f.expectedBlockingWindow,
     });
 
-    const staleDecision = decideAutoProvider({
+    const missingDecision = decideAutoProvider({
       now: f.now,
       candidates: [{ ...blocked, quotaState: 'unknown', budgetQuota: { complete: false, asOfMs: f.now - 3_600_000, windows: [] } }],
       cursors: {},
       options: { budget },
     });
-    expect(staleDecision.ok).toBe(false);
-    expect(staleDecision.evaluations[0].excluded).toBe(f.expectedIncompleteExclusion);
+    expect(missingDecision.ok).toBe(false);
+    expect(missingDecision.evaluations[0].excluded).toBe(f.expectedIncompleteExclusion);
+
+    const staleOnlyDecision = decideAutoProvider({
+      now: f.now,
+      candidates: [{
+        ...blocked,
+        budgetQuota: { ...blocked.budgetQuota!, asOfMs: f.now - 3_600_000 },
+      }],
+      cursors: {},
+      options: { budget },
+    });
+    expect(staleOnlyDecision.ok).toBe(false);
+    expect(staleOnlyDecision.evaluations[0].excluded).toBe(f.expectedIncompleteExclusion);
   });
 });
 
@@ -378,7 +391,19 @@ describe('GitHub Copilot provider behavior', () => {
     expect(accessLevelsFor(f.provider, 'chat')).toEqual(f.expectedChatLevels);
     expect(accessLevelsFor(f.provider, 'terminal')).toEqual(f.expectedTerminalLevels);
     for (const clamp of f.clamps) {
-      expect(startableAccess(clamp.saved as AccessLevel, f.provider, clamp.runtime as 'chat' | 'terminal')).toBe(clamp.expected);
+      if (clamp.runtime === 'chat') {
+        const plan = resolveLaunchPlan(
+          { orchestrator: 'copilot-cli', runtimeMode: 'chat', access: clamp.saved as AccessLevel, freeAgentMode: clamp.saved === 'auto' || clamp.saved === 'full_access' },
+          { request: { kind: 'durable' }, chatEnabled: true, providerRuntime: { [f.provider]: { mode: 'chat' } }, legacyPermissionMode: 'auto' },
+          { chatCandidates: ['copilot_sdk'] },
+        );
+        expect(plan.runtime.willUseChat).toBe(true);
+        expect(plan.access.requested).toBe(clamp.saved);
+        expect(plan.access.effective).toBe(clamp.expected);
+        expect(plan.access.clampedByRuntime).toBe(true);
+      } else {
+        expect(startableAccess(clamp.saved as AccessLevel, f.provider, 'terminal')).toBe(clamp.expected);
+      }
     }
     for (const runtime of f.runtimes) {
       expect(executionPolicyReason(f.provider, runtime as 'chat' | 'terminal' | 'headless', f.policy as ExecutionPolicy)).toMatch(/No verified mapping/);

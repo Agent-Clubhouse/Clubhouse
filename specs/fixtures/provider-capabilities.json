@@ -70,6 +70,12 @@
         }
       },
       "expectedWindowNames": ["5h", "week", "week_opus", "week:Fable"],
+      "expectedWindows": [
+        { "name": "5h", "usedPercent": 42, "resetsAt": 1800036000000 },
+        { "name": "week", "usedPercent": 30, "resetsAt": 1800403200000 },
+        { "name": "week_opus", "usedPercent": 65, "resetsAt": 1800403200000 },
+        { "name": "week:Fable", "usedPercent": 15, "resetsAt": 1800403200000 }
+      ],
       "scopedLimits": [
         { "window": "week", "usedPercent": 30 },
         { "window": "week:Fable", "usedPercent": 15 },
@@ -204,7 +210,7 @@
       "expectedChatLevels": ["plan", "ask", "auto_edit", "full_access"],
       "expectedTerminalLevels": ["ask", "full_access"],
       "clamps": [
-        { "runtime": "chat", "saved": "auto", "expected": "auto_edit" },
+        { "runtime": "chat", "saved": "auto", "expected": "ask" },
         { "runtime": "terminal", "saved": "auto_edit", "expected": "ask" },
         { "runtime": "terminal", "saved": "plan", "expected": "ask" }
       ],
