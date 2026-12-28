@@ -1,0 +1,262 @@
+{
+  "layout": [
+    {
+      "scenario": "A saved canvas restores its layout after relaunch",
+      "inputs": {
+        "id": "review",
+        "name": "Review",
+        "views": [
+          {
+            "id": "card-reviewer",
+            "type": "agent",
+            "agentId": "reviewer",
+            "position": {
+              "x": 80,
+              "y": 160
+            },
+            "size": {
+              "width": 420,
+              "height": 310
+            }
+          },
+          {
+            "id": "card-author",
+            "type": "agent",
+            "agentId": "author",
+            "position": {
+              "x": 620,
+              "y": 220
+            },
+            "size": {
+              "width": 420,
+              "height": 310
+            }
+          }
+        ],
+        "viewport": {
+          "panX": 120,
+          "panY": -40,
+          "zoom": 0.8
+        }
+      },
+      "expected": {
+        "name": "Review",
+        "viewport": {
+          "panX": 120,
+          "panY": -40,
+          "zoom": 0.8
+        },
+        "views": [
+          {
+            "id": "card-reviewer",
+            "type": "agent",
+            "agentId": "reviewer",
+            "position": {
+              "x": 80,
+              "y": 160
+            },
+            "size": {
+              "width": 420,
+              "height": 310
+            }
+          },
+          {
+            "id": "card-author",
+            "type": "agent",
+            "agentId": "author",
+            "position": {
+              "x": 620,
+              "y": 220
+            },
+            "size": {
+              "width": 420,
+              "height": 310
+            }
+          }
+        ]
+      }
+    }
+  ],
+  "popouts": [
+    {
+      "scenario": "Opening the same agent again brings its window forward",
+      "inputs": {
+        "agents": [
+          "reviewer",
+          "author"
+        ]
+      },
+      "expected": {
+        "open": [
+          "Reviewer",
+          "Author"
+        ]
+      }
+    },
+    {
+      "scenario": "Closing one popout leaves the work and other windows available",
+      "inputs": {
+        "agents": [
+          "reviewer",
+          "author"
+        ]
+      },
+      "expected": {
+        "open": [
+          "Author"
+        ]
+      }
+    }
+  ],
+  "startup": [
+    {
+      "scenario": "A saved wire is available before I open its canvas",
+      "inputs": {
+        "canvas": {
+          "id": "review",
+          "name": "Review",
+          "views": [
+            {
+              "id": "card-reviewer",
+              "type": "agent",
+              "agentId": "reviewer",
+              "position": {
+                "x": 80,
+                "y": 160
+              },
+              "size": {
+                "width": 420,
+                "height": 310
+              }
+            },
+            {
+              "id": "card-author",
+              "type": "agent",
+              "agentId": "author",
+              "position": {
+                "x": 620,
+                "y": 220
+              },
+              "size": {
+                "width": 420,
+                "height": 310
+              }
+            }
+          ],
+          "viewport": {
+            "panX": 120,
+            "panY": -40,
+            "zoom": 0.8
+          }
+        },
+        "wire": {
+          "agentId": "reviewer",
+          "targetId": "author",
+          "targetKind": "agent",
+          "label": "Author",
+          "disabledTools": [
+            "clear_agent",
+            "compact_agent",
+            "send_file"
+          ]
+        }
+      },
+      "expected": [
+        {
+          "agentId": "reviewer",
+          "targetId": "author",
+          "targetKind": "agent",
+          "label": "Author",
+          "disabledTools": [
+            "clear_agent",
+            "compact_agent",
+            "send_file"
+          ]
+        }
+      ]
+    }
+  ],
+  "wake": [
+    {
+      "scenario": "A new wire offers delivery and wake in its own direction",
+      "inputs": {
+        "fromAgent": "reviewer",
+        "toAgent": "author",
+        "turnOff": false
+      },
+      "expected": {
+        "allowed": [
+          "get_status",
+          "read_output",
+          "check_connectivity",
+          "send_message",
+          "send_file",
+          "wake_agent"
+        ],
+        "reverseWake": false
+      }
+    },
+    {
+      "scenario": "Turning Wake it off leaves messaging and the reverse direction available",
+      "inputs": {
+        "fromAgent": "reviewer",
+        "toAgent": "author",
+        "turnOff": true
+      },
+      "expected": {
+        "allowed": [
+          "get_status",
+          "read_output",
+          "check_connectivity",
+          "send_message",
+          "send_file"
+        ],
+        "reverseWake": true
+      }
+    }
+  ],
+  "restore": [
+    {
+      "scenario": "A saved wake choice survives restoring an older canvas wire",
+      "inputs": {
+        "fromAgent": "reviewer",
+        "toAgent": "author",
+        "savedDisabled": [
+          "clear_agent",
+          "compact_agent"
+        ],
+        "olderDisabled": [
+          "send_file"
+        ],
+        "olderEnabled": [
+          "wake_agent"
+        ]
+      },
+      "expected": {
+        "disabled": [
+          "clear_agent",
+          "compact_agent",
+          "wake_agent"
+        ]
+      }
+    }
+  ],
+  "canvasWindow": [
+    {
+      "scenario": "Opening a connected terminal brings its own canvas window forward",
+      "inputs": {
+        "canvas": "review",
+        "project": "checkout",
+        "name": "Review",
+        "view": "terminal-card"
+      },
+      "expected": {
+        "viewport": {
+          "panX": -480,
+          "panY": -320,
+          "zoom": 1
+        }
+      }
+    }
+  ]
+}
