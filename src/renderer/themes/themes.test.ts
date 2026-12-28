@@ -1,13 +1,13 @@
 import { describe, it, expect, afterEach } from 'vitest';
-import { aurora, canyon, daybreak, mist } from './gradient-themes';
+import { aurora, canyon, nightbloom, orchidDusk, mulberry, daybreak, mist } from './gradient-themes';
 import { BUILTIN_THEMES, THEMES, PACK_THEMES, registerTheme, unregisterTheme, getTheme, getAllThemeIds, onRegistryChange } from './index';
 import { SELECTION_SURFACE_MIN_DISTANCE, caretColor, onAccentColor, placeholderColor, selectionColors, toolLinkColor } from './theme-contrast';
 import { BUILTIN_THEME_IDS, ThemeId, ThemeDefinition } from '../../shared/types';
 import { NEON_CYBERPUNK_THEME } from '../../shared/__fixtures__/neon-cyberpunk-theme';
-import { CALLOUT_FILL_ALPHA, contrastRatio as floorRatio, mixColors } from '../../shared/theme-colors';
+import { CALLOUT_FILL_ALPHA, contrastRatio as floorRatio, gradientBackdrops, mixColors, rgbDistance, withCompletePalette } from '../../shared/theme-colors';
 
 const THEME_IDS = Object.keys(THEMES) as ThemeId[];
-const GRADIENT_THEMES = [aurora, canyon, daybreak, mist];
+const GRADIENT_THEMES = [aurora, canyon, nightbloom, orchidDusk, mulberry, daybreak, mist];
 
 /**
  * Contrast floors for built-in themes (#2753), as WCAG 2 contrast ratios.
@@ -103,10 +103,10 @@ function contrastRatio(hex1: string, hex2: string): number {
 }
 
 describe('theme registry', () => {
-  it('exports all 48 themes: the original nine, four gradient themes (#2916) and 35 from the Workshop packs (#2753)', () => {
-    expect(THEME_IDS).toHaveLength(48);
-    expect(Object.keys(THEMES)).toHaveLength(48);
-    expect(GRADIENT_THEMES).toHaveLength(4);
+  it('exports all 51 themes: the original nine, seven gradient themes (#2916) and 35 from the Workshop packs (#2753)', () => {
+    expect(THEME_IDS).toHaveLength(51);
+    expect(Object.keys(THEMES)).toHaveLength(51);
+    expect(GRADIENT_THEMES).toHaveLength(7);
     expect(PACK_THEMES).toHaveLength(35);
   });
 
@@ -336,12 +336,12 @@ describe('Workshop pack themes (#2753)', () => {
     const neon = THEMES['neon-cyberpunk'];
     expect(neon.name).toBe('Neon Cyberpunk');
     expect(neon.collection).toBe('Neon');
-    expect(new Set(THEME_IDS.map((id) => THEMES[id].name)).size).toBe(48);
+    expect(new Set(THEME_IDS.map((id) => THEMES[id].name)).size).toBe(51);
   });
 
   it('has no two themes with the same palette', () => {
     const palettes = THEME_IDS.map((id) => JSON.stringify([THEMES[id].colors, THEMES[id].hljs, THEMES[id].terminal]));
-    expect(new Set(palettes).size).toBe(48);
+    expect(new Set(palettes).size).toBe(51);
   });
 
   it('keeps each dimmer step dimmer: overlay0 <= overlay1 <= subtext0 in contrast', () => {
@@ -414,13 +414,6 @@ describe('chat emphasis', () => {
     return Math.atan2(Math.sqrt(3) * (g - b), 2 * r - g - b) * 180 / Math.PI;
   }
 
-  const rgbDistance = (a: string, b: string) => {
-    const ch = (hex: string) => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16));
-    const [r1, g1, b1] = ch(a);
-    const [r2, g2, b2] = ch(b);
-    return Math.hypot(r1 - r2, g1 - g2, b1 - b2);
-  };
-
   it('covers every built-in, including newly registered collections', () => {
     expect(THEME_IDS.slice().sort()).toEqual([...BUILTIN_THEME_IDS].sort());
   });
@@ -477,7 +470,7 @@ describe('chat emphasis', () => {
   });
 });
 
-describe('cross-theme input, link, accent, caret, placeholder and selection invariants (all 48 themes)', () => {
+describe('cross-theme input, link, accent, caret, placeholder and selection invariants (all 51 themes)', () => {
   for (const id of THEME_IDS) {
     const theme = THEMES[id];
     const { colors, gradients, type } = theme;
@@ -516,14 +509,8 @@ describe('cross-theme input, link, accent, caret, placeholder and selection inva
       // Derived opaque ::selection foreground on background meets WCAG AA (>= 4.5:1) and stays visibly distinct from input surfaces.
       const sel = selectionColors(colors);
       expect(floorRatio(sel.fg, sel.bg), `selection ${sel.fg} on ${sel.bg}`).toBeGreaterThanOrEqual(4.5);
-      const rgbDist = (a: string, b: string) => {
-        const ch = (hex: string) => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16));
-        const [r1, g1, b1] = ch(a);
-        const [r2, g2, b2] = ch(b);
-        return Math.hypot(r1 - r2, g1 - g2, b1 - b2);
-      };
       for (const surface of [colors.base, colors.mantle, colors.crust, colors.surface0]) {
-        expect(rgbDist(sel.bg, surface), `selection ${sel.bg} separation from ${surface}`).toBeGreaterThanOrEqual(SELECTION_SURFACE_MIN_DISTANCE);
+        expect(rgbDistance(sel.bg, surface), `selection ${sel.bg} separation from ${surface}`).toBeGreaterThanOrEqual(SELECTION_SURFACE_MIN_DISTANCE);
       }
     });
   }
@@ -564,13 +551,16 @@ describe('text on the accent (#3086)', () => {
 });
 
 describe('gradient themes (#2916)', () => {
-  it('are four built-ins in their own collection, dark and light, after the originals', () => {
-    expect(GRADIENT_THEMES.map((t) => t.id)).toEqual(['aurora', 'canyon', 'daybreak', 'mist']);
+  it('are seven built-ins in their own collection, dark and light, after the originals', () => {
+    const ids = ['aurora', 'canyon', 'nightbloom', 'orchid-dusk', 'mulberry', 'daybreak', 'mist'];
+    expect(GRADIENT_THEMES.map((t) => t.id)).toEqual(ids);
+    // The picker lists themes in registry order.
+    expect(THEME_IDS.slice(9, 9 + ids.length)).toEqual(ids);
     for (const t of GRADIENT_THEMES) {
       expect(THEMES[t.id]).toBe(t);
       expect(t.collection).toBe('Gradients');
     }
-    expect(GRADIENT_THEMES.filter((t) => t.type === 'dark').map((t) => t.id)).toEqual(['aurora', 'canyon']);
+    expect(GRADIENT_THEMES.filter((t) => t.type === 'dark').map((t) => t.id)).toEqual(['aurora', 'canyon', 'nightbloom', 'orchid-dusk', 'mulberry']);
     expect(GRADIENT_THEMES.filter((t) => t.type === 'light').map((t) => t.id)).toEqual(['daybreak', 'mist']);
     expect(THEME_IDS.indexOf('aurora')).toBe(9);
   });
@@ -593,6 +583,91 @@ describe('gradient themes (#2916)', () => {
       }
     }
   });
+});
+
+describe('Nightbloom, Orchid Dusk and Mulberry', () => {
+  const INK = '#1a1022';
+  const APPROVED = [
+    {
+      theme: nightbloom,
+      floor: 6.3,
+      background: 'linear-gradient(165deg, #150c20 0%, #2b1138 34%, #47163f 62%, #2d1b56 88%, #24194c 100%)',
+      accent: 'linear-gradient(120deg, #ff8ac6, #d79bf5 55%, #a99bff)',
+    },
+    {
+      theme: orchidDusk,
+      floor: 5.6,
+      background: 'linear-gradient(180deg, #110f24 0%, #221741 42%, #42204f 76%, #5b264c 100%)',
+      accent: 'linear-gradient(120deg, #c7a2ff, #ff9fcf)',
+    },
+    {
+      theme: mulberry,
+      floor: 5.7,
+      background: 'linear-gradient(170deg, #1b151f 0%, #2b1e31 40%, #3a2438 70%, #2a2340 100%)',
+      accent: 'linear-gradient(120deg, #e9a9c8, #b9a8e8)',
+    },
+  ];
+
+  for (const { theme, floor, background, accent } of APPROVED) {
+    describe(theme.id, () => {
+      const { colors, hljs, terminal } = theme;
+      // Every stop plus bounds on the colors painted between them.
+      const painted = gradientBackdrops(background, colors.base);
+      const surfaces = [colors.base, colors.mantle, colors.surface0, colors.surface1];
+
+      it('keeps its gradients exactly', () => {
+        expect(theme.gradients).toEqual({ background, accent });
+        for (const stop of gradientStops(background)) expect(painted).toContain(stop);
+      });
+
+      it('reads text, accents, link and alerts on surfaces and all along the background gradient', () => {
+        const roles = ['text', 'subtext0', 'subtext1', 'accent', 'accent2', 'link', 'error', 'success', 'warning', 'info'] as const;
+        // The theme's own floor on solids and stops; 5.5 on the conservative bounds between stops;
+        // 4.5 on surface2, the lightest fill.
+        const checks = [
+          [floor, [...surfaces, ...gradientStops(background)]],
+          [5.5, painted],
+          [4.5, [colors.surface2]],
+        ] as const;
+        for (const [min, backdrops] of checks) {
+          for (const role of roles) {
+            for (const bg of backdrops) expect(floorRatio(colors[role], bg), `${role} on ${bg}`).toBeGreaterThanOrEqual(min);
+          }
+        }
+      });
+
+      it('keeps accents, link and status colors apart, coral error included', () => {
+        const roles = ['accent', 'accent2', 'link', 'error', 'success', 'warning'] as const;
+        roles.forEach((a, i) => {
+          for (const b of roles.slice(i + 1)) expect(rgbDistance(colors[a], colors[b]), `${a} vs ${b}`).toBeGreaterThanOrEqual(40);
+        });
+        for (const role of ['text', ...roles] as const) {
+          expect(rgbDistance(colors.info, colors[role]), `info vs ${role}`).toBeGreaterThanOrEqual(30);
+        }
+        expect(rgbDistance(colors.accent, colors.error)).toBeGreaterThanOrEqual(60);
+      });
+
+      it('colors syntax by role and keeps terminal blue blue', () => {
+        expect(hljs).toMatchObject({ keyword: colors.accent2, function: colors.link, string: colors.success, comment: colors.subtext0 });
+        expect(terminal.blue).toBe(colors.link);
+      });
+
+      it('puts the dark ink on accent fills, readable all along the accent gradient', () => {
+        expect(onAccentColor(colors)).toBe(INK);
+        for (const bg of gradientBackdrops(accent, colors.base)) {
+          expect(floorRatio(INK, bg), `ink on ${bg}`).toBeGreaterThanOrEqual(7);
+        }
+      });
+
+      it('has the same palette with gradients on and off', () => {
+        const on = withCompletePalette(theme, true);
+        const off = withCompletePalette(theme, false);
+        expect(on).toBe(theme);
+        expect(off.gradients).toBeUndefined();
+        for (const part of ['colors', 'hljs', 'terminal'] as const) expect(off[part]).toBe(theme[part]);
+      });
+    });
+  }
 });
 
 describe('registerTheme color fallbacks (#2472)', () => {

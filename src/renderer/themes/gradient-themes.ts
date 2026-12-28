@@ -7,6 +7,10 @@
  *
  * - Aurora: deep night blue-green moving into green and violet.
  * - Canyon: desert dusk, ember brown into dusky rose and dusk purple.
+ * - Nightbloom: night garden, pink first and violet second.
+ * - Orchid Dusk: lavender first and pink second, down to a rose lower edge.
+ *   Its base sits a little above the top stop so the rose end stays close to it.
+ * - Mulberry: quieter mauve and dusty pink.
  * - Daybreak: early morning, cream into peach, pale rose and pale sky.
  * - Mist: calm, pale sage into soft lavender.
  */
@@ -121,6 +125,165 @@ export const canyon = completeTheme({
     brightBlue: '#aecbf5',
     brightMagenta: '#d8b6e6',
     brightCyan: '#9dd4e3',
+  },
+});
+
+export const nightbloom = completeTheme({
+  id: 'nightbloom',
+  name: 'Nightbloom',
+  type: 'dark',
+  collection: COLLECTION,
+  gradients: {
+    background: 'linear-gradient(165deg, #150c20 0%, #2b1138 34%, #47163f 62%, #2d1b56 88%, #24194c 100%)',
+    accent: 'linear-gradient(120deg, #ff8ac6, #d79bf5 55%, #a99bff)',
+  },
+  colors: {
+    base: '#190f24',
+    mantle: '#130b1c',
+    crust: '#1a1022',
+    text: '#f6e9f4',
+    subtext0: '#c4a6c6',
+    subtext1: '#ddc8dd',
+    surface0: '#2b1b3a',
+    surface1: '#372449',
+    surface2: '#463059',
+    accent: '#ff8ac6',
+    link: '#8fc0ff',
+    warning: '#f3cb74',
+    error: '#ff9580',
+    info: '#d8a4db',
+    success: '#93e0ac',
+    accent2: '#b8a1ff',
+    emphasis: '#ffadd7',
+    overlay0: '#7a5f84',
+    overlay1: '#967a9f',
+  },
+  hljs: {
+    keyword: '#b8a1ff',
+    comment: '#c4a6c6',
+    type: '#ff8ac6',
+    regexp: '#ff9580',
+    attribute: '#85d5e3',
+    meta: '#c4a6c6',
+    punctuation: '#c4a6c6',
+  },
+  terminal: {
+    selectionBackground: '#46305999',
+    blue: '#8fc0ff',
+    magenta: '#ff8ac6',
+    brightBlack: '#967a9f',
+    brightRed: '#ffb0a0',
+    brightGreen: '#aee8c1',
+    brightYellow: '#f6d897',
+    brightBlue: '#abd0ff',
+    brightMagenta: '#ffa7d4',
+    brightCyan: '#a4e0ea',
+  },
+});
+
+export const orchidDusk = completeTheme({
+  id: 'orchid-dusk',
+  name: 'Orchid Dusk',
+  type: 'dark',
+  collection: COLLECTION,
+  gradients: {
+    background: 'linear-gradient(180deg, #110f24 0%, #221741 42%, #42204f 76%, #5b264c 100%)',
+    accent: 'linear-gradient(120deg, #c7a2ff, #ff9fcf)',
+  },
+  colors: {
+    base: '#1c182f',
+    mantle: '#100d20',
+    crust: '#1a1022',
+    text: '#f2ebf8',
+    subtext0: '#c3b1d2',
+    subtext1: '#dbcee5',
+    surface0: '#281f42',
+    surface1: '#342952',
+    surface2: '#42345f',
+    accent: '#cba9ff',
+    link: '#8fc4ff',
+    warning: '#f2cc7c',
+    error: '#ff9a88',
+    info: '#aabbe3',
+    success: '#97dfb2',
+    accent2: '#ff9fcf',
+    emphasis: '#d8bfff',
+    overlay0: '#7d6b96',
+    overlay1: '#9a87b0',
+  },
+  hljs: {
+    keyword: '#ff9fcf',
+    comment: '#c3b1d2',
+    type: '#cba9ff',
+    regexp: '#ff9a88',
+    attribute: '#8ad8e6',
+    meta: '#c3b1d2',
+    punctuation: '#c3b1d2',
+  },
+  terminal: {
+    selectionBackground: '#42345f99',
+    blue: '#8fc4ff',
+    magenta: '#ff9fcf',
+    brightBlack: '#9a87b0',
+    brightRed: '#ffb3a6',
+    brightGreen: '#b1e7c5',
+    brightYellow: '#f5d99d',
+    brightBlue: '#abd3ff',
+    brightMagenta: '#ffb7db',
+    brightCyan: '#a7e2ec',
+  },
+});
+
+export const mulberry = completeTheme({
+  id: 'mulberry',
+  name: 'Mulberry',
+  type: 'dark',
+  collection: COLLECTION,
+  gradients: {
+    background: 'linear-gradient(170deg, #1b151f 0%, #2b1e31 40%, #3a2438 70%, #2a2340 100%)',
+    accent: 'linear-gradient(120deg, #e9a9c8, #b9a8e8)',
+  },
+  colors: {
+    base: '#1e1822',
+    mantle: '#17121b',
+    crust: '#1a1022',
+    text: '#efe6ee',
+    subtext0: '#bba9bb',
+    subtext1: '#d5c8d5',
+    surface0: '#2d2432',
+    surface1: '#392e40',
+    surface2: '#473a4f',
+    accent: '#e9a9c8',
+    link: '#93bde6',
+    warning: '#e6c583',
+    error: '#f0958a',
+    info: '#cba0cc',
+    success: '#a5d3ab',
+    accent2: '#b9a8e8',
+    emphasis: '#efbfd6',
+    overlay0: '#756578',
+    overlay1: '#917f94',
+  },
+  hljs: {
+    keyword: '#b9a8e8',
+    comment: '#bba9bb',
+    type: '#e9a9c8',
+    regexp: '#f0958a',
+    attribute: '#93ccd1',
+    meta: '#bba9bb',
+    punctuation: '#bba9bb',
+  },
+  terminal: {
+    selectionBackground: '#473a4f99',
+    blue: '#93bde6',
+    magenta: '#e9a9c8',
+    brightBlack: '#917f94',
+    brightRed: '#f4b0a7',
+    brightGreen: '#bcdec0',
+    brightYellow: '#ecd4a2',
+    brightBlue: '#aeceec',
+    brightMagenta: '#efbfd6',
+    brightCyan: '#aed9dd',
   },
 });
 

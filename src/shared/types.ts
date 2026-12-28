@@ -1700,7 +1700,7 @@ export type LocalTelemetryLevel = 'standard' | 'detailed';
 export const BUILTIN_THEME_IDS = [
   'catppuccin-mocha', 'catppuccin-latte', 'solarized-dark', 'terminal', 'nord', 'dracula', 'tokyo-night', 'gruvbox-dark', 'cyberpunk',
   // Designed around their gradients (#2916), in src/renderer/themes/gradient-themes.ts.
-  'aurora', 'canyon', 'daybreak', 'mist',
+  'aurora', 'canyon', 'nightbloom', 'orchid-dusk', 'mulberry', 'daybreak', 'mist',
   // The seven Workshop packs (#2753), in src/renderer/themes/packs.
   'maple', 'harvest', 'pumpkin-spice', 'amber-forest', 'twilight-ember', 'frost',
   'evergreen', 'northern-lights', 'snowfall', 'polar-night', 'cherry-blossom', 'spring-meadow',
