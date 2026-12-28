@@ -11,6 +11,7 @@ import {
   renameWithRetry,
   replaceFile,
   replaceFileSync,
+  strandedTempFiles,
   syncRecoveryDirectory,
   type CommitPrecondition,
   type ReplaceFileOptions,
@@ -534,5 +535,32 @@ describe('caller-owned rename recovery', () => {
         expect(fs.readdirSync(directory)).toEqual([]);
       }
     } finally { restore(); }
+  });
+});
+
+describe('stranded temp files', () => {
+  it('holds a save\'s file as in use until it is over, however it ends', async () => {
+    const file = path.join(directory, 'state.json');
+    const rename = fs.promises.rename;
+    const seen: Array<[string[], string[]]> = [];
+    let fail = false;
+    vi.spyOn(fs.promises, 'rename').mockImplementation(async (from, to) => {
+      seen.push([fs.readdirSync(directory).filter((name) => name.startsWith('.')), await strandedTempFiles(file)]);
+      if (fail) throw Object.assign(new Error('refused'), { code: 'EIO' });
+      await rename(from, to);
+    });
+    await replaceFile(file, 'one', undefined);
+    fail = true;
+    // Its cleanup fails too, so the file stays, and nothing is using it any more.
+    vi.spyOn(fs.promises, 'rm').mockRejectedValueOnce(new Error('busy'));
+    await expect(replaceFile(file, 'two', undefined)).rejects.toThrow('refused');
+    expect(seen.map(([onDisk, stranded]) => [onDisk.length, stranded])).toEqual([[1, []], [1, []]]);
+    expect(await strandedTempFiles(file)).toEqual([path.join(directory, seen[1][0][0])]);
+  });
+
+  it('finds none in a folder that isn\'t there, and fails for one it can\'t read', async () => {
+    expect(await strandedTempFiles(path.join(directory, 'missing', 'state.json'))).toEqual([]);
+    vi.spyOn(fs.promises, 'readdir').mockRejectedValueOnce(Object.assign(new Error('denied'), { code: 'EACCES' }));
+    await expect(strandedTempFiles(path.join(directory, 'state.json'))).rejects.toThrow('denied');
   });
 });

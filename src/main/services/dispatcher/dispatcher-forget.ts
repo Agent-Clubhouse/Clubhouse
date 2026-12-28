@@ -8,7 +8,9 @@
  *   `notes-archive` the sorting left (#3038): both are memory from before;
  * - news held for the next check-in (dispatcher-news), so a check-in can't
  *   bring back what was forgotten;
- * - the live voice call journal, so crash recovery can't bring it back either.
+ * - the live voice call journal, so crash recovery can't bring it back either;
+ * - save files a crash left beside the single files above. Only those files'
+ *   own, and never one a save is using now.
  *
  * What stays: the Dispatcher's agents and their ids, connections and links,
  * permissions, Actions and subscriptions, Behavior, and its conversation.
@@ -25,13 +27,14 @@
 import { createHash } from 'crypto';
 import * as fsp from 'fs/promises';
 import * as path from 'path';
+import { removeStrandedTempFile, strandedTempFiles } from '../../util/atomic-file';
 import { logFailure } from '../log-failure';
 import { appLog } from '../log-service';
 import { getDispatcherMemoryPath, getDispatcherNotesPath } from './dispatcher-paths';
 import { ensureMemoryLayout, MEMORY_HISTORY_DIR, memoryAccessPath } from './dispatcher-memory';
 import { withMemoryReset } from './dispatcher-memory-gate';
 import { listNotesArchives } from './dispatcher-memory-migration';
-import { forgetHeldNews, heldNews } from './dispatcher-news';
+import { forgetHeldNews, getNewsStatePath, heldNews } from './dispatcher-news';
 import { refreshDispatcherInstructions } from './dispatcher-service';
 import { callJournalPath, forgetCallJournal } from './dispatcher-voice-call-log';
 import type { ForgetEverythingResult } from '../../../shared/dispatcher-settings-page';
@@ -62,13 +65,17 @@ export function getForgetGeneration(): number {
 
 /**
  * Everything Forget everything removes from disk, in the order it removes it:
- * memory, its access record, the live call journal, the old notes and every
- * notes archive. The erase and a phone's confirmation both read this one list, so what a
+ * memory, its access record, the live call journal, the old notes, every notes
+ * archive, and the save files a crash left (`stranded`). The erase and a phone's confirmation both read this one list, so what a
  * confirmation is bound to can't drift from what it erases (#4663).
  */
-async function forgetTargets(): Promise<{ memory: string; targets: string[] }> {
+async function forgetTargets(): Promise<{ targets: string[]; stranded: string[] }> {
   const memory = getDispatcherMemoryPath();
-  return { memory, targets: [memory, memoryAccessPath(memory), callJournalPath(memory), getDispatcherNotesPath(), ...await listNotesArchives()] };
+  const access = memoryAccessPath(memory);
+  const journal = callJournalPath(memory);
+  const stranded: string[] = [];
+  for (const file of [journal, access, getNewsStatePath()]) stranded.push(...await strandedTempFiles(file));
+  return { targets: [memory, access, journal, getDispatcherNotesPath(), ...await listNotesArchives()], stranded };
 }
 
 /**
@@ -80,7 +87,7 @@ async function forgetTargets(): Promise<{ memory: string; targets: string[] }> {
  * longer confirms erasing it. Never throws: a missing target reads as absent.
  */
 export async function forgetScopeFingerprint(): Promise<string> {
-  const { targets } = await forgetTargets();
+  const { targets, stranded } = await forgetTargets();
   const hash = createHash('sha256');
   const add = (...parts: unknown[]) => hash.update(JSON.stringify(parts)).update('\n');
   const walk = async (target: string, full: string): Promise<void> => {
@@ -103,7 +110,7 @@ export async function forgetScopeFingerprint(): Promise<string> {
     add('dir', target, path.relative(target, full), stat.mtimeMs, stat.ctimeMs, names.length);
     for (const name of names) await walk(target, path.join(full, name));
   };
-  for (const target of targets) await walk(target, target);
+  for (const target of [...targets, ...stranded]) await walk(target, target);
   add('held', heldNews());
   return hash.digest('hex');
 }
@@ -141,19 +148,28 @@ async function eraseAll(memory: string): Promise<ForgetEverythingResult> {
   };
   let removed = 0;
   let heldNews = 0;
+  // First, since the reset doesn't hold news saves: this waits for them, so any that comes later has only new news.
+  await attempt(async () => { heldNews = await forgetHeldNews(); });
   await attempt(async () => {
-    for (const target of (await forgetTargets()).targets) {
+    const { targets, stranded } = await forgetTargets();
+    for (const target of targets) {
       await attempt(async () => {
         if (!(await exists(target))) return;
         await erase(target);
         removed++;
       });
     }
+    for (const file of stranded) {
+      await attempt(async () => {
+        await removeStrandedTempFile(file);
+        removed++;
+      });
+    }
   });
-  await attempt(async () => { heldNews = await forgetHeldNews(); });
   // Read again, from disk: only what is really gone counts as forgotten.
   await attempt(async () => {
-    for (const target of (await forgetTargets()).targets) {
+    const { targets, stranded } = await forgetTargets();
+    for (const target of [...targets, ...stranded]) {
       if (await exists(target)) throw new Error(`Some of the Dispatcher's memory is still there: ${path.basename(target)}`);
     }
   });

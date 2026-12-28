@@ -43,8 +43,9 @@ vi.mock('./dispatcher-service', () => ({
 }));
 vi.mock('./dispatcher-channel', () => ({ CHAT_UPDATE_TAG: '[FROM:Clubhouse]', setChatDelivery: () => {} }));
 
+import { replaceFile } from '../../util/atomic-file';
 import { serialQueue } from '../../util/serial-queue';
-import { forgetEverything } from './dispatcher-forget';
+import { forgetEverything, forgetScopeFingerprint } from './dispatcher-forget';
 import { AgentCards } from './dispatcher-agent-cards';
 import { MemoryWasResetError } from './dispatcher-memory-gate';
 import {
@@ -56,15 +57,16 @@ import { migrateNotesToMemory } from './dispatcher-memory-migration';
 import { readDispatcherMemory } from './dispatcher-memory-reader';
 import { appendTimeline } from './dispatcher-memory-timeline';
 import { writeDispatcherMemory } from './dispatcher-memory-writer';
-import { _resetDispatcherNewsForTesting, heldNews } from './dispatcher-news';
+import { _resetDispatcherNewsForTesting, getNewsStatePath, heldNews } from './dispatcher-news';
 import { getDispatcherMemoryPath } from './dispatcher-paths';
 import { searchDispatcher } from './dispatcher-search';
 import { runMemoryUpkeep } from './dispatcher-upkeep';
-import { _setCallLogDepsForTesting, storeCallLog } from './dispatcher-voice-call-log';
+import { _setCallLogDepsForTesting, callJournalPath, storeCallLog } from './dispatcher-voice-call-log';
 
 /** Starts work as the rest of the app would, not as part of the reset whose delete it interrupts. */
 const elsewhere = AsyncLocalStorage.snapshot();
 
+const realRename = fs.promises.rename;
 const top = fs.mkdtempSync(path.join(os.tmpdir(), 'dispatcher-forget-saves-'));
 afterAll(() => removeTestTempDirSync(top));
 
@@ -325,5 +327,148 @@ describe('Forget everything when part of it can\'t be erased', () => {
     await forgetEverything();
     expect(heldNews()).toEqual([]);
     expect(oldText()).toEqual([]);
+  });
+});
+
+describe('Forget everything and the save files a crash left', () => {
+  /** The three single files a reset clears. */
+  const files = () => [callJournalPath(memory()), memoryAccessPath(memory()), getNewsStatePath()];
+  /** The name a save of `file` writes to before its rename. */
+  const temp = (file: string, suffix: string) => path.join(path.dirname(file), `.${path.basename(file)}.tmp-${suffix}`);
+  // A crashed run's process id can be this run's too.
+  const suffixes = ['4242-7', `${process.pid}-900001`];
+  const leave = () => files().flatMap((file) => suffixes.map((suffix) => {
+    const left = temp(file, suffix);
+    write(left, OLD);
+    return left;
+  }));
+  const refused = () => Object.assign(new Error('EBUSY: resource busy or locked, unlink'), { code: 'EBUSY' });
+
+  it('removes them, whichever process left them', async () => {
+    const left = leave();
+    expect(left).toHaveLength(6);
+    // Memory, its access record and those six.
+    expect(await forgetEverything()).toEqual({ removed: 8, heldNews: 0 });
+    expect(left.filter((file) => fs.existsSync(file))).toEqual([]);
+    expect(oldText()).toEqual([]);
+    startedOver();
+  });
+
+  it('leaves every other name, other files\' saves, folders and links alone', async () => {
+    const kept: string[] = [];
+    for (const file of files()) {
+      const base = path.basename(file);
+      const dir = path.dirname(file);
+      kept.push(...[
+        ...['4242-7.bak', '4242-7-1', '4242-7 ', 'x4242-7', '4242-seven', 'pid-7', '0-7', '4242-0', '04242-7', '4242-07', '4242', '4242-', '-7', '4242_7', '-4242-7', '4242-7\u0661']
+          // Windows drops a space at the end of a name.
+          .filter((suffix) => process.platform !== 'win32' || !suffix.endsWith(' ')).map((suffix) => temp(file, suffix)),
+        path.join(dir, `${base}.tmp-4242-7`),
+        path.join(dir, `..${base}.tmp-4242-7`),
+        path.join(dir, `.x${base}.tmp-4242-7`),
+        path.join(dir, `.${base}.bak.tmp-4242-7`),
+        path.join(dir, `.${base}.temp-4242-7`),
+        path.join(dir, 'deeper', `.${base}.tmp-4242-7`),
+        path.join(dir, `${base}.corrupt-4242-7`),
+      ]);
+    }
+    for (const dir of [h.base, inBase('dispatcher')]) {
+      for (const other of ['settings.json', 'agents.json', 'projects.json', 'dispatcher-agent-cards.json']) kept.push(path.join(dir, `.${other}.tmp-4242-7`));
+    }
+    // Each of the three only in its own folder.
+    kept.push(inBase(path.basename(temp(files()[1], '4242-7'))), inBase('dispatcher', path.basename(temp(files()[2], '4242-7'))));
+    for (const file of kept) write(file, 'keep');
+    const inFolders = files().map((file) => path.join(temp(file, '4242-8'), 'inside.txt'));
+    for (const file of inFolders) write(file, 'keep');
+    const target = inBase('elsewhere', 'target.txt');
+    write(target, 'keep');
+    const links = files().flatMap((file) => [temp(file, '4242-9'), temp(file, '4242-10')]);
+    links.forEach((link, i) => {
+      if (i % 2) fs.symlinkSync(path.dirname(target), link, 'junction');
+      else fs.symlinkSync(target, link, 'file');
+    });
+
+    expect(await forgetEverything()).toEqual({ removed: 2, heldNews: 0 });
+    for (const file of [...kept, ...inFolders, target]) expect(fs.readFileSync(file, 'utf8'), file).toBe('keep');
+    for (const link of links) expect(fs.lstatSync(link).isSymbolicLink(), link).toBe(true);
+  });
+
+  it('leaves a save that is still under way, which then lands', async () => {
+    const left = leave();
+    const news = getNewsStatePath();
+    let arrived!: () => void;
+    let release!: () => void;
+    const staged = new Promise<void>((resolve) => { arrived = resolve; });
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    vi.spyOn(fs.promises, 'rename').mockImplementation(async (from, to) => {
+      if (to === news) { arrived(); await held; }
+      await realRename(from, to);
+    });
+    const save = replaceFile(news, JSON.stringify({ held: [], shown: [] }), undefined);
+    await staged;
+    const mine = () => fs.readdirSync(h.base).filter((name) => name.startsWith('.dispatcher-news.json.tmp-'));
+    expect(mine()).toHaveLength(3);
+    await forgetEverything();
+    expect(left.filter((file) => fs.existsSync(file))).toEqual([]);
+    expect(mine()).toHaveLength(1);
+    release();
+    await save;
+    expect(mine()).toEqual([]);
+    expect(JSON.parse(fs.readFileSync(news, 'utf8'))).toEqual({ held: [], shown: [] });
+  });
+
+  it('tries again when a delete is refused for a moment', async () => {
+    const [stuck] = leave();
+    const unlink = fs.promises.unlink;
+    let refusals = 2;
+    vi.spyOn(fs.promises, 'unlink').mockImplementation(async (file) => {
+      if (file === stuck && refusals-- > 0) throw refused();
+      await unlink(file);
+    });
+    await forgetEverything();
+    expect(oldText()).toEqual([]);
+  });
+
+  it.each([0, 1, 2])('fails when one can\'t be deleted (file %i), erases the rest, and a retry finishes it', async (i) => {
+    await memoryWrite('topics/t.md', topic(OLD), 'seed');
+    leave();
+    const stuck = temp(files()[i], suffixes[0]);
+    const unlink = fs.promises.unlink;
+    const spy = vi.spyOn(fs.promises, 'unlink').mockImplementation(async (file) => {
+      if (file === stuck) throw refused();
+      await unlink(file);
+    });
+    await expect(forgetEverything()).rejects.toThrow('EBUSY');
+    expect(oldText()).toEqual([path.relative(h.base, stuck)]);
+    startedOver();
+    spy.mockRestore();
+    expect(await forgetEverything()).toEqual({ removed: 2, heldNews: 0 });
+    expect(oldText()).toEqual([]);
+  });
+
+  it('never reports success for one a delete left behind', async () => {
+    const [stuck] = leave();
+    const unlink = fs.promises.unlink;
+    vi.spyOn(fs.promises, 'unlink').mockImplementation(async (file) => { if (file !== stuck) await unlink(file); });
+    await expect(forgetEverything()).rejects.toThrow(`still there: ${path.basename(stuck)}`);
+  });
+
+  it('counts in the confirmation exactly what the erase takes', async () => {
+    const before = await forgetScopeFingerprint();
+    for (const file of files()) {
+      const left = temp(file, '4242-7');
+      write(left, OLD);
+      const present = await forgetScopeFingerprint();
+      expect(present).not.toBe(before);
+      write(left, `${OLD}, longer`);
+      expect(await forgetScopeFingerprint()).not.toBe(present);
+      fs.rmSync(left);
+      expect(await forgetScopeFingerprint()).toBe(before);
+      // What the erase leaves alone doesn't count.
+      write(temp(file, '4242-7.bak'), OLD);
+      fs.mkdirSync(temp(file, '4242-8'));
+      fs.symlinkSync(path.dirname(file), temp(file, '4242-9'), 'junction');
+      expect(await forgetScopeFingerprint()).toBe(before);
+    }
   });
 });

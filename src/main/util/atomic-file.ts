@@ -36,6 +36,64 @@ let tempFileCounter = 0;
 // Dot-prefixed siblings stay on the same filesystem and out of ordinary file listings.
 export const tempPrefix = (filePath: string): string => path.join(path.dirname(filePath), `.${path.basename(filePath)}.tmp-`);
 
+/** Temp files a save in this run is using now. The process id in a name can't tell: a crashed run may have had the same one. */
+const liveTempFiles = new Set<string>();
+
+/**
+ * The temp files beside `filePath` that no save is using: what a crash between
+ * the write and the rename left, or a cleanup that failed. Only ordinary files
+ * whose whole name is one `replaceFile` makes for `filePath`; never a folder or
+ * a link. This run's saves are left out by the files they hold, not by process id.
+ */
+export async function strandedTempFiles(filePath: string): Promise<string[]> {
+  const prefix = path.basename(tempPrefix(filePath));
+  let names: string[];
+  try {
+    names = await fs.promises.readdir(path.dirname(filePath));
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return [];
+    throw err;
+  }
+  const found: string[] = [];
+  for (const name of names.sort()) {
+    if (!name.startsWith(prefix) || !/^[1-9]\d*-[1-9]\d*$/.test(name.slice(prefix.length))) continue;
+    const file = path.join(path.dirname(filePath), name);
+    if (await isStranded(file)) found.push(file);
+  }
+  return found;
+}
+
+async function isStranded(file: string): Promise<boolean> {
+  try {
+    // Asked after the look at the disk, with nothing in between: a save claims its file before making it.
+    return (await fs.promises.lstat(file)).isFile() && !liveTempFiles.has(file);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return false;
+    throw err;
+  }
+}
+
+const STRANDED_RETRIES = 5;
+const STRANDED_RETRY_DELAY_MS = 100;
+
+/**
+ * Delete one file `strandedTempFiles` returned. It is looked at again before
+ * each try. Never recursive, so a folder or a link's target can't go with it.
+ * Retried, since Windows can refuse while a scanner has it open; then throws.
+ */
+export async function removeStrandedTempFile(file: string): Promise<void> {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      if (await isStranded(file)) await fs.promises.unlink(file);
+      return;
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === 'ENOENT') return;
+      if (attempt >= STRANDED_RETRIES) throw err;
+      await renameSleep(STRANDED_RETRY_DELAY_MS);
+    }
+  }
+}
+
 /**
  * Windows can refuse a rename while another process (often a virus scanner or
  * the search indexer) has the file open. Retry with backoff for about 3 seconds.
@@ -154,6 +212,7 @@ function* replacementSteps(
   let created = false;
   let retain = false;
   try {
+    liveTempFiles.add(tmp);
     if (precondition) { yield precondition.prepare(); precondition.check(); }
     const handle = (yield io.open(tmp, keep ?? 0o666)) as ReplacementHandle;
     created = true;
@@ -192,6 +251,8 @@ function* replacementSteps(
   } catch (err) {
     if (created && !retain) { try { yield io.remove(tmp); } catch { /* telemetry-exempt: best-effort cleanup of this write's own temporary file */ } }
     throw err;
+  } finally {
+    liveTempFiles.delete(tmp);
   }
 }
 

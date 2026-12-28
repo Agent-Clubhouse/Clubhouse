@@ -122,6 +122,17 @@ describe('a phone\'s Forget everything is bound to everything it erases (#4663)'
     expect(fs.existsSync(inBase('dispatcher', 'notes-archive-2', 'newer.md'))).toBe(true);
   });
 
+  it('refuses a confirmation read before only a crash\'s save file appeared, and a fresh one erases it', async () => {
+    const token = await offToken();
+    const left = [inBase('dispatcher', '.memory-access.json.tmp-4242-7'), inBase('.dispatcher-news.json.tmp-4242-7')];
+    for (const file of left) write(file, 'half saved');
+    expect(await refusal(forgetDispatcherFromPhone(token, PHONE, allow))).toMatchObject({ code: 'stale_state', statusCode: 409 });
+    intact();
+    for (const file of left) expect(fs.existsSync(file)).toBe(true);
+    expect(await forgetDispatcherFromPhone(await offToken(), PHONE, allow)).toEqual({ removed: 5, heldNews: 1 });
+    for (const file of left) expect(fs.existsSync(file)).toBe(false);
+  });
+
   it('refuses the on-state confirmation the same way: one helper binds both', async () => {
     h.enabled = true;
     const token = (await buildDispatcherSettings(PHONE))!.forgetEverything.expectedState!;
