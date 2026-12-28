@@ -1,0 +1,153 @@
+{
+  "schemaVersion": 1,
+  "supportedCommands": {
+    "scenario": "Only supported commands are available on the paired desktop",
+    "inputs": {
+      "commandsByHost": [
+        [
+          "chat.send",
+          "chat.queue.remove"
+        ],
+        [
+          "chat.send"
+        ]
+      ],
+      "requestedCommands": [
+        "chat.send",
+        "chat.queue.remove"
+      ],
+      "unknownCommand": "chat.not-a-command"
+    },
+    "expected": {
+      "availableByHost": [
+        [
+          "chat.send",
+          "chat.queue.remove"
+        ],
+        [
+          "chat.send"
+        ]
+      ],
+      "refusal": "invalid_command"
+    }
+  },
+  "requestShape": {
+    "scenario": "A chat command needs an unambiguous request",
+    "inputs": {
+      "commandId": "send-shaped",
+      "agentId": "agent-a",
+      "sessionId": "session-current",
+      "text": "Review the draft.",
+      "extraInstruction": "unexpected"
+    },
+    "expected": {
+      "refusal": "invalid_command",
+      "admittedCalls": 1
+    }
+  },
+  "replacementConversation": {
+    "scenario": "A chat command cannot change a replacement conversation",
+    "inputs": {
+      "commandId": "send-stale",
+      "agentId": "agent-a",
+      "oldSession": "session-old",
+      "currentSession": "session-current",
+      "text": "Review the draft."
+    },
+    "expected": {
+      "refusal": "session_mismatch",
+      "deliveredCalls": 1,
+      "messageId": "message-a"
+    }
+  },
+  "queueRemoval": {
+    "scenario": "The host reports which queued messages it removed",
+    "inputs": {
+      "commandId": "remove-queued",
+      "agentId": "agent-a",
+      "sessionId": "session-current",
+      "requested": [
+        "queued-a",
+        "queued-b"
+      ],
+      "queuedAtHost": [
+        "queued-b",
+        "queued-c"
+      ]
+    },
+    "expected": {
+      "removed": [
+        "queued-b"
+      ],
+      "remaining": [
+        "queued-c"
+      ]
+    }
+  },
+  "lostReply": {
+    "scenario": "An original command keeps one receipt when its reply is lost",
+    "inputs": {
+      "peer": "phone-a",
+      "commandId": "send-original",
+      "text": "Review the draft."
+    },
+    "expected": {
+      "disposition": "completed",
+      "executions": 1,
+      "messageId": "message-a"
+    }
+  },
+  "changedContent": {
+    "scenario": "Changed content cannot reuse a command identity",
+    "inputs": {
+      "peer": "phone-a",
+      "commandId": "send-original",
+      "text": "Review the draft.",
+      "changedText": "Publish the draft."
+    },
+    "expected": {
+      "refusal": "command_conflict",
+      "disposition": "completed",
+      "executions": 1
+    }
+  },
+  "differentPairing": {
+    "scenario": "A different pairing cannot read my command receipt",
+    "inputs": {
+      "peer": "phone-a",
+      "otherPeer": "phone-b",
+      "commandId": "send-original",
+      "text": "Review the draft."
+    },
+    "expected": {
+      "refusal": "receipt_unknown",
+      "disposition": "completed",
+      "executions": 1
+    }
+  },
+  "expiredReceipt": {
+    "scenario": "An expired receipt leaves the original outcome uncertain",
+    "inputs": {
+      "peer": "phone-a",
+      "commandId": "send-original",
+      "text": "Review the draft.",
+      "elapsedMs": 3600000
+    },
+    "expected": {
+      "refusal": "receipt_unknown",
+      "executions": 1
+    }
+  },
+  "restartedHost": {
+    "scenario": "A restarted host cannot confirm an earlier command from its old receipt",
+    "inputs": {
+      "peer": "phone-a",
+      "commandId": "send-original",
+      "text": "Review the draft."
+    },
+    "expected": {
+      "refusal": "epoch_mismatch",
+      "executions": 1
+    }
+  }
+}
