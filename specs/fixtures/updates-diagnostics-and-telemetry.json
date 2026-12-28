@@ -1,0 +1,226 @@
+{
+  "schemaVersion": 1,
+  "downloadProgress": [
+    {
+      "scenario": "Checking on a paired device shows download progress without approving a restart",
+      "inputs": {
+        "currentVersion": "1.0.0",
+        "availableVersion": "1.1.0",
+        "percent": 42.5
+      },
+      "expected": {
+        "state": "downloading",
+        "currentVersion": "1.0.0",
+        "availableVersion": "1.1.0",
+        "downloadProgress": 42.5,
+        "reason": null,
+        "request": null
+      }
+    }
+  ],
+  "restartApprovals": [
+    {
+      "scenario": "A restart requires an explicit choice for the reviewed update",
+      "inputs": {
+        "reviewedAgents": [
+          "Builder"
+        ],
+        "additionalAgent": null,
+        "mode": null,
+        "cancel": false
+      },
+      "expected": {
+        "approved": false,
+        "stateAfterAnswer": "pending_approval",
+        "finalState": "pending_approval"
+      }
+    },
+    {
+      "scenario": "An idle restart can be cancelled while an agent is working",
+      "inputs": {
+        "reviewedAgents": [
+          "Builder"
+        ],
+        "additionalAgent": null,
+        "mode": "when_idle",
+        "cancel": true
+      },
+      "expected": {
+        "approved": true,
+        "stateAfterAnswer": "waiting_for_idle",
+        "finalState": "cancelled"
+      }
+    },
+    {
+      "scenario": "Restart now requires a fresh review when more agents are working",
+      "inputs": {
+        "reviewedAgents": [
+          "Builder"
+        ],
+        "additionalAgent": "Reviewer",
+        "mode": "now",
+        "cancel": false
+      },
+      "expected": {
+        "approved": false,
+        "stateAfterAnswer": "failed",
+        "finalState": "failed"
+      }
+    }
+  ],
+  "usage": [
+    {
+      "scenario": "A repeated turn contributes to usage only once",
+      "inputs": {
+        "day": "2026-12-28",
+        "turns": [
+          {
+            "id": "turn-a",
+            "output": 13
+          },
+          {
+            "id": "turn-a",
+            "output": 13
+          }
+        ],
+        "sessionOutput": 13
+      },
+      "expected": {
+        "turns": 1,
+        "output": 13,
+        "reasoning": null,
+        "missingOutput": 0
+      }
+    },
+    {
+      "scenario": "An unreported token figure stays unknown",
+      "inputs": {
+        "day": "2026-12-28",
+        "turns": [
+          {
+            "id": "turn-a",
+            "output": 0
+          },
+          {
+            "id": "turn-b",
+            "output": null
+          }
+        ],
+        "sessionOutput": null
+      },
+      "expected": {
+        "turns": 2,
+        "output": 0,
+        "reasoning": null,
+        "missingOutput": 1
+      }
+    },
+    {
+      "scenario": "A period with no recorded turns shows no usage",
+      "inputs": {
+        "day": "2026-12-28",
+        "turns": [],
+        "sessionOutput": null
+      },
+      "expected": {
+        "turns": 0,
+        "output": null,
+        "reasoning": null,
+        "missingOutput": 0
+      }
+    }
+  ],
+  "diagnostics": [
+    {
+      "scenario": "A diagnostics export limits the data it shares",
+      "inputs": {
+        "operation": "history",
+        "durationMs": 65,
+        "conversation": "private conversation sample",
+        "credential": "synthetic-test-credential"
+      },
+      "expected": {
+        "operation": "history",
+        "durationMs": 65
+      }
+    }
+  ],
+  "telemetryExport": [
+    {
+      "scenario": "Telemetry export is off before consent",
+      "inputs": {
+        "consented": false,
+        "destinationEnabled": false,
+        "paused": false
+      },
+      "expected": {
+        "configured": false
+      }
+    },
+    {
+      "scenario": "A configured destination needs consent before sending",
+      "inputs": {
+        "consented": false,
+        "destinationEnabled": true,
+        "paused": false
+      },
+      "expected": {
+        "configured": false
+      }
+    },
+    {
+      "scenario": "A configured destination needs consent before sending",
+      "inputs": {
+        "consented": true,
+        "destinationEnabled": true,
+        "paused": false
+      },
+      "expected": {
+        "configured": true
+      }
+    },
+    {
+      "scenario": "A paused destination stays off until export is resumed",
+      "inputs": {
+        "consented": true,
+        "destinationEnabled": true,
+        "paused": true
+      },
+      "expected": {
+        "configured": false
+      }
+    }
+  ],
+  "installerDecision": [
+    {
+      "scenario": "A remote approval can still require a local installer decision",
+      "inputs": {
+        "localFailure": "synthetic private installer detail"
+      },
+      "expected": {
+        "state": "failed",
+        "error": "Linux authorization was cancelled or unavailable, or the installer returned an authorization error. Check the host before retrying."
+      }
+    }
+  ],
+  "connectionTracing": [
+    {
+      "scenario": "A supported paired connection can correlate diagnostic activity",
+      "inputs": {
+        "version": 1,
+        "serviceName": "clubhouse-go",
+        "serviceInstanceId": "00000000-0000-4000-8000-000000000001",
+        "connectionAttemptId": "00000000-0000-4000-8000-000000000002",
+        "traceContext": "w3c-v00"
+      },
+      "expected": {
+        "version": 1,
+        "serviceName": "clubhouse",
+        "peerServiceInstanceId": "00000000-0000-4000-8000-000000000001",
+        "connectionAttemptId": "00000000-0000-4000-8000-000000000002",
+        "traceContext": "w3c-v00",
+        "recording": "off"
+      }
+    }
+  ]
+}

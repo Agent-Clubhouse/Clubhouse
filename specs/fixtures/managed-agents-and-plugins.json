@@ -1,0 +1,138 @@
+{
+  "schemaVersion": 1,
+  "skillPreview": [
+    {
+      "scenario": "A selected skill wins a folder collision with Prepare handoff",
+      "inputs": {
+        "selectedFolder": "Prepare-Handoff",
+        "granted": true
+      },
+      "expected": {
+        "skillNames": [
+          "Review"
+        ],
+        "skipped": "Review uses prepare-handoff/, so the built-in Prepare handoff skill isn't delivered. Rename one to get both."
+      }
+    },
+    {
+      "scenario": "The handoff grant decides whether Prepare handoff is delivered",
+      "inputs": {
+        "selectedFolder": "review",
+        "granted": false
+      },
+      "expected": {
+        "skillNames": [
+          "Review"
+        ],
+        "skipped": null
+      }
+    },
+    {
+      "scenario": "The handoff grant decides whether Prepare handoff is delivered",
+      "inputs": {
+        "selectedFolder": "review",
+        "granted": true
+      },
+      "expected": {
+        "skillNames": [
+          "Review",
+          "Prepare handoff"
+        ],
+        "skipped": null
+      }
+    }
+  ],
+  "pluginUpdates": [
+    {
+      "scenario": "A matching update replaces the installed release",
+      "inputs": {
+        "listedPermissions": [
+          "storage"
+        ],
+        "archivePermissions": [
+          "storage"
+        ],
+        "archiveId": "review-notes"
+      },
+      "expected": {
+        "installedVersion": "2.0.0",
+        "offered": false,
+        "fetched": true,
+        "error": null
+      }
+    },
+    {
+      "scenario": "An update with undisclosed permissions leaves the installed release in place",
+      "inputs": {
+        "listedPermissions": [
+          "storage"
+        ],
+        "archivePermissions": [
+          "storage",
+          "logging"
+        ],
+        "archiveId": "review-notes"
+      },
+      "expected": {
+        "installedVersion": "1.0.0",
+        "offered": true,
+        "fetched": true,
+        "error": "permissions do not match its listing"
+      }
+    },
+    {
+      "scenario": "An incomplete listing is refused before download",
+      "inputs": {
+        "listedPermissions": null,
+        "archivePermissions": [
+          "storage"
+        ],
+        "archiveId": "review-notes"
+      },
+      "expected": {
+        "installedVersion": "1.0.0",
+        "offered": true,
+        "fetched": false,
+        "error": "listing in the official marketplace is incomplete"
+      }
+    },
+    {
+      "scenario": "A release for a different plugin cannot replace the installed plugin",
+      "inputs": {
+        "listedPermissions": [
+          "storage"
+        ],
+        "archivePermissions": [
+          "storage"
+        ],
+        "archiveId": "other-plugin"
+      },
+      "expected": {
+        "installedVersion": "1.0.0",
+        "offered": true,
+        "fetched": true,
+        "error": "expected \"review-notes\""
+      }
+    }
+  ],
+  "pluginInstall": [
+    {
+      "scenario": "A marketplace release can be installed after review",
+      "inputs": {
+        "archiveId": "review-notes",
+        "archivePermissions": [
+          "storage"
+        ],
+        "listedPermissions": [
+          "storage"
+        ]
+      },
+      "expected": {
+        "installedVersion": "2.0.0",
+        "offered": false,
+        "fetched": true,
+        "error": null
+      }
+    }
+  ]
+}
