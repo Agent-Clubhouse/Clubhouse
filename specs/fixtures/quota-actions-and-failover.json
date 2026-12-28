@@ -1,0 +1,336 @@
+{
+  "selectedBucket": {
+    "scenario": "Only a fresh reading in the selected weekly bucket triggers the Action",
+    "inputs": {
+      "readings": [
+        {
+          "group": "Claude and GPT models",
+          "used": 100,
+          "ageMinutes": 0,
+          "resetMinutes": 120,
+          "runs": 0
+        },
+        {
+          "group": "Gemini Models",
+          "used": 95,
+          "ageMinutes": 16,
+          "resetMinutes": 120,
+          "runs": 0
+        },
+        {
+          "group": "Gemini Models",
+          "used": 95,
+          "ageMinutes": 0,
+          "resetMinutes": -1,
+          "runs": 0
+        },
+        {
+          "group": "Gemini Models",
+          "used": 90,
+          "ageMinutes": 0,
+          "resetMinutes": 120,
+          "runs": 1
+        }
+      ]
+    },
+    "expected": {
+      "group": "Gemini Models",
+      "threshold": 90,
+      "staleMinutes": 15
+    }
+  },
+  "rearm": {
+    "scenario": "Re-arming and cooldown prevent repeated runs around the threshold",
+    "inputs": {
+      "threshold": 90,
+      "rearm": 80,
+      "cooldownMinutes": 60,
+      "readings": [
+        {
+          "elapsedMinutes": 0,
+          "used": 90,
+          "resetMinutes": 115,
+          "runs": 1
+        },
+        {
+          "elapsedMinutes": 60,
+          "used": 89,
+          "resetMinutes": 115,
+          "runs": 1
+        },
+        {
+          "elapsedMinutes": 61,
+          "used": 91,
+          "resetMinutes": 115,
+          "runs": 1
+        },
+        {
+          "elapsedMinutes": 70,
+          "used": 80,
+          "resetMinutes": 115,
+          "runs": 1
+        },
+        {
+          "elapsedMinutes": 71,
+          "used": 91,
+          "resetMinutes": 115,
+          "runs": 2
+        },
+        {
+          "elapsedMinutes": 116,
+          "used": 99,
+          "resetMinutes": 300,
+          "runs": 2
+        },
+        {
+          "elapsedMinutes": 131,
+          "used": 99,
+          "resetMinutes": 300,
+          "runs": 3
+        }
+      ]
+    },
+    "expected": {
+      "restartBeforeReading": 1
+    }
+  },
+  "rules": {
+    "scenario": "A quota Action expires active and scheduled Helper Auto rules",
+    "inputs": {
+      "rules": [
+        {
+          "id": "active",
+          "provider": "codex-cli",
+          "startOffset": -1,
+          "endOffset": 20
+        },
+        {
+          "id": "scheduled",
+          "provider": "codex-cli",
+          "startOffset": 10,
+          "endOffset": 25
+        },
+        {
+          "id": "other",
+          "provider": "claude-code",
+          "startOffset": -1,
+          "endOffset": 20
+        }
+      ]
+    },
+    "expected": {
+      "affected": [
+        "active",
+        "scheduled"
+      ],
+      "remaining": [
+        "active",
+        "other"
+      ],
+      "detail": "Expired 2 helper Auto rule(s)"
+    }
+  },
+  "optIn": {
+    "scenario": "A failover step requires explicit consent to a lossy summary handoff",
+    "inputs": {
+      "allowLossyHandoff": false
+    },
+    "expected": {
+      "reason": "Confirm the lossy summary handoff opt-in"
+    }
+  },
+  "handoff": {
+    "scenario": "A safe failover carries queued work into a new conversation and resists switching back",
+    "inputs": {
+      "queued": "Finish the deployment review",
+      "credential": "ghp_1234567890abcdefghijklmnopqrstuvwxyz1234",
+      "cooldownMinutes": 30
+    },
+    "expected": {
+      "provider": "codex-cli",
+      "notice": "lossy summary handoff",
+      "redaction": "Found <redacted> in logs.",
+      "excerptMaxChars": 8000,
+      "cooldown": "still in its failover cooldown",
+      "recent": "recently switched away from"
+    }
+  },
+  "activeTurn": {
+    "scenario": "Failover refuses to interrupt active work while the current model still has quota",
+    "inputs": {
+      "usage": 89,
+      "queued": "Finish the deployment review"
+    },
+    "expected": {
+      "reason": "middle of a turn",
+      "provider": "claude-code"
+    }
+  },
+  "candidates": {
+    "scenario": "Failover skips incompatible and low-headroom providers",
+    "inputs": {
+      "access": "auto",
+      "usage": 97,
+      "headroom": 10
+    },
+    "expected": {
+      "reasons": [
+        "copilot-cli: cannot preserve",
+        "codex-cli: less than 10% quota headroom"
+      ]
+    }
+  },
+  "preview": {
+    "scenario": "A dry run reports its plan without spending the trigger or changing state",
+    "inputs": {
+      "usage": 90,
+      "queued": "Finish the deployment review",
+      "ruleId": "prefer-codex"
+    },
+    "expected": {
+      "provider": "codex-cli",
+      "headroom": "headroom unverified",
+      "restart": "Running targets would restart."
+    }
+  },
+  "cappedGroup": {
+    "scenario": "Mid-turn failover requires the current model group to be capped",
+    "inputs": {
+      "model": "gemini-3-pro",
+      "otherGroup": "Claude and GPT models",
+      "modelGroup": "Gemini Models",
+      "queued": "Finish the deployment review"
+    },
+    "expected": {
+      "refusal": "middle of a turn",
+      "destination": "codex-cli"
+    }
+  },
+  "pending": {
+    "scenario": "A pending decision or tool call blocks a move even at the limit",
+    "inputs": {
+      "queued": "Recheck the build",
+      "permission": "permission-1",
+      "question": "question-1"
+    },
+    "expected": {
+      "decision": "pending permission or question",
+      "tool": "tool call is still running"
+    }
+  },
+  "shared": {
+    "scenario": "A Dispatcher with shared models must be targeted as both roles",
+    "inputs": {
+      "role": "work"
+    },
+    "expected": {
+      "reason": "Use both roles or enable Choose models yourself"
+    }
+  },
+  "both": {
+    "scenario": "Both Dispatcher roles stop before either provider is changed",
+    "inputs": {
+      "work": "Plan the release",
+      "chat": "Answer the user"
+    },
+    "expected": {
+      "outcome": "done",
+      "work": "fresh",
+      "chat": "fresh"
+    }
+  },
+  "stopRefusal": {
+    "scenario": "A stop refusal restores the Dispatcher role that already stopped",
+    "inputs": {
+      "stage": "chat-stop",
+      "work": "Plan the release",
+      "chat": "Answer the user"
+    },
+    "expected": {
+      "outcome": "failed",
+      "reason": "pending permission or question",
+      "work": "resume",
+      "chat": "untouched"
+    }
+  },
+  "stopTimeout": {
+    "scenario": "A stop timeout preserves both Dispatcher queues",
+    "inputs": {
+      "work": "Plan the release",
+      "chat": "Answer the user",
+      "error": "Timed out waiting for agent exit",
+      "variants": [
+        {
+          "exited": true,
+          "chatResult": "resume",
+          "reason": "was restarted on claude-code"
+        },
+        {
+          "exited": false,
+          "chatResult": "stillRunning",
+          "reason": "did not finish stopping"
+        }
+      ]
+    },
+    "expected": {
+      "outcome": "failed",
+      "work": "resume"
+    }
+  },
+  "firstWrite": {
+    "scenario": "A failed first provider write restores both original conversations",
+    "inputs": {
+      "stage": "work-write",
+      "work": "Plan the release",
+      "chat": "Answer the user"
+    },
+    "expected": {
+      "outcome": "failed",
+      "reason": "disk full",
+      "work": "resume",
+      "chat": "resume"
+    }
+  },
+  "secondWrite": {
+    "scenario": "A failed second provider write recovers each role from its saved provider",
+    "inputs": {
+      "stage": "chat-write",
+      "work": "Plan the release",
+      "chat": "Answer the user"
+    },
+    "expected": {
+      "outcome": "failed",
+      "reason": "disk full",
+      "work": "fresh",
+      "chat": "resume"
+    }
+  },
+  "movedRestart": {
+    "scenario": "One failed restart leaves its handoff pending and the other role still restarts",
+    "inputs": {
+      "stage": "moved-restart",
+      "work": "Plan the release",
+      "chat": "Answer the user"
+    },
+    "expected": {
+      "outcome": "failed",
+      "reason": "was moved but could not restart",
+      "work": "pending",
+      "chat": "fresh"
+    }
+  },
+  "rollbackRestart": {
+    "scenario": "A failed rollback restart preserves the affected role's queued work",
+    "inputs": {
+      "stage": "rollback-restart",
+      "work": "Plan the release",
+      "chat": "Answer the user"
+    },
+    "expected": {
+      "outcome": "failed",
+      "reason": "was not moved and could not be restarted",
+      "work": "saved",
+      "chat": "resume"
+    }
+  }
+}

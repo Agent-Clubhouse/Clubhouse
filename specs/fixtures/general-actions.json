@@ -1,0 +1,142 @@
+{
+  "weekday": {
+    "scenario": "A weekday schedule advances to its next local time",
+    "inputs": {
+      "startDay": 13,
+      "hour": 9
+    },
+    "expected": {
+      "nextDay": 16,
+      "trigger": "schedule"
+    }
+  },
+  "catchUp": {
+    "scenario": "Missed schedules follow the selected catch-up policy",
+    "inputs": {
+      "firstDay": 12,
+      "reopenDay": 16,
+      "hour": 9
+    },
+    "expected": {
+      "skip": [],
+      "once": [
+        13
+      ],
+      "each": [
+        12,
+        13
+      ],
+      "skipReason": "Skipped 2 scheduled times"
+    }
+  },
+  "once": {
+    "scenario": "A missed one-time Action runs at launch and leaves its history",
+    "inputs": {
+      "overdueMinutes": 60
+    },
+    "expected": {
+      "trigger": "once",
+      "detail": "Ran late"
+    }
+  },
+  "debounce": {
+    "scenario": "A delayed turn event uses the latest matching event across relaunch",
+    "inputs": {
+      "waitSeconds": 30,
+      "secondTurnSeconds": 20,
+      "reopenSeconds": 40
+    },
+    "expected": {
+      "trigger": "event",
+      "count": 1
+    }
+  },
+  "cancel": {
+    "scenario": "A sleeping-agent watch cancels when the agent wakes during the wait",
+    "inputs": {
+      "waitSeconds": 30,
+      "wakeSeconds": 15
+    },
+    "expected": {
+      "outcome": "cancelled"
+    }
+  },
+  "manual": {
+    "scenario": "Run now records a manual run and keeps the next schedule",
+    "inputs": {
+      "hour": 9
+    },
+    "expected": {
+      "trigger": "manual",
+      "outcome": "done"
+    }
+  },
+  "sleeping": {
+    "scenario": "A sleeping local recipient requires unattended wake permission",
+    "inputs": {
+      "initialWake": "ask",
+      "nextWake": "allow",
+      "message": "Post the plan"
+    },
+    "expected": {
+      "refusal": "Ask first",
+      "success": "Woke Reviewer with the message"
+    }
+  },
+  "busy": {
+    "scenario": "A busy chat recipient can queue a message without wake permission",
+    "inputs": {
+      "message": "Review the release",
+      "wake": "off"
+    },
+    "expected": {
+      "delivery": "queued",
+      "detail": "Queued for Reviewer's next turn"
+    }
+  },
+  "revoked": {
+    "scenario": "Revoking message permission takes effect on the next run",
+    "inputs": {
+      "initialMessage": "allow",
+      "nextMessage": "ask",
+      "message": "Review the release"
+    },
+    "expected": {
+      "reason": "Ask first",
+      "outcome": "failed"
+    }
+  },
+  "remote": {
+    "scenario": "An authorized remote message is accepted through the Annex queue",
+    "inputs": {
+      "message": "Review the release",
+      "receiptId": "annex-receipt"
+    },
+    "expected": {
+      "state": "queued",
+      "detail": "Remote delivery queued"
+    }
+  },
+  "failure": {
+    "scenario": "A failed delivery stops the steps that follow it",
+    "inputs": {
+      "message": "Review the release",
+      "notification": "Reviewer contacted",
+      "error": "Recipient cannot accept the message"
+    },
+    "expected": {
+      "outcome": "failed",
+      "steps": 1
+    }
+  },
+  "notificationsOff": {
+    "scenario": "A notification disabled in preferences does not fail the Action",
+    "inputs": {
+      "notification": "Review the release",
+      "reason": "notifications are off in Settings"
+    },
+    "expected": {
+      "outcome": "done"
+    }
+  }
+}
