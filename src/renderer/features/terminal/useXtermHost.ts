@@ -120,9 +120,10 @@ export function useXtermHost(
     }
     return globalTerminalColors;
   }, [zoneThemeId, globalTerminalColors]);
-  // A zone theme keeps its own background over a gradient.
+  // A zone theme keeps its own background over a gradient. Spell the clear color
+  // as rgba(): xterm 6 can't parse 'transparent' and paints black instead.
   const theme = useMemo(
-    () => hasGradientBg && !zoneThemeId ? { ...terminalColors, background: 'transparent' } : terminalColors,
+    () => hasGradientBg && !zoneThemeId ? { ...terminalColors, background: 'rgba(0, 0, 0, 0)' } : terminalColors,
     [terminalColors, hasGradientBg, zoneThemeId],
   );
   const monoFont = useThemeStore(

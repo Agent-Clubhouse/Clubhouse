@@ -167,7 +167,38 @@ describe('useXtermHost', () => {
   it('uses a transparent background over a gradient, and updates the live terminal', () => {
     render(createElement(View));
     act(() => { setTheme({ gradients: GRADIENT }, true); });
-    expect(terminals()[0].options.theme).toEqual({ ...COLORS, background: 'transparent' });
+    expect(terminals()[0].options.theme).toEqual({ ...COLORS, background: 'rgba(0, 0, 0, 0)' });
+  });
+
+  it('clears a light theme\'s background in a form xterm can parse, and restores it, on the same terminal', async () => {
+    // xterm's own parser. Anything it rejects, 'transparent' included, is painted black.
+    const { css } = await vi.importActual<{ css: { toColor(color: string): { rgba: number } } }>('@xterm/xterm/src/common/Color');
+    const colors = getTheme('bluebell')!.terminal;
+    const light = (gradientsOn: boolean) => act(() => {
+      useThemeStore.setState({
+        theme: { terminal: colors, gradients: GRADIENT } as unknown as ReturnType<typeof useThemeStore.getState>['theme'],
+        experimentalGradients: gradientsOn,
+      });
+    });
+    light(false);
+    const { rerender } = render(createElement(View));
+    const background = () => terminals()[0].options.theme!.background!;
+    expect(background()).toBe(colors.background);
+
+    light(true);
+    expect(css.toColor(background()).rgba & 0xff).toBe(0);
+    expect(terminals()[0].options.theme).toEqual({ ...colors, background: 'rgba(0, 0, 0, 0)' });
+
+    // A zone theme stays solid over the gradient, and leaving the zone clears it again.
+    rerender(createElement(View, { zoneThemeId: 'bluebell' }));
+    expect(background()).toBe(colors.background);
+    rerender(createElement(View));
+    expect(css.toColor(background()).rgba & 0xff).toBe(0);
+
+    light(false);
+    expect(background()).toBe(colors.background);
+    expect(terminals()).toHaveLength(1);
+    expect(terminals()[0].disposed).toBe(false);
   });
 
   it('uses the zone theme\'s colors, keeping its background over a gradient', () => {
