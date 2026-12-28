@@ -1,0 +1,209 @@
+{
+  "schemaVersion": 1,
+  "htmlNames": [
+    {
+      "scenario": "HTML filenames are recognized regardless of case",
+      "inputs": {
+        "names": [
+          "Report.HTM",
+          "report.html.txt",
+          "report.HtMl"
+        ]
+      },
+      "expected": {
+        "html": [
+          true,
+          false,
+          true
+        ]
+      }
+    }
+  ],
+  "imageTypes": [
+    {
+      "scenario": "An image is recognized from its contents",
+      "inputs": {
+        "name": "report.pdf",
+        "base64": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNQilr3HwAD9gIqlUKC4QAAAABJRU5ErkJggg=="
+      },
+      "expected": {
+        "mimeType": "image/png",
+        "width": 1,
+        "height": 1,
+        "typeMismatch": true
+      }
+    }
+  ],
+  "receivedText": [
+    {
+      "scenario": "Received HTML remains readable as Source",
+      "inputs": {
+        "name": "report.html",
+        "source": "<p>Report</p><script>document.title = \"Report\"</script>\r\n"
+      },
+      "expected": {
+        "source": "<p>Report</p><script>document.title = \"Report\"</script>\r\n",
+        "mimeType": "text/html",
+        "renderedPreview": false
+      }
+    },
+    {
+      "scenario": "HTML in a received text file remains inert",
+      "inputs": {
+        "name": "notes.md",
+        "source": "# Notes\n\n<strong>draft</strong>\n"
+      },
+      "expected": {
+        "source": "# Notes\n\n<strong>draft</strong>\n",
+        "mimeType": "text/html",
+        "renderedPreview": false
+      }
+    }
+  ],
+  "previewLimits": [
+    {
+      "scenario": "A large PDF returns only file information to a phone",
+      "inputs": {
+        "name": "report.pdf",
+        "size": 8388609,
+        "head": "%PDF-1.4\n"
+      },
+      "expected": {
+        "kind": "pdf",
+        "reason": "binary_preview_limit",
+        "largestRead": 4096
+      }
+    },
+    {
+      "scenario": "Preview preparation stops at the staging limit",
+      "inputs": {
+        "name": "archive.zip",
+        "size": 67108865,
+        "head": ""
+      },
+      "expected": {
+        "kind": "other",
+        "reason": "preview_staging_limit",
+        "largestRead": 0
+      }
+    }
+  ],
+  "textBoundary": [
+    {
+      "scenario": "A text preview ends at a complete character",
+      "inputs": {
+        "name": "notes.txt",
+        "prefix": "x",
+        "prefixLength": 524287,
+        "suffix": "🙂tail"
+      },
+      "expected": {
+        "textLength": 524287,
+        "truncated": true
+      }
+    }
+  ],
+  "zipListings": [
+    {
+      "scenario": "A received ZIP preview shows a listing without unpacking it",
+      "inputs": {
+        "name": "archive.zip",
+        "base64": "UEsDBBQAAAAAAAAAIQCIidrABQAAAAUAAAARAAAAYXNzZXRzL3JlYWRtZS50eHROb3Rlc1BLAQIUAxQAAAAAAAAAIQCIidrABQAAAAUAAAARAAAAAAAAAAAAAACAAQAAAABhc3NldHMvcmVhZG1lLnR4dFBLBQYAAAAAAQABAD8AAAA0AAAAAAA="
+      },
+      "expected": {
+        "entries": [
+          {
+            "name": "assets/readme.txt",
+            "compressedSize": 5,
+            "uncompressedSize": 5,
+            "isDirectory": false
+          }
+        ],
+        "truncated": false
+      }
+    }
+  ],
+  "desktopResourcePolicy": [
+    {
+      "scenario": "An inline report renders with remote resources blocked by default",
+      "inputs": {
+        "remote": false
+      },
+      "expected": {
+        "directives": [
+          "script-src 'unsafe-inline'",
+          "style-src 'unsafe-inline'",
+          "img-src data: blob:",
+          "connect-src 'none'",
+          "sandbox allow-scripts"
+        ]
+      }
+    },
+    {
+      "scenario": "Desktop remote consent applies to the open view",
+      "inputs": {
+        "remote": true
+      },
+      "expected": {
+        "directives": [
+          "img-src data: blob: https: http:",
+          "connect-src https: http:",
+          "form-action 'none'",
+          "sandbox allow-scripts"
+        ]
+      }
+    }
+  ],
+  "desktopBudget": [
+    {
+      "scenario": "Desktop keeps Source when the preview exceeds its budget",
+      "inputs": {
+        "pid": 20,
+        "ownerPid": 10,
+        "cpuSeconds": 1,
+        "memoryKiB": 262145,
+        "now": 1000
+      },
+      "expected": {
+        "reason": "HTML Preview exceeded its memory budget."
+      }
+    }
+  ],
+  "sealedCompanions": [
+    {
+      "scenario": "A Desktop artifact view reads the sealed copy",
+      "inputs": {
+        "name": "style.css",
+        "published": "body { color: navy; }",
+        "edited": "body { color: teal; }"
+      },
+      "expected": {
+        "body": "body { color: navy; }"
+      }
+    },
+    {
+      "scenario": "One artifact view cannot retrieve another version's resource",
+      "inputs": {
+        "name": "style.css",
+        "published": "body { color: navy; }",
+        "edited": "body { color: teal; }"
+      },
+      "expected": {
+        "ownStatus": 200,
+        "otherStatus": 403
+      }
+    }
+  ],
+  "retiredReads": [
+    {
+      "scenario": "A retired received-file read does not publish its content",
+      "inputs": {
+        "name": "notes.txt",
+        "source": "Draft notes"
+      },
+      "expected": {
+        "reason": "authority_retired"
+      }
+    }
+  ]
+}

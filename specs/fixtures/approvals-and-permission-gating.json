@@ -1,0 +1,282 @@
+{
+  "schemaVersion": 1,
+  "launches": [
+    {
+      "scenario": "An explicit sandbox remains in effect with Never ask",
+      "inputs": {
+        "provider": "codex-cli",
+        "runtime": "chat",
+        "policy": {
+          "sandbox": "read-only",
+          "approvalPolicy": "never"
+        }
+      },
+      "expected": {
+        "refusal": null
+      }
+    },
+    {
+      "scenario": "An unsupported launch refuses an explicit policy",
+      "inputs": {
+        "provider": "codex-cli",
+        "runtime": "headless",
+        "policy": {
+          "sandbox": "read-only",
+          "approvalPolicy": "on-request"
+        }
+      },
+      "expected": {
+        "refusal": "Headless Codex cannot show approval requests."
+      }
+    }
+  ],
+  "helperPolicies": [
+    {
+      "scenario": "A helper inherits both explicit execution policies",
+      "inputs": {
+        "parent": {
+          "sandbox": "read-only",
+          "approvalPolicy": "on-request"
+        },
+        "broader": {
+          "sandbox": "workspace-write"
+        },
+        "ceiling": "full_access"
+      },
+      "expected": {
+        "inherited": {
+          "sandbox": "read-only",
+          "approvalPolicy": "on-request"
+        },
+        "refusal": "exceeds its orchestrator’s sandbox"
+      }
+    }
+  ],
+  "grantChecks": [
+    {
+      "scenario": "Full access does not supply a missing Clubhouse permission",
+      "inputs": {
+        "call": {
+          "caller": {
+            "kind": "agent",
+            "access": "full_access"
+          },
+          "action": "settings.app.write",
+          "target": {
+            "kind": "app"
+          }
+        },
+        "grants": []
+      },
+      "expected": {
+        "outcome": "refuse",
+        "reason": "no_grant"
+      }
+    },
+    {
+      "scenario": "An agent cannot give a helper a permission it lacks",
+      "inputs": {
+        "call": {
+          "caller": {
+            "kind": "agent",
+            "access": "full_access"
+          },
+          "action": "agent.grant",
+          "target": {
+            "kind": "agent",
+            "relations": [
+              "my_helper"
+            ]
+          },
+          "change": {
+            "grants": [
+              {
+                "action": "settings.app.write",
+                "target": {
+                  "kind": "app"
+                },
+                "mode": "allow"
+              }
+            ]
+          }
+        },
+        "grants": [
+          {
+            "action": "agent.grant",
+            "target": {
+              "kind": "my_helpers"
+            },
+            "mode": "allow"
+          },
+          {
+            "action": "settings.app.write",
+            "target": {
+              "kind": "app"
+            },
+            "mode": "ask"
+          }
+        ]
+      },
+      "expected": {
+        "outcome": "refuse",
+        "reason": "exceeds_caller"
+      }
+    }
+  ],
+  "grantChoices": [
+    {
+      "scenario": "Allow once and lasting Allow have different effects",
+      "inputs": {
+        "callKind": "call",
+        "permissionKind": "grant"
+      },
+      "expected": {
+        "callAnswers": [
+          "allow_once",
+          "decline"
+        ],
+        "permissionAnswers": [
+          "allow_lasting",
+          "decline"
+        ],
+        "callEffect": "Allow runs this one call when it tries again. Its permissions stay as they are.",
+        "permissionEffect": "Allow adds this to its Clubhouse permissions, where you can remove it later."
+      }
+    }
+  ],
+  "browserReview": [
+    {
+      "scenario": "Browser execution requires complete review of the waiting expression",
+      "inputs": {
+        "requestId": "review-1",
+        "review": {
+          "agentId": "writer",
+          "widgetId": "browser-1",
+          "webContentsId": 1,
+          "url": "https://example.test/report",
+          "uniqueContextId": "page-1",
+          "expression": "document.title"
+        },
+        "newContext": "page-2"
+      },
+      "expected": {
+        "effect": "Allow runs this waiting expression once on the reviewed page. This request expires after one minute; permissions stay as they are."
+      }
+    }
+  ],
+  "providerAnswers": [
+    {
+      "scenario": "The first answer wins for a pending provider permission",
+      "inputs": {
+        "agent": "writer",
+        "tool": "Read",
+        "timeoutMs": 100,
+        "delayMs": 0,
+        "attempts": [
+          {
+            "agent": "writer",
+            "decision": "allow",
+            "source": "desktop"
+          },
+          {
+            "agent": "writer",
+            "decision": "deny",
+            "source": "annex"
+          }
+        ]
+      },
+      "expected": {
+        "responses": [
+          {
+            "status": "resolved"
+          },
+          {
+            "status": "rejected",
+            "reason": "not_found"
+          }
+        ],
+        "decision": "allow"
+      }
+    },
+    {
+      "scenario": "A provider answer cannot be applied to another agent",
+      "inputs": {
+        "agent": "writer",
+        "tool": "Read",
+        "timeoutMs": 100,
+        "delayMs": 0,
+        "attempts": [
+          {
+            "agent": "reviewer",
+            "decision": "deny",
+            "source": "annex"
+          },
+          {
+            "agent": "writer",
+            "decision": "allow",
+            "source": "desktop"
+          }
+        ]
+      },
+      "expected": {
+        "responses": [
+          {
+            "status": "rejected",
+            "reason": "agent_mismatch"
+          },
+          {
+            "status": "resolved"
+          }
+        ],
+        "decision": "allow"
+      }
+    },
+    {
+      "scenario": "A hook-backed approval expires even if its timer is delayed",
+      "inputs": {
+        "agent": "writer",
+        "tool": "Read",
+        "timeoutMs": 100,
+        "delayMs": 100,
+        "attempts": [
+          {
+            "agent": "writer",
+            "decision": "allow",
+            "source": "annex"
+          }
+        ]
+      },
+      "expected": {
+        "responses": [
+          {
+            "status": "rejected",
+            "reason": "expired"
+          }
+        ],
+        "decision": "timeout"
+      }
+    }
+  ],
+  "exactCallRetries": [
+    {
+      "scenario": "A call approval is spent by one exact retry",
+      "inputs": {
+        "agent": "writer",
+        "name": "read_agent",
+        "original": {
+          "agent": "reviewer"
+        },
+        "different": {
+          "agent": "planner"
+        }
+      },
+      "expected": {
+        "approved": [
+          false,
+          true,
+          false
+        ]
+      }
+    }
+  ]
+}
