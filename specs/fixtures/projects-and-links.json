@@ -1,0 +1,59 @@
+{
+  "workspace": {
+    "alias": {
+      "scenario": "Two paths to the same folder open one project",
+      "folder": "atlas",
+      "alias": "atlas-alias",
+      "expectedCount": 1
+    },
+    "reopen": {
+      "scenario": "Closing and reopening restores the project's display settings",
+      "folder": "field-notes",
+      "file": "notes.txt",
+      "contents": "Work in progress\n",
+      "settings": { "displayName": "Field Notes", "color": "indigo" }
+    },
+    "importReview": {
+      "scenario": "Repository import shows the checkout before asking for approval",
+      "url": "https://github.com/example/atlas.git",
+      "folder": "atlas-checkout",
+      "branch": "trunk",
+      "commit": "1234567890abcdef1234567890abcdef12345678",
+      "expectedStatus": "approval_required"
+    }
+  },
+  "links": {
+    "separation": {
+      "scenario": "Keep separate persists until I explicitly link the pair",
+      "project": "atlas",
+      "peerProject": "atlas-copy",
+      "decisionTime": 100,
+      "linkTime": 200,
+      "expectedLinkCount": 1
+    },
+    "identity": {
+      "scenario": "Projects with the same name retain separate computer identities",
+      "project": "site",
+      "expectedGroupCount": 1,
+      "expectedMemberCount": 2
+    },
+    "lateLink": {
+      "scenario": "A late copy of an old link does not undo an unlink",
+      "project": "atlas",
+      "peerProject": "atlas-copy",
+      "oldLinkTime": 100,
+      "unlinkTime": 200,
+      "relinkTime": 300,
+      "expectedGroupCount": 1
+    },
+    "pin": {
+      "scenario": "Pinning a linked project makes the group active",
+      "project": "atlas",
+      "peerProject": "atlas-copy",
+      "linkTime": 100,
+      "pinTime": 200,
+      "expectedPinned": true,
+      "expectedInactive": false
+    }
+  }
+}
