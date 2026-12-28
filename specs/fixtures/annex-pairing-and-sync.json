@@ -1,0 +1,128 @@
+{
+  "schemaVersion": 1,
+  "confirmedPairing": {
+    "scenario": "A confirmed pairing opens access to the selected computer",
+    "inputs": {
+      "identity": "controller-a",
+      "pinnedCertificate": "certificate-a"
+    },
+    "expected": {
+      "authorized": true
+    }
+  },
+  "differentCertificate": {
+    "scenario": "A different certificate cannot use an existing pairing",
+    "inputs": {
+      "identity": "controller-a",
+      "pinnedCertificate": "certificate-a",
+      "presentedCertificate": "certificate-b"
+    },
+    "expected": {
+      "status": 401,
+      "refusal": "peer_not_paired",
+      "availability": "needs-pairing"
+    }
+  },
+  "removedPairing": {
+    "scenario": "Removing a pairing ends the controller's access",
+    "inputs": {
+      "identity": "controller-a",
+      "pinnedCertificate": "certificate-a",
+      "remainingIdentity": "controller-b",
+      "remainingCertificate": "certificate-b"
+    },
+    "expected": {
+      "status": 401,
+      "refusal": "peer_not_paired",
+      "availability": "needs-pairing"
+    }
+  },
+  "olderPairing": {
+    "scenario": "An older pairing without a pinned certificate needs to be renewed",
+    "inputs": {
+      "identity": "controller-a",
+      "presentedCertificate": "certificate-a"
+    },
+    "expected": {
+      "status": 401,
+      "refusal": "needs_pairing",
+      "availability": "needs-pairing"
+    }
+  },
+  "unreachable": {
+    "scenario": "A desktop that cannot be reached can be tried again",
+    "inputs": {
+      "host": "Studio",
+      "problem": "timeout"
+    },
+    "expected": {
+      "availability": "unreachable",
+      "action": "retry"
+    }
+  },
+  "snapshotVersions": {
+    "scenario": "A paired controller can start from the shipped snapshot format",
+    "inputs": {
+      "offersVersionRange": false
+    },
+    "expected": {
+      "selectedVersion": 2
+    }
+  },
+  "orderedCatchUp": {
+    "scenario": "A reconnect that needs a fresh snapshot catches up in order",
+    "inputs": {
+      "previousChange": "Agent started",
+      "changesDuringSnapshot": [
+        "Project renamed",
+        "Agent stopped"
+      ]
+    },
+    "expected": {
+      "snapshotPosition": 1,
+      "deliveredPositions": [
+        2,
+        3
+      ]
+    }
+  },
+  "replayGap": {
+    "scenario": "A gap in retained updates requires a fresh view",
+    "inputs": {
+      "startPosition": 0,
+      "change": "Agent stopped",
+      "elapsedMs": 3600001
+    },
+    "expected": {
+      "outcome": "gap",
+      "frame": "replay:gap",
+      "lastAvailablePosition": 1
+    }
+  },
+  "omittedCanvas": {
+    "scenario": "A canvas omitted from a snapshot is still unknown",
+    "inputs": {
+      "project": "project-a",
+      "canvasBytes": 8388608
+    },
+    "expected": {
+      "omitted": [
+        "canvasState",
+        "appCanvasState"
+      ],
+      "visibleProject": "project-a"
+    }
+  },
+  "phoneCanvas": {
+    "scenario": "A phone snapshot leaves canvas reads to a separate request",
+    "inputs": {
+      "project": "project-a",
+      "canvasTitle": "Work board"
+    },
+    "expected": {
+      "visibleProject": "project-a",
+      "canvasIncluded": false,
+      "markedTruncated": false
+    }
+  }
+}
