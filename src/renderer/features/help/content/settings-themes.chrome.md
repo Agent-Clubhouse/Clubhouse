@@ -28,7 +28,7 @@ The theme picker groups themes by where they come from. The originals are under 
 
 | Collection | Themes |
 |------------|--------|
-| **Gradients** | Aurora, Canyon, Nightbloom, Orchid Dusk, Mulberry, Daybreak (light), Mist (light). Designed around their background gradients |
+| **Gradients** | Aurora, Canyon, Nightbloom, Orchid Dusk, Mulberry, Moonrise, Seaglass (light), Daybreak (light), Peony (light), Sweet Pea (light), Mist (light), Bluebell (light). Designed around their background gradients |
 | **Fall** | Maple (light), Harvest (light), Pumpkin Spice (light), Amber Forest (light), Twilight Ember |
 | **Winter** | Frost (light), Evergreen (light), Northern Lights, Snowfall (light), Polar Night |
 | **Spring** | Cherry Blossom (light), Spring Meadow (light), Wisteria (light), Daffodil (light), Moonlit Garden |

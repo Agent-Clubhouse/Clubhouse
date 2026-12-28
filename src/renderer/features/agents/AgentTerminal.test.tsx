@@ -576,7 +576,7 @@ describe('AgentTerminal', () => {
         experimentalGradients: true,
       });
       render(<AgentTerminal agentId="agent-1" />);
-      expect(term().options.theme).toEqual({ background: 'transparent', foreground: '#fff' });
+      expect(term().options.theme).toEqual({ background: '#00000000', foreground: '#fff' });
     });
 
     it('uses normal background when gradient is not active', () => {
@@ -613,7 +613,7 @@ describe('AgentTerminal', () => {
           experimentalGradients: true,
         });
       });
-      expect(term().options.theme).toEqual({ background: 'transparent', foreground: '#fff' });
+      expect(term().options.theme).toEqual({ background: '#00000000', foreground: '#fff' });
     });
   });
 

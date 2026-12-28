@@ -31,7 +31,7 @@ describe('theme picker grouping (#2754)', () => {
       'Acme Themes', 'Beta Colors', 'unnamed-pack', 'Zeta',
     ]);
     expect(groups[0].themes).toHaveLength(9);
-    expect(groups.flatMap((g) => g.themes)).toHaveLength(56);
+    expect(groups.flatMap((g) => g.themes)).toHaveLength(61);
     expect(themeSource(pluginThemes[4], pluginName).label).toBe('unnamed-pack');
   });
 

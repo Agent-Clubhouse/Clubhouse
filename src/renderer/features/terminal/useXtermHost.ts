@@ -18,6 +18,16 @@ import { rendererLog } from '../../plugins/renderer-logger';
 /** Font of a new terminal; the experimental mono font is applied over it. */
 export const DEFAULT_TERMINAL_FONT_FAMILY = '"SF Mono", "Cascadia Code", "Fira Code", Menlo, monospace';
 
+/**
+ * The background at zero alpha, so a gradient shows through. xterm 6 can't parse
+ * 'transparent' (it paints black), and it uses these RGB channels for inverse
+ * text and selection. `color` is a theme's hex color.
+ */
+function clearBackground(color: string): string {
+  const full = color.length < 7 ? color.replace(/[\da-f]/gi, '$&$&') : color;
+  return `${full.slice(0, 7)}00`;
+}
+
 interface XtermModules {
   Terminal: typeof Terminal;
   FitAddon: typeof FitAddon;
@@ -122,7 +132,7 @@ export function useXtermHost(
   }, [zoneThemeId, globalTerminalColors]);
   // A zone theme keeps its own background over a gradient.
   const theme = useMemo(
-    () => hasGradientBg && !zoneThemeId ? { ...terminalColors, background: 'transparent' } : terminalColors,
+    () => hasGradientBg && !zoneThemeId ? { ...terminalColors, background: clearBackground(terminalColors.background) } : terminalColors,
     [terminalColors, hasGradientBg, zoneThemeId],
   );
   const monoFont = useThemeStore(

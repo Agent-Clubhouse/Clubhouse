@@ -111,7 +111,7 @@ describe('UtilityTerminal', () => {
     });
     render(<UtilityTerminal agentId="agent-1" worktreePath="/worktrees/agent-1" />);
     expect(term().options.theme).toEqual({
-      background: 'transparent', foreground: '#cdd6f4', cursor: '#f5e0dc',
+      background: '#1e1e2e00', foreground: '#cdd6f4', cursor: '#f5e0dc',
     });
   });
 
@@ -134,7 +134,7 @@ describe('UtilityTerminal', () => {
       });
     });
     expect(term().options.theme).toEqual({
-      background: 'transparent', foreground: '#cdd6f4', cursor: '#f5e0dc',
+      background: '#1e1e2e00', foreground: '#cdd6f4', cursor: '#f5e0dc',
     });
   });
 

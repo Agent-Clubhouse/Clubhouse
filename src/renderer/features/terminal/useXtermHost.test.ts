@@ -12,6 +12,7 @@ import {
 } from './useXtermHost';
 import { useThemeStore } from '../../stores/themeStore';
 import { getTheme } from '../../themes';
+import { contrastRatio } from '../../../shared/theme-colors';
 
 interface FakeTerminal {
   initialOptions: ITerminalOptions;
@@ -167,7 +168,56 @@ describe('useXtermHost', () => {
   it('uses a transparent background over a gradient, and updates the live terminal', () => {
     render(createElement(View));
     act(() => { setTheme({ gradients: GRADIENT }, true); });
-    expect(terminals()[0].options.theme).toEqual({ ...COLORS, background: 'transparent' });
+    expect(terminals()[0].options.theme).toEqual({ ...COLORS, background: '#00000000' });
+  });
+
+  it.each(['bluebell', 'aurora'])('clears %s\'s background but keeps its color for inverse text, on the same terminal', async (id) => {
+    // xterm's own parser and `opaque`, which it inks inverse default text with. What it can't parse it paints black.
+    type Parsed = { css: string; rgba: number };
+    const xterm = await vi.importActual<{ css: { toColor(color: string): Parsed }; color: { opaque(color: Parsed): Parsed } }>('@xterm/xterm/src/common/Color');
+    const colors = getTheme(id)!.terminal;
+    const gradients = (on: boolean) => act(() => {
+      useThemeStore.setState({
+        theme: { terminal: colors, gradients: GRADIENT } as unknown as ReturnType<typeof useThemeStore.getState>['theme'],
+        experimentalGradients: on,
+      });
+    });
+    gradients(false);
+    const { rerender } = render(createElement(View));
+    const background = () => terminals()[0].options.theme!.background!;
+    const expectSolid = () => expect(background()).toBe(colors.background);
+    const expectClear = () => {
+      const parsed = xterm.css.toColor(background());
+      expect(parsed.rgba & 0xff).toBe(0);
+      const ink = xterm.color.opaque(parsed).css;
+      expect(ink).toBe(colors.background);
+      // Inverse text is this ink on the foreground color.
+      expect(contrastRatio(ink, colors.foreground)).toBeGreaterThanOrEqual(4.5);
+      expect(terminals()[0].options.theme).toEqual({ ...colors, background: `${colors.background}00` });
+    };
+    expectSolid();
+    gradients(true);
+    expectClear();
+
+    // A zone theme stays solid over the gradient, and leaving the zone clears it again.
+    rerender(createElement(View, { zoneThemeId: id }));
+    expectSolid();
+    rerender(createElement(View));
+    expectClear();
+
+    gradients(false);
+    expectSolid();
+    expect(terminals()).toHaveLength(1);
+    expect(terminals()[0].disposed).toBe(false);
+  });
+
+  it.each([['#000', '#00000000'], ['#abcd', '#aabbcc00'], ['#28284866', '#28284800']])('clears a %s background as %s', (background, cleared) => {
+    useThemeStore.setState({
+      theme: { terminal: { ...COLORS, background }, gradients: GRADIENT } as unknown as ReturnType<typeof useThemeStore.getState>['theme'],
+      experimentalGradients: true,
+    });
+    render(createElement(View));
+    expect(terminals()[0].options.theme?.background).toBe(cleared);
   });
 
   it('uses the zone theme\'s colors, keeping its background over a gradient', () => {

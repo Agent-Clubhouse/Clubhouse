@@ -71,7 +71,7 @@ function ThemeCard({ theme, selected, gradientsEnabled, onPick }: { theme: Theme
       aria-pressed={selected}
       data-testid={`theme-card-${theme.id}`}
       className={`flex flex-col rounded-lg border-2 p-3 transition-colors cursor-pointer focus-ring ${
-        selected ? 'border-ctp-accent' : 'border-surface-1 hover:border-surface-2'
+        selected ? 'border-ctp-accent' : 'border-surface-1 hover:border-ctp-subtext0'
       }`}
       style={cardStyle}
     >
