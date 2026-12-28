@@ -53,7 +53,7 @@ Feature: Quota Actions
     When the selected quota condition triggers the failover
     Then the agent restarts on the fallback in a fresh conversation
     And a visible notice identifies the move as a lossy summary handoff
-    And the new conversation shows the queued message and a bounded handoff with the credential redacted
+    And the fallback agent receives the queued message and a bounded handoff with the credential redacted
     When another Action attempts failover for that agent during its failover cooldown
     Then the run reports the cooldown and the agent stays on the fallback
     When the cooldown ends but the old provider is still inside the recent-provider exclusion period
