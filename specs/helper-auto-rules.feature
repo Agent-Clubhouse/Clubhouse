@@ -3,7 +3,7 @@ Feature: Helper Auto rules
   Clubhouse Go shows the paired computer's presets and whether Auto is enabled.
 
   Scenario: A rule starts and expires at the scheduled instants
-    Given a rule is saved on Desktop to prefer Claude Code from 09:00 through 10:00 UTC
+    Given a rule is saved on Desktop to prefer Claude Code from 09:00 until 10:00 UTC
     When I review it just before 09:00 UTC
     Then the rule is scheduled
     When I review it at 09:00 UTC

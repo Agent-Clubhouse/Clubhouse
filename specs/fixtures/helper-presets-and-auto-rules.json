@@ -61,7 +61,7 @@
       }
     },
     {
-      "scenario": "A named model uses its own effort default",
+      "scenario": "A named model without an effort leaves the effort to Claude Code",
       "inputs": {
         "request": {
           "orchestratorCli": "claude-code",

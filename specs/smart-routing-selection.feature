@@ -3,14 +3,16 @@ Feature: Smart routing selection
   A paired phone can show the host's reported quota and saved routing explanation.
 
   Scenario: Measured headroom comes before a temporarily unreadable provider
-    Given Claude Code has used 20% of its weekly quota
+    Given Smart routing uses legacy selection without reset-aware reserves
+    And Claude Code has used 20% of its weekly quota
     And the Codex quota read failed
     When a new Auto helper is requested
     Then it chooses Claude Code
     And the unreadable provider has no measured quota score
 
   Scenario: Temporarily unreadable quota can be used when measured quota is low
-    Given Claude Code has used 85% of its weekly quota
+    Given Smart routing uses legacy selection without reset-aware reserves
+    And Claude Code has used 85% of its weekly quota
     And the Codex quota read failed
     When a new Auto helper is requested
     Then it chooses Codex
@@ -25,7 +27,8 @@ Feature: Smart routing selection
     Then it chooses Copilot and explains that it is an unmeasured last resort
 
   Scenario: Reported exhaustion and the near-limit reserve both exclude candidates
-    Given Claude Code is at 95% used with no reported limit reached
+    Given Smart routing uses legacy selection without reset-aware reserves
+    And Claude Code is at 95% used with no reported limit reached
     And Codex reports that it has reached its limit
     When a new Auto helper is requested
     Then neither provider is chosen

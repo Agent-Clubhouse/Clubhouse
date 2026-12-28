@@ -17,12 +17,12 @@ Feature: Helper presets and requests
     Then the helper is planned on Claude Code with the saved model and effort
     And the routing explanation identifies the preset choice
 
-  Scenario: A named model uses its own effort default
+  Scenario: A named model without an effort leaves the effort to Claude Code
     Given the Claude Code Hard preset pairs Opus with high effort
     And Sonnet is also available
     When the orchestrator requests a Hard helper and names Sonnet without an effort
     Then the helper is planned with Sonnet
-    And the effort is left to that model's default
+    And Claude Code chooses the effective effort without inheriting high effort from the preset
     And the routing explanation identifies the named model choice
 
   Scenario: A stale preset falls back to an available built-in on the same provider
