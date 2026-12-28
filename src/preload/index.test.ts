@@ -149,6 +149,7 @@ describe('preload IPC bridge', () => {
       platform: api.platform,
       newChromeLayout: api.newChromeLayout,
       windowsPty: api.windowsPty,
+      bootTheme: api.bootTheme,
       getPathForFile: api.getPathForFile,
       settings: api.settings,
       htmlPreview: api.htmlPreview,

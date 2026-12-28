@@ -48,6 +48,7 @@ vi.mock('../services/notification-service', () => ({
 vi.mock('../services/theme-service', () => ({
   getSettings: vi.fn(() => ({ themeId: 'dark' })),
   saveSettings: vi.fn(),
+  rememberThemeType: vi.fn(async () => {}),
 }));
 
 vi.mock('../services/orchestrator-settings', () => ({

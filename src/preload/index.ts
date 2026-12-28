@@ -31,6 +31,7 @@ import { feedback } from './feedback';
 import { telemetry } from './telemetry';
 import { NEW_CHROME_ARG } from '../shared/chrome-flag';
 import { parseWindowsPtyArg } from '../shared/windows-pty';
+import { parseBootThemeArg } from '../shared/boot-theme';
 import { chat } from './chat';
 import { dispatcher } from './dispatcher';
 import { actions } from './actions';
@@ -45,6 +46,8 @@ export const api = {
   newChromeLayout: process.argv.includes(NEW_CHROME_ARG),
   /** Windows only: the local pty backend, for xterm's `windowsPty` option. */
   windowsPty: parseWindowsPtyArg(process.argv),
+  /** A palette for the first paint, when main sent one (#2755). Read by index.html. */
+  bootTheme: parseBootThemeArg(process.argv),
   getPathForFile: (file: File) => webUtils.getPathForFile(file),
   /**
    * Generic settings bridge — routes get/save by definition key.

@@ -10,8 +10,11 @@ vi.mock('./log-service', () => ({ appLog: vi.fn() }));
 vi.mock('./one-time-notices', () => ({ postNotice: data.postNotice }));
 
 import { resetAllSettingsStoresForTests } from './settings-store';
-import { migrateStoredTheme } from './theme-migration';
-import { getSettings, saveSettings, updateSettings } from './theme-service';
+import { bootThemeArgs, migrateStoredTheme } from './theme-migration';
+import { parseBootThemeArg } from '../../shared/boot-theme';
+import { BUILTIN_THEMES } from '../../renderer/themes';
+import { bootThemeVars } from '../../renderer/themes/apply-theme';
+import { getSettings, rememberThemeType, saveSettings, updateSettings } from './theme-service';
 import { _reset, syncPluginThemes } from './plugin-theme-store';
 
 const file = () => path.join(data.dir, 'theme-settings.json');
@@ -74,5 +77,58 @@ describe('saved pack themes (#2755)', () => {
     expect(onDisk()).toEqual({ themeId: 'plugin:acme:unknown' });
     await saveSettings({ themeId: 'nord' });
     expect(onDisk()).toEqual({ themeId: 'nord' });
+  });
+});
+
+describe('first paint after a replacement (#2755)', () => {
+  // The flag lasts for the run, so each case loads the module anew.
+  const fresh = async () => { vi.resetModules(); return import('./theme-migration'); };
+
+  it('sends nothing when the saved theme was not replaced', async () => {
+    const migration = await fresh();
+    write({ themeId: 'nord' });
+    await migration.migrateStoredTheme();
+    expect(migration.bootThemeArgs()).toEqual([]);
+  });
+
+  it('sends the built-in palette as soon as migration starts, then follows a later choice', async () => {
+    write({ themeId: 'plugin:fall-themes:maple' });
+    const running = migrateStoredTheme();
+    expect(parseBootThemeArg(bootThemeArgs())).toEqual(bootThemeVars(BUILTIN_THEMES.maple, true));
+    await running;
+    await saveSettings({ themeId: 'nord' });
+    expect(parseBootThemeArg(bootThemeArgs())).toEqual(bootThemeVars(BUILTIN_THEMES.nord, true));
+    await saveSettings({ themeId: 'plugin:acme:dusk' });
+    expect(bootThemeArgs()).toEqual([]);
+  });
+});
+
+describe('light or dark for a plugin theme saved without it (#2755)', () => {
+  const stamp = () => fs.statSync(file(), { bigint: true }).ino;
+
+  it('is recorded when the plugin registers it, and not written again', async () => {
+    write({ themeId: 'plugin:acme:dawn' });
+    await rememberThemeType();
+    expect(onDisk()).toEqual({ themeId: 'plugin:acme:dawn' });
+
+    syncPluginThemes([{ id: 'plugin:acme:dawn', name: 'Dawn', type: 'light' }]);
+    await rememberThemeType();
+    expect(onDisk()).toEqual({ themeId: 'plugin:acme:dawn', themeType: 'light' });
+    const written = stamp();
+    await rememberThemeType();
+    expect(stamp()).toBe(written);
+
+    syncPluginThemes([]);
+    await rememberThemeType();
+    expect(onDisk().themeType).toBe('light');
+  });
+
+  it('never replaces a newer choice', async () => {
+    write({ themeId: 'plugin:acme:dawn' });
+    syncPluginThemes([{ id: 'plugin:acme:dawn', name: 'Dawn', type: 'light' }]);
+    const remembering = rememberThemeType();
+    const newer = saveSettings({ themeId: 'dracula' });
+    await Promise.all([remembering, newer]);
+    expect(onDisk()).toEqual({ themeId: 'dracula' });
   });
 });

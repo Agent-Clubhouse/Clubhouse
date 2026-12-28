@@ -42,6 +42,27 @@ describe('first paint from the saved palette in index.html', () => {
     return { vars, classes, checked };
   }
 
+  it('paints the palette main sends over a stale cache, once per window, with the same checks (#2755)', () => {
+    const script = html.match(/<script nonce="%%NONCE%%">([\s\S]*?)<\/script>/)![1];
+    const session = new Map<string, string>();
+    const paint = (bootTheme: object | null) => {
+      const vars: Record<string, string> = {};
+      runInNewContext(script, {
+        window: { clubhouse: { bootTheme: bootTheme && Object.freeze(bootTheme) } },
+        sessionStorage: { getItem: (key: string) => session.get(key) ?? null, setItem: (key: string, value: string) => { session.set(key, value); } },
+        localStorage: { getItem: (key: string) => (key === 'clubhouse-theme-vars' ? JSON.stringify({ '--ctp-base': '30 30 46' }) : null) },
+        document: { documentElement: { style: { setProperty: (name: string, value: string) => { vars[name] = value; } }, classList: { add() {} } } },
+        CSS: { supports: () => false },
+      });
+      return vars;
+    };
+    expect(paint(null)).toEqual({ '--ctp-base': '30 30 46' });
+    const boot = { '--ctp-base': '252 245 240', '--theme-gradient-bg': 'linear-gradient(#000, #12g)', gradientVersion: '1' };
+    expect(paint(boot)).toEqual({ '--ctp-base': '252 245 240' });
+    // A reload: the cache has been written since the window opened.
+    expect(paint(boot)).toEqual({ '--ctp-base': '30 30 46' });
+  });
+
   const solid = { '--ctp-base': '255 255 255', '--ctp-text': '0 0 0' };
   const ink = { ...solid, '--ctp-emphasis': '104 104 104', '--ctp-tool-link': '20 65 150' };
   const valid = 'linear-gradient(#fff, #eee)';

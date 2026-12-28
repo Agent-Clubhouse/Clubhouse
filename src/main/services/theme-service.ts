@@ -26,6 +26,18 @@ function normalize(next: ThemeSettings, current: ThemeSettings): ThemeSettings {
   return { ...rest, themeId, ...(themeType ? { themeType } : {}) };
 }
 
+/**
+ * Record the light or dark of a selected plugin theme saved without it, once
+ * its plugin has registered it. Writes only when that changes something.
+ */
+export async function rememberThemeType(): Promise<void> {
+  const { themeId, themeType } = store.get();
+  const known = getPluginThemes().find((theme) => theme.id === themeId)?.type;
+  if (!known || known === themeType) return;
+  // normalize reads the type again for whatever is selected by then.
+  await store.update((current) => normalize(current, current));
+}
+
 export const getSettings = store.get;
 export const saveSettings = (settings: ThemeSettings, precondition?: SettingsCommitPrecondition): Promise<void> =>
   store.save(normalize(settings, store.get()), precondition);

@@ -1,10 +1,33 @@
 import { BUILTIN_THEMES } from '../../renderer/themes';
+import { bootThemeVars } from '../../renderer/themes/apply-theme';
+import { bootThemeArg } from '../../shared/boot-theme';
+import { isGraduatedFlagOn } from '../../shared/graduated-flags';
 import type { BuiltinThemeId } from '../../shared/types';
 import { resolveThemeReplacement } from '../../shared/theme-replacements';
+import * as experimentalSettings from './experimental-settings';
 import { appLog } from './log-service';
 import { postNotice } from './one-time-notices';
 import { peekStoredSettingsSync } from './settings-store';
-import { updateSettings } from './theme-service';
+import { getSettings, updateSettings } from './theme-service';
+
+/** Set when this run found an old id saved: the window's cached palette may be for anything. */
+let foundReplacedTheme = false;
+
+/**
+ * The first-paint palette for a new main window, when this run replaced the
+ * saved theme. It is the current built-in selection, so a later choice wins.
+ */
+export function bootThemeArgs(): string[] {
+  if (!foundReplacedTheme) return [];
+  try {
+    const theme = BUILTIN_THEMES[getSettings().themeId as BuiltinThemeId];
+    if (!theme) return [];
+    return [bootThemeArg(bootThemeVars(theme, isGraduatedFlagOn(experimentalSettings.getSettings(), 'themeGradients')))];
+  } catch {
+    // telemetry-exempt: the window paints from its cache, and applies the theme once loaded.
+    return [];
+  }
+}
 
 /**
  * Write a saved theme that has a replacement as the replacement, and say so
@@ -18,6 +41,8 @@ export async function migrateStoredTheme(): Promise<void> {
     if (typeof stored !== 'object' || typeof stored.themeId !== 'string') return;
     const replacement = resolveThemeReplacement(stored.themeId);
     if (replacement === stored.themeId) return;
+    // Before the first await, so the window created next gets the palette.
+    foundReplacedTheme = true;
     const saved = await updateSettings((current) => current);
     if (saved.themeId !== replacement) return;
     postNotice({

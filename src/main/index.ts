@@ -10,7 +10,7 @@ import { scheduleChatMediaPrune } from './services/agent-runtime/chat-media-rete
 import { scheduleOrphanScratchSweep } from './services/agent-scratch-orphans';
 import { scheduleOrphanTranscriptSweep } from './services/agent-runtime/chat-transcript-orphans';
 import { registerAllHandlers } from './ipc';
-import { migrateStoredTheme } from './services/theme-migration';
+import { bootThemeArgs, migrateStoredTheme } from './services/theme-migration';
 import { setHostEntryUrl } from './ipc/host-sender';
 import { stopPeerNetworks } from './ipc/mcp-binding-handlers';
 import { startStaleSweep as startPtyStaleSweep, stopStaleSweep as stopPtyStaleSweep } from './services/pty-manager';
@@ -226,6 +226,7 @@ const createWindow = (): void => {
       additionalArguments: [
         ...(newChromeEnabled() ? [NEW_CHROME_ARG] : []),
         ...windowsPtyLaunchArgs(),
+        ...bootThemeArgs(),
       ],
     },
   });

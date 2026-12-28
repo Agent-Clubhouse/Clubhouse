@@ -206,6 +206,7 @@ export function registerAppHandlers(): void {
     },
   }))], (themes) => {
     syncPluginThemes(themes);
+    void themeService.rememberThemeType().catch((err) => logFailure('core:theme', 'Could not save the theme type', err));
   });
 
   // Receive the theme the renderer applied, so Annex can send phones the real

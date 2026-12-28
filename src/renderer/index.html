@@ -33,7 +33,12 @@
       // Flash-prevention: apply cached theme CSS vars before stylesheets load
       (function() {
         try {
-          var cached = localStorage.getItem('clubhouse-theme-vars');
+          // Main sends a built-in palette when the cache may be for a theme it has
+          // since replaced. Once per window: after a reload the cache is newer.
+          var boot = typeof window !== 'undefined' && window.clubhouse && window.clubhouse.bootTheme;
+          if (boot && sessionStorage.getItem('clubhouse-theme-booted')) boot = null;
+          if (boot) sessionStorage.setItem('clubhouse-theme-booted', '1');
+          var cached = boot ? JSON.stringify(boot) : localStorage.getItem('clubhouse-theme-vars');
           if (cached) {
             var vars = JSON.parse(cached);
             var s = document.documentElement.style;
@@ -58,7 +63,7 @@
               s.setProperty(k, vars[k]);
             }
           }
-          var font = localStorage.getItem('clubhouse-theme-font');
+          var font = boot ? null : localStorage.getItem('clubhouse-theme-font');
           if (font) {
             document.documentElement.classList.add('theme-mono');
           }
