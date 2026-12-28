@@ -1,7 +1,8 @@
 import * as fs from 'fs';
+import * as fsp from 'fs/promises';
 import * as os from 'os';
 import * as path from 'path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { removeTestTempDirSync } from '../../../../test/temp-dir';
 import {
   ensureContainedPrivateDir,
@@ -9,6 +10,11 @@ import {
   isPathContainedIn,
   validateScribeId,
 } from './scribe-paths';
+
+vi.mock('fs/promises', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('fs/promises')>();
+  return { ...actual, mkdir: vi.fn(actual.mkdir) };
+});
 
 describe('scribe-paths containment and Windows safety (#4754)', () => {
   let tmpBase: string;
@@ -87,5 +93,65 @@ describe('scribe-paths containment and Windows safety (#4754)', () => {
     fs.symlinkSync(outsideDir, symlinkedScribeDir, 'dir');
 
     await expect(ensureContainedPrivateDir(root, symlinkedScribeDir)).rejects.toThrow(/symlink|contained|private/i);
+  });
+
+  it('allows concurrent ensureContainedPrivateDir calls on a non-existent directory with matching identity', async () => {
+    const root = getScribeRootPath(tmpBase);
+    const notesDir = path.join(root, 'notes');
+
+    const identities = await Promise.all([
+      ensureContainedPrivateDir(root, notesDir),
+      ensureContainedPrivateDir(root, notesDir),
+      ensureContainedPrivateDir(root, notesDir),
+      ensureContainedPrivateDir(root, notesDir),
+    ]);
+
+    for (const id of identities) {
+      expect(id.ino).toBeGreaterThan(0n);
+      expect(id).toEqual(identities[0]);
+    }
+    if (process.platform !== 'win32') {
+      expect(fs.statSync(root).mode & 0o777).toBe(0o700);
+      expect(fs.statSync(notesDir).mode & 0o777).toBe(0o700);
+    }
+  });
+
+  it('rejects a regular file or symlink planted during an EEXIST mkdir race without altering symlink targets', async () => {
+    const root = getScribeRootPath(tmpBase);
+    const fileRaceDir = path.join(root, 'file-race');
+    const mkdirMock = vi.mocked(fsp.mkdir);
+    const origMkdir = fs.promises.mkdir.bind(fs.promises);
+
+    mkdirMock.mockImplementation(async (target, options) => {
+      if (target === fileRaceDir && !fs.existsSync(fileRaceDir)) {
+        fs.writeFileSync(fileRaceDir, 'not-a-directory');
+      }
+      return origMkdir(target, options);
+    });
+    try {
+      await expect(ensureContainedPrivateDir(root, fileRaceDir)).rejects.toThrow(/symlink|non-directory|private/i);
+    } finally {
+      mkdirMock.mockImplementation(origMkdir);
+    }
+
+    if (process.platform !== 'win32') {
+      const outsideDir = path.join(tmpBase, 'outside-race-target');
+      fs.mkdirSync(outsideDir, { mode: 0o755 });
+      fs.chmodSync(outsideDir, 0o755);
+      const linkRaceDir = path.join(root, 'link-race');
+
+      mkdirMock.mockImplementation(async (target, options) => {
+        if (target === linkRaceDir && !fs.existsSync(linkRaceDir)) {
+          fs.symlinkSync(outsideDir, linkRaceDir, 'dir');
+        }
+        return origMkdir(target, options);
+      });
+      try {
+        await expect(ensureContainedPrivateDir(root, linkRaceDir)).rejects.toThrow(/symlink|non-directory|private/i);
+      } finally {
+        mkdirMock.mockImplementation(origMkdir);
+      }
+      expect(fs.statSync(outsideDir).mode & 0o777).toBe(0o755);
+    }
   });
 });

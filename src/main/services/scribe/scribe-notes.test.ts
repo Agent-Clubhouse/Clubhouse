@@ -94,4 +94,72 @@ describe('a Scribe\'s notes', () => {
     // A hard link reads as a plain file: only writing refuses it.
     if (kind !== 'hard link') await expect(existingScribeNotes(ID, root)).rejects.toThrow();
   });
+
+  it('handles two simultaneous first notes on a brand-new root with a single title heading', async () => {
+    await Promise.all([
+      addScribeNote(ID, 'Night watch', 'First simultaneous observation.', root),
+      addScribeNote(ID, 'Night watch', 'Second simultaneous observation.', root),
+    ]);
+    const saved = read();
+    expect(saved.match(/^# /gm)).toHaveLength(1);
+    expect(saved).toContain('# Night watch\n\n');
+    expect(saved).toContain('First simultaneous observation.');
+    expect(saved).toContain('Second simultaneous observation.');
+    expect(saved.match(/^## \d{4}-\d{2}-\d{2}T/gm)).toHaveLength(2);
+    if (process.platform !== 'win32') {
+      expect(fs.statSync(scribeNotesPath(ID, root)).mode & 0o077).toBe(0);
+      expect(fs.statSync(path.join(root, 'notes')).mode & 0o077).toBe(0);
+    }
+  });
+
+  it('handles two simultaneous first notes when notes dir already exists without duplicating the title', async () => {
+    fs.mkdirSync(path.join(root, 'notes'), { recursive: true });
+    await Promise.all([
+      addScribeNote(ID, 'Shift log', 'Alpha entry.', root),
+      addScribeNote(ID, 'Different title', 'Beta entry.', root),
+    ]);
+    const saved = read();
+    expect(saved.match(/^# /gm)).toHaveLength(1);
+    expect(saved).toContain('Alpha entry.');
+    expect(saved).toContain('Beta entry.');
+    expect(saved.match(/^## \d{4}-\d{2}-\d{2}T/gm)).toHaveLength(2);
+  });
+
+  it('enforces MAX_NOTES_FILE_BYTES across concurrent appends and recovers for subsequent valid notes', async () => {
+    await addScribeNote(ID, 'Night', 'Seed', root);
+    const noteBody = 'A'.repeat(200);
+    const singleEntryBytes = Buffer.byteLength(`## ${new Date().toISOString()}\n\n${noteBody}\n\n`);
+    const file = scribeNotesPath(ID, root);
+    // Leave enough space for one 200-char note plus a tiny follow-up, but NOT two 200-char notes.
+    const targetSize = MAX_NOTES_FILE_BYTES - singleEntryBytes - 60;
+    fs.appendFileSync(file, 'x'.repeat(targetSize - fs.statSync(file).size));
+
+    const results = await Promise.allSettled([
+      addScribeNote(ID, 'Night', noteBody, root),
+      addScribeNote(ID, 'Night', 'B'.repeat(200), root),
+    ]);
+
+    const fulfilled = results.filter((r) => r.status === 'fulfilled');
+    const rejected = results.filter((r) => r.status === 'rejected');
+    expect(fulfilled).toHaveLength(1);
+    expect(rejected).toHaveLength(1);
+    expect((rejected[0] as PromiseRejectedResult).reason).toBeInstanceOf(Error);
+    expect(((rejected[0] as PromiseRejectedResult).reason as Error).message).toContain('full');
+    expect(fs.statSync(file).size).toBeLessThanOrEqual(MAX_NOTES_FILE_BYTES);
+
+    // Subsequent valid small note for the same Scribe still succeeds after the rejection.
+    await addScribeNote(ID, 'Night', 'OK', root);
+    const saved = read();
+    expect(saved).toContain('OK');
+    expect(fs.statSync(file).size).toBeLessThanOrEqual(MAX_NOTES_FILE_BYTES);
+  });
+
+  it('allows two different Scribes to write first notes concurrently on a brand-new root', async () => {
+    await Promise.all([
+      addScribeNote('durable_1', 'Scribe One', 'From one.', root),
+      addScribeNote('durable_2', 'Scribe Two', 'From two.', root),
+    ]);
+    expect(fs.readFileSync(scribeNotesPath('durable_1', root), 'utf8')).toContain('From one.');
+    expect(fs.readFileSync(scribeNotesPath('durable_2', root), 'utf8')).toContain('From two.');
+  });
 });

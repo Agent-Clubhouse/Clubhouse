@@ -6,6 +6,8 @@
 import * as fs from 'fs';
 import * as fsp from 'fs/promises';
 import * as path from 'path';
+import { pathKey } from '../../util/same-path';
+import { keyedSerialQueue } from '../../util/serial-queue';
 import { ensureContainedPrivateDir, getScribeRootPath, validateScribeId, verifyExistingContainedDir } from './scribe-paths';
 import { scrubScribeText } from './scribe-scrubber';
 
@@ -13,6 +15,7 @@ export const MAX_NOTE_CHARS = 4000;
 export const MAX_NOTES_FILE_BYTES = 1024 * 1024;
 
 const notesDir = (root: string) => path.join(root, 'notes');
+const noteWrites = keyedSerialQueue();
 
 /** Where a Scribe's notes are, whether or not it has written any. */
 export function scribeNotesPath(scribeId: string, root = getScribeRootPath()): string {
@@ -40,18 +43,21 @@ export async function addScribeNote(scribeId: string, title: string, text: strin
   // A heading in a note can't pass for one of the times written here.
   const body = clean(text).replace(/^(\s*)#/gm, '$1\\#');
   if (!body) throw new Error('The note is empty.');
-  await ensureContainedPrivateDir(root, notesDir(root));
-  const existing = await existingScribeNotes(scribeId, root);
-  const entry = `${existing ? '' : `# ${clean(title)}\n\n`}## ${new Date().toISOString()}\n\n${body}\n\n`;
-  // Never follows a link put there since the check above (Windows has no such flag).
-  const flags = fs.constants.O_WRONLY | fs.constants.O_APPEND | fs.constants.O_CREAT | (fs.constants.O_NOFOLLOW ?? 0);
-  const handle = await fsp.open(file, flags, 0o600);
-  try {
-    const { size, nlink } = await handle.stat();
-    if (nlink > 1) throw new Error('The notes file is not a plain file.');
-    if (size + Buffer.byteLength(entry) > MAX_NOTES_FILE_BYTES) throw new Error('Your notes file is full. Send the Dispatcher anything it must know with message_parent.');
-    await handle.appendFile(entry, 'utf8');
-  } finally {
-    await handle.close();
-  }
+  const heading = clean(title);
+  await noteWrites(pathKey(file), async () => {
+    await ensureContainedPrivateDir(root, notesDir(root));
+    const existing = await existingScribeNotes(scribeId, root);
+    const entry = `${existing ? '' : `# ${heading}\n\n`}## ${new Date().toISOString()}\n\n${body}\n\n`;
+    // Never follows a link put there since the check above (Windows has no such flag).
+    const flags = fs.constants.O_WRONLY | fs.constants.O_APPEND | fs.constants.O_CREAT | (fs.constants.O_NOFOLLOW ?? 0);
+    const handle = await fsp.open(file, flags, 0o600);
+    try {
+      const stat = await handle.stat();
+      if (!stat.isFile() || stat.nlink > 1) throw new Error('The notes file is not a plain file.');
+      if (stat.size + Buffer.byteLength(entry) > MAX_NOTES_FILE_BYTES) throw new Error('Your notes file is full. Send the Dispatcher anything it must know with message_parent.');
+      await handle.appendFile(entry, 'utf8');
+    } finally {
+      await handle.close();
+    }
+  });
 }
