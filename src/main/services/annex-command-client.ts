@@ -68,6 +68,10 @@ export function commandCalls({ send, sendJson, captureConnection, helperRoutingR
     if (typeof epoch === 'string' && epoch) satelliteEpochs.set(fingerprint, epoch);
   }
 
+  function forgetEpoch(fingerprint: string): void {
+    satelliteEpochs.delete(fingerprint);
+  }
+
   async function currentEpoch(fingerprint: string, fresh = false): Promise<string> {
     const known = satelliteEpochs.get(fingerprint);
     if (known && !fresh) return known;
@@ -80,8 +84,10 @@ export function commandCalls({ send, sendJson, captureConnection, helperRoutingR
 
   /**
    * Sends a chat command for a satellite's agent, and answers its receipt (a
-   * rejection is a receipt too, not a throw). A stale epoch (the satellite
-   * restarted) is read again once and the command sent again with a new id.
+   * rejection is a receipt too, not a throw). For a fresh command (no caller
+   * commandId), a stale epoch is read again once and sent with a new id. When
+   * a caller supplies a commandId, an epoch mismatch clears the cached epoch
+   * and returns the refusal without resubmitting into a new host epoch.
    */
   async function sendChatCommand(fingerprint: string, command: Record<string, unknown>, commandId?: string): Promise<unknown> {
     if (!(DESKTOP_REMOTE_COMMANDS as readonly unknown[]).includes(command.type)) throw new Error('Unsupported remote command');
@@ -248,13 +254,23 @@ export function commandCalls({ send, sendJson, captureConnection, helperRoutingR
       }
       throw new Error('The host has not confirmed this settings command. Read settings before another explicit edit.');
     }
+    const hasExplicitCommandId = commandId !== undefined;
     const attempt = async (fresh: boolean) => {
       const epoch = await currentEpoch(fingerprint, fresh);
       return sendJson(fingerprint, 'POST', '/api/v1/mobile/commands', { ...command, version: 1, epoch, commandId: commandId ?? randomUUID() });
     };
+    const errorCode = (body: unknown) => (body as { error?: { code?: unknown } } | null)?.error?.code;
     let res = await attempt(false);
-    const code = (res.body as { error?: { code?: unknown } } | null)?.error?.code;
-    if (code === 'epoch_mismatch') res = await attempt(true);
+    if (errorCode(res.body) === 'epoch_mismatch') {
+      if (hasExplicitCommandId) {
+        // Explicit commandId is a retry whose earlier attempt may have succeeded in the prior epoch.
+        // Never silently resubmit into a new host epoch; clear the stale cache so the caller reconciles first.
+        forgetEpoch(fingerprint);
+      } else {
+        res = await attempt(true);
+        if (errorCode(res.body) === 'epoch_mismatch') forgetEpoch(fingerprint);
+      }
+    }
     return res.body;
   }
 
@@ -341,7 +357,7 @@ export function commandCalls({ send, sendJson, captureConnection, helperRoutingR
 
   return {
     rememberEpoch,
-    forgetEpoch: (fingerprint: string) => { satelliteEpochs.delete(fingerprint); },
+    forgetEpoch,
     sendChatCommand, requestUpdateRecovery, requestRemoteAppUpdate, checkRemoteAppUpdate, answerRemoteGrantRequest, answerRemoteChatInteraction,
     answerRemoteHelperRequest, sendLifecycleCommand, requestRuntimeInfo, requestRuntimeSwitch, requestSessionResume, requestSessionList,
     requestMobileRead,
