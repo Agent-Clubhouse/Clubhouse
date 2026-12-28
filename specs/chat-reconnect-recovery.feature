@@ -35,12 +35,13 @@ Feature: Chat reconnect recovery
     And entries from the old conversation stay in its own history
     And old pending questions are not offered in the new conversation
 
-  Scenario: Reading older history keeps the latest replies in order
-    Given the recovered conversation has more history than the newest page can show
-    When I ask to see the previous page
-    Then it shows entries from before the earliest entry already displayed
-    And older replies appear before the newest page
-    And the boundary reply appears only once
+  Scenario: Earlier pages keep a saved conversation in order
+    Given a saved session has more history than its newest page can show
+    When I open that session in the Clubhouse Go conversation archive
+    Then the archive shows the newest page of that session
+    When I load an earlier page
+    Then its older entries appear before the newest page in chronological order
+    And each reply appears only once in the archived transcript
 
   Scenario: Ending a session clears its outstanding interactions
     Given the last chat session had an unanswered question and a pending approval

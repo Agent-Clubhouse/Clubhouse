@@ -16,10 +16,10 @@ Feature: Desktop chat attachments
     Then the agent receives a file attachment it can open
     And the message has no inline image
 
-  Scenario: A pasted image needs an image-capable agent
-    Given I pasted a supported image into a Desktop chat
-    And the running agent cannot take images
-    When I try to send the message
+  Scenario: Desktop rechecks image support when sending a pasted image
+    Given I pasted a supported image into a Desktop chat while the running agent accepted images
+    When the agent stops accepting images before I send the message
+    And I try to send the message
     Then Desktop explains that this agent cannot take images
     And the message is not sent
 

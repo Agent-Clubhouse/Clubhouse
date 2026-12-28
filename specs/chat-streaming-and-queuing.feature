@@ -39,13 +39,14 @@ Feature: Chat streaming and queuing
   Scenario: A held message joins the conversation when dispatch begins
     Given a message is waiting in Clubhouse's queue behind an active turn
     When the queue begins sending that message
-    Then it leaves the waiting list and appears in the conversation as sending
+    Then it leaves the waiting list and Clubhouse Go shows it as sending in the conversation
     When delivery is confirmed
-    Then the same conversation entry shows the message as delivered
+    Then Clubhouse Go shows the message as delivered in the same conversation entry
     And there is no second copy of the message
 
   Scenario: Interrupting a turn stops the reply from streaming
     Given an agent has written part of a reply
+    And the running agent supports interrupting the turn
     When I interrupt the turn
     Then the reply stops streaming
     And the text already written stays in the conversation

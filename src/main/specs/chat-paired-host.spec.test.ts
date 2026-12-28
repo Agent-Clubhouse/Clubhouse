@@ -54,7 +54,10 @@ describe('chat attachment staging', () => {
   it(attachments.pastedImage.scenario, async () => {
     const { inputs, expected } = attachments.pastedImage;
     const staged = await stageAttachmentData(agent, png);
-    await expect(resolveAttachments(agent, [staged.id], { ...acceptsImages, images: inputs.imagesSupported })).rejects.toThrow(expected.refusal);
+    const pasteCapabilities = { ...acceptsImages, images: inputs.imagesSupportedAtPaste };
+    const sendCapabilities = { ...acceptsImages, images: inputs.imagesSupportedAtSend };
+    await expect(resolveAttachments(agent, [staged.id], pasteCapabilities)).resolves.toMatchObject([{ type: 'image' }]);
+    await expect(resolveAttachments(agent, [staged.id], sendCapabilities)).rejects.toThrow(expected.refusal);
   });
 
   it(attachments.deletedFile.scenario, async () => {

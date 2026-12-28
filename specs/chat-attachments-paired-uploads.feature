@@ -5,10 +5,10 @@ Feature: Paired chat uploads
   Scenario: The paired host enforces its advertised image size limit
     Given the paired host advertises a maximum image upload size
     And the destination agent accepts images
-    When I upload a supported image at that limit
+    When a paired client uploads a supported image at that limit
     Then the host accepts the upload
     And the image is available to attach to a message
-    When I upload a supported image one byte over that limit
+    When the paired client uploads a supported image one byte over that limit
     Then the host refuses the upload as too large
 
   Scenario: An image upload belongs to its sending device and destination agent
@@ -28,10 +28,10 @@ Feature: Paired chat uploads
 
   Scenario: An image upload is checked by its bytes
     Given the destination agent accepts images
-    When Clubhouse Go uploads non-image bytes declared as PNG
+    When a paired client uploads non-image bytes declared as PNG
     Then the host refuses the upload as an unsupported image
     And it offers no attachment to send
-    When Clubhouse Go uploads PNG bytes with that declared type
+    When the paired client uploads PNG bytes with that declared type
     Then the host accepts the image
 
   Scenario: An image can be sent without accompanying text

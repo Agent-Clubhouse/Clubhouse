@@ -22,9 +22,10 @@
     }
   },
   "pastedImage": {
-    "scenario": "A pasted image needs an image-capable agent",
+    "scenario": "Desktop rechecks image support when sending a pasted image",
     "inputs": {
-      "imagesSupported": false
+      "imagesSupportedAtPaste": true,
+      "imagesSupportedAtSend": false
     },
     "expected": {
       "refusal": "This agent's chat can't take images"
