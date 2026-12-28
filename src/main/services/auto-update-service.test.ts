@@ -75,12 +75,14 @@ describe('auto-update-service', () => {
     const file = path.join(testUserDataPath, 'update-settings.json');
     await saveSettings(DEFAULT_UPDATE_SETTINGS);
 
-    let finishManifest!: () => void;
+    let finishManifest!: () => Promise<void>;
     vi.mocked(https.get).mockImplementation((_url, _options, callback) => {
       finishManifest = () => {
         const response = Object.assign(new PassThrough(), { statusCode: 200 });
-        callback?.(response as IncomingMessage);
+        const delivered = new Promise<void>((resolve) => response.once('end', resolve));
+        callback?.(response as unknown as IncomingMessage);
         response.end(JSON.stringify({ version: app.getVersion(), artifacts: {} }));
+        return delivered;
       };
       return new EventEmitter() as ReturnType<typeof https.get>;
     });
@@ -105,7 +107,7 @@ describe('auto-update-service', () => {
       await vi.waitFor(() => expect(replacement).toHaveBeenCalledWith(expect.anything(), file));
       expect.soft(getSettings().previewChannel).toBe(false);
       expect.soft(readPreviewChannelForEligibility()).toBe(false);
-      finishManifest();
+      await finishManifest();
       await flushMicrotasks();
     } finally {
       releaseWrite();
