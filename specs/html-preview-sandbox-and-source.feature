@@ -9,9 +9,9 @@ Feature: HTML Preview and Source
     Then Report.HTM offers HTML Preview and Source
     And report.html.txt is treated as a text file
 
-  Scenario: A link to an HTML line opens Source
+  Scenario: A link to an HTML line opens Source on Desktop
     Given a link to a line in a saved HTML file
-    When I follow the link
+    When I follow the link on Desktop
     Then I start in Source at the requested line
     And I can read the original text without running the page there
     When I switch to Preview
@@ -46,6 +46,12 @@ Feature: HTML Preview and Source
     When it exceeds the preview's resource budget
     Then Desktop retires the preview and reports why it is unavailable
     And I can still read Source and use the rest of Desktop
+
+  Scenario: Clubhouse Go keeps Source when the preview stops responding
+    Given an HTML file is open in Preview on Clubhouse Go
+    When the isolated page stops responding past the preview deadline
+    Then Clubhouse Go stops the preview and reports why
+    And I can still open Source and read the loaded text
 
   Scenario: Full view requires an explicit choice each time
     Given an HTML preview offers an action to open full view

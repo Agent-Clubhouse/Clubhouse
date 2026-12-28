@@ -9,7 +9,7 @@ import { answerBrowserEvaluateApproval, browserEvaluateDigest, requestBrowserEva
 import { withSettingsSurface } from '../services/settings-audit';
 import { HtmlPreviewBudget } from '../services/html-preview-budget';
 import { htmlPreviewHeaders } from '../services/html-preview-document';
-import { toMobileGrantRequest } from '../services/mobile-grant-requests';
+import { toMobileGrantRequest, type GrantRequestPlaces } from '../services/mobile-grant-requests';
 import type { GrantRequest } from '../../shared/grant-requests';
 
 vi.mock('../services/log-service', () => ({ appLog: vi.fn() }));
@@ -118,9 +118,9 @@ it.each(previews.retiredReads)('$scenario', async ({ inputs, expected }) => {
 const requestDetails = {
   agentName: 'Writer', projectPath: '/project', actions: ['agent.read'] as const, where: 'the reviewer',
 };
+const places: GrantRequestPlaces = { projects: [{ id: 'project', path: requestDetails.projectPath }], dispatcher: null };
 
 it.each(approvals.grantChoices)('$scenario', ({ inputs, expected }) => {
-  const places = { projects: [{ id: 'project', path: requestDetails.projectPath }] };
   const request = {
     ...requestDetails, actions: [...requestDetails.actions], agentId: 'writer',
     requestId: 'request', createdAt: '2026-01-01T00:00:00Z', expiresAt: '2026-01-02T00:00:00Z',
@@ -165,7 +165,6 @@ it.each(approvals.browserReview)('$scenario', async ({ inputs, expected }) => {
     () => () => {},
   );
   const [request] = listGrantRequests();
-  const places = { projects: [{ id: 'project', path: requestDetails.projectPath }] };
   expect(toMobileGrantRequest(request, places)).toMatchObject({
     browserEvaluateReview: inputs.review, allowEffect: expected.effect,
   });
