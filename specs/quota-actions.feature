@@ -4,6 +4,7 @@ Feature: Quota Actions
 
   Scenario: Only a fresh reading in the selected weekly bucket triggers the Action
     Given an enabled notification Action watches 90% usage in Antigravity's Gemini weekly bucket
+    And desktop notifications and the "An agent asks for me" preference are enabled
     When the Claude and GPT weekly bucket reaches 100%
     Then the Action does not run
     When the Gemini weekly bucket is reported above 90% using a stale reading
@@ -46,17 +47,17 @@ Feature: Quota Actions
 
   Scenario: A safe failover carries queued work into a new conversation and resists switching back
     Given an authorized quota Action explicitly opts into a lossy summary handoff
-    And a running durable chat agent is idle with queued work and no pending decision or tool call
-    And its recent transcript contains a recognizable credential
+    And a running durable chat agent is idle with one short queued message and no pending decision or tool call
+    And its latest transcript entry is short enough to fit in the handoff excerpt and contains a recognizable credential
     And an available fallback can preserve Access and execution policy and has enough quota headroom
     When the selected quota condition triggers the failover
     Then the agent restarts on the fallback in a fresh conversation
     And a visible notice identifies the move as a lossy summary handoff
-    And the new conversation receives the queued work and a bounded handoff with the recognizable credential redacted
+    And the new conversation shows the queued message and a bounded handoff with the credential redacted
     When another Action attempts failover for that agent during its failover cooldown
     Then the run reports the cooldown and the agent stays on the fallback
     When the cooldown ends but the old provider is still inside the recent-provider exclusion period
-    And another failover attempts to return to the old provider
+    And another Action attempts failover with the old provider as its only fallback
     Then the run reports that the old provider was recently switched away from
 
   Scenario: Failover refuses to interrupt active work while the current model still has quota
@@ -76,7 +77,7 @@ Feature: Quota Actions
 
   Scenario: A dry run reports its plan without spending the trigger or changing state
     Given an enabled quota Action would fire on the current fresh reading
-    And it would expire an active Helper Auto rule and move an idle chat agent
+    And it would expire an active Helper Auto rule and move a running chat agent that is idle
     And lossy handoff is explicitly enabled and an otherwise eligible fallback has unknown quota
     When I preview the Action
     Then the preview says the quota trigger would fire and identifies the rule that would expire
