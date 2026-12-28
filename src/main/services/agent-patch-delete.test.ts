@@ -22,7 +22,7 @@ const deps = vi.hoisted(() => ({
   },
 }));
 vi.mock('./log-service', () => ({ appLog: deps.log }));
-vi.mock('./agent-system', () => ({ isAgentRunning: deps.running }));
+vi.mock('./agent-running', () => ({ isAgentRunning: deps.running }));
 vi.mock('./agent-durable-creation', () => ({ isDurableCreationActive: deps.creating }));
 vi.mock('./agent-config-store', () => ({ configCache: deps.cache, readAgentsEntry: deps.read }));
 vi.mock('./clubhouse-delivered-files', () => ({ witnessWorktree: deps.witness }));

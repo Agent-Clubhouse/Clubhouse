@@ -7,7 +7,7 @@ import * as fsp from 'fs/promises';
 import { DurableAgentConfig, DeleteResult } from '../../shared/types';
 import { isDisposedAgent } from '../../shared/agent-helpers';
 import { appLog } from './log-service';
-import { isAgentRunning } from './agent-system';
+import { isAgentRunning } from './agent-running';
 import { witnessWorktree } from './clubhouse-delivered-files';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { assertDeleteReview, hasDeleteReview } from './delete-review-guard';

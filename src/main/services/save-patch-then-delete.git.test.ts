@@ -9,6 +9,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 
 const m = vi.hoisted(() => ({
   root: '',
+  isAgentRunning: vi.fn(() => false),
   helpers: [] as unknown[],
   /** Stands in for `git worktree remove`. */
   removal: undefined as undefined | ((run: () => Promise<unknown>) => Promise<unknown>),
@@ -27,8 +28,9 @@ vi.mock('../telemetry/workspace', async (original) => {
       ? m.removal(async () => args[1]()) : actual.stepUnderFlow(...args)),
   };
 });
+vi.mock('./agent-running', () => ({ isAgentRunning: m.isAgentRunning }));
 vi.mock('./agent-system', () => ({
-  resolveOrchestrator: vi.fn(), isAgentRunning: vi.fn(() => false), killAgent: vi.fn(() => { throw new Error('Nothing may be stopped'); }),
+  resolveOrchestrator: vi.fn(), isAgentRunning: m.isAgentRunning, killAgent: vi.fn(() => { throw new Error('Nothing may be stopped'); }),
 }));
 vi.mock('../util/ipc-broadcast', () => ({ broadcastToAllWindows: vi.fn() }));
 vi.mock('./free-agent-settings', () => ({ accessForNewAgent: vi.fn(), agentAccess: vi.fn(), getPermissionMode: vi.fn() }));
