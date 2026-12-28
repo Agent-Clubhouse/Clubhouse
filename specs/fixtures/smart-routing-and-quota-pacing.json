@@ -623,6 +623,30 @@
       }
     }
   ],
+  "quotaReadings": [
+    {
+      "scenario": "A reading ahead of the desktop clock leaves weekly quota unknown",
+      "inputs": {
+        "nowMs": 1800000000000,
+        "windows": [
+          {
+            "name": "week",
+            "usedPercent": 5,
+            "asOf": 1800000060000,
+            "resetsAt": 1800043200000
+          }
+        ]
+      },
+      "expected": {
+        "state": "unknown",
+        "unknownReason": "read_failed",
+        "asOf": null,
+        "weekly": null,
+        "fiveHour": null,
+        "incompleteWindows": ["weekly"]
+      }
+    }
+  ],
   "projections": [
     {
       "scenario": "A quota projection expires as the reading ages",

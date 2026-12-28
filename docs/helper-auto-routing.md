@@ -1,6 +1,6 @@
 # Helper Auto routing
 
-An opt-in reset-aware policy with retained provider reserves is implemented for review on a task branch; see [behavior, persistence, limits and validation](https://github.com/Agent-Clubhouse/Clubhouse/blob/3d00d9edfef89e709eadb9aa3f1a0583b05fffa6/docs/helper-auto-reset-implementation.md). It is not a default migration or live activation. The legacy behavior described below continues when that preference is absent or off. The new version deliberately defers burn-rate measurement and offers no automatic reserve relaxation.
+Smart routing offers an [opt-in reset-aware policy](#reset-aware-budget-preference-and-reserves) with retained provider reserves and burn pacing when the forecasts qualify. Saved reserves never relax automatically.
 
 **Status: built (#2671):** an explicit `effort` on `start_helper`, presets by `difficulty`, read-only quota, `cli: "auto"`, and the settings audit. Clubhouse Go has locked the stage 2 phone wire in [Phone contract](#phone-contract), which is presets only. Later stages are not locked.
 
@@ -12,13 +12,13 @@ Every threshold, cooldown and built-in preset below is a **starting proposal, no
 
 Auto applies only where it is selected, and only to a new helper. It never writes to an existing agent, a saved preference or a current default.
 
-**Is Auto allowed?** Asked only for `cli: "auto"`. The first of these that is set wins:
+**Is Auto allowed?** Asked only for `cli: "auto"`. The checks run in this order.
 
-1. `dispatcher_locked`: always off. (`mcp_off` is kept as a code for older saved decisions and is never sent: the Clubhouse MCP always runs.) See [Where Auto is off](#where-auto-is-off).
-2. Project `off`. It can only turn it off, so a cloned repository can't spend another provider's quota. (A persona's `off` did the same until personas were retired in #2901; `scopes.persona` is always null now.)
-3. The orchestrator's `orchestration.autoHelpers`.
-4. The app setting.
-5. Built-in: off.
+1. Project `off` vetoes Auto, including for Dispatcher controller helpers. A project can only turn Auto off, so a cloned repository can't spend another provider's quota.
+2. For a project orchestrator, orchestration must be enabled. Then its explicit `orchestration.autoHelpers` setting takes precedence over the app setting.
+3. The app setting, which defaults to off. Dispatcher controller helpers use this switch subject to the project veto.
+
+The Dispatcher chat can still report `dispatcher_locked` where controller helper routing does not apply. See [Where Auto is off](#where-auto-is-off).
 
 **Mode** comes from the request only:
 
@@ -133,7 +133,7 @@ The UI and telemetry never say exhausted while quota remains. Used percent alone
 
 **Which limit sets the state.** The most constrained of the provider's readable windows: weekly, five-hour, and any model-scoped window that matched. That means the highest used percent, with the later reset breaking a tie. `limitingWindow` and `resetsAt` both come from that one window. A reported limit on any window makes the state `exhausted`, with that window's reset. A window past its reset is discarded first. A plan with no such window (this login reports no five-hour window) isn't a missing reading. If a window exists but can't be read, the other one decides and `unreadableWindows` records it. If none can be read, the state is `unknown`.
 
-Every state has `asOf`, and a stale reading keeps its.
+Every state has `asOf`, and a stale reading keeps its. Future-dated readings are omitted from the displayed windows and recorded in `incompleteWindows`. When only future-dated readings are available, the state is `unknown` with `read_failed` and a null `asOf`.
 
 `unknown` is never scored, never 0 and never healthy. A provider temporarily without a weekly reading waits while a measured one has headroom, and takes work once every measured one is `low` or out, labeled `unknown_fallback` in `reason` and `quotaBasis`. A provider with no quota reader (`not_supported`, currently Copilot) waits behind those providers and `low` too. Its reason is always `last_resort_unmeasured`, even if it is the only candidate; `quotaBasis` is `unknown_fallback`. Its receipt says plainly that its quota is unknown and no provider with readable plan usage was eligible. The risk is stated, not hidden: when it does get work it may already be spent, and a failed start puts it on the cooldown below. Policy 1 scored unknown as known and recorded `unknown_scored_as_healthy`; old records keep that value.
 
@@ -490,7 +490,7 @@ A cell with nothing valid has `effective: null`. `autoEligible` says whether a p
 
 From stage 4 these are `auto` states, as below. At stage 2 they are the `agent` block's `usable: false` and `reason`.
 
-**Dispatcher (`dispatcher_locked`).** The Dispatcher doesn't start helpers, and this feature doesn't expand its authority. It gets no `start_helper`, no write tools and no routing inputs. For the Dispatcher's agent, `auto` is `{effective: false, source: "dispatcher_locked", reason: "dispatcher_locked"}`, with every scope `editable: false`, and `orchestration.autoHelpers` in `agent.update` stays refused as its other orchestration fields are. App-wide preset editing is a person's action from Settings or a phone, never the Dispatcher's. There are no MCP write tools for any of this.
+**Dispatcher chat (`dispatcher_locked`).** A routing settings view for the Dispatcher chat outside the controller-helper context reports `dispatcher_locked` and read-only scopes. Older saved decisions may also carry this code. Dispatcher controller helpers use the app Smart routing switch and the project's `off` veto.
 
 **No Clubhouse MCP (`mcp_off`).** Retired: the Clubhouse MCP always runs (managed-agents D69), so nothing sends `mcp_off` and `mcpRequired` is gone. The code and its label stay so an older saved decision still reads.
 
@@ -522,9 +522,9 @@ One PR each.
 
 ### Reset-aware budget preference and reserves
 
-When **Prefer useful work before quota resets** is enabled in Settings > Smart routing, new Auto helpers prefer eligible weekly budget within 48 hours of reset, with stronger priority in the final 24 hours. It uses existing tasks and mapped models and does not turn on Smart routing itself.
+When **Prefer useful work before quota resets** is enabled in Settings > Smart routing, eligible measured providers are ranked by projected usage at reset if every one has a qualified burn forecast. The ranking uses the weekly reset time and observed quota burn to estimate allowance left over or usage beyond the reserve ceiling. With insufficient forecast evidence, the policy uses its reset schedule, which can prefer eligible weekly budget within 48 hours of reset and gives the final 24 hours stronger priority. The preference uses existing tasks and mapped models and requires Smart routing to be enabled separately.
 
-Per-provider reserves ("Keep for me (%)") apply to each CLI's shared local login across orchestrators and every applicable reported window. Smart routing stops admitting new Auto helpers at the reserve threshold, while running or outside work can still use more. Reserves never relax automatically and burn pace is not measured.
+Per-provider reserves ("Keep for me (%)") apply to each CLI's shared local login across orchestrators and every applicable reported window. Smart routing enforces the reserve before ranking providers. It stops admitting new Auto helpers at the reserve threshold, while running or outside work can still use more. Reserves never relax automatically.
 
 ### Routing rules (time-window preferences, #4090)
 

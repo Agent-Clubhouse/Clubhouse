@@ -582,14 +582,27 @@ function windowView(window: QuotaWindow | undefined): QuotaWindowView | null {
   return window ? { usedPercent: window.usedPercent ?? null, resetsAt: iso(window.resetsAt), ...(window.limitReached && { limitReached: true }) } : null;
 }
 
+function isQuotaTimestamp(ms: number): boolean {
+  return typeof ms === 'number' && Number.isFinite(new Date(ms).getTime());
+}
+
+function hasReadingTime(w: QuotaWindow, now: number): boolean {
+  return w.asOf <= now && isQuotaTimestamp(w.asOf);
+}
+
+function isCurrentWindow(w: QuotaWindow, now: number): boolean {
+  return hasReadingTime(w, now) && now - w.asOf <= QUOTA_STALE_MS
+    && (w.resetsAt === undefined || (w.resetsAt > now && isQuotaTimestamp(w.resetsAt)))
+    && (w.usedPercent === undefined || (Number.isFinite(w.usedPercent) && w.usedPercent >= 0 && w.usedPercent <= 100));
+}
+
 /** Heard lately, with a percent that makes sense or the provider's word that the limit is reached. */
 function isReadable(w: QuotaWindow, now: number): boolean {
-  return Number.isFinite(w.asOf) && w.asOf <= now && now - w.asOf <= QUOTA_STALE_MS
-    && (Boolean(w.limitReached) || (typeof w.usedPercent === 'number' && Number.isFinite(w.usedPercent) && w.usedPercent >= 0 && w.usedPercent <= 100));
+  return isCurrentWindow(w, now) && (w.usedPercent !== undefined || Boolean(w.limitReached));
 }
 
 function isUsableFiveHourWindow(w: QuotaWindow, now: number): boolean {
-  return isReadable(w, now) && w.resetsAt !== undefined && Number.isFinite(w.resetsAt) && w.resetsAt > now;
+  return w.resetsAt !== undefined && isReadable(w, now);
 }
 
 /** Each group with a 5-hour window, and whether any of its 5-hour windows is usable. */
@@ -607,14 +620,12 @@ function usableFiveHourGroups(windows: ReadonlyArray<{ group: string; window: Qu
  * window, by exact name; only a choice of model should pass it.
  */
 export function classifyQuota(windows: readonly QuotaWindow[], now: number, options: { model?: string } = {}): Omit<QuotaView, 'source' | 'refreshAfterSeconds'> {
-  const current = windows.filter((w) => (w.resetsAt === undefined || w.resetsAt > now) && now - w.asOf <= QUOTA_STALE_MS);
+  const current = windows.filter((w) => isCurrentWindow(w, now));
   // By name, ignoring case: a provider labels a window `Fable` where the model's id is `fable`.
   const counts = (w: QuotaWindow) => !isModelWindow(w.name) || (!!options.model && wireName(w.name).toLowerCase() === `model:${options.model.toLowerCase()}`);
   const readable = current.filter((w) => counts(w) && (w.usedPercent !== undefined || w.limitReached));
   const unreadable = current.filter((w) => counts(w) && w.usedPercent === undefined && !w.limitReached).map((w) => wireName(w.name));
-  const incomplete = windows.filter((w) => counts(w) && (!Number.isFinite(w.asOf) || w.asOf > now || now - w.asOf > QUOTA_STALE_MS
-    || (w.resetsAt !== undefined && (!Number.isFinite(w.resetsAt) || w.resetsAt <= now))
-    || (w.usedPercent !== undefined && (!Number.isFinite(w.usedPercent) || w.usedPercent < 0 || w.usedPercent > 100)))).map((w) => wireName(w.name));
+  const incomplete = windows.filter((w) => counts(w) && !isCurrentWindow(w, now)).map((w) => wireName(w.name));
   const buckets = current.filter((w) => w.name === 'agy_bucket');
   const fiveHour = windows.flatMap((w) => (
     w.name === 'agy_bucket' && w.group && antigravityBucketWindowName(w.window ?? '') === '5h' ? [{ group: w.group, window: w }] : []));
@@ -637,8 +648,9 @@ export function classifyQuota(windows: readonly QuotaWindow[], now: number, opti
     ...(unreadable.length > 0 && { unreadableWindows: unreadable }),
   };
   if (readable.length === 0) {
-    const anyHeard = windows.length > 0 ? Math.max(...windows.map((w) => w.asOf)) : undefined;
-    const allStale = windows.length > 0 && windows.every((w) => now - w.asOf > QUOTA_STALE_MS);
+    const heard = windows.filter((w) => hasReadingTime(w, now));
+    const anyHeard = heard.length > 0 ? Math.max(...heard.map((w) => w.asOf)) : undefined;
+    const allStale = anyHeard !== undefined && heard.length === windows.length && now - anyHeard > QUOTA_STALE_MS;
     return { state: 'unknown', unknownReason: allStale ? 'stale' : 'read_failed', asOf: iso(anyHeard), ...listed };
   }
   const reached = readable.filter((w) => w.limitReached);
@@ -761,7 +773,7 @@ export function antigravityAutoQuota(
     : untried.size > 0 && untried.size < poolIds(allBuckets).length ? allBuckets.filter((b) => !untried.has(b.group)) : allBuckets;
 
   const weekly = bucketWindows(scopedBuckets, 'week', asOf);
-  const hasValidWeekly = weekly.some(({ window: w }) => isReadable(w, now) && (w.resetsAt === undefined || w.resetsAt > now));
+  const hasValidWeekly = weekly.some(({ window }) => isReadable(window, now));
   // When a valid weekly bucket exists, drop unusable, expired or malformed 5h buckets so weekly-only routing works.
   const fiveHour = bucketWindows(scopedBuckets, '5h', asOf).filter(({ window }) => !hasValidWeekly || isUsableFiveHourWindow(window, now));
   const mapped = [...weekly, ...fiveHour].map(({ window }) => window);

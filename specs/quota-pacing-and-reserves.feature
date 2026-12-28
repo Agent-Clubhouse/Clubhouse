@@ -47,6 +47,13 @@ Feature: Quota pacing and reserves
     When a fresh reading for the new window shows usage below the reserve
     Then the provider can accept a new Auto helper
 
+  Scenario: A reading ahead of the desktop clock leaves weekly quota unknown
+    Given a provider reports 5% weekly usage with a reading time one minute ahead of the desktop clock
+    And there are no other quota readings
+    When Desktop checks the provider's quota
+    Then it shows unknown quota and marks the weekly reading as incomplete
+    And it shows neither a weekly usage value nor a last reading time
+
   Scenario: A weekly-only plan does not need a short-window ratio
     Given a plan reports only a weekly limit with 30% used
     And the weekly window resets in 12 hours
