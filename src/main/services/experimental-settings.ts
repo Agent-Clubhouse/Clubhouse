@@ -48,6 +48,7 @@ const store = createSettingsStore<ExperimentalSettings>(FILENAME, {}, migrateExp
   displaySnapshot: true,
   rollBackFailedSaves: true,
   publishPendingSave: true,
+  skipUnchangedUpdates: true,
   onLoad: (result) => {
     if ('error' in result) {
       chatTipCachedLoadUncertain = (result.error as NodeJS.ErrnoException)?.code !== 'ENOENT';
@@ -93,12 +94,14 @@ async function updateFlags(fn: (current: ExperimentalSettings) => ExperimentalSe
     if (savesInFlight === 0) unreadableBeforeSaves = fileUnreadableNow();
     savesInFlight++;
     try {
+      let changed = false;
       await store.update(current => {
         const next = fn(current);
+        changed = next !== current;
         if (current.telemetry !== next.telemetry) noteTelemetryMutation('opt-in', token);
         return next;
       }, precondition);
-      chatTipCachedLoadUncertain = false;
+      if (changed) chatTipCachedLoadUncertain = false;
     } finally {
       savesInFlight--;
     }
@@ -175,11 +178,12 @@ export function recoveryCopyPath(): string | undefined {
  * value it had.
  */
 export async function setStoredFlag(key: string, value: boolean, precondition?: SettingsCommitPrecondition): Promise<void> {
-  if (!precondition && store.get()[key] === value && !savedSettingsUnreadable()) return;
   await updateFlags((current) => {
     const persisted = precondition ? peekStoredSettingsSync(FILENAME) : undefined;
     const base = typeof persisted === 'object' ? migrateExperimentalSettings(persisted) : persisted === 'missing' ? {} : current;
     const unreadable = fileUnreadableNow();
+    // The earlier save has settled by the time this callback sees its value.
+    if (!precondition && current[key] === value && !unreadable) return current;
     if (unreadable) preserveUnreadableFile();
     return { ...base, ...(unreadable ? offWhenUnreadable() : {}), [key]: value };
   }, precondition);

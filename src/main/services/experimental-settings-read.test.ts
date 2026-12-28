@@ -7,7 +7,7 @@ import { app } from 'electron';
 vi.mock('./log-service', () => ({ appLog: vi.fn() }));
 import { resetAllSettingsStoresForTests } from './settings-store';
 import { withSettingsSurface } from './settings-audit';
-import { getSettings, readChatFlagForSettings, readGraduatedFlagForDisplay, saveSettings } from './experimental-settings';
+import { getSettings, readChatFlagForSettings, readGraduatedFlagForDisplay, saveSettings, setStoredFlag } from './experimental-settings';
 let root: string;
 const filename = 'experimental-settings.json';
 const put = (value: unknown) => fs.writeFileSync(path.join(root, filename), JSON.stringify(value));
@@ -53,5 +53,34 @@ describe('passive configured Chat gate', () => {
     } finally { release(); outcome = await saving; }
     if (fail) expect(outcome).toBeInstanceOf(Error); else expect(outcome).toBeNull();
     expect(readChatFlagForSettings()).toEqual({ stored: !fail, effective: !fail, source: 'app', state: 'ok' });
+  });
+
+  it('persists a duplicate flag request after the pending write fails', async () => {
+    put({ chat: false });
+    const open = fs.promises.open.bind(fs.promises);
+    let entered!: () => void, release!: () => void;
+    const started = new Promise<void>((resolve) => { entered = resolve; });
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    const failure = new Error('deliberate first save failure');
+    let writes = 0;
+    vi.spyOn(fs.promises, 'open').mockImplementation(async (...args) => {
+      if (String(args[0]).includes('.experimental-settings.json.tmp-') && ++writes === 1) {
+        entered();
+        await held;
+        throw failure;
+      }
+      return open(...args);
+    });
+
+    const first = expect(setStoredFlag('chat', true)).rejects.toBe(failure);
+    await started;
+    const retry = setStoredFlag('chat', true);
+    release();
+    await Promise.all([first, retry]);
+
+    expect(getSettings().chat).toBe(true);
+    expect(JSON.parse(fs.readFileSync(path.join(root, filename), 'utf-8')).chat).toBe(true);
+    await setStoredFlag('chat', true);
+    expect(writes).toBe(2);
   });
 });
