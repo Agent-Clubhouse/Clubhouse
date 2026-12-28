@@ -34,8 +34,8 @@ Feature: Handoffs and transfers
     Given the receiver accepted a prepared worktree handoff
     And the transfer is authorized and all file checks pass
     When Clubhouse finishes applying the work
-    Then the receiving agent gets the brief and resumes work in a fresh worktree
-    And that worktree contains the agreed files
+    Then the receiving agent gets the brief and the location of the fresh worktree to continue in
+    And the fresh worktree contains the agreed files
     And the sender's branch and worktree stay in place
 
   Scenario: A link that leads outside the receiving worktree is refused
@@ -45,8 +45,8 @@ Feature: Handoffs and transfers
     Then Clubhouse refuses the unsafe link
 
   Scenario: A stalled transfer reports failure
-    Given an accepted handoff has begun transferring work
-    When a transfer step makes no progress for five minutes
+    Given Clubhouse is copying files for an accepted handoff
+    When copying makes no progress for five minutes
     Then the handoff fails with a reason
     And the participants can see that the work has not been applied
 

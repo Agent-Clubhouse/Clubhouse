@@ -3,7 +3,7 @@ Feature: Dispatcher delegation
 
   Scenario: Repeating a request already under way does not delegate it twice
     Given the Dispatcher is working on my request to review a change
-    When I submit the same work request again
+    When I submit the same work request again in Dispatcher chat
     Then the Dispatcher keeps tracking the original request
     And no second assignment is sent for it
 
@@ -25,10 +25,11 @@ Feature: Dispatcher delegation
   Scenario: A quiet request times out before one with delegated work
     Given a Dispatcher turn ended without answering either of my two requests
     And the Dispatcher reached an agent for only the first request
-    When ten minutes have passed without an outcome
+    When ten minutes have passed since the turn ended without an outcome
     Then the request with no agent reached times out
     And the delegated request stays under way
-    When two hours have passed without an outcome for the delegated request
+    When two hours have passed since I handed the delegated request to the Dispatcher
+    And there is still no outcome for it
     Then it also times out and can be retried
 
   Scenario: A request is still shown as working between Dispatcher turns

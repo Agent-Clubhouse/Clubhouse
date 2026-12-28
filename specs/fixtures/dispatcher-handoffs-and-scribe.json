@@ -184,10 +184,15 @@
       "inputs": {
         "delegated": "Review the checkout change",
         "quiet": "Check the rollout notes",
+        "turnMinutes": 5,
         "quietMinutes": 10,
         "delegatedMinutes": 120
       },
       "expected": {
+        "beforeQuietDeadline": [
+          "under_way",
+          "under_way"
+        ],
         "early": [
           "under_way",
           "timed_out"

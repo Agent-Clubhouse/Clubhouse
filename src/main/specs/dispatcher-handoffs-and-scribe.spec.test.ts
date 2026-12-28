@@ -44,7 +44,10 @@ const fixtures = JSON.parse(readFileSync('specs/fixtures/dispatcher-handoffs-and
   duplicate: Fixture<{ request: string }, { result: string }>[];
   question: Fixture<{ request: string; reply: string }, { waiting: string; complete: string }>[];
   retry: Fixture<{ request: string; steps: string[] }, { result: string; steps: string[] }>[];
-  timeout: Fixture<{ delegated: string; quiet: string; quietMinutes: number; delegatedMinutes: number }, { early: string[]; late: string[] }>[];
+  timeout: Fixture<
+    { delegated: string; quiet: string; turnMinutes: number; quietMinutes: number; delegatedMinutes: number },
+    { beforeQuietDeadline: string[]; early: string[]; late: string[] }
+  >[];
   decisions: Fixture<{ offerAllowed: boolean; response: 'accept' | 'decline'; respondAllowed: boolean }, { state: Handoff['state'] | null }>[];
   revocation: Fixture<{ withdraw: HandoffAuthorization['action'] }, { state: string; step: string; code: string }>[];
   links: Fixture<{ links: Record<string, string> }, { error: string }>[];
@@ -84,11 +87,11 @@ function assign(request: string, delivery: 'prompt' | 'steer' = 'prompt') {
   return started.request.id;
 }
 
-function recordTurn(event: Extract<ChatEventDraft, { type: 'turn_started' | 'turn_ended' }>) {
+function recordTurn(event: Extract<ChatEventDraft, { type: 'turn_started' | 'turn_ended' }>, at = time) {
   noteWorkEvent({
     ...event, v: CHAT_CONTRACT_VERSION, agentId: 'dispatcher', sessionId: 'work-session',
-    seq: event.type === 'turn_started' ? 1 : 2, ts: time,
-  }, time);
+    seq: event.type === 'turn_started' ? 1 : 2, ts: at,
+  }, at);
 }
 
 it.each(fixtures.duplicate)('$scenario', ({ inputs, expected }) => {
@@ -124,9 +127,13 @@ it.each(fixtures.timeout)('$scenario', ({ inputs, expected }) => {
   recordTurn({ type: 'turn_started', data: { trigger: 'prompt' } });
   noteAgentReached('reviewer', time);
   const quiet = assign(inputs.quiet, 'steer');
-  recordTurn({ type: 'turn_ended', data: { stopReason: 'end_turn' } });
+  const turnEndedAt = time + inputs.turnMinutes * 60_000;
+  recordTurn({ type: 'turn_ended', data: { stopReason: 'end_turn' } }, turnEndedAt);
   const statuses = () => [getRequest(delegated)?.status, getRequest(quiet)?.status];
-  checkRequestTimeouts(time + inputs.quietMinutes * 60_000);
+  const quietDeadline = turnEndedAt + inputs.quietMinutes * 60_000;
+  checkRequestTimeouts(quietDeadline - 1);
+  expect(statuses()).toEqual(expected.beforeQuietDeadline);
+  checkRequestTimeouts(quietDeadline);
   expect(statuses()).toEqual(expected.early);
   checkRequestTimeouts(time + inputs.delegatedMinutes * 60_000);
   expect(statuses()).toEqual(expected.late);

@@ -40,7 +40,8 @@ Feature: Agent wires and wake
     Then Clubhouse refuses the wake
 
   Scenario: Messaging a sleeping agent leaves its session asleep
-    Given a wire permits messaging and waking its sleeping receiver
+    Given a local durable agent other than the Dispatcher is asleep with a resumable saved session
+    And an incoming wire permits messaging and waking that agent
     When the sender tries to send a message through the wire
     Then Clubhouse reports that the receiver is sleeping
     And the message does not start the receiver
