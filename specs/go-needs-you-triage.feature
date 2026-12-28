@@ -17,14 +17,15 @@ Feature: Triage pending decisions in Clubhouse Go
   Scenario: Find an older pending request outside recent history
     Given a Reviewer's oldest unanswered approval is outside the recent conversation history
     And a newer unanswered question is in the recent history
-    When I open the older request from Needs you
-    Then I can reach that approval in the conversation
+    When I open Review from Needs you and go to the Reviewer's conversation
+    And I choose the older approval from the pending decisions
+    Then I can reach the original approval in the conversation
     And the newer question is still available to answer separately
 
-  Scenario: Keep a submitting decision visible until it settles
+  Scenario: Keep a decision visible until its response is confirmed
     Given a Reviewer has an unanswered approval and a newer unanswered question
     When I respond to the approval and the computer has yet to confirm it
-    Then the conversation still shows that approval as submitting
+    Then the conversation still shows the approval with "Sending decision…"
     When the computer confirms the response
     Then the approval is no longer pending
     And the newer question is still pending

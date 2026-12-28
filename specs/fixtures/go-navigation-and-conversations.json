@@ -74,13 +74,15 @@
     "olderRequest": {
       "scenario": "Find an older pending request outside recent history",
       "target": "studio",
+      "entryPoint": "Review",
       "olderApproval": "approval-1",
       "recentHistory": ["question-2"],
+      "selectedRequest": "approval-1",
       "expectedOpenedRequest": "approval-1",
       "expectedStillPending": "question-2"
     },
     "submitting": {
-      "scenario": "Keep a submitting decision visible until it settles",
+      "scenario": "Keep a decision visible until its response is confirmed",
       "approval": "approval-1",
       "question": "question-2",
       "expectedWhileSubmitting": ["approval-1", "question-2"],

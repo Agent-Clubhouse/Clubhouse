@@ -74,8 +74,10 @@ it('keeps decision expectations tied to the selected request and its settlement'
   expect(attentionRouting.requests.map(({ target }) => target)).toEqual(Object.keys(navigation.targets));
   expect(attentionRouting.expectedRequest).toEqual(attentionRouting.requests.find(({ target }) => target === attentionRouting.chosen));
   expect(olderRequest.target).toBe('studio');
+  expect(olderRequest.entryPoint).toBe('Review');
   expect(olderRequest.recentHistory).not.toContain(olderRequest.olderApproval);
-  expect(olderRequest.expectedOpenedRequest).toBe(olderRequest.olderApproval);
+  expect(olderRequest.selectedRequest).toBe(olderRequest.olderApproval);
+  expect(olderRequest.expectedOpenedRequest).toBe(olderRequest.selectedRequest);
   expect(olderRequest.recentHistory).toContain(olderRequest.expectedStillPending);
   expect(submitting.expectedWhileSubmitting).toEqual([submitting.approval, submitting.question]);
   expect(submitting.expectedAfterConfirmation).toEqual([submitting.question]);
