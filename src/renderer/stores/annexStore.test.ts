@@ -26,10 +26,10 @@ function getState() {
 const DEFAULT_SETTINGS: AnnexSettings = { enableServer: false, enableClient: false, loopbackOnly: false, deviceName: '', alias: '', icon: 'computer', color: 'indigo', autoReconnect: true };
 const DEFAULT_STATUS: AnnexStatus = { advertising: false, port: 0, pin: '', connectedCount: 0, fingerprint: '', alias: '', icon: 'computer', color: 'indigo' };
 
-function pendingWrite() {
-  let resolve!: () => void;
+function deferred<T = void>() {
+  let resolve!: (value: T) => void;
   let reject!: (error: Error) => void;
-  const promise = new Promise<void>((onSuccess, onError) => {
+  const promise = new Promise<T>((onSuccess, onError) => {
     resolve = onSuccess;
     reject = onError;
   });
@@ -38,7 +38,10 @@ function pendingWrite() {
 
 // ---------- tests ----------
 describe('annexStore', () => {
-  beforeEach(() => {
+  beforeEach(async () => {
+    mockAnnex.getSettings.mockResolvedValueOnce(DEFAULT_SETTINGS);
+    mockAnnex.getStatus.mockResolvedValueOnce(DEFAULT_STATUS);
+    await getState().loadSettings();
     vi.clearAllMocks();
     useToastStore.setState({ toasts: [] });
     useAnnexStore.setState({
@@ -118,7 +121,7 @@ describe('annexStore', () => {
     });
 
     it.each([true, false])('restores the last successful settings after overlapping saves (first save succeeds: %s)', async (firstSucceeds) => {
-      const first = pendingWrite();
+      const first = deferred();
       const firstSettings = { ...DEFAULT_SETTINGS, alias: 'First' };
       const latestSettings = { ...firstSettings, enableServer: true };
       mockAnnex.saveSettings.mockReturnValueOnce(first.promise).mockRejectedValueOnce(new Error('disk full'));
@@ -133,8 +136,43 @@ describe('annexStore', () => {
       expect(getState().settings).toEqual(firstSucceeds ? firstSettings : DEFAULT_SETTINGS);
     });
 
+    it('reads back persisted settings when a save fails during the initial load', async () => {
+      const initial = deferred<AnnexSettings>();
+      const saved = { ...DEFAULT_SETTINGS, alias: 'Saved computer', enableServer: true };
+      mockAnnex.getSettings.mockReturnValueOnce(initial.promise).mockResolvedValueOnce(saved);
+      mockAnnex.getStatus.mockResolvedValueOnce(DEFAULT_STATUS);
+      mockAnnex.saveSettings.mockRejectedValueOnce(new Error('disk full'));
+
+      const loading = getState().loadSettings();
+      await getState().saveSettings({ ...DEFAULT_SETTINGS, enableClient: true });
+      expect.soft(getState().settings).toEqual(saved);
+
+      initial.resolve({ ...DEFAULT_SETTINGS, alias: 'Stale read' });
+      await loading;
+      expect(getState().settings).toEqual(saved);
+    });
+
+    it('ignores a failed save’s readback after a newer save succeeds', async () => {
+      const readback = deferred<AnnexSettings>();
+      mockAnnex.getSettings.mockReturnValueOnce(readback.promise);
+      mockAnnex.saveSettings.mockRejectedValueOnce(new Error('disk full'));
+
+      const failing = getState().saveSettings({ ...DEFAULT_SETTINGS, alias: 'Rejected' });
+      try {
+        await vi.waitFor(() => expect(mockAnnex.getSettings).toHaveBeenCalled(), { timeout: 250 });
+        const newer = { ...DEFAULT_SETTINGS, alias: 'Newer' };
+        await getState().saveSettings(newer);
+        readback.resolve(DEFAULT_SETTINGS);
+        await failing;
+        expect(getState().settings).toEqual(newer);
+      } finally {
+        readback.resolve(DEFAULT_SETTINGS);
+        await failing;
+      }
+    });
+
     it('keeps the newer successful save when an older save fails late', async () => {
-      const first = pendingWrite();
+      const first = deferred();
       mockAnnex.saveSettings.mockReturnValueOnce(first.promise);
       const pendingFirst = getState().saveSettings({ ...DEFAULT_SETTINGS, alias: 'First' });
       const latestSettings = { ...DEFAULT_SETTINGS, alias: 'Latest' };
@@ -253,6 +291,34 @@ describe('annexStore', () => {
       purge.mockResolvedValueOnce(undefined);
       mockAnnex.getSettings.mockRejectedValueOnce(new Error('fail'));
       await expect(getState().purgeServerConfig()).resolves.toBeUndefined();
+    });
+
+    it('keeps a newer successful save when the post-reset readback arrives late', async () => {
+      const readback = deferred<AnnexSettings>();
+      purge.mockResolvedValueOnce(undefined);
+      mockAnnex.getSettings.mockReturnValueOnce(readback.promise);
+      const resetting = getState().purgeServerConfig();
+      await vi.waitFor(() => expect(mockAnnex.getSettings).toHaveBeenCalledOnce());
+
+      const newer = { ...DEFAULT_SETTINGS, alias: 'Newer', enableClient: true };
+      await getState().saveSettings(newer);
+      readback.resolve(DEFAULT_SETTINGS);
+      await resetting;
+
+      expect(getState().settings).toEqual(newer);
+    });
+
+    it('uses the reset baseline when a later save and both readbacks fail', async () => {
+      const before = { ...DEFAULT_SETTINGS, enableServer: true, color: 'red', alias: 'Saved name' };
+      await getState().saveSettings(before);
+      purge.mockResolvedValueOnce(undefined);
+      mockAnnex.getSettings.mockRejectedValue(new Error('read failed'));
+      await getState().purgeServerConfig();
+
+      mockAnnex.saveSettings.mockRejectedValueOnce(new Error('disk full'));
+      await getState().saveSettings({ ...before, enableClient: true });
+
+      expect(getState().settings).toEqual({ ...DEFAULT_SETTINGS, alias: 'Saved name' });
     });
   });
 });

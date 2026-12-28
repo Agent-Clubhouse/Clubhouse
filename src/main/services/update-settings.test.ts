@@ -37,6 +37,7 @@ describe('update settings', () => {
     expect(createSettingsStore).toHaveBeenCalledExactlyOnceWith('update-settings.json', defaults, undefined, {
       displaySnapshot: true,
       rollBackFailedSaves: true,
+      skipUnchangedUpdates: true,
       audit: { key: 'update', ignore: ['lastCheck', 'lastCheckError', 'dismissedVersion', 'lastSeenVersion'] },
     });
   });

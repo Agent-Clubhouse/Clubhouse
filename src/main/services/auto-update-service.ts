@@ -663,7 +663,7 @@ async function runUpdateCheck(
   // flipped while the manifest was in flight must survive.
   const stampCheck = async (error: string | null, patch: Partial<UpdateSettings> = {}): Promise<void> => {
     try {
-      await saveSettings({ ...getSettings(), ...patch, lastCheck: new Date().toISOString(), lastCheckError: error });
+      await updateSettings((current) => ({ ...current, ...patch, lastCheck: new Date().toISOString(), lastCheckError: error }));
     } catch (saveErr) {
       logFailure('update:check', 'Saving the last check time failed', saveErr);
     }
@@ -1599,20 +1599,11 @@ export function shouldAutoCheckOnStartup(): boolean {
 export async function startPeriodicChecks(): Promise<void> {
   if (checkTimer) return;
 
-  let settings = getSettings();
-
-  // Seed lastSeenVersion on first launch to prevent What's New on fresh install
-  if (settings.lastSeenVersion === null) {
-    settings = { ...settings, lastSeenVersion: app.getVersion() };
-    await saveSettings(settings);
-  }
-
-  // Clear dismissedVersion on startup so the banner always shows if an update
-  // is already downloaded. The dismiss is session-scoped (renderer-side timer).
-  if (settings.dismissedVersion) {
-    settings = { ...settings, dismissedVersion: null };
-    await saveSettings(settings);
-  }
+  // Seed What's New on a fresh install and reset the session-scoped banner dismissal.
+  const settings = await updateSettings((current) => {
+    if (current.lastSeenVersion !== null && !current.dismissedVersion) return current;
+    return { ...current, lastSeenVersion: current.lastSeenVersion ?? app.getVersion(), dismissedVersion: null };
+  });
 
   // Detect previous apply attempt that failed silently (app restarted but
   // version didn't change).  If found, flag it so the UI shows manual download.

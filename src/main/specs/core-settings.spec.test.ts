@@ -114,7 +114,7 @@ it(persistence.failedAnnexSave.title, async () => {
   fs.mkdirSync(file); // The destination cannot be replaced by a file.
   const saveInMain = vi.fn(annex.saveSettings);
   vi.stubGlobal('window', {
-    clubhouse: { annex: { saveSettings: saveInMain } },
+    clubhouse: { annex: { getSettings: annex.getSettings, saveSettings: saveInMain } },
   });
   useAnnexStore.setState({ settings: annex.getSettings() });
   const saveInSettings = useAnnexStore.getState().saveSettings;

@@ -7,6 +7,9 @@ import { execFile, execFileSync, spawn } from 'child_process';
 import { app } from 'electron';
 import { isNewerVersion, parseVersion, verifySHA256, appendTelemetryParams, isTransientError, withRetry, shellEscape, buildMacUpdateScript, buildMacQuitUpdateScript, getSquirrelReleasesUrl, getSquirrelUpdateExePath, applyUpdate, applyUpdateOnQuit, applyLinuxUpdate, applyMacUpdate, applyPlatformUpdate, applyWindowsUpdate, platformUpdateHandlers, writePendingUpdateInfo, readPendingUpdateInfo, readApplyAttempt, platformKey, linuxInstallerTools, preflightUpdate, _setStatusForTesting, getStatus, checkForUpdates, _rememberVerifiedInstallerForTesting, getUpdateInstallNotice, getReadyUpdateProblem, getReadyUpdateIdentity } from './auto-update-service';
 import * as telemetry from '../telemetry/facade';
+import { resetAllSettingsStoresForTests } from './settings-store';
+import { readPreviewChannelForEligibility, DEFAULT_UPDATE_SETTINGS, getSettings, saveSettings } from './update-settings';
+import { saveUpdatePreferences } from './update-settings-control';
 import * as fsUtils from './fs-utils';
 import * as fs from 'fs';
 import * as path from 'path';
@@ -64,6 +67,56 @@ describe('auto-update-service', () => {
 
   afterEach(() => {
     fs.rmSync(testUserDataPath, { recursive: true, force: true });
+  });
+
+  it.each([false, true])('stamps a concurrent check using committed Preview preferences (opt-in succeeds: %s)', async (saveSucceeds) => {
+    resetAllSettingsStoresForTests();
+    _setStatusForTesting({ ...getStatus(), state: 'idle' });
+    const file = path.join(testUserDataPath, 'update-settings.json');
+    await saveSettings(DEFAULT_UPDATE_SETTINGS);
+
+    let finishManifest!: () => void;
+    vi.mocked(https.get).mockImplementation((_url, _options, callback) => {
+      finishManifest = () => {
+        const response = Object.assign(new PassThrough(), { statusCode: 200 });
+        callback?.(response as IncomingMessage);
+        response.end(JSON.stringify({ version: app.getVersion(), artifacts: {} }));
+      };
+      return new EventEmitter() as ReturnType<typeof https.get>;
+    });
+
+    const checking = checkForUpdates(true);
+    await vi.waitFor(() => expect(finishManifest).toBeTypeOf('function'));
+
+    let releaseWrite!: () => void;
+    const writeGate = new Promise<void>((resolve) => { releaseWrite = resolve; });
+    const rename = fs.promises.rename.bind(fs.promises);
+    const replacement = vi.spyOn(fs.promises, 'rename').mockImplementationOnce(async (source, target) => {
+      await writeGate;
+      if (!saveSucceeds) throw new Error('could not replace update settings');
+      await rename(source, target);
+    });
+    const saving = saveUpdatePreferences({ previewChannel: true });
+    const result = saveSucceeds
+      ? expect(saving).resolves.toBeUndefined()
+      : expect(saving).rejects.toThrow('could not replace update settings');
+
+    try {
+      await vi.waitFor(() => expect(replacement).toHaveBeenCalledWith(expect.anything(), file));
+      expect.soft(getSettings().previewChannel).toBe(false);
+      expect.soft(readPreviewChannelForEligibility()).toBe(false);
+      finishManifest();
+      await flushMicrotasks();
+    } finally {
+      releaseWrite();
+    }
+    await result;
+    await checking;
+
+    const persisted = JSON.parse(fs.readFileSync(file, 'utf8'));
+    expect(persisted).toMatchObject({ previewChannel: saveSucceeds, lastCheck: expect.any(String), lastCheckError: null });
+    expect(readPreviewChannelForEligibility()).toBe(saveSucceeds);
+    resetAllSettingsStoresForTests();
   });
 
   describe('Linux installer recovery fixtures', () => {

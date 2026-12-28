@@ -56,15 +56,17 @@ it.each(['corrupt', 'array'])('does not promote recovered/merged defaults from a
   const store = createSettingsStore(filename, { enabled: true }, undefined, { displaySnapshot: true }); expect(store.get()).toEqual({ enabled: true });
   oldTemp(); const before = disk(); expect(readDisplaySettings(store, filename)).toMatchObject({ state: 'unavailable', source: 'host-cache' }); expect(disk()).toEqual(before);
 });
-it('retains explicit accepted-save memory provenance and restores the prior receipt with an ordinary rollback', async () => {
+it('retains loaded provenance during a refused save, then publishes provenance after a successful save', async () => {
   fs.writeFileSync(primary(), '{"enabled":false}'); const store = createSettingsStore(filename, { enabled: true }, undefined, { rollBackFailedSaves: true, displaySnapshot: true });
   expect(store.get()).toEqual({ enabled: false }); const previous = store.peekLoaded?.();
   let checks = 0;
   const promise = store.save({ enabled: true }, { prepare: async () => {}, check: () => { if (++checks > 1) throw new Error('deliberate refusal before write'); } });
-  expect(store.peekLoaded?.()).toMatchObject({ primary: { enabled: true }, origin: 'accepted-save' });
+  expect(store.peekLoaded?.()).toEqual(previous);
   await expect(promise).rejects.toThrow('deliberate refusal');
   expect.soft(store.peekLoaded?.()).toEqual(previous); expect.soft(readDisplaySettings(store, filename)).toMatchObject({ state: 'ok', source: 'host-cache', raw: { enabled: false } });
   expect(fs.readFileSync(primary(), 'utf8')).toBe('{"enabled":false}');
+  await store.save({ enabled: true });
+  expect(store.peekLoaded?.()).toMatchObject({ primary: { enabled: true }, origin: 'accepted-save' });
 });
 
 it('does not retain additional raw display snapshots for stores without explicit metadata opt-in', async () => {
@@ -85,17 +87,17 @@ it.each(['value', 'primary', 'raw'] as const)('detaches nested %s objects from t
   expect.soft(readDisplaySettings(store, filename)).toMatchObject({ state: 'ok', raw: { nested: { enabled: true, limit: 0 } } });
   expect.soft(disk()).toEqual(before);
 });
-it.each(['value', 'primary', 'raw'] as const)('detaches nested %s snapshots from accepted-save state and retained rollback provenance', async (through) => {
+it.each(['value', 'primary', 'raw'] as const)('detaches nested %s snapshots while a refused save is pending', async (through) => {
   fs.writeFileSync(primary(), '{"nested":{"enabled":true,"limit":0}}');
   const store = createSettingsStore(filename, { nested: { enabled: true, limit: 10 } }, undefined, { displaySnapshot: true, rollBackFailedSaves: true }); store.get();
   const original = store.peekLoaded!()!, originalRaw = readDisplaySettings(store, filename);
   let checks = 0;
   const saving = store.save({ nested: { enabled: false, limit: 1 } }, { prepare: async () => {}, check: () => { if (++checks > 1) throw new Error('deliberate queued refusal'); } });
-  const accepted = store.peekLoaded!()!, acceptedRaw = readDisplaySettings(store, filename);
+  const pending = store.peekLoaded!()!, pendingRaw = readDisplaySettings(store, filename);
   const select = (snapshot: typeof original, displayed: typeof originalRaw) => through === 'value' ? snapshot.value : through === 'primary' ? snapshot.primary : displayed.state === 'ok' ? displayed.raw : {};
   (select(original, originalRaw) as { nested: { limit: number } }).nested.limit = 888;
-  (select(accepted, acceptedRaw) as { nested: { limit: number } }).nested.limit = 999;
-  expect.soft(store.get()).toEqual({ nested: { enabled: false, limit: 1 } });
+  (select(pending, pendingRaw) as { nested: { limit: number } }).nested.limit = 999;
+  expect.soft(store.get()).toEqual({ nested: { enabled: true, limit: 0 } });
   await expect(saving).rejects.toThrow('deliberate queued refusal');
   expect.soft(store.get()).toEqual({ nested: { enabled: true, limit: 0 } });
   expect.soft(readDisplaySettings(store, filename)).toMatchObject({ state: 'ok', raw: { nested: { enabled: true, limit: 0 } } });
@@ -108,19 +110,19 @@ it('keeps an earlier detached value snapshot stable when ordinary code changes a
   expect(previous.value.nested.enabled).toBe(true);
 });
 
-it.each(['value', 'primary', 'raw'] as const)('detaches nested arrays through %s including retained refused-save rollback state', async (through) => {
+it.each(['value', 'primary', 'raw'] as const)('detaches nested arrays through %s while a refused save is pending', async (through) => {
   const initial = { rows: [{ enabled: true, names: ['original'] }] };
   fs.writeFileSync(primary(), JSON.stringify(initial));
   const store = createSettingsStore(filename, initial, undefined, { displaySnapshot: true, rollBackFailedSaves: true }); store.get();
   const previous = store.peekLoaded!()!, displayBefore = readDisplaySettings(store, filename);
   let checks = 0;
   const saving = store.save({ rows: [{ enabled: false, names: ['pending'] }] }, { prepare: async () => {}, check: () => { if (++checks > 1) throw new Error('refused queued array save'); } });
-  const accepted = store.peekLoaded!()!, displayAccepted = readDisplaySettings(store, filename);
+  const pending = store.peekLoaded!()!, displayPending = readDisplaySettings(store, filename);
   const select = (snapshot: typeof previous, displayed: typeof displayBefore) => through === 'value' ? snapshot.value : through === 'primary' ? snapshot.primary : displayed.state === 'ok' ? displayed.raw : {};
-  for (const row of [select(previous, displayBefore), select(accepted, displayAccepted)]) {
+  for (const row of [select(previous, displayBefore), select(pending, displayPending)]) {
     const data = row as { rows: Array<{ enabled: boolean; names: string[] }> }; data.rows[0].enabled = true; data.rows[0].names.push('caller mutation'); data.rows.push({ enabled: true, names: ['injected row'] });
   }
-  expect.soft(store.get()).toEqual({ rows: [{ enabled: false, names: ['pending'] }] });
+  expect.soft(store.get()).toEqual(initial);
   await expect(saving).rejects.toThrow('refused queued array save');
   expect.soft(store.get()).toEqual(initial); expect.soft(readDisplaySettings(store, filename)).toMatchObject({ state: 'ok', raw: initial });
   expect.soft(fs.readFileSync(primary(), 'utf8')).toBe(JSON.stringify(initial));

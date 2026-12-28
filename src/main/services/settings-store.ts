@@ -291,8 +291,8 @@ export function createSettingsStore<T>(
     onLoad?: (result: { raw: string } | { error: unknown }) => void;
     audit?: SettingsStoreAudit;
     /**
-     * After a failed write, go back to the value before it. Off by default: a
-     * store's new value is in memory before it's written, and some rely on that
+     * Publish values and display snapshots only after disk replacement succeeds.
+     * Off by default: some stores rely on publishing before persistence
      * (telemetry's migration must hold for the run even if it can't be saved).
      */
     rollBackFailedSaves?: boolean;
@@ -323,10 +323,10 @@ export function createSettingsStore<T>(
   let cacheLoaded = false;
   let displaySnapshot: LoadedSettingsSnapshot<T> | undefined;
   type SaveSnapshot = { value: T; display: LoadedSettingsSnapshot<T> | undefined };
-  let latestSave: { fallback: SaveSnapshot } | undefined;
+  let latestOptimisticSave: { fallback: SaveSnapshot } | undefined;
   let needsRecoveryCopy = false;
   let pendingWrite: Promise<void> = Promise.resolve();
-  // Serializes concurrent update() calls so each read sees the prior write's result.
+  // Serializes read-modify-writes and, for committed-cache stores, full saves.
   let updateLock = serialQueue();
 
   function parseSettings(raw: string): T {
@@ -434,6 +434,63 @@ export function createSettingsStore<T>(
     }
   }
 
+  function prepareSave(settings: T, precondition?: SettingsCommitPrecondition): () => Promise<void> {
+    const logicalCommit = precondition?.logicalCommit;
+    precondition = remoteManagementPrecondition(precondition);
+    if (logicalCommit) precondition = { ...precondition!, logicalCommit };
+    precondition?.check();
+    // Even save-before-get must preserve an unreadable existing file.
+    if (!cacheLoaded) loadSettings();
+    const attempted = cloneSettings(settings);
+
+    return () => {
+      const before = auditSnapshot();
+      const commit = () => {
+        cachedSettings = attempted;
+        displaySnapshot = options?.displaySnapshot ? { value: attempted as Readonly<T>, primary: attempted !== null && typeof attempted === 'object' && !Array.isArray(attempted) ? cloneSettings(attempted) as Record<string, unknown> : 'unreadable', origin: 'accepted-save', observedAt: Date.now() } : undefined;
+        cacheLoaded = true;
+      };
+      let written: Promise<void>;
+      if (options?.rollBackFailedSaves) {
+        const write = () => { written = queueWrite(attempted, precondition).then(commit); };
+        if (logicalCommit) logicalCommit(write); else write();
+        if (!written) throw new Error('Conditional settings save was not admitted.');
+      } else {
+        // Legacy stores still publish immediately, including conditional saves
+        // that historically restore the earlier value if a gate refuses the write.
+        const previous = { value: cachedSettings!, display: displaySnapshot };
+        const previousSave = latestOptimisticSave;
+        const save = { fallback: previous };
+        const publish = () => {
+          commit();
+          latestOptimisticSave = save;
+          save.fallback = { value: attempted, display: displaySnapshot };
+        };
+        if (logicalCommit) logicalCommit(publish); else publish();
+        written = queueWrite(attempted, precondition).then(() => {
+          if (latestOptimisticSave === save) latestOptimisticSave = undefined;
+        }, (err: unknown) => {
+          if (precondition) {
+            save.fallback = previousSave?.fallback ?? previous;
+            if (latestOptimisticSave === save) {
+              cachedSettings = save.fallback.value;
+              displaySnapshot = save.fallback.display;
+            }
+          }
+          if (latestOptimisticSave === save) latestOptimisticSave = undefined;
+          throw err;
+        });
+        pendingWrite = written;
+      }
+      // A failed write stays this promise's failure, and records nothing. The audit's own failure stays out of it.
+      if (before !== undefined) {
+        const after = cloneSettings(attempted);
+        void written.then(() => reportAudit(before, after), (): void => undefined);
+      }
+      return written;
+    };
+  }
+
   const store: SettingsStore<T> = {
     hasLoaded() { return cacheLoaded && cachedSettings !== null; },
     peekLoaded() {
@@ -451,47 +508,8 @@ export function createSettingsStore<T>(
       return Object.freeze(cachedSettings!) as T;
     },
     save(settings: T, precondition?: SettingsCommitPrecondition) {
-      const logicalCommit = precondition?.logicalCommit;
-      precondition = remoteManagementPrecondition(precondition);
-      if (logicalCommit) precondition = { ...precondition!, logicalCommit };
-      precondition?.check();
-      // Even save-before-get must preserve an unreadable existing file.
-      if (!cacheLoaded) loadSettings();
-      const before = auditSnapshot();
-      const rollBack = options?.rollBackFailedSaves || precondition;
-      const previous = { value: cachedSettings!, display: displaySnapshot };
-      const previousSave = latestSave;
-      const attempted = cloneSettings(settings);
-      const save = { fallback: previous };
-      const commit = () => {
-        cachedSettings = attempted;
-        displaySnapshot = options?.displaySnapshot ? { value: attempted as Readonly<T>, primary: attempted !== null && typeof attempted === 'object' && !Array.isArray(attempted) ? cloneSettings(attempted) as Record<string, unknown> : 'unreadable', origin: 'accepted-save', observedAt: Date.now() } : undefined;
-        save.fallback = { value: attempted, display: displaySnapshot };
-        latestSave = save;
-        cacheLoaded = true;
-      };
-      if (logicalCommit) logicalCommit(commit); else commit();
-      const written = queueWrite(attempted, precondition).then(() => {
-        if (latestSave === save) latestSave = undefined;
-      }, (err: unknown) => {
-        if (rollBack) {
-          // The previous queued proposal may also have failed. Its fallback has
-          // already settled, so a chain of failures returns to the last good value.
-          save.fallback = previousSave?.fallback ?? previous;
-          if (latestSave === save) {
-            cachedSettings = save.fallback.value;
-            displaySnapshot = save.fallback.display;
-          }
-        }
-        if (latestSave === save) latestSave = undefined;
-        throw err;
-      });
-      pendingWrite = written;
-      if (before === undefined) return written;
-      const after = cloneSettings(settings);
-      // A failed write stays this promise's failure, and records nothing. The audit's own failure stays out of it.
-      void written.then(() => reportAudit(before, after), (): void => undefined);
-      return written;
+      const write = prepareSave(settings, precondition);
+      return options?.rollBackFailedSaves ? updateLock(write) : write();
     },
     preserveUnreadableBeforeWrite() {
       if (fs.existsSync(getFilePath())) needsRecoveryCopy = true;
@@ -522,14 +540,14 @@ export function createSettingsStore<T>(
         const current = store.get();
         const updated = fn(current);
         if (options?.skipUnchangedUpdates && updated === current) return cloneSettings(current);
-        return store.save(updated, precondition).then(() => cloneSettings(updated));
+        return prepareSave(updated, precondition)().then(() => cloneSettings(updated));
       });
     },
   };
 
   settingsStoreResetters.add(() => {
     cachedSettings = null;
-    latestSave = undefined;
+    latestOptimisticSave = undefined;
     cacheLoaded = false;
     displaySnapshot = undefined;
     needsRecoveryCopy = false;

@@ -53,51 +53,80 @@ async function showStatus(read: () => Promise<AnnexStatus>): Promise<void> {
   }
 }
 
-let pendingSave: { settings: AnnexSettings; confirmed: Promise<AnnexSettings> } | undefined;
+let generation = 0;
+let activeMutation: number | undefined;
+let pendingWrites: Promise<void> | undefined;
+let confirmed = { generation: 0, settings: DEFAULT_SETTINGS };
 
-export const useAnnexStore = create<AnnexStoreState>((set, get) => ({
+function confirm(operation: number, settings: AnnexSettings): void {
+  if (operation >= confirmed.generation) confirmed = { generation: operation, settings };
+}
+
+/** Main orders the writes. Track their outcomes separately from any follow-up readback. */
+function trackWrite(write: Promise<unknown>): Promise<void> | undefined {
+  const previous = pendingWrites;
+  const settled = Promise.allSettled([previous, write]).then(() => {
+    if (pendingWrites === settled) pendingWrites = undefined;
+  });
+  pendingWrites = settled;
+  return previous;
+}
+
+export const useAnnexStore = create<AnnexStoreState>((set) => ({
   settings: DEFAULT_SETTINGS,
   status: DEFAULT_STATUS,
   devices: [],
 
   loadSettings: async () => {
-    const before = get().settings;
-    const saving = pendingSave;
+    const duringMutation = activeMutation !== undefined;
+    const operation = duringMutation ? generation : ++generation;
     try {
       const [settings, status] = await Promise.all([
         window.clubhouse.annex.getSettings(),
         window.clubhouse.annex.getStatus(),
       ]);
+      if (operation !== generation) return;
+      // A read begun during a mutation may describe the previous settings.
+      if (!duringMutation) confirm(operation, settings || DEFAULT_SETTINGS);
       set({
-        ...(!saving && get().settings === before && { settings: settings || DEFAULT_SETTINGS }),
+        ...(!duringMutation && { settings: confirmed.settings }),
         status: status || DEFAULT_STATUS,
       });
     } catch {
-      // Keep defaults
+      // Keep what is shown
     }
   },
 
   saveSettings: async (settings: AnnexSettings) => {
-    const before = get().settings;
-    const previousSave = pendingSave?.settings === before ? pendingSave : undefined;
+    const operation = ++generation;
+    activeMutation = operation;
     const attempted = { ...settings };
-    const confirmed = Promise.resolve()
+    const write = Promise.resolve()
       .then(() => window.clubhouse.annex.saveSettings(attempted))
-      .then(() => attempted, async () => {
-        // Main serializes whole-settings writes. Wait for the prior outcome
-        // before restoring anything, since its optimistic settings may fail too.
-        const saved = await (previousSave?.confirmed ?? before);
-        if (pendingSave === save && get().settings === attempted) {
-          set({ settings: saved });
-          useToastStore.getState().addToast('Couldn’t save Annex settings. Try again.', 'error');
-        }
-        return saved;
-      });
-    const save = { settings: attempted, confirmed };
-    pendingSave = save;
+      .then(() => { confirm(operation, attempted); });
+    const previous = trackWrite(write);
     set({ settings: attempted });
-    await confirmed;
-    if (pendingSave === save) pendingSave = undefined;
+    try {
+      await write;
+    } catch {
+      // telemetry-exempt: main reports persistence errors and the latest failure shows a toast.
+      if (operation !== generation) return;
+      // Prior writes can still supply a confirmed fallback if the readback fails.
+      await previous;
+      if (operation !== generation) return;
+      try {
+        const saved = await window.clubhouse.annex.getSettings();
+        if (saved && operation === generation) confirm(operation, saved);
+      } catch {
+        // telemetry-exempt: use the last confirmed settings and show the save failure.
+      }
+      if (operation === generation) {
+        set({ settings: confirmed.settings });
+        useToastStore.getState().addToast('Couldn’t save Annex settings. Try again.', 'error');
+      }
+    } finally {
+      if (activeMutation === operation) activeMutation = undefined;
+    }
   },
 
   loadStatus: () => showStatus(() => window.clubhouse.annex.getStatus()),
@@ -108,15 +137,32 @@ export const useAnnexStore = create<AnnexStoreState>((set, get) => ({
   }),
 
   purgeServerConfig: async () => {
-    // A reset that didn't finish rejects, so the caller can't take it for done.
-    await window.clubhouse.annex.purgeServerConfig();
-    set({ status: DEFAULT_STATUS, devices: [] });
+    const operation = ++generation;
+    activeMutation = operation;
+    const write = Promise.resolve()
+      .then(() => window.clubhouse.annex.purgeServerConfig())
+      .then(() => {
+        // Main preserves the saved names, and resets the rest even if readback fails.
+        const { alias, deviceName } = confirmed.settings;
+        confirm(operation, { ...DEFAULT_SETTINGS, alias, deviceName });
+      });
+    trackWrite(write);
     try {
-      // Main keeps the names through a reset, so show what it saved rather than blank defaults.
-      const settings = await window.clubhouse.annex.getSettings();
-      set({ settings: settings ? { ...DEFAULT_SETTINGS, ...settings } : DEFAULT_SETTINGS });
-    } catch {
-      // The reset itself finished; the next settings load shows what main saved.
+      // A reset that didn't finish rejects, so the caller can't take it for done.
+      await write;
+      if (operation !== generation) return;
+      set({ settings: confirmed.settings, status: DEFAULT_STATUS, devices: [] });
+      try {
+        const settings = await window.clubhouse.annex.getSettings();
+        if (settings && operation === generation) {
+          confirm(operation, { ...DEFAULT_SETTINGS, ...settings });
+          set({ settings: confirmed.settings });
+        }
+      } catch {
+        // telemetry-exempt: the reset finished and the reset baseline is already shown.
+      }
+    } finally {
+      if (activeMutation === operation) activeMutation = undefined;
     }
   },
 

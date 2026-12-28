@@ -42,10 +42,10 @@ it('becomes cold on the actual store reset instead of allowing a guarded get to 
   const read = vi.mocked(fs.readFileSync).mockClear(), get = vi.spyOn(store, 'get');
   expect.soft(store.hasLoaded?.()).toBe(false); expect.soft(selectedFields(store)).toBeUndefined(); expect.soft(get).not.toHaveBeenCalled(); expect.soft(read).not.toHaveBeenCalled(); expect.soft(await disk()).toEqual(before);
 });
-it('tracks actual accepted-save memory and rollback without adding display provenance or claiming disk commitment', async () => {
+it('keeps committed values visible during a refused save without adding display provenance', async () => {
   await put({ enabled: false, count: 0 }); const store = createSettingsStore(filename, { enabled: true, count: 10 }, undefined, { rollBackFailedSaves: true });
   let checks = 0; const writing = store.save({ enabled: true, count: 7 }, { prepare: async () => {}, check: () => { if (++checks > 1) throw new Error('controlled refusal'); } });
-  expect(store.hasLoaded?.()).toBe(true); expect(selectedFields(store)).toEqual({ enabled: true, count: 7 });
+  expect(store.hasLoaded?.()).toBe(true); expect(selectedFields(store)).toEqual({ enabled: false, count: 0 });
   await expect(writing).rejects.toThrow('controlled refusal');
   expect(store.hasLoaded?.()).toBe(true); expect(selectedFields(store)).toEqual({ enabled: false, count: 0 }); expect(store.peekLoaded?.()).toBeUndefined();
   expect(JSON.parse(await fs.promises.readFile(path.join(root, filename), 'utf8'))).toEqual({ enabled: false, count: 0 });
