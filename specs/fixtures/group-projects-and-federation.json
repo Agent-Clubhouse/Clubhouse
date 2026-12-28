@@ -1,0 +1,75 @@
+{
+  "schemaVersion": 1,
+  "mentions": [
+    {
+      "scenario": "A computer-qualified mention selects one of two same-named members",
+      "inputs": {
+        "host": "aa:aa:aa:aa:aa:aa:aa:aa:aa:aa:aa:aa:aa:aa:aa:aa",
+        "members": [
+          {
+            "agent": "alex",
+            "name": "Alex",
+            "computer": "Desk",
+            "machine": "aa:aa:aa:aa:aa:aa:aa:aa:aa:aa:aa:aa:aa:aa:aa:aa"
+          },
+          {
+            "agent": "alex",
+            "name": "Alex",
+            "computer": "Studio",
+            "machine": "bb:bb:bb:bb:bb:bb:bb:bb:bb:bb:bb:bb:bb:bb:bb:bb"
+          }
+        ],
+        "plain": "@Alex please review the plan",
+        "qualified": "@Alex@Studio please review the plan"
+      },
+      "expected": {
+        "plainRecipients": ["alex", "alex@bb:bb:bb:bb:bb:bb:bb:bb:bb:bb:bb:bb:bb:bb:bb:bb"],
+        "ambiguousNames": ["Alex"],
+        "qualifiedRecipients": ["alex@bb:bb:bb:bb:bb:bb:bb:bb:bb:bb:bb:bb:bb:bb:bb:bb"]
+      }
+    }
+  ],
+  "boardPosts": [
+    {
+      "scenario": "An offline board post waits for its owning computer",
+      "inputs": {
+        "topic": "work",
+        "text": "The release is ready for review.",
+        "ownerRefusal": null
+      },
+      "expected": {
+        "whileOffline": "queued",
+        "afterReconnect": "applied",
+        "visibleOnBoard": true
+      }
+    },
+    {
+      "scenario": "A queued change is checked against the owner's current policy",
+      "inputs": {
+        "topic": "work",
+        "text": "Please publish the schedule.",
+        "ownerRefusal": "Posting permission was withdrawn."
+      },
+      "expected": {
+        "whileOffline": "queued",
+        "afterReconnect": "refused",
+        "visibleOnBoard": false
+      }
+    }
+  ],
+  "publications": [
+    {
+      "scenario": "Re-pairing retires an old controller publication",
+      "inputs": {
+        "receiverPairing": "desk",
+        "oldSenderPairing": "studio-old",
+        "currentSenderPairing": "studio-new",
+        "controller": "studio-dispatcher"
+      },
+      "expected": {
+        "outdatedRefusal": "Federation controller epoch mismatch.",
+        "learnedControllers": 1
+      }
+    }
+  ]
+}

@@ -1,0 +1,80 @@
+{
+  "schemaVersion": 1,
+  "availability": [
+    {
+      "scenario": "A desktop-only provider leaves Call visible with a reason",
+      "inputs": {
+        "device": "phone",
+        "pairing": "original",
+        "capabilities": ["provider_reason"]
+      },
+      "expected": {
+        "enabledBefore": false,
+        "reasonsBefore": ["provider_unsupported_for_paired_calls"],
+        "enabledAfter": true,
+        "reasonsAfter": []
+      }
+    }
+  ],
+  "pairing": [
+    {
+      "scenario": "Re-pairing requires a fresh voice availability check",
+      "inputs": {
+        "device": "phone",
+        "oldPairing": "original",
+        "currentPairing": "replacement"
+      },
+      "expected": {
+        "oldRefusal": "not_paired",
+        "currentEnabled": true
+      }
+    }
+  ],
+  "disclosure": [
+    {
+      "scenario": "The current disclosure is required before a paired call starts",
+      "inputs": {
+        "versionsBehind": 1
+      },
+      "expected": {
+        "refusal": "disclosure_required",
+        "startsBeforeAcceptance": 0,
+        "startsAfterAcceptance": 1
+      }
+    }
+  ],
+  "revocation": [
+    {
+      "scenario": "Losing paired calling permission ends the current call",
+      "inputs": {
+        "callsAllowedBefore": true,
+        "callsAllowedAfter": false
+      },
+      "expected": {
+        "endReason": "revoked",
+        "nextStartRefusal": "voice_off",
+        "remainingCalls": 0
+      }
+    }
+  ],
+  "records": [
+    {
+      "scenario": "Another pairing cannot read the ended call's records",
+      "inputs": {
+        "device": "phone",
+        "pairing": "original",
+        "replacementPairing": "replacement",
+        "otherDevice": "another-phone",
+        "summary": "The call covered the release.",
+        "turns": [
+          { "speaker": "person", "text": "How is the release going?" },
+          { "speaker": "voice", "text": "Reviews are complete." }
+        ]
+      },
+      "expected": {
+        "summaryStatus": "written",
+        "readRefusal": "session_gone"
+      }
+    }
+  ]
+}
