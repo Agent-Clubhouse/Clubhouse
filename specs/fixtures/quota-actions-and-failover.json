@@ -231,7 +231,9 @@
     "scenario": "Both Dispatcher roles stop before either provider is changed",
     "inputs": {
       "work": "Plan the release",
-      "chat": "Answer the user"
+      "chat": "Answer the user",
+      "workTranscript": "The controller verified the staging rollout.",
+      "chatTranscript": "Chat confirmed the user's release question."
     },
     "expected": {
       "outcome": "done",
@@ -254,7 +256,7 @@
     }
   },
   "stopTimeout": {
-    "scenario": "A stop timeout preserves both Dispatcher queues",
+    "scenario": "A stop timeout preserves each Dispatcher role's short queued message",
     "inputs": {
       "work": "Plan the release",
       "chat": "Answer the user",
@@ -320,7 +322,7 @@
     }
   },
   "rollbackRestart": {
-    "scenario": "A failed rollback restart preserves the affected role's queued work",
+    "scenario": "A failed rollback restart preserves the affected role's short queued message",
     "inputs": {
       "stage": "rollback-restart",
       "work": "Plan the release",

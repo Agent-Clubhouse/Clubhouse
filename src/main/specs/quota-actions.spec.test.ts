@@ -86,7 +86,8 @@ vi.mock('../services/agent-owned-file', () => ({
 }));
 vi.mock('../services/agent-runtime/chat-transcript', () => ({
   chatTranscriptHead: async () => ({ sessionId: null }),
-  readChatTranscript: async (id: string) => h.events.filter(event => event.agentId === id),
+  readChatTranscript: async (id: string, options: { sessionId?: string } = {}) =>
+    h.events.filter(event => event.agentId === id && (!options.sessionId || event.sessionId === options.sessionId)),
   transcriptPath: () => '',
 }));
 vi.mock('../services/git-service', () => ({}));
@@ -471,11 +472,23 @@ it(fixture.both.scenario, async () => {
   const { inputs, expected } = fixture.both;
   addAgent(work, inputs.work);
   addAgent(chat, inputs.chat);
+  h.events = [
+    { agentId: work, text: inputs.workTranscript },
+    { agentId: chat, text: inputs.chatTranscript },
+  ].map(({ agentId, text }): ChatEvent => ({
+    v: 2, agentId, sessionId: `${agentId}-session`, seq: 1, ts: start, type: 'agent_message',
+    data: { messageId: `${agentId}-previous`, text },
+  }));
   expect(await quotaFailoverStep(both, context(), false)).toMatchObject({ outcome: expected.outcome });
   expect(h.stop.mock.calls.map(([id]) => id)).toEqual([work, chat]);
   expect(Math.max(...h.stop.mock.invocationCallOrder)).toBeLessThan(Math.min(...h.update.mock.invocationCallOrder));
   await expectRole(work, inputs.work, expected.work);
   await expectRole(chat, inputs.chat, expected.chat);
+  const missions = new Map(h.spawn.mock.calls.map(([params]) => [params.agentId, params.mission]));
+  expect(missions.get(work)).toContain(inputs.workTranscript);
+  expect(missions.get(work)).not.toContain(inputs.chatTranscript);
+  expect(missions.get(chat)).toContain(inputs.chatTranscript);
+  expect(missions.get(chat)).not.toContain(inputs.workTranscript);
 });
 
 async function expectRole(id: string, message: string, result: string) {

@@ -44,7 +44,7 @@
     "inputs": {
       "waitSeconds": 30,
       "secondTurnSeconds": 20,
-      "reopenSeconds": 40
+      "reopenSeconds": 25
     },
     "expected": {
       "trigger": "event",

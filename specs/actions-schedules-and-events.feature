@@ -22,7 +22,7 @@ Feature: Action schedules, event watches, and manual runs
 
   Scenario: A missed one-time Action runs at launch and leaves its history
     Given a one-time reminder was due while Clubhouse was closed
-    When Clubhouse opens after the due time
+    When Clubhouse opens an hour after the due time
     Then the reminder runs once and its history explains that it ran late
     And the one-time Action is removed
     And the completed run remains in history
@@ -31,7 +31,7 @@ Feature: Action schedules, event watches, and manual runs
     Given a reminder watches a particular agent finishing a turn with a thirty-second wait
     When that agent finishes a turn
     And the same agent finishes another turn twenty seconds later
-    And Clubhouse relaunches before the wait ends
+    And Clubhouse relaunches five seconds after the second turn
     Then the reminder has not run at the first turn's original deadline
     When thirty seconds have elapsed since the second turn
     Then the reminder runs once

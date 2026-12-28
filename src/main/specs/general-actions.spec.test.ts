@@ -179,7 +179,10 @@ it(fixture.debounce.scenario, async () => {
   engine.stop();
   vi.setSystemTime(start + seconds(inputs.reopenSeconds));
   const reopened = h.start();
+  const firstDeadline = start + seconds(inputs.waitSeconds);
+  await vi.advanceTimersByTimeAsync(firstDeadline - Date.now());
   expect(h.show).not.toHaveBeenCalled();
+  expect(reopened.history(action.id)).toEqual([]);
   const due = second + seconds(inputs.waitSeconds);
   await vi.advanceTimersByTimeAsync(due - Date.now() - 1);
   expect(reopened.history(action.id)).toEqual([]);
