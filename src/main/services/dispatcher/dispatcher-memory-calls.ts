@@ -32,6 +32,7 @@ import { orIfMissing } from '../../util/missing-file';
 import { memoryPaths, memorySlug, memoryWrite, readIfExists, relativeMemoryPage, ensureMemoryLayout } from './dispatcher-memory';
 import { appendTimeline, dayKey } from './dispatcher-memory-timeline';
 import { MAX_MEMORY_PAGE_CHARS } from './dispatcher-memory-reader';
+import { withMemoryWork } from './dispatcher-memory-gate';
 
 export const CALLS_DIR = 'calls';
 export const CALL_LOG_KIND = 'voice call log';
@@ -242,7 +243,11 @@ export interface WriteCallLogResult {
  * summary given here is written at once; without one the page says the
  * summary is pending and upkeep asks again.
  */
-export async function writeCallLog(log: CallLog, summary: string | null, root?: string): Promise<WriteCallLogResult> {
+export function writeCallLog(log: CallLog, summary: string | null, root?: string): Promise<WriteCallLogResult> {
+  return withMemoryWork(() => writeCallLogNow(log, summary, root));
+}
+
+async function writeCallLogNow(log: CallLog, summary: string | null, root?: string): Promise<WriteCallLogResult> {
   const paths = await ensureMemoryLayout(root);
   const page = callLogPage(log);
   const chunks = chunkLines(renderTranscriptLines(log.turns), TRANSCRIPT_CHARS_PER_PAGE);
@@ -361,8 +366,15 @@ export async function retiredCallLogs(root?: string): Promise<Array<{ page: stri
  * more failed attempt (unavailable after CALL_SUMMARY_MAX_ATTEMPTS). Returns
  * the new state, or null when the page is gone or no longer pending.
  */
-export async function recordCallSummary(
+export function recordCallSummary(
   page: string, summary: string | null, root?: string, options: { countAttempt?: boolean } = {},
+): Promise<CallSummaryState | null> {
+  // It looks for the page itself, so one held by a reset finds nothing to write.
+  return withMemoryWork(() => recordCallSummaryNow(page, summary, root, options), { afterReset: 'run' });
+}
+
+async function recordCallSummaryNow(
+  page: string, summary: string | null, root: string | undefined, options: { countAttempt?: boolean },
 ): Promise<CallSummaryState | null> {
   const countAttempt = options.countAttempt ?? true;
   const base = memoryPaths(root).root;

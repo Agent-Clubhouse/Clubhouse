@@ -2,9 +2,15 @@
 import { createHash } from 'crypto';
 import { parseHandoff, type Handoff } from '../../shared/handoffs';
 import { memoryWrite } from './dispatcher/dispatcher-memory';
+import { withMemoryWork } from './dispatcher/dispatcher-memory-gate';
 import { dayKey } from './dispatcher/dispatcher-memory-timeline';
 
-export async function recordFederationHandoff(input: Handoff, label: string, root?: string): Promise<void> {
+export function recordFederationHandoff(input: Handoff, label: string, root?: string): Promise<void> {
+  // Written from the agreement, not from memory, so one held by a reset is still right after it.
+  return withMemoryWork(() => recordHandoffNow(input, label, root), { afterReset: 'run' });
+}
+
+async function recordHandoffNow(input: Handoff, label: string, root?: string): Promise<void> {
   const record = parseHandoff(input);
   const key = createHash('sha256').update(record.id).digest('hex').slice(0, 32);
   const page = `topics/remote-handoff-${key}.md`;

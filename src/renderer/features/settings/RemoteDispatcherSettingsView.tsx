@@ -197,8 +197,12 @@ export function RemoteDispatcherSettingsView({ satelliteId, hostName }: { satell
     void act(
       selected === 'clearChat' ? 'Host confirmed the chat was cleared.' : 'Host confirmed its memory was forgotten.',
       async () => {
-        await remoteCommand(satelliteId, { type: `dispatcher.${selected}`, expectedState });
-        await load();
+        try {
+          await remoteCommand(satelliteId, { type: `dispatcher.${selected}`, expectedState });
+        } finally {
+          // A confirmation works once, even when the action failed, so the next try needs a new one.
+          await load();
+        }
       },
     );
   };

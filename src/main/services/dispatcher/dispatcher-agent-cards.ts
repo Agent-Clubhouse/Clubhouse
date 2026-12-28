@@ -53,6 +53,7 @@ import {
   relativeMemoryPage,
   writeAgentCard,
 } from './dispatcher-memory';
+import { MemoryWasResetError, withMemoryWork } from './dispatcher-memory-gate';
 import { errorText } from '../../../shared/error-text';
 
 /** What the agent's Details card and the Dispatcher see for an agent with no card. */
@@ -221,6 +222,7 @@ export function cardRequestState(rec: Pick<CardRecord, 'connected' | 'request'>,
   return { state: hasCard ? 'ready' : waiting ? 'asking' : 'none', asking: waiting || (rec.connected && !!rec.request && !deliveredAt) };
 }
 
+const MEMORY_RESET_MESSAGE = 'The Dispatcher\'s memory was just reset, so the card wasn\'t saved. Try again.';
 const UNREADABLE_MESSAGE = 'Clubhouse couldn\'t read the saved agent cards, so nothing was changed. Try again.';
 
 function parseStore(text: string): CardStore {
@@ -357,6 +359,16 @@ export class AgentCards {
     project: { path: string; name?: string },
     taken: Map<string, string>,
   ): Promise<boolean> {
+    // One held by a reset runs after it, from the pages that are there then.
+    return withMemoryWork(() => this.syncAgentNow(store, agent, project, taken), { afterReset: 'run' });
+  }
+
+  private async syncAgentNow(
+    store: CardStore,
+    agent: DurableAgentConfig,
+    project: { path: string; name?: string },
+    taken: Map<string, string>,
+  ): Promise<boolean> {
     const root = this.deps.memoryRoot;
     const current = store.agents[agent.id];
     const page = this.pageName(agent, project.name, taken);
@@ -486,15 +498,27 @@ export class AgentCards {
       }
       if (!rec?.connected) return { ok: false, error: by.notConnected };
       const root = this.deps.memoryRoot;
-      const existing = await readAgentCard(rec.page, root);
-      const card: Partial<AgentCardFields> = { ...(existing ? parseCard(existing) : {}) };
-      for (const [key] of FIELD_LABELS) {
-        const value = fields[key];
-        if (value !== undefined) card[key] = oneLine(value).slice(0, by.maxField);
+      const { page } = rec;
+      let text: string;
+      try {
+        // Read and written as one job: fields left out keep what the card says now, never what a reset erased.
+        text = await withMemoryWork(async () => {
+          const existing = await readAgentCard(page, root);
+          const card: Partial<AgentCardFields> = { ...(existing ? parseCard(existing) : {}) };
+          for (const [key] of FIELD_LABELS) {
+            const value = fields[key];
+            if (value !== undefined) card[key] = oneLine(value).slice(0, by.maxField);
+          }
+          const next = renderCard(card);
+          if (next) await writeAgentCard(page, next, root, by.reason);
+          return next;
+        });
+      } catch (err) {
+        // telemetry-exempt: a reset came first; the caller is told and can save again
+        if (err instanceof MemoryWasResetError) return { ok: false, error: MEMORY_RESET_MESSAGE };
+        throw err;
       }
-      const text = renderCard(card);
       if (!text) return { ok: false, error: by.empty };
-      await writeAgentCard(rec.page, text, root, by.reason);
       rec[by.savedAt] = this.iso();
       delete rec.request;
       await this.save();

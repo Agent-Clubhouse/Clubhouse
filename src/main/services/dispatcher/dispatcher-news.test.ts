@@ -21,7 +21,7 @@ vi.mock('./dispatcher-channel', () => ({
 }));
 
 import {
-  _resetDispatcherNewsForTesting, _whenNewsSavedForTesting, createGroupChatDelivery, getNewsStatePath, heldNews, installGroupChat,
+  _resetDispatcherNewsForTesting, _whenNewsSavedForTesting, createGroupChatDelivery, getNewsStatePath, forgetHeldNews, heldNews, installGroupChat,
   type ChatDecision, type ChatHold, type ChatMessage, type GroupChatDeps,
 } from './dispatcher-news';
 import { recordAgentMessage } from './dispatcher-news-inbox';
@@ -179,6 +179,16 @@ describe('news that never reached the chat (#3193)', () => {
     expect(heldNews()).toEqual([]);
     checkIn.notDelivered!();
     expect(heldNews().map((n) => n.text)).toEqual(['Lint is green.']);
+  });
+
+  it('doesn\'t hold again what was forgotten meanwhile, only what came after (#6754)', async () => {
+    const deliver = createGroupChatDelivery(deps().deps);
+    await deliver({ message: 'Lint is green.', from: 'api-lead', kind: 'routine' });
+    const checkIn = shown(await deliver({ message: 'One thing changed.', kind: 'check_in' }));
+    expect(await forgetHeldNews()).toBe(0);
+    await deliver({ message: 'Docs merged.', from: 'api-lead', kind: 'routine' });
+    checkIn.notDelivered!();
+    expect(heldNews().map((n) => n.text)).toEqual(['Docs merged.']);
   });
 });
 

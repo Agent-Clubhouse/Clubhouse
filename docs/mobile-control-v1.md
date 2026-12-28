@@ -1676,6 +1676,8 @@ A token that doesn't match now is 409 `stale_state` (message: "This changed sinc
 
 **`dispatcher.forgetEverything`** `{expectedState}`: its memory goes and starts over empty, as Settings > Dispatcher's Forget everything does, on or off. This can't be undone. Its chat, agents, connections and Actions stay. Result `{removed, heldNews}`: folders removed, and news held for the next check-in that was dropped. Desktop words: "Forget everything?" and "<name> forgets its notes on your agents and your work, its timeline, and news waiting for the next check-in. This can’t be undone. Your agents, connections, Actions and its chat stay."
 
+It succeeds only when everything it erases is gone. When something can't be erased (a file another program holds open, say), it erases the rest and the command fails with the generic `command_failed`. The confirmation is used up either way: read the route again, ask again, and a new command finishes the job (#6754).
+
 Fixtures: `dispatcher-settings.json` (the route off, on, off again after a forget (`offWithMemory`), and with the models chosen by hand, with `notHonored` from the agent settings in both modes), and `commands/dispatcher.update.json`, `dispatcher.setModels.json`, `dispatcher.clearChat.json` and `dispatcher.forgetEverything.json` with every refusal.
 
 ## Project state

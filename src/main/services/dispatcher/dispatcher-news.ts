@@ -30,7 +30,7 @@
  * The triage state (news held for a check-in, what was shown) is kept in
  * `dispatcher-news.json` beside the Dispatcher's folders, not in memory, and
  * survives a restart. Clear chat leaves it alone; Forget everything drops the
- * held news (clearHeldNews).
+ * held news (forgetHeldNews).
  */
 import * as path from 'path';
 import { serialQueue } from '../../util/serial-queue';
@@ -104,6 +104,10 @@ let state: TriageState | null = null;
 let loaded = false;
 /** Held news was forgotten before the file could be read, so its held news is dropped too. */
 let heldForgotten = false;
+/** Bumped each time held news is forgotten, so news taken before that is never put back. */
+let forgets = 0;
+/** Why the last save failed: the file still holds what it held before. */
+let unsaved: { error: unknown } | null = null;
 const saves = serialQueue();
 
 export function getNewsStatePath(): string {
@@ -157,7 +161,13 @@ function writeState(next: TriageState): void {
 function persist(next: TriageState): void {
   const file = getNewsStatePath();
   const body = JSON.stringify(next, null, 2);
-  void saves(() => saveStateFile(file, body, (err) => logFailure(NS, 'Dispatcher news state not saved', err)));
+  void saves(async () => {
+    unsaved = null;
+    await saveStateFile(file, body, (error) => {
+      unsaved = { error };
+      logFailure(NS, 'Dispatcher news state not saved', error);
+    });
+  });
 }
 
 /** News waiting for the next check-in, for the check-in itself and for tests. */
@@ -167,13 +177,24 @@ export function heldNews(): readonly HeldNews[] {
 
 /**
  * Forget everything (#3046): drop the news held for the next check-in, so a
- * later check-in doesn't bring back what was forgotten. What was shown stays. Returns how many were dropped.
+ * later check-in doesn't bring back what was forgotten. What was shown stays.
+ * Resolves with how many were dropped once the file no longer holds them, and
+ * rejects when it still might.
  */
-export function clearHeldNews(): number {
+export async function forgetHeldNews(): Promise<number> {
   const current = readState();
+  forgets++;
   if (!loaded) heldForgotten = true;
   const dropped = current.held.length;
   if (dropped > 0) writeState({ ...current, held: [] });
+  await saves.settled();
+  // This save or an earlier one failed, so the file may still hold news that has left memory.
+  if (unsaved && loaded) {
+    persist(readState());
+    await saves.settled();
+  }
+  if (unsaved) throw unsaved.error;
+  if (!loaded) throw new Error('The news held for the next check-in could not be read, so it was not cleared.');
   return dropped;
 }
 
@@ -326,11 +347,14 @@ export function createGroupChatDelivery(deps: GroupChatDeps = {}): (report: Chat
 
     // News to show is remembered as shown now, so a repeat sent meanwhile is caught, and undone if it never reaches the chat.
     writeState(applyTriage(before, item, decision, at));
+    const forgetsThen = forgets;
     if (decision.show === 'never') return { hold: 'never', reason: NEVER_REASONS[decision.reason] };
     if (decision.show === 'later') return { hold: 'later', reason: LATER_REASONS[decision.reason] };
     const settled = request && decision.show === 'now' ? settleRequest(request.id, decision.reason, at) : null;
     const notDelivered = () => {
-      writeState(revertShown(readState(), item, decision));
+      // What a check-in took is held again, unless it was forgotten meanwhile.
+      const undo = decision.show === 'check_in' && forgets !== forgetsThen ? { ...decision, held: [] } : decision;
+      writeState(revertShown(readState(), item, undo));
       if (settled) restoreRequest(settled, now());
     };
     if (decision.show === 'check_in') return { ...checkInMessage(cleaned, decision.held), notDelivered };

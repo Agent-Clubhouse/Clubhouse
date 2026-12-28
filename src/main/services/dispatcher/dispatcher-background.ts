@@ -43,6 +43,7 @@ import {
 import { getDispatcherBehaviorPlan, onDispatcherBehaviorChanged } from './dispatcher-behavior';
 import { observeMemoryPage, readMemoryAccess, readIfExists } from './dispatcher-memory';
 import { getDispatcherAgentId, getDispatcherState, onDispatcherChanged } from './dispatcher-service';
+import { MemoryWasResetError, withMemoryWork } from './dispatcher-memory-gate';
 import { listMemoryPages, measureMemoryHealth, runMemoryUpkeep, type MemoryPage, type UpkeepReport } from './dispatcher-upkeep';
 import { dispatcherTelemetryActive, recordMemoryHealth, recordMemoryUpkeep } from '../../telemetry/dispatcher-telemetry';
 import { startDispatcherUsage } from './dispatcher-usage';
@@ -237,19 +238,27 @@ export function runDispatcherUpkeep(): Promise<{ send: string } | { skip: string
     let report: UpkeepReport;
     let changed: MemoryPage[];
     try {
-      report = await runMemoryUpkeep(new Date(now), { root });
-      const checkedAt = deps.now();
-      const pages = await listMemoryPages(root, checkedAt);
-      for (const { page } of pages) await observeMemoryPage(page, root, checkedAt);
-      const access = await readMemoryAccess(root);
-      changed = pages.filter((p) => {
-        const entry = access[p.page];
-        const updated = entry?.lastAgentWrite ?? (entry?.lastClubhouseWrite ? 0 : p.updatedAt ?? p.mtimeMs);
-        return updated > since && reviewable(p);
-      });
+      let checkedAt = now;
+      ({ report, changed } = await withMemoryWork(async () => {
+        const done = await runMemoryUpkeep(new Date(now), { root });
+        checkedAt = deps.now();
+        const pages = await listMemoryPages(root, checkedAt);
+        for (const { page } of pages) await observeMemoryPage(page, root, checkedAt);
+        const access = await readMemoryAccess(root);
+        return {
+          report: done,
+          changed: pages.filter((p) => {
+            const entry = access[p.page];
+            const updated = entry?.lastAgentWrite ?? (entry?.lastClubhouseWrite ? 0 : p.updatedAt ?? p.mtimeMs);
+            return updated > since && reviewable(p);
+          }),
+        };
+      }));
       await fsp.mkdir(path.dirname(deps.stateFile()), { recursive: true });
       await replaceFile(deps.stateFile(), `${JSON.stringify({ lastCheckedAt: checkedAt } satisfies UpkeepState)}\n`, undefined);
     } catch (err) {
+      // telemetry-exempt: a reset came first, so there is nothing to keep up; the next run checks what is there then
+      if (err instanceof MemoryWasResetError) return { skip: 'Memory was just reset; nothing needed checking.' };
       recordMemoryUpkeep({ outcome: 'error' });
       throw err;
     }

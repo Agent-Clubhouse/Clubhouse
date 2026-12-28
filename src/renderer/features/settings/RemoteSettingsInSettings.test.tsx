@@ -426,6 +426,24 @@ describe('Remote Dispatcher page inside regular Settings (#4700)', () => {
     await waitFor(() => expect(remoteCommand).toHaveBeenLastCalledWith('mini', { type: 'dispatcher.forgetEverything', expectedState: 'forget-token' }));
   });
 
+  it('reads a new confirmation after a reset that failed, so the next try works (#6754)', async () => {
+    render(<MainContentView />);
+    const forget = await screen.findByRole('button', { name: 'Forget everything' });
+    vi.mocked(remoteCommand).mockRejectedValueOnce(new Error('The host could not finish.')).mockResolvedValueOnce({ removed: 1 });
+    vi.mocked(remoteRead).mockResolvedValue({ ...dispatcherData(), forgetEverything: { expectedState: 'second-token' } } as never);
+
+    fireEvent.click(forget);
+    fireEvent.click(screen.getByTestId('confirm-destructive-confirm'));
+    expect(await screen.findByRole('alert')).toHaveTextContent('The host could not finish.');
+    expect(remoteCommand).toHaveBeenLastCalledWith('mini', { type: 'dispatcher.forgetEverything', expectedState: 'forget-token' });
+
+    await waitFor(() => expect(forget).toBeEnabled());
+    fireEvent.click(forget);
+    fireEvent.click(screen.getByTestId('confirm-destructive-confirm'));
+    expect(await screen.findByText('Host confirmed its memory was forgotten.')).toBeInTheDocument();
+    expect(remoteCommand).toHaveBeenLastCalledWith('mini', { type: 'dispatcher.forgetEverything', expectedState: 'second-token' });
+  });
+
   it('fences Dispatcher usage across connection generation renewal and pairing ABA', async () => {
     render(<MainContentView />);
     await screen.findByRole('table', { name: 'Dispatcher usage on Mac Mini' });

@@ -146,6 +146,13 @@ describe('migrateNotesToMemory', () => {
     expect(fs.existsSync(path.join(memoryRoot, 'topics', 'b.md'))).toBe(true);
   });
 
+  it('lists every archive in order, past a gap, and nothing that isn\'t one (#6754)', async () => {
+    for (const name of ['-10', '-3', '', '-old', '-1', '-02', 'd']) fs.mkdirSync(`${archive}${name}`, { recursive: true });
+    expect(await listNotesArchives(archive)).toEqual([archive, `${archive}-3`, `${archive}-10`]);
+    fs.rmdirSync(archive);
+    expect(await listNotesArchives(archive)).toEqual([`${archive}-3`, `${archive}-10`]);
+  });
+
   it('removes an empty notes folder without archiving it', async () => {
     fs.mkdirSync(notesDir, { recursive: true });
     expect(await migrateNotesToMemory(opts())).toEqual({ migrated: true, pages: [], archive: null });

@@ -35,6 +35,7 @@ import {
   setIndexSection,
   memoryWrite,
 } from './dispatcher-memory';
+import { withMemoryWork } from './dispatcher-memory-gate';
 
 const NS = 'core:dispatcher';
 const DAY_NOTE = /^\d{4}-\d{2}-\d{2}\.md$/i;
@@ -91,9 +92,14 @@ async function freeArchiveDir(first: string): Promise<string> {
  * clears these along with memory.
  */
 export async function listNotesArchives(first: string = getDispatcherNotesArchivePath()): Promise<string[]> {
-  const found: string[] = [];
-  for (let n = 1; await exists(archiveCandidate(first, n)); n++) found.push(archiveCandidate(first, n));
-  return found;
+  const names = await orIfMissing(fsp.readdir(path.dirname(first)), []);
+  const base = path.basename(first);
+  // Read from the folder, not counted up from the first: a reset that stopped partway can leave a gap.
+  return names
+    .map((name) => ({ name, n: name === base ? 1 : name.startsWith(`${base}-`) && /^([2-9]|[1-9]\d+)$/.test(name.slice(base.length + 1)) ? Number(name.slice(base.length + 1)) : 0 }))
+    .filter(({ n }) => n > 0)
+    .sort((a, b) => a.n - b.n)
+    .map(({ name }) => path.join(path.dirname(first), name));
 }
 
 /** Every regular file under `dir`, relative to it, sorted. */
@@ -157,7 +163,11 @@ async function moveDir(from: string, to: string): Promise<void> {
 }
 
 /** Sort `notes/` into memory and retire it. See the file comment. */
-export async function migrateNotesToMemory(options: NotesMigrationOptions = {}): Promise<NotesMigrationResult> {
+export function migrateNotesToMemory(options: NotesMigrationOptions = {}): Promise<NotesMigrationResult> {
+  return withMemoryWork(() => migrateNotesNow(options), { afterReset: 'run' });
+}
+
+async function migrateNotesNow(options: NotesMigrationOptions): Promise<NotesMigrationResult> {
   const notesDir = options.notesDir ?? getDispatcherNotesPath();
   const root = options.memoryRoot ?? getDispatcherMemoryPath();
   const paths = await ensureMemoryLayout(root);

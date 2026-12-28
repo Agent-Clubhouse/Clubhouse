@@ -15,12 +15,17 @@ import { keyedSerialQueue } from '../../util/serial-queue';
  *
  * Every helper takes the memory root, defaulting to the Dispatcher's, so tests
  * and later callers can point it anywhere. Nothing here knows about a provider.
+ *
+ * Everything that writes here runs through dispatcher-memory-gate, so Forget
+ * everything never overlaps a save. A caller that reads memory and then writes
+ * from it wraps both in one withMemoryWork.
  */
 import * as fs from 'fs';
 import * as fsp from 'fs/promises';
 import * as path from 'path';
 import { createHash, randomBytes } from 'crypto';
 import { orIfMissing } from '../../util/missing-file';
+import { withMemoryWork } from './dispatcher-memory-gate';
 import { getDispatcherMemoryPath } from './dispatcher-paths';
 import { isRecord } from '../../../shared/records';
 import { copyFields, matching, openRecord, optional, text as textUpTo, type Checked } from '../../../shared/shapes';
@@ -87,7 +92,11 @@ export function readIfExists(file: string): Promise<string | null> {
 }
 
 /** Create the folders and a starting index. Leaves anything already there alone. */
-export async function ensureMemoryLayout(root?: string): Promise<MemoryPaths> {
+export function ensureMemoryLayout(root?: string): Promise<MemoryPaths> {
+  return withMemoryWork(() => ensureMemoryLayoutNow(root), { afterReset: 'run' });
+}
+
+async function ensureMemoryLayoutNow(root?: string): Promise<MemoryPaths> {
   const paths = memoryPaths(root);
   for (const dir of [paths.agents, paths.timeline, paths.topics]) {
     await fsp.mkdir(dir, { recursive: true });
@@ -168,7 +177,17 @@ export async function loadIndex(root?: string, cap: number = MEMORY_INDEX_CAP_BY
  * index keeps pointing at everything it can. Running it again with the same
  * lines changes nothing.
  */
-export async function setIndexSection(
+export function setIndexSection(
+  title: string,
+  lines: string[],
+  overflow: (left: number) => string,
+  root?: string,
+  cap: number = MEMORY_INDEX_CAP_BYTES,
+): Promise<string> {
+  return withMemoryWork(() => setIndexSectionNow(title, lines, overflow, root, cap));
+}
+
+async function setIndexSectionNow(
   title: string,
   lines: string[],
   overflow: (left: number) => string,
@@ -258,10 +277,12 @@ export async function readAgentPage(agent: string, root?: string): Promise<Agent
 const withPageLock = keyedSerialQueue();
 
 /** Hold the same lock as tool writes while retiring a source page. */
-export async function withMemoryPageLock<T>(page: string, root: string, fn: (file: string) => Promise<T>): Promise<T> {
-  const { resolveMemoryPage } = await import('./dispatcher-memory-reader');
-  const file = await resolveMemoryPage(page, root, true);
-  return withPageLock(`write:${file}`, () => fn(file));
+export function withMemoryPageLock<T>(page: string, root: string, fn: (file: string) => Promise<T>): Promise<T> {
+  return withMemoryWork(async () => {
+    const { resolveMemoryPage } = await import('./dispatcher-memory-reader');
+    const file = await resolveMemoryPage(page, root, true);
+    return withPageLock(`write:${file}`, () => fn(file));
+  });
 }
 
 /** A page's existing title, so a write that doesn't set one keeps it (a peer's label, #3349). */
@@ -293,17 +314,18 @@ export function remoteDispatcherPageName(address: string): string {
 
 /** Write a remote Dispatcher's card from what its link says, titled by its label, keeping the notes. */
 export function writeRemoteDispatcherCard(address: string, label: string, card: string, root?: string): Promise<AgentPage> {
-  return writeAgentSection(remoteDispatcherPageName(address), 'card', card, root, 'peer card', label);
+  // Written from the link, not from memory, so one held by a reset is still right after it.
+  return withMemoryWork(() => writeAgentSection(remoteDispatcherPageName(address), 'card', card, root, 'peer card', label), { afterReset: 'run' });
 }
 
 /** Replace the agent's card, keeping the Dispatcher's notes. */
 export function writeAgentCard(agent: string, card: string, root?: string, reason: string = 'card'): Promise<AgentPage> {
-  return writeAgentSection(agent, 'card', card, root, reason);
+  return withMemoryWork(() => writeAgentSection(agent, 'card', card, root, reason));
 }
 
 /** Replace the Dispatcher's notes on an agent, keeping the agent's card. */
 export function writeAgentNotes(agent: string, notes: string, root?: string): Promise<AgentPage> {
-  return writeAgentSection(agent, 'notes', notes, root);
+  return withMemoryWork(() => writeAgentSection(agent, 'notes', notes, root));
 }
 
 /**
@@ -325,7 +347,11 @@ export async function agentPageExists(agent: string, root?: string): Promise<boo
 }
 
 /** Give the agent a page with the placeholder card, unless it has one. Never changes a page that exists. */
-export async function ensureAgentPage(agent: string, root?: string): Promise<void> {
+export function ensureAgentPage(agent: string, root?: string): Promise<void> {
+  return withMemoryWork(() => ensureAgentPageNow(agent, root), { afterReset: 'run' });
+}
+
+async function ensureAgentPageNow(agent: string, root?: string): Promise<void> {
   await ensureMemoryLayout(root);
   const file = agentPagePath(agent, root);
   await withPageLock(file, async () => {
@@ -339,7 +365,11 @@ export async function ensureAgentPage(agent: string, root?: string): Promise<voi
  * keeping both sections. When a page already has the new name, the moved card
  * replaces its card and the two sets of notes are kept, the old page's last.
  */
-export async function moveAgentPage(from: string, to: string, root?: string): Promise<void> {
+export function moveAgentPage(from: string, to: string, root?: string): Promise<void> {
+  return withMemoryWork(() => moveAgentPageNow(from, to, root), { afterReset: 'run' });
+}
+
+async function moveAgentPageNow(from: string, to: string, root?: string): Promise<void> {
   const fromFile = agentPagePath(from, root);
   const toFile = agentPagePath(to, root);
   if (fromFile === toFile) {
@@ -528,7 +558,11 @@ async function updateMemoryAccess(page: string, update: (entry: MemoryAccess) =>
   });
 }
 
-export async function recordMemoryRead(page: string, root?: string, now: number = Date.now()): Promise<void> {
+export function recordMemoryRead(page: string, root?: string, now: number = Date.now()): Promise<void> {
+  return withMemoryWork(() => recordMemoryReadNow(page, root, now));
+}
+
+async function recordMemoryReadNow(page: string, root: string | undefined, now: number): Promise<void> {
   // Snapshot evidence must not consume the bounded active-page access pool or
   // evict metadata used by upkeep. Readers pass confined canonical paths.
   if (page.replace(/\\/g, '/').toLowerCase().startsWith(`${MEMORY_HISTORY_DIR}/`)) return;
@@ -565,7 +599,11 @@ async function rememberVersion(page: string, text: string, root: string, now: nu
   await prunePageHistory(dir, now);
 }
 
-export async function pruneMemoryHistory(root: string = getDispatcherMemoryPath(), now: number = Date.now()): Promise<void> {
+export function pruneMemoryHistory(root: string = getDispatcherMemoryPath(), now: number = Date.now()): Promise<void> {
+  return withMemoryWork(() => pruneMemoryHistoryNow(root, now));
+}
+
+async function pruneMemoryHistoryNow(root: string, now: number): Promise<void> {
   const { resolveMemoryPage } = await import('./dispatcher-memory-reader');
   await resolveMemoryPage(`${MEMORY_HISTORY_DIR}/snapshot.md`, root, true);
   const walk = async (dir: string): Promise<void> => {
@@ -576,7 +614,11 @@ export async function pruneMemoryHistory(root: string = getDispatcherMemoryPath(
   await walk(path.join(root, MEMORY_HISTORY_DIR));
 }
 
-export async function moveMemoryHistory(from: string, to: string, root: string = getDispatcherMemoryPath()): Promise<void> {
+export function moveMemoryHistory(from: string, to: string, root: string = getDispatcherMemoryPath()): Promise<void> {
+  return withMemoryWork(() => moveMemoryHistoryNow(from, to, root));
+}
+
+async function moveMemoryHistoryNow(from: string, to: string, root: string): Promise<void> {
   const source = await historyPath(from, root);
   const target = await historyPath(to, root);
   if (source === target) return;
@@ -594,7 +636,11 @@ function sameStamp(a: MemoryFileStamp | undefined, b: MemoryFileStamp): boolean 
 }
 
 /** Observe direct edits without rewriting the page. Unobserved legacy bytes have no recoverable prior version. */
-export async function observeMemoryPage(page: string, root: string = getDispatcherMemoryPath(), now: number = Date.now()): Promise<void> {
+export function observeMemoryPage(page: string, root: string = getDispatcherMemoryPath(), now: number = Date.now()): Promise<void> {
+  return withMemoryWork(() => observeMemoryPageNow(page, root, now));
+}
+
+async function observeMemoryPageNow(page: string, root: string, now: number): Promise<void> {
   const realRoot = await fsp.realpath(root);
   await withPageLock(`write:${path.join(realRoot, page)}`, async () => {
     const text = await readIfExists(path.join(root, page));
@@ -623,8 +669,14 @@ export interface MemoryWriteOptions {
 }
 
 /** All Clubhouse page writes: previous bytes, stamped topics, bounded metadata and a current snapshot. */
-export async function memoryWrite(
+export function memoryWrite(
   page: string, content: string | ((previous: string | null) => string), reason: string, root: string = getDispatcherMemoryPath(), options: MemoryWriteOptions = {},
+): Promise<string> {
+  return withMemoryWork(() => memoryWriteNow(page, content, reason, root, options));
+}
+
+async function memoryWriteNow(
+  page: string, content: string | ((previous: string | null) => string), reason: string, root: string, options: MemoryWriteOptions,
 ): Promise<string> {
   if (reason.length > 80) throw new Error('Memory write reason is too long.');
   const { resolveMemoryPage, MemoryReadError } = await import('./dispatcher-memory-reader');

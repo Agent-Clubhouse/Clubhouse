@@ -7,11 +7,18 @@
  */
 import { removeTestTempDirSync } from '../../../test/temp-dir';
 import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { AsyncLocalStorage } from 'async_hooks';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 
-const h = vi.hoisted(() => ({ base: '', enabled: false, switches: 0 }));
+const h = vi.hoisted(() => ({ base: '', enabled: false, switches: 0, onRm: null as null | ((target: string) => Promise<void>) }));
+
+vi.mock('fs/promises', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('fs/promises')>();
+  const rm: typeof actual.rm = async (target, options) => { await h.onRm?.(String(target)); await actual.rm(target, options); };
+  return { ...actual, rm, default: { ...actual, rm } };
+});
 
 vi.mock('./base-dir', () => ({ getBaseDirPath: () => h.base }));
 vi.mock('./log-service', () => ({ appLog: vi.fn() }));
@@ -37,7 +44,7 @@ vi.mock('./dispatcher/dispatcher-service', () => ({
 
 import { buildDispatcherSettings, buildForgetConfirmation, forgetDispatcherFromPhone } from './mobile-dispatcher-settings';
 import { _resetDispatcherNewsForTesting, _whenNewsSavedForTesting, heldNews } from './dispatcher/dispatcher-news';
-import { DEFAULT_INDEX } from './dispatcher/dispatcher-memory';
+import { DEFAULT_INDEX, writeRemoteDispatcherCard } from './dispatcher/dispatcher-memory';
 import { getDispatcherMemoryPath } from './dispatcher/dispatcher-paths';
 
 h.base = fs.mkdtempSync(path.join(os.tmpdir(), 'mobile-forget-scope-'));
@@ -71,7 +78,7 @@ function intact(): void {
 }
 
 beforeEach(async () => {
-  h.enabled = false; h.switches = 0;
+  h.enabled = false; h.switches = 0; h.onRm = null;
   await _resetDispatcherNewsForTesting();
   fs.rmSync(h.base, { recursive: true, force: true });
   fs.mkdirSync(h.base, { recursive: true });
@@ -134,5 +141,40 @@ describe('a phone\'s Forget everything is bound to everything it erases (#4663)'
     await _whenNewsSavedForTesting();
     expect(fs.readFileSync(inBase('actions.json'), 'utf8')).toBe('{"actions":[{"id":"act_1"}]}');
     expect(await refusal(forgetDispatcherFromPhone(token, PHONE, allow))).toMatchObject({ code: 'stale_state' });
+  });
+});
+
+describe('a phone\'s Forget everything that overlaps a save or fails partway (#6754)', () => {
+  /** Starts work as the rest of the app would, not as part of the reset it interrupts. */
+  const elsewhere = AsyncLocalStorage.snapshot();
+  const pause = (ms: number) => new Promise<void>((resolve) => { setTimeout(resolve, ms); });
+
+  it('holds a save made during it, and succeeds', async () => {
+    const token = await offToken();
+    let save: Promise<unknown> | undefined;
+    h.onRm = async (target) => {
+      if (save || target !== path.join(memory(), 'history')) return;
+      save = elsewhere(() => writeRemoteDispatcherCard('m:x', 'Mini', 'On another computer'));
+      // Time enough to land, if nothing held it.
+      await Promise.race([save, pause(50)]);
+      expect(fs.readdirSync(path.join(memory(), 'agents'))).toEqual([]);
+    };
+    expect(await forgetDispatcherFromPhone(token, PHONE, allow)).toEqual({ removed: 3, heldNews: 1 });
+    await save;
+    expect(fs.readdirSync(path.join(memory(), 'agents'))).toHaveLength(1);
+  });
+
+  it('fails when something can\'t be erased; its confirmation is used up, and a fresh one finishes it', async () => {
+    const token = await offToken();
+    const stuck = inBase('dispatcher', 'notes-archive');
+    h.onRm = async (target) => { if (target === stuck) throw Object.assign(new Error('EBUSY: resource busy or locked'), { code: 'EBUSY' }); };
+    await expect(forgetDispatcherFromPhone(token, PHONE, allow)).rejects.toThrow('EBUSY');
+    expect(fs.existsSync(path.join(stuck, 'old.md'))).toBe(true);
+
+    h.onRm = null;
+    expect(await refusal(forgetDispatcherFromPhone(token, PHONE, allow))).toMatchObject({ code: 'stale_state' });
+    await forgetDispatcherFromPhone(await offToken(), PHONE, allow);
+    expect(fs.existsSync(stuck)).toBe(false);
+    expect(fs.readFileSync(path.join(memory(), 'index.md'), 'utf8')).toBe(DEFAULT_INDEX);
   });
 });

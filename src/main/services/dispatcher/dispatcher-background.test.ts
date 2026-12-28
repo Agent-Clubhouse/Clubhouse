@@ -37,6 +37,7 @@ import {
 } from './dispatcher-background';
 import { MEMORY_INDEX_CAP_BYTES, renderTopicPage } from './dispatcher-memory';
 import * as memoryFiles from './dispatcher-memory';
+import { withMemoryReset } from './dispatcher-memory-gate';
 import { captureEvents, type EventCapture } from '../../telemetry/__test-utils__/event-capture';
 
 const DISPATCHER = 'disp-1';
@@ -197,6 +198,21 @@ describe('the upkeep gate', () => {
 
   it('sends nothing for an empty memory', async () => {
     expect(await runDispatcherUpkeep()).toHaveProperty('skip');
+  });
+
+  it('a run held by a memory reset is skipped, not failed (#6754)', async () => {
+    topic('topics/checkout.md', 'unconfirmed', 60_000);
+    let release!: () => void;
+    const reset = withMemoryReset(() => new Promise<void>((resolve) => { release = resolve; }));
+    // It reads its own state file first, then waits for the reset.
+    const read = vi.spyOn(memoryFiles, 'readIfExists');
+    const upkeep = runDispatcherUpkeep();
+    await vi.waitFor(() => expect(read.mock.settledResults[0]?.type).toBe('fulfilled'));
+    await new Promise((resolve) => { setImmediate(resolve); });
+    release();
+    await reset;
+    expect(await upkeep).toEqual({ skip: 'Memory was just reset; nothing needed checking.' });
+    expect(fs.existsSync(path.join(tmp, 'dispatcher-upkeep.json'))).toBe(false);
   });
 
   it('uses Updated rather than mtime to select topic reviews', async () => {

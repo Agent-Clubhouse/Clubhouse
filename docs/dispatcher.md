@@ -77,7 +77,7 @@ Tests: `dispatcher-service.test.ts` ("1.0 default"), `e2e/layout-default.spec.ts
 | Auto minimum and maximum levels | #3044 | Auto mapping |
 | Behavior: Light, Standard, Thorough; composer chip | #3045 | `shared/dispatcher-behavior.ts`, `features/dispatcher/BehaviorChip.tsx` |
 | Choose models yourself: a provider, model, effort and context per job | #3191 | `shared/dispatcher-models.ts`, `dispatcher-models.ts`, `features/settings/DispatcherSettingsView.tsx` |
-| Settings page with Connected agents and Forget everything | #3046 | `features/settings/DispatcherSettingsView.tsx`, `dispatcher-forget.ts`, `dispatcher-connected-agents.ts` |
+| Settings page with Connected agents and Forget everything | #3046 | `features/settings/DispatcherSettingsView.tsx`, `dispatcher-forget.ts`, `dispatcher-memory-gate.ts`, `dispatcher-connected-agents.ts` |
 | First-run setup, personality and presets, Try it out | #3047 | `dispatcher-setup.ts`, `shared/dispatcher-personality.ts`, `features/dispatcher/DispatcherSetup.tsx` |
 | Teaching: intro, suggestions, "What else can you do?" from real grants | #3048 | `shared/dispatcher-teaching.ts` |
 | An agent's Dispatcher card in Details | #3049 | `features/agents/details/DispatcherCard.tsx` |
@@ -194,6 +194,14 @@ A switch under Behavior in Settings > Dispatcher. Off, Behavior gives both agent
 ## Forget everything
 
 Clears `memory/` (including `memory/archive/` and `memory/history/`), `dispatcher/memory-access.json`, an unsorted `notes/`, every `notes-archive*`, and news held for the next check-in, then makes a fresh index and rewrites its instructions. It never touches its agents, connections, links, permissions, Actions, Behavior, personality, usage history or its chat. Clear chat is the separate way to start the chat over.
+
+It never overlaps a save (#6754). Everything in Clubhouse that writes memory runs through `dispatcher-memory-gate.ts`:
+
+- **Order.** A reset waits for the saves under way, erases what they wrote with the rest, and holds new ones until it ends. The fresh index, and the history and access entries that writing it leaves, are dealt with before it lets go.
+- **Held saves.** One composed from memory as it was is dropped: the Dispatcher's `write_memory` and an agent's card save get an error that says memory was just reset, and upkeep skips that run. One that builds what it writes from what is there now runs after the reset: card sync, another computer's card, a timeline line, a Handoff record, sorting old notes. Reads through Clubhouse's tools wait too.
+- **Success means gone.** Each delete is retried. If something still can't be erased, the rest is erased anyway and the reset fails with the reason. It also fails while held news is still in its file. Asking again finishes it, and finds every `notes-archive*` even when an earlier one is already gone.
+- **New writers.** Wrap the whole read-then-write job in `withMemoryWork`, never only the write. Don't wait for the Dispatcher service's queue inside one, since work in that queue can be held by the same reset. The instructions are rewritten after the reset lets go for that reason.
+- **Not covered.** An agent editing the files itself doesn't pass through the gate.
 
 ## Files
 
