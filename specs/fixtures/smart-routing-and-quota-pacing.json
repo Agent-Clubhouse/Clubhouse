@@ -1,0 +1,661 @@
+{
+  "schemaVersion": 1,
+  "selection": [
+    {
+      "scenario": "Measured headroom comes before a temporarily unreadable provider",
+      "inputs": {
+        "candidates": [
+          {
+            "provider": "claude-code",
+            "key": "claude-code",
+            "quotaState": "known",
+            "verified": true,
+            "load": 0,
+            "weekly": {
+              "usedPercent": 20,
+              "resetsAtMs": 1767951000000
+            }
+          },
+          {
+            "provider": "codex-cli",
+            "key": "codex-cli",
+            "quotaState": "unknown",
+            "verified": true,
+            "load": 0,
+            "quotaUnknownReason": "read_failed"
+          }
+        ],
+        "now": 1767605400000,
+        "cursors": {},
+        "options": {}
+      },
+      "expected": {
+        "provider": "claude-code",
+        "reason": "better_quota_tier",
+        "unmeasuredKeys": [
+          "codex-cli"
+        ]
+      }
+    },
+    {
+      "scenario": "Temporarily unreadable quota can be used when measured quota is low",
+      "inputs": {
+        "candidates": [
+          {
+            "provider": "claude-code",
+            "key": "claude-code",
+            "quotaState": "low",
+            "verified": true,
+            "load": 0,
+            "weekly": {
+              "usedPercent": 85,
+              "resetsAtMs": 1767951000000
+            }
+          },
+          {
+            "provider": "codex-cli",
+            "key": "codex-cli",
+            "quotaState": "unknown",
+            "verified": true,
+            "load": 0,
+            "quotaUnknownReason": "read_failed"
+          }
+        ],
+        "now": 1767605400000,
+        "cursors": {},
+        "options": {}
+      },
+      "expected": {
+        "provider": "codex-cli",
+        "reason": "unknown_fallback",
+        "unmeasuredKeys": [
+          "codex-cli"
+        ]
+      }
+    },
+    {
+      "scenario": "A provider without a quota reader is used as a last resort",
+      "inputs": {
+        "candidates": [
+          {
+            "provider": "claude-code",
+            "key": "claude-code",
+            "quotaState": "low",
+            "verified": true,
+            "load": 0,
+            "weekly": {
+              "usedPercent": 85,
+              "resetsAtMs": 1767951000000
+            }
+          },
+          {
+            "provider": "copilot-cli",
+            "key": "copilot-cli",
+            "quotaState": "unknown",
+            "verified": true,
+            "load": 0,
+            "quotaUnknownReason": "not_supported"
+          }
+        ],
+        "now": 1767605400000,
+        "cursors": {},
+        "options": {}
+      },
+      "expected": {
+        "provider": "claude-code",
+        "reason": "better_quota_tier",
+        "unmeasuredKeys": [
+          "copilot-cli"
+        ]
+      }
+    },
+    {
+      "scenario": "A provider without a quota reader is used as a last resort",
+      "inputs": {
+        "candidates": [
+          {
+            "provider": "claude-code",
+            "key": "claude-code",
+            "quotaState": "exhausted",
+            "verified": true,
+            "load": 0,
+            "weekly": {
+              "usedPercent": 100,
+              "resetsAtMs": 1767951000000
+            },
+            "quotaLimitingWindow": "weekly"
+          },
+          {
+            "provider": "copilot-cli",
+            "key": "copilot-cli",
+            "quotaState": "unknown",
+            "verified": true,
+            "load": 0,
+            "quotaUnknownReason": "not_supported"
+          }
+        ],
+        "now": 1767605400000,
+        "cursors": {},
+        "options": {}
+      },
+      "expected": {
+        "provider": "copilot-cli",
+        "reason": "last_resort_unmeasured",
+        "unmeasuredKeys": [
+          "copilot-cli"
+        ]
+      }
+    },
+    {
+      "scenario": "Reported exhaustion and the near-limit reserve both exclude candidates",
+      "inputs": {
+        "candidates": [
+          {
+            "provider": "claude-code",
+            "key": "claude-code",
+            "quotaState": "near_limit",
+            "verified": true,
+            "load": 0,
+            "weekly": {
+              "usedPercent": 95,
+              "resetsAtMs": 1767951000000
+            },
+            "quotaLimitingWindow": "weekly"
+          },
+          {
+            "provider": "codex-cli",
+            "key": "codex-cli",
+            "quotaState": "exhausted",
+            "verified": true,
+            "load": 0,
+            "weekly": {
+              "usedPercent": 100,
+              "resetsAtMs": 1767951000000
+            },
+            "quotaLimitingWindow": "weekly"
+          }
+        ],
+        "now": 1767605400000,
+        "cursors": {},
+        "options": {}
+      },
+      "expected": {
+        "provider": null,
+        "reason": null,
+        "excluded": {
+          "claude-code": "quota_near_limit",
+          "codex-cli": "quota_exhausted"
+        }
+      }
+    },
+    {
+      "scenario": "Fewer active helpers breaks a tie in measured quota",
+      "inputs": {
+        "candidates": [
+          {
+            "provider": "claude-code",
+            "key": "claude-code",
+            "quotaState": "known",
+            "verified": true,
+            "load": 2,
+            "weekly": {
+              "usedPercent": 30,
+              "resetsAtMs": 1767951000000
+            }
+          },
+          {
+            "provider": "codex-cli",
+            "key": "codex-cli",
+            "quotaState": "known",
+            "verified": true,
+            "load": 1,
+            "weekly": {
+              "usedPercent": 30,
+              "resetsAtMs": 1767951000000
+            }
+          }
+        ],
+        "now": 1767605400000,
+        "cursors": {},
+        "options": {}
+      },
+      "expected": {
+        "provider": "codex-cli",
+        "reason": "lower_load"
+      }
+    },
+    {
+      "scenario": "A reported limit applies even when the usage percentage is low",
+      "inputs": {
+        "candidates": [
+          {
+            "provider": "claude-code",
+            "key": "claude-code",
+            "verified": true,
+            "load": 0,
+            "quotaState": "exhausted",
+            "quotaLimitingWindow": "weekly",
+            "weekly": {
+              "usedPercent": 50,
+              "resetsAtMs": 1767951000000
+            }
+          },
+          {
+            "provider": "codex-cli",
+            "key": "codex-cli",
+            "verified": true,
+            "load": 0,
+            "quotaState": "known",
+            "weekly": {
+              "usedPercent": 20,
+              "resetsAtMs": 1767951000000
+            }
+          }
+        ],
+        "now": 1767605400000,
+        "cursors": {},
+        "options": {}
+      },
+      "expected": {
+        "provider": "codex-cli",
+        "reason": "better_quota_tier",
+        "excluded": {
+          "claude-code": "quota_exhausted"
+        }
+      }
+    }
+  ],
+  "buckets": [
+    {
+      "scenario": "Distinct model groups keep their own weekly limits",
+      "inputs": {
+        "provider": "antigravity-cli",
+        "nowMs": 1767605400000,
+        "model": "gemini-pro",
+        "windows": [
+          {
+            "name": "agy_bucket",
+            "group": "Claude and GPT Models",
+            "bucket": "weekly",
+            "window": "week",
+            "models": [
+              "claude-sonnet"
+            ],
+            "asOf": 1767605400000,
+            "usedPercent": 100,
+            "resetsAt": 1767691800000,
+            "limitReached": true
+          },
+          {
+            "name": "agy_bucket",
+            "group": "Gemini Models",
+            "bucket": "weekly",
+            "window": "week",
+            "models": [
+              "gemini-pro"
+            ],
+            "asOf": 1767605400000,
+            "usedPercent": 25,
+            "resetsAt": 1767778200000,
+            "limitReached": false
+          }
+        ]
+      },
+      "expected": {
+        "state": "known",
+        "scopedUsedPercent": 25,
+        "bars": [
+          {
+            "group": "Claude and GPT Models",
+            "usedPercent": 100,
+            "resetsAt": "2026-01-06T09:30:00.000Z",
+            "limitReached": true
+          },
+          {
+            "group": "Gemini Models",
+            "usedPercent": 25,
+            "resetsAt": "2026-01-07T09:30:00.000Z",
+            "limitReached": false
+          }
+        ]
+      }
+    }
+  ],
+  "budgetSelection": [
+    {
+      "scenario": "A five-hour window can protect the reserve before weekly quota runs low",
+      "inputs": {
+        "candidates": [
+          {
+            "provider": "claude-code",
+            "key": "claude-code",
+            "quotaState": "low",
+            "verified": true,
+            "load": 0,
+            "weekly": {
+              "usedPercent": 30,
+              "resetsAtMs": 1767648600000
+            },
+            "budgetQuota": {
+              "asOfMs": 1767605400000,
+              "complete": true,
+              "windows": [
+                {
+                  "name": "weekly",
+                  "usedBp": 3000,
+                  "resetsAtMs": 1767648600000
+                },
+                {
+                  "name": "fiveHour",
+                  "usedBp": 8000,
+                  "resetsAtMs": 1767609000000
+                }
+              ]
+            }
+          }
+        ],
+        "now": 1767605400000,
+        "cursors": {},
+        "options": {
+          "budget": {
+            "mode": "reset_aware",
+            "reserves": {
+              "claude-code": 20,
+              "codex-cli": 20,
+              "antigravity-cli": 20
+            }
+          },
+          "usePacing": true
+        }
+      },
+      "expected": {
+        "provider": null,
+        "reason": null,
+        "excluded": {
+          "claude-code": "auto_reserve"
+        },
+        "blockingWindow": "fiveHour",
+        "ceilingBp": 8000
+      }
+    },
+    {
+      "scenario": "An earlier reset can take precedence within reserves",
+      "inputs": {
+        "candidates": [
+          {
+            "provider": "claude-code",
+            "key": "claude-code",
+            "quotaState": "known",
+            "verified": true,
+            "load": 0,
+            "weekly": {
+              "usedPercent": 40,
+              "resetsAtMs": 1767648600000
+            },
+            "budgetQuota": {
+              "asOfMs": 1767605400000,
+              "complete": true,
+              "windows": [
+                {
+                  "name": "weekly",
+                  "usedBp": 4000,
+                  "resetsAtMs": 1767648600000
+                }
+              ]
+            }
+          },
+          {
+            "provider": "codex-cli",
+            "key": "codex-cli",
+            "quotaState": "known",
+            "verified": true,
+            "load": 0,
+            "weekly": {
+              "usedPercent": 20,
+              "resetsAtMs": 1767951000000
+            },
+            "budgetQuota": {
+              "asOfMs": 1767605400000,
+              "complete": true,
+              "windows": [
+                {
+                  "name": "weekly",
+                  "usedBp": 2000,
+                  "resetsAtMs": 1767951000000
+                }
+              ]
+            }
+          }
+        ],
+        "now": 1767605400000,
+        "cursors": {},
+        "options": {
+          "budget": {
+            "mode": "reset_aware",
+            "reserves": {
+              "claude-code": 20,
+              "codex-cli": 20,
+              "antigravity-cli": 20
+            }
+          },
+          "usePacing": true
+        }
+      },
+      "expected": {
+        "provider": "claude-code",
+        "reason": "reset_urgency",
+        "ceilingBp": 8000
+      }
+    },
+    {
+      "scenario": "A reset needs a fresh reading before a reserve can admit work",
+      "inputs": {
+        "candidates": [
+          {
+            "provider": "claude-code",
+            "key": "claude-code",
+            "quotaState": "known",
+            "verified": true,
+            "load": 0,
+            "weekly": {
+              "usedPercent": 30,
+              "resetsAtMs": 1767648600000
+            },
+            "budgetQuota": {
+              "asOfMs": 1767605400000,
+              "complete": true,
+              "windows": [
+                {
+                  "name": "weekly",
+                  "usedBp": 3000,
+                  "resetsAtMs": 1767648600000
+                },
+                {
+                  "name": "fiveHour",
+                  "usedBp": 8000,
+                  "resetsAtMs": 1767605400000
+                }
+              ]
+            }
+          }
+        ],
+        "now": 1767605400000,
+        "cursors": {},
+        "options": {
+          "budget": {
+            "mode": "reset_aware",
+            "reserves": {
+              "claude-code": 20,
+              "codex-cli": 20,
+              "antigravity-cli": 20
+            }
+          },
+          "usePacing": true
+        }
+      },
+      "expected": {
+        "provider": null,
+        "reason": null,
+        "excluded": {
+          "claude-code": "quota_incomplete"
+        }
+      }
+    },
+    {
+      "scenario": "A reset needs a fresh reading before a reserve can admit work",
+      "inputs": {
+        "candidates": [
+          {
+            "provider": "claude-code",
+            "key": "claude-code",
+            "quotaState": "known",
+            "verified": true,
+            "load": 0,
+            "weekly": {
+              "usedPercent": 30,
+              "resetsAtMs": 1767648600000
+            },
+            "budgetQuota": {
+              "asOfMs": 1767605400000,
+              "complete": true,
+              "windows": [
+                {
+                  "name": "weekly",
+                  "usedBp": 3000,
+                  "resetsAtMs": 1767648600000
+                },
+                {
+                  "name": "fiveHour",
+                  "usedBp": 500,
+                  "resetsAtMs": 1767623400000
+                }
+              ]
+            }
+          }
+        ],
+        "now": 1767605400000,
+        "cursors": {},
+        "options": {
+          "budget": {
+            "mode": "reset_aware",
+            "reserves": {
+              "claude-code": 20,
+              "codex-cli": 20,
+              "antigravity-cli": 20
+            }
+          },
+          "usePacing": true
+        }
+      },
+      "expected": {
+        "provider": "claude-code",
+        "reason": "reset_urgency"
+      }
+    }
+  ],
+  "pacing": [
+    {
+      "scenario": "An unreadable short window does not count as a weekly-only plan",
+      "inputs": {
+        "now": 1767605400000,
+        "ceilingBp": 9000,
+        "weekly": {
+          "usedBp": 3000,
+          "resetsAtMs": 1767648600000
+        },
+        "fiveHourUnreadable": true
+      },
+      "expected": null
+    },
+    {
+      "scenario": "An unreadable short window does not count as a weekly-only plan",
+      "inputs": {
+        "now": 1767605400000,
+        "ceilingBp": 9000,
+        "weekly": {
+          "usedBp": 3000,
+          "resetsAtMs": 1767648600000
+        }
+      },
+      "expected": {
+        "mode": "weekly_only",
+        "ratioSource": "none",
+        "urgency": "high"
+      }
+    },
+    {
+      "scenario": "The short-window ratio explains weekly allowance at risk",
+      "inputs": {
+        "now": 1767605400000,
+        "ceilingBp": 9000,
+        "weekly": {
+          "usedBp": 2000,
+          "resetsAtMs": 1767612600000
+        },
+        "fiveHour": {
+          "usedBp": 3000,
+          "resetsAtMs": 1767612600000
+        }
+      },
+      "expected": {
+        "mode": "five_hour_ratio",
+        "ratioSource": "default",
+        "windowsPerWeek": 3,
+        "neededFiveHourWindows": 2.33,
+        "atRiskWeeklyBp": 5000,
+        "urgency": "high"
+      }
+    },
+    {
+      "scenario": "A weekly-only plan does not need a short-window ratio",
+      "inputs": {
+        "now": 1767605400000,
+        "ceilingBp": 9000,
+        "weekly": {
+          "usedBp": 3000,
+          "resetsAtMs": 1767648600000
+        }
+      },
+      "expected": {
+        "mode": "weekly_only",
+        "ratioSource": "none",
+        "urgency": "high"
+      }
+    }
+  ],
+  "projections": [
+    {
+      "scenario": "A quota projection expires as the reading ages",
+      "inputs": {
+        "nowMs": 1767605400000,
+        "resetsAtMs": 1767612600000,
+        "staleAtMs": 1767607200001,
+        "lookback": "2h",
+        "samples": [
+          {
+            "atMs": 1767601800000,
+            "usedPercent": 20,
+            "resetsAtMs": 1767612600000
+          },
+          {
+            "atMs": 1767603600000,
+            "usedPercent": 25,
+            "resetsAtMs": 1767612600000
+          },
+          {
+            "atMs": 1767605400000,
+            "usedPercent": 30,
+            "resetsAtMs": 1767612600000
+          }
+        ]
+      },
+      "expected": {
+        "outcome": "left",
+        "leftPercent": 50,
+        "newestAt": 1767605400000,
+        "current": true,
+        "currentAfterAging": false
+      }
+    }
+  ]
+}

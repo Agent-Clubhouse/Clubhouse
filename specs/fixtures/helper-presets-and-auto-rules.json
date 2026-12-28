@@ -1,0 +1,463 @@
+{
+  "schemaVersion": 1,
+  "requests": [
+    {
+      "scenario": "An explicit provider request can use the provider's own model default",
+      "inputs": {
+        "request": {
+          "cli": "codex-cli",
+          "orchestratorCli": "claude-code"
+        },
+        "catalog": [],
+        "saved": {
+          "provider": "codex-cli",
+          "level": "hard",
+          "model": "gpt-6.1-sol",
+          "effort": "high"
+        },
+        "priorCatalog": null
+      },
+      "expected": {
+        "provider": "codex-cli",
+        "model": null,
+        "effort": null,
+        "mode": "explicit",
+        "modelSource": "cli_default",
+        "reason": "explicit_request",
+        "fallback": "none"
+      }
+    },
+    {
+      "scenario": "A difficulty request uses the orchestrator's provider and its saved preset",
+      "inputs": {
+        "request": {
+          "orchestratorCli": "claude-code",
+          "difficulty": "hard"
+        },
+        "catalog": [
+          {
+            "model": "sonnet",
+            "efforts": [
+              "medium"
+            ]
+          }
+        ],
+        "saved": {
+          "provider": "claude-code",
+          "level": "hard",
+          "model": "sonnet",
+          "effort": "medium"
+        },
+        "priorCatalog": null
+      },
+      "expected": {
+        "provider": "claude-code",
+        "model": "sonnet",
+        "effort": "medium",
+        "mode": "preset",
+        "modelSource": "custom_mapping",
+        "reason": "preset_on_cli",
+        "fallback": "none"
+      }
+    },
+    {
+      "scenario": "A named model without an effort leaves the effort to Claude Code",
+      "inputs": {
+        "request": {
+          "orchestratorCli": "claude-code",
+          "difficulty": "hard",
+          "model": "sonnet"
+        },
+        "catalog": [
+          {
+            "model": "sonnet",
+            "efforts": [
+              "medium"
+            ]
+          },
+          {
+            "model": "opus",
+            "efforts": [
+              "high"
+            ]
+          }
+        ],
+        "saved": null,
+        "priorCatalog": null
+      },
+      "expected": {
+        "provider": "claude-code",
+        "model": "sonnet",
+        "effort": null,
+        "mode": "preset",
+        "modelSource": "request",
+        "reason": "explicit_request",
+        "fallback": "none"
+      }
+    },
+    {
+      "scenario": "A stale preset falls back to an available built-in on the same provider",
+      "inputs": {
+        "request": {
+          "cli": "claude-code",
+          "difficulty": "hard"
+        },
+        "catalog": [
+          {
+            "model": "opus",
+            "efforts": [
+              "high"
+            ]
+          }
+        ],
+        "saved": {
+          "provider": "claude-code",
+          "level": "hard",
+          "model": "retired-model",
+          "effort": "high"
+        },
+        "priorCatalog": null
+      },
+      "expected": {
+        "provider": "claude-code",
+        "model": "opus",
+        "effort": "high",
+        "mode": "preset",
+        "modelSource": "builtin_mapping",
+        "reason": "preset_on_cli",
+        "fallback": "builtin_preset"
+      }
+    },
+    {
+      "scenario": "Approval checks whether a held difficulty still has a valid preset",
+      "inputs": {
+        "request": {
+          "orchestratorCli": "claude-code",
+          "difficulty": "hard"
+        },
+        "catalog": [
+          {
+            "model": "haiku",
+            "efforts": [
+              "low"
+            ]
+          }
+        ],
+        "saved": {
+          "provider": "claude-code",
+          "level": "hard",
+          "model": "retired-model",
+          "effort": "high"
+        },
+        "priorCatalog": [
+          {
+            "model": "retired-model",
+            "efforts": [
+              "high"
+            ]
+          }
+        ]
+      },
+      "expected": {
+        "code": "no_valid_mapping"
+      }
+    },
+    {
+      "scenario": "A difficulty without a saved choice uses the built-in preset",
+      "inputs": {
+        "request": {
+          "orchestratorCli": "claude-code",
+          "difficulty": "medium"
+        },
+        "catalog": [
+          {
+            "model": "sonnet",
+            "efforts": [
+              "medium"
+            ]
+          }
+        ],
+        "saved": null,
+        "priorCatalog": null
+      },
+      "expected": {
+        "provider": "claude-code",
+        "model": "sonnet",
+        "effort": "medium",
+        "mode": "preset",
+        "modelSource": "builtin_mapping",
+        "reason": "preset_on_cli",
+        "fallback": "none"
+      }
+    }
+  ],
+  "ruleTimeline": [
+    {
+      "scenario": "A rule starts and expires at the scheduled instants",
+      "inputs": {
+        "rule": {
+          "id": "short",
+          "provider": "claude-code",
+          "startMs": 1767603600000,
+          "endMs": 1767607200000,
+          "priority": 0,
+          "zone": "UTC",
+          "createdAtMs": 1767519000000
+        },
+        "timesMs": [
+          1767603599999,
+          1767603600000,
+          1767607200000
+        ]
+      },
+      "expected": {
+        "statuses": [
+          "Scheduled",
+          "Active",
+          "Expired"
+        ]
+      }
+    }
+  ],
+  "scheduledSelection": [
+    {
+      "scenario": "Higher priority takes precedence over a shorter active rule",
+      "inputs": {
+        "candidates": [
+          {
+            "provider": "claude-code",
+            "key": "claude-code",
+            "quotaState": "known",
+            "verified": true,
+            "load": 0,
+            "weekly": {
+              "usedPercent": 30,
+              "resetsAtMs": 1767951000000
+            }
+          },
+          {
+            "provider": "codex-cli",
+            "key": "codex-cli",
+            "quotaState": "known",
+            "verified": true,
+            "load": 0,
+            "weekly": {
+              "usedPercent": 20,
+              "resetsAtMs": 1767951000000
+            }
+          }
+        ],
+        "now": 1767605400000,
+        "cursors": {},
+        "options": {
+          "providerRules": [
+            {
+              "id": "short",
+              "provider": "claude-code",
+              "startMs": 1767603600000,
+              "endMs": 1767607200000,
+              "priority": 0,
+              "zone": "UTC",
+              "createdAtMs": 1767519000000
+            },
+            {
+              "id": "broad",
+              "provider": "codex-cli",
+              "startMs": 1767594600000,
+              "endMs": 1767641400000,
+              "priority": 1,
+              "zone": "UTC",
+              "createdAtMs": 1767519000000
+            }
+          ]
+        }
+      },
+      "expected": {
+        "provider": "codex-cli",
+        "reason": "scheduled_provider",
+        "ruleId": "broad"
+      }
+    },
+    {
+      "scenario": "A shorter rule wins when overlapping rules have equal priority",
+      "inputs": {
+        "candidates": [
+          {
+            "provider": "claude-code",
+            "key": "claude-code",
+            "quotaState": "known",
+            "verified": true,
+            "load": 0,
+            "weekly": {
+              "usedPercent": 30,
+              "resetsAtMs": 1767951000000
+            }
+          },
+          {
+            "provider": "codex-cli",
+            "key": "codex-cli",
+            "quotaState": "known",
+            "verified": true,
+            "load": 0,
+            "weekly": {
+              "usedPercent": 20,
+              "resetsAtMs": 1767951000000
+            }
+          }
+        ],
+        "now": 1767605400000,
+        "cursors": {},
+        "options": {
+          "providerRules": [
+            {
+              "id": "broad",
+              "provider": "codex-cli",
+              "startMs": 1767594600000,
+              "endMs": 1767641400000,
+              "priority": 0,
+              "zone": "UTC",
+              "createdAtMs": 1767519000000
+            },
+            {
+              "id": "short",
+              "provider": "claude-code",
+              "startMs": 1767603600000,
+              "endMs": 1767607200000,
+              "priority": 0,
+              "zone": "UTC",
+              "createdAtMs": 1767519000000
+            }
+          ]
+        }
+      },
+      "expected": {
+        "provider": "claude-code",
+        "reason": "scheduled_provider",
+        "ruleId": "short"
+      }
+    },
+    {
+      "scenario": "An active fallback rule applies when the first provider is capped",
+      "inputs": {
+        "candidates": [
+          {
+            "provider": "claude-code",
+            "key": "claude-code",
+            "quotaState": "exhausted",
+            "verified": true,
+            "load": 0,
+            "weekly": {
+              "usedPercent": 100,
+              "resetsAtMs": 1767951000000
+            },
+            "quotaLimitingWindow": "weekly"
+          },
+          {
+            "provider": "codex-cli",
+            "key": "codex-cli",
+            "quotaState": "known",
+            "verified": true,
+            "load": 0,
+            "weekly": {
+              "usedPercent": 20,
+              "resetsAtMs": 1767951000000
+            }
+          }
+        ],
+        "now": 1767605400000,
+        "cursors": {},
+        "options": {
+          "providerRules": [
+            {
+              "id": "short",
+              "provider": "claude-code",
+              "startMs": 1767603600000,
+              "endMs": 1767607200000,
+              "priority": 0,
+              "zone": "UTC",
+              "createdAtMs": 1767519000000
+            },
+            {
+              "id": "broad",
+              "provider": "codex-cli",
+              "startMs": 1767594600000,
+              "endMs": 1767641400000,
+              "priority": 0,
+              "zone": "UTC",
+              "createdAtMs": 1767519000000
+            }
+          ]
+        }
+      },
+      "expected": {
+        "provider": "codex-cli",
+        "reason": "scheduled_provider",
+        "ruleId": "broad"
+      }
+    },
+    {
+      "scenario": "Ordinary Auto selection resumes after the last rule expires",
+      "inputs": {
+        "candidates": [
+          {
+            "provider": "claude-code",
+            "key": "claude-code",
+            "quotaState": "known",
+            "verified": true,
+            "load": 0,
+            "weekly": {
+              "usedPercent": 30,
+              "resetsAtMs": 1767951000000
+            }
+          },
+          {
+            "provider": "codex-cli",
+            "key": "codex-cli",
+            "quotaState": "known",
+            "verified": true,
+            "load": 0,
+            "weekly": {
+              "usedPercent": 20,
+              "resetsAtMs": 1767951000000
+            }
+          }
+        ],
+        "now": 1767607200000,
+        "cursors": {},
+        "options": {
+          "providerRules": [
+            {
+              "id": "short",
+              "provider": "claude-code",
+              "startMs": 1767603600000,
+              "endMs": 1767607200000,
+              "priority": 0,
+              "zone": "UTC",
+              "createdAtMs": 1767519000000
+            }
+          ]
+        }
+      },
+      "expected": {
+        "provider": "codex-cli",
+        "reason": "lower_pressure",
+        "ruleId": null
+      }
+    }
+  ],
+  "autoStatus": [
+    {
+      "scenario": "A project can turn off Auto even when the computer allows it",
+      "inputs": {
+        "app": true,
+        "projectOff": true
+      },
+      "expected": {
+        "effective": false,
+        "reason": "project_off",
+        "source": "project",
+        "label": "This project turned it off"
+      }
+    }
+  ]
+}
