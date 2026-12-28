@@ -835,6 +835,9 @@ describe('themeStore', () => {
 describe('replaced and missing themes (#2755)', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    // An earlier test can leave these returning nothing; loadTheme needs promises.
+    mockApp.updateTitleBarOverlay.mockResolvedValue(undefined);
+    mockApp.saveTheme.mockResolvedValue(undefined);
     mockApp.getExperimentalSettings.mockResolvedValue({} as Record<string, boolean>);
     useThemeStore.setState({ themeId: 'catppuccin-mocha', theme: THEMES['catppuccin-mocha'], experimentalGradients: true });
   });

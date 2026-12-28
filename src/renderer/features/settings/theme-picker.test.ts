@@ -77,10 +77,11 @@ describe('one section for each collection (#2755)', () => {
 
   it('keeps each name and place while searching and filtering', () => {
     expect(labels('maple')).toEqual(['Fall', 'Fall Themes']);
-    expect(labels('fall themes')).toEqual(['Fall', 'Fall Themes']);
+    // Winter is here for Snowfall: a word matches inside names too.
+    expect(labels('fall themes')).toEqual(['Fall', 'Winter', 'Fall Themes']);
     expect(labels('solo themes', 'dark')).toEqual(['Solo']);
     expect(labels('new leaf')).toEqual(['Fall']);
-    expect(labels('fall themes', 'light')).toEqual(['Fall']);
+    expect(labels('fall themes', 'light')).toEqual(['Fall', 'Winter']);
     expect(labels('neon themes')).toEqual(['Neon']);
   });
 });
