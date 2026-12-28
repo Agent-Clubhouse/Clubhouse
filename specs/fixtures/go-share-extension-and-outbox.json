@@ -1,0 +1,131 @@
+{
+  "version": 1,
+  "intake": {
+    "offlineLink": {
+      "scenario": "Queue a web link and note for an offline Dispatcher",
+      "destinations": [{"computer": "Studio", "online": false}, {"computer": "Travel", "online": true}],
+      "lastUsed": "Studio",
+      "link": "https://example.org/field-notes",
+      "note": "Please review",
+      "expectedDestination": "Studio",
+      "expectedMessage": "Please review\n\nhttps://example.org/field-notes",
+      "expectedState": "queued"
+    },
+    "fileCopies": {
+      "scenario": "Keep selected files after the source app closes",
+      "attachments": [
+        {"filename": "Photo.png", "mimeType": "image/png", "bytes": 8192},
+        {"filename": "Report.pdf", "mimeType": "application/pdf", "bytes": 12288}
+      ],
+      "expectedLocalFiles": ["Photo.png", "Report.pdf"]
+    },
+    "noDestination": {
+      "scenario": "Guide me when no paired Dispatcher is available",
+      "knownDestinations": [],
+      "link": "https://example.org/field-notes",
+      "expectedCanQueue": false
+    },
+    "privateLink": {
+      "scenario": "Reject a private pairing link",
+      "sharedText": "Invitation: clubhousego://pair?name=Fixture",
+      "expectedIssue": "privateLink",
+      "expectedQueueCount": 0
+    },
+    "intakeLimits": {
+      "scenario": "Reject a selection above the intake limits",
+      "acceptedItemCount": 10,
+      "rejectedItemCount": 11,
+      "acceptedFileBytes": 20971520,
+      "rejectedFileBytes": 20971521,
+      "expectedQueueCount": 0
+    },
+    "saveFailure": {
+      "scenario": "Show a local save failure before confirming the share",
+      "storageWritable": false,
+      "expectedIssue": "storage",
+      "expectedConfirmed": false
+    },
+    "cancelIntake": {
+      "scenario": "Cancel before saving a share",
+      "computer": "Studio",
+      "expectedQueueCount": 0
+    }
+  },
+  "outbox": {
+    "relaunch": {
+      "scenario": "Restore an offline share before the computer reconnects",
+      "computer": "Studio",
+      "attachment": {"filename": "Report.pdf", "mimeType": "application/pdf", "bytes": 12288},
+      "expectedRelaunchState": "queued",
+      "expectedQueueCountAfterReceipt": 0
+    },
+    "lostReply": {
+      "scenario": "Reconcile a lost reply with the original delivery attempt",
+      "target": "Studio",
+      "text": "Please review",
+      "attempt": {
+        "commandId": "11111111-0000-4000-8000-000000000001",
+        "epoch": "studio-epoch-1",
+        "session": "studio-chat-1",
+        "attachmentIds": ["report-upload-1"],
+        "startedAtMs": 1700000000000,
+        "expiresAtMs": 1700000060000
+      },
+      "reconnectAtMs": 1700000010000,
+      "expectedReceipt": {
+        "version": 1,
+        "commandId": "11111111-0000-4000-8000-000000000001",
+        "epoch": "studio-epoch-1",
+        "status": "completed"
+      },
+      "expectedMessages": 1
+    },
+    "expiredAttempt": {
+      "scenario": "Leave an expired uncertain delivery for review",
+      "expiresAtMs": 1700000060000,
+      "reconnectAtMs": 1700000060000,
+      "expectedIssue": "unknown",
+      "expectedFreshAttempts": 0,
+      "expectedRemovalConfirmation": true
+    },
+    "verifiedRejection": {
+      "scenario": "Retry a verified rejection only on request",
+      "originalReceipt": {
+        "version": 1,
+        "commandId": "11111111-0000-4000-8000-000000000002",
+        "epoch": "studio-epoch-1",
+        "status": "rejected"
+      },
+      "expectedAutomaticAttempts": 0,
+      "expectedExplicitAttempts": 1,
+      "expectedNewCommand": true,
+      "expectedQueueCountAfterReceipt": 0
+    },
+    "rateLimit": {
+      "scenario": "Keep queue order for a rate-limited destination after relaunch",
+      "queued": [
+        {"id": "studio-first", "computer": "Studio"},
+        {"id": "studio-second", "computer": "Studio"},
+        {"id": "travel-first", "computer": "Travel"}
+      ],
+      "retryAfterMs": 1700000060000,
+      "relaunchedAtMs": 1700000010000,
+      "expectedBeforeDeadline": ["travel-first"],
+      "expectedAfterDeadline": ["studio-first", "studio-second"]
+    },
+    "unsupportedFiles": {
+      "scenario": "Retain a share when the selected computer cannot accept its files",
+      "attachment": {"filename": "Report.pdf", "mimeType": "application/pdf", "bytes": 12288},
+      "supportsFiles": false,
+      "expectedIssue": "unsupported",
+      "expectedMessageCount": 0
+    },
+    "cancelOutbox": {
+      "scenario": "Cancel an untouched offline share",
+      "computer": "Studio",
+      "previousAttempts": 0,
+      "expectedMessageCount": 0,
+      "expectedQueueCount": 0
+    }
+  }
+}
