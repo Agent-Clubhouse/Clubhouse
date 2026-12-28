@@ -1,0 +1,53 @@
+{
+  "persistence": {
+    "updatePreferences": {
+      "title": "Update preferences survive a restart without overwriting update history",
+      "before": { "autoUpdate": false, "previewChannel": false, "lastCheck": "2026-12-01T14:00:00.000Z" },
+      "patch": { "previewChannel": true, "lastCheck": null },
+      "expected": { "autoUpdate": false, "previewChannel": true, "lastCheck": "2026-12-01T14:00:00.000Z" }
+    },
+    "idleSleep": {
+      "title": "An agent can override the app's chat auto-sleep preference",
+      "appMinutes": 20,
+      "override": "never",
+      "inherit": "inherit",
+      "overrideMinutes": 0
+    },
+    "projectMcps": {
+      "title": "Project MCP defaults apply until an agent makes its own selection",
+      "projectSelection": ["project-notes"],
+      "agentSelection": []
+    },
+    "unsetMcps": {
+      "title": "An unconfigured project has no default MCP selection",
+      "expected": { "stored": null, "effective": [], "source": "default", "state": "ok" }
+    },
+    "failedAnnexSave": {
+      "title": "A failed Annex preference save leaves the previous setting in effect",
+      "saved": false,
+      "attempted": true
+    }
+  },
+  "capabilities": {
+    "discovery": {
+      "title": "Generic discovery advertises reading without offering editing or preview",
+      "schemaVersion": 1,
+      "readableKey": "agent.cli.effort",
+      "expectedOperations": {
+        "read": { "tool": "read_settings", "select": "listed-sections-or-keys" },
+        "preview": "not-provided-by-generic-settings",
+        "write": "not-provided-by-generic-settings",
+        "specialized": "not-classified"
+      }
+    },
+    "ordinaryAgent": {
+      "title": "Discovery keeps wider settings outside an ordinary agent's scope",
+      "agentId": "ordinary",
+      "expectedSections": ["app.defaults"]
+    },
+    "updateDiscovery": {
+      "title": "Update preferences and updater status have different controls",
+      "excludedWords": ["update", "preview", "last_check"]
+    }
+  }
+}
