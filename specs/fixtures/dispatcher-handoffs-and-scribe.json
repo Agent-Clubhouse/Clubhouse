@@ -1,0 +1,215 @@
+{
+  "decisions": [
+    {
+      "scenario": "Making an offer requires permission from the sender",
+      "inputs": {
+        "offerAllowed": false,
+        "response": "accept",
+        "respondAllowed": true
+      },
+      "expected": {
+        "state": null
+      }
+    },
+    {
+      "scenario": "The receiver needs permission to accept an offer",
+      "inputs": {
+        "offerAllowed": true,
+        "response": "accept",
+        "respondAllowed": false
+      },
+      "expected": {
+        "state": "offered"
+      }
+    },
+    {
+      "scenario": "A declined offer stays declined after relaunch",
+      "inputs": {
+        "offerAllowed": true,
+        "response": "decline",
+        "respondAllowed": true
+      },
+      "expected": {
+        "state": "declined"
+      }
+    },
+    {
+      "scenario": "Acceptance is recorded before transfer starts",
+      "inputs": {
+        "offerAllowed": true,
+        "response": "accept",
+        "respondAllowed": true
+      },
+      "expected": {
+        "state": "accepted"
+      }
+    }
+  ],
+  "links": [
+    {
+      "scenario": "A link that leads outside the receiving worktree is refused",
+      "inputs": {
+        "links": {
+          "notes/latest": "../drafts",
+          "notes/escape": "../notes/latest/../../outside"
+        }
+      },
+      "expected": {
+        "error": "Outside handoff link"
+      }
+    }
+  ],
+  "watch": [
+    {
+      "scenario": "A Scribe can read only its selected agents",
+      "inputs": {
+        "targets": [
+          "reviewer"
+        ],
+        "agents": [
+          "reviewer",
+          "author"
+        ],
+        "revoke": []
+      },
+      "expected": {
+        "before": [
+          "reviewer"
+        ],
+        "after": [
+          "reviewer"
+        ],
+        "tools": [
+          "get_status",
+          "read_output",
+          "check_connectivity"
+        ]
+      }
+    },
+    {
+      "scenario": "A watch loses a connection when the Dispatcher loses read access",
+      "inputs": {
+        "targets": [
+          "reviewer",
+          "author"
+        ],
+        "agents": [
+          "reviewer",
+          "author"
+        ],
+        "revoke": [
+          "reviewer"
+        ]
+      },
+      "expected": {
+        "before": [
+          "author",
+          "reviewer"
+        ],
+        "after": [
+          "author"
+        ],
+        "tools": [
+          "get_status",
+          "read_output",
+          "check_connectivity"
+        ]
+      }
+    }
+  ],
+  "notes": [
+    {
+      "scenario": "A Scribe appends dated notes with secrets removed",
+      "inputs": {
+        "notes": [
+          "Reviewed the checkout change.",
+          "The build passed. Token: ghp_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        ],
+        "credential": "ghp_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      },
+      "expected": {
+        "text": [
+          "Reviewed the checkout change.",
+          "The build passed."
+        ]
+      }
+    }
+  ],
+  "duplicate": [
+    {
+      "scenario": "Repeating a request already under way does not delegate it twice",
+      "inputs": {
+        "request": "Review the checkout change"
+      },
+      "expected": {
+        "result": "already"
+      }
+    }
+  ],
+  "question": [
+    {
+      "scenario": "A question keeps the request open until it is answered",
+      "inputs": {
+        "request": "Review the checkout change",
+        "reply": "Use the staging branch"
+      },
+      "expected": {
+        "waiting": "waiting_user",
+        "complete": "done"
+      }
+    }
+  ],
+  "retry": [
+    {
+      "scenario": "A retry carries forward the steps already done",
+      "inputs": {
+        "request": "Review the checkout change",
+        "steps": [
+          "Read the diff",
+          "Checked the build"
+        ]
+      },
+      "expected": {
+        "result": "again",
+        "steps": [
+          "Read the diff",
+          "Checked the build"
+        ]
+      }
+    }
+  ],
+  "timeout": [
+    {
+      "scenario": "A quiet request times out before one with delegated work",
+      "inputs": {
+        "delegated": "Review the checkout change",
+        "quiet": "Check the rollout notes",
+        "quietMinutes": 10,
+        "delegatedMinutes": 120
+      },
+      "expected": {
+        "early": [
+          "under_way",
+          "timed_out"
+        ],
+        "late": [
+          "timed_out",
+          "timed_out"
+        ]
+      }
+    }
+  ],
+  "revocation": [
+    {
+      "scenario": "Revoking permission after acceptance stops the transfer",
+      "inputs": {
+        "withdraw": "handoff.accept"
+      },
+      "expected": {
+        "state": "failed",
+        "step": "authorization",
+        "code": "authorization_changed"
+      }
+    }
+  ]
+}
