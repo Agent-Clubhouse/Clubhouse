@@ -10,7 +10,7 @@ Feature: Agent templates and execution policy
     And the agent uses the model I chose
 
   Scenario: Full Access can still run with an explicit read-only sandbox
-    Given I am configuring a Codex chat agent with Full Access
+    Given I am configuring a Codex chat agent with Full Access on a supported Codex installation
     When I choose Read only and leave approval policy at its default
     Then the agent launches with a read-only sandbox
     And its default approval policy is Never ask
@@ -26,12 +26,15 @@ Feature: Agent templates and execution policy
   Scenario: Previewing a push leaves consumers and the saved template untouched
     Given a saved template has two agents using it
     When an authorized agent previews a template edit for one selected consumer
-    Then the preview shows which changes apply to that consumer
+    Then the preview lists the overall template changes
+    And it shows how many of the total changes apply to each consumer, with skip notes where available
     And the saved template and both agents remain as they were
 
   Scenario: One consumer's retained Access blocks the whole push
     Given a template and its first consumer use Ask first Access
+    And the first consumer has explicitly chosen Ask for untrusted commands
     And its second consumer has retained Full Access
+    And both consumers are connected and the caller has the required grants for the push
     When an Ask first caller tries to push a read-only sandbox to both consumers
     And the edit makes no change to the template's Access
     Then the push is refused because of the second consumer's resulting settings

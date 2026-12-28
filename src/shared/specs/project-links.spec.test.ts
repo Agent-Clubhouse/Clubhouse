@@ -56,9 +56,16 @@ it(fixtures.pin.scenario, () => {
   const { project, peerProject, linkTime, pinTime, expectedPinned, expectedInactive } = fixtures.pin;
   const groups = projectLinkGroups(applyProjectLinksOp([], { type: 'link', a: project, b: remote(peer, peerProject) }, local, linkTime));
   const inactive = linkedStateWrite([], groups, { type: 'setInactive', projectId: project, inactive: true, at: linkTime }, local, linkTime);
+  const copies = [[local, project], [peer, peerProject]];
+  const inactiveIndex = indexLinkedState(inactive);
+  for (const [machine, projectId] of copies) {
+    const state = projectLinkedState(DEFAULT_PROJECT_STATE, groups, inactiveIndex, machine, linkTime);
+    expect(state.inactiveProjectIds).toContain(projectId);
+  }
+
   const pin = linkedStateWrite(inactive, groups, { type: 'setPinned', projectId: project, pinned: true }, local, pinTime);
   const index = indexLinkedState(mergeLinkedStateRecords(inactive, pin));
-  for (const [machine, projectId] of [[local, project], [peer, peerProject]]) {
+  for (const [machine, projectId] of copies) {
     const state = projectLinkedState(DEFAULT_PROJECT_STATE, groups, index, machine, pinTime);
     expect(state.pinnedProjectIds.includes(projectId)).toBe(expectedPinned);
     expect(state.inactiveProjectIds.includes(projectId)).toBe(expectedInactive);

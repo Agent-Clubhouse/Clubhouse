@@ -3,10 +3,11 @@ Feature: Project links across computers
   while each computer keeps its own checkout.
 
   Scenario: A matching repository suggests a link
-    Given two paired computers each have an open checkout of the same repository
+    Given Atlas is open on this computer and Atlas Copy is open on a paired computer
+    And both projects have the Git origin https://github.com/example/atlas
     And I have made no link decision for the pair
     When both projects are available in the workspace
-    Then Clubhouse suggests linking the two projects
+    Then Clubhouse suggests linking Atlas and Atlas Copy
     And the projects remain separate until I choose Link
     When I choose Link
     Then the projects appear together and the suggestion goes away

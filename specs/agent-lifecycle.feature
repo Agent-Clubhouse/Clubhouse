@@ -4,10 +4,11 @@ Feature: Agent lifecycle
 
   Scenario: Creating a durable agent gives it a project workspace
     Given I have an open Git project with a commit checked out
-    When I create a durable agent in its own worktree with the default branch choices
+    And the new agent's default standby branch does not exist
+    When I submit the Desktop new agent form for a durable agent in its own worktree with the default branch choices
     Then the agent appears under that project
     And its worktree starts at that commit on a standby branch
-    And it is available to wake once creation finishes
+    And Clubhouse starts the agent once creation finishes
 
   Scenario: Cancelling the new agent form leaves the project as it was
     Given I am filling out the new durable agent form for a project
@@ -34,7 +35,7 @@ Feature: Agent lifecycle
 
   Scenario: A pre-existing standby branch stays with the repository
     Given the project already has an available branch with the new agent's default standby name
-    When I create a durable agent that uses that standby branch
+    When I create a durable agent in its own worktree with the default branch name and base
     Then the agent uses the existing branch
     When I delete the agent and its clean worktree
     Then the existing branch remains in the repository

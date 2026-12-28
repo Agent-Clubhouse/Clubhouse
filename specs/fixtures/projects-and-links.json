@@ -14,7 +14,7 @@
       "settings": { "displayName": "Field Notes", "color": "indigo" }
     },
     "importReview": {
-      "scenario": "Repository import shows the checkout before asking for approval",
+      "scenario": "Repository import previews the destination, branch, and commit before creating a checkout",
       "url": "https://github.com/example/atlas.git",
       "folder": "atlas-checkout",
       "branch": "trunk",

@@ -33,7 +33,7 @@ Feature: Projects and the workspace
     Then the sleeping agent still belongs to the first project
     And no agent appears under the second project
 
-  Scenario: Repository import shows the checkout before asking for approval
+  Scenario: Repository import previews the destination, branch, and commit before creating a checkout
     Given I ask an agent to import a supported GitHub repository into a new directory
     When Clubhouse prepares the import for review
     Then the review identifies the destination, branch, and commit
