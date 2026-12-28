@@ -156,6 +156,26 @@ function readBundleFacts(file, expected = expectedBundleIdentity()) {
   return facts;
 }
 
+/**
+ * For a packager that rewrites a root config file while it builds (the macOS
+ * test artifact's name and version) and puts it back after. The facts carry the
+ * rewritten checkout's identity, which a guard on the plain checkout refuses.
+ * Restamps them for `checkout`, only when they are exactly `built`'s and the
+ * two differ in nothing but file contents. The file goes if that fails.
+ */
+function restampBundleFacts(file, built, checkout) {
+  try {
+    const facts = readBundleFacts(file, built);
+    const rest = (identity) => JSON.stringify({ ...identity, config: null, inputs: null });
+    if (rest(built) !== rest(checkout)) throw new Error('Main bundle facts are from a different checkout or machine');
+    fs.writeFileSync(file, JSON.stringify({ ...facts, identity: checkout }));
+    readBundleFacts(file, checkout);
+  } catch (err) {
+    fs.rmSync(file, { force: true });
+    throw err;
+  }
+}
+
 /** Total emitted bytes of the files of these chunks. */
 function bytesOfChunks(facts, ids) {
   const size = new Map(facts.assets.map((a) => [a.name, a.size]));
@@ -257,6 +277,7 @@ module.exports = {
   collectBundleFacts,
   createBundleFactsPlugins,
   readBundleFacts,
+  restampBundleFacts,
   bytesOfChunks,
   lazyChunkIds,
   modulesInEntry,
