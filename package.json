@@ -79,6 +79,8 @@
     "eslint-plugin-import-x": "^4.20.1",
     "events": "3.3.0",
     "fork-ts-checker-webpack-plugin": "^9.2.4",
+    "image-size": "file:build/appdmg-image-size",
+    "image-size-official": "npm:image-size@2.0.4",
     "jsdom": "^28.1.0",
     "minimizer-webpack-plugin": "^5.16.1",
     "monaco-editor-webpack-plugin": "^7.1.1",
@@ -144,6 +146,9 @@
     "zustand": "^5.1.0"
   },
   "overrides": {
+    "appdmg": {
+      "image-size": "$image-size"
+    },
     "vite": "^8.0.5",
     "webpack-dev-server": "^5.2.1",
     "selfsigned": "^2.4.1",
