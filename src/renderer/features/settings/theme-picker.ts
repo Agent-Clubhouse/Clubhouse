@@ -72,7 +72,8 @@ export function themeSource(
 /**
  * The themes that match, in groups. Every word of the query must appear in
  * the theme's name, its group's label (or its plugin's full name), "themes",
- * or its type (`light`, `dark`). Groups keep the order themes first appear in,
+ * or its type (`light`, `dark`). An official pack's old group name, such as
+ * "fall themes", is taken as a whole and finds that section. Groups keep the order themes first appear in,
  * which puts the originals and the built-in collections first, and plugin
  * groups follow, by name.
  */
@@ -81,6 +82,9 @@ export function groupThemes(
   options: { query: string; kind: ThemeKindFilter; pluginName: PluginName },
 ): ThemeGroup[] {
   const words = options.query.toLowerCase().split(/\s+/).filter(Boolean);
+  const query = words.join(' ');
+  // Word by word, "fall themes" would also find Snowfall, in "Winter themes".
+  const oldPackGroup = Object.values(OFFICIAL_PACK_COLLECTIONS).find((c) => `${c} themes`.toLowerCase() === query);
   const builtIn: ThemeGroup[] = [];
   const plugins: ThemeGroup[] = [];
   const byKey = new Map<string, ThemeGroup>();
@@ -96,7 +100,11 @@ export function groupThemes(
     const pluginId = pluginIdOf(theme.id);
     const fullName = pluginId ? options.pluginName(pluginId) ?? pluginId : '';
     const haystack = `${theme.name} ${source.label} ${fullName} themes ${theme.type ?? 'dark'}`.toLowerCase();
-    if (words.every((w) => haystack.includes(w))) group.themes.push(theme);
+    const matches = oldPackGroup
+      ? source.key === `collection:${oldPackGroup}`
+        || [source.label, fullName, theme.name].some((name) => name.toLowerCase().includes(query))
+      : words.every((w) => haystack.includes(w));
+    if (matches) group.themes.push(theme);
   }
   plugins.sort((a, b) => a.label.localeCompare(b.label));
   return [...builtIn, ...plugins].filter((group) => group.themes.length > 0);

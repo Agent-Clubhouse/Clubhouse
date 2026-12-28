@@ -77,11 +77,33 @@ describe('one section for each collection (#2755)', () => {
 
   it('keeps each name and place while searching and filtering', () => {
     expect(labels('maple')).toEqual(['Fall', 'Fall Themes']);
-    // Winter is here for Snowfall: a word matches inside names too.
-    expect(labels('fall themes')).toEqual(['Fall', 'Winter', 'Fall Themes']);
+    expect(labels('fall themes')).toEqual(['Fall', 'Fall Themes']);
+    expect(labels('  FALL   Themes ')).toEqual(['Fall', 'Fall Themes']);
     expect(labels('solo themes', 'dark')).toEqual(['Solo']);
     expect(labels('new leaf')).toEqual(['Fall']);
-    expect(labels('fall themes', 'light')).toEqual(['Fall', 'Winter']);
+    expect(labels('fall themes', 'light')).toEqual(['Fall']);
+    expect(labels('fall themes', 'dark')).toEqual(['Fall', 'Fall Themes']);
     expect(labels('neon themes')).toEqual(['Neon']);
+  });
+
+  it.each([
+    ['fall themes', 'Fall'],
+    ['winter themes', 'Winter'],
+    ['spring themes', 'Spring'],
+    ['summer themes', 'Summer'],
+    ['ocean themes', 'Ocean'],
+    ['tech modern', 'Tech Modern'],
+    ['neon themes', 'Neon'],
+  ])('finds exactly its section for the old pack group "%s"', (query, collection) => {
+    for (const kind of ['all', 'dark', 'light'] as const) {
+      const found = groupThemes(builtins, { ...options, query, kind }).flatMap((g) => g.themes.map((t) => t.id));
+      expect(found).toEqual(builtins.filter((t) => t.collection === collection && (kind === 'all' || t.type === kind)).map((t) => t.id));
+    }
+  });
+
+  it('still matches inside names for any other search', () => {
+    const ids = (query: string) => groupThemes(builtins, { ...options, query }).flatMap((g) => g.themes.map((t) => t.id));
+    expect(ids('fall')).toContain('snowfall');
+    expect(ids('winter light')).toContain('northern-lights');
   });
 });
