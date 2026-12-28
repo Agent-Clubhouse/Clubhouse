@@ -247,7 +247,7 @@ describe('the built-in themes, which leave out what the rules give them', () => 
   const PALETTES: Record<string, string> = {
     'catppuccin-mocha': 'af5a8baa', 'catppuccin-latte': '3927165a', 'solarized-dark': '39946c07', 'terminal': '006042cf',
     'nord': '66416df0', 'dracula': 'f3694949', 'tokyo-night': '6c15fd57', 'gruvbox-dark': 'ed2bfe8e', 'cyberpunk': '616f8a2b',
-    'aurora': 'c1ce659f', 'canyon': '821b25b4', 'daybreak': '66d05b12', 'mist': 'e0f57a6f', 'nightbloom': 'c84f950a', 'orchid-dusk': '832afb0e', 'mulberry': 'dbd146dc', 'maple': '30dc886f', 'harvest': '9f0de965',
+    'aurora': 'c1ce659f', 'canyon': '821b25b4', 'daybreak': '66d05b12', 'mist': 'e0f57a6f', 'nightbloom': 'c84f950a', 'orchid-dusk': '832afb0e', 'mulberry': 'dbd146dc', 'moonrise': 'd4bb35f9', 'seaglass': '56e2e823', 'peony': '32c9f26f', 'sweet-pea': '0318749b', 'bluebell': '801772f5', 'maple': '30dc886f', 'harvest': '9f0de965',
     'pumpkin-spice': '8a3148a8', 'amber-forest': '5b7e2ba1', 'twilight-ember': '43f4f4a2', 'frost': '70bd183a', 'evergreen': '25b946c5',
     'northern-lights': 'dc54c18e', 'snowfall': 'de08c4f5', 'polar-night': 'c6899e28', 'cherry-blossom': '2bec5f5d',
     'spring-meadow': 'c709072b', 'wisteria': '8b22c0b4', 'daffodil': '356a142e', 'moonlit-garden': '1963ae00',

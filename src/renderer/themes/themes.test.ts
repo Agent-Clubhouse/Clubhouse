@@ -1,5 +1,5 @@
 import { describe, it, expect, afterEach } from 'vitest';
-import { aurora, canyon, nightbloom, orchidDusk, mulberry, daybreak, mist } from './gradient-themes';
+import { aurora, canyon, nightbloom, orchidDusk, mulberry, moonrise, seaglass, daybreak, peony, sweetPea, mist, bluebell } from './gradient-themes';
 import { BUILTIN_THEMES, THEMES, PACK_THEMES, registerTheme, unregisterTheme, getTheme, getAllThemeIds, onRegistryChange } from './index';
 import { SELECTION_SURFACE_MIN_DISTANCE, caretColor, onAccentColor, placeholderColor, selectionColors, toolLinkColor } from './theme-contrast';
 import { BUILTIN_THEME_IDS, ThemeId, ThemeDefinition } from '../../shared/types';
@@ -7,7 +7,7 @@ import { NEON_CYBERPUNK_THEME } from '../../shared/__fixtures__/neon-cyberpunk-t
 import { CALLOUT_FILL_ALPHA, contrastRatio as floorRatio, gradientBackdrops, mixColors, rgbDistance, withCompletePalette } from '../../shared/theme-colors';
 
 const THEME_IDS = Object.keys(THEMES) as ThemeId[];
-const GRADIENT_THEMES = [aurora, canyon, nightbloom, orchidDusk, mulberry, daybreak, mist];
+const GRADIENT_THEMES = [aurora, canyon, nightbloom, orchidDusk, mulberry, moonrise, seaglass, daybreak, peony, sweetPea, mist, bluebell];
 
 /**
  * Contrast floors for built-in themes (#2753), as WCAG 2 contrast ratios.
@@ -103,10 +103,10 @@ function contrastRatio(hex1: string, hex2: string): number {
 }
 
 describe('theme registry', () => {
-  it('exports all 51 themes: the original nine, seven gradient themes (#2916) and 35 from the Workshop packs (#2753)', () => {
-    expect(THEME_IDS).toHaveLength(51);
-    expect(Object.keys(THEMES)).toHaveLength(51);
-    expect(GRADIENT_THEMES).toHaveLength(7);
+  it('exports all 56 themes: the original nine, twelve gradient themes (#2916) and 35 from the Workshop packs (#2753)', () => {
+    expect(THEME_IDS).toHaveLength(56);
+    expect(Object.keys(THEMES)).toHaveLength(56);
+    expect(GRADIENT_THEMES).toHaveLength(12);
     expect(PACK_THEMES).toHaveLength(35);
   });
 
@@ -336,12 +336,12 @@ describe('Workshop pack themes (#2753)', () => {
     const neon = THEMES['neon-cyberpunk'];
     expect(neon.name).toBe('Neon Cyberpunk');
     expect(neon.collection).toBe('Neon');
-    expect(new Set(THEME_IDS.map((id) => THEMES[id].name)).size).toBe(51);
+    expect(new Set(THEME_IDS.map((id) => THEMES[id].name)).size).toBe(56);
   });
 
   it('has no two themes with the same palette', () => {
     const palettes = THEME_IDS.map((id) => JSON.stringify([THEMES[id].colors, THEMES[id].hljs, THEMES[id].terminal]));
-    expect(new Set(palettes).size).toBe(51);
+    expect(new Set(palettes).size).toBe(56);
   });
 
   it('keeps each dimmer step dimmer: overlay0 <= overlay1 <= subtext0 in contrast', () => {
@@ -470,7 +470,7 @@ describe('chat emphasis', () => {
   });
 });
 
-describe('cross-theme input, link, accent, caret, placeholder and selection invariants (all 51 themes)', () => {
+describe('cross-theme input, link, accent, caret, placeholder and selection invariants (all 56 themes)', () => {
   for (const id of THEME_IDS) {
     const theme = THEMES[id];
     const { colors, gradients, type } = theme;
@@ -551,8 +551,8 @@ describe('text on the accent (#3086)', () => {
 });
 
 describe('gradient themes (#2916)', () => {
-  it('are seven built-ins in their own collection, dark and light, after the originals', () => {
-    const ids = ['aurora', 'canyon', 'nightbloom', 'orchid-dusk', 'mulberry', 'daybreak', 'mist'];
+  it('are twelve built-ins in their own collection, dark and light, after the originals', () => {
+    const ids = ['aurora', 'canyon', 'nightbloom', 'orchid-dusk', 'mulberry', 'moonrise', 'seaglass', 'daybreak', 'peony', 'sweet-pea', 'mist', 'bluebell'];
     expect(GRADIENT_THEMES.map((t) => t.id)).toEqual(ids);
     // The picker lists themes in registry order.
     expect(THEME_IDS.slice(9, 9 + ids.length)).toEqual(ids);
@@ -560,8 +560,8 @@ describe('gradient themes (#2916)', () => {
       expect(THEMES[t.id]).toBe(t);
       expect(t.collection).toBe('Gradients');
     }
-    expect(GRADIENT_THEMES.filter((t) => t.type === 'dark').map((t) => t.id)).toEqual(['aurora', 'canyon', 'nightbloom', 'orchid-dusk', 'mulberry']);
-    expect(GRADIENT_THEMES.filter((t) => t.type === 'light').map((t) => t.id)).toEqual(['daybreak', 'mist']);
+    expect(GRADIENT_THEMES.filter((t) => t.type === 'dark').map((t) => t.id)).toEqual(['aurora', 'canyon', 'nightbloom', 'orchid-dusk', 'mulberry', 'moonrise']);
+    expect(GRADIENT_THEMES.filter((t) => t.type === 'light').map((t) => t.id)).toEqual(['seaglass', 'daybreak', 'peony', 'sweet-pea', 'mist', 'bluebell']);
     expect(THEME_IDS.indexOf('aurora')).toBe(9);
   });
 
@@ -668,6 +668,116 @@ describe('Nightbloom, Orchid Dusk and Mulberry', () => {
       });
     });
   }
+});
+
+describe('Moonrise, Seaglass, Peony, Sweet Pea and Bluebell', () => {
+  const APPROVED = [
+    {
+      theme: moonrise,
+      name: 'Moonrise',
+      background: 'linear-gradient(160deg, #0c1122 0%, #13224c 36%, #1f3070 68%, #342b69 100%)',
+      accent: 'linear-gradient(120deg, #7fb4ff, #b9a6ff)',
+    },
+    {
+      theme: seaglass,
+      name: 'Seaglass',
+      background: 'linear-gradient(165deg, #effaf8 0%, #d3f0ee 38%, #d6f0dc 68%, #e3e6f8 100%)',
+      accent: 'linear-gradient(120deg, #0c6b5c, #1d6787)',
+    },
+    {
+      theme: peony,
+      name: 'Peony',
+      background: 'linear-gradient(165deg, #fff4fa 0%, #fcdcec 36%, #f3d6f5 66%, #e2dafb 100%)',
+      accent: 'linear-gradient(120deg, #b02a78, #7446b8)',
+    },
+    {
+      theme: sweetPea,
+      name: 'Sweet Pea',
+      background: 'linear-gradient(180deg, #f2f2ff 0%, #e8e0fa 42%, #f6daee 76%, #fcd3df 100%)',
+      accent: 'linear-gradient(120deg, #7442b5, #b02f73)',
+    },
+    {
+      theme: bluebell,
+      name: 'Bluebell',
+      background: 'linear-gradient(160deg, #f3f9ff 0%, #d9eafd 36%, #d5dcfb 72%, #e6dcfa 100%)',
+      accent: 'linear-gradient(120deg, #2b5bb5, #5e4bb3)',
+    },
+  ];
+
+  /** The colors painted between the stops, channel by channel. */
+  const painted = (gradient: string) => gradientStops(gradient).slice(1).flatMap((to, i) =>
+    Array.from({ length: 257 }, (_, step) => mixColors(gradientStops(gradient)[i], to, step / 256)));
+
+  for (const { theme, name, background, accent } of APPROVED) {
+    describe(theme.id, () => {
+      const { colors, hljs, terminal } = theme;
+      const dark = theme.type === 'dark';
+      const floor = dark ? 5.8 : 4.7;
+      const surfaces = [colors.base, colors.mantle, colors.surface0, colors.surface1];
+      const ink = dark ? '#1a1022' : '#ffffff';
+
+      it('keeps its name and gradients exactly', () => {
+        expect(theme.name).toBe(name);
+        expect(theme.gradients).toEqual({ background, accent });
+      });
+
+      it('reads text, accents, link and alerts on surfaces and all along the background gradient', () => {
+        const roles = ['text', 'subtext0', 'subtext1', 'accent', 'accent2', 'link', 'error', 'success', 'warning', 'info'] as const;
+        // The conservative channel bounds include shades the gradient never paints, so they have a lower floor.
+        const checks = [
+          [floor, [...surfaces, ...painted(background)]],
+          [dark ? 5.5 : 4.5, gradientBackdrops(background, colors.base)],
+          [4.5, [colors.surface2]],
+        ] as const;
+        for (const [min, backdrops] of checks) {
+          for (const role of roles) {
+            for (const bg of backdrops) expect(floorRatio(colors[role], bg), `${role} on ${bg}`).toBeGreaterThanOrEqual(min);
+          }
+        }
+        expect(floorRatio(colors.emphasis, colors.surface2), 'emphasis on surface2').toBeGreaterThanOrEqual(4.5);
+      });
+
+      it('keeps accents, link and status colors apart', () => {
+        const roles = ['accent', 'accent2', 'link', 'error', 'success', 'warning'] as const;
+        roles.forEach((a, i) => {
+          for (const b of roles.slice(i + 1)) {
+            // Moonrise's cyan link and blue accent are 38.8 apart, told apart by hue (below).
+            const min = theme.id === 'moonrise' && a === 'accent' && b === 'link' ? 38 : 40;
+            expect(rgbDistance(colors[a], colors[b]), `${a} vs ${b}`).toBeGreaterThanOrEqual(min);
+          }
+        });
+        expect(rgbDistance(colors.accent, colors.error)).toBeGreaterThanOrEqual(60);
+      });
+
+      it('colors syntax by role and keeps terminal blue blue', () => {
+        expect(hljs).toMatchObject({ keyword: colors.accent2, function: colors.link, string: colors.success });
+        expect(terminal.blue).toBe(colors.link);
+      });
+
+      it('puts its ink on accent fills, readable all along the accent gradient', () => {
+        expect(onAccentColor(colors)).toBe(ink);
+        for (const bg of [colors.accent, ...painted(accent)]) {
+          expect(floorRatio(ink, bg), `ink on ${bg}`).toBeGreaterThanOrEqual(dark ? 7 : 5.8);
+        }
+      });
+
+      it('has the same palette with gradients on and off', () => {
+        const on = withCompletePalette(theme, true);
+        const off = withCompletePalette(theme, false);
+        expect(on).toBe(theme);
+        expect(off.gradients).toBeUndefined();
+        for (const part of ['colors', 'hljs', 'terminal'] as const) expect(off[part]).toBe(theme[part]);
+      });
+    });
+  }
+
+  it('gives Moonrise a cyan link beside its blue accent', () => {
+    const [r, g, b] = [1, 3, 5].map((i) => parseInt(moonrise.colors.link.slice(i, i + 2), 16));
+    expect(g).toBeGreaterThan(r + 60);
+    expect(b - g).toBeLessThan(40);
+    const accentChannels = [1, 3, 5].map((i) => parseInt(moonrise.colors.accent.slice(i, i + 2), 16));
+    expect(accentChannels[2] - accentChannels[1]).toBeGreaterThan(60);
+  });
 });
 
 describe('registerTheme color fallbacks (#2472)', () => {

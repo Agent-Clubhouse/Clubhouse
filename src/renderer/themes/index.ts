@@ -9,7 +9,7 @@ import { tokyoNight } from './tokyo-night';
 import { gruvboxDark } from './gruvbox-dark';
 import { cyberpunk } from './cyberpunk';
 import { withCompletePalette } from '../../shared/theme-colors';
-import { aurora, canyon, nightbloom, orchidDusk, mulberry, daybreak, mist } from './gradient-themes';
+import { aurora, canyon, nightbloom, orchidDusk, mulberry, moonrise, seaglass, daybreak, peony, sweetPea, mist, bluebell } from './gradient-themes';
 import { FALL_THEMES } from './packs/fall';
 import { WINTER_THEMES } from './packs/winter';
 import { SPRING_THEMES } from './packs/spring';
@@ -25,7 +25,7 @@ export const PACK_THEMES: readonly BuiltinTheme[] = [
 ];
 
 type OriginalThemeId = 'catppuccin-mocha' | 'catppuccin-latte' | 'solarized-dark' | 'terminal' | 'nord' | 'dracula' | 'tokyo-night' | 'gruvbox-dark' | 'cyberpunk';
-type GradientThemeId = 'aurora' | 'canyon' | 'nightbloom' | 'orchid-dusk' | 'mulberry' | 'daybreak' | 'mist';
+type GradientThemeId = 'aurora' | 'canyon' | 'nightbloom' | 'orchid-dusk' | 'mulberry' | 'moonrise' | 'seaglass' | 'daybreak' | 'peony' | 'sweet-pea' | 'mist' | 'bluebell';
 
 /** Built-in themes — static, never mutated. */
 export const BUILTIN_THEMES: Record<BuiltinThemeId, BuiltinTheme> = {
@@ -44,8 +44,13 @@ export const BUILTIN_THEMES: Record<BuiltinThemeId, BuiltinTheme> = {
   'nightbloom': nightbloom,
   'orchid-dusk': orchidDusk,
   'mulberry': mulberry,
+  'moonrise': moonrise,
+  'seaglass': seaglass,
   'daybreak': daybreak,
+  'peony': peony,
+  'sweet-pea': sweetPea,
   'mist': mist,
+  'bluebell': bluebell,
   ...(Object.fromEntries(PACK_THEMES.map((t) => [t.id, t])) as Record<Exclude<BuiltinThemeId, OriginalThemeId | GradientThemeId>, BuiltinTheme>),
 };
 
