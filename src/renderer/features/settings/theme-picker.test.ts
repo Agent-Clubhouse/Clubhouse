@@ -101,6 +101,29 @@ describe('one section for each collection (#2755)', () => {
     }
   });
 
+  it('matches part of a word only against real names, groups and types', () => {
+    const ids = (query: string, kind: 'all' | 'dark' | 'light' = 'all') =>
+      groupThemes(themes, { ...options, query, kind }).flatMap((g) => g.themes.map((t) => t.id));
+    for (const [query, found] of [['me', 'sunset-beach'], ['the', 'northern-lights'], ['em', 'twilight-ember']]) {
+      expect(ids(query)).toContain(found);
+      expect(ids(query)).not.toContain('nord');
+    }
+    // A plugin's real name still matches in part: "Solo Themes" and "Fall Themes".
+    expect(ids('them')).toEqual(expect.arrayContaining(['plugin:solo-pack:one', 'plugin:their-fall:maple']));
+    expect(ids('them')).not.toContain('nord');
+    expect(ids('me', 'light')).toContain('sunset-beach');
+    expect(ids('me', 'dark')).not.toContain('sunset-beach');
+    expect(ids('em', 'light')).not.toContain('twilight-ember');
+    expect(ids('the', 'light')).not.toContain('northern-lights');
+  });
+
+  it('takes the whole word "themes" as matching every theme', () => {
+    const ids = (query: string) => groupThemes(builtins, { ...options, query }).flatMap((g) => g.themes.map((t) => t.id));
+    expect(ids('themes')).toEqual(builtins.map((t) => t.id));
+    expect(ids('nord themes')).toEqual(['nord']);
+    expect(ids('nord theme')).toEqual([]);
+  });
+
   it('still matches inside names for any other search', () => {
     const ids = (query: string) => groupThemes(builtins, { ...options, query }).flatMap((g) => g.themes.map((t) => t.id));
     expect(ids('fall')).toContain('snowfall');

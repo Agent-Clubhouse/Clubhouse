@@ -71,8 +71,8 @@ export function themeSource(
 
 /**
  * The themes that match, in groups. Every word of the query must appear in
- * the theme's name, its group's label (or its plugin's full name), "themes",
- * or its type (`light`, `dark`). An official pack's old group name, such as
+ * the theme's name, its group's label (or its plugin's full name), or its type
+ * (`light`, `dark`). The whole word "themes" matches every theme. An official pack's old group name, such as
  * "fall themes", is taken as a whole and finds that section. Groups keep the order themes first appear in,
  * which puts the originals and the built-in collections first, and plugin
  * groups follow, by name.
@@ -99,11 +99,11 @@ export function groupThemes(
     if (options.kind !== 'all' && (theme.type ?? 'dark') !== options.kind) continue;
     const pluginId = pluginIdOf(theme.id);
     const fullName = pluginId ? options.pluginName(pluginId) ?? pluginId : '';
-    const haystack = `${theme.name} ${source.label} ${fullName} themes ${theme.type ?? 'dark'}`.toLowerCase();
+    const haystack = `${theme.name} ${source.label} ${fullName} ${theme.type ?? 'dark'}`.toLowerCase();
     const matches = oldPackGroup
       ? source.key === `collection:${oldPackGroup}`
         || [source.label, fullName, theme.name].some((name) => name.toLowerCase().includes(query))
-      : words.every((w) => haystack.includes(w));
+      : words.every((w) => w === 'themes' || haystack.includes(w));
     if (matches) group.themes.push(theme);
   }
   plugins.sort((a, b) => a.label.localeCompare(b.label));
