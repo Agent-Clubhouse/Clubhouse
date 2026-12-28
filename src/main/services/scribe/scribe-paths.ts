@@ -6,6 +6,7 @@
  * Helper evals use the same checks for their own folder.
  */
 
+import * as fs from 'fs';
 import * as fsp from 'fs/promises';
 import * as path from 'path';
 import { getBaseDirPath } from '../base-dir';
@@ -64,6 +65,13 @@ export function isPathContainedIn(
   return true;
 }
 
+function toDirectoryIdentity(stat: fs.BigIntStats): ScribeDirectoryIdentity {
+  if (!sameExactFileIdentity(stat, stat)) {
+    return { dev: stat.dev > 0n ? stat.dev : 1n, ino: stat.ino > 0n ? stat.ino : 1n };
+  }
+  return { dev: stat.dev, ino: stat.ino };
+}
+
 async function readDirectoryIdentity(dir: string): Promise<ScribeDirectoryIdentity | undefined> {
   const stat = await fsp.lstat(dir, { bigint: true }).catch((err: NodeJS.ErrnoException): undefined => {
     if (err.code === 'ENOENT') return undefined;
@@ -73,24 +81,48 @@ async function readDirectoryIdentity(dir: string): Promise<ScribeDirectoryIdenti
   if (stat.isSymbolicLink() || !stat.isDirectory()) {
     throw new Error(`Scribe storage path is not a private directory (symlink or non-directory): ${path.basename(dir)}`);
   }
-  if (!sameExactFileIdentity(stat, stat)) {
-    return { dev: stat.dev > 0n ? stat.dev : 1n, ino: stat.ino > 0n ? stat.ino : 1n };
+  return toDirectoryIdentity(stat);
+}
+
+async function tightenPrivateDirMode(dir: string, expected: ScribeDirectoryIdentity): Promise<void> {
+  if (process.platform === 'win32') return;
+  let handle: fsp.FileHandle | undefined;
+  try {
+    handle = await fsp.open(dir, fs.constants.O_RDONLY | (fs.constants.O_DIRECTORY ?? 0) | (fs.constants.O_NOFOLLOW ?? 0));
+    const stat = await handle.stat({ bigint: true });
+    if (!stat.isDirectory() || !sameExactFileIdentity(toDirectoryIdentity(stat), expected)) {
+      throw new Error(`Scribe storage directory could not be verified: ${path.basename(dir)}`);
+    }
+    // telemetry-exempt: permission tightening is best-effort on filesystems without POSIX chmod support.
+    await handle.chmod(0o700).catch((): void => undefined);
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code;
+    if (code === 'ELOOP' || code === 'ENOTDIR') {
+      throw new Error(`Scribe storage path is not a private directory (symlink or non-directory): ${path.basename(dir)}`);
+    }
+    if (code === 'ENOENT') {
+      throw new Error(`Scribe storage directory could not be verified: ${path.basename(dir)}`);
+    }
+    throw err;
+  } finally {
+    await handle?.close().catch((): void => undefined);
   }
-  return { dev: stat.dev, ino: stat.ino };
 }
 
 async function ensurePrivateSingleDir(dir: string): Promise<ScribeDirectoryIdentity> {
   const existing = await readDirectoryIdentity(dir);
   if (existing) return existing;
-  await fsp.mkdir(dir, { mode: 0o700 });
-  if (process.platform !== 'win32') {
-    await fsp.chmod(dir, 0o700).catch(() => {});
+  try {
+    await fsp.mkdir(dir, { mode: 0o700 });
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err;
   }
-  const created = await readDirectoryIdentity(dir);
-  if (!created) {
+  const verified = await readDirectoryIdentity(dir);
+  if (!verified) {
     throw new Error(`Scribe storage directory could not be verified: ${path.basename(dir)}`);
   }
-  return created;
+  await tightenPrivateDirMode(dir, verified);
+  return verified;
 }
 
 /**
