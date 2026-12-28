@@ -5,6 +5,7 @@ import control from '../../../specs/fixtures/paired-remote-control.json';
 import type { AgentRuntime } from '../../shared/chat';
 import type { AnnexPeer } from '../../shared/types';
 import { authorize, isRefusal, reauthorize } from '../services/annex-authorizer';
+import { commandCalls, type CommandHosts } from '../services/annex-command-client';
 import * as replay from '../services/annex-event-replay';
 import { heldFrames, holdFirstFrames, holdFrame } from '../services/annex-live-frames';
 import { replayToMobile } from '../services/annex-phone-sync';
@@ -273,4 +274,75 @@ it(control.restartedHost.scenario, async () => {
   expect(service.lookup(inputs.peer, request.epoch, request.commandId)).toMatchObject(refusal);
   expect(await service.execute(inputs.peer, request, run)).toMatchObject(refusal);
   expect(run).toHaveBeenCalledTimes(expected.executions);
+});
+
+it(control.retriedAfterRestart.scenario, async () => {
+  const { inputs, expected } = control.retriedAfterRestart;
+  const posts: Array<Record<string, unknown>> = [];
+  let capabilityReads = 0;
+  const sendJson = vi.fn<CommandHosts['sendJson']>(async (_machine, method, path, body) => {
+    if (method === 'GET' && path === '/api/v1/mobile/capabilities') {
+      capabilityReads += 1;
+      return { status: 200, body: { epoch: inputs.newEpoch } };
+    }
+    if (method === 'POST' && path === '/api/v1/mobile/commands') {
+      const payload = body as Record<string, unknown>;
+      posts.push(payload);
+      if (payload.epoch !== inputs.newEpoch) {
+        return {
+          status: 409,
+          body: { version: 1, epoch: inputs.newEpoch, commandId: payload.commandId, status: 'rejected', error: { code: expected.refusal } },
+        };
+      }
+      return {
+        status: 200,
+        body: { version: 1, epoch: inputs.newEpoch, commandId: payload.commandId, status: expected.freshDisposition, result: { epoch: inputs.newEpoch } },
+      };
+    }
+    throw new Error(`Unexpected request: ${method} ${path}`);
+  });
+  const client = commandCalls({
+    send: vi.fn<CommandHosts['send']>(),
+    sendJson,
+    captureConnection: (machine) => ({ machine, current: () => true }),
+    helperRoutingRead: vi.fn(),
+  });
+
+  // Explicit commandId retry must not auto-resubmit into the new host epoch.
+  client.rememberEpoch(inputs.peer, { epoch: inputs.oldEpoch });
+  const retryReceipt = await client.sendChatCommand(
+    inputs.peer,
+    { type: 'chat.send', agentId: 'agent-a', sessionId: 'session-current', text: inputs.retryText },
+    inputs.explicitCommandId,
+  );
+  expect(retryReceipt).toMatchObject({ status: 'rejected', error: { code: expected.refusal } });
+  expect(posts).toHaveLength(expected.explicitPosts);
+  expect(posts[0]).toMatchObject({ epoch: inputs.oldEpoch, commandId: inputs.explicitCommandId });
+  expect(capabilityReads).toBe(0);
+
+  // Clearing the stale cached epoch makes the next fresh command read the current run.
+  posts.length = 0;
+  const afterClear = await client.sendChatCommand(
+    inputs.peer,
+    { type: 'chat.send', agentId: 'agent-a', sessionId: 'session-current', text: inputs.freshText },
+  );
+  expect(afterClear).toMatchObject({ status: expected.freshDisposition, result: { epoch: expected.freshResultEpoch } });
+  expect(capabilityReads).toBe(1);
+  expect(posts).toHaveLength(1);
+  expect(posts[0]).toMatchObject({ epoch: inputs.newEpoch });
+
+  // A fresh command without an explicit commandId hitting a stale cached epoch refreshes once with a new commandId.
+  posts.length = 0;
+  capabilityReads = 0;
+  client.rememberEpoch(inputs.peer, { epoch: inputs.oldEpoch });
+  const freshReceipt = await client.sendChatCommand(
+    inputs.peer,
+    { type: 'chat.send', agentId: 'agent-a', sessionId: 'session-current', text: inputs.freshText },
+  );
+  expect(freshReceipt).toMatchObject({ status: expected.freshDisposition, result: { epoch: expected.freshResultEpoch } });
+  expect(capabilityReads).toBe(1);
+  expect(posts).toHaveLength(expected.freshPosts);
+  expect(posts[0].epoch).toBe(inputs.oldEpoch);
+  expect(posts[1].epoch).toBe(expected.freshResultEpoch);
+  expect(posts[1].commandId).not.toBe(posts[0].commandId);
 });
