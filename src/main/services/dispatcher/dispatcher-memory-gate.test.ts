@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { MemoryWasResetError, withMemoryReset, withMemoryWork } from './dispatcher-memory-gate';
+import { memoryMark, MemoryWasResetError, withMemoryReset, withMemoryWork } from './dispatcher-memory-gate';
 
 /** A promise and what settles it, so each test decides the order. */
 function gate() {
@@ -102,6 +102,17 @@ describe('memory gate (#6754)', () => {
     await failed;
     await Promise.all([second, held]);
     expect(order).toEqual(['first', 'second', 'held']);
+  });
+
+  it('drops a save marked before a reset ended, although it only got here after', async () => {
+    const before = memoryMark();
+    const hold = gate();
+    const reset = withMemoryReset(() => hold.opened);
+    const during = memoryMark();
+    hold.open();
+    await reset;
+    for (const since of [before, during]) await expect(withMemoryWork(async () => 'saved', { since })).rejects.toBeInstanceOf(MemoryWasResetError);
+    expect(await withMemoryWork(async () => 'saved', { since: memoryMark() })).toBe('saved');
   });
 
   it('refuses a reset from inside a save rather than waiting on itself', async () => {

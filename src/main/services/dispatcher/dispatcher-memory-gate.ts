@@ -30,6 +30,8 @@ const currentJob = new AsyncLocalStorage<{ open: boolean }>();
 let underWay = 0;
 /** Set while a reset waits or runs; resolves when it ends. */
 let reset: Promise<void> | null = null;
+/** How many resets have ended, whether they worked or not. */
+let ended = 0;
 /** The waiting reset's wake-up, called when the last job under way ends. */
 let onIdle: (() => void) | null = null;
 
@@ -44,16 +46,23 @@ async function runJob<T>(job: () => Promise<T>): Promise<T> {
   }
 }
 
+/** A mark for a save that waits its turn before it gets here: pass it as `since`, so a reset that ended meanwhile drops it too. */
+export function memoryMark(): number {
+  return ended;
+}
+
 /**
  * Run one whole save. A job started inside another belongs to it and is never
  * held. `afterReset` says what happens to one a reset held: `drop` rejects
- * with MemoryWasResetError, `run` runs it once the reset is over.
+ * with MemoryWasResetError, `run` runs it once the reset is over. With
+ * `since`, a reset that ended after that mark drops it as well.
  */
-export async function withMemoryWork<T>(job: () => Promise<T>, options: { afterReset?: 'drop' | 'run' } = {}): Promise<T> {
+export async function withMemoryWork<T>(job: () => Promise<T>, options: { afterReset?: 'drop' | 'run'; since?: number } = {}): Promise<T> {
   if (!currentJob.getStore()?.open && reset) {
     while (reset) await reset;
     if (options.afterReset !== 'run') throw new MemoryWasResetError();
   }
+  if (options.since !== undefined && options.since !== ended) throw new MemoryWasResetError();
   return runJob(job);
 }
 
@@ -70,6 +79,7 @@ export async function withMemoryReset<T>(work: () => Promise<T>): Promise<T> {
   } finally {
     onIdle = null;
     reset = null;
+    ended++;
     release();
   }
 }

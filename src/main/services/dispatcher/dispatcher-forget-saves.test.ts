@@ -231,6 +231,22 @@ describe('Forget everything while memory is being saved', () => {
     expect(oldText()).toEqual([]);
   });
 
+  it('drops a card save that waited behind a card sync, and the sync still runs', async () => {
+    const cards = cardsFor();
+    await cards.sync();
+    let sync!: Promise<void>;
+    let save!: ReturnType<typeof cards.saveUserCard>;
+    whileErasing(() => {
+      sync = cards.sync();
+      save = cards.saveUserCard('a1', { owns: 'Checkout' });
+    });
+    await forgetEverything();
+    await sync;
+    expect(await save).toMatchObject({ ok: false, error: expect.stringContaining('just reset') });
+    expect((await readAgentPage('conductor (web)'))?.card).toBe(AGENT_CARD_PLACEHOLDER);
+    expect((await cards.saveUserCard('a1', { owns: 'Checkout' })).ok).toBe(true);
+  });
+
   it('keeps what is new: a line, another computer\'s card and a read made during it land after it', async () => {
     await memoryWrite('topics/t.md', topic(OLD), 'seed');
     let held!: [Promise<string>, Promise<unknown>, ReturnType<typeof readDispatcherMemory>, ReturnType<typeof searchDispatcher>];

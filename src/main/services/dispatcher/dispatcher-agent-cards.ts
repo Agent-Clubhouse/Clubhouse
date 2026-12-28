@@ -53,7 +53,7 @@ import {
   relativeMemoryPage,
   writeAgentCard,
 } from './dispatcher-memory';
-import { MemoryWasResetError, withMemoryWork } from './dispatcher-memory-gate';
+import { memoryMark, MemoryWasResetError, withMemoryWork } from './dispatcher-memory-gate';
 import { errorText } from '../../../shared/error-text';
 
 /** What the agent's Details card and the Dispatcher see for an agent with no card. */
@@ -487,6 +487,8 @@ export class AgentCards {
     reason?: string;
     savedAt: 'answeredAt' | 'editedAt';
   }): Promise<SaveCardResult> {
+    // From when it was asked for: it can wait behind a sync that a reset is holding.
+    const since = memoryMark();
     return this.serial(async () => {
       if (!this.deps.activeDispatcherId()) return { ok: false, error: by.notConnected };
       const store = await this.load();
@@ -512,7 +514,7 @@ export class AgentCards {
           const next = renderCard(card);
           if (next) await writeAgentCard(page, next, root, by.reason);
           return next;
-        });
+        }, { since });
       } catch (err) {
         // telemetry-exempt: a reset came first; the caller is told and can save again
         if (err instanceof MemoryWasResetError) return { ok: false, error: MEMORY_RESET_MESSAGE };
