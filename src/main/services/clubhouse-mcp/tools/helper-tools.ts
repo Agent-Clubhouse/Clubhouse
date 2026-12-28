@@ -1604,6 +1604,50 @@ export async function settleAutoHelperWake(options: {
   }
 }
 
+/**
+ * Non-blocking advisory warning when waking (or messaging via `wake_helper`) a
+ * non-Auto helper whose saved CLI/model is not re-evaluated by Smart routing
+ * and/or whose pinned provider/model has a cached quota or cooldown warning.
+ * Auto-routed helpers and Scribes (which intentionally stay on their CLI) emit
+ * no stale-pin warning. Never throws or probes a CLI.
+ */
+async function nonAutoWakeWarning(options: {
+  helper: DurableAgentConfig;
+  helperPath: string;
+  provider: string | undefined;
+  parentProjectPath: string;
+  parent: DurableAgentConfig;
+}): Promise<{ warning: string; quotaWarning?: string } | undefined> {
+  const { helper, helperPath, provider, parentProjectPath, parent } = options;
+  if (helper.routing?.mode === 'auto' || helper.scribe) return undefined;
+  const targetProjectPath = helper.targetProjectPath ?? helperPath;
+  const [auto, quota] = await Promise.all([
+    autoStateFor(parentProjectPath, targetProjectPath, parent).catch((): null => null),
+    provider ? providerStartWarning(provider, helper.model) : Promise.resolve(undefined),
+  ]);
+  const messages: string[] = [];
+  if (auto?.effective) {
+    const pinKind = helper.routing?.mode === 'explicit'
+      ? 'explicit pin'
+      : helper.routing?.mode === 'preset'
+        ? 'preset pin'
+        : 'saved pin';
+    const target = provider
+      ? (helper.model ? `${provider}/${helper.model}` : provider)
+      : (helper.model ?? 'default CLI');
+    messages.push(
+      `${helper.name} kept its ${pinKind} (${target}) without Smart routing re-evaluation; `
+        + 'Smart routing is enabled, so start a fresh provider: "auto" helper for new tasks.',
+    );
+  }
+  if (quota) messages.push(quota.message);
+  if (messages.length === 0) return undefined;
+  return {
+    warning: messages.join(' '),
+    ...(quota && { quotaWarning: quota.message }),
+  };
+}
+
 async function wakeHelper(agentId: string, args: Record<string, unknown>): Promise<McpToolResult> {
   const ref = requireText(args, 'helper');
   const message = optionalText(args, 'message');
@@ -1639,7 +1683,20 @@ async function wakeHelper(agentId: string, args: Record<string, unknown>): Promi
     const delivery = message ? await deliverNow(helper.id, `[FROM:${caller.config.name}] ${message}`, [{ sender: callerSender, text: message }]) : undefined;
     if (delivery === 'stopping') return stillStopping(helper, message);
     const delivered = delivery === 'delivered';
-    return jsonResult({ helperId: helper.id, name: helper.name, status: 'already_running', ...(message && { messageDelivered: delivered }) });
+    const wakeWarning = await nonAutoWakeWarning({
+      helper,
+      helperPath,
+      provider: helper.orchestrator ?? caller.config.orchestrator,
+      parentProjectPath: caller.projectPath,
+      parent: caller.config,
+    });
+    return jsonResult({
+      helperId: helper.id,
+      name: helper.name,
+      status: 'already_running',
+      ...(message && { messageDelivered: delivered }),
+      ...wakeWarning,
+    });
   }
 
   // Claimed before anything is awaited, so a parallel wake (or a start) can't spawn it too.
@@ -1756,6 +1813,13 @@ async function wakeHelper(agentId: string, args: Record<string, unknown>): Promi
     // A wake that keeps the helper's existing choice reuses its earlier decision.
     recordHelperReuse({ helperId: helper.id, kind: resume ? 'resume' : 'wake' });
   }
+  const wakeWarning = await nonAutoWakeWarning({
+    helper: helperToRun,
+    helperPath,
+    provider,
+    parentProjectPath: caller.projectPath,
+    parent: caller.config,
+  });
   const access = launchedAccess(provider, actualLaunch, launch.level);
   appLog('core:mcp', 'info', 'wake_helper: helper woken', {
     meta: {
@@ -1780,6 +1844,7 @@ async function wakeHelper(agentId: string, args: Record<string, unknown>): Promi
       ...(helperToRun.effort && { effort: helperToRun.effort }),
       ...(reroute.routing && { routing: reroute.routing }),
     }),
+    ...wakeWarning,
   });
 }
 
@@ -1904,7 +1969,7 @@ export function registerHelperTools(): void {
       'Templates replace personas: every helper is built from a template ' +
       '(the one you name, else your helper template, which is the default helper template unless the person set one for you), with parts added or removed for it only, and persona is ignored. ' +
       'Naming a template or changing parts needs the person to let orchestrators choose helper templates; otherwise every helper gets your helper template. ' +
-      'You own every helper you start: once its work is verified (nothing uncommitted or unpushed, and merged or pushed), record it with hand_off and dispose of it with dispose_helper so idle helpers do not pile up, unless it still holds unique work in progress, unlanded completed source, or a user-preserved named identity or custom setup.',
+      'Helpers you start are one-and-done per task: once a helper\'s work is verified (nothing uncommitted or unpushed, and merged or pushed), record it with hand_off and dispose of it immediately with dispose_helper so idle helpers do not pile up. Never repurpose a completed helper for unrelated tasks (exceptions: direct same-task follow-ups or explicit user-requested persistent roles). Do not dispose of helpers that still hold unique work in progress, unlanded completed source, or a user-preserved named identity or custom setup.',
     inputSchema: objectSchema({
       name: stringField('The helper\'s name (also its default folder).'),
       task: stringField('The task, sent as the helper\'s first message.'),
@@ -1912,7 +1977,7 @@ export function registerHelperTools(): void {
       template: stringField(`${NEEDS_MANAGED} The template to build the helper from (list_agent_templates). Leave out for your helper template (the default helper template unless the person set one for you).`),
       addParts: stringListField(`${NEEDS_MANAGED} Agent part ids (list_agent_parts) to add for this helper only.`),
       removeParts: stringListField(`${NEEDS_MANAGED} Agent part ids from the template to leave out for this helper only. To swap a part, remove one and add another. The Clubhouse MCP part can't be removed.`),
-      provider: stringField('Optional CLI id for the helper, for example claude-code, codex-cli or copilot-cli. Defaults to yours when omitted. When Smart routing is on for you, default to "auto" with difficulty. Name a CLI, model or effort only when the user asked for it, or for a deliberate user-requested case such as a security review. The task needing it alone is not a reason. Clubhouse picks Claude Code or Codex, favoring the CLI that has used less of its plan limit. This balances plan use, not cost. Copilot is a last resort if allowed in Settings. Its quota is unknown, and it never outranks another eligible CLI, even one with low or temporarily unreadable quota. It refuses if Smart routing is off.'),
+      provider: stringField('Optional CLI id for the helper, for example claude-code, codex-cli or copilot-cli. Defaults to yours when omitted. When Smart routing is on for you, default to "auto" with difficulty. Name a CLI, model or effort only when the user asked for it, or for a deliberate user-requested case such as a security review. The task needing it alone is not a reason. Smart routing picks among eligible providers and plan-limit pools (such as Claude Code, Codex, and Antigravity), favoring the pool with more remaining plan headroom. This balances plan use, not cost. Copilot is a last resort if allowed in Settings. Its quota is unknown, and it never outranks another eligible CLI, even one with low or temporarily unreadable quota. It refuses if Smart routing is off.'),
       cli: stringField('The older name for provider, and it still works. Pass one of them. If both are given they must match.'),
       model: stringField('Optional model for the helper: an id from list_models for the helper\'s CLI (or an alias that CLI accepts). ' +
         'Refused if the CLI\'s live list doesn\'t have it; only warned if Clubhouse fell back to a list that may be stale.'),
@@ -1943,14 +2008,17 @@ export function registerHelperTools(): void {
   }, listOwnHelpers, { group: 'orchestration', grant: { actions: ['agent.read'], target: 'my_helpers' } });
 
   helperTool('sleep_helper', {
-    description: 'Put one of your helpers to sleep. Returns once it has stopped. Its worktree and session stay; wake_helper resumes it.',
+    description:
+      'Put one of your helpers to sleep to pause an active task. Returns once it has stopped. Its worktree and session stay; wake_helper resumes it. ' +
+      'Do not park completed helpers for reuse on unrelated tasks — call hand_off and dispose_helper once a task finishes.',
     inputSchema: objectSchema({ helper: stringField('The helper\'s id or name.') }, ['helper']),
   }, sleepHelper, { group: 'orchestration', grant: { actions: ['agent.sleep'], target: 'my_helpers' } });
 
   helperTool('wake_helper', {
     description:
-      'Wake one of your sleeping helpers, resuming its last session (or starting a fresh session if an Auto-routed helper switches CLI), optionally with a message. ' +
-      'A running helper just gets the message.',
+      'Wake one of your sleeping helpers for a direct follow-up on the same task/branch/PR (or an explicit user-requested persistent role), resuming its last session (or starting a fresh session if an Auto-routed helper switches CLI), optionally with a message. ' +
+      'A running helper just gets the message. Do not repurpose completed helpers for unrelated tasks — start a fresh helper with provider "auto" instead. ' +
+      'Non-Auto (explicit or preset-pinned) helpers keep their saved CLI/model without Smart routing re-evaluation.',
     inputSchema: objectSchema({
       helper: stringField('The helper\'s id or name.'),
       message: stringField('Optional message for the helper.'),

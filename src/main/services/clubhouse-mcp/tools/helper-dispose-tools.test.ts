@@ -178,6 +178,16 @@ describe('gating', () => {
     expect(text).toMatch(/Orchestration is turned off/);
     expect(mocks.disposeHelper).not.toHaveBeenCalled();
   });
+
+  it('reinforces immediate one-and-done disposal in hand_off and dispose_helper descriptions', () => {
+    const tools = getScopedToolList('orch');
+    const handOffDesc = tools.find((t) => t.name === 'hand_off')?.description ?? '';
+    const disposeDesc = tools.find((t) => t.name === 'dispose_helper')?.description ?? '';
+    expect(handOffDesc).toContain('one-and-done');
+    expect(handOffDesc).toContain('unrelated tasks');
+    expect(disposeDesc).toContain('one-and-done');
+    expect(disposeDesc).toContain('hand_off');
+  });
 });
 
 describe('dispose_helper', () => {
