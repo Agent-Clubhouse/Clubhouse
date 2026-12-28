@@ -1,0 +1,62 @@
+{
+  "lifecycle": {
+    "backup": {
+      "scenario": "A backup can be shown but cannot authorize a wake",
+      "primary": "{corrupt",
+      "agent": { "id": "durable_atlas", "name": "Atlas", "color": "blue", "createdAt": "2026-01-01" },
+      "expectedError": "Cannot verify the saved execution policy."
+    },
+    "standby": {
+      "scenario": "A pre-existing standby branch stays with the repository",
+      "name": "atlas",
+      "branch": "atlas/standby",
+      "branchOwned": false,
+      "expectedOwned": false
+    },
+    "quick": {
+      "scenario": "Quick work starts without creating a durable agent",
+      "project": "atlas",
+      "name": "Check the build",
+      "prompt": "Report whether the build passes.",
+      "provider": "codex-cli",
+      "expectedStatus": "running"
+    }
+  },
+  "templates": {
+    "independentPolicy": {
+      "scenario": "Full Access can still run with an explicit read-only sandbox",
+      "access": "full_access",
+      "initial": { "sandbox": "read-only" },
+      "edited": { "sandbox": "read-only", "approvalPolicy": "on-request" },
+      "expectedInitial": { "sandbox": "read-only", "approvalPolicy": "never" },
+      "expectedEdited": { "sandbox": "read-only", "approvalPolicy": "on-request" }
+    },
+    "retainedAccess": {
+      "scenario": "One consumer's retained Access blocks the whole push",
+      "caller": "ask",
+      "before": { "access": "ask", "sandbox": "workspace-write" },
+      "after": { "access": "ask", "sandbox": "read-only" },
+      "consumerAccess": ["ask", "full_access"],
+      "expectedPatch": { "sandbox": "read-only" },
+      "expectedAllowed": [true, false]
+    },
+    "retainedApproval": {
+      "scenario": "A partial push is checked against the consumer's retained policy",
+      "caller": "auto_edit",
+      "before": { "sandbox": "read-only" },
+      "after": { "sandbox": "workspace-write" },
+      "consumer": { "access": "ask", "sandbox": "read-only", "approvalPolicy": "never" },
+      "expectedPatch": { "sandbox": "workspace-write" },
+      "expectedRequired": "auto"
+    },
+    "resetApproval": {
+      "scenario": "Clearing a policy choice is checked against inherited defaults",
+      "callers": ["auto_edit", "full_access"],
+      "before": { "sandbox": "read-only", "approvalPolicy": "on-request" },
+      "after": { "sandbox": "read-only" },
+      "consumer": { "access": "ask", "sandbox": "read-only", "approvalPolicy": "on-request" },
+      "expectedPatch": { "approvalPolicy": null },
+      "expectedAllowed": [false, true]
+    }
+  }
+}
