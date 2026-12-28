@@ -1,0 +1,240 @@
+{
+  "claude": {
+    "accessAndOverrides": {
+      "scenario": "All five Access levels work while independent policy overrides are refused",
+      "provider": "claude-code",
+      "expectedChatLevels": ["plan", "ask", "auto_edit", "auto", "full_access"],
+      "expectedTerminalLevels": ["plan", "ask", "auto_edit", "auto", "full_access"],
+      "runtimes": ["chat", "terminal", "headless"],
+      "policy": { "sandbox": "read-only", "approvalPolicy": "on-request" },
+      "expectedReason": "No verified mapping or enforcement of these Codex sandbox and approval policies for this provider/runtime. Its native permissions are unchanged."
+    },
+    "aliasesAndEffort": {
+      "scenario": "Model family aliases and long-context suffixes are accepted without catalog entries",
+      "provider": "claude-code",
+      "now": 1800000000000,
+      "catalogModels": [
+        { "id": "claude-sonnet-4-5", "label": "Sonnet 4.5", "isDefault": true, "efforts": ["low", "medium", "high"] }
+      ],
+      "acceptedModels": ["opus", "opus[1m]", "sonnet", "haiku", "fable", "opusplan", "best", "default", "claude-sonnet-4-5", "claude-sonnet-4-5[1m]"],
+      "rejectedModels": ["not-a-real-model", "[1m]", ""],
+      "aliasForEffortCheck": "opus",
+      "effortToCheck": "high",
+      "expectedEffortBlock": "effort_not_offered"
+    },
+    "unattendedSafetyChecks": {
+      "scenario": "Unattended Full access denies Claude Code safety checks up to the retry limit",
+      "provider": "claude-code",
+      "expectedAsksAtFullAccess": true,
+      "nonClaudeProviders": ["codex-cli", "copilot-cli", "antigravity-cli"],
+      "cliOwnChecks": [
+        { "decisionReasonType": "safetyCheck", "decisionReason": "Wide recursive removal" },
+        { "decisionReasonCode": "wide_removal", "decisionReason": "Could delete home folder" }
+      ],
+      "humanRequiredChecks": [
+        { "decisionReasonType": "rule", "decisionReason": "Matched user rule" },
+        { "decisionReasonType": "hook", "decisionReason": "Hook asked for review" },
+        { "decisionReasonCode": "org_ask_ceiling", "decisionReason": "Org requires approval" },
+        { "decisionReasonType": "subcommandResults", "decisionReasonCode": "wide_removal", "decisionReason": "Compound command" }
+      ],
+      "expectedMaxRepeatedDenials": 3
+    },
+    "capabilitiesAndHooks": {
+      "scenario": "Hook approvals default on with session history and preapproved Dispatcher tools",
+      "provider": "claude-code",
+      "expectedDescriptor": {
+        "hookServerDefaultEnabled": true,
+        "supportsPreapprovedClubhouseTools": true,
+        "voiceApprovalProtocol": "claude",
+        "reportedSkillsContract": "claude_system_init",
+        "sessionHistory": "supported",
+        "terminalUsageFormat": "claude",
+        "usesClaudeGitExcludes": true,
+        "suppressesScopedUsagePools": true
+      }
+    },
+    "usageWindows": {
+      "scenario": "Weekly, five-hour, and model-scoped usage windows stay separate from quota pools",
+      "provider": "claude-code",
+      "asOf": 1800000000000,
+      "reply": {
+        "rate_limits_available": true,
+        "subscription_type": "max",
+        "rate_limits": {
+          "five_hour": { "utilization": 42, "resets_at": "2027-01-15T18:00:00.000Z" },
+          "seven_day": { "utilization": 30, "resets_at": "2027-01-20T00:00:00.000Z" },
+          "seven_day_opus": { "utilization": 65, "resets_at": "2027-01-20T00:00:00.000Z" },
+          "model_scoped": [
+            { "display_name": "Fable", "utilization": 15, "resets_at": "2027-01-20T00:00:00.000Z" }
+          ]
+        }
+      },
+      "expectedWindowNames": ["5h", "week", "week_opus", "week:Fable"],
+      "scopedLimits": [
+        { "window": "week", "usedPercent": 30 },
+        { "window": "week:Fable", "usedPercent": 15 },
+        { "window": "week:Opus", "usedPercent": 65 }
+      ],
+      "activeModel": "fable",
+      "expectedRelevantWindows": ["week", "week:Fable"],
+      "expectedOtherWindows": ["week:Opus"]
+    },
+    "reserveEligibility": {
+      "scenario": "Reset-aware Smart routing enforces Claude Code reserves across both windows",
+      "now": 1800000000000,
+      "provider": "claude-code",
+      "retainedPercent": 20,
+      "weeklyUsedPercent": 30,
+      "fiveHourUsedPercent": 80,
+      "expectedReserveExclusion": "auto_reserve",
+      "expectedBlockingWindow": "fiveHour",
+      "expectedIncompleteExclusion": "quota_incomplete"
+    }
+  },
+  "codex": {
+    "accessMatrix": {
+      "scenario": "Chat exposes all five Access levels while the terminal omits Plan and Auto-accept edits",
+      "provider": "codex-cli",
+      "expectedChatLevels": ["plan", "ask", "auto_edit", "auto", "full_access"],
+      "expectedTerminalLevels": ["ask", "auto", "full_access"],
+      "terminalClamps": [
+        { "saved": "plan", "expected": "ask" },
+        { "saved": "auto_edit", "expected": "ask" },
+        { "saved": "auto", "expected": "auto" },
+        { "saved": "full_access", "expected": "full_access" }
+      ]
+    },
+    "independentOverrides": {
+      "scenario": "Independent sandbox and approval overrides apply without clearing the other axis",
+      "cases": [
+        {
+          "level": "auto",
+          "overrides": { "sandbox": "read-only" },
+          "expected": { "sandbox": "read-only", "approvalPolicy": "never" }
+        },
+        {
+          "level": "full_access",
+          "overrides": { "sandbox": "read-only" },
+          "expected": { "sandbox": "read-only", "approvalPolicy": "never" }
+        },
+        {
+          "level": "full_access",
+          "overrides": { "approvalPolicy": "on-request" },
+          "expected": { "sandbox": "danger-full-access", "approvalPolicy": "on-request" }
+        },
+        {
+          "level": "auto",
+          "overrides": { "approvalPolicy": "on-request" },
+          "expected": { "sandbox": "workspace-write", "approvalPolicy": "on-request" }
+        }
+      ],
+      "terminalUnset": { "freeAgentMode": false },
+      "expectedTerminalUnset": {}
+    },
+    "neverAskPreservesSandbox": {
+      "scenario": "Never ask preserves explicit sandboxes without promising approval prompts",
+      "provider": "codex-cli",
+      "policy": { "sandbox": "read-only", "approvalPolicy": "never" },
+      "allowedRuntimes": ["chat", "terminal", "headless"],
+      "expectedAutoMapping": { "sandbox": "read-only", "approvalPolicy": "never" },
+      "expectedFullAccessMapping": { "sandbox": "read-only", "approvalPolicy": "never" },
+      "disallowedHeadlessApprovals": ["on-request", "untrusted"],
+      "expectedHeadlessReason": "Headless Codex cannot show approval requests. Choose Never ask, chat or the terminal."
+    },
+    "runtimeAndVersionLimits": {
+      "scenario": "Terminal, headless, and version checks enforce verified execution policy limits",
+      "provider": "codex-cli",
+      "expectedTerminalUntrustedReason": "This Codex terminal only supports Ask when needed or Never ask. Untrusted-command approval requires chat.",
+      "expectedHeadlessResumeReason": "Codex exec resume cannot apply independent sandbox or approval flags. Use chat or the terminal.",
+      "unsupportedVersions": ["0.162.9", "0.100.0", "invalid"],
+      "supportedVersions": ["0.163.0", "0.164.2", "1.0.0"]
+    },
+    "helperInheritance": {
+      "scenario": "Helper launches inherit parent execution boundaries and reject escalation",
+      "parentPolicy": { "sandbox": "workspace-write", "approvalPolicy": "on-request" },
+      "ceiling": "full_access",
+      "inheritedExpected": { "sandbox": "workspace-write", "approvalPolicy": "on-request" },
+      "escalatingSandbox": { "sandbox": "danger-full-access" },
+      "escalatingApproval": { "approvalPolicy": "never" },
+      "unboundCeiling": "ask",
+      "unboundEscalation": { "sandbox": "workspace-write" }
+    },
+    "structuredRateLimits": {
+      "scenario": "Structured rate limits name windows by duration and mark exhaustion conservatively",
+      "asOf": 1800000000000,
+      "resetSecondsWeek": 1800604800,
+      "resetSecondsFiveHour": 1800018000,
+      "snapshotPrimaryWeek": {
+        "primary": { "windowDurationMins": 10080, "usedPercent": 45, "resetsAt": 1800604800 },
+        "secondary": { "windowDurationMins": 300, "usedPercent": 70, "resetsAt": 1800018000 },
+        "planType": "pro"
+      },
+      "snapshotExhausted": {
+        "primary": { "windowDurationMins": 10080, "usedPercent": 20, "resetsAt": 1800604800 },
+        "secondary": { "windowDurationMins": 300, "usedPercent": 88, "resetsAt": 1800018000 },
+        "rateLimitReachedType": "rate_limit_reached"
+      },
+      "snapshotEmptyExhausted": {
+        "rateLimitReachedType": "rate_limit_reached"
+      },
+      "noPlanErrorMessage": "authentication required to read rate limits"
+    }
+  },
+  "copilot": {
+    "defaultOptOut": {
+      "scenario": "Copilot is allowed as Smart routing's last resort by default and can be turned off",
+      "provider": "copilot-cli",
+      "expectedDefaultCopilotAuto": true,
+      "expectedSkipWhenOff": "auto_disabled"
+    },
+    "lastResortRanking": {
+      "scenario": "Unknown Copilot quota never outranks eligible measured or temporarily unreadable providers",
+      "now": 1800000000000,
+      "provider": "copilot-cli",
+      "expectedLastResort": true,
+      "expectedMeasuredWinner": "claude-code",
+      "expectedUnmeasuredWinner": "codex-cli",
+      "expectedLastResortWinner": "copilot-cli",
+      "expectedLastResortReason": "last_resort_unmeasured",
+      "expectedLastResortTier": "last_resort"
+    },
+    "accessAndOverrides": {
+      "scenario": "Copilot omits Auto Access and refuses independent execution policies",
+      "provider": "copilot-cli",
+      "expectedChatLevels": ["plan", "ask", "auto_edit", "full_access"],
+      "expectedTerminalLevels": ["ask", "full_access"],
+      "clamps": [
+        { "runtime": "chat", "saved": "auto", "expected": "auto_edit" },
+        { "runtime": "terminal", "saved": "auto_edit", "expected": "ask" },
+        { "runtime": "terminal", "saved": "plan", "expected": "ask" }
+      ],
+      "runtimes": ["chat", "terminal", "headless"],
+      "policy": { "sandbox": "read-only" }
+    },
+    "fixedDriverAndHooks": {
+      "scenario": "Copilot chat uses its fixed driver and blocks conflicting terminal hooks",
+      "provider": "copilot-cli",
+      "staleDriver": "claude_agent_sdk",
+      "expectedFixedDriver": "copilot_sdk",
+      "expectedHookConflictRefusal": "chat_hooks_conflict"
+    },
+    "presetsAndAutoAlias": {
+      "scenario": "Helper presets reject Copilot's auto alias and resolve independently of Auto opt-out",
+      "provider": "copilot-cli",
+      "autoAliasCell": { "model": "auto", "effort": null },
+      "expectedStaleReason": "model_unavailable",
+      "level": "medium",
+      "expectedBuiltinModel": "claude-sonnet-5.5",
+      "expectedBuiltinEffort": "medium"
+    },
+    "quickToolsAndHeadless": {
+      "scenario": "Quick agents keep default tools and headless runs require a mission without per-ID resume",
+      "provider": "copilot-cli",
+      "defaultQuickTools": ["shell(git:*)", "read", "edit", "search"],
+      "accessLevels": ["plan", "ask", "auto_edit", "full_access"],
+      "mission": "Summarize repository changes",
+      "sessionId": "session-123",
+      "expectedHeadlessFlags": ["-p", "--allow-all", "--autopilot", "--output-format", "json", "--continue"]
+    }
+  }
+}
