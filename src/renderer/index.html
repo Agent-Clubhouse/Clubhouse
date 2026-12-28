@@ -53,6 +53,9 @@
               delete vars['--ctp-tool-link'];
             }
             delete vars.gradientVersion;
+            // Only main's palette says whether its theme is monospaced.
+            var bootMono = !!boot && vars.themeMono === '1';
+            delete vars.themeMono;
             for (var k in vars) {
               if (!Object.prototype.hasOwnProperty.call(vars, k)) continue;
               // Invalid channel lists mask CSS fallbacks. Older caches without
@@ -63,7 +66,7 @@
               s.setProperty(k, vars[k]);
             }
           }
-          var font = boot ? null : localStorage.getItem('clubhouse-theme-font');
+          var font = boot ? bootMono : localStorage.getItem('clubhouse-theme-font');
           if (font) {
             document.documentElement.classList.add('theme-mono');
           }

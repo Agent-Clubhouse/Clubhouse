@@ -101,10 +101,17 @@ function rootVars(theme: ThemeDefinition, experimentalGradients: boolean): Recor
   };
 }
 
-/** What applyTheme would cache for `theme`, for main to hand a new window (#2755). */
+/**
+ * What applyTheme would cache for `theme`, for main to hand a new window (#2755).
+ * `gradientVersion` and `themeMono` are markers index.html reads, not CSS.
+ */
 export function bootThemeVars(theme: ThemeDefinition, experimentalGradients: boolean): Record<string, string> {
   const vars = Object.fromEntries(Object.entries(rootVars(theme, experimentalGradients)).filter((entry): entry is [string, string] => entry[1] !== undefined));
-  return vars['--theme-gradient-bg'] ? { ...vars, gradientVersion: '1' } : vars;
+  return {
+    ...vars,
+    ...(vars['--theme-gradient-bg'] ? { gradientVersion: '1' } : {}),
+    ...(theme.fontOverride ? { themeMono: '1' } : {}),
+  };
 }
 
 export function applyTheme(theme: ThemeDefinition, options?: ApplyThemeOptions): void {
