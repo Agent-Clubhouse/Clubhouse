@@ -458,7 +458,7 @@ describe('reading a large store', () => {
     expect(Math.max(...revLengths)).toBeLessThan(50);
   });
 
-  it('sees every change at once: saved, removed, rolled back and reloaded', async () => {
+  it('sees committed grants, removals and reloads, and keeps them through a failed save', async () => {
     expect(getConnectionDirection(A, B)).toBeUndefined();
     await setConnectionTools(A, B, ['send_file']);
     expect(getConnectionDirection(A, B)?.disabledTools).toEqual(['send_file']);
@@ -475,7 +475,7 @@ describe('reading a large store', () => {
     await expect(setConnectionTools(A, B, ['read_output'])).rejects.toThrow('disk full');
     rename.mockRestore();
     quiet.mockRestore();
-    expect(during[0]).toEqual(['read_output']);
+    expect(during[0]).toEqual(['wake']);
     expect(getConnectionDirection(A, B)?.disabledTools).toEqual(['wake']);
 
     await setConnectionTools(A, Z, []);
