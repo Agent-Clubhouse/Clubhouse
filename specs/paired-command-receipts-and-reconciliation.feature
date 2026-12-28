@@ -1,19 +1,18 @@
 Feature: Paired command receipts and reconciliation
   A controller uses the original command identity to resolve its outcome.
   A receipt can confirm dispatch while the agent is still working.
-  When the receipt is unavailable, the controller checks the host state for the effect.
+  When a receipt is unavailable, the original outcome can remain uncertain.
 
   Scenario: An original command keeps one receipt when its reply is lost
     Given the paired desktop has accepted a command
     And the reply is lost before my controller receives it
     And I do not yet know whether the desktop dispatched the command
-    When I reconnect to the same running desktop while its receipt is still retained
-    And I check for the outcome using the original command identity
-    Then I can recover the command's dispatch status
+    When Clubhouse Go checks the same running desktop for the retained receipt
+    Then it looks up the dispatch status using the original command identity
     And checking the outcome does not run the command again
     And dispatch can be confirmed before the agent has finished its turn
-    When the same paired controller submits the identical request again within retention
-    Then the host returns the original receipt
+    When the Desktop host receives an identical submission from the original pairing within retention
+    Then the Desktop host returns the original receipt
     And the original effect still happens only once
 
   Scenario: Changed content cannot reuse a command identity
@@ -34,17 +33,19 @@ Feature: Paired command receipts and reconciliation
     Then the receipt is still available to the first controller
 
   Scenario: An expired receipt leaves the original outcome uncertain
-    Given the reply to my command was lost
+    Given the reply to my chat send was lost
     And the host's receipt retention has ended
-    When I check for the original receipt
-    Then the host cannot confirm the outcome from that receipt
-    And the controller does not treat the missing receipt as a refusal
-    And I can refresh the relevant state before deciding whether more work is needed
+    When a paired controller asks the Desktop host for the original receipt
+    Then the Desktop host reports that the receipt is unavailable
+    And the lookup does not deliver the message again
+    When I try to recover the send in Clubhouse Go after its recovery window has ended
+    Then Clubhouse Go stops recovery locally and shows the send as uncertain
 
   Scenario: A restarted host cannot confirm an earlier command from its old receipt
-    Given I sent a command and did not receive its outcome
+    Given I sent a chat message and did not receive its outcome
     And the paired desktop restarted before I recovered the receipt
-    When I reconnect and check that original command
-    Then a receipt from the earlier run is no longer available
-    And the request from that run cannot be used as a command for the new run
-    And the controller refreshes current state before I decide whether to act again
+    When a paired controller asks the Desktop host for the receipt from the earlier run
+    Then the Desktop host refuses the lookup because the run has changed
+    And the Desktop host also refuses an original command submission from that earlier run
+    When Clubhouse Go knows that the host is in a new run and tries to recover the send
+    Then Clubhouse Go stops recovery locally and shows the send as uncertain

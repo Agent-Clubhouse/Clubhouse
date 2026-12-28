@@ -12,9 +12,10 @@ Feature: Annex sync and reconnect
     When a connection opens again with the same pairing
     Then the controller can use the same format with the latest state
 
-  Scenario: A reconnect starts from the host's snapshot and catches up in order
+  Scenario: A reconnect that needs a fresh snapshot catches up in order
     Given I lose the connection to a paired desktop
     And projects or agents change while I am away
+    And the controller has no valid position from which to resume
     When I reconnect and the desktop prepares the current snapshot
     And more updates arrive while that snapshot is being prepared
     Then the snapshot supplies the starting state for this connection

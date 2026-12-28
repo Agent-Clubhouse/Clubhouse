@@ -70,7 +70,7 @@
     }
   },
   "orderedCatchUp": {
-    "scenario": "A reconnect starts from the host's snapshot and catches up in order",
+    "scenario": "A reconnect that needs a fresh snapshot catches up in order",
     "inputs": {
       "previousChange": "Agent started",
       "changesDuringSnapshot": [

@@ -40,11 +40,12 @@ Feature: Paired remote commands
   Scenario: The host reports which queued messages it removed
     Given the paired desktop reports two messages waiting in an agent's current conversation
     And one of those messages has already left the queue on the desktop
+    And Clubhouse Go still shows that message as queued
     And a third message has since joined the queue
-    When I ask to remove both messages using the entries I was shown
-    Then the desktop reports only the message it removed
-    And the controller uses the desktop's report to confirm the removal
-    And it does not report the message that had already left as newly removed
-    When the controller reads the current queue again
-    Then it shows the third message still waiting
-    And the removed message is no longer waiting
+    When the Desktop host receives a single request to remove both originally shown messages
+    Then it reports only the message it removed
+    And a fresh read shows the third message still waiting
+    When I try to remove the message that already left the queue in Clubhouse Go
+    Then Clubhouse Go asks the host to remove that one message
+    When the host reports that it removed nothing
+    Then Clubhouse Go refreshes the conversation
